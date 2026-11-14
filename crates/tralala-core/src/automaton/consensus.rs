@@ -1,0 +1,365 @@
+//! Motif-guided base-quality-weighted unit-by-unit haplotype consensus builder.
+
+use crate::automaton::decomposer::decompose_branch_with_spans;
+use crate::automaton::variant_scan::UnitSpanRecord;
+use crate::automaton::{
+    DecompScratch, PackSliceView, assemble_pack_segments_to_ref_plus, orient_slice_to_pack,
+};
+use crate::catalog::{ClassBranch, CompiledSegment, LocusSpec, UnitDef};
+use crate::error::CoreError;
+use crate::seq::{base_to_2bit, revcomp_bytes};
+
+/// Single spanning repeat slice observation for a phased haplotype cluster.
+#[derive(Debug, Clone, Copy)]
+pub struct ConsensusRead<'a> {
+    /// Repeat slice oriented on the `+` reference strand.
+    pub seq_ref_plus: &'a [u8],
+    /// Optional per-base Phred quality scores (`0..=93`, same length as `seq_ref_plus`).
+    pub quals_ref_plus: Option<&'a [u8]>,
+}
+
+/// Assembled motif-guided haplotype consensus sequence on the `+` reference strand.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConsensusAllele {
+    /// Consensus sequence on the `+` reference strand.
+    pub seq_ref_plus: Vec<u8>,
+    /// Per-base consensus Phred quality (`0..=93`) on the `+` reference strand.
+    pub quals_ref_plus: Vec<u8>,
+    /// Target clinical `repcn` unit count materialized by this consensus.
+    pub target_units: u32,
+    /// Number of cluster reads incorporated into the consensus.
+    pub supporting_reads: usize,
+}
+
+#[derive(Debug, Default, Clone)]
+struct UnitPileupSlot {
+    /// Per-(candidate_seq_len) quality weight to pick the modal unit length cleanly.
+    len_weights: Vec<(usize, u32)>,
+    /// Observed `(subseq, quals)` slices mapped to this unit slot.
+    observations: Vec<(Vec<u8>, Vec<u8>)>,
+    /// Votes per local `UnitDef` index for template tie-breaking.
+    unit_votes: Vec<u32>,
+}
+
+impl UnitPileupSlot {
+    fn new(num_units: usize) -> Self {
+        Self {
+            len_weights: Vec::new(),
+            observations: Vec::new(),
+            unit_votes: vec![0; num_units],
+        }
+    }
+
+    fn record(&mut self, u_idx: usize, seq: &[u8], quals: &[u8]) {
+        if let Some(v) = self.unit_votes.get_mut(u_idx) {
+            *v += 1;
+        }
+        let w_sum: u32 = quals.iter().map(|&q| u32::from(q.max(5))).sum();
+        if let Some(entry) = self.len_weights.iter_mut().find(|(l, _)| *l == seq.len()) {
+            entry.1 = entry.1.saturating_add(w_sum);
+        } else {
+            self.len_weights.push((seq.len(), w_sum));
+        }
+        self.observations.push((seq.to_vec(), quals.to_vec()));
+    }
+
+    fn consensus(&self, units: &[UnitDef]) -> (Vec<u8>, Vec<u8>) {
+        let best_u = self
+            .unit_votes
+            .iter()
+            .enumerate()
+            .max_by_key(|&(_, &c)| c)
+            .map_or(0, |(idx, _)| idx);
+        let tmpl = &units[best_u].seq;
+        let modal_len = self
+            .len_weights
+            .iter()
+            .max_by_key(|&&(len, w)| (w, usize::from(len == tmpl.len())))
+            .map_or(tmpl.len(), |&(len, _)| len);
+
+        let mut seq_out = Vec::with_capacity(modal_len);
+        let mut qual_out = Vec::with_capacity(modal_len);
+
+        for pos in 0..modal_len {
+            let mut base_w = [0_u32; 4];
+            if let Some(&tb) = tmpl.get(pos)
+                && let Some(bi) = base_to_2bit(tb)
+            {
+                base_w[usize::from(bi)] += 1;
+            }
+            for (obs_s, obs_q) in &self.observations {
+                if obs_s.len() != modal_len {
+                    continue;
+                }
+                if let Some(bi) = base_to_2bit(obs_s[pos]) {
+                    let q = obs_q.get(pos).copied().unwrap_or(30).max(5);
+                    base_w[usize::from(bi)] += u32::from(q);
+                }
+            }
+            let (win_b, win_q) = pick_weighted_base(base_w);
+            seq_out.push(win_b);
+            qual_out.push(win_q);
+        }
+        (seq_out, qual_out)
+    }
+}
+
+fn pick_weighted_base(weights: [u32; 4]) -> (u8, u8) {
+    let total: u32 = weights.iter().sum();
+    let mut best_i = 0_usize;
+    for i in 1..4 {
+        if weights[i] > weights[best_i] {
+            best_i = i;
+        }
+    }
+    let b = match best_i {
+        0 => b'A',
+        1 => b'C',
+        2 => b'G',
+        _ => b'T',
+    };
+    let runner_up = total.saturating_sub(weights[best_i]);
+    let net_q = weights[best_i].saturating_sub(runner_up).clamp(10, 93);
+    let q = u8::try_from(net_q).unwrap_or(93);
+    (b, q)
+}
+
+fn allocate_segment_targets(
+    branch: &ClassBranch,
+    target_units: u32,
+    per_read_seg_counts: &[Vec<u32>],
+) -> Vec<u32> {
+    let m = branch.segments.len();
+    let mut targets = vec![0_u32; m];
+    let mut fixed_counted_sum = 0_u32;
+    let mut counted_rep_indices = Vec::new();
+
+    for (s_i, seg) in branch.segments.iter().enumerate() {
+        let is_c = branch.counted_mask.get(s_i).copied().unwrap_or(false);
+        match seg {
+            CompiledSegment::Fixed { counted_units, .. } if is_c => {
+                fixed_counted_sum += *counted_units;
+            }
+            CompiledSegment::Array { unit_indices, .. } => {
+                let c = u32::try_from(unit_indices.len()).unwrap_or(0);
+                targets[s_i] = c;
+                if is_c {
+                    fixed_counted_sum += c;
+                }
+            }
+            CompiledSegment::Repeat { .. } => {
+                let mut col: Vec<u32> = per_read_seg_counts
+                    .iter()
+                    .filter_map(|v| v.get(s_i).copied())
+                    .collect();
+                col.sort_unstable();
+                let med = col.get(col.len() >> 1).copied().unwrap_or(1);
+                targets[s_i] = med;
+                if is_c {
+                    counted_rep_indices.push(s_i);
+                }
+            }
+            _ => {}
+        }
+    }
+    reconcile_counted_repeats(
+        &mut targets,
+        &counted_rep_indices,
+        target_units,
+        fixed_counted_sum,
+    );
+    targets
+}
+
+fn reconcile_counted_repeats(
+    targets: &mut [u32],
+    counted_reps: &[usize],
+    target_units: u32,
+    fixed_sum: u32,
+) {
+    if counted_reps.is_empty() {
+        return;
+    }
+    let desired_rep_sum = target_units.saturating_sub(fixed_sum);
+    let cur_sum: u32 = counted_reps.iter().map(|&i| targets[i]).sum();
+    if cur_sum == desired_rep_sum {
+        return;
+    }
+    if cur_sum == 0 {
+        targets[counted_reps[0]] = desired_rep_sum;
+        return;
+    }
+    // Adjust largest repeat segment to hit `desired_rep_sum` exactly without phase-slipping.
+    let largest_seg = counted_reps
+        .iter()
+        .copied()
+        .max_by_key(|&i| targets[i])
+        .unwrap_or(counted_reps[0]);
+    if desired_rep_sum > cur_sum {
+        targets[largest_seg] += desired_rep_sum - cur_sum;
+    } else {
+        let mut deficit = cur_sum - desired_rep_sum;
+        for &idx in counted_reps.iter().rev() {
+            let take = targets[idx].min(deficit);
+            targets[idx] -= take;
+            deficit -= take;
+        }
+    }
+}
+
+fn map_read_unit_to_target(ord0: usize, read_n: usize, target_n: usize) -> Option<usize> {
+    if target_n == 0 || read_n == 0 {
+        return None;
+    }
+    if read_n == target_n {
+        return Some(ord0);
+    }
+    // Anchor left half to prefix and right half to suffix so +/-1 stutter never phase-slips!
+    let overlap = read_n.min(target_n);
+    let prefix_k = overlap.div_ceil(2);
+    let suffix_k = overlap - prefix_k;
+    if ord0 < prefix_k {
+        Some(ord0)
+    } else if ord0 >= read_n - suffix_k {
+        let dist_from_end = read_n - 1 - ord0;
+        Some(target_n - 1 - dist_from_end)
+    } else {
+        None
+    }
+}
+
+type ReadDecompOwned = (Vec<u8>, Vec<u8>, Vec<u32>, Vec<UnitSpanRecord>);
+
+fn decompose_cluster_reads(
+    locus: &LocusSpec,
+    branch_idx: usize,
+    reads: &[ConsensusRead<'_>],
+    scratch: &mut DecompScratch,
+) -> Vec<ReadDecompOwned> {
+    let mut out = Vec::with_capacity(reads.len());
+    let mut obuf = Vec::new();
+    for r in reads {
+        let sp = orient_slice_to_pack(r.seq_ref_plus, locus.orientation_flip, &mut obuf).to_vec();
+        let qp: Vec<u8> = match r.quals_ref_plus {
+            Some(qs) if locus.orientation_flip => qs.iter().rev().copied().collect(),
+            Some(qs) => qs.to_vec(),
+            None => vec![30_u8; sp.len()],
+        };
+        let view = PackSliceView {
+            seq: &sp,
+            quals: Some(&qp),
+        };
+        if let Some((res, spans)) =
+            decompose_branch_with_spans(locus, branch_idx, view, false, scratch)
+        {
+            out.push((sp, qp, res.segment_counts, spans));
+        }
+    }
+    out
+}
+
+fn assemble_segment_consensus_pack(
+    seg_idx: usize,
+    seg: &CompiledSegment,
+    target_n: usize,
+    decomps: &[ReadDecompOwned],
+) -> (Vec<u8>, Vec<u8>, bool) {
+    match seg {
+        CompiledSegment::Repeat { units, .. } | CompiledSegment::Array { units, .. } => {
+            let mut slots = vec![UnitPileupSlot::new(units.len()); target_n];
+            for (sp, qp, seg_cnts, spans) in decomps {
+                let read_n = seg_cnts.get(seg_idx).copied().unwrap_or(0) as usize;
+                for span in spans {
+                    if usize::from(span.seg_idx) != seg_idx {
+                        continue;
+                    }
+                    let ord0 = (span.unit_ord_1based.saturating_sub(1)) as usize;
+                    if let Some(t_slot) = map_read_unit_to_target(ord0, read_n, target_n) {
+                        let s = span.start_byte as usize;
+                        let e = span.end_byte as usize;
+                        if e <= sp.len() && e <= qp.len() {
+                            slots[t_slot].record(
+                                usize::from(span.local_unit_idx),
+                                &sp[s..e],
+                                &qp[s..e],
+                            );
+                        }
+                    }
+                }
+            }
+            let mut s_out = Vec::new();
+            let mut q_out = Vec::new();
+            for slot in &slots {
+                let (us, uq) = slot.consensus(units);
+                s_out.extend_from_slice(&us);
+                q_out.extend_from_slice(&uq);
+            }
+            (s_out, q_out, false)
+        }
+        CompiledSegment::Fixed { seq, .. } => (seq.clone(), vec![40_u8; seq.len()], false),
+        CompiledSegment::Choice { options, .. } => {
+            let best_seq = options
+                .iter()
+                .max_by(|a, b| a.1.total_cmp(&b.1))
+                .map_or_else(Vec::new, |(s, _)| s.clone());
+            let q = vec![40_u8; best_seq.len()];
+            (best_seq, q, false)
+        }
+        CompiledSegment::ReferenceGap { resolved_seq, .. } => {
+            (resolved_seq.clone(), vec![40_u8; resolved_seq.len()], true)
+        }
+    }
+}
+
+/// Builds a motif-guided unit-by-unit consensus sequence for `reads` at `target_units`.
+pub fn build_motif_guided_consensus(
+    locus: &LocusSpec,
+    branch_idx: usize,
+    target_units: u32,
+    reads: &[ConsensusRead<'_>],
+    scratch: &mut DecompScratch,
+) -> Result<ConsensusAllele, CoreError> {
+    let branch = locus.branches.get(branch_idx).ok_or_else(|| {
+        CoreError::InvalidCatalog(format!(
+            "branch_idx {branch_idx} out of bounds for locus '{}'",
+            locus.id
+        ))
+    })?;
+    let decomps = decompose_cluster_reads(locus, branch_idx, reads, scratch);
+    let seg_counts_vec: Vec<Vec<u32>> = decomps.iter().map(|d| d.2.clone()).collect();
+    let seg_targets = allocate_segment_targets(branch, target_units, &seg_counts_vec);
+
+    let mut pack_segs: Vec<(Vec<u8>, bool)> = Vec::with_capacity(branch.segments.len());
+    let mut pack_quals: Vec<Vec<u8>> = Vec::with_capacity(branch.segments.len());
+
+    for (s_i, seg) in branch.segments.iter().enumerate() {
+        let (s_bytes, q_bytes, is_gap) =
+            assemble_segment_consensus_pack(s_i, seg, seg_targets[s_i] as usize, &decomps);
+        pack_segs.push((s_bytes, is_gap));
+        pack_quals.push(q_bytes);
+    }
+
+    let seq_ref_plus = assemble_pack_segments_to_ref_plus(&pack_segs, locus.orientation_flip);
+    let mut quals_ref_plus = Vec::with_capacity(seq_ref_plus.len());
+    if locus.orientation_flip {
+        for (q_seg, (_, is_gap)) in pack_quals.iter().zip(&pack_segs).rev() {
+            if *is_gap {
+                quals_ref_plus.extend_from_slice(q_seg);
+            } else {
+                quals_ref_plus.extend(q_seg.iter().rev().copied());
+            }
+        }
+    } else {
+        for q_seg in &pack_quals {
+            quals_ref_plus.extend_from_slice(q_seg);
+        }
+    }
+    let _ = revcomp_bytes;
+
+    Ok(ConsensusAllele {
+        seq_ref_plus,
+        quals_ref_plus,
+        target_units,
+        supporting_reads: decomps.len(),
+    })
+}

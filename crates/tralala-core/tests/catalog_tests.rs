@@ -1,0 +1,225 @@
+//! Integration tests for `tralala_core::catalog` across all 4 formats and all 71 real packs.
+
+use std::error::Error;
+use std::fs::{self, DirEntry};
+use std::path::Path;
+
+use tralala_core::catalog::{
+    ChromClass, CompiledSegment, Karyotype, load_pack_json, load_pack_json_with_ref,
+    load_packs_from_strs, parse_bed_catalog, parse_eh_catalog, parse_trgt_catalog,
+};
+
+type TestResult = Result<(), Box<dyn Error>>;
+
+const PACKS_DIR: &str = "/home/bernt-popp/development/tralala-sim/packs";
+
+#[test]
+fn load_every_real_pack_on_hg38() -> TestResult {
+    let dir = Path::new(PACKS_DIR);
+    if !dir.exists() {
+        return Ok(());
+    }
+    let mut entries: Vec<DirEntry> = fs::read_dir(dir)?.filter_map(Result::ok).collect();
+    entries.sort_by_key(DirEntry::file_name);
+    assert!(entries.len() >= 70);
+
+    let mut raw_jsons = Vec::with_capacity(entries.len());
+    for entry in entries {
+        let pack_path = entry.path().join("pack.json");
+        if !pack_path.exists() {
+            continue;
+        }
+        let json_str = fs::read_to_string(&pack_path)?;
+        let spec = load_pack_json(&json_str, "hg38")?;
+        assert!(!spec.branches.is_empty(), "empty branches on {}", spec.id);
+        assert_eq!(spec.branches[0].id, "default");
+        assert!(
+            !spec.motifs_ref_oriented.is_empty(),
+            "empty motifs on {}",
+            spec.id
+        );
+        assert!(spec.start0 < spec.end);
+
+        let prob_sum: f64 = spec.branches.iter().map(|b| b.ln_prior.exp()).sum();
+        assert!((prob_sum - 1.0).abs() < 1e-9);
+        raw_jsons.push(json_str);
+    }
+    let batch = load_packs_from_strs(&raw_jsons, "hg38")?;
+    assert!(batch.len() >= 70);
+    Ok(())
+}
+
+#[test]
+fn curated_xylt1_muc1_and_nipa1_invariants() -> TestResult {
+    let dir = Path::new(PACKS_DIR);
+    if !dir.exists() {
+        return Ok(());
+    }
+    // 1. DBQD2_XYLT1: unpatched reference coordinates preserved (15 bp) + 256 bp build patch
+    let xylt1 = load_pack_json(
+        &fs::read_to_string(dir.join("DBQD2_XYLT1/pack.json"))?,
+        "hg38",
+    )?;
+    assert_eq!(xylt1.ref_len_bp(), 15);
+    assert_eq!(xylt1.patches.len(), 1);
+    assert_eq!(xylt1.patches[0].sequence.len(), 256);
+
+    // 2. ADTKD_MUC1: gene orientation on '-' strand => orientation_flip == true, 36 units, dupC
+    let muc1 = load_pack_json(
+        &fs::read_to_string(dir.join("ADTKD_MUC1/pack.json"))?,
+        "hg38",
+    )?;
+    assert!(muc1.orientation_flip);
+    assert_eq!(muc1.primary_motif_len, 60);
+    let unit_count = match &muc1.branches[0].segments[0] {
+        CompiledSegment::Repeat { units, .. } => units.len(),
+        _ => 0,
+    };
+    assert_eq!(unit_count, 36);
+    let dup_c = muc1
+        .variants
+        .iter()
+        .find(|v| v.id == "dupC")
+        .ok_or("missing dupC variant")?;
+    assert_eq!(dup_c.net_len, 1);
+    assert!(muc1.is_pathogenic_variant(dup_c, 5));
+
+    // 3. ALS_NIPA1 on hg19: build.reverse == true => orientation_flip == true, ref motif == CGC
+    let nipa1 = load_pack_json(
+        &fs::read_to_string(dir.join("ALS_NIPA1/pack.json"))?,
+        "hg19",
+    )?;
+    assert!(nipa1.orientation_flip);
+    assert_eq!(nipa1.motifs_ref_oriented, vec![b"CGC".to_vec()]);
+    Ok(())
+}
+
+#[test]
+fn curated_tbp_htt_and_arx_invariants() -> TestResult {
+    let dir = Path::new(PACKS_DIR);
+    if !dir.exists() {
+        return Ok(());
+    }
+    // 4. SCA17_TBP: counted fixed spacers contribute counted_units
+    let tbp = load_pack_json(
+        &fs::read_to_string(dir.join("SCA17_TBP/pack.json"))?,
+        "hg38",
+    )?;
+    let fixed_counted: u32 = tbp.branches[0]
+        .segments
+        .iter()
+        .filter_map(|s| match s {
+            CompiledSegment::Fixed { counted_units, .. } => Some(*counted_units),
+            _ => None,
+        })
+        .sum();
+    assert!(fixed_counted >= 4);
+
+    // 5. HD_HTT: zero-weight loss_of_interruption floored >= 1e-4 so ln_prior is finite
+    let htt = load_pack_json(&fs::read_to_string(dir.join("HD_HTT/pack.json"))?, "hg38")?;
+    let loi = htt
+        .branches
+        .iter()
+        .find(|b| b.id == "loss_of_interruption")
+        .ok_or("missing loss_of_interruption")?;
+    assert!(loi.ln_prior.is_finite());
+
+    // 6. REGION_ARX: ReferenceGap resolves cleanly without reverse-complementing
+    let arx_str = fs::read_to_string(dir.join("REGION_ARX/pack.json"))?;
+    let mut arx = load_pack_json_with_ref(&arx_str, "hg38", None)?;
+    assert_eq!(arx.chrom_class, ChromClass::X);
+    let gap_end = arx.branches[0]
+        .segments
+        .iter()
+        .filter_map(|s| match s {
+            CompiledSegment::ReferenceGap { end, .. } => Some(*end),
+            _ => None,
+        })
+        .max()
+        .ok_or("missing ReferenceGap on ARX")?;
+    let end_usize = usize::try_from(gap_end)?;
+    let mut fake_chrx = vec![b'A'; end_usize + 64];
+    fake_chrx[(end_usize - 4)..end_usize].copy_from_slice(b"TGCA");
+    arx.resolve_reference_gaps(&fake_chrx)?;
+    Ok(())
+}
+
+#[test]
+fn karyotype_ploidy_all_six_sexes() {
+    assert_eq!(ChromClass::Autosome.ploidy_for_sex(Karyotype::X0), 2);
+    assert_eq!(ChromClass::X.ploidy_for_sex(Karyotype::Xy), 1);
+    assert_eq!(ChromClass::X.ploidy_for_sex(Karyotype::Xx), 2);
+    assert_eq!(ChromClass::X.ploidy_for_sex(Karyotype::Xxx), 3);
+    assert_eq!(ChromClass::Y.ploidy_for_sex(Karyotype::Xx), 0);
+    assert_eq!(ChromClass::Y.ploidy_for_sex(Karyotype::Xxy), 1);
+    assert_eq!(ChromClass::Y.ploidy_for_sex(Karyotype::Xyy), 2);
+    assert_eq!(ChromClass::Mt.ploidy_for_sex(Karyotype::Xx), 1);
+}
+
+#[test]
+fn trgt_eh_and_bed_catalog_parsers() -> TestResult {
+    let trgt_txt = "\
+chr4\t3074876\t3074933\tID=HTT;MOTIFS=CAG,CCG;STRUC=(CAG)nCAACAGCCGCCA(CCG)n
+chr9\t27573528\t27573546\tID=C9ORF72;MOTIFS=GGCCCC;STRUC=<TR>
+";
+    let trgt = parse_trgt_catalog(trgt_txt)?;
+    assert_eq!(trgt.len(), 2);
+    assert_eq!(trgt[0].branches.len(), 2);
+    assert_eq!(trgt[0].branches[1].id, "spacer_lost");
+
+    let eh_json = r#"[
+      {
+        "LocusId": "ARX",
+        "LocusStructure": "(GCN)*",
+        "ReferenceRegion": "chrX:25013649-25013697",
+        "OfftargetRegions": ["chr2:1000-1100"]
+      },
+      {
+        "LocusId": "HTT",
+        "LocusStructure": "(CAG)*CAACAG(CCG)*",
+        "ReferenceRegion": ["chr4:3074876-3074933", "chr4:3074939-3074966"],
+        "VariantId": ["HTT_CAG", "HTT_CCG"]
+      }
+    ]"#;
+    let eh = parse_eh_catalog(eh_json)?;
+    assert_eq!(eh.len(), 2);
+    assert_eq!(eh[0].motifs_ref_oriented.len(), 4);
+    assert_eq!(eh[0].paralogs.len(), 1);
+    assert_eq!(eh[1].start0, 3_074_876);
+    assert_eq!(eh[1].end, 3_074_966);
+
+    let bed_txt = "\
+chr1\t100\t130
+chr2\t200\t260\tCAG
+chr3\t300\t350\tATXN\tCTG
+chrX\t400\t460\tFMR1\tCGG\t+
+";
+    let bed = parse_bed_catalog(bed_txt)?;
+    assert_eq!(bed.len(), 4);
+    assert_eq!(bed[1].motifs_ref_oriented, vec![b"CAG".to_vec()]);
+    assert_eq!(bed[2].id, "ATXN");
+    assert_eq!(bed[3].chrom_class, ChromClass::X);
+    Ok(())
+}
+
+#[test]
+fn malformed_catalog_inputs_return_errors() {
+    assert!(load_pack_json("{not json", "hg38").is_err());
+    let missing_build = r#"{
+      "schema": "tralala-locus-pack/1",
+      "id": "X",
+      "chrom_class": "autosome",
+      "unit_orientation": "reference",
+      "identity": {},
+      "builds": { "hg38": { "chrom": "chr1", "start0": 10, "end": 20 } },
+      "units": { "U": "CAG" },
+      "segments": [{ "id": "b", "kind": "fixed", "sequence": "CAG" }]
+    }"#;
+    assert!(load_pack_json(missing_build, "t2t").is_err());
+    assert!(parse_trgt_catalog("chr1\t200\t100\tID=BAD;MOTIFS=CAG;STRUC=(CAG)n").is_err());
+    assert!(
+        parse_eh_catalog(r#"[{"LocusId":"X","LocusStructure":"()","ReferenceRegion":"chr1:1-9"}]"#)
+            .is_err()
+    );
+    assert!(parse_bed_catalog("chr1\t50\n").is_err());
+}
