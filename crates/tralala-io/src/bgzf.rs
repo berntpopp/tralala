@@ -129,19 +129,18 @@ impl<R: Read> BgzfReader<R> {
     /// across arbitrarily many `BGZF` blocks (including `> 1 MiB` long-read `BAM` records).
     pub fn read_exact_into(&mut self, dst: &mut Vec<u8>, len: usize) -> Result<(), IoError> {
         dst.clear();
-        dst.resize(len, 0);
-        let mut written = 0_usize;
-        while written < len {
+        dst.reserve(len.min(MAX_BGZF_BLOCK_UNCOMPRESSED));
+        while dst.len() < len {
             let chunk = self.fill_uncompressed_slice()?;
             if chunk.is_empty() {
                 return Err(IoError::InvalidBgzf(format!(
-                    "unexpected BGZF EOF after {written} of {len} requested bytes"
+                    "unexpected BGZF EOF after {} of {len} requested bytes",
+                    dst.len()
                 )));
             }
-            let take = chunk.len().min(len - written);
-            dst[written..(written + take)].copy_from_slice(&chunk[..take]);
+            let take = chunk.len().min(len - dst.len());
+            dst.extend_from_slice(&chunk[..take]);
             self.consume_uncompressed(take);
-            written += take;
         }
         Ok(())
     }
@@ -212,12 +211,10 @@ impl<R: Read> BgzfReader<R> {
             self.next_block_offset = self.stream_pos;
             self.block_len = isize_len;
             self.pos_in_block = 0;
+            self.saw_eof_marker = isize_len == 0 && total_block_size == BGZF_EOF_BLOCK.len();
 
-            if isize_len == 0 {
-                self.saw_eof_marker = true;
-                if skip_empty {
-                    continue;
-                }
+            if isize_len == 0 && skip_empty {
+                continue;
             }
             return Ok(());
         }
@@ -343,16 +340,17 @@ impl<R: Read + Seek> BgzfReader<R> {
         self.block_len = 0;
         self.pos_in_block = 0;
         self.at_eof = false;
+        self.saw_eof_marker = false;
 
         self.load_next_block(false)?;
         if self.at_eof {
-            return if uoff == 0 {
-                Ok(())
-            } else {
-                Err(IoError::InvalidBgzf(format!(
+            if uoff != 0 {
+                return Err(IoError::InvalidBgzf(format!(
                     "cannot seek to non-zero uncompressed offset {uoff} at physical EOF"
-                )))
-            };
+                )));
+            }
+            self.saw_eof_marker = self.has_eof_marker_before(block_off)?;
+            return Ok(());
         }
         if uoff > self.block_len {
             return Err(IoError::InvalidBgzf(format!(
@@ -367,6 +365,17 @@ impl<R: Read + Seek> BgzfReader<R> {
             self.pos_in_block = uoff;
         }
         Ok(())
+    }
+
+    fn has_eof_marker_before(&mut self, eof_pos: u64) -> Result<bool, IoError> {
+        let marker_len = BGZF_EOF_BLOCK.len() as u64;
+        if eof_pos < marker_len {
+            return Ok(false);
+        }
+        self.inner.seek(SeekFrom::Start(eof_pos - marker_len))?;
+        let mut tail = [0_u8; BGZF_EOF_BLOCK.len()];
+        let got = read_full_or_eof(&mut self.inner, &mut tail)?;
+        Ok(got == BGZF_EOF_BLOCK.len() && tail == BGZF_EOF_BLOCK)
     }
 }
 
@@ -388,7 +397,7 @@ impl<R: Read> Read for BgzfReader<R> {
     }
 }
 
-fn read_full_or_eof<R: Read>(reader: &mut R, buf: &mut [u8]) -> Result<usize, IoError> {
+pub(crate) fn read_full_or_eof<R: Read>(reader: &mut R, buf: &mut [u8]) -> Result<usize, IoError> {
     let mut read_total = 0_usize;
     while read_total < buf.len() {
         match reader.read(&mut buf[read_total..]) {
@@ -605,9 +614,34 @@ mod tests {
         assert_eq!(reader.read_u32_le_or_eof().unwrap(), None);
         assert!(reader.saw_eof_marker());
 
-        // Corrupt a payload byte -> CRC32 / deflate verification must fail!
-        compressed[25] ^= 0xFF;
-        let mut bad_reader = BgzfReader::new(Cursor::new(compressed));
+        // Corrupt a payload byte -> deflate verification must fail!
+        let mut bad_deflate = compressed.clone();
+        bad_deflate[25] ^= 0xFF;
+        let mut bad_reader = BgzfReader::new(Cursor::new(bad_deflate));
         assert!(bad_reader.read_exact_into(&mut out, payload.len()).is_err());
+
+        // Corrupt the 4-byte CRC32 trailer of a valid single block -> CRC32 check itself must fail!
+        let mut single_blk = Vec::new();
+        let blk_len = write_bgzf_block(&mut single_blk, b"ACGTACGTACGTACGT").unwrap();
+        single_blk.extend_from_slice(&BGZF_EOF_BLOCK);
+        single_blk[blk_len - 8] ^= 0x01;
+        let mut crc_reader = BgzfReader::new(Cursor::new(single_blk));
+        let crc_err = crc_reader.read_exact_into(&mut out, 16).unwrap_err();
+        assert!(crc_err.to_string().contains("CRC32 mismatch"));
+    }
+
+    #[test]
+    fn saw_eof_marker_tracks_only_trailing_empty_eof_block() {
+        let mut truncated_after_middle_empty = Vec::new();
+        write_bgzf_block(&mut truncated_after_middle_empty, b"HEAD").unwrap();
+        truncated_after_middle_empty.extend_from_slice(&BGZF_EOF_BLOCK);
+        write_bgzf_block(&mut truncated_after_middle_empty, b"TAIL").unwrap();
+
+        let mut reader = BgzfReader::new(Cursor::new(truncated_after_middle_empty));
+        let mut buf = Vec::new();
+        reader.read_exact_into(&mut buf, 8).unwrap();
+        assert_eq!(buf, b"HEADTAIL");
+        assert_eq!(reader.read_u32_le_or_eof().unwrap(), None);
+        assert!(!reader.saw_eof_marker());
     }
 }

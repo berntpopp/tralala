@@ -14,6 +14,9 @@ pub use reader::{BamIndexedReader, BamStreamReader, encode_bam_header, encode_ba
 
 const BAM_NIBBLE_TO_ACGTN: [u8; 16] = *b"NACNGNNNTNNNNNNN";
 pub(crate) const FIXED_RECORD_HEADER_BYTES: usize = 32;
+/// Maximum accepted `BAM` record or `SAM` header block size (`256 MiB`) to prevent corrupt-file OOM.
+pub const MAX_BAM_BLOCK_SIZE: u32 = 1 << 28;
+const MAX_HEADER_PREALLOC: usize = 1 << 16;
 
 /// Reference contig entry from the `BAM` binary reference dictionary.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -29,6 +32,7 @@ pub struct BamContig {
 pub struct BamHeader {
     sam_text: String,
     sample_name: Option<String>,
+    platform_hint: Option<&'static str>,
     contigs: Vec<BamContig>,
     by_name: FxHashMap<String, usize>,
 }
@@ -46,16 +50,27 @@ impl BamHeader {
             )));
         }
         let l_text = read_nonneg_len(reader, "BAM l_text")?;
-        let mut raw_text = vec![0_u8; l_text];
-        reader.read_exact(&mut raw_text)?;
+        if l_text > MAX_BAM_BLOCK_SIZE as usize {
+            return Err(IoError::InvalidBam(format!(
+                "BAM l_text ({l_text}) exceeds maximum {MAX_BAM_BLOCK_SIZE}"
+            )));
+        }
+        let mut raw_text = Vec::with_capacity(l_text.min(MAX_HEADER_PREALLOC));
+        reader.take(l_text as u64).read_to_end(&mut raw_text)?;
+        if raw_text.len() != l_text {
+            return Err(IoError::InvalidBam(
+                "unexpected EOF reading BAM SAM header text".to_owned(),
+            ));
+        }
         while raw_text.last() == Some(&0) {
             raw_text.pop();
         }
         let sam_text = String::from_utf8_lossy(&raw_text).into_owned();
-        let sample_name = parse_rg_sample_name(&sam_text);
+        let sample_name = aux::parse_rg_sample_name(&sam_text);
+        let platform_hint = aux::parse_platform_hint(&sam_text);
 
         let n_ref = read_nonneg_len(reader, "BAM n_ref")?;
-        let mut contigs = Vec::with_capacity(n_ref);
+        let mut contigs = Vec::with_capacity(n_ref.min(MAX_HEADER_PREALLOC));
         let mut by_name = FxHashMap::default();
         for idx in 0..n_ref {
             let contig = read_bam_contig(reader)?;
@@ -65,6 +80,7 @@ impl BamHeader {
         Ok(Self {
             sam_text,
             sample_name,
+            platform_hint,
             contigs,
             by_name,
         })
@@ -82,6 +98,13 @@ impl BamHeader {
     #[must_use]
     pub fn sample_name(&self) -> Option<&str> {
         self.sample_name.as_deref()
+    }
+
+    /// Sequencing platform hint (`"ont"`, `"hifi"`, `"pacbio"`, or `"sr"`) inferred from `@RG`/`@PG`.
+    #[inline]
+    #[must_use]
+    pub const fn platform_hint(&self) -> Option<&'static str> {
+        self.platform_hint
     }
 
     /// Ordered binary reference contigs.
@@ -126,13 +149,18 @@ fn read_nonneg_len<R: Read>(reader: &mut R, label: &str) -> Result<usize, IoErro
 
 fn read_bam_contig<R: Read>(reader: &mut R) -> Result<BamContig, IoError> {
     let l_name = read_nonneg_len(reader, "BAM l_name")?;
-    if l_name == 0 {
+    if l_name == 0 || l_name > MAX_HEADER_PREALLOC {
+        return Err(IoError::InvalidBam(format!(
+            "invalid BAM contig name length {l_name}"
+        )));
+    }
+    let mut name_buf = Vec::with_capacity(l_name);
+    reader.take(l_name as u64).read_to_end(&mut name_buf)?;
+    if name_buf.len() != l_name {
         return Err(IoError::InvalidBam(
-            "zero-length BAM contig name".to_owned(),
+            "unexpected EOF reading BAM contig name".to_owned(),
         ));
     }
-    let mut name_buf = vec![0_u8; l_name];
-    reader.read_exact(&mut name_buf)?;
     while name_buf.last() == Some(&0) {
         name_buf.pop();
     }
@@ -142,23 +170,6 @@ fn read_bam_contig<R: Read>(reader: &mut R) -> Result<BamContig, IoError> {
     reader.read_exact(&mut len_bytes)?;
     let len = u64::from(u32::from_le_bytes(len_bytes));
     Ok(BamContig { name, len })
-}
-
-fn parse_rg_sample_name(sam_text: &str) -> Option<String> {
-    for line in sam_text.lines() {
-        let trimmed = line.trim_end_matches('\r');
-        if !trimmed.starts_with("@RG\t") {
-            continue;
-        }
-        for field in trimmed.split('\t').skip(1) {
-            if let Some(sm) = field.strip_prefix("SM:")
-                && !sm.is_empty()
-            {
-                return Some(sm.to_owned());
-            }
-        }
-    }
-    None
 }
 
 /// `BAM` `CIGAR` operation kind (`MIDNSHP=X`).
@@ -394,8 +405,14 @@ pub struct BamRecord {
     pub has_sa: bool,
     /// Raw `SA:Z` split-alignment string, if present.
     pub sa_tag: Option<String>,
+    /// Optional `dx:i` duplex code (`1` = duplex, `0` = simplex, `-1` = simplex parent of duplex).
+    pub dx: Option<i32>,
     /// Mean `CpG` 5mC modification probability in `[0.0, 1.0]` parsed from `MM`/`ML`.
     pub mean_cpg_methylation: Option<f32>,
+    /// Reusable validated `MM` auxiliary string bytes for windowed `CpG` methylation queries.
+    pub mm_raw: Vec<u8>,
+    /// Reusable validated `ML` auxiliary probability bytes (`0..=255`) for windowed `CpG` queries.
+    pub ml_raw: Vec<u8>,
 }
 
 impl BamRecord {
@@ -489,6 +506,52 @@ impl BamRecord {
         (self.flag & 0x800) != 0
     }
 
+    /// Optional `dx:i` duplex tag (`1` = duplex, `0` = simplex, `-1` = simplex parent of duplex).
+    #[inline]
+    #[must_use]
+    pub const fn duplex_code(&self) -> Option<i32> {
+        self.dx
+    }
+
+    /// Mean `CpG` 5mC modification probability in `[0.0, 1.0]` across `[0, seq.len())`.
+    #[inline]
+    #[must_use]
+    pub fn cpg_methylation_mean(&self) -> Option<f32> {
+        self.cpg_methylation_in_query_range(0, self.seq.len())
+            .map(|(mean, _)| mean)
+    }
+
+    /// Computes `(mean_5mc_prob, methylated_cpg_fraction_gt_0_5)` restricted to `CpG`s in `[q_start, q_end)`.
+    #[must_use]
+    pub fn cpg_methylation_in_query_range(
+        &self,
+        q_start: usize,
+        q_end: usize,
+    ) -> Option<(f32, f32)> {
+        let clamped_end = q_end.min(self.seq.len());
+        if !self.mm_raw.is_empty() {
+            if q_start >= clamped_end {
+                return None;
+            }
+            let mm_str = std::str::from_utf8(&self.mm_raw).ok()?;
+            return aux::compute_cpg_methylation_in_range(
+                &self.seq,
+                self.is_reverse(),
+                mm_str,
+                &self.ml_raw,
+                (q_start, clamped_end),
+            );
+        }
+        if q_start == 0
+            && q_end >= self.seq.len()
+            && let Some(mean) = self.mean_cpg_methylation
+        {
+            let frac = if mean > 0.5 { 1.0 } else { 0.0 };
+            return Some((mean, frac));
+        }
+        None
+    }
+
     pub(crate) fn decode_from_block(
         &mut self,
         raw: &[u8],
@@ -518,19 +581,7 @@ impl BamRecord {
         self.tlen = le_i32(raw, 28);
 
         let aux_start = decode_variable_fields(self, raw, l_read_name, n_cigar_op, l_seq)?;
-        let decoded = aux::decode_aux_block(
-            &raw[aux_start..],
-            &self.seq,
-            self.is_reverse(),
-            &mut self.cigar,
-        )?;
-        self.hp = decoded.hp;
-        self.rq = decoded.rq;
-        self.nm = decoded.nm;
-        self.has_sa = decoded.has_sa;
-        self.sa_tag = decoded.sa_tag;
-        self.mean_cpg_methylation = decoded.mean_cpg_methylation;
-        Ok(())
+        aux::decode_aux_block(&raw[aux_start..], self)
     }
 }
 
@@ -588,7 +639,7 @@ fn decode_bam_seq(packed: &[u8], l_seq: usize, out: &mut Vec<u8>) {
 }
 
 #[inline]
-fn le_i32(buf: &[u8], offset: usize) -> i32 {
+pub(crate) fn le_i32(buf: &[u8], offset: usize) -> i32 {
     i32::from_le_bytes([
         buf[offset],
         buf[offset + 1],
