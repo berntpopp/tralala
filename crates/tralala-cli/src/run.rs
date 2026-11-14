@@ -13,7 +13,7 @@ use tralala_core::genotype::{
     GenotypeConfig, LocusCall, LocusHarvestInput, TechMode, deconvolve_global_irr_pool,
     genotype_locus_with_irr_alloc,
 };
-use tralala_core::vcf::{write_json_report, write_tsv_report, write_vcf};
+use tralala_core::vcf::{write_json_report_with_contigs, write_tsv_report, write_vcf};
 use tralala_io::fasta::IndexedFasta;
 use tralala_io::harvest::{
     HarvestedDataset, harvest_bam_loci, harvest_fastq_loci, profile_bam_file,
@@ -260,7 +260,8 @@ fn emit_call_outputs<W: Write>(
         let file = File::create(json_path)
             .map_err(|e| format!("failed creating JSON '{}': {e}", json_path.display()))?;
         let mut bw = BufWriter::with_capacity(OUT_BUF_BYTES, file);
-        write_json_report(&mut bw, sample_name, calls).map_err(|e| e.to_string())?;
+        write_json_report_with_contigs(&mut bw, sample_name, contigs, calls)
+            .map_err(|e| e.to_string())?;
         bw.flush().map_err(|e| e.to_string())?;
     }
 
