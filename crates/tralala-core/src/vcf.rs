@@ -197,13 +197,43 @@ fn build_info_field(call: &LocusCall, alleles: &[CalledAllele]) -> String {
     }
     if let Some(fs) = &call.frameshift {
         info.push_str(";FS_VAR=");
-        info.push_str(&sanitize_vcf_token(&fs.variant_name));
+        info.push_str(&sanitize_fs_token(&fs.variant_name));
     }
     info
 }
 
-fn build_sample_field(call: &LocusCall, alleles: &[CalledAllele], gt: &str) -> String {
-    let al = alleles
+fn sanitize_fs_token(raw: &str) -> String {
+    raw.chars()
+        .map(|ch| match ch {
+            ';' | ':' | '|' | '\t' | '\n' | '\r' | ' ' => '_',
+            other => other,
+        })
+        .collect()
+}
+
+fn format_sanitized_fs(fs: Option<&FrameshiftCall>) -> String {
+    fs.map_or_else(
+        || ".".to_owned(),
+        |f| {
+            format!(
+                "{}|{}|{}",
+                sanitize_fs_token(&f.variant_name),
+                f.mut_count,
+                f.wt_count
+            )
+        },
+    )
+}
+
+struct FormattedAlleleStrings {
+    al_bp: String,
+    mc: String,
+    copy_str: String,
+    ci_str: String,
+}
+
+fn format_allele_strings(alleles: &[CalledAllele]) -> FormattedAlleleStrings {
+    let al_bp = alleles
         .iter()
         .map(|a| a.allele_bp.to_string())
         .collect::<Vec<_>>()
@@ -233,15 +263,25 @@ fn build_sample_field(call: &LocusCall, alleles: &[CalledAllele], gt: &str) -> S
         .map(|a| format!("{}-{}", a.ci_lo.min(a.repcn), a.ci_hi.max(a.repcn)))
         .collect::<Vec<_>>()
         .join("/");
+    FormattedAlleleStrings {
+        al_bp,
+        mc,
+        copy_str,
+        ci_str,
+    }
+}
+
+fn build_sample_field(call: &LocusCall, alleles: &[CalledAllele], gt: &str) -> String {
+    let fmt = format_allele_strings(alleles);
     let gq = call.gq.min(99);
     let ap = format_optional_floats(alleles, 3, |a| a.purity);
     let som_sd = format_optional_floats(alleles, 2, |a| a.somatic_sd);
     let meth = format_optional_floats(alleles, 3, |a| a.cpg_meth);
-    let fs = call
-        .frameshift
-        .as_ref()
-        .map_or_else(|| ".".to_owned(), FrameshiftCall::format_vcf_fs);
-    format!("{gt}:{al}:{mc}:{copy_str}:{ci_str}:{gq}:{ap}:{som_sd}:{meth}:{fs}")
+    let fs = format_sanitized_fs(call.frameshift.as_ref());
+    format!(
+        "{gt}:{}:{}:{}:{}:{gq}:{ap}:{som_sd}:{meth}:{fs}",
+        fmt.al_bp, fmt.mc, fmt.copy_str, fmt.ci_str
+    )
 }
 
 /// Writes sorted, deterministic `VCFv4.2` records (`bench.py` drop-in compatible) into `writer`.
@@ -257,6 +297,7 @@ pub fn write_vcf<W: Write>(
 
     for idx in order {
         let call = &calls[idx];
+        let id_col = sanitize_vcf_token(&call.locus_id);
         let ref_col = if call.ref_bases.is_empty() {
             "N".to_owned()
         } else {
@@ -266,8 +307,8 @@ pub fn write_vcf<W: Write>(
             let info = build_info_field(call, &[]);
             writeln!(
                 writer,
-                "{}\t{}\t{}\t{ref_col}\t.\t.\tPASS\t{info}\t{VCF_FORMAT_KEYS}\t.:.:.:.:.:.:.:.:.:.",
-                call.chrom, call.pos_1based, call.locus_id
+                "{}\t{}\t{id_col}\t{ref_col}\t.\t.\tPASS\t{info}\t{VCF_FORMAT_KEYS}\t.:.:.:.:.:.:.:.:.:.",
+                call.chrom, call.pos_1based
             )
             .map_err(|e| io_to_core(&e))?;
             continue;
@@ -279,8 +320,8 @@ pub fn write_vcf<W: Write>(
         let sample = build_sample_field(call, &sorted_alleles, &gt);
         writeln!(
             writer,
-            "{}\t{}\t{}\t{ref_col}\t{alt_col}\t.\tPASS\t{info}\t{VCF_FORMAT_KEYS}\t{sample}",
-            call.chrom, call.pos_1based, call.locus_id
+            "{}\t{}\t{id_col}\t{ref_col}\t{alt_col}\t.\tPASS\t{info}\t{VCF_FORMAT_KEYS}\t{sample}",
+            call.chrom, call.pos_1based
         )
         .map_err(|e| io_to_core(&e))?;
     }
@@ -325,13 +366,14 @@ struct JsonSampleReport<'a> {
     loci: Vec<JsonLocusView<'a>>,
 }
 
-/// Writes a human-readable structured `JSON` diagnostic report for `calls` into `writer`.
-pub fn write_json_report<W: Write>(
+/// Writes a human-readable structured `JSON` diagnostic report sorted by `contigs` into `writer`.
+pub fn write_json_report_with_contigs<W: Write>(
     writer: &mut W,
     sample_name: &str,
+    contigs: &[(String, u64)],
     calls: &[LocusCall],
 ) -> Result<(), CoreError> {
-    let order = sorted_call_indices(calls, &[]);
+    let order = sorted_call_indices(calls, contigs);
     let mut loci_views = Vec::with_capacity(calls.len());
     for idx in order {
         let c = &calls[idx];
@@ -384,6 +426,15 @@ pub fn write_json_report<W: Write>(
     writeln!(writer).map_err(|e| io_to_core(&e))
 }
 
+/// Writes a human-readable structured `JSON` diagnostic report for `calls` into `writer`.
+pub fn write_json_report<W: Write>(
+    writer: &mut W,
+    sample_name: &str,
+    calls: &[LocusCall],
+) -> Result<(), CoreError> {
+    write_json_report_with_contigs(writer, sample_name, &[], calls)
+}
+
 const TSV_HEADER: &str = "sample\tlocus\tchrom\tpos\tend\tmotifs\tploidy\tgt\trepcn\trepci\tal_bp\tmc\tclass\tgq\tridge\tfs\tenclosing\tspanning\tanchored_irr\tpaired_irr\tcensored_long";
 
 /// Writes a deterministic per-locus summary `TSV` table into `writer`.
@@ -409,15 +460,12 @@ pub fn write_tsv_report<W: Write>(
         let mut alleles = call.alleles.clone();
         sort_coupled_alleles(&mut alleles);
         let (_, gt, copy_str, ci_str, al_bp, mc, classes) = format_tsv_alleles(call, &alleles);
-        let fs = call
-            .frameshift
-            .as_ref()
-            .map_or_else(|| ".".to_owned(), FrameshiftCall::format_vcf_fs);
+        let fs = format_sanitized_fs(call.frameshift.as_ref());
         let rc = &call.read_counts;
+        let id_col = sanitize_vcf_token(&call.locus_id);
         writeln!(
             writer,
-            "{sample_name}\t{}\t{}\t{}\t{}\t{motifs}\t{}\t{gt}\t{copy_str}\t{ci_str}\t{al_bp}\t{mc}\t{classes}\t{}\t{}\t{fs}\t{}\t{}\t{}\t{}\t{}",
-            call.locus_id,
+            "{sample_name}\t{id_col}\t{}\t{}\t{}\t{motifs}\t{}\t{gt}\t{copy_str}\t{ci_str}\t{al_bp}\t{mc}\t{classes}\t{}\t{}\t{fs}\t{}\t{}\t{}\t{}\t{}",
             call.chrom,
             call.pos_1based,
             call.end_1based,
@@ -451,40 +499,19 @@ fn format_tsv_alleles(call: &LocusCall, alleles: &[CalledAllele]) -> TsvAlleleCo
         );
     }
     let (alt, gt) = build_alleles_and_gt(call, alleles);
-    let copy_str = alleles
-        .iter()
-        .map(|a| a.repcn.to_string())
-        .collect::<Vec<_>>()
-        .join("/");
-    let ci_str = alleles
-        .iter()
-        .map(|a| format!("{}-{}", a.ci_lo.min(a.repcn), a.ci_hi.max(a.repcn)))
-        .collect::<Vec<_>>()
-        .join("/");
-    let al_bp = alleles
-        .iter()
-        .map(|a| a.allele_bp.to_string())
-        .collect::<Vec<_>>()
-        .join(",");
-    let mc = alleles
-        .iter()
-        .map(|a| {
-            if a.motif_counts.is_empty() {
-                a.repcn.to_string()
-            } else {
-                a.motif_counts
-                    .iter()
-                    .map(u32::to_string)
-                    .collect::<Vec<_>>()
-                    .join("_")
-            }
-        })
-        .collect::<Vec<_>>()
-        .join(",");
+    let fmt = format_allele_strings(alleles);
     let classes = alleles
         .iter()
-        .map(|a| a.branch_id.as_str())
+        .map(|a| sanitize_vcf_token(&a.branch_id))
         .collect::<Vec<_>>()
         .join(",");
-    (alt, gt, copy_str, ci_str, al_bp, mc, classes)
+    (
+        alt,
+        gt,
+        fmt.copy_str,
+        fmt.ci_str,
+        fmt.al_bp,
+        fmt.mc,
+        classes,
+    )
 }
