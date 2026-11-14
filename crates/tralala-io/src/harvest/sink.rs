@@ -3,19 +3,61 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use rustc_hash::{FxHashMap, FxHashSet};
-use tralala_core::catalog::LocusSpec;
+use tralala_core::catalog::{CompiledSegment, LocusSpec};
 use tralala_core::genotype::{GlobalIrrPool, RawReadRecord};
 use tralala_core::num::usize_to_f64;
+use tralala_core::seq::{canonical_motif, for_each_canonical_kmer, revcomp_bytes};
 
-use crate::bam::BamIndexedReader;
+use crate::bam::{BamIndexedReader, BamRecord, parse_illumina_coords};
 use crate::error::IoError;
 use crate::harvest::bam_convert::bam_record_to_raw;
 
 const SINK_WINDOW_PAD_BP: u64 = 1_000;
 const COALESCE_GAP_BP: u64 = 2_048;
 const OPTICAL_DIST_SQ_MAX: i64 = 2_500 * 2_500;
-const PURE_IRR_MIN_PURITY: f64 = 0.85;
+pub(crate) const PURE_IRR_MIN_PURITY: f64 = 0.85;
 const ANCHOR_IRR_MIN_PURITY: f64 = 0.80;
+const VNTR_KMER_LEN: usize = 12;
+const MAX_VNTR_DIMER_UNITS: usize = 64;
+pub(crate) const MAX_PENDING_MATES: usize = 262_144;
+
+/// Precompiled multi-unit / long-motif `VNTR` 12-mer set keyed to a locus canonical motif.
+#[derive(Debug, Clone)]
+pub struct VntrKmerEntry {
+    /// Representative canonical motif (`locus.canonical_motifs`) for `GlobalIrrPool` accounting.
+    pub canon_motif: Vec<u8>,
+    /// Sorted deduplicated 2-bit canonical 12-mers (`u32`) across units and unit-pair dimers.
+    pub kmers12: Vec<u32>,
+}
+
+/// Precompiled catalog motif table combining cyclic `STR` triples and `VNTR` 12-mer sets.
+#[derive(Debug, Clone, Default)]
+pub struct CatalogMotifTable {
+    /// Deduplicated `(canonical, forward, revcomp)` cyclic motif lookup triples.
+    pub cyclic_motifs: Vec<(Vec<u8>, Vec<u8>, Vec<u8>)>,
+    /// Multi-unit or `> 12 bp` `VNTR` 12-mer base-coverage entries.
+    pub vntr_entries: Vec<VntrKmerEntry>,
+}
+
+impl CatalogMotifTable {
+    /// Returns `true` when neither cyclic motifs nor `VNTR` entries are present.
+    #[inline]
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.cyclic_motifs.is_empty() && self.vntr_entries.is_empty()
+    }
+}
+
+/// Inserts `(key, val)` into `map` while capping `map.len()` at `MAX_PENDING_MATES` (`262_144`).
+pub(crate) fn insert_bounded_pending<V>(map: &mut FxHashMap<Vec<u8>, V>, key: Vec<u8>, val: V) {
+    if map.len() >= MAX_PENDING_MATES
+        && !map.contains_key(key.as_slice())
+        && let Some(victim) = map.keys().next().cloned()
+    {
+        map.remove(&victim);
+    }
+    map.insert(key, val);
+}
 
 /// Sorts and merges overlapping or nearby (`<= gap_bp`) half-open intervals `[start0, end)`.
 #[must_use]
@@ -39,11 +81,11 @@ pub fn coalesce_genomic_intervals(raw: &[(u64, u64)], gap_bp: u64) -> Vec<(u64, 
     merged
 }
 
-/// Evaluates best cyclic motif purity of `seq` (`+` or `-` orientation) across `motifs` (`(canon, fwd, rev)`).
+/// Evaluates best repeat purity of `seq` across cyclic `STR` motifs and `VNTR` 12-mer dimers.
 #[must_use]
 pub fn best_catalog_motif_purity<'a>(
     seq: &[u8],
-    motif_table: &'a [(Vec<u8>, Vec<u8>, Vec<u8>)],
+    motif_table: &'a CatalogMotifTable,
 ) -> Option<(&'a [u8], f64)> {
     if seq.len() < 24 {
         return None;
@@ -51,12 +93,18 @@ pub fn best_catalog_motif_purity<'a>(
     let denom = usize_to_f64(seq.len());
     let mut best: Option<(&'a [u8], f64)> = None;
 
-    for (canon, fwd, rev) in motif_table {
-        let p_fwd = cyclic_purity(seq, fwd, denom);
-        let p_rev = cyclic_purity(seq, rev, denom);
-        let pur = p_fwd.max(p_rev);
+    for (canon, fwd, rev) in &motif_table.cyclic_motifs {
+        let pur = cyclic_purity(seq, fwd, denom).max(cyclic_purity(seq, rev, denom));
         if best.is_none_or(|(_, b)| pur > b) {
             best = Some((canon.as_slice(), pur));
+        }
+    }
+    if best.is_none_or(|(_, b)| b < PURE_IRR_MIN_PURITY) {
+        for entry in &motif_table.vntr_entries {
+            let cov = vntr_12mer_coverage(seq, &entry.kmers12);
+            if cov >= ANCHOR_IRR_MIN_PURITY && best.is_none_or(|(_, b)| cov > b) {
+                best = Some((entry.canon_motif.as_slice(), cov));
+            }
         }
     }
     best
@@ -80,24 +128,158 @@ fn cyclic_purity(seq: &[u8], motif: &[u8], denom: f64) -> f64 {
     usize_to_f64(best_hits) / denom
 }
 
-/// Builds deduplicated `(canonical, forward, revcomp)` motif lookup triples across `loci`.
+fn vntr_12mer_coverage(seq: &[u8], kmers12: &[u32]) -> f64 {
+    if seq.len() < VNTR_KMER_LEN || kmers12.is_empty() {
+        return 0.0;
+    }
+    let mut covered_until = 0_usize;
+    let mut covered_bases = 0_usize;
+    for_each_canonical_kmer(seq, VNTR_KMER_LEN, |start, kmer, _| {
+        if let Ok(k32) = u32::try_from(kmer)
+            && kmers12.binary_search(&k32).is_ok()
+        {
+            let end = start + VNTR_KMER_LEN;
+            covered_bases += end - start.max(covered_until);
+            covered_until = end;
+        }
+    });
+    usize_to_f64(covered_bases) / usize_to_f64(seq.len())
+}
+
+fn collect_locus_vntr_units(loc: &LocusSpec) -> (Option<Vec<u8>>, Vec<Vec<u8>>) {
+    let min_len = if loc.primary_motif_len >= 3 { 3 } else { 1 };
+    let mut rep_canon: Option<Vec<u8>> = None;
+    let mut unique = BTreeSet::new();
+    let mut ordered = Vec::new();
+
+    for branch in &loc.branches {
+        for (seg, &is_counted) in branch.segments.iter().zip(&branch.counted_mask) {
+            let seg_units = match seg {
+                CompiledSegment::Repeat { units, .. } | CompiledSegment::Array { units, .. } => {
+                    units.as_slice()
+                }
+                _ => continue,
+            };
+            for u in seg_units {
+                if u.seq.len() >= min_len {
+                    if rep_canon.is_none() && is_counted {
+                        rep_canon = Some(canonical_motif(&u.seq));
+                    }
+                    if unique.insert(u.seq.clone()) {
+                        ordered.push(u.seq.clone());
+                    }
+                }
+            }
+        }
+    }
+    for m in &loc.motifs_ref_oriented {
+        if m.len() >= min_len && unique.insert(m.clone()) {
+            ordered.push(m.clone());
+        }
+    }
+    append_variant_vntr_units(loc, min_len, &mut unique, &mut ordered);
+    let canon = rep_canon.or_else(|| loc.canonical_motifs.first().cloned());
+    (canon, ordered)
+}
+
+fn append_variant_vntr_units(
+    loc: &LocusSpec,
+    min_len: usize,
+    unique: &mut BTreeSet<Vec<u8>>,
+    ordered: &mut Vec<Vec<u8>>,
+) {
+    let base_count = ordered.len().min(MAX_VNTR_DIMER_UNITS);
+    for var in &loc.variants {
+        for idx in 0..base_count {
+            if ordered.len() >= MAX_VNTR_DIMER_UNITS {
+                return;
+            }
+            if let Ok(mutated) = var.apply_to_unit(&ordered[idx])
+                && mutated.len() >= min_len
+                && unique.insert(mutated.clone())
+            {
+                ordered.push(mutated);
+            }
+        }
+    }
+}
+
+fn build_locus_vntr_entry(loc: &LocusSpec) -> Option<VntrKmerEntry> {
+    let (canon_opt, units) = collect_locus_vntr_units(loc);
+    let canon_motif = canon_opt?;
+    if loc.primary_motif_len <= 12 && units.len() < 2 {
+        return None;
+    }
+    let ext_units: Vec<Vec<u8>> = units
+        .iter()
+        .filter(|u| !u.is_empty())
+        .map(|u| u.repeat(VNTR_KMER_LEN.div_ceil(u.len())))
+        .collect();
+    let cap = ext_units.len().min(MAX_VNTR_DIMER_UNITS);
+    let mut kmers12 = Vec::new();
+    let mut dimer_buf = Vec::new();
+
+    for u1 in &ext_units[..cap] {
+        for u2 in &ext_units[..cap] {
+            dimer_buf.clear();
+            dimer_buf.extend_from_slice(u1);
+            dimer_buf.extend_from_slice(u2);
+            for_each_canonical_kmer(&dimer_buf, VNTR_KMER_LEN, |_, kmer, _| {
+                if let Ok(k32) = u32::try_from(kmer) {
+                    kmers12.push(k32);
+                }
+            });
+        }
+    }
+    kmers12.sort_unstable();
+    kmers12.dedup();
+    (!kmers12.is_empty()).then_some(VntrKmerEntry {
+        canon_motif,
+        kmers12,
+    })
+}
+
+/// Compiles deduplicated cyclic `(canonical, forward, revcomp)` triples and `VNTR` 12-mer tables.
 #[must_use]
-pub fn compile_catalog_motif_table(loci: &[LocusSpec]) -> Vec<(Vec<u8>, Vec<u8>, Vec<u8>)> {
+pub fn compile_catalog_motif_table(loci: &[LocusSpec]) -> CatalogMotifTable {
     let mut canons = BTreeSet::new();
+    let mut vntr_by_canon: BTreeMap<Vec<u8>, Vec<u32>> = BTreeMap::new();
+
     for loc in loci {
         for cm in &loc.canonical_motifs {
             if !cm.is_empty() {
                 canons.insert(cm.clone());
             }
         }
+        if let Some(entry) = build_locus_vntr_entry(loc) {
+            vntr_by_canon
+                .entry(entry.canon_motif)
+                .or_default()
+                .extend_from_slice(&entry.kmers12);
+        }
     }
-    canons
+    let cyclic_motifs = canons
         .into_iter()
         .map(|cm| {
-            let rc = tralala_core::seq::revcomp_bytes(&cm);
+            let rc = revcomp_bytes(&cm);
             (cm.clone(), cm, rc)
         })
-        .collect()
+        .collect();
+    let vntr_entries = vntr_by_canon
+        .into_iter()
+        .map(|(canon_motif, mut kmers12)| {
+            kmers12.sort_unstable();
+            kmers12.dedup();
+            VntrKmerEntry {
+                canon_motif,
+                kmers12,
+            }
+        })
+        .collect();
+    CatalogMotifTable {
+        cyclic_motifs,
+        vntr_entries,
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -105,6 +287,105 @@ pub(crate) struct IrrPairCandidate {
     pub(crate) motif: Vec<u8>,
     pub(crate) coords: Option<(u32, u32, i64, i64)>,
     pub(crate) qual_score: f64,
+}
+
+fn parse_casava_tuple(qname: &[u8]) -> Option<(u32, u32, i64, i64)> {
+    parse_illumina_coords(qname).map(|fc| {
+        (
+            u32::from(fc.lane),
+            fc.tile,
+            i64::from(fc.x),
+            i64::from(fc.y),
+        )
+    })
+}
+
+fn slice_mean_qual(raw_qual: &[u8], seq_len: usize) -> f64 {
+    if seq_len == 0 || raw_qual.len() != seq_len || raw_qual.first() == Some(&0xFF) {
+        return 30.0;
+    }
+    let sum: u32 = raw_qual
+        .iter()
+        .map(|&q| u32::from(if q > 93 { 30 } else { q }))
+        .sum();
+    f64::from(sum) / usize_to_f64(seq_len)
+}
+
+/// Evaluates a synchronized `(R1, R2)` read pair (`FASTQ` or `BAM`) as a pure `PairedIrr` candidate.
+#[must_use]
+pub(crate) fn pair_pure_irr(
+    r1: (&[u8], &[u8], &[u8]),
+    r2: (&[u8], &[u8], &[u8]),
+    motif_table: &CatalogMotifTable,
+) -> Option<IrrPairCandidate> {
+    let (qn1, seq1, qual1) = r1;
+    let (qn2, seq2, qual2) = r2;
+    let (cm1, p1) = best_catalog_motif_purity(seq1, motif_table)?;
+    if p1 < PURE_IRR_MIN_PURITY {
+        return None;
+    }
+    let (cm2, p2) = best_catalog_motif_purity(seq2, motif_table)?;
+    if p2 < PURE_IRR_MIN_PURITY || cm1 != cm2 {
+        return None;
+    }
+    let coords = parse_casava_tuple(qn1).or_else(|| parse_casava_tuple(qn2));
+    let qual_score = slice_mean_qual(qual1, seq1.len()) + slice_mean_qual(qual2, seq2.len());
+    Some(IrrPairCandidate {
+        motif: cm1.to_vec(),
+        coords,
+        qual_score,
+    })
+}
+
+struct BufferedIrrRead {
+    mate_bit: u16,
+    seq: Vec<u8>,
+    qual: Vec<u8>,
+}
+
+/// Bounded streaming `IRR` mate reconciler shared by indexed sink sweeps and unindexed `BAM` streams.
+#[derive(Default)]
+pub(crate) struct PendingIrrTracker {
+    pending: FxHashMap<Vec<u8>, BufferedIrrRead>,
+    pub(crate) candidates: Vec<IrrPairCandidate>,
+}
+
+impl PendingIrrTracker {
+    pub(crate) fn ingest_bam_record(&mut self, rec: &BamRecord, motif_table: &CatalogMotifTable) {
+        if (rec.flag & (0x100 | 0x200 | 0x800)) != 0
+            || (rec.flag & 0x1) == 0
+            || rec.duplex_code() == Some(-1)
+        {
+            return;
+        }
+        let Some((_, pur)) = best_catalog_motif_purity(&rec.seq, motif_table) else {
+            return;
+        };
+        if pur < PURE_IRR_MIN_PURITY {
+            return;
+        }
+        let mate_bit = rec.flag & 0xC0;
+        if let Some(prev) = self.pending.remove(rec.qname.as_slice())
+            && prev.mate_bit != mate_bit
+            && let Some(cand) = pair_pure_irr(
+                (&rec.qname, &prev.seq, &prev.qual),
+                (&rec.qname, &rec.seq, &rec.qual),
+                motif_table,
+            )
+        {
+            self.candidates.push(cand);
+            return;
+        }
+        insert_bounded_pending(
+            &mut self.pending,
+            rec.qname.clone(),
+            BufferedIrrRead {
+                mate_bit,
+                seq: rec.seq.clone(),
+                qual: rec.qual.clone(),
+            },
+        );
+    }
 }
 
 type TileKey = (Vec<u8>, u32, u32);
@@ -140,9 +421,16 @@ pub(crate) fn commit_deduped_irr_candidates(
     }
 }
 
+#[derive(Clone, Copy)]
+struct WantedTarget {
+    loc_idx: usize,
+    want_bit: u16,
+    near_boundary: bool,
+}
+
 #[derive(Default)]
 struct RescuePlan {
-    wanted_by_qname: FxHashMap<Vec<u8>, Vec<(usize, u16)>>,
+    wanted_by_qname: FxHashMap<Vec<u8>, Vec<WantedTarget>>,
     sink_intervals: BTreeMap<usize, Vec<(u64, u64)>>,
     expected_irr_mates: usize,
     needs_unplaced_scan: bool,
@@ -178,6 +466,7 @@ fn collect_locus_missing_mates(
     let (loc_idx, loc, bag) = locus_bundle;
     let near_beg = i64::try_from(loc.start0.saturating_sub(650)).unwrap_or(0);
     let near_end = i64::try_from(loc.end.saturating_add(650)).unwrap_or(i64::MAX);
+    let mut seen_qname: FxHashSet<&[u8]> = FxHashSet::default();
 
     for r in bag {
         if !r.is_paired()
@@ -191,21 +480,21 @@ fn collect_locus_missing_mates(
         if r.lead_soft_clip.max(r.trail_soft_clip) >= 12 {
             plan.needs_unplaced_scan = true;
         }
-        let mask = mask_by_qname.get(r.qname.as_slice()).copied().unwrap_or(0);
-        if mask == 3 {
+        if mask_by_qname.get(r.qname.as_slice()).copied().unwrap_or(0) == 3
+            || !seen_qname.insert(r.qname.as_slice())
+        {
             continue;
         }
-        let wanted_flag = if r.is_first_in_pair() {
-            0x80_u16
-        } else {
-            0x40_u16
-        };
+        let want_bit = if r.is_first_in_pair() { 0x80 } else { 0x40 };
+        let near_boundary = r.end0 >= near_beg && r.pos0 <= near_end;
         plan.wanted_by_qname
             .entry(r.qname.clone())
             .or_default()
-            .push((loc_idx, wanted_flag));
-
-        let near_boundary = r.end0 >= near_beg && r.pos0 <= near_end;
+            .push(WantedTarget {
+                loc_idx,
+                want_bit,
+                near_boundary,
+            });
         if near_boundary {
             plan.expected_irr_mates += 1;
             plan.needs_unplaced_scan = true;
@@ -223,69 +512,66 @@ fn collect_locus_missing_mates(
 }
 
 struct SinkSweepState<'a> {
-    motif_table: &'a [(Vec<u8>, Vec<u8>, Vec<u8>)],
+    motif_table: &'a CatalogMotifTable,
     rescued_keys: FxHashSet<(usize, Vec<u8>, u16)>,
-    pending_mates: FxHashMap<Vec<u8>, RawReadRecord>,
-    irr_candidates: Vec<IrrPairCandidate>,
+    irr_tracker: PendingIrrTracker,
     recovered_irr_mates: usize,
+    recovered_plain_mates: usize,
 }
 
 impl SinkSweepState<'_> {
-    fn ingest_record(
+    fn ingest_bam_record(
         &mut self,
-        raw: RawReadRecord,
-        wanted_by_qname: &FxHashMap<Vec<u8>, Vec<(usize, u16)>>,
+        rec: &BamRecord,
+        wanted_by_qname: &FxHashMap<Vec<u8>, Vec<WantedTarget>>,
         locus_reads: &mut [Vec<RawReadRecord>],
     ) {
-        if raw.is_secondary() || raw.is_supplementary() || raw.is_qc_fail() {
+        if (rec.flag & (0x100 | 0x200 | 0x800)) != 0 || rec.duplex_code() == Some(-1) {
             return;
         }
-        let mate_bit = raw.flag & 0xC0;
-        if let Some(targets) = wanted_by_qname.get(&raw.qname) {
-            let is_irr = best_catalog_motif_purity(&raw.seq, self.motif_table)
-                .is_some_and(|(_, pur)| pur >= ANCHOR_IRR_MIN_PURITY);
-            let mut matched_any = false;
-            for &(loc_idx, want_bit) in targets {
-                if (want_bit == 0 || mate_bit == want_bit)
-                    && self
-                        .rescued_keys
-                        .insert((loc_idx, raw.qname.clone(), mate_bit))
-                {
-                    locus_reads[loc_idx].push(raw.clone());
-                    matched_any = true;
-                }
-            }
-            if matched_any {
-                if is_irr {
-                    self.recovered_irr_mates += 1;
-                }
-                return;
-            }
-        }
-        if !raw.is_paired() {
-            return;
-        }
-        let Some((cm, pur)) = best_catalog_motif_purity(&raw.seq, self.motif_table) else {
-            return;
-        };
-        if pur < PURE_IRR_MIN_PURITY {
-            return;
-        }
-        if let Some(prev) = self.pending_mates.remove(&raw.qname)
-            && (prev.flag & 0xC0) != mate_bit
-            && let Some((cm_prev, pur_prev)) =
-                best_catalog_motif_purity(&prev.seq, self.motif_table)
-            && pur_prev >= PURE_IRR_MIN_PURITY
-            && cm_prev == cm
+        let mate_bit = rec.flag & 0xC0;
+        if let Some(targets) = wanted_by_qname.get(rec.qname.as_slice())
+            && self.try_rescue_wanted_mate(rec, mate_bit, targets, locus_reads)
         {
-            self.irr_candidates.push(IrrPairCandidate {
-                motif: cm.to_vec(),
-                coords: prev.illumina_coords.or(raw.illumina_coords),
-                qual_score: prev.mean_qual() + raw.mean_qual(),
-            });
-        } else {
-            self.pending_mates.insert(raw.qname.clone(), raw);
+            return;
         }
+        self.irr_tracker.ingest_bam_record(rec, self.motif_table);
+    }
+
+    fn try_rescue_wanted_mate(
+        &mut self,
+        rec: &BamRecord,
+        mate_bit: u16,
+        targets: &[WantedTarget],
+        locus_reads: &mut [Vec<RawReadRecord>],
+    ) -> bool {
+        let mut raw_opt: Option<RawReadRecord> = None;
+        let mut is_irr_opt: Option<bool> = None;
+        let mut matched_any = false;
+
+        for &t in targets {
+            if (t.want_bit == 0 || mate_bit == t.want_bit)
+                && self
+                    .rescued_keys
+                    .insert((t.loc_idx, rec.qname.clone(), mate_bit))
+            {
+                let raw = raw_opt.get_or_insert_with(|| bam_record_to_raw(rec));
+                locus_reads[t.loc_idx].push(raw.clone());
+                matched_any = true;
+                if t.near_boundary {
+                    let is_irr = *is_irr_opt.get_or_insert_with(|| {
+                        best_catalog_motif_purity(&rec.seq, self.motif_table)
+                            .is_some_and(|(_, pur)| pur >= ANCHOR_IRR_MIN_PURITY)
+                    });
+                    if is_irr {
+                        self.recovered_irr_mates += 1;
+                    } else {
+                        self.recovered_plain_mates += 1;
+                    }
+                }
+            }
+        }
+        matched_any
     }
 }
 
@@ -301,9 +587,9 @@ pub(crate) fn rescue_mates_and_harvest_sinks(
     let mut state = SinkSweepState {
         motif_table: &motif_table,
         rescued_keys: FxHashSet::default(),
-        pending_mates: FxHashMap::default(),
-        irr_candidates: Vec::new(),
+        irr_tracker: PendingIrrTracker::default(),
         recovered_irr_mates: 0,
+        recovered_plain_mates: 0,
     };
 
     for (ref_id, ivs) in &plan.sink_intervals {
@@ -313,24 +599,27 @@ pub(crate) fn rescue_mates_and_harvest_sinks(
         }
         let records = reader.fetch_intervals_by_id(*ref_id, &merged)?;
         for rec in &records {
-            state.ingest_record(bam_record_to_raw(rec), &plan.wanted_by_qname, locus_reads);
+            state.ingest_bam_record(rec, &plan.wanted_by_qname, locus_reads);
         }
     }
 
     let unplaced_small = reader.index().unplaced_count().is_none_or(|n| n <= 250_000);
     if (plan.needs_unplaced_scan || unplaced_small) && !motif_table.is_empty() {
         reader.for_each_unplaced(|rec| {
-            state.ingest_record(bam_record_to_raw(rec), &plan.wanted_by_qname, locus_reads);
+            state.ingest_bam_record(rec, &plan.wanted_by_qname, locus_reads);
             Ok(())
         })?;
     }
 
     let mut counts_by_motif = BTreeMap::new();
-    commit_deduped_irr_candidates(state.irr_candidates, &mut counts_by_motif);
+    commit_deduped_irr_candidates(state.irr_tracker.candidates, &mut counts_by_motif);
 
-    let capture_efficiency = if plan.expected_irr_mates >= 4 {
-        let num = usize_to_f64(state.recovered_irr_mates) + 1.0;
-        let den = usize_to_f64(plan.expected_irr_mates) + 1.0;
+    let denom_mates = plan
+        .expected_irr_mates
+        .saturating_sub(state.recovered_plain_mates);
+    let capture_efficiency = if denom_mates >= 4 {
+        let num = usize_to_f64(state.recovered_irr_mates.min(denom_mates)) + 1.0;
+        let den = usize_to_f64(denom_mates) + 1.0;
         (num / den).clamp(0.15, 1.0)
     } else {
         1.0
@@ -340,4 +629,23 @@ pub(crate) fn rescue_mates_and_harvest_sinks(
         counts_by_motif,
         capture_efficiency,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bounded_pending_map_never_exceeds_max_capacity() {
+        let mut map: FxHashMap<Vec<u8>, u32> = FxHashMap::default();
+        let total = u32::try_from(MAX_PENDING_MATES + 4_096).unwrap();
+        for i in 0..total {
+            insert_bounded_pending(&mut map, i.to_le_bytes().to_vec(), i);
+        }
+        assert_eq!(map.len(), MAX_PENDING_MATES);
+        let probe_key = (total - 1).to_le_bytes().to_vec();
+        insert_bounded_pending(&mut map, probe_key.clone(), 999);
+        assert_eq!(map.len(), MAX_PENDING_MATES);
+        assert_eq!(map.get(&probe_key), Some(&999));
+    }
 }

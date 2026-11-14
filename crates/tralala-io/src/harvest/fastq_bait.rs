@@ -10,25 +10,22 @@ use tralala_core::seq::{for_each_canonical_kmer, revcomp_bytes};
 
 use crate::bam::parse_illumina_coords;
 use crate::error::IoError;
-use crate::fastq::{FastqReader, FastqRecordView, KmerBaitFilter, PairedFastqReader};
+use crate::fastq::{FastqReader, FastqRecordView, PairedFastqReader};
 use crate::harvest::sink::{
-    IrrPairCandidate, best_catalog_motif_purity, commit_deduped_irr_candidates,
-    compile_catalog_motif_table,
+    CatalogMotifTable, IrrPairCandidate, commit_deduped_irr_candidates,
+    compile_catalog_motif_table, pair_pure_irr,
 };
 
 const BAIT_K: usize = 21;
 const FLANK_BAIT_BP: usize = 1_500;
-const PURE_IRR_PURITY: f64 = 0.85;
+const MAX_BAIT_DIMER_UNITS: usize = 32;
 
-struct LocusFastqIndex {
-    bait: KmerBaitFilter,
-    flank_kmers: FxHashMap<u64, Option<(i64, bool)>>,
+struct GlobalFastqBaitIndex {
+    kmer_to_loci: FxHashMap<u64, Vec<u32>>,
+    flank_kmers: Vec<FxHashMap<u64, Option<(i64, bool)>>>,
 }
 
-fn build_locus_fastq_index(
-    locus: &LocusSpec,
-    ref_ctx: &LocusRefContext,
-) -> Result<LocusFastqIndex, IoError> {
+fn collect_locus_bait_sequences(locus: &LocusSpec, ref_ctx: &LocusRefContext) -> Vec<Vec<u8>> {
     let mut bait_seqs: Vec<Vec<u8>> = Vec::new();
     let rel_beg = usize::try_from(locus.start0.saturating_sub(ref_ctx.win_start0)).unwrap_or(0);
     let rel_end = usize::try_from(locus.end.saturating_sub(ref_ctx.win_start0))
@@ -49,6 +46,9 @@ fn build_locus_fastq_index(
             bait_seqs.push(motif.repeat(reps));
         }
     }
+    if locus.motifs_ref_oriented.len() >= 2 {
+        append_motif_dimer_baits(&locus.motifs_ref_oriented, &mut bait_seqs);
+    }
     for branch in &locus.branches {
         for seg in &branch.segments {
             if let tralala_core::catalog::CompiledSegment::Fixed { seq, .. } = seg
@@ -58,9 +58,119 @@ fn build_locus_fastq_index(
             }
         }
     }
-    let bait = KmerBaitFilter::from_sequences(BAIT_K, &bait_seqs)?;
-    let flank_kmers = index_unique_flank_kmers(ref_ctx, (left_beg, rel_beg), (rel_end, right_end));
-    Ok(LocusFastqIndex { bait, flank_kmers })
+    bait_seqs
+}
+
+fn append_motif_dimer_baits(motifs: &[Vec<u8>], bait_seqs: &mut Vec<Vec<u8>>) {
+    let ext: Vec<Vec<u8>> = motifs
+        .iter()
+        .filter(|m| !m.is_empty())
+        .take(MAX_BAIT_DIMER_UNITS)
+        .map(|m| m.repeat(BAIT_K.div_ceil(m.len())))
+        .collect();
+    for (i, u1) in ext.iter().enumerate() {
+        for (j, u2) in ext.iter().enumerate() {
+            if i != j {
+                let mut dimer = Vec::with_capacity(u1.len() + u2.len());
+                dimer.extend_from_slice(u1);
+                dimer.extend_from_slice(u2);
+                bait_seqs.push(dimer);
+            }
+        }
+    }
+}
+
+fn build_global_fastq_index(
+    loci: &[LocusSpec],
+    ref_contexts: &[LocusRefContext],
+) -> Result<GlobalFastqBaitIndex, IoError> {
+    let mut kmer_to_loci: FxHashMap<u64, Vec<u32>> = FxHashMap::default();
+    let mut flank_kmers = Vec::with_capacity(loci.len());
+
+    for (loc_idx, (locus, ref_ctx)) in loci.iter().zip(ref_contexts).enumerate() {
+        let loc_u32 = u32::try_from(loc_idx).map_err(|_| {
+            IoError::Core(tralala_core::error::CoreError::InvalidCatalog(
+                "catalog exceeds u32::MAX loci".to_owned(),
+            ))
+        })?;
+        let bait_seqs = collect_locus_bait_sequences(locus, ref_ctx);
+        for seq in &bait_seqs {
+            for_each_canonical_kmer(seq, BAIT_K, |_, kmer, _| {
+                let list = kmer_to_loci.entry(kmer).or_default();
+                if list.last() != Some(&loc_u32) {
+                    list.push(loc_u32);
+                }
+            });
+        }
+
+        let rel_beg = usize::try_from(locus.start0.saturating_sub(ref_ctx.win_start0)).unwrap_or(0);
+        let rel_end = usize::try_from(locus.end.saturating_sub(ref_ctx.win_start0))
+            .unwrap_or(rel_beg)
+            .min(ref_ctx.ref_window.len());
+        let left_beg = rel_beg.saturating_sub(FLANK_BAIT_BP);
+        let right_end = (rel_end + FLANK_BAIT_BP).min(ref_ctx.ref_window.len());
+        flank_kmers.push(index_unique_flank_kmers(
+            ref_ctx,
+            (left_beg, rel_beg),
+            (rel_end, right_end),
+        ));
+    }
+
+    Ok(GlobalFastqBaitIndex {
+        kmer_to_loci,
+        flank_kmers,
+    })
+}
+
+struct CandidateScratch {
+    stamps: Vec<u32>,
+    epoch: u32,
+    hits: Vec<usize>,
+}
+
+impl CandidateScratch {
+    fn new(num_loci: usize) -> Self {
+        Self {
+            stamps: vec![0; num_loci],
+            epoch: 0,
+            hits: Vec::new(),
+        }
+    }
+
+    fn next_epoch(&mut self) {
+        self.epoch = self.epoch.wrapping_add(1);
+        if self.epoch == 0 {
+            self.stamps.fill(0);
+            self.epoch = 1;
+        }
+        self.hits.clear();
+    }
+
+    fn mark_seq(&mut self, seq: &[u8], kmer_to_loci: &FxHashMap<u64, Vec<u32>>) {
+        if seq.len() < BAIT_K || kmer_to_loci.is_empty() {
+            return;
+        }
+        let ep = self.epoch;
+        for_each_canonical_kmer(seq, BAIT_K, |_, kmer, _| {
+            let Some(loc_list) = kmer_to_loci.get(&kmer) else {
+                return;
+            };
+            for &loc_u32 in loc_list {
+                let idx = loc_u32 as usize;
+                if self.stamps[idx] != ep {
+                    self.stamps[idx] = ep;
+                    self.hits.push(idx);
+                }
+            }
+        });
+    }
+
+    fn sorted_hits(&mut self) -> &[usize] {
+        if self.hits.len() > 1 {
+            self.hits.sort_unstable();
+        }
+        &self.hits
+    }
 }
 
 fn index_unique_flank_kmers(
@@ -232,23 +342,19 @@ fn link_paired_raw_records(r1: &mut RawReadRecord, r2: &mut RawReadRecord, locus
 
 struct PairedFastqEnv<'a> {
     loci: &'a [LocusSpec],
-    indices: &'a [LocusFastqIndex],
-    motif_table: &'a [(Vec<u8>, Vec<u8>, Vec<u8>)],
+    index: &'a GlobalFastqBaitIndex,
+    motif_table: &'a CatalogMotifTable,
 }
 
 /// Harvests single-end or long-read `FASTQ` (`--fastq`) or paired-end `FASTQ` (`--fastq` + `--fastq2`)
-/// across `loci` using streaming `21`-mer baiting (`Opus` zero-alloc `FASTQ` harvester).
+/// across `loci` using an inverted `21`-mer bait index (`O(read_len)` per read).
 pub fn harvest_fastq_files(
     fastq1: &Path,
     fastq2: Option<&Path>,
     loci: &[LocusSpec],
     ref_contexts: &[LocusRefContext],
 ) -> Result<(Vec<Vec<RawReadRecord>>, GlobalIrrPool), IoError> {
-    let indices: Vec<LocusFastqIndex> = loci
-        .iter()
-        .zip(ref_contexts)
-        .map(|(l, ctx)| build_locus_fastq_index(l, ctx))
-        .collect::<Result<_, _>>()?;
+    let index = build_global_fastq_index(loci, ref_contexts)?;
     let motif_table = compile_catalog_motif_table(loci);
     let mut locus_reads = vec![Vec::new(); loci.len()];
     let mut irr_candidates = Vec::new();
@@ -259,7 +365,7 @@ pub fn harvest_fastq_files(
             fq2,
             &PairedFastqEnv {
                 loci,
-                indices: &indices,
+                index: &index,
                 motif_table: &motif_table,
             },
             &mut locus_reads,
@@ -267,11 +373,12 @@ pub fn harvest_fastq_files(
         )?;
     } else {
         let mut reader = FastqReader::open(fastq1)?;
+        let mut scratch = CandidateScratch::new(loci.len());
         while let Some(view) = reader.next_record()? {
-            for (idx, loc_idx) in indices.iter().enumerate() {
-                if loc_idx.bait.matches(view.seq) {
-                    locus_reads[idx].push(fastq_view_to_raw(view, 0, &loc_idx.flank_kmers));
-                }
+            scratch.next_epoch();
+            scratch.mark_seq(view.seq, &index.kmer_to_loci);
+            for &idx in scratch.sorted_hits() {
+                locus_reads[idx].push(fastq_view_to_raw(view, 0, &index.flank_kmers[idx]));
             }
         }
     }
@@ -295,41 +402,28 @@ fn harvest_paired_stream(
     irr_candidates: &mut Vec<IrrPairCandidate>,
 ) -> Result<(), IoError> {
     let mut reader = PairedFastqReader::open(fq1, fq2)?;
+    let mut scratch = CandidateScratch::new(env.loci.len());
+
     while let Some((v1, v2)) = reader.next_pair()? {
-        if let Some((cm1, p1)) = best_catalog_motif_purity(v1.seq, env.motif_table)
-            && p1 >= PURE_IRR_PURITY
-            && let Some((cm2, p2)) = best_catalog_motif_purity(v2.seq, env.motif_table)
-            && p2 >= PURE_IRR_PURITY
-            && cm1 == cm2
-        {
-            let coords = parse_illumina_coords(v1.qname)
-                .or_else(|| parse_illumina_coords(v2.qname))
-                .map(|fc| {
-                    (
-                        u32::from(fc.lane),
-                        fc.tile,
-                        i64::from(fc.x),
-                        i64::from(fc.y),
-                    )
-                });
-            let q1: u32 = v1.qual.iter().map(|&q| u32::from(q)).sum();
-            let q2: u32 = v2.qual.iter().map(|&q| u32::from(q)).sum();
-            irr_candidates.push(IrrPairCandidate {
-                motif: cm1.to_vec(),
-                coords,
-                qual_score: f64::from(q1 + q2),
-            });
+        if let Some(cand) = pair_pure_irr(
+            (v1.qname, v1.seq, v1.qual),
+            (v2.qname, v2.seq, v2.qual),
+            env.motif_table,
+        ) {
+            irr_candidates.push(cand);
             continue;
         }
 
-        for (i, loc_idx) in env.indices.iter().enumerate() {
-            if loc_idx.bait.matches(v1.seq) || loc_idx.bait.matches(v2.seq) {
-                let mut r1 = fastq_view_to_raw(v1, 0x1 | 0x40, &loc_idx.flank_kmers);
-                let mut r2 = fastq_view_to_raw(v2, 0x1 | 0x80, &loc_idx.flank_kmers);
-                link_paired_raw_records(&mut r1, &mut r2, &env.loci[i]);
-                locus_reads[i].push(r1);
-                locus_reads[i].push(r2);
-            }
+        scratch.next_epoch();
+        scratch.mark_seq(v1.seq, &env.index.kmer_to_loci);
+        scratch.mark_seq(v2.seq, &env.index.kmer_to_loci);
+        for &i in scratch.sorted_hits() {
+            let flanks = &env.index.flank_kmers[i];
+            let mut r1 = fastq_view_to_raw(v1, 0x1 | 0x40, flanks);
+            let mut r2 = fastq_view_to_raw(v2, 0x1 | 0x80, flanks);
+            link_paired_raw_records(&mut r1, &mut r2, &env.loci[i]);
+            locus_reads[i].push(r1);
+            locus_reads[i].push(r2);
         }
     }
     Ok(())
