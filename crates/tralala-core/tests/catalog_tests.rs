@@ -82,6 +82,7 @@ fn curated_xylt1_muc1_and_nipa1_invariants() -> TestResult {
         .find(|v| v.id == "dupC")
         .ok_or("missing dupC variant")?;
     assert_eq!(dup_c.net_len, 1);
+    assert!(dup_c.is_frameshift);
     assert!(muc1.is_pathogenic_variant(dup_c, 5));
 
     // 3. ALS_NIPA1 on hg19: build.reverse == true => orientation_flip == true, ref motif == CGC
@@ -91,6 +92,47 @@ fn curated_xylt1_muc1_and_nipa1_invariants() -> TestResult {
     )?;
     assert!(nipa1.orientation_flip);
     assert_eq!(nipa1.motifs_ref_oriented, vec![b"CGC".to_vec()]);
+    Ok(())
+}
+
+#[test]
+fn dm2_primary_motif_variant_frameshift_flag_and_bed_gene_ids() -> TestResult {
+    let dir = Path::new(PACKS_DIR);
+    if dir.exists() {
+        let muc1 = load_pack_json(
+            &fs::read_to_string(dir.join("ADTKD_MUC1/pack.json"))?,
+            "hg38",
+        )?;
+        let benign_ins = muc1
+            .variants
+            .iter()
+            .find(|v| v.id == "insCCC_benign")
+            .ok_or("missing insCCC_benign")?;
+        assert!(!benign_ins.is_frameshift);
+        let snp_test = muc1
+            .variants
+            .iter()
+            .find(|v| v.id == "snpA_testing")
+            .ok_or("missing snpA_testing")?;
+        assert!(!snp_test.is_frameshift);
+
+        let dm2 = load_pack_json(&fs::read_to_string(dir.join("DM2_CNBP/pack.json"))?, "hg38")?;
+        assert_eq!(dm2.motifs_ref_oriented[0], b"CAGG");
+        assert_eq!(dm2.primary_motif_len, 4);
+    }
+
+    let bed_genes = "\
+chr4\t3074876\t3074933\tHTT
+chr4\t3074876\t3074933\tHTT\t0\t+
+chr21\t43776443\t43776479\tCSTB
+";
+    let parsed = parse_bed_catalog(bed_genes)?;
+    assert_eq!(parsed.len(), 3);
+    assert_eq!(parsed[0].id, "HTT");
+    assert_eq!(parsed[0].struc_summary, "<TR>");
+    assert_eq!(parsed[1].id, "HTT");
+    assert_eq!(parsed[1].struc_summary, "<TR>");
+    assert_eq!(parsed[2].id, "CSTB");
     Ok(())
 }
 

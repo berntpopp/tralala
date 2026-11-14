@@ -8,10 +8,14 @@ pub mod frameshift;
 mod frameshift_index;
 mod motif_switch;
 pub mod unit_viterbi;
+mod unit_viterbi_ext;
 mod variant_scan;
 
 pub use consensus::{ConsensusAllele, ConsensusRead, build_motif_guided_consensus};
-pub use decomposer::{DecompScratch, decompose_slice, decompose_slice_for_branch};
+pub use decomposer::{
+    DecompScratch, decompose_slice, decompose_slice_for_branch, decompose_slice_pruned,
+    decompose_slice_with_branches,
+};
 pub use frameshift::{FrameshiftCall, FrameshiftConfig, FrameshiftFragment, FrameshiftIndex};
 
 use crate::seq::{base_to_2bit, normalize_base, revcomp_bytes};
@@ -128,11 +132,12 @@ pub fn assemble_pack_segments_to_ref_plus(
     out
 }
 
-/// Bundled pack-space repeat slice and optional base-quality slice.
+/// Bundled pack-space repeat slice, optional base qualities, and optional pruning floor.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct PackSliceView<'a> {
     pub(crate) seq: &'a [u8],
     pub(crate) quals: Option<&'a [u8]>,
+    pub(crate) min_ln_likelihood: f64,
 }
 
 /// Precomputed `(ln_match, ln_mismatch)` emission log-probabilities for Phred `q` in `0..=93`.

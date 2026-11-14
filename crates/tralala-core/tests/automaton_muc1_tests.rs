@@ -7,7 +7,8 @@ use std::path::Path;
 
 use tralala_core::automaton::{
     ConsensusRead, DecompScratch, FrameshiftConfig, FrameshiftFragment, FrameshiftIndex,
-    build_motif_guided_consensus, decompose_slice, unit_viterbi::myers64_global_dist,
+    build_motif_guided_consensus, decompose_slice, decompose_slice_pruned,
+    unit_viterbi::myers64_global_dist,
 };
 use tralala_core::catalog::{CompiledSegment, LocusSpec, load_pack_json};
 use tralala_core::seq::revcomp_bytes;
@@ -384,4 +385,135 @@ fn inject_pcr_homopolymer_stutter(umap: &BTreeMap<String, Vec<u8>>, arena: &mut 
         arena.quals.push(vec![35_u8; slip_minus_ref.len()]);
         arena.is_rev.push((i & 1) == 1);
     }
+}
+
+#[test]
+fn vntr_partial_mid_unit_exit_empty_consensus_and_reverse_pruning() -> TestResult {
+    let mut scratch = DecompScratch::new();
+    if let Some(muc1) = load_vntr_pack("ADTKD_MUC1")? {
+        let umap = unit_map_pack_space(&muc1);
+        // 2 full 60-bp units + 25-bp prefix of 3rd unit in pack space -> orient back to ref+
+        let mut pack_partial = umap["1"].clone();
+        pack_partial.extend_from_slice(&umap["2"]);
+        pack_partial.extend_from_slice(&umap["3"][..25]);
+        let ref_partial = revcomp_bytes(&pack_partial);
+        let res = decompose_slice(&muc1, &ref_partial, None, true, &mut scratch);
+        assert_eq!(res.repcn, 2);
+        assert!(res.purity > 0.95);
+
+        // Reverse-complement pruning on MUC1
+        let rc_bad = revcomp_bytes(&ref_partial);
+        assert!(
+            decompose_slice_pruned(
+                &muc1,
+                &rc_bad,
+                None,
+                (true, res.ln_likelihood),
+                &mut scratch
+            )
+            .is_none()
+        );
+
+        // Empty-read MUC1 consensus must pick highest start_ln unit ("1"), NEVER "bJ"!
+        let empty_cons = build_motif_guided_consensus(&muc1, 0, 5, &[], &mut scratch)?;
+        let unit1_ref = revcomp_bytes(&umap["1"]);
+        assert_eq!(empty_cons.seq_ref_plus, unit1_ref.repeat(5));
+
+        // Cached OnceLock FrameshiftIndex returns identical reference across calls
+        let idx_a = muc1.frameshift_index().ok_or("missing cached MUC1 index")?;
+        let idx_b = muc1.frameshift_index().ok_or("missing cached MUC1 index")?;
+        assert!(std::ptr::eq(idx_a, idx_b));
+    }
+
+    if let Some(eif4a3) = load_vntr_pack("RCPS_EIF4A3")? {
+        let umap = unit_map_pack_space(&eif4a3);
+        let mut pack_part = umap["B"].clone();
+        pack_part.extend_from_slice(&umap["A"]);
+        pack_part.extend_from_slice(&umap["B"]);
+        pack_part.extend_from_slice(&umap["A"][..9]);
+        let ref_part = revcomp_bytes(&pack_part);
+        let res = decompose_slice(&eif4a3, &ref_part, None, true, &mut scratch);
+        assert_eq!(res.repcn, 3);
+    }
+    Ok(())
+}
+
+#[test]
+fn muc1_frameshift_excludes_benign_inframe_variant() -> TestResult {
+    let Some(muc1) = load_vntr_pack("ADTKD_MUC1")? else {
+        return Ok(());
+    };
+    let umap = unit_map_pack_space(&muc1);
+    let fs_index = muc1.frameshift_index().ok_or("missing cached MUC1 index")?;
+    let cfg = FrameshiftConfig::default();
+    let wt_40 = build_muc1_haplotype_ref_plus(&muc1, &umap, 40, None)?;
+
+    let benign_var = muc1
+        .variants
+        .iter()
+        .find(|v| v.id == "insCCC_benign")
+        .ok_or("missing insCCC_benign")?;
+    let mut pack_benign = Vec::new();
+    for sym in ["1", "2", "3", "4", "A", "B", "X", "A", "6", "7", "8", "9"] {
+        if sym == "X" {
+            pack_benign.extend_from_slice(&benign_var.apply_to_unit(&umap["X"])?);
+        } else {
+            pack_benign.extend_from_slice(&umap[sym]);
+        }
+    }
+    let ref_benign = revcomp_bytes(&pack_benign);
+    let mut arena_ben = ReadArena::new();
+    arena_ben.tile_haplotype(&ref_benign, "ben", 5, 35);
+    arena_ben.tile_haplotype(&wt_40, "wt", 5, 35);
+    assert_eq!(
+        fs_index.call_all_frameshifts(&arena_ben.as_fragments(), 2, &cfg),
+        Vec::new()
+    );
+    Ok(())
+}
+
+#[test]
+fn muc1_frameshift_filters_truseq_and_nextera_adapter_readthrough() -> TestResult {
+    let Some(muc1) = load_vntr_pack("ADTKD_MUC1")? else {
+        return Ok(());
+    };
+    let umap = unit_map_pack_space(&muc1);
+    let fs_index = muc1.frameshift_index().ok_or("missing cached MUC1 index")?;
+    let cfg = FrameshiftConfig::default();
+    let wt_40 = build_muc1_haplotype_ref_plus(&muc1, &umap, 40, None)?;
+
+    let dup_c = muc1
+        .variants
+        .iter()
+        .find(|v| v.id == "dupC")
+        .ok_or("missing dupC")?;
+    let mut dupc_dimer_pack = dup_c.apply_to_unit(&umap["X"])?;
+    dupc_dimer_pack.extend_from_slice(&umap["A"]);
+    let dupc_ref = revcomp_bytes(&dupc_dimer_pack);
+
+    let mut arena_adp = ReadArena::new();
+    arena_adp.tile_haplotype(&wt_40, "wt1", 5, 35);
+    arena_adp.tile_haplotype(&wt_40, "wt2", 5, 35);
+    for i in 0..30 {
+        let is_r = (i & 1) == 1;
+        let mut read = wt_40[..70].to_vec();
+        let adapter: &[u8] = if (i & 2) == 0 {
+            b"AGATCGGAAGAGC"
+        } else {
+            b"CTGTCTCTTATACACATCT"
+        };
+        read.extend_from_slice(adapter);
+        read.extend_from_slice(&dupc_ref[..65]);
+        let oriented = if is_r { revcomp_bytes(&read) } else { read };
+        let rlen = oriented.len();
+        arena_adp.ids.push(format!("adp_{i}").into_bytes());
+        arena_adp.seqs.push(oriented);
+        arena_adp.quals.push(vec![35_u8; rlen]);
+        arena_adp.is_rev.push(is_r);
+    }
+    assert_eq!(
+        fs_index.call_frameshift(&arena_adp.as_fragments(), 2, &cfg),
+        None
+    );
+    Ok(())
 }

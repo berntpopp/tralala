@@ -7,7 +7,8 @@ use crate::automaton::{
 };
 use crate::catalog::{ClassBranch, CompiledSegment, LocusSpec, UnitDef};
 use crate::error::CoreError;
-use crate::seq::{base_to_2bit, revcomp_bytes};
+use crate::num::usize_to_f64;
+use crate::seq::base_to_2bit;
 
 /// Single spanning repeat slice observation for a phased haplotype cluster.
 #[derive(Debug, Clone, Copy)]
@@ -33,8 +34,8 @@ pub struct ConsensusAllele {
 
 #[derive(Debug, Default, Clone)]
 struct UnitPileupSlot {
-    /// Per-(candidate_seq_len) quality weight to pick the modal unit length cleanly.
-    len_weights: Vec<(usize, u32)>,
+    /// Per-(candidate_seq_len) mean-quality weight to pick the modal unit length cleanly.
+    len_weights: Vec<(usize, f64)>,
     /// Observed `(subseq, quals)` slices mapped to this unit slot.
     observations: Vec<(Vec<u8>, Vec<u8>)>,
     /// Votes per local `UnitDef` index for template tie-breaking.
@@ -55,27 +56,39 @@ impl UnitPileupSlot {
             *v += 1;
         }
         let w_sum: u32 = quals.iter().map(|&q| u32::from(q.max(5))).sum();
+        let mean_w = f64::from(w_sum) / usize_to_f64(seq.len().max(1));
         if let Some(entry) = self.len_weights.iter_mut().find(|(l, _)| *l == seq.len()) {
-            entry.1 = entry.1.saturating_add(w_sum);
+            entry.1 += mean_w;
         } else {
-            self.len_weights.push((seq.len(), w_sum));
+            self.len_weights.push((seq.len(), mean_w));
         }
         self.observations.push((seq.to_vec(), quals.to_vec()));
     }
 
-    fn consensus(&self, units: &[UnitDef]) -> (Vec<u8>, Vec<u8>) {
-        let best_u = self
-            .unit_votes
-            .iter()
-            .enumerate()
-            .max_by_key(|&(_, &c)| c)
-            .map_or(0, |(idx, _)| idx);
+    fn consensus(&self, units: &[UnitDef], fallback_u: usize) -> (Vec<u8>, Vec<u8>) {
+        let mut best_u = fallback_u.min(units.len().saturating_sub(1));
+        let mut best_votes = self.unit_votes.get(best_u).copied().unwrap_or(0);
+        for (idx, &votes) in self.unit_votes.iter().enumerate() {
+            if votes > best_votes {
+                best_votes = votes;
+                best_u = idx;
+            }
+        }
         let tmpl = &units[best_u].seq;
-        let modal_len = self
-            .len_weights
-            .iter()
-            .max_by_key(|&&(len, w)| (w, usize::from(len == tmpl.len())))
-            .map_or(tmpl.len(), |&(len, _)| len);
+        let mut modal_len = tmpl.len();
+        let mut best_lw = (-1.0_f64, 0_usize);
+        for &(len, w) in &self.len_weights {
+            let key = (w, usize::from(len == tmpl.len()));
+            if key
+                .0
+                .total_cmp(&best_lw.0)
+                .then_with(|| key.1.cmp(&best_lw.1))
+                .is_gt()
+            {
+                best_lw = key;
+                modal_len = len;
+            }
+        }
 
         let mut seq_out = Vec::with_capacity(modal_len);
         let mut qual_out = Vec::with_capacity(modal_len);
@@ -102,6 +115,18 @@ impl UnitPileupSlot {
         }
         (seq_out, qual_out)
     }
+}
+
+fn pick_primary_start_unit(num_units: usize, start_ln: &[f64]) -> usize {
+    let mut best_u = 0_usize;
+    let mut best_val = start_ln.first().copied().unwrap_or(f64::NEG_INFINITY);
+    for (u, &val) in start_ln.iter().enumerate().take(num_units).skip(1) {
+        if val > best_val {
+            best_val = val;
+            best_u = u;
+        }
+    }
+    best_u
 }
 
 fn pick_weighted_base(weights: [u32; 4]) -> (u8, u8) {
@@ -228,6 +253,98 @@ fn map_read_unit_to_target(ord0: usize, read_n: usize, target_n: usize) -> Optio
     }
 }
 
+fn unit_chain_distance(a: &[u16], b: &[u16]) -> u32 {
+    let m = b.len();
+    let mut prev: Vec<u32> = (0..=u32::try_from(m).unwrap_or(0)).collect();
+    let mut cur = vec![0_u32; m + 1];
+    for (i, &ua) in a.iter().enumerate() {
+        cur[0] = u32::try_from(i + 1).unwrap_or(u32::MAX);
+        for (j, &ub) in b.iter().enumerate() {
+            let diag = prev[j] + if ua == ub { 0 } else { 3 };
+            let up = prev[j + 1] + 1;
+            let left = cur[j] + 1;
+            cur[j + 1] = diag.min(up).min(left);
+        }
+        std::mem::swap(&mut prev, &mut cur);
+    }
+    prev[m]
+}
+
+fn select_guide_unit_chain(chains: &[Vec<u16>], target_n: usize, primary_u: u16) -> Vec<u16> {
+    let exact: Vec<&Vec<u16>> = chains.iter().filter(|c| c.len() == target_n).collect();
+    let pool: Vec<&Vec<u16>> = if exact.is_empty() {
+        chains.iter().filter(|c| !c.is_empty()).collect()
+    } else {
+        exact
+    };
+    let Some(&best) = pool.iter().min_by_key(|cand| {
+        chains
+            .iter()
+            .filter(|c| !c.is_empty())
+            .map(|c| unit_chain_distance(cand, c))
+            .sum::<u32>()
+    }) else {
+        return vec![primary_u; target_n];
+    };
+    if best.len() == target_n {
+        return best.clone();
+    }
+    let mut guide = vec![primary_u; target_n];
+    for (i, &u) in best.iter().enumerate() {
+        if let Some(t) = map_read_unit_to_target(i, best.len(), target_n) {
+            guide[t] = u;
+        }
+    }
+    guide
+}
+
+fn align_chain_to_guide(read_chain: &[u16], guide: &[u16]) -> Vec<Option<usize>> {
+    let m = read_chain.len();
+    let n = guide.len();
+    if m == 0 || n == 0 {
+        return vec![None; m];
+    }
+    let stride = n + 1;
+    let mut ops = vec![0_u8; (m + 1) * stride];
+    ops[1..=n].fill(2);
+    let mut prev: Vec<u32> = (0..=u32::try_from(n).unwrap_or(0)).collect();
+    let mut cur = vec![0_u32; stride];
+    for (i, &ru) in read_chain.iter().enumerate() {
+        ops[(i + 1) * stride] = 1;
+        cur[0] = u32::try_from(i + 1).unwrap_or(u32::MAX);
+        for (j, &gu) in guide.iter().enumerate() {
+            let diag = prev[j] + if ru == gu { 0 } else { 3 };
+            let up = prev[j + 1] + 1;
+            let left = cur[j] + 1;
+            if diag <= up && diag <= left {
+                cur[j + 1] = diag;
+                ops[(i + 1) * stride + j + 1] = 0;
+            } else if up <= left {
+                cur[j + 1] = up;
+                ops[(i + 1) * stride + j + 1] = 1;
+            } else {
+                cur[j + 1] = left;
+                ops[(i + 1) * stride + j + 1] = 2;
+            }
+        }
+        std::mem::swap(&mut prev, &mut cur);
+    }
+    let mut mapping = vec![None; m];
+    let (mut i, mut j) = (m, n);
+    while i > 0 || j > 0 {
+        match ops[i * stride + j] {
+            0 => {
+                mapping[i - 1] = Some(j - 1);
+                i -= 1;
+                j -= 1;
+            }
+            1 => i -= 1,
+            _ => j -= 1,
+        }
+    }
+    mapping
+}
+
 type ReadDecompOwned = (Vec<u8>, Vec<u8>, Vec<u32>, Vec<UnitSpanRecord>);
 
 fn decompose_cluster_reads(
@@ -248,6 +365,7 @@ fn decompose_cluster_reads(
         let view = PackSliceView {
             seq: &sp,
             quals: Some(&qp),
+            min_ln_likelihood: f64::NEG_INFINITY,
         };
         if let Some((res, spans)) =
             decompose_branch_with_spans(locus, branch_idx, view, false, scratch)
@@ -258,6 +376,106 @@ fn decompose_cluster_reads(
     out
 }
 
+fn assemble_repeat_consensus_pack(
+    seg_idx: usize,
+    units: &[UnitDef],
+    start_ln: &[f64],
+    target_n: usize,
+    decomps: &[ReadDecompOwned],
+) -> (Vec<u8>, Vec<u8>, bool) {
+    let primary_u = pick_primary_start_unit(units.len(), start_ln);
+    let mut slots = vec![UnitPileupSlot::new(units.len()); target_n];
+    if units.len() > 1 && target_n > 0 && !decomps.is_empty() {
+        let primary_u16 = u16::try_from(primary_u).unwrap_or(0);
+        let chains: Vec<Vec<u16>> = decomps
+            .iter()
+            .map(|(_, _, _, spans)| {
+                spans
+                    .iter()
+                    .filter(|s| usize::from(s.seg_idx) == seg_idx)
+                    .map(|s| s.local_unit_idx)
+                    .collect()
+            })
+            .collect();
+        let guide = select_guide_unit_chain(&chains, target_n, primary_u16);
+        for ((sp, qp, _, spans), chain) in decomps.iter().zip(&chains) {
+            let map = align_chain_to_guide(chain, &guide);
+            let seg_spans = spans.iter().filter(|s| usize::from(s.seg_idx) == seg_idx);
+            for (span, &slot_opt) in seg_spans.zip(&map) {
+                let s = span.start_byte as usize;
+                let e = span.end_byte as usize;
+                if let Some(t_slot) = slot_opt
+                    && e <= sp.len()
+                    && e <= qp.len()
+                {
+                    slots[t_slot].record(usize::from(span.local_unit_idx), &sp[s..e], &qp[s..e]);
+                }
+            }
+        }
+    } else {
+        for (sp, qp, seg_cnts, spans) in decomps {
+            let read_n = seg_cnts.get(seg_idx).copied().unwrap_or(0) as usize;
+            for span in spans {
+                if usize::from(span.seg_idx) != seg_idx {
+                    continue;
+                }
+                let ord0 = (span.unit_ord_1based.saturating_sub(1)) as usize;
+                let s = span.start_byte as usize;
+                let e = span.end_byte as usize;
+                if let Some(t_slot) = map_read_unit_to_target(ord0, read_n, target_n)
+                    && e <= sp.len()
+                    && e <= qp.len()
+                {
+                    slots[t_slot].record(usize::from(span.local_unit_idx), &sp[s..e], &qp[s..e]);
+                }
+            }
+        }
+    }
+    let mut s_out = Vec::new();
+    let mut q_out = Vec::new();
+    for slot in &slots {
+        let (us, uq) = slot.consensus(units, primary_u);
+        s_out.extend_from_slice(&us);
+        q_out.extend_from_slice(&uq);
+    }
+    (s_out, q_out, false)
+}
+
+fn assemble_array_consensus_pack(
+    seg_idx: usize,
+    unit_indices: &[u16],
+    units: &[UnitDef],
+    decomps: &[ReadDecompOwned],
+) -> (Vec<u8>, Vec<u8>, bool) {
+    let n_slots = unit_indices.len();
+    let mut slots = vec![UnitPileupSlot::new(units.len()); n_slots];
+    for (sp, qp, seg_cnts, spans) in decomps {
+        let read_n = seg_cnts.get(seg_idx).copied().unwrap_or(0) as usize;
+        for span in spans {
+            if usize::from(span.seg_idx) != seg_idx {
+                continue;
+            }
+            let ord0 = (span.unit_ord_1based.saturating_sub(1)) as usize;
+            let s = span.start_byte as usize;
+            let e = span.end_byte as usize;
+            if let Some(t_slot) = map_read_unit_to_target(ord0, read_n, n_slots)
+                && e <= sp.len()
+                && e <= qp.len()
+            {
+                slots[t_slot].record(usize::from(span.local_unit_idx), &sp[s..e], &qp[s..e]);
+            }
+        }
+    }
+    let mut s_out = Vec::new();
+    let mut q_out = Vec::new();
+    for (slot_i, slot) in slots.iter().enumerate() {
+        let (us, uq) = slot.consensus(units, usize::from(unit_indices[slot_i]));
+        s_out.extend_from_slice(&us);
+        q_out.extend_from_slice(&uq);
+    }
+    (s_out, q_out, false)
+}
+
 fn assemble_segment_consensus_pack(
     seg_idx: usize,
     seg: &CompiledSegment,
@@ -265,37 +483,14 @@ fn assemble_segment_consensus_pack(
     decomps: &[ReadDecompOwned],
 ) -> (Vec<u8>, Vec<u8>, bool) {
     match seg {
-        CompiledSegment::Repeat { units, .. } | CompiledSegment::Array { units, .. } => {
-            let mut slots = vec![UnitPileupSlot::new(units.len()); target_n];
-            for (sp, qp, seg_cnts, spans) in decomps {
-                let read_n = seg_cnts.get(seg_idx).copied().unwrap_or(0) as usize;
-                for span in spans {
-                    if usize::from(span.seg_idx) != seg_idx {
-                        continue;
-                    }
-                    let ord0 = (span.unit_ord_1based.saturating_sub(1)) as usize;
-                    if let Some(t_slot) = map_read_unit_to_target(ord0, read_n, target_n) {
-                        let s = span.start_byte as usize;
-                        let e = span.end_byte as usize;
-                        if e <= sp.len() && e <= qp.len() {
-                            slots[t_slot].record(
-                                usize::from(span.local_unit_idx),
-                                &sp[s..e],
-                                &qp[s..e],
-                            );
-                        }
-                    }
-                }
-            }
-            let mut s_out = Vec::new();
-            let mut q_out = Vec::new();
-            for slot in &slots {
-                let (us, uq) = slot.consensus(units);
-                s_out.extend_from_slice(&us);
-                q_out.extend_from_slice(&uq);
-            }
-            (s_out, q_out, false)
-        }
+        CompiledSegment::Repeat {
+            units, start_ln, ..
+        } => assemble_repeat_consensus_pack(seg_idx, units, start_ln, target_n, decomps),
+        CompiledSegment::Array {
+            unit_indices,
+            units,
+            ..
+        } => assemble_array_consensus_pack(seg_idx, unit_indices, units, decomps),
         CompiledSegment::Fixed { seq, .. } => (seq.clone(), vec![40_u8; seq.len()], false),
         CompiledSegment::Choice { options, .. } => {
             let best_seq = options
@@ -354,7 +549,6 @@ pub fn build_motif_guided_consensus(
             quals_ref_plus.extend_from_slice(q_seg);
         }
     }
-    let _ = revcomp_bytes;
 
     Ok(ConsensusAllele {
         seq_ref_plus,

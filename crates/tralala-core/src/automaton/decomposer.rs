@@ -59,6 +59,58 @@ fn max_locus_variant_band(locus: &LocusSpec) -> usize {
         .min(32)
 }
 
+fn has_unresolved_ref_gap(branch: &ClassBranch) -> bool {
+    branch.segments.iter().any(|s| {
+        matches!(
+            s,
+            CompiledSegment::ReferenceGap {
+                start0,
+                end,
+                resolved_seq,
+                ..
+            } if *end > *start0 && resolved_seq.is_empty()
+        )
+    })
+}
+
+fn run_raw_branch_dp(
+    locus: &LocusSpec,
+    branch: &ClassBranch,
+    view: PackSliceView<'_>,
+    is_partial: bool,
+    scratch: &mut DecompScratch,
+) -> Option<RawDpPath> {
+    let motif_slots = locus.motifs_ref_oriented.len();
+    let slack = if locus.variants.is_empty() { 0.0 } else { 18.0 };
+    let raw_view = PackSliceView {
+        seq: view.seq,
+        quals: view.quals,
+        min_ln_likelihood: if view.min_ln_likelihood.is_finite() {
+            view.min_ln_likelihood - slack
+        } else {
+            f64::NEG_INFINITY
+        },
+    };
+    if max_branch_unit_len(branch) <= BASE_DP_MAX_UNIT_LEN {
+        run_base_dp(
+            branch,
+            raw_view,
+            motif_slots,
+            (locus.orientation_flip, is_partial),
+            &mut scratch.base_dp,
+        )
+    } else {
+        let var_band = max_locus_variant_band(locus);
+        run_unit_viterbi(
+            branch,
+            raw_view,
+            motif_slots,
+            (locus.orientation_flip, is_partial, var_band),
+            &mut scratch.unit_vit,
+        )
+    }
+}
+
 pub(crate) fn decompose_branch_with_spans(
     locus: &LocusSpec,
     branch_idx: usize,
@@ -67,39 +119,23 @@ pub(crate) fn decompose_branch_with_spans(
     scratch: &mut DecompScratch,
 ) -> Option<(DecompositionResult, Vec<UnitSpanRecord>)> {
     let branch = locus.branches.get(branch_idx)?;
-    let motif_slots = locus.motifs_ref_oriented.len();
-    let max_u = max_branch_unit_len(branch);
-
-    let raw: RawDpPath = if max_u <= BASE_DP_MAX_UNIT_LEN {
-        run_base_dp(
-            branch,
-            view,
-            motif_slots,
-            (locus.orientation_flip, is_partial),
-            &mut scratch.base_dp,
-        )?
-    } else {
-        let var_band = max_locus_variant_band(locus);
-        run_unit_viterbi(
-            branch,
-            view,
-            motif_slots,
-            (locus.orientation_flip, is_partial, var_band),
-            &mut scratch.unit_vit,
-        )?
-    };
-
+    if has_unresolved_ref_gap(branch) {
+        return None;
+    }
+    let raw = run_raw_branch_dp(locus, branch, view, is_partial, scratch)?;
     let (detected_variants, rescued_edits) =
         scan_unit_variants(locus, branch, view.seq, &raw.unit_spans);
     let adj_edits = raw.total_edits.saturating_sub(rescued_edits);
-    let rescued_ln_bonus = 4.5 * f64::from(rescued_edits);
+    let final_ln = 4.5_f64.mul_add(f64::from(rescued_edits), raw.ln_likelihood);
+    if final_ln < view.min_ln_likelihood {
+        return None;
+    }
     let denom = usize_to_f64(view.seq.len().max(1));
     let purity = if view.seq.is_empty() {
         1.0
     } else {
         (1.0 - f64::from(adj_edits) / denom).clamp(0.0, 1.0)
     };
-
     let repcn: u32 = raw
         .segment_counts
         .iter()
@@ -116,7 +152,7 @@ pub(crate) fn decompose_branch_with_spans(
         motif_counts: raw.motif_counts,
         unit_chain: raw.unit_chain,
         purity,
-        ln_likelihood: raw.ln_likelihood + rescued_ln_bonus,
+        ln_likelihood: final_ln,
         detected_variants,
     };
     Some((res, raw.unit_spans))
@@ -162,6 +198,7 @@ pub fn decompose_slice_for_branch(
     let view = PackSliceView {
         seq: slice_pack,
         quals: quals_pack,
+        min_ln_likelihood: f64::NEG_INFINITY,
     };
     let out = decompose_branch_with_spans(locus, branch_idx, view, false, scratch).map(|(r, _)| r);
     scratch.orient_buf = local_orient;
@@ -169,14 +206,29 @@ pub fn decompose_slice_for_branch(
     out
 }
 
-/// Evaluates all `ClassBranch`es on `locus` (plus dynamic motif switch if purity `< 0.70`).
-pub fn decompose_slice(
+fn empty_decomposition(locus: &LocusSpec, slice_len: usize) -> DecompositionResult {
+    DecompositionResult {
+        branch_idx: 0,
+        branch_id: "default".to_owned(),
+        repcn: 0,
+        allele_bp: u32::try_from(slice_len).unwrap_or(u32::MAX),
+        segment_counts: Vec::new(),
+        motif_counts: vec![0; locus.motifs_ref_oriented.len()],
+        unit_chain: Vec::new(),
+        purity: 0.0,
+        ln_likelihood: f64::NEG_INFINITY,
+        detected_variants: Vec::new(),
+    }
+}
+
+/// Evaluates all `ClassBranch`es on `locus`, returning the winning result plus per-branch `(repcn, ln_likelihood)`.
+pub fn decompose_slice_with_branches(
     locus: &LocusSpec,
     repeat_slice_ref_plus: &[u8],
     quals: Option<&[u8]>,
     is_partial_flank_read: bool,
     scratch: &mut DecompScratch,
-) -> DecompositionResult {
+) -> (DecompositionResult, Vec<Option<(u32, f64)>>) {
     let mut local_orient = std::mem::take(&mut scratch.orient_buf);
     let mut local_qrev = std::mem::take(&mut scratch.qual_rev_buf);
     let (slice_pack, quals_pack) = prepare_pack_inputs(
@@ -190,17 +242,22 @@ pub fn decompose_slice(
     let view = PackSliceView {
         seq: slice_pack,
         quals: quals_pack,
+        min_ln_likelihood: f64::NEG_INFINITY,
     };
     let mut best: Option<(f64, DecompositionResult)> = None;
+    let mut branch_scores = Vec::with_capacity(locus.branches.len());
     for b_idx in 0..locus.branches.len() {
         if let Some((cand, _)) =
             decompose_branch_with_spans(locus, b_idx, view, is_partial_flank_read, scratch)
         {
+            branch_scores.push(Some((cand.repcn, cand.ln_likelihood)));
             let rank_score =
                 PRIOR_TIE_BREAK_SCALE.mul_add(locus.branches[b_idx].ln_prior, cand.ln_likelihood);
             if best.as_ref().is_none_or(|(b_sc, _)| rank_score > *b_sc) {
                 best = Some((rank_score, cand));
             }
+        } else {
+            branch_scores.push(None);
         }
     }
 
@@ -208,18 +265,7 @@ pub fn decompose_slice(
     scratch.qual_rev_buf = local_qrev;
 
     let mut winner = best.map_or_else(
-        || DecompositionResult {
-            branch_idx: 0,
-            branch_id: "default".to_owned(),
-            repcn: 0,
-            allele_bp: u32::try_from(repeat_slice_ref_plus.len()).unwrap_or(u32::MAX),
-            segment_counts: Vec::new(),
-            motif_counts: vec![0; locus.motifs_ref_oriented.len()],
-            unit_chain: Vec::new(),
-            purity: 0.0,
-            ln_likelihood: f64::NEG_INFINITY,
-            detected_variants: Vec::new(),
-        },
+        || empty_decomposition(locus, repeat_slice_ref_plus.len()),
         |(_, res)| res,
     );
 
@@ -233,5 +279,81 @@ pub fn decompose_slice(
     {
         winner = dyn_res;
     }
-    winner
+    (winner, branch_scores)
+}
+
+/// Evaluates all `ClassBranch`es with an admissible `min_ln_likelihood` bound (`--prune-reverse`).
+///
+/// `opts` is `(is_partial_flank_read, min_ln_likelihood)`. Returns `None` if every branch falls below `min_ln_likelihood`.
+pub fn decompose_slice_pruned(
+    locus: &LocusSpec,
+    repeat_slice_ref_plus: &[u8],
+    quals: Option<&[u8]>,
+    opts: (bool, f64),
+    scratch: &mut DecompScratch,
+) -> Option<DecompositionResult> {
+    let (is_partial_flank_read, min_ln_likelihood) = opts;
+    let mut local_orient = std::mem::take(&mut scratch.orient_buf);
+    let mut local_qrev = std::mem::take(&mut scratch.qual_rev_buf);
+    let (slice_pack, quals_pack) = prepare_pack_inputs(
+        locus,
+        repeat_slice_ref_plus,
+        quals,
+        &mut local_orient,
+        &mut local_qrev,
+    );
+
+    let mut cur_floor = min_ln_likelihood;
+    let mut best: Option<(f64, DecompositionResult)> = None;
+    for b_idx in 0..locus.branches.len() {
+        let view = PackSliceView {
+            seq: slice_pack,
+            quals: quals_pack,
+            min_ln_likelihood: cur_floor,
+        };
+        if let Some((cand, _)) =
+            decompose_branch_with_spans(locus, b_idx, view, is_partial_flank_read, scratch)
+        {
+            cur_floor = cur_floor.max(cand.ln_likelihood - 1.0);
+            let rank_score =
+                PRIOR_TIE_BREAK_SCALE.mul_add(locus.branches[b_idx].ln_prior, cand.ln_likelihood);
+            if best.as_ref().is_none_or(|(b_sc, _)| rank_score > *b_sc) {
+                best = Some((rank_score, cand));
+            }
+        }
+    }
+    scratch.orient_buf = local_orient;
+    scratch.qual_rev_buf = local_qrev;
+
+    let (_, mut winner) = best?;
+    if winner.purity < DYNAMIC_MOTIF_PURITY_TRIGGER
+        && let Some(dyn_res) = try_dynamic_motif_switch(
+            repeat_slice_ref_plus,
+            quals,
+            locus.motifs_ref_oriented.len(),
+            &winner,
+        )
+        && dyn_res.ln_likelihood >= min_ln_likelihood
+    {
+        winner = dyn_res;
+    }
+    Some(winner)
+}
+
+/// Evaluates all `ClassBranch`es on `locus` (plus dynamic motif switch if purity `< 0.70`).
+pub fn decompose_slice(
+    locus: &LocusSpec,
+    repeat_slice_ref_plus: &[u8],
+    quals: Option<&[u8]>,
+    is_partial_flank_read: bool,
+    scratch: &mut DecompScratch,
+) -> DecompositionResult {
+    decompose_slice_with_branches(
+        locus,
+        repeat_slice_ref_plus,
+        quals,
+        is_partial_flank_read,
+        scratch,
+    )
+    .0
 }
