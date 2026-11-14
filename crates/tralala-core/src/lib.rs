@@ -19,6 +19,8 @@
 /// Workspace crate version string.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
+pub mod automaton;
+pub mod catalog;
 pub mod error;
 pub mod num;
 pub mod rng;
