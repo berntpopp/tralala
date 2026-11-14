@@ -23,6 +23,7 @@ pub(crate) struct BaseState {
     pub(crate) expected_base: u8,
     pub(crate) seg_idx: u16,
     pub(crate) is_first: bool,
+    pub(crate) unit_start: bool,
     pub(crate) completed: Option<CompletedTag>,
 }
 
@@ -61,6 +62,7 @@ impl GraphBuilder<'_> {
                 expected_base: b,
                 seg_idx,
                 is_first: i == 0,
+                unit_start: i == 0,
                 completed: if is_last { tag } else { None },
             });
         }

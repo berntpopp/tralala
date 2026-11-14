@@ -6,7 +6,8 @@ use std::path::Path;
 
 use tralala_core::automaton::{
     ConsensusRead, DecompScratch, assemble_pack_segments_to_ref_plus, build_motif_guided_consensus,
-    decompose_slice, decompose_slice_for_branch, orient_slice_to_pack,
+    decompose_slice, decompose_slice_for_branch, decompose_slice_pruned,
+    decompose_slice_with_branches, orient_slice_to_pack,
 };
 use tralala_core::catalog::{
     LocusSpec, load_pack_json, load_pack_json_with_ref, parse_trgt_catalog,
@@ -261,5 +262,138 @@ fn motif_guided_consensus_and_scratch_reuse_500_reads() -> TestResult {
     let cons = build_motif_guided_consensus(&htt, 0, 20, &cluster, &mut scratch)?;
     assert_eq!(cons.seq_ref_plus, true_seq);
     assert_eq!(cons.target_units, 20);
+    Ok(())
+}
+
+#[test]
+fn partial_read_mid_locus_entry_and_unresolved_refgap_guard() -> TestResult {
+    let Some(htt) = load_real_pack("HD_HTT", "hg38")? else {
+        return Ok(());
+    };
+    let mut scratch = DecompScratch::new();
+
+    // Right-anchored partial read starting in (CCG)10 tail must NOT hallucinate CAG/spacer deletions
+    let ccg_tail = b"CCG".repeat(10);
+    let r_tail = decompose_slice(&htt, &ccg_tail, None, true, &mut scratch);
+    assert_eq!(r_tail.repcn, 0);
+    assert_eq!(r_tail.segment_counts, vec![0, 0, 10]);
+    assert!((r_tail.purity - 1.0).abs() < 1e-9);
+
+    // Partial read starting mid-unit ("AG" + (CAG)8) must count 8 full units, NOT 9
+    let mut mid_entry = b"AG".to_vec();
+    mid_entry.extend_from_slice(&b"CAG".repeat(8));
+    let r_mid = decompose_slice(&htt, &mid_entry, None, true, &mut scratch);
+    assert_eq!(r_mid.repcn, 8);
+
+    // Unresolved ReferenceGap (REGION_ARX loaded without FASTA) must not silently bypass 84-bp gap
+    if let Some(arx_unresolved) = load_real_pack("REGION_ARX", "hg38")? {
+        let gcn_slice = b"GCAGCAGCAGCAGCAGCAGCAGCAGCAGCA";
+        assert!(
+            decompose_slice_for_branch(&arx_unresolved, 0, gcn_slice, None, &mut scratch).is_none()
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn consensus_array_emission_mean_qual_length_and_medoid_interruption_alignment() -> TestResult {
+    let mut scratch = DecompScratch::new();
+
+    // 1. Array segment consensus emits exact [U1, U2, U1] template with or without reads
+    let array_pack = r#"{
+      "schema": "tralala-locus-pack/1",
+      "id": "SYNTH_ARR",
+      "chrom_class": "autosome",
+      "unit_orientation": "reference",
+      "identity": { "strand": "+" },
+      "builds": { "hg38": { "chrom": "chr1", "start0": 100, "end": 109 } },
+      "units": { "U1": "ATG", "U2": "GCA" },
+      "segments": [{ "id": "arr", "kind": "array", "units": ["U1", "U2", "U1"] }]
+    }"#;
+    let spec_arr = load_pack_json(array_pack, "hg38")?;
+    let empty_cons = build_motif_guided_consensus(&spec_arr, 0, 3, &[], &mut scratch)?;
+    assert_eq!(empty_cons.seq_ref_plus, b"ATGGCAATG");
+    let read_cons = build_motif_guided_consensus(
+        &spec_arr,
+        0,
+        3,
+        &[ConsensusRead {
+            seq_ref_plus: b"ATGGCAATG",
+            quals_ref_plus: None,
+        }],
+        &mut scratch,
+    )?;
+    assert_eq!(read_cons.seq_ref_plus, b"ATGGCAATG");
+
+    // 2. Medoid unit-chain alignment preserves mid-array AGG interruption across +/-1 stutter
+    let fmr1_like =
+        parse_trgt_catalog("chrX\t1000\t1060\tID=FMR1;MOTIFS=CGG,AGG;STRUC=(CGG|AGG)n\n")?;
+    let mut true_fmr1 = b"CGG".repeat(9);
+    true_fmr1.extend_from_slice(b"AGG");
+    true_fmr1.extend_from_slice(&b"CGG".repeat(10));
+
+    let mut plus1_fmr1 = b"CGG".repeat(10);
+    plus1_fmr1.extend_from_slice(b"AGG");
+    plus1_fmr1.extend_from_slice(&b"CGG".repeat(10));
+
+    let mut minus1_fmr1 = b"CGG".repeat(8);
+    minus1_fmr1.extend_from_slice(b"AGG");
+    minus1_fmr1.extend_from_slice(&b"CGG".repeat(10));
+
+    let fmr1_reads = [
+        ConsensusRead {
+            seq_ref_plus: &true_fmr1,
+            quals_ref_plus: None,
+        },
+        ConsensusRead {
+            seq_ref_plus: &plus1_fmr1,
+            quals_ref_plus: None,
+        },
+        ConsensusRead {
+            seq_ref_plus: &minus1_fmr1,
+            quals_ref_plus: None,
+        },
+    ];
+    let fmr1_cons = build_motif_guided_consensus(&fmr1_like[0], 0, 20, &fmr1_reads, &mut scratch)?;
+    assert_eq!(fmr1_cons.seq_ref_plus, true_fmr1);
+    Ok(())
+}
+
+#[test]
+fn decompose_slice_with_branches_and_reverse_pruning() -> TestResult {
+    let Some(htt) = load_real_pack("HD_HTT", "hg38")? else {
+        return Ok(());
+    };
+    let mut scratch = DecompScratch::new();
+    let mut seq = b"CAG".repeat(18);
+    seq.extend_from_slice(b"CAACAGCCGCCA");
+    seq.extend_from_slice(&b"CCG".repeat(7));
+
+    let (win, branches) = decompose_slice_with_branches(&htt, &seq, None, false, &mut scratch);
+    assert_eq!(win.repcn, 18);
+    assert_eq!(branches.len(), htt.branches.len());
+    assert_eq!(branches[0].map(|(c, _)| c), Some(18));
+
+    // Reverse-complement of CAG/CCG slice should prune early against forward's ln_likelihood
+    let rc_seq = revcomp_bytes(&seq);
+    assert!(
+        decompose_slice_pruned(
+            &htt,
+            &rc_seq,
+            None,
+            (false, win.ln_likelihood),
+            &mut scratch
+        )
+        .is_none()
+    );
+    let unpruned = decompose_slice_pruned(
+        &htt,
+        &seq,
+        None,
+        (false, win.ln_likelihood - 1.0),
+        &mut scratch,
+    )
+    .ok_or("expected unpruned forward match")?;
+    assert_eq!(unpruned.repcn, 18);
     Ok(())
 }

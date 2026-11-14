@@ -5,10 +5,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::catalog::pack_raw::{
     RawPack, RawSegment, parse_chrom_class, parse_clinical_class, parse_variant_kind,
 };
-use crate::catalog::pack_segments::{PackBuildCtx, compile_all_branches, validate_acgt};
+use crate::catalog::pack_segments::{
+    PackBuildCtx, compile_all_branches, compute_counted_mask, validate_acgt,
+};
 use crate::catalog::types::{
-    BuildPatch, ClassBranch, CompiledSegment, DEFAULT_FLANK_BP, GenomicInterval, IntraUnitVariant,
-    LocusCatalog, LocusSpec, UnitEdit, VariantRule,
+    BuildPatch, CachedFrameshiftIndex, ClassBranch, CompiledSegment, DEFAULT_FLANK_BP,
+    GenomicInterval, IntraUnitVariant, LocusCatalog, LocusSpec, UnitEdit, VariantRule,
 };
 use crate::error::CoreError;
 use crate::seq::{canonical_motif, revcomp_bytes};
@@ -36,11 +38,79 @@ type UnitMapBundle = (
     Vec<Vec<u8>>,
 );
 
-fn build_motifs_and_unit_map(
+fn push_known_sym(
+    sym: &str,
     raw_units: &BTreeMap<String, String>,
-    flip: bool,
-) -> Result<UnitMapBundle, CoreError> {
-    if raw_units.is_empty() {
+    seen: &mut BTreeSet<String>,
+    out: &mut Vec<String>,
+) {
+    if raw_units.contains_key(sym) && seen.insert(sym.to_owned()) {
+        out.push(sym.to_owned());
+    }
+}
+
+fn append_segment_unit_order(
+    seg: &RawSegment,
+    raw_units: &BTreeMap<String, String>,
+    seen: &mut BTreeSet<String>,
+    out: &mut Vec<String>,
+) {
+    match seg {
+        RawSegment::Repeat { chain, .. } => {
+            let mut starts: Vec<(&String, f64)> =
+                chain.start.iter().map(|(k, &v)| (k, v)).collect();
+            starts.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(b.0)));
+            for (sym, _) in starts {
+                push_known_sym(sym, raw_units, seen, out);
+            }
+            for sym in &chain.end_states {
+                push_known_sym(sym, raw_units, seen, out);
+            }
+            for (src, row) in &chain.transitions {
+                push_known_sym(src, raw_units, seen, out);
+                for dst in row.keys() {
+                    push_known_sym(dst, raw_units, seen, out);
+                }
+            }
+        }
+        RawSegment::Array { units, .. } => {
+            for sym in units {
+                push_known_sym(sym, raw_units, seen, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn ordered_pack_unit_symbols(pack: &RawPack) -> Vec<String> {
+    let explicit = pack
+        .ranges
+        .as_ref()
+        .and_then(|r| r.counted_segments.as_deref());
+    let mask = compute_counted_mask(&pack.segments, explicit);
+    let mut seen = BTreeSet::new();
+    let mut out = Vec::with_capacity(pack.units.len());
+    for (seg, &is_c) in pack.segments.iter().zip(&mask) {
+        if is_c {
+            append_segment_unit_order(seg, &pack.units, &mut seen, &mut out);
+        }
+    }
+    for seg in &pack.segments {
+        append_segment_unit_order(seg, &pack.units, &mut seen, &mut out);
+    }
+    for ac in &pack.allele_classes {
+        for seg in &ac.segments {
+            append_segment_unit_order(seg, &pack.units, &mut seen, &mut out);
+        }
+    }
+    for sym in pack.units.keys() {
+        push_known_sym(sym, &pack.units, &mut seen, &mut out);
+    }
+    out
+}
+
+fn build_motifs_and_unit_map(pack: &RawPack, flip: bool) -> Result<UnitMapBundle, CoreError> {
+    if pack.units.is_empty() {
         return Err(CoreError::InvalidCatalog(
             "pack has empty units map".to_owned(),
         ));
@@ -49,7 +119,8 @@ fn build_motifs_and_unit_map(
     let mut unit_motif_idx = BTreeMap::new();
     let mut motifs_ref: Vec<Vec<u8>> = Vec::new();
 
-    for (sym, seq_str) in raw_units {
+    for sym in ordered_pack_unit_symbols(pack) {
+        let seq_str = &pack.units[&sym];
         if seq_str.is_empty() {
             return Err(CoreError::InvalidCatalog(format!("unit '{sym}' is empty")));
         }
@@ -69,7 +140,7 @@ fn build_motifs_and_unit_map(
         let idx16 = u16::try_from(pos)
             .map_err(|_| CoreError::InvalidCatalog("too many distinct units".to_owned()))?;
         unit_seqs.insert(sym.clone(), seq);
-        unit_motif_idx.insert(sym.clone(), idx16);
+        unit_motif_idx.insert(sym, idx16);
     }
     Ok((unit_seqs, unit_motif_idx, motifs_ref))
 }
@@ -93,16 +164,19 @@ fn compile_variants(
             });
         }
         let clinical_class = rv.class.as_deref().map(parse_clinical_class).transpose()?;
+        let net_len = rv.net_len.unwrap_or(computed_delta);
+        let is_frameshift = net_len.rem_euclid(3) != 0 && !vid.contains("benign");
         variants.push(IntraUnitVariant {
             id: vid.clone(),
             segment: rv.segment.clone(),
             allowed_units: rv.allowed_units.clone(),
             allowed_indices: rv.allowed_indices.clone(),
             edits,
-            net_len: rv.net_len.unwrap_or(computed_delta),
+            net_len,
             kind: parse_variant_kind(&rv.kind)?,
             clinical_class,
             strict: rv.strict,
+            is_frameshift,
         });
     }
 
@@ -193,21 +267,10 @@ fn validate_raw_pack_header<'a>(
     Ok(b)
 }
 
-fn infer_primary_motif_len(default_branch: &ClassBranch, motifs_ref: &[Vec<u8>]) -> u32 {
-    default_branch
-        .segments
-        .iter()
-        .find_map(|s| match s {
-            CompiledSegment::Repeat { units, .. } | CompiledSegment::Array { units, .. } => units
-                .first()
-                .map(|u| u32::try_from(u.seq.len()).unwrap_or(1)),
-            _ => None,
-        })
-        .unwrap_or_else(|| {
-            motifs_ref
-                .first()
-                .map_or(1, |m| u32::try_from(m.len()).unwrap_or(1))
-        })
+fn infer_primary_motif_len(motifs_ref: &[Vec<u8>]) -> u32 {
+    motifs_ref
+        .first()
+        .map_or(1, |m| u32::try_from(m.len()).unwrap_or(1))
 }
 
 fn build_patches_and_paralogs(
@@ -261,7 +324,7 @@ pub fn load_pack_json_with_ref(
     let gene_minus = pack.unit_orientation == "gene" && pack.identity.strand == "-";
     let orientation_flip = gene_minus != b.reverse;
     let (unit_seqs, unit_motif_idx, motifs_ref_oriented) =
-        build_motifs_and_unit_map(&pack.units, orientation_flip)?;
+        build_motifs_and_unit_map(&pack, orientation_flip)?;
 
     let mut used = BTreeSet::new();
     collect_referenced_units(&pack.segments, &mut used);
@@ -287,7 +350,7 @@ pub fn load_pack_json_with_ref(
     let (variants, variant_rules) = compile_variants(&pack)?;
     let (patches, paralogs) = build_patches_and_paralogs(&pack, build)?;
     let canonical_motifs = collect_canonical_motifs(&motifs_ref_oriented);
-    let primary_motif_len = infer_primary_motif_len(&branches[0], &motifs_ref_oriented);
+    let primary_motif_len = infer_primary_motif_len(&motifs_ref_oriented);
     let struc_summary = build_struc_summary(&branches[0], orientation_flip);
 
     Ok(LocusSpec {
@@ -307,6 +370,7 @@ pub fn load_pack_json_with_ref(
         branches,
         variants,
         variant_rules,
+        frameshift_cache: CachedFrameshiftIndex::default(),
     })
 }
 

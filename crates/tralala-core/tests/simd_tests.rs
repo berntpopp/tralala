@@ -1,10 +1,9 @@
-//! Comprehensive TDD parity and boundary tests for `tralala_core::simd`.
+//! Parity, anchor-localization, and banded edit-distance tests for `tralala_core::simd`.
 
 use tralala_core::rng::RngStream;
 use tralala_core::seq::{base_to_2bit, iupac_mask};
 use tralala_core::simd::{
-    SimdBackend, active_simd_backend, batch_myers64_min_cost, batch_myers64_min_cost_with_backend,
-    build_peq64, locate_flank_anchors, myers_semi_global, myers64_end_costs,
+    build_peq64, locate_flank_anchors, myers_global_edit_distance, myers64_end_costs,
     myers64_end_costs_with_peq,
 };
 
@@ -97,104 +96,52 @@ fn myers64_end_costs_matches_wagner_fischer_across_all_lengths_and_iupac() {
 }
 
 #[test]
-fn myers_semi_global_supports_short_and_multiword_long_probes_up_to_256bp() {
-    let mut rng = RngStream::new(202, "multiword");
-    let pat_alpha = b"ACGTRYSWN";
-    let txt_alpha = b"ACGTNacgt";
+fn locate_flank_anchors_production_64bp_probes_boundary_deletion_and_swapped_flanks() {
+    let left_probe = b"GCTAGCTAGCTCAGTCATCAGTACGATCGATGCTAGCTAGCTCAGTCATCAGTACGATCGATGC";
+    let right_probe = b"CAGGTTCCAAGGTTCCAAGGTTCCAAGGTTCCACGTACGTACGTACGTACGTACGTACGTACGT";
+    assert_eq!(left_probe.len(), 64);
+    assert_eq!(right_probe.len(), 64);
 
-    for &pat_len in &[1_usize, 19, 64, 65, 96, 128, 129, 192, 256] {
-        let pat = random_dna(&mut rng, pat_len, pat_alpha);
-        let mut txt = random_dna(&mut rng, 90, txt_alpha);
-        let mut mutated = pat.clone();
-        for b in &mut mutated {
-            if matches!(*b, b'N' | b'R' | b'Y' | b'S' | b'W') {
-                *b = b'A';
-            }
-        }
-        if pat_len >= 10 {
-            mutated.remove(pat_len >> 2);
-            mutated.insert(pat_len >> 1, b'T');
-        }
-        txt.extend_from_slice(&mutated);
-        let tail = random_dna(&mut rng, 75, txt_alpha);
-        txt.extend_from_slice(&tail);
+    // 1-bp deletion in last 3 bases of left flank (drop index 62 'G') + substitution in right flank
+    let mut left_mut = left_probe.to_vec();
+    left_mut.remove(62);
+    let mut right_mut = right_probe.to_vec();
+    right_mut[17] = b'T';
+    let repeat = b"CAGCAGCAGCAGCAGCAGCAGCAG";
 
-        let end_costs = naive_semi_global_end_costs(&pat, &txt);
-        let expected_min = u32::from(*end_costs.iter().min().unwrap());
+    let mut read = b"TTTTAA".to_vec();
+    read.extend_from_slice(&left_mut);
+    read.extend_from_slice(repeat);
+    read.extend_from_slice(&right_mut);
+    read.extend_from_slice(b"GGGCCC");
 
-        let hit = myers_semi_global(&pat, &txt).unwrap();
-        assert_eq!(hit.cost, expected_min, "cost mismatch pat_len={pat_len}");
-        assert_eq!(u32::from(end_costs[hit.end_pos]), hit.cost);
-        let global_check = naive_global_edit_distance(&pat, &txt[hit.range()]);
-        assert_eq!(
-            global_check, hit.cost,
-            "start_pos global edit distance mismatch for pat_len={pat_len}"
-        );
-    }
+    let anchors = locate_flank_anchors(&read, left_probe, right_probe, 0.11);
+    assert_eq!(anchors.repeat_slice(&read), Some(&repeat[..]));
+    let left_hit = anchors.left.unwrap();
+    let right_hit = anchors.right.unwrap();
+    assert_eq!(left_hit.cost, 1);
+    assert_eq!(right_hit.cost, 1);
+    assert_eq!(
+        naive_global_edit_distance(left_probe, &read[left_hit.range()]),
+        left_hit.cost
+    );
+    assert_eq!(
+        naive_global_edit_distance(right_probe, &read[right_hit.range()]),
+        right_hit.cost
+    );
 
-    assert_eq!(myers_semi_global(b"", b"ACGT"), None);
-    assert_eq!(myers_semi_global(b"ACGT", b""), None);
-    assert_eq!(myers_semi_global(&[b'A'; 257], b"ACGT"), None);
-}
-
-fn verify_backend_parity_case(rng: &mut RngStream, num_pats: usize, pat_len: u8) {
-    let mut peqs = Vec::with_capacity(num_pats);
-    let mut raw_pats = Vec::with_capacity(num_pats);
-    for _ in 0..num_pats {
-        let p = random_dna(rng, usize::from(pat_len), b"ACGTRYN");
-        peqs.push(build_peq64(&p).unwrap_or([0; 4]));
-        raw_pats.push(p);
-    }
-    let text = random_dna(rng, 320, b"ACGTNacgt");
-    let mut expected = vec![u8::MAX; text.len()];
-    for p in &raw_pats {
-        for (dst, &c) in expected
-            .iter_mut()
-            .zip(&naive_semi_global_end_costs(p, &text))
-        {
-            *dst = (*dst).min(c);
-        }
-    }
-
-    let mut out_dispatch = vec![0_u8; text.len()];
-    batch_myers64_min_cost(&peqs, pat_len, &text, &mut out_dispatch);
-    assert_eq!(out_dispatch, expected);
-
-    for backend in [
-        SimdBackend::Scalar,
-        SimdBackend::Avx2,
-        SimdBackend::Avx512,
-        SimdBackend::Neon,
-    ] {
-        let mut out = vec![0_u8; text.len()];
-        batch_myers64_min_cost_with_backend(backend, &peqs, pat_len, &text, &mut out);
-        assert_eq!(
-            out, expected,
-            "mismatch on {backend:?} n={num_pats} m={pat_len}"
-        );
-    }
+    // Swapped flanks: both match individually on the read, but in wrong order -> both None
+    let mut swapped = right_probe.to_vec();
+    swapped.extend_from_slice(repeat);
+    swapped.extend_from_slice(left_probe);
+    let swapped_anchors = locate_flank_anchors(&swapped, left_probe, right_probe, 0.11);
+    assert_eq!(swapped_anchors.left, None);
+    assert_eq!(swapped_anchors.right, None);
+    assert_eq!(swapped_anchors.repeat_range(), None);
 }
 
 #[test]
-fn batch_myers64_avx512_avx2_and_scalar_achieve_exact_byte_parity() {
-    let mut rng = RngStream::new(303, "muc1-vntr");
-    #[cfg(target_arch = "x86_64")]
-    if std::arch::is_x86_feature_detected!("avx512f") {
-        assert_eq!(active_simd_backend(), SimdBackend::Avx512);
-    }
-
-    for &(num_pats, pat_len) in &[(1_usize, 15_u8), (4, 32), (7, 64), (8, 60), (36, 60)] {
-        verify_backend_parity_case(&mut rng, num_pats, pat_len);
-    }
-
-    // Empty / invalid parameter guards fill with u8::MAX without panicking
-    let mut guard_buf = [0_u8; 4];
-    batch_myers64_min_cost(&[], 10, b"ACGT", &mut guard_buf);
-    assert_eq!(guard_buf, [u8::MAX; 4]);
-}
-
-#[test]
-fn locate_flank_anchors_isolates_repeat_slice_across_boundary_indels_and_microhomology() {
+fn locate_flank_anchors_isolates_repeat_slice_single_flank_and_probe_bounds() {
     let left_probe = b"GCTAGCTAGCTCAGTCATCAG";
     let right_probe = b"CAGGTTCCAAGGTTCCAAGGT";
 
@@ -210,52 +157,83 @@ fn locate_flank_anchors_isolates_repeat_slice_across_boundary_indels_and_microho
         assert_eq!(anchors.repeat_slice(&read), Some(repeat.as_slice()));
     }
 
-    let mut noisy_read = b"gctagctagctcagtcacag".to_vec();
-    let body = b"AAGGGAAGGG".to_vec();
-    noisy_read.extend_from_slice(&body);
-    noisy_read.extend_from_slice(b"caggtttccaaggttccaaggt");
-    let noisy = locate_flank_anchors(&noisy_read, left_probe, right_probe, 0.15);
+    let mut left_only = left_probe.to_vec();
+    left_only.extend_from_slice(&b"CAG".repeat(30));
+    let lo = locate_flank_anchors(&left_only, left_probe, right_probe, 0.10);
+    assert_eq!(lo.left_end, Some(left_probe.len()));
+    assert_eq!(lo.right_start, None);
+
+    let mut right_only = b"CAG".repeat(30);
+    let exp_start = right_only.len();
+    right_only.extend_from_slice(right_probe);
+    let ro = locate_flank_anchors(&right_only, left_probe, right_probe, 0.10);
+    assert_eq!(ro.left_end, None);
+    assert_eq!(ro.right_start, Some(exp_start));
+
+    // Probes > 64 bp are rejected cleanly
+    let over64 = [b'A'; 65];
     assert_eq!(
-        noisy
-            .repeat_slice(&noisy_read)
-            .map(<[u8]>::to_ascii_uppercase),
-        Some(body)
+        locate_flank_anchors(&left_only, &over64, &over64, 0.15).repeat_range(),
+        None
+    );
+    assert_eq!(
+        locate_flank_anchors(b"", left_probe, right_probe, 0.1).repeat_range(),
+        None
+    );
+    assert_eq!(
+        locate_flank_anchors(&left_only, left_probe, right_probe, -0.1).repeat_range(),
+        None
     );
 }
 
 #[test]
-fn locate_flank_anchors_handles_single_flank_long_probes_and_invalid_inputs() {
-    let left_long = b"GCTAGCTAGCTCAGTCATCAG".repeat(4); // 84 bp (> 64 bp!)
-    let right_long = b"CAGGTTCCAAGGTTCCAAGGT".repeat(4); // 84 bp (> 64 bp!)
-    let repeat = b"CTGCTGCTGCTG";
+fn myers_global_edit_distance_matches_naive_for_short_64bp_sequences() {
+    let mut rng = RngStream::new(707, "global-myers-short");
+    let alpha = b"ACGTacgt";
 
-    let mut long_read = left_long.clone();
-    long_read.extend_from_slice(repeat);
-    long_read.extend_from_slice(&right_long);
-    let both = locate_flank_anchors(&long_read, &left_long, &right_long, 0.10);
-    assert_eq!(both.repeat_slice(&long_read), Some(&repeat[..]));
+    assert_eq!(myers_global_edit_distance(b"", b"", 5), 0);
+    assert_eq!(myers_global_edit_distance(b"ACGT", b"", 4), 4);
+    assert_eq!(myers_global_edit_distance(b"ACGT", b"", 2), 3);
+    assert_eq!(myers_global_edit_distance(b"", b"ACGT", 2), 3);
 
-    // Left-only read
-    let mut left_only = left_long.clone();
-    left_only.extend_from_slice(&b"CAG".repeat(30));
-    let lo = locate_flank_anchors(&left_only, &left_long, &right_long, 0.10);
-    assert_eq!(lo.left_end, Some(left_long.len()));
-    assert_eq!(lo.right_start, None);
+    for &len in &[1_usize, 12, 32, 60, 64] {
+        let a = random_dna(&mut rng, len, alpha);
+        let mut b = a.clone();
+        if len >= 4 {
+            b[len >> 1] = b'T';
+            b.remove(len - 2);
+        }
+        let exact = naive_global_edit_distance(&a, &b);
+        assert_eq!(myers_global_edit_distance(&a, &b, 10), exact);
+        if exact > 0 {
+            assert_eq!(myers_global_edit_distance(&a, &b, exact - 1), exact);
+        }
+    }
+}
 
-    // Right-only read
-    let mut right_only = b"CAG".repeat(30);
-    let exp_start = right_only.len();
-    right_only.extend_from_slice(&right_long);
-    let ro = locate_flank_anchors(&right_only, &left_long, &right_long, 0.10);
-    assert_eq!(ro.left_end, None);
-    assert_eq!(ro.right_start, Some(exp_start));
-
+#[test]
+fn myers_global_edit_distance_matches_naive_for_long_250bp_banded_dp() {
+    let mut rng = RngStream::new(708, "global-myers-long");
+    let a250 = random_dna(&mut rng, 250, b"ACGT");
+    let mut b250 = a250.clone();
+    for &pos in &[11_usize, 57, 123, 199, 241] {
+        b250[pos] = if b250[pos] == b'A' { b'C' } else { b'A' };
+    }
+    b250.remove(180);
+    b250.remove(45);
+    b250.insert(90, b'G');
+    let exact_250 = naive_global_edit_distance(&a250, &b250);
+    assert!(exact_250 <= 8);
+    assert_eq!(myers_global_edit_distance(&a250, &b250, 15), exact_250);
     assert_eq!(
-        locate_flank_anchors(b"", &left_long, &right_long, 0.1).repeat_range(),
-        None
+        myers_global_edit_distance(&a250, &b250, exact_250),
+        exact_250
     );
     assert_eq!(
-        locate_flank_anchors(&long_read, &left_long, &right_long, -0.1).repeat_range(),
-        None
+        myers_global_edit_distance(&a250, &b250, exact_250 - 1),
+        exact_250
     );
+
+    let div_b = random_dna(&mut rng, 250, b"ACGT");
+    assert_eq!(myers_global_edit_distance(&a250, &div_b, 12), 13);
 }

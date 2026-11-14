@@ -41,6 +41,7 @@ pub(crate) struct BaseDpScratch {
     bnd_origins: Vec<u16>,
     dp_prev: Vec<f64>,
     dp_cur: Vec<f64>,
+    snap: Vec<f64>,
     in_scores: Vec<f64>,
     in_origins: Vec<u16>,
     bp_grid: Vec<BpCell>,
@@ -166,8 +167,11 @@ fn apply_repeat_wraparound(
 
 fn relax_template_deletions(branch: &ClassBranch, col_offset: usize, sc: &mut BaseDpScratch) {
     let n_st = sc.graph.states.len();
-    let prev_snapshot = sc.dp_cur.clone();
-    compute_boundaries_and_entries(branch, &prev_snapshot, f64::NEG_INFINITY, sc);
+    let mut snap = std::mem::take(&mut sc.snap);
+    snap.clear();
+    snap.extend_from_slice(&sc.dp_cur);
+    compute_boundaries_and_entries(branch, &snap, f64::NEG_INFINITY, sc);
+    sc.snap = snap;
     for st_i in 0..n_st {
         let prev_val = if sc.graph.states[st_i].is_first {
             sc.in_scores[st_i]
@@ -220,6 +224,46 @@ fn step_dp_column(branch: &ClassBranch, col: usize, base: u8, qual: u8, sc: &mut
     relax_template_deletions(branch, col_offset, sc);
 }
 
+fn advance_dp_columns(
+    branch: &ClassBranch,
+    view: PackSliceView<'_>,
+    is_partial: bool,
+    sc: &mut BaseDpScratch,
+) -> bool {
+    for (col, &b) in view.seq.iter().enumerate() {
+        let lead_bnd0 = if col == 0 {
+            0.0
+        } else {
+            LN_INS * f64::from(u32::try_from(col).unwrap_or(0))
+        };
+        let mut snap = std::mem::take(&mut sc.snap);
+        snap.clear();
+        snap.extend_from_slice(&sc.dp_prev);
+        compute_boundaries_and_entries(branch, &snap, lead_bnd0, sc);
+        sc.snap = snap;
+        if col == 0 && is_partial {
+            // Reset origin to `BND_SENTINEL` so mid-locus partial reads never trace phantom col-0 deletions.
+            for (ent, orig) in sc.in_scores.iter_mut().zip(&mut sc.in_origins) {
+                if -0.25 > *ent {
+                    *ent = -0.25;
+                    *orig = BND_SENTINEL;
+                }
+            }
+        }
+        let q = view.quals.and_then(|qs| qs.get(col).copied()).unwrap_or(30);
+        step_dp_column(branch, col, b, q, sc);
+        std::mem::swap(&mut sc.dp_prev, &mut sc.dp_cur);
+        if view.min_ln_likelihood.is_finite() {
+            let all_ins = LN_INS * f64::from(u32::try_from(col + 1).unwrap_or(0));
+            let col_max = sc.dp_prev.iter().copied().fold(all_ins, f64::max);
+            if col_max < view.min_ln_likelihood {
+                return false;
+            }
+        }
+    }
+    true
+}
+
 /// Runs cyclic wraparound base-level Viterbi DP on `view` (`|u| <= 12`).
 pub(crate) fn run_base_dp(
     branch: &ClassBranch,
@@ -233,12 +277,16 @@ pub(crate) fn run_base_dp(
     compile_branch_graph(branch, flags, &mut sc.graph);
     let n_st = sc.graph.states.len();
     if n_st == 0 || slice_pack.is_empty() {
+        let ln_likelihood = if slice_pack.is_empty() {
+            0.0
+        } else {
+            LN_INS * f64::from(u32::try_from(slice_pack.len()).unwrap_or(u32::MAX))
+        };
+        if ln_likelihood < view.min_ln_likelihood {
+            return None;
+        }
         return Some(RawDpPath {
-            ln_likelihood: if slice_pack.is_empty() {
-                0.0
-            } else {
-                LN_INS * f64::from(u32::try_from(slice_pack.len()).unwrap_or(u32::MAX))
-            },
+            ln_likelihood,
             total_edits: u32::try_from(slice_pack.len()).unwrap_or(u32::MAX),
             segment_counts: vec![0; branch.segments.len()],
             motif_counts: vec![0; motif_slots],
@@ -258,25 +306,8 @@ pub(crate) fn run_base_dp(
     sc.dp_prev.assign_or_init(n_st, f64::NEG_INFINITY);
     sc.dp_cur.assign_or_init(n_st, f64::NEG_INFINITY);
     relax_col0_deletions(branch, sc);
-
-    for (col, &b) in slice_pack.iter().enumerate() {
-        let lead_bnd0 = if col == 0 {
-            0.0
-        } else {
-            LN_INS * f64::from(u32::try_from(col).unwrap_or(0))
-        };
-        let prev_clone = sc.dp_prev.clone();
-        compute_boundaries_and_entries(branch, &prev_clone, lead_bnd0, sc);
-        if col == 0 && is_partial {
-            for ent in &mut sc.in_scores {
-                if -0.25 > *ent {
-                    *ent = -0.25;
-                }
-            }
-        }
-        let q = view.quals.and_then(|qs| qs.get(col).copied()).unwrap_or(30);
-        step_dp_column(branch, col, b, q, sc);
-        std::mem::swap(&mut sc.dp_prev, &mut sc.dp_cur);
+    if !advance_dp_columns(branch, view, is_partial, sc) {
+        return None;
     }
 
     extract_best_path(branch, slice_pack.len(), motif_slots, is_partial, sc)
@@ -284,7 +315,10 @@ pub(crate) fn run_base_dp(
 
 fn relax_col0_deletions(branch: &ClassBranch, sc: &mut BaseDpScratch) {
     let n_st = sc.graph.states.len();
-    compute_boundaries_and_entries(branch, &vec![f64::NEG_INFINITY; n_st], 0.0, sc);
+    let mut snap = std::mem::take(&mut sc.snap);
+    snap.assign_or_init(n_st, f64::NEG_INFINITY);
+    compute_boundaries_and_entries(branch, &snap, 0.0, sc);
+    sc.snap = snap;
     for st_i in 0..n_st {
         let prev_val = if sc.graph.states[st_i].is_first {
             sc.in_scores[st_i]
@@ -314,9 +348,12 @@ fn extract_best_path(
     is_partial: bool,
     sc: &mut BaseDpScratch,
 ) -> Option<RawDpPath> {
-    let prev_clone = sc.dp_prev.clone();
+    let mut snap = std::mem::take(&mut sc.snap);
+    snap.clear();
+    snap.extend_from_slice(&sc.dp_prev);
     let lead_all_ins = LN_INS * f64::from(u32::try_from(slice_len).unwrap_or(0));
-    compute_boundaries_and_entries(branch, &prev_clone, lead_all_ins, sc);
+    compute_boundaries_and_entries(branch, &snap, lead_all_ins, sc);
+    sc.snap = snap;
     let m = sc.graph.seg_meta.len();
     let mut best_ln = sc.bnd_scores[m];
     let mut end_st = sc.bnd_origins[m];
@@ -370,7 +407,7 @@ fn traceback_base_dp(
                 cur_unit_edits = step_edit;
                 tracking_unit = true;
             }
-            if sc.graph.states[usize::from(cur)].is_first && tracking_unit {
+            if sc.graph.states[usize::from(cur)].unit_start && tracking_unit {
                 let start_b = if matches!(cell.op, BpOp::TmplDel) {
                     u32::try_from(col).unwrap_or(0)
                 } else {
@@ -396,6 +433,9 @@ fn traceback_base_dp(
                 cur = cell.prev_st;
             }
         }
+    }
+    if tracking_unit {
+        sc.trace_events.pop();
     }
     total_edits += u32::try_from(col).unwrap_or(0);
     finalize_trace_events(branch, motif_slots, best_ln, total_edits, sc)

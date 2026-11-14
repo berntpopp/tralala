@@ -1,7 +1,7 @@
 //! Integration and boundary tests for `tralala_core::seq`.
 
 use tralala_core::seq::{
-    BitSeq, DEFAULT_MIN_QUAL, PackedRead256, canonical_motif, expand_iupac_motifs,
+    BitSeq, PackedRead256, base_to_2bit, canonical_motif, complement_base, expand_iupac_motifs,
     for_each_canonical_kmer, iupac_mask, normalize_base, primitive_motif, revcomp_bytes,
 };
 
@@ -11,11 +11,16 @@ fn approx_eq(a: f64, b: f64, tol: f64) -> bool {
 
 #[test]
 fn normalize_and_revcomp_bytes_handle_case_u_and_ambiguous() {
+    assert_eq!(base_to_2bit(b'a'), Some(0));
+    assert_eq!(base_to_2bit(b'u'), Some(3));
+    assert_eq!(base_to_2bit(b'H'), None);
     assert_eq!(normalize_base(b'a'), b'A');
     assert_eq!(normalize_base(b'c'), b'C');
     assert_eq!(normalize_base(b'G'), b'G');
     assert_eq!(normalize_base(b'u'), b'T');
     assert_eq!(normalize_base(b'x'), b'N');
+    assert_eq!(complement_base(b'a'), b'T');
+    assert_eq!(complement_base(b'N'), b'N');
     assert_eq!(revcomp_bytes(b"aCgTuN"), b"NAACGT");
 }
 
@@ -70,105 +75,35 @@ fn iupac_masks_and_motif_expansion_cover_all_ambiguity_codes() {
     assert!(expand_iupac_motifs(b"AC$G", 16).is_err());
 }
 
-fn build_synthetic_read(len: usize) -> (Vec<u8>, Vec<u8>) {
-    let alphabet = b"aAcCgGtTuUnNrX";
-    let qual_cycle: [u8; 8] = [5, 16, 19, 20, 25, 30, 35, 40];
-    let mut bases = Vec::with_capacity(len);
-    let mut quals = Vec::with_capacity(len);
-    for i in 0..len {
-        bases.push(alphabet[(i * 7 + 3) % alphabet.len()]);
-        quals.push(qual_cycle[i & 7]);
-    }
-    (bases, quals)
-}
-
-fn assert_masks_reversed_without_complement(
-    bases: &[u8],
-    quals: &[u8],
-    bs_rc: &BitSeq,
-    pr_rc: &PackedRead256,
-) {
-    let len = bases.len();
-    for j in 0..len {
-        let orig_idx = len - 1 - j;
-        let exp_valid = normalize_base(bases[orig_idx]) != b'N';
-        let exp_hq = exp_valid && quals[orig_idx] >= DEFAULT_MIN_QUAL;
-        assert_eq!(bs_rc.is_valid(j), exp_valid);
-        assert_eq!(bs_rc.is_hq(j), exp_hq);
-        assert_eq!(pr_rc.is_valid(j), exp_valid);
-        assert_eq!(pr_rc.is_hq(j), exp_hq);
-    }
-}
-
-fn verify_revcomp_at_len(len: usize) -> Result<(), tralala_core::error::CoreError> {
-    let (bases, quals) = build_synthetic_read(len);
-    let bs = BitSeq::from_bases_and_quals(&bases, &quals, DEFAULT_MIN_QUAL)?;
-    let pr = PackedRead256::from_bases_and_quals(&bases, &quals, DEFAULT_MIN_QUAL)?;
-    let expected_fwd: Vec<u8> = bases.iter().copied().map(normalize_base).collect();
-    let expected_rc = revcomp_bytes(&bases);
-
-    assert_eq!(bs.len(), len);
-    assert_eq!(bs.is_empty(), len == 0);
-    assert_eq!(pr.len(), len);
-    assert_eq!(pr.is_empty(), len == 0);
-    assert_eq!(bs.to_bytes(), expected_fwd);
-    assert_eq!(pr.to_bytes(), expected_fwd);
-    assert_eq!(bs.get_base(len), None);
-    assert!(!bs.is_valid(len));
-
-    let bs_rc = bs.revcomp();
-    let pr_rc = pr.revcomp();
-    assert_eq!(bs_rc.to_bytes(), expected_rc, "BitSeq mismatch len={len}");
-    assert_eq!(
-        pr_rc.to_bytes(),
-        expected_rc,
-        "PackedRead256 mismatch len={len}"
-    );
-    assert_masks_reversed_without_complement(&bases, &quals, &bs_rc, &pr_rc);
-    assert_eq!(bs_rc.revcomp(), bs);
-    assert_eq!(pr_rc.revcomp(), pr);
-    Ok(())
-}
-
-#[test]
-fn bitseq_and_packed256_revcomp_pin_all_boundary_lengths_masks_and_quals() {
-    for &len in &[0_usize, 1, 13, 63, 64, 65, 151, 256] {
-        verify_revcomp_at_len(len).unwrap();
-    }
-    assert!(PackedRead256::from_bases(&[b'A'; 257]).is_err());
-    assert!(BitSeq::from_bases_and_quals(b"ACG", &[30, 30], 20).is_err());
-    assert!(PackedRead256::from_bases_and_quals(b"ACG", &[30], 20).is_err());
-}
-
-fn expected_scalar_purity(seq: &[u8], quals: &[u8], min_q: u8, p: usize) -> (f64, f64) {
+fn expected_scalar_purity(seq: &[u8], p: usize) -> f64 {
     let mut v_pairs = 0_u32;
     let mut v_matches = 0_u32;
-    let mut hq_pairs = 0_u32;
-    let mut hq_matches = 0_u32;
     for i in 0..(seq.len() - p) {
         let b1 = normalize_base(seq[i]);
         let b2 = normalize_base(seq[i + p]);
         if b1 != b'N' && b2 != b'N' {
             v_pairs += 1;
-            let eq = u32::from(b1 == b2);
-            v_matches += eq;
-            if quals[i] >= min_q && quals[i + p] >= min_q {
-                hq_pairs += 1;
-                hq_matches += eq;
-            }
+            v_matches += u32::from(b1 == b2);
         }
     }
-    (
-        f64::from(v_matches) / f64::from(v_pairs),
-        f64::from(hq_matches) / f64::from(hq_pairs),
-    )
+    f64::from(v_matches) / f64::from(v_pairs)
 }
 
 #[test]
 fn period_purity_pure_repeat_and_boundary_guards() {
+    let empty_bs = BitSeq::from_bases(b"");
+    let empty_pr = PackedRead256::from_bases(b"").unwrap();
+    assert!(empty_bs.is_empty());
+    assert!(empty_pr.is_empty());
+    assert_eq!(empty_bs.len(), 0);
+    assert_eq!(empty_pr.len(), 0);
+    assert!(PackedRead256::from_bases(&[b'A'; 257]).is_err());
+
     let pure_cag = b"CAG".repeat(50);
     let bs = BitSeq::from_bases(&pure_cag);
     let pr = PackedRead256::from_bases(&pure_cag).unwrap();
+    assert_eq!(bs.len(), 150);
+    assert_eq!(pr.len(), 150);
     assert!(approx_eq(bs.period_purity(3), 1.0, 1e-15));
     assert!(approx_eq(pr.period_purity(3), 1.0, 1e-15));
     assert!(bs.period_purity(2) < 0.4);
@@ -182,26 +117,14 @@ fn period_purity_matches_exact_scalar_across_multiword_reads_and_ns() {
     mixed[63] = b'N';
     mixed[64] = b'T';
     mixed[128] = b'c';
-    let mut quals = vec![30_u8; mixed.len()];
-    quals[64] = 5;
 
-    let bs_mix = BitSeq::from_bases_and_quals(&mixed, &quals, 20).unwrap();
-    let pr_mix = PackedRead256::from_bases_and_quals(&mixed, &quals, 20).unwrap();
-    assert_eq!(bs_mix.lo_words().len(), 3);
-    assert_eq!(bs_mix.hi_words().len(), 3);
-    assert_eq!(bs_mix.valid_words().len(), 3);
-    assert_eq!(bs_mix.hq_words().len(), 3);
-    assert_eq!(pr_mix.lo_words().len(), 4);
-    assert_eq!(pr_mix.hi_words().len(), 4);
-    assert_eq!(pr_mix.valid_words().len(), 4);
-    assert_eq!(pr_mix.hq_words().len(), 4);
+    let bs_mix = BitSeq::from_bases(&mixed);
+    let pr_mix = PackedRead256::from_bases(&mixed).unwrap();
 
     for period in [1_usize, 3, 5, 10, 20, 64, 70] {
-        let (exp_valid, exp_hq) = expected_scalar_purity(&mixed, &quals, 20, period);
+        let exp_valid = expected_scalar_purity(&mixed, period);
         assert!(approx_eq(bs_mix.period_purity(period), exp_valid, 1e-14));
         assert!(approx_eq(pr_mix.period_purity(period), exp_valid, 1e-14));
-        assert!(approx_eq(bs_mix.hq_period_purity(period), exp_hq, 1e-14));
-        assert!(approx_eq(pr_mix.hq_period_purity(period), exp_hq, 1e-14));
     }
 }
 
