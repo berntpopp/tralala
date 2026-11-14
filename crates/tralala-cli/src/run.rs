@@ -1,12 +1,13 @@
 //! Subcommand execution engine (`call`, `profile`, `validate-catalog`) with deterministic `Rayon` reduction.
 
+use std::collections::HashSet;
 use std::fs::{self, File};
-use std::io::{BufWriter, Write};
+use std::io::{self, BufWriter, Write};
 use std::path::Path;
 
 use rayon::prelude::*;
 use tralala_core::catalog::{
-    LocusSpec, load_pack_json, parse_bed_catalog, parse_eh_catalog, parse_trgt_catalog,
+    ChromClass, LocusSpec, load_pack_json, parse_bed_catalog, parse_eh_catalog, parse_trgt_catalog,
 };
 use tralala_core::genotype::{
     GenotypeConfig, LocusCall, LocusHarvestInput, TechMode, deconvolve_global_irr_pool,
@@ -138,6 +139,15 @@ fn load_combined_catalog(
     if all.is_empty() {
         return Err("catalog contains 0 loci".to_owned());
     }
+    let mut seen_ids = HashSet::with_capacity(all.len());
+    for loc in &all {
+        if !seen_ids.insert(loc.id.as_str()) {
+            return Err(format!(
+                "duplicate locus ID '{}' in combined catalog",
+                loc.id
+            ));
+        }
+    }
     Ok(all)
 }
 
@@ -193,12 +203,30 @@ fn run_call<W: Write>(args: &CallArgs, stdout_sink: &mut W) -> Result<(), String
         return Err("missing input reads".to_owned());
     };
 
+    if args.sex == SexArg::Auto
+        && ds.sex_was_fallback
+        && ds
+            .loci
+            .iter()
+            .any(|l| l.chrom_class != ChromClass::Autosome)
+    {
+        let _ = writeln!(
+            io::stderr().lock(),
+            "tralala: note: --sex auto fell back to XX (insufficient whole-genome index counts); pass --sex XY if male"
+        );
+    }
+
     let sex = match args.sex {
         SexArg::Auto => ds.inferred_sex,
         SexArg::Fixed(k) => k,
     };
+    let effective_tech = if args.tech == TechMode::Auto {
+        ds.platform_hint.unwrap_or(TechMode::Auto)
+    } else {
+        args.tech
+    };
     let cfg = GenotypeConfig {
-        tech: args.tech,
+        tech: effective_tech,
         assay: args.assay,
         pcr: args.pcr,
         sex,
@@ -247,11 +275,6 @@ fn emit_call_outputs<W: Write>(
 }
 
 fn run_profile<W: Write>(args: &ProfileArgs, stdout_sink: &mut W) -> Result<(), String> {
-    let _ = args.threads;
-    if let Some(ref ref_path) = args.reference {
-        let _ = IndexedFasta::open(ref_path)
-            .map_err(|e| format!("failed opening reference '{}': {e}", ref_path.display()))?;
-    }
     let prof = profile_bam_file(&args.bam)
         .map_err(|e| format!("BAM profiling failed on '{}': {e}", args.bam.display()))?;
     if let Some(ref out_path) = args.out {
