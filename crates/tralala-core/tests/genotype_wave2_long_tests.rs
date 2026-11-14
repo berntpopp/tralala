@@ -456,3 +456,56 @@ fn vcf_id_fs_sanitization_tsv_dedup_and_json_contig_order() -> TestResult {
     assert_eq!(json_v["loci"][1]["chrom"], "chr2");
     Ok(())
 }
+
+#[test]
+fn straddling_6bp_amplicon_primer_rescues_spanning_vntr() -> TestResult {
+    let muc_path = Path::new(PACKS_DIR).join("ADTKD_MUC1").join("pack.json");
+    if !muc_path.exists() {
+        return Ok(());
+    }
+    let pack = load_pack_json(&fs::read_to_string(muc_path)?, "hg38")?;
+    let umap = muc1_unit_map(&pack);
+    let ref_rep = build_muc1_ref_allele(&umap, 20, None)?;
+    let win = build_window(pack, &ref_rep, 200, 0xADC1_9001)?;
+
+    let hap25 = build_muc1_ref_allele(&umap, 25, None)?;
+    let hap35 = build_muc1_ref_allele(&umap, 35, None)?;
+    let mut reads = Vec::new();
+    for (tag, hap, n_reads) in [(b"a25", &hap25, 24_usize), (b"a35", &hap35, 16_usize)] {
+        for idx in 0..n_reads {
+            let seq = [
+                &win.left_flank[win.left_flank.len() - 23..],
+                hap.as_slice(),
+                &win.right_flank[..6], // Wenzel 2018 6-bp right flank!
+            ]
+            .concat();
+            let pos0 = i64::try_from(win.locus.start0)? - 23;
+            let end0 = i64::try_from(win.locus.end)? + 6;
+            reads.push(RawReadRecord {
+                qname: format!("{}_{idx}", String::from_utf8_lossy(tag)).into_bytes(),
+                seq: seq.clone(),
+                qual: vec![18; seq.len()],
+                ref_id: 0,
+                pos0,
+                end0,
+                mapq: 60,
+                flag: 0,
+                cigar_ops: build_spanning_cigar(23, hap.len(), ref_rep.len()),
+                ..RawReadRecord::default()
+            });
+        }
+    }
+    let cfg = GenotypeConfig {
+        tech: TechMode::Ont,
+        assay: AssayMode::Amplicon,
+        ..GenotypeConfig::default()
+    };
+    let call = genotype_locus(&win.locus, &win.ref_ctx, &reads, &cfg, None);
+    assert_eq!(
+        (call.alleles[0].repcn, call.alleles[1].repcn),
+        (25, 35),
+        "expected exact 25/35 spanning amplicon call, got {:?}",
+        call.alleles
+    );
+    Ok(())
+}

@@ -370,7 +370,6 @@ fn run_single_em_start(
 }
 
 fn build_deterministic_em_starts(obs: &[SpanningLongObs]) -> Vec<Vec<f64>> {
-    let n = obs.len();
     let mut starts: Vec<Vec<f64>> = Vec::new();
 
     if obs.iter().any(|o| matches!(o.hp, Some(1 | 2))) {
@@ -398,6 +397,12 @@ fn build_deterministic_em_starts(obs: &[SpanningLongObs]) -> Vec<Vec<f64>> {
         );
     }
 
+    append_length_quantile_starts(obs, &mut starts);
+    starts
+}
+
+fn append_length_quantile_starts(obs: &[SpanningLongObs], starts: &mut Vec<Vec<f64>>) {
+    let n = obs.len();
     let mut order: Vec<usize> = (0..n).collect();
     order.sort_by_key(|&i| {
         (
@@ -419,14 +424,22 @@ fn build_deterministic_em_starts(obs: &[SpanningLongObs]) -> Vec<Vec<f64>> {
             best_gap_pos = k;
         }
     }
-    for split in [best_gap_pos.clamp(1, n - 1), half.max(1)] {
+    let mut splits = vec![best_gap_pos.clamp(1, n - 1), half.max(1)];
+    if n >= 8 {
+        for q in [n >> 2, n - (n >> 2), n - (n >> 3)] {
+            let s = q.clamp(1, n - 1);
+            if !splits.contains(&s) {
+                splits.push(s);
+            }
+        }
+    }
+    for split in splits {
         let mut r = vec![0.05_f64; n];
         for &idx in &order[..split] {
             r[idx] = 0.95;
         }
         starts.push(r);
     }
-    starts
 }
 
 /// Runs deterministic multi-start `EM` phasing and `BIC` `K=2` vs `K=1` selection (`Opus I4`).
@@ -580,6 +593,39 @@ fn best_concordant_window(hits: &[FrameshiftHitObs], use_dist3: bool) -> (u32, u
     best
 }
 
+fn evaluate_frameshift_window(
+    win: (u32, u32, u32, u32, u32),
+    hap_ctx: (bool, usize, usize),
+    span_ctx: (usize, usize, bool),
+) -> Option<(u32, u8)> {
+    let (m_tot, fwd, rev, h0, h1) = win;
+    let (is_het, len_h0, len_h1) = hap_ctx;
+    let (total_span, ploidy, req_both_strands) = span_ctx;
+    if req_both_strands && (fwd == 0 || rev == 0) {
+        return None;
+    }
+    if is_het {
+        let ok0 = len_h0 >= 3 && h0 >= 3 && (h0 as usize) * 2 >= len_h0;
+        let ok1 = len_h1 >= 3 && h1 >= 3 && (h1 as usize) * 2 >= len_h1;
+        return match (ok0, ok1) {
+            (true, true) => Some((h0 + h1, 2)),
+            (true, false) => Some((h0, 1)),
+            (false, true) => Some((h1, 1)),
+            (false, false) => None,
+        };
+    }
+    if m_tot < 3 || (m_tot as usize) * 25 < total_span * 8 {
+        return None;
+    }
+    let tot_u = u32::try_from(total_span).unwrap_or(m_tot);
+    let cs = if ploidy >= 2 && m_tot * 3 >= tot_u * 2 {
+        2
+    } else {
+        1
+    };
+    Some((m_tot, cs))
+}
+
 /// Calls a position-, haplotype-, and strand-concordant intra-VNTR frameshift on spanning long reads.
 pub(crate) fn call_concordant_spanning_frameshift(
     locus: &LocusSpec,
@@ -595,47 +641,37 @@ pub(crate) fn call_concordant_spanning_frameshift(
         .iter()
         .filter(|o| reads[o.read_idx].is_reverse())
         .count();
-    let fwd_span = spanning.len() - rev_span;
-    let req_both_strands = fwd_span >= 2 && rev_span >= 2;
-    let (is_het, len_h0, len_h1) = match phase {
+    let req_both_strands = spanning.len() - rev_span >= 2 && rev_span >= 2;
+    let hap_ctx = match phase {
         Some(p) if p.is_heterozygous => {
             let c0 = p.resp_h0.iter().filter(|&&r| r >= 0.5).count();
             (true, c0, spanning.len().saturating_sub(c0))
         }
         _ => (false, spanning.len(), 0),
     };
+    let span_ctx = (spanning.len(), ploidy, req_both_strands);
 
     let by_var = collect_frameshift_hits(locus, reads, spanning, phase);
-    let mut best_call: Option<(String, u32, bool)> = None;
+    let mut best_call: Option<(String, u32, u8, bool)> = None;
     for (v_name, hits) in by_var {
         let is_path = hits.iter().any(|h| h.is_pathogenic);
         for use_dist3 in [false, true] {
-            let (m_cnt, fwd, rev, h0, h1) = best_concordant_window(&hits, use_dist3);
-            let strand_ok = !req_both_strands || (fwd >= 1 && rev >= 1);
-            let frac_ok = (m_cnt as usize) * 20 >= spanning.len() * 3
-                || (is_het
-                    && ((len_h0 > 0 && (h0 as usize) * 4 >= len_h0)
-                        || (len_h1 > 0 && (h1 as usize) * 4 >= len_h1)));
-            if m_cnt >= 3 && strand_ok && frac_ok && best_call.as_ref().is_none_or(|b| m_cnt > b.1)
+            let win = best_concordant_window(&hits, use_dist3);
+            if let Some((m_cnt, cs)) = evaluate_frameshift_window(win, hap_ctx, span_ctx)
+                && best_call.as_ref().is_none_or(|b| m_cnt > b.1)
             {
-                best_call = Some((v_name.clone(), m_cnt, is_path));
+                best_call = Some((v_name.clone(), m_cnt, cs, is_path));
             }
         }
     }
 
-    let (v_name, m_cnt, is_path) = best_call?;
+    let (v_name, m_cnt, copy_state, is_path) = best_call?;
     let tot = u32::try_from(spanning.len()).unwrap_or(m_cnt);
-    let wt_cnt = tot.saturating_sub(m_cnt);
-    let copy_state = if ploidy >= 2 && m_cnt * 3 >= tot * 2 {
-        2
-    } else {
-        1
-    };
     Some(FrameshiftCall {
         variant_name: v_name,
         copy_state,
         mut_count: m_cnt,
-        wt_count: wt_cnt,
+        wt_count: tot.saturating_sub(m_cnt),
         d_hat_per_hap: f64::from(tot) / usize_to_f64(ploidy.max(1)),
         eps_plus: 2e-4,
         ln_bayes_factor: 6.0 * f64::from(m_cnt),

@@ -44,57 +44,37 @@ fn hamming_mismatches(a: &[u8], b: &[u8]) -> usize {
         .count()
 }
 
-fn short_prefix_left_anchor(
+fn short_terminal_anchor(
     seq: &[u8],
-    left_flank: &[u8],
+    flank: &[u8],
     read: &RawReadRecord,
-    locus_start0: u64,
+    locus: &LocusSpec,
+    is_left: bool,
 ) -> Option<(usize, usize)> {
-    let max_k = left_flank.len().min(FLANK_PROBE_BP - 1).min(seq.len());
-    if max_k < MIN_SHORT_ANCHOR_BP {
-        return None;
-    }
+    let max_k = flank.len().min(FLANK_PROBE_BP - 1).min(seq.len());
     for k in (MIN_SHORT_ANCHOR_BP..=max_k).rev() {
-        let f_suf = &left_flank[left_flank.len() - k..];
-        let mism = hamming_mismatches(&seq[..k], f_suf);
+        let (q_slice, f_slice, pos) = if is_left {
+            (&seq[..k], &flank[flank.len() - k..], k)
+        } else {
+            let rs = seq.len() - k;
+            (&seq[rs..], &flank[..k], rs)
+        };
         #[expect(clippy::integer_division, reason = "1 mismatch per 12 bp tolerance")]
-        let max_mism = k / 12;
-        if mism <= max_mism {
+        if hamming_mismatches(q_slice, f_slice) <= k / 12
+            && !is_locus_repeat_substring(f_slice, locus)
+        {
             let k_i64 = i64::try_from(k).unwrap_or(0);
             let coord_ok = !read.is_unmapped()
-                && read.pos0 >= 0
-                && (read.pos0 - (i64::try_from(locus_start0).unwrap_or(0) - k_i64)).abs() <= 4;
-            if coord_ok || is_non_periodic_flank(f_suf) {
-                return Some((k, k));
-            }
-        }
-    }
-    None
-}
-
-fn short_suffix_right_anchor(
-    seq: &[u8],
-    right_flank: &[u8],
-    read: &RawReadRecord,
-    locus_end0: u64,
-) -> Option<(usize, usize)> {
-    let max_k = right_flank.len().min(FLANK_PROBE_BP - 1).min(seq.len());
-    if max_k < MIN_SHORT_ANCHOR_BP {
-        return None;
-    }
-    for k in (MIN_SHORT_ANCHOR_BP..=max_k).rev() {
-        let f_pre = &right_flank[..k];
-        let r_start = seq.len() - k;
-        let mism = hamming_mismatches(&seq[r_start..], f_pre);
-        #[expect(clippy::integer_division, reason = "1 mismatch per 12 bp tolerance")]
-        let max_mism = k / 12;
-        if mism <= max_mism {
-            let k_i64 = i64::try_from(k).unwrap_or(0);
-            let coord_ok = !read.is_unmapped()
-                && read.end0 > 0
-                && (read.end0 - (i64::try_from(locus_end0).unwrap_or(0) + k_i64)).abs() <= 4;
-            if coord_ok || is_non_periodic_flank(f_pre) {
-                return Some((r_start, k));
+                && if is_left {
+                    read.pos0 >= 0
+                        && (read.pos0 - (i64::try_from(locus.start0).unwrap_or(0) - k_i64)).abs()
+                            <= 4
+                } else {
+                    read.end0 > 0
+                        && (read.end0 - (i64::try_from(locus.end).unwrap_or(0) + k_i64)).abs() <= 4
+                };
+            if coord_ok || is_non_periodic_flank(f_slice) {
+                return Some((pos, k));
             }
         }
     }
@@ -125,7 +105,17 @@ fn right_coord_agrees_30bp(
     (read.end0 - exp_end0).abs() <= 30
 }
 
-const BOUNDARY_WINDOW_BP: usize = 36;
+const BOUNDARY_WINDOW_BP: usize = 40;
+const STRADDLE_REP_BP: usize = 18;
+const STRADDLE_FLK_BP: usize = 6;
+
+fn boundary_probe_max_err(read: &RawReadRecord) -> f64 {
+    if read.mean_qual() >= 20.0 {
+        BOUNDARY_PROBE_MAX_ERR
+    } else {
+        0.16
+    }
+}
 
 fn rescue_both_unanchored_20bp(
     seq: &[u8],
@@ -134,12 +124,17 @@ fn rescue_both_unanchored_20bp(
     locus: &LocusSpec,
 ) -> AnchorState {
     let (lp20, rp20) = probes;
+    let b_err = boundary_probe_max_err(read);
     let l_win = &seq[..seq.len().min(BOUNDARY_WINDOW_BP)];
     let r_off = seq.len().saturating_sub(BOUNDARY_WINDOW_BP);
     let r_win = &seq[r_off..];
 
-    let l_hit = locate_flank_anchors(l_win, lp20, &[], BOUNDARY_PROBE_MAX_ERR).left;
-    let r_hit = locate_flank_anchors(r_win, &[], rp20, BOUNDARY_PROBE_MAX_ERR).right;
+    let l_hit = (!is_locus_repeat_substring(lp20, locus))
+        .then(|| locate_flank_anchors(l_win, lp20, &[], b_err).left)
+        .flatten();
+    let r_hit = (!is_locus_repeat_substring(rp20, locus))
+        .then(|| locate_flank_anchors(r_win, &[], rp20, b_err).right)
+        .flatten();
     if let (Some(lh), Some(rh)) = (l_hit, r_hit) {
         let le = lh.end_exclusive();
         let rs = r_off + rh.start_pos;
@@ -186,26 +181,92 @@ fn rescue_boundary_20bp(
     let (left_flank, right_flank) = flanks;
     let lp20 = &left_flank[left_flank.len().saturating_sub(BOUNDARY_PROBE_BP)..];
     let rp20 = &right_flank[..right_flank.len().min(BOUNDARY_PROBE_BP)];
+    let b_err = boundary_probe_max_err(read);
 
     match (l_end, r_start) {
-        (None, Some(rs_abs)) => {
+        (None, Some(rs_abs)) if !is_locus_repeat_substring(lp20, locus) => {
             let lim = rs_abs.min(BOUNDARY_WINDOW_BP).min(seq.len());
-            let hit = locate_flank_anchors(&seq[..lim], lp20, &[], BOUNDARY_PROBE_MAX_ERR);
+            let hit = locate_flank_anchors(&seq[..lim], lp20, &[], b_err);
             if let (Some(le), Some(lh)) = (hit.left_end, hit.left) {
                 l_end = Some(le);
                 l_bp = lh.end_exclusive() - lh.start_pos;
             }
         }
-        (Some(le_abs), None) => {
+        (Some(le_abs), None) if !is_locus_repeat_substring(rp20, locus) => {
             let r_off = seq.len().saturating_sub(BOUNDARY_WINDOW_BP).max(le_abs);
-            let hit = locate_flank_anchors(&seq[r_off..], &[], rp20, BOUNDARY_PROBE_MAX_ERR);
+            let hit = locate_flank_anchors(&seq[r_off..], &[], rp20, b_err);
             if let (Some(rs_rel), Some(rh)) = (hit.right_start, hit.right) {
                 r_start = Some(r_off + rs_rel);
                 r_bp = rh.end_exclusive() - rh.start_pos;
             }
         }
         (None, None) => return rescue_both_unanchored_20bp(seq, (lp20, rp20), read, locus),
-        (Some(_), Some(_)) => {}
+        _ => {}
+    }
+    (l_end, r_start, l_bp, r_bp)
+}
+
+fn rescue_straddling_terminal(
+    seq: &[u8],
+    state: AnchorState,
+    read: &RawReadRecord,
+    locus: &LocusSpec,
+    ref_ctx: &LocusRefContext,
+) -> AnchorState {
+    let (mut l_end, mut r_start, mut l_bp, mut r_bp) = state;
+    let ref_rep = &ref_ctx.ref_bases[usize::from(ref_ctx.has_pad_base)..];
+    if ref_rep.len() < STRADDLE_REP_BP * 2 {
+        return state;
+    }
+    let (lf, rf) = ref_ctx.flanks(locus);
+    let b_err = boundary_probe_max_err(read);
+
+    if let (Some(le), None) = (l_end, r_start)
+        && le <= BOUNDARY_WINDOW_BP
+        && rf.len() >= STRADDLE_FLK_BP
+    {
+        let probe = [
+            &ref_rep[ref_rep.len() - STRADDLE_REP_BP..],
+            &rf[..STRADDLE_FLK_BP],
+        ]
+        .concat();
+        let interior = &ref_rep[..ref_rep.len() - STRADDLE_REP_BP];
+        if !is_locus_repeat_substring(&probe, locus)
+            && locate_flank_anchors(interior, &[], &probe, 0.25)
+                .right
+                .is_none()
+        {
+            let r_off = seq.len().saturating_sub(BOUNDARY_WINDOW_BP).max(le);
+            if let Some(rh) = locate_flank_anchors(&seq[r_off..], &[], &probe, b_err).right
+                && seq.len().saturating_sub(r_off + rh.end_exclusive()) <= 8
+            {
+                r_start = Some((r_off + rh.end_exclusive()).saturating_sub(STRADDLE_FLK_BP));
+                r_bp = STRADDLE_FLK_BP;
+            }
+        }
+    } else if let (None, Some(rs)) = (l_end, r_start)
+        && seq.len().saturating_sub(rs) <= BOUNDARY_WINDOW_BP
+        && lf.len() >= STRADDLE_FLK_BP
+    {
+        let probe = [
+            &lf[lf.len() - STRADDLE_FLK_BP..],
+            &ref_rep[..STRADDLE_REP_BP],
+        ]
+        .concat();
+        let interior = &ref_rep[STRADDLE_REP_BP..];
+        if !is_locus_repeat_substring(&probe, locus)
+            && locate_flank_anchors(interior, &probe, &[], 0.25)
+                .left
+                .is_none()
+        {
+            let lim = rs.min(BOUNDARY_WINDOW_BP);
+            if let Some(lh) = locate_flank_anchors(&seq[..lim], &probe, &[], b_err).left
+                && lh.start_pos <= 8
+            {
+                l_end = Some(lh.start_pos + STRADDLE_FLK_BP);
+                l_bp = STRADDLE_FLK_BP;
+            }
+        }
     }
     (l_end, r_start, l_bp, r_bp)
 }
@@ -332,9 +393,9 @@ fn anchor_single_orientation(
     seq: &[u8],
     read: &RawReadRecord,
     locus: &LocusSpec,
-    left_flank: &[u8],
-    right_flank: &[u8],
+    ref_ctx: &LocusRefContext,
 ) -> AnchorState {
+    let (left_flank, right_flank) = ref_ctx.flanks(locus);
     let lp = &left_flank[left_flank.len().saturating_sub(FLANK_PROBE_BP)..];
     let rp = &right_flank[..right_flank.len().min(FLANK_PROBE_BP)];
     let max_err = if read.mean_qual() >= 20.0 { 0.11 } else { 0.18 };
@@ -350,17 +411,18 @@ fn anchor_single_orientation(
 
     if (state.0.is_none() || state.1.is_none()) && !search_slice.is_empty() {
         state = rescue_boundary_20bp(seq, state, (left_flank, right_flank), read, locus);
+        state = rescue_straddling_terminal(seq, state, read, locus, ref_ctx);
     }
 
     if seq.len() <= 600 {
         if state.0.is_none()
-            && let Some((le, l_len)) = short_prefix_left_anchor(seq, left_flank, read, locus.start0)
+            && let Some((le, l_len)) = short_terminal_anchor(seq, left_flank, read, locus, true)
         {
             state.0 = Some(le);
             state.2 = l_len;
         }
         if state.1.is_none()
-            && let Some((rs, r_len)) = short_suffix_right_anchor(seq, right_flank, read, locus.end)
+            && let Some((rs, r_len)) = short_terminal_anchor(seq, right_flank, read, locus, false)
         {
             state.1 = Some(rs);
             state.3 = r_len;
@@ -370,15 +432,24 @@ fn anchor_single_orientation(
             && le > rs
         {
             if state.2 >= state.3 {
-                state.1 = None;
-                state.3 = 0;
+                (state.1, state.3) = (None, 0);
             } else {
-                state.0 = None;
-                state.2 = 0;
+                (state.0, state.2) = (None, 0);
             }
         }
     }
     state
+}
+
+fn anchor_hit_from_state(seq_plus: Vec<u8>, qual_plus: Vec<u8>, s: AnchorState) -> ReadAnchorHit {
+    ReadAnchorHit {
+        seq_plus,
+        qual_plus,
+        left_end: s.0,
+        right_start: s.1,
+        left_anchor_bp: s.2,
+        right_anchor_bp: s.3,
+    }
 }
 
 /// Re-anchors `read` against `[locus.start0, locus.end)` flanks (`10..64 bp` short-read boundary safe,
@@ -388,40 +459,18 @@ pub(crate) fn locate_read_anchors(
     locus: &LocusSpec,
     ref_ctx: &LocusRefContext,
 ) -> ReadAnchorHit {
-    let (left_flank, right_flank) = ref_ctx.flanks(locus);
-    let fwd = anchor_single_orientation(&read.seq, read, locus, left_flank, right_flank);
+    let fwd = anchor_single_orientation(&read.seq, read, locus, ref_ctx);
     if fwd.0.is_some() || fwd.1.is_some() || !read.is_unmapped() {
-        return ReadAnchorHit {
-            seq_plus: read.seq.clone(),
-            qual_plus: read.qual.clone(),
-            left_end: fwd.0,
-            right_start: fwd.1,
-            left_anchor_bp: fwd.2,
-            right_anchor_bp: fwd.3,
-        };
+        return anchor_hit_from_state(read.seq.clone(), read.qual.clone(), fwd);
     }
     let rc_seq = revcomp_bytes(&read.seq);
-    let rc = anchor_single_orientation(&rc_seq, read, locus, left_flank, right_flank);
+    let rc = anchor_single_orientation(&rc_seq, read, locus, ref_ctx);
     if rc.0.is_some() || rc.1.is_some() {
         let mut rc_qual = read.qual.clone();
         rc_qual.reverse();
-        return ReadAnchorHit {
-            seq_plus: rc_seq,
-            qual_plus: rc_qual,
-            left_end: rc.0,
-            right_start: rc.1,
-            left_anchor_bp: rc.2,
-            right_anchor_bp: rc.3,
-        };
+        return anchor_hit_from_state(rc_seq, rc_qual, rc);
     }
-    ReadAnchorHit {
-        seq_plus: read.seq.clone(),
-        qual_plus: read.qual.clone(),
-        left_end: None,
-        right_start: None,
-        left_anchor_bp: 0,
-        right_anchor_bp: 0,
-    }
+    anchor_hit_from_state(read.seq.clone(), read.qual.clone(), (None, None, 0, 0))
 }
 
 fn single_motif_purity(seq: &[u8], motif: &[u8]) -> f64 {
@@ -533,22 +582,14 @@ fn find_unique_suffix_prefix_overlap(
     }
 }
 
-fn build_merged_sequence(
-    s1: &[u8],
-    q1: &[u8],
-    s2: &[u8],
-    q2: &[u8],
-    ov: usize,
-) -> (Vec<u8>, Vec<u8>) {
+fn build_merged_read(s1: &[u8], q1: &[u8], s2: &[u8], q2: &[u8], ov: usize) -> MergedMateRead {
     let pref = s1.len() - ov;
     let total = pref + s2.len();
     let mut seq = Vec::with_capacity(total);
     let mut qual = Vec::with_capacity(total);
     seq.extend_from_slice(&s1[..pref]);
     qual.extend_from_slice(&q1[..pref.min(q1.len())]);
-    if qual.len() < seq.len() {
-        qual.resize(seq.len(), 30);
-    }
+    qual.resize(seq.len(), 30);
 
     for i in 0..ov {
         let b1 = normalize_base(s1[pref + i]);
@@ -556,26 +597,27 @@ fn build_merged_sequence(
         let qa = q1.get(pref + i).copied().unwrap_or(30);
         let qb = q2.get(i).copied().unwrap_or(30);
         // `Opus C4`: matching overlap bases take `max(q1, q2)` — NEVER `q1 + q2`!
-        if b1 == b2 {
-            seq.push(b1);
-            qual.push(qa.max(qb));
+        let (b, q) = if b1 == b2 {
+            (b1, qa.max(qb))
         } else if qa >= qb {
-            seq.push(b1);
-            qual.push(qa - qb);
+            (b1, qa - qb)
         } else {
-            seq.push(b2);
-            qual.push(qb - qa);
-        }
+            (b2, qb - qa)
+        };
+        seq.push(b);
+        qual.push(q);
     }
 
     seq.extend_from_slice(&s2[ov..]);
     if ov < q2.len() {
         qual.extend_from_slice(&q2[ov..]);
     }
-    if qual.len() < seq.len() {
-        qual.resize(seq.len(), 30);
+    qual.resize(seq.len(), 30);
+    MergedMateRead {
+        seq,
+        qual,
+        overlap_bounds: (pref, pref + ov),
     }
-    (seq, qual)
 }
 
 /// Merged sequence, quality array, and overlap bounds `(ov_start, ov_end)` for an overlapping mate pair.
@@ -612,13 +654,9 @@ pub(crate) fn merge_overlapping_mates(
             && delta < fwd.seq.len())
         .then(|| fwd.seq.len() - delta);
         let ov = find_unique_suffix_prefix_overlap(&fwd.seq, &rev.seq, exp_ov)?;
-        let pref = fwd.seq.len() - ov;
-        let (seq, qual) = build_merged_sequence(&fwd.seq, &fwd.qual, &rev.seq, &rev.qual, ov);
-        return Some(MergedMateRead {
-            seq,
-            qual,
-            overlap_bounds: (pref, pref + ov),
-        });
+        return Some(build_merged_read(
+            &fwd.seq, &fwd.qual, &rev.seq, &rev.qual, ov,
+        ));
     }
 
     let (fwd, mate) = if !r1.is_unmapped() && !r1.is_reverse() {
@@ -629,25 +667,17 @@ pub(crate) fn merge_overlapping_mates(
         (r1, r2)
     };
     if let Some(ov) = find_unique_suffix_prefix_overlap(&fwd.seq, &mate.seq, None) {
-        let pref = fwd.seq.len() - ov;
-        let (seq, qual) = build_merged_sequence(&fwd.seq, &fwd.qual, &mate.seq, &mate.qual, ov);
-        return Some(MergedMateRead {
-            seq,
-            qual,
-            overlap_bounds: (pref, pref + ov),
-        });
+        return Some(build_merged_read(
+            &fwd.seq, &fwd.qual, &mate.seq, &mate.qual, ov,
+        ));
     }
     let rev_seq = revcomp_bytes(&mate.seq);
     let mut rev_qual = mate.qual.clone();
     rev_qual.reverse();
     let ov = find_unique_suffix_prefix_overlap(&fwd.seq, &rev_seq, None)?;
-    let pref = fwd.seq.len() - ov;
-    let (seq, qual) = build_merged_sequence(&fwd.seq, &fwd.qual, &rev_seq, &rev_qual, ov);
-    Some(MergedMateRead {
-        seq,
-        qual,
-        overlap_bounds: (pref, pref + ov),
-    })
+    Some(build_merged_read(
+        &fwd.seq, &fwd.qual, &rev_seq, &rev_qual, ov,
+    ))
 }
 
 /// Returns `true` when two `Casava` coordinates lie on the same `(lane, tile)` within `< 2500 px` (`Opus M5`).

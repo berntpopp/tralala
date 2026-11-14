@@ -431,6 +431,7 @@ struct WantedTarget {
 #[derive(Default)]
 struct RescuePlan {
     wanted_by_qname: FxHashMap<Vec<u8>, Vec<WantedTarget>>,
+    local_paired_qnames: FxHashSet<Vec<u8>>,
     sink_intervals: BTreeMap<usize, Vec<(u64, u64)>>,
     expected_irr_mates: usize,
     needs_unplaced_scan: bool,
@@ -448,7 +449,11 @@ fn build_rescue_plan(
         for r in bag {
             if r.is_paired() && !r.is_secondary() && !r.is_supplementary() && !r.is_qc_fail() {
                 let bit = if r.is_second_in_pair() { 2 } else { 1 };
-                *mask_by_qname.entry(r.qname.as_slice()).or_insert(0) |= bit;
+                let entry = mask_by_qname.entry(r.qname.as_slice()).or_insert(0);
+                *entry |= bit;
+                if *entry == 3 {
+                    plan.local_paired_qnames.insert(r.qname.clone());
+                }
             }
         }
         collect_locus_missing_mates((loc_idx, loc, bag), &mask_by_qname, num_refs, &mut plan);
@@ -523,16 +528,19 @@ impl SinkSweepState<'_> {
     fn ingest_bam_record(
         &mut self,
         rec: &BamRecord,
-        wanted_by_qname: &FxHashMap<Vec<u8>, Vec<WantedTarget>>,
+        plan: &RescuePlan,
         locus_reads: &mut [Vec<RawReadRecord>],
     ) {
         if (rec.flag & (0x100 | 0x200 | 0x800)) != 0 || rec.duplex_code() == Some(-1) {
             return;
         }
         let mate_bit = rec.flag & 0xC0;
-        if let Some(targets) = wanted_by_qname.get(rec.qname.as_slice())
+        if let Some(targets) = plan.wanted_by_qname.get(rec.qname.as_slice())
             && self.try_rescue_wanted_mate(rec, mate_bit, targets, locus_reads)
         {
+            return;
+        }
+        if plan.local_paired_qnames.contains(rec.qname.as_slice()) {
             return;
         }
         self.irr_tracker.ingest_bam_record(rec, self.motif_table);
@@ -599,14 +607,14 @@ pub(crate) fn rescue_mates_and_harvest_sinks(
         }
         let records = reader.fetch_intervals_by_id(*ref_id, &merged)?;
         for rec in &records {
-            state.ingest_bam_record(rec, &plan.wanted_by_qname, locus_reads);
+            state.ingest_bam_record(rec, &plan, locus_reads);
         }
     }
 
     let unplaced_small = reader.index().unplaced_count().is_none_or(|n| n <= 250_000);
     if (plan.needs_unplaced_scan || unplaced_small) && !motif_table.is_empty() {
         reader.for_each_unplaced(|rec| {
-            state.ingest_bam_record(rec, &plan.wanted_by_qname, locus_reads);
+            state.ingest_bam_record(rec, &plan, locus_reads);
             Ok(())
         })?;
     }
@@ -647,5 +655,40 @@ mod tests {
         insert_bounded_pending(&mut map, probe_key.clone(), 999);
         assert_eq!(map.len(), MAX_PENDING_MATES);
         assert_eq!(map.get(&probe_key), Some(&999));
+    }
+
+    #[test]
+    fn sink_sweep_skips_locally_paired_irr_qnames() {
+        let cat = "chr1\t1000\t1030\tID=T;MOTIFS=CAG;STRUC=(CAG)n\n";
+        let loci = tralala_core::catalog::parse_trgt_catalog(cat).unwrap();
+        let irr_seq = b"CAG".repeat(20);
+        let mk_raw = |flag| RawReadRecord {
+            qname: b"pair_local".to_vec(),
+            seq: irr_seq.clone(),
+            flag,
+            ..RawReadRecord::default()
+        };
+        let mut locus_reads = vec![vec![mk_raw(0x41), mk_raw(0x91)]];
+        let plan = build_rescue_plan(&loci, &locus_reads, 1);
+        assert!(plan.local_paired_qnames.contains(b"pair_local".as_slice()));
+        let motif_table = compile_catalog_motif_table(&loci);
+        let mut state = SinkSweepState {
+            motif_table: &motif_table,
+            rescued_keys: FxHashSet::default(),
+            irr_tracker: PendingIrrTracker::default(),
+            recovered_irr_mates: 0,
+            recovered_plain_mates: 0,
+        };
+        for flag in [0x41_u16, 0x81] {
+            let rec = BamRecord {
+                qname: b"pair_local".to_vec(),
+                seq: irr_seq.clone(),
+                qual: vec![37; irr_seq.len()],
+                flag,
+                ..BamRecord::default()
+            };
+            state.ingest_bam_record(&rec, &plan, &mut locus_reads);
+        }
+        assert!(state.irr_tracker.candidates.is_empty());
     }
 }
