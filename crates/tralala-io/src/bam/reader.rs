@@ -3,13 +3,44 @@
 use std::fs::File;
 use std::io::{BufReader, Read, Write};
 use std::path::Path;
+use std::sync::Arc;
 
-use rustc_hash::FxHashSet;
-
-use super::{BamContig, BamHeader, BamRecord, CigarKind, CigarOp, FIXED_RECORD_HEADER_BYTES};
+use super::{
+    BamContig, BamHeader, BamRecord, CigarKind, CigarOp, FIXED_RECORD_HEADER_BYTES,
+    MAX_BAM_BLOCK_SIZE, le_i32,
+};
 use crate::bai::{BAI_DEPTH, BAI_MIN_SHIFT, BamIndex, reg2bin};
 use crate::bgzf::{BgzfReader, VirtualOffset};
 use crate::error::IoError;
+
+fn read_next_raw_record<R: Read>(
+    bgzf: &mut BgzfReader<R>,
+    buf: &mut Vec<u8>,
+    require_eof_marker: bool,
+) -> Result<Option<VirtualOffset>, IoError> {
+    let voff = bgzf.virtual_offset();
+    let Some(block_size) = bgzf.read_u32_le_or_eof()? else {
+        if require_eof_marker && !bgzf.saw_eof_marker() {
+            return Err(IoError::InvalidBgzf(
+                "missing BGZF EOF marker: truncated BAM".to_owned(),
+            ));
+        }
+        return Ok(None);
+    };
+    if block_size > MAX_BAM_BLOCK_SIZE {
+        return Err(IoError::InvalidBam(format!(
+            "BAM record block_size {block_size} exceeds maximum {MAX_BAM_BLOCK_SIZE}"
+        )));
+    }
+    let len = block_size as usize;
+    if len < FIXED_RECORD_HEADER_BYTES {
+        return Err(IoError::InvalidBam(format!(
+            "BAM record block ({len}) shorter than 32 bytes"
+        )));
+    }
+    bgzf.read_exact_into(buf, len)?;
+    Ok(Some(voff))
+}
 
 /// Single-pass linear `BAM` stream reader reusing both `BGZF` and record buffers.
 #[derive(Debug)]
@@ -48,12 +79,10 @@ impl<R: Read> BamStreamReader<R> {
 
     /// Reads the next record into `record`, returning `Ok(false)` at `EOF`.
     pub fn read_record(&mut self, record: &mut BamRecord) -> Result<bool, IoError> {
-        let voff = self.bgzf.virtual_offset();
-        let Some(block_size) = self.bgzf.read_u32_le_or_eof()? else {
+        let Some(voff) = read_next_raw_record(&mut self.bgzf, &mut self.raw_record_buf, true)?
+        else {
             return Ok(false);
         };
-        self.bgzf
-            .read_exact_into(&mut self.raw_record_buf, block_size as usize)?;
         record.decode_from_block(&self.raw_record_buf, voff)?;
         Ok(true)
     }
@@ -72,7 +101,7 @@ struct RegionScanSpec<'a> {
 pub struct BamIndexedReader {
     bgzf: BgzfReader<BufReader<File>>,
     header: BamHeader,
-    index: BamIndex,
+    index: Arc<BamIndex>,
     first_record_offset: VirtualOffset,
     raw_record_buf: Vec<u8>,
 }
@@ -96,16 +125,15 @@ impl BamIndexedReader {
         Self::from_parts(file, index)
     }
 
-    /// Builds an indexed reader from an open `BAM` [`File`] and [`BamIndex`].
-    pub fn from_parts(bam_file: File, index: BamIndex) -> Result<Self, IoError> {
+    /// Builds an indexed reader from an open `BAM` [`File`] and [`BamIndex`] (or shared [`Arc<BamIndex>`]).
+    pub fn from_parts(bam_file: File, index: impl Into<Arc<BamIndex>>) -> Result<Self, IoError> {
         let mut bgzf = BgzfReader::new(BufReader::new(bam_file));
         let header = BamHeader::read_from(&mut bgzf)?;
-        let _ = bgzf.fill_uncompressed_slice()?;
         let first_record_offset = bgzf.virtual_offset();
         Ok(Self {
             bgzf,
             header,
-            index,
+            index: index.into(),
             first_record_offset,
             raw_record_buf: Vec::with_capacity(1024),
         })
@@ -121,8 +149,15 @@ impl BamIndexedReader {
     /// Parsed `.bai` / `.csi` index.
     #[inline]
     #[must_use]
-    pub const fn index(&self) -> &BamIndex {
+    pub fn index(&self) -> &BamIndex {
         &self.index
+    }
+
+    /// Clones the shared [`Arc<BamIndex>`] handle for multi-worker reader construction.
+    #[inline]
+    #[must_use]
+    pub fn shared_index(&self) -> Arc<BamIndex> {
+        Arc::clone(&self.index)
     }
 
     /// Fetches all records overlapping `[start0, end)` on `chrom`, deduplicated and sorted
@@ -152,7 +187,6 @@ impl BamIndexedReader {
         }
         let max_end = intervals.iter().map(|&(_, e)| e).max().unwrap_or(0);
         let chunks = self.index.query_intervals(ref_id, intervals);
-        let mut seen = FxHashSet::default();
         let mut results = Vec::new();
         let mut scratch = BamRecord::default();
 
@@ -164,30 +198,26 @@ impl BamIndexedReader {
                 chunk_beg,
                 chunk_end,
             };
-            self.scan_chunk(&spec, &mut seen, &mut scratch, &mut results)?;
+            self.scan_chunk(&spec, &mut scratch, &mut results)?;
         }
-        results.sort_by_key(|r| r.virtual_offset);
         Ok(results)
     }
 
     fn scan_chunk(
         &mut self,
         spec: &RegionScanSpec<'_>,
-        seen: &mut FxHashSet<VirtualOffset>,
         scratch: &mut BamRecord,
         results: &mut Vec<BamRecord>,
     ) -> Result<(), IoError> {
         self.bgzf.seek_virtual(spec.chunk_beg)?;
         while self.bgzf.virtual_offset() < spec.chunk_end {
-            let rec_voff = self.bgzf.virtual_offset();
-            let Some(block_size) = self.bgzf.read_u32_le_or_eof()? else {
+            let Some(rec_voff) =
+                read_next_raw_record(&mut self.bgzf, &mut self.raw_record_buf, false)?
+            else {
                 break;
             };
-            self.bgzf
-                .read_exact_into(&mut self.raw_record_buf, block_size as usize)?;
-            scratch.decode_from_block(&self.raw_record_buf, rec_voff)?;
-
-            let Ok(rid) = usize::try_from(scratch.ref_id) else {
+            let raw_ref_id = le_i32(&self.raw_record_buf, 0);
+            let Ok(rid) = usize::try_from(raw_ref_id) else {
                 break;
             };
             if rid > spec.ref_id {
@@ -196,14 +226,17 @@ impl BamIndexedReader {
             if rid < spec.ref_id {
                 continue;
             }
-            if u64::try_from(scratch.pos0).unwrap_or(0) >= spec.max_end {
+            let p0 = u64::try_from(le_i32(&self.raw_record_buf, 4)).unwrap_or(0);
+            if p0 >= spec.max_end {
                 break;
             }
+
+            scratch.decode_from_block(&self.raw_record_buf, rec_voff)?;
+            let end0 = scratch.reference_end0();
             if spec
                 .intervals
                 .iter()
-                .any(|&(s0, e0)| scratch.overlaps(spec.ref_id, s0, e0))
-                && seen.insert(rec_voff)
+                .any(|&(s0, e0)| s0 < e0 && p0 < e0 && end0 > s0)
             {
                 results.push(scratch.clone());
             }
@@ -228,15 +261,10 @@ impl BamIndexedReader {
 
         let mut scratch = BamRecord::default();
         let mut visited = 0_u64;
-        loop {
-            let voff = self.bgzf.virtual_offset();
-            let Some(block_size) = self.bgzf.read_u32_le_or_eof()? else {
-                break;
-            };
-            self.bgzf
-                .read_exact_into(&mut self.raw_record_buf, block_size as usize)?;
-            scratch.decode_from_block(&self.raw_record_buf, voff)?;
-            if scratch.ref_id == -1 {
+        while let Some(voff) = read_next_raw_record(&mut self.bgzf, &mut self.raw_record_buf, true)?
+        {
+            if le_i32(&self.raw_record_buf, 0) == -1 {
+                scratch.decode_from_block(&self.raw_record_buf, voff)?;
                 on_record(&scratch)?;
                 visited += 1;
             }

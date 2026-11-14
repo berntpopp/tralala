@@ -266,3 +266,56 @@ fn paired_and_single_fastq_disk_files_handle_multimember_gz_and_errors() -> Resu
     let _ = std::fs::remove_dir_all(&dir);
     Ok(())
 }
+
+#[test]
+fn gzipped_fasta_is_rejected_and_imperfect_satellite_sink_scan_is_fast() -> Result<(), IoError> {
+    let dir = std::env::temp_dir().join(format!("tralala_fa_gz_it_{}", std::process::id()));
+    std::fs::create_dir_all(&dir)?;
+
+    // 1) Gzipped/bgzipped FASTA starting with [0x1f, 0x8b] must fail cleanly in open_with_fai
+    let gz_fa_path = dir.join("ref.fa.gz");
+    let fai_path = dir.join("ref.fa.gz.fai");
+    let mut gz = GzEncoder::new(Vec::new(), Compression::fast());
+    gz.write_all(b">chr1\nACGTACGT\n")?;
+    std::fs::write(&gz_fa_path, gz.finish()?)?;
+    std::fs::write(&fai_path, b"chr1\t8\t6\t8\t9\n")?;
+
+    let err = IndexedFasta::open_with_fai(&gz_fa_path, &fai_path)
+        .expect_err("bgzipped/gzipped FASTA must be rejected");
+    assert!(
+        err.to_string()
+            .contains("bgzipped/gzipped FASTA is not directly indexable without .gzi"),
+        "unexpected error: {err}"
+    );
+
+    // 2) 62 kb imperfect satellite array (2,000 runs of 30 bp CAG + 1 bp T interruption)
+    let sat_fa = dir.join("satellite.fa");
+    let sat_fai = dir.join("satellite.fa.fai");
+    let seq = "CAGCAGCAGCAGCAGCAGCAGCAGCAGCAGT".repeat(2_000);
+    std::fs::write(&sat_fa, format!(">chrSat\n{seq}\n"))?;
+    std::fs::write(
+        &sat_fai,
+        format!(
+            "chrSat\t{}\t8\t{}\t{}\n",
+            seq.len(),
+            seq.len(),
+            seq.len() + 1
+        ),
+    )?;
+
+    let fasta = IndexedFasta::open_with_fai(&sat_fa, &sat_fai)?;
+    let t0 = std::time::Instant::now();
+    let sinks = fasta.scan_motif_sinks(&[b"AGC".to_vec(), b"AGCAGC".to_vec()], 60)?;
+    let elapsed = t0.elapsed();
+    assert_eq!(sinks.len(), 1);
+    assert_eq!(sinks[0].canonical_motif, b"AGC");
+    assert_eq!(sinks[0].start0, 0);
+    assert_eq!(sinks[0].end, (seq.len() - 1) as u64);
+    assert!(
+        elapsed.as_millis() < 500,
+        "expected linear lazy scan < 500ms, took {elapsed:?}"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}

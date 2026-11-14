@@ -21,6 +21,8 @@ pub const BAI_PSEUDO_BIN: u32 = 37_450;
 /// Maximum compressed-byte gap merged by [`BamIndex::query_chunks`] (`64 KiB`).
 pub const CHUNK_COALESCE_GAP_BYTES: u64 = 65_536;
 
+const MAX_PREALLOC: usize = 1 << 16;
+
 /// Per-reference summary metadata stored in the `.bai` / `.csi` pseudo-bin.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RefMetadata {
@@ -36,6 +38,7 @@ pub struct RefMetadata {
 
 #[derive(Debug, Clone)]
 struct BinEntry {
+    loffset: VirtualOffset,
     chunks: Vec<(VirtualOffset, VirtualOffset)>,
 }
 
@@ -69,7 +72,7 @@ impl BamIndex {
             )));
         }
         let n_ref = read_nonneg_count(&mut reader, "BAI n_ref")?;
-        let mut refs = Vec::with_capacity(n_ref);
+        let mut refs = Vec::with_capacity(n_ref.min(MAX_PREALLOC));
         for _ in 0..n_ref {
             refs.push(parse_bai_ref(&mut reader)?);
         }
@@ -119,12 +122,17 @@ impl BamIndex {
         }
 
         let l_aux = read_nonneg_count(&mut reader, "CSI l_aux")?;
-        let mut aux = vec![0_u8; l_aux];
-        reader.read_exact(&mut aux)?;
+        let mut aux = Vec::with_capacity(l_aux.min(MAX_PREALLOC));
+        (&mut reader).take(l_aux as u64).read_to_end(&mut aux)?;
+        if aux.len() != l_aux {
+            return Err(IoError::InvalidIndex(
+                "unexpected index EOF reading CSI aux header".to_owned(),
+            ));
+        }
 
         let pseudo_bin = csi_pseudo_bin(depth);
         let n_ref = read_nonneg_count(&mut reader, "CSI n_ref")?;
-        let mut refs = Vec::with_capacity(n_ref);
+        let mut refs = Vec::with_capacity(n_ref.min(MAX_PREALLOC));
         for _ in 0..n_ref {
             refs.push(parse_csi_ref(&mut reader, pseudo_bin)?);
         }
@@ -254,7 +262,7 @@ impl BamIndex {
             if start0 >= end {
                 continue;
             }
-            let min_off = linear_min_offset(ridx, start0, self.min_shift);
+            let min_off = min_offset_for_start(ridx, start0, self.min_shift, self.depth);
             bin_buf.clear();
             reg2bins_into(start0, end - 1, self.min_shift, self.depth, &mut bin_buf);
             collect_bin_chunks(ridx, &bin_buf, min_off, &mut raw_chunks);
@@ -308,7 +316,7 @@ pub const fn csi_pseudo_bin(depth: u8) -> u32 {
 #[must_use]
 pub fn reg2bin(start0: u64, end: u64, min_shift: u8, depth: u8) -> u32 {
     let end_inc = if end > start0 { end - 1 } else { start0 };
-    let mut s = u32::from(min_shift) + 3 * u32::from(depth);
+    let s = u32::from(min_shift) + 3 * u32::from(depth);
     let max_coord = (1_u64 << s) - 1;
     let beg_c = start0.min(max_coord);
     let end_c = end_inc.min(max_coord);
@@ -331,8 +339,7 @@ pub fn reg2bin(start0: u64, end: u64, min_shift: u8, depth: u8) -> u32 {
         lvl -= 1;
         cur_s += 3;
     }
-    s = 0;
-    s
+    0
 }
 
 /// Populates `out` with all `UCSC`/`CSI` bins overlapping inclusive `[beg, end_inclusive]`.
@@ -384,17 +391,31 @@ fn collect_bin_chunks(
     }
 }
 
-fn linear_min_offset(ridx: &RefIndex, start0: u64, min_shift: u8) -> VirtualOffset {
+fn min_offset_for_start(ridx: &RefIndex, start0: u64, min_shift: u8, depth: u8) -> VirtualOffset {
     if ridx.linear_intervals.is_empty() {
+        return csi_min_offset(ridx, start0, min_shift, depth);
+    }
+    usize::try_from(start0 >> u32::from(min_shift))
+        .ok()
+        .and_then(|tile| ridx.linear_intervals.get(tile).copied())
+        .unwrap_or(VirtualOffset(0))
+}
+
+fn csi_min_offset(ridx: &RefIndex, start0: u64, min_shift: u8, depth: u8) -> VirtualOffset {
+    let top_shift = u32::from(min_shift) + 3 * u32::from(depth);
+    if start0 >= (1_u64 << top_shift) {
         return VirtualOffset(0);
     }
-    let Ok(tile) = usize::try_from(start0 >> u32::from(min_shift)) else {
-        return VirtualOffset(0);
-    };
-    ridx.linear_intervals
-        .get(tile)
-        .copied()
-        .unwrap_or(VirtualOffset(0))
+    let mut bin = reg2bin(start0, start0 + 1, min_shift, depth);
+    loop {
+        if let Some(entry) = ridx.bins.get(&bin) {
+            return entry.loffset;
+        }
+        if bin == 0 {
+            return VirtualOffset(0);
+        }
+        bin = (bin - 1) >> 3;
+    }
 }
 
 fn coalesce_chunks(
@@ -437,6 +458,7 @@ fn candidate_index_paths(bam: &Path) -> [PathBuf; 4] {
 fn parse_bai_ref<R: Read>(reader: &mut R) -> Result<RefIndex, IoError> {
     let n_bin = read_nonneg_count(reader, "BAI n_bin")?;
     let mut bins = FxHashMap::default();
+    bins.reserve(n_bin.min(MAX_PREALLOC));
     let mut metadata = None;
     for _ in 0..n_bin {
         let bin_id = read_u32_le(reader)?;
@@ -447,14 +469,17 @@ fn parse_bai_ref<R: Read>(reader: &mut R) -> Result<RefIndex, IoError> {
             let chunks = read_chunk_vec(reader, n_chunk)?;
             if bin_id != BAI_PSEUDO_BIN {
                 bins.entry(bin_id)
-                    .or_insert_with(|| BinEntry { chunks: Vec::new() })
+                    .or_insert_with(|| BinEntry {
+                        loffset: VirtualOffset(0),
+                        chunks: Vec::new(),
+                    })
                     .chunks
                     .extend(chunks);
             }
         }
     }
     let n_intv = read_nonneg_count(reader, "BAI n_intv")?;
-    let mut linear_intervals = Vec::with_capacity(n_intv);
+    let mut linear_intervals = Vec::with_capacity(n_intv.min(MAX_PREALLOC));
     for _ in 0..n_intv {
         linear_intervals.push(VirtualOffset(read_u64_le(reader)?));
     }
@@ -468,20 +493,23 @@ fn parse_bai_ref<R: Read>(reader: &mut R) -> Result<RefIndex, IoError> {
 fn parse_csi_ref<R: Read>(reader: &mut R, pseudo_bin: u32) -> Result<RefIndex, IoError> {
     let n_bin = read_nonneg_count(reader, "CSI n_bin")?;
     let mut bins = FxHashMap::default();
+    bins.reserve(n_bin.min(MAX_PREALLOC));
     let mut metadata = None;
     for _ in 0..n_bin {
         let bin_id = read_u32_le(reader)?;
-        let _loffset = read_u64_le(reader)?;
+        let loffset = VirtualOffset(read_u64_le(reader)?);
         let n_chunk = read_nonneg_count(reader, "CSI n_chunk")?;
         if bin_id == pseudo_bin && n_chunk == 2 {
             metadata = Some(read_pseudo_metadata(reader)?);
         } else {
             let chunks = read_chunk_vec(reader, n_chunk)?;
             if bin_id != pseudo_bin {
-                bins.entry(bin_id)
-                    .or_insert_with(|| BinEntry { chunks: Vec::new() })
-                    .chunks
-                    .extend(chunks);
+                let entry = bins.entry(bin_id).or_insert_with(|| BinEntry {
+                    loffset,
+                    chunks: Vec::new(),
+                });
+                entry.loffset = entry.loffset.min(loffset);
+                entry.chunks.extend(chunks);
             }
         }
     }
@@ -509,7 +537,7 @@ fn read_chunk_vec<R: Read>(
     reader: &mut R,
     n_chunk: usize,
 ) -> Result<Vec<(VirtualOffset, VirtualOffset)>, IoError> {
-    let mut chunks = Vec::with_capacity(n_chunk);
+    let mut chunks = Vec::with_capacity(n_chunk.min(MAX_PREALLOC));
     for _ in 0..n_chunk {
         let beg = VirtualOffset(read_u64_le(reader)?);
         let end = VirtualOffset(read_u64_le(reader)?);
@@ -550,23 +578,12 @@ fn read_nonneg_count<R: Read>(reader: &mut R, label: &str) -> Result<usize, IoEr
 
 fn read_optional_u64_eof<R: Read>(reader: &mut R) -> Result<Option<u64>, IoError> {
     let mut buf = [0_u8; 8];
-    let mut got = 0_usize;
-    while got < 8 {
-        match reader.read(&mut buf[got..]) {
-            Ok(0) => break,
-            Ok(n) => got += n,
-            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
-            Err(e) => return Err(IoError::Io(e)),
-        }
-    }
-    if got == 0 {
-        Ok(None)
-    } else if got == 8 {
-        Ok(Some(u64::from_le_bytes(buf)))
-    } else {
-        Err(IoError::InvalidIndex(format!(
+    match crate::bgzf::read_full_or_eof(reader, &mut buf)? {
+        0 => Ok(None),
+        8 => Ok(Some(u64::from_le_bytes(buf))),
+        got => Err(IoError::InvalidIndex(format!(
             "truncated trailing n_no_coor ({got} bytes)"
-        )))
+        ))),
     }
 }
 
