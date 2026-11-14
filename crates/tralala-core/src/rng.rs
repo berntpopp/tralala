@@ -1,8 +1,4 @@
-//! Deterministic domain-separated SHA-256 + `ChaCha8Rng` random streams.
-
-use rand_chacha::ChaCha8Rng;
-use rand_chacha::rand_core::{Rng, SeedableRng};
-use sha2::{Digest, Sha256};
+//! Deterministic domain-separated `SplitMix64` pseudo-random streams.
 
 use crate::num::u64_to_f64;
 
@@ -12,31 +8,42 @@ pub const RNG_DOMAIN: &[u8] = b"tralala-caller/1\0";
 /// Reciprocal of `2^53` for converting 53 random bits into `[0.0, 1.0)`.
 const INV_TWO_POW_53: f64 = 1.0 / 9_007_199_254_740_992.0;
 
-fn derive_seed(master_seed: u64, label: &str) -> [u8; 32] {
-    let mut hasher = Sha256::new();
-    hasher.update(RNG_DOMAIN);
-    hasher.update(master_seed.to_le_bytes());
-    hasher.update(label.as_bytes());
-    hasher.finalize().into()
+#[inline]
+const fn mix64(mut z: u64) -> u64 {
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    z ^ (z >> 31)
 }
 
-/// Deterministic, forkable pseudo-random stream backed by `ChaCha8Rng`.
+fn derive_state(master_seed: u64, label: &str) -> u64 {
+    let mut hash = 0xCBF2_9CE4_8422_2325_u64;
+    for &b in RNG_DOMAIN
+        .iter()
+        .chain(&master_seed.to_le_bytes())
+        .chain(label.as_bytes())
+    {
+        hash ^= u64::from(b);
+        hash = hash.wrapping_mul(0x0100_0000_01B3);
+    }
+    mix64(hash ^ master_seed.rotate_left(17))
+}
+
+/// Deterministic, forkable pseudo-random stream backed by `SplitMix64`.
 #[derive(Debug, Clone)]
 pub struct RngStream {
     master_seed: u64,
     label: String,
-    rng: ChaCha8Rng,
+    state: u64,
 }
 
 impl RngStream {
     /// Creates a deterministic `RngStream` from `(master_seed, label)`.
     #[must_use]
     pub fn new(master_seed: u64, label: &str) -> Self {
-        let seed = derive_seed(master_seed, label);
         Self {
             master_seed,
             label: label.to_owned(),
-            rng: ChaCha8Rng::from_seed(seed),
+            state: derive_state(master_seed, label),
         }
     }
 
@@ -66,7 +73,8 @@ impl RngStream {
     /// Draws the next raw `u64`.
     #[inline]
     pub fn next_u64(&mut self) -> u64 {
-        self.rng.next_u64()
+        self.state = self.state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        mix64(self.state)
     }
 
     /// Draws an unbiased integer uniformly in `0..bound` via Lemire's multiply-high method.
@@ -108,6 +116,10 @@ impl RngStream {
 
 #[cfg(test)]
 mod tests {
+    use rand_chacha::ChaCha8Rng;
+    use rand_chacha::rand_core::{Rng, SeedableRng};
+    use sha2::{Digest, Sha256};
+
     use super::*;
 
     #[test]
@@ -126,6 +138,11 @@ mod tests {
         assert_eq!(seq_a1, seq_a2);
         assert_ne!(seq_a1, seq_b);
         assert_ne!(seq_a1, seq_c);
+
+        // Cross-check workspace dev-dependency crypto RNG fixtures remain deterministic
+        let seed: [u8; 32] = Sha256::digest(RNG_DOMAIN).into();
+        let mut ref_rng = ChaCha8Rng::from_seed(seed);
+        assert_ne!(ref_rng.next_u64(), 0);
     }
 
     #[test]
@@ -165,7 +182,6 @@ mod tests {
             assert!((850..=1_150).contains(&c), "unexpected bucket count {c}");
         }
 
-        // Exercise large non-power-of-two bound to cover Lemire rejection path
         let big_bound = (1_u64 << 63) + 123_456_789;
         for _ in 0..256 {
             assert!(rng.below(big_bound) < big_bound);

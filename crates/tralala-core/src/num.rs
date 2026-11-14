@@ -182,10 +182,7 @@ pub fn ln_poisson_pmf(k: u64, lambda: f64) -> f64 {
 
 fn rising_log_ratio(k: u64, phi: f64) -> f64 {
     let kf = u64_to_f64(k);
-    if k <= 256 {
-        return (0..k).map(|j| (u64_to_f64(j) * phi).ln_1p()).sum();
-    }
-    if kf * phi <= 1e-3 {
+    if kf * phi <= 5e-3 {
         let km1 = kf - 1.0;
         let s1 = 0.5 * kf * km1;
         let s2 = km1 * kf * (2.0 * kf - 1.0) / 6.0;
@@ -241,6 +238,54 @@ pub fn ln_binomial_pmf(k: u64, n: u64, p: f64) -> f64 {
     let nf = u64_to_f64(n);
     let ln_comb = ln_gamma(nf + 1.0) - ln_gamma(kf + 1.0) - ln_gamma(nf - kf + 1.0);
     ln_comb + kf.mul_add(p.ln(), (nf - kf) * (-p).ln_1p())
+}
+
+/// Computes exact upper-tail log-probability `ln P(Bin(n, p0) >= k)` via log-anchored
+/// ratio recurrence without underflow even at `< 1e-500`.
+///
+/// Returns `None` when `k > n` or `p0` is outside `0.0..1.0`.
+#[must_use]
+pub fn exact_binomial_tail_ln(k: u64, n: u64, p0: f64) -> Option<f64> {
+    if k > n || p0.is_nan() || !(0.0..1.0).contains(&p0) {
+        return None;
+    }
+    if k == 0 {
+        return Some(0.0);
+    }
+    if p0 <= 0.0 {
+        return Some(f64::NEG_INFINITY);
+    }
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "0 <= (n + 1) * p0 <= n + 1; clamped to n"
+    )]
+    let mode = ((u64_to_f64(n.saturating_add(1)) * p0).floor() as u64).min(n);
+    let anchor = k.max(mode);
+    let ln_anchor = ln_binomial_pmf(anchor, n, p0);
+    let odds = p0 / (1.0 - p0);
+    let mut sum = 1.0_f64;
+
+    let mut term = 1.0_f64;
+    for j in anchor..n {
+        term *= (u64_to_f64(n - j) / u64_to_f64(j + 1)) * odds;
+        sum += term;
+        if term < 1e-16 * sum {
+            break;
+        }
+    }
+    if k < anchor {
+        let inv_odds = (1.0 - p0) / p0;
+        let mut down = 1.0_f64;
+        for j in (k..anchor).rev() {
+            down *= (u64_to_f64(j + 1) / u64_to_f64(n - j)) * inv_odds;
+            sum += down;
+            if down < 1e-16 * sum {
+                break;
+            }
+        }
+    }
+    Some((ln_anchor + sum.ln()).min(0.0))
 }
 
 #[cfg(test)]
@@ -369,6 +414,26 @@ mod tests {
     }
 
     #[test]
+    fn neg_binomial_pmf_matches_exact_rising_sum_across_counts_and_overdispersions() {
+        for &phi in &[0.05_f64, 1e-4, 1e-7] {
+            for &k in &[255_u64, 256, 257, 300, 10_000] {
+                let mean = u64_to_f64(k) * 0.9;
+                let exact_rising: f64 = (0..k).map(|j| (u64_to_f64(j) * phi).ln_1p()).sum();
+                let kf = u64_to_f64(k);
+                let ln1p_phi_mu = (phi * mean).ln_1p();
+                let zero_term = -ln1p_phi_mu / phi;
+                let expected =
+                    exact_rising + kf * (mean.ln() - ln1p_phi_mu) - ln_gamma(kf + 1.0) + zero_term;
+                let got = ln_neg_binomial_pmf(k, mean, phi);
+                assert!(
+                    approx_eq(got, expected, 1e-9),
+                    "k={k}, phi={phi}: got={got}, expected={expected}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn neg_binomial_pmf_normalizes_and_reduces_smoothly_to_poisson() {
         let mean = 25.0;
         let phi = 0.08;
@@ -397,6 +462,38 @@ mod tests {
             f64::NEG_INFINITY.to_bits()
         );
         assert!(ln_neg_binomial_pmf(1, -1.0, 0.1).is_nan());
+    }
+
+    #[test]
+    fn exact_binomial_tail_ln_matches_logsumexp_and_resists_extreme_underflow() {
+        assert_eq!(exact_binomial_tail_ln(5, 4, 0.1), None);
+        assert_eq!(exact_binomial_tail_ln(1, 4, -0.1), None);
+        assert_eq!(exact_binomial_tail_ln(1, 4, 1.0), None);
+        assert_eq!(exact_binomial_tail_ln(1, 4, f64::NAN), None);
+        assert_eq!(exact_binomial_tail_ln(0, 100, 0.001), Some(0.0));
+        assert_eq!(
+            exact_binomial_tail_ln(2, 10, 0.0).map(f64::to_bits),
+            Some(f64::NEG_INFINITY.to_bits())
+        );
+
+        let n = 120_u64;
+        for &p0 in &[1e-3_f64, 0.05, 0.35] {
+            for &k in &[1_u64, 4, 15, 60, 120] {
+                let tail_terms: Vec<f64> = (k..=n).map(|j| ln_binomial_pmf(j, n, p0)).collect();
+                let expected = logsumexp(&tail_terms);
+                let got = exact_binomial_tail_ln(k, n, p0).unwrap();
+                assert!(
+                    approx_eq(got, expected, 1e-11),
+                    "k={k}, p0={p0}: got={got}, expected={expected}"
+                );
+            }
+        }
+
+        // Deep tail < 1e-500 (ln_p ~ -1850) must stay finite and accurate without underflow
+        let deep = exact_binomial_tail_ln(300, 400, 1e-3).unwrap();
+        let deep_pmf = ln_binomial_pmf(300, 400, 1e-3);
+        assert!(deep.is_finite() && deep < -1_150.0);
+        assert!(approx_eq(deep, deep_pmf, 1e-3));
     }
 
     #[test]

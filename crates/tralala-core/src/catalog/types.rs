@@ -323,6 +323,8 @@ pub struct IntraUnitVariant {
     pub clinical_class: Option<ClinicalClass>,
     /// Strict unit-targeting flag from pack schema.
     pub strict: bool,
+    /// `true` when `net_len.rem_euclid(3) != 0` and not a synthetic benign control.
+    pub is_frameshift: bool,
 }
 
 impl IntraUnitVariant {
@@ -390,6 +392,52 @@ impl VariantRule {
     }
 }
 
+/// Lazily compiled `FrameshiftIndex` cache preserving `Clone` and `PartialEq` on `LocusSpec`.
+#[derive(Default)]
+pub(crate) struct CachedFrameshiftIndex(
+    std::sync::OnceLock<Option<crate::automaton::FrameshiftIndex>>,
+);
+
+impl std::fmt::Debug for CachedFrameshiftIndex {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("CachedFrameshiftIndex")
+            .field(&self.0.get().is_some())
+            .finish()
+    }
+}
+
+impl Clone for CachedFrameshiftIndex {
+    fn clone(&self) -> Self {
+        Self(std::sync::OnceLock::new())
+    }
+}
+
+impl PartialEq for CachedFrameshiftIndex {
+    fn eq(&self, _other: &Self) -> bool {
+        true
+    }
+}
+
+/// Extracts and normalizes a `+`-strand `[start0, end)` reference gap slice.
+pub(crate) fn slice_reference_gap(
+    id: &str,
+    start0: u64,
+    end: u64,
+    chrom_seq: &[u8],
+) -> Result<Vec<u8>, CoreError> {
+    let s = usize::try_from(start0)
+        .map_err(|_| CoreError::InvalidCatalog(format!("gap '{id}' start0 overflow")))?;
+    let e = usize::try_from(end)
+        .map_err(|_| CoreError::InvalidCatalog(format!("gap '{id}' end overflow")))?;
+    let slice = chrom_seq.get(s..e).ok_or_else(|| {
+        CoreError::InvalidCatalog(format!(
+            "reference gap '{id}' [{s}, {e}) out of bounds (len {})",
+            chrom_seq.len()
+        ))
+    })?;
+    Ok(slice.iter().copied().map(normalize_base).collect())
+}
+
 /// Canonical compiled specification for a tandem repeat or VNTR locus.
 #[derive(Debug, Clone, PartialEq)]
 pub struct LocusSpec {
@@ -425,6 +473,8 @@ pub struct LocusSpec {
     pub variants: Vec<IntraUnitVariant>,
     /// Frame/position pathogenicity rules.
     pub variant_rules: Vec<VariantRule>,
+    /// Lazily compiled `k`-mer frameshift index cache.
+    pub(crate) frameshift_cache: CachedFrameshiftIndex,
 }
 
 impl LocusSpec {
@@ -438,6 +488,15 @@ impl LocusSpec {
     #[must_use]
     pub const fn ploidy_for_sex(&self, sex: Karyotype) -> usize {
         self.chrom_class.ploidy_for_sex(sex)
+    }
+
+    /// Returns the lazily compiled `FrameshiftIndex` for this locus, if any frameshift variants exist.
+    #[must_use]
+    pub fn frameshift_index(&self) -> Option<&crate::automaton::FrameshiftIndex> {
+        self.frameshift_cache
+            .0
+            .get_or_init(|| crate::automaton::FrameshiftIndex::compile(self))
+            .as_ref()
     }
 
     /// Evaluates whether `var` at `unit_index_1based` is pathogenic or likely pathogenic.
@@ -465,22 +524,11 @@ impl LocusSpec {
                     resolved_seq,
                 } = seg
                 {
-                    let s = usize::try_from(*start0).map_err(|_| {
-                        CoreError::InvalidCatalog(format!("gap '{id}' start0 overflow"))
-                    })?;
-                    let e = usize::try_from(*end).map_err(|_| {
-                        CoreError::InvalidCatalog(format!("gap '{id}' end overflow"))
-                    })?;
-                    let slice = chrom_seq.get(s..e).ok_or_else(|| {
-                        CoreError::InvalidCatalog(format!(
-                            "reference gap '{id}' [{s}, {e}) out of bounds (len {})",
-                            chrom_seq.len()
-                        ))
-                    })?;
-                    *resolved_seq = slice.iter().copied().map(normalize_base).collect();
+                    *resolved_seq = slice_reference_gap(id, *start0, *end, chrom_seq)?;
                 }
             }
         }
+        self.frameshift_cache = CachedFrameshiftIndex::default();
         Ok(())
     }
 }

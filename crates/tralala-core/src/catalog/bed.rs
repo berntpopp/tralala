@@ -4,7 +4,7 @@ use crate::catalog::struc::{FlatLocusInput, build_flat_locus_spec};
 use crate::catalog::trgt::parse_trgt_info_fields;
 use crate::catalog::types::{LocusCatalog, LocusSpec};
 use crate::error::CoreError;
-use crate::seq::iupac_mask;
+use crate::seq::{base_to_2bit, iupac_mask};
 
 fn is_motif_list(token: &str) -> bool {
     if token.is_empty() {
@@ -13,6 +13,14 @@ fn is_motif_list(token: &str) -> bool {
     token
         .split(',')
         .all(|part| !part.is_empty() && part.bytes().all(|b| iupac_mask(b) != 0))
+}
+
+// Name column (col 4) must be strict ACGT to count as a motif; otherwise gene symbols like `HTT` or `CSTB` collide with IUPAC codes.
+fn is_acgt_motif_list(token: &str) -> bool {
+    !token.is_empty()
+        && token
+            .split(',')
+            .all(|part| !part.is_empty() && part.bytes().all(|b| base_to_2bit(b).is_some()))
 }
 
 fn is_struc_expr(token: &str) -> bool {
@@ -34,7 +42,7 @@ fn infer_bed_fields(
         if is_struc_expr(c3) {
             return Ok((fallback_id.to_owned(), Vec::new(), c3.to_owned()));
         }
-        if is_motif_list(c3) {
+        if is_acgt_motif_list(c3) {
             let motifs: Vec<String> = c3.split(',').map(str::to_owned).collect();
             let struc = if motifs.len() == 1 {
                 format!("({})n", motifs[0])
@@ -72,7 +80,7 @@ fn infer_bed5_or_6(cols: &[&str], fallback_id: &str) -> (String, Vec<String>, St
         };
         return (c3.to_owned(), motifs, struc);
     }
-    if is_motif_list(c3) {
+    if is_acgt_motif_list(c3) {
         let id = if c4.parse::<f64>().is_ok() || c4 == "." {
             fallback_id.to_owned()
         } else {

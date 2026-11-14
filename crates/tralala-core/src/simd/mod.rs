@@ -1,30 +1,12 @@
-//! Multi-tier Myers bit-parallel alignment (`AVX-512` -> `AVX2` -> `NEON` -> `Scalar`)
-//! and flank anchor localization.
-
-pub mod neon;
-pub mod scalar;
-pub mod x86;
+//! Myers bit-parallel 64-bit alignment, flank anchor localization, and banded global edit distance.
 
 use crate::error::CoreError;
 use crate::num::{f64_to_u32_clamped, usize_to_f64};
+use crate::seq::{base_to_2bit, iupac_mask};
 
-/// Maximum pattern length supported by multi-word `myers_semi_global`.
-pub const MAX_MYERS_PATTERN_LEN: usize = 256;
+const STACK_BAND_LEN: usize = 257;
 
-/// SIMD execution tier selected at runtime or forced in parity tests.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SimdBackend {
-    /// 512-bit `8 x u64` vector kernel (`x86_64` `avx512f`).
-    Avx512,
-    /// 256-bit `4 x u64` vector kernel (`x86_64` `avx2`).
-    Avx2,
-    /// 128-bit `2 x u64` vector kernel (`aarch64` `neon`).
-    Neon,
-    /// Portable 64-bit word kernel.
-    Scalar,
-}
-
-/// Best semi-global alignment match of a pattern against a target sequence.
+/// Best alignment match of a flank probe against a target sequence.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MyersHit {
     /// 0-based inclusive end index on `text` (`text[start_pos..=end_pos]`).
@@ -91,30 +73,57 @@ impl FlankAnchors {
     }
 }
 
-/// Returns the highest-throughput SIMD backend supported by the host CPU.
-#[must_use]
-pub fn active_simd_backend() -> SimdBackend {
-    #[cfg(target_arch = "x86_64")]
-    {
-        if std::arch::is_x86_feature_detected!("avx512f") {
-            return SimdBackend::Avx512;
+fn build_peq64_dir(pattern: &[u8], reverse: bool) -> Result<[u64; 4], CoreError> {
+    let m = pattern.len();
+    if m == 0 || m > 64 {
+        return Err(CoreError::InvalidSequence(format!(
+            "myers64 pattern length must be in 1..=64, got {m}"
+        )));
+    }
+    let mut peq = [0_u64; 4];
+    for (idx, &b) in pattern.iter().enumerate() {
+        let mask = iupac_mask(b);
+        if mask == 0 {
+            return Err(CoreError::InvalidSequence(format!(
+                "invalid IUPAC byte {:?} in Myers pattern",
+                char::from(b)
+            )));
         }
-        if std::arch::is_x86_feature_detected!("avx2") {
-            return SimdBackend::Avx2;
+        let pos = if reverse { m - 1 - idx } else { idx };
+        let bit = 1_u64 << pos;
+        for (code, slot) in peq.iter_mut().enumerate() {
+            if (mask & (1_u8 << code)) != 0 {
+                *slot |= bit;
+            }
         }
     }
-    #[cfg(target_arch = "aarch64")]
-    {
-        if std::arch::is_aarch64_feature_detected!("neon") {
-            return SimdBackend::Neon;
-        }
-    }
-    SimdBackend::Scalar
+    Ok(peq)
 }
 
 /// Builds the 4-base (`A, C, G, T`) 64-bit equality mask table for an IUPAC `pattern` (`1..=64 bp`).
 pub fn build_peq64(pattern: &[u8]) -> Result<[u64; 4], CoreError> {
-    scalar::build_peq64(pattern)
+    build_peq64_dir(pattern, false)
+}
+
+/// Advances one single-word Myers column (`global_carry = 0` semi-global, `1` global).
+#[inline]
+pub(crate) fn step_myers64(
+    eq: u64,
+    pv: &mut u64,
+    mv: &mut u64,
+    shift: u32,
+    global_carry: u64,
+) -> i32 {
+    let xv = eq | *mv;
+    let xh = (((eq & *pv).wrapping_add(*pv)) ^ *pv) | eq;
+    let ph_raw = *mv | !(xh | *pv);
+    let mh_raw = *pv & xh;
+    let delta = (((ph_raw >> shift) & 1) as i32) - (((mh_raw >> shift) & 1) as i32);
+    let ph = (ph_raw << 1) | global_carry;
+    let mh = mh_raw << 1;
+    *pv = mh | !(xv | ph);
+    *mv = ph & xv;
+    delta
 }
 
 /// Computes semi-global edit distance of `pattern` (`1..=64 bp`, IUPAC allowed) ending at each `text[j]`.
@@ -123,13 +132,13 @@ pub fn myers64_end_costs(
     text: &[u8],
     out_costs: &mut [u8],
 ) -> Result<(), CoreError> {
-    let peq = scalar::build_peq64(pattern)?;
+    let peq = build_peq64(pattern)?;
     #[expect(
         clippy::cast_possible_truncation,
         reason = "build_peq64 validated 1 <= pattern.len() <= 64"
     )]
     let pat_len = pattern.len() as u8;
-    scalar::myers64_end_costs_scalar(&peq, pat_len, text, out_costs)
+    myers64_end_costs_with_peq(&peq, pat_len, text, out_costs)
 }
 
 /// Computes semi-global edit distance ending at each `text[j]` using a precomputed `peq`.
@@ -139,205 +148,136 @@ pub fn myers64_end_costs_with_peq(
     text: &[u8],
     out_costs: &mut [u8],
 ) -> Result<(), CoreError> {
-    scalar::myers64_end_costs_scalar(peq, pat_len, text, out_costs)
-}
-
-fn myers64_best_hit(pattern: &[u8], text: &[u8]) -> Option<MyersHit> {
-    let peq = scalar::build_peq64(pattern).ok()?;
-    #[expect(clippy::cast_possible_truncation, reason = "1 <= pattern.len() <= 64")]
-    let pat_len = pattern.len() as u8;
+    if pat_len == 0 || pat_len > 64 {
+        return Err(CoreError::InvalidSequence(format!(
+            "myers64 pat_len must be in 1..=64, got {pat_len}"
+        )));
+    }
+    if out_costs.len() < text.len() {
+        return Err(CoreError::BufferTooSmall {
+            expected: text.len(),
+            actual: out_costs.len(),
+        });
+    }
     let shift = u32::from(pat_len - 1);
     let mut pv = u64::MAX;
     let mut mv = 0_u64;
     let mut score = i32::from(pat_len);
-    let mut best_cost = u32::MAX;
-    let mut best_end = 0_usize;
 
-    for (j, &tb) in text.iter().enumerate() {
-        let eq = crate::seq::base_to_2bit(tb).map_or(0, |c| peq[c as usize]);
-        let xv = eq | mv;
-        let xh = (((eq & pv).wrapping_add(pv)) ^ pv) | eq;
-        let ph_raw = mv | !(xh | pv);
-        let mh_raw = pv & xh;
-        score += (((ph_raw >> shift) & 1) as i32) - (((mh_raw >> shift) & 1) as i32);
-        let ph = ph_raw << 1;
-        let mh = mh_raw << 1;
-        pv = mh | !(xv | ph);
-        mv = ph & xv;
-
-        #[expect(clippy::cast_sign_loss, reason = "edit distance >= 0")]
-        let c = score as u32;
-        if c < best_cost {
-            best_cost = c;
-            best_end = j;
+    for (dst, &tb) in out_costs.iter_mut().zip(text) {
+        let eq = base_to_2bit(tb).map_or(0, |c| peq[c as usize]);
+        score += step_myers64(eq, &mut pv, &mut mv, shift, 0);
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "0 <= score <= pat_len <= 64"
+        )]
+        {
+            *dst = score as u8;
         }
     }
-
-    let rev_pat: Vec<u8> = pattern.iter().rev().copied().collect();
-    let rev_peq = scalar::build_peq64(&rev_pat).ok()?;
-    let start_pos = scalar::traceback_start64(&rev_peq, pat_len, text, best_end, best_cost);
-    Some(MyersHit {
-        end_pos: best_end,
-        start_pos,
-        cost: best_cost,
-    })
+    Ok(())
 }
 
-fn myers256_best_hit(pattern: &[u8], text: &[u8]) -> Option<MyersHit> {
-    let peq = scalar::build_peq256(pattern).ok()?;
-    let pat_len = pattern.len();
-    let mut state = scalar::MultiwordState::new(pat_len);
+fn end_costs_probe64(probe: &[u8], read: &[u8], reverse: bool) -> Option<Vec<u8>> {
+    if read.is_empty() {
+        return None;
+    }
+    let peq = build_peq64_dir(probe, reverse).ok()?;
     #[expect(
         clippy::cast_possible_truncation,
-        clippy::cast_possible_wrap,
-        reason = "pat_len <= 256"
+        reason = "build_peq64_dir validated 1 <= probe.len() <= 64"
     )]
-    let mut score = pat_len as i32;
-    let mut best_cost = u32::MAX;
-    let mut best_end = 0_usize;
+    let pat_len = probe.len() as u8;
+    let shift = u32::from(pat_len - 1);
+    let mut pv = u64::MAX;
+    let mut mv = 0_u64;
+    let mut score = i32::from(pat_len);
+    let mut out = vec![0_u8; read.len()];
 
-    for (j, &tb) in text.iter().enumerate() {
-        score += scalar::step_multiword(&peq, &mut state, tb, 0);
-        #[expect(clippy::cast_sign_loss, reason = "edit distance >= 0")]
-        let c = score as u32;
-        if c < best_cost {
-            best_cost = c;
-            best_end = j;
-        }
-    }
-
-    let rev_pat: Vec<u8> = pattern.iter().rev().copied().collect();
-    let rev_peq = scalar::build_peq256(&rev_pat).ok()?;
-    let start_pos = scalar::traceback_start256(&rev_peq, pat_len, text, best_end, best_cost);
-    Some(MyersHit {
-        end_pos: best_end,
-        start_pos,
-        cost: best_cost,
-    })
-}
-
-/// Finds the minimum-cost semi-global match of `pattern` (`1..=256 bp`, IUPAC allowed) on `text`.
-#[must_use]
-pub fn myers_semi_global(pattern: &[u8], text: &[u8]) -> Option<MyersHit> {
-    if pattern.is_empty() || pattern.len() > MAX_MYERS_PATTERN_LEN || text.is_empty() {
-        return None;
-    }
-    if pattern.len() <= 64 {
-        myers64_best_hit(pattern, text)
-    } else {
-        myers256_best_hit(pattern, text)
-    }
-}
-
-/// Evaluates minimum semi-global edit distance across `patterns_peq` using runtime SIMD dispatch.
-pub fn batch_myers64_min_cost(
-    patterns_peq: &[[u64; 4]],
-    pat_len: u8,
-    text: &[u8],
-    out_min_costs: &mut [u8],
-) {
-    batch_myers64_min_cost_with_backend(
-        active_simd_backend(),
-        patterns_peq,
-        pat_len,
-        text,
-        out_min_costs,
-    );
-}
-
-/// Evaluates `batch_myers64_min_cost` on an explicit `backend` (falls back to `Scalar` if unsupported).
-pub fn batch_myers64_min_cost_with_backend(
-    backend: SimdBackend,
-    patterns_peq: &[[u64; 4]],
-    pat_len: u8,
-    text: &[u8],
-    out_min_costs: &mut [u8],
-) {
-    match backend {
-        #[cfg(target_arch = "x86_64")]
-        SimdBackend::Avx512 => {
-            x86::batch_myers64_min_cost_avx512_entry(patterns_peq, pat_len, text, out_min_costs);
-        }
-        #[cfg(target_arch = "x86_64")]
-        SimdBackend::Avx2 => {
-            x86::batch_myers64_min_cost_avx2_entry(patterns_peq, pat_len, text, out_min_costs);
-        }
-        #[cfg(target_arch = "aarch64")]
-        SimdBackend::Neon => {
-            neon::batch_myers64_min_cost_neon_entry(patterns_peq, pat_len, text, out_min_costs);
-        }
-        _ => scalar::batch_myers64_min_cost_scalar(patterns_peq, pat_len, text, out_min_costs),
-    }
-}
-
-fn end_costs_any(probe: &[u8], text: &[u8]) -> Option<Vec<u16>> {
-    if probe.is_empty() || probe.len() > MAX_MYERS_PATTERN_LEN || text.is_empty() {
-        return None;
-    }
-    let mut out = vec![0_u16; text.len()];
-    if probe.len() <= 64 {
-        let mut bytes = vec![0_u8; text.len()];
-        myers64_end_costs(probe, text, &mut bytes).ok()?;
-        for (d, &b) in out.iter_mut().zip(&bytes) {
-            *d = u16::from(b);
+    if reverse {
+        for (dst, &tb) in out.iter_mut().rev().zip(read.iter().rev()) {
+            let eq = base_to_2bit(tb).map_or(0, |c| peq[c as usize]);
+            score += step_myers64(eq, &mut pv, &mut mv, shift, 0);
+            #[expect(
+                clippy::cast_possible_truncation,
+                clippy::cast_sign_loss,
+                reason = "0 <= score <= pat_len <= 64"
+            )]
+            {
+                *dst = score as u8;
+            }
         }
     } else {
-        let peq = scalar::build_peq256(probe).ok()?;
-        scalar::myers256_end_costs_scalar(&peq, probe.len(), text, &mut out);
+        myers64_end_costs_with_peq(&peq, pat_len, read, &mut out).ok()?;
     }
     Some(out)
 }
 
-fn traceback_hit_ending_at(probe: &[u8], text: &[u8], end_pos: usize, cost: u32) -> MyersHit {
-    let rev_pat: Vec<u8> = probe.iter().rev().copied().collect();
-    let start_pos = if probe.len() <= 64 {
-        #[expect(clippy::cast_possible_truncation, reason = "probe.len() <= 64")]
-        let pat_len = probe.len() as u8;
-        scalar::build_peq64(&rev_pat).map_or(end_pos, |peq| {
-            scalar::traceback_start64(&peq, pat_len, text, end_pos, cost)
-        })
-    } else {
-        scalar::build_peq256(&rev_pat).map_or(end_pos, |peq| {
-            scalar::traceback_start256(&peq, probe.len(), text, end_pos, cost)
-        })
-    };
+fn traceback_span64(
+    peq: &[u64; 4],
+    pat_len: u8,
+    bytes: impl Iterator<Item = u8>,
+    target_cost: u32,
+) -> usize {
+    let m = usize::from(pat_len);
+    let shift = u32::from(pat_len - 1);
+    let mut pv = u64::MAX;
+    let mut mv = 0_u64;
+    let mut score = i32::from(pat_len);
+    let mut best_span = 1_usize;
+    let mut best_diff = usize::MAX;
+
+    for (step, tb) in bytes.take(m + (target_cost as usize)).enumerate() {
+        let eq = base_to_2bit(tb).map_or(0, |c| peq[c as usize]);
+        score += step_myers64(eq, &mut pv, &mut mv, shift, 1);
+        #[expect(clippy::cast_sign_loss, reason = "edit distance score >= 0")]
+        if (score as u32) == target_cost {
+            let span = step + 1;
+            let diff = span.abs_diff(m);
+            if diff < best_diff {
+                best_diff = diff;
+                best_span = span;
+            }
+        }
+    }
+    best_span
+}
+
+fn traceback_hit_ending_at(probe: &[u8], read: &[u8], end_pos: usize, cost: u32) -> MyersHit {
+    #[expect(clippy::cast_possible_truncation, reason = "probe.len() <= 64")]
+    let pat_len = probe.len() as u8;
+    let span = build_peq64_dir(probe, true).map_or(1, |rev_peq| {
+        traceback_span64(
+            &rev_peq,
+            pat_len,
+            read[..=end_pos].iter().rev().copied(),
+            cost,
+        )
+    });
     MyersHit {
         end_pos,
-        start_pos,
+        start_pos: end_pos + 1 - span,
         cost,
     }
 }
 
-fn traceback_hit_starting_at(
-    probe: &[u8],
-    rev_text: &[u8],
-    start_pos: usize,
-    cost: u32,
-) -> MyersHit {
-    let n = rev_text.len();
-    let rev_end = n - 1 - start_pos;
-    let start_in_rev = if probe.len() <= 64 {
-        #[expect(clippy::cast_possible_truncation, reason = "probe.len() <= 64")]
-        let pat_len = probe.len() as u8;
-        scalar::build_peq64(probe).map_or(rev_end, |peq| {
-            scalar::traceback_start64(&peq, pat_len, rev_text, rev_end, cost)
-        })
-    } else {
-        scalar::build_peq256(probe).map_or(rev_end, |peq| {
-            scalar::traceback_start256(&peq, probe.len(), rev_text, rev_end, cost)
-        })
-    };
-    let end_pos = n - 1 - start_in_rev;
+fn traceback_hit_starting_at(probe: &[u8], read: &[u8], start_pos: usize, cost: u32) -> MyersHit {
+    #[expect(clippy::cast_possible_truncation, reason = "probe.len() <= 64")]
+    let pat_len = probe.len() as u8;
+    let span = build_peq64_dir(probe, false).map_or(1, |peq| {
+        traceback_span64(&peq, pat_len, read[start_pos..].iter().copied(), cost)
+    });
     MyersHit {
-        end_pos,
+        end_pos: start_pos + span - 1,
         start_pos,
         cost,
     }
 }
 
 fn best_ordered_pair(
-    left_costs: &[u16],
-    right_start_costs: &[u16],
+    left_costs: &[u8],
+    right_start_costs: &[u8],
     max_left: u32,
     max_right: u32,
 ) -> Option<(usize, u32, usize, u32)> {
@@ -363,7 +303,7 @@ fn best_ordered_pair(
     best_pair
 }
 
-/// Locates `left_probe` (5' flank suffix) and `right_probe` (3' flank prefix) on `read`.
+/// Locates `left_probe` (5' flank suffix, `1..=64 bp`) and `right_probe` (3' flank prefix, `1..=64 bp`) on `read`.
 #[must_use]
 pub fn locate_flank_anchors(
     read: &[u8],
@@ -377,19 +317,14 @@ pub fn locate_flank_anchors(
     let max_left = f64_to_u32_clamped((usize_to_f64(left_probe.len()) * max_err_rate).floor());
     let max_right = f64_to_u32_clamped((usize_to_f64(right_probe.len()) * max_err_rate).floor());
 
-    let left_costs = end_costs_any(left_probe, read);
-    let rev_right: Vec<u8> = right_probe.iter().rev().copied().collect();
-    let rev_read: Vec<u8> = read.iter().rev().copied().collect();
-    let right_start_costs = end_costs_any(&rev_right, &rev_read).map(|mut rc| {
-        rc.reverse();
-        rc
-    });
+    let left_costs = end_costs_probe64(left_probe, read, false);
+    let right_start_costs = end_costs_probe64(right_probe, read, true);
 
     if let (Some(lc), Some(rc)) = (&left_costs, &right_start_costs)
         && let Some((j, c_l, i, c_r)) = best_ordered_pair(lc, rc, max_left, max_right)
     {
         let left_hit = traceback_hit_ending_at(left_probe, read, j, c_l);
-        let right_hit = traceback_hit_starting_at(right_probe, &rev_read, i, c_r);
+        let right_hit = traceback_hit_starting_at(right_probe, read, i, c_r);
         return FlankAnchors {
             left: Some(left_hit),
             right: Some(right_hit),
@@ -406,7 +341,7 @@ pub fn locate_flank_anchors(
     let single_right = right_start_costs.as_ref().and_then(|rc| {
         let (i, &c) = rc.iter().enumerate().min_by_key(|&(_, &c)| c)?;
         (u32::from(c) <= max_right)
-            .then(|| traceback_hit_starting_at(right_probe, &rev_read, i, u32::from(c)))
+            .then(|| traceback_hit_starting_at(right_probe, read, i, u32::from(c)))
     });
 
     match (single_left, single_right) {
@@ -423,5 +358,154 @@ pub fn locate_flank_anchors(
             right_start: Some(rh.start_pos),
         },
         _ => FlankAnchors::EMPTY,
+    }
+}
+
+#[inline]
+fn matches_pat_text(ab: u8, tb: u8) -> bool {
+    let mask = iupac_mask(ab);
+    if mask == 0 {
+        return ab.eq_ignore_ascii_case(&tb);
+    }
+    base_to_2bit(tb).is_some_and(|c| (mask & (1_u8 << c)) != 0)
+}
+
+struct BandWindow {
+    lo_prev: usize,
+    hi_prev: usize,
+    lo: usize,
+    hi: usize,
+    cap: u32,
+}
+
+fn step_banded_column(
+    a: &[u8],
+    tb: u8,
+    col_j: usize,
+    win: &BandWindow,
+    io: (&[u32], &mut [u32]),
+) -> u32 {
+    let (prev, curr) = io;
+    let mut col_min = win.cap;
+    for i in win.lo..=win.hi {
+        let idx = i - win.lo;
+        let best = if i == 0 {
+            u32::try_from(col_j).unwrap_or(win.cap).min(win.cap)
+        } else {
+            let sub = u32::from(!matches_pat_text(a[i - 1], tb));
+            let diag = prev[i - 1 - win.lo_prev].saturating_add(sub);
+            let horz = if i <= win.hi_prev {
+                prev[i - win.lo_prev].saturating_add(1)
+            } else {
+                win.cap
+            };
+            let vert = if i > win.lo {
+                curr[idx - 1].saturating_add(1)
+            } else {
+                win.cap
+            };
+            diag.min(horz).min(vert).min(win.cap)
+        };
+        curr[idx] = best;
+        if best < col_min {
+            col_min = best;
+        }
+    }
+    col_min
+}
+
+fn run_banded_buffers<'a>(
+    a: &[u8],
+    b: &[u8],
+    max_dist: u32,
+    mut prev: &'a mut [u32],
+    mut curr: &'a mut [u32],
+) -> u32 {
+    let m = a.len();
+    let k = max_dist as usize;
+    let cap = max_dist.saturating_add(1);
+    let mut lo_prev = 0_usize;
+    let mut hi_prev = k.min(m);
+    for (i, slot) in prev.iter_mut().enumerate().take(hi_prev + 1) {
+        *slot = u32::try_from(i).unwrap_or(cap);
+    }
+
+    for (j_idx, &tb) in b.iter().enumerate() {
+        let col_j = j_idx + 1;
+        let win = BandWindow {
+            lo_prev,
+            hi_prev,
+            lo: col_j.saturating_sub(k),
+            hi: col_j.saturating_add(k).min(m),
+            cap,
+        };
+        let col_min = step_banded_column(a, tb, col_j, &win, (prev, curr));
+        if col_min >= cap {
+            return cap;
+        }
+        std::mem::swap(&mut prev, &mut curr);
+        lo_prev = win.lo;
+        hi_prev = win.hi;
+    }
+    prev[m - lo_prev].min(cap)
+}
+
+/// Computes global Levenshtein edit distance between `a` and `b` bounded by `max_dist`
+/// (returns `max_dist.saturating_add(1)` if distance exceeds `max_dist`).
+///
+/// Uses zero-allocation single-word bit-parallel Myers when `a.len() <= 64`, and banded
+/// `Ukkonen`/`Myers` DP with early band termination when `a.len() > 64`.
+#[must_use]
+pub fn myers_global_edit_distance(a: &[u8], b: &[u8], max_dist: u32) -> u32 {
+    let cap = max_dist.saturating_add(1);
+    if a.len().abs_diff(b.len()) > max_dist as usize {
+        return cap;
+    }
+    if a.is_empty() {
+        return u32::try_from(b.len()).unwrap_or(cap).min(cap);
+    }
+    if b.is_empty() {
+        return u32::try_from(a.len()).unwrap_or(cap).min(cap);
+    }
+    if a.len() <= 64
+        && let Ok(peq) = build_peq64(a)
+    {
+        #[expect(clippy::cast_possible_truncation, reason = "1 <= a.len() <= 64")]
+        let pat_len = a.len() as u8;
+        let shift = u32::from(pat_len - 1);
+        let mut pv = u64::MAX;
+        let mut mv = 0_u64;
+        let mut score = i32::from(pat_len);
+        for (j, &tb) in b.iter().enumerate() {
+            let eq = base_to_2bit(tb).map_or(0, |c| peq[c as usize]);
+            score += step_myers64(eq, &mut pv, &mut mv, shift, 1);
+            let rem = b.len() - 1 - j;
+            #[expect(clippy::cast_sign_loss, reason = "global edit distance >= 0")]
+            if (score as usize).saturating_sub(rem) > max_dist as usize {
+                return cap;
+            }
+        }
+        #[expect(clippy::cast_sign_loss, reason = "global edit distance >= 0")]
+        return (score as u32).min(cap);
+    }
+
+    let band_cap = (max_dist as usize)
+        .saturating_mul(2)
+        .saturating_add(1)
+        .min(a.len() + 1);
+    if band_cap <= STACK_BAND_LEN {
+        let mut s_prev = [0_u32; STACK_BAND_LEN];
+        let mut s_curr = [0_u32; STACK_BAND_LEN];
+        run_banded_buffers(
+            a,
+            b,
+            max_dist,
+            &mut s_prev[..band_cap],
+            &mut s_curr[..band_cap],
+        )
+    } else {
+        let mut heap = vec![0_u32; band_cap * 2];
+        let (h_prev, h_curr) = heap.split_at_mut(band_cap);
+        run_banded_buffers(a, b, max_dist, h_prev, h_curr)
     }
 }
