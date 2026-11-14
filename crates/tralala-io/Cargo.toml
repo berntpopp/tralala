@@ -8,6 +8,9 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+flate2.workspace = true
+rayon.workspace = true
+rustc-hash.workspace = true
 thiserror.workspace = true
 tralala-core.workspace = true
 

@@ -1,19 +1,33 @@
-//! Pure-Rust BGZF/BAM, FASTA, and FASTQ streaming I/O for `tralala`.
+//! Pure-Rust indexed `BGZF`/`BAM`/`.bai`/`.csi`, `CachedFai` `FASTA`, and streaming `FASTQ` I/O.
+//!
+//! # Quick Example
+//!
+//! ```
+//! use std::io::Cursor;
+//! use tralala_io::bgzf::{BgzfReader, VirtualOffset, write_bgzf_stream};
+//! use tralala_io::fasta::CachedFai;
+//!
+//! let fai = CachedFai::from_bytes(b"chr4\t190214555\t6\t60\t61\n").unwrap();
+//! assert_eq!(fai.contig_names(), &["chr4"]);
+//! assert_eq!(fai.contig_len("chr4"), Some(190_214_555));
+//!
+//! let mut buf = Vec::new();
+//! write_bgzf_stream(&mut buf, b"BAM_PAYLOAD", 65_280).unwrap();
+//! let mut reader = BgzfReader::new(Cursor::new(buf));
+//! reader.seek_virtual(VirtualOffset::new(0, 4)).unwrap();
+//! let mut out = Vec::new();
+//! reader.read_exact_into(&mut out, 7).unwrap();
+//! assert_eq!(out, b"PAYLOAD");
+//! ```
 
-use thiserror::Error;
-use tralala_core::error::CoreError;
+pub mod bai;
+pub mod bam;
+pub mod bgzf;
+pub mod error;
+pub mod fasta;
+pub mod fastq;
 
-/// Errors produced by `tralala-io` readers and indexers.
-#[derive(Debug, Error)]
-pub enum IoError {
-    /// Underlying operating-system I/O error.
-    #[error("I/O error: {0}")]
-    Io(#[from] std::io::Error),
-
-    /// Domain validation error from `tralala-core`.
-    #[error(transparent)]
-    Core(#[from] CoreError),
-}
+pub use error::IoError;
 
 /// Returns the `tralala-core` engine version linked into `tralala-io`.
 #[must_use]
@@ -24,6 +38,7 @@ pub const fn core_version() -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tralala_core::error::CoreError;
 
     #[test]
     fn links_core_version_and_wraps_core_error() {
