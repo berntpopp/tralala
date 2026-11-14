@@ -1,0 +1,329 @@
+//! Compiler for `tralala-locus-pack/1` JSON files into `LocusSpec`.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use crate::catalog::pack_raw::{
+    RawPack, RawSegment, parse_chrom_class, parse_clinical_class, parse_variant_kind,
+};
+use crate::catalog::pack_segments::{PackBuildCtx, compile_all_branches, validate_acgt};
+use crate::catalog::types::{
+    BuildPatch, ClassBranch, CompiledSegment, DEFAULT_FLANK_BP, GenomicInterval, IntraUnitVariant,
+    LocusCatalog, LocusSpec, UnitEdit, VariantRule,
+};
+use crate::error::CoreError;
+use crate::seq::{canonical_motif, revcomp_bytes};
+
+fn collect_referenced_units(segs: &[RawSegment], acc: &mut BTreeSet<String>) {
+    for seg in segs {
+        match seg {
+            RawSegment::Repeat { chain, .. } => {
+                acc.extend(chain.start.keys().cloned());
+                acc.extend(chain.end_states.iter().cloned());
+                for (src, row) in &chain.transitions {
+                    acc.insert(src.clone());
+                    acc.extend(row.keys().cloned());
+                }
+            }
+            RawSegment::Array { units, .. } => acc.extend(units.iter().cloned()),
+            _ => {}
+        }
+    }
+}
+
+type UnitMapBundle = (
+    BTreeMap<String, Vec<u8>>,
+    BTreeMap<String, u16>,
+    Vec<Vec<u8>>,
+);
+
+fn build_motifs_and_unit_map(
+    raw_units: &BTreeMap<String, String>,
+    flip: bool,
+) -> Result<UnitMapBundle, CoreError> {
+    if raw_units.is_empty() {
+        return Err(CoreError::InvalidCatalog(
+            "pack has empty units map".to_owned(),
+        ));
+    }
+    let mut unit_seqs = BTreeMap::new();
+    let mut unit_motif_idx = BTreeMap::new();
+    let mut motifs_ref: Vec<Vec<u8>> = Vec::new();
+
+    for (sym, seq_str) in raw_units {
+        if seq_str.is_empty() {
+            return Err(CoreError::InvalidCatalog(format!("unit '{sym}' is empty")));
+        }
+        let seq = validate_acgt(&format!("unit '{sym}'"), seq_str)?;
+        let ref_oriented = if flip {
+            revcomp_bytes(&seq)
+        } else {
+            seq.clone()
+        };
+        let pos = if let Some(idx) = motifs_ref.iter().position(|m| m == &ref_oriented) {
+            idx
+        } else {
+            let idx = motifs_ref.len();
+            motifs_ref.push(ref_oriented);
+            idx
+        };
+        let idx16 = u16::try_from(pos)
+            .map_err(|_| CoreError::InvalidCatalog("too many distinct units".to_owned()))?;
+        unit_seqs.insert(sym.clone(), seq);
+        unit_motif_idx.insert(sym.clone(), idx16);
+    }
+    Ok((unit_seqs, unit_motif_idx, motifs_ref))
+}
+
+fn compile_variants(
+    pack: &RawPack,
+) -> Result<(Vec<IntraUnitVariant>, Vec<VariantRule>), CoreError> {
+    let mut variants = Vec::with_capacity(pack.variants.len());
+    for (vid, rv) in &pack.variants {
+        let mut edits = Vec::with_capacity(rv.edits.len());
+        let mut computed_delta = 0_i32;
+        for e in &rv.edits {
+            let ins = validate_acgt(&format!("variant '{vid}' ins"), &e.ins)?;
+            let ins_i32 = i32::try_from(ins.len()).unwrap_or(i32::MAX);
+            let del_i32 = i32::try_from(e.del_len).unwrap_or(i32::MAX);
+            computed_delta = computed_delta.saturating_add(ins_i32 - del_i32);
+            edits.push(UnitEdit {
+                start_1based: e.start,
+                del_len: e.del_len,
+                ins,
+            });
+        }
+        let clinical_class = rv.class.as_deref().map(parse_clinical_class).transpose()?;
+        variants.push(IntraUnitVariant {
+            id: vid.clone(),
+            segment: rv.segment.clone(),
+            allowed_units: rv.allowed_units.clone(),
+            allowed_indices: rv.allowed_indices.clone(),
+            edits,
+            net_len: rv.net_len.unwrap_or(computed_delta),
+            kind: parse_variant_kind(&rv.kind)?,
+            clinical_class,
+            strict: rv.strict,
+        });
+    }
+
+    let mut rules = Vec::with_capacity(pack.variant_rules.len());
+    for rr in &pack.variant_rules {
+        rules.push(VariantRule {
+            id: rr.id.clone(),
+            segment: rr.segment.clone(),
+            net_len_mod3: rr.net_len_mod3,
+            allowed_indices: rr.allowed_indices.clone(),
+            clinical_class: parse_clinical_class(&rr.class)?,
+        });
+    }
+    Ok((variants, rules))
+}
+
+fn build_struc_summary(default_branch: &ClassBranch, flip: bool) -> String {
+    let mut parts: Vec<String> = Vec::with_capacity(default_branch.segments.len());
+    let ordered: Vec<&CompiledSegment> = if flip {
+        default_branch.segments.iter().rev().collect()
+    } else {
+        default_branch.segments.iter().collect()
+    };
+    for seg in ordered {
+        match seg {
+            CompiledSegment::Repeat { units, .. } => {
+                if units.len() == 1 && units[0].seq.len() <= 12 {
+                    let u = if flip {
+                        revcomp_bytes(&units[0].seq)
+                    } else {
+                        units[0].seq.clone()
+                    };
+                    parts.push(format!("({})n", String::from_utf8_lossy(&u)));
+                } else {
+                    parts.push("<TR>".to_owned());
+                }
+            }
+            CompiledSegment::Fixed { seq, .. } if !seq.is_empty() => {
+                let s = if flip {
+                    revcomp_bytes(seq)
+                } else {
+                    seq.clone()
+                };
+                parts.push(String::from_utf8_lossy(&s).into_owned());
+            }
+            CompiledSegment::Fixed { .. } => {}
+            _ => parts.push("<TR>".to_owned()),
+        }
+    }
+    if parts.is_empty() {
+        "<TR>".to_owned()
+    } else {
+        parts.concat()
+    }
+}
+
+fn validate_raw_pack_header<'a>(
+    pack: &'a RawPack,
+    build: &str,
+) -> Result<&'a crate::catalog::pack_raw::RawBuild, CoreError> {
+    if pack.schema != "tralala-locus-pack/1" {
+        return Err(CoreError::InvalidCatalog(format!(
+            "unsupported pack schema '{}'",
+            pack.schema
+        )));
+    }
+    if !matches!(pack.unit_orientation.as_str(), "reference" | "gene") {
+        return Err(CoreError::InvalidCatalog(format!(
+            "invalid unit_orientation '{}'",
+            pack.unit_orientation
+        )));
+    }
+    if !matches!(pack.identity.strand.as_str(), "+" | "-") {
+        return Err(CoreError::InvalidCatalog(format!(
+            "invalid strand '{}'",
+            pack.identity.strand
+        )));
+    }
+    let b = pack.builds.get(build).ok_or_else(|| {
+        CoreError::InvalidCatalog(format!("pack '{}' lacks build '{build}'", pack.id))
+    })?;
+    if b.start0 >= b.end {
+        return Err(CoreError::InvalidCatalog(format!(
+            "pack '{}' build '{build}' has start0 >= end",
+            pack.id
+        )));
+    }
+    Ok(b)
+}
+
+fn infer_primary_motif_len(default_branch: &ClassBranch, motifs_ref: &[Vec<u8>]) -> u32 {
+    default_branch
+        .segments
+        .iter()
+        .find_map(|s| match s {
+            CompiledSegment::Repeat { units, .. } | CompiledSegment::Array { units, .. } => units
+                .first()
+                .map(|u| u32::try_from(u.seq.len()).unwrap_or(1)),
+            _ => None,
+        })
+        .unwrap_or_else(|| {
+            motifs_ref
+                .first()
+                .map_or(1, |m| u32::try_from(m.len()).unwrap_or(1))
+        })
+}
+
+fn build_patches_and_paralogs(
+    pack: &RawPack,
+    build: &str,
+) -> Result<(Vec<BuildPatch>, Vec<GenomicInterval>), CoreError> {
+    let b = &pack.builds[build];
+    let mut patches = Vec::with_capacity(b.patches.len());
+    for p in &b.patches {
+        patches.push(BuildPatch {
+            start0: p.start0,
+            end: p.end,
+            sequence: validate_acgt("build patch", &p.sequence)?,
+            reason: p.reason.clone(),
+        });
+    }
+    let paralogs = pack
+        .paralogs
+        .iter()
+        .filter(|p| p.build == build)
+        .map(|p| GenomicInterval {
+            chrom: p.chrom.clone(),
+            start0: p.start0,
+            end: p.end,
+            note: p.note.clone(),
+        })
+        .collect();
+    Ok((patches, paralogs))
+}
+
+fn collect_canonical_motifs(motifs_ref_oriented: &[Vec<u8>]) -> Vec<Vec<u8>> {
+    let mut canonical_motifs: Vec<Vec<u8>> = Vec::new();
+    for m in motifs_ref_oriented {
+        let cm = canonical_motif(m);
+        if !canonical_motifs.contains(&cm) {
+            canonical_motifs.push(cm);
+        }
+    }
+    canonical_motifs
+}
+
+/// Compiles a `tralala-locus-pack/1` JSON string for genome `build`, optionally resolving `ReferenceGap`s.
+pub fn load_pack_json_with_ref(
+    json_str: &str,
+    build: &str,
+    chrom_fasta: Option<&[u8]>,
+) -> Result<LocusSpec, CoreError> {
+    let pack: RawPack = serde_json::from_str(json_str)
+        .map_err(|e| CoreError::InvalidCatalog(format!("pack JSON parse error: {e}")))?;
+    let b = validate_raw_pack_header(&pack, build)?;
+    let gene_minus = pack.unit_orientation == "gene" && pack.identity.strand == "-";
+    let orientation_flip = gene_minus != b.reverse;
+    let (unit_seqs, unit_motif_idx, motifs_ref_oriented) =
+        build_motifs_and_unit_map(&pack.units, orientation_flip)?;
+
+    let mut used = BTreeSet::new();
+    collect_referenced_units(&pack.segments, &mut used);
+    for ac in &pack.allele_classes {
+        collect_referenced_units(&ac.segments, &mut used);
+    }
+    let orphan_units = pack
+        .units
+        .keys()
+        .filter(|k| !used.contains(*k))
+        .cloned()
+        .collect();
+
+    let ctx = PackBuildCtx {
+        pack: &pack,
+        build,
+        unit_seqs,
+        unit_motif_idx,
+        orphan_units,
+        chrom_fasta,
+    };
+    let branches = compile_all_branches(&ctx)?;
+    let (variants, variant_rules) = compile_variants(&pack)?;
+    let (patches, paralogs) = build_patches_and_paralogs(&pack, build)?;
+    let canonical_motifs = collect_canonical_motifs(&motifs_ref_oriented);
+    let primary_motif_len = infer_primary_motif_len(&branches[0], &motifs_ref_oriented);
+    let struc_summary = build_struc_summary(&branches[0], orientation_flip);
+
+    Ok(LocusSpec {
+        id: pack.id.clone(),
+        chrom: b.chrom.clone(),
+        start0: b.start0,
+        end: b.end,
+        chrom_class: parse_chrom_class(&pack.chrom_class)?,
+        flank_bp: pack.flank_bp.unwrap_or(DEFAULT_FLANK_BP),
+        orientation_flip,
+        patches,
+        paralogs,
+        motifs_ref_oriented,
+        primary_motif_len,
+        canonical_motifs,
+        struc_summary,
+        branches,
+        variants,
+        variant_rules,
+    })
+}
+
+/// Compiles a `tralala-locus-pack/1` JSON string into a `LocusSpec` for `build` (`hg38`, `hg19`, `t2t`).
+pub fn load_pack_json(json_str: &str, build: &str) -> Result<LocusSpec, CoreError> {
+    load_pack_json_with_ref(json_str, build, None)
+}
+
+/// Compiles an iterator of `tralala-locus-pack/1` JSON strings into a `LocusCatalog`.
+pub fn load_packs_from_strs<I, S>(pack_jsons: I, build: &str) -> Result<LocusCatalog, CoreError>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    let mut out = Vec::new();
+    for item in pack_jsons {
+        out.push(load_pack_json(item.as_ref(), build)?);
+    }
+    Ok(out)
+}
