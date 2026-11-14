@@ -9,8 +9,11 @@ mod long_phase;
 pub mod short;
 mod short_grid;
 pub mod types;
+mod unit_kmers;
 
 use std::collections::BTreeMap;
+
+use rayon::prelude::*;
 
 pub use calibrate::SampleProfile;
 pub use types::{
@@ -168,7 +171,32 @@ fn partition_pool_by_weights(
     out
 }
 
-/// Deconvolves `GlobalIrrPool` across multiple catalog loci via coordinate ascent (`Opus C5, M3`),
+fn refine_shared_locus_weight(
+    inp: LocusHarvestInput<'_>,
+    cfg: &GenotypeConfig,
+    alloc: &BTreeMap<Vec<u8>, u32>,
+    eta: f64,
+    mut wmap: BTreeMap<Vec<u8>, f64>,
+) -> BTreeMap<Vec<u8>, f64> {
+    if wmap.is_empty() {
+        return wmap;
+    }
+    let call = genotype_locus_with_irr_alloc(inp, cfg, alloc, eta);
+    let ploidy = inp.locus.ploidy_for_sex(cfg.sex);
+    let prof = SampleProfile::calibrate(inp.reads, inp.locus, inp.ref_ctx, ploidy, cfg);
+    let excess_sum: f64 = call
+        .alleles
+        .iter()
+        .map(|a| prof.expected_excess_span(a.allele_bp))
+        .sum();
+    let updated = (prof.gc_ratio * prof.rho * eta * excess_sum).max(0.25);
+    for val in wmap.values_mut() {
+        *val = updated;
+    }
+    wmap
+}
+
+/// Deconvolves `GlobalIrrPool` across multiple catalog loci via parallel coordinate ascent (`Opus C5, M3`),
 /// gating out reference sink loci that lack flank-anchored expansion evidence.
 #[must_use]
 pub fn deconvolve_global_irr_pool(
@@ -180,10 +208,11 @@ pub fn deconvolve_global_irr_pool(
     if n == 0 || pool.counts_by_motif.is_empty() {
         return vec![BTreeMap::new(); n];
     }
-    let mut scratch = DecompScratch::new();
-    let mut weights: Vec<BTreeMap<Vec<u8>, f64>> = inputs
-        .iter()
-        .map(|inp| initial_locus_motif_weights(inp, cfg, &mut scratch))
+    let weights: Vec<BTreeMap<Vec<u8>, f64>> = inputs
+        .par_iter()
+        .map_init(DecompScratch::new, |scratch, inp| {
+            initial_locus_motif_weights(inp, cfg, scratch)
+        })
         .collect();
     let mut allocs = partition_pool_by_weights(pool, &weights);
 
@@ -196,29 +225,18 @@ pub fn deconvolve_global_irr_pool(
     });
     if has_shared_motif {
         let eta = pool.capture_efficiency.clamp(0.05, 1.0);
-        for (i, &inp) in inputs.iter().enumerate() {
-            if weights[i].is_empty() {
-                continue;
-            }
-            let call = genotype_locus_with_irr_alloc(inp, cfg, &allocs[i], eta);
-            let ploidy = inp.locus.ploidy_for_sex(cfg.sex);
-            let prof = SampleProfile::calibrate(inp.reads, inp.locus, inp.ref_ctx, ploidy, cfg);
-            let excess_sum: f64 = call
-                .alleles
-                .iter()
-                .map(|a| prof.expected_excess_span(a.allele_bp))
-                .sum();
-            let updated = (prof.gc_ratio * prof.rho * eta * excess_sum).max(0.25);
-            for val in weights[i].values_mut() {
-                *val = updated;
-            }
-        }
-        allocs = partition_pool_by_weights(pool, &weights);
+        let refined_weights: Vec<BTreeMap<Vec<u8>, f64>> = inputs
+            .par_iter()
+            .zip(&allocs)
+            .zip(weights)
+            .map(|((&inp, alloc), wmap)| refine_shared_locus_weight(inp, cfg, alloc, eta, wmap))
+            .collect();
+        allocs = partition_pool_by_weights(pool, &refined_weights);
     }
     allocs
 }
 
-/// Genotypes a batch of loci sequentially with automatic `GlobalIrrPool` deconvolution.
+/// Genotypes a batch of loci with automatic `GlobalIrrPool` deconvolution.
 #[must_use]
 pub fn genotype_batch_with_irr_deconv(
     inputs: &[LocusHarvestInput<'_>],
@@ -228,7 +246,7 @@ pub fn genotype_batch_with_irr_deconv(
     let allocs = deconvolve_global_irr_pool(inputs, cfg, pool);
     let eta = pool.capture_efficiency.clamp(0.05, 1.0);
     inputs
-        .iter()
+        .par_iter()
         .zip(&allocs)
         .map(|(&inp, alloc)| genotype_locus_with_irr_alloc(inp, cfg, alloc, eta))
         .collect()

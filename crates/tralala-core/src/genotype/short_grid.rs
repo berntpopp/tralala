@@ -1,6 +1,6 @@
 //! Structural branch geometry, `PCR` stutter kernel, candidate grid, and `CalledAllele` assembly.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::automaton::{
     ConsensusRead, DecompScratch, build_motif_guided_consensus, decompose_slice,
@@ -10,6 +10,7 @@ use crate::catalog::{ClassBranch, CompiledSegment, LocusSpec, SegmentLengthPrior
 use crate::genotype::calibrate::SampleProfile;
 use crate::genotype::fragment::ClassifiedFragments;
 use crate::genotype::types::{CalledAllele, PcrMode};
+use crate::genotype::unit_kmers::{UnitKmers, is_exact_periodic_subrepeat};
 use crate::num::{f64_to_u32_clamped, i64_to_f64, u32_to_f64, u64_to_f64, usize_to_f64};
 use crate::seq::canonical_motif;
 
@@ -25,6 +26,8 @@ pub(crate) struct ActiveBranch {
     pub(crate) uncounted_bp: u32,
     pub(crate) unit_bp: u32,
     pub(crate) canonical_motifs: Vec<Vec<u8>>,
+    pub(crate) unit_seqs: Vec<Vec<u8>>,
+    pub(crate) unit_kmers: UnitKmers,
 }
 
 impl ActiveBranch {
@@ -43,12 +46,24 @@ impl ActiveBranch {
         )
     }
 
-    /// Returns `true` if `canon_motif` belongs to this branch's repeat unit repertoire.
+    /// Returns `true` if `canon_motif` belongs to this branch's repeat unit repertoire
+    /// (exact canonical motif, exact periodic sub/super-repeat, or `>= 0.70` 12-mer overlap).
     #[must_use]
     pub(crate) fn matches_motif(&self, canon_motif: &[u8]) -> bool {
-        self.canonical_motifs
+        if self
+            .canonical_motifs
             .iter()
             .any(|m| m.as_slice() == canon_motif)
+        {
+            return true;
+        }
+        if self.unit_seqs.iter().any(|u| {
+            is_exact_periodic_subrepeat(canon_motif, u)
+                || is_exact_periodic_subrepeat(u, canon_motif)
+        }) {
+            return true;
+        }
+        self.unit_kmers.matches_tiled_motif(canon_motif)
     }
 }
 
@@ -86,6 +101,16 @@ fn uncounted_repeat_modal_units(
     vals[vals.len() >> 1]
 }
 
+#[expect(clippy::integer_division, reason = "rounded mean unit length in bp")]
+fn rounded_mean_u32(vals: &[u32], fallback: u32) -> u32 {
+    if vals.is_empty() {
+        return fallback.max(1);
+    }
+    let sum: u64 = vals.iter().map(|&v| u64::from(v)).sum();
+    let cnt = vals.len() as u64;
+    u32::try_from((sum + (cnt >> 1)) / cnt).unwrap_or(1).max(1)
+}
+
 #[derive(Default)]
 struct BranchAccum {
     min_counted_units: u32,
@@ -93,6 +118,7 @@ struct BranchAccum {
     uncounted_bp: u32,
     counted_unit_lens: Vec<u32>,
     canon_set: BTreeSet<Vec<u8>>,
+    unit_seqs: Vec<Vec<u8>>,
 }
 
 impl BranchAccum {
@@ -108,6 +134,9 @@ impl BranchAccum {
     fn register_units(&mut self, units: &[crate::catalog::types::UnitDef]) {
         for u in units {
             self.canon_set.insert(canonical_motif(&u.seq));
+            if !self.unit_seqs.contains(&u.seq) {
+                self.unit_seqs.push(u.seq.clone());
+            }
         }
     }
 }
@@ -126,12 +155,17 @@ fn accumulate_segment_geom(
             length_prior,
             ..
         } => {
-            let u_bp = units.first().map_or(locus.primary_motif_len.max(1), |u| {
-                u32::try_from(u.seq.len()).unwrap_or(1)
-            });
+            let unit_lens: Vec<u32> = units
+                .iter()
+                .map(|u| u32::try_from(u.seq.len()).unwrap_or(1).max(1))
+                .collect();
+            let u_bp = rounded_mean_u32(&unit_lens, locus.primary_motif_len);
             acc.register_units(units);
             if is_c {
-                acc.counted_unit_lens.push(u_bp);
+                acc.counted_unit_lens.extend(unit_lens.iter().copied());
+                if unit_lens.is_empty() {
+                    acc.counted_unit_lens.push(u_bp);
+                }
             } else {
                 let modal_u = uncounted_repeat_modal_units(s_i, length_prior, frags, b_idx);
                 acc.add_fixed_bp(false, 0, modal_u.saturating_mul(u_bp));
@@ -166,12 +200,11 @@ fn accumulate_segment_geom(
             resolved_seq,
             ..
         } => {
-            let bp = if resolved_seq.is_empty() {
-                u32::try_from(end.saturating_sub(*start0)).unwrap_or(0)
-            } else {
-                u32::try_from(resolved_seq.len()).unwrap_or(0)
-            };
-            acc.add_fixed_bp(false, 0, bp);
+            let bp = u64::try_from(resolved_seq.len())
+                .ok()
+                .filter(|&n| n > 0)
+                .unwrap_or_else(|| end.saturating_sub(*start0));
+            acc.add_fixed_bp(false, 0, u32::try_from(bp).unwrap_or(0));
         }
     }
 }
@@ -192,11 +225,11 @@ fn compile_catalog_branch(
             acc.canon_set.insert(cm.clone());
         }
     }
-    let unit_bp = acc
-        .counted_unit_lens
-        .first()
-        .copied()
-        .unwrap_or_else(|| locus.primary_motif_len.max(1));
+    if acc.unit_seqs.is_empty() {
+        acc.unit_seqs.clone_from(&locus.motifs_ref_oriented);
+    }
+    let unit_bp = rounded_mean_u32(&acc.counted_unit_lens, locus.primary_motif_len);
+    let unit_kmers = UnitKmers::from_branch(branch, &locus.motifs_ref_oriented);
 
     ActiveBranch {
         branch_idx: Some(b_idx),
@@ -205,8 +238,10 @@ fn compile_catalog_branch(
         min_counted_units: acc.min_counted_units,
         counted_fixed_bp: acc.counted_fixed_bp,
         uncounted_bp: acc.uncounted_bp,
-        unit_bp: unit_bp.max(1),
+        unit_bp,
         canonical_motifs: acc.canon_set.into_iter().collect(),
+        unit_seqs: acc.unit_seqs,
+        unit_kmers,
     }
 }
 
@@ -275,6 +310,7 @@ pub(crate) fn select_active_branches(
     for nm in novel_motifs {
         if !nm.is_empty() {
             let m_str = String::from_utf8_lossy(&nm);
+            let unit_kmers = UnitKmers::from_unit_sequences(&[nm.as_slice()]);
             all_cat.push(ActiveBranch {
                 branch_idx: None,
                 branch_id: format!("novel:{m_str}"),
@@ -283,7 +319,9 @@ pub(crate) fn select_active_branches(
                 counted_fixed_bp: 0,
                 uncounted_bp: 0,
                 unit_bp: u32::try_from(nm.len()).unwrap_or(5).max(1),
-                canonical_motifs: vec![nm],
+                canonical_motifs: vec![nm.clone()],
+                unit_seqs: vec![nm],
+                unit_kmers,
             });
         }
     }
@@ -476,4 +514,135 @@ pub(crate) fn materialize_short_allele(
         somatic_sd: None,
         cpg_meth: None,
     }
+}
+
+/// Computes the 95% highest-posterior-density (`HPD`) interval from a discrete repeat-count marginal.
+pub(crate) fn hpd_95_interval(marg: &BTreeMap<u32, f64>, point_est: u32) -> (u32, u32) {
+    let entries: Vec<(u32, f64)> = marg.iter().map(|(&c, &p)| (c, p)).collect();
+    if entries.is_empty() {
+        return (point_est, point_est);
+    }
+    let mut with_width: Vec<(u32, f64, u32)> = Vec::with_capacity(entries.len());
+    for (idx, &(c, p)) in entries.iter().enumerate() {
+        let left_gap = if idx > 0 { c - entries[idx - 1].0 } else { 1 };
+        let right_gap = if idx + 1 < entries.len() {
+            entries[idx + 1].0 - c
+        } else {
+            left_gap
+        };
+        let half_w = left_gap.max(right_gap) >> 1;
+        let density = p / f64::from(left_gap.min(right_gap).max(1));
+        with_width.push((c, density, half_w));
+    }
+    let mut order: Vec<usize> = (0..entries.len()).collect();
+    order.sort_by(|&a, &b| with_width[b].1.total_cmp(&with_width[a].1));
+
+    let mut acc = 0.0_f64;
+    let mut lo = point_est;
+    let mut hi = point_est;
+    for idx in order {
+        let (c, _, hw) = with_width[idx];
+        lo = lo.min(c.saturating_sub(hw));
+        hi = hi.max(c.saturating_add(hw));
+        acc += entries[idx].1;
+        if acc >= 0.95 {
+            break;
+        }
+    }
+    (lo, hi)
+}
+
+/// Collapses observed `PairedIrr` motifs into disjoint equivalence buckets by branch-matching bitmask
+/// so multi-unit VNTRs (`MUC1`, `EIF4A3`, `HOXD13`) conserve total expected `IRR` fragments (`1x` per allele).
+#[must_use]
+pub(crate) fn group_irr_buckets(
+    branches: &[ActiveBranch],
+    obs_motifs: &[Vec<u8>],
+    obs_counts: &[u64],
+) -> (Vec<u64>, Vec<u64>) {
+    let mut by_mask: BTreeMap<u64, u64> = BTreeMap::new();
+    for (m, &cnt) in obs_motifs.iter().zip(obs_counts) {
+        let mut mask = 0_u64;
+        for (i, b) in branches.iter().enumerate().take(63) {
+            if b.matches_motif(m) {
+                mask |= 1_u64 << i;
+            }
+        }
+        if mask != 0 {
+            *by_mask.entry(mask).or_insert(0) += cnt;
+        }
+    }
+    for i in 0..branches.len().min(63) {
+        let bit = 1_u64 << i;
+        if !by_mask.keys().any(|&mk| (mk & bit) != 0) {
+            by_mask.insert(bit, 0);
+        }
+    }
+    let masks: Vec<u64> = by_mask.keys().copied().collect();
+    let counts: Vec<u64> = masks.iter().map(|mk| by_mask[mk]).collect();
+    (masks, counts)
+}
+
+fn add_neighborhood(set: &mut BTreeSet<u32>, center: u32, radius: u32, min_c: u32) {
+    if center < min_c {
+        return;
+    }
+    for d in center.saturating_sub(radius).max(min_c)..=(center + radius) {
+        set.insert(d);
+    }
+}
+
+/// Refines coarse candidate unit grids around MAP states and `>= 1%` marginal posterior modes.
+#[must_use]
+pub(crate) fn refine_unit_sets(
+    coarse_sets: &[Vec<u32>],
+    branches: &[ActiveBranch],
+    map_points: &[(usize, u32)],
+    order_marginals: &[BTreeMap<u32, f64>],
+) -> Vec<Vec<u32>> {
+    let mut refined: Vec<BTreeSet<u32>> = coarse_sets
+        .iter()
+        .map(|v| v.iter().copied().collect())
+        .collect();
+    for &(b_idx, repcn) in map_points {
+        add_neighborhood(
+            &mut refined[b_idx],
+            repcn,
+            15,
+            branches[b_idx].min_counted_units,
+        );
+    }
+    for marg in order_marginals {
+        for (&c, &p) in marg {
+            if p < 0.01 {
+                continue;
+            }
+            for (b_i, b) in branches.iter().enumerate() {
+                add_neighborhood(&mut refined[b_i], c, 5, b.min_counted_units);
+            }
+        }
+    }
+    for (b_i, set) in refined.iter_mut().enumerate() {
+        if set.len() > 280 {
+            let dense_keep = branches[b_i].min_counted_units.saturating_add(150);
+            let v: Vec<u32> = set.iter().copied().collect();
+            *set = v
+                .into_iter()
+                .enumerate()
+                .filter_map(|(k, c)| (c <= dense_keep || (k & 1) == 0).then_some(c))
+                .collect();
+        }
+    }
+    for &(b_idx, repcn) in map_points {
+        add_neighborhood(
+            &mut refined[b_idx],
+            repcn,
+            3,
+            branches[b_idx].min_counted_units,
+        );
+    }
+    refined
+        .into_iter()
+        .map(|s| s.into_iter().collect())
+        .collect()
 }
