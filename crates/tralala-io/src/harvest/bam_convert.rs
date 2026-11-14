@@ -12,6 +12,7 @@ use crate::fasta::IndexedFasta;
 const DEFAULT_MISSING_QUAL: u8 = 30;
 const SHORT_FLANK_MAX_BP: u64 = 3_000;
 const LONG_FLANK_DEFAULT_BP: u64 = 20_000;
+const MIN_WGS_AUTO_READ_DENSITY: f64 = 1e-4;
 
 fn leading_soft_clip(cigar: &[CigarOp]) -> u32 {
     for &op in cigar {
@@ -113,23 +114,35 @@ fn classify_contig_name(name: &str) -> ContigRole {
     ContigRole::Other
 }
 
+/// Maps [`BamHeader::platform_hint`] (`"ont"`, `"hifi"`, `"pacbio"`, `"sr"`) to [`TechMode`].
+#[must_use]
+pub fn platform_hint_from_header(header: &BamHeader) -> Option<TechMode> {
+    match header.platform_hint()? {
+        "ont" => Some(TechMode::Ont),
+        "hifi" => Some(TechMode::HiFi),
+        "pacbio" => Some(TechMode::Clr),
+        "sr" => Some(TechMode::ShortRead),
+        _ => None,
+    }
+}
+
 fn karyotype_from_sex_ratios(
     auto_bp: u64,
     auto_reads: u64,
     x_pair: (u64, u64),
     y_pair: (u64, u64),
-) -> Karyotype {
+) -> (Karyotype, bool) {
     if auto_bp == 0 || auto_reads < 50 {
-        return Karyotype::Xx;
+        return (Karyotype::Xx, true);
     }
     let (x_bp, x_reads) = x_pair;
     let (y_bp, y_reads) = y_pair;
     if x_reads == 0 && y_reads == 0 {
-        return Karyotype::Xx;
+        return (Karyotype::Xx, true);
     }
     let auto_dens = u64_to_f64(auto_reads) / u64_to_f64(auto_bp);
-    if auto_dens <= 0.0 {
-        return Karyotype::Xx;
+    if auto_dens < MIN_WGS_AUTO_READ_DENSITY {
+        return (Karyotype::Xx, true);
     }
     let x_copies = if x_bp > 0 {
         2.0 * (u64_to_f64(x_reads) / u64_to_f64(x_bp)) / auto_dens
@@ -141,7 +154,7 @@ fn karyotype_from_sex_ratios(
     } else {
         0.0
     };
-    if y_copies >= 0.35 {
+    let karyotype = if y_copies >= 0.35 {
         if y_copies >= 1.45 {
             Karyotype::Xyy
         } else if x_copies >= 1.45 {
@@ -155,13 +168,14 @@ fn karyotype_from_sex_ratios(
         Karyotype::Xxx
     } else {
         Karyotype::Xx
-    }
+    };
+    (karyotype, false)
 }
 
-/// Infers sample sex karyotype from `.bai`/`.csi` per-contig mapped read counts (`Opus` sex ploidy),
-/// falling back cleanly to [`Karyotype::Xx`] on region-only or single-contig `BAM`s.
+/// Infers `(karyotype, was_fallback)` from `.bai`/`.csi` per-contig mapped read counts,
+/// returning `(Karyotype::Xx, true)` on sparse panels, window simulations, or single-contig `BAM`s.
 #[must_use]
-pub fn infer_sex_from_index(header: &BamHeader, index: &BamIndex) -> Karyotype {
+pub fn infer_sex_from_index_with_status(header: &BamHeader, index: &BamIndex) -> (Karyotype, bool) {
     let mut auto_bp = 0_u64;
     let mut auto_reads = 0_u64;
     let mut x_bp = 0_u64;
@@ -193,6 +207,13 @@ pub fn infer_sex_from_index(header: &BamHeader, index: &BamIndex) -> Karyotype {
         }
     }
     karyotype_from_sex_ratios(auto_bp, auto_reads, (x_bp, x_reads), (y_bp, y_reads))
+}
+
+/// Infers sample sex karyotype from `.bai`/`.csi` per-contig mapped read counts (`Opus` sex ploidy),
+/// falling back cleanly to [`Karyotype::Xx`] on region-only or single-contig `BAM`s.
+#[must_use]
+pub fn infer_sex_from_index(header: &BamHeader, index: &BamIndex) -> Karyotype {
+    infer_sex_from_index_with_status(header, index).0
 }
 
 /// Resolves any unpopulated `ReferenceGap` segments in `locus` and extracts its clamped

@@ -12,6 +12,7 @@ use tralala_core::seq::canonical_motif;
 use crate::bam::{BamIndexedReader, BamRecord, BamStreamReader};
 use crate::error::IoError;
 use crate::harvest::bam_convert::infer_sex_from_index;
+use crate::harvest::sink::insert_bounded_pending;
 
 const DENOVO_IRR_MIN_LEN: usize = 50;
 const DENOVO_IRR_MIN_PURITY: f64 = 0.88;
@@ -106,7 +107,7 @@ struct ProfileAccum {
 
 impl ProfileAccum {
     fn observe_record(&mut self, rec: &BamRecord) {
-        if (rec.flag & (0x100 | 0x200 | 0x800)) != 0 {
+        if (rec.flag & (0x100 | 0x200 | 0x800)) != 0 || rec.duplex_code() == Some(-1) {
             return;
         }
         self.primary_reads += 1;
@@ -117,6 +118,7 @@ impl ProfileAccum {
         }
         if (rec.flag & 0x400) != 0 {
             self.duplicate_reads += 1;
+            self.pending.remove(rec.qname.as_slice());
             return;
         }
         let is_unmapped = (rec.flag & 0x4) != 0;
@@ -199,7 +201,7 @@ fn reconcile_profile_mate(
 ) {
     let Some(prev) = pending.remove(qname) else {
         if cur.motif.is_some() || cur.is_mapped_hq {
-            pending.insert(qname.to_vec(), cur);
+            insert_bounded_pending(pending, qname.to_vec(), cur);
         }
         return;
     };

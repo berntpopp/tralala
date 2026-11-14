@@ -245,6 +245,7 @@ fn run_cli_call_to_files(
         "stderr: {}",
         String::from_utf8_lossy(&out.stderr)
     );
+    assert_eq!(out.stderr, b"");
     Ok((vcf, json, tsv))
 }
 
@@ -301,6 +302,95 @@ fn cli_call_threads_determinism_and_qname_blindness_and_subcommands() -> TestRes
         .output()?;
     assert!(val_out.status.success());
     assert!(String::from_utf8_lossy(&val_out.stdout).contains("HTT_SYN\tchr4\t2500\t2545"));
+
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+fn write_chrx_pack_and_catalog(dir: &Path) -> Result<(PathBuf, PathBuf), IoError> {
+    let dup_pack = dir.join("fmr1_pack.json");
+    std::fs::write(
+        &dup_pack,
+        r#"{
+          "schema": "tralala-locus-pack/1",
+          "id": "FMR1_SYN",
+          "chrom_class": "X",
+          "identity": { "strand": "+" },
+          "unit_orientation": "reference",
+          "builds": { "hg38": { "chrom": "chrX", "start0": 2500, "end": 2545 } },
+          "units": { "CAG": "CAG" },
+          "segments": [
+            {
+              "id": "r1",
+              "kind": "repeat",
+              "chain": {
+                "start": { "CAG": 1.0 },
+                "transitions": { "CAG": { "CAG": 1.0 } }
+              },
+              "length": { "kind": "uniform", "min": 5, "max": 45 }
+            }
+          ]
+        }"#,
+    )?;
+    let cat_path = dir.join("chrx.trgt.bed");
+    std::fs::write(
+        &cat_path,
+        "chrX\t2500\t2545\tID=FMR1_SYN;MOTIFS=CAG;STRUC=(CAG)n\n",
+    )?;
+    Ok((dup_pack, cat_path))
+}
+
+#[test]
+fn cli_rejects_duplicate_locus_ids_and_warns_on_sex_auto_fallback_for_chr_x() -> TestResult {
+    let bin = env!("CARGO_BIN_EXE_tralala");
+    let dir = std::env::temp_dir().join(format!("tralala_cli_w2_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+
+    let (chr_x, recs) = build_synthetic_chr4_and_reads("chrx_read")?;
+    let fa_path = write_ref_fasta(&dir, &[("chrX", &chr_x)])?;
+    let bam_path = dir.join("sparse_chrx.bam");
+    write_single_contig_indexed_bam(&bam_path, "chrX", chr_x.len() as u64, &recs)?;
+    let (dup_pack, cat_path) = write_chrx_pack_and_catalog(&dir)?;
+
+    let dup_out = Command::new(bin)
+        .args(["call", "-r"])
+        .arg(&bam_path)
+        .arg("-f")
+        .arg(&fa_path)
+        .arg("-p")
+        .arg(&dup_pack)
+        .arg("-c")
+        .arg(&cat_path)
+        .output()?;
+    assert!(!dup_out.status.success());
+    let dup_err = String::from_utf8_lossy(&dup_out.stderr);
+    assert!(dup_err.contains("duplicate locus ID 'FMR1_SYN'"));
+
+    let auto_out = Command::new(bin)
+        .args(["call", "-r"])
+        .arg(&bam_path)
+        .arg("-f")
+        .arg(&fa_path)
+        .arg("-c")
+        .arg(&cat_path)
+        .output()?;
+    assert!(auto_out.status.success());
+    let auto_stderr = String::from_utf8_lossy(&auto_out.stderr);
+    assert!(auto_stderr.contains(
+        "tralala: note: --sex auto fell back to XX (insufficient whole-genome index counts); pass --sex XY if male"
+    ));
+
+    let xy_out = Command::new(bin)
+        .args(["call", "-r"])
+        .arg(&bam_path)
+        .arg("-f")
+        .arg(&fa_path)
+        .arg("-c")
+        .arg(&cat_path)
+        .args(["--sex", "XY"])
+        .output()?;
+    assert!(xy_out.status.success());
+    assert_eq!(xy_out.stderr, b"");
 
     let _ = std::fs::remove_dir_all(&dir);
     Ok(())
