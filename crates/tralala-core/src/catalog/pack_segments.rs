@@ -276,19 +276,7 @@ fn compile_reference_segment(
         )));
     }
     let resolved_seq = if let Some(fasta) = ctx.chrom_fasta {
-        let s = usize::try_from(iv.start0).unwrap_or(usize::MAX);
-        let e = usize::try_from(iv.end).unwrap_or(usize::MAX);
-        fasta
-            .get(s..e)
-            .ok_or_else(|| {
-                CoreError::InvalidCatalog(format!(
-                    "reference segment '{id}' [{s}, {e}) exceeds FASTA length"
-                ))
-            })?
-            .iter()
-            .copied()
-            .map(normalize_base)
-            .collect()
+        crate::catalog::types::slice_reference_gap(id, iv.start0, iv.end, fasta)?
     } else {
         Vec::new()
     };
@@ -390,7 +378,10 @@ fn apply_duplicate_rule(
     Ok(())
 }
 
-fn compute_counted_mask(raw_segs: &[RawSegment], explicit: Option<&[String]>) -> Vec<bool> {
+pub(crate) fn compute_counted_mask(
+    raw_segs: &[RawSegment],
+    explicit: Option<&[String]>,
+) -> Vec<bool> {
     if let Some(list) = explicit
         && !list.is_empty()
     {

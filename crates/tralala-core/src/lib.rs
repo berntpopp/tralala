@@ -1,4 +1,4 @@
-//! Pure, deterministic statistical, sequence, and SIMD alignment core for `tralala`.
+//! Pure, deterministic statistical, sequence, and bit-parallel alignment core for `tralala`.
 //!
 //! # Quick Example
 //!
@@ -15,6 +15,8 @@
 //! let packed = BitSeq::from_bases(b"CAGCAGCAGCAGCAG");
 //! assert!((packed.period_purity(3) - 1.0).abs() < 1e-12);
 //! ```
+
+#![forbid(unsafe_code)]
 
 /// Workspace crate version string.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

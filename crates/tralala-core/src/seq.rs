@@ -3,9 +3,6 @@
 use crate::error::CoreError;
 use crate::num::u32_to_f64;
 
-/// Default minimum Phred quality threshold (`Q20`) for `hq_mask`.
-pub const DEFAULT_MIN_QUAL: u8 = 20;
-
 const TWO_BIT_TO_ASCII: [u8; 4] = *b"ACGT";
 
 /// Maps an unambiguous ASCII base (`A/C/G/T/U`, case-insensitive) to `0..=3`.
@@ -116,46 +113,18 @@ pub fn expand_iupac_motifs(
     Ok(results)
 }
 
-struct PlaneSlices<'a> {
-    lo: &'a mut [u64],
-    hi: &'a mut [u64],
-    valid: &'a mut [u64],
-    hq: &'a mut [u64],
-}
-
-fn encode_planes(seq: &[u8], quals: Option<&[u8]>, min_qual: u8, out: &mut PlaneSlices<'_>) {
+fn encode_planes(seq: &[u8], lo: &mut [u64], hi: &mut [u64], valid: &mut [u64]) {
     for (idx, &b) in seq.iter().enumerate() {
         if let Some(code) = base_to_2bit(b) {
             let word = idx >> 6;
             let bit = 1_u64 << (idx & 63);
             if (code & 0b01) != 0 {
-                out.lo[word] |= bit;
+                lo[word] |= bit;
             }
             if (code & 0b10) != 0 {
-                out.hi[word] |= bit;
+                hi[word] |= bit;
             }
-            out.valid[word] |= bit;
-            if quals.is_none_or(|q| q[idx] >= min_qual) {
-                out.hq[word] |= bit;
-            }
-        }
-    }
-}
-
-fn reverse_bitplane_into(src: &[u64], dst: &mut [u64], len: usize) {
-    let words = (len + 63) >> 6;
-    if words == 0 {
-        return;
-    }
-    for k in 0..words {
-        dst[k] = src[words - 1 - k].reverse_bits();
-    }
-    let rem = len & 63;
-    if rem != 0 {
-        let shift = 64 - rem;
-        for k in 0..words {
-            let next = if k + 1 < words { dst[k + 1] } else { 0 };
-            dst[k] = (dst[k] >> shift) | (next << rem);
+            valid[word] |= bit;
         }
     }
 }
@@ -197,82 +166,30 @@ fn period_purity_planes(lo: &[u64], hi: &[u64], mask: &[u64], len: usize, period
     }
 }
 
-#[inline]
-fn bit_is_set(plane: &[u64], len: usize, idx: usize) -> bool {
-    idx < len && (plane[idx >> 6] & (1_u64 << (idx & 63))) != 0
-}
-
-#[inline]
-fn decode_base_at(lo: &[u64], hi: &[u64], valid: &[u64], len: usize, idx: usize) -> Option<u8> {
-    if idx >= len {
-        return None;
-    }
-    let word = idx >> 6;
-    let shift = idx & 63;
-    if ((valid[word] >> shift) & 1) == 0 {
-        return Some(b'N');
-    }
-    let code = (((hi[word] >> shift) & 1) << 1) | ((lo[word] >> shift) & 1);
-    #[expect(
-        clippy::cast_possible_truncation,
-        reason = "code is masked to 2 bits (0..=3)"
-    )]
-    Some(TWO_BIT_TO_ASCII[code as usize])
-}
-
 /// Heap-backed dual-bitplane DNA sequence of arbitrary length.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BitSeq {
     lo: Vec<u64>,
     hi: Vec<u64>,
     valid_mask: Vec<u64>,
-    hq_mask: Vec<u64>,
     len: usize,
 }
 
 impl BitSeq {
-    fn encode_internal(seq: &[u8], quals: Option<&[u8]>, min_qual: u8) -> Self {
+    /// Encodes unambiguous `ACGTU` bases into dual bitplanes.
+    #[must_use]
+    pub fn from_bases(seq: &[u8]) -> Self {
         let words = (seq.len() + 63) >> 6;
         let mut lo = vec![0_u64; words];
         let mut hi = vec![0_u64; words];
         let mut valid_mask = vec![0_u64; words];
-        let mut hq_mask = vec![0_u64; words];
-        encode_planes(
-            seq,
-            quals,
-            min_qual,
-            &mut PlaneSlices {
-                lo: &mut lo,
-                hi: &mut hi,
-                valid: &mut valid_mask,
-                hq: &mut hq_mask,
-            },
-        );
+        encode_planes(seq, &mut lo, &mut hi, &mut valid_mask);
         Self {
             lo,
             hi,
             valid_mask,
-            hq_mask,
             len: seq.len(),
         }
-    }
-
-    /// Encodes `seq` assuming all unambiguous `ACGTU` bases are high-quality.
-    #[must_use]
-    pub fn from_bases(seq: &[u8]) -> Self {
-        Self::encode_internal(seq, None, DEFAULT_MIN_QUAL)
-    }
-
-    /// Encodes `seq` and numeric Phred `quals` (`hq_mask = valid & (qual >= min_qual)`).
-    pub fn from_bases_and_quals(seq: &[u8], quals: &[u8], min_qual: u8) -> Result<Self, CoreError> {
-        if seq.len() != quals.len() {
-            return Err(CoreError::InvalidSequence(format!(
-                "seq length ({}) != quals length ({})",
-                seq.len(),
-                quals.len()
-            )));
-        }
-        Ok(Self::encode_internal(seq, Some(quals), min_qual))
     }
 
     /// Number of encoded bases.
@@ -287,89 +204,10 @@ impl BitSeq {
         self.len == 0
     }
 
-    /// Decodes base at `idx` (`'A'`, `'C'`, `'G'`, `'T'`, or `'N'`).
-    #[must_use]
-    pub fn get_base(&self, idx: usize) -> Option<u8> {
-        decode_base_at(&self.lo, &self.hi, &self.valid_mask, self.len, idx)
-    }
-
-    /// Returns `true` if `idx < len` and base is unambiguous `ACGT`.
-    #[must_use]
-    pub fn is_valid(&self, idx: usize) -> bool {
-        bit_is_set(&self.valid_mask, self.len, idx)
-    }
-
-    /// Returns `true` if `idx < len`, unambiguous `ACGT`, and `qual >= min_qual`.
-    #[must_use]
-    pub fn is_hq(&self, idx: usize) -> bool {
-        bit_is_set(&self.hq_mask, self.len, idx)
-    }
-
-    /// Reconstructs normalized uppercase DNA bytes (`A`, `C`, `G`, `T`, `N`).
-    #[must_use]
-    pub fn to_bytes(&self) -> Vec<u8> {
-        (0..self.len).filter_map(|i| self.get_base(i)).collect()
-    }
-
-    /// Computes exact reverse complement in `O(words)` bit operations.
-    #[must_use]
-    pub fn revcomp(&self) -> Self {
-        let words = self.lo.len();
-        let mut lo = vec![0_u64; words];
-        let mut hi = vec![0_u64; words];
-        let mut valid_mask = vec![0_u64; words];
-        let mut hq_mask = vec![0_u64; words];
-        reverse_bitplane_into(&self.valid_mask, &mut valid_mask, self.len);
-        reverse_bitplane_into(&self.hq_mask, &mut hq_mask, self.len);
-        reverse_bitplane_into(&self.lo, &mut lo, self.len);
-        reverse_bitplane_into(&self.hi, &mut hi, self.len);
-        for w in 0..words {
-            lo[w] = !lo[w] & valid_mask[w];
-            hi[w] = !hi[w] & valid_mask[w];
-        }
-        Self {
-            lo,
-            hi,
-            valid_mask,
-            hq_mask,
-            len: self.len,
-        }
-    }
-
     /// Fraction of valid `(i, i + period)` base pairs that match in `O(words)` ALU ops.
     #[must_use]
     pub fn period_purity(&self, period: usize) -> f64 {
         period_purity_planes(&self.lo, &self.hi, &self.valid_mask, self.len, period)
-    }
-
-    /// Fraction of high-quality `(i, i + period)` base pairs that match in `O(words)` ALU ops.
-    #[must_use]
-    pub fn hq_period_purity(&self, period: usize) -> f64 {
-        period_purity_planes(&self.lo, &self.hi, &self.hq_mask, self.len, period)
-    }
-
-    /// Low bitplane words.
-    #[must_use]
-    pub fn lo_words(&self) -> &[u64] {
-        &self.lo
-    }
-
-    /// High bitplane words.
-    #[must_use]
-    pub fn hi_words(&self) -> &[u64] {
-        &self.hi
-    }
-
-    /// Unambiguous `ACGT` validity mask words.
-    #[must_use]
-    pub fn valid_words(&self) -> &[u64] {
-        &self.valid_mask
-    }
-
-    /// High-quality unambiguous `ACGT` mask words.
-    #[must_use]
-    pub fn hq_words(&self) -> &[u64] {
-        &self.hq_mask
     }
 }
 
@@ -379,7 +217,6 @@ pub struct PackedRead256 {
     lo: [u64; 4],
     hi: [u64; 4],
     valid_mask: [u64; 4],
-    hq_mask: [u64; 4],
     len: u16,
 }
 
@@ -387,7 +224,8 @@ impl PackedRead256 {
     /// Maximum supported read length in bases.
     pub const MAX_LEN: usize = 256;
 
-    fn encode_internal(seq: &[u8], quals: Option<&[u8]>, min_qual: u8) -> Result<Self, CoreError> {
+    /// Encodes `seq` (`<= 256 bp`) into stack-resident dual bitplanes.
+    pub fn from_bases(seq: &[u8]) -> Result<Self, CoreError> {
         if seq.len() > Self::MAX_LEN {
             return Err(CoreError::InvalidSequence(format!(
                 "PackedRead256 supports up to {} bp, got {}",
@@ -403,42 +241,13 @@ impl PackedRead256 {
         let mut lo = [0_u64; 4];
         let mut hi = [0_u64; 4];
         let mut valid_mask = [0_u64; 4];
-        let mut hq_mask = [0_u64; 4];
-        encode_planes(
-            seq,
-            quals,
-            min_qual,
-            &mut PlaneSlices {
-                lo: &mut lo,
-                hi: &mut hi,
-                valid: &mut valid_mask,
-                hq: &mut hq_mask,
-            },
-        );
+        encode_planes(seq, &mut lo, &mut hi, &mut valid_mask);
         Ok(Self {
             lo,
             hi,
             valid_mask,
-            hq_mask,
             len,
         })
-    }
-
-    /// Encodes `seq` (`<= 256 bp`) assuming all unambiguous `ACGTU` bases are high-quality.
-    pub fn from_bases(seq: &[u8]) -> Result<Self, CoreError> {
-        Self::encode_internal(seq, None, DEFAULT_MIN_QUAL)
-    }
-
-    /// Encodes `seq` (`<= 256 bp`) with numeric Phred `quals`.
-    pub fn from_bases_and_quals(seq: &[u8], quals: &[u8], min_qual: u8) -> Result<Self, CoreError> {
-        if seq.len() != quals.len() {
-            return Err(CoreError::InvalidSequence(format!(
-                "seq length ({}) != quals length ({})",
-                seq.len(),
-                quals.len()
-            )));
-        }
-        Self::encode_internal(seq, Some(quals), min_qual)
     }
 
     /// Number of encoded bases.
@@ -453,90 +262,10 @@ impl PackedRead256 {
         self.len == 0
     }
 
-    /// Decodes base at `idx`.
-    #[must_use]
-    pub fn get_base(&self, idx: usize) -> Option<u8> {
-        decode_base_at(&self.lo, &self.hi, &self.valid_mask, self.len(), idx)
-    }
-
-    /// Returns `true` if `idx < len` and unambiguous `ACGT`.
-    #[must_use]
-    pub fn is_valid(&self, idx: usize) -> bool {
-        bit_is_set(&self.valid_mask, self.len(), idx)
-    }
-
-    /// Returns `true` if `idx < len`, unambiguous `ACGT`, and `qual >= min_qual`.
-    #[must_use]
-    pub fn is_hq(&self, idx: usize) -> bool {
-        bit_is_set(&self.hq_mask, self.len(), idx)
-    }
-
-    /// Reconstructs normalized uppercase DNA bytes.
-    #[must_use]
-    pub fn to_bytes(&self) -> Vec<u8> {
-        (0..self.len()).filter_map(|i| self.get_base(i)).collect()
-    }
-
-    /// Computes exact reverse complement in `O(1)` stack word ops.
-    #[must_use]
-    pub fn revcomp(&self) -> Self {
-        let len = self.len();
-        let words = (len + 63) >> 6;
-        let mut lo = [0_u64; 4];
-        let mut hi = [0_u64; 4];
-        let mut valid_mask = [0_u64; 4];
-        let mut hq_mask = [0_u64; 4];
-        reverse_bitplane_into(&self.valid_mask, &mut valid_mask, len);
-        reverse_bitplane_into(&self.hq_mask, &mut hq_mask, len);
-        reverse_bitplane_into(&self.lo, &mut lo, len);
-        reverse_bitplane_into(&self.hi, &mut hi, len);
-        for w in 0..words {
-            lo[w] = !lo[w] & valid_mask[w];
-            hi[w] = !hi[w] & valid_mask[w];
-        }
-        Self {
-            lo,
-            hi,
-            valid_mask,
-            hq_mask,
-            len: self.len,
-        }
-    }
-
     /// Fraction of valid `(i, i + period)` base pairs that match.
     #[must_use]
     pub fn period_purity(&self, period: usize) -> f64 {
         period_purity_planes(&self.lo, &self.hi, &self.valid_mask, self.len(), period)
-    }
-
-    /// Fraction of high-quality `(i, i + period)` base pairs that match.
-    #[must_use]
-    pub fn hq_period_purity(&self, period: usize) -> f64 {
-        period_purity_planes(&self.lo, &self.hi, &self.hq_mask, self.len(), period)
-    }
-
-    /// Low bitplane words (`[u64; 4]`).
-    #[must_use]
-    pub const fn lo_words(&self) -> &[u64; 4] {
-        &self.lo
-    }
-
-    /// High bitplane words (`[u64; 4]`).
-    #[must_use]
-    pub const fn hi_words(&self) -> &[u64; 4] {
-        &self.hi
-    }
-
-    /// Validity mask words (`[u64; 4]`).
-    #[must_use]
-    pub const fn valid_words(&self) -> &[u64; 4] {
-        &self.valid_mask
-    }
-
-    /// High-quality mask words (`[u64; 4]`).
-    #[must_use]
-    pub const fn hq_words(&self) -> &[u64; 4] {
-        &self.hq_mask
     }
 }
 
@@ -565,17 +294,18 @@ pub fn primitive_motif(motif: &[u8]) -> &[u8] {
 }
 
 fn smallest_rotation(s: &[u8]) -> Vec<u8> {
-    let n = s.len();
-    let mut best: Option<Vec<u8>> = None;
-    for r in 0..n {
-        let mut rot = Vec::with_capacity(n);
-        rot.extend_from_slice(&s[r..]);
-        rot.extend_from_slice(&s[..r]);
-        if best.as_ref().is_none_or(|cur| rot < *cur) {
-            best = Some(rot);
-        }
-    }
-    best.unwrap_or_default()
+    let Some(best_idx) = (0..s.len()).min_by(|&a, &b| {
+        s[a..]
+            .iter()
+            .chain(&s[..a])
+            .cmp(s[b..].iter().chain(&s[..b]))
+    }) else {
+        return Vec::new();
+    };
+    let mut out = Vec::with_capacity(s.len());
+    out.extend_from_slice(&s[best_idx..]);
+    out.extend_from_slice(&s[..best_idx]);
+    out
 }
 
 /// Computes the canonical repeat motif: primitive-reduced, uppercase, lexicographically

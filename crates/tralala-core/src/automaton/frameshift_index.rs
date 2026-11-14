@@ -49,6 +49,7 @@ struct KmerBuildCtx<'a> {
     k: usize,
     filter_set: &'a FxHashSet<u64>,
     roles: &'a mut FxHashMap<u64, Vec<KmerRole>>,
+    scratch: Vec<u8>,
 }
 
 fn push_role(map: &mut FxHashMap<u64, Vec<KmerRole>>, kmer: u64, role: KmerRole) {
@@ -136,6 +137,7 @@ fn build_boundary_groups(
         k,
         filter_set: &interior_kmers,
         roles,
+        scratch: Vec::with_capacity(2 * k),
     };
     let mut group_cnt = 0_usize;
     let mut total_win = 0_usize;
@@ -265,7 +267,6 @@ fn register_variant_kmers(v_idx: u16, var: &IntraUnitVariant, ctx: &mut KmerBuil
     let k = ctx.k;
     let mut win_sum = 0_usize;
     let mut ctx_cnt = 0_usize;
-    let mut tri = Vec::with_capacity(200);
 
     for u in ctx.units {
         if !var.allowed_units.iter().any(|a| a == &u.symbol) {
@@ -279,14 +280,15 @@ fn register_variant_kmers(v_idx: u16, var: &IntraUnitVariant, ctx: &mut KmerBuil
             let tail = &prev_u.seq[prev_u.seq.len().saturating_sub(k - 1)..];
             for next_u in ctx.units {
                 let head = &next_u.seq[..next_u.seq.len().min(k - 1)];
-                tri.clear();
-                tri.extend_from_slice(tail);
-                tri.extend_from_slice(&u_mut);
-                tri.extend_from_slice(head);
-                let (anc_l, anc_r) = anchored_edit_bounds(&tri, tail.len(), var, u_mut.len());
+                ctx.scratch.clear();
+                ctx.scratch.extend_from_slice(tail);
+                ctx.scratch.extend_from_slice(&u_mut);
+                ctx.scratch.extend_from_slice(head);
+                let (anc_l, anc_r) =
+                    anchored_edit_bounds(&ctx.scratch, tail.len(), var, u_mut.len());
                 let must_span_both = anc_r.saturating_sub(anc_l) <= k;
                 let mut w_here = 0_usize;
-                for_each_canonical_kmer(&tri, k, |pos, km, _| {
+                for_each_canonical_kmer(&ctx.scratch, k, |pos, km, _| {
                     let spans = if must_span_both {
                         pos <= anc_l && pos + k >= anc_r
                     } else {
@@ -328,23 +330,23 @@ fn add_wt_and_minus_window(
     let (tail, u_seq, head) = flanked_wt;
     let k = ctx.k;
     let center = tail.len() + edit_pos0;
-    let mut tri = Vec::with_capacity(tail.len() + u_seq.len() + head.len());
-    tri.extend_from_slice(tail);
-    tri.extend_from_slice(u_seq);
-    tri.extend_from_slice(head);
+    ctx.scratch.clear();
+    ctx.scratch.extend_from_slice(tail);
+    ctx.scratch.extend_from_slice(u_seq);
+    ctx.scratch.extend_from_slice(head);
     let left = center.saturating_sub(k - 1);
-    let right = (center + k).min(tri.len());
+    let right = (center + k).min(ctx.scratch.len());
     if right - left >= k {
-        for_each_canonical_kmer(&tri[left..right], k, |_, km, _| {
+        for_each_canonical_kmer(&ctx.scratch[left..right], k, |_, km, _| {
             push_role(ctx.roles, km, KmerRole::WildType(v_idx));
         });
     }
     if let Some(um) = u_minus {
-        tri.clear();
-        tri.extend_from_slice(tail);
-        tri.extend_from_slice(um);
-        tri.extend_from_slice(head);
-        for_each_canonical_kmer(&tri, k, |_, km, _| {
+        ctx.scratch.clear();
+        ctx.scratch.extend_from_slice(tail);
+        ctx.scratch.extend_from_slice(um);
+        ctx.scratch.extend_from_slice(head);
+        for_each_canonical_kmer(&ctx.scratch, k, |_, km, _| {
             if !ctx.filter_set.contains(&km) {
                 push_role(ctx.roles, km, KmerRole::MinusSlip(v_idx));
             }
@@ -380,16 +382,16 @@ fn register_single_control_run(
     let k = ctx.k;
     let mut u_plus = u_seq.to_vec();
     u_plus.insert(run_start, base);
-    let mut tri = Vec::with_capacity(u_plus.len() + k);
 
     for next_u in ctx.units.iter().take(4) {
-        tri.clear();
-        tri.extend_from_slice(&u_plus);
-        tri.extend_from_slice(&next_u.seq[..next_u.seq.len().min(k - 1)]);
+        ctx.scratch.clear();
+        ctx.scratch.extend_from_slice(&u_plus);
+        ctx.scratch
+            .extend_from_slice(&next_u.seq[..next_u.seq.len().min(k - 1)]);
         let plus_left = run_start.saturating_sub(k - 1);
-        let plus_right = (run_start + k + 1).min(tri.len());
+        let plus_right = (run_start + k + 1).min(ctx.scratch.len());
         if plus_right - plus_left >= k {
-            for_each_canonical_kmer(&tri[plus_left..plus_right], k, |_, km, _| {
+            for_each_canonical_kmer(&ctx.scratch[plus_left..plus_right], k, |_, km, _| {
                 if !ctx.filter_set.contains(&km) && !mut_claimed.contains(&km) {
                     push_role(ctx.roles, km, KmerRole::ControlPlus);
                 }
@@ -437,9 +439,9 @@ fn find_homopolymers(seq: &[u8], min_len: usize, max_len: usize) -> Vec<(usize, 
     out
 }
 
-/// Compiles `FrameshiftTables` for a `LocusSpec` if it has intra-unit variants and VNTR units.
+/// Compiles `FrameshiftTables` for a `LocusSpec` if it has frameshift variants and VNTR units.
 pub(crate) fn compile_tables(locus: &LocusSpec) -> Option<FrameshiftTables> {
-    if locus.variants.is_empty() {
+    if !locus.variants.iter().any(|v| v.is_frameshift) {
         return None;
     }
     let CompiledSegment::Repeat {
@@ -466,10 +468,11 @@ pub(crate) fn compile_tables(locus: &LocusSpec) -> Option<FrameshiftTables> {
         k,
         filter_set: &wt_all,
         roles: &mut roles,
+        scratch: Vec::with_capacity(256),
     };
-    let mut variants = Vec::with_capacity(locus.variants.len());
-    for (idx, var) in locus.variants.iter().enumerate() {
-        let v16 = u16::try_from(idx).unwrap_or(0);
+    let mut variants = Vec::new();
+    for var in locus.variants.iter().filter(|v| v.is_frameshift) {
+        let v16 = u16::try_from(variants.len()).unwrap_or(0);
         let avg_mut_windows = register_variant_kmers(v16, var, &mut ctx);
         variants.push(CompiledVariantSig {
             name: var.id.clone(),

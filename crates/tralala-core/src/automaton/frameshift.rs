@@ -5,11 +5,20 @@ use serde::{Deserialize, Serialize};
 
 use crate::automaton::frameshift_index::{FrameshiftTables, KmerRole, compile_tables};
 use crate::catalog::LocusSpec;
-use crate::num::{f64_to_u32_clamped, ln_neg_binomial_pmf, usize_to_f64};
+use crate::num::{exact_binomial_tail_ln, f64_to_u32_clamped, ln_neg_binomial_pmf, usize_to_f64};
 use crate::seq::for_each_canonical_kmer;
 
 /// Negative Binomial overdispersion parameter (`phi = 0.05`) capturing VNTR dropout variance.
 const NB_OVERDISPERSION_PHI: f64 = 0.05;
+
+/// Exact binomial upper-tail p-value gate (`ln(1e-4)`) filtering low-count slippage noise.
+const MAX_BINOMIAL_TAIL_LN: f64 = -9.210_340_371_976_182;
+
+/// Forward 3' Illumina universal / transposase adapter prefixes marking insert read-through.
+const FWD_ADAPTERS: [&[u8]; 2] = [b"AGATCGGAAGAGC", b"CTGTCTCTTATAC"];
+
+/// Reverse-complemented Illumina universal / transposase adapter sequences in BAM records.
+const RC_ADAPTERS: [&[u8]; 3] = [b"AGATGTGTATAAGAGACAG", b"GCTCTTCCGATCT", b"GTATAAGAGACAG"];
 
 /// PCR-amplified library `+1` homopolymer slip floor (`1e-3`).
 pub const PCR_SLIP_FLOOR: f64 = 1e-3;
@@ -139,15 +148,46 @@ fn window_min_quals(quals: &[u8], seq_len: usize, k: usize, out: &mut Vec<u8>) {
     }
 }
 
+fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    haystack.windows(needle.len()).position(|w| w == needle)
+}
+
+fn trim_adapter_readthrough<'a>(frag: &FrameshiftFragment<'a>) -> (&'a [u8], &'a [u8]) {
+    let mut start = 0_usize;
+    let mut end = frag.seq.len();
+    for pat in FWD_ADAPTERS {
+        if let Some(pos) = find_subslice(&frag.seq[start..end], pat) {
+            end = start + pos;
+        }
+    }
+    for pat in RC_ADAPTERS {
+        if let Some(pos) = find_subslice(&frag.seq[start..end], pat) {
+            if frag.is_reverse {
+                start += pos + pat.len();
+            } else {
+                end = start + pos;
+            }
+            break;
+        }
+    }
+    let clean_seq = &frag.seq[start..end];
+    let clean_quals = if frag.quals.len() >= end {
+        &frag.quals[start..end]
+    } else {
+        &[]
+    };
+    (clean_seq, clean_quals)
+}
+
 fn accumulate_fragment_read(
     tables: &FrameshiftTables,
-    frag: &FrameshiftFragment<'_>,
-    min_q_thresh: u8,
+    seq_info: (&[u8], bool, u8),
     win_quals: &[u8],
     tally: &mut FragTally,
 ) {
-    let strand_bit = if frag.is_reverse { 0b10_u8 } else { 0b01_u8 };
-    for_each_canonical_kmer(frag.seq, tables.k, |pos, kmer, _| {
+    let (clean_seq, is_reverse, min_q_thresh) = seq_info;
+    let strand_bit = if is_reverse { 0b10_u8 } else { 0b01_u8 };
+    for_each_canonical_kmer(clean_seq, tables.k, |pos, kmer, _| {
         let Some(roles) = tables.kmer_roles.get(&kmer) else {
             return;
         };
@@ -207,7 +247,8 @@ fn summarize_tallies(
     let mut total_bp = 0_usize;
 
     for f in fragments {
-        total_bp += f.seq.len();
+        let (clean_seq, clean_quals) = trim_adapter_readthrough(f);
+        total_bp += clean_seq.len();
         let f_idx = if let Some(&existing) = frag_map.get(f.fragment_id) {
             existing
         } else {
@@ -216,8 +257,13 @@ fn summarize_tallies(
             tallies.push(FragTally::new(n_bnd, n_var));
             idx
         };
-        window_min_quals(f.quals, f.seq.len(), tables.k, &mut win_quals);
-        accumulate_fragment_read(tables, f, min_q, &win_quals, &mut tallies[f_idx]);
+        window_min_quals(clean_quals, clean_seq.len(), tables.k, &mut win_quals);
+        accumulate_fragment_read(
+            tables,
+            (clean_seq, f.is_reverse, min_q),
+            &win_quals,
+            &mut tallies[f_idx],
+        );
     }
 
     let mut out = LocusCounts {
@@ -274,9 +320,21 @@ fn tally_passing_fragments(tallies: &[FragTally], min_q: u8, out: &mut LocusCoun
 
 fn estimate_per_hap_depth(counts: &LocusCounts, ploidy: usize) -> f64 {
     let p_f64 = usize_to_f64(ploidy);
-    let bnd_max = counts.bnd_counts.iter().copied().max().unwrap_or(0);
-    if bnd_max > 0 {
-        return (f64::from(bnd_max) / p_f64).max(0.5);
+    let mut non_zero: Vec<u32> = counts
+        .bnd_counts
+        .iter()
+        .copied()
+        .filter(|&c| c > 0)
+        .collect();
+    if !non_zero.is_empty() {
+        non_zero.sort_unstable();
+        let mid = non_zero.len() >> 1;
+        let bnd_med = if (non_zero.len() & 1) == 1 {
+            f64::from(non_zero[mid])
+        } else {
+            f64::midpoint(f64::from(non_zero[mid - 1]), f64::from(non_zero[mid]))
+        };
+        return (bnd_med / p_f64).max(0.5);
     }
     let max_wt = counts.wt_counts.iter().copied().max().unwrap_or(1);
     (f64::from(max_wt) / (p_f64 * 20.0)).max(1.0)
@@ -413,7 +471,7 @@ impl FrameshiftIndex {
         };
 
         let ln_bf: f64 = ln_alt - ln_0;
-        if ln_bf < env.cfg.min_ln_bf {
+        if ln_bf < env.cfg.min_ln_bf || !passes_binomial_tail_gate(k_mut, k_wt, eps_plus, env) {
             return None;
         }
         let post_err: f64 = 1.0 / (1.0 + ln_bf.min(230.0).exp());
@@ -431,4 +489,18 @@ impl FrameshiftIndex {
             is_frameshift_pathogenic: sig.is_pathogenic,
         })
     }
+}
+
+fn passes_binomial_tail_gate(
+    k_mut: u32,
+    k_wt: u32,
+    eps_plus: f64,
+    env: &VariantScoreEnv<'_>,
+) -> bool {
+    let k64 = u64::from(k_mut);
+    let hap_tot =
+        u64::from(f64_to_u32_clamped((env.d_hat_u * usize_to_f64(env.ploidy)).round()).max(1));
+    let d_tot = u64::from(k_wt).max(hap_tot);
+    exact_binomial_tail_ln(k64, k64 + d_tot, eps_plus.clamp(1e-6, 0.5))
+        .is_some_and(|ln_tail| ln_tail < MAX_BINOMIAL_TAIL_LN)
 }
