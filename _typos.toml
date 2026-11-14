@@ -1,0 +1,36 @@
+[default]
+extend-ignore-re = [
+    "\\b[ACGTUNRYMKSWHBVDacgtun]{6,}\\b",
+]
+
+[default.extend-words]
+fasta = "fasta"
+fastq = "fastq"
+struc = "struc"
+repid = "repid"
+repcn = "repcn"
+repci = "repci"
+muc = "muc"
+hom = "hom"
+het = "het"
+ba = "ba"
+anc = "anc"
+flate = "flate"
+mosaicism = "mosaicism"
+premutation = "premutation"
+straglr = "straglr"
+tcf = "tcf"
+pcr = "pcr"
+cigar = "cigar"
+indel = "indel"
+indels = "indels"
+syncmer = "syncmer"
+syncmers = "syncmers"
+kmer = "kmer"
+kmers = "kmers"
+vntr = "vntr"
+vntrs = "vntrs"
+hifi = "hifi"
+ont = "ont"
+som = "som"
+als = "als"

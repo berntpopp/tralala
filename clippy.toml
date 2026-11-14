@@ -1,0 +1,30 @@
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+allow-panic-in-tests = true
+allow-dbg-in-tests = true
+allow-print-in-tests = true
+too-many-lines-threshold = 60
+too-many-arguments-threshold = 5
+excessive-nesting-threshold = 6
+cognitive-complexity-threshold = 15
+type-complexity-threshold = 250
+max-fn-params-bools = 2
+max-struct-bools = 3
+doc-valid-idents = [
+    "ExpansionHunter",
+    "PacBio",
+    "HiFi",
+    "NanoRepeat",
+    "GangSTR",
+    "HipSTR",
+    "LongTR",
+    "STRkit",
+    "ScatTR",
+    "MucOneUp",
+    "ReSeq2",
+    "PBSIM3",
+    "STRchive",
+    "Illumina",
+    "NovaSeq",
+    "..",
+]

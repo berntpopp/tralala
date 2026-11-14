@@ -1,0 +1,26 @@
+//! Pure, deterministic statistical, sequence, and SIMD alignment core for `tralala`.
+//!
+//! # Quick Example
+//!
+//! ```
+//! use tralala_core::seq::{BitSeq, canonical_motif};
+//! use tralala_core::simd::locate_flank_anchors;
+//!
+//! assert_eq!(canonical_motif(b"CTGCTG"), b"AGC");
+//!
+//! let read = b"ACGTACGTACGTAAAGGGAAAGGGAAGGTTTGCATGCATGCA";
+//! let anchors = locate_flank_anchors(read, b"ACGTACGTACGT", b"TTGCATGCATGCA", 0.10);
+//! assert_eq!(anchors.repeat_slice(read), Some(&b"AAAGGGAAAGGGAAGGT"[..]));
+//!
+//! let packed = BitSeq::from_bases(b"CAGCAGCAGCAGCAG");
+//! assert!((packed.period_purity(3) - 1.0).abs() < 1e-12);
+//! ```
+
+/// Workspace crate version string.
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+pub mod error;
+pub mod num;
+pub mod rng;
+pub mod seq;
+pub mod simd;
