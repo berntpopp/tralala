@@ -520,3 +520,54 @@ fn assert_parallel_deconv_determinism(win: &TestWindow) {
     let small_alloc = alloc1[1].get(&key).copied().unwrap_or(0);
     assert!(big_alloc > 10 * small_alloc.max(1));
 }
+
+#[test]
+fn repeat_homologous_flank_suffix_does_not_false_anchor_interior_irr() -> TestResult {
+    let unit = b"CCTCGCTGCCGCTGCCGA";
+    let loci = parse_trgt_catalog(
+        "chr1\t2000\t2180\tID=EIF;MOTIFS=CCTCGCTGCCGCTGCCGA;STRUC=(CCTCGCTGCCGCTGCCGA)n\n",
+    )?;
+    let mut left_flank = synth_flank(1_988, 0xE1F4_A301);
+    left_flank.extend_from_slice(&unit[6..]); // 12-bp repeat suffix on left_flank!
+    let right_flank = synth_flank(2_000, 0xE1F4_A302);
+    let ref_rep = unit.repeat(10);
+    let mut locus = loci[0].clone();
+    locus.start0 = 2_000;
+    locus.end = u64::try_from(2_000 + ref_rep.len())?;
+    let raw = [
+        left_flank.as_slice(),
+        ref_rep.as_slice(),
+        right_flank.as_slice(),
+    ]
+    .concat();
+    let ref_ctx = LocusRefContext::from_window(&locus, 0, &raw)?;
+    let win = TestWindow {
+        locus,
+        ref_ctx,
+        left_flank,
+        right_flank,
+    };
+
+    let mut reads = Vec::new();
+    sample_short_haplotype_pairs(&mut reads, &win, &unit.repeat(10), "h0", (150, 420, 20));
+    sample_short_haplotype_pairs(&mut reads, &win, &unit.repeat(19), "h1", (150, 420, 20));
+    let interior_seq = [&unit[6..], &unit.repeat(8)[..138]].concat();
+    let bogus = fr_pair(
+        b"homol_irr",
+        (interior_seq.clone(), 2_000 - 12, 300),
+        (revcomp_bytes(&interior_seq), 2_020),
+    );
+    reads.extend(bogus);
+
+    let call = genotype_locus(
+        &win.locus,
+        &win.ref_ctx,
+        &reads,
+        &GenotypeConfig::default(),
+        None,
+    );
+    let (a0, a1) = (call.alleles[0].repcn, call.alleles[1].repcn);
+    assert!(a0.abs_diff(10) <= 1, "expected short ~10, got {a0}/{a1}");
+    assert!(a1.abs_diff(19) <= 3, "expected long ~19, got {a0}/{a1}");
+    Ok(())
+}

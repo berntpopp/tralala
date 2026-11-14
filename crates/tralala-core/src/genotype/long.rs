@@ -3,10 +3,10 @@
 use std::collections::BTreeMap;
 
 use crate::automaton::{
-    ConsensusAllele, ConsensusRead, DecompScratch, build_motif_guided_consensus, decompose_slice,
+    ConsensusRead, DecompScratch, build_motif_guided_consensus, decompose_slice,
     decompose_slice_for_branch,
 };
-use crate::catalog::{ClassBranch, CompiledSegment, LocusSpec};
+use crate::catalog::LocusSpec;
 use crate::genotype::calibrate::SampleProfile;
 use crate::genotype::fragment_anchor::{ReadAnchorHit, best_irr_motif_purity, locate_read_anchors};
 use crate::genotype::long_phase::{
@@ -170,25 +170,33 @@ fn hpd_from_candidates(cands: &[u32], lls: &[f64], best_c: u32) -> (u32, u32) {
 fn debiased_germline_units_and_ci(
     units_sorted: &[u32],
     beta_hat: f64,
+    som_sd: f64,
     tech: TechMode,
 ) -> (u32, (u32, u32)) {
-    let lo_cand = units_sorted[0].saturating_sub(2);
-    let hi_cand = units_sorted[units_sorted.len() - 1].saturating_add(6);
+    let slice = if units_sorted.len() >= 10 {
+        #[expect(clippy::integer_division, reason = "symmetric 10% outlier trim")]
+        let trim = units_sorted.len() / 10;
+        &units_sorted[trim..units_sorted.len() - trim]
+    } else {
+        units_sorted
+    };
+    let lo_cand = slice[0].saturating_sub(2);
+    let hi_cand = slice[slice.len() - 1].saturating_add(4);
     let mut cands = Vec::with_capacity((hi_cand - lo_cand + 1) as usize);
     let mut lls = Vec::with_capacity(cands.capacity());
     let mut best_i = 0_usize;
 
     for c in lo_cand..=hi_cand {
         let exp_u = ((1.0 + beta_hat) * u32_to_f64(c)).max(0.0);
-        let sd = tech_unit_sd(u32_to_f64(c), tech);
+        let sd = tech_unit_sd(u32_to_f64(c), tech).hypot(som_sd);
         let sd_lo = 1.45 * sd;
         let sd_hi = 0.85 * sd;
         let norm_ln = -f64::midpoint(sd_lo, sd_hi).ln();
         let mut ll = 0.0_f64;
-        for &obs_u in units_sorted {
+        for &obs_u in slice {
             let diff = u32_to_f64(obs_u) - exp_u;
             let scale = if diff < 0.0 { sd_lo } else { sd_hi };
-            let z = (diff / scale).abs().min(10.0);
+            let z = (diff / scale).abs().min(6.0);
             ll += norm_ln - 0.5 * z * z;
         }
         if lls.is_empty() || ll > lls[best_i] {
@@ -215,66 +223,6 @@ fn cluster_modal_branch<'a>(cluster: &[&'a SpanningLongObs]) -> (usize, &'a str)
         .map_or((0, "default"), |(k, _)| k)
 }
 
-fn branch_min_counted_units(branch: &ClassBranch) -> u32 {
-    let mut min_u = 0_u32;
-    for (seg, &counted) in branch.segments.iter().zip(&branch.counted_mask) {
-        if !counted {
-            continue;
-        }
-        match seg {
-            CompiledSegment::Fixed { counted_units, .. } => min_u += counted_units,
-            CompiledSegment::Array { unit_indices, .. } => {
-                min_u += u32::try_from(unit_indices.len()).unwrap_or(0);
-            }
-            _ => {}
-        }
-    }
-    min_u
-}
-
-fn select_best_consensus(
-    locus: &LocusSpec,
-    win_b_idx: usize,
-    target_u: u32,
-    cons_reads: &[ConsensusRead<'_>],
-    scratch: &mut DecompScratch,
-) -> Option<ConsensusAllele> {
-    if target_u.saturating_mul(locus.primary_motif_len) > 2_500 || cons_reads.len() < 3 {
-        return build_motif_guided_consensus(locus, win_b_idx, target_u, cons_reads, scratch).ok();
-    }
-    let min_u = branch_min_counted_units(&locus.branches[win_b_idx]);
-    let raw_cands = [
-        target_u.max(min_u),
-        target_u.saturating_sub(1).max(min_u),
-        target_u.saturating_add(1).max(min_u),
-    ];
-    let mut best: Option<(u64, ConsensusAllele)> = None;
-    for (idx, &cand_u) in raw_cands.iter().enumerate() {
-        if raw_cands[..idx].contains(&cand_u) {
-            continue;
-        }
-        let Ok(cons) = build_motif_guided_consensus(locus, win_b_idx, cand_u, cons_reads, scratch)
-        else {
-            continue;
-        };
-        let max_dist = u32::try_from((cons.seq_ref_plus.len() >> 2).clamp(32, 500)).unwrap_or(128);
-        let tot_dist: u64 = cons_reads
-            .iter()
-            .map(|r| {
-                u64::from(crate::simd::myers_global_edit_distance(
-                    &cons.seq_ref_plus,
-                    r.seq_ref_plus,
-                    max_dist,
-                ))
-            })
-            .sum();
-        if best.as_ref().is_none_or(|(b_dist, _)| tot_dist < *b_dist) {
-            best = Some((tot_dist, cons));
-        }
-    }
-    best.map(|(_, cons)| cons)
-}
-
 fn try_cluster_consensus(
     cluster: &[&SpanningLongObs],
     locus: &LocusSpec,
@@ -294,7 +242,8 @@ fn try_cluster_consensus(
             quals_ref_plus: Some(&o.repeat_qual),
         })
         .collect();
-    let cons = select_best_consensus(locus, win_b_idx, target_u, &cons_reads, scratch)?;
+    let cons =
+        build_motif_guided_consensus(locus, win_b_idx, target_u, &cons_reads, scratch).ok()?;
     let dec = decompose_slice_for_branch(
         locus,
         win_b_idx,
@@ -336,7 +285,7 @@ fn call_spanning_cluster(
             (lower_med.saturating_sub(half_ci), lower_med + half_ci),
         )
     } else {
-        debiased_germline_units_and_ci(&units_sorted, beta_hat, tech)
+        debiased_germline_units_and_ci(&units_sorted, beta_hat, som_sd, tech)
     };
 
     let (win_b_idx, win_b_id) = cluster_modal_branch(cluster);

@@ -141,36 +141,52 @@ impl BranchAccum {
     }
 }
 
+fn accumulate_repeat_geom(
+    acc: &mut BranchAccum,
+    seg_meta: (usize, bool, usize, bool),
+    units: &[crate::catalog::types::UnitDef],
+    length_prior: &SegmentLengthPrior,
+    ctx: (&LocusSpec, &ClassifiedFragments),
+) {
+    let (s_i, is_c, b_idx, has_var_c) = seg_meta;
+    let (locus, frags) = ctx;
+    let unit_lens: Vec<u32> = units
+        .iter()
+        .map(|u| u32::try_from(u.seq.len()).unwrap_or(1).max(1))
+        .collect();
+    let u_bp = rounded_mean_u32(&unit_lens, locus.primary_motif_len);
+    acc.register_units(units);
+    if is_c {
+        if let SegmentLengthPrior::Fixed(n) = length_prior
+            && has_var_c
+        {
+            acc.add_fixed_bp(true, *n, n.saturating_mul(u_bp));
+        } else {
+            acc.counted_unit_lens.extend(unit_lens.iter().copied());
+            if unit_lens.is_empty() {
+                acc.counted_unit_lens.push(u_bp);
+            }
+        }
+    } else {
+        let modal_u = uncounted_repeat_modal_units(s_i, length_prior, frags, b_idx);
+        acc.add_fixed_bp(false, 0, modal_u.saturating_mul(u_bp));
+    }
+}
+
 fn accumulate_segment_geom(
     acc: &mut BranchAccum,
-    seg_meta: (usize, bool, usize),
+    seg_meta: (usize, bool, usize, bool),
     seg: &CompiledSegment,
     locus: &LocusSpec,
     frags: &ClassifiedFragments,
 ) {
-    let (s_i, is_c, b_idx) = seg_meta;
+    let (_, is_c, _, _) = seg_meta;
     match seg {
         CompiledSegment::Repeat {
             units,
             length_prior,
             ..
-        } => {
-            let unit_lens: Vec<u32> = units
-                .iter()
-                .map(|u| u32::try_from(u.seq.len()).unwrap_or(1).max(1))
-                .collect();
-            let u_bp = rounded_mean_u32(&unit_lens, locus.primary_motif_len);
-            acc.register_units(units);
-            if is_c {
-                acc.counted_unit_lens.extend(unit_lens.iter().copied());
-                if unit_lens.is_empty() {
-                    acc.counted_unit_lens.push(u_bp);
-                }
-            } else {
-                let modal_u = uncounted_repeat_modal_units(s_i, length_prior, frags, b_idx);
-                acc.add_fixed_bp(false, 0, modal_u.saturating_mul(u_bp));
-            }
-        }
+        } => accumulate_repeat_geom(acc, seg_meta, units, length_prior, (locus, frags)),
         CompiledSegment::Fixed {
             seq, counted_units, ..
         } => acc.add_fixed_bp(is_c, *counted_units, u32::try_from(seq.len()).unwrap_or(0)),
@@ -215,10 +231,20 @@ fn compile_catalog_branch(
     locus: &LocusSpec,
     frags: &ClassifiedFragments,
 ) -> ActiveBranch {
+    let has_var_c = branch.segments.iter().enumerate().any(|(i, s)| {
+        branch.counted_mask.get(i).copied().unwrap_or(false)
+            && matches!(
+                s,
+                CompiledSegment::Repeat {
+                    length_prior,
+                    ..
+                } if !matches!(length_prior, SegmentLengthPrior::Fixed(_))
+            )
+    });
     let mut acc = BranchAccum::default();
     for (s_i, seg) in branch.segments.iter().enumerate() {
         let is_c = branch.counted_mask.get(s_i).copied().unwrap_or(false);
-        accumulate_segment_geom(&mut acc, (s_i, is_c, b_idx), seg, locus, frags);
+        accumulate_segment_geom(&mut acc, (s_i, is_c, b_idx, has_var_c), seg, locus, frags);
     }
     if acc.canon_set.is_empty() {
         for cm in &locus.canonical_motifs {
