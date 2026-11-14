@@ -3,14 +3,15 @@
 use std::collections::BTreeMap;
 
 use crate::automaton::{
-    ConsensusRead, DecompScratch, FrameshiftCall, build_motif_guided_consensus, decompose_slice,
+    ConsensusAllele, ConsensusRead, DecompScratch, build_motif_guided_consensus, decompose_slice,
     decompose_slice_for_branch,
 };
-use crate::catalog::LocusSpec;
+use crate::catalog::{ClassBranch, CompiledSegment, LocusSpec};
 use crate::genotype::calibrate::SampleProfile;
 use crate::genotype::fragment_anchor::{ReadAnchorHit, best_irr_motif_purity, locate_read_anchors};
 use crate::genotype::long_phase::{
-    SpanningLongObs, phase_diploid_spanning, populate_flank_snv_calls, tech_unit_sd,
+    PhaseAssignment, SpanningLongObs, call_concordant_spanning_frameshift, phase_diploid_spanning,
+    populate_flank_snv_calls, tech_unit_sd,
 };
 use crate::genotype::short::evaluate_locus_frameshift;
 use crate::genotype::types::{
@@ -180,12 +181,15 @@ fn debiased_germline_units_and_ci(
     for c in lo_cand..=hi_cand {
         let exp_u = ((1.0 + beta_hat) * u32_to_f64(c)).max(0.0);
         let sd = tech_unit_sd(u32_to_f64(c), tech);
+        let sd_lo = 1.45 * sd;
+        let sd_hi = 0.85 * sd;
+        let norm_ln = -f64::midpoint(sd_lo, sd_hi).ln();
         let mut ll = 0.0_f64;
         for &obs_u in units_sorted {
             let diff = u32_to_f64(obs_u) - exp_u;
-            let scale = if diff < 0.0 { 1.50 * sd } else { 0.85 * sd };
+            let scale = if diff < 0.0 { sd_lo } else { sd_hi };
             let z = (diff / scale).abs().min(10.0);
-            ll += -scale.ln() - 0.5 * z * z;
+            ll += norm_ln - 0.5 * z * z;
         }
         if lls.is_empty() || ll > lls[best_i] {
             best_i = lls.len();
@@ -211,6 +215,66 @@ fn cluster_modal_branch<'a>(cluster: &[&'a SpanningLongObs]) -> (usize, &'a str)
         .map_or((0, "default"), |(k, _)| k)
 }
 
+fn branch_min_counted_units(branch: &ClassBranch) -> u32 {
+    let mut min_u = 0_u32;
+    for (seg, &counted) in branch.segments.iter().zip(&branch.counted_mask) {
+        if !counted {
+            continue;
+        }
+        match seg {
+            CompiledSegment::Fixed { counted_units, .. } => min_u += counted_units,
+            CompiledSegment::Array { unit_indices, .. } => {
+                min_u += u32::try_from(unit_indices.len()).unwrap_or(0);
+            }
+            _ => {}
+        }
+    }
+    min_u
+}
+
+fn select_best_consensus(
+    locus: &LocusSpec,
+    win_b_idx: usize,
+    target_u: u32,
+    cons_reads: &[ConsensusRead<'_>],
+    scratch: &mut DecompScratch,
+) -> Option<ConsensusAllele> {
+    if target_u.saturating_mul(locus.primary_motif_len) > 2_500 || cons_reads.len() < 3 {
+        return build_motif_guided_consensus(locus, win_b_idx, target_u, cons_reads, scratch).ok();
+    }
+    let min_u = branch_min_counted_units(&locus.branches[win_b_idx]);
+    let raw_cands = [
+        target_u.max(min_u),
+        target_u.saturating_sub(1).max(min_u),
+        target_u.saturating_add(1).max(min_u),
+    ];
+    let mut best: Option<(u64, ConsensusAllele)> = None;
+    for (idx, &cand_u) in raw_cands.iter().enumerate() {
+        if raw_cands[..idx].contains(&cand_u) {
+            continue;
+        }
+        let Ok(cons) = build_motif_guided_consensus(locus, win_b_idx, cand_u, cons_reads, scratch)
+        else {
+            continue;
+        };
+        let max_dist = u32::try_from((cons.seq_ref_plus.len() >> 2).clamp(32, 500)).unwrap_or(128);
+        let tot_dist: u64 = cons_reads
+            .iter()
+            .map(|r| {
+                u64::from(crate::simd::myers_global_edit_distance(
+                    &cons.seq_ref_plus,
+                    r.seq_ref_plus,
+                    max_dist,
+                ))
+            })
+            .sum();
+        if best.as_ref().is_none_or(|(b_dist, _)| tot_dist < *b_dist) {
+            best = Some((tot_dist, cons));
+        }
+    }
+    best.map(|(_, cons)| cons)
+}
+
 fn try_cluster_consensus(
     cluster: &[&SpanningLongObs],
     locus: &LocusSpec,
@@ -230,8 +294,7 @@ fn try_cluster_consensus(
             quals_ref_plus: Some(&o.repeat_qual),
         })
         .collect();
-    let cons =
-        build_motif_guided_consensus(locus, win_b_idx, target_u, &cons_reads, scratch).ok()?;
+    let cons = select_best_consensus(locus, win_b_idx, target_u, &cons_reads, scratch)?;
     let dec = decompose_slice_for_branch(
         locus,
         win_b_idx,
@@ -264,7 +327,7 @@ fn call_spanning_cluster(
     units_sorted.sort_unstable();
 
     let som_sd = estimate_somatic_sd(&units_sorted, tech);
-    let (target_u, ci) = if som_sd >= 1.5 {
+    let (target_u, ci) = if som_sd >= 2.8 && cluster.len() >= 8 {
         let lower_med = units_sorted[(units_sorted.len() - 1) >> 1];
         let half_ci =
             f64_to_u32_clamped((2.0 * som_sd / usize_to_f64(cluster.len()).sqrt()).ceil()).max(1);
@@ -374,56 +437,15 @@ fn rescue_censored_allele(
     }
 }
 
-fn fallback_variant_frameshift(
-    locus: &LocusSpec,
-    spanning: &[SpanningLongObs],
-    ploidy: usize,
-) -> Option<FrameshiftCall> {
-    if locus.variants.is_empty() || spanning.is_empty() {
-        return None;
-    }
-    let mut mut_reads: BTreeMap<String, (u32, bool)> = BTreeMap::new();
-    for o in spanning {
-        for dv in &o.decomp.detected_variants {
-            let entry = mut_reads
-                .entry(dv.variant_id.clone())
-                .or_insert((0, dv.is_pathogenic));
-            entry.0 += 1;
-        }
-    }
-    let (v_name, (m_cnt, is_path)) = mut_reads.into_iter().max_by_key(|(_, (c, _))| *c)?;
-    if m_cnt < 2 {
-        return None;
-    }
-    let tot = u32::try_from(spanning.len()).unwrap_or(m_cnt);
-    let wt_cnt = tot.saturating_sub(m_cnt);
-    let copy_state = if ploidy >= 2 && m_cnt * 3 >= tot * 2 {
-        2
-    } else {
-        1
-    };
-    Some(FrameshiftCall {
-        variant_name: v_name,
-        copy_state,
-        mut_count: m_cnt,
-        wt_count: wt_cnt,
-        d_hat_per_hap: f64::from(tot) / usize_to_f64(ploidy.max(1)),
-        eps_plus: 2e-4,
-        ln_bayes_factor: 6.0 * f64::from(m_cnt),
-        phred_qual: (20 * m_cnt).min(999),
-        is_frameshift_pathogenic: is_path,
-    })
-}
-
 fn solve_polyploid_long(
     job: &LocusJob<'_>,
     spanning: &[SpanningLongObs],
     censored: &[CensoredLongObs],
     beta_hat: f64,
     profile: &SampleProfile,
-) -> (Vec<CalledAllele>, u32) {
+) -> (Vec<CalledAllele>, u32, PhaseAssignment) {
     let mut scratch = DecompScratch::new();
-    let phase = phase_diploid_spanning(spanning, job.locus, job.sex, profile.tech);
+    let phase = phase_diploid_spanning(spanning, job.locus, job.sex, (profile.tech, profile.assay));
     if phase.is_heterozygous {
         let mut c0: Vec<&SpanningLongObs> = Vec::new();
         let mut c1: Vec<&SpanningLongObs> = Vec::new();
@@ -442,7 +464,8 @@ fn solve_polyploid_long(
                 let dom_idx = usize::from(c1.len() > c0.len());
                 out.push(out[dom_idx].clone());
             }
-            return (out, phase.gq);
+            let gq = phase.gq;
+            return (out, gq, phase);
         }
     }
 
@@ -459,9 +482,10 @@ fn solve_polyploid_long(
         if job.ploidy == 3 {
             out.push(out[0].clone());
         }
-        (out, 55)
+        (out, 55, phase)
     } else {
-        (vec![a_norm; job.ploidy], phase.gq)
+        let gq = phase.gq;
+        (vec![a_norm; job.ploidy], gq, phase)
     }
 }
 
@@ -501,15 +525,17 @@ pub(crate) fn genotype_long_locus(job: &LocusJob<'_>, profile: &SampleProfile) -
     let (mut spanning, censored, beta_hat) = extract_long_observations(job, profile, &mut scratch);
     populate_flank_snv_calls(job.reads, &mut spanning, job.locus, job.ref_ctx);
 
-    let (mut alleles, gq) = if spanning.is_empty() {
-        no_spanning_fallback(job, &censored, profile)
+    let (mut alleles, gq, phase_opt) = if spanning.is_empty() {
+        let (a, q) = no_spanning_fallback(job, &censored, profile);
+        (a, q, None)
     } else if job.ploidy == 1 {
         let refs: Vec<&SpanningLongObs> = spanning.iter().collect();
         let a = call_spanning_cluster(&refs, job.locus, beta_hat, profile.tech, &mut scratch);
         let q = (15 + u32::try_from(spanning.len() * 8).unwrap_or(80)).min(99);
-        (vec![a], q)
+        (vec![a], q, None)
     } else {
-        solve_polyploid_long(job, &spanning, &censored, beta_hat, profile)
+        let (a, q, p) = solve_polyploid_long(job, &spanning, &censored, beta_hat, profile);
+        (a, q, Some(p))
     };
 
     if alleles.iter().any(|a| a.somatic_sd.is_some()) {
@@ -519,36 +545,24 @@ pub(crate) fn genotype_long_locus(job: &LocusJob<'_>, profile: &SampleProfile) -
     }
     sort_coupled_alleles(&mut alleles);
 
-    let frameshift = fallback_variant_frameshift(job.locus, &spanning, job.ploidy).or_else(|| {
-        evaluate_locus_frameshift(job.locus, job.reads, job.ploidy, profile.assay, profile.pcr)
-    });
-    let pos_1based = if job.ref_ctx.has_pad_base {
-        job.locus.start0.max(1)
+    let span_fs = call_concordant_spanning_frameshift(
+        job.locus,
+        job.reads,
+        &spanning,
+        phase_opt.as_ref(),
+        job.ploidy,
+    );
+    let frameshift = if spanning.len() >= 4 {
+        span_fs
     } else {
-        1
+        span_fs.or_else(|| {
+            evaluate_locus_frameshift(job.locus, job.reads, job.ploidy, profile.assay, profile.pcr)
+        })
     };
-
-    LocusCall {
-        locus_id: job.locus.id.clone(),
-        chrom: job.locus.chrom.clone(),
-        pos_1based,
-        end_1based: job.locus.end.max(pos_1based),
-        ref_bases: job.ref_ctx.ref_bases.clone(),
-        has_pad_base: job.ref_ctx.has_pad_base,
-        motifs_ref: job.locus.motifs_ref_oriented.clone(),
-        struc: job.locus.struc_summary.clone(),
-        ploidy: job.ploidy,
-        alleles,
-        gq,
-        biallelic_ridge: false,
-        frameshift,
-        read_counts: EvidenceCounts {
-            enclosing: u32::try_from(spanning.len()).unwrap_or(u32::MAX),
-            spanning_pairs: 0,
-            flanking_partial: 0,
-            anchored_irr: 0,
-            paired_irr: 0,
-            censored_long: u32::try_from(censored.len()).unwrap_or(u32::MAX),
-        },
-    }
+    let counts = EvidenceCounts {
+        enclosing: u32::try_from(spanning.len()).unwrap_or(u32::MAX),
+        censored_long: u32::try_from(censored.len()).unwrap_or(u32::MAX),
+        ..EvidenceCounts::default()
+    };
+    job.finish_call(alleles, (gq, false), frameshift, counts)
 }
