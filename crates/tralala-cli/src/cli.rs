@@ -78,12 +78,8 @@ pub struct CallArgs {
 pub struct ProfileArgs {
     /// Input `BAM` path (`-r` / `--reads`).
     pub bam: PathBuf,
-    /// Optional reference `FASTA` path (`-f` / `--reference`).
-    pub reference: Option<PathBuf>,
     /// Optional output `TSV` path (`-o` / `--out`; `None` writes to `stdout`).
     pub out: Option<PathBuf>,
-    /// Worker thread count (`-t` / `--threads`).
-    pub threads: usize,
 }
 
 /// Parsed arguments for `tralala validate-catalog` (alias `catalog`).
@@ -159,7 +155,12 @@ OPTIONS:
 
 const PROFILE_HELP: &str = "\
 USAGE:
-    tralala profile -r <BAM> [-f <FASTA>] [-o <TSV>] [-t <N>]";
+    tralala profile -r <BAM> [-o <TSV>]
+
+OPTIONS:
+    -r, --reads <BAM>   Input BAM file
+    -o, --out <TSV>     Output TSV file ('-' or omit for stdout)
+    -h, --help          Print help";
 
 const VALIDATE_HELP: &str = "\
 USAGE:
@@ -286,27 +287,18 @@ fn finalize_call_args(b: RawCallBuilder) -> Result<CallArgs, String> {
 fn parse_profile_subcommand(parser: &mut lexopt::Parser) -> Result<Command, String> {
     use lexopt::prelude::*;
     let mut bam = None;
-    let mut reference = None;
     let mut out = None;
-    let mut threads = 1_usize;
 
     while let Some(arg) = parser.next().map_err(|e| e.to_string())? {
         match arg {
             Short('h') | Long("help") => return Ok(Command::Help(PROFILE_HELP)),
             Short('r') | Long("reads") => bam = Some(next_path(parser)?),
-            Short('f') | Long("reference") => reference = Some(next_path(parser)?),
             Short('o') | Long("out") => out = opt_stdout_path(next_path(parser)?),
-            Short('t') | Long("threads") => threads = parse_threads(&next_str(parser)?)?,
             other => return Err(format!("unexpected option in 'profile': {other:?}")),
         }
     }
     let bam = bam.ok_or_else(|| "missing required --reads <BAM>".to_owned())?;
-    Ok(Command::Profile(ProfileArgs {
-        bam,
-        reference,
-        out,
-        threads,
-    }))
+    Ok(Command::Profile(ProfileArgs { bam, out }))
 }
 
 fn parse_validate_subcommand(parser: &mut lexopt::Parser) -> Result<Command, String> {

@@ -1,4 +1,5 @@
 //! Command-line entry point for `tralala`.
+#![forbid(unsafe_code)]
 
 pub mod cli;
 pub mod run;
@@ -61,5 +62,44 @@ mod tests {
         let mut err_buf = Vec::new();
         let res = run_args([OsString::from("nonexistent")], &mut err_buf);
         assert!(res.is_err());
+    }
+
+    #[test]
+    fn cli_profile_rejects_removed_noop_flags() {
+        let mut prof_help = Vec::new();
+        run_args(
+            [OsString::from("profile"), OsString::from("--help")],
+            &mut prof_help,
+        )
+        .unwrap();
+        let help_str = String::from_utf8(prof_help).unwrap();
+        assert!(help_str.contains("--reads"));
+        assert!(!help_str.contains("--threads"));
+        assert!(!help_str.contains("--reference"));
+
+        let mut sink = Vec::new();
+        let err_threads = run_args(
+            [
+                OsString::from("profile"),
+                OsString::from("-r"),
+                OsString::from("sample.bam"),
+                OsString::from("--threads"),
+                OsString::from("4"),
+            ],
+            &mut sink,
+        );
+        assert!(err_threads.is_err());
+
+        let err_ref = run_args(
+            [
+                OsString::from("profile"),
+                OsString::from("-r"),
+                OsString::from("sample.bam"),
+                OsString::from("-f"),
+                OsString::from("ref.fa"),
+            ],
+            &mut sink,
+        );
+        assert!(err_ref.is_err());
     }
 }
