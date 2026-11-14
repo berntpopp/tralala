@@ -154,8 +154,13 @@ impl FastqReader {
 
     /// Advances to the next 4-line `FASTQ` record in-place with zero heap allocation.
     pub fn next_record(&mut self) -> Result<Option<FastqRecordView<'_>>, IoError> {
-        if !read_trimmed_line(&mut *self.reader, &mut self.hdr_buf)? {
-            return Ok(None);
+        loop {
+            if !read_trimmed_line(&mut *self.reader, &mut self.hdr_buf)? {
+                return Ok(None);
+            }
+            if !self.hdr_buf.is_empty() {
+                break;
+            }
         }
         let rec_no = self.records_read + 1;
         if self.hdr_buf.first() != Some(&b'@') {
@@ -408,5 +413,19 @@ mod tests {
         assert_eq!(hits[0].1.qname, b"read_hit");
         assert_eq!(hits[0].1.seq, b"CAGCAGCAGCAGCAGCAGCAGCAGCAGCAGG");
         assert_eq!(hits[0].0.qual[0], b'F' - 33);
+    }
+
+    #[test]
+    fn skips_blank_lines_before_and_after_fastq_records() {
+        let r1 = b"\n@r1/1\nACGT\n+\nIIII\n\n\r\n";
+        let r2 = b"@r1/2\r\nTGCA\r\n+\r\nFFFF\r\n\r\n";
+        let mut paired = PairedFastqReader::new(
+            FastqReader::from_buf_read(Cursor::new(&r1[..])).unwrap(),
+            FastqReader::from_buf_read(Cursor::new(&r2[..])).unwrap(),
+        );
+        let (v1, v2) = paired.next_pair().unwrap().unwrap();
+        assert_eq!(v1.qname, b"r1");
+        assert_eq!(v2.seq, b"TGCA");
+        assert!(paired.next_pair().unwrap().is_none());
     }
 }

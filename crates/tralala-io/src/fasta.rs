@@ -143,7 +143,14 @@ impl CachedFai {
     }
 }
 
-fn parse_u64_col(col: &str, field_name: &str, line_no: usize) -> Result<u64, IoError> {
+fn next_u64_col<'a>(
+    cols: &mut impl Iterator<Item = &'a str>,
+    field_name: &str,
+    line_no: usize,
+) -> Result<u64, IoError> {
+    let col = cols.next().ok_or_else(|| {
+        IoError::InvalidFasta(format!("missing {field_name} at FAI line {line_no}"))
+    })?;
     col.parse::<u64>().map_err(|_| {
         IoError::InvalidFasta(format!(
             "invalid {field_name} '{col}' at FAI line {line_no}"
@@ -158,33 +165,10 @@ fn parse_fai_line(line: &str, line_no: usize) -> Result<FaiRecord, IoError> {
         .filter(|s| !s.is_empty())
         .ok_or_else(|| IoError::InvalidFasta(format!("missing contig name at FAI line {line_no}")))?
         .to_owned();
-    let len = parse_u64_col(
-        cols.next()
-            .ok_or_else(|| IoError::InvalidFasta(format!("missing len at FAI line {line_no}")))?,
-        "len",
-        line_no,
-    )?;
-    let offset = parse_u64_col(
-        cols.next().ok_or_else(|| {
-            IoError::InvalidFasta(format!("missing offset at FAI line {line_no}"))
-        })?,
-        "offset",
-        line_no,
-    )?;
-    let line_bases = parse_u64_col(
-        cols.next().ok_or_else(|| {
-            IoError::InvalidFasta(format!("missing line_bases at FAI line {line_no}"))
-        })?,
-        "line_bases",
-        line_no,
-    )?;
-    let line_bytes = parse_u64_col(
-        cols.next().ok_or_else(|| {
-            IoError::InvalidFasta(format!("missing line_bytes at FAI line {line_no}"))
-        })?,
-        "line_bytes",
-        line_no,
-    )?;
+    let len = next_u64_col(&mut cols, "len", line_no)?;
+    let offset = next_u64_col(&mut cols, "offset", line_no)?;
+    let line_bases = next_u64_col(&mut cols, "line_bases", line_no)?;
+    let line_bytes = next_u64_col(&mut cols, "line_bytes", line_no)?;
     if cols.next().is_some() {
         return Err(IoError::InvalidFasta(format!(
             "unexpected extra columns at FAI line {line_no}"
@@ -251,6 +235,13 @@ impl IndexedFasta {
     ) -> Result<Self, IoError> {
         let fai = CachedFai::from_path(fai_path)?;
         let file = File::open(fasta_path.as_ref())?;
+        let mut magic = [0_u8; 2];
+        if file.read_at(&mut magic, 0)? == 2 && magic == [0x1f, 0x8b] {
+            return Err(IoError::InvalidFasta(
+                "bgzipped/gzipped FASTA is not directly indexable without .gzi; please pass uncompressed .fa"
+                    .to_owned(),
+            ));
+        }
         Ok(Self { file, fai })
     }
 
@@ -581,6 +572,35 @@ fn has_true_periodicity(slice: &[u8], period: usize) -> bool {
     true
 }
 
+fn find_farthest_sink_end(
+    ctx: &SinkScanCtx<'_>,
+    seq: &[u8],
+    runs: &[CoveredRun],
+    idx: usize,
+    candidates: &mut Vec<(usize, usize, u64)>,
+) -> Option<(usize, usize, u64)> {
+    let min_boundary_run = (2 * ctx.period).min(ctx.min_tract_bp);
+    candidates.clear();
+    let mut cov_sum = 0_u64;
+    for (j, rj) in runs.iter().enumerate().skip(idx) {
+        cov_sum += (rj.end - rj.start) as u64;
+        if rj.end - rj.start < min_boundary_run {
+            continue;
+        }
+        let span = rj.end - runs[idx].start;
+        if span >= ctx.min_tract_bp
+            && u64_to_f64(cov_sum) / u64_to_f64(span as u64) >= MIN_SINK_PURITY
+        {
+            candidates.push((j, span, cov_sum));
+        }
+    }
+    candidates
+        .iter()
+        .rev()
+        .copied()
+        .find(|&(j, _, _)| has_true_periodicity(&seq[runs[idx].start..runs[j].end], ctx.period))
+}
+
 fn emit_cluster_sinks(
     ctx: &SinkScanCtx<'_>,
     seq: &[u8],
@@ -589,30 +609,16 @@ fn emit_cluster_sinks(
     out: &mut Vec<MotifSinkRegion>,
 ) {
     let min_boundary_run = (2 * ctx.period).min(ctx.min_tract_bp);
+    let mut candidates = Vec::new();
     let mut idx = 0_usize;
     while idx < runs.len() {
         if runs[idx].end - runs[idx].start < min_boundary_run {
             idx += 1;
             continue;
         }
-        let mut best: Option<(usize, usize, u64)> = None;
-        let mut cov_sum = 0_u64;
-        for (j, rj) in runs.iter().enumerate().skip(idx) {
-            cov_sum += (rj.end - rj.start) as u64;
-            if rj.end - rj.start < min_boundary_run {
-                continue;
-            }
-            let span = rj.end - runs[idx].start;
-            if span >= ctx.min_tract_bp {
-                let purity = u64_to_f64(cov_sum) / u64_to_f64(span as u64);
-                if purity >= MIN_SINK_PURITY
-                    && has_true_periodicity(&seq[runs[idx].start..rj.end], ctx.period)
-                {
-                    best = Some((j, span, cov_sum));
-                }
-            }
-        }
-        if let Some((end_j, span, cov)) = best {
+        if let Some((end_j, span, cov)) =
+            find_farthest_sink_end(ctx, seq, runs, idx, &mut candidates)
+        {
             out.push(MotifSinkRegion {
                 chrom: ctx.chrom.to_owned(),
                 start0: ctx.chunk_start0 + (runs[idx].start as u64),
