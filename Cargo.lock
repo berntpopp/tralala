@@ -295,6 +295,7 @@ name = "tralala-cli"
 version = "0.1.0"
 dependencies = [
  "lexopt",
+ "rayon",
  "tralala-core",
  "tralala-io",
 ]

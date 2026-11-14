@@ -1,34 +1,20 @@
 //! Command-line entry point for `tralala`.
 
+pub mod cli;
+pub mod run;
+
+use std::ffi::OsString;
 use std::io::{self, Write};
 use std::process::ExitCode;
 
-fn run_args<I, W>(args: I, out: &mut W) -> Result<(), String>
+/// Parses and executes `args` (excluding `argv[0]`), writing default command output to `out`.
+pub fn run_args<I, W>(args: I, out: &mut W) -> Result<(), String>
 where
-    I: IntoIterator<Item = std::ffi::OsString>,
+    I: IntoIterator<Item = OsString>,
     W: Write,
 {
-    use lexopt::prelude::*;
-
-    let mut parser = lexopt::Parser::from_args(args);
-    match parser.next().map_err(|err| err.to_string())? {
-        None | Some(Short('h') | Long("help")) => {
-            writeln!(
-                out,
-                "tralala {}\n\nUSAGE:\n    tralala version\n    tralala --help",
-                tralala_io::core_version()
-            )
-            .map_err(|err| err.to_string())?;
-            Ok(())
-        }
-        Some(Short('V') | Long("version")) => {
-            writeln!(out, "tralala {}", tralala_core::VERSION).map_err(|err| err.to_string())
-        }
-        Some(Value(cmd)) if cmd == "version" => {
-            writeln!(out, "tralala {}", tralala_core::VERSION).map_err(|err| err.to_string())
-        }
-        Some(other) => Err(format!("unrecognized argument or subcommand: {other:?}")),
-    }
+    let cmd = cli::parse_cli(args)?;
+    run::execute_command(cmd, out)
 }
 
 fn main() -> ExitCode {
@@ -44,7 +30,6 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::ffi::OsString;
 
     #[test]
     fn cli_version_subcommand_and_flag_emit_exact_version() {
@@ -63,6 +48,15 @@ mod tests {
         run_args([OsString::from("--help")], &mut buf).unwrap();
         let text = String::from_utf8(buf).unwrap();
         assert!(text.contains("USAGE:"));
+        assert!(text.contains("call"));
+
+        let mut call_help = Vec::new();
+        run_args(
+            [OsString::from("call"), OsString::from("--help")],
+            &mut call_help,
+        )
+        .unwrap();
+        assert!(String::from_utf8(call_help).unwrap().contains("--reads"));
 
         let mut err_buf = Vec::new();
         let res = run_args([OsString::from("nonexistent")], &mut err_buf);

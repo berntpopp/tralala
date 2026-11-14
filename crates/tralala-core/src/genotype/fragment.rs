@@ -1,0 +1,515 @@
+//! Short-read fragment reconciliation, mate-overlap merging, optical dedup, and 5-class classification.
+
+use std::collections::BTreeMap;
+
+use crate::automaton::{
+    DecompScratch, DecompositionResult, decompose_slice, decompose_slice_for_branch,
+};
+use crate::catalog::LocusSpec;
+use crate::genotype::calibrate::SampleProfile;
+use crate::genotype::fragment_anchor::{
+    ReadAnchorHit, best_irr_motif_purity, is_optical_duplicate_coord, locate_read_anchors,
+    merge_overlapping_mates,
+};
+use crate::genotype::types::{LocusRefContext, RawReadRecord};
+
+type CasavaCoord = (u32, u32, i64, i64);
+
+/// Enclosing short-read fragment spanning both 5' and 3' flanks.
+#[derive(Debug, Clone)]
+pub(crate) struct EnclosingFrag {
+    pub(crate) repeat_seq: Vec<u8>,
+    pub(crate) repeat_qual: Vec<u8>,
+    pub(crate) eff_read_len: u32,
+    pub(crate) min_anchor_bp: u32,
+    pub(crate) mapq: u8,
+    /// Outer flank reference span `(u_R - u_L)` when paired with a flank mate.
+    pub(crate) outer_ref_span: Option<i64>,
+    pub(crate) best_decomp: DecompositionResult,
+    /// Per-branch `(repcn, ln_likelihood)` for every branch in `locus.branches`.
+    pub(crate) branch_decomps: Vec<Option<(u32, f64)>>,
+}
+
+/// Non-enclosing mate pair with 5' flank start `u_L` and 3' flank end `u_R`.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct SpanningPairFrag {
+    pub(crate) obs_ref_span: i64,
+    pub(crate) min_repeat_bp: u32,
+    pub(crate) mapq: u8,
+}
+
+/// Single-flank anchored read extending `min_units` into the repeat tract.
+#[derive(Debug, Clone)]
+pub(crate) struct FlankingPartialFrag {
+    pub(crate) min_units: u32,
+    pub(crate) overhang_bp: u32,
+    pub(crate) mapq: u8,
+    pub(crate) branch_id: String,
+}
+
+/// Flank-anchored read paired with an interior pure-repeat (`IRR`) mate.
+#[derive(Debug, Clone)]
+pub(crate) struct AnchoredIrrFrag {
+    pub(crate) anchor_dist_bp: u32,
+    pub(crate) irr_read_len: u32,
+    pub(crate) anchor_mapq: u8,
+    pub(crate) canonical_motif: Vec<u8>,
+}
+
+/// Reconciled short-read evidence across all 5 generative point-process classes.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct ClassifiedFragments {
+    pub(crate) enclosing: Vec<EnclosingFrag>,
+    pub(crate) spanning_pairs: Vec<SpanningPairFrag>,
+    pub(crate) flanking_partials: Vec<FlankingPartialFrag>,
+    pub(crate) anchored_irrs: Vec<AnchoredIrrFrag>,
+    /// Optical-deduplicated local `PairedIrr` counts keyed by canonical motif.
+    pub(crate) local_paired_irrs: BTreeMap<Vec<u8>, u32>,
+}
+
+impl ClassifiedFragments {
+    /// Total count of local flank-associated fragments `N_local` (`Opus C1`).
+    #[inline]
+    #[must_use]
+    pub(crate) fn local_count(&self) -> usize {
+        self.enclosing.len()
+            + self.spanning_pairs.len()
+            + self.flanking_partials.len()
+            + self.anchored_irrs.len()
+    }
+}
+
+#[derive(Clone)]
+struct PendingPairedIrr {
+    motif: Vec<u8>,
+    coords: Option<CasavaCoord>,
+    qual_score: f64,
+}
+
+struct ClassifySink {
+    frags: ClassifiedFragments,
+    pending_irrs: Vec<PendingPairedIrr>,
+}
+
+fn build_enclosing_frag(
+    hit: &ReadAnchorHit,
+    bounds: (usize, usize),
+    meta: (u8, Option<i64>),
+    locus: &LocusSpec,
+    scratch: &mut DecompScratch,
+) -> EnclosingFrag {
+    let (le, rs) = bounds;
+    let (mapq, outer_ref_span) = meta;
+    let rep_seq = hit.seq_plus[le..rs].to_vec();
+    let rep_qual = if rs <= hit.qual_plus.len() {
+        hit.qual_plus[le..rs].to_vec()
+    } else {
+        vec![30; rep_seq.len()]
+    };
+    let best_decomp = decompose_slice(locus, &rep_seq, Some(&rep_qual), false, scratch);
+    let mut branch_decomps = Vec::with_capacity(locus.branches.len());
+    for b_idx in 0..locus.branches.len() {
+        let entry = decompose_slice_for_branch(locus, b_idx, &rep_seq, Some(&rep_qual), scratch)
+            .map(|d| (d.repcn, d.ln_likelihood));
+        branch_decomps.push(entry);
+    }
+    let min_anc = hit.left_anchor_bp.min(hit.right_anchor_bp).clamp(6, 30);
+    EnclosingFrag {
+        repeat_seq: rep_seq,
+        repeat_qual: rep_qual,
+        eff_read_len: u32::try_from(hit.seq_plus.len()).unwrap_or(150),
+        min_anchor_bp: u32::try_from(min_anc).unwrap_or(10),
+        mapq,
+        outer_ref_span,
+        best_decomp,
+        branch_decomps,
+    }
+}
+
+fn try_flanking_partial(
+    hit: &ReadAnchorHit,
+    mapq: u8,
+    locus: &LocusSpec,
+    scratch: &mut DecompScratch,
+) -> Option<FlankingPartialFrag> {
+    let min_tail = (locus.primary_motif_len as usize).max(4);
+    let (tail_s, tail_q) = match (hit.left_end, hit.right_start) {
+        (Some(le), None) if hit.seq_plus.len().saturating_sub(le) >= min_tail => {
+            let q = hit.qual_plus.get(le..).unwrap_or(&[]);
+            (&hit.seq_plus[le..], q)
+        }
+        (None, Some(rs)) if rs >= min_tail => {
+            let q = hit.qual_plus.get(..rs).unwrap_or(&[]);
+            (&hit.seq_plus[..rs], q)
+        }
+        _ => return None,
+    };
+    let qs_opt = (tail_q.len() == tail_s.len()).then_some(tail_q);
+    let dec = decompose_slice(locus, tail_s, qs_opt, true, scratch);
+    if dec.repcn == 0 || dec.purity < 0.75 {
+        return None;
+    }
+    Some(FlankingPartialFrag {
+        min_units: dec.repcn,
+        overhang_bp: u32::try_from(tail_s.len()).unwrap_or(0),
+        mapq,
+        branch_id: dec.branch_id,
+    })
+}
+
+fn left_side_anchor(
+    read: &RawReadRecord,
+    hit: &ReadAnchorHit,
+    locus: &LocusSpec,
+    max_ins: u64,
+) -> Option<(i64, u32)> {
+    let start_i = i64::try_from(locus.start0).ok()?;
+    if let Some(le) = hit.left_end
+        && hit.right_start.is_none()
+    {
+        let u_l = start_i - i64::try_from(le).unwrap_or(0);
+        let ov = u32::try_from(hit.seq_plus.len().saturating_sub(le)).unwrap_or(0);
+        return Some((u_l, ov));
+    }
+    if !read.is_unmapped() && !read.is_reverse() && read.pos0 >= 0 {
+        let p0 = u64::try_from(read.pos0).unwrap_or(0);
+        let e0 = u64::try_from(read.end0.max(read.pos0)).unwrap_or(0);
+        if e0 <= locus.start0 + 12 && locus.start0.saturating_sub(p0) <= max_ins {
+            return Some((read.pos0, 0));
+        }
+    }
+    None
+}
+
+fn right_side_anchor(
+    read: &RawReadRecord,
+    hit: &ReadAnchorHit,
+    locus: &LocusSpec,
+    max_ins: u64,
+) -> Option<(i64, u32)> {
+    let end_i = i64::try_from(locus.end).ok()?;
+    if let Some(rs) = hit.right_start
+        && hit.left_end.is_none()
+    {
+        let right_flank_bp = hit.seq_plus.len().saturating_sub(rs);
+        let u_r = end_i + i64::try_from(right_flank_bp).unwrap_or(0);
+        let ov = u32::try_from(rs).unwrap_or(0);
+        return Some((u_r, ov));
+    }
+    if !read.is_unmapped() && read.is_reverse() && read.pos0 >= 0 {
+        let p0 = u64::try_from(read.pos0).unwrap_or(0);
+        let e0 = u64::try_from(read.end0.max(read.pos0)).unwrap_or(0);
+        if p0 + 12 >= locus.end && e0.saturating_sub(locus.end) <= max_ins {
+            return Some((read.end0, 0));
+        }
+    }
+    None
+}
+
+fn outer_pair_ref_span(r1: &RawReadRecord, r2: &RawReadRecord) -> Option<i64> {
+    if r1.is_unmapped() || r2.is_unmapped() || r1.ref_id != r2.ref_id {
+        return None;
+    }
+    if r1.is_reverse() == r2.is_reverse() || r1.pos0 < 0 || r2.pos0 < 0 {
+        return None;
+    }
+    let u_l = r1.pos0.min(r2.pos0);
+    let u_r = r1.end0.max(r2.end0);
+    (u_r > u_l && u_r - u_l <= 5_000).then_some(u_r - u_l)
+}
+
+struct ClassifyEnv<'a> {
+    locus: &'a LocusSpec,
+    ref_ctx: &'a LocusRefContext,
+    max_ins: u64,
+}
+
+fn classify_single_record(
+    read: &RawReadRecord,
+    env: &ClassifyEnv<'_>,
+    scratch: &mut DecompScratch,
+    sink: &mut ClassifySink,
+) {
+    let hit = locate_read_anchors(read, env.locus, env.ref_ctx);
+    if let (Some(le), Some(rs)) = (hit.left_end, hit.right_start)
+        && le <= rs
+    {
+        sink.frags.enclosing.push(build_enclosing_frag(
+            &hit,
+            (le, rs),
+            (read.mapq, None),
+            env.locus,
+            scratch,
+        ));
+        return;
+    }
+    if let Some(fp) = try_flanking_partial(&hit, read.mapq, env.locus, scratch) {
+        sink.frags.flanking_partials.push(fp);
+        return;
+    }
+    if !read.is_paired()
+        && hit.left_end.is_none()
+        && hit.right_start.is_none()
+        && let Some((cm, pur)) = best_irr_motif_purity(&read.seq, env.locus)
+        && pur >= 0.88
+    {
+        sink.pending_irrs.push(PendingPairedIrr {
+            motif: cm,
+            coords: read.illumina_coords,
+            qual_score: read.mean_qual(),
+        });
+    }
+}
+
+fn try_merged_pair(
+    pair: (&RawReadRecord, &RawReadRecord),
+    env: &ClassifyEnv<'_>,
+    scratch: &mut DecompScratch,
+    out: &mut ClassifiedFragments,
+) -> bool {
+    let (r1, r2) = pair;
+    let Some((m_seq, m_qual)) = merge_overlapping_mates(r1, r2) else {
+        return false;
+    };
+    let syn = RawReadRecord {
+        qname: r1.qname.clone(),
+        seq: m_seq,
+        qual: m_qual,
+        ref_id: if r1.is_unmapped() {
+            r2.ref_id
+        } else {
+            r1.ref_id
+        },
+        pos0: if !r1.is_unmapped() && !r2.is_unmapped() {
+            r1.pos0.min(r2.pos0)
+        } else {
+            r1.pos0.max(r2.pos0)
+        },
+        end0: r1.end0.max(r2.end0),
+        mapq: r1.mapq.max(r2.mapq),
+        flag: if r1.is_unmapped() && r2.is_unmapped() {
+            0x4
+        } else {
+            0
+        },
+        ..RawReadRecord::default()
+    };
+    let hit = locate_read_anchors(&syn, env.locus, env.ref_ctx);
+    if let (Some(le), Some(rs)) = (hit.left_end, hit.right_start)
+        && le <= rs
+    {
+        out.enclosing.push(build_enclosing_frag(
+            &hit,
+            (le, rs),
+            (syn.mapq, None),
+            env.locus,
+            scratch,
+        ));
+        return true;
+    }
+    false
+}
+
+fn try_anchored_irr_direction(
+    anc: (&RawReadRecord, &ReadAnchorHit),
+    irr: (&RawReadRecord, &ReadAnchorHit),
+    env: &ClassifyEnv<'_>,
+) -> Option<AnchoredIrrFrag> {
+    let (anc_r, anc_h) = anc;
+    let (irr_r, irr_h) = irr;
+    if irr_h.left_end.is_some() || irr_h.right_start.is_some() {
+        return None;
+    }
+    if anc_r.mapq < 5 && !anc_r.is_unmapped() {
+        return None;
+    }
+    let (cm, pur) = best_irr_motif_purity(&irr_r.seq, env.locus)?;
+    if pur < 0.80 {
+        return None;
+    }
+    let start_i = i64::try_from(env.locus.start0).unwrap_or(0);
+    let end_i = i64::try_from(env.locus.end).unwrap_or(0);
+    let d_f = if let Some((u_l, _)) = left_side_anchor(anc_r, anc_h, env.locus, env.max_ins) {
+        u32::try_from((start_i - u_l).max(0)).unwrap_or(0)
+    } else if let Some((u_r, _)) = right_side_anchor(anc_r, anc_h, env.locus, env.max_ins) {
+        u32::try_from((u_r - end_i).max(0)).unwrap_or(0)
+    } else {
+        return None;
+    };
+    Some(AnchoredIrrFrag {
+        anchor_dist_bp: d_f,
+        irr_read_len: u32::try_from(irr_r.seq.len()).unwrap_or(150),
+        anchor_mapq: if anc_r.is_unmapped() { 40 } else { anc_r.mapq },
+        canonical_motif: cm,
+    })
+}
+
+fn try_pure_paired_irr(
+    pair: (&RawReadRecord, &RawReadRecord),
+    hits: (&ReadAnchorHit, &ReadAnchorHit),
+    locus: &LocusSpec,
+) -> Option<PendingPairedIrr> {
+    let (r1, r2) = pair;
+    let (h1, h2) = hits;
+    if h1.left_end.is_some()
+        || h1.right_start.is_some()
+        || h2.left_end.is_some()
+        || h2.right_start.is_some()
+    {
+        return None;
+    }
+    let (cm1, p1) = best_irr_motif_purity(&r1.seq, locus)?;
+    let (cm2, p2) = best_irr_motif_purity(&r2.seq, locus)?;
+    (p1 >= 0.85 && p2 >= 0.85 && cm1 == cm2).then(|| PendingPairedIrr {
+        motif: cm1,
+        coords: r1.illumina_coords.or(r2.illumina_coords),
+        qual_score: r1.mean_qual() + r2.mean_qual(),
+    })
+}
+
+fn try_pair_spanning(
+    pair: (&RawReadRecord, &RawReadRecord),
+    anchors: (&ReadAnchorHit, &ReadAnchorHit),
+    mapq: u8,
+    env: &ClassifyEnv<'_>,
+) -> Option<SpanningPairFrag> {
+    let (r1, r2) = pair;
+    let (h1, h2) = anchors;
+    let span_12 = left_side_anchor(r1, h1, env.locus, env.max_ins).zip(right_side_anchor(
+        r2,
+        h2,
+        env.locus,
+        env.max_ins,
+    ));
+    let span_21 = left_side_anchor(r2, h2, env.locus, env.max_ins).zip(right_side_anchor(
+        r1,
+        h1,
+        env.locus,
+        env.max_ins,
+    ));
+    let ((u_l, ov_l), (u_r, ov_r)) = span_12.or(span_21)?;
+    (u_r > u_l).then_some(SpanningPairFrag {
+        obs_ref_span: u_r - u_l,
+        min_repeat_bp: ov_l.max(ov_r),
+        mapq,
+    })
+}
+
+fn classify_pair_records(
+    pair: (&RawReadRecord, &RawReadRecord),
+    env: &ClassifyEnv<'_>,
+    scratch: &mut DecompScratch,
+    sink: &mut ClassifySink,
+) {
+    let (r1, r2) = pair;
+    if try_merged_pair(pair, env, scratch, &mut sink.frags) {
+        return;
+    }
+    let h1 = locate_read_anchors(r1, env.locus, env.ref_ctx);
+    let h2 = locate_read_anchors(r2, env.locus, env.ref_ctx);
+    let outer_span = outer_pair_ref_span(r1, r2);
+    let mapq = if r1.is_unmapped() && r2.is_unmapped() {
+        40
+    } else {
+        r1.mapq.max(r2.mapq)
+    };
+
+    for h in [&h1, &h2] {
+        if let (Some(le), Some(rs)) = (h.left_end, h.right_start)
+            && le <= rs
+        {
+            sink.frags.enclosing.push(build_enclosing_frag(
+                h,
+                (le, rs),
+                (mapq, outer_span),
+                env.locus,
+                scratch,
+            ));
+            return;
+        }
+    }
+
+    if let Some(sp) = try_pair_spanning(pair, (&h1, &h2), mapq, env) {
+        sink.frags.spanning_pairs.push(sp);
+        return;
+    }
+
+    if let Some(airr) = try_anchored_irr_direction((r1, &h1), (r2, &h2), env)
+        .or_else(|| try_anchored_irr_direction((r2, &h2), (r1, &h1), env))
+    {
+        sink.frags.anchored_irrs.push(airr);
+        return;
+    }
+    if let Some(pirr) = try_pure_paired_irr(pair, (&h1, &h2), env.locus) {
+        sink.pending_irrs.push(pirr);
+        return;
+    }
+
+    let fp1 = try_flanking_partial(&h1, mapq, env.locus, scratch);
+    let fp2 = try_flanking_partial(&h2, mapq, env.locus, scratch);
+    if let Some(best_fp) = match (fp1, fp2) {
+        (Some(a), Some(b)) => Some(if a.overhang_bp >= b.overhang_bp { a } else { b }),
+        (a, b) => a.or(b),
+    } {
+        sink.frags.flanking_partials.push(best_fp);
+    }
+}
+
+fn deduplicate_optical_irrs(mut pending: Vec<PendingPairedIrr>) -> BTreeMap<Vec<u8>, u32> {
+    pending.sort_by(|a, b| {
+        a.motif
+            .cmp(&b.motif)
+            .then_with(|| b.qual_score.total_cmp(&a.qual_score))
+    });
+    let mut kept_coords: BTreeMap<Vec<u8>, Vec<CasavaCoord>> = BTreeMap::new();
+    let mut counts: BTreeMap<Vec<u8>, u32> = BTreeMap::new();
+
+    for item in pending {
+        if let Some(c) = item.coords {
+            let seen = kept_coords.entry(item.motif.clone()).or_default();
+            if seen.iter().any(|&prev| is_optical_duplicate_coord(prev, c)) {
+                continue;
+            }
+            seen.push(c);
+        }
+        *counts.entry(item.motif).or_insert(0) += 1;
+    }
+    counts
+}
+
+/// Deterministically reconciles mates by `qname` and classifies short-read fragments (`Opus C4, I5, M5`).
+pub(crate) fn reconcile_and_classify_short(
+    reads: &[RawReadRecord],
+    locus: &LocusSpec,
+    ref_ctx: &LocusRefContext,
+    profile: &SampleProfile,
+    scratch: &mut DecompScratch,
+) -> ClassifiedFragments {
+    let mut by_qname: BTreeMap<&[u8], Vec<&RawReadRecord>> = BTreeMap::new();
+    for r in reads {
+        if SampleProfile::should_retain_read(r, profile.assay) && !r.is_supplementary() {
+            by_qname.entry(r.qname.as_slice()).or_default().push(r);
+        }
+    }
+
+    let env = ClassifyEnv {
+        locus,
+        ref_ctx,
+        max_ins: (profile.max_insert as u64).max(1_200),
+    };
+    let mut sink = ClassifySink {
+        frags: ClassifiedFragments::default(),
+        pending_irrs: Vec::new(),
+    };
+
+    for (_, mut grp) in by_qname {
+        grp.sort_by_key(|r| (r.is_second_in_pair(), r.is_unmapped(), r.pos0));
+        if grp.len() >= 2 {
+            classify_pair_records((grp[0], grp[1]), &env, scratch, &mut sink);
+        } else if let Some(single) = grp.first() {
+            classify_single_record(single, &env, scratch, &mut sink);
+        }
+    }
+    sink.frags.local_paired_irrs = deduplicate_optical_irrs(sink.pending_irrs);
+    sink.frags
+}

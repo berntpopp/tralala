@@ -26,6 +26,7 @@ pub mod bgzf;
 pub mod error;
 pub mod fasta;
 pub mod fastq;
+pub mod harvest;
 
 pub use error::IoError;
 

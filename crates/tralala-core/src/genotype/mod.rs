@@ -1,0 +1,235 @@
+//! Unified short-read, long-read, and targeted `Amplicon`/`Cas9` repeat genotyping engine.
+
+pub mod amplicon;
+pub mod calibrate;
+pub mod fragment;
+mod fragment_anchor;
+pub mod long;
+mod long_phase;
+pub mod short;
+mod short_grid;
+pub mod types;
+
+use std::collections::BTreeMap;
+
+pub use calibrate::SampleProfile;
+pub use types::{
+    AssayMode, CalledAllele, EvidenceCounts, GenotypeConfig, GlobalIrrPool, LocusCall,
+    LocusRefContext, PcrMode, RawReadRecord, TechMode, sort_coupled_alleles,
+};
+
+use crate::automaton::DecompScratch;
+use crate::catalog::LocusSpec;
+use crate::genotype::amplicon::genotype_amplicon_locus;
+use crate::genotype::fragment::reconcile_and_classify_short;
+use crate::genotype::long::genotype_long_locus;
+use crate::genotype::short::{AllocatedIrrEvidence, genotype_short_locus};
+use crate::genotype::types::LocusJob;
+use crate::num::{f64_to_u32_clamped, u32_to_f64, usize_to_f64};
+
+/// Bundled per-locus input view for multi-locus `GlobalIrrPool` deconvolution (`Opus C5, M3`).
+#[derive(Debug, Clone, Copy)]
+pub struct LocusHarvestInput<'a> {
+    /// Target locus specification.
+    pub locus: &'a LocusSpec,
+    /// Reference window and unpatched `VCF` `REF` context.
+    pub ref_ctx: &'a LocusRefContext,
+    /// Harvested locus + paralog read records.
+    pub reads: &'a [RawReadRecord],
+}
+
+fn genotype_locus_internal(
+    inp: LocusHarvestInput<'_>,
+    cfg: &GenotypeConfig,
+    alloc: &AllocatedIrrEvidence,
+) -> LocusCall {
+    let ploidy = inp.locus.ploidy_for_sex(cfg.sex);
+    let profile = SampleProfile::calibrate(inp.reads, inp.locus, inp.ref_ctx, ploidy, cfg);
+    let job = LocusJob {
+        locus: inp.locus,
+        ref_ctx: inp.ref_ctx,
+        reads: inp.reads,
+        ploidy,
+        sex: cfg.sex,
+    };
+
+    if matches!(profile.assay, AssayMode::Amplicon | AssayMode::Cas9) {
+        return genotype_amplicon_locus(&job, &profile);
+    }
+    if profile.tech.is_long_read() {
+        return genotype_long_locus(&job, &profile);
+    }
+    genotype_short_locus(&job, &profile, alloc)
+}
+
+/// Genotypes a single `LocusSpec` with pre-allocated external `PairedIrr` counts and efficiency.
+#[must_use]
+pub fn genotype_locus_with_irr_alloc(
+    inp: LocusHarvestInput<'_>,
+    cfg: &GenotypeConfig,
+    extra_irrs: &BTreeMap<Vec<u8>, u32>,
+    capture_efficiency: f64,
+) -> LocusCall {
+    let alloc = AllocatedIrrEvidence {
+        extra_counts: extra_irrs.clone(),
+        capture_efficiency: capture_efficiency.clamp(0.05, 1.0),
+    };
+    genotype_locus_internal(inp, cfg, &alloc)
+}
+
+/// Genotypes a single `LocusSpec`, auto-calibrating platform, assay, `PCR` stutter, and `GC` bias.
+#[must_use]
+pub fn genotype_locus(
+    locus: &LocusSpec,
+    ref_ctx: &LocusRefContext,
+    reads: &[RawReadRecord],
+    cfg: &GenotypeConfig,
+    global_irr: Option<&GlobalIrrPool>,
+) -> LocusCall {
+    let inp = LocusHarvestInput {
+        locus,
+        ref_ctx,
+        reads,
+    };
+    let alloc = match global_irr {
+        Some(pool) => AllocatedIrrEvidence {
+            extra_counts: pool.counts_by_motif.clone(),
+            capture_efficiency: pool.capture_efficiency.clamp(0.05, 1.0),
+        },
+        None => AllocatedIrrEvidence {
+            extra_counts: BTreeMap::new(),
+            capture_efficiency: 1.0,
+        },
+    };
+    genotype_locus_internal(inp, cfg, &alloc)
+}
+
+fn initial_locus_motif_weights(
+    inp: &LocusHarvestInput<'_>,
+    cfg: &GenotypeConfig,
+    scratch: &mut DecompScratch,
+) -> BTreeMap<Vec<u8>, f64> {
+    let mut weights = BTreeMap::new();
+    let ploidy = inp.locus.ploidy_for_sex(cfg.sex);
+    if ploidy == 0 {
+        return weights;
+    }
+    let profile = SampleProfile::calibrate(inp.reads, inp.locus, inp.ref_ctx, ploidy, cfg);
+    if profile.tech.is_long_read() {
+        return weights;
+    }
+    let frags = reconcile_and_classify_short(inp.reads, inp.locus, inp.ref_ctx, &profile, scratch);
+
+    for a in &frags.anchored_irrs {
+        *weights.entry(a.canonical_motif.clone()).or_insert(0.0) += 1.0;
+    }
+    let long_partials = frags
+        .flanking_partials
+        .iter()
+        .filter(|p| p.overhang_bp >= 75)
+        .count();
+    if long_partials > 0 {
+        for cm in &inp.locus.canonical_motifs {
+            *weights.entry(cm.clone()).or_insert(0.0) += 0.5 * usize_to_f64(long_partials);
+        }
+    }
+    weights
+}
+
+fn partition_pool_by_weights(
+    pool: &GlobalIrrPool,
+    per_locus_weights: &[BTreeMap<Vec<u8>, f64>],
+) -> Vec<BTreeMap<Vec<u8>, u32>> {
+    let n = per_locus_weights.len();
+    let mut out = vec![BTreeMap::new(); n];
+    for (motif, &total_cnt) in &pool.counts_by_motif {
+        if total_cnt == 0 {
+            continue;
+        }
+        let sum_w: f64 = per_locus_weights
+            .iter()
+            .filter_map(|m| m.get(motif).copied())
+            .sum();
+        if sum_w <= 0.0 {
+            continue;
+        }
+        for (i, wmap) in per_locus_weights.iter().enumerate() {
+            if let Some(&w) = wmap.get(motif)
+                && w > 0.0
+            {
+                let share = u32_to_f64(total_cnt) * (w / sum_w);
+                let c = f64_to_u32_clamped(share);
+                if c > 0 {
+                    out[i].insert(motif.clone(), c);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Deconvolves `GlobalIrrPool` across multiple catalog loci via coordinate ascent (`Opus C5, M3`),
+/// gating out reference sink loci that lack flank-anchored expansion evidence.
+#[must_use]
+pub fn deconvolve_global_irr_pool(
+    inputs: &[LocusHarvestInput<'_>],
+    cfg: &GenotypeConfig,
+    pool: &GlobalIrrPool,
+) -> Vec<BTreeMap<Vec<u8>, u32>> {
+    let n = inputs.len();
+    if n == 0 || pool.counts_by_motif.is_empty() {
+        return vec![BTreeMap::new(); n];
+    }
+    let mut scratch = DecompScratch::new();
+    let mut weights: Vec<BTreeMap<Vec<u8>, f64>> = inputs
+        .iter()
+        .map(|inp| initial_locus_motif_weights(inp, cfg, &mut scratch))
+        .collect();
+    let mut allocs = partition_pool_by_weights(pool, &weights);
+
+    let has_shared_motif = pool.counts_by_motif.keys().any(|m| {
+        weights
+            .iter()
+            .filter(|w| w.get(m).copied().unwrap_or(0.0) > 0.0)
+            .count()
+            >= 2
+    });
+    if has_shared_motif {
+        let eta = pool.capture_efficiency.clamp(0.05, 1.0);
+        for (i, &inp) in inputs.iter().enumerate() {
+            if weights[i].is_empty() {
+                continue;
+            }
+            let call = genotype_locus_with_irr_alloc(inp, cfg, &allocs[i], eta);
+            let ploidy = inp.locus.ploidy_for_sex(cfg.sex);
+            let prof = SampleProfile::calibrate(inp.reads, inp.locus, inp.ref_ctx, ploidy, cfg);
+            let excess_sum: f64 = call
+                .alleles
+                .iter()
+                .map(|a| prof.expected_excess_span(a.allele_bp))
+                .sum();
+            let updated = (prof.gc_ratio * prof.rho * eta * excess_sum).max(0.25);
+            for val in weights[i].values_mut() {
+                *val = updated;
+            }
+        }
+        allocs = partition_pool_by_weights(pool, &weights);
+    }
+    allocs
+}
+
+/// Genotypes a batch of loci sequentially with automatic `GlobalIrrPool` deconvolution.
+#[must_use]
+pub fn genotype_batch_with_irr_deconv(
+    inputs: &[LocusHarvestInput<'_>],
+    cfg: &GenotypeConfig,
+    pool: &GlobalIrrPool,
+) -> Vec<LocusCall> {
+    let allocs = deconvolve_global_irr_pool(inputs, cfg, pool);
+    let eta = pool.capture_efficiency.clamp(0.05, 1.0);
+    inputs
+        .iter()
+        .zip(&allocs)
+        .map(|(&inp, alloc)| genotype_locus_with_irr_alloc(inp, cfg, alloc, eta))
+        .collect()
+}

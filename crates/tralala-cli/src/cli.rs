@@ -1,0 +1,438 @@
+//! Zero-`syn` `lexopt` command-line parser for `tralala` (`call`, `profile`, `validate-catalog`, `version`).
+
+use std::ffi::OsString;
+use std::path::PathBuf;
+
+use tralala_core::catalog::Karyotype;
+use tralala_core::genotype::{AssayMode, PcrMode, TechMode};
+
+/// Catalog file format selector (`--catalog-format`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CatalogFormat {
+    /// Auto-detect `pack`, `ExpansionHunter` `JSON`, `TRGT` `BED`, or generic `BED`.
+    #[default]
+    Auto,
+    /// `tralala-locus-pack/1` `JSON` file.
+    Pack,
+    /// `TRGT` 4-column `ID=...;MOTIFS=...;STRUC=...` catalog.
+    Trgt,
+    /// `ExpansionHunter` `JSON` variant catalog.
+    Eh,
+    /// Generic 4/5-column repeat `BED` catalog.
+    Bed,
+}
+
+/// Sample sex option (`--sex`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SexArg {
+    /// Auto-infer from `BAM` index contig read densities (`XX` fallback).
+    #[default]
+    Auto,
+    /// Explicit karyotype (`XX`, `XY`, `X0`, `XXY`, `XYY`, `XXX`).
+    Fixed(Karyotype),
+}
+
+/// Parsed arguments for `tralala call`.
+#[derive(Debug, Clone)]
+pub struct CallArgs {
+    /// Input `BAM` path (`-r` / `--reads`).
+    pub bam: Option<PathBuf>,
+    /// Input `FASTQ` `R1` or single/long-read path (`--fastq`).
+    pub fastq: Option<PathBuf>,
+    /// Optional paired `FASTQ` `R2` path (`--fastq2`).
+    pub fastq2: Option<PathBuf>,
+    /// Indexed reference `FASTA` path (`-f` / `--reference`).
+    pub reference: PathBuf,
+    /// Pack directory or `.json` file (`-p` / `--packs`).
+    pub packs: Option<PathBuf>,
+    /// External catalog file (`-c` / `--catalog`).
+    pub catalog: Option<PathBuf>,
+    /// Catalog parser format (`--catalog-format`).
+    pub catalog_format: CatalogFormat,
+    /// Reference genome build (`-b` / `--build`, default `"hg38"`).
+    pub build: String,
+    /// Sample sex / karyotype (`--sex`).
+    pub sex: SexArg,
+    /// Sequencing platform mode (`--tech`).
+    pub tech: TechMode,
+    /// Library assay mode (`--assay`).
+    pub assay: AssayMode,
+    /// Library `PCR` mode (`--pcr`).
+    pub pcr: PcrMode,
+    /// Optional sample name override (`-s` / `--sample`).
+    pub sample: Option<String>,
+    /// Output `VCFv4.2` path (`-o` / `--vcf`; `None` writes to `stdout`).
+    pub vcf_out: Option<PathBuf>,
+    /// Optional structured `JSON` report path (`--json`).
+    pub json_out: Option<PathBuf>,
+    /// Optional summary `TSV` report path (`--tsv`).
+    pub tsv_out: Option<PathBuf>,
+    /// Worker thread count (`-t` / `--threads`).
+    pub threads: usize,
+    /// Deterministic master seed (`--seed`).
+    pub seed: u64,
+}
+
+/// Parsed arguments for `tralala profile` (alias `calibrate`).
+#[derive(Debug, Clone)]
+pub struct ProfileArgs {
+    /// Input `BAM` path (`-r` / `--reads`).
+    pub bam: PathBuf,
+    /// Optional reference `FASTA` path (`-f` / `--reference`).
+    pub reference: Option<PathBuf>,
+    /// Optional output `TSV` path (`-o` / `--out`; `None` writes to `stdout`).
+    pub out: Option<PathBuf>,
+    /// Worker thread count (`-t` / `--threads`).
+    pub threads: usize,
+}
+
+/// Parsed arguments for `tralala validate-catalog` (alias `catalog`).
+#[derive(Debug, Clone)]
+pub struct ValidateCatalogArgs {
+    /// Pack directory or `.json` file (`-p` / `--packs`).
+    pub packs: Option<PathBuf>,
+    /// External catalog file (`-c` / `--catalog`).
+    pub catalog: Option<PathBuf>,
+    /// Catalog parser format (`--catalog-format`).
+    pub catalog_format: CatalogFormat,
+    /// Reference genome build (`-b` / `--build`, default `"hg38"`).
+    pub build: String,
+    /// Optional reference `FASTA` path (`-f` / `--reference`) for coordinate & gap validation.
+    pub reference: Option<PathBuf>,
+    /// Optional output summary path (`-o` / `--out`).
+    pub out: Option<PathBuf>,
+}
+
+/// Top-level parsed CLI command.
+#[derive(Debug, Clone)]
+pub enum Command {
+    /// Print top-level or subcommand usage text.
+    Help(&'static str),
+    /// Print `tralala <version>`.
+    Version,
+    /// Genotype tandem repeats from `BAM` or `FASTQ`.
+    Call(Box<CallArgs>),
+    /// Profile sample library insert/depth metrics and genome-wide `IRR`s.
+    Profile(ProfileArgs),
+    /// Validate and summarize locus packs or external catalogs.
+    ValidateCatalog(ValidateCatalogArgs),
+}
+
+const TOP_HELP: &str = "\
+USAGE:
+    tralala <SUBCOMMAND> [OPTIONS]
+
+SUBCOMMANDS:
+    call               Genotype tandem repeats from BAM or FASTQ into VCFv4.2 / JSON / TSV
+    profile            Profile library insert distribution and catalog-free IRR counts (alias: calibrate)
+    validate-catalog   Validate locus packs or TRGT / ExpansionHunter / BED catalogs (alias: catalog)
+    version            Print version information
+
+OPTIONS:
+    -h, --help         Print help information
+    -V, --version      Print version information";
+
+const CALL_HELP: &str = "\
+USAGE:
+    tralala call (-r <BAM> | --fastq <FQ> [--fastq2 <FQ2>]) -f <FASTA> (-p <PACKS> | -c <CATALOG>) [OPTIONS]
+
+OPTIONS:
+    -r, --reads <BAM>             Input coordinate-sorted BAM (indexed or stream)
+        --fastq <FQ>              Input single-end / long-read or R1 FASTQ (.fq / .fq.gz)
+        --fastq2 <FQ2>            Optional paired-end R2 FASTQ (.fq / .fq.gz)
+    -f, --reference <FASTA>       Indexed reference FASTA (.fa + .fai)
+    -p, --packs <PATH>            Locus pack JSON file or directory of packs
+    -c, --catalog <FILE>          External repeat catalog (TRGT, ExpansionHunter JSON, or BED)
+        --catalog-format <FMT>    auto | pack | trgt | eh | bed [default: auto]
+    -b, --build <BUILD>           Genome build key for packs [default: hg38]
+        --sex <KARYOTYPE>         auto | XX | XY | X0 | XXY | XYY | XXX | female | male [default: auto]
+        --tech <MODE>             auto | sr | hifi | ont | clr [default: auto]
+        --assay <MODE>            auto | wgs | amplicon | capture | cas9 [default: auto]
+        --pcr <MODE>              auto | pcr_free | pcr [default: auto]
+    -s, --sample <NAME>           Override VCF sample column name
+    -o, --vcf <FILE>              Output VCFv4.2 file ('-' or omit for stdout)
+        --json <FILE>             Write structured JSON diagnostic report
+        --tsv <FILE>              Write per-locus summary TSV table
+    -t, --threads <N>             Worker threads [default: 1]
+        --seed <U64>              Deterministic RNG master seed [default: 1]
+    -h, --help                    Print help";
+
+const PROFILE_HELP: &str = "\
+USAGE:
+    tralala profile -r <BAM> [-f <FASTA>] [-o <TSV>] [-t <N>]";
+
+const VALIDATE_HELP: &str = "\
+USAGE:
+    tralala validate-catalog (-p <PACKS> | -c <CATALOG>) [-f <FASTA>] [-b <BUILD>] [-o <TSV>]";
+
+/// Parses an iterator of OS CLI arguments (excluding `argv[0]`) into a [`Command`].
+pub fn parse_cli<I>(args: I) -> Result<Command, String>
+where
+    I: IntoIterator<Item = OsString>,
+{
+    use lexopt::prelude::*;
+
+    let mut parser = lexopt::Parser::from_args(args);
+    match parser.next().map_err(|e| e.to_string())? {
+        None | Some(Short('h') | Long("help")) => Ok(Command::Help(TOP_HELP)),
+        Some(Short('V') | Long("version")) => Ok(Command::Version),
+        Some(Value(sub)) => {
+            let cmd = sub.to_string_lossy();
+            match cmd.as_ref() {
+                "version" => Ok(Command::Version),
+                "call" => parse_call_subcommand(&mut parser),
+                "profile" | "calibrate" => parse_profile_subcommand(&mut parser),
+                "validate-catalog" | "catalog" => parse_validate_subcommand(&mut parser),
+                _ => Err(format!("unrecognized argument or subcommand: {cmd}")),
+            }
+        }
+        Some(other) => Err(format!("unrecognized argument or subcommand: {other:?}")),
+    }
+}
+
+#[derive(Default)]
+struct RawCallBuilder {
+    bam: Option<PathBuf>,
+    fastq: Option<PathBuf>,
+    fastq2: Option<PathBuf>,
+    reference: Option<PathBuf>,
+    packs: Option<PathBuf>,
+    catalog: Option<PathBuf>,
+    catalog_format: CatalogFormat,
+    build: Option<String>,
+    sex: SexArg,
+    tech: TechMode,
+    assay: AssayMode,
+    pcr: PcrMode,
+    sample: Option<String>,
+    vcf_out: Option<PathBuf>,
+    json_out: Option<PathBuf>,
+    tsv_out: Option<PathBuf>,
+    threads: Option<usize>,
+    seed: Option<u64>,
+}
+
+fn parse_call_subcommand(parser: &mut lexopt::Parser) -> Result<Command, String> {
+    use lexopt::prelude::*;
+    let mut b = RawCallBuilder::default();
+
+    while let Some(arg) = parser.next().map_err(|e| e.to_string())? {
+        match arg {
+            Short('h') | Long("help") => return Ok(Command::Help(CALL_HELP)),
+            Short('r') | Long("reads") => b.bam = Some(next_path(parser)?),
+            Long("fastq") => b.fastq = Some(next_path(parser)?),
+            Long("fastq2") => b.fastq2 = Some(next_path(parser)?),
+            Short('f') | Long("reference") => b.reference = Some(next_path(parser)?),
+            Short('p') | Long("packs") => b.packs = Some(next_path(parser)?),
+            Short('c') | Long("catalog") => b.catalog = Some(next_path(parser)?),
+            Long("catalog-format") => b.catalog_format = parse_catalog_format(&next_str(parser)?)?,
+            Short('b') | Long("build") => b.build = Some(next_str(parser)?),
+            Long("sex") => b.sex = parse_sex_arg(&next_str(parser)?)?,
+            Long("tech") => b.tech = parse_tech_mode(&next_str(parser)?)?,
+            Long("assay") => b.assay = parse_assay_mode(&next_str(parser)?)?,
+            Long("pcr") => b.pcr = parse_pcr_mode(&next_str(parser)?)?,
+            Short('s') | Long("sample") => b.sample = Some(next_str(parser)?),
+            Short('o') | Long("vcf") => b.vcf_out = opt_stdout_path(next_path(parser)?),
+            Long("json") => b.json_out = Some(next_path(parser)?),
+            Long("tsv") => b.tsv_out = Some(next_path(parser)?),
+            Short('t') | Long("threads") => b.threads = Some(parse_threads(&next_str(parser)?)?),
+            Long("seed") => b.seed = Some(parse_seed(&next_str(parser)?)?),
+            other => return Err(format!("unexpected option in 'call': {other:?}")),
+        }
+    }
+    finalize_call_args(b).map(|c| Command::Call(Box::new(c)))
+}
+
+fn finalize_call_args(b: RawCallBuilder) -> Result<CallArgs, String> {
+    if b.bam.is_some() && b.fastq.is_some() {
+        return Err("cannot specify both --reads (<BAM>) and --fastq (<FASTQ>)".to_owned());
+    }
+    if b.bam.is_none() && b.fastq.is_none() {
+        return Err("missing input reads: provide --reads <BAM> or --fastq <FASTQ>".to_owned());
+    }
+    if b.fastq2.is_some() && b.fastq.is_none() {
+        return Err("--fastq2 requires --fastq".to_owned());
+    }
+    let reference = b
+        .reference
+        .ok_or_else(|| "missing required --reference <FASTA>".to_owned())?;
+    if b.packs.is_none() && b.catalog.is_none() {
+        return Err(
+            "missing locus definitions: provide --packs <PATH> or --catalog <FILE>".to_owned(),
+        );
+    }
+    Ok(CallArgs {
+        bam: b.bam,
+        fastq: b.fastq,
+        fastq2: b.fastq2,
+        reference,
+        packs: b.packs,
+        catalog: b.catalog,
+        catalog_format: b.catalog_format,
+        build: b.build.unwrap_or_else(|| "hg38".to_owned()),
+        sex: b.sex,
+        tech: b.tech,
+        assay: b.assay,
+        pcr: b.pcr,
+        sample: b.sample,
+        vcf_out: b.vcf_out,
+        json_out: b.json_out,
+        tsv_out: b.tsv_out,
+        threads: b.threads.unwrap_or(1),
+        seed: b.seed.unwrap_or(1),
+    })
+}
+
+fn parse_profile_subcommand(parser: &mut lexopt::Parser) -> Result<Command, String> {
+    use lexopt::prelude::*;
+    let mut bam = None;
+    let mut reference = None;
+    let mut out = None;
+    let mut threads = 1_usize;
+
+    while let Some(arg) = parser.next().map_err(|e| e.to_string())? {
+        match arg {
+            Short('h') | Long("help") => return Ok(Command::Help(PROFILE_HELP)),
+            Short('r') | Long("reads") => bam = Some(next_path(parser)?),
+            Short('f') | Long("reference") => reference = Some(next_path(parser)?),
+            Short('o') | Long("out") => out = opt_stdout_path(next_path(parser)?),
+            Short('t') | Long("threads") => threads = parse_threads(&next_str(parser)?)?,
+            other => return Err(format!("unexpected option in 'profile': {other:?}")),
+        }
+    }
+    let bam = bam.ok_or_else(|| "missing required --reads <BAM>".to_owned())?;
+    Ok(Command::Profile(ProfileArgs {
+        bam,
+        reference,
+        out,
+        threads,
+    }))
+}
+
+fn parse_validate_subcommand(parser: &mut lexopt::Parser) -> Result<Command, String> {
+    use lexopt::prelude::*;
+    let mut packs = None;
+    let mut catalog = None;
+    let mut catalog_format = CatalogFormat::Auto;
+    let mut build = "hg38".to_owned();
+    let mut reference = None;
+    let mut out = None;
+
+    while let Some(arg) = parser.next().map_err(|e| e.to_string())? {
+        match arg {
+            Short('h') | Long("help") => return Ok(Command::Help(VALIDATE_HELP)),
+            Short('p') | Long("packs") => packs = Some(next_path(parser)?),
+            Short('c') | Long("catalog") => catalog = Some(next_path(parser)?),
+            Long("catalog-format") => catalog_format = parse_catalog_format(&next_str(parser)?)?,
+            Short('b') | Long("build") => build = next_str(parser)?,
+            Short('f') | Long("reference") => reference = Some(next_path(parser)?),
+            Short('o') | Long("out") => out = opt_stdout_path(next_path(parser)?),
+            other => {
+                return Err(format!(
+                    "unexpected option in 'validate-catalog': {other:?}"
+                ));
+            }
+        }
+    }
+    if packs.is_none() && catalog.is_none() {
+        return Err("provide --packs <PATH> or --catalog <FILE>".to_owned());
+    }
+    Ok(Command::ValidateCatalog(ValidateCatalogArgs {
+        packs,
+        catalog,
+        catalog_format,
+        build,
+        reference,
+        out,
+    }))
+}
+
+fn next_path(parser: &mut lexopt::Parser) -> Result<PathBuf, String> {
+    parser.value().map(PathBuf::from).map_err(|e| e.to_string())
+}
+
+fn next_str(parser: &mut lexopt::Parser) -> Result<String, String> {
+    let os = parser.value().map_err(|e| e.to_string())?;
+    os.into_string()
+        .map_err(|raw| format!("invalid UTF-8 argument: {}", raw.to_string_lossy()))
+}
+
+fn opt_stdout_path(p: PathBuf) -> Option<PathBuf> {
+    (p.as_os_str() != "-").then_some(p)
+}
+
+fn parse_threads(s: &str) -> Result<usize, String> {
+    let n = s
+        .parse::<usize>()
+        .map_err(|_| format!("invalid --threads value '{s}'"))?;
+    if n == 0 {
+        return Err("--threads must be >= 1".to_owned());
+    }
+    Ok(n)
+}
+
+fn parse_seed(s: &str) -> Result<u64, String> {
+    s.parse::<u64>()
+        .map_err(|_| format!("invalid --seed value '{s}'"))
+}
+
+fn parse_catalog_format(s: &str) -> Result<CatalogFormat, String> {
+    match s.to_ascii_lowercase().as_str() {
+        "auto" => Ok(CatalogFormat::Auto),
+        "pack" => Ok(CatalogFormat::Pack),
+        "trgt" => Ok(CatalogFormat::Trgt),
+        "eh" | "expansionhunter" => Ok(CatalogFormat::Eh),
+        "bed" => Ok(CatalogFormat::Bed),
+        _ => Err(format!("unknown --catalog-format '{s}'")),
+    }
+}
+
+fn parse_sex_arg(s: &str) -> Result<SexArg, String> {
+    match s.to_ascii_lowercase().as_str() {
+        "auto" => Ok(SexArg::Auto),
+        "xx" | "female" | "f" => Ok(SexArg::Fixed(Karyotype::Xx)),
+        "xy" | "male" | "m" => Ok(SexArg::Fixed(Karyotype::Xy)),
+        "x0" | "xo" => Ok(SexArg::Fixed(Karyotype::X0)),
+        "xxy" => Ok(SexArg::Fixed(Karyotype::Xxy)),
+        "xyy" => Ok(SexArg::Fixed(Karyotype::Xyy)),
+        "xxx" => Ok(SexArg::Fixed(Karyotype::Xxx)),
+        _ => Err(format!(
+            "unknown --sex '{s}' (expected auto|XX|XY|X0|XXY|XYY|XXX)"
+        )),
+    }
+}
+
+fn parse_tech_mode(s: &str) -> Result<TechMode, String> {
+    match s.to_ascii_lowercase().as_str() {
+        "auto" => Ok(TechMode::Auto),
+        "sr" | "short" | "illumina" => Ok(TechMode::ShortRead),
+        "hifi" | "ccs" => Ok(TechMode::HiFi),
+        "ont" | "nanopore" => Ok(TechMode::Ont),
+        "clr" => Ok(TechMode::Clr),
+        _ => Err(format!(
+            "unknown --tech '{s}' (expected auto|sr|hifi|ont|clr)"
+        )),
+    }
+}
+
+fn parse_assay_mode(s: &str) -> Result<AssayMode, String> {
+    match s.to_ascii_lowercase().as_str() {
+        "auto" => Ok(AssayMode::Auto),
+        "wgs" => Ok(AssayMode::Wgs),
+        "amplicon" | "amp" => Ok(AssayMode::Amplicon),
+        "capture" | "wes" => Ok(AssayMode::Capture),
+        "cas9" | "puretarget" => Ok(AssayMode::Cas9),
+        _ => Err(format!(
+            "unknown --assay '{s}' (expected auto|wgs|amplicon|capture|cas9)"
+        )),
+    }
+}
+
+fn parse_pcr_mode(s: &str) -> Result<PcrMode, String> {
+    match s.to_ascii_lowercase().as_str() {
+        "auto" => Ok(PcrMode::Auto),
+        "pcr_free" | "pcr-free" | "pcrfree" => Ok(PcrMode::PcrFree),
+        "pcr" => Ok(PcrMode::Pcr),
+        _ => Err(format!("unknown --pcr '{s}' (expected auto|pcr_free|pcr)")),
+    }
+}

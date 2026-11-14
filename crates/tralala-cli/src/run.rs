@@ -1,0 +1,332 @@
+//! Subcommand execution engine (`call`, `profile`, `validate-catalog`) with deterministic `Rayon` reduction.
+
+use std::fs::{self, File};
+use std::io::{BufWriter, Write};
+use std::path::Path;
+
+use rayon::prelude::*;
+use tralala_core::catalog::{
+    LocusSpec, load_pack_json, parse_bed_catalog, parse_eh_catalog, parse_trgt_catalog,
+};
+use tralala_core::genotype::{
+    GenotypeConfig, LocusCall, LocusHarvestInput, TechMode, deconvolve_global_irr_pool,
+    genotype_locus_with_irr_alloc,
+};
+use tralala_core::vcf::{write_json_report, write_tsv_report, write_vcf};
+use tralala_io::fasta::IndexedFasta;
+use tralala_io::harvest::{
+    HarvestedDataset, harvest_bam_loci, harvest_fastq_loci, profile_bam_file,
+    resolve_locus_and_context, write_profile_tsv,
+};
+
+use crate::cli::{CallArgs, CatalogFormat, Command, ProfileArgs, SexArg, ValidateCatalogArgs};
+
+const OUT_BUF_BYTES: usize = 64 * 1024;
+
+/// Executes a parsed [`Command`], streaming default output into `stdout_sink`.
+pub fn execute_command<W: Write>(cmd: Command, stdout_sink: &mut W) -> Result<(), String> {
+    match cmd {
+        Command::Help(text) => writeln!(stdout_sink, "tralala {}\n\n{text}", tralala_core::VERSION)
+            .map_err(|e| e.to_string()),
+        Command::Version => {
+            writeln!(stdout_sink, "tralala {}", tralala_core::VERSION).map_err(|e| e.to_string())
+        }
+        Command::Call(args) => run_call(&args, stdout_sink),
+        Command::Profile(args) => run_profile(&args, stdout_sink),
+        Command::ValidateCatalog(args) => run_validate_catalog(&args, stdout_sink),
+    }
+}
+
+fn load_packs_path(path: &Path, build: &str) -> Result<Vec<LocusSpec>, String> {
+    if path.is_file() {
+        let text = fs::read_to_string(path)
+            .map_err(|e| format!("failed reading pack '{}': {e}", path.display()))?;
+        let spec = load_pack_json(&text, build)
+            .map_err(|e| format!("invalid pack '{}': {e}", path.display()))?;
+        return Ok(vec![spec]);
+    }
+    if !path.is_dir() {
+        return Err(format!("packs path '{}' does not exist", path.display()));
+    }
+    let mut entries: Vec<_> = fs::read_dir(path)
+        .map_err(|e| format!("failed reading directory '{}': {e}", path.display()))?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| e.to_string())?;
+    entries.sort_by_key(fs::DirEntry::file_name);
+
+    let mut candidate_files = Vec::new();
+    for entry in entries {
+        let p = entry.path();
+        if p.is_dir() {
+            let nested = p.join("pack.json");
+            if nested.is_file() {
+                candidate_files.push(nested);
+            }
+        } else if p.extension().and_then(|s| s.to_str()) == Some("json") {
+            candidate_files.push(p);
+        }
+    }
+    if candidate_files.is_empty() {
+        return Err(format!("no pack JSON files found in '{}'", path.display()));
+    }
+    let mut loci = Vec::with_capacity(candidate_files.len());
+    for file_path in candidate_files {
+        let text = fs::read_to_string(&file_path)
+            .map_err(|e| format!("failed reading '{}': {e}", file_path.display()))?;
+        let spec = load_pack_json(&text, build)
+            .map_err(|e| format!("invalid pack '{}': {e}", file_path.display()))?;
+        loci.push(spec);
+    }
+    Ok(loci)
+}
+
+fn detect_catalog_format(path: &Path, text: &str, requested: CatalogFormat) -> CatalogFormat {
+    if requested != CatalogFormat::Auto {
+        return requested;
+    }
+    let trimmed = text.trim_start();
+    if trimmed.starts_with('{') && trimmed.contains("tralala-locus-pack") {
+        return CatalogFormat::Pack;
+    }
+    if trimmed.starts_with('[')
+        || trimmed.starts_with('{')
+        || path.extension().and_then(|s| s.to_str()) == Some("json")
+    {
+        return CatalogFormat::Eh;
+    }
+    let has_trgt_tags = text
+        .lines()
+        .find(|l| !l.trim().is_empty() && !l.starts_with('#'))
+        .is_some_and(|l| l.contains("ID=") && l.contains("MOTIFS="));
+    if has_trgt_tags {
+        CatalogFormat::Trgt
+    } else {
+        CatalogFormat::Bed
+    }
+}
+
+fn load_catalog_file(
+    path: &Path,
+    fmt: CatalogFormat,
+    build: &str,
+) -> Result<Vec<LocusSpec>, String> {
+    let text = fs::read_to_string(path)
+        .map_err(|e| format!("failed reading catalog '{}': {e}", path.display()))?;
+    let resolved = detect_catalog_format(path, &text, fmt);
+    let res = match resolved {
+        CatalogFormat::Pack => load_pack_json(&text, build).map(|s| vec![s]),
+        CatalogFormat::Eh => parse_eh_catalog(&text),
+        CatalogFormat::Trgt => parse_trgt_catalog(&text),
+        CatalogFormat::Bed | CatalogFormat::Auto => parse_bed_catalog(&text),
+    };
+    res.map_err(|e| format!("catalog parse error in '{}': {e}", path.display()))
+}
+
+fn load_combined_catalog(
+    packs: Option<&Path>,
+    catalog: Option<&Path>,
+    fmt: CatalogFormat,
+    build: &str,
+) -> Result<Vec<LocusSpec>, String> {
+    let mut all = Vec::new();
+    if let Some(p) = packs {
+        all.extend(load_packs_path(p, build)?);
+    }
+    if let Some(c) = catalog {
+        all.extend(load_catalog_file(c, fmt, build)?);
+    }
+    if all.is_empty() {
+        return Err("catalog contains 0 loci".to_owned());
+    }
+    Ok(all)
+}
+
+fn genotype_dataset_parallel(
+    ds: &HarvestedDataset,
+    cfg: &GenotypeConfig,
+    threads: usize,
+) -> Result<Vec<LocusCall>, String> {
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(threads.max(1))
+        .build()
+        .map_err(|e| format!("failed building Rayon thread pool: {e}"))?;
+
+    let inputs: Vec<LocusHarvestInput<'_>> = (0..ds.loci.len())
+        .map(|i| LocusHarvestInput {
+            locus: &ds.loci[i],
+            ref_ctx: &ds.ref_contexts[i],
+            reads: &ds.locus_reads[i],
+        })
+        .collect();
+
+    Ok(pool.install(|| {
+        let allocs = deconvolve_global_irr_pool(&inputs, cfg, &ds.global_irr_pool);
+        let eta = ds.global_irr_pool.capture_efficiency.clamp(0.05, 1.0);
+        (0..inputs.len())
+            .into_par_iter()
+            .map(|i| genotype_locus_with_irr_alloc(inputs[i], cfg, &allocs[i], eta))
+            .collect()
+    }))
+}
+
+fn run_call<W: Write>(args: &CallArgs, stdout_sink: &mut W) -> Result<(), String> {
+    let fasta = IndexedFasta::open(&args.reference).map_err(|e| {
+        format!(
+            "failed opening reference '{}': {e}",
+            args.reference.display()
+        )
+    })?;
+    let raw_loci = load_combined_catalog(
+        args.packs.as_deref(),
+        args.catalog.as_deref(),
+        args.catalog_format,
+        &args.build,
+    )?;
+
+    let ds = if let Some(ref bam_path) = args.bam {
+        harvest_bam_loci(bam_path, &fasta, &raw_loci, args.tech)
+            .map_err(|e| format!("BAM harvest failed on '{}': {e}", bam_path.display()))?
+    } else if let Some(ref fq1) = args.fastq {
+        harvest_fastq_loci(fq1, args.fastq2.as_deref(), &fasta, &raw_loci, args.tech)
+            .map_err(|e| format!("FASTQ harvest failed on '{}': {e}", fq1.display()))?
+    } else {
+        return Err("missing input reads".to_owned());
+    };
+
+    let sex = match args.sex {
+        SexArg::Auto => ds.inferred_sex,
+        SexArg::Fixed(k) => k,
+    };
+    let cfg = GenotypeConfig {
+        tech: args.tech,
+        assay: args.assay,
+        pcr: args.pcr,
+        sex,
+        seed: args.seed,
+    };
+    let sample_name = args.sample.as_deref().unwrap_or(&ds.sample_name);
+    let calls = genotype_dataset_parallel(&ds, &cfg, args.threads)?;
+    emit_call_outputs(args, sample_name, &ds.contigs, &calls, stdout_sink)
+}
+
+fn emit_call_outputs<W: Write>(
+    args: &CallArgs,
+    sample_name: &str,
+    contigs: &[(String, u64)],
+    calls: &[LocusCall],
+    stdout_sink: &mut W,
+) -> Result<(), String> {
+    if let Some(ref vcf_path) = args.vcf_out {
+        let file = File::create(vcf_path)
+            .map_err(|e| format!("failed creating VCF '{}': {e}", vcf_path.display()))?;
+        let mut bw = BufWriter::with_capacity(OUT_BUF_BYTES, file);
+        write_vcf(&mut bw, sample_name, contigs, calls).map_err(|e| e.to_string())?;
+        bw.flush().map_err(|e| e.to_string())?;
+    } else {
+        let mut bw = BufWriter::with_capacity(OUT_BUF_BYTES, stdout_sink);
+        write_vcf(&mut bw, sample_name, contigs, calls).map_err(|e| e.to_string())?;
+        bw.flush().map_err(|e| e.to_string())?;
+    }
+
+    if let Some(ref json_path) = args.json_out {
+        let file = File::create(json_path)
+            .map_err(|e| format!("failed creating JSON '{}': {e}", json_path.display()))?;
+        let mut bw = BufWriter::with_capacity(OUT_BUF_BYTES, file);
+        write_json_report(&mut bw, sample_name, calls).map_err(|e| e.to_string())?;
+        bw.flush().map_err(|e| e.to_string())?;
+    }
+
+    if let Some(ref tsv_path) = args.tsv_out {
+        let file = File::create(tsv_path)
+            .map_err(|e| format!("failed creating TSV '{}': {e}", tsv_path.display()))?;
+        let mut bw = BufWriter::with_capacity(OUT_BUF_BYTES, file);
+        write_tsv_report(&mut bw, sample_name, contigs, calls).map_err(|e| e.to_string())?;
+        bw.flush().map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+fn run_profile<W: Write>(args: &ProfileArgs, stdout_sink: &mut W) -> Result<(), String> {
+    let _ = args.threads;
+    if let Some(ref ref_path) = args.reference {
+        let _ = IndexedFasta::open(ref_path)
+            .map_err(|e| format!("failed opening reference '{}': {e}", ref_path.display()))?;
+    }
+    let prof = profile_bam_file(&args.bam)
+        .map_err(|e| format!("BAM profiling failed on '{}': {e}", args.bam.display()))?;
+    if let Some(ref out_path) = args.out {
+        let file = File::create(out_path)
+            .map_err(|e| format!("failed creating '{}': {e}", out_path.display()))?;
+        let mut bw = BufWriter::with_capacity(OUT_BUF_BYTES, file);
+        write_profile_tsv(&mut bw, &prof).map_err(|e| e.to_string())?;
+        bw.flush().map_err(|e| e.to_string())
+    } else {
+        let mut bw = BufWriter::with_capacity(OUT_BUF_BYTES, stdout_sink);
+        write_profile_tsv(&mut bw, &prof).map_err(|e| e.to_string())?;
+        bw.flush().map_err(|e| e.to_string())
+    }
+}
+
+fn run_validate_catalog<W: Write>(
+    args: &ValidateCatalogArgs,
+    stdout_sink: &mut W,
+) -> Result<(), String> {
+    let loci = load_combined_catalog(
+        args.packs.as_deref(),
+        args.catalog.as_deref(),
+        args.catalog_format,
+        &args.build,
+    )?;
+    let fasta = match &args.reference {
+        Some(p) => Some(
+            IndexedFasta::open(p)
+                .map_err(|e| format!("failed opening reference '{}': {e}", p.display()))?,
+        ),
+        None => None,
+    };
+    if let Some(ref fa) = fasta {
+        for loc in &loci {
+            resolve_locus_and_context(loc, fa, TechMode::ShortRead)
+                .map_err(|e| format!("reference validation failed for locus '{}': {e}", loc.id))?;
+        }
+    }
+
+    if let Some(ref out_path) = args.out {
+        let file = File::create(out_path)
+            .map_err(|e| format!("failed creating '{}': {e}", out_path.display()))?;
+        let mut bw = BufWriter::with_capacity(OUT_BUF_BYTES, file);
+        write_catalog_summary(&mut bw, &loci)
+    } else {
+        let mut bw = BufWriter::with_capacity(OUT_BUF_BYTES, stdout_sink);
+        write_catalog_summary(&mut bw, &loci)
+    }
+}
+
+fn write_catalog_summary<W: Write>(writer: &mut W, loci: &[LocusSpec]) -> Result<(), String> {
+    writeln!(
+        writer,
+        "locus_id\tchrom\tstart0\tend\tbranches\tvariants\tmotifs\tstruc"
+    )
+    .map_err(|e| e.to_string())?;
+    for loc in loci {
+        let motifs = loc
+            .motifs_ref_oriented
+            .iter()
+            .map(|m| String::from_utf8_lossy(m).into_owned())
+            .collect::<Vec<_>>()
+            .join(",");
+        writeln!(
+            writer,
+            "{}\t{}\t{}\t{}\t{}\t{}\t{motifs}\t{}",
+            loc.id,
+            loc.chrom,
+            loc.start0,
+            loc.end,
+            loc.branches.len(),
+            loc.variants.len(),
+            loc.struc_summary,
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    writer.flush().map_err(|e| e.to_string())
+}

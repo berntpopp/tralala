@@ -1,0 +1,490 @@
+//! Deterministic `VCFv4.2` and structured `JSON` serializers (`Opus I6` & `Opus M7`).
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::io::Write;
+
+use serde::Serialize;
+
+use crate::automaton::FrameshiftCall;
+use crate::error::CoreError;
+use crate::genotype::{CalledAllele, EvidenceCounts, LocusCall, sort_coupled_alleles};
+
+const VCF_FORMAT_KEYS: &str = "GT:AL:MC:REPCN:REPCI:GQ:AP:SOM_SD:METH:FS";
+
+fn io_to_core(err: &std::io::Error) -> CoreError {
+    CoreError::Serialization(err.to_string())
+}
+
+fn sorted_call_indices(calls: &[LocusCall], contigs: &[(String, u64)]) -> Vec<usize> {
+    let mut contig_rank: BTreeMap<&str, usize> = BTreeMap::new();
+    for (idx, (name, _)) in contigs.iter().enumerate() {
+        contig_rank.entry(name.as_str()).or_insert(idx);
+    }
+    let mut order: Vec<usize> = (0..calls.len()).collect();
+    order.sort_by(|&ia, &ib| {
+        let a = &calls[ia];
+        let b = &calls[ib];
+        let ra = contig_rank
+            .get(a.chrom.as_str())
+            .copied()
+            .unwrap_or(usize::MAX);
+        let rb = contig_rank
+            .get(b.chrom.as_str())
+            .copied()
+            .unwrap_or(usize::MAX);
+        ra.cmp(&rb)
+            .then_with(|| a.chrom.cmp(&b.chrom))
+            .then_with(|| a.pos_1based.cmp(&b.pos_1based))
+            .then_with(|| a.locus_id.cmp(&b.locus_id))
+    });
+    order
+}
+
+fn collect_symbolic_str_counts(calls: &[LocusCall]) -> BTreeSet<u32> {
+    let mut counts = BTreeSet::new();
+    for call in calls {
+        if call.ploidy == 0 {
+            continue;
+        }
+        for allele in &call.alleles {
+            let needs_symbolic = match &allele.alt_seq {
+                None => true,
+                Some(body) => !call.has_pad_base && body.is_empty(),
+            };
+            if needs_symbolic {
+                counts.insert(allele.repcn);
+            }
+        }
+    }
+    counts
+}
+
+fn write_vcf_header<W: Write>(
+    writer: &mut W,
+    sample_name: &str,
+    contigs: &[(String, u64)],
+    sym_counts: &BTreeSet<u32>,
+) -> Result<(), CoreError> {
+    writeln!(writer, "##fileformat=VCFv4.2").map_err(|e| io_to_core(&e))?;
+    writeln!(writer, "##source=tralala-v{}", crate::VERSION).map_err(|e| io_to_core(&e))?;
+    for (name, len) in contigs {
+        writeln!(writer, "##contig=<ID={name},length={len}>").map_err(|e| io_to_core(&e))?;
+    }
+    for &n in sym_counts {
+        writeln!(
+            writer,
+            "##ALT=<ID=STR{n},Description=\"Tandem repeat of {n} units\">"
+        )
+        .map_err(|e| io_to_core(&e))?;
+    }
+    write_vcf_meta_definitions(writer)?;
+    writeln!(
+        writer,
+        "#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\t{sample_name}"
+    )
+    .map_err(|e| io_to_core(&e))
+}
+
+fn write_vcf_meta_definitions<W: Write>(writer: &mut W) -> Result<(), CoreError> {
+    const META: &[&str] = &[
+        "##INFO=<ID=TRID,Number=1,Type=String,Description=\"Tandem repeat locus identifier\">",
+        "##INFO=<ID=END,Number=1,Type=Integer,Description=\"End position of reference repeat\">",
+        "##INFO=<ID=MOTIFS,Number=.,Type=String,Description=\"Reference-oriented repeat motifs\">",
+        "##INFO=<ID=STRUC,Number=1,Type=String,Description=\"Repeat structure summary\">",
+        "##INFO=<ID=CLASS,Number=.,Type=String,Description=\"Structural branch ID per allele\">",
+        "##INFO=<ID=BIALLELIC_RIDGE,Number=0,Type=Flag,Description=\"Supra-fragment sum ridge\">",
+        "##INFO=<ID=FS_VAR,Number=1,Type=String,Description=\"Detected VNTR frameshift variant\">",
+        "##FORMAT=<ID=GT,Number=1,Type=String,Description=\"Genotype\">",
+        "##FORMAT=<ID=AL,Number=.,Type=Integer,Description=\"Allele repeat lengths in bp\">",
+        "##FORMAT=<ID=MC,Number=.,Type=String,Description=\"Per-motif unit counts per allele\">",
+        "##FORMAT=<ID=REPCN,Number=1,Type=String,Description=\"Clinical repeat copy counts\">",
+        "##FORMAT=<ID=REPCI,Number=1,Type=String,Description=\"95% HPD repeat copy intervals\">",
+        "##FORMAT=<ID=GQ,Number=1,Type=Integer,Description=\"Genotype quality\">",
+        "##FORMAT=<ID=AP,Number=.,Type=Float,Description=\"Allele sequence purity\">",
+        "##FORMAT=<ID=SOM_SD,Number=.,Type=Float,Description=\"Somatic mosaicism SD in units\">",
+        "##FORMAT=<ID=METH,Number=.,Type=Float,Description=\"Mean haplotype CpG methylation\">",
+        "##FORMAT=<ID=FS,Number=1,Type=String,Description=\"Frameshift variant|mut|wt counts\">",
+    ];
+    for line in META {
+        writeln!(writer, "{line}").map_err(|e| io_to_core(&e))?;
+    }
+    Ok(())
+}
+
+fn sanitize_vcf_token(raw: &str) -> String {
+    raw.chars()
+        .map(|ch| match ch {
+            ';' | '\t' | '\n' | '\r' | ' ' => '_',
+            other => other,
+        })
+        .collect()
+}
+
+fn build_alleles_and_gt(call: &LocusCall, alleles: &[CalledAllele]) -> (String, String) {
+    let ref_str = String::from_utf8_lossy(&call.ref_bases);
+    let mut alts: Vec<String> = Vec::new();
+    let mut gt_parts: Vec<String> = Vec::with_capacity(alleles.len());
+
+    for a in alleles {
+        let candidate = match &a.alt_seq {
+            Some(body) if call.has_pad_base && !call.ref_bases.is_empty() => {
+                let mut full = Vec::with_capacity(1 + body.len());
+                full.push(call.ref_bases[0]);
+                full.extend_from_slice(body);
+                String::from_utf8_lossy(&full).into_owned()
+            }
+            Some(body) if !body.is_empty() => String::from_utf8_lossy(body).into_owned(),
+            _ => format!("<STR{}>", a.repcn),
+        };
+        if candidate == ref_str.as_ref() {
+            gt_parts.push("0".to_owned());
+        } else if let Some(pos) = alts.iter().position(|x| x == &candidate) {
+            gt_parts.push((pos + 1).to_string());
+        } else {
+            alts.push(candidate);
+            gt_parts.push(alts.len().to_string());
+        }
+    }
+    let alt_col = if alts.is_empty() {
+        ".".to_owned()
+    } else {
+        alts.join(",")
+    };
+    (alt_col, gt_parts.join("/"))
+}
+
+fn format_optional_floats<F>(alleles: &[CalledAllele], decimals: usize, proj: F) -> String
+where
+    F: Fn(&CalledAllele) -> Option<f64>,
+{
+    if alleles.iter().all(|a| proj(a).is_none()) {
+        return ".".to_owned();
+    }
+    alleles
+        .iter()
+        .map(|a| proj(a).map_or_else(|| ".".to_owned(), |v| format!("{v:.decimals$}")))
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+fn build_info_field(call: &LocusCall, alleles: &[CalledAllele]) -> String {
+    let motifs = if call.motifs_ref.is_empty() {
+        "N".to_owned()
+    } else {
+        call.motifs_ref
+            .iter()
+            .map(|m| String::from_utf8_lossy(m).into_owned())
+            .collect::<Vec<_>>()
+            .join(",")
+    };
+    let struc = sanitize_vcf_token(&call.struc);
+    let mut info = format!(
+        "TRID={};END={};MOTIFS={motifs};STRUC={struc}",
+        sanitize_vcf_token(&call.locus_id),
+        call.end_1based
+    );
+    if !alleles.is_empty() {
+        let classes = alleles
+            .iter()
+            .map(|a| sanitize_vcf_token(&a.branch_id))
+            .collect::<Vec<_>>()
+            .join(",");
+        info.push_str(";CLASS=");
+        info.push_str(&classes);
+    }
+    if call.biallelic_ridge {
+        info.push_str(";BIALLELIC_RIDGE");
+    }
+    if let Some(fs) = &call.frameshift {
+        info.push_str(";FS_VAR=");
+        info.push_str(&sanitize_vcf_token(&fs.variant_name));
+    }
+    info
+}
+
+fn build_sample_field(call: &LocusCall, alleles: &[CalledAllele], gt: &str) -> String {
+    let al = alleles
+        .iter()
+        .map(|a| a.allele_bp.to_string())
+        .collect::<Vec<_>>()
+        .join(",");
+    let mc = alleles
+        .iter()
+        .map(|a| {
+            if a.motif_counts.is_empty() {
+                a.repcn.to_string()
+            } else {
+                a.motif_counts
+                    .iter()
+                    .map(u32::to_string)
+                    .collect::<Vec<_>>()
+                    .join("_")
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(",");
+    let copy_str = alleles
+        .iter()
+        .map(|a| a.repcn.to_string())
+        .collect::<Vec<_>>()
+        .join("/");
+    let ci_str = alleles
+        .iter()
+        .map(|a| format!("{}-{}", a.ci_lo.min(a.repcn), a.ci_hi.max(a.repcn)))
+        .collect::<Vec<_>>()
+        .join("/");
+    let gq = call.gq.min(99);
+    let ap = format_optional_floats(alleles, 3, |a| a.purity);
+    let som_sd = format_optional_floats(alleles, 2, |a| a.somatic_sd);
+    let meth = format_optional_floats(alleles, 3, |a| a.cpg_meth);
+    let fs = call
+        .frameshift
+        .as_ref()
+        .map_or_else(|| ".".to_owned(), FrameshiftCall::format_vcf_fs);
+    format!("{gt}:{al}:{mc}:{copy_str}:{ci_str}:{gq}:{ap}:{som_sd}:{meth}:{fs}")
+}
+
+/// Writes sorted, deterministic `VCFv4.2` records (`bench.py` drop-in compatible) into `writer`.
+pub fn write_vcf<W: Write>(
+    writer: &mut W,
+    sample_name: &str,
+    contigs: &[(String, u64)],
+    calls: &[LocusCall],
+) -> Result<(), CoreError> {
+    let sym_counts = collect_symbolic_str_counts(calls);
+    write_vcf_header(writer, sample_name, contigs, &sym_counts)?;
+    let order = sorted_call_indices(calls, contigs);
+
+    for idx in order {
+        let call = &calls[idx];
+        let ref_col = if call.ref_bases.is_empty() {
+            "N".to_owned()
+        } else {
+            String::from_utf8_lossy(&call.ref_bases).into_owned()
+        };
+        if call.ploidy == 0 || call.alleles.is_empty() {
+            let info = build_info_field(call, &[]);
+            writeln!(
+                writer,
+                "{}\t{}\t{}\t{ref_col}\t.\t.\tPASS\t{info}\t{VCF_FORMAT_KEYS}\t.:.:.:.:.:.:.:.:.:.",
+                call.chrom, call.pos_1based, call.locus_id
+            )
+            .map_err(|e| io_to_core(&e))?;
+            continue;
+        }
+        let mut sorted_alleles = call.alleles.clone();
+        sort_coupled_alleles(&mut sorted_alleles);
+        let (alt_col, gt) = build_alleles_and_gt(call, &sorted_alleles);
+        let info = build_info_field(call, &sorted_alleles);
+        let sample = build_sample_field(call, &sorted_alleles, &gt);
+        writeln!(
+            writer,
+            "{}\t{}\t{}\t{ref_col}\t{alt_col}\t.\tPASS\t{info}\t{VCF_FORMAT_KEYS}\t{sample}",
+            call.chrom, call.pos_1based, call.locus_id
+        )
+        .map_err(|e| io_to_core(&e))?;
+    }
+    Ok(())
+}
+
+#[derive(Serialize)]
+struct JsonAlleleView<'a> {
+    repcn: u32,
+    ci_lo: u32,
+    ci_hi: u32,
+    allele_bp: u32,
+    motif_counts: &'a [u32],
+    branch_id: &'a str,
+    alt_seq: Option<String>,
+    purity: Option<f64>,
+    somatic_sd: Option<f64>,
+    cpg_meth: Option<f64>,
+}
+
+#[derive(Serialize)]
+struct JsonLocusView<'a> {
+    locus_id: &'a str,
+    chrom: &'a str,
+    pos_1based: u64,
+    end_1based: u64,
+    ref_bases: String,
+    motifs: Vec<String>,
+    struc: &'a str,
+    ploidy: usize,
+    gq: u32,
+    biallelic_ridge: bool,
+    alleles: Vec<JsonAlleleView<'a>>,
+    frameshift: &'a Option<FrameshiftCall>,
+    read_counts: EvidenceCounts,
+}
+
+#[derive(Serialize)]
+struct JsonSampleReport<'a> {
+    version: &'static str,
+    sample: &'a str,
+    loci: Vec<JsonLocusView<'a>>,
+}
+
+/// Writes a human-readable structured `JSON` diagnostic report for `calls` into `writer`.
+pub fn write_json_report<W: Write>(
+    writer: &mut W,
+    sample_name: &str,
+    calls: &[LocusCall],
+) -> Result<(), CoreError> {
+    let order = sorted_call_indices(calls, &[]);
+    let mut loci_views = Vec::with_capacity(calls.len());
+    for idx in order {
+        let c = &calls[idx];
+        let alleles = c
+            .alleles
+            .iter()
+            .map(|a| JsonAlleleView {
+                repcn: a.repcn,
+                ci_lo: a.ci_lo,
+                ci_hi: a.ci_hi,
+                allele_bp: a.allele_bp,
+                motif_counts: &a.motif_counts,
+                branch_id: &a.branch_id,
+                alt_seq: a
+                    .alt_seq
+                    .as_ref()
+                    .map(|s| String::from_utf8_lossy(s).into_owned()),
+                purity: a.purity,
+                somatic_sd: a.somatic_sd,
+                cpg_meth: a.cpg_meth,
+            })
+            .collect();
+        loci_views.push(JsonLocusView {
+            locus_id: &c.locus_id,
+            chrom: &c.chrom,
+            pos_1based: c.pos_1based,
+            end_1based: c.end_1based,
+            ref_bases: String::from_utf8_lossy(&c.ref_bases).into_owned(),
+            motifs: c
+                .motifs_ref
+                .iter()
+                .map(|m| String::from_utf8_lossy(m).into_owned())
+                .collect(),
+            struc: &c.struc,
+            ploidy: c.ploidy,
+            gq: c.gq,
+            biallelic_ridge: c.biallelic_ridge,
+            alleles,
+            frameshift: &c.frameshift,
+            read_counts: c.read_counts,
+        });
+    }
+    let report = JsonSampleReport {
+        version: crate::VERSION,
+        sample: sample_name,
+        loci: loci_views,
+    };
+    serde_json::to_writer_pretty(&mut *writer, &report)
+        .map_err(|e| CoreError::Serialization(e.to_string()))?;
+    writeln!(writer).map_err(|e| io_to_core(&e))
+}
+
+const TSV_HEADER: &str = "sample\tlocus\tchrom\tpos\tend\tmotifs\tploidy\tgt\trepcn\trepci\tal_bp\tmc\tclass\tgq\tridge\tfs\tenclosing\tspanning\tanchored_irr\tpaired_irr\tcensored_long";
+
+/// Writes a deterministic per-locus summary `TSV` table into `writer`.
+pub fn write_tsv_report<W: Write>(
+    writer: &mut W,
+    sample_name: &str,
+    contigs: &[(String, u64)],
+    calls: &[LocusCall],
+) -> Result<(), CoreError> {
+    writeln!(writer, "{TSV_HEADER}").map_err(|e| io_to_core(&e))?;
+    let order = sorted_call_indices(calls, contigs);
+    for idx in order {
+        let call = &calls[idx];
+        let motifs = if call.motifs_ref.is_empty() {
+            "N".to_owned()
+        } else {
+            call.motifs_ref
+                .iter()
+                .map(|m| String::from_utf8_lossy(m).into_owned())
+                .collect::<Vec<_>>()
+                .join(",")
+        };
+        let mut alleles = call.alleles.clone();
+        sort_coupled_alleles(&mut alleles);
+        let (_, gt, copy_str, ci_str, al_bp, mc, classes) = format_tsv_alleles(call, &alleles);
+        let fs = call
+            .frameshift
+            .as_ref()
+            .map_or_else(|| ".".to_owned(), FrameshiftCall::format_vcf_fs);
+        let rc = &call.read_counts;
+        writeln!(
+            writer,
+            "{sample_name}\t{}\t{}\t{}\t{}\t{motifs}\t{}\t{gt}\t{copy_str}\t{ci_str}\t{al_bp}\t{mc}\t{classes}\t{}\t{}\t{fs}\t{}\t{}\t{}\t{}\t{}",
+            call.locus_id,
+            call.chrom,
+            call.pos_1based,
+            call.end_1based,
+            call.ploidy,
+            call.gq.min(99),
+            u8::from(call.biallelic_ridge),
+            rc.enclosing,
+            rc.spanning_pairs,
+            rc.anchored_irr,
+            rc.paired_irr,
+            rc.censored_long,
+        )
+        .map_err(|e| io_to_core(&e))?;
+    }
+    Ok(())
+}
+
+type TsvAlleleCols = (String, String, String, String, String, String, String);
+
+fn format_tsv_alleles(call: &LocusCall, alleles: &[CalledAllele]) -> TsvAlleleCols {
+    if call.ploidy == 0 || alleles.is_empty() {
+        let d = ".".to_owned();
+        return (
+            d.clone(),
+            d.clone(),
+            d.clone(),
+            d.clone(),
+            d.clone(),
+            d.clone(),
+            d,
+        );
+    }
+    let (alt, gt) = build_alleles_and_gt(call, alleles);
+    let copy_str = alleles
+        .iter()
+        .map(|a| a.repcn.to_string())
+        .collect::<Vec<_>>()
+        .join("/");
+    let ci_str = alleles
+        .iter()
+        .map(|a| format!("{}-{}", a.ci_lo.min(a.repcn), a.ci_hi.max(a.repcn)))
+        .collect::<Vec<_>>()
+        .join("/");
+    let al_bp = alleles
+        .iter()
+        .map(|a| a.allele_bp.to_string())
+        .collect::<Vec<_>>()
+        .join(",");
+    let mc = alleles
+        .iter()
+        .map(|a| {
+            if a.motif_counts.is_empty() {
+                a.repcn.to_string()
+            } else {
+                a.motif_counts
+                    .iter()
+                    .map(u32::to_string)
+                    .collect::<Vec<_>>()
+                    .join("_")
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(",");
+    let classes = alleles
+        .iter()
+        .map(|a| a.branch_id.as_str())
+        .collect::<Vec<_>>()
+        .join(",");
+    (alt, gt, copy_str, ci_str, al_bp, mc, classes)
+}

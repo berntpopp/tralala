@@ -1,0 +1,245 @@
+//! `BamRecord` to OS-free `RawReadRecord` conversion, karyotype inference, and `FASTA` context loading.
+
+use tralala_core::catalog::{CompiledSegment, Karyotype, LocusSpec};
+use tralala_core::genotype::{LocusRefContext, RawReadRecord, TechMode};
+use tralala_core::num::u64_to_f64;
+
+use crate::bai::BamIndex;
+use crate::bam::{BamHeader, BamRecord, CigarKind, CigarOp};
+use crate::error::IoError;
+use crate::fasta::IndexedFasta;
+
+const DEFAULT_MISSING_QUAL: u8 = 30;
+const SHORT_FLANK_MAX_BP: u64 = 3_000;
+const LONG_FLANK_DEFAULT_BP: u64 = 20_000;
+
+fn leading_soft_clip(cigar: &[CigarOp]) -> u32 {
+    for &op in cigar {
+        match op.kind() {
+            CigarKind::HardClip | CigarKind::Pad => {}
+            CigarKind::SoftClip => return op.len(),
+            _ => return 0,
+        }
+    }
+    0
+}
+
+fn trailing_soft_clip(cigar: &[CigarOp]) -> u32 {
+    for &op in cigar.iter().rev() {
+        match op.kind() {
+            CigarKind::HardClip | CigarKind::Pad => {}
+            CigarKind::SoftClip => return op.len(),
+            _ => return 0,
+        }
+    }
+    0
+}
+
+fn sanitize_qual_bytes(raw_qual: &[u8], seq_len: usize) -> Vec<u8> {
+    if raw_qual.len() != seq_len || raw_qual.first() == Some(&0xFF) {
+        return vec![DEFAULT_MISSING_QUAL; seq_len];
+    }
+    raw_qual
+        .iter()
+        .map(|&q| if q > 93 { DEFAULT_MISSING_QUAL } else { q })
+        .collect()
+}
+
+/// Converts a decoded [`BamRecord`] into a clean-room [`RawReadRecord`] (`Opus I10`).
+///
+/// Never inspects simulator `tll:` read-name prefixes; `qname` is retained solely for
+/// mate pairing, deterministic tie-breaking, and strict 7-field `Casava` optical coordinates.
+#[must_use]
+pub fn bam_record_to_raw(rec: &BamRecord) -> RawReadRecord {
+    let pos0 = i64::from(rec.pos0);
+    let end0 = if rec.ref_id < 0 || rec.pos0 < 0 {
+        -1
+    } else {
+        i64::try_from(rec.reference_end0()).unwrap_or(pos0 + 1)
+    };
+    let illumina_coords = rec.illumina_coords().map(|fc| {
+        (
+            u32::from(fc.lane),
+            fc.tile,
+            i64::from(fc.x),
+            i64::from(fc.y),
+        )
+    });
+
+    RawReadRecord {
+        qname: rec.qname.clone(),
+        seq: rec.seq.clone(),
+        qual: sanitize_qual_bytes(&rec.qual, rec.seq.len()),
+        ref_id: rec.ref_id,
+        pos0,
+        end0,
+        mapq: rec.mapq,
+        flag: rec.flag,
+        next_ref_id: rec.next_ref_id,
+        next_pos0: i64::from(rec.next_pos0),
+        tlen: rec.tlen,
+        hp: rec.hp,
+        rq: rec.rq,
+        cpg_meth: rec.mean_cpg_methylation,
+        has_sa: rec.has_sa,
+        lead_soft_clip: leading_soft_clip(&rec.cigar),
+        trail_soft_clip: trailing_soft_clip(&rec.cigar),
+        cigar_ops: rec.cigar.iter().map(|op| op.raw()).collect(),
+        illumina_coords,
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ContigRole {
+    Autosome,
+    ChrX,
+    ChrY,
+    Other,
+}
+
+fn classify_contig_name(name: &str) -> ContigRole {
+    let stripped = name.strip_prefix("chr").unwrap_or(name);
+    if stripped.eq_ignore_ascii_case("X") {
+        return ContigRole::ChrX;
+    }
+    if stripped.eq_ignore_ascii_case("Y") {
+        return ContigRole::ChrY;
+    }
+    if let Ok(num) = stripped.parse::<u8>()
+        && (1..=22).contains(&num)
+    {
+        return ContigRole::Autosome;
+    }
+    ContigRole::Other
+}
+
+fn karyotype_from_sex_ratios(
+    auto_bp: u64,
+    auto_reads: u64,
+    x_pair: (u64, u64),
+    y_pair: (u64, u64),
+) -> Karyotype {
+    if auto_bp == 0 || auto_reads < 50 {
+        return Karyotype::Xx;
+    }
+    let (x_bp, x_reads) = x_pair;
+    let (y_bp, y_reads) = y_pair;
+    if x_reads == 0 && y_reads == 0 {
+        return Karyotype::Xx;
+    }
+    let auto_dens = u64_to_f64(auto_reads) / u64_to_f64(auto_bp);
+    if auto_dens <= 0.0 {
+        return Karyotype::Xx;
+    }
+    let x_copies = if x_bp > 0 {
+        2.0 * (u64_to_f64(x_reads) / u64_to_f64(x_bp)) / auto_dens
+    } else {
+        2.0
+    };
+    let y_copies = if y_bp > 0 {
+        2.0 * (u64_to_f64(y_reads) / u64_to_f64(y_bp)) / auto_dens
+    } else {
+        0.0
+    };
+    if y_copies >= 0.35 {
+        if y_copies >= 1.45 {
+            Karyotype::Xyy
+        } else if x_copies >= 1.45 {
+            Karyotype::Xxy
+        } else {
+            Karyotype::Xy
+        }
+    } else if x_copies < 1.35 {
+        Karyotype::X0
+    } else if x_copies >= 2.55 {
+        Karyotype::Xxx
+    } else {
+        Karyotype::Xx
+    }
+}
+
+/// Infers sample sex karyotype from `.bai`/`.csi` per-contig mapped read counts (`Opus` sex ploidy),
+/// falling back cleanly to [`Karyotype::Xx`] on region-only or single-contig `BAM`s.
+#[must_use]
+pub fn infer_sex_from_index(header: &BamHeader, index: &BamIndex) -> Karyotype {
+    let mut auto_bp = 0_u64;
+    let mut auto_reads = 0_u64;
+    let mut x_bp = 0_u64;
+    let mut x_reads = 0_u64;
+    let mut y_bp = 0_u64;
+    let mut y_reads = 0_u64;
+
+    for (ref_id, contig) in header.contigs().iter().enumerate() {
+        let Some(meta) = index.ref_metadata(ref_id) else {
+            continue;
+        };
+        if meta.mapped_count == 0 {
+            continue;
+        }
+        match classify_contig_name(&contig.name) {
+            ContigRole::Autosome => {
+                auto_bp += contig.len;
+                auto_reads += meta.mapped_count;
+            }
+            ContigRole::ChrX => {
+                x_bp += contig.len;
+                x_reads += meta.mapped_count;
+            }
+            ContigRole::ChrY => {
+                y_bp += contig.len;
+                y_reads += meta.mapped_count;
+            }
+            ContigRole::Other => {}
+        }
+    }
+    karyotype_from_sex_ratios(auto_bp, auto_reads, (x_bp, x_reads), (y_bp, y_reads))
+}
+
+/// Resolves any unpopulated `ReferenceGap` segments in `locus` and extracts its clamped
+/// reference flank window [`LocusRefContext`] via `pread` on `fasta`.
+pub fn resolve_locus_and_context(
+    locus: &LocusSpec,
+    fasta: &IndexedFasta,
+    tech_hint: TechMode,
+) -> Result<(LocusSpec, LocusRefContext), IoError> {
+    let contig_len = fasta
+        .contig_len(&locus.chrom)
+        .ok_or_else(|| IoError::MissingContig(locus.chrom.clone()))?;
+    if locus.end > contig_len {
+        return Err(IoError::RangeOutOfBounds {
+            contig: locus.chrom.clone(),
+            start0: locus.start0,
+            end: locus.end,
+            contig_len,
+        });
+    }
+
+    let mut resolved = locus.clone();
+    for branch in &mut resolved.branches {
+        for seg in &mut branch.segments {
+            if let CompiledSegment::ReferenceGap {
+                start0,
+                end,
+                resolved_seq,
+                ..
+            } = seg
+                && resolved_seq.is_empty()
+                && *start0 < *end
+            {
+                *resolved_seq = fasta.fetch_slice(&resolved.chrom, *start0, *end)?;
+            }
+        }
+    }
+
+    let target_flank = match tech_hint {
+        TechMode::ShortRead => resolved.flank_bp.clamp(1_000, SHORT_FLANK_MAX_BP),
+        TechMode::Auto | TechMode::HiFi | TechMode::Ont | TechMode::Clr => {
+            resolved.flank_bp.max(LONG_FLANK_DEFAULT_BP)
+        }
+    };
+    let win_start0 = resolved.start0.saturating_sub(target_flank);
+    let win_end0 = resolved.end.saturating_add(target_flank).min(contig_len);
+    let ref_window = fasta.fetch_slice(&resolved.chrom, win_start0, win_end0)?;
+    let ref_ctx = LocusRefContext::from_window(&resolved, win_start0, &ref_window)?;
+    Ok((resolved, ref_ctx))
+}
