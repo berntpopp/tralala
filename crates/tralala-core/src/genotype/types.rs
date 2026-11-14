@@ -1,0 +1,525 @@
+//! OS-free read records, assay configuration enums, and coupled genotype output structures.
+
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+
+use crate::automaton::FrameshiftCall;
+use crate::catalog::{Karyotype, LocusSpec};
+use crate::error::CoreError;
+use crate::num::{u32_to_f64, usize_to_f64};
+use crate::seq::normalize_base;
+
+/// Sequencing chemistry / platform mode (`--tech`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum TechMode {
+    /// Auto-detect from read lengths, paired flags, `rq`, and base qualities.
+    #[default]
+    Auto,
+    /// Short-read paired or single-end (`Illumina`, Element, Ultima).
+    ShortRead,
+    /// `PacBio` `HiFi` (`CCS`) long reads.
+    HiFi,
+    /// Oxford Nanopore (`ONT`) long reads.
+    Ont,
+    /// `PacBio` `CLR` noisy continuous long reads.
+    Clr,
+}
+
+impl TechMode {
+    /// Returns `true` when resolved to a long-read chemistry (`HiFi`, `Ont`, or `Clr`).
+    #[inline]
+    #[must_use]
+    pub const fn is_long_read(self) -> bool {
+        matches!(self, Self::HiFi | Self::Ont | Self::Clr)
+    }
+}
+
+/// Library preparation / target-enrichment assay mode (`--assay`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum AssayMode {
+    /// Auto-detect fixed-end `Amplicon` / `Cas9` vs shotgun `Wgs`.
+    #[default]
+    Auto,
+    /// Whole-genome shotgun sequencing (`0x400` duplicates discarded).
+    Wgs,
+    /// Targeted `PCR` amplicon sequencing (`0x400` retained, length bias `alpha = 1.5e-4`).
+    Amplicon,
+    /// Hybridization capture / exome (`0x400` discarded, `PCR` stutter active).
+    Capture,
+    /// Amplification-free `Cas9` (`PureTarget` / `nCATS`) enrichment (`0x400` retained, `alpha = 0`).
+    Cas9,
+}
+
+/// Library `PCR` amplification regime (`--pcr`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum PcrMode {
+    /// Auto-detect from `AssayMode` and duplicate fraction.
+    #[default]
+    Auto,
+    /// `PCR`-free library (`theta_unit = 5e-4`, homopolymer floor `2e-4`).
+    PcrFree,
+    /// `PCR`-amplified library (`theta_unit = 4e-3`, homopolymer floor `1e-3`).
+    Pcr,
+}
+
+/// Caller configuration applied across catalog loci.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GenotypeConfig {
+    /// Requested or `Auto` sequencing platform.
+    pub tech: TechMode,
+    /// Requested or `Auto` library assay.
+    pub assay: AssayMode,
+    /// Requested or `Auto` `PCR` stutter regime.
+    pub pcr: PcrMode,
+    /// Sample sex-chromosome karyotype.
+    pub sex: Karyotype,
+    /// Deterministic master seed (`RNG_DOMAIN = "tralala-caller/1\0"`).
+    pub seed: u64,
+}
+
+impl Default for GenotypeConfig {
+    fn default() -> Self {
+        Self {
+            tech: TechMode::Auto,
+            assay: AssayMode::Auto,
+            pcr: PcrMode::Auto,
+            sex: Karyotype::Xx,
+            seed: 1,
+        }
+    }
+}
+
+/// Pure OS-free alignment or `FASTQ` read record (`Opus I10` clean-room blind to simulator `tll:` names).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct RawReadRecord {
+    /// Template molecule identifier (used **only** for mate pairing, tie-break sort, and `Casava` optical dedup).
+    pub qname: Vec<u8>,
+    /// Uppercase `ACGTN` sequence (`+` reference strand when mapped).
+    pub seq: Vec<u8>,
+    /// Per-base `Phred` quality scores (`0..=93`, length matching `seq`).
+    pub qual: Vec<u8>,
+    /// Reference contig ID (`-1` if unplaced / `FASTQ`).
+    pub ref_id: i32,
+    /// 0-based inclusive alignment start coordinate (`-1` if unplaced).
+    pub pos0: i64,
+    /// 0-based exclusive alignment end coordinate (`pos0 + max(1, cigar_ref_len)` when placed).
+    pub end0: i64,
+    /// `Phred`-scaled mapping quality (`0..=255`).
+    pub mapq: u8,
+    /// Bitwise `SAM` flags.
+    pub flag: u16,
+    /// Mate reference contig ID (`-1` if unavailable).
+    pub next_ref_id: i32,
+    /// Mate 0-based start coordinate (`-1` if unavailable).
+    pub next_pos0: i64,
+    /// Signed `BAM` template length (`TLEN`).
+    pub tlen: i32,
+    /// Haplotype phase tag (`HP:i` / `HP:C`), if present.
+    pub hp: Option<u8>,
+    /// `PacBio` `CCS` read quality (`rq:f`), if present.
+    pub rq: Option<f32>,
+    /// Mean `CpG` 5mC modification fraction in `[0.0, 1.0]`, if present.
+    pub cpg_meth: Option<f32>,
+    /// `true` when split-alignment tag `SA:Z` is present.
+    pub has_sa: bool,
+    /// Leading 5' soft-clip length on `seq`.
+    pub lead_soft_clip: u32,
+    /// Trailing 3' soft-clip length on `seq`.
+    pub trail_soft_clip: u32,
+    /// Compact `BAM` `CIGAR` words `(len << 4) | op_code` for coordinate projection & flank pileup.
+    pub cigar_ops: Vec<u32>,
+    /// Strict 7-field `Casava` optical coordinates `(lane, tile, x, y)` (`None` on `tll:` names).
+    pub illumina_coords: Option<(u32, u32, i64, i64)>,
+}
+
+impl RawReadRecord {
+    /// `0x1`: paired-end read template.
+    #[inline]
+    #[must_use]
+    pub const fn is_paired(&self) -> bool {
+        (self.flag & 0x1) != 0
+    }
+
+    /// `0x4`: segment unmapped.
+    #[inline]
+    #[must_use]
+    pub const fn is_unmapped(&self) -> bool {
+        (self.flag & 0x4) != 0
+    }
+
+    /// `0x8`: mate unmapped.
+    #[inline]
+    #[must_use]
+    pub const fn is_mate_unmapped(&self) -> bool {
+        (self.flag & 0x8) != 0
+    }
+
+    /// `0x10`: reverse-complemented alignment.
+    #[inline]
+    #[must_use]
+    pub const fn is_reverse(&self) -> bool {
+        (self.flag & 0x10) != 0
+    }
+
+    /// `0x20`: mate reverse-complemented.
+    #[inline]
+    #[must_use]
+    pub const fn is_mate_reverse(&self) -> bool {
+        (self.flag & 0x20) != 0
+    }
+
+    /// `0x40`: first segment in template (`R1`).
+    #[inline]
+    #[must_use]
+    pub const fn is_first_in_pair(&self) -> bool {
+        (self.flag & 0x40) != 0
+    }
+
+    /// `0x80`: second segment in template (`R2`).
+    #[inline]
+    #[must_use]
+    pub const fn is_second_in_pair(&self) -> bool {
+        (self.flag & 0x80) != 0
+    }
+
+    /// `0x100`: secondary alignment.
+    #[inline]
+    #[must_use]
+    pub const fn is_secondary(&self) -> bool {
+        (self.flag & 0x100) != 0
+    }
+
+    /// `0x200`: failed platform/vendor quality checks.
+    #[inline]
+    #[must_use]
+    pub const fn is_qc_fail(&self) -> bool {
+        (self.flag & 0x200) != 0
+    }
+
+    /// `0x400`: `PCR` or optical duplicate.
+    #[inline]
+    #[must_use]
+    pub const fn is_duplicate(&self) -> bool {
+        (self.flag & 0x400) != 0
+    }
+
+    /// `0x800`: supplementary / chimeric split alignment.
+    #[inline]
+    #[must_use]
+    pub const fn is_supplementary(&self) -> bool {
+        (self.flag & 0x800) != 0
+    }
+
+    /// Mean `Phred` base quality across `self.qual` (`30.0` fallback if empty).
+    #[must_use]
+    pub fn mean_qual(&self) -> f64 {
+        if self.qual.is_empty() {
+            return 30.0;
+        }
+        let sum: u32 = self.qual.iter().map(|&q| u32::from(q.min(93))).sum();
+        u32_to_f64(sum) / usize_to_f64(self.qual.len())
+    }
+
+    /// Projects a 0-based reference span `[ref_start0, ref_end0)` onto query indices `(q_start, q_end)`.
+    #[must_use]
+    pub fn project_ref_span_to_query(
+        &self,
+        ref_start0: u64,
+        ref_end0: u64,
+    ) -> Option<(usize, usize)> {
+        if self.is_unmapped() || self.cigar_ops.is_empty() || self.pos0 < 0 {
+            return None;
+        }
+        let mut r_cur = u64::try_from(self.pos0).ok()?;
+        let mut q_cur = 0_usize;
+        let mut q_beg: Option<usize> = (r_cur >= ref_start0).then_some(0);
+        let mut q_end: Option<usize> = None;
+
+        for &raw in &self.cigar_ops {
+            let len = (raw >> 4) as usize;
+            let op = raw & 0xF;
+            let consumes_r = matches!(op, 0 | 2 | 3 | 7 | 8);
+            let consumes_q = matches!(op, 0 | 1 | 4 | 7 | 8);
+            let r_next = if consumes_r {
+                r_cur + len as u64
+            } else {
+                r_cur
+            };
+            let q_next = if consumes_q { q_cur + len } else { q_cur };
+
+            if q_beg.is_none() && r_next >= ref_start0 {
+                let delta = usize::try_from(ref_start0.saturating_sub(r_cur)).unwrap_or(0);
+                q_beg = Some(if consumes_q {
+                    q_cur + delta.min(len)
+                } else {
+                    q_cur
+                });
+            }
+            if q_end.is_none() && r_next >= ref_end0 {
+                let delta = usize::try_from(ref_end0.saturating_sub(r_cur)).unwrap_or(0);
+                q_end = Some(if consumes_q {
+                    q_cur + delta.min(len)
+                } else {
+                    q_cur
+                });
+                break;
+            }
+            r_cur = r_next;
+            q_cur = q_next;
+        }
+        let qb = q_beg?;
+        let qe = q_end.unwrap_or(q_cur.min(self.seq.len()));
+        (qb <= qe && qe <= self.seq.len()).then_some((qb, qe))
+    }
+
+    /// Tallies `(small_ins_bp, small_del_bp, aligned_flank_bp)` from `cigar_ops` outside `[excl_start0, excl_end0)`.
+    #[must_use]
+    pub fn flank_small_indel_balance(&self, excl_start0: u64, excl_end0: u64) -> (u64, u64, u64) {
+        if self.is_unmapped() || self.pos0 < 0 {
+            return (0, 0, 0);
+        }
+        let mut r_cur = u64::try_from(self.pos0).unwrap_or(0);
+        let mut ins_bp = 0_u64;
+        let mut del_bp = 0_u64;
+        let mut ref_bp = 0_u64;
+        for &raw in &self.cigar_ops {
+            let len = u64::from(raw >> 4);
+            let op = raw & 0xF;
+            let in_flank = r_cur < excl_start0 || r_cur >= excl_end0;
+            match op {
+                0 | 7 | 8 => {
+                    if in_flank {
+                        ref_bp += len;
+                    }
+                    r_cur += len;
+                }
+                1 => {
+                    if in_flank && len <= 12 {
+                        ins_bp += len;
+                    }
+                }
+                2 => {
+                    if in_flank && len <= 12 {
+                        del_bp += len;
+                    }
+                    r_cur += len;
+                }
+                3 => r_cur += len,
+                _ => {}
+            }
+        }
+        (ins_bp, del_bp, ref_bp)
+    }
+}
+
+/// Reference window and unpatched `VCF` `REF` bases surrounding a `LocusSpec` (`Opus I7`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LocusRefContext {
+    /// 0-based inclusive start coordinate of `ref_window` on `locus.chrom`.
+    pub win_start0: u64,
+    /// 0-based exclusive end coordinate of `ref_window` (`win_start0 + ref_window.len()`).
+    pub win_end0: u64,
+    /// Uppercase reference DNA across `[win_start0, win_end0)`.
+    pub ref_window: Vec<u8>,
+    /// Unpatched `VCF` `REF` sequence (`ref[locus.start0 - 1 .. locus.end]` when `start0 > 0`).
+    pub ref_bases: Vec<u8>,
+    /// `true` when `ref_bases[0]` is the 1-based `VCF` padding base at `locus.start0 - 1`.
+    pub has_pad_base: bool,
+}
+
+impl LocusRefContext {
+    /// Builds a validated `LocusRefContext` from an uppercase/raw chromosome window `[win_start0, ..)`.
+    pub fn from_window(
+        locus: &LocusSpec,
+        win_start0: u64,
+        raw_window: &[u8],
+    ) -> Result<Self, CoreError> {
+        let ref_window: Vec<u8> = raw_window.iter().copied().map(normalize_base).collect();
+        let win_end0 = win_start0 + (ref_window.len() as u64);
+        let has_pad_base = locus.start0 > 0;
+        let vcf_start0 = locus.start0.saturating_sub(1);
+        if vcf_start0 < win_start0 || locus.end > win_end0 {
+            return Err(CoreError::InvalidCatalog(format!(
+                "locus '{}' [{}, {}) outside reference window [{win_start0}, {win_end0})",
+                locus.id, vcf_start0, locus.end
+            )));
+        }
+        let s = usize::try_from(vcf_start0 - win_start0).unwrap_or(0);
+        let e = usize::try_from(locus.end - win_start0).unwrap_or(0);
+        Ok(Self {
+            win_start0,
+            win_end0,
+            ref_bases: ref_window[s..e].to_vec(),
+            ref_window,
+            has_pad_base,
+        })
+    }
+
+    /// Returns `(left_flank, right_flank)` slices immediately flanking `[locus.start0, locus.end)`.
+    #[must_use]
+    pub fn flanks(&self, locus: &LocusSpec) -> (&[u8], &[u8]) {
+        let rel_s = usize::try_from(locus.start0.saturating_sub(self.win_start0))
+            .unwrap_or(0)
+            .min(self.ref_window.len());
+        let rel_e = usize::try_from(locus.end.saturating_sub(self.win_start0))
+            .unwrap_or(0)
+            .min(self.ref_window.len());
+        (&self.ref_window[..rel_s], &self.ref_window[rel_e..])
+    }
+}
+
+/// Global pool of unanchored pure-repeat `IRR` pairs harvested from `EOF` and `MAPQ=0` sinks (`Opus C5`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct GlobalIrrPool {
+    /// Deduplicated `PairedIrr` fragment count per canonical motif (`canonical_motif` bytes).
+    pub counts_by_motif: BTreeMap<Vec<u8>, u32>,
+    /// Empirical `IRR` mate recovery efficiency `eta_u` in `(0.0, 1.0]`.
+    pub capture_efficiency: f64,
+}
+
+impl Default for GlobalIrrPool {
+    fn default() -> Self {
+        Self {
+            counts_by_motif: BTreeMap::new(),
+            capture_efficiency: 1.0,
+        }
+    }
+}
+
+/// Single genotyped allele with coupled point estimate, `95%` `HPD` credible interval, and structure.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CalledAllele {
+    /// Clinical repeat unit count (`REPCN`).
+    pub repcn: u32,
+    /// Lower bound of `95%` `HPD` credible interval (`REPCI`, `<= repcn`).
+    pub ci_lo: u32,
+    /// Upper bound of `95%` `HPD` credible interval (`REPCI`, `>= repcn`).
+    pub ci_hi: u32,
+    /// Total repeat-interval length in base pairs (`AL`, excluding `VCF` 1-bp padding base).
+    pub allele_bp: u32,
+    /// Per-motif unit counts (`MC`, aligned to `LocusCall::motifs_ref`).
+    pub motif_counts: Vec<u32>,
+    /// Winning `ClassBranch` identifier (`"default"`, allele-class ID, or `"novel:<MOTIF>"`).
+    pub branch_id: String,
+    /// Sequence-resolved `+`-strand repeat body (`None` when symbolic `<STRn>`).
+    pub alt_seq: Option<Vec<u8>>,
+    /// Sequence purity `AP` in `[0.0, 1.0]`, if sequence-resolved.
+    pub purity: Option<f64>,
+    /// Excess somatic mosaicism standard deviation in repeat units (`SOM_SD`).
+    pub somatic_sd: Option<f64>,
+    /// Mean haplotype `CpG` methylation fraction in `[0.0, 1.0]` (`METH`).
+    pub cpg_meth: Option<f64>,
+}
+
+/// Sorts `alleles` in-place as coupled whole structs by `(repcn, allele_bp, branch_id)`.
+pub fn sort_coupled_alleles(alleles: &mut [CalledAllele]) {
+    alleles.sort_by(|a, b| {
+        a.repcn
+            .cmp(&b.repcn)
+            .then_with(|| a.allele_bp.cmp(&b.allele_bp))
+            .then_with(|| a.branch_id.cmp(&b.branch_id))
+            .then_with(|| a.ci_lo.cmp(&b.ci_lo))
+            .then_with(|| a.ci_hi.cmp(&b.ci_hi))
+    });
+}
+
+/// Per-class fragment/read evidence summary recorded on [`LocusCall`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EvidenceCounts {
+    /// Reads/fragments enclosing both flanks of the repeat.
+    pub enclosing: u32,
+    /// Mate pairs spanning from 5' flank to 3' flank without enclosing.
+    pub spanning_pairs: u32,
+    /// Single-flank partial repeat overhang reads.
+    pub flanking_partial: u32,
+    /// Flank-anchored in-repeat read pairs.
+    pub anchored_irr: u32,
+    /// Unanchored interior pure-repeat read pairs assigned to this locus.
+    pub paired_irr: u32,
+    /// Right-censored soft-clipped long reads (`>= 150 bp` repeat tail).
+    pub censored_long: u32,
+}
+
+/// Complete genotype call and diagnostic evidence for one `LocusSpec`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LocusCall {
+    /// Catalog locus identifier (`TRID` and `VCF` `ID`).
+    pub locus_id: String,
+    /// Reference contig name (`CHROM`).
+    pub chrom: String,
+    /// 1-based `VCF` `POS` (`locus.start0` when `has_pad_base`, else `1`).
+    pub pos_1based: u64,
+    /// 1-based inclusive `VCF` `INFO/END` (`locus.end`).
+    pub end_1based: u64,
+    /// Unpatched `VCF` `REF` sequence (`ref[start0 - 1 .. end]`).
+    pub ref_bases: Vec<u8>,
+    /// `true` when `ref_bases[0]` is the 1-bp left anchor padding base.
+    pub has_pad_base: bool,
+    /// Reference-oriented motif strings (`INFO/MOTIFS`).
+    pub motifs_ref: Vec<Vec<u8>>,
+    /// Repeat structure summary (`INFO/STRUC`).
+    pub struc: String,
+    /// Effective locus copy number `P` (`0..=3`).
+    pub ploidy: usize,
+    /// Coupled sorted alleles (`len == ploidy`).
+    pub alleles: Vec<CalledAllele>,
+    /// `Phred`-scaled genotype quality (`0..=99`).
+    pub gq: u32,
+    /// `true` when `ploidy >= 2` and supra-fragment alleles lie on an unidentifiable sum ridge.
+    pub biallelic_ridge: bool,
+    /// Optional intra-unit `VNTR` frameshift call (`FORMAT/FS` and `INFO/FS_VAR`).
+    pub frameshift: Option<FrameshiftCall>,
+    /// Per-class supporting fragment counts.
+    pub read_counts: EvidenceCounts,
+}
+
+/// Internal per-locus calling context bundling slice references (`<= 5` fn argument hygiene).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct LocusJob<'a> {
+    pub(crate) locus: &'a LocusSpec,
+    pub(crate) ref_ctx: &'a LocusRefContext,
+    pub(crate) reads: &'a [RawReadRecord],
+    pub(crate) ploidy: usize,
+    pub(crate) sex: Karyotype,
+}
+
+impl LocusJob<'_> {
+    #[must_use]
+    pub(crate) fn empty_call(&self) -> LocusCall {
+        let mut call = self.finish_call(Vec::new(), (99, false), None, EvidenceCounts::default());
+        call.ploidy = 0;
+        call
+    }
+
+    #[must_use]
+    pub(crate) fn finish_call(
+        &self,
+        alleles: Vec<CalledAllele>,
+        qual_flags: (u32, bool),
+        frameshift: Option<FrameshiftCall>,
+        read_counts: EvidenceCounts,
+    ) -> LocusCall {
+        let pos_1based = if self.ref_ctx.has_pad_base {
+            self.locus.start0.max(1)
+        } else {
+            1
+        };
+        LocusCall {
+            locus_id: self.locus.id.clone(),
+            chrom: self.locus.chrom.clone(),
+            pos_1based,
+            end_1based: self.locus.end.max(pos_1based),
+            ref_bases: self.ref_ctx.ref_bases.clone(),
+            has_pad_base: self.ref_ctx.has_pad_base,
+            motifs_ref: self.locus.motifs_ref_oriented.clone(),
+            struc: self.locus.struc_summary.clone(),
+            ploidy: self.ploidy,
+            alleles,
+            gq: qual_flags.0,
+            biallelic_ridge: qual_flags.1,
+            frameshift,
+            read_counts,
+        }
+    }
+}

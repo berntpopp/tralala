@@ -34,4 +34,8 @@ pub enum CoreError {
     /// Invalid catalog or locus specification.
     #[error("invalid catalog specification: {0}")]
     InvalidCatalog(String),
+
+    /// Output serialization (`VCF` or `JSON`) failure.
+    #[error("serialization error: {0}")]
+    Serialization(String),
 }

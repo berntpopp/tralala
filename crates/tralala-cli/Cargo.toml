@@ -13,6 +13,7 @@ path = "src/main.rs"
 
 [dependencies]
 lexopt.workspace = true
+rayon.workspace = true
 tralala-core.workspace = true
 tralala-io.workspace = true
 

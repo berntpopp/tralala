@@ -1,6 +1,7 @@
 //! Copy-number-invariant VNTR intra-unit frameshift caller (`Opus C4` & `Opus I6`).
 
 use rustc_hash::FxHashMap;
+use serde::{Deserialize, Serialize};
 
 use crate::automaton::frameshift_index::{FrameshiftTables, KmerRole, compile_tables};
 use crate::catalog::LocusSpec;
@@ -60,7 +61,7 @@ pub struct FrameshiftFragment<'a> {
 }
 
 /// Confident intra-unit VNTR variant call formatted for `FORMAT/FS`.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct FrameshiftCall {
     /// Registered variant identifier (e.g. `"dupC"`).
     pub variant_name: String,
