@@ -305,6 +305,7 @@ name = "tralala-core"
 version = "0.1.0"
 dependencies = [
  "rand_chacha",
+ "rayon",
  "rustc-hash",
  "serde",
  "serde_json",
