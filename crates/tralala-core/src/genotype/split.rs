@@ -192,6 +192,7 @@ fn empty_allele(allele_bp: u32, n_motifs: usize) -> CalledAllele {
         motif_counts: vec![0; n_motifs],
         branch_id: "default".to_owned(),
         alt_seq: Some(Vec::new()),
+        class_resolved: true,
         purity: None,
         somatic_sd: None,
         cpg_meth: None,

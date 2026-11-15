@@ -158,12 +158,8 @@ pub fn locus_fields(
     let bands: Vec<Option<String>> = alleles
         .iter()
         .map(|a| {
-            let (band, unres) = spec.allele_band(
-                &a.branch_id,
-                a.alt_seq.is_some(),
-                a.repcn,
-                (a.ci_lo, a.ci_hi),
-            );
+            let (band, unres) =
+                spec.allele_band(&a.branch_id, a.class_resolved, a.repcn, (a.ci_lo, a.ci_hi));
             unresolved |= unres;
             band
         })

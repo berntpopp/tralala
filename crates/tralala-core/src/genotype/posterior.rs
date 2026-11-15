@@ -13,6 +13,38 @@ pub(crate) struct Posterior {
     pub(crate) order_marginals: Vec<BTreeMap<u32, f64>>,
     pub(crate) sum_marginal: Option<BTreeMap<u32, f64>>,
     pub(crate) gq: u32,
+    /// Per MAP slot: posterior mass of tuples whose allele of the same repeat-count rank lies on
+    /// that slot's branch (rank, not index: states are branch-major, so index order mixes slots).
+    pub(crate) class_mass: Vec<f64>,
+}
+
+/// [`Posterior::class_mass`] over `(tuple, probability)` pairs.
+fn class_mass<'a>(
+    map: &[usize],
+    tuples: impl Iterator<Item = (&'a [usize], f64)>,
+    (repcn, branch): (&impl Fn(usize) -> u32, &impl Fn(usize) -> usize),
+) -> Vec<f64> {
+    let ranked = |t: &[usize]| {
+        let mut v: Vec<(u32, usize)> = t.iter().map(|&i| (repcn(i), branch(i))).collect();
+        v.sort_unstable();
+        v
+    };
+    let map_r = ranked(map);
+    let mut rank_mass = vec![0.0; map.len()];
+    for (t, p) in tuples {
+        for ((o, m), r) in rank_mass.iter_mut().zip(&map_r).zip(ranked(t)) {
+            if m.1 == r.1 {
+                *o += p;
+            }
+        }
+    }
+    // Back from rank to MAP slot order.
+    map.iter()
+        .map(|&i| {
+            let k = map_r.partition_point(|&x| x < (repcn(i), branch(i)));
+            rank_mass.get(k).copied().unwrap_or(0.0)
+        })
+        .collect()
 }
 
 /// Phred-scaled genotype quality of a MAP posterior mass, capped at 99.
@@ -22,18 +54,19 @@ pub(crate) fn phred_gq(map_p: f64) -> u32 {
 
 /// Posterior over sorted `ploidy`-tuples of the `m` states (`ploidy` >= 3 is triploid).
 /// `score` is the joint log-likelihood of a tuple of ascending state indices, `repcn` a
-/// state's repeat count (states must be sorted by it within a branch). `top_k`: candidates kept
+/// state's repeat count (states must be sorted by it within a branch), `branch` its branch. `top_k`: candidates kept
 /// per slot for the exhaustive triploid enumeration.
 pub(crate) fn solve_tuples(
     m: usize,
     (ploidy, top_k): (usize, usize),
     score: impl Fn(&[usize]) -> f64,
     repcn: impl Fn(usize) -> u32,
+    branch: impl Fn(usize) -> usize,
 ) -> Posterior {
     match ploidy {
-        1 => solve_haploid(m, &score, &repcn),
-        2 => solve_diploid(m, &score, &repcn),
-        _ => solve_triploid(m, top_k, &score, &repcn),
+        1 => solve_haploid(m, &score, &repcn, &branch),
+        2 => solve_diploid(m, &score, &repcn, &branch),
+        _ => solve_triploid(m, top_k, &score, &repcn, &branch),
     }
 }
 
@@ -41,6 +74,7 @@ fn solve_haploid(
     m: usize,
     score: &impl Fn(&[usize]) -> f64,
     repcn: &impl Fn(usize) -> u32,
+    branch: &impl Fn(usize) -> usize,
 ) -> Posterior {
     let scores: Vec<f64> = (0..m).map(|i| score(&[i])).collect();
     let lse = logsumexp(&scores);
@@ -57,8 +91,14 @@ fn solve_haploid(
     } else {
         marg.get(&repcn(best_i)).copied().unwrap_or(1.0)
     };
+    let map_indices = if m == 0 { Vec::new() } else { vec![best_i] };
+    let states: Vec<usize> = (0..m).collect();
+    let probs = states
+        .iter()
+        .map(|i| (std::slice::from_ref(i), (scores[*i] - lse).exp()));
     Posterior {
-        map_indices: if m == 0 { Vec::new() } else { vec![best_i] },
+        class_mass: class_mass(&map_indices, probs, (repcn, branch)),
+        map_indices,
         order_marginals: vec![marg],
         sum_marginal: None,
         gq: phred_gq(map_p),
@@ -78,6 +118,7 @@ fn solve_diploid(
     m: usize,
     score: &impl Fn(&[usize]) -> f64,
     repcn: &impl Fn(usize) -> u32,
+    branch: &impl Fn(usize) -> usize,
 ) -> Posterior {
     let mut pairs: Vec<(usize, usize, f64)> = Vec::with_capacity((m * (m + 1)) >> 1);
     let mut best_idx = 0_usize;
@@ -100,6 +141,7 @@ fn solve_diploid(
             order_marginals: vec![BTreeMap::new(); 2],
             sum_marginal: Some(BTreeMap::new()),
             gq: 0,
+            class_mass: Vec::new(),
         };
     };
     let lse = logsumexp(&pairs.iter().map(|x| x.2).collect::<Vec<_>>());
@@ -116,8 +158,18 @@ fn solve_diploid(
             map_p += p;
         }
     }
+    let tuples: Vec<([usize; 2], f64)> = pairs
+        .iter()
+        .map(|&(i, j, s)| ([i, j], (s - lse).exp()))
+        .collect();
+    let map = [bi, bj];
     Posterior {
-        map_indices: vec![bi, bj],
+        class_mass: class_mass(
+            &map,
+            tuples.iter().map(|(t, p)| (t.as_slice(), *p)),
+            (repcn, branch),
+        ),
+        map_indices: map.to_vec(),
         order_marginals: vec![marg1, marg2],
         sum_marginal: Some(sum_marg),
         gq: phred_gq(map_p),
@@ -130,8 +182,9 @@ fn solve_triploid(
     top_k: usize,
     score: &impl Fn(&[usize]) -> f64,
     repcn: &impl Fn(usize) -> u32,
+    branch: &impl Fn(usize) -> usize,
 ) -> Posterior {
-    let single = solve_haploid(m, score, repcn);
+    let single = solve_haploid(m, score, repcn, branch);
     let p1 = |i: usize| {
         single.order_marginals[0]
             .get(&repcn(i))
@@ -161,6 +214,7 @@ fn solve_triploid(
             order_marginals: vec![BTreeMap::new(); 3],
             sum_marginal: None,
             gq: 0,
+            class_mass: Vec::new(),
         };
     };
     let lse = logsumexp(&triples.iter().map(|t| t.1).collect::<Vec<_>>());
@@ -177,7 +231,9 @@ fn solve_triploid(
             map_p += p;
         }
     }
+    let probs = triples.iter().map(|(t, s)| (t.as_slice(), (s - lse).exp()));
     Posterior {
+        class_mass: class_mass(&best, probs, (repcn, branch)),
         map_indices: best.to_vec(),
         order_marginals: margs,
         sum_marginal: None,
