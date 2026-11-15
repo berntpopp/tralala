@@ -86,3 +86,4 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
   - With a partial-lower-bound guard: FRDA and FMR1 restored, but SCA8 got worse (39/50 → 39/46, truth 64) and DM2 did not change.
   - No local gain, one regression → reverted.
   - Next attempt (per plan): diagnose why DM2's segment candidates or phasing fail (each CAGG value needs ≥ 2 reads; CAGC interruptions likely split support). Integrate segment-complete reads as likelihood terms in the 1-D model rather than as an override.
+  - DM2 diagnosis (from the segment dump): left partials pin CAGG at 26 (3 reads), 18 (2) and 17 (2); the truth is 26/18. A one-unit read error splits support between 17 and 18, the tie-break takes 17, and the pair then explains < 90 %, so the guard keeps the 1-D call. A retry needs ±1 clustering of segment values (mode within a stutter window) before choosing candidates.
