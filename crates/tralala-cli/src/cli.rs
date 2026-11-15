@@ -63,9 +63,9 @@ pub struct CallArgs {
     pub sample: Option<String>,
     /// Output `VCFv4.2` path (`-o` / `--vcf`; `None` writes to `stdout`).
     pub vcf_out: Option<PathBuf>,
-    /// Optional structured `JSON` report path (`--json`).
+    /// Optional structured `JSON` report path (`--json`; `-` writes to `stdout`).
     pub json_out: Option<PathBuf>,
-    /// Optional summary `TSV` report path (`--tsv`).
+    /// Optional summary `TSV` report path (`--tsv`; `-` writes to `stdout`).
     pub tsv_out: Option<PathBuf>,
     /// Worker thread count (`-t` / `--threads`).
     pub threads: usize,
@@ -175,8 +175,8 @@ OPTIONS:
         --pcr <MODE>              auto | pcr_free | pcr [default: auto]
     -s, --sample <NAME>           Override VCF sample column name
     -o, --vcf <FILE>              Output VCFv4.2 file ('-' or omit for stdout)
-        --json <FILE>             Write structured JSON diagnostic report
-        --tsv <FILE>              Write per-locus summary TSV table
+        --json <FILE>             Write structured JSON diagnostic report ('-' for stdout)
+        --tsv <FILE>              Write per-locus summary TSV table ('-' for stdout)
     -t, --threads <N>             Worker threads [default: 1]
         --max-long-reads <N>      Per-locus long-read cap, strided by read name; 0 = no cap [default: 500 WGS, 10000 amplicon/Cas9]
         --model-params <JSON>     Short-read model parameter overrides (JSON object; omitted keys keep defaults)
@@ -303,6 +303,16 @@ fn finalize_call_args(b: RawCallBuilder) -> Result<CallArgs, String> {
     if b.packs.is_none() && b.catalog.is_none() {
         return Err(
             "missing locus definitions: provide --packs <PATH> or --catalog <FILE>".to_owned(),
+        );
+    }
+    let is_dash = |p: &Option<PathBuf>| p.as_ref().is_some_and(|p| p.as_os_str() == "-");
+    let stdout_streams = usize::from(b.vcf_out.is_none())
+        + usize::from(is_dash(&b.json_out))
+        + usize::from(is_dash(&b.tsv_out));
+    if stdout_streams > 1 {
+        return Err(
+            "only one of the VCF, --json and --tsv outputs can go to stdout ('-'); give -o <FILE> for the VCF"
+                .to_owned(),
         );
     }
     Ok(CallArgs {

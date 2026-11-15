@@ -315,35 +315,45 @@ fn emit_call_outputs<W: Write>(
     calls: &[LocusCall],
     stdout_sink: &mut W,
 ) -> Result<(), String> {
-    if let Some(ref vcf_path) = args.vcf_out {
-        let file = File::create(vcf_path)
-            .map_err(|e| format!("failed creating VCF '{}': {e}", vcf_path.display()))?;
-        let mut bw = BufWriter::with_capacity(OUT_BUF_BYTES, file);
-        write_vcf(&mut bw, sample_name, contigs, calls).map_err(|e| e.to_string())?;
-        bw.flush().map_err(|e| e.to_string())?;
-    } else {
-        let mut bw = BufWriter::with_capacity(OUT_BUF_BYTES, stdout_sink);
-        write_vcf(&mut bw, sample_name, contigs, calls).map_err(|e| e.to_string())?;
-        bw.flush().map_err(|e| e.to_string())?;
-    }
+    let mut bw = open_output(args.vcf_out.as_deref(), stdout_sink, "VCF")?;
+    write_vcf(&mut bw, sample_name, contigs, calls).map_err(|e| e.to_string())?;
+    bw.flush().map_err(|e| e.to_string())?;
+    drop(bw);
 
     if let Some(ref json_path) = args.json_out {
-        let file = File::create(json_path)
-            .map_err(|e| format!("failed creating JSON '{}': {e}", json_path.display()))?;
-        let mut bw = BufWriter::with_capacity(OUT_BUF_BYTES, file);
+        let mut bw = open_output(file_or_stdout(json_path), stdout_sink, "JSON")?;
         write_json_report_with_contigs(&mut bw, sample_name, contigs, calls)
             .map_err(|e| e.to_string())?;
         bw.flush().map_err(|e| e.to_string())?;
     }
 
     if let Some(ref tsv_path) = args.tsv_out {
-        let file = File::create(tsv_path)
-            .map_err(|e| format!("failed creating TSV '{}': {e}", tsv_path.display()))?;
-        let mut bw = BufWriter::with_capacity(OUT_BUF_BYTES, file);
+        let mut bw = open_output(file_or_stdout(tsv_path), stdout_sink, "TSV")?;
         write_tsv_report(&mut bw, sample_name, contigs, calls).map_err(|e| e.to_string())?;
         bw.flush().map_err(|e| e.to_string())?;
     }
     Ok(())
+}
+
+/// `-` selects `stdout` (`None`).
+fn file_or_stdout(path: &Path) -> Option<&Path> {
+    (path.as_os_str() != "-").then_some(path)
+}
+
+/// Buffered writer on `path`, or on `stdout_sink` when `path` is `None`.
+fn open_output<'a, W: Write>(
+    path: Option<&Path>,
+    stdout_sink: &'a mut W,
+    what: &str,
+) -> Result<BufWriter<Box<dyn Write + 'a>>, String> {
+    let sink: Box<dyn Write + 'a> = match path {
+        Some(p) => Box::new(
+            File::create(p)
+                .map_err(|e| format!("failed creating {what} '{}': {e}", p.display()))?,
+        ),
+        None => Box::new(stdout_sink),
+    };
+    Ok(BufWriter::with_capacity(OUT_BUF_BYTES, sink))
 }
 
 /// Scans every reference contig for pure tracts of the catalogue's motifs.

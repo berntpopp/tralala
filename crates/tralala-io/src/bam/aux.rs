@@ -35,7 +35,10 @@ pub(super) fn decode_aux_block(aux: &[u8], rec: &mut BamRecord) -> Result<(), Io
         cursor = inspect_aux_entry(aux, cursor + 3, tag, val_type, (rec, &mut mod_tags))?;
     }
 
-    if let (Some(mm), Some(ml)) = (mod_tags.mm_text, mod_tags.ml_probs)
+    check_cigar_query_len(rec)?;
+    // SAMtags allows omitting ML; reads listing sites without it still fail the ML bounds walk.
+    let ml = mod_tags.ml_probs.unwrap_or(&[]);
+    if let Some(mm) = mod_tags.mm_text
         && mn_and_cigar_allow_mm(mod_tags.mn_len, rec.seq.len(), &rec.cigar)
         && let Some((mean, _)) =
             compute_cpg_methylation_in_range(&rec.seq, rec.is_reverse(), mm, ml, (0, rec.seq.len()))
@@ -43,6 +46,27 @@ pub(super) fn decode_aux_block(aux: &[u8], rec: &mut BamRecord) -> Result<(), Io
         rec.mean_cpg_methylation = Some(mean);
         rec.mm_raw.extend_from_slice(mm.as_bytes());
         rec.ml_raw.extend_from_slice(ml);
+    }
+    Ok(())
+}
+
+/// Like htslib: after `CG` promotion, query-consuming `CIGAR` length must equal `l_seq`.
+fn check_cigar_query_len(rec: &BamRecord) -> Result<(), IoError> {
+    if rec.seq.is_empty() || rec.cigar.is_empty() {
+        return Ok(());
+    }
+    let query_len: u64 = rec
+        .cigar
+        .iter()
+        .filter(|op| op.consumes_query())
+        .map(|op| u64::from(op.len()))
+        .sum();
+    if usize::try_from(query_len).ok() != Some(rec.seq.len()) {
+        return Err(IoError::InvalidBam(format!(
+            "CIGAR query length {query_len} != l_seq {} for read '{}'",
+            rec.seq.len(),
+            String::from_utf8_lossy(&rec.qname)
+        )));
     }
     Ok(())
 }
@@ -543,6 +567,21 @@ fn scan_pg_platform_hint(sam_text: &str) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mm_without_ml_is_accepted_for_zero_listed_sites_only() {
+        // SAMtags lets ML be omitted when MM lists no sites: '.' mode means every CpG is 0%.
+        let mut rec = BamRecord {
+            seq: b"ACGTCGCG".to_vec(),
+            ..BamRecord::default()
+        };
+        decode_aux_block(b"MMZC+m.\0", &mut rec).unwrap();
+        assert_eq!(rec.mean_cpg_methylation, Some(0.0));
+        assert_eq!(rec.cpg_methylation_in_query_range(0, 8), Some((0.0, 0.0)));
+        // Listed sites still need ML probabilities.
+        decode_aux_block(b"MMZC+m.,0\0", &mut rec).unwrap();
+        assert_eq!(rec.mean_cpg_methylation, None);
+    }
 
     #[test]
     fn omitted_mode_defaults_to_dot_and_post_delta_cpgs_count_as_zero() {

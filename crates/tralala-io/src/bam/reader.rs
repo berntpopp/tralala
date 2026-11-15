@@ -231,7 +231,11 @@ impl BamIndexedReader {
             let Some(rec_voff) =
                 read_next_raw_record(&mut self.bgzf, &mut self.raw_record_buf, false)?
             else {
-                break;
+                return Err(IoError::InvalidBgzf(format!(
+                    "BGZF EOF at {:?} before index chunk end {:?}: truncated BAM",
+                    self.bgzf.virtual_offset(),
+                    spec.chunk_end
+                )));
             };
             let raw_ref_id = le_i32(&self.raw_record_buf, 0);
             let Ok(rid) = usize::try_from(raw_ref_id) else {

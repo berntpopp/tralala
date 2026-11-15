@@ -41,6 +41,7 @@ fn cli_call_threads_determinism_and_qname_blindness_and_subcommands() -> TestRes
     assert_eq!(std::fs::read(&vcf_t1)?, std::fs::read(&vcf_t4)?);
     assert_eq!(std::fs::read(&json_t1)?, std::fs::read(&json_t4)?);
     assert_eq!(std::fs::read(&tsv_t1)?, std::fs::read(&tsv_t4)?);
+    assert_dash_reports_go_to_stdout(bin, (&bam_tll, &fa_path, &cat_path), &dir, &json_t1)?;
 
     let vcf_t1_str = std::fs::read_to_string(&vcf_t1)?;
     assert_eq!(vcf_t1_str, std::fs::read_to_string(&vcf_rnd)?);
@@ -64,6 +65,43 @@ fn cli_call_threads_determinism_and_qname_blindness_and_subcommands() -> TestRes
     assert!(String::from_utf8_lossy(&val_out.stdout).contains("HTT_SYN\tchr4\t2500\t2545"));
 
     let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+/// `--json -` / `--tsv -` stream to stdout (never a file named `-`); only one stream may use it.
+fn assert_dash_reports_go_to_stdout(
+    bin: &str,
+    paths: (&Path, &Path, &Path),
+    dir: &Path,
+    want_json: &Path,
+) -> TestResult {
+    let (bam, fa, cat) = paths;
+    let call = |extra: &[&str]| {
+        Command::new(bin)
+            .current_dir(dir)
+            .args(["call", "-r"])
+            .arg(bam)
+            .arg("-f")
+            .arg(fa)
+            .arg("-c")
+            .arg(cat)
+            .args(extra)
+            .output()
+    };
+    let out = call(&["-o", "dash.vcf", "--json", "-"])?;
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(out.stdout, std::fs::read(want_json)?);
+    let out = call(&["-o", "dash.vcf", "--tsv", "-"])?;
+    assert!(out.status.success());
+    assert!(String::from_utf8_lossy(&out.stdout).starts_with("sample\tlocus\t"));
+    assert!(!dir.join("-").exists());
+    let out = call(&["--json", "-"])?;
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("stdout"));
     Ok(())
 }
 
