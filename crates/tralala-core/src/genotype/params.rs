@@ -110,11 +110,13 @@ pub struct ShortModelParams {
     // --- Fragment classification ------------------------------------------------------------
     /// Decomposition purity a flanking partial needs (`0.75`).
     pub partial_min_purity: f64,
-    /// Share of reads showing a motif-switch segment that must show it uninterrupted (`0.80`).
+    /// Share of reads completing a motif-switch segment that must show it as a run (`0.80`).
     pub segment_contiguity_min: f64,
+    /// Units a segment needs to count as a run; a shorter open end is a clipped unit (`2`).
+    pub segment_min_run: u32,
     /// Decomposition purity a read needs to vote for a per-segment state (`0.85`).
     pub segment_purity_min: f64,
-    /// Per-segment candidate states beyond this product fall back to the 1-D grid (`400`).
+    /// Segment vectors per total beyond this product fall back to the 1-D grid (`400`).
     pub segment_state_cap: usize,
     /// Observed per-segment counts are expanded by `±` this many units (`1`).
     pub segment_cluster_radius: u32,
@@ -242,6 +244,7 @@ impl Default for ShortModelParams {
             purity_phase_window_bp: 150,
             partial_min_purity: 0.75,
             segment_contiguity_min: 0.80,
+            segment_min_run: 2,
             segment_purity_min: 0.85,
             segment_state_cap: 400,
             segment_cluster_radius: 1,
@@ -368,6 +371,7 @@ impl ShortModelParams {
             ("gamma_poisson_phi > 0", self.gamma_poisson_phi > 0.0),
             ("triploid_top_k > 0", self.triploid_top_k > 0),
             ("segment_state_cap > 0", self.segment_state_cap > 0),
+            ("segment_min_run > 0", self.segment_min_run > 0),
             ("seed_anchor_bp > 0", self.seed_anchor_bp > 0),
             (
                 "purity_phase_window_bp > 0",

@@ -14,9 +14,28 @@ pub(super) fn frd_background_rate(mapq: u8, profile: &SampleProfile) -> f64 {
     (2.0 * profile.rho * pi_frd * profile.short_model.mismap_rate_scale).max(1e-12)
 }
 
+/// Stutter weight of reading `obs` units from a true `repcn` (`Opus C1`), with a geometric tail.
+pub(super) fn stutter_weight(
+    obs: u32,
+    repcn: u32,
+    min_c: u32,
+    pcr: PcrMode,
+    p: &ShortModelParams,
+) -> f64 {
+    let delta = i64::from(obs) - i64::from(repcn);
+    if (-3..=3).contains(&delta) {
+        let probs = stutter_probs_7(repcn, min_c, pcr, p);
+        probs[usize::try_from(delta + 3).unwrap_or(3)]
+    } else {
+        let excess = u32_to_f64(u32::try_from(delta.unsigned_abs()).unwrap_or(10) - 3);
+        p.stutter_tail_scale * (-p.stutter_tail_decay * excess).exp()
+    }
+}
+
+/// `len_bp`: the grid point's allele length (`branch.len_bp(repcn)`, or a segment vector's).
 pub(super) fn enclosing_point_rate(
     f: &EnclosingFrag,
-    repcn: u32,
+    (repcn, len_bp): (u32, u32),
     branch: &ActiveBranch,
     profile: &SampleProfile,
     locus_ref_bp: i64,
@@ -37,14 +56,7 @@ pub(super) fn enclosing_point_rate(
         (f.best_decomp.repcn, p.off_branch_fit)
     };
 
-    let delta = i64::from(obs_c) - i64::from(repcn);
-    let stutter = if (-3..=3).contains(&delta) {
-        let probs = stutter_probs_7(repcn, branch.min_counted_units, profile.pcr, p);
-        probs[usize::try_from(delta + 3).unwrap_or(3)]
-    } else {
-        let excess = u32_to_f64(u32::try_from(delta.unsigned_abs()).unwrap_or(10) - 3);
-        p.stutter_tail_scale * (-p.stutter_tail_decay * excess).exp()
-    };
+    let stutter = stutter_weight(obs_c, repcn, branch.min_counted_units, profile.pcr, p);
 
     let cand_bp = branch.len_bp(obs_c).unwrap_or(obs_c * branch.unit_bp);
     let max_encl_bp = f
@@ -57,7 +69,7 @@ pub(super) fn enclosing_point_rate(
         p.over_read_enclosing_weight
     };
     let ins_factor = f.outer_ref_span.map_or(1.0, |span| {
-        let l_c = i64::from(branch.len_bp(repcn).unwrap_or(cand_bp));
+        let l_c = i64::from(len_bp);
         profile.insert_prob(span + l_c - locus_ref_bp).max(1e-7)
     });
     2.0 * profile.rho * rel_fit * stutter * obs_indicator * ins_factor
@@ -90,7 +102,7 @@ pub(super) fn spanning_point_rate(
 
 pub(super) fn flanking_partial_point_rate(
     f: &FlankingPartialFrag,
-    repcn: u32,
+    (repcn, len_bp): (u32, u32),
     branch: &ActiveBranch,
     profile: &SampleProfile,
 ) -> f64 {
@@ -102,8 +114,7 @@ pub(super) fn flanking_partial_point_rate(
     };
     // Mixed unit lengths (DM2 CAGG/CA): a unit count is not a length, so bound in bp.
     let (have, need, step) = if branch.has_mixed_unit_lengths() {
-        let len = branch.len_bp(repcn).unwrap_or(0);
-        (len, f.overhang_bp, branch.unit_bp.max(1))
+        (len_bp, f.overhang_bp, branch.unit_bp.max(1))
     } else {
         (repcn, f.min_units, 1)
     };
