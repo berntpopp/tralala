@@ -131,3 +131,52 @@ fn homopolymer_rescue_anchor_does_not_place_the_junction() -> Result<(), String>
         Err(format!("misplaced (a_run, left_end, repcn): {bad:?}"))
     }
 }
+
+/// hg38 `SCA7_ATXN7` flanks (chr3:63912485-63912685 and 63912715-63912915); the right flank
+/// opens with near-periodic `CCGCCGCCTCCG`.
+const SCA7_LEFT: &[u8] = b"CCACCCGGTCCGCGGGCCGCGCACGCCGCCGGAACTCCCTGGCGCCTCCTTAAAAAACGGCCCCCGCGCGACTCTTTCCCCCTTTTTTTTG\
+TTACATTGTAGGAGCGGAAAGAATGTCGGAGCGGGCCGCGGATGACGTCAGGGGGGAGCCGCGCCGCGCGGCGGCGGCGGCGGGCGGAGCAGCGGCCGCGGCCGCCCGG";
+const SCA7_RIGHT: &[u8] = b"CCGCCGCCTCCGCAGCCCCAGCGGCAGCAGCACCCGCCACCGCCGCCACGGCGCACACGGCCGGAGGACGGCGGGCCCGGCGCCGCCTCCACC\
+TCGGCCGCCGCAATGGCGACGGTCGGGGAGCGCAGGCCTCTGCCCAGTCCTGAAGTGATGCTGGGACAGTCGTGGAATCTGTGGGTTGAGGCTTCCAAACTTCCTGG";
+
+/// Reads ending 10-20 bp into SCA7's near-periodic right flank, soft-clipped so the mapping
+/// cannot confirm coordinates: the exact flank match is unique, so it anchors and the slice is
+/// 28 CAG. Before, the flank was decomposed as CAG units (partials said >= 31; 28 called 35).
+#[test]
+fn unique_exact_match_anchors_a_near_periodic_flank() -> Result<(), String> {
+    let mut specs = parse_trgt_catalog("chr3\t200\t230\tID=SCA7;MOTIFS=CAG;STRUC=(CAG)n\n")
+        .map_err(|e| e.to_string())?;
+    let locus = specs.remove(0);
+    let window = [SCA7_LEFT, &b"CAG".repeat(10), SCA7_RIGHT].concat();
+    let ctx = LocusRefContext::from_window(&locus, 0, &window).map_err(|e| e.to_string())?;
+    let mut scratch = DecompScratch::default();
+    let hap = [SCA7_LEFT, &b"CAG".repeat(28), SCA7_RIGHT].concat();
+    let mut bad = Vec::new();
+    for r_flank in 10..=20 {
+        let end = 200 + 84 + r_flank;
+        let rec = RawReadRecord {
+            seq: hap[end - 150..end].to_vec(),
+            qual: vec![37; 150],
+            pos0: i64::try_from(end - 150).map_err(|e| e.to_string())?,
+            end0: 260,
+            mapq: 60,
+            cigar_ops: vec![(110 << 4), (40 << 4) | 4],
+            ..RawReadRecord::default()
+        };
+        let hit = locate_read_anchors(&rec, &locus, &ctx);
+        let cn = match (hit.left_end, hit.right_start) {
+            (Some(le), Some(rs)) if le <= rs => {
+                decompose_slice(&locus, &hit.seq_plus[le..rs], None, false, &mut scratch).repcn
+            }
+            _ => 0,
+        };
+        if cn != 28 {
+            bad.push((r_flank, hit.right_start, cn));
+        }
+    }
+    if bad.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("(right flank bp, right_start, repcn): {bad:?}"))
+    }
+}
