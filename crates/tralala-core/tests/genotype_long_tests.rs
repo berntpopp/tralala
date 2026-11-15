@@ -18,10 +18,8 @@ use tralala_core::vcf::write_vcf;
 
 type TestResult<T = ()> = Result<T, Box<dyn Error>>;
 
-fn packs_dir() -> TestResult<PathBuf> {
-    std::env::var_os("TRALALA_PACKS_DIR")
-        .map(PathBuf::from)
-        .ok_or_else(|| "TRALALA_PACKS_DIR is not set (needed by #[ignore] pack tests)".into())
+fn packs_dir() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../packs")
 }
 
 fn make_flank(len: usize, seed: u64) -> Vec<u8> {
@@ -350,9 +348,8 @@ fn collect_muc1_unit_map(muc1: &LocusSpec) -> BTreeMap<String, Vec<u8>> {
 }
 
 #[test]
-#[ignore = "needs TRALALA_PACKS_DIR"]
 fn adtkd_muc1_dupc_frameshift_populates_vcf_fs_with_pipe_delimiter() -> TestResult {
-    let p = packs_dir()?.join("ADTKD_MUC1").join("pack.json");
+    let p = packs_dir().join("ADTKD_MUC1").join("pack.json");
     let muc1 = load_pack_json(&fs::read_to_string(p)?, "hg38")?;
     let umap = collect_muc1_unit_map(&muc1);
     let dup_c = muc1

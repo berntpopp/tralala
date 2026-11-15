@@ -11,16 +11,13 @@ use tralala_core::catalog::{
 
 type TestResult = Result<(), Box<dyn Error>>;
 
-fn packs_dir() -> Result<PathBuf, Box<dyn Error>> {
-    std::env::var_os("TRALALA_PACKS_DIR")
-        .map(PathBuf::from)
-        .ok_or_else(|| "TRALALA_PACKS_DIR is not set (needed by #[ignore] pack tests)".into())
+fn packs_dir() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../packs")
 }
 
 #[test]
-#[ignore = "needs TRALALA_PACKS_DIR"]
 fn load_every_real_pack_on_hg38() -> TestResult {
-    let dir = packs_dir()?;
+    let dir = packs_dir();
     let mut entries: Vec<DirEntry> = fs::read_dir(&dir)?.filter_map(Result::ok).collect();
     entries.sort_by_key(DirEntry::file_name);
     assert!(entries.len() >= 70);
@@ -52,9 +49,8 @@ fn load_every_real_pack_on_hg38() -> TestResult {
 }
 
 #[test]
-#[ignore = "needs TRALALA_PACKS_DIR"]
 fn curated_xylt1_muc1_and_nipa1_invariants() -> TestResult {
-    let dir = packs_dir()?;
+    let dir = packs_dir();
     // 1. DBQD2_XYLT1: unpatched reference coordinates preserved (15 bp) + 256 bp build patch
     let xylt1 = load_pack_json(
         &fs::read_to_string(dir.join("DBQD2_XYLT1/pack.json"))?,
@@ -96,9 +92,8 @@ fn curated_xylt1_muc1_and_nipa1_invariants() -> TestResult {
 }
 
 #[test]
-#[ignore = "needs TRALALA_PACKS_DIR"]
 fn dm2_primary_motif_and_muc1_variant_frameshift_flags() -> TestResult {
-    let dir = packs_dir()?;
+    let dir = packs_dir();
     let muc1 = load_pack_json(
         &fs::read_to_string(dir.join("ADTKD_MUC1/pack.json"))?,
         "hg38",
@@ -144,9 +139,8 @@ fn bed_gene_ids_require_motif() -> TestResult {
 }
 
 #[test]
-#[ignore = "needs TRALALA_PACKS_DIR"]
 fn curated_tbp_htt_and_arx_invariants() -> TestResult {
-    let dir = packs_dir()?;
+    let dir = packs_dir();
     // 4. SCA17_TBP: counted fixed spacers contribute counted_units
     let tbp = load_pack_json(
         &fs::read_to_string(dir.join("SCA17_TBP/pack.json"))?,

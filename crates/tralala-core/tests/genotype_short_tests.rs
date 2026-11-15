@@ -15,10 +15,8 @@ use tralala_core::vcf::{write_json_report, write_vcf};
 
 type TestResult = Result<(), Box<dyn Error>>;
 
-fn packs_dir() -> Result<PathBuf, Box<dyn Error>> {
-    std::env::var_os("TRALALA_PACKS_DIR")
-        .map(PathBuf::from)
-        .ok_or_else(|| "TRALALA_PACKS_DIR is not set (needed by #[ignore] pack tests)".into())
+fn packs_dir() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../packs")
 }
 
 fn make_non_repetitive_flank(len: usize, seed: u64) -> Vec<u8> {
@@ -282,9 +280,8 @@ fn enclosing_120bp_cag40_in_150bp_reads_with_15bp_flanks() -> TestResult {
 }
 
 #[test]
-#[ignore = "needs TRALALA_PACKS_DIR"]
 fn compound_hd_htt_counts_only_cag_not_ccg() -> TestResult {
-    let p = packs_dir()?.join("HD_HTT").join("pack.json");
+    let p = packs_dir().join("HD_HTT").join("pack.json");
     let locus = load_pack_json(&fs::read_to_string(p)?, "hg38")?;
 
     let mut a19 = b"CAG".repeat(19);
@@ -466,9 +463,8 @@ fn haploid_xy_chrx_and_zero_ploidy_xx_chry_and_vcf_format() -> TestResult {
 }
 
 #[test]
-#[ignore = "needs TRALALA_PACKS_DIR"]
 fn canvas_rfc1_pack_branch_genotyping() -> TestResult {
-    let p_rfc1 = packs_dir()?.join("CANVAS_RFC1").join("pack.json");
+    let p_rfc1 = packs_dir().join("CANVAS_RFC1").join("pack.json");
     let rfc1 = load_pack_json(&fs::read_to_string(p_rfc1)?, "hg38")?;
     let win = build_synth_window(rfc1, &b"AAAAG".repeat(11), 808)?;
     let mut reads = Vec::new();
@@ -523,9 +519,8 @@ fn amplicon_0x400_retention() -> TestResult {
 }
 
 #[test]
-#[ignore = "needs TRALALA_PACKS_DIR"]
 fn sca17_tbp_mid_lost_and_mate_overlap() -> TestResult {
-    let p_tbp = packs_dir()?.join("SCA17_TBP").join("pack.json");
+    let p_tbp = packs_dir().join("SCA17_TBP").join("pack.json");
     let tbp = load_pack_json(&fs::read_to_string(p_tbp)?, "hg38")?;
     let mut def_seq = Vec::new();
     def_seq.extend_from_slice(b"CAGCAGCAGCAACAACAA");

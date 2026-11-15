@@ -17,19 +17,16 @@ use tralala_core::seq::revcomp_bytes;
 
 type TestResult = Result<(), Box<dyn Error>>;
 
-fn packs_dir() -> Result<PathBuf, Box<dyn Error>> {
-    std::env::var_os("TRALALA_PACKS_DIR")
-        .map(PathBuf::from)
-        .ok_or_else(|| "TRALALA_PACKS_DIR is not set (needed by #[ignore] pack tests)".into())
+fn packs_dir() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../packs")
 }
 
 fn load_real_pack(name: &str, build: &str) -> Result<LocusSpec, Box<dyn Error>> {
-    let s = fs::read_to_string(packs_dir()?.join(name).join("pack.json"))?;
+    let s = fs::read_to_string(packs_dir().join(name).join("pack.json"))?;
     Ok(load_pack_json(&s, build)?)
 }
 
 #[test]
-#[ignore = "needs TRALALA_PACKS_DIR"]
 fn hd_htt_repcn_and_loss_of_interruption() -> TestResult {
     let htt = load_real_pack("HD_HTT", "hg38")?;
     let mut scratch = DecompScratch::new();
@@ -63,7 +60,6 @@ fn hd_htt_repcn_and_loss_of_interruption() -> TestResult {
 }
 
 #[test]
-#[ignore = "needs TRALALA_PACKS_DIR"]
 fn sca17_tbp_counted_fixed_spacers_vs_mid_lost() -> TestResult {
     let tbp = load_real_pack("SCA17_TBP", "hg38")?;
     let mut scratch = DecompScratch::new();
@@ -107,7 +103,6 @@ fn sca17_tbp_counted_fixed_spacers_vs_mid_lost() -> TestResult {
 }
 
 #[test]
-#[ignore = "needs TRALALA_PACKS_DIR"]
 fn canvas_rfc1_classes_and_dynamic_motif_discovery() -> TestResult {
     let rfc1 = load_real_pack("CANVAS_RFC1", "hg38")?;
     let mut scratch = DecompScratch::new();
@@ -141,7 +136,6 @@ fn canvas_rfc1_classes_and_dynamic_motif_discovery() -> TestResult {
 }
 
 #[test]
-#[ignore = "needs TRALALA_PACKS_DIR"]
 fn canvas_rfc1_random_noise_rejects_motif_switch() -> TestResult {
     let rfc1 = load_real_pack("CANVAS_RFC1", "hg38")?;
     let mut scratch = DecompScratch::new();
@@ -210,7 +204,6 @@ fn array_duplicate_choice_and_refgap_minus_strand() -> TestResult {
 }
 
 #[test]
-#[ignore = "needs TRALALA_PACKS_DIR"]
 fn motif_guided_consensus_and_scratch_reuse_500_reads() -> TestResult {
     let htt = load_real_pack("HD_HTT", "hg38")?;
     let mut scratch = DecompScratch::new();
@@ -261,7 +254,6 @@ fn motif_guided_consensus_and_scratch_reuse_500_reads() -> TestResult {
 }
 
 #[test]
-#[ignore = "needs TRALALA_PACKS_DIR"]
 fn partial_read_mid_locus_entry_and_unresolved_refgap_guard() -> TestResult {
     let htt = load_real_pack("HD_HTT", "hg38")?;
     let mut scratch = DecompScratch::new();
@@ -353,7 +345,6 @@ fn consensus_array_emission_mean_qual_length_and_medoid_interruption_alignment()
 }
 
 #[test]
-#[ignore = "needs TRALALA_PACKS_DIR"]
 fn decompose_slice_with_branches_and_reverse_pruning() -> TestResult {
     let htt = load_real_pack("HD_HTT", "hg38")?;
     let mut scratch = DecompScratch::new();
@@ -391,7 +382,6 @@ fn decompose_slice_with_branches_and_reverse_pruning() -> TestResult {
 }
 
 #[test]
-#[ignore = "needs TRALALA_PACKS_DIR"]
 fn partial_prefix_seed_does_not_inherit_stale_literal_trace() -> TestResult {
     let prnp = load_real_pack("CJD_PRNP", "hg38")?;
     let units = prnp.branches[0]

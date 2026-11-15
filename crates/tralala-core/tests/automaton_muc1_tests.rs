@@ -16,14 +16,12 @@ use tralala_core::simd::build_peq64;
 
 type TestResult = Result<(), Box<dyn Error>>;
 
-fn packs_dir() -> Result<PathBuf, Box<dyn Error>> {
-    std::env::var_os("TRALALA_PACKS_DIR")
-        .map(PathBuf::from)
-        .ok_or_else(|| "TRALALA_PACKS_DIR is not set (needed by #[ignore] pack tests)".into())
+fn packs_dir() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../packs")
 }
 
 fn load_vntr_pack(name: &str) -> Result<LocusSpec, Box<dyn Error>> {
-    let json = fs::read_to_string(packs_dir()?.join(name).join("pack.json"))?;
+    let json = fs::read_to_string(packs_dir().join(name).join("pack.json"))?;
     Ok(load_pack_json(&json, "hg38")?)
 }
 
@@ -157,7 +155,6 @@ fn myers64_global_distance_matches_exact_edits() -> TestResult {
 }
 
 #[test]
-#[ignore = "needs TRALALA_PACKS_DIR"]
 fn prnp_24bp_and_eif4a3_mixed_vntr_decomposition() -> TestResult {
     let mut scratch = DecompScratch::new();
     let prnp = load_vntr_pack("CJD_PRNP")?;
@@ -189,7 +186,6 @@ fn prnp_24bp_and_eif4a3_mixed_vntr_decomposition() -> TestResult {
 }
 
 #[test]
-#[ignore = "needs TRALALA_PACKS_DIR"]
 fn muc1_60bp_unit_viterbi_and_long_read_dupc_decomposition() -> TestResult {
     let muc1 = load_vntr_pack("ADTKD_MUC1")?;
     let umap = unit_map_pack_space(&muc1);
@@ -237,7 +233,6 @@ fn muc1_60bp_unit_viterbi_and_long_read_dupc_decomposition() -> TestResult {
 }
 
 #[test]
-#[ignore = "needs TRALALA_PACKS_DIR"]
 fn muc1_frameshift_heterozygous_40_40_and_40_90() -> TestResult {
     let muc1 = load_vntr_pack("ADTKD_MUC1")?;
     let umap = unit_map_pack_space(&muc1);
@@ -273,7 +268,6 @@ fn muc1_frameshift_heterozygous_40_40_and_40_90() -> TestResult {
 }
 
 #[test]
-#[ignore = "needs TRALALA_PACKS_DIR"]
 fn muc1_frameshift_homozygous_m2_and_strand_bias_filter() -> TestResult {
     let muc1 = load_vntr_pack("ADTKD_MUC1")?;
     let umap = unit_map_pack_space(&muc1);
@@ -305,7 +299,6 @@ fn muc1_frameshift_homozygous_m2_and_strand_bias_filter() -> TestResult {
 }
 
 #[test]
-#[ignore = "needs TRALALA_PACKS_DIR"]
 fn muc1_frameshift_rejects_pcr_stutter_and_lowq_mates() -> TestResult {
     let muc1 = load_vntr_pack("ADTKD_MUC1")?;
     let umap = unit_map_pack_space(&muc1);
@@ -383,7 +376,6 @@ fn inject_pcr_homopolymer_stutter(umap: &BTreeMap<String, Vec<u8>>, arena: &mut 
 }
 
 #[test]
-#[ignore = "needs TRALALA_PACKS_DIR"]
 fn vntr_partial_mid_unit_exit_empty_consensus_and_reverse_pruning() -> TestResult {
     let mut scratch = DecompScratch::new();
     let muc1 = load_vntr_pack("ADTKD_MUC1")?;
@@ -433,7 +425,6 @@ fn vntr_partial_mid_unit_exit_empty_consensus_and_reverse_pruning() -> TestResul
 }
 
 #[test]
-#[ignore = "needs TRALALA_PACKS_DIR"]
 fn muc1_frameshift_excludes_benign_inframe_variant() -> TestResult {
     let muc1 = load_vntr_pack("ADTKD_MUC1")?;
     let umap = unit_map_pack_space(&muc1);
@@ -466,7 +457,6 @@ fn muc1_frameshift_excludes_benign_inframe_variant() -> TestResult {
 }
 
 #[test]
-#[ignore = "needs TRALALA_PACKS_DIR"]
 fn muc1_frameshift_filters_truseq_and_nextera_adapter_readthrough() -> TestResult {
     let muc1 = load_vntr_pack("ADTKD_MUC1")?;
     let umap = unit_map_pack_space(&muc1);

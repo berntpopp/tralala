@@ -5,6 +5,9 @@ MODE="${1:-fast}"
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "${ROOT_DIR}"
 
+echo "==> [0/5] Verifying vendored packs (scripts/sync-packs.sh --check)..."
+"${ROOT_DIR}/scripts/sync-packs.sh" --check
+
 echo "==> [1/5] Checking formatting (cargo fmt)..."
 cargo fmt --all -- --check
 
@@ -32,27 +35,17 @@ echo "==> [5/5] Running doc tests..."
 cargo test --workspace --doc
 
 if [[ "${MODE}" == "full" ]]; then
-    echo "==> [6/10] Building documentation (RUSTDOCFLAGS=-D warnings)..."
+    echo "==> [6/9] Building documentation (RUSTDOCFLAGS=-D warnings)..."
     RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --document-private-items
 
-    echo "==> [7/10] Checking unused dependencies (cargo shear)..."
+    echo "==> [7/9] Checking unused dependencies (cargo shear)..."
     cargo shear
 
-    echo "==> [8/10] Checking spelling (typos)..."
+    echo "==> [8/9] Checking spelling (typos)..."
     typos
 
-    echo "==> [9/10] Auditing licenses, advisories, and bans (cargo deny)..."
+    echo "==> [9/9] Auditing licenses, advisories, and bans (cargo deny)..."
     cargo deny check
-
-    echo "==> [10/10] Running pack-dependent #[ignore] tests (TRALALA_PACKS_DIR)..."
-    if [[ -z "${TRALALA_PACKS_DIR:-}" && -d "${ROOT_DIR}/../tralala-sim/packs" ]]; then
-        export TRALALA_PACKS_DIR="${ROOT_DIR}/../tralala-sim/packs"
-    fi
-    if [[ -z "${TRALALA_PACKS_DIR:-}" ]]; then
-        echo "ERROR: TRALALA_PACKS_DIR is not set and ${ROOT_DIR}/../tralala-sim/packs does not exist" >&2
-        exit 1
-    fi
-    cargo nextest run --workspace --all-targets --run-ignored only
 fi
 
 echo "==> All checks (${MODE}) passed!"
