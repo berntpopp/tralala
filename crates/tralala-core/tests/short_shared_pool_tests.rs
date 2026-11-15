@@ -6,7 +6,7 @@
 use tralala_core::catalog::{LocusSpec, parse_trgt_catalog};
 use tralala_core::genotype::{
     GenotypeConfig, GlobalIrrPool, LocusHarvestInput, LocusRefContext, RawReadRecord,
-    deconvolve_global_irr_pool,
+    deconvolve_global_irr_pool, genotype_locus,
 };
 use tralala_core::rng::RngStream;
 use tralala_core::seq::canonical_motif;
@@ -137,11 +137,25 @@ fn long_share(short_units: usize) -> Result<(f64, f64), String> {
             reads,
         })
         .collect();
-    let allocs = deconvolve_global_irr_pool(&inputs, &GenotypeConfig::default(), &pool);
-    let got: Vec<f64> = allocs
+    let cfg = GenotypeConfig::default();
+    let allocs = deconvolve_global_irr_pool(&inputs, &cfg, &pool);
+    let key = canonical_motif(b"CAG");
+    let got: Vec<u32> = allocs
         .iter()
-        .map(|a| f64::from(a.get(&canonical_motif(b"CAG")).copied().unwrap_or(0)))
+        .map(|a| a.get(&key).copied().unwrap_or(0))
         .collect();
+    // The deconvolver also pools pairs the classifier finds pure inside each window.
+    let local: u32 = loci
+        .iter()
+        .map(|(l, c, r)| genotype_locus(l, c, r, &cfg, None).read_counts.paired_irr)
+        .sum();
+    let pooled = truth.iter().sum::<u32>() + local;
+    if got.iter().sum::<u32>() != pooled {
+        return Err(format!(
+            "alloc {got:?} does not sum to the pool total {pooled}"
+        ));
+    }
+    let got: Vec<f64> = got.into_iter().map(f64::from).collect();
     let want = f64::from(truth[0]) / f64::from(truth[0] + truth[1]);
     Ok((got[0] / (got[0] + got[1]), want))
 }
