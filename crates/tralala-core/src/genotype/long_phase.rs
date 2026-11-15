@@ -13,6 +13,9 @@ const MAX_SNV_EM_STARTS: usize = 5;
 const EM_ITERATIONS: usize = 24;
 const FLANK_PILEUP_RADIUS_BP: u64 = 20_000;
 
+/// Per-site `(forward, reverse)` read counts indexed by 2-bit base.
+type StrandCounts = ([u32; 4], [u32; 4]);
+
 /// Extracted spanning long-read repeat slice and phasing features.
 #[derive(Debug, Clone)]
 pub(crate) struct SpanningLongObs {
@@ -90,7 +93,7 @@ fn walk_read_flank_bases(
 }
 
 fn select_phase_snv_candidates(
-    pileup: BTreeMap<u64, ([u32; 4], [u32; 4])>,
+    pileup: impl IntoIterator<Item = (u64, StrandCounts)>,
     ref_ctx: &LocusRefContext,
 ) -> Vec<(u64, u8, u8, u32)> {
     let mut candidates = Vec::new();
@@ -125,6 +128,36 @@ fn select_phase_snv_candidates(
     candidates
 }
 
+/// Dense per-position `(fwd, rev)` base counts starting at genomic `lo`. The span is bounded by
+/// the observed (ascending) bases, which `walk_read_flank_bases` already clips to the flank window.
+fn dense_strand_pileup(
+    reads: &[RawReadRecord],
+    obs: &[SpanningLongObs],
+    per_obs_bases: &[Vec<(u64, u8)>],
+) -> (u64, Vec<StrandCounts>) {
+    let first = per_obs_bases.iter().filter_map(|b| b.first());
+    let lo = first.map(|p| p.0).min().unwrap_or(0);
+    let last = per_obs_bases.iter().filter_map(|b| b.last());
+    let hi = last.map(|p| p.0).max().unwrap_or(0);
+    let span = usize::try_from(hi.saturating_sub(lo) + 1).unwrap_or(0);
+    let mut pileup = vec![([0_u32; 4], [0_u32; 4]); span];
+    for (o, bases) in obs.iter().zip(per_obs_bases) {
+        let is_rev = reads[o.read_idx].is_reverse();
+        for &(gp, b2) in bases {
+            let slot = usize::try_from(gp - lo).ok();
+            let Some(strands) = slot.and_then(|i| pileup.get_mut(i)) else {
+                continue;
+            };
+            if is_rev {
+                strands.1[usize::from(b2)] += 1;
+            } else {
+                strands.0[usize::from(b2)] += 1;
+            }
+        }
+    }
+    (lo, pileup)
+}
+
 /// Identifies up to `8` informative heterozygous flank `SNV`s (`minor >= 3`, `MAF in 0.20..=0.80`,
 /// and both-strand minor support when both strands cover the site) and populates `obs[i].snv_calls`.
 pub(crate) fn populate_flank_snv_calls(
@@ -142,33 +175,32 @@ pub(crate) fn populate_flank_snv_calls(
         locus.end + FLANK_PILEUP_RADIUS_BP,
     );
 
-    let mut per_obs_maps: Vec<BTreeMap<u64, u8>> = Vec::with_capacity(obs.len());
-    let mut pileup: BTreeMap<u64, ([u32; 4], [u32; 4])> = BTreeMap::new();
-    for o in obs.iter() {
-        let is_rev = reads[o.read_idx].is_reverse();
-        let bases = walk_read_flank_bases(&reads[o.read_idx], excl, win);
-        let mut rmap = BTreeMap::new();
-        for (gp, b2) in bases {
-            rmap.insert(gp, b2);
-            let strands = pileup.entry(gp).or_insert(([0; 4], [0; 4]));
-            if is_rev {
-                strands.1[usize::from(b2)] += 1;
-            } else {
-                strands.0[usize::from(b2)] += 1;
-            }
-        }
-        per_obs_maps.push(rmap);
-    }
+    // Each read's bases come out strictly ascending in `gp` (CIGAR walk), so `binary_search`
+    // replaces the former per-read `BTreeMap`.
+    let per_obs_bases: Vec<Vec<(u64, u8)>> = obs
+        .iter()
+        .map(|o| walk_read_flank_bases(&reads[o.read_idx], excl, win))
+        .collect();
+    let (lo, pileup) = dense_strand_pileup(reads, obs, &per_obs_bases);
+    // Ascending `gp`, covered sites only: the exact key order of the former `BTreeMap`.
+    let covered = (lo..)
+        .zip(pileup)
+        .filter(|(_, (f, r))| f.iter().chain(r).any(|&c| c > 0));
+    let candidates = select_phase_snv_candidates(covered, ref_ctx);
 
-    let candidates = select_phase_snv_candidates(pileup, ref_ctx);
-
-    for (o, rmap) in obs.iter_mut().zip(&per_obs_maps) {
+    for (o, bases) in obs.iter_mut().zip(&per_obs_bases) {
         o.snv_calls = candidates
             .iter()
-            .map(|&(gp, maj_b, min_b, _)| match rmap.get(&gp).copied() {
-                Some(b) if b == maj_b => Some(0),
-                Some(b) if b == min_b => Some(1),
-                _ => None,
+            .map(|&(gp, maj_b, min_b, _)| {
+                match bases
+                    .binary_search_by_key(&gp, |p| p.0)
+                    .ok()
+                    .map(|i| bases[i].1)
+                {
+                    Some(b) if b == maj_b => Some(0),
+                    Some(b) if b == min_b => Some(1),
+                    _ => None,
+                }
             })
             .collect();
     }
@@ -183,19 +215,16 @@ pub(crate) fn tech_unit_sd(units: f64, tech: TechMode) -> f64 {
     s0.hypot(kappa * units.max(1.0))
 }
 
-fn asym_unit_ln_pdf(obs_u: f64, mu_u: f64, tech: TechMode) -> f64 {
+/// Symmetric robust unit-count log-density: Gaussian core, linear tails (arm L1a).
+fn unit_ln_pdf(obs_u: f64, mu_u: f64, tech: TechMode) -> f64 {
     let sd = tech_unit_sd(mu_u, tech);
-    let sd_lo = 1.45 * sd;
-    let sd_hi = 0.85 * sd;
-    let diff = obs_u - mu_u;
-    let scale = if diff < 0.0 { sd_lo } else { sd_hi };
-    let z = (diff / scale).abs().min(1e4);
+    let z = ((obs_u - mu_u) / sd).abs().min(1e4);
     let penalty = if z <= 6.0 {
         0.5 * z * z
     } else {
         18.0 + 6.0 * (z - 6.0)
     };
-    -f64::midpoint(sd_lo, sd_hi).ln() - penalty
+    -sd.ln() - penalty
 }
 
 #[derive(Clone)]
@@ -301,7 +330,7 @@ fn obs_cluster_ln_prob(
     tech: TechMode,
     use_meth: bool,
 ) -> f64 {
-    let mut ll = asym_unit_ln_pdf(u32_to_f64(o.decomp.repcn), cl.mu_units, tech);
+    let mut ll = unit_ln_pdf(u32_to_f64(o.decomp.repcn), cl.mu_units, tech);
     if o.decomp.branch_idx != cl.modal_branch {
         ll -= 4.0;
     }
@@ -502,9 +531,13 @@ pub(crate) fn phase_diploid_spanning(
     let delta_ll = ll_k2 - ll_k1;
     let mean_u = f64::midpoint(c0.mu_units, c1.mu_units);
     let min_unit_diff = tech_unit_sd(mean_u, tech).ceil().max(1.0);
+    // A close unphased minority is stutter-like noise; a balanced split is a het (gate4-clean:
+    // error-free 1-unit HiFi hets were all vetoed). ponytail: 0.30 is a guess; tune on cluster.
+    let minor = c0.weight.min(c1.weight);
     let close_unphased_noise = !has_phase_evidence
         && c0.modal_branch == c1.modal_branch
-        && (c0.mu_units - c1.mu_units).abs() <= min_unit_diff;
+        && (c0.mu_units - c1.mu_units).abs() <= min_unit_diff
+        && minor < 0.30;
 
     let is_het = !close_unphased_noise && delta_ll > bic_threshold;
     let margin = (delta_ll - bic_threshold).abs().min(22.0);
@@ -516,3 +549,7 @@ pub(crate) fn phase_diploid_spanning(
         gq,
     }
 }
+
+#[cfg(test)]
+#[path = "long_phase_tests.rs"]
+mod tests;

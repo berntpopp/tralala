@@ -10,7 +10,7 @@ use tralala_core::catalog::{
     CompiledSegment, Karyotype, LocusSpec, load_pack_json, parse_trgt_catalog,
 };
 use tralala_core::genotype::{
-    GenotypeConfig, LocusRefContext, RawReadRecord, TechMode, genotype_locus,
+    AssayMode, GenotypeConfig, LocusRefContext, RawReadRecord, TechMode, genotype_locus,
 };
 use tralala_core::rng::RngStream;
 use tralala_core::seq::revcomp_bytes;
@@ -455,16 +455,23 @@ fn max_long_reads_caps_deterministically_and_preserves_repcn() -> TestResult {
     let specs = parse_trgt_catalog("chr4\t3000\t3060\tID=HTT_DEEP;MOTIFS=CAG;STRUC=(CAG)n\n")?;
     let win = build_long_window(specs[0].clone(), &b"CAG".repeat(20), 4_444)?;
     let reads = deep_spanning_reads(&win, 1_200, 42);
-    assert_eq!(GenotypeConfig::default().max_long_reads, 500);
+    assert_eq!(GenotypeConfig::default().max_long_reads, None);
     let capped_cfg = GenotypeConfig {
         tech: TechMode::HiFi,
-        max_long_reads: 500,
+        assay: AssayMode::Wgs,
         ..GenotypeConfig::default()
     };
     let uncapped_cfg = GenotypeConfig {
-        max_long_reads: 0,
+        max_long_reads: Some(0),
         ..capped_cfg
     };
+    let targeted_cfg = GenotypeConfig {
+        assay: AssayMode::Cas9,
+        ..capped_cfg
+    };
+    // Targeted assays default to a 10,000-read cap, WGS to 500 (design §4.6.5).
+    let targeted = genotype_locus(&win.locus, &win.ref_ctx, &reads, &targeted_cfg, None);
+    assert_eq!(targeted.read_counts.enclosing, 1_200);
     let capped = genotype_locus(&win.locus, &win.ref_ctx, &reads, &capped_cfg, None);
     let again = genotype_locus(&win.locus, &win.ref_ctx, &reads, &capped_cfg, None);
     let uncapped = genotype_locus(&win.locus, &win.ref_ctx, &reads, &uncapped_cfg, None);
@@ -476,5 +483,124 @@ fn max_long_reads_caps_deterministically_and_preserves_repcn() -> TestResult {
     };
     assert_eq!(repcn(&capped), vec![42, 42]);
     assert_eq!(repcn(&capped), repcn(&uncapped));
+    Ok(())
+}
+
+#[test]
+fn single_outlier_long_read_does_not_become_an_allele() -> TestResult {
+    // One stray read 38 units long must fold into the real allele, not be called (design §4.6.2).
+    let specs = parse_trgt_catalog("chr4\t3000\t3090\tID=HTT_OUT;MOTIFS=CAG;STRUC=(CAG)n\n")?;
+    let win = build_long_window(specs[0].clone(), &b"CAG".repeat(30), 5_555)?;
+    let mut reads = deep_spanning_reads(&win, 20, 30);
+    reads.push(make_spanning_long_read(
+        b"outlier",
+        &win,
+        &b"CAG".repeat(68),
+        None,
+        (0.95, 20),
+    ));
+    let cfg = GenotypeConfig {
+        tech: TechMode::Ont,
+        ..GenotypeConfig::default()
+    };
+    let call = genotype_locus(&win.locus, &win.ref_ctx, &reads, &cfg, None);
+    let got: Vec<u32> = call.alleles.iter().map(|a| a.repcn).collect();
+    assert_eq!(got, vec![30, 30], "gq {}", call.gq);
+    Ok(())
+}
+
+#[test]
+fn impure_spanning_slices_are_not_counted_as_repeat_alleles() -> TestResult {
+    // Spanning reads whose slice is not the repeat (chimeras, mis-anchors) must not form or
+    // shift an allele (design §4.6.2 purity gate).
+    let specs = parse_trgt_catalog("chr4\t3000\t3090\tID=HTT_JUNK;MOTIFS=CAG;STRUC=(CAG)n\n")?;
+    let win = build_long_window(specs[0].clone(), &b"CAG".repeat(30), 6_666)?;
+    let mut reads = deep_spanning_reads(&win, 20, 30);
+    for i in 0..4 {
+        let junk = make_flank(210, 9_000 + i);
+        let name = format!("junk_{i}");
+        reads.push(make_spanning_long_read(
+            name.as_bytes(),
+            &win,
+            &junk,
+            None,
+            (0.95, 20),
+        ));
+    }
+    let cfg = GenotypeConfig {
+        tech: TechMode::Ont,
+        ..GenotypeConfig::default()
+    };
+    let call = genotype_locus(&win.locus, &win.ref_ctx, &reads, &cfg, None);
+    let got: Vec<u32> = call.alleles.iter().map(|a| a.repcn).collect();
+    assert_eq!(
+        got,
+        vec![30, 30],
+        "gq {} counts {:?}",
+        call.gq,
+        call.read_counts
+    );
+    Ok(())
+}
+
+#[test]
+fn small_mosaic_cluster_uses_the_somatic_lower_median() -> TestResult {
+    // Five right-skewed mosaic reads: the somatic path (now >= 4 reads, design §4.6.3) reports
+    // the lower median, not the skew-inflated mean.
+    let specs = parse_trgt_catalog("chr19\t3000\t3057\tID=DM1_SM;MOTIFS=CTG;STRUC=(CTG)n\n")?;
+    let win = build_long_window(specs[0].clone(), &b"CTG".repeat(19), 3_333)?;
+    let mut reads = deep_spanning_reads(&win, 14, 19);
+    for (i, &u) in [50_usize, 52, 55, 66, 80].iter().enumerate() {
+        let name = format!("mos_{i}");
+        let seq = b"CTG".repeat(u);
+        reads.push(make_spanning_long_read(
+            name.as_bytes(),
+            &win,
+            &seq,
+            None,
+            (0.998, 34),
+        ));
+    }
+    let cfg = GenotypeConfig {
+        tech: TechMode::HiFi,
+        ..GenotypeConfig::default()
+    };
+    let call = genotype_locus(&win.locus, &win.ref_ctx, &reads, &cfg, None);
+    let got: Vec<u32> = call.alleles.iter().map(|a| a.repcn).collect();
+    assert_eq!(got, vec![19, 55]);
+    assert!(call.alleles[1].somatic_sd.unwrap_or(0.0) > 4.0);
+    let spread = call.alleles[1].spread.ok_or("no spread")?;
+    assert_eq!(
+        (spread.min, spread.q1, spread.q3, spread.max, spread.support),
+        (50, 52, 66, 80, 5)
+    );
+    let mut vcf = Vec::new();
+    write_vcf(&mut vcf, "S", &[("chr19".to_owned(), 10_000)], &[call])?;
+    let vcf = String::from_utf8(vcf)?;
+    let row = vcf.lines().find(|l| !l.starts_with('#')).ok_or("no row")?;
+    assert!(row.contains(":FS:ALLR:ALIQR:SD\t"), "{row}");
+    assert!(row.ends_with(":19-19,50-80:19-19,52-66:14,5"), "{row}");
+    Ok(())
+}
+
+#[test]
+fn error_free_hifi_het_one_unit_apart_is_not_collapsed() -> TestResult {
+    // gate4-clean (iter-000): 11/14 failures were error-free HiFi hets one unit apart called
+    // homozygous (e.g. DM1 13/14 -> 14/14). Balanced exact counts are a het, SNVs or not.
+    let specs = parse_trgt_catalog("chr19\t3000\t3039\tID=DM1_H;MOTIFS=CTG;STRUC=(CTG)n\n")?;
+    let win = build_long_window(specs[0].clone(), &b"CTG".repeat(13), 7_777)?;
+    let mut reads = deep_spanning_reads(&win, 10, 13);
+    let h2 = deep_spanning_reads(&win, 10, 14);
+    reads.extend(h2.into_iter().map(|mut r| {
+        r.qname.push(b'b');
+        r
+    }));
+    let cfg = GenotypeConfig {
+        tech: TechMode::HiFi,
+        ..GenotypeConfig::default()
+    };
+    let call = genotype_locus(&win.locus, &win.ref_ctx, &reads, &cfg, None);
+    let got: Vec<u32> = call.alleles.iter().map(|a| a.repcn).collect();
+    assert_eq!(got, vec![13, 14], "gq {}", call.gq);
     Ok(())
 }

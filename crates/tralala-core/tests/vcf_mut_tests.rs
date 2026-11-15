@@ -21,6 +21,7 @@ fn make_called_allele(repcn: u32, allele_bp: u32) -> CalledAllele {
         purity: Some(1.0),
         somatic_sd: None,
         cpg_meth: None,
+        spread: None,
     }
 }
 

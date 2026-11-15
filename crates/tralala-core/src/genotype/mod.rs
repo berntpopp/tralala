@@ -20,7 +20,7 @@ use rayon::prelude::*;
 pub use calibrate::SampleProfile;
 pub use types::{
     AssayMode, CalledAllele, EvidenceCounts, GenotypeConfig, GlobalIrrPool, LocusCall,
-    LocusRefContext, PcrMode, RawReadRecord, TechMode, sort_coupled_alleles,
+    LocusRefContext, PcrMode, RawReadRecord, TechMode, UnitSpread, sort_coupled_alleles,
 };
 
 use crate::automaton::DecompScratch;
@@ -56,7 +56,7 @@ fn genotype_locus_internal(
         reads: inp.reads,
         ploidy,
         sex: cfg.sex,
-        max_long_reads: cfg.max_long_reads,
+        max_long_reads: cfg.long_read_cap(profile.assay),
     };
 
     if matches!(profile.assay, AssayMode::Amplicon | AssayMode::Cas9) {
