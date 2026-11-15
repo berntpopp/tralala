@@ -13,6 +13,7 @@ pub(crate) mod long_phase;
 mod mate_merge;
 pub mod params;
 mod posterior;
+mod segment_states;
 pub mod short;
 mod short_grid;
 mod short_rates;
@@ -495,6 +496,8 @@ mod tests {
                 overhang_bp: 100,
                 mapq: 60,
                 branch_id: "b7".to_owned(),
+                segments: Vec::new(),
+                anchored_left: true,
             }],
             ..ClassifiedFragments::default()
         };

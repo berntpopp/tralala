@@ -50,6 +50,10 @@ pub(crate) struct FlankingPartialFrag {
     pub(crate) overhang_bp: u32,
     pub(crate) mapq: u8,
     pub(crate) branch_id: String,
+    /// Per-grammar-segment unit counts of the overhang (`segment_states`).
+    pub(crate) segments: Vec<u32>,
+    /// Anchored in the 5' flank: completes the leading segments, the last one stays open.
+    pub(crate) anchored_left: bool,
 }
 
 /// Flank-anchored read paired with an interior pure-repeat (`IRR`) mate.
@@ -218,6 +222,8 @@ pub(super) fn try_flanking_partial(
         overhang_bp: u32::try_from(tail_s.len()).unwrap_or(0),
         mapq,
         branch_id: dec.branch_id,
+        segments: dec.segment_counts,
+        anchored_left: hit.left_end.is_some(),
     })
 }
 
