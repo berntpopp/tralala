@@ -104,14 +104,30 @@ fn best_cluster_center(coords: &[i64]) -> i64 {
     best_bin * 10 + 5
 }
 
-fn detect_assay_mode(reads: &[RawReadRecord], tech: TechMode, cfg: &GenotypeConfig) -> AssayMode {
+fn detect_assay_mode(
+    reads: &[RawReadRecord],
+    locus: &LocusSpec,
+    tech: TechMode,
+    cfg: &GenotypeConfig,
+) -> AssayMode {
     if cfg.assay != AssayMode::Auto {
         return cfg.assay;
     }
+    // Amplicon ends are primers in the flanks; reads parked on the repeat tract without an
+    // anchor of flank (pure in-repeat reads of another locus) all start alike but prove nothing.
+    let anchor = i64::try_from(cfg.short_model.min_anchor_bp).unwrap_or(i64::MAX);
+    let lo = i64::try_from(locus.start0)
+        .unwrap_or(i64::MAX)
+        .saturating_sub(anchor);
+    let hi = i64::try_from(locus.end)
+        .unwrap_or(i64::MAX)
+        .saturating_add(anchor);
     let mut starts = Vec::new();
     let mut ends = Vec::new();
     for r in reads {
-        if !r.is_unmapped() && !r.is_secondary() && !r.is_supplementary() && r.pos0 >= 0 {
+        let anchored = r.pos0 <= lo || r.end0 >= hi;
+        if !r.is_unmapped() && !r.is_secondary() && !r.is_supplementary() && r.pos0 >= 0 && anchored
+        {
             starts.push(r.pos0);
             ends.push(r.end0);
         }
@@ -471,7 +487,7 @@ impl SampleProfile {
         cfg: &GenotypeConfig,
     ) -> Self {
         let tech = detect_tech_mode(reads, cfg.tech);
-        let assay = detect_assay_mode(reads, tech, cfg);
+        let assay = detect_assay_mode(reads, locus, tech, cfg);
         let pcr = detect_pcr_mode(reads, assay, cfg.pcr);
 
         let retained: Vec<&RawReadRecord> = reads

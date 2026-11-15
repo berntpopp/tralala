@@ -170,21 +170,28 @@ fn initial_locus_motif_weights(
 ) -> (BTreeMap<Vec<u8>, f64>, LocalPairs, f64, Option<ShortPrep>) {
     let mut weights = BTreeMap::new();
     let ploidy = inp.locus.ploidy_for_sex(cfg.sex);
-    if ploidy == 0 {
-        return (weights, BTreeMap::new(), 1.0, None);
-    }
     let profile = SampleProfile::calibrate(inp.reads, inp.locus, inp.ref_ctx, ploidy, cfg);
-    if profile.tech.is_long_read() || matches!(profile.assay, AssayMode::Amplicon | AssayMode::Cas9)
-    {
+    if profile.tech.is_long_read() {
         return (weights, BTreeMap::new(), 1.0, None);
     }
     let (mut frags, thin_ratio) =
         reconcile_and_classify_short_capped(inp.reads, inp.locus, inp.ref_ctx, &profile, scratch);
+    let locals = std::mem::take(&mut frags.local_paired_irrs);
+    // The io layer keeps a locus's pure pairs out of the pool, so a locus that is not short
+    // genotyped hands them back; the amplicon model counts them itself only with enclosing reads.
+    if ploidy == 0 || matches!(profile.assay, AssayMode::Amplicon | AssayMode::Cas9) {
+        let lent = ploidy == 0 || frags.enclosing.is_empty();
+        return (
+            weights,
+            if lent { locals } else { BTreeMap::new() },
+            thin_ratio,
+            None,
+        );
+    }
     let inv_ratio = 1.0 / thin_ratio.max(1e-6);
     for a in &frags.anchored_irrs {
         *weights.entry(a.canonical_motif.clone()).or_insert(0.0) += inv_ratio;
     }
-    let locals = std::mem::take(&mut frags.local_paired_irrs);
     let prep = ShortPrep {
         profile,
         frags,
