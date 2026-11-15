@@ -83,6 +83,15 @@ fn compile_eh_record(rec: RawEhRecord) -> Result<LocusSpec, CoreError> {
         } else {
             chrom_opt = Some(c);
         }
+        // Gaps between repeats are built from consecutive regions, so order must ascend.
+        if let Some(&(prev_s, prev_e)) = repeat_regions.last()
+            && (s < prev_s || e < prev_e)
+        {
+            return Err(CoreError::InvalidCatalog(format!(
+                "locus '{}' ReferenceRegion '{r_str}' precedes the previous region; list regions in ascending order",
+                rec.locus_id
+            )));
+        }
         min_start = min_start.min(s);
         max_end = max_end.max(e);
         repeat_regions.push((s, e));
