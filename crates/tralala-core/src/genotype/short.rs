@@ -11,8 +11,7 @@ use crate::genotype::fragment::{
 use crate::genotype::params::ShortModelParams;
 use crate::genotype::posterior::{Posterior as PosteriorSummary, solve_tuples};
 use crate::genotype::segment_states::{
-    branch_segment_states, covers_alleles, enclosing_factor, partial_state_factor,
-    write_state_allele,
+    branch_segment_states, enclosing_factor, partial_state_factor, write_state_allele,
 };
 use crate::genotype::short_grid::{
     ActiveBranch, build_unit_grid, group_irr_buckets, hpd_95_interval, materialize_short_allele,
@@ -391,19 +390,17 @@ fn compute_ridge_and_cis(
 /// allele (an expanded segment no read completes) keeps the 1-D grid.
 fn covered_segment_states(
     (locus, branches, frags): (&LocusSpec, &[ActiveBranch], &ClassifiedFragments),
-    seg_totals: &[Vec<u32>],
+    (seg_totals, fine_sets): (&[Vec<u32>], &[Vec<u32>]),
     map_pts: &[(usize, u32)],
     p: &ShortModelParams,
 ) -> Vec<SegStates> {
     branches
         .iter()
-        .zip(seg_totals)
+        .zip(seg_totals.iter().zip(fine_sets))
         .enumerate()
-        .map(|(b_i, (b, t))| {
+        .map(|(b_i, (b, (t, fine)))| {
             let map_c: Vec<u32> = map_pts.iter().filter(|m| m.0 == b_i).map(|m| m.1).collect();
-            let tol = (p.segment_cluster_radius, p.segment_cover_frac);
-            branch_segment_states(locus, b, frags, t, p)
-                .filter(|v| !v.is_empty() && covers_alleles(v, &map_c, tol))
+            branch_segment_states(locus, b, frags, (t, &map_c, fine), p)
         })
         .collect()
 }
@@ -458,7 +455,12 @@ fn solve_two_stage_posterior(
     let empty = vec![Vec::new(); branches.len()];
     let p = &profile.short_model;
     let seg_totals = refine_unit_sets(&empty, branches, &map_pts, &coarse_post.order_marginals, p);
-    let seg_states = covered_segment_states((locus, branches, frags), &seg_totals, &map_pts, p);
+    let seg_states = covered_segment_states(
+        (locus, branches, frags),
+        (&seg_totals, &fine_sets),
+        &map_pts,
+        p,
+    );
     // A dense coarse grid often gains no points: the fine pass would repeat it exactly.
     if fine_sets == coarse_sets && seg_states.iter().all(Option::is_none) {
         return (coarse_tbl, coarse_post);
