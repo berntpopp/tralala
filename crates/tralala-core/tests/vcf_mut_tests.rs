@@ -264,3 +264,17 @@ fn vcf_encodes_novel_review_not_detected_inconclusive_and_ridge_tags() -> TestRe
     assert_eq!(json_v["loci"][3]["capture_lower_bound"], true);
     Ok(())
 }
+
+#[test]
+fn wide_allele_ci_sets_wide_ci_filter() -> TestResult {
+    // L6: calls with an allele 95% CI >= 6 units are ~80 % wrong on ONT (iter-003).
+    let mut call = make_base_tr_call("HTT", 3_074_877);
+    call.gq = 50;
+    call.alleles[0].ci_hi = call.alleles[0].ci_lo + 6;
+    let mut buf = Vec::new();
+    write_vcf(&mut buf, "S1", &[("chr1".to_owned(), 250_000_000)], &[call])?;
+    let vcf = String::from_utf8(buf)?;
+    assert!(vcf.contains("##FILTER=<ID=WideCI,"));
+    assert_eq!(non_header_lines(&vcf)[0].split('\t').nth(6), Some("WideCI"));
+    Ok(())
+}

@@ -590,6 +590,9 @@ pub(crate) fn genotype_long_locus(job: &LocusJob<'_>, profile: &SampleProfile) -
         }
     }
     sort_coupled_alleles(&mut alleles);
+    let gq = gq.min(size_gq(
+        alleles.iter().map(|a| a.ci_hi.saturating_sub(a.ci_lo)),
+    ));
 
     let mean_u = if alleles.is_empty() {
         30.0
@@ -614,6 +617,18 @@ pub(crate) fn genotype_long_locus(job: &LocusJob<'_>, profile: &SampleProfile) -
         ..EvidenceCounts::default()
     };
     job.finish_call(alleles, (gq, false), repeat_mut, counts)
+}
+
+/// Genotype quality from size uncertainty: phred of the wrong-genotype share for the widest
+/// allele 95% CI, fit on iter-003 ONT wgs (n=500; sim HiFi is biased, ONT matches real):
+/// width 0 → .03, 1–5 → ~.07, 6 → .53, ≥7 → ~.85 (arm L6). Caps the BIC phasing margin.
+fn size_gq(ci_widths: impl IntoIterator<Item = u32>) -> u32 {
+    match ci_widths.into_iter().max().unwrap_or(0) {
+        0 => 15,
+        1..=5 => 11,
+        6 => 3,
+        _ => 1,
+    }
 }
 
 #[cfg(test)]
