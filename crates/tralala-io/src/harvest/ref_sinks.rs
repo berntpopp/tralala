@@ -59,9 +59,10 @@ pub fn find_pure_tracts(
     out
 }
 
-/// The `n` longest tracts of each motif, in input order. bwa only parks a pure read on tracts
-/// that hold it whole, so the longest few are the sinks; low-complexity motifs (AT, AC) have
-/// thousands of short tracts whose fetches would only cost memory.
+/// The `n` longest tracts of each motif, in input order. bwa parks a pure read on the motif's
+/// best-scoring (longest) tracts, read-length or not: on reseq2 hg38 the 32 longest per motif held
+/// 97.7 % of all in-repeat reads (16: 95.8 %; tracts >= 120 bp only: 26.5 %, missing TCF4's 72 bp
+/// CAG sink). Low-complexity motifs (AT, AC) have thousands of short tracts; the cap bounds fetches.
 #[must_use]
 pub fn keep_longest_per_motif(tracts: Vec<SinkTract>, n: usize) -> Vec<SinkTract> {
     let mut by_motif: BTreeMap<Vec<u8>, Vec<(u64, usize)>> = BTreeMap::new();

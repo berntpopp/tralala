@@ -363,17 +363,17 @@ const SINKS_HELP: &str = "\
 USAGE:
     tralala sinks -f <FASTA> (-p <PACKS> | -c <CATALOG>) [--min-bp <N>] [--max-per-motif <N>] [-o <BED>]
 
-Lists every pure reference tract of a catalogue motif at least --min-bp long (default 120, about
-0.8 x a 150 bp read): bwa parks in-repeat read pairs of an expanded allele on such tracts with
-MAPQ 0. Only the --max-per-motif longest tracts per motif are kept (default 16). Pass the BED to
-`tralala call --irr-sinks` to fetch them.
+Lists the --max-per-motif longest pure reference tracts of each catalogue motif (default 32, each at
+least --min-bp, default 30). bwa parks in-repeat read pairs of an expanded allele on the longest tracts of
+the motif with MAPQ 0, even when none is a read long (hg38 CAG: TCF4's 72 bp tract takes 84 %). Pass
+the BED to `tralala call --irr-sinks` to fetch them.
 ";
 
 fn parse_sinks_subcommand(parser: &mut lexopt::Parser) -> Result<Command, String> {
     use lexopt::prelude::*;
     let (mut reference, mut packs, mut catalog, mut out) = (None, None, None, None);
     let (mut catalog_format, mut build) = (CatalogFormat::Auto, "hg38".to_owned());
-    let (mut min_bp, mut max_per_motif) = (120, 16);
+    let (mut min_bp, mut max_per_motif) = (30, 32);
     while let Some(arg) = parser.next().map_err(|e| e.to_string())? {
         match arg {
             Short('h') | Long("help") => return Ok(Command::Help(SINKS_HELP)),
