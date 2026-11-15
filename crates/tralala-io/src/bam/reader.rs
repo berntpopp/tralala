@@ -13,6 +13,28 @@ use crate::bai::{BAI_DEPTH, BAI_MIN_SHIFT, BamIndex, reg2bin};
 use crate::bgzf::{BgzfReader, VirtualOffset};
 use crate::error::IoError;
 
+/// [`BamRecord::reference_end0`] straight from a raw record block's `CIGAR` words. `None` for
+/// truncated/invalid blocks and the `CG:B,I` `<l_seq>S<span>N` placeholder (needs a full decode).
+fn raw_reference_end0(raw: &[u8], pos0: u64) -> Option<u64> {
+    let l_read_name = usize::from(*raw.get(8)?);
+    let n_cigar = usize::from(u16::from_le_bytes([*raw.get(12)?, *raw.get(13)?]));
+    let l_seq = u32::try_from(le_i32(raw.get(..FIXED_RECORD_HEADER_BYTES)?, 16)).ok()?;
+    let beg = FIXED_RECORD_HEADER_BYTES + l_read_name;
+    let words = raw.get(beg..beg + n_cigar * 4)?;
+    let mut span = 0_u64;
+    for (i, w) in words.as_chunks::<4>().0.iter().enumerate() {
+        let op = CigarOp::from_raw(u32::from_le_bytes(*w)).ok()?;
+        let is_clip_lead = i == 0 && op.kind() == CigarKind::SoftClip && op.len() == l_seq;
+        if n_cigar == 2 && is_clip_lead && words[4] & 0xF == 3 {
+            return None;
+        }
+        if op.consumes_ref() {
+            span += u64::from(op.len());
+        }
+    }
+    Some(pos0 + span.max(1))
+}
+
 fn read_next_raw_record<R: Read>(
     bgzf: &mut BgzfReader<R>,
     buf: &mut Vec<u8>,
@@ -229,10 +251,16 @@ impl BamIndexedReader {
                 break;
             }
 
-            scratch.decode_from_block(&self.raw_record_buf, rec_voff)?;
-            let end0 = scratch.reference_end0();
             let first = spec.intervals.partition_point(|&(_, e0)| e0 <= p0);
-            if spec.intervals.get(first).is_some_and(|&(s0, _)| end0 > s0) {
+            let Some(&(s0, _)) = spec.intervals.get(first) else {
+                continue;
+            };
+            // Cheap raw-CIGAR end first: skip non-overlapping records without a full decode.
+            if raw_reference_end0(&self.raw_record_buf, p0).is_some_and(|e| e <= s0) {
+                continue;
+            }
+            scratch.decode_from_block(&self.raw_record_buf, rec_voff)?;
+            if scratch.reference_end0() > s0 {
                 results.push(scratch.clone());
             }
         }
@@ -418,4 +446,56 @@ fn pack_bam_seq(seq: &[u8]) -> Vec<u8> {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn raw_block(rec: &BamRecord) -> Vec<u8> {
+        let mut out = Vec::new();
+        encode_bam_record(&mut out, rec, &[]).unwrap();
+        out.split_off(4)
+    }
+
+    #[test]
+    fn raw_reference_end0_matches_full_decode_and_defers_cg_placeholder() {
+        let op = |k, n| CigarOp::new(k, n).unwrap();
+        let mapped = BamRecord {
+            pos0: 100,
+            qname: b"m".to_vec(),
+            seq: b"ACGTACGTAC".to_vec(),
+            cigar: vec![
+                op(CigarKind::SoftClip, 2),
+                op(CigarKind::Match, 5),
+                op(CigarKind::Del, 7),
+                op(CigarKind::Ins, 1),
+                op(CigarKind::SeqMatch, 2),
+            ],
+            ..BamRecord::default()
+        };
+        let unmapped = BamRecord {
+            pos0: 100,
+            flag: 0x4,
+            qname: b"u".to_vec(),
+            seq: b"ACGT".to_vec(),
+            ..BamRecord::default()
+        };
+        for rec in [&mapped, &unmapped] {
+            let raw = raw_block(rec);
+            let mut dec = BamRecord::default();
+            dec.decode_from_block(&raw, VirtualOffset::new(0, 0))
+                .unwrap();
+            assert_eq!(raw_reference_end0(&raw, 100), Some(dec.reference_end0()));
+        }
+        let long = BamRecord {
+            pos0: 100,
+            qname: b"l".to_vec(),
+            seq: vec![b'A'; 70_000],
+            cigar: (0..70_000).map(|_| op(CigarKind::Match, 1)).collect(),
+            ..BamRecord::default()
+        };
+        assert_eq!(raw_reference_end0(&raw_block(&long), 100), None);
+        assert_eq!(raw_reference_end0(&[0_u8; 8], 100), None);
+    }
 }
