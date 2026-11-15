@@ -142,6 +142,13 @@ pub struct ShortModelParams {
     pub pair_irr_min_purity_kmers: f64,
     /// Purity of the gap before an overflow flank hit (`0.78`, issue #17).
     pub overflow_gap_min_purity: f64,
+    /// Long-read repeat-like grammar-decomposition purity floor (`0.72`): it also passes that gap
+    /// (indel-dense reads shift the motif phase and fail the motif purity) and admits spanning
+    /// and censored long-read repeat slices.
+    pub overflow_gap_min_decomp_purity: f64,
+    /// Offsets into a flank of the 64 bp probes tried when the adjacent probe misses a long read
+    /// (`[64, 128, 192]`): an indel next to the repeat (FXN Alu) fails the adjacent one.
+    pub flank_reprobe_offsets_bp: [usize; 3],
     /// Smallest `MAPQ` of a mapped anchor mate of an anchored `IRR` (`5`).
     pub min_irr_anchor_mapq: u8,
     /// `MAPQ` assigned to unmapped pairs and unmapped anchors (`40`).
@@ -270,6 +277,8 @@ impl Default for ShortModelParams {
             pair_irr_min_purity: 0.85,
             pair_irr_min_purity_kmers: 0.78,
             overflow_gap_min_purity: 0.78,
+            overflow_gap_min_decomp_purity: 0.72,
+            flank_reprobe_offsets_bp: [64, 128, 192],
             min_irr_anchor_mapq: 5,
             unmapped_mapq: 40,
             spanning_mixed_unit_slack_bp: 6,
@@ -316,7 +325,7 @@ impl ShortModelParams {
     }
 
     /// Fields that are probabilities or purities, by name.
-    fn probabilities(&self) -> [(&'static str, f64); 33] {
+    fn probabilities(&self) -> [(&'static str, f64); 34] {
         [
             ("boundary_probe_max_err", self.boundary_probe_max_err),
             (
@@ -356,6 +365,10 @@ impl ShortModelParams {
             ("pair_irr_min_purity", self.pair_irr_min_purity),
             ("pair_irr_min_purity_kmers", self.pair_irr_min_purity_kmers),
             ("overflow_gap_min_purity", self.overflow_gap_min_purity),
+            (
+                "overflow_gap_min_decomp_purity",
+                self.overflow_gap_min_decomp_purity,
+            ),
             ("refine_mode_min_mass", self.refine_mode_min_mass),
         ]
     }
@@ -403,6 +416,14 @@ impl ShortModelParams {
             ),
             ("min_anchor_bp > 0", self.min_anchor_bp > 0),
             ("shared_pool_max_iters > 0", self.shared_pool_max_iters > 0),
+            (
+                "flank_reprobe_offsets_bp > 0 and strictly ascending",
+                self.flank_reprobe_offsets_bp[0] > 0
+                    && self
+                        .flank_reprobe_offsets_bp
+                        .windows(2)
+                        .all(|w| w[0] < w[1]),
+            ),
             ("max_short_templates > 0", self.max_short_templates > 0),
             (
                 "grid_tail_steps > 0",
@@ -451,6 +472,14 @@ mod tests {
         assert!(bad(r#"{"gq_size_tolerance_frac": 1.1}"#).contains("gq_size_tolerance_frac"));
         assert!(bad(r#"{"triploid_top_k": 0}"#).contains("triploid_top_k"));
         assert!(bad(r#"{"seed_anchor_bp": 0}"#).contains("seed_anchor_bp"));
+        assert!(
+            bad(r#"{"flank_reprobe_offsets_bp": [0, 64, 192]}"#)
+                .contains("flank_reprobe_offsets_bp")
+        );
+        assert!(
+            bad(r#"{"flank_reprobe_offsets_bp": [128, 64, 192]}"#)
+                .contains("flank_reprobe_offsets_bp")
+        );
         assert!(bad(r#"{"default_max_insert_bp": 6000}"#).contains("default_max_insert_bp"));
         assert!(bad(r#"{"shared_pool_max_iters": 0}"#).contains("shared_pool_max_iters"));
         assert!(ShortModelParams::default().validate().is_ok());

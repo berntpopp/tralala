@@ -11,22 +11,29 @@ pub(crate) use crate::genotype::unit_kmers::{
 };
 use crate::seq::{PackedRead256, normalize_base, revcomp_bytes};
 use crate::simd::{FlankAnchors, locate_flank_anchors};
+use overflow::{RefEdgeShifts, rescue_overflow_flank};
 
 const FLANK_PROBE_BP: usize = 64;
 const BOUNDARY_PROBE_BP: usize = 20;
 const LONG_READ_PROJ_MARGIN_BP: usize = 1_500;
+/// Reads longer than this are searched in a projected window and may be reprobed far in a flank.
+const LONG_READ_MIN_BP: usize = 1_000;
 
 /// Locus, short-read model parameters and the locus's flank repeat memo.
 type AnchorCtx<'a> = (&'a LocusSpec, &'a ShortModelParams, &'a FlankRepeatMemo);
 
 /// `is_locus_repeat_substring` per static reference slice of one locus (#42), by `(row, k)`:
-/// right-flank prefix (row 0) / left-flank suffix (row 1) of length `k`, straddle probes (row 2).
-pub(crate) struct FlankRepeatMemo([[OnceCell<bool>; FLANK_PROBE_BP + 1]; 3]);
+/// right-flank prefix (row 0) / left-flank suffix (row 1) of length `k`, straddle probes (row 2);
+/// plus the reference repeat-edge shifts of the far flank probes.
+pub(crate) struct FlankRepeatMemo(
+    [[OnceCell<bool>; FLANK_PROBE_BP + 1]; 3],
+    OnceCell<RefEdgeShifts>,
+);
 
 impl Default for FlankRepeatMemo {
     fn default() -> Self {
         let row = || std::array::from_fn(|_| OnceCell::new());
-        Self(std::array::from_fn(|_| row()))
+        Self(std::array::from_fn(|_| row()), OnceCell::new())
     }
 }
 
@@ -456,7 +463,7 @@ fn select_anchor_search_slice<'a>(
     read: &RawReadRecord,
     locus: &LocusSpec,
 ) -> (usize, &'a [u8]) {
-    if seq.len() <= 1_000 {
+    if seq.len() <= LONG_READ_MIN_BP {
         return (0, seq);
     }
     if let Some((qb, qe)) = read.project_ref_span_to_query(locus.start0, locus.end) {
@@ -469,45 +476,6 @@ fn select_anchor_search_slice<'a>(
     } else {
         (0, &[])
     }
-}
-
-/// An overflow flank sits past the projected window only if the repeat runs on to it, so the gap
-/// between window edge and hit must be repeat (else a paralogous flank copy, issue #17).
-fn rescue_overflow_flank(
-    seq: &[u8],
-    mut st: AnchorState,
-    win: (usize, usize),
-    probes: (&[u8], &[u8]),
-    (max_err, (locus, p, _)): (f64, AnchorCtx<'_>),
-) -> AnchorState {
-    let gap_is_repeat = |gap: &[u8]| {
-        gap.len() < FLANK_PROBE_BP
-            || best_irr_motif_purity(gap, locus, p.purity_phase_window_bp)
-                .is_some_and(|(_, q)| q >= p.overflow_gap_min_purity)
-    };
-    let we = win.0 + win.1;
-    if let (Some(le), None) = (st.0, st.1)
-        && we < seq.len()
-    {
-        let off = we.saturating_sub(FLANK_PROBE_BP).max(le);
-        let hit = locate_flank_anchors(&seq[off..], &[], probes.1, max_err);
-        if let (Some(rs), Some(rh)) = (hit.right_start, hit.right)
-            && gap_is_repeat(&seq[we.min(off + rs)..off + rs])
-        {
-            (st.1, st.3) = (Some(off + rs), rh.end_exclusive() - rh.start_pos);
-        }
-    } else if let (None, Some(rs)) = (st.0, st.1)
-        && win.0 > 0
-    {
-        let lim = (win.0 + FLANK_PROBE_BP).min(rs);
-        let hit = locate_flank_anchors(&seq[..lim], probes.0, &[], max_err);
-        if let (Some(le), Some(lh)) = (hit.left_end, hit.left)
-            && gap_is_repeat(&seq[le.min(win.0)..win.0])
-        {
-            (st.0, st.2) = (Some(le), lh.end_exclusive() - lh.start_pos);
-        }
-    }
-    st
 }
 
 fn anchor_single_orientation(
@@ -540,7 +508,7 @@ fn anchor_single_orientation(
             state,
             (sub_off, search_slice.len()),
             (lp, rp),
-            (max_err, ctx),
+            (ref_ctx, max_err, ctx),
         );
     }
 
@@ -589,6 +557,7 @@ fn anchor_hit_from_state(seq_plus: Vec<u8>, qual_plus: Vec<u8>, s: AnchorState) 
 
 /// Re-anchors `read` against `[locus.start0, locus.end)` flanks (`10..64 bp` short-read boundary safe,
 /// `±1500 bp` long-read projected window).
+#[cfg(test)]
 pub(crate) fn locate_read_anchors(
     read: &RawReadRecord,
     locus: &LocusSpec,
@@ -598,7 +567,7 @@ pub(crate) fn locate_read_anchors(
     locate_read_anchors_memo(read, ref_ctx, (locus, p, &FlankRepeatMemo::default()))
 }
 
-/// [`locate_read_anchors`] reusing `memo`, which must only ever see this `(locus, ref_ctx, p)`.
+/// Re-anchors `read` (see `locate_read_anchors`) reusing `memo`, which must only ever see this `(locus, ref_ctx, p)`.
 pub(crate) fn locate_read_anchors_memo(
     read: &RawReadRecord,
     ref_ctx: &LocusRefContext,
@@ -621,6 +590,9 @@ pub(crate) fn locate_read_anchors_memo(
     }
     anchor_hit_from_state(read.seq.clone(), read.qual.clone(), (None, None, 0, 0))
 }
+
+#[path = "fragment_anchor_overflow.rs"]
+mod overflow;
 
 #[cfg(test)]
 #[path = "fragment_anchor_tests.rs"]

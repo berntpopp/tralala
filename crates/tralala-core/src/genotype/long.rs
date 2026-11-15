@@ -9,7 +9,9 @@ use crate::automaton::{
 use crate::catalog::LocusSpec;
 use crate::genotype::calibrate::SampleProfile;
 use crate::genotype::fragment::stride_keep;
-use crate::genotype::fragment_anchor::{ReadAnchorHit, best_irr_motif_purity, locate_read_anchors};
+use crate::genotype::fragment_anchor::{
+    FlankRepeatMemo, ReadAnchorHit, best_irr_motif_purity, locate_read_anchors_memo,
+};
 use crate::genotype::long_phase::{
     PhaseAssignment, SpanningLongObs, phase_diploid_spanning, populate_flank_snv_calls,
     tech_unit_sd,
@@ -49,7 +51,7 @@ fn try_extract_censored_obs(
     };
     let qs = t_qual.filter(|q| q.len() == t_seq.len());
     let dec = decompose_slice(locus, t_seq, qs, true, scratch);
-    if !is_repeat_like(dec.purity, t_seq, (locus, p.purity_phase_window_bp)) {
+    if !is_repeat_like(dec.purity, t_seq, (locus, p)) {
         return None;
     }
     let raw_u =
@@ -62,10 +64,15 @@ fn try_extract_censored_obs(
     })
 }
 
-/// Grammar purity >= 0.72 or an `IRR`-like motif purity >= 0.78.
-fn is_repeat_like(decomp_purity: f64, slice: &[u8], (locus, window): (&LocusSpec, usize)) -> bool {
-    decomp_purity >= 0.72
-        || best_irr_motif_purity(slice, locus, window).is_some_and(|(_, p)| p >= 0.78)
+/// Grammar purity >= `overflow_gap_min_decomp_purity` or an `IRR`-like motif purity >= 0.78.
+fn is_repeat_like(
+    decomp_purity: f64,
+    slice: &[u8],
+    (locus, p): (&LocusSpec, &ShortModelParams),
+) -> bool {
+    decomp_purity >= p.overflow_gap_min_decomp_purity
+        || best_irr_motif_purity(slice, locus, p.purity_phase_window_bp)
+            .is_some_and(|(_, q)| q >= 0.78)
 }
 
 fn extract_long_observations(
@@ -75,13 +82,15 @@ fn extract_long_observations(
 ) -> (Vec<SpanningLongObs>, Vec<CensoredLongObs>) {
     let mut spanning = Vec::new();
     let mut censored = Vec::new();
+    let memo = FlankRepeatMemo::default();
 
     for (r_idx, r) in job.reads.iter().enumerate() {
         if !SampleProfile::should_retain_read(r, profile.assay) || r.is_supplementary() {
             continue;
         }
 
-        let hit = locate_read_anchors(r, job.locus, job.ref_ctx, &profile.short_model);
+        let hit =
+            locate_read_anchors_memo(r, job.ref_ctx, (job.locus, &profile.short_model, &memo));
         if let (Some(le), Some(rs)) = (hit.left_end, hit.right_start)
             && le <= rs
         {
@@ -94,8 +103,8 @@ fn extract_long_observations(
             let (decomp, unit_spans) =
                 decompose_slice_with_spans(job.locus, &rep_seq, Some(&rep_qual), scratch);
             // Short slices (contractions) carry too few units to judge purity.
-            let win = profile.short_model.purity_phase_window_bp;
-            if rep_seq.len() >= 30 && !is_repeat_like(decomp.purity, &rep_seq, (job.locus, win)) {
+            let p = &profile.short_model;
+            if rep_seq.len() >= 30 && !is_repeat_like(decomp.purity, &rep_seq, (job.locus, p)) {
                 continue;
             }
             spanning.push(SpanningLongObs {
