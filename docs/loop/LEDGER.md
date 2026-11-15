@@ -167,3 +167,8 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
   - Exact: caller (al_units) 261 vs EH 157; EH-only 8, both 149, neither 55.
   - The neither bucket holds convention rows (DBQD2 NA-excluded 4; TBC1D7 al_units = REPCN + 6 for EH; CCD_RUNX2 two-segment catalogue). The real ones are SCA27B (supra-fragment, long allele −60 caller vs −81 EH), SCA8/SCA17/DM2 (motif switch → WS-1C-b4), EIF4A3, JBS and C9.
   - EH is tighter only at the read-length edge: mean |long-allele error| SCA3 1.2 vs 4.5, FAM193B 1.5 vs 3.5, C9 0.9 vs 1.9. Requested a read-length-edge sweep (7 loci × 0.6–1.4× read length × 5 seeds, with EH) as the next short-read target.
+- 2026-11-15: merged WS-1C-b3/b4 segment-vector states for catalogue motif-switch loci (7eb0a67, e348bfb, fab1aa3), with an independent review and its fixes (stutter counted once; output-state cap default 3000 bounds CPU; empty state list keeps the 1-D grid; segment_max_values knob).
+  - On the 52 slices only the 5 DM2/SCA8 targets change. DM2 AL and per-segment vectors are exact on s2 and s6; s7 has its first allele exact and the expanded allele over (85 vs 75 CAGG). SCA8 s6 is now het 47/50 (truth 50/53); s2 SCA8 is unchanged.
+  - Pack loci are gated out (DM2 pack output byte-identical, CCTG-only REPCN). SCA17 is not eligible (literal between repeats).
+  - CPU: s7 DM2 0.02 → 0.9 s.
+- 2026-11-15: WS-1C-c (shared-motif pool refine iterated to a fixed point, 7518894) under review fixes. Synthetic 300 vs 150 long share .70 → .91 (true .911); merged GLS300 + TCF4_90 cell GLS 244 → 308, TCF4 171 → 109 (truth 300/90); single-locus slices byte-identical. Sim lrfd set (flank-deletion stressor, sim #109) queued as the regression set for the FXN NA16202 mode.
