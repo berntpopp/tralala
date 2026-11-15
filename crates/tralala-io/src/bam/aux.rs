@@ -106,7 +106,16 @@ fn inspect_aux_entry<'a>(
             }
             Ok(next)
         }
-        b'B' => inspect_aux_array(aux, pos, tag, mod_tags, &mut rec.cigar),
+        b'B' => {
+            let placeholder = is_cg_placeholder(&rec.cigar, rec.seq.len());
+            inspect_aux_array(
+                aux,
+                pos,
+                tag,
+                mod_tags,
+                placeholder.then_some(&mut rec.cigar),
+            )
+        }
         other => Err(IoError::InvalidBam(format!(
             "unsupported BAM aux type {:?}",
             char::from(other)
@@ -119,7 +128,7 @@ fn inspect_aux_array<'a>(
     pos: usize,
     tag: [u8; 2],
     mod_tags: &mut RawModTags<'a>,
-    cigar_out: &mut Vec<CigarOp>,
+    cigar_out: Option<&mut Vec<CigarOp>>,
 ) -> Result<usize, IoError> {
     let hdr = slice_exact(aux, pos, 5)?;
     let elem_type = hdr[0];
@@ -140,7 +149,10 @@ fn inspect_aux_array<'a>(
         .ok_or_else(|| IoError::InvalidBam("BAM B-array byte length overflow".to_owned()))?;
     let data = slice_exact(aux, pos + 5, byte_len)?;
 
-    if tag == *b"CG" && (elem_type == b'I' || elem_type == b'i') {
+    if tag == *b"CG"
+        && (elem_type == b'I' || elem_type == b'i')
+        && let Some(cigar_out) = cigar_out
+    {
         cigar_out.clear();
         cigar_out.reserve(count);
         for &word in data.as_chunks::<4>().0 {
@@ -150,6 +162,14 @@ fn inspect_aux_array<'a>(
         mod_tags.ml_probs = Some(data);
     }
     Ok(pos + 5 + byte_len)
+}
+
+/// htslib only honours `CG` when the record `CIGAR` is the `<l_seq>S<ref_span>N` placeholder.
+fn is_cg_placeholder(cigar: &[CigarOp], l_seq: usize) -> bool {
+    matches!(cigar, [clip, skip]
+        if clip.kind() == CigarKind::SoftClip
+            && usize::try_from(clip.len()).is_ok_and(|n| n == l_seq)
+            && skip.kind() == CigarKind::RefSkip)
 }
 
 fn slice_exact(buf: &[u8], start: usize, len: usize) -> Result<&[u8], IoError> {

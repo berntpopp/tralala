@@ -581,3 +581,11 @@ fn indexed_bam_two_intervals_10mb_apart_share_bin_without_duplicates() -> Result
     let _ = std::fs::remove_dir_all(&dir);
     Ok(())
 }
+
+#[test]
+fn bai_rejects_hostile_ref_count_before_allocating() {
+    let mut bai = b"BAI\x01".to_vec();
+    bai.extend_from_slice(&i32::MAX.to_le_bytes());
+    let err = BamIndex::from_bai_reader(Cursor::new(bai));
+    assert!(matches!(err, Err(IoError::InvalidIndex(msg)) if msg.contains("BAI n_ref")));
+}

@@ -239,9 +239,6 @@ impl BamIndex {
         start0: u64,
         end: u64,
     ) -> Vec<(VirtualOffset, VirtualOffset)> {
-        if start0 >= end {
-            return Vec::new();
-        }
         self.query_intervals(ref_id, &[(start0, end)])
     }
 
@@ -256,7 +253,8 @@ impl BamIndex {
         let Some(ridx) = self.refs.get(ref_id) else {
             return Vec::new();
         };
-        let mut raw_chunks = Vec::new();
+        // Dense intervals share coarse bins; visit each bin once with its smallest `min_off`.
+        let mut bin_offs: Vec<(u32, VirtualOffset)> = Vec::new();
         let mut bin_buf = Vec::new();
         for &(start0, end) in intervals {
             if start0 >= end {
@@ -265,9 +263,14 @@ impl BamIndex {
             let min_off = min_offset_for_start(ridx, start0, self.min_shift, self.depth);
             bin_buf.clear();
             reg2bins_into(start0, end - 1, self.min_shift, self.depth, &mut bin_buf);
-            collect_bin_chunks(ridx, &bin_buf, min_off, &mut raw_chunks);
+            bin_offs.extend(bin_buf.iter().map(|&b| (b, min_off)));
         }
-        coalesce_chunks(raw_chunks, CHUNK_COALESCE_GAP_BYTES)
+        bin_offs.sort_unstable();
+        bin_offs.dedup_by_key(|&mut (b, _)| b);
+        coalesce_chunks(
+            collect_bin_chunks(ridx, &bin_offs),
+            CHUNK_COALESCE_GAP_BYTES,
+        )
     }
 
     /// Computes the exact [`VirtualOffset`] where unplaced (`ref_id == -1`) unmapped reads
@@ -375,20 +378,17 @@ pub fn reg2bins_into(beg: u64, end_inclusive: u64, min_shift: u8, depth: u8, out
 
 fn collect_bin_chunks(
     ridx: &RefIndex,
-    bin_ids: &[u32],
-    min_off: VirtualOffset,
-    out: &mut Vec<(VirtualOffset, VirtualOffset)>,
-) {
-    for &bin_id in bin_ids {
-        let Some(entry) = ridx.bins.get(&bin_id) else {
-            continue;
-        };
-        for &(beg, cend) in &entry.chunks {
-            if cend > min_off && cend > beg {
-                out.push((beg.max(min_off), cend));
-            }
-        }
-    }
+    bin_offs: &[(u32, VirtualOffset)],
+) -> Vec<(VirtualOffset, VirtualOffset)> {
+    bin_offs
+        .iter()
+        .filter_map(|(bin, min_off)| Some((ridx.bins.get(bin)?, *min_off)))
+        .flat_map(|(entry, min_off)| {
+            entry.chunks.iter().filter_map(move |&(beg, cend)| {
+                (cend > min_off && cend > beg).then_some((beg.max(min_off), cend))
+            })
+        })
+        .collect()
 }
 
 fn min_offset_for_start(ridx: &RefIndex, start0: u64, min_shift: u8, depth: u8) -> VirtualOffset {
@@ -573,7 +573,9 @@ fn read_u64_le<R: Read>(reader: &mut R) -> Result<u64, IoError> {
 fn read_nonneg_count<R: Read>(reader: &mut R, label: &str) -> Result<usize, IoError> {
     let val = read_i32_le(reader)?;
     usize::try_from(val)
-        .map_err(|_| IoError::InvalidIndex(format!("negative count {val} for {label}")))
+        .ok()
+        .filter(|&n| n <= crate::MAX_INDEX_COUNT)
+        .ok_or_else(|| IoError::InvalidIndex(format!("invalid count {val} for {label}")))
 }
 
 fn read_optional_u64_eof<R: Read>(reader: &mut R) -> Result<Option<u64>, IoError> {

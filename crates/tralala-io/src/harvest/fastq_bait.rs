@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use tralala_core::catalog::LocusSpec;
 use tralala_core::genotype::{GlobalIrrPool, LocusRefContext, RawReadRecord};
 use tralala_core::seq::{for_each_canonical_kmer, revcomp_bytes};
@@ -12,34 +12,63 @@ use crate::bam::parse_illumina_coords;
 use crate::error::IoError;
 use crate::fastq::{FastqReader, FastqRecordView, PairedFastqReader};
 use crate::harvest::sink::{
-    CatalogMotifTable, IrrPairCandidate, commit_deduped_irr_candidates,
-    compile_catalog_motif_table, pair_pure_irr,
+    CatalogMotifTable, IrrPairCandidate, PURE_IRR_MIN_PURITY, best_catalog_motif_purity,
+    commit_deduped_irr_candidates, compile_catalog_motif_table, pair_pure_irr, parse_casava_tuple,
+    slice_mean_qual,
 };
 
 const BAIT_K: usize = 21;
 const FLANK_BAIT_BP: usize = 1_500;
 const MAX_BAIT_DIMER_UNITS: usize = 32;
+// ponytail: a flank k-mer shared by > 4 catalog loci (Alu/L1) is treated as non-unique; this only
+// approximates genome-wide uniqueness, so switch to a FASTA-wide k-mer count if flank depth inflates.
+const MAX_BAIT_LOCI: usize = 4;
 
 struct GlobalFastqBaitIndex {
+    /// Flank and fixed-segment `21`-mers only; motif `k`-mers never route a read to a locus.
     kmer_to_loci: FxHashMap<u64, Vec<u32>>,
+    /// Catalog motif / dimer `21`-mers gating the pure-repeat global `IRR` check.
+    motif_kmers: FxHashSet<u64>,
     flank_kmers: Vec<FxHashMap<u64, Option<(i64, bool)>>>,
 }
 
-fn collect_locus_bait_sequences(locus: &LocusSpec, ref_ctx: &LocusRefContext) -> Vec<Vec<u8>> {
-    let mut bait_seqs: Vec<Vec<u8>> = Vec::new();
+type FlankSpans = ((usize, usize), (usize, usize));
+
+fn locus_flank_spans(locus: &LocusSpec, ref_ctx: &LocusRefContext) -> FlankSpans {
     let rel_beg = usize::try_from(locus.start0.saturating_sub(ref_ctx.win_start0)).unwrap_or(0);
     let rel_end = usize::try_from(locus.end.saturating_sub(ref_ctx.win_start0))
         .unwrap_or(rel_beg)
         .min(ref_ctx.ref_window.len());
-
     let left_beg = rel_beg.saturating_sub(FLANK_BAIT_BP);
-    if left_beg < rel_beg {
-        bait_seqs.push(ref_ctx.ref_window[left_beg..rel_beg].to_vec());
-    }
     let right_end = (rel_end + FLANK_BAIT_BP).min(ref_ctx.ref_window.len());
-    if rel_end < right_end {
-        bait_seqs.push(ref_ctx.ref_window[rel_end..right_end].to_vec());
+    ((left_beg, rel_beg), (rel_end, right_end))
+}
+
+fn collect_locus_anchor_baits<'a>(
+    locus: &'a LocusSpec,
+    ref_ctx: &'a LocusRefContext,
+    spans: FlankSpans,
+) -> Vec<&'a [u8]> {
+    let mut bait_seqs: Vec<&[u8]> = Vec::new();
+    for (beg, end) in [spans.0, spans.1] {
+        if beg < end {
+            bait_seqs.push(&ref_ctx.ref_window[beg..end]);
+        }
     }
+    for branch in &locus.branches {
+        for seg in &branch.segments {
+            if let tralala_core::catalog::CompiledSegment::Fixed { seq, .. } = seg
+                && seq.len() >= BAIT_K
+            {
+                bait_seqs.push(seq);
+            }
+        }
+    }
+    bait_seqs
+}
+
+fn collect_locus_motif_baits(locus: &LocusSpec) -> Vec<Vec<u8>> {
+    let mut bait_seqs: Vec<Vec<u8>> = Vec::new();
     for motif in &locus.motifs_ref_oriented {
         if !motif.is_empty() {
             let reps = (BAIT_K * 2).div_ceil(motif.len()).max(2);
@@ -48,15 +77,6 @@ fn collect_locus_bait_sequences(locus: &LocusSpec, ref_ctx: &LocusRefContext) ->
     }
     if locus.motifs_ref_oriented.len() >= 2 {
         append_motif_dimer_baits(&locus.motifs_ref_oriented, &mut bait_seqs);
-    }
-    for branch in &locus.branches {
-        for seg in &branch.segments {
-            if let tralala_core::catalog::CompiledSegment::Fixed { seq, .. } = seg
-                && seq.len() >= BAIT_K
-            {
-                bait_seqs.push(seq.clone());
-            }
-        }
     }
     bait_seqs
 }
@@ -85,6 +105,7 @@ fn build_global_fastq_index(
     ref_contexts: &[LocusRefContext],
 ) -> Result<GlobalFastqBaitIndex, IoError> {
     let mut kmer_to_loci: FxHashMap<u64, Vec<u32>> = FxHashMap::default();
+    let mut motif_kmers: FxHashSet<u64> = FxHashSet::default();
     let mut flank_kmers = Vec::with_capacity(loci.len());
 
     for (loc_idx, (locus, ref_ctx)) in loci.iter().zip(ref_contexts).enumerate() {
@@ -93,8 +114,8 @@ fn build_global_fastq_index(
                 "catalog exceeds u32::MAX loci".to_owned(),
             ))
         })?;
-        let bait_seqs = collect_locus_bait_sequences(locus, ref_ctx);
-        for seq in &bait_seqs {
+        let spans = locus_flank_spans(locus, ref_ctx);
+        for seq in collect_locus_anchor_baits(locus, ref_ctx, spans) {
             for_each_canonical_kmer(seq, BAIT_K, |_, kmer, _| {
                 let list = kmer_to_loci.entry(kmer).or_default();
                 if list.last() != Some(&loc_u32) {
@@ -102,22 +123,18 @@ fn build_global_fastq_index(
                 }
             });
         }
-
-        let rel_beg = usize::try_from(locus.start0.saturating_sub(ref_ctx.win_start0)).unwrap_or(0);
-        let rel_end = usize::try_from(locus.end.saturating_sub(ref_ctx.win_start0))
-            .unwrap_or(rel_beg)
-            .min(ref_ctx.ref_window.len());
-        let left_beg = rel_beg.saturating_sub(FLANK_BAIT_BP);
-        let right_end = (rel_end + FLANK_BAIT_BP).min(ref_ctx.ref_window.len());
-        flank_kmers.push(index_unique_flank_kmers(
-            ref_ctx,
-            (left_beg, rel_beg),
-            (rel_end, right_end),
-        ));
+        for seq in collect_locus_motif_baits(locus) {
+            for_each_canonical_kmer(&seq, BAIT_K, |_, kmer, _| {
+                motif_kmers.insert(kmer);
+            });
+        }
+        flank_kmers.push(index_unique_flank_kmers(ref_ctx, spans.0, spans.1));
     }
+    kmer_to_loci.retain(|_, list| list.len() <= MAX_BAIT_LOCI);
 
     Ok(GlobalFastqBaitIndex {
         kmer_to_loci,
+        motif_kmers,
         flank_kmers,
     })
 }
@@ -372,15 +389,16 @@ pub fn harvest_fastq_files(
             &mut irr_candidates,
         )?;
     } else {
-        let mut reader = FastqReader::open(fastq1)?;
-        let mut scratch = CandidateScratch::new(loci.len());
-        while let Some(view) = reader.next_record()? {
-            scratch.next_epoch();
-            scratch.mark_seq(view.seq, &index.kmer_to_loci);
-            for &idx in scratch.sorted_hits() {
-                locus_reads[idx].push(fastq_view_to_raw(view, 0, &index.flank_kmers[idx]));
-            }
-        }
+        harvest_single_stream(
+            fastq1,
+            &PairedFastqEnv {
+                loci,
+                index: &index,
+                motif_table: &motif_table,
+            },
+            &mut locus_reads,
+            &mut irr_candidates,
+        )?;
     }
 
     let mut counts_by_motif = BTreeMap::new();
@@ -392,6 +410,50 @@ pub fn harvest_fastq_files(
             capture_efficiency: 1.0,
         },
     ))
+}
+
+/// Single-end / long reads: flank hits go to their loci; flank-less pure-repeat reads become one
+/// global `IRR` fragment each instead of being cloned into every same-motif locus.
+fn harvest_single_stream(
+    fq: &Path,
+    env: &PairedFastqEnv<'_>,
+    locus_reads: &mut [Vec<RawReadRecord>],
+    irr_candidates: &mut Vec<IrrPairCandidate>,
+) -> Result<(), IoError> {
+    let mut reader = FastqReader::open(fq)?;
+    let mut scratch = CandidateScratch::new(env.loci.len());
+    while let Some(view) = reader.next_record()? {
+        scratch.next_epoch();
+        scratch.mark_seq(view.seq, &env.index.kmer_to_loci);
+        if scratch.hits.is_empty() {
+            irr_candidates.extend(single_pure_irr(view, env));
+            continue;
+        }
+        for &idx in scratch.sorted_hits() {
+            locus_reads[idx].push(fastq_view_to_raw(view, 0, &env.index.flank_kmers[idx]));
+        }
+    }
+    Ok(())
+}
+
+fn single_pure_irr(
+    view: FastqRecordView<'_>,
+    env: &PairedFastqEnv<'_>,
+) -> Option<IrrPairCandidate> {
+    let mut motif_hit = false;
+    for_each_canonical_kmer(view.seq, BAIT_K, |_, kmer, _| {
+        motif_hit |= env.index.motif_kmers.contains(&kmer);
+    });
+    if !motif_hit {
+        return None;
+    }
+    let (cm, pur) = best_catalog_motif_purity(view.seq, env.motif_table)?;
+    (pur >= PURE_IRR_MIN_PURITY).then(|| IrrPairCandidate {
+        qname: view.qname.to_vec(),
+        motif: cm.to_vec(),
+        coords: parse_casava_tuple(view.qname),
+        qual_score: slice_mean_qual(view.qual, view.seq.len()),
+    })
 }
 
 fn harvest_paired_stream(

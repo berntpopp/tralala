@@ -30,6 +30,10 @@ pub mod harvest;
 
 pub use error::IoError;
 
+/// Upper bound on any count (`n_ref`, `n_bin`, `n_chunk`, ...) read from `BAM`/`BAI`/`CSI`
+/// headers, so a tiny hostile file cannot drive a multi-GB allocation loop.
+pub(crate) const MAX_INDEX_COUNT: usize = 1 << 24;
+
 /// Returns the `tralala-core` engine version linked into `tralala-io`.
 #[must_use]
 pub const fn core_version() -> &'static str {

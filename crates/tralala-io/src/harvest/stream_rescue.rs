@@ -18,7 +18,8 @@ use crate::harvest::sink::{
 };
 use crate::harvest::{
     HarvestedDataset, PreparedCatalog, TargetSpan, build_contig_target_spans, candidate_span_slice,
-    prepare_loci_and_contigs, resolve_effective_tech, resolve_locus_cpg_meth,
+    check_bam_contig_lengths, prepare_loci_and_contigs, resolve_effective_tech,
+    resolve_locus_cpg_meth,
 };
 
 const MATE_LOOKAHEAD_PAD_BP: u64 = 500;
@@ -32,6 +33,7 @@ fn mate_points_near_target(
     spans_by_ref: &BTreeMap<usize, Vec<TargetSpan>>,
     next_ref_id: i32,
     next_pos0: i32,
+    exclude: &[usize],
 ) -> bool {
     let Ok(m_ref) = usize::try_from(next_ref_id) else {
         return false;
@@ -46,7 +48,7 @@ fn mate_points_near_target(
     let q_end = m_pos.saturating_add(MATE_LOOKAHEAD_PAD_BP + 1);
     candidate_span_slice(spans, q_beg, q_end)
         .iter()
-        .any(|sp| sp.end > q_beg)
+        .any(|sp| sp.end > q_beg && !exclude.contains(&sp.locus_idx))
 }
 
 #[derive(Default)]
@@ -57,7 +59,12 @@ struct StreamMateState {
 }
 
 impl StreamMateState {
-    fn on_locus_record(&mut self, rec: &BamRecord, locus_reads: &mut [Vec<RawReadRecord>]) {
+    fn on_locus_record(
+        &mut self,
+        rec: &BamRecord,
+        spans_by_ref: &BTreeMap<usize, Vec<TargetSpan>>,
+        locus_reads: &mut [Vec<RawReadRecord>],
+    ) {
         if (rec.flag & 0x1) == 0 || (rec.flag & (0x100 | 0x200 | 0x800)) != 0 {
             return;
         }
@@ -81,8 +88,30 @@ impl StreamMateState {
                 }
             }
         }
+        // Mates in neighbouring loci: hand this read to loci its mate already reached, and buffer it
+        // for a target its mate has yet to reach, mirroring the indexed `next_pos0` rescue.
+        let mut raw_opt: Option<RawReadRecord> = None;
+        for e in entries
+            .iter_mut()
+            .filter(|e| (e.1 & bit) == 0 && !self.matched_buf.contains(&e.0))
+        {
+            let raw = raw_opt.get_or_insert_with(|| bam_record_to_raw(rec));
+            locus_reads[e.0].push(raw.clone());
+            e.1 |= bit;
+        }
         if pre_mate.is_some() && entries.iter().all(|e| e.1 == 3) {
             self.pre_locus_mates.remove(rec.qname.as_slice());
+        } else if pre_mate.is_none()
+            && (rec.flag & 0x8) == 0
+            && mate_points_near_target(
+                spans_by_ref,
+                rec.next_ref_id,
+                rec.next_pos0,
+                &self.matched_buf,
+            )
+        {
+            let raw = raw_opt.unwrap_or_else(|| bam_record_to_raw(rec));
+            insert_bounded_pending(&mut self.pre_locus_mates, rec.qname.clone(), raw);
         }
     }
 
@@ -111,7 +140,7 @@ impl StreamMateState {
             return true;
         }
         if (rec.flag & 0x8) == 0
-            && mate_points_near_target(spans_by_ref, rec.next_ref_id, rec.next_pos0)
+            && mate_points_near_target(spans_by_ref, rec.next_ref_id, rec.next_pos0, &[])
         {
             insert_bounded_pending(
                 &mut self.pre_locus_mates,
@@ -174,6 +203,7 @@ pub(crate) fn harvest_bam_stream<R: Read>(
         ref_contexts,
         contigs,
     } = prepare_loci_and_contigs(raw_loci, fasta, effective_tech)?;
+    check_bam_contig_lengths(stream.header(), &loci, &contigs)?;
     let sample_name = stream
         .header()
         .sample_name()
@@ -204,7 +234,7 @@ pub(crate) fn harvest_bam_stream<R: Read>(
                 )
             });
         if matched {
-            mate_state.on_locus_record(&rec, &mut locus_reads);
+            mate_state.on_locus_record(&rec, &spans_by_ref, &mut locus_reads);
         } else if !mate_state.on_off_target_record(&rec, &spans_by_ref, &mut locus_reads) {
             irr_tracker.ingest_bam_record(&rec, &motif_table);
         }
