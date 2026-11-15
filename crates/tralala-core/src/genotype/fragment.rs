@@ -600,6 +600,7 @@ pub(crate) fn reconcile_and_classify_short_capped(
         pending_irrs: Vec::new(),
     };
 
+    let contig = super::background::locus_contig(reads, locus);
     let mut kept_grp = 0_usize;
     for (idx, (_, mut grp)) in by_qname.into_iter().enumerate() {
         if !stride_keep(idx, total_grp, MAX_SHORT_CN_TEMPLATES) {
@@ -607,6 +608,16 @@ pub(crate) fn reconcile_and_classify_short_capped(
         }
         kept_grp += 1;
         grp.sort_by_key(|r| (r.is_second_in_pair(), r.is_unmapped(), r.pos0));
+        if grp.len() >= 2
+            && super::background::is_distant_background(
+                (grp[0], grp[1]),
+                locus,
+                contig,
+                env.unit_kmers.as_ref(),
+            )
+        {
+            continue;
+        }
         if grp.len() >= 2 {
             classify_pair_records((grp[0], grp[1]), &env, scratch, &mut sink);
         } else if let Some(single) = grp.first() {
