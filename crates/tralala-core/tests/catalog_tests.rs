@@ -6,7 +6,8 @@ use std::path::{Path, PathBuf};
 
 use tralala_core::catalog::{
     ChromClass, CompiledSegment, Karyotype, load_pack_json, load_pack_json_with_ref,
-    load_packs_from_strs, parse_bed_catalog, parse_eh_catalog, parse_trgt_catalog,
+    load_packs_from_strs, merge_pack_overrides, parse_bed_catalog, parse_eh_catalog,
+    parse_trgt_catalog,
 };
 
 type TestResult = Result<(), Box<dyn Error>>;
@@ -363,5 +364,36 @@ fn rule_driven_frameshift_classification_and_decoys() -> TestResult {
     assert_eq!(find_fs("del1bp_neutral"), Some(false));
     assert_eq!(find_fs("annotated_safe_ins1"), Some(false));
     assert_eq!(find_fs("true_plus1"), Some(true));
+    Ok(())
+}
+
+#[test]
+fn packs_override_matching_catalog_lines_by_id_or_gene_and_overlap() -> TestResult {
+    // #7 / design §4.4: a pack replaces the catalog line with its ID, or (TRGT gene IDs) a line
+    // naming its gene on an overlapping interval; other lines stay.
+    let htt = load_pack_json(
+        &fs::read_to_string(packs_dir().join("HD_HTT/pack.json"))?,
+        "hg38",
+    )?;
+    let (chrom, s, e) = (htt.chrom.clone(), htt.start0, htt.end);
+    let bed = format!(
+        "{chrom}\t{s}\t{e}\tID=HD_HTT;MOTIFS=CAG,CCG;STRUC=(CAG)n(CCG)n\n\
+         {chrom}\t{}\t{}\tID=HTT;MOTIFS=CAG;STRUC=(CAG)n\n\
+         {chrom}\t{}\t{}\tID=HTT;MOTIFS=CAG;STRUC=(CAG)n\n\
+         chr1\t1000\t1030\tID=OTHER;MOTIFS=CA,TG;STRUC=(CA)n(TG)n\n",
+        s + 3,
+        e - 3,
+        e + 5_000,
+        e + 5_030,
+    );
+    let catalog = parse_trgt_catalog(&bed)?;
+    assert_eq!(htt.pack_gene.as_deref(), Some("HTT"));
+    assert!(catalog.iter().all(|l| l.pack_gene.is_none()));
+    let merged = merge_pack_overrides(vec![htt], catalog);
+    let ids: Vec<(&str, u64)> = merged.iter().map(|l| (l.id.as_str(), l.start0)).collect();
+    assert_eq!(
+        ids,
+        vec![("HD_HTT", s), ("HTT", e + 5_000), ("OTHER", 1_000)]
+    );
     Ok(())
 }

@@ -440,6 +440,7 @@ pub fn load_pack_json_with_ref(
         variants,
         variant_rules,
         frameshift_cache: CachedFrameshiftIndex::default(),
+        pack_gene: Some(pack.identity.gene.clone()),
     })
 }
 
