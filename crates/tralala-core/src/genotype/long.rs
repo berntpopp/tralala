@@ -200,14 +200,12 @@ fn debiased_germline_units_and_ci(
     for c in lo_cand..=hi_cand {
         let exp_u = ((1.0 + beta_hat) * u32_to_f64(c)).max(0.0);
         let sd = tech_unit_sd(u32_to_f64(c), tech).hypot(som_sd);
-        let sd_lo = 1.45 * sd;
-        let sd_hi = 0.85 * sd;
-        let norm_ln = -f64::midpoint(sd_lo, sd_hi).ln();
+        // Symmetric around the beta-scaled count; the split normal (1.45/0.85 sd) let a
+        // longer mean absorb shorter reads (+1 bias, 1-unit hets collapsed; arm L1a).
+        let norm_ln = -sd.ln();
         let mut ll = 0.0_f64;
         for &obs_u in slice {
-            let diff = u32_to_f64(obs_u) - exp_u;
-            let scale = if diff < 0.0 { sd_lo } else { sd_hi };
-            let z = (diff / scale).abs().min(6.0);
+            let z = ((u32_to_f64(obs_u) - exp_u) / sd).abs().min(6.0);
             ll += norm_ln - 0.5 * z * z;
         }
         if lls.is_empty() || ll > lls[best_i] {
