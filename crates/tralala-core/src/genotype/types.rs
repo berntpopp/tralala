@@ -77,14 +77,21 @@ pub struct GenotypeConfig {
     pub sex: Karyotype,
     /// Deterministic master seed (`RNG_DOMAIN = "tralala-caller/1\0"`).
     pub seed: u64,
-    /// Per-locus long-read template cap (default `500`; `0` disables the cap). Deeper loci keep an
-    /// evenly strided subset of sorted `qname`s and scale flank depth by `kept / total`.
-    #[serde(default = "default_max_long_reads")]
-    pub max_long_reads: usize,
+    /// Per-locus long-read template cap (`0` disables it; `None` = assay default: `10,000` for
+    /// `Amplicon`/`Cas9`, else `500`). Deeper loci keep an evenly strided subset of sorted `qname`s
+    /// and scale flank depth by `kept / total`.
+    #[serde(default)]
+    pub max_long_reads: Option<usize>,
 }
 
-const fn default_max_long_reads() -> usize {
-    500
+impl GenotypeConfig {
+    /// Effective long-read cap for the calibrated `assay` (design §4.6.5).
+    #[must_use]
+    pub fn long_read_cap(&self, assay: AssayMode) -> usize {
+        let targeted = matches!(assay, AssayMode::Amplicon | AssayMode::Cas9);
+        self.max_long_reads
+            .unwrap_or(if targeted { 10_000 } else { 500 })
+    }
 }
 
 impl Default for GenotypeConfig {
@@ -95,7 +102,7 @@ impl Default for GenotypeConfig {
             pcr: PcrMode::Auto,
             sex: Karyotype::Xx,
             seed: 1,
-            max_long_reads: default_max_long_reads(),
+            max_long_reads: None,
         }
     }
 }
@@ -420,6 +427,39 @@ pub struct CalledAllele {
     pub somatic_sd: Option<f64>,
     /// Mean haplotype `CpG` methylation fraction in `[0.0, 1.0]` (`METH`).
     pub cpg_meth: Option<f64>,
+    /// Per-read unit-count spread of the reads behind a long-read allele (`ALLR`/`ALIQR`/`SD`).
+    #[serde(default)]
+    pub spread: Option<UnitSpread>,
+}
+
+/// Unit-count spread over the reads assigned to one allele (design §4.6.3, cf. `TRGT` `ALLR`/`SD`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UnitSpread {
+    /// Smallest per-read unit count.
+    pub min: u32,
+    /// Lower quartile (nearest rank).
+    pub q1: u32,
+    /// Upper quartile (nearest rank).
+    pub q3: u32,
+    /// Largest per-read unit count.
+    pub max: u32,
+    /// Number of supporting reads.
+    pub support: u32,
+}
+
+impl UnitSpread {
+    /// Spread of ascending `units_sorted`; `None` when empty.
+    #[must_use]
+    pub fn from_sorted(units_sorted: &[u32]) -> Option<Self> {
+        let last = units_sorted.len().checked_sub(1)?;
+        Some(Self {
+            min: units_sorted[0],
+            q1: units_sorted[last >> 2],
+            q3: units_sorted[(3 * last) >> 2],
+            max: units_sorted[last],
+            support: u32::try_from(units_sorted.len()).unwrap_or(u32::MAX),
+        })
+    }
 }
 
 /// Sorts `alleles` in-place as coupled whole structs by `(repcn, allele_bp, branch_id)`.

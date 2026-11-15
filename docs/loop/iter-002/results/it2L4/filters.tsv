@@ -1,0 +1,5 @@
+set	caller	tech	assay	filter	n	wrong	wrong_share
+tuning	tralala_caller:it2L4	hifi	amplicon	PASS	38	35	0.921
+tuning	tralala_caller:it2L4	hifi	cas9	PASS	63	32	0.508
+tuning	tralala_pack:it2L4	hifi	amplicon	PASS	38	35	0.921
+tuning	tralala_pack:it2L4	hifi	cas9	PASS	63	29	0.460

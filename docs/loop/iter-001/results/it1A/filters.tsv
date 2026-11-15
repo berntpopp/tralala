@@ -1,0 +1,15 @@
+set	caller	tech	assay	filter	n	wrong	wrong_share
+tuning	tralala_caller:it1A	hifi	amplicon	PASS	38	22	0.579
+tuning	tralala_caller:it1A	sr-native	wgs	LowGQ	290	277	0.955
+tuning	tralala_caller:it1A	sr-native	wgs	PASS	131	1	0.008
+tuning	tralala_caller:it1A	sr-native	wgs	SumRidge;LowGQ	2	2	1.000
+tuning	tralala_caller:it1A	sr-reseq2	wgs	LowGQ	441	425	0.964
+tuning	tralala_caller:it1A	sr-reseq2	wgs	PASS	168	5	0.030
+tuning	tralala_caller:it1A	sr-reseq2	wgs	SumRidge;LowGQ	2	2	1.000
+tuning	tralala_pack:it1A	hifi	amplicon	PASS	38	21	0.553
+tuning	tralala_pack:it1A	sr-native	wgs	LowGQ	289	278	0.962
+tuning	tralala_pack:it1A	sr-native	wgs	PASS	132	0	0.000
+tuning	tralala_pack:it1A	sr-native	wgs	SumRidge;LowGQ	2	2	1.000
+tuning	tralala_pack:it1A	sr-reseq2	wgs	LowGQ	442	426	0.964
+tuning	tralala_pack:it1A	sr-reseq2	wgs	PASS	167	0	0.000
+tuning	tralala_pack:it1A	sr-reseq2	wgs	SumRidge;LowGQ	2	2	1.000

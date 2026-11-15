@@ -1,0 +1,5 @@
+set	caller	tech	assay	stratum	n	exact	exact_ci	within1	within1_ci	within10pct	within10pct_ci	no_call	signed_err	plus1	minus1	wall_s	cpu_s	max_rss_mb
+tuning	tralala_pack:it2L5	hifi	amplicon	expanded	14	0.000	0.000-0.000	0.714	0.500-0.929	0.929	0.786-1.000	0.000	-13.30	0.037	0.370	0.7	0.1	21.0
+tuning	tralala_pack:it2L5	hifi	amplicon	extra	3	0.333	0.000-1.000	0.333	0.000-1.000	0.333	0.000-1.000	0.000	-105.83	0.000	0.000	0.6	0.1	21.0
+tuning	tralala_pack:it2L5	hifi	amplicon	normal	14	0.214	0.000-0.429	0.929	0.786-1.000	0.929	0.786-1.000	0.000	-4.00	0.000	0.407	0.8	0.1	20.0
+tuning	tralala_pack:it2L5	hifi	amplicon	very_long	7	0.000	0.000-0.000	0.000	0.000-0.000	0.286	0.000-0.714	0.000	-532.77	0.000	0.000	0.8	0.1	22.0

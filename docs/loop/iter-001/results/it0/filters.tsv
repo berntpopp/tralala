@@ -1,0 +1,13 @@
+set	caller	tech	assay	filter	n	wrong	wrong_share
+tuning	tralala_caller:it0	hifi	amplicon	NA	38	22	0.579
+tuning	tralala_caller:it0	hifi	cas9	NA	63	19	0.302
+tuning	tralala_caller:it0	hifi	wgs	NA	492	165	0.335
+tuning	tralala_caller:it0	ont	wgs	NA	492	129	0.262
+tuning	tralala_caller:it0	sr-native	wgs	NA	423	283	0.669
+tuning	tralala_caller:it0	sr-reseq2	wgs	NA	611	435	0.712
+tuning	tralala_pack:it0	hifi	amplicon	NA	38	21	0.553
+tuning	tralala_pack:it0	hifi	cas9	NA	63	15	0.238
+tuning	tralala_pack:it0	hifi	wgs	NA	492	162	0.329
+tuning	tralala_pack:it0	ont	wgs	NA	492	117	0.238
+tuning	tralala_pack:it0	sr-native	wgs	NA	423	283	0.669
+tuning	tralala_pack:it0	sr-reseq2	wgs	NA	611	430	0.704
