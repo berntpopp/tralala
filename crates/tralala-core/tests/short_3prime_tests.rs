@@ -275,3 +275,38 @@ fn clean_reads_control() -> TestResult {
     );
     Ok(())
 }
+
+/// Pure-repeat pairs placed at the locus with no anchored IRR, long partial or missing
+/// enclosing evidence must not open the paired-IRR channel (design §4.5 #1).
+#[test]
+fn stray_local_paired_irrs_do_not_expand_a_normal_genotype() -> TestResult {
+    let case = Case {
+        truth: (20, 20),
+        seed: 7_001,
+    };
+    let win = build_window(case.seed)?;
+    let mut rng = RngStream::new(case.seed, "3P_READS");
+    let mut reads = tile(&win, 20, "h1", &mut rng);
+    reads.extend(tile(&win, 20, "h2", &mut rng));
+    let pure = b"CAG".repeat(50);
+    let p0 = i64::try_from(FLANK)?;
+    for i in 0..12 {
+        let mut a = read(&pure, p0, 0x1 | 0x20 | 0x40, (p0, 0));
+        let mut b = read(&pure, p0, 0x1 | 0x10 | 0x80, (p0, 0));
+        a.mapq = 0;
+        b.mapq = 0;
+        a.qname = format!("stray_{i}").into_bytes();
+        b.qname.clone_from(&a.qname);
+        reads.extend([a, b]);
+    }
+    let call = genotype_locus(
+        &win.locus,
+        &win.ref_ctx,
+        &reads,
+        &GenotypeConfig::default(),
+        None,
+    );
+    let got: Vec<u32> = call.alleles.iter().map(|a| a.repcn).collect();
+    assert_eq!(got, vec![20, 20], "counts {:?}", call.read_counts);
+    Ok(())
+}
