@@ -582,3 +582,25 @@ fn small_mosaic_cluster_uses_the_somatic_lower_median() -> TestResult {
     assert!(row.ends_with(":19-19,50-80:19-19,52-66:14,5"), "{row}");
     Ok(())
 }
+
+#[test]
+fn error_free_hifi_het_one_unit_apart_is_not_collapsed() -> TestResult {
+    // gate4-clean (iter-000): 11/14 failures were error-free HiFi hets one unit apart called
+    // homozygous (e.g. DM1 13/14 -> 14/14). Balanced exact counts are a het, SNVs or not.
+    let specs = parse_trgt_catalog("chr19\t3000\t3039\tID=DM1_H;MOTIFS=CTG;STRUC=(CTG)n\n")?;
+    let win = build_long_window(specs[0].clone(), &b"CTG".repeat(13), 7_777)?;
+    let mut reads = deep_spanning_reads(&win, 10, 13);
+    let h2 = deep_spanning_reads(&win, 10, 14);
+    reads.extend(h2.into_iter().map(|mut r| {
+        r.qname.push(b'b');
+        r
+    }));
+    let cfg = GenotypeConfig {
+        tech: TechMode::HiFi,
+        ..GenotypeConfig::default()
+    };
+    let call = genotype_locus(&win.locus, &win.ref_ctx, &reads, &cfg, None);
+    let got: Vec<u32> = call.alleles.iter().map(|a| a.repcn).collect();
+    assert_eq!(got, vec![13, 14], "gq {}", call.gq);
+    Ok(())
+}
