@@ -137,8 +137,9 @@ fn load_combined_catalog(
     let cat_loci = catalog
         .map(|c| load_catalog_file(c, fmt, build))
         .transpose()?;
-    // A pack replaces the catalog line for the same locus (#7, design §4.4).
-    let all = merge_pack_overrides(pack_loci.unwrap_or_default(), cat_loci.unwrap_or_default());
+    // A pack replaces the catalog line for the same locus (#7, #33, design §4.4).
+    let all = merge_pack_overrides(pack_loci.unwrap_or_default(), cat_loci.unwrap_or_default())
+        .map_err(|e| format!("pack set on build {build}: {e}"))?;
     if all.is_empty() {
         return Err("catalog contains 0 loci".to_owned());
     }
