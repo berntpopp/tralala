@@ -353,15 +353,22 @@ fn stray_local_paired_irrs_do_not_expand_a_normal_genotype() -> TestResult {
 /// read of a short allele (100/100 called 36/99).
 #[test]
 fn equal_long_alleles_are_not_split() -> TestResult {
-    for seed in 0..6_u64 {
-        let case = Case {
-            truth: (100, 100),
-            seed: 50_100 + seed * 7,
-        };
-        let (lo, hi, _) = call_case(&case, None)?;
+    // (truth units, seed): 40/40 seed 50_110 merged a 16 bp CAG overlap into a fake 7-unit read.
+    let seeds = (0..6_u64)
+        .map(|s| (100, 50_100 + s * 7))
+        .chain([(40, 50_110)]);
+    for (u, seed) in seeds {
+        let (lo, hi, _) = call_case(
+            &Case {
+                truth: (u, u),
+                seed,
+            },
+            None,
+        )?;
+        let u32_u = u32::try_from(u)?;
         assert!(
-            lo.abs_diff(100) <= 10 && hi.abs_diff(100) <= 10,
-            "seed {seed}: 100/100 called {lo}/{hi}"
+            lo.abs_diff(hi) * 10 <= u32_u && hi.abs_diff(u32_u) * 10 <= u32_u,
+            "seed {seed}: {u}/{u} called {lo}/{hi}"
         );
     }
     Ok(())
