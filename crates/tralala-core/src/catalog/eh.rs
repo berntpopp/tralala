@@ -32,6 +32,20 @@ struct RawEhRecord {
     variant_id: Option<StringOrVec>,
     #[serde(default)]
     offtarget_regions: Vec<String>,
+    #[serde(default)]
+    variant_type: Option<StringOrVec>,
+}
+
+impl RawEhRecord {
+    /// `VariantType` lists only `SmallVariant`s (e.g. SMN `(A|T)`): no repeat to genotype.
+    fn is_small_variant_only(&self) -> bool {
+        let types = match &self.variant_type {
+            Some(StringOrVec::Single(s)) => std::slice::from_ref(s),
+            Some(StringOrVec::Multi(v)) => v.as_slice(),
+            None => return false,
+        };
+        !types.is_empty() && types.iter().all(|t| t == "SmallVariant")
+    }
 }
 
 /// Parses a `"chrom:start0-end"` region string into `(chrom, start0, end)`.
@@ -125,16 +139,17 @@ fn compile_eh_record(rec: RawEhRecord) -> Result<LocusSpec, CoreError> {
 /// Parses an `ExpansionHunter` variant catalog JSON array (or single object) into a `LocusCatalog`.
 pub fn parse_eh_catalog(json_str: &str) -> Result<LocusCatalog, CoreError> {
     let trimmed = json_str.trim();
-    if trimmed.starts_with('{') {
-        let single: RawEhRecord = serde_json::from_str(trimmed)
-            .map_err(|e| CoreError::InvalidCatalog(format!("EH JSON parse error: {e}")))?;
-        return Ok(vec![compile_eh_record(single)?]);
-    }
-    let records: Vec<RawEhRecord> = serde_json::from_str(trimmed)
-        .map_err(|e| CoreError::InvalidCatalog(format!("EH JSON parse error: {e}")))?;
-    let mut catalog = Vec::with_capacity(records.len());
-    for rec in records {
-        catalog.push(compile_eh_record(rec)?);
-    }
-    Ok(catalog)
+    let parse_err =
+        |e: serde_json::Error| CoreError::InvalidCatalog(format!("EH JSON parse error: {e}"));
+    let records: Vec<RawEhRecord> = if trimmed.starts_with('{') {
+        vec![serde_json::from_str(trimmed).map_err(parse_err)?]
+    } else {
+        serde_json::from_str(trimmed).map_err(parse_err)?
+    };
+    // ponytail: SmallVariant-only entries are skipped silently (core has no warning channel).
+    records
+        .into_iter()
+        .filter(|rec| !rec.is_small_variant_only())
+        .map(compile_eh_record)
+        .collect()
 }
