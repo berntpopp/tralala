@@ -375,7 +375,8 @@ pub(crate) fn stutter_probs_7(repcn: u32, min_c: u32, pcr: PcrMode) -> [f64; 7] 
         } else {
             let dir_w = if delta < 0 { 0.90 } else { 0.10 };
             let step = delta.unsigned_abs();
-            p_slip * dir_w * 0.15 * 0.85_f64.powi(i32::try_from(step - 1).unwrap_or(0))
+            // Geometric step size rho*(1-rho)^(k-1), rho = 0.85 (HipSTR/GangSTR).
+            p_slip * dir_w * 0.85 * 0.15_f64.powi(i32::try_from(step - 1).unwrap_or(0))
         };
     }
     let sum: f64 = raw.iter().sum();
