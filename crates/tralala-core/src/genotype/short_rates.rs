@@ -4,14 +4,14 @@ use crate::genotype::calibrate::SampleProfile;
 use crate::genotype::fragment::{
     AnchoredIrrFrag, EnclosingFrag, FlankingPartialFrag, SpanningPairFrag,
 };
-use crate::genotype::short::{MIN_ANCHOR_BP, SHORT_FLOOR_EPS};
+use crate::genotype::params::ShortModelParams;
 use crate::genotype::short_grid::ActiveBranch;
 use crate::genotype::types::PcrMode;
 use crate::num::{f64_to_u32_clamped, u32_to_f64, usize_to_f64};
 
-pub(super) fn frd_background_rate(mapq: u8, rho: f64) -> f64 {
+pub(super) fn frd_background_rate(mapq: u8, profile: &SampleProfile) -> f64 {
     let pi_frd = 10.0_f64.powf(-f64::from(mapq) / 10.0).clamp(1e-5, 0.5);
-    (2.0 * rho * pi_frd * 1e-2).max(1e-12)
+    (2.0 * profile.rho * pi_frd * profile.short_model.mismap_rate_scale).max(1e-12)
 }
 
 pub(super) fn enclosing_point_rate(
@@ -21,6 +21,7 @@ pub(super) fn enclosing_point_rate(
     profile: &SampleProfile,
     locus_ref_bp: i64,
 ) -> f64 {
+    let p = &profile.short_model;
     let (obs_c, rel_fit) = if let Some(b_idx) = branch.branch_idx {
         let Some((c_b, ln_b)) = f.branch_decomps.get(b_idx).and_then(|x| *x) else {
             return 0.0;
@@ -33,24 +34,28 @@ pub(super) fn enclosing_point_rate(
     } else if f.best_decomp.branch_id == branch.branch_id {
         (f.best_decomp.repcn, 1.0)
     } else {
-        (f.best_decomp.repcn, 1e-6)
+        (f.best_decomp.repcn, p.off_branch_fit)
     };
 
     let delta = i64::from(obs_c) - i64::from(repcn);
     let stutter = if (-3..=3).contains(&delta) {
-        let probs = stutter_probs_7(repcn, branch.min_counted_units, profile.pcr);
+        let probs = stutter_probs_7(repcn, branch.min_counted_units, profile.pcr, p);
         probs[usize::try_from(delta + 3).unwrap_or(3)]
     } else {
         let excess = u32_to_f64(u32::try_from(delta.unsigned_abs()).unwrap_or(10) - 3);
-        1e-5 * (-1.4 * excess).exp()
+        p.stutter_tail_scale * (-p.stutter_tail_decay * excess).exp()
     };
 
     let cand_bp = branch.len_bp(obs_c).unwrap_or(obs_c * branch.unit_bp);
     let max_encl_bp = f
         .eff_read_len
         .saturating_sub(2 * f.min_anchor_bp)
-        .saturating_add(4);
-    let obs_indicator = if cand_bp <= max_encl_bp { 1.0 } else { 0.02 };
+        .saturating_add(p.enclosing_len_slack_bp);
+    let obs_indicator = if cand_bp <= max_encl_bp {
+        1.0
+    } else {
+        p.over_read_enclosing_weight
+    };
     let ins_factor = f.outer_ref_span.map_or(1.0, |span| {
         let l_c = i64::from(branch.len_bp(repcn).unwrap_or(cand_bp));
         profile.insert_prob(span + l_c - locus_ref_bp).max(1e-7)
@@ -67,15 +72,18 @@ pub(super) fn spanning_point_rate(
 ) -> f64 {
     let implied_x = f.obs_ref_span + i64::from(len_bp) - locus_ref_bp;
     // min_repeat_bp counts whole units seen in one read: a lower bound up to read-end errors
-    // that mimic the repeat (OPDM1 +1 unit), so each missing unit costs 0.45, beyond 2 the floor.
+    // that mimic the repeat (OPDM1 +1 unit), so a few missing units cost a step factor, then the floor.
+    let p = &profile.short_model;
     let short_units = f
         .min_repeat_bp
         .saturating_sub(len_bp)
         .div_ceil(unit_bp.max(1));
-    let floor = match short_units {
-        0 => 1.0,
-        1 | 2 => 0.45,
-        _ => SHORT_FLOOR_EPS,
+    let floor = if short_units == 0 {
+        1.0
+    } else if short_units <= p.spanning_step_units {
+        p.spanning_step_factor
+    } else {
+        p.short_floor_eps
     };
     floor * profile.rho * profile.insert_prob(implied_x)
 }
@@ -86,8 +94,9 @@ pub(super) fn flanking_partial_point_rate(
     branch: &ActiveBranch,
     profile: &SampleProfile,
 ) -> f64 {
+    let p = &profile.short_model;
     let branch_pen = if branch.branch_idx.is_none() && f.branch_id != branch.branch_id {
-        1e-3
+        p.branch_mismatch_penalty
     } else {
         1.0
     };
@@ -101,9 +110,9 @@ pub(super) fn flanking_partial_point_rate(
     if have >= need {
         2.0 * profile.rho * branch_pen
     } else if have + step >= need {
-        0.45 * 2.0 * profile.rho * branch_pen
+        p.partial_step_factor * 2.0 * profile.rho * branch_pen
     } else {
-        2.0 * profile.rho * branch_pen * SHORT_FLOOR_EPS
+        2.0 * profile.rho * branch_pen * p.short_floor_eps
     }
 }
 
@@ -113,10 +122,11 @@ pub(super) fn anchored_irr_point_rate(
     branch: &ActiveBranch,
     profile: &SampleProfile,
 ) -> f64 {
+    let p = &profile.short_model;
     if !branch.matches_motif(&f.canonical_motif) {
-        return 1e-9;
+        return p.motif_mismatch_rate;
     }
-    let anchor_pad = u32::try_from(MIN_ANCHOR_BP.saturating_sub(1)).unwrap_or(9);
+    let anchor_pad = u32::try_from(p.min_anchor_bp.saturating_sub(1)).unwrap_or(9);
     let lo = (f.anchor_dist_bp.saturating_add(f.irr_repeat_bp)) as usize;
     let reach = f
         .anchor_dist_bp
@@ -133,12 +143,14 @@ pub(super) fn anchored_irr_point_rate(
 }
 
 pub(super) fn integrated_local_rate(len_bp: u32, unit_bp: u32, profile: &SampleProfile) -> f64 {
-    let r_bp = f64_to_u32_clamped(profile.mean_read_len).max(50) as usize;
+    let p = &profile.short_model;
+    let anchor = p.min_anchor_bp;
+    let r_bp = f64_to_u32_clamped(profile.mean_read_len).max(p.min_model_read_len_bp) as usize;
     let l_u = len_bp as usize;
     let u_bp = (unit_bp as usize).max(1);
-    let min_span = l_u + 2 * MIN_ANCHOR_BP;
-    // A read reaching < MIN_ANCHOR_BP into the far flank is still partial, up to read - anchor.
-    let max_part = (l_u + MIN_ANCHOR_BP - 1).min(r_bp.saturating_sub(MIN_ANCHOR_BP));
+    let min_span = l_u + 2 * anchor;
+    // A read reaching < `anchor` into the far flank is still partial, up to read - anchor.
+    let max_part = (l_u + anchor - 1).min(r_bp.saturating_sub(anchor));
 
     if !profile.is_paired_end {
         let single_encl = r_bp.saturating_sub(min_span - 1);
@@ -148,8 +160,8 @@ pub(super) fn integrated_local_rate(len_bp: u32, unit_bp: u32, profile: &SampleP
 
     let cross_both = profile.expected_spanning_positions(min_span);
     let lambda_part = if max_part >= u_bp {
-        let lo = profile.expected_spanning_positions(u_bp + MIN_ANCHOR_BP);
-        let hi = profile.expected_spanning_positions(max_part + MIN_ANCHOR_BP + 1);
+        let lo = profile.expected_spanning_positions(u_bp + anchor);
+        let hi = profile.expected_spanning_positions(max_part + anchor + 1);
         2.0 * (lo - hi).max(0.0)
     } else {
         0.0
@@ -159,19 +171,26 @@ pub(super) fn integrated_local_rate(len_bp: u32, unit_bp: u32, profile: &SampleP
     let all_x = profile.expected_spanning_positions(r_bp + 1);
     // Clamped: each bp of allele turns ~1 spanning into ~2 IRR positions; gc < 0.5 would
     // make a longer hidden allele cheaper (#21.2).
-    let lambda_airr = 2.0 * profile.gc_ratio.max(0.5) * (all_x - cross_both).max(0.0);
+    let gc = profile.gc_ratio.max(p.airr_min_gc_ratio);
+    let lambda_airr = 2.0 * gc * (all_x - cross_both).max(0.0);
     profile.rho * (cross_both + lambda_part + lambda_airr)
 }
 
 /// Computes normalized stutter probabilities for `delta in -3..=3` at repeat count `c` (`Opus C1`).
 #[must_use]
-pub(crate) fn stutter_probs_7(repcn: u32, min_c: u32, pcr: PcrMode) -> [f64; 7] {
+pub(crate) fn stutter_probs_7(
+    repcn: u32,
+    min_c: u32,
+    pcr: PcrMode,
+    p: &ShortModelParams,
+) -> [f64; 7] {
     let theta_unit = match pcr {
-        PcrMode::PcrFree => 5e-4,
-        PcrMode::Pcr | PcrMode::Auto => 4e-3,
+        PcrMode::PcrFree => p.stutter_theta_pcr_free,
+        PcrMode::Pcr | PcrMode::Auto => p.stutter_theta_pcr,
     };
     let units_i = i32::try_from(repcn.saturating_sub(min_c).min(500)).unwrap_or(500);
-    let p_slip = (1.0 - (1.0_f64 - theta_unit).powi(units_i)).clamp(1e-4, 0.45);
+    let p_slip =
+        (1.0 - (1.0_f64 - theta_unit).powi(units_i)).clamp(p.stutter_min_slip, p.stutter_max_slip);
     let mut raw = [0.0_f64; 7];
 
     for (idx, delta) in (-3_i32..=3_i32).enumerate() {
@@ -182,10 +201,17 @@ pub(crate) fn stutter_probs_7(repcn: u32, min_c: u32, pcr: PcrMode) -> [f64; 7] 
         raw[idx] = if delta == 0 {
             1.0 - p_slip
         } else {
-            let dir_w = if delta < 0 { 0.90 } else { 0.10 };
+            let dir_w = if delta < 0 {
+                p.stutter_contraction_weight
+            } else {
+                p.stutter_expansion_weight
+            };
             let step = delta.unsigned_abs();
-            // Geometric step size rho*(1-rho)^(k-1), rho = 0.85 (HipSTR/GangSTR).
-            p_slip * dir_w * 0.85 * 0.15_f64.powi(i32::try_from(step - 1).unwrap_or(0))
+            // Geometric step size rho*(1-rho)^(k-1) (HipSTR/GangSTR).
+            let decay = p
+                .stutter_geom_continue
+                .powi(i32::try_from(step - 1).unwrap_or(0));
+            p_slip * dir_w * p.stutter_geom_rho * decay
         };
     }
     let sum: f64 = raw.iter().sum();

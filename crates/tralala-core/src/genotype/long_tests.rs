@@ -1,6 +1,7 @@
 //! Unit tests for long-read thinning and flank anchoring.
 
 use super::*;
+use crate::genotype::params::ShortModelParams;
 
 #[test]
 fn stride_keep_retains_exactly_cap_deterministically() {
@@ -76,7 +77,7 @@ fn overflow_anchor_ignores_paralogous_flank_far_upstream() -> Result<(), crate::
             seq,
             ..RawReadRecord::default()
         };
-        let hit = locate_read_anchors(&read, &locus, &ref_ctx);
+        let hit = locate_read_anchors(&read, &locus, &ref_ctx, &ShortModelParams::default());
         assert_eq!(hit.left_end == Some(7_064), far_ok, "{:?}", hit.left_end);
     }
     Ok(())

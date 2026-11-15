@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use crate::automaton::FrameshiftCall;
 use crate::catalog::{Karyotype, LocusSpec};
 use crate::error::CoreError;
+use crate::genotype::params::ShortModelParams;
 use crate::num::{u32_to_f64, usize_to_f64};
 use crate::repeat_mut::RepeatMutReport;
 use crate::seq::normalize_base;
@@ -65,7 +66,7 @@ pub enum PcrMode {
 }
 
 /// Caller configuration applied across catalog loci.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct GenotypeConfig {
     /// Requested or `Auto` sequencing platform.
     pub tech: TechMode,
@@ -82,6 +83,9 @@ pub struct GenotypeConfig {
     /// and scale flank depth by `kept / total`.
     #[serde(default)]
     pub max_long_reads: Option<usize>,
+    /// Short-read model parameters (defaults: [`ShortModelParams::default`]).
+    #[serde(default)]
+    pub short_model: ShortModelParams,
 }
 
 impl GenotypeConfig {
@@ -103,6 +107,7 @@ impl Default for GenotypeConfig {
             sex: Karyotype::Xx,
             seed: 1,
             max_long_reads: None,
+            short_model: ShortModelParams::default(),
         }
     }
 }

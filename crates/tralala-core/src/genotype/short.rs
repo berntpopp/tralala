@@ -7,6 +7,7 @@ use crate::genotype::calibrate::SampleProfile;
 use crate::genotype::fragment::{
     ClassifiedFragments, reconcile_and_classify_short_capped, scale_ultra_deep_cn_inputs,
 };
+use crate::genotype::params::ShortModelParams;
 use crate::genotype::posterior::{Posterior as PosteriorSummary, solve_tuples};
 use crate::genotype::short_grid::{
     ActiveBranch, build_unit_grid, group_irr_buckets, hpd_95_interval, materialize_short_allele,
@@ -19,13 +20,6 @@ use crate::genotype::short_rates::{
 use crate::genotype::types::{AssayMode, LocusCall, LocusJob, sort_coupled_alleles};
 use crate::num::{f64_to_u32_clamped, ln_neg_binomial_pmf, u32_to_f64, usize_to_f64};
 use crate::repeat_mut::evaluate_short_locus_mut;
-
-const GAMMA_POISSON_PHI: f64 = 0.04;
-const IRR_BG_EPS0: f64 = 0.05;
-pub(super) const MIN_ANCHOR_BP: usize = 10;
-/// Soft floor on alleles shorter than a read's observed repeat bases (design §4.5 D1): a
-/// wrongly anchored far flank (Illumina 3' errors) must not rule the true allele out.
-pub(super) const SHORT_FLOOR_EPS: f64 = 0.05;
 
 /// Allocated external `PairedIrr` counts and capture efficiency for one locus (`Opus C5, M3`).
 #[derive(Debug, Clone, Default)]
@@ -50,6 +44,7 @@ struct ModelTables {
     frd_rates: Vec<f64>,
     pirr_counts: Vec<u64>,
     n_local: usize,
+    params: ShortModelParams,
 }
 
 /// Paired `IRR`s come only from the sample-wide pool allocation: local pure pairs carry no
@@ -60,19 +55,20 @@ fn combine_paired_irrs(alloc: &AllocatedIrrEvidence) -> (Vec<Vec<u8>>, Vec<u64>)
     (motifs, counts)
 }
 
-fn build_frd_vector(frags: &ClassifiedFragments, rho: f64) -> Vec<f64> {
+fn build_frd_vector(frags: &ClassifiedFragments, profile: &SampleProfile) -> Vec<f64> {
+    let enclosing_scale = profile.short_model.enclosing_mismap_scale;
     let mut frd_rates = Vec::with_capacity(frags.local_count());
     for e in &frags.enclosing {
-        frd_rates.push(frd_background_rate(e.mapq, rho) * 0.01);
+        frd_rates.push(frd_background_rate(e.mapq, profile) * enclosing_scale);
     }
     for s in &frags.spanning_pairs {
-        frd_rates.push(frd_background_rate(s.mapq, rho));
+        frd_rates.push(frd_background_rate(s.mapq, profile));
     }
     for p in &frags.flanking_partials {
-        frd_rates.push(frd_background_rate(p.mapq, rho));
+        frd_rates.push(frd_background_rate(p.mapq, profile));
     }
     for a in &frags.anchored_irrs {
-        frd_rates.push(frd_background_rate(a.anchor_mapq, rho));
+        frd_rates.push(frd_background_rate(a.anchor_mapq, profile));
     }
     frd_rates
 }
@@ -138,7 +134,7 @@ fn build_model_tables(
     let (alloc, locus_ref_bp) = irr_env;
     let (obs_motifs, obs_counts) = combine_paired_irrs(alloc);
     let (bucket_masks, pirr_counts) = group_irr_buckets(branches, &obs_motifs, &obs_counts);
-    let frd_rates = build_frd_vector(frags, profile.rho);
+    let frd_rates = build_frd_vector(frags, profile);
     let l_ref_i = i64::try_from(locus_ref_bp).unwrap_or(0);
     let eta = if alloc.capture_efficiency > 0.0 {
         alloc.capture_efficiency
@@ -165,15 +161,17 @@ fn build_model_tables(
         frd_rates,
         pirr_counts,
         n_local: frags.local_count(),
+        params: profile.short_model,
     }
 }
 
 fn score_genotype_tuple(indices: &[usize], tbl: &ModelTables) -> f64 {
+    let p = &tbl.params;
     let inv_p = 1.0 / usize_to_f64(indices.len().max(1));
     let mut ln_prob = 0.0_f64;
 
     for idx in indices {
-        ln_prob += 0.15 * tbl.points[*idx].ln_prior;
+        ln_prob += p.branch_prior_weight * tbl.points[*idx].ln_prior;
     }
     for (f_i, &frd) in tbl.frd_rates.iter().enumerate() {
         let mut sum_rate = frd;
@@ -184,18 +182,19 @@ fn score_genotype_tuple(indices: &[usize], tbl: &ModelTables) -> f64 {
     }
 
     let total_lambda: f64 = indices.iter().map(|&g_i| tbl.points[g_i].big_lambda).sum();
-    let inv_phi = 1.0 / GAMMA_POISSON_PHI;
+    let phi = p.gamma_poisson_phi;
+    let inv_phi = 1.0 / phi;
     let n_loc_f = usize_to_f64(tbl.n_local);
     ln_prob += n_loc_f * usize_to_f64(indices.len()).ln();
-    ln_prob -= (n_loc_f + inv_phi) * (1.0 + GAMMA_POISSON_PHI * total_lambda).ln();
+    ln_prob -= (n_loc_f + inv_phi) * (1.0 + phi * total_lambda).ln();
 
     for (m_i, &k_irr) in tbl.pirr_counts.iter().enumerate() {
-        let mut mu_m = IRR_BG_EPS0;
+        let mut mu_m = p.irr_background_mean;
         for &g_i in indices {
             mu_m += tbl.points[g_i].motif_mu_irr[m_i];
         }
-        if k_irr > 0 || mu_m > IRR_BG_EPS0 + 1e-6 {
-            ln_prob += ln_neg_binomial_pmf(k_irr, mu_m, GAMMA_POISSON_PHI);
+        if k_irr > 0 || mu_m > p.irr_background_mean + 1e-6 {
+            ln_prob += ln_neg_binomial_pmf(k_irr, mu_m, phi);
         }
     }
     ln_prob
@@ -204,7 +203,7 @@ fn score_genotype_tuple(indices: &[usize], tbl: &ModelTables) -> f64 {
 fn solve_by_ploidy(ploidy: usize, tbl: &ModelTables) -> PosteriorSummary {
     solve_tuples(
         tbl.points.len(),
-        ploidy,
+        (ploidy, tbl.params.triploid_top_k),
         |idx| score_genotype_tuple(idx, tbl),
         |i| tbl.points[i].repcn,
     )
@@ -268,7 +267,8 @@ fn compute_ridge_and_cis(
         (profile.insert_mean + 2.0 * profile.insert_sd)
             .min(usize_to_f64(profile.max_insert).max(profile.mean_read_len))
     };
-    let ridge_cut = (span_lim - 2.0 * usize_to_f64(MIN_ANCHOR_BP)).max(profile.mean_read_len);
+    let anchor_bp = usize_to_f64(profile.short_model.min_anchor_bp);
+    let ridge_cut = (span_lim - 2.0 * anchor_bp).max(profile.mean_read_len);
     let min_map_bp = post
         .map_indices
         .iter()
@@ -342,6 +342,7 @@ fn solve_two_stage_posterior(
         branches,
         &map_pts,
         &coarse_post.order_marginals,
+        &profile.short_model,
     );
     // A dense coarse grid often gains no points: the fine pass would repeat it exactly.
     if fine_sets == coarse_sets {
@@ -363,7 +364,7 @@ fn reported_repcn(
     slot: usize,
     branch: &ActiveBranch,
     ridge: &RidgeSummary,
-    read_len: f64,
+    (p, read_len): (&ShortModelParams, f64),
 ) -> (u32, (u32, u32)) {
     let map_cs: Vec<u32> = post
         .map_indices
@@ -374,15 +375,15 @@ fn reported_repcn(
     let (map_c, (lo, hi)) = (pt.repcn, ridge.allele_cis[slot]);
     let eligible = !ridge.is_ridge
         && map_cs.iter().any(|&c| c != map_c)
-        && f64::from(pt.len_bp) + 2.0 * usize_to_f64(MIN_ANCHOR_BP) <= read_len;
+        && f64::from(pt.len_bp) + 2.0 * usize_to_f64(p.min_anchor_bp) <= read_len;
     // Only a one-sided posterior is the lower-bound regime: mass below the MAP means the reads
     // also bound the allele from above, and the median overshot (R10: FMR1 41 -> 42, OPDM1 42 -> 43;
     // below-MAP mass .17 / .14 vs .08 / .04 where it fixed FMR1 / FECD3).
     // A near-flat posterior (MAP mass .13, NIID native) lets the median drift 3 units; the
     // fixes had MAP mass .29 / .30.
     let one_sided = |m: &BTreeMap<u32, f64>| {
-        m.range(..map_c).map(|(_, &p)| p).sum::<f64>() < 0.10
-            && m.get(&map_c).is_some_and(|&p| p >= 0.20)
+        m.range(..map_c).map(|(_, &q)| q).sum::<f64>() < p.median_max_below_mass
+            && m.get(&map_c).is_some_and(|&q| q >= p.median_min_map_mass)
     };
     let Some(marg) = post
         .order_marginals
@@ -430,7 +431,7 @@ pub(crate) fn genotype_short_locus(
         reconcile_and_classify_short_capped(reads, locus, ref_ctx, profile, &mut scratch)
     });
     let (cn_prof, cn_alloc) = scale_ultra_deep_cn_inputs(profile, alloc, thin_ratio);
-    let branches = select_active_branches(job.locus, &frags);
+    let branches = select_active_branches(job.locus, &frags, &profile.short_model);
     let (_, pirr_counts_all) = combine_paired_irrs(&cn_alloc);
     let total_pirr: u64 = pirr_counts_all.iter().sum();
     let (fine_tbl, post) = solve_two_stage_posterior(
@@ -453,7 +454,8 @@ pub(crate) fn genotype_short_locus(
     for (slot, &g_idx) in post.map_indices.iter().enumerate() {
         let branch = &branches[fine_tbl.points[g_idx].branch_idx];
         let ctx = (&post, &fine_tbl);
-        let reported = reported_repcn(ctx, slot, branch, &ridge, cn_prof.mean_read_len);
+        let model = (&cn_prof.short_model, cn_prof.mean_read_len);
+        let reported = reported_repcn(ctx, slot, branch, &ridge, model);
         alleles.push(materialize_short_allele(
             job.locus,
             branch,

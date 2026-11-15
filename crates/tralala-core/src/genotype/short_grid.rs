@@ -10,6 +10,7 @@ use crate::catalog::{ClassBranch, CompiledSegment, LocusSpec, SegmentLengthPrior
 use crate::genotype::branch_calib::calibrate_mixed_unit_branch;
 use crate::genotype::calibrate::SampleProfile;
 use crate::genotype::fragment::ClassifiedFragments;
+use crate::genotype::params::ShortModelParams;
 use crate::genotype::types::CalledAllele;
 use crate::genotype::unit_kmers::{UnitKmers, is_exact_periodic_subrepeat};
 use crate::num::{f64_to_u32_clamped, i64_to_f64, u32_to_f64, u64_to_f64, usize_to_f64};
@@ -97,13 +98,13 @@ fn default_prior_units(prior: &SegmentLengthPrior) -> u32 {
 fn uncounted_repeat_modal_units(
     seg_idx: usize,
     prior: &SegmentLengthPrior,
-    frags: &ClassifiedFragments,
+    (frags, min_purity): (&ClassifiedFragments, f64),
     branch_idx: usize,
 ) -> u32 {
     let mut vals: Vec<u32> = frags
         .enclosing
         .iter()
-        .filter(|e| e.best_decomp.branch_idx == branch_idx && e.best_decomp.purity >= 0.80)
+        .filter(|e| e.best_decomp.branch_idx == branch_idx && e.best_decomp.purity >= min_purity)
         .filter_map(|e| e.best_decomp.segment_counts.get(seg_idx).copied())
         .collect();
     if vals.is_empty() {
@@ -158,10 +159,10 @@ fn accumulate_repeat_geom(
     seg_meta: (usize, bool, usize, bool),
     units: &[crate::catalog::types::UnitDef],
     length_prior: &SegmentLengthPrior,
-    ctx: (&LocusSpec, &ClassifiedFragments),
+    ctx: (&LocusSpec, &ClassifiedFragments, &ShortModelParams),
 ) {
     let (s_i, is_c, b_idx, has_var_c) = seg_meta;
-    let (locus, frags) = ctx;
+    let (locus, frags, p) = ctx;
     let unit_lens: Vec<u32> = units
         .iter()
         .map(|u| u32::try_from(u.seq.len()).unwrap_or(1).max(1))
@@ -180,7 +181,8 @@ fn accumulate_repeat_geom(
             }
         }
     } else {
-        let modal_u = uncounted_repeat_modal_units(s_i, length_prior, frags, b_idx);
+        let modal_u =
+            uncounted_repeat_modal_units(s_i, length_prior, (frags, p.uncounted_min_purity), b_idx);
         acc.add_fixed_bp(false, 0, modal_u.saturating_mul(u_bp));
     }
 }
@@ -189,8 +191,7 @@ fn accumulate_segment_geom(
     acc: &mut BranchAccum,
     seg_meta: (usize, bool, usize, bool),
     seg: &CompiledSegment,
-    locus: &LocusSpec,
-    frags: &ClassifiedFragments,
+    ctx: (&LocusSpec, &ClassifiedFragments, &ShortModelParams),
 ) {
     let (_, is_c, _, _) = seg_meta;
     match seg {
@@ -198,7 +199,7 @@ fn accumulate_segment_geom(
             units,
             length_prior,
             ..
-        } => accumulate_repeat_geom(acc, seg_meta, units, length_prior, (locus, frags)),
+        } => accumulate_repeat_geom(acc, seg_meta, units, length_prior, ctx),
         CompiledSegment::Fixed {
             seq, counted_units, ..
         } => acc.add_fixed_bp(is_c, *counted_units, u32::try_from(seq.len()).unwrap_or(0)),
@@ -241,7 +242,7 @@ fn compile_catalog_branch(
     b_idx: usize,
     branch: &ClassBranch,
     locus: &LocusSpec,
-    frags: &ClassifiedFragments,
+    (frags, p): (&ClassifiedFragments, &ShortModelParams),
 ) -> ActiveBranch {
     let has_var_c = branch.segments.iter().enumerate().any(|(i, s)| {
         branch.counted_mask.get(i).copied().unwrap_or(false)
@@ -256,7 +257,8 @@ fn compile_catalog_branch(
     let mut acc = BranchAccum::default();
     for (s_i, seg) in branch.segments.iter().enumerate() {
         let is_c = branch.counted_mask.get(s_i).copied().unwrap_or(false);
-        accumulate_segment_geom(&mut acc, (s_i, is_c, b_idx, has_var_c), seg, locus, frags);
+        let ctx = (locus, frags, p);
+        accumulate_segment_geom(&mut acc, (s_i, is_c, b_idx, has_var_c), seg, ctx);
     }
     if acc.canon_set.is_empty() {
         for cm in &locus.canonical_motifs {
@@ -330,12 +332,13 @@ pub(crate) fn prune_excess_catalog_branches(
 pub(crate) fn select_active_branches(
     locus: &LocusSpec,
     frags: &ClassifiedFragments,
+    p: &ShortModelParams,
 ) -> Vec<ActiveBranch> {
     let raw_cat: Vec<ActiveBranch> = locus
         .branches
         .iter()
         .enumerate()
-        .map(|(i, b)| compile_catalog_branch(i, b, locus, frags))
+        .map(|(i, b)| compile_catalog_branch(i, b, locus, (frags, p)))
         .collect();
     let mut all_cat = prune_excess_catalog_branches(raw_cat, frags);
 
@@ -357,7 +360,7 @@ pub(crate) fn select_active_branches(
             all_cat.push(ActiveBranch {
                 branch_idx: None,
                 branch_id: format!("novel:{m_str}"),
-                ln_prior: -6.0,
+                ln_prior: p.novel_branch_ln_prior,
                 min_counted_units: 0,
                 counted_fixed_bp: 0,
                 uncounted_bp: 0,
@@ -380,21 +383,23 @@ pub(crate) fn build_unit_grid(
     total_paired_irr_for_branch: f64,
     locus_ref_bp: u64,
 ) -> Vec<u32> {
+    let p = &profile.short_model;
     let mut pts: BTreeSet<u32> = BTreeSet::new();
     let min_c = branch.min_counted_units;
     let u_bp = u32_to_f64(branch.unit_bp.max(1));
 
-    let full_cap = f64_to_u32_clamped((profile.insert_mean + 2.5 * profile.insert_sd) / u_bp)
-        .clamp(min_c + 40, min_c + 220);
+    let cap_bp = profile.insert_mean + p.grid_cap_insert_sds * profile.insert_sd;
+    let full_cap = f64_to_u32_clamped(cap_bp / u_bp).clamp(
+        min_c + p.grid_min_dense_units,
+        min_c + p.grid_max_dense_units,
+    );
     for e in &frags.enclosing {
         let c0 = e.best_decomp.repcn.max(min_c);
-        for c in c0.saturating_sub(4).max(min_c)..=(c0 + 4) {
-            pts.insert(c);
-        }
+        add_neighborhood(&mut pts, c0, p.grid_enclosing_radius, min_c);
     }
     for fp in &frags.flanking_partials {
         let c0 = fp.min_units.max(min_c);
-        for c in c0.saturating_sub(2).max(min_c)..=(c0 + 8) {
+        for c in c0.saturating_sub(p.grid_partial_below).max(min_c)..=(c0 + p.grid_partial_above) {
             pts.insert(c);
         }
     }
@@ -403,9 +408,7 @@ pub(crate) fn build_unit_grid(
             - (i64_to_f64(sp.obs_ref_span) - u64_to_f64(locus_ref_bp)))
         .max(0.0);
         let c_est = f64_to_u32_clamped(implied_bp / u_bp).max(min_c);
-        for c in c_est.saturating_sub(15).max(min_c)..=(c_est + 15) {
-            pts.insert(c);
-        }
+        add_neighborhood(&mut pts, c_est, p.grid_spanning_radius, min_c);
     }
 
     // Without any in-repeat evidence the dense block ends just past the read evidence; the
@@ -414,8 +417,8 @@ pub(crate) fn build_unit_grid(
     let no_irr = total_paired_irr_for_branch <= 0.5 && frags.anchored_irrs.is_empty();
     let dense_cap = if no_irr {
         pts.last()
-            .map_or(min_c, |&c| c + 10)
-            .clamp(min_c + 40, full_cap)
+            .map_or(min_c, |&c| c + p.grid_dense_past_evidence)
+            .clamp(min_c + p.grid_min_dense_units, full_cap)
     } else {
         full_cap
     };
@@ -431,21 +434,31 @@ pub(crate) fn build_unit_grid(
     } else {
         0.0
     };
-    let max_units = f64_to_u32_clamped((irr_bp_est * 2.2) / u_bp)
-        .min(4_000)
-        .max(full_cap + 60);
-    let mut cur = dense_cap + 5;
+    let max_units = f64_to_u32_clamped((irr_bp_est * p.grid_irr_len_factor) / u_bp)
+        .min(p.grid_max_units)
+        .max(full_cap + p.grid_tail_past_cap);
+    add_sparse_tail(&mut pts, (dense_cap, max_units), p);
+    pts.into_iter().collect()
+}
+
+/// Sparse grid points after `dense_cap` up to `max_units`, widening at the step breaks.
+fn add_sparse_tail(
+    pts: &mut BTreeSet<u32>,
+    (dense_cap, max_units): (u32, u32),
+    p: &ShortModelParams,
+) {
+    let ([s0, s1, s2], [b0, b1]) = (p.grid_tail_steps, p.grid_tail_step_breaks);
+    let mut cur = dense_cap + s0;
     while cur <= max_units {
         pts.insert(cur);
-        cur += if cur < 400 {
-            5
-        } else if cur < 1_200 {
-            10
+        cur += if cur < b0 {
+            s0
+        } else if cur < b1 {
+            s1
         } else {
-            25
+            s2
         };
     }
-    pts.into_iter().collect()
 }
 
 fn try_enclosing_consensus_allele(
@@ -625,6 +638,7 @@ pub(crate) fn refine_unit_sets(
     branches: &[ActiveBranch],
     map_points: &[(usize, u32)],
     order_marginals: &[BTreeMap<u32, f64>],
+    p: &ShortModelParams,
 ) -> Vec<Vec<u32>> {
     let mut refined: Vec<BTreeSet<u32>> = coarse_sets
         .iter()
@@ -634,17 +648,22 @@ pub(crate) fn refine_unit_sets(
         add_neighborhood(
             &mut refined[b_idx],
             repcn,
-            15,
+            p.refine_map_radius,
             branches[b_idx].min_counted_units,
         );
     }
     for marg in order_marginals {
-        for (&c, &p) in marg {
-            if p < 0.01 {
+        for (&c, &mass) in marg {
+            if mass < p.refine_mode_min_mass {
                 continue;
             }
             for (b_i, b) in branches.iter().enumerate() {
-                add_neighborhood(&mut refined[b_i], c, 5, b.min_counted_units);
+                add_neighborhood(
+                    &mut refined[b_i],
+                    c,
+                    p.refine_mode_radius,
+                    b.min_counted_units,
+                );
             }
         }
     }
@@ -663,7 +682,7 @@ pub(crate) fn refine_unit_sets(
         add_neighborhood(
             &mut refined[b_idx],
             repcn,
-            3,
+            p.refine_final_radius,
             branches[b_idx].min_counted_units,
         );
     }

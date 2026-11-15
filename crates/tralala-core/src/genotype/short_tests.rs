@@ -1,4 +1,5 @@
 use super::{GridPoint, ModelTables, solve_by_ploidy};
+use crate::genotype::params::ShortModelParams;
 use crate::num::f64_to_u32_clamped;
 
 fn point(repcn: u32, branch_idx: usize) -> GridPoint {
@@ -22,6 +23,7 @@ fn triploid_gq_merges_tuples_by_repeat_count() {
         frd_rates: vec![1e-9; 3],
         pirr_counts: Vec::new(),
         n_local: 3,
+        params: ShortModelParams::default(),
     };
     assert!(solve_by_ploidy(2, &tbl).gq >= 90);
     let gq = solve_by_ploidy(3, &tbl).gq;
@@ -179,6 +181,7 @@ fn het_slot_that_fits_a_read_reports_its_posterior_median() {
         frd_rates: Vec::new(),
         pirr_counts: Vec::new(),
         n_local: 0,
+        params: ShortModelParams::default(),
     };
     let diffuse: BTreeMap<u32, f64> = [(43, 0.29), (44, 0.19), (45, 0.13), (46, 0.39)].into();
     let post = |idx: Vec<usize>, m1: BTreeMap<u32, f64>| PosteriorSummary {
@@ -197,23 +200,23 @@ fn het_slot_that_fits_a_read_reports_its_posterior_median() {
     // Het, 129 bp + 20 <= 151: median 45 (cumulative 0.29, 0.48, 0.61), CI widened.
     let het = post(vec![0, 1], diffuse.clone());
     assert_eq!(
-        reported_repcn((&het, &tbl), 1, &branch, &ridge, 151.0),
+        reported_repcn((&het, &tbl), 1, &branch, &ridge, (&tbl.params, 151.0)),
         (45, (43, 45))
     );
     // Concentrated slot: median equals MAP.
     assert_eq!(
-        reported_repcn((&het, &tbl), 0, &branch, &ridge, 151.0),
+        reported_repcn((&het, &tbl), 0, &branch, &ridge, (&tbl.params, 151.0)),
         (24, (24, 24))
     );
     // Read too short to enclose 129 bp with two anchors: MAP kept.
     assert_eq!(
-        reported_repcn((&het, &tbl), 1, &branch, &ridge, 140.0).0,
+        reported_repcn((&het, &tbl), 1, &branch, &ridge, (&tbl.params, 140.0)).0,
         43
     );
     // Homozygous MAP: kept.
     let hom = post(vec![1, 1], diffuse);
     assert_eq!(
-        reported_repcn((&hom, &tbl), 1, &branch, &ridge, 151.0).0,
+        reported_repcn((&hom, &tbl), 1, &branch, &ridge, (&tbl.params, 151.0)).0,
         43
     );
     // Median past the next slot's MAP (60): kept.
@@ -232,7 +235,7 @@ fn het_slot_that_fits_a_read_reports_its_posterior_median() {
         ..ridge
     };
     assert_eq!(
-        reported_repcn((&three, &tbl), 1, &branch, &ridge3, 151.0).0,
+        reported_repcn((&three, &tbl), 1, &branch, &ridge3, (&tbl.params, 151.0)).0,
         43
     );
 }
@@ -302,4 +305,30 @@ fn spanning_bound_is_graded_per_missing_unit() {
         "read-end errors: two units short still possible"
     );
     assert!(rate(126) < 0.1, "three units short takes the floor");
+}
+
+/// `short_floor_eps` from the config is the rate factor of an allele three units below a
+/// spanning pair's repeat bound.
+#[test]
+fn short_floor_eps_param_sets_the_spanning_floor() {
+    use crate::genotype::fragment::SpanningPairFrag;
+    let Some(mut prof) = cgg_profile() else {
+        return;
+    };
+    let f = SpanningPairFrag {
+        obs_ref_span: 400,
+        min_repeat_bp: 135,
+        mapq: 60,
+    };
+    let free = SpanningPairFrag {
+        min_repeat_bp: 0,
+        ..f
+    };
+    let floor = |p: &crate::genotype::calibrate::SampleProfile| {
+        super::spanning_point_rate(&f, 126, 3, p, 30)
+            / super::spanning_point_rate(&free, 126, 3, p, 30)
+    };
+    assert!((floor(&prof) - 0.05).abs() < 1e-12);
+    prof.short_model.short_floor_eps = 0.2;
+    assert!((floor(&prof) - 0.2).abs() < 1e-12);
 }

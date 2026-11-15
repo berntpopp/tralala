@@ -20,22 +20,20 @@ pub(crate) fn phred_gq(map_p: f64) -> u32 {
     f64_to_u32_clamped((-10.0 * (1.0 - map_p).clamp(1e-10, 1.0).log10()).round()).min(99)
 }
 
-/// Candidates kept per slot for the exhaustive triploid enumeration.
-const TRIPLOID_TOP_K: usize = 28;
-
 /// Posterior over sorted `ploidy`-tuples of the `m` states (`ploidy` >= 3 is triploid).
 /// `score` is the joint log-likelihood of a tuple of ascending state indices, `repcn` a
-/// state's repeat count (states must be sorted by it within a branch).
+/// state's repeat count (states must be sorted by it within a branch). `top_k`: candidates kept
+/// per slot for the exhaustive triploid enumeration.
 pub(crate) fn solve_tuples(
     m: usize,
-    ploidy: usize,
+    (ploidy, top_k): (usize, usize),
     score: impl Fn(&[usize]) -> f64,
     repcn: impl Fn(usize) -> u32,
 ) -> Posterior {
     match ploidy {
         1 => solve_haploid(m, &score, &repcn),
         2 => solve_diploid(m, &score, &repcn),
-        _ => solve_triploid(m, &score, &repcn),
+        _ => solve_triploid(m, top_k, &score, &repcn),
     }
 }
 
@@ -126,9 +124,10 @@ fn solve_diploid(
     }
 }
 
-/// Every sorted triple over the [`TRIPLOID_TOP_K`] states with the highest haploid posterior.
+/// Every sorted triple over the `top_k` states with the highest haploid posterior.
 fn solve_triploid(
     m: usize,
+    top_k: usize,
     score: &impl Fn(&[usize]) -> f64,
     repcn: &impl Fn(usize) -> u32,
 ) -> Posterior {
@@ -141,7 +140,7 @@ fn solve_triploid(
     };
     let mut ranked: Vec<usize> = (0..m).collect();
     ranked.sort_by(|&a, &b| p1(b).total_cmp(&p1(a)));
-    ranked.truncate(TRIPLOID_TOP_K);
+    ranked.truncate(top_k);
     ranked.sort_unstable();
     let mut triples: Vec<([usize; 3], f64)> = Vec::new();
     let mut best_t = 0_usize;
