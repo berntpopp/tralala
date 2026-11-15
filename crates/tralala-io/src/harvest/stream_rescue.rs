@@ -13,8 +13,7 @@ use crate::error::IoError;
 use crate::fasta::IndexedFasta;
 use crate::harvest::bam_convert::{bam_record_to_raw, platform_hint_from_header};
 use crate::harvest::sink::{
-    PendingIrrTracker, commit_deduped_irr_candidates, compile_catalog_motif_table,
-    insert_bounded_pending,
+    PendingIrrTracker, commit_irr_candidates, compile_catalog_motif_table, insert_bounded_pending,
 };
 use crate::harvest::{
     HarvestedDataset, PreparedCatalog, TargetSpan, build_contig_target_spans, candidate_span_slice,
@@ -244,7 +243,7 @@ pub(crate) fn harvest_bam_stream<R: Read>(
         .candidates
         .retain(|c| !mate_state.locus_qnames.contains_key(c.qname.as_slice()));
     let mut global_irr_pool = GlobalIrrPool::default();
-    commit_deduped_irr_candidates(irr_tracker.candidates, &mut global_irr_pool.counts_by_motif);
+    commit_irr_candidates(irr_tracker.candidates, &mut global_irr_pool.counts_by_motif);
 
     Ok(HarvestedDataset {
         sample_name,

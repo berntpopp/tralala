@@ -1,0 +1,180 @@
+//! Flank depth, its duplicate-inclusive ratio, and the motif/flank `GC` coverage ratio of a locus window.
+
+use crate::catalog::LocusSpec;
+use crate::genotype::types::{LocusRefContext, RawReadRecord, TechMode};
+use crate::num::{u32_to_f64, u64_to_f64, usize_to_f64};
+
+/// Kept in-repeat duplicates (markdup cannot dedupe them, `drop_duplicates`) vs deduplicated depth.
+pub(super) fn short_read_dup_scale(
+    reads: &[RawReadRecord],
+    (locus, ref_ctx): (&LocusSpec, &LocusRefContext),
+    (tech, f99): (TechMode, u64),
+    fd_dedup: f64,
+) -> f64 {
+    if tech.is_long_read() || !reads.iter().any(RawReadRecord::is_duplicate) {
+        return 1.0;
+    }
+    let primary: Vec<&RawReadRecord> = reads
+        .iter()
+        .filter(|r| !r.is_secondary() && !r.is_qc_fail() && !r.is_supplementary())
+        .collect();
+    let fd_all = compute_flank_depth_and_coverage(&primary, locus, ref_ctx, f99).1;
+    (fd_all / fd_dedup).max(1.0)
+}
+
+pub(super) fn compute_flank_depth_and_coverage(
+    retained: &[&RawReadRecord],
+    locus: &LocusSpec,
+    ref_ctx: &LocusRefContext,
+    f99_insert: u64,
+) -> (Vec<u32>, f64, f64) {
+    let win_len = ref_ctx.ref_window.len();
+    if win_len == 0 {
+        return (Vec::new(), 1.0, 1000.0);
+    }
+    let mut depth = vec![0_u32; win_len];
+    let ws = ref_ctx.win_start0;
+    let we = ref_ctx.win_end0;
+    for r in retained {
+        if r.is_unmapped() || r.pos0 < 0 || r.end0 <= r.pos0 {
+            continue;
+        }
+        let s0 = u64::try_from(r.pos0).unwrap_or(0).max(ws);
+        let e0 = u64::try_from(r.end0).unwrap_or(0).min(we);
+        if s0 < e0 {
+            let si = usize::try_from(s0 - ws).unwrap_or(0);
+            let ei = usize::try_from(e0 - ws).unwrap_or(0);
+            for d in &mut depth[si..ei] {
+                *d = d.saturating_add(1);
+            }
+        }
+    }
+    let Some(cov_s) = depth.iter().position(|&d| d > 0) else {
+        return (depth, 1.0, u64_to_f64(we.saturating_sub(ws)).max(1.0));
+    };
+    let cov_e = depth.iter().rposition(|&d| d > 0).unwrap_or(cov_s);
+    let cov_width = usize_to_f64(cov_e - cov_s + 1);
+    let fd = safe_interior_flank_mean(&depth, (cov_s, cov_e), ws, locus, f99_insert);
+    (depth, fd, cov_width)
+}
+
+fn safe_interior_flank_mean(
+    depth: &[u32],
+    cov_bounds: (usize, usize),
+    win_start0: u64,
+    locus: &LocusSpec,
+    f99_insert: u64,
+) -> f64 {
+    let (cov_s, cov_e) = cov_bounds;
+    let excl_l = locus.start0.saturating_sub(150);
+    let excl_r = locus.end + 150;
+    let abs_cov_s = win_start0 + (cov_s as u64);
+    let abs_cov_e = win_start0 + (cov_e as u64);
+    let avail_l = excl_l.saturating_sub(abs_cov_s);
+    let avail_r = abs_cov_e.saturating_sub(excl_r);
+    #[expect(
+        clippy::integer_division,
+        reason = "window truncation margin = avail_flank / 3"
+    )]
+    let margin_l = f99_insert.min(avail_l / 3);
+    #[expect(
+        clippy::integer_division,
+        reason = "window truncation margin = avail_flank / 3"
+    )]
+    let margin_r = f99_insert.min(avail_r / 3);
+
+    let mut sum = 0_u64;
+    let mut cnt = 0_u64;
+    for (idx, &d) in depth.iter().enumerate().take(cov_e + 1).skip(cov_s) {
+        let gpos = win_start0 + (idx as u64);
+        if gpos < abs_cov_s + margin_l || gpos + margin_r > abs_cov_e {
+            continue;
+        }
+        if gpos >= excl_l && gpos < excl_r {
+            continue;
+        }
+        sum += u64::from(d);
+        cnt += 1;
+    }
+    if cnt > 0 {
+        (u64_to_f64(sum) / u64_to_f64(cnt)).max(1.0)
+    } else {
+        let raw_sum: u64 = depth[cov_s..=cov_e].iter().map(|&d| u64::from(d)).sum();
+        let raw_cnt = (cov_e - cov_s + 1) as u64;
+        (u64_to_f64(raw_sum) / u64_to_f64(raw_cnt.max(1))).max(1.0)
+    }
+}
+
+fn gc_fraction(seq: &[u8]) -> Option<f64> {
+    let mut gc = 0_u32;
+    let mut valid = 0_u32;
+    for &b in seq {
+        match b {
+            b'C' | b'G' | b'c' | b'g' => {
+                gc += 1;
+                valid += 1;
+            }
+            b'A' | b'T' | b'a' | b't' => valid += 1,
+            _ => {}
+        }
+    }
+    (valid > 0).then(|| u32_to_f64(gc) / u32_to_f64(valid))
+}
+
+fn gc_decile_bin(gc: f64) -> usize {
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "clamped to 0.0..=10.0"
+    )]
+    let idx = (gc * 10.0).round().clamp(0.0, 10.0) as usize;
+    idx
+}
+
+pub(super) fn estimate_gc_ratio(
+    depth: &[u32],
+    locus: &LocusSpec,
+    ref_ctx: &LocusRefContext,
+    flank_depth: f64,
+) -> f64 {
+    let Some(motif_gc) = locus
+        .motifs_ref_oriented
+        .first()
+        .and_then(|m| gc_fraction(m))
+    else {
+        return 1.0;
+    };
+    if depth.len() < 200 || ref_ctx.ref_window.len() != depth.len() {
+        return 1.0;
+    }
+    let excl_l = locus.start0.saturating_sub(150);
+    let excl_r = locus.end + 150;
+    let mut bin_sum = [3.0 * flank_depth; 11];
+    let mut bin_cnt = [3.0_f64; 11];
+    let mut flank_gc_sum = 0.0_f64;
+    let mut flank_win_cnt = 0.0_f64;
+
+    for (w_i, d_chunk) in depth.as_chunks::<100>().0.iter().enumerate() {
+        let pos = w_i * 100;
+        let g0 = ref_ctx.win_start0 + (pos as u64);
+        let mean_d = d_chunk.iter().map(|&d| u32_to_f64(d)).sum::<f64>() * 0.01;
+        if (g0 + 100 <= excl_l || g0 >= excl_r)
+            && mean_d > 0.1 * flank_depth
+            && let Some(gc) = gc_fraction(&ref_ctx.ref_window[pos..pos + 100])
+        {
+            let b_idx = gc_decile_bin(gc);
+            bin_sum[b_idx] += mean_d;
+            bin_cnt[b_idx] += 1.0;
+            flank_gc_sum += gc;
+            flank_win_cnt += 1.0;
+        }
+    }
+    if flank_win_cnt < 2.0 {
+        return 1.0;
+    }
+    let m_bin = gc_decile_bin(motif_gc);
+    let f_bin = gc_decile_bin(flank_gc_sum / flank_win_cnt);
+    let gamma_motif = bin_sum[m_bin] / bin_cnt[m_bin];
+    let gamma_flank = (bin_sum[f_bin] / bin_cnt[f_bin]).max(1e-6);
+    (gamma_motif / gamma_flank).clamp(0.05, 4.0)
+}

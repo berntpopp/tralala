@@ -4,6 +4,7 @@ pub mod amplicon;
 mod background;
 mod branch_calib;
 pub mod calibrate;
+mod flank_depth;
 pub mod fragment;
 mod fragment_anchor;
 mod fragment_span;
@@ -304,7 +305,7 @@ fn refine_shared_locus_weight(
         .iter()
         .map(|a| prof.expected_excess_span(a.allele_bp))
         .sum();
-    let updated = (prof.gc_ratio * prof.rho * eta * excess_sum).max(0.25);
+    let updated = (prof.gc_ratio * prof.rho * prof.dup_scale * eta * excess_sum).max(0.25);
     // #40: keep the locus's anchored-IRR motif proportions; only the total load is refined.
     let anchored: f64 = wmap.values().sum();
     for val in wmap.values_mut() {

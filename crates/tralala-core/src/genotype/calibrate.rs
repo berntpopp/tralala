@@ -3,6 +3,9 @@
 use std::collections::BTreeMap;
 
 use crate::catalog::LocusSpec;
+use crate::genotype::flank_depth::{
+    compute_flank_depth_and_coverage, estimate_gc_ratio, short_read_dup_scale,
+};
 use crate::genotype::insert_kde::adaptive_kde;
 use crate::genotype::params::ShortModelParams;
 use crate::genotype::types::{
@@ -29,6 +32,8 @@ pub struct SampleProfile {
     pub flank_depth: f64,
     /// Per-haplotype fragment-pair start rate `flank_depth / (2 * R * max(1, ploidy))` (`Opus C1`).
     pub rho: f64,
+    /// `max(1, depth with 0x400 / deduplicated depth)` on short reads (else 1): scales in-repeat rates only.
+    pub dup_scale: f64,
     /// Smoothed empirical insert-size mean `mu_F`.
     pub insert_mean: f64,
     /// Smoothed empirical insert-size standard deviation `sd_F`.
@@ -304,168 +309,6 @@ fn finalize_insert_tables(mut pmf: Vec<f64>, max_ins: usize) -> InsertTables {
     }
 }
 
-/// Depth over primary reads including `0x400`: classification keeps in-repeat duplicates
-/// (`drop_duplicates`), so the rate normalising their counts must count duplicates too.
-fn compute_flank_depth_and_coverage(
-    reads: &[RawReadRecord],
-    locus: &LocusSpec,
-    ref_ctx: &LocusRefContext,
-    f99_insert: u64,
-) -> (Vec<u32>, f64, f64) {
-    let win_len = ref_ctx.ref_window.len();
-    if win_len == 0 {
-        return (Vec::new(), 1.0, 1000.0);
-    }
-    let mut depth = vec![0_u32; win_len];
-    let ws = ref_ctx.win_start0;
-    let we = ref_ctx.win_end0;
-    for r in reads {
-        if r.is_secondary() || r.is_qc_fail() || r.is_supplementary() || r.is_unmapped() {
-            continue;
-        }
-        if r.pos0 < 0 || r.end0 <= r.pos0 {
-            continue;
-        }
-        let s0 = u64::try_from(r.pos0).unwrap_or(0).max(ws);
-        let e0 = u64::try_from(r.end0).unwrap_or(0).min(we);
-        if s0 < e0 {
-            let si = usize::try_from(s0 - ws).unwrap_or(0);
-            let ei = usize::try_from(e0 - ws).unwrap_or(0);
-            for d in &mut depth[si..ei] {
-                *d = d.saturating_add(1);
-            }
-        }
-    }
-    let Some(cov_s) = depth.iter().position(|&d| d > 0) else {
-        return (depth, 1.0, u64_to_f64(we.saturating_sub(ws)).max(1.0));
-    };
-    let cov_e = depth.iter().rposition(|&d| d > 0).unwrap_or(cov_s);
-    let cov_width = usize_to_f64(cov_e - cov_s + 1);
-    let fd = safe_interior_flank_mean(&depth, (cov_s, cov_e), ws, locus, f99_insert);
-    (depth, fd, cov_width)
-}
-
-fn safe_interior_flank_mean(
-    depth: &[u32],
-    cov_bounds: (usize, usize),
-    win_start0: u64,
-    locus: &LocusSpec,
-    f99_insert: u64,
-) -> f64 {
-    let (cov_s, cov_e) = cov_bounds;
-    let excl_l = locus.start0.saturating_sub(150);
-    let excl_r = locus.end + 150;
-    let abs_cov_s = win_start0 + (cov_s as u64);
-    let abs_cov_e = win_start0 + (cov_e as u64);
-    let avail_l = excl_l.saturating_sub(abs_cov_s);
-    let avail_r = abs_cov_e.saturating_sub(excl_r);
-    #[expect(
-        clippy::integer_division,
-        reason = "window truncation margin = avail_flank / 3"
-    )]
-    let margin_l = f99_insert.min(avail_l / 3);
-    #[expect(
-        clippy::integer_division,
-        reason = "window truncation margin = avail_flank / 3"
-    )]
-    let margin_r = f99_insert.min(avail_r / 3);
-
-    let mut sum = 0_u64;
-    let mut cnt = 0_u64;
-    for (idx, &d) in depth.iter().enumerate().take(cov_e + 1).skip(cov_s) {
-        let gpos = win_start0 + (idx as u64);
-        if gpos < abs_cov_s + margin_l || gpos + margin_r > abs_cov_e {
-            continue;
-        }
-        if gpos >= excl_l && gpos < excl_r {
-            continue;
-        }
-        sum += u64::from(d);
-        cnt += 1;
-    }
-    if cnt > 0 {
-        (u64_to_f64(sum) / u64_to_f64(cnt)).max(1.0)
-    } else {
-        let raw_sum: u64 = depth[cov_s..=cov_e].iter().map(|&d| u64::from(d)).sum();
-        let raw_cnt = (cov_e - cov_s + 1) as u64;
-        (u64_to_f64(raw_sum) / u64_to_f64(raw_cnt.max(1))).max(1.0)
-    }
-}
-
-fn gc_fraction(seq: &[u8]) -> Option<f64> {
-    let mut gc = 0_u32;
-    let mut valid = 0_u32;
-    for &b in seq {
-        match b {
-            b'C' | b'G' | b'c' | b'g' => {
-                gc += 1;
-                valid += 1;
-            }
-            b'A' | b'T' | b'a' | b't' => valid += 1,
-            _ => {}
-        }
-    }
-    (valid > 0).then(|| u32_to_f64(gc) / u32_to_f64(valid))
-}
-
-fn gc_decile_bin(gc: f64) -> usize {
-    #[expect(
-        clippy::cast_possible_truncation,
-        clippy::cast_sign_loss,
-        reason = "clamped to 0.0..=10.0"
-    )]
-    let idx = (gc * 10.0).round().clamp(0.0, 10.0) as usize;
-    idx
-}
-
-fn estimate_gc_ratio(
-    depth: &[u32],
-    locus: &LocusSpec,
-    ref_ctx: &LocusRefContext,
-    flank_depth: f64,
-) -> f64 {
-    let Some(motif_gc) = locus
-        .motifs_ref_oriented
-        .first()
-        .and_then(|m| gc_fraction(m))
-    else {
-        return 1.0;
-    };
-    if depth.len() < 200 || ref_ctx.ref_window.len() != depth.len() {
-        return 1.0;
-    }
-    let excl_l = locus.start0.saturating_sub(150);
-    let excl_r = locus.end + 150;
-    let mut bin_sum = [3.0 * flank_depth; 11];
-    let mut bin_cnt = [3.0_f64; 11];
-    let mut flank_gc_sum = 0.0_f64;
-    let mut flank_win_cnt = 0.0_f64;
-
-    for (w_i, d_chunk) in depth.as_chunks::<100>().0.iter().enumerate() {
-        let pos = w_i * 100;
-        let g0 = ref_ctx.win_start0 + (pos as u64);
-        let mean_d = d_chunk.iter().map(|&d| u32_to_f64(d)).sum::<f64>() * 0.01;
-        if (g0 + 100 <= excl_l || g0 >= excl_r)
-            && mean_d > 0.1 * flank_depth
-            && let Some(gc) = gc_fraction(&ref_ctx.ref_window[pos..pos + 100])
-        {
-            let b_idx = gc_decile_bin(gc);
-            bin_sum[b_idx] += mean_d;
-            bin_cnt[b_idx] += 1.0;
-            flank_gc_sum += gc;
-            flank_win_cnt += 1.0;
-        }
-    }
-    if flank_win_cnt < 2.0 {
-        return 1.0;
-    }
-    let m_bin = gc_decile_bin(motif_gc);
-    let f_bin = gc_decile_bin(flank_gc_sum / flank_win_cnt);
-    let gamma_motif = bin_sum[m_bin] / bin_cnt[m_bin];
-    let gamma_flank = (bin_sum[f_bin] / bin_cnt[f_bin]).max(1e-6);
-    (gamma_motif / gamma_flank).clamp(0.05, 4.0)
-}
-
 impl SampleProfile {
     /// Returns `true` if `read` passes primary/duplicate filtering for `assay` (`Opus C6`).
     ///
@@ -527,7 +370,8 @@ impl SampleProfile {
         let ins = smooth_and_index_insert_pmf(&hist, max_ins, fallback_mu, sm.insert_pmf_floor);
 
         let (depth_vec, mut flank_depth, _) =
-            compute_flank_depth_and_coverage(reads, locus, ref_ctx, ins.f99);
+            compute_flank_depth_and_coverage(&retained, locus, ref_ctx, ins.f99);
+        let dup_scale = short_read_dup_scale(reads, (locus, ref_ctx), (tech, ins.f99), flank_depth);
         if retained.iter().all(|r| r.is_unmapped() || r.pos0 < 0) && !retained.is_empty() {
             // Alignment-free FASTQ mode fallback: estimate depth from read bp over window span.
             let total_bp: usize = retained.iter().map(|r| r.seq.len()).sum();
@@ -544,6 +388,7 @@ impl SampleProfile {
             mean_read_len,
             flank_depth,
             rho,
+            dup_scale,
             insert_mean: ins.mean,
             insert_sd: ins.sd,
             f99_insert: ins.f99,
@@ -696,5 +541,49 @@ mod tests {
             (0.95..=1.05).contains(&ratio),
             "pmf(900)/pmf(300) = {ratio}"
         );
+    }
+
+    /// `flank_depth` (hence `rho`) stays deduplicated; `0x400` reads only raise `dup_scale`.
+    #[test]
+    fn duplicates_raise_dup_scale_not_flank_depth() {
+        use crate::catalog::parse_trgt_catalog;
+        use crate::genotype::types::{GenotypeConfig, LocusRefContext, RawReadRecord};
+        let Ok(mut loci) = parse_trgt_catalog("chr1\t5000\t5030\tID=T;MOTIFS=CAG;STRUC=(CAG)n\n")
+        else {
+            return;
+        };
+        let locus = loci.remove(0);
+        let window: Vec<u8> = (0..10_000_usize)
+            .map(|i| b"ACGT"[(i * 7 + (i >> 2)) % 4])
+            .collect();
+        let Ok(ref_ctx) = LocusRefContext::from_window(&locus, 0, &window) else {
+            return;
+        };
+        let calib = |mark: u16| {
+            let mut reads = Vec::new();
+            for (k, p) in (500..9_000_usize).step_by(7).enumerate() {
+                let flag = if k % 4 == 0 { mark } else { 0 };
+                for (pos, f) in [(p, 0x1 | 0x40), (p + 200, 0x1 | 0x10 | 0x80)] {
+                    reads.push(RawReadRecord {
+                        qname: format!("q{p}").into_bytes(),
+                        seq: window[pos..pos + 100].to_vec(),
+                        qual: vec![35; 100],
+                        pos0: i64::try_from(pos).unwrap_or(0),
+                        end0: i64::try_from(pos + 100).unwrap_or(0),
+                        mapq: 60,
+                        flag: f | flag,
+                        cigar_ops: vec![100 << 4],
+                        ..RawReadRecord::default()
+                    });
+                }
+            }
+            SampleProfile::calibrate(&reads, &locus, &ref_ctx, 2, &GenotypeConfig::default())
+        };
+        let (dup, dedup) = (calib(0x400), calib(0x200));
+        assert!(
+            (dup.flank_depth - dedup.flank_depth).abs() < 1e-9,
+            "{dup:?} {dedup:?}"
+        );
+        assert!(dup.dup_scale > 1.2 && (dedup.dup_scale - 1.0).abs() < 1e-12);
     }
 }

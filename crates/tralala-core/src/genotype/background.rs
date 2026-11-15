@@ -20,11 +20,12 @@ pub(super) fn drop_duplicates(
     env: &ClassifyEnv<'_>,
 ) -> bool {
     let keep = |r: &&RawReadRecord| SampleProfile::should_retain_read(r, assay);
+    // Purity first: anchoring is the costly test and most duplicates are flank reads.
     let in_repeat = |r: &&RawReadRecord| {
-        let hit = locate_read_anchors_memo(r, env.ref_ctx, (env.locus, &env.p, &env.memo));
-        hit.left_end.is_none()
-            && hit.right_start.is_none()
-            && is_repeat_pure(r, env.locus, env.unit_kmers.as_ref(), &env.p)
+        is_repeat_pure(r, env.locus, env.unit_kmers.as_ref(), &env.p) && {
+            let hit = locate_read_anchors_memo(r, env.ref_ctx, (env.locus, &env.p, &env.memo));
+            hit.left_end.is_none() && hit.right_start.is_none()
+        }
     };
     if !grp.iter().all(keep) && !grp.iter().any(in_repeat) {
         grp.retain(keep);

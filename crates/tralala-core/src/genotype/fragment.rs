@@ -1,4 +1,4 @@
-//! Short-read fragment reconciliation, mate-overlap merging, optical dedup, and 5-class classification.
+//! Short-read fragment reconciliation, mate-overlap merging, and 5-class classification.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -11,14 +11,12 @@ use crate::genotype::fragment_anchor::{
     FlankRepeatMemo, ReadAnchorHit, best_irr_motif_purity_with_kmers, locate_read_anchors_memo,
 };
 use crate::genotype::fragment_span::spanning_repeat_bound;
-use crate::genotype::mate_merge::{is_optical_duplicate_coord, merge_overlapping_mates};
+use crate::genotype::mate_merge::merge_overlapping_mates;
 use crate::genotype::params::ShortModelParams;
 use crate::genotype::short::AllocatedIrrEvidence;
 use crate::genotype::types::{EvidenceCounts, LocusRefContext, RawReadRecord};
 use crate::genotype::unit_kmers::{UnitKmers, locus_has_multi_or_long_units};
 use crate::num::{f64_to_u32_clamped, u32_to_f64, usize_to_f64};
-
-type CasavaCoord = (u32, u32, i64, i64);
 
 /// Enclosing short-read fragment spanning both 5' and 3' flanks.
 #[derive(Debug, Clone)]
@@ -74,7 +72,7 @@ pub(crate) struct ClassifiedFragments {
     pub(crate) spanning_pairs: Vec<SpanningPairFrag>,
     pub(crate) flanking_partials: Vec<FlankingPartialFrag>,
     pub(crate) anchored_irrs: Vec<AnchoredIrrFrag>,
-    /// Optical-deduplicated local `PairedIrr` qnames keyed by canonical motif. They carry no
+    /// Local `PairedIrr` qnames (one per template) keyed by canonical motif. They carry no
     /// locus information, so short-read calling pools them sample-wide (issue #25).
     pub(crate) local_paired_irrs: BTreeMap<Vec<u8>, BTreeSet<Vec<u8>>>,
 }
@@ -117,8 +115,6 @@ impl ClassifiedFragments {
 struct PendingPairedIrr {
     motif: Vec<u8>,
     qname: Vec<u8>,
-    coords: Option<CasavaCoord>,
-    qual_score: f64,
 }
 
 struct ClassifySink {
@@ -342,8 +338,6 @@ fn classify_single_record(
         sink.pending_irrs.push(PendingPairedIrr {
             motif: cm,
             qname: read.qname.clone(),
-            coords: read.illumina_coords,
-            qual_score: read.mean_qual(),
         });
     }
 }
@@ -473,8 +467,6 @@ fn try_pure_paired_irr(
     (p1 >= min_pur && p2 >= min_pur && same_vntr).then(|| PendingPairedIrr {
         motif: cm1,
         qname: r1.qname.clone(),
-        coords: r1.illumina_coords.or(r2.illumina_coords),
-        qual_score: r1.mean_qual() + r2.mean_qual(),
     })
 }
 
@@ -557,34 +549,6 @@ fn classify_pair_records(
     }
 }
 
-type OpticalTileKey = (Vec<u8>, u32, u32);
-
-fn deduplicate_optical_irrs(
-    mut pending: Vec<PendingPairedIrr>,
-) -> BTreeMap<Vec<u8>, BTreeSet<Vec<u8>>> {
-    pending.sort_by(|a, b| {
-        a.motif
-            .cmp(&b.motif)
-            .then_with(|| b.qual_score.total_cmp(&a.qual_score))
-    });
-    let mut kept_coords: BTreeMap<OpticalTileKey, Vec<CasavaCoord>> = BTreeMap::new();
-    let mut counts: BTreeMap<Vec<u8>, BTreeSet<Vec<u8>>> = BTreeMap::new();
-
-    for item in pending {
-        if let Some(c) = item.coords {
-            let seen = kept_coords
-                .entry((item.motif.clone(), c.0, c.1))
-                .or_default();
-            if seen.iter().any(|&prev| is_optical_duplicate_coord(prev, c)) {
-                continue;
-            }
-            seen.push(c);
-        }
-        counts.entry(item.motif).or_default().insert(item.qname);
-    }
-    counts
-}
-
 /// Bresenham stride: `true` when sorted group `idx` of `total` is kept under `cap` (`0` = no cap).
 /// Keeps exactly `cap` evenly spaced groups when `total > cap`.
 #[expect(
@@ -650,7 +614,11 @@ pub(crate) fn reconcile_and_classify_short_capped(
             classify_single_record(single, &env, scratch, &mut sink);
         }
     }
-    sink.frags.local_paired_irrs = deduplicate_optical_irrs(sink.pending_irrs);
+    // No optical dedup: depth counts optical copies too; the qname set counts a template once.
+    for irr in sink.pending_irrs {
+        let set = sink.frags.local_paired_irrs.entry(irr.motif).or_default();
+        set.insert(irr.qname);
+    }
     let ratio = if total_grp > p.max_short_templates {
         usize_to_f64(kept_grp) / usize_to_f64(total_grp)
     } else {

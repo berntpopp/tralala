@@ -13,8 +13,7 @@ use crate::error::IoError;
 use crate::fastq::{FastqReader, FastqRecordView, PairedFastqReader};
 use crate::harvest::sink::{
     CatalogMotifTable, IrrPairCandidate, PURE_IRR_MIN_PURITY, best_catalog_motif_purity,
-    commit_deduped_irr_candidates, compile_catalog_motif_table, pair_pure_irr, parse_casava_tuple,
-    slice_mean_qual,
+    commit_irr_candidates, compile_catalog_motif_table, pair_pure_irr,
 };
 
 const BAIT_K: usize = 21;
@@ -542,7 +541,7 @@ pub fn harvest_fastq_files(
     }
 
     let mut counts_by_motif = BTreeMap::new();
-    commit_deduped_irr_candidates(irr_candidates, &mut counts_by_motif);
+    commit_irr_candidates(irr_candidates, &mut counts_by_motif);
     Ok((
         locus_reads,
         GlobalIrrPool {
@@ -591,8 +590,6 @@ fn single_pure_irr(
     (pur >= PURE_IRR_MIN_PURITY).then(|| IrrPairCandidate {
         qname: view.qname.to_vec(),
         motif: cm.to_vec(),
-        coords: parse_casava_tuple(view.qname),
-        qual_score: slice_mean_qual(view.qual, view.seq.len()),
     })
 }
 
@@ -607,11 +604,7 @@ fn harvest_paired_stream(
     let mut scratch = CandidateScratch::new(env.loci.len());
 
     while let Some((v1, v2)) = reader.next_pair()? {
-        if let Some(cand) = pair_pure_irr(
-            (v1.qname, v1.seq, v1.qual),
-            (v2.qname, v2.seq, v2.qual),
-            env.motif_table,
-        ) {
+        if let Some(cand) = pair_pure_irr((v1.qname, v1.seq), (v2.qname, v2.seq), env.motif_table) {
             irr_candidates.push(cand);
             continue;
         }
