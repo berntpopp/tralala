@@ -530,7 +530,7 @@ fn rescue_overflow_flank(
 ) -> AnchorState {
     let gap_is_repeat = |gap: &[u8]| {
         gap.len() < FLANK_PROBE_BP
-            || best_irr_motif_purity(gap, locus)
+            || best_irr_motif_purity(gap, locus, p.purity_phase_window_bp)
                 .is_some_and(|(_, q)| q >= p.overflow_gap_min_purity)
     };
     let we = win.0 + win.1;

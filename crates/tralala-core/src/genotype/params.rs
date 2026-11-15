@@ -100,6 +100,10 @@ pub struct ShortModelParams {
     pub novel_branch_ln_prior: f64,
     /// Shortest interior literal that splits a locus into tracts (`20`: two 10 bp anchors).
     pub split_literal_bp: usize,
+    /// Motif purity of sequences longer than twice this many bp is scored per chunk with its own
+    /// phase (`150`): one HiFi indel in a multi-kb run would otherwise shift every later base out
+    /// of phase (lr2n FRA2A 3.5 kb overflow gaps scored < 0.75 and every spanning read was lost).
+    pub purity_phase_window_bp: usize,
     // --- Fragment classification ------------------------------------------------------------
     /// Decomposition purity a flanking partial needs (`0.75`).
     pub partial_min_purity: f64,
@@ -223,6 +227,7 @@ impl Default for ShortModelParams {
             triploid_top_k: 28,
             novel_branch_ln_prior: -6.0,
             split_literal_bp: 20,
+            purity_phase_window_bp: 150,
             partial_min_purity: 0.75,
             uncounted_min_purity: 0.80,
             anchored_irr_min_purity: 0.80,
@@ -344,6 +349,10 @@ impl ShortModelParams {
             ("gamma_poisson_phi > 0", self.gamma_poisson_phi > 0.0),
             ("triploid_top_k > 0", self.triploid_top_k > 0),
             ("seed_anchor_bp > 0", self.seed_anchor_bp > 0),
+            (
+                "purity_phase_window_bp > 0",
+                self.purity_phase_window_bp > 0,
+            ),
             (
                 "default_max_insert_bp <= 5000 (insert histogram size)",
                 self.default_max_insert_bp <= crate::genotype::calibrate::HARD_MAX_INSERT,

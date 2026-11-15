@@ -14,6 +14,7 @@ use crate::genotype::long_phase::{
     PhaseAssignment, SpanningLongObs, phase_diploid_spanning, populate_flank_snv_calls,
     tech_unit_sd,
 };
+use crate::genotype::params::ShortModelParams;
 use crate::genotype::types::{
     CalledAllele, EvidenceCounts, LocusCall, LocusJob, RawReadRecord, TechMode, UnitSpread,
     sort_coupled_alleles,
@@ -34,7 +35,7 @@ struct CensoredLongObs {
 fn try_extract_censored_obs(
     hit: &ReadAnchorHit,
     read: &RawReadRecord,
-    locus: &LocusSpec,
+    (locus, p): (&LocusSpec, &ShortModelParams),
     scratch: &mut DecompScratch,
 ) -> Option<CensoredLongObs> {
     let (t_seq, t_qual) = match (hit.left_end, hit.right_start) {
@@ -48,7 +49,7 @@ fn try_extract_censored_obs(
     };
     let qs = t_qual.filter(|q| q.len() == t_seq.len());
     let dec = decompose_slice(locus, t_seq, qs, true, scratch);
-    if !is_repeat_like(dec.purity, t_seq, locus) {
+    if !is_repeat_like(dec.purity, t_seq, (locus, p.purity_phase_window_bp)) {
         return None;
     }
     let raw_u =
@@ -62,8 +63,9 @@ fn try_extract_censored_obs(
 }
 
 /// Grammar purity >= 0.72 or an `IRR`-like motif purity >= 0.78.
-fn is_repeat_like(decomp_purity: f64, slice: &[u8], locus: &LocusSpec) -> bool {
-    decomp_purity >= 0.72 || best_irr_motif_purity(slice, locus).is_some_and(|(_, p)| p >= 0.78)
+fn is_repeat_like(decomp_purity: f64, slice: &[u8], (locus, window): (&LocusSpec, usize)) -> bool {
+    decomp_purity >= 0.72
+        || best_irr_motif_purity(slice, locus, window).is_some_and(|(_, p)| p >= 0.78)
 }
 
 fn extract_long_observations(
@@ -92,7 +94,8 @@ fn extract_long_observations(
             let (decomp, unit_spans) =
                 decompose_slice_with_spans(job.locus, &rep_seq, Some(&rep_qual), scratch);
             // Short slices (contractions) carry too few units to judge purity.
-            if rep_seq.len() >= 30 && !is_repeat_like(decomp.purity, &rep_seq, job.locus) {
+            let win = profile.short_model.purity_phase_window_bp;
+            if rep_seq.len() >= 30 && !is_repeat_like(decomp.purity, &rep_seq, (job.locus, win)) {
                 continue;
             }
             spanning.push(SpanningLongObs {
@@ -105,7 +108,9 @@ fn extract_long_observations(
                 cpg_meth: r.cpg_meth,
                 snv_calls: Vec::new(),
             });
-        } else if let Some(c_obs) = try_extract_censored_obs(&hit, r, job.locus, scratch) {
+        } else if let Some(c_obs) =
+            try_extract_censored_obs(&hit, r, (job.locus, &profile.short_model), scratch)
+        {
             censored.push(c_obs);
         }
     }
