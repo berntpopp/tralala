@@ -61,7 +61,15 @@ fn dm2_like_three_segment_het_is_exact() {
     for r in &reads {
         ev.add_enclosing(r);
     }
-    let states = candidate_states(&ev, &[(0, 40); 3], &p()).unwrap_or_default();
+    let totals: Vec<u32> = (0..80).collect();
+    let states: Vec<Vec<u32>> = candidate_states(&ev, &[true; 3], &totals, &p())
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(c, s)| {
+            assert_eq!(c, s.iter().sum::<u32>());
+            s
+        })
+        .collect();
     assert!(states.contains(&h1) && states.contains(&h2));
     assert!(states.len() <= p().segment_state_cap);
     assert_eq!(best_het(&states, &reads), (h1, h2));
@@ -70,28 +78,46 @@ fn dm2_like_three_segment_het_is_exact() {
 #[test]
 fn partials_complete_only_their_closed_segments() {
     let mut ev = SegmentEvidence::new(3);
-    ev.add_partial(&partial(vec![7, 3, 11], true));
-    ev.add_partial(&partial(vec![0, 2, 26], false));
+    ev.add_partial(&partial(vec![7, 3, 11], true), &p());
+    ev.add_partial(&partial(vec![0, 2, 26], false), &p());
     assert_eq!(ev.complete[0].keys().copied().collect::<Vec<_>>(), [7]);
     assert_eq!(ev.complete[1].keys().copied().collect::<Vec<_>>(), [3]);
     assert_eq!(ev.complete[2].keys().copied().collect::<Vec<_>>(), [26]);
     let left = partial(vec![7, 3, 11], true);
-    let f_fit = partial_state_factor(&left, &[7, 3, 18], &stutter, &p());
-    let f_short = partial_state_factor(&left, &[7, 3, 5], &stutter, &p());
+    let f_fit = partial_state_factor(&left, ("b", &[7, 3, 18]), &stutter, &p());
+    let f_short = partial_state_factor(&left, ("b", &[7, 3, 5]), &stutter, &p());
     assert!(f_fit > f_short);
+    let other = partial_state_factor(&left, ("other", &[7, 3, 5]), &stutter, &p());
+    assert!((other - 1.0).abs() < 1e-12);
 }
 
 #[test]
-fn sca8_like_never_complete_segment_falls_back_to_1d() {
+fn sca8_like_open_segment_takes_the_rest_of_the_total() {
+    // SCA8 sweep: CTA completes at 2 and 18, the expanded CTG only ever shows open (>= 37).
     let mut ev = SegmentEvidence::new(2);
-    for _ in 0..6 {
-        ev.add_partial(&partial(vec![0, 40], false));
-        ev.add_partial(&partial(vec![2, 30], true));
+    for _ in 0..3 {
+        ev.add_partial(&partial(vec![2, 37], true), &p());
+        ev.add_partial(&partial(vec![18, 22], true), &p());
+        ev.add_partial(&partial(vec![7, 32], false), &p());
     }
-    assert!(ev.complete[1].is_empty());
-    // The open segment keeps its whole 1-D range, which exceeds the state cap: the caller keeps
-    // the 1-D grid, so the total equals the 1-D call.
-    assert!(candidate_states(&ev, &[(0, 40), (0, 500)], &p()).is_none());
+    let states = candidate_states(&ev, &[true; 2], &[50, 53], &p()).unwrap_or_default();
+    assert!(states.contains(&(50, vec![18, 32])) && states.contains(&(53, vec![2, 51])));
+    assert!(states.iter().all(|(c, s)| s[0] + s[1] == *c));
+    // A second open-ended segment has no single split per total: keep the 1-D grid.
+    ev.add_partial(&partial(vec![30, 0], true), &p());
+    assert!(candidate_states(&ev, &[true; 2], &[50, 53], &p()).is_none());
+}
+
+#[test]
+fn empty_trailing_segments_are_not_contiguous() {
+    // FRDA (GAA)n(GAAGGA)n and FMR1 (CGG)n(AGG)n reads complete the second segment empty.
+    let mut ev = SegmentEvidence::new(2);
+    for r in [[19, 0], [33, 0], [23, 1]] {
+        ev.add_enclosing(&r);
+    }
+    let c = ev.contiguity(p().segment_min_run);
+    assert!((c[0] - 1.0).abs() < 1e-12 && c[1] < p().segment_contiguity_min);
+    assert!(!is_eligible(&[rep(b"GAA"), rep(b"GAAGGA")], true, &c, &p()));
 }
 
 #[test]
@@ -118,4 +144,45 @@ fn shapes_map_fixed_literals() {
         counted_units: 0,
     }];
     assert_eq!(shapes_from_segments(&segs), [SegShape::Literal(4)]);
+}
+
+/// Open risk: partial overhang counts are indexed by grammar segment, from both anchors.
+#[test]
+fn partial_overhang_counts_are_grammar_indexed() -> Result<(), String> {
+    use crate::automaton::{DecompScratch, decompose_slice};
+    let mut specs = crate::catalog::parse_trgt_catalog(
+        "chr13\t200\t275\tID=SCA8;MOTIFS=CTA,CTG;STRUC=(CTA)n(CTG)n\n",
+    )
+    .map_err(|e| e.to_string())?;
+    let locus = specs.remove(0);
+    let mut sc = DecompScratch::default();
+    let cases: [(&[u8], &[u8], [u32; 2]); 4] = [
+        (b"CTA", b"CTG", [7, 5]),  // 5'-anchored: 7 CTA complete, CTG open
+        (b"CTA", b"CTG", [3, 10]), // 3'-anchored: CTA open, 10 CTG complete
+        (b"", b"CTG", [0, 12]),
+        (b"CTA", b"", [6, 0]),
+    ];
+    for (a, b, want) in cases {
+        let seq = [a.repeat(want[0] as usize), b.repeat(want[1] as usize)].concat();
+        let dec = decompose_slice(&locus, &seq, None, true, &mut sc);
+        assert_eq!(
+            dec.segment_counts,
+            want,
+            "{}",
+            String::from_utf8_lossy(&seq)
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_lone_trailing_unit_does_not_close_the_segment_before_it() {
+    // DM2 5' partial ending in 4 CAGA + a clipped CA: CAGA stays open, only CAGG is complete.
+    let mut ev = SegmentEvidence::new(3);
+    ev.add_partial(&partial(vec![26, 4, 1], true), &p());
+    ev.add_partial(&partial(vec![1, 8, 18], false), &p());
+    assert_eq!(ev.complete[0].keys().copied().collect::<Vec<_>>(), [26]);
+    assert!(ev.complete[1].is_empty());
+    assert_eq!(ev.complete[2].keys().copied().collect::<Vec<_>>(), [18]);
+    assert_eq!(ev.open_max, [0, 8, 0]);
 }
