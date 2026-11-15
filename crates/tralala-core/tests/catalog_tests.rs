@@ -167,7 +167,12 @@ fn curated_tbp_htt_and_arx_invariants() -> TestResult {
     assert!(loi.ln_prior.is_finite());
 
     // 6. REGION_ARX: ReferenceGap resolves cleanly without reverse-complementing
-    let arx_str = fs::read_to_string(dir.join("REGION_ARX/pack.json"))?;
+    // Not a default pack since #33 (it overlaps PRTS/EIEE1_ARX); vendored from tralala-sim packs-region/.
+    let arx_path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/packs-region/REGION_ARX/pack.json"
+    );
+    let arx_str = fs::read_to_string(arx_path)?;
     let mut arx = load_pack_json_with_ref(&arx_str, "hg38", None)?;
     assert_eq!(arx.chrom_class, ChromClass::X);
     let gap_end = arx.branches[0]
@@ -431,7 +436,13 @@ fn pack_motif_order_matches_the_simulator() -> TestResult {
         let (Some(id), Some(build), Some(want)) = (cols.next(), cols.next(), cols.next()) else {
             return Err(format!("bad fixture row {row}").into());
         };
-        let json = fs::read_to_string(packs_dir().join(id).join("pack.json"))?;
+        let region = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/packs-region");
+        let dir = if id == "REGION_ARX" {
+            region
+        } else {
+            packs_dir()
+        };
+        let json = fs::read_to_string(dir.join(id).join("pack.json"))?;
         let got: Vec<String> = load_pack_json(&json, build)?
             .motifs_ref_oriented
             .iter()

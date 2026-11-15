@@ -22,7 +22,15 @@ fn packs_dir() -> PathBuf {
 }
 
 fn load_real_pack(name: &str, build: &str) -> Result<LocusSpec, Box<dyn Error>> {
-    let s = fs::read_to_string(packs_dir().join(name).join("pack.json"))?;
+    // REGION_ARX left the default packs in #33; a byte-identical copy of the sim's packs-region/.
+    let region =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/packs-region");
+    let dir = if name == "REGION_ARX" {
+        region
+    } else {
+        packs_dir()
+    };
+    let s = fs::read_to_string(dir.join(name).join("pack.json"))?;
     Ok(load_pack_json(&s, build)?)
 }
 
