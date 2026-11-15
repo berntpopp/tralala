@@ -8,6 +8,7 @@ mod fragment_anchor;
 mod insert_kde;
 pub mod long;
 pub(crate) mod long_phase;
+mod mate_merge;
 pub mod short;
 mod short_grid;
 pub mod types;
@@ -303,7 +304,7 @@ pub fn genotype_batch_with_irr_deconv(
 mod tests {
     use super::apportion_counts;
     use crate::genotype::fragment::{ClassifiedFragments, FlankingPartialFrag};
-    use crate::genotype::fragment_anchor::merge_overlapping_mates;
+    use crate::genotype::mate_merge::merge_overlapping_mates;
     use crate::genotype::short_grid::{
         ActiveBranch, prune_excess_catalog_branches, stutter_probs_7,
     };

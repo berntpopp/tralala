@@ -1,4 +1,4 @@
-//! Flank re-anchoring, `IRR` motif purity, mate-overlap merging (`Opus C4`), and optical dedup (`Opus M5`).
+//! Flank re-anchoring and `IRR` motif purity.
 
 use crate::catalog::LocusSpec;
 use crate::genotype::types::{LocusRefContext, RawReadRecord};
@@ -13,9 +13,8 @@ const BOUNDARY_PROBE_BP: usize = 20;
 const BOUNDARY_PROBE_MAX_ERR: f64 = 0.10;
 const MIN_SHORT_ANCHOR_BP: usize = 10;
 const MIN_RESCUE_ANCHOR_BP: usize = 5;
-const MIN_MATE_OVERLAP_BP: usize = 15;
+const SEED_ANCHOR_BP: usize = 12;
 const LONG_READ_PROJ_MARGIN_BP: usize = 1_500;
-const OPTICAL_DUP_MAX_DIST_SQ: i64 = 2_500 * 2_500;
 
 /// Re-anchored `+`-strand read view and localized left/right flank boundaries.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -35,7 +34,7 @@ fn is_non_periodic_flank(slice: &[u8]) -> bool {
     !(1..=6).any(|p| p * 2 <= slice.len() && packed.period_purity(p) >= 0.82)
 }
 
-fn hamming_mismatches(a: &[u8], b: &[u8]) -> usize {
+pub(super) fn hamming_mismatches(a: &[u8], b: &[u8]) -> usize {
     a.iter()
         .zip(b)
         .filter(|&(&x, &y)| normalize_base(x) != normalize_base(y))
@@ -82,6 +81,55 @@ fn short_terminal_anchor(
     // Fewest mismatches wins: a longer k with one mismatch swallows a unit into a poly-A flank.
     best.filter(|b| b.2 >= MIN_SHORT_ANCHOR_BP)
         .map(|b| (b.1, b.2))
+        .or_else(|| seeded_terminal_anchor(seq, flank, is_left))
+}
+
+/// An exact, non-periodic, unique flank seed at the read end fixes the junction by itself, so
+/// clustered errors in GC-rich flank bases next to the repeat (FMR1) may exceed 1 per 12 bp.
+fn seeded_terminal_anchor(seq: &[u8], flank: &[u8], is_left: bool) -> Option<(usize, usize)> {
+    if seq.len() < SEED_ANCHOR_BP {
+        return None;
+    }
+    let probe = if is_left {
+        &flank[flank.len().saturating_sub(FLANK_PROBE_BP)..]
+    } else {
+        &flank[..flank.len().min(FLANK_PROBE_BP)]
+    };
+    let seed = if is_left {
+        &seq[..SEED_ANCHOR_BP]
+    } else {
+        &seq[seq.len() - SEED_ANCHOR_BP..]
+    };
+    if !is_non_periodic_flank(seed) {
+        return None;
+    }
+    let mut hits = probe
+        .windows(SEED_ANCHOR_BP)
+        .enumerate()
+        .filter(|(_, w)| hamming_mismatches(w, seed) == 0)
+        .map(|(j, _)| j);
+    let j = hits.next()?;
+    if hits.next().is_some() {
+        return None;
+    }
+    let k = if is_left {
+        probe.len() - j
+    } else {
+        j + SEED_ANCHOR_BP
+    };
+    if k > seq.len() {
+        return None;
+    }
+    let (q, f, pos) = if is_left {
+        (&seq[..k], &probe[j..], k)
+    } else {
+        (&seq[seq.len() - k..], &probe[..k], seq.len() - k)
+    };
+    #[expect(
+        clippy::integer_division,
+        reason = "1 mismatch per 6 bp beyond an exact seed"
+    )]
+    (hamming_mismatches(q, f) <= k / 6).then_some((pos, k))
 }
 
 type AnchorState = (Option<usize>, Option<usize>, usize, usize);
@@ -554,144 +602,6 @@ pub(crate) fn locate_read_anchors(
         return anchor_hit_from_state(rc_seq, rc_qual, rc);
     }
     anchor_hit_from_state(read.seq.clone(), read.qual.clone(), (None, None, 0, 0))
-}
-
-fn find_unique_suffix_prefix_overlap(s1: &[u8], s2: &[u8]) -> Option<usize> {
-    let max_ov = s1.len().min(s2.len());
-    if max_ov < MIN_MATE_OVERLAP_BP {
-        return None;
-    }
-    let mut candidates: Vec<(usize, usize)> = Vec::new();
-    for ov in MIN_MATE_OVERLAP_BP..=max_ov {
-        let mism = hamming_mismatches(&s1[s1.len() - ov..], &s2[..ov]);
-        if mism * 16 <= ov {
-            candidates.push((ov, mism));
-        }
-    }
-    let &(best_ov, best_mism) = candidates.iter().min_by(|&&(ov_a, m_a), &&(ov_b, m_b)| {
-        (m_a * ov_b)
-            .cmp(&(m_b * ov_a))
-            .then_with(|| ov_b.cmp(&ov_a))
-    })?;
-
-    // An overlap that is itself periodic aliases even when its shifts fall below the minimum.
-    let o = &s2[..best_ov];
-    let has_periodic_alias = candidates
-        .iter()
-        .any(|&(ov, mism)| ov.abs_diff(best_ov) >= 2 && mism <= best_mism + 2 && mism * 12 <= ov)
-        || (1..=best_ov >> 1)
-            .any(|p| hamming_mismatches(&o[p..], &o[..best_ov - p]) * 12 <= best_ov - p);
-
-    // A purely periodic overlap is unidentifiable, and reference placement of mates inside an
-    // expanded repeat is no tie-breaker: merging would fake an enclosing short allele (#18.1).
-    (!has_periodic_alias).then_some(best_ov)
-}
-
-fn build_merged_read(s1: &[u8], q1: &[u8], s2: &[u8], q2: &[u8], ov: usize) -> MergedMateRead {
-    let pref = s1.len() - ov;
-    let total = pref + s2.len();
-    let mut seq = Vec::with_capacity(total);
-    let mut qual = Vec::with_capacity(total);
-    seq.extend_from_slice(&s1[..pref]);
-    qual.extend_from_slice(&q1[..pref.min(q1.len())]);
-    qual.resize(seq.len(), 30);
-
-    for i in 0..ov {
-        let b1 = normalize_base(s1[pref + i]);
-        let b2 = normalize_base(s2[i]);
-        let qa = q1.get(pref + i).copied().unwrap_or(30);
-        let qb = q2.get(i).copied().unwrap_or(30);
-        // `Opus C4`: matching overlap bases take `max(q1, q2)` — NEVER `q1 + q2`!
-        let (b, q) = if b1 == b2 {
-            (b1, qa.max(qb))
-        } else if qa >= qb {
-            (b1, qa - qb)
-        } else {
-            (b2, qb - qa)
-        };
-        seq.push(b);
-        qual.push(q);
-    }
-
-    seq.extend_from_slice(&s2[ov..]);
-    if ov < q2.len() {
-        qual.extend_from_slice(&q2[ov..]);
-    }
-    qual.resize(seq.len(), 30);
-    MergedMateRead {
-        seq,
-        qual,
-        overlap_bounds: (pref, pref + ov),
-    }
-}
-
-/// Merged sequence, quality array, and overlap bounds `(ov_start, ov_end)` for an overlapping mate pair.
-#[derive(Debug, Clone)]
-pub(crate) struct MergedMateRead {
-    pub(crate) seq: Vec<u8>,
-    pub(crate) qual: Vec<u8>,
-    pub(crate) overlap_bounds: (usize, usize),
-}
-
-/// Merges genuinely overlapping paired short reads (`Opus C4`), guarding against periodic repeat aliasing.
-pub(crate) fn merge_overlapping_mates(
-    r1: &RawReadRecord,
-    r2: &RawReadRecord,
-) -> Option<MergedMateRead> {
-    if r1.seq.len() > 600 || r2.seq.len() > 600 {
-        return None;
-    }
-    let both_mapped_same = !r1.is_unmapped()
-        && !r2.is_unmapped()
-        && r1.ref_id == r2.ref_id
-        && r1.is_reverse() != r2.is_reverse();
-
-    if both_mapped_same {
-        let (fwd, rev) = if r1.is_reverse() { (r2, r1) } else { (r1, r2) };
-        if rev.pos0 < fwd.pos0 {
-            return None;
-        }
-        let ov = find_unique_suffix_prefix_overlap(&fwd.seq, &rev.seq)?;
-        return Some(build_merged_read(
-            &fwd.seq, &fwd.qual, &rev.seq, &rev.qual, ov,
-        ));
-    }
-
-    let (fwd, mate) = if !r1.is_unmapped() && !r1.is_reverse() {
-        (r1, r2)
-    } else if !r2.is_unmapped() && !r2.is_reverse() {
-        (r2, r1)
-    } else {
-        (r1, r2)
-    };
-    if let Some(ov) = find_unique_suffix_prefix_overlap(&fwd.seq, &mate.seq) {
-        return Some(build_merged_read(
-            &fwd.seq, &fwd.qual, &mate.seq, &mate.qual, ov,
-        ));
-    }
-    let rev_seq = revcomp_bytes(&mate.seq);
-    let mut rev_qual = mate.qual.clone();
-    rev_qual.reverse();
-    let ov = find_unique_suffix_prefix_overlap(&fwd.seq, &rev_seq)?;
-    Some(build_merged_read(
-        &fwd.seq, &fwd.qual, &rev_seq, &rev_qual, ov,
-    ))
-}
-
-/// Returns `true` when two `Casava` coordinates lie on the same `(lane, tile)` within `< 2500 px` (`Opus M5`).
-#[inline]
-#[must_use]
-pub(crate) const fn is_optical_duplicate_coord(
-    a: (u32, u32, i64, i64),
-    b: (u32, u32, i64, i64),
-) -> bool {
-    if a.0 != b.0 || a.1 != b.1 {
-        return false;
-    }
-    let dx = a.2.saturating_sub(b.2);
-    let dy = a.3.saturating_sub(b.3);
-    let dist_sq = dx.saturating_mul(dx).saturating_add(dy.saturating_mul(dy));
-    dist_sq < OPTICAL_DUP_MAX_DIST_SQ
 }
 
 #[cfg(test)]
