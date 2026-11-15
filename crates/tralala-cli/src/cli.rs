@@ -224,12 +224,16 @@ fn parse_call_subcommand(parser: &mut lexopt::Parser) -> Result<Command, String>
     while let Some(arg) = parser.next().map_err(|e| e.to_string())? {
         match arg {
             Short('h') | Long("help") => return Ok(Command::Help(CALL_HELP)),
-            Short('r') | Long("reads") => b.bam = Some(next_path(parser)?),
-            Long("fastq") => b.fastq = Some(next_path(parser)?),
-            Long("fastq2") => b.fastq2 = Some(next_path(parser)?),
-            Short('f') | Long("reference") => b.reference = Some(next_path(parser)?),
-            Short('p') | Long("packs") => b.packs = Some(next_path(parser)?),
-            Short('c') | Long("catalog") => b.catalog = Some(next_path(parser)?),
+            Short('r') | Long("reads") => set_once(&mut b.bam, next_path(parser)?, "--reads")?,
+            Long("fastq") => set_once(&mut b.fastq, next_path(parser)?, "--fastq")?,
+            Long("fastq2") => set_once(&mut b.fastq2, next_path(parser)?, "--fastq2")?,
+            Short('f') | Long("reference") => {
+                set_once(&mut b.reference, next_path(parser)?, "--reference")?;
+            }
+            Short('p') | Long("packs") => set_once(&mut b.packs, next_path(parser)?, "--packs")?,
+            Short('c') | Long("catalog") => {
+                set_once(&mut b.catalog, next_path(parser)?, "--catalog")?;
+            }
             Long("catalog-format") => b.catalog_format = parse_catalog_format(&next_str(parser)?)?,
             Short('b') | Long("build") => b.build = Some(next_str(parser)?),
             Long("sex") => b.sex = parse_sex_arg(&next_str(parser)?)?,
@@ -300,7 +304,7 @@ fn parse_profile_subcommand(parser: &mut lexopt::Parser) -> Result<Command, Stri
     while let Some(arg) = parser.next().map_err(|e| e.to_string())? {
         match arg {
             Short('h') | Long("help") => return Ok(Command::Help(PROFILE_HELP)),
-            Short('r') | Long("reads") => bam = Some(next_path(parser)?),
+            Short('r') | Long("reads") => set_once(&mut bam, next_path(parser)?, "--reads")?,
             Short('o') | Long("out") => out = opt_stdout_path(next_path(parser)?),
             other => return Err(format!("unexpected option in 'profile': {other:?}")),
         }
@@ -321,11 +325,15 @@ fn parse_validate_subcommand(parser: &mut lexopt::Parser) -> Result<Command, Str
     while let Some(arg) = parser.next().map_err(|e| e.to_string())? {
         match arg {
             Short('h') | Long("help") => return Ok(Command::Help(VALIDATE_HELP)),
-            Short('p') | Long("packs") => packs = Some(next_path(parser)?),
-            Short('c') | Long("catalog") => catalog = Some(next_path(parser)?),
+            Short('p') | Long("packs") => set_once(&mut packs, next_path(parser)?, "--packs")?,
+            Short('c') | Long("catalog") => {
+                set_once(&mut catalog, next_path(parser)?, "--catalog")?;
+            }
             Long("catalog-format") => catalog_format = parse_catalog_format(&next_str(parser)?)?,
             Short('b') | Long("build") => build = next_str(parser)?,
-            Short('f') | Long("reference") => reference = Some(next_path(parser)?),
+            Short('f') | Long("reference") => {
+                set_once(&mut reference, next_path(parser)?, "--reference")?;
+            }
             Short('o') | Long("out") => out = opt_stdout_path(next_path(parser)?),
             other => {
                 return Err(format!(
@@ -345,6 +353,16 @@ fn parse_validate_subcommand(parser: &mut lexopt::Parser) -> Result<Command, Str
         reference,
         out,
     }))
+}
+
+/// Stores `value` in `slot`, rejecting a repeated input/locus flag instead of silently
+/// keeping the last value.
+fn set_once<T>(slot: &mut Option<T>, value: T, flag: &str) -> Result<(), String> {
+    if slot.is_some() {
+        return Err(format!("{flag} given more than once"));
+    }
+    *slot = Some(value);
+    Ok(())
 }
 
 fn next_path(parser: &mut lexopt::Parser) -> Result<PathBuf, String> {
