@@ -12,6 +12,7 @@ mod mate_merge;
 pub mod short;
 mod short_grid;
 mod short_rates;
+mod split;
 pub mod types;
 mod unit_kmers;
 
@@ -82,7 +83,27 @@ fn genotype_locus_internal(
     if profile.tech.is_long_read() {
         return genotype_long_locus(&job, &profile);
     }
-    genotype_short_locus(&job, &profile, alloc, pre)
+    let call = genotype_short_locus(&job, &profile, alloc, pre);
+    match split::split_at_long_literals(inp.locus, inp.ref_ctx) {
+        Some((parts, literals)) => {
+            // ponytail: the pooled IRR allocation goes to the first tract only.
+            let none = AllocatedIrrEvidence::default();
+            let tracts: Vec<LocusCall> = parts
+                .iter()
+                .enumerate()
+                .map(|(k, p)| {
+                    let sub = LocusHarvestInput {
+                        locus: &p.locus,
+                        ref_ctx: &p.ref_ctx,
+                        reads: inp.reads,
+                    };
+                    genotype_locus_internal(sub, cfg, if k == 0 { alloc } else { &none }, None)
+                })
+                .collect();
+            split::merge_tract_calls(call, &tracts, &literals)
+        }
+        None => call,
+    }
 }
 
 /// Genotypes a single `LocusSpec` with pre-allocated external `PairedIrr` counts and efficiency.
