@@ -233,3 +233,8 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
 - 2026-11-15: merged WS-3A (1837362, a0c043e, 5fa2110) after review: bundled reference sinks (hg38 827, hg19 824, T2T 851 tracts; cluster hg38 body-identical to local) used by default; build from chr1/1 length; --no-irr-sinks / --irr-sinks precedence; ##tralala_sinks= header + JSON irr_sinks; honest off-labels (stream, long-read, fastq); staleness = motif-set sha256, checked by a Rust unit test.
   - VCF/JSON/TSV bodies are unchanged on the region-FASTA slices (unknown build).
   - Full hg38: gls300_s1 287 with or without sinks; SCA27B _full 174/174. runlr 9/10.
+- 2026-11-15: C2B reference (64eeba6, not merged) on the cluster.
+  - Held-out gate 1 intermediate .775 → .787, normal .820 → .830 (still FAIL); gate 2 PASS.
+  - Diverse caller missed 25 → 19 (HTT 13/40 4/5, FXN 100 ×2, DM2 18/75); sr_cag_fc HTT missed 5 → 1; exact net-neutral (338/1048 changed).
+  - Regression on degraded reads: prime3 pack missed 1 → 6 (harsh 100-unit expansions pulled to ~70) plus RCPS 10/15 → 8/13.
+  - C2B2 must gate on these slices (requested). edge2/3 re-running after an ivybridge SIGILL failure.
