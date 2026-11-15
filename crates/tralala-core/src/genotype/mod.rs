@@ -54,7 +54,7 @@ fn genotype_locus_internal(
         reads: inp.reads,
         ploidy,
         sex: cfg.sex,
-        max_long_reads: cfg.max_long_reads,
+        max_long_reads: cfg.long_read_cap(profile.assay),
     };
 
     if matches!(profile.assay, AssayMode::Amplicon | AssayMode::Cas9) {

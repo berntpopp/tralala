@@ -77,14 +77,21 @@ pub struct GenotypeConfig {
     pub sex: Karyotype,
     /// Deterministic master seed (`RNG_DOMAIN = "tralala-caller/1\0"`).
     pub seed: u64,
-    /// Per-locus long-read template cap (default `500`; `0` disables the cap). Deeper loci keep an
-    /// evenly strided subset of sorted `qname`s and scale flank depth by `kept / total`.
-    #[serde(default = "default_max_long_reads")]
-    pub max_long_reads: usize,
+    /// Per-locus long-read template cap (`0` disables it; `None` = assay default: `10,000` for
+    /// `Amplicon`/`Cas9`, else `500`). Deeper loci keep an evenly strided subset of sorted `qname`s
+    /// and scale flank depth by `kept / total`.
+    #[serde(default)]
+    pub max_long_reads: Option<usize>,
 }
 
-const fn default_max_long_reads() -> usize {
-    500
+impl GenotypeConfig {
+    /// Effective long-read cap for the calibrated `assay` (design §4.6.5).
+    #[must_use]
+    pub fn long_read_cap(&self, assay: AssayMode) -> usize {
+        let targeted = matches!(assay, AssayMode::Amplicon | AssayMode::Cas9);
+        self.max_long_reads
+            .unwrap_or(if targeted { 10_000 } else { 500 })
+    }
 }
 
 impl Default for GenotypeConfig {
@@ -95,7 +102,7 @@ impl Default for GenotypeConfig {
             pcr: PcrMode::Auto,
             sex: Karyotype::Xx,
             seed: 1,
-            max_long_reads: default_max_long_reads(),
+            max_long_reads: None,
         }
     }
 }
