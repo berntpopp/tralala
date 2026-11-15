@@ -1,8 +1,11 @@
-use super::locate_read_anchors;
+use super::{
+    FlankRepeatMemo, is_locus_repeat_substring, locate_read_anchors, locate_read_anchors_memo,
+};
 use crate::automaton::{DecompScratch, decompose_slice};
 use crate::catalog::parse_trgt_catalog;
 use crate::genotype::params::ShortModelParams;
 use crate::genotype::types::{LocusRefContext, RawReadRecord};
+use crate::seq::revcomp_bytes;
 
 /// hg38 `FRDA_FXN` flanks (chr9:69037086-69037286 and 69037304-69037504): a poly-A run abuts GAA.
 const LEFT: &[u8] = b"ACTTTGGGATTGGTTGCCAGTGCTTAAAAGTTAGGACTTAGAAAATGGATTTCCTGGCAGGACGCGGTGGCTCATGCCCATAATCTCAGCACTTTGGGAG\
@@ -227,5 +230,112 @@ fn rescue_anchor_rejects_a_flank_piece_that_also_fits_the_repeat() -> Result<(),
         Ok(())
     } else {
         Err(format!("(right flank bp, slice bp, repcn): {bad:?}"))
+    }
+}
+
+/// Reads tiled over `hap` with sparse errors, either strand, mapped or unplaced (#42 parity).
+fn parity_reads(hap: &[u8]) -> Vec<RawReadRecord> {
+    let mut state = 0x9e37_79b9_u32;
+    let mut out = Vec::new();
+    for len in [60_usize, 150] {
+        for h in (0..=hap.len() - len).step_by(5) {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let mut seq = hap[h..h + len].to_vec();
+            if state.is_multiple_of(3) {
+                seq[usize::try_from(state >> 8).unwrap_or(0) % len] = b'T';
+            }
+            if state.is_multiple_of(4) {
+                seq = revcomp_bytes(&seq);
+            }
+            let pos0 = if state.is_multiple_of(5) {
+                9_000
+            } else {
+                i64::try_from(h).unwrap_or(0)
+            };
+            out.push(RawReadRecord {
+                qual: vec![if state.is_multiple_of(7) { 12 } else { 37 }; len],
+                pos0,
+                end0: pos0 + i64::try_from(len).unwrap_or(0),
+                mapq: 60,
+                flag: if state.is_multiple_of(6) { 0x4 } else { 0 },
+                cigar_ops: vec![u32::try_from(len).unwrap_or(0) << 4],
+                seq,
+                ..RawReadRecord::default()
+            });
+        }
+    }
+    out
+}
+
+/// Anchors reads over `lf + unit^n + rf` with one shared memo and with a fresh one per read;
+/// returns how many flank slots the shared memo filled, each checked against its slice.
+fn memo_parity(
+    bed: &str,
+    (lf, rf): (&[u8], &[u8]),
+    unit: &[u8],
+    n: usize,
+) -> Result<usize, String> {
+    let p = ShortModelParams::default();
+    let locus = parse_trgt_catalog(bed)
+        .map_err(|e| e.to_string())?
+        .remove(0);
+    let window = [lf, &unit.repeat(n), rf].concat();
+    let ctx = LocusRefContext::from_window(&locus, 0, &window).map_err(|e| e.to_string())?;
+    let memo = FlankRepeatMemo::default();
+    for units in [2, n, 3 * n] {
+        for rec in parity_reads(&[lf, &unit.repeat(units), rf].concat()) {
+            let fresh = locate_read_anchors(&rec, &locus, &ctx, &p);
+            if locate_read_anchors_memo(&rec, &ctx, (&locus, &p, &memo)) != fresh {
+                return Err(format!("{bed}: memo anchors differ for {rec:?}"));
+            }
+        }
+    }
+    let (left, right) = ctx.flanks(&locus);
+    let mut filled = 0;
+    for k in 1..memo.0[0].len().min(left.len()).min(right.len()) {
+        for (row, slice) in [&right[..k], &left[left.len() - k..]]
+            .into_iter()
+            .enumerate()
+        {
+            if let Some(&v) = memo.0[row][k].get() {
+                filled += 1;
+                if v != is_locus_repeat_substring(slice, (&locus, &p)) {
+                    return Err(format!("{bed}: slot ({row}, {k}) holds the wrong flag"));
+                }
+            }
+        }
+    }
+    Ok(filled)
+}
+
+/// #42: one `FlankRepeatMemo` shared by every read of a locus anchors exactly like a fresh one
+/// per read, and every filled flank slot holds the direct check of its flank slice.
+#[test]
+fn shared_flank_memo_matches_fresh_anchoring() -> Result<(), String> {
+    let filled = memo_parity(
+        "chr9\t200\t218\tID=FXN;MOTIFS=GAA;STRUC=(GAA)n\n",
+        (LEFT, RIGHT),
+        b"GAA",
+        6,
+    )? + memo_parity(
+        "chrX\t200\t260\tID=FMR1;MOTIFS=CGG,AGG;STRUC=(CGG)n(AGG)n\n",
+        (FMR1_LEFT, FMR1_RIGHT),
+        b"CGG",
+        20,
+    )? + memo_parity(
+        "chr3\t200\t230\tID=SCA7;MOTIFS=CAG;STRUC=(CAG)n\n",
+        (SCA7_LEFT, SCA7_RIGHT),
+        b"CAG",
+        10,
+    )? + memo_parity(
+        "chr1\t200\t275\tID=SCA37;MOTIFS=AAAAT,GAAAT;STRUC=(AAAAT)n(GAAAT)n\n",
+        (DAB1_LEFT, DAB1_RIGHT),
+        b"AAAAT",
+        15,
+    )?;
+    if filled > 0 {
+        Ok(())
+    } else {
+        Err("no memo slot was used".to_owned())
     }
 }

@@ -1,5 +1,7 @@
 //! Flank re-anchoring and `IRR` motif purity.
 
+use std::cell::OnceCell;
+
 use crate::catalog::LocusSpec;
 use crate::genotype::params::ShortModelParams;
 use crate::genotype::types::{LocusRefContext, RawReadRecord};
@@ -13,8 +15,26 @@ const FLANK_PROBE_BP: usize = 64;
 const BOUNDARY_PROBE_BP: usize = 20;
 const LONG_READ_PROJ_MARGIN_BP: usize = 1_500;
 
-/// Locus plus the short-read model parameters every anchoring step reads.
-type AnchorCtx<'a> = (&'a LocusSpec, &'a ShortModelParams);
+/// Locus, short-read model parameters and the locus's flank repeat memo.
+type AnchorCtx<'a> = (&'a LocusSpec, &'a ShortModelParams, &'a FlankRepeatMemo);
+
+/// `is_locus_repeat_substring` per static reference slice of one locus (#42), by `(row, k)`:
+/// right-flank prefix (row 0) / left-flank suffix (row 1) of length `k`, straddle probes (row 2).
+pub(crate) struct FlankRepeatMemo([[OnceCell<bool>; FLANK_PROBE_BP + 1]; 3]);
+
+impl Default for FlankRepeatMemo {
+    fn default() -> Self {
+        let row = || std::array::from_fn(|_| OnceCell::new());
+        Self(std::array::from_fn(|_| row()))
+    }
+}
+
+/// `is_locus_repeat_substring(slice)`, memoized in slot `(row, k)` when it exists.
+fn repeat_flag(slice: &[u8], (row, k): (usize, usize), (locus, p, memo): AnchorCtx<'_>) -> bool {
+    let compute = || is_locus_repeat_substring(slice, (locus, p));
+    let cell = memo.0[row].get(k);
+    cell.map_or_else(compute, |c| *c.get_or_init(compute))
+}
 
 /// Re-anchored `+`-strand read view and localized left/right flank boundaries.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -45,7 +65,7 @@ fn short_terminal_anchor(
     seq: &[u8],
     flank: &[u8],
     read: &RawReadRecord,
-    (locus, p): AnchorCtx<'_>,
+    (locus, p, memo): AnchorCtx<'_>,
     is_left: bool,
 ) -> Option<(usize, usize)> {
     let max_k = flank.len().min(FLANK_PROBE_BP - 1).min(seq.len());
@@ -77,7 +97,7 @@ fn short_terminal_anchor(
         #[expect(clippy::integer_division, reason = "1 mismatch per 12 bp tolerance")]
         if mism <= k / 12
             && best.is_none_or(|b| mism < b.0)
-            && !is_locus_repeat_substring(f_slice, (locus, p))
+            && !repeat_flag(f_slice, (usize::from(is_left), k), (locus, p, memo))
         {
             let k_i64 = i64::try_from(k).unwrap_or(0);
             let coord_ok = !read.is_unmapped()
@@ -216,7 +236,7 @@ fn rescue_both_unanchored_20bp(
     seq: &[u8],
     probes: (&[u8], &[u8]),
     read: &RawReadRecord,
-    (locus, p): AnchorCtx<'_>,
+    (locus, p, memo): AnchorCtx<'_>,
 ) -> AnchorState {
     let (lp20, rp20) = probes;
     let b_err = boundary_probe_max_err(read, p);
@@ -226,10 +246,10 @@ fn rescue_both_unanchored_20bp(
 
     let l_hit = locate_flank_anchors(l_win, lp20, &[], b_err)
         .left
-        .filter(|_| !is_locus_repeat_substring(lp20, (locus, p)));
+        .filter(|_| !repeat_flag(lp20, (1, lp20.len()), (locus, p, memo)));
     let r_hit = locate_flank_anchors(r_win, &[], rp20, b_err)
         .right
-        .filter(|_| !is_locus_repeat_substring(rp20, (locus, p)));
+        .filter(|_| !repeat_flag(rp20, (0, rp20.len()), (locus, p, memo)));
     if let (Some(lh), Some(rh)) = (l_hit, r_hit) {
         let le = lh.end_exclusive();
         let rs = r_off + rh.start_pos;
@@ -270,7 +290,7 @@ fn rescue_boundary_20bp(
     state: AnchorState,
     flanks: (&[u8], &[u8]),
     read: &RawReadRecord,
-    (locus, p): AnchorCtx<'_>,
+    (locus, p, memo): AnchorCtx<'_>,
 ) -> AnchorState {
     let (mut l_end, mut r_start, mut l_bp, mut r_bp) = state;
     let (left_flank, right_flank) = flanks;
@@ -283,7 +303,7 @@ fn rescue_boundary_20bp(
             let lim = rs_abs.min(BOUNDARY_SEARCH_BP).min(seq.len());
             let hit = locate_flank_anchors(&seq[..lim], lp20, &[], b_err);
             if let (Some(le), Some(lh)) = (hit.left_end, hit.left)
-                && !is_locus_repeat_substring(lp20, (locus, p))
+                && !repeat_flag(lp20, (1, lp20.len()), (locus, p, memo))
             {
                 l_end = Some(le);
                 l_bp = lh.end_exclusive() - lh.start_pos;
@@ -293,13 +313,15 @@ fn rescue_boundary_20bp(
             let r_off = seq.len().saturating_sub(BOUNDARY_SEARCH_BP).max(le_abs);
             let hit = locate_flank_anchors(&seq[r_off..], &[], rp20, b_err);
             if let (Some(rs_rel), Some(rh)) = (hit.right_start, hit.right)
-                && !is_locus_repeat_substring(rp20, (locus, p))
+                && !repeat_flag(rp20, (0, rp20.len()), (locus, p, memo))
             {
                 r_start = Some(r_off + rs_rel);
                 r_bp = rh.end_exclusive() - rh.start_pos;
             }
         }
-        (None, None) => return rescue_both_unanchored_20bp(seq, (lp20, rp20), read, (locus, p)),
+        (None, None) => {
+            return rescue_both_unanchored_20bp(seq, (lp20, rp20), read, (locus, p, memo));
+        }
         _ => {}
     }
     (l_end, r_start, l_bp, r_bp)
@@ -309,7 +331,7 @@ fn rescue_straddling_terminal(
     seq: &[u8],
     state: AnchorState,
     read: &RawReadRecord,
-    (locus, p): AnchorCtx<'_>,
+    (locus, p, memo): AnchorCtx<'_>,
     ref_ctx: &LocusRefContext,
 ) -> AnchorState {
     let (mut l_end, mut r_start, mut l_bp, mut r_bp) = state;
@@ -334,7 +356,7 @@ fn rescue_straddling_terminal(
             && seq.len().saturating_sub(r_off + rh.end_exclusive()) <= 8
         {
             let interior = &ref_rep[..ref_rep.len() - STRADDLE_REP_BP];
-            if !is_locus_repeat_substring(&probe, (locus, p))
+            if !repeat_flag(&probe, (2, 0), (locus, p, memo))
                 && locate_flank_anchors(interior, &[], &probe, 0.25)
                     .right
                     .is_none()
@@ -357,7 +379,7 @@ fn rescue_straddling_terminal(
             && lh.start_pos <= 8
         {
             let interior = &ref_rep[STRADDLE_REP_BP..];
-            if !is_locus_repeat_substring(&probe, (locus, p))
+            if !repeat_flag(&probe, (2, 1), (locus, p, memo))
                 && locate_flank_anchors(interior, &probe, &[], 0.25)
                     .left
                     .is_none()
@@ -397,7 +419,7 @@ fn has_window_within_mism(hay: &[u8], needle: &[u8], max_mism: usize) -> bool {
     clippy::integer_division,
     reason = "integer repeat tiling factor for cyclic motif substring check"
 )]
-fn is_locus_repeat_substring(slice: &[u8], (locus, p): AnchorCtx<'_>) -> bool {
+fn is_locus_repeat_substring(slice: &[u8], (locus, p): (&LocusSpec, &ShortModelParams)) -> bool {
     if locus.canonical_motifs.contains(&canonical_motif(slice)) {
         return true;
     }
@@ -454,7 +476,7 @@ fn rescue_short_opposite_flank(
     state: AnchorState,
     left_flank: &[u8],
     right_flank: &[u8],
-    (locus, p): AnchorCtx<'_>,
+    (locus, p, memo): AnchorCtx<'_>,
 ) -> AnchorState {
     let (mut l_end, mut r_start, mut l_bp, mut r_bp) = state;
     // Testing k = 10 too: if the read holds >= 10 bp of a periodic flank (FRDA's poly-A), a
@@ -470,7 +492,7 @@ fn rescue_short_opposite_flank(
             let f_pre = &right_flank[..k];
             let rs = seq.len() - k;
             if hamming_mismatches(&seq[rs..], f_pre) == 0
-                && !is_locus_repeat_substring(f_pre, (locus, p))
+                && !repeat_flag(f_pre, (0, k), (locus, p, memo))
             {
                 if k < p.min_short_anchor_bp {
                     r_start = Some(rs);
@@ -486,7 +508,7 @@ fn rescue_short_opposite_flank(
         for k in (p.min_rescue_anchor_bp..=max_k).rev() {
             let f_suf = &left_flank[left_flank.len() - k..];
             if hamming_mismatches(&seq[..k], f_suf) == 0
-                && !is_locus_repeat_substring(f_suf, (locus, p))
+                && !repeat_flag(f_suf, (1, k), (locus, p, memo))
             {
                 if k < p.min_short_anchor_bp {
                     l_end = Some(k);
@@ -526,7 +548,7 @@ fn rescue_overflow_flank(
     mut st: AnchorState,
     win: (usize, usize),
     probes: (&[u8], &[u8]),
-    (max_err, (locus, p)): (f64, AnchorCtx<'_>),
+    (max_err, (locus, p, _)): (f64, AnchorCtx<'_>),
 ) -> AnchorState {
     let gap_is_repeat = |gap: &[u8]| {
         gap.len() < FLANK_PROBE_BP
@@ -561,9 +583,10 @@ fn rescue_overflow_flank(
 fn anchor_single_orientation(
     seq: &[u8],
     read: &RawReadRecord,
-    (locus, p): AnchorCtx<'_>,
+    ctx: AnchorCtx<'_>,
     ref_ctx: &LocusRefContext,
 ) -> AnchorState {
+    let (locus, p, _) = ctx;
     let (left_flank, right_flank) = ref_ctx.flanks(locus);
     let lp = &left_flank[left_flank.len().saturating_sub(FLANK_PROBE_BP)..];
     let rp = &right_flank[..right_flank.len().min(FLANK_PROBE_BP)];
@@ -587,31 +610,29 @@ fn anchor_single_orientation(
             state,
             (sub_off, search_slice.len()),
             (lp, rp),
-            (max_err, (locus, p)),
+            (max_err, ctx),
         );
     }
 
     if (state.0.is_none() || state.1.is_none()) && !search_slice.is_empty() {
-        state = rescue_boundary_20bp(seq, state, (left_flank, right_flank), read, (locus, p));
-        state = rescue_straddling_terminal(seq, state, read, (locus, p), ref_ctx);
+        state = rescue_boundary_20bp(seq, state, (left_flank, right_flank), read, ctx);
+        state = rescue_straddling_terminal(seq, state, read, ctx, ref_ctx);
     }
 
     if seq.len() <= 600 {
         if state.0.is_none()
-            && let Some((le, l_len)) =
-                short_terminal_anchor(seq, left_flank, read, (locus, p), true)
+            && let Some((le, l_len)) = short_terminal_anchor(seq, left_flank, read, ctx, true)
         {
             state.0 = Some(le);
             state.2 = l_len;
         }
         if state.1.is_none()
-            && let Some((rs, r_len)) =
-                short_terminal_anchor(seq, right_flank, read, (locus, p), false)
+            && let Some((rs, r_len)) = short_terminal_anchor(seq, right_flank, read, ctx, false)
         {
             state.1 = Some(rs);
             state.3 = r_len;
         }
-        state = rescue_short_opposite_flank(seq, state, left_flank, right_flank, (locus, p));
+        state = rescue_short_opposite_flank(seq, state, left_flank, right_flank, ctx);
         if let (Some(le), Some(rs)) = (state.0, state.1)
             && le > rs
         {
@@ -644,7 +665,16 @@ pub(crate) fn locate_read_anchors(
     ref_ctx: &LocusRefContext,
     p: &ShortModelParams,
 ) -> ReadAnchorHit {
-    let fwd = anchor_single_orientation(&read.seq, read, (locus, p), ref_ctx);
+    locate_read_anchors_memo(read, ref_ctx, (locus, p, &FlankRepeatMemo::default()))
+}
+
+/// [`locate_read_anchors`] reusing `memo`, which must only ever see this `(locus, ref_ctx, p)`.
+pub(crate) fn locate_read_anchors_memo(
+    read: &RawReadRecord,
+    ref_ctx: &LocusRefContext,
+    ctx: AnchorCtx<'_>,
+) -> ReadAnchorHit {
+    let fwd = anchor_single_orientation(&read.seq, read, ctx, ref_ctx);
     // A rescued mate placed off the window may sit on the opposite strand (FXN GAA on a TTC tract).
     // ponytail: coordinates only; a mate on another contig inside these coordinates skips the rc try.
     let in_window = read.pos0 < i64::try_from(ref_ctx.win_end0).unwrap_or(i64::MAX)
@@ -653,7 +683,7 @@ pub(crate) fn locate_read_anchors(
         return anchor_hit_from_state(read.seq.clone(), read.qual.clone(), fwd);
     }
     let rc_seq = revcomp_bytes(&read.seq);
-    let rc = anchor_single_orientation(&rc_seq, read, (locus, p), ref_ctx);
+    let rc = anchor_single_orientation(&rc_seq, read, ctx, ref_ctx);
     if rc.0.is_some() || rc.1.is_some() {
         let mut rc_qual = read.qual.clone();
         rc_qual.reverse();
