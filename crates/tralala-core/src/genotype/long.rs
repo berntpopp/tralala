@@ -15,7 +15,7 @@ use crate::genotype::long_phase::{
     tech_unit_sd,
 };
 use crate::genotype::types::{
-    CalledAllele, EvidenceCounts, LocusCall, LocusJob, RawReadRecord, TechMode,
+    CalledAllele, EvidenceCounts, LocusCall, LocusJob, RawReadRecord, TechMode, UnitSpread,
     sort_coupled_alleles,
 };
 use crate::num::{f64_to_u32_clamped, ln_poisson_pmf, logsumexp, u32_to_f64, usize_to_f64};
@@ -247,6 +247,7 @@ fn try_cluster_consensus(
         purity: Some(dec.purity),
         somatic_sd: None,
         cpg_meth: None,
+        spread: None,
     })
 }
 
@@ -286,6 +287,7 @@ fn call_spanning_cluster(
     {
         allele.somatic_sd = som_opt;
         allele.cpg_meth = cpg_meth;
+        allele.spread = UnitSpread::from_sorted(&units_sorted);
         return allele;
     }
 
@@ -305,6 +307,7 @@ fn call_spanning_cluster(
         purity: Some(medoid.decomp.purity),
         somatic_sd: som_opt,
         cpg_meth,
+        spread: UnitSpread::from_sorted(&units_sorted),
     }
 }
 
@@ -367,6 +370,7 @@ fn rescue_censored_allele(
         purity: None,
         somatic_sd: None,
         cpg_meth,
+        spread: None,
     }
 }
 
@@ -481,6 +485,7 @@ fn no_spanning_fallback(
         purity: None,
         somatic_sd: None,
         cpg_meth: None,
+        spread: None,
     };
     (vec![a; job.ploidy], 0)
 }

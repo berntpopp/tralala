@@ -499,6 +499,7 @@ fn try_enclosing_consensus_allele(
         purity: Some(dec.purity),
         somatic_sd: None,
         cpg_meth: None,
+        spread: None,
     })
 }
 
@@ -541,6 +542,7 @@ pub(crate) fn materialize_short_allele(
         purity: None,
         somatic_sd: None,
         cpg_meth: None,
+        spread: None,
     }
 }
 

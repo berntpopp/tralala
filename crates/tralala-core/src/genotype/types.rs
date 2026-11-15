@@ -381,6 +381,39 @@ pub struct CalledAllele {
     pub somatic_sd: Option<f64>,
     /// Mean haplotype `CpG` methylation fraction in `[0.0, 1.0]` (`METH`).
     pub cpg_meth: Option<f64>,
+    /// Per-read unit-count spread of the reads behind a long-read allele (`ALLR`/`ALIQR`/`SD`).
+    #[serde(default)]
+    pub spread: Option<UnitSpread>,
+}
+
+/// Unit-count spread over the reads assigned to one allele (design §4.6.3, cf. `TRGT` `ALLR`/`SD`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UnitSpread {
+    /// Smallest per-read unit count.
+    pub min: u32,
+    /// Lower quartile (nearest rank).
+    pub q1: u32,
+    /// Upper quartile (nearest rank).
+    pub q3: u32,
+    /// Largest per-read unit count.
+    pub max: u32,
+    /// Number of supporting reads.
+    pub support: u32,
+}
+
+impl UnitSpread {
+    /// Spread of ascending `units_sorted`; `None` when empty.
+    #[must_use]
+    pub fn from_sorted(units_sorted: &[u32]) -> Option<Self> {
+        let last = units_sorted.len().checked_sub(1)?;
+        Some(Self {
+            min: units_sorted[0],
+            q1: units_sorted[last >> 2],
+            q3: units_sorted[(3 * last) >> 2],
+            max: units_sorted[last],
+            support: u32::try_from(units_sorted.len()).unwrap_or(u32::MAX),
+        })
+    }
 }
 
 /// Sorts `alleles` in-place as coupled whole structs by `(repcn, allele_bp, branch_id)`.
