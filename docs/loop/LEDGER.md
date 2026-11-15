@@ -287,3 +287,8 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
   - Loses the C2B2 HTT 40 fix (30x/60x 132) and SCA37 gains (multi-segment).
 - 2026-11-15: WS-4A (c090b7b) review: depth counting duplicates inflates rho for deduplicated spanning/partial reads (alleles of 150–400 bp pushed longer, ≈ (k−1)·16 bp). Fix in progress: dup_scale applied only to in-repeat rate terms, purity checked before alignment, long reads excluded, optical IRR dedup deleted for consistency.
 - 2026-11-16: lrfd (flank-deletion stressor) per case, R26 → R27: right-flank deletions recovered on HiFi and ONT (FXN right25/50 9/9 → 9/99); LEFT-flank deletions missed on HiFi (FXN left25/50 9/99 → 9/9; C9 left 2/92 → 2/2, 5/92 → 5/5); ONT left mostly recovered (C9 4/93, 2/94; SCA27B 449/450). Same in pack mode, so shared code → WS-LR-2. (Slurm had held R27's last 15 lrfd tasks; released by the sim.)
+- 2026-11-16: R27 (142992a) long scored (fixed harness #110; absolute rates now real).
+  - lrfd: 53/64 newly exact, 0 lost; HiFi very_long 1.00 (LongTR .25), HiFi expanded .857 (= LongTR), ONT expanded .786. Remaining misses: the left-flank cases (WS-LR-2).
+  - PureTarget documented truth: R27 .88 (61/69) vs PacBio TRGT .84, TRGT 0.5 .49 (NA16202 ×2 and ND11494 rescued).
+  - HG002 unchanged 45/47 (pad 5), 46/47 (pad 15). lr2n: 1 genotype ±1 unit (FRA7A 1667 → 1668); lr2o, lrx 0 changes.
+  - Standings: lr2o ONT expanded .952 (best); ONT very_long .26 vs strkit .62 / straglr .52 (within 10 % 1.00, signed −0.39) = small unit misses, the clearest long gap. lrx cas9 best (1.00 / .983 / .976). Amplicon very_long .571 best but signed −381 (≈ 40 % far undercalls) = the second gap.
