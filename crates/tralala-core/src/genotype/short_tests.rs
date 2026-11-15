@@ -53,3 +53,51 @@ fn low_gc_ratio_does_not_make_longer_alleles_cheaper() {
     );
     assert!(long >= short, "Lambda(600) {long} < Lambda(300) {short}");
 }
+
+/// DM2 catalogue `(CAGG)n(CAGA)n(CA)n`: a partial read with 139 bp of repeat decomposes to 43
+/// mixed units (CA counts 1 per 2 bp), but 139 bp fits a 35-unit (140 bp) allele. The bound
+/// must be in bp, or the true allele is floored 20-fold (reseq2 35/46 called 38/48).
+#[test]
+fn mixed_unit_partial_bound_is_in_bp() {
+    use crate::catalog::parse_trgt_catalog;
+    use crate::genotype::calibrate::SampleProfile;
+    use crate::genotype::fragment::FlankingPartialFrag;
+    use crate::genotype::short_grid::ActiveBranch;
+    use crate::genotype::types::{GenotypeConfig, LocusRefContext};
+    let Ok(mut loci) = parse_trgt_catalog("chr1\t2000\t2030\tID=T;MOTIFS=CGG;STRUC=(CGG)n\n")
+    else {
+        return;
+    };
+    let locus = loci.remove(0);
+    let window = vec![b'A'; 5_000];
+    let Ok(ref_ctx) = LocusRefContext::from_window(&locus, 0, &window) else {
+        return;
+    };
+    let prof = SampleProfile::calibrate(&[], &locus, &ref_ctx, 2, &GenotypeConfig::default());
+    let branch = ActiveBranch {
+        branch_idx: Some(0),
+        branch_id: "b".to_owned(),
+        ln_prior: 0.0,
+        min_counted_units: 0,
+        counted_fixed_bp: 0,
+        uncounted_bp: 0,
+        unit_bp: 4,
+        bp_offset: 0,
+        canonical_motifs: Vec::new(),
+        unit_seqs: vec![b"CAGG".to_vec(), b"CAGA".to_vec(), b"CA".to_vec()],
+        unit_kmers: crate::genotype::unit_kmers::UnitKmers::default(),
+    };
+    let part = FlankingPartialFrag {
+        min_units: 43,
+        overhang_bp: 139,
+        mapq: 60,
+        branch_id: "b".to_owned(),
+    };
+    let fits = super::flanking_partial_point_rate(&part, 35, &branch, &prof);
+    let too_short = super::flanking_partial_point_rate(&part, 30, &branch, &prof);
+    assert!(
+        fits > 10.0 * too_short,
+        "fits {fits} vs too_short {too_short}"
+    );
+    assert!((fits - super::flanking_partial_point_rate(&part, 48, &branch, &prof)).abs() < 1e-12);
+}
