@@ -88,3 +88,11 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
   - Next attempt (per plan): diagnose why DM2's segment candidates or phasing fail (each CAGG value needs ≥ 2 reads; CAGC interruptions likely split support). Integrate segment-complete reads as likelihood terms in the 1-D model rather than as an override.
   - DM2 diagnosis (from the segment dump): left partials pin CAGG at 26 (3 reads), 18 (2) and 17 (2); the truth is 26/18. A one-unit read error splits support between 17 and 18, the tie-break takes 17, and the pair then explains < 90 %, so the guard keeps the 1-D call. A retry needs ±1 clustering of segment values (mode within a stutter window) before choosing candidates.
   - Retry with ±1 clustering also reverted: FAME8 (4 segments) went 102/102 → 52/97 (truth 96/102), SCA8 still 50 → 46, DM2 unchanged. Overriding the 1-D call from per-segment modes is the wrong shape. The next attempt must add segment-complete reads as likelihood terms over (segment) states inside the existing posterior, so the 1-D evidence still constrains totals. Not before the gates are confirmed on the cluster.
+- 2026-11-15: R10 3bacf27 scored (partial; R11 and held-out are queued behind the cluster CPU cap):
+  - Gate 1: normal .800 [.72–.87] (from .770), intermediate .762 [.675–.850] → still FAIL on intermediate.
+  - Gate 3: PASS. Gate 4: 131/131 (FAME8 restored).
+  - Gate 2: the 7 PBSIM3-HiFi cells are unchanged since R9 (judge on lr2n); the 1 short cell is beyond_5x within1 n=4 genotypes.
+  - lr2/lr3: 0 changed (as predicted).
+  - EH join: both 141, EH-only 15 (R9: 18), tralala-only 0.
+  - Short diff: 9 newly exact (FMR1 normal ×3 and intermediate ×3, FECD3 int, SCA4, ZIC3 — mostly the posterior median), 7 lost. Six of the losses are median overshoots of 1–3 units on a long upper tail: native NIID int 41→44, FMR1 class sweep-0008 ×3 41→42, OPDM1 int 42→43, FRDA t2t 40→43. One is native FAME8 19/20→19/19, from the d1780e0 revert.
+  - NEXT: tighten the median rule using these rows (apply only when the MAP mass is low, e.g. < 0.35 as at FMR1 .29, and/or cap the shift at 1 unit). Get slices for NIID native int, FMR1 class sweep-0008 and FRDA t2t exp_in_read sweep-0002 to check before changing.
