@@ -53,3 +53,40 @@ fn enclosing_slices_keep_the_flank_boundary_next_to_a_homopolymer() -> Result<()
         Err(format!("miscounted (units, offset, repcn): {bad:?}"))
     }
 }
+
+/// hg38 `FXS_FMR1` flanks (chrX:147911850-147912050 and 147912110-147912310), GC-rich.
+const FMR1_LEFT: &[u8] = b"GGAGGGAACAGCGTTGATCACGTGACGTGGTTTCAGTGTTTACACCCGCAGCGGGCCGGGGGTTCGGCCTCAGTCAGGCGCTCAGCTCCGTTTCGG\
+TTTCACTTCCGGTGGAGGGCCGCCTCTGAGCGGGCGGCGGGCCGACGGCGAGCGCGGGCGGCGGCGGTGACGGAGGCGCCGCTGCCAGGGGGCGTGCGGCAGCG";
+const FMR1_RIGHT: &[u8] = b"CTGGGCCTCGAGCGCCCGCAGCCCACCTCTCGGGGGCGGGCTCCCGGCGCTAGCAGGGCTGAAGAGAAGATGGAGGAGCTGGTGGTGGAAGTGCGGG\
+GCTCCAATGGCGCTTTCTACAAGGTACTTGGCTCTAGGGCAGGCCCCATCTTCGCCCTTCCTTCCCTCCCTTTTCTTCTTGGTGTCGGCGGGAGGCAGGCCCG";
+
+/// Sim reseq2 read (`FXS_FMR1.c2.1:300`): a 16 bp exact flank seed, then 3 errors in the last
+/// 10 GC-rich flank bases. It used to fall through to an in-repeat read, whose placement
+/// window grows with allele length and pushed the 44-unit allele to 50.
+#[test]
+fn exact_flank_seed_anchors_a_read_with_errors_next_to_the_junction() -> Result<(), String> {
+    let mut specs =
+        parse_trgt_catalog("chrX\t200\t260\tID=FMR1;MOTIFS=CGG,AGG;STRUC=(CGG)n(AGG)n\n")
+            .map_err(|e| e.to_string())?;
+    let locus = specs.remove(0);
+    let window = [FMR1_LEFT, &b"CGG".repeat(20), FMR1_RIGHT].concat();
+    let ctx = LocusRefContext::from_window(&locus, 0, &window).map_err(|e| e.to_string())?;
+    let seq = b"CCGCTGCCAGGGGGCGAGCGGCGGCTCGGCGGAGGCGGCGGCGGCGGCGGCGGAGGCGGCGGCGTCGGCGGCGGCGGCGGCGGAGGCGG\
+CGGAGGCGGCGGCGGCGGCGGCGGCCGTGGCGGCGGCGGCGGCGGAGGCGGCGGCGGCGGCG"
+        .to_vec();
+    let rec = RawReadRecord {
+        qual: vec![37; seq.len()],
+        pos0: 202,
+        end0: 262,
+        mapq: 28,
+        cigar_ops: vec![(54 << 4) | 4, 60 << 4, (37 << 4) | 4],
+        seq,
+        ..RawReadRecord::default()
+    };
+    let hit = locate_read_anchors(&rec, &locus, &ctx);
+    if hit.left_end == Some(26) {
+        Ok(())
+    } else {
+        Err(format!("left_end {:?}, want Some(26)", hit.left_end))
+    }
+}

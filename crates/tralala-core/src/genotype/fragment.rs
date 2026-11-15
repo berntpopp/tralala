@@ -8,9 +8,9 @@ use crate::automaton::{
 use crate::catalog::LocusSpec;
 use crate::genotype::calibrate::SampleProfile;
 use crate::genotype::fragment_anchor::{
-    ReadAnchorHit, best_irr_motif_purity_with_kmers, is_optical_duplicate_coord,
-    locate_read_anchors, merge_overlapping_mates,
+    ReadAnchorHit, best_irr_motif_purity_with_kmers, locate_read_anchors,
 };
+use crate::genotype::mate_merge::{is_optical_duplicate_coord, merge_overlapping_mates};
 use crate::genotype::short::AllocatedIrrEvidence;
 use crate::genotype::types::{EvidenceCounts, LocusRefContext, RawReadRecord};
 use crate::genotype::unit_kmers::{UnitKmers, locus_has_multi_or_long_units};
