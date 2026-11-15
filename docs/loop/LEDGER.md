@@ -263,3 +263,8 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
   - The short pull comes from spanning pairs: across the 18 c2b_regress slices, true locus-crossing fragments are 605 vs 496 predicted (+22 %), fragment-start density is 0.060 vs 0.051/bp centre vs haplotype ends, and ~15 % of fragments are unmarked duplicate families.
   - LL at FRDA: 64 −357.27, 66 −357.30, 100 −363.09.
   - R26's higher harsh calls came from a spurious upward push. → sim-realism questions sent (haplotype edge truncation vs the caller's depth window, unmarked PCR duplicates, real-data check).
+- 2026-11-15: sim realism verdict (sim research agents).
+  - (a) Haplotypes are flank 2000 + repeat + 2000. native_basic is flat. reseq2/prime3 ramp toward the repeat (1.03 → 1.23 × N/L at −200 bp, tracking local GC, r = .32; ReSeq2's GC model is not disabled by --refBias no). The caller's depth window (~150–1400 bp) avoids edge truncation but sits ~5 % below the near-repeat density.
+  - (c) Local-density crossing excess: reseq2 normal +7 %, prime3 harsh +17 %, native +1 %, real CHM1/CHM13 −2 % → a sim artefact.
+  - (b) ReSeq2 writes NB-drawn identical fragment copies unmarked (15–19 % of fragments in families; real CRAM 2.6 %, flagged). The harness will markdup for all callers; tralala already skips 0x400 in WGS mode.
+  - Marked-duplicate sets (sr_dup, prime3_dup, heldout_sr_dup) are running with EH / R28 / R28n / C2B2; a --noBias GC-ramp experiment is running. The WS-2B merge decision waits on these.
