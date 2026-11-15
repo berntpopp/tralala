@@ -208,7 +208,9 @@ pub(crate) fn populate_flank_snv_calls(
 
 pub(crate) fn tech_unit_sd(units: f64, tech: TechMode) -> f64 {
     let (s0, kappa): (f64, f64) = match tech {
-        TechMode::HiFi | TechMode::ShortRead | TechMode::Auto => (0.45, 0.015),
+        // HiFi base 0.30 (was 0.45): real HG002 Revio spanning reads hit the exact unit count
+        // ~87-90 % (sim realism 2b9ff71), sd ~0.3; 0.45 merged exact 1-unit hets (arm L7).
+        TechMode::HiFi | TechMode::ShortRead | TechMode::Auto => (0.30, 0.015),
         TechMode::Ont => (0.60, 0.024),
         TechMode::Clr => (0.95, 0.055),
     };
