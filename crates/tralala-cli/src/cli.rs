@@ -75,6 +75,8 @@ pub struct CallArgs {
     pub max_long_reads: Option<usize>,
     /// `JSON` overrides of the short-read model parameters (`--model-params`).
     pub model_params: Option<PathBuf>,
+    /// Reference sink tracts to fetch for in-repeat pairs (`--irr-sinks`, from `tralala sinks`).
+    pub irr_sinks: Option<PathBuf>,
 }
 
 /// Parsed arguments for `tralala profile` (alias `calibrate`).
@@ -83,6 +85,25 @@ pub struct ProfileArgs {
     /// Input `BAM` path (`-r` / `--reads`).
     pub bam: PathBuf,
     /// Optional output `TSV` path (`-o` / `--out`; `None` writes to `stdout`).
+    pub out: Option<PathBuf>,
+}
+
+/// Parsed arguments for `tralala sinks`.
+#[derive(Debug, Clone)]
+pub struct SinksArgs {
+    /// Indexed reference `FASTA` (`-f` / `--reference`).
+    pub reference: PathBuf,
+    /// Pack directory or `.json` file (`-p` / `--packs`).
+    pub packs: Option<PathBuf>,
+    /// External catalog file (`-c` / `--catalog`).
+    pub catalog: Option<PathBuf>,
+    /// Catalog parser format (`--catalog-format`).
+    pub catalog_format: CatalogFormat,
+    /// Reference genome build for packs (`-b` / `--build`).
+    pub build: String,
+    /// Shortest pure tract kept (`--min-bp`).
+    pub min_bp: usize,
+    /// Output `BED` path (`-o` / `--out`; `None` writes to `stdout`).
     pub out: Option<PathBuf>,
 }
 
@@ -116,6 +137,8 @@ pub enum Command {
     Profile(ProfileArgs),
     /// Validate and summarize locus packs or external catalogs.
     ValidateCatalog(ValidateCatalogArgs),
+    /// List reference sink tracts of the catalogue motifs.
+    Sinks(SinksArgs),
 }
 
 const TOP_HELP: &str = "\
@@ -126,6 +149,7 @@ SUBCOMMANDS:
     call               Genotype tandem repeats from BAM or FASTQ into VCFv4.2 / JSON / TSV
     profile            Profile library insert distribution and catalog-free IRR counts (alias: calibrate)
     validate-catalog   Validate locus packs or TRGT / ExpansionHunter / BED catalogs (alias: catalog)
+    sinks              List reference tracts of catalogue motifs where in-repeat pairs misalign (for call --irr-sinks)
     version            Print version information
 
 OPTIONS:
@@ -157,6 +181,7 @@ OPTIONS:
         --seed <U64>              Deterministic RNG master seed [default: 1]
         --max-long-reads <N>      Per-locus long-read cap, strided by read name; 0 = no cap [default: 500 WGS, 10000 amplicon/Cas9]
         --model-params <JSON>     Short-read model parameter overrides (JSON object; omitted keys keep defaults)
+        --irr-sinks <BED>         Reference sink tracts from `tralala sinks`: fetch in-repeat pairs aligned there
     -h, --help                    Print help";
 
 const PROFILE_HELP: &str = "\
@@ -189,6 +214,7 @@ where
                 "version" => Ok(Command::Version),
                 "call" => parse_call_subcommand(&mut parser),
                 "profile" | "calibrate" => parse_profile_subcommand(&mut parser),
+                "sinks" => parse_sinks_subcommand(&mut parser),
                 "validate-catalog" | "catalog" => parse_validate_subcommand(&mut parser),
                 _ => Err(format!("unrecognized argument or subcommand: {cmd}")),
             }
@@ -219,6 +245,7 @@ struct RawCallBuilder {
     seed: Option<u64>,
     max_long_reads: Option<usize>,
     model_params: Option<PathBuf>,
+    irr_sinks: Option<PathBuf>,
 }
 
 fn parse_call_subcommand(parser: &mut lexopt::Parser) -> Result<Command, String> {
@@ -256,6 +283,7 @@ fn parse_call_subcommand(parser: &mut lexopt::Parser) -> Result<Command, String>
             Long("model-params") => {
                 set_once(&mut b.model_params, next_path(parser)?, "--model-params")?;
             }
+            Long("irr-sinks") => set_once(&mut b.irr_sinks, next_path(parser)?, "--irr-sinks")?,
             other => return Err(format!("unexpected option in 'call': {other:?}")),
         }
     }
@@ -301,6 +329,7 @@ fn finalize_call_args(b: RawCallBuilder) -> Result<CallArgs, String> {
         seed: b.seed.unwrap_or(1),
         max_long_reads: b.max_long_reads,
         model_params: b.model_params,
+        irr_sinks: b.irr_sinks,
     })
 }
 
@@ -319,6 +348,59 @@ fn parse_profile_subcommand(parser: &mut lexopt::Parser) -> Result<Command, Stri
     }
     let bam = bam.ok_or_else(|| "missing required --reads <BAM>".to_owned())?;
     Ok(Command::Profile(ProfileArgs { bam, out }))
+}
+
+const SINKS_HELP: &str = "\
+USAGE:
+    tralala sinks -f <FASTA> (-p <PACKS> | -c <CATALOG>) [--min-bp <N>] [-o <BED>]
+
+Lists every pure reference tract of a catalogue motif at least --min-bp long (default 120, about
+0.8 x a 150 bp read): bwa parks in-repeat read pairs of an expanded allele on such tracts with
+MAPQ 0. Pass the BED to `tralala call --irr-sinks` to fetch them.
+";
+
+fn parse_sinks_subcommand(parser: &mut lexopt::Parser) -> Result<Command, String> {
+    use lexopt::prelude::*;
+    let (mut reference, mut packs, mut catalog, mut out) = (None, None, None, None);
+    let (mut catalog_format, mut build, mut min_bp) = (CatalogFormat::Auto, "hg38".to_owned(), 120);
+    while let Some(arg) = parser.next().map_err(|e| e.to_string())? {
+        match arg {
+            Short('h') | Long("help") => return Ok(Command::Help(SINKS_HELP)),
+            Short('f') | Long("reference") => {
+                set_once(&mut reference, next_path(parser)?, "--reference")?;
+            }
+            Short('p') | Long("packs") => set_once(&mut packs, next_path(parser)?, "--packs")?,
+            Short('c') | Long("catalog") => {
+                set_once(&mut catalog, next_path(parser)?, "--catalog")?;
+            }
+            Long("catalog-format") => catalog_format = parse_catalog_format(&next_str(parser)?)?,
+            Short('b') | Long("build") => build = next_str(parser)?,
+            Long("min-bp") => {
+                min_bp = next_str(parser)?
+                    .parse::<usize>()
+                    .ok()
+                    .filter(|&n| n > 0)
+                    .ok_or_else(|| "--min-bp needs a positive integer".to_owned())?;
+            }
+            Short('o') | Long("out") => out = opt_stdout_path(next_path(parser)?),
+            other => return Err(format!("unexpected option in 'sinks': {other:?}")),
+        }
+    }
+    let reference = reference.ok_or_else(|| "missing required --reference <FASTA>".to_owned())?;
+    if packs.is_none() && catalog.is_none() {
+        return Err(
+            "missing locus definitions: provide --packs <PATH> or --catalog <FILE>".to_owned(),
+        );
+    }
+    Ok(Command::Sinks(SinksArgs {
+        reference,
+        packs,
+        catalog,
+        catalog_format,
+        build,
+        min_bp,
+        out,
+    }))
 }
 
 fn parse_validate_subcommand(parser: &mut lexopt::Parser) -> Result<Command, String> {

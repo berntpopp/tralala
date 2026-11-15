@@ -1,6 +1,6 @@
 //! Subcommand execution engine (`call`, `profile`, `validate-catalog`) with deterministic `Rayon` reduction.
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::fs::{self, File};
 use std::io::{self, BufWriter, Write};
 use std::path::Path;
@@ -16,11 +16,14 @@ use tralala_core::genotype::{
 use tralala_core::vcf::{write_json_report_with_contigs, write_tsv_report, write_vcf};
 use tralala_io::fasta::IndexedFasta;
 use tralala_io::harvest::{
-    HarvestedDataset, harvest_bam_loci, harvest_fastq_loci, profile_bam_file,
+    HarvestedDataset, SinkTract, harvest_bam_loci, harvest_fastq_loci, profile_bam_file,
+    ref_sinks::{find_pure_tracts, parse_sink_bed, write_sink_bed},
     resolve_locus_and_context, write_profile_tsv,
 };
 
-use crate::cli::{CallArgs, CatalogFormat, Command, ProfileArgs, SexArg, ValidateCatalogArgs};
+use crate::cli::{
+    CallArgs, CatalogFormat, Command, ProfileArgs, SexArg, SinksArgs, ValidateCatalogArgs,
+};
 
 const OUT_BUF_BYTES: usize = 64 * 1024;
 
@@ -35,6 +38,7 @@ pub fn execute_command<W: Write>(cmd: Command, stdout_sink: &mut W) -> Result<()
         Command::Call(args) => run_call(&args, stdout_sink),
         Command::Profile(args) => run_profile(&args, stdout_sink),
         Command::ValidateCatalog(args) => run_validate_catalog(&args, stdout_sink),
+        Command::Sinks(args) => run_sinks(&args, stdout_sink),
     }
 }
 
@@ -183,14 +187,15 @@ fn harvest_alignments(
     fasta: &IndexedFasta,
     raw_loci: &[LocusSpec],
 ) -> Result<HarvestedDataset, String> {
+    let sinks = load_irr_sinks(args.irr_sinks.as_deref())?;
     if is_cram(path) {
         #[cfg(feature = "cram")]
         return tralala_io::harvest::harvest_cram_loci(
-            path,
-            &args.reference,
+            (path, &args.reference),
             fasta,
             raw_loci,
             args.tech,
+            &sinks,
         )
         .map_err(|e| format!("CRAM harvest failed on '{}': {e}", path.display()));
         #[cfg(not(feature = "cram"))]
@@ -199,8 +204,18 @@ fn harvest_alignments(
             path.display()
         ));
     }
-    harvest_bam_loci(path, fasta, raw_loci, args.tech)
+    harvest_bam_loci(path, fasta, raw_loci, args.tech, &sinks)
         .map_err(|e| format!("BAM harvest failed on '{}': {e}", path.display()))
+}
+
+/// Reference sink tracts from `--irr-sinks` (written by `tralala sinks`); none without the flag.
+fn load_irr_sinks(path: Option<&Path>) -> Result<Vec<SinkTract>, String> {
+    let Some(p) = path else {
+        return Ok(Vec::new());
+    };
+    let text = fs::read_to_string(p)
+        .map_err(|e| format!("cannot read --irr-sinks '{}': {e}", p.display()))?;
+    parse_sink_bed(&text).map_err(|e| format!("invalid --irr-sinks '{}': {e}", p.display()))
 }
 
 /// Catalogue size above which `call` warns (design §4.10).
@@ -330,6 +345,46 @@ fn emit_call_outputs<W: Write>(
         bw.flush().map_err(|e| e.to_string())?;
     }
     Ok(())
+}
+
+/// Scans every reference contig for pure tracts of the catalogue's motifs.
+fn run_sinks<W: Write>(args: &SinksArgs, stdout_sink: &mut W) -> Result<(), String> {
+    let loci = load_combined_catalog(
+        args.packs.as_deref(),
+        args.catalog.as_deref(),
+        args.catalog_format,
+        &args.build,
+    )?;
+    let wanted: BTreeSet<Vec<u8>> = loci
+        .iter()
+        .flat_map(|l| l.canonical_motifs.iter().cloned())
+        .collect();
+    let fasta = IndexedFasta::open(&args.reference)
+        .map_err(|e| format!("failed opening FASTA '{}': {e}", args.reference.display()))?;
+    let mut tracts = Vec::new();
+    for chrom in fasta.contig_names() {
+        let len = fasta.contig_len(chrom).unwrap_or(0);
+        let seq = fasta
+            .fetch_slice(chrom, 0, len)
+            .map_err(|e| format!("FASTA fetch {chrom}: {e}"))?;
+        tracts.extend(
+            find_pure_tracts(&seq, &wanted, args.min_bp)
+                .into_iter()
+                .map(|(s, e, m)| SinkTract {
+                    chrom: chrom.clone(),
+                    start0: s,
+                    end: e,
+                    motif: m,
+                }),
+        );
+    }
+    let bed = write_sink_bed(&tracts);
+    match &args.out {
+        Some(p) => fs::write(p, bed).map_err(|e| format!("failed writing '{}': {e}", p.display())),
+        None => stdout_sink
+            .write_all(bed.as_bytes())
+            .map_err(|e| e.to_string()),
+    }
 }
 
 fn run_profile<W: Write>(args: &ProfileArgs, stdout_sink: &mut W) -> Result<(), String> {
