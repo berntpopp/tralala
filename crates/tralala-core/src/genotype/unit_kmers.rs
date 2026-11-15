@@ -251,29 +251,42 @@ fn single_motif_purity(seq: &[u8], motif: &[u8]) -> f64 {
     if p == 0 || seq.len() < p * 2 {
         return 0.0;
     }
-    let valid_cnt = seq
-        .iter()
-        .filter(|&&b| matches!(normalize_base(b), b'A' | b'C' | b'G' | b'T'))
-        .count();
+    // normalize_base yields A/C/G/T/N: count each class per residue i mod p once, then score
+    // every phase from the table in O(p^2), instead of rescanning the read per phase, O(p·L).
+    // Exact: same matches as comparing normalize_base(seq[i]) with cand[(i + phase) % p].
+    let class = |b: u8| match b {
+        b'A' => 0,
+        b'C' => 1,
+        b'G' => 2,
+        b'T' => 3,
+        _ => 4,
+    };
+    let mut cnt = vec![[0_u32; 5]; p];
+    let mut valid_cnt = 0_u32;
+    for (i, &b) in seq.iter().enumerate() {
+        let nb = normalize_base(b);
+        valid_cnt += u32::from(nb != b'N');
+        cnt[i % p][class(nb)] += 1;
+    }
     if valid_cnt < 24 {
         return 0.0;
     }
     let rc = revcomp_bytes(motif);
     let mut best_matches = 0_u32;
     for cand in [motif, rc.as_slice()] {
+        // A motif byte outside A/C/G/T/N never equals a normalized base.
+        let cls: Vec<Option<usize>> = cand
+            .iter()
+            .map(|&c| matches!(c, b'A' | b'C' | b'G' | b'T' | b'N').then(|| class(c)))
+            .collect();
         for phase in 0..p {
-            let mut m = 0_u32;
-            for (i, &b) in seq.iter().enumerate() {
-                if normalize_base(b) == cand[(i + phase) % p] {
-                    m += 1;
-                }
-            }
+            let m: u32 = (0..p)
+                .filter_map(|r| cls[(r + phase) % p].map(|c| cnt[r][c]))
+                .sum();
             best_matches = best_matches.max(m);
         }
     }
-    #[expect(clippy::cast_possible_truncation, reason = "valid_cnt <= seq.len()")]
-    let denom = u32_to_f64(valid_cnt as u32);
-    u32_to_f64(best_matches) / denom
+    u32_to_f64(best_matches) / u32_to_f64(valid_cnt)
 }
 
 /// Evaluates `IRR` purity using an optional precomputed `UnitKmers` table for multi/degenerate VNTRs.
@@ -320,5 +333,76 @@ pub(crate) fn best_irr_motif_purity(seq: &[u8], locus: &LocusSpec) -> Option<(Ve
         best_irr_motif_purity_with_kmers(seq, locus, Some(&uk))
     } else {
         best_irr_motif_purity_with_kmers(seq, locus, None)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::single_motif_purity;
+    use crate::num::u32_to_f64;
+    use crate::rng::RngStream;
+    use crate::seq::{normalize_base, revcomp_bytes};
+
+    /// The original O(p·L) scan, kept as the parity reference for the counting-table version.
+    fn reference(seq: &[u8], motif: &[u8]) -> f64 {
+        let p = motif.len();
+        if p == 0 || seq.len() < p * 2 {
+            return 0.0;
+        }
+        let valid = seq
+            .iter()
+            .filter(|&&b| matches!(normalize_base(b), b'A' | b'C' | b'G' | b'T'))
+            .count();
+        if valid < 24 {
+            return 0.0;
+        }
+        let rc = revcomp_bytes(motif);
+        let mut best = 0_u32;
+        for cand in [motif, rc.as_slice()] {
+            for phase in 0..p {
+                let m = seq
+                    .iter()
+                    .enumerate()
+                    .filter(|&(i, &b)| normalize_base(b) == cand[(i + phase) % p])
+                    .count();
+                best = best.max(u32::try_from(m).unwrap_or(0));
+            }
+        }
+        u32_to_f64(best) / u32_to_f64(u32::try_from(valid).unwrap_or(1))
+    }
+
+    /// Bit-exact against the reference on random reads (with N and lowercase) and motifs 1–60 bp,
+    /// plus near-pure repeats where the phase choice matters.
+    #[test]
+    fn counting_table_purity_matches_the_reference_scan() {
+        let mut rng = RngStream::new(7, "PURITY_PARITY");
+        let alphabet = b"ACGTNacgt";
+        for case in 0..400_u32 {
+            let p = 1 + usize::try_from(rng.below(60)).unwrap_or(0);
+            let motif: Vec<u8> = (0..p)
+                .map(|_| b"ACGT"[usize::try_from(rng.below(4)).unwrap_or(0)])
+                .collect();
+            let len = 20 + usize::try_from(rng.below(160)).unwrap_or(0);
+            let seq: Vec<u8> = if case % 2 == 0 {
+                (0..len)
+                    .map(|_| alphabet[usize::try_from(rng.below(9)).unwrap_or(0)])
+                    .collect()
+            } else {
+                (0..len)
+                    .map(|i| {
+                        if rng.below(20) == 0 {
+                            b'T'
+                        } else {
+                            motif[(i + 3) % p]
+                        }
+                    })
+                    .collect()
+            };
+            let (got, want) = (single_motif_purity(&seq, &motif), reference(&seq, &motif));
+            assert!(
+                got.to_bits() == want.to_bits(),
+                "case {case}: p {p} got {got} want {want}"
+            );
+        }
     }
 }
