@@ -369,7 +369,15 @@ fn reported_repcn(
     let eligible = !ridge.is_ridge
         && map_cs.iter().any(|&c| c != map_c)
         && f64::from(pt.len_bp) + 2.0 * usize_to_f64(MIN_ANCHOR_BP) <= read_len;
-    let Some(marg) = post.order_marginals.get(slot).filter(|_| eligible) else {
+    // Only a one-sided posterior is the lower-bound regime: mass below the MAP means the reads
+    // also bound the allele from above, and the median overshot (R10: FMR1 41 -> 42, OPDM1 42 -> 43;
+    // below-MAP mass .17 / .14 vs .08 / .04 where it fixed FMR1 / FECD3).
+    let one_sided = |m: &BTreeMap<u32, f64>| m.range(..map_c).map(|(_, &p)| p).sum::<f64>() < 0.10;
+    let Some(marg) = post
+        .order_marginals
+        .get(slot)
+        .filter(|m| eligible && one_sided(m))
+    else {
         return (map_c, (lo, hi));
     };
     let below = map_cs
