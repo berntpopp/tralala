@@ -2,13 +2,52 @@
 
 use crate::automaton::base_dp::RawDpPath;
 use crate::automaton::unit_viterbi::{
-    BndStep, FIRST_UNIT_SENTINEL, LN_ZERO_REPEAT, UnitBp, UnitViterbiScratch, myers64_global_dist,
-    scalar_global_dist_buf, span_emission_ln,
+    BndStep, FIRST_UNIT_SENTINEL, LN_ZERO_REPEAT, UnitBp, UnitViterbiScratch, span_emission_ln,
 };
 use crate::automaton::variant_scan::UnitSpanRecord;
 use crate::catalog::{ClassBranch, CompiledSegment};
-use crate::seq::revcomp_bytes;
-use crate::simd::build_peq64;
+use crate::seq::{base_to_2bit, revcomp_bytes};
+use crate::simd::{build_peq64, step_myers64};
+
+/// Global edit distance of `lit` (non-empty) to every prefix of `text`, in `out[e - 1]`, from
+/// one `Myers64` (`peq`) or scalar DP pass (#9). Each value is the running state of the
+/// from-scratch `myers64_global_dist` / `scalar_global_dist_buf` fold, so it is bit-identical.
+fn literal_prefix_dists(
+    lit: &[u8],
+    peq: Option<&[u64; 4]>,
+    text: &[u8],
+    sc: &mut UnitViterbiScratch,
+    out: &mut Vec<u32>,
+) {
+    out.clear();
+    let m = lit.len();
+    if let Some(peq) = peq {
+        let (mut pv, mut mv) = (u64::MAX, 0_u64);
+        let mut score = u32::try_from(m).unwrap_or(64);
+        let shift = u32::try_from(m - 1).unwrap_or(0);
+        for &b in text {
+            let eq = base_to_2bit(b).map_or(0, |c| peq[usize::from(c)]);
+            score = score.wrapping_add_signed(step_myers64(eq, &mut pv, &mut mv, shift, 1));
+            out.push(score);
+        }
+        return;
+    }
+    sc.dp_prev.clear();
+    sc.dp_prev.extend(0..=u32::try_from(m).unwrap_or(0));
+    sc.dp_cur.clear();
+    sc.dp_cur.resize(m + 1, 0);
+    for (j, &tb) in text.iter().enumerate() {
+        sc.dp_cur[0] = u32::try_from(j + 1).unwrap_or(u32::MAX);
+        for (i, &pb) in lit.iter().enumerate() {
+            let sub = sc.dp_prev[i] + u32::from(pb != tb);
+            let ins = sc.dp_prev[i + 1] + 1;
+            let del = sc.dp_cur[i] + 1;
+            sc.dp_cur[i + 1] = sub.min(ins).min(del);
+        }
+        std::mem::swap(&mut sc.dp_prev, &mut sc.dp_cur);
+        out.push(sc.dp_prev[m]);
+    }
+}
 
 fn relax_literal_block(
     seg_idx: usize,
@@ -32,23 +71,20 @@ fn relax_literal_block(
     let l = lit_seq.len();
     let band = (l >> 2).clamp(2, 12);
     let peq_opt = (l <= 64).then(|| build_peq64(lit_seq).unwrap_or([0_u64; 4]));
+    let mut dists = Vec::new();
     for pos in 0..n {
         if !sc.bnd_cur[pos].is_finite() {
             continue;
         }
         let lower_pos = pos.saturating_add(l.saturating_sub(band).max(1));
         let upper_pos = pos.saturating_add(l + band).min(n);
+        if lower_pos > upper_pos {
+            continue;
+        }
+        let text = &slice_pack[pos..upper_pos];
+        literal_prefix_dists(lit_seq, peq_opt.as_ref(), text, sc, &mut dists);
         for end_pos in lower_pos..=upper_pos {
-            let d = if let Some(peq) = &peq_opt {
-                myers64_global_dist(peq, l, &slice_pack[pos..end_pos])
-            } else {
-                scalar_global_dist_buf(
-                    lit_seq,
-                    &slice_pack[pos..end_pos],
-                    &mut sc.dp_prev,
-                    &mut sc.dp_cur,
-                )
-            };
+            let d = dists[end_pos - pos - 1];
             let cand = sc.bnd_cur[pos] + ln_weight + span_emission_ln(pos, end_pos, d, sc);
             sc.relax_bnd(
                 (seg_idx, n, end_pos),
@@ -219,4 +255,125 @@ fn flatten_segment_chains(
         }
     }
     (unit_chain, unit_spans)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::relax_literal_block;
+    use crate::automaton::unit_viterbi::{
+        BndStep, FIRST_UNIT_SENTINEL, UnitViterbiScratch, myers64_global_dist,
+        scalar_global_dist_buf, span_emission_ln,
+    };
+    use crate::simd::build_peq64;
+
+    /// The pre-#9 per-`end_pos` from-scratch distance loop, kept as the parity reference.
+    fn relax_literal_reference(
+        lit: &[u8],
+        ln_weight: f64,
+        slice: &[u8],
+        sc: &mut UnitViterbiScratch,
+    ) {
+        let (n, l) = (slice.len(), lit.len());
+        let band = (l >> 2).clamp(2, 12);
+        let peq_opt = (l <= 64).then(|| build_peq64(lit).unwrap_or([0_u64; 4]));
+        for pos in 0..n {
+            if !sc.bnd_cur[pos].is_finite() {
+                continue;
+            }
+            let lower_pos = pos.saturating_add(l.saturating_sub(band).max(1));
+            let upper_pos = pos.saturating_add(l + band).min(n);
+            for end_pos in lower_pos..=upper_pos {
+                let d = if let Some(peq) = &peq_opt {
+                    myers64_global_dist(peq, l, &slice[pos..end_pos])
+                } else {
+                    scalar_global_dist_buf(
+                        lit,
+                        &slice[pos..end_pos],
+                        &mut sc.dp_prev,
+                        &mut sc.dp_cur,
+                    )
+                };
+                let cand = sc.bnd_cur[pos] + ln_weight + span_emission_ln(pos, end_pos, d, sc);
+                sc.relax_bnd(
+                    (0, n, end_pos),
+                    cand,
+                    BndStep {
+                        prev_pos: u32::try_from(pos).unwrap_or(0),
+                        edits: u16::try_from(d.min(65535)).unwrap_or(65535),
+                        fixed_units: 3,
+                        last_unit: FIRST_UNIT_SENTINEL,
+                    },
+                );
+            }
+        }
+    }
+
+    fn scratch(n: usize, next: &mut impl FnMut(u32) -> u32) -> UnitViterbiScratch {
+        let mut sc = UnitViterbiScratch::default();
+        let (mut m, mut e) = (0.0, 0.0);
+        sc.qual_prefix_match.push(m);
+        sc.qual_prefix_err.push(e);
+        for _ in 0..n {
+            m -= f64::from(next(100)) / 997.0;
+            e += f64::from(next(100)) / 113.0;
+            sc.qual_prefix_match.push(m);
+            sc.qual_prefix_err.push(e);
+        }
+        sc.bnd_cur = (0..=n)
+            .map(|_| {
+                if next(3) == 0 {
+                    f64::NEG_INFINITY
+                } else {
+                    -f64::from(next(50))
+                }
+            })
+            .collect();
+        sc.bnd_next = vec![f64::NEG_INFINITY; n + 1];
+        sc.bnd_trace = vec![BndStep::skip(0); n + 1];
+        sc
+    }
+
+    /// #9: one incremental Myers / scalar pass per start relaxes exactly the boundaries, scores
+    /// and backpointers of the from-scratch loop, for literals of 1-150 bp (both kernels), on
+    /// mutated copies of the literal with `N`s.
+    #[test]
+    fn incremental_literal_sweep_matches_from_scratch_loop() {
+        let mut state = 0x5eed_1234_u32;
+        let mut next = |m: u32| {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (state >> 8) % m
+        };
+        for case in 0..60 {
+            let l = 1 + usize::try_from(next(150)).unwrap_or(0);
+            let lit: Vec<u8> = (0..l)
+                .map(|_| b"ACGT"[usize::try_from(next(4)).unwrap_or(0)])
+                .collect();
+            let mut slice: Vec<u8> = [lit.as_slice(), &lit, &lit[..l >> 1]].concat();
+            for _ in 0..next(8) {
+                let at =
+                    usize::try_from(next(u32::try_from(slice.len()).unwrap_or(1))).unwrap_or(0);
+                slice[at] = b"ACGTN"[usize::try_from(next(5)).unwrap_or(0)];
+            }
+            let n = slice.len();
+            let mut a = scratch(n, &mut next);
+            let mut b = UnitViterbiScratch {
+                qual_prefix_match: a.qual_prefix_match.clone(),
+                qual_prefix_err: a.qual_prefix_err.clone(),
+                bnd_cur: a.bnd_cur.clone(),
+                bnd_next: a.bnd_next.clone(),
+                bnd_trace: a.bnd_trace.clone(),
+                ..UnitViterbiScratch::default()
+            };
+            relax_literal_block(0, &lit, (-0.25, 3), &slice, &mut a);
+            relax_literal_reference(&lit, -0.25, &slice, &mut b);
+            let bits = |sc: &UnitViterbiScratch| -> Vec<(u64, u32, u16, u32)> {
+                sc.bnd_next
+                    .iter()
+                    .zip(&sc.bnd_trace)
+                    .map(|(v, t)| (v.to_bits(), t.prev_pos, t.edits, t.fixed_units))
+                    .collect()
+            };
+            assert_eq!(bits(&a), bits(&b), "case {case}, literal {l} bp");
+        }
+    }
 }
