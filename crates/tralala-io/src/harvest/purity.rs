@@ -35,7 +35,11 @@ pub fn best_catalog_motif_purity<'a>(
             best = Some((canon.as_slice(), pur));
         }
     }
-    if best.is_none_or(|(_, b)| b < PURE_IRR_MIN_PURITY) {
+    // Union coverage bounds every entry's coverage, so one walk rejects all entries exactly.
+    if best.is_none_or(|(_, b)| b < PURE_IRR_MIN_PURITY)
+        && (motif_table.vntr_entries.len() < 2
+            || vntr_12mer_coverage(seq, &motif_table.vntr_union) >= ANCHOR_IRR_MIN_PURITY)
+    {
         for entry in &motif_table.vntr_entries {
             let cov = vntr_12mer_coverage(seq, &entry.kmers12);
             if cov >= ANCHOR_IRR_MIN_PURITY && best.is_none_or(|(_, b)| cov > b) {
@@ -128,6 +132,7 @@ mod tests {
         let table = CatalogMotifTable {
             cyclic_motifs,
             vntr_entries: Vec::new(),
+            vntr_union: Vec::new(),
         };
         let mut rng = RngStream::new(7, "PURITY_PREFILTER");
         for trial in 0..600_usize {
@@ -150,5 +155,65 @@ mod tests {
                 _ => assert!(fast.is_none_or(|(_, p)| p < ANCHOR_IRR_MIN_PURITY)),
             }
         }
+    }
+
+    fn random_bases(rng: &mut RngStream, n: usize) -> Vec<u8> {
+        (0..n)
+            .map(|_| b"ACGT"[usize::try_from(rng.below(4)).unwrap_or(0)])
+            .collect()
+    }
+
+    fn vntr_entry(unit: &[u8]) -> crate::harvest::sink::VntrKmerEntry {
+        let mut kmers12 = Vec::new();
+        for_each_canonical_kmer(&unit.repeat(3), VNTR_KMER_LEN, |_, k, _| {
+            kmers12.extend(u32::try_from(k).ok());
+        });
+        kmers12.sort_unstable();
+        kmers12.dedup();
+        crate::harvest::sink::VntrKmerEntry {
+            canon_motif: unit.to_vec(),
+            kmers12,
+        }
+    }
+
+    #[test]
+    fn vntr_union_gate_is_exact_across_multiple_entries() {
+        let mut rng = RngStream::new(11, "PURITY_VNTR_UNION");
+        let units: Vec<Vec<u8>> = (0..5).map(|i| random_bases(&mut rng, 30 + 7 * i)).collect();
+        let vntr_entries: Vec<_> = units.iter().map(|u| vntr_entry(u)).collect();
+        let mut vntr_union: Vec<u32> = vntr_entries
+            .iter()
+            .flat_map(|e| e.kmers12.clone())
+            .collect();
+        vntr_union.sort_unstable();
+        vntr_union.dedup();
+        let table = CatalogMotifTable {
+            cyclic_motifs: Vec::new(),
+            vntr_entries,
+            vntr_union,
+        };
+        let mut gated_hits = 0_usize;
+        for trial in 0..600_usize {
+            let (a, b) = (&units[trial % 5], &units[trial % 7 % 5]);
+            // Pure, chimeric (union passes, entries may not), noisy and random reads.
+            let split = [150, 120, 90, 75][trial % 4];
+            let mut seq: Vec<u8> = a.iter().cycle().take(split).copied().collect();
+            seq.extend(b.iter().cycle().take(150 - split));
+            for _ in 0..[0, 2, 6, 150][trial % 9 % 4] {
+                let i = usize::try_from(rng.below(150)).unwrap_or(0);
+                seq[i] = b"ACGT"[usize::try_from(rng.below(4)).unwrap_or(0)];
+            }
+            let fast = best_catalog_motif_purity(&seq, &table).map(|(c, p)| (c.to_vec(), p));
+            let mut slow: Option<(Vec<u8>, f64)> = None;
+            for e in &table.vntr_entries {
+                let cov = vntr_12mer_coverage(&seq, &e.kmers12);
+                if cov >= ANCHOR_IRR_MIN_PURITY && slow.as_ref().is_none_or(|(_, b)| cov > *b) {
+                    slow = Some((e.canon_motif.clone(), cov));
+                }
+            }
+            gated_hits += usize::from(slow.is_some());
+            assert_eq!(fast, slow);
+        }
+        assert!(gated_hits > 50 && gated_hits < 550, "{gated_hits}");
     }
 }
