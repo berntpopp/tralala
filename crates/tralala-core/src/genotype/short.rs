@@ -441,15 +441,26 @@ fn solve_triploid(tbl: &ModelTables) -> PosteriorSummary {
         }
     }
     let lse = logsumexp(&triples.iter().map(|x| x.3).collect::<Vec<_>>());
+    let (bi, bj, bk, _) = triples[best_t];
+    // Indices ascend and points sort by repcn, so this tuple is the sorted repeat-count triple.
+    let rc = |i: usize, j: usize, k: usize| {
+        (
+            tbl.points[i].repcn,
+            tbl.points[j].repcn,
+            tbl.points[k].repcn,
+        )
+    };
     let mut margs = vec![BTreeMap::new(); 3];
+    let mut map_p = 0.0_f64;
     for &(i, j, k, s) in &triples {
         let p = (s - lse).exp();
         *margs[0].entry(tbl.points[i].repcn).or_insert(0.0) += p;
         *margs[1].entry(tbl.points[j].repcn).or_insert(0.0) += p;
         *margs[2].entry(tbl.points[k].repcn).or_insert(0.0) += p;
+        if rc(i, j, k) == rc(bi, bj, bk) {
+            map_p += p;
+        }
     }
-    let (bi, bj, bk, bs) = triples[best_t];
-    let map_p: f64 = (bs - lse).exp();
     let gq = f64_to_u32_clamped((-10.0 * (1.0 - map_p).clamp(1e-10, 1.0).log10()).round()).min(99);
     PosteriorSummary {
         map_indices: vec![bi, bj, bk],
@@ -674,3 +685,7 @@ pub(crate) fn genotype_short_locus(
     call.low_support = low_support;
     call
 }
+
+#[cfg(test)]
+#[path = "short_tests.rs"]
+mod tests;
