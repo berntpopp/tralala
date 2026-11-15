@@ -287,64 +287,6 @@ pub fn decompose_slice_with_branches(
     (winner, branch_scores)
 }
 
-/// Evaluates all `ClassBranch`es with an admissible `min_ln_likelihood` bound (`--prune-reverse`).
-///
-/// `opts` is `(is_partial_flank_read, min_ln_likelihood)`. Returns `None` if every branch falls below `min_ln_likelihood`.
-pub fn decompose_slice_pruned(
-    locus: &LocusSpec,
-    repeat_slice_ref_plus: &[u8],
-    quals: Option<&[u8]>,
-    opts: (bool, f64),
-    scratch: &mut DecompScratch,
-) -> Option<DecompositionResult> {
-    let (is_partial_flank_read, min_ln_likelihood) = opts;
-    let mut local_orient = std::mem::take(&mut scratch.orient_buf);
-    let mut local_qrev = std::mem::take(&mut scratch.qual_rev_buf);
-    let (slice_pack, quals_pack) = prepare_pack_inputs(
-        locus,
-        repeat_slice_ref_plus,
-        quals,
-        &mut local_orient,
-        &mut local_qrev,
-    );
-
-    let mut cur_floor = min_ln_likelihood;
-    let mut best: Option<(f64, DecompositionResult)> = None;
-    for b_idx in 0..locus.branches.len() {
-        let view = PackSliceView {
-            seq: slice_pack,
-            quals: quals_pack,
-            min_ln_likelihood: cur_floor,
-        };
-        if let Some((cand, _)) =
-            decompose_branch_with_spans(locus, b_idx, view, is_partial_flank_read, scratch)
-        {
-            cur_floor = cur_floor.max(cand.ln_likelihood - 1.0);
-            let rank_score =
-                PRIOR_TIE_BREAK_SCALE.mul_add(locus.branches[b_idx].ln_prior, cand.ln_likelihood);
-            if best.as_ref().is_none_or(|(b_sc, _)| rank_score > *b_sc) {
-                best = Some((rank_score, cand));
-            }
-        }
-    }
-    scratch.orient_buf = local_orient;
-    scratch.qual_rev_buf = local_qrev;
-
-    let (_, mut winner) = best?;
-    if winner.purity < DYNAMIC_MOTIF_PURITY_TRIGGER
-        && let Some(dyn_res) = try_dynamic_motif_switch(
-            repeat_slice_ref_plus,
-            quals,
-            locus.motifs_ref_oriented.len(),
-            &winner,
-        )
-        && dyn_res.ln_likelihood >= min_ln_likelihood
-    {
-        winner = dyn_res;
-    }
-    Some(winner)
-}
-
 /// Evaluates all `ClassBranch`es on `locus` (plus dynamic motif switch if purity `< 0.70`).
 pub fn decompose_slice(
     locus: &LocusSpec,

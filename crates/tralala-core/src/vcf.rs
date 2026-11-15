@@ -122,7 +122,7 @@ fn write_vcf_meta_definitions<W: Write>(writer: &mut W) -> Result<(), CoreError>
     Ok(())
 }
 
-fn sanitize_vcf_token(raw: &str) -> String {
+pub(crate) fn sanitize_vcf_token(raw: &str) -> String {
     raw.chars()
         .map(|ch| match ch {
             ';' | ',' | '=' | '\t' | '\n' | '\r' | ' ' => '_',

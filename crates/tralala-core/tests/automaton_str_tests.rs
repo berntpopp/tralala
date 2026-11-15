@@ -6,8 +6,8 @@ use std::path::PathBuf;
 
 use tralala_core::automaton::{
     ConsensusRead, DecompScratch, assemble_pack_segments_to_ref_plus, build_motif_guided_consensus,
-    decompose_slice, decompose_slice_for_branch, decompose_slice_pruned,
-    decompose_slice_with_branches, orient_slice_to_pack,
+    decompose_slice, decompose_slice_for_branch, decompose_slice_with_branches,
+    orient_slice_to_pack,
 };
 use tralala_core::catalog::{
     LocusSpec, load_pack_json, load_pack_json_with_ref, parse_trgt_catalog,
@@ -345,7 +345,7 @@ fn consensus_array_emission_mean_qual_length_and_medoid_interruption_alignment()
 }
 
 #[test]
-fn decompose_slice_with_branches_and_reverse_pruning() -> TestResult {
+fn decompose_slice_with_branches_reports_per_branch_counts() -> TestResult {
     let htt = load_real_pack("HD_HTT", "hg38")?;
     let mut scratch = DecompScratch::new();
     let mut seq = b"CAG".repeat(18);
@@ -357,27 +357,6 @@ fn decompose_slice_with_branches_and_reverse_pruning() -> TestResult {
     assert_eq!(branches.len(), htt.branches.len());
     assert_eq!(branches[0].map(|(c, _)| c), Some(18));
 
-    // Reverse-complement of CAG/CCG slice should prune early against forward's ln_likelihood
-    let rc_seq = revcomp_bytes(&seq);
-    assert!(
-        decompose_slice_pruned(
-            &htt,
-            &rc_seq,
-            None,
-            (false, win.ln_likelihood),
-            &mut scratch
-        )
-        .is_none()
-    );
-    let unpruned = decompose_slice_pruned(
-        &htt,
-        &seq,
-        None,
-        (false, win.ln_likelihood - 1.0),
-        &mut scratch,
-    )
-    .ok_or("expected unpruned forward match")?;
-    assert_eq!(unpruned.repcn, 18);
     Ok(())
 }
 

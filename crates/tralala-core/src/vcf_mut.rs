@@ -7,6 +7,7 @@ use crate::error::CoreError;
 use crate::genotype::LocusCall;
 use crate::num::f64_to_u32_clamped;
 use crate::repeat_mut::{RepeatMutReport, RepeatMutStatus, VntrMutFilter, VntrMutationCall};
+use crate::vcf::sanitize_vcf_token;
 
 /// Additional `VCFv4.2` header definitions for clinical `FILTER`s, ridge `INFO`s, and `<VNTRMUT>`.
 pub(crate) const VCF_MUT_META: &[&str] = &[
@@ -39,13 +40,9 @@ pub(crate) const VCF_MUT_META: &[&str] = &[
     "##FORMAT=<ID=AD,Number=R,Type=Integer,Description=\"Wild-type and mutant supporting read counts\">",
 ];
 
+/// [`sanitize_vcf_token`] plus `|`, which separates per-carrier `VMUT_*` values.
 fn sanitize_tok(raw: &str) -> String {
-    raw.chars()
-        .map(|ch| match ch {
-            ';' | ',' | '=' | '|' | '\t' | '\n' | '\r' | ' ' => '_',
-            other => other,
-        })
-        .collect()
+    sanitize_vcf_token(raw).replace('|', "_")
 }
 
 /// Computes the clinical `FILTER` string for a parent tandem-repeat `VCF` row.
