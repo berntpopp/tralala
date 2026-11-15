@@ -14,6 +14,7 @@ pub(crate) const VCF_MUT_META: &[&str] = &[
     "##FILTER=<ID=LowGQ,Description=\"Low genotype quality (< 20)\">",
     "##FILTER=<ID=NoSpanning,Description=\"No informative repeat-overlapping reads observed\">",
     "##FILTER=<ID=SumRidge,Description=\"Supra-fragment biallelic expansion ridge\">",
+    "##FILTER=<ID=WideCI,Description=\"An allele 95% CI spans >= 6 repeat units (imprecise length)\">",
     "##FILTER=<ID=AlleleDropout,Description=\"Suspected long-allele dropout in heterozygous amplicon\">",
     "##FILTER=<ID=StrandBias,Description=\"Mutant support confined to a single sequencing strand\">",
     "##FILTER=<ID=NovelReview,Description=\"Uncataloged frame-rule mutation candidate requiring review\">",
@@ -71,6 +72,13 @@ pub(crate) fn build_tr_filter(call: &LocusCall) -> String {
     }
     if total_ev < 4 && rc.paired_irr == 0 {
         filters.push("LowDepth");
+    }
+    if call
+        .alleles
+        .iter()
+        .any(|a| a.ci_hi.saturating_sub(a.ci_lo) >= 6)
+    {
+        filters.push("WideCI");
     }
     if filters.is_empty() {
         "PASS".to_owned()

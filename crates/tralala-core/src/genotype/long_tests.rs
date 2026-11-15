@@ -81,3 +81,14 @@ fn overflow_anchor_ignores_paralogous_flank_far_upstream() -> Result<(), crate::
     }
     Ok(())
 }
+
+#[test]
+fn size_gq_caps_long_read_gq_by_allele_ci_width() {
+    // L6, fit on iter-003 ONT wgs rows (n=500): wrong share by widest allele 95% CI (units)
+    // 0: .03, 1-5: ~.07, 6: .53, >=7: ~.85. GQ = phred(wrong share), not the BIC margin (99).
+    assert_eq!(size_gq([0, 0]), 15);
+    assert_eq!(size_gq([0, 3]), 11);
+    assert_eq!(size_gq([6]), 3);
+    assert_eq!(size_gq([0, 40]), 1);
+    assert_eq!(size_gq([]), 15);
+}
