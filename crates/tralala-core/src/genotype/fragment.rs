@@ -1,6 +1,6 @@
 //! Short-read fragment reconciliation, mate-overlap merging, optical dedup, and 5-class classification.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::automaton::{
     DecompScratch, DecompositionResult, decompose_slice, decompose_slice_with_branches,
@@ -14,6 +14,7 @@ use crate::genotype::fragment_anchor::{
 use crate::genotype::short::AllocatedIrrEvidence;
 use crate::genotype::types::{EvidenceCounts, LocusRefContext, RawReadRecord};
 use crate::genotype::unit_kmers::{UnitKmers, locus_has_multi_or_long_units};
+use crate::num::{f64_to_u32_clamped, u32_to_f64, usize_to_f64};
 
 type CasavaCoord = (u32, u32, i64, i64);
 
@@ -53,7 +54,9 @@ pub(crate) struct FlankingPartialFrag {
 #[derive(Debug, Clone)]
 pub(crate) struct AnchoredIrrFrag {
     pub(crate) anchor_dist_bp: u32,
-    pub(crate) irr_read_len: u32,
+    /// Bp of the IRR mate explained by the repeat (`purity × length`): a read with ~12 bp of
+    /// unanchorable flank still fits an allele shorter than the read.
+    pub(crate) irr_repeat_bp: u32,
     pub(crate) anchor_mapq: u8,
     pub(crate) canonical_motif: Vec<u8>,
 }
@@ -65,11 +68,22 @@ pub(crate) struct ClassifiedFragments {
     pub(crate) spanning_pairs: Vec<SpanningPairFrag>,
     pub(crate) flanking_partials: Vec<FlankingPartialFrag>,
     pub(crate) anchored_irrs: Vec<AnchoredIrrFrag>,
-    /// Optical-deduplicated local `PairedIrr` counts keyed by canonical motif.
-    pub(crate) local_paired_irrs: BTreeMap<Vec<u8>, u32>,
+    /// Optical-deduplicated local `PairedIrr` qnames keyed by canonical motif. They carry no
+    /// locus information, so short-read calling pools them sample-wide (issue #25).
+    pub(crate) local_paired_irrs: BTreeMap<Vec<u8>, BTreeSet<Vec<u8>>>,
 }
 
 impl ClassifiedFragments {
+    /// Whether any enclosing read (within one-unit stutter) or anchored `IRR` supports `repcn`.
+    #[must_use]
+    pub(crate) fn supports_units(&self, repcn: u32) -> bool {
+        !self.anchored_irrs.is_empty()
+            || self
+                .enclosing
+                .iter()
+                .any(|e| e.best_decomp.repcn.abs_diff(repcn) <= 1)
+    }
+
     /// Total count of local flank-associated fragments `N_local` (`Opus C1`).
     #[inline]
     #[must_use]
@@ -96,6 +110,7 @@ impl ClassifiedFragments {
 #[derive(Clone)]
 struct PendingPairedIrr {
     motif: Vec<u8>,
+    qname: Vec<u8>,
     coords: Option<CasavaCoord>,
     qual_score: f64,
 }
@@ -300,6 +315,7 @@ fn classify_single_record(
     {
         sink.pending_irrs.push(PendingPairedIrr {
             motif: cm,
+            qname: read.qname.clone(),
             coords: read.illumina_coords,
             qual_score: read.mean_qual(),
         });
@@ -395,7 +411,7 @@ fn try_anchored_irr_direction(
     };
     Some(AnchoredIrrFrag {
         anchor_dist_bp: d_f,
-        irr_read_len: u32::try_from(irr_r.seq.len()).unwrap_or(150),
+        irr_repeat_bp: f64_to_u32_clamped((pur * usize_to_f64(irr_r.seq.len())).floor()),
         anchor_mapq: if anc_r.is_unmapped() { 40 } else { anc_r.mapq },
         canonical_motif: cm,
     })
@@ -423,6 +439,7 @@ fn try_pure_paired_irr(
         || (env.locus.canonical_motifs.contains(&cm1) && env.locus.canonical_motifs.contains(&cm2));
     (p1 >= min_pur && p2 >= min_pur && same_vntr).then(|| PendingPairedIrr {
         motif: cm1,
+        qname: r1.qname.clone(),
         coords: r1.illumina_coords.or(r2.illumina_coords),
         qual_score: r1.mean_qual() + r2.mean_qual(),
     })
@@ -519,14 +536,16 @@ fn classify_pair_records(
 const MAX_SHORT_CN_TEMPLATES: usize = 2_000;
 type OpticalTileKey = (Vec<u8>, u32, u32);
 
-fn deduplicate_optical_irrs(mut pending: Vec<PendingPairedIrr>) -> BTreeMap<Vec<u8>, u32> {
+fn deduplicate_optical_irrs(
+    mut pending: Vec<PendingPairedIrr>,
+) -> BTreeMap<Vec<u8>, BTreeSet<Vec<u8>>> {
     pending.sort_by(|a, b| {
         a.motif
             .cmp(&b.motif)
             .then_with(|| b.qual_score.total_cmp(&a.qual_score))
     });
     let mut kept_coords: BTreeMap<OpticalTileKey, Vec<CasavaCoord>> = BTreeMap::new();
-    let mut counts: BTreeMap<Vec<u8>, u32> = BTreeMap::new();
+    let mut counts: BTreeMap<Vec<u8>, BTreeSet<Vec<u8>>> = BTreeMap::new();
 
     for item in pending {
         if let Some(c) = item.coords {
@@ -538,7 +557,7 @@ fn deduplicate_optical_irrs(mut pending: Vec<PendingPairedIrr>) -> BTreeMap<Vec<
             }
             seen.push(c);
         }
-        *counts.entry(item.motif).or_insert(0) += 1;
+        counts.entry(item.motif).or_default().insert(item.qname);
     }
     counts
 }
@@ -595,7 +614,7 @@ pub(crate) fn reconcile_and_classify_short_capped(
     }
     sink.frags.local_paired_irrs = deduplicate_optical_irrs(sink.pending_irrs);
     let ratio = if total_grp > MAX_SHORT_CN_TEMPLATES {
-        crate::num::usize_to_f64(kept_grp) / crate::num::usize_to_f64(total_grp)
+        usize_to_f64(kept_grp) / usize_to_f64(total_grp)
     } else {
         1.0
     };
@@ -613,7 +632,7 @@ pub(crate) fn scale_ultra_deep_cn_inputs(
         cn_prof.flank_depth = (cn_prof.flank_depth * thin_ratio).max(1.0);
         cn_prof.rho *= thin_ratio;
         for c in cn_alloc.extra_counts.values_mut() {
-            *c = crate::num::f64_to_u32_clamped((crate::num::u32_to_f64(*c) * thin_ratio).round());
+            *c = f64_to_u32_clamped((u32_to_f64(*c) * thin_ratio).round());
         }
     }
     (cn_prof, cn_alloc)

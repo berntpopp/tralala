@@ -51,6 +51,7 @@ fn make_base_tr_call(id: &str, pos_1based: u64) -> LocusCall {
         str_band: Vec::new(),
         str_zyg: None,
         str_flags: Vec::new(),
+        low_support: false,
     }
 }
 
@@ -101,6 +102,27 @@ fn unmatched_multi_motif_catalog_lines_are_flagged_summed_motifs() -> TestResult
     let rows = non_header_lines(&vcf);
     assert!(rows[0].contains(";SUMMED_MOTIFS"), "{}", rows[0]);
     assert!(!rows[1].contains("SUMMED_MOTIFS"), "{}", rows[1]);
+    Ok(())
+}
+
+#[test]
+fn low_support_second_allele_sets_filter() -> TestResult {
+    let mut call = make_base_tr_call("HTT", 3_074_877);
+    call.gq = 3;
+    call.low_support = true;
+    let mut vcf_buf = Vec::new();
+    write_vcf(
+        &mut vcf_buf,
+        "S1",
+        &[("chr1".to_owned(), 250_000_000)],
+        &[call],
+    )?;
+    let vcf_s = String::from_utf8(vcf_buf)?;
+    assert!(vcf_s.contains("##FILTER=<ID=LowSupport,"));
+    assert_eq!(
+        non_header_lines(&vcf_s)[0].split('\t').nth(6),
+        Some("LowGQ;LowSupport")
+    );
     Ok(())
 }
 

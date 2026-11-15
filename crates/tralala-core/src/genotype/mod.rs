@@ -1,9 +1,11 @@
 //! Unified short-read, long-read, and targeted `Amplicon`/`Cas9` repeat genotyping engine.
 
 pub mod amplicon;
+mod branch_calib;
 pub mod calibrate;
 pub mod fragment;
 mod fragment_anchor;
+mod insert_kde;
 pub mod long;
 pub(crate) mod long_phase;
 pub mod short;
@@ -11,7 +13,7 @@ mod short_grid;
 pub mod types;
 mod unit_kmers;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use rayon::prelude::*;
 
@@ -95,52 +97,59 @@ pub fn genotype_locus(
         ref_ctx,
         reads,
     };
-    let alloc = match global_irr {
-        Some(pool) => AllocatedIrrEvidence {
-            extra_counts: pool.counts_by_motif.clone(),
-            capture_efficiency: pool.capture_efficiency.clamp(0.05, 1.0),
-        },
-        None => AllocatedIrrEvidence {
-            extra_counts: BTreeMap::new(),
-            capture_efficiency: 1.0,
-        },
-    };
-    genotype_locus_internal(inp, cfg, &alloc)
+    let pool = global_irr.cloned().unwrap_or_default();
+    genotype_batch_with_irr_deconv(&[inp], cfg, &pool)
+        .pop()
+        .unwrap_or_else(|| genotype_locus_with_irr_alloc(inp, cfg, &BTreeMap::new(), 1.0))
 }
 
+type LocalPairs = BTreeMap<Vec<u8>, BTreeSet<Vec<u8>>>;
+
+/// Anchored-`IRR` motif weights (the only placement evidence for pure pairs, issue #25) plus
+/// the locus's local pure-pair qnames and its ultra-deep thinning ratio.
 fn initial_locus_motif_weights(
     inp: &LocusHarvestInput<'_>,
     cfg: &GenotypeConfig,
     scratch: &mut DecompScratch,
-) -> BTreeMap<Vec<u8>, f64> {
+) -> (BTreeMap<Vec<u8>, f64>, LocalPairs, f64) {
     let mut weights = BTreeMap::new();
     let ploidy = inp.locus.ploidy_for_sex(cfg.sex);
     if ploidy == 0 {
-        return weights;
+        return (weights, BTreeMap::new(), 1.0);
     }
     let profile = SampleProfile::calibrate(inp.reads, inp.locus, inp.ref_ctx, ploidy, cfg);
-    if profile.tech.is_long_read() {
-        return weights;
+    if profile.tech.is_long_read() || matches!(profile.assay, AssayMode::Amplicon | AssayMode::Cas9)
+    {
+        return (weights, BTreeMap::new(), 1.0);
     }
     let (frags, thin_ratio) =
         reconcile_and_classify_short_capped(inp.reads, inp.locus, inp.ref_ctx, &profile, scratch);
     let inv_ratio = 1.0 / thin_ratio.max(1e-6);
-
     for a in &frags.anchored_irrs {
         *weights.entry(a.canonical_motif.clone()).or_insert(0.0) += inv_ratio;
     }
-    let long_partials = frags
-        .flanking_partials
-        .iter()
-        .filter(|p| p.overhang_bp >= 75)
-        .count();
-    if long_partials > 0 {
-        for cm in &inp.locus.canonical_motifs {
-            *weights.entry(cm.clone()).or_insert(0.0) +=
-                0.5 * usize_to_f64(long_partials) * inv_ratio;
+    (weights, frags.local_paired_irrs, thin_ratio)
+}
+
+/// Adds every locus's local pure pairs to the sample pool, each qname counted once per motif.
+fn pool_with_local_pairs(pool: &GlobalIrrPool, locals: &[(LocalPairs, f64)]) -> GlobalIrrPool {
+    let mut merged = pool.clone();
+    let mut seen: BTreeSet<(&[u8], &[u8])> = BTreeSet::new();
+    for (pairs, thin_ratio) in locals {
+        for (motif, qnames) in pairs {
+            // ponytail: thinned (> 2000 template) loci are scaled back without cross-locus dedup.
+            let n = if *thin_ratio < 1.0 {
+                f64_to_u32_clamped((usize_to_f64(qnames.len()) / thin_ratio).round())
+            } else {
+                let fresh = qnames.iter().filter(|q| seen.insert((motif, q))).count();
+                u32::try_from(fresh).unwrap_or(u32::MAX)
+            };
+            let slot = merged.counts_by_motif.entry(motif.clone()).or_insert(0);
+            *slot = slot.saturating_add(n);
         }
     }
-    weights
+    merged.counts_by_motif.retain(|_, c| *c > 0);
+    merged
 }
 
 fn partition_pool_by_weights(
@@ -233,31 +242,41 @@ pub fn deconvolve_global_irr_pool(
     pool: &GlobalIrrPool,
 ) -> Vec<BTreeMap<Vec<u8>, u32>> {
     let n = inputs.len();
-    if n == 0 || pool.counts_by_motif.is_empty() {
-        return vec![BTreeMap::new(); n];
+    if n == 0 {
+        return Vec::new();
     }
-    let weights: Vec<BTreeMap<Vec<u8>, f64>> = inputs
+    let (weights, locals): (Vec<BTreeMap<_, f64>>, Vec<(LocalPairs, f64)>) = inputs
         .par_iter()
         .map_init(DecompScratch::new, |scratch, inp| {
-            initial_locus_motif_weights(inp, cfg, scratch)
+            let (w, pairs, ratio) = initial_locus_motif_weights(inp, cfg, scratch);
+            (w, (pairs, ratio))
         })
-        .collect();
+        .unzip();
+    let pool = &pool_with_local_pairs(pool, &locals);
+    if pool.counts_by_motif.is_empty() {
+        return vec![BTreeMap::new(); n];
+    }
     let mut allocs = partition_pool_by_weights(pool, &weights);
 
-    let has_shared_motif = pool.counts_by_motif.keys().any(|m| {
-        weights
-            .iter()
-            .filter(|w| w.get(m).copied().unwrap_or(0.0) > 0.0)
-            .count()
-            >= 2
-    });
-    if has_shared_motif {
+    let shared: BTreeSet<&Vec<u8>> = pool
+        .counts_by_motif
+        .keys()
+        .filter(|m| weights.iter().filter(|w| w.contains_key(*m)).count() >= 2)
+        .collect();
+    if !shared.is_empty() {
+        // A locus holding no shared motif keeps its whole share whatever its weight: skip it.
         let eta = pool.capture_efficiency.clamp(0.05, 1.0);
         let refined_weights: Vec<BTreeMap<Vec<u8>, f64>> = inputs
             .par_iter()
             .zip(&allocs)
             .zip(weights)
-            .map(|((&inp, alloc), wmap)| refine_shared_locus_weight(inp, cfg, alloc, eta, wmap))
+            .map(|((&inp, alloc), wmap)| {
+                if wmap.keys().any(|m| shared.contains(m)) {
+                    refine_shared_locus_weight(inp, cfg, alloc, eta, wmap)
+                } else {
+                    wmap
+                }
+            })
             .collect();
         allocs = partition_pool_by_weights(pool, &refined_weights);
     }
@@ -283,6 +302,53 @@ pub fn genotype_batch_with_irr_deconv(
 #[cfg(test)]
 mod tests {
     use super::apportion_counts;
+    use crate::genotype::fragment::{ClassifiedFragments, FlankingPartialFrag};
+    use crate::genotype::fragment_anchor::merge_overlapping_mates;
+    use crate::genotype::short_grid::{
+        ActiveBranch, prune_excess_catalog_branches, stutter_probs_7,
+    };
+    use crate::genotype::types::{PcrMode, RawReadRecord};
+    use crate::genotype::unit_kmers::UnitKmers;
+
+    #[test]
+    fn stutter_steps_decay_geometrically() {
+        // u|d * rho * (1 - rho)^(k-1) with rho = 0.85 (HipSTR/GangSTR): one-unit slips dominate.
+        let p = stutter_probs_7(30, 0, PcrMode::Pcr);
+        assert!(p[2] > 5.0 * p[1] && p[1] > 5.0 * p[0], "deletions {p:?}");
+        assert!(p[4] > 5.0 * p[5] && p[5] > 5.0 * p[6], "insertions {p:?}");
+        assert!(p[2] > p[4], "deletion bias {p:?}");
+    }
+
+    fn mate(seq: &[u8], pos0: i64, flag: u16) -> RawReadRecord {
+        RawReadRecord {
+            seq: seq.to_vec(),
+            qual: vec![35; seq.len()],
+            pos0,
+            end0: pos0 + i64::try_from(seq.len()).unwrap_or(0),
+            mapq: 60,
+            flag,
+            ..RawReadRecord::default()
+        }
+    }
+
+    #[test]
+    fn purely_periodic_mate_overlap_is_not_merged() {
+        // The only overlap is inside (CAG)10: 30, 27, 24 ... bp fit equally well, and the
+        // reference placement of mates inside a repeat cannot pick one (#18.1).
+        let (left, right) = (
+            b"ATTGCATGCATTGACGTTAGCATGGATCTTAGGCATTTTT",
+            b"GGTACCTTAGGACTTCAAGT",
+        );
+        let r1 = [left.as_slice(), &b"CAG".repeat(10)].concat();
+        let r2 = [b"CAG".repeat(10).as_slice(), right].concat();
+        let fwd = mate(&r1, 1_000, 0x1 | 0x20 | 0x40);
+        let rev = mate(
+            &r2,
+            1_000 + i64::try_from(r1.len() - 30).unwrap_or(0),
+            0x1 | 0x10 | 0x80,
+        );
+        assert!(merge_overlapping_mates(&fwd, &rev).is_none());
+    }
 
     #[test]
     fn apportion_counts_conserves_shared_irr_total() {
@@ -296,5 +362,37 @@ mod tests {
             apportion_counts(5, &[(0, 0.7), (1, 0.3)]),
             vec![(0, 4), (1, 1)]
         );
+    }
+
+    /// Issue #1.2: on a > 6-branch pack a rare low-prior class seen only by flanking partials
+    /// must survive pruning instead of being re-emitted as `novel:<motif>`.
+    #[test]
+    fn branch_pruner_keeps_partial_supported_rare_class() {
+        let branches: Vec<ActiveBranch> = (0..8_u32)
+            .map(|i| ActiveBranch {
+                branch_idx: Some(i as usize),
+                branch_id: format!("b{i}"),
+                ln_prior: -f64::from(i),
+                min_counted_units: 0,
+                counted_fixed_bp: 0,
+                uncounted_bp: 0,
+                unit_bp: 5,
+                bp_offset: 0,
+                canonical_motifs: vec![b"AAAAG".to_vec()],
+                unit_seqs: vec![b"AAAAG".to_vec()],
+                unit_kmers: UnitKmers::from_unit_sequences(&[b"AAAAG".as_slice()]),
+            })
+            .collect();
+        let frags = ClassifiedFragments {
+            flanking_partials: vec![FlankingPartialFrag {
+                min_units: 20,
+                overhang_bp: 100,
+                mapq: 60,
+                branch_id: "b7".to_owned(),
+            }],
+            ..ClassifiedFragments::default()
+        };
+        let kept = prune_excess_catalog_branches(branches, &frags);
+        assert!(kept.iter().any(|b| b.branch_id == "b7"));
     }
 }

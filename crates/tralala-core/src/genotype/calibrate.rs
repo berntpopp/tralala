@@ -3,13 +3,12 @@
 use std::collections::BTreeMap;
 
 use crate::catalog::LocusSpec;
+use crate::genotype::insert_kde::adaptive_kde;
 use crate::genotype::types::{
     AssayMode, GenotypeConfig, LocusRefContext, PcrMode, RawReadRecord, TechMode,
 };
 use crate::num::{i64_to_f64, u32_to_f64, u64_to_f64, usize_to_f64};
 
-const INSERT_SMOOTH_SIGMA: f64 = 6.0;
-const INSERT_SMOOTH_RADIUS: isize = 36;
 const INSERT_PMF_FLOOR: f64 = 1e-7;
 const DEFAULT_MAX_INSERT: usize = 1_200;
 const HARD_MAX_INSERT: usize = 5_000;
@@ -180,6 +179,15 @@ struct InsertTables {
     first_moment: Vec<f64>,
 }
 
+/// Reference span covered by mapped reads: the harvest window that truncates fragments (the
+/// `--tech auto` reference window can be 40 kb around a ±2.5–5 kb harvest, issue #21.1).
+fn covered_span_bp(retained: &[&RawReadRecord]) -> Option<f64> {
+    let mapped = retained.iter().filter(|r| !r.is_unmapped() && r.pos0 >= 0);
+    let lo = mapped.clone().map(|r| r.pos0).min()?;
+    let hi = mapped.map(|r| r.end0).max()?;
+    (hi > lo).then(|| i64_to_f64(hi - lo))
+}
+
 fn collect_ht_insert_weights(
     reads: &[RawReadRecord],
     locus: &LocusSpec,
@@ -231,24 +239,7 @@ fn smooth_and_index_insert_pmf(
             *slot = (-0.5 * z * z).exp() + INSERT_PMF_FLOOR;
         }
     } else {
-        let mut kernel = [0.0_f64; (2 * INSERT_SMOOTH_RADIUS + 1) as usize];
-        for (idx, d) in (-INSERT_SMOOTH_RADIUS..=INSERT_SMOOTH_RADIUS).enumerate() {
-            #[expect(clippy::cast_precision_loss, reason = "|d| <= 36")]
-            let df = d as f64;
-            let z = df / INSERT_SMOOTH_SIGMA;
-            kernel[idx] = (-0.5 * z * z).exp();
-        }
-        for (x, &w) in raw_hist.iter().enumerate().take(max_ins + 1).skip(1) {
-            if w <= 0.0 {
-                continue;
-            }
-            for (k_i, d) in (-INSERT_SMOOTH_RADIUS..=INSERT_SMOOTH_RADIUS).enumerate() {
-                let target = x.checked_add_signed(d).unwrap_or(0);
-                if (1..=max_ins).contains(&target) {
-                    pmf[target] += w * kernel[k_i];
-                }
-            }
-        }
+        pmf = adaptive_kde(raw_hist, max_ins);
         for slot in pmf.iter_mut().skip(1) {
             *slot += raw_sum * INSERT_PMF_FLOOR;
         }
@@ -497,10 +488,11 @@ impl SampleProfile {
         };
 
         let raw_win_w = u64_to_f64(ref_ctx.win_end0.saturating_sub(ref_ctx.win_start0)).max(1000.0);
+        let ht_w = covered_span_bp(&retained).unwrap_or(raw_win_w);
         let (mut hist, mut max_obs, n_flank_pairs) =
-            collect_ht_insert_weights(reads, locus, raw_win_w, true);
+            collect_ht_insert_weights(reads, locus, ht_w, true);
         if n_flank_pairs < 5 {
-            let fallback = collect_ht_insert_weights(reads, locus, raw_win_w, false);
+            let fallback = collect_ht_insert_weights(reads, locus, ht_w, false);
             if fallback.2 > n_flank_pairs {
                 hist = fallback.0;
                 max_obs = fallback.1;
@@ -609,5 +601,75 @@ impl SampleProfile {
         let tail_prob = (self.cdf[self.max_insert] - self.cdf[m1]).max(0.0);
         let tail_mom = (self.first_moment[self.max_insert] - self.first_moment[m1]).max(0.0);
         (tail_mom - usize_to_f64(m1) * tail_prob).max(0.0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{SampleProfile, smooth_and_index_insert_pmf};
+
+    /// A sparse insert tail (lone fragments at 800–967 bp, as in real WGS profiles) must smooth
+    /// to a density: with 6 bp spikes a 42 bp allele shift moved one fragment's rate 30,000x
+    /// and outvoted 19 enclosing reads (reseq2 HOXA13 14/14 called 0/14).
+    #[test]
+    fn sparse_insert_tail_smooths_to_a_density() {
+        let mut hist = vec![0.0_f64; 1_201];
+        for i in 0..200_usize {
+            hist[300 + (i * 37) % 200] += 1.0;
+        }
+        for x in [800_usize, 880, 967] {
+            hist[x] += 1.0;
+        }
+        let t = smooth_and_index_insert_pmf(&hist, 1_200, 400.0);
+        let ratio = t.pmf[1_009] / t.pmf[967];
+        assert!(ratio > 0.1, "pmf(1009)/pmf(967) = {ratio:e}");
+    }
+
+    /// Issue #21.1: Horvitz-Thompson debiasing must use the covered read span (here 5 kb), not
+    /// the 40 kb `--tech auto` reference window, or fragments truncated by the harvest window
+    /// leave the pmf favouring short inserts.
+    #[test]
+    fn insert_pmf_debiases_by_covered_span_not_reference_window() {
+        use crate::catalog::parse_trgt_catalog;
+        use crate::genotype::types::{GenotypeConfig, LocusRefContext, RawReadRecord};
+        let Ok(mut loci) = parse_trgt_catalog("chr1\t20000\t20030\tID=T;MOTIFS=CAG;STRUC=(CAG)n\n")
+        else {
+            return;
+        };
+        let locus = loci.remove(0);
+        let window: Vec<u8> = (0..40_000_usize)
+            .map(|i| b"ACGT"[(i * 7 + (i >> 2)) % 4])
+            .collect();
+        let Ok(ref_ctx) = LocusRefContext::from_window(&locus, 0, &window) else {
+            return;
+        };
+        let mut reads = Vec::new();
+        for x in [300_usize, 900] {
+            for p in (25_000..30_000 - x).step_by(5) {
+                let mk = |pos: usize, flag: u16, tlen: i32| RawReadRecord {
+                    qname: format!("{x}_{p}").into_bytes(),
+                    seq: window[pos..pos + 100].to_vec(),
+                    qual: vec![35; 100],
+                    pos0: i64::try_from(pos).unwrap_or(0),
+                    end0: i64::try_from(pos + 100).unwrap_or(0),
+                    mapq: 60,
+                    flag,
+                    tlen,
+                    next_pos0: i64::try_from(p + x - 100 + p - pos).unwrap_or(0),
+                    cigar_ops: vec![100 << 4],
+                    ..RawReadRecord::default()
+                };
+                let t = i32::try_from(x).unwrap_or(0);
+                reads.push(mk(p, 0x1 | 0x2 | 0x20 | 0x40, t));
+                reads.push(mk(p + x - 100, 0x1 | 0x2 | 0x10 | 0x80, -t));
+            }
+        }
+        let prof =
+            SampleProfile::calibrate(&reads, &locus, &ref_ctx, 2, &GenotypeConfig::default());
+        let ratio = prof.insert_prob(900) / prof.insert_prob(300);
+        assert!(
+            (0.95..=1.05).contains(&ratio),
+            "pmf(900)/pmf(300) = {ratio}"
+        );
     }
 }

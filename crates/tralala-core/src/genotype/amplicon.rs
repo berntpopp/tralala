@@ -147,9 +147,6 @@ fn score_amplicon_tuple(indices: &[usize], states: &[AmpliconState], n_non_encl:
         let mix_ne = (1.0 - CHIMERA_PI).mul_add(sig_ne, CHIMERA_PI * CHIMERA_UNIFORM_PROB);
         ll += usize_to_f64(n_non_encl) * mix_ne.max(1e-300).ln();
     }
-    if indices.len() == 2 && indices[0] != indices[1] {
-        ll += std::f64::consts::LN_2;
-    }
     ll
 }
 
@@ -251,8 +248,8 @@ pub(crate) fn genotype_amplicon_locus(job: &LocusJob<'_>, profile: &SampleProfil
         0.0
     };
     let states = build_amplicon_states(&branches, &frags, profile, alpha);
-    let pirr_cnt: u32 = frags.local_paired_irrs.values().sum();
-    let n_non_encl = frags.anchored_irrs.len() + (pirr_cnt as usize);
+    let pirr_cnt: usize = frags.local_paired_irrs.values().map(BTreeSet::len).sum();
+    let n_non_encl = frags.anchored_irrs.len() + pirr_cnt;
     let (win_indices, margs, gq) = solve_amplicon_posterior(job.ploidy, &states, n_non_encl);
 
     let mut alleles = Vec::with_capacity(job.ploidy);
@@ -280,8 +277,31 @@ pub(crate) fn genotype_amplicon_locus(job: &LocusJob<'_>, profile: &SampleProfil
         spanning_pairs: u32::try_from(frags.spanning_pairs.len()).unwrap_or(u32::MAX),
         flanking_partial: u32::try_from(frags.flanking_partials.len()).unwrap_or(u32::MAX),
         anchored_irr: u32::try_from(frags.anchored_irrs.len()).unwrap_or(u32::MAX),
-        paired_irr: pirr_cnt,
+        paired_irr: u32::try_from(pirr_cnt).unwrap_or(u32::MAX),
         censored_long: 0,
     };
     job.finish_call(alleles, (gq, false), rmut, counts)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{AmpliconState, score_amplicon_tuple};
+
+    #[test]
+    fn het_and_hom_of_identical_states_score_equally() {
+        // One het rule for every assay: uniform over unordered genotypes (design §4.5 #13).
+        let state = |repcn| AmpliconState {
+            repcn,
+            len_bp: 3 * repcn,
+            branch_idx: 0,
+            ln_prior: -1.0,
+            amp_weight: 1.0,
+            encl_probs: vec![0.4, 0.3],
+            non_encl_prob: 0.1,
+        };
+        let states = [state(20), state(21)];
+        let het = score_amplicon_tuple(&[0, 1], &states, 2);
+        let hom = score_amplicon_tuple(&[0, 0], &states, 2);
+        assert!((het - hom).abs() < 1e-12, "het {het} hom {hom}");
+    }
 }

@@ -517,7 +517,11 @@ pub(crate) fn locate_read_anchors(
     ref_ctx: &LocusRefContext,
 ) -> ReadAnchorHit {
     let fwd = anchor_single_orientation(&read.seq, read, locus, ref_ctx);
-    if fwd.0.is_some() || fwd.1.is_some() || !read.is_unmapped() {
+    // A rescued mate placed off the window may sit on the opposite strand (FXN GAA on a TTC tract).
+    // ponytail: coordinates only; a mate on another contig inside these coordinates skips the rc try.
+    let in_window = read.pos0 < i64::try_from(ref_ctx.win_end0).unwrap_or(i64::MAX)
+        && read.end0 > i64::try_from(ref_ctx.win_start0).unwrap_or(0);
+    if fwd.0.is_some() || fwd.1.is_some() || (!read.is_unmapped() && in_window) {
         return anchor_hit_from_state(read.seq.clone(), read.qual.clone(), fwd);
     }
     let rc_seq = revcomp_bytes(&read.seq);
@@ -530,11 +534,7 @@ pub(crate) fn locate_read_anchors(
     anchor_hit_from_state(read.seq.clone(), read.qual.clone(), (None, None, 0, 0))
 }
 
-fn find_unique_suffix_prefix_overlap(
-    s1: &[u8],
-    s2: &[u8],
-    expected_ov: Option<usize>,
-) -> Option<usize> {
+fn find_unique_suffix_prefix_overlap(s1: &[u8], s2: &[u8]) -> Option<usize> {
     let max_ov = s1.len().min(s2.len());
     if max_ov < MIN_MATE_OVERLAP_BP {
         return None;
@@ -552,15 +552,17 @@ fn find_unique_suffix_prefix_overlap(
             .then_with(|| ov_b.cmp(&ov_a))
     })?;
 
+    // An overlap that is itself periodic aliases even when its shifts fall below the minimum.
+    let o = &s2[..best_ov];
     let has_periodic_alias = candidates
         .iter()
-        .any(|&(ov, mism)| ov.abs_diff(best_ov) >= 2 && mism <= best_mism + 2 && mism * 12 <= ov);
+        .any(|&(ov, mism)| ov.abs_diff(best_ov) >= 2 && mism <= best_mism + 2 && mism * 12 <= ov)
+        || (1..=best_ov >> 1)
+            .any(|p| hamming_mismatches(&o[p..], &o[..best_ov - p]) * 12 <= best_ov - p);
 
-    if has_periodic_alias {
-        expected_ov.filter(|&exp| exp.abs_diff(best_ov) <= 2)
-    } else {
-        Some(best_ov)
-    }
+    // A purely periodic overlap is unidentifiable, and reference placement of mates inside an
+    // expanded repeat is no tie-breaker: merging would fake an enclosing short allele (#18.1).
+    (!has_periodic_alias).then_some(best_ov)
 }
 
 fn build_merged_read(s1: &[u8], q1: &[u8], s2: &[u8], q2: &[u8], ov: usize) -> MergedMateRead {
@@ -627,14 +629,7 @@ pub(crate) fn merge_overlapping_mates(
         if rev.pos0 < fwd.pos0 {
             return None;
         }
-        let delta = usize::try_from(rev.pos0 - fwd.pos0).ok()?;
-        let exp_ov = (fwd.lead_soft_clip == 0
-            && fwd.trail_soft_clip == 0
-            && rev.lead_soft_clip == 0
-            && rev.trail_soft_clip == 0
-            && delta < fwd.seq.len())
-        .then(|| fwd.seq.len() - delta);
-        let ov = find_unique_suffix_prefix_overlap(&fwd.seq, &rev.seq, exp_ov)?;
+        let ov = find_unique_suffix_prefix_overlap(&fwd.seq, &rev.seq)?;
         return Some(build_merged_read(
             &fwd.seq, &fwd.qual, &rev.seq, &rev.qual, ov,
         ));
@@ -647,7 +642,7 @@ pub(crate) fn merge_overlapping_mates(
     } else {
         (r1, r2)
     };
-    if let Some(ov) = find_unique_suffix_prefix_overlap(&fwd.seq, &mate.seq, None) {
+    if let Some(ov) = find_unique_suffix_prefix_overlap(&fwd.seq, &mate.seq) {
         return Some(build_merged_read(
             &fwd.seq, &fwd.qual, &mate.seq, &mate.qual, ov,
         ));
@@ -655,7 +650,7 @@ pub(crate) fn merge_overlapping_mates(
     let rev_seq = revcomp_bytes(&mate.seq);
     let mut rev_qual = mate.qual.clone();
     rev_qual.reverse();
-    let ov = find_unique_suffix_prefix_overlap(&fwd.seq, &rev_seq, None)?;
+    let ov = find_unique_suffix_prefix_overlap(&fwd.seq, &rev_seq)?;
     Some(build_merged_read(
         &fwd.seq, &fwd.qual, &rev_seq, &rev_qual, ov,
     ))
