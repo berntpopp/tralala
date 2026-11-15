@@ -507,7 +507,8 @@ fn classify_pair_records(
         }
     }
 
-    if let Some(sp) = try_pair_spanning(pair, (&h1, &h2), mapq, env) {
+    if let Some(mut sp) = try_pair_spanning(pair, (&h1, &h2), mapq, env) {
+        sp.min_repeat_bp = spanning_repeat_bound(sp.min_repeat_bp, pair, (&h1, &h2), env, scratch);
         sink.frags.spanning_pairs.push(sp);
         return;
     }
@@ -531,6 +532,31 @@ fn classify_pair_records(
     } {
         sink.frags.flanking_partials.push(best_fp);
     }
+}
+
+/// Lower bound on the allele from a spanning pair's repeat-side read: whole repeat units in its
+/// overhang, capped by the overhang. Flank-like bases at either end and read errors would pass
+/// a raw-overhang bound (FMR1 `CG|CGG..` 2 bp, OPDM1 6 bp); units do not. Mixed unit lengths
+/// (DM2 CAGG/CA) and undecomposable tails keep the raw overhang less 6 bp.
+fn spanning_repeat_bound(
+    raw_bp: u32,
+    (r1, r2): (&RawReadRecord, &RawReadRecord),
+    (h1, h2): (&ReadAnchorHit, &ReadAnchorHit),
+    env: &ClassifyEnv<'_>,
+    scratch: &mut DecompScratch,
+) -> u32 {
+    let motifs = &env.locus.motifs_ref_oriented;
+    let unit = env.locus.primary_motif_len;
+    let loose = raw_bp.saturating_sub(6);
+    if motifs.iter().any(|m| m.len() != unit as usize) {
+        return loose;
+    }
+    let units = [(r1, h1), (r2, h2)]
+        .into_iter()
+        .filter_map(|(r, h)| try_flanking_partial(r, h, 0, env.locus, scratch))
+        .map(|p| p.min_units)
+        .max();
+    units.map_or(loose, |u| raw_bp.min(u.saturating_mul(unit)))
 }
 
 const MAX_SHORT_CN_TEMPLATES: usize = 2_000;

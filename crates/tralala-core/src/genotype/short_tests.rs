@@ -1,4 +1,5 @@
 use super::{GridPoint, ModelTables, solve_by_ploidy};
+use crate::num::f64_to_u32_clamped;
 
 fn point(repcn: u32, branch_idx: usize) -> GridPoint {
     GridPoint {
@@ -234,4 +235,71 @@ fn het_slot_that_fits_a_read_reports_its_posterior_median() {
         reported_repcn((&three, &tbl), 1, &branch, &ridge3, 151.0).0,
         43
     );
+}
+
+fn cgg_profile() -> Option<crate::genotype::calibrate::SampleProfile> {
+    use crate::catalog::parse_trgt_catalog;
+    use crate::genotype::calibrate::SampleProfile;
+    use crate::genotype::types::{GenotypeConfig, LocusRefContext};
+    let locus = parse_trgt_catalog("chr1\t2000\t2030\tID=T;MOTIFS=CGG;STRUC=(CGG)n\n")
+        .ok()?
+        .remove(0);
+    let window: Vec<u8> = (0..5_000_usize)
+        .map(|i| b"ACGT"[(i * 7 + (i >> 2)) % 4])
+        .collect();
+    let ref_ctx = LocusRefContext::from_window(&locus, 0, &window).ok()?;
+    Some(SampleProfile::calibrate(
+        &[],
+        &locus,
+        &ref_ctx,
+        2,
+        &GenotypeConfig::default(),
+    ))
+}
+
+/// Partial, IRR and spanning depths must tile: IRR depths missed 141–149 bp and only switched
+/// on at the read length, so Lambda dipped toward 150 bp and jumped after it. Flat-evidence
+/// calls piled up at exactly 150 bp (reseq2 SCA3 153, JBS 159, DM2 146/176 all called 150).
+#[test]
+fn local_rate_has_no_step_at_the_read_length() {
+    let Some(prof) = cgg_profile() else { return };
+    let r = f64_to_u32_clamped(prof.mean_read_len);
+    let lam = |l: u32| super::integrated_local_rate(l, 3, &prof);
+    let per_bp = (lam(r + 60) - lam(r + 30)) / 30.0;
+    for l in r - 30..r + 30 {
+        let step = (lam(l + 1) - lam(l)).abs();
+        assert!(
+            step <= 3.0 * per_bp.abs() + 1e-3,
+            "Lambda step {step} at {l} bp"
+        );
+    }
+}
+
+/// A spanning pair whose repeat-side read holds 45 whole CGG units (FMR1 reseq2 truth 45, 135
+/// bp) must cost a 44-unit allele: the flat 6 bp slack left 43–45 tied and 44 was called.
+#[test]
+fn spanning_bound_is_graded_per_missing_unit() {
+    use crate::genotype::fragment::SpanningPairFrag;
+    let Some(prof) = cgg_profile() else { return };
+    let f = SpanningPairFrag {
+        obs_ref_span: 400,
+        min_repeat_bp: 135,
+        mapq: 60,
+    };
+    let free = SpanningPairFrag {
+        min_repeat_bp: 0,
+        ..f
+    };
+    // The bound's factor alone, without the insert-size term.
+    let rate = |l: u32| {
+        super::spanning_point_rate(&f, l, 3, &prof, 30)
+            / super::spanning_point_rate(&free, l, 3, &prof, 30)
+    };
+    assert!((rate(135) - 1.0).abs() < 1e-12);
+    assert!(rate(132) < 0.5, "one unit short must cost");
+    assert!(
+        rate(129) > 0.1,
+        "read-end errors: two units short still possible"
+    );
+    assert!(rate(126) < 0.1, "three units short takes the floor");
 }
