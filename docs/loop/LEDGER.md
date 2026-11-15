@@ -304,3 +304,8 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
   - On the marked c2b_regress_dup slices (pack REPCN; WS-4A alone → C2C): FRDA harsh 81 → 65 (truth 100, pathogenic ≥ 66), JBS 91 → 82, others equal or similar. The WS-2B single-segment weighting still pulls harsh FRDA below the pathogenic line.
   - Cluster validation is blocked (bih-hpc unreachable).
 - 2026-11-16: WS-LR-2 (9500cf2): left-flank far-reprobe fixes (12-mer guard scans from the corrected boundary; 30 bp piece-tail fallback). lrfd FXN left25/50 HiFi+ONT and C9 left25/50 all exact; PureTarget 11 slices identical; runlr 9/10; fullrun identical. In review.
+- 2026-11-16: cluster back.
+  - lr2o very_long misses are a systematic −1 unit at ~1667 on ONT (FXN, GLS, ZNF713, GIPC1, LRP12, TBC1D7; strkit exact) → WS-LR-3 bug A.
+  - lrx amplicon very_long far undercalls are long-allele dropouts: 9–17/500 reads span the long allele under the sim's (unfitted) PCR length bias, and a fraction-based support filter drops them → WS-LR-3 bug B; the sim will fit alpha before amplicon very_long gates.
+  - Sim harness audit: 8 fixes in review (gate 2 PASS on zero compared cells, cas9 missing count, silent no-calls, male chrX truth, ...); an HG002 rescore follows.
+  - C2C queued vs R29 = 2b4710d.
