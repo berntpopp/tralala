@@ -1,0 +1,9 @@
+set	caller	tech	assay	filter	n	wrong	wrong_share
+tuning	tralala_caller:it2L1	hifi	amplicon	PASS	38	35	0.921
+tuning	tralala_caller:it2L1	hifi	cas9	PASS	63	32	0.508
+tuning	tralala_caller:it2L1	hifi	wgs	PASS	492	243	0.494
+tuning	tralala_caller:it2L1	ont	wgs	PASS	492	100	0.203
+tuning	tralala_pack:it2L1	hifi	amplicon	PASS	38	35	0.921
+tuning	tralala_pack:it2L1	hifi	cas9	PASS	63	29	0.460
+tuning	tralala_pack:it2L1	hifi	wgs	PASS	492	238	0.484
+tuning	tralala_pack:it2L1	ont	wgs	PASS	492	92	0.187

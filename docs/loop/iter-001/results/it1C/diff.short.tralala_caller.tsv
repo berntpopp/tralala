@@ -1,0 +1,3 @@
+# 1 of 1048 genotypes changed: 0 now exact, 0 no longer exact
+tech	assay	stratum	id	truth	old	new	old_exact	new_exact	old_gq	new_gq
+sr-reseq2	wgs	intermediate	/data/cephfs-1/work/groups/scholl/users/poppb_c/tralala-bench/sr/diverse/runs/reseq2/t2t-FRDA_FXN-XX-30x/sweep-0001|L0.reseq2.bam|FRDA_FXN	19/34	22/34	20/34	0	0	2	3

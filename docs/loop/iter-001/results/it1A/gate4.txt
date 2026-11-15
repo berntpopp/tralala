@@ -1,0 +1,25 @@
+gate4 tralala_pack:it1A: 118/131 clean genotypes REPCN == truth; 11 excluded (not coverable)
+FAIL	sr	FAME1_SAMD12	truth 21/21	call 21/26
+FAIL	sr	FAME8_RAI1	truth 21/20	call 21/35
+FAIL	sr	FRDA_FXN	truth 8/27	call 8/24
+FAIL	hifi	CJD_PRNP	truth 4/3	call 4/4
+FAIL	hifi	DM1_DMPK	truth 13/14	call 14/14
+FAIL	hifi	EPM1_CSTB	truth 2/3	call 3/3
+FAIL	hifi	FRAXE_AFF2	truth 17/18	call 18/18
+FAIL	hifi	HSAN-VIII_PRDM12	truth 13/14	call 14/14
+FAIL	hifi	OPDM2_GIPC1	truth 10/11	call 11/11
+FAIL	hifi	OPDM_FAM193B	truth 15/14	call 15/15
+FAIL	hifi	SCA10_ATXN10	truth 12/13	call 13/13
+FAIL	hifi	SCA6_CACNA1A	truth 12/11	call 12/12
+FAIL	hifi	SCA_EP400	truth 30/29	call 30/30
+EXCLUDED	sr	ADTKD_MUC1	truth 46/46	call allele 2760/2760 bp > 110
+EXCLUDED	sr	CCD_RUNX2	truth 17/17	call allele 123/123 bp > 110
+EXCLUDED	sr	DBQD2_XYLT1	truth 13/11	call repeat absent from this build's reference (patched pack)
+EXCLUDED	sr	DM2_CNBP	truth 19/24	call allele 150/172 bp > 110
+EXCLUDED	sr	FXS_FMR1	truth 42/34	call allele 126/102 bp > 110
+EXCLUDED	sr	NIID_NOTCH2NLC	truth 14/38	call allele 42/114 bp > 110
+EXCLUDED	sr	RCPS_EIF4A3	truth 11/11	call allele 216/216 bp > 110
+EXCLUDED	sr	REGION_ARX	truth 24/22	call allele 156/150 bp > 110
+EXCLUDED	sr	SCA27B_FGF14	truth 37/55	call allele 111/165 bp > 110
+EXCLUDED	sr	SCA8_ATXN8OS	truth 47/34	call allele 141/102 bp > 110
+EXCLUDED	hifi	DBQD2_XYLT1	truth 19/19	call repeat absent from this build's reference (patched pack)

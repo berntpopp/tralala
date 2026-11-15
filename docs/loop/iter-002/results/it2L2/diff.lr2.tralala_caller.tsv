@@ -1,0 +1,7 @@
+# 5 of 1063 genotypes changed: 3 now exact, 0 no longer exact
+tech	assay	stratum	id	truth	old	new	old_exact	new_exact	old_gq	new_gq
+hifi	wgs	very_long	/data/cephfs-1/work/groups/scholl/users/poppb_c/tralala-bench/lr2/div/FRA2A_AFF3.very_long.d15/out|L0.pbsim3_hifi.bam|FRA2A_AFF3	8/1667	8/1673	8/1128	0	0	99	55
+ont	wgs	expanded	/data/cephfs-1/work/groups/scholl/users/poppb_c/tralala-bench/lr2/div/FRDA_FXN.expanded.d15/out|L0.pbsim3_ont.bam|FRDA_FXN	8/99	98/4736	8/99	0	1	99	99
+ont	wgs	expanded	/data/cephfs-1/work/groups/scholl/users/poppb_c/tralala-bench/lr2/div/SCA3_ATXN3.expanded.d30/out|L0.pbsim3_ont.bam|SCA3_ATXN3	14/96	15/96	14/96	0	1	99	99
+ont	wgs	intermediate	/data/cephfs-1/work/groups/scholl/users/poppb_c/tralala-bench/lr2/div/OPMD_PABPN1.intermediate.d30/out|L0.pbsim3_ont.bam|OPMD_PABPN1	10/11	11/11	10/10	0	0	23	20
+ont	wgs	normal	/data/cephfs-1/work/groups/scholl/users/poppb_c/tralala-bench/lr2/div/CHNG3_MIR7-2.normal.d30/out|L0.pbsim3_ont.bam|CHNG3_MIR7-2	4/4	4/2778	4/4	0	1	99	56

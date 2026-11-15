@@ -1,0 +1,4 @@
+# 2 of 1048 genotypes changed: 0 now exact, 0 no longer exact
+tech	assay	stratum	id	truth	old	new	old_exact	new_exact	old_gq	new_gq
+sr-reseq2	wgs	normal	/data/cephfs-1/work/groups/scholl/users/poppb_c/tralala-bench/sr/diverse/runs/reseq2/hg19-FRDA_FXN-XX-30x/sweep-0000|L0.reseq2.bam|FRDA_FXN	19/33	22/33	19/22	0	0	1	12
+sr-reseq2	wgs	normal	/data/cephfs-1/work/groups/scholl/users/poppb_c/tralala-bench/sr/diverse/runs/reseq2/hg38-FRDA_FXN-XX-30x/sweep-0000|L0.reseq2.bam|FRDA_FXN	19/33	22/33	19/22	0	0	1	12

@@ -1,0 +1,22 @@
+# 20 of 38 genotypes changed: 0 now exact, 13 no longer exact
+tech	assay	stratum	id	truth	old	new	old_exact	new_exact	old_gq	new_gq
+hifi	amplicon	expanded	/data/cephfs-1/work/groups/scholl/users/poppb_c/tralala-bench/lr3/div/DM2_CNBP.expanded.amplicon/out|L0.pbsim3_hifi.bam|DM2_CNBP	35/132	34/131	34/130	0	0	99	99
+hifi	amplicon	expanded	/data/cephfs-1/work/groups/scholl/users/poppb_c/tralala-bench/lr3/div/FRDA_FXN.expanded.amplicon/out|L0.pbsim3_hifi.bam|FRDA_FXN	7/99	7/99	7/98	1	0	99	99
+hifi	amplicon	expanded	/data/cephfs-1/work/groups/scholl/users/poppb_c/tralala-bench/lr3/div/FXS_FMR1.expanded.amplicon/out|L0.pbsim3_hifi.bam|FXS_FMR1	302	302	300	1	0	99	99
+hifi	amplicon	expanded	/data/cephfs-1/work/groups/scholl/users/poppb_c/tralala-bench/lr3/div/SCA17_TBP.expanded.amplicon/out|L0.pbsim3_hifi.bam|SCA17_TBP	30/94	30/93	30/92	0	0	99	99
+hifi	amplicon	expanded	/data/cephfs-1/work/groups/scholl/users/poppb_c/tralala-bench/lr3/div/SCA2_ATXN2.expanded.amplicon/out|L0.pbsim3_hifi.bam|SCA2_ATXN2	22/52	22/52	22/51	1	0	99	99
+hifi	amplicon	expanded	/data/cephfs-1/work/groups/scholl/users/poppb_c/tralala-bench/lr3/div/SCA3_ATXN3.expanded.amplicon/out|L0.pbsim3_hifi.bam|SCA3_ATXN3	14/96	14/96	14/94	1	0	99	99
+hifi	amplicon	normal	/data/cephfs-1/work/groups/scholl/users/poppb_c/tralala-bench/lr3/div/DM1_DMPK.normal.amplicon/out|L0.pbsim3_hifi.bam|DM1_DMPK	13/34	13/34	13/33	1	0	99	99
+hifi	amplicon	normal	/data/cephfs-1/work/groups/scholl/users/poppb_c/tralala-bench/lr3/div/FXS_FMR1.normal.amplicon/out|L0.pbsim3_hifi.bam|FXS_FMR1	44	44	43	1	0	99	99
+hifi	amplicon	normal	/data/cephfs-1/work/groups/scholl/users/poppb_c/tralala-bench/lr3/div/SCA12_PPP2R2B.normal.amplicon/out|L0.pbsim3_hifi.bam|SCA12_PPP2R2B	13/32	13/32	13/31	1	0	99	99
+hifi	amplicon	normal	/data/cephfs-1/work/groups/scholl/users/poppb_c/tralala-bench/lr3/div/SCA17_TBP.normal.amplicon/out|L0.pbsim3_hifi.bam|SCA17_TBP	37/59	37/59	37/58	1	0	99	99
+hifi	amplicon	normal	/data/cephfs-1/work/groups/scholl/users/poppb_c/tralala-bench/lr3/div/SCA1_ATXN1.normal.amplicon/out|L0.pbsim3_hifi.bam|SCA1_ATXN1	27/35	27/35	27/34	1	0	99	99
+hifi	amplicon	normal	/data/cephfs-1/work/groups/scholl/users/poppb_c/tralala-bench/lr3/div/SCA27B_FGF14.normal.amplicon/out|L0.pbsim3_hifi.bam|SCA27B_FGF14	105/199	100/105	102/105	0	0	99	99
+hifi	amplicon	normal	/data/cephfs-1/work/groups/scholl/users/poppb_c/tralala-bench/lr3/div/SCA2_ATXN2.normal.amplicon/out|L0.pbsim3_hifi.bam|SCA2_ATXN2	23/31	23/31	23/30	1	0	99	99
+hifi	amplicon	normal	/data/cephfs-1/work/groups/scholl/users/poppb_c/tralala-bench/lr3/div/SCA3_ATXN3.normal.amplicon/out|L0.pbsim3_hifi.bam|SCA3_ATXN3	30/50	30/50	30/49	1	0	99	99
+hifi	amplicon	normal	/data/cephfs-1/work/groups/scholl/users/poppb_c/tralala-bench/lr3/div/SCA7_ATXN7.normal.amplicon/out|L0.pbsim3_hifi.bam|SCA7_ATXN7	10/27	10/27	10/26	1	0	99	99
+hifi	amplicon	normal	/data/cephfs-1/work/groups/scholl/users/poppb_c/tralala-bench/lr3/div/SCA8_ATXN8OS.normal.amplicon/out|L0.pbsim3_hifi.bam|SCA8_ATXN8OS	35/51	35/51	34/50	1	0	99	99
+hifi	amplicon	very_long	/data/cephfs-1/work/groups/scholl/users/poppb_c/tralala-bench/lr3/div/FRDA_FXN.very_long.amplicon/out|L0.pbsim3_hifi.bam|FRDA_FXN	8/1667	8/1672	8/1657	0	0	99	99
+hifi	amplicon	very_long	/data/cephfs-1/work/groups/scholl/users/poppb_c/tralala-bench/lr3/div/FXS_FMR1.very_long.amplicon/out|L0.pbsim3_hifi.bam|FXS_FMR1	1667	1674	1658	0	0	99	99
+hifi	amplicon	very_long	/data/cephfs-1/work/groups/scholl/users/poppb_c/tralala-bench/lr3/div/SCA27B_FGF14.very_long.amplicon/out|L0.pbsim3_hifi.bam|SCA27B_FGF14	98/1667	92/98	93/98	0	0	99	99
+hifi	amplicon	very_long	/data/cephfs-1/work/groups/scholl/users/poppb_c/tralala-bench/lr3/div/SCA8_ATXN8OS.very_long.amplicon/out|L0.pbsim3_hifi.bam|SCA8_ATXN8OS	46/1668	44/47	43/46	0	0	99	99
