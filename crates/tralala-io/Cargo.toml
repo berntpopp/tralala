@@ -9,10 +9,12 @@ publish.workspace = true
 
 [dependencies]
 flate2.workspace = true
-rayon.workspace = true
 rustc-hash.workspace = true
 thiserror.workspace = true
 tralala-core.workspace = true
+
+[dev-dependencies]
+rayon.workspace = true
 
 [lints]
 workspace = true
