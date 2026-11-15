@@ -97,3 +97,9 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
   - Short diff: 9 newly exact (FMR1 normal ×3 and intermediate ×3, FECD3 int, SCA4, ZIC3 — mostly the posterior median), 7 lost. Six of the losses are median overshoots of 1–3 units on a long upper tail: native NIID int 41→44, FMR1 class sweep-0008 ×3 41→42, OPDM1 int 42→43, FRDA t2t 40→43. One is native FAME8 19/20→19/19, from the d1780e0 revert.
   - NEXT: tighten the median rule using these rows (apply only when the MAP mass is low, e.g. < 0.35 as at FMR1 .29, and/or cap the shift at 1 unit). Get slices for NIID native int, FMR1 class sweep-0008 and FRDA t2t exp_in_read sweep-0002 to check before changing.
 - 2026-11-15: fbfd505: the posterior median is applied only to one-sided posteriors (< 10 % of the mass below the MAP). This recovers FMR1 sweep-0008 ×3 and OPDM1 int and keeps the FMR1/FECD3 gains; NIID (below .07) stays lost. The next commit reverts the purity-scaled partial overhang from 87d2c87: it was the cause of FRDA t2t exp_in_read 40 → 43 (bisected with saved binaries). R15 = fbfd505 is queued; the overhang revert goes in R16.
+- 2026-11-15: c30cbd6: the median also needs MAP mass ≥ .20 (NIID native int 44 → 41 exact). R10 intermediate analysis (eh_join_R10, ~80 genotypes, need +3–4 rows):
+  - OPDM1 int fixed locally by fbfd505 (+1).
+  - FMR1 int ×3: truth 45 (135 bp), we 44 (MAP 43 → median 44), EH 45. No single posterior summary fixes both FMR1 normal (44, median right; mean 44.9 wrong) and intermediate (45). Evidence-limited at 129–135 bp.
+  - EH-only rows left: DM2, SCA17, SCA8 (per-segment loci, iter-005 plan).
+  - Both callers wrong: C9 ×3, SCA27B ×3, SCA3, PRNP, TBC1D7, JBS, SCA10, EIF4A3; XYLT1 is no-call.
+  - So intermediate ≥ .80 likely needs the per-segment likelihood work or new near-read-length evidence (e.g. short-anchor enclosing reads with exact 5–9 bp flanks on both sides).
