@@ -283,6 +283,17 @@ pub fn genotype_batch_with_irr_deconv(
 #[cfg(test)]
 mod tests {
     use super::apportion_counts;
+    use crate::genotype::short_grid::stutter_probs_7;
+    use crate::genotype::types::PcrMode;
+
+    #[test]
+    fn stutter_steps_decay_geometrically() {
+        // u|d * rho * (1 - rho)^(k-1) with rho = 0.85 (HipSTR/GangSTR): one-unit slips dominate.
+        let p = stutter_probs_7(30, 0, PcrMode::Pcr);
+        assert!(p[2] > 5.0 * p[1] && p[1] > 5.0 * p[0], "deletions {p:?}");
+        assert!(p[4] > 5.0 * p[5] && p[5] > 5.0 * p[6], "insertions {p:?}");
+        assert!(p[2] > p[4], "deletion bias {p:?}");
+    }
 
     #[test]
     fn apportion_counts_conserves_shared_irr_total() {
