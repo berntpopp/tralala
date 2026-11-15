@@ -590,7 +590,6 @@ fn optical_duplicate_paired_irrs_are_counted() -> TestResult {
 
     for k in 0..25_i64 {
         let qn = format!("LH001:1:FC:1:1101:{}:{}", 10_000 + k * 10, 20_000 + k * 5).into_bytes();
-        let coords = Some((1_u32, 1101_u32, 10_000 + k * 10, 20_000 + k * 5));
         for flag in [0x1_u16 | 0x4 | 0x8 | 0x40, 0x1_u16 | 0x4 | 0x8 | 0x80] {
             reads.push(RawReadRecord {
                 qname: qn.clone(),
@@ -600,7 +599,6 @@ fn optical_duplicate_paired_irrs_are_counted() -> TestResult {
                 pos0: -1,
                 end0: -1,
                 flag,
-                illumina_coords: coords,
                 ..RawReadRecord::default()
             });
         }

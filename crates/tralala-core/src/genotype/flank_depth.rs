@@ -1,17 +1,21 @@
 //! Flank depth, its duplicate-inclusive ratio, and the motif/flank `GC` coverage ratio of a locus window.
 
 use crate::catalog::LocusSpec;
-use crate::genotype::types::{LocusRefContext, RawReadRecord, TechMode};
+use crate::genotype::types::{AssayMode, LocusRefContext, RawReadRecord, TechMode};
 use crate::num::{u32_to_f64, u64_to_f64, usize_to_f64};
 
 /// Kept in-repeat duplicates (markdup cannot dedupe them, `drop_duplicates`) vs deduplicated depth.
-pub(super) fn short_read_dup_scale(
+pub(super) fn dup_scale_of(
     reads: &[RawReadRecord],
     (locus, ref_ctx): (&LocusSpec, &LocusRefContext),
-    (tech, f99): (TechMode, u64),
+    (tech, assay, f99): (TechMode, AssayMode, u64),
     fd_dedup: f64,
 ) -> f64 {
-    if tech.is_long_read() || !reads.iter().any(RawReadRecord::is_duplicate) {
+    // Amplicon/Cas9 retain `0x400` reads everywhere, so nothing is rescaled.
+    if tech.is_long_read()
+        || matches!(assay, AssayMode::Amplicon | AssayMode::Cas9)
+        || !reads.iter().any(RawReadRecord::is_duplicate)
+    {
         return 1.0;
     }
     let primary: Vec<&RawReadRecord> = reads

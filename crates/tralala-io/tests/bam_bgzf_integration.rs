@@ -267,7 +267,6 @@ fn indexed_bam_retains_placed_irr_mate_straddling_blocks_and_jumps_to_unplaced_t
     assert!(hits[1].is_unmapped());
     assert_eq!(hits[1].cigar, &[]);
     assert_eq!(hits[1].reference_end0(), 20_001);
-    assert!(hits[0].illumina_coords().is_some());
 
     let dedup = reader.fetch_intervals_by_id(0, &[(19_950, 20_050), (20_000, 20_200)])?;
     assert_eq!(dedup.len(), 2);

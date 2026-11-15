@@ -51,7 +51,7 @@ fn sanitize_qual_bytes(raw_qual: &[u8], seq_len: usize) -> Vec<u8> {
 /// Converts a decoded [`BamRecord`] into a clean-room [`RawReadRecord`] (`Opus I10`).
 ///
 /// Never inspects simulator `tll:` read-name prefixes; `qname` is retained solely for
-/// mate pairing, deterministic tie-breaking, and strict 7-field `Casava` optical coordinates.
+/// mate pairing and deterministic tie-breaking.
 #[must_use]
 pub fn bam_record_to_raw(rec: &BamRecord) -> RawReadRecord {
     let pos0 = i64::from(rec.pos0);
@@ -60,15 +60,6 @@ pub fn bam_record_to_raw(rec: &BamRecord) -> RawReadRecord {
     } else {
         i64::try_from(rec.reference_end0()).unwrap_or(pos0 + 1)
     };
-    let illumina_coords = rec.illumina_coords().map(|fc| {
-        (
-            u32::from(fc.lane),
-            fc.tile,
-            i64::from(fc.x),
-            i64::from(fc.y),
-        )
-    });
-
     RawReadRecord {
         qname: rec.qname.clone(),
         seq: rec.seq.clone(),
@@ -88,7 +79,6 @@ pub fn bam_record_to_raw(rec: &BamRecord) -> RawReadRecord {
         lead_soft_clip: leading_soft_clip(&rec.cigar),
         trail_soft_clip: trailing_soft_clip(&rec.cigar),
         cigar_ops: rec.cigar.iter().map(|op| op.raw()).collect(),
-        illumina_coords,
     }
 }
 

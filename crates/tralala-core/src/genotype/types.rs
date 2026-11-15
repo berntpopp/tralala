@@ -148,8 +148,6 @@ pub struct RawReadRecord {
     pub trail_soft_clip: u32,
     /// Compact `BAM` `CIGAR` words `(len << 4) | op_code` for coordinate projection & flank pileup.
     pub cigar_ops: Vec<u32>,
-    /// Strict 7-field `Casava` optical coordinates `(lane, tile, x, y)` (`None` on `tll:` names).
-    pub illumina_coords: Option<(u32, u32, i64, i64)>,
 }
 
 impl RawReadRecord {
