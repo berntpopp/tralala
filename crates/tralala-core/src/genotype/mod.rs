@@ -297,9 +297,13 @@ pub fn genotype_batch_with_irr_deconv(
 #[cfg(test)]
 mod tests {
     use super::apportion_counts;
+    use crate::genotype::fragment::{ClassifiedFragments, FlankingPartialFrag};
     use crate::genotype::fragment_anchor::merge_overlapping_mates;
-    use crate::genotype::short_grid::stutter_probs_7;
+    use crate::genotype::short_grid::{
+        ActiveBranch, prune_excess_catalog_branches, stutter_probs_7,
+    };
     use crate::genotype::types::{PcrMode, RawReadRecord};
+    use crate::genotype::unit_kmers::UnitKmers;
 
     #[test]
     fn stutter_steps_decay_geometrically() {
@@ -354,5 +358,37 @@ mod tests {
             apportion_counts(5, &[(0, 0.7), (1, 0.3)]),
             vec![(0, 4), (1, 1)]
         );
+    }
+
+    /// Issue #1.2: on a > 6-branch pack a rare low-prior class seen only by flanking partials
+    /// must survive pruning instead of being re-emitted as `novel:<motif>`.
+    #[test]
+    fn branch_pruner_keeps_partial_supported_rare_class() {
+        let branches: Vec<ActiveBranch> = (0..8_u32)
+            .map(|i| ActiveBranch {
+                branch_idx: Some(i as usize),
+                branch_id: format!("b{i}"),
+                ln_prior: -f64::from(i),
+                min_counted_units: 0,
+                counted_fixed_bp: 0,
+                uncounted_bp: 0,
+                unit_bp: 5,
+                bp_offset: 0,
+                canonical_motifs: vec![b"AAAAG".to_vec()],
+                unit_seqs: vec![b"AAAAG".to_vec()],
+                unit_kmers: UnitKmers::from_unit_sequences(&[b"AAAAG".as_slice()]),
+            })
+            .collect();
+        let frags = ClassifiedFragments {
+            flanking_partials: vec![FlankingPartialFrag {
+                min_units: 20,
+                overhang_bp: 100,
+                mapq: 60,
+                branch_id: "b7".to_owned(),
+            }],
+            ..ClassifiedFragments::default()
+        };
+        let kept = prune_excess_catalog_branches(branches, &frags);
+        assert!(kept.iter().any(|b| b.branch_id == "b7"));
     }
 }

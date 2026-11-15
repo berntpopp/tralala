@@ -281,7 +281,7 @@ fn compile_catalog_branch(
     active
 }
 
-fn prune_excess_catalog_branches(
+pub(crate) fn prune_excess_catalog_branches(
     all_cat: Vec<ActiveBranch>,
     frags: &ClassifiedFragments,
 ) -> Vec<ActiveBranch> {
@@ -299,6 +299,10 @@ fn prune_excess_catalog_branches(
             .anchored_irrs
             .iter()
             .any(|a| b.matches_motif(&a.canonical_motif))
+            || frags
+                .flanking_partials
+                .iter()
+                .any(|p| p.branch_id == b.branch_id)
         {
             keep.insert(i);
         }
