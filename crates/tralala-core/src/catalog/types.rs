@@ -481,6 +481,8 @@ pub struct LocusSpec {
     pub(crate) frameshift_cache: CachedFrameshiftIndex,
     /// Pack gene symbol; `Some` exactly for pack-compiled loci (clinical fields, #7 override).
     pub pack_gene: Option<String>,
+    /// Pack bands, class labels and zygosity rule; `None` for catalog lines (design §4.9).
+    pub clinical: Option<crate::clinical::ClinicalSpec>,
 }
 
 impl LocusSpec {

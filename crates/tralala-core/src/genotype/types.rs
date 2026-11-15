@@ -493,6 +493,15 @@ pub struct LocusCall {
     /// Pack gene symbol; `Some` exactly for pack-compiled loci (see `LocusSpec::pack_gene`).
     #[serde(default)]
     pub pack_gene: Option<String>,
+    /// Clinical band per allele (`INFO/STR_BAND`); empty for catalog loci (design §4.9).
+    #[serde(default)]
+    pub str_band: Vec<Option<String>>,
+    /// Clinical zygosity status (`INFO/STR_ZYG`).
+    #[serde(default)]
+    pub str_zyg: Option<String>,
+    /// `INFO/STR_FLAGS` values (`CLASS_UNRESOLVED`).
+    #[serde(default)]
+    pub str_flags: Vec<String>,
 }
 
 /// Internal per-locus calling context bundling slice references (`<= 5` fn argument hygiene).
@@ -532,6 +541,15 @@ impl LocusJob<'_> {
         } else {
             1
         };
+        let (str_band, str_zyg, unresolved) = self.locus.clinical.as_ref().map_or_else(
+            || (Vec::new(), None, false),
+            |c| crate::clinical::locus_fields(c, &alleles, self.ploidy),
+        );
+        let str_flags = if unresolved {
+            vec!["CLASS_UNRESOLVED".to_owned()]
+        } else {
+            Vec::new()
+        };
         let frameshift = repeat_mut.top_legacy_frameshift();
         LocusCall {
             locus_id: self.locus.id.clone(),
@@ -553,6 +571,9 @@ impl LocusJob<'_> {
             repeat_mut,
             read_counts,
             pack_gene: self.locus.pack_gene.clone(),
+            str_band,
+            str_zyg: str_zyg.map(str::to_owned),
+            str_flags,
         }
     }
 }

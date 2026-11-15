@@ -48,7 +48,40 @@ fn make_base_tr_call(id: &str, pos_1based: u64) -> LocusCall {
             ..EvidenceCounts::default()
         },
         pack_gene: None,
+        str_band: Vec::new(),
+        str_zyg: None,
+        str_flags: Vec::new(),
     }
+}
+
+#[test]
+fn pack_loci_carry_str_band_zyg_and_flags() -> TestResult {
+    let mut call = make_base_tr_call("SCA1_ATXN1", 1_000);
+    call.pack_gene = Some("ATXN1".to_owned());
+    call.str_band = vec![Some("normal".to_owned()), Some("pathogenic".to_owned())];
+    call.str_zyg = Some("affected".to_owned());
+    call.str_flags = vec!["CLASS_UNRESOLVED".to_owned()];
+    let catalog_line = make_base_tr_call("PLAIN", 9_000);
+    let mut buf = Vec::new();
+    write_vcf(
+        &mut buf,
+        "S",
+        &[("chr1".to_owned(), 250_000_000)],
+        &[call, catalog_line],
+    )?;
+    let vcf = String::from_utf8(buf)?;
+    for meta in [
+        "##INFO=<ID=STR_BAND,",
+        "##INFO=<ID=STR_ZYG,",
+        "##INFO=<ID=STR_FLAGS,",
+    ] {
+        assert!(vcf.contains(meta), "{meta}");
+    }
+    let rows = non_header_lines(&vcf);
+    let want = ";STR_BAND=normal,pathogenic;STR_ZYG=affected;STR_FLAGS=CLASS_UNRESOLVED";
+    assert!(rows[0].contains(want), "{}", rows[0]);
+    assert!(!rows[1].contains("STR_"), "{}", rows[1]);
+    Ok(())
 }
 
 #[test]

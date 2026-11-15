@@ -427,5 +427,6 @@ pub(crate) fn build_flat_locus_spec(input: FlatLocusInput<'_>) -> Result<LocusSp
         variant_rules: Vec::new(),
         frameshift_cache: CachedFrameshiftIndex::default(),
         pack_gene: None,
+        clinical: None,
     })
 }

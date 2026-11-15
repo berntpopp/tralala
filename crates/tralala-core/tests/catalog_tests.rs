@@ -451,3 +451,24 @@ fn pack_motif_order_matches_the_simulator() -> TestResult {
     );
     Ok(())
 }
+
+#[test]
+fn pack_clinical_spec_is_parsed_and_catalog_lines_have_none() -> TestResult {
+    let sca1 = load_pack_json(
+        &fs::read_to_string(packs_dir().join("SCA1_ATXN1/pack.json"))?,
+        "hg38",
+    )?;
+    let spec = sca1.clinical.ok_or("SCA1 pack has no clinical spec")?;
+    assert_eq!(spec.zygosity_rule.as_deref(), Some("monoallelic"));
+    assert_eq!(
+        spec.allele_band("pure", true, 37, (37, 37)).0.as_deref(),
+        Some("intermediate")
+    );
+    assert_eq!(
+        spec.allele_band("default", false, 50, (50, 50)),
+        (Some("pathogenic".to_owned()), true)
+    );
+    let line = parse_trgt_catalog("chr6\t100\t130\tID=X;MOTIFS=CAG;STRUC=(CAG)n\n")?;
+    assert!(line[0].clinical.is_none());
+    Ok(())
+}
