@@ -3,19 +3,23 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::automaton::DecompScratch;
+use crate::catalog::LocusSpec;
 use crate::genotype::calibrate::SampleProfile;
 use crate::genotype::fragment::{
     ClassifiedFragments, reconcile_and_classify_short_capped, scale_ultra_deep_cn_inputs,
 };
 use crate::genotype::params::ShortModelParams;
 use crate::genotype::posterior::{Posterior as PosteriorSummary, solve_tuples};
+use crate::genotype::segment_states::{
+    branch_segment_states, enclosing_factor, partial_state_factor, write_state_allele,
+};
 use crate::genotype::short_grid::{
     ActiveBranch, build_unit_grid, group_irr_buckets, hpd_95_interval, materialize_short_allele,
     refine_unit_sets, select_active_branches,
 };
 use crate::genotype::short_rates::{
     anchored_irr_point_rate, enclosing_point_rate, flanking_partial_point_rate,
-    frd_background_rate, integrated_local_rate, spanning_point_rate,
+    frd_background_rate, integrated_local_rate, spanning_point_rate, stutter_weight,
 };
 use crate::genotype::types::{AssayMode, LocusCall, LocusJob, sort_coupled_alleles};
 use crate::num::{f64_to_u32_clamped, ln_neg_binomial_pmf, u32_to_f64, usize_to_f64};
@@ -37,6 +41,8 @@ struct GridPoint {
     big_lambda: f64,
     frag_rates: Vec<f64>,
     motif_mu_irr: Vec<f64>,
+    /// Per-grammar-segment counts of a motif-switch state (`segment_states`), else 1-D.
+    segments: Option<Vec<u32>>,
 }
 
 struct ModelTables {
@@ -74,18 +80,22 @@ fn build_frd_vector(frags: &ClassifiedFragments, profile: &SampleProfile) -> Vec
     frd_rates
 }
 
-fn build_single_grid_point(
-    state: (usize, u32, u32),
+/// Per-fragment rates of one grid point, in `build_frd_vector` order. A segment-vector point
+/// scales enclosing and partial reads by their per-segment stutter fit.
+fn point_frag_rates(
+    (c, len_bp, seg): (u32, u32, Option<&[u32]>),
     branch: &ActiveBranch,
     frags: &ClassifiedFragments,
     profile: &SampleProfile,
-    irr_ctx: (&[u64], f64, i64),
-) -> GridPoint {
-    let (b_i, c, len_bp) = state;
-    let (bucket_masks, eta, l_ref_i) = irr_ctx;
+    l_ref_i: i64,
+) -> Vec<f64> {
+    let p = &profile.short_model;
+    let stutter = |o: u32, t: u32| stutter_weight(o, t, 0, profile.pcr, p);
+    let b_idx = branch.branch_idx.unwrap_or(usize::MAX);
     let mut frag_rates = Vec::with_capacity(frags.local_count());
     for e in &frags.enclosing {
-        frag_rates.push(enclosing_point_rate(e, c, branch, profile, l_ref_i));
+        let f = seg.map_or(1.0, |s| enclosing_factor(e, (b_idx, s), &stutter, p));
+        frag_rates.push(enclosing_point_rate(e, (c, len_bp), branch, profile, l_ref_i) * f);
     }
     for s in &frags.spanning_pairs {
         frag_rates.push(spanning_point_rate(
@@ -96,12 +106,34 @@ fn build_single_grid_point(
             l_ref_i,
         ));
     }
-    for p in &frags.flanking_partials {
-        frag_rates.push(flanking_partial_point_rate(p, c, branch, profile));
+    for f in &frags.flanking_partials {
+        let k = seg.map_or(1.0, |s| {
+            partial_state_factor(f, (&branch.branch_id, s), &stutter, p)
+        });
+        frag_rates.push(flanking_partial_point_rate(f, (c, len_bp), branch, profile) * k);
     }
     for a in &frags.anchored_irrs {
         frag_rates.push(anchored_irr_point_rate(a, len_bp, branch, profile));
     }
+    frag_rates
+}
+
+fn build_single_grid_point(
+    state: (usize, u32, u32, Option<Vec<u32>>),
+    branch: &ActiveBranch,
+    frags: &ClassifiedFragments,
+    profile: &SampleProfile,
+    irr_ctx: (&[u64], f64, i64),
+) -> GridPoint {
+    let (b_i, c, len_bp, segments) = state;
+    let (bucket_masks, eta, l_ref_i) = irr_ctx;
+    let frag_rates = point_frag_rates(
+        (c, len_bp, segments.as_deref()),
+        branch,
+        frags,
+        profile,
+        l_ref_i,
+    );
     let bit = if b_i < 63 { 1_u64 << b_i } else { 0 };
     let k_match = bucket_masks.iter().filter(|&&mk| (mk & bit) != 0).count();
     let per_bucket = if profile.is_paired_end && k_match > 0 {
@@ -122,12 +154,14 @@ fn build_single_grid_point(
         big_lambda: integrated_local_rate(len_bp, branch.unit_bp, profile),
         frag_rates,
         motif_mu_irr,
+        segments,
     }
 }
 
+/// `seg_totals`: per-branch totals offered as segment vectors on eligible branches (fine pass).
 fn build_model_tables(
-    unit_sets: &[Vec<u32>],
-    branches: &[ActiveBranch],
+    (locus, branches): (&LocusSpec, &[ActiveBranch]),
+    (unit_sets, seg_totals): (&[Vec<u32>], Option<&[Vec<u32>]>),
     frags: &ClassifiedFragments,
     profile: &SampleProfile,
     irr_env: (&AllocatedIrrEvidence, u64),
@@ -144,16 +178,25 @@ fn build_model_tables(
     };
     let mut points = Vec::new();
     for (b_i, branch) in branches.iter().enumerate() {
-        for &c in &unit_sets[b_i] {
-            if let Some(len_bp) = branch.len_bp(c) {
-                points.push(build_single_grid_point(
-                    (b_i, c, len_bp),
-                    branch,
-                    frags,
-                    profile,
-                    (&bucket_masks, eta, l_ref_i),
-                ));
-            }
+        let totals = &unit_sets[b_i];
+        let seg = seg_totals.and_then(|t| {
+            branch_segment_states(locus, branch, frags, &t[b_i], &profile.short_model)
+        });
+        let states: Vec<(u32, Option<Vec<u32>>, u32)> = seg.map_or_else(
+            || {
+                let one_d = |&c: &u32| branch.len_bp(c).map(|len| (c, None, len));
+                totals.iter().filter_map(one_d).collect()
+            },
+            |v| v.into_iter().map(|(c, s, len)| (c, Some(s), len)).collect(),
+        );
+        for (c, seg, len_bp) in states {
+            points.push(build_single_grid_point(
+                (b_i, c, len_bp, seg),
+                branch,
+                frags,
+                profile,
+                (&bucket_masks, eta, l_ref_i),
+            ));
         }
     }
     points.sort_by_key(|p| (p.repcn, p.len_bp, p.branch_idx));
@@ -333,7 +376,7 @@ fn compute_ridge_and_cis(
 }
 
 fn solve_two_stage_posterior(
-    ploidy: usize,
+    (ploidy, locus): (usize, &LocusSpec),
     branches: &[ActiveBranch],
     frags: &ClassifiedFragments,
     profile: &SampleProfile,
@@ -353,7 +396,13 @@ fn solve_two_stage_posterior(
             branches.iter().position(|o| motif_set(o) == m).unwrap_or(0)
         })
         .collect();
-    let coarse_tbl = build_model_tables(&coarse_sets, branches, frags, profile, (alloc, ref_bp));
+    let coarse_tbl = build_model_tables(
+        (locus, branches),
+        (&coarse_sets, None),
+        frags,
+        profile,
+        (alloc, ref_bp),
+    );
     let coarse_post = solve_by_ploidy(ploidy, &coarse_tbl, &groups);
     let map_pts: Vec<(usize, u32)> = coarse_post
         .map_indices
@@ -372,11 +421,20 @@ fn solve_two_stage_posterior(
         &coarse_post.order_marginals,
         &profile.short_model,
     );
+    // Segment vectors only near the coarse 1-D posterior: a vector per grid total costs ~30x.
+    let empty = vec![Vec::new(); branches.len()];
+    let p = &profile.short_model;
+    let seg_totals = refine_unit_sets(&empty, branches, &map_pts, &coarse_post.order_marginals, p);
+    let has_seg = branches
+        .iter()
+        .zip(&seg_totals)
+        .any(|(b, t)| branch_segment_states(locus, b, frags, t, p).is_some_and(|v| !v.is_empty()));
     // A dense coarse grid often gains no points: the fine pass would repeat it exactly.
-    if fine_sets == coarse_sets {
+    if fine_sets == coarse_sets && !has_seg {
         return (coarse_tbl, coarse_post);
     }
-    let fine_tbl = build_model_tables(&fine_sets, branches, frags, profile, (alloc, ref_bp));
+    let sets = (fine_sets.as_slice(), Some(seg_totals.as_slice()));
+    let fine_tbl = build_model_tables((locus, branches), sets, frags, profile, (alloc, ref_bp));
     let post = solve_by_ploidy(ploidy, &fine_tbl, &groups);
     (fine_tbl, post)
 }
@@ -463,7 +521,7 @@ pub(crate) fn genotype_short_locus(
     let (_, pirr_counts_all) = combine_paired_irrs(&cn_alloc);
     let total_pirr: u64 = pirr_counts_all.iter().sum();
     let (fine_tbl, post) = solve_two_stage_posterior(
-        job.ploidy,
+        (job.ploidy, job.locus),
         &branches,
         &frags,
         &cn_prof,
@@ -480,12 +538,14 @@ pub(crate) fn genotype_short_locus(
 
     let mut alleles = Vec::with_capacity(job.ploidy);
     for (slot, &g_idx) in post.map_indices.iter().enumerate() {
-        let branch = &branches[fine_tbl.points[g_idx].branch_idx];
+        let pt = &fine_tbl.points[g_idx];
+        let branch = &branches[pt.branch_idx];
         let ctx = (&post, &fine_tbl);
         let model = (&cn_prof.short_model, cn_prof.mean_read_len);
         let reported = reported_repcn(ctx, slot, branch, &ridge, model);
-        let mut allele =
-            materialize_short_allele(job.locus, branch, reported, &frags, &mut scratch);
+        let mut allele = materialize_short_allele(locus, branch, reported, &frags, &mut scratch);
+        let state = (pt.segments.as_deref(), pt.len_bp);
+        write_state_allele(&mut allele, locus, branch, state);
         // A supra-read allele has no sequence; its class is known when the evidence is (#26).
         let mass = post.class_mass.get(slot).copied().unwrap_or(0.0);
         allele.class_resolved |= mass >= cn_prof.short_model.class_resolved_min_mass;

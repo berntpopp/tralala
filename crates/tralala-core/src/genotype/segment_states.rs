@@ -1,21 +1,20 @@
-//! Per-segment candidate states for motif-switch catalogue loci (`DM2 (CAGG)n(CAGA)n(CCTG)n`).
+//! Per-segment candidate states for motif-switch catalogue loci (`DM2 (CAGG)n(CAGA)n(CA)n`).
 //!
 //! A total repeat count `c` is split into a segment vector; reads that complete a segment vote
-//! for its count, so the grid only holds observed per-segment values `± radius`. Not yet wired
-//! into `short.rs`: these are the tested building blocks (output-neutral).
-#![cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "WS-1C-b building blocks, wired into short.rs next"
-    )
-)]
+//! for its count, so the grid only holds observed per-segment values `± radius`. At most one
+//! segment that partial reads show longer than every vote (an expanded `SCA8` CTG) is free: it
+//! takes `c` minus the rest. Catalogue loci only, whose pack orientation is the reference `+`
+//! strand, so a 5'-anchored partial starts at segment 0.
 
 use std::collections::BTreeMap;
+use std::ops::Range;
 
+use crate::catalog::LocusSpec;
 use crate::catalog::types::CompiledSegment;
-use crate::genotype::fragment::FlankingPartialFrag;
+use crate::genotype::fragment::{ClassifiedFragments, EnclosingFrag, FlankingPartialFrag};
 use crate::genotype::params::ShortModelParams;
+use crate::genotype::short_grid::ActiveBranch;
+use crate::genotype::types::CalledAllele;
 
 /// Observed per-segment counts kept as cluster centres, by read support.
 const MAX_VALUES_PER_SEGMENT: usize = 4;
@@ -67,19 +66,25 @@ pub(crate) fn is_eligible(
         (SegShape::Repeat(a), SegShape::Repeat(b)) => a != b,
         _ => false,
     });
-    adjacent_switch && contiguity.iter().all(|&f| f >= p.segment_contiguity_min)
+    adjacent_switch
+        && shapes
+            .iter()
+            .zip(contiguity)
+            .all(|(s, &f)| !matches!(s, SegShape::Repeat(_)) || f >= p.segment_contiguity_min)
 }
 
-/// Per-segment observed complete counts with read support.
+/// Per-segment observed complete counts with read support, and the longest open count.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct SegmentEvidence {
     pub(crate) complete: Vec<BTreeMap<u32, u32>>,
+    pub(crate) open_max: Vec<u32>,
 }
 
 impl SegmentEvidence {
     pub(crate) fn new(n_segments: usize) -> Self {
         Self {
             complete: vec![BTreeMap::new(); n_segments],
+            open_max: vec![0; n_segments],
         }
     }
 
@@ -96,54 +101,111 @@ impl SegmentEvidence {
         }
     }
 
-    /// A left partial completes the segments before its last non-empty one; a right partial
-    /// completes the segments after its first non-empty one.
-    pub(crate) fn add_partial(&mut self, f: &FlankingPartialFrag) {
-        for i in complete_segments(f) {
+    /// A partial votes for the segments it closes and bounds the one it leaves open.
+    pub(crate) fn add_partial(&mut self, f: &FlankingPartialFrag, p: &ShortModelParams) {
+        let (done, open) = closed_segments(f, p.segment_min_run);
+        for i in done {
             if let Some(&c) = f.segments.get(i) {
                 self.vote(i, c);
             }
         }
+        if let Some(j) = open
+            && let (Some(m), Some(&c)) = (self.open_max.get_mut(j), f.segments.get(j))
+        {
+            *m = (*m).max(c);
+        }
+    }
+
+    /// Per segment: share of completing votes showing a run of `>= min_run` units (`FRDA`
+    /// `(GAA)n(GAAGGA)n` reads complete the second segment empty). No vote: 0.
+    pub(crate) fn contiguity(&self, min_run: u32) -> Vec<f64> {
+        self.complete
+            .iter()
+            .map(|m| {
+                let all: u32 = m.values().sum();
+                let runs: u32 = m.range(min_run..).map(|(_, &n)| n).sum();
+                if all == 0 {
+                    0.0
+                } else {
+                    f64::from(runs) / f64::from(all)
+                }
+            })
+            .collect()
     }
 }
 
-fn complete_segments(f: &FlankingPartialFrag) -> std::ops::Range<usize> {
-    let nz = |s: &&u32| **s > 0;
+/// Segments a partial completes and the one it leaves open. A run shorter than `min_run` at the
+/// open end is a clipped unit, not a segment (`DM2 [26, 4, 1]`: the read ends inside CAGA).
+fn closed_segments(f: &FlankingPartialFrag, min_run: u32) -> (Range<usize>, Option<usize>) {
+    let run = |s: &u32| *s >= min_run;
+    let n = f.segments.len();
     if f.anchored_left {
-        0..f.segments.iter().rposition(|s| nz(&s)).unwrap_or(0)
+        f.segments
+            .iter()
+            .rposition(run)
+            .map_or((0..0, None), |j| (0..j, Some(j)))
     } else {
         f.segments
             .iter()
-            .position(|s| nz(&s))
-            .map_or(0..0, |j| j + 1..f.segments.len())
+            .position(run)
+            .map_or((n..n, None), |j| (j + 1..n, Some(j)))
     }
 }
 
-/// Candidate values per segment: the (at most 4) best-supported observed counts `± radius`; a
-/// never-completed segment keeps `one_d[i]`. `None` when the state product exceeds the cap.
+/// Candidate `(total, segment vector)` states for the grid totals: observed counts `± radius`
+/// per segment, the free segment (see module docs) set to `c` minus the rest. `None` keeps the
+/// 1-D grid: more per-total states than the cap, or two free segments.
 pub(crate) fn candidate_states(
     ev: &SegmentEvidence,
-    one_d: &[(u32, u32)],
+    counted: &[bool],
+    totals: &[u32],
     p: &ShortModelParams,
-) -> Option<Vec<Vec<u32>>> {
-    let mut per_seg = Vec::with_capacity(ev.complete.len());
-    for (i, obs) in ev.complete.iter().enumerate() {
-        let vals = if obs.is_empty() {
-            let (lo, hi) = one_d.get(i).copied()?;
-            (lo..=hi).collect()
-        } else {
-            cluster_values(obs, p.segment_cluster_radius)
-        };
-        per_seg.push(vals);
+) -> Option<Vec<(u32, Vec<u32>)>> {
+    let r = p.segment_cluster_radius;
+    let free: Vec<usize> = (0..ev.complete.len())
+        .filter(|&i| {
+            let top = ev.complete[i].keys().next_back().map(|&m| m + r);
+            ev.open_max.get(i).copied().unwrap_or(0) > top.unwrap_or(0)
+        })
+        .collect();
+    if free.len() > 1
+        || free
+            .iter()
+            .any(|&j| !counted.get(j).copied().unwrap_or(false))
+    {
+        return None;
     }
+    let free = free.first().copied();
+    let mut per_seg = Vec::with_capacity(ev.complete.len());
     let mut n_states = 1_usize;
-    for v in &per_seg {
-        n_states = n_states.saturating_mul(v.len());
-        if n_states > p.segment_state_cap || v.is_empty() {
+    for (i, obs) in ev.complete.iter().enumerate() {
+        let vals = if Some(i) == free {
+            vec![0]
+        } else {
+            cluster_values(obs, r)
+        };
+        n_states = n_states.saturating_mul(vals.len());
+        if n_states > p.segment_state_cap || vals.is_empty() {
             return None;
         }
+        per_seg.push(vals);
     }
-    Some(cartesian(&per_seg))
+    let mut out = Vec::new();
+    for s in cartesian(&per_seg) {
+        let base: u32 = s.iter().zip(counted).filter(|t| *t.1).map(|t| *t.0).sum();
+        if let Some(j) = free {
+            for &c in totals {
+                if let Some(v) = c.checked_sub(base) {
+                    let mut t = s.clone();
+                    t[j] = v;
+                    out.push((c, t));
+                }
+            }
+        } else if totals.contains(&base) {
+            out.push((base, s));
+        }
+    }
+    Some(out)
 }
 
 fn cluster_values(obs: &BTreeMap<u32, u32>, radius: u32) -> Vec<u32> {
@@ -176,6 +238,102 @@ fn cartesian(per_seg: &[Vec<u32>]) -> Vec<Vec<u32>> {
     acc
 }
 
+fn votes(e: &EnclosingFrag, b_idx: usize, n: usize, p: &ShortModelParams) -> bool {
+    let d = &e.best_decomp;
+    d.branch_idx == b_idx && d.segment_counts.len() == n && d.purity >= p.segment_purity_min
+}
+
+/// `(total, segment vector, length bp)` grid states of an eligible branch; `None` keeps 1-D.
+pub(crate) fn branch_segment_states(
+    locus: &LocusSpec,
+    branch: &ActiveBranch,
+    frags: &ClassifiedFragments,
+    totals: &[u32],
+    p: &ShortModelParams,
+) -> Option<Vec<(u32, Vec<u32>, u32)>> {
+    let b_idx = branch.branch_idx?;
+    let cb = locus.branches.get(b_idx)?;
+    let shapes = shapes_from_segments(&cb.segments);
+    let n = shapes.len();
+    let mut ev = SegmentEvidence::new(n);
+    for e in frags.enclosing.iter().filter(|e| votes(e, b_idx, n, p)) {
+        ev.add_enclosing(&e.best_decomp.segment_counts);
+    }
+    for f in &frags.flanking_partials {
+        if f.branch_id == branch.branch_id && f.segments.len() == n {
+            ev.add_partial(f, p);
+        }
+    }
+    let contiguity = ev.contiguity(p.segment_min_run);
+    if !is_eligible(&shapes, locus.pack_gene.is_none(), &contiguity, p) {
+        return None;
+    }
+    let states = candidate_states(&ev, &cb.counted_mask, totals, p)?;
+    Some(
+        states
+            .into_iter()
+            .map(|(c, s)| {
+                let len = state_len_bp(&cb.segments, &s);
+                (c, s, len)
+            })
+            .collect(),
+    )
+}
+
+fn state_len_bp(segs: &[CompiledSegment], state: &[u32]) -> u32 {
+    let lit = |s: &[u8]| u32::try_from(s.len()).unwrap_or(0);
+    segs.iter()
+        .zip(state)
+        .map(|(seg, &v)| match seg {
+            CompiledSegment::Repeat { units, .. } => {
+                v.saturating_mul(units.first().map_or(0, |u| lit(&u.seq)))
+            }
+            CompiledSegment::Fixed { seq, .. } => lit(seq),
+            CompiledSegment::Choice { options, .. } => {
+                options.iter().map(|o| lit(&o.0)).max().unwrap_or(0)
+            }
+            _ => 0,
+        })
+        .fold(0, u32::saturating_add)
+}
+
+/// Writes a segment-vector MAP state as per-motif counts and its exact length, unless a read
+/// consensus already gave the allele its sequence or the reported count moved off the state.
+pub(crate) fn write_state_allele(
+    allele: &mut CalledAllele,
+    locus: &LocusSpec,
+    branch: &ActiveBranch,
+    (state, len_bp): (Option<&[u32]>, u32),
+) {
+    let Some((cb, state)) = branch
+        .branch_idx
+        .and_then(|i| locus.branches.get(i))
+        .zip(state)
+    else {
+        return;
+    };
+    let total: u32 = state
+        .iter()
+        .zip(&cb.counted_mask)
+        .filter(|t| *t.1)
+        .map(|t| *t.0)
+        .sum();
+    if allele.alt_seq.is_some() || total != allele.repcn {
+        return;
+    }
+    let mut mc = vec![0_u32; locus.motifs_ref_oriented.len()];
+    for (seg, &v) in cb.segments.iter().zip(state) {
+        if let CompiledSegment::Repeat { units, .. } = seg
+            && let Some(u) = units.first()
+            && let Some(slot) = locus.motifs_ref_oriented.iter().position(|m| *m == u.seq)
+        {
+            mc[slot] += v;
+        }
+    }
+    allele.motif_counts = mc;
+    allele.allele_bp = len_bp;
+}
+
 /// Enclosing-read factor: product of per-segment stutter weights `stutter(obs, truth)`.
 pub(crate) fn enclosing_state_factor(
     obs: &[u32],
@@ -188,26 +346,38 @@ pub(crate) fn enclosing_state_factor(
         .product()
 }
 
-/// Partial-read factor: stutter on each completed segment, partial-step rule on the open one.
-pub(crate) fn partial_state_factor(
-    f: &FlankingPartialFrag,
-    state: &[u32],
+/// [`enclosing_state_factor`] of a read that votes on branch `b_idx`, else 1.
+pub(crate) fn enclosing_factor(
+    e: &EnclosingFrag,
+    (b_idx, state): (usize, &[u32]),
     stutter: &dyn Fn(u32, u32) -> f64,
     p: &ShortModelParams,
 ) -> f64 {
-    let done = complete_segments(f);
-    let open = if f.anchored_left {
-        done.end
+    if votes(e, b_idx, state.len(), p) {
+        enclosing_state_factor(&e.best_decomp.segment_counts, state, stutter)
     } else {
-        done.start.saturating_sub(1)
-    };
+        1.0
+    }
+}
+
+/// Partial-read factor: stutter on each completed segment, partial-step rule on the open one.
+/// 1 for a read decomposed on another branch.
+pub(crate) fn partial_state_factor(
+    f: &FlankingPartialFrag,
+    (branch_id, state): (&str, &[u32]),
+    stutter: &dyn Fn(u32, u32) -> f64,
+    p: &ShortModelParams,
+) -> f64 {
+    if f.branch_id != branch_id || f.segments.len() != state.len() {
+        return 1.0;
+    }
+    let (done, open) = closed_segments(f, p.segment_min_run);
     let mut factor = 1.0;
     for i in done {
-        if let (Some(&o), Some(&t)) = (f.segments.get(i), state.get(i)) {
-            factor *= stutter(o, t);
-        }
+        factor *= stutter(f.segments[i], state[i]);
     }
-    if let (Some(&need), Some(&have)) = (f.segments.get(open), state.get(open)) {
+    if let Some(j) = open {
+        let (need, have) = (f.segments[j], state[j]);
         factor *= if have >= need {
             1.0
         } else if have + 1 >= need {

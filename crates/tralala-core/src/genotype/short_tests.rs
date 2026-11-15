@@ -11,6 +11,7 @@ fn point(repcn: u32, branch_idx: usize) -> GridPoint {
         big_lambda: 3.0,
         frag_rates: vec![0.1; 3],
         motif_mu_irr: Vec::new(),
+        segments: None,
     }
 }
 
@@ -100,13 +101,20 @@ fn mixed_unit_partial_bound_is_in_bp() {
         segments: Vec::new(),
         anchored_left: true,
     };
-    let fits = super::flanking_partial_point_rate(&part, 35, &branch, &prof);
-    let too_short = super::flanking_partial_point_rate(&part, 30, &branch, &prof);
+    let rate = |c: u32| {
+        super::flanking_partial_point_rate(
+            &part,
+            (c, branch.len_bp(c).unwrap_or(0)),
+            &branch,
+            &prof,
+        )
+    };
+    let (fits, too_short) = (rate(35), rate(30));
     assert!(
         fits > 10.0 * too_short,
         "fits {fits} vs too_short {too_short}"
     );
-    assert!((fits - super::flanking_partial_point_rate(&part, 48, &branch, &prof)).abs() < 1e-12);
+    assert!((fits - rate(48)).abs() < 1e-12);
 }
 
 /// C9orf72 reseq2: a 151 bp read is 5 bp of repeat-like flank + the 144 bp allele + 2 bp flank,
