@@ -110,6 +110,14 @@ pub struct ShortModelParams {
     // --- Fragment classification ------------------------------------------------------------
     /// Decomposition purity a flanking partial needs (`0.75`).
     pub partial_min_purity: f64,
+    /// Share of reads showing a motif-switch segment that must show it uninterrupted (`0.80`).
+    pub segment_contiguity_min: f64,
+    /// Decomposition purity a read needs to vote for a per-segment state (`0.85`).
+    pub segment_purity_min: f64,
+    /// Per-segment candidate states beyond this product fall back to the 1-D grid (`400`).
+    pub segment_state_cap: usize,
+    /// Observed per-segment counts are expanded by `±` this many units (`1`).
+    pub segment_cluster_radius: u32,
     /// Enclosing-read purity that informs an uncounted segment's modal length (`0.80`).
     pub uncounted_min_purity: f64,
     /// Purity of the in-repeat mate of an anchored `IRR` (`0.80`). Locus classification only: the
@@ -233,6 +241,10 @@ impl Default for ShortModelParams {
             split_literal_bp: 20,
             purity_phase_window_bp: 150,
             partial_min_purity: 0.75,
+            segment_contiguity_min: 0.80,
+            segment_purity_min: 0.85,
+            segment_state_cap: 400,
+            segment_cluster_radius: 1,
             uncounted_min_purity: 0.80,
             anchored_irr_min_purity: 0.80,
             single_irr_min_purity: 0.88,
@@ -284,7 +296,7 @@ impl ShortModelParams {
     }
 
     /// Fields that are probabilities or purities, by name.
-    fn probabilities(&self) -> [(&'static str, f64); 29] {
+    fn probabilities(&self) -> [(&'static str, f64); 31] {
         [
             ("boundary_probe_max_err", self.boundary_probe_max_err),
             (
@@ -314,6 +326,8 @@ impl ShortModelParams {
             ("median_min_map_mass", self.median_min_map_mass),
             ("class_resolved_min_mass", self.class_resolved_min_mass),
             ("partial_min_purity", self.partial_min_purity),
+            ("segment_contiguity_min", self.segment_contiguity_min),
+            ("segment_purity_min", self.segment_purity_min),
             ("uncounted_min_purity", self.uncounted_min_purity),
             ("anchored_irr_min_purity", self.anchored_irr_min_purity),
             ("single_irr_min_purity", self.single_irr_min_purity),
@@ -353,6 +367,7 @@ impl ShortModelParams {
             ),
             ("gamma_poisson_phi > 0", self.gamma_poisson_phi > 0.0),
             ("triploid_top_k > 0", self.triploid_top_k > 0),
+            ("segment_state_cap > 0", self.segment_state_cap > 0),
             ("seed_anchor_bp > 0", self.seed_anchor_bp > 0),
             (
                 "purity_phase_window_bp > 0",

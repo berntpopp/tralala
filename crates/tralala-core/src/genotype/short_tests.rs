@@ -96,6 +96,8 @@ fn mixed_unit_partial_bound_is_in_bp() {
         overhang_bp: 139,
         mapq: 60,
         branch_id: "b".to_owned(),
+        segments: Vec::new(),
+        anchored_left: true,
     };
     let fits = super::flanking_partial_point_rate(&part, 35, &branch, &prof);
     let too_short = super::flanking_partial_point_rate(&part, 30, &branch, &prof);
