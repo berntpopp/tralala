@@ -286,3 +286,4 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
   - fullrun exact 25/51; c2b_regress unmarked net 15 units better than C2B2.
   - Loses the C2B2 HTT 40 fix (30x/60x 132) and SCA37 gains (multi-segment).
 - 2026-11-15: WS-4A (c090b7b) review: depth counting duplicates inflates rho for deduplicated spanning/partial reads (alleles of 150–400 bp pushed longer, ≈ (k−1)·16 bp). Fix in progress: dup_scale applied only to in-repeat rate terms, purity checked before alignment, long reads excluded, optical IRR dedup deleted for consistency.
+- 2026-11-16: lrfd (flank-deletion stressor) per case, R26 → R27: right-flank deletions recovered on HiFi and ONT (FXN right25/50 9/9 → 9/99); LEFT-flank deletions missed on HiFi (FXN left25/50 9/99 → 9/9; C9 left 2/92 → 2/2, 5/92 → 5/5); ONT left mostly recovered (C9 4/93, 2/94; SCA27B 449/450). Same in pack mode, so shared code → WS-LR-2. (Slurm had held R27's last 15 lrfd tasks; released by the sim.)
