@@ -517,7 +517,11 @@ pub(crate) fn locate_read_anchors(
     ref_ctx: &LocusRefContext,
 ) -> ReadAnchorHit {
     let fwd = anchor_single_orientation(&read.seq, read, locus, ref_ctx);
-    if fwd.0.is_some() || fwd.1.is_some() || !read.is_unmapped() {
+    // A rescued mate placed off the window may sit on the opposite strand (FXN GAA on a TTC tract).
+    // ponytail: coordinates only; a mate on another contig inside these coordinates skips the rc try.
+    let in_window = read.pos0 < i64::try_from(ref_ctx.win_end0).unwrap_or(i64::MAX)
+        && read.end0 > i64::try_from(ref_ctx.win_start0).unwrap_or(0);
+    if fwd.0.is_some() || fwd.1.is_some() || (!read.is_unmapped() && in_window) {
         return anchor_hit_from_state(read.seq.clone(), read.qual.clone(), fwd);
     }
     let rc_seq = revcomp_bytes(&read.seq);
@@ -557,7 +561,10 @@ fn find_unique_suffix_prefix_overlap(
         .any(|&(ov, mism)| ov.abs_diff(best_ov) >= 2 && mism <= best_mism + 2 && mism * 12 <= ov);
 
     if has_periodic_alias {
-        expected_ov.filter(|&exp| exp.abs_diff(best_ov) <= 2)
+        // The reference placement only disambiguates; the merge uses the sequence overlap.
+        expected_ov
+            .filter(|&exp| exp.abs_diff(best_ov) <= 2)
+            .map(|_| best_ov)
     } else {
         Some(best_ov)
     }

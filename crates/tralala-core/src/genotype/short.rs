@@ -19,6 +19,9 @@ use crate::repeat_mut::evaluate_short_locus_mut;
 const GAMMA_POISSON_PHI: f64 = 0.04;
 const IRR_BG_EPS0: f64 = 0.05;
 const MIN_ANCHOR_BP: usize = 10;
+/// Soft floor on alleles shorter than a read's observed repeat bases (design §4.5 D1): a
+/// mis-anchored far flank (Illumina 3' errors) must not rule the true allele out.
+const SHORT_FLOOR_EPS: f64 = 0.05;
 
 /// Allocated external `PairedIrr` counts and capture efficiency for one locus (`Opus C5, M3`).
 #[derive(Debug, Clone, Default)]
@@ -93,11 +96,13 @@ fn spanning_point_rate(
     profile: &SampleProfile,
     locus_ref_bp: i64,
 ) -> f64 {
-    if len_bp + 6 < f.min_repeat_bp {
-        return 1e-11;
-    }
     let implied_x = f.obs_ref_span + i64::from(len_bp) - locus_ref_bp;
-    profile.rho * profile.insert_prob(implied_x)
+    let floor = if len_bp + 6 < f.min_repeat_bp {
+        SHORT_FLOOR_EPS
+    } else {
+        1.0
+    };
+    floor * profile.rho * profile.insert_prob(implied_x)
 }
 
 fn flanking_partial_point_rate(
@@ -116,8 +121,7 @@ fn flanking_partial_point_rate(
     } else if repcn + 1 == f.min_units {
         0.45 * 2.0 * profile.rho * branch_pen
     } else {
-        let diff = i32::try_from((f.min_units - repcn).min(12)).unwrap_or(12);
-        2.0 * profile.rho * branch_pen * 0.02 * 0.15_f64.powi(diff)
+        2.0 * profile.rho * branch_pen * SHORT_FLOOR_EPS
     }
 }
 
@@ -131,7 +135,7 @@ fn anchored_irr_point_rate(
         return 1e-9;
     }
     let anchor_pad = u32::try_from(MIN_ANCHOR_BP.saturating_sub(1)).unwrap_or(9);
-    let lo = (f.anchor_dist_bp.saturating_add(f.irr_read_len)) as usize;
+    let lo = (f.anchor_dist_bp.saturating_add(f.irr_repeat_bp)) as usize;
     let hi = (f
         .anchor_dist_bp
         .saturating_add(len_bp)
@@ -183,8 +187,7 @@ fn combine_paired_irrs(
 ) -> (Vec<Vec<u8>>, Vec<u64>) {
     let has_expansion_anchor = !frags.anchored_irrs.is_empty()
         || frags.enclosing.len() < 2
-        || frags.flanking_partials.iter().any(|p| p.overhang_bp >= 75)
-        || !frags.spanning_pairs.is_empty();
+        || frags.flanking_partials.iter().any(|p| p.overhang_bp >= 75);
 
     let mut map: BTreeMap<Vec<u8>, u64> = BTreeMap::new();
     if has_expansion_anchor {
@@ -504,7 +507,8 @@ fn build_supra_ridge_summary(
     let (s_lo, s_hi) = hpd_95_interval(sum_marg, sum_est);
     let (m0_lo, _) = hpd_95_interval(&post.order_marginals[0], pt0.repcn);
     let b0 = &branches[pt0.branch_idx];
-    let fixed_bp = f64::from(b0.uncounted_bp.saturating_add(b0.counted_fixed_bp));
+    let fixed_bp =
+        f64::from(b0.uncounted_bp.saturating_add(b0.counted_fixed_bp)) + f64::from(b0.bp_offset);
     let ridge_u = b0.min_counted_units.saturating_add(f64_to_u32_clamped(
         (ridge_cut - fixed_bp).max(0.0) / u32_to_f64(b0.unit_bp.max(1)),
     ));
@@ -664,6 +668,10 @@ pub(crate) fn genotype_short_locus(
         ));
     }
     sort_coupled_alleles(&mut alleles);
+    let second =
+        (alleles.len() == 2 && alleles[0].repcn != alleles[1].repcn).then(|| alleles[1].repcn);
+    let low_support =
+        post.gq <= 5 && total_pirr == 0 && second.is_some_and(|c| !frags.supports_units(c));
 
     let rmut = evaluate_short_locus_mut(
         job.locus,
@@ -677,5 +685,6 @@ pub(crate) fn genotype_short_locus(
     call.sum_repcn_ci = ridge.sum_repcn_ci;
     call.both_alleles_ge = ridge.both_alleles_ge;
     call.capture_lower_bound = ridge.capture_lb;
+    call.low_support = low_support;
     call
 }
