@@ -93,7 +93,13 @@ fn point_frag_rates(
     let b_idx = branch.branch_idx.unwrap_or(usize::MAX);
     let mut frag_rates = Vec::with_capacity(frags.local_count());
     for e in &frags.enclosing {
-        let f = seg.map_or(1.0, |s| enclosing_factor(e, (b_idx, s), &stutter, p));
+        // A voting read's stutter is the per-segment product: replace the total's, not add to it.
+        let total =
+            |(o, _): (u32, f64)| stutter_weight(o, c, branch.min_counted_units, profile.pcr, p);
+        let f = seg
+            .and_then(|s| enclosing_factor(e, (b_idx, s), &stutter, p))
+            .zip(e.branch_decomps.get(b_idx).copied().flatten())
+            .map_or(1.0, |(k, d)| k / total(d).max(f64::MIN_POSITIVE));
         frag_rates.push(enclosing_point_rate(e, (c, len_bp), branch, profile, l_ref_i) * f);
     }
     for s in &frags.spanning_pairs {
@@ -157,10 +163,13 @@ fn build_single_grid_point(
     }
 }
 
-/// `seg_totals`: per-branch totals offered as segment vectors on eligible branches (fine pass).
+/// `(total, segment vector, length bp)` states of an eligible branch, `None` for 1-D.
+type SegStates = Option<Vec<(u32, Vec<u32>, u32)>>;
+
+/// `seg_states`: per-branch segment-vector states replacing the 1-D totals (fine pass).
 fn build_model_tables(
-    (locus, branches): (&LocusSpec, &[ActiveBranch]),
-    (unit_sets, seg_totals): (&[Vec<u32>], Option<&[Vec<u32>]>),
+    branches: &[ActiveBranch],
+    (unit_sets, seg_states): (&[Vec<u32>], Option<&[SegStates]>),
     frags: &ClassifiedFragments,
     profile: &SampleProfile,
     irr_env: (&AllocatedIrrEvidence, u64),
@@ -178,15 +187,17 @@ fn build_model_tables(
     let mut points = Vec::new();
     for (b_i, branch) in branches.iter().enumerate() {
         let totals = &unit_sets[b_i];
-        let seg = seg_totals.and_then(|t| {
-            branch_segment_states(locus, branch, frags, &t[b_i], &profile.short_model)
-        });
+        let seg = seg_states.and_then(|t| t.get(b_i)).and_then(Option::as_ref);
         let states: Vec<(u32, Option<Vec<u32>>, u32)> = seg.map_or_else(
             || {
                 let one_d = |&c: &u32| branch.len_bp(c).map(|len| (c, None, len));
                 totals.iter().filter_map(one_d).collect()
             },
-            |v| v.into_iter().map(|(c, s, len)| (c, Some(s), len)).collect(),
+            |v| {
+                v.iter()
+                    .map(|(c, s, len)| (*c, Some(s.clone()), *len))
+                    .collect()
+            },
         );
         for (c, seg, len_bp) in states {
             points.push(build_single_grid_point(
@@ -383,7 +394,7 @@ fn solve_two_stage_posterior(
         })
         .collect();
     let coarse_tbl = build_model_tables(
-        (locus, branches),
+        branches,
         (&coarse_sets, None),
         frags,
         profile,
@@ -411,16 +422,17 @@ fn solve_two_stage_posterior(
     let empty = vec![Vec::new(); branches.len()];
     let p = &profile.short_model;
     let seg_totals = refine_unit_sets(&empty, branches, &map_pts, &coarse_post.order_marginals, p);
-    let has_seg = branches
+    let seg_states: Vec<SegStates> = branches
         .iter()
         .zip(&seg_totals)
-        .any(|(b, t)| branch_segment_states(locus, b, frags, t, p).is_some_and(|v| !v.is_empty()));
+        .map(|(b, t)| branch_segment_states(locus, b, frags, t, p).filter(|v| !v.is_empty()))
+        .collect();
     // A dense coarse grid often gains no points: the fine pass would repeat it exactly.
-    if fine_sets == coarse_sets && !has_seg {
+    if fine_sets == coarse_sets && seg_states.iter().all(Option::is_none) {
         return (coarse_tbl, coarse_post);
     }
-    let sets = (fine_sets.as_slice(), Some(seg_totals.as_slice()));
-    let fine_tbl = build_model_tables((locus, branches), sets, frags, profile, (alloc, ref_bp));
+    let sets = (fine_sets.as_slice(), Some(seg_states.as_slice()));
+    let fine_tbl = build_model_tables(branches, sets, frags, profile, (alloc, ref_bp));
     let post = solve_by_ploidy(ploidy, &fine_tbl, &groups);
     (fine_tbl, post)
 }
