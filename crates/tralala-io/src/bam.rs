@@ -1,4 +1,4 @@
-//! Binary `BAM\x01` header & record decoder, `Casava` optical parser, and indexed/stream readers.
+//! Binary `BAM\x01` header & record decoder and indexed/stream readers.
 
 mod aux;
 mod reader;
@@ -301,76 +301,6 @@ impl CigarOp {
     }
 }
 
-/// Parsed Illumina / `Casava` 7-field patterned-flowcell optical coordinates.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct FlowcellCoords {
-    /// Flowcell lane number.
-    pub lane: u16,
-    /// Tile identifier.
-    pub tile: u32,
-    /// Pixel X coordinate on tile.
-    pub x: u32,
-    /// Pixel Y coordinate on tile.
-    pub y: u32,
-}
-
-impl FlowcellCoords {
-    /// Returns squared Euclidean pixel distance when `self` and `other` share `(lane, tile)`.
-    #[inline]
-    #[must_use]
-    pub const fn distance_sq(&self, other: &Self) -> Option<u64> {
-        if self.lane != other.lane || self.tile != other.tile {
-            return None;
-        }
-        let dx = self.x.abs_diff(other.x) as u64;
-        let dy = self.y.abs_diff(other.y) as u64;
-        Some(dx * dx + dy * dy)
-    }
-}
-
-/// Zero-allocation strict 7-field `Casava` `inst:run:fc:lane:tile:x:y` parser (`Opus M5` & `M6`).
-///
-/// Rejects `tll:` simulator `QNAME`s and requires non-empty prefix fields plus strictly
-/// numeric `lane`, `tile`, `x`, and `y` fields.
-#[must_use]
-pub fn parse_illumina_coords(qname: &[u8]) -> Option<FlowcellCoords> {
-    if qname.starts_with(b"tll:") {
-        return None;
-    }
-    let mut fields: [&[u8]; 7] = [&[]; 7];
-    let mut count = 0_usize;
-    for part in qname.split(|&b| b == b':') {
-        if part.is_empty() || count >= 7 {
-            return None;
-        }
-        fields[count] = part;
-        count += 1;
-    }
-    if count != 7 {
-        return None;
-    }
-    let lane_u32 = parse_strict_u32(fields[3])?;
-    let lane = u16::try_from(lane_u32).ok()?;
-    let tile = parse_strict_u32(fields[4])?;
-    let x = parse_strict_u32(fields[5])?;
-    let y = parse_strict_u32(fields[6])?;
-    Some(FlowcellCoords { lane, tile, x, y })
-}
-
-fn parse_strict_u32(bytes: &[u8]) -> Option<u32> {
-    if bytes.is_empty() {
-        return None;
-    }
-    let mut acc = 0_u32;
-    for &b in bytes {
-        if !b.is_ascii_digit() {
-            return None;
-        }
-        acc = acc.checked_mul(10)?.checked_add(u32::from(b - b'0'))?;
-    }
-    Some(acc)
-}
-
 /// Decoded `BAM` alignment record with reusable heap buffers.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct BamRecord {
@@ -447,13 +377,6 @@ impl BamRecord {
             return false;
         };
         rid == ref_id && p0 < end && self.reference_end0() > start0
-    }
-
-    /// Parses Illumina patterned-flowcell coordinates from `self.qname`, if formatted as `Casava`.
-    #[inline]
-    #[must_use]
-    pub fn illumina_coords(&self) -> Option<FlowcellCoords> {
-        parse_illumina_coords(&self.qname)
     }
 
     /// `0x1`: template having multiple segments in sequencing.
@@ -650,32 +573,6 @@ pub(crate) fn le_i32(buf: &[u8], offset: usize) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn parses_strict_casava_flowcell_coords_and_ignores_simulator_qnames() {
-        let valid = parse_illumina_coords(b"LH00120:88:22G77LT3:2:1101:14520:28910").unwrap();
-        assert_eq!(
-            valid,
-            FlowcellCoords {
-                lane: 2,
-                tile: 1101,
-                x: 14_520,
-                y: 28_910,
-            }
-        );
-        let dup = FlowcellCoords {
-            lane: 2,
-            tile: 1101,
-            x: 14_530,
-            y: 28_910,
-        };
-        assert_eq!(valid.distance_sq(&dup), Some(100));
-
-        assert!(parse_illumina_coords(b"tll:sim:fc:1:1101:100:200").is_none());
-        assert!(parse_illumina_coords(b"m64011_190830/123/ccs").is_none());
-        assert!(parse_illumina_coords(b"A:B:C:1:1101:100x:200").is_none());
-        assert!(parse_illumina_coords(b"A:B:C:1:1101:100:200:EXTRA").is_none());
-    }
 
     #[test]
     fn reference_end0_retains_span_one_for_unmapped_placed_irr_mate() {

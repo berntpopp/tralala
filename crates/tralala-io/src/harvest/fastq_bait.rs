@@ -8,7 +8,6 @@ use tralala_core::catalog::LocusSpec;
 use tralala_core::genotype::{GlobalIrrPool, LocusRefContext, RawReadRecord};
 use tralala_core::seq::{for_each_canonical_kmer, revcomp_bytes};
 
-use crate::bam::parse_illumina_coords;
 use crate::error::IoError;
 use crate::fastq::{FastqReader, FastqRecordView, PairedFastqReader};
 use crate::harvest::sink::{
@@ -384,14 +383,6 @@ fn fastq_view_to_raw(
     base_flag: u16,
     (index, locus): (&GlobalFastqBaitIndex, usize),
 ) -> RawReadRecord {
-    let coords = parse_illumina_coords(view.qname).map(|fc| {
-        (
-            u32::from(fc.lane),
-            fc.tile,
-            i64::from(fc.x),
-            i64::from(fc.y),
-        )
-    });
     if let Some((pos0, is_rc)) = infer_flank_placement(view.seq, index, locus)
         && pos0 >= 0
     {
@@ -420,7 +411,6 @@ fn fastq_view_to_raw(
             next_pos0: -1,
             tlen: 0,
             cigar_ops: vec![len_u32 << 4],
-            illumina_coords: coords,
             ..RawReadRecord::default()
         };
     }
@@ -437,7 +427,6 @@ fn fastq_view_to_raw(
         next_ref_id: -1,
         next_pos0: -1,
         tlen: 0,
-        illumina_coords: coords,
         ..RawReadRecord::default()
     }
 }

@@ -288,11 +288,11 @@ fn outer_pair_ref_span(r1: &RawReadRecord, r2: &RawReadRecord) -> Option<i64> {
 
 pub(super) struct ClassifyEnv<'a> {
     pub(super) locus: &'a LocusSpec,
-    pub(super) ref_ctx: &'a LocusRefContext,
+    ref_ctx: &'a LocusRefContext,
     max_ins: u64,
-    pub(super) unit_kmers: Option<UnitKmers>,
+    unit_kmers: Option<UnitKmers>,
     pub(super) p: ShortModelParams,
-    pub(super) memo: FlankRepeatMemo,
+    memo: FlankRepeatMemo,
 }
 
 impl ClassifyEnv<'_> {
@@ -583,7 +583,6 @@ pub(crate) fn reconcile_and_classify_short_capped(
             by_qname.entry(r.qname.as_slice()).or_default().push(r);
         }
     }
-    by_qname.retain(|_, grp| super::background::drop_duplicates(grp, profile.assay, &env));
     let total_grp = by_qname.len();
     let mut sink = ClassifySink {
         frags: ClassifiedFragments::default(),
@@ -608,11 +607,10 @@ pub(crate) fn reconcile_and_classify_short_capped(
         {
             continue;
         }
-        if grp.len() >= 2 {
-            classify_pair_records((grp[0], grp[1]), &env, scratch, &mut sink);
-        } else if let Some(single) = grp.first() {
-            classify_single_record(single, &env, scratch, &mut sink);
-        }
+        let dup = !grp
+            .iter()
+            .all(|r| SampleProfile::should_retain_read(r, profile.assay));
+        classify_template(&grp, dup, (&env, scratch), &mut sink);
     }
     // No optical dedup: depth counts optical copies too; the qname set counts a template once.
     for irr in sink.pending_irrs {
@@ -625,6 +623,33 @@ pub(crate) fn reconcile_and_classify_short_capped(
         1.0
     };
     (sink.frags, ratio)
+}
+
+/// Classifies one template; a `dup` (filtered `0x400`) template keeps only in-repeat classes: markdup
+/// keys on coordinates, degenerate for in-repeat reads bwa parks on one tract, so it flags genuine ones.
+fn classify_template(
+    grp: &[&RawReadRecord],
+    dup: bool,
+    (env, scratch): (&ClassifyEnv<'_>, &mut DecompScratch),
+    sink: &mut ClassifySink,
+) {
+    let f = &sink.frags;
+    let lens = (
+        f.enclosing.len(),
+        f.spanning_pairs.len(),
+        f.flanking_partials.len(),
+    );
+    if grp.len() >= 2 {
+        classify_pair_records((grp[0], grp[1]), env, scratch, sink);
+    } else if let Some(single) = grp.first() {
+        classify_single_record(single, env, scratch, sink);
+    }
+    if dup {
+        let f = &mut sink.frags;
+        f.enclosing.truncate(lens.0);
+        f.spanning_pairs.truncate(lens.1);
+        f.flanking_partials.truncate(lens.2);
+    }
 }
 
 /// Scales `SampleProfile` depth/rho and allocated global IRRs to match `thin_ratio`.

@@ -218,6 +218,8 @@ pub struct ShortModelParams {
     pub refine_mode_radius: u32,
     /// Marginal mass of a mode densified by the fine pass (`0.01`).
     pub refine_mode_min_mass: f64,
+    /// `0x400` fraction of primary reads above which `--pcr auto` WGS is treated as PCR (`0.12`).
+    pub pcr_dup_fraction_min: f64,
     /// Units kept dense around each MAP state after thinning (`3`).
     pub refine_final_radius: u32,
     // --- Shared-motif IRR pool ----------------------------------------------------------------
@@ -320,6 +322,7 @@ impl Default for ShortModelParams {
             refine_map_radius: 15,
             refine_mode_radius: 5,
             refine_mode_min_mass: 0.01,
+            pcr_dup_fraction_min: 0.12,
             refine_final_radius: 3,
             shared_pool_max_iters: 8,
         }
@@ -338,7 +341,7 @@ impl ShortModelParams {
     }
 
     /// Fields that are probabilities or purities, by name.
-    fn probabilities(&self) -> [(&'static str, f64); 34] {
+    fn probabilities(&self) -> [(&'static str, f64); 35] {
         [
             ("boundary_probe_max_err", self.boundary_probe_max_err),
             (
@@ -383,6 +386,7 @@ impl ShortModelParams {
                 self.overflow_gap_min_decomp_purity,
             ),
             ("refine_mode_min_mass", self.refine_mode_min_mass),
+            ("pcr_dup_fraction_min", self.pcr_dup_fraction_min),
         ]
     }
 

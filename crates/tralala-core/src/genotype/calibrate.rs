@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use crate::catalog::LocusSpec;
 use crate::genotype::flank_depth::{
-    compute_flank_depth_and_coverage, estimate_gc_ratio, short_read_dup_scale,
+    compute_flank_depth_and_coverage, dup_scale_of, estimate_gc_ratio,
 };
 use crate::genotype::insert_kde::adaptive_kde;
 use crate::genotype::params::ShortModelParams;
@@ -168,7 +168,8 @@ fn detect_assay_mode(
     }
 }
 
-fn detect_pcr_mode(reads: &[RawReadRecord], assay: AssayMode, requested: PcrMode) -> PcrMode {
+fn detect_pcr_mode(reads: &[RawReadRecord], assay: AssayMode, cfg: &GenotypeConfig) -> PcrMode {
+    let requested = cfg.pcr;
     if requested != PcrMode::Auto {
         return requested;
     }
@@ -181,7 +182,10 @@ fn detect_pcr_mode(reads: &[RawReadRecord], assay: AssayMode, requested: PcrMode
                 .filter(|r| !r.is_secondary() && !r.is_supplementary() && !r.is_qc_fail())
                 .collect();
             let dup = primary.iter().filter(|r| r.is_duplicate()).count();
-            if !primary.is_empty() && usize_to_f64(dup) / usize_to_f64(primary.len()) > 0.12 {
+            if !primary.is_empty()
+                && usize_to_f64(dup) / usize_to_f64(primary.len())
+                    > cfg.short_model.pcr_dup_fraction_min
+            {
                 PcrMode::Pcr
             } else {
                 PcrMode::PcrFree
@@ -336,7 +340,7 @@ impl SampleProfile {
     ) -> Self {
         let tech = detect_tech_mode(reads, cfg.tech);
         let assay = detect_assay_mode(reads, locus, tech, cfg);
-        let pcr = detect_pcr_mode(reads, assay, cfg.pcr);
+        let pcr = detect_pcr_mode(reads, assay, cfg);
 
         let retained: Vec<&RawReadRecord> = reads
             .iter()
@@ -371,7 +375,7 @@ impl SampleProfile {
 
         let (depth_vec, mut flank_depth, _) =
             compute_flank_depth_and_coverage(&retained, locus, ref_ctx, ins.f99);
-        let dup_scale = short_read_dup_scale(reads, (locus, ref_ctx), (tech, ins.f99), flank_depth);
+        let dup_scale = dup_scale_of(reads, (locus, ref_ctx), (tech, assay, ins.f99), flank_depth);
         if retained.iter().all(|r| r.is_unmapped() || r.pos0 < 0) && !retained.is_empty() {
             // Alignment-free FASTQ mode fallback: estimate depth from read bp over window span.
             let total_bp: usize = retained.iter().map(|r| r.seq.len()).sum();
