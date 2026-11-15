@@ -5,8 +5,8 @@
 
 use tralala_core::catalog::{LocusSpec, parse_trgt_catalog};
 use tralala_core::genotype::{
-    GenotypeConfig, GlobalIrrPool, LocusHarvestInput, LocusRefContext, RawReadRecord,
-    deconvolve_global_irr_pool, genotype_locus,
+    AssayMode, GenotypeConfig, GlobalIrrPool, LocusHarvestInput, LocusRefContext, RawReadRecord,
+    SampleProfile, deconvolve_global_irr_pool, genotype_locus,
 };
 use tralala_core::rng::RngStream;
 use tralala_core::seq::canonical_motif;
@@ -91,7 +91,13 @@ fn tile(reads: &mut Vec<RawReadRecord>, hap: &[u8], units: usize, tag: &str) -> 
     pure_pairs
 }
 
-fn locus(id: &str, seed: u64) -> Result<(LocusSpec, LocusRefContext, [Vec<u8>; 2]), String> {
+type Locus = (LocusSpec, LocusRefContext, [Vec<u8>; 2]);
+
+fn locus(id: &str, seed: u64) -> Result<Locus, String> {
+    locus_on("chr1", id, seed)
+}
+
+fn locus_on(chrom: &str, id: &str, seed: u64) -> Result<Locus, String> {
     let mut rng = RngStream::new(seed, "SHARED_POOL_FLANK");
     let mut flank = || -> Vec<u8> {
         (0..FLANK)
@@ -100,7 +106,7 @@ fn locus(id: &str, seed: u64) -> Result<(LocusSpec, LocusRefContext, [Vec<u8>; 2
     };
     let (lf, rf) = (flank(), flank());
     let bed = format!(
-        "chr1\t{FLANK}\t{}\tID={id};MOTIFS=CAG;STRUC=(CAG)n\n",
+        "{chrom}\t{FLANK}\t{}\tID={id};MOTIFS=CAG;STRUC=(CAG)n\n",
         FLANK + 60
     );
     let spec = parse_trgt_catalog(&bed)
@@ -170,5 +176,94 @@ fn shared_motif_pool_ends_proportional_to_true_pure_pairs() -> TestResult {
             "300 vs {short_units}: long-locus share {have:.3}, true {want:.3}"
         );
     }
+    Ok(())
+}
+
+/// Pure CAG pairs bwa parks on another CAG tract: mapped, clipped to its 60 bp reference repeat
+/// with a few flank bases, and no flank read beside them (GLS pairs at `FECD3_TCF4`).
+fn parked_pairs(n: usize) -> Vec<RawReadRecord> {
+    let seq = b"CAG".repeat(50);
+    let pos0 = i64::try_from(FLANK).unwrap_or(0) - 6;
+    (0..n)
+        .flat_map(|k| {
+            let mut m1 = read(&seq, pos0, 0x1 | 0x2 | 0x20 | 0x40, (pos0, 0));
+            let mut m2 = read(&seq, pos0, 0x1 | 0x2 | 0x10 | 0x80, (pos0, 0));
+            for m in [&mut m1, &mut m2] {
+                m.qname = format!("parked_{k}").into_bytes();
+                (m.end0, m.cigar_ops) = (pos0 + 66, vec![66 << 4, (84 << 4) | 4]);
+            }
+            [m1, m2]
+        })
+        .collect()
+}
+
+/// `LONG` (20/300 CAG)'s allocation from a pool of the pure pairs it lost, next to an optional
+/// same-motif locus on `parked_chrom` whose window holds only `parked` pure pairs.
+fn long_alloc(parked_chrom: Option<&str>, parked: usize) -> Result<u32, String> {
+    let (spec, ctx, [lf, rf]) = locus("LONG", 11)?;
+    let mut reads = Vec::new();
+    let mut lost = 0;
+    for (k, units) in [20, 300].into_iter().enumerate() {
+        let hap = [lf.as_slice(), &b"CAG".repeat(units), &rf].concat();
+        lost += tile(&mut reads, &hap, units, &format!("LONG{k}"));
+    }
+    let mut loci = vec![(spec, ctx, reads)];
+    if let Some(chrom) = parked_chrom {
+        let (spec, ctx, _) = locus_on(chrom, "PARKED", 12)?;
+        loci.push((spec, ctx, parked_pairs(parked)));
+    }
+    let mut pool = GlobalIrrPool::default();
+    pool.counts_by_motif.insert(canonical_motif(b"CAG"), lost);
+    let inputs: Vec<LocusHarvestInput<'_>> = loci
+        .iter()
+        .map(|(locus, ref_ctx, reads)| LocusHarvestInput {
+            locus,
+            ref_ctx,
+            reads,
+        })
+        .collect();
+    let allocs = deconvolve_global_irr_pool(&inputs, &GenotypeConfig::default(), &pool);
+    Ok(allocs[0]
+        .get(&canonical_motif(b"CAG"))
+        .copied()
+        .unwrap_or(0))
+}
+
+#[test]
+fn pure_pairs_parked_at_a_flankless_same_motif_locus_reach_the_anchored_locus() -> TestResult {
+    // The parked window looks like an amplicon (every read starts alike) on chr1 and is not
+    // genotyped at all on chrY in an XX sample; either way its pairs belong to the pool.
+    let alone = long_alloc(None, 0)?;
+    for chrom in ["chr1", "chrY"] {
+        let with = long_alloc(Some(chrom), 12)?;
+        assert_eq!(
+            with,
+            alone + 12,
+            "{chrom}: LONG {alone} alone, {with} beside parked"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn fixed_ends_only_mark_an_amplicon_when_they_reach_the_flanks() -> TestResult {
+    let (spec, ctx, [lf, rf]) = locus("AMP", 13)?;
+    let cfg = GenotypeConfig::default();
+    let assay =
+        |reads: &[RawReadRecord]| SampleProfile::calibrate(reads, &spec, &ctx, 2, &cfg).assay;
+    // Primer to primer, 40 bp of flank on each side of the 60 bp repeat.
+    let amplicon =
+        [lf.as_slice(), &b"CAG".repeat(20), &rf].concat()[FLANK - 40..FLANK + 100].to_vec();
+    let pos0 = i64::try_from(FLANK).unwrap_or(0) - 40;
+    let reads: Vec<RawReadRecord> = (0..12)
+        .flat_map(|k| {
+            [0x1 | 0x2 | 0x20 | 0x40, 0x1 | 0x2 | 0x10 | 0x80].map(|flag| RawReadRecord {
+                qname: format!("amp_{k}").into_bytes(),
+                ..read(&amplicon, pos0, flag, (pos0, 140))
+            })
+        })
+        .collect();
+    assert_eq!(assay(&reads), AssayMode::Amplicon);
+    assert_eq!(assay(&parked_pairs(12)), AssayMode::Wgs);
     Ok(())
 }
