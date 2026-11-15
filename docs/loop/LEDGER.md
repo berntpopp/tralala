@@ -247,3 +247,8 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
   - FMR1 gray-zone pulls are pre-existing (EH 5/68, R26 8/70, C2B 9/70).
 - 2026-11-15: sim harness fixes: score.py long gave single-tech cases a fake missing row for the other tech (lr2n/lr2o/lrfd rates were halved for every caller alike; comparisons stand; sim #110). The pack arm wrote no calls on lrfd/lrx (multi packs dir).
   - Real finding: lrfd FXN fdel-left25 HiFi 9/99 called 9/9 by R26/R27/TRGT (LongTR/TREAT get it) → slices requested.
+- 2026-11-15: C2B2 (91a1bc4, not merged): WS-2B review fixes (phase-consensus repeat alternative so an interruption counts once; FR-derived strand; quality-aware per-read chance c = max(e, off)/3; weak_anchor_chance_base removed; right-anchored, unknown-strand and FMR1 all-phase tests).
+  - fullrun exact 21 → 25/51; edge 1.0× native 2.03 / reseq2 3.17; HTT 13/40 30x/60x 150.
+  - FAILS the harsh gate: FRDA 19/100 → 64 (below the pathogenic 66; R26 84, 2A 78); OPDM, EP400, JBS and DM2-pack below R26; controls 10/11 identical.
+  - Root cause: genuine junction reads with harsh flank errors fail to anchor, and the expected-count model reads the deficit as a shorter allele; the old purity window masked it. → WS-2C (classification efficiency).
+  - C2B2 is queued on the cluster as a reference only.
