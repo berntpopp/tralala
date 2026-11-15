@@ -13,7 +13,7 @@ use crate::vcf::sanitize_vcf_token;
 pub(crate) const VCF_MUT_META: &[&str] = &[
     "##FILTER=<ID=LowDepth,Description=\"Insufficient repeat or haplotype read depth\">",
     "##FILTER=<ID=LowGQ,Description=\"Low genotype quality (< 10)\">",
-    "##FILTER=<ID=LowSupport,Description=\"Second allele at GQ <= 5 with no enclosing or IRR read support\">",
+    "##FILTER=<ID=LowSupport,Description=\"Second allele at GQ <= 5 with no enclosing/IRR support (short) or a single spanning long read\">",
     "##FILTER=<ID=NoSpanning,Description=\"No informative repeat-overlapping reads observed\">",
     "##FILTER=<ID=SumRidge,Description=\"Supra-fragment biallelic expansion ridge\">",
     "##FILTER=<ID=WideCI,Description=\"An allele 95% CI spans >= 6 repeat units (imprecise length)\">",
