@@ -2,7 +2,7 @@
 
 use std::error::Error;
 use std::fs::{self, DirEntry};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use tralala_core::catalog::{
     ChromClass, CompiledSegment, Karyotype, load_pack_json, load_pack_json_with_ref,
@@ -11,15 +11,17 @@ use tralala_core::catalog::{
 
 type TestResult = Result<(), Box<dyn Error>>;
 
-const PACKS_DIR: &str = "<LOCAL_PATH>";
+fn packs_dir() -> Result<PathBuf, Box<dyn Error>> {
+    std::env::var_os("TRALALA_PACKS_DIR")
+        .map(PathBuf::from)
+        .ok_or_else(|| "TRALALA_PACKS_DIR is not set (needed by #[ignore] pack tests)".into())
+}
 
 #[test]
+#[ignore = "needs TRALALA_PACKS_DIR"]
 fn load_every_real_pack_on_hg38() -> TestResult {
-    let dir = Path::new(PACKS_DIR);
-    if !dir.exists() {
-        return Ok(());
-    }
-    let mut entries: Vec<DirEntry> = fs::read_dir(dir)?.filter_map(Result::ok).collect();
+    let dir = packs_dir()?;
+    let mut entries: Vec<DirEntry> = fs::read_dir(&dir)?.filter_map(Result::ok).collect();
     entries.sort_by_key(DirEntry::file_name);
     assert!(entries.len() >= 70);
 
@@ -50,11 +52,9 @@ fn load_every_real_pack_on_hg38() -> TestResult {
 }
 
 #[test]
+#[ignore = "needs TRALALA_PACKS_DIR"]
 fn curated_xylt1_muc1_and_nipa1_invariants() -> TestResult {
-    let dir = Path::new(PACKS_DIR);
-    if !dir.exists() {
-        return Ok(());
-    }
+    let dir = packs_dir()?;
     // 1. DBQD2_XYLT1: unpatched reference coordinates preserved (15 bp) + 256 bp build patch
     let xylt1 = load_pack_json(
         &fs::read_to_string(dir.join("DBQD2_XYLT1/pack.json"))?,
@@ -96,52 +96,57 @@ fn curated_xylt1_muc1_and_nipa1_invariants() -> TestResult {
 }
 
 #[test]
-fn dm2_primary_motif_variant_frameshift_flag_and_bed_gene_ids() -> TestResult {
-    let dir = Path::new(PACKS_DIR);
-    if dir.exists() {
-        let muc1 = load_pack_json(
-            &fs::read_to_string(dir.join("ADTKD_MUC1/pack.json"))?,
-            "hg38",
-        )?;
-        let benign_ins = muc1
-            .variants
-            .iter()
-            .find(|v| v.id == "insCCC_benign")
-            .ok_or("missing insCCC_benign")?;
-        assert!(!benign_ins.is_frameshift);
-        let snp_test = muc1
-            .variants
-            .iter()
-            .find(|v| v.id == "snpA_testing")
-            .ok_or("missing snpA_testing")?;
-        assert!(!snp_test.is_frameshift);
+#[ignore = "needs TRALALA_PACKS_DIR"]
+fn dm2_primary_motif_and_muc1_variant_frameshift_flags() -> TestResult {
+    let dir = packs_dir()?;
+    let muc1 = load_pack_json(
+        &fs::read_to_string(dir.join("ADTKD_MUC1/pack.json"))?,
+        "hg38",
+    )?;
+    let benign_ins = muc1
+        .variants
+        .iter()
+        .find(|v| v.id == "insCCC_benign")
+        .ok_or("missing insCCC_benign")?;
+    assert!(!benign_ins.is_frameshift);
+    let snp_test = muc1
+        .variants
+        .iter()
+        .find(|v| v.id == "snpA_testing")
+        .ok_or("missing snpA_testing")?;
+    assert!(!snp_test.is_frameshift);
 
-        let dm2 = load_pack_json(&fs::read_to_string(dir.join("DM2_CNBP/pack.json"))?, "hg38")?;
-        assert_eq!(dm2.motifs_ref_oriented[0], b"CAGG");
-        assert_eq!(dm2.primary_motif_len, 4);
-    }
-
-    let bed_genes = "\
-chr4\t3074876\t3074933\tHTT
-chr4\t3074876\t3074933\tHTT\t0\t+
-chr21\t43776443\t43776479\tCSTB
-";
-    let parsed = parse_bed_catalog(bed_genes)?;
-    assert_eq!(parsed.len(), 3);
-    assert_eq!(parsed[0].id, "HTT");
-    assert_eq!(parsed[0].struc_summary, "<TR>");
-    assert_eq!(parsed[1].id, "HTT");
-    assert_eq!(parsed[1].struc_summary, "<TR>");
-    assert_eq!(parsed[2].id, "CSTB");
+    let dm2 = load_pack_json(&fs::read_to_string(dir.join("DM2_CNBP/pack.json"))?, "hg38")?;
+    assert_eq!(dm2.motifs_ref_oriented[0], b"CAGG");
+    assert_eq!(dm2.primary_motif_len, 4);
     Ok(())
 }
 
 #[test]
-fn curated_tbp_htt_and_arx_invariants() -> TestResult {
-    let dir = Path::new(PACKS_DIR);
-    if !dir.exists() {
-        return Ok(());
+fn bed_gene_ids_require_motif() -> TestResult {
+    // Gene-name-only lines carry no motif: reject rather than guess A/C/G/T homopolymers.
+    for line in [
+        "chr4\t3074876\t3074933\tHTT\n",
+        "chr4\t3074876\t3074933\tHTT\t0\t+\n",
+        "chr21\t43776443\t43776479\tCSTB\n",
+        "chr1\t100\t130\n",
+        "chr1\t100\t130\tID=X;STRUC=<TR>\n",
+    ] {
+        assert!(
+            parse_bed_catalog(line).is_err(),
+            "accepted motif-less line {line:?}"
+        );
     }
+    let parsed = parse_bed_catalog("chr4\t3074876\t3074933\tHTT\tCAG\n")?;
+    assert_eq!(parsed[0].id, "HTT");
+    assert_eq!(parsed[0].motifs_ref_oriented, vec![b"CAG".to_vec()]);
+    Ok(())
+}
+
+#[test]
+#[ignore = "needs TRALALA_PACKS_DIR"]
+fn curated_tbp_htt_and_arx_invariants() -> TestResult {
+    let dir = packs_dir()?;
     // 4. SCA17_TBP: counted fixed spacers contribute counted_units
     let tbp = load_pack_json(
         &fs::read_to_string(dir.join("SCA17_TBP/pack.json"))?,
@@ -231,16 +236,15 @@ chr9\t27573528\t27573546\tID=C9ORF72;MOTIFS=GGCCCC;STRUC=<TR>
     assert_eq!(eh[1].end, 3_074_966);
 
     let bed_txt = "\
-chr1\t100\t130
 chr2\t200\t260\tCAG
 chr3\t300\t350\tATXN\tCTG
 chrX\t400\t460\tFMR1\tCGG\t+
 ";
     let bed = parse_bed_catalog(bed_txt)?;
-    assert_eq!(bed.len(), 4);
-    assert_eq!(bed[1].motifs_ref_oriented, vec![b"CAG".to_vec()]);
-    assert_eq!(bed[2].id, "ATXN");
-    assert_eq!(bed[3].chrom_class, ChromClass::X);
+    assert_eq!(bed.len(), 3);
+    assert_eq!(bed[0].motifs_ref_oriented, vec![b"CAG".to_vec()]);
+    assert_eq!(bed[1].id, "ATXN");
+    assert_eq!(bed[2].chrom_class, ChromClass::X);
     Ok(())
 }
 
@@ -264,6 +268,31 @@ fn malformed_catalog_inputs_return_errors() {
             .is_err()
     );
     assert!(parse_bed_catalog("chr1\t50\n").is_err());
+}
+
+#[test]
+fn pack_variants_that_cannot_apply_are_rejected_at_load() -> TestResult {
+    let bundled = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packs/ADTKD_MUC1/pack.json");
+    let raw = fs::read_to_string(&bundled)?;
+    let big_del = "\"del_len\": 26,\n     \"ins\": \"\",\n     \"start\": 1\n";
+    assert!(raw.contains(big_del) && raw.contains("\"net_len\": -26,"));
+    let broken = [
+        // Edit starts beyond the 60 bp unit.
+        raw.replace(big_del, &big_del.replace("\"start\": 1", "\"start\": 70")),
+        // net_len contradicts the edit (drives is_frameshift).
+        raw.replace("\"net_len\": -26,", "\"net_len\": -25,"),
+        // Unknown segment id.
+        raw.replacen(
+            "\"segment\": \"vntr\",\n   \"strict\"",
+            "\"segment\": \"vntrr\",\n   \"strict\"",
+            1,
+        ),
+    ];
+    for (i, json) in broken.iter().enumerate() {
+        assert_ne!(json, &raw, "case {i} did not mutate the pack");
+        assert!(load_pack_json(json, "hg38").is_err(), "case {i} loaded");
+    }
+    Ok(())
 }
 
 #[test]

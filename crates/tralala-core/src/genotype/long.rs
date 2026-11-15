@@ -1,6 +1,6 @@
 //! Long-read `EM`-phased, indel-debiased, right-censored-rescued, and somatic genotyper (`Opus I4`).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::automaton::{
     ConsensusRead, DecompScratch, build_motif_guided_consensus, decompose_slice,
@@ -8,6 +8,7 @@ use crate::automaton::{
 };
 use crate::catalog::LocusSpec;
 use crate::genotype::calibrate::SampleProfile;
+use crate::genotype::fragment::stride_keep;
 use crate::genotype::fragment_anchor::{ReadAnchorHit, best_irr_motif_purity, locate_read_anchors};
 use crate::genotype::long_phase::{
     PhaseAssignment, SpanningLongObs, phase_diploid_spanning, populate_flank_snv_calls,
@@ -338,7 +339,7 @@ fn rescue_censored_allele(
     let r_long = profile.mean_read_len.max(1_000.0);
     let hap_rate = (profile.flank_depth / (r_long * usize_to_f64(ploidy.max(1)))).max(1e-4);
 
-    let hi_u = (max_u * 4).clamp(max_u + 100, 12_000);
+    let hi_u = max_u.saturating_mul(4).min(12_000).max(max_u + 100);
     let step = f64_to_u32_clamped(u32_to_f64(hi_u - max_u) / 200.0).max(1);
     let mut best_u = max_u;
     let mut best_ll = f64::NEG_INFINITY;
@@ -422,12 +423,7 @@ fn solve_polyploid_long(
 
     let refs: Vec<&SpanningLongObs> = spanning.iter().collect();
     let a_norm = call_spanning_cluster(&refs, job.locus, beta_hat, profile.tech, &mut scratch);
-    let max_cens_u = censored.iter().map(|c| c.min_units).max().unwrap_or(0);
-    if job.ploidy >= 2
-        && censored.len() >= 2
-        && max_cens_u > a_norm.repcn.saturating_add(12)
-        && censored.len() * 5 >= spanning.len()
-    {
+    if job.ploidy >= 2 && censored_expansion_supported(censored, &a_norm, spanning.len()) {
         let a_exp = rescue_censored_allele(censored, job.locus, profile, job.ploidy);
         let mut out = vec![a_norm, a_exp];
         if job.ploidy == 3 {
@@ -438,6 +434,40 @@ fn solve_polyploid_long(
         let gq = phase.gq;
         (vec![a_norm; job.ploidy], gq, phase)
     }
+}
+
+/// At least two censored reads reaching >12 units past the spanning call, and >=20% as many
+/// censored as spanning reads, signal an expansion too long for reads to span (`FMR1`, `C9orf72`).
+fn censored_expansion_supported(
+    censored: &[CensoredLongObs],
+    a_norm: &CalledAllele,
+    n_spanning: usize,
+) -> bool {
+    let max_cens_u = censored.iter().map(|c| c.min_units).max().unwrap_or(0);
+    censored.len() >= 2
+        && max_cens_u > a_norm.repcn.saturating_add(12)
+        && censored.len() * 5 >= n_spanning
+}
+
+/// Haploid call; a supported censored expansion wins over short spanning reads (size mosaics).
+fn solve_haploid_long(
+    job: &LocusJob<'_>,
+    spanning: &[SpanningLongObs],
+    censored: &[CensoredLongObs],
+    beta_hat: f64,
+    profile: &SampleProfile,
+) -> (Vec<CalledAllele>, u32) {
+    let mut scratch = DecompScratch::new();
+    let refs: Vec<&SpanningLongObs> = spanning.iter().collect();
+    let a = call_spanning_cluster(&refs, job.locus, beta_hat, profile.tech, &mut scratch);
+    if censored_expansion_supported(censored, &a, spanning.len()) {
+        return (
+            vec![rescue_censored_allele(censored, job.locus, profile, 1)],
+            55,
+        );
+    }
+    let q = (15 + u32::try_from(spanning.len() * 8).unwrap_or(80)).min(99);
+    (vec![a], q)
 }
 
 fn no_spanning_fallback(
@@ -459,7 +489,8 @@ fn no_spanning_fallback(
         allele_bp: ref_dec.allele_bp,
         motif_counts: ref_dec.motif_counts,
         branch_id: ref_dec.branch_id,
-        alt_seq: None,
+        // The reference body itself, so the VCF writer emits GT 0 instead of a symbolic ALT.
+        alt_seq: Some(ref_body.to_vec()),
         purity: None,
         somatic_sd: None,
         cpg_meth: None,
@@ -467,10 +498,42 @@ fn no_spanning_fallback(
     (vec![a; job.ploidy], 0)
 }
 
-/// Runs the long-read genotyper across `ploidy` in `0..=3` (`Opus I4`).
+/// Keeps every record of an evenly strided `cap` subset of sorted distinct `qname`s.
+/// Returns `None` when `cap == 0` or the locus is within the cap, else `(reads, kept / total)`.
+fn thin_long_reads(reads: &[RawReadRecord], cap: usize) -> Option<(Vec<RawReadRecord>, f64)> {
+    let qnames: BTreeSet<&[u8]> = reads.iter().map(|r| r.qname.as_slice()).collect();
+    let total = qnames.len();
+    if cap == 0 || total <= cap {
+        return None;
+    }
+    let kept: BTreeSet<&[u8]> = qnames
+        .into_iter()
+        .enumerate()
+        .filter_map(|(idx, q)| stride_keep(idx, total, cap).then_some(q))
+        .collect();
+    let thinned = reads
+        .iter()
+        .filter(|r| kept.contains(r.qname.as_slice()))
+        .cloned()
+        .collect();
+    Some((thinned, usize_to_f64(kept.len()) / usize_to_f64(total)))
+}
+
+/// Runs the long-read genotyper across `ploidy` in `0..=3` (`Opus I4`), thinning loci deeper than
+/// `job.max_long_reads` templates with depth-scaled `flank_depth` (`TRGT --max-depth` analogue).
 pub(crate) fn genotype_long_locus(job: &LocusJob<'_>, profile: &SampleProfile) -> LocusCall {
     if job.ploidy == 0 {
         return job.empty_call();
+    }
+    if let Some((reads, ratio)) = thin_long_reads(job.reads, job.max_long_reads) {
+        let thin_job = LocusJob {
+            reads: &reads,
+            max_long_reads: 0,
+            ..*job
+        };
+        let mut thin_prof = profile.clone();
+        thin_prof.flank_depth = (thin_prof.flank_depth * ratio).max(1.0);
+        return genotype_long_locus(&thin_job, &thin_prof);
     }
     let mut scratch = DecompScratch::new();
     let (mut spanning, censored, beta_hat) = extract_long_observations(job, profile, &mut scratch);
@@ -480,10 +543,8 @@ pub(crate) fn genotype_long_locus(job: &LocusJob<'_>, profile: &SampleProfile) -
         let (a, q) = no_spanning_fallback(job, &censored, profile);
         (a, q, None)
     } else if job.ploidy == 1 {
-        let refs: Vec<&SpanningLongObs> = spanning.iter().collect();
-        let a = call_spanning_cluster(&refs, job.locus, beta_hat, profile.tech, &mut scratch);
-        let q = (15 + u32::try_from(spanning.len() * 8).unwrap_or(80)).min(99);
-        (vec![a], q, None)
+        let (a, q) = solve_haploid_long(job, &spanning, &censored, beta_hat, profile);
+        (a, q, None)
     } else {
         let (a, q, p) = solve_polyploid_long(job, &spanning, &censored, beta_hat, profile);
         (a, q, Some(p))
@@ -519,4 +580,38 @@ pub(crate) fn genotype_long_locus(job: &LocusJob<'_>, profile: &SampleProfile) -
         ..EvidenceCounts::default()
     };
     job.finish_call(alleles, (gq, false), repeat_mut, counts)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stride_keep_retains_exactly_cap_deterministically() {
+        let pick = |total: usize, cap: usize| -> Vec<usize> {
+            (0..total).filter(|&i| stride_keep(i, total, cap)).collect()
+        };
+        assert_eq!(pick(1_200, 500).len(), 500);
+        assert_eq!(pick(1_200, 500), pick(1_200, 500));
+        assert_eq!(pick(7, 3), vec![2, 4, 6]);
+        assert_eq!(pick(10, 0).len(), 10);
+        assert_eq!(pick(10, 20).len(), 10);
+    }
+
+    #[test]
+    fn thin_long_reads_keeps_whole_qname_groups() {
+        let rec = |q: &str| RawReadRecord {
+            qname: q.as_bytes().to_vec(),
+            ..RawReadRecord::default()
+        };
+        let reads: Vec<_> = ["a", "a", "b", "c", "c", "d"].map(rec).into();
+        assert!(thin_long_reads(&reads, 0).is_none());
+        assert!(thin_long_reads(&reads, 4).is_none());
+        let Some((kept, ratio)) = thin_long_reads(&reads, 2) else {
+            unreachable!("4 qnames > cap 2");
+        };
+        let names: Vec<&[u8]> = kept.iter().map(|r| r.qname.as_slice()).collect();
+        assert_eq!(names, vec![b"b".as_slice(), b"d"]);
+        assert!((ratio - 0.5).abs() < 1e-12);
+    }
 }

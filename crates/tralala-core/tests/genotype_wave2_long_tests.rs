@@ -7,7 +7,7 @@
 use std::collections::BTreeMap;
 use std::error::Error;
 use std::fs;
-use std::path::Path;
+use std::path::PathBuf;
 
 use tralala_core::automaton::FrameshiftCall;
 use tralala_core::catalog::{CompiledSegment, LocusSpec, load_pack_json, parse_trgt_catalog};
@@ -20,7 +20,11 @@ use tralala_core::vcf::{write_json_report_with_contigs, write_tsv_report, write_
 
 type TestResult = Result<(), Box<dyn Error>>;
 
-const PACKS_DIR: &str = "<LOCAL_PATH>";
+fn packs_dir() -> Result<PathBuf, Box<dyn Error>> {
+    std::env::var_os("TRALALA_PACKS_DIR")
+        .map(PathBuf::from)
+        .ok_or_else(|| "TRALALA_PACKS_DIR is not set (needed by #[ignore] pack tests)".into())
+}
 
 struct TestWindow {
     locus: LocusSpec,
@@ -159,11 +163,9 @@ fn build_muc1_ref_allele(
 }
 
 #[test]
+#[ignore = "needs TRALALA_PACKS_DIR"]
 fn adaptive_20bp_flank_probe_and_amplicon_dropout_rescue() -> TestResult {
-    let muc_path = Path::new(PACKS_DIR).join("ADTKD_MUC1").join("pack.json");
-    if !muc_path.exists() {
-        return Ok(());
-    }
+    let muc_path = packs_dir()?.join("ADTKD_MUC1").join("pack.json");
     let muc1 = load_pack_json(&fs::read_to_string(muc_path)?, "hg38")?;
     let umap = muc1_unit_map(&muc1);
     let short_seq = build_muc1_ref_allele(&umap, 18, None)?;
@@ -202,7 +204,7 @@ fn adaptive_20bp_flank_probe_and_amplicon_dropout_rescue() -> TestResult {
 }
 
 #[test]
-fn long_read_hifi_consensus_snv_strand_and_zero_fp_frameshift() -> TestResult {
+fn long_read_hifi_consensus_and_snv_strand_guard() -> TestResult {
     let specs = parse_trgt_catalog("chr4\t3000\t3120\tID=HTT_HIFI;MOTIFS=CAG;STRUC=(CAG)n\n")?;
     let win = build_window(specs[0].clone(), &b"CAG".repeat(40), 2_500, 808)?;
     let cfg_hifi = GenotypeConfig {
@@ -210,7 +212,7 @@ fn long_read_hifi_consensus_snv_strand_and_zero_fp_frameshift() -> TestResult {
         ..GenotypeConfig::default()
     };
     assert_hifi_consensus_and_snv_strand_guard(&win, &cfg_hifi);
-    assert_muc1_zero_fp_and_dropout_frameshift()
+    Ok(())
 }
 
 fn assert_hifi_consensus_and_snv_strand_guard(win: &TestWindow, cfg_hifi: &GenotypeConfig) {
@@ -260,11 +262,10 @@ fn assert_hifi_consensus_and_snv_strand_guard(win: &TestWindow, cfg_hifi: &Genot
     assert_eq!(sb_call.alleles[0].repcn, sb_call.alleles[1].repcn);
 }
 
-fn assert_muc1_zero_fp_and_dropout_frameshift() -> TestResult {
-    let muc_path = Path::new(PACKS_DIR).join("ADTKD_MUC1").join("pack.json");
-    if !muc_path.exists() {
-        return Ok(());
-    }
+#[test]
+#[ignore = "needs TRALALA_PACKS_DIR"]
+fn muc1_long_read_zero_fp_and_dropout_frameshift() -> TestResult {
+    let muc_path = packs_dir()?.join("ADTKD_MUC1").join("pack.json");
     let muc1 = load_pack_json(&fs::read_to_string(muc_path)?, "hg38")?;
     let umap = muc1_unit_map(&muc1);
     let dup_c = muc1
@@ -458,11 +459,9 @@ fn vcf_id_fs_sanitization_tsv_dedup_and_json_contig_order() -> TestResult {
 }
 
 #[test]
+#[ignore = "needs TRALALA_PACKS_DIR"]
 fn straddling_6bp_amplicon_primer_rescues_spanning_vntr() -> TestResult {
-    let muc_path = Path::new(PACKS_DIR).join("ADTKD_MUC1").join("pack.json");
-    if !muc_path.exists() {
-        return Ok(());
-    }
+    let muc_path = packs_dir()?.join("ADTKD_MUC1").join("pack.json");
     let pack = load_pack_json(&fs::read_to_string(muc_path)?, "hg38")?;
     let umap = muc1_unit_map(&pack);
     let ref_rep = build_muc1_ref_allele(&umap, 20, None)?;

@@ -137,18 +137,14 @@ pub(crate) fn parse_struc_tokens(
 
     while pos < bytes.len() {
         if bytes[pos..].starts_with(b"<TR>") {
-            let patterns = if motifs_hint.is_empty() {
-                vec![
-                    "A".to_owned(),
-                    "C".to_owned(),
-                    "G".to_owned(),
-                    "T".to_owned(),
-                ]
-            } else {
-                motifs_hint.to_vec()
-            };
+            // Guessing A/C/G/T would silently genotype e.g. a CAG locus as homopolymers.
+            if motifs_hint.is_empty() {
+                return Err(CoreError::InvalidCatalog(format!(
+                    "STRUC '{trimmed}' uses <TR> but no motif was given (add a motif column or MOTIFS=)"
+                )));
+            }
             out.push(StrucToken::Repeat {
-                patterns,
+                patterns: motifs_hint.to_vec(),
                 fixed_copies: None,
             });
             pos += 4;
