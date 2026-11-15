@@ -8,7 +8,7 @@ use crate::automaton::{
 use crate::catalog::LocusSpec;
 use crate::genotype::calibrate::SampleProfile;
 use crate::genotype::fragment_anchor::{
-    ReadAnchorHit, best_irr_motif_purity_with_kmers, locate_read_anchors,
+    FlankRepeatMemo, ReadAnchorHit, best_irr_motif_purity_with_kmers, locate_read_anchors_memo,
 };
 use crate::genotype::mate_merge::{is_optical_duplicate_coord, merge_overlapping_mates};
 use crate::genotype::params::ShortModelParams;
@@ -289,6 +289,7 @@ struct ClassifyEnv<'a> {
     max_ins: u64,
     unit_kmers: Option<UnitKmers>,
     p: ShortModelParams,
+    memo: FlankRepeatMemo,
 }
 
 impl ClassifyEnv<'_> {
@@ -304,7 +305,7 @@ fn classify_single_record(
     scratch: &mut DecompScratch,
     sink: &mut ClassifySink,
 ) {
-    let hit = locate_read_anchors(read, env.locus, env.ref_ctx, &env.p);
+    let hit = locate_read_anchors_memo(read, env.ref_ctx, (env.locus, &env.p, &env.memo));
     if let (Some(le), Some(rs)) = (hit.left_end, hit.right_start)
         && le <= rs
     {
@@ -371,7 +372,7 @@ fn try_merged_pair(
         },
         ..RawReadRecord::default()
     };
-    let hit = locate_read_anchors(&syn, env.locus, env.ref_ctx, &env.p);
+    let hit = locate_read_anchors_memo(&syn, env.ref_ctx, (env.locus, &env.p, &env.memo));
     let (ov_in_plus_beg, ov_in_plus_end) = if hit.seq_plus == syn.seq {
         (ov_beg, ov_end)
     } else {
@@ -494,8 +495,8 @@ fn classify_pair_records(
     if try_merged_pair(pair, env, scratch, &mut sink.frags) {
         return;
     }
-    let h1 = locate_read_anchors(r1, env.locus, env.ref_ctx, &env.p);
-    let h2 = locate_read_anchors(r2, env.locus, env.ref_ctx, &env.p);
+    let h1 = locate_read_anchors_memo(r1, env.ref_ctx, (env.locus, &env.p, &env.memo));
+    let h2 = locate_read_anchors_memo(r2, env.ref_ctx, (env.locus, &env.p, &env.memo));
     let outer_span = outer_pair_ref_span(r1, r2);
     let mapq = if r1.is_unmapped() && r2.is_unmapped() {
         env.p.unmapped_mapq
@@ -631,6 +632,7 @@ pub(crate) fn reconcile_and_classify_short_capped(
         max_ins: (profile.max_insert as u64).max(p.default_max_insert_bp as u64),
         unit_kmers: locus_has_multi_or_long_units(locus).then(|| UnitKmers::from_locus(locus)),
         p,
+        memo: FlankRepeatMemo::default(),
     };
     let mut sink = ClassifySink {
         frags: ClassifiedFragments::default(),
