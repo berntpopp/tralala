@@ -491,10 +491,17 @@ fn overlapping_packs_are_rejected_but_every_default_pack_set_merges() -> TestRes
         let mut packs = Vec::new();
         for entry in fs::read_dir(packs_dir())? {
             let path = entry?.path().join("pack.json");
-            if path.exists()
-                && let Ok(spec) = load(path, build)
-            {
-                packs.push(spec);
+            if !path.exists() {
+                continue;
+            }
+            // Every pack either loads or only lacks this build (the CLI skips those in a pack dir).
+            match load(path.clone(), build) {
+                Ok(spec) => packs.push(spec),
+                Err(e) => assert!(
+                    e.to_string().ends_with(&format!("lacks build '{build}'")),
+                    "{}: {e}",
+                    path.display()
+                ),
             }
         }
         assert!(packs.len() >= 60, "{build}: {}", packs.len());
