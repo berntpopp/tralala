@@ -4,6 +4,7 @@ pub mod bam_convert;
 pub mod fastq_bait;
 pub mod profile;
 mod purity;
+pub mod ref_sinks;
 pub mod sink;
 mod source;
 mod stream_rescue;
@@ -28,6 +29,7 @@ pub use bam_convert::{
 };
 pub use fastq_bait::harvest_fastq_files;
 pub use profile::{BamIrrProfile, profile_bam_file, write_profile_tsv};
+pub use ref_sinks::SinkTract;
 pub use sink::{
     CatalogMotifTable, VntrKmerEntry, best_catalog_motif_purity, coalesce_genomic_intervals,
     compile_catalog_motif_table,
@@ -258,6 +260,7 @@ pub fn harvest_bam_loci(
     fasta: &IndexedFasta,
     raw_loci: &[LocusSpec],
     tech_hint: TechMode,
+    sinks: &[SinkTract],
 ) -> Result<HarvestedDataset, IoError> {
     if bam_path == Path::new("-") {
         let stdin = std::io::stdin();
@@ -270,7 +273,13 @@ pub fn harvest_bam_loci(
             let effective_tech = resolve_effective_tech(tech_hint, platform_hint);
             let prep = prepare_loci_and_contigs(raw_loci, fasta, effective_tech)?;
             check_bam_contig_lengths(reader.header(), &prep.loci, &prep.contigs)?;
-            harvest_indexed_bam(bam_path, &mut reader, prep, effective_tech, platform_hint)
+            harvest_indexed_bam(
+                bam_path,
+                &mut reader,
+                prep,
+                (effective_tech, platform_hint),
+                sinks,
+            )
         }
         Err(IoError::InvalidIndex(_)) => {
             let stream = BamStreamReader::open(bam_path)?;
@@ -285,8 +294,8 @@ fn harvest_indexed_bam(
     bam_path: &Path,
     reader: &mut impl IndexedAlignments,
     prep: PreparedCatalog,
-    effective_tech: TechMode,
-    platform_hint: Option<TechMode>,
+    (effective_tech, platform_hint): (TechMode, Option<TechMode>),
+    sinks: &[SinkTract],
 ) -> Result<HarvestedDataset, IoError> {
     let PreparedCatalog {
         loci,
@@ -323,7 +332,8 @@ fn harvest_indexed_bam(
         }
     }
 
-    let global_irr_pool = sink::rescue_mates_and_harvest_sinks(reader, &loci, &mut locus_reads)?;
+    let global_irr_pool =
+        sink::rescue_mates_and_harvest_sinks(reader, &loci, &mut locus_reads, sinks)?;
 
     Ok(HarvestedDataset {
         sample_name,
@@ -342,18 +352,24 @@ fn harvest_indexed_bam(
 /// `fasta_path` (the `-f` reference). Sex is not inferred from `CRAI`; pass `--sex`.
 #[cfg(feature = "cram")]
 pub fn harvest_cram_loci(
-    cram_path: &Path,
-    fasta_path: &Path,
+    (cram_path, fasta_path): (&Path, &Path),
     fasta: &IndexedFasta,
     raw_loci: &[LocusSpec],
     tech_hint: TechMode,
+    sinks: &[SinkTract],
 ) -> Result<HarvestedDataset, IoError> {
     let mut reader = crate::cram::CramIndexedReader::open(cram_path, fasta_path)?;
     let platform_hint = platform_hint_from_header(reader.header());
     let effective_tech = resolve_effective_tech(tech_hint, platform_hint);
     let prep = prepare_loci_and_contigs(raw_loci, fasta, effective_tech)?;
     check_bam_contig_lengths(reader.header(), &prep.loci, &prep.contigs)?;
-    harvest_indexed_bam(cram_path, &mut reader, prep, effective_tech, platform_hint)
+    harvest_indexed_bam(
+        cram_path,
+        &mut reader,
+        prep,
+        (effective_tech, platform_hint),
+        sinks,
+    )
 }
 
 /// Harvests reads for `raw_loci` directly from single/long or paired `FASTQ` files.

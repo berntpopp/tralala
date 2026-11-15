@@ -302,7 +302,7 @@ fn indexed_and_stream_bam_harvest_rescues_remote_sink_mates_and_unplaced_irrs() 
     let bam_path = dir.join("sample.bam");
     write_two_contig_indexed_bam(&bam_path, &contigs, &r0, &r1, &unp)?;
 
-    let ds = harvest_bam_loci(&bam_path, &fasta, &specs, TechMode::ShortRead)?;
+    let ds = harvest_bam_loci(&bam_path, &fasta, &specs, TechMode::ShortRead, &[])?;
     assert_eq!(ds.sample_name, "TEST_SAMPLE");
     assert_eq!(ds.locus_reads[0].len(), 2);
     assert_eq!(ds.locus_reads[0][0].lead_soft_clip, 5);
@@ -317,7 +317,7 @@ fn indexed_and_stream_bam_harvest_rescues_remote_sink_mates_and_unplaced_irrs() 
     assert!(prof_str.contains("AGC\t"));
 
     std::fs::remove_file(dir.join("sample.bam.bai"))?;
-    let ds_stream = harvest_bam_loci(&bam_path, &fasta, &specs, TechMode::ShortRead)?;
+    let ds_stream = harvest_bam_loci(&bam_path, &fasta, &specs, TechMode::ShortRead, &[])?;
     assert_eq!(ds_stream.locus_reads[0].len(), 2);
     assert_eq!(
         ds_stream.global_irr_pool.counts_by_motif.get(&cag_canon),
@@ -356,10 +356,10 @@ fn bam_from_other_reference_build_is_rejected_in_indexed_and_stream_modes() -> T
     let bam_path = dir.join("sample.bam");
     write_two_contig_indexed_bam(&bam_path, &contigs, &r0, &r1, &unp)?;
 
-    let indexed = harvest_bam_loci(&bam_path, &fasta, &specs, TechMode::ShortRead);
+    let indexed = harvest_bam_loci(&bam_path, &fasta, &specs, TechMode::ShortRead, &[]);
     assert!(matches!(indexed, Err(IoError::ContigLengthMismatch { .. })));
     std::fs::remove_file(dir.join("sample.bam.bai"))?;
-    let stream = harvest_bam_loci(&bam_path, &fasta, &specs, TechMode::ShortRead);
+    let stream = harvest_bam_loci(&bam_path, &fasta, &specs, TechMode::ShortRead, &[]);
     assert!(matches!(stream, Err(IoError::ContigLengthMismatch { .. })));
     let _ = std::fs::remove_dir_all(&dir);
     Ok(())
@@ -426,9 +426,9 @@ fn stream_mode_rescues_mates_split_across_neighbouring_loci_like_indexed_mode() 
         &[],
     )?;
 
-    let indexed = harvest_bam_loci(&bam_path, &fasta, &specs, TechMode::ShortRead)?;
+    let indexed = harvest_bam_loci(&bam_path, &fasta, &specs, TechMode::ShortRead, &[])?;
     std::fs::remove_file(dir.join("sample.bam.bai"))?;
-    let stream = harvest_bam_loci(&bam_path, &fasta, &specs, TechMode::ShortRead)?;
+    let stream = harvest_bam_loci(&bam_path, &fasta, &specs, TechMode::ShortRead, &[])?;
     for ds in [&indexed, &stream] {
         assert_eq!(ds.locus_reads[0].len(), 2, "locus A");
         assert_eq!(ds.locus_reads[1].len(), 2, "locus B");

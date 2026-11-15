@@ -1,5 +1,6 @@
 //! Dynamic mate-guided sink harvesting, mate rescue, and `EOF` unplaced `IRR` collection (`Opus C5, M5`).
 
+use crate::harvest::ref_sinks::SinkTract;
 use std::collections::{BTreeMap, BTreeSet};
 
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -455,6 +456,29 @@ fn collect_locus_missing_mates(
     }
 }
 
+/// Fetches the reference tracts of catalogue motifs where bwa parks in-repeat pairs
+/// (see [`crate::harvest::ref_sinks`]); tracts of other motifs or unknown contigs are ignored.
+fn add_reference_sinks(
+    plan: &mut RescuePlan,
+    sinks: &[SinkTract],
+    motif_table: &CatalogMotifTable,
+    contigs: &[crate::bam::BamContig],
+) {
+    let wanted: FxHashSet<&[u8]> = motif_table
+        .cyclic_motifs
+        .iter()
+        .map(|m| m.0.as_slice())
+        .collect();
+    for t in sinks.iter().filter(|t| wanted.contains(t.motif.as_slice())) {
+        if let Some(id) = contigs.iter().position(|c| c.name == t.chrom) {
+            plan.sink_intervals.entry(id).or_default().push((
+                t.start0.saturating_sub(SINK_WINDOW_PAD_BP),
+                t.end.saturating_add(SINK_WINDOW_PAD_BP),
+            ));
+        }
+    }
+}
+
 struct SinkSweepState<'a> {
     motif_table: &'a CatalogMotifTable,
     rescued_keys: FxHashSet<(usize, Vec<u8>, u16)>,
@@ -527,10 +551,12 @@ pub(crate) fn rescue_mates_and_harvest_sinks(
     reader: &mut impl crate::harvest::source::IndexedAlignments,
     loci: &[LocusSpec],
     locus_reads: &mut [Vec<RawReadRecord>],
+    sinks: &[SinkTract],
 ) -> Result<GlobalIrrPool, IoError> {
     let num_refs = reader.header().contigs().len();
-    let plan = build_rescue_plan(loci, locus_reads, num_refs);
+    let mut plan = build_rescue_plan(loci, locus_reads, num_refs);
     let motif_table = compile_catalog_motif_table(loci);
+    add_reference_sinks(&mut plan, sinks, &motif_table, reader.header().contigs());
     let mut state = SinkSweepState {
         motif_table: &motif_table,
         rescued_keys: FxHashSet::default(),
