@@ -7,7 +7,7 @@ use crate::catalog::pack_raw::{
 };
 use crate::catalog::pack_segments::{PackBuildCtx, compile_all_branches, validate_acgt};
 use crate::catalog::types::{
-    BuildPatch, CachedFrameshiftIndex, ClassBranch, CompiledSegment, DEFAULT_FLANK_BP,
+    BuildPatch, CachedRepeatMutIndex, ClassBranch, CompiledSegment, DEFAULT_FLANK_BP,
     GenomicInterval, IntraUnitVariant, LocusCatalog, LocusSpec, UnitEdit, VariantRule,
 };
 use crate::clinical::{ClassClinical, ClinicalSpec};
@@ -473,7 +473,7 @@ pub fn load_pack_json_with_ref(
         branches,
         variants,
         variant_rules,
-        frameshift_cache: CachedFrameshiftIndex::default(),
+        repeat_mut_cache: CachedRepeatMutIndex::default(),
         pack_gene: Some(pack.identity.gene.clone()),
         clinical: Some(clinical_spec(&pack)),
     })

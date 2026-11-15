@@ -76,8 +76,6 @@ pub struct GenotypeConfig {
     pub pcr: PcrMode,
     /// Sample sex-chromosome karyotype.
     pub sex: Karyotype,
-    /// Deterministic master seed (`RNG_DOMAIN = "tralala-caller/1\0"`).
-    pub seed: u64,
     /// Per-locus long-read template cap (`0` disables it; `None` = assay default: `10,000` for
     /// `Amplicon`/`Cas9`, else `500`). Deeper loci keep an evenly strided subset of sorted `qname`s
     /// and scale flank depth by `kept / total`.
@@ -105,7 +103,6 @@ impl Default for GenotypeConfig {
             assay: AssayMode::Auto,
             pcr: PcrMode::Auto,
             sex: Karyotype::Xx,
-            seed: 1,
             max_long_reads: None,
             short_model: ShortModelParams::default(),
         }

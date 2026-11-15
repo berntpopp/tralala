@@ -1,7 +1,5 @@
 //! Numeric cast helpers and pure log-space statistical primitives.
 
-use crate::error::CoreError;
-
 const HALF_LN_TWO_PI: f64 = 0.918_938_533_204_672_8;
 const LANCZOS_G: f64 = 7.0;
 const LANCZOS_COEFFS: [f64; 9] = [
@@ -107,35 +105,6 @@ pub fn logsumexp(xs: &[f64]) -> f64 {
     }
     let sum_exp: f64 = xs.iter().map(|&x| (x - max_val).exp()).sum();
     max_val + sum_exp.ln()
-}
-
-/// Computes `ln(exp(a) - exp(b))` for `a >= b` with full cancellation-free precision.
-pub fn ln_sub_exp(a: f64, b: f64) -> Result<f64, CoreError> {
-    if a.is_nan() || b.is_nan() || a < b {
-        return Err(CoreError::NumericDomain(format!(
-            "ln_sub_exp requires finite-ordered a >= b, got a={a}, b={b}"
-        )));
-    }
-    if a.is_infinite() && a.is_sign_positive() && b.is_infinite() && b.is_sign_positive() {
-        return Err(CoreError::NumericDomain(
-            "ln_sub_exp(+inf, +inf) is indeterminate".to_owned(),
-        ));
-    }
-    if a <= b {
-        return Ok(f64::NEG_INFINITY);
-    }
-    if b.is_infinite() && b.is_sign_negative() {
-        return Ok(a);
-    }
-    if a.is_infinite() && a.is_sign_positive() {
-        return Ok(f64::INFINITY);
-    }
-    let diff = b - a;
-    if diff > -std::f64::consts::LN_2 {
-        Ok(a + (-diff.exp_m1()).ln())
-    } else {
-        Ok(a + (-diff.exp()).ln_1p())
-    }
 }
 
 /// Computes `ln(Gamma(x))` for `x > 0` via a 9-term Lanczos approximation.
@@ -339,33 +308,6 @@ mod tests {
         let vals = [-20_000.0, -20_001.0, -20_002.0];
         let expected = -20_000.0 + (1.0 + (-1.0_f64).exp() + (-2.0_f64).exp()).ln();
         assert!(approx_eq(logsumexp(&vals), expected, 1e-13));
-    }
-
-    #[test]
-    fn ln_sub_exp_handles_close_operands_and_domain_errors() {
-        assert!(ln_sub_exp(-5.0, -4.0).is_err());
-        assert!(ln_sub_exp(f64::NAN, 0.0).is_err());
-        assert!(ln_sub_exp(f64::INFINITY, f64::INFINITY).is_err());
-        assert_eq!(
-            ln_sub_exp(-7.0, -7.0).unwrap().to_bits(),
-            f64::NEG_INFINITY.to_bits()
-        );
-        assert!(approx_eq(
-            ln_sub_exp(3.0, f64::NEG_INFINITY).unwrap(),
-            3.0,
-            1e-15
-        ));
-        assert!(approx_eq(
-            ln_sub_exp(10.0, 2.0).unwrap(),
-            (10.0_f64.exp() - 2.0_f64.exp()).ln(),
-            1e-13
-        ));
-
-        let b = 1.0_f64;
-        let delta = 2.0_f64.powi(-30);
-        let a = b + delta;
-        let analytical = b + (delta * (1.0 + delta * (0.5 + delta / 6.0))).ln();
-        assert!(approx_eq(ln_sub_exp(a, b).unwrap(), analytical, 1e-14));
     }
 
     #[test]

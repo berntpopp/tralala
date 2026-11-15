@@ -300,7 +300,6 @@ fn run_call<W: Write>(args: &CallArgs, stdout_sink: &mut W) -> Result<(), String
         assay: args.assay,
         pcr: args.pcr,
         sex,
-        seed: args.seed,
         max_long_reads: args.max_long_reads,
         short_model,
     };

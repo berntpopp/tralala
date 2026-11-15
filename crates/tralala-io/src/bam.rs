@@ -402,12 +402,8 @@ pub struct BamRecord {
     pub hp: Option<u8>,
     /// `PacBio` `CCS` read quality (`rq:f`), if present.
     pub rq: Option<f32>,
-    /// Edit distance to reference (`NM`), if present.
-    pub nm: Option<u32>,
     /// `true` when split-alignment tag `SA:Z` is present.
     pub has_sa: bool,
-    /// Raw `SA:Z` split-alignment string, if present.
-    pub sa_tag: Option<String>,
     /// Optional `dx:i` duplex code (`1` = duplex, `0` = simplex, `-1` = simplex parent of duplex).
     pub dx: Option<i32>,
     /// Mean `CpG` 5mC modification probability in `[0.0, 1.0]` parsed from `MM`/`ML`.

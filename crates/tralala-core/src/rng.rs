@@ -116,10 +116,6 @@ impl RngStream {
 
 #[cfg(test)]
 mod tests {
-    use rand_chacha::ChaCha8Rng;
-    use rand_chacha::rand_core::{Rng, SeedableRng};
-    use sha2::{Digest, Sha256};
-
     use super::*;
 
     #[test]
@@ -138,11 +134,6 @@ mod tests {
         assert_eq!(seq_a1, seq_a2);
         assert_ne!(seq_a1, seq_b);
         assert_ne!(seq_a1, seq_c);
-
-        // Cross-check workspace dev-dependency crypto RNG fixtures remain deterministic
-        let seed: [u8; 32] = Sha256::digest(RNG_DOMAIN).into();
-        let mut ref_rng = ChaCha8Rng::from_seed(seed);
-        assert_ne!(ref_rng.next_u64(), 0);
     }
 
     #[test]

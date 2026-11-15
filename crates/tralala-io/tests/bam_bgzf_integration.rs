@@ -132,7 +132,6 @@ fn decodes_150kb_cg_overflow_and_1_2mb_ont_records_across_bgzf_blocks() -> Resul
     assert_eq!(decoded.seq, rec_150k.seq);
     assert_eq!(decoded.hp, Some(1));
     assert!((decoded.rq.unwrap_or(0.0) - 0.998).abs() < 1e-6);
-    assert_eq!(decoded.nm, Some(60_000));
     assert!(decoded.has_sa);
     assert!((decoded.mean_cpg_methylation.unwrap_or(0.0) - 0.75).abs() < 1e-5);
 

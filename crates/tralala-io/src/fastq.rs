@@ -7,9 +7,7 @@ use std::io::{BufRead, BufReader};
 use std::path::Path;
 
 use flate2::bufread::MultiGzDecoder;
-use rustc_hash::FxHashSet;
-use tralala_core::error::CoreError;
-use tralala_core::seq::{for_each_canonical_kmer, normalize_base};
+use tralala_core::seq::normalize_base;
 
 use crate::error::IoError;
 
@@ -24,76 +22,6 @@ pub struct FastqRecordView<'a> {
     pub seq: &'a [u8],
     /// Numeric Phred quality scores (`0..=93`, decoded from `ASCII - 33`).
     pub qual: &'a [u8],
-}
-
-impl FastqRecordView<'_> {
-    /// Allocates an owned [`FastqRecord`] copy (used only when a bait predicate matches).
-    #[must_use]
-    pub fn to_owned_record(self) -> FastqRecord {
-        FastqRecord {
-            qname: self.qname.to_vec(),
-            seq: self.seq.to_vec(),
-            qual: self.qual.to_vec(),
-        }
-    }
-}
-
-/// Owned `FASTQ` record retained after passing a k-mer or motif bait predicate.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FastqRecord {
-    /// Normalized read template name.
-    pub qname: Vec<u8>,
-    /// Uppercase normalized `ACGTN` sequence bytes.
-    pub seq: Vec<u8>,
-    /// Numeric Phred quality scores (`0..=93`).
-    pub qual: Vec<u8>,
-}
-
-/// Zero-allocation canonical `k`-mer bait filter for alignment-free `FASTQ` harvesting.
-#[derive(Debug, Clone)]
-pub struct KmerBaitFilter {
-    k: usize,
-    canonical_kmers: FxHashSet<u64>,
-}
-
-impl KmerBaitFilter {
-    /// Indexes all unambiguous canonical `k`-mers (`1 <= k <= 32`) across `bait_sequences`.
-    pub fn from_sequences<S: AsRef<[u8]>>(k: usize, bait_sequences: &[S]) -> Result<Self, IoError> {
-        if k == 0 || k > 32 {
-            return Err(IoError::Core(CoreError::InvalidSequence(format!(
-                "KmerBaitFilter requires 1 <= k <= 32, got {k}"
-            ))));
-        }
-        let mut canonical_kmers = FxHashSet::default();
-        for seq in bait_sequences {
-            for_each_canonical_kmer(seq.as_ref(), k, |_, kmer, _| {
-                canonical_kmers.insert(kmer);
-            });
-        }
-        Ok(Self { k, canonical_kmers })
-    }
-
-    /// Number of indexed canonical `k`-mers.
-    #[inline]
-    #[must_use]
-    pub fn num_kmers(&self) -> usize {
-        self.canonical_kmers.len()
-    }
-
-    /// Returns `true` if `seq` contains at least one indexed canonical `k`-mer (zero alloc).
-    #[must_use]
-    pub fn matches(&self, seq: &[u8]) -> bool {
-        if self.canonical_kmers.is_empty() || seq.len() < self.k {
-            return false;
-        }
-        let mut hit = false;
-        for_each_canonical_kmer(seq, self.k, |_, kmer, _| {
-            if !hit && self.canonical_kmers.contains(&kmer) {
-                hit = true;
-            }
-        });
-        hit
-    }
 }
 
 /// Streaming single-end / long-read `FASTQ` reader (`.fq`, `.fastq`, `.fq.gz`, `.fastq.gz`).
@@ -199,36 +127,6 @@ impl FastqReader {
             qual: &self.qual_buf,
         }))
     }
-
-    /// Streams all records, invoking `on_hit` only when `predicate` matches (zero alloc).
-    pub fn for_each_baited<P, F>(&mut self, mut predicate: P, mut on_hit: F) -> Result<u64, IoError>
-    where
-        P: FnMut(FastqRecordView<'_>) -> bool,
-        F: FnMut(FastqRecordView<'_>) -> Result<(), IoError>,
-    {
-        let mut hits = 0_u64;
-        while let Some(view) = self.next_record()? {
-            if predicate(view) {
-                on_hit(view)?;
-                hits += 1;
-            }
-        }
-        Ok(hits)
-    }
-
-    /// Collects owned [`FastqRecord`]s matching `predicate`, discarding non-matching reads
-    /// without allocating.
-    pub fn bait_records<P>(&mut self, predicate: P) -> Result<Vec<FastqRecord>, IoError>
-    where
-        P: FnMut(FastqRecordView<'_>) -> bool,
-    {
-        let mut kept = Vec::new();
-        self.for_each_baited(predicate, |view| {
-            kept.push(view.to_owned_record());
-            Ok(())
-        })?;
-        Ok(kept)
-    }
 }
 
 /// Synchronized paired-end (`R1` + `R2`) `FASTQ` baiting reader.
@@ -277,43 +175,6 @@ impl PairedFastqReader {
                 Ok(Some((v1, v2)))
             }
         }
-    }
-
-    /// Streams synchronized `(R1, R2)` pairs, invoking `on_hit` only when `predicate` matches.
-    pub fn for_each_baited_pair<P, F>(
-        &mut self,
-        mut predicate: P,
-        mut on_hit: F,
-    ) -> Result<u64, IoError>
-    where
-        P: FnMut(FastqRecordView<'_>, FastqRecordView<'_>) -> bool,
-        F: FnMut(FastqRecordView<'_>, FastqRecordView<'_>) -> Result<(), IoError>,
-    {
-        let mut hits = 0_u64;
-        while let Some((v1, v2)) = self.next_pair()? {
-            if predicate(v1, v2) {
-                on_hit(v1, v2)?;
-                hits += 1;
-            }
-        }
-        Ok(hits)
-    }
-
-    /// Retains owned `(R1, R2)` pairs matching `predicate` while discarding non-matching WGS pairs
-    /// with zero heap allocation.
-    pub fn bait_pairs<P>(
-        &mut self,
-        predicate: P,
-    ) -> Result<Vec<(FastqRecord, FastqRecord)>, IoError>
-    where
-        P: FnMut(FastqRecordView<'_>, FastqRecordView<'_>) -> bool,
-    {
-        let mut kept = Vec::new();
-        self.for_each_baited_pair(predicate, |v1, v2| {
-            kept.push((v1.to_owned_record(), v2.to_owned_record()));
-            Ok(())
-        })?;
-        Ok(kept)
     }
 }
 
@@ -372,7 +233,7 @@ mod tests {
     use std::io::{Cursor, Write};
 
     #[test]
-    fn streams_paired_gzip_fastq_with_kmer_baiting_and_validates_qnames() {
+    fn streams_paired_gzip_fastq_and_normalizes_qnames_and_bases() {
         let r1_plain = concat!(
             "@LH001:1:FC:1:1101:100:200 1:N:0:ATCG\n",
             "acgtacgtacgtacgtacgtacgt\n",
@@ -399,20 +260,20 @@ mod tests {
         let mut gz2 = GzEncoder::new(Vec::new(), Compression::fast());
         gz2.write_all(r2_plain.as_bytes()).unwrap();
 
-        let filter = KmerBaitFilter::from_sequences(15, &[b"CAGCAGCAGCAGCAGCAG"]).unwrap();
         let mut paired = PairedFastqReader::new(
             FastqReader::from_buf_read(Cursor::new(gz1.finish().unwrap())).unwrap(),
             FastqReader::from_buf_read(Cursor::new(gz2.finish().unwrap())).unwrap(),
         );
 
-        let hits = paired
-            .bait_pairs(|v1, v2| filter.matches(v1.seq) || filter.matches(v2.seq))
-            .unwrap();
-        assert_eq!(hits.len(), 1);
-        assert_eq!(hits[0].0.qname, b"read_hit");
-        assert_eq!(hits[0].1.qname, b"read_hit");
-        assert_eq!(hits[0].1.seq, b"CAGCAGCAGCAGCAGCAGCAGCAGCAGCAGG");
-        assert_eq!(hits[0].0.qual[0], b'F' - 33);
+        let (v1, v2) = paired.next_pair().unwrap().unwrap();
+        assert_eq!(v1.qname, b"LH001:1:FC:1:1101:100:200");
+        assert_eq!(v2.seq, b"GGGGCCCCAAAATTTTGGGGCCCC");
+        let (v1, v2) = paired.next_pair().unwrap().unwrap();
+        assert_eq!(v1.qname, b"read_hit");
+        assert_eq!(v2.qname, b"read_hit");
+        assert_eq!(v2.seq, b"CAGCAGCAGCAGCAGCAGCAGCAGCAGCAGG");
+        assert_eq!(v1.qual[0], b'F' - 33);
+        assert!(paired.next_pair().unwrap().is_none());
     }
 
     #[test]
