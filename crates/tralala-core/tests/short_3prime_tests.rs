@@ -347,3 +347,22 @@ fn stray_local_paired_irrs_do_not_expand_a_normal_genotype() -> TestResult {
     assert_eq!(got, vec![20, 20], "counts {:?}", call.read_counts);
     Ok(())
 }
+
+/// Issue #18.1: two equal alleles longer than a read must not split into short/long. Mates
+/// whose only overlap lies inside the repeat merge at a periodic alias and fake an enclosing
+/// read of a short allele (100/100 called 36/99).
+#[test]
+fn equal_long_alleles_are_not_split() -> TestResult {
+    for seed in 0..6_u64 {
+        let case = Case {
+            truth: (100, 100),
+            seed: 50_100 + seed * 7,
+        };
+        let (lo, hi, _) = call_case(&case, None)?;
+        assert!(
+            lo.abs_diff(100) <= 10 && hi.abs_diff(100) <= 10,
+            "seed {seed}: 100/100 called {lo}/{hi}"
+        );
+    }
+    Ok(())
+}

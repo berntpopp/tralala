@@ -534,11 +534,7 @@ pub(crate) fn locate_read_anchors(
     anchor_hit_from_state(read.seq.clone(), read.qual.clone(), (None, None, 0, 0))
 }
 
-fn find_unique_suffix_prefix_overlap(
-    s1: &[u8],
-    s2: &[u8],
-    expected_ov: Option<usize>,
-) -> Option<usize> {
+fn find_unique_suffix_prefix_overlap(s1: &[u8], s2: &[u8]) -> Option<usize> {
     let max_ov = s1.len().min(s2.len());
     if max_ov < MIN_MATE_OVERLAP_BP {
         return None;
@@ -560,14 +556,9 @@ fn find_unique_suffix_prefix_overlap(
         .iter()
         .any(|&(ov, mism)| ov.abs_diff(best_ov) >= 2 && mism <= best_mism + 2 && mism * 12 <= ov);
 
-    if has_periodic_alias {
-        // The reference placement only disambiguates; the merge uses the sequence overlap.
-        expected_ov
-            .filter(|&exp| exp.abs_diff(best_ov) <= 2)
-            .map(|_| best_ov)
-    } else {
-        Some(best_ov)
-    }
+    // A purely periodic overlap is unidentifiable, and reference placement of mates inside an
+    // expanded repeat is no tie-breaker: merging would fake an enclosing short allele (#18.1).
+    (!has_periodic_alias).then_some(best_ov)
 }
 
 fn build_merged_read(s1: &[u8], q1: &[u8], s2: &[u8], q2: &[u8], ov: usize) -> MergedMateRead {
@@ -634,14 +625,7 @@ pub(crate) fn merge_overlapping_mates(
         if rev.pos0 < fwd.pos0 {
             return None;
         }
-        let delta = usize::try_from(rev.pos0 - fwd.pos0).ok()?;
-        let exp_ov = (fwd.lead_soft_clip == 0
-            && fwd.trail_soft_clip == 0
-            && rev.lead_soft_clip == 0
-            && rev.trail_soft_clip == 0
-            && delta < fwd.seq.len())
-        .then(|| fwd.seq.len() - delta);
-        let ov = find_unique_suffix_prefix_overlap(&fwd.seq, &rev.seq, exp_ov)?;
+        let ov = find_unique_suffix_prefix_overlap(&fwd.seq, &rev.seq)?;
         return Some(build_merged_read(
             &fwd.seq, &fwd.qual, &rev.seq, &rev.qual, ov,
         ));
@@ -654,7 +638,7 @@ pub(crate) fn merge_overlapping_mates(
     } else {
         (r1, r2)
     };
-    if let Some(ov) = find_unique_suffix_prefix_overlap(&fwd.seq, &mate.seq, None) {
+    if let Some(ov) = find_unique_suffix_prefix_overlap(&fwd.seq, &mate.seq) {
         return Some(build_merged_read(
             &fwd.seq, &fwd.qual, &mate.seq, &mate.qual, ov,
         ));
@@ -662,7 +646,7 @@ pub(crate) fn merge_overlapping_mates(
     let rev_seq = revcomp_bytes(&mate.seq);
     let mut rev_qual = mate.qual.clone();
     rev_qual.reverse();
-    let ov = find_unique_suffix_prefix_overlap(&fwd.seq, &rev_seq, None)?;
+    let ov = find_unique_suffix_prefix_overlap(&fwd.seq, &rev_seq)?;
     Some(build_merged_read(
         &fwd.seq, &fwd.qual, &rev_seq, &rev_qual, ov,
     ))
