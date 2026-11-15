@@ -17,8 +17,6 @@ pub(crate) trait IndexedAlignments {
     fn for_each_unplaced<F>(&mut self, on_record: F) -> Result<u64, IoError>
     where
         F: FnMut(&BamRecord) -> Result<(), IoError>;
-    /// Unplaced record count when the index records it.
-    fn unplaced_count(&self) -> Option<u64>;
     /// Sex from index read counts; `(Xx, true)` (a fallback) when the index has none.
     fn index_sex(&self) -> (Karyotype, bool);
 }
@@ -39,9 +37,6 @@ impl IndexedAlignments for BamIndexedReader {
         F: FnMut(&BamRecord) -> Result<(), IoError>,
     {
         Self::for_each_unplaced(self, on_record)
-    }
-    fn unplaced_count(&self) -> Option<u64> {
-        self.index().unplaced_count()
     }
     fn index_sex(&self) -> (Karyotype, bool) {
         infer_sex_from_index_with_status(self.header(), self.index())
@@ -65,9 +60,6 @@ impl IndexedAlignments for crate::cram::CramIndexedReader {
         F: FnMut(&BamRecord) -> Result<(), IoError>,
     {
         Self::for_each_unplaced(self, on_record)
-    }
-    fn unplaced_count(&self) -> Option<u64> {
-        None
     }
     fn index_sex(&self) -> (Karyotype, bool) {
         (Karyotype::Xx, true)
