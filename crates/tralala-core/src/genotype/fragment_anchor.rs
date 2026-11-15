@@ -370,7 +370,8 @@ fn rescue_max_mism(k: usize) -> usize {
     if k >= MIN_SHORT_ANCHOR_BP {
         k / 12
     } else {
-        usize::from(k == 9)
+        // 8-9 bp pieces get one mismatch: SCA37's flank `AAATAAAT` is 1 off `(AAAAT)n`.
+        usize::from(k >= 8)
     }
 }
 

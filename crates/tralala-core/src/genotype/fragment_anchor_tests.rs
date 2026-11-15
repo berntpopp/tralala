@@ -180,3 +180,51 @@ fn unique_exact_match_anchors_a_near_periodic_flank() -> Result<(), String> {
         Err(format!("(right flank bp, right_start, repcn): {bad:?}"))
     }
 }
+
+/// hg38 `SCA37_DAB1` flanks (chr1:57366843-57367043 and 57367118-57367318); the right flank opens
+/// `AAATAAAT`, which a read ending inside `(AAAAT)n` also shows (`..AAAAT AAAT`).
+const DAB1_LEFT: &[u8] = b"TCCATGCTGTTCTGAATATCTCTTAGCAAAGCTGGAAAGAATGAAGCCCAGGAATGTAAACTGACTATATAAATCACACAAGGCCAGGCA\
+CAGTGGCTCACACCTATAATCCCGACACTTTGGGAGGCAGAGGCAGGTGGACCACTTTAGCCCAGGAGTTCGAGACCAGCCTGGGCAACACAGTGAGACCCTGTCTCCAC";
+const DAB1_RIGHT: &[u8] = b"AAATAAATTAGCCAGGCATGGTGCCATACATCTGTAATCCTAGTTACCTGGGAGGCTGACTTGGGAGGACCACTTCAGCCAGGGAGGCTGAGG\
+CTGCAGTAAGCTGTGATGGCACTACTGCACTTCAGCCTGGGTAAAAGAGCATGACCCTGTCTCAAAAAAAACAAAAAAAAGTCACACAAAATGGTACTCTGAAAAAA";
+
+/// Real twin reads (ERR1341796) at SCA37 7/17 were called 6/7: reads ending 4 bp into the
+/// repeat-like right flank took an 8 bp rescue anchor 4 bp early and counted 6 units.
+#[test]
+fn rescue_anchor_rejects_a_flank_piece_that_also_fits_the_repeat() -> Result<(), String> {
+    let mut specs =
+        parse_trgt_catalog("chr1\t200\t275\tID=SCA37;MOTIFS=AAAAT,GAAAT;STRUC=(AAAAT)n(GAAAT)n\n")
+            .map_err(|e| e.to_string())?;
+    let locus = specs.remove(0);
+    let window = [DAB1_LEFT, &b"AAAAT".repeat(15), DAB1_RIGHT].concat();
+    let ctx = LocusRefContext::from_window(&locus, 0, &window).map_err(|e| e.to_string())?;
+    let mut scratch = DecompScratch::default();
+    let hap = [DAB1_LEFT, &b"AAAAT".repeat(7), DAB1_RIGHT].concat();
+    let mut bad = Vec::new();
+    for r_flank in 0..=12 {
+        let end = 200 + 35 + r_flank;
+        let rec = RawReadRecord {
+            seq: hap[end - 150..end].to_vec(),
+            qual: vec![37; 150],
+            pos0: i64::try_from(end - 150).map_err(|e| e.to_string())?,
+            end0: i64::try_from(end).map_err(|e| e.to_string())? + 40,
+            mapq: 60,
+            cigar_ops: vec![150 << 4],
+            ..RawReadRecord::default()
+        };
+        let hit = locate_read_anchors(&rec, &locus, &ctx);
+        if let (Some(le), Some(rs)) = (hit.left_end, hit.right_start)
+            && le <= rs
+        {
+            let cn = decompose_slice(&locus, &hit.seq_plus[le..rs], None, false, &mut scratch);
+            if cn.repcn != 7 {
+                bad.push((r_flank, rs - le, cn.repcn));
+            }
+        }
+    }
+    if bad.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("(right flank bp, slice bp, repcn): {bad:?}"))
+    }
+}
