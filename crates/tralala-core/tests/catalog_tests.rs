@@ -407,18 +407,23 @@ fn rule_driven_frameshift_classification_and_decoys() -> TestResult {
 }
 
 #[test]
-fn packs_override_matching_catalog_lines_by_id_or_gene_and_overlap() -> TestResult {
-    // #7 / design §4.4: a pack replaces the catalog line with its ID, or (TRGT gene IDs) a line
-    // naming its gene on an overlapping interval; other lines stay.
-    let htt = load_pack_json(
-        &fs::read_to_string(packs_dir().join("HD_HTT/pack.json"))?,
-        "hg38",
-    )?;
+fn packs_override_catalog_lines_with_same_id_or_overlapping_interval() -> TestResult {
+    // #7 / #33 / design §4.4: a pack replaces the catalog line with its ID, or any line on the
+    // same (alias-insensitive) contig overlapping its interval; other lines stay.
+    let pack = |id: &str| -> Result<_, Box<dyn Error>> {
+        let json = fs::read_to_string(packs_dir().join(id).join("pack.json"))?;
+        Ok(load_pack_json(&json, "hg38")?)
+    };
+    let (htt, c9) = (pack("HD_HTT")?, pack("FTDALS1_C9orf72")?);
     let (chrom, s, e) = (htt.chrom.clone(), htt.start0, htt.end);
+    let bare = chrom.trim_start_matches("chr");
+    let (c9_chrom, c9_s, c9_e) = (c9.chrom.clone(), c9.start0, c9.end);
     let bed = format!(
         "{chrom}\t{s}\t{e}\tID=HD_HTT;MOTIFS=CAG,CCG;STRUC=(CAG)n(CCG)n\n\
          {chrom}\t{}\t{}\tID=HTT;MOTIFS=CAG;STRUC=(CAG)n\n\
+         {bare}\t{s}\t{e}\tID={chrom}_{s}_{e};MOTIFS=CAG;STRUC=(CAG)n\n\
          {chrom}\t{}\t{}\tID=HTT;MOTIFS=CAG;STRUC=(CAG)n\n\
+         {c9_chrom}\t{c9_s}\t{c9_e}\tID=C9ORF72;MOTIFS=GGCCCC;STRUC=(GGCCCC)n\n\
          chr1\t1000\t1030\tID=OTHER;MOTIFS=CA,TG;STRUC=(CA)n(TG)n\n",
         s + 3,
         e - 3,
@@ -426,14 +431,51 @@ fn packs_override_matching_catalog_lines_by_id_or_gene_and_overlap() -> TestResu
         e + 5_030,
     );
     let catalog = parse_trgt_catalog(&bed)?;
-    assert_eq!(htt.pack_gene.as_deref(), Some("HTT"));
-    assert!(catalog.iter().all(|l| l.pack_gene.is_none()));
-    let merged = merge_pack_overrides(vec![htt], catalog);
+    let merged = merge_pack_overrides(vec![htt, c9], catalog)?;
     let ids: Vec<(&str, u64)> = merged.iter().map(|l| (l.id.as_str(), l.start0)).collect();
     assert_eq!(
         ids,
-        vec![("HD_HTT", s), ("HTT", e + 5_000), ("OTHER", 1_000)]
+        vec![
+            ("HD_HTT", s),
+            ("FTDALS1_C9orf72", c9_s),
+            ("HTT", e + 5_000),
+            ("OTHER", 1_000)
+        ]
     );
+    Ok(())
+}
+
+#[test]
+fn overlapping_packs_are_rejected_but_every_default_pack_set_merges() -> TestResult {
+    let region = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/packs-region");
+    let load = |path: PathBuf, build: &str| -> Result<_, Box<dyn Error>> {
+        Ok(load_pack_json(&fs::read_to_string(path)?, build)?)
+    };
+    let arx = load(region.join("REGION_ARX/pack.json"), "hg38")?;
+    let prts = load(packs_dir().join("PRTS_ARX/pack.json"), "hg38")?;
+    let err = merge_pack_overrides(vec![arx, prts], Vec::new())
+        .err()
+        .ok_or("REGION_ARX + PRTS_ARX overlap accepted")?
+        .to_string();
+    assert!(
+        err.contains("REGION_ARX") && err.contains("PRTS_ARX"),
+        "{err}"
+    );
+
+    // HFG_HOXA13-I/II/III sit 63/93 bp apart: adjacent, not overlapping.
+    for build in ["hg38", "hg19", "t2t"] {
+        let mut packs = Vec::new();
+        for entry in fs::read_dir(packs_dir())? {
+            let path = entry?.path().join("pack.json");
+            if path.exists()
+                && let Ok(spec) = load(path, build)
+            {
+                packs.push(spec);
+            }
+        }
+        assert!(packs.len() >= 60, "{build}: {}", packs.len());
+        merge_pack_overrides(packs, Vec::new())?;
+    }
     Ok(())
 }
 
