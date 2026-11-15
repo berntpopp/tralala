@@ -48,8 +48,7 @@ fn try_extract_censored_obs(
     };
     let qs = t_qual.filter(|q| q.len() == t_seq.len());
     let dec = decompose_slice(locus, t_seq, qs, true, scratch);
-    let irr_ok = best_irr_motif_purity(t_seq, locus).is_some_and(|(_, p)| p >= 0.78);
-    if dec.purity < 0.72 && !irr_ok {
+    if !is_repeat_like(dec.purity, t_seq, locus) {
         return None;
     }
     let raw_u =
@@ -60,6 +59,11 @@ fn try_extract_censored_obs(
         branch_id: dec.branch_id,
         cpg_meth: read.cpg_meth,
     })
+}
+
+/// Grammar purity >= 0.72 or an `IRR`-like motif purity >= 0.78.
+fn is_repeat_like(decomp_purity: f64, slice: &[u8], locus: &LocusSpec) -> bool {
+    decomp_purity >= 0.72 || best_irr_motif_purity(slice, locus).is_some_and(|(_, p)| p >= 0.78)
 }
 
 fn extract_long_observations(
@@ -86,6 +90,10 @@ fn extract_long_observations(
             };
             let (decomp, unit_spans) =
                 decompose_slice_with_spans(job.locus, &rep_seq, Some(&rep_qual), scratch);
+            // Short slices (contractions) carry too few units to judge purity.
+            if rep_seq.len() >= 30 && !is_repeat_like(decomp.purity, &rep_seq, job.locus) {
+                continue;
+            }
             spanning.push(SpanningLongObs {
                 read_idx: r_idx,
                 repeat_seq: rep_seq,
@@ -362,6 +370,12 @@ fn rescue_censored_allele(
     }
 }
 
+/// Germline allele support floor: max(2, 1% of spanning reads), capped at 10 so deep targeted
+/// data keeps small clusters (design §4.6.2, TRGT-style).
+fn min_allele_support(n_spanning: usize) -> usize {
+    n_spanning.div_ceil(100).clamp(2, 10)
+}
+
 fn solve_polyploid_long(
     job: &LocusJob<'_>,
     spanning: &[SpanningLongObs],
@@ -380,7 +394,9 @@ fn solve_polyploid_long(
                 c1.push(o);
             }
         }
-        if !c0.is_empty() && !c1.is_empty() {
+        // Clusters under the support floor fold into the other allele via the all-reads path.
+        let floor = min_allele_support(spanning.len());
+        if c0.len() >= floor && c1.len() >= floor {
             let a0 = call_spanning_cluster(&c0, job.locus, profile.tech, &mut scratch);
             let a1 = call_spanning_cluster(&c1, job.locus, profile.tech, &mut scratch);
             let mut out = vec![a0, a1];
