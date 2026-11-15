@@ -265,3 +265,80 @@ fn malformed_catalog_inputs_return_errors() {
     );
     assert!(parse_bed_catalog("chr1\t50\n").is_err());
 }
+
+#[test]
+fn bundled_muc1_pack_parses_across_all_three_genome_builds() -> TestResult {
+    let bundled = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packs/ADTKD_MUC1/pack.json");
+    assert!(bundled.is_file());
+    let raw_json = fs::read_to_string(&bundled)?;
+    for build in ["hg19", "hg38", "t2t"] {
+        let muc1 = load_pack_json(&raw_json, build)?;
+        assert!(muc1.has_repeat_mut_rules());
+        assert_eq!(muc1.variants.len(), 20);
+        let fs_cnt = muc1.variants.iter().filter(|v| v.is_frameshift).count();
+        assert_eq!(fs_cnt, 15, "expected 15 +1 mod 3 frameshifts on {build}");
+    }
+    Ok(())
+}
+
+const CUSTOM_RULE_PACK_JSON: &str = r#"{
+  "schema": "tralala-locus-pack/1",
+  "id": "SYNTH_VNTR",
+  "chrom_class": "autosome",
+  "unit_orientation": "gene",
+  "identity": { "strand": "+" },
+  "decoy_sequences": ["GCCCACGGTGTCACCTCGGCCCCGGACACCAGGCCGGCCCCGGGCTCCACCGCCCCCCCAT"],
+  "builds": { "hg38": { "chrom": "chr1", "start0": 1000, "end": 1120 } },
+  "units": { "X": "GCCCACGGTGTCACCTCGGCCCCGGACACCAGGCCGGCCCCGGGCTCCACCGCCCCCCCA" },
+  "segments": [{
+    "id": "vntr",
+    "kind": "repeat",
+    "chain": { "start": { "X": 1.0 }, "end_states": ["X"], "transitions": { "X": { "X": 1.0 } } },
+    "length": { "kind": "uniform", "min": 2, "max": 10 }
+  }],
+  "variant_rules": [{ "id": "plus1_only", "segment": "vntr", "net_len_mod3": 1, "class": "pathogenic" }],
+  "variants": {
+    "del1bp_neutral": {
+      "segment": "vntr",
+      "allowed_units": ["X"],
+      "edits": [{ "start": 10, "del_len": 1, "ins": "" }],
+      "kind": "synthetic",
+      "strict": false
+    },
+    "annotated_safe_ins1": {
+      "segment": "vntr",
+      "allowed_units": ["X"],
+      "edits": [{ "start": 10, "del_len": 0, "ins": "A" }],
+      "kind": "synthetic",
+      "class": "benign",
+      "strict": false
+    },
+    "true_plus1": {
+      "segment": "vntr",
+      "allowed_units": ["X"],
+      "edits": [{ "start": 60, "del_len": 0, "ins": "C" }],
+      "kind": "real",
+      "strict": false
+    }
+  }
+}"#;
+
+#[test]
+fn rule_driven_frameshift_classification_and_decoys() -> TestResult {
+    let spec = load_pack_json(CUSTOM_RULE_PACK_JSON, "hg38")?;
+    assert_eq!(spec.decoy_sequences.len(), 1);
+    assert!(spec.has_repeat_mut_rules());
+    assert!(spec.matches_pathogenic_rule("vntr", 5, 1));
+    assert!(!spec.matches_pathogenic_rule("vntr", 5, -1));
+
+    let find_fs = |id: &str| {
+        spec.variants
+            .iter()
+            .find(|v| v.id == id)
+            .map(|v| v.is_frameshift)
+    };
+    assert_eq!(find_fs("del1bp_neutral"), Some(false));
+    assert_eq!(find_fs("annotated_safe_ins1"), Some(false));
+    assert_eq!(find_fs("true_plus1"), Some(true));
+    Ok(())
+}

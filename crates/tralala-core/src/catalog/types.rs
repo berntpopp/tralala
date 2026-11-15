@@ -392,23 +392,25 @@ impl VariantRule {
     }
 }
 
-/// Lazily compiled `FrameshiftIndex` cache preserving `Clone` and `PartialEq` on `LocusSpec`.
+/// Lazily compiled `FrameshiftIndex` + `ShortRepeatMutIndex` caches preserving `Clone` and `PartialEq`.
 #[derive(Default)]
 pub(crate) struct CachedFrameshiftIndex(
     std::sync::OnceLock<Option<crate::automaton::FrameshiftIndex>>,
+    std::sync::OnceLock<Option<crate::repeat_mut::ShortRepeatMutIndex>>,
 );
 
 impl std::fmt::Debug for CachedFrameshiftIndex {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_tuple("CachedFrameshiftIndex")
             .field(&self.0.get().is_some())
+            .field(&self.1.get().is_some())
             .finish()
     }
 }
 
 impl Clone for CachedFrameshiftIndex {
     fn clone(&self) -> Self {
-        Self(std::sync::OnceLock::new())
+        Self::default()
     }
 }
 
@@ -459,6 +461,8 @@ pub struct LocusSpec {
     pub patches: Vec<BuildPatch>,
     /// Paralogous / off-target intervals for IRR harvesting.
     pub paralogs: Vec<GenomicInterval>,
+    /// Paralog / pseudogene decoy sequences whose canonical `k`-mers are masked out (`CELP`).
+    pub decoy_sequences: Vec<Vec<u8>>,
     /// Deduplicated unit sequences oriented to the **reference `+` strand** (`Opus M7`).
     pub motifs_ref_oriented: Vec<Vec<u8>>,
     /// Length in bp of the primary repeat unit.
@@ -497,6 +501,38 @@ impl LocusSpec {
             .0
             .get_or_init(|| crate::automaton::FrameshiftIndex::compile(self))
             .as_ref()
+    }
+
+    /// Returns the lazily compiled `ShortRepeatMutIndex` (`catalog` + bounded `novel` tier) for this locus.
+    #[must_use]
+    pub fn repeat_mut_index(&self) -> Option<&crate::repeat_mut::ShortRepeatMutIndex> {
+        self.frameshift_cache
+            .1
+            .get_or_init(|| crate::repeat_mut::ShortRepeatMutIndex::compile(self))
+            .as_ref()
+    }
+
+    /// Returns `true` when this locus defines intra-repeat `variant_rules` or frameshift `variants`.
+    #[must_use]
+    pub fn has_repeat_mut_rules(&self) -> bool {
+        self.variant_rules
+            .iter()
+            .any(|r| r.clinical_class.is_pathogenic())
+            || self.variants.iter().any(|v| v.is_frameshift)
+    }
+
+    /// Evaluates whether an edit with `net_len` on `(segment_id, unit_index_1based)` matches a pathogenic `VariantRule`.
+    #[must_use]
+    pub fn matches_pathogenic_rule(
+        &self,
+        segment_id: &str,
+        unit_index_1based: u32,
+        net_len: i32,
+    ) -> bool {
+        self.variant_rules
+            .iter()
+            .filter(|r| r.matches(segment_id, unit_index_1based, net_len))
+            .any(|r| r.clinical_class.is_pathogenic())
     }
 
     /// Evaluates whether `var` at `unit_index_1based` is pathogenic or likely pathogenic.

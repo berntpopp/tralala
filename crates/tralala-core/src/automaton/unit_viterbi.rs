@@ -41,7 +41,8 @@ impl BndStep {
 /// Reusable scratch buffers for `unit_viterbi`.
 #[derive(Debug, Default)]
 pub(crate) struct UnitViterbiScratch {
-    pub(crate) peqs: Vec<[u64; 4]>,
+    pub(crate) peqs: Vec<[u64; 5]>,
+    pub(crate) slice_2bit: Vec<u8>,
     pub(crate) dp_prev: Vec<u32>,
     pub(crate) dp_cur: Vec<u32>,
     pub(crate) row_max: Vec<f64>,
@@ -152,10 +153,12 @@ pub(crate) fn span_emission_ln(
 fn precompute_unit_myers(units: &[UnitDef], sc: &mut UnitViterbiScratch) {
     sc.peqs.clear();
     sc.peqs.extend(units.iter().map(|u| {
-        if u.seq.len() <= 64 {
-            build_peq64(&u.seq).unwrap_or([0_u64; 4])
+        if u.seq.len() <= 64
+            && let Ok(p) = build_peq64(&u.seq)
+        {
+            [p[0], p[1], p[2], p[3], 0]
         } else {
-            [0_u64; 4]
+            [0_u64; 5]
         }
     }));
 }
@@ -243,8 +246,18 @@ fn record_unit_hit(
     sc: &mut UnitViterbiScratch,
 ) {
     let (pos, u_i, u_cnt, pre_u) = meta;
-    let cand = pre_ln + span_emission_ln(pos, end_pos, d, sc);
     let slot = end_pos * u_cnt + u_i;
+    let open_pen = if d > 0 { -1.5 } else { 0.0 };
+    // Exact upper bound: eps <= 0.25 => ln_m <= 0 and (ln_mm - ln_m) <= -ln(9) = -2.1972245773362196.
+    let ub = if d == 0 {
+        pre_ln
+    } else {
+        f64::from(d).mul_add(-2.197_224_577_336_219_6, pre_ln + open_pen)
+    };
+    if ub <= sc.rep_scores[slot] {
+        return;
+    }
+    let cand = pre_ln + span_emission_ln(pos, end_pos, d, sc) + open_pen;
     if cand > sc.rep_scores[slot] {
         sc.rep_scores[slot] = cand;
         sc.row_max[end_pos] = sc.row_max[end_pos].max(cand);
@@ -259,7 +272,6 @@ fn record_unit_hit(
 fn sweep_unit_myers64(
     meta: (usize, usize, usize, u16),
     bounds: (usize, usize, usize, u32),
-    slice_pack: &[u8],
     pre_ln: f64,
     sc: &mut UnitViterbiScratch,
 ) {
@@ -271,7 +283,7 @@ fn sweep_unit_myers64(
     let mut score = u32::try_from(u_len).unwrap_or(64);
     let shift = u32::try_from(u_len - 1).unwrap_or(0);
     for end_pos in (pos + 1)..=upper_pos {
-        let eq = base_to_2bit(slice_pack[end_pos - 1]).map_or(0, |c| peq[usize::from(c)]);
+        let eq = peq[usize::from(sc.slice_2bit[end_pos - 1])];
         score = score.wrapping_add_signed(step_myers64(eq, &mut pv, &mut mv, shift, 1));
         if end_pos >= lower_pos && score <= edit_cap {
             record_unit_hit(meta, end_pos, score, pre_ln, sc);
@@ -327,20 +339,14 @@ fn relax_unit_transitions_from_pos(
         }
         let pre_u = sc.prefix_unit[u_i];
         let u_len = u.seq.len();
-        let edit_cap = u32::try_from((u_len >> 1).max(4)).unwrap_or(32);
+        let edit_cap = u32::try_from((u_len >> 1).max(rctx.band + 6).max(4)).unwrap_or(36);
         let lower_pos = pos.saturating_add(u_len.saturating_sub(rctx.band).max(1));
         let upper_pos = pos.saturating_add(u_len + rctx.band).min(n);
         let meta = (pos, u_i, u_cnt, pre_u);
 
         if lower_pos <= upper_pos {
             if u_len <= 64 {
-                sweep_unit_myers64(
-                    meta,
-                    (u_len, lower_pos, upper_pos, edit_cap),
-                    slice_pack,
-                    pre_ln,
-                    sc,
-                );
+                sweep_unit_myers64(meta, (u_len, lower_pos, upper_pos, edit_cap), pre_ln, sc);
             } else {
                 sweep_unit_scalar(
                     meta,
@@ -382,6 +388,9 @@ fn init_repeat_dag_buffers(
 ) {
     let u_cnt = units.len();
     precompute_unit_myers(units, sc);
+    sc.slice_2bit.clear();
+    sc.slice_2bit
+        .extend(slice_pack.iter().map(|&b| base_to_2bit(b).unwrap_or(4)));
     sc.rep_scores.clear();
     sc.rep_scores.resize((n + 1) * u_cnt, f64::NEG_INFINITY);
     sc.rep_bp.clear();

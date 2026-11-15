@@ -11,7 +11,8 @@ use crate::genotype::fragment_anchor::{
     ReadAnchorHit, best_irr_motif_purity_with_kmers, is_optical_duplicate_coord,
     locate_read_anchors, merge_overlapping_mates,
 };
-use crate::genotype::types::{LocusRefContext, RawReadRecord};
+use crate::genotype::short::AllocatedIrrEvidence;
+use crate::genotype::types::{EvidenceCounts, LocusRefContext, RawReadRecord};
 use crate::genotype::unit_kmers::{UnitKmers, locus_has_multi_or_long_units};
 
 type CasavaCoord = (u32, u32, i64, i64);
@@ -77,6 +78,18 @@ impl ClassifiedFragments {
             + self.spanning_pairs.len()
             + self.flanking_partials.len()
             + self.anchored_irrs.len()
+    }
+
+    #[must_use]
+    pub(crate) fn to_evidence_counts(&self, total_pirr: u64) -> EvidenceCounts {
+        EvidenceCounts {
+            enclosing: u32::try_from(self.enclosing.len()).unwrap_or(u32::MAX),
+            spanning_pairs: u32::try_from(self.spanning_pairs.len()).unwrap_or(u32::MAX),
+            flanking_partial: u32::try_from(self.flanking_partials.len()).unwrap_or(u32::MAX),
+            anchored_irr: u32::try_from(self.anchored_irrs.len()).unwrap_or(u32::MAX),
+            paired_irr: u32::try_from(total_pirr).unwrap_or(u32::MAX),
+            censored_long: 0,
+        }
     }
 }
 
@@ -503,18 +516,23 @@ fn classify_pair_records(
     }
 }
 
+const MAX_SHORT_CN_TEMPLATES: usize = 2_000;
+type OpticalTileKey = (Vec<u8>, u32, u32);
+
 fn deduplicate_optical_irrs(mut pending: Vec<PendingPairedIrr>) -> BTreeMap<Vec<u8>, u32> {
     pending.sort_by(|a, b| {
         a.motif
             .cmp(&b.motif)
             .then_with(|| b.qual_score.total_cmp(&a.qual_score))
     });
-    let mut kept_coords: BTreeMap<Vec<u8>, Vec<CasavaCoord>> = BTreeMap::new();
+    let mut kept_coords: BTreeMap<OpticalTileKey, Vec<CasavaCoord>> = BTreeMap::new();
     let mut counts: BTreeMap<Vec<u8>, u32> = BTreeMap::new();
 
     for item in pending {
         if let Some(c) = item.coords {
-            let seen = kept_coords.entry(item.motif.clone()).or_default();
+            let seen = kept_coords
+                .entry((item.motif.clone(), c.0, c.1))
+                .or_default();
             if seen.iter().any(|&prev| is_optical_duplicate_coord(prev, c)) {
                 continue;
             }
@@ -525,21 +543,26 @@ fn deduplicate_optical_irrs(mut pending: Vec<PendingPairedIrr>) -> BTreeMap<Vec<
     counts
 }
 
-/// Deterministically reconciles mates by `qname` and classifies short-read fragments (`Opus C4, I5, M5`).
-pub(crate) fn reconcile_and_classify_short(
+/// Deterministically reconciles mates by `qname`, striding ultra-deep (`> 2000` template) panels
+/// for copy-number solving while returning `(ClassifiedFragments, thin_ratio)`.
+#[expect(
+    clippy::integer_division,
+    reason = "Bresenham deterministic stride over sorted qname groups"
+)]
+pub(crate) fn reconcile_and_classify_short_capped(
     reads: &[RawReadRecord],
     locus: &LocusSpec,
     ref_ctx: &LocusRefContext,
     profile: &SampleProfile,
     scratch: &mut DecompScratch,
-) -> ClassifiedFragments {
+) -> (ClassifiedFragments, f64) {
     let mut by_qname: BTreeMap<&[u8], Vec<&RawReadRecord>> = BTreeMap::new();
     for r in reads {
         if SampleProfile::should_retain_read(r, profile.assay) && !r.is_supplementary() {
             by_qname.entry(r.qname.as_slice()).or_default().push(r);
         }
     }
-
+    let total_grp = by_qname.len();
     let env = ClassifyEnv {
         locus,
         ref_ctx,
@@ -551,7 +574,15 @@ pub(crate) fn reconcile_and_classify_short(
         pending_irrs: Vec::new(),
     };
 
-    for (_, mut grp) in by_qname {
+    let mut kept_grp = 0_usize;
+    for (idx, (_, mut grp)) in by_qname.into_iter().enumerate() {
+        if total_grp > MAX_SHORT_CN_TEMPLATES
+            && (idx * MAX_SHORT_CN_TEMPLATES) / total_grp
+                == ((idx + 1) * MAX_SHORT_CN_TEMPLATES) / total_grp
+        {
+            continue;
+        }
+        kept_grp += 1;
         grp.sort_by_key(|r| (r.is_second_in_pair(), r.is_unmapped(), r.pos0));
         if grp.len() >= 2 {
             classify_pair_records((grp[0], grp[1]), &env, scratch, &mut sink);
@@ -560,5 +591,38 @@ pub(crate) fn reconcile_and_classify_short(
         }
     }
     sink.frags.local_paired_irrs = deduplicate_optical_irrs(sink.pending_irrs);
-    sink.frags
+    let ratio = if total_grp > MAX_SHORT_CN_TEMPLATES {
+        crate::num::usize_to_f64(kept_grp) / crate::num::usize_to_f64(total_grp)
+    } else {
+        1.0
+    };
+    (sink.frags, ratio)
+}
+
+/// Scales `SampleProfile` depth/rho and allocated global IRRs to match `thin_ratio`.
+pub(crate) fn scale_ultra_deep_cn_inputs(
+    profile: &SampleProfile,
+    alloc: &AllocatedIrrEvidence,
+    thin_ratio: f64,
+) -> (SampleProfile, AllocatedIrrEvidence) {
+    let (mut cn_prof, mut cn_alloc) = (profile.clone(), alloc.clone());
+    if thin_ratio < 1.0 {
+        cn_prof.flank_depth = (cn_prof.flank_depth * thin_ratio).max(1.0);
+        cn_prof.rho *= thin_ratio;
+        for c in cn_alloc.extra_counts.values_mut() {
+            *c = crate::num::f64_to_u32_clamped((crate::num::u32_to_f64(*c) * thin_ratio).round());
+        }
+    }
+    (cn_prof, cn_alloc)
+}
+
+/// Deterministically reconciles mates by `qname` and classifies short-read fragments (`Opus C4, I5, M5`).
+pub(crate) fn reconcile_and_classify_short(
+    reads: &[RawReadRecord],
+    locus: &LocusSpec,
+    ref_ctx: &LocusRefContext,
+    profile: &SampleProfile,
+    scratch: &mut DecompScratch,
+) -> ClassifiedFragments {
+    reconcile_and_classify_short_capped(reads, locus, ref_ctx, profile, scratch).0
 }

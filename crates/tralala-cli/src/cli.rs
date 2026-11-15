@@ -133,7 +133,7 @@ USAGE:
     tralala call (-r <BAM> | --fastq <FQ> [--fastq2 <FQ2>]) -f <FASTA> (-p <PACKS> | -c <CATALOG>) [OPTIONS]
 
 OPTIONS:
-    -r, --reads <BAM>             Input coordinate-sorted BAM (indexed or stream)
+    -r, --reads <BAM>             Input BAM file (indexed, stream, or '-' for stdin)
         --fastq <FQ>              Input single-end / long-read or R1 FASTQ (.fq / .fq.gz)
         --fastq2 <FQ2>            Optional paired-end R2 FASTQ (.fq / .fq.gz)
     -f, --reference <FASTA>       Indexed reference FASTA (.fa + .fai)
@@ -158,7 +158,7 @@ USAGE:
     tralala profile -r <BAM> [-o <TSV>]
 
 OPTIONS:
-    -r, --reads <BAM>   Input BAM file
+    -r, --reads <BAM>   Input BAM file ('-' for stdin)
     -o, --out <TSV>     Output TSV file ('-' or omit for stdout)
     -h, --help          Print help";
 

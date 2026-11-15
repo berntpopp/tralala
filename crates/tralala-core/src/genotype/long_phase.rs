@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::automaton::{DecompositionResult, FrameshiftCall};
+use crate::automaton::{DecompositionResult, UnitSpanRecord};
 use crate::catalog::{ChromClass, Karyotype, LocusSpec};
 use crate::genotype::types::{AssayMode, LocusRefContext, RawReadRecord, TechMode};
 use crate::num::{f64_to_u32_clamped, ln_add_exp, u32_to_f64, usize_to_f64};
@@ -20,6 +20,7 @@ pub(crate) struct SpanningLongObs {
     pub(crate) repeat_seq: Vec<u8>,
     pub(crate) repeat_qual: Vec<u8>,
     pub(crate) decomp: DecompositionResult,
+    pub(crate) unit_spans: Vec<UnitSpanRecord>,
     pub(crate) hp: Option<u8>,
     pub(crate) cpg_meth: Option<f32>,
     pub(crate) snv_calls: Vec<Option<u8>>,
@@ -512,170 +513,4 @@ pub(crate) fn phase_diploid_spanning(
         resp_h0: if is_het { resp } else { ones },
         gq,
     }
-}
-
-struct FrameshiftHitObs {
-    read_ord: usize,
-    is_rev: bool,
-    in_h0: bool,
-    pos5: u32,
-    dist3: u32,
-    is_pathogenic: bool,
-}
-
-fn collect_frameshift_hits(
-    locus: &LocusSpec,
-    reads: &[RawReadRecord],
-    spanning: &[SpanningLongObs],
-    phase: Option<&PhaseAssignment>,
-) -> BTreeMap<String, Vec<FrameshiftHitObs>> {
-    let mut out: BTreeMap<String, Vec<FrameshiftHitObs>> = BTreeMap::new();
-    for (ord, o) in spanning.iter().enumerate() {
-        let is_rev = reads[o.read_idx].is_reverse();
-        let in_h0 = phase.is_none_or(|p| {
-            !p.is_heterozygous || p.resp_h0.get(ord).copied().unwrap_or(1.0) >= 0.5
-        });
-        for dv in &o.decomp.detected_variants {
-            if !locus
-                .variants
-                .iter()
-                .any(|v| v.id == dv.variant_id && v.is_frameshift)
-            {
-                continue;
-            }
-            out.entry(dv.variant_id.clone())
-                .or_default()
-                .push(FrameshiftHitObs {
-                    read_ord: ord,
-                    is_rev,
-                    in_h0,
-                    pos5: dv.unit_index_1based,
-                    dist3: o.decomp.repcn.saturating_sub(dv.unit_index_1based),
-                    is_pathogenic: dv.is_pathogenic,
-                });
-        }
-    }
-    out
-}
-
-fn best_concordant_window(hits: &[FrameshiftHitObs], use_dist3: bool) -> (u32, u32, u32, u32, u32) {
-    let mut best = (0_u32, 0_u32, 0_u32, 0_u32, 0_u32);
-    for center_hit in hits {
-        let center = if use_dist3 {
-            center_hit.dist3
-        } else {
-            center_hit.pos5
-        };
-        let (mut tot, mut fwd, mut rev, mut h0, mut h1) = (0_u32, 0_u32, 0_u32, 0_u32, 0_u32);
-        let mut last_ord: Option<usize> = None;
-        for h in hits {
-            let pos = if use_dist3 { h.dist3 } else { h.pos5 };
-            if pos.abs_diff(center) > 1 || last_ord == Some(h.read_ord) {
-                continue;
-            }
-            last_ord = Some(h.read_ord);
-            tot += 1;
-            if h.is_rev {
-                rev += 1;
-            } else {
-                fwd += 1;
-            }
-            if h.in_h0 {
-                h0 += 1;
-            } else {
-                h1 += 1;
-            }
-        }
-        if tot > best.0 {
-            best = (tot, fwd, rev, h0, h1);
-        }
-    }
-    best
-}
-
-fn evaluate_frameshift_window(
-    win: (u32, u32, u32, u32, u32),
-    hap_ctx: (bool, usize, usize),
-    span_ctx: (usize, usize, bool),
-) -> Option<(u32, u8)> {
-    let (m_tot, fwd, rev, h0, h1) = win;
-    let (is_het, len_h0, len_h1) = hap_ctx;
-    let (total_span, ploidy, req_both_strands) = span_ctx;
-    if req_both_strands && (fwd == 0 || rev == 0) {
-        return None;
-    }
-    if is_het {
-        let ok0 = len_h0 >= 3 && h0 >= 3 && (h0 as usize) * 2 >= len_h0;
-        let ok1 = len_h1 >= 3 && h1 >= 3 && (h1 as usize) * 2 >= len_h1;
-        return match (ok0, ok1) {
-            (true, true) => Some((h0 + h1, 2)),
-            (true, false) => Some((h0, 1)),
-            (false, true) => Some((h1, 1)),
-            (false, false) => None,
-        };
-    }
-    if m_tot < 3 || (m_tot as usize) * 25 < total_span * 8 {
-        return None;
-    }
-    let tot_u = u32::try_from(total_span).unwrap_or(m_tot);
-    let cs = if ploidy >= 2 && m_tot * 3 >= tot_u * 2 {
-        2
-    } else {
-        1
-    };
-    Some((m_tot, cs))
-}
-
-/// Calls a position-, haplotype-, and strand-concordant intra-VNTR frameshift on spanning long reads.
-pub(crate) fn call_concordant_spanning_frameshift(
-    locus: &LocusSpec,
-    reads: &[RawReadRecord],
-    spanning: &[SpanningLongObs],
-    phase: Option<&PhaseAssignment>,
-    ploidy: usize,
-) -> Option<FrameshiftCall> {
-    if locus.variants.is_empty() || ploidy == 0 || spanning.len() < 3 {
-        return None;
-    }
-    let rev_span = spanning
-        .iter()
-        .filter(|o| reads[o.read_idx].is_reverse())
-        .count();
-    let req_both_strands = spanning.len() - rev_span >= 2 && rev_span >= 2;
-    let hap_ctx = match phase {
-        Some(p) if p.is_heterozygous => {
-            let c0 = p.resp_h0.iter().filter(|&&r| r >= 0.5).count();
-            (true, c0, spanning.len().saturating_sub(c0))
-        }
-        _ => (false, spanning.len(), 0),
-    };
-    let span_ctx = (spanning.len(), ploidy, req_both_strands);
-
-    let by_var = collect_frameshift_hits(locus, reads, spanning, phase);
-    let mut best_call: Option<(String, u32, u8, bool)> = None;
-    for (v_name, hits) in by_var {
-        let is_path = hits.iter().any(|h| h.is_pathogenic);
-        for use_dist3 in [false, true] {
-            let win = best_concordant_window(&hits, use_dist3);
-            if let Some((m_cnt, cs)) = evaluate_frameshift_window(win, hap_ctx, span_ctx)
-                && best_call.as_ref().is_none_or(|b| m_cnt > b.1)
-            {
-                best_call = Some((v_name.clone(), m_cnt, cs, is_path));
-            }
-        }
-    }
-
-    let (v_name, m_cnt, copy_state, is_path) = best_call?;
-    let tot = u32::try_from(spanning.len()).unwrap_or(m_cnt);
-    Some(FrameshiftCall {
-        variant_name: v_name,
-        copy_state,
-        mut_count: m_cnt,
-        wt_count: tot.saturating_sub(m_cnt),
-        d_hat_per_hap: f64::from(tot) / usize_to_f64(ploidy.max(1)),
-        eps_plus: 2e-4,
-        ln_bayes_factor: 6.0 * f64::from(m_cnt),
-        phred_qual: (20 * m_cnt).min(999),
-        is_frameshift_pathogenic: is_path,
-    })
 }

@@ -27,6 +27,8 @@ pub(crate) struct RawPack {
     pub variant_rules: Vec<RawVariantRule>,
     #[serde(default)]
     pub paralogs: Vec<RawParalog>,
+    #[serde(default)]
+    pub decoy_sequences: Vec<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]

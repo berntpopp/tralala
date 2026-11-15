@@ -1,0 +1,257 @@
+//! Sibling `<VNTRMUT>` `VCFv4.2` emitter, clinical `FILTER` builder, and supra-fragment ridge `INFO` tags.
+
+use std::fmt::Write as _;
+use std::io::Write;
+
+use crate::error::CoreError;
+use crate::genotype::LocusCall;
+use crate::num::f64_to_u32_clamped;
+use crate::repeat_mut::{RepeatMutReport, RepeatMutStatus, VntrMutFilter, VntrMutationCall};
+
+/// Additional `VCFv4.2` header definitions for clinical `FILTER`s, ridge `INFO`s, and `<VNTRMUT>`.
+pub(crate) const VCF_MUT_META: &[&str] = &[
+    "##FILTER=<ID=LowDepth,Description=\"Insufficient repeat or haplotype read depth\">",
+    "##FILTER=<ID=LowGQ,Description=\"Low genotype quality (< 20)\">",
+    "##FILTER=<ID=NoSpanning,Description=\"No informative repeat-overlapping reads observed\">",
+    "##FILTER=<ID=SumRidge,Description=\"Supra-fragment biallelic expansion ridge\">",
+    "##FILTER=<ID=AlleleDropout,Description=\"Suspected long-allele dropout in heterozygous amplicon\">",
+    "##FILTER=<ID=StrandBias,Description=\"Mutant support confined to a single sequencing strand\">",
+    "##FILTER=<ID=NovelReview,Description=\"Uncataloged frame-rule mutation candidate requiring review\">",
+    "##ALT=<ID=VNTRMUT,Description=\"Intra-repeat mutation evaluation\">",
+    "##INFO=<ID=SUMCN,Number=1,Type=Integer,Description=\"Sum of diploid repeat copy numbers on ridge\">",
+    "##INFO=<ID=SUMCI,Number=1,Type=String,Description=\"95% HPD interval of diploid repeat copy sum\">",
+    "##INFO=<ID=BOTH_GE,Number=1,Type=Integer,Description=\"95% credible lower bound on both alleles\">",
+    "##INFO=<ID=CAPTURE_LB,Number=0,Type=Flag,Description=\"Supra-fragment capture lower-bound estimate\">",
+    "##INFO=<ID=VMUT_TRID,Number=1,Type=String,Description=\"Parent tandem repeat locus ID for VNTRMUT\">",
+    "##INFO=<ID=VMUT_STATUS,Number=1,Type=String,Description=\"Intra-repeat mutation evaluation status\">",
+    "##INFO=<ID=VMUT,Number=.,Type=String,Description=\"Canonical 3'-normalized intra-unit mutation\">",
+    "##INFO=<ID=VMUT_ID,Number=.,Type=String,Description=\"Matched catalog variant ID or . for novel\">",
+    "##INFO=<ID=VMUT_TIER,Number=.,Type=String,Description=\"Mutation discovery tier (catalog|novel)\">",
+    "##INFO=<ID=VMUT_UNIT,Number=.,Type=String,Description=\"Wild-type repeat unit symbol\">",
+    "##INFO=<ID=VMUT_POS,Number=.,Type=Integer,Description=\"1-based canonical edit offset in unit\">",
+    "##INFO=<ID=VMUT_FRAME,Number=.,Type=Integer,Description=\"Net base-pair length delta in unit\">",
+    "##INFO=<ID=VMUT_HAP,Number=.,Type=String,Description=\"Phased carrier haplotype (1, 2, or .)\">",
+    "##INFO=<ID=VMUT_IDX5,Number=.,Type=String,Description=\"1-based 5'-to-3' mutant unit index or .\">",
+    "##INFO=<ID=VMUT_IDX3,Number=.,Type=String,Description=\"0-based 3'-distance unit index or .\">",
+    "##FORMAT=<ID=DP,Number=1,Type=Integer,Description=\"Effective diagnostic read depth\">",
+    "##FORMAT=<ID=AD,Number=R,Type=Integer,Description=\"Wild-type and mutant supporting read counts\">",
+];
+
+fn sanitize_tok(raw: &str) -> String {
+    raw.chars()
+        .map(|ch| match ch {
+            ';' | ',' | '=' | '|' | '\t' | '\n' | '\r' | ' ' => '_',
+            other => other,
+        })
+        .collect()
+}
+
+/// Computes the clinical `FILTER` string for a parent tandem-repeat `VCF` row.
+#[must_use]
+pub(crate) fn build_tr_filter(call: &LocusCall) -> String {
+    if call.ploidy == 0 || call.alleles.is_empty() {
+        return "PASS".to_owned();
+    }
+    let rc = &call.read_counts;
+    let total_ev = rc.enclosing
+        + rc.spanning_pairs
+        + rc.flanking_partial
+        + rc.anchored_irr
+        + rc.paired_irr
+        + rc.censored_long;
+    if total_ev == 0 {
+        return "NoSpanning".to_owned();
+    }
+    let mut filters: Vec<&'static str> = Vec::new();
+    if call.biallelic_ridge {
+        filters.push("SumRidge");
+    }
+    if call.gq < 20 {
+        filters.push("LowGQ");
+    }
+    if total_ev < 4 && rc.paired_irr == 0 {
+        filters.push("LowDepth");
+    }
+    if filters.is_empty() {
+        "PASS".to_owned()
+    } else {
+        filters.join(";")
+    }
+}
+
+/// Appends supra-fragment ridge and capture lower-bound tags onto a parent `TR` `INFO` field.
+pub(crate) fn append_ridge_info(call: &LocusCall, info: &mut String) {
+    if let Some((sum_cn, lo, hi)) = call.sum_repcn_ci {
+        let _ = write!(info, ";SUMCN={sum_cn};SUMCI={lo}-{hi}");
+    }
+    if let Some(both_ge) = call.both_alleles_ge {
+        let _ = write!(info, ";BOTH_GE={both_ge}");
+    }
+    if call.capture_lower_bound {
+        info.push_str(";CAPTURE_LB");
+    }
+}
+
+fn format_mut_filters(filters: &[VntrMutFilter]) -> String {
+    if filters.is_empty() {
+        "PASS".to_owned()
+    } else {
+        filters
+            .iter()
+            .map(|f| f.as_vcf_str())
+            .collect::<Vec<_>>()
+            .join(";")
+    }
+}
+
+fn build_detected_vmut_info(clean_id: &str, end_1based: u64, calls: &[VntrMutationCall]) -> String {
+    let join_f =
+        |f: fn(&VntrMutationCall) -> String| calls.iter().map(f).collect::<Vec<_>>().join(",");
+    let vmut = join_f(|c| sanitize_tok(&c.canonical_name));
+    let vmut_id = join_f(|c| {
+        c.catalog_id
+            .as_deref()
+            .map_or_else(|| ".".to_owned(), sanitize_tok)
+    });
+    let tier = join_f(|c| c.tier.as_vcf_str().to_owned());
+    let unit = join_f(|c| sanitize_tok(&c.unit_symbol));
+    let pos = join_f(|c| c.pos_1based.to_string());
+    let frame = join_f(|c| c.net_len.to_string());
+    let hap = join_f(|c| {
+        c.haplotype
+            .map_or_else(|| ".".to_owned(), |h| h.to_string())
+    });
+    let idx5 = join_f(|c| {
+        c.unit_idx5
+            .map_or_else(|| ".".to_owned(), |i| i.to_string())
+    });
+    let idx3 = join_f(|c| {
+        c.unit_idx3
+            .map_or_else(|| ".".to_owned(), |i| i.to_string())
+    });
+    format!(
+        "VMUT_TRID={clean_id};END={end_1based};VMUT_STATUS=detected;VMUT={vmut};VMUT_ID={vmut_id};\
+         VMUT_TIER={tier};VMUT_UNIT={unit};VMUT_POS={pos};VMUT_FRAME={frame};\
+         VMUT_HAP={hap};VMUT_IDX5={idx5};VMUT_IDX3={idx3}"
+    )
+}
+
+fn format_detected_gt(ploidy: usize, top: &VntrMutationCall) -> &'static str {
+    if ploidy <= 1 {
+        "1"
+    } else if top.copy_state >= 2 {
+        "1/1"
+    } else {
+        match top.haplotype {
+            Some(1) => "1|0",
+            Some(2) => "0|1",
+            _ => "0/1",
+        }
+    }
+}
+
+fn format_sibling_vmut_fields(
+    call: &LocusCall,
+    clean_id: &str,
+) -> (&'static str, String, String, String) {
+    let rm = &call.repeat_mut;
+    match (rm.status, rm.calls.first()) {
+        (RepeatMutStatus::Detected, Some(top)) => {
+            let gt = format_detected_gt(call.ploidy, top);
+            let gq = top.phred_qual.min(99);
+            let dp = if rm.spanning_reads > 0 {
+                rm.spanning_reads
+            } else {
+                top.wt_count + top.mut_count
+            };
+            (
+                "<VNTRMUT>",
+                top.phred_qual.to_string(),
+                build_detected_vmut_info(clean_id, call.end_1based, &rm.calls),
+                format!("{gt}:{gq}:{dp}:{},{}", top.wt_count, top.mut_count),
+            )
+        }
+        (RepeatMutStatus::NotDetected, _) => {
+            let gt = if call.ploidy <= 1 { "0" } else { "0/0" };
+            let gq = f64_to_u32_clamped((rm.hap_depth * 3.0).round()).clamp(20, 99);
+            let dp = if rm.spanning_reads > 0 {
+                rm.spanning_reads
+            } else {
+                rm.wt_depth
+            };
+            (
+                ".",
+                ".".to_owned(),
+                format!(
+                    "VMUT_TRID={clean_id};END={};VMUT_STATUS=not_detected",
+                    call.end_1based
+                ),
+                format!("{gt}:{gq}:{dp}:{dp},0"),
+            )
+        }
+        _ => {
+            let gt = if call.ploidy <= 1 { "." } else { "./." };
+            let dp = if rm.spanning_reads > 0 {
+                rm.spanning_reads
+            } else {
+                rm.wt_depth
+            };
+            (
+                ".",
+                ".".to_owned(),
+                format!(
+                    "VMUT_TRID={clean_id};END={};VMUT_STATUS=inconclusive",
+                    call.end_1based
+                ),
+                format!("{gt}:0:{dp}:{dp},0"),
+            )
+        }
+    }
+}
+
+/// Emits a sibling `<VNTRMUT>` row immediately following its parent `TR` row when evaluated.
+pub(crate) fn write_sibling_vntrmut<W: Write>(
+    writer: &mut W,
+    call: &LocusCall,
+    clean_id: &str,
+) -> Result<(), CoreError> {
+    let rm = &call.repeat_mut;
+    if call.ploidy == 0 || rm.status == RepeatMutStatus::NotEvaluated {
+        return Ok(());
+    }
+    let ref_b = call
+        .ref_bases
+        .first()
+        .map_or('N', |&b| char::from(b.to_ascii_uppercase()));
+    let flt = format_mut_filters(&rm.filters);
+    let (alt, qual, info, sample) = format_sibling_vmut_fields(call, clean_id);
+    writeln!(
+        writer,
+        "{}\t{}\t{clean_id}:VNTRMUT\t{ref_b}\t{alt}\t{qual}\t{flt}\t{info}\tGT:GQ:DP:AD\t{sample}",
+        call.chrom, call.pos_1based
+    )
+    .map_err(|e| CoreError::Serialization(e.to_string()))
+}
+
+/// Formats `(vmut_status, vmut_summary)` columns for `TSV` output.
+#[must_use]
+pub(crate) fn format_tsv_vmut(rm: &RepeatMutReport) -> (&'static str, String) {
+    let summary = if rm.calls.is_empty() {
+        ".".to_owned()
+    } else {
+        rm.calls
+            .iter()
+            .map(|c| {
+                format!(
+                    "{}|{}|{}|{}",
+                    sanitize_tok(&c.canonical_name),
+                    c.tier.as_vcf_str(),
+                    c.mut_count,
+                    c.wt_count
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(",")
+    };
+    (rm.status.as_vcf_str(), summary)
+}

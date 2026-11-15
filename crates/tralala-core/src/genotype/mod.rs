@@ -5,7 +5,7 @@ pub mod calibrate;
 pub mod fragment;
 mod fragment_anchor;
 pub mod long;
-mod long_phase;
+pub(crate) mod long_phase;
 pub mod short;
 mod short_grid;
 pub mod types;
@@ -24,7 +24,7 @@ pub use types::{
 use crate::automaton::DecompScratch;
 use crate::catalog::LocusSpec;
 use crate::genotype::amplicon::genotype_amplicon_locus;
-use crate::genotype::fragment::reconcile_and_classify_short;
+use crate::genotype::fragment::reconcile_and_classify_short_capped;
 use crate::genotype::long::genotype_long_locus;
 use crate::genotype::short::{AllocatedIrrEvidence, genotype_short_locus};
 use crate::genotype::types::LocusJob;
@@ -121,10 +121,12 @@ fn initial_locus_motif_weights(
     if profile.tech.is_long_read() {
         return weights;
     }
-    let frags = reconcile_and_classify_short(inp.reads, inp.locus, inp.ref_ctx, &profile, scratch);
+    let (frags, thin_ratio) =
+        reconcile_and_classify_short_capped(inp.reads, inp.locus, inp.ref_ctx, &profile, scratch);
+    let inv_ratio = 1.0 / thin_ratio.max(1e-6);
 
     for a in &frags.anchored_irrs {
-        *weights.entry(a.canonical_motif.clone()).or_insert(0.0) += 1.0;
+        *weights.entry(a.canonical_motif.clone()).or_insert(0.0) += inv_ratio;
     }
     let long_partials = frags
         .flanking_partials
@@ -133,7 +135,8 @@ fn initial_locus_motif_weights(
         .count();
     if long_partials > 0 {
         for cm in &inp.locus.canonical_motifs {
-            *weights.entry(cm.clone()).or_insert(0.0) += 0.5 * usize_to_f64(long_partials);
+            *weights.entry(cm.clone()).or_insert(0.0) +=
+                0.5 * usize_to_f64(long_partials) * inv_ratio;
         }
     }
     weights

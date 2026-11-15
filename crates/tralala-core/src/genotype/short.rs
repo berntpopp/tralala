@@ -2,21 +2,19 @@
 
 use std::collections::BTreeMap;
 
-use crate::automaton::{DecompScratch, FrameshiftCall, FrameshiftConfig, FrameshiftFragment};
-use crate::catalog::LocusSpec;
+use crate::automaton::DecompScratch;
 use crate::genotype::calibrate::SampleProfile;
 use crate::genotype::fragment::{
     AnchoredIrrFrag, ClassifiedFragments, EnclosingFrag, FlankingPartialFrag, SpanningPairFrag,
-    reconcile_and_classify_short,
+    reconcile_and_classify_short_capped, scale_ultra_deep_cn_inputs,
 };
 use crate::genotype::short_grid::{
     ActiveBranch, build_unit_grid, group_irr_buckets, hpd_95_interval, materialize_short_allele,
     refine_unit_sets, select_active_branches, stutter_probs_7,
 };
-use crate::genotype::types::{
-    AssayMode, EvidenceCounts, LocusCall, LocusJob, PcrMode, RawReadRecord, sort_coupled_alleles,
-};
+use crate::genotype::types::{AssayMode, LocusCall, LocusJob, sort_coupled_alleles};
 use crate::num::{f64_to_u32_clamped, ln_neg_binomial_pmf, logsumexp, u32_to_f64, usize_to_f64};
+use crate::repeat_mut::evaluate_short_locus_mut;
 
 const GAMMA_POISSON_PHI: f64 = 0.04;
 const IRR_BG_EPS0: f64 = 0.05;
@@ -480,39 +478,47 @@ fn solve_by_ploidy(ploidy: usize, tbl: &ModelTables) -> PosteriorSummary {
     }
 }
 
-/// Evaluates cached `FrameshiftIndex` on retained reads when `locus` has registered intra-unit variants.
-pub(crate) fn evaluate_locus_frameshift(
-    locus: &LocusSpec,
-    reads: &[RawReadRecord],
-    ploidy: usize,
-    assay: AssayMode,
-    pcr: PcrMode,
-) -> Option<FrameshiftCall> {
-    if locus.variants.is_empty() || ploidy == 0 {
-        return None;
+struct RidgeSummary {
+    is_ridge: bool,
+    capture_lb: bool,
+    sum_repcn_ci: Option<(u32, u32, u32)>,
+    both_alleles_ge: Option<u32>,
+    allele_cis: Vec<(u32, u32)>,
+}
+
+fn build_supra_ridge_summary(
+    is_ridge: bool,
+    capture_lb: bool,
+    ridge_cut: f64,
+    ctx: (
+        &PosteriorSummary,
+        &ModelTables,
+        &[ActiveBranch],
+        &BTreeMap<u32, f64>,
+    ),
+) -> RidgeSummary {
+    let (post, fine_tbl, branches, sum_marg) = ctx;
+    let pt0 = &fine_tbl.points[post.map_indices[0]];
+    let pt1 = &fine_tbl.points[post.map_indices[1]];
+    let sum_est = pt0.repcn.saturating_add(pt1.repcn);
+    let (s_lo, s_hi) = hpd_95_interval(sum_marg, sum_est);
+    let (m0_lo, _) = hpd_95_interval(&post.order_marginals[0], pt0.repcn);
+    let b0 = &branches[pt0.branch_idx];
+    let fixed_bp = f64::from(b0.uncounted_bp.saturating_add(b0.counted_fixed_bp));
+    let ridge_u = b0.min_counted_units.saturating_add(f64_to_u32_clamped(
+        (ridge_cut - fixed_bp).max(0.0) / u32_to_f64(b0.unit_bp.max(1)),
+    ));
+    let min_floor = m0_lo.min(ridge_u).min(pt0.repcn).max(b0.min_counted_units);
+    let ci0_hi = (s_hi.saturating_add(1) >> 1).max(min_floor);
+    let ci1_lo = s_lo >> 1;
+    let ci1_hi = s_hi.saturating_sub(min_floor).max(ci1_lo);
+    RidgeSummary {
+        is_ridge,
+        capture_lb,
+        sum_repcn_ci: Some((sum_est, s_lo, s_hi)),
+        both_alleles_ge: Some(min_floor),
+        allele_cis: vec![(min_floor, ci0_hi), (ci1_lo, ci1_hi)],
     }
-    let fs_idx = locus.frameshift_index()?;
-    let retained: Vec<&RawReadRecord> = reads
-        .iter()
-        .filter(|r| SampleProfile::should_retain_read(r, assay) && !r.is_supplementary())
-        .collect();
-    let has_both_strands =
-        retained.iter().any(|r| r.is_reverse()) && retained.iter().any(|r| !r.is_reverse());
-    let frags: Vec<FrameshiftFragment<'_>> = retained
-        .iter()
-        .map(|r| FrameshiftFragment {
-            fragment_id: &r.qname,
-            seq: &r.seq,
-            quals: &r.qual,
-            is_reverse: r.is_reverse(),
-        })
-        .collect();
-    let cfg = FrameshiftConfig {
-        is_pcr_amplified: pcr != PcrMode::PcrFree,
-        require_strand_balance: has_both_strands,
-        ..FrameshiftConfig::default()
-    };
-    fs_idx.call_frameshift(&frags, ploidy, &cfg)
 }
 
 fn compute_ridge_and_cis(
@@ -521,16 +527,15 @@ fn compute_ridge_and_cis(
     fine_tbl: &ModelTables,
     branches: &[ActiveBranch],
     ctx: (&SampleProfile, bool),
-) -> (bool, Vec<(u32, u32)>) {
+) -> RidgeSummary {
     let (profile, unbridged) = ctx;
-    let anchor_2x = 2.0 * usize_to_f64(MIN_ANCHOR_BP);
     let span_lim = if unbridged {
         profile.insert_mean
     } else {
         (profile.insert_mean + 2.0 * profile.insert_sd)
             .min(usize_to_f64(profile.max_insert).max(profile.mean_read_len))
     };
-    let ridge_cut = (span_lim - anchor_2x).max(profile.mean_read_len);
+    let ridge_cut = (span_lim - 2.0 * usize_to_f64(MIN_ANCHOR_BP)).max(profile.mean_read_len);
     let min_map_bp = post
         .map_indices
         .iter()
@@ -544,31 +549,20 @@ fn compute_ridge_and_cis(
         .max()
         .unwrap_or(0);
     let both_supra = f64::from(min_map_bp) > ridge_cut;
-    let is_ridge = ploidy >= 2
-        && (both_supra
-            || (profile.assay == AssayMode::Capture && f64::from(max_map_bp) > ridge_cut));
-
+    let capture_lb = profile.assay == AssayMode::Capture && f64::from(max_map_bp) > ridge_cut;
+    let is_ridge = ploidy >= 2 && (both_supra || capture_lb);
     if both_supra
         && post.map_indices.len() == 2
         && let Some(sum_marg) = &post.sum_marginal
     {
-        let pt0 = &fine_tbl.points[post.map_indices[0]];
-        let pt1 = &fine_tbl.points[post.map_indices[1]];
-        let (s_lo, s_hi) = hpd_95_interval(sum_marg, pt0.repcn.saturating_add(pt1.repcn));
-        let (m0_lo, _) = hpd_95_interval(&post.order_marginals[0], pt0.repcn);
-        let b0 = &branches[pt0.branch_idx];
-        let fixed_bp = f64::from(b0.uncounted_bp.saturating_add(b0.counted_fixed_bp));
-        let ridge_u = b0.min_counted_units.saturating_add(f64_to_u32_clamped(
-            (ridge_cut - fixed_bp).max(0.0) / u32_to_f64(b0.unit_bp.max(1)),
-        ));
-        let min_floor = m0_lo.min(ridge_u).min(pt0.repcn).max(b0.min_counted_units);
-        let ci0_hi = (s_hi.saturating_add(1) >> 1).max(min_floor);
-        let ci1_lo = s_lo >> 1;
-        let ci1_hi = s_hi.saturating_sub(min_floor).max(ci1_lo);
-        return (is_ridge, vec![(min_floor, ci0_hi), (ci1_lo, ci1_hi)]);
+        return build_supra_ridge_summary(
+            is_ridge,
+            capture_lb,
+            ridge_cut,
+            (post, fine_tbl, branches, sum_marg),
+        );
     }
-
-    let cis = post
+    let allele_cis = post
         .map_indices
         .iter()
         .enumerate()
@@ -576,7 +570,13 @@ fn compute_ridge_and_cis(
             hpd_95_interval(&post.order_marginals[slot], fine_tbl.points[g_idx].repcn)
         })
         .collect();
-    (is_ridge, cis)
+    RidgeSummary {
+        is_ridge,
+        capture_lb,
+        sum_repcn_ci: None,
+        both_alleles_ge: None,
+        allele_cis,
+    }
 }
 
 fn solve_two_stage_posterior(
@@ -625,25 +625,31 @@ pub(crate) fn genotype_short_locus(
         return job.empty_call();
     }
     let mut scratch = DecompScratch::new();
-    let frags =
-        reconcile_and_classify_short(job.reads, job.locus, job.ref_ctx, profile, &mut scratch);
+    let (frags, thin_ratio) = reconcile_and_classify_short_capped(
+        job.reads,
+        job.locus,
+        job.ref_ctx,
+        profile,
+        &mut scratch,
+    );
+    let (cn_prof, cn_alloc) = scale_ultra_deep_cn_inputs(profile, alloc, thin_ratio);
     let branches = select_active_branches(job.locus, &frags);
-    let (_, pirr_counts_all) = combine_paired_irrs(&frags, alloc);
+    let (_, pirr_counts_all) = combine_paired_irrs(&frags, &cn_alloc);
     let total_pirr: u64 = pirr_counts_all.iter().sum();
     let (fine_tbl, post) = solve_two_stage_posterior(
         job.ploidy,
         &branches,
         &frags,
-        profile,
-        (alloc, job.locus.ref_len_bp(), total_pirr),
+        &cn_prof,
+        (&cn_alloc, job.locus.ref_len_bp(), total_pirr),
     );
     let unbridged = frags.enclosing.is_empty() && frags.spanning_pairs.is_empty();
-    let (biallelic_ridge, allele_cis) = compute_ridge_and_cis(
+    let ridge = compute_ridge_and_cis(
         job.ploidy,
         &post,
         &fine_tbl,
         &branches,
-        (profile, unbridged),
+        (&cn_prof, unbridged),
     );
 
     let mut alleles = Vec::with_capacity(job.ploidy);
@@ -652,22 +658,24 @@ pub(crate) fn genotype_short_locus(
         alleles.push(materialize_short_allele(
             job.locus,
             &branches[pt.branch_idx],
-            (pt.repcn, allele_cis[slot]),
+            (pt.repcn, ridge.allele_cis[slot]),
             &frags,
             &mut scratch,
         ));
     }
     sort_coupled_alleles(&mut alleles);
 
-    let fs =
-        evaluate_locus_frameshift(job.locus, job.reads, job.ploidy, profile.assay, profile.pcr);
-    let counts = EvidenceCounts {
-        enclosing: u32::try_from(frags.enclosing.len()).unwrap_or(u32::MAX),
-        spanning_pairs: u32::try_from(frags.spanning_pairs.len()).unwrap_or(u32::MAX),
-        flanking_partial: u32::try_from(frags.flanking_partials.len()).unwrap_or(u32::MAX),
-        anchored_irr: u32::try_from(frags.anchored_irrs.len()).unwrap_or(u32::MAX),
-        paired_irr: u32::try_from(total_pirr).unwrap_or(u32::MAX),
-        censored_long: 0,
-    };
-    job.finish_call(alleles, (post.gq, biallelic_ridge), fs, counts)
+    let rmut = evaluate_short_locus_mut(
+        job.locus,
+        job.reads,
+        &alleles,
+        job.ploidy,
+        (profile.assay, profile.pcr),
+    );
+    let counts = frags.to_evidence_counts(total_pirr);
+    let mut call = job.finish_call(alleles, (post.gq, ridge.is_ridge), rmut, counts);
+    call.sum_repcn_ci = ridge.sum_repcn_ci;
+    call.both_alleles_ge = ridge.both_alleles_ge;
+    call.capture_lower_bound = ridge.capture_lb;
+    call
 }

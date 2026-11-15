@@ -4,16 +4,15 @@ use std::collections::BTreeMap;
 
 use crate::automaton::{
     ConsensusRead, DecompScratch, build_motif_guided_consensus, decompose_slice,
-    decompose_slice_for_branch,
+    decompose_slice_for_branch, decompose_slice_with_spans,
 };
 use crate::catalog::LocusSpec;
 use crate::genotype::calibrate::SampleProfile;
 use crate::genotype::fragment_anchor::{ReadAnchorHit, best_irr_motif_purity, locate_read_anchors};
 use crate::genotype::long_phase::{
-    PhaseAssignment, SpanningLongObs, call_concordant_spanning_frameshift, phase_diploid_spanning,
-    populate_flank_snv_calls, tech_unit_sd,
+    PhaseAssignment, SpanningLongObs, phase_diploid_spanning, populate_flank_snv_calls,
+    tech_unit_sd,
 };
-use crate::genotype::short::evaluate_locus_frameshift;
 use crate::genotype::types::{
     CalledAllele, EvidenceCounts, LocusCall, LocusJob, RawReadRecord, TechMode,
     sort_coupled_alleles,
@@ -21,6 +20,7 @@ use crate::genotype::types::{
 use crate::num::{
     f64_to_u32_clamped, ln_poisson_pmf, logsumexp, u32_to_f64, u64_to_f64, usize_to_f64,
 };
+use crate::repeat_mut::{LongMutEvalEnv, evaluate_long_repeat_mut};
 
 const MIN_CENSORED_TAIL_BP: usize = 150;
 
@@ -95,12 +95,14 @@ fn extract_long_observations(
             } else {
                 vec![30; rep_seq.len()]
             };
-            let decomp = decompose_slice(job.locus, &rep_seq, Some(&rep_qual), false, scratch);
+            let (decomp, unit_spans) =
+                decompose_slice_with_spans(job.locus, &rep_seq, Some(&rep_qual), scratch);
             spanning.push(SpanningLongObs {
                 read_idx: r_idx,
                 repeat_seq: rep_seq,
                 repeat_qual: rep_qual,
                 decomp,
+                unit_spans,
                 hp: r.hp,
                 cpg_meth: r.cpg_meth,
                 snv_calls: Vec::new(),
@@ -494,24 +496,27 @@ pub(crate) fn genotype_long_locus(job: &LocusJob<'_>, profile: &SampleProfile) -
     }
     sort_coupled_alleles(&mut alleles);
 
-    let span_fs = call_concordant_spanning_frameshift(
-        job.locus,
-        job.reads,
-        &spanning,
-        phase_opt.as_ref(),
-        job.ploidy,
-    );
-    let frameshift = if spanning.len() >= 4 {
-        span_fs
+    let mean_u = if alleles.is_empty() {
+        30.0
     } else {
-        span_fs.or_else(|| {
-            evaluate_locus_frameshift(job.locus, job.reads, job.ploidy, profile.assay, profile.pcr)
-        })
+        alleles.iter().map(|a| u32_to_f64(a.repcn)).sum::<f64>() / usize_to_f64(alleles.len())
     };
+    let repeat_mut = evaluate_long_repeat_mut(&LongMutEvalEnv {
+        locus: job.locus,
+        reads: job.reads,
+        spanning: &spanning,
+        phase: phase_opt.as_ref(),
+        censored_count: censored.len(),
+        ploidy: job.ploidy,
+        tech: profile.tech,
+        assay: profile.assay,
+        pcr: profile.pcr,
+        est_units_per_hap: mean_u,
+    });
     let counts = EvidenceCounts {
         enclosing: u32::try_from(spanning.len()).unwrap_or(u32::MAX),
         censored_long: u32::try_from(censored.len()).unwrap_or(u32::MAX),
         ..EvidenceCounts::default()
     };
-    job.finish_call(alleles, (gq, false), frameshift, counts)
+    job.finish_call(alleles, (gq, false), repeat_mut, counts)
 }

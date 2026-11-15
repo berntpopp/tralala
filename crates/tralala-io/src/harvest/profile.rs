@@ -1,7 +1,7 @@
 //! Catalog-free `BAM` library calibration and genome-wide `IRR` profiler (`tralala profile` / `calibrate`).
 
 use std::collections::BTreeMap;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::Path;
 
 use rustc_hash::FxHashMap;
@@ -141,22 +141,15 @@ impl ProfileAccum {
     }
 }
 
-/// Scans `bam_path` sequentially to compute library insert/read metrics and catalog-free `IRR` counts.
-pub fn profile_bam_file(bam_path: &Path) -> Result<BamIrrProfile, IoError> {
-    let inferred_sex = BamIndexedReader::open(bam_path).map_or(Karyotype::Xx, |r| {
-        infer_sex_from_index(r.header(), r.index())
-    });
-
-    let mut stream = BamStreamReader::open(bam_path)?;
-    let fallback_name = bam_path
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or("sample")
-        .to_owned();
+fn profile_bam_stream<R: Read>(
+    mut stream: BamStreamReader<R>,
+    fallback_name: &str,
+    inferred_sex: Karyotype,
+) -> Result<BamIrrProfile, IoError> {
     let sample_name = stream
         .header()
         .sample_name()
-        .map_or(fallback_name, str::to_owned);
+        .map_or_else(|| fallback_name.to_owned(), str::to_owned);
 
     let mut acc = ProfileAccum::default();
     let mut rec = BamRecord::default();
@@ -191,6 +184,24 @@ pub fn profile_bam_file(bam_path: &Path) -> Result<BamIrrProfile, IoError> {
         insert_sd: acc.ins_stats.sd(),
         motif_counts,
     })
+}
+
+/// Scans `bam_path` sequentially (`'-'` for `stdin`) to compute library insert/read metrics and catalog-free `IRR` counts.
+pub fn profile_bam_file(bam_path: &Path) -> Result<BamIrrProfile, IoError> {
+    if bam_path == Path::new("-") {
+        let stdin = std::io::stdin();
+        let stream = BamStreamReader::new(stdin.lock())?;
+        return profile_bam_stream(stream, "stdin", Karyotype::Xx);
+    }
+    let inferred_sex = BamIndexedReader::open(bam_path).map_or(Karyotype::Xx, |r| {
+        infer_sex_from_index(r.header(), r.index())
+    });
+    let stream = BamStreamReader::open(bam_path)?;
+    let fallback_name = bam_path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("sample");
+    profile_bam_stream(stream, fallback_name, inferred_sex)
 }
 
 fn reconcile_profile_mate(

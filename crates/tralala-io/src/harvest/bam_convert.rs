@@ -90,6 +90,76 @@ pub fn bam_record_to_raw(rec: &BamRecord) -> RawReadRecord {
     }
 }
 
+/// Maps human contig aliases (`chr1..22,X,Y,M/MT`, `1..22,X,Y,MT`, `NC_000001..24,NC_012920`)
+/// onto canonical IDs (`1..=22` autosomes, `23` `X`, `24` `Y`, `25` `MT`).
+#[must_use]
+pub fn canonical_human_contig_id(name: &str) -> Option<u8> {
+    let base = name.split('.').next().unwrap_or(name);
+    if let Some(nc_num) = base
+        .strip_prefix("NC_")
+        .or_else(|| base.strip_prefix("nc_"))
+    {
+        return match nc_num.parse::<u32>().ok()? {
+            n @ 1..=22 => u8::try_from(n).ok(),
+            23 => Some(23),
+            24 => Some(24),
+            12_920 => Some(25),
+            _ => None,
+        };
+    }
+    let stripped = name
+        .strip_prefix("chr")
+        .or_else(|| name.strip_prefix("CHR"))
+        .unwrap_or(name);
+    if stripped.eq_ignore_ascii_case("X") {
+        return Some(23);
+    }
+    if stripped.eq_ignore_ascii_case("Y") {
+        return Some(24);
+    }
+    if stripped.eq_ignore_ascii_case("M") || stripped.eq_ignore_ascii_case("MT") {
+        return Some(25);
+    }
+    if !stripped.starts_with('0')
+        && let Ok(num) = stripped.parse::<u8>()
+        && (1..=22).contains(&num)
+    {
+        return Some(num);
+    }
+    None
+}
+
+/// Resolves `chrom` against `fasta` (exact match first, then canonical human contig alias).
+#[must_use]
+pub fn resolve_fasta_contig_name<'a>(fasta: &'a IndexedFasta, chrom: &str) -> Option<&'a str> {
+    if fasta.contig_len(chrom).is_some() {
+        return fasta
+            .contig_names()
+            .iter()
+            .find(|c| c.as_str() == chrom)
+            .map(String::as_str);
+    }
+    let cid = canonical_human_contig_id(chrom)?;
+    fasta
+        .contig_names()
+        .iter()
+        .find(|c| canonical_human_contig_id(c) == Some(cid))
+        .map(String::as_str)
+}
+
+/// Resolves `chrom` against a `BAM` header (exact match first, then canonical human contig alias).
+#[must_use]
+pub fn resolve_bam_contig_id(header: &BamHeader, chrom: &str) -> Option<usize> {
+    if let Some(id) = header.contig_id(chrom) {
+        return Some(id);
+    }
+    let cid = canonical_human_contig_id(chrom)?;
+    header
+        .contigs()
+        .iter()
+        .position(|c| canonical_human_contig_id(&c.name) == Some(cid))
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ContigRole {
     Autosome,
@@ -99,19 +169,12 @@ enum ContigRole {
 }
 
 fn classify_contig_name(name: &str) -> ContigRole {
-    let stripped = name.strip_prefix("chr").unwrap_or(name);
-    if stripped.eq_ignore_ascii_case("X") {
-        return ContigRole::ChrX;
+    match canonical_human_contig_id(name) {
+        Some(1..=22) => ContigRole::Autosome,
+        Some(23) => ContigRole::ChrX,
+        Some(24) => ContigRole::ChrY,
+        _ => ContigRole::Other,
     }
-    if stripped.eq_ignore_ascii_case("Y") {
-        return ContigRole::ChrY;
-    }
-    if let Ok(num) = stripped.parse::<u8>()
-        && (1..=22).contains(&num)
-    {
-        return ContigRole::Autosome;
-    }
-    ContigRole::Other
 }
 
 /// Maps [`BamHeader::platform_hint`] (`"ont"`, `"hifi"`, `"pacbio"`, `"sr"`) to [`TechMode`].
@@ -223,12 +286,15 @@ pub fn resolve_locus_and_context(
     fasta: &IndexedFasta,
     tech_hint: TechMode,
 ) -> Result<(LocusSpec, LocusRefContext), IoError> {
+    let fa_chrom = resolve_fasta_contig_name(fasta, &locus.chrom)
+        .ok_or_else(|| IoError::MissingContig(locus.chrom.clone()))?
+        .to_owned();
     let contig_len = fasta
-        .contig_len(&locus.chrom)
+        .contig_len(&fa_chrom)
         .ok_or_else(|| IoError::MissingContig(locus.chrom.clone()))?;
     if locus.end > contig_len {
         return Err(IoError::RangeOutOfBounds {
-            contig: locus.chrom.clone(),
+            contig: fa_chrom,
             start0: locus.start0,
             end: locus.end,
             contig_len,
@@ -236,6 +302,12 @@ pub fn resolve_locus_and_context(
     }
 
     let mut resolved = locus.clone();
+    resolved.chrom = fa_chrom;
+    for par in &mut resolved.paralogs {
+        if let Some(pc) = resolve_fasta_contig_name(fasta, &par.chrom) {
+            par.chrom = pc.to_owned();
+        }
+    }
     for branch in &mut resolved.branches {
         for seg in &mut branch.segments {
             if let CompiledSegment::ReferenceGap {
