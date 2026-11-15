@@ -149,3 +149,89 @@ fn irr_rate_is_flat_within_the_slack_zone() {
     );
     assert!(r400 > 3.0 * r150, "400 {r400} vs 150 {r150}");
 }
+
+fn cgg_branch() -> crate::genotype::short_grid::ActiveBranch {
+    crate::genotype::short_grid::ActiveBranch {
+        branch_idx: Some(0),
+        branch_id: "b".to_owned(),
+        ln_prior: 0.0,
+        min_counted_units: 0,
+        counted_fixed_bp: 0,
+        uncounted_bp: 0,
+        unit_bp: 3,
+        bp_offset: 0,
+        canonical_motifs: Vec::new(),
+        unit_seqs: vec![b"CGG".to_vec()],
+        unit_kmers: crate::genotype::unit_kmers::UnitKmers::default(),
+    }
+}
+
+/// Posterior-median reporting (FMR1 44 called 43): a diffuse het slot that fits a read moves
+/// to its median; a homozygote, a non-enclosable allele and a median past the other slot do not.
+#[test]
+fn het_slot_that_fits_a_read_reports_its_posterior_median() {
+    use super::{PosteriorSummary, RidgeSummary, reported_repcn};
+    use std::collections::BTreeMap;
+    let branch = cgg_branch();
+    let tbl = ModelTables {
+        points: vec![point(24, 0), point(43, 0), point(60, 0)],
+        frd_rates: Vec::new(),
+        pirr_counts: Vec::new(),
+        n_local: 0,
+    };
+    let diffuse: BTreeMap<u32, f64> = [(43, 0.29), (44, 0.19), (45, 0.13), (46, 0.39)].into();
+    let post = |idx: Vec<usize>, m1: BTreeMap<u32, f64>| PosteriorSummary {
+        map_indices: idx,
+        order_marginals: vec![[(24, 1.0)].into(), m1],
+        sum_marginal: None,
+        gq: 1,
+    };
+    let ridge = RidgeSummary {
+        is_ridge: false,
+        capture_lb: false,
+        sum_repcn_ci: None,
+        both_alleles_ge: None,
+        allele_cis: vec![(24, 24), (43, 43)],
+    };
+    // Het, 129 bp + 20 <= 151: median 45 (cumulative 0.29, 0.48, 0.61), CI widened.
+    let het = post(vec![0, 1], diffuse.clone());
+    assert_eq!(
+        reported_repcn((&het, &tbl), 1, &branch, &ridge, 151.0),
+        (45, (43, 45))
+    );
+    // Concentrated slot: median equals MAP.
+    assert_eq!(
+        reported_repcn((&het, &tbl), 0, &branch, &ridge, 151.0),
+        (24, (24, 24))
+    );
+    // Read too short to enclose 129 bp with two anchors: MAP kept.
+    assert_eq!(
+        reported_repcn((&het, &tbl), 1, &branch, &ridge, 140.0).0,
+        43
+    );
+    // Homozygous MAP: kept.
+    let hom = post(vec![1, 1], diffuse);
+    assert_eq!(
+        reported_repcn((&hom, &tbl), 1, &branch, &ridge, 151.0).0,
+        43
+    );
+    // Median past the next slot's MAP (60): kept.
+    let three = PosteriorSummary {
+        map_indices: vec![0, 1, 2],
+        order_marginals: vec![
+            [(24, 1.0)].into(),
+            [(43, 0.2), (61, 0.8)].into(),
+            [(60, 1.0)].into(),
+        ],
+        sum_marginal: None,
+        gq: 1,
+    };
+    let ridge3 = RidgeSummary {
+        allele_cis: vec![(24, 24), (43, 43), (60, 60)],
+        ..ridge
+    };
+    assert_eq!(
+        reported_repcn((&three, &tbl), 1, &branch, &ridge3, 151.0).0,
+        43
+    );
+}
