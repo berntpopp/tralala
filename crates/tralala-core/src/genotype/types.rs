@@ -282,45 +282,6 @@ impl RawReadRecord {
         let qe = q_end.unwrap_or(q_cur.min(self.seq.len()));
         (qb <= qe && qe <= self.seq.len()).then_some((qb, qe))
     }
-
-    /// Tallies `(small_ins_bp, small_del_bp, aligned_flank_bp)` from `cigar_ops` outside `[excl_start0, excl_end0)`.
-    #[must_use]
-    pub fn flank_small_indel_balance(&self, excl_start0: u64, excl_end0: u64) -> (u64, u64, u64) {
-        if self.is_unmapped() || self.pos0 < 0 {
-            return (0, 0, 0);
-        }
-        let mut r_cur = u64::try_from(self.pos0).unwrap_or(0);
-        let mut ins_bp = 0_u64;
-        let mut del_bp = 0_u64;
-        let mut ref_bp = 0_u64;
-        for &raw in &self.cigar_ops {
-            let len = u64::from(raw >> 4);
-            let op = raw & 0xF;
-            let in_flank = r_cur < excl_start0 || r_cur >= excl_end0;
-            match op {
-                0 | 7 | 8 => {
-                    if in_flank {
-                        ref_bp += len;
-                    }
-                    r_cur += len;
-                }
-                1 => {
-                    if in_flank && len <= 12 {
-                        ins_bp += len;
-                    }
-                }
-                2 => {
-                    if in_flank && len <= 12 {
-                        del_bp += len;
-                    }
-                    r_cur += len;
-                }
-                3 => r_cur += len,
-                _ => {}
-            }
-        }
-        (ins_bp, del_bp, ref_bp)
-    }
 }
 
 /// Reference window and unpatched `VCF` `REF` bases surrounding a `LocusSpec` (`Opus I7`).

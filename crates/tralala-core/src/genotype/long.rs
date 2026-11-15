@@ -18,9 +18,7 @@ use crate::genotype::types::{
     CalledAllele, EvidenceCounts, LocusCall, LocusJob, RawReadRecord, TechMode,
     sort_coupled_alleles,
 };
-use crate::num::{
-    f64_to_u32_clamped, ln_poisson_pmf, logsumexp, u32_to_f64, u64_to_f64, usize_to_f64,
-};
+use crate::num::{f64_to_u32_clamped, ln_poisson_pmf, logsumexp, u32_to_f64, usize_to_f64};
 use crate::repeat_mut::{LongMutEvalEnv, evaluate_long_repeat_mut};
 
 const MIN_CENSORED_TAIL_BP: usize = 150;
@@ -68,24 +66,14 @@ fn extract_long_observations(
     job: &LocusJob<'_>,
     profile: &SampleProfile,
     scratch: &mut DecompScratch,
-) -> (Vec<SpanningLongObs>, Vec<CensoredLongObs>, f64) {
+) -> (Vec<SpanningLongObs>, Vec<CensoredLongObs>) {
     let mut spanning = Vec::new();
     let mut censored = Vec::new();
-    let mut ins_sum = 0_u64;
-    let mut del_sum = 0_u64;
-    let mut flank_bp_sum = 0_u64;
-    let excl_l = job.locus.start0.saturating_sub(50);
-    let excl_r = job.locus.end + 50;
 
     for (r_idx, r) in job.reads.iter().enumerate() {
         if !SampleProfile::should_retain_read(r, profile.assay) || r.is_supplementary() {
             continue;
         }
-        let (ins, del, fbp) = r.flank_small_indel_balance(excl_l, excl_r);
-        ins_sum += ins;
-        del_sum += del;
-        flank_bp_sum += fbp;
-
         let hit = locate_read_anchors(r, job.locus, job.ref_ctx);
         if let (Some(le), Some(rs)) = (hit.left_end, hit.right_start)
             && le <= rs
@@ -113,17 +101,7 @@ fn extract_long_observations(
         }
     }
 
-    let beta_hat = if flank_bp_sum >= 2_000 {
-        let net = u64_to_f64(ins_sum) - u64_to_f64(del_sum);
-        (2.0 * net / u64_to_f64(flank_bp_sum)).clamp(-0.015, 0.005)
-    } else {
-        match profile.tech {
-            TechMode::HiFi | TechMode::ShortRead | TechMode::Auto => -0.002,
-            TechMode::Ont => -0.005,
-            TechMode::Clr => -0.010,
-        }
-    };
-    (spanning, censored, beta_hat)
+    (spanning, censored)
 }
 
 fn estimate_somatic_sd(units_sorted: &[u32], tech: TechMode) -> f64 {
@@ -172,7 +150,6 @@ fn hpd_from_candidates(cands: &[u32], lls: &[f64], best_c: u32) -> (u32, u32) {
 
 fn debiased_germline_units_and_ci(
     units_sorted: &[u32],
-    beta_hat: f64,
     som_sd: f64,
     tech: TechMode,
 ) -> (u32, (u32, u32)) {
@@ -190,16 +167,13 @@ fn debiased_germline_units_and_ci(
     let mut best_i = 0_usize;
 
     for c in lo_cand..=hi_cand {
-        let exp_u = ((1.0 + beta_hat) * u32_to_f64(c)).max(0.0);
+        // Symmetric error around the Viterbi unit count (design §4.6.1): the former split-normal
+        // (1.45/0.85) and (1+beta) scaling pushed calls +1 unit.
         let sd = tech_unit_sd(u32_to_f64(c), tech).hypot(som_sd);
-        let sd_lo = 1.45 * sd;
-        let sd_hi = 0.85 * sd;
-        let norm_ln = -f64::midpoint(sd_lo, sd_hi).ln();
+        let norm_ln = -sd.ln();
         let mut ll = 0.0_f64;
         for &obs_u in slice {
-            let diff = u32_to_f64(obs_u) - exp_u;
-            let scale = if diff < 0.0 { sd_lo } else { sd_hi };
-            let z = (diff / scale).abs().min(6.0);
+            let z = ((u32_to_f64(obs_u) - u32_to_f64(c)) / sd).abs().min(6.0);
             ll += norm_ln - 0.5 * z * z;
         }
         if lls.is_empty() || ll > lls[best_i] {
@@ -271,7 +245,6 @@ fn try_cluster_consensus(
 fn call_spanning_cluster(
     cluster: &[&SpanningLongObs],
     locus: &LocusSpec,
-    beta_hat: f64,
     tech: TechMode,
     scratch: &mut DecompScratch,
 ) -> CalledAllele {
@@ -288,7 +261,7 @@ fn call_spanning_cluster(
             (lower_med.saturating_sub(half_ci), lower_med + half_ci),
         )
     } else {
-        debiased_germline_units_and_ci(&units_sorted, beta_hat, som_sd, tech)
+        debiased_germline_units_and_ci(&units_sorted, som_sd, tech)
     };
 
     let (win_b_idx, win_b_id) = cluster_modal_branch(cluster);
@@ -393,7 +366,6 @@ fn solve_polyploid_long(
     job: &LocusJob<'_>,
     spanning: &[SpanningLongObs],
     censored: &[CensoredLongObs],
-    beta_hat: f64,
     profile: &SampleProfile,
 ) -> (Vec<CalledAllele>, u32, PhaseAssignment) {
     let mut scratch = DecompScratch::new();
@@ -409,8 +381,8 @@ fn solve_polyploid_long(
             }
         }
         if !c0.is_empty() && !c1.is_empty() {
-            let a0 = call_spanning_cluster(&c0, job.locus, beta_hat, profile.tech, &mut scratch);
-            let a1 = call_spanning_cluster(&c1, job.locus, beta_hat, profile.tech, &mut scratch);
+            let a0 = call_spanning_cluster(&c0, job.locus, profile.tech, &mut scratch);
+            let a1 = call_spanning_cluster(&c1, job.locus, profile.tech, &mut scratch);
             let mut out = vec![a0, a1];
             if job.ploidy == 3 {
                 let dom_idx = usize::from(c1.len() > c0.len());
@@ -422,7 +394,7 @@ fn solve_polyploid_long(
     }
 
     let refs: Vec<&SpanningLongObs> = spanning.iter().collect();
-    let a_norm = call_spanning_cluster(&refs, job.locus, beta_hat, profile.tech, &mut scratch);
+    let a_norm = call_spanning_cluster(&refs, job.locus, profile.tech, &mut scratch);
     if job.ploidy >= 2 && censored_expansion_supported(censored, &a_norm, spanning.len()) {
         let a_exp = rescue_censored_allele(censored, job.locus, profile, job.ploidy);
         let mut out = vec![a_norm, a_exp];
@@ -454,12 +426,11 @@ fn solve_haploid_long(
     job: &LocusJob<'_>,
     spanning: &[SpanningLongObs],
     censored: &[CensoredLongObs],
-    beta_hat: f64,
     profile: &SampleProfile,
 ) -> (Vec<CalledAllele>, u32) {
     let mut scratch = DecompScratch::new();
     let refs: Vec<&SpanningLongObs> = spanning.iter().collect();
-    let a = call_spanning_cluster(&refs, job.locus, beta_hat, profile.tech, &mut scratch);
+    let a = call_spanning_cluster(&refs, job.locus, profile.tech, &mut scratch);
     if censored_expansion_supported(censored, &a, spanning.len()) {
         return (
             vec![rescue_censored_allele(censored, job.locus, profile, 1)],
@@ -536,17 +507,17 @@ pub(crate) fn genotype_long_locus(job: &LocusJob<'_>, profile: &SampleProfile) -
         return genotype_long_locus(&thin_job, &thin_prof);
     }
     let mut scratch = DecompScratch::new();
-    let (mut spanning, censored, beta_hat) = extract_long_observations(job, profile, &mut scratch);
+    let (mut spanning, censored) = extract_long_observations(job, profile, &mut scratch);
     populate_flank_snv_calls(job.reads, &mut spanning, job.locus, job.ref_ctx);
 
     let (mut alleles, gq, phase_opt) = if spanning.is_empty() {
         let (a, q) = no_spanning_fallback(job, &censored, profile);
         (a, q, None)
     } else if job.ploidy == 1 {
-        let (a, q) = solve_haploid_long(job, &spanning, &censored, beta_hat, profile);
+        let (a, q) = solve_haploid_long(job, &spanning, &censored, profile);
         (a, q, None)
     } else {
-        let (a, q, p) = solve_polyploid_long(job, &spanning, &censored, beta_hat, profile);
+        let (a, q, p) = solve_polyploid_long(job, &spanning, &censored, profile);
         (a, q, Some(p))
     };
 
@@ -585,6 +556,22 @@ pub(crate) fn genotype_long_locus(job: &LocusJob<'_>, profile: &SampleProfile) -
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn germline_units_unbiased_for_symmetric_read_counts() {
+        // Reads scatter symmetrically around the truth: the call must be the truth, not +1 (design §4.6.1).
+        for truth in [20_u32, 60, 100, 200] {
+            let units: Vec<u32> = [-2_i32, -1, -1, -1, 0, 0, 0, 0, 0, 0, 1, 1, 1, 2]
+                .iter()
+                .map(|&d| truth.saturating_add_signed(d))
+                .collect();
+            for tech in [TechMode::HiFi, TechMode::Ont] {
+                let (c, (lo, hi)) = debiased_germline_units_and_ci(&units, 0.0, tech);
+                assert_eq!(c, truth, "{tech:?}");
+                assert!(lo <= truth && truth <= hi, "{tech:?} ci {lo}..{hi}");
+            }
+        }
+    }
 
     #[test]
     fn stride_keep_retains_exactly_cap_deterministically() {

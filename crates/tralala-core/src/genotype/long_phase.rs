@@ -215,19 +215,16 @@ pub(crate) fn tech_unit_sd(units: f64, tech: TechMode) -> f64 {
     s0.hypot(kappa * units.max(1.0))
 }
 
-fn asym_unit_ln_pdf(obs_u: f64, mu_u: f64, tech: TechMode) -> f64 {
+/// Symmetric (design §4.6.1) robust unit-count log-density: Gaussian core, linear tails.
+fn unit_ln_pdf(obs_u: f64, mu_u: f64, tech: TechMode) -> f64 {
     let sd = tech_unit_sd(mu_u, tech);
-    let sd_lo = 1.45 * sd;
-    let sd_hi = 0.85 * sd;
-    let diff = obs_u - mu_u;
-    let scale = if diff < 0.0 { sd_lo } else { sd_hi };
-    let z = (diff / scale).abs().min(1e4);
+    let z = ((obs_u - mu_u) / sd).abs().min(1e4);
     let penalty = if z <= 6.0 {
         0.5 * z * z
     } else {
         18.0 + 6.0 * (z - 6.0)
     };
-    -f64::midpoint(sd_lo, sd_hi).ln() - penalty
+    -sd.ln() - penalty
 }
 
 #[derive(Clone)]
@@ -333,7 +330,7 @@ fn obs_cluster_ln_prob(
     tech: TechMode,
     use_meth: bool,
 ) -> f64 {
-    let mut ll = asym_unit_ln_pdf(u32_to_f64(o.decomp.repcn), cl.mu_units, tech);
+    let mut ll = unit_ln_pdf(u32_to_f64(o.decomp.repcn), cl.mu_units, tech);
     if o.decomp.branch_idx != cl.modal_branch {
         ll -= 4.0;
     }
