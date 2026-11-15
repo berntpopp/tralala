@@ -281,17 +281,92 @@ pub(crate) fn filter_competing_mutants(
     bank: (&[MutantUnitTemplate], &UnitFlankBank),
 ) -> Option<usize> {
     let (templates, flanks) = bank;
-    let mut mut_cnt = 0_usize;
+    // One mutant role has no competitor: skip scoring it (#30).
+    let mut_cnt = roles
+        .iter()
+        .filter(|r| matches!(r, ShortKmerRole::Mutant { .. }))
+        .count();
+    if mut_cnt < 2 {
+        return None;
+    }
     let mut max_score = 0_usize;
     for r in roles {
-        if let ShortKmerRole::Mutant { ctx_idx, .. } = *r {
-            mut_cnt += 1;
-            if let Some(tpl) = templates.get(usize::from(ctx_idx))
-                && let Some((sc, _)) = score_template_on_read(read_seq, pos, k, tpl, flanks)
-            {
-                max_score = max_score.max(sc);
-            }
+        if let ShortKmerRole::Mutant { ctx_idx, .. } = *r
+            && let Some(tpl) = templates.get(usize::from(ctx_idx))
+            && let Some((sc, _)) = score_template_on_read(read_seq, pos, k, tpl, flanks)
+        {
+            max_score = max_score.max(sc);
         }
     }
-    (mut_cnt >= 2 && max_score > 0).then_some(max_score)
+    (max_score > 0).then_some(max_score)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        MutantUnitTemplate, UnitFlankBank, filter_competing_mutants, score_template_on_read,
+    };
+    use crate::catalog::UnitDef;
+    use crate::repeat_mut::short_index::ShortKmerRole;
+
+    /// The pre-#30 version that scored every mutant role before counting them.
+    fn filter_reference(
+        roles: &[ShortKmerRole],
+        read_seq: &[u8],
+        (pos, k): (usize, usize),
+        (templates, flanks): (&[MutantUnitTemplate], &UnitFlankBank),
+    ) -> Option<usize> {
+        let mut mut_cnt = 0_usize;
+        let mut max_score = 0_usize;
+        for r in roles {
+            if let ShortKmerRole::Mutant { ctx_idx, .. } = *r {
+                mut_cnt += 1;
+                if let Some(tpl) = templates.get(usize::from(ctx_idx))
+                    && let Some((sc, _)) = score_template_on_read(read_seq, pos, k, tpl, flanks)
+                {
+                    max_score = max_score.max(sc);
+                }
+            }
+        }
+        (mut_cnt >= 2 && max_score > 0).then_some(max_score)
+    }
+
+    /// #30: skipping the scoring of a lone mutant role changes no result, on every k-mer of a
+    /// read carrying a mutant MUC1-like unit, for 0, 1 and 2 mutant roles.
+    #[test]
+    fn lone_mutant_early_return_matches_full_scoring() {
+        let unit = b"CCACAGCATTCTTCTCAGTAGAGCCCACAGCATTCTTCTCAGTAGAGCCCACAGCATTCTT".to_vec();
+        let mutant = |ins: &[u8]| [&unit[..30], ins, &unit[30..]].concat();
+        let templates = [
+            MutantUnitTemplate::new(mutant(b"C"), (30, 31), true, true),
+            MutantUnitTemplate::new(mutant(b"G"), (30, 31), true, true),
+        ];
+        let units = [UnitDef {
+            symbol: "X".to_owned(),
+            seq: unit.clone(),
+            motif_idx: 0,
+        }];
+        let flanks = UnitFlankBank::from_units(&units);
+        let read = [unit.as_slice(), &mutant(b"C"), &unit].concat();
+        let m = |ctx_idx| ShortKmerRole::Mutant {
+            hyp_idx: 0,
+            ctx_idx,
+        };
+        let role_sets = [
+            vec![],
+            vec![m(0)],
+            vec![ShortKmerRole::Boundary(0), m(1)],
+            vec![m(0), m(1)],
+        ];
+        let (k, mut some) = (25, 0);
+        for pos in 0..=read.len() - k {
+            for roles in &role_sets {
+                let got = filter_competing_mutants(roles, &read, pos, k, (&templates, &flanks));
+                let want = filter_reference(roles, &read, (pos, k), (&templates, &flanks));
+                assert_eq!(got, want, "pos {pos}, roles {roles:?}");
+                some += usize::from(got.is_some());
+            }
+        }
+        assert!(some > 0, "no k-mer scored a mutant template");
+    }
 }
