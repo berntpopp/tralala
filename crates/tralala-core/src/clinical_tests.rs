@@ -1,0 +1,181 @@
+use super::{Band, ClassClinical, ClinicalSpec, zygosity};
+
+fn band(label: &str, min: u32, max: Option<u32>) -> Band {
+    Band {
+        label: label.to_owned(),
+        min,
+        max,
+    }
+}
+
+fn class(id: &str, label: Option<&str>, bands: Vec<Band>) -> ClassClinical {
+    ClassClinical {
+        id: id.to_owned(),
+        label: label.map(str::to_owned),
+        bands,
+    }
+}
+
+/// SCA1 at sim b4695a4: interrupted default 6-44 normal / >=45 uncertain; pure classes banded.
+fn sca1() -> ClinicalSpec {
+    let pure = || {
+        vec![
+            band("normal", 6, Some(35)),
+            band("intermediate", 36, Some(38)),
+            band("pathogenic", 39, None),
+        ]
+    };
+    ClinicalSpec {
+        bands: vec![band("normal", 6, Some(44)), band("uncertain", 45, None)],
+        classes: vec![
+            class("pure", Some("pathogenic"), pure()),
+            class("pure_mutable_normal", None, pure()),
+        ],
+        zygosity_rule: Some("monoallelic".to_owned()),
+    }
+}
+
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "bands are Option<String>; keeps asserts short"
+)]
+fn b(s: &str) -> Option<String> {
+    Some(s.to_owned())
+}
+
+#[test]
+fn resolved_class_uses_class_bands_else_ranges() {
+    let s = sca1();
+    assert_eq!(
+        s.allele_band("default", true, 30, (30, 30)),
+        (b("normal"), false)
+    );
+    assert_eq!(
+        s.allele_band("default", true, 50, (50, 50)),
+        (b("uncertain"), false)
+    );
+    assert_eq!(
+        s.allele_band("pure", true, 37, (37, 37)),
+        (b("intermediate"), false)
+    );
+    assert_eq!(
+        s.allele_band("pure", true, 40, (40, 40)),
+        (b("pathogenic"), false)
+    );
+}
+
+#[test]
+fn ci_across_a_boundary_is_uncertain() {
+    assert_eq!(
+        sca1().allele_band("pure", true, 35, (34, 37)),
+        (b("uncertain"), false)
+    );
+}
+
+#[test]
+fn unresolved_class_reports_worst_plausible_band_and_flags() {
+    // SCA1 at 50 with an unseen class: pathogenic if pure, flagged (design §4.9 example).
+    assert_eq!(
+        sca1().allele_band("default", false, 50, (50, 50)),
+        (b("pathogenic"), true)
+    );
+}
+
+#[test]
+fn label_only_classes_and_benign_demotion() {
+    let rfc1 = ClinicalSpec {
+        bands: Vec::new(),
+        classes: vec![
+            class("AAGGG_exp", Some("pathogenic"), Vec::new()),
+            class("AAAAG_exp", Some("benign"), Vec::new()),
+            class("AAAGG_exp", Some("uncertain"), Vec::new()),
+        ],
+        zygosity_rule: Some("biallelic".to_owned()),
+    };
+    assert_eq!(
+        rfc1.allele_band("AAGGG_exp", true, 400, (380, 420)).0,
+        b("pathogenic")
+    );
+    assert_eq!(
+        rfc1.allele_band("AAAAG_exp", true, 400, (380, 420)).0,
+        b("normal")
+    );
+    assert_eq!(
+        rfc1.allele_band("AAAGG_exp", true, 400, (380, 420)).0,
+        b("uncertain")
+    );
+    // ponytail: a default class with no bands and no label has no band; see LEDGER (RFC1).
+    assert_eq!(rfc1.allele_band("default", true, 11, (11, 11)).0, None);
+    let frda = ClinicalSpec {
+        bands: vec![band("normal", 5, Some(33)), band("pathogenic", 66, None)],
+        classes: vec![class("gaagga_nonpathogenic", Some("benign"), Vec::new())],
+        zygosity_rule: Some("biallelic".to_owned()),
+    };
+    assert_eq!(
+        frda.allele_band("gaagga_nonpathogenic", true, 200, (190, 210))
+            .0,
+        b("normal")
+    );
+}
+
+#[test]
+fn zygosity_follows_rule_ploidy_and_uncertainty() {
+    let (p, n, u) = (b("pathogenic"), b("normal"), b("uncertain"));
+    assert_eq!(
+        zygosity(Some("monoallelic"), &[n.clone(), p.clone()], 2),
+        Some("affected")
+    );
+    assert_eq!(
+        zygosity(Some("monoallelic"), &[n.clone(), n.clone()], 2),
+        Some("unaffected")
+    );
+    assert_eq!(
+        zygosity(Some("monoallelic"), &[n.clone(), u.clone()], 2),
+        Some("indeterminate")
+    );
+    assert_eq!(
+        zygosity(Some("biallelic"), &[n.clone(), p.clone()], 2),
+        Some("carrier")
+    );
+    assert_eq!(
+        zygosity(Some("biallelic"), &[p.clone(), p.clone()], 2),
+        Some("affected")
+    );
+    assert_eq!(
+        zygosity(Some("biallelic"), &[p.clone(), u], 2),
+        Some("indeterminate")
+    );
+    assert_eq!(zygosity(Some("biallelic"), &[p], 1), Some("affected"));
+    assert_eq!(zygosity(None, &[n], 2), None);
+}
+
+#[test]
+fn reduced_penetrance_alleles_make_at_risk_not_carrier() {
+    // GeneReviews NBK1281:0023: a borderline (44-65) + full-penetrance FXN compound
+    // heterozygote "may develop LOFA or VLOFA" — not a carrier (maintainer decision 2026-11-15).
+    let (p, n, r) = (b("pathogenic"), b("normal"), b("reduced_penetrance"));
+    assert_eq!(
+        zygosity(Some("biallelic"), &[r.clone(), p.clone()], 2),
+        Some("at_risk")
+    );
+    assert_eq!(
+        zygosity(Some("biallelic"), &[r.clone(), r.clone()], 2),
+        Some("at_risk")
+    );
+    assert_eq!(
+        zygosity(Some("biallelic"), &[r.clone(), n.clone()], 2),
+        Some("carrier")
+    );
+    assert_eq!(
+        zygosity(Some("monoallelic"), &[n.clone(), r.clone()], 2),
+        Some("at_risk")
+    );
+    assert_eq!(
+        zygosity(Some("biallelic"), &[p.clone(), p], 2),
+        Some("affected")
+    );
+    assert_eq!(
+        zygosity(Some("monoallelic"), &[n.clone(), n], 2),
+        Some("unaffected")
+    );
+}

@@ -6,7 +6,8 @@ use std::path::{Path, PathBuf};
 
 use tralala_core::catalog::{
     ChromClass, CompiledSegment, Karyotype, load_pack_json, load_pack_json_with_ref,
-    load_packs_from_strs, parse_bed_catalog, parse_eh_catalog, parse_trgt_catalog,
+    load_packs_from_strs, merge_pack_overrides, parse_bed_catalog, parse_eh_catalog,
+    parse_trgt_catalog,
 };
 
 type TestResult = Result<(), Box<dyn Error>>;
@@ -364,5 +365,111 @@ fn rule_driven_frameshift_classification_and_decoys() -> TestResult {
     assert_eq!(find_fs("del1bp_neutral"), Some(false));
     assert_eq!(find_fs("annotated_safe_ins1"), Some(false));
     assert_eq!(find_fs("true_plus1"), Some(true));
+    Ok(())
+}
+
+#[test]
+fn packs_override_matching_catalog_lines_by_id_or_gene_and_overlap() -> TestResult {
+    // #7 / design §4.4: a pack replaces the catalog line with its ID, or (TRGT gene IDs) a line
+    // naming its gene on an overlapping interval; other lines stay.
+    let htt = load_pack_json(
+        &fs::read_to_string(packs_dir().join("HD_HTT/pack.json"))?,
+        "hg38",
+    )?;
+    let (chrom, s, e) = (htt.chrom.clone(), htt.start0, htt.end);
+    let bed = format!(
+        "{chrom}\t{s}\t{e}\tID=HD_HTT;MOTIFS=CAG,CCG;STRUC=(CAG)n(CCG)n\n\
+         {chrom}\t{}\t{}\tID=HTT;MOTIFS=CAG;STRUC=(CAG)n\n\
+         {chrom}\t{}\t{}\tID=HTT;MOTIFS=CAG;STRUC=(CAG)n\n\
+         chr1\t1000\t1030\tID=OTHER;MOTIFS=CA,TG;STRUC=(CA)n(TG)n\n",
+        s + 3,
+        e - 3,
+        e + 5_000,
+        e + 5_030,
+    );
+    let catalog = parse_trgt_catalog(&bed)?;
+    assert_eq!(htt.pack_gene.as_deref(), Some("HTT"));
+    assert!(catalog.iter().all(|l| l.pack_gene.is_none()));
+    let merged = merge_pack_overrides(vec![htt], catalog);
+    let ids: Vec<(&str, u64)> = merged.iter().map(|l| (l.id.as_str(), l.start0)).collect();
+    assert_eq!(
+        ids,
+        vec![("HD_HTT", s), ("HTT", e + 5_000), ("OTHER", 1_000)]
+    );
+    Ok(())
+}
+
+#[test]
+fn branches_with_different_labels_are_not_merged() -> TestResult {
+    // SCA1 `pure` (pathogenic) and `pure_mutable_normal` (unlabelled) share a topology; merging
+    // them gave 36-38-unit pure alleles the pathogenic class (design §4.9).
+    let sca1 = load_pack_json(
+        &fs::read_to_string(packs_dir().join("SCA1_ATXN1/pack.json"))?,
+        "hg38",
+    )?;
+    let pure = sca1
+        .branches
+        .iter()
+        .find(|b| b.id == "pure")
+        .ok_or("no pure branch")?;
+    assert!(!pure.merged_ids.iter().any(|m| m == "pure_mutable_normal"));
+    assert!(sca1.branches.iter().any(|b| b.id == "pure_mutable_normal"));
+    Ok(())
+}
+
+/// Regenerate from the synced sim SHA: `cargo run -p tralala-core --example pack_motifs -- packs`
+/// in `../tralala-sim` (header `pack_id\tbuild\tmotifs`).
+const SIM_PACK_MOTIFS: &str = include_str!("fixtures/sim_pack_motifs.tsv");
+
+#[test]
+fn pack_motif_order_matches_the_simulator() -> TestResult {
+    // Design §4.4: MOTIFS/MC order (primary first) must start with the sim's emit::motifs so
+    // multi-motif MC compares with truth.
+    let mut diffs = Vec::new();
+    for row in SIM_PACK_MOTIFS.lines().skip(1) {
+        let mut cols = row.split('\t');
+        let (Some(id), Some(build), Some(want)) = (cols.next(), cols.next(), cols.next()) else {
+            return Err(format!("bad fixture row {row}").into());
+        };
+        let json = fs::read_to_string(packs_dir().join(id).join("pack.json"))?;
+        let got: Vec<String> = load_pack_json(&json, build)?
+            .motifs_ref_oriented
+            .iter()
+            .map(|m| String::from_utf8_lossy(m).into_owned())
+            .collect();
+        // ponytail: units in no chain (MUC1 rare repeat units) stay as a tail after the sim's
+        // list because decomposition and variant rules index them; the sim omits them.
+        let want_n = want.split(',').count();
+        if got.len() < want_n || got[..want_n].join(",") != want {
+            diffs.push(format!("{id} {build}: got {} want {want}", got.join(",")));
+        }
+    }
+    assert!(
+        diffs.is_empty(),
+        "{} mismatches:\n{}",
+        diffs.len(),
+        diffs.join("\n")
+    );
+    Ok(())
+}
+
+#[test]
+fn pack_clinical_spec_is_parsed_and_catalog_lines_have_none() -> TestResult {
+    let sca1 = load_pack_json(
+        &fs::read_to_string(packs_dir().join("SCA1_ATXN1/pack.json"))?,
+        "hg38",
+    )?;
+    let spec = sca1.clinical.ok_or("SCA1 pack has no clinical spec")?;
+    assert_eq!(spec.zygosity_rule.as_deref(), Some("monoallelic"));
+    assert_eq!(
+        spec.allele_band("pure", true, 37, (37, 37)).0.as_deref(),
+        Some("intermediate")
+    );
+    assert_eq!(
+        spec.allele_band("default", false, 50, (50, 50)),
+        (Some("pathogenic".to_owned()), true)
+    );
+    let line = parse_trgt_catalog("chr6\t100\t130\tID=X;MOTIFS=CAG;STRUC=(CAG)n\n")?;
+    assert!(line[0].clinical.is_none());
     Ok(())
 }

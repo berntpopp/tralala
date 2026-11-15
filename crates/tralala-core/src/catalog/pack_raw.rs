@@ -34,6 +34,8 @@ pub(crate) struct RawPack {
 #[derive(Debug, Clone, Deserialize)]
 pub(crate) struct RawIdentity {
     pub strand: String,
+    #[serde(default)]
+    pub gene: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -67,6 +69,9 @@ pub(crate) struct RawParalog {
 #[derive(Debug, Clone, Deserialize)]
 pub(crate) struct RawRanges {
     pub counted_segments: Option<Vec<String>>,
+    #[serde(default)]
+    pub bands: Vec<crate::clinical::Band>,
+    pub zygosity_rule: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -74,6 +79,8 @@ pub(crate) struct RawAlleleClass {
     pub id: String,
     pub weight: f64,
     pub label: Option<String>,
+    #[serde(default)]
+    pub bands: Vec<crate::clinical::Band>,
     #[serde(default)]
     pub segments: Vec<RawSegment>,
     pub duplicate: Option<RawDuplicate>,

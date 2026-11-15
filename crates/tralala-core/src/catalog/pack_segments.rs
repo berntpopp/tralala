@@ -518,6 +518,7 @@ fn deduplicate_branches(raw_branches: Vec<ClassBranch>) -> Vec<ClassBranch> {
     for br in raw_branches {
         let found = deduped.iter_mut().find(|existing| {
             existing.counted_mask == br.counted_mask
+                && existing.label == br.label
                 && existing.segments.len() == br.segments.len()
                 && existing
                     .segments

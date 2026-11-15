@@ -47,7 +47,61 @@ fn make_base_tr_call(id: &str, pos_1based: u64) -> LocusCall {
             enclosing: 24,
             ..EvidenceCounts::default()
         },
+        pack_gene: None,
+        str_band: Vec::new(),
+        str_zyg: None,
+        str_flags: Vec::new(),
     }
+}
+
+#[test]
+fn pack_loci_carry_str_band_zyg_and_flags() -> TestResult {
+    let mut call = make_base_tr_call("SCA1_ATXN1", 1_000);
+    call.pack_gene = Some("ATXN1".to_owned());
+    call.str_band = vec![Some("normal".to_owned()), Some("pathogenic".to_owned())];
+    call.str_zyg = Some("affected".to_owned());
+    call.str_flags = vec!["CLASS_UNRESOLVED".to_owned()];
+    let catalog_line = make_base_tr_call("PLAIN", 9_000);
+    let mut buf = Vec::new();
+    write_vcf(
+        &mut buf,
+        "S",
+        &[("chr1".to_owned(), 250_000_000)],
+        &[call, catalog_line],
+    )?;
+    let vcf = String::from_utf8(buf)?;
+    for meta in [
+        "##INFO=<ID=STR_BAND,",
+        "##INFO=<ID=STR_ZYG,",
+        "##INFO=<ID=STR_FLAGS,",
+    ] {
+        assert!(vcf.contains(meta), "{meta}");
+    }
+    let rows = non_header_lines(&vcf);
+    let want = ";STR_BAND=normal,pathogenic;STR_ZYG=affected;STR_FLAGS=CLASS_UNRESOLVED";
+    assert!(rows[0].contains(want), "{}", rows[0]);
+    assert!(!rows[1].contains("STR_"), "{}", rows[1]);
+    Ok(())
+}
+
+#[test]
+fn unmatched_multi_motif_catalog_lines_are_flagged_summed_motifs() -> TestResult {
+    // #7 / design §4.4: a multi-motif catalog line without a pack sums its motifs; say so.
+    let mut catalog_line = make_base_tr_call("SCA8_LINE", 1_000);
+    catalog_line.motifs_ref = vec![b"CTA".to_vec(), b"CTG".to_vec()];
+    let mut pack_locus = catalog_line.clone();
+    pack_locus.locus_id = "SCA8_ATXN8OS".to_owned();
+    pack_locus.pos_1based = 5_000;
+    pack_locus.pack_gene = Some("ATXN8OS".to_owned());
+    let mut buf = Vec::new();
+    let contigs = [("chr1".to_owned(), 250_000_000)];
+    write_vcf(&mut buf, "S", &contigs, &[catalog_line, pack_locus])?;
+    let vcf = String::from_utf8(buf)?;
+    assert!(vcf.contains("##INFO=<ID=SUMMED_MOTIFS,"));
+    let rows = non_header_lines(&vcf);
+    assert!(rows[0].contains(";SUMMED_MOTIFS"), "{}", rows[0]);
+    assert!(!rows[1].contains("SUMMED_MOTIFS"), "{}", rows[1]);
+    Ok(())
 }
 
 fn non_header_lines(vcf: &str) -> Vec<&str> {
