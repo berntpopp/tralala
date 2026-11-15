@@ -41,14 +41,9 @@ fn read(seq: &[u8], pos0: i64, flag: u16, mate: (i64, i32)) -> RawReadRecord {
 
 /// Error-free read pairs (1–40 bp steps, insert 380–459 bp) over one haplotype; reads starting
 /// inside the repeat are placed at the repeat start, as an aligner would.
-fn tile(
-    flanks: (&[u8], &[u8]),
-    units: usize,
-    tag: &str,
-    rng: &mut RngStream,
-) -> Vec<RawReadRecord> {
-    let hap = [flanks.0, &UNIT.repeat(units), flanks.1].concat();
-    let rep = (FLANK, FLANK + UNIT.len() * units);
+fn tile(flanks: (&[u8], &[u8]), body: &[u8], tag: &str, rng: &mut RngStream) -> Vec<RawReadRecord> {
+    let hap = [flanks.0, body, flanks.1].concat();
+    let rep = (FLANK, FLANK + body.len());
     let to_ref = |h: usize| {
         let r = if h < rep.0 {
             h
@@ -87,6 +82,17 @@ fn tile(
 }
 
 fn call(truth: (usize, usize), seed: u64) -> Result<Vec<u32>, Box<dyn std::error::Error>> {
+    let c = call_bodies((&UNIT.repeat(truth.0), &UNIT.repeat(truth.1)), seed)?;
+    let mut got: Vec<u32> = c.iter().map(|a| a.0).collect();
+    got.sort_unstable();
+    Ok(got)
+}
+
+/// Called `(repcn, len_bp)` per allele for two haplotype bodies.
+fn call_bodies(
+    bodies: (&[u8], &[u8]),
+    seed: u64,
+) -> Result<Vec<(u32, u32)>, Box<dyn std::error::Error>> {
     let end = FLANK + UNIT.len() * REF_UNITS;
     let bed = format!(
         "chr8\t{FLANK}\t{end}\tID=MIX;MOTIFS=TGAAA,TAAAA,TAA;STRUC=(TGAAA)n(TAAAA)n(TAA)n\n"
@@ -99,12 +105,10 @@ fn call(truth: (usize, usize), seed: u64) -> Result<Vec<u32>, Box<dyn std::error
     let window = [left.as_slice(), &UNIT.repeat(REF_UNITS), &right].concat();
     let ref_ctx = LocusRefContext::from_window(&locus, 0, &window)?;
     let mut rr = RngStream::new(seed, "MIX_READS");
-    let mut reads = tile((&left, &right), truth.0, "h1", &mut rr);
-    reads.extend(tile((&left, &right), truth.1, "h2", &mut rr));
+    let mut reads = tile((&left, &right), bodies.0, "h1", &mut rr);
+    reads.extend(tile((&left, &right), bodies.1, "h2", &mut rr));
     let c = genotype_locus(&locus, &ref_ctx, &reads, &GenotypeConfig::default(), None);
-    let mut got: Vec<u32> = c.alleles.iter().map(|a| a.repcn).collect();
-    got.sort_unstable();
-    Ok(got)
+    Ok(c.alleles.iter().map(|a| (a.repcn, a.allele_bp)).collect())
 }
 
 #[test]
@@ -120,5 +124,29 @@ fn mixed_unit_branch_calls_reference_homozygote_without_spurious_long_allele() -
         }
     }
     assert!(misses.is_empty(), "mixed-unit misses: {misses:?}");
+    Ok(())
+}
+
+/// FAME8 reseq2: 96 and 102 bp alleles both decompose to 21 mixed units, so enclosing reads
+/// keyed on unit count could not tell them apart (called 102/102). Here 16 TAAAA + 4 TAA
+/// (92 bp) and 20 TAAAA (100 bp) are both 20 units; the call must resolve the two lengths.
+#[test]
+fn mixed_unit_enclosing_reads_resolve_alleles_by_length() -> TestResult {
+    let short = [UNIT.repeat(16), b"TAA".repeat(4)].concat();
+    let long = UNIT.repeat(20);
+    let mut misses = Vec::new();
+    for seed in [3_u64, 17, 41, 77] {
+        let mut bp: Vec<u32> = call_bodies((&short, &long), seed)?
+            .iter()
+            .map(|a| a.1)
+            .collect();
+        bp.sort_unstable();
+        // 92 and 100 differ by 8 bp on a 5 bp grid: within half a step each, and distinct.
+        let near = |got: Option<&u32>, want: u32| got.is_some_and(|&b| b.abs_diff(want) <= 3);
+        if !(near(bp.first(), 92) && near(bp.last(), 100) && bp[1] >= bp[0] + 5) {
+            misses.push(format!("seed {seed}: {bp:?}"));
+        }
+    }
+    assert!(misses.is_empty(), "length misses: {misses:?}");
     Ok(())
 }

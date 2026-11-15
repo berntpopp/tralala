@@ -306,9 +306,8 @@ mod tests {
     use super::apportion_counts;
     use crate::genotype::fragment::{ClassifiedFragments, FlankingPartialFrag};
     use crate::genotype::mate_merge::merge_overlapping_mates;
-    use crate::genotype::short_grid::{
-        ActiveBranch, prune_excess_catalog_branches, stutter_probs_7,
-    };
+    use crate::genotype::short_grid::{ActiveBranch, prune_excess_catalog_branches};
+    use crate::genotype::short_rates::stutter_probs_7;
     use crate::genotype::types::{PcrMode, RawReadRecord};
     use crate::genotype::unit_kmers::UnitKmers;
 

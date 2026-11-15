@@ -5,7 +5,8 @@ use crate::genotype::fragment::{
     AnchoredIrrFrag, EnclosingFrag, FlankingPartialFrag, SpanningPairFrag,
 };
 use crate::genotype::short::{MIN_ANCHOR_BP, SHORT_FLOOR_EPS};
-use crate::genotype::short_grid::{ActiveBranch, stutter_probs_7};
+use crate::genotype::short_grid::ActiveBranch;
+use crate::genotype::types::PcrMode;
 use crate::num::{f64_to_u32_clamped, u32_to_f64, usize_to_f64};
 
 pub(super) fn frd_background_rate(mapq: u8, rho: f64) -> f64 {
@@ -35,6 +36,12 @@ pub(super) fn enclosing_point_rate(
         (f.best_decomp.repcn, 1e-6)
     };
 
+    // Mixed unit lengths: equal unit counts can be different lengths (FAME8 96/102 bp).
+    let obs_c = if branch.has_mixed_unit_lengths() {
+        branch.repcn_for_bp(u32::try_from(f.repeat_seq.len()).unwrap_or(u32::MAX))
+    } else {
+        obs_c
+    };
     let delta = i64::from(obs_c) - i64::from(repcn);
     let stutter = if (-3..=3).contains(&delta) {
         let probs = stutter_probs_7(repcn, branch.min_counted_units, profile.pcr);
@@ -154,4 +161,40 @@ pub(super) fn integrated_local_rate(len_bp: u32, unit_bp: u32, profile: &SampleP
         0.0
     };
     profile.rho * (cross_both + lambda_part + lambda_airr)
+}
+
+/// Computes normalized stutter probabilities for `delta in -3..=3` at repeat count `c` (`Opus C1`).
+#[must_use]
+pub(crate) fn stutter_probs_7(repcn: u32, min_c: u32, pcr: PcrMode) -> [f64; 7] {
+    let theta_unit = match pcr {
+        PcrMode::PcrFree => 5e-4,
+        PcrMode::Pcr | PcrMode::Auto => 4e-3,
+    };
+    let units_i = i32::try_from(repcn.saturating_sub(min_c).min(500)).unwrap_or(500);
+    let p_slip = (1.0 - (1.0_f64 - theta_unit).powi(units_i)).clamp(1e-4, 0.45);
+    let mut raw = [0.0_f64; 7];
+
+    for (idx, delta) in (-3_i32..=3_i32).enumerate() {
+        let target = i64::from(repcn) + i64::from(delta);
+        if target < i64::from(min_c) {
+            continue;
+        }
+        raw[idx] = if delta == 0 {
+            1.0 - p_slip
+        } else {
+            let dir_w = if delta < 0 { 0.90 } else { 0.10 };
+            let step = delta.unsigned_abs();
+            // Geometric step size rho*(1-rho)^(k-1), rho = 0.85 (HipSTR/GangSTR).
+            p_slip * dir_w * 0.85 * 0.15_f64.powi(i32::try_from(step - 1).unwrap_or(0))
+        };
+    }
+    let sum: f64 = raw.iter().sum();
+    if sum > 0.0 {
+        for v in &mut raw {
+            *v /= sum;
+        }
+    } else {
+        raw[3] = 1.0;
+    }
+    raw
 }

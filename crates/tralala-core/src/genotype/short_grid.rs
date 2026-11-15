@@ -10,7 +10,7 @@ use crate::catalog::{ClassBranch, CompiledSegment, LocusSpec, SegmentLengthPrior
 use crate::genotype::branch_calib::calibrate_mixed_unit_branch;
 use crate::genotype::calibrate::SampleProfile;
 use crate::genotype::fragment::ClassifiedFragments;
-use crate::genotype::types::{CalledAllele, PcrMode};
+use crate::genotype::types::CalledAllele;
 use crate::genotype::unit_kmers::{UnitKmers, is_exact_periodic_subrepeat};
 use crate::num::{f64_to_u32_clamped, i64_to_f64, u32_to_f64, u64_to_f64, usize_to_f64};
 use crate::seq::canonical_motif;
@@ -48,6 +48,16 @@ impl ActiveBranch {
                 .saturating_add(var_units.saturating_mul(self.unit_bp))
                 .saturating_add_signed(self.bp_offset),
         )
+    }
+
+    /// Inverse of [`Self::len_bp`]: the count whose projected length is nearest `bp`.
+    #[must_use]
+    #[expect(clippy::integer_division, reason = "nearest whole unit")]
+    pub(crate) fn repcn_for_bp(&self, bp: u32) -> u32 {
+        let base = i64::from(self.uncounted_bp + self.counted_fixed_bp) + i64::from(self.bp_offset);
+        let unit = i64::from(self.unit_bp.max(1));
+        let var = (i64::from(bp) - base).max(0);
+        self.min_counted_units + u32::try_from((var + unit / 2) / unit).unwrap_or(0)
     }
 
     /// Unit repertoire mixes lengths (unit counts are then not proportional to bp).
@@ -370,42 +380,6 @@ pub(crate) fn select_active_branches(
         }
     }
     all_cat
-}
-
-/// Computes normalized stutter probabilities for `delta in -3..=3` at repeat count `c` (`Opus C1`).
-#[must_use]
-pub(crate) fn stutter_probs_7(repcn: u32, min_c: u32, pcr: PcrMode) -> [f64; 7] {
-    let theta_unit = match pcr {
-        PcrMode::PcrFree => 5e-4,
-        PcrMode::Pcr | PcrMode::Auto => 4e-3,
-    };
-    let units_i = i32::try_from(repcn.saturating_sub(min_c).min(500)).unwrap_or(500);
-    let p_slip = (1.0 - (1.0_f64 - theta_unit).powi(units_i)).clamp(1e-4, 0.45);
-    let mut raw = [0.0_f64; 7];
-
-    for (idx, delta) in (-3_i32..=3_i32).enumerate() {
-        let target = i64::from(repcn) + i64::from(delta);
-        if target < i64::from(min_c) {
-            continue;
-        }
-        raw[idx] = if delta == 0 {
-            1.0 - p_slip
-        } else {
-            let dir_w = if delta < 0 { 0.90 } else { 0.10 };
-            let step = delta.unsigned_abs();
-            // Geometric step size rho*(1-rho)^(k-1), rho = 0.85 (HipSTR/GangSTR).
-            p_slip * dir_w * 0.85 * 0.15_f64.powi(i32::try_from(step - 1).unwrap_or(0))
-        };
-    }
-    let sum: f64 = raw.iter().sum();
-    if sum > 0.0 {
-        for v in &mut raw {
-            *v /= sum;
-        }
-    } else {
-        raw[3] = 1.0;
-    }
-    raw
 }
 
 /// Builds a coarse-to-fine candidate unit count set covering enclosing, spanning, and `IRR` regimes.
