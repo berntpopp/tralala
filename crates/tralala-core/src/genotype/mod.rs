@@ -10,6 +10,7 @@ mod insert_kde;
 pub mod long;
 pub(crate) mod long_phase;
 mod mate_merge;
+mod posterior;
 pub mod short;
 mod short_grid;
 mod short_rates;
