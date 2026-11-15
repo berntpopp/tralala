@@ -81,3 +81,8 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
 - 2026-11-15: fdd3432 #16/#19: dropped the flank-indel beta scaling of long-read repeat lengths. Real HG002 (sim job 31228996): in-repeat mean signed −0.06 (ONT) / +0.10 (HiFi) bp per 100 bp, no length slope; the in-repeat/flank indel ratio is 1.1 (ONT) vs 3.0 (HiFi), so beta × flank was wrong in both directions; the SD model matches (1.5/2.4 vs 1.47/2.30 bp per 100 bp). Test: a 300-unit allele with 1 % flank deletions was called ~303 → 300.
 - 2026-11-15: twin-real is now twin59: SCA8's truth was wrong (CHM13 T2T CTA9+CTG9 = 18; we called 18). R9 on twin59 .895 = EH .895.
 - 2026-11-15: queued, unscored: R10 3bacf27, R11 5728158, R12 44d582c (perf), R13 fdd3432, R14 97ed5e7; sealed held-out with R10/R11/R13/R14 (gate-level only); sealed gate4 twin (seed 20261118).
+- 2026-11-15: TRIED AND REVERTED: per-segment genotyping of motif-switch catalogue loci (iter-005 plan, first cut).
+  - First version: replaced the call where segment-complete reads explained ≥ 90 % of observations. It broke FRDA exp_in_read 19/40 → 19/19 and FMR1 24/44 → 24/24: a long allele with no segment-complete reads was dropped.
+  - With a partial-lower-bound guard: FRDA and FMR1 restored, but SCA8 got worse (39/50 → 39/46, truth 64) and DM2 did not change.
+  - No local gain, one regression → reverted.
+  - Next attempt (per plan): diagnose why DM2's segment candidates or phasing fail (each CAGG value needs ≥ 2 reads; CAGC interruptions likely split support). Integrate segment-complete reads as likelihood terms in the 1-D model rather than as an override.
