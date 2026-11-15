@@ -260,7 +260,7 @@ fn call_spanning_cluster(
     units_sorted.sort_unstable();
 
     let som_sd = estimate_somatic_sd(&units_sorted, tech);
-    let (target_u, ci) = if som_sd >= 2.8 && cluster.len() >= 8 {
+    let (target_u, ci) = if som_sd >= 2.8 && cluster.len() >= 4 {
         let lower_med = units_sorted[(units_sorted.len() - 1) >> 1];
         let half_ci =
             f64_to_u32_clamped((2.0 * som_sd / usize_to_f64(cluster.len()).sqrt()).ceil()).max(1);

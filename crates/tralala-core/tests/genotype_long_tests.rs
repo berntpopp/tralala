@@ -535,3 +535,26 @@ fn impure_spanning_slices_are_not_counted_as_repeat_alleles() -> TestResult {
     );
     Ok(())
 }
+
+#[test]
+fn small_mosaic_cluster_uses_the_somatic_lower_median() -> TestResult {
+    // Five right-skewed mosaic reads: the somatic path (now >= 4 reads, design §4.6.3) reports
+    // the lower median, not the skew-inflated mean.
+    let specs = parse_trgt_catalog("chr19\t3000\t3057\tID=DM1_SM;MOTIFS=CTG;STRUC=(CTG)n\n")?;
+    let win = build_long_window(specs[0].clone(), &b"CTG".repeat(19), 3_333)?;
+    let mut reads = deep_spanning_reads(&win, 14, 19);
+    for (i, &u) in [50_usize, 52, 55, 66, 80].iter().enumerate() {
+        let name = format!("mos_{i}");
+        let seq = b"CTG".repeat(u);
+        reads.push(make_spanning_long_read(name.as_bytes(), &win, &seq, None, (0.998, 34)));
+    }
+    let cfg = GenotypeConfig {
+        tech: TechMode::HiFi,
+        ..GenotypeConfig::default()
+    };
+    let call = genotype_locus(&win.locus, &win.ref_ctx, &reads, &cfg, None);
+    let got: Vec<u32> = call.alleles.iter().map(|a| a.repcn).collect();
+    assert_eq!(got, vec![19, 55]);
+    assert!(call.alleles[1].somatic_sd.unwrap_or(0.0) > 4.0);
+    Ok(())
+}
