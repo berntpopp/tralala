@@ -13,6 +13,7 @@ pub(crate) mod long_phase;
 mod mate_merge;
 pub mod params;
 mod posterior;
+mod repeat_piece;
 mod segment_states;
 pub mod short;
 mod short_grid;

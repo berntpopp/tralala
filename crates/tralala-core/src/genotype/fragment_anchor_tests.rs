@@ -233,6 +233,89 @@ fn rescue_anchor_rejects_a_flank_piece_that_also_fits_the_repeat() -> Result<(),
     }
 }
 
+/// A 151 bp read enclosing a 135 bp allele has 16 flank bases to share: an 8 + 8 split has no
+/// 10 bp anchor on either side, so the read fell through to an in-repeat read that pushed the
+/// allele up (OPDM reseq2 0.9x: 45 units called 54). Two exact short anchors place it.
+#[test]
+fn two_short_exact_anchors_enclose_a_near_read_length_allele() -> Result<(), String> {
+    let mut specs = parse_trgt_catalog("chr1\t200\t230\tID=X;MOTIFS=CAG;STRUC=(CAG)n\n")
+        .map_err(|e| e.to_string())?;
+    let locus = specs.remove(0);
+    let window = [DAB1_LEFT, &b"CAG".repeat(10), DAB1_RIGHT].concat();
+    let ctx = LocusRefContext::from_window(&locus, 0, &window).map_err(|e| e.to_string())?;
+    let mut scratch = DecompScratch::default();
+    let hap = [DAB1_LEFT, &b"CAG".repeat(45), DAB1_RIGHT].concat();
+    let mut bad = Vec::new();
+    for l_flank in 5..=11 {
+        let h: usize = 200 - l_flank;
+        let pos0 = i64::try_from(h).map_err(|e| e.to_string())?;
+        let rec = RawReadRecord {
+            seq: hap[h..h + 151].to_vec(),
+            qual: vec![37; 151],
+            pos0,
+            end0: pos0 + 151,
+            mapq: 60,
+            cigar_ops: vec![151 << 4],
+            ..RawReadRecord::default()
+        };
+        let hit = locate_read_anchors(&rec, &locus, &ctx, &ShortModelParams::default());
+        let cn = match (hit.left_end, hit.right_start) {
+            (Some(le), Some(rs)) if le <= rs => {
+                decompose_slice(&locus, &hit.seq_plus[le..rs], None, false, &mut scratch).repcn
+            }
+            _ => 0,
+        };
+        if cn != 45 {
+            bad.push((l_flank, hit.left_end, hit.right_start, cn));
+        }
+    }
+    if bad.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "(left flank bp, left_end, right_start, repcn): {bad:?}"
+        ))
+    }
+}
+
+/// Negative controls for the two-short-pieces rescue: pure CAG reads, a read with an 8 bp flank
+/// piece at one end only, and one with both pieces where the left piece recurs inside the read
+/// (it cannot mark a unique junction) must all stay unanchored.
+#[test]
+fn short_pieces_do_not_anchor_in_repeat_reads() -> Result<(), String> {
+    let mut specs = parse_trgt_catalog("chr1\t200\t230\tID=X;MOTIFS=CAG;STRUC=(CAG)n\n")
+        .map_err(|e| e.to_string())?;
+    let locus = specs.remove(0);
+    let window = [DAB1_LEFT, &b"CAG".repeat(10), DAB1_RIGHT].concat();
+    let ctx = LocusRefContext::from_window(&locus, 0, &window).map_err(|e| e.to_string())?;
+    let rep = b"CAG".repeat(60);
+    let (l8, r8) = (&DAB1_LEFT[DAB1_LEFT.len() - 8..], &DAB1_RIGHT[..8]);
+    let mut seqs: Vec<Vec<u8>> = (0..3).map(|o| rep[o..o + 151].to_vec()).collect();
+    seqs.push([l8, &rep[..143]].concat());
+    seqs.push([&rep[..143], r8].concat());
+    seqs.push([l8, &rep[..60], l8, &rep[..67], r8].concat());
+    let mut bad = Vec::new();
+    for (i, seq) in seqs.into_iter().enumerate() {
+        let rec = RawReadRecord {
+            qual: vec![37; seq.len()],
+            seq,
+            flag: 0x4,
+            pos0: -1,
+            end0: -1,
+            ..RawReadRecord::default()
+        };
+        let hit = locate_read_anchors(&rec, &locus, &ctx, &ShortModelParams::default());
+        if hit.left_end.is_some() || hit.right_start.is_some() {
+            bad.push((i, hit.left_end, hit.right_start));
+        }
+    }
+    if bad.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("(read, left_end, right_start): {bad:?}"))
+    }
+}
+
 /// Reads tiled over `hap` with sparse errors, either strand, mapped or unplaced (#42 parity).
 fn parity_reads(hap: &[u8]) -> Vec<RawReadRecord> {
     let mut state = 0x9e37_79b9_u32;
