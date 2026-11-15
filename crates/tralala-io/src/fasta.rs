@@ -208,6 +208,9 @@ impl IndexedFasta {
                     .to_owned(),
             ));
         }
+        for rec in fai.records() {
+            check_offset_follows_header(&file, rec)?;
+        }
         Ok(Self { file, fai })
     }
 
@@ -269,6 +272,38 @@ fn fai_byte_offset(rec: &FaiRecord, pos0: u64) -> Result<u64, IoError> {
         .ok_or_else(|| IoError::InvalidFasta("FAI byte offset overflow".to_owned()))
 }
 
+/// Header lines longer than this are not checked (see `check_offset_follows_header`).
+const MAX_CHECKED_HEADER_BYTES: u64 = 1024;
+
+/// A stale `.fai` (`FASTA` edited after indexing) shows as an offset that does not start the
+/// line right after a `>name` header line.
+fn check_offset_follows_header(file: &File, rec: &FaiRecord) -> Result<(), IoError> {
+    let stale = || {
+        IoError::InvalidFasta(format!(
+            "FAI offset {} for '{}' does not follow a '>' header line: stale .fai? (re-run samtools faidx)",
+            rec.offset, rec.name
+        ))
+    };
+    let win_start = rec.offset.saturating_sub(MAX_CHECKED_HEADER_BYTES);
+    let mut buf = vec![0_u8; usize::try_from(rec.offset - win_start).map_err(|_| stale())?];
+    file.read_exact_at(&mut buf, win_start)
+        .map_err(|_| stale())?;
+    let Some((&b'\n', before)) = buf.split_last() else {
+        return Err(stale());
+    };
+    let line_start = match before.iter().rposition(|&b| b == b'\n') {
+        Some(i) => i + 1,
+        None if win_start == 0 => 0,
+        // ponytail: header line longer than the window; accept unchecked.
+        None => return Ok(()),
+    };
+    if before.get(line_start) == Some(&b'>') {
+        Ok(())
+    } else {
+        Err(stale())
+    }
+}
+
 fn read_fai_slice(
     file: &File,
     rec: &FaiRecord,
@@ -287,6 +322,12 @@ fn read_fai_slice(
 
     let mut out = Vec::with_capacity(expected_len);
     for &b in &raw {
+        if b == b'>' {
+            return Err(IoError::InvalidFasta(format!(
+                "slice [{start0}, {clamped_end}) of '{}' runs into a '>' header: stale .fai?",
+                rec.name
+            )));
+        }
         if b != b'\n' && b != b'\r' {
             out.push(normalize_base(b));
         }

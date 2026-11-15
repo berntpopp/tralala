@@ -96,3 +96,32 @@ fn concurrent_rayon_fetch_slice_normalizes_soft_masked_multiline_fasta() -> Resu
     let _ = std::fs::remove_dir_all(&dir);
     Ok(())
 }
+
+#[test]
+fn stale_fai_offsets_and_lengths_running_into_headers_are_rejected() -> Result<(), IoError> {
+    let dir = std::env::temp_dir().join(format!("tralala_fa_stale_{}", std::process::id()));
+    std::fs::create_dir_all(&dir)?;
+    let fa_path = dir.join("stale.fa");
+    std::fs::write(
+        &fa_path,
+        b">chr1\nACGTACGTAC\nACGTACGTAC\n>chr2\nGGGGCCCC\n",
+    )?;
+    let fai_path = dir.join("stale.fa.fai");
+
+    // chr1 offset shifted one line down: it no longer follows the '>chr1' header line.
+    std::fs::write(&fai_path, "chr1\t20\t17\t10\t11\nchr2\t8\t34\t8\t9\n")?;
+    assert!(IndexedFasta::open_with_fai(&fa_path, &fai_path).is_err());
+    // chr1 offset in the middle of a sequence line.
+    std::fs::write(&fai_path, "chr1\t20\t8\t10\t11\nchr2\t8\t34\t8\t9\n")?;
+    assert!(IndexedFasta::open_with_fai(&fa_path, &fai_path).is_err());
+
+    // Valid offsets, but a stale chr1 length runs into the '>chr2' header line.
+    std::fs::write(&fai_path, "chr1\t25\t6\t10\t11\nchr2\t8\t34\t8\t9\n")?;
+    let fasta = IndexedFasta::open_with_fai(&fa_path, &fai_path)?;
+    let res = fasta.fetch_slice("chr1", 0, 25);
+    assert!(matches!(res, Err(IoError::InvalidFasta(_))), "{res:?}");
+    assert_eq!(fasta.fetch_slice("chr1", 0, 12)?, b"ACGTACGTACAC");
+    assert_eq!(fasta.fetch_slice("chr2", 0, 8)?, b"GGGGCCCC");
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}

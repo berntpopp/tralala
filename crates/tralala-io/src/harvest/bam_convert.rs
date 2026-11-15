@@ -1,6 +1,6 @@
 //! `BamRecord` to OS-free `RawReadRecord` conversion, karyotype inference, and `FASTA` context loading.
 
-use tralala_core::catalog::{CompiledSegment, Karyotype, LocusSpec};
+use tralala_core::catalog::{CompiledSegment, GenomicInterval, Karyotype, LocusSpec};
 use tralala_core::genotype::{LocusRefContext, RawReadRecord, TechMode};
 use tralala_core::num::u64_to_f64;
 
@@ -281,6 +281,27 @@ pub fn infer_sex_from_index(header: &BamHeader, index: &BamIndex) -> Karyotype {
     infer_sex_from_index_with_status(header, index).0
 }
 
+/// Renames paralogs to `FASTA` contig names, rejecting unknown contigs and out-of-bounds spans.
+fn resolve_paralogs(fasta: &IndexedFasta, paralogs: &mut [GenomicInterval]) -> Result<(), IoError> {
+    for par in paralogs {
+        let pc = resolve_fasta_contig_name(fasta, &par.chrom)
+            .ok_or_else(|| IoError::MissingContig(par.chrom.clone()))?;
+        let contig_len = fasta
+            .contig_len(pc)
+            .ok_or_else(|| IoError::MissingContig(par.chrom.clone()))?;
+        if par.end > contig_len || par.start0 >= par.end {
+            return Err(IoError::RangeOutOfBounds {
+                contig: pc.to_owned(),
+                start0: par.start0,
+                end: par.end,
+                contig_len,
+            });
+        }
+        par.chrom = pc.to_owned();
+    }
+    Ok(())
+}
+
 /// Resolves any unpopulated `ReferenceGap` segments in `locus` and extracts its clamped
 /// reference flank window [`LocusRefContext`] via `pread` on `fasta`.
 pub fn resolve_locus_and_context(
@@ -305,11 +326,7 @@ pub fn resolve_locus_and_context(
 
     let mut resolved = locus.clone();
     resolved.chrom = fa_chrom;
-    for par in &mut resolved.paralogs {
-        if let Some(pc) = resolve_fasta_contig_name(fasta, &par.chrom) {
-            par.chrom = pc.to_owned();
-        }
-    }
+    resolve_paralogs(fasta, &mut resolved.paralogs)?;
     for branch in &mut resolved.branches {
         for seg in &mut branch.segments {
             if let CompiledSegment::ReferenceGap {
@@ -337,4 +354,46 @@ pub fn resolve_locus_and_context(
     let ref_window = fasta.fetch_slice(&resolved.chrom, win_start0, win_end0)?;
     let ref_ctx = LocusRefContext::from_window(&resolved, win_start0, &ref_window)?;
     Ok((resolved, ref_ctx))
+}
+
+#[cfg(test)]
+mod tests {
+    use tralala_core::catalog::parse_trgt_catalog;
+
+    use super::*;
+
+    #[test]
+    fn paralogs_on_unknown_contigs_or_past_contig_end_are_rejected() {
+        let dir = std::env::temp_dir().join(format!("tralala_par_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let fa = dir.join("par.fa");
+        let seq = b"CAG".repeat(100);
+        std::fs::write(&fa, [b">chr1\n".as_slice(), &seq, b"\n"].concat()).unwrap();
+        std::fs::write(dir.join("par.fa.fai"), "chr1\t300\t6\t300\t301\n").unwrap();
+        let fasta = IndexedFasta::open(&fa).unwrap();
+        let mut locus = parse_trgt_catalog("chr1\t100\t130\tID=L;MOTIFS=CAG;STRUC=(CAG)n\n")
+            .unwrap()
+            .remove(0);
+        let paralog = |chrom: &str, start0, end| GenomicInterval {
+            chrom: chrom.to_owned(),
+            start0,
+            end,
+            note: None,
+        };
+
+        locus.paralogs = vec![paralog("1", 200, 250)];
+        let (resolved, _) = resolve_locus_and_context(&locus, &fasta, TechMode::ShortRead).unwrap();
+        assert_eq!(resolved.paralogs[0].chrom, "chr1");
+
+        locus.paralogs = vec![paralog("chr9", 200, 250)];
+        let res = resolve_locus_and_context(&locus, &fasta, TechMode::ShortRead);
+        assert!(matches!(res, Err(IoError::MissingContig(_))), "{res:?}");
+        locus.paralogs = vec![paralog("chr1", 250, 400)];
+        let res = resolve_locus_and_context(&locus, &fasta, TechMode::ShortRead);
+        assert!(
+            matches!(res, Err(IoError::RangeOutOfBounds { .. })),
+            "{res:?}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
