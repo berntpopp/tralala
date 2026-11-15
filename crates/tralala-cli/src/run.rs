@@ -179,6 +179,38 @@ fn genotype_dataset_parallel(
     }))
 }
 
+fn is_cram(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("cram"))
+}
+
+/// `.cram` goes through the `cram` feature's reader; everything else is `BAM` (or `-`).
+fn harvest_alignments(
+    path: &Path,
+    args: &CallArgs,
+    fasta: &IndexedFasta,
+    raw_loci: &[LocusSpec],
+) -> Result<HarvestedDataset, String> {
+    if is_cram(path) {
+        #[cfg(feature = "cram")]
+        return tralala_io::harvest::harvest_cram_loci(
+            path,
+            &args.reference,
+            fasta,
+            raw_loci,
+            args.tech,
+        )
+        .map_err(|e| format!("CRAM harvest failed on '{}': {e}", path.display()));
+        #[cfg(not(feature = "cram"))]
+        return Err(format!(
+            "'{}' is CRAM, but this build has no `cram` feature; rebuild with `--features cram`, or pipe: samtools view -u -T REF x.cram | tralala call -r - ...",
+            path.display()
+        ));
+    }
+    harvest_bam_loci(path, fasta, raw_loci, args.tech)
+        .map_err(|e| format!("BAM harvest failed on '{}': {e}", path.display()))
+}
+
 fn run_call<W: Write>(args: &CallArgs, stdout_sink: &mut W) -> Result<(), String> {
     let fasta = IndexedFasta::open(&args.reference).map_err(|e| {
         format!(
@@ -194,8 +226,7 @@ fn run_call<W: Write>(args: &CallArgs, stdout_sink: &mut W) -> Result<(), String
     )?;
 
     let ds = if let Some(ref bam_path) = args.bam {
-        harvest_bam_loci(bam_path, &fasta, &raw_loci, args.tech)
-            .map_err(|e| format!("BAM harvest failed on '{}': {e}", bam_path.display()))?
+        harvest_alignments(bam_path, args, &fasta, &raw_loci)?
     } else if let Some(ref fq1) = args.fastq {
         harvest_fastq_loci(fq1, args.fastq2.as_deref(), &fasta, &raw_loci, args.tech)
             .map_err(|e| format!("FASTQ harvest failed on '{}': {e}", fq1.display()))?

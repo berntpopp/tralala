@@ -29,14 +29,14 @@ if (( LOC_FAIL != 0 )); then
 fi
 
 echo "==> [4/5] Running unit and integration tests (cargo nextest)..."
-cargo nextest run --workspace --all-targets
+cargo nextest run --workspace --all-targets --all-features
 
 echo "==> [5/5] Running doc tests..."
 cargo test --workspace --doc
 
 if [[ "${MODE}" == "full" ]]; then
     echo "==> [6/9] Building documentation (RUSTDOCFLAGS=-D warnings)..."
-    RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --document-private-items
+    RUSTDOCFLAGS="-D warnings" cargo doc --workspace --all-features --no-deps --document-private-items
 
     echo "==> [7/9] Checking unused dependencies (cargo shear)..."
     cargo shear
@@ -45,7 +45,7 @@ if [[ "${MODE}" == "full" ]]; then
     typos
 
     echo "==> [9/9] Auditing licenses, advisories, and bans (cargo deny)..."
-    cargo deny check
+    cargo deny --all-features check
 fi
 
 echo "==> All checks (${MODE}) passed!"

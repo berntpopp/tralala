@@ -23,6 +23,19 @@ samtools view -u -T ref.fa sample.cram | tralala call -r - -f ref.fa -p packs/AD
 tralala call --fastq sample_R1.fq.gz --fastq2 sample_R2.fq.gz -f ref.fa -p packs/ADTKD_MUC1/pack.json -o out.vcf
 ```
 
+### CRAM
+
+Indexed CRAM (`.cram` + `.crai`) is read natively when built with the optional `cram` feature
+(`cargo build --release --features tralala-cli/cram`); records decode against the `-f` reference:
+
+```bash
+tralala call -r sample.cram -f ref.fa -c catalog.bed --sex XY -o out.vcf
+```
+
+`CRAI` has no per-contig read counts, so pass `--sex` with CRAM (`auto` falls back to XX with a note). Without the
+feature, a `.cram` input is rejected with a hint; the stop-gap is to stream it as BAM:
+`samtools view -u -T ref.fa sample.cram | tralala call -r - -f ref.fa ...`.
+
 Loci defining `variant_rules` or pathogenic intra-unit `variants` (such as `packs/ADTKD_MUC1/pack.json`) emit a sibling `<VNTRMUT>` `VCFv4.2` record (`ID=<TRID>:VNTRMUT`, `INFO/VMUT_TRID=<TRID>`) with 4-state clinical evaluation (`detected`, `not_detected`, `inconclusive`, `not_evaluated`) alongside the parent repeat copy-number call. Human contig aliases (`chr1..22,X,Y,M/MT`, `1..22,X,Y,MT`, `NC_000001..24`) resolve automatically across catalog, `FASTA`, and `BAM` headers.
 
 ## Development & Quality Gates
