@@ -1,0 +1,94 @@
+//! `call` picks the bundled reference sinks from the FASTA index's chr1 length.
+
+use std::path::Path;
+use std::process::Command;
+
+mod common;
+use common::*;
+
+type R<T> = Result<T, Box<dyn std::error::Error>>;
+
+/// `ref.fa` with a real chr4 plus a 1 kb `chr1_name` whose `.fai` claims hg38's chr1 length.
+fn write_hg38_like_fasta(dir: &Path, chr1_name: &str, chr4: &[u8]) -> R<std::path::PathBuf> {
+    let chr1 = b"ACGT".repeat(250);
+    let fa = write_ref_fasta(dir, &[(chr1_name, &chr1), ("chr4", chr4)])?;
+    let fai = fa.with_extension("fa.fai");
+    let text = std::fs::read_to_string(&fai)?.replacen("\t1000\t", "\t248956422\t", 1);
+    std::fs::write(&fai, text)?;
+    Ok(fa)
+}
+
+fn call_vcf_and_json(bin: &str, dir: &Path, fa: &Path, extra: &[&str]) -> R<(String, String)> {
+    let out = Command::new(bin)
+        .args(["call", "-r"])
+        .arg(dir.join("r.bam"))
+        .arg("-f")
+        .arg(fa)
+        .arg("-c")
+        .arg(dir.join("loci.trgt.bed"))
+        .arg("-o")
+        .arg(dir.join("c.vcf"))
+        .arg("--json")
+        .arg(dir.join("c.json"))
+        .args(extra)
+        .output()?;
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    Ok((
+        std::fs::read_to_string(dir.join("c.vcf"))?,
+        std::fs::read_to_string(dir.join("c.json"))?,
+    ))
+}
+
+#[test]
+fn hg38_chr1_length_selects_bundled_sinks_and_flags_override() -> TestResult {
+    let bin = env!("CARGO_BIN_EXE_tralala");
+    let dir = std::env::temp_dir().join(format!("tralala_sinks_it_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let (chr4, recs) = build_synthetic_chr4_and_reads("read_alpha")?;
+    std::fs::create_dir_all(&dir)?;
+    write_single_contig_indexed_bam(&dir.join("r.bam"), "chr4", chr4.len() as u64, &recs)?;
+    std::fs::write(
+        dir.join("loci.trgt.bed"),
+        "chr4\t2500\t2545\tID=HTT_SYN;MOTIFS=CAG;STRUC=(CAG)n\n",
+    )?;
+    std::fs::write(dir.join("my.bed"), "chr1\t10\t100\tCAG\n")?;
+
+    for name in ["chr1", "1"] {
+        let fa = write_hg38_like_fasta(&dir.join(name), name, &chr4)?;
+        let (vcf, json) = call_vcf_and_json(bin, &dir, &fa, &[])?;
+        assert!(
+            vcf.contains("\n##tralala_sinks=bundled:hg38\n"),
+            "{name}: {vcf}"
+        );
+        assert!(
+            json.contains("\"irr_sinks\": \"bundled:hg38\""),
+            "{name}: {json}"
+        );
+    }
+    let fa = dir.join("chr1").join("ref.fa");
+    let (vcf, _) = call_vcf_and_json(bin, &dir, &fa, &["--no-irr-sinks"])?;
+    assert!(vcf.contains("\n##tralala_sinks=off\n"));
+    let my = dir.join("my.bed");
+    let my = my.to_str().ok_or("non-UTF-8 temp dir")?;
+    let (vcf, _) = call_vcf_and_json(bin, &dir, &fa, &["--irr-sinks", my])?;
+    assert!(vcf.contains("\n##tralala_sinks=file:my.bed\n"));
+    let (vcf, _) = call_vcf_and_json(bin, &dir, &fa, &["--tech", "hifi"])?;
+    assert!(vcf.contains("\n##tralala_sinks=off:long-read\n"));
+
+    let streamed = Command::new(bin)
+        .args(["call", "-r", "-", "-f"])
+        .arg(&fa)
+        .arg("-c")
+        .arg(dir.join("loci.trgt.bed"))
+        .stdin(std::fs::File::open(dir.join("r.bam"))?)
+        .output()?;
+    assert!(streamed.status.success());
+    assert!(String::from_utf8_lossy(&streamed.stdout).contains("\n##tralala_sinks=off:stream\n"));
+
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}

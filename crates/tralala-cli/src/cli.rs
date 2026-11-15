@@ -183,7 +183,8 @@ OPTIONS:
         --max-long-reads <N>      Per-locus long-read cap, strided by read name; 0 = no cap [default: 500 WGS, 10000 amplicon/Cas9]
         --model-params <JSON>     Short-read model parameter overrides (JSON object; omitted keys keep defaults)
         --irr-sinks <BED>         Reference sink tracts from `tralala sinks`: fetch in-repeat pairs aligned there
-                                  [default: bundled sinks of the build detected from chr1's length (hg38, hg19, T2T)]
+                                  [default: bundled sinks of the build detected from chr1's length (hg38, hg19, T2T);
+                                  used for indexed short-read BAM/CRAM only]
         --no-irr-sinks            Fetch no reference sink tracts, bundled default included
     -h, --help                    Print help";
 

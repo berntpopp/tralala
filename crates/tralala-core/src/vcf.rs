@@ -451,6 +451,8 @@ struct JsonLocusView<'a> {
 struct JsonSampleReport<'a> {
     version: &'static str,
     sample: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    irr_sinks: Option<&'a str>,
     loci: Vec<JsonLocusView<'a>>,
 }
 
@@ -458,6 +460,16 @@ struct JsonSampleReport<'a> {
 pub fn write_json_report_with_contigs<W: Write>(
     writer: &mut W,
     sample_name: &str,
+    contigs: &[(String, u64)],
+    calls: &[LocusCall],
+) -> Result<(), CoreError> {
+    write_json_report_with_sinks(writer, (sample_name, None), contigs, calls)
+}
+
+/// [`write_json_report_with_contigs`] with a top-level `irr_sinks` label (`head.1`, if any).
+pub fn write_json_report_with_sinks<W: Write>(
+    writer: &mut W,
+    (sample_name, irr_sinks): (&str, Option<&str>),
     contigs: &[(String, u64)],
     calls: &[LocusCall],
 ) -> Result<(), CoreError> {
@@ -498,6 +510,7 @@ pub fn write_json_report_with_contigs<W: Write>(
     let report = JsonSampleReport {
         version: crate::VERSION,
         sample: sample_name,
+        irr_sinks,
         loci: loci_views,
     };
     serde_json::to_writer_pretty(&mut *writer, &report)

@@ -1,6 +1,7 @@
 //! Default reference sink tracts for `call`: bundled per build, picked by the FASTA's chr1 length.
 
 use std::fs;
+use std::io::{self, Write as _};
 use std::path::Path;
 
 use tralala_io::harvest::{SinkTract, ref_sinks::parse_sink_bed};
@@ -30,23 +31,28 @@ pub(crate) fn detect_build(chr1_len: Option<u64>) -> Option<&'static str> {
     BUNDLED.iter().find(|b| b.1 == len).map(|b| b.0)
 }
 
-/// Sink tracts and their `##tralala_sinks=` label: `--no-irr-sinks` (`off`) beats
-/// `--irr-sinks` (`file:<path>`), which beats the detected build's bundled BED
+/// Sink tracts and their `##tralala_sinks=` label: an `off` reason (`--no-irr-sinks`, FASTQ input)
+/// beats `--irr-sinks` (`file:<basename>`), which beats the detected build's bundled BED
 /// (`bundled:<build>`, or `none:<build>` / `none:unknown-build` without one).
 pub(crate) fn select_irr_sinks(
-    disabled: bool,
+    off: Option<&str>,
     path: Option<&Path>,
     chr1_len: Option<u64>,
 ) -> Result<(Vec<SinkTract>, String), String> {
-    if disabled {
-        return Ok((Vec::new(), "off".to_owned()));
+    if let Some(reason) = off {
+        return Ok((Vec::new(), reason.to_owned()));
     }
     if let Some(p) = path {
+        // The label goes into a one-line VCF header.
+        if p.as_os_str().as_encoded_bytes().contains(&b'\n') {
+            return Err("--irr-sinks path must not contain a newline".to_owned());
+        }
         let text = fs::read_to_string(p)
             .map_err(|e| format!("cannot read --irr-sinks '{}': {e}", p.display()))?;
         let t = parse_sink_bed(&text)
             .map_err(|e| format!("invalid --irr-sinks '{}': {e}", p.display()))?;
-        return Ok((t, format!("file:{}", p.display())));
+        let name = p.file_name().unwrap_or(p.as_os_str()).to_string_lossy();
+        return Ok((t, format!("file:{name}")));
     }
     let Some(build) = detect_build(chr1_len) else {
         return Ok((Vec::new(), "none:unknown-build".to_owned()));
@@ -57,10 +63,40 @@ pub(crate) fn select_irr_sinks(
     Ok((t, format!("{label}:{build}")))
 }
 
+/// Final label once harvest has run: selected sinks the harvest could not use are reported as
+/// `off:long-read` (long-read tech skips them) or `off:stream` (stdin or unindexed `BAM` streams
+/// every read anyway). Notes the sinks actually fetched on stderr.
+pub(crate) fn harvested_label(
+    label: String,
+    n_tracts: usize,
+    used: bool,
+    long_read: bool,
+) -> String {
+    if n_tracts == 0 {
+        return label;
+    }
+    if !used {
+        return if long_read {
+            "off:long-read"
+        } else {
+            "off:stream"
+        }
+        .to_owned();
+    }
+    let _ = writeln!(
+        io::stderr().lock(),
+        "tralala: note: fetched in-repeat pairs from {n_tracts} reference sink tracts ({label}); --no-irr-sinks disables"
+    );
+    label
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{detect_build, select_irr_sinks};
+    use super::{BUNDLED, detect_build, select_irr_sinks};
+    use crate::cli::CatalogFormat;
+    use std::io::Write as _;
     use std::path::Path;
+    use std::process::{Command, Stdio};
 
     #[test]
     fn detects_build_from_chr1_length() {
@@ -75,24 +111,69 @@ mod tests {
     #[test]
     fn flag_precedence_and_labels() -> Result<(), String> {
         let hg38 = Some(248_956_422);
-        let (t, label) = select_irr_sinks(false, None, hg38)?;
+        let (t, label) = select_irr_sinks(None, None, hg38)?;
         assert_eq!(label, "bundled:hg38");
         assert!(t.len() > 100);
-        let (t, label) = select_irr_sinks(true, None, hg38)?;
+        let (t, label) = select_irr_sinks(Some("off"), None, hg38)?;
         assert_eq!(t, Vec::new());
         assert_eq!(label, "off");
-        let (t, label) = select_irr_sinks(false, None, Some(1))?;
+        let (t, label) = select_irr_sinks(None, None, Some(1))?;
         assert_eq!(t, Vec::new());
         assert_eq!(label, "none:unknown-build");
-        let err = select_irr_sinks(false, Some(Path::new("/nonexistent/s.bed")), hg38);
+        let err = select_irr_sinks(None, Some(Path::new("/nonexistent/s.bed")), hg38);
         assert!(err.is_err_and(|e| e.contains("--irr-sinks")));
+        let err = select_irr_sinks(None, Some(Path::new("a\nb.bed")), hg38);
+        assert!(err.is_err_and(|e| e.contains("newline")));
         let dir = std::env::temp_dir().join(format!("tralala_sinks_{}", std::process::id()));
         std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
         let bed = dir.join("s.bed");
         std::fs::write(&bed, "chr1\t10\t100\tGAA\n").map_err(|e| e.to_string())?;
-        let (t, label) = select_irr_sinks(false, Some(&bed), hg38)?;
-        assert_eq!((t.len(), label), (1, format!("file:{}", bed.display())));
+        let (t, label) = select_irr_sinks(None, Some(&bed), hg38)?;
+        assert_eq!((t.len(), label.as_str()), (1, "file:s.bed"));
         let _ = std::fs::remove_dir_all(&dir);
         Ok(())
+    }
+
+    /// ponytail: hashes with the `sha256sum` tool (coreutils, as the scripts do) to stay dependency-free.
+    fn sha256_hex(text: &str) -> Result<String, Box<dyn std::error::Error>> {
+        let mut child = Command::new("sha256sum")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()?;
+        child
+            .stdin
+            .take()
+            .ok_or("no stdin")?
+            .write_all(text.as_bytes())?;
+        let out = child.wait_with_output()?;
+        Ok(String::from_utf8(out.stdout)?.chars().take(64).collect())
+    }
+
+    /// A bundled BED lists the longest tracts of the packs' canonical motifs, so it is stale
+    /// exactly when that set changes: regenerate with `scripts/gen-sinks.sh <build> <fasta>`.
+    #[test]
+    fn bundled_sinks_match_the_packs_motif_set() -> Result<(), Box<dyn std::error::Error>> {
+        let packs = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../packs"));
+        for (build, _, bed) in BUNDLED {
+            let loci =
+                crate::run::load_combined_catalog(Some(packs), None, CatalogFormat::Auto, build)?;
+            let motifs = crate::run::catalogue_motifs(&loci);
+            let want = sha256_hex(&motifs_text(&motifs))?;
+            let header = bed.lines().next().unwrap_or_default();
+            assert!(
+                header.contains(&format!("motifs_sha256={want} ")),
+                "{build}.bed is stale (packs motifs_sha256={want}): run scripts/gen-sinks.sh {build} <fasta>"
+            );
+        }
+        Ok(())
+    }
+
+    /// One canonical motif per line, sorted, each newline-terminated (as `gen-sinks.sh` hashes it).
+    fn motifs_text(motifs: &std::collections::BTreeSet<Vec<u8>>) -> String {
+        motifs.iter().fold(String::new(), |mut s, m| {
+            s.push_str(&String::from_utf8_lossy(m));
+            s.push('\n');
+            s
+        })
     }
 }

@@ -6,14 +6,14 @@ use std::io::{self, BufWriter, Write};
 use std::path::Path;
 
 use tralala_core::catalog::{
-    ChromClass, LocusSpec, load_pack_json, merge_pack_overrides, parse_bed_catalog,
+    ChromClass, Karyotype, LocusSpec, load_pack_json, merge_pack_overrides, parse_bed_catalog,
     parse_eh_catalog, parse_trgt_catalog,
 };
 use tralala_core::genotype::{
     GenotypeConfig, LocusCall, LocusHarvestInput, ShortModelParams, TechMode,
     genotype_batch_with_irr_deconv,
 };
-use tralala_core::vcf::{write_json_report_with_contigs, write_tsv_report, write_vcf_with_meta};
+use tralala_core::vcf::{write_json_report_with_sinks, write_tsv_report, write_vcf_with_meta};
 use tralala_io::fasta::IndexedFasta;
 use tralala_io::harvest::{
     HarvestedDataset, SinkTract, harvest_bam_loci, harvest_fastq_loci, profile_bam_file,
@@ -24,7 +24,7 @@ use tralala_io::harvest::{
 use crate::cli::{
     CallArgs, CatalogFormat, Command, ProfileArgs, SexArg, SinksArgs, ValidateCatalogArgs,
 };
-use crate::sinks::select_irr_sinks;
+use crate::sinks::{harvested_label, select_irr_sinks};
 
 const OUT_BUF_BYTES: usize = 64 * 1024;
 
@@ -143,7 +143,7 @@ fn load_catalog_file(
     res.map_err(|e| format!("catalog parse error in '{}': {e}", path.display()))
 }
 
-fn load_combined_catalog(
+pub(crate) fn load_combined_catalog(
     packs: Option<&Path>,
     catalog: Option<&Path>,
     fmt: CatalogFormat,
@@ -225,22 +225,18 @@ fn harvest_alignments(
         .map_err(|e| format!("BAM harvest failed on '{}': {e}", path.display()))
 }
 
-/// Sink tracts for `call` (FASTQ input harvests none) and their `VCF` header label.
+/// Sink tracts for `call` (FASTQ input harvests none) and their pre-harvest label.
 fn load_irr_sinks(
     args: &CallArgs,
     fasta: &IndexedFasta,
 ) -> Result<(Vec<SinkTract>, String), String> {
     let chr1_len = fasta.contig_len("chr1").or_else(|| fasta.contig_len("1"));
-    let disabled = args.no_irr_sinks || args.bam.is_none();
-    let (sinks, label) = select_irr_sinks(disabled, args.irr_sinks.as_deref(), chr1_len)?;
-    if !sinks.is_empty() {
-        let _ = writeln!(
-            io::stderr().lock(),
-            "tralala: note: fetching in-repeat pairs from {} reference sink tracts ({label}); --no-irr-sinks disables",
-            sinks.len()
-        );
-    }
-    Ok((sinks, label))
+    let off = if args.no_irr_sinks {
+        Some("off")
+    } else {
+        args.bam.is_none().then_some("off:fastq")
+    };
+    select_irr_sinks(off, args.irr_sinks.as_deref(), chr1_len)
 }
 
 /// Catalogue size above which `call` warns (design §4.10).
@@ -274,6 +270,26 @@ fn harvest_reads(
     }
 }
 
+/// `--sex`, or the harvest's inferred karyotype, noting a fallback that matters for sex chromosomes.
+fn call_sex(sex: SexArg, ds: &HarvestedDataset) -> Karyotype {
+    if sex == SexArg::Auto
+        && ds.sex_was_fallback
+        && ds
+            .loci
+            .iter()
+            .any(|l| l.chrom_class != ChromClass::Autosome)
+    {
+        let _ = writeln!(
+            io::stderr().lock(),
+            "tralala: note: --sex auto fell back to XX (insufficient whole-genome index counts); pass --sex XY if male"
+        );
+    }
+    match sex {
+        SexArg::Auto => ds.inferred_sex,
+        SexArg::Fixed(k) => k,
+    }
+}
+
 fn run_call<W: Write>(args: &CallArgs, stdout_sink: &mut W) -> Result<(), String> {
     let short_model = load_model_params(args.model_params.as_deref())?;
     let fasta = IndexedFasta::open(&args.reference).map_err(|e| {
@@ -300,23 +316,7 @@ fn run_call<W: Write>(args: &CallArgs, stdout_sink: &mut W) -> Result<(), String
     let (sinks, sinks_label) = load_irr_sinks(args, &fasta)?;
     let ds = harvest_reads(args, &fasta, &raw_loci, &sinks)?;
 
-    if args.sex == SexArg::Auto
-        && ds.sex_was_fallback
-        && ds
-            .loci
-            .iter()
-            .any(|l| l.chrom_class != ChromClass::Autosome)
-    {
-        let _ = writeln!(
-            io::stderr().lock(),
-            "tralala: note: --sex auto fell back to XX (insufficient whole-genome index counts); pass --sex XY if male"
-        );
-    }
-
-    let sex = match args.sex {
-        SexArg::Auto => ds.inferred_sex,
-        SexArg::Fixed(k) => k,
-    };
+    let sex = call_sex(args.sex, &ds);
     let effective_tech = if args.tech == TechMode::Auto {
         ds.platform_hint.unwrap_or(TechMode::Auto)
     } else {
@@ -332,27 +332,40 @@ fn run_call<W: Write>(args: &CallArgs, stdout_sink: &mut W) -> Result<(), String
     };
     let sample_name = args.sample.as_deref().unwrap_or(&ds.sample_name);
     let calls = genotype_dataset_parallel(&ds, &cfg, args.threads)?;
-    let meta = [format!("##tralala_sinks={sinks_label}")];
-    emit_call_outputs(args, (sample_name, &meta), &ds.contigs, &calls, stdout_sink)
+    let sinks_label = harvested_label(
+        sinks_label,
+        sinks.len(),
+        ds.irr_sinks_used,
+        effective_tech.is_long_read(),
+    );
+    emit_call_outputs(
+        args,
+        (sample_name, &sinks_label),
+        &ds.contigs,
+        &calls,
+        stdout_sink,
+    )
 }
 
-/// `head` is the sample name and the extra `##` header lines of the `VCF`.
+/// `head` is the sample name and the reference sinks label (`##tralala_sinks=`, `JSON` `irr_sinks`).
 fn emit_call_outputs<W: Write>(
     args: &CallArgs,
-    head: (&str, &[String]),
+    head: (&str, &str),
     contigs: &[(String, u64)],
     calls: &[LocusCall],
     stdout_sink: &mut W,
 ) -> Result<(), String> {
     let mut bw = open_output(args.vcf_out.as_deref(), stdout_sink, "VCF")?;
-    let (sample_name, meta) = head;
-    write_vcf_with_meta(&mut bw, (sample_name, meta), contigs, calls).map_err(|e| e.to_string())?;
+    let (sample_name, sinks_label) = head;
+    let meta = [format!("##tralala_sinks={sinks_label}")];
+    write_vcf_with_meta(&mut bw, (sample_name, &meta), contigs, calls)
+        .map_err(|e| e.to_string())?;
     bw.flush().map_err(|e| e.to_string())?;
     drop(bw);
 
     if let Some(ref json_path) = args.json_out {
         let mut bw = open_output(file_or_stdout(json_path), stdout_sink, "JSON")?;
-        write_json_report_with_contigs(&mut bw, sample_name, contigs, calls)
+        write_json_report_with_sinks(&mut bw, (sample_name, Some(sinks_label)), contigs, calls)
             .map_err(|e| e.to_string())?;
         bw.flush().map_err(|e| e.to_string())?;
     }
@@ -386,6 +399,13 @@ fn open_output<'a, W: Write>(
     Ok(BufWriter::with_capacity(OUT_BUF_BYTES, sink))
 }
 
+/// The catalogue's canonical motifs, sorted (what `tralala sinks` scans for).
+pub(crate) fn catalogue_motifs(loci: &[LocusSpec]) -> BTreeSet<Vec<u8>> {
+    loci.iter()
+        .flat_map(|l| l.canonical_motifs.iter().cloned())
+        .collect()
+}
+
 /// Scans every reference contig for pure tracts of the catalogue's motifs.
 fn run_sinks<W: Write>(args: &SinksArgs, stdout_sink: &mut W) -> Result<(), String> {
     let loci = load_combined_catalog(
@@ -394,10 +414,7 @@ fn run_sinks<W: Write>(args: &SinksArgs, stdout_sink: &mut W) -> Result<(), Stri
         args.catalog_format,
         &args.build,
     )?;
-    let wanted: BTreeSet<Vec<u8>> = loci
-        .iter()
-        .flat_map(|l| l.canonical_motifs.iter().cloned())
-        .collect();
+    let wanted = catalogue_motifs(&loci);
     let fasta = IndexedFasta::open(&args.reference)
         .map_err(|e| format!("failed opening FASTA '{}': {e}", args.reference.display()))?;
     let mut tracts = Vec::new();
@@ -417,7 +434,12 @@ fn run_sinks<W: Write>(args: &SinksArgs, stdout_sink: &mut W) -> Result<(), Stri
                 }),
         );
     }
-    let bed = write_sink_bed(&keep_longest_per_motif(tracts, args.max_per_motif));
+    let motifs: Vec<_> = wanted.iter().map(|m| String::from_utf8_lossy(m)).collect();
+    let bed = format!(
+        "#motifs\t{}\n{}",
+        motifs.join(","),
+        write_sink_bed(&keep_longest_per_motif(tracts, args.max_per_motif))
+    );
     match &args.out {
         Some(p) => fs::write(p, bed).map_err(|e| format!("failed writing '{}': {e}", p.display())),
         None => stdout_sink
