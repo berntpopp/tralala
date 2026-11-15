@@ -531,9 +531,13 @@ pub(crate) fn phase_diploid_spanning(
     let delta_ll = ll_k2 - ll_k1;
     let mean_u = f64::midpoint(c0.mu_units, c1.mu_units);
     let min_unit_diff = tech_unit_sd(mean_u, tech).ceil().max(1.0);
+    // A close unphased minority is stutter-like noise; a balanced split is a het (gate4-clean:
+    // error-free 1-unit HiFi hets were all vetoed). ponytail: 0.30 is a guess; tune on cluster.
+    let minor = c0.weight.min(c1.weight);
     let close_unphased_noise = !has_phase_evidence
         && c0.modal_branch == c1.modal_branch
-        && (c0.mu_units - c1.mu_units).abs() <= min_unit_diff;
+        && (c0.mu_units - c1.mu_units).abs() <= min_unit_diff
+        && minor < 0.30;
 
     let is_het = !close_unphased_noise && delta_ll > bic_threshold;
     let margin = (delta_ll - bic_threshold).abs().min(22.0);
