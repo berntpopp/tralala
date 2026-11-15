@@ -184,6 +184,10 @@ pub struct ShortModelParams {
     pub refine_mode_min_mass: f64,
     /// Units kept dense around each MAP state after thinning (`3`).
     pub refine_final_radius: u32,
+    // --- Shared-motif IRR pool ----------------------------------------------------------------
+    /// Most refine passes splitting a pooled shared motif across loci (`8`); stops early once
+    /// the allocation repeats. `1` is the old single refine step.
+    pub shared_pool_max_iters: u32,
 }
 
 impl Default for ShortModelParams {
@@ -268,6 +272,7 @@ impl Default for ShortModelParams {
             refine_mode_radius: 5,
             refine_mode_min_mass: 0.01,
             refine_final_radius: 3,
+            shared_pool_max_iters: 8,
         }
     }
 }
@@ -363,6 +368,7 @@ impl ShortModelParams {
                 self.default_max_insert_bp <= crate::genotype::calibrate::HARD_MAX_INSERT,
             ),
             ("min_anchor_bp > 0", self.min_anchor_bp > 0),
+            ("shared_pool_max_iters > 0", self.shared_pool_max_iters > 0),
             ("max_short_templates > 0", self.max_short_templates > 0),
             (
                 "grid_tail_steps > 0",
@@ -411,6 +417,7 @@ mod tests {
         assert!(bad(r#"{"triploid_top_k": 0}"#).contains("triploid_top_k"));
         assert!(bad(r#"{"seed_anchor_bp": 0}"#).contains("seed_anchor_bp"));
         assert!(bad(r#"{"default_max_insert_bp": 6000}"#).contains("default_max_insert_bp"));
+        assert!(bad(r#"{"shared_pool_max_iters": 0}"#).contains("shared_pool_max_iters"));
         assert!(ShortModelParams::default().validate().is_ok());
     }
 
