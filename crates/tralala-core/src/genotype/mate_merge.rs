@@ -1,11 +1,10 @@
-//! Mate-overlap merging (`Opus C4`) and optical duplicate coordinates (`Opus M5`).
+//! Mate-overlap merging (`Opus C4`).
 
 use crate::genotype::fragment_anchor::hamming_mismatches;
 use crate::genotype::types::RawReadRecord;
 use crate::seq::{normalize_base, revcomp_bytes};
 
 const MIN_MATE_OVERLAP_BP: usize = 15;
-const OPTICAL_DUP_MAX_DIST_SQ: i64 = 2_500 * 2_500;
 
 fn find_unique_suffix_prefix_overlap(s1: &[u8], s2: &[u8]) -> Option<usize> {
     let max_ov = s1.len().min(s2.len());
@@ -127,20 +126,4 @@ pub(crate) fn merge_overlapping_mates(
     Some(build_merged_read(
         &fwd.seq, &fwd.qual, &rev_seq, &rev_qual, ov,
     ))
-}
-
-/// Returns `true` when two `Casava` coordinates lie on the same `(lane, tile)` within `< 2500 px` (`Opus M5`).
-#[inline]
-#[must_use]
-pub(crate) const fn is_optical_duplicate_coord(
-    a: (u32, u32, i64, i64),
-    b: (u32, u32, i64, i64),
-) -> bool {
-    if a.0 != b.0 || a.1 != b.1 {
-        return false;
-    }
-    let dx = a.2.saturating_sub(b.2);
-    let dy = a.3.saturating_sub(b.3);
-    let dist_sq = dx.saturating_mul(dx).saturating_add(dy.saturating_mul(dy));
-    dist_sq < OPTICAL_DUP_MAX_DIST_SQ
 }

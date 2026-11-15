@@ -150,7 +150,7 @@ pub(super) fn anchored_irr_point_rate(
         0
     });
     let mass = profile.insert_mass_range(lo, hi);
-    2.0 * profile.rho * profile.gc_ratio * mass
+    2.0 * profile.rho * profile.dup_scale * profile.gc_ratio * mass
 }
 
 pub(super) fn integrated_local_rate(len_bp: u32, unit_bp: u32, profile: &SampleProfile) -> f64 {
@@ -184,7 +184,7 @@ pub(super) fn integrated_local_rate(len_bp: u32, unit_bp: u32, profile: &SampleP
     // make a longer hidden allele cheaper (#21.2).
     let gc = profile.gc_ratio.max(p.airr_min_gc_ratio);
     let lambda_airr = 2.0 * gc * (all_x - cross_both).max(0.0);
-    profile.rho * (cross_both + lambda_part + lambda_airr)
+    profile.rho * (cross_both + lambda_part + lambda_airr * profile.dup_scale)
 }
 
 /// Computes normalized stutter probabilities for `delta in -3..=3` at repeat count `c` (`Opus C1`).

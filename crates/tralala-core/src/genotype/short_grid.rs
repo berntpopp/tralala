@@ -417,7 +417,7 @@ pub(crate) fn build_unit_grid(
         pts.insert(c);
     }
 
-    let rate_denom = (profile.gc_ratio * profile.rho).max(1e-4);
+    let rate_denom = (profile.gc_ratio * profile.rho * profile.dup_scale).max(1e-4);
     let irr_bp_est = if total_paired_irr_for_branch > 0.5 {
         profile.insert_mean + total_paired_irr_for_branch / rate_denom
     } else if !frags.anchored_irrs.is_empty() {

@@ -571,7 +571,7 @@ fn sca17_tbp_mid_lost_and_mate_overlap() -> TestResult {
 }
 
 #[test]
-fn optical_duplicate_paired_irrs_collapse_within_2500px() -> TestResult {
+fn optical_duplicate_paired_irrs_are_counted() -> TestResult {
     let specs = parse_trgt_catalog("chr4\t2000\t2060\tID=OPT_1;MOTIFS=CAG;STRUC=(CAG)n\n")?;
     let win = build_synth_window(specs[0].clone(), &b"CAG".repeat(20), 1_212)?;
     let mut reads = Vec::new();
@@ -612,7 +612,8 @@ fn optical_duplicate_paired_irrs_collapse_within_2500px() -> TestResult {
         &GenotypeConfig::default(),
         None,
     );
-    assert_eq!(call_opt.read_counts.paired_irr, base_pirr + 1);
+    // Depth counts optical copies, so the IRR count must too (no 2500 px collapse).
+    assert_eq!(call_opt.read_counts.paired_irr, base_pirr + 25);
     Ok(())
 }
 
@@ -675,13 +676,16 @@ fn duplicate_flagged_in_repeat_pairs_are_counted() -> TestResult {
     let reads = sample_diploid_cag(&win, 20, 300);
     let cfg = GenotypeConfig::default();
     let base = genotype_locus(&win.locus, &win.ref_ctx, &reads, &cfg, None);
-    // Flank-only duplicates are dropped as evidence but still count toward depth.
-    let mut bg_marked = reads.clone();
-    for r in bg_marked.iter_mut().filter(|r| r.qname.starts_with(b"bg_")) {
-        r.flag |= 0x400;
-    }
-    let bg = genotype_locus(&win.locus, &win.ref_ctx, &bg_marked, &cfg, None);
-    assert_eq!(bg.alleles, base.alleles);
+    // A quarter of templates marked: flank evidence and `rho` drop it, in-repeat rates use `dup_scale`.
+    let mut q_marked = reads.clone();
+    let quarter = |r: &&mut RawReadRecord| r.qname.last().is_some_and(|b| b % 4 == 0);
+    q_marked
+        .iter_mut()
+        .filter(quarter)
+        .for_each(|r| r.flag |= 0x400);
+    let q = genotype_locus(&win.locus, &win.ref_ctx, &q_marked, &cfg, None);
+    let diff = |i: usize| q.alleles[i].repcn.abs_diff(base.alleles[i].repcn);
+    assert!(diff(0) == 0 && diff(1) <= 1, "{:?}", q.alleles);
     let mut marked = reads;
     for r in &mut marked {
         r.flag |= 0x400;

@@ -9,13 +9,12 @@ use tralala_core::genotype::{GlobalIrrPool, RawReadRecord};
 use tralala_core::num::usize_to_f64;
 use tralala_core::seq::{canonical_motif, for_each_canonical_kmer, revcomp_bytes};
 
-use crate::bam::{BamRecord, parse_illumina_coords};
+use crate::bam::BamRecord;
 use crate::error::IoError;
 use crate::harvest::bam_convert::bam_record_to_raw;
 
 const SINK_WINDOW_PAD_BP: u64 = 1_000;
 const COALESCE_GAP_BP: u64 = 2_048;
-const OPTICAL_DIST_SQ_MAX: i64 = 2_500 * 2_500;
 pub(crate) const PURE_IRR_MIN_PURITY: f64 = 0.85;
 pub(crate) const ANCHOR_IRR_MIN_PURITY: f64 = 0.80;
 pub(crate) const VNTR_KMER_LEN: usize = 12;
@@ -233,41 +232,17 @@ pub fn compile_catalog_motif_table(loci: &[LocusSpec]) -> CatalogMotifTable {
 pub(crate) struct IrrPairCandidate {
     pub(crate) qname: Vec<u8>,
     pub(crate) motif: Vec<u8>,
-    pub(crate) coords: Option<(u32, u32, i64, i64)>,
-    pub(crate) qual_score: f64,
-}
-
-pub(crate) fn parse_casava_tuple(qname: &[u8]) -> Option<(u32, u32, i64, i64)> {
-    parse_illumina_coords(qname).map(|fc| {
-        (
-            u32::from(fc.lane),
-            fc.tile,
-            i64::from(fc.x),
-            i64::from(fc.y),
-        )
-    })
-}
-
-pub(crate) fn slice_mean_qual(raw_qual: &[u8], seq_len: usize) -> f64 {
-    if seq_len == 0 || raw_qual.len() != seq_len || raw_qual.first() == Some(&0xFF) {
-        return 30.0;
-    }
-    let sum: u32 = raw_qual
-        .iter()
-        .map(|&q| u32::from(if q > 93 { 30 } else { q }))
-        .sum();
-    f64::from(sum) / usize_to_f64(seq_len)
 }
 
 /// Evaluates a synchronized `(R1, R2)` read pair (`FASTQ` or `BAM`) as a pure `PairedIrr` candidate.
 #[must_use]
 pub(crate) fn pair_pure_irr(
-    r1: (&[u8], &[u8], &[u8]),
-    r2: (&[u8], &[u8], &[u8]),
+    r1: (&[u8], &[u8]),
+    r2: (&[u8], &[u8]),
     motif_table: &CatalogMotifTable,
 ) -> Option<IrrPairCandidate> {
-    let (qn1, seq1, qual1) = r1;
-    let (qn2, seq2, qual2) = r2;
+    let (qn1, seq1) = r1;
+    let (_, seq2) = r2;
     let (cm1, p1) = best_catalog_motif_purity(seq1, motif_table)?;
     if p1 < PURE_IRR_MIN_PURITY {
         return None;
@@ -276,20 +251,15 @@ pub(crate) fn pair_pure_irr(
     if p2 < PURE_IRR_MIN_PURITY || cm1 != cm2 {
         return None;
     }
-    let coords = parse_casava_tuple(qn1).or_else(|| parse_casava_tuple(qn2));
-    let qual_score = slice_mean_qual(qual1, seq1.len()) + slice_mean_qual(qual2, seq2.len());
     Some(IrrPairCandidate {
         qname: qn1.to_vec(),
         motif: cm1.to_vec(),
-        coords,
-        qual_score,
     })
 }
 
 struct BufferedIrrRead {
     mate_bit: u16,
     seq: Vec<u8>,
-    qual: Vec<u8>,
 }
 
 /// Bounded streaming `IRR` mate reconciler shared by indexed sink sweeps and unindexed `BAM` streams.
@@ -317,11 +287,8 @@ impl PendingIrrTracker {
         let mate_bit = rec.flag & 0xC0;
         if let Some(prev) = self.pending.remove(rec.qname.as_slice())
             && prev.mate_bit != mate_bit
-            && let Some(cand) = pair_pure_irr(
-                (&rec.qname, &prev.seq, &prev.qual),
-                (&rec.qname, &rec.seq, &rec.qual),
-                motif_table,
-            )
+            && let Some(cand) =
+                pair_pure_irr((&rec.qname, &prev.seq), (&rec.qname, &rec.seq), motif_table)
         {
             self.candidates.push(cand);
             return;
@@ -332,41 +299,17 @@ impl PendingIrrTracker {
             BufferedIrrRead {
                 mate_bit,
                 seq: rec.seq.clone(),
-                qual: rec.qual.clone(),
             },
         );
     }
 }
 
-type TileKey = (Vec<u8>, u32, u32);
-type PixelList = Vec<(i64, i64)>;
-
-/// Deduplicates `IrrPairCandidate`s on `(lane, tile)` within `2500 px` (`Opus M5`) and tallies motifs.
-pub(crate) fn commit_deduped_irr_candidates(
-    mut candidates: Vec<IrrPairCandidate>,
+/// Tallies `IrrPairCandidate`s by motif. No optical dedup: depth counts optical copies too.
+pub(crate) fn commit_irr_candidates(
+    candidates: Vec<IrrPairCandidate>,
     counts_by_motif: &mut BTreeMap<Vec<u8>, u32>,
 ) {
-    candidates.sort_by(|a, b| {
-        a.motif
-            .cmp(&b.motif)
-            .then_with(|| b.qual_score.total_cmp(&a.qual_score))
-    });
-    let mut kept_coords: BTreeMap<TileKey, PixelList> = BTreeMap::new();
     for cand in candidates {
-        if let Some((lane, tile, x, y)) = cand.coords {
-            let list = kept_coords
-                .entry((cand.motif.clone(), lane, tile))
-                .or_default();
-            let is_opt_dup = list.iter().any(|&(kx, ky)| {
-                let dx = x - kx;
-                let dy = y - ky;
-                dx.saturating_mul(dx).saturating_add(dy.saturating_mul(dy)) < OPTICAL_DIST_SQ_MAX
-            });
-            if is_opt_dup {
-                continue;
-            }
-            list.push((x, y));
-        }
         *counts_by_motif.entry(cand.motif).or_insert(0) += 1;
     }
 }
@@ -598,7 +541,7 @@ pub(crate) fn rescue_mates_and_harvest_sinks(
     }
 
     let mut counts_by_motif = BTreeMap::new();
-    commit_deduped_irr_candidates(state.irr_tracker.candidates, &mut counts_by_motif);
+    commit_irr_candidates(state.irr_tracker.candidates, &mut counts_by_motif);
 
     let denom_mates = plan
         .expected_irr_mates

@@ -112,7 +112,7 @@ impl Default for GenotypeConfig {
 /// Pure OS-free alignment or `FASTQ` read record (`Opus I10` clean-room blind to simulator `tll:` names).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct RawReadRecord {
-    /// Template molecule identifier (used **only** for mate pairing, tie-break sort, and `Casava` optical dedup).
+    /// Template molecule identifier (used **only** for mate pairing and tie-break sort).
     pub qname: Vec<u8>,
     /// Uppercase `ACGTN` sequence (`+` reference strand when mapped).
     pub seq: Vec<u8>,
