@@ -387,6 +387,27 @@ fn compute_ridge_and_cis(
     }
 }
 
+/// Per-branch segment states near the coarse posterior; a branch whose states miss a coarse
+/// allele (an expanded segment no read completes) keeps the 1-D grid.
+fn covered_segment_states(
+    (locus, branches, frags): (&LocusSpec, &[ActiveBranch], &ClassifiedFragments),
+    seg_totals: &[Vec<u32>],
+    map_pts: &[(usize, u32)],
+    p: &ShortModelParams,
+) -> Vec<SegStates> {
+    branches
+        .iter()
+        .zip(seg_totals)
+        .enumerate()
+        .map(|(b_i, (b, t))| {
+            let map_c: Vec<u32> = map_pts.iter().filter(|m| m.0 == b_i).map(|m| m.1).collect();
+            let tol = (p.segment_cluster_radius, p.segment_cover_frac);
+            branch_segment_states(locus, b, frags, t, p)
+                .filter(|v| !v.is_empty() && covers_alleles(v, &map_c, tol))
+        })
+        .collect()
+}
+
 fn solve_two_stage_posterior(
     (ploidy, locus): (usize, &LocusSpec),
     branches: &[ActiveBranch],
@@ -437,18 +458,7 @@ fn solve_two_stage_posterior(
     let empty = vec![Vec::new(); branches.len()];
     let p = &profile.short_model;
     let seg_totals = refine_unit_sets(&empty, branches, &map_pts, &coarse_post.order_marginals, p);
-    let seg_states: Vec<SegStates> = branches
-        .iter()
-        .zip(&seg_totals)
-        .enumerate()
-        .map(|(b_i, (b, t))| {
-            let map_c: Vec<u32> = map_pts.iter().filter(|m| m.0 == b_i).map(|m| m.1).collect();
-            branch_segment_states(locus, b, frags, t, p).filter(|v| {
-                !v.is_empty()
-                    && covers_alleles(v, &map_c, (p.segment_cluster_radius, p.segment_cover_frac))
-            })
-        })
-        .collect();
+    let seg_states = covered_segment_states((locus, branches, frags), &seg_totals, &map_pts, p);
     // A dense coarse grid often gains no points: the fine pass would repeat it exactly.
     if fine_sets == coarse_sets && seg_states.iter().all(Option::is_none) {
         return (coarse_tbl, coarse_post);
