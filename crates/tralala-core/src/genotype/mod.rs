@@ -327,8 +327,9 @@ mod tests {
     }
 
     #[test]
-    fn periodic_mate_overlap_uses_sequence_overlap_not_reference_overlap() {
-        // True overlap is the 30 bp (CAG)10; the reference placement implies 31.
+    fn purely_periodic_mate_overlap_is_not_merged() {
+        // The only overlap is inside (CAG)10: 30, 27, 24 ... bp fit equally well, and the
+        // reference placement of mates inside a repeat cannot pick one (#18.1).
         let (left, right) = (
             b"ATTGCATGCATTGACGTTAGCATGGATCTTAGGCATTTTT",
             b"GGTACCTTAGGACTTCAAGT",
@@ -338,12 +339,10 @@ mod tests {
         let fwd = mate(&r1, 1_000, 0x1 | 0x20 | 0x40);
         let rev = mate(
             &r2,
-            1_000 + i64::try_from(r1.len() - 31).unwrap_or(0),
+            1_000 + i64::try_from(r1.len() - 30).unwrap_or(0),
             0x1 | 0x10 | 0x80,
         );
-        let merged = merge_overlapping_mates(&fwd, &rev).map(|m| m.seq);
-        let truth = [left.as_slice(), &b"CAG".repeat(10), right].concat();
-        assert_eq!(merged, Some(truth));
+        assert!(merge_overlapping_mates(&fwd, &rev).is_none());
     }
 
     #[test]
