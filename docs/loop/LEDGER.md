@@ -119,3 +119,25 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
   - R13 (beta drop): real HG002 unchanged; PBSIM3 ONT very_long now overshoots short (−1 share .17); gate 3 passes but skews short (+1 .010 vs −1 .103). Soft: PBSIM3 ONT length realism unvalidated.
   - Cost: medians equal (0.1 s resolution), mean 0.127 (R15 .105) vs EH .088 is a tail; per-row tail requested. Locally R15 = R17 = 0.02 s/slice.
 - 2026-11-15: 0e3ee01 reference sink tracts (`tralala sinks`, `call --irr-sinks`). The FGF14 sinks bwa used are exactly hg38's 4 longest pure GAA tracts (186/180/168/150 bp; the locus is #5), i.e. predictable from the reference; at-locus recovery ~1/5 matches 5 tracts ≥ read length. Research (agent; EH, EHdn, STRling, GangSTR, ScatTR, STRetch, STRipy, LUSTR): no tool derives sinks from the reference + models recovery + deconvolves shared motifs; EH off-target regions are cohort-derived per locus (C9: 29 regions, 33 % unaligned), genome-wide scanners cost 27 min–2 h/sample. SCA27B with sinks: pure pairs 1→18 of 23, 142/142→174/174 (truth 102/200; anchored-IRR distances favour the hom). R18 queued with/without the flag. Open: unmapped-bin realism in the sim (benchmark BAM has 0 unmapped records).
+- 2026-11-15: Phase 1 (new protocol). Triage of #1–#51 (3 read-only agents) and maintainer decisions:
+  - #32 premutation → at_risk; #33 pack overlap match; #37 remove --seed.
+  - Closed as fixed: #1, #2, #4, #6, #7, #16, #23.
+  - Wave 1 pre-registration: docs/loop/iter-006/plan.md.
+- 2026-11-15: Wave 0, output-neutral (VCF/JSON/TSV byte-identical on 52 short slices; WS-0C also on 19 long/twin slices); each branch had an independent ponytail review before merge.
+  - 28cd375: purity counting table, all-slice CPU −45 %. Cluster R19 cost .070 s/call vs EH .088 (R17 .127).
+  - WS-0A 9d45f09 + 373cc86: −1,060 lines, −3 deps, --seed removed.
+  - WS-0D 42537c3 / d494335 / 6ba5bb5: VNTR union prefilter; FASTQ bait RSS 5.97 → 2.52 GB and wall 25.6 → 12.6 s; CRAM RSS −30 % but small runs +0.5–1 s (follow-up: buffer the last locus contig's sink fetch).
+  - WS-0C (#42 p1/p2, #35, #30, #9): ~10 % on multi-locus shared-motif sets; #9 literal DP 20–45× in a micro-benchmark.
+- 2026-11-15: sinks default → the 32 longest tracts per motif, ≥ 30 bp (f1c3b53). Coverage of the sim's empirical bwa placement map: 26.5 % (≥ 120 bp) → 97.7 %. TCF4's 72 bp tract takes 84 % of hg38 CAG IRRs (cf. Hujoel 2026: 91 %).
+  - R18 (b): 27 changed, 22 closer.
+  - R19s: 153 changed (~2:1 closer); +3 exact (DM1 ×2, FECD3), −3 (1 short, 2 prime3). CAG loci split: TCF4's pool feeds SCA3/GLS (→ WS-1C).
+- 2026-11-15: lr2n native HiFi very_long regression (.92 at it3L7 → .48 from R5). Bisected locally on 10 sim slices with a fresh build per commit (an earlier bisect reused stale binaries and was retracted).
+  - (1) fd37990 (#20): censored reads replaced the minor spanning cluster, which on WGS is the expansion. Fixed by c5664c7: only a shorter, stutter-like minor yields.
+  - (2) 0159f88 (#17): the overflow-gap repeat check scored a multi-kb gap with one global motif phase, so a single HiFi indel made pure CCG score < 0.75 and every spanning read was dropped; those became censored reads overshooting into the flank. Fixed by d18b2ff: per-150 bp-window phase above 300 bp (`purity_phase_window_bp`); read-length inputs unchanged.
+  - Result: local 0/10 → 9/10 (L7 parity). A censored-tail trim was tried and dropped: no gain once (2) was fixed.
+- 2026-11-15: sim results.
+  - sr-mm2 (minimap2 -ax sr, same reads): 12.8 % of in-repeat reads unmapped (SCA27B 80 %); neither caller gains yet.
+  - hg38-only: EH leads on normal/intermediate by .06–.07.
+  - GLS cells (R19 pack arm): sizes track truth (156/221/319 for 150/200/300; EH saturates 105–146); STR_ZYG at_risk 6/9 (100-unit cells indeterminate); GQ 0 on every supra-fragment call (to fix); the co-expansion GLS 150 + TCF4 90 is misassigned (108 / 99) → WS-1C.
+  - Packs synced 66aa03b (#33) and ffec814 (GLS #101).
+  - R20 = 1c67495 queued, ± sinks.
