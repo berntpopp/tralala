@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::error::CoreError;
-use crate::num::u32_to_f64;
+use crate::num::{f64_to_u32_clamped, u32_to_f64};
 use crate::seq::normalize_base;
 
 /// Epsilon transition probability floor (`0.01`) preventing `-inf` on unseen transitions.
@@ -157,6 +157,23 @@ pub enum SegmentLengthPrior {
 }
 
 impl SegmentLengthPrior {
+    /// Default unit count when no read evidence pins the segment (midpoint, mean or mode).
+    #[must_use]
+    pub fn default_units(&self) -> u32 {
+        match self {
+            Self::Fixed(n) => *n,
+            Self::Uniform { min, max } => u32::midpoint(*min, *max),
+            Self::TruncatedNormal { mean, min, max, .. } => {
+                f64_to_u32_clamped(*mean).clamp(*min, *max)
+            }
+            Self::Empirical { pmf } => pmf
+                .iter()
+                .max_by(|a, b| a.1.total_cmp(&b.1))
+                .map_or(5, |&(c, _)| c),
+            Self::Unbounded => 5,
+        }
+    }
+
     /// Soft tie-breaking log-penalty for segment boundary disambiguation without clamping expansions.
     #[must_use]
     pub fn soft_boundary_ln_bias(&self, observed_units: u32) -> f64 {
@@ -257,6 +274,27 @@ pub struct ClassBranch {
     pub counted_mask: Vec<bool>,
     /// Additional `AlleleClass` IDs merged into this branch during topology deduplication.
     pub merged_ids: Vec<String>,
+}
+
+impl ClassBranch {
+    /// Sum of the hard minima (uniform / truncated-normal `min`) of counted variable repeats.
+    #[must_use]
+    pub fn counted_repeat_min_units(&self) -> u32 {
+        self.segments
+            .iter()
+            .zip(&self.counted_mask)
+            .filter(|&(_, &counted)| counted)
+            .map(|(seg, _)| match seg {
+                CompiledSegment::Repeat {
+                    length_prior:
+                        SegmentLengthPrior::Uniform { min, .. }
+                        | SegmentLengthPrior::TruncatedNormal { min, .. },
+                    ..
+                } => *min,
+                _ => 0,
+            })
+            .fold(0, u32::saturating_add)
+    }
 }
 
 /// Single sequential 1-based edit inside an `IntraUnitVariant`.

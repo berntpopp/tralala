@@ -479,6 +479,7 @@ mod tests {
                 branch_id: format!("b{i}"),
                 ln_prior: -f64::from(i),
                 min_counted_units: 0,
+                grid_floor_units: 0,
                 counted_fixed_bp: 0,
                 uncounted_bp: 0,
                 unit_bp: 5,
