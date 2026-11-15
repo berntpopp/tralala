@@ -187,8 +187,7 @@ fn combine_paired_irrs(
 ) -> (Vec<Vec<u8>>, Vec<u64>) {
     let has_expansion_anchor = !frags.anchored_irrs.is_empty()
         || frags.enclosing.len() < 2
-        || frags.flanking_partials.iter().any(|p| p.overhang_bp >= 75)
-        || !frags.spanning_pairs.is_empty();
+        || frags.flanking_partials.iter().any(|p| p.overhang_bp >= 75);
 
     let mut map: BTreeMap<Vec<u8>, u64> = BTreeMap::new();
     if has_expansion_anchor {
