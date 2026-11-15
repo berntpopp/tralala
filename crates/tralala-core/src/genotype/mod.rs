@@ -562,6 +562,7 @@ mod tests {
                 canonical_motifs: vec![b"AAAAG".to_vec()],
                 unit_seqs: vec![b"AAAAG".to_vec()],
                 unit_kmers: UnitKmers::from_unit_sequences(&[b"AAAAG".as_slice()]),
+                single_segment: true,
             })
             .collect();
         let frags = ClassifiedFragments {

@@ -46,6 +46,7 @@ fn masses(window: &[u8], seq: &[u8], side: (bool, Option<bool>, f64), lens: &[us
     };
     let irr = AnchoredIrrFrag {
         anchor_dist_bp: 168,
+        irr_repeat_bp: 0,
         read_len: u32::try_from(seq.len()).unwrap_or(0),
         end_llrs: irr_mate_end_llrs(&read, side, (&locus, &ref_ctx), &prof.short_model),
         anchor_mapq: 60,
@@ -132,4 +133,80 @@ fn interruptions_inside_a_mate_are_not_flank_evidence() {
         lo > 1.0 && hi < 4.0 * lo,
         "r(200) / r(150) over phases: {lo} .. {hi}"
     );
+}
+
+/// Rates of an anchored `IRR` (`seq`, anchored left) on the first branch of `catalog`'s locus
+/// at `lens`, its single-segment flag, and the pre-WS-2B purity-window rates.
+fn scoped_rates(catalog: &str, seq: &[u8], lens: &[u32]) -> (bool, Vec<f64>, Vec<f64>) {
+    use crate::genotype::fragment::ClassifiedFragments;
+    use crate::genotype::short_grid::select_active_branches;
+    use crate::genotype::short_rates::anchored_irr_point_rate;
+    let Ok(mut loci) = parse_trgt_catalog(catalog) else {
+        return (false, Vec::new(), Vec::new());
+    };
+    let locus = loci.remove(0);
+    let w = random_window();
+    let Ok(ref_ctx) = LocusRefContext::from_window(&locus, 0, &w) else {
+        return (false, Vec::new(), Vec::new());
+    };
+    let prof = SampleProfile::calibrate(&[], &locus, &ref_ctx, 2, &GenotypeConfig::default());
+    let p = &prof.short_model;
+    let branches = select_active_branches(&locus, &ClassifiedFragments::default(), p);
+    let Some(branch) = branches.first() else {
+        return (false, Vec::new(), Vec::new());
+    };
+    let read = RawReadRecord {
+        seq: seq.to_vec(),
+        qual: vec![37; seq.len()],
+        ..RawReadRecord::default()
+    };
+    let irr = AnchoredIrrFrag {
+        anchor_dist_bp: 168,
+        irr_repeat_bp: 148,
+        read_len: u32::try_from(seq.len()).unwrap_or(0),
+        end_llrs: irr_mate_end_llrs(&read, (true, Some(true), 1.0), (&locus, &ref_ctx), p),
+        anchor_mapq: 60,
+        canonical_motif: crate::seq::canonical_motif(&branch.unit_seqs[0]),
+    };
+    let window = |l: u32| {
+        let pad = p.min_anchor_bp - 1;
+        let (lo, reach) = (168 + 148, 168 + l as usize + pad);
+        let hi = reach.max(if reach >= lo { lo + pad } else { 0 });
+        2.0 * prof.rho * prof.gc_ratio * prof.insert_mass_range(lo, hi)
+    };
+    let rates = lens
+        .iter()
+        .map(|&l| anchored_irr_point_rate(&irr, l, branch, &prof))
+        .collect();
+    (
+        branch.single_segment,
+        rates,
+        lens.iter().map(|&l| window(l)).collect(),
+    )
+}
+
+/// WS-2D scope: HTT- and DM2-like (multi-segment, literal) loci keep the purity-window
+/// placement exactly; a single-motif locus uses the weak-anchor weights (the 3 bp flank piece
+/// makes 141 bp far less likely than 150, where the window scores them alike).
+#[test]
+fn weak_anchor_weights_apply_to_single_segment_loci_only() {
+    let w = random_window();
+    let seq = [&w[197..200], &b"CGG".repeat(50)[..148]].concat();
+    let lens = [141, 150, 400];
+    for catalog in [
+        "chrX\t200\t260\tID=H;MOTIFS=CGG,CCG;STRUC=(CGG)nCAACAGCCGCCA(CCG)n\n",
+        "chrX\t200\t260\tID=D;MOTIFS=CGG,CAGA,CA;STRUC=(CGG)n(CAGA)n(CA)n\n",
+    ] {
+        let (single, rates, window) = scoped_rates(catalog, &seq, &lens);
+        assert!(!single && !rates.is_empty(), "{catalog}");
+        assert_eq!(rates, window, "{catalog}");
+    }
+    let (single, rates, window) = scoped_rates(
+        "chrX\t200\t260\tID=T;MOTIFS=CGG;STRUC=(CGG)n\n",
+        &seq,
+        &lens,
+    );
+    assert!(single);
+    assert!(rates[1] > 100.0 * rates[0], "141 / 150: {rates:?}");
+    assert!(window[1] < 1.5 * window[0], "window 141 / 150: {window:?}");
 }

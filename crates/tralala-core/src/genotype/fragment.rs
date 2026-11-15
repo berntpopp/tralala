@@ -59,6 +59,9 @@ pub(crate) struct FlankingPartialFrag {
 #[derive(Debug, Clone)]
 pub(crate) struct AnchoredIrrFrag {
     pub(crate) anchor_dist_bp: u32,
+    /// Bp of the IRR mate explained by the repeat (`purity × length`), for the purity-window
+    /// placement of multi-segment branches.
+    pub(crate) irr_repeat_bp: u32,
     /// Length of the in-repeat mate.
     pub(crate) read_len: u32,
     /// Per candidate strand, [`end_flank_llrs`](crate::genotype::weak_anchor::end_flank_llrs) of its ends next to and away from the anchored
@@ -433,6 +436,7 @@ fn try_anchored_irr_direction(
     };
     Some(AnchoredIrrFrag {
         anchor_dist_bp: d_f,
+        irr_repeat_bp: f64_to_u32_clamped((pur * usize_to_f64(irr_r.seq.len())).floor()),
         read_len: u32::try_from(irr_r.seq.len()).unwrap_or(u32::MAX),
         end_llrs: irr_mate_end_llrs(
             irr_r,
