@@ -1,0 +1,1108 @@
+{
+ "attribution": [
+  "STRchive (https://strchive.org), CC BY 4.0, locus CJD_PRNP at commit 84a798a3; re-structured by tralala",
+  "Human Pangenome Reference Consortium (HPRC) release 2 assemblies, open access; aggregate repeat structure counts derived by tralala (.planning/research/07-decisions/hprc/README.md)"
+ ],
+ "builds": {
+  "hg19": {
+   "chrom": "chr20",
+   "end": 4680139,
+   "reference_allele": {
+    "copies": 4,
+    "normal": true,
+    "structure": "CCTCAGGGCGGTGGTGGCTGGGGGCAG | (R2)2 R3 | CCTCATGGTGGTGGCTGGGGTCAA"
+   },
+   "start0": 4680016
+  },
+  "hg38": {
+   "chrom": "chr20",
+   "end": 4699493,
+   "reference_allele": {
+    "copies": 4,
+    "normal": true,
+    "structure": "CCTCAGGGCGGTGGTGGCTGGGGGCAG | (R2)2 R3 | CCTCATGGTGGTGGCTGGGGTCAA"
+   },
+   "start0": 4699370
+  },
+  "t2t": {
+   "chrom": "chr20",
+   "end": 4738705,
+   "reference_allele": {
+    "copies": 3,
+    "normal": true,
+    "structure": "CCTCAGGGCGGTGGTGGCTGGGGGCAG | R2 R3 | CCTCATGGTGGTGGCTGGGGTCAA"
+   },
+   "start0": 4738606
+  }
+ },
+ "chrom_class": "autosome",
+ "clinvar": [
+  {
+   "classification": "Pathogenic",
+   "review_status": "no assertion criteria provided",
+   "title": "NM_000311.5(PRNP):c.154_177[6_13]",
+   "variation_id": 13394
+  },
+  {
+   "classification": "Pathogenic",
+   "review_status": "criteria provided, single submitter",
+   "title": "NM_000311.5(PRNP):c.227_228insTCATGGTGGTGGCTGGGGGCAGCCTCATGGTGGTGGCTGGGGGCAGCCCCATGGTGGTGGCTGGGGACAGCCTCATGGTGGTGGCTGGGGGCAGCCTCATGGTGGTGGCTGGGGGCAGCCTCATGGTGGTGGCTGGGGGCAGCCTCATGGTGGTGGCTGGGGGCAGCCTCATGGTGGTGGCTGGGGGCAGCC (p.Gln91_Gly92insProHisGlyGlyGlyTrpGlyGlnProHisGlyGlyGlyTrpGlyGlnProHisGlyGlyGlyTrpGlyGlnProHisGlyGlyGlyTrpGlyGlnProHisGlyGlyGlyTrpGlyGlnProHisGlyGlyGlyTrpGlyGlnProHisGlyGlyGlyTrpGlyGlnProHisGlyGlyGlyTrpGlyGln)",
+   "variation_id": 689659
+  },
+  {
+   "classification": "Likely pathogenic",
+   "review_status": "criteria provided, single submitter",
+   "title": "NM_000311.5(PRNP):c.246ACAGCCTCATGGTGGTGGCTGGGG[3] (p.Gln91_Gly92insProHisGlyGlyGlyTrpGlyGlnProHisGlyGlyGlyTrpGlyGln)",
+   "variation_id": 4852186
+  }
+ ],
+ "count_convention": "octarepeats R2..R4, excluding R1; hg38 reference = 4",
+ "diseases": [
+  {
+   "association": "mendelian",
+   "inheritance": "AD",
+   "mondo": "MONDO:0007403",
+   "name": "inherited Creutzfeldt-Jakob disease",
+   "omim": "123400"
+  },
+  {
+   "association": "mendelian",
+   "inheritance": "AD",
+   "mondo": "MONDO:0007656",
+   "name": "Gerstmann-Straussler-Scheinker syndrome",
+   "omim": "137440"
+  }
+ ],
+ "flank_bp": 1000,
+ "id": "CJD_PRNP",
+ "identity": {
+  "gene": "PRNP",
+  "hgnc_id": "HGNC:9449",
+  "mane_select": "ENST00000379440.9",
+  "refseq_select": "NM_000311.5",
+  "region_type": "coding_exon",
+  "strand": "+"
+ },
+ "licence": "CC-BY-4.0",
+ "provenance": {
+  "/builds/hg19": [
+   {
+    "commit": "84a798a36d63c9916faa7f6a47c683342c60ec85",
+    "field": "start_hg19",
+    "file": "data/STRchive-loci.json",
+    "source": "STRchive"
+   },
+   {
+    "note": "R1-R2-R2-R3-R4, 123 bp",
+    "source": "UCSC hg19 sequence",
+    "url": "https://api.genome.ucsc.edu/getData/sequence?genome=hg19;chrom=chr20;start=4680016;end=4680139"
+   },
+   {
+    "field": "coordinates.hg19",
+    "file": "04-loci/overlays/CJD_PRNP.overlay.json",
+    "note": "STRchive JSON start0 4680043 covers octarepeats only; start moved 27 bp to include the R1 nonapeptide prefix (as STRchive's own TRGT/EH catalog); end unchanged",
+    "source": "tralala curation"
+   },
+   {
+    "commit": "84a798a36d63c9916faa7f6a47c683342c60ec85",
+    "field": "chrom",
+    "file": "data/STRchive-loci.json",
+    "licence": "CC-BY-4.0",
+    "note": "replaced value",
+    "source": "STRchive",
+    "url": "https://strchive.org/loci/CJD_PRNP"
+   },
+   {
+    "commit": "84a798a36d63c9916faa7f6a47c683342c60ec85",
+    "field": "start_hg19",
+    "file": "data/STRchive-loci.json",
+    "licence": "CC-BY-4.0",
+    "note": "replaced value",
+    "source": "STRchive",
+    "url": "https://strchive.org/loci/CJD_PRNP"
+   },
+   {
+    "commit": "84a798a36d63c9916faa7f6a47c683342c60ec85",
+    "field": "stop_hg19",
+    "file": "data/STRchive-loci.json",
+    "licence": "CC-BY-4.0",
+    "note": "replaced value",
+    "source": "STRchive",
+    "url": "https://strchive.org/loci/CJD_PRNP"
+   },
+   {
+    "commit": "84a798a36d63c9916faa7f6a47c683342c60ec85",
+    "file": "data/STRchive-loci.json",
+    "note": "original STRchive interval chr20:4680043-4680139 (0-based half-open)",
+    "source": "STRchive"
+   },
+   {
+    "file": "hg19.fa",
+    "genome_url": "https://hgdownload.soe.ucsc.edu/goldenPath/hg19/bigZips/hg19.fa.gz",
+    "source": "UCSC hg19 sequence",
+    "url": "https://api.genome.ucsc.edu/getData/sequence?genome=hg19;chrom=chr20;start=4680016;end=4680139"
+   }
+  ],
+  "/builds/hg19/reference_allele": [
+   {
+    "file": "hg19.fa",
+    "genome_url": "https://hgdownload.soe.ucsc.edu/goldenPath/hg19/bigZips/hg19.fa.gz",
+    "note": "parsed CCTCAGGGCGGTGGTGGCTGGGGGCAG | (R2)2 R3 | CCTCATGGTGGTGGCTGGGGTCAA in reference orientation; copies = units of ['body', 'r4']",
+    "source": "UCSC hg19 sequence",
+    "url": "https://api.genome.ucsc.edu/getData/sequence?genome=hg19;chrom=chr20;start=4680016;end=4680139"
+   },
+   {
+    "field": "reference_alleles.hg19",
+    "file": "04-loci/overlays/CJD_PRNP.overlay.json",
+    "note": "draft copies 4",
+    "source": "tralala curation"
+   }
+  ],
+  "/builds/hg38": [
+   {
+    "commit": "84a798a36d63c9916faa7f6a47c683342c60ec85",
+    "field": "start_hg38",
+    "file": "data/STRchive-loci.json",
+    "source": "STRchive"
+   },
+   {
+    "note": "R1-R2-R2-R3-R4, 123 bp",
+    "source": "UCSC hg38 sequence",
+    "url": "https://api.genome.ucsc.edu/getData/sequence?genome=hg38;chrom=chr20;start=4699370;end=4699493"
+   },
+   {
+    "note": "chr20:4699370-4699493",
+    "source": "STRchive TRGT/EH catalog"
+   },
+   {
+    "field": "coordinates.hg38",
+    "file": "04-loci/overlays/CJD_PRNP.overlay.json",
+    "note": "STRchive JSON start0 4699397 covers octarepeats only; start moved 27 bp to include the R1 nonapeptide prefix (as STRchive's own TRGT/EH catalog); end unchanged",
+    "source": "tralala curation"
+   },
+   {
+    "commit": "84a798a36d63c9916faa7f6a47c683342c60ec85",
+    "field": "chrom",
+    "file": "data/STRchive-loci.json",
+    "licence": "CC-BY-4.0",
+    "note": "replaced value",
+    "source": "STRchive",
+    "url": "https://strchive.org/loci/CJD_PRNP"
+   },
+   {
+    "commit": "84a798a36d63c9916faa7f6a47c683342c60ec85",
+    "field": "start_hg38",
+    "file": "data/STRchive-loci.json",
+    "licence": "CC-BY-4.0",
+    "note": "replaced value",
+    "source": "STRchive",
+    "url": "https://strchive.org/loci/CJD_PRNP"
+   },
+   {
+    "commit": "84a798a36d63c9916faa7f6a47c683342c60ec85",
+    "field": "stop_hg38",
+    "file": "data/STRchive-loci.json",
+    "licence": "CC-BY-4.0",
+    "note": "replaced value",
+    "source": "STRchive",
+    "url": "https://strchive.org/loci/CJD_PRNP"
+   },
+   {
+    "commit": "84a798a36d63c9916faa7f6a47c683342c60ec85",
+    "file": "data/STRchive-loci.json",
+    "note": "original STRchive interval chr20:4699397-4699493 (0-based half-open)",
+    "source": "STRchive"
+   },
+   {
+    "file": "GCA_000001405.15_GRCh38_no_alt_analysis_set.fna",
+    "genome_url": "https://hgdownload.soe.ucsc.edu/goldenPath/hg38/bigZips/hg38.fa.gz",
+    "source": "UCSC hg38 sequence",
+    "url": "https://api.genome.ucsc.edu/getData/sequence?genome=hg38;chrom=chr20;start=4699370;end=4699493"
+   }
+  ],
+  "/builds/hg38/reference_allele": [
+   {
+    "file": "GCA_000001405.15_GRCh38_no_alt_analysis_set.fna",
+    "genome_url": "https://hgdownload.soe.ucsc.edu/goldenPath/hg38/bigZips/hg38.fa.gz",
+    "note": "parsed CCTCAGGGCGGTGGTGGCTGGGGGCAG | (R2)2 R3 | CCTCATGGTGGTGGCTGGGGTCAA in reference orientation; copies = units of ['body', 'r4']",
+    "source": "UCSC hg38 sequence",
+    "url": "https://api.genome.ucsc.edu/getData/sequence?genome=hg38;chrom=chr20;start=4699370;end=4699493"
+   },
+   {
+    "field": "reference_alleles.hg38",
+    "file": "04-loci/overlays/CJD_PRNP.overlay.json",
+    "note": "draft copies 4",
+    "source": "tralala curation"
+   }
+  ],
+  "/builds/t2t": [
+   {
+    "commit": "84a798a36d63c9916faa7f6a47c683342c60ec85",
+    "field": "start_t2t",
+    "file": "data/STRchive-loci.json",
+    "source": "STRchive"
+   },
+   {
+    "note": "R1-R2-R3-R4, 99 bp (1-OPRD)",
+    "source": "UCSC hs1 sequence",
+    "url": "https://api.genome.ucsc.edu/getData/sequence?genome=hs1;chrom=chr20;start=4738606;end=4738705"
+   },
+   {
+    "field": "coordinates.t2t",
+    "file": "04-loci/overlays/CJD_PRNP.overlay.json",
+    "note": "STRchive JSON start0 4738633 covers octarepeats only; start moved 27 bp to include the R1 nonapeptide prefix (as STRchive's own TRGT/EH catalog); end unchanged",
+    "source": "tralala curation"
+   },
+   {
+    "commit": "84a798a36d63c9916faa7f6a47c683342c60ec85",
+    "field": "chrom",
+    "file": "data/STRchive-loci.json",
+    "licence": "CC-BY-4.0",
+    "note": "replaced value",
+    "source": "STRchive",
+    "url": "https://strchive.org/loci/CJD_PRNP"
+   },
+   {
+    "commit": "84a798a36d63c9916faa7f6a47c683342c60ec85",
+    "field": "start_t2t",
+    "file": "data/STRchive-loci.json",
+    "licence": "CC-BY-4.0",
+    "note": "replaced value",
+    "source": "STRchive",
+    "url": "https://strchive.org/loci/CJD_PRNP"
+   },
+   {
+    "commit": "84a798a36d63c9916faa7f6a47c683342c60ec85",
+    "field": "stop_t2t",
+    "file": "data/STRchive-loci.json",
+    "licence": "CC-BY-4.0",
+    "note": "replaced value",
+    "source": "STRchive",
+    "url": "https://strchive.org/loci/CJD_PRNP"
+   },
+   {
+    "commit": "84a798a36d63c9916faa7f6a47c683342c60ec85",
+    "file": "data/STRchive-loci.json",
+    "note": "original STRchive interval chr20:4738633-4738705 (0-based half-open)",
+    "source": "STRchive"
+   },
+   {
+    "file": "hs1.fa",
+    "genome_url": "https://hgdownload.soe.ucsc.edu/goldenPath/hs1/bigZips/hs1.fa.gz",
+    "source": "UCSC hs1 sequence",
+    "url": "https://api.genome.ucsc.edu/getData/sequence?genome=hs1;chrom=chr20;start=4738606;end=4738705"
+   }
+  ],
+  "/builds/t2t/reference_allele": [
+   {
+    "file": "hs1.fa",
+    "genome_url": "https://hgdownload.soe.ucsc.edu/goldenPath/hs1/bigZips/hs1.fa.gz",
+    "note": "parsed CCTCAGGGCGGTGGTGGCTGGGGGCAG | R2 R3 | CCTCATGGTGGTGGCTGGGGTCAA in reference orientation; copies = units of ['body', 'r4']",
+    "source": "UCSC hs1 sequence",
+    "url": "https://api.genome.ucsc.edu/getData/sequence?genome=hs1;chrom=chr20;start=4738606;end=4738705"
+   },
+   {
+    "field": "reference_alleles.t2t",
+    "file": "04-loci/overlays/CJD_PRNP.overlay.json",
+    "note": "draft copies 3",
+    "source": "tralala curation"
+   }
+  ],
+  "/chrom_class": [
+   {
+    "note": "from chromosome chr20 of every build",
+    "source": "tralala build_pack"
+   }
+  ],
+  "/clinvar": [
+   {
+    "filter": "GRCh38 location overlaps the pack hg38 body +/- 50 bp; classification pathogenic or likely pathogenic only (maintainer decision, issue #9)",
+    "licence": "public domain (NCBI data, no use restrictions; cite ClinVar)",
+    "query": "PRNP[gene] AND \"microsatellite\"[Type of variation]",
+    "retrieved": "2026-11-12",
+    "source": "ClinVar (NCBI E-utilities esearch/esummary)"
+   }
+  ],
+  "/count_convention": [
+   {
+    "commit": "84a798a36d63c9916faa7f6a47c683342c60ec85",
+    "field": "benign_min",
+    "file": "data/STRchive-loci.json",
+    "source": "STRchive"
+   },
+   {
+    "file": "04-loci/PRNP.md",
+    "section": "Ranges",
+    "source": "tralala deep research"
+   },
+   {
+    "note": "reference copies count the units of ['body', 'r4']",
+    "source": "tralala build_pack"
+   }
+  ],
+  "/diseases/0/association": [
+   {
+    "commit": "84a798a36d63c9916faa7f6a47c683342c60ec85",
+    "field": "association_type",
+    "file": "data/STRchive-loci.json",
+    "licence": "CC-BY-4.0",
+    "source": "STRchive",
+    "url": "https://strchive.org/loci/CJD_PRNP"
+   },
+   {
+    "commit": "84a798a36d63c9916faa7f6a47c683342c60ec85",
+    "field": "evidence",
+    "file": "data/STRchive-loci.json",
+    "licence": "CC-BY-4.0",
+    "source": "STRchive",
+    "url": "https://strchive.org/loci/CJD_PRNP"
+   }
+  ],
+  "/diseases/0/inheritance": [
+   {
+    "commit": "84a798a36d63c9916faa7f6a47c683342c60ec85",
+    "field": "inheritance",
+    "file": "data/STRchive-loci.json",
+    "licence": "CC-BY-4.0",
+    "source": "STRchive",
+    "url": "https://strchive.org/loci/CJD_PRNP"
+   },
+   {
+    "commit": "84a798a36d63c9916faa7f6a47c683342c60ec85",
+    "field": "inheritance",
+    "file": "data/STRchive-loci.json",
+    "source": "STRchive"
+   },
+   {
+    "id": "NBK1229",
+    "source": "GeneReviews"
+   }
+  ],
+  "/diseases/0/mondo": [
+   {
+    "commit": "84a798a36d63c9916faa7f6a47c683342c60ec85",
+    "field": "mondo",
+    "file": "data/STRchive-loci.json",
+    "licence": "CC-BY-4.0",
+    "source": "STRchive",
+    "url": "https://strchive.org/loci/CJD_PRNP"
+   },
+   {
+    "id": "MONDO:0007403 / MONDO:0007656",
+    "source": "GeneFoundry/mondo",
+    "tool": "mondo_resolve_disease"
+   },
+   {
+    "date": "2026-11-10",
+    "id": "MONDO:0007403",
+    "mondo_version": "releases/2026-10-06",
+    "request_id": "554f4475ac00",
+    "source": "GeneFoundry/mondo",
+    "tool": "mondo_get_disease"
+   }
+  ],
+  "/diseases/0/name": [
+   {
+    "date": "2026-11-10",
+    "id": "MONDO:0007403",
+    "mondo_version": "releases/2026-10-06",
+    "request_id": "554f4475ac00",
+    "source": "GeneFoundry/mondo",
+    "tool": "mondo_get_disease"
+   },
+   {
+    "note": "STRchive name 'Creutzfeldt-Jakob disease and Gerstmann-Straussler-Scheinker syndrome' covers 2 MONDO terms",
+    "source": "tralala build_pack"
+   }
+  ],
+  "/diseases/0/omim": [
+   {
+    "commit": "84a798a36d63c9916faa7f6a47c683342c60ec85",
+    "field": "omim",
+    "file": "data/STRchive-loci.json",
+    "licence": "CC-BY-4.0",
+    "source": "STRchive",
+    "url": "https://strchive.org/loci/CJD_PRNP"
+   },
+   {
+    "date": "2026-11-10",
+    "id": "MONDO:0007403",
+    "mondo_version": "releases/2026-10-06",
+    "note": "OMIM:123400 exactMatch xref of MONDO:0007403",
+    "request_id": "554f4475ac00",
+    "source": "GeneFoundry/mondo",
+    "tool": "mondo_get_disease"
+   }
+  ],
+  "/diseases/1/association": [
+   {
+    "commit": "84a798a36d63c9916faa7f6a47c683342c60ec85",
+    "field": "association_type",
+    "file": "data/STRchive-loci.json",
+    "licence": "CC-BY-4.0",
+    "source": "STRchive",
+    "url": "https://strchive.org/loci/CJD_PRNP"
+   },
+   {
+    "commit": "84a798a36d63c9916faa7f6a47c683342c60ec85",
+    "field": "evidence",
+    "file": "data/STRchive-loci.json",
+    "licence": "CC-BY-4.0",
+    "source": "STRchive",
+    "url": "https://strchive.org/loci/CJD_PRNP"
+   }
+  ],
+  "/diseases/1/inheritance": [
+   {
+    "commit": "84a798a36d63c9916faa7f6a47c683342c60ec85",
+    "field": "inheritance",
+    "file": "data/STRchive-loci.json",
+    "licence": "CC-BY-4.0",
+    "source": "STRchive",
+    "url": "https://strchive.org/loci/CJD_PRNP"
+   },
+   {
+    "commit": "84a798a36d63c9916faa7f6a47c683342c60ec85",
+    "field": "inheritance",
+    "file": "data/STRchive-loci.json",
+    "source": "STRchive"
+   },
+   {
+    "id": "NBK1229",
+    "source": "GeneReviews"
+   }
+  ],
+  "/diseases/1/mondo": [
+   {
+    "commit": "84a798a36d63c9916faa7f6a47c683342c60ec85",
+    "field": "mondo",
+    "file": "data/STRchive-loci.json",
+    "licence": "CC-BY-4.0",
+    "source": "STRchive",
+    "url": "https://strchive.org/loci/CJD_PRNP"
+   },
+   {
+    "id": "MONDO:0007403 / MONDO:0007656",
+    "source": "GeneFoundry/mondo",
+    "tool": "mondo_resolve_disease"
+   },
+   {
+    "date": "2026-11-10",
+    "id": "MONDO:0007656",
+    "mondo_version": "releases/2026-10-06",
+    "request_id": "e9257e5a7c81",
+    "source": "GeneFoundry/mondo",
+    "tool": "mondo_get_disease"
+   }
+  ],
+  "/diseases/1/name": [
+   {
+    "date": "2026-11-10",
+    "id": "MONDO:0007656",
+    "mondo_version": "releases/2026-10-06",
+    "request_id": "e9257e5a7c81",
+    "source": "GeneFoundry/mondo",
+    "tool": "mondo_get_disease"
+   },
+   {
+    "note": "STRchive name 'Creutzfeldt-Jakob disease and Gerstmann-Straussler-Scheinker syndrome' covers 2 MONDO terms",
+    "source": "tralala build_pack"
+   }
+  ],
+  "/diseases/1/omim": [
+   {
+    "commit": "84a798a36d63c9916faa7f6a47c683342c60ec85",
+    "field": "omim",
+    "file": "data/STRchive-loci.json",
+    "licence": "CC-BY-4.0",
+    "source": "STRchive",
+    "url": "https://strchive.org/loci/CJD_PRNP"
+   },
+   {
+    "date": "2026-11-10",
+    "id": "MONDO:0007656",
+    "mondo_version": "releases/2026-10-06",
+    "note": "OMIM:137440 exactMatch xref of MONDO:0007656",
+    "request_id": "e9257e5a7c81",
+    "source": "GeneFoundry/mondo",
+    "tool": "mondo_get_disease"
+   }
+  ],
+  "/flank_bp": [
+   {
+    "note": "1 kb default; run config may override",
+    "source": "tralala design"
+   }
+  ],
+  "/id": [
+   {
+    "commit": "84a798a36d63c9916faa7f6a47c683342c60ec85",
+    "field": "id",
+    "file": "data/STRchive-loci.json",
+    "licence": "CC-BY-4.0",
+    "source": "STRchive",
+    "url": "https://strchive.org/loci/CJD_PRNP"
+   }
+  ],
+  "/identity/gene": [
+   {
+    "commit": "84a798a36d63c9916faa7f6a47c683342c60ec85",
+    "field": "gene",
+    "file": "data/STRchive-loci.json",
+    "licence": "CC-BY-4.0",
+    "source": "STRchive",
+    "url": "https://strchive.org/loci/CJD_PRNP"
+   },
+   {
+    "date": "2026-11-10",
+    "id": "HGNC:9449",
+    "request_id": "175500c5eebd",
+    "source": "GeneFoundry/hgnc",
+    "tool": "hgnc_resolve_symbol"
+   }
+  ],
+  "/identity/hgnc_id": [
+   {
+    "id": "HGNC:9449",
+    "source": "GeneFoundry/hgnc",
+    "tool": "hgnc_resolve_symbol"
+   },
+   {
+    "date": "2026-11-10",
+    "id": "HGNC:9449",
+    "request_id": "175500c5eebd",
+    "source": "GeneFoundry/hgnc",
+    "tool": "hgnc_resolve_symbol"
+   }
+  ],
+  "/identity/mane_select": [
+   {
+    "id": "HGNC:9449",
+    "source": "GeneFoundry/hgnc",
+    "tool": "hgnc_get_gene_cross_references"
+   }
+  ],
+  "/identity/refseq_select": [
+   {
+    "id": "HGNC:9449",
+    "source": "GeneFoundry/hgnc",
+    "tool": "hgnc_get_gene_cross_references"
+   }
+  ],
+  "/identity/region_type": [
+   {
+    "commit": "84a798a36d63c9916faa7f6a47c683342c60ec85",
+    "field": "location_in_gene",
+    "file": "data/STRchive-loci.json",
+    "licence": "CC-BY-4.0",
+    "source": "STRchive",
+    "url": "https://strchive.org/loci/CJD_PRNP"
+   },
+   {
+    "commit": "84a798a36d63c9916faa7f6a47c683342c60ec85",
+    "field": "location_in_gene",
+    "file": "data/STRchive-loci.json",
+    "source": "STRchive"
+   },
+   {
+    "id": "NBK1229",
+    "note": "0039: only coding exon",
+    "source": "GeneReviews"
+   },
+   {
+    "note": "mapped from location_in_gene 'Coding Exon 2'",
+    "source": "tralala build_pack"
+   }
+  ],
+  "/identity/strand": [
+   {
+    "commit": "84a798a36d63c9916faa7f6a47c683342c60ec85",
+    "field": "gene_strand",
+    "file": "data/STRchive-loci.json",
+    "licence": "CC-BY-4.0",
+    "source": "STRchive",
+    "url": "https://strchive.org/loci/CJD_PRNP"
+   },
+   {
+    "commit": "84a798a36d63c9916faa7f6a47c683342c60ec85",
+    "field": "gene_strand",
+    "file": "data/STRchive-loci.json",
+    "source": "STRchive"
+   }
+  ],
+  "/ranges/bands/0": [
+   {
+    "file": ".planning/research/07-decisions/range-verified.md",
+    "note": "issue #8: verified against sources (verbatim quotes script-checked, range-verify/qcheck_all.tsv); accepted by maintainer 2026-11-13",
+    "source": "tralala curation"
+   },
+   {
+    "id": "NBK1229",
+    "note": "Normal PRNP alleles have one nonapeptide followed by four octapeptide tandem repeat sequences, each of which comprises the following amino acids: Pro-(His/Gln)-Gly-Gly-Gly-(-/Trp)-Gly-Gln.",
+    "source": "primary source (verified quote)",
+    "url": "https://www.ebi.ac.uk/europepmc/webservices/rest/NBK1229/bookXML"
+   },
+   {
+    "id": "PMID:11468331",
+    "note": "Conversely, deletions of a single octapeptide repeat are found as normal polymorphisms in many populations and do not predispose individuals to prion disease. The authors report a two-octapeptide repeat deletion in an elderly woman with a rapidly progressive dementia consistent with Creutzfeldt-Jako",
+    "source": "primary source (verified quote)",
+    "url": "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/efetch.fcgi?db=pubmed&id=11468331&rettype=abstract&retmode=text"
+   },
+   {
+    "id": "PMC9579322",
+    "note": "1- and 2-octapeptide repeat deletions (OPRD) have also been described in the literature. 1-OPRD is considered a benign polymorphism, whereas 2-OPRD is considered a pathogenic variant. Because no reported cases of 2-OPRD had a family history of prion disease and only five cases have been detected thr",
+    "source": "primary source (verified quote)",
+    "url": "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/efetch.fcgi?db=pmc&id=9579322&retmode=xml"
+   },
+   {
+    "id": "PMC8473248",
+    "note": "While OPRI mutations comprised of four or more repeats are clearly pathogenic in that the majority of mutation carriers develop prion disease in their lifetimes, the pathogenicity of smaller repeats has thus far remained unclear [2].",
+    "source": "primary source (verified quote)",
+    "url": "https://www.ebi.ac.uk/europepmc/webservices/rest/PMC8473248/fullTextXML"
+   },
+   {
+    "id": "PMID:21616973",
+    "note": "Here we report our investigation of patients from the UK with four extra octapeptide repeats, which suggest that the risk of clinical disease is increased by a combination of the mutation and a susceptibility haplotype on the wild-type chromosome.",
+    "source": "primary source (verified quote)",
+    "url": "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/efetch.fcgi?db=pubmed&id=21616973&rettype=abstract&retmode=text"
+   },
+   {
+    "id": "PMID:37689591",
+    "note": "This study describes a family with two new cases with a 4-OPRI mutation and two asymptomatic mutation carriers.",
+    "source": "primary source (verified quote)",
+    "url": "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/efetch.fcgi?db=pubmed&id=37689591&rettype=abstract&retmode=text"
+   },
+   {
+    "id": "PMID:17709704",
+    "note": "We report clinical and pathologic data from three families with different 5-octapeptide repeat insertion (5-OPRI) mutations of the prion protein gene (PRNP), extending the reported phenotypic range of this mutation.",
+    "source": "primary source (verified quote)",
+    "url": "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/efetch.fcgi?db=pubmed&id=17709704&rettype=abstract&retmode=text"
+   }
+  ],
+  "/ranges/bands/1": [
+   {
+    "file": ".planning/research/07-decisions/range-verified.md",
+    "note": "issue #8: verified against sources (verbatim quotes script-checked, range-verify/qcheck_all.tsv); accepted by maintainer 2026-11-13",
+    "source": "tralala curation"
+   },
+   {
+    "id": "NBK1229",
+    "note": "Normal PRNP alleles have one nonapeptide followed by four octapeptide tandem repeat sequences, each of which comprises the following amino acids: Pro-(His/Gln)-Gly-Gly-Gly-(-/Trp)-Gly-Gln.",
+    "source": "primary source (verified quote)",
+    "url": "https://www.ebi.ac.uk/europepmc/webservices/rest/NBK1229/bookXML"
+   },
+   {
+    "id": "PMID:11468331",
+    "note": "Conversely, deletions of a single octapeptide repeat are found as normal polymorphisms in many populations and do not predispose individuals to prion disease. The authors report a two-octapeptide repeat deletion in an elderly woman with a rapidly progressive dementia consistent with Creutzfeldt-Jako",
+    "source": "primary source (verified quote)",
+    "url": "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/efetch.fcgi?db=pubmed&id=11468331&rettype=abstract&retmode=text"
+   },
+   {
+    "id": "PMC9579322",
+    "note": "1- and 2-octapeptide repeat deletions (OPRD) have also been described in the literature. 1-OPRD is considered a benign polymorphism, whereas 2-OPRD is considered a pathogenic variant. Because no reported cases of 2-OPRD had a family history of prion disease and only five cases have been detected thr",
+    "source": "primary source (verified quote)",
+    "url": "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/efetch.fcgi?db=pmc&id=9579322&retmode=xml"
+   },
+   {
+    "id": "PMC8473248",
+    "note": "While OPRI mutations comprised of four or more repeats are clearly pathogenic in that the majority of mutation carriers develop prion disease in their lifetimes, the pathogenicity of smaller repeats has thus far remained unclear [2].",
+    "source": "primary source (verified quote)",
+    "url": "https://www.ebi.ac.uk/europepmc/webservices/rest/PMC8473248/fullTextXML"
+   },
+   {
+    "id": "PMID:21616973",
+    "note": "Here we report our investigation of patients from the UK with four extra octapeptide repeats, which suggest that the risk of clinical disease is increased by a combination of the mutation and a susceptibility haplotype on the wild-type chromosome.",
+    "source": "primary source (verified quote)",
+    "url": "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/efetch.fcgi?db=pubmed&id=21616973&rettype=abstract&retmode=text"
+   },
+   {
+    "id": "PMID:37689591",
+    "note": "This study describes a family with two new cases with a 4-OPRI mutation and two asymptomatic mutation carriers.",
+    "source": "primary source (verified quote)",
+    "url": "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/efetch.fcgi?db=pubmed&id=37689591&rettype=abstract&retmode=text"
+   },
+   {
+    "id": "PMID:17709704",
+    "note": "We report clinical and pathologic data from three families with different 5-octapeptide repeat insertion (5-OPRI) mutations of the prion protein gene (PRNP), extending the reported phenotypic range of this mutation.",
+    "source": "primary source (verified quote)",
+    "url": "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/efetch.fcgi?db=pubmed&id=17709704&rettype=abstract&retmode=text"
+   }
+  ],
+  "/ranges/bands/2": [
+   {
+    "note": "gap between reported ranges",
+    "source": "tralala build_pack"
+   }
+  ],
+  "/ranges/bands/3": [
+   {
+    "file": ".planning/research/07-decisions/range-verified.md",
+    "note": "issue #8: verified against sources (verbatim quotes script-checked, range-verify/qcheck_all.tsv); accepted by maintainer 2026-11-13",
+    "source": "tralala curation"
+   },
+   {
+    "id": "NBK1229",
+    "note": "Normal PRNP alleles have one nonapeptide followed by four octapeptide tandem repeat sequences, each of which comprises the following amino acids: Pro-(His/Gln)-Gly-Gly-Gly-(-/Trp)-Gly-Gln.",
+    "source": "primary source (verified quote)",
+    "url": "https://www.ebi.ac.uk/europepmc/webservices/rest/NBK1229/bookXML"
+   },
+   {
+    "id": "PMID:11468331",
+    "note": "Conversely, deletions of a single octapeptide repeat are found as normal polymorphisms in many populations and do not predispose individuals to prion disease. The authors report a two-octapeptide repeat deletion in an elderly woman with a rapidly progressive dementia consistent with Creutzfeldt-Jako",
+    "source": "primary source (verified quote)",
+    "url": "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/efetch.fcgi?db=pubmed&id=11468331&rettype=abstract&retmode=text"
+   },
+   {
+    "id": "PMC9579322",
+    "note": "1- and 2-octapeptide repeat deletions (OPRD) have also been described in the literature. 1-OPRD is considered a benign polymorphism, whereas 2-OPRD is considered a pathogenic variant. Because no reported cases of 2-OPRD had a family history of prion disease and only five cases have been detected thr",
+    "source": "primary source (verified quote)",
+    "url": "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/efetch.fcgi?db=pmc&id=9579322&retmode=xml"
+   },
+   {
+    "id": "PMC8473248",
+    "note": "While OPRI mutations comprised of four or more repeats are clearly pathogenic in that the majority of mutation carriers develop prion disease in their lifetimes, the pathogenicity of smaller repeats has thus far remained unclear [2].",
+    "source": "primary source (verified quote)",
+    "url": "https://www.ebi.ac.uk/europepmc/webservices/rest/PMC8473248/fullTextXML"
+   },
+   {
+    "id": "PMID:21616973",
+    "note": "Here we report our investigation of patients from the UK with four extra octapeptide repeats, which suggest that the risk of clinical disease is increased by a combination of the mutation and a susceptibility haplotype on the wild-type chromosome.",
+    "source": "primary source (verified quote)",
+    "url": "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/efetch.fcgi?db=pubmed&id=21616973&rettype=abstract&retmode=text"
+   },
+   {
+    "id": "PMID:37689591",
+    "note": "This study describes a family with two new cases with a 4-OPRI mutation and two asymptomatic mutation carriers.",
+    "source": "primary source (verified quote)",
+    "url": "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/efetch.fcgi?db=pubmed&id=37689591&rettype=abstract&retmode=text"
+   },
+   {
+    "id": "PMID:17709704",
+    "note": "We report clinical and pathologic data from three families with different 5-octapeptide repeat insertion (5-OPRI) mutations of the prion protein gene (PRNP), extending the reported phenotypic range of this mutation.",
+    "source": "primary source (verified quote)",
+    "url": "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/efetch.fcgi?db=pubmed&id=17709704&rettype=abstract&retmode=text"
+   }
+  ],
+  "/ranges/bands/4": [
+   {
+    "file": ".planning/research/07-decisions/range-verified.md",
+    "note": "issue #8: verified against sources (verbatim quotes script-checked, range-verify/qcheck_all.tsv); accepted by maintainer 2026-11-13",
+    "source": "tralala curation"
+   },
+   {
+    "id": "NBK1229",
+    "note": "Normal PRNP alleles have one nonapeptide followed by four octapeptide tandem repeat sequences, each of which comprises the following amino acids: Pro-(His/Gln)-Gly-Gly-Gly-(-/Trp)-Gly-Gln.",
+    "source": "primary source (verified quote)",
+    "url": "https://www.ebi.ac.uk/europepmc/webservices/rest/NBK1229/bookXML"
+   },
+   {
+    "id": "PMID:11468331",
+    "note": "Conversely, deletions of a single octapeptide repeat are found as normal polymorphisms in many populations and do not predispose individuals to prion disease. The authors report a two-octapeptide repeat deletion in an elderly woman with a rapidly progressive dementia consistent with Creutzfeldt-Jako",
+    "source": "primary source (verified quote)",
+    "url": "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/efetch.fcgi?db=pubmed&id=11468331&rettype=abstract&retmode=text"
+   },
+   {
+    "id": "PMC9579322",
+    "note": "1- and 2-octapeptide repeat deletions (OPRD) have also been described in the literature. 1-OPRD is considered a benign polymorphism, whereas 2-OPRD is considered a pathogenic variant. Because no reported cases of 2-OPRD had a family history of prion disease and only five cases have been detected thr",
+    "source": "primary source (verified quote)",
+    "url": "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/efetch.fcgi?db=pmc&id=9579322&retmode=xml"
+   },
+   {
+    "id": "PMC8473248",
+    "note": "While OPRI mutations comprised of four or more repeats are clearly pathogenic in that the majority of mutation carriers develop prion disease in their lifetimes, the pathogenicity of smaller repeats has thus far remained unclear [2].",
+    "source": "primary source (verified quote)",
+    "url": "https://www.ebi.ac.uk/europepmc/webservices/rest/PMC8473248/fullTextXML"
+   },
+   {
+    "id": "PMID:21616973",
+    "note": "Here we report our investigation of patients from the UK with four extra octapeptide repeats, which suggest that the risk of clinical disease is increased by a combination of the mutation and a susceptibility haplotype on the wild-type chromosome.",
+    "source": "primary source (verified quote)",
+    "url": "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/efetch.fcgi?db=pubmed&id=21616973&rettype=abstract&retmode=text"
+   },
+   {
+    "id": "PMID:37689591",
+    "note": "This study describes a family with two new cases with a 4-OPRI mutation and two asymptomatic mutation carriers.",
+    "source": "primary source (verified quote)",
+    "url": "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/efetch.fcgi?db=pubmed&id=37689591&rettype=abstract&retmode=text"
+   },
+   {
+    "id": "PMID:17709704",
+    "note": "We report clinical and pathologic data from three families with different 5-octapeptide repeat insertion (5-OPRI) mutations of the prion protein gene (PRNP), extending the reported phenotypic range of this mutation.",
+    "source": "primary source (verified quote)",
+    "url": "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/efetch.fcgi?db=pubmed&id=17709704&rettype=abstract&retmode=text"
+   },
+   {
+    "note": "open-ended; reported pathogenic_max 16",
+    "source": "tralala build_pack"
+   },
+   {
+    "note": "STRchive evidence level Moderate",
+    "source": "tralala build_pack"
+   }
+  ],
+  "/ranges/counted_segments": [
+   {
+    "note": "draft motifs.unit_alphabet R1-R4 (plus strand = reference): fixed R1 nonapeptide (not counted), octarepeat body, fixed R4 (counted); the draft's hand-estimated insertion transitions are not used",
+    "source": "tralala curation"
+   },
+   {
+    "note": "segments the count convention counts",
+    "source": "tralala build_pack"
+   }
+  ],
+  "/ranges/zygosity_rule": [
+   {
+    "note": "AD -> monoallelic",
+    "source": "tralala build_pack"
+   },
+   {
+    "commit": "84a798a36d63c9916faa7f6a47c683342c60ec85",
+    "field": "inheritance",
+    "file": "data/STRchive-loci.json",
+    "licence": "CC-BY-4.0",
+    "source": "STRchive",
+    "url": "https://strchive.org/loci/CJD_PRNP"
+   },
+   {
+    "commit": "84a798a36d63c9916faa7f6a47c683342c60ec85",
+    "field": "inheritance",
+    "file": "data/STRchive-loci.json",
+    "source": "STRchive"
+   },
+   {
+    "id": "NBK1229",
+    "source": "GeneReviews"
+   }
+  ],
+  "/repeat_class": [
+   {
+    "field": "model.class",
+    "file": "04-loci/overlays/CJD_PRNP.overlay.json",
+    "source": "tralala curation"
+   }
+  ],
+  "/segments/0": [
+   {
+    "note": "draft motifs.unit_alphabet R1-R4 (plus strand = reference): fixed R1 nonapeptide (not counted), octarepeat body, fixed R4 (counted); the draft's hand-estimated insertion transitions are not used",
+    "source": "tralala curation"
+   },
+   {
+    "note": "identical in every build",
+    "source": "tralala build_pack"
+   },
+   {
+    "file": "hg19.fa",
+    "genome_url": "https://hgdownload.soe.ucsc.edu/goldenPath/hg19/bigZips/hg19.fa.gz",
+    "source": "UCSC hg19 sequence",
+    "url": "https://api.genome.ucsc.edu/getData/sequence?genome=hg19;chrom=chr20;start=4680016;end=4680139"
+   },
+   {
+    "file": "GCA_000001405.15_GRCh38_no_alt_analysis_set.fna",
+    "genome_url": "https://hgdownload.soe.ucsc.edu/goldenPath/hg38/bigZips/hg38.fa.gz",
+    "source": "UCSC hg38 sequence",
+    "url": "https://api.genome.ucsc.edu/getData/sequence?genome=hg38;chrom=chr20;start=4699370;end=4699493"
+   },
+   {
+    "file": "hs1.fa",
+    "genome_url": "https://hgdownload.soe.ucsc.edu/goldenPath/hs1/bigZips/hs1.fa.gz",
+    "source": "UCSC hs1 sequence",
+    "url": "https://api.genome.ucsc.edu/getData/sequence?genome=hs1;chrom=chr20;start=4738606;end=4738705"
+   }
+  ],
+  "/segments/1": [
+   {
+    "note": "draft motifs.unit_alphabet R1-R4 (plus strand = reference): fixed R1 nonapeptide (not counted), octarepeat body, fixed R4 (counted); the draft's hand-estimated insertion transitions are not used",
+    "source": "tralala curation"
+   },
+   {
+    "note": "fitted from hg19 (R2)2 R3; hg38 (R2)2 R3; t2t R2 R3",
+    "source": "tralala build_pack"
+   },
+   {
+    "file": "hg19.fa",
+    "genome_url": "https://hgdownload.soe.ucsc.edu/goldenPath/hg19/bigZips/hg19.fa.gz",
+    "source": "UCSC hg19 sequence",
+    "url": "https://api.genome.ucsc.edu/getData/sequence?genome=hg19;chrom=chr20;start=4680016;end=4680139"
+   },
+   {
+    "file": "GCA_000001405.15_GRCh38_no_alt_analysis_set.fna",
+    "genome_url": "https://hgdownload.soe.ucsc.edu/goldenPath/hg38/bigZips/hg38.fa.gz",
+    "source": "UCSC hg38 sequence",
+    "url": "https://api.genome.ucsc.edu/getData/sequence?genome=hg38;chrom=chr20;start=4699370;end=4699493"
+   },
+   {
+    "file": "hs1.fa",
+    "genome_url": "https://hgdownload.soe.ucsc.edu/goldenPath/hs1/bigZips/hs1.fa.gz",
+    "source": "UCSC hs1 sequence",
+    "url": "https://api.genome.ucsc.edu/getData/sequence?genome=hs1;chrom=chr20;start=4738606;end=4738705"
+   },
+   {
+    "note": "chain from motifs.population_chain, replacing the reference fit",
+    "source": "tralala build_pack"
+   }
+  ],
+  "/segments/1/chain": [
+   {
+    "attribution": "Human Pangenome Reference Consortium (HPRC) release 2 assemblies, open access; aggregate repeat structure counts derived by tralala (.planning/research/07-decisions/hprc/README.md)",
+    "chains_url": "https://github.com/human-pangenomics/hprc_intermediate_assembly/blob/2a7e3a5b1ca10454762699176b1a0a1027ccbf21/data_tables/annotation/chains/chains_to_grch38_mc_hprc_r2_v1.0.index.csv",
+    "commit": "2a7e3a5b1ca10454762699176b1a0a1027ccbf21",
+    "dataset": "assemblies_release2_v1.0 + chains_to_grch38_mc_hprc_r2_v1.0",
+    "file": ".planning/research/07-decisions/hprc/CJD_PRNP.json",
+    "method": ".planning/research/07-decisions/hprc/README.md",
+    "note": "maintainer-approved rounding of the fit R2->R2 0.4988, R2->R3 0.5012 (421 alleles); end state R3 only (the one R2-ending allele is not modelled)",
+    "retrieved": "2026-11-13",
+    "source": "HPRC release 2",
+    "url": "https://github.com/human-pangenomics/hprc_intermediate_assembly/blob/2a7e3a5b1ca10454762699176b1a0a1027ccbf21/data_tables/assemblies_release2_v1.0.index.csv"
+   }
+  ],
+  "/segments/1/length": [
+   {
+    "attribution": "Human Pangenome Reference Consortium (HPRC) release 2 assemblies, open access; aggregate repeat structure counts derived by tralala (.planning/research/07-decisions/hprc/README.md)",
+    "chains_url": "https://github.com/human-pangenomics/hprc_intermediate_assembly/blob/2a7e3a5b1ca10454762699176b1a0a1027ccbf21/data_tables/annotation/chains/chains_to_grch38_mc_hprc_r2_v1.0.index.csv",
+    "commit": "2a7e3a5b1ca10454762699176b1a0a1027ccbf21",
+    "dataset": "assemblies_release2_v1.0 + chains_to_grch38_mc_hprc_r2_v1.0",
+    "file": ".planning/research/07-decisions/hprc/CJD_PRNP.json",
+    "method": ".planning/research/07-decisions/hprc/README.md",
+    "note": "body length (octarepeats between R1 and R4) of the 421 decoded haplotypes: 2 in 4, 3 in 417; the 41 haplotypes with a 99-bp array ending in an R3/R4 hybrid unit (24-bp deletion, unverified, pending a literature check) are not modelled",
+    "retrieved": "2026-11-13",
+    "source": "HPRC release 2",
+    "url": "https://github.com/human-pangenomics/hprc_intermediate_assembly/blob/2a7e3a5b1ca10454762699176b1a0a1027ccbf21/data_tables/assemblies_release2_v1.0.index.csv"
+   },
+   {
+    "attribution": "Human Pangenome Reference Consortium (HPRC) release 2 assemblies, open access; aggregate repeat structure counts derived by tralala (.planning/research/07-decisions/hprc/README.md)",
+    "chains_url": "https://github.com/human-pangenomics/hprc_intermediate_assembly/blob/2a7e3a5b1ca10454762699176b1a0a1027ccbf21/data_tables/annotation/chains/chains_to_grch38_mc_hprc_r2_v1.0.index.csv",
+    "commit": "2a7e3a5b1ca10454762699176b1a0a1027ccbf21",
+    "dataset": "assemblies_release2_v1.0 + chains_to_grch38_mc_hprc_r2_v1.0",
+    "file": ".planning/research/07-decisions/hprc/CJD_PRNP.json",
+    "method": ".planning/research/07-decisions/hprc/README.md",
+    "note": "body length (octarepeats between R1 and R4) of the 421 decoded haplotypes: 2 in 4, 3 in 417; the 41 haplotypes with a 99-bp array ending in an R3/R4 hybrid unit (24-bp deletion, unverified, pending a literature check) are not modelled",
+    "retrieved": "2026-11-13",
+    "source": "HPRC release 2",
+    "url": "https://github.com/human-pangenomics/hprc_intermediate_assembly/blob/2a7e3a5b1ca10454762699176b1a0a1027ccbf21/data_tables/assemblies_release2_v1.0.index.csv"
+   }
+  ],
+  "/segments/2": [
+   {
+    "note": "draft motifs.unit_alphabet R1-R4 (plus strand = reference): fixed R1 nonapeptide (not counted), octarepeat body, fixed R4 (counted); the draft's hand-estimated insertion transitions are not used",
+    "source": "tralala curation"
+   },
+   {
+    "note": "identical in every build",
+    "source": "tralala build_pack"
+   },
+   {
+    "file": "hg19.fa",
+    "genome_url": "https://hgdownload.soe.ucsc.edu/goldenPath/hg19/bigZips/hg19.fa.gz",
+    "source": "UCSC hg19 sequence",
+    "url": "https://api.genome.ucsc.edu/getData/sequence?genome=hg19;chrom=chr20;start=4680016;end=4680139"
+   },
+   {
+    "file": "GCA_000001405.15_GRCh38_no_alt_analysis_set.fna",
+    "genome_url": "https://hgdownload.soe.ucsc.edu/goldenPath/hg38/bigZips/hg38.fa.gz",
+    "source": "UCSC hg38 sequence",
+    "url": "https://api.genome.ucsc.edu/getData/sequence?genome=hg38;chrom=chr20;start=4699370;end=4699493"
+   },
+   {
+    "file": "hs1.fa",
+    "genome_url": "https://hgdownload.soe.ucsc.edu/goldenPath/hs1/bigZips/hs1.fa.gz",
+    "source": "UCSC hs1 sequence",
+    "url": "https://api.genome.ucsc.edu/getData/sequence?genome=hs1;chrom=chr20;start=4738606;end=4738705"
+   }
+  ],
+  "/unit_orientation": [
+   {
+    "note": "units in reference orientation, verified against the genome",
+    "source": "tralala build_pack"
+   }
+  ],
+  "/units": [
+   {
+    "note": "draft motifs.unit_alphabet R1-R4 (plus strand = reference): fixed R1 nonapeptide (not counted), octarepeat body, fixed R4 (counted); the draft's hand-estimated insertion transitions are not used",
+    "source": "tralala curation"
+   },
+   {
+    "note": "reference orientation; the units of the reference parses",
+    "source": "tralala build_pack"
+   }
+  ]
+ },
+ "ranges": {
+  "bands": [
+   {
+    "label": "contraction_pathogenic",
+    "max": 2,
+    "min": 2
+   },
+   {
+    "label": "normal",
+    "max": 4,
+    "min": 3
+   },
+   {
+    "label": "uncertain",
+    "max": 7,
+    "min": 5
+   },
+   {
+    "label": "reduced_penetrance",
+    "max": 8,
+    "min": 8
+   },
+   {
+    "label": "pathogenic",
+    "max": null,
+    "min": 9
+   }
+  ],
+  "counted_segments": [
+   "body",
+   "r4"
+  ],
+  "zygosity_rule": "monoallelic"
+ },
+ "repeat_class": "vntr",
+ "schema": "tralala-locus-pack/1",
+ "segments": [
+  {
+   "id": "r1",
+   "kind": "fixed",
+   "sequence": "CCTCAGGGCGGTGGTGGCTGGGGGCAG"
+  },
+  {
+   "chain": {
+    "end_states": [
+     "R3"
+    ],
+    "start": {
+     "R2": 1.0
+    },
+    "transitions": {
+     "R2": {
+      "R2": 0.5,
+      "R3": 0.5
+     }
+    }
+   },
+   "id": "body",
+   "kind": "repeat",
+   "length": {
+    "kind": "empirical",
+    "pmf": {
+     "2": 0.009501,
+     "3": 0.990499
+    }
+   }
+  },
+  {
+   "id": "r4",
+   "kind": "fixed",
+   "sequence": "CCTCATGGTGGTGGCTGGGGTCAA"
+  }
+ ],
+ "unit_orientation": "reference",
+ "units": {
+  "R2": "CCTCATGGTGGTGGCTGGGGGCAG",
+  "R3": "CCCCATGGTGGTGGCTGGGGACAG"
+ },
+ "version": "0.1.0"
+}

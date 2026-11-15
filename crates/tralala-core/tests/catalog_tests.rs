@@ -297,9 +297,10 @@ fn bundled_muc1_pack_parses_across_all_three_genome_builds() -> TestResult {
     for build in ["hg19", "hg38", "t2t"] {
         let muc1 = load_pack_json(&raw_json, build)?;
         assert!(muc1.has_repeat_mut_rules());
-        assert_eq!(muc1.variants.len(), 20);
+        // sim 9c86ad9 dropped the caller-fork ins25bp_saei (orientation off-by-one of ins25bp).
+        assert_eq!(muc1.variants.len(), 19);
         let fs_cnt = muc1.variants.iter().filter(|v| v.is_frameshift).count();
-        assert_eq!(fs_cnt, 15, "expected 15 +1 mod 3 frameshifts on {build}");
+        assert_eq!(fs_cnt, 14, "expected 14 +1 mod 3 frameshifts on {build}");
     }
     Ok(())
 }
