@@ -176,3 +176,73 @@ fn fetch_intervals_normalizes_unsorted_overlapping_intervals_and_matches_brute_f
     let _ = std::fs::remove_dir_all(&dir);
     Ok(())
 }
+
+fn count_records(raw: &[u8]) -> Result<usize, IoError> {
+    let mut gz = Vec::new();
+    write_bgzf_stream(&mut gz, raw, DEFAULT_BGZF_WRITE_CHUNK)?;
+    let mut stream = BamStreamReader::new(Cursor::new(gz))?;
+    let mut n = 0;
+    while stream.read_record(&mut BamRecord::default())? {
+        n += 1;
+    }
+    Ok(n)
+}
+
+#[test]
+fn cigar_query_length_must_match_l_seq_after_cg_promotion() -> Result<(), IoError> {
+    let huge = vec![CigarOp::new(CigarKind::Match, 268_435_455)?];
+    let mut raw = chr1_header()?;
+    encode_bam_record(&mut raw, &read_with_cigar(b"huge_m", 1_000, huge, 100), &[])?;
+    let res = count_records(&raw);
+    assert!(
+        matches!(res, Err(IoError::InvalidBam(ref m)) if m.contains("l_seq")),
+        "{res:?}"
+    );
+
+    // A CG-promoted 60M45I (105 query bases) behind a 100S60N placeholder is a mismatch too.
+    let bad_cg = [
+        CigarOp::new(CigarKind::Match, 60)?,
+        CigarOp::new(CigarKind::Ins, 45)?,
+    ];
+    let placeholder = vec![
+        CigarOp::new(CigarKind::SoftClip, 100)?,
+        CigarOp::new(CigarKind::RefSkip, 60)?,
+    ];
+    let mut raw = chr1_header()?;
+    let rec = read_with_cigar(b"bad_cg", 1_000, placeholder, 100);
+    encode_bam_record(&mut raw, &rec, &cg_aux(&bad_cg))?;
+    assert!(count_records(&raw).is_err());
+
+    // SEQ '*' (l_seq == 0) and CIGAR-less records stay valid.
+    let mut raw = chr1_header()?;
+    let m100 = vec![CigarOp::new(CigarKind::Match, 100)?];
+    encode_bam_record(&mut raw, &read_with_cigar(b"no_seq", 1_000, m100, 0), &[])?;
+    encode_bam_record(
+        &mut raw,
+        &read_with_cigar(b"no_cig", 1_000, Vec::new(), 10),
+        &[],
+    )?;
+    assert_eq!(count_records(&raw)?, 2);
+    Ok(())
+}
+
+#[test]
+fn bai_chunk_pointing_past_truncated_bam_is_an_error_not_zero_reads() -> Result<(), IoError> {
+    let dir = std::env::temp_dir().join(format!("tralala_trunc_{}", std::process::id()));
+    std::fs::create_dir_all(&dir)?;
+    let cig = vec![CigarOp::new(CigarKind::Match, 100)?];
+    let recs = [read_with_cigar(b"r0", 1_000, cig, 100)];
+    let (bam_path, bai_path) = write_single_bin_indexed_bam(&dir, &recs)?;
+    // Keep only the header block: the record block the .bai chunk points at is gone.
+    let mut hdr_only = Vec::new();
+    write_bgzf_block(&mut hdr_only, &chr1_header()?)?;
+    std::fs::write(&bam_path, &hdr_only)?;
+    let mut rdr = BamIndexedReader::from_parts(File::open(&bam_path)?, BamIndex::open(&bai_path)?)?;
+    let fetched = rdr.fetch_intervals_by_id(0, &[(900, 1_200)]);
+    assert!(
+        matches!(fetched, Err(IoError::InvalidBgzf(_))),
+        "{fetched:?}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}
