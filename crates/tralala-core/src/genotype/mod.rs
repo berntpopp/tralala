@@ -171,22 +171,18 @@ fn initial_locus_motif_weights(
     let mut weights = BTreeMap::new();
     let ploidy = inp.locus.ploidy_for_sex(cfg.sex);
     let profile = SampleProfile::calibrate(inp.reads, inp.locus, inp.ref_ctx, ploidy, cfg);
-    if profile.tech.is_long_read() {
+    // Amplicon/Cas9 pairs stay with that locus: lent to the pool, a same-motif neighbour with one
+    // stray anchored IRR would take a full mutation's pairs (the amplicon model never uses them).
+    if profile.tech.is_long_read() || matches!(profile.assay, AssayMode::Amplicon | AssayMode::Cas9)
+    {
         return (weights, BTreeMap::new(), 1.0, None);
     }
     let (mut frags, thin_ratio) =
         reconcile_and_classify_short_capped(inp.reads, inp.locus, inp.ref_ctx, &profile, scratch);
     let locals = std::mem::take(&mut frags.local_paired_irrs);
-    // The io layer keeps a locus's pure pairs out of the pool, so a locus that is not short
-    // genotyped hands them back; the amplicon model counts them itself only with enclosing reads.
-    if ploidy == 0 || matches!(profile.assay, AssayMode::Amplicon | AssayMode::Cas9) {
-        let lent = ploidy == 0 || frags.enclosing.is_empty();
-        return (
-            weights,
-            if lent { locals } else { BTreeMap::new() },
-            thin_ratio,
-            None,
-        );
+    // The io layer keeps a locus's pure pairs out of the pool; an absent locus hands them back.
+    if ploidy == 0 {
+        return (weights, locals, thin_ratio, None);
     }
     let inv_ratio = 1.0 / thin_ratio.max(1e-6);
     for a in &frags.anchored_irrs {
