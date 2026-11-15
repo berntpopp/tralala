@@ -552,9 +552,13 @@ fn find_unique_suffix_prefix_overlap(s1: &[u8], s2: &[u8]) -> Option<usize> {
             .then_with(|| ov_b.cmp(&ov_a))
     })?;
 
+    // An overlap that is itself periodic aliases even when its shifts fall below the minimum.
+    let o = &s2[..best_ov];
     let has_periodic_alias = candidates
         .iter()
-        .any(|&(ov, mism)| ov.abs_diff(best_ov) >= 2 && mism <= best_mism + 2 && mism * 12 <= ov);
+        .any(|&(ov, mism)| ov.abs_diff(best_ov) >= 2 && mism <= best_mism + 2 && mism * 12 <= ov)
+        || (1..=best_ov >> 1)
+            .any(|p| hamming_mismatches(&o[p..], &o[..best_ov - p]) * 12 <= best_ov - p);
 
     // A purely periodic overlap is unidentifiable, and reference placement of mates inside an
     // expanded repeat is no tie-breaker: merging would fake an enclosing short allele (#18.1).
