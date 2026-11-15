@@ -20,8 +20,8 @@ pub(crate) fn locus_contig(reads: &[RawReadRecord], locus: &LocusSpec) -> Option
 
 /// Both mates mapped on the locus contig and, padded by their full length (any soft clip), at
 /// least `background_margin_bp` (flank probes are <= 64 bp plus rescue windows) from the repeat on the same side: they hold no flank-adjacent
-/// sequence, so only a pure-IRR pair could count, and the pair is skipped unless both reads are
-/// repeat-pure. Anchoring such pairs was ~70 % of classification time on +-2 kb windows.
+/// sequence, so only a pair with a repeat-pure mate could count (pure IRR, or an anchored IRR whose
+/// in-repeat mate bwa rescued beside the anchor): the pair is skipped only if neither mate is pure. Anchoring such pairs was ~70 % of classification time on +-2 kb windows.
 pub(crate) fn is_distant_background(
     (r1, r2): (&RawReadRecord, &RawReadRecord),
     locus: &LocusSpec,
@@ -63,7 +63,7 @@ pub(crate) fn is_distant_background(
         best_irr_motif_purity_with_kmers(&r.seq, locus, unit_kmers)
             .is_some_and(|(_, p)| p >= min_pur)
     };
-    !(pure(r1) && pure(r2))
+    !pure(r1) && !pure(r2)
 }
 
 #[cfg(test)]
@@ -87,7 +87,7 @@ mod tests {
     }
 
     /// Locus at 5000-5030: a pair is background only when both mates sit >= 150 + 200 bp away
-    /// on one side of it, on its contig, and are not both repeat-pure.
+    /// on one side of it, on its contig, and neither is repeat-pure.
     #[test]
     fn distant_background_rules() -> Result<(), String> {
         let locus = parse_trgt_catalog("chr1\t5000\t5030\tID=T;MOTIFS=CAG;STRUC=(CAG)n\n")
@@ -126,6 +126,12 @@ mod tests {
         assert!(
             !bg(&read(0, 1_000, &pure), &read(0, 1_300, &pure)),
             "a pure-IRR pair"
+        );
+        // bwa's mate rescue can park an in-repeat mate beside a distant anchor: an anchored IRR
+        // (reseq2 ZIC3 beyond_2x 10/85 called 10/84 while these were skipped).
+        assert!(
+            !bg(&far_l1, &read(0, 1_300, &pure)),
+            "one pure mate is an anchored IRR"
         );
         assert!(
             !is_distant_background(
