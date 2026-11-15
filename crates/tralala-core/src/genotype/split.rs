@@ -6,7 +6,10 @@
 //! calls are summed back into the parent call.
 
 use crate::catalog::{LocusSpec, parse_trgt_catalog};
-use crate::genotype::types::{CalledAllele, LocusCall, LocusRefContext, sort_coupled_alleles};
+use crate::genotype::types::{
+    CalledAllele, EvidenceCounts, LocusCall, LocusJob, LocusRefContext, sort_coupled_alleles,
+};
+use crate::repeat_mut::RepeatMutReport;
 
 /// Shortest interior literal that can flank both neighbouring tracts (two 10 bp anchors).
 const SPLIT_LITERAL_BP: usize = 20;
@@ -116,41 +119,36 @@ fn tract_part(
     })
 }
 
-/// Replaces `parent`'s alleles by the per-tract calls summed in sorted order, the literals
-/// between them; GQ is the weakest tract's. Unchanged if a tract call has another ploidy.
+/// Upper bound on GQ when two or more tracts are heterozygous: short reads rarely phase tracts
+/// across a long literal, so the sorted pairing below is a guess.
+const UNPHASED_GQ: u32 = 3;
+
+/// The parent call from per-tract calls: allele `i` of every tract summed in sorted order with
+/// the literals between them; GQ is the weakest tract's. With two or more het tracts the
+/// pairing is unphased: GQ is capped, the call is flagged low-support and each CI spans both
+/// pairings. `None` if a tract call has another ploidy.
 pub(crate) fn merge_tract_calls(
-    mut parent: LocusCall,
+    job: &LocusJob<'_>,
     tracts: &[LocusCall],
     literals: &[Vec<u8>],
-) -> LocusCall {
-    let n = parent.alleles.len();
+) -> Option<LocusCall> {
+    let n = job.ploidy;
     if tracts.is_empty() || tracts.iter().any(|t| t.alleles.len() != n) {
-        return parent;
+        return None;
     }
+    let motifs = &job.locus.motifs_ref_oriented;
     let lit_bp: u32 = literals
         .iter()
         .map(|l| u32::try_from(l.len()).unwrap_or(0))
         .sum();
     let mut alleles: Vec<CalledAllele> = (0..n)
         .map(|i| {
-            let mut a = CalledAllele {
-                repcn: 0,
-                ci_lo: 0,
-                ci_hi: 0,
-                allele_bp: lit_bp,
-                motif_counts: vec![0; parent.motifs_ref.len()],
-                branch_id: "default".to_owned(),
-                alt_seq: Some(Vec::new()),
-                purity: None,
-                somatic_sd: None,
-                cpg_meth: None,
-                spread: None,
-            };
+            let mut a = empty_allele(lit_bp, motifs.len());
             for (k, t) in tracts.iter().enumerate() {
                 add_tract_allele(
                     &mut a,
                     (&t.alleles[i], &t.motifs_ref),
-                    &parent.motifs_ref,
+                    motifs,
                     literals.get(k),
                 );
             }
@@ -158,13 +156,65 @@ pub(crate) fn merge_tract_calls(
         })
         .collect();
     sort_coupled_alleles(&mut alleles);
-    parent.alleles = alleles;
-    parent.gq = tracts.iter().map(|t| t.gq).min().unwrap_or(parent.gq);
-    parent.low_support = tracts.iter().any(|t| t.low_support);
-    parent.biallelic_ridge = false;
-    parent.sum_repcn_ci = None;
-    parent.both_alleles_ge = None;
-    parent
+    let het_tracts = tracts
+        .iter()
+        .filter(|t| t.alleles.iter().any(|a| a.repcn != t.alleles[0].repcn))
+        .count();
+    let mut gq = tracts.iter().map(|t| t.gq).min().unwrap_or(0);
+    if het_tracts >= 2 {
+        gq = gq.min(UNPHASED_GQ);
+        let lo: u32 = tracts
+            .iter()
+            .filter_map(|t| t.alleles.iter().map(|a| a.ci_lo).min())
+            .sum();
+        let hi: u32 = tracts
+            .iter()
+            .filter_map(|t| t.alleles.iter().map(|a| a.ci_hi).max())
+            .sum();
+        for a in &mut alleles {
+            (a.ci_lo, a.ci_hi) = (lo.min(a.repcn), hi.max(a.repcn));
+        }
+    }
+    let ridge = tracts.iter().any(|t| t.biallelic_ridge);
+    let mut call = job.finish_call(
+        alleles,
+        (gq, ridge),
+        RepeatMutReport::default(),
+        sum_counts(tracts),
+    );
+    call.capture_lower_bound = tracts.iter().any(|t| t.capture_lower_bound);
+    call.low_support = het_tracts >= 2 || tracts.iter().any(|t| t.low_support);
+    Some(call)
+}
+
+fn empty_allele(allele_bp: u32, n_motifs: usize) -> CalledAllele {
+    CalledAllele {
+        repcn: 0,
+        ci_lo: 0,
+        ci_hi: 0,
+        allele_bp,
+        motif_counts: vec![0; n_motifs],
+        branch_id: "default".to_owned(),
+        alt_seq: Some(Vec::new()),
+        purity: None,
+        somatic_sd: None,
+        cpg_meth: None,
+        spread: None,
+    }
+}
+
+fn sum_counts(tracts: &[LocusCall]) -> EvidenceCounts {
+    let mut c = EvidenceCounts::default();
+    for t in tracts {
+        let r = &t.read_counts;
+        c.enclosing += r.enclosing;
+        c.spanning_pairs += r.spanning_pairs;
+        c.flanking_partial += r.flanking_partial;
+        c.anchored_irr += r.anchored_irr;
+        c.paired_irr += r.paired_irr;
+        c.censored_long += r.censored_long;
+    }
+    c
 }
 
 fn add_tract_allele(
@@ -190,4 +240,46 @@ fn add_tract_allele(
         }
         _ => None,
     };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::split_at_long_literals;
+    use crate::catalog::parse_trgt_catalog;
+    use crate::genotype::types::LocusRefContext;
+
+    const LIT: &str = "CCCTGCGCCGTCCGGCCGTTCCCCGGGC";
+
+    fn split_count(body: &str) -> Result<Option<usize>, String> {
+        let flank = "ACGTTGCA".repeat(40);
+        let bed = format!(
+            "chr1\t320\t{}\tID=S;MOTIFS=GCC;STRUC=(GCC)n{LIT}(GCC)n\n",
+            320 + body.len()
+        );
+        let locus = parse_trgt_catalog(&bed)
+            .map_err(|e| e.to_string())?
+            .remove(0);
+        let window = format!("{flank}{body}{flank}");
+        let ctx = LocusRefContext::from_window(&locus, 0, window.as_bytes())
+            .map_err(|e| e.to_string())?;
+        Ok(split_at_long_literals(&locus, &ctx).map(|(parts, _)| parts.len()))
+    }
+
+    /// The literal must occur exactly once in the reference span, or the locus is not split.
+    #[test]
+    fn split_needs_the_literal_once() -> Result<(), String> {
+        let gcc = "GCC".repeat(6);
+        assert_eq!(split_count(&format!("{gcc}{LIT}{gcc}"))?, Some(2));
+        assert_eq!(
+            split_count(&format!("{gcc}{gcc}{gcc}"))?,
+            None,
+            "literal absent"
+        );
+        assert_eq!(
+            split_count(&format!("{gcc}{LIT}{LIT}{gcc}"))?,
+            None,
+            "literal twice"
+        );
+        Ok(())
+    }
 }

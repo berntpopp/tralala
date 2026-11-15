@@ -115,3 +115,39 @@ fn long_interior_literal_splits_the_locus_into_enclosable_tracts() -> TestResult
     assert!(misses.is_empty(), "split misses: {misses:?}");
     Ok(())
 }
+
+/// Both tracts het (12+16 on one haplotype, 14+13 on the other): short reads do not phase the
+/// tracts across the literal, so the sorted pairing (25/30) is a guess. The call must say so:
+/// GQ capped, low support, and each REPCI covering the true totals 27 and 28.
+#[test]
+fn het_het_tracts_are_flagged_unphased() -> TestResult {
+    let end = FLANK + REF_BODY_BP;
+    let bed = format!(
+        "chrX\t{FLANK}\t{end}\tID=SPLIT;MOTIFS=GCC;STRUC=(GCC)n{}(GCC)n\n",
+        String::from_utf8_lossy(LITERAL)
+    );
+    let locus = parse_trgt_catalog(&bed)?.remove(0);
+    let mut rng = RngStream::new(5, "SPLIT_FLANK");
+    let (left, right) = (random_seq(FLANK, &mut rng), random_seq(FLANK, &mut rng));
+    let window = [left.as_slice(), &body(12, 16), &right].concat();
+    let ref_ctx = LocusRefContext::from_window(&locus, 0, &window)?;
+    let mut rr = RngStream::new(5, "SPLIT_READS");
+    let mut reads = tile((&left, &right), &body(12, 16), "h1", &mut rr);
+    reads.extend(tile((&left, &right), &body(14, 13), "h2", &mut rr));
+    let c = genotype_locus(&locus, &ref_ctx, &reads, &GenotypeConfig::default(), None);
+    assert!(
+        c.gq <= 3 && c.low_support,
+        "gq {} low_support {}",
+        c.gq,
+        c.low_support
+    );
+    for a in &c.alleles {
+        assert!(
+            a.ci_lo <= 27 && a.ci_hi >= 28,
+            "REPCI {}-{}",
+            a.ci_lo,
+            a.ci_hi
+        );
+    }
+    Ok(())
+}

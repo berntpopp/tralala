@@ -63,3 +63,66 @@ pub(crate) fn is_distant_background(
     };
     !(pure(r1) && pure(r2))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::is_distant_background;
+    use crate::catalog::parse_trgt_catalog;
+    use crate::genotype::types::RawReadRecord;
+
+    fn read(ref_id: i32, pos0: i64, seq: &[u8]) -> RawReadRecord {
+        RawReadRecord {
+            seq: seq.to_vec(),
+            qual: vec![37; seq.len()],
+            ref_id,
+            pos0,
+            end0: pos0 + i64::try_from(seq.len()).unwrap_or(0),
+            mapq: 60,
+            cigar_ops: vec![u32::try_from(seq.len()).unwrap_or(0) << 4],
+            ..RawReadRecord::default()
+        }
+    }
+
+    /// Locus at 5000-5030: a pair is background only when both mates sit >= 150 + 200 bp away
+    /// on one side of it, on its contig, and are not both repeat-pure.
+    #[test]
+    fn distant_background_rules() -> Result<(), String> {
+        let locus = parse_trgt_catalog("chr1\t5000\t5030\tID=T;MOTIFS=CAG;STRUC=(CAG)n\n")
+            .map_err(|e| e.to_string())?
+            .remove(0);
+        let flank: Vec<u8> = (0..150_usize)
+            .map(|i| b"ACGT"[(i * 7 + (i >> 2)) % 4])
+            .collect();
+        let pure = b"CAG".repeat(50);
+        let bg = |a: &RawReadRecord, b: &RawReadRecord| {
+            is_distant_background((a, b), &locus, Some(0), None)
+        };
+        let (far_l1, far_l2) = (read(0, 1_000, &flank), read(0, 1_300, &flank));
+        assert!(bg(&far_l1, &far_l2), "both far left");
+        assert!(
+            bg(&read(0, 8_000, &flank), &read(0, 8_300, &flank)),
+            "both far right"
+        );
+        assert!(
+            !bg(&far_l1, &read(0, 8_000, &flank)),
+            "opposite sides span the locus"
+        );
+        assert!(
+            !bg(&far_l1, &read(0, 4_600, &flank)),
+            "a mate within pad + margin"
+        );
+        assert!(
+            !bg(&far_l1, &read(1, 1_300, &flank)),
+            "a mate on another contig"
+        );
+        assert!(
+            !bg(&read(0, 1_000, &pure), &read(0, 1_300, &pure)),
+            "a pure-IRR pair"
+        );
+        assert!(
+            !is_distant_background((&far_l1, &far_l2), &locus, None, None),
+            "no contig"
+        );
+        Ok(())
+    }
+}
