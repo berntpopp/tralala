@@ -259,3 +259,7 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
   - HTT loses: reseq2 0.9× 3.2 → 6.4, 1.4× 6.6 → 10.6.
   - FMR1 gray zone unchanged (9 vs R26 8).
   - Not merged: WS-2C (harsh) and the HTT cells must pass first → C2C.
+- 2026-11-15: WS-2C (harsh-read efficiency) killed, no commit. The diagnosis was falsified: missing anchors are not the driver at FRDA (anchored-IRR efficiency ~0.9; even 0.5 recovers only 1.6 of the 2.6 nats needed).
+  - The short pull comes from spanning pairs: across the 18 c2b_regress slices, true locus-crossing fragments are 605 vs 496 predicted (+22 %), fragment-start density is 0.060 vs 0.051/bp centre vs haplotype ends, and ~15 % of fragments are unmarked duplicate families.
+  - LL at FRDA: 64 −357.27, 66 −357.30, 100 −363.09.
+  - R26's higher harsh calls came from a spurious upward push. → sim-realism questions sent (haplotype edge truncation vs the caller's depth window, unmarked PCR duplicates, real-data check).
