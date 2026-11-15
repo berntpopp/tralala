@@ -47,7 +47,29 @@ fn make_base_tr_call(id: &str, pos_1based: u64) -> LocusCall {
             enclosing: 24,
             ..EvidenceCounts::default()
         },
+        low_support: false,
     }
+}
+
+#[test]
+fn low_support_second_allele_sets_filter() -> TestResult {
+    let mut call = make_base_tr_call("HTT", 3_074_877);
+    call.gq = 3;
+    call.low_support = true;
+    let mut vcf_buf = Vec::new();
+    write_vcf(
+        &mut vcf_buf,
+        "S1",
+        &[("chr1".to_owned(), 250_000_000)],
+        &[call],
+    )?;
+    let vcf_s = String::from_utf8(vcf_buf)?;
+    assert!(vcf_s.contains("##FILTER=<ID=LowSupport,"));
+    assert_eq!(
+        non_header_lines(&vcf_s)[0].split('\t').nth(6),
+        Some("LowGQ;LowSupport")
+    );
+    Ok(())
 }
 
 fn non_header_lines(vcf: &str) -> Vec<&str> {

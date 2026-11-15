@@ -62,12 +62,16 @@ fn build_window(seed: u64) -> Result<Window, Box<dyn std::error::Error>> {
     })
 }
 
-/// Illumina-like 3' degradation: error rising toward the sequenced 3' end, plus a quarter of
-/// reads with a 15–50 bp low-quality tail (Q2–Q11, 15% substitutions). Reverse-strand reads
-/// store the sequenced 3' end at index 0.
-fn degrade_3prime(rec: &mut RawReadRecord, rng: &mut RngStream) {
+/// Bad-tail model: (fraction of reads with a 15–50 bp Q2–Q11 tail, substitution rate in it).
+type TailModel = (f64, f64);
+const MILD: TailModel = (0.25, 0.15);
+const HARSH: TailModel = (0.7, 0.3);
+
+/// Illumina-like 3' degradation: error rising toward the sequenced 3' end, plus a fraction of
+/// reads with a low-quality tail. Reverse-strand reads store the sequenced 3' end at index 0.
+fn degrade_3prime(rec: &mut RawReadRecord, rng: &mut RngStream, model: TailModel) {
     let n = rec.seq.len();
-    let tail = if rng.unit_f64() < 0.25 {
+    let tail = if rng.unit_f64() < model.0 {
         15 + usize::try_from(rng.below(36)).unwrap_or(0)
     } else {
         0
@@ -75,7 +79,7 @@ fn degrade_3prime(rec: &mut RawReadRecord, rng: &mut RngStream) {
     for i in 0..n {
         let from3 = if rec.flag & 0x10 != 0 { i } else { n - 1 - i };
         let (p_err, qual) = if from3 < tail {
-            (0.15, 2 + u8::try_from(rng.below(10)).unwrap_or(0))
+            (model.1, 2 + u8::try_from(rng.below(10)).unwrap_or(0))
         } else {
             #[expect(clippy::cast_precision_loss, reason = "read offsets are < 2^53")]
             let p = 0.001 + 0.02 * (-(from3 as f64) / 15.0).exp();
@@ -204,16 +208,19 @@ fn cases() -> Vec<Case> {
         .collect()
 }
 
-/// Returns (called short allele, called long allele) for one case.
-fn call_case(case: &Case, perturb: bool) -> Result<(u32, u32), Box<dyn std::error::Error>> {
+/// Returns (called short allele, called long allele, `low_support`) for one case.
+fn call_case(
+    case: &Case,
+    perturb: Option<TailModel>,
+) -> Result<(u32, u32, bool), Box<dyn std::error::Error>> {
     let win = build_window(case.seed)?;
     let mut rng = RngStream::new(case.seed, "3P_READS");
     let mut reads = tile(&win, case.truth.0, "h1", &mut rng);
     reads.extend(tile(&win, case.truth.1, "h2", &mut rng));
-    if perturb {
+    if let Some(model) = perturb {
         let mut err_rng = RngStream::new(case.seed, "3P_ERRORS");
         for r in &mut reads {
-            degrade_3prime(r, &mut err_rng);
+            degrade_3prime(r, &mut err_rng, model);
         }
     }
     let call = genotype_locus(
@@ -228,37 +235,52 @@ fn call_case(case: &Case, perturb: bool) -> Result<(u32, u32), Box<dyn std::erro
     Ok((
         got.first().copied().unwrap_or(0),
         got.last().copied().unwrap_or(0),
+        call.low_support,
     ))
 }
 
-/// Scores (exact normal/intermediate, beyond-read-length within 10%, misses) over the panel.
-fn score(perturb: bool) -> Result<(usize, usize, Vec<String>), Box<dyn std::error::Error>> {
-    let (mut exact, mut long_ok, mut misses) = (0, 0, Vec::new());
+#[derive(Default)]
+struct Score {
+    exact: usize,
+    long_ok: usize,
+    misses: Vec<String>,
+    flagged_misses: usize,
+    flagged_hits: usize,
+}
+
+/// Scores the panel: exact normal/intermediate, beyond-read-length within 10%, `LowSupport`.
+fn score(perturb: Option<TailModel>) -> Result<Score, Box<dyn std::error::Error>> {
+    let mut sc = Score::default();
     for case in cases() {
-        let got = call_case(&case, perturb)?;
+        let (lo, hi, low_support) = call_case(&case, perturb)?;
         let t = (u32::try_from(case.truth.0)?, u32::try_from(case.truth.1)?);
         let is_long = case.truth.1 * 3 > READ_LEN;
         let hit = if is_long {
-            got.0 == t.0 && got.1.abs_diff(t.1) * 10 <= t.1
+            lo == t.0 && hi.abs_diff(t.1) * 10 <= t.1
         } else {
-            got == t
+            (lo, hi) == t
         };
-        if !hit {
-            misses.push(format!("truth={t:?} got={got:?}"));
-        } else if is_long {
-            long_ok += 1;
+        if hit {
+            sc.flagged_hits += usize::from(low_support);
+            *(if is_long {
+                &mut sc.long_ok
+            } else {
+                &mut sc.exact
+            }) += 1;
         } else {
-            exact += 1;
+            sc.misses.push(format!("truth={t:?} got={:?}", (lo, hi)));
+            sc.flagged_misses += usize::from(low_support);
         }
     }
-    Ok((exact, long_ok, misses))
+    Ok(sc)
 }
 
 #[test]
 fn three_prime_errors_keep_true_genotype() -> TestResult {
     // v0.1.0 (hard floor): 22/26 exact, 8/8 long; every miss a homozygote with a spurious
     // longer second allele at GQ 4-7.
-    let (exact, long_ok, misses) = score(true)?;
+    let sc = score(Some(MILD))?;
+    let (exact, long_ok, misses) = (sc.exact, sc.long_ok, &sc.misses);
     assert!(
         exact >= 25 && long_ok >= 8,
         "exact {exact}/26, long {long_ok}/8: {misses:?}"
@@ -268,10 +290,25 @@ fn three_prime_errors_keep_true_genotype() -> TestResult {
 
 #[test]
 fn clean_reads_control() -> TestResult {
-    let (exact, long_ok, misses) = score(false)?;
+    let sc = score(None)?;
+    let (exact, long_ok, misses) = (sc.exact, sc.long_ok, &sc.misses);
     assert!(
         exact >= 26 && long_ok >= 8,
         "exact {exact}/26, long {long_ok}/8: {misses:?}"
+    );
+    assert_eq!(sc.flagged_hits, 0, "clean calls flagged LowSupport");
+    Ok(())
+}
+
+/// Harsh tails leave a few spurious second alleles at GQ <= 5 with no enclosing or IRR read
+/// behind them; those must carry `FILTER=LowSupport` (design §4.5).
+#[test]
+fn harsh_three_prime_misses_are_flagged_low_support() -> TestResult {
+    let sc = score(Some(HARSH))?;
+    assert!(
+        sc.flagged_misses >= 1,
+        "no flagged miss among {:?}",
+        sc.misses
     );
     Ok(())
 }

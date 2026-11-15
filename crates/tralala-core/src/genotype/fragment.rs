@@ -70,6 +70,16 @@ pub(crate) struct ClassifiedFragments {
 }
 
 impl ClassifiedFragments {
+    /// Whether any enclosing read (within one-unit stutter) or anchored `IRR` supports `repcn`.
+    #[must_use]
+    pub(crate) fn supports_units(&self, repcn: u32) -> bool {
+        !self.anchored_irrs.is_empty()
+            || self
+                .enclosing
+                .iter()
+                .any(|e| e.best_decomp.repcn.abs_diff(repcn) <= 1)
+    }
+
     /// Total count of local flank-associated fragments `N_local` (`Opus C1`).
     #[inline]
     #[must_use]
