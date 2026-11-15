@@ -481,6 +481,10 @@ fn solve_two_stage_posterior(
         &map_pts,
         &coarse_post.order_marginals,
     );
+    // A dense coarse grid often gains no points: the fine pass would repeat it exactly.
+    if fine_sets == coarse_sets {
+        return (coarse_tbl, coarse_post);
+    }
     let fine_tbl = build_model_tables(&fine_sets, branches, frags, profile, (alloc, ref_bp));
     let post = solve_by_ploidy(ploidy, &fine_tbl);
     (fine_tbl, post)
