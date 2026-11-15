@@ -546,7 +546,7 @@ fn single_outlier_long_read_does_not_become_an_allele() -> TestResult {
 
 #[test]
 fn impure_spanning_slices_are_not_counted_as_repeat_alleles() -> TestResult {
-    // Spanning reads whose slice is not the repeat (chimeras, mis-anchors) must not form or
+    // Spanning reads whose slice is not the repeat (chimeras, misplaced anchors) must not form or
     // shift an allele (design §4.6.2 purity gate).
     let specs = parse_trgt_catalog("chr4\t3000\t3090\tID=HTT_JUNK;MOTIFS=CAG;STRUC=(CAG)n\n")?;
     let win = build_long_window(specs[0].clone(), &b"CAG".repeat(30), 6_666)?;

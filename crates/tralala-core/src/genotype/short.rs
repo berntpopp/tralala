@@ -20,7 +20,7 @@ const GAMMA_POISSON_PHI: f64 = 0.04;
 const IRR_BG_EPS0: f64 = 0.05;
 const MIN_ANCHOR_BP: usize = 10;
 /// Soft floor on alleles shorter than a read's observed repeat bases (design §4.5 D1): a
-/// mis-anchored far flank (Illumina 3' errors) must not rule the true allele out.
+/// wrongly anchored far flank (Illumina 3' errors) must not rule the true allele out.
 const SHORT_FLOOR_EPS: f64 = 0.05;
 
 /// Allocated external `PairedIrr` counts and capture efficiency for one locus (`Opus C5, M3`).
