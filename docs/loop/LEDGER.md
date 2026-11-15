@@ -224,3 +224,5 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
   - Edge sweep (the tuning set): 1.0× mean |err| native 3.46 → 2.14 (EH 1.71), reseq2 4.74 → 3.03 (EH 2.03); ≥ 1.2× 4.38 → 4.03; five ≥ 1.1× cells worse by > .5 (SCA3 native 1.4× consistent).
   - fullrun exact 21 → 24/51.
   - Overfit risk (chance floor tuned on the scoring set) → fresh-seed edge sweep, held-out gate 1 and status flips requested before merge; independent review running.
+- 2026-11-15: HTT 13/40 full-catalogue "misses" are not a sinks/catalogue effect (sim correction: the R25s baseline was missing); all arms call al 24/44 vs truth 24/51, the read-length-edge undercall.
+  - Out-of-sample check of WS-2B candidate 64eeba6 on these slices (not used for tuning): hg38 60x AL 132 → 153 (exact), 30x 132 → 150 (−1 unit), 15x unchanged (93, LowSupport); single = full catalogue.
