@@ -7,6 +7,7 @@ use crate::genotype::fragment::{
 use crate::genotype::params::ShortModelParams;
 use crate::genotype::short_grid::ActiveBranch;
 use crate::genotype::types::PcrMode;
+use crate::genotype::weak_anchor::weighted_irr_mass;
 use crate::num::{f64_to_u32_clamped, u32_to_f64, usize_to_f64};
 
 pub(super) fn frd_background_rate(mapq: u8, profile: &SampleProfile) -> f64 {
@@ -137,19 +138,7 @@ pub(super) fn anchored_irr_point_rate(
     if !branch.matches_motif(&f.canonical_motif) {
         return p.motif_mismatch_rate;
     }
-    let anchor_pad = u32::try_from(p.min_anchor_bp.saturating_sub(1)).unwrap_or(9);
-    let lo = (f.anchor_dist_bp.saturating_add(f.irr_repeat_bp)) as usize;
-    let reach = f
-        .anchor_dist_bp
-        .saturating_add(len_bp)
-        .saturating_add(anchor_pad) as usize;
-    // Within the slack the read only fits via repeat-like flank bases, whatever the length.
-    let hi = reach.max(if reach >= lo {
-        lo + anchor_pad as usize
-    } else {
-        0
-    });
-    let mass = profile.insert_mass_range(lo, hi);
+    let mass = weighted_irr_mass(f, len_bp as usize, profile);
     2.0 * profile.rho * profile.gc_ratio * mass
 }
 

@@ -16,6 +16,7 @@ use crate::genotype::params::ShortModelParams;
 use crate::genotype::short::AllocatedIrrEvidence;
 use crate::genotype::types::{EvidenceCounts, LocusRefContext, RawReadRecord};
 use crate::genotype::unit_kmers::{UnitKmers, locus_has_multi_or_long_units};
+use crate::genotype::weak_anchor::irr_mate_end_llrs;
 use crate::num::{f64_to_u32_clamped, u32_to_f64, usize_to_f64};
 
 type CasavaCoord = (u32, u32, i64, i64);
@@ -60,9 +61,11 @@ pub(crate) struct FlankingPartialFrag {
 #[derive(Debug, Clone)]
 pub(crate) struct AnchoredIrrFrag {
     pub(crate) anchor_dist_bp: u32,
-    /// Bp of the IRR mate explained by the repeat (`purity × length`): a read with ~12 bp of
-    /// unanchorable flank still fits an allele shorter than the read.
-    pub(crate) irr_repeat_bp: u32,
+    /// Length of the in-repeat mate.
+    pub(crate) read_len: u32,
+    /// Per candidate strand, [`end_flank_llrs`](crate::genotype::weak_anchor::end_flank_llrs) of its ends next to and away from the anchored
+    /// mate's flank.
+    pub(crate) end_llrs: Vec<(Vec<f64>, Vec<f64>)>,
     pub(crate) anchor_mapq: u8,
     pub(crate) canonical_motif: Vec<u8>,
 }
@@ -427,16 +430,17 @@ fn try_anchored_irr_direction(
     }
     let start_i = i64::try_from(env.locus.start0).unwrap_or(0);
     let end_i = i64::try_from(env.locus.end).unwrap_or(0);
-    let d_f = if let Some((u_l, _)) = left_side_anchor(anc_r, anc_h, env) {
-        u32::try_from((start_i - u_l).max(0)).unwrap_or(0)
+    let (d_f, left) = if let Some((u_l, _)) = left_side_anchor(anc_r, anc_h, env) {
+        (u32::try_from((start_i - u_l).max(0)).unwrap_or(0), true)
     } else if let Some((u_r, _)) = right_side_anchor(anc_r, anc_h, env) {
-        u32::try_from((u_r - end_i).max(0)).unwrap_or(0)
+        (u32::try_from((u_r - end_i).max(0)).unwrap_or(0), false)
     } else {
         return None;
     };
     Some(AnchoredIrrFrag {
         anchor_dist_bp: d_f,
-        irr_repeat_bp: f64_to_u32_clamped((pur * usize_to_f64(irr_r.seq.len())).floor()),
+        read_len: u32::try_from(irr_r.seq.len()).unwrap_or(u32::MAX),
+        end_llrs: irr_mate_end_llrs(irr_r, left, (env.locus, env.ref_ctx), &env.p),
         anchor_mapq: if anc_r.is_unmapped() {
             env.p.unmapped_mapq
         } else {

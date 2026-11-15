@@ -21,6 +21,7 @@ mod short_rates;
 mod split;
 pub mod types;
 mod unit_kmers;
+mod weak_anchor;
 
 use std::collections::{BTreeMap, BTreeSet};
 

@@ -207,6 +207,15 @@ pub struct ShortModelParams {
     /// Most refine passes splitting a pooled shared motif across loci (`8`); stops early once
     /// the allocation repeats. `1` is the old single refine step.
     pub shared_pool_max_iters: u32,
+    // --- Weak anchors ------------------------------------------------------------------------
+    /// Floor on the per-base error when an in-repeat mate's end is read as a < `min_anchor_bp`
+    /// flank piece rather than repeat (`0.01`; base qualities above it are used as they are).
+    pub weak_anchor_base_err: f64,
+    /// Floor on the chance that a non-flank base at a read end is off the repeat period and
+    /// still matches the flank (`0.03`; `error / 3` from quality when larger). A k bp exact
+    /// flank piece off the period outweighs chance by `chance^-k` (`0.25`: a random base,
+    /// 4^-k; sweep: 0.25 under-weights real pieces, `error / 3` alone over-weights 3' errors).
+    pub weak_anchor_chance_base: f64,
 }
 
 impl Default for ShortModelParams {
@@ -300,6 +309,8 @@ impl Default for ShortModelParams {
             refine_mode_min_mass: 0.01,
             refine_final_radius: 3,
             shared_pool_max_iters: 8,
+            weak_anchor_base_err: 0.01,
+            weak_anchor_chance_base: 0.03,
         }
     }
 }
@@ -316,7 +327,7 @@ impl ShortModelParams {
     }
 
     /// Fields that are probabilities or purities, by name.
-    fn probabilities(&self) -> [(&'static str, f64); 33] {
+    fn probabilities(&self) -> [(&'static str, f64); 35] {
         [
             ("boundary_probe_max_err", self.boundary_probe_max_err),
             (
@@ -357,6 +368,8 @@ impl ShortModelParams {
             ("pair_irr_min_purity_kmers", self.pair_irr_min_purity_kmers),
             ("overflow_gap_min_purity", self.overflow_gap_min_purity),
             ("refine_mode_min_mass", self.refine_mode_min_mass),
+            ("weak_anchor_base_err", self.weak_anchor_base_err),
+            ("weak_anchor_chance_base", self.weak_anchor_chance_base),
         ]
     }
 
@@ -403,6 +416,10 @@ impl ShortModelParams {
             ),
             ("min_anchor_bp > 0", self.min_anchor_bp > 0),
             ("shared_pool_max_iters > 0", self.shared_pool_max_iters > 0),
+            (
+                "weak_anchor_base_err, weak_anchor_chance_base > 0",
+                self.weak_anchor_base_err > 0.0 && self.weak_anchor_chance_base > 0.0,
+            ),
             ("max_short_templates > 0", self.max_short_templates > 0),
             (
                 "grid_tail_steps > 0",
