@@ -3,7 +3,7 @@
 //! # Quick Example
 //!
 //! ```
-//! use tralala_core::seq::{BitSeq, canonical_motif};
+//! use tralala_core::seq::{PackedRead256, canonical_motif};
 //! use tralala_core::simd::locate_flank_anchors;
 //!
 //! assert_eq!(canonical_motif(b"CTGCTG"), b"AGC");
@@ -12,8 +12,9 @@
 //! let anchors = locate_flank_anchors(read, b"ACGTACGTACGT", b"TTGCATGCATGCA", 0.10);
 //! assert_eq!(anchors.repeat_slice(read), Some(&b"AAAGGGAAAGGGAAGGT"[..]));
 //!
-//! let packed = BitSeq::from_bases(b"CAGCAGCAGCAGCAG");
+//! let packed = PackedRead256::from_bases(b"CAGCAGCAGCAGCAG")?;
 //! assert!((packed.period_purity(3) - 1.0).abs() < 1e-12);
+//! # Ok::<(), tralala_core::error::CoreError>(())
 //! ```
 
 #![forbid(unsafe_code)]

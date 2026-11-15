@@ -14,7 +14,7 @@ use tralala_io::bam::{
 };
 use tralala_io::bgzf::{DEFAULT_BGZF_WRITE_CHUNK, write_bgzf_stream};
 use tralala_io::fasta::IndexedFasta;
-use tralala_io::fastq::{FastqReader, KmerBaitFilter, PairedFastqReader};
+use tralala_io::fastq::{FastqReader, PairedFastqReader};
 
 fn has_samtools() -> bool {
     Command::new("samtools")
@@ -244,13 +244,17 @@ fn paired_and_single_fastq_disk_files_handle_multimember_gz_and_errors() -> Resu
     }
     drop((f1, f2));
 
-    let bait = KmerBaitFilter::from_sequences(15, &[b"CAGCAGCAGCAGCAGCAG"])?;
-    assert!(bait.num_kmers() > 0);
+    let is_cag = |seq: &[u8]| seq.starts_with(b"CAGCAGCAG");
     let mut paired = PairedFastqReader::open(&r1_path, &r2_path)?;
-    let hits = paired.bait_pairs(|v1, v2| bait.matches(v1.seq) || bait.matches(v2.seq))?;
+    let mut hits = Vec::new();
+    while let Some((v1, v2)) = paired.next_pair()? {
+        if is_cag(v2.seq) {
+            hits.push((v1.qname.to_vec(), v2.seq.to_vec()));
+        }
+    }
     assert_eq!(hits.len(), 1);
-    assert_eq!(hits[0].0.qname, b"pair_37");
-    assert_eq!(hits[0].1.seq, b"CAGCAGCAGCAGCAGCAGCAGCAGCAGCAG");
+    assert_eq!(hits[0].0, b"pair_37");
+    assert_eq!(hits[0].1, b"CAGCAGCAGCAGCAGCAGCAGCAGCAGCAG");
 
     let bad1 = dir.join("bad1.fq");
     let bad2 = dir.join("bad2.fq");
@@ -259,9 +263,14 @@ fn paired_and_single_fastq_disk_files_handle_multimember_gz_and_errors() -> Resu
     let mut bad_paired = PairedFastqReader::open(&bad1, &bad2)?;
     assert!(bad_paired.next_pair().is_err());
 
-    let single_hits = FastqReader::open(&r2_path)?.bait_records(|v| bait.matches(v.seq))?;
-    assert_eq!(single_hits.len(), 1);
-    assert_eq!(single_hits[0].qname, b"pair_37");
+    let mut single = FastqReader::open(&r2_path)?;
+    let mut single_hits = Vec::new();
+    while let Some(v) = single.next_record()? {
+        if is_cag(v.seq) {
+            single_hits.push(v.qname.to_vec());
+        }
+    }
+    assert_eq!(single_hits, [b"pair_37".to_vec()]);
 
     let _ = std::fs::remove_dir_all(&dir);
     Ok(())

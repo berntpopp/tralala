@@ -5,7 +5,6 @@ mod base_dp_graph;
 pub mod consensus;
 pub mod decomposer;
 pub mod frameshift;
-mod frameshift_index;
 mod motif_switch;
 pub mod unit_viterbi;
 mod unit_viterbi_ext;
@@ -16,7 +15,7 @@ pub(crate) use decomposer::decompose_slice_with_spans;
 pub use decomposer::{
     DecompScratch, decompose_slice, decompose_slice_for_branch, decompose_slice_with_branches,
 };
-pub use frameshift::{FrameshiftCall, FrameshiftConfig, FrameshiftFragment, FrameshiftIndex};
+pub use frameshift::FrameshiftCall;
 pub(crate) use variant_scan::UnitSpanRecord;
 
 use crate::seq::{base_to_2bit, normalize_base, revcomp_bytes};
@@ -30,8 +29,6 @@ pub struct DetectedVariant {
     pub segment_id: String,
     /// 1-based unit position within the segment.
     pub unit_index_1based: u32,
-    /// Wild-type unit symbol prior to applying the variant edits.
-    pub wild_type_symbol: String,
     /// Net length delta in bp (`+1` for `dupC`).
     pub net_len: i32,
     /// Whether this variant is classified as pathogenic / likely pathogenic.

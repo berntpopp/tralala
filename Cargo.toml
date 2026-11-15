@@ -10,9 +10,6 @@ license = "MIT OR Apache-2.0"
 repository = "https://github.com/berntpopp/tralala"
 publish = false
 
-[workspace.metadata.cargo-shear]
-ignored = ["toml"]
-
 [workspace.dependencies]
 flate2 = { version = "1.1", default-features = false, features = ["zlib-rs"] }
 lexopt = "0.3"
@@ -21,14 +18,11 @@ noodles-fasta = "0.68"
 noodles-sam = "0.93"
 noodles-bam = "0.98"
 noodles-core = "0.21"
-rand_chacha = { version = "0.10", default-features = false }
 rayon = "1.12"
 rustc-hash = "2.1"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = { version = "1.0", features = ["float_roundtrip"] }
-sha2 = "0.11"
 thiserror = "2.0"
-toml = "1.2"
 tralala-core = { path = "crates/tralala-core" }
 tralala-io = { path = "crates/tralala-io" }
 

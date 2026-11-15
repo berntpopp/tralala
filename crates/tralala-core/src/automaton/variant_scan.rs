@@ -72,10 +72,6 @@ fn match_variant_on_span(
     span: &UnitSpanRecord,
     obs_seq: &[u8],
 ) -> Option<(DetectedVariant, u32)> {
-    let assigned_sym = units
-        .get(usize::from(span.local_unit_idx))
-        .map(|u| u.symbol.as_str());
-
     for var in &locus.variants {
         if var.segment != seg_id {
             continue;
@@ -85,7 +81,7 @@ fn match_variant_on_span(
         {
             continue;
         }
-        // Check the assigned wild-type unit first, then any other allowed unit in the segment.
+        // Try every allowed unit of the segment, in declaration order.
         for u_def in units {
             if !var.allowed_units.iter().any(|a| a == &u_def.symbol) {
                 continue;
@@ -103,11 +99,9 @@ fn match_variant_on_span(
                     variant_id: var.id.clone(),
                     segment_id: seg_id.to_owned(),
                     unit_index_1based: span.unit_ord_1based,
-                    wild_type_symbol: u_def.symbol.clone(),
                     net_len: var.net_len,
                     is_pathogenic,
                 };
-                let _ = assigned_sym;
                 return Some((det, u32::from(span.edits)));
             }
         }

@@ -166,51 +166,6 @@ fn period_purity_planes(lo: &[u64], hi: &[u64], mask: &[u64], len: usize, period
     }
 }
 
-/// Heap-backed dual-bitplane DNA sequence of arbitrary length.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct BitSeq {
-    lo: Vec<u64>,
-    hi: Vec<u64>,
-    valid_mask: Vec<u64>,
-    len: usize,
-}
-
-impl BitSeq {
-    /// Encodes unambiguous `ACGTU` bases into dual bitplanes.
-    #[must_use]
-    pub fn from_bases(seq: &[u8]) -> Self {
-        let words = (seq.len() + 63) >> 6;
-        let mut lo = vec![0_u64; words];
-        let mut hi = vec![0_u64; words];
-        let mut valid_mask = vec![0_u64; words];
-        encode_planes(seq, &mut lo, &mut hi, &mut valid_mask);
-        Self {
-            lo,
-            hi,
-            valid_mask,
-            len: seq.len(),
-        }
-    }
-
-    /// Number of encoded bases.
-    #[must_use]
-    pub const fn len(&self) -> usize {
-        self.len
-    }
-
-    /// Returns `true` if `len == 0`.
-    #[must_use]
-    pub const fn is_empty(&self) -> bool {
-        self.len == 0
-    }
-
-    /// Fraction of valid `(i, i + period)` base pairs that match in `O(words)` ALU ops.
-    #[must_use]
-    pub fn period_purity(&self, period: usize) -> f64 {
-        period_purity_planes(&self.lo, &self.hi, &self.valid_mask, self.len, period)
-    }
-}
-
 /// Zero-allocation stack-resident dual-bitplane DNA sequence for reads `<= 256 bp`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PackedRead256 {
