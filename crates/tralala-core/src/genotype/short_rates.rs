@@ -138,8 +138,36 @@ pub(super) fn anchored_irr_point_rate(
     if !branch.matches_motif(&f.canonical_motif) {
         return p.motif_mismatch_rate;
     }
-    let mass = weighted_irr_mass(f, len_bp as usize, profile);
+    // Multi-segment loci need segment-aware placement: their body reads as flank (WS-2D).
+    let mass = if branch.single_segment {
+        weighted_irr_mass(f, len_bp as usize, profile)
+    } else {
+        purity_window_irr_mass(f, len_bp, p, profile)
+    };
     2.0 * profile.rho * profile.gc_ratio * mass
+}
+
+/// Pre-WS-2B placement: insert mass from `anchor + purity × length` up to the allele end plus
+/// `min_anchor_bp - 1` bp of slack, flat within the slack.
+fn purity_window_irr_mass(
+    f: &AnchoredIrrFrag,
+    len_bp: u32,
+    p: &ShortModelParams,
+    profile: &SampleProfile,
+) -> f64 {
+    let anchor_pad = u32::try_from(p.min_anchor_bp.saturating_sub(1)).unwrap_or(9);
+    let lo = (f.anchor_dist_bp.saturating_add(f.irr_repeat_bp)) as usize;
+    let reach = f
+        .anchor_dist_bp
+        .saturating_add(len_bp)
+        .saturating_add(anchor_pad) as usize;
+    // Within the slack the read only fits via repeat-like flank bases, whatever the length.
+    let hi = reach.max(if reach >= lo {
+        lo + anchor_pad as usize
+    } else {
+        0
+    });
+    profile.insert_mass_range(lo, hi)
 }
 
 pub(super) fn integrated_local_rate(len_bp: u32, unit_bp: u32, profile: &SampleProfile) -> f64 {

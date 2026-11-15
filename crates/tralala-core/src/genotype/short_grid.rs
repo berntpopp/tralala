@@ -34,6 +34,9 @@ pub(crate) struct ActiveBranch {
     pub(crate) canonical_motifs: Vec<Vec<u8>>,
     pub(crate) unit_seqs: Vec<Vec<u8>>,
     pub(crate) unit_kmers: UnitKmers,
+    /// Counted structure is one repeat segment (interruptions allowed): anchored `IRR`s use
+    /// the weak-anchor weights; multi-segment loci need segment-aware placement.
+    pub(crate) single_segment: bool,
 }
 
 impl ActiveBranch {
@@ -274,6 +277,7 @@ fn compile_catalog_branch(
         canonical_motifs: acc.canon_set.into_iter().collect(),
         unit_seqs: acc.unit_seqs,
         unit_kmers,
+        single_segment: matches!(branch.segments.as_slice(), [CompiledSegment::Repeat { .. }]),
     };
     if mixed {
         calibrate_mixed_unit_branch(&mut active, b_idx, frags);
@@ -360,6 +364,7 @@ pub(crate) fn select_active_branches(
                 canonical_motifs: vec![nm.clone()],
                 unit_seqs: vec![nm],
                 unit_kmers,
+                single_segment: true,
             });
         }
     }
