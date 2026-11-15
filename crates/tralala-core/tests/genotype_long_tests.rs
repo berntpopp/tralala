@@ -604,3 +604,32 @@ fn error_free_hifi_het_one_unit_apart_is_not_collapsed() -> TestResult {
     assert_eq!(got, vec![13, 14], "gq {}", call.gq);
     Ok(())
 }
+
+#[test]
+fn error_free_hifi_unbalanced_and_longer_one_unit_hets_are_called() -> TestResult {
+    // gate4-clean at L5: DM1 13/14 with 17/12 spanning reads and EP400 29/30 with 18/18
+    // were still homozygous: the HiFi read sd (0.45 base) made exact 1-unit clusters overlap.
+    // Real HG002 Revio reads hit the exact unit count ~87-90% of the time (sd ~0.3).
+    for (units, (n_lo, n_hi)) in [(13_usize, (17, 12)), (29, (18, 18))] {
+        let specs = parse_trgt_catalog("chr19\t3000\t3039\tID=H1;MOTIFS=CTG;STRUC=(CTG)n\n")?;
+        let win = build_long_window(specs[0].clone(), &b"CTG".repeat(13), 4_242)?;
+        let mut reads = deep_spanning_reads(&win, n_lo, units);
+        reads.extend(
+            deep_spanning_reads(&win, n_hi, units + 1)
+                .into_iter()
+                .map(|mut r| {
+                    r.qname.push(b'b');
+                    r
+                }),
+        );
+        let cfg = GenotypeConfig {
+            tech: TechMode::HiFi,
+            ..GenotypeConfig::default()
+        };
+        let call = genotype_locus(&win.locus, &win.ref_ctx, &reads, &cfg, None);
+        let got: Vec<u32> = call.alleles.iter().map(|a| a.repcn).collect();
+        let want = vec![u32::try_from(units)?, u32::try_from(units + 1)?];
+        assert_eq!(got, want, "{units}: gq {}", call.gq);
+    }
+    Ok(())
+}
