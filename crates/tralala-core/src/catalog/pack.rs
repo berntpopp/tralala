@@ -369,6 +369,7 @@ fn clinical_spec(pack: &RawPack) -> ClinicalSpec {
             })
             .collect(),
         zygosity_rule: ranges.and_then(|r| r.zygosity_rule.clone()),
+        risk_zygosity_rule: ranges.and_then(|r| r.risk_zygosity_rule.clone()),
     }
 }
 

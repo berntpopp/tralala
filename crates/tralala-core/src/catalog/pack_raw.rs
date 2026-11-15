@@ -72,6 +72,9 @@ pub(crate) struct RawRanges {
     #[serde(default)]
     pub bands: Vec<crate::clinical::Band>,
     pub zygosity_rule: Option<String>,
+    /// Rule for `risk` / `reduced_penetrance` bands when it differs from `zygosity_rule`
+    /// (GLS: biallelic deficiency, but a single highly expanded allele is a dominant risk).
+    pub risk_zygosity_rule: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
