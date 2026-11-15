@@ -300,8 +300,10 @@ fn refine_shared_locus_weight(
         .map(|a| prof.expected_excess_span(a.allele_bp))
         .sum();
     let updated = (prof.gc_ratio * prof.rho * eta * excess_sum).max(0.25);
+    // #40: keep the locus's anchored-IRR motif proportions; only the total load is refined.
+    let anchored: f64 = wmap.values().sum();
     for val in wmap.values_mut() {
-        *val = updated;
+        *val *= updated / anchored;
     }
     wmap
 }
