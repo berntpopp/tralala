@@ -3,13 +3,12 @@
 use std::collections::BTreeMap;
 
 use crate::catalog::LocusSpec;
+use crate::genotype::insert_kde::adaptive_kde;
 use crate::genotype::types::{
     AssayMode, GenotypeConfig, LocusRefContext, PcrMode, RawReadRecord, TechMode,
 };
 use crate::num::{i64_to_f64, u32_to_f64, u64_to_f64, usize_to_f64};
 
-const INSERT_SMOOTH_SIGMA: f64 = 6.0;
-const INSERT_SMOOTH_RADIUS: isize = 36;
 const INSERT_PMF_FLOOR: f64 = 1e-7;
 const DEFAULT_MAX_INSERT: usize = 1_200;
 const HARD_MAX_INSERT: usize = 5_000;
@@ -231,24 +230,7 @@ fn smooth_and_index_insert_pmf(
             *slot = (-0.5 * z * z).exp() + INSERT_PMF_FLOOR;
         }
     } else {
-        let mut kernel = [0.0_f64; (2 * INSERT_SMOOTH_RADIUS + 1) as usize];
-        for (idx, d) in (-INSERT_SMOOTH_RADIUS..=INSERT_SMOOTH_RADIUS).enumerate() {
-            #[expect(clippy::cast_precision_loss, reason = "|d| <= 36")]
-            let df = d as f64;
-            let z = df / INSERT_SMOOTH_SIGMA;
-            kernel[idx] = (-0.5 * z * z).exp();
-        }
-        for (x, &w) in raw_hist.iter().enumerate().take(max_ins + 1).skip(1) {
-            if w <= 0.0 {
-                continue;
-            }
-            for (k_i, d) in (-INSERT_SMOOTH_RADIUS..=INSERT_SMOOTH_RADIUS).enumerate() {
-                let target = x.checked_add_signed(d).unwrap_or(0);
-                if (1..=max_ins).contains(&target) {
-                    pmf[target] += w * kernel[k_i];
-                }
-            }
-        }
+        pmf = adaptive_kde(raw_hist, max_ins);
         for slot in pmf.iter_mut().skip(1) {
             *slot += raw_sum * INSERT_PMF_FLOOR;
         }
@@ -609,5 +591,27 @@ impl SampleProfile {
         let tail_prob = (self.cdf[self.max_insert] - self.cdf[m1]).max(0.0);
         let tail_mom = (self.first_moment[self.max_insert] - self.first_moment[m1]).max(0.0);
         (tail_mom - usize_to_f64(m1) * tail_prob).max(0.0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::smooth_and_index_insert_pmf;
+
+    /// A sparse insert tail (lone fragments at 800–967 bp, as in real WGS profiles) must smooth
+    /// to a density: with 6 bp spikes a 42 bp allele shift moved one fragment's rate 30,000x
+    /// and outvoted 19 enclosing reads (reseq2 HOXA13 14/14 called 0/14).
+    #[test]
+    fn sparse_insert_tail_smooths_to_a_density() {
+        let mut hist = vec![0.0_f64; 1_201];
+        for i in 0..200_usize {
+            hist[300 + (i * 37) % 200] += 1.0;
+        }
+        for x in [800_usize, 880, 967] {
+            hist[x] += 1.0;
+        }
+        let t = smooth_and_index_insert_pmf(&hist, 1_200, 400.0);
+        let ratio = t.pmf[1_009] / t.pmf[967];
+        assert!(ratio > 0.1, "pmf(1009)/pmf(967) = {ratio:e}");
     }
 }
