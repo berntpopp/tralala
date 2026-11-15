@@ -206,3 +206,21 @@ fn monoallelic_risk_rule_under_a_biallelic_disease() {
         Some("carrier")
     );
 }
+
+/// Issue #32 (maintainer decision): premutation alleles (FXTAS/FXPOI and expansion risk) count as
+/// risk alleles, so an FMR1 30/95 or a hemizygous 95 is `at_risk`, not `unaffected`.
+#[test]
+fn premutation_alleles_count_as_at_risk() {
+    let (n, pm, p) = (b("normal"), b("premutation"), b("pathogenic"));
+    let mono = (Some("monoallelic"), None);
+    let bi = (Some("biallelic"), None);
+    assert_eq!(zygosity(mono, &[n.clone(), pm.clone()], 2), Some("at_risk"));
+    assert_eq!(
+        zygosity(mono, std::slice::from_ref(&pm), 1),
+        Some("at_risk")
+    );
+    assert_eq!(zygosity(mono, &[n.clone(), p.clone()], 2), Some("affected"));
+    assert_eq!(zygosity(mono, &[pm.clone(), p], 2), Some("affected"));
+    assert_eq!(zygosity(bi, &[n, pm.clone()], 2), Some("carrier"));
+    assert_eq!(zygosity(bi, &[pm.clone(), pm], 2), Some("at_risk"));
+}
