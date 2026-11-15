@@ -13,7 +13,7 @@ mod short_grid;
 pub mod types;
 mod unit_kmers;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use rayon::prelude::*;
 
@@ -97,52 +97,59 @@ pub fn genotype_locus(
         ref_ctx,
         reads,
     };
-    let alloc = match global_irr {
-        Some(pool) => AllocatedIrrEvidence {
-            extra_counts: pool.counts_by_motif.clone(),
-            capture_efficiency: pool.capture_efficiency.clamp(0.05, 1.0),
-        },
-        None => AllocatedIrrEvidence {
-            extra_counts: BTreeMap::new(),
-            capture_efficiency: 1.0,
-        },
-    };
-    genotype_locus_internal(inp, cfg, &alloc)
+    let pool = global_irr.cloned().unwrap_or_default();
+    genotype_batch_with_irr_deconv(&[inp], cfg, &pool)
+        .pop()
+        .unwrap_or_else(|| genotype_locus_with_irr_alloc(inp, cfg, &BTreeMap::new(), 1.0))
 }
 
+type LocalPairs = BTreeMap<Vec<u8>, BTreeSet<Vec<u8>>>;
+
+/// Anchored-`IRR` motif weights (the only placement evidence for pure pairs, issue #25) plus
+/// the locus's local pure-pair qnames and its ultra-deep thinning ratio.
 fn initial_locus_motif_weights(
     inp: &LocusHarvestInput<'_>,
     cfg: &GenotypeConfig,
     scratch: &mut DecompScratch,
-) -> BTreeMap<Vec<u8>, f64> {
+) -> (BTreeMap<Vec<u8>, f64>, LocalPairs, f64) {
     let mut weights = BTreeMap::new();
     let ploidy = inp.locus.ploidy_for_sex(cfg.sex);
     if ploidy == 0 {
-        return weights;
+        return (weights, BTreeMap::new(), 1.0);
     }
     let profile = SampleProfile::calibrate(inp.reads, inp.locus, inp.ref_ctx, ploidy, cfg);
-    if profile.tech.is_long_read() {
-        return weights;
+    if profile.tech.is_long_read() || matches!(profile.assay, AssayMode::Amplicon | AssayMode::Cas9)
+    {
+        return (weights, BTreeMap::new(), 1.0);
     }
     let (frags, thin_ratio) =
         reconcile_and_classify_short_capped(inp.reads, inp.locus, inp.ref_ctx, &profile, scratch);
     let inv_ratio = 1.0 / thin_ratio.max(1e-6);
-
     for a in &frags.anchored_irrs {
         *weights.entry(a.canonical_motif.clone()).or_insert(0.0) += inv_ratio;
     }
-    let long_partials = frags
-        .flanking_partials
-        .iter()
-        .filter(|p| p.overhang_bp >= 75)
-        .count();
-    if long_partials > 0 {
-        for cm in &inp.locus.canonical_motifs {
-            *weights.entry(cm.clone()).or_insert(0.0) +=
-                0.5 * usize_to_f64(long_partials) * inv_ratio;
+    (weights, frags.local_paired_irrs, thin_ratio)
+}
+
+/// Adds every locus's local pure pairs to the sample pool, each qname counted once per motif.
+fn pool_with_local_pairs(pool: &GlobalIrrPool, locals: &[(LocalPairs, f64)]) -> GlobalIrrPool {
+    let mut merged = pool.clone();
+    let mut seen: BTreeSet<(&[u8], &[u8])> = BTreeSet::new();
+    for (pairs, thin_ratio) in locals {
+        for (motif, qnames) in pairs {
+            // ponytail: thinned (> 2000 template) loci are scaled back without cross-locus dedup.
+            let n = if *thin_ratio < 1.0 {
+                f64_to_u32_clamped((usize_to_f64(qnames.len()) / thin_ratio).round())
+            } else {
+                let fresh = qnames.iter().filter(|q| seen.insert((motif, q))).count();
+                u32::try_from(fresh).unwrap_or(u32::MAX)
+            };
+            let slot = merged.counts_by_motif.entry(motif.clone()).or_insert(0);
+            *slot = slot.saturating_add(n);
         }
     }
-    weights
+    merged.counts_by_motif.retain(|_, c| *c > 0);
+    merged
 }
 
 fn partition_pool_by_weights(
@@ -235,15 +242,20 @@ pub fn deconvolve_global_irr_pool(
     pool: &GlobalIrrPool,
 ) -> Vec<BTreeMap<Vec<u8>, u32>> {
     let n = inputs.len();
-    if n == 0 || pool.counts_by_motif.is_empty() {
-        return vec![BTreeMap::new(); n];
+    if n == 0 {
+        return Vec::new();
     }
-    let weights: Vec<BTreeMap<Vec<u8>, f64>> = inputs
+    let (weights, locals): (Vec<BTreeMap<_, f64>>, Vec<(LocalPairs, f64)>) = inputs
         .par_iter()
         .map_init(DecompScratch::new, |scratch, inp| {
-            initial_locus_motif_weights(inp, cfg, scratch)
+            let (w, pairs, ratio) = initial_locus_motif_weights(inp, cfg, scratch);
+            (w, (pairs, ratio))
         })
-        .collect();
+        .unzip();
+    let pool = &pool_with_local_pairs(pool, &locals);
+    if pool.counts_by_motif.is_empty() {
+        return vec![BTreeMap::new(); n];
+    }
     let mut allocs = partition_pool_by_weights(pool, &weights);
 
     let has_shared_motif = pool.counts_by_motif.keys().any(|m| {

@@ -1,6 +1,6 @@
 //! Short-read fragment reconciliation, mate-overlap merging, optical dedup, and 5-class classification.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::automaton::{
     DecompScratch, DecompositionResult, decompose_slice, decompose_slice_with_branches,
@@ -68,8 +68,9 @@ pub(crate) struct ClassifiedFragments {
     pub(crate) spanning_pairs: Vec<SpanningPairFrag>,
     pub(crate) flanking_partials: Vec<FlankingPartialFrag>,
     pub(crate) anchored_irrs: Vec<AnchoredIrrFrag>,
-    /// Optical-deduplicated local `PairedIrr` counts keyed by canonical motif.
-    pub(crate) local_paired_irrs: BTreeMap<Vec<u8>, u32>,
+    /// Optical-deduplicated local `PairedIrr` qnames keyed by canonical motif. They carry no
+    /// locus information, so short-read calling pools them sample-wide (issue #25).
+    pub(crate) local_paired_irrs: BTreeMap<Vec<u8>, BTreeSet<Vec<u8>>>,
 }
 
 impl ClassifiedFragments {
@@ -109,6 +110,7 @@ impl ClassifiedFragments {
 #[derive(Clone)]
 struct PendingPairedIrr {
     motif: Vec<u8>,
+    qname: Vec<u8>,
     coords: Option<CasavaCoord>,
     qual_score: f64,
 }
@@ -313,6 +315,7 @@ fn classify_single_record(
     {
         sink.pending_irrs.push(PendingPairedIrr {
             motif: cm,
+            qname: read.qname.clone(),
             coords: read.illumina_coords,
             qual_score: read.mean_qual(),
         });
@@ -436,6 +439,7 @@ fn try_pure_paired_irr(
         || (env.locus.canonical_motifs.contains(&cm1) && env.locus.canonical_motifs.contains(&cm2));
     (p1 >= min_pur && p2 >= min_pur && same_vntr).then(|| PendingPairedIrr {
         motif: cm1,
+        qname: r1.qname.clone(),
         coords: r1.illumina_coords.or(r2.illumina_coords),
         qual_score: r1.mean_qual() + r2.mean_qual(),
     })
@@ -532,14 +536,16 @@ fn classify_pair_records(
 const MAX_SHORT_CN_TEMPLATES: usize = 2_000;
 type OpticalTileKey = (Vec<u8>, u32, u32);
 
-fn deduplicate_optical_irrs(mut pending: Vec<PendingPairedIrr>) -> BTreeMap<Vec<u8>, u32> {
+fn deduplicate_optical_irrs(
+    mut pending: Vec<PendingPairedIrr>,
+) -> BTreeMap<Vec<u8>, BTreeSet<Vec<u8>>> {
     pending.sort_by(|a, b| {
         a.motif
             .cmp(&b.motif)
             .then_with(|| b.qual_score.total_cmp(&a.qual_score))
     });
     let mut kept_coords: BTreeMap<OpticalTileKey, Vec<CasavaCoord>> = BTreeMap::new();
-    let mut counts: BTreeMap<Vec<u8>, u32> = BTreeMap::new();
+    let mut counts: BTreeMap<Vec<u8>, BTreeSet<Vec<u8>>> = BTreeMap::new();
 
     for item in pending {
         if let Some(c) = item.coords {
@@ -551,7 +557,7 @@ fn deduplicate_optical_irrs(mut pending: Vec<PendingPairedIrr>) -> BTreeMap<Vec<
             }
             seen.push(c);
         }
-        *counts.entry(item.motif).or_insert(0) += 1;
+        counts.entry(item.motif).or_default().insert(item.qname);
     }
     counts
 }

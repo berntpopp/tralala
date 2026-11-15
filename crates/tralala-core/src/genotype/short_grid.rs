@@ -338,11 +338,6 @@ pub(crate) fn select_active_branches(
             novel_motifs.insert(a.canonical_motif.clone());
         }
     }
-    for (cm, &cnt) in &frags.local_paired_irrs {
-        if cnt >= 2 && !all_cat.iter().any(|b| b.matches_motif(cm)) {
-            novel_motifs.insert(cm.clone());
-        }
-    }
     for nm in novel_motifs {
         if !nm.is_empty() {
             let m_str = String::from_utf8_lossy(&nm);

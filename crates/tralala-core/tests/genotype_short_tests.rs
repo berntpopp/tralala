@@ -598,3 +598,53 @@ fn optical_duplicate_paired_irrs_collapse_within_2500px() -> TestResult {
     assert_eq!(call_opt.read_counts.paired_irr, base_pirr + 1);
     Ok(())
 }
+
+/// Issue #25: bwa parks an expansion's pure `IRR` pairs on another locus's reference tract
+/// (`HTT` → `TCF4`, `MAPQ` 0). The pairs carry no locus information, so they must follow the
+/// anchored `IRR`s: the expansion keeps its size and the sink stays at reference.
+#[test]
+fn pure_irr_pairs_parked_at_a_sink_locus_follow_the_anchored_irrs() -> TestResult {
+    let specs = parse_trgt_catalog(
+        "chr4\t2000\t2060\tID=HTT_EXP;MOTIFS=CAG;STRUC=(CAG)n\n\
+         chr18\t2000\t2054\tID=TCF4_SINK;MOTIFS=CAG;STRUC=(CAG)n\n",
+    )?;
+    let win_exp = build_synth_window(specs[0].clone(), &b"CAG".repeat(20), 404)?;
+    let win_sink = build_synth_window(specs[1].clone(), &b"CAG".repeat(18), 505)?;
+    let mut reads_het = sample_diploid_cag(&win_exp, 20, 300);
+    let mut reads_sink = sample_diploid_cag(&win_sink, 18, 18);
+    let sink_p0 = i64::try_from(win_sink.locus.start0)?;
+    for mut r in reads_het.extract_if(.., |r| r.ref_id < 0) {
+        (r.ref_id, r.next_ref_id, r.pos0, r.next_pos0) = (0, 0, sink_p0, sink_p0);
+        r.end0 = sink_p0 + i64::try_from(r.seq.len())?;
+        r.flag &= !(0x4 | 0x8);
+        r.qname.splice(0..0, *b"htt_");
+        reads_sink.push(r);
+    }
+    let inputs = [
+        LocusHarvestInput {
+            locus: &win_exp.locus,
+            ref_ctx: &win_exp.ref_ctx,
+            reads: &reads_het,
+        },
+        LocusHarvestInput {
+            locus: &win_sink.locus,
+            ref_ctx: &win_sink.ref_ctx,
+            reads: &reads_sink,
+        },
+    ];
+    let calls = genotype_batch_with_irr_deconv(
+        &inputs,
+        &GenotypeConfig::default(),
+        &GlobalIrrPool::default(),
+    );
+    assert!(
+        (220..=390).contains(&calls[0].alleles[1].repcn),
+        "expansion alleles={:?} counts={:?}",
+        calls[0].alleles,
+        calls[0].read_counts
+    );
+    let sink: Vec<u32> = calls[1].alleles.iter().map(|a| a.repcn).collect();
+    assert_eq!(sink, vec![18, 18], "sink counts {:?}", calls[1].read_counts);
+    assert_eq!(calls[1].read_counts.paired_irr, 0);
+    Ok(())
+}
