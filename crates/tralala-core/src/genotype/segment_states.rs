@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 use std::ops::Range;
 
 use crate::catalog::LocusSpec;
-use crate::catalog::types::CompiledSegment;
+use crate::catalog::types::{ClassBranch, CompiledSegment};
 use crate::genotype::fragment::{ClassifiedFragments, EnclosingFrag, FlankingPartialFrag};
 use crate::genotype::params::ShortModelParams;
 use crate::genotype::short_grid::ActiveBranch;
@@ -149,6 +149,46 @@ fn closed_segments(f: &FlankingPartialFrag, min_run: u32) -> (Range<usize>, Opti
     }
 }
 
+/// Segments that partial reads show longer than every completing vote `+ radius`.
+fn free_segments(ev: &SegmentEvidence, r: u32) -> Vec<usize> {
+    (0..ev.complete.len())
+        .filter(|&i| {
+            let top = ev.complete[i].keys().next_back().map(|&m| m + r);
+            ev.open_max.get(i).copied().unwrap_or(0) > top.unwrap_or(0)
+        })
+        .collect()
+}
+
+/// Counted segments that may hold an expansion: the free one if partials show it, else those
+/// whose motif an anchored or paired `IRR` shows, else every counted segment.
+fn excess_sinks(
+    ev: &SegmentEvidence,
+    cb: &ClassBranch,
+    frags: &ClassifiedFragments,
+    r: u32,
+) -> Vec<usize> {
+    let counted = |j: &usize| cb.counted_mask.get(*j).copied().unwrap_or(false);
+    if let [j] = free_segments(ev, r)[..] {
+        return vec![j];
+    }
+    let seen = |m: &[u8]| {
+        frags.anchored_irrs.iter().any(|a| a.canonical_motif == m)
+            || frags.local_paired_irrs.contains_key(m)
+    };
+    let all: Vec<usize> = (0..cb.segments.len()).filter(counted).collect();
+    let irr: Vec<usize> = all
+        .iter()
+        .copied()
+        .filter(|&j| match cb.segments.get(j) {
+            Some(CompiledSegment::Repeat { units, .. }) => units
+                .first()
+                .is_some_and(|u| seen(&crate::seq::canonical_motif(&u.seq))),
+            _ => false,
+        })
+        .collect();
+    if irr.is_empty() { all } else { irr }
+}
+
 /// Candidate `(total, segment vector)` states for the grid totals: observed counts `± radius`
 /// per segment, the free segment (see module docs) set to `c` minus the rest. `None` keeps the
 /// 1-D grid: more output states than the cap, or two free segments.
@@ -159,12 +199,7 @@ pub(crate) fn candidate_states(
     p: &ShortModelParams,
 ) -> Option<Vec<(u32, Vec<u32>)>> {
     let r = p.segment_cluster_radius;
-    let free: Vec<usize> = (0..ev.complete.len())
-        .filter(|&i| {
-            let top = ev.complete[i].keys().next_back().map(|&m| m + r);
-            ev.open_max.get(i).copied().unwrap_or(0) > top.unwrap_or(0)
-        })
-        .collect();
+    let free = free_segments(ev, r);
     if free.len() > 1
         || free
             .iter()
@@ -282,7 +317,10 @@ pub(crate) fn branch_segment_states(
     if out.is_empty() || !covers_alleles(&out, map_c, tol) {
         return None;
     }
-    let supra = supra_states(&ev, &cb.counted_mask, &out, fine, tol);
+    let sinks = excess_sinks(&ev, cb, frags, p.segment_cluster_radius);
+    let top = out.iter().map(|s| s.0).max().unwrap_or(0);
+    let grid = (top, out.len(), fine);
+    let supra = supra_states(&ev, (&cb.counted_mask, &sinks), grid, p)?;
     out.extend(supra.into_iter().map(|(c, s)| {
         let len = state_len_bp(&cb.segments, &s);
         (c, s, len)
@@ -291,17 +329,17 @@ pub(crate) fn branch_segment_states(
 }
 
 /// States for the fine 1-D totals beyond the largest state: the modal vote vector with one
-/// counted segment absorbing the excess. Coarse mass on an expansion the votes cannot reach
-/// would otherwise vanish into a confident normal call; a plain 1-D point there skips the
-/// per-segment stutter the states pay and outscores them.
+/// sink segment (see [`excess_sinks`]) absorbing the excess. Coarse mass on an expansion the
+/// votes cannot reach would otherwise vanish into a confident normal call; a plain 1-D point
+/// there skips the per-segment stutter the states pay and outscores them. `top`: the largest of
+/// the `n_states` vote states. `None` when all states would exceed the cap.
 fn supra_states(
     ev: &SegmentEvidence,
-    counted: &[bool],
-    states: &[(u32, Vec<u32>, u32)],
-    fine: &[u32],
-    tol: (u32, f64),
-) -> Vec<(u32, Vec<u32>)> {
-    let top = states.iter().map(|s| s.0).max().unwrap_or(0);
+    (counted, sinks): (&[bool], &[usize]),
+    (top, n_states, fine): (u32, usize, &[u32]),
+    p: &ShortModelParams,
+) -> Option<Vec<(u32, Vec<u32>)>> {
+    let tol = (p.segment_cluster_radius, p.segment_cover_frac);
     let lim = top.saturating_add(cover_tol(top, tol));
     let modal: Vec<u32> = ev
         .complete
@@ -320,15 +358,17 @@ fn supra_states(
         .sum();
     let mut out = Vec::new();
     for &c in fine.iter().filter(|&&c| c > lim) {
-        for j in (0..modal.len()).filter(|&j| counted.get(j).copied().unwrap_or(false)) {
-            if let Some(v) = c.checked_sub(rest - modal[j]) {
+        for &j in sinks {
+            let Some(&m) = modal.get(j) else { continue };
+            // Only a sink growing past its mode: a shrunk one duplicates or contradicts a vote.
+            if let Some(v) = c.checked_sub(rest.saturating_sub(m)).filter(|&v| v > m) {
                 let mut s = modal.clone();
                 s[j] = v;
                 out.push((c, s));
             }
         }
     }
-    out
+    (n_states + out.len() <= p.segment_state_cap).then_some(out)
 }
 
 fn state_len_bp(segs: &[CompiledSegment], state: &[u32]) -> u32 {

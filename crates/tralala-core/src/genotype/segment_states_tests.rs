@@ -219,3 +219,35 @@ fn states_must_cover_every_coarse_allele_total() {
     // A coarse total 9 units off (1-D 65 vs segment 56, DM2 s2) is the same allele.
     assert!(covers_alleles(&states, &[45, 56], (1, 0.25)));
 }
+
+#[test]
+fn supra_states_grow_only_the_sinks_past_the_vote_states() {
+    let mut ev = SegmentEvidence::new(3);
+    ev.complete[0] = BTreeMap::from([(18, 5), (19, 2)]);
+    ev.complete[1] = BTreeMap::from([(8, 4)]);
+    // A tie keeps the smaller count: modal [18, 8, 20], rest 46.
+    ev.complete[2] = BTreeMap::from([(20, 3), (21, 3)]);
+    let counted = [true; 3];
+    let sinks = [0, 2];
+    // top 46, tol max(1, 0.25 x 46 rounded) = 12: only totals above 58.
+    let grid = (46, 10, &[40, 58, 59, 70][..]);
+    let got = supra_states(&ev, (&counted, &sinks), grid, &p());
+    let want = vec![
+        (59, vec![31, 8, 20]),
+        (59, vec![18, 8, 33]),
+        (70, vec![42, 8, 20]),
+        (70, vec![18, 8, 44]),
+    ];
+    assert_eq!(got.as_ref().map(Vec::len), Some(4));
+    assert_eq!(got, Some(want));
+    // Every sink would shrink below its mode (40 - 28 = 12 < 18, 40 - 26 = 14 < 20): no state.
+    let shrunk = supra_states(&ev, (&counted, &sinks), (30, 10, &[40]), &p());
+    assert_eq!(shrunk, Some(Vec::new()));
+    // 10 vote states + 4 supra: a cap of 14 holds, 13 keeps the 1-D grid.
+    let cap = |c| ShortModelParams {
+        segment_state_cap: c,
+        ..p()
+    };
+    assert!(supra_states(&ev, (&counted, &sinks), grid, &cap(14)).is_some());
+    assert!(supra_states(&ev, (&counted, &sinks), grid, &cap(13)).is_none());
+}
