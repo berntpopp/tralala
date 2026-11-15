@@ -167,7 +167,9 @@ fn integrated_local_rate(len_bp: u32, unit_bp: u32, profile: &SampleProfile) -> 
     };
     let lambda_airr = if l_u >= r_bp {
         let all_x = profile.expected_spanning_positions(r_bp + MIN_ANCHOR_BP);
-        2.0 * profile.gc_ratio * (all_x - cross_both).max(0.0)
+        // Clamped: each bp of allele turns ~1 spanning into ~2 IRR positions; gc < 0.5 would
+        // make a longer hidden allele cheaper (#21.2).
+        2.0 * profile.gc_ratio.max(0.5) * (all_x - cross_both).max(0.0)
     } else {
         0.0
     };
