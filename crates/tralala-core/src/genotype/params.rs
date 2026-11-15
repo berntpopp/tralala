@@ -268,7 +268,91 @@ impl ShortModelParams {
     /// # Errors
     /// Returns the `serde_json` message for malformed JSON, wrong types or unknown keys.
     pub fn from_json(text: &str) -> Result<Self, String> {
-        serde_json::from_str(text).map_err(|e| e.to_string())
+        let p: Self = serde_json::from_str(text).map_err(|e| e.to_string())?;
+        p.validate()?;
+        Ok(p)
+    }
+
+    /// Fields that are probabilities or purities, by name.
+    fn probabilities(&self) -> [(&'static str, f64); 28] {
+        [
+            ("boundary_probe_max_err", self.boundary_probe_max_err),
+            (
+                "boundary_probe_max_err_low_qual",
+                self.boundary_probe_max_err_low_qual,
+            ),
+            ("flank_max_err", self.flank_max_err),
+            ("flank_max_err_low_qual", self.flank_max_err_low_qual),
+            ("short_floor_eps", self.short_floor_eps),
+            ("partial_step_factor", self.partial_step_factor),
+            ("spanning_step_factor", self.spanning_step_factor),
+            ("branch_mismatch_penalty", self.branch_mismatch_penalty),
+            ("off_branch_fit", self.off_branch_fit),
+            ("motif_mismatch_rate", self.motif_mismatch_rate),
+            ("stutter_theta_pcr_free", self.stutter_theta_pcr_free),
+            ("stutter_theta_pcr", self.stutter_theta_pcr),
+            ("stutter_min_slip", self.stutter_min_slip),
+            ("stutter_max_slip", self.stutter_max_slip),
+            (
+                "stutter_contraction_weight",
+                self.stutter_contraction_weight,
+            ),
+            ("stutter_expansion_weight", self.stutter_expansion_weight),
+            ("stutter_geom_rho", self.stutter_geom_rho),
+            ("stutter_geom_continue", self.stutter_geom_continue),
+            ("median_max_below_mass", self.median_max_below_mass),
+            ("median_min_map_mass", self.median_min_map_mass),
+            ("partial_min_purity", self.partial_min_purity),
+            ("uncounted_min_purity", self.uncounted_min_purity),
+            ("anchored_irr_min_purity", self.anchored_irr_min_purity),
+            ("single_irr_min_purity", self.single_irr_min_purity),
+            ("pair_irr_min_purity", self.pair_irr_min_purity),
+            ("pair_irr_min_purity_kmers", self.pair_irr_min_purity_kmers),
+            ("overflow_gap_min_purity", self.overflow_gap_min_purity),
+            ("refine_mode_min_mass", self.refine_mode_min_mass),
+        ]
+    }
+
+    /// Rejects values the model cannot use: probabilities outside `[0, 1]`, inverted bounds and
+    /// zero counts or steps. JSON already excludes NaN and infinities.
+    ///
+    /// # Errors
+    /// Names the first offending field.
+    pub fn validate(&self) -> Result<(), String> {
+        let probs = self.probabilities();
+        if let Some((name, v)) = probs.iter().find(|(_, v)| !(0.0..=1.0).contains(v)) {
+            return Err(format!("{name} = {v} must lie in [0, 1]"));
+        }
+        let ordered = [
+            (
+                "stutter_min_slip <= stutter_max_slip",
+                self.stutter_min_slip <= self.stutter_max_slip,
+            ),
+            (
+                "enclosing_min_anchor_bp <= enclosing_max_anchor_bp",
+                self.enclosing_min_anchor_bp <= self.enclosing_max_anchor_bp,
+            ),
+            (
+                "grid_min_dense_units <= grid_max_dense_units",
+                self.grid_min_dense_units <= self.grid_max_dense_units,
+            ),
+            (
+                "grid_tail_step_breaks ascending",
+                self.grid_tail_step_breaks[0] <= self.grid_tail_step_breaks[1],
+            ),
+            ("gamma_poisson_phi > 0", self.gamma_poisson_phi > 0.0),
+            ("triploid_top_k > 0", self.triploid_top_k > 0),
+            ("min_anchor_bp > 0", self.min_anchor_bp > 0),
+            ("max_short_templates > 0", self.max_short_templates > 0),
+            (
+                "grid_tail_steps > 0",
+                self.grid_tail_steps.iter().all(|&s| s > 0),
+            ),
+        ];
+        match ordered.iter().find(|(_, ok)| !ok) {
+            Some((rule, _)) => Err(format!("model params violate {rule}")),
+            None => Ok(()),
+        }
     }
 }
 
@@ -294,6 +378,18 @@ mod tests {
         };
         assert_eq!(p, expect);
         Ok(())
+    }
+
+    #[test]
+    fn unusable_values_are_rejected() {
+        let bad = |j: &str| ShortModelParams::from_json(j).err().unwrap_or_default();
+        assert!(bad(r#"{"short_floor_eps": 1.5}"#).contains("short_floor_eps"));
+        assert!(
+            bad(r#"{"stutter_min_slip": 0.5, "stutter_max_slip": 0.1}"#)
+                .contains("stutter_min_slip")
+        );
+        assert!(bad(r#"{"triploid_top_k": 0}"#).contains("triploid_top_k"));
+        assert!(ShortModelParams::default().validate().is_ok());
     }
 
     #[test]
