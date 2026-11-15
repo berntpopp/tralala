@@ -12,6 +12,7 @@ use crate::repeat_mut::{RepeatMutReport, RepeatMutStatus, VntrMutFilter, VntrMut
 pub(crate) const VCF_MUT_META: &[&str] = &[
     "##FILTER=<ID=LowDepth,Description=\"Insufficient repeat or haplotype read depth\">",
     "##FILTER=<ID=LowGQ,Description=\"Low genotype quality (< 20)\">",
+    "##FILTER=<ID=LowSupport,Description=\"Second allele at GQ <= 5 with no enclosing or IRR read support\">",
     "##FILTER=<ID=NoSpanning,Description=\"No informative repeat-overlapping reads observed\">",
     "##FILTER=<ID=SumRidge,Description=\"Supra-fragment biallelic expansion ridge\">",
     "##FILTER=<ID=AlleleDropout,Description=\"Suspected long-allele dropout in heterozygous amplicon\">",
@@ -68,6 +69,9 @@ pub(crate) fn build_tr_filter(call: &LocusCall) -> String {
     }
     if call.gq < 20 {
         filters.push("LowGQ");
+    }
+    if call.low_support {
+        filters.push("LowSupport");
     }
     if total_ev < 4 && rc.paired_irr == 0 {
         filters.push("LowDepth");

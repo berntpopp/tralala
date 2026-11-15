@@ -453,6 +453,10 @@ pub struct EvidenceCounts {
 
 /// Complete genotype call and diagnostic evidence for one `LocusSpec`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent per-call VCF flags, not a state machine"
+)]
 pub struct LocusCall {
     /// Catalog locus identifier (`TRID` and `VCF` `ID`).
     pub locus_id: String,
@@ -490,6 +494,9 @@ pub struct LocusCall {
     pub repeat_mut: RepeatMutReport,
     /// Per-class supporting fragment counts.
     pub read_counts: EvidenceCounts,
+    /// Second allele at `GQ <= 5` with no enclosing or `IRR` support (`FILTER=LowSupport`).
+    #[serde(default)]
+    pub low_support: bool,
 }
 
 /// Internal per-locus calling context bundling slice references (`<= 5` fn argument hygiene).
@@ -549,6 +556,7 @@ impl LocusJob<'_> {
             frameshift,
             repeat_mut,
             read_counts,
+            low_support: false,
         }
     }
 }

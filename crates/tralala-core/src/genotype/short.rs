@@ -667,6 +667,10 @@ pub(crate) fn genotype_short_locus(
         ));
     }
     sort_coupled_alleles(&mut alleles);
+    let second =
+        (alleles.len() == 2 && alleles[0].repcn != alleles[1].repcn).then(|| alleles[1].repcn);
+    let low_support =
+        post.gq <= 5 && total_pirr == 0 && second.is_some_and(|c| !frags.supports_units(c));
 
     let rmut = evaluate_short_locus_mut(
         job.locus,
@@ -680,5 +684,6 @@ pub(crate) fn genotype_short_locus(
     call.sum_repcn_ci = ridge.sum_repcn_ci;
     call.both_alleles_ge = ridge.both_alleles_ge;
     call.capture_lower_bound = ridge.capture_lb;
+    call.low_support = low_support;
     call
 }
