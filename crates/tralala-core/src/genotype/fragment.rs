@@ -16,7 +16,7 @@ use crate::genotype::params::ShortModelParams;
 use crate::genotype::short::AllocatedIrrEvidence;
 use crate::genotype::types::{EvidenceCounts, LocusRefContext, RawReadRecord};
 use crate::genotype::unit_kmers::{UnitKmers, locus_has_multi_or_long_units};
-use crate::genotype::weak_anchor::irr_mate_end_llrs;
+use crate::genotype::weak_anchor::{irr_mate_bam_plus, irr_mate_end_llrs};
 use crate::num::{f64_to_u32_clamped, u32_to_f64, usize_to_f64};
 
 type CasavaCoord = (u32, u32, i64, i64);
@@ -440,7 +440,12 @@ fn try_anchored_irr_direction(
     Some(AnchoredIrrFrag {
         anchor_dist_bp: d_f,
         read_len: u32::try_from(irr_r.seq.len()).unwrap_or(u32::MAX),
-        end_llrs: irr_mate_end_llrs(irr_r, left, (env.locus, env.ref_ctx), &env.p),
+        end_llrs: irr_mate_end_llrs(
+            irr_r,
+            (left, irr_mate_bam_plus((anc_r, anc_h), irr_r, left), pur),
+            (env.locus, env.ref_ctx),
+            &env.p,
+        ),
         anchor_mapq: if anc_r.is_unmapped() {
             env.p.unmapped_mapq
         } else {
