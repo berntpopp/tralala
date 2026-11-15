@@ -40,3 +40,24 @@ the whole allele is longer than a read. Our 1-D total-length model only sees "al
 - C9orf72 ×3: near-tie at 144 vs 150 bp (posterior .36/.40). No principled evidence found; leave.
 - FAME8 reseq2 (96/102 bp, same unit count) needs a bp-resolution grid for mixed-unit catalogue loci (d1780e0 tried and reverted).
 - PR 7 naming + release proposal after the gates pass on tuning, held-out and real data.
+
+## v2 design: segments as states inside the posterior (after two override attempts were reverted)
+Overrides failed because they replaced the 1-D call from per-segment modes (FAME8 102 → 52, SCA8 50 → 46). Instead the
+grid states become segment vectors, and every existing fragment term still scores the state's total length.
+1. Scope: catalogue loci (`pack_gene == None`) whose STRUC is ≥ 2 contiguous `(M)n` groups with distinct motifs and no
+   literal ≥ 20 bp (split.rs handles those), and whose segments are contiguous runs in ≥ 80 % of the reads that show them
+   (excludes FMR1-style interruptions).
+2. Observations: enclosing reads give every segment; a left partial ending in segment k gives 0..k−1 complete and k
+   open (≥ value); a right partial gives the mirror. `FlankingPartialFrag` gains `segments: Vec<u32>` and `side`.
+3. States per haplotype: the product over segments of candidates. A segment with complete observations takes the
+   observed values ±1 (clustered, ≤ 4 per segment); a segment never complete takes the 1-D grid range for its share
+   (min..max implied by the total grid less the pinned segments). Cap 400 states per branch; above it fall back to 1-D.
+4. Per-read factor (multiplies the read's existing 1-D rate): Π over complete segments of `stutter_probs_7(Δ)`, and for
+   the open segment 1 if s ≥ v, else the partial-step factors. Reads without segment info: factor 1. This is a proper
+   likelihood: a never-complete segment's values tie on segment terms, so the 1-D evidence decides it (SCA8 CTG 50).
+5. Diploid solve over state pairs with the shared `posterior::solve_tuples`; the reported allele is the state's total
+   with MC = its segment vector. Phasing comes free from reads with ≥ 2 complete segments.
+6. All new knobs (purity 0.85, contiguity 0.80, ±1 clustering, 400-state cap) go in ShortModelParams (config driven).
+7. Tests: synthetic DM2-like 3-segment het (all < 130 bp) → exact; SCA8-like with a never-complete segment → total
+   unchanged vs 1-D; FMR1-like interrupted → excluded; FAME8 4-segment reseq2 slice → 96/102 kept.
+Targets: DM2 ×(int + normal), SCA17, SCA8 int (EH-only rows); check FAME8, FRDA, FMR1 unchanged on all local slices.
