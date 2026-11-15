@@ -15,8 +15,8 @@ pub(crate) enum StrucToken {
     Repeat {
         /// Raw motif or IUPAC pattern strings (`|`-split).
         patterns: Vec<String>,
-        /// Optional exact copy count from `{k}`.
-        fixed_copies: Option<u32>,
+        /// Copy-count prior from the quantifier (`{k}` fixed, `{min,max}` uniform).
+        length: SegmentLengthPrior,
     },
     /// Literal `ACGT` spacer sequence.
     Fixed(Vec<u8>),
@@ -44,47 +44,52 @@ pub(crate) struct FlatLocusInput<'a> {
     pub(crate) paralogs: Vec<GenomicInterval>,
 }
 
-fn parse_quantifier(bytes: &[u8], mut pos: usize) -> Result<(usize, Option<u32>), CoreError> {
-    if pos >= bytes.len() {
-        return Ok((pos, None));
+fn parse_brace_num(text: &str) -> Result<u32, CoreError> {
+    text.trim()
+        .parse()
+        .map_err(|_| CoreError::InvalidCatalog(format!("invalid STRUC quantifier value '{text}'")))
+}
+
+/// Parses `{k}` (fixed), `{min,max}` (uniform) or `{min,}` (unbounded) after a group.
+fn parse_brace_quantifier(inside: &str) -> Result<SegmentLengthPrior, CoreError> {
+    let Some((a, b)) = inside.split_once(',') else {
+        return Ok(SegmentLengthPrior::Fixed(parse_brace_num(inside)?));
+    };
+    let min = parse_brace_num(a)?;
+    if b.trim().is_empty() {
+        return Ok(SegmentLengthPrior::Unbounded);
     }
-    match bytes[pos] {
-        b'n' | b'N' | b'*' | b'+' => Ok((pos + 1, None)),
-        b'{' => {
+    let max = parse_brace_num(b)?;
+    match min.cmp(&max) {
+        std::cmp::Ordering::Greater => {
+            Err(CoreError::InvalidCatalog("STRUC {min > max}".to_owned()))
+        }
+        std::cmp::Ordering::Equal => Ok(SegmentLengthPrior::Fixed(min)),
+        std::cmp::Ordering::Less => Ok(SegmentLengthPrior::Uniform { min, max }),
+    }
+}
+
+/// Parses the mandatory quantifier after `)`; an unquantified group (`ExpansionHunter`
+/// small-variant `(A|T)`, typo `(CAG)CAA`) is not a counted repeat and is rejected.
+fn parse_quantifier(
+    struc: &str,
+    bytes: &[u8],
+    pos: usize,
+) -> Result<(usize, SegmentLengthPrior), CoreError> {
+    match bytes.get(pos) {
+        Some(b'n' | b'N' | b'*' | b'+') => Ok((pos + 1, SegmentLengthPrior::Unbounded)),
+        Some(b'{') => {
             let rel_end = bytes[pos + 1..]
                 .iter()
                 .position(|&c| c == b'}')
                 .ok_or_else(|| CoreError::InvalidCatalog("unclosed '{' in STRUC".to_owned()))?;
             let inside = std::str::from_utf8(&bytes[pos + 1..pos + 1 + rel_end])
                 .map_err(|_| CoreError::InvalidCatalog("non-UTF8 quantifier".to_owned()))?;
-            pos = pos + 2 + rel_end;
-            if let Some((a, b)) = inside.split_once(',') {
-                let min_v: u32 = a
-                    .trim()
-                    .parse()
-                    .map_err(|_| CoreError::InvalidCatalog("invalid {min,max}".to_owned()))?;
-                if !b.trim().is_empty() {
-                    let max_v: u32 = b
-                        .trim()
-                        .parse()
-                        .map_err(|_| CoreError::InvalidCatalog("invalid {min,max}".to_owned()))?;
-                    if min_v > max_v {
-                        return Err(CoreError::InvalidCatalog("STRUC {min > max}".to_owned()));
-                    }
-                    if min_v == max_v {
-                        return Ok((pos, Some(min_v)));
-                    }
-                }
-                Ok((pos, None))
-            } else {
-                let exact: u32 = inside
-                    .trim()
-                    .parse()
-                    .map_err(|_| CoreError::InvalidCatalog("invalid {k} quantifier".to_owned()))?;
-                Ok((pos, Some(exact)))
-            }
+            Ok((pos + 2 + rel_end, parse_brace_quantifier(inside)?))
         }
-        _ => Ok((pos, None)),
+        _ => Err(CoreError::InvalidCatalog(format!(
+            "group without quantifier (n, *, +, {{k}} or {{min,max}}) in STRUC '{struc}'"
+        ))),
     }
 }
 
@@ -112,14 +117,8 @@ fn parse_paren_group(
             "empty motif pattern in STRUC".to_owned(),
         ));
     }
-    let (next_pos, fixed_copies) = parse_quantifier(bytes, pos + 2 + close_rel)?;
-    Ok((
-        next_pos,
-        StrucToken::Repeat {
-            patterns,
-            fixed_copies,
-        },
-    ))
+    let (next_pos, length) = parse_quantifier(struc, bytes, pos + 2 + close_rel)?;
+    Ok((next_pos, StrucToken::Repeat { patterns, length }))
 }
 
 /// Tokenizes a TRGT or `ExpansionHunter` structure string.
@@ -145,7 +144,7 @@ pub(crate) fn parse_struc_tokens(
             }
             out.push(StrucToken::Repeat {
                 patterns: motifs_hint.to_vec(),
-                fixed_copies: None,
+                length: SegmentLengthPrior::Unbounded,
             });
             pos += 4;
         } else if bytes[pos] == b'(' {
@@ -187,7 +186,7 @@ fn register_motif(motifs_ref: &mut Vec<Vec<u8>>, seq: &[u8]) -> Result<u16, Core
 fn build_uniform_repeat(
     seg_id: String,
     patterns: &[String],
-    fixed_copies: Option<u32>,
+    length_prior: SegmentLengthPrior,
     motifs_ref: &mut Vec<Vec<u8>>,
 ) -> Result<CompiledSegment, CoreError> {
     let mut expanded_seqs: Vec<Vec<u8>> = Vec::new();
@@ -218,8 +217,6 @@ fn build_uniform_repeat(
         .collect();
     let trans_ln_sparse = vec![row; k];
     let end_states = (0..k).map(|i| u16::try_from(i).unwrap_or(0)).collect();
-    let length_prior =
-        fixed_copies.map_or(SegmentLengthPrior::Unbounded, SegmentLengthPrior::Fixed);
 
     Ok(CompiledSegment::Repeat {
         id: seg_id,
@@ -302,10 +299,7 @@ fn compile_tokens_to_segments(
 
     for (tok_i, tok) in tokens.iter().enumerate() {
         match tok {
-            StrucToken::Repeat {
-                patterns,
-                fixed_copies,
-            } => {
+            StrucToken::Repeat { patterns, length } => {
                 if rep_ord > 0
                     && rep_ord < input.repeat_regions.len()
                     && !matches!(tokens.get(tok_i - 1), Some(StrucToken::Fixed(_)))
@@ -331,7 +325,7 @@ fn compile_tokens_to_segments(
                 segs.push(build_uniform_repeat(
                     seg_id,
                     patterns,
-                    *fixed_copies,
+                    length.clone(),
                     motifs_ref,
                 )?);
                 mask.push(true);
