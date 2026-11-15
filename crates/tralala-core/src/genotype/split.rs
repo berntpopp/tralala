@@ -180,7 +180,7 @@ pub(crate) fn merge_tract_calls(
         alleles,
         (gq, ridge),
         RepeatMutReport::default(),
-        sum_counts(tracts),
+        max_counts(tracts),
     );
     call.capture_lower_bound = tracts.iter().any(|t| t.capture_lower_bound);
     call.low_support = het_tracts >= 2 || tracts.iter().any(|t| t.low_support);
@@ -203,16 +203,18 @@ fn empty_allele(allele_bp: u32, n_motifs: usize) -> CalledAllele {
     }
 }
 
-fn sum_counts(tracts: &[LocusCall]) -> EvidenceCounts {
+/// Per-field max over tracts: a read enclosing the whole locus counts in every tract, so a sum
+/// would double the reported depth.
+fn max_counts(tracts: &[LocusCall]) -> EvidenceCounts {
     let mut c = EvidenceCounts::default();
     for t in tracts {
         let r = &t.read_counts;
-        c.enclosing += r.enclosing;
-        c.spanning_pairs += r.spanning_pairs;
-        c.flanking_partial += r.flanking_partial;
-        c.anchored_irr += r.anchored_irr;
-        c.paired_irr += r.paired_irr;
-        c.censored_long += r.censored_long;
+        c.enclosing = c.enclosing.max(r.enclosing);
+        c.spanning_pairs = c.spanning_pairs.max(r.spanning_pairs);
+        c.flanking_partial = c.flanking_partial.max(r.flanking_partial);
+        c.anchored_irr = c.anchored_irr.max(r.anchored_irr);
+        c.paired_irr = c.paired_irr.max(r.paired_irr);
+        c.censored_long = c.censored_long.max(r.censored_long);
     }
     c
 }
