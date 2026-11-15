@@ -557,7 +557,10 @@ fn find_unique_suffix_prefix_overlap(
         .any(|&(ov, mism)| ov.abs_diff(best_ov) >= 2 && mism <= best_mism + 2 && mism * 12 <= ov);
 
     if has_periodic_alias {
-        expected_ov.filter(|&exp| exp.abs_diff(best_ov) <= 2)
+        // The reference placement only disambiguates; the merge uses the sequence overlap.
+        expected_ov
+            .filter(|&exp| exp.abs_diff(best_ov) <= 2)
+            .map(|_| best_ov)
     } else {
         Some(best_ov)
     }
