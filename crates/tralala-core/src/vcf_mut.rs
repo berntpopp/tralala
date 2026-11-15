@@ -145,18 +145,30 @@ fn build_detected_vmut_info(clean_id: &str, end_1based: u64, calls: &[VntrMutati
     )
 }
 
-fn format_detected_gt(ploidy: usize, top: &VntrMutationCall) -> &'static str {
-    if ploidy <= 1 {
-        "1"
-    } else if top.copy_state >= 2 {
-        "1/1"
-    } else {
+/// Unphased `GT` with one slot per `ploidy` (at least 1): leading `0`s, then `alt` `1`s, or all
+/// `.` when `alt` is `None`.
+fn ploidy_gt(ploidy: usize, alt: Option<usize>) -> String {
+    let n = ploidy.max(1);
+    let slots: Vec<&str> = (0..n)
+        .map(|i| match alt {
+            None => ".",
+            Some(k) if i + k >= n => "1",
+            Some(_) => "0",
+        })
+        .collect();
+    slots.join("/")
+}
+
+fn format_detected_gt(ploidy: usize, top: &VntrMutationCall) -> String {
+    if ploidy == 2 && top.copy_state < 2 {
         match top.haplotype {
-            Some(1) => "1|0",
-            Some(2) => "0|1",
-            _ => "0/1",
+            Some(1) => return "1|0".to_owned(),
+            Some(2) => return "0|1".to_owned(),
+            _ => {}
         }
     }
+    let alt = usize::from(top.copy_state).clamp(1, ploidy.max(1));
+    ploidy_gt(ploidy, Some(alt))
 }
 
 fn format_sibling_vmut_fields(
@@ -181,7 +193,7 @@ fn format_sibling_vmut_fields(
             )
         }
         (RepeatMutStatus::NotDetected, _) => {
-            let gt = if call.ploidy <= 1 { "0" } else { "0/0" };
+            let gt = ploidy_gt(call.ploidy, Some(0));
             let gq = f64_to_u32_clamped((rm.hap_depth * 3.0).round()).clamp(20, 99);
             let dp = if rm.spanning_reads > 0 {
                 rm.spanning_reads
@@ -200,7 +212,7 @@ fn format_sibling_vmut_fields(
             )
         }
         _ => {
-            let gt = if call.ploidy <= 1 { "." } else { "./." };
+            let gt = ploidy_gt(call.ploidy, None);
             let dp = if rm.spanning_reads > 0 {
                 rm.spanning_reads
             } else {

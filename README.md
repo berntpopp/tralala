@@ -23,6 +23,17 @@ samtools view -u -T ref.fa sample.cram | tralala call -r - -f ref.fa -p packs/AD
 tralala call --fastq sample_R1.fq.gz --fastq2 sample_R2.fq.gz -f ref.fa -p packs/ADTKD_MUC1/pack.json -o out.vcf
 ```
 
+`--json -` or `--tsv -` writes that report to stdout instead (then give the VCF a file with `-o`).
+
+### Report fields
+
+Pack loci carry the clinical annotation in every output. The VCF has `INFO/STR_BAND`, `INFO/STR_ZYG`,
+`INFO/STR_FLAGS` and `FILTER=LowSupport`. Each `--json` locus has `pack_gene`, `str_band` (one band or `null` per
+allele), `str_zyg`, `str_flags` and `low_support`. Each JSON allele has `spread`
+(`{min, q1, q3, max, support}`, the VCF `ALLR`/`ALIQR`/`SD`), or `null` when the allele has none. The `--tsv`
+table ends with the `str_band`, `str_zyg` and `str_flags` columns, which are `.` for catalogue loci. A
+`<VNTRMUT>` `GT` has one slot per locus ploidy, for example `0/0/1` on a ploidy-3 locus.
+
 ### CRAM
 
 Indexed CRAM (`.cram` + `.crai`) is read natively when built with the optional `cram` feature

@@ -210,13 +210,8 @@ fn build_info_field(call: &LocusCall, alleles: &[CalledAllele]) -> String {
         info.push_str(";SUMMED_MOTIFS");
     }
     if !call.str_band.is_empty() {
-        let bands: Vec<&str> = call
-            .str_band
-            .iter()
-            .map(|b| b.as_deref().unwrap_or("."))
-            .collect();
         info.push_str(";STR_BAND=");
-        info.push_str(&bands.join(","));
+        info.push_str(&joined_bands(call));
     }
     if let Some(z) = &call.str_zyg {
         info.push_str(";STR_ZYG=");
@@ -389,6 +384,28 @@ struct JsonAlleleView<'a> {
     purity: Option<f64>,
     somatic_sd: Option<f64>,
     cpg_meth: Option<f64>,
+    spread: Option<UnitSpread>,
+}
+
+impl<'a> From<&'a CalledAllele> for JsonAlleleView<'a> {
+    fn from(a: &'a CalledAllele) -> Self {
+        Self {
+            repcn: a.repcn,
+            ci_lo: a.ci_lo,
+            ci_hi: a.ci_hi,
+            allele_bp: a.allele_bp,
+            motif_counts: &a.motif_counts,
+            branch_id: &a.branch_id,
+            alt_seq: a
+                .alt_seq
+                .as_ref()
+                .map(|s| String::from_utf8_lossy(s).into_owned()),
+            purity: a.purity,
+            somatic_sd: a.somatic_sd,
+            cpg_meth: a.cpg_meth,
+            spread: a.spread,
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -410,6 +427,11 @@ struct JsonLocusView<'a> {
     frameshift: &'a Option<FrameshiftCall>,
     repeat_mut: &'a RepeatMutReport,
     read_counts: EvidenceCounts,
+    pack_gene: Option<&'a str>,
+    str_band: &'a [Option<String>],
+    str_zyg: Option<&'a str>,
+    str_flags: &'a [String],
+    low_support: bool,
 }
 
 #[derive(Serialize)]
@@ -430,25 +452,7 @@ pub fn write_json_report_with_contigs<W: Write>(
     let mut loci_views = Vec::with_capacity(calls.len());
     for idx in order {
         let c = &calls[idx];
-        let alleles = c
-            .alleles
-            .iter()
-            .map(|a| JsonAlleleView {
-                repcn: a.repcn,
-                ci_lo: a.ci_lo,
-                ci_hi: a.ci_hi,
-                allele_bp: a.allele_bp,
-                motif_counts: &a.motif_counts,
-                branch_id: &a.branch_id,
-                alt_seq: a
-                    .alt_seq
-                    .as_ref()
-                    .map(|s| String::from_utf8_lossy(s).into_owned()),
-                purity: a.purity,
-                somatic_sd: a.somatic_sd,
-                cpg_meth: a.cpg_meth,
-            })
-            .collect();
+        let alleles = c.alleles.iter().map(JsonAlleleView::from).collect();
         loci_views.push(JsonLocusView {
             locus_id: &c.locus_id,
             chrom: &c.chrom,
@@ -471,6 +475,11 @@ pub fn write_json_report_with_contigs<W: Write>(
             frameshift: &c.frameshift,
             repeat_mut: &c.repeat_mut,
             read_counts: c.read_counts,
+            pack_gene: c.pack_gene.as_deref(),
+            str_band: &c.str_band,
+            str_zyg: c.str_zyg.as_deref(),
+            str_flags: &c.str_flags,
+            low_support: c.low_support,
         });
     }
     let report = JsonSampleReport {
@@ -492,7 +501,28 @@ pub fn write_json_report<W: Write>(
     write_json_report_with_contigs(writer, sample_name, &[], calls)
 }
 
-const TSV_HEADER: &str = "sample\tlocus\tchrom\tpos\tend\tmotifs\tploidy\tgt\trepcn\trepci\tal_bp\tmc\tclass\tgq\tridge\tfs\tenclosing\tspanning\tanchored_irr\tpaired_irr\tcensored_long\tvmut_status\tvmut";
+const TSV_HEADER: &str = "sample\tlocus\tchrom\tpos\tend\tmotifs\tploidy\tgt\trepcn\trepci\tal_bp\tmc\tclass\tgq\tridge\tfs\tenclosing\tspanning\tanchored_irr\tpaired_irr\tcensored_long\tvmut_status\tvmut\tstr_band\tstr_zyg\tstr_flags";
+
+/// `INFO/STR_BAND` value: per-allele bands joined by `,` (`.` for an allele without a band).
+fn joined_bands(call: &LocusCall) -> String {
+    let bands: Vec<&str> = call
+        .str_band
+        .iter()
+        .map(|b| b.as_deref().unwrap_or("."))
+        .collect();
+    bands.join(",")
+}
+
+/// Trailing `str_band`, `str_zyg`, `str_flags` `TSV` columns (`.` when absent).
+fn format_tsv_clinical(call: &LocusCall) -> String {
+    let or_dot = |s: String| if s.is_empty() { ".".to_owned() } else { s };
+    format!(
+        "{}\t{}\t{}",
+        or_dot(joined_bands(call)),
+        call.str_zyg.as_deref().unwrap_or("."),
+        or_dot(call.str_flags.join(","))
+    )
+}
 
 /// Writes a deterministic per-locus summary `TSV` table into `writer`.
 pub fn write_tsv_report<W: Write>(
@@ -521,9 +551,10 @@ pub fn write_tsv_report<W: Write>(
         let (vmut_st, vmut_str) = format_tsv_vmut(&call.repeat_mut);
         let rc = &call.read_counts;
         let id_col = sanitize_vcf_token(&call.locus_id);
+        let clinical = format_tsv_clinical(call);
         writeln!(
             writer,
-            "{sample_name}\t{id_col}\t{}\t{}\t{}\t{motifs}\t{}\t{gt}\t{copy_str}\t{ci_str}\t{al_bp}\t{mc}\t{classes}\t{}\t{}\t{fs}\t{}\t{}\t{}\t{}\t{}\t{vmut_st}\t{vmut_str}",
+            "{sample_name}\t{id_col}\t{}\t{}\t{}\t{motifs}\t{}\t{gt}\t{copy_str}\t{ci_str}\t{al_bp}\t{mc}\t{classes}\t{}\t{}\t{fs}\t{}\t{}\t{}\t{}\t{}\t{vmut_st}\t{vmut_str}\t{clinical}",
             call.chrom,
             call.pos_1based,
             call.end_1based,
