@@ -215,3 +215,8 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
   - Gate 1 FAIL (.775/.820), gate 2 PASS.
   - Edge sweep: WS-2A cells improved (OPDM 0.9× 2.0 → 0.0, native SCA3 0.8× 1.2 → 0.2); 1.0× gap unchanged (HTT 7.6 vs EH 2.2).
   - Pooled-catalogue GLS/CAG sets re-running (a sim linking bug). R27 (142992a) queued with long sets and PureTarget.
+- 2026-11-15: sr_cag_fc (42 CAG-family runs with the full benchmark catalogue vs single-locus, same reads) confirms WS-1C-e.
+  - R25: long expansions collapsed whenever other same-motif loci were in the catalogue (GLS 500 → 156, SCA3 506 → 168, SCA6 500 → 176, SCA7 500 → 133, DM1 500 → 135, ~20 more). Every real-catalogue run before R26 was affected.
+  - R26: exact single → full 90 → 90; the remaining changes are mostly small upward shifts (SCA17 520: 145 → 464). EH is catalogue-independent (144 → 144).
+  - GLS two-locus: GLS 300 alone −157.7 → −17.8.
+  - New: arm b (sinks) + full catalogue misses HTT 13/40 → 13/33 on 5 runs (arm a already missed them) → slices requested.
