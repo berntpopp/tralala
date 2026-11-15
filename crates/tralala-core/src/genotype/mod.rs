@@ -283,8 +283,9 @@ pub fn genotype_batch_with_irr_deconv(
 #[cfg(test)]
 mod tests {
     use super::apportion_counts;
+    use crate::genotype::fragment_anchor::merge_overlapping_mates;
     use crate::genotype::short_grid::stutter_probs_7;
-    use crate::genotype::types::PcrMode;
+    use crate::genotype::types::{PcrMode, RawReadRecord};
 
     #[test]
     fn stutter_steps_decay_geometrically() {
@@ -293,6 +294,38 @@ mod tests {
         assert!(p[2] > 5.0 * p[1] && p[1] > 5.0 * p[0], "deletions {p:?}");
         assert!(p[4] > 5.0 * p[5] && p[5] > 5.0 * p[6], "insertions {p:?}");
         assert!(p[2] > p[4], "deletion bias {p:?}");
+    }
+
+    fn mate(seq: &[u8], pos0: i64, flag: u16) -> RawReadRecord {
+        RawReadRecord {
+            seq: seq.to_vec(),
+            qual: vec![35; seq.len()],
+            pos0,
+            end0: pos0 + i64::try_from(seq.len()).unwrap_or(0),
+            mapq: 60,
+            flag,
+            ..RawReadRecord::default()
+        }
+    }
+
+    #[test]
+    fn periodic_mate_overlap_uses_sequence_overlap_not_reference_overlap() {
+        // True overlap is the 30 bp (CAG)10; the reference placement implies 31.
+        let (left, right) = (
+            b"ATTGCATGCATTGACGTTAGCATGGATCTTAGGCATTTTT",
+            b"GGTACCTTAGGACTTCAAGT",
+        );
+        let r1 = [left.as_slice(), &b"CAG".repeat(10)].concat();
+        let r2 = [b"CAG".repeat(10).as_slice(), right].concat();
+        let fwd = mate(&r1, 1_000, 0x1 | 0x20 | 0x40);
+        let rev = mate(
+            &r2,
+            1_000 + i64::try_from(r1.len() - 31).unwrap_or(0),
+            0x1 | 0x10 | 0x80,
+        );
+        let merged = merge_overlapping_mates(&fwd, &rev).map(|m| m.seq);
+        let truth = [left.as_slice(), &b"CAG".repeat(10), right].concat();
+        assert_eq!(merged, Some(truth));
     }
 
     #[test]
