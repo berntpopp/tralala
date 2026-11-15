@@ -13,6 +13,15 @@ rayon.workspace = true
 rustc-hash.workspace = true
 thiserror.workspace = true
 tralala-core.workspace = true
+noodles-bam = { workspace = true, optional = true }
+noodles-core = { workspace = true, optional = true }
+noodles-cram = { workspace = true, optional = true }
+noodles-fasta = { workspace = true, optional = true }
+noodles-sam = { workspace = true, optional = true }
+
+[features]
+# CRAM input (design §4.7): pure-Rust noodles; adds the bzip2-1.0.6 licence (ADR 0001).
+cram = ["dep:noodles-bam", "dep:noodles-core", "dep:noodles-cram", "dep:noodles-fasta", "dep:noodles-sam"]
 
 [lints]
 workspace = true

@@ -16,6 +16,11 @@ ignored = ["toml"]
 [workspace.dependencies]
 flate2 = { version = "1.1", default-features = false, features = ["zlib-rs"] }
 lexopt = "0.3"
+noodles-cram = "0.102"
+noodles-fasta = "0.68"
+noodles-sam = "0.93"
+noodles-bam = "0.98"
+noodles-core = "0.21"
 rand_chacha = { version = "0.10", default-features = false }
 rayon = "1.12"
 rustc-hash = "2.1"

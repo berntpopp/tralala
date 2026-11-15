@@ -23,6 +23,8 @@
 pub mod bai;
 pub mod bam;
 pub mod bgzf;
+#[cfg(feature = "cram")]
+pub mod cram;
 pub mod error;
 pub mod fasta;
 pub mod fastq;

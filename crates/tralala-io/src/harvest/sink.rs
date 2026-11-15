@@ -8,7 +8,7 @@ use tralala_core::genotype::{GlobalIrrPool, RawReadRecord};
 use tralala_core::num::usize_to_f64;
 use tralala_core::seq::{canonical_motif, for_each_canonical_kmer, revcomp_bytes};
 
-use crate::bam::{BamIndexedReader, BamRecord, parse_illumina_coords};
+use crate::bam::{BamRecord, parse_illumina_coords};
 use crate::error::IoError;
 use crate::harvest::bam_convert::bam_record_to_raw;
 
@@ -524,7 +524,7 @@ impl SinkSweepState<'_> {
 
 /// Executes dynamic mate-guided sink chasing and `EOF` unplaced `IRR` sweep on an indexed `BAM`.
 pub(crate) fn rescue_mates_and_harvest_sinks(
-    reader: &mut BamIndexedReader,
+    reader: &mut impl crate::harvest::source::IndexedAlignments,
     loci: &[LocusSpec],
     locus_reads: &mut [Vec<RawReadRecord>],
 ) -> Result<GlobalIrrPool, IoError> {
@@ -550,7 +550,7 @@ pub(crate) fn rescue_mates_and_harvest_sinks(
         }
     }
 
-    let unplaced_small = reader.index().unplaced_count().is_none_or(|n| n <= 250_000);
+    let unplaced_small = reader.unplaced_count().is_none_or(|n| n <= 250_000);
     if (plan.needs_unplaced_scan || unplaced_small) && !motif_table.is_empty() {
         reader.for_each_unplaced(|rec| {
             state.ingest_bam_record(rec, &plan, locus_reads);
