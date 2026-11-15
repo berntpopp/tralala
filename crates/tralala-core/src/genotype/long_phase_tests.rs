@@ -1,0 +1,184 @@
+//! Pins `populate_flank_snv_calls` output on a dense synthetic long-read window.
+
+use super::*;
+use crate::catalog::parse_trgt_catalog;
+use crate::rng::RngStream;
+
+const BASES: [u8; 4] = *b"ACGT";
+
+struct Fixture {
+    reads: Vec<RawReadRecord>,
+    obs: Vec<SpanningLongObs>,
+    locus: LocusSpec,
+    ref_ctx: LocusRefContext,
+}
+
+fn pick(rng: &mut RngStream, lo: u64, hi: u64) -> u64 {
+    lo + rng.below(hi - lo)
+}
+
+fn rand_base(rng: &mut RngStream) -> u8 {
+    BASES[usize::try_from(rng.below(4)).unwrap_or(0)]
+}
+
+/// Random `CIGAR` (`S/M/=/X/I/D/N`) over `[pos0, ~ref_end)`; returns `(cigar, seq, qual)`.
+fn synth_alignment(
+    rng: &mut RngStream,
+    ref_seq: &[u8],
+    span: (u64, u64),
+    planted: &[(u64, u8)],
+) -> (Vec<u32>, Vec<u8>, Vec<u8>) {
+    let (mut cig, mut seq) = (vec![(5 << 4) | 4], b"NNNNN".to_vec());
+    let mut r = span.0;
+    while r < span.1 {
+        let op = [0_u32, 0, 0, 7, 8, 1, 2, 3][usize::try_from(rng.below(8)).unwrap_or(0)];
+        let len = if matches!(op, 1..=3) {
+            pick(rng, 1, 6)
+        } else {
+            pick(rng, 20, 400)
+        };
+        cig.push((u32::try_from(len).unwrap_or(1) << 4) | op);
+        match op {
+            1 => (0..len).for_each(|_| seq.push(rand_base(rng))),
+            2 | 3 => r += len,
+            _ => {
+                for g in r..r + len {
+                    let refb = ref_seq
+                        .get(usize::try_from(g).unwrap_or(0))
+                        .copied()
+                        .unwrap_or(b'A');
+                    let alt = planted.iter().find(|p| p.0 == g).map(|p| p.1);
+                    seq.push(match alt {
+                        Some(a) => a,
+                        None if rng.below(40) == 0 => {
+                            b"ACGTN"[usize::try_from(rng.below(5)).unwrap_or(0)]
+                        }
+                        None => refb,
+                    });
+                }
+                r += len;
+            }
+        }
+    }
+    let qual = (0..seq.len())
+        .map(|_| u8::try_from(pick(rng, 8, 42)).unwrap_or(30))
+        .collect();
+    (cig, seq, qual)
+}
+
+fn empty_obs(read_idx: usize) -> SpanningLongObs {
+    SpanningLongObs {
+        read_idx,
+        repeat_seq: Vec::new(),
+        repeat_qual: Vec::new(),
+        decomp: DecompositionResult {
+            branch_idx: 0,
+            branch_id: String::new(),
+            repcn: 0,
+            allele_bp: 0,
+            segment_counts: Vec::new(),
+            motif_counts: Vec::new(),
+            unit_chain: Vec::new(),
+            purity: 1.0,
+            ln_likelihood: 0.0,
+            detected_variants: Vec::new(),
+        },
+        unit_spans: Vec::new(),
+        hp: None,
+        cpg_meth: None,
+        snv_calls: Vec::new(),
+    }
+}
+
+/// `n_reads` reads over a `ref_len` reference; locus at `[12000, 12300)`, 14 planted alt sites
+/// with staggered (and tied) minor counts on both flanks.
+fn fixture(n_reads: u64, ref_len: u64) -> Fixture {
+    let mut rng = RngStream::new(0xF1A2, "FLANK_PILEUP_PIN");
+    let ref_seq: Vec<u8> = (0..ref_len).map(|_| rand_base(&mut rng)).collect();
+    let locus = parse_trgt_catalog("chr1\t12000\t12300\tID=PIN;MOTIFS=CAG;STRUC=(CAG)n\n")
+        .unwrap()
+        .remove(0);
+    let ref_ctx = LocusRefContext::from_window(&locus, 0, &ref_seq).unwrap();
+    let sites: Vec<(u64, u64)> = (0..14_u64).map(|k| (k, 1_500 + k * 1_877)).collect();
+    let (mut reads, mut obs) = (Vec::new(), Vec::new());
+    for i in 0..n_reads {
+        let planted: Vec<(u64, u8)> = sites
+            .iter()
+            .filter(|&&(k, _)| (i + k) % (2 + k % 3) == 0)
+            .map(|&(k, g)| {
+                let refb = base_to_2bit(ref_seq[usize::try_from(g).unwrap_or(0)]).unwrap_or(0);
+                let shift = u8::try_from(1 + k % 3).unwrap_or(1);
+                (g, BASES[usize::from((refb + shift) % 4)])
+            })
+            .collect();
+        let span = (
+            pick(&mut rng, 0, 4_000),
+            pick(&mut rng, ref_len - 8_000, ref_len + 1_500),
+        );
+        let (cigar_ops, seq, qual) = synth_alignment(&mut rng, &ref_seq, span, &planted);
+        reads.push(RawReadRecord {
+            qname: format!("r{i}").into_bytes(),
+            seq,
+            qual,
+            pos0: i64::try_from(span.0).unwrap_or(0),
+            flag: if rng.below(2) == 0 { 0 } else { 0x10 },
+            cigar_ops,
+            ..RawReadRecord::default()
+        });
+        obs.push(empty_obs(usize::try_from(i).unwrap_or(0)));
+    }
+    Fixture {
+        reads,
+        obs,
+        locus,
+        ref_ctx,
+    }
+}
+
+fn render_calls(obs: &[SpanningLongObs]) -> String {
+    obs.iter()
+        .map(|o| {
+            o.snv_calls
+                .iter()
+                .map(|c| c.map_or('.', |b| char::from(b'0' + b)))
+                .collect::<String>()
+        })
+        .collect::<Vec<_>>()
+        .join("|")
+}
+
+#[test]
+fn flank_snv_calls_pinned_output() {
+    let mut f = fixture(40, 30_000);
+    populate_flank_snv_calls(&f.reads, &mut f.obs, &f.locus, &f.ref_ctx);
+    // Captured from the original `BTreeMap` pileup (commit 4b93ffd).
+    let pinned = concat!(
+        ".1.0000.|100.0.0.|01..1011|10010..0|01100000|100.1011|011.00.0|.0..0100|011010..|",
+        "10.10000|.11..0.0|100111.1|011000.0|.00.0000|0110101.|.0.1.100|01.....0|100.1011|",
+        "0.10.000|1001.100|0.101.1.|10010000|.11000.0|1001.111|011.00.0|10010.00|0.1010.1|",
+        "10.1010.|0.1000..|100.101.|01...0.0|1.0101..|01.01011|100100.0|0110..00|1.0111.1|",
+        "01.0...0|.00..00.|0.101.11|1001010.",
+    );
+    assert_eq!(render_calls(&f.obs), pinned);
+}
+
+/// Timing harness: `cargo test --release -p tralala-core --lib flank_pileup_bench -- --ignored --nocapture`.
+#[test]
+#[ignore = "benchmark"]
+fn flank_pileup_bench() {
+    let f = fixture(500, 30_000);
+    let start = std::time::Instant::now();
+    let mut digest = 0xCBF2_9CE4_8422_2325_u64;
+    for _ in 0..3 {
+        let mut obs = f.obs.clone();
+        populate_flank_snv_calls(&f.reads, &mut obs, &f.locus, &f.ref_ctx);
+        // FNV-1a over the rendered calls so before/after runs can be compared for identity.
+        for b in render_calls(&obs).bytes() {
+            digest = (digest ^ u64::from(b)).wrapping_mul(0x100_0000_01B3);
+        }
+    }
+    println!(
+        "flank_pileup_bench: {:?}/iter (digest={digest:016x})",
+        start.elapsed() / 3
+    );
+}
