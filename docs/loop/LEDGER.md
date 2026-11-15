@@ -238,3 +238,12 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
   - Diverse caller missed 25 → 19 (HTT 13/40 4/5, FXN 100 ×2, DM2 18/75); sr_cag_fc HTT missed 5 → 1; exact net-neutral (338/1048 changed).
   - Regression on degraded reads: prime3 pack missed 1 → 6 (harsh 100-unit expansions pulled to ~70) plus RCPS 10/15 → 8/13.
   - C2B2 must gate on these slices (requested). edge2/3 re-running after an ivybridge SIGILL failure.
+- 2026-11-15: R28 (5fa2110, bundled sinks default) verified exact: R28a == R27p (R27 + bundled-equivalent BEDs) and R28n == R27a on diverse/prime3/gate4/twin with 0 changes; == R27s too. Header auto-detects bundled:hg19/hg38/t2t. Held-out: R28 = R26s.
+  - Sinks on vs off within R28 (diverse): caller missed 25 → 16, pack 19 → 10 (SCA27B ×7, FXN 100 ×2 fixed).
+  - Gates: 1 FAIL (.775/.820), 2 PASS, 4 131/131.
+- 2026-11-15: C2B out of sample (fresh seeds edge2 / edge3), mean |err| EH / R26 / C2B:
+  - edge2 native 1.0× 1.74 / 2.74 / 1.77; reseq2 1.0× 1.71 / 4.37 / 2.86; edge3 (FMR1 / FXN) reseq2 1.0× 1.80 / 5.80 / 1.90.
+  - Losses at ≥ 1.1× (HTT reseq2 1.0× 5.2 → 7.0, the clearest).
+  - FMR1 gray-zone pulls are pre-existing (EH 5/68, R26 8/70, C2B 9/70).
+- 2026-11-15: sim harness fixes: score.py long gave single-tech cases a fake missing row for the other tech (lr2n/lr2o/lrfd rates were halved for every caller alike; comparisons stand; sim #110). The pack arm wrote no calls on lrfd/lrx (multi packs dir).
+  - Real finding: lrfd FXN fdel-left25 HiFi 9/99 called 9/9 by R26/R27/TRGT (LongTR/TREAT get it) → slices requested.
