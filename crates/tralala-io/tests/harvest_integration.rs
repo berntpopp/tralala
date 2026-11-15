@@ -328,6 +328,115 @@ fn indexed_and_stream_bam_harvest_rescues_remote_sink_mates_and_unplaced_irrs() 
     Ok(())
 }
 
+#[test]
+fn bam_from_other_reference_build_is_rejected_in_indexed_and_stream_modes() -> TestResult {
+    let dir = std::env::temp_dir().join(format!("tralala_harv_len_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let chr4 = [
+        synth_flank(3_000, 11),
+        b"CAG".repeat(20),
+        synth_flank(3_000, 22),
+    ]
+    .concat();
+    let fa_path = write_fasta_with_fai(&dir, "ref.fa", &[("chr4", &chr4)])?;
+    let fasta = IndexedFasta::open(&fa_path)?;
+    let specs = parse_trgt_catalog("chr4\t3000\t3060\tID=HTT;MOTIFS=CAG;STRUC=(CAG)n\n")?;
+    // Same name, 2 bp longer: like hg19 chrM (16,571) vs GRCh37 MT (16,569).
+    let contigs = vec![
+        BamContig {
+            name: "chr4".to_owned(),
+            len: chr4.len() as u64 + 2,
+        },
+        BamContig {
+            name: "chrDecoy".to_owned(),
+            len: 1_000,
+        },
+    ];
+    let (r0, r1, unp) = build_sink_fixture_records(&chr4)?;
+    let bam_path = dir.join("sample.bam");
+    write_two_contig_indexed_bam(&bam_path, &contigs, &r0, &r1, &unp)?;
+
+    let indexed = harvest_bam_loci(&bam_path, &fasta, &specs, TechMode::ShortRead);
+    assert!(matches!(indexed, Err(IoError::ContigLengthMismatch { .. })));
+    std::fs::remove_file(dir.join("sample.bam.bai"))?;
+    let stream = harvest_bam_loci(&bam_path, &fasta, &specs, TechMode::ShortRead);
+    assert!(matches!(stream, Err(IoError::ContigLengthMismatch { .. })));
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+fn cross_locus_mate(
+    chr4: &[u8],
+    pos0: usize,
+    mate0: usize,
+    flag: u16,
+) -> Result<BamRecord, IoError> {
+    Ok(BamRecord {
+        ref_id: 0,
+        pos0: i32::try_from(pos0).unwrap_or(0),
+        mapq: 60,
+        flag,
+        next_ref_id: 0,
+        next_pos0: i32::try_from(mate0).unwrap_or(0),
+        qname: b"split_pair".to_vec(),
+        cigar: vec![CigarOp::new(CigarKind::Match, 150)?],
+        seq: chr4[pos0..pos0 + 150].to_vec(),
+        qual: vec![37_u8; 150],
+        ..BamRecord::default()
+    })
+}
+
+#[test]
+fn stream_mode_rescues_mates_split_across_neighbouring_loci_like_indexed_mode() -> TestResult {
+    let dir = std::env::temp_dir().join(format!("tralala_harv_split_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let chr4 = [
+        synth_flank(3_000, 11),
+        b"CAG".repeat(20),
+        synth_flank(8_940, 22),
+        b"CTG".repeat(20),
+        synth_flank(3_940, 33),
+    ]
+    .concat();
+    let fa_path = write_fasta_with_fai(&dir, "ref.fa", &[("chr4", &chr4)])?;
+    let fasta = IndexedFasta::open(&fa_path)?;
+    let specs = parse_trgt_catalog(
+        "chr4\t3000\t3060\tID=A;MOTIFS=CAG;STRUC=(CAG)n\n\
+         chr4\t12000\t12060\tID=B;MOTIFS=CTG;STRUC=(CTG)n\n",
+    )?;
+    // r1 lies only in A's harvest span, r2 only in B's: each locus must still receive both mates.
+    let r1 = cross_locus_mate(&chr4, 3_500, 12_500, 0x1 | 0x20 | 0x40)?;
+    let r2 = cross_locus_mate(&chr4, 12_500, 3_500, 0x1 | 0x10 | 0x80)?;
+    let contigs = vec![
+        BamContig {
+            name: "chr4".to_owned(),
+            len: chr4.len() as u64,
+        },
+        BamContig {
+            name: "chrDecoy".to_owned(),
+            len: 1_000,
+        },
+    ];
+    let bam_path = dir.join("sample.bam");
+    write_two_contig_indexed_bam(
+        &bam_path,
+        &contigs,
+        &[(r1, Vec::new()), (r2, Vec::new())],
+        &[],
+        &[],
+    )?;
+
+    let indexed = harvest_bam_loci(&bam_path, &fasta, &specs, TechMode::ShortRead)?;
+    std::fs::remove_file(dir.join("sample.bam.bai"))?;
+    let stream = harvest_bam_loci(&bam_path, &fasta, &specs, TechMode::ShortRead)?;
+    for ds in [&indexed, &stream] {
+        assert_eq!(ds.locus_reads[0].len(), 2, "locus A");
+        assert_eq!(ds.locus_reads[1].len(), 2, "locus B");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}
+
 fn write_paired_fastq_fixture(
     dir: &Path,
     left_flank: &[u8],

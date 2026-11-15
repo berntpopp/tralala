@@ -70,6 +70,9 @@ impl BamHeader {
         let platform_hint = aux::parse_platform_hint(&sam_text);
 
         let n_ref = read_nonneg_len(reader, "BAM n_ref")?;
+        if n_ref > crate::MAX_INDEX_COUNT {
+            return Err(IoError::InvalidBam(format!("BAM n_ref {n_ref} > limit")));
+        }
         let mut contigs = Vec::with_capacity(n_ref.min(MAX_HEADER_PREALLOC));
         let mut by_name = FxHashMap::default();
         for idx in 0..n_ref {

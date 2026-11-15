@@ -185,7 +185,9 @@ impl BamIndexedReader {
         if ref_id >= self.header.contigs().len() {
             return Err(IoError::MissingContig(format!("ref_id={ref_id}")));
         }
-        let max_end = intervals.iter().map(|&(_, e)| e).max().unwrap_or(0);
+        // Sorted + disjoint lets `scan_chunk` binary-search instead of scanning every interval.
+        let intervals = &crate::harvest::coalesce_genomic_intervals(intervals, 0);
+        let max_end = intervals.last().map_or(0, |&(_, e)| e);
         let chunks = self.index.query_intervals(ref_id, intervals);
         let mut results = Vec::new();
         let mut scratch = BamRecord::default();
@@ -226,18 +228,18 @@ impl BamIndexedReader {
             if rid < spec.ref_id {
                 continue;
             }
-            let p0 = u64::try_from(le_i32(&self.raw_record_buf, 4)).unwrap_or(0);
+            // pos0 == -1 on a placed contig never overlaps (matches `BamRecord::overlaps`).
+            let Ok(p0) = u64::try_from(le_i32(&self.raw_record_buf, 4)) else {
+                continue;
+            };
             if p0 >= spec.max_end {
                 break;
             }
 
             scratch.decode_from_block(&self.raw_record_buf, rec_voff)?;
             let end0 = scratch.reference_end0();
-            if spec
-                .intervals
-                .iter()
-                .any(|&(s0, e0)| s0 < e0 && p0 < e0 && end0 > s0)
-            {
+            let first = spec.intervals.partition_point(|&(_, e0)| e0 <= p0);
+            if spec.intervals.get(first).is_some_and(|&(s0, _)| end0 > s0) {
                 results.push(scratch.clone());
             }
         }

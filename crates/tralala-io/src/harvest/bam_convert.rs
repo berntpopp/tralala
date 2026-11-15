@@ -12,6 +12,8 @@ use crate::fasta::IndexedFasta;
 const DEFAULT_MISSING_QUAL: u8 = 30;
 const SHORT_FLANK_MAX_BP: u64 = 3_000;
 const LONG_FLANK_DEFAULT_BP: u64 = 20_000;
+/// Phasing reads +/-20 kb (`FLANK_PILEUP_RADIUS_BP`); larger pack values only cost memory.
+const LONG_FLANK_MAX_BP: u64 = 50_000;
 const MIN_WGS_AUTO_READ_DENSITY: f64 = 1e-4;
 
 fn leading_soft_clip(cigar: &[CigarOp]) -> u32 {
@@ -326,9 +328,9 @@ pub fn resolve_locus_and_context(
 
     let target_flank = match tech_hint {
         TechMode::ShortRead => resolved.flank_bp.clamp(1_000, SHORT_FLANK_MAX_BP),
-        TechMode::Auto | TechMode::HiFi | TechMode::Ont | TechMode::Clr => {
-            resolved.flank_bp.max(LONG_FLANK_DEFAULT_BP)
-        }
+        TechMode::Auto | TechMode::HiFi | TechMode::Ont | TechMode::Clr => resolved
+            .flank_bp
+            .clamp(LONG_FLANK_DEFAULT_BP, LONG_FLANK_MAX_BP),
     };
     let win_start0 = resolved.start0.saturating_sub(target_flank);
     let win_end0 = resolved.end.saturating_add(target_flank).min(contig_len);

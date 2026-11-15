@@ -52,6 +52,19 @@ pub enum IoError {
         /// Reference contig length in bp.
         contig_len: u64,
     },
+
+    /// `BAM` and `FASTA` disagree on a contig's length (mixed reference builds).
+    #[error(
+        "contig '{contig}' is {fasta_len} bp in the FASTA but {bam_len} bp in the BAM (different reference builds?)"
+    )]
+    ContigLengthMismatch {
+        /// `FASTA` contig name.
+        contig: String,
+        /// `FASTA` contig length in bp.
+        fasta_len: u64,
+        /// `BAM` `@SQ LN` length in bp.
+        bam_len: u64,
+    },
 }
 
 #[cfg(test)]

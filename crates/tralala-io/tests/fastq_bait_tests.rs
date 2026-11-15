@@ -1,0 +1,153 @@
+//! `FASTQ` bait index: pure-motif reads go to the global `IRR` pool, not every same-motif locus.
+
+use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
+
+use tralala_core::catalog::{LocusSpec, parse_trgt_catalog};
+use tralala_core::genotype::TechMode;
+use tralala_core::rng::RngStream;
+use tralala_core::seq::canonical_motif;
+use tralala_io::IoError;
+use tralala_io::fasta::IndexedFasta;
+use tralala_io::harvest::harvest_fastq_loci;
+
+type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+fn synth_flank(len: usize, seed: u64) -> Vec<u8> {
+    let mut rng = RngStream::new(seed, "FQBAIT_FLANK");
+    let bases = *b"ACGT";
+    (0..len)
+        .map(|_| bases[usize::try_from(rng.below(4)).unwrap_or(0)])
+        .collect()
+}
+
+fn write_fasta_with_fai(dir: &Path, name: &str, seq: &[u8]) -> Result<PathBuf, IoError> {
+    std::fs::create_dir_all(dir)?;
+    let fa_path = dir.join(name);
+    let mut fa = b">chr1\n".to_vec();
+    let off = fa.len();
+    fa.extend_from_slice(seq);
+    fa.push(b'\n');
+    let n = seq.len();
+    let mut fai_os = fa_path.as_os_str().to_os_string();
+    fai_os.push(".fai");
+    std::fs::write(&fa_path, fa)?;
+    std::fs::write(
+        PathBuf::from(fai_os),
+        format!("chr1\t{n}\t{off}\t{n}\t{}\n", n + 1),
+    )?;
+    Ok(fa_path)
+}
+
+fn push_read(fq: &mut String, name: &str, seq: &[u8]) {
+    let _ = writeln!(
+        fq,
+        "@{name}\n{}\n+\n{}",
+        String::from_utf8_lossy(seq),
+        "I".repeat(seq.len())
+    );
+}
+
+type AcFixture = (IndexedFasta, Vec<LocusSpec>, Vec<u8>);
+
+fn two_ac_loci(dir: &Path) -> Result<AcFixture, Box<dyn std::error::Error>> {
+    let ac = b"AC".repeat(15);
+    let f1 = synth_flank(2_000, 11);
+    let chr1 = [
+        f1.as_slice(),
+        &ac,
+        &synth_flank(2_000, 22),
+        &ac,
+        &synth_flank(2_000, 33),
+    ]
+    .concat();
+    let fasta = IndexedFasta::open(&write_fasta_with_fai(dir, "ac.fa", &chr1)?)?;
+    let specs = parse_trgt_catalog(
+        "chr1\t2000\t2030\tID=AC_A;MOTIFS=AC;STRUC=(AC)n\n\
+         chr1\t4030\t4060\tID=AC_B;MOTIFS=AC;STRUC=(AC)n\n",
+    )?;
+    Ok((fasta, specs, f1))
+}
+
+#[test]
+fn paired_repeat_mate_enters_locus_only_via_other_mates_flank() -> TestResult {
+    let dir = std::env::temp_dir().join(format!("tralala_fqbait_pe_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let (fasta, specs, f1) = two_ac_loci(&dir)?;
+    let pure = b"AC".repeat(75);
+    let (mut r1, mut r2) = (String::new(), String::new());
+    let mates: [(&str, &[u8]); 3] = [
+        ("flank", &f1[1_700..1_850]),
+        ("noise", &synth_flank(150, 999)),
+        ("pure", &pure),
+    ];
+    for (name, mate) in mates {
+        push_read(&mut r1, &format!("{name}/1"), &pure);
+        push_read(&mut r2, &format!("{name}/2"), mate);
+    }
+    let (fq1, fq2) = (dir.join("r1.fq"), dir.join("r2.fq"));
+    std::fs::write(&fq1, r1)?;
+    std::fs::write(&fq2, r2)?;
+
+    let ds = harvest_fastq_loci(&fq1, Some(&fq2), &fasta, &specs, TechMode::ShortRead)?;
+    assert_eq!(ds.locus_reads[0].len(), 2);
+    assert_eq!(ds.locus_reads[1].len(), 0);
+    assert_eq!(
+        ds.global_irr_pool
+            .counts_by_motif
+            .get(&canonical_motif(b"AC")),
+        Some(&1)
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+#[test]
+fn single_end_pure_motif_reads_go_to_global_pool_not_every_locus() -> TestResult {
+    let dir = std::env::temp_dir().join(format!("tralala_fqbait_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+
+    let (f1, f2, f3) = (
+        synth_flank(2_000, 11),
+        synth_flank(2_000, 22),
+        synth_flank(2_000, 33),
+    );
+    let ac = b"AC".repeat(15);
+    let chr1 = [f1.as_slice(), &ac, &f2, &ac, &f3].concat();
+    let fa_path = write_fasta_with_fai(&dir, "ac.fa", &chr1)?;
+    let fasta = IndexedFasta::open(&fa_path)?;
+    let cat = "chr1\t2000\t2030\tID=AC_A;MOTIFS=AC;STRUC=(AC)n\n\
+               chr1\t4030\t4060\tID=AC_B;MOTIFS=AC;STRUC=(AC)n\n";
+    let specs = parse_trgt_catalog(cat)?;
+
+    let mut fq = String::new();
+    let pure = b"AC".repeat(75);
+    for i in 0..5 {
+        push_read(&mut fq, &format!("pure_{i}"), &pure);
+    }
+    // Flank read spanning into the repeat of locus A only.
+    let span_a = [&f1[1_900..2_000], &b"AC".repeat(25)[..]].concat();
+    push_read(&mut fq, "span_a", &span_a);
+    push_read(&mut fq, "flank_b", &f3[100..250]);
+    let fq_path = dir.join("se.fq");
+    std::fs::write(&fq_path, fq)?;
+
+    let ds = harvest_fastq_loci(&fq_path, None, &fasta, &specs, TechMode::ShortRead)?;
+    let names = |i: usize| -> Vec<String> {
+        ds.locus_reads[i]
+            .iter()
+            .map(|r| String::from_utf8_lossy(&r.qname).into_owned())
+            .collect()
+    };
+    assert_eq!(names(0), vec!["span_a".to_owned()]);
+    assert_eq!(names(1), vec!["flank_b".to_owned()]);
+    assert_eq!(
+        ds.global_irr_pool
+            .counts_by_motif
+            .get(&canonical_motif(b"AC")),
+        Some(&5)
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}

@@ -3,6 +3,7 @@
 pub mod bam_convert;
 pub mod fastq_bait;
 pub mod profile;
+mod purity;
 pub mod sink;
 mod stream_rescue;
 
@@ -204,6 +205,31 @@ fn prepare_loci_and_contigs(
     })
 }
 
+/// Rejects a `BAM` aligned to another build than the `FASTA` (e.g. hg19 `chrM` vs `GRCh37` `MT`),
+/// which name aliasing alone would silently pair, shifting every coordinate.
+fn check_bam_contig_lengths(
+    header: &BamHeader,
+    loci: &[LocusSpec],
+    contigs: &[(String, u64)],
+) -> Result<(), IoError> {
+    for loc in loci {
+        let Some(ref_id) = resolve_bam_contig_id(header, &loc.chrom) else {
+            continue;
+        };
+        let bam_len = header.contigs()[ref_id].len;
+        if let Some(&(_, fasta_len)) = contigs.iter().find(|(n, _)| *n == loc.chrom)
+            && fasta_len != bam_len
+        {
+            return Err(IoError::ContigLengthMismatch {
+                contig: loc.chrom.clone(),
+                fasta_len,
+                bam_len,
+            });
+        }
+    }
+    Ok(())
+}
+
 fn fallback_stem_name(path: &Path) -> String {
     let stem = path
         .file_stem()
@@ -241,6 +267,7 @@ pub fn harvest_bam_loci(
             let platform_hint = platform_hint_from_header(reader.header());
             let effective_tech = resolve_effective_tech(tech_hint, platform_hint);
             let prep = prepare_loci_and_contigs(raw_loci, fasta, effective_tech)?;
+            check_bam_contig_lengths(reader.header(), &prep.loci, &prep.contigs)?;
             harvest_indexed_bam(bam_path, &mut reader, prep, effective_tech, platform_hint)
         }
         Err(IoError::InvalidIndex(_)) => {

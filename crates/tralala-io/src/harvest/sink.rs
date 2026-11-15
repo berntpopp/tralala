@@ -16,8 +16,8 @@ const SINK_WINDOW_PAD_BP: u64 = 1_000;
 const COALESCE_GAP_BP: u64 = 2_048;
 const OPTICAL_DIST_SQ_MAX: i64 = 2_500 * 2_500;
 pub(crate) const PURE_IRR_MIN_PURITY: f64 = 0.85;
-const ANCHOR_IRR_MIN_PURITY: f64 = 0.80;
-const VNTR_KMER_LEN: usize = 12;
+pub(crate) const ANCHOR_IRR_MIN_PURITY: f64 = 0.80;
+pub(crate) const VNTR_KMER_LEN: usize = 12;
 const MAX_VNTR_DIMER_UNITS: usize = 64;
 pub(crate) const MAX_PENDING_MATES: usize = 262_144;
 
@@ -81,70 +81,7 @@ pub fn coalesce_genomic_intervals(raw: &[(u64, u64)], gap_bp: u64) -> Vec<(u64, 
     merged
 }
 
-/// Evaluates best repeat purity of `seq` across cyclic `STR` motifs and `VNTR` 12-mer dimers.
-#[must_use]
-pub fn best_catalog_motif_purity<'a>(
-    seq: &[u8],
-    motif_table: &'a CatalogMotifTable,
-) -> Option<(&'a [u8], f64)> {
-    if seq.len() < 24 {
-        return None;
-    }
-    let denom = usize_to_f64(seq.len());
-    let mut best: Option<(&'a [u8], f64)> = None;
-
-    for (canon, fwd, rev) in &motif_table.cyclic_motifs {
-        let pur = cyclic_purity(seq, fwd, denom).max(cyclic_purity(seq, rev, denom));
-        if best.is_none_or(|(_, b)| pur > b) {
-            best = Some((canon.as_slice(), pur));
-        }
-    }
-    if best.is_none_or(|(_, b)| b < PURE_IRR_MIN_PURITY) {
-        for entry in &motif_table.vntr_entries {
-            let cov = vntr_12mer_coverage(seq, &entry.kmers12);
-            if cov >= ANCHOR_IRR_MIN_PURITY && best.is_none_or(|(_, b)| cov > b) {
-                best = Some((entry.canon_motif.as_slice(), cov));
-            }
-        }
-    }
-    best
-}
-
-fn cyclic_purity(seq: &[u8], motif: &[u8], denom: f64) -> f64 {
-    let m = motif.len();
-    if m == 0 {
-        return 0.0;
-    }
-    let mut best_hits = 0_usize;
-    for phase in 0..m {
-        let mut hits = 0_usize;
-        for (i, &b) in seq.iter().enumerate() {
-            if b == motif[(i + phase) % m] {
-                hits += 1;
-            }
-        }
-        best_hits = best_hits.max(hits);
-    }
-    usize_to_f64(best_hits) / denom
-}
-
-fn vntr_12mer_coverage(seq: &[u8], kmers12: &[u32]) -> f64 {
-    if seq.len() < VNTR_KMER_LEN || kmers12.is_empty() {
-        return 0.0;
-    }
-    let mut covered_until = 0_usize;
-    let mut covered_bases = 0_usize;
-    for_each_canonical_kmer(seq, VNTR_KMER_LEN, |start, kmer, _| {
-        if let Ok(k32) = u32::try_from(kmer)
-            && kmers12.binary_search(&k32).is_ok()
-        {
-            let end = start + VNTR_KMER_LEN;
-            covered_bases += end - start.max(covered_until);
-            covered_until = end;
-        }
-    });
-    usize_to_f64(covered_bases) / usize_to_f64(seq.len())
-}
+pub use crate::harvest::purity::best_catalog_motif_purity;
 
 fn collect_locus_vntr_units(loc: &LocusSpec) -> (Option<Vec<u8>>, Vec<Vec<u8>>) {
     let min_len = if loc.primary_motif_len >= 3 { 3 } else { 1 };
@@ -290,7 +227,7 @@ pub(crate) struct IrrPairCandidate {
     pub(crate) qual_score: f64,
 }
 
-fn parse_casava_tuple(qname: &[u8]) -> Option<(u32, u32, i64, i64)> {
+pub(crate) fn parse_casava_tuple(qname: &[u8]) -> Option<(u32, u32, i64, i64)> {
     parse_illumina_coords(qname).map(|fc| {
         (
             u32::from(fc.lane),
@@ -301,7 +238,7 @@ fn parse_casava_tuple(qname: &[u8]) -> Option<(u32, u32, i64, i64)> {
     })
 }
 
-fn slice_mean_qual(raw_qual: &[u8], seq_len: usize) -> f64 {
+pub(crate) fn slice_mean_qual(raw_qual: &[u8], seq_len: usize) -> f64 {
     if seq_len == 0 || raw_qual.len() != seq_len || raw_qual.first() == Some(&0xFF) {
         return 30.0;
     }
