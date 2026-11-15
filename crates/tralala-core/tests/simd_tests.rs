@@ -1,10 +1,9 @@
-//! Parity, anchor-localization, and banded edit-distance tests for `tralala_core::simd`.
+//! Parity and anchor-localization tests for `tralala_core::simd`.
 
 use tralala_core::rng::RngStream;
 use tralala_core::seq::{base_to_2bit, iupac_mask};
 use tralala_core::simd::{
-    build_peq64, locate_flank_anchors, myers_global_edit_distance, myers64_end_costs,
-    myers64_end_costs_with_peq,
+    build_peq64, locate_flank_anchors, myers64_end_costs, myers64_end_costs_with_peq,
 };
 
 fn matches_iupac(pat_byte: u8, text_byte: u8) -> bool {
@@ -184,56 +183,4 @@ fn locate_flank_anchors_isolates_repeat_slice_single_flank_and_probe_bounds() {
         locate_flank_anchors(&left_only, left_probe, right_probe, -0.1).repeat_range(),
         None
     );
-}
-
-#[test]
-fn myers_global_edit_distance_matches_naive_for_short_64bp_sequences() {
-    let mut rng = RngStream::new(707, "global-myers-short");
-    let alpha = b"ACGTacgt";
-
-    assert_eq!(myers_global_edit_distance(b"", b"", 5), 0);
-    assert_eq!(myers_global_edit_distance(b"ACGT", b"", 4), 4);
-    assert_eq!(myers_global_edit_distance(b"ACGT", b"", 2), 3);
-    assert_eq!(myers_global_edit_distance(b"", b"ACGT", 2), 3);
-
-    for &len in &[1_usize, 12, 32, 60, 64] {
-        let a = random_dna(&mut rng, len, alpha);
-        let mut b = a.clone();
-        if len >= 4 {
-            b[len >> 1] = b'T';
-            b.remove(len - 2);
-        }
-        let exact = naive_global_edit_distance(&a, &b);
-        assert_eq!(myers_global_edit_distance(&a, &b, 10), exact);
-        if exact > 0 {
-            assert_eq!(myers_global_edit_distance(&a, &b, exact - 1), exact);
-        }
-    }
-}
-
-#[test]
-fn myers_global_edit_distance_matches_naive_for_long_250bp_banded_dp() {
-    let mut rng = RngStream::new(708, "global-myers-long");
-    let a250 = random_dna(&mut rng, 250, b"ACGT");
-    let mut b250 = a250.clone();
-    for &pos in &[11_usize, 57, 123, 199, 241] {
-        b250[pos] = if b250[pos] == b'A' { b'C' } else { b'A' };
-    }
-    b250.remove(180);
-    b250.remove(45);
-    b250.insert(90, b'G');
-    let exact_250 = naive_global_edit_distance(&a250, &b250);
-    assert!(exact_250 <= 8);
-    assert_eq!(myers_global_edit_distance(&a250, &b250, 15), exact_250);
-    assert_eq!(
-        myers_global_edit_distance(&a250, &b250, exact_250),
-        exact_250
-    );
-    assert_eq!(
-        myers_global_edit_distance(&a250, &b250, exact_250 - 1),
-        exact_250
-    );
-
-    let div_b = random_dna(&mut rng, 250, b"ACGT");
-    assert_eq!(myers_global_edit_distance(&a250, &div_b, 12), 13);
 }

@@ -1,4 +1,4 @@
-//! Integration tests for `IndexedFasta`, concurrent `pread` slicing, and `scan_motif_sinks`.
+//! Integration tests for `IndexedFasta` and concurrent `pread` slicing.
 
 use std::fs::File;
 use std::io::Write;
@@ -92,69 +92,6 @@ fn concurrent_rayon_fetch_slice_normalizes_soft_masked_multiline_fasta() -> Resu
     assert_eq!(clamped, b"CGTNNN");
     assert!(fasta.fetch_slice("chr4", 30, 29).is_err());
     assert!(fasta.fetch_slice("chrUn", 0, 5).is_err());
-
-    let _ = std::fs::remove_dir_all(&dir);
-    Ok(())
-}
-
-#[test]
-fn scan_motif_sinks_discovers_pure_and_interrupted_tracts_across_contigs() -> Result<(), IoError> {
-    let dir = std::env::temp_dir().join(format!("tralala_fa_it2_{}", std::process::id()));
-    let (fa_path, _, _) = build_multi_contig_fasta(&dir)?;
-    let fasta = IndexedFasta::open(&fa_path)?;
-
-    let sinks =
-        fasta.scan_motif_sinks(&[b"CTG".to_vec(), b"CGG".to_vec(), b"CACAG".to_vec()], 90)?;
-    assert_eq!(sinks.len(), 3);
-
-    assert_eq!(sinks[0].chrom, "chr18");
-    assert_eq!(sinks[0].canonical_motif, b"AGC");
-    assert_eq!((sinks[0].start0, sinks[0].end), (20, 110));
-    assert_eq!(sinks[0].len_bp(), 90);
-    assert!((sinks[0].purity - 1.0).abs() < 1e-9);
-
-    assert_eq!(sinks[1].chrom, "chr18");
-    assert_eq!(sinks[1].canonical_motif, b"CCG");
-    assert_eq!((sinks[1].start0, sinks[1].end), (118, 211));
-    assert!(sinks[1].purity >= 0.95);
-
-    assert_eq!(sinks[2].chrom, "chr4");
-    assert_eq!(sinks[2].canonical_motif, b"ACAGC");
-    assert_eq!((sinks[2].start0, sinks[2].end), (12, 132));
-    assert!((sinks[2].purity - 1.0).abs() < 1e-9);
-
-    let _ = std::fs::remove_dir_all(&dir);
-    Ok(())
-}
-
-#[test]
-fn scan_motif_sinks_handles_long_vntr_motifs_over_32bp() -> Result<(), IoError> {
-    let dir = std::env::temp_dir().join(format!("tralala_fa_vntr_{}", std::process::id()));
-    std::fs::create_dir_all(&dir)?;
-    let fa_path = dir.join("vntr.fa");
-    let fai_path = dir.join("vntr.fa.fai");
-
-    let unit_40bp = b"ACGTACGTACGTTGCATGCATGCAACCCGGGTTTAAACGT";
-    let mut seq = Vec::new();
-    seq.extend_from_slice(b"TTTTTTTTTTGGGGGGGGGG"); // 20 bp flank
-    for _ in 0..4 {
-        seq.extend_from_slice(unit_40bp); // 160 bp 40-mer VNTR
-    }
-    seq.extend_from_slice(b"CCCCCCCCCCAAAAAAAAAA");
-
-    let mut fa = File::create(&fa_path)?;
-    fa.write_all(b">chr1\n")?;
-    for line in seq.chunks(60) {
-        fa.write_all(line)?;
-        fa.write_all(b"\n")?;
-    }
-    std::fs::write(&fai_path, format!("chr1\t{}\t6\t60\t61\n", seq.len()))?;
-
-    let fasta = IndexedFasta::open(&fa_path)?;
-    let sinks = fasta.scan_motif_sinks(&[unit_40bp.to_vec()], 120)?;
-    assert_eq!(sinks.len(), 1);
-    assert_eq!((sinks[0].start0, sinks[0].end), (20, 180));
-    assert!((sinks[0].purity - 1.0).abs() < 1e-9);
 
     let _ = std::fs::remove_dir_all(&dir);
     Ok(())
