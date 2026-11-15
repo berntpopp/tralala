@@ -126,6 +126,9 @@ pub struct ShortModelParams {
     pub segment_max_values: usize,
     /// Observed per-segment counts are expanded by `±` this many units (`1`).
     pub segment_cluster_radius: u32,
+    /// Segment states must lie within `max(radius, frac x total)` of every coarse 1-D allele, else
+    /// the branch keeps the 1-D grid (an expanded segment no read completes is unrepresentable).
+    pub segment_cover_frac: f64,
     /// Enclosing-read purity that informs an uncounted segment's modal length (`0.80`).
     pub uncounted_min_purity: f64,
     /// Purity of the in-repeat mate of an anchored `IRR` (`0.80`). Locus classification only: the
@@ -260,6 +263,7 @@ impl Default for ShortModelParams {
             segment_state_cap: 3000,
             segment_max_values: 4,
             segment_cluster_radius: 1,
+            segment_cover_frac: 0.25,
             uncounted_min_purity: 0.80,
             anchored_irr_min_purity: 0.80,
             single_irr_min_purity: 0.88,
@@ -312,7 +316,7 @@ impl ShortModelParams {
     }
 
     /// Fields that are probabilities or purities, by name.
-    fn probabilities(&self) -> [(&'static str, f64); 32] {
+    fn probabilities(&self) -> [(&'static str, f64); 33] {
         [
             ("boundary_probe_max_err", self.boundary_probe_max_err),
             (
@@ -345,6 +349,7 @@ impl ShortModelParams {
             ("partial_min_purity", self.partial_min_purity),
             ("segment_contiguity_min", self.segment_contiguity_min),
             ("segment_purity_min", self.segment_purity_min),
+            ("segment_cover_frac", self.segment_cover_frac),
             ("uncounted_min_purity", self.uncounted_min_purity),
             ("anchored_irr_min_purity", self.anchored_irr_min_purity),
             ("single_irr_min_purity", self.single_irr_min_purity),

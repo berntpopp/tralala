@@ -372,6 +372,19 @@ pub(crate) fn partial_state_factor(
     done.map(|i| stutter(f.segments[i], state[i])).product()
 }
 
+/// True when every coarse 1-D allele total has a state within `max(radius, frac x total)` units:
+/// a state set that misses one (an expanded segment no read completes) would drop that allele.
+pub(crate) fn covers_alleles(
+    states: &[(u32, Vec<u32>, u32)],
+    totals: &[u32],
+    (radius, frac): (u32, f64),
+) -> bool {
+    totals.iter().all(|&c| {
+        let tol = radius.max(crate::num::f64_to_u32_clamped(frac * f64::from(c)));
+        states.iter().any(|s| s.0.abs_diff(c) <= tol)
+    })
+}
+
 #[cfg(test)]
 #[path = "segment_states_tests.rs"]
 mod tests;

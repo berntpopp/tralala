@@ -11,7 +11,8 @@ use crate::genotype::fragment::{
 use crate::genotype::params::ShortModelParams;
 use crate::genotype::posterior::{Posterior as PosteriorSummary, solve_tuples};
 use crate::genotype::segment_states::{
-    branch_segment_states, enclosing_factor, partial_state_factor, write_state_allele,
+    branch_segment_states, covers_alleles, enclosing_factor, partial_state_factor,
+    write_state_allele,
 };
 use crate::genotype::short_grid::{
     ActiveBranch, build_unit_grid, group_irr_buckets, hpd_95_interval, materialize_short_allele,
@@ -439,7 +440,14 @@ fn solve_two_stage_posterior(
     let seg_states: Vec<SegStates> = branches
         .iter()
         .zip(&seg_totals)
-        .map(|(b, t)| branch_segment_states(locus, b, frags, t, p).filter(|v| !v.is_empty()))
+        .enumerate()
+        .map(|(b_i, (b, t))| {
+            let map_c: Vec<u32> = map_pts.iter().filter(|m| m.0 == b_i).map(|m| m.1).collect();
+            branch_segment_states(locus, b, frags, t, p).filter(|v| {
+                !v.is_empty()
+                    && covers_alleles(v, &map_c, (p.segment_cluster_radius, p.segment_cover_frac))
+            })
+        })
         .collect();
     // A dense coarse grid often gains no points: the fine pass would repeat it exactly.
     if fine_sets == coarse_sets && seg_states.iter().all(Option::is_none) {
