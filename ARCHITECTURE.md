@@ -238,7 +238,7 @@ CALL OPTIONS:
 - **Deliverables & Tests**:
   - Flank anchor extractor (Myers bit-parallel + micro-WFA with flank-SNP tolerance and left-aligned padding-base capture).
   - Zero-allocation scratch-reusing cyclic wraparound grammar DP (`decompose_slice`) computing exact per-segment unit counts, clinical `REPCN`, `AL`, `MC`, `AP`, best `AlleleClass` Bayes factor, and intra-unit variant calls (`MUC1` `dupC`), plus dynamic non-catalog motif-switch discovery (`RFC1` `AAGGG`/`ACAGG`).
-  - Virtual unit-variant junction k-mer & homopolymer-calibrated Bayes-factor frameshift detector (`frameshift.rs`) for both short-read/amplicon bags and long-read haplotypes, plus motif-guided consensus builder (`consensus.rs`).
+  - Intra-unit frameshift / `<VNTRMUT>` calling lives in `repeat_mut/` (short-read index and long-read calls); `frameshift.rs` holds only the `FrameshiftCall` record. Motif-guided consensus builder (`consensus.rs`).
 
 ### Task 4: Pure-Rust Coalesced Indexed BGZF/BAM, Reference FASTA & Streaming FASTQ I/O (`tralala-io`)
 - **Create**:

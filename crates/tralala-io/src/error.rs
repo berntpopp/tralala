@@ -73,8 +73,8 @@ mod tests {
 
     #[test]
     fn formats_all_io_error_variants_cleanly() {
-        let core_err = IoError::from(CoreError::NumericDomain("nan".to_owned()));
-        assert!(core_err.to_string().contains("numeric domain error"));
+        let core_err = IoError::from(CoreError::InvalidSequence("nan".to_owned()));
+        assert!(core_err.to_string().contains("invalid"));
 
         let missing = IoError::MissingContig("chr18".to_owned());
         assert_eq!(missing.to_string(), "missing contig 'chr18'");
