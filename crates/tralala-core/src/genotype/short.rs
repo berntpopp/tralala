@@ -1,6 +1,6 @@
 //! Exact Gamma-Poisson marked point-process short-read genotyper (`Opus C1, C2, C3, I3, M1-M3`).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::automaton::DecompScratch;
 use crate::genotype::calibrate::SampleProfile;
@@ -200,12 +200,18 @@ fn score_genotype_tuple(indices: &[usize], tbl: &ModelTables) -> f64 {
     ln_prob
 }
 
-fn solve_by_ploidy(ploidy: usize, tbl: &ModelTables) -> PosteriorSummary {
+/// `groups[b]`: the first branch with branch `b`'s motif set. In-repeat reads only see motifs,
+/// so classes alike in motifs (`RFC1` reference vs `AAAAG_exp`) share one class mass (#26).
+fn solve_by_ploidy(ploidy: usize, tbl: &ModelTables, groups: &[usize]) -> PosteriorSummary {
     solve_tuples(
         tbl.points.len(),
         (ploidy, tbl.params.triploid_top_k),
         |idx| score_genotype_tuple(idx, tbl),
         |i| tbl.points[i].repcn,
+        |i| {
+            let b = tbl.points[i].branch_idx;
+            groups.get(b).copied().unwrap_or(b)
+        },
     )
 }
 
@@ -325,8 +331,16 @@ fn solve_two_stage_posterior(
         .iter()
         .map(|b| build_unit_grid(b, frags, profile, pirr_f, ref_bp))
         .collect();
+    let motif_set = |b: &ActiveBranch| b.canonical_motifs.iter().cloned().collect::<BTreeSet<_>>();
+    let groups: Vec<usize> = branches
+        .iter()
+        .map(|b| {
+            let m = motif_set(b);
+            branches.iter().position(|o| motif_set(o) == m).unwrap_or(0)
+        })
+        .collect();
     let coarse_tbl = build_model_tables(&coarse_sets, branches, frags, profile, (alloc, ref_bp));
-    let coarse_post = solve_by_ploidy(ploidy, &coarse_tbl);
+    let coarse_post = solve_by_ploidy(ploidy, &coarse_tbl, &groups);
     let map_pts: Vec<(usize, u32)> = coarse_post
         .map_indices
         .iter()
@@ -349,7 +363,7 @@ fn solve_two_stage_posterior(
         return (coarse_tbl, coarse_post);
     }
     let fine_tbl = build_model_tables(&fine_sets, branches, frags, profile, (alloc, ref_bp));
-    let post = solve_by_ploidy(ploidy, &fine_tbl);
+    let post = solve_by_ploidy(ploidy, &fine_tbl, &groups);
     (fine_tbl, post)
 }
 
@@ -456,13 +470,12 @@ pub(crate) fn genotype_short_locus(
         let ctx = (&post, &fine_tbl);
         let model = (&cn_prof.short_model, cn_prof.mean_read_len);
         let reported = reported_repcn(ctx, slot, branch, &ridge, model);
-        alleles.push(materialize_short_allele(
-            job.locus,
-            branch,
-            reported,
-            &frags,
-            &mut scratch,
-        ));
+        let mut allele =
+            materialize_short_allele(job.locus, branch, reported, &frags, &mut scratch);
+        // A supra-read allele has no sequence; its class is known when the evidence is (#26).
+        let mass = post.class_mass.get(slot).copied().unwrap_or(0.0);
+        allele.class_resolved |= mass >= cn_prof.short_model.class_resolved_min_mass;
+        alleles.push(allele);
     }
     sort_coupled_alleles(&mut alleles);
     let second =

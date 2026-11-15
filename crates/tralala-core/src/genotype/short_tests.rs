@@ -25,8 +25,8 @@ fn triploid_gq_merges_tuples_by_repeat_count() {
         n_local: 3,
         params: ShortModelParams::default(),
     };
-    assert!(solve_by_ploidy(2, &tbl).gq >= 90);
-    let gq = solve_by_ploidy(3, &tbl).gq;
+    assert!(solve_by_ploidy(2, &tbl, &[]).gq >= 90);
+    let gq = solve_by_ploidy(3, &tbl, &[]).gq;
     assert!(gq >= 90, "triploid gq {gq}");
 }
 
@@ -189,6 +189,7 @@ fn het_slot_that_fits_a_read_reports_its_posterior_median() {
         order_marginals: vec![[(24, 1.0)].into(), m1],
         sum_marginal: None,
         gq: 1,
+        class_mass: Vec::new(),
     };
     let ridge = RidgeSummary {
         is_ridge: false,
@@ -227,8 +228,7 @@ fn het_slot_that_fits_a_read_reports_its_posterior_median() {
             [(43, 0.2), (61, 0.8)].into(),
             [(60, 1.0)].into(),
         ],
-        sum_marginal: None,
-        gq: 1,
+        ..post(Vec::new(), BTreeMap::new())
     };
     let ridge3 = RidgeSummary {
         allele_cis: vec![(24, 24), (43, 43), (60, 60)],
