@@ -77,6 +77,14 @@ pub struct GenotypeConfig {
     pub sex: Karyotype,
     /// Deterministic master seed (`RNG_DOMAIN = "tralala-caller/1\0"`).
     pub seed: u64,
+    /// Per-locus long-read template cap (default `500`; `0` disables the cap). Deeper loci keep an
+    /// evenly strided subset of sorted `qname`s and scale flank depth by `kept / total`.
+    #[serde(default = "default_max_long_reads")]
+    pub max_long_reads: usize,
+}
+
+const fn default_max_long_reads() -> usize {
+    500
 }
 
 impl Default for GenotypeConfig {
@@ -87,6 +95,7 @@ impl Default for GenotypeConfig {
             pcr: PcrMode::Auto,
             sex: Karyotype::Xx,
             seed: 1,
+            max_long_reads: default_max_long_reads(),
         }
     }
 }
@@ -491,6 +500,7 @@ pub(crate) struct LocusJob<'a> {
     pub(crate) reads: &'a [RawReadRecord],
     pub(crate) ploidy: usize,
     pub(crate) sex: Karyotype,
+    pub(crate) max_long_reads: usize,
 }
 
 impl LocusJob<'_> {

@@ -186,7 +186,8 @@ fn format_sibling_vmut_fields(
                     "VMUT_TRID={clean_id};END={};VMUT_STATUS=not_detected",
                     call.end_1based
                 ),
-                format!("{gt}:{gq}:{dp}:{dp},0"),
+                // ALT is `.`, so `AD` (Number=R) carries only the REF depth.
+                format!("{gt}:{gq}:{dp}:{dp}"),
             )
         }
         _ => {
@@ -203,7 +204,7 @@ fn format_sibling_vmut_fields(
                     "VMUT_TRID={clean_id};END={};VMUT_STATUS=inconclusive",
                     call.end_1based
                 ),
-                format!("{gt}:0:{dp}:{dp},0"),
+                format!("{gt}:0:{dp}:{dp}"),
             )
         }
     }

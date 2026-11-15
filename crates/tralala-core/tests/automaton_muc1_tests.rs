@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::error::Error;
 use std::fs;
-use std::path::Path;
+use std::path::PathBuf;
 
 use tralala_core::automaton::{
     ConsensusRead, DecompScratch, FrameshiftConfig, FrameshiftFragment, FrameshiftIndex,
@@ -16,15 +16,15 @@ use tralala_core::simd::build_peq64;
 
 type TestResult = Result<(), Box<dyn Error>>;
 
-const PACKS_DIR: &str = "/home/bernt-popp/development/tralala-sim/packs";
+fn packs_dir() -> Result<PathBuf, Box<dyn Error>> {
+    std::env::var_os("TRALALA_PACKS_DIR")
+        .map(PathBuf::from)
+        .ok_or_else(|| "TRALALA_PACKS_DIR is not set (needed by #[ignore] pack tests)".into())
+}
 
-fn load_vntr_pack(name: &str) -> Result<Option<LocusSpec>, Box<dyn Error>> {
-    let p = Path::new(PACKS_DIR).join(name).join("pack.json");
-    if !p.exists() {
-        return Ok(None);
-    }
-    let json = fs::read_to_string(p)?;
-    Ok(Some(load_pack_json(&json, "hg38")?))
+fn load_vntr_pack(name: &str) -> Result<LocusSpec, Box<dyn Error>> {
+    let json = fs::read_to_string(packs_dir()?.join(name).join("pack.json"))?;
+    Ok(load_pack_json(&json, "hg38")?)
 }
 
 fn unit_map_pack_space(locus: &LocusSpec) -> BTreeMap<String, Vec<u8>> {
@@ -157,43 +157,41 @@ fn myers64_global_distance_matches_exact_edits() -> TestResult {
 }
 
 #[test]
+#[ignore = "needs TRALALA_PACKS_DIR"]
 fn prnp_24bp_and_eif4a3_mixed_vntr_decomposition() -> TestResult {
     let mut scratch = DecompScratch::new();
-    if let Some(prnp) = load_vntr_pack("CJD_PRNP")? {
-        // R1 (fixed, uncounted) + R2*2 + R3 (body=3) + R4 (fixed, counted=1) => repcn == 4!
-        let mut hg38_ref = b"CCTCAGGGCGGTGGTGGCTGGGGGCAG".to_vec();
-        hg38_ref.extend_from_slice(&b"CCTCATGGTGGTGGCTGGGGGCAG".repeat(2));
-        hg38_ref.extend_from_slice(b"CCCCATGGTGGTGGCTGGGGACAG");
-        hg38_ref.extend_from_slice(b"CCTCATGGTGGTGGCTGGGGTCAA");
-        let res = decompose_slice(&prnp, &hg38_ref, None, false, &mut scratch);
-        assert_eq!(res.repcn, 4);
-        assert_eq!(res.segment_counts, vec![0, 3, 1]);
-        assert!((res.purity - 1.0).abs() < 1e-9);
-    }
+    let prnp = load_vntr_pack("CJD_PRNP")?;
+    // R1 (fixed, uncounted) + R2*2 + R3 (body=3) + R4 (fixed, counted=1) => repcn == 4!
+    let mut hg38_ref = b"CCTCAGGGCGGTGGTGGCTGGGGGCAG".to_vec();
+    hg38_ref.extend_from_slice(&b"CCTCATGGTGGTGGCTGGGGGCAG".repeat(2));
+    hg38_ref.extend_from_slice(b"CCCCATGGTGGTGGCTGGGGACAG");
+    hg38_ref.extend_from_slice(b"CCTCATGGTGGTGGCTGGGGTCAA");
+    let res = decompose_slice(&prnp, &hg38_ref, None, false, &mut scratch);
+    assert_eq!(res.repcn, 4);
+    assert_eq!(res.segment_counts, vec![0, 3, 1]);
+    assert!((res.purity - 1.0).abs() < 1e-9);
 
-    if let Some(eif4a3) = load_vntr_pack("RCPS_EIF4A3")? {
-        // B A | B (A)3 | A => 7 total mixed 18/20-nt units on hg38!
-        let u_a = b"CCTCGCTGTGCCGCTGCCGA";
-        let u_b = b"CCTCGCTGCCGCTGCCGA";
-        let mut allele = Vec::new();
-        allele.extend_from_slice(u_b);
-        allele.extend_from_slice(u_a);
-        allele.extend_from_slice(u_b);
-        allele.extend_from_slice(&u_a.repeat(3));
-        allele.extend_from_slice(u_a);
-        let res = decompose_slice(&eif4a3, &allele, None, false, &mut scratch);
-        assert_eq!(res.branch_id, "default");
-        assert_eq!(res.repcn, 7);
-        assert!((res.purity - 1.0).abs() < 1e-9);
-    }
+    let eif4a3 = load_vntr_pack("RCPS_EIF4A3")?;
+    // B A | B (A)3 | A => 7 total mixed 18/20-nt units on hg38!
+    let u_a = b"CCTCGCTGTGCCGCTGCCGA";
+    let u_b = b"CCTCGCTGCCGCTGCCGA";
+    let mut allele = Vec::new();
+    allele.extend_from_slice(u_b);
+    allele.extend_from_slice(u_a);
+    allele.extend_from_slice(u_b);
+    allele.extend_from_slice(&u_a.repeat(3));
+    allele.extend_from_slice(u_a);
+    let res = decompose_slice(&eif4a3, &allele, None, false, &mut scratch);
+    assert_eq!(res.branch_id, "default");
+    assert_eq!(res.repcn, 7);
+    assert!((res.purity - 1.0).abs() < 1e-9);
     Ok(())
 }
 
 #[test]
+#[ignore = "needs TRALALA_PACKS_DIR"]
 fn muc1_60bp_unit_viterbi_and_long_read_dupc_decomposition() -> TestResult {
-    let Some(muc1) = load_vntr_pack("ADTKD_MUC1")? else {
-        return Ok(());
-    };
+    let muc1 = load_vntr_pack("ADTKD_MUC1")?;
     let umap = unit_map_pack_space(&muc1);
     let mut scratch = DecompScratch::new();
 
@@ -239,10 +237,9 @@ fn muc1_60bp_unit_viterbi_and_long_read_dupc_decomposition() -> TestResult {
 }
 
 #[test]
+#[ignore = "needs TRALALA_PACKS_DIR"]
 fn muc1_frameshift_heterozygous_40_40_and_40_90() -> TestResult {
-    let Some(muc1) = load_vntr_pack("ADTKD_MUC1")? else {
-        return Ok(());
-    };
+    let muc1 = load_vntr_pack("ADTKD_MUC1")?;
     let umap = unit_map_pack_space(&muc1);
     let fs_index = FrameshiftIndex::compile(&muc1).ok_or("compile MUC1 FrameshiftIndex")?;
     let cfg = FrameshiftConfig::default();
@@ -276,10 +273,9 @@ fn muc1_frameshift_heterozygous_40_40_and_40_90() -> TestResult {
 }
 
 #[test]
+#[ignore = "needs TRALALA_PACKS_DIR"]
 fn muc1_frameshift_homozygous_m2_and_strand_bias_filter() -> TestResult {
-    let Some(muc1) = load_vntr_pack("ADTKD_MUC1")? else {
-        return Ok(());
-    };
+    let muc1 = load_vntr_pack("ADTKD_MUC1")?;
     let umap = unit_map_pack_space(&muc1);
     let fs_index = FrameshiftIndex::compile(&muc1).ok_or("compile MUC1 FrameshiftIndex")?;
     let cfg = FrameshiftConfig::default();
@@ -309,10 +305,9 @@ fn muc1_frameshift_homozygous_m2_and_strand_bias_filter() -> TestResult {
 }
 
 #[test]
+#[ignore = "needs TRALALA_PACKS_DIR"]
 fn muc1_frameshift_rejects_pcr_stutter_and_lowq_mates() -> TestResult {
-    let Some(muc1) = load_vntr_pack("ADTKD_MUC1")? else {
-        return Ok(());
-    };
+    let muc1 = load_vntr_pack("ADTKD_MUC1")?;
     let umap = unit_map_pack_space(&muc1);
     let fs_index = FrameshiftIndex::compile(&muc1).ok_or("compile MUC1 FrameshiftIndex")?;
     let cfg = FrameshiftConfig::default();
@@ -388,61 +383,59 @@ fn inject_pcr_homopolymer_stutter(umap: &BTreeMap<String, Vec<u8>>, arena: &mut 
 }
 
 #[test]
+#[ignore = "needs TRALALA_PACKS_DIR"]
 fn vntr_partial_mid_unit_exit_empty_consensus_and_reverse_pruning() -> TestResult {
     let mut scratch = DecompScratch::new();
-    if let Some(muc1) = load_vntr_pack("ADTKD_MUC1")? {
-        let umap = unit_map_pack_space(&muc1);
-        // 2 full 60-bp units + 25-bp prefix of 3rd unit in pack space -> orient back to ref+
-        let mut pack_partial = umap["1"].clone();
-        pack_partial.extend_from_slice(&umap["2"]);
-        pack_partial.extend_from_slice(&umap["3"][..25]);
-        let ref_partial = revcomp_bytes(&pack_partial);
-        let res = decompose_slice(&muc1, &ref_partial, None, true, &mut scratch);
-        assert_eq!(res.repcn, 2);
-        assert!(res.purity > 0.95);
+    let muc1 = load_vntr_pack("ADTKD_MUC1")?;
+    let umap = unit_map_pack_space(&muc1);
+    // 2 full 60-bp units + 25-bp prefix of 3rd unit in pack space -> orient back to ref+
+    let mut pack_partial = umap["1"].clone();
+    pack_partial.extend_from_slice(&umap["2"]);
+    pack_partial.extend_from_slice(&umap["3"][..25]);
+    let ref_partial = revcomp_bytes(&pack_partial);
+    let res = decompose_slice(&muc1, &ref_partial, None, true, &mut scratch);
+    assert_eq!(res.repcn, 2);
+    assert!(res.purity > 0.95);
 
-        // Reverse-complement pruning on MUC1
-        let rc_bad = revcomp_bytes(&ref_partial);
-        assert!(
-            decompose_slice_pruned(
-                &muc1,
-                &rc_bad,
-                None,
-                (true, res.ln_likelihood),
-                &mut scratch
-            )
-            .is_none()
-        );
+    // Reverse-complement pruning on MUC1
+    let rc_bad = revcomp_bytes(&ref_partial);
+    assert!(
+        decompose_slice_pruned(
+            &muc1,
+            &rc_bad,
+            None,
+            (true, res.ln_likelihood),
+            &mut scratch
+        )
+        .is_none()
+    );
 
-        // Empty-read MUC1 consensus must pick highest start_ln unit ("1"), NEVER "bJ"!
-        let empty_cons = build_motif_guided_consensus(&muc1, 0, 5, &[], &mut scratch)?;
-        let unit1_ref = revcomp_bytes(&umap["1"]);
-        assert_eq!(empty_cons.seq_ref_plus, unit1_ref.repeat(5));
+    // Empty-read MUC1 consensus must pick highest start_ln unit ("1"), NEVER "bJ"!
+    let empty_cons = build_motif_guided_consensus(&muc1, 0, 5, &[], &mut scratch)?;
+    let unit1_ref = revcomp_bytes(&umap["1"]);
+    assert_eq!(empty_cons.seq_ref_plus, unit1_ref.repeat(5));
 
-        // Cached OnceLock FrameshiftIndex returns identical reference across calls
-        let idx_a = muc1.frameshift_index().ok_or("missing cached MUC1 index")?;
-        let idx_b = muc1.frameshift_index().ok_or("missing cached MUC1 index")?;
-        assert!(std::ptr::eq(idx_a, idx_b));
-    }
+    // Cached OnceLock FrameshiftIndex returns identical reference across calls
+    let idx_a = muc1.frameshift_index().ok_or("missing cached MUC1 index")?;
+    let idx_b = muc1.frameshift_index().ok_or("missing cached MUC1 index")?;
+    assert!(std::ptr::eq(idx_a, idx_b));
 
-    if let Some(eif4a3) = load_vntr_pack("RCPS_EIF4A3")? {
-        let umap = unit_map_pack_space(&eif4a3);
-        let mut pack_part = umap["B"].clone();
-        pack_part.extend_from_slice(&umap["A"]);
-        pack_part.extend_from_slice(&umap["B"]);
-        pack_part.extend_from_slice(&umap["A"][..9]);
-        let ref_part = revcomp_bytes(&pack_part);
-        let res = decompose_slice(&eif4a3, &ref_part, None, true, &mut scratch);
-        assert_eq!(res.repcn, 3);
-    }
+    let eif4a3 = load_vntr_pack("RCPS_EIF4A3")?;
+    let umap = unit_map_pack_space(&eif4a3);
+    let mut pack_part = umap["B"].clone();
+    pack_part.extend_from_slice(&umap["A"]);
+    pack_part.extend_from_slice(&umap["B"]);
+    pack_part.extend_from_slice(&umap["A"][..9]);
+    let ref_part = revcomp_bytes(&pack_part);
+    let res = decompose_slice(&eif4a3, &ref_part, None, true, &mut scratch);
+    assert_eq!(res.repcn, 3);
     Ok(())
 }
 
 #[test]
+#[ignore = "needs TRALALA_PACKS_DIR"]
 fn muc1_frameshift_excludes_benign_inframe_variant() -> TestResult {
-    let Some(muc1) = load_vntr_pack("ADTKD_MUC1")? else {
-        return Ok(());
-    };
+    let muc1 = load_vntr_pack("ADTKD_MUC1")?;
     let umap = unit_map_pack_space(&muc1);
     let fs_index = muc1.frameshift_index().ok_or("missing cached MUC1 index")?;
     let cfg = FrameshiftConfig::default();
@@ -473,10 +466,9 @@ fn muc1_frameshift_excludes_benign_inframe_variant() -> TestResult {
 }
 
 #[test]
+#[ignore = "needs TRALALA_PACKS_DIR"]
 fn muc1_frameshift_filters_truseq_and_nextera_adapter_readthrough() -> TestResult {
-    let Some(muc1) = load_vntr_pack("ADTKD_MUC1")? else {
-        return Ok(());
-    };
+    let muc1 = load_vntr_pack("ADTKD_MUC1")?;
     let umap = unit_map_pack_space(&muc1);
     let fs_index = muc1.frameshift_index().ok_or("missing cached MUC1 index")?;
     let cfg = FrameshiftConfig::default();

@@ -2,7 +2,7 @@
 
 use std::error::Error;
 use std::fs;
-use std::path::Path;
+use std::path::PathBuf;
 
 use tralala_core::automaton::{
     ConsensusRead, DecompScratch, assemble_pack_segments_to_ref_plus, build_motif_guided_consensus,
@@ -17,22 +17,21 @@ use tralala_core::seq::revcomp_bytes;
 
 type TestResult = Result<(), Box<dyn Error>>;
 
-const PACKS_DIR: &str = "/home/bernt-popp/development/tralala-sim/packs";
+fn packs_dir() -> Result<PathBuf, Box<dyn Error>> {
+    std::env::var_os("TRALALA_PACKS_DIR")
+        .map(PathBuf::from)
+        .ok_or_else(|| "TRALALA_PACKS_DIR is not set (needed by #[ignore] pack tests)".into())
+}
 
-fn load_real_pack(name: &str, build: &str) -> Result<Option<LocusSpec>, Box<dyn Error>> {
-    let p = Path::new(PACKS_DIR).join(name).join("pack.json");
-    if !p.exists() {
-        return Ok(None);
-    }
-    let s = fs::read_to_string(p)?;
-    Ok(Some(load_pack_json(&s, build)?))
+fn load_real_pack(name: &str, build: &str) -> Result<LocusSpec, Box<dyn Error>> {
+    let s = fs::read_to_string(packs_dir()?.join(name).join("pack.json"))?;
+    Ok(load_pack_json(&s, build)?)
 }
 
 #[test]
+#[ignore = "needs TRALALA_PACKS_DIR"]
 fn hd_htt_repcn_and_loss_of_interruption() -> TestResult {
-    let Some(htt) = load_real_pack("HD_HTT", "hg38")? else {
-        return Ok(());
-    };
+    let htt = load_real_pack("HD_HTT", "hg38")?;
     let mut scratch = DecompScratch::new();
 
     // Canonical allele: (CAG)19 + CAACAGCCGCCA + (CCG)7 -> repcn MUST be 19 (NOT 30!)
@@ -64,10 +63,9 @@ fn hd_htt_repcn_and_loss_of_interruption() -> TestResult {
 }
 
 #[test]
+#[ignore = "needs TRALALA_PACKS_DIR"]
 fn sca17_tbp_counted_fixed_spacers_vs_mid_lost() -> TestResult {
-    let Some(tbp) = load_real_pack("SCA17_TBP", "hg38")? else {
-        return Ok(());
-    };
+    let tbp = load_real_pack("SCA17_TBP", "hg38")?;
     let mut scratch = DecompScratch::new();
 
     // Canonical hg38 allele: 3 + 3 + 8 + 3 + 19 + 2 = 38
@@ -109,10 +107,9 @@ fn sca17_tbp_counted_fixed_spacers_vs_mid_lost() -> TestResult {
 }
 
 #[test]
+#[ignore = "needs TRALALA_PACKS_DIR"]
 fn canvas_rfc1_classes_and_dynamic_motif_discovery() -> TestResult {
-    let Some(rfc1) = load_real_pack("CANVAS_RFC1", "hg38")? else {
-        return Ok(());
-    };
+    let rfc1 = load_real_pack("CANVAS_RFC1", "hg38")?;
     let mut scratch = DecompScratch::new();
 
     let benign = b"AAAAG".repeat(11);
@@ -144,10 +141,9 @@ fn canvas_rfc1_classes_and_dynamic_motif_discovery() -> TestResult {
 }
 
 #[test]
+#[ignore = "needs TRALALA_PACKS_DIR"]
 fn canvas_rfc1_random_noise_rejects_motif_switch() -> TestResult {
-    let Some(rfc1) = load_real_pack("CANVAS_RFC1", "hg38")? else {
-        return Ok(());
-    };
+    let rfc1 = load_real_pack("CANVAS_RFC1", "hg38")?;
     let mut scratch = DecompScratch::new();
     let mut rng = RngStream::new(42, "RFC1_NOISE");
     let bases = *b"ACGT";
@@ -214,10 +210,9 @@ fn array_duplicate_choice_and_refgap_minus_strand() -> TestResult {
 }
 
 #[test]
+#[ignore = "needs TRALALA_PACKS_DIR"]
 fn motif_guided_consensus_and_scratch_reuse_500_reads() -> TestResult {
-    let Some(htt) = load_real_pack("HD_HTT", "hg38")? else {
-        return Ok(());
-    };
+    let htt = load_real_pack("HD_HTT", "hg38")?;
     let mut scratch = DecompScratch::new();
     let mut true_seq = b"CAG".repeat(20);
     true_seq.extend_from_slice(b"CAACAGCCGCCA");
@@ -266,10 +261,9 @@ fn motif_guided_consensus_and_scratch_reuse_500_reads() -> TestResult {
 }
 
 #[test]
+#[ignore = "needs TRALALA_PACKS_DIR"]
 fn partial_read_mid_locus_entry_and_unresolved_refgap_guard() -> TestResult {
-    let Some(htt) = load_real_pack("HD_HTT", "hg38")? else {
-        return Ok(());
-    };
+    let htt = load_real_pack("HD_HTT", "hg38")?;
     let mut scratch = DecompScratch::new();
 
     // Right-anchored partial read starting in (CCG)10 tail must NOT hallucinate CAG/spacer deletions
@@ -286,12 +280,11 @@ fn partial_read_mid_locus_entry_and_unresolved_refgap_guard() -> TestResult {
     assert_eq!(r_mid.repcn, 8);
 
     // Unresolved ReferenceGap (REGION_ARX loaded without FASTA) must not silently bypass 84-bp gap
-    if let Some(arx_unresolved) = load_real_pack("REGION_ARX", "hg38")? {
-        let gcn_slice = b"GCAGCAGCAGCAGCAGCAGCAGCAGCAGCA";
-        assert!(
-            decompose_slice_for_branch(&arx_unresolved, 0, gcn_slice, None, &mut scratch).is_none()
-        );
-    }
+    let arx_unresolved = load_real_pack("REGION_ARX", "hg38")?;
+    let gcn_slice = b"GCAGCAGCAGCAGCAGCAGCAGCAGCAGCA";
+    assert!(
+        decompose_slice_for_branch(&arx_unresolved, 0, gcn_slice, None, &mut scratch).is_none()
+    );
     Ok(())
 }
 
@@ -360,10 +353,9 @@ fn consensus_array_emission_mean_qual_length_and_medoid_interruption_alignment()
 }
 
 #[test]
+#[ignore = "needs TRALALA_PACKS_DIR"]
 fn decompose_slice_with_branches_and_reverse_pruning() -> TestResult {
-    let Some(htt) = load_real_pack("HD_HTT", "hg38")? else {
-        return Ok(());
-    };
+    let htt = load_real_pack("HD_HTT", "hg38")?;
     let mut scratch = DecompScratch::new();
     let mut seq = b"CAG".repeat(18);
     seq.extend_from_slice(b"CAACAGCCGCCA");
@@ -395,5 +387,33 @@ fn decompose_slice_with_branches_and_reverse_pruning() -> TestResult {
     )
     .ok_or("expected unpruned forward match")?;
     assert_eq!(unpruned.repcn, 18);
+    Ok(())
+}
+
+#[test]
+#[ignore = "needs TRALALA_PACKS_DIR"]
+fn partial_prefix_seed_does_not_inherit_stale_literal_trace() -> TestResult {
+    let prnp = load_real_pack("CJD_PRNP", "hg38")?;
+    let units = prnp.branches[0]
+        .segments
+        .iter()
+        .find_map(|seg| match seg {
+            tralala_core::catalog::CompiledSegment::Repeat { units, .. } => Some(units.clone()),
+            _ => None,
+        })
+        .ok_or("PRNP pack has no repeat segment")?;
+    let perfect: Vec<u8> = (0..12)
+        .flat_map(|i| units[i % units.len()].seq.clone())
+        .collect();
+    let mut scratch = DecompScratch::new();
+    // A perfect read starting 1-3 bp into the first unit must still decompose at purity 1.
+    for cut in 1..=3 {
+        let res = decompose_slice(&prnp, &perfect[cut..], None, true, &mut scratch);
+        assert!(
+            (res.purity - 1.0).abs() < 1e-9,
+            "cut {cut}: purity {}",
+            res.purity
+        );
+    }
     Ok(())
 }

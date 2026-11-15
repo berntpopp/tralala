@@ -250,9 +250,9 @@ fn vcf_encodes_novel_review_not_detected_inconclusive_and_ridge_tags() -> TestRe
     );
     assert!(
         rows[3].contains("\tMUC1_NEG:VNTRMUT\tG\t.\t.\tPASS\t")
-            && rows[3].ends_with("\t0/0:60:40:40,0")
+            && rows[3].ends_with("\t0/0:60:40:40")
     );
-    assert!(rows[5].contains("\tLowDepth;AlleleDropout\t") && rows[5].ends_with("\t./.:0:6:6,0"));
+    assert!(rows[5].contains("\tLowDepth;AlleleDropout\t") && rows[5].ends_with("\t./.:0:6:6"));
     assert!(rows[6].contains("\tSumRidge;LowGQ\t"));
     assert!(rows[6].contains(";BIALLELIC_RIDGE;SUMCN=1573;SUMCI=1410-1740;BOTH_GE=400;CAPTURE_LB"));
     assert!(rows[7].contains("\tNoSpanning\t"));

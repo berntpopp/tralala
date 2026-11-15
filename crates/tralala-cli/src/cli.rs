@@ -71,6 +71,8 @@ pub struct CallArgs {
     pub threads: usize,
     /// Deterministic master seed (`--seed`).
     pub seed: u64,
+    /// Per-locus long-read template cap (`--max-long-reads`; `0` = no cap).
+    pub max_long_reads: Option<usize>,
 }
 
 /// Parsed arguments for `tralala profile` (alias `calibrate`).
@@ -151,6 +153,7 @@ OPTIONS:
         --tsv <FILE>              Write per-locus summary TSV table
     -t, --threads <N>             Worker threads [default: 1]
         --seed <U64>              Deterministic RNG master seed [default: 1]
+        --max-long-reads <N>      Per-locus long-read cap, strided by read name; 0 = no cap [default: 500]
     -h, --help                    Print help";
 
 const PROFILE_HELP: &str = "\
@@ -211,6 +214,7 @@ struct RawCallBuilder {
     tsv_out: Option<PathBuf>,
     threads: Option<usize>,
     seed: Option<u64>,
+    max_long_reads: Option<usize>,
 }
 
 fn parse_call_subcommand(parser: &mut lexopt::Parser) -> Result<Command, String> {
@@ -238,6 +242,9 @@ fn parse_call_subcommand(parser: &mut lexopt::Parser) -> Result<Command, String>
             Long("tsv") => b.tsv_out = Some(next_path(parser)?),
             Short('t') | Long("threads") => b.threads = Some(parse_threads(&next_str(parser)?)?),
             Long("seed") => b.seed = Some(parse_seed(&next_str(parser)?)?),
+            Long("max-long-reads") => {
+                b.max_long_reads = Some(parse_max_long_reads(&next_str(parser)?)?);
+            }
             other => return Err(format!("unexpected option in 'call': {other:?}")),
         }
     }
@@ -281,6 +288,7 @@ fn finalize_call_args(b: RawCallBuilder) -> Result<CallArgs, String> {
         tsv_out: b.tsv_out,
         threads: b.threads.unwrap_or(1),
         seed: b.seed.unwrap_or(1),
+        max_long_reads: b.max_long_reads,
     })
 }
 
@@ -366,6 +374,11 @@ fn parse_threads(s: &str) -> Result<usize, String> {
 fn parse_seed(s: &str) -> Result<u64, String> {
     s.parse::<u64>()
         .map_err(|_| format!("invalid --seed value '{s}'"))
+}
+
+fn parse_max_long_reads(s: &str) -> Result<usize, String> {
+    s.parse::<usize>()
+        .map_err(|_| format!("invalid --max-long-reads value '{s}' (expected integer >= 0)"))
 }
 
 fn parse_catalog_format(s: &str) -> Result<CatalogFormat, String> {

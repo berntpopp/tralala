@@ -380,12 +380,13 @@ fn relax_unit_transitions_from_pos(
 }
 
 fn init_repeat_dag_buffers(
-    n: usize,
+    seg_idx: usize,
     units: &[UnitDef],
     is_partial: bool,
     slice_pack: &[u8],
     sc: &mut UnitViterbiScratch,
 ) {
+    let n = slice_pack.len();
     let u_cnt = units.len();
     precompute_unit_myers(units, sc);
     sc.slice_2bit.clear();
@@ -404,7 +405,7 @@ fn init_repeat_dag_buffers(
     );
     sc.bnd_next.clear();
     sc.bnd_next.resize(n + 1, f64::NEG_INFINITY);
-    seed_partial_prefix_units(units, slice_pack, is_partial, sc);
+    seed_partial_prefix_units(seg_idx, units, slice_pack, is_partial, sc);
     sc.row_max.clear();
     sc.row_max.extend_from_slice(&sc.bnd_cur);
 }
@@ -427,7 +428,7 @@ fn run_repeat_segment_dag(
         return true;
     };
     let n = slice_pack.len();
-    init_repeat_dag_buffers(n, units, is_partial, slice_pack, sc);
+    init_repeat_dag_buffers(seg_idx, units, is_partial, slice_pack, sc);
     let max_u_len = units.iter().map(|u| u.seq.len()).max().unwrap_or(16);
     let rctx = RepeatStepCtx {
         seg_idx,
@@ -466,6 +467,7 @@ fn run_repeat_segment_dag(
 }
 
 fn seed_partial_prefix_units(
+    seg_idx: usize,
     units: &[UnitDef],
     slice_pack: &[u8],
     is_partial: bool,
@@ -476,6 +478,18 @@ fn seed_partial_prefix_units(
     }
     let base_bnd = sc.bnd_cur[0];
     let n = slice_pack.len();
+    // A seeded boundary at `end_pos` really leaves the previous segment at pos 0: reuse that
+    // step (without re-counting its fixed units) so traceback doesn't follow a stale literal.
+    let prev_trace = seg_idx.checked_sub(1).map(|p| {
+        let base = p * (n + 1);
+        (
+            base,
+            BndStep {
+                fixed_units: 0,
+                ..sc.bnd_trace[base]
+            },
+        )
+    });
     for u in units {
         let max_pre = (u.seq.len() - 1).min(n);
         for end_pos in 1..=max_pre {
@@ -489,6 +503,9 @@ fn seed_partial_prefix_units(
             let cand = base_bnd - 0.25 + span_emission_ln(0, end_pos, d, sc);
             if cand > sc.bnd_cur[end_pos] {
                 sc.bnd_cur[end_pos] = cand;
+                if let Some((base, step)) = prev_trace {
+                    sc.bnd_trace[base + end_pos] = step;
+                }
             }
         }
     }

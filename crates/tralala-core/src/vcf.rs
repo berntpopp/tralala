@@ -118,7 +118,7 @@ fn write_vcf_meta_definitions<W: Write>(writer: &mut W) -> Result<(), CoreError>
 fn sanitize_vcf_token(raw: &str) -> String {
     raw.chars()
         .map(|ch| match ch {
-            ';' | '\t' | '\n' | '\r' | ' ' => '_',
+            ';' | ',' | '=' | '\t' | '\n' | '\r' | ' ' => '_',
             other => other,
         })
         .collect()

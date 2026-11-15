@@ -459,7 +459,9 @@ pub(crate) fn phase_diploid_spanning(
             gq: if n == 1 { 25 } else { 0 },
         };
     }
-    let use_meth = !(locus.chrom_class == ChromClass::X && sex == Karyotype::Xx);
+    // Any karyotype with two or more X copies carries an inactive, methylated X.
+    let use_meth = !(locus.chrom_class == ChromClass::X
+        && matches!(sex, Karyotype::Xx | Karyotype::Xxy | Karyotype::Xxx));
     let num_snvs = obs[0].snv_calls.len();
 
     let ones = vec![1.0_f64; n];

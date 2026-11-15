@@ -143,6 +143,12 @@ fn parse_bed_line(line: &str, line_no: usize) -> Result<LocusSpec, CoreError> {
         repeat_regions: &[],
         paralogs: Vec::new(),
     })
+    .map_err(|e| match e {
+        CoreError::InvalidCatalog(msg) => {
+            CoreError::InvalidCatalog(format!("BED line {line_no}: {msg}"))
+        }
+        other => other,
+    })
 }
 
 /// Parses a 3-, 4-, 5-, or 6-column BED repeat catalog into a `LocusCatalog`.

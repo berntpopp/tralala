@@ -437,7 +437,9 @@ pub(crate) fn build_unit_grid(
     } else {
         0.0
     };
-    let max_units = f64_to_u32_clamped((irr_bp_est * 2.2) / u_bp).clamp(dense_cap + 60, 4_000);
+    let max_units = f64_to_u32_clamped((irr_bp_est * 2.2) / u_bp)
+        .min(4_000)
+        .max(dense_cap + 60);
     let mut cur = dense_cap + 5;
     while cur <= max_units {
         pts.insert(cur);

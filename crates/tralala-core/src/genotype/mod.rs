@@ -54,6 +54,7 @@ fn genotype_locus_internal(
         reads: inp.reads,
         ploidy,
         sex: cfg.sex,
+        max_long_reads: cfg.max_long_reads,
     };
 
     if matches!(profile.assay, AssayMode::Amplicon | AssayMode::Cas9) {
@@ -159,19 +160,43 @@ fn partition_pool_by_weights(
         if sum_w <= 0.0 {
             continue;
         }
-        for (i, wmap) in per_locus_weights.iter().enumerate() {
-            if let Some(&w) = wmap.get(motif)
-                && w > 0.0
-            {
-                let share = u32_to_f64(total_cnt) * (w / sum_w);
-                let c = f64_to_u32_clamped(share);
-                if c > 0 {
-                    out[i].insert(motif.clone(), c);
-                }
-            }
+        let shares: Vec<(usize, f64)> = per_locus_weights
+            .iter()
+            .enumerate()
+            .filter_map(|(i, m)| m.get(motif).filter(|&&w| w > 0.0).map(|&w| (i, w / sum_w)))
+            .collect();
+        for (i, c) in apportion_counts(total_cnt, &shares) {
+            out[i].insert(motif.clone(), c);
         }
     }
     out
+}
+
+/// Largest-remainder split of `total` by `shares` (fractions summing to 1): the parts sum to
+/// `total` exactly, so a shared `IRR` is neither duplicated nor dropped by rounding.
+fn apportion_counts(total: u32, shares: &[(usize, f64)]) -> Vec<(usize, u32)> {
+    let mut parts: Vec<(usize, u32, f64)> = shares
+        .iter()
+        .map(|&(i, s)| {
+            let exact = u32_to_f64(total) * s;
+            let floor = f64_to_u32_clamped(exact.floor());
+            (i, floor, exact - u32_to_f64(floor))
+        })
+        .collect();
+    let assigned: u32 = parts.iter().map(|p| p.1).sum();
+    let mut order: Vec<usize> = (0..parts.len()).collect();
+    order.sort_by(|&a, &b| parts[b].2.total_cmp(&parts[a].2).then(a.cmp(&b)));
+    for &k in order
+        .iter()
+        .take(usize::try_from(total.saturating_sub(assigned)).unwrap_or(0))
+    {
+        parts[k].1 += 1;
+    }
+    parts
+        .into_iter()
+        .filter(|p| p.1 > 0)
+        .map(|(i, c, _)| (i, c))
+        .collect()
 }
 
 fn refine_shared_locus_weight(
@@ -253,4 +278,23 @@ pub fn genotype_batch_with_irr_deconv(
         .zip(&allocs)
         .map(|(&inp, alloc)| genotype_locus_with_irr_alloc(inp, cfg, alloc, eta))
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::apportion_counts;
+
+    #[test]
+    fn apportion_counts_conserves_shared_irr_total() {
+        assert_eq!(apportion_counts(1, &[(0, 0.5), (1, 0.5)]), vec![(0, 1)]);
+        let third = 1.0 / 3.0;
+        assert_eq!(
+            apportion_counts(1, &[(0, third), (1, third), (2, third)]),
+            vec![(0, 1)]
+        );
+        assert_eq!(
+            apportion_counts(5, &[(0, 0.7), (1, 0.3)]),
+            vec![(0, 4), (1, 1)]
+        );
+    }
 }

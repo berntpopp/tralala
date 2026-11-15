@@ -198,7 +198,13 @@ fn compile_variants(
             });
         }
         let clinical_class = rv.class.as_deref().map(parse_clinical_class).transpose()?;
-        let net_len = rv.net_len.unwrap_or(computed_delta);
+        if rv.net_len.is_some_and(|n| n != computed_delta) {
+            return Err(CoreError::InvalidCatalog(format!(
+                "variant '{vid}' net_len {:?} contradicts its edits ({computed_delta})",
+                rv.net_len
+            )));
+        }
+        let net_len = computed_delta;
         let is_frameshift =
             is_rule_pathogenic_frameshift(&rv.segment, net_len, clinical_class, &rules);
         variants.push(IntraUnitVariant {
@@ -215,6 +221,37 @@ fn compile_variants(
         });
     }
     Ok((variants, rules))
+}
+
+/// Every variant must name a real segment and apply to each allowed unit; otherwise callers'
+/// `apply_to_unit(..).ok()?` would silently drop it and it could never be detected.
+fn validate_variant_targets(
+    variants: &[IntraUnitVariant],
+    branches: &[ClassBranch],
+    unit_seqs: &BTreeMap<String, Vec<u8>>,
+) -> Result<(), CoreError> {
+    for var in variants {
+        let seg_known = branches
+            .iter()
+            .flat_map(|b| &b.segments)
+            .any(|s| s.id() == var.segment);
+        if !seg_known || var.allowed_units.is_empty() || var.edits.is_empty() {
+            return Err(CoreError::InvalidCatalog(format!(
+                "variant '{}' needs a known segment, allowed_units and edits",
+                var.id
+            )));
+        }
+        for sym in &var.allowed_units {
+            let seq = unit_seqs.get(sym).ok_or_else(|| {
+                CoreError::InvalidCatalog(format!(
+                    "variant '{}' references unknown unit '{sym}'",
+                    var.id
+                ))
+            })?;
+            var.apply_to_unit(seq)?;
+        }
+    }
+    Ok(())
 }
 
 fn build_struc_summary(default_branch: &ClassBranch, flip: bool) -> String {
@@ -372,6 +409,7 @@ pub fn load_pack_json_with_ref(
     };
     let branches = compile_all_branches(&ctx)?;
     let (variants, variant_rules) = compile_variants(&pack)?;
+    validate_variant_targets(&variants, &branches, &ctx.unit_seqs)?;
     let (patches, paralogs) = build_patches_and_paralogs(&pack, build)?;
     let decoy_sequences = pack
         .decoy_sequences

@@ -4,9 +4,11 @@
 use std::collections::BTreeMap;
 use std::error::Error;
 use std::fs;
-use std::path::Path;
+use std::path::PathBuf;
 
-use tralala_core::catalog::{CompiledSegment, LocusSpec, load_pack_json, parse_trgt_catalog};
+use tralala_core::catalog::{
+    CompiledSegment, Karyotype, LocusSpec, load_pack_json, parse_trgt_catalog,
+};
 use tralala_core::genotype::{
     GenotypeConfig, LocusRefContext, RawReadRecord, TechMode, genotype_locus,
 };
@@ -14,9 +16,13 @@ use tralala_core::rng::RngStream;
 use tralala_core::seq::revcomp_bytes;
 use tralala_core::vcf::write_vcf;
 
-type TestResult = Result<(), Box<dyn Error>>;
+type TestResult<T = ()> = Result<T, Box<dyn Error>>;
 
-const PACKS_DIR: &str = "/home/bernt-popp/development/tralala-sim/packs";
+fn packs_dir() -> TestResult<PathBuf> {
+    std::env::var_os("TRALALA_PACKS_DIR")
+        .map(PathBuf::from)
+        .ok_or_else(|| "TRALALA_PACKS_DIR is not set (needed by #[ignore] pack tests)".into())
+}
 
 fn make_flank(len: usize, seed: u64) -> Vec<u8> {
     let mut rng = RngStream::new(seed, "LONG_FLANK");
@@ -265,6 +271,72 @@ fn right_censored_long_read_rescue_calls_expanded_allele() -> TestResult {
     Ok(())
 }
 
+fn censored_long_read(win: &SynthLongWindow, name: &str, tail: &[u8]) -> TestResult<RawReadRecord> {
+    let left_len = 800_usize;
+    let mut seq = win.left_flank[win.left_flank.len() - left_len..].to_vec();
+    seq.extend_from_slice(tail);
+    let clip = u32::try_from(tail.len())?;
+    Ok(RawReadRecord {
+        qname: name.as_bytes().to_vec(),
+        qual: vec![28; seq.len()],
+        seq,
+        ref_id: 0,
+        pos0: i64::try_from(win.locus.start0)? - 800,
+        end0: i64::try_from(win.locus.start0)?,
+        mapq: 60,
+        flag: 0,
+        next_ref_id: -1,
+        next_pos0: -1,
+        tlen: 0,
+        rq: Some(0.99),
+        trail_soft_clip: clip,
+        cigar_ops: vec![(800_u32 << 4), (clip << 4) | 4],
+        ..RawReadRecord::default()
+    })
+}
+
+#[test]
+fn haploid_censored_full_mutation_beats_single_short_spanning_read() -> TestResult {
+    let specs = parse_trgt_catalog("chrX\t3000\t3090\tID=FMR1_LR;MOTIFS=CGG;STRUC=(CGG)n\n")?;
+    let win = build_long_window(specs[0].clone(), &b"CGG".repeat(30), 4_242)?;
+    let normal = b"CGG".repeat(30);
+    let cfg = GenotypeConfig {
+        tech: TechMode::Ont,
+        sex: Karyotype::Xy,
+        ..GenotypeConfig::default()
+    };
+
+    // Male full mutation: one short (mosaic or misanchored) spanning read, ten censored expansions.
+    let mut reads = vec![make_spanning_long_read(
+        b"sp30",
+        &win,
+        &normal,
+        None,
+        (0.995, 30),
+    )];
+    for i in 0..10 {
+        reads.push(censored_long_read(
+            &win,
+            &format!("cens_{i}"),
+            &b"CGG".repeat(300),
+        )?);
+    }
+    let call = genotype_locus(&win.locus, &win.ref_ctx, &reads, &cfg, None);
+    assert_eq!(call.alleles.len(), 1);
+    assert!(call.alleles[0].repcn > 200, "got {}", call.alleles[0].repcn);
+
+    // Negative control: one stray censored read must not override 20 normal spanning reads.
+    let mut reads: Vec<RawReadRecord> = (0..20)
+        .map(|i| {
+            make_spanning_long_read(format!("n{i}").as_bytes(), &win, &normal, None, (0.995, 30))
+        })
+        .collect();
+    reads.push(censored_long_read(&win, "stray", &b"CGG".repeat(300))?);
+    let call = genotype_locus(&win.locus, &win.ref_ctx, &reads, &cfg, None);
+    assert_eq!(call.alleles[0].repcn, 30);
+    Ok(())
+}
+
 fn collect_muc1_unit_map(muc1: &LocusSpec) -> BTreeMap<String, Vec<u8>> {
     let mut umap = BTreeMap::new();
     for seg in &muc1.branches[0].segments {
@@ -278,11 +350,9 @@ fn collect_muc1_unit_map(muc1: &LocusSpec) -> BTreeMap<String, Vec<u8>> {
 }
 
 #[test]
+#[ignore = "needs TRALALA_PACKS_DIR"]
 fn adtkd_muc1_dupc_frameshift_populates_vcf_fs_with_pipe_delimiter() -> TestResult {
-    let p = Path::new(PACKS_DIR).join("ADTKD_MUC1").join("pack.json");
-    if !p.exists() {
-        return Ok(());
-    }
+    let p = packs_dir()?.join("ADTKD_MUC1").join("pack.json");
     let muc1 = load_pack_json(&fs::read_to_string(p)?, "hg38")?;
     let umap = collect_muc1_unit_map(&muc1);
     let dup_c = muc1
@@ -367,4 +437,47 @@ fn build_muc1_pack_seq(
         }
     }
     Ok(out)
+}
+
+fn deep_spanning_reads(win: &SynthLongWindow, n: usize, units: usize) -> Vec<RawReadRecord> {
+    (0..n)
+        .map(|i| {
+            make_spanning_long_read(
+                format!("deep_{i:05}").as_bytes(),
+                win,
+                &b"CAG".repeat(units),
+                None,
+                (0.999, 35),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn max_long_reads_caps_deterministically_and_preserves_repcn() -> TestResult {
+    let specs = parse_trgt_catalog("chr4\t3000\t3060\tID=HTT_DEEP;MOTIFS=CAG;STRUC=(CAG)n\n")?;
+    let win = build_long_window(specs[0].clone(), &b"CAG".repeat(20), 4_444)?;
+    let reads = deep_spanning_reads(&win, 1_200, 42);
+    assert_eq!(GenotypeConfig::default().max_long_reads, 500);
+    let capped_cfg = GenotypeConfig {
+        tech: TechMode::HiFi,
+        max_long_reads: 500,
+        ..GenotypeConfig::default()
+    };
+    let uncapped_cfg = GenotypeConfig {
+        max_long_reads: 0,
+        ..capped_cfg
+    };
+    let capped = genotype_locus(&win.locus, &win.ref_ctx, &reads, &capped_cfg, None);
+    let again = genotype_locus(&win.locus, &win.ref_ctx, &reads, &capped_cfg, None);
+    let uncapped = genotype_locus(&win.locus, &win.ref_ctx, &reads, &uncapped_cfg, None);
+    assert_eq!(capped, again);
+    assert_eq!(capped.read_counts.enclosing, 500);
+    assert_eq!(uncapped.read_counts.enclosing, 1_200);
+    let repcn = |c: &tralala_core::genotype::LocusCall| -> Vec<u32> {
+        c.alleles.iter().map(|a| a.repcn).collect()
+    };
+    assert_eq!(repcn(&capped), vec![42, 42]);
+    assert_eq!(repcn(&capped), repcn(&uncapped));
+    Ok(())
 }

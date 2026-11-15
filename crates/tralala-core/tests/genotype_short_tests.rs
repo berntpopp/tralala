@@ -2,7 +2,7 @@
 
 use std::error::Error;
 use std::fs;
-use std::path::Path;
+use std::path::PathBuf;
 
 use tralala_core::catalog::{Karyotype, LocusSpec, load_pack_json, parse_trgt_catalog};
 use tralala_core::genotype::{
@@ -15,7 +15,11 @@ use tralala_core::vcf::{write_json_report, write_vcf};
 
 type TestResult = Result<(), Box<dyn Error>>;
 
-const PACKS_DIR: &str = "/home/bernt-popp/development/tralala-sim/packs";
+fn packs_dir() -> Result<PathBuf, Box<dyn Error>> {
+    std::env::var_os("TRALALA_PACKS_DIR")
+        .map(PathBuf::from)
+        .ok_or_else(|| "TRALALA_PACKS_DIR is not set (needed by #[ignore] pack tests)".into())
+}
 
 fn make_non_repetitive_flank(len: usize, seed: u64) -> Vec<u8> {
     let mut rng = RngStream::new(seed, "SYNTH_FLANK");
@@ -278,16 +282,10 @@ fn enclosing_120bp_cag40_in_150bp_reads_with_15bp_flanks() -> TestResult {
 }
 
 #[test]
+#[ignore = "needs TRALALA_PACKS_DIR"]
 fn compound_hd_htt_counts_only_cag_not_ccg() -> TestResult {
-    let p = Path::new(PACKS_DIR).join("HD_HTT").join("pack.json");
-    let locus = if p.exists() {
-        load_pack_json(&fs::read_to_string(p)?, "hg38")?
-    } else {
-        parse_trgt_catalog(
-            "chr4\t3074876\t3074966\tID=HD_HTT;MOTIFS=CAG,CCG;STRUC=(CAG)nCAACAGCCGCCA(CCG)n\n",
-        )?
-        .remove(0)
-    };
+    let p = packs_dir()?.join("HD_HTT").join("pack.json");
+    let locus = load_pack_json(&fs::read_to_string(p)?, "hg38")?;
 
     let mut a19 = b"CAG".repeat(19);
     a19.extend_from_slice(b"CAACAGCCGCCA");
@@ -468,28 +466,31 @@ fn haploid_xy_chrx_and_zero_ploidy_xx_chry_and_vcf_format() -> TestResult {
 }
 
 #[test]
-fn canvas_rfc1_and_amplicon_0x400_retention() -> TestResult {
-    let p_rfc1 = Path::new(PACKS_DIR).join("CANVAS_RFC1").join("pack.json");
-    if p_rfc1.exists() {
-        let rfc1 = load_pack_json(&fs::read_to_string(p_rfc1)?, "hg38")?;
-        let win = build_synth_window(rfc1, &b"AAAAG".repeat(11), 808)?;
-        let mut reads = Vec::new();
-        add_flank_background_pairs(&mut reads, &win, 100, 420);
-        tile_haplotype_short_pairs(&mut reads, &win, &b"AAAAG".repeat(11), "b1", (10, 420));
-        tile_haplotype_short_pairs(&mut reads, &win, &b"AAGGG".repeat(18), "b2", (10, 420));
-        let call = genotype_locus(
-            &win.locus,
-            &win.ref_ctx,
-            &reads,
-            &GenotypeConfig::default(),
-            None,
-        );
-        assert_eq!(call.alleles[0].repcn, 11);
-        assert_eq!(call.alleles[0].branch_id, "default");
-        assert_eq!(call.alleles[1].repcn, 18);
-        assert_eq!(call.alleles[1].branch_id, "AAGGG_exp");
-    }
+#[ignore = "needs TRALALA_PACKS_DIR"]
+fn canvas_rfc1_pack_branch_genotyping() -> TestResult {
+    let p_rfc1 = packs_dir()?.join("CANVAS_RFC1").join("pack.json");
+    let rfc1 = load_pack_json(&fs::read_to_string(p_rfc1)?, "hg38")?;
+    let win = build_synth_window(rfc1, &b"AAAAG".repeat(11), 808)?;
+    let mut reads = Vec::new();
+    add_flank_background_pairs(&mut reads, &win, 100, 420);
+    tile_haplotype_short_pairs(&mut reads, &win, &b"AAAAG".repeat(11), "b1", (10, 420));
+    tile_haplotype_short_pairs(&mut reads, &win, &b"AAGGG".repeat(18), "b2", (10, 420));
+    let call = genotype_locus(
+        &win.locus,
+        &win.ref_ctx,
+        &reads,
+        &GenotypeConfig::default(),
+        None,
+    );
+    assert_eq!(call.alleles[0].repcn, 11);
+    assert_eq!(call.alleles[0].branch_id, "default");
+    assert_eq!(call.alleles[1].repcn, 18);
+    assert_eq!(call.alleles[1].branch_id, "AAGGG_exp");
+    Ok(())
+}
 
+#[test]
+fn amplicon_0x400_retention() -> TestResult {
     let specs = parse_trgt_catalog("chr4\t2000\t2060\tID=AMP_1;MOTIFS=CAG;STRUC=(CAG)n\n")?;
     let win = build_synth_window(specs[0].clone(), &b"CAG".repeat(20), 909)?;
     let mut amp_reads = Vec::new();
@@ -522,11 +523,9 @@ fn canvas_rfc1_and_amplicon_0x400_retention() -> TestResult {
 }
 
 #[test]
+#[ignore = "needs TRALALA_PACKS_DIR"]
 fn sca17_tbp_mid_lost_and_mate_overlap() -> TestResult {
-    let p_tbp = Path::new(PACKS_DIR).join("SCA17_TBP").join("pack.json");
-    if !p_tbp.exists() {
-        return Ok(());
-    }
+    let p_tbp = packs_dir()?.join("SCA17_TBP").join("pack.json");
     let tbp = load_pack_json(&fs::read_to_string(p_tbp)?, "hg38")?;
     let mut def_seq = Vec::new();
     def_seq.extend_from_slice(b"CAGCAGCAGCAACAACAA");

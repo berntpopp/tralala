@@ -6,7 +6,7 @@
 use std::collections::BTreeMap;
 use std::error::Error;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use tralala_core::catalog::{CompiledSegment, LocusSpec, load_pack_json, parse_trgt_catalog};
 use tralala_core::genotype::{
@@ -18,7 +18,11 @@ use tralala_core::seq::{canonical_motif, revcomp_bytes};
 
 type TestResult = Result<(), Box<dyn Error>>;
 
-const PACKS_DIR: &str = "/home/bernt-popp/development/tralala-sim/packs";
+fn packs_dir() -> Result<PathBuf, Box<dyn Error>> {
+    std::env::var_os("TRALALA_PACKS_DIR")
+        .map(PathBuf::from)
+        .ok_or_else(|| "TRALALA_PACKS_DIR is not set (needed by #[ignore] pack tests)".into())
+}
 
 struct TestWindow {
     locus: LocusSpec,
@@ -214,13 +218,12 @@ fn muc1_ref_allele_wt(muc1: &LocusSpec, total_units: usize) -> Vec<u8> {
 }
 
 #[test]
+#[ignore = "needs TRALALA_PACKS_DIR"]
 fn multi_unit_eif4a3_hoxd13_and_muc1_subharmonic_irr_genotyping() -> TestResult {
-    let eif_path = Path::new(PACKS_DIR).join("RCPS_EIF4A3").join("pack.json");
-    let hox_path = Path::new(PACKS_DIR).join("SPD1_HOXD13").join("pack.json");
-    let muc_path = Path::new(PACKS_DIR).join("ADTKD_MUC1").join("pack.json");
-    if !eif_path.exists() || !hox_path.exists() || !muc_path.exists() {
-        return Ok(());
-    }
+    let dir = packs_dir()?;
+    let eif_path = dir.join("RCPS_EIF4A3").join("pack.json");
+    let hox_path = dir.join("SPD1_HOXD13").join("pack.json");
+    let muc_path = dir.join("ADTKD_MUC1").join("pack.json");
     assert_eif4a3_mixed_unit_irr(&eif_path)?;
     assert_hoxd13_degenerate_irr(&hox_path)?;
     assert_muc1_short_subharmonic_irr(&muc_path)

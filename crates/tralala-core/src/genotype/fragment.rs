@@ -543,12 +543,18 @@ fn deduplicate_optical_irrs(mut pending: Vec<PendingPairedIrr>) -> BTreeMap<Vec<
     counts
 }
 
-/// Deterministically reconciles mates by `qname`, striding ultra-deep (`> 2000` template) panels
-/// for copy-number solving while returning `(ClassifiedFragments, thin_ratio)`.
+/// Bresenham stride: `true` when sorted group `idx` of `total` is kept under `cap` (`0` = no cap).
+/// Keeps exactly `cap` evenly spaced groups when `total > cap`.
 #[expect(
     clippy::integer_division,
     reason = "Bresenham deterministic stride over sorted qname groups"
 )]
+pub(crate) const fn stride_keep(idx: usize, total: usize, cap: usize) -> bool {
+    cap == 0 || total <= cap || (idx * cap) / total != ((idx + 1) * cap) / total
+}
+
+/// Deterministically reconciles mates by `qname`, striding ultra-deep (`> 2000` template) panels
+/// for copy-number solving while returning `(ClassifiedFragments, thin_ratio)`.
 pub(crate) fn reconcile_and_classify_short_capped(
     reads: &[RawReadRecord],
     locus: &LocusSpec,
@@ -576,10 +582,7 @@ pub(crate) fn reconcile_and_classify_short_capped(
 
     let mut kept_grp = 0_usize;
     for (idx, (_, mut grp)) in by_qname.into_iter().enumerate() {
-        if total_grp > MAX_SHORT_CN_TEMPLATES
-            && (idx * MAX_SHORT_CN_TEMPLATES) / total_grp
-                == ((idx + 1) * MAX_SHORT_CN_TEMPLATES) / total_grp
-        {
+        if !stride_keep(idx, total_grp, MAX_SHORT_CN_TEMPLATES) {
             continue;
         }
         kept_grp += 1;
