@@ -1,7 +1,7 @@
 //! Integration tests for sibling `<VNTRMUT>` `VCFv4.2` rows, clinical `FILTER`s, and ridge `INFO` tags.
 
 use tralala_core::automaton::FrameshiftCall;
-use tralala_core::genotype::{CalledAllele, EvidenceCounts, LocusCall};
+use tralala_core::genotype::{CalledAllele, EvidenceCounts, LocusCall, UnitSpread};
 use tralala_core::repeat_mut::{
     RepeatMutReport, RepeatMutStatus, VntrMutFilter, VntrMutTier, VntrMutationCall,
 };
@@ -237,8 +237,99 @@ fn vcf_emits_sibling_vntrmut_without_trid_collision_and_skips_not_evaluated() ->
             .lines()
             .next()
             .unwrap_or("")
-            .ends_with("\tvmut_status\tvmut")
+            .ends_with("\tvmut_status\tvmut\tstr_band\tstr_zyg\tstr_flags")
     );
+    Ok(())
+}
+
+#[test]
+fn json_and_tsv_carry_clinical_band_zygosity_flags_and_spread() -> TestResult {
+    let mut call = make_base_tr_call("SCA1_ATXN1", 1_000);
+    call.pack_gene = Some("ATXN1".to_owned());
+    call.str_band = vec![Some("normal".to_owned()), None];
+    call.str_zyg = Some("indeterminate".to_owned());
+    call.str_flags = vec!["CLASS_UNRESOLVED".to_owned()];
+    call.low_support = true;
+    call.alleles[1].spread = Some(UnitSpread {
+        min: 36,
+        q1: 37,
+        q3: 39,
+        max: 41,
+        support: 9,
+    });
+    let calls = [call, make_base_tr_call("PLAIN", 9_000)];
+    let contigs = [("chr1".to_owned(), 250_000_000)];
+
+    let mut json_buf = Vec::new();
+    write_json_report_with_contigs(&mut json_buf, "S", &contigs, &calls)?;
+    let json: serde_json::Value = serde_json::from_slice(&json_buf)?;
+    let pack = &json["loci"][0];
+    assert_eq!(pack["pack_gene"], "ATXN1");
+    assert_eq!(pack["str_band"], serde_json::json!(["normal", null]));
+    assert_eq!(pack["str_zyg"], "indeterminate");
+    assert_eq!(pack["str_flags"], serde_json::json!(["CLASS_UNRESOLVED"]));
+    assert_eq!(pack["low_support"], true);
+    assert_eq!(pack["alleles"][0]["spread"], serde_json::Value::Null);
+    assert_eq!(pack["alleles"][1]["spread"]["support"], 9);
+    let plain = &json["loci"][1];
+    assert_eq!(plain["str_band"], serde_json::json!([]));
+    assert_eq!(plain["str_zyg"], serde_json::Value::Null);
+
+    let mut tsv_buf = Vec::new();
+    write_tsv_report(&mut tsv_buf, "S", &contigs, &calls)?;
+    let tsv = String::from_utf8(tsv_buf)?;
+    let rows: Vec<&str> = tsv.lines().collect();
+    assert!(
+        rows[1].ends_with("\tnormal,.\tindeterminate\tCLASS_UNRESOLVED"),
+        "{}",
+        rows[1]
+    );
+    assert!(rows[2].ends_with("\t.\t.\t."), "{}", rows[2]);
+    Ok(())
+}
+
+#[test]
+fn vntrmut_gt_has_one_slot_per_ploidy() -> TestResult {
+    let contigs = [("chr1".to_owned(), 250_000_000)];
+    let gt_of = |call: &LocusCall| -> Result<String, Box<dyn std::error::Error>> {
+        let mut buf = Vec::new();
+        write_vcf(&mut buf, "S", &contigs, std::slice::from_ref(call))?;
+        let vcf = String::from_utf8(buf)?;
+        let row = non_header_lines(&vcf)
+            .into_iter()
+            .find(|r| r.contains(":VNTRMUT\t"))
+            .ok_or("no VNTRMUT row")?
+            .to_owned();
+        let sample = row.rsplit('\t').next().unwrap_or("");
+        Ok(sample.split(':').next().unwrap_or("").to_owned())
+    };
+    let mut call = make_detected_muc1_call();
+    call.repeat_mut.calls[0].haplotype = None;
+    for (ploidy, copy_state, want) in [
+        (1, 1, "1"),
+        (2, 1, "0/1"),
+        (2, 2, "1/1"),
+        (3, 1, "0/0/1"),
+        (3, 2, "0/1/1"),
+        (3, 3, "1/1/1"),
+    ] {
+        call.ploidy = ploidy;
+        call.alleles = vec![make_called_allele(20, 1_200); ploidy];
+        call.repeat_mut.calls[0].copy_state = copy_state;
+        assert_eq!(gt_of(&call)?, want, "ploidy {ploidy} copy {copy_state}");
+    }
+    call.repeat_mut.calls[0].haplotype = Some(2);
+    call.ploidy = 2;
+    call.alleles.truncate(2);
+    call.repeat_mut.calls[0].copy_state = 1;
+    assert_eq!(gt_of(&call)?, "0|1");
+
+    call.ploidy = 3;
+    call.alleles = vec![make_called_allele(20, 1_200); 3];
+    call.repeat_mut.status = RepeatMutStatus::NotDetected;
+    assert_eq!(gt_of(&call)?, "0/0/0");
+    call.repeat_mut.status = RepeatMutStatus::Inconclusive;
+    assert_eq!(gt_of(&call)?, "././.");
     Ok(())
 }
 
