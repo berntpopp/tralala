@@ -220,3 +220,7 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
   - R26: exact single → full 90 → 90; the remaining changes are mostly small upward shifts (SCA17 520: 145 → 464). EH is catalogue-independent (144 → 144).
   - GLS two-locus: GLS 300 alone −157.7 → −17.8.
   - New: arm b (sinks) + full catalogue misses HTT 13/40 → 13/33 on 5 runs (arm a already missed them) → slices requested.
+- 2026-11-15: WS-2B candidate 64eeba6 (NOT merged): anchored-IRR placements weighted by a flank-vs-repeat base likelihood, so 1–9 bp flank pieces carry length information (knobs weak_anchor_base_err .01, weak_anchor_chance_base .03).
+  - Edge sweep (the tuning set): 1.0× mean |err| native 3.46 → 2.14 (EH 1.71), reseq2 4.74 → 3.03 (EH 2.03); ≥ 1.2× 4.38 → 4.03; five ≥ 1.1× cells worse by > .5 (SCA3 native 1.4× consistent).
+  - fullrun exact 21 → 24/51.
+  - Overfit risk (chance floor tuned on the scoring set) → fresh-seed edge sweep, held-out gate 1 and status flips requested before merge; independent review running.
