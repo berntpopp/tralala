@@ -78,11 +78,26 @@ fn load_packs_path(path: &Path, build: &str) -> Result<Vec<LocusSpec>, String> {
     for file_path in candidate_files {
         let text = fs::read_to_string(&file_path)
             .map_err(|e| format!("failed reading '{}': {e}", file_path.display()))?;
-        let spec = load_pack_json(&text, build)
-            .map_err(|e| format!("invalid pack '{}': {e}", file_path.display()))?;
-        loci.push(spec);
+        match load_pack_json(&text, build) {
+            Ok(spec) => loci.push(spec),
+            // A directory is a pack set: a pack without this build is skipped, not fatal.
+            Err(e) if is_missing_build(&e, build) => {
+                let _ = writeln!(
+                    io::stderr().lock(),
+                    "tralala: note: skipping pack '{}': {e}",
+                    file_path.display()
+                );
+            }
+            Err(e) => return Err(format!("invalid pack '{}': {e}", file_path.display())),
+        }
     }
     Ok(loci)
+}
+
+/// Whether pack loading failed only because the pack has no coordinates on `build`.
+// ponytail: matches the pack.rs message; a typed CoreError variant would be sturdier.
+fn is_missing_build(err: &tralala_core::error::CoreError, build: &str) -> bool {
+    err.to_string().ends_with(&format!("lacks build '{build}'"))
 }
 
 fn detect_catalog_format(path: &Path, text: &str, requested: CatalogFormat) -> CatalogFormat {

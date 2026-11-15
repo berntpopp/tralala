@@ -60,3 +60,29 @@ fn repeated_path_flags_are_rejected_instead_of_last_wins() {
         assert!(err.contains("given more than once"), "{args:?}: {err}");
     }
 }
+
+#[test]
+fn pack_dir_skips_packs_without_the_build_but_a_single_pack_file_errors() {
+    let bin = env!("CARGO_BIN_EXE_tralala");
+    let packs = concat!(env!("CARGO_MANIFEST_DIR"), "/../../packs");
+    let out = Command::new(bin)
+        .args(["validate-catalog", "-p", packs, "-b", "hg19"])
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{err}");
+    assert!(
+        err.contains("skipping pack") && err.contains("NIID_NOTCH2NLC"),
+        "{err}"
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("HD_HTT") && !stdout.contains("NIID_NOTCH2NLC"));
+
+    let single = format!("{packs}/NIID_NOTCH2NLC/pack.json");
+    let out = Command::new(bin)
+        .args(["validate-catalog", "-p", &single, "-b", "hg19"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("lacks build 'hg19'"));
+}
