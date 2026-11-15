@@ -153,7 +153,7 @@ OPTIONS:
         --tsv <FILE>              Write per-locus summary TSV table
     -t, --threads <N>             Worker threads [default: 1]
         --seed <U64>              Deterministic RNG master seed [default: 1]
-        --max-long-reads <N>      Per-locus long-read cap, strided by read name; 0 = no cap [default: 500]
+        --max-long-reads <N>      Per-locus long-read cap, strided by read name; 0 = no cap [default: 500 WGS, 10000 amplicon/Cas9]
     -h, --help                    Print help";
 
 const PROFILE_HELP: &str = "\

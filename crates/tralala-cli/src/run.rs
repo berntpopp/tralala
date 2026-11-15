@@ -231,9 +231,7 @@ fn run_call<W: Write>(args: &CallArgs, stdout_sink: &mut W) -> Result<(), String
         pcr: args.pcr,
         sex,
         seed: args.seed,
-        max_long_reads: args
-            .max_long_reads
-            .unwrap_or(GenotypeConfig::default().max_long_reads),
+        max_long_reads: args.max_long_reads,
     };
     let sample_name = args.sample.as_deref().unwrap_or(&ds.sample_name);
     let calls = genotype_dataset_parallel(&ds, &cfg, args.threads)?;

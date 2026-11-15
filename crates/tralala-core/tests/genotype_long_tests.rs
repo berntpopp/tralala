@@ -10,7 +10,7 @@ use tralala_core::catalog::{
     CompiledSegment, Karyotype, LocusSpec, load_pack_json, parse_trgt_catalog,
 };
 use tralala_core::genotype::{
-    GenotypeConfig, LocusRefContext, RawReadRecord, TechMode, genotype_locus,
+    AssayMode, GenotypeConfig, LocusRefContext, RawReadRecord, TechMode, genotype_locus,
 };
 use tralala_core::rng::RngStream;
 use tralala_core::seq::revcomp_bytes;
@@ -455,16 +455,23 @@ fn max_long_reads_caps_deterministically_and_preserves_repcn() -> TestResult {
     let specs = parse_trgt_catalog("chr4\t3000\t3060\tID=HTT_DEEP;MOTIFS=CAG;STRUC=(CAG)n\n")?;
     let win = build_long_window(specs[0].clone(), &b"CAG".repeat(20), 4_444)?;
     let reads = deep_spanning_reads(&win, 1_200, 42);
-    assert_eq!(GenotypeConfig::default().max_long_reads, 500);
+    assert_eq!(GenotypeConfig::default().max_long_reads, None);
     let capped_cfg = GenotypeConfig {
         tech: TechMode::HiFi,
-        max_long_reads: 500,
+        assay: AssayMode::Wgs,
         ..GenotypeConfig::default()
     };
     let uncapped_cfg = GenotypeConfig {
-        max_long_reads: 0,
+        max_long_reads: Some(0),
         ..capped_cfg
     };
+    let targeted_cfg = GenotypeConfig {
+        assay: AssayMode::Cas9,
+        ..capped_cfg
+    };
+    // Targeted assays default to a 10,000-read cap, WGS to 500 (design §4.6.5).
+    let targeted = genotype_locus(&win.locus, &win.ref_ctx, &reads, &targeted_cfg, None);
+    assert_eq!(targeted.read_counts.enclosing, 1_200);
     let capped = genotype_locus(&win.locus, &win.ref_ctx, &reads, &capped_cfg, None);
     let again = genotype_locus(&win.locus, &win.ref_ctx, &reads, &capped_cfg, None);
     let uncapped = genotype_locus(&win.locus, &win.ref_ctx, &reads, &uncapped_cfg, None);
