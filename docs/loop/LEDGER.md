@@ -273,3 +273,8 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
   - Decision (sim): keep ReSeq2 GC bias and markdup duplicates in the harness. The residual reseq2 crossing excess vs local density is +3 % overall / +6 % at GC-rich loci (real −2 %), a small known sim-side short pull at HTT/FMR1/FXN-type loci.
   - v0.3 follow-up: measure a real genome-wide GC curve and damp ReSeq2's in the harness if it is steeper.
   - WS-2B is to be judged on the marked-duplicate sets.
+- 2026-11-15: marked-duplicate sets (sim, harness markdup).
+  - EH ignores 0x400: its calls are identical marked vs unmarked.
+  - tralala bug: markdup flags genuine pure in-repeat pairs parked at one paralogous tract (degenerate coordinates), and the WGS 0x400 skip drops them, in every real markdup'd BAM. Native arm 81/430 genotypes change (OPDM 24/500: 440 → 266); diverse missed R28 16 → 20, pack 10 → 14 → WS-4A (keep in-repeat 0x400 reads).
+  - Held-out on marked reads: R28 .775/.830 FAIL; C2B2 .800/.830 PASS.
+  - c2b_regress marked: R28n FXN 84 → 96 (toward truth 100), C2B2 66 → 69. C2B2's harsh pull is real, not a duplicate artefact (my hypothesis falsified).
