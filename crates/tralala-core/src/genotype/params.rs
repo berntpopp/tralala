@@ -95,6 +95,9 @@ pub struct ShortModelParams {
     /// Short-read posterior mass on an allele's branch that resolves its class without an allele
     /// sequence (`0.99`, #26: supra-read benign `RFC1`/`SCA37` alleles took the worst class band).
     pub class_resolved_min_mass: f64,
+    /// GQ of a supra-read allele counts tuples within this fraction of its repeat count (`0.10`,
+    /// #18: a 150-unit `GLS` allele's posterior spreads over +-30 units, so exact-match GQ is 0).
+    pub gq_size_tolerance_frac: f64,
     /// GQ cap when two or more split tracts are heterozygous (unphased pairing, `3`).
     pub unphased_gq: u32,
     /// Candidates kept per slot in the exhaustive triploid enumeration (`28`).
@@ -227,6 +230,7 @@ impl Default for ShortModelParams {
             median_max_below_mass: 0.10,
             median_min_map_mass: 0.20,
             class_resolved_min_mass: 0.99,
+            gq_size_tolerance_frac: 0.10,
             unphased_gq: 3,
             triploid_top_k: 28,
             novel_branch_ln_prior: -6.0,
@@ -284,7 +288,7 @@ impl ShortModelParams {
     }
 
     /// Fields that are probabilities or purities, by name.
-    fn probabilities(&self) -> [(&'static str, f64); 29] {
+    fn probabilities(&self) -> [(&'static str, f64); 30] {
         [
             ("boundary_probe_max_err", self.boundary_probe_max_err),
             (
@@ -313,6 +317,7 @@ impl ShortModelParams {
             ("median_max_below_mass", self.median_max_below_mass),
             ("median_min_map_mass", self.median_min_map_mass),
             ("class_resolved_min_mass", self.class_resolved_min_mass),
+            ("gq_size_tolerance_frac", self.gq_size_tolerance_frac),
             ("partial_min_purity", self.partial_min_purity),
             ("uncounted_min_purity", self.uncounted_min_purity),
             ("anchored_irr_min_purity", self.anchored_irr_min_purity),
@@ -408,6 +413,7 @@ mod tests {
             bad(r#"{"stutter_min_slip": 0.5, "stutter_max_slip": 0.1}"#)
                 .contains("stutter_min_slip")
         );
+        assert!(bad(r#"{"gq_size_tolerance_frac": 1.1}"#).contains("gq_size_tolerance_frac"));
         assert!(bad(r#"{"triploid_top_k": 0}"#).contains("triploid_top_k"));
         assert!(bad(r#"{"seed_anchor_bp": 0}"#).contains("seed_anchor_bp"));
         assert!(bad(r#"{"default_max_insert_bp": 6000}"#).contains("default_max_insert_bp"));
