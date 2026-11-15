@@ -478,3 +478,60 @@ fn max_long_reads_caps_deterministically_and_preserves_repcn() -> TestResult {
     assert_eq!(repcn(&capped), repcn(&uncapped));
     Ok(())
 }
+
+#[test]
+fn single_outlier_long_read_does_not_become_an_allele() -> TestResult {
+    // One stray read 38 units long must fold into the real allele, not be called (design §4.6.2).
+    let specs = parse_trgt_catalog("chr4\t3000\t3090\tID=HTT_OUT;MOTIFS=CAG;STRUC=(CAG)n\n")?;
+    let win = build_long_window(specs[0].clone(), &b"CAG".repeat(30), 5_555)?;
+    let mut reads = deep_spanning_reads(&win, 20, 30);
+    reads.push(make_spanning_long_read(
+        b"outlier",
+        &win,
+        &b"CAG".repeat(68),
+        None,
+        (0.95, 20),
+    ));
+    let cfg = GenotypeConfig {
+        tech: TechMode::Ont,
+        ..GenotypeConfig::default()
+    };
+    let call = genotype_locus(&win.locus, &win.ref_ctx, &reads, &cfg, None);
+    let got: Vec<u32> = call.alleles.iter().map(|a| a.repcn).collect();
+    assert_eq!(got, vec![30, 30], "gq {}", call.gq);
+    Ok(())
+}
+
+#[test]
+fn impure_spanning_slices_are_not_counted_as_repeat_alleles() -> TestResult {
+    // Spanning reads whose slice is not the repeat (chimeras, mis-anchors) must not form or
+    // shift an allele (design §4.6.2 purity gate).
+    let specs = parse_trgt_catalog("chr4\t3000\t3090\tID=HTT_JUNK;MOTIFS=CAG;STRUC=(CAG)n\n")?;
+    let win = build_long_window(specs[0].clone(), &b"CAG".repeat(30), 6_666)?;
+    let mut reads = deep_spanning_reads(&win, 20, 30);
+    for i in 0..4 {
+        let junk = make_flank(210, 9_000 + i);
+        let name = format!("junk_{i}");
+        reads.push(make_spanning_long_read(
+            name.as_bytes(),
+            &win,
+            &junk,
+            None,
+            (0.95, 20),
+        ));
+    }
+    let cfg = GenotypeConfig {
+        tech: TechMode::Ont,
+        ..GenotypeConfig::default()
+    };
+    let call = genotype_locus(&win.locus, &win.ref_ctx, &reads, &cfg, None);
+    let got: Vec<u32> = call.alleles.iter().map(|a| a.repcn).collect();
+    assert_eq!(
+        got,
+        vec![30, 30],
+        "gq {} counts {:?}",
+        call.gq,
+        call.read_counts
+    );
+    Ok(())
+}
