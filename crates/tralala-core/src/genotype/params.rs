@@ -92,6 +92,9 @@ pub struct ShortModelParams {
     pub median_max_below_mass: f64,
     /// Posterior-median rule: smallest MAP mass (`0.20`: flat posteriors drift, NIID).
     pub median_min_map_mass: f64,
+    /// Short-read posterior mass on an allele's branch that resolves its class without an allele
+    /// sequence (`0.99`, #26: supra-read benign `RFC1`/`SCA37` alleles took the worst class band).
+    pub class_resolved_min_mass: f64,
     /// GQ cap when two or more split tracts are heterozygous (unphased pairing, `3`).
     pub unphased_gq: u32,
     /// Candidates kept per slot in the exhaustive triploid enumeration (`28`).
@@ -223,6 +226,7 @@ impl Default for ShortModelParams {
             stutter_tail_decay: 1.4,
             median_max_below_mass: 0.10,
             median_min_map_mass: 0.20,
+            class_resolved_min_mass: 0.99,
             unphased_gq: 3,
             triploid_top_k: 28,
             novel_branch_ln_prior: -6.0,
@@ -280,7 +284,7 @@ impl ShortModelParams {
     }
 
     /// Fields that are probabilities or purities, by name.
-    fn probabilities(&self) -> [(&'static str, f64); 28] {
+    fn probabilities(&self) -> [(&'static str, f64); 29] {
         [
             ("boundary_probe_max_err", self.boundary_probe_max_err),
             (
@@ -308,6 +312,7 @@ impl ShortModelParams {
             ("stutter_geom_continue", self.stutter_geom_continue),
             ("median_max_below_mass", self.median_max_below_mass),
             ("median_min_map_mass", self.median_min_map_mass),
+            ("class_resolved_min_mass", self.class_resolved_min_mass),
             ("partial_min_purity", self.partial_min_purity),
             ("uncounted_min_purity", self.uncounted_min_purity),
             ("anchored_irr_min_purity", self.anchored_irr_min_purity),

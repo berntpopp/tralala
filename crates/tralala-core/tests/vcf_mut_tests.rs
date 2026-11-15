@@ -18,6 +18,7 @@ fn make_called_allele(repcn: u32, allele_bp: u32) -> CalledAllele {
         motif_counts: vec![repcn],
         branch_id: "default".to_owned(),
         alt_seq: None,
+        class_resolved: false,
         purity: Some(1.0),
         somatic_sd: None,
         cpg_meth: None,

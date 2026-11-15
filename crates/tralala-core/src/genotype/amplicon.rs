@@ -182,6 +182,7 @@ fn solve_amplicon_posterior(
         ploidy,
         |idx| score_amplicon_tuple(idx, states, n_non_encl),
         |i| states[i].repcn,
+        |_| 0,
     );
     (post.map_indices, post.order_marginals, post.gq)
 }

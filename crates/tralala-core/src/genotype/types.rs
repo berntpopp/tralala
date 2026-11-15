@@ -384,6 +384,10 @@ pub struct CalledAllele {
     pub branch_id: String,
     /// Sequence-resolved `+`-strand repeat body (`None` when symbolic `<STRn>`).
     pub alt_seq: Option<Vec<u8>>,
+    /// Allele class known: sequence-resolved, or its branch holds `class_resolved_min_mass` of the
+    /// short-read posterior (#26). `false` makes `STR_BAND` the worst band over every class.
+    #[serde(default)]
+    pub class_resolved: bool,
     /// Sequence purity `AP` in `[0.0, 1.0]`, if sequence-resolved.
     pub purity: Option<f64>,
     /// Excess somatic mosaicism standard deviation in repeat units (`SOM_SD`).
