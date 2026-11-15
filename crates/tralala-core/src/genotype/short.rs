@@ -491,18 +491,16 @@ pub(crate) fn genotype_short_locus(
     job: &LocusJob<'_>,
     profile: &SampleProfile,
     alloc: &AllocatedIrrEvidence,
+    pre: Option<(ClassifiedFragments, f64)>,
 ) -> LocusCall {
     if job.ploidy == 0 {
         return job.empty_call();
     }
     let mut scratch = DecompScratch::new();
-    let (frags, thin_ratio) = reconcile_and_classify_short_capped(
-        job.reads,
-        job.locus,
-        job.ref_ctx,
-        profile,
-        &mut scratch,
-    );
+    let (reads, locus, ref_ctx) = (job.reads, job.locus, job.ref_ctx);
+    let (frags, thin_ratio) = pre.unwrap_or_else(|| {
+        reconcile_and_classify_short_capped(reads, locus, ref_ctx, profile, &mut scratch)
+    });
     let (cn_prof, cn_alloc) = scale_ultra_deep_cn_inputs(profile, alloc, thin_ratio);
     let branches = select_active_branches(job.locus, &frags);
     let (_, pirr_counts_all) = combine_paired_irrs(&cn_alloc);

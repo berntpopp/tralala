@@ -5,14 +5,12 @@ use std::fs::{self, File};
 use std::io::{self, BufWriter, Write};
 use std::path::Path;
 
-use rayon::prelude::*;
 use tralala_core::catalog::{
     ChromClass, LocusSpec, load_pack_json, merge_pack_overrides, parse_bed_catalog,
     parse_eh_catalog, parse_trgt_catalog,
 };
 use tralala_core::genotype::{
-    GenotypeConfig, LocusCall, LocusHarvestInput, TechMode, deconvolve_global_irr_pool,
-    genotype_locus_with_irr_alloc,
+    GenotypeConfig, LocusCall, LocusHarvestInput, TechMode, genotype_batch_with_irr_deconv,
 };
 use tralala_core::vcf::{write_json_report_with_contigs, write_tsv_report, write_vcf};
 use tralala_io::fasta::IndexedFasta;
@@ -169,14 +167,7 @@ fn genotype_dataset_parallel(
         })
         .collect();
 
-    Ok(pool.install(|| {
-        let allocs = deconvolve_global_irr_pool(&inputs, cfg, &ds.global_irr_pool);
-        let eta = ds.global_irr_pool.capture_efficiency.clamp(0.05, 1.0);
-        (0..inputs.len())
-            .into_par_iter()
-            .map(|i| genotype_locus_with_irr_alloc(inputs[i], cfg, &allocs[i], eta))
-            .collect()
-    }))
+    Ok(pool.install(|| genotype_batch_with_irr_deconv(&inputs, cfg, &ds.global_irr_pool)))
 }
 
 fn is_cram(path: &Path) -> bool {
