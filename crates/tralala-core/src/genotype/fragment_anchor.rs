@@ -4,11 +4,12 @@ use std::cell::OnceCell;
 
 use crate::catalog::LocusSpec;
 use crate::genotype::params::ShortModelParams;
+use crate::genotype::repeat_piece::{has_window_within_mism, is_locus_repeat_substring};
 use crate::genotype::types::{LocusRefContext, RawReadRecord};
 pub(crate) use crate::genotype::unit_kmers::{
     best_irr_motif_purity, best_irr_motif_purity_with_kmers,
 };
-use crate::seq::{PackedRead256, canonical_motif, normalize_base, revcomp_bytes};
+use crate::seq::{PackedRead256, normalize_base, revcomp_bytes};
 use crate::simd::{FlankAnchors, locate_flank_anchors};
 
 const FLANK_PROBE_BP: usize = 64;
@@ -392,133 +393,62 @@ fn rescue_straddling_terminal(
     (l_end, r_start, l_bp, r_bp)
 }
 
-#[expect(clippy::integer_division, reason = "1 mismatch per 12 bp tolerance")]
-fn rescue_max_mism(k: usize, min_short_anchor_bp: usize) -> usize {
-    if k >= min_short_anchor_bp {
-        k / 12
-    } else {
-        // 8-9 bp pieces get one mismatch: SCA37's flank `AAATAAAT` is 1 off `(AAAAT)n`.
-        usize::from(k >= 8)
-    }
-}
-
-fn has_window_within_mism(hay: &[u8], needle: &[u8], max_mism: usize) -> bool {
-    hay.len() >= needle.len()
-        && hay.windows(needle.len()).any(|w| {
-            // Stop counting once over budget; only `<= max_mism` matters.
-            w.iter()
-                .zip(needle)
-                .filter(|&(&x, &y)| normalize_base(x) != normalize_base(y))
-                .take(max_mism + 1)
-                .count()
-                <= max_mism
+/// Longest exact non-repeat flank piece of `min_rescue..=max_k` bp at a read end, if < `min_short`.
+fn short_exact_end(
+    seq: &[u8],
+    flanks: (&[u8], &[u8]),
+    (max_k, is_left): (usize, bool),
+    ctx: AnchorCtx<'_>,
+) -> Option<usize> {
+    let flank = if is_left { flanks.0 } else { flanks.1 };
+    let max_k = max_k.min(flank.len()).min(seq.len());
+    (ctx.1.min_rescue_anchor_bp..=max_k)
+        .rev()
+        .find(|&k| {
+            let (q, f) = if is_left {
+                (&seq[..k], &flank[flank.len() - k..])
+            } else {
+                (&seq[seq.len() - k..], &flank[..k])
+            };
+            hamming_mismatches(q, f) == 0 && !repeat_flag(f, (usize::from(is_left), k), ctx)
         })
-}
-
-#[expect(
-    clippy::integer_division,
-    reason = "integer repeat tiling factor for cyclic motif substring check"
-)]
-fn is_locus_repeat_substring(slice: &[u8], (locus, p): (&LocusSpec, &ShortModelParams)) -> bool {
-    if locus.canonical_motifs.contains(&canonical_motif(slice)) {
-        return true;
-    }
-    let norm: Vec<u8> = slice.iter().copied().map(normalize_base).collect();
-    let tol = rescue_max_mism(norm.len(), p.min_short_anchor_bp);
-    for cm in &locus.canonical_motifs {
-        if !cm.is_empty() {
-            let reps = norm.len() / cm.len() + 3;
-            // Periodic hay: windows starting at >= `cm.len()` repeat earlier ones.
-            let lim = cm.len() + norm.len() - 1;
-            if has_window_within_mism(&cm.repeat(reps)[..lim], &norm, tol)
-                || has_window_within_mism(&revcomp_bytes(cm).repeat(reps)[..lim], &norm, tol)
-            {
-                return true;
-            }
-        }
-    }
-    let units = &locus.motifs_ref_oriented;
-    units.len() > 1 && units.len() <= 16 && unit_triples_contain(units, &norm, tol)
-}
-
-/// Whether `norm` lies within `tol` mismatches of a window of any 3-unit concatenation (either
-/// strand). Only windows starting in the first unit are scanned: a later start lies in the
-/// prefix of a rotated triple, which the loop also visits.
-fn unit_triples_contain(units: &[Vec<u8>], norm: &[u8], tol: usize) -> bool {
-    let rcs: Vec<Vec<u8>> = units.iter().map(|u| revcomp_bytes(u)).collect();
-    let (mut cat, mut rcat) = (Vec::new(), Vec::new());
-    for (i1, u1) in units.iter().enumerate() {
-        for (i2, u2) in units.iter().enumerate() {
-            for (i3, u3) in units.iter().enumerate() {
-                cat.clear();
-                cat.extend_from_slice(u1);
-                cat.extend_from_slice(u2);
-                cat.extend_from_slice(u3);
-                rcat.clear();
-                rcat.extend_from_slice(&rcs[i3]);
-                rcat.extend_from_slice(&rcs[i2]);
-                rcat.extend_from_slice(&rcs[i1]);
-                let lf = (u1.len() + norm.len()).saturating_sub(1).min(cat.len());
-                let lr = (u3.len() + norm.len()).saturating_sub(1).min(rcat.len());
-                if has_window_within_mism(&cat[..lf], norm, tol)
-                    || has_window_within_mism(&rcat[..lr], norm, tol)
-                {
-                    return true;
-                }
-            }
-        }
-    }
-    false
+        .filter(|&k| k < ctx.1.min_short_anchor_bp)
 }
 
 fn rescue_short_opposite_flank(
     seq: &[u8],
-    state: AnchorState,
-    left_flank: &[u8],
-    right_flank: &[u8],
-    (locus, p, memo): AnchorCtx<'_>,
+    st: AnchorState,
+    flanks: (&[u8], &[u8]),
+    ctx: AnchorCtx<'_>,
 ) -> AnchorState {
-    let (mut l_end, mut r_start, mut l_bp, mut r_bp) = state;
+    let min_k = ctx.1.min_short_anchor_bp;
     // Testing k = 10 too: if the read holds >= 10 bp of a periodic flank (FRDA's poly-A), a
     // 9 bp match fits at a wrong offset, so an exact 10 bp match means "cannot place".
-    if let (Some(le), None) = (l_end, r_start)
-        && l_bp >= p.min_short_anchor_bp
-    {
-        let max_k = right_flank
-            .len()
-            .min(p.min_short_anchor_bp)
-            .min(seq.len().saturating_sub(le));
-        for k in (p.min_rescue_anchor_bp..=max_k).rev() {
-            let f_pre = &right_flank[..k];
-            let rs = seq.len() - k;
-            if hamming_mismatches(&seq[rs..], f_pre) == 0
-                && !repeat_flag(f_pre, (0, k), (locus, p, memo))
-            {
-                if k < p.min_short_anchor_bp {
-                    r_start = Some(rs);
-                    r_bp = k;
-                }
-                break;
-            }
+    let end = |max_k: usize, is_left| short_exact_end(seq, flanks, (max_k, is_left), ctx);
+    match (st.0, st.1) {
+        (Some(le), None) if st.2 >= min_k => end(min_k.min(seq.len().saturating_sub(le)), false)
+            .map_or(st, |k| (st.0, Some(seq.len() - k), st.2, k)),
+        (None, Some(rs)) if st.3 >= min_k => {
+            end(min_k.min(rs), true).map_or(st, |k| (Some(k), st.1, k, st.3))
         }
-    } else if let (None, Some(rs)) = (l_end, r_start)
-        && r_bp >= p.min_short_anchor_bp
-    {
-        let max_k = left_flank.len().min(p.min_short_anchor_bp).min(rs);
-        for k in (p.min_rescue_anchor_bp..=max_k).rev() {
-            let f_suf = &left_flank[left_flank.len() - k..];
-            if hamming_mismatches(&seq[..k], f_suf) == 0
-                && !repeat_flag(f_suf, (1, k), (locus, p, memo))
+        // A read enclosing a near-read-length allele may hold < 10 bp of each flank.
+        (None, None) => match (
+            end(min_k.min(seq.len() >> 1), true),
+            end(min_k.min(seq.len() >> 1), false),
+        ) {
+            // A piece that recurs inside the read (FMR1 AGG, CAG/CAA) marks no unique junction.
+            (Some(kl), Some(kr))
+                if [&seq[..kl], &seq[seq.len() - kr..]].iter().all(|piece| {
+                    let k = piece.len();
+                    !has_window_within_mism(&seq[k..seq.len() - k], piece, 0)
+                }) =>
             {
-                if k < p.min_short_anchor_bp {
-                    l_end = Some(k);
-                    l_bp = k;
-                }
-                break;
+                (Some(kl), Some(seq.len() - kr), kl, kr)
             }
-        }
+            _ => st,
+        },
+        _ => st,
     }
-    (l_end, r_start, l_bp, r_bp)
 }
 
 fn select_anchor_search_slice<'a>(
@@ -632,7 +562,7 @@ fn anchor_single_orientation(
             state.1 = Some(rs);
             state.3 = r_len;
         }
-        state = rescue_short_opposite_flank(seq, state, left_flank, right_flank, ctx);
+        state = rescue_short_opposite_flank(seq, state, (left_flank, right_flank), ctx);
         if let (Some(le), Some(rs)) = (state.0, state.1)
             && le > rs
         {
