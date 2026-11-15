@@ -141,3 +141,10 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
   - GLS cells (R19 pack arm): sizes track truth (156/221/319 for 150/200/300; EH saturates 105–146); STR_ZYG at_risk 6/9 (100-unit cells indeterminate); GQ 0 on every supra-fragment call (to fix); the co-expansion GLS 150 + TCF4 90 is misassigned (108 / 99) → WS-1C.
   - Packs synced 66aa03b (#33) and ffec814 (GLS #101).
   - R20 = 1c67495 queued, ± sinks.
+- 2026-11-15: R20 = 1c67495 (sim build 31245598) scored.
+  - lr2n native HiFi wgs exact (R13 → R20): very_long .500 → .940 [.88–1.00] (it3L7 .920), expanded .968 → 1.000, normal .992; 29/1004 changed, +29/−0. Best or tied-best on every lr2n wgs stratum vs 10 competitors (next on very_long: strkit .520).
+  - PBSIM3 lr2: +3/−0; HiFi very_long signed error +102 → −9 bp.
+  - Real HG002 unchanged (pad 15 46/47 both techs).
+  - Short (a) vs R19: 0/1048, 0/390 prime3, 0/142 gate4, 0/57 twin59 changed (Wave 0 output-neutral confirmed). Gate 4 131/131; gate 1 tuning .830/.800, held-out .810/.762. Cost .074 s/call (EH .088).
+  - GLS cells unchanged (co-expansion GLS 108 / TCF4 99, GQ 0) with and without sinks → WS-1C likelihood-gain allocation.
+- 2026-11-15: merged since R20: 225f77e #32 premutation → at_risk; 2e4262d unconditional unplaced scan + #46 0x400/0x200 (2 s per 30x run); WS-0B 6b07ca3..7f34fab (#49, #36, #33 overlap match, #31 JSON/TSV clinical fields; review fixes for EH SmallVariant, hg19 pack-dir skip). All VCF byte-identical on 52 slices; long 9/10.
