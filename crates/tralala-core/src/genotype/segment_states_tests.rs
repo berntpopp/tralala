@@ -76,6 +76,26 @@ fn dm2_like_three_segment_het_is_exact() {
 }
 
 #[test]
+fn output_states_beyond_the_cap_keep_the_1d_grid() {
+    // Noisy SCA8-like locus: a free segment over many totals multiplies the per-segment states.
+    let mut ev = SegmentEvidence::new(2);
+    for c in [10, 14, 18, 22] {
+        ev.add_enclosing(&[c, 3]);
+    }
+    ev.add_partial(&partial(vec![2, 60], true), &p());
+    let totals: Vec<u32> = (20..320).collect();
+    let small = ShortModelParams {
+        segment_state_cap: 100,
+        ..p()
+    };
+    // 12 segment-0 values x 300 totals = 3600 states > cap, though each total has only 12.
+    assert!(candidate_states(&ev, &[true; 2], &totals, &small).is_none());
+    assert!(candidate_states(&ev, &[true; 2], &totals, &p()).is_none());
+    let few = &totals[..5];
+    assert!(candidate_states(&ev, &[true; 2], few, &small).is_some_and(|s| s.len() <= 100));
+}
+
+#[test]
 fn partials_complete_only_their_closed_segments() {
     let mut ev = SegmentEvidence::new(3);
     ev.add_partial(&partial(vec![7, 3, 11], true), &p());
@@ -83,10 +103,12 @@ fn partials_complete_only_their_closed_segments() {
     assert_eq!(ev.complete[0].keys().copied().collect::<Vec<_>>(), [7]);
     assert_eq!(ev.complete[1].keys().copied().collect::<Vec<_>>(), [3]);
     assert_eq!(ev.complete[2].keys().copied().collect::<Vec<_>>(), [26]);
+    // Closed segments pay stutter; the open one is left to the 1-D bp bound.
     let left = partial(vec![7, 3, 11], true);
     let f_fit = partial_state_factor(&left, ("b", &[7, 3, 18]), &stutter, &p());
-    let f_short = partial_state_factor(&left, ("b", &[7, 3, 5]), &stutter, &p());
-    assert!(f_fit > f_short);
+    let f_open = partial_state_factor(&left, ("b", &[7, 3, 5]), &stutter, &p());
+    let f_off = partial_state_factor(&left, ("b", &[8, 3, 18]), &stutter, &p());
+    assert!((f_fit - f_open).abs() < 1e-12 && f_fit > f_off);
     let other = partial_state_factor(&left, ("other", &[7, 3, 5]), &stutter, &p());
     assert!((other - 1.0).abs() < 1e-12);
 }

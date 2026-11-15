@@ -119,8 +119,11 @@ pub struct ShortModelParams {
     pub segment_min_run: u32,
     /// Decomposition purity a read needs to vote for a per-segment state (`0.85`).
     pub segment_purity_min: f64,
-    /// Segment vectors per total beyond this product fall back to the 1-D grid (`400`).
+    /// Segment-vector states of a branch beyond this many fall back to the 1-D grid (`3000`;
+    /// CPU ~linear: an expanded DM2 needs ~2500 states, ~0.9 s vs 0.03 s 1-D).
     pub segment_state_cap: usize,
+    /// Observed per-segment counts kept as cluster centres, by read support (`4`).
+    pub segment_max_values: usize,
     /// Observed per-segment counts are expanded by `±` this many units (`1`).
     pub segment_cluster_radius: u32,
     /// Enclosing-read purity that informs an uncounted segment's modal length (`0.80`).
@@ -250,7 +253,8 @@ impl Default for ShortModelParams {
             segment_contiguity_min: 0.80,
             segment_min_run: 2,
             segment_purity_min: 0.85,
-            segment_state_cap: 400,
+            segment_state_cap: 3000,
+            segment_max_values: 4,
             segment_cluster_radius: 1,
             uncounted_min_purity: 0.80,
             anchored_irr_min_purity: 0.80,
@@ -376,6 +380,7 @@ impl ShortModelParams {
             ("gamma_poisson_phi > 0", self.gamma_poisson_phi > 0.0),
             ("triploid_top_k > 0", self.triploid_top_k > 0),
             ("segment_state_cap > 0", self.segment_state_cap > 0),
+            ("segment_max_values > 0", self.segment_max_values > 0),
             ("segment_min_run > 0", self.segment_min_run > 0),
             ("seed_anchor_bp > 0", self.seed_anchor_bp > 0),
             (
