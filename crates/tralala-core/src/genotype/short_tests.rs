@@ -117,53 +117,71 @@ fn mixed_unit_partial_bound_is_in_bp() {
     assert!((fits - rate(48)).abs() < 1e-12);
 }
 
-/// C9orf72 reseq2: a 151 bp read is 5 bp of repeat-like flank + the 144 bp allele + 2 bp flank,
-/// unanchorable, so it counts as an IRR with 149 repeat bp. Within the 9 bp slack its chance does
-/// not grow with allele length, so 144 and 150 must score alike; far beyond, placements grow.
-#[test]
-fn irr_rate_is_flat_within_the_slack_zone() {
+/// Anchored `IRR` rates at a `(CGG)n` locus with random flanks, for an in-repeat mate `seq`
+/// placed 168 bp from its anchored mate (left side).
+fn irr_rates(seq: &[u8], lens: &[u32]) -> Vec<f64> {
     use crate::catalog::parse_trgt_catalog;
     use crate::genotype::calibrate::SampleProfile;
     use crate::genotype::fragment::AnchoredIrrFrag;
-    use crate::genotype::short_grid::ActiveBranch;
     use crate::genotype::types::{GenotypeConfig, LocusRefContext};
+    use crate::genotype::weak_anchor::end_flank_llrs;
     let Ok(mut loci) = parse_trgt_catalog("chr1\t2000\t2030\tID=T;MOTIFS=CGG;STRUC=(CGG)n\n")
     else {
-        return;
+        return Vec::new();
     };
     let locus = loci.remove(0);
-    let window = vec![b'A'; 5_000];
+    let window = random_window_with_cgg();
     let Ok(ref_ctx) = LocusRefContext::from_window(&locus, 0, &window) else {
-        return;
+        return Vec::new();
     };
     let prof = SampleProfile::calibrate(&[], &locus, &ref_ctx, 2, &GenotypeConfig::default());
-    let branch = ActiveBranch {
-        branch_idx: Some(0),
-        branch_id: "b".to_owned(),
-        ln_prior: 0.0,
-        min_counted_units: 0,
-        grid_floor_units: 0,
-        counted_fixed_bp: 0,
-        uncounted_bp: 0,
-        unit_bp: 6,
-        bp_offset: 0,
-        canonical_motifs: vec![b"CCCCGG".to_vec()],
-        unit_seqs: vec![b"GGCCCC".to_vec()],
-        unit_kmers: crate::genotype::unit_kmers::UnitKmers::default(),
-    };
+    let p = prof.short_model;
+    let qual = vec![37; seq.len()];
+    let shape = (3, seq.len(), true);
     let irr = AnchoredIrrFrag {
         anchor_dist_bp: 168,
-        irr_repeat_bp: 149,
+        read_len: u32::try_from(seq.len()).unwrap_or(0),
+        end_llrs: end_flank_llrs((seq, &qual), ref_ctx.flanks(&locus), shape, &p),
         anchor_mapq: 60,
-        canonical_motif: b"CCCCGG".to_vec(),
+        canonical_motif: b"CCG".to_vec(),
     };
+    let branch = cgg_branch();
     let rate = |l| super::anchored_irr_point_rate(&irr, l, &branch, &prof);
-    let (r144, r150, r400) = (rate(144), rate(150), rate(400));
-    assert!(
-        r144 > 0.0 && (r150 / r144) < 1.3,
-        "144 {r144} vs 150 {r150}"
-    );
-    assert!(r400 > 3.0 * r150, "400 {r400} vs 150 {r150}");
+    lens.iter().map(|&l| rate(l)).collect()
+}
+
+/// 5000 bp of SplitMix-style pseudo-random bases with `(CGG)10` at 2000..2030.
+fn random_window_with_cgg() -> Vec<u8> {
+    let mut x = 0x9e37_79b9_7f4a_7c15_u64;
+    let mut w: Vec<u8> = (0..5_000)
+        .map(|_| {
+            x = x
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            b"ACGT"[usize::try_from(x >> 62).unwrap_or(0)]
+        })
+        .collect();
+    w[2000..2030].copy_from_slice(&b"CGG".repeat(10));
+    w
+}
+
+/// 1.0x plateau (WS-2B): a 151 bp in-repeat mate opening with 3 bp of left flank then 148 bp
+/// of CGG fits a 150 bp allele, but a 141 bp one would put 7 bp of right flank at its end.
+/// The 3 bp piece used to be invisible (rate flat to 4x within the 9 bp slack).
+#[test]
+fn a_short_flank_piece_bounds_an_in_repeat_mate() {
+    let w = random_window_with_cgg();
+    let seq = [&w[1997..2000], &b"CGG".repeat(50)[..148]].concat();
+    let r = irr_rates(&seq, &[141, 150]);
+    assert!(r.len() == 2 && r[1] > 100.0 * r[0], "141 / 150: {r:?}");
+}
+
+/// A pure in-repeat mate shows no flank: its placements grow with the allele.
+#[test]
+fn a_pure_in_repeat_mate_grows_with_the_allele() {
+    let seq = b"CGG".repeat(60)[1..152].to_vec();
+    let r = irr_rates(&seq, &[150, 400]);
+    assert!(r.len() == 2 && r[1] > 3.0 * r[0], "150 / 400: {r:?}");
 }
 
 fn cgg_branch() -> crate::genotype::short_grid::ActiveBranch {
