@@ -159,6 +159,15 @@ pub struct ShortModelParams {
     pub single_read_allele_min_bp: u32,
     /// GQ cap of a call with a single-read allele (`3`).
     pub single_read_allele_gq: u32,
+    /// Per-unit chance that a long read of an allele carries a one-unit slip (`0.002`), capped at
+    /// one slip per read: past ~500 units nearly every read is one unit off the allele.
+    pub long_stutter_per_unit: f64,
+    /// Share of those long-read slips that expand (`0.6`): reads then average
+    /// `slip * (2 * share - 1)` units above the allele (lr2o ONT +0.0-0.2, lr2n HiFi +0.2-0.5).
+    pub long_stutter_expansion_share: f64,
+    /// Cap on a long-read cluster's observed unit sd before the somatic test, as a multiple of
+    /// its robust sd `1.4826 * MAD` (`2.0`): a few gross outliers stay germline.
+    pub long_somatic_mad_cap: f64,
     /// Smallest `MAPQ` of a mapped anchor mate of an anchored `IRR` (`5`).
     pub min_irr_anchor_mapq: u8,
     /// `MAPQ` assigned to unmapped pairs and unmapped anchors (`40`).
@@ -294,6 +303,9 @@ impl Default for ShortModelParams {
             single_read_allele_min_ratio: 2.0,
             single_read_allele_min_bp: 300,
             single_read_allele_gq: 3,
+            long_stutter_per_unit: 0.002,
+            long_stutter_expansion_share: 0.6,
+            long_somatic_mad_cap: 2.0,
             min_irr_anchor_mapq: 5,
             unmapped_mapq: 40,
             spanning_mixed_unit_slack_bp: 6,
@@ -341,8 +353,13 @@ impl ShortModelParams {
     }
 
     /// Fields that are probabilities or purities, by name.
-    fn probabilities(&self) -> [(&'static str, f64); 35] {
+    fn probabilities(&self) -> [(&'static str, f64); 37] {
         [
+            ("long_stutter_per_unit", self.long_stutter_per_unit),
+            (
+                "long_stutter_expansion_share",
+                self.long_stutter_expansion_share,
+            ),
             ("boundary_probe_max_err", self.boundary_probe_max_err),
             (
                 "boundary_probe_max_err_low_qual",
@@ -400,7 +417,15 @@ impl ShortModelParams {
         if let Some((name, v)) = probs.iter().find(|(_, v)| !(0.0..=1.0).contains(v)) {
             return Err(format!("{name} = {v} must lie in [0, 1]"));
         }
-        let ordered = [
+        match self.ordering_rules().iter().find(|(_, ok)| !ok) {
+            Some((rule, _)) => Err(format!("model params violate {rule}")),
+            None => Ok(()),
+        }
+    }
+
+    /// Inverted bounds and zero counts or steps, each with its rule text.
+    fn ordering_rules(&self) -> [(&'static str, bool); 19] {
+        [
             (
                 "stutter_min_slip <= stutter_max_slip",
                 self.stutter_min_slip <= self.stutter_max_slip,
@@ -447,14 +472,14 @@ impl ShortModelParams {
             ),
             ("max_short_templates > 0", self.max_short_templates > 0),
             (
+                "long_somatic_mad_cap >= 1",
+                self.long_somatic_mad_cap >= 1.0,
+            ),
+            (
                 "grid_tail_steps > 0",
                 self.grid_tail_steps.iter().all(|&s| s > 0),
             ),
-        ];
-        match ordered.iter().find(|(_, ok)| !ok) {
-            Some((rule, _)) => Err(format!("model params violate {rule}")),
-            None => Ok(()),
-        }
+        ]
     }
 }
 

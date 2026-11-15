@@ -131,7 +131,7 @@ fn extract_long_observations(
     (spanning, censored)
 }
 
-fn estimate_somatic_sd(units_sorted: &[u32], tech: TechMode) -> f64 {
+fn estimate_somatic_sd(units_sorted: &[u32], (tech, p): (TechMode, &ShortModelParams)) -> f64 {
     if units_sorted.len() < 4 {
         return 0.0;
     }
@@ -149,6 +149,16 @@ fn estimate_somatic_sd(units_sorted: &[u32], tech: TechMode) -> f64 {
         .map(|&u| (u32_to_f64(u) - mean).powi(2))
         .sum::<f64>()
         / (n_f - 1.0).max(1.0);
+    // A few gross outliers (truncated reads with a false far-flank anchor, ZNF713 367/535 among
+    // 1667s) must not make a germline cluster somatic: cap the sd at a multiple of 1.4826 * MAD.
+    let med = u32_to_f64(units_sorted[units_sorted.len() >> 1]);
+    let mut dev: Vec<f64> = units_sorted
+        .iter()
+        .map(|&u| (u32_to_f64(u) - med).abs())
+        .collect();
+    dev.sort_unstable_by(f64::total_cmp);
+    let robust_sd = 1.4826 * dev[dev.len() >> 1] * p.long_somatic_mad_cap;
+    let var_obs = var_obs.min(robust_sd * robust_sd);
     let var_tech = tech_unit_sd(mean, tech).powi(2);
     (var_obs - var_tech).max(0.0).sqrt()
 }
@@ -178,7 +188,7 @@ fn hpd_from_candidates(cands: &[u32], lls: &[f64], best_c: u32) -> (u32, u32) {
 fn debiased_germline_units_and_ci(
     units_sorted: &[u32],
     som_sd: f64,
-    tech: TechMode,
+    (tech, p): (TechMode, &ShortModelParams),
 ) -> (u32, (u32, u32)) {
     let slice = if units_sorted.len() >= 10 {
         #[expect(clippy::integer_division, reason = "symmetric 10% outlier trim")]
@@ -192,18 +202,21 @@ fn debiased_germline_units_and_ci(
     let mut cands = Vec::with_capacity((hi_cand - lo_cand + 1) as usize);
     let mut lls = Vec::with_capacity(cands.capacity());
     let mut best_i = 0_usize;
+    // One sd at the data's median: a per-candidate sd(c) adds a -ln sd(c) pull of ~kappa^2 * c
+    // units toward shorter counts (ONT -1 unit at ~1667 units, lr2o very_long).
+    let sd = tech_unit_sd(u32_to_f64(slice[slice.len() >> 1]), tech).hypot(som_sd);
 
+    let skew = 2.0_f64.mul_add(p.long_stutter_expansion_share, -1.0);
     for c in lo_cand..=hi_cand {
-        let exp_u = u32_to_f64(c);
-        let sd = tech_unit_sd(u32_to_f64(c), tech).hypot(som_sd);
-        // Symmetric around the count (real HG002 in-repeat reads show no length-proportional
+        let slip = (p.long_stutter_per_unit * u32_to_f64(c)).min(1.0);
+        let exp_u = slip.mul_add(skew, u32_to_f64(c));
+        // Symmetric around the count plus that shift (real HG002 in-repeat reads show no length-proportional
         // bias, so the former flank-indel beta scaling only shifted long alleles, #16); the split normal (1.45/0.85 sd) let a
         // longer mean absorb shorter reads (+1 bias, 1-unit hets collapsed; arm L1a).
-        let norm_ln = -sd.ln();
         let mut ll = 0.0_f64;
         for &obs_u in slice {
             let z = ((u32_to_f64(obs_u) - exp_u) / sd).abs().min(6.0);
-            ll += norm_ln - 0.5 * z * z;
+            ll -= 0.5 * z * z;
         }
         if lls.is_empty() || ll > lls[best_i] {
             best_i = lls.len();
@@ -276,13 +289,14 @@ fn try_cluster_consensus(
 fn call_spanning_cluster(
     cluster: &[&SpanningLongObs],
     locus: &LocusSpec,
-    tech: TechMode,
+    profile: &SampleProfile,
     scratch: &mut DecompScratch,
 ) -> CalledAllele {
+    let tp = (profile.tech, &profile.short_model);
     let mut units_sorted: Vec<u32> = cluster.iter().map(|o| o.decomp.repcn).collect();
     units_sorted.sort_unstable();
 
-    let som_sd = estimate_somatic_sd(&units_sorted, tech);
+    let som_sd = estimate_somatic_sd(&units_sorted, tp);
     let (target_u, ci) = if som_sd >= 2.8 && cluster.len() >= 4 {
         let lower_med = units_sorted[(units_sorted.len() - 1) >> 1];
         let half_ci =
@@ -292,7 +306,7 @@ fn call_spanning_cluster(
             (lower_med.saturating_sub(half_ci), lower_med + half_ci),
         )
     } else {
-        debiased_germline_units_and_ci(&units_sorted, som_sd, tech)
+        debiased_germline_units_and_ci(&units_sorted, som_sd, tp)
     };
 
     let (win_b_idx, win_b_id) = cluster_modal_branch(cluster);
@@ -425,8 +439,8 @@ fn solve_polyploid_long(
         // Clusters under the support floor fold into the other allele via the all-reads path.
         let floor = min_allele_support(spanning.len());
         if c0.len() >= floor && c1.len() >= floor {
-            let a0 = call_spanning_cluster(&c0, job.locus, profile.tech, &mut scratch);
-            let a1 = call_spanning_cluster(&c1, job.locus, profile.tech, &mut scratch);
+            let a0 = call_spanning_cluster(&c0, job.locus, profile, &mut scratch);
+            let a1 = call_spanning_cluster(&c1, job.locus, profile, &mut scratch);
             let (major, minor) = if c1.len() > c0.len() {
                 (a1, a0)
             } else {
@@ -453,7 +467,7 @@ fn solve_polyploid_long(
     }
 
     let refs: Vec<&SpanningLongObs> = spanning.iter().collect();
-    let a_norm = call_spanning_cluster(&refs, job.locus, profile.tech, &mut scratch);
+    let a_norm = call_spanning_cluster(&refs, job.locus, profile, &mut scratch);
     if job.ploidy >= 2 && censored_expansion_supported(censored, &a_norm, spanning.len()) {
         let a_exp = rescue_censored_allele(censored, job.locus, profile, job.ploidy);
         let mut out = vec![a_norm, a_exp];
@@ -488,7 +502,7 @@ fn solve_haploid_long(
 ) -> (Vec<CalledAllele>, u32) {
     let mut scratch = DecompScratch::new();
     let refs: Vec<&SpanningLongObs> = spanning.iter().collect();
-    let a = call_spanning_cluster(&refs, job.locus, profile.tech, &mut scratch);
+    let a = call_spanning_cluster(&refs, job.locus, profile, &mut scratch);
     if censored_expansion_supported(censored, &a, spanning.len()) {
         return (
             vec![rescue_censored_allele(censored, job.locus, profile, 1)],
