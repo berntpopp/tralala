@@ -510,7 +510,7 @@ pub struct LocusCall {
     /// Clinical zygosity status (`INFO/STR_ZYG`).
     #[serde(default)]
     pub str_zyg: Option<String>,
-    /// `INFO/STR_FLAGS` values (`CLASS_UNRESOLVED`).
+    /// `INFO/STR_FLAGS` values (`CLASS_UNRESOLVED`, `SINGLE_READ_ALLELE`).
     #[serde(default)]
     pub str_flags: Vec<String>,
     /// Second allele at `GQ <= 5` with no enclosing or `IRR` support (`FILTER=LowSupport`).

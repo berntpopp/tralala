@@ -24,6 +24,10 @@ use crate::genotype::types::{
 use crate::num::{f64_to_u32_clamped, ln_poisson_pmf, logsumexp, u32_to_f64, usize_to_f64};
 use crate::repeat_mut::{LongMutEvalEnv, evaluate_long_repeat_mut};
 
+#[path = "long_single.rs"]
+mod single;
+use single::{flag_single_read_allele, homozygous_or_single_read};
+
 const MIN_CENSORED_TAIL_BP: usize = 150;
 
 #[derive(Debug, Clone)]
@@ -458,8 +462,7 @@ fn solve_polyploid_long(
         }
         (out, 55, phase)
     } else {
-        let gq = phase.gq;
-        (vec![a_norm; job.ploidy], gq, phase)
+        homozygous_or_single_read(job, spanning, a_norm, profile, phase)
     }
 }
 
@@ -610,7 +613,9 @@ pub(crate) fn genotype_long_locus(job: &LocusJob<'_>, profile: &SampleProfile) -
         censored_long: u32::try_from(censored.len()).unwrap_or(u32::MAX),
         ..EvidenceCounts::default()
     };
-    job.finish_call(alleles, (gq, false), repeat_mut, counts)
+    let mut call = job.finish_call(alleles, (gq, false), repeat_mut, counts);
+    flag_single_read_allele(&mut call);
+    call
 }
 
 /// Genotype quality from size uncertainty: phred of the wrong-genotype share for the widest

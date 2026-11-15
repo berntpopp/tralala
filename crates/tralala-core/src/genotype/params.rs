@@ -149,6 +149,16 @@ pub struct ShortModelParams {
     /// Offsets into a flank of the 64 bp probes tried when the adjacent probe misses a long read
     /// (`[64, 128, 192]`): an indel next to the repeat (FXN Alu) fails the adjacent one.
     pub flank_reprobe_offsets_bp: [usize; 3],
+    /// A single spanning long read calls an expanded allele (`FILTER=LowSupport`,
+    /// `SINGLE_READ_ALLELE`) when it is at least this many times the other allele (`2.0`) and at
+    /// least `single_read_allele_min_bp` long, always; at a locus with clinical bands it must also
+    /// be `pathogenic` by them.
+    pub single_read_allele_min_ratio: f64,
+    /// Length floor of that read in bp (`300`: past the normal range of the known STR loci; at
+    /// least 30, below which spanning slices skip the repeat-like check).
+    pub single_read_allele_min_bp: u32,
+    /// GQ cap of a call with a single-read allele (`3`).
+    pub single_read_allele_gq: u32,
     /// Smallest `MAPQ` of a mapped anchor mate of an anchored `IRR` (`5`).
     pub min_irr_anchor_mapq: u8,
     /// `MAPQ` assigned to unmapped pairs and unmapped anchors (`40`).
@@ -279,6 +289,9 @@ impl Default for ShortModelParams {
             overflow_gap_min_purity: 0.78,
             overflow_gap_min_decomp_purity: 0.72,
             flank_reprobe_offsets_bp: [64, 128, 192],
+            single_read_allele_min_ratio: 2.0,
+            single_read_allele_min_bp: 300,
+            single_read_allele_gq: 3,
             min_irr_anchor_mapq: 5,
             unmapped_mapq: 40,
             spanning_mixed_unit_slack_bp: 6,
@@ -417,6 +430,10 @@ impl ShortModelParams {
             ("min_anchor_bp > 0", self.min_anchor_bp > 0),
             ("shared_pool_max_iters > 0", self.shared_pool_max_iters > 0),
             (
+                "single_read_allele_min_ratio >= 1 and single_read_allele_min_bp >= 30",
+                self.single_read_allele_min_ratio >= 1.0 && self.single_read_allele_min_bp >= 30,
+            ),
+            (
                 "flank_reprobe_offsets_bp > 0 and strictly ascending",
                 self.flank_reprobe_offsets_bp[0] > 0
                     && self
@@ -482,6 +499,11 @@ mod tests {
         );
         assert!(bad(r#"{"default_max_insert_bp": 6000}"#).contains("default_max_insert_bp"));
         assert!(bad(r#"{"shared_pool_max_iters": 0}"#).contains("shared_pool_max_iters"));
+        assert!(
+            bad(r#"{"single_read_allele_min_ratio": 0.5}"#)
+                .contains("single_read_allele_min_ratio")
+        );
+        assert!(bad(r#"{"single_read_allele_min_bp": 10}"#).contains("single_read_allele_min_bp"));
         assert!(ShortModelParams::default().validate().is_ok());
     }
 

@@ -1,0 +1,80 @@
+//! A single spanning long read may call an expanded allele, flagged `FILTER=LowSupport`,
+//! `STR_FLAGS=SINGLE_READ_ALLELE` and, at pack loci, `STR_ZYG=indeterminate` (maintainer
+//! decision: C9ORF72 ND11494 has 1 of 16 reads spanning 4747 bp).
+
+use super::call_spanning_cluster;
+use crate::automaton::DecompScratch;
+use crate::genotype::calibrate::SampleProfile;
+use crate::genotype::long_phase::{PhaseAssignment, SpanningLongObs};
+use crate::genotype::types::{CalledAllele, LocusCall, LocusJob};
+use crate::num::{u32_to_f64, usize_to_f64};
+
+/// `STR_FLAGS` value of a call with a single-read allele.
+const SINGLE_READ_FLAG: &str = "SINGLE_READ_ALLELE";
+
+/// Homozygous `a_norm`, unless exactly one spanning read is at least
+/// `single_read_allele_min_ratio` times `a_norm` and `single_read_allele_min_bp` long (always
+/// required) and, at a locus with clinical bands, also `pathogenic` by them. Spanning reads are
+/// already clean repeat (`is_repeat_like`, enforced for >= 30 bp; the bp floor validates >= 30).
+/// That read then calls the second allele, the others recall the normal one, at GQ
+/// `single_read_allele_gq` (see [`flag_single_read_allele`]).
+pub(super) fn homozygous_or_single_read(
+    job: &LocusJob<'_>,
+    spanning: &[SpanningLongObs],
+    a_norm: CalledAllele,
+    profile: &SampleProfile,
+    phase: PhaseAssignment,
+) -> (Vec<CalledAllele>, u32, PhaseAssignment) {
+    let p = &profile.short_model;
+    let min_len = (u32_to_f64(a_norm.allele_bp) * p.single_read_allele_min_ratio)
+        .max(u32_to_f64(p.single_read_allele_min_bp));
+    let is_long = |o: &SpanningLongObs| usize_to_f64(o.repeat_seq.len()) >= min_len;
+    let mut long = spanning.iter().filter(|o| is_long(o));
+    let (Some(one), None) = (long.next(), long.next()) else {
+        return (vec![a_norm; job.ploidy], phase.gq, phase);
+    };
+    let mut scratch = DecompScratch::new();
+    let a_exp = call_spanning_cluster(&[one], job.locus, profile.tech, &mut scratch);
+    if !is_pathogenic_if_banded(job, &a_exp) {
+        return (vec![a_norm; job.ploidy], phase.gq, phase);
+    }
+    let rest: Vec<&SpanningLongObs> = spanning.iter().filter(|o| !is_long(o)).collect();
+    let mut out = vec![
+        call_spanning_cluster(&rest, job.locus, profile.tech, &mut scratch),
+        a_exp,
+    ];
+    if job.ploidy == 3 {
+        out.push(out[0].clone());
+    }
+    (out, phase.gq.min(p.single_read_allele_gq), phase)
+}
+
+/// With clinical bands the allele must also be `pathogenic`; with none, nothing more is needed.
+fn is_pathogenic_if_banded(job: &LocusJob<'_>, a: &CalledAllele) -> bool {
+    let Some(c) = job.locus.clinical.as_ref() else {
+        return true;
+    };
+    if c.bands.is_empty() && c.classes.iter().all(|k| k.bands.is_empty()) {
+        return true;
+    }
+    let (band, _) = c.allele_band(&a.branch_id, a.class_resolved, a.repcn, (a.ci_lo, a.ci_hi));
+    band.as_deref() == Some("pathogenic")
+}
+
+/// Flags a call holding a single-read allele next to a multi-read one (only
+/// [`homozygous_or_single_read`] makes one; spanning clusters need two reads): `LowSupport`,
+/// `SINGLE_READ_ALLELE`, and a pack `STR_ZYG` of `indeterminate` (the size stands, the status
+/// does not rest on one read).
+pub(super) fn flag_single_read_allele(call: &mut LocusCall) {
+    let support = |a: &CalledAllele| a.spread.map_or(0, |s| s.support);
+    let single =
+        call.alleles.iter().any(|a| support(a) == 1) && call.alleles.iter().any(|a| support(a) > 1);
+    if !single {
+        return;
+    }
+    call.low_support = true;
+    call.str_flags.push(SINGLE_READ_FLAG.to_owned());
+    if call.str_zyg.is_some() {
+        call.str_zyg = Some("indeterminate".to_owned());
+    }
+}
