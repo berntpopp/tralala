@@ -19,6 +19,9 @@ use crate::repeat_mut::evaluate_short_locus_mut;
 const GAMMA_POISSON_PHI: f64 = 0.04;
 const IRR_BG_EPS0: f64 = 0.05;
 const MIN_ANCHOR_BP: usize = 10;
+/// Soft floor on alleles shorter than a read's observed repeat bases (design §4.5 D1): a
+/// mis-anchored far flank (Illumina 3' errors) must not rule the true allele out.
+const SHORT_FLOOR_EPS: f64 = 0.05;
 
 /// Allocated external `PairedIrr` counts and capture efficiency for one locus (`Opus C5, M3`).
 #[derive(Debug, Clone, Default)]
@@ -93,11 +96,13 @@ fn spanning_point_rate(
     profile: &SampleProfile,
     locus_ref_bp: i64,
 ) -> f64 {
-    if len_bp + 6 < f.min_repeat_bp {
-        return 1e-11;
-    }
     let implied_x = f.obs_ref_span + i64::from(len_bp) - locus_ref_bp;
-    profile.rho * profile.insert_prob(implied_x)
+    let floor = if len_bp + 6 < f.min_repeat_bp {
+        SHORT_FLOOR_EPS
+    } else {
+        1.0
+    };
+    floor * profile.rho * profile.insert_prob(implied_x)
 }
 
 fn flanking_partial_point_rate(
