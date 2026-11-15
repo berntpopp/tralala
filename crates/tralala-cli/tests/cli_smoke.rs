@@ -41,3 +41,22 @@ fn call_max_long_reads_flag_parses_and_rejects_garbage() {
         assert!(String::from_utf8_lossy(&out.stderr).contains("missing input reads"));
     }
 }
+
+#[test]
+fn repeated_path_flags_are_rejected_instead_of_last_wins() {
+    let bin = env!("CARGO_BIN_EXE_tralala");
+    for args in [
+        &["call", "-r", "a.bam", "--reads", "b.bam"][..],
+        &["call", "-f", "a.fa", "-f", "b.fa"],
+        &["call", "-p", "a", "--packs", "b"],
+        &["call", "-c", "a.bed", "-c", "b.bed"],
+        &["call", "--fastq", "a.fq", "--fastq", "b.fq"],
+        &["validate-catalog", "-c", "a.bed", "--catalog", "b.bed"],
+        &["profile", "-r", "a.bam", "-r", "b.bam"],
+    ] {
+        let out = Command::new(bin).args(args).output().unwrap();
+        assert!(!out.status.success(), "accepted {args:?}");
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(err.contains("given more than once"), "{args:?}: {err}");
+    }
+}
