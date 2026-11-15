@@ -1,6 +1,7 @@
 //! Unit tests for long-read thinning and flank anchoring.
 
 use super::*;
+use crate::genotype::fragment_anchor::locate_read_anchors;
 use crate::genotype::params::ShortModelParams;
 
 #[test]
@@ -83,6 +84,78 @@ fn overflow_anchor_ignores_paralogous_flank_far_upstream() -> Result<(), crate::
     Ok(())
 }
 
+/// A 45 bp deletion 30 bp into the flank (FXN Alu on the expanded haplotype) fails the adjacent
+/// 64 bp probe, so 800-unit reads were left one-sided and dropped. Far probes must anchor them,
+/// with the boundary at the repeat edge (not probe - offset), on either side.
+/// Sequel II FMR1 reads alike: their indels shift the CGG phase, so the #17 gap guard needs the
+/// grammar purity.
+#[test]
+fn flank_deletion_next_to_an_overflowing_repeat_still_anchors() -> Result<(), String> {
+    let mut locus =
+        crate::catalog::parse_trgt_catalog("chr9\t3000\t3024\tID=FRDA_T;MOTIFS=GAA;STRUC=(GAA)n\n")
+            .map_err(|e| e.to_string())?
+            .remove(0);
+    let (lf, rf) = (rand_bases(3_000, "L"), rand_bases(3_000, "R"));
+    (locus.start0, locus.end) = (3_000, 3_024);
+    let win = [lf.as_slice(), &b"GAA".repeat(8), &rf].concat();
+    let ref_ctx = crate::genotype::LocusRefContext::from_window(&locus, 0, &win)
+        .map_err(|e| e.to_string())?;
+    // A 1 bp deletion every 40 bp (indel-dense read) defeats fixed-phase motif purity in the gap.
+    let rep: Vec<u8> = b"GAA"
+        .repeat(800)
+        .into_iter()
+        .enumerate()
+        .filter(|(i, _)| i % 40 != 39)
+        .map(|(_, b)| b)
+        .collect();
+    let rf_del = [&rf[..30], &rf[75..2_000]].concat();
+    let lf_del = [&lf[1_000..2_925], &lf[2_970..]].concat();
+    // Right overflow: aligned on the left flank and 24 bp of repeat, the rest soft-clipped.
+    let right = [&lf[1_500..], rep.as_slice(), &rf_del].concat();
+    let r_clip = u32::try_from(right.len() - 1_524).map_err(|e| e.to_string())?;
+    // Left overflow: aligned on 24 bp of repeat and the right flank, the rest soft-clipped.
+    let left = [lf_del.as_slice(), &rep, &rf[..1_500]].concat();
+    let l_clip = u32::try_from(left.len() - 1_524).map_err(|e| e.to_string())?;
+    let cases = [
+        (
+            right,
+            1_500,
+            3_024,
+            vec![1_524 << 4, (r_clip << 4) | 4],
+            (1_500, 3_840),
+        ),
+        (
+            left,
+            3_000,
+            4_524,
+            vec![(l_clip << 4) | 4, 1_524 << 4],
+            (1_955, 4_295),
+        ),
+    ];
+    for (seq, pos0, end0, cigar_ops, want) in cases {
+        let read = RawReadRecord {
+            qual: vec![30; seq.len()],
+            pos0,
+            end0,
+            mapq: 60,
+            cigar_ops,
+            seq,
+            ..RawReadRecord::default()
+        };
+        let hit = locate_read_anchors(&read, &locus, &ref_ctx, &ShortModelParams::default());
+        let (Some(le), Some(rs)) = (hit.left_end, hit.right_start) else {
+            return Err(format!(
+                "one-sided {:?}/{:?}, want {want:?}",
+                hit.left_end, hit.right_start
+            ));
+        };
+        if le.abs_diff(want.0) > 2 || rs.abs_diff(want.1) > 2 {
+            return Err(format!("anchors ({le}, {rs}), want {want:?}"));
+        }
+    }
+    Ok(())
+}
+
 #[test]
 fn size_gq_caps_long_read_gq_by_allele_ci_width() {
     // L6, fit on iter-003 ONT wgs rows (n=500): wrong share by widest allele 95% CI (units)
@@ -92,4 +165,108 @@ fn size_gq_caps_long_read_gq_by_allele_ci_width() {
     assert_eq!(size_gq([6]), 3);
     assert_eq!(size_gq([0, 40]), 1);
     assert_eq!(size_gq([]), 15);
+}
+
+/// GAA locus at 3000..3024 over random flanks; the right flank is `rf`.
+fn gaa_locus_ctx(rf: &[u8]) -> Result<(LocusSpec, crate::genotype::LocusRefContext), String> {
+    let mut locus =
+        crate::catalog::parse_trgt_catalog("chr9\t3000\t3024\tID=FRDA_T;MOTIFS=GAA;STRUC=(GAA)n\n")
+            .map_err(|e| e.to_string())?
+            .remove(0);
+    (locus.start0, locus.end) = (3_000, 3_024);
+    let win = [rand_bases(3_000, "L").as_slice(), &b"GAA".repeat(8), rf].concat();
+    let ctx = crate::genotype::LocusRefContext::from_window(&locus, 0, &win)
+        .map_err(|e| e.to_string())?;
+    Ok((locus, ctx))
+}
+
+/// Right-overflow read: 1500 bp left flank, `rep`, then `rf_read`; aligned on 1524 bp.
+fn right_overflow_read(rep: &[u8], rf_read: &[u8]) -> Result<RawReadRecord, String> {
+    let seq = [&rand_bases(3_000, "L")[1_500..], rep, rf_read].concat();
+    let clip = u32::try_from(seq.len() - 1_524).map_err(|e| e.to_string())?;
+    Ok(RawReadRecord {
+        qual: vec![30; seq.len()],
+        pos0: 1_500,
+        end0: 3_024,
+        mapq: 60,
+        cigar_ops: vec![1_524 << 4, (clip << 4) | 4],
+        seq,
+        ..RawReadRecord::default()
+    })
+}
+
+/// A repeat-like stretch in the flank (review of 3d59a4e): the edge scan from a far probe stops
+/// at it. Next to the repeat (20 bp unique, then (GAA)10) the reference piece places the boundary
+/// exactly; at 40 bp with a deletion in the unique part the read still holds that unique flank,
+/// so it must stay one-sided instead of gaining the ~55 bp up to the stretch.
+#[test]
+fn repeat_like_flank_stretch_does_not_inflate_a_far_probe_boundary() -> Result<(), String> {
+    let rep = b"GAA".repeat(800);
+    let tail = rand_bases(3_000, "R");
+    for (uniq, del, want) in [(20, 52..62, Some(3_900)), (40, 5..20, None)] {
+        let rf = [&tail[..uniq], &b"GAA".repeat(10), &tail[uniq..]].concat();
+        let (locus, ref_ctx) = gaa_locus_ctx(&rf)?;
+        let read = right_overflow_read(&rep, &[&rf[..del.start], &rf[del.end..2_000]].concat())?;
+        let hit = locate_read_anchors(&read, &locus, &ref_ctx, &ShortModelParams::default());
+        let ok = match (hit.right_start, want) {
+            (Some(rs), Some(w)) => rs.abs_diff(w) <= 2,
+            (got, None) => got.is_none_or(|rs| rs.abs_diff(3_900) <= 2),
+            (None, Some(_)) => false,
+        };
+        if !ok {
+            return Err(format!(
+                "unique {uniq}: right_start {:?}, want {want:?}",
+                hit.right_start
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Second review of 05436e0: the reference flank holds a degenerate GAA-like stretch (purity
+/// ~0.7, so the reference edge stays at the repeat, unshifted) but the sample has clean (GAA)10
+/// there plus a 4 bp deletion in the 20 bp before it. The read's edge scan stops at the (GAA)10;
+/// the unique flank it then still holds on the repeat side must reject that (~+15 units).
+#[test]
+fn cleaner_flank_stretch_in_the_read_does_not_inflate_a_shifted_boundary() -> Result<(), String> {
+    let tail = rand_bases(3_000, "R");
+    let rf = [&tail[..20], b"GAAGAGGAAGTAGAAGCAGAAGGAAGAAGT", &tail[20..]].concat();
+    let (locus, ref_ctx) = gaa_locus_ctx(&rf)?;
+    let rf_read = [&tail[..16], &b"GAA".repeat(10), &tail[20..1_970]].concat();
+    let read = right_overflow_read(&b"GAA".repeat(800), &rf_read)?;
+    let hit = locate_read_anchors(&read, &locus, &ref_ctx, &ShortModelParams::default());
+    match hit.right_start {
+        Some(rs) if rs.abs_diff(3_900) > 2 => Err(format!("right_start {rs}, want 3900 or none")),
+        _ => Ok(()),
+    }
+}
+
+/// The far-flank reprobe is long-read only: a 250 bp read with the right flank deletion anchors
+/// exactly as with the reprobe disabled.
+#[test]
+fn short_read_is_not_reprobed() -> Result<(), String> {
+    let rf = rand_bases(3_000, "R");
+    let (locus, ref_ctx) = gaa_locus_ctx(&rf)?;
+    let lf = rand_bases(3_000, "L");
+    let seq = [&lf[2_930..], &b"GAA".repeat(10), &rf[..30], &rf[75..195]].concat();
+    let read = RawReadRecord {
+        qual: vec![30; seq.len()],
+        pos0: 2_930,
+        end0: 3_180,
+        mapq: 60,
+        cigar_ops: vec![250 << 4],
+        seq,
+        ..RawReadRecord::default()
+    };
+    let off = ShortModelParams {
+        flank_reprobe_offsets_bp: [10_000, 10_001, 10_002],
+        ..ShortModelParams::default()
+    };
+    let got = locate_read_anchors(&read, &locus, &ref_ctx, &ShortModelParams::default());
+    let want = locate_read_anchors(&read, &locus, &ref_ctx, &off);
+    if got == want {
+        Ok(())
+    } else {
+        Err(format!("reprobed short read: {got:?} vs {want:?}"))
+    }
 }
