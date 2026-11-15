@@ -13,17 +13,18 @@ use tralala_core::genotype::{
     GenotypeConfig, LocusCall, LocusHarvestInput, ShortModelParams, TechMode,
     genotype_batch_with_irr_deconv,
 };
-use tralala_core::vcf::{write_json_report_with_contigs, write_tsv_report, write_vcf};
+use tralala_core::vcf::{write_json_report_with_contigs, write_tsv_report, write_vcf_with_meta};
 use tralala_io::fasta::IndexedFasta;
 use tralala_io::harvest::{
     HarvestedDataset, SinkTract, harvest_bam_loci, harvest_fastq_loci, profile_bam_file,
-    ref_sinks::{find_pure_tracts, keep_longest_per_motif, parse_sink_bed, write_sink_bed},
+    ref_sinks::{find_pure_tracts, keep_longest_per_motif, write_sink_bed},
     resolve_locus_and_context, write_profile_tsv,
 };
 
 use crate::cli::{
     CallArgs, CatalogFormat, Command, ProfileArgs, SexArg, SinksArgs, ValidateCatalogArgs,
 };
+use crate::sinks::select_irr_sinks;
 
 const OUT_BUF_BYTES: usize = 64 * 1024;
 
@@ -202,8 +203,8 @@ fn harvest_alignments(
     args: &CallArgs,
     fasta: &IndexedFasta,
     raw_loci: &[LocusSpec],
+    sinks: &[SinkTract],
 ) -> Result<HarvestedDataset, String> {
-    let sinks = load_irr_sinks(args.irr_sinks.as_deref())?;
     if is_cram(path) {
         #[cfg(feature = "cram")]
         return tralala_io::harvest::harvest_cram_loci(
@@ -211,7 +212,7 @@ fn harvest_alignments(
             fasta,
             raw_loci,
             args.tech,
-            &sinks,
+            sinks,
         )
         .map_err(|e| format!("CRAM harvest failed on '{}': {e}", path.display()));
         #[cfg(not(feature = "cram"))]
@@ -220,18 +221,26 @@ fn harvest_alignments(
             path.display()
         ));
     }
-    harvest_bam_loci(path, fasta, raw_loci, args.tech, &sinks)
+    harvest_bam_loci(path, fasta, raw_loci, args.tech, sinks)
         .map_err(|e| format!("BAM harvest failed on '{}': {e}", path.display()))
 }
 
-/// Reference sink tracts from `--irr-sinks` (written by `tralala sinks`); none without the flag.
-fn load_irr_sinks(path: Option<&Path>) -> Result<Vec<SinkTract>, String> {
-    let Some(p) = path else {
-        return Ok(Vec::new());
-    };
-    let text = fs::read_to_string(p)
-        .map_err(|e| format!("cannot read --irr-sinks '{}': {e}", p.display()))?;
-    parse_sink_bed(&text).map_err(|e| format!("invalid --irr-sinks '{}': {e}", p.display()))
+/// Sink tracts for `call` (FASTQ input harvests none) and their `VCF` header label.
+fn load_irr_sinks(
+    args: &CallArgs,
+    fasta: &IndexedFasta,
+) -> Result<(Vec<SinkTract>, String), String> {
+    let chr1_len = fasta.contig_len("chr1").or_else(|| fasta.contig_len("1"));
+    let disabled = args.no_irr_sinks || args.bam.is_none();
+    let (sinks, label) = select_irr_sinks(disabled, args.irr_sinks.as_deref(), chr1_len)?;
+    if !sinks.is_empty() {
+        let _ = writeln!(
+            io::stderr().lock(),
+            "tralala: note: fetching in-repeat pairs from {} reference sink tracts ({label}); --no-irr-sinks disables",
+            sinks.len()
+        );
+    }
+    Ok((sinks, label))
 }
 
 /// Catalogue size above which `call` warns (design §4.10).
@@ -253,9 +262,10 @@ fn harvest_reads(
     args: &CallArgs,
     fasta: &IndexedFasta,
     raw_loci: &[LocusSpec],
+    sinks: &[SinkTract],
 ) -> Result<HarvestedDataset, String> {
     if let Some(ref bam_path) = args.bam {
-        harvest_alignments(bam_path, args, fasta, raw_loci)
+        harvest_alignments(bam_path, args, fasta, raw_loci, sinks)
     } else if let Some(ref fq1) = args.fastq {
         harvest_fastq_loci(fq1, args.fastq2.as_deref(), fasta, raw_loci, args.tech)
             .map_err(|e| format!("FASTQ harvest failed on '{}': {e}", fq1.display()))
@@ -287,7 +297,8 @@ fn run_call<W: Write>(args: &CallArgs, stdout_sink: &mut W) -> Result<(), String
         );
     }
 
-    let ds = harvest_reads(args, &fasta, &raw_loci)?;
+    let (sinks, sinks_label) = load_irr_sinks(args, &fasta)?;
+    let ds = harvest_reads(args, &fasta, &raw_loci, &sinks)?;
 
     if args.sex == SexArg::Auto
         && ds.sex_was_fallback
@@ -321,18 +332,21 @@ fn run_call<W: Write>(args: &CallArgs, stdout_sink: &mut W) -> Result<(), String
     };
     let sample_name = args.sample.as_deref().unwrap_or(&ds.sample_name);
     let calls = genotype_dataset_parallel(&ds, &cfg, args.threads)?;
-    emit_call_outputs(args, sample_name, &ds.contigs, &calls, stdout_sink)
+    let meta = [format!("##tralala_sinks={sinks_label}")];
+    emit_call_outputs(args, (sample_name, &meta), &ds.contigs, &calls, stdout_sink)
 }
 
+/// `head` is the sample name and the extra `##` header lines of the `VCF`.
 fn emit_call_outputs<W: Write>(
     args: &CallArgs,
-    sample_name: &str,
+    head: (&str, &[String]),
     contigs: &[(String, u64)],
     calls: &[LocusCall],
     stdout_sink: &mut W,
 ) -> Result<(), String> {
     let mut bw = open_output(args.vcf_out.as_deref(), stdout_sink, "VCF")?;
-    write_vcf(&mut bw, sample_name, contigs, calls).map_err(|e| e.to_string())?;
+    let (sample_name, meta) = head;
+    write_vcf_with_meta(&mut bw, (sample_name, meta), contigs, calls).map_err(|e| e.to_string())?;
     bw.flush().map_err(|e| e.to_string())?;
     drop(bw);
 

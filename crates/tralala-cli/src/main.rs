@@ -3,6 +3,7 @@
 
 pub mod cli;
 pub mod run;
+mod sinks;
 
 use std::ffi::OsString;
 use std::io::{self, Write};
