@@ -147,9 +147,6 @@ fn score_amplicon_tuple(indices: &[usize], states: &[AmpliconState], n_non_encl:
         let mix_ne = (1.0 - CHIMERA_PI).mul_add(sig_ne, CHIMERA_PI * CHIMERA_UNIFORM_PROB);
         ll += usize_to_f64(n_non_encl) * mix_ne.max(1e-300).ln();
     }
-    if indices.len() == 2 && indices[0] != indices[1] {
-        ll += std::f64::consts::LN_2;
-    }
     ll
 }
 
@@ -284,4 +281,27 @@ pub(crate) fn genotype_amplicon_locus(job: &LocusJob<'_>, profile: &SampleProfil
         censored_long: 0,
     };
     job.finish_call(alleles, (gq, false), rmut, counts)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{AmpliconState, score_amplicon_tuple};
+
+    #[test]
+    fn het_and_hom_of_identical_states_score_equally() {
+        // One het rule for every assay: uniform over unordered genotypes (design §4.5 #13).
+        let state = |repcn| AmpliconState {
+            repcn,
+            len_bp: 3 * repcn,
+            branch_idx: 0,
+            ln_prior: -1.0,
+            amp_weight: 1.0,
+            encl_probs: vec![0.4, 0.3],
+            non_encl_prob: 0.1,
+        };
+        let states = [state(20), state(21)];
+        let het = score_amplicon_tuple(&[0, 1], &states, 2);
+        let hom = score_amplicon_tuple(&[0, 0], &states, 2);
+        assert!((het - hom).abs() < 1e-12, "het {het} hom {hom}");
+    }
 }
