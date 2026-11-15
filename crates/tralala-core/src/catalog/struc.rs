@@ -1,7 +1,7 @@
 //! Shared `STRUC` / `LocusStructure` parser and flat-catalog `LocusSpec` builder.
 
 use crate::catalog::types::{
-    CachedFrameshiftIndex, ChromClass, ClassBranch, CompiledSegment, DEFAULT_FLANK_BP,
+    CachedRepeatMutIndex, ChromClass, ClassBranch, CompiledSegment, DEFAULT_FLANK_BP,
     GenomicInterval, LocusSpec, SegmentLengthPrior, TRANSITION_EPSILON, UnitDef,
 };
 use crate::error::CoreError;
@@ -425,7 +425,7 @@ pub(crate) fn build_flat_locus_spec(input: FlatLocusInput<'_>) -> Result<LocusSp
         branches,
         variants: Vec::new(),
         variant_rules: Vec::new(),
-        frameshift_cache: CachedFrameshiftIndex::default(),
+        repeat_mut_cache: CachedRepeatMutIndex::default(),
         pack_gene: None,
         clinical: None,
     })

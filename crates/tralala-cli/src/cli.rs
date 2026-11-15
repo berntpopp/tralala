@@ -69,8 +69,6 @@ pub struct CallArgs {
     pub tsv_out: Option<PathBuf>,
     /// Worker thread count (`-t` / `--threads`).
     pub threads: usize,
-    /// Deterministic master seed (`--seed`).
-    pub seed: u64,
     /// Per-locus long-read template cap (`--max-long-reads`; `0` = no cap).
     pub max_long_reads: Option<usize>,
     /// `JSON` overrides of the short-read model parameters (`--model-params`).
@@ -180,7 +178,6 @@ OPTIONS:
         --json <FILE>             Write structured JSON diagnostic report
         --tsv <FILE>              Write per-locus summary TSV table
     -t, --threads <N>             Worker threads [default: 1]
-        --seed <U64>              Deterministic RNG master seed [default: 1]
         --max-long-reads <N>      Per-locus long-read cap, strided by read name; 0 = no cap [default: 500 WGS, 10000 amplicon/Cas9]
         --model-params <JSON>     Short-read model parameter overrides (JSON object; omitted keys keep defaults)
         --irr-sinks <BED>         Reference sink tracts from `tralala sinks`: fetch in-repeat pairs aligned there
@@ -244,7 +241,6 @@ struct RawCallBuilder {
     json_out: Option<PathBuf>,
     tsv_out: Option<PathBuf>,
     threads: Option<usize>,
-    seed: Option<u64>,
     max_long_reads: Option<usize>,
     model_params: Option<PathBuf>,
     irr_sinks: Option<PathBuf>,
@@ -278,7 +274,6 @@ fn parse_call_subcommand(parser: &mut lexopt::Parser) -> Result<Command, String>
             Long("json") => b.json_out = Some(next_path(parser)?),
             Long("tsv") => b.tsv_out = Some(next_path(parser)?),
             Short('t') | Long("threads") => b.threads = Some(parse_threads(&next_str(parser)?)?),
-            Long("seed") => b.seed = Some(parse_seed(&next_str(parser)?)?),
             Long("max-long-reads") => {
                 b.max_long_reads = Some(parse_max_long_reads(&next_str(parser)?)?);
             }
@@ -328,7 +323,6 @@ fn finalize_call_args(b: RawCallBuilder) -> Result<CallArgs, String> {
         json_out: b.json_out,
         tsv_out: b.tsv_out,
         threads: b.threads.unwrap_or(1),
-        seed: b.seed.unwrap_or(1),
         max_long_reads: b.max_long_reads,
         model_params: b.model_params,
         irr_sinks: b.irr_sinks,
@@ -486,11 +480,6 @@ fn parse_threads(s: &str) -> Result<usize, String> {
         return Err("--threads must be >= 1".to_owned());
     }
     Ok(n)
-}
-
-fn parse_seed(s: &str) -> Result<u64, String> {
-    s.parse::<u64>()
-        .map_err(|_| format!("invalid --seed value '{s}'"))
 }
 
 fn parse_max_long_reads(s: &str) -> Result<usize, String> {

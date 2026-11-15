@@ -16,10 +16,8 @@ struct RawModTags<'a> {
 pub(super) fn decode_aux_block(aux: &[u8], rec: &mut BamRecord) -> Result<(), IoError> {
     rec.hp = None;
     rec.rq = None;
-    rec.nm = None;
     rec.dx = None;
     rec.has_sa = false;
-    rec.sa_tag = None;
     rec.mean_cpg_methylation = None;
     rec.mm_raw.clear();
     rec.ml_raw.clear();
@@ -59,8 +57,6 @@ fn mn_and_cigar_allow_mm(mn_len: Option<i64>, seq_len: usize, cigar: &[CigarOp])
 fn record_int_tag(tag: [u8; 2], int_val: i64, rec: &mut BamRecord, mod_tags: &mut RawModTags<'_>) {
     if tag == *b"HP" {
         rec.hp = u8::try_from(int_val).ok();
-    } else if tag == *b"NM" {
-        rec.nm = u32::try_from(int_val).ok();
     } else if tag == *b"dx" {
         rec.dx = i32::try_from(int_val).ok();
     } else if tag == *b"MN" {
@@ -97,7 +93,6 @@ fn inspect_aux_entry<'a>(
             if val_type == b'Z' {
                 if tag == *b"SA" {
                     rec.has_sa = true;
-                    rec.sa_tag = Some(String::from_utf8_lossy(str_bytes).into_owned());
                 } else if (tag == *b"MM" || tag == *b"Mm")
                     && let Ok(s) = std::str::from_utf8(str_bytes)
                 {

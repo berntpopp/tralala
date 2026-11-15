@@ -1,7 +1,7 @@
 //! Integration and boundary tests for `tralala_core::seq`.
 
 use tralala_core::seq::{
-    BitSeq, PackedRead256, base_to_2bit, canonical_motif, complement_base, expand_iupac_motifs,
+    PackedRead256, base_to_2bit, canonical_motif, complement_base, expand_iupac_motifs,
     for_each_canonical_kmer, iupac_mask, normalize_base, primitive_motif, revcomp_bytes,
 };
 
@@ -91,24 +91,18 @@ fn expected_scalar_purity(seq: &[u8], p: usize) -> f64 {
 
 #[test]
 fn period_purity_pure_repeat_and_boundary_guards() {
-    let empty_bs = BitSeq::from_bases(b"");
     let empty_pr = PackedRead256::from_bases(b"").unwrap();
-    assert!(empty_bs.is_empty());
     assert!(empty_pr.is_empty());
-    assert_eq!(empty_bs.len(), 0);
     assert_eq!(empty_pr.len(), 0);
     assert!(PackedRead256::from_bases(&[b'A'; 257]).is_err());
 
     let pure_cag = b"CAG".repeat(50);
-    let bs = BitSeq::from_bases(&pure_cag);
     let pr = PackedRead256::from_bases(&pure_cag).unwrap();
-    assert_eq!(bs.len(), 150);
     assert_eq!(pr.len(), 150);
-    assert!(approx_eq(bs.period_purity(3), 1.0, 1e-15));
     assert!(approx_eq(pr.period_purity(3), 1.0, 1e-15));
-    assert!(bs.period_purity(2) < 0.4);
-    assert!(approx_eq(bs.period_purity(0), 0.0, 1e-15));
-    assert!(approx_eq(bs.period_purity(150), 0.0, 1e-15));
+    assert!(pr.period_purity(2) < 0.4);
+    assert!(approx_eq(pr.period_purity(0), 0.0, 1e-15));
+    assert!(approx_eq(pr.period_purity(150), 0.0, 1e-15));
 }
 
 #[test]
@@ -118,12 +112,10 @@ fn period_purity_matches_exact_scalar_across_multiword_reads_and_ns() {
     mixed[64] = b'T';
     mixed[128] = b'c';
 
-    let bs_mix = BitSeq::from_bases(&mixed);
     let pr_mix = PackedRead256::from_bases(&mixed).unwrap();
 
     for period in [1_usize, 3, 5, 10, 20, 64, 70] {
         let exp_valid = expected_scalar_purity(&mixed, period);
-        assert!(approx_eq(bs_mix.period_purity(period), exp_valid, 1e-14));
         assert!(approx_eq(pr_mix.period_purity(period), exp_valid, 1e-14));
     }
 }

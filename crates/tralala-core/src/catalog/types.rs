@@ -392,29 +392,27 @@ impl VariantRule {
     }
 }
 
-/// Lazily compiled `FrameshiftIndex` + `ShortRepeatMutIndex` caches preserving `Clone` and `PartialEq`.
+/// Lazily compiled `ShortRepeatMutIndex` cache preserving `Clone` and `PartialEq`.
 #[derive(Default)]
-pub(crate) struct CachedFrameshiftIndex(
-    std::sync::OnceLock<Option<crate::automaton::FrameshiftIndex>>,
+pub(crate) struct CachedRepeatMutIndex(
     std::sync::OnceLock<Option<crate::repeat_mut::ShortRepeatMutIndex>>,
 );
 
-impl std::fmt::Debug for CachedFrameshiftIndex {
+impl std::fmt::Debug for CachedRepeatMutIndex {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_tuple("CachedFrameshiftIndex")
+        f.debug_tuple("CachedRepeatMutIndex")
             .field(&self.0.get().is_some())
-            .field(&self.1.get().is_some())
             .finish()
     }
 }
 
-impl Clone for CachedFrameshiftIndex {
+impl Clone for CachedRepeatMutIndex {
     fn clone(&self) -> Self {
         Self::default()
     }
 }
 
-impl PartialEq for CachedFrameshiftIndex {
+impl PartialEq for CachedRepeatMutIndex {
     fn eq(&self, _other: &Self) -> bool {
         true
     }
@@ -477,8 +475,8 @@ pub struct LocusSpec {
     pub variants: Vec<IntraUnitVariant>,
     /// Frame/position pathogenicity rules.
     pub variant_rules: Vec<VariantRule>,
-    /// Lazily compiled `k`-mer frameshift index cache.
-    pub(crate) frameshift_cache: CachedFrameshiftIndex,
+    /// Lazily compiled repeat-mutation index cache.
+    pub(crate) repeat_mut_cache: CachedRepeatMutIndex,
     /// Pack gene symbol; `Some` exactly for pack-compiled loci (clinical fields, #7 override).
     pub pack_gene: Option<String>,
     /// Pack bands, class labels and zygosity rule; `None` for catalog lines (design §4.9).
@@ -498,20 +496,11 @@ impl LocusSpec {
         self.chrom_class.ploidy_for_sex(sex)
     }
 
-    /// Returns the lazily compiled `FrameshiftIndex` for this locus, if any frameshift variants exist.
-    #[must_use]
-    pub fn frameshift_index(&self) -> Option<&crate::automaton::FrameshiftIndex> {
-        self.frameshift_cache
-            .0
-            .get_or_init(|| crate::automaton::FrameshiftIndex::compile(self))
-            .as_ref()
-    }
-
     /// Returns the lazily compiled `ShortRepeatMutIndex` (`catalog` + bounded `novel` tier) for this locus.
     #[must_use]
     pub fn repeat_mut_index(&self) -> Option<&crate::repeat_mut::ShortRepeatMutIndex> {
-        self.frameshift_cache
-            .1
+        self.repeat_mut_cache
+            .0
             .get_or_init(|| crate::repeat_mut::ShortRepeatMutIndex::compile(self))
             .as_ref()
     }
@@ -568,7 +557,7 @@ impl LocusSpec {
                 }
             }
         }
-        self.frameshift_cache = CachedFrameshiftIndex::default();
+        self.repeat_mut_cache = CachedRepeatMutIndex::default();
         Ok(())
     }
 }

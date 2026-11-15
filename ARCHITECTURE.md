@@ -40,9 +40,8 @@ flowchart LR
   - `flate2 = { version = "1.1", default-features = false, features = ["zlib-rs"] }` (SIMD pure-Rust inflate/deflate; `io` only)
   - `rayon = "1.12"` (deterministic parallel locus & BGZF chunk execution; `io`/`cli`)
   - `rustc-hash = "2.1"` (`FxHashMap` strictly for ephemeral internal lookup tables; never iterated into output)
-  - `serde = { version = "1.0", features = ["derive"] }`, `serde_json = { version = "1.0", features = ["float_roundtrip"] }`, `toml = "1.0"`
+  - `serde = { version = "1.0", features = ["derive"] }`, `serde_json = { version = "1.0", features = ["float_roundtrip"] }`
   - `thiserror = "2.0"`
-  - `sha2 = "0.10"` or `"0.11"` + `rand_chacha = { version = "0.10", default-features = false }` (matching `tralala-sim`'s exact SHA-256 stream tree)
   - `lexopt = "0.3"` (`cli` only)
 - **Code & Safety Gates (`Makefile` + `scripts/check.sh` + `clippy.toml`)**:
   - `unsafe_code = "deny"` workspace-wide; allowed **only** inside `crates/tralala-core/src/simd/` with `#![allow(unsafe_code, reason = "...")]`, per-intrinsic `// SAFETY:` proofs, and mandatory unit tests verifying exact bit-identical outputs across `AVX-512`, `AVX2`, `NEON`, and `Scalar` reference kernels.
@@ -50,8 +49,8 @@ flowchart LR
   - **Lowercase Hygiene**: Every reference FASTA slice and read base is uppercase-normalized (`b & !0x20` for ASCII letters) at the `tralala-io` boundary so RepeatMasker soft-masked reference intervals never turn into `'N'`.
 
 ### 2.2 Dual-Bitplane DNA & Multi-Tier SIMD Acceleration (`tralala-core::seq` & `simd`)
-1. **Dual-Bitplane Encoding (`BitSeq`)**:
-   - Encodes `A=00, C=01, G=10, T=11` into `lo: Vec<u64>` (or stack `[u64; 4]` for reads $\le 256\text{ bp}$: `PackedRead256`, `Copy`, zero heap alloc!), `hi: [u64; 4]`, `hq_mask: [u64; 4]` (`Phred >= 20` and valid `ACGT`).
+1. **Dual-Bitplane Encoding (`PackedRead256`)**:
+   - Encodes `A=00, C=01, G=10, T=11` into stack `lo: [u64; 4]` (reads $\le 256\text{ bp}$, `Copy`, zero heap alloc), `hi: [u64; 4]`, `hq_mask: [u64; 4]` (`Phred >= 20` and valid `ACGT`).
    - **O(1) Reverse Complement**: Word-reversal + `.reverse_bits()` + bitwise NOT (`!lo`, `!hi`).
    - **Sub-Nanosecond Period-$p$ IRR Filter**: For any period $p \in 1..=20$, matching bases at offset $p$ across 64 bp simultaneously takes 4 ALU instructions:
      $$\text{match}_p = \neg\big((\text{lo} \oplus (\text{lo} \gg p)) \;\lor\; (\text{hi} \oplus (\text{hi} \gg p))\big) \;\land\; \text{hq\_mask} \;\land\; (\text{hq\_mask} \gg p)$$
@@ -180,7 +179,6 @@ CALL OPTIONS:
     -o, --vcf <FILE>           Output VCFv4.2 path (default: stdout)
         --json <FILE>          Optional rich structured JSON evidence & decomposition report
     -t, --threads <INT>        Worker threads (default: 4; output is byte-identical for any N)
-        --seed <U64>           Master deterministic seed (default: 1)
 ```
 
 ### 4.2 VCFv4.2 Output Contract (100% Compatible with `tralala-sim` `truth.vcf` & `bench.py`)
@@ -223,8 +221,8 @@ CALL OPTIONS:
   - `scripts/check.sh` (`fmt`, `lint`, `loc`, `test`, `doctest`, `docs`, `shear`, `typos`, `deny`)
   - `crates/tralala-core/src/{lib.rs, error.rs, rng.rs, seq.rs, simd/mod.rs, simd/scalar.rs, simd/x86.rs, simd/neon.rs}`
 - **Deliverables & Tests**:
-  - Exact SHA-256 + `ChaCha8Rng` stream derivation matching `tralala-sim`.
-  - Uppercase-normalizing `BitSeq` / `PackedRead256` dual-bitplane encoder, `O(1)` `revcomp`, `O(1)` bit-planar periodicity scanner (`period_match_score`), canonical motif reducer (`canonical_motif`), rolling syncmers/k-mers, and Myers bit-parallel flank anchor matcher with parity tests across `AVX-512` / `AVX2` / `Scalar`.
+  - Deterministic domain-separated `SplitMix64` `RngStream` (`"tralala-caller/1\0"`) for test fixtures.
+  - Uppercase-normalizing `PackedRead256` dual-bitplane encoder, `O(1)` `revcomp`, `O(1)` bit-planar periodicity scanner (`period_match_score`), canonical motif reducer (`canonical_motif`), rolling syncmers/k-mers, and Myers bit-parallel flank anchor matcher with parity tests across `AVX-512` / `AVX2` / `Scalar`.
 
 ### Task 2: Multi-Ecosystem Catalog & `tralala-locus-pack/1` Compiler (`tralala-core::catalog`)
 - **Create**:
