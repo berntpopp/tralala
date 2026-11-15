@@ -7,13 +7,13 @@ use serde::Serialize;
 
 use crate::automaton::FrameshiftCall;
 use crate::error::CoreError;
-use crate::genotype::{CalledAllele, EvidenceCounts, LocusCall, sort_coupled_alleles};
+use crate::genotype::{CalledAllele, EvidenceCounts, LocusCall, UnitSpread, sort_coupled_alleles};
 use crate::repeat_mut::RepeatMutReport;
 use crate::vcf_mut::{
     VCF_MUT_META, append_ridge_info, build_tr_filter, format_tsv_vmut, write_sibling_vntrmut,
 };
 
-const VCF_FORMAT_KEYS: &str = "GT:AL:MC:REPCN:REPCI:GQ:AP:SOM_SD:METH:FS";
+const VCF_FORMAT_KEYS: &str = "GT:AL:MC:REPCN:REPCI:GQ:AP:SOM_SD:METH:FS:ALLR:ALIQR:SD";
 
 fn io_to_core(err: &std::io::Error) -> CoreError {
     CoreError::Serialization(err.to_string())
@@ -108,6 +108,9 @@ fn write_vcf_meta_definitions<W: Write>(writer: &mut W) -> Result<(), CoreError>
         "##FORMAT=<ID=SOM_SD,Number=.,Type=Float,Description=\"Somatic mosaicism SD in units\">",
         "##FORMAT=<ID=METH,Number=.,Type=Float,Description=\"Mean haplotype CpG methylation\">",
         "##FORMAT=<ID=FS,Number=1,Type=String,Description=\"Frameshift variant|mut|wt counts\">",
+        "##FORMAT=<ID=ALLR,Number=.,Type=String,Description=\"Per-allele min-max unit count over supporting long reads\">",
+        "##FORMAT=<ID=ALIQR,Number=.,Type=String,Description=\"Per-allele interquartile unit-count range over supporting long reads\">",
+        "##FORMAT=<ID=SD,Number=.,Type=Integer,Description=\"Per-allele supporting long-read count\">",
     ];
     for line in META.iter().chain(VCF_MUT_META.iter()) {
         writeln!(writer, "{line}").map_err(|e| io_to_core(&e))?;
@@ -276,6 +279,18 @@ fn format_allele_strings(alleles: &[CalledAllele]) -> FormattedAlleleStrings {
     }
 }
 
+/// Per-allele spread values joined by `,`, or `.` when no allele has a spread.
+fn format_spread(alleles: &[CalledAllele], proj: fn(&UnitSpread) -> String) -> String {
+    if alleles.iter().all(|a| a.spread.is_none()) {
+        return ".".to_owned();
+    }
+    let vals: Vec<String> = alleles
+        .iter()
+        .map(|a| a.spread.as_ref().map_or_else(|| ".".to_owned(), proj))
+        .collect();
+    vals.join(",")
+}
+
 fn build_sample_field(call: &LocusCall, alleles: &[CalledAllele], gt: &str) -> String {
     let fmt = format_allele_strings(alleles);
     let gq = call.gq.min(99);
@@ -283,8 +298,11 @@ fn build_sample_field(call: &LocusCall, alleles: &[CalledAllele], gt: &str) -> S
     let som_sd = format_optional_floats(alleles, 2, |a| a.somatic_sd);
     let meth = format_optional_floats(alleles, 3, |a| a.cpg_meth);
     let fs = format_sanitized_fs(call.frameshift.as_ref());
+    let allr = format_spread(alleles, |s| format!("{}-{}", s.min, s.max));
+    let aliqr = format_spread(alleles, |s| format!("{}-{}", s.q1, s.q3));
+    let sd = format_spread(alleles, |s| s.support.to_string());
     format!(
-        "{gt}:{}:{}:{}:{}:{gq}:{ap}:{som_sd}:{meth}:{fs}",
+        "{gt}:{}:{}:{}:{}:{gq}:{ap}:{som_sd}:{meth}:{fs}:{allr}:{aliqr}:{sd}",
         fmt.al_bp, fmt.mc, fmt.copy_str, fmt.ci_str
     )
 }

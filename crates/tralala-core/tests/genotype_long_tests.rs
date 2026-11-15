@@ -546,7 +546,13 @@ fn small_mosaic_cluster_uses_the_somatic_lower_median() -> TestResult {
     for (i, &u) in [50_usize, 52, 55, 66, 80].iter().enumerate() {
         let name = format!("mos_{i}");
         let seq = b"CTG".repeat(u);
-        reads.push(make_spanning_long_read(name.as_bytes(), &win, &seq, None, (0.998, 34)));
+        reads.push(make_spanning_long_read(
+            name.as_bytes(),
+            &win,
+            &seq,
+            None,
+            (0.998, 34),
+        ));
     }
     let cfg = GenotypeConfig {
         tech: TechMode::HiFi,
@@ -556,5 +562,16 @@ fn small_mosaic_cluster_uses_the_somatic_lower_median() -> TestResult {
     let got: Vec<u32> = call.alleles.iter().map(|a| a.repcn).collect();
     assert_eq!(got, vec![19, 55]);
     assert!(call.alleles[1].somatic_sd.unwrap_or(0.0) > 4.0);
+    let spread = call.alleles[1].spread.ok_or("no spread")?;
+    assert_eq!(
+        (spread.min, spread.q1, spread.q3, spread.max, spread.support),
+        (50, 52, 66, 80, 5)
+    );
+    let mut vcf = Vec::new();
+    write_vcf(&mut vcf, "S", &[("chr19".to_owned(), 10_000)], &[call])?;
+    let vcf = String::from_utf8(vcf)?;
+    let row = vcf.lines().find(|l| !l.starts_with('#')).ok_or("no row")?;
+    assert!(row.contains(":FS:ALLR:ALIQR:SD\t"), "{row}");
+    assert!(row.ends_with(":19-19,50-80:19-19,52-66:14,5"), "{row}");
     Ok(())
 }
