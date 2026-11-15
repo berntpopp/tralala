@@ -1,0 +1,193 @@
+//! Catalogue loci split at long interior literals and genotyped per repeat tract.
+//!
+//! A `(BGC)n<84 bp>(BGC)n` locus (ARX) is longer than a read, so no read encloses it and the
+//! call sat on the partial-read lower bound (reseq2 159/168 bp called 132/132). Each tract fits
+//! a read with the literal as its flank, as ExpansionHunter genotypes such segments; the tract
+//! calls are summed back into the parent call.
+
+use crate::catalog::{LocusSpec, parse_trgt_catalog};
+use crate::genotype::types::{CalledAllele, LocusCall, LocusRefContext, sort_coupled_alleles};
+
+/// Shortest interior literal that can flank both neighbouring tracts (two 10 bp anchors).
+const SPLIT_LITERAL_BP: usize = 20;
+
+/// One repeat tract of a split locus.
+pub(crate) struct TractPart {
+    pub(crate) locus: LocusSpec,
+    pub(crate) ref_ctx: LocusRefContext,
+}
+
+/// `(MOTIFS)n` groups and literals of a TRGT `STRUC`, or `None` if it does not parse.
+fn struc_tokens(struc: &str) -> Option<Vec<(bool, &str)>> {
+    let mut out = Vec::new();
+    let mut rest = struc;
+    while !rest.is_empty() {
+        if let Some(r) = rest.strip_prefix('(') {
+            let close = r.find(")n")?;
+            out.push((true, &rest[..close + 3]));
+            rest = &r[close + 2..];
+        } else {
+            let lit = rest.find('(').unwrap_or(rest.len());
+            out.push((false, &rest[..lit]));
+            rest = &rest[lit..];
+        }
+    }
+    Some(out)
+}
+
+/// Repeat tracts of a catalogue locus between literals of at least [`SPLIT_LITERAL_BP`], with
+/// the literals between them; `None` when the locus does not split (packs keep their own model).
+pub(crate) fn split_at_long_literals(
+    locus: &LocusSpec,
+    ctx: &LocusRefContext,
+) -> Option<(Vec<TractPart>, Vec<Vec<u8>>)> {
+    if locus.pack_gene.is_some() {
+        return None;
+    }
+    let mut groups: Vec<Vec<&str>> = vec![Vec::new()];
+    let mut literals: Vec<Vec<u8>> = Vec::new();
+    for (is_rep, text) in struc_tokens(&locus.struc_summary)? {
+        if !is_rep && text.len() >= SPLIT_LITERAL_BP {
+            literals.push(text.as_bytes().to_vec());
+            groups.push(Vec::new());
+        } else {
+            groups.last_mut()?.push(text);
+        }
+    }
+    if literals.is_empty() || groups.iter().any(|g| !g.iter().any(|t| t.starts_with('('))) {
+        return None;
+    }
+    let off = usize::try_from(locus.start0.checked_sub(ctx.win_start0)?).ok()?;
+    let len = usize::try_from(locus.end.checked_sub(locus.start0)?).ok()?;
+    let region = ctx.ref_window.get(off..off + len)?;
+    let mut bounds = vec![0_usize];
+    for lit in &literals {
+        let from = *bounds.last()?;
+        let at = from + unique_find(region.get(from..)?, lit)?;
+        bounds.extend([at, at + lit.len()]);
+    }
+    bounds.push(len);
+    let parts = groups
+        .iter()
+        .enumerate()
+        .map(|(k, g)| tract_part(locus, ctx, (bounds[2 * k], bounds[2 * k + 1]), (k, g)))
+        .collect::<Option<Vec<_>>>()?;
+    Some((parts, literals))
+}
+
+fn unique_find(hay: &[u8], needle: &[u8]) -> Option<usize> {
+    let mut hits = hay
+        .windows(needle.len())
+        .enumerate()
+        .filter(|(_, w)| *w == needle);
+    let first = hits.next()?.0;
+    hits.next().is_none().then_some(first)
+}
+
+fn tract_part(
+    locus: &LocusSpec,
+    ctx: &LocusRefContext,
+    (s, e): (usize, usize),
+    (k, group): (usize, &[&str]),
+) -> Option<TractPart> {
+    let mut motifs: Vec<&str> = Vec::new();
+    for t in group.iter().filter(|t| t.starts_with('(')) {
+        for m in t.trim_start_matches('(').trim_end_matches(")n").split(',') {
+            if !motifs.contains(&m) {
+                motifs.push(m);
+            }
+        }
+    }
+    let line = format!(
+        "{}\t{}\t{}\tID={}#{};MOTIFS={};STRUC={}\n",
+        locus.chrom,
+        locus.start0 + u64::try_from(s).ok()?,
+        locus.start0 + u64::try_from(e).ok()?,
+        locus.id,
+        k + 1,
+        motifs.join(","),
+        group.concat()
+    );
+    let sub = parse_trgt_catalog(&line).ok()?.into_iter().next()?;
+    let ref_ctx = LocusRefContext::from_window(&sub, ctx.win_start0, &ctx.ref_window).ok()?;
+    Some(TractPart {
+        locus: sub,
+        ref_ctx,
+    })
+}
+
+/// Replaces `parent`'s alleles by the per-tract calls summed in sorted order, the literals
+/// between them; GQ is the weakest tract's. Unchanged if a tract call has another ploidy.
+pub(crate) fn merge_tract_calls(
+    mut parent: LocusCall,
+    tracts: &[LocusCall],
+    literals: &[Vec<u8>],
+) -> LocusCall {
+    let n = parent.alleles.len();
+    if tracts.is_empty() || tracts.iter().any(|t| t.alleles.len() != n) {
+        return parent;
+    }
+    let lit_bp: u32 = literals
+        .iter()
+        .map(|l| u32::try_from(l.len()).unwrap_or(0))
+        .sum();
+    let mut alleles: Vec<CalledAllele> = (0..n)
+        .map(|i| {
+            let mut a = CalledAllele {
+                repcn: 0,
+                ci_lo: 0,
+                ci_hi: 0,
+                allele_bp: lit_bp,
+                motif_counts: vec![0; parent.motifs_ref.len()],
+                branch_id: "default".to_owned(),
+                alt_seq: Some(Vec::new()),
+                purity: None,
+                somatic_sd: None,
+                cpg_meth: None,
+                spread: None,
+            };
+            for (k, t) in tracts.iter().enumerate() {
+                add_tract_allele(
+                    &mut a,
+                    (&t.alleles[i], &t.motifs_ref),
+                    &parent.motifs_ref,
+                    literals.get(k),
+                );
+            }
+            a
+        })
+        .collect();
+    sort_coupled_alleles(&mut alleles);
+    parent.alleles = alleles;
+    parent.gq = tracts.iter().map(|t| t.gq).min().unwrap_or(parent.gq);
+    parent.low_support = tracts.iter().any(|t| t.low_support);
+    parent.biallelic_ridge = false;
+    parent.sum_repcn_ci = None;
+    parent.both_alleles_ge = None;
+    parent
+}
+
+fn add_tract_allele(
+    acc: &mut CalledAllele,
+    (t, t_motifs): (&CalledAllele, &[Vec<u8>]),
+    motifs: &[Vec<u8>],
+    lit_after: Option<&Vec<u8>>,
+) {
+    acc.repcn += t.repcn;
+    acc.ci_lo += t.ci_lo;
+    acc.ci_hi += t.ci_hi;
+    acc.allele_bp += t.allele_bp;
+    for (m, &c) in t_motifs.iter().zip(&t.motif_counts) {
+        if let Some(j) = motifs.iter().position(|x| x == m) {
+            acc.motif_counts[j] += c;
+        }
+    }
+    acc.alt_seq = match (acc.alt_seq.take(), &t.alt_seq) {
+        (Some(mut seq), Some(body)) => {
+            seq.extend_from_slice(body);
+            seq.extend_from_slice(lit_after.map_or(&[][..], Vec::as_slice));
+            Some(seq)
+        }
+        _ => None,
+    };
+}
