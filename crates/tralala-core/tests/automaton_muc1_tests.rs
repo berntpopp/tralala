@@ -7,8 +7,7 @@ use std::path::PathBuf;
 
 use tralala_core::automaton::{
     ConsensusRead, DecompScratch, FrameshiftConfig, FrameshiftFragment, FrameshiftIndex,
-    build_motif_guided_consensus, decompose_slice, decompose_slice_pruned,
-    unit_viterbi::myers64_global_dist,
+    build_motif_guided_consensus, decompose_slice, unit_viterbi::myers64_global_dist,
 };
 use tralala_core::catalog::{CompiledSegment, LocusSpec, load_pack_json};
 use tralala_core::seq::revcomp_bytes;
@@ -388,19 +387,6 @@ fn vntr_partial_mid_unit_exit_empty_consensus_and_reverse_pruning() -> TestResul
     let res = decompose_slice(&muc1, &ref_partial, None, true, &mut scratch);
     assert_eq!(res.repcn, 2);
     assert!(res.purity > 0.95);
-
-    // Reverse-complement pruning on MUC1
-    let rc_bad = revcomp_bytes(&ref_partial);
-    assert!(
-        decompose_slice_pruned(
-            &muc1,
-            &rc_bad,
-            None,
-            (true, res.ln_likelihood),
-            &mut scratch
-        )
-        .is_none()
-    );
 
     // Empty-read MUC1 consensus must pick highest start_ln unit ("1"), NEVER "bJ"!
     let empty_cons = build_motif_guided_consensus(&muc1, 0, 5, &[], &mut scratch)?;
