@@ -411,14 +411,14 @@ fn solve_polyploid_long(
             } else {
                 (a0, a1)
             };
-            let longer = if minor.repcn > major.repcn {
-                &minor
-            } else {
-                &major
-            };
             // Censored reads past both spanning alleles need an allele neither explains (issue
-            // #20); the minor cluster (stutter, PCR-favoured short product) yields to it.
-            let (mut out, gq) = if censored_expansion_supported(censored, longer, spanning.len()) {
+            // #20); a shorter minor cluster (stutter, PCR-favoured short product) yields to it.
+            // A longer minor cluster is the expansion itself, measured by spanning reads: keep
+            // it (lr2n very_long 3/417 was called 3/594 when it yielded to overshooting reads).
+            let minor_is_stutter = minor.repcn <= major.repcn;
+            let (mut out, gq) = if minor_is_stutter
+                && censored_expansion_supported(censored, &major, spanning.len())
+            {
                 let a_exp = rescue_censored_allele(censored, job.locus, profile, job.ploidy);
                 (vec![major, a_exp], 55)
             } else {
