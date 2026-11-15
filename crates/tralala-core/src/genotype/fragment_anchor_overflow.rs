@@ -168,13 +168,14 @@ fn ref_edge_shifts(ref_ctx: &LocusRefContext, ctx: AnchorCtx<'_>) -> RefEdgeShif
 }
 
 /// Read boundary from its repeat edge `b`. A plain reference shift is subtracted, unless the read
-/// holds a unique 12-mer of `outer` (the flank up to the probe) on the repeat side of `b`: its edge
-/// then stopped at a repeat-like stretch cleaner than the reference's (review of 05436e0). Past a separated
+/// holds a unique 12-mer of `outer` (the flank up to the probe) on the repeat side of the shifted
+/// `b` (not of `b`: the shifted-over flank, FXN's left poly-A, is flank): its edge then stopped at
+/// a repeat-like stretch cleaner than the reference's (review of 05436e0). Past a separated
 /// stretch the read edge may sit at the stretch or at the repeat (a noisy stretch fails the window
 /// purity), so the reference piece from the stretch to the boundary is searched on both sides of
 /// `b` and the boundary is where it ends; no match (the read lost the stretch, or an indel there)
-/// keeps `b` unless the read still holds the piece's unique flank on the repeat side of `b` (it
-/// stopped at the stretch, so the boundary is unknown).
+/// tries the piece's repeat-side 30 bp, then keeps `b` unless the read still holds the piece's
+/// unique flank on the repeat side of `b` (it stopped at the stretch, so the boundary is unknown).
 fn place_boundary(
     seq: &[u8],
     (b, bound): (usize, usize),
@@ -185,28 +186,44 @@ fn place_boundary(
     if !e.separated {
         let x = b.checked_add_signed(-e.shift)?;
         let inner = if is_right {
-            seq.get(b.saturating_sub(outer.len()).max(bound)..b)?
+            seq.get(x.saturating_sub(outer.len()).max(bound)..x)?
         } else {
-            seq.get(b..(b + outer.len()).min(bound))?
+            seq.get(x..(x + outer.len()).min(bound))?
         };
         let in_bound = if is_right { x >= bound } else { x <= bound };
         return (in_bound && !has_unique_kmer(outer, inner, ctx)).then_some(x);
     }
     let span = piece.len() + EDGE_WINDOW_BP;
-    let (found, inner) = if is_right {
-        let lo = b.saturating_sub(span).max(bound);
-        let hit =
-            locate_flank_anchors(seq.get(lo..(b + span).min(seq.len()))?, &[], piece, max_err);
-        (
-            hit.right_start.map(|r| lo + r),
-            seq.get(b.checked_sub(span)?..b),
-        )
-    } else {
-        let lo = b.saturating_sub(span);
-        let hit = locate_flank_anchors(seq.get(lo..(b + span).min(bound))?, piece, &[], max_err);
-        (hit.left_end.map(|l| lo + l), seq.get(b..b + span))
+    let find = |pc: &[u8]| {
+        if is_right {
+            let lo = b.saturating_sub(span).max(bound);
+            let hay = seq.get(lo..(b + span).min(seq.len()))?;
+            locate_flank_anchors(hay, &[], pc, max_err)
+                .right_start
+                .map(|r| lo + r)
+        } else {
+            let lo = b.saturating_sub(span);
+            let hay = seq.get(lo..(b + span).min(bound))?;
+            locate_flank_anchors(hay, pc, &[], max_err)
+                .left_end
+                .map(|l| lo + l)
+        }
     };
-    found.or_else(|| inner.filter(|g| !has_unique_kmer(piece, g, ctx)).map(|_| b))
+    // A flank indel inside the piece (C9 left: 25 bp deleted 30 bp out) leaves its repeat-side end.
+    let k = piece.len().min(EDGE_WINDOW_BP);
+    let tail = if is_right {
+        &piece[..k]
+    } else {
+        &piece[piece.len() - k..]
+    };
+    let inner = if is_right {
+        seq.get(b.checked_sub(span)?..b)
+    } else {
+        seq.get(b..b + span)
+    };
+    find(piece)
+        .or_else(|| find(tail))
+        .or_else(|| inner.filter(|g| !has_unique_kmer(piece, g, ctx)).map(|_| b))
 }
 
 /// Whether `hay` holds an exact 12-mer of `piece` that no locus motif tiling contains: the read

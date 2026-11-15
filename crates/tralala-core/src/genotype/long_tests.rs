@@ -270,3 +270,99 @@ fn short_read_is_not_reprobed() -> Result<(), String> {
         Err(format!("reprobed short read: {got:?} vs {want:?}"))
     }
 }
+
+/// FXN: the left flank ends in 16 A's, so the reference edge shifts 16 bp into it. A 25 bp
+/// deletion 30 bp out must still anchor on the far probe: the unique-12-mer guard has to look
+/// from the shift-corrected boundary, not the raw edge that still holds the poly-A (either side).
+#[test]
+fn poly_a_flank_next_to_the_repeat_does_not_block_the_far_probe() -> Result<(), String> {
+    let mut locus =
+        crate::catalog::parse_trgt_catalog("chr9\t3000\t3024\tID=FRDA_T;MOTIFS=GAA;STRUC=(GAA)n\n")
+            .map_err(|e| e.to_string())?
+            .remove(0);
+    (locus.start0, locus.end) = (3_000, 3_024);
+    let lf = [&rand_bases(3_000, "L")[..2_984], &[b'A'; 16]].concat();
+    let rf = [&[b'A'; 16][..], &rand_bases(3_000, "R")[16..]].concat();
+    let win = [lf.as_slice(), &b"GAA".repeat(8), &rf].concat();
+    let ref_ctx = crate::genotype::LocusRefContext::from_window(&locus, 0, &win)
+        .map_err(|e| e.to_string())?;
+    let rep = b"GAA".repeat(800);
+    let left = [&lf[1_000..2_945], &lf[2_970..], &rep, &rf[..1_500]].concat();
+    let l_clip = u32::try_from(left.len() - 1_524).map_err(|e| e.to_string())?;
+    let right = [&lf[1_500..], &rep, &rf[..30], &rf[55..2_000]].concat();
+    let r_clip = u32::try_from(right.len() - 1_524).map_err(|e| e.to_string())?;
+    let cases = [
+        (
+            left,
+            3_000,
+            4_524,
+            vec![(l_clip << 4) | 4, 1_524 << 4],
+            (1_975, 4_375),
+        ),
+        (
+            right,
+            1_500,
+            3_024,
+            vec![1_524 << 4, (r_clip << 4) | 4],
+            (1_500, 3_900),
+        ),
+    ];
+    for (seq, pos0, end0, cigar_ops, want) in cases {
+        let read = RawReadRecord {
+            qual: vec![30; seq.len()],
+            pos0,
+            end0,
+            mapq: 60,
+            cigar_ops,
+            seq,
+            ..RawReadRecord::default()
+        };
+        let hit = locate_read_anchors(&read, &locus, &ref_ctx, &ShortModelParams::default());
+        match (hit.left_end, hit.right_start) {
+            (Some(le), Some(rs)) if le.abs_diff(want.0) <= 2 && rs.abs_diff(want.1) <= 2 => {}
+            got => return Err(format!("anchors {got:?}, want {want:?}")),
+        }
+    }
+    Ok(())
+}
+
+/// C9orf72 left: the flank next to the repeat is CCCCG-like with a stretch ~43 bp out (separated
+/// reference edge); a 25 bp deletion 30 bp out takes the piece's outer end and the read edge stops
+/// inside the remaining 30 bp. The whole reference piece no longer matches, but its repeat-side
+/// 30 bp does and ends at the boundary.
+#[test]
+fn flank_deletion_inside_a_separated_stretch_piece_still_anchors() -> Result<(), String> {
+    let mut locus = crate::catalog::parse_trgt_catalog(
+        "chr9\t3000\t3018\tID=C9_T;MOTIFS=GGCCCC;STRUC=(GGCCCC)n\n",
+    )
+    .map_err(|e| e.to_string())?
+    .remove(0);
+    (locus.start0, locus.end) = (3_000, 3_018);
+    let tail = b"GCACCGCAACCGCAGCCCCGCCCCGGGCCCGCCCCCGGGCCCGCCCCGACCACGCCCC";
+    let lf = [
+        &rand_bases(3_000, "L")[..3_000 - tail.len()],
+        tail.as_slice(),
+    ]
+    .concat();
+    let rf = rand_bases(3_000, "R");
+    let win = [lf.as_slice(), &b"GGCCCC".repeat(3), &rf].concat();
+    let ref_ctx = crate::genotype::LocusRefContext::from_window(&locus, 0, &win)
+        .map_err(|e| e.to_string())?;
+    let rep = b"GGCCCC".repeat(400);
+    let seq = [&lf[1_000..2_945], &lf[2_970..], &rep, &rf[..1_500]].concat();
+    let clip = u32::try_from(seq.len() - 1_518).map_err(|e| e.to_string())?;
+    let read = RawReadRecord {
+        qual: vec![30; seq.len()],
+        pos0: 3_000,
+        end0: 4_518,
+        mapq: 60,
+        cigar_ops: vec![(clip << 4) | 4, 1_518 << 4],
+        seq,
+        ..RawReadRecord::default()
+    };
+    let hit = locate_read_anchors(&read, &locus, &ref_ctx, &ShortModelParams::default());
+    match hit.left_end {
+        Some(le) if le.abs_diff(1_975) <= 2 => Ok(()),
+        got => Err(format!("left_end {got:?}, want 1975")),
+    }
+}
