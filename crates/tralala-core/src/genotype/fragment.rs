@@ -14,6 +14,7 @@ use crate::genotype::fragment_anchor::{
 use crate::genotype::short::AllocatedIrrEvidence;
 use crate::genotype::types::{EvidenceCounts, LocusRefContext, RawReadRecord};
 use crate::genotype::unit_kmers::{UnitKmers, locus_has_multi_or_long_units};
+use crate::num::{f64_to_u32_clamped, u32_to_f64, usize_to_f64};
 
 type CasavaCoord = (u32, u32, i64, i64);
 
@@ -53,7 +54,9 @@ pub(crate) struct FlankingPartialFrag {
 #[derive(Debug, Clone)]
 pub(crate) struct AnchoredIrrFrag {
     pub(crate) anchor_dist_bp: u32,
-    pub(crate) irr_read_len: u32,
+    /// Bp of the IRR mate explained by the repeat (`purity × length`): a read with ~12 bp of
+    /// unanchorable flank still fits an allele shorter than the read.
+    pub(crate) irr_repeat_bp: u32,
     pub(crate) anchor_mapq: u8,
     pub(crate) canonical_motif: Vec<u8>,
 }
@@ -405,7 +408,7 @@ fn try_anchored_irr_direction(
     };
     Some(AnchoredIrrFrag {
         anchor_dist_bp: d_f,
-        irr_read_len: u32::try_from(irr_r.seq.len()).unwrap_or(150),
+        irr_repeat_bp: f64_to_u32_clamped((pur * usize_to_f64(irr_r.seq.len())).floor()),
         anchor_mapq: if anc_r.is_unmapped() { 40 } else { anc_r.mapq },
         canonical_motif: cm,
     })
@@ -605,7 +608,7 @@ pub(crate) fn reconcile_and_classify_short_capped(
     }
     sink.frags.local_paired_irrs = deduplicate_optical_irrs(sink.pending_irrs);
     let ratio = if total_grp > MAX_SHORT_CN_TEMPLATES {
-        crate::num::usize_to_f64(kept_grp) / crate::num::usize_to_f64(total_grp)
+        usize_to_f64(kept_grp) / usize_to_f64(total_grp)
     } else {
         1.0
     };
@@ -623,7 +626,7 @@ pub(crate) fn scale_ultra_deep_cn_inputs(
         cn_prof.flank_depth = (cn_prof.flank_depth * thin_ratio).max(1.0);
         cn_prof.rho *= thin_ratio;
         for c in cn_alloc.extra_counts.values_mut() {
-            *c = crate::num::f64_to_u32_clamped((crate::num::u32_to_f64(*c) * thin_ratio).round());
+            *c = f64_to_u32_clamped((u32_to_f64(*c) * thin_ratio).round());
         }
     }
     (cn_prof, cn_alloc)

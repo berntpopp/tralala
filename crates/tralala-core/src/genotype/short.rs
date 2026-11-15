@@ -135,7 +135,7 @@ fn anchored_irr_point_rate(
         return 1e-9;
     }
     let anchor_pad = u32::try_from(MIN_ANCHOR_BP.saturating_sub(1)).unwrap_or(9);
-    let lo = (f.anchor_dist_bp.saturating_add(f.irr_read_len)) as usize;
+    let lo = (f.anchor_dist_bp.saturating_add(f.irr_repeat_bp)) as usize;
     let hi = (f
         .anchor_dist_bp
         .saturating_add(len_bp)
