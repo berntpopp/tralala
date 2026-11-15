@@ -54,14 +54,26 @@ fn detect_denovo_canonical_motif(seq: &[u8]) -> Option<Vec<u8>> {
             }
         }
         let purity = usize_to_f64(matches) / usize_to_f64(n - period);
-        if purity >= DENOVO_IRR_MIN_PURITY {
-            let seed = &seq[..period];
-            if !seed.contains(&b'N') {
-                return Some(canonical_motif(seed));
-            }
+        if purity >= DENOVO_IRR_MIN_PURITY
+            && let Some(seed) = most_frequent_kmer(seq, period)
+        {
+            return Some(canonical_motif(seed));
         }
     }
     None
+}
+
+/// Most frequent `N`-free `k`-mer (ties -> lexicographically smallest), so an off-frame
+/// leading base cannot pick the wrong rotation family.
+fn most_frequent_kmer(seq: &[u8], k: usize) -> Option<&[u8]> {
+    let mut counts: FxHashMap<&[u8], usize> = FxHashMap::default();
+    for w in seq.windows(k).filter(|w| !w.contains(&b'N')) {
+        *counts.entry(w).or_default() += 1;
+    }
+    counts
+        .into_iter()
+        .max_by(|a, b| a.1.cmp(&b.1).then_with(|| b.0.cmp(a.0)))
+        .map(|(w, _)| w)
 }
 
 #[derive(Default)]
@@ -263,4 +275,22 @@ pub fn write_profile_tsv<W: Write>(writer: &mut W, prof: &BamIrrProfile) -> Resu
         writeln!(writer, "{motif}\t{single}\t{paired}\t{anchored}")?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::detect_denovo_canonical_motif;
+
+    #[test]
+    fn denovo_motif_ignores_a_leading_off_frame_base() {
+        let mut read = b"T".to_vec();
+        read.extend(b"CAG".repeat(20));
+        assert_eq!(detect_denovo_canonical_motif(&read), Some(b"AGC".to_vec()));
+        let mut n_lead = b"N".to_vec();
+        n_lead.extend(b"CAG".repeat(20));
+        assert_eq!(
+            detect_denovo_canonical_motif(&n_lead),
+            Some(b"AGC".to_vec())
+        );
+    }
 }
