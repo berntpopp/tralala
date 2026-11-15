@@ -97,6 +97,10 @@ fn write_vcf_meta_definitions<W: Write>(writer: &mut W) -> Result<(), CoreError>
         "##INFO=<ID=STRUC,Number=1,Type=String,Description=\"Repeat structure summary\">",
         "##INFO=<ID=CLASS,Number=.,Type=String,Description=\"Structural branch ID per allele\">",
         "##INFO=<ID=BIALLELIC_RIDGE,Number=0,Type=Flag,Description=\"Supra-fragment sum ridge\">",
+        "##INFO=<ID=STR_BAND,Number=.,Type=String,Description=\"Clinical band per allele in CLASS order (pack loci only)\">",
+        "##INFO=<ID=STR_ZYG,Number=1,Type=String,Description=\"Clinical status: affected, at_risk (rule met only with reduced-penetrance alleles), carrier, unaffected or indeterminate (pack loci only)\">",
+        "##INFO=<ID=STR_FLAGS,Number=.,Type=String,Description=\"Clinical flags (CLASS_UNRESOLVED: allele class not seen, worst plausible band reported)\">",
+        "##INFO=<ID=SUMMED_MOTIFS,Number=0,Type=Flag,Description=\"Multi-motif catalog line without a pack; REPCN sums all motifs\">",
         "##INFO=<ID=FS_VAR,Number=1,Type=String,Description=\"Detected VNTR frameshift variant\">",
         "##FORMAT=<ID=GT,Number=1,Type=String,Description=\"Genotype\">",
         "##FORMAT=<ID=AL,Number=.,Type=Integer,Description=\"Allele repeat lengths in bp\">",
@@ -198,6 +202,26 @@ fn build_info_field(call: &LocusCall, alleles: &[CalledAllele]) -> String {
     }
     if call.biallelic_ridge {
         info.push_str(";BIALLELIC_RIDGE");
+    }
+    if call.pack_gene.is_none() && call.motifs_ref.len() > 1 {
+        info.push_str(";SUMMED_MOTIFS");
+    }
+    if !call.str_band.is_empty() {
+        let bands: Vec<&str> = call
+            .str_band
+            .iter()
+            .map(|b| b.as_deref().unwrap_or("."))
+            .collect();
+        info.push_str(";STR_BAND=");
+        info.push_str(&bands.join(","));
+    }
+    if let Some(z) = &call.str_zyg {
+        info.push_str(";STR_ZYG=");
+        info.push_str(z);
+    }
+    if !call.str_flags.is_empty() {
+        info.push_str(";STR_FLAGS=");
+        info.push_str(&call.str_flags.join(","));
     }
     append_ridge_info(call, &mut info);
     if let Some(fs) = &call.frameshift {

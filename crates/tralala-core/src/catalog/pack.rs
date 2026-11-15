@@ -5,13 +5,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::catalog::pack_raw::{
     RawPack, RawSegment, parse_chrom_class, parse_clinical_class, parse_variant_kind,
 };
-use crate::catalog::pack_segments::{
-    PackBuildCtx, compile_all_branches, compute_counted_mask, validate_acgt,
-};
+use crate::catalog::pack_segments::{PackBuildCtx, compile_all_branches, validate_acgt};
 use crate::catalog::types::{
     BuildPatch, CachedFrameshiftIndex, ClassBranch, CompiledSegment, DEFAULT_FLANK_BP,
     GenomicInterval, IntraUnitVariant, LocusCatalog, LocusSpec, UnitEdit, VariantRule,
 };
+use crate::clinical::{ClassClinical, ClinicalSpec};
 use crate::error::CoreError;
 use crate::seq::{canonical_motif, revcomp_bytes};
 
@@ -63,9 +62,6 @@ fn append_segment_unit_order(
             for (sym, _) in starts {
                 push_known_sym(sym, raw_units, seen, out);
             }
-            for sym in &chain.end_states {
-                push_known_sym(sym, raw_units, seen, out);
-            }
             for (src, row) in &chain.transitions {
                 push_known_sym(src, raw_units, seen, out);
                 for dst in row.keys() {
@@ -82,17 +78,34 @@ fn append_segment_unit_order(
     }
 }
 
+/// Unit symbols in the simulator's `emit::motifs` order (design §4.4): the primary is the top
+/// start state of the first counted segment of the first `pathogenic` class, else of the base
+/// counted segments, else of any pathogenic segment; then base and class segments in order.
 fn ordered_pack_unit_symbols(pack: &RawPack) -> Vec<String> {
-    let explicit = pack
+    let counted = pack
         .ranges
         .as_ref()
-        .and_then(|r| r.counted_segments.as_deref());
-    let mask = compute_counted_mask(&pack.segments, explicit);
+        .and_then(|r| r.counted_segments.as_deref())
+        .filter(|c| !c.is_empty());
+    let is_counted = |s: &&RawSegment| counted.is_none_or(|c| c.iter().any(|id| id == s.id()));
+    let pathogenic = pack
+        .allele_classes
+        .iter()
+        .filter(|c| c.label.as_deref() == Some("pathogenic"))
+        .flat_map(|c| &c.segments);
+    let primary = pathogenic
+        .clone()
+        .filter(is_counted)
+        .chain(pack.segments.iter().filter(is_counted))
+        .chain(pathogenic)
+        .find(|seg| matches!(seg, RawSegment::Repeat { .. } | RawSegment::Array { .. }));
     let mut seen = BTreeSet::new();
     let mut out = Vec::with_capacity(pack.units.len());
-    for (seg, &is_c) in pack.segments.iter().zip(&mask) {
-        if is_c {
-            append_segment_unit_order(seg, &pack.units, &mut seen, &mut out);
+    if let Some(seg) = primary {
+        let mut first = Vec::new();
+        append_segment_unit_order(seg, &pack.units, &mut BTreeSet::new(), &mut first);
+        if let Some(sym) = first.first() {
+            push_known_sym(sym, &pack.units, &mut seen, &mut out);
         }
     }
     for seg in &pack.segments {
@@ -328,6 +341,37 @@ fn validate_raw_pack_header<'a>(
     Ok(b)
 }
 
+/// Units no base or class segment references (MUC1 rare units).
+fn orphan_unit_symbols(pack: &RawPack) -> BTreeSet<String> {
+    let mut used = BTreeSet::new();
+    collect_referenced_units(&pack.segments, &mut used);
+    for ac in &pack.allele_classes {
+        collect_referenced_units(&ac.segments, &mut used);
+    }
+    pack.units
+        .keys()
+        .filter(|k| !used.contains(*k))
+        .cloned()
+        .collect()
+}
+
+fn clinical_spec(pack: &RawPack) -> ClinicalSpec {
+    let ranges = pack.ranges.as_ref();
+    ClinicalSpec {
+        bands: ranges.map(|r| r.bands.clone()).unwrap_or_default(),
+        classes: pack
+            .allele_classes
+            .iter()
+            .map(|c| ClassClinical {
+                id: c.id.clone(),
+                label: c.label.clone(),
+                bands: c.bands.clone(),
+            })
+            .collect(),
+        zygosity_rule: ranges.and_then(|r| r.zygosity_rule.clone()),
+    }
+}
+
 fn infer_primary_motif_len(motifs_ref: &[Vec<u8>]) -> u32 {
     motifs_ref
         .first()
@@ -387,18 +431,7 @@ pub fn load_pack_json_with_ref(
     let (unit_seqs, unit_motif_idx, motifs_ref_oriented) =
         build_motifs_and_unit_map(&pack, orientation_flip)?;
 
-    let mut used = BTreeSet::new();
-    collect_referenced_units(&pack.segments, &mut used);
-    for ac in &pack.allele_classes {
-        collect_referenced_units(&ac.segments, &mut used);
-    }
-    let orphan_units = pack
-        .units
-        .keys()
-        .filter(|k| !used.contains(*k))
-        .cloned()
-        .collect();
-
+    let orphan_units = orphan_unit_symbols(&pack);
     let ctx = PackBuildCtx {
         pack: &pack,
         build,
@@ -440,6 +473,8 @@ pub fn load_pack_json_with_ref(
         variants,
         variant_rules,
         frameshift_cache: CachedFrameshiftIndex::default(),
+        pack_gene: Some(pack.identity.gene.clone()),
+        clinical: Some(clinical_spec(&pack)),
     })
 }
 

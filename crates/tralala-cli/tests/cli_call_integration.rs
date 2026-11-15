@@ -341,8 +341,30 @@ fn write_chrx_pack_and_catalog(dir: &Path) -> Result<(PathBuf, PathBuf), IoError
     Ok((dup_pack, cat_path))
 }
 
+fn assert_duplicate_catalog_ids_rejected(
+    bin: &str,
+    dir: &Path,
+    bam_fa: (&Path, &Path),
+    cat_path: &Path,
+) -> TestResult {
+    let dup_cat = dir.join("dup.trgt.bed");
+    let line = std::fs::read_to_string(cat_path)?;
+    std::fs::write(&dup_cat, format!("{line}{line}"))?;
+    let out = Command::new(bin)
+        .args(["call", "-r"])
+        .arg(bam_fa.0)
+        .arg("-f")
+        .arg(bam_fa.1)
+        .arg("-c")
+        .arg(&dup_cat)
+        .output()?;
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("duplicate locus ID 'FMR1_SYN'"));
+    Ok(())
+}
+
 #[test]
-fn cli_rejects_duplicate_locus_ids_and_warns_on_sex_auto_fallback_for_chr_x() -> TestResult {
+fn cli_pack_override_duplicates_and_sex_auto_fallback_for_chr_x() -> TestResult {
     let bin = env!("CARGO_BIN_EXE_tralala");
     let dir = std::env::temp_dir().join(format!("tralala_cli_w2_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -363,9 +385,12 @@ fn cli_rejects_duplicate_locus_ids_and_warns_on_sex_auto_fallback_for_chr_x() ->
         .arg("-c")
         .arg(&cat_path)
         .output()?;
-    assert!(!dup_out.status.success());
-    let dup_err = String::from_utf8_lossy(&dup_out.stderr);
-    assert!(dup_err.contains("duplicate locus ID 'FMR1_SYN'"));
+    // A pack overrides the catalog line with its ID (#7): one record, no error.
+    assert!(dup_out.status.success());
+    let vcf = String::from_utf8_lossy(&dup_out.stdout);
+    let rows = vcf.lines().filter(|l| l.contains("\tFMR1_SYN\t")).count();
+    assert_eq!(rows, 1, "{vcf}");
+    assert_duplicate_catalog_ids_rejected(bin, &dir, (&bam_path, &fa_path), &cat_path)?;
 
     let auto_out = Command::new(bin)
         .args(["call", "-r"])

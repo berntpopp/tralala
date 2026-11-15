@@ -7,7 +7,8 @@ use std::path::Path;
 
 use rayon::prelude::*;
 use tralala_core::catalog::{
-    ChromClass, LocusSpec, load_pack_json, parse_bed_catalog, parse_eh_catalog, parse_trgt_catalog,
+    ChromClass, LocusSpec, load_pack_json, merge_pack_overrides, parse_bed_catalog,
+    parse_eh_catalog, parse_trgt_catalog,
 };
 use tralala_core::genotype::{
     GenotypeConfig, LocusCall, LocusHarvestInput, TechMode, deconvolve_global_irr_pool,
@@ -129,13 +130,12 @@ fn load_combined_catalog(
     fmt: CatalogFormat,
     build: &str,
 ) -> Result<Vec<LocusSpec>, String> {
-    let mut all = Vec::new();
-    if let Some(p) = packs {
-        all.extend(load_packs_path(p, build)?);
-    }
-    if let Some(c) = catalog {
-        all.extend(load_catalog_file(c, fmt, build)?);
-    }
+    let pack_loci = packs.map(|p| load_packs_path(p, build)).transpose()?;
+    let cat_loci = catalog
+        .map(|c| load_catalog_file(c, fmt, build))
+        .transpose()?;
+    // A pack replaces the catalog line for the same locus (#7, design §4.4).
+    let all = merge_pack_overrides(pack_loci.unwrap_or_default(), cat_loci.unwrap_or_default());
     if all.is_empty() {
         return Err("catalog contains 0 loci".to_owned());
     }
