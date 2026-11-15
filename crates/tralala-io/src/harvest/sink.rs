@@ -462,15 +462,22 @@ fn add_reference_sinks(
     plan: &mut RescuePlan,
     sinks: &[SinkTract],
     motif_table: &CatalogMotifTable,
-    contigs: &[crate::bam::BamContig],
+    header: &crate::bam::BamHeader,
 ) {
     let wanted: FxHashSet<&[u8]> = motif_table
         .cyclic_motifs
         .iter()
         .map(|m| m.0.as_slice())
+        .chain(
+            motif_table
+                .vntr_entries
+                .iter()
+                .map(|e| e.canon_motif.as_slice()),
+        )
         .collect();
     for t in sinks.iter().filter(|t| wanted.contains(t.motif.as_slice())) {
-        if let Some(id) = contigs.iter().position(|c| c.name == t.chrom) {
+        // FASTA (`1`) and BAM (`chr1`) naming may differ, as for the loci themselves.
+        if let Some(id) = crate::harvest::bam_convert::resolve_bam_contig_id(header, &t.chrom) {
             plan.sink_intervals.entry(id).or_default().push((
                 t.start0.saturating_sub(SINK_WINDOW_PAD_BP),
                 t.end.saturating_add(SINK_WINDOW_PAD_BP),
@@ -556,7 +563,7 @@ pub(crate) fn rescue_mates_and_harvest_sinks(
     let num_refs = reader.header().contigs().len();
     let mut plan = build_rescue_plan(loci, locus_reads, num_refs);
     let motif_table = compile_catalog_motif_table(loci);
-    add_reference_sinks(&mut plan, sinks, &motif_table, reader.header().contigs());
+    add_reference_sinks(&mut plan, sinks, &motif_table, reader.header());
     let mut state = SinkSweepState {
         motif_table: &motif_table,
         rescued_keys: FxHashSet::default(),

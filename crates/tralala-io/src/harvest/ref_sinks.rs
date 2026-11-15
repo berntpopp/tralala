@@ -6,7 +6,7 @@
 //! longest pure GAA tracts (186–150 bp), and only ~1/5 of those pairs stayed at the locus. Fetching
 //! the tracts recovers the pairs with a few index seeks instead of a whole-BAM pass.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 use tralala_core::seq::canonical_motif;
@@ -57,6 +57,30 @@ pub fn find_pure_tracts(
     }
     out.sort_unstable();
     out
+}
+
+/// The `n` longest tracts of each motif, in input order. bwa only parks a pure read on tracts
+/// that hold it whole, so the longest few are the sinks; low-complexity motifs (AT, AC) have
+/// thousands of short tracts whose fetches would only cost memory.
+#[must_use]
+pub fn keep_longest_per_motif(tracts: Vec<SinkTract>, n: usize) -> Vec<SinkTract> {
+    let mut by_motif: BTreeMap<Vec<u8>, Vec<(u64, usize)>> = BTreeMap::new();
+    for (i, t) in tracts.iter().enumerate() {
+        by_motif
+            .entry(t.motif.clone())
+            .or_default()
+            .push((t.end - t.start0, i));
+    }
+    let mut keep: BTreeSet<usize> = BTreeSet::new();
+    for v in by_motif.values_mut() {
+        v.sort_unstable_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+        keep.extend(v.iter().take(n).map(|&(_, i)| i));
+    }
+    tracts
+        .into_iter()
+        .enumerate()
+        .filter_map(|(i, t)| keep.contains(&i).then_some(t))
+        .collect()
 }
 
 /// `chrom start end motif` lines, one per tract.
@@ -130,6 +154,35 @@ mod tests {
         .concat();
         let t = find_pure_tracts(&seq, &wanted(&["GAA"]), 50);
         assert_eq!(t, vec![(24, 84, b"AAG".to_vec())]);
+    }
+
+    /// A homopolymer is not a period-3 tract, and a wanted tract may end the sequence.
+    #[test]
+    fn homopolymers_rejected_and_tract_at_sequence_end_kept() {
+        let seq = [b"A".repeat(80), b"CGTACGGT".to_vec(), b"GAA".repeat(20)].concat();
+        let t = find_pure_tracts(&seq, &wanted(&["GAA"]), 50);
+        assert_eq!(t, vec![(88, 148, b"AAG".to_vec())]);
+    }
+
+    #[test]
+    fn keeps_the_longest_tracts_per_motif() {
+        let tr = |s: u64, e: u64, m: &[u8]| SinkTract {
+            chrom: "c".into(),
+            start0: s,
+            end: e,
+            motif: m.to_vec(),
+        };
+        let all = vec![
+            tr(0, 100, b"AAG"),
+            tr(200, 400, b"AAG"),
+            tr(500, 650, b"AAG"),
+            tr(0, 90, b"AC"),
+        ];
+        let kept = super::keep_longest_per_motif(all, 2);
+        assert_eq!(
+            kept,
+            vec![tr(200, 400, b"AAG"), tr(500, 650, b"AAG"), tr(0, 90, b"AC")]
+        );
     }
 
     #[test]

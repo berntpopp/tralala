@@ -10,7 +10,7 @@ use crate::genotype::types::{
 };
 use crate::num::{i64_to_f64, u32_to_f64, u64_to_f64, usize_to_f64};
 
-const HARD_MAX_INSERT: usize = 5_000;
+pub(crate) const HARD_MAX_INSERT: usize = 5_000;
 
 /// Calibrated library depth, `Horvitz`-`Thompson` insert `PMF`, and `GC` efficiency profile.
 #[derive(Debug, Clone, PartialEq)]

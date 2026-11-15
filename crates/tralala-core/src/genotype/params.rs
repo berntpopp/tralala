@@ -105,11 +105,12 @@ pub struct ShortModelParams {
     pub partial_min_purity: f64,
     /// Enclosing-read purity that informs an uncounted segment's modal length (`0.80`).
     pub uncounted_min_purity: f64,
-    /// Purity of the in-repeat mate of an anchored `IRR` (`0.80`).
+    /// Purity of the in-repeat mate of an anchored `IRR` (`0.80`). Locus classification only: the
+    /// BAM harvest pool and capture estimate keep their own fixed thresholds (`tralala-io`).
     pub anchored_irr_min_purity: f64,
     /// Purity of an unpaired read counted as `IRR` (`0.88`).
     pub single_irr_min_purity: f64,
-    /// Purity of both mates of a pure paired `IRR` (`0.85`).
+    /// Purity of both mates of a pure paired `IRR` (`0.85`). Locus classification only, as above.
     pub pair_irr_min_purity: f64,
     /// As [`Self::pair_irr_min_purity`] for multi-unit/long-unit loci scored by k-mers (`0.78`).
     pub pair_irr_min_purity_kmers: f64,
@@ -342,6 +343,11 @@ impl ShortModelParams {
             ),
             ("gamma_poisson_phi > 0", self.gamma_poisson_phi > 0.0),
             ("triploid_top_k > 0", self.triploid_top_k > 0),
+            ("seed_anchor_bp > 0", self.seed_anchor_bp > 0),
+            (
+                "default_max_insert_bp <= 5000 (insert histogram size)",
+                self.default_max_insert_bp <= crate::genotype::calibrate::HARD_MAX_INSERT,
+            ),
             ("min_anchor_bp > 0", self.min_anchor_bp > 0),
             ("max_short_templates > 0", self.max_short_templates > 0),
             (
@@ -389,6 +395,8 @@ mod tests {
                 .contains("stutter_min_slip")
         );
         assert!(bad(r#"{"triploid_top_k": 0}"#).contains("triploid_top_k"));
+        assert!(bad(r#"{"seed_anchor_bp": 0}"#).contains("seed_anchor_bp"));
+        assert!(bad(r#"{"default_max_insert_bp": 6000}"#).contains("default_max_insert_bp"));
         assert!(ShortModelParams::default().validate().is_ok());
     }
 

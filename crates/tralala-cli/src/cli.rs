@@ -103,6 +103,8 @@ pub struct SinksArgs {
     pub build: String,
     /// Shortest pure tract kept (`--min-bp`).
     pub min_bp: usize,
+    /// Longest tracts kept per motif (`--max-per-motif`).
+    pub max_per_motif: usize,
     /// Output `BED` path (`-o` / `--out`; `None` writes to `stdout`).
     pub out: Option<PathBuf>,
 }
@@ -350,19 +352,28 @@ fn parse_profile_subcommand(parser: &mut lexopt::Parser) -> Result<Command, Stri
     Ok(Command::Profile(ProfileArgs { bam, out }))
 }
 
+fn parse_positive(v: &str, flag: &str) -> Result<usize, String> {
+    v.parse::<usize>()
+        .ok()
+        .filter(|&n| n > 0)
+        .ok_or_else(|| format!("{flag} needs a positive integer"))
+}
+
 const SINKS_HELP: &str = "\
 USAGE:
-    tralala sinks -f <FASTA> (-p <PACKS> | -c <CATALOG>) [--min-bp <N>] [-o <BED>]
+    tralala sinks -f <FASTA> (-p <PACKS> | -c <CATALOG>) [--min-bp <N>] [--max-per-motif <N>] [-o <BED>]
 
 Lists every pure reference tract of a catalogue motif at least --min-bp long (default 120, about
 0.8 x a 150 bp read): bwa parks in-repeat read pairs of an expanded allele on such tracts with
-MAPQ 0. Pass the BED to `tralala call --irr-sinks` to fetch them.
+MAPQ 0. Only the --max-per-motif longest tracts per motif are kept (default 16). Pass the BED to
+`tralala call --irr-sinks` to fetch them.
 ";
 
 fn parse_sinks_subcommand(parser: &mut lexopt::Parser) -> Result<Command, String> {
     use lexopt::prelude::*;
     let (mut reference, mut packs, mut catalog, mut out) = (None, None, None, None);
-    let (mut catalog_format, mut build, mut min_bp) = (CatalogFormat::Auto, "hg38".to_owned(), 120);
+    let (mut catalog_format, mut build) = (CatalogFormat::Auto, "hg38".to_owned());
+    let (mut min_bp, mut max_per_motif) = (120, 16);
     while let Some(arg) = parser.next().map_err(|e| e.to_string())? {
         match arg {
             Short('h') | Long("help") => return Ok(Command::Help(SINKS_HELP)),
@@ -375,12 +386,9 @@ fn parse_sinks_subcommand(parser: &mut lexopt::Parser) -> Result<Command, String
             }
             Long("catalog-format") => catalog_format = parse_catalog_format(&next_str(parser)?)?,
             Short('b') | Long("build") => build = next_str(parser)?,
-            Long("min-bp") => {
-                min_bp = next_str(parser)?
-                    .parse::<usize>()
-                    .ok()
-                    .filter(|&n| n > 0)
-                    .ok_or_else(|| "--min-bp needs a positive integer".to_owned())?;
+            Long("min-bp") => min_bp = parse_positive(&next_str(parser)?, "--min-bp")?,
+            Long("max-per-motif") => {
+                max_per_motif = parse_positive(&next_str(parser)?, "--max-per-motif")?;
             }
             Short('o') | Long("out") => out = opt_stdout_path(next_path(parser)?),
             other => return Err(format!("unexpected option in 'sinks': {other:?}")),
@@ -399,6 +407,7 @@ fn parse_sinks_subcommand(parser: &mut lexopt::Parser) -> Result<Command, String
         catalog_format,
         build,
         min_bp,
+        max_per_motif,
         out,
     }))
 }

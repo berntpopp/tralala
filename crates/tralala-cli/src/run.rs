@@ -17,7 +17,7 @@ use tralala_core::vcf::{write_json_report_with_contigs, write_tsv_report, write_
 use tralala_io::fasta::IndexedFasta;
 use tralala_io::harvest::{
     HarvestedDataset, SinkTract, harvest_bam_loci, harvest_fastq_loci, profile_bam_file,
-    ref_sinks::{find_pure_tracts, parse_sink_bed, write_sink_bed},
+    ref_sinks::{find_pure_tracts, keep_longest_per_motif, parse_sink_bed, write_sink_bed},
     resolve_locus_and_context, write_profile_tsv,
 };
 
@@ -378,7 +378,7 @@ fn run_sinks<W: Write>(args: &SinksArgs, stdout_sink: &mut W) -> Result<(), Stri
                 }),
         );
     }
-    let bed = write_sink_bed(&tracts);
+    let bed = write_sink_bed(&keep_longest_per_motif(tracts, args.max_per_motif));
     match &args.out {
         Some(p) => fs::write(p, bed).map_err(|e| format!("failed writing '{}': {e}", p.display())),
         None => stdout_sink
