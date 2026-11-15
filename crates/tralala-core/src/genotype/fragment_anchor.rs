@@ -59,12 +59,17 @@ fn short_terminal_anchor(
     };
     // One exact k places the junction even in a near-periodic flank (SCA7 CCGCCGCCTCCG); a
     // truly periodic one (FRDA poly-A) matches at several k.
-    let exact_ks = (MIN_RESCUE_ANCHOR_BP..=max_k)
-        .filter(|&k| {
-            let (q, f, _) = pieces(k);
-            hamming_mismatches(q, f) == 0
+    let mut exact_ks: Option<usize> = None;
+    let mut count_exact = || {
+        *exact_ks.get_or_insert_with(|| {
+            (MIN_RESCUE_ANCHOR_BP..=max_k)
+                .filter(|&k| {
+                    let (q, f, _) = pieces(k);
+                    hamming_mismatches(q, f) == 0
+                })
+                .count()
         })
-        .count();
+    };
     let mut best: Option<(usize, usize, usize)> = None;
     for k in (MIN_RESCUE_ANCHOR_BP..=max_k).rev() {
         let (q_slice, f_slice, pos) = pieces(k);
@@ -84,7 +89,7 @@ fn short_terminal_anchor(
                     read.end0 > 0
                         && (read.end0 - (i64::try_from(locus.end).unwrap_or(0) + k_i64)).abs() <= 4
                 };
-            if coord_ok || is_non_periodic_flank(f_slice) || (mism == 0 && exact_ks == 1) {
+            if coord_ok || is_non_periodic_flank(f_slice) || (mism == 0 && count_exact() == 1) {
                 best = Some((mism, pos, k));
             }
         }

@@ -28,7 +28,7 @@ pub use types::{
 use crate::automaton::DecompScratch;
 use crate::catalog::LocusSpec;
 use crate::genotype::amplicon::genotype_amplicon_locus;
-use crate::genotype::fragment::reconcile_and_classify_short_capped;
+use crate::genotype::fragment::{ClassifiedFragments, reconcile_and_classify_short_capped};
 use crate::genotype::long::genotype_long_locus;
 use crate::genotype::short::{AllocatedIrrEvidence, genotype_short_locus};
 use crate::genotype::types::LocusJob;
@@ -45,13 +45,28 @@ pub struct LocusHarvestInput<'a> {
     pub reads: &'a [RawReadRecord],
 }
 
+/// Pass-1 short-read state (profile, classified fragments, thinning ratio) reused by pass 2:
+/// the #25 pool needs every locus's anchored IRRs first, which used to classify reads twice.
+struct ShortPrep {
+    profile: SampleProfile,
+    frags: ClassifiedFragments,
+    thin_ratio: f64,
+}
+
 fn genotype_locus_internal(
     inp: LocusHarvestInput<'_>,
     cfg: &GenotypeConfig,
     alloc: &AllocatedIrrEvidence,
+    prep: Option<ShortPrep>,
 ) -> LocusCall {
     let ploidy = inp.locus.ploidy_for_sex(cfg.sex);
-    let profile = SampleProfile::calibrate(inp.reads, inp.locus, inp.ref_ctx, ploidy, cfg);
+    let (profile, pre) = match prep {
+        Some(p) => (p.profile, Some((p.frags, p.thin_ratio))),
+        None => (
+            SampleProfile::calibrate(inp.reads, inp.locus, inp.ref_ctx, ploidy, cfg),
+            None,
+        ),
+    };
     let job = LocusJob {
         locus: inp.locus,
         ref_ctx: inp.ref_ctx,
@@ -67,7 +82,7 @@ fn genotype_locus_internal(
     if profile.tech.is_long_read() {
         return genotype_long_locus(&job, &profile);
     }
-    genotype_short_locus(&job, &profile, alloc)
+    genotype_short_locus(&job, &profile, alloc, pre)
 }
 
 /// Genotypes a single `LocusSpec` with pre-allocated external `PairedIrr` counts and efficiency.
@@ -82,7 +97,7 @@ pub fn genotype_locus_with_irr_alloc(
         extra_counts: extra_irrs.clone(),
         capture_efficiency: capture_efficiency.clamp(0.05, 1.0),
     };
-    genotype_locus_internal(inp, cfg, &alloc)
+    genotype_locus_internal(inp, cfg, &alloc, None)
 }
 
 /// Genotypes a single `LocusSpec`, auto-calibrating platform, assay, `PCR` stutter, and `GC` bias.
@@ -113,24 +128,30 @@ fn initial_locus_motif_weights(
     inp: &LocusHarvestInput<'_>,
     cfg: &GenotypeConfig,
     scratch: &mut DecompScratch,
-) -> (BTreeMap<Vec<u8>, f64>, LocalPairs, f64) {
+) -> (BTreeMap<Vec<u8>, f64>, LocalPairs, f64, Option<ShortPrep>) {
     let mut weights = BTreeMap::new();
     let ploidy = inp.locus.ploidy_for_sex(cfg.sex);
     if ploidy == 0 {
-        return (weights, BTreeMap::new(), 1.0);
+        return (weights, BTreeMap::new(), 1.0, None);
     }
     let profile = SampleProfile::calibrate(inp.reads, inp.locus, inp.ref_ctx, ploidy, cfg);
     if profile.tech.is_long_read() || matches!(profile.assay, AssayMode::Amplicon | AssayMode::Cas9)
     {
-        return (weights, BTreeMap::new(), 1.0);
+        return (weights, BTreeMap::new(), 1.0, None);
     }
-    let (frags, thin_ratio) =
+    let (mut frags, thin_ratio) =
         reconcile_and_classify_short_capped(inp.reads, inp.locus, inp.ref_ctx, &profile, scratch);
     let inv_ratio = 1.0 / thin_ratio.max(1e-6);
     for a in &frags.anchored_irrs {
         *weights.entry(a.canonical_motif.clone()).or_insert(0.0) += inv_ratio;
     }
-    (weights, frags.local_paired_irrs, thin_ratio)
+    let locals = std::mem::take(&mut frags.local_paired_irrs);
+    let prep = ShortPrep {
+        profile,
+        frags,
+        thin_ratio,
+    };
+    (weights, locals, thin_ratio, Some(prep))
 }
 
 /// Adds every locus's local pure pairs to the sample pool, each qname counted once per motif.
@@ -243,20 +264,34 @@ pub fn deconvolve_global_irr_pool(
     cfg: &GenotypeConfig,
     pool: &GlobalIrrPool,
 ) -> Vec<BTreeMap<Vec<u8>, u32>> {
+    deconvolve_with_preps(inputs, cfg, pool).0
+}
+
+type Allocs = Vec<BTreeMap<Vec<u8>, u32>>;
+type Pass1 = (
+    Vec<BTreeMap<Vec<u8>, f64>>,
+    (Vec<(LocalPairs, f64)>, Vec<Option<ShortPrep>>),
+);
+
+fn deconvolve_with_preps(
+    inputs: &[LocusHarvestInput<'_>],
+    cfg: &GenotypeConfig,
+    pool: &GlobalIrrPool,
+) -> (Allocs, Vec<Option<ShortPrep>>) {
     let n = inputs.len();
     if n == 0 {
-        return Vec::new();
+        return (Vec::new(), Vec::new());
     }
-    let (weights, locals): (Vec<BTreeMap<_, f64>>, Vec<(LocalPairs, f64)>) = inputs
+    let (weights, (locals, preps)): Pass1 = inputs
         .par_iter()
         .map_init(DecompScratch::new, |scratch, inp| {
-            let (w, pairs, ratio) = initial_locus_motif_weights(inp, cfg, scratch);
-            (w, (pairs, ratio))
+            let (w, pairs, ratio, prep) = initial_locus_motif_weights(inp, cfg, scratch);
+            (w, ((pairs, ratio), prep))
         })
         .unzip();
     let pool = &pool_with_local_pairs(pool, &locals);
     if pool.counts_by_motif.is_empty() {
-        return vec![BTreeMap::new(); n];
+        return (vec![BTreeMap::new(); n], preps);
     }
     let mut allocs = partition_pool_by_weights(pool, &weights);
 
@@ -282,7 +317,7 @@ pub fn deconvolve_global_irr_pool(
             .collect();
         allocs = partition_pool_by_weights(pool, &refined_weights);
     }
-    allocs
+    (allocs, preps)
 }
 
 /// Genotypes a batch of loci with automatic `GlobalIrrPool` deconvolution.
@@ -292,12 +327,19 @@ pub fn genotype_batch_with_irr_deconv(
     cfg: &GenotypeConfig,
     pool: &GlobalIrrPool,
 ) -> Vec<LocusCall> {
-    let allocs = deconvolve_global_irr_pool(inputs, cfg, pool);
+    let (allocs, preps) = deconvolve_with_preps(inputs, cfg, pool);
     let eta = pool.capture_efficiency.clamp(0.05, 1.0);
     inputs
         .par_iter()
-        .zip(&allocs)
-        .map(|(&inp, alloc)| genotype_locus_with_irr_alloc(inp, cfg, alloc, eta))
+        .zip(allocs)
+        .zip(preps)
+        .map(|((&inp, extra_counts), prep)| {
+            let alloc = AllocatedIrrEvidence {
+                extra_counts,
+                capture_efficiency: eta,
+            };
+            genotype_locus_internal(inp, cfg, &alloc, prep)
+        })
         .collect()
 }
 
