@@ -16,8 +16,12 @@ We restrict workspace dependencies to a minimal, audited pure-Rust set enforced 
 5. `thiserror`: Zero-cost structured error types across `tralala-core` and `tralala-io`.
 6. `sha2` + `rand_chacha` (`default-features = false`): Domain-separated SHA-256 (`"tralala-caller/1\0"`) seeding `ChaCha8Rng` for platform- and thread-invariant reproducibility.
 7. `lexopt`: Minimal zero-bloat POSIX/GNU CLI parser for `tralala-cli`.
+8. `noodles-cram`, `noodles-sam`, `noodles-bam`, `noodles-fasta`, `noodles-core` (v0.2.0, design §4.7): CRAM
+   input behind the optional `cram` feature of `tralala-io`/`tralala-cli`. Pure Rust: bzip2 via `libbz2-rs-sys`,
+   xz via `lzma-rust2`, gzip via `zlib-rs`. `libbz2-rs-sys` carries the permissive `bzip2-1.0.6` licence, which
+   is added to the `cargo-deny` allow-list for this reason only. Default builds do not compile these crates.
 
 ## Consequences
 - Zero C/C++ compiler or `pkg-config` requirements during `cargo build`.
-- All transitive crates satisfy permissive licensing (`MIT`, `Apache-2.0`, `BSD`, `Zlib`, `Unicode-3.0`, `ISC`, `CC0-1.0`).
+- All transitive crates satisfy permissive licensing (`MIT`, `Apache-2.0`, `BSD`, `Zlib`, `Unicode-3.0`, `ISC`, `CC0-1.0`; `bzip2-1.0.6` with the `cram` feature).
 - Each workspace crate imports only the subset of workspace dependencies it directly uses (`cargo shear` enforced).

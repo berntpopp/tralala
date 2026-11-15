@@ -5,6 +5,7 @@ pub mod fastq_bait;
 pub mod profile;
 mod purity;
 pub mod sink;
+mod source;
 mod stream_rescue;
 
 use std::collections::BTreeMap;
@@ -18,6 +19,7 @@ use crate::bam::{BamHeader, BamIndexedReader, BamRecord, BamStreamReader};
 use crate::bgzf::VirtualOffset;
 use crate::error::IoError;
 use crate::fasta::IndexedFasta;
+use crate::harvest::source::IndexedAlignments;
 
 pub use bam_convert::{
     bam_record_to_raw, canonical_human_contig_id, infer_sex_from_index,
@@ -281,7 +283,7 @@ pub fn harvest_bam_loci(
 
 fn harvest_indexed_bam(
     bam_path: &Path,
-    reader: &mut BamIndexedReader,
+    reader: &mut impl IndexedAlignments,
     prep: PreparedCatalog,
     effective_tech: TechMode,
     platform_hint: Option<TechMode>,
@@ -295,8 +297,7 @@ fn harvest_indexed_bam(
         .header()
         .sample_name()
         .map_or_else(|| fallback_stem_name(bam_path), str::to_owned);
-    let (inferred_sex, sex_was_fallback) =
-        infer_sex_from_index_with_status(reader.header(), reader.index());
+    let (inferred_sex, sex_was_fallback) = reader.index_sex();
     let spans_by_ref = build_contig_target_spans(reader.header(), &loci, effective_tech);
     let mut locus_reads = vec![Vec::new(); loci.len()];
     let mut seen_per_locus: Vec<FxHashSet<VirtualOffset>> = vec![FxHashSet::default(); loci.len()];
@@ -335,6 +336,24 @@ fn harvest_indexed_bam(
         locus_reads,
         global_irr_pool,
     })
+}
+
+/// Harvests reads for `raw_loci` from an indexed `CRAM` (`<cram_path>.crai`), decoding against
+/// `fasta_path` (the `-f` reference). Sex is not inferred from `CRAI`; pass `--sex`.
+#[cfg(feature = "cram")]
+pub fn harvest_cram_loci(
+    cram_path: &Path,
+    fasta_path: &Path,
+    fasta: &IndexedFasta,
+    raw_loci: &[LocusSpec],
+    tech_hint: TechMode,
+) -> Result<HarvestedDataset, IoError> {
+    let mut reader = crate::cram::CramIndexedReader::open(cram_path, fasta_path)?;
+    let platform_hint = platform_hint_from_header(reader.header());
+    let effective_tech = resolve_effective_tech(tech_hint, platform_hint);
+    let prep = prepare_loci_and_contigs(raw_loci, fasta, effective_tech)?;
+    check_bam_contig_lengths(reader.header(), &prep.loci, &prep.contigs)?;
+    harvest_indexed_bam(cram_path, &mut reader, prep, effective_tech, platform_hint)
 }
 
 /// Harvests reads for `raw_loci` directly from single/long or paired `FASTQ` files.

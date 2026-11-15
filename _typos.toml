@@ -1,5 +1,5 @@
 [files]
-extend-exclude = ["packs/**"]
+extend-exclude = ["packs/**", "LICENSE-DATA"]
 
 [default]
 extend-ignore-re = [
