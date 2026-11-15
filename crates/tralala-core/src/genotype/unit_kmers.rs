@@ -1,11 +1,15 @@
 //! Canonical 2-bit 12-mer index across VNTR/STR `UnitDef` repertoires and unit dimers.
 
 use crate::catalog::{ClassBranch, CompiledSegment, LocusSpec};
-use crate::num::usize_to_f64;
-use crate::seq::{base_to_2bit, for_each_canonical_kmer, normalize_base, revcomp_bytes};
+use crate::num::{u32_to_f64, usize_to_f64};
+use crate::seq::{
+    base_to_2bit, canonical_motif, for_each_canonical_kmer, normalize_base, revcomp_bytes,
+};
 
 const UNIT_KMER_K: usize = 12;
 const MAX_SHORT_TUPLE_EXPANSIONS: usize = 2_048;
+const NOVEL_SWITCH_CANDIDATES: &[&[u8]] =
+    &[b"AAGGG", b"ACAGG", b"AAAGG", b"AAAAG", b"TTTCA", b"CCCTCT"];
 
 /// Sorted deduplicated set of canonical 2-bit 12-mers (`24` bits in `u32`) for a locus or branch.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -240,4 +244,81 @@ pub(crate) fn is_exact_periodic_subrepeat(motif: &[u8], unit: &[u8]) -> bool {
         }
     }
     false
+}
+
+fn single_motif_purity(seq: &[u8], motif: &[u8]) -> f64 {
+    let p = motif.len();
+    if p == 0 || seq.len() < p * 2 {
+        return 0.0;
+    }
+    let valid_cnt = seq
+        .iter()
+        .filter(|&&b| matches!(normalize_base(b), b'A' | b'C' | b'G' | b'T'))
+        .count();
+    if valid_cnt < 24 {
+        return 0.0;
+    }
+    let rc = revcomp_bytes(motif);
+    let mut best_matches = 0_u32;
+    for cand in [motif, rc.as_slice()] {
+        for phase in 0..p {
+            let mut m = 0_u32;
+            for (i, &b) in seq.iter().enumerate() {
+                if normalize_base(b) == cand[(i + phase) % p] {
+                    m += 1;
+                }
+            }
+            best_matches = best_matches.max(m);
+        }
+    }
+    #[expect(clippy::cast_possible_truncation, reason = "valid_cnt <= seq.len()")]
+    let denom = u32_to_f64(valid_cnt as u32);
+    u32_to_f64(best_matches) / denom
+}
+
+/// Evaluates `IRR` purity using an optional precomputed `UnitKmers` table for multi/degenerate VNTRs.
+#[must_use]
+pub(crate) fn best_irr_motif_purity_with_kmers(
+    seq: &[u8],
+    locus: &LocusSpec,
+    unit_kmers: Option<&UnitKmers>,
+) -> Option<(Vec<u8>, f64)> {
+    if seq.len() < 30 {
+        return None;
+    }
+    let mut best: Option<(Vec<u8>, f64)> = None;
+    for cm in &locus.canonical_motifs {
+        let pur = single_motif_purity(seq, cm);
+        if pur >= 0.75 && best.as_ref().is_none_or(|(_, bp)| pur > *bp) {
+            best = Some((cm.clone(), pur));
+        }
+    }
+    for &sw in NOVEL_SWITCH_CANDIDATES {
+        let pur = single_motif_purity(seq, sw);
+        if pur >= 0.85 && best.as_ref().is_none_or(|(_, bp)| pur > *bp + 0.05) {
+            best = Some((canonical_motif(sw), pur));
+        }
+    }
+    if best.as_ref().is_none_or(|(_, bp)| *bp < 0.88)
+        && let Some(cm0) = locus.canonical_motifs.first()
+        && let Some(uk) = unit_kmers
+        && !uk.is_empty()
+    {
+        let cov = uk.base_coverage(seq);
+        if cov >= 0.78 && best.as_ref().is_none_or(|(_, bp)| cov > *bp) {
+            best = Some((cm0.clone(), cov));
+        }
+    }
+    best
+}
+
+/// Evaluates whether `seq` is a pure tandem repeat of a locus canonical motif, switch motif, or multi-unit VNTR.
+#[must_use]
+pub(crate) fn best_irr_motif_purity(seq: &[u8], locus: &LocusSpec) -> Option<(Vec<u8>, f64)> {
+    if locus_has_multi_or_long_units(locus) {
+        let uk = UnitKmers::from_locus(locus);
+        best_irr_motif_purity_with_kmers(seq, locus, Some(&uk))
+    } else {
+        best_irr_motif_purity_with_kmers(seq, locus, None)
+    }
 }

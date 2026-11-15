@@ -2,8 +2,9 @@
 
 use crate::catalog::LocusSpec;
 use crate::genotype::types::{LocusRefContext, RawReadRecord};
-use crate::genotype::unit_kmers::{UnitKmers, locus_has_multi_or_long_units};
-use crate::num::u32_to_f64;
+pub(crate) use crate::genotype::unit_kmers::{
+    best_irr_motif_purity, best_irr_motif_purity_with_kmers,
+};
 use crate::seq::{PackedRead256, canonical_motif, normalize_base, revcomp_bytes};
 use crate::simd::{FlankAnchors, locate_flank_anchors};
 
@@ -15,9 +16,6 @@ const MIN_RESCUE_ANCHOR_BP: usize = 5;
 const MIN_MATE_OVERLAP_BP: usize = 15;
 const LONG_READ_PROJ_MARGIN_BP: usize = 1_500;
 const OPTICAL_DUP_MAX_DIST_SQ: i64 = 2_500 * 2_500;
-
-const NOVEL_SWITCH_CANDIDATES: &[&[u8]] =
-    &[b"AAGGG", b"ACAGG", b"AAAGG", b"AAAAG", b"TTTCA", b"CCCTCT"];
 
 /// Re-anchored `+`-strand read view and localized left/right flank boundaries.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -129,12 +127,12 @@ fn rescue_both_unanchored_20bp(
     let r_off = seq.len().saturating_sub(BOUNDARY_WINDOW_BP);
     let r_win = &seq[r_off..];
 
-    let l_hit = (!is_locus_repeat_substring(lp20, locus))
-        .then(|| locate_flank_anchors(l_win, lp20, &[], b_err).left)
-        .flatten();
-    let r_hit = (!is_locus_repeat_substring(rp20, locus))
-        .then(|| locate_flank_anchors(r_win, &[], rp20, b_err).right)
-        .flatten();
+    let l_hit = locate_flank_anchors(l_win, lp20, &[], b_err)
+        .left
+        .filter(|_| !is_locus_repeat_substring(lp20, locus));
+    let r_hit = locate_flank_anchors(r_win, &[], rp20, b_err)
+        .right
+        .filter(|_| !is_locus_repeat_substring(rp20, locus));
     if let (Some(lh), Some(rh)) = (l_hit, r_hit) {
         let le = lh.end_exclusive();
         let rs = r_off + rh.start_pos;
@@ -184,18 +182,22 @@ fn rescue_boundary_20bp(
     let b_err = boundary_probe_max_err(read);
 
     match (l_end, r_start) {
-        (None, Some(rs_abs)) if !is_locus_repeat_substring(lp20, locus) => {
+        (None, Some(rs_abs)) => {
             let lim = rs_abs.min(BOUNDARY_WINDOW_BP).min(seq.len());
             let hit = locate_flank_anchors(&seq[..lim], lp20, &[], b_err);
-            if let (Some(le), Some(lh)) = (hit.left_end, hit.left) {
+            if let (Some(le), Some(lh)) = (hit.left_end, hit.left)
+                && !is_locus_repeat_substring(lp20, locus)
+            {
                 l_end = Some(le);
                 l_bp = lh.end_exclusive() - lh.start_pos;
             }
         }
-        (Some(le_abs), None) if !is_locus_repeat_substring(rp20, locus) => {
+        (Some(le_abs), None) => {
             let r_off = seq.len().saturating_sub(BOUNDARY_WINDOW_BP).max(le_abs);
             let hit = locate_flank_anchors(&seq[r_off..], &[], rp20, b_err);
-            if let (Some(rs_rel), Some(rh)) = (hit.right_start, hit.right) {
+            if let (Some(rs_rel), Some(rh)) = (hit.right_start, hit.right)
+                && !is_locus_repeat_substring(rp20, locus)
+            {
                 r_start = Some(r_off + rs_rel);
                 r_bp = rh.end_exclusive() - rh.start_pos;
             }
@@ -230,15 +232,15 @@ fn rescue_straddling_terminal(
             &rf[..STRADDLE_FLK_BP],
         ]
         .concat();
-        let interior = &ref_rep[..ref_rep.len() - STRADDLE_REP_BP];
-        if !is_locus_repeat_substring(&probe, locus)
-            && locate_flank_anchors(interior, &[], &probe, 0.25)
-                .right
-                .is_none()
+        let r_off = seq.len().saturating_sub(BOUNDARY_WINDOW_BP).max(le);
+        if let Some(rh) = locate_flank_anchors(&seq[r_off..], &[], &probe, b_err).right
+            && seq.len().saturating_sub(r_off + rh.end_exclusive()) <= 8
         {
-            let r_off = seq.len().saturating_sub(BOUNDARY_WINDOW_BP).max(le);
-            if let Some(rh) = locate_flank_anchors(&seq[r_off..], &[], &probe, b_err).right
-                && seq.len().saturating_sub(r_off + rh.end_exclusive()) <= 8
+            let interior = &ref_rep[..ref_rep.len() - STRADDLE_REP_BP];
+            if !is_locus_repeat_substring(&probe, locus)
+                && locate_flank_anchors(interior, &[], &probe, 0.25)
+                    .right
+                    .is_none()
             {
                 r_start = Some((r_off + rh.end_exclusive()).saturating_sub(STRADDLE_FLK_BP));
                 r_bp = STRADDLE_FLK_BP;
@@ -253,15 +255,15 @@ fn rescue_straddling_terminal(
             &ref_rep[..STRADDLE_REP_BP],
         ]
         .concat();
-        let interior = &ref_rep[STRADDLE_REP_BP..];
-        if !is_locus_repeat_substring(&probe, locus)
-            && locate_flank_anchors(interior, &probe, &[], 0.25)
-                .left
-                .is_none()
+        let lim = rs.min(BOUNDARY_WINDOW_BP);
+        if let Some(lh) = locate_flank_anchors(&seq[..lim], &probe, &[], b_err).left
+            && lh.start_pos <= 8
         {
-            let lim = rs.min(BOUNDARY_WINDOW_BP);
-            if let Some(lh) = locate_flank_anchors(&seq[..lim], &probe, &[], b_err).left
-                && lh.start_pos <= 8
+            let interior = &ref_rep[STRADDLE_REP_BP..];
+            if !is_locus_repeat_substring(&probe, locus)
+                && locate_flank_anchors(interior, &probe, &[], 0.25)
+                    .left
+                    .is_none()
             {
                 l_end = Some(lh.start_pos + STRADDLE_FLK_BP);
                 l_bp = STRADDLE_FLK_BP;
@@ -389,6 +391,34 @@ fn select_anchor_search_slice<'a>(
     }
 }
 
+fn rescue_overflow_flank(
+    seq: &[u8],
+    mut st: AnchorState,
+    win: (usize, usize),
+    probes: (&[u8], &[u8]),
+    max_err: f64,
+) -> AnchorState {
+    let we = win.0 + win.1;
+    if let (Some(le), None) = (st.0, st.1)
+        && we < seq.len()
+    {
+        let off = we.saturating_sub(FLANK_PROBE_BP).max(le);
+        let hit = locate_flank_anchors(&seq[off..], &[], probes.1, max_err);
+        if let (Some(rs), Some(rh)) = (hit.right_start, hit.right) {
+            (st.1, st.3) = (Some(off + rs), rh.end_exclusive() - rh.start_pos);
+        }
+    } else if let (None, Some(rs)) = (st.0, st.1)
+        && win.0 > 0
+    {
+        let lim = (win.0 + FLANK_PROBE_BP).min(rs);
+        let hit = locate_flank_anchors(&seq[..lim], probes.0, &[], max_err);
+        if let (Some(le), Some(lh)) = (hit.left_end, hit.left) {
+            (st.0, st.2) = (Some(le), lh.end_exclusive() - lh.start_pos);
+        }
+    }
+    st
+}
+
 fn anchor_single_orientation(
     seq: &[u8],
     read: &RawReadRecord,
@@ -408,6 +438,9 @@ fn anchor_single_orientation(
         anchors.left.map_or(0, |h| h.end_exclusive() - h.start_pos),
         anchors.right.map_or(0, |h| h.end_exclusive() - h.start_pos),
     );
+    if !search_slice.is_empty() {
+        state = rescue_overflow_flank(seq, state, (sub_off, search_slice.len()), (lp, rp), max_err);
+    }
 
     if (state.0.is_none() || state.1.is_none()) && !search_slice.is_empty() {
         state = rescue_boundary_20bp(seq, state, (left_flank, right_flank), read, locus);
@@ -471,82 +504,6 @@ pub(crate) fn locate_read_anchors(
         return anchor_hit_from_state(rc_seq, rc_qual, rc);
     }
     anchor_hit_from_state(read.seq.clone(), read.qual.clone(), (None, None, 0, 0))
-}
-
-fn single_motif_purity(seq: &[u8], motif: &[u8]) -> f64 {
-    let p = motif.len();
-    if p == 0 || seq.len() < p * 2 {
-        return 0.0;
-    }
-    let valid_cnt = seq
-        .iter()
-        .filter(|&&b| matches!(normalize_base(b), b'A' | b'C' | b'G' | b'T'))
-        .count();
-    if valid_cnt < 24 {
-        return 0.0;
-    }
-    let rc = revcomp_bytes(motif);
-    let mut best_matches = 0_u32;
-    for cand in [motif, rc.as_slice()] {
-        for phase in 0..p {
-            let mut m = 0_u32;
-            for (i, &b) in seq.iter().enumerate() {
-                if normalize_base(b) == cand[(i + phase) % p] {
-                    m += 1;
-                }
-            }
-            best_matches = best_matches.max(m);
-        }
-    }
-    #[expect(clippy::cast_possible_truncation, reason = "valid_cnt <= seq.len()")]
-    let denom = u32_to_f64(valid_cnt as u32);
-    u32_to_f64(best_matches) / denom
-}
-
-/// Evaluates `IRR` purity using an optional precomputed `UnitKmers` table for multi/degenerate VNTRs.
-pub(crate) fn best_irr_motif_purity_with_kmers(
-    seq: &[u8],
-    locus: &LocusSpec,
-    unit_kmers: Option<&UnitKmers>,
-) -> Option<(Vec<u8>, f64)> {
-    if seq.len() < 30 {
-        return None;
-    }
-    let mut best: Option<(Vec<u8>, f64)> = None;
-    for cm in &locus.canonical_motifs {
-        let pur = single_motif_purity(seq, cm);
-        if pur >= 0.75 && best.as_ref().is_none_or(|(_, bp)| pur > *bp) {
-            best = Some((cm.clone(), pur));
-        }
-    }
-    for &sw in NOVEL_SWITCH_CANDIDATES {
-        let pur = single_motif_purity(seq, sw);
-        if pur >= 0.85 && best.as_ref().is_none_or(|(_, bp)| pur > *bp + 0.05) {
-            best = Some((canonical_motif(sw), pur));
-        }
-    }
-    if best.as_ref().is_none_or(|(_, bp)| *bp < 0.88)
-        && let Some(cm0) = locus.canonical_motifs.first()
-        && let Some(uk) = unit_kmers
-        && !uk.is_empty()
-    {
-        let cov = uk.base_coverage(seq);
-        if cov >= 0.78 && best.as_ref().is_none_or(|(_, bp)| cov > *bp) {
-            best = Some((cm0.clone(), cov));
-        }
-    }
-    best
-}
-
-/// Evaluates whether `seq` is a pure tandem repeat of a locus canonical motif, switch motif, or multi-unit VNTR,
-/// returning `(canonical_motif, purity)`.
-pub(crate) fn best_irr_motif_purity(seq: &[u8], locus: &LocusSpec) -> Option<(Vec<u8>, f64)> {
-    if locus_has_multi_or_long_units(locus) {
-        let uk = UnitKmers::from_locus(locus);
-        best_irr_motif_purity_with_kmers(seq, locus, Some(&uk))
-    } else {
-        best_irr_motif_purity_with_kmers(seq, locus, None)
-    }
 }
 
 fn find_unique_suffix_prefix_overlap(

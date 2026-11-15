@@ -247,7 +247,7 @@ pub fn compile_catalog_motif_table(loci: &[LocusSpec]) -> CatalogMotifTable {
 
     for loc in loci {
         for cm in &loc.canonical_motifs {
-            if !cm.is_empty() {
+            if !cm.is_empty() && cm.len() <= VNTR_KMER_LEN {
                 canons.insert(cm.clone());
             }
         }
@@ -284,6 +284,7 @@ pub fn compile_catalog_motif_table(loci: &[LocusSpec]) -> CatalogMotifTable {
 
 #[derive(Debug, Clone)]
 pub(crate) struct IrrPairCandidate {
+    pub(crate) qname: Vec<u8>,
     pub(crate) motif: Vec<u8>,
     pub(crate) coords: Option<(u32, u32, i64, i64)>,
     pub(crate) qual_score: f64,
@@ -331,6 +332,7 @@ pub(crate) fn pair_pure_irr(
     let coords = parse_casava_tuple(qn1).or_else(|| parse_casava_tuple(qn2));
     let qual_score = slice_mean_qual(qual1, seq1.len()) + slice_mean_qual(qual2, seq2.len());
     Some(IrrPairCandidate {
+        qname: qn1.to_vec(),
         motif: cm1.to_vec(),
         coords,
         qual_score,

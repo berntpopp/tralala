@@ -8,6 +8,7 @@ use crate::automaton::FrameshiftCall;
 use crate::catalog::{Karyotype, LocusSpec};
 use crate::error::CoreError;
 use crate::num::{u32_to_f64, usize_to_f64};
+use crate::repeat_mut::RepeatMutReport;
 use crate::seq::normalize_base;
 
 /// Sequencing chemistry / platform mode (`--tech`).
@@ -468,8 +469,16 @@ pub struct LocusCall {
     pub gq: u32,
     /// `true` when `ploidy >= 2` and supra-fragment alleles lie on an unidentifiable sum ridge.
     pub biallelic_ridge: bool,
-    /// Optional intra-unit `VNTR` frameshift call (`FORMAT/FS` and `INFO/FS_VAR`).
+    /// Coupled `(sum_repcn, ci_lo, ci_hi)` on supra-fragment biallelic sum ridges (`INFO/SUMCN`, `INFO/SUMCI`).
+    pub sum_repcn_ci: Option<(u32, u32, u32)>,
+    /// Lower bound satisfied by both supra-fragment alleles (`INFO/BOTH_GE`).
+    pub both_alleles_ge: Option<u32>,
+    /// `true` on `AssayMode::Capture` when an allele exceeds fragment span (`INFO/CAPTURE_LB`).
+    pub capture_lower_bound: bool,
+    /// Backward-compatible top intra-unit frameshift alias (`FORMAT/FS` and `INFO/FS_VAR`).
     pub frameshift: Option<FrameshiftCall>,
+    /// Full 4-state intra-repeat mutation report (`<VNTRMUT>` sibling record).
+    pub repeat_mut: RepeatMutReport,
     /// Per-class supporting fragment counts.
     pub read_counts: EvidenceCounts,
 }
@@ -487,7 +496,12 @@ pub(crate) struct LocusJob<'a> {
 impl LocusJob<'_> {
     #[must_use]
     pub(crate) fn empty_call(&self) -> LocusCall {
-        let mut call = self.finish_call(Vec::new(), (99, false), None, EvidenceCounts::default());
+        let mut call = self.finish_call(
+            Vec::new(),
+            (99, false),
+            RepeatMutReport::default(),
+            EvidenceCounts::default(),
+        );
         call.ploidy = 0;
         call
     }
@@ -497,7 +511,7 @@ impl LocusJob<'_> {
         &self,
         alleles: Vec<CalledAllele>,
         qual_flags: (u32, bool),
-        frameshift: Option<FrameshiftCall>,
+        repeat_mut: RepeatMutReport,
         read_counts: EvidenceCounts,
     ) -> LocusCall {
         let pos_1based = if self.ref_ctx.has_pad_base {
@@ -505,6 +519,7 @@ impl LocusJob<'_> {
         } else {
             1
         };
+        let frameshift = repeat_mut.top_legacy_frameshift();
         LocusCall {
             locus_id: self.locus.id.clone(),
             chrom: self.locus.chrom.clone(),
@@ -518,7 +533,11 @@ impl LocusJob<'_> {
             alleles,
             gq: qual_flags.0,
             biallelic_ridge: qual_flags.1,
+            sum_repcn_ci: None,
+            both_alleles_ge: None,
+            capture_lower_bound: false,
             frameshift,
+            repeat_mut,
             read_counts,
         }
     }

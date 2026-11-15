@@ -421,6 +421,7 @@ pub(crate) fn build_flat_locus_spec(input: FlatLocusInput<'_>) -> Result<LocusSp
         orientation_flip: false,
         patches: Vec::new(),
         paralogs: input.paralogs,
+        decoy_sequences: Vec::new(),
         motifs_ref_oriented: motifs_ref,
         primary_motif_len,
         canonical_motifs,

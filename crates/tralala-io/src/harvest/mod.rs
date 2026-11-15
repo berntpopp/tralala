@@ -4,6 +4,7 @@ pub mod bam_convert;
 pub mod fastq_bait;
 pub mod profile;
 pub mod sink;
+mod stream_rescue;
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -18,8 +19,9 @@ use crate::error::IoError;
 use crate::fasta::IndexedFasta;
 
 pub use bam_convert::{
-    bam_record_to_raw, infer_sex_from_index, infer_sex_from_index_with_status,
-    platform_hint_from_header, resolve_locus_and_context,
+    bam_record_to_raw, canonical_human_contig_id, infer_sex_from_index,
+    infer_sex_from_index_with_status, platform_hint_from_header, resolve_bam_contig_id,
+    resolve_fasta_contig_name, resolve_locus_and_context,
 };
 pub use fastq_bait::harvest_fastq_files;
 pub use profile::{BamIrrProfile, profile_bam_file, write_profile_tsv};
@@ -82,7 +84,7 @@ fn build_contig_target_spans(
     let mut by_ref: BTreeMap<usize, Vec<TargetSpan>> = BTreeMap::new();
     for (loc_idx, loc) in loci.iter().enumerate() {
         let pad = harvest_pad_bp(loc, tech_hint);
-        if let Some(ref_id) = header.contig_id(&loc.chrom) {
+        if let Some(ref_id) = resolve_bam_contig_id(header, &loc.chrom) {
             let max_len = header.contigs()[ref_id].len;
             by_ref.entry(ref_id).or_default().push(TargetSpan {
                 locus_idx: loc_idx,
@@ -93,7 +95,7 @@ fn build_contig_target_spans(
             });
         }
         for par in &loc.paralogs {
-            if let Some(p_id) = header.contig_id(&par.chrom) {
+            if let Some(p_id) = resolve_bam_contig_id(header, &par.chrom) {
                 let max_len = header.contigs()[p_id].len;
                 by_ref.entry(p_id).or_default().push(TargetSpan {
                     locus_idx: loc_idx,
@@ -221,14 +223,19 @@ fn resolve_effective_tech(tech_hint: TechMode, platform_hint: Option<TechMode>) 
     }
 }
 
-/// Harvests reads for `raw_loci` from `bam_path` (using `.bai`/`.csi` coalesced seeks when present,
-/// or falling back transparently to single-pass streaming on unindexed `BAM`s).
+/// Harvests reads for `raw_loci` from `bam_path` (supporting `-` for `stdin`, `.bai`/`.csi`
+/// coalesced seeks when indexed, or single-pass bidirectional-rescue streaming on unindexed `BAM`s).
 pub fn harvest_bam_loci(
     bam_path: &Path,
     fasta: &IndexedFasta,
     raw_loci: &[LocusSpec],
     tech_hint: TechMode,
 ) -> Result<HarvestedDataset, IoError> {
+    if bam_path == Path::new("-") {
+        let stdin = std::io::stdin();
+        let stream = BamStreamReader::new(stdin.lock())?;
+        return stream_rescue::harvest_bam_stream(stream, "stdin", fasta, raw_loci, tech_hint);
+    }
     match BamIndexedReader::open(bam_path) {
         Ok(mut reader) => {
             let platform_hint = platform_hint_from_header(reader.header());
@@ -237,7 +244,9 @@ pub fn harvest_bam_loci(
             harvest_indexed_bam(bam_path, &mut reader, prep, effective_tech, platform_hint)
         }
         Err(IoError::InvalidIndex(_)) => {
-            harvest_unindexed_bam_stream(bam_path, fasta, raw_loci, tech_hint)
+            let stream = BamStreamReader::open(bam_path)?;
+            let fallback = fallback_stem_name(bam_path);
+            stream_rescue::harvest_bam_stream(stream, &fallback, fasta, raw_loci, tech_hint)
         }
         Err(other) => Err(other),
     }
@@ -298,72 +307,6 @@ fn harvest_indexed_bam(
         ref_contexts,
         locus_reads,
         global_irr_pool,
-    })
-}
-
-fn harvest_unindexed_bam_stream(
-    bam_path: &Path,
-    fasta: &IndexedFasta,
-    raw_loci: &[LocusSpec],
-    tech_hint: TechMode,
-) -> Result<HarvestedDataset, IoError> {
-    let mut stream = BamStreamReader::open(bam_path)?;
-    let platform_hint = platform_hint_from_header(stream.header());
-    let effective_tech = resolve_effective_tech(tech_hint, platform_hint);
-    let PreparedCatalog {
-        loci,
-        ref_contexts,
-        contigs,
-    } = prepare_loci_and_contigs(raw_loci, fasta, effective_tech)?;
-    let sample_name = stream
-        .header()
-        .sample_name()
-        .map_or_else(|| fallback_stem_name(bam_path), str::to_owned);
-    let spans_by_ref = build_contig_target_spans(stream.header(), &loci, effective_tech);
-    let motif_table = compile_catalog_motif_table(&loci);
-
-    let mut locus_reads = vec![Vec::new(); loci.len()];
-    let mut seen_per_locus: Vec<FxHashSet<VirtualOffset>> = vec![FxHashSet::default(); loci.len()];
-    let mut irr_tracker = sink::PendingIrrTracker::default();
-    let mut rec = BamRecord::default();
-
-    while stream.read_record(&mut rec)? {
-        if rec.duplex_code() == Some(-1) {
-            continue;
-        }
-        let matched_locus = usize::try_from(rec.ref_id)
-            .ok()
-            .and_then(|rid| spans_by_ref.get(&rid))
-            .is_some_and(|spans| {
-                assign_record_to_overlapping_spans(
-                    &rec,
-                    spans,
-                    &loci,
-                    &mut seen_per_locus,
-                    &mut locus_reads,
-                )
-            });
-        if !matched_locus {
-            irr_tracker.ingest_bam_record(&rec, &motif_table);
-        }
-    }
-
-    let mut counts_by_motif = BTreeMap::new();
-    sink::commit_deduped_irr_candidates(irr_tracker.candidates, &mut counts_by_motif);
-
-    Ok(HarvestedDataset {
-        sample_name,
-        inferred_sex: Karyotype::Xx,
-        sex_was_fallback: true,
-        platform_hint,
-        contigs,
-        loci,
-        ref_contexts,
-        locus_reads,
-        global_irr_pool: GlobalIrrPool {
-            counts_by_motif,
-            capture_efficiency: 1.0,
-        },
     })
 }
 

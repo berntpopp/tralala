@@ -6,9 +6,7 @@ use crate::automaton::DecompScratch;
 use crate::genotype::calibrate::SampleProfile;
 use crate::genotype::fragment::{ClassifiedFragments, EnclosingFrag, reconcile_and_classify_short};
 use crate::genotype::long::genotype_long_locus;
-use crate::genotype::short::{
-    AllocatedIrrEvidence, evaluate_locus_frameshift, genotype_short_locus,
-};
+use crate::genotype::short::{AllocatedIrrEvidence, genotype_short_locus};
 use crate::genotype::short_grid::{
     ActiveBranch, materialize_short_allele, select_active_branches, stutter_probs_7,
 };
@@ -16,6 +14,7 @@ use crate::genotype::types::{
     AssayMode, EvidenceCounts, LocusCall, LocusJob, sort_coupled_alleles,
 };
 use crate::num::{f64_to_u32_clamped, logsumexp, u32_to_f64, usize_to_f64};
+use crate::repeat_mut::evaluate_short_locus_mut;
 
 const AMPLICON_LENGTH_ALPHA: f64 = 1.5e-4;
 const CHIMERA_PI: f64 = 0.02;
@@ -269,8 +268,13 @@ pub(crate) fn genotype_amplicon_locus(job: &LocusJob<'_>, profile: &SampleProfil
         ));
     }
     sort_coupled_alleles(&mut alleles);
-    let fs =
-        evaluate_locus_frameshift(job.locus, job.reads, job.ploidy, profile.assay, profile.pcr);
+    let rmut = evaluate_short_locus_mut(
+        job.locus,
+        job.reads,
+        &alleles,
+        job.ploidy,
+        (profile.assay, profile.pcr),
+    );
     let counts = EvidenceCounts {
         enclosing: u32::try_from(frags.enclosing.len()).unwrap_or(u32::MAX),
         spanning_pairs: u32::try_from(frags.spanning_pairs.len()).unwrap_or(u32::MAX),
@@ -279,5 +283,5 @@ pub(crate) fn genotype_amplicon_locus(job: &LocusJob<'_>, profile: &SampleProfil
         paired_irr: pirr_cnt,
         censored_long: 0,
     };
-    job.finish_call(alleles, (gq, false), fs, counts)
+    job.finish_call(alleles, (gq, false), rmut, counts)
 }

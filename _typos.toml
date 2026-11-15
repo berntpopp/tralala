@@ -1,3 +1,6 @@
+[files]
+extend-exclude = ["packs/**"]
+
 [default]
 extend-ignore-re = [
     "\\b[ACGTUNRYMKSWHBVDacgtun]{6,}\\b",

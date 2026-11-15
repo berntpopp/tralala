@@ -1,8 +1,9 @@
 //! End-to-end binary integration tests for `tralala call`, `profile`, and `validate-catalog`.
 
 use std::fmt::Write as _;
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 use tralala_core::rng::RngStream;
 use tralala_io::IoError;
@@ -391,6 +392,190 @@ fn cli_rejects_duplicate_locus_ids_and_warns_on_sex_auto_fallback_for_chr_x() ->
         .output()?;
     assert!(xy_out.status.success());
     assert_eq!(xy_out.stderr, b"");
+
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+fn encode_unindexed_bam_bytes(
+    contig_name: &str,
+    contig_len: u64,
+    records_in_stream_order: &[BamRecord],
+) -> Result<Vec<u8>, IoError> {
+    let contigs = vec![BamContig {
+        name: contig_name.to_owned(),
+        len: contig_len,
+    }];
+    let sam_hdr = format!(
+        "@HD\tVN:1.6\tSO:coordinate\n@RG\tID:1\tSM:STREAM_SAMPLE\n@SQ\tSN:{contig_name}\tLN:{contig_len}\n"
+    );
+    let mut hdr_bytes = Vec::new();
+    encode_bam_header(&mut hdr_bytes, &sam_hdr, &contigs)?;
+    let mut rec_bytes = Vec::new();
+    for r in records_in_stream_order {
+        encode_bam_record(&mut rec_bytes, r, &[])?;
+    }
+    let mut raw = Vec::new();
+    let _ = write_bgzf_block(&mut raw, &hdr_bytes)?;
+    let _ = write_bgzf_block(&mut raw, &rec_bytes)?;
+    raw.extend_from_slice(&BGZF_EOF_BLOCK);
+    Ok(raw)
+}
+
+fn pipe_bam_to_cli(
+    bin: &str,
+    args: &[&str],
+    bam_bytes: &[u8],
+) -> Result<std::process::Output, IoError> {
+    let mut child = Command::new(bin)
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    if let Some(mut sin) = child.stdin.take() {
+        sin.write_all(bam_bytes)?;
+    }
+    Ok(child.wait_with_output()?)
+}
+
+fn append_rescue_anchors_and_eof_mates(
+    stream_recs: &mut Vec<BamRecord>,
+    chr4: &[u8],
+    irr_seq: &[u8],
+) -> Result<(), IoError> {
+    for k in 0..8 {
+        for (prefix, second_mate_unmapped) in [("pre_rescue", false), ("post_unplaced", true)] {
+            stream_recs.push(BamRecord {
+                ref_id: 0,
+                pos0: 6_395,
+                mapq: 60,
+                flag: 0x1
+                    | (if second_mate_unmapped {
+                        0x8 | 0x40
+                    } else {
+                        0x80
+                    }),
+                next_ref_id: if second_mate_unmapped { -1 } else { 0 },
+                next_pos0: if second_mate_unmapped { -1 } else { 100 },
+                tlen: 0,
+                qname: format!("{prefix}:{k}").into_bytes(),
+                cigar: vec![CigarOp::new(CigarKind::Match, 150)?],
+                seq: chr4[6_395..6_545].to_vec(),
+                qual: vec![37_u8; 150],
+                ..BamRecord::default()
+            });
+        }
+    }
+    for k in 0..8 {
+        stream_recs.push(BamRecord {
+            ref_id: -1,
+            pos0: -1,
+            mapq: 0,
+            flag: 0x1 | 0x4 | 0x80,
+            next_ref_id: 0,
+            next_pos0: 6_395,
+            tlen: 0,
+            qname: format!("post_unplaced:{k}").into_bytes(),
+            cigar: Vec::new(),
+            seq: irr_seq.to_vec(),
+            qual: vec![37_u8; 150],
+            ..BamRecord::default()
+        });
+    }
+    Ok(())
+}
+
+fn build_expansion_stream_records(chr4: &[u8]) -> Result<Vec<BamRecord>, IoError> {
+    let mut stream_recs = Vec::new();
+    let irr_seq = b"CAG".repeat(50);
+    for k in 0..8_i32 {
+        stream_recs.push(BamRecord {
+            ref_id: 0,
+            pos0: 100 + k * 5,
+            mapq: 0,
+            flag: 0x1 | 0x40,
+            next_ref_id: 0,
+            next_pos0: 6_395,
+            tlen: 0,
+            qname: format!("pre_rescue:{k}").into_bytes(),
+            cigar: vec![CigarOp::new(CigarKind::Match, 150)?],
+            seq: irr_seq.clone(),
+            qual: vec![37_u8; 150],
+            ..BamRecord::default()
+        });
+    }
+    append_bg_calibration_pairs(&mut stream_recs, chr4, "sbg")?;
+    for k in 0..10 {
+        stream_recs.push(BamRecord {
+            ref_id: 0,
+            pos0: 6_515,
+            mapq: 60,
+            next_ref_id: -1,
+            next_pos0: -1,
+            qname: format!("norm:{k}").into_bytes(),
+            cigar: vec![CigarOp::new(CigarKind::Match, 150)?],
+            seq: chr4[6_515..6_665].to_vec(),
+            qual: vec![37_u8; 150],
+            ..BamRecord::default()
+        });
+    }
+    append_rescue_anchors_and_eof_mates(&mut stream_recs, chr4, &irr_seq)?;
+    Ok(stream_recs)
+}
+
+#[test]
+fn cli_stdin_stream_mate_rescue_and_contig_alias_resolution() -> TestResult {
+    let bin = env!("CARGO_BIN_EXE_tralala");
+    let dir = std::env::temp_dir().join(format!("tralala_cli_stdin_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+
+    let f1 = make_flank(6_545, 41);
+    let f2 = make_flank(2_500, 42);
+    let chr4 = [f1.as_slice(), &b"CAG".repeat(12), f2.as_slice()].concat();
+    // FASTA uses Ensembl contig name "4", BAM uses RefSeq "NC_000004.12", catalog uses UCSC "chr4"!
+    let fa_path = write_ref_fasta(&dir, &[("4", &chr4)])?;
+    let cat_path = dir.join("alias.trgt.bed");
+    std::fs::write(
+        &cat_path,
+        "chr4\t6545\t6581\tID=ALIAS_CAG;MOTIFS=CAG;STRUC=(CAG)n\n",
+    )?;
+
+    let stream_recs = build_expansion_stream_records(&chr4)?;
+    let bam_bytes = encode_unindexed_bam_bytes("NC_000004.12", chr4.len() as u64, &stream_recs)?;
+    let json_path = dir.join("stream.json");
+
+    let fa_s = fa_path.to_str().unwrap_or("");
+    let cat_s = cat_path.to_str().unwrap_or("");
+    let json_s = json_path.to_str().unwrap_or("");
+    let call_out = pipe_bam_to_cli(
+        bin,
+        &["call", "-r", "-", "-f", fa_s, "-c", cat_s, "--json", json_s],
+        &bam_bytes,
+    )?;
+    assert!(
+        call_out.status.success(),
+        "stdin call failed: {}",
+        String::from_utf8_lossy(&call_out.stderr)
+    );
+    let vcf_s = String::from_utf8_lossy(&call_out.stdout);
+    // VCF CHROM must match FASTA contig ("4") with symbolic anchor POS == start0 (6545)!
+    assert!(vcf_s.contains("\n4\t6545\tALIAS_CAG\t"), "VCF:\n{vcf_s}");
+
+    let json_s = std::fs::read_to_string(&json_path)?;
+    // Both 8 pre-locus mates and 8 post-locus unplaced mates rescued as AnchoredIrr, 0 leaked to PairedIrr!
+    assert!(
+        json_s.contains("\"anchored_irr\": 16") || json_s.contains("\"anchored_irr\":16"),
+        "expected 16 rescued anchored_irr mates in JSON:\n{json_s}"
+    );
+    assert!(
+        json_s.contains("\"paired_irr\": 0") || json_s.contains("\"paired_irr\":0"),
+        "rescued mates must not leak into PairedIrr:\n{json_s}"
+    );
+
+    let prof_out = pipe_bam_to_cli(bin, &["profile", "-r", "-"], &bam_bytes)?;
+    assert!(prof_out.status.success());
+    assert!(String::from_utf8_lossy(&prof_out.stdout).contains("#sample\tSTREAM_SAMPLE"));
 
     let _ = std::fs::remove_dir_all(&dir);
     Ok(())

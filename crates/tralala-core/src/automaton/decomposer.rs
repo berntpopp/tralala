@@ -50,13 +50,14 @@ fn max_branch_unit_len(branch: &ClassBranch) -> usize {
 }
 
 fn max_locus_variant_band(locus: &LocusSpec) -> usize {
-    locus
+    let cat_band = locus
         .variants
         .iter()
-        .map(|v| usize::try_from(v.net_len.unsigned_abs()).unwrap_or(0))
+        .map(|v| usize::try_from(v.net_len.unsigned_abs()).unwrap_or(0) + 1)
         .max()
-        .unwrap_or(0)
-        .min(32)
+        .unwrap_or(0);
+    let rule_band = if locus.has_repeat_mut_rules() { 12 } else { 0 };
+    cat_band.max(rule_band).min(32)
 }
 
 fn has_unresolved_ref_gap(branch: &ClassBranch) -> bool {
@@ -81,7 +82,11 @@ fn run_raw_branch_dp(
     scratch: &mut DecompScratch,
 ) -> Option<RawDpPath> {
     let motif_slots = locus.motifs_ref_oriented.len();
-    let slack = if locus.variants.is_empty() { 0.0 } else { 18.0 };
+    let slack = if locus.has_repeat_mut_rules() {
+        18.0
+    } else {
+        0.0
+    };
     let raw_view = PackSliceView {
         seq: view.seq,
         quals: view.quals,
@@ -356,4 +361,55 @@ pub fn decompose_slice(
         scratch,
     )
     .0
+}
+
+/// Evaluates all `ClassBranch`es on `locus`, also returning `UnitSpanRecord`s when `has_repeat_mut_rules()`.
+pub(crate) fn decompose_slice_with_spans(
+    locus: &LocusSpec,
+    repeat_slice_ref_plus: &[u8],
+    quals: Option<&[u8]>,
+    scratch: &mut DecompScratch,
+) -> (DecompositionResult, Vec<UnitSpanRecord>) {
+    if !locus.has_repeat_mut_rules() {
+        return (
+            decompose_slice(locus, repeat_slice_ref_plus, quals, false, scratch),
+            Vec::new(),
+        );
+    }
+    let mut local_orient = std::mem::take(&mut scratch.orient_buf);
+    let mut local_qrev = std::mem::take(&mut scratch.qual_rev_buf);
+    let (slice_pack, quals_pack) = prepare_pack_inputs(
+        locus,
+        repeat_slice_ref_plus,
+        quals,
+        &mut local_orient,
+        &mut local_qrev,
+    );
+    let view = PackSliceView {
+        seq: slice_pack,
+        quals: quals_pack,
+        min_ln_likelihood: f64::NEG_INFINITY,
+    };
+    let mut best: Option<(f64, DecompositionResult, Vec<UnitSpanRecord>)> = None;
+    for b_idx in 0..locus.branches.len() {
+        if let Some((cand, spans)) = decompose_branch_with_spans(locus, b_idx, view, false, scratch)
+        {
+            let sc =
+                PRIOR_TIE_BREAK_SCALE.mul_add(locus.branches[b_idx].ln_prior, cand.ln_likelihood);
+            if best.as_ref().is_none_or(|b| sc > b.0) {
+                best = Some((sc, cand, spans));
+            }
+        }
+    }
+    scratch.orient_buf = local_orient;
+    scratch.qual_rev_buf = local_qrev;
+    best.map_or_else(
+        || {
+            (
+                empty_decomposition(locus, repeat_slice_ref_plus.len()),
+                Vec::new(),
+            )
+        },
+        |(_, res, spans)| (res, spans),
+    )
 }

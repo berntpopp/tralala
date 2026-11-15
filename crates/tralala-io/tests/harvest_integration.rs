@@ -318,7 +318,7 @@ fn indexed_and_stream_bam_harvest_rescues_remote_sink_mates_and_unplaced_irrs() 
 
     std::fs::remove_file(dir.join("sample.bam.bai"))?;
     let ds_stream = harvest_bam_loci(&bam_path, &fasta, &specs, TechMode::ShortRead)?;
-    assert_eq!(ds_stream.locus_reads[0].len(), 1);
+    assert_eq!(ds_stream.locus_reads[0].len(), 2);
     assert_eq!(
         ds_stream.global_irr_pool.counts_by_motif.get(&cag_canon),
         Some(&2)

@@ -8,6 +8,10 @@ use serde::Serialize;
 use crate::automaton::FrameshiftCall;
 use crate::error::CoreError;
 use crate::genotype::{CalledAllele, EvidenceCounts, LocusCall, sort_coupled_alleles};
+use crate::repeat_mut::RepeatMutReport;
+use crate::vcf_mut::{
+    VCF_MUT_META, append_ridge_info, build_tr_filter, format_tsv_vmut, write_sibling_vntrmut,
+};
 
 const VCF_FORMAT_KEYS: &str = "GT:AL:MC:REPCN:REPCI:GQ:AP:SOM_SD:METH:FS";
 
@@ -105,7 +109,7 @@ fn write_vcf_meta_definitions<W: Write>(writer: &mut W) -> Result<(), CoreError>
         "##FORMAT=<ID=METH,Number=.,Type=Float,Description=\"Mean haplotype CpG methylation\">",
         "##FORMAT=<ID=FS,Number=1,Type=String,Description=\"Frameshift variant|mut|wt counts\">",
     ];
-    for line in META {
+    for line in META.iter().chain(VCF_MUT_META.iter()) {
         writeln!(writer, "{line}").map_err(|e| io_to_core(&e))?;
     }
     Ok(())
@@ -195,6 +199,7 @@ fn build_info_field(call: &LocusCall, alleles: &[CalledAllele]) -> String {
     if call.biallelic_ridge {
         info.push_str(";BIALLELIC_RIDGE");
     }
+    append_ridge_info(call, &mut info);
     if let Some(fs) = &call.frameshift {
         info.push_str(";FS_VAR=");
         info.push_str(&sanitize_fs_token(&fs.variant_name));
@@ -316,14 +321,16 @@ pub fn write_vcf<W: Write>(
         let mut sorted_alleles = call.alleles.clone();
         sort_coupled_alleles(&mut sorted_alleles);
         let (alt_col, gt) = build_alleles_and_gt(call, &sorted_alleles);
+        let flt_col = build_tr_filter(call);
         let info = build_info_field(call, &sorted_alleles);
         let sample = build_sample_field(call, &sorted_alleles, &gt);
         writeln!(
             writer,
-            "{}\t{}\t{id_col}\t{ref_col}\t{alt_col}\t.\tPASS\t{info}\t{VCF_FORMAT_KEYS}\t{sample}",
+            "{}\t{}\t{id_col}\t{ref_col}\t{alt_col}\t.\t{flt_col}\t{info}\t{VCF_FORMAT_KEYS}\t{sample}",
             call.chrom, call.pos_1based
         )
         .map_err(|e| io_to_core(&e))?;
+        write_sibling_vntrmut(writer, call, &id_col)?;
     }
     Ok(())
 }
@@ -354,8 +361,12 @@ struct JsonLocusView<'a> {
     ploidy: usize,
     gq: u32,
     biallelic_ridge: bool,
+    sum_repcn_ci: Option<(u32, u32, u32)>,
+    both_alleles_ge: Option<u32>,
+    capture_lower_bound: bool,
     alleles: Vec<JsonAlleleView<'a>>,
     frameshift: &'a Option<FrameshiftCall>,
+    repeat_mut: &'a RepeatMutReport,
     read_counts: EvidenceCounts,
 }
 
@@ -411,8 +422,12 @@ pub fn write_json_report_with_contigs<W: Write>(
             ploidy: c.ploidy,
             gq: c.gq,
             biallelic_ridge: c.biallelic_ridge,
+            sum_repcn_ci: c.sum_repcn_ci,
+            both_alleles_ge: c.both_alleles_ge,
+            capture_lower_bound: c.capture_lower_bound,
             alleles,
             frameshift: &c.frameshift,
+            repeat_mut: &c.repeat_mut,
             read_counts: c.read_counts,
         });
     }
@@ -435,7 +450,7 @@ pub fn write_json_report<W: Write>(
     write_json_report_with_contigs(writer, sample_name, &[], calls)
 }
 
-const TSV_HEADER: &str = "sample\tlocus\tchrom\tpos\tend\tmotifs\tploidy\tgt\trepcn\trepci\tal_bp\tmc\tclass\tgq\tridge\tfs\tenclosing\tspanning\tanchored_irr\tpaired_irr\tcensored_long";
+const TSV_HEADER: &str = "sample\tlocus\tchrom\tpos\tend\tmotifs\tploidy\tgt\trepcn\trepci\tal_bp\tmc\tclass\tgq\tridge\tfs\tenclosing\tspanning\tanchored_irr\tpaired_irr\tcensored_long\tvmut_status\tvmut";
 
 /// Writes a deterministic per-locus summary `TSV` table into `writer`.
 pub fn write_tsv_report<W: Write>(
@@ -461,11 +476,12 @@ pub fn write_tsv_report<W: Write>(
         sort_coupled_alleles(&mut alleles);
         let (_, gt, copy_str, ci_str, al_bp, mc, classes) = format_tsv_alleles(call, &alleles);
         let fs = format_sanitized_fs(call.frameshift.as_ref());
+        let (vmut_st, vmut_str) = format_tsv_vmut(&call.repeat_mut);
         let rc = &call.read_counts;
         let id_col = sanitize_vcf_token(&call.locus_id);
         writeln!(
             writer,
-            "{sample_name}\t{id_col}\t{}\t{}\t{}\t{motifs}\t{}\t{gt}\t{copy_str}\t{ci_str}\t{al_bp}\t{mc}\t{classes}\t{}\t{}\t{fs}\t{}\t{}\t{}\t{}\t{}",
+            "{sample_name}\t{id_col}\t{}\t{}\t{}\t{motifs}\t{}\t{gt}\t{copy_str}\t{ci_str}\t{al_bp}\t{mc}\t{classes}\t{}\t{}\t{fs}\t{}\t{}\t{}\t{}\t{}\t{vmut_st}\t{vmut_str}",
             call.chrom,
             call.pos_1based,
             call.end_1based,

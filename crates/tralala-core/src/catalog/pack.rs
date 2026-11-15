@@ -145,9 +145,43 @@ fn build_motifs_and_unit_map(pack: &RawPack, flip: bool) -> Result<UnitMapBundle
     Ok((unit_seqs, unit_motif_idx, motifs_ref))
 }
 
+fn is_rule_pathogenic_frameshift(
+    segment: &str,
+    net_len: i32,
+    clinical_class: Option<crate::catalog::types::ClinicalClass>,
+    rules: &[VariantRule],
+) -> bool {
+    if net_len == 0 {
+        return false;
+    }
+    if let Some(cls) = clinical_class {
+        return cls.is_pathogenic();
+    }
+    if !rules.is_empty() {
+        let mod3 = u8::try_from(net_len.rem_euclid(3)).unwrap_or(0);
+        return rules.iter().any(|r| {
+            r.segment == segment
+                && r.clinical_class.is_pathogenic()
+                && r.net_len_mod3.is_none_or(|m| m == mod3)
+        });
+    }
+    net_len.rem_euclid(3) != 0
+}
+
 fn compile_variants(
     pack: &RawPack,
 ) -> Result<(Vec<IntraUnitVariant>, Vec<VariantRule>), CoreError> {
+    let mut rules = Vec::with_capacity(pack.variant_rules.len());
+    for rr in &pack.variant_rules {
+        rules.push(VariantRule {
+            id: rr.id.clone(),
+            segment: rr.segment.clone(),
+            net_len_mod3: rr.net_len_mod3,
+            allowed_indices: rr.allowed_indices.clone(),
+            clinical_class: parse_clinical_class(&rr.class)?,
+        });
+    }
+
     let mut variants = Vec::with_capacity(pack.variants.len());
     for (vid, rv) in &pack.variants {
         let mut edits = Vec::with_capacity(rv.edits.len());
@@ -165,7 +199,8 @@ fn compile_variants(
         }
         let clinical_class = rv.class.as_deref().map(parse_clinical_class).transpose()?;
         let net_len = rv.net_len.unwrap_or(computed_delta);
-        let is_frameshift = net_len.rem_euclid(3) != 0 && !vid.contains("benign");
+        let is_frameshift =
+            is_rule_pathogenic_frameshift(&rv.segment, net_len, clinical_class, &rules);
         variants.push(IntraUnitVariant {
             id: vid.clone(),
             segment: rv.segment.clone(),
@@ -177,17 +212,6 @@ fn compile_variants(
             clinical_class,
             strict: rv.strict,
             is_frameshift,
-        });
-    }
-
-    let mut rules = Vec::with_capacity(pack.variant_rules.len());
-    for rr in &pack.variant_rules {
-        rules.push(VariantRule {
-            id: rr.id.clone(),
-            segment: rr.segment.clone(),
-            net_len_mod3: rr.net_len_mod3,
-            allowed_indices: rr.allowed_indices.clone(),
-            clinical_class: parse_clinical_class(&rr.class)?,
         });
     }
     Ok((variants, rules))
@@ -349,6 +373,12 @@ pub fn load_pack_json_with_ref(
     let branches = compile_all_branches(&ctx)?;
     let (variants, variant_rules) = compile_variants(&pack)?;
     let (patches, paralogs) = build_patches_and_paralogs(&pack, build)?;
+    let decoy_sequences = pack
+        .decoy_sequences
+        .iter()
+        .enumerate()
+        .map(|(i, s)| validate_acgt(&format!("decoy_sequences[{i}]"), s))
+        .collect::<Result<Vec<_>, _>>()?;
     let canonical_motifs = collect_canonical_motifs(&motifs_ref_oriented);
     let primary_motif_len = infer_primary_motif_len(&motifs_ref_oriented);
     let struc_summary = build_struc_summary(&branches[0], orientation_flip);
@@ -363,6 +393,7 @@ pub fn load_pack_json_with_ref(
         orientation_flip,
         patches,
         paralogs,
+        decoy_sequences,
         motifs_ref_oriented,
         primary_motif_len,
         canonical_motifs,
