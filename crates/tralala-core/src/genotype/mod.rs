@@ -18,7 +18,7 @@ use rayon::prelude::*;
 pub use calibrate::SampleProfile;
 pub use types::{
     AssayMode, CalledAllele, EvidenceCounts, GenotypeConfig, GlobalIrrPool, LocusCall,
-    LocusRefContext, PcrMode, RawReadRecord, TechMode, sort_coupled_alleles,
+    LocusRefContext, PcrMode, RawReadRecord, TechMode, UnitSpread, sort_coupled_alleles,
 };
 
 use crate::automaton::DecompScratch;
