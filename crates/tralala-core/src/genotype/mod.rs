@@ -321,6 +321,31 @@ pub fn deconvolve_global_irr_pool(
 }
 
 type Allocs = Vec<BTreeMap<Vec<u8>, u32>>;
+
+/// One refine pass over every locus holding a shared motif; the others keep their whole share
+/// whatever their weight, so they are skipped.
+fn refine_shared_weights(
+    inputs: &[LocusHarvestInput<'_>],
+    cfg: &GenotypeConfig,
+    (allocs, eta): (&Allocs, f64),
+    weights: &[BTreeMap<Vec<u8>, f64>],
+    (preps, shared): (&[Option<ShortPrep>], &BTreeSet<&Vec<u8>>),
+) -> Vec<BTreeMap<Vec<u8>, f64>> {
+    inputs
+        .par_iter()
+        .zip(allocs)
+        .zip(weights)
+        .zip(preps)
+        .map(|(((&inp, alloc), wmap), prep)| {
+            if wmap.keys().any(|m| shared.contains(m)) {
+                refine_shared_locus_weight(inp, cfg, (alloc, eta), wmap.clone(), prep.as_ref())
+            } else {
+                wmap.clone()
+            }
+        })
+        .collect()
+}
+
 type Pass1 = (
     Vec<BTreeMap<Vec<u8>, f64>>,
     (Vec<(LocalPairs, f64)>, Vec<Option<ShortPrep>>),
@@ -353,23 +378,20 @@ fn deconvolve_with_preps(
         .keys()
         .filter(|m| weights.iter().filter(|w| w.contains_key(*m)).count() >= 2)
         .collect();
-    if !shared.is_empty() {
-        // A locus holding no shared motif keeps its whole share whatever its weight: skip it.
-        let eta = pool.capture_efficiency.clamp(0.05, 1.0);
-        let refined_weights: Vec<BTreeMap<Vec<u8>, f64>> = inputs
-            .par_iter()
-            .zip(&allocs)
-            .zip(weights)
-            .zip(&preps)
-            .map(|(((&inp, alloc), wmap), prep)| {
-                if wmap.keys().any(|m| shared.contains(m)) {
-                    refine_shared_locus_weight(inp, cfg, (alloc, eta), wmap, prep.as_ref())
-                } else {
-                    wmap
-                }
-            })
-            .collect();
-        allocs = partition_pool_by_weights(pool, &refined_weights);
+    if shared.is_empty() {
+        return (allocs, preps);
+    }
+    // One refine step stops far from the fixed point when anchored IRRs saturate (GLS 300 vs
+    // TCF4 90 both weigh alike in pass 1): iterate call -> expected pure pairs -> split.
+    let eta = pool.capture_efficiency.clamp(0.05, 1.0);
+    let mut weights = weights;
+    for _ in 0..cfg.short_model.shared_pool_max_iters {
+        weights = refine_shared_weights(inputs, cfg, (&allocs, eta), &weights, (&preps, &shared));
+        let next = partition_pool_by_weights(pool, &weights);
+        if next == allocs {
+            break;
+        }
+        allocs = next;
     }
     (allocs, preps)
 }
