@@ -309,3 +309,4 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
   - lrx amplicon very_long far undercalls are long-allele dropouts: 9–17/500 reads span the long allele under the sim's (unfitted) PCR length bias, and a fraction-based support filter drops them → WS-LR-3 bug B; the sim will fit alpha before amplicon very_long gates.
   - Sim harness audit: 8 fixes in review (gate 2 PASS on zero compared cells, cas9 missing count, silent no-calls, male chrX truth, ...); an HG002 rescore follows.
   - C2C queued vs R29 = 2b4710d.
+- 2026-11-16: merged WS-LR-2 (577d05a) after review (ship): the far-reprobe 12-mer guard scans from the corrected boundary (FXN 16-A left flank); separated-stretch fallback on the 30 bp piece tail (C9). lrfd left-flank FXN/C9 HiFi+ONT exact; PureTarget, runlr and fullrun unchanged. Noted: whole separated pieces > 64 bp can never match the 64-bp Myers probe (pre-existing; the tail is then the only path).
