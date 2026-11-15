@@ -11,6 +11,7 @@ pub(crate) mod long_phase;
 mod mate_merge;
 pub mod short;
 mod short_grid;
+mod short_rates;
 pub mod types;
 mod unit_kmers;
 
