@@ -103,3 +103,4 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
   - EH-only rows left: DM2, SCA17, SCA8 (per-segment loci, iter-005 plan).
   - Both callers wrong: C9 ×3, SCA27B ×3, SCA3, PRNP, TBC1D7, JBS, SCA10, EIF4A3; XYLT1 is no-call.
   - So intermediate ≥ .80 likely needs the per-segment likelihood work or new near-read-length evidence (e.g. short-anchor enclosing reads with exact 5–9 bp flanks on both sides).
+- 2026-11-15: ponytail review of 5bdfe70..4bf438e (independent agent): ship. Fixed: split loci reported per-tract evidence counts summed, so a read enclosing several tracts counted twice in the VCF depth fields; now the per-field max (VCF count fields only, calls unchanged). Note: 01d306c (shared posterior solver) is OUTPUT-CHANGING for amplicon diploids: pairs scoring within 1e-6 now take the smallest repeat-count gap (the short path already did).
