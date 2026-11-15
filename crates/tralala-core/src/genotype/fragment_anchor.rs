@@ -49,14 +49,25 @@ fn short_terminal_anchor(
     is_left: bool,
 ) -> Option<(usize, usize)> {
     let max_k = flank.len().min(FLANK_PROBE_BP - 1).min(seq.len());
-    let mut best: Option<(usize, usize, usize)> = None;
-    for k in (MIN_RESCUE_ANCHOR_BP..=max_k).rev() {
-        let (q_slice, f_slice, pos) = if is_left {
+    let pieces = |k: usize| {
+        if is_left {
             (&seq[..k], &flank[flank.len() - k..], k)
         } else {
             let rs = seq.len() - k;
             (&seq[rs..], &flank[..k], rs)
-        };
+        }
+    };
+    // One exact k places the junction even in a near-periodic flank (SCA7 CCGCCGCCTCCG); a
+    // truly periodic one (FRDA poly-A) matches at several k.
+    let exact_ks = (MIN_RESCUE_ANCHOR_BP..=max_k)
+        .filter(|&k| {
+            let (q, f, _) = pieces(k);
+            hamming_mismatches(q, f) == 0
+        })
+        .count();
+    let mut best: Option<(usize, usize, usize)> = None;
+    for k in (MIN_RESCUE_ANCHOR_BP..=max_k).rev() {
+        let (q_slice, f_slice, pos) = pieces(k);
         let mism = hamming_mismatches(q_slice, f_slice);
         #[expect(clippy::integer_division, reason = "1 mismatch per 12 bp tolerance")]
         if mism <= k / 12
@@ -73,7 +84,7 @@ fn short_terminal_anchor(
                     read.end0 > 0
                         && (read.end0 - (i64::try_from(locus.end).unwrap_or(0) + k_i64)).abs() <= 4
                 };
-            if coord_ok || is_non_periodic_flank(f_slice) {
+            if coord_ok || is_non_periodic_flank(f_slice) || (mism == 0 && exact_ks == 1) {
                 best = Some((mism, pos, k));
             }
         }
