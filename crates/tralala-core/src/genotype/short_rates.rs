@@ -36,12 +36,6 @@ pub(super) fn enclosing_point_rate(
         (f.best_decomp.repcn, 1e-6)
     };
 
-    // Mixed unit lengths: equal unit counts can be different lengths (FAME8 96/102 bp).
-    let obs_c = if branch.has_mixed_unit_lengths() {
-        branch.repcn_for_bp(u32::try_from(f.repeat_seq.len()).unwrap_or(u32::MAX))
-    } else {
-        obs_c
-    };
     let delta = i64::from(obs_c) - i64::from(repcn);
     let stutter = if (-3..=3).contains(&delta) {
         let probs = stutter_probs_7(repcn, branch.min_counted_units, profile.pcr);

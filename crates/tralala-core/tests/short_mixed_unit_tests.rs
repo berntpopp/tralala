@@ -127,26 +127,22 @@ fn mixed_unit_branch_calls_reference_homozygote_without_spurious_long_allele() -
     Ok(())
 }
 
-/// FAME8 reseq2: 96 and 102 bp alleles both decompose to 21 mixed units, so enclosing reads
-/// keyed on unit count could not tell them apart (called 102/102). Here 16 TAAAA + 4 TAA
-/// (92 bp) and 20 TAAAA (100 bp) are both 20 units; the call must resolve the two lengths.
+/// Gate-4 FAME8 (error-free, pack mode): alleles 1 TA apart (93/95 bp, 20/21 units) collapsed
+/// to a homozygote when enclosing reads were counted by bp on the 5 bp grid (d1780e0, reverted:
+/// one count-to-bp map cannot hold both equal-count/different-bp and close-bp/different-count). Here 19 TAAAA
+/// (95 bp, 19 units) vs 18 TAAAA + 2 TAA (96 bp, 20 units): the counts must stay distinct.
 #[test]
-fn mixed_unit_enclosing_reads_resolve_alleles_by_length() -> TestResult {
-    let short = [UNIT.repeat(16), b"TAA".repeat(4)].concat();
-    let long = UNIT.repeat(20);
+fn mixed_unit_alleles_one_unit_apart_but_close_in_bp_stay_het() -> TestResult {
+    let a = UNIT.repeat(19);
+    let b = [UNIT.repeat(18), b"TAA".repeat(2)].concat();
     let mut misses = Vec::new();
     for seed in [3_u64, 17, 41, 77] {
-        let mut bp: Vec<u32> = call_bodies((&short, &long), seed)?
-            .iter()
-            .map(|a| a.1)
-            .collect();
-        bp.sort_unstable();
-        // 92 and 100 differ by 8 bp on a 5 bp grid: within half a step each, and distinct.
-        let near = |got: Option<&u32>, want: u32| got.is_some_and(|&b| b.abs_diff(want) <= 3);
-        if !(near(bp.first(), 92) && near(bp.last(), 100) && bp[1] >= bp[0] + 5) {
-            misses.push(format!("seed {seed}: {bp:?}"));
+        let mut cn: Vec<u32> = call_bodies((&a, &b), seed)?.iter().map(|x| x.0).collect();
+        cn.sort_unstable();
+        if cn.first() == cn.last() {
+            misses.push(format!("seed {seed}: {cn:?}"));
         }
     }
-    assert!(misses.is_empty(), "length misses: {misses:?}");
+    assert!(misses.is_empty(), "collapsed: {misses:?}");
     Ok(())
 }
