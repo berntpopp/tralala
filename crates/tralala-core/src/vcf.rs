@@ -98,7 +98,7 @@ fn write_vcf_meta_definitions<W: Write>(writer: &mut W) -> Result<(), CoreError>
         "##INFO=<ID=CLASS,Number=.,Type=String,Description=\"Structural branch ID per allele\">",
         "##INFO=<ID=BIALLELIC_RIDGE,Number=0,Type=Flag,Description=\"Supra-fragment sum ridge\">",
         "##INFO=<ID=STR_BAND,Number=.,Type=String,Description=\"Clinical band per allele in CLASS order (pack loci only)\">",
-        "##INFO=<ID=STR_ZYG,Number=1,Type=String,Description=\"Clinical status: affected, carrier, unaffected or indeterminate (pack loci only)\">",
+        "##INFO=<ID=STR_ZYG,Number=1,Type=String,Description=\"Clinical status: affected, at_risk (rule met only with reduced-penetrance alleles), carrier, unaffected or indeterminate (pack loci only)\">",
         "##INFO=<ID=STR_FLAGS,Number=.,Type=String,Description=\"Clinical flags (CLASS_UNRESOLVED: allele class not seen, worst plausible band reported)\">",
         "##INFO=<ID=SUMMED_MOTIFS,Number=0,Type=Flag,Description=\"Multi-motif catalog line without a pack; REPCN sums all motifs\">",
         "##INFO=<ID=FS_VAR,Number=1,Type=String,Description=\"Detected VNTR frameshift variant\">",
