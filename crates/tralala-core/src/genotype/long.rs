@@ -15,7 +15,7 @@ use crate::genotype::long_phase::{
     tech_unit_sd,
 };
 use crate::genotype::types::{
-    CalledAllele, EvidenceCounts, LocusCall, LocusJob, RawReadRecord, TechMode,
+    CalledAllele, EvidenceCounts, LocusCall, LocusJob, RawReadRecord, TechMode, UnitSpread,
     sort_coupled_alleles,
 };
 use crate::num::{
@@ -50,8 +50,7 @@ fn try_extract_censored_obs(
     };
     let qs = t_qual.filter(|q| q.len() == t_seq.len());
     let dec = decompose_slice(locus, t_seq, qs, true, scratch);
-    let irr_ok = best_irr_motif_purity(t_seq, locus).is_some_and(|(_, p)| p >= 0.78);
-    if dec.purity < 0.72 && !irr_ok {
+    if !is_repeat_like(dec.purity, t_seq, locus) {
         return None;
     }
     let raw_u =
@@ -62,6 +61,11 @@ fn try_extract_censored_obs(
         branch_id: dec.branch_id,
         cpg_meth: read.cpg_meth,
     })
+}
+
+/// Grammar purity >= 0.72 or an `IRR`-like motif purity >= 0.78.
+fn is_repeat_like(decomp_purity: f64, slice: &[u8], locus: &LocusSpec) -> bool {
+    decomp_purity >= 0.72 || best_irr_motif_purity(slice, locus).is_some_and(|(_, p)| p >= 0.78)
 }
 
 fn extract_long_observations(
@@ -98,6 +102,10 @@ fn extract_long_observations(
             };
             let (decomp, unit_spans) =
                 decompose_slice_with_spans(job.locus, &rep_seq, Some(&rep_qual), scratch);
+            // Short slices (contractions) carry too few units to judge purity.
+            if rep_seq.len() >= 30 && !is_repeat_like(decomp.purity, &rep_seq, job.locus) {
+                continue;
+            }
             spanning.push(SpanningLongObs {
                 read_idx: r_idx,
                 repeat_seq: rep_seq,
@@ -192,14 +200,12 @@ fn debiased_germline_units_and_ci(
     for c in lo_cand..=hi_cand {
         let exp_u = ((1.0 + beta_hat) * u32_to_f64(c)).max(0.0);
         let sd = tech_unit_sd(u32_to_f64(c), tech).hypot(som_sd);
-        let sd_lo = 1.45 * sd;
-        let sd_hi = 0.85 * sd;
-        let norm_ln = -f64::midpoint(sd_lo, sd_hi).ln();
+        // Symmetric around the beta-scaled count; the split normal (1.45/0.85 sd) let a
+        // longer mean absorb shorter reads (+1 bias, 1-unit hets collapsed; arm L1a).
+        let norm_ln = -sd.ln();
         let mut ll = 0.0_f64;
         for &obs_u in slice {
-            let diff = u32_to_f64(obs_u) - exp_u;
-            let scale = if diff < 0.0 { sd_lo } else { sd_hi };
-            let z = (diff / scale).abs().min(6.0);
+            let z = ((u32_to_f64(obs_u) - exp_u) / sd).abs().min(6.0);
             ll += norm_ln - 0.5 * z * z;
         }
         if lls.is_empty() || ll > lls[best_i] {
@@ -265,6 +271,7 @@ fn try_cluster_consensus(
         purity: Some(dec.purity),
         somatic_sd: None,
         cpg_meth: None,
+        spread: None,
     })
 }
 
@@ -279,7 +286,7 @@ fn call_spanning_cluster(
     units_sorted.sort_unstable();
 
     let som_sd = estimate_somatic_sd(&units_sorted, tech);
-    let (target_u, ci) = if som_sd >= 2.8 && cluster.len() >= 8 {
+    let (target_u, ci) = if som_sd >= 2.8 && cluster.len() >= 4 {
         let lower_med = units_sorted[(units_sorted.len() - 1) >> 1];
         let half_ci =
             f64_to_u32_clamped((2.0 * som_sd / usize_to_f64(cluster.len()).sqrt()).ceil()).max(1);
@@ -305,6 +312,7 @@ fn call_spanning_cluster(
     {
         allele.somatic_sd = som_opt;
         allele.cpg_meth = cpg_meth;
+        allele.spread = UnitSpread::from_sorted(&units_sorted);
         return allele;
     }
 
@@ -324,6 +332,7 @@ fn call_spanning_cluster(
         purity: Some(medoid.decomp.purity),
         somatic_sd: som_opt,
         cpg_meth,
+        spread: UnitSpread::from_sorted(&units_sorted),
     }
 }
 
@@ -386,7 +395,14 @@ fn rescue_censored_allele(
         purity: None,
         somatic_sd: None,
         cpg_meth,
+        spread: None,
     }
+}
+
+/// Germline allele support floor: max(2, 1% of spanning reads), capped at 10 so deep targeted
+/// data keeps small clusters (design §4.6.2, TRGT-style).
+fn min_allele_support(n_spanning: usize) -> usize {
+    n_spanning.div_ceil(100).clamp(2, 10)
 }
 
 fn solve_polyploid_long(
@@ -408,15 +424,32 @@ fn solve_polyploid_long(
                 c1.push(o);
             }
         }
-        if !c0.is_empty() && !c1.is_empty() {
+        // Clusters under the support floor fold into the other allele via the all-reads path.
+        let floor = min_allele_support(spanning.len());
+        if c0.len() >= floor && c1.len() >= floor {
             let a0 = call_spanning_cluster(&c0, job.locus, beta_hat, profile.tech, &mut scratch);
             let a1 = call_spanning_cluster(&c1, job.locus, beta_hat, profile.tech, &mut scratch);
-            let mut out = vec![a0, a1];
+            let (major, minor) = if c1.len() > c0.len() {
+                (a1, a0)
+            } else {
+                (a0, a1)
+            };
+            let longer = if minor.repcn > major.repcn {
+                &minor
+            } else {
+                &major
+            };
+            // Censored reads past both spanning alleles need an allele neither explains (issue
+            // #20); the minor cluster (stutter, PCR-favoured short product) yields to it.
+            let (mut out, gq) = if censored_expansion_supported(censored, longer, spanning.len()) {
+                let a_exp = rescue_censored_allele(censored, job.locus, profile, job.ploidy);
+                (vec![major, a_exp], 55)
+            } else {
+                (vec![major, minor], phase.gq)
+            };
             if job.ploidy == 3 {
-                let dom_idx = usize::from(c1.len() > c0.len());
-                out.push(out[dom_idx].clone());
+                out.push(out[0].clone());
             }
-            let gq = phase.gq;
             return (out, gq, phase);
         }
     }
@@ -494,6 +527,7 @@ fn no_spanning_fallback(
         purity: None,
         somatic_sd: None,
         cpg_meth: None,
+        spread: None,
     };
     (vec![a; job.ploidy], 0)
 }
@@ -556,6 +590,9 @@ pub(crate) fn genotype_long_locus(job: &LocusJob<'_>, profile: &SampleProfile) -
         }
     }
     sort_coupled_alleles(&mut alleles);
+    let gq = gq.min(size_gq(
+        alleles.iter().map(|a| a.ci_hi.saturating_sub(a.ci_lo)),
+    ));
 
     let mean_u = if alleles.is_empty() {
         30.0
@@ -582,36 +619,18 @@ pub(crate) fn genotype_long_locus(job: &LocusJob<'_>, profile: &SampleProfile) -
     job.finish_call(alleles, (gq, false), repeat_mut, counts)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn stride_keep_retains_exactly_cap_deterministically() {
-        let pick = |total: usize, cap: usize| -> Vec<usize> {
-            (0..total).filter(|&i| stride_keep(i, total, cap)).collect()
-        };
-        assert_eq!(pick(1_200, 500).len(), 500);
-        assert_eq!(pick(1_200, 500), pick(1_200, 500));
-        assert_eq!(pick(7, 3), vec![2, 4, 6]);
-        assert_eq!(pick(10, 0).len(), 10);
-        assert_eq!(pick(10, 20).len(), 10);
-    }
-
-    #[test]
-    fn thin_long_reads_keeps_whole_qname_groups() {
-        let rec = |q: &str| RawReadRecord {
-            qname: q.as_bytes().to_vec(),
-            ..RawReadRecord::default()
-        };
-        let reads: Vec<_> = ["a", "a", "b", "c", "c", "d"].map(rec).into();
-        assert!(thin_long_reads(&reads, 0).is_none());
-        assert!(thin_long_reads(&reads, 4).is_none());
-        let Some((kept, ratio)) = thin_long_reads(&reads, 2) else {
-            unreachable!("4 qnames > cap 2");
-        };
-        let names: Vec<&[u8]> = kept.iter().map(|r| r.qname.as_slice()).collect();
-        assert_eq!(names, vec![b"b".as_slice(), b"d"]);
-        assert!((ratio - 0.5).abs() < 1e-12);
+/// Genotype quality from size uncertainty: phred of the wrong-genotype share for the widest
+/// allele 95% CI, fit on iter-003 ONT wgs (n=500; sim HiFi is biased, ONT matches real):
+/// width 0 → .03, 1–5 → ~.07, 6 → .53, ≥7 → ~.85 (arm L6). Caps the BIC phasing margin.
+fn size_gq(ci_widths: impl IntoIterator<Item = u32>) -> u32 {
+    match ci_widths.into_iter().max().unwrap_or(0) {
+        0 => 15,
+        1..=5 => 11,
+        6 => 3,
+        _ => 1,
     }
 }
+
+#[cfg(test)]
+#[path = "long_tests.rs"]
+mod tests;

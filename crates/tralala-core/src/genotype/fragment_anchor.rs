@@ -415,20 +415,28 @@ fn select_anchor_search_slice<'a>(
     }
 }
 
+/// An overflow flank sits past the projected window only if the repeat runs on to it, so the gap
+/// between window edge and hit must be repeat (else a paralogous flank copy, issue #17).
 fn rescue_overflow_flank(
     seq: &[u8],
     mut st: AnchorState,
     win: (usize, usize),
     probes: (&[u8], &[u8]),
-    max_err: f64,
+    (max_err, locus): (f64, &LocusSpec),
 ) -> AnchorState {
+    let gap_is_repeat = |gap: &[u8]| {
+        gap.len() < FLANK_PROBE_BP
+            || best_irr_motif_purity(gap, locus).is_some_and(|(_, p)| p >= 0.78)
+    };
     let we = win.0 + win.1;
     if let (Some(le), None) = (st.0, st.1)
         && we < seq.len()
     {
         let off = we.saturating_sub(FLANK_PROBE_BP).max(le);
         let hit = locate_flank_anchors(&seq[off..], &[], probes.1, max_err);
-        if let (Some(rs), Some(rh)) = (hit.right_start, hit.right) {
+        if let (Some(rs), Some(rh)) = (hit.right_start, hit.right)
+            && gap_is_repeat(&seq[we.min(off + rs)..off + rs])
+        {
             (st.1, st.3) = (Some(off + rs), rh.end_exclusive() - rh.start_pos);
         }
     } else if let (None, Some(rs)) = (st.0, st.1)
@@ -436,7 +444,9 @@ fn rescue_overflow_flank(
     {
         let lim = (win.0 + FLANK_PROBE_BP).min(rs);
         let hit = locate_flank_anchors(&seq[..lim], probes.0, &[], max_err);
-        if let (Some(le), Some(lh)) = (hit.left_end, hit.left) {
+        if let (Some(le), Some(lh)) = (hit.left_end, hit.left)
+            && gap_is_repeat(&seq[le.min(win.0)..win.0])
+        {
             (st.0, st.2) = (Some(le), lh.end_exclusive() - lh.start_pos);
         }
     }
@@ -463,7 +473,13 @@ fn anchor_single_orientation(
         anchors.right.map_or(0, |h| h.end_exclusive() - h.start_pos),
     );
     if !search_slice.is_empty() {
-        state = rescue_overflow_flank(seq, state, (sub_off, search_slice.len()), (lp, rp), max_err);
+        state = rescue_overflow_flank(
+            seq,
+            state,
+            (sub_off, search_slice.len()),
+            (lp, rp),
+            (max_err, locus),
+        );
     }
 
     if (state.0.is_none() || state.1.is_none()) && !search_slice.is_empty() {
