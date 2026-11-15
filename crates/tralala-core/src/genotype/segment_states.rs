@@ -244,11 +244,13 @@ fn votes(e: &EnclosingFrag, b_idx: usize, n: usize, p: &ShortModelParams) -> boo
 }
 
 /// `(total, segment vector, length bp)` grid states of an eligible branch; `None` keeps 1-D.
+/// `grid`: totals near the coarse MAP, the coarse MAP totals the states must cover (else an
+/// expanded segment no read completes would be unrepresentable), and the fine 1-D totals.
 pub(crate) fn branch_segment_states(
     locus: &LocusSpec,
     branch: &ActiveBranch,
     frags: &ClassifiedFragments,
-    totals: &[u32],
+    (totals, map_c, fine): (&[u32], &[u32], &[u32]),
     p: &ShortModelParams,
 ) -> Option<Vec<(u32, Vec<u32>, u32)>> {
     let b_idx = branch.branch_idx?;
@@ -269,15 +271,64 @@ pub(crate) fn branch_segment_states(
         return None;
     }
     let states = candidate_states(&ev, &cb.counted_mask, totals, p)?;
-    Some(
-        states
-            .into_iter()
-            .map(|(c, s)| {
-                let len = state_len_bp(&cb.segments, &s);
-                (c, s, len)
-            })
-            .collect(),
-    )
+    let mut out: Vec<(u32, Vec<u32>, u32)> = states
+        .into_iter()
+        .map(|(c, s)| {
+            let len = state_len_bp(&cb.segments, &s);
+            (c, s, len)
+        })
+        .collect();
+    let tol = (p.segment_cluster_radius, p.segment_cover_frac);
+    if out.is_empty() || !covers_alleles(&out, map_c, tol) {
+        return None;
+    }
+    let supra = supra_states(&ev, &cb.counted_mask, &out, fine, tol);
+    out.extend(supra.into_iter().map(|(c, s)| {
+        let len = state_len_bp(&cb.segments, &s);
+        (c, s, len)
+    }));
+    Some(out)
+}
+
+/// States for the fine 1-D totals beyond the largest state: the modal vote vector with one
+/// counted segment absorbing the excess. Coarse mass on an expansion the votes cannot reach
+/// would otherwise vanish into a confident normal call; a plain 1-D point there skips the
+/// per-segment stutter the states pay and outscores them.
+fn supra_states(
+    ev: &SegmentEvidence,
+    counted: &[bool],
+    states: &[(u32, Vec<u32>, u32)],
+    fine: &[u32],
+    tol: (u32, f64),
+) -> Vec<(u32, Vec<u32>)> {
+    let top = states.iter().map(|s| s.0).max().unwrap_or(0);
+    let lim = top.saturating_add(cover_tol(top, tol));
+    let modal: Vec<u32> = ev
+        .complete
+        .iter()
+        .map(|m| {
+            m.iter()
+                .max_by(|a, b| a.1.cmp(b.1).then(b.0.cmp(a.0)))
+                .map_or(0, |t| *t.0)
+        })
+        .collect();
+    let rest: u32 = modal
+        .iter()
+        .zip(counted)
+        .filter(|t| *t.1)
+        .map(|t| *t.0)
+        .sum();
+    let mut out = Vec::new();
+    for &c in fine.iter().filter(|&&c| c > lim) {
+        for j in (0..modal.len()).filter(|&j| counted.get(j).copied().unwrap_or(false)) {
+            if let Some(v) = c.checked_sub(rest - modal[j]) {
+                let mut s = modal.clone();
+                s[j] = v;
+                out.push((c, s));
+            }
+        }
+    }
+    out
 }
 
 fn state_len_bp(segs: &[CompiledSegment], state: &[u32]) -> u32 {
@@ -380,9 +431,14 @@ pub(crate) fn covers_alleles(
     (radius, frac): (u32, f64),
 ) -> bool {
     totals.iter().all(|&c| {
-        let tol = radius.max(crate::num::f64_to_u32_clamped(frac * f64::from(c)));
+        let tol = cover_tol(c, (radius, frac));
         states.iter().any(|s| s.0.abs_diff(c) <= tol)
     })
+}
+
+/// `max(radius, frac x total)`: how far a state total may sit from a 1-D total it stands for.
+pub(crate) fn cover_tol(total: u32, (radius, frac): (u32, f64)) -> u32 {
+    radius.max(crate::num::f64_to_u32_clamped(frac * f64::from(total)))
 }
 
 #[cfg(test)]
