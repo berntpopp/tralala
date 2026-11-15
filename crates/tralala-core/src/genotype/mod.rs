@@ -52,6 +52,7 @@ pub struct LocusHarvestInput<'a> {
 
 /// Pass-1 short-read state (profile, classified fragments, thinning ratio) reused by pass 2:
 /// the #25 pool needs every locus's anchored IRRs first, which used to classify reads twice.
+#[derive(Clone)]
 struct ShortPrep {
     profile: SampleProfile,
     frags: ClassifiedFragments,
@@ -267,19 +268,31 @@ fn apportion_counts(total: u32, shares: &[(usize, f64)]) -> Vec<(usize, u32)> {
         .collect()
 }
 
+/// Pass-2 weight from the locus call under `alloc`; reuses the pass-1 `prep` (#42) when given.
 fn refine_shared_locus_weight(
     inp: LocusHarvestInput<'_>,
     cfg: &GenotypeConfig,
-    alloc: &BTreeMap<Vec<u8>, u32>,
-    eta: f64,
+    (alloc, eta): (&BTreeMap<Vec<u8>, u32>, f64),
     mut wmap: BTreeMap<Vec<u8>, f64>,
+    prep: Option<&ShortPrep>,
 ) -> BTreeMap<Vec<u8>, f64> {
     if wmap.is_empty() {
         return wmap;
     }
-    let call = genotype_locus_with_irr_alloc(inp, cfg, alloc, eta);
-    let ploidy = inp.locus.ploidy_for_sex(cfg.sex);
-    let prof = SampleProfile::calibrate(inp.reads, inp.locus, inp.ref_ctx, ploidy, cfg);
+    let (call, prof) = if let Some(prep) = prep {
+        let alloc = AllocatedIrrEvidence {
+            extra_counts: alloc.clone(),
+            capture_efficiency: eta.clamp(0.05, 1.0),
+        };
+        let call = genotype_locus_internal(inp, cfg, &alloc, Some(prep.clone()));
+        (call, prep.profile.clone())
+    } else {
+        let ploidy = inp.locus.ploidy_for_sex(cfg.sex);
+        (
+            genotype_locus_with_irr_alloc(inp, cfg, alloc, eta),
+            SampleProfile::calibrate(inp.reads, inp.locus, inp.ref_ctx, ploidy, cfg),
+        )
+    };
     let excess_sum: f64 = call
         .alleles
         .iter()
@@ -343,9 +356,10 @@ fn deconvolve_with_preps(
             .par_iter()
             .zip(&allocs)
             .zip(weights)
-            .map(|((&inp, alloc), wmap)| {
+            .zip(&preps)
+            .map(|(((&inp, alloc), wmap), prep)| {
                 if wmap.keys().any(|m| shared.contains(m)) {
-                    refine_shared_locus_weight(inp, cfg, alloc, eta, wmap)
+                    refine_shared_locus_weight(inp, cfg, (alloc, eta), wmap, prep.as_ref())
                 } else {
                     wmap
                 }
@@ -381,7 +395,14 @@ pub fn genotype_batch_with_irr_deconv(
 
 #[cfg(test)]
 mod tests {
-    use super::apportion_counts;
+    use std::collections::BTreeMap;
+
+    use super::{
+        GenotypeConfig, LocusHarvestInput, LocusRefContext, apportion_counts,
+        initial_locus_motif_weights, refine_shared_locus_weight,
+    };
+    use crate::automaton::DecompScratch;
+    use crate::catalog::parse_trgt_catalog;
     use crate::genotype::fragment::{ClassifiedFragments, FlankingPartialFrag};
     use crate::genotype::mate_merge::merge_overlapping_mates;
     use crate::genotype::params::ShortModelParams;
@@ -389,6 +410,7 @@ mod tests {
     use crate::genotype::short_rates::stutter_probs_7;
     use crate::genotype::types::{PcrMode, RawReadRecord};
     use crate::genotype::unit_kmers::UnitKmers;
+    use crate::seq::canonical_motif;
 
     #[test]
     fn stutter_steps_decay_geometrically() {
@@ -474,5 +496,68 @@ mod tests {
         };
         let kept = prune_excess_catalog_branches(branches, &frags);
         assert!(kept.iter().any(|b| b.branch_id == "b7"));
+    }
+
+    fn fr_pair(hap: &[u8], (h, ins, shift): (usize, usize, usize)) -> [RawReadRecord; 2] {
+        // Haplotype to reference: right flank shifted back, repeat bases pinned at its start.
+        let to_ref = |x: usize| i64::try_from(x.min(600).max(x.saturating_sub(shift))).unwrap_or(0);
+        let (p1, p2) = (to_ref(h), to_ref(h + ins - 150));
+        let mk = |pos: usize, pos0: i64, flag: u16| RawReadRecord {
+            qname: format!("q{h}").into_bytes(),
+            next_pos0: if pos == h { p2 } else { p1 },
+            cigar_ops: vec![150 << 4],
+            ..mate(&hap[pos..pos + 150], pos0, flag)
+        };
+        [
+            mk(h, p1, 0x1 | 0x2 | 0x20 | 0x40),
+            mk(h + ins - 150, p2, 0x1 | 0x2 | 0x10 | 0x80),
+        ]
+    }
+
+    /// #42: pass-2 refinement reusing the pass-1 `ShortPrep` gives the weight of the old path
+    /// that recalibrated and reclassified the locus.
+    #[test]
+    fn refine_with_pass1_prep_matches_recomputed_refine() -> Result<(), String> {
+        let mut state = 0x2545_f491_u32;
+        let mut flank = || -> Vec<u8> {
+            (0..600)
+                .map(|_| {
+                    state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                    b"ACGT"[usize::try_from(state >> 30).unwrap_or(0)]
+                })
+                .collect()
+        };
+        let (lf, rf) = (flank(), flank());
+        let bed = "chr1\t600\t660\tID=T;MOTIFS=CAG;STRUC=(CAG)n\n";
+        let locus = parse_trgt_catalog(bed)
+            .map_err(|e| e.to_string())?
+            .remove(0);
+        let window = [lf.as_slice(), &b"CAG".repeat(20), &rf].concat();
+        let ref_ctx =
+            LocusRefContext::from_window(&locus, 0, &window).map_err(|e| e.to_string())?;
+        let hap = [lf.as_slice(), &b"CAG".repeat(200), &rf].concat();
+        let reads: Vec<RawReadRecord> = (0..hap.len() - 400)
+            .step_by(3)
+            .flat_map(|h| fr_pair(&hap, (h, 400, 540)))
+            .collect();
+        let inp = LocusHarvestInput {
+            locus: &locus,
+            ref_ctx: &ref_ctx,
+            reads: &reads,
+        };
+        let cfg = GenotypeConfig::default();
+        let prep = initial_locus_motif_weights(&inp, &cfg, &mut DecompScratch::new()).3;
+        let wmap = BTreeMap::from([(canonical_motif(b"CAG"), 1.0)]);
+        let alloc = BTreeMap::from([(canonical_motif(b"CAG"), 7)]);
+        let reused =
+            refine_shared_locus_weight(inp, &cfg, (&alloc, 0.8), wmap.clone(), prep.as_ref());
+        let fresh = refine_shared_locus_weight(inp, &cfg, (&alloc, 0.8), wmap, None);
+        match (prep, reused == fresh) {
+            (Some(_), true) if reused.values().all(|&w| w > 0.25) => Ok(()),
+            (p, _) => Err(format!(
+                "prep {}, reused {reused:?}, fresh {fresh:?}",
+                p.is_some()
+            )),
+        }
     }
 }
