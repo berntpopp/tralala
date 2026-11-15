@@ -20,10 +20,8 @@ use tralala_core::vcf::{write_json_report_with_contigs, write_tsv_report, write_
 
 type TestResult = Result<(), Box<dyn Error>>;
 
-fn packs_dir() -> Result<PathBuf, Box<dyn Error>> {
-    std::env::var_os("TRALALA_PACKS_DIR")
-        .map(PathBuf::from)
-        .ok_or_else(|| "TRALALA_PACKS_DIR is not set (needed by #[ignore] pack tests)".into())
+fn packs_dir() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../packs")
 }
 
 struct TestWindow {
@@ -163,9 +161,8 @@ fn build_muc1_ref_allele(
 }
 
 #[test]
-#[ignore = "needs TRALALA_PACKS_DIR"]
 fn adaptive_20bp_flank_probe_and_amplicon_dropout_rescue() -> TestResult {
-    let muc_path = packs_dir()?.join("ADTKD_MUC1").join("pack.json");
+    let muc_path = packs_dir().join("ADTKD_MUC1").join("pack.json");
     let muc1 = load_pack_json(&fs::read_to_string(muc_path)?, "hg38")?;
     let umap = muc1_unit_map(&muc1);
     let short_seq = build_muc1_ref_allele(&umap, 18, None)?;
@@ -263,9 +260,8 @@ fn assert_hifi_consensus_and_snv_strand_guard(win: &TestWindow, cfg_hifi: &Genot
 }
 
 #[test]
-#[ignore = "needs TRALALA_PACKS_DIR"]
 fn muc1_long_read_zero_fp_and_dropout_frameshift() -> TestResult {
-    let muc_path = packs_dir()?.join("ADTKD_MUC1").join("pack.json");
+    let muc_path = packs_dir().join("ADTKD_MUC1").join("pack.json");
     let muc1 = load_pack_json(&fs::read_to_string(muc_path)?, "hg38")?;
     let umap = muc1_unit_map(&muc1);
     let dup_c = muc1
@@ -459,9 +455,8 @@ fn vcf_id_fs_sanitization_tsv_dedup_and_json_contig_order() -> TestResult {
 }
 
 #[test]
-#[ignore = "needs TRALALA_PACKS_DIR"]
 fn straddling_6bp_amplicon_primer_rescues_spanning_vntr() -> TestResult {
-    let muc_path = packs_dir()?.join("ADTKD_MUC1").join("pack.json");
+    let muc_path = packs_dir().join("ADTKD_MUC1").join("pack.json");
     let pack = load_pack_json(&fs::read_to_string(muc_path)?, "hg38")?;
     let umap = muc1_unit_map(&pack);
     let ref_rep = build_muc1_ref_allele(&umap, 20, None)?;
