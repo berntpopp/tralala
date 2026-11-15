@@ -280,3 +280,9 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
   - c2b_regress marked: R28n FXN 84 → 96 (toward truth 100), C2B2 66 → 69. C2B2's harsh pull is real, not a duplicate artefact (my hypothesis falsified).
 - 2026-11-15: WS-2D (HTT under C2B2), no commit. Root cause: weak_anchor scores mate ends against the read's own phase consensus, so HTT's body literal and CCG tract (and DM2/SCA8 second motifs) earn false flank credit (one read pinned HTT at 144 vs 168, 5.8 nats). A body-aware alternative fixes HTT partly but SCA8/DM2 overshoot, since multi-segment loci need segment-aware placement.
   - Decision: scope WS-2B's weighting to single-repeat-segment branches; multi-segment branches keep 2A placement until segment-aware placement exists → ws-2b-scoped.
+- 2026-11-15: WS-2B scoped (d363f23, branch ws-2b-scoped on 91a1bc4, not merged): weak-anchor weights only on single-repeat-segment branches (interruptions allowed); multi-segment branches use the exact 2A placement.
+  - HTT / DM2 / SCA8 identical to 2A (70/70 HTT VCFs).
+  - Edge 1.0× 2A 4.10 / C2B2 2.60 / scoped 2.96; ≥ 1.2× 4.38 / 3.97 / 4.06.
+  - fullrun exact 25/51; c2b_regress unmarked net 15 units better than C2B2.
+  - Loses the C2B2 HTT 40 fix (30x/60x 132) and SCA37 gains (multi-segment).
+- 2026-11-15: WS-4A (c090b7b) review: depth counting duplicates inflates rho for deduplicated spanning/partial reads (alleles of 150–400 bp pushed longer, ≈ (k−1)·16 bp). Fix in progress: dup_scale applied only to in-repeat rate terms, purity checked before alignment, long reads excluded, optical IRR dedup deleted for consistency.
