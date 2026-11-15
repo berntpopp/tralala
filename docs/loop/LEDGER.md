@@ -292,3 +292,8 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
   - PureTarget documented truth: R27 .88 (61/69) vs PacBio TRGT .84, TRGT 0.5 .49 (NA16202 ×2 and ND11494 rescued).
   - HG002 unchanged 45/47 (pad 5), 46/47 (pad 15). lr2n: 1 genotype ±1 unit (FRA7A 1667 → 1668); lr2o, lrx 0 changes.
   - Standings: lr2o ONT expanded .952 (best); ONT very_long .26 vs strkit .62 / straglr .52 (within 10 % 1.00, signed −0.39) = small unit misses, the clearest long gap. lrx cas9 best (1.00 / .983 / .976). Amplicon very_long .571 best but signed −381 (≈ 40 % far undercalls) = the second gap.
+- 2026-11-16: WS-4A second round, 4995797 on ws-4a-dups (dup_scale on in-repeat terms only, dedup rho, purity before anchoring, long reads unscaled, optical IRR dedup deleted, depth helpers in genotype/flank_depth.rs).
+  - Marked vs unmarked within 2–5 units on 130–290-unit alleles (sampling noise; collision-only sim flags vs true PCR copies behave differently). Emulated 30 % PCR copies: SCA27B +7 (c090b7b) → +1.
+  - fullrun byte-identical; runlr 9/10. Re-review running.
+- 2026-11-16: sim session restarted as tralala-sim-df. bih-hpc is unreachable (ssh timeout; the user must restore VPN/login access); new cluster work is blocked.
+  - lr2n cas9 cases were never simulated (align mismatch in the v2 rewrite); lr2n is now scored with --kinds wgs.
