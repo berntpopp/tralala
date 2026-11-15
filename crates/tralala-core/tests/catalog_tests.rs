@@ -43,6 +43,30 @@ fn struc_rejects_unquantified_groups_keeps_min_max_and_rejects_reversed_regions(
     Ok(())
 }
 
+#[test]
+fn eh_small_variant_entries_are_skipped_but_mixed_structures_still_error() -> TestResult {
+    let eh = r#"[
+      {"LocusId": "SMN1", "LocusStructure": "(A|T)", "ReferenceRegion": "chr5:70951940-70951941",
+       "VariantType": "SmallVariant"},
+      {"LocusId": "SMN2", "LocusStructure": "(A|T)(C|G)",
+       "ReferenceRegion": ["chr5:70076520-70076521", "chr5:70076600-70076601"],
+       "VariantType": ["SmallVariant", "SmallVariant"]},
+      {"LocusId": "HTT", "LocusStructure": "(CAG)*", "ReferenceRegion": "chr4:3074876-3074933",
+       "VariantType": "Repeat"}
+    ]"#;
+    let loci = parse_eh_catalog(eh)?;
+    let ids: Vec<&str> = loci.iter().map(|l| l.id.as_str()).collect();
+    assert_eq!(ids, ["HTT"]);
+
+    let mixed = r#"[{"LocusId": "M", "LocusStructure": "(CAG)*(A|T)",
+      "ReferenceRegion": ["chr1:100-130", "chr1:130-131"], "VariantType": ["Repeat", "SmallVariant"]}]"#;
+    let err = parse_eh_catalog(mixed)
+        .err()
+        .ok_or("mixed structure accepted")?;
+    assert!(err.to_string().contains("quantifier"), "{err}");
+    Ok(())
+}
+
 type TestResult = Result<(), Box<dyn Error>>;
 
 fn packs_dir() -> PathBuf {
