@@ -384,12 +384,8 @@ pub(crate) fn build_unit_grid(
     let min_c = branch.min_counted_units;
     let u_bp = u32_to_f64(branch.unit_bp.max(1));
 
-    let dense_cap = f64_to_u32_clamped((profile.insert_mean + 2.5 * profile.insert_sd) / u_bp)
+    let full_cap = f64_to_u32_clamped((profile.insert_mean + 2.5 * profile.insert_sd) / u_bp)
         .clamp(min_c + 40, min_c + 220);
-    for c in min_c..=dense_cap {
-        pts.insert(c);
-    }
-
     for e in &frags.enclosing {
         let c0 = e.best_decomp.repcn.max(min_c);
         for c in c0.saturating_sub(4).max(min_c)..=(c0 + 4) {
@@ -412,6 +408,21 @@ pub(crate) fn build_unit_grid(
         }
     }
 
+    // Without any in-repeat evidence the dense block ends just past the read evidence; the
+    // step-5 tail below still reaches the old cap, and the fine pass densifies around the
+    // posterior (issue #8: ~230 points scored pairwise where reads showed one normal allele).
+    let no_irr = total_paired_irr_for_branch <= 0.5 && frags.anchored_irrs.is_empty();
+    let dense_cap = if no_irr {
+        pts.last()
+            .map_or(min_c, |&c| c + 10)
+            .clamp(min_c + 40, full_cap)
+    } else {
+        full_cap
+    };
+    for c in min_c..=dense_cap {
+        pts.insert(c);
+    }
+
     let rate_denom = (profile.gc_ratio * profile.rho).max(1e-4);
     let irr_bp_est = if total_paired_irr_for_branch > 0.5 {
         profile.insert_mean + total_paired_irr_for_branch / rate_denom
@@ -422,7 +433,7 @@ pub(crate) fn build_unit_grid(
     };
     let max_units = f64_to_u32_clamped((irr_bp_est * 2.2) / u_bp)
         .min(4_000)
-        .max(dense_cap + 60);
+        .max(full_cap + 60);
     let mut cur = dense_cap + 5;
     while cur <= max_units {
         pts.insert(cur);
