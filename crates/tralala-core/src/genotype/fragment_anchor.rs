@@ -145,7 +145,28 @@ fn seeded_terminal_anchor(seq: &[u8], flank: &[u8], is_left: bool) -> Option<(us
         clippy::integer_division,
         reason = "1 mismatch per 6 bp beyond an exact seed"
     )]
-    (hamming_mismatches(q, f) <= k / 6).then_some((pos, k))
+    (hamming_mismatches(q, f) <= k / 6 && !junction_fits_shifted(seq, probe, pos, is_left))
+        .then_some((pos, k))
+}
+
+/// A 1 bp indel between seed and junction shows as the 8 read bases next to the junction fitting
+/// the flank strictly better one base off: the seed's placement is then not trusted.
+fn junction_fits_shifted(seq: &[u8], probe: &[u8], pos: usize, is_left: bool) -> bool {
+    const W: usize = 8;
+    if pos <= W || pos + W >= seq.len() || probe.len() < W {
+        return false;
+    }
+    let fl = if is_left {
+        &probe[probe.len() - W..]
+    } else {
+        &probe[..W]
+    };
+    let at = |shift: isize| {
+        let start = pos.saturating_add_signed(shift) - if is_left { W } else { 0 };
+        hamming_mismatches(&seq[start..start + W], fl)
+    };
+    let here = at(0);
+    at(-1) < here || at(1) < here
 }
 
 type AnchorState = (Option<usize>, Option<usize>, usize, usize);
