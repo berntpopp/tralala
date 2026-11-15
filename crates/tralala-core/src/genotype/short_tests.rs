@@ -24,6 +24,7 @@ fn triploid_gq_merges_tuples_by_repeat_count() {
         pirr_counts: Vec::new(),
         n_local: 3,
         params: ShortModelParams::default(),
+        read_len: 150.0,
     };
     assert!(solve_by_ploidy(2, &tbl, &[]).gq >= 90);
     let gq = solve_by_ploidy(3, &tbl, &[]).gq;
@@ -181,10 +182,8 @@ fn het_slot_that_fits_a_read_reports_its_posterior_median() {
     let branch = cgg_branch();
     let tbl = ModelTables {
         points: vec![point(24, 0), point(43, 0), point(60, 0)],
-        frd_rates: Vec::new(),
-        pirr_counts: Vec::new(),
         n_local: 0,
-        params: ShortModelParams::default(),
+        ..spread_table(0.0, 150.0)
     };
     let diffuse: BTreeMap<u32, f64> = [(43, 0.29), (44, 0.19), (45, 0.13), (46, 0.39)].into();
     let post = |idx: Vec<usize>, m1: BTreeMap<u32, f64>| PosteriorSummary {
@@ -334,4 +333,44 @@ fn short_floor_eps_param_sets_the_spanning_floor() {
     assert!((floor(&prof) - 0.05).abs() < 1e-12);
     prof.short_model.short_floor_eps = 0.2;
     assert!((floor(&prof) - 0.2).abs() < 1e-12);
+}
+
+/// #18: a 140..160-unit table peaked at 150. Supra-read (420+ bp vs `read_len`) GQ counts
+/// tuples within `gq_size_tolerance_frac` of the MAP; within-read GQ stays exact.
+fn spread_table(frac: f64, read_len: f64) -> ModelTables {
+    let points = (140_u32..=160)
+        .map(|c| GridPoint {
+            ln_prior: -f64::from(c.abs_diff(150)),
+            ..point(c, 0)
+        })
+        .collect();
+    ModelTables {
+        points,
+        frd_rates: vec![1e-9; 3],
+        pirr_counts: Vec::new(),
+        n_local: 3,
+        params: ShortModelParams {
+            gq_size_tolerance_frac: frac,
+            ..ShortModelParams::default()
+        },
+        read_len,
+    }
+}
+
+#[test]
+fn supra_read_gq_tolerates_size_spread() {
+    let exact = solve_by_ploidy(2, &spread_table(0.0, 150.0), &[]);
+    let tolerant = solve_by_ploidy(2, &spread_table(0.10, 150.0), &[]);
+    assert_eq!(exact.map_indices, tolerant.map_indices);
+    assert!(exact.gq <= 2, "exact gq {}", exact.gq);
+    assert!(tolerant.gq >= 20, "tolerant gq {}", tolerant.gq);
+}
+
+#[test]
+fn within_read_gq_stays_exact() {
+    for ploidy in 1..=3 {
+        let exact = solve_by_ploidy(ploidy, &spread_table(0.0, 1000.0), &[]).gq;
+        let tolerant = solve_by_ploidy(ploidy, &spread_table(0.10, 1000.0), &[]).gq;
+        assert_eq!(tolerant, exact, "ploidy {ploidy}");
+    }
 }

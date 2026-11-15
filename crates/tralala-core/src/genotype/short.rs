@@ -45,6 +45,7 @@ struct ModelTables {
     pirr_counts: Vec<u64>,
     n_local: usize,
     params: ShortModelParams,
+    read_len: f64,
 }
 
 /// Paired `IRR`s come only from the sample-wide pool allocation: local pure pairs carry no
@@ -162,6 +163,7 @@ fn build_model_tables(
         pirr_counts,
         n_local: frags.local_count(),
         params: profile.short_model,
+        read_len: profile.mean_read_len,
     }
 }
 
@@ -207,11 +209,23 @@ fn solve_by_ploidy(ploidy: usize, tbl: &ModelTables, groups: &[usize]) -> Poster
         tbl.points.len(),
         (ploidy, tbl.params.triploid_top_k),
         |idx| score_genotype_tuple(idx, tbl),
-        |i| tbl.points[i].repcn,
-        |i| {
-            let b = tbl.points[i].branch_idx;
-            groups.get(b).copied().unwrap_or(b)
-        },
+        (
+            |i| tbl.points[i].repcn,
+            |i| {
+                let b = tbl.points[i].branch_idx;
+                groups.get(b).copied().unwrap_or(b)
+            },
+            // #18: a supra-read allele's GQ counts tuples within a fraction of its size.
+            |i| {
+                let pt = &tbl.points[i];
+                let frac = tbl.params.gq_size_tolerance_frac;
+                if f64::from(pt.len_bp) > tbl.read_len {
+                    f64_to_u32_clamped((frac * f64::from(pt.repcn)).floor())
+                } else {
+                    0
+                }
+            },
+        ),
     )
 }
 
