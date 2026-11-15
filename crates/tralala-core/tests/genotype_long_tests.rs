@@ -335,6 +335,41 @@ fn haploid_censored_full_mutation_beats_single_short_spanning_read() -> TestResu
     Ok(())
 }
 
+#[test]
+fn censored_expansion_replaces_minor_stutter_cluster_of_a_het() -> TestResult {
+    // Issue #20: 20 reads at 35, 6 stutter-like reads at 30 and 8 reads ending 100 units in.
+    // No spanning allele explains the censored reads, so the minor cluster yields to them.
+    let specs = parse_trgt_catalog("chr4\t3000\t3105\tID=FGF_LR;MOTIFS=CAG;STRUC=(CAG)n\n")?;
+    let win = build_long_window(specs[0].clone(), &b"CAG".repeat(35), 7_272)?;
+    let mut reads = deep_spanning_reads(&win, 20, 35);
+    for i in 0..6 {
+        let name = format!("st_{i}");
+        let seq = b"CAG".repeat(30);
+        reads.push(make_spanning_long_read(
+            name.as_bytes(),
+            &win,
+            &seq,
+            None,
+            (0.999, 35),
+        ));
+    }
+    for i in 0..8 {
+        reads.push(censored_long_read(
+            &win,
+            &format!("c{i}"),
+            &b"CAG".repeat(100),
+        )?);
+    }
+    let cfg = GenotypeConfig {
+        tech: TechMode::HiFi,
+        ..GenotypeConfig::default()
+    };
+    let call = genotype_locus(&win.locus, &win.ref_ctx, &reads, &cfg, None);
+    let got: Vec<u32> = call.alleles.iter().map(|a| a.repcn).collect();
+    assert!(got[0] == 35 && got[1] >= 100, "got {got:?}");
+    Ok(())
+}
+
 fn collect_muc1_unit_map(muc1: &LocusSpec) -> BTreeMap<String, Vec<u8>> {
     let mut umap = BTreeMap::new();
     for seg in &muc1.branches[0].segments {
