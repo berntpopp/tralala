@@ -243,8 +243,8 @@ pub(crate) fn harvest_bam_stream<R: Read>(
     irr_tracker
         .candidates
         .retain(|c| !mate_state.locus_qnames.contains_key(c.qname.as_slice()));
-    let mut counts_by_motif = BTreeMap::new();
-    commit_deduped_irr_candidates(irr_tracker.candidates, &mut counts_by_motif);
+    let mut global_irr_pool = GlobalIrrPool::default();
+    commit_deduped_irr_candidates(irr_tracker.candidates, &mut global_irr_pool.counts_by_motif);
 
     Ok(HarvestedDataset {
         sample_name,
@@ -255,9 +255,7 @@ pub(crate) fn harvest_bam_stream<R: Read>(
         loci,
         ref_contexts,
         locus_reads,
-        global_irr_pool: GlobalIrrPool {
-            counts_by_motif,
-            capture_efficiency: 1.0,
-        },
+        global_irr_pool,
+        irr_sinks_used: false,
     })
 }
