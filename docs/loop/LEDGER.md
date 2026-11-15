@@ -268,3 +268,8 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
   - (c) Local-density crossing excess: reseq2 normal +7 %, prime3 harsh +17 %, native +1 %, real CHM1/CHM13 −2 % → a sim artefact.
   - (b) ReSeq2 writes NB-drawn identical fragment copies unmarked (15–19 % of fragments in families; real CRAM 2.6 %, flagged). The harness will markdup for all callers; tralala already skips 0x400 in WGS mode.
   - Marked-duplicate sets (sr_dup, prime3_dup, heldout_sr_dup) are running with EH / R28 / R28n / C2B2; a --noBias GC-ramp experiment is running. The WS-2B merge decision waits on these.
+- 2026-11-15: GC-ramp experiment (sim, $W/nobias_test).
+  - --noBias removes all GC dependence, and with it the duplicate families. ReSeq2 2.0.3 has no GC-strength knob, and a 10 kb flank doesn't help.
+  - Decision (sim): keep ReSeq2 GC bias and markdup duplicates in the harness. The residual reseq2 crossing excess vs local density is +3 % overall / +6 % at GC-rich loci (real −2 %), a small known sim-side short pull at HTT/FMR1/FXN-type loci.
+  - v0.3 follow-up: measure a real genome-wide GC curve and damp ReSeq2's in the harness if it is steeper.
+  - WS-2B is to be judged on the marked-duplicate sets.
