@@ -32,6 +32,7 @@ fn sca1() -> ClinicalSpec {
             class("pure_mutable_normal", None, pure()),
         ],
         zygosity_rule: Some("monoallelic".to_owned()),
+        risk_zygosity_rule: None,
     }
 }
 
@@ -91,6 +92,7 @@ fn label_only_classes_and_benign_demotion() {
             class("AAAGG_exp", Some("uncertain"), Vec::new()),
         ],
         zygosity_rule: Some("biallelic".to_owned()),
+        risk_zygosity_rule: None,
     };
     assert_eq!(
         rfc1.allele_band("AAGGG_exp", true, 400, (380, 420)).0,
@@ -110,6 +112,7 @@ fn label_only_classes_and_benign_demotion() {
         bands: vec![band("normal", 5, Some(33)), band("pathogenic", 66, None)],
         classes: vec![class("gaagga_nonpathogenic", Some("benign"), Vec::new())],
         zygosity_rule: Some("biallelic".to_owned()),
+        risk_zygosity_rule: None,
     };
     assert_eq!(
         frda.allele_band("gaagga_nonpathogenic", true, 200, (190, 210))
@@ -122,31 +125,34 @@ fn label_only_classes_and_benign_demotion() {
 fn zygosity_follows_rule_ploidy_and_uncertainty() {
     let (p, n, u) = (b("pathogenic"), b("normal"), b("uncertain"));
     assert_eq!(
-        zygosity(Some("monoallelic"), &[n.clone(), p.clone()], 2),
+        zygosity((Some("monoallelic"), None), &[n.clone(), p.clone()], 2),
         Some("affected")
     );
     assert_eq!(
-        zygosity(Some("monoallelic"), &[n.clone(), n.clone()], 2),
+        zygosity((Some("monoallelic"), None), &[n.clone(), n.clone()], 2),
         Some("unaffected")
     );
     assert_eq!(
-        zygosity(Some("monoallelic"), &[n.clone(), u.clone()], 2),
+        zygosity((Some("monoallelic"), None), &[n.clone(), u.clone()], 2),
         Some("indeterminate")
     );
     assert_eq!(
-        zygosity(Some("biallelic"), &[n.clone(), p.clone()], 2),
+        zygosity((Some("biallelic"), None), &[n.clone(), p.clone()], 2),
         Some("carrier")
     );
     assert_eq!(
-        zygosity(Some("biallelic"), &[p.clone(), p.clone()], 2),
+        zygosity((Some("biallelic"), None), &[p.clone(), p.clone()], 2),
         Some("affected")
     );
     assert_eq!(
-        zygosity(Some("biallelic"), &[p.clone(), u], 2),
+        zygosity((Some("biallelic"), None), &[p.clone(), u], 2),
         Some("indeterminate")
     );
-    assert_eq!(zygosity(Some("biallelic"), &[p], 1), Some("affected"));
-    assert_eq!(zygosity(None, &[n], 2), None);
+    assert_eq!(
+        zygosity((Some("biallelic"), None), &[p], 1),
+        Some("affected")
+    );
+    assert_eq!(zygosity((None, None), &[n], 2), None);
 }
 
 #[test]
@@ -155,27 +161,48 @@ fn reduced_penetrance_alleles_make_at_risk_not_carrier() {
     // heterozygote "may develop LOFA or VLOFA" — not a carrier (maintainer decision 2026-11-15).
     let (p, n, r) = (b("pathogenic"), b("normal"), b("reduced_penetrance"));
     assert_eq!(
-        zygosity(Some("biallelic"), &[r.clone(), p.clone()], 2),
+        zygosity((Some("biallelic"), None), &[r.clone(), p.clone()], 2),
         Some("at_risk")
     );
     assert_eq!(
-        zygosity(Some("biallelic"), &[r.clone(), r.clone()], 2),
+        zygosity((Some("biallelic"), None), &[r.clone(), r.clone()], 2),
         Some("at_risk")
     );
     assert_eq!(
-        zygosity(Some("biallelic"), &[r.clone(), n.clone()], 2),
+        zygosity((Some("biallelic"), None), &[r.clone(), n.clone()], 2),
         Some("carrier")
     );
     assert_eq!(
-        zygosity(Some("monoallelic"), &[n.clone(), r.clone()], 2),
+        zygosity((Some("monoallelic"), None), &[n.clone(), r.clone()], 2),
         Some("at_risk")
     );
     assert_eq!(
-        zygosity(Some("biallelic"), &[p.clone(), p], 2),
+        zygosity((Some("biallelic"), None), &[p.clone(), p], 2),
         Some("affected")
     );
     assert_eq!(
-        zygosity(Some("monoallelic"), &[n.clone(), n], 2),
+        zygosity((Some("monoallelic"), None), &[n.clone(), n], 2),
         Some("unaffected")
+    );
+}
+
+/// GLS: glutaminase deficiency is biallelic (>= 680 units), but one highly expanded allele is a
+/// dominant, low-penetrance kidney/liver risk (Hujoel et al., Nature 2026). With a monoallelic
+/// risk rule, a single risk or pathogenic allele is `at_risk`; two pathogenic stay `affected`.
+#[test]
+fn monoallelic_risk_rule_under_a_biallelic_disease() {
+    let (n, r, p) = (b("normal"), b("risk"), b("pathogenic"));
+    let gls = (Some("biallelic"), Some("monoallelic"));
+    assert_eq!(zygosity(gls, &[n.clone(), r.clone()], 2), Some("at_risk"));
+    assert_eq!(zygosity(gls, &[n.clone(), p.clone()], 2), Some("at_risk"));
+    assert_eq!(zygosity(gls, &[p.clone(), p.clone()], 2), Some("affected"));
+    assert_eq!(
+        zygosity(gls, &[n.clone(), n.clone()], 2),
+        Some("unaffected")
+    );
+    // Without the risk rule the old biallelic behaviour holds: one risk allele is a carrier.
+    assert_eq!(
+        zygosity((Some("biallelic"), None), &[n, r], 2),
+        Some("carrier")
     );
 }

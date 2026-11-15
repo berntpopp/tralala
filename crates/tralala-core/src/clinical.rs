@@ -34,6 +34,9 @@ pub struct ClinicalSpec {
     pub classes: Vec<ClassClinical>,
     /// `monoallelic` or `biallelic`, if the pack states it.
     pub zygosity_rule: Option<String>,
+    /// Rule for `risk` / `reduced_penetrance` bands; `None` = `zygosity_rule`.
+    #[serde(default)]
+    pub risk_zygosity_rule: Option<String>,
 }
 
 /// Higher is worse; drives "worst plausible class" and boundary checks.
@@ -109,28 +112,32 @@ impl ClinicalSpec {
     }
 }
 
-/// `STR_ZYG` from per-allele bands, the pack rule and the locus ploidy.
+/// `STR_ZYG` from per-allele bands, the pack rules `(zygosity_rule, risk_zygosity_rule)` and the
+/// locus ploidy. The risk rule (default: the main rule) sets how many risk-or-worse alleles make
+/// `at_risk`, so a biallelic disease can still carry a dominant risk (GLS, Hujoel et al. 2026).
 #[must_use]
 pub fn zygosity(
-    rule: Option<&str>,
+    (rule, risk_rule): (Option<&str>, Option<&str>),
     bands: &[Option<String>],
     ploidy: usize,
 ) -> Option<&'static str> {
     let rule = rule?;
     let sev = |b: &Option<String>| severity(b.as_deref().unwrap_or("uncertain"));
     let unsure = |b: &Option<String>| b.as_deref().is_none_or(|l| l == "uncertain");
-    let need = if rule == "biallelic" && ploidy >= 2 {
-        2
-    } else {
-        1
+    let need = |r: &str| {
+        if r == "biallelic" && ploidy >= 2 {
+            2
+        } else {
+            1
+        }
     };
     let n_path = bands.iter().filter(|b| sev(b) == 5).count();
     // Reduced-penetrance alleles meet the rule only as `at_risk` (e.g. FXN 52/800).
     let n_risk = n_path + bands.iter().filter(|b| sev(b) == 3).count();
-    if n_path >= need {
+    if n_path >= need(rule) {
         return Some("affected");
     }
-    if n_risk >= need {
+    if n_risk >= need(risk_rule.unwrap_or(rule)) {
         return Some("at_risk");
     }
     if bands.iter().any(unsure) {
@@ -161,7 +168,13 @@ pub fn locus_fields(
         })
         .collect();
     let zyg = (!alleles.is_empty())
-        .then(|| zygosity(spec.zygosity_rule.as_deref(), &bands, ploidy))
+        .then(|| {
+            let rules = (
+                spec.zygosity_rule.as_deref(),
+                spec.risk_zygosity_rule.as_deref(),
+            );
+            zygosity(rules, &bands, ploidy)
+        })
         .flatten();
     (bands, zyg, unresolved)
 }
