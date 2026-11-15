@@ -7,9 +7,8 @@ use crate::genotype::calibrate::SampleProfile;
 use crate::genotype::fragment::{ClassifiedFragments, EnclosingFrag, reconcile_and_classify_short};
 use crate::genotype::long::genotype_long_locus;
 use crate::genotype::short::{AllocatedIrrEvidence, genotype_short_locus};
-use crate::genotype::short_grid::{
-    ActiveBranch, materialize_short_allele, select_active_branches, stutter_probs_7,
-};
+use crate::genotype::short_grid::{ActiveBranch, materialize_short_allele, select_active_branches};
+use crate::genotype::short_rates::stutter_probs_7;
 use crate::genotype::types::{
     AssayMode, EvidenceCounts, LocusCall, LocusJob, sort_coupled_alleles,
 };
