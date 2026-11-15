@@ -252,3 +252,10 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
   - FAILS the harsh gate: FRDA 19/100 → 64 (below the pathogenic 66; R26 84, 2A 78); OPDM, EP400, JBS and DM2-pack below R26; controls 10/11 identical.
   - Root cause: genuine junction reads with harsh flank errors fail to anchor, and the expected-count model reads the deficit as a shorter allele; the old purity window masked it. → WS-2C (classification efficiency).
   - C2B2 is queued on the cluster as a reference only.
+- 2026-11-15: C2B2 (91a1bc4, reference) on the cluster: FIRST held-out gate 1 PASS on both arms: intermediate .775 → .800 [.713–.887] (marginal), normal .820 → .830; gate 2 PASS with 0 excused.
+  - Tuning exact caller 418 → 420; diverse missed 25 → 19; prime3 pack missed 1 → 2 (C2B 6); sr_cag_fc HTT missed 5 → 1.
+  - Harsh rows still below R26 (FXN 84 → 66, at the pathogenic line).
+  - edge2 reseq2 1.0× 4.37 → 2.43 (EH 1.71); edge3 ≥ 1.0× equals or beats EH.
+  - HTT loses: reseq2 0.9× 3.2 → 6.4, 1.4× 6.6 → 10.6.
+  - FMR1 gray zone unchanged (9 vs R26 8).
+  - Not merged: WS-2C (harsh) and the HTT cells must pass first → C2C.
