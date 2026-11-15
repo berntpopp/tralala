@@ -291,6 +291,13 @@ struct ClassifyEnv<'a> {
     p: ShortModelParams,
 }
 
+impl ClassifyEnv<'_> {
+    fn irr_purity(&self, seq: &[u8]) -> Option<(Vec<u8>, f64)> {
+        let w = self.p.purity_phase_window_bp;
+        best_irr_motif_purity_with_kmers(seq, self.locus, self.unit_kmers.as_ref(), w)
+    }
+}
+
 fn classify_single_record(
     read: &RawReadRecord,
     env: &ClassifyEnv<'_>,
@@ -317,8 +324,7 @@ fn classify_single_record(
     if !read.is_paired()
         && hit.left_end.is_none()
         && hit.right_start.is_none()
-        && let Some((cm, pur)) =
-            best_irr_motif_purity_with_kmers(&read.seq, env.locus, env.unit_kmers.as_ref())
+        && let Some((cm, pur)) = env.irr_purity(&read.seq)
         && pur >= env.p.single_irr_min_purity
     {
         sink.pending_irrs.push(PendingPairedIrr {
@@ -403,8 +409,7 @@ fn try_anchored_irr_direction(
     if anc_r.mapq < env.p.min_irr_anchor_mapq && !anc_r.is_unmapped() {
         return None;
     }
-    let (cm, pur) =
-        best_irr_motif_purity_with_kmers(&irr_r.seq, env.locus, env.unit_kmers.as_ref())?;
+    let (cm, pur) = env.irr_purity(&irr_r.seq)?;
     if pur < env.p.anchored_irr_min_purity {
         return None;
     }
@@ -449,8 +454,8 @@ fn try_pure_paired_irr(
     } else {
         env.p.pair_irr_min_purity
     };
-    let (cm1, p1) = best_irr_motif_purity_with_kmers(&r1.seq, env.locus, uk)?;
-    let (cm2, p2) = best_irr_motif_purity_with_kmers(&r2.seq, env.locus, uk)?;
+    let (cm1, p1) = env.irr_purity(&r1.seq)?;
+    let (cm2, p2) = env.irr_purity(&r2.seq)?;
     let same_vntr = cm1 == cm2
         || (env.locus.canonical_motifs.contains(&cm1) && env.locus.canonical_motifs.contains(&cm2));
     (p1 >= min_pur && p2 >= min_pur && same_vntr).then(|| PendingPairedIrr {

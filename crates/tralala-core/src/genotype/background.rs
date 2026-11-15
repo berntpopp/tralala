@@ -60,7 +60,7 @@ pub(crate) fn is_distant_background(
         p.pair_irr_min_purity
     };
     let pure = |r: &RawReadRecord| {
-        best_irr_motif_purity_with_kmers(&r.seq, locus, unit_kmers)
+        best_irr_motif_purity_with_kmers(&r.seq, locus, unit_kmers, p.purity_phase_window_bp)
             .is_some_and(|(_, p)| p >= min_pur)
     };
     !pure(r1) && !pure(r2)

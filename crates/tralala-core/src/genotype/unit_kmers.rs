@@ -246,7 +246,40 @@ pub(crate) fn is_exact_periodic_subrepeat(motif: &[u8], unit: &[u8]) -> bool {
     false
 }
 
-fn single_motif_purity(seq: &[u8], motif: &[u8]) -> f64 {
+/// Best-phase motif purity of `seq`. Sequences longer than `2 * window` bp are scored per
+/// `window`-bp chunk, each with its own best phase, so one indel in a long read (HiFi, a
+/// 3.5 kb CCG overflow gap) does not shift every later base out of phase; read-length inputs
+/// are unchanged.
+fn single_motif_purity(seq: &[u8], motif: &[u8], window: usize) -> f64 {
+    if window == 0 || seq.len() <= 2 * window {
+        return single_phase_purity(seq, motif);
+    }
+    let valid = |w: &[u8]| {
+        w.iter()
+            .filter(|&&b| matches!(normalize_base(b), b'A' | b'C' | b'G' | b'T'))
+            .count()
+    };
+    let (mut hit, mut tot) = (0.0_f64, 0_usize);
+    let n_win = seq.len().div_euclid(window);
+    for k in 0..n_win {
+        let end = if k + 1 == n_win {
+            seq.len()
+        } else {
+            (k + 1) * window
+        };
+        let w = &seq[k * window..end];
+        let v = valid(w);
+        hit += single_phase_purity(w, motif) * usize_to_f64(v);
+        tot += v;
+    }
+    if tot == 0 {
+        0.0
+    } else {
+        hit / usize_to_f64(tot)
+    }
+}
+
+fn single_phase_purity(seq: &[u8], motif: &[u8]) -> f64 {
     let p = motif.len();
     if p == 0 || seq.len() < p * 2 {
         return 0.0;
@@ -295,19 +328,20 @@ pub(crate) fn best_irr_motif_purity_with_kmers(
     seq: &[u8],
     locus: &LocusSpec,
     unit_kmers: Option<&UnitKmers>,
+    window: usize,
 ) -> Option<(Vec<u8>, f64)> {
     if seq.len() < 30 {
         return None;
     }
     let mut best: Option<(Vec<u8>, f64)> = None;
     for cm in &locus.canonical_motifs {
-        let pur = single_motif_purity(seq, cm);
+        let pur = single_motif_purity(seq, cm, window);
         if pur >= 0.75 && best.as_ref().is_none_or(|(_, bp)| pur > *bp) {
             best = Some((cm.clone(), pur));
         }
     }
     for &sw in NOVEL_SWITCH_CANDIDATES {
-        let pur = single_motif_purity(seq, sw);
+        let pur = single_motif_purity(seq, sw, window);
         if pur >= 0.85 && best.as_ref().is_none_or(|(_, bp)| pur > *bp + 0.05) {
             best = Some((canonical_motif(sw), pur));
         }
@@ -327,18 +361,22 @@ pub(crate) fn best_irr_motif_purity_with_kmers(
 
 /// Evaluates whether `seq` is a pure tandem repeat of a locus canonical motif, switch motif, or multi-unit VNTR.
 #[must_use]
-pub(crate) fn best_irr_motif_purity(seq: &[u8], locus: &LocusSpec) -> Option<(Vec<u8>, f64)> {
+pub(crate) fn best_irr_motif_purity(
+    seq: &[u8],
+    locus: &LocusSpec,
+    window: usize,
+) -> Option<(Vec<u8>, f64)> {
     if locus_has_multi_or_long_units(locus) {
         let uk = UnitKmers::from_locus(locus);
-        best_irr_motif_purity_with_kmers(seq, locus, Some(&uk))
+        best_irr_motif_purity_with_kmers(seq, locus, Some(&uk), window)
     } else {
-        best_irr_motif_purity_with_kmers(seq, locus, None)
+        best_irr_motif_purity_with_kmers(seq, locus, None, window)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::single_motif_purity;
+    use super::{single_motif_purity, single_phase_purity};
     use crate::num::u32_to_f64;
     use crate::rng::RngStream;
     use crate::seq::{normalize_base, revcomp_bytes};
@@ -398,11 +436,26 @@ mod tests {
                     })
                     .collect()
             };
-            let (got, want) = (single_motif_purity(&seq, &motif), reference(&seq, &motif));
+            let (got, want) = (single_phase_purity(&seq, &motif), reference(&seq, &motif));
             assert!(
                 got.to_bits() == want.to_bits(),
                 "case {case}: p {p} got {got} want {want}"
             );
         }
+    }
+
+    /// A 1 bp indel 1.2 kb into a 3 kb CCG run (HiFi) shifts the global phase; per-window
+    /// phases keep it pure (lr2n FRA2A). Inputs up to 2 windows score exactly as before.
+    #[test]
+    fn long_runs_score_per_window_phase() {
+        let seq = [b"CCG".repeat(400), b"C".to_vec(), b"CCG".repeat(600)].concat();
+        assert!(single_phase_purity(&seq, b"CCG") < 0.75);
+        assert!(single_motif_purity(&seq, b"CCG", 150) > 0.99);
+        let short = b"CCG".repeat(100);
+        let (a, b) = (
+            single_motif_purity(&short, b"CCG", 150),
+            single_phase_purity(&short, b"CCG"),
+        );
+        assert_eq!(a.to_bits(), b.to_bits());
     }
 }
