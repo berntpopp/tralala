@@ -7,7 +7,8 @@ use std::path::PathBuf;
 use tralala_core::catalog::{Karyotype, LocusSpec, load_pack_json, parse_trgt_catalog};
 use tralala_core::genotype::{
     AssayMode, GenotypeConfig, GlobalIrrPool, LocusHarvestInput, LocusRefContext, PcrMode,
-    RawReadRecord, genotype_batch_with_irr_deconv, genotype_locus,
+    RawReadRecord, deconvolve_global_irr_pool, genotype_batch_with_irr_deconv, genotype_locus,
+    genotype_locus_with_irr_alloc,
 };
 use tralala_core::rng::RngStream;
 use tralala_core::seq::canonical_motif;
@@ -393,6 +394,16 @@ fn supra_fragment_het_and_sink_gating() -> TestResult {
     assert!(!calls[0].biallelic_ridge);
     assert_eq!(calls[1].alleles[0].repcn, 18);
     assert_eq!(calls[1].alleles[1].repcn, 18);
+    // The batch reuses pass-1 profiles and fragments (91dee75): it must equal recomputing.
+    let cfg = GenotypeConfig::default();
+    let allocs = deconvolve_global_irr_pool(&batch_inputs, &cfg, &global_pool);
+    let eta = global_pool.capture_efficiency.clamp(0.05, 1.0);
+    for (i, &inp) in batch_inputs.iter().enumerate() {
+        assert_eq!(
+            calls[i],
+            genotype_locus_with_irr_alloc(inp, &cfg, &allocs[i], eta)
+        );
+    }
     Ok(())
 }
 
