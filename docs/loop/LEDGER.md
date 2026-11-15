@@ -297,3 +297,10 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
   - fullrun byte-identical; runlr 9/10. Re-review running.
 - 2026-11-16: sim session restarted as tralala-sim-df. bih-hpc is unreachable (ssh timeout; the user must restore VPN/login access); new cluster work is blocked.
   - lr2n cas9 cases were never simulated (align mismatch in the v2 rewrite); lr2n is now scored with --kinds wgs.
+- 2026-11-16: merged WS-4A (65fb5e8, 677ff97, 2b4710d) after two reviews: duplicate-flagged templates are classified normally but keep only in-repeat evidence; dup_scale applies to in-repeat rates only; the optical IRR dedup and dead flowcell coordinates are deleted; pcr_dup_fraction_min is configurable.
+  - Unmarked fullrun byte-identical; runlr 9/10.
+  - Marked vs unmarked within 2–5 units (sampling).
+- 2026-11-16: C2C assembled = WS-4A + scoped WS-2B (281d560, branch c2c); check.sh passes; unmarked output = scoped WS-2B.
+  - On the marked c2b_regress_dup slices (pack REPCN; WS-4A alone → C2C): FRDA harsh 81 → 65 (truth 100, pathogenic ≥ 66), JBS 91 → 82, others equal or similar. The WS-2B single-segment weighting still pulls harsh FRDA below the pathogenic line.
+  - Cluster validation is blocked (bih-hpc unreachable).
+- 2026-11-16: WS-LR-2 (9500cf2): left-flank far-reprobe fixes (12-mer guard scans from the corrected boundary; 30 bp piece-tail fallback). lrfd FXN left25/50 HiFi+ONT and C9 left25/50 all exact; PureTarget 11 slices identical; runlr 9/10; fullrun identical. In review.
