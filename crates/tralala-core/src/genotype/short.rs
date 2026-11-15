@@ -372,7 +372,12 @@ fn reported_repcn(
     // Only a one-sided posterior is the lower-bound regime: mass below the MAP means the reads
     // also bound the allele from above, and the median overshot (R10: FMR1 41 -> 42, OPDM1 42 -> 43;
     // below-MAP mass .17 / .14 vs .08 / .04 where it fixed FMR1 / FECD3).
-    let one_sided = |m: &BTreeMap<u32, f64>| m.range(..map_c).map(|(_, &p)| p).sum::<f64>() < 0.10;
+    // A near-flat posterior (MAP mass .13, NIID native) lets the median drift 3 units; the
+    // fixes had MAP mass .29 / .30.
+    let one_sided = |m: &BTreeMap<u32, f64>| {
+        m.range(..map_c).map(|(_, &p)| p).sum::<f64>() < 0.10
+            && m.get(&map_c).is_some_and(|&p| p >= 0.20)
+    };
     let Some(marg) = post
         .order_marginals
         .get(slot)
