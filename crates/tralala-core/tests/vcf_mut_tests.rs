@@ -47,7 +47,28 @@ fn make_base_tr_call(id: &str, pos_1based: u64) -> LocusCall {
             enclosing: 24,
             ..EvidenceCounts::default()
         },
+        pack_gene: None,
     }
+}
+
+#[test]
+fn unmatched_multi_motif_catalog_lines_are_flagged_summed_motifs() -> TestResult {
+    // #7 / design §4.4: a multi-motif catalog line without a pack sums its motifs; say so.
+    let mut catalog_line = make_base_tr_call("SCA8_LINE", 1_000);
+    catalog_line.motifs_ref = vec![b"CTA".to_vec(), b"CTG".to_vec()];
+    let mut pack_locus = catalog_line.clone();
+    pack_locus.locus_id = "SCA8_ATXN8OS".to_owned();
+    pack_locus.pos_1based = 5_000;
+    pack_locus.pack_gene = Some("ATXN8OS".to_owned());
+    let mut buf = Vec::new();
+    let contigs = [("chr1".to_owned(), 250_000_000)];
+    write_vcf(&mut buf, "S", &contigs, &[catalog_line, pack_locus])?;
+    let vcf = String::from_utf8(buf)?;
+    assert!(vcf.contains("##INFO=<ID=SUMMED_MOTIFS,"));
+    let rows = non_header_lines(&vcf);
+    assert!(rows[0].contains(";SUMMED_MOTIFS"), "{}", rows[0]);
+    assert!(!rows[1].contains("SUMMED_MOTIFS"), "{}", rows[1]);
+    Ok(())
 }
 
 fn non_header_lines(vcf: &str) -> Vec<&str> {

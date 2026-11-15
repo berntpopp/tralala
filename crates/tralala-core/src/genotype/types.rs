@@ -490,6 +490,9 @@ pub struct LocusCall {
     pub repeat_mut: RepeatMutReport,
     /// Per-class supporting fragment counts.
     pub read_counts: EvidenceCounts,
+    /// Pack gene symbol; `Some` exactly for pack-compiled loci (see `LocusSpec::pack_gene`).
+    #[serde(default)]
+    pub pack_gene: Option<String>,
 }
 
 /// Internal per-locus calling context bundling slice references (`<= 5` fn argument hygiene).
@@ -549,6 +552,7 @@ impl LocusJob<'_> {
             frameshift,
             repeat_mut,
             read_counts,
+            pack_gene: self.locus.pack_gene.clone(),
         }
     }
 }
