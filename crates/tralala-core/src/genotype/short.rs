@@ -507,7 +507,8 @@ fn build_supra_ridge_summary(
     let (s_lo, s_hi) = hpd_95_interval(sum_marg, sum_est);
     let (m0_lo, _) = hpd_95_interval(&post.order_marginals[0], pt0.repcn);
     let b0 = &branches[pt0.branch_idx];
-    let fixed_bp = f64::from(b0.uncounted_bp.saturating_add(b0.counted_fixed_bp));
+    let fixed_bp =
+        f64::from(b0.uncounted_bp.saturating_add(b0.counted_fixed_bp)) + f64::from(b0.bp_offset);
     let ridge_u = b0.min_counted_units.saturating_add(f64_to_u32_clamped(
         (ridge_cut - fixed_bp).max(0.0) / u32_to_f64(b0.unit_bp.max(1)),
     ));

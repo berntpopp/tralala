@@ -7,6 +7,7 @@ use crate::automaton::{
     decompose_slice_for_branch,
 };
 use crate::catalog::{ClassBranch, CompiledSegment, LocusSpec, SegmentLengthPrior};
+use crate::genotype::branch_calib::calibrate_mixed_unit_branch;
 use crate::genotype::calibrate::SampleProfile;
 use crate::genotype::fragment::ClassifiedFragments;
 use crate::genotype::types::{CalledAllele, PcrMode};
@@ -25,6 +26,8 @@ pub(crate) struct ActiveBranch {
     pub(crate) counted_fixed_bp: u32,
     pub(crate) uncounted_bp: u32,
     pub(crate) unit_bp: u32,
+    /// Read-calibrated intercept in bp (mixed unit-length branches only, else 0).
+    pub(crate) bp_offset: i32,
     pub(crate) canonical_motifs: Vec<Vec<u8>>,
     pub(crate) unit_seqs: Vec<Vec<u8>>,
     pub(crate) unit_kmers: UnitKmers,
@@ -42,7 +45,8 @@ impl ActiveBranch {
         Some(
             self.uncounted_bp
                 .saturating_add(self.counted_fixed_bp)
-                .saturating_add(var_units.saturating_mul(self.unit_bp)),
+                .saturating_add(var_units.saturating_mul(self.unit_bp))
+                .saturating_add_signed(self.bp_offset),
         )
     }
 
@@ -256,8 +260,9 @@ fn compile_catalog_branch(
     }
     let unit_bp = rounded_mean_u32(&acc.counted_unit_lens, locus.primary_motif_len);
     let unit_kmers = UnitKmers::from_branch(branch, &locus.motifs_ref_oriented);
+    let mixed = acc.counted_unit_lens.iter().any(|&l| l != unit_bp);
 
-    ActiveBranch {
+    let mut active = ActiveBranch {
         branch_idx: Some(b_idx),
         branch_id: branch.id.clone(),
         ln_prior: branch.ln_prior,
@@ -265,10 +270,15 @@ fn compile_catalog_branch(
         counted_fixed_bp: acc.counted_fixed_bp,
         uncounted_bp: acc.uncounted_bp,
         unit_bp,
+        bp_offset: 0,
         canonical_motifs: acc.canon_set.into_iter().collect(),
         unit_seqs: acc.unit_seqs,
         unit_kmers,
+    };
+    if mixed {
+        calibrate_mixed_unit_branch(&mut active, b_idx, frags);
     }
+    active
 }
 
 fn prune_excess_catalog_branches(
@@ -345,6 +355,7 @@ pub(crate) fn select_active_branches(
                 counted_fixed_bp: 0,
                 uncounted_bp: 0,
                 unit_bp: u32::try_from(nm.len()).unwrap_or(5).max(1),
+                bp_offset: 0,
                 canonical_motifs: vec![nm.clone()],
                 unit_seqs: vec![nm],
                 unit_kmers,
@@ -488,7 +499,9 @@ fn try_enclosing_consensus_allele(
         &cons.seq_ref_plus,
         Some(&cons.quals_ref_plus),
         scratch,
-    )?;
+    )
+    // A re-decomposed consensus can tie-break a mixed unit alphabet away from the posterior.
+    .filter(|d| d.repcn == repcn)?;
     Some(CalledAllele {
         repcn: dec.repcn,
         ci_lo: ci.0.min(dec.repcn),
