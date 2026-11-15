@@ -4,6 +4,8 @@ extend-exclude = ["packs/**", "LICENSE-DATA"]
 [default]
 extend-ignore-re = [
     "\\b[ACGTUNRYMKSWHBVDacgtun]{6,}\\b",
+    # Coriell sample IDs (ND11494) in docs/loop.
+    "\\bND\\d+\\b",
 ]
 
 [default.extend-words]
