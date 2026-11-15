@@ -50,6 +50,14 @@ impl ActiveBranch {
         )
     }
 
+    /// Unit repertoire mixes lengths (unit counts are then not proportional to bp).
+    #[must_use]
+    pub(crate) fn has_mixed_unit_lengths(&self) -> bool {
+        self.unit_seqs
+            .iter()
+            .any(|u| u.len() != self.unit_seqs[0].len())
+    }
+
     /// Returns `true` if `canon_motif` belongs to this branch's repeat unit repertoire
     /// (exact canonical motif, exact periodic sub/super-repeat, or `>= 0.70` 12-mer overlap).
     #[must_use]

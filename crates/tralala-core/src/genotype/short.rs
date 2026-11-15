@@ -116,9 +116,16 @@ fn flanking_partial_point_rate(
     } else {
         1.0
     };
-    if repcn >= f.min_units {
+    // Mixed unit lengths (DM2 CAGG/CA): a unit count is not a length, so bound in bp.
+    let (have, need, step) = if branch.has_mixed_unit_lengths() {
+        let len = branch.len_bp(repcn).unwrap_or(0);
+        (len, f.overhang_bp, branch.unit_bp.max(1))
+    } else {
+        (repcn, f.min_units, 1)
+    };
+    if have >= need {
         2.0 * profile.rho * branch_pen
-    } else if repcn + 1 == f.min_units {
+    } else if have + step >= need {
         0.45 * 2.0 * profile.rho * branch_pen
     } else {
         2.0 * profile.rho * branch_pen * SHORT_FLOOR_EPS
