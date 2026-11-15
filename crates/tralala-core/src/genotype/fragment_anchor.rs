@@ -50,15 +50,18 @@ fn short_terminal_anchor(
     is_left: bool,
 ) -> Option<(usize, usize)> {
     let max_k = flank.len().min(FLANK_PROBE_BP - 1).min(seq.len());
-    for k in (MIN_SHORT_ANCHOR_BP..=max_k).rev() {
+    let mut best: Option<(usize, usize, usize)> = None;
+    for k in (MIN_RESCUE_ANCHOR_BP..=max_k).rev() {
         let (q_slice, f_slice, pos) = if is_left {
             (&seq[..k], &flank[flank.len() - k..], k)
         } else {
             let rs = seq.len() - k;
             (&seq[rs..], &flank[..k], rs)
         };
+        let mism = hamming_mismatches(q_slice, f_slice);
         #[expect(clippy::integer_division, reason = "1 mismatch per 12 bp tolerance")]
-        if hamming_mismatches(q_slice, f_slice) <= k / 12
+        if mism <= k / 12
+            && best.is_none_or(|b| mism < b.0)
             && !is_locus_repeat_substring(f_slice, locus)
         {
             let k_i64 = i64::try_from(k).unwrap_or(0);
@@ -72,11 +75,13 @@ fn short_terminal_anchor(
                         && (read.end0 - (i64::try_from(locus.end).unwrap_or(0) + k_i64)).abs() <= 4
                 };
             if coord_ok || is_non_periodic_flank(f_slice) {
-                return Some((pos, k));
+                best = Some((mism, pos, k));
             }
         }
     }
-    None
+    // Fewest mismatches wins: a longer k with one mismatch swallows a unit into a poly-A flank.
+    best.filter(|b| b.2 >= MIN_SHORT_ANCHOR_BP)
+        .map(|b| (b.1, b.2))
 }
 
 type AnchorState = (Option<usize>, Option<usize>, usize, usize);
@@ -104,6 +109,8 @@ fn right_coord_agrees_30bp(
 }
 
 const BOUNDARY_WINDOW_BP: usize = 40;
+/// 20 bp probe span: a probe clipped at a window edge aligns with edge indels into the flank.
+const BOUNDARY_SEARCH_BP: usize = BOUNDARY_WINDOW_BP + BOUNDARY_PROBE_BP;
 const STRADDLE_REP_BP: usize = 18;
 const STRADDLE_FLK_BP: usize = 6;
 
@@ -123,8 +130,8 @@ fn rescue_both_unanchored_20bp(
 ) -> AnchorState {
     let (lp20, rp20) = probes;
     let b_err = boundary_probe_max_err(read);
-    let l_win = &seq[..seq.len().min(BOUNDARY_WINDOW_BP)];
-    let r_off = seq.len().saturating_sub(BOUNDARY_WINDOW_BP);
+    let l_win = &seq[..seq.len().min(BOUNDARY_SEARCH_BP)];
+    let r_off = seq.len().saturating_sub(BOUNDARY_SEARCH_BP);
     let r_win = &seq[r_off..];
 
     let l_hit = locate_flank_anchors(l_win, lp20, &[], b_err)
@@ -183,7 +190,7 @@ fn rescue_boundary_20bp(
 
     match (l_end, r_start) {
         (None, Some(rs_abs)) => {
-            let lim = rs_abs.min(BOUNDARY_WINDOW_BP).min(seq.len());
+            let lim = rs_abs.min(BOUNDARY_SEARCH_BP).min(seq.len());
             let hit = locate_flank_anchors(&seq[..lim], lp20, &[], b_err);
             if let (Some(le), Some(lh)) = (hit.left_end, hit.left)
                 && !is_locus_repeat_substring(lp20, locus)
@@ -193,7 +200,7 @@ fn rescue_boundary_20bp(
             }
         }
         (Some(le_abs), None) => {
-            let r_off = seq.len().saturating_sub(BOUNDARY_WINDOW_BP).max(le_abs);
+            let r_off = seq.len().saturating_sub(BOUNDARY_SEARCH_BP).max(le_abs);
             let hit = locate_flank_anchors(&seq[r_off..], &[], rp20, b_err);
             if let (Some(rs_rel), Some(rh)) = (hit.right_start, hit.right)
                 && !is_locus_repeat_substring(rp20, locus)
@@ -369,7 +376,7 @@ fn rescue_short_opposite_flank(
         for k in (MIN_RESCUE_ANCHOR_BP..=max_k).rev() {
             let f_pre = &right_flank[..k];
             let rs = seq.len() - k;
-            if hamming_mismatches(&seq[rs..], f_pre) <= rescue_max_mism(k)
+            if hamming_mismatches(&seq[rs..], f_pre) == 0
                 && !is_locus_repeat_substring(f_pre, locus)
             {
                 r_start = Some(rs);
@@ -383,8 +390,7 @@ fn rescue_short_opposite_flank(
         let max_k = left_flank.len().min(MIN_SHORT_ANCHOR_BP - 1).min(rs);
         for k in (MIN_RESCUE_ANCHOR_BP..=max_k).rev() {
             let f_suf = &left_flank[left_flank.len() - k..];
-            if hamming_mismatches(&seq[..k], f_suf) <= rescue_max_mism(k)
-                && !is_locus_repeat_substring(f_suf, locus)
+            if hamming_mismatches(&seq[..k], f_suf) == 0 && !is_locus_repeat_substring(f_suf, locus)
             {
                 l_end = Some(k);
                 l_bp = k;
@@ -687,3 +693,7 @@ pub(crate) const fn is_optical_duplicate_coord(
     let dist_sq = dx.saturating_mul(dx).saturating_add(dy.saturating_mul(dy));
     dist_sq < OPTICAL_DUP_MAX_DIST_SQ
 }
+
+#[cfg(test)]
+#[path = "fragment_anchor_tests.rs"]
+mod tests;
