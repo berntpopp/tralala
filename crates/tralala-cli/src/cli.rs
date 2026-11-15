@@ -73,6 +73,8 @@ pub struct CallArgs {
     pub seed: u64,
     /// Per-locus long-read template cap (`--max-long-reads`; `0` = no cap).
     pub max_long_reads: Option<usize>,
+    /// `JSON` overrides of the short-read model parameters (`--model-params`).
+    pub model_params: Option<PathBuf>,
 }
 
 /// Parsed arguments for `tralala profile` (alias `calibrate`).
@@ -154,6 +156,7 @@ OPTIONS:
     -t, --threads <N>             Worker threads [default: 1]
         --seed <U64>              Deterministic RNG master seed [default: 1]
         --max-long-reads <N>      Per-locus long-read cap, strided by read name; 0 = no cap [default: 500 WGS, 10000 amplicon/Cas9]
+        --model-params <JSON>     Short-read model parameter overrides (JSON object; omitted keys keep defaults)
     -h, --help                    Print help";
 
 const PROFILE_HELP: &str = "\
@@ -215,6 +218,7 @@ struct RawCallBuilder {
     threads: Option<usize>,
     seed: Option<u64>,
     max_long_reads: Option<usize>,
+    model_params: Option<PathBuf>,
 }
 
 fn parse_call_subcommand(parser: &mut lexopt::Parser) -> Result<Command, String> {
@@ -248,6 +252,9 @@ fn parse_call_subcommand(parser: &mut lexopt::Parser) -> Result<Command, String>
             Long("seed") => b.seed = Some(parse_seed(&next_str(parser)?)?),
             Long("max-long-reads") => {
                 b.max_long_reads = Some(parse_max_long_reads(&next_str(parser)?)?);
+            }
+            Long("model-params") => {
+                set_once(&mut b.model_params, next_path(parser)?, "--model-params")?;
             }
             other => return Err(format!("unexpected option in 'call': {other:?}")),
         }
@@ -293,6 +300,7 @@ fn finalize_call_args(b: RawCallBuilder) -> Result<CallArgs, String> {
         threads: b.threads.unwrap_or(1),
         seed: b.seed.unwrap_or(1),
         max_long_reads: b.max_long_reads,
+        model_params: b.model_params,
     })
 }
 

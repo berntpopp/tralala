@@ -56,7 +56,12 @@ fn enclosing_mol_prob(
     }
     let delta = i64::from(obs_c) - i64::from(repcn);
     let st = if (-3..=3).contains(&delta) {
-        let probs = stutter_probs_7(repcn, branch.min_counted_units, profile.pcr);
+        let probs = stutter_probs_7(
+            repcn,
+            branch.min_counted_units,
+            profile.pcr,
+            &profile.short_model,
+        );
         probs[usize::try_from(delta + 3).unwrap_or(3)]
     } else {
         1e-4
@@ -168,7 +173,7 @@ fn hpd_from_map(marg: &BTreeMap<u32, f64>, best_c: u32) -> (u32, u32) {
 }
 
 fn solve_amplicon_posterior(
-    ploidy: usize,
+    ploidy: (usize, usize),
     states: &[AmpliconState],
     n_non_encl: usize,
 ) -> (Vec<usize>, Vec<BTreeMap<u32, f64>>, u32) {
@@ -196,7 +201,7 @@ pub(crate) fn genotype_amplicon_locus(job: &LocusJob<'_>, profile: &SampleProfil
         return genotype_short_locus(job, profile, &AllocatedIrrEvidence::default(), None);
     }
 
-    let branches = select_active_branches(job.locus, &frags);
+    let branches = select_active_branches(job.locus, &frags, &profile.short_model);
     let alpha = if profile.assay == AssayMode::Amplicon {
         AMPLICON_LENGTH_ALPHA
     } else {
@@ -205,7 +210,11 @@ pub(crate) fn genotype_amplicon_locus(job: &LocusJob<'_>, profile: &SampleProfil
     let states = build_amplicon_states(&branches, &frags, profile, alpha);
     let pirr_cnt: usize = frags.local_paired_irrs.values().map(BTreeSet::len).sum();
     let n_non_encl = frags.anchored_irrs.len() + pirr_cnt;
-    let (win_indices, margs, gq) = solve_amplicon_posterior(job.ploidy, &states, n_non_encl);
+    let (win_indices, margs, gq) = solve_amplicon_posterior(
+        (job.ploidy, profile.short_model.triploid_top_k),
+        &states,
+        n_non_encl,
+    );
 
     let mut alleles = Vec::with_capacity(job.ploidy);
     for (slot, &si) in win_indices.iter().enumerate() {
@@ -279,7 +288,7 @@ mod tests {
                 non_encl_prob: 1e-3,
             })
             .collect();
-        let (idx, margs, gq) = solve_amplicon_posterior(3, &states, 0);
+        let (idx, margs, gq) = solve_amplicon_posterior((3, 28), &states, 0);
         let got: Vec<u32> = idx.iter().map(|&i| states[i].repcn).collect();
         assert_eq!(got, vec![20, 25, 30]);
         assert_eq!(margs.len(), 3);

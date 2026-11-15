@@ -10,6 +10,7 @@ mod insert_kde;
 pub mod long;
 pub(crate) mod long_phase;
 mod mate_merge;
+pub mod params;
 mod posterior;
 pub mod short;
 mod short_grid;
@@ -23,6 +24,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use rayon::prelude::*;
 
 pub use calibrate::SampleProfile;
+pub use params::ShortModelParams;
 pub use types::{
     AssayMode, CalledAllele, EvidenceCounts, GenotypeConfig, GlobalIrrPool, LocusCall,
     LocusRefContext, PcrMode, RawReadRecord, TechMode, UnitSpread, sort_coupled_alleles,
@@ -99,7 +101,9 @@ fn genotype_split_tracts(
     alloc: &AllocatedIrrEvidence,
     job: &LocusJob<'_>,
 ) -> Option<LocusCall> {
-    let (parts, literals) = split::split_at_long_literals(inp.locus, inp.ref_ctx)?;
+    let p = &cfg.short_model;
+    let (parts, literals) =
+        split::split_at_long_literals(inp.locus, inp.ref_ctx, p.split_literal_bp)?;
     // ponytail: the pooled IRR allocation goes to the first tract only.
     let none = AllocatedIrrEvidence::default();
     let tracts: Vec<LocusCall> = parts
@@ -114,7 +118,7 @@ fn genotype_split_tracts(
             genotype_locus_internal(sub, cfg, if k == 0 { alloc } else { &none }, None)
         })
         .collect();
-    split::merge_tract_calls(job, &tracts, &literals)
+    split::merge_tract_calls(job, &tracts, &literals, p.unphased_gq)
 }
 
 /// Genotypes a single `LocusSpec` with pre-allocated external `PairedIrr` counts and efficiency.
@@ -380,6 +384,7 @@ mod tests {
     use super::apportion_counts;
     use crate::genotype::fragment::{ClassifiedFragments, FlankingPartialFrag};
     use crate::genotype::mate_merge::merge_overlapping_mates;
+    use crate::genotype::params::ShortModelParams;
     use crate::genotype::short_grid::{ActiveBranch, prune_excess_catalog_branches};
     use crate::genotype::short_rates::stutter_probs_7;
     use crate::genotype::types::{PcrMode, RawReadRecord};
@@ -388,7 +393,7 @@ mod tests {
     #[test]
     fn stutter_steps_decay_geometrically() {
         // u|d * rho * (1 - rho)^(k-1) with rho = 0.85 (HipSTR/GangSTR): one-unit slips dominate.
-        let p = stutter_probs_7(30, 0, PcrMode::Pcr);
+        let p = stutter_probs_7(30, 0, PcrMode::Pcr, &ShortModelParams::default());
         assert!(p[2] > 5.0 * p[1] && p[1] > 5.0 * p[0], "deletions {p:?}");
         assert!(p[4] > 5.0 * p[5] && p[5] > 5.0 * p[6], "insertions {p:?}");
         assert!(p[2] > p[4], "deletion bias {p:?}");

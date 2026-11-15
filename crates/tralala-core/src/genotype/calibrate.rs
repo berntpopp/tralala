@@ -4,13 +4,12 @@ use std::collections::BTreeMap;
 
 use crate::catalog::LocusSpec;
 use crate::genotype::insert_kde::adaptive_kde;
+use crate::genotype::params::ShortModelParams;
 use crate::genotype::types::{
     AssayMode, GenotypeConfig, LocusRefContext, PcrMode, RawReadRecord, TechMode,
 };
 use crate::num::{i64_to_f64, u32_to_f64, u64_to_f64, usize_to_f64};
 
-const INSERT_PMF_FLOOR: f64 = 1e-7;
-const DEFAULT_MAX_INSERT: usize = 1_200;
 const HARD_MAX_INSERT: usize = 5_000;
 
 /// Calibrated library depth, `Horvitz`-`Thompson` insert `PMF`, and `GC` efficiency profile.
@@ -40,6 +39,8 @@ pub struct SampleProfile {
     pub max_insert: usize,
     /// Relative `GC` efficiency `gamma(gc_motif) / gamma(gc_flank)` clamped to `[0.05, 4.0]`.
     pub gc_ratio: f64,
+    /// Short-read model parameters copied from [`GenotypeConfig::short_model`].
+    pub short_model: ShortModelParams,
     pmf: Vec<f64>,
     ln_pmf: Vec<f64>,
     cdf: Vec<f64>,
@@ -228,6 +229,7 @@ fn smooth_and_index_insert_pmf(
     raw_hist: &[f64],
     max_ins: usize,
     fallback_mean: f64,
+    pmf_floor: f64,
 ) -> InsertTables {
     let mut pmf = vec![0.0_f64; max_ins + 1];
     let raw_sum: f64 = raw_hist[1..=max_ins].iter().sum();
@@ -236,12 +238,12 @@ fn smooth_and_index_insert_pmf(
         let sd = 50.0_f64;
         for (x, slot) in pmf.iter_mut().enumerate().skip(1) {
             let z = (usize_to_f64(x) - fallback_mean) / sd;
-            *slot = (-0.5 * z * z).exp() + INSERT_PMF_FLOOR;
+            *slot = (-0.5 * z * z).exp() + pmf_floor;
         }
     } else {
         pmf = adaptive_kde(raw_hist, max_ins);
         for slot in pmf.iter_mut().skip(1) {
-            *slot += raw_sum * INSERT_PMF_FLOOR;
+            *slot += raw_sum * pmf_floor;
         }
     }
     finalize_insert_tables(pmf, max_ins)
@@ -498,9 +500,10 @@ impl SampleProfile {
                 max_obs = fallback.1;
             }
         }
-        let max_ins = (max_obs + 150).clamp(DEFAULT_MAX_INSERT, HARD_MAX_INSERT);
+        let sm = &cfg.short_model;
+        let max_ins = (max_obs + 150).clamp(sm.default_max_insert_bp, HARD_MAX_INSERT);
         let fallback_mu = (2.4 * mean_read_len).clamp(300.0, 550.0);
-        let ins = smooth_and_index_insert_pmf(&hist, max_ins, fallback_mu);
+        let ins = smooth_and_index_insert_pmf(&hist, max_ins, fallback_mu, sm.insert_pmf_floor);
 
         let (depth_vec, mut flank_depth, _) =
             compute_flank_depth_and_coverage(&retained, locus, ref_ctx, ins.f99);
@@ -525,6 +528,7 @@ impl SampleProfile {
             f99_insert: ins.f99,
             max_insert: ins.max_ins,
             gc_ratio,
+            short_model: cfg.short_model,
             pmf: ins.pmf,
             ln_pmf: ins.ln_pmf,
             cdf: ins.cdf,
@@ -620,7 +624,7 @@ mod tests {
         for x in [800_usize, 880, 967] {
             hist[x] += 1.0;
         }
-        let t = smooth_and_index_insert_pmf(&hist, 1_200, 400.0);
+        let t = smooth_and_index_insert_pmf(&hist, 1_200, 400.0, 1e-7);
         let ratio = t.pmf[1_009] / t.pmf[967];
         assert!(ratio > 0.1, "pmf(1009)/pmf(967) = {ratio:e}");
     }

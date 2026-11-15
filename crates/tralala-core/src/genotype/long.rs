@@ -79,7 +79,7 @@ fn extract_long_observations(
             continue;
         }
 
-        let hit = locate_read_anchors(r, job.locus, job.ref_ctx);
+        let hit = locate_read_anchors(r, job.locus, job.ref_ctx, &profile.short_model);
         if let (Some(le), Some(rs)) = (hit.left_end, hit.right_start)
             && le <= rs
         {

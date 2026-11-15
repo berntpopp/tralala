@@ -11,9 +11,6 @@ use crate::genotype::types::{
 };
 use crate::repeat_mut::RepeatMutReport;
 
-/// Shortest interior literal that can flank both neighbouring tracts (two 10 bp anchors).
-const SPLIT_LITERAL_BP: usize = 20;
-
 /// One repeat tract of a split locus.
 pub(crate) struct TractPart {
     pub(crate) locus: LocusSpec,
@@ -38,11 +35,12 @@ fn struc_tokens(struc: &str) -> Option<Vec<(bool, &str)>> {
     Some(out)
 }
 
-/// Repeat tracts of a catalogue locus between literals of at least [`SPLIT_LITERAL_BP`], with
+/// Repeat tracts of a catalogue locus between literals of at least `min_literal_bp`, with
 /// the literals between them; `None` when the locus does not split (packs keep their own model).
 pub(crate) fn split_at_long_literals(
     locus: &LocusSpec,
     ctx: &LocusRefContext,
+    min_literal_bp: usize,
 ) -> Option<(Vec<TractPart>, Vec<Vec<u8>>)> {
     if locus.pack_gene.is_some() {
         return None;
@@ -50,7 +48,7 @@ pub(crate) fn split_at_long_literals(
     let mut groups: Vec<Vec<&str>> = vec![Vec::new()];
     let mut literals: Vec<Vec<u8>> = Vec::new();
     for (is_rep, text) in struc_tokens(&locus.struc_summary)? {
-        if !is_rep && text.len() >= SPLIT_LITERAL_BP {
+        if !is_rep && text.len() >= min_literal_bp {
             literals.push(text.as_bytes().to_vec());
             groups.push(Vec::new());
         } else {
@@ -119,18 +117,16 @@ fn tract_part(
     })
 }
 
-/// Upper bound on GQ when two or more tracts are heterozygous: short reads rarely phase tracts
-/// across a long literal, so the sorted pairing below is a guess.
-const UNPHASED_GQ: u32 = 3;
-
 /// The parent call from per-tract calls: allele `i` of every tract summed in sorted order with
 /// the literals between them; GQ is the weakest tract's. With two or more het tracts the
-/// pairing is unphased: GQ is capped, the call is flagged low-support and each CI spans both
+/// pairing is unphased (short reads rarely phase tracts across a long literal): GQ is capped at
+/// `unphased_gq`, the call is flagged low-support and each CI spans both
 /// pairings. `None` if a tract call has another ploidy.
 pub(crate) fn merge_tract_calls(
     job: &LocusJob<'_>,
     tracts: &[LocusCall],
     literals: &[Vec<u8>],
+    unphased_gq: u32,
 ) -> Option<LocusCall> {
     let n = job.ploidy;
     if tracts.is_empty() || tracts.iter().any(|t| t.alleles.len() != n) {
@@ -162,7 +158,7 @@ pub(crate) fn merge_tract_calls(
         .count();
     let mut gq = tracts.iter().map(|t| t.gq).min().unwrap_or(0);
     if het_tracts >= 2 {
-        gq = gq.min(UNPHASED_GQ);
+        gq = gq.min(unphased_gq);
         let lo: u32 = tracts
             .iter()
             .filter_map(|t| t.alleles.iter().map(|a| a.ci_lo).min())
@@ -264,7 +260,7 @@ mod tests {
         let window = format!("{flank}{body}{flank}");
         let ctx = LocusRefContext::from_window(&locus, 0, window.as_bytes())
             .map_err(|e| e.to_string())?;
-        Ok(split_at_long_literals(&locus, &ctx).map(|(parts, _)| parts.len()))
+        Ok(split_at_long_literals(&locus, &ctx, 20).map(|(parts, _)| parts.len()))
     }
 
     /// The literal must occur exactly once in the reference span, or the locus is not split.
