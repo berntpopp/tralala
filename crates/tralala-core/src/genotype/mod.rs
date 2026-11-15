@@ -258,20 +258,25 @@ pub fn deconvolve_global_irr_pool(
     }
     let mut allocs = partition_pool_by_weights(pool, &weights);
 
-    let has_shared_motif = pool.counts_by_motif.keys().any(|m| {
-        weights
-            .iter()
-            .filter(|w| w.get(m).copied().unwrap_or(0.0) > 0.0)
-            .count()
-            >= 2
-    });
-    if has_shared_motif {
+    let shared: BTreeSet<&Vec<u8>> = pool
+        .counts_by_motif
+        .keys()
+        .filter(|m| weights.iter().filter(|w| w.contains_key(*m)).count() >= 2)
+        .collect();
+    if !shared.is_empty() {
+        // A locus holding no shared motif keeps its whole share whatever its weight: skip it.
         let eta = pool.capture_efficiency.clamp(0.05, 1.0);
         let refined_weights: Vec<BTreeMap<Vec<u8>, f64>> = inputs
             .par_iter()
             .zip(&allocs)
             .zip(weights)
-            .map(|((&inp, alloc), wmap)| refine_shared_locus_weight(inp, cfg, alloc, eta, wmap))
+            .map(|((&inp, alloc), wmap)| {
+                if wmap.keys().any(|m| shared.contains(m)) {
+                    refine_shared_locus_weight(inp, cfg, alloc, eta, wmap)
+                } else {
+                    wmap
+                }
+            })
             .collect();
         allocs = partition_pool_by_weights(pool, &refined_weights);
     }
