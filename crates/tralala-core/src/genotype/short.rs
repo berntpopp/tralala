@@ -121,8 +121,7 @@ fn flanking_partial_point_rate(
     } else if repcn + 1 == f.min_units {
         0.45 * 2.0 * profile.rho * branch_pen
     } else {
-        let diff = i32::try_from((f.min_units - repcn).min(12)).unwrap_or(12);
-        2.0 * profile.rho * branch_pen * 0.02 * 0.15_f64.powi(diff)
+        2.0 * profile.rho * branch_pen * SHORT_FLOOR_EPS
     }
 }
 
