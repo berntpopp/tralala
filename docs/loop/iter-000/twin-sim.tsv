@@ -1,0 +1,6 @@
+set	caller	tech	assay	stratum	n	exact	exact_ci	within1	within1_ci	within10pct	within10pct_ci	no_call	signed_err	plus1	minus1	wall_s	cpu_s	max_rss_mb
+twin-sim	expansionhunter	sr-twin	wgs	<=100	63	0.984	0.952-1.000	1.000	1.000-1.000	1.000	1.000-1.000	0.000	+0.01	0.008	0.000	NA	NA	NA
+twin-sim	gangstr	sr-twin	wgs	<=100	60	0.917	0.850-0.983	0.917	0.850-0.983	0.917	0.850-0.983	0.000	-0.12	0.000	0.000	NA	NA	NA
+twin-sim	hipstr	sr-twin	wgs	<=100	60	0.750	0.633-0.850	0.750	0.633-0.850	0.750	0.633-0.867	0.217	+0.07	0.000	0.000	NA	NA	NA
+twin-sim	tralala_caller:it0	sr-twin	wgs	<=100	60	0.767	0.650-0.867	0.783	0.683-0.883	0.783	0.683-0.867	0.000	+1.88	0.033	0.000	0.2	0.1	20.0
+twin-sim	tralala_pack:it0	sr-twin	wgs	<=100	60	0.767	0.650-0.867	0.783	0.667-0.883	0.783	0.667-0.883	0.000	+1.88	0.033	0.000	0.1	0.1	20.0
