@@ -230,3 +230,6 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
   - SCA3 native 1.4× "miss" is seed-level: signed +1.8 → +1.6, driven by s3 (219 → 204); the interrupted-tail hypothesis is rejected (pulling reads carry no flank evidence).
   - The "flat edges" ablation loses most of the gain (0.8–1.0× 1.81, ≥ 1.2× 4.46), so the flank-piece weighting carries the improvement.
   - Fresh-seed edge2 (seeds 20261400+s) and held-out C2B are queued on the cluster.
+- 2026-11-15: merged WS-3A (1837362, a0c043e, 5fa2110) after review: bundled reference sinks (hg38 827, hg19 824, T2T 851 tracts; cluster hg38 body-identical to local) used by default; build from chr1/1 length; --no-irr-sinks / --irr-sinks precedence; ##tralala_sinks= header + JSON irr_sinks; honest off-labels (stream, long-read, fastq); staleness = motif-set sha256, checked by a Rust unit test.
+  - VCF/JSON/TSV bodies are unchanged on the region-FASTA slices (unknown build).
+  - Full hg38: gls300_s1 287 with or without sinks; SCA27B _full 174/174. runlr 9/10.
