@@ -148,3 +148,34 @@ fn zygosity_follows_rule_ploidy_and_uncertainty() {
     assert_eq!(zygosity(Some("biallelic"), &[p], 1), Some("affected"));
     assert_eq!(zygosity(None, &[n], 2), None);
 }
+
+#[test]
+fn reduced_penetrance_alleles_make_at_risk_not_carrier() {
+    // GeneReviews NBK1281:0023: a borderline (44-65) + full-penetrance FXN compound
+    // heterozygote "may develop LOFA or VLOFA" — not a carrier (maintainer decision 2026-11-15).
+    let (p, n, r) = (b("pathogenic"), b("normal"), b("reduced_penetrance"));
+    assert_eq!(
+        zygosity(Some("biallelic"), &[r.clone(), p.clone()], 2),
+        Some("at_risk")
+    );
+    assert_eq!(
+        zygosity(Some("biallelic"), &[r.clone(), r.clone()], 2),
+        Some("at_risk")
+    );
+    assert_eq!(
+        zygosity(Some("biallelic"), &[r.clone(), n.clone()], 2),
+        Some("carrier")
+    );
+    assert_eq!(
+        zygosity(Some("monoallelic"), &[n.clone(), r.clone()], 2),
+        Some("at_risk")
+    );
+    assert_eq!(
+        zygosity(Some("biallelic"), &[p.clone(), p], 2),
+        Some("affected")
+    );
+    assert_eq!(
+        zygosity(Some("monoallelic"), &[n.clone(), n], 2),
+        Some("unaffected")
+    );
+}

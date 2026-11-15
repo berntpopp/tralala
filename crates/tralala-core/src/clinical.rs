@@ -117,20 +117,26 @@ pub fn zygosity(
     ploidy: usize,
 ) -> Option<&'static str> {
     let rule = rule?;
-    let is_path = |b: &Option<String>| severity(b.as_deref().unwrap_or("uncertain")) == 5;
+    let sev = |b: &Option<String>| severity(b.as_deref().unwrap_or("uncertain"));
     let unsure = |b: &Option<String>| b.as_deref().is_none_or(|l| l == "uncertain");
-    let n_path = bands.iter().filter(|b| is_path(b)).count();
-    let affected = match rule {
-        "biallelic" if ploidy >= 2 => n_path >= 2,
-        _ => n_path >= 1,
+    let need = if rule == "biallelic" && ploidy >= 2 {
+        2
+    } else {
+        1
     };
-    if affected {
+    let n_path = bands.iter().filter(|b| sev(b) == 5).count();
+    // Reduced-penetrance alleles meet the rule only as `at_risk` (e.g. FXN 52/800).
+    let n_risk = n_path + bands.iter().filter(|b| sev(b) == 3).count();
+    if n_path >= need {
         return Some("affected");
+    }
+    if n_risk >= need {
+        return Some("at_risk");
     }
     if bands.iter().any(unsure) {
         return Some("indeterminate");
     }
-    Some(if n_path == 1 { "carrier" } else { "unaffected" })
+    Some(if n_risk == 1 { "carrier" } else { "unaffected" })
 }
 
 /// `(STR_BAND per allele, STR_ZYG, CLASS_UNRESOLVED)` for a pack-compiled call.
