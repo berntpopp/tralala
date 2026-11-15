@@ -292,11 +292,11 @@ fn outer_pair_ref_span(r1: &RawReadRecord, r2: &RawReadRecord) -> Option<i64> {
 
 pub(super) struct ClassifyEnv<'a> {
     pub(super) locus: &'a LocusSpec,
-    ref_ctx: &'a LocusRefContext,
+    pub(super) ref_ctx: &'a LocusRefContext,
     max_ins: u64,
-    unit_kmers: Option<UnitKmers>,
+    pub(super) unit_kmers: Option<UnitKmers>,
     pub(super) p: ShortModelParams,
-    memo: FlankRepeatMemo,
+    pub(super) memo: FlankRepeatMemo,
 }
 
 impl ClassifyEnv<'_> {
@@ -604,13 +604,6 @@ pub(crate) fn reconcile_and_classify_short_capped(
     profile: &SampleProfile,
     scratch: &mut DecompScratch,
 ) -> (ClassifiedFragments, f64) {
-    let mut by_qname: BTreeMap<&[u8], Vec<&RawReadRecord>> = BTreeMap::new();
-    for r in reads {
-        if SampleProfile::should_retain_read(r, profile.assay) && !r.is_supplementary() {
-            by_qname.entry(r.qname.as_slice()).or_default().push(r);
-        }
-    }
-    let total_grp = by_qname.len();
     let p = profile.short_model;
     let env = ClassifyEnv {
         locus,
@@ -620,6 +613,14 @@ pub(crate) fn reconcile_and_classify_short_capped(
         p,
         memo: FlankRepeatMemo::default(),
     };
+    let mut by_qname: BTreeMap<&[u8], Vec<&RawReadRecord>> = BTreeMap::new();
+    for r in reads {
+        if !r.is_secondary() && !r.is_qc_fail() && !r.is_supplementary() {
+            by_qname.entry(r.qname.as_slice()).or_default().push(r);
+        }
+    }
+    by_qname.retain(|_, grp| super::background::drop_duplicates(grp, profile.assay, &env));
+    let total_grp = by_qname.len();
     let mut sink = ClassifySink {
         frags: ClassifiedFragments::default(),
         pending_irrs: Vec::new(),

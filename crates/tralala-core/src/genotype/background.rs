@@ -1,10 +1,52 @@
-//! Background read pairs far from a short-read locus, skipped before flank anchoring.
+//! Template filters before flank anchoring: distant background pairs and markdup duplicates.
 
 use crate::catalog::LocusSpec;
-use crate::genotype::fragment_anchor::best_irr_motif_purity_with_kmers;
+use crate::genotype::AssayMode;
+use crate::genotype::calibrate::SampleProfile;
+use crate::genotype::fragment::ClassifyEnv;
+use crate::genotype::fragment_anchor::{
+    best_irr_motif_purity_with_kmers, locate_read_anchors_memo,
+};
 use crate::genotype::params::ShortModelParams;
 use crate::genotype::types::RawReadRecord;
 use crate::genotype::unit_kmers::UnitKmers;
+
+/// Drops a template's filtered (`0x400` on WGS/capture) reads unless one of its reads is in-repeat
+/// (no flank anchor, repeat-pure): markdup keys on coordinates, which are degenerate for in-repeat
+/// reads bwa parks on one tract, so it flags genuine templates. Returns whether any read is left.
+pub(super) fn drop_duplicates(
+    grp: &mut Vec<&RawReadRecord>,
+    assay: AssayMode,
+    env: &ClassifyEnv<'_>,
+) -> bool {
+    let keep = |r: &&RawReadRecord| SampleProfile::should_retain_read(r, assay);
+    let in_repeat = |r: &&RawReadRecord| {
+        let hit = locate_read_anchors_memo(r, env.ref_ctx, (env.locus, &env.p, &env.memo));
+        hit.left_end.is_none()
+            && hit.right_start.is_none()
+            && is_repeat_pure(r, env.locus, env.unit_kmers.as_ref(), &env.p)
+    };
+    if !grp.iter().all(keep) && !grp.iter().any(in_repeat) {
+        grp.retain(keep);
+    }
+    !grp.is_empty()
+}
+
+/// Read repeat purity >= the pure-`IRR` pair threshold (the k-mer one on multi/long-unit loci).
+fn is_repeat_pure(
+    r: &RawReadRecord,
+    locus: &LocusSpec,
+    unit_kmers: Option<&UnitKmers>,
+    p: &ShortModelParams,
+) -> bool {
+    let min_pur = if unit_kmers.is_some() {
+        p.pair_irr_min_purity_kmers
+    } else {
+        p.pair_irr_min_purity
+    };
+    best_irr_motif_purity_with_kmers(&r.seq, locus, unit_kmers, p.purity_phase_window_bp)
+        .is_some_and(|(_, q)| q >= min_pur)
+}
 
 /// Contig id of the first mapped read overlapping the locus, if any.
 pub(crate) fn locus_contig(reads: &[RawReadRecord], locus: &LocusSpec) -> Option<i32> {
@@ -54,16 +96,7 @@ pub(crate) fn is_distant_background(
     if side1 != side2 {
         return false;
     }
-    let min_pur = if unit_kmers.is_some() {
-        p.pair_irr_min_purity_kmers
-    } else {
-        p.pair_irr_min_purity
-    };
-    let pure = |r: &RawReadRecord| {
-        best_irr_motif_purity_with_kmers(&r.seq, locus, unit_kmers, p.purity_phase_window_bp)
-            .is_some_and(|(_, p)| p >= min_pur)
-    };
-    !pure(r1) && !pure(r2)
+    !is_repeat_pure(r1, locus, unit_kmers, p) && !is_repeat_pure(r2, locus, unit_kmers, p)
 }
 
 #[cfg(test)]
