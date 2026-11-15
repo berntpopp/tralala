@@ -668,3 +668,31 @@ fn error_free_hifi_unbalanced_and_longer_one_unit_hets_are_called() -> TestResul
     }
     Ok(())
 }
+
+/// Issue #16: deletion-prone flanks (ONT-like) set a negative flank-indel beta that was applied
+/// to the repeat, so an exact 300-unit allele was called ~303. Real HG002 repeats are unbiased.
+#[test]
+fn flank_deletions_do_not_lengthen_a_long_allele() -> TestResult {
+    let specs = parse_trgt_catalog("chr4\t3000\t3060\tID=FLANKDEL;MOTIFS=CAG;STRUC=(CAG)n\n")?;
+    let win = build_long_window(specs[0].clone(), &b"CAG".repeat(20), 9_016)?;
+    let rep = b"CAG".repeat(300);
+    let mut reads = deep_spanning_reads(&win, 20, 300);
+    for r in &mut reads {
+        // 1,200 M of left flank as 4 x (288 M, 6 D) + 24 M: 24 bp deleted per read.
+        let mut cig: Vec<u32> = (0..4).flat_map(|_| [288_u32 << 4, (6 << 4) | 2]).collect();
+        cig.push(24 << 4);
+        cig.extend_from_slice(&r.cigar_ops[1..]);
+        r.cigar_ops = cig;
+    }
+    assert_eq!(reads[0].seq.len(), 2_400 + rep.len());
+    let call = genotype_locus(
+        &win.locus,
+        &win.ref_ctx,
+        &reads,
+        &GenotypeConfig::default(),
+        None,
+    );
+    let got: Vec<u32> = call.alleles.iter().map(|a| a.repcn).collect();
+    assert_eq!(got, vec![300, 300], "called {got:?}");
+    Ok(())
+}
