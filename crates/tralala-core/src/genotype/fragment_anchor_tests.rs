@@ -90,3 +90,44 @@ CGGAGGCGGCGGCGGCGGCGGCGGCCGTGGCGGCGGCGGCGGCGGAGGCGGCGGCGGCGGCG"
         Err(format!("left_end {:?}, want Some(26)", hit.left_end))
     }
 }
+
+/// A read starting inside the 16 bp poly-A flank whose mapping does not confirm the coordinates
+/// (soft-clipped elsewhere): a 9 bp all-A rescue anchor fits at any offset, so it must not anchor.
+/// Before, the junction landed early and the slice gained up to 7 A's (FRDA reseq2 19 → 21).
+#[test]
+fn homopolymer_rescue_anchor_does_not_place_the_junction() -> Result<(), String> {
+    let mut specs = parse_trgt_catalog("chr9\t200\t218\tID=FXN;MOTIFS=GAA;STRUC=(GAA)n\n")
+        .map_err(|e| e.to_string())?;
+    let locus = specs.remove(0);
+    let window = [LEFT, &b"GAA".repeat(6), RIGHT].concat();
+    let ctx = LocusRefContext::from_window(&locus, 0, &window).map_err(|e| e.to_string())?;
+    let mut scratch = DecompScratch::default();
+    let hap = [LEFT, &b"GAA".repeat(19), RIGHT].concat();
+    let mut bad = Vec::new();
+    for a_run in 10..=15 {
+        let h = 200 - a_run;
+        let rec = RawReadRecord {
+            seq: hap[h..h + 150].to_vec(),
+            qual: vec![37; 150],
+            pos0: 5_000,
+            end0: 5_150,
+            mapq: 60,
+            cigar_ops: vec![150 << 4],
+            ..RawReadRecord::default()
+        };
+        let hit = locate_read_anchors(&rec, &locus, &ctx);
+        if let (Some(le), Some(rs)) = (hit.left_end, hit.right_start)
+            && le <= rs
+        {
+            let cn = decompose_slice(&locus, &hit.seq_plus[le..rs], None, false, &mut scratch);
+            if cn.repcn != 19 || le != a_run {
+                bad.push((a_run, le, cn.repcn));
+            }
+        }
+    }
+    if bad.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("misplaced (a_run, left_end, repcn): {bad:?}"))
+    }
+}

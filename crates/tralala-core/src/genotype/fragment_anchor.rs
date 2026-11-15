@@ -414,12 +414,14 @@ fn rescue_short_opposite_flank(
     locus: &LocusSpec,
 ) -> AnchorState {
     let (mut l_end, mut r_start, mut l_bp, mut r_bp) = state;
+    // Testing k = 10 too: if the read holds >= 10 bp of a periodic flank (FRDA's poly-A), a
+    // 9 bp match fits at a wrong offset, so an exact 10 bp match means "cannot place".
     if let (Some(le), None) = (l_end, r_start)
         && l_bp >= MIN_SHORT_ANCHOR_BP
     {
         let max_k = right_flank
             .len()
-            .min(MIN_SHORT_ANCHOR_BP - 1)
+            .min(MIN_SHORT_ANCHOR_BP)
             .min(seq.len().saturating_sub(le));
         for k in (MIN_RESCUE_ANCHOR_BP..=max_k).rev() {
             let f_pre = &right_flank[..k];
@@ -427,21 +429,25 @@ fn rescue_short_opposite_flank(
             if hamming_mismatches(&seq[rs..], f_pre) == 0
                 && !is_locus_repeat_substring(f_pre, locus)
             {
-                r_start = Some(rs);
-                r_bp = k;
+                if k < MIN_SHORT_ANCHOR_BP {
+                    r_start = Some(rs);
+                    r_bp = k;
+                }
                 break;
             }
         }
     } else if let (None, Some(rs)) = (l_end, r_start)
         && r_bp >= MIN_SHORT_ANCHOR_BP
     {
-        let max_k = left_flank.len().min(MIN_SHORT_ANCHOR_BP - 1).min(rs);
+        let max_k = left_flank.len().min(MIN_SHORT_ANCHOR_BP).min(rs);
         for k in (MIN_RESCUE_ANCHOR_BP..=max_k).rev() {
             let f_suf = &left_flank[left_flank.len() - k..];
             if hamming_mismatches(&seq[..k], f_suf) == 0 && !is_locus_repeat_substring(f_suf, locus)
             {
-                l_end = Some(k);
-                l_bp = k;
+                if k < MIN_SHORT_ANCHOR_BP {
+                    l_end = Some(k);
+                    l_bp = k;
+                }
                 break;
             }
         }
