@@ -13,6 +13,8 @@ pub(crate) struct Posterior {
     pub(crate) order_marginals: Vec<BTreeMap<u32, f64>>,
     pub(crate) sum_marginal: Option<BTreeMap<u32, f64>>,
     pub(crate) gq: u32,
+    /// GQ of the exact MAP tuple (tolerance 0): the `LowSupport` filter keeps its pre-#18 meaning.
+    pub(crate) gq_exact: u32,
     /// Per MAP slot: posterior mass of tuples whose allele of the same repeat-count rank lies on
     /// that slot's branch (rank, not index: states are branch-major, so index order mixes slots).
     pub(crate) class_mass: Vec<f64>,
@@ -116,10 +118,13 @@ fn solve_haploid(
     let probs = states
         .iter()
         .map(|i| (std::slice::from_ref(i), (scores[*i] - lse).exp()));
-    let map_p = if m == 0 {
-        1.0
+    let (map_p, exact_p) = if m == 0 {
+        (1.0, 1.0)
     } else {
-        map_mass(&map_indices, probs.clone(), (repcn, tol))
+        (
+            map_mass(&map_indices, probs.clone(), (repcn, tol)),
+            map_mass(&map_indices, probs.clone(), (repcn, &|_| 0)),
+        )
     };
     Posterior {
         class_mass: class_mass(&map_indices, probs, (repcn, branch)),
@@ -127,6 +132,7 @@ fn solve_haploid(
         order_marginals: vec![marg],
         sum_marginal: None,
         gq: phred_gq(map_p),
+        gq_exact: phred_gq(exact_p),
     }
 }
 
@@ -169,6 +175,7 @@ fn solve_diploid(
             order_marginals: vec![BTreeMap::new(); 2],
             sum_marginal: Some(BTreeMap::new()),
             gq: 0,
+            gq_exact: 0,
             class_mass: Vec::new(),
         };
     };
@@ -186,11 +193,9 @@ fn solve_diploid(
         .map(|&(i, j, s)| ([i, j], (s - lse).exp()))
         .collect();
     let map = [bi, bj];
-    let map_p = map_mass(
-        &map,
-        tuples.iter().map(|(t, p)| (t.as_slice(), *p)),
-        (repcn, tol),
-    );
+    let pairs_iter = || tuples.iter().map(|(t, p)| (t.as_slice(), *p));
+    let map_p = map_mass(&map, pairs_iter(), (repcn, tol));
+    let exact_p = map_mass(&map, pairs_iter(), (repcn, &|_| 0));
     Posterior {
         class_mass: class_mass(
             &map,
@@ -201,6 +206,7 @@ fn solve_diploid(
         order_marginals: vec![marg1, marg2],
         sum_marginal: Some(sum_marg),
         gq: phred_gq(map_p),
+        gq_exact: phred_gq(exact_p),
     }
 }
 
@@ -245,6 +251,7 @@ fn solve_triploid(
             order_marginals: vec![BTreeMap::new(); 3],
             sum_marginal: None,
             gq: 0,
+            gq_exact: 0,
             class_mass: Vec::new(),
         };
     };
@@ -258,11 +265,13 @@ fn solve_triploid(
     }
     let probs = triples.iter().map(|(t, s)| (t.as_slice(), (s - lse).exp()));
     let map_p = map_mass(&best, probs.clone(), (repcn, tol));
+    let exact_p = map_mass(&best, probs.clone(), (repcn, &|_| 0));
     Posterior {
         class_mass: class_mass(&best, probs, (repcn, branch)),
         map_indices: best.to_vec(),
         order_marginals: margs,
         sum_marginal: None,
         gq: phred_gq(map_p),
+        gq_exact: phred_gq(exact_p),
     }
 }

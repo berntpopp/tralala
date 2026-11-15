@@ -191,6 +191,7 @@ fn het_slot_that_fits_a_read_reports_its_posterior_median() {
         order_marginals: vec![[(24, 1.0)].into(), m1],
         sum_marginal: None,
         gq: 1,
+        gq_exact: 1,
         class_mass: Vec::new(),
     };
     let ridge = RidgeSummary {
@@ -359,11 +360,19 @@ fn spread_table(frac: f64, read_len: f64) -> ModelTables {
 
 #[test]
 fn supra_read_gq_tolerates_size_spread() {
-    let exact = solve_by_ploidy(2, &spread_table(0.0, 150.0), &[]);
-    let tolerant = solve_by_ploidy(2, &spread_table(0.10, 150.0), &[]);
-    assert_eq!(exact.map_indices, tolerant.map_indices);
-    assert!(exact.gq <= 2, "exact gq {}", exact.gq);
-    assert!(tolerant.gq >= 20, "tolerant gq {}", tolerant.gq);
+    for ploidy in 1..=3 {
+        let exact = solve_by_ploidy(ploidy, &spread_table(0.0, 150.0), &[]);
+        let tolerant = solve_by_ploidy(ploidy, &spread_table(0.10, 150.0), &[]);
+        assert_eq!(exact.map_indices, tolerant.map_indices, "ploidy {ploidy}");
+        assert!(exact.gq <= 2, "ploidy {ploidy} exact gq {}", exact.gq);
+        assert!(
+            tolerant.gq >= 20,
+            "ploidy {ploidy} tolerant gq {}",
+            tolerant.gq
+        );
+        // LowSupport keeps the exact-tuple GQ.
+        assert_eq!(tolerant.gq_exact, exact.gq, "ploidy {ploidy}");
+    }
 }
 
 #[test]
