@@ -302,7 +302,7 @@ fn make_novel_and_qc_fixture_calls() -> Vec<LocusCall> {
     ridge.sum_repcn_ci = Some((1573, 1410, 1740));
     ridge.both_alleles_ge = Some(400);
     ridge.capture_lower_bound = true;
-    ridge.gq = 15;
+    ridge.gq = 5;
     let mut empty = make_base_tr_call("EMPTY_LOC", 50_000);
     empty.gq = 0;
     empty.read_counts = EvidenceCounts::default();
@@ -352,5 +352,18 @@ fn wide_allele_ci_sets_wide_ci_filter() -> TestResult {
     let vcf = String::from_utf8(buf)?;
     assert!(vcf.contains("##FILTER=<ID=WideCI,"));
     assert_eq!(non_header_lines(&vcf)[0].split('\t').nth(6), Some("WideCI"));
+    Ok(())
+}
+
+#[test]
+fn calibrated_gq_ten_or_more_is_not_low_gq() -> TestResult {
+    // GQ is phred-calibrated (iter-004: ONT GQ 10-20 is 5.4 % wrong), so LowGQ starts below 10.
+    let mut call = make_base_tr_call("HTT", 3_074_877);
+    call.gq = 15;
+    let mut buf = Vec::new();
+    write_vcf(&mut buf, "S1", &[("chr1".to_owned(), 250_000_000)], &[call])?;
+    let vcf = String::from_utf8(buf)?;
+    assert!(vcf.contains("##FILTER=<ID=LowGQ,Description=\"Low genotype quality (< 10)\">"));
+    assert_eq!(non_header_lines(&vcf)[0].split('\t').nth(6), Some("PASS"));
     Ok(())
 }

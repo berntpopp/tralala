@@ -12,7 +12,7 @@ use crate::vcf::sanitize_vcf_token;
 /// Additional `VCFv4.2` header definitions for clinical `FILTER`s, ridge `INFO`s, and `<VNTRMUT>`.
 pub(crate) const VCF_MUT_META: &[&str] = &[
     "##FILTER=<ID=LowDepth,Description=\"Insufficient repeat or haplotype read depth\">",
-    "##FILTER=<ID=LowGQ,Description=\"Low genotype quality (< 20)\">",
+    "##FILTER=<ID=LowGQ,Description=\"Low genotype quality (< 10)\">",
     "##FILTER=<ID=LowSupport,Description=\"Second allele at GQ <= 5 with no enclosing or IRR read support\">",
     "##FILTER=<ID=NoSpanning,Description=\"No informative repeat-overlapping reads observed\">",
     "##FILTER=<ID=SumRidge,Description=\"Supra-fragment biallelic expansion ridge\">",
@@ -65,7 +65,7 @@ pub(crate) fn build_tr_filter(call: &LocusCall) -> String {
     if call.biallelic_ridge {
         filters.push("SumRidge");
     }
-    if call.gq < 20 {
+    if call.gq < 10 {
         filters.push("LowGQ");
     }
     if call.low_support {
