@@ -101,3 +101,51 @@ fn mixed_unit_partial_bound_is_in_bp() {
     );
     assert!((fits - super::flanking_partial_point_rate(&part, 48, &branch, &prof)).abs() < 1e-12);
 }
+
+/// C9orf72 reseq2: a 151 bp read is 5 bp of repeat-like flank + the 144 bp allele + 2 bp flank,
+/// unanchorable, so it counts as an IRR with 149 repeat bp. Within the 9 bp slack its chance does
+/// not grow with allele length, so 144 and 150 must score alike; far beyond, placements grow.
+#[test]
+fn irr_rate_is_flat_within_the_slack_zone() {
+    use crate::catalog::parse_trgt_catalog;
+    use crate::genotype::calibrate::SampleProfile;
+    use crate::genotype::fragment::AnchoredIrrFrag;
+    use crate::genotype::short_grid::ActiveBranch;
+    use crate::genotype::types::{GenotypeConfig, LocusRefContext};
+    let Ok(mut loci) = parse_trgt_catalog("chr1\t2000\t2030\tID=T;MOTIFS=CGG;STRUC=(CGG)n\n")
+    else {
+        return;
+    };
+    let locus = loci.remove(0);
+    let window = vec![b'A'; 5_000];
+    let Ok(ref_ctx) = LocusRefContext::from_window(&locus, 0, &window) else {
+        return;
+    };
+    let prof = SampleProfile::calibrate(&[], &locus, &ref_ctx, 2, &GenotypeConfig::default());
+    let branch = ActiveBranch {
+        branch_idx: Some(0),
+        branch_id: "b".to_owned(),
+        ln_prior: 0.0,
+        min_counted_units: 0,
+        counted_fixed_bp: 0,
+        uncounted_bp: 0,
+        unit_bp: 6,
+        bp_offset: 0,
+        canonical_motifs: vec![b"CCCCGG".to_vec()],
+        unit_seqs: vec![b"GGCCCC".to_vec()],
+        unit_kmers: crate::genotype::unit_kmers::UnitKmers::default(),
+    };
+    let irr = AnchoredIrrFrag {
+        anchor_dist_bp: 168,
+        irr_repeat_bp: 149,
+        anchor_mapq: 60,
+        canonical_motif: b"CCCCGG".to_vec(),
+    };
+    let rate = |l| super::anchored_irr_point_rate(&irr, l, &branch, &prof);
+    let (r144, r150, r400) = (rate(144), rate(150), rate(400));
+    assert!(
+        r144 > 0.0 && (r150 / r144) < 1.3,
+        "144 {r144} vs 150 {r150}"
+    );
+    assert!(r400 > 3.0 * r150, "400 {r400} vs 150 {r150}");
+}
