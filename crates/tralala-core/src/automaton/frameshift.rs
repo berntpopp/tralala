@@ -30,11 +30,3 @@ pub struct FrameshiftCall {
     /// Whether this variant causes a pathogenic frameshift under `LocusSpec` rules.
     pub is_frameshift_pathogenic: bool,
 }
-
-impl FrameshiftCall {
-    /// Formats the call for VCF `FORMAT/FS` using `|` delimiter (`"dupC|14|68"`, NEVER `:`, `Opus I6`).
-    #[must_use]
-    pub fn format_vcf_fs(&self) -> String {
-        format!("{}|{}|{}", self.variant_name, self.mut_count, self.wt_count)
-    }
-}

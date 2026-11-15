@@ -4,7 +4,7 @@
 Accepted
 
 ## Context
-`tralala` requires high-throughput BGZF/BAM decompression, cryptographic-grade deterministic random stream derivation, structured catalog parsing (`JSON`/`TOML`/`BED`), data-parallel locus execution, and zero-C build reproducibility across Linux and macOS without linking `htslib`, `zlib-ng` C toolchains, or `openssl-sys`.
+`tralala` requires high-throughput BGZF/BAM decompression, structured catalog parsing (`JSON`/`BED`), data-parallel locus execution, and zero-C build reproducibility across Linux and macOS without linking `htslib`, `zlib-ng` C toolchains, or `openssl-sys`.
 
 ## Decision
 We restrict workspace dependencies to a minimal, audited pure-Rust set enforced by `cargo-deny` and `cargo-shear`:
@@ -12,9 +12,9 @@ We restrict workspace dependencies to a minimal, audited pure-Rust set enforced 
 1. `flate2` (`default-features = false, features = ["zlib-rs"]`): Pure-Rust SIMD-accelerated inflate/deflate for BGZF blocks.
 2. `rayon`: Work-stealing data parallelism with deterministic output ordering.
 3. `rustc-hash`: Fast non-cryptographic `FxHashMap` strictly for ephemeral internal lookup tables (never iterated directly into user-visible output).
-4. `serde`, `serde_json` (`float_roundtrip`), `toml`: Structured serialization for `tralala-locus-pack/1` catalogs and JSON evidence reports.
+4. `serde`, `serde_json` (`float_roundtrip`): Structured serialization for `tralala-locus-pack/1` catalogs and JSON evidence reports.
 5. `thiserror`: Zero-cost structured error types across `tralala-core` and `tralala-io`.
-6. `sha2` + `rand_chacha` (`default-features = false`): Domain-separated SHA-256 (`"tralala-caller/1\0"`) seeding `ChaCha8Rng` for platform- and thread-invariant reproducibility.
+6. *(Removed in #37: `toml`, `sha2` and `rand_chacha` had no production use; output never depended on `--seed`, which was removed too.)*
 7. `lexopt`: Minimal zero-bloat POSIX/GNU CLI parser for `tralala-cli`.
 8. `noodles-cram`, `noodles-sam`, `noodles-bam`, `noodles-fasta`, `noodles-core` (v0.2.0, design §4.7): CRAM
    input behind the optional `cram` feature of `tralala-io`/`tralala-cli`. Pure Rust: bzip2 via `libbz2-rs-sys`,

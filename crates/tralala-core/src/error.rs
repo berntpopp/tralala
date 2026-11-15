@@ -18,10 +18,6 @@ pub enum CoreError {
         max_combinations: usize,
     },
 
-    /// Numeric domain violation (e.g. `NaN`, negative rate, `ln_sub_exp` with `a < b`).
-    #[error("numeric domain error: {0}")]
-    NumericDomain(String),
-
     /// Buffer or slice capacity mismatch.
     #[error("buffer capacity mismatch: expected at least {expected}, got {actual}")]
     BufferTooSmall {
