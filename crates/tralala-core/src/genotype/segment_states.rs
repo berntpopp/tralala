@@ -16,9 +16,6 @@ use crate::genotype::params::ShortModelParams;
 use crate::genotype::short_grid::ActiveBranch;
 use crate::genotype::types::CalledAllele;
 
-/// Observed per-segment counts kept as cluster centres, by read support.
-const MAX_VALUES_PER_SEGMENT: usize = 4;
-
 /// Grammar segment shape as seen by the eligibility rule.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum SegShape {
@@ -154,7 +151,7 @@ fn closed_segments(f: &FlankingPartialFrag, min_run: u32) -> (Range<usize>, Opti
 
 /// Candidate `(total, segment vector)` states for the grid totals: observed counts `± radius`
 /// per segment, the free segment (see module docs) set to `c` minus the rest. `None` keeps the
-/// 1-D grid: more per-total states than the cap, or two free segments.
+/// 1-D grid: more output states than the cap, or two free segments.
 pub(crate) fn candidate_states(
     ev: &SegmentEvidence,
     counted: &[bool],
@@ -182,7 +179,7 @@ pub(crate) fn candidate_states(
         let vals = if Some(i) == free {
             vec![0]
         } else {
-            cluster_values(obs, r)
+            cluster_values(obs, r, p.segment_max_values)
         };
         n_states = n_states.saturating_mul(vals.len());
         if n_states > p.segment_state_cap || vals.is_empty() {
@@ -204,16 +201,19 @@ pub(crate) fn candidate_states(
         } else if totals.contains(&base) {
             out.push((base, s));
         }
+        if out.len() > p.segment_state_cap {
+            return None;
+        }
     }
     Some(out)
 }
 
-fn cluster_values(obs: &BTreeMap<u32, u32>, radius: u32) -> Vec<u32> {
+fn cluster_values(obs: &BTreeMap<u32, u32>, radius: u32, max_values: usize) -> Vec<u32> {
     let mut ranked: Vec<(u32, u32)> = obs.iter().map(|(&c, &n)| (c, n)).collect();
     ranked.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
     let mut out: Vec<u32> = ranked
         .iter()
-        .take(MAX_VALUES_PER_SEGMENT)
+        .take(max_values)
         .flat_map(|&(c, _)| c.saturating_sub(radius)..=c.saturating_add(radius))
         .collect();
     out.sort_unstable();
@@ -346,22 +346,19 @@ pub(crate) fn enclosing_state_factor(
         .product()
 }
 
-/// [`enclosing_state_factor`] of a read that votes on branch `b_idx`, else 1.
+/// [`enclosing_state_factor`] of a read that votes on branch `b_idx`, else `None`.
 pub(crate) fn enclosing_factor(
     e: &EnclosingFrag,
     (b_idx, state): (usize, &[u32]),
     stutter: &dyn Fn(u32, u32) -> f64,
     p: &ShortModelParams,
-) -> f64 {
-    if votes(e, b_idx, state.len(), p) {
-        enclosing_state_factor(&e.best_decomp.segment_counts, state, stutter)
-    } else {
-        1.0
-    }
+) -> Option<f64> {
+    votes(e, b_idx, state.len(), p)
+        .then(|| enclosing_state_factor(&e.best_decomp.segment_counts, state, stutter))
 }
 
-/// Partial-read factor: stutter on each completed segment, partial-step rule on the open one.
-/// 1 for a read decomposed on another branch.
+/// Partial-read factor: stutter on each completed segment; the open one is left to the 1-D bp
+/// bound. 1 for a read decomposed on another branch.
 pub(crate) fn partial_state_factor(
     f: &FlankingPartialFrag,
     (branch_id, state): (&str, &[u32]),
@@ -371,22 +368,8 @@ pub(crate) fn partial_state_factor(
     if f.branch_id != branch_id || f.segments.len() != state.len() {
         return 1.0;
     }
-    let (done, open) = closed_segments(f, p.segment_min_run);
-    let mut factor = 1.0;
-    for i in done {
-        factor *= stutter(f.segments[i], state[i]);
-    }
-    if let Some(j) = open {
-        let (need, have) = (f.segments[j], state[j]);
-        factor *= if have >= need {
-            1.0
-        } else if have + 1 >= need {
-            p.partial_step_factor
-        } else {
-            p.short_floor_eps
-        };
-    }
-    factor
+    let (done, _) = closed_segments(f, p.segment_min_run);
+    done.map(|i| stutter(f.segments[i], state[i])).product()
 }
 
 #[cfg(test)]
