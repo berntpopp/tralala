@@ -487,6 +487,55 @@ fn solve_two_stage_posterior(
 }
 
 /// Runs the exact Gamma-Poisson short-read genotyper for `ploidy` in `0..=3`.
+/// Reported count and CI for one allele slot: the posterior median of its marginal. Partials
+/// ending inside an allele that fits a read with both anchors only bound it from below, which puts the MAP on
+/// the longest observed overhang, so such alleles came out short (FMR1 44 called 43). Only het
+/// MAP calls (the slots are order statistics, whose medians drift apart on a diffuse
+/// homozygote), never past the neighbouring slots, never on the sum ridge.
+fn reported_repcn(
+    (post, tbl): (&PosteriorSummary, &ModelTables),
+    slot: usize,
+    branch: &ActiveBranch,
+    ridge: &RidgeSummary,
+    read_len: f64,
+) -> (u32, (u32, u32)) {
+    let map_cs: Vec<u32> = post
+        .map_indices
+        .iter()
+        .map(|&i| tbl.points[i].repcn)
+        .collect();
+    let pt = &tbl.points[post.map_indices[slot]];
+    let (map_c, (lo, hi)) = (pt.repcn, ridge.allele_cis[slot]);
+    let eligible = !ridge.is_ridge
+        && map_cs.iter().any(|&c| c != map_c)
+        && f64::from(pt.len_bp) + 2.0 * usize_to_f64(MIN_ANCHOR_BP) <= read_len;
+    let Some(marg) = post.order_marginals.get(slot).filter(|_| eligible) else {
+        return (map_c, (lo, hi));
+    };
+    let below = map_cs
+        .iter()
+        .filter(|&&c| c < map_c)
+        .max()
+        .copied()
+        .unwrap_or(0);
+    let above = map_cs
+        .iter()
+        .filter(|&&c| c > map_c)
+        .min()
+        .copied()
+        .unwrap_or(u32::MAX);
+    let half = 0.5 * marg.values().sum::<f64>();
+    let mut acc = 0.0;
+    let median = marg.iter().find_map(|(&c, &p)| {
+        acc += p;
+        (acc >= half).then_some(c)
+    });
+    let c = median
+        .filter(|&c| c > below && c < above && branch.len_bp(c).is_some())
+        .unwrap_or(map_c);
+    (c, (lo.min(c), hi.max(c)))
+}
+
 pub(crate) fn genotype_short_locus(
     job: &LocusJob<'_>,
     profile: &SampleProfile,
@@ -523,11 +572,13 @@ pub(crate) fn genotype_short_locus(
 
     let mut alleles = Vec::with_capacity(job.ploidy);
     for (slot, &g_idx) in post.map_indices.iter().enumerate() {
-        let pt = &fine_tbl.points[g_idx];
+        let branch = &branches[fine_tbl.points[g_idx].branch_idx];
+        let ctx = (&post, &fine_tbl);
+        let reported = reported_repcn(ctx, slot, branch, &ridge, cn_prof.mean_read_len);
         alleles.push(materialize_short_allele(
             job.locus,
-            &branches[pt.branch_idx],
-            (pt.repcn, ridge.allele_cis[slot]),
+            branch,
+            reported,
             &frags,
             &mut scratch,
         ));
