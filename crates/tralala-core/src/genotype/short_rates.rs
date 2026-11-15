@@ -61,14 +61,21 @@ pub(super) fn enclosing_point_rate(
 pub(super) fn spanning_point_rate(
     f: &SpanningPairFrag,
     len_bp: u32,
+    unit_bp: u32,
     profile: &SampleProfile,
     locus_ref_bp: i64,
 ) -> f64 {
     let implied_x = f.obs_ref_span + i64::from(len_bp) - locus_ref_bp;
-    let floor = if len_bp + 6 < f.min_repeat_bp {
-        SHORT_FLOOR_EPS
-    } else {
-        1.0
+    // min_repeat_bp counts whole units seen in one read: a lower bound up to read-end errors
+    // that mimic the repeat (OPDM1 +1 unit), so each missing unit costs 0.45, beyond 2 the floor.
+    let short_units = f
+        .min_repeat_bp
+        .saturating_sub(len_bp)
+        .div_ceil(unit_bp.max(1));
+    let floor = match short_units {
+        0 => 1.0,
+        1 | 2 => 0.45,
+        _ => SHORT_FLOOR_EPS,
     };
     floor * profile.rho * profile.insert_prob(implied_x)
 }
@@ -130,7 +137,8 @@ pub(super) fn integrated_local_rate(len_bp: u32, unit_bp: u32, profile: &SampleP
     let l_u = len_bp as usize;
     let u_bp = (unit_bp as usize).max(1);
     let min_span = l_u + 2 * MIN_ANCHOR_BP;
-    let max_part = l_u.min(r_bp.saturating_sub(MIN_ANCHOR_BP));
+    // A read reaching < MIN_ANCHOR_BP into the far flank is still partial, up to read - anchor.
+    let max_part = (l_u + MIN_ANCHOR_BP - 1).min(r_bp.saturating_sub(MIN_ANCHOR_BP));
 
     if !profile.is_paired_end {
         let single_encl = r_bp.saturating_sub(min_span - 1);
@@ -146,14 +154,12 @@ pub(super) fn integrated_local_rate(len_bp: u32, unit_bp: u32, profile: &SampleP
     } else {
         0.0
     };
-    let lambda_airr = if l_u >= r_bp {
-        let all_x = profile.expected_spanning_positions(r_bp + MIN_ANCHOR_BP);
-        // Clamped: each bp of allele turns ~1 spanning into ~2 IRR positions; gc < 0.5 would
-        // make a longer hidden allele cheaper (#21.2).
-        2.0 * profile.gc_ratio.max(0.5) * (all_x - cross_both).max(0.0)
-    } else {
-        0.0
-    };
+    // The inner mate has no anchor once it reaches past read - anchor into the repeat: IRR
+    // depths start where partial depths end, so the rate is continuous at the read length.
+    let all_x = profile.expected_spanning_positions(r_bp + 1);
+    // Clamped: each bp of allele turns ~1 spanning into ~2 IRR positions; gc < 0.5 would
+    // make a longer hidden allele cheaper (#21.2).
+    let lambda_airr = 2.0 * profile.gc_ratio.max(0.5) * (all_x - cross_both).max(0.0);
     profile.rho * (cross_both + lambda_part + lambda_airr)
 }
 

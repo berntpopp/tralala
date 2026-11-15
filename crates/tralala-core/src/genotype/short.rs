@@ -91,7 +91,13 @@ fn build_single_grid_point(
         frag_rates.push(enclosing_point_rate(e, c, branch, profile, l_ref_i));
     }
     for s in &frags.spanning_pairs {
-        frag_rates.push(spanning_point_rate(s, len_bp, profile, l_ref_i));
+        frag_rates.push(spanning_point_rate(
+            s,
+            len_bp,
+            branch.unit_bp,
+            profile,
+            l_ref_i,
+        ));
     }
     for p in &frags.flanking_partials {
         frag_rates.push(flanking_partial_point_rate(p, c, branch, profile));
