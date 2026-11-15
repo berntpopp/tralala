@@ -153,13 +153,6 @@ impl BamIndexedReader {
         &self.index
     }
 
-    /// Clones the shared [`Arc<BamIndex>`] handle for multi-worker reader construction.
-    #[inline]
-    #[must_use]
-    pub fn shared_index(&self) -> Arc<BamIndex> {
-        Arc::clone(&self.index)
-    }
-
     /// Fetches all records overlapping `[start0, end)` on `chrom`, deduplicated and sorted
     /// deterministically by record start [`VirtualOffset`] (`Opus I9`).
     pub fn fetch_region(
