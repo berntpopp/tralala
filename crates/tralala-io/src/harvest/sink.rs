@@ -301,7 +301,7 @@ pub(crate) struct PendingIrrTracker {
 
 impl PendingIrrTracker {
     pub(crate) fn ingest_bam_record(&mut self, rec: &BamRecord, motif_table: &CatalogMotifTable) {
-        if (rec.flag & (0x100 | 0x200 | 0x800)) != 0
+        if (rec.flag & (0x100 | 0x200 | 0x400 | 0x800)) != 0
             || (rec.flag & 0x1) == 0
             || rec.duplex_code() == Some(-1)
         {
@@ -383,7 +383,6 @@ struct RescuePlan {
     local_paired_qnames: FxHashSet<Vec<u8>>,
     sink_intervals: BTreeMap<usize, Vec<(u64, u64)>>,
     expected_irr_mates: usize,
-    needs_unplaced_scan: bool,
 }
 
 fn build_rescue_plan(
@@ -427,12 +426,10 @@ fn collect_locus_missing_mates(
             || r.is_unmapped()
             || r.is_secondary()
             || r.is_supplementary()
+            || r.is_qc_fail()
             || r.mapq < 10
         {
             continue;
-        }
-        if r.lead_soft_clip.max(r.trail_soft_clip) >= 12 {
-            plan.needs_unplaced_scan = true;
         }
         if mask_by_qname.get(r.qname.as_slice()).copied().unwrap_or(0) == 3
             || !seen_qname.insert(r.qname.as_slice())
@@ -451,7 +448,6 @@ fn collect_locus_missing_mates(
             });
         if near_boundary {
             plan.expected_irr_mates += 1;
-            plan.needs_unplaced_scan = true;
         }
         if let Ok(m_ref) = usize::try_from(r.next_ref_id)
             && m_ref < num_refs
@@ -592,8 +588,8 @@ pub(crate) fn rescue_mates_and_harvest_sinks(
         }
     }
 
-    let unplaced_small = reader.unplaced_count().is_none_or(|n| n <= 250_000);
-    if (plan.needs_unplaced_scan || unplaced_small) && !motif_table.is_empty() {
+    // Unconditional: aligners leave pure in-repeat pairs unmapped with no anchor pointing at them.
+    if !motif_table.is_empty() {
         reader.for_each_unplaced(|rec| {
             state.ingest_bam_record(rec, &plan, locus_reads);
             Ok(())
@@ -671,5 +667,21 @@ mod tests {
             state.ingest_bam_record(&rec, &plan, &mut locus_reads);
         }
         assert!(state.irr_tracker.candidates.is_empty());
+    }
+
+    #[test]
+    fn qc_fail_boundary_reads_are_not_expected_irr_mates() {
+        let cat = "chr1\t1000\t1030\tID=T;MOTIFS=CAG;STRUC=(CAG)n\n";
+        let loci = tralala_core::catalog::parse_trgt_catalog(cat).unwrap();
+        let mk = |qname: &[u8], flag| RawReadRecord {
+            qname: qname.to_vec(),
+            flag,
+            mapq: 60,
+            pos0: 900,
+            end0: 1_050,
+            ..RawReadRecord::default()
+        };
+        let plan = build_rescue_plan(&loci, &[vec![mk(b"ok", 0x41), mk(b"qc", 0x241)]], 1);
+        assert_eq!(plan.expected_irr_mates, 1);
     }
 }
