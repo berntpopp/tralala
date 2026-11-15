@@ -323,27 +323,53 @@ pub fn deconvolve_global_irr_pool(
 type Allocs = Vec<BTreeMap<Vec<u8>, u32>>;
 
 /// One refine pass over every locus holding a shared motif; the others keep their whole share
-/// whatever their weight, so they are skipped.
+/// whatever their weight, so they are skipped. `last` is the allocation behind `weights`
+/// (`None` for pass-1 weights): a locus whose share did not change keeps its weight.
 fn refine_shared_weights(
     inputs: &[LocusHarvestInput<'_>],
     cfg: &GenotypeConfig,
-    (allocs, eta): (&Allocs, f64),
+    (allocs, last, eta): (&Allocs, Option<&Allocs>, f64),
     weights: &[BTreeMap<Vec<u8>, f64>],
     (preps, shared): (&[Option<ShortPrep>], &BTreeSet<&Vec<u8>>),
 ) -> Vec<BTreeMap<Vec<u8>, f64>> {
     inputs
         .par_iter()
+        .enumerate()
         .zip(allocs)
         .zip(weights)
         .zip(preps)
-        .map(|(((&inp, alloc), wmap), prep)| {
-            if wmap.keys().any(|m| shared.contains(m)) {
+        .map(|((((i, &inp), alloc), wmap), prep)| {
+            let same = last.is_some_and(|l| l[i] == *alloc);
+            if !same && wmap.keys().any(|m| shared.contains(m)) {
                 refine_shared_locus_weight(inp, cfg, (alloc, eta), wmap.clone(), prep.as_ref())
             } else {
                 wmap.clone()
             }
         })
         .collect()
+}
+
+/// Iterates `step` (allocation, the one before it -> next allocation) from `start` until it
+/// repeats, falls into a 2-cycle, or `max_iters` steps ran.
+fn iterate_to_fixed_point(
+    start: Allocs,
+    max_iters: u32,
+    mut step: impl FnMut(&Allocs, Option<&Allocs>) -> Allocs,
+) -> Allocs {
+    let (mut allocs, mut last) = (start, None);
+    for _ in 0..max_iters {
+        let next = step(&allocs, last.as_ref());
+        if next == allocs {
+            break;
+        }
+        // 2-cycle a -> b -> a: settle on the earlier allocation a (== next), whatever the cap.
+        let cycled = last.as_ref() == Some(&next);
+        last = Some(std::mem::replace(&mut allocs, next));
+        if cycled {
+            break;
+        }
+    }
+    allocs
 }
 
 type Pass1 = (
@@ -371,7 +397,7 @@ fn deconvolve_with_preps(
     if pool.counts_by_motif.is_empty() {
         return (vec![BTreeMap::new(); n], preps);
     }
-    let mut allocs = partition_pool_by_weights(pool, &weights);
+    let allocs = partition_pool_by_weights(pool, &weights);
 
     let shared: BTreeSet<&Vec<u8>> = pool
         .counts_by_motif
@@ -385,14 +411,12 @@ fn deconvolve_with_preps(
     // TCF4 90 both weigh alike in pass 1): iterate call -> expected pure pairs -> split.
     let eta = pool.capture_efficiency.clamp(0.05, 1.0);
     let mut weights = weights;
-    for _ in 0..cfg.short_model.shared_pool_max_iters {
-        weights = refine_shared_weights(inputs, cfg, (&allocs, eta), &weights, (&preps, &shared));
-        let next = partition_pool_by_weights(pool, &weights);
-        if next == allocs {
-            break;
-        }
-        allocs = next;
-    }
+    let max_iters = cfg.short_model.shared_pool_max_iters;
+    let allocs = iterate_to_fixed_point(allocs, max_iters, |allocs, last| {
+        let ctx = (&preps[..], &shared);
+        weights = refine_shared_weights(inputs, cfg, (allocs, last, eta), &weights, ctx);
+        partition_pool_by_weights(pool, &weights)
+    });
     (allocs, preps)
 }
 
@@ -424,8 +448,8 @@ mod tests {
     use std::collections::BTreeMap;
 
     use super::{
-        GenotypeConfig, LocusHarvestInput, LocusRefContext, apportion_counts,
-        initial_locus_motif_weights, refine_shared_locus_weight,
+        Allocs, GenotypeConfig, LocusHarvestInput, LocusRefContext, apportion_counts,
+        initial_locus_motif_weights, iterate_to_fixed_point, refine_shared_locus_weight,
     };
     use crate::automaton::DecompScratch;
     use crate::catalog::parse_trgt_catalog;
@@ -490,6 +514,28 @@ mod tests {
             apportion_counts(5, &[(0, 0.7), (1, 0.3)]),
             vec![(0, 4), (1, 1)]
         );
+    }
+
+    #[test]
+    fn shared_pool_iteration_stops_on_fixed_point_cycle_or_cap() {
+        let at = |c: u32| -> Allocs { vec![BTreeMap::from([(b"AGC".to_vec(), c)])] };
+        let flip = |x: &Allocs, _: Option<&Allocs>| if *x == at(5) { at(7) } else { at(5) };
+        let mut calls = 0;
+        // 5 -> 7 -> 5: stops after two steps on the earlier side, with any cap >= 2.
+        let cyc = iterate_to_fixed_point(at(5), 8, |x, l| {
+            calls += 1;
+            flip(x, l)
+        });
+        assert_eq!((cyc, calls), (at(5), 2));
+        assert_eq!(iterate_to_fixed_point(at(5), 1, flip), at(7));
+        // Never repeating: the cap ends it on the last step's allocation.
+        let mut n = 0;
+        let grow = iterate_to_fixed_point(at(5), 3, |_, _| {
+            n += 1;
+            at(n)
+        });
+        assert_eq!(grow, at(3));
+        assert_eq!(iterate_to_fixed_point(at(5), 8, |x, _| x.clone()), at(5));
     }
 
     /// Issue #1.2: on a > 6-branch pack a rare low-prior class seen only by flanking partials
