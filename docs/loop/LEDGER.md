@@ -209,3 +209,9 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
 - 2026-11-15: maintainer decision: bundled reference sinks (hg19/hg38/T2T, embedded) used by default, auto-selected by FASTA build; --no-irr-sinks disables. WS-3A implementing; the sim generates the hg19/T2T BEDs.
 - 2026-11-15: R26 = 27a7b5d queued with two-locus GLS sets (gls_*_2c), a full-catalogue CAG set (sr_cag_fc, 42 runs) and clinical status-flip scoring (missed / false_exp). R22 → R25 baseline: diverse caller missed 25 / false_exp 2; prime3 caller false_exp 11 (normal truths called expanded on degraded reads) → to inspect.
 - 2026-11-15: merged WS-LR-real (f021c7f, 142992a) after two independent reviews: far-flank reprobe (long reads > 1 kb) with a reference-calibrated repeat edge and unique-12-mer rejection; one long-read repeat-like knob; single-read expanded allele with STR_ZYG = indeterminate, SINGLE_READ_ALLELE and LowSupport (maintainer decisions). PureTarget: NA16202 FXN ×2 recovered, FMR1 NA09237 4548 → 2733, C9 ND14442 2017 → 4328, ND11494 48 → 4747 (flagged). runlr 9/10; 52 short slices body-identical (VCF header text only).
+- 2026-11-15: R26 (27a7b5d) scored; clean.
+  - sr/diverse caller 1 change (ZIC3), pack 2; prime3 0; gate 4 131/131; twin 0/57; held-out caller 5, pack 4.
+  - Status flips identical to R25 everywhere. Tuning caller missed 25 / false_exp 2 (pack 19/1); with sinks (b) caller 16/2, pack 10/1; held-out caller 25/1.
+  - Gate 1 FAIL (.775/.820), gate 2 PASS.
+  - Edge sweep: WS-2A cells improved (OPDM 0.9× 2.0 → 0.0, native SCA3 0.8× 1.2 → 0.2); 1.0× gap unchanged (HTT 7.6 vs EH 2.2).
+  - Pooled-catalogue GLS/CAG sets re-running (a sim linking bug). R27 (142992a) queued with long sets and PureTarget.
