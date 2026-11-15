@@ -5,10 +5,43 @@ use std::fs::{self, DirEntry};
 use std::path::{Path, PathBuf};
 
 use tralala_core::catalog::{
-    ChromClass, CompiledSegment, Karyotype, load_pack_json, load_pack_json_with_ref,
-    load_packs_from_strs, merge_pack_overrides, parse_bed_catalog, parse_eh_catalog,
-    parse_trgt_catalog,
+    ChromClass, CompiledSegment, Karyotype, SegmentLengthPrior, load_pack_json,
+    load_pack_json_with_ref, load_packs_from_strs, merge_pack_overrides, parse_bed_catalog,
+    parse_eh_catalog, parse_trgt_catalog,
 };
+
+fn eh_record(structure: &str, regions: &str) -> String {
+    format!(r#"{{"LocusId": "L", "LocusStructure": "{structure}", "ReferenceRegion": {regions}}}"#)
+}
+
+#[test]
+fn struc_rejects_unquantified_groups_keeps_min_max_and_rejects_reversed_regions() -> TestResult {
+    let trgt = |struc: &str| {
+        parse_trgt_catalog(&format!("chr1\t100\t160\tID=L;MOTIFS=CAG;STRUC={struc}\n"))
+    };
+    // Unquantified groups are not counted repeats (EH small-variant groups, catalog typos).
+    for struc in ["(A|T)(CAG)n", "(CAG)CAA(CAG)n", "(CAG)"] {
+        assert!(trgt(struc).is_err(), "{struc} accepted");
+    }
+    assert!(parse_eh_catalog(&eh_record("(A|T)(CAG)*", r#""chr1:100-160""#)).is_err());
+
+    // {min,max} keeps its bounds instead of silently becoming unbounded.
+    let loc = trgt("(CAG){2,5}")?.remove(0);
+    let CompiledSegment::Repeat { length_prior, .. } = &loc.branches[0].segments[0] else {
+        return Err("expected a repeat segment".into());
+    };
+    assert_eq!(
+        *length_prior,
+        SegmentLengthPrior::Uniform { min: 2, max: 5 }
+    );
+    assert!(trgt("(CAG){5,2}").is_err());
+
+    let two = r#"["chr1:100-130", "chr1:140-160"]"#;
+    assert!(parse_eh_catalog(&eh_record("(CAG)*(CCG)*", two)).is_ok());
+    let reversed = r#"["chr1:140-160", "chr1:100-130"]"#;
+    assert!(parse_eh_catalog(&eh_record("(CAG)*(CCG)*", reversed)).is_err());
+    Ok(())
+}
 
 type TestResult = Result<(), Box<dyn Error>>;
 
