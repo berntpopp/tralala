@@ -75,6 +75,8 @@ pub struct CallArgs {
     pub model_params: Option<PathBuf>,
     /// Reference sink tracts to fetch for in-repeat pairs (`--irr-sinks`, from `tralala sinks`).
     pub irr_sinks: Option<PathBuf>,
+    /// Disables reference sink fetching, bundled default included (`--no-irr-sinks`).
+    pub no_irr_sinks: bool,
 }
 
 /// Parsed arguments for `tralala profile` (alias `calibrate`).
@@ -181,6 +183,8 @@ OPTIONS:
         --max-long-reads <N>      Per-locus long-read cap, strided by read name; 0 = no cap [default: 500 WGS, 10000 amplicon/Cas9]
         --model-params <JSON>     Short-read model parameter overrides (JSON object; omitted keys keep defaults)
         --irr-sinks <BED>         Reference sink tracts from `tralala sinks`: fetch in-repeat pairs aligned there
+                                  [default: bundled sinks of the build detected from chr1's length (hg38, hg19, T2T)]
+        --no-irr-sinks            Fetch no reference sink tracts, bundled default included
     -h, --help                    Print help";
 
 const PROFILE_HELP: &str = "\
@@ -244,6 +248,7 @@ struct RawCallBuilder {
     max_long_reads: Option<usize>,
     model_params: Option<PathBuf>,
     irr_sinks: Option<PathBuf>,
+    no_irr_sinks: bool,
 }
 
 fn parse_call_subcommand(parser: &mut lexopt::Parser) -> Result<Command, String> {
@@ -281,6 +286,7 @@ fn parse_call_subcommand(parser: &mut lexopt::Parser) -> Result<Command, String>
                 set_once(&mut b.model_params, next_path(parser)?, "--model-params")?;
             }
             Long("irr-sinks") => set_once(&mut b.irr_sinks, next_path(parser)?, "--irr-sinks")?,
+            Long("no-irr-sinks") => b.no_irr_sinks = true,
             other => return Err(format!("unexpected option in 'call': {other:?}")),
         }
     }
@@ -293,6 +299,9 @@ fn finalize_call_args(b: RawCallBuilder) -> Result<CallArgs, String> {
     }
     if b.bam.is_none() && b.fastq.is_none() {
         return Err("missing input reads: provide --reads <BAM> or --fastq <FASTQ>".to_owned());
+    }
+    if b.irr_sinks.is_some() && b.no_irr_sinks {
+        return Err("cannot specify both --irr-sinks and --no-irr-sinks".to_owned());
     }
     if b.fastq2.is_some() && b.fastq.is_none() {
         return Err("--fastq2 requires --fastq".to_owned());
@@ -336,6 +345,7 @@ fn finalize_call_args(b: RawCallBuilder) -> Result<CallArgs, String> {
         max_long_reads: b.max_long_reads,
         model_params: b.model_params,
         irr_sinks: b.irr_sinks,
+        no_irr_sinks: b.no_irr_sinks,
     })
 }
 

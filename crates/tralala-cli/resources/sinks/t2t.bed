@@ -1,0 +1,1 @@
+# no t2t sink tracts bundled yet (call runs without default sinks on T2T-CHM13); generate with scripts/gen-sinks.sh t2t <fasta>
