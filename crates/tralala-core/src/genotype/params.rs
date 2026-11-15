@@ -1,0 +1,304 @@
+//! Tunable short-read model parameters (`GenotypeConfig::short_model`, CLI `--model-params`).
+//!
+//! Every default is the value the short-read genotyper was tuned with; JSON may override any
+//! subset of fields, and unknown keys are rejected. Pure numeric-safety clamps (`ln` floors,
+//! `exp` clamps, the GQ cap) and read/probe geometry stay in code.
+
+use serde::{Deserialize, Serialize};
+
+/// Short-read genotyper model parameters (defaults: the tuned values).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ShortModelParams {
+    // --- Likelihood -------------------------------------------------------------------------
+    /// Gamma-Poisson overdispersion `phi` of local and `IRR` fragment counts (`0.04`: WGS depth
+    /// variance about 4 % beyond Poisson at typical coverage).
+    pub gamma_poisson_phi: f64,
+    /// Background mean of paired-`IRR` counts per motif bucket under no expansion (`0.05`).
+    pub irr_background_mean: f64,
+    /// Weight of a branch's log prior in the genotype score (`0.15`: priors nudge, reads decide).
+    pub branch_prior_weight: f64,
+    /// Scale of an enclosing read's mismap background relative to other fragments (`0.01`:
+    /// both flanks anchored makes a mismap far less likely).
+    pub enclosing_mismap_scale: f64,
+    /// Mismap background per fragment, times `2 rho` and the `MAPQ` error (`1e-2`).
+    pub mismap_rate_scale: f64,
+    // --- Anchors ----------------------------------------------------------------------------
+    /// Flank bases a read needs on each side to count as anchored in the model (`10`).
+    pub min_anchor_bp: usize,
+    /// Shortest terminal flank match accepted as an anchor by the read re-anchorer (`10`).
+    pub min_short_anchor_bp: usize,
+    /// Shortest exact flank piece tried when rescuing a read-end anchor (`5`).
+    pub min_rescue_anchor_bp: usize,
+    /// Exact unique flank seed that alone places a read-end junction (`12`).
+    pub seed_anchor_bp: usize,
+    /// Boundary-probe mismatch rate for reads with mean quality `>= 20` (`0.10`).
+    pub boundary_probe_max_err: f64,
+    /// Boundary-probe mismatch rate for lower-quality reads (`0.16`).
+    pub boundary_probe_max_err_low_qual: f64,
+    /// Flank-probe mismatch rate for reads with mean quality `>= 20` (`0.11`).
+    pub flank_max_err: f64,
+    /// Flank-probe mismatch rate for lower-quality reads (`0.18`).
+    pub flank_max_err_low_qual: f64,
+    // --- Fragment rates ---------------------------------------------------------------------
+    /// Soft floor on alleles shorter than a read's observed repeat (design §4.5 D1, `0.05`): a
+    /// wrongly anchored far flank (Illumina 3' errors) must not rule the true allele out.
+    pub short_floor_eps: f64,
+    /// Rate factor for a partial read one unit (or one unit length) past the allele (`0.45`).
+    pub partial_step_factor: f64,
+    /// Rate factor per spanning pair whose repeat overhang exceeds the allele by up to
+    /// [`Self::spanning_step_units`] units (`0.45`: read-end errors mimic the repeat, OPDM1 +1).
+    pub spanning_step_factor: f64,
+    /// Missing units a spanning pair may show before the soft floor applies (`2`).
+    pub spanning_step_units: u32,
+    /// Rate penalty for a partial read decomposed on another catalogue branch (`1e-3`).
+    pub branch_mismatch_penalty: f64,
+    /// Relative fit of an enclosing read on a branch other than its best one (`1e-6`).
+    pub off_branch_fit: f64,
+    /// Rate of an anchored `IRR` whose motif the branch does not carry (`1e-9`).
+    pub motif_mismatch_rate: f64,
+    /// Weight of an enclosing read implying an allele longer than it can enclose (`0.02`).
+    pub over_read_enclosing_weight: f64,
+    /// Slack in bp on the longest allele a read can enclose (`4`).
+    pub enclosing_len_slack_bp: u32,
+    /// Smallest read length in bp used by the integrated local rate (`50`).
+    pub min_model_read_len_bp: u32,
+    /// Floor on the `GC` ratio scaling anchored-`IRR` positions (`0.5`, #21.2): below it a longer
+    /// hidden allele would be cheaper.
+    pub airr_min_gc_ratio: f64,
+    // --- Stutter ----------------------------------------------------------------------------
+    /// Per-unit slip probability for PCR-free libraries (`5e-4`).
+    pub stutter_theta_pcr_free: f64,
+    /// Per-unit slip probability for PCR libraries and `Auto` (`4e-3`).
+    pub stutter_theta_pcr: f64,
+    /// Lower clamp on the total slip probability (`1e-4`).
+    pub stutter_min_slip: f64,
+    /// Upper clamp on the total slip probability (`0.45`).
+    pub stutter_max_slip: f64,
+    /// Share of slips that contract (`0.90`).
+    pub stutter_contraction_weight: f64,
+    /// Share of slips that expand (`0.10`).
+    pub stutter_expansion_weight: f64,
+    /// Geometric step-size `rho` of a slip (`0.85`, HipSTR/GangSTR).
+    pub stutter_geom_rho: f64,
+    /// Geometric continuation `1 - rho` (`0.15`); a separate field so the default is exact.
+    pub stutter_geom_continue: f64,
+    /// Scale of the stutter tail beyond +-3 units (`1e-5`).
+    pub stutter_tail_scale: f64,
+    /// Exponential decay per unit of the stutter tail beyond +-3 units (`1.4`).
+    pub stutter_tail_decay: f64,
+    // --- Calls ------------------------------------------------------------------------------
+    /// Posterior-median rule: largest mass below the MAP for a one-sided posterior (`0.10`, R10).
+    pub median_max_below_mass: f64,
+    /// Posterior-median rule: smallest MAP mass (`0.20`: flat posteriors drift, NIID).
+    pub median_min_map_mass: f64,
+    /// GQ cap when two or more split tracts are heterozygous (unphased pairing, `3`).
+    pub unphased_gq: u32,
+    /// Candidates kept per slot in the exhaustive triploid enumeration (`28`).
+    pub triploid_top_k: usize,
+    /// Log prior of a dynamic motif-switch branch (`-6.0`).
+    pub novel_branch_ln_prior: f64,
+    /// Shortest interior literal that splits a locus into tracts (`20`: two 10 bp anchors).
+    pub split_literal_bp: usize,
+    // --- Fragment classification ------------------------------------------------------------
+    /// Decomposition purity a flanking partial needs (`0.75`).
+    pub partial_min_purity: f64,
+    /// Enclosing-read purity that informs an uncounted segment's modal length (`0.80`).
+    pub uncounted_min_purity: f64,
+    /// Purity of the in-repeat mate of an anchored `IRR` (`0.80`).
+    pub anchored_irr_min_purity: f64,
+    /// Purity of an unpaired read counted as `IRR` (`0.88`).
+    pub single_irr_min_purity: f64,
+    /// Purity of both mates of a pure paired `IRR` (`0.85`).
+    pub pair_irr_min_purity: f64,
+    /// As [`Self::pair_irr_min_purity`] for multi-unit/long-unit loci scored by k-mers (`0.78`).
+    pub pair_irr_min_purity_kmers: f64,
+    /// Purity of the gap before an overflow flank hit (`0.78`, issue #17).
+    pub overflow_gap_min_purity: f64,
+    /// Smallest `MAPQ` of a mapped anchor mate of an anchored `IRR` (`5`).
+    pub min_irr_anchor_mapq: u8,
+    /// `MAPQ` assigned to unmapped pairs and unmapped anchors (`40`).
+    pub unmapped_mapq: u8,
+    /// Spanning-pair overhang slack in bp for mixed unit lengths / undecomposable tails (`6`).
+    pub spanning_mixed_unit_slack_bp: u32,
+    /// How far in bp a mate may end past the repeat start (or start before its end) and still
+    /// anchor its side of a spanning pair (`12`).
+    pub mate_anchor_slack_bp: u64,
+    /// Aligned overhang past the repeat in bp trimmed off a partial read (`< 10`).
+    pub partial_trim_max_bp: i64,
+    /// Shortest partial-read tail in bp (`4`, or the motif length if longer).
+    pub partial_min_tail_bp: usize,
+    /// Lower clamp on an enclosing read's shorter anchor in bp (`5`).
+    pub enclosing_min_anchor_bp: usize,
+    /// Upper clamp on an enclosing read's shorter anchor in bp (`30`).
+    pub enclosing_max_anchor_bp: usize,
+    /// Margin in bp beyond a pair's padded span that makes it distant background (`200`).
+    pub background_margin_bp: i64,
+    /// Read-name groups kept per locus before deterministic striding (`2000`).
+    pub max_short_templates: usize,
+    // --- Insert size ------------------------------------------------------------------------
+    /// Floor added to the smoothed insert-size `PMF` (`1e-7`).
+    pub insert_pmf_floor: f64,
+    /// Smallest tabulated insert size in bp (`1200`).
+    pub default_max_insert_bp: usize,
+    // --- Candidate grid ---------------------------------------------------------------------
+    /// Insert-size SDs past the mean the dense grid reaches (`2.5`).
+    pub grid_cap_insert_sds: f64,
+    /// Dense grid extent at least this many units past the minimum (`40`).
+    pub grid_min_dense_units: u32,
+    /// Dense grid extent at most this many units past the minimum (`220`).
+    pub grid_max_dense_units: u32,
+    /// Units around an enclosing read's count (`4`).
+    pub grid_enclosing_radius: u32,
+    /// Units below a partial read's count (`2`).
+    pub grid_partial_below: u32,
+    /// Units above a partial read's count (`8`).
+    pub grid_partial_above: u32,
+    /// Units around a spanning pair's implied count (`15`).
+    pub grid_spanning_radius: u32,
+    /// Dense grid past the last read-supported count without in-repeat evidence (`10`, #8).
+    pub grid_dense_past_evidence: u32,
+    /// Factor on the `IRR`-implied length for the sparse tail end (`2.2`).
+    pub grid_irr_len_factor: f64,
+    /// Hard end of the sparse tail in units (`4000`).
+    pub grid_max_units: u32,
+    /// Sparse tail at least this many units past the dense cap (`60`).
+    pub grid_tail_past_cap: u32,
+    /// Sparse tail steps below, between and above [`Self::grid_tail_step_breaks`] (`5/10/25`).
+    pub grid_tail_steps: [u32; 3],
+    /// Unit counts where the sparse tail step widens (`400`, `1200`).
+    pub grid_tail_step_breaks: [u32; 2],
+    /// Fine-pass units around each coarse MAP state (`15`).
+    pub refine_map_radius: u32,
+    /// Fine-pass units around each marginal mode (`5`).
+    pub refine_mode_radius: u32,
+    /// Marginal mass of a mode densified by the fine pass (`0.01`).
+    pub refine_mode_min_mass: f64,
+    /// Units kept dense around each MAP state after thinning (`3`).
+    pub refine_final_radius: u32,
+}
+
+impl Default for ShortModelParams {
+    #[expect(clippy::too_many_lines, reason = "one line per parameter default")]
+    fn default() -> Self {
+        Self {
+            gamma_poisson_phi: 0.04,
+            irr_background_mean: 0.05,
+            branch_prior_weight: 0.15,
+            enclosing_mismap_scale: 0.01,
+            mismap_rate_scale: 1e-2,
+            min_anchor_bp: 10,
+            min_short_anchor_bp: 10,
+            min_rescue_anchor_bp: 5,
+            seed_anchor_bp: 12,
+            boundary_probe_max_err: 0.10,
+            boundary_probe_max_err_low_qual: 0.16,
+            flank_max_err: 0.11,
+            flank_max_err_low_qual: 0.18,
+            short_floor_eps: 0.05,
+            partial_step_factor: 0.45,
+            spanning_step_factor: 0.45,
+            spanning_step_units: 2,
+            branch_mismatch_penalty: 1e-3,
+            off_branch_fit: 1e-6,
+            motif_mismatch_rate: 1e-9,
+            over_read_enclosing_weight: 0.02,
+            enclosing_len_slack_bp: 4,
+            min_model_read_len_bp: 50,
+            airr_min_gc_ratio: 0.5,
+            stutter_theta_pcr_free: 5e-4,
+            stutter_theta_pcr: 4e-3,
+            stutter_min_slip: 1e-4,
+            stutter_max_slip: 0.45,
+            stutter_contraction_weight: 0.90,
+            stutter_expansion_weight: 0.10,
+            stutter_geom_rho: 0.85,
+            stutter_geom_continue: 0.15,
+            stutter_tail_scale: 1e-5,
+            stutter_tail_decay: 1.4,
+            median_max_below_mass: 0.10,
+            median_min_map_mass: 0.20,
+            unphased_gq: 3,
+            triploid_top_k: 28,
+            novel_branch_ln_prior: -6.0,
+            split_literal_bp: 20,
+            partial_min_purity: 0.75,
+            uncounted_min_purity: 0.80,
+            anchored_irr_min_purity: 0.80,
+            single_irr_min_purity: 0.88,
+            pair_irr_min_purity: 0.85,
+            pair_irr_min_purity_kmers: 0.78,
+            overflow_gap_min_purity: 0.78,
+            min_irr_anchor_mapq: 5,
+            unmapped_mapq: 40,
+            spanning_mixed_unit_slack_bp: 6,
+            mate_anchor_slack_bp: 12,
+            partial_trim_max_bp: 10,
+            partial_min_tail_bp: 4,
+            enclosing_min_anchor_bp: 5,
+            enclosing_max_anchor_bp: 30,
+            background_margin_bp: 200,
+            max_short_templates: 2_000,
+            insert_pmf_floor: 1e-7,
+            default_max_insert_bp: 1_200,
+            grid_cap_insert_sds: 2.5,
+            grid_min_dense_units: 40,
+            grid_max_dense_units: 220,
+            grid_enclosing_radius: 4,
+            grid_partial_below: 2,
+            grid_partial_above: 8,
+            grid_spanning_radius: 15,
+            grid_dense_past_evidence: 10,
+            grid_irr_len_factor: 2.2,
+            grid_max_units: 4_000,
+            grid_tail_past_cap: 60,
+            grid_tail_steps: [5, 10, 25],
+            grid_tail_step_breaks: [400, 1_200],
+            refine_map_radius: 15,
+            refine_mode_radius: 5,
+            refine_mode_min_mass: 0.01,
+            refine_final_radius: 3,
+        }
+    }
+}
+
+impl ShortModelParams {
+    /// Parses a JSON object of overrides; missing fields keep their defaults.
+    ///
+    /// # Errors
+    /// Returns the `serde_json` message for malformed JSON, wrong types or unknown keys.
+    pub fn from_json(text: &str) -> Result<Self, String> {
+        serde_json::from_str(text).map_err(|e| e.to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ShortModelParams;
+
+    #[test]
+    fn defaults_round_trip_through_json() -> Result<(), String> {
+        let def = ShortModelParams::default();
+        let json = serde_json::to_string(&def).map_err(|e| e.to_string())?;
+        assert_eq!(ShortModelParams::from_json(&json)?, def);
+        assert_eq!(ShortModelParams::from_json("{}")?, def);
+        Ok(())
+    }
+
+    #[test]
+    fn partial_override_keeps_other_defaults() -> Result<(), String> {
+        let p = ShortModelParams::from_json(r#"{"short_floor_eps": 0.2}"#)?;
+        let expect = ShortModelParams {
+            short_floor_eps: 0.2,
+            ..ShortModelParams::default()
+        };
+        assert_eq!(p, expect);
+        Ok(())
+    }
+
+    #[test]
+    fn unknown_key_is_rejected() {
+        let err = ShortModelParams::from_json(r#"{"short_floor_epsilon": 0.2}"#).err();
+        assert!(err.is_some_and(|e| e.contains("unknown field `short_floor_epsilon`")));
+    }
+}

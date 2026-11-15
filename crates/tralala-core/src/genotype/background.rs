@@ -2,11 +2,9 @@
 
 use crate::catalog::LocusSpec;
 use crate::genotype::fragment_anchor::best_irr_motif_purity_with_kmers;
+use crate::genotype::params::ShortModelParams;
 use crate::genotype::types::RawReadRecord;
 use crate::genotype::unit_kmers::UnitKmers;
-
-/// Margin in bp beyond a read's padded span (flank probes are <= 64 bp plus rescue windows).
-const BACKGROUND_MARGIN_BP: i64 = 200;
 
 /// Contig id of the first mapped read overlapping the locus, if any.
 pub(crate) fn locus_contig(reads: &[RawReadRecord], locus: &LocusSpec) -> Option<i32> {
@@ -21,14 +19,14 @@ pub(crate) fn locus_contig(reads: &[RawReadRecord], locus: &LocusSpec) -> Option
 }
 
 /// Both mates mapped on the locus contig and, padded by their full length (any soft clip), at
-/// least [`BACKGROUND_MARGIN_BP`] from the repeat on the same side: they hold no flank-adjacent
+/// least `background_margin_bp` (flank probes are <= 64 bp plus rescue windows) from the repeat on the same side: they hold no flank-adjacent
 /// sequence, so only a pure-IRR pair could count, and the pair is skipped unless both reads are
 /// repeat-pure. Anchoring such pairs was ~70 % of classification time on +-2 kb windows.
 pub(crate) fn is_distant_background(
     (r1, r2): (&RawReadRecord, &RawReadRecord),
     locus: &LocusSpec,
-    contig: Option<i32>,
-    unit_kmers: Option<&UnitKmers>,
+    (contig, unit_kmers): (Option<i32>, Option<&UnitKmers>),
+    p: &ShortModelParams,
 ) -> bool {
     let (Some(contig), Ok(start), Ok(end)) = (
         contig,
@@ -39,7 +37,7 @@ pub(crate) fn is_distant_background(
     };
     // `Some(true)`: right of the locus, `Some(false)`: left, `None`: near, unmapped or elsewhere.
     let side = |r: &RawReadRecord| {
-        let pad = i64::try_from(r.seq.len()).unwrap_or(i64::MAX >> 2) + BACKGROUND_MARGIN_BP;
+        let pad = i64::try_from(r.seq.len()).unwrap_or(i64::MAX >> 2) + p.background_margin_bp;
         if r.is_unmapped() || r.ref_id != contig {
             None
         } else if r.end0 + pad < start {
@@ -56,7 +54,11 @@ pub(crate) fn is_distant_background(
     if side1 != side2 {
         return false;
     }
-    let min_pur = if unit_kmers.is_some() { 0.78 } else { 0.85 };
+    let min_pur = if unit_kmers.is_some() {
+        p.pair_irr_min_purity_kmers
+    } else {
+        p.pair_irr_min_purity
+    };
     let pure = |r: &RawReadRecord| {
         best_irr_motif_purity_with_kmers(&r.seq, locus, unit_kmers)
             .is_some_and(|(_, p)| p >= min_pur)
@@ -68,6 +70,7 @@ pub(crate) fn is_distant_background(
 mod tests {
     use super::is_distant_background;
     use crate::catalog::parse_trgt_catalog;
+    use crate::genotype::params::ShortModelParams;
     use crate::genotype::types::RawReadRecord;
 
     fn read(ref_id: i32, pos0: i64, seq: &[u8]) -> RawReadRecord {
@@ -95,7 +98,12 @@ mod tests {
             .collect();
         let pure = b"CAG".repeat(50);
         let bg = |a: &RawReadRecord, b: &RawReadRecord| {
-            is_distant_background((a, b), &locus, Some(0), None)
+            is_distant_background(
+                (a, b),
+                &locus,
+                (Some(0), None),
+                &ShortModelParams::default(),
+            )
         };
         let (far_l1, far_l2) = (read(0, 1_000, &flank), read(0, 1_300, &flank));
         assert!(bg(&far_l1, &far_l2), "both far left");
@@ -120,7 +128,12 @@ mod tests {
             "a pure-IRR pair"
         );
         assert!(
-            !is_distant_background((&far_l1, &far_l2), &locus, None, None),
+            !is_distant_background(
+                (&far_l1, &far_l2),
+                &locus,
+                (None, None),
+                &ShortModelParams::default()
+            ),
             "no contig"
         );
         Ok(())

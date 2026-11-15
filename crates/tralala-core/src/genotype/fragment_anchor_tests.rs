@@ -1,6 +1,7 @@
 use super::locate_read_anchors;
 use crate::automaton::{DecompScratch, decompose_slice};
 use crate::catalog::parse_trgt_catalog;
+use crate::genotype::params::ShortModelParams;
 use crate::genotype::types::{LocusRefContext, RawReadRecord};
 
 /// hg38 `FRDA_FXN` flanks (chr9:69037086-69037286 and 69037304-69037504): a poly-A run abuts GAA.
@@ -35,7 +36,7 @@ fn enclosing_slices_keep_the_flank_boundary_next_to_a_homopolymer() -> Result<()
                 cigar_ops: vec![150 << 4],
                 ..RawReadRecord::default()
             };
-            let hit = locate_read_anchors(&rec, &locus, &ctx);
+            let hit = locate_read_anchors(&rec, &locus, &ctx, &ShortModelParams::default());
             if let (Some(le), Some(rs)) = (hit.left_end, hit.right_start)
                 && le <= rs
             {
@@ -83,7 +84,7 @@ CGGAGGCGGCGGCGGCGGCGGCGGCCGTGGCGGCGGCGGCGGCGGAGGCGGCGGCGGCGGCG"
         seq,
         ..RawReadRecord::default()
     };
-    let hit = locate_read_anchors(&rec, &locus, &ctx);
+    let hit = locate_read_anchors(&rec, &locus, &ctx, &ShortModelParams::default());
     if hit.left_end == Some(26) {
         Ok(())
     } else {
@@ -115,7 +116,7 @@ fn homopolymer_rescue_anchor_does_not_place_the_junction() -> Result<(), String>
             cigar_ops: vec![150 << 4],
             ..RawReadRecord::default()
         };
-        let hit = locate_read_anchors(&rec, &locus, &ctx);
+        let hit = locate_read_anchors(&rec, &locus, &ctx, &ShortModelParams::default());
         if let (Some(le), Some(rs)) = (hit.left_end, hit.right_start)
             && le <= rs
         {
@@ -163,7 +164,7 @@ fn unique_exact_match_anchors_a_near_periodic_flank() -> Result<(), String> {
             cigar_ops: vec![(110 << 4), (40 << 4) | 4],
             ..RawReadRecord::default()
         };
-        let hit = locate_read_anchors(&rec, &locus, &ctx);
+        let hit = locate_read_anchors(&rec, &locus, &ctx, &ShortModelParams::default());
         let cn = match (hit.left_end, hit.right_start) {
             (Some(le), Some(rs)) if le <= rs => {
                 decompose_slice(&locus, &hit.seq_plus[le..rs], None, false, &mut scratch).repcn
@@ -212,7 +213,7 @@ fn rescue_anchor_rejects_a_flank_piece_that_also_fits_the_repeat() -> Result<(),
             cigar_ops: vec![150 << 4],
             ..RawReadRecord::default()
         };
-        let hit = locate_read_anchors(&rec, &locus, &ctx);
+        let hit = locate_read_anchors(&rec, &locus, &ctx, &ShortModelParams::default());
         if let (Some(le), Some(rs)) = (hit.left_end, hit.right_start)
             && le <= rs
         {

@@ -10,7 +10,8 @@ use tralala_core::catalog::{
     parse_eh_catalog, parse_trgt_catalog,
 };
 use tralala_core::genotype::{
-    GenotypeConfig, LocusCall, LocusHarvestInput, TechMode, genotype_batch_with_irr_deconv,
+    GenotypeConfig, LocusCall, LocusHarvestInput, ShortModelParams, TechMode,
+    genotype_batch_with_irr_deconv,
 };
 use tralala_core::vcf::{write_json_report_with_contigs, write_tsv_report, write_vcf};
 use tralala_io::fasta::IndexedFasta;
@@ -205,7 +206,35 @@ fn harvest_alignments(
 /// Catalogue size above which `call` warns (design §4.10).
 const SCALE_WARN_LOCI: usize = 50_000;
 
+/// Short-read model parameters: defaults, overridden by the `--model-params` JSON object.
+fn load_model_params(path: Option<&Path>) -> Result<ShortModelParams, String> {
+    let Some(path) = path else {
+        return Ok(ShortModelParams::default());
+    };
+    let text = fs::read_to_string(path)
+        .map_err(|e| format!("failed reading --model-params '{}': {e}", path.display()))?;
+    ShortModelParams::from_json(&text)
+        .map_err(|e| format!("invalid --model-params '{}': {e}", path.display()))
+}
+
+/// Harvests locus reads from the `BAM` or `FASTQ` input of `args`.
+fn harvest_reads(
+    args: &CallArgs,
+    fasta: &IndexedFasta,
+    raw_loci: &[LocusSpec],
+) -> Result<HarvestedDataset, String> {
+    if let Some(ref bam_path) = args.bam {
+        harvest_alignments(bam_path, args, fasta, raw_loci)
+    } else if let Some(ref fq1) = args.fastq {
+        harvest_fastq_loci(fq1, args.fastq2.as_deref(), fasta, raw_loci, args.tech)
+            .map_err(|e| format!("FASTQ harvest failed on '{}': {e}", fq1.display()))
+    } else {
+        Err("missing input reads".to_owned())
+    }
+}
+
 fn run_call<W: Write>(args: &CallArgs, stdout_sink: &mut W) -> Result<(), String> {
+    let short_model = load_model_params(args.model_params.as_deref())?;
     let fasta = IndexedFasta::open(&args.reference).map_err(|e| {
         format!(
             "failed opening reference '{}': {e}",
@@ -227,14 +256,7 @@ fn run_call<W: Write>(args: &CallArgs, stdout_sink: &mut W) -> Result<(), String
         );
     }
 
-    let ds = if let Some(ref bam_path) = args.bam {
-        harvest_alignments(bam_path, args, &fasta, &raw_loci)?
-    } else if let Some(ref fq1) = args.fastq {
-        harvest_fastq_loci(fq1, args.fastq2.as_deref(), &fasta, &raw_loci, args.tech)
-            .map_err(|e| format!("FASTQ harvest failed on '{}': {e}", fq1.display()))?
-    } else {
-        return Err("missing input reads".to_owned());
-    };
+    let ds = harvest_reads(args, &fasta, &raw_loci)?;
 
     if args.sex == SexArg::Auto
         && ds.sex_was_fallback
@@ -265,6 +287,7 @@ fn run_call<W: Write>(args: &CallArgs, stdout_sink: &mut W) -> Result<(), String
         sex,
         seed: args.seed,
         max_long_reads: args.max_long_reads,
+        short_model,
     };
     let sample_name = args.sample.as_deref().unwrap_or(&ds.sample_name);
     let calls = genotype_dataset_parallel(&ds, &cfg, args.threads)?;
