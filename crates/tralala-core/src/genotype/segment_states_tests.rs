@@ -208,3 +208,14 @@ fn a_lone_trailing_unit_does_not_close_the_segment_before_it() {
     assert_eq!(ev.complete[2].keys().copied().collect::<Vec<_>>(), [18]);
     assert_eq!(ev.open_max, [0, 8, 0]);
 }
+
+#[test]
+fn states_must_cover_every_coarse_allele_total() {
+    // Normal-only vectors (sums 44..46) cannot stand in for an expanded coarse allele at 445.
+    let states = vec![(44, vec![18, 8, 18], 140), (46, vec![18, 8, 20], 146)];
+    assert!(covers_alleles(&states, &[45], (1, 0.0)));
+    assert!(!covers_alleles(&states, &[45, 445], (1, 0.25)));
+    assert!(!covers_alleles(&states, &[48], (1, 0.0)));
+    // A coarse total 9 units off (1-D 65 vs segment 56, DM2 s2) is the same allele.
+    assert!(covers_alleles(&states, &[45, 56], (1, 0.25)));
+}
