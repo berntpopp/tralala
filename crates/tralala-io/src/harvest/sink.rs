@@ -38,6 +38,8 @@ pub struct CatalogMotifTable {
     pub cyclic_motifs: Vec<(Vec<u8>, Vec<u8>, Vec<u8>)>,
     /// Multi-unit or `> 12 bp` `VNTR` 12-mer base-coverage entries.
     pub vntr_entries: Vec<VntrKmerEntry>,
+    /// Sorted deduplicated union of every `vntr_entries[].kmers12` (exact coverage upper bound).
+    pub vntr_union: Vec<u32>,
 }
 
 impl CatalogMotifTable {
@@ -213,10 +215,17 @@ pub fn compile_catalog_motif_table(loci: &[LocusSpec]) -> CatalogMotifTable {
                 kmers12,
             }
         })
+        .collect::<Vec<_>>();
+    let mut vntr_union: Vec<u32> = vntr_entries
+        .iter()
+        .flat_map(|e| e.kmers12.iter().copied())
         .collect();
+    vntr_union.sort_unstable();
+    vntr_union.dedup();
     CatalogMotifTable {
         cyclic_motifs,
         vntr_entries,
+        vntr_union,
     }
 }
 
