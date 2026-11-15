@@ -226,3 +226,7 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
   - Overfit risk (chance floor tuned on the scoring set) → fresh-seed edge sweep, held-out gate 1 and status flips requested before merge; independent review running.
 - 2026-11-15: HTT 13/40 full-catalogue "misses" are not a sinks/catalogue effect (sim correction: the R25s baseline was missing); all arms call al 24/44 vs truth 24/51, the read-length-edge undercall.
   - Out-of-sample check of WS-2B candidate 64eeba6 on these slices (not used for tuning): hg38 60x AL 132 → 153 (exact), 30x 132 → 150 (−1 unit), 15x unchanged (93, LowSupport); single = full catalogue.
+- 2026-11-15: WS-2B robustness. weak_anchor_chance_base 0.01 / 0.03 / 0.1 → 1.0× native 2.14 / 2.14 / 2.20, reseq2 3.17 / 3.03 / 2.89, ≥ 1.2× 4.06 / 4.03 / 4.01: flat, every value beats 2A, and it degrades only from 0.25 up.
+  - SCA3 native 1.4× "miss" is seed-level: signed +1.8 → +1.6, driven by s3 (219 → 204); the interrupted-tail hypothesis is rejected (pulling reads carry no flank evidence).
+  - The "flat edges" ablation loses most of the gain (0.8–1.0× 1.81, ≥ 1.2× 4.46), so the flank-piece weighting carries the improvement.
+  - Fresh-seed edge2 (seeds 20261400+s) and held-out C2B are queued on the cluster.
