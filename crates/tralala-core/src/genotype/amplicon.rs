@@ -6,13 +6,14 @@ use crate::automaton::DecompScratch;
 use crate::genotype::calibrate::SampleProfile;
 use crate::genotype::fragment::{ClassifiedFragments, EnclosingFrag, reconcile_and_classify_short};
 use crate::genotype::long::genotype_long_locus;
+use crate::genotype::posterior::solve_tuples;
 use crate::genotype::short::{AllocatedIrrEvidence, genotype_short_locus};
 use crate::genotype::short_grid::{ActiveBranch, materialize_short_allele, select_active_branches};
 use crate::genotype::short_rates::stutter_probs_7;
 use crate::genotype::types::{
     AssayMode, EvidenceCounts, LocusCall, LocusJob, sort_coupled_alleles,
 };
-use crate::num::{f64_to_u32_clamped, logsumexp, u32_to_f64, usize_to_f64};
+use crate::num::{f64_to_u32_clamped, u32_to_f64, usize_to_f64};
 use crate::repeat_mut::evaluate_short_locus_mut;
 
 const AMPLICON_LENGTH_ALPHA: f64 = 1.5e-4;
@@ -171,104 +172,15 @@ fn solve_amplicon_posterior(
     states: &[AmpliconState],
     n_non_encl: usize,
 ) -> (Vec<usize>, Vec<BTreeMap<u32, f64>>, u32) {
-    if ploidy == 3 {
-        return solve_amplicon_triploid(states, n_non_encl);
-    }
-    if ploidy == 1 {
-        let scores: Vec<f64> = (0..states.len())
-            .map(|i| score_amplicon_tuple(&[i], states, n_non_encl))
-            .collect();
-        let lse = logsumexp(&scores);
-        let mut bi = 0_usize;
-        let mut m0 = BTreeMap::new();
-        for (i, &s) in scores.iter().enumerate() {
-            if s > scores[bi] {
-                bi = i;
-            }
-            *m0.entry(states[i].repcn).or_insert(0.0) += (s - lse).exp();
-        }
-        let mp = m0.get(&states[bi].repcn).copied().unwrap_or(1.0);
-        let q = f64_to_u32_clamped((-10.0 * (1.0 - mp).clamp(1e-10, 1.0).log10()).round()).min(99);
-        return (vec![bi], vec![m0], q);
-    }
-
-    let m = states.len();
-    let mut pairs: Vec<(usize, usize, f64)> = Vec::with_capacity((m * (m + 1)) >> 1);
-    let mut best_k = 0_usize;
-    for i in 0..m {
-        for j in i..m {
-            let s = score_amplicon_tuple(&[i, j], states, n_non_encl);
-            if pairs.is_empty() || s > pairs[best_k].2 {
-                best_k = pairs.len();
-            }
-            pairs.push((i, j, s));
-        }
-    }
-    let lse = logsumexp(&pairs.iter().map(|x| x.2).collect::<Vec<_>>());
-    let mut m1 = BTreeMap::new();
-    let mut m2 = BTreeMap::new();
-    let (bi, bj, _) = pairs[best_k];
-    let mut map_p = 0.0_f64;
-    for &(i, j, s) in &pairs {
-        let p = (s - lse).exp();
-        *m1.entry(states[i].repcn).or_insert(0.0) += p;
-        *m2.entry(states[j].repcn).or_insert(0.0) += p;
-        if (states[i].repcn, states[j].repcn) == (states[bi].repcn, states[bj].repcn) {
-            map_p += p;
-        }
-    }
-    let q = f64_to_u32_clamped((-10.0 * (1.0 - map_p).clamp(1e-10, 1.0).log10()).round()).min(99);
-    (vec![bi, bj], vec![m1, m2], q)
+    let post = solve_tuples(
+        states.len(),
+        ploidy,
+        |idx| score_amplicon_tuple(idx, states, n_non_encl),
+        |i| states[i].repcn,
+    );
+    (post.map_indices, post.order_marginals, post.gq)
 }
 
-/// Triploid: every sorted triple over the 28 states with the highest haploid posterior.
-fn solve_amplicon_triploid(
-    states: &[AmpliconState],
-    n_non_encl: usize,
-) -> (Vec<usize>, Vec<BTreeMap<u32, f64>>, u32) {
-    let (_, single, _) = solve_amplicon_posterior(1, states, n_non_encl);
-    let p1 = |i: usize| single[0].get(&states[i].repcn).copied().unwrap_or(0.0);
-    let mut ranked: Vec<usize> = (0..states.len()).collect();
-    ranked.sort_by(|&a, &b| p1(b).total_cmp(&p1(a)));
-    ranked.truncate(28);
-    ranked.sort_unstable();
-    let mut triples: Vec<([usize; 3], f64)> = Vec::new();
-    for (ai, &i) in ranked.iter().enumerate() {
-        for (aj, &j) in ranked.iter().enumerate().skip(ai) {
-            for &k in ranked.iter().skip(aj) {
-                triples.push((
-                    [i, j, k],
-                    score_amplicon_tuple(&[i, j, k], states, n_non_encl),
-                ));
-            }
-        }
-    }
-    let Some(&first) = triples.first() else {
-        return (Vec::new(), vec![BTreeMap::new(); 3], 0);
-    };
-    let best = triples
-        .iter()
-        .fold(first, |b, &t| if t.1 > b.1 { t } else { b })
-        .0;
-    let lse = logsumexp(&triples.iter().map(|t| t.1).collect::<Vec<_>>());
-    let repcns = |t: [usize; 3]| t.map(|i| states[i].repcn);
-    let mut ms = vec![BTreeMap::new(); 3];
-    let mut map_p = 0.0_f64;
-    for &(t, s) in &triples {
-        let p = (s - lse).exp();
-        for (m, &i) in ms.iter_mut().zip(&t) {
-            *m.entry(states[i].repcn).or_insert(0.0) += p;
-        }
-        // Merge branch-split states by repeat count, as the diploid GQ does.
-        if repcns(t) == repcns(best) {
-            map_p += p;
-        }
-    }
-    let q = f64_to_u32_clamped((-10.0 * (1.0 - map_p).clamp(1e-10, 1.0).log10()).round()).min(99);
-    (best.to_vec(), ms, q)
-}
-
-/// Genotypes fixed-molecule `Amplicon` (`alpha = 1.5e-4`) and `Cas9` (`alpha = 0.0`) assays (`Opus C6`).
 pub(crate) fn genotype_amplicon_locus(job: &LocusJob<'_>, profile: &SampleProfile) -> LocusCall {
     if profile.tech.is_long_read() {
         return genotype_long_locus(job, profile);

@@ -7,6 +7,7 @@ use crate::genotype::calibrate::SampleProfile;
 use crate::genotype::fragment::{
     ClassifiedFragments, reconcile_and_classify_short_capped, scale_ultra_deep_cn_inputs,
 };
+use crate::genotype::posterior::{Posterior as PosteriorSummary, solve_tuples};
 use crate::genotype::short_grid::{
     ActiveBranch, build_unit_grid, group_irr_buckets, hpd_95_interval, materialize_short_allele,
     refine_unit_sets, select_active_branches,
@@ -16,7 +17,7 @@ use crate::genotype::short_rates::{
     frd_background_rate, integrated_local_rate, spanning_point_rate,
 };
 use crate::genotype::types::{AssayMode, LocusCall, LocusJob, sort_coupled_alleles};
-use crate::num::{f64_to_u32_clamped, ln_neg_binomial_pmf, logsumexp, u32_to_f64, usize_to_f64};
+use crate::num::{f64_to_u32_clamped, ln_neg_binomial_pmf, u32_to_f64, usize_to_f64};
 use crate::repeat_mut::evaluate_short_locus_mut;
 
 const GAMMA_POISSON_PHI: f64 = 0.04;
@@ -194,158 +195,13 @@ fn score_genotype_tuple(indices: &[usize], tbl: &ModelTables) -> f64 {
     ln_prob
 }
 
-struct PosteriorSummary {
-    map_indices: Vec<usize>,
-    order_marginals: Vec<BTreeMap<u32, f64>>,
-    sum_marginal: Option<BTreeMap<u32, f64>>,
-    gq: u32,
-}
-
-fn solve_haploid(tbl: &ModelTables) -> PosteriorSummary {
-    let m = tbl.points.len();
-    let scores: Vec<f64> = (0..m).map(|i| score_genotype_tuple(&[i], tbl)).collect();
-    let lse = logsumexp(&scores);
-    let mut best_i = 0_usize;
-    let mut marg = BTreeMap::new();
-    for (i, &s) in scores.iter().enumerate() {
-        if s > scores[best_i] {
-            best_i = i;
-        }
-        let p = (s - lse).exp();
-        *marg.entry(tbl.points[i].repcn).or_insert(0.0) += p;
-    }
-    let map_p = marg.get(&tbl.points[best_i].repcn).copied().unwrap_or(1.0);
-    let gq = f64_to_u32_clamped((-10.0 * (1.0 - map_p).clamp(1e-10, 1.0).log10()).round()).min(99);
-    PosteriorSummary {
-        map_indices: vec![best_i],
-        order_marginals: vec![marg],
-        sum_marginal: None,
-        gq,
-    }
-}
-
-fn solve_diploid(tbl: &ModelTables) -> PosteriorSummary {
-    let m = tbl.points.len();
-    let mut pairs: Vec<(usize, usize, f64)> = Vec::with_capacity((m * (m + 1)) >> 1);
-    let mut best_idx = 0_usize;
-    for i in 0..m {
-        for j in i..m {
-            let s = score_genotype_tuple(&[i, j], tbl);
-            let is_better = if pairs.is_empty() {
-                true
-            } else {
-                let (bi, bj, bs) = pairs[best_idx];
-                if (s - bs).abs() <= 1e-6 {
-                    let gap_cur = tbl.points[j].repcn.abs_diff(tbl.points[i].repcn);
-                    let gap_best = tbl.points[bj].repcn.abs_diff(tbl.points[bi].repcn);
-                    gap_cur < gap_best || (gap_cur == gap_best && s > bs)
-                } else {
-                    s > bs
-                }
-            };
-            if is_better {
-                best_idx = pairs.len();
-            }
-            pairs.push((i, j, s));
-        }
-    }
-    let all_scores: Vec<f64> = pairs.iter().map(|x| x.2).collect();
-    let lse = logsumexp(&all_scores);
-    let mut marg1: BTreeMap<u32, f64> = BTreeMap::new();
-    let mut marg2: BTreeMap<u32, f64> = BTreeMap::new();
-    let mut sum_marg: BTreeMap<u32, f64> = BTreeMap::new();
-    let mut exact_pair_prob = 0.0_f64;
-    let (bi, bj, _) = pairs[best_idx];
-    let map_c = (tbl.points[bi].repcn, tbl.points[bj].repcn);
-
-    for &(i, j, s) in &pairs {
-        let p = (s - lse).exp();
-        let c1 = tbl.points[i].repcn;
-        let c2 = tbl.points[j].repcn;
-        *marg1.entry(c1).or_insert(0.0) += p;
-        *marg2.entry(c2).or_insert(0.0) += p;
-        *sum_marg.entry(c1.saturating_add(c2)).or_insert(0.0) += p;
-        if (c1, c2) == map_c {
-            exact_pair_prob += p;
-        }
-    }
-    let gq =
-        f64_to_u32_clamped((-10.0 * (1.0 - exact_pair_prob).clamp(1e-10, 1.0).log10()).round())
-            .min(99);
-    PosteriorSummary {
-        map_indices: vec![bi, bj],
-        order_marginals: vec![marg1, marg2],
-        sum_marginal: Some(sum_marg),
-        gq,
-    }
-}
-
-fn solve_triploid(tbl: &ModelTables) -> PosteriorSummary {
-    let single = solve_haploid(tbl);
-    let mut ranked: Vec<usize> = (0..tbl.points.len()).collect();
-    ranked.sort_by(|&a, &b| {
-        let pa = single.order_marginals[0]
-            .get(&tbl.points[a].repcn)
-            .copied()
-            .unwrap_or(0.0);
-        let pb = single.order_marginals[0]
-            .get(&tbl.points[b].repcn)
-            .copied()
-            .unwrap_or(0.0);
-        pb.total_cmp(&pa)
-    });
-    ranked.truncate(28);
-    ranked.sort_unstable();
-
-    let mut triples: Vec<(usize, usize, usize, f64)> = Vec::new();
-    let mut best_t = 0_usize;
-    for (ai, &i) in ranked.iter().enumerate() {
-        for (aj, &j) in ranked.iter().enumerate().skip(ai) {
-            for &k in ranked.iter().skip(aj) {
-                let s = score_genotype_tuple(&[i, j, k], tbl);
-                if triples.is_empty() || s > triples[best_t].3 {
-                    best_t = triples.len();
-                }
-                triples.push((i, j, k, s));
-            }
-        }
-    }
-    let lse = logsumexp(&triples.iter().map(|x| x.3).collect::<Vec<_>>());
-    let (bi, bj, bk, _) = triples[best_t];
-    // Indices ascend and points sort by repcn, so this tuple is the sorted repeat-count triple.
-    let rc = |i: usize, j: usize, k: usize| {
-        (
-            tbl.points[i].repcn,
-            tbl.points[j].repcn,
-            tbl.points[k].repcn,
-        )
-    };
-    let mut margs = vec![BTreeMap::new(); 3];
-    let mut map_p = 0.0_f64;
-    for &(i, j, k, s) in &triples {
-        let p = (s - lse).exp();
-        *margs[0].entry(tbl.points[i].repcn).or_insert(0.0) += p;
-        *margs[1].entry(tbl.points[j].repcn).or_insert(0.0) += p;
-        *margs[2].entry(tbl.points[k].repcn).or_insert(0.0) += p;
-        if rc(i, j, k) == rc(bi, bj, bk) {
-            map_p += p;
-        }
-    }
-    let gq = f64_to_u32_clamped((-10.0 * (1.0 - map_p).clamp(1e-10, 1.0).log10()).round()).min(99);
-    PosteriorSummary {
-        map_indices: vec![bi, bj, bk],
-        order_marginals: margs,
-        sum_marginal: None,
-        gq,
-    }
-}
-
 fn solve_by_ploidy(ploidy: usize, tbl: &ModelTables) -> PosteriorSummary {
-    match ploidy {
-        1 => solve_haploid(tbl),
-        2 => solve_diploid(tbl),
-        _ => solve_triploid(tbl),
-    }
+    solve_tuples(
+        tbl.points.len(),
+        ploidy,
+        |idx| score_genotype_tuple(idx, tbl),
+        |i| tbl.points[i].repcn,
+    )
 }
 
 struct RidgeSummary {

@@ -1,4 +1,4 @@
-use super::{GridPoint, ModelTables, solve_diploid, solve_triploid};
+use super::{GridPoint, ModelTables, solve_by_ploidy};
 
 fn point(repcn: u32, branch_idx: usize) -> GridPoint {
     GridPoint {
@@ -22,8 +22,8 @@ fn triploid_gq_merges_tuples_by_repeat_count() {
         pirr_counts: Vec::new(),
         n_local: 3,
     };
-    assert!(solve_diploid(&tbl).gq >= 90);
-    let gq = solve_triploid(&tbl).gq;
+    assert!(solve_by_ploidy(2, &tbl).gq >= 90);
+    let gq = solve_by_ploidy(3, &tbl).gq;
     assert!(gq >= 90, "triploid gq {gq}");
 }
 
