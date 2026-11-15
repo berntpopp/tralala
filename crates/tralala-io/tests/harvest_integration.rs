@@ -565,3 +565,55 @@ fn verify_sex_inference_and_meth() -> Result<(), IoError> {
     assert_eq!(bam_record_to_raw(&rec).cpg_meth, Some(0.875));
     Ok(())
 }
+
+#[test]
+fn unplaced_pure_irr_pairs_reach_pool_without_anchor_and_skip_duplicates() -> TestResult {
+    let dir = std::env::temp_dir().join(format!("tralala_harv_unp_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let chr4 = [
+        synth_flank(3_000, 11),
+        b"CAG".repeat(20),
+        synth_flank(3_000, 22),
+    ]
+    .concat();
+    let decoy = synth_flank(2_000, 33);
+    let fa_path = write_fasta_with_fai(&dir, "ref.fa", &[("chr4", &chr4), ("chrDecoy", &decoy)])?;
+    let fasta = IndexedFasta::open(&fa_path)?;
+    let specs = parse_trgt_catalog("chr4\t3000\t3060\tID=HTT;MOTIFS=CAG;STRUC=(CAG)n\n")?;
+    let (_, _, unp_1, unp_2) = build_decoy_and_eof_irrs()?;
+    let dup_1 = BamRecord {
+        qname: b"eof_irr_dup".to_vec(),
+        flag: unp_1.flag | 0x400,
+        ..unp_1.clone()
+    };
+    let dup_2 = BamRecord {
+        flag: unp_2.flag | 0x400,
+        ..dup_1.clone()
+    };
+    let contigs = vec![
+        BamContig {
+            name: "chr4".to_owned(),
+            len: chr4.len() as u64,
+        },
+        BamContig {
+            name: "chrDecoy".to_owned(),
+            len: decoy.len() as u64,
+        },
+    ];
+    let bam_path = dir.join("sample.bam");
+    let unplaced = [unp_1, unp_2, dup_1, dup_2];
+    write_two_contig_indexed_bam(&bam_path, &contigs, &[], &[], &unplaced)?;
+    // Claim a whole-genome-sized unplaced bin (n_no_coor) so no size shortcut enables the scan.
+    let bai_path = dir.join("sample.bam.bai");
+    let mut bai = std::fs::read(&bai_path)?;
+    let tail = bai.len() - 8;
+    bai[tail..].copy_from_slice(&700_000_u64.to_le_bytes());
+    std::fs::write(&bai_path, bai)?;
+
+    let ds = harvest_bam_loci(&bam_path, &fasta, &specs, TechMode::ShortRead, &[])?;
+    let cag_canon = canonical_motif(b"CAG");
+    assert_eq!(ds.global_irr_pool.counts_by_motif.get(&cag_canon), Some(&1));
+
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}
