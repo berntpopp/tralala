@@ -100,6 +100,15 @@ fn call_pack(
     unit: &[u8],
     units: (usize, usize),
 ) -> Result<LocusCall, Box<dyn std::error::Error>> {
+    call_pack_bodies(pack, unit, (&unit.repeat(units.0), &unit.repeat(units.1)))
+}
+
+/// As [`call_pack`], with explicit haplotype repeat bodies.
+fn call_pack_bodies(
+    pack: &str,
+    unit: &[u8],
+    bodies: (&[u8], &[u8]),
+) -> Result<LocusCall, Box<dyn std::error::Error>> {
     let mut locus = load_pack(pack)?;
     let ref_body = unit.repeat(usize::try_from(locus.end - locus.start0)?.div_ceil(unit.len()));
     let ref_len = ref_body.len();
@@ -110,18 +119,8 @@ fn call_pack(
     let window = [left.as_slice(), &ref_body, &right].concat();
     let ref_ctx = LocusRefContext::from_window(&locus, 0, &window)?;
     let mut rr = RngStream::new(7, "CLS_READS");
-    let mut reads = tile(
-        (&left, &right),
-        (&unit.repeat(units.0), ref_len),
-        "h1",
-        &mut rr,
-    );
-    reads.extend(tile(
-        (&left, &right),
-        (&unit.repeat(units.1), ref_len),
-        "h2",
-        &mut rr,
-    ));
+    let mut reads = tile((&left, &right), (bodies.0, ref_len), "h1", &mut rr);
+    reads.extend(tile((&left, &right), (bodies.1, ref_len), "h2", &mut rr));
     Ok(genotype_locus(
         &locus,
         &ref_ctx,
@@ -168,5 +167,51 @@ fn sca1_supra_read_allele_without_class_evidence_stays_unresolved() -> TestResul
     let c = call_pack("SCA1_ATXN1", b"CTG", (30, 50))?;
     let s = summary(&c);
     assert!(c.str_flags.iter().any(|f| f == "CLASS_UNRESOLVED"), "{s}");
+    Ok(())
+}
+
+/// `SCA37_DAB1`'s `pathogenic_insertion` needs >= 58 + 31 + 60 units; a pure 30-unit normal
+/// allele must not leave it posterior mass (the grid offered it at 30 units).
+#[test]
+fn sca37_pure_normal_allele_is_not_explained_by_insertion_class() -> TestResult {
+    let c = call_pack("SCA37_DAB1", b"AAAAT", (18, 30))?;
+    let s = summary(&c);
+    assert!(c.alleles.iter().all(|a| a.class_resolved), "{s}");
+    assert!(
+        c.alleles
+            .iter()
+            .all(|a| a.branch_id != "pathogenic_insertion"),
+        "{s}"
+    );
+    assert!(
+        !matches!(c.str_zyg.as_deref(), Some("affected" | "carrier")),
+        "{s}"
+    );
+    Ok(())
+}
+
+/// Control: a real 150-unit insertion allele (meeting every segment minimum) keeps its class.
+#[test]
+fn sca37_insertion_allele_meeting_minimums_is_called() -> TestResult {
+    let ins = [
+        b"AAAAT".repeat(59),
+        b"GAAAT".repeat(31),
+        b"AAAAT".repeat(60),
+    ]
+    .concat();
+    let c = call_pack_bodies("SCA37_DAB1", b"AAAAT", (&b"AAAAT".repeat(18), &ins))?;
+    let s = summary(&c);
+    assert!(
+        c.alleles
+            .iter()
+            .any(|a| a.branch_id == "pathogenic_insertion"),
+        "{s}"
+    );
+    assert!(
+        c.str_band
+            .iter()
+            .any(|b| b.as_deref() == Some("pathogenic")),
+        "{s}"
+    );
     Ok(())
 }

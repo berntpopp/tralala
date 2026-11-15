@@ -24,6 +24,8 @@ pub(crate) struct ActiveBranch {
     pub(crate) branch_id: String,
     pub(crate) ln_prior: f64,
     pub(crate) min_counted_units: u32,
+    /// Smallest count the branch's segment minima allow; the grid offers nothing below it.
+    pub(crate) grid_floor_units: u32,
     pub(crate) counted_fixed_bp: u32,
     pub(crate) uncounted_bp: u32,
     pub(crate) unit_bp: u32,
@@ -80,21 +82,6 @@ impl ActiveBranch {
     }
 }
 
-fn default_prior_units(prior: &SegmentLengthPrior) -> u32 {
-    match prior {
-        SegmentLengthPrior::Fixed(n) => *n,
-        SegmentLengthPrior::Uniform { min, max } => u32::midpoint(*min, *max),
-        SegmentLengthPrior::TruncatedNormal { mean, min, max, .. } => {
-            f64_to_u32_clamped(*mean).clamp(*min, *max)
-        }
-        SegmentLengthPrior::Empirical { pmf } => pmf
-            .iter()
-            .max_by(|a, b| a.1.total_cmp(&b.1))
-            .map_or(5, |&(c, _)| c),
-        SegmentLengthPrior::Unbounded => 5,
-    }
-}
-
 fn uncounted_repeat_modal_units(
     seg_idx: usize,
     prior: &SegmentLengthPrior,
@@ -108,7 +95,7 @@ fn uncounted_repeat_modal_units(
         .filter_map(|e| e.best_decomp.segment_counts.get(seg_idx).copied())
         .collect();
     if vals.is_empty() {
-        return default_prior_units(prior);
+        return prior.default_units();
     }
     vals.sort_unstable();
     vals[vals.len() >> 1]
@@ -272,11 +259,14 @@ fn compile_catalog_branch(
     let unit_kmers = UnitKmers::from_branch(branch, &locus.motifs_ref_oriented);
     let mixed = acc.counted_unit_lens.iter().any(|&l| l != unit_bp);
 
+    // Branch 0 (reference) stays the catch-all for every length.
+    let floor = acc.min_counted_units + branch.counted_repeat_min_units();
     let mut active = ActiveBranch {
         branch_idx: Some(b_idx),
         branch_id: branch.id.clone(),
         ln_prior: branch.ln_prior,
         min_counted_units: acc.min_counted_units,
+        grid_floor_units: if b_idx == 0 { 0 } else { floor },
         counted_fixed_bp: acc.counted_fixed_bp,
         uncounted_bp: acc.uncounted_bp,
         unit_bp,
@@ -362,6 +352,7 @@ pub(crate) fn select_active_branches(
                 branch_id: format!("novel:{m_str}"),
                 ln_prior: p.novel_branch_ln_prior,
                 min_counted_units: 0,
+                grid_floor_units: 0,
                 counted_fixed_bp: 0,
                 uncounted_bp: 0,
                 unit_bp: u32::try_from(nm.len()).unwrap_or(5).max(1),
@@ -438,7 +429,9 @@ pub(crate) fn build_unit_grid(
         .min(p.grid_max_units)
         .max(full_cap + p.grid_tail_past_cap);
     add_sparse_tail(&mut pts, (dense_cap, max_units), p);
-    pts.into_iter().collect()
+    pts.split_off(&branch.grid_floor_units)
+        .into_iter()
+        .collect()
 }
 
 /// Sparse grid points after `dense_cap` up to `max_units`, widening at the step breaks.
@@ -690,6 +683,7 @@ pub(crate) fn refine_unit_sets(
     }
     refined
         .into_iter()
-        .map(|s| s.into_iter().collect())
+        .zip(branches)
+        .map(|(mut s, b)| s.split_off(&b.grid_floor_units).into_iter().collect())
         .collect()
 }
