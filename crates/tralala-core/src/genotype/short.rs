@@ -495,7 +495,7 @@ pub(crate) fn genotype_short_locus(
     let second =
         (alleles.len() == 2 && alleles[0].repcn != alleles[1].repcn).then(|| alleles[1].repcn);
     let low_support =
-        post.gq <= 5 && total_pirr == 0 && second.is_some_and(|c| !frags.supports_units(c));
+        post.gq_exact <= 5 && total_pirr == 0 && second.is_some_and(|c| !frags.supports_units(c));
 
     let rmut = evaluate_short_locus_mut(
         job.locus,
