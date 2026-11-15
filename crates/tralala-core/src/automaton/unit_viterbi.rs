@@ -590,7 +590,7 @@ pub(crate) fn run_unit_viterbi(
             ) {
                 return None;
             }
-            saved_rep_bps.push((m > 1).then(|| (units.len(), sc.rep_bp.clone())));
+            saved_rep_bps.push((m > 1).then(|| (units.len(), std::mem::take(&mut sc.rep_bp))));
         } else {
             step_non_repeat_segment(s_i, seg, (flip, is_partial), slice_pack, sc);
             saved_rep_bps.push(None);
