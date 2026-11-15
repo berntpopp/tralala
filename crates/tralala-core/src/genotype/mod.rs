@@ -6,6 +6,7 @@ mod branch_calib;
 pub mod calibrate;
 pub mod fragment;
 mod fragment_anchor;
+mod fragment_span;
 mod insert_kde;
 pub mod long;
 pub(crate) mod long_phase;
