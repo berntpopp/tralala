@@ -415,3 +415,39 @@ fn branches_with_different_labels_are_not_merged() -> TestResult {
     assert!(sca1.branches.iter().any(|b| b.id == "pure_mutable_normal"));
     Ok(())
 }
+
+/// Regenerate from the synced sim SHA: `cargo run -p tralala-core --example pack_motifs -- packs`
+/// in `../tralala-sim` (header `pack_id\tbuild\tmotifs`).
+const SIM_PACK_MOTIFS: &str = include_str!("fixtures/sim_pack_motifs.tsv");
+
+#[test]
+fn pack_motif_order_matches_the_simulator() -> TestResult {
+    // Design §4.4: MOTIFS/MC order (primary first) must start with the sim's emit::motifs so
+    // multi-motif MC compares with truth.
+    let mut diffs = Vec::new();
+    for row in SIM_PACK_MOTIFS.lines().skip(1) {
+        let mut cols = row.split('\t');
+        let (Some(id), Some(build), Some(want)) = (cols.next(), cols.next(), cols.next()) else {
+            return Err(format!("bad fixture row {row}").into());
+        };
+        let json = fs::read_to_string(packs_dir().join(id).join("pack.json"))?;
+        let got: Vec<String> = load_pack_json(&json, build)?
+            .motifs_ref_oriented
+            .iter()
+            .map(|m| String::from_utf8_lossy(m).into_owned())
+            .collect();
+        // ponytail: units in no chain (MUC1 rare repeat units) stay as a tail after the sim's
+        // list because decomposition and variant rules index them; the sim omits them.
+        let want_n = want.split(',').count();
+        if got.len() < want_n || got[..want_n].join(",") != want {
+            diffs.push(format!("{id} {build}: got {} want {want}", got.join(",")));
+        }
+    }
+    assert!(
+        diffs.is_empty(),
+        "{} mismatches:\n{}",
+        diffs.len(),
+        diffs.join("\n")
+    );
+    Ok(())
+}
