@@ -1,0 +1,277 @@
+//! Short-read 3'-error perturbation set (design §4.5, PR 4).
+//!
+//! Simulated diploid CAG loci, read with a per-read Illumina 3' degradation model, scored
+//! against truth. The clean control runs the same cases without degradation.
+
+use tralala_core::catalog::{LocusSpec, parse_trgt_catalog};
+use tralala_core::genotype::{GenotypeConfig, LocusRefContext, RawReadRecord, genotype_locus};
+use tralala_core::rng::RngStream;
+
+type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+const FLANK: usize = 2_000;
+const READ_LEN: usize = 150;
+const REF_UNITS: usize = 20;
+
+/// Truth genotypes: 13 normal/intermediate pairs and 4 with one allele beyond read length,
+/// each with two seeds (34 cases, 8 beyond read length).
+const NORMAL: [(usize, usize); 13] = [
+    (15, 15),
+    (17, 17),
+    (17, 19),
+    (18, 22),
+    (19, 19),
+    (15, 24),
+    (21, 26),
+    (16, 23),
+    (17, 27),
+    (20, 30),
+    (22, 33),
+    (28, 35),
+    (27, 27),
+];
+const LONG: [(usize, usize); 4] = [(18, 60), (20, 75), (17, 90), (22, 120)];
+
+fn random_seq(len: usize, rng: &mut RngStream) -> Vec<u8> {
+    (0..len)
+        .map(|_| b"ACGT"[usize::try_from(rng.below(4)).unwrap_or(0)])
+        .collect()
+}
+
+struct Window {
+    locus: LocusSpec,
+    ref_ctx: LocusRefContext,
+    left: Vec<u8>,
+    right: Vec<u8>,
+}
+
+fn build_window(seed: u64) -> Result<Window, Box<dyn std::error::Error>> {
+    let mut specs = parse_trgt_catalog("chr4\t2000\t2060\tID=CAG3P;MOTIFS=CAG;STRUC=(CAG)n\n")?;
+    let mut locus = specs.remove(0);
+    let mut rng = RngStream::new(seed, "3P_FLANK");
+    let (left, right) = (random_seq(FLANK, &mut rng), random_seq(FLANK, &mut rng));
+    locus.start0 = FLANK as u64;
+    locus.end = (FLANK + 3 * REF_UNITS) as u64;
+    let window = [left.as_slice(), &b"CAG".repeat(REF_UNITS), &right].concat();
+    let ref_ctx = LocusRefContext::from_window(&locus, 0, &window)?;
+    Ok(Window {
+        locus,
+        ref_ctx,
+        left,
+        right,
+    })
+}
+
+/// Illumina-like 3' degradation: error rising toward the sequenced 3' end, plus a quarter of
+/// reads with a 15–50 bp low-quality tail (Q2–Q11, 15% substitutions). Reverse-strand reads
+/// store the sequenced 3' end at index 0.
+fn degrade_3prime(rec: &mut RawReadRecord, rng: &mut RngStream) {
+    let n = rec.seq.len();
+    let tail = if rng.unit_f64() < 0.25 {
+        15 + usize::try_from(rng.below(36)).unwrap_or(0)
+    } else {
+        0
+    };
+    for i in 0..n {
+        let from3 = if rec.flag & 0x10 != 0 { i } else { n - 1 - i };
+        let (p_err, qual) = if from3 < tail {
+            (0.15, 2 + u8::try_from(rng.below(10)).unwrap_or(0))
+        } else {
+            #[expect(clippy::cast_precision_loss, reason = "read offsets are < 2^53")]
+            let p = 0.001 + 0.02 * (-(from3 as f64) / 15.0).exp();
+            #[expect(
+                clippy::cast_possible_truncation,
+                clippy::cast_sign_loss,
+                reason = "phred of p in (0.001, 0.021] lies in 16..=30"
+            )]
+            let q = (-10.0 * p.log10()).round() as u8;
+            (p, q)
+        };
+        if rng.unit_f64() < p_err {
+            let alt = usize::try_from(1 + rng.below(3)).unwrap_or(1);
+            let cur = b"ACGT".iter().position(|&b| b == rec.seq[i]).unwrap_or(0);
+            rec.seq[i] = b"ACGT"[(cur + alt) % 4];
+        }
+        rec.qual[i] = qual;
+    }
+}
+
+fn read(seq: &[u8], pos0: i64, flag: u16, mate: (i64, i32)) -> RawReadRecord {
+    let len = u32::try_from(seq.len()).unwrap_or(150);
+    RawReadRecord {
+        seq: seq.to_vec(),
+        qual: vec![37; seq.len()],
+        ref_id: 0,
+        pos0,
+        end0: pos0 + i64::from(len),
+        mapq: 60,
+        flag,
+        next_ref_id: 0,
+        next_pos0: mate.0,
+        tlen: mate.1,
+        cigar_ops: vec![len << 4],
+        ..RawReadRecord::default()
+    }
+}
+
+/// Map a haplotype coordinate to the reference; reads starting inside the repeat get the
+/// repeat start (as an aligner would place them), and pure-repeat reads become unmapped.
+fn hap_to_ref(h: usize, rep: (usize, usize)) -> i64 {
+    let r = if h < rep.0 {
+        h
+    } else if h >= rep.1 {
+        h - rep.1 + FLANK + 3 * REF_UNITS
+    } else {
+        rep.0
+    };
+    i64::try_from(r).unwrap_or(0)
+}
+
+fn unmap(rec: &mut RawReadRecord, self_pure: bool, mate_pure: bool, mate_pos: i64) {
+    if self_pure {
+        rec.ref_id = if mate_pure { -1 } else { 0 };
+        rec.pos0 = if mate_pure { -1 } else { mate_pos };
+        rec.end0 = rec.pos0 + 1;
+        rec.mapq = 0;
+        rec.flag = (rec.flag | 0x4) & !0x2;
+        rec.cigar_ops.clear();
+    }
+    if mate_pure {
+        rec.flag = (rec.flag | 0x8) & !0x2;
+        rec.next_ref_id = if self_pure { -1 } else { 0 };
+        rec.next_pos0 = if self_pure { -1 } else { rec.pos0 };
+    }
+}
+
+/// Tile read pairs (random 1–40 bp steps, insert 380–459 bp) over one haplotype.
+fn tile(win: &Window, allele_units: usize, tag: &str, rng: &mut RngStream) -> Vec<RawReadRecord> {
+    let hap = [
+        win.left.as_slice(),
+        &b"CAG".repeat(allele_units),
+        &win.right,
+    ]
+    .concat();
+    let rep = (FLANK, FLANK + 3 * allele_units);
+    let mut out = Vec::new();
+    let mut h = 200_usize;
+    while h + 460 < hap.len() - 200 {
+        let ins = 380 + usize::try_from(rng.below(80)).unwrap_or(0);
+        let r2s = h + ins - READ_LEN;
+        let (p1, p2) = (hap_to_ref(h, rep), hap_to_ref(r2s, rep));
+        let pure = |s: usize| s >= rep.0 && s + READ_LEN <= rep.1;
+        let (pure1, pure2) = (pure(h), pure(r2s));
+        let tlen = if pure1 || pure2 {
+            0
+        } else {
+            i32::try_from(p2 + 150 - p1).unwrap_or(400)
+        };
+        let mut a = read(
+            &hap[h..h + READ_LEN],
+            p1,
+            0x1 | 0x2 | 0x20 | 0x40,
+            (p2, tlen),
+        );
+        let mut b = read(
+            &hap[r2s..r2s + READ_LEN],
+            p2,
+            0x1 | 0x2 | 0x10 | 0x80,
+            (p1, -tlen),
+        );
+        unmap(&mut a, pure1, pure2, p2);
+        unmap(&mut b, pure2, pure1, p1);
+        a.qname = format!("{tag}_{h}").into_bytes();
+        b.qname.clone_from(&a.qname);
+        out.extend([a, b]);
+        h += 1 + usize::try_from(rng.below(40)).unwrap_or(0);
+    }
+    out
+}
+
+struct Case {
+    truth: (usize, usize),
+    seed: u64,
+}
+
+fn cases() -> Vec<Case> {
+    let pairs = NORMAL.iter().chain(LONG.iter());
+    pairs
+        .flat_map(|&truth| [11_u64, 29].map(|s| (truth, s)))
+        .enumerate()
+        .map(|(i, (truth, s))| Case {
+            truth,
+            seed: s * 1_000 + u64::try_from(i).unwrap_or(0),
+        })
+        .collect()
+}
+
+/// Returns (called short allele, called long allele) for one case.
+fn call_case(case: &Case, perturb: bool) -> Result<(u32, u32), Box<dyn std::error::Error>> {
+    let win = build_window(case.seed)?;
+    let mut rng = RngStream::new(case.seed, "3P_READS");
+    let mut reads = tile(&win, case.truth.0, "h1", &mut rng);
+    reads.extend(tile(&win, case.truth.1, "h2", &mut rng));
+    if perturb {
+        let mut err_rng = RngStream::new(case.seed, "3P_ERRORS");
+        for r in &mut reads {
+            degrade_3prime(r, &mut err_rng);
+        }
+    }
+    let call = genotype_locus(
+        &win.locus,
+        &win.ref_ctx,
+        &reads,
+        &GenotypeConfig::default(),
+        None,
+    );
+    let mut got: Vec<u32> = call.alleles.iter().map(|a| a.repcn).collect();
+    got.sort_unstable();
+    Ok((
+        got.first().copied().unwrap_or(0),
+        got.last().copied().unwrap_or(0),
+    ))
+}
+
+/// Scores (exact normal/intermediate, beyond-read-length within 10%, misses) over the panel.
+fn score(perturb: bool) -> Result<(usize, usize, Vec<String>), Box<dyn std::error::Error>> {
+    let (mut exact, mut long_ok, mut misses) = (0, 0, Vec::new());
+    for case in cases() {
+        let got = call_case(&case, perturb)?;
+        let t = (u32::try_from(case.truth.0)?, u32::try_from(case.truth.1)?);
+        let is_long = case.truth.1 * 3 > READ_LEN;
+        let hit = if is_long {
+            got.0 == t.0 && got.1.abs_diff(t.1) * 10 <= t.1
+        } else {
+            got == t
+        };
+        if !hit {
+            misses.push(format!("truth={t:?} got={got:?}"));
+        } else if is_long {
+            long_ok += 1;
+        } else {
+            exact += 1;
+        }
+    }
+    Ok((exact, long_ok, misses))
+}
+
+#[test]
+fn three_prime_errors_keep_true_genotype() -> TestResult {
+    // v0.1.0 (hard floor): 22/26 exact, 8/8 long; every miss a homozygote with a spurious
+    // longer second allele at GQ 4-7.
+    let (exact, long_ok, misses) = score(true)?;
+    assert!(
+        exact >= 25 && long_ok >= 8,
+        "exact {exact}/26, long {long_ok}/8: {misses:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn clean_reads_control() -> TestResult {
+    let (exact, long_ok, misses) = score(false)?;
+    assert!(
+        exact >= 26 && long_ok >= 8,
+        "exact {exact}/26, long {long_ok}/8: {misses:?}"
+    );
+    Ok(())
+}
