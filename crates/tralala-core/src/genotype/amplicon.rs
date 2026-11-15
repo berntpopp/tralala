@@ -147,10 +147,17 @@ fn score_amplicon_tuple(indices: &[usize], states: &[AmpliconState], n_non_encl:
         let mix_ne = (1.0 - CHIMERA_PI).mul_add(sig_ne, CHIMERA_PI * CHIMERA_UNIFORM_PROB);
         ll += usize_to_f64(n_non_encl) * mix_ne.max(1e-300).ln();
     }
-    if indices.len() == 2 && indices[0] != indices[1] {
-        ll += std::f64::consts::LN_2;
-    }
-    ll
+    ll + ln_orderings(indices)
+}
+
+/// `ln(n! / prod(run!))`: ordered allele assignments of a sorted unordered tuple (het pair = `ln 2`).
+fn ln_orderings(indices: &[usize]) -> f64 {
+    let ln_fact = |n: usize| (2..=n).map(|k| usize_to_f64(k).ln()).sum::<f64>();
+    let runs: f64 = indices
+        .chunk_by(|a, b| a == b)
+        .map(|r| ln_fact(r.len()))
+        .sum();
+    ln_fact(indices.len()) - runs
 }
 
 fn hpd_from_map(marg: &BTreeMap<u32, f64>, best_c: u32) -> (u32, u32) {
@@ -175,6 +182,9 @@ fn solve_amplicon_posterior(
     states: &[AmpliconState],
     n_non_encl: usize,
 ) -> (Vec<usize>, Vec<BTreeMap<u32, f64>>, u32) {
+    if ploidy == 3 {
+        return solve_amplicon_triploid(states, n_non_encl);
+    }
     if ploidy == 1 {
         let scores: Vec<f64> = (0..states.len())
             .map(|i| score_amplicon_tuple(&[i], states, n_non_encl))
@@ -219,13 +229,54 @@ fn solve_amplicon_posterior(
         }
     }
     let q = f64_to_u32_clamped((-10.0 * (1.0 - map_p).clamp(1e-10, 1.0).log10()).round()).min(99);
-    let mut idxs = vec![bi, bj];
-    let mut ms = vec![m1, m2];
-    if ploidy == 3 {
-        idxs.push(bj);
-        ms.push(ms[1].clone());
+    (vec![bi, bj], vec![m1, m2], q)
+}
+
+/// Triploid: every sorted triple over the 28 states with the highest haploid posterior.
+fn solve_amplicon_triploid(
+    states: &[AmpliconState],
+    n_non_encl: usize,
+) -> (Vec<usize>, Vec<BTreeMap<u32, f64>>, u32) {
+    let (_, single, _) = solve_amplicon_posterior(1, states, n_non_encl);
+    let p1 = |i: usize| single[0].get(&states[i].repcn).copied().unwrap_or(0.0);
+    let mut ranked: Vec<usize> = (0..states.len()).collect();
+    ranked.sort_by(|&a, &b| p1(b).total_cmp(&p1(a)));
+    ranked.truncate(28);
+    ranked.sort_unstable();
+    let mut triples: Vec<([usize; 3], f64)> = Vec::new();
+    for (ai, &i) in ranked.iter().enumerate() {
+        for (aj, &j) in ranked.iter().enumerate().skip(ai) {
+            for &k in ranked.iter().skip(aj) {
+                triples.push((
+                    [i, j, k],
+                    score_amplicon_tuple(&[i, j, k], states, n_non_encl),
+                ));
+            }
+        }
     }
-    (idxs, ms, q)
+    let Some(&first) = triples.first() else {
+        return (Vec::new(), vec![BTreeMap::new(); 3], 0);
+    };
+    let best = triples
+        .iter()
+        .fold(first, |b, &t| if t.1 > b.1 { t } else { b })
+        .0;
+    let lse = logsumexp(&triples.iter().map(|t| t.1).collect::<Vec<_>>());
+    let repcns = |t: [usize; 3]| t.map(|i| states[i].repcn);
+    let mut ms = vec![BTreeMap::new(); 3];
+    let mut map_p = 0.0_f64;
+    for &(t, s) in &triples {
+        let p = (s - lse).exp();
+        for (m, &i) in ms.iter_mut().zip(&t) {
+            *m.entry(states[i].repcn).or_insert(0.0) += p;
+        }
+        // Merge branch-split states by repeat count, as the diploid GQ does.
+        if repcns(t) == repcns(best) {
+            map_p += p;
+        }
+    }
+    let q = f64_to_u32_clamped((-10.0 * (1.0 - map_p).clamp(1e-10, 1.0).log10()).round()).min(99);
+    (best.to_vec(), ms, q)
 }
 
 /// Genotypes fixed-molecule `Amplicon` (`alpha = 1.5e-4`) and `Cas9` (`alpha = 0.0`) assays (`Opus C6`).
@@ -284,4 +335,35 @@ pub(crate) fn genotype_amplicon_locus(job: &LocusJob<'_>, profile: &SampleProfil
         censored_long: 0,
     };
     job.finish_call(alleles, (gq, false), rmut, counts)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Issue #13: a triploid amplicon with reads at 20, 25 and 30 calls all three alleles.
+    #[test]
+    fn amplicon_triploid_solves_three_distinct_alleles() {
+        let read_allele: Vec<u32> = [20, 25, 30].iter().flat_map(|&u| [u; 10]).collect();
+        let states: Vec<AmpliconState> = [20_u32, 25, 30]
+            .iter()
+            .map(|&c| AmpliconState {
+                repcn: c,
+                len_bp: 3 * c,
+                branch_idx: 0,
+                ln_prior: 0.0,
+                amp_weight: 1.0,
+                encl_probs: read_allele
+                    .iter()
+                    .map(|&u| if u == c { 0.9 } else { 1e-4 })
+                    .collect(),
+                non_encl_prob: 1e-3,
+            })
+            .collect();
+        let (idx, margs, gq) = solve_amplicon_posterior(3, &states, 0);
+        let got: Vec<u32> = idx.iter().map(|&i| states[i].repcn).collect();
+        assert_eq!(got, vec![20, 25, 30]);
+        assert_eq!(margs.len(), 3);
+        assert!(gq >= 50, "gq {gq}");
+    }
 }
