@@ -202,6 +202,9 @@ fn harvest_alignments(
         .map_err(|e| format!("BAM harvest failed on '{}': {e}", path.display()))
 }
 
+/// Catalogue size above which `call` warns (design §4.10).
+const SCALE_WARN_LOCI: usize = 50_000;
+
 fn run_call<W: Write>(args: &CallArgs, stdout_sink: &mut W) -> Result<(), String> {
     let fasta = IndexedFasta::open(&args.reference).map_err(|e| {
         format!(
@@ -215,6 +218,14 @@ fn run_call<W: Write>(args: &CallArgs, stdout_sink: &mut W) -> Result<(), String
         args.catalog_format,
         &args.build,
     )?;
+    if raw_loci.len() > SCALE_WARN_LOCI {
+        // ponytail: every locus's reads are held at once; genome-wide batching is issue #11 (v0.3).
+        let _ = writeln!(
+            io::stderr().lock(),
+            "tralala: warning: {} loci; memory grows with the catalogue above {SCALE_WARN_LOCI}; shard it (README: Large catalogues)",
+            raw_loci.len()
+        );
+    }
 
     let ds = if let Some(ref bam_path) = args.bam {
         harvest_alignments(bam_path, args, &fasta, &raw_loci)?

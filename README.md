@@ -36,6 +36,13 @@ tralala call -r sample.cram -f ref.fa -c catalog.bed --sex XY -o out.vcf
 feature, a `.cram` input is rejected with a hint; the stop-gap is to stream it as BAM:
 `samtools view -u -T ref.fa sample.cram | tralala call -r - -f ref.fa ...`.
 
+### Large catalogues
+
+`call` holds every locus's reads in memory at once, so above 50,000 loci it warns. Shard the catalogue
+(for example by chromosome) and run one `call` per shard. Sharding is not output-neutral: the sample-wide
+pure-IRR pool and its capture efficiency `eta` are computed per shard, so pure in-repeat pairs parked on a
+locus in another shard are not attributed across shards. Genome-wide batching is issue #11 (v0.3).
+
 Loci defining `variant_rules` or pathogenic intra-unit `variants` (such as `packs/ADTKD_MUC1/pack.json`) emit a sibling `<VNTRMUT>` `VCFv4.2` record (`ID=<TRID>:VNTRMUT`, `INFO/VMUT_TRID=<TRID>`) with 4-state clinical evaluation (`detected`, `not_detected`, `inconclusive`, `not_evaluated`) alongside the parent repeat copy-number call. Human contig aliases (`chr1..22,X,Y,M/MT`, `1..22,X,Y,MT`, `NC_000001..24`) resolve automatically across catalog, `FASTA`, and `BAM` headers.
 
 ## Development & Quality Gates
