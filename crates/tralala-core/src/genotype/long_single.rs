@@ -34,13 +34,13 @@ pub(super) fn homozygous_or_single_read(
         return (vec![a_norm; job.ploidy], phase.gq, phase);
     };
     let mut scratch = DecompScratch::new();
-    let a_exp = call_spanning_cluster(&[one], job.locus, profile.tech, &mut scratch);
+    let a_exp = call_spanning_cluster(&[one], job.locus, profile, &mut scratch);
     if !is_pathogenic_if_banded(job, &a_exp) {
         return (vec![a_norm; job.ploidy], phase.gq, phase);
     }
     let rest: Vec<&SpanningLongObs> = spanning.iter().filter(|o| !is_long(o)).collect();
     let mut out = vec![
-        call_spanning_cluster(&rest, job.locus, profile.tech, &mut scratch),
+        call_spanning_cluster(&rest, job.locus, profile, &mut scratch),
         a_exp,
     ];
     if job.ploidy == 3 {

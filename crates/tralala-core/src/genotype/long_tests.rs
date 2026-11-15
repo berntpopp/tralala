@@ -366,3 +366,39 @@ fn flank_deletion_inside_a_separated_stretch_piece_still_anchors() -> Result<(),
         got => Err(format!("left_end {got:?}, want 1975")),
     }
 }
+
+#[test]
+fn long_germline_size_is_centred_between_one_unit_slips() {
+    // Past ~500 units nearly every read slips one unit, mostly up. A candidate-dependent sd added
+    // a -ln sd(c) pull of ~kappa^2 * c units (ONT -0.96 at 1667: called 1666); the plain mean
+    // follows the up-slips (HiFi 3x1666 + 10x1668 averages 1667.5).
+    let p = ShortModelParams::default();
+    let ont = [[1666; 9].as_slice(), &[1667; 3], &[1668; 7]].concat();
+    let (best, (lo, hi)) = debiased_germline_units_and_ci(&ont, 0.0, (TechMode::Ont, &p));
+    assert_eq!(best, 1667);
+    assert!(lo <= 1667 && hi >= 1667);
+    let hifi = [[1666; 3].as_slice(), &[1668; 10]].concat();
+    let (best, _) = debiased_germline_units_and_ci(&hifi, 0.0, (TechMode::HiFi, &p));
+    assert_eq!(best, 1667);
+    let short = [8, 9, 9, 9, 9, 9, 9];
+    assert_eq!(
+        debiased_germline_units_and_ci(&short, 0.0, (TechMode::Ont, &p)).0,
+        9
+    );
+    // A short clean het-like split stays at its mean: slips are rare at 10 units.
+    let split = [9, 9, 9, 10, 10, 10, 10];
+    assert_eq!(
+        debiased_germline_units_and_ci(&split, 0.0, (TechMode::HiFi, &p)).0,
+        10
+    );
+}
+
+#[test]
+fn gross_outliers_do_not_make_a_germline_cluster_somatic() {
+    let p = &ShortModelParams::default();
+    let germ = [[367, 535].as_slice(), &[1666; 4], &[1668; 6]].concat();
+    assert!(estimate_somatic_sd(&germ, (TechMode::Ont, p)) < 1.0);
+    // A broad mosaic keeps its spread: 1500..=1800 in steps of 20.
+    let broad: Vec<u32> = (0..16).map(|i| 1_500 + 20 * i).collect();
+    assert!(estimate_somatic_sd(&broad, (TechMode::Ont, p)) > 2.8);
+}
