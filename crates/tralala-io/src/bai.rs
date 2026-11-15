@@ -107,7 +107,8 @@ impl BamIndex {
         let depth_i32 = read_i32_le(&mut reader)?;
         let min_shift = u8::try_from(min_shift_i32)
             .ok()
-            .filter(|&s| (1..=30).contains(&s))
+            // htslib writes >= 14; tiny shifts make reg2bins enumerate ~10^8 bins per query.
+            .filter(|&s| (8..=30).contains(&s))
             .ok_or_else(|| {
                 IoError::InvalidIndex(format!("invalid CSI min_shift {min_shift_i32}"))
             })?;
