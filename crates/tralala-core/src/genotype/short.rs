@@ -19,6 +19,9 @@ use crate::repeat_mut::evaluate_short_locus_mut;
 const GAMMA_POISSON_PHI: f64 = 0.04;
 const IRR_BG_EPS0: f64 = 0.05;
 const MIN_ANCHOR_BP: usize = 10;
+/// Soft floor on alleles shorter than a read's observed repeat bases (design §4.5 D1): a
+/// mis-anchored far flank (Illumina 3' errors) must not rule the true allele out.
+const SHORT_FLOOR_EPS: f64 = 0.05;
 
 /// Allocated external `PairedIrr` counts and capture efficiency for one locus (`Opus C5, M3`).
 #[derive(Debug, Clone, Default)]
@@ -93,11 +96,13 @@ fn spanning_point_rate(
     profile: &SampleProfile,
     locus_ref_bp: i64,
 ) -> f64 {
-    if len_bp + 6 < f.min_repeat_bp {
-        return 1e-11;
-    }
     let implied_x = f.obs_ref_span + i64::from(len_bp) - locus_ref_bp;
-    profile.rho * profile.insert_prob(implied_x)
+    let floor = if len_bp + 6 < f.min_repeat_bp {
+        SHORT_FLOOR_EPS
+    } else {
+        1.0
+    };
+    floor * profile.rho * profile.insert_prob(implied_x)
 }
 
 fn flanking_partial_point_rate(
@@ -116,8 +121,7 @@ fn flanking_partial_point_rate(
     } else if repcn + 1 == f.min_units {
         0.45 * 2.0 * profile.rho * branch_pen
     } else {
-        let diff = i32::try_from((f.min_units - repcn).min(12)).unwrap_or(12);
-        2.0 * profile.rho * branch_pen * 0.02 * 0.15_f64.powi(diff)
+        2.0 * profile.rho * branch_pen * SHORT_FLOOR_EPS
     }
 }
 
@@ -131,7 +135,7 @@ fn anchored_irr_point_rate(
         return 1e-9;
     }
     let anchor_pad = u32::try_from(MIN_ANCHOR_BP.saturating_sub(1)).unwrap_or(9);
-    let lo = (f.anchor_dist_bp.saturating_add(f.irr_read_len)) as usize;
+    let lo = (f.anchor_dist_bp.saturating_add(f.irr_repeat_bp)) as usize;
     let hi = (f
         .anchor_dist_bp
         .saturating_add(len_bp)
@@ -163,7 +167,9 @@ fn integrated_local_rate(len_bp: u32, unit_bp: u32, profile: &SampleProfile) -> 
     };
     let lambda_airr = if l_u >= r_bp {
         let all_x = profile.expected_spanning_positions(r_bp + MIN_ANCHOR_BP);
-        2.0 * profile.gc_ratio * (all_x - cross_both).max(0.0)
+        // Clamped: each bp of allele turns ~1 spanning into ~2 IRR positions; gc < 0.5 would
+        // make a longer hidden allele cheaper (#21.2).
+        2.0 * profile.gc_ratio.max(0.5) * (all_x - cross_both).max(0.0)
     } else {
         0.0
     };
@@ -177,26 +183,11 @@ struct ModelTables {
     n_local: usize,
 }
 
-fn combine_paired_irrs(
-    frags: &ClassifiedFragments,
-    alloc: &AllocatedIrrEvidence,
-) -> (Vec<Vec<u8>>, Vec<u64>) {
-    let has_expansion_anchor = !frags.anchored_irrs.is_empty()
-        || frags.enclosing.len() < 2
-        || frags.flanking_partials.iter().any(|p| p.overhang_bp >= 75)
-        || !frags.spanning_pairs.is_empty();
-
-    let mut map: BTreeMap<Vec<u8>, u64> = BTreeMap::new();
-    if has_expansion_anchor {
-        for (m, &c) in &frags.local_paired_irrs {
-            *map.entry(m.clone()).or_insert(0) += u64::from(c);
-        }
-        for (m, &c) in &alloc.extra_counts {
-            *map.entry(m.clone()).or_insert(0) += u64::from(c);
-        }
-    }
-    let motifs: Vec<Vec<u8>> = map.keys().cloned().collect();
-    let counts: Vec<u64> = motifs.iter().map(|m| map[m]).collect();
+/// Paired `IRR`s come only from the sample-wide pool allocation: local pure pairs carry no
+/// locus information and were pooled by `deconvolve_global_irr_pool` (issue #25).
+fn combine_paired_irrs(alloc: &AllocatedIrrEvidence) -> (Vec<Vec<u8>>, Vec<u64>) {
+    let motifs: Vec<Vec<u8>> = alloc.extra_counts.keys().cloned().collect();
+    let counts: Vec<u64> = alloc.extra_counts.values().map(|&c| u64::from(c)).collect();
     (motifs, counts)
 }
 
@@ -270,7 +261,7 @@ fn build_model_tables(
     irr_env: (&AllocatedIrrEvidence, u64),
 ) -> ModelTables {
     let (alloc, locus_ref_bp) = irr_env;
-    let (obs_motifs, obs_counts) = combine_paired_irrs(frags, alloc);
+    let (obs_motifs, obs_counts) = combine_paired_irrs(alloc);
     let (bucket_masks, pirr_counts) = group_irr_buckets(branches, &obs_motifs, &obs_counts);
     let frd_rates = build_frd_vector(frags, profile.rho);
     let l_ref_i = i64::try_from(locus_ref_bp).unwrap_or(0);
@@ -452,15 +443,26 @@ fn solve_triploid(tbl: &ModelTables) -> PosteriorSummary {
         }
     }
     let lse = logsumexp(&triples.iter().map(|x| x.3).collect::<Vec<_>>());
+    let (bi, bj, bk, _) = triples[best_t];
+    // Indices ascend and points sort by repcn, so this tuple is the sorted repeat-count triple.
+    let rc = |i: usize, j: usize, k: usize| {
+        (
+            tbl.points[i].repcn,
+            tbl.points[j].repcn,
+            tbl.points[k].repcn,
+        )
+    };
     let mut margs = vec![BTreeMap::new(); 3];
+    let mut map_p = 0.0_f64;
     for &(i, j, k, s) in &triples {
         let p = (s - lse).exp();
         *margs[0].entry(tbl.points[i].repcn).or_insert(0.0) += p;
         *margs[1].entry(tbl.points[j].repcn).or_insert(0.0) += p;
         *margs[2].entry(tbl.points[k].repcn).or_insert(0.0) += p;
+        if rc(i, j, k) == rc(bi, bj, bk) {
+            map_p += p;
+        }
     }
-    let (bi, bj, bk, bs) = triples[best_t];
-    let map_p: f64 = (bs - lse).exp();
     let gq = f64_to_u32_clamped((-10.0 * (1.0 - map_p).clamp(1e-10, 1.0).log10()).round()).min(99);
     PosteriorSummary {
         map_indices: vec![bi, bj, bk],
@@ -504,7 +506,8 @@ fn build_supra_ridge_summary(
     let (s_lo, s_hi) = hpd_95_interval(sum_marg, sum_est);
     let (m0_lo, _) = hpd_95_interval(&post.order_marginals[0], pt0.repcn);
     let b0 = &branches[pt0.branch_idx];
-    let fixed_bp = f64::from(b0.uncounted_bp.saturating_add(b0.counted_fixed_bp));
+    let fixed_bp =
+        f64::from(b0.uncounted_bp.saturating_add(b0.counted_fixed_bp)) + f64::from(b0.bp_offset);
     let ridge_u = b0.min_counted_units.saturating_add(f64_to_u32_clamped(
         (ridge_cut - fixed_bp).max(0.0) / u32_to_f64(b0.unit_bp.max(1)),
     ));
@@ -634,7 +637,7 @@ pub(crate) fn genotype_short_locus(
     );
     let (cn_prof, cn_alloc) = scale_ultra_deep_cn_inputs(profile, alloc, thin_ratio);
     let branches = select_active_branches(job.locus, &frags);
-    let (_, pirr_counts_all) = combine_paired_irrs(&frags, &cn_alloc);
+    let (_, pirr_counts_all) = combine_paired_irrs(&cn_alloc);
     let total_pirr: u64 = pirr_counts_all.iter().sum();
     let (fine_tbl, post) = solve_two_stage_posterior(
         job.ploidy,
@@ -664,6 +667,10 @@ pub(crate) fn genotype_short_locus(
         ));
     }
     sort_coupled_alleles(&mut alleles);
+    let second =
+        (alleles.len() == 2 && alleles[0].repcn != alleles[1].repcn).then(|| alleles[1].repcn);
+    let low_support =
+        post.gq <= 5 && total_pirr == 0 && second.is_some_and(|c| !frags.supports_units(c));
 
     let rmut = evaluate_short_locus_mut(
         job.locus,
@@ -677,5 +684,10 @@ pub(crate) fn genotype_short_locus(
     call.sum_repcn_ci = ridge.sum_repcn_ci;
     call.both_alleles_ge = ridge.both_alleles_ge;
     call.capture_lower_bound = ridge.capture_lb;
+    call.low_support = low_support;
     call
 }
+
+#[cfg(test)]
+#[path = "short_tests.rs"]
+mod tests;
