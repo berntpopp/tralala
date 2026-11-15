@@ -34,6 +34,8 @@ pub(crate) struct RawPack {
 #[derive(Debug, Clone, Deserialize)]
 pub(crate) struct RawIdentity {
     pub strand: String,
+    #[serde(default)]
+    pub gene: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]

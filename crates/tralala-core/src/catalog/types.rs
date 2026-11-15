@@ -479,6 +479,8 @@ pub struct LocusSpec {
     pub variant_rules: Vec<VariantRule>,
     /// Lazily compiled `k`-mer frameshift index cache.
     pub(crate) frameshift_cache: CachedFrameshiftIndex,
+    /// Pack gene symbol; `Some` exactly for pack-compiled loci (clinical fields, #7 override).
+    pub pack_gene: Option<String>,
 }
 
 impl LocusSpec {
