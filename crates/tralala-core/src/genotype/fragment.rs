@@ -10,6 +10,7 @@ use crate::genotype::calibrate::SampleProfile;
 use crate::genotype::fragment_anchor::{
     FlankRepeatMemo, ReadAnchorHit, best_irr_motif_purity_with_kmers, locate_read_anchors_memo,
 };
+use crate::genotype::fragment_span::spanning_repeat_bound;
 use crate::genotype::mate_merge::{is_optical_duplicate_coord, merge_overlapping_mates};
 use crate::genotype::params::ShortModelParams;
 use crate::genotype::short::AllocatedIrrEvidence;
@@ -192,7 +193,7 @@ fn partial_repeat_bounds(
     }
 }
 
-fn try_flanking_partial(
+pub(super) fn try_flanking_partial(
     read: &RawReadRecord,
     hit: &ReadAnchorHit,
     mapq: u8,
@@ -283,19 +284,23 @@ fn outer_pair_ref_span(r1: &RawReadRecord, r2: &RawReadRecord) -> Option<i64> {
     (u_r > u_l && u_r - u_l <= 5_000).then_some(u_r - u_l)
 }
 
-struct ClassifyEnv<'a> {
-    locus: &'a LocusSpec,
+pub(super) struct ClassifyEnv<'a> {
+    pub(super) locus: &'a LocusSpec,
     ref_ctx: &'a LocusRefContext,
     max_ins: u64,
     unit_kmers: Option<UnitKmers>,
-    p: ShortModelParams,
+    pub(super) p: ShortModelParams,
     memo: FlankRepeatMemo,
 }
 
 impl ClassifyEnv<'_> {
-    fn irr_purity(&self, seq: &[u8]) -> Option<(Vec<u8>, f64)> {
-        let w = self.p.purity_phase_window_bp;
-        best_irr_motif_purity_with_kmers(seq, self.locus, self.unit_kmers.as_ref(), w)
+    fn irr_purity(&self, s: &[u8]) -> Option<(Vec<u8>, f64)> {
+        best_irr_motif_purity_with_kmers(
+            s,
+            self.locus,
+            self.unit_kmers.as_ref(),
+            self.p.purity_phase_window_bp,
+        )
     }
 }
 
@@ -544,31 +549,6 @@ fn classify_pair_records(
     } {
         sink.frags.flanking_partials.push(best_fp);
     }
-}
-
-/// Lower bound on the allele from a spanning pair's repeat-side read: whole repeat units in its
-/// overhang, capped by the overhang. Flank-like bases at either end and read errors would pass
-/// a raw-overhang bound (FMR1 `CG|CGG..` 2 bp, OPDM1 6 bp); units do not. Mixed unit lengths
-/// (DM2 CAGG/CA) and undecomposable tails keep the raw overhang less a slack (6 bp default).
-fn spanning_repeat_bound(
-    raw_bp: u32,
-    (r1, r2): (&RawReadRecord, &RawReadRecord),
-    (h1, h2): (&ReadAnchorHit, &ReadAnchorHit),
-    env: &ClassifyEnv<'_>,
-    scratch: &mut DecompScratch,
-) -> u32 {
-    let motifs = &env.locus.motifs_ref_oriented;
-    let unit = env.locus.primary_motif_len;
-    let loose = raw_bp.saturating_sub(env.p.spanning_mixed_unit_slack_bp);
-    if motifs.iter().any(|m| m.len() != unit as usize) {
-        return loose;
-    }
-    let units = [(r1, h1), (r2, h2)]
-        .into_iter()
-        .filter_map(|(r, h)| try_flanking_partial(r, h, 0, env, scratch))
-        .map(|p| p.min_units)
-        .max();
-    units.map_or(loose, |u| raw_bp.min(u.saturating_mul(unit)))
 }
 
 type OpticalTileKey = (Vec<u8>, u32, u32);
