@@ -65,12 +65,15 @@ fn collect_symbolic_str_counts(calls: &[LocusCall]) -> BTreeSet<u32> {
 
 fn write_vcf_header<W: Write>(
     writer: &mut W,
-    sample_name: &str,
+    (sample_name, meta): (&str, &[String]),
     contigs: &[(String, u64)],
     sym_counts: &BTreeSet<u32>,
 ) -> Result<(), CoreError> {
     writeln!(writer, "##fileformat=VCFv4.2").map_err(|e| io_to_core(&e))?;
     writeln!(writer, "##source=tralala-v{}", crate::VERSION).map_err(|e| io_to_core(&e))?;
+    for line in meta {
+        writeln!(writer, "{line}").map_err(|e| io_to_core(&e))?;
+    }
     for (name, len) in contigs {
         writeln!(writer, "##contig=<ID={name},length={len}>").map_err(|e| io_to_core(&e))?;
     }
@@ -333,8 +336,18 @@ pub fn write_vcf<W: Write>(
     contigs: &[(String, u64)],
     calls: &[LocusCall],
 ) -> Result<(), CoreError> {
+    write_vcf_with_meta(writer, (sample_name, &[]), contigs, calls)
+}
+
+/// [`write_vcf`] with extra `##` header lines (`head.1`, written verbatim after `##source`).
+pub fn write_vcf_with_meta<W: Write>(
+    writer: &mut W,
+    head: (&str, &[String]),
+    contigs: &[(String, u64)],
+    calls: &[LocusCall],
+) -> Result<(), CoreError> {
     let sym_counts = collect_symbolic_str_counts(calls);
-    write_vcf_header(writer, sample_name, contigs, &sym_counts)?;
+    write_vcf_header(writer, head, contigs, &sym_counts)?;
     let order = sorted_call_indices(calls, contigs);
 
     for idx in order {

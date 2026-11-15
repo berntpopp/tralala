@@ -1,0 +1,1 @@
+# no hg19 sink tracts bundled yet (call runs without default sinks on hg19); generate with scripts/gen-sinks.sh hg19 <fasta>

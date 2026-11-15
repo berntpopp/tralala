@@ -47,6 +47,19 @@ fn cli_call_threads_determinism_and_qname_blindness_and_subcommands() -> TestRes
     assert_eq!(vcf_t1_str, std::fs::read_to_string(&vcf_rnd)?);
     assert!(vcf_t1_str.contains("15/26:"));
     assert!(vcf_t1_str.contains("20/20:"));
+    // A synthetic chr4-only reference matches no bundled build: no default sinks, and the VCF says so.
+    assert!(vcf_t1_str.contains("\n##tralala_sinks=none:unknown-build\n"));
+    let both = Command::new(bin)
+        .args(["call", "-r"])
+        .arg(&bam_tll)
+        .arg("-f")
+        .arg(&fa_path)
+        .arg("-c")
+        .arg(&cat_path)
+        .args(["--irr-sinks", "x.bed", "--no-irr-sinks"])
+        .output()?;
+    assert!(!both.status.success());
+    assert!(String::from_utf8_lossy(&both.stderr).contains("--no-irr-sinks"));
 
     let prof_out = Command::new(bin)
         .args(["profile", "-r"])
