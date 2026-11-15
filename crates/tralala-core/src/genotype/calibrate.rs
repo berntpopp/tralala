@@ -304,8 +304,10 @@ fn finalize_insert_tables(mut pmf: Vec<f64>, max_ins: usize) -> InsertTables {
     }
 }
 
+/// Depth over primary reads including `0x400`: classification keeps in-repeat duplicates
+/// (`drop_duplicates`), so the rate normalising their counts must count duplicates too.
 fn compute_flank_depth_and_coverage(
-    retained: &[&RawReadRecord],
+    reads: &[RawReadRecord],
     locus: &LocusSpec,
     ref_ctx: &LocusRefContext,
     f99_insert: u64,
@@ -317,8 +319,11 @@ fn compute_flank_depth_and_coverage(
     let mut depth = vec![0_u32; win_len];
     let ws = ref_ctx.win_start0;
     let we = ref_ctx.win_end0;
-    for r in retained {
-        if r.is_unmapped() || r.pos0 < 0 || r.end0 <= r.pos0 {
+    for r in reads {
+        if r.is_secondary() || r.is_qc_fail() || r.is_supplementary() || r.is_unmapped() {
+            continue;
+        }
+        if r.pos0 < 0 || r.end0 <= r.pos0 {
             continue;
         }
         let s0 = u64::try_from(r.pos0).unwrap_or(0).max(ws);
@@ -522,7 +527,7 @@ impl SampleProfile {
         let ins = smooth_and_index_insert_pmf(&hist, max_ins, fallback_mu, sm.insert_pmf_floor);
 
         let (depth_vec, mut flank_depth, _) =
-            compute_flank_depth_and_coverage(&retained, locus, ref_ctx, ins.f99);
+            compute_flank_depth_and_coverage(reads, locus, ref_ctx, ins.f99);
         if retained.iter().all(|r| r.is_unmapped() || r.pos0 < 0) && !retained.is_empty() {
             // Alignment-free FASTQ mode fallback: estimate depth from read bp over window span.
             let total_bp: usize = retained.iter().map(|r| r.seq.len()).sum();

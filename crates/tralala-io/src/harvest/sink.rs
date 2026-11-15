@@ -301,7 +301,8 @@ pub(crate) struct PendingIrrTracker {
 
 impl PendingIrrTracker {
     pub(crate) fn ingest_bam_record(&mut self, rec: &BamRecord, motif_table: &CatalogMotifTable) {
-        if (rec.flag & (0x100 | 0x200 | 0x400 | 0x800)) != 0
+        // No `0x400` skip: markdup cannot tell PCR copies of in-repeat pairs (degenerate placements).
+        if (rec.flag & (0x100 | 0x200 | 0x800)) != 0
             || (rec.flag & 0x1) == 0
             || rec.duplex_code() == Some(-1)
         {

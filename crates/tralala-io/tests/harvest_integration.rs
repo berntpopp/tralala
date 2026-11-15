@@ -567,7 +567,7 @@ fn verify_sex_inference_and_meth() -> Result<(), IoError> {
 }
 
 #[test]
-fn unplaced_pure_irr_pairs_reach_pool_without_anchor_and_skip_duplicates() -> TestResult {
+fn unplaced_pure_irr_pairs_reach_pool_without_anchor_and_keep_duplicates() -> TestResult {
     let dir = std::env::temp_dir().join(format!("tralala_harv_unp_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let chr4 = [
@@ -612,7 +612,8 @@ fn unplaced_pure_irr_pairs_reach_pool_without_anchor_and_skip_duplicates() -> Te
 
     let ds = harvest_bam_loci(&bam_path, &fasta, &specs, TechMode::ShortRead, &[])?;
     let cag_canon = canonical_motif(b"CAG");
-    assert_eq!(ds.global_irr_pool.counts_by_motif.get(&cag_canon), Some(&1));
+    // markdup cannot tell in-repeat PCR copies (degenerate coordinates): the 0x400 pair counts.
+    assert_eq!(ds.global_irr_pool.counts_by_motif.get(&cag_canon), Some(&2));
 
     let _ = std::fs::remove_dir_all(&dir);
     Ok(())

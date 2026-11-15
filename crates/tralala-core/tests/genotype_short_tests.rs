@@ -665,3 +665,32 @@ fn pure_irr_pairs_parked_at_a_sink_locus_follow_the_anchored_irrs() -> TestResul
     assert_eq!(calls[1].read_counts.paired_irr, 0);
     Ok(())
 }
+
+/// markdup flags whole pure in-repeat pairs as duplicates (bwa parks them at one degenerate
+/// spot), so `0x400` must not drop them; flank-anchored duplicates are still dropped.
+#[test]
+fn duplicate_flagged_in_repeat_pairs_are_counted() -> TestResult {
+    let specs = parse_trgt_catalog("chr4\t2000\t2060\tID=HTT_DUP;MOTIFS=CAG;STRUC=(CAG)n\n")?;
+    let win = build_synth_window(specs[0].clone(), &b"CAG".repeat(20), 404)?;
+    let reads = sample_diploid_cag(&win, 20, 300);
+    let cfg = GenotypeConfig::default();
+    let base = genotype_locus(&win.locus, &win.ref_ctx, &reads, &cfg, None);
+    // Flank-only duplicates are dropped as evidence but still count toward depth.
+    let mut bg_marked = reads.clone();
+    for r in bg_marked.iter_mut().filter(|r| r.qname.starts_with(b"bg_")) {
+        r.flag |= 0x400;
+    }
+    let bg = genotype_locus(&win.locus, &win.ref_ctx, &bg_marked, &cfg, None);
+    assert_eq!(bg.alleles, base.alleles);
+    let mut marked = reads;
+    for r in &mut marked {
+        r.flag |= 0x400;
+    }
+    let dup = genotype_locus(&win.locus, &win.ref_ctx, &marked, &cfg, None);
+    let (b, d) = (&base.read_counts, &dup.read_counts);
+    assert!(b.paired_irr > 0 && b.anchored_irr > 0, "baseline {b:?}");
+    // In-repeat duplicates count; flank-anchored ones (enclosing, spanning) are dropped.
+    let kept = (d.paired_irr, d.anchored_irr, d.enclosing, d.spanning_pairs);
+    assert_eq!(kept, (b.paired_irr, b.anchored_irr, 0, 0));
+    Ok(())
+}
