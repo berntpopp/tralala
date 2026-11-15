@@ -1,4 +1,4 @@
-# tralala sinks -f t2t.fa -p packs -b t2t --min-bp 30 --max-per-motif 32 | tralala 0.1.0 (cluster, binary 27a7b5d) | packs_sha256=077ebbff6d6983d4a1d72700f69f6b3eef96ef27e3023ac4f3adbe115f66ddbc | sim=ffec814b84585bc109be514f6a016a4ad27b171d
+# tralala sinks -f t2t.fa -p packs -b t2t --min-bp 30 --max-per-motif 32 | tralala 0.1.0 (cluster, binary 27a7b5d) | motifs_sha256=f709e5d5afa20bec5ea23a201c8e7832064f19e47cf50c4eb53e938859ea8625 | sim=ffec814b84585bc109be514f6a016a4ad27b171d
 chr1	2678649	2678683	AGCC
 chr1	4022394	4022478	AAAAG
 chr1	10238175	10238213	CCG

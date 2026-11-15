@@ -61,6 +61,8 @@ pub struct HarvestedDataset {
     pub locus_reads: Vec<Vec<RawReadRecord>>,
     /// Sample-wide off-target sink and unplaced `*` `PairedIrr` pool (`Opus C5`).
     pub global_irr_pool: GlobalIrrPool,
+    /// Whether the reference sink tracts were fetched: only indexed short-read harvests do.
+    pub irr_sinks_used: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -332,6 +334,12 @@ fn harvest_indexed_bam(
         }
     }
 
+    // A long read spans the whole repeat, so bwa's in-repeat pair scatter does not arise.
+    let sinks = if effective_tech.is_long_read() {
+        &[]
+    } else {
+        sinks
+    };
     let global_irr_pool =
         sink::rescue_mates_and_harvest_sinks(reader, &loci, &mut locus_reads, sinks)?;
 
@@ -345,6 +353,7 @@ fn harvest_indexed_bam(
         ref_contexts,
         locus_reads,
         global_irr_pool,
+        irr_sinks_used: !sinks.is_empty(),
     })
 }
 
@@ -393,5 +402,6 @@ pub fn harvest_fastq_loci(
         ref_contexts: prep.ref_contexts,
         locus_reads,
         global_irr_pool,
+        irr_sinks_used: false,
     })
 }
