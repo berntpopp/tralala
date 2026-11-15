@@ -209,7 +209,8 @@ fn try_flanking_partial(
     }
     Some(FlankingPartialFrag {
         min_units: dec.repcn,
-        overhang_bp: u32::try_from(tail_s.len()).unwrap_or(0),
+        // Repeat bp actually explained, not the tail: an unanchored far flank must not count.
+        overhang_bp: f64_to_u32_clamped((dec.purity * usize_to_f64(tail_s.len())).floor()),
         mapq,
         branch_id: dec.branch_id,
     })

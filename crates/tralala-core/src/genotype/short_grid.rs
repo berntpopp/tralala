@@ -54,7 +54,8 @@ impl ActiveBranch {
     #[must_use]
     #[expect(clippy::integer_division, reason = "nearest whole unit")]
     pub(crate) fn repcn_for_bp(&self, bp: u32) -> u32 {
-        let base = i64::from(self.uncounted_bp + self.counted_fixed_bp) + i64::from(self.bp_offset);
+        let fixed = i64::from(self.uncounted_bp) + i64::from(self.counted_fixed_bp);
+        let base = fixed + i64::from(self.bp_offset);
         let unit = i64::from(self.unit_bp.max(1));
         let var = (i64::from(bp) - base).max(0);
         self.min_counted_units + u32::try_from((var + unit / 2) / unit).unwrap_or(0)
