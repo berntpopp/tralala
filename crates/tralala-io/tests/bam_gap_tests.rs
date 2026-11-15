@@ -213,7 +213,7 @@ fn cigar_query_length_must_match_l_seq_after_cg_promotion() -> Result<(), IoErro
     encode_bam_record(&mut raw, &rec, &cg_aux(&bad_cg))?;
     assert!(count_records(&raw).is_err());
 
-    // SEQ '*' (l_seq == 0) and CIGAR-less records stay valid.
+    // SEQ '*' (l_seq == 0), CIGAR-less records and hard clips (not query-consuming) stay valid.
     let mut raw = chr1_header()?;
     let m100 = vec![CigarOp::new(CigarKind::Match, 100)?];
     encode_bam_record(&mut raw, &read_with_cigar(b"no_seq", 1_000, m100, 0), &[])?;
@@ -222,7 +222,16 @@ fn cigar_query_length_must_match_l_seq_after_cg_promotion() -> Result<(), IoErro
         &read_with_cigar(b"no_cig", 1_000, Vec::new(), 10),
         &[],
     )?;
-    assert_eq!(count_records(&raw)?, 2);
+    let h10m90 = vec![
+        CigarOp::new(CigarKind::HardClip, 10)?,
+        CigarOp::new(CigarKind::Match, 90)?,
+    ];
+    encode_bam_record(
+        &mut raw,
+        &read_with_cigar(b"h10m90", 1_000, h10m90, 90),
+        &[],
+    )?;
+    assert_eq!(count_records(&raw)?, 3);
     Ok(())
 }
 
