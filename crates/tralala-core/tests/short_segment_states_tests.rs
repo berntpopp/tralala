@@ -2,7 +2,9 @@
 //! stutter reads: a stutter read must pay the stutter once (per segment), not again on its total.
 
 use tralala_core::catalog::parse_trgt_catalog;
-use tralala_core::genotype::{GenotypeConfig, LocusRefContext, RawReadRecord, genotype_locus};
+use tralala_core::genotype::{
+    GenotypeConfig, LocusCall, LocusRefContext, RawReadRecord, genotype_locus,
+};
 use tralala_core::rng::RngStream;
 
 const FLANK: usize = 2_000;
@@ -48,7 +50,11 @@ fn tile(
 ) -> Vec<RawReadRecord> {
     let ref_end = FLANK + body(REF_BODY).len();
     let (mut out, mut pos, mut drawn) = (Vec::new(), 200_usize, 0_usize);
-    while pos + 660 < 2 * FLANK {
+    // An expanded haplotype is tiled end to end; normal ones keep their original read set.
+    let reach = Some(body(truth).len())
+        .filter(|&n| n > READ_LEN)
+        .unwrap_or(0);
+    while pos + 660 < 2 * FLANK + reach {
         let v = match stutter.get(drawn % stutter.len().max(1)) {
             Some(&st) if rng.below(100) < pct => {
                 drawn += 1;
@@ -70,6 +76,13 @@ fn tile(
         };
         let ins = 380 + usize::try_from(rng.below(80)).unwrap_or(0);
         let r2s = pos + ins - READ_LEN;
+        // Expanded haplotypes yield no partials: only flank, anchored-IRR and IRR pairs remain.
+        let edges = [FLANK, FLANK + seq.len()];
+        let straddles = |s: usize| edges.iter().any(|&e| s < e && e < s + READ_LEN);
+        if reach > 0 && (straddles(pos) || straddles(r2s)) {
+            pos += 1 + usize::try_from(rng.below(step)).unwrap_or(0);
+            continue;
+        }
         let (p1, p2) = (to_ref(pos), to_ref(r2s));
         let tlen = i32::try_from(p2 + 150 - p1).unwrap_or(400);
         let mut r1 = read(&hap[pos..pos + READ_LEN], p1, 0x63, (p2, tlen));
@@ -82,29 +95,23 @@ fn tile(
     out
 }
 
-/// Called `(MC, AL)` per allele, sorted.
-fn call(
+fn locus_call(
     haps: [([usize; 3], &[[usize; 3]]); 2],
-    (pct, step): (u64, u64),
-    seed: u64,
-) -> Vec<(Vec<u32>, u32)> {
+    (pct, steps): (u64, [u64; 2]),
+    (seed, cfg): (u64, &GenotypeConfig),
+) -> Option<LocusCall> {
     let ref_end = FLANK + body(REF_BODY).len();
     let bed = format!(
         "chr3\t{FLANK}\t{ref_end}\tID=DM2L;MOTIFS=CAGG,CAGA,CA;STRUC=(CAGG)n(CAGA)n(CA)n\n"
     );
-    let Ok(mut loci) = parse_trgt_catalog(&bed) else {
-        return Vec::new();
-    };
-    let locus = loci.remove(0);
+    let locus = parse_trgt_catalog(&bed).ok()?.remove(0);
     let mut rng = RngStream::new(seed, "DM2L_FLANK");
     let (left, right) = (random_seq(FLANK, &mut rng), random_seq(FLANK, &mut rng));
     let window = [left.as_slice(), &body(REF_BODY), &right].concat();
-    let Ok(ref_ctx) = LocusRefContext::from_window(&locus, 0, &window) else {
-        return Vec::new();
-    };
+    let ref_ctx = LocusRefContext::from_window(&locus, 0, &window).ok()?;
     let mut rr = RngStream::new(seed, "DM2L_READS");
     let mut reads = Vec::new();
-    for (i, (truth, stutter)) in haps.into_iter().enumerate() {
+    for (i, ((truth, stutter), step)) in haps.into_iter().zip(steps).enumerate() {
         let tag = format!("h{i}");
         reads.extend(tile(
             (&left, &right),
@@ -113,7 +120,18 @@ fn call(
             &mut rr,
         ));
     }
-    let c = genotype_locus(&locus, &ref_ctx, &reads, &GenotypeConfig::default(), None);
+    Some(genotype_locus(&locus, &ref_ctx, &reads, cfg, None))
+}
+
+/// Called `(MC, AL)` per allele, sorted.
+fn call(
+    haps: [([usize; 3], &[[usize; 3]]); 2],
+    reads: (u64, [u64; 2]),
+    run: (u64, &GenotypeConfig),
+) -> Vec<(Vec<u32>, u32)> {
+    let Some(c) = locus_call(haps, reads, run) else {
+        return Vec::new();
+    };
     let mut got: Vec<(Vec<u32>, u32)> = c
         .alleles
         .iter()
@@ -140,7 +158,11 @@ fn het_with_one_unit_stutter_reads_calls_exact_segment_vectors() {
     let want = vec![(mc(h1), al(h1)), (mc(h2), al(h2))];
     let mut misses = Vec::new();
     for seed in [3_u64, 17, 41, 77] {
-        let got = call([(h1, &s1), (h2, &s2)], (15, 30), seed);
+        let got = call(
+            [(h1, &s1), (h2, &s2)],
+            (15, [30, 30]),
+            (seed, &GenotypeConfig::default()),
+        );
         if got != want {
             misses.push(format!("seed {seed}: {got:?}"));
         }
@@ -156,10 +178,50 @@ fn homozygote_with_stutter_reads_stays_homozygous() {
     let mut misses = Vec::new();
     for seed in [3_u64, 17, 41, 77] {
         // ~35 enclosing reads per locus, ~15% one-unit stutter.
-        let got = call([(h, &s), (h, &s)], (16, 16), seed);
+        let got = call(
+            [(h, &s), (h, &s)],
+            (16, [16, 16]),
+            (seed, &GenotypeConfig::default()),
+        );
         if got != want {
             misses.push(format!("seed {seed}: {got:?}"));
         }
     }
     assert!(misses.is_empty(), "want {want:?}, misses: {misses:?}");
+}
+
+/// A DM2-like expansion (393 CAGG, 1592 bp) seen only through anchored-IRR and IRR pairs: no
+/// read completes or opens the expanded segment, so every segment state is a normal sum.
+const EXPANDED: [usize; 3] = [393, 3, 10];
+
+#[test]
+fn expansion_without_partials_is_not_called_normal() {
+    let (h1, none) = ([7, 3, 10], &[] as &[[usize; 3]]);
+    let mut misses = Vec::new();
+    for seed in [3_u64, 17, 41, 77] {
+        let got = call(
+            [(h1, none), (EXPANDED, none)],
+            (0, [30, 30]),
+            (seed, &GenotypeConfig::default()),
+        );
+        if got.iter().all(|a| a.1 < 400) {
+            misses.push(format!("seed {seed}: {got:?}"));
+        }
+    }
+    assert!(misses.is_empty(), "expansion lost: {misses:?}");
+}
+
+#[test]
+fn sparse_expansion_mass_survives_a_normal_coarse_map() {
+    // Few expanded pairs: the coarse MAP is normal/normal, but the 1-D posterior keeps the
+    // expansion inside the top allele's CI and the GQ low; segment states must not drop it.
+    let (h1, none) = ([7, 3, 10], &[] as &[[usize; 3]]);
+    let cfg = GenotypeConfig::default();
+    let c = locus_call([(h1, none), (EXPANDED, none)], (0, [30, 600]), (91, &cfg));
+    let top = c
+        .as_ref()
+        .and_then(|c| c.alleles.iter().map(|a| a.ci_hi).max());
+    let gq = c.as_ref().map(|c| c.gq);
+    assert!(top.is_some_and(|hi| hi >= 100), "CI hi {top:?}, GQ {gq:?}");
+    assert!(gq.is_some_and(|g| g < 10), "GQ {gq:?}");
 }
