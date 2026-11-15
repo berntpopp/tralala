@@ -397,3 +397,21 @@ fn packs_override_matching_catalog_lines_by_id_or_gene_and_overlap() -> TestResu
     );
     Ok(())
 }
+
+#[test]
+fn branches_with_different_labels_are_not_merged() -> TestResult {
+    // SCA1 `pure` (pathogenic) and `pure_mutable_normal` (unlabelled) share a topology; merging
+    // them gave 36-38-unit pure alleles the pathogenic class (design §4.9).
+    let sca1 = load_pack_json(
+        &fs::read_to_string(packs_dir().join("SCA1_ATXN1/pack.json"))?,
+        "hg38",
+    )?;
+    let pure = sca1
+        .branches
+        .iter()
+        .find(|b| b.id == "pure")
+        .ok_or("no pure branch")?;
+    assert!(!pure.merged_ids.iter().any(|m| m == "pure_mutable_normal"));
+    assert!(sca1.branches.iter().any(|b| b.id == "pure_mutable_normal"));
+    Ok(())
+}
