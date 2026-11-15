@@ -181,25 +181,11 @@ struct ModelTables {
     n_local: usize,
 }
 
-fn combine_paired_irrs(
-    frags: &ClassifiedFragments,
-    alloc: &AllocatedIrrEvidence,
-) -> (Vec<Vec<u8>>, Vec<u64>) {
-    let has_expansion_anchor = !frags.anchored_irrs.is_empty()
-        || frags.enclosing.len() < 2
-        || frags.flanking_partials.iter().any(|p| p.overhang_bp >= 75);
-
-    let mut map: BTreeMap<Vec<u8>, u64> = BTreeMap::new();
-    if has_expansion_anchor {
-        for (m, &c) in &frags.local_paired_irrs {
-            *map.entry(m.clone()).or_insert(0) += u64::from(c);
-        }
-        for (m, &c) in &alloc.extra_counts {
-            *map.entry(m.clone()).or_insert(0) += u64::from(c);
-        }
-    }
-    let motifs: Vec<Vec<u8>> = map.keys().cloned().collect();
-    let counts: Vec<u64> = motifs.iter().map(|m| map[m]).collect();
+/// Paired `IRR`s come only from the sample-wide pool allocation: local pure pairs carry no
+/// locus information and were pooled by `deconvolve_global_irr_pool` (issue #25).
+fn combine_paired_irrs(alloc: &AllocatedIrrEvidence) -> (Vec<Vec<u8>>, Vec<u64>) {
+    let motifs: Vec<Vec<u8>> = alloc.extra_counts.keys().cloned().collect();
+    let counts: Vec<u64> = alloc.extra_counts.values().map(|&c| u64::from(c)).collect();
     (motifs, counts)
 }
 
@@ -273,7 +259,7 @@ fn build_model_tables(
     irr_env: (&AllocatedIrrEvidence, u64),
 ) -> ModelTables {
     let (alloc, locus_ref_bp) = irr_env;
-    let (obs_motifs, obs_counts) = combine_paired_irrs(frags, alloc);
+    let (obs_motifs, obs_counts) = combine_paired_irrs(alloc);
     let (bucket_masks, pirr_counts) = group_irr_buckets(branches, &obs_motifs, &obs_counts);
     let frd_rates = build_frd_vector(frags, profile.rho);
     let l_ref_i = i64::try_from(locus_ref_bp).unwrap_or(0);
@@ -638,7 +624,7 @@ pub(crate) fn genotype_short_locus(
     );
     let (cn_prof, cn_alloc) = scale_ultra_deep_cn_inputs(profile, alloc, thin_ratio);
     let branches = select_active_branches(job.locus, &frags);
-    let (_, pirr_counts_all) = combine_paired_irrs(&frags, &cn_alloc);
+    let (_, pirr_counts_all) = combine_paired_irrs(&cn_alloc);
     let total_pirr: u64 = pirr_counts_all.iter().sum();
     let (fine_tbl, post) = solve_two_stage_posterior(
         job.ploidy,

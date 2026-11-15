@@ -248,8 +248,8 @@ pub(crate) fn genotype_amplicon_locus(job: &LocusJob<'_>, profile: &SampleProfil
         0.0
     };
     let states = build_amplicon_states(&branches, &frags, profile, alpha);
-    let pirr_cnt: u32 = frags.local_paired_irrs.values().sum();
-    let n_non_encl = frags.anchored_irrs.len() + (pirr_cnt as usize);
+    let pirr_cnt: usize = frags.local_paired_irrs.values().map(BTreeSet::len).sum();
+    let n_non_encl = frags.anchored_irrs.len() + pirr_cnt;
     let (win_indices, margs, gq) = solve_amplicon_posterior(job.ploidy, &states, n_non_encl);
 
     let mut alleles = Vec::with_capacity(job.ploidy);
@@ -277,7 +277,7 @@ pub(crate) fn genotype_amplicon_locus(job: &LocusJob<'_>, profile: &SampleProfil
         spanning_pairs: u32::try_from(frags.spanning_pairs.len()).unwrap_or(u32::MAX),
         flanking_partial: u32::try_from(frags.flanking_partials.len()).unwrap_or(u32::MAX),
         anchored_irr: u32::try_from(frags.anchored_irrs.len()).unwrap_or(u32::MAX),
-        paired_irr: pirr_cnt,
+        paired_irr: u32::try_from(pirr_cnt).unwrap_or(u32::MAX),
         censored_long: 0,
     };
     job.finish_call(alleles, (gq, false), rmut, counts)
