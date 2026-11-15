@@ -73,3 +73,11 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
   - 948f2f6: skip the fine pass when refinement adds no grid points (SCA17 506 → 506). SCA17 0.080 → 0.040 s.
   - Tried and reverted: an upper-bound row pruning of the diploid pair loop. Exact but the per-fragment max bound is too loose to prune anything.
   - The remaining cost is the O(M²·F) pair scoring (≈4 ns/term, ln-bound); grid thinning (#8) changes calls and needs golden tests first.
+- 2026-11-15: PONYTAIL AUDIT (whole repo, independent agent). Fixed:
+  - f091fc6 split loci: het-het tracts flagged unphased (GQ ≤ 3, low_support, REPCI spans both pairings); ridge/capture flags propagated; the parent is no longer genotyped twice (ARX 0.080 → 0.053 s); tests for split and background rules.
+  - 97ed5e7 (audit 3, #8): with no IRRs the dense grid ends 10 units past the read evidence. Same calls/CIs on 8 loci; normal loci 1.5–2× faster. Output-changing → R14.
+  - 01d306c (audit 5): one exhaustive tuple posterior (posterior.rs) for the short and amplicon paths; −252/+21 lines plus the new module. Short output byte-identical; amplicon gains the tie-break.
+  - Not done: audit 7 (n_local·ln p cancels the 1/p per fragment). Removing it changes floats at the clamp; low value.
+- 2026-11-15: fdd3432 #16/#19: dropped the flank-indel beta scaling of long-read repeat lengths. Real HG002 (sim job 31228996): in-repeat mean signed −0.06 (ONT) / +0.10 (HiFi) bp per 100 bp, no length slope; the in-repeat/flank indel ratio is 1.1 (ONT) vs 3.0 (HiFi), so beta × flank was wrong in both directions; the SD model matches (1.5/2.4 vs 1.47/2.30 bp per 100 bp). Test: a 300-unit allele with 1 % flank deletions was called ~303 → 300.
+- 2026-11-15: twin-real is now twin59: SCA8's truth was wrong (CHM13 T2T CTA9+CTG9 = 18; we called 18). R9 on twin59 .895 = EH .895.
+- 2026-11-15: queued, unscored: R10 3bacf27, R11 5728158, R12 44d582c (perf), R13 fdd3432, R14 97ed5e7; sealed held-out with R10/R11/R13/R14 (gate-level only); sealed gate4 twin (seed 20261118).
