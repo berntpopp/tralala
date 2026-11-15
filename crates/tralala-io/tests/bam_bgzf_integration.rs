@@ -440,6 +440,19 @@ fn corrupt_huge_bam_and_index_counts_and_block_size_fail_without_oom() -> Result
     bad_csi.extend_from_slice(&i32::MAX.to_le_bytes());
     assert!(BamIndex::from_raw_csi_reader(Cursor::new(bad_csi)).is_err());
 
+    // 2b) Hostile CSI min_shift=1, depth=10 would enumerate ~10^8 bins per query -> reject
+    for min_shift in [1_i32, 7] {
+        let mut tiny = Vec::from(*b"CSI\x01");
+        tiny.extend_from_slice(&min_shift.to_le_bytes());
+        tiny.extend_from_slice(&10_i32.to_le_bytes());
+        tiny.extend_from_slice(&0_i32.to_le_bytes());
+        tiny.extend_from_slice(&0_i32.to_le_bytes());
+        assert!(matches!(
+            BamIndex::from_raw_csi_reader(Cursor::new(tiny)),
+            Err(IoError::InvalidIndex(_))
+        ));
+    }
+
     // 3) Corrupt BAM l_text = i32::MAX -> clean InvalidBam
     let mut raw_hdr = Vec::from(*b"BAM\x01");
     raw_hdr.extend_from_slice(&i32::MAX.to_le_bytes());
