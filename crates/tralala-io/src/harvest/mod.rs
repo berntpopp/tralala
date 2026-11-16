@@ -15,6 +15,7 @@ use std::fs::File;
 use std::path::Path;
 use std::sync::Arc;
 
+use rayon::prelude::*;
 use rustc_hash::FxHashSet;
 use tralala_core::catalog::{Karyotype, LocusSpec, SexInferenceParams};
 use tralala_core::genotype::{GlobalIrrPool, LocusRefContext, RawReadRecord, TechMode};
@@ -158,37 +159,46 @@ fn resolve_locus_cpg_meth(
         .map_or(Some(fallback), |(mean_p, _)| Some(mean_p))
 }
 
+/// Whether `rec` overlaps a span: the cheap test run in parallel before converting it.
+fn overlaps_any_span(rec: &BamRecord, spans: &[TargetSpan]) -> bool {
+    let Ok(rec_beg) = u64::try_from(rec.pos0) else {
+        return false;
+    };
+    candidate_span_slice(spans, rec_beg, rec.reference_end0())
+        .iter()
+        .any(|sp| sp.end > rec_beg)
+}
+
+/// Pushes `raw` (`rec` converted) to every overlapping span's locus that has not seen `rec`
+/// yet, each with its own `CpG` mean; the last one takes `raw` itself.
 fn assign_record_to_overlapping_spans(
-    rec: &BamRecord,
+    (rec, raw): (&BamRecord, RawReadRecord),
     spans: &[TargetSpan],
     loci: &[LocusSpec],
     seen_per_locus: &mut [FxHashSet<VirtualOffset>],
     locus_reads: &mut [Vec<RawReadRecord>],
-) -> bool {
+) {
     let Ok(rec_beg) = u64::try_from(rec.pos0) else {
-        return false;
+        return;
     };
-    let rec_end = rec.reference_end0();
-    let cands = candidate_span_slice(spans, rec_beg, rec_end);
-    if cands.is_empty() {
-        return false;
-    }
-    let mut raw_opt: Option<RawReadRecord> = None;
-    let mut matched_locus = false;
-    for sp in cands {
-        if sp.end > rec_beg {
-            matched_locus = true;
-            if seen_per_locus[sp.locus_idx].insert(rec.virtual_offset) {
-                let mut loc_raw = raw_opt
-                    .get_or_insert_with(|| bam_record_to_raw(rec))
-                    .clone();
-                loc_raw.cpg_meth =
-                    resolve_locus_cpg_meth(rec, &loc_raw, &loci[sp.locus_idx], sp.is_paralog);
-                locus_reads[sp.locus_idx].push(loc_raw);
-            }
+    let mut hits = Vec::new();
+    for sp in candidate_span_slice(spans, rec_beg, rec.reference_end0()) {
+        if sp.end > rec_beg && seen_per_locus[sp.locus_idx].insert(rec.virtual_offset) {
+            hits.push(sp);
         }
     }
-    matched_locus
+    let Some((last, rest)) = hits.split_last() else {
+        return;
+    };
+    let cpg =
+        |sp: &TargetSpan| resolve_locus_cpg_meth(rec, &raw, &loci[sp.locus_idx], sp.is_paralog);
+    for sp in rest {
+        let mut loc_raw = raw.clone();
+        loc_raw.cpg_meth = cpg(sp);
+        locus_reads[sp.locus_idx].push(loc_raw);
+    }
+    let cpg_meth = cpg(last);
+    locus_reads[last.locus_idx].push(RawReadRecord { cpg_meth, ..raw });
 }
 
 struct PreparedCatalog {
@@ -330,17 +340,21 @@ fn harvest_locus_spans<R: IndexedAlignments + Send>(
         let Some(spans) = spans_by_ref.get(&ref_id) else {
             return;
         };
-        for rec in records {
-            if rec.duplex_code() == Some(-1) || usize::try_from(rec.ref_id) != Ok(ref_id) {
-                continue;
+        // Converting is the costly part: done in parallel, assigned in record order.
+        let raws: Vec<Option<RawReadRecord>> = records
+            .par_iter()
+            .map(|rec| {
+                let wanted = rec.duplex_code() != Some(-1)
+                    && usize::try_from(rec.ref_id) == Ok(ref_id)
+                    && overlaps_any_span(rec, spans);
+                wanted.then(|| bam_record_to_raw(rec))
+            })
+            .collect();
+        for (rec, raw) in records.iter().zip(raws) {
+            if let Some(raw) = raw {
+                let (seen, reads) = (&mut seen_per_locus, &mut locus_reads);
+                assign_record_to_overlapping_spans((rec, raw), spans, loci, seen, reads);
             }
-            let _ = assign_record_to_overlapping_spans(
-                rec,
-                spans,
-                loci,
-                &mut seen_per_locus,
-                &mut locus_reads,
-            );
         }
     })?;
     Ok(locus_reads)

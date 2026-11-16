@@ -113,6 +113,7 @@ pub(crate) fn contig_runs(
 /// `max_readers - 1` from `open_sibling`; one that fails to open just means fewer), in windows
 /// of at most `window_bp` interval span, and hands each job's records to `on_records` strictly
 /// in job order: output equals the serial fetch, and each window's records are freed once handed.
+/// The next window is fetched while one is being handed, so at most two are held at once.
 ///
 /// A record overlapping several consecutive runs of one contig ([`contig_runs`]) is handed only
 /// with the first: it starts before every record the later runs alone hold, so the records
@@ -121,36 +122,66 @@ pub(crate) fn fetch_jobs_in_order<R: IndexedAlignments + Send>(
     (reader, open_sibling, max_readers): (&mut R, &(impl Fn() -> Result<R, IoError> + Sync), usize),
     jobs: &[FetchJob],
     window_bp: u64,
-    mut on_records: impl FnMut(usize, &[BamRecord]),
+    mut on_records: impl FnMut(usize, &[BamRecord]) + Send,
 ) -> Result<(), IoError> {
     let windows = budget_chunks(jobs, window_bp, |(_, ivs)| interval_span(ivs));
     let widest = windows.iter().map(|w| w.len()).max().unwrap_or(0);
     let wanted = rayon::current_num_threads().min(max_readers).min(widest);
     let mut siblings: Vec<R> = (1..wanted).map_while(|_| open_sibling().ok()).collect();
     let mut pool: Vec<&mut R> = std::iter::once(reader).chain(&mut siblings).collect();
-    let mut straddling: (Option<usize>, FxHashSet<VirtualOffset>) = (None, FxHashSet::default());
-    for window in windows {
-        let shard = window.len().div_ceil(pool.len());
-        let fetched = pool
-            .par_iter_mut()
-            .zip(window.par_chunks(shard))
-            .map(|(r, part)| {
-                part.iter()
-                    .map(|(id, ivs)| r.fetch_intervals_by_id(*id, ivs))
-                    .collect::<Result<Vec<_>, IoError>>()
-            })
-            .collect::<Result<Vec<_>, IoError>>()?;
-        for (mut records, (id, ivs)) in fetched.into_iter().flatten().zip(window) {
-            let run_end = ivs.last().map_or(0, |iv| iv.1);
-            let next = (Some(*id), straddlers(&records, run_end));
-            if straddling.0 == Some(*id) {
-                records.retain(|r| !straddling.1.contains(&r.virtual_offset));
-            }
-            straddling = next;
-            on_records(*id, &records);
-        }
+    let mut straddling: Straddling = (None, FxHashSet::default());
+    let Some(first) = windows.first() else {
+        return Ok(());
+    };
+    let mut fetched = fetch_window(&mut pool, first)?;
+    for (i, window) in windows.iter().enumerate() {
+        // The next window is fetched while this one is handed over (at most two in memory).
+        let (next, ()) = rayon::join(
+            || windows.get(i + 1).map(|w| fetch_window(&mut pool, w)),
+            || hand_window(window, fetched, &mut straddling, &mut on_records),
+        );
+        fetched = next.transpose()?.unwrap_or_default();
     }
     Ok(())
+}
+
+/// The contig of the last handed run and the virtual offsets of its records reaching past it.
+type Straddling = (Option<usize>, FxHashSet<VirtualOffset>);
+
+/// Fetches `window`'s jobs, contiguous shards of it per reader, in job order.
+fn fetch_window<R: IndexedAlignments + Send>(
+    pool: &mut [&mut R],
+    window: &[FetchJob],
+) -> Result<Vec<Vec<BamRecord>>, IoError> {
+    let shard = window.len().div_ceil(pool.len().max(1));
+    let fetched = pool
+        .par_iter_mut()
+        .zip(window.par_chunks(shard.max(1)))
+        .map(|(r, part)| {
+            part.iter()
+                .map(|(id, ivs)| r.fetch_intervals_by_id(*id, ivs))
+                .collect::<Result<Vec<_>, IoError>>()
+        })
+        .collect::<Result<Vec<_>, IoError>>()?;
+    Ok(fetched.into_iter().flatten().collect())
+}
+
+/// Hands each job's records to `on_records`, minus those the contig's previous run held.
+fn hand_window(
+    window: &[FetchJob],
+    fetched: Vec<Vec<BamRecord>>,
+    straddling: &mut Straddling,
+    on_records: &mut impl FnMut(usize, &[BamRecord]),
+) {
+    for (mut records, (id, ivs)) in fetched.into_iter().zip(window) {
+        let run_end = ivs.last().map_or(0, |iv| iv.1);
+        let next = (Some(*id), straddlers(&records, run_end));
+        if straddling.0 == Some(*id) {
+            records.retain(|r| !straddling.1.contains(&r.virtual_offset));
+        }
+        *straddling = next;
+        on_records(*id, &records);
+    }
 }
 
 /// Records reaching past `run_end`: the only ones the contig's next run can fetch again.
