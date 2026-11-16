@@ -8,6 +8,7 @@ use crate::automaton::{
 };
 use crate::catalog::LocusSpec;
 use crate::genotype::calibrate::SampleProfile;
+use crate::genotype::flank_realign::FlankRealignMode;
 use crate::genotype::fragment_anchor::{
     FlankRepeatMemo, ReadAnchorHit, best_irr_motif_purity, locate_read_anchors_memo,
 };
@@ -91,6 +92,11 @@ fn extract_long_observations(
     let mut spanning = Vec::new();
     let mut censored = Vec::new();
     let memo = FlankRepeatMemo::default();
+    // Flank realigner `on` is short-read only (#53): long reads keep their hard junctions.
+    let mut short_model = profile.short_model;
+    if short_model.flank_realign.mode == FlankRealignMode::On {
+        short_model.flank_realign.mode = FlankRealignMode::Off;
+    }
     let contig = super::background::locus_contig(job.reads, job.locus);
 
     for (r_idx, r) in job.reads.iter().enumerate() {
@@ -98,11 +104,8 @@ fn extract_long_observations(
             continue;
         }
 
-        let hit = locate_read_anchors_memo(
-            r,
-            job.ref_ctx,
-            (job.locus, &profile.short_model, &memo, contig),
-        );
+        let hit =
+            locate_read_anchors_memo(r, job.ref_ctx, (job.locus, &short_model, &memo, contig));
         if let (Some(le), Some(rs)) = (hit.left_end, hit.right_start)
             && le <= rs
         {

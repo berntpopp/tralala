@@ -1,7 +1,7 @@
-//! Flank realigner `on` (#53 stage 2), end to end through `genotype_locus`: a period-3
-//! near-repeat flank (`GGA` before `(GCA)n`, the T1 / WS-3C class) can shift a short anchor's
-//! junction by a unit. Off already calls these error-free draws exactly (WS-3C); `on` must keep
-//! every near-repeat and random-flank case exact (the read-level correction is `t12` in the lib).
+//! Regression net for flank realigner `on` (#53 stage 2), end to end through `genotype_locus`: it
+//! does not show `on` helping, since off already calls these near-repeat (`GGA` before `(GCA)n`,
+//! the T1 / WS-3C class) and random-flank draws exactly. It checks `on` keeps every one exact;
+//! the read-level correction itself is tested by `t12` in the lib.
 
 use tralala_core::catalog::parse_trgt_catalog;
 use tralala_core::genotype::{GenotypeConfig, LocusRefContext, RawReadRecord, genotype_locus};

@@ -16,7 +16,7 @@ use crate::simd::{FlankAnchors, MyersHit, locate_flank_anchors};
 use overflow::{RefEdgeShifts, rescue_overflow_flank};
 use refine::refine_junctions;
 
-const FLANK_PROBE_BP: usize = 64;
+pub(crate) const FLANK_PROBE_BP: usize = 64;
 const BOUNDARY_PROBE_BP: usize = 20;
 const LONG_READ_PROJ_MARGIN_BP: usize = 1_500;
 /// Reads longer than this are searched in a projected window and may be reprobed far in a flank.
