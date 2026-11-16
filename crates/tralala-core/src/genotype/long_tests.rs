@@ -5,6 +5,11 @@ use crate::genotype::fragment_anchor::locate_read_anchors;
 use crate::genotype::params::ShortModelParams;
 use crate::genotype::types::AssayMode;
 
+/// Model params as a long-read sample sees them (long-read low-quality gate).
+fn long_params() -> ShortModelParams {
+    ShortModelParams::default().for_read_tech(true)
+}
+
 #[test]
 fn stride_keep_retains_exactly_cap_deterministically() {
     let pick = |total: usize, cap: usize| -> Vec<usize> {
@@ -79,7 +84,7 @@ fn overflow_anchor_ignores_paralogous_flank_far_upstream() -> Result<(), crate::
             seq,
             ..RawReadRecord::default()
         };
-        let hit = locate_read_anchors(&read, &locus, &ref_ctx, &ShortModelParams::default());
+        let hit = locate_read_anchors(&read, &locus, &ref_ctx, &long_params());
         assert_eq!(hit.left_end == Some(7_064), far_ok, "{:?}", hit.left_end);
     }
     Ok(())
@@ -143,7 +148,7 @@ fn flank_deletion_next_to_an_overflowing_repeat_still_anchors() -> Result<(), St
             seq,
             ..RawReadRecord::default()
         };
-        let hit = locate_read_anchors(&read, &locus, &ref_ctx, &ShortModelParams::default());
+        let hit = locate_read_anchors(&read, &locus, &ref_ctx, &long_params());
         let (Some(le), Some(rs)) = (hit.left_end, hit.right_start) else {
             return Err(format!(
                 "one-sided {:?}/{:?}, want {want:?}",
@@ -208,7 +213,7 @@ fn repeat_like_flank_stretch_does_not_inflate_a_far_probe_boundary() -> Result<(
         let rf = [&tail[..uniq], &b"GAA".repeat(10), &tail[uniq..]].concat();
         let (locus, ref_ctx) = gaa_locus_ctx(&rf)?;
         let read = right_overflow_read(&rep, &[&rf[..del.start], &rf[del.end..2_000]].concat())?;
-        let hit = locate_read_anchors(&read, &locus, &ref_ctx, &ShortModelParams::default());
+        let hit = locate_read_anchors(&read, &locus, &ref_ctx, &long_params());
         let ok = match (hit.right_start, want) {
             (Some(rs), Some(w)) => rs.abs_diff(w) <= 2,
             (got, None) => got.is_none_or(|rs| rs.abs_diff(3_900) <= 2),
@@ -235,7 +240,7 @@ fn cleaner_flank_stretch_in_the_read_does_not_inflate_a_shifted_boundary() -> Re
     let (locus, ref_ctx) = gaa_locus_ctx(&rf)?;
     let rf_read = [&tail[..16], &b"GAA".repeat(10), &tail[20..1_970]].concat();
     let read = right_overflow_read(&b"GAA".repeat(800), &rf_read)?;
-    let hit = locate_read_anchors(&read, &locus, &ref_ctx, &ShortModelParams::default());
+    let hit = locate_read_anchors(&read, &locus, &ref_ctx, &long_params());
     match hit.right_start {
         Some(rs) if rs.abs_diff(3_900) > 2 => Err(format!("right_start {rs}, want 3900 or none")),
         _ => Ok(()),
@@ -260,7 +265,7 @@ fn repeat_like_far_probe_does_not_anchor_a_read_ending_in_the_repeat() -> Result
     ]
     .concat();
     let read = right_overflow_read(&noisy, b"")?;
-    let hit = locate_read_anchors(&read, &locus, &ref_ctx, &ShortModelParams::default());
+    let hit = locate_read_anchors(&read, &locus, &ref_ctx, &long_params());
     match hit.right_start {
         Some(rs) => Err(format!(
             "false far anchor at {rs} in a read ending in the repeat"
@@ -301,7 +306,7 @@ fn repeat_like_far_probe_does_not_anchor_a_read_starting_in_the_repeat() -> Resu
         seq,
         ..RawReadRecord::default()
     };
-    let hit = locate_read_anchors(&read, &locus, &ref_ctx, &ShortModelParams::default());
+    let hit = locate_read_anchors(&read, &locus, &ref_ctx, &long_params());
     match (hit.left_end, hit.right_start) {
         (None, Some(_)) => Ok(()),
         got => Err(format!("want right anchor only, got {got:?}")),
@@ -327,9 +332,9 @@ fn short_read_is_not_reprobed() -> Result<(), String> {
     };
     let off = ShortModelParams {
         flank_reprobe_offsets_bp: [10_000, 10_001, 10_002],
-        ..ShortModelParams::default()
+        ..long_params()
     };
-    let got = locate_read_anchors(&read, &locus, &ref_ctx, &ShortModelParams::default());
+    let got = locate_read_anchors(&read, &locus, &ref_ctx, &long_params());
     let want = locate_read_anchors(&read, &locus, &ref_ctx, &off);
     if got == want {
         Ok(())
@@ -384,7 +389,7 @@ fn poly_a_flank_next_to_the_repeat_does_not_block_the_far_probe() -> Result<(), 
             seq,
             ..RawReadRecord::default()
         };
-        let hit = locate_read_anchors(&read, &locus, &ref_ctx, &ShortModelParams::default());
+        let hit = locate_read_anchors(&read, &locus, &ref_ctx, &long_params());
         match (hit.left_end, hit.right_start) {
             (Some(le), Some(rs)) if le.abs_diff(want.0) <= 2 && rs.abs_diff(want.1) <= 2 => {}
             got => return Err(format!("anchors {got:?}, want {want:?}")),
@@ -427,7 +432,7 @@ fn flank_deletion_inside_a_separated_stretch_piece_still_anchors() -> Result<(),
         seq,
         ..RawReadRecord::default()
     };
-    let hit = locate_read_anchors(&read, &locus, &ref_ctx, &ShortModelParams::default());
+    let hit = locate_read_anchors(&read, &locus, &ref_ctx, &long_params());
     match hit.left_end {
         Some(le) if le.abs_diff(1_975) <= 2 => Ok(()),
         got => Err(format!("left_end {got:?}, want 1975")),

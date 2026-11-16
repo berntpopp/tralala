@@ -135,7 +135,9 @@ fn one_strand(
             let q_err = qual
                 .get(i)
                 .map_or(0.0, |&q| 10.0_f64.powf(-f64::from(q) / 10.0));
-            let err = q_err.max(p.weak_anchor_base_err).min(0.75);
+            let err = q_err
+                .max(p.weak_anchor_base_err)
+                .min(p.weak_anchor_max_base_err);
             let chance = (err.max(off_rate) / 3.0).min(0.25);
             (
                 (1.0 - err).ln(),
