@@ -1,10 +1,11 @@
 //! Streaming & indexed `BAM` readers and binary `BAM\x01` serializers.
 
 use std::fs::File;
-use std::io::{BufReader, Read, Seek, SeekFrom, Write};
+use std::io::{BufReader, Read, Write};
 use std::path::Path;
 use std::sync::Arc;
 
+use super::span_file::{DEFAULT_MERGE_GAP_BYTES, SpanFile};
 use super::{
     BamContig, BamHeader, BamRecord, CigarKind, CigarOp, FIXED_RECORD_HEADER_BYTES,
     MAX_BAM_BLOCK_SIZE, le_i32,
@@ -110,24 +111,6 @@ impl<R: Read> BamStreamReader<R> {
     }
 }
 
-/// A `BAM` file whose read requests are counted ([`crate::io_stats`]).
-#[derive(Debug)]
-pub(crate) struct CountingFile(File);
-
-impl Read for CountingFile {
-    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        let n = self.0.read(buf)?;
-        crate::io_stats::add_read(n);
-        Ok(n)
-    }
-}
-
-impl Seek for CountingFile {
-    fn seek(&mut self, pos: SeekFrom) -> std::io::Result<u64> {
-        self.0.seek(pos)
-    }
-}
-
 struct RegionScanSpec<'a> {
     ref_id: usize,
     intervals: &'a [(u64, u64)],
@@ -139,11 +122,12 @@ struct RegionScanSpec<'a> {
 /// Indexed `BAM` reader supporting coalesced region queries and `O(1)` unplaced `EOF` tail jumps.
 #[derive(Debug)]
 pub struct BamIndexedReader {
-    bgzf: BgzfReader<BufReader<CountingFile>>,
+    bgzf: BgzfReader<SpanFile>,
     header: BamHeader,
     index: Arc<BamIndex>,
     first_record_offset: VirtualOffset,
     raw_record_buf: Vec<u8>,
+    merge_gap_bytes: u64,
 }
 
 impl BamIndexedReader {
@@ -167,7 +151,7 @@ impl BamIndexedReader {
 
     /// Builds an indexed reader from an open `BAM` [`File`] and [`BamIndex`] (or shared [`Arc<BamIndex>`]).
     pub fn from_parts(bam_file: File, index: impl Into<Arc<BamIndex>>) -> Result<Self, IoError> {
-        let mut bgzf = BgzfReader::new(BufReader::new(CountingFile(bam_file)));
+        let mut bgzf = BgzfReader::new(SpanFile::new(bam_file)?);
         let header = BamHeader::read_from(&mut bgzf)?;
         let first_record_offset = bgzf.virtual_offset();
         Ok(Self {
@@ -176,7 +160,17 @@ impl BamIndexedReader {
             index: index.into(),
             first_record_offset,
             raw_record_buf: Vec::with_capacity(1024),
+            merge_gap_bytes: DEFAULT_MERGE_GAP_BYTES,
         })
+    }
+
+    /// Reads a fetch's index chunks closer than `bytes` compressed bytes in one request
+    /// (default `1 MiB`): a request is a round trip on network storage. Output does not
+    /// depend on it.
+    #[must_use]
+    pub const fn with_merge_gap_bytes(mut self, bytes: u64) -> Self {
+        self.merge_gap_bytes = bytes;
+        self
     }
 
     /// Parsed `BAM` header.
@@ -230,6 +224,9 @@ impl BamIndexedReader {
         let max_end = intervals.last().map_or(0, |&(_, e)| e);
         let chunks = self.index.query_intervals(ref_id, intervals);
         crate::io_stats::add_fetch(chunks.len());
+        self.bgzf
+            .get_mut()
+            .plan_chunks(&chunks, self.merge_gap_bytes);
         let mut results = Vec::new();
         let mut scratch = BamRecord::default();
 

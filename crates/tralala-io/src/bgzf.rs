@@ -185,6 +185,12 @@ impl<R: Read> BgzfReader<R> {
         &self.inner
     }
 
+    /// Mutably borrows the underlying byte reader (reading from it directly desyncs this reader).
+    #[inline]
+    pub const fn get_mut(&mut self) -> &mut R {
+        &mut self.inner
+    }
+
     /// Reads exactly `len` uncompressed bytes into `dst`, reusing `dst`'s heap allocation
     /// across arbitrarily many `BGZF` blocks (including `> 1 MiB` long-read `BAM` records).
     pub fn read_exact_into(&mut self, dst: &mut Vec<u8>, len: usize) -> Result<(), IoError> {
