@@ -64,6 +64,11 @@ impl SpanFile {
         self.plan = merge_spans(spans, gap_bytes);
     }
 
+    /// Plans one span from `start` to the end of the file (the unplaced tail).
+    pub(crate) fn plan_to_end(&mut self, start: u64) {
+        self.plan = vec![(start, self.len)];
+    }
+
     /// Refills the buffer at `pos` up to the end of its planned span (or an unplanned read).
     fn refill(&mut self) -> io::Result<()> {
         let i = self.plan.partition_point(|&(_, e)| e <= self.pos);
@@ -168,7 +173,12 @@ mod tests {
             let end = usize::try_from(at + n).unwrap().min(data.len());
             assert_eq!(got, data[usize::try_from(at).unwrap()..end]);
         }
+        f.plan_to_end(100);
+        f.seek(SeekFrom::Start(100)).unwrap();
+        let mut rest = Vec::new();
+        f.read_to_end(&mut rest).unwrap();
         std::fs::remove_file(&path).unwrap();
+        assert_eq!(rest, data[100..]);
     }
 
     #[test]

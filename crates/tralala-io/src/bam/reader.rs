@@ -309,6 +309,8 @@ impl BamIndexedReader {
             .unplaced_start_offset()
             .unwrap_or(self.first_record_offset);
         crate::io_stats::add_fetch(1);
+        // One planned span to EOF: 16 MiB buffers read as 4 MiB pieces in parallel.
+        self.bgzf.get_mut().plan_to_end(start_voff.block_offset());
         self.bgzf.seek_virtual(start_voff)?;
         self.bgzf.set_prefetch_end(u64::MAX);
 
