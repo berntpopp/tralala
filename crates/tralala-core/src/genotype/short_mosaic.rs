@@ -7,7 +7,10 @@
 //! mosaic well below it (prancSTR, Sehgal et al. 2024, models the same read-share mixture).
 
 use super::ModelTables;
-use crate::genotype::types::CalledAllele;
+use crate::catalog::LocusSpec;
+use crate::clinical::ClinicalSpec;
+use crate::genotype::short_grid::ActiveBranch;
+use crate::genotype::types::{CalledAllele, LocusCall};
 use crate::num::{ln_neg_binomial_pmf, u32_to_f64, usize_to_f64};
 
 /// Fitted minority component: its grid point, molecule share, and log-likelihood gain.
@@ -185,24 +188,68 @@ fn fit_mosaic(map: &[usize], tbl: &ModelTables) -> Option<(Vec<usize>, MosaicFit
     het_as_mosaic(map, tbl).or_else(|| third_component(map, tbl).map(|f| (map.to_vec(), f)))
 }
 
+/// Reported minority: `MOSAIC_REPCN`, share, branch, and whether it replaced a het's allele.
+pub(super) struct Mosaic {
+    repcn: u32,
+    frac: f64,
+    branch_idx: usize,
+    switched: bool,
+}
+
 /// Applies the mosaic fit over the MAP point indices `map` to its sorted `alleles` (none on a
-/// sum ridge): `(GQ, (MOSAIC_REPCN, MOSAIC_FRAC))`. A het whose longer allele became the
-/// minority reports it as called and keeps the shorter allele twice.
+/// sum ridge): `(GQ, minority)`. On a locus without clinical bands a het whose longer allele
+/// became the minority keeps the shorter allele twice; a clinical locus never rewrites `GT`
+/// (allelic bias mimics a minority share), the fit only annotates it.
 pub(super) fn apply_mosaic(
     alleles: &mut [CalledAllele],
-    (map, gq, ridge): (&[usize], u32, bool),
+    (map, gq, ridge, locus): (&[usize], u32, bool, &LocusSpec),
     tbl: &ModelTables,
-) -> (u32, (Vec<u32>, Vec<f64>)) {
+) -> (u32, Option<Mosaic>) {
     let Some((majority, fit)) = (!ridge).then(|| fit_mosaic(map, tbl)).flatten() else {
-        return (gq, (Vec::new(), Vec::new()));
+        return (gq, None);
     };
-    if majority == map {
-        let repcn = tbl.points[fit.point].repcn;
-        return (gq, (vec![repcn], vec![fit.frac]));
+    let pt = &tbl.points[fit.point];
+    let clinical = locus.clinical.as_ref().is_some_and(ClinicalSpec::has_bands);
+    let switched = majority != map && !clinical;
+    let mosaic = |repcn| Mosaic {
+        repcn,
+        frac: (fit.frac * 1e4).round() / 1e4,
+        branch_idx: pt.branch_idx,
+        switched,
+    };
+    if majority == map || clinical {
+        let repcn = if majority == map {
+            pt.repcn
+        } else {
+            alleles[1].repcn
+        };
+        return (gq, Some(mosaic(repcn)));
     }
     let repcn = alleles[1].repcn;
     alleles[1] = alleles[0].clone();
-    (switched_gq(&fit, gq), (vec![repcn], vec![fit.frac]))
+    (switched_gq(&fit, gq), Some(mosaic(repcn)))
+}
+
+/// Writes `mosaic` into `call`: `MOSAIC_*`, `FILTER=MosaicSwitch`, and on a clinical locus the
+/// minority's band in `STR_FLAGS` (`clinical::mosaic_flag`).
+pub(super) fn write_mosaic(
+    call: &mut LocusCall,
+    mosaic: Option<Mosaic>,
+    (locus, branches): (&LocusSpec, &[ActiveBranch]),
+) {
+    let Some(m) = mosaic else { return };
+    (call.mosaic_repcn, call.mosaic_frac) = (vec![m.repcn], vec![m.frac]);
+    call.mosaic_switch = m.switched;
+    let (Some(spec), Some(b)) = (&locus.clinical, branches.get(m.branch_idx)) else {
+        return;
+    };
+    let Some((flag, risky)) = crate::clinical::mosaic_flag(spec, &b.branch_id, m.repcn) else {
+        return;
+    };
+    call.str_flags.push(flag);
+    if risky && call.str_zyg.as_deref() == Some("unaffected") {
+        call.str_zyg = Some("indeterminate".to_owned());
+    }
 }
 
 /// `GQ` of a majority homozygote that replaced the het MAP: the switch's log-likelihood gain on

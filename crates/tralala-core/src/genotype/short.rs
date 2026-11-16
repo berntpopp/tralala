@@ -640,7 +640,7 @@ pub(crate) fn genotype_short_locus(
         alleles.push(allele);
     }
     sort_coupled_alleles(&mut alleles);
-    let ctx = (post.map_indices.as_slice(), post.gq, ridge.is_ridge);
+    let ctx = (post.map_indices.as_slice(), post.gq, ridge.is_ridge, locus);
     let (gq, mosaic) = short_mosaic::apply_mosaic(&mut alleles, ctx, &fine_tbl);
     let second =
         (alleles.len() == 2 && alleles[0].repcn != alleles[1].repcn).then(|| alleles[1].repcn);
@@ -651,7 +651,7 @@ pub(crate) fn genotype_short_locus(
     let rmut = evaluate_short_locus_mut(job.locus, job.reads, &alleles, job.ploidy, mode);
     let counts = frags.to_evidence_counts(total_pirr);
     let mut call = job.finish_call(alleles, (gq, ridge.is_ridge), rmut, counts);
-    (call.mosaic_repcn, call.mosaic_frac) = mosaic;
+    short_mosaic::write_mosaic(&mut call, mosaic, (locus, &branches));
     call.sum_repcn_ci = ridge.sum_repcn_ci;
     call.both_alleles_ge = ridge.both_alleles_ge;
     call.capture_lower_bound = ridge.capture_lb;
