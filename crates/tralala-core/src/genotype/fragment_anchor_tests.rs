@@ -542,3 +542,52 @@ fn near_motif_periodic_flank_is_not_absorbed_as_a_repeat_unit() -> Result<(), St
         ))
     }
 }
+
+/// A `(GA)10` locus whose flanks start with a 20 bp piece two mismatches off the repeat (`AAAGAA`
+/// interruptions), random beyond. A read that starts or ends inside the repeat fits that 20 bp
+/// boundary probe on repeat bases just as well as on the flank: the probe then marks no junction,
+/// else the read encloses a far-short allele (a false het on real 30x Illumina).
+#[test]
+fn boundary_probe_does_not_anchor_on_repeat_bases_that_fit_it_as_well() -> Result<(), String> {
+    let mut specs = parse_trgt_catalog("chr1\t200\t220\tID=X;MOTIFS=GA;STRUC=(GA)n\n")
+        .map_err(|e| e.to_string())?;
+    let locus = specs.remove(0);
+    let mut rng = crate::rng::RngStream::new(7, "tralala-caller/1\0");
+    let mut rnd = |n: usize| -> Vec<u8> {
+        (0..n)
+            .map(|_| b"ACGT"[usize::try_from(rng.below(4)).unwrap_or(0)])
+            .collect()
+    };
+    let left = [rnd(180), b"AGAGAGAGAGAGAGAAAGAA".to_vec()].concat();
+    let right = [b"AAGAAAGAGAGAGAGAGAGA".to_vec(), rnd(180)].concat();
+    let hap = [&left[..], &b"GA".repeat(10), &right].concat();
+    let ctx = LocusRefContext::from_window(&locus, 0, &hap).map_err(|e| e.to_string())?;
+    let mut scratch = DecompScratch::default();
+    let mut bad = Vec::new();
+    for h in 0..=hap.len() - 150 {
+        let pos0 = i64::try_from(h).map_err(|e| e.to_string())?;
+        let rec = RawReadRecord {
+            seq: hap[h..h + 150].to_vec(),
+            qual: vec![37; 150],
+            pos0,
+            end0: pos0 + 150,
+            mapq: 60,
+            cigar_ops: vec![150 << 4],
+            ..RawReadRecord::default()
+        };
+        let hit = locate_read_anchors(&rec, &locus, &ctx, &ShortModelParams::default());
+        if let (Some(le), Some(rs)) = (hit.left_end, hit.right_start)
+            && le <= rs
+        {
+            let cn = decompose_slice(&locus, &hit.seq_plus[le..rs], None, false, &mut scratch);
+            if cn.repcn != 10 {
+                bad.push((h, rs - le, cn.repcn));
+            }
+        }
+    }
+    if bad.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("(offset, slice bp, repcn): {bad:?}"))
+    }
+}
