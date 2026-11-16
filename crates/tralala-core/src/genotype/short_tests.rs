@@ -89,18 +89,19 @@ fn mixed_unit_partial_bound_is_in_bp() {
         uncounted_bp: 0,
         unit_bp: 4,
         bp_offset: 0,
-        canonical_motifs: Vec::new(),
+        canonical_motifs: vec![b"CAGG".to_vec()],
         unit_seqs: vec![b"CAGG".to_vec(), b"CAGA".to_vec(), b"CA".to_vec()],
         unit_kmers: crate::genotype::unit_kmers::UnitKmers::default(),
-        edge_units: Default::default(),
+        edge_units: [vec![b"CAGG".to_vec()], vec![b"CAGG".to_vec()]],
     };
+    // Flat far-flank ratios would let every allele fit: the mixed-unit guard keeps the bp bound.
     let part = FlankingPartialFrag {
         min_units: 43,
         overhang_bp: 139,
         mapq: 60,
         branch_id: "b".to_owned(),
         segments: Vec::new(),
-        far_llrs: Vec::new(),
+        far_llrs: vec![0.0; 40],
         anchored_left: true,
     };
     let rate = |c: u32| {

@@ -125,8 +125,9 @@ pub(super) fn flanking_partial_point_rate(
             .iter()
             .any(|cm| end_weighted(far, cm))
     {
-        let w = partial_far_weight(&f.far_llrs, f.overhang_bp as usize, len_bp as usize);
-        return 2.0 * profile.rho * branch_pen * w.unwrap_or(p.short_floor_eps);
+        let tail = (f.overhang_bp as usize, len_bp as usize);
+        let w = partial_far_weight(&f.far_llrs, tail, p.short_floor_eps);
+        return 2.0 * profile.rho * branch_pen * w;
     }
     // Mixed unit lengths (DM2 CAGG/CA): a unit count is not a length, so bound in bp.
     let (have, need, step) = if branch.has_mixed_unit_lengths() {

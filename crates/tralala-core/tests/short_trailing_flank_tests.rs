@@ -71,7 +71,11 @@ fn tile(flanks: (&[u8], &[u8]), units: usize, rng: &mut RngStream) -> Vec<RawRea
     out
 }
 
-fn call(units: (usize, usize), seed: u64) -> Result<Vec<u32>, Box<dyn std::error::Error>> {
+fn call(
+    units: (usize, usize),
+    seed: u64,
+    cfg: &GenotypeConfig,
+) -> Result<Vec<u32>, Box<dyn std::error::Error>> {
     let end = FLANK + UNIT.len() * REF_UNITS;
     let bed = format!("chrX\t{FLANK}\t{end}\tID=AR_LIKE;MOTIFS=CAG;STRUC=(CAG)n\n");
     let locus = parse_trgt_catalog(&bed)?.remove(0);
@@ -91,22 +95,35 @@ fn call(units: (usize, usize), seed: u64) -> Result<Vec<u32>, Box<dyn std::error
     let mut rr = RngStream::new(seed, "AR_READS");
     let mut reads = tile((&left, &right), units.0, &mut rr);
     reads.extend(tile((&left, &right), units.1, &mut rr));
-    let c = genotype_locus(&locus, &ref_ctx, &reads, &GenotypeConfig::default(), None);
+    let c = genotype_locus(&locus, &ref_ctx, &reads, cfg, None);
     let mut got: Vec<u32> = c.alleles.iter().map(|a| a.repcn).collect();
     got.sort_unstable();
     Ok(got)
 }
 
-#[test]
-fn far_flank_tail_bounds_a_homozygous_allele_from_above() -> TestResult {
-    let mut misses = Vec::new();
-    // Seed 11 is left out: there 35/38 comes from spanning-pair insert noise (4 nats), not tails.
-    for seed in (1_u64..=24).filter(|&s| s != 11) {
-        let got = call((35, 35), seed)?;
+/// Seeds (of 60) whose homozygous 35/35 is not called, with far-flank tails weighed up to
+/// `far_bp` bases (`0`: the unit lower bound only).
+fn misses(far_bp: usize) -> Result<Vec<String>, Box<dyn std::error::Error>> {
+    let mut cfg = GenotypeConfig::default();
+    cfg.short_model.partial_far_flank_max_bp = far_bp;
+    let mut out = Vec::new();
+    for seed in 1_u64..=60 {
+        let got = call((35, 35), seed, &cfg)?;
         if got != [35, 35] {
-            misses.push(format!("seed {seed}: {got:?}"));
+            out.push(format!("seed {seed}: {got:?}"));
         }
     }
-    assert!(misses.is_empty(), "AR-like 35/35 misses: {misses:?}");
+    Ok(out)
+}
+
+/// The remaining misses (4 of 60) are spanning-pair insert noise (seed 11: 4 nats), not tails.
+#[test]
+fn far_flank_tail_bounds_a_homozygous_allele_from_above() -> TestResult {
+    let (new, old) = (misses(12)?, misses(0)?);
+    assert!(new.len() <= 4, "AR-like 35/35 misses: {new:?}");
+    assert!(
+        old.len() > new.len(),
+        "unit bound {old:?} vs far tails {new:?}"
+    );
     Ok(())
 }

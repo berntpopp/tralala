@@ -1,4 +1,4 @@
-use super::{irr_mate_end_llrs, weighted_irr_mass};
+use super::{irr_mate_end_llrs, partial_far_weight, weighted_irr_mass};
 use crate::catalog::parse_trgt_catalog;
 use crate::genotype::calibrate::SampleProfile;
 use crate::genotype::fragment::AnchoredIrrFrag;
@@ -233,4 +233,17 @@ fn ends_are_weighed_next_to_their_own_motif_only() {
     assert!(end_weighted(&r, &ca) && !end_weighted(&l, &ca));
     let fmr1 = [b"CGG".to_vec(), b"AGG".to_vec()];
     assert!(end_weighted(&fmr1, &canonical_motif(b"CCG")));
+}
+
+/// A partial's tail of 105 bp: an allele holding it weighs 1, one 1 bp short takes `llr[1]`, one
+/// past the kept far-flank bases or with a ratio below the floor takes the floor.
+#[test]
+fn partial_far_weight_is_one_inside_ratio_at_the_end_and_floored() {
+    let far = [0.0, 2.0, -40.0];
+    let floor = 0.05;
+    assert!((partial_far_weight(&far, (105, 105), floor) - 1.0).abs() < 1e-12);
+    assert!((partial_far_weight(&far, (105, 120), floor) - 1.0).abs() < 1e-12);
+    assert!((partial_far_weight(&far, (105, 104), floor) - 2.0_f64.exp()).abs() < 1e-9);
+    assert!((partial_far_weight(&far, (105, 103), floor) - floor).abs() < 1e-12);
+    assert!((partial_far_weight(&far, (105, 90), floor) - floor).abs() < 1e-12);
 }
