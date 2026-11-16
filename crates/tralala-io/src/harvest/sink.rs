@@ -476,6 +476,7 @@ struct SinkSweepState<'a> {
     irr_tracker: PendingIrrTracker<'a>,
     recovered_irr_mates: usize,
     recovered_plain_mates: usize,
+    rescued_mates: usize,
 }
 
 impl<'a> SinkSweepState<'a> {
@@ -536,7 +537,7 @@ impl<'a> SinkSweepState<'a> {
             {
                 let raw = raw_opt.get_or_insert_with(|| bam_record_to_raw(rec));
                 locus_reads[t.loc_idx].push(raw.clone());
-                io_stats::add_records(Some(IoSource::MateRescue), 1);
+                self.rescued_mates += 1;
                 matched_any = true;
                 if t.near_boundary {
                     let is_irr = *is_irr_opt.get_or_insert_with(|| {
@@ -601,6 +602,7 @@ pub(crate) fn rescue_mates_and_harvest_sinks<R: IndexedAlignments + Send>(
         irr_tracker: PendingIrrTracker::default(),
         recovered_irr_mates: 0,
         recovered_plain_mates: 0,
+        rescued_mates: 0,
     };
 
     sweep_sink_contigs(
@@ -631,6 +633,7 @@ pub(crate) fn rescue_mates_and_harvest_sinks<R: IndexedAlignments + Send>(
     }
 
     tralala_core::phase::mark("unplaced tail");
+    io_stats::add_records(Some(IoSource::MateRescue), state.rescued_mates);
     let counts_by_motif = state.irr_tracker.into_counts(|_| false);
 
     let denom_mates = plan

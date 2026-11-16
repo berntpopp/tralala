@@ -5,7 +5,7 @@ use std::io::{BufReader, Read, Write};
 use std::path::Path;
 use std::sync::Arc;
 
-use super::span_file::{DEFAULT_MERGE_GAP_BYTES, SpanFile};
+use super::span_file::{DEFAULT_MERGE_GAP_BYTES, SpanFile, clamp_end};
 use super::{
     BamContig, BamHeader, BamRecord, CigarKind, CigarOp, FIXED_RECORD_HEADER_BYTES,
     MAX_BAM_BLOCK_SIZE, le_i32,
@@ -263,7 +263,7 @@ impl BamIndexedReader {
         self.bgzf.seek_virtual(spec.chunk_beg)?;
         let (beg, end) = (spec.chunk_beg.block_offset(), spec.chunk_end.block_offset());
         self.bgzf
-            .set_prefetch_end(end.min(spec.stop_block).max(beg));
+            .set_prefetch_end(clamp_end(beg, end, spec.stop_block));
         while self.bgzf.virtual_offset() < spec.chunk_end {
             let Some(rec_voff) =
                 read_next_raw_record(&mut self.bgzf, &mut self.raw_record_buf, false)?
@@ -338,6 +338,7 @@ impl BamIndexedReader {
             }
         }
         crate::io_stats::add_records(None, usize::try_from(visited).unwrap_or(usize::MAX));
+        self.bgzf.get_mut().release_buffer();
         Ok(visited)
     }
 

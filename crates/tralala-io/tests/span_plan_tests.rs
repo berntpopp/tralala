@@ -17,8 +17,12 @@ mod tests {
     const BLOCK: usize = 4_000;
 
     fn read_at(rng: &mut RngStream, i: usize, ref_id: i32) -> BamRecord {
-        let long = i.is_multiple_of(30);
-        let len = if long { 8_000 } else { 150 };
+        // Read 7: ~1.4 Mbp, a ~2.1 MiB record (past the 24 KiB tail and the 1 MiB read cap).
+        let len = match i {
+            7 => 1_400_000,
+            _ if i.is_multiple_of(30) => 8_000,
+            _ => 150,
+        };
         let seq: Vec<u8> = (0..len)
             .map(|_| b"ACGT"[(rng.next_u64() % 4) as usize])
             .collect();
@@ -27,7 +31,8 @@ mod tests {
             pos0: if ref_id < 0 {
                 -1
             } else {
-                i32::try_from(rng.next_u64() % 1_900_000).unwrap()
+                let at = i32::try_from(rng.next_u64() % 1_900_000).unwrap();
+                if i == 7 { 300_000 } else { at }
             },
             flag: if ref_id < 0 { 0x4 } else { 0 },
             mapq: 60,
