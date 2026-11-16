@@ -230,8 +230,10 @@ pub struct ShortModelParams {
     /// Floor on the per-base error when an in-repeat mate's end is read as a < `min_anchor_bp`
     /// flank piece rather than repeat (`0.01`; base qualities above it are used as they are).
     pub weak_anchor_base_err: f64,
-    /// Far-flank bases a flanking partial's tail is weighed for (`12`): a read ending fewer than
-    /// `min_anchor_bp` bases into the far flank shows the repeat end. `0` keeps the unit bound.
+    /// Far-flank bases a flanking partial's tail is weighed for (`150`, a whole read): a read
+    /// ending in the far flank without anchoring there (fewer than `min_anchor_bp` bases, or a
+    /// low-complexity flank such as FRDA's poly-A) shows the repeat end; a shorter range scores
+    /// the true placement as unexplained while a shifted one fits. `0` keeps the unit bound.
     pub partial_far_flank_max_bp: usize,
 }
 
@@ -333,7 +335,7 @@ impl Default for ShortModelParams {
             refine_final_radius: 3,
             shared_pool_max_iters: 8,
             weak_anchor_base_err: 0.01,
-            partial_far_flank_max_bp: 12,
+            partial_far_flank_max_bp: 150,
         }
     }
 }

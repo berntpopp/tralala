@@ -116,15 +116,7 @@ pub(super) fn flanking_partial_point_rate(
     // A tail ending a few bases into the far flank shows the repeat end (weighed like WS-2B).
     // ponytail: only when both junctions border the same repeat (one segment, as far as the
     // tail can tell); a multi-segment length projection (CCD polyQ|polyA) is not the tail's.
-    let far = &branch.edge_units[usize::from(f.anchored_left)];
-    if !f.far_llrs.is_empty()
-        && branch.edge_units[0] == branch.edge_units[1]
-        && !branch.has_mixed_unit_lengths()
-        && branch
-            .canonical_motifs
-            .iter()
-            .any(|cm| end_weighted(far, cm))
-    {
+    if !f.far_llrs.is_empty() && far_tails_weighed(branch) {
         let tail = (f.overhang_bp as usize, len_bp as usize);
         let w = partial_far_weight(&f.far_llrs, tail, p.short_floor_eps);
         return 2.0 * profile.rho * branch_pen * w;
@@ -142,6 +134,18 @@ pub(super) fn flanking_partial_point_rate(
     } else {
         2.0 * profile.rho * branch_pen * p.short_floor_eps
     }
+}
+
+/// Whether partial tails are weighed at the far flank on `branch`: both junctions border the
+/// same repeat of the branch's motif family (WS-2D) and its units have one length.
+pub(super) fn far_tails_weighed(branch: &ActiveBranch) -> bool {
+    let edge = &branch.edge_units[0];
+    edge == &branch.edge_units[1]
+        && !branch.has_mixed_unit_lengths()
+        && branch
+            .canonical_motifs
+            .iter()
+            .any(|cm| end_weighted(edge, cm))
 }
 
 pub(super) fn anchored_irr_point_rate(
