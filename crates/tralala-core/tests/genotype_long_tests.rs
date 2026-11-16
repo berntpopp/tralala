@@ -417,3 +417,31 @@ fn flank_deletions_do_not_lengthen_a_long_allele() -> TestResult {
     assert_eq!(got, vec![300, 300], "called {got:?}");
     Ok(())
 }
+
+/// A BAM cut with overlapping regions (`samtools view` without `-M`) repeats every record: one
+/// 17-unit read among 29 x (GCC)12 is 3 records of 87, which passed the support floor as an
+/// allele. One alignment record counts once, so the call stays 12/12 (HG002 ONT `HOXA13`).
+#[test]
+fn repeated_identical_records_count_as_one_read() -> TestResult {
+    let specs = parse_trgt_catalog("chr7\t3000\t3036\tID=GC_LR;MOTIFS=GCC;STRUC=(GCC)n\n")?;
+    let win = build_long_window(specs[0].clone(), &b"GCC".repeat(12), 2_713)?;
+    let read = |q: &str, n: usize| {
+        make_spanning_long_read(q.as_bytes(), &win, &b"GCC".repeat(n), None, (0.95, 20))
+    };
+    let mut reads: Vec<_> = (0..28).map(|i| read(&format!("n{i}"), 12)).collect();
+    reads.push(read("x", 17));
+    let cfg = GenotypeConfig {
+        tech: TechMode::Ont,
+        ..GenotypeConfig::default()
+    };
+    let tripled: Vec<_> = reads
+        .iter()
+        .flat_map(|r| [r.clone(), r.clone(), r.clone()])
+        .collect();
+    for rs in [&reads, &tripled] {
+        let call = genotype_locus(&win.locus, &win.ref_ctx, rs, &cfg, None);
+        let units: Vec<u32> = call.alleles.iter().map(|a| a.repcn).collect();
+        assert_eq!(units, vec![12, 12], "{} records", rs.len());
+    }
+    Ok(())
+}

@@ -27,6 +27,9 @@ use crate::repeat_mut::{LongMutEvalEnv, evaluate_long_repeat_mut};
 #[path = "long_single.rs"]
 mod single;
 use single::{flag_single_read_allele, homozygous_or_single_read};
+#[path = "long_support.rs"]
+mod support;
+use support::supported_split;
 
 const MIN_CENSORED_TAIL_BP: usize = 150;
 
@@ -131,7 +134,7 @@ fn extract_long_observations(
     (spanning, censored)
 }
 
-fn estimate_somatic_sd(units_sorted: &[u32], tech: TechMode) -> f64 {
+fn estimate_somatic_sd(units_sorted: &[u32], (tech, p): (TechMode, &ShortModelParams)) -> f64 {
     if units_sorted.len() < 4 {
         return 0.0;
     }
@@ -149,6 +152,24 @@ fn estimate_somatic_sd(units_sorted: &[u32], tech: TechMode) -> f64 {
         .map(|&u| (u32_to_f64(u) - mean).powi(2))
         .sum::<f64>()
         / (n_f - 1.0).max(1.0);
+    // A few gross outliers (truncated reads with a false far-flank anchor, ZNF713 367/535 among
+    // 1667s) must not make a germline cluster somatic: cap the sd at a multiple of 1.4826 * MAD.
+    let med = u32_to_f64(units_sorted[units_sorted.len() >> 1]);
+    let mut dev: Vec<f64> = units_sorted
+        .iter()
+        .map(|&u| (u32_to_f64(u) - med).abs())
+        .collect();
+    dev.sort_unstable_by(f64::total_cmp);
+    let robust_sd = 1.4826 * dev[dev.len() >> 1] * p.long_somatic_mad_cap;
+    // Only when the reads past the cap are few: a majority on one count (MAD 0) under a real
+    // somatic tail keeps its spread.
+    let past = usize_to_f64(dev.iter().filter(|&&d| d > robust_sd).count());
+    let capped = past <= p.long_somatic_mad_cap_max_outlier_share * usize_to_f64(dev.len());
+    let var_obs = if capped {
+        var_obs.min(robust_sd * robust_sd)
+    } else {
+        var_obs
+    };
     let var_tech = tech_unit_sd(mean, tech).powi(2);
     (var_obs - var_tech).max(0.0).sqrt()
 }
@@ -178,7 +199,7 @@ fn hpd_from_candidates(cands: &[u32], lls: &[f64], best_c: u32) -> (u32, u32) {
 fn debiased_germline_units_and_ci(
     units_sorted: &[u32],
     som_sd: f64,
-    tech: TechMode,
+    (tech, p): (TechMode, &ShortModelParams),
 ) -> (u32, (u32, u32)) {
     let slice = if units_sorted.len() >= 10 {
         #[expect(clippy::integer_division, reason = "symmetric 10% outlier trim")]
@@ -192,18 +213,22 @@ fn debiased_germline_units_and_ci(
     let mut cands = Vec::with_capacity((hi_cand - lo_cand + 1) as usize);
     let mut lls = Vec::with_capacity(cands.capacity());
     let mut best_i = 0_usize;
+    // One sd at the data's median: a per-candidate sd(c) adds a -ln sd(c) pull of ~kappa^2 * c
+    // units toward shorter counts (ONT -1 unit at ~1667 units, lr2o very_long).
+    let sd = tech_unit_sd(u32_to_f64(slice[slice.len() >> 1]), tech).hypot(som_sd);
 
+    // Reads of a c-unit allele average c + slip * (2 * share - 1), at most one slip per read.
+    let skew = 2.0_f64.mul_add(p.long_stutter_expansion_share, -1.0);
     for c in lo_cand..=hi_cand {
-        let exp_u = u32_to_f64(c);
-        let sd = tech_unit_sd(u32_to_f64(c), tech).hypot(som_sd);
-        // Symmetric around the count (real HG002 in-repeat reads show no length-proportional
+        let slip = (p.long_stutter_per_unit * u32_to_f64(c)).min(1.0);
+        let exp_u = slip.mul_add(skew, u32_to_f64(c));
+        // Symmetric around the count plus that shift (real HG002 in-repeat reads show no length-proportional
         // bias, so the former flank-indel beta scaling only shifted long alleles, #16); the split normal (1.45/0.85 sd) let a
         // longer mean absorb shorter reads (+1 bias, 1-unit hets collapsed; arm L1a).
-        let norm_ln = -sd.ln();
         let mut ll = 0.0_f64;
         for &obs_u in slice {
             let z = ((u32_to_f64(obs_u) - exp_u) / sd).abs().min(6.0);
-            ll += norm_ln - 0.5 * z * z;
+            ll -= 0.5 * z * z;
         }
         if lls.is_empty() || ll > lls[best_i] {
             best_i = lls.len();
@@ -276,13 +301,14 @@ fn try_cluster_consensus(
 fn call_spanning_cluster(
     cluster: &[&SpanningLongObs],
     locus: &LocusSpec,
-    tech: TechMode,
+    profile: &SampleProfile,
     scratch: &mut DecompScratch,
 ) -> CalledAllele {
+    let tp = (profile.tech, &profile.short_model);
     let mut units_sorted: Vec<u32> = cluster.iter().map(|o| o.decomp.repcn).collect();
     units_sorted.sort_unstable();
 
-    let som_sd = estimate_somatic_sd(&units_sorted, tech);
+    let som_sd = estimate_somatic_sd(&units_sorted, tp);
     let (target_u, ci) = if som_sd >= 2.8 && cluster.len() >= 4 {
         let lower_med = units_sorted[(units_sorted.len() - 1) >> 1];
         let half_ci =
@@ -292,7 +318,7 @@ fn call_spanning_cluster(
             (lower_med.saturating_sub(half_ci), lower_med + half_ci),
         )
     } else {
-        debiased_germline_units_and_ci(&units_sorted, som_sd, tech)
+        debiased_germline_units_and_ci(&units_sorted, som_sd, tp)
     };
 
     let (win_b_idx, win_b_id) = cluster_modal_branch(cluster);
@@ -398,12 +424,6 @@ fn rescue_censored_allele(
     }
 }
 
-/// Germline allele support floor: max(2, 1% of spanning reads), capped at 10 so deep targeted
-/// data keeps small clusters (design §4.6.2, TRGT-style).
-fn min_allele_support(n_spanning: usize) -> usize {
-    n_spanning.div_ceil(100).clamp(2, 10)
-}
-
 fn solve_polyploid_long(
     job: &LocusJob<'_>,
     spanning: &[SpanningLongObs],
@@ -412,48 +432,35 @@ fn solve_polyploid_long(
 ) -> (Vec<CalledAllele>, u32, PhaseAssignment) {
     let mut scratch = DecompScratch::new();
     let phase = phase_diploid_spanning(spanning, job.locus, job.sex, (profile.tech, profile.assay));
-    if phase.is_heterozygous {
-        let mut c0: Vec<&SpanningLongObs> = Vec::new();
-        let mut c1: Vec<&SpanningLongObs> = Vec::new();
-        for (o, &r0) in spanning.iter().zip(&phase.resp_h0) {
-            if r0 >= 0.5 {
-                c0.push(o);
-            } else {
-                c1.push(o);
-            }
-        }
-        // Clusters under the support floor fold into the other allele via the all-reads path.
-        let floor = min_allele_support(spanning.len());
-        if c0.len() >= floor && c1.len() >= floor {
-            let a0 = call_spanning_cluster(&c0, job.locus, profile.tech, &mut scratch);
-            let a1 = call_spanning_cluster(&c1, job.locus, profile.tech, &mut scratch);
-            let (major, minor) = if c1.len() > c0.len() {
-                (a1, a0)
-            } else {
-                (a0, a1)
-            };
-            // Censored reads past both spanning alleles need an allele neither explains (issue
-            // #20); a shorter minor cluster (stutter, PCR-favoured short product) yields to it.
-            // A longer minor cluster is the expansion itself, measured by spanning reads: keep
-            // it (lr2n very_long 3/417 was called 3/594 when it yielded to overshooting reads).
-            let minor_is_stutter = minor.repcn <= major.repcn;
-            let (mut out, gq) = if minor_is_stutter
-                && censored_expansion_supported(censored, &major, spanning.len())
-            {
+    let mode = (profile.assay, &profile.short_model);
+    if let Some((c0, c1)) = supported_split(spanning, &phase, mode) {
+        let a0 = call_spanning_cluster(&c0, job.locus, profile, &mut scratch);
+        let a1 = call_spanning_cluster(&c1, job.locus, profile, &mut scratch);
+        let (major, minor) = if c1.len() > c0.len() {
+            (a1, a0)
+        } else {
+            (a0, a1)
+        };
+        // Censored reads past both spanning alleles need an allele neither explains (issue
+        // #20); a shorter minor cluster (stutter, PCR-favoured short product) yields to it.
+        // A longer minor cluster is the expansion itself, measured by spanning reads: keep
+        // it (lr2n very_long 3/417 was called 3/594 when it yielded to overshooting reads).
+        let minor_is_stutter = minor.repcn <= major.repcn;
+        let (mut out, gq) =
+            if minor_is_stutter && censored_expansion_supported(censored, &major, spanning.len()) {
                 let a_exp = rescue_censored_allele(censored, job.locus, profile, job.ploidy);
                 (vec![major, a_exp], 55)
             } else {
                 (vec![major, minor], phase.gq)
             };
-            if job.ploidy == 3 {
-                out.push(out[0].clone());
-            }
-            return (out, gq, phase);
+        if job.ploidy == 3 {
+            out.push(out[0].clone());
         }
+        return (out, gq, phase);
     }
 
     let refs: Vec<&SpanningLongObs> = spanning.iter().collect();
-    let a_norm = call_spanning_cluster(&refs, job.locus, profile.tech, &mut scratch);
+    let a_norm = call_spanning_cluster(&refs, job.locus, profile, &mut scratch);
     if job.ploidy >= 2 && censored_expansion_supported(censored, &a_norm, spanning.len()) {
         let a_exp = rescue_censored_allele(censored, job.locus, profile, job.ploidy);
         let mut out = vec![a_norm, a_exp];
@@ -488,7 +495,7 @@ fn solve_haploid_long(
 ) -> (Vec<CalledAllele>, u32) {
     let mut scratch = DecompScratch::new();
     let refs: Vec<&SpanningLongObs> = spanning.iter().collect();
-    let a = call_spanning_cluster(&refs, job.locus, profile.tech, &mut scratch);
+    let a = call_spanning_cluster(&refs, job.locus, profile, &mut scratch);
     if censored_expansion_supported(censored, &a, spanning.len()) {
         return (
             vec![rescue_censored_allele(censored, job.locus, profile, 1)],
@@ -550,21 +557,52 @@ fn thin_long_reads(reads: &[RawReadRecord], cap: usize) -> Option<(Vec<RawReadRe
     Some((thinned, usize_to_f64(kept.len()) / usize_to_f64(total)))
 }
 
-/// Runs the long-read genotyper across `ploidy` in `0..=3` (`Opus I4`), thinning loci deeper than
-/// `job.max_long_reads` templates with depth-scaled `flank_depth` (`TRGT --max-depth` analogue).
+/// Drops repeats of one alignment record (same `qname`, flag and start; e.g. a BAM cut with
+/// overlapping regions writes a read once per region) so one molecule is one read. Returns
+/// `None` when every record is distinct, else `(reads, kept / total)`.
+fn distinct_long_records(reads: &[RawReadRecord]) -> Option<(Vec<RawReadRecord>, f64)> {
+    let mut seen = BTreeSet::new();
+    let keep: Vec<bool> = reads
+        .iter()
+        .map(|r| seen.insert((r.qname.as_slice(), r.flag, r.pos0)))
+        .collect();
+    if seen.len() == reads.len() {
+        return None;
+    }
+    let kept: Vec<RawReadRecord> = reads
+        .iter()
+        .zip(&keep)
+        .filter(|&(_, &k)| k)
+        .map(|(r, _)| r.clone())
+        .collect();
+    Some((kept, usize_to_f64(seen.len()) / usize_to_f64(reads.len())))
+}
+
+/// The call on [`distinct_long_records`], else on loci deeper than `job.max_long_reads`
+/// templates thinned, with depth-scaled `flank_depth` (`TRGT --max-depth` analogue); `None` when
+/// the reads need neither.
+fn genotype_reduced_long_reads(job: &LocusJob<'_>, profile: &SampleProfile) -> Option<LocusCall> {
+    let (reads, ratio, cap) = distinct_long_records(job.reads)
+        .map(|(r, x)| (r, x, job.max_long_reads))
+        .or_else(|| thin_long_reads(job.reads, job.max_long_reads).map(|(r, x)| (r, x, 0)))?;
+    let thin_job = LocusJob {
+        reads: &reads,
+        max_long_reads: cap,
+        ..*job
+    };
+    let mut thin_prof = profile.clone();
+    thin_prof.flank_depth = (thin_prof.flank_depth * ratio).max(1.0);
+    Some(genotype_long_locus(&thin_job, &thin_prof))
+}
+
+/// Runs the long-read genotyper across `ploidy` in `0..=3` (`Opus I4`) on distinct, depth-capped
+/// reads ([`genotype_reduced_long_reads`]).
 pub(crate) fn genotype_long_locus(job: &LocusJob<'_>, profile: &SampleProfile) -> LocusCall {
     if job.ploidy == 0 {
         return job.empty_call();
     }
-    if let Some((reads, ratio)) = thin_long_reads(job.reads, job.max_long_reads) {
-        let thin_job = LocusJob {
-            reads: &reads,
-            max_long_reads: 0,
-            ..*job
-        };
-        let mut thin_prof = profile.clone();
-        thin_prof.flank_depth = (thin_prof.flank_depth * ratio).max(1.0);
-        return genotype_long_locus(&thin_job, &thin_prof);
+    if let Some(call) = genotype_reduced_long_reads(job, profile) {
+        return call;
     }
     let mut scratch = DecompScratch::new();
     let (mut spanning, censored) = extract_long_observations(job, profile, &mut scratch);
@@ -614,7 +652,7 @@ pub(crate) fn genotype_long_locus(job: &LocusJob<'_>, profile: &SampleProfile) -
         ..EvidenceCounts::default()
     };
     let mut call = job.finish_call(alleles, (gq, false), repeat_mut, counts);
-    flag_single_read_allele(&mut call);
+    flag_single_read_allele(&mut call, &profile.short_model);
     call
 }
 

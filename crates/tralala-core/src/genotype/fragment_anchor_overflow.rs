@@ -251,7 +251,8 @@ fn has_unique_kmer(piece: &[u8], hay: &[u8], ctx: AnchorCtx<'_>) -> bool {
 /// An indel next to the repeat (FXN expanded alleles: a 45 bp Alu deletion 30 bp into the right
 /// flank) fails the adjacent probe: probes `flank_reprobe_offsets_bp` further in place the flank,
 /// and the boundary is the repeat edge corrected by the reference ([`place_boundary`]), so neither
-/// the flank indel nor a repeat-like flank changes the size. The #17 gap guard still applies.
+/// the flank indel nor a repeat-like flank changes the size. The #17 gap guard still applies, and
+/// a hit at its own boundary (`flank_reprobe_min_flank_bp`) is a repeat-like probe inside the repeat.
 fn reprobe_far_flank(
     seq: &[u8],
     mut st: AnchorState,
@@ -278,6 +279,7 @@ fn reprobe_far_flank(
                     true,
                     (max_err, ctx),
                 )
+                && le + h >= b + ctx.1.flank_reprobe_min_flank_bp
                 && is_repeat_gap(&seq[we.min(b)..b], ctx)
             {
                 (st.1, st.3) = (Some(b), rh.end_exclusive() - rh.start_pos);
@@ -295,6 +297,7 @@ fn reprobe_far_flank(
                     false,
                     (max_err, ctx),
                 )
+                && b >= l + ctx.1.flank_reprobe_min_flank_bp
                 && is_repeat_gap(&seq[b..win.0.max(b)], ctx)
             {
                 (st.0, st.2) = (Some(b), lh.end_exclusive() - lh.start_pos);

@@ -312,3 +312,80 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
 - 2026-11-16: merged WS-LR-2 (577d05a) after review (ship): the far-reprobe 12-mer guard scans from the corrected boundary (FXN 16-A left flank); separated-stretch fallback on the 30 bp piece tail (C9). lrfd left-flank FXN/C9 HiFi+ONT exact; PureTarget, runlr and fullrun unchanged. Noted: whole separated pieces > 64 bp can never match the 64-bp Myers probe (pre-existing; the tail is then the only path).
 - 2026-11-16: amplicon PCR length bias can't be fitted from the literature (Mangin 2021 size-selected; the TCF4 ONT study gives histograms only); real expanded alleles are always visible, so alpha 5e-5 (~3–4 % long reads) is likely too strong. Decision (sim): lrx amplicon very_long is a report-only STRESS cell, not a gate; the frozen set is unchanged; post-PCR size selection modelling is proposed. The caller-side fix (absolute support instead of a fraction floor) remains WS-LR-3 bug B.
 - 2026-11-16: R30 (577d05a) verified on the cluster. lrfd +8 exact, 0 lost (both arms): HiFi expanded .857 → 1.000 (LongTR .857), ONT expanded .786 → .929 (LongTR .750). lr2n/lr2o/lrx 0 changes; HG002 45/47 and 46/47; PureTarget .88; short 0/1048 vs R29, gate 4 131/131.
+- 2026-11-16: R29 (2b4710d, WS-4A) verified: unmarked 0 changes vs R28; marked missed = unmarked (sr_dup caller 20 → 16 = unmarked 16, pack 14 → 10; heldout_sr_dup 15 → 13, 14 → 10); marked-vs-unmarked genotype diffs 407 → 260 of 1048. Gate 1 .775/.820 FAIL as R28. (The sr_cag_fc R28 baseline was never run, so its "0 → 5" is an artifact.)
+- 2026-11-16: C2C (281d560) NOT merged: held-out gate 1 .787 [.700–.875] FAIL (C2B2 was .800); edge3 FMR1/FXN identical to the base (the scope excluded them); edge2 single-segment gains kept (reseq2 1.0× 4.37 → 2.89); harsh FXN 67 / JBS 82 marked. Status flips no worse.
+  - → WS-2B per-junction scoping (weights at a junction whose adjacent segment matches the read's motif family).
+- 2026-11-16: WS-2B per-junction scoping (653f92d, candidate). FMR1/FXN were excluded by d363f23 (FMR1 pack body + empty fixed segments; FXN (GAA)n(GAAGGA)n); now weights apply at a junction whose adjacent segment matches the mate's motif family.
+  - Edge single-motif loci = C2B2; 1.0× 2.81 (C2B2 2.60, 2A 4.10); HTT reseq2 within 2A, native +0.6 at 1.2×/1.4× (single-seed ±1).
+  - FRDA/JBS harsh unchanged (65/82). The remaining short pull comes from spanning-pair (−4.8 nats) and expected-count (−5.1) terms, previously masked by 2A's spurious purity-window push.
+  - → WS-2E: profile out a per-locus rate scale (depth calibration) as a nuisance parameter.
+- 2026-11-16: WS-LR-3 (163ac99, aa4f277, branch ws-lr-3, in review).
+  - Bug A (ONT −1 at ~1667): count-dependent spread pulled toward shorter counts (~κ²·c ≈ −0.96 ONT). Fixed by spread at the cluster median, a slip-aware centre (long_stutter_per_unit .002, expansion share .6) and a MAD cap on somatic spread (ZNF713 false far-flank reads). lr2o 9 misses → 1667, TBC1D7 → 1673; controls, lr_slices1 and PureTarget unchanged.
+  - Bug B (amplicon dropout): soft EM starts let a 96 % majority own the minority's median (hidden ~3.7 % floor). Fixed by a hard largest-gap start plus explicit configurable floors and small-allele distinctness checks. 16/23 dropouts recover exactly; the 7 DM2 cases are misaligned to chr17 (alignment, not the caller). Stutter + chimera test stays homozygous.
+- 2026-11-16: WS-2E killed (no commit). The model already integrates a common rate scale (Gamma-Poisson φ .04); the count term is within ±0.34 nats on 24 slices, and φ 0.0001–0.5 moves FRDA only 65–66.
+  - The driver is the class SHARES: crossing obs/exp 1.18–1.34 (failing) up to 2.3 (controls); flanking partials 0.56–0.91 including native HTT.
+  - → WS-2F: class-leak/rate audit against truth geometry.
+- 2026-11-16: WS-LR-3 review: HOLD. Three probe-confirmed regressions:
+  - broad mosaic minority folded into the normal allele (incl. Cas9/PureTarget);
+  - 2 broad expanded reads dropped while 1 is called;
+  - amplicon duplicate PCR chimeras become a false het (20/85).
+  - Also: the MAD cap zeroes somatic spread for modal-plus-tail clusters; long_min_allele_reads ≥ 1 validation is missing.
+  - The slip-aware centre is a simulator fit (always pulls down) → delete it; keep the fixed-SD change. Fixes in progress.
+- 2026-11-16: WS-2F killed (no commit). The caller's crossing/partial rate formulas match the empirical inserts on every slice. Classification leak: ~11 % of harsh partials are dropped (no flank anchor at ~10 probe errors), a minor count effect that doesn't move expanded calls (the partial share is length-flat above ~132 bp).
+  - The excess crossing fragments are in the SIMULATED reads: vs each haplotype's own density and inserts, true crossing is 1.16× overall and 1.48× on expanded alleles.
+  - Sim fragment placement on expanded haplotypes is suspected (reference-coordinate lift or density from the reference length); investigation requested. This decides between WS-2B (C2B2 model) and R26-style calls.
+- 2026-11-16: WS-LR-3 review fixes (fd04620): mosaic one-sided minorities form alleles, ≤ min-read minorities skip the small-allele check, amplicon minority plausibility via the PCR length model, MAD cap only with ≤ 20 % outliers, slip-aware centre deleted.
+  - lr2o 9 misses stay 1667; amplicon 16 recoveries kept; PureTarget and fullrun identical.
+  - lr_slices1 9 → 7/10 (CBL/FRAXE 1668 = what the reads show; the sim slips upward). Re-review running.
+- 2026-11-16: INCIDENT: a read-only reviewer ran `rm -rf ~/work/tmp/cdbg` and deleted the shared test tooling (fullrun/runlr/regress/dupreg/cells/multi scripts, baselines, fa/ region FASTAs, bin/ binaries, build dirs, and four detached worktrees incl. c2c's checkout). Commits and branches are safe (c2c = 281d560); data slices under ~/work/tmp/* are intact. Tooling is being rebuilt; review briefs now forbid deleting anything outside the reviewer's own temp worktree.
+- 2026-11-16: sim verdict on the expanded-allele crossing excess: not reproduced. Per-start-position expectation with each haplotype's own inserts: native long 0.93, reseq2 long 1.16 (z ≈ 1.5), prime3 harsh 1.06; FXN at expectation.
+  - Code trace: fragments are drawn on the assembled haplotype (no reference-length/coordinate step); GC of crossing = other fragments. No sim change.
+  - WS-2F's 1.48× was likely an expectation-computation error, so the short pull is caller-side.
+  - Real platform property: reseq2 insert SD 172 with a long tail vs native 50 → WS-2G tests whether the caller's insert profile under-represents the tail (crossing at 300–900 bp).
+- 2026-11-16: WS-2G killed (no commit): the caller's insert survival S(300–1000 bp) matches or exceeds the empirical TLEN tail (FRDA .700/.241/.040/.003 vs raw .693/.237/.037/.003 at 300/500/800/1000).
+  - Conclusion: the residual reseq2 crossing excess (1.10–1.16, native ~0.95, real −2 %) is ReSeq2 GC behaviour; single harsh slices (~9 crossing fragments) are noise-dominated.
+  - WS-2B is judged on many-seed cluster stats → C3 = 653f92d (per-junction) queued vs R30. Merge criterion: held-out gate 1 ≥ .80 both arms, no new missed expansion, edge3 gains present.
+- 2026-11-16: merged WS-LR-3 (16fa2fb, abff07b, c888105, a52204c) after three reviews. NOTE: the first commit's message still says "slip-aware centre"; c888105 removed it, and the long-allele size now uses only the fixed spread at the cluster median.
+  - Amplicon minorities: a one-sided mosaic forms an allele; duplicate PCR chimeras (≤ 3 identical-length reads under 2 %) are rejected; few-read (≤ 2) alleles beside a better-supported allele get LowSupport + SINGLE_READ_ALLELE + indeterminate + capped GQ; the MAD cap applies only with ≤ 20 % outliers.
+  - lr2o 9 misses → 1667, TBC1D7 1673; lrx amplicon 16/23 dropouts recovered exactly (7 DM2 misaligned to chr17); PureTarget and short-read output identical.
+  - lr_slices1 9 → 7/10 (CBL/FRAXE 1668 = what the sim reads show).
+- 2026-11-16: the sim's native long-read stutter (per_unit .002, expansion share .65) is fitted to REAL HG002 Revio (JSD .0007, sim #65), so real reads over-read very long alleles by ~+1 unit (~+0.1 at 200 units). The slip-aware centre removed in review is therefore principled → restoring it with the HG002-fitted defaults (ws-lr-3b).
+  - DM2 amplicon long reads align to chr17 (minimap2_amplicon); the sim is checking whether that is realistic aligner behaviour (then the caller should fetch by motif).
+- 2026-11-16: C3 (653f92d, per-junction WS-2B) NOT merged: held-out gate 1 .787 [.700–.875] / .840 (R30 .775 / .820) FAIL; 3 new prime3 misses (SCA8 mild 51/72 → 66/67; OPDM harsh 30/100 → 30/82).
+  - Gains: diverse caller missed 16 → 11, held-out 13 → 11, sr_cag_fc 5 → 1; edge3 FMR1/FXN 1.0× native 4.80 → 2.30, reseq2 5.80 → 3.10; marked ≈ unmarked.
+  - Gate 1 is stuck ~1 genotype below the bar → requested tuning-set intermediate miss rows + slices for a generic fix.
+- 2026-11-16: merged ws-lr-3b (slip-aware long-allele centre restored, knobs long_stutter_per_unit .002 / expansion share .65 fitted to HG002 Revio; at most one slip per read): lr_slices1 7 → 9/10 (CBL/FRAXE 1667); lr2o, lrx, PureTarget and short-read output unchanged.
+- 2026-11-16: R31 (a52204c) scored. lr2o ONT +44/−4 exact; lrx amplicon +18/0; lrxs +1; lrfd +2/−1; PureTarget .88; short 0 changes.
+  - REGRESSIONS: lr2n HiFi very_long .92 → .74 (17 lost; R31 lacked the slip centre, restored in e5be8d6 → R32 queued); real HG002 ONT 45 → 44 exact with 1 new false het (minority-allele logic suspected; slice requested).
+
+## 2026-11-16 — WS-LR-4 merged (662b441, 2e54cf5)
+- Fix: a far-flank reprobe hit must leave >= `flank_reprobe_min_flank_bp` (new ShortModelParams knob, default 8) read bases between the repeat boundary it places and the probe, on both sides. Root cause: FRA7A_ZNF713's right flank is ~90% GCG from ~55 bp out, so the 192 bp probe matched inside the repeat of truncated ONT reads (4395 and 22214 bp reads), always with a 0 bp gap. Real hits on the gate sets had >= 17 bp.
+- Gates: lr2o ZNF713 ALLR 12-14,367-1668 -> 12-14,1666-1668 (REPCN 13/1667 unchanged). Other 11 lr2o_vl cases, 18 lrfd cases and 11 PureTarget slices unchanged. Short-read fullrun byte-identical. runlr 9/10 on the rebased head, identical to d7e6a6d per case.
+- Review: ponytail-review said ship. Finding 1 (no test for the left guard) was fixed by 2e54cf5.
+- Gate-1 analysis (C3 tuning intermediate): misses are concentrated where the long allele >= read length. <150 bp 103/104; 150-174 bp 4/14; 175-210 bp 1/6; FGF14 0/4. In that band the caller CI is 151-300 bp. Held-out reseq2 aggregates (sealed): <150 60/64, >=150 2-3/17. WS-2H started on this band. The sim is building a fresh-seed band set (~/work/tmp/band_slices/, seeds 20261600+).
+
+## 2026-11-16 — R32 (3b10544) results
+- Long sets, R30 -> R32, caller arm (pack arm in brackets), newly exact / lost: lr2n +3 (2) / 0 (R31 had lost 17); lr2o +44 (46) / 0 (R31 lost 4); lrx +18 (17) / 0; lrxs +1 / 0; lrfd 0 / 0 (R31's CANVAS_RFC1/SCA27B changes are gone).
+- PureTarget ok .88, unchanged. HG002 HiFi 45/47 at pad 5 and 46/47 at pad 15, unchanged. HG002 ONT still 44/47 and 45/47, with 1 false het (HFG_HOXA13-II); WS-LR-5 is working on it.
+- Verdict: the restored slip centre fixes R31's lr2n regression. R32 is the best long-read rung so far. The next long run takes WS-LR-4 + WS-LR-5.
+
+## 2026-11-16 — HG002 ONT false het was a harness artefact
+- The sim harness cut the HG002 ONT loci BAM with one `samtools view` over overlapping ±10 kb windows without `-M`, so 134/5496 records were repeated (HOXA13-I/II/III among them). The HOXA13-II "minority" was one flank-misanchored read written 3x. PureTarget, HiFi HG002 and twin-real were not affected. The harness now uses `-M`.
+- Re-run on the clean BAM, pad 5: R20, R30 and R32 HiFi and ONT are all 45/47, with 0 false hets. Pad 15: all six runs are 46/47 exact and 47/47 within 1. R32 is now clean on real data.
+- ws-lr-5 (f251d6f): the long-read genotyper drops repeated identical records (name, flag, start). This is kept as robustness for real data that arrives this way. It is in review.
+
+## 2026-11-16 — WS-LR-5 merged (1b02094, d7f714e)
+- The long-read genotyper drops repeated identical records (qname, flag, pos0) before the depth cap, and scales flank_depth by the kept share. Long-read amplicon/Cas9 calls go through genotype_long_locus too, so they also get this. Short reads are untouched.
+- Review: ship. Finding 1 (every locus copied its reads even when clean) is fixed in d7f714e: duplicates are found first, and clean loci copy nothing.
+- Gates: HOXA13-II is 12/12 (36/36 bp) on both the 3x and the clean slice. runlr 9/10. lr2o_vl, lrx, PureTarget and hg002_slices VCFs identical; short fullrun byte-identical (agent run on f251d6f). check.sh full passes.
+
+## 2026-11-16 — R33 (d7f714e: WS-LR-4 + WS-LR-5) results
+- Long sets, R32 -> R33, both arms: lr2n +1 exact / 0 lost (likely ZNF713). lr2o, lrx, lrfd, lrxs: no change.
+- PureTarget ok .88 (59/69 in-band; PacBio in-band .86), unchanged. HG002 pad 5: HiFi 45/47, ONT 45/47, and the old 3x ONT BAM 45/47 with 0 false hets (repeated-record drop works). Pad 15: 46/47 for all, 0 false hets.
+- Verdict: R33 is the best long rung, with no losses vs R32, R30 or R27. Long-read work is done unless new data says otherwise. The open item is gate 1 (short-read intermediate), via WS-2H on the sub-150 band set.
+
+## 2026-11-16 — WS-2H: band hypothesis falsified (no code)
+- Ideal simulated caller (knows the short allele, perfect read classes, Poisson; uses in-repeat counts, spanning-pair inserts, partial overhangs and the absence of enclosing reads) on the fresh band set: 58.3/756 (7.7%) exact, vs C3 at 59/756 (7.8%), with EH at 5-10%. Above read length the size information is not in 2x150 data. Insert sd is ~50 bp native and ~150 bp reseq2, giving ±5-7 CAG units; in-repeat reads are 0.1-3 per allele. No band work.
+- Sub-150 misses (130 slice-arms): 108 have the long allele at 131-150 bp. With no enclosing read the likelihood is flat, and the call sits on the longest partial. v2 got 0 exact, C3 56 (C3's mechanism; above the ideal caller's 0.16-0.36, partly because the sim places truth at 49 units, the top of the flat region).
+- A second mechanism: at <=130 bp, partials reach the far flank with fewer than 10 anchor bp, and flank bases that look like the repeat are counted as repeat, which pushes calls up (SBMA 35/35 -> 35/38-40, ZNF713, FRDA +1-2). Ceiling ~8-12/180. WS-2I (trailing-flank partial signal) is branching from C3 653f92d.
+- Machine load: the oracle at -P 12 x 3.5 GB nearly exhausted RAM. It was stopped; agents are now capped (see memory local-resource-caps).
