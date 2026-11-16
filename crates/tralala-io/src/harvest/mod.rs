@@ -23,7 +23,7 @@ use crate::bam::{BamHeader, BamIndexedReader, BamRecord, BamStreamReader};
 use crate::bgzf::VirtualOffset;
 use crate::error::IoError;
 use crate::fasta::IndexedFasta;
-use crate::harvest::source::IndexedAlignments;
+use crate::harvest::source::{FetchJob, IndexedAlignments, budget_chunks, fetch_jobs_in_order};
 
 pub use bam_convert::{
     SexIndexCounts, bam_record_to_raw, canonical_human_contig_id, infer_sex_from_index,
@@ -306,6 +306,49 @@ pub fn harvest_bam_loci(
     }
 }
 
+/// Fetches every locus span with contigs split into runs of merged intervals, fetched in
+/// parallel ([`fetch_jobs_in_order`]) and assigned in run order. Runs are position-ordered and
+/// a record overlapping two runs starts before the later one's records, so each locus still
+/// sees its records in file order, deduplicated by `seen_per_locus`: equal to one serial fetch
+/// per contig, whatever the run split or thread count.
+fn harvest_locus_spans<R: IndexedAlignments + Send>(
+    readers: (&mut R, &(impl Fn() -> Result<R, IoError> + Sync), usize),
+    loci: &[LocusSpec],
+    effective_tech: TechMode,
+    window_bp: u64,
+) -> Result<Vec<Vec<RawReadRecord>>, IoError> {
+    let spans_by_ref = build_contig_target_spans(readers.0.header(), loci, effective_tech);
+    let threads = u64::try_from(rayon::current_num_threads()).unwrap_or(1);
+    let run_bp = window_bp.div_ceil(threads.max(1));
+    let mut jobs: Vec<FetchJob> = Vec::new();
+    for (&ref_id, spans) in &spans_by_ref {
+        let raw_ivs: Vec<(u64, u64)> = spans.iter().map(|s| (s.start0, s.end)).collect();
+        let merged = coalesce_genomic_intervals(&raw_ivs, REGION_MERGE_GAP_BP);
+        let runs = budget_chunks(&merged, run_bp, |&(s, e)| e.saturating_sub(s));
+        jobs.extend(runs.into_iter().map(|run| (ref_id, run.to_vec())));
+    }
+    let mut locus_reads = vec![Vec::new(); loci.len()];
+    let mut seen_per_locus: Vec<FxHashSet<VirtualOffset>> = vec![FxHashSet::default(); loci.len()];
+    fetch_jobs_in_order(readers, &jobs, window_bp, |ref_id, records| {
+        let Some(spans) = spans_by_ref.get(&ref_id) else {
+            return;
+        };
+        for rec in records {
+            if rec.duplex_code() == Some(-1) || usize::try_from(rec.ref_id) != Ok(ref_id) {
+                continue;
+            }
+            let _ = assign_record_to_overlapping_spans(
+                rec,
+                spans,
+                loci,
+                &mut seen_per_locus,
+                &mut locus_reads,
+            );
+        }
+    })?;
+    Ok(locus_reads)
+}
+
 fn harvest_indexed_bam<R: IndexedAlignments + Send>(
     bam_path: &Path,
     (reader, open_sibling, max_readers): (&mut R, &(impl Fn() -> Result<R, IoError> + Sync), usize),
@@ -323,30 +366,12 @@ fn harvest_indexed_bam<R: IndexedAlignments + Send>(
         .sample_name()
         .map_or_else(|| fallback_stem_name(bam_path), str::to_owned);
     let sex_counts = reader.index_sex_counts();
-    let spans_by_ref = build_contig_target_spans(reader.header(), &loci, effective_tech);
-    let mut locus_reads = vec![Vec::new(); loci.len()];
-    let mut seen_per_locus: Vec<FxHashSet<VirtualOffset>> = vec![FxHashSet::default(); loci.len()];
-
-    for (&ref_id, spans) in &spans_by_ref {
-        let raw_ivs: Vec<(u64, u64)> = spans.iter().map(|s| (s.start0, s.end)).collect();
-        let merged = coalesce_genomic_intervals(&raw_ivs, REGION_MERGE_GAP_BP);
-        if merged.is_empty() {
-            continue;
-        }
-        let fetched = reader.fetch_intervals_by_id(ref_id, &merged)?;
-        for rec in &fetched {
-            if rec.duplex_code() == Some(-1) || usize::try_from(rec.ref_id) != Ok(ref_id) {
-                continue;
-            }
-            let _ = assign_record_to_overlapping_spans(
-                rec,
-                spans,
-                &loci,
-                &mut seen_per_locus,
-                &mut locus_reads,
-            );
-        }
-    }
+    let mut locus_reads = harvest_locus_spans(
+        (&mut *reader, open_sibling, max_readers),
+        &loci,
+        effective_tech,
+        window_bp,
+    )?;
 
     // A long read spans the whole repeat, so bwa's in-repeat pair scatter does not arise; a
     // short-flank long amplicon of an expansion parks on a long-read tract instead.
@@ -430,3 +455,7 @@ pub fn harvest_fastq_loci(
         irr_sinks_used: false,
     })
 }
+
+#[cfg(test)]
+#[path = "locus_fetch_tests.rs"]
+mod locus_fetch_tests;

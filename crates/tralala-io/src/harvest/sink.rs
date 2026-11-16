@@ -12,8 +12,7 @@ use tralala_core::seq::{canonical_motif, for_each_canonical_kmer, revcomp_bytes}
 use crate::bam::BamRecord;
 use crate::error::IoError;
 use crate::harvest::bam_convert::bam_record_to_raw;
-use crate::harvest::source::IndexedAlignments;
-use rayon::prelude::*;
+use crate::harvest::source::{FetchJob, IndexedAlignments, fetch_jobs_in_order};
 
 const SINK_WINDOW_PAD_BP: u64 = 1_000;
 const COALESCE_GAP_BP: u64 = 2_048;
@@ -551,63 +550,24 @@ impl<'a> SinkSweepState<'a> {
     }
 }
 
-type SinkJob = (usize, Vec<(u64, u64)>);
-
-/// Consecutive runs of `jobs` whose summed merged-interval span stays within `budget_bp`
-/// (a contig over budget gets a window to itself).
-fn budget_windows(jobs: &[SinkJob], budget_bp: u64) -> Vec<&[SinkJob]> {
-    let mut windows = Vec::new();
-    let (mut start, mut span) = (0_usize, 0_u64);
-    for (i, (_, merged)) in jobs.iter().enumerate() {
-        let len: u64 = merged.iter().map(|&(s, e)| e.saturating_sub(s)).sum();
-        if i > start && span.saturating_add(len) > budget_bp {
-            windows.extend(jobs.get(start..i));
-            (start, span) = (i, 0);
-        }
-        span = span.saturating_add(len);
-    }
-    windows.extend(jobs.get(start..).filter(|w| !w.is_empty()));
-    windows
-}
-
-/// Fetches each sink contig's records with up to one reader per `rayon` worker (`reader` plus
-/// at most `max_readers - 1` from `open_sibling`; one that fails to open just means fewer),
-/// in windows of at most `window_bp` merged span, and ingests them strictly in contig order:
-/// output equals the serial sweep, and each window's records are freed as they are ingested.
+/// Fetches each sink contig's records in parallel ([`fetch_jobs_in_order`]) and ingests them
+/// strictly in contig order: output equals the serial sweep.
 fn sweep_sink_contigs<R: IndexedAlignments + Send>(
-    (reader, open_sibling, max_readers): (&mut R, &(impl Fn() -> Result<R, IoError> + Sync), usize),
+    readers: (&mut R, &(impl Fn() -> Result<R, IoError> + Sync), usize),
     window_bp: u64,
     plan: &RescuePlan,
     state: &mut SinkSweepState<'_>,
     locus_reads: &mut [Vec<RawReadRecord>],
 ) -> Result<(), IoError> {
-    let jobs: Vec<SinkJob> = plan
+    let jobs: Vec<FetchJob> = plan
         .sink_intervals
         .iter()
         .map(|(&id, ivs)| (id, coalesce_genomic_intervals(ivs, COALESCE_GAP_BP)))
         .filter(|(_, merged)| !merged.is_empty())
         .collect();
-    let windows = budget_windows(&jobs, window_bp);
-    let widest = windows.iter().map(|w| w.len()).max().unwrap_or(0);
-    let wanted = rayon::current_num_threads().min(max_readers).min(widest);
-    let mut siblings: Vec<R> = (1..wanted).map_while(|_| open_sibling().ok()).collect();
-    let mut pool: Vec<&mut R> = std::iter::once(reader).chain(&mut siblings).collect();
-    for window in windows {
-        let shard = window.len().div_ceil(pool.len());
-        let fetched = pool
-            .par_iter_mut()
-            .zip(window.par_chunks(shard))
-            .map(|(r, part)| {
-                part.iter()
-                    .map(|(id, merged)| r.fetch_intervals_by_id(*id, merged))
-                    .collect::<Result<Vec<_>, IoError>>()
-            })
-            .collect::<Result<Vec<_>, IoError>>()?;
-        for records in fetched.into_iter().flatten() {
-            state.ingest_batch(&records, plan, locus_reads);
-        }
-    }
-    Ok(())
+    fetch_jobs_in_order(readers, &jobs, window_bp, |_, records| {
+        state.ingest_batch(records, plan, locus_reads);
+    })
 }
 
 /// Executes dynamic mate-guided sink chasing and `EOF` unplaced `IRR` sweep on an indexed `BAM`;
