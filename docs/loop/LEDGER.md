@@ -428,3 +428,9 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
 - Distance to truth vs R34 (closer/further): held-out caller 54/24, pack 68/24; seed10 9/4 and 22/4; sr 37/27 and 52/27. The prime3 caller arm alone is worse (6/9): FAM193B, GLS, THAP11, BCLAF3.
 - Long: 1188/1188 identical to R34; HG002 and PureTarget unchanged. HTT: no status flip anywhere (7 sr_cag_fc moves, 3 closer / 3 further / 1 same).
 - Blockers: NEW false expansion SCA51_THAP11 prime3_dup harsh 29/38 -> 29/45 (unaffected -> affected); unmarked 29/43. Also seed10 DM1 pack 19/36 at one seed. Slices requested (r35_slices). PRTS_ARX caller 12/19 predates WS-2I. sr_q6 changes: 37/42, the baseline for WS-2L.
+
+## 2026-11-16 — WS-LR-6 merged (4ef9811, 52c3f6e, 9af7f2a)
+- DM2 long-read amplicon false negative: expanded reads all align to a degenerate CCTG tract at chr17:81809119-81809788 (MAPQ ~1); the primers leave only ~35 bp of flank. `tralala sinks` now also emits the 8 longest degenerate tracts per motif (>= 150 bp, `long` column; hg19/hg38/t2t; motifs_sha256 unchanged, pure rows identical). Indexed long-read amplicon/Cas9 runs recruit reads parked there only if both read ends carry locus-flank 12-mers. They are re-anchored by sequence, and the kept reads are de-duplicated. Knob `long_off_target_reads`; WGS and short-read output are unchanged by construction.
+- DM2 x0.4/x1/x1.6: 140/2072, 168/5070 (truth 5068), 168/8076. All 7 lrx DM2 slices recover the expansion. Other lrx amplicon cases: calls unchanged; FRDA/SCA27B x1.4/x1.6 gain support.
+- Review fixes: duplex parents skipped; dedup against locus primaries only; haplotag cleared; skipped for explicit wgs/capture; dedup ratio on-target only; bundled-sinks test requires the long tracts in every build.
+- check.sh full passes on the merged integration branch.
