@@ -457,8 +457,9 @@ struct JsonLocusView<'a> {
     str_zyg: Option<&'a str>,
     str_flags: &'a [String],
     low_support: bool,
+    /// True only for a `NoReads` locus (#45); omitted otherwise, so other records are unchanged.
     #[serde(skip_serializing_if = "Option::is_none")]
-    filter: Option<&'static str>,
+    no_reads: Option<bool>,
 }
 
 #[derive(Serialize)]
@@ -519,7 +520,7 @@ pub fn write_json_report_with_sinks<W: Write>(
             str_zyg: c.str_zyg.as_deref(),
             str_flags: &c.str_flags,
             low_support: c.low_support,
-            filter: no_reads_filter(c),
+            no_reads: no_reads_filter(c).map(|_| true),
         });
     }
     let report = JsonSampleReport {

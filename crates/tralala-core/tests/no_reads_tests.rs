@@ -75,7 +75,7 @@ fn assert_no_reads(call: &LocusCall, gt: &str) -> TestResult {
         "{row}"
     );
     assert_eq!(cols[9].split(':').next(), Some(gt), "GT {row}");
-    assert_eq!(loc["filter"], "NoReads", "{loc}");
+    assert_eq!(loc["no_reads"], true, "{loc}");
     assert_eq!(loc["alleles"].as_array().map(Vec::len), Some(0), "{loc}");
     assert!(loc["str_zyg"].is_null(), "{loc}");
     Ok(())
@@ -110,7 +110,7 @@ fn one_spanning_long_read_still_calls() -> TestResult {
         !row.contains("NoReads") && row.split('\t').nth(9).is_some_and(|s| s.starts_with("0/0")),
         "{row}"
     );
-    assert!(loc["filter"].is_null(), "{loc}");
+    assert!(loc["no_reads"].is_null(), "{loc}");
     Ok(())
 }
 
