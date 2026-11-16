@@ -7,7 +7,7 @@ use crate::automaton::{
     decompose_slice_for_branch,
 };
 use crate::catalog::{ClassBranch, CompiledSegment, LocusSpec, SegmentLengthPrior};
-use crate::genotype::branch_calib::calibrate_mixed_unit_branch;
+use crate::genotype::branch_calib::calibrate_branch_offset;
 use crate::genotype::calibrate::SampleProfile;
 use crate::genotype::fragment::ClassifiedFragments;
 use crate::genotype::params::ShortModelParams;
@@ -279,9 +279,7 @@ fn compile_catalog_branch(
         unit_kmers,
         edge_units: edge_units(&branch.segments),
     };
-    if mixed {
-        calibrate_mixed_unit_branch(&mut active, b_idx, frags);
-    }
+    calibrate_branch_offset(&mut active, (b_idx, mixed), (locus.ref_len_bp(), frags, p));
     active
 }
 
