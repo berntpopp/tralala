@@ -315,3 +315,7 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
 - 2026-11-16: R29 (2b4710d, WS-4A) verified: unmarked 0 changes vs R28; marked missed = unmarked (sr_dup caller 20 → 16 = unmarked 16, pack 14 → 10; heldout_sr_dup 15 → 13, 14 → 10); marked-vs-unmarked genotype diffs 407 → 260 of 1048. Gate 1 .775/.820 FAIL as R28. (The sr_cag_fc R28 baseline was never run, so its "0 → 5" is an artifact.)
 - 2026-11-16: C2C (281d560) NOT merged: held-out gate 1 .787 [.700–.875] FAIL (C2B2 was .800); edge3 FMR1/FXN identical to the base (the scope excluded them); edge2 single-segment gains kept (reseq2 1.0× 4.37 → 2.89); harsh FXN 67 / JBS 82 marked. Status flips no worse.
   - → WS-2B per-junction scoping (weights at a junction whose adjacent segment matches the read's motif family).
+- 2026-11-16: WS-2B per-junction scoping (653f92d, candidate). FMR1/FXN were excluded by d363f23 (FMR1 pack body + empty fixed segments; FXN (GAA)n(GAAGGA)n); now weights apply at a junction whose adjacent segment matches the mate's motif family.
+  - Edge single-motif loci = C2B2; 1.0× 2.81 (C2B2 2.60, 2A 4.10); HTT reseq2 within 2A, native +0.6 at 1.2×/1.4× (single-seed ±1).
+  - FRDA/JBS harsh unchanged (65/82). The remaining short pull comes from spanning-pair (−4.8 nats) and expected-count (−5.1) terms, previously masked by 2A's spurious purity-window push.
+  - → WS-2E: profile out a per-locus rate scale (depth calibration) as a nuisance parameter.
