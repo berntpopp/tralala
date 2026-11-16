@@ -442,7 +442,7 @@ mod tests {
         for case in 0..400_u32 {
             let p = 1 + usize::try_from(rng.below(60)).unwrap_or(0);
             let motif: Vec<u8> = (0..p)
-                .map(|_| b"ACGT"[usize::try_from(rng.below(4)).unwrap_or(0)])
+                .map(|_| alphabet[usize::try_from(rng.below(9)).unwrap_or(0)])
                 .collect();
             let len = 20 + usize::try_from(rng.below(160)).unwrap_or(0);
             let seq: Vec<u8> = if case % 2 == 0 {
