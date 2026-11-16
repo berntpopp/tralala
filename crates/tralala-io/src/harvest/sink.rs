@@ -1,7 +1,7 @@
 //! Dynamic mate-guided sink harvesting, mate rescue, and `EOF` unplaced `IRR` collection (`Opus C5, M5`).
 
 use crate::harvest::ref_sinks::SinkTract;
-use crate::harvest::sink_profile::TractTally;
+use crate::harvest::sink_profile::{TractTally, WindowOrigin, WindowTally};
 use std::collections::{BTreeMap, BTreeSet};
 
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -354,6 +354,8 @@ struct RescuePlan {
     wanted_by_qname: FxHashMap<Vec<u8>, Vec<WantedTarget>>,
     local_paired_qnames: FxHashSet<Vec<u8>>,
     sink_intervals: BTreeMap<usize, Vec<(u64, u64)>>,
+    /// Why each `sink_intervals` entry was planned (same order), for the `TRL_DBG` profile.
+    sink_origins: BTreeMap<usize, Vec<WindowOrigin>>,
     expected_irr_mates: usize,
 }
 
@@ -433,6 +435,8 @@ fn collect_locus_missing_mates(
                 m_pos.saturating_sub(SINK_WINDOW_PAD_BP),
                 m_pos.saturating_add(SINK_WINDOW_PAD_BP),
             ));
+            let origin = WindowOrigin::Mate(loc_idx);
+            plan.sink_origins.entry(m_ref).or_default().push(origin);
             windows += 1;
         }
     }
@@ -457,9 +461,10 @@ fn add_reference_sinks(
                 .map(|e| e.canon_motif.as_slice()),
         )
         .collect();
-    for t in sinks
+    for (i, t) in sinks
         .iter()
-        .filter(|t| !t.long_read && wanted.contains(t.motif.as_slice()))
+        .enumerate()
+        .filter(|(_, t)| !t.long_read && wanted.contains(t.motif.as_slice()))
     {
         // FASTA (`1`) and BAM (`chr1`) naming may differ, as for the loci themselves.
         if let Some(id) = crate::harvest::bam_convert::resolve_bam_contig_id(header, &t.chrom) {
@@ -467,6 +472,10 @@ fn add_reference_sinks(
                 t.start0.saturating_sub(SINK_WINDOW_PAD_BP),
                 t.end.saturating_add(SINK_WINDOW_PAD_BP),
             ));
+            plan.sink_origins
+                .entry(id)
+                .or_default()
+                .push(WindowOrigin::Sink(i));
         }
     }
 }
@@ -482,18 +491,20 @@ struct SinkSweepState<'a> {
 
 impl<'a> SinkSweepState<'a> {
     /// Scores `recs` in parallel (`rayon`), then ingests them in order: thread-count invariant.
+    /// `on_used` sees each record and whether the sweep used it (profile only).
     fn ingest_batch(
         &mut self,
         recs: &[BamRecord],
         plan: &RescuePlan,
         locus_reads: &mut [Vec<RawReadRecord>],
+        mut on_used: impl FnMut(&BamRecord, bool),
     ) {
         // A locally paired qname never reaches the tracker (`ingest_bam_record`), so its purity
         // would go unused.
         let local = |r: &BamRecord| plan.local_paired_qnames.contains(r.qname.as_slice());
         let purs = irr_read_purities(recs, self.motif_table, local);
         for (rec, pur) in recs.iter().zip(purs) {
-            self.ingest_bam_record(rec, pur, plan, locus_reads);
+            on_used(rec, self.ingest_bam_record(rec, pur, plan, locus_reads));
         }
     }
 
@@ -503,20 +514,21 @@ impl<'a> SinkSweepState<'a> {
         pur: Option<(&'a [u8], f64)>,
         plan: &RescuePlan,
         locus_reads: &mut [Vec<RawReadRecord>],
-    ) {
+    ) -> bool {
         if (rec.flag & (0x100 | 0x200 | 0x800)) != 0 || rec.duplex_code() == Some(-1) {
-            return;
+            return false;
         }
         let mate_bit = rec.flag & 0xC0;
         if let Some(targets) = plan.wanted_by_qname.get(rec.qname.as_slice())
             && self.try_rescue_wanted_mate(rec, mate_bit, targets, locus_reads)
         {
-            return;
+            return true;
         }
         if plan.local_paired_qnames.contains(rec.qname.as_slice()) {
-            return;
+            return false;
         }
         self.irr_tracker.ingest_bam_record(rec, pur);
+        pur.is_some_and(|(_, p)| p >= PURE_IRR_MIN_PURITY)
     }
 
     fn try_rescue_wanted_mate(
@@ -564,21 +576,31 @@ fn sweep_sink_contigs<R: IndexedAlignments + Send>(
     window_bp: u64,
     plan: &RescuePlan,
     state: &mut SinkSweepState<'_>,
-    (locus_reads, sinks): (&mut [Vec<RawReadRecord>], &[SinkTract]),
+    (loci, locus_reads, sinks): (&[LocusSpec], &mut [Vec<RawReadRecord>], &[SinkTract]),
 ) -> Result<(), IoError> {
     let merged = plan
         .sink_intervals
         .iter()
         .map(|(&id, ivs)| (id, coalesce_genomic_intervals(ivs, COALESCE_GAP_BP)));
     let jobs = contig_runs(merged, window_bp);
-    let mut tally = TractTally::new(sinks, readers.0.header(), SINK_WINDOW_PAD_BP);
+    let header = readers.0.header();
+    let mut tally = TractTally::new(sinks, header, SINK_WINDOW_PAD_BP);
+    let (ivs, why) = (&plan.sink_intervals, &plan.sink_origins);
+    let mut wins = WindowTally::new(ivs, why, COALESCE_GAP_BP, header);
     let done = fetch_jobs_in_order(readers, &jobs, window_bp, |ref_id, records| {
         if let Some(t) = tally.as_mut() {
             t.add(ref_id, records);
         }
-        state.ingest_batch(records, plan, locus_reads);
+        state.ingest_batch(records, plan, locus_reads, |rec, used| {
+            if let Some(w) = wins.as_mut() {
+                w.add(ref_id, rec, used);
+            }
+        });
     });
     tally.iter().for_each(TractTally::log);
+    if let Some(w) = &wins {
+        w.log(loci, sinks);
+    }
     done
 }
 
@@ -617,7 +639,7 @@ pub(crate) fn rescue_mates_and_harvest_sinks<R: IndexedAlignments + Send>(
         window_bp,
         &plan,
         &mut state,
-        (&mut *locus_reads, sinks),
+        (loci, &mut *locus_reads, sinks),
     )?;
     tralala_core::phase::mark("sink sweep");
 
@@ -630,13 +652,13 @@ pub(crate) fn rescue_mates_and_harvest_sinks<R: IndexedAlignments + Send>(
             bases += rec.seq.len();
             batch.push(rec.clone());
             if batch.len() == UNPLACED_BATCH || bases >= UNPLACED_BATCH_BASES {
-                state.ingest_batch(&batch, &plan, locus_reads);
+                state.ingest_batch(&batch, &plan, locus_reads, |_, _| ());
                 batch.clear();
                 bases = 0;
             }
             Ok(())
         })?;
-        state.ingest_batch(&batch, &plan, locus_reads);
+        state.ingest_batch(&batch, &plan, locus_reads, |_, _| ());
     }
 
     tralala_core::phase::mark("unplaced tail");
