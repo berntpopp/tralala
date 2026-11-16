@@ -373,3 +373,8 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
 - The sim harness cut the HG002 ONT loci BAM with one `samtools view` over overlapping ±10 kb windows without `-M`, so 134/5496 records were repeated (HOXA13-I/II/III among them). The HOXA13-II "minority" was one flank-misanchored read written 3x. PureTarget, HiFi HG002 and twin-real were not affected. The harness now uses `-M`.
 - Re-run on the clean BAM, pad 5: R20, R30 and R32 HiFi and ONT are all 45/47, with 0 false hets. Pad 15: all six runs are 46/47 exact and 47/47 within 1. R32 is now clean on real data.
 - ws-lr-5 (f251d6f): the long-read genotyper drops repeated identical records (name, flag, start). This is kept as robustness for real data that arrives this way. It is in review.
+
+## 2026-11-16 — WS-LR-5 merged (1b02094, d7f714e)
+- The long-read genotyper drops repeated identical records (qname, flag, pos0) before the depth cap, and scales flank_depth by the kept share. Long-read amplicon/Cas9 calls go through genotype_long_locus too, so they also get this. Short reads are untouched.
+- Review: ship. Finding 1 (every locus copied its reads even when clean) is fixed in d7f714e: duplicates are found first, and clean loci copy nothing.
+- Gates: HOXA13-II is 12/12 (36/36 bp) on both the 3x and the clean slice. runlr 9/10. lr2o_vl, lrx, PureTarget and hg002_slices VCFs identical; short fullrun byte-identical (agent run on f251d6f). check.sh full passes.
