@@ -17,7 +17,7 @@ use tralala_core::vcf::{write_json_report_with_sinks, write_tsv_report, write_vc
 use tralala_io::fasta::IndexedFasta;
 use tralala_io::harvest::{
     HarvestedDataset, SinkTract, harvest_bam_loci, harvest_fastq_loci, profile_bam_file,
-    ref_sinks::{find_pure_tracts, keep_longest_per_motif, write_sink_bed},
+    ref_sinks::{find_period_tracts, find_pure_tracts, keep_longest_per_motif, write_sink_bed},
     resolve_locus_and_context, write_profile_tsv,
 };
 
@@ -334,7 +334,7 @@ fn run_call<W: Write>(args: &CallArgs, stdout_sink: &mut W) -> Result<(), String
     let calls = genotype_dataset_parallel(&ds, &cfg, args.threads)?;
     let sinks_label = harvested_label(
         sinks_label,
-        sinks.len(),
+        sinks.iter().filter(|t| !t.long_read).count(),
         ds.irr_sinks_used,
         effective_tech.is_long_read(),
     );
@@ -417,28 +417,41 @@ fn run_sinks<W: Write>(args: &SinksArgs, stdout_sink: &mut W) -> Result<(), Stri
     let wanted = catalogue_motifs(&loci);
     let fasta = IndexedFasta::open(&args.reference)
         .map_err(|e| format!("failed opening FASTA '{}': {e}", args.reference.display()))?;
-    let mut tracts = Vec::new();
+    let (mut tracts, mut long_tracts) = (Vec::new(), Vec::new());
     for chrom in fasta.contig_names() {
         let len = fasta.contig_len(chrom).unwrap_or(0);
         let seq = fasta
             .fetch_slice(chrom, 0, len)
             .map_err(|e| format!("FASTA fetch {chrom}: {e}"))?;
+        let to_tract = |long_read| {
+            move |(start0, end, motif)| SinkTract {
+                chrom: chrom.clone(),
+                start0,
+                end,
+                motif,
+                long_read,
+            }
+        };
         tracts.extend(
             find_pure_tracts(&seq, &wanted, args.min_bp)
                 .into_iter()
-                .map(|(s, e, m)| SinkTract {
-                    chrom: chrom.clone(),
-                    start0: s,
-                    end: e,
-                    motif: m,
-                }),
+                .map(to_tract(false)),
+        );
+        long_tracts.extend(
+            find_period_tracts(&seq, &wanted, args.long_min_bp)
+                .into_iter()
+                .map(to_tract(true)),
         );
     }
     let motifs: Vec<_> = wanted.iter().map(|m| String::from_utf8_lossy(m)).collect();
     let bed = format!(
-        "#motifs\t{}\n{}",
+        "#motifs\t{}\n{}{}",
         motifs.join(","),
-        write_sink_bed(&keep_longest_per_motif(tracts, args.max_per_motif))
+        write_sink_bed(&keep_longest_per_motif(tracts, args.max_per_motif)),
+        write_sink_bed(&keep_longest_per_motif(
+            long_tracts,
+            args.long_max_per_motif
+        ))
     );
     match &args.out {
         Some(p) => fs::write(p, bed).map_err(|e| format!("failed writing '{}': {e}", p.display())),

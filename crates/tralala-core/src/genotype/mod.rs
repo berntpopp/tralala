@@ -23,6 +23,7 @@ mod split;
 pub mod types;
 mod unit_kmers;
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 use rayon::prelude::*;
@@ -63,12 +64,26 @@ struct ShortPrep {
     thin_ratio: f64,
 }
 
+/// `reads` without the off-target ones, which only the amplicon/Cas9 long-read model may use.
+fn on_target_reads(reads: &[RawReadRecord]) -> Cow<'_, [RawReadRecord]> {
+    if reads.iter().any(|r| r.off_target) {
+        Cow::Owned(reads.iter().filter(|r| !r.off_target).cloned().collect())
+    } else {
+        Cow::Borrowed(reads)
+    }
+}
+
 fn genotype_locus_internal(
-    inp: LocusHarvestInput<'_>,
+    all: LocusHarvestInput<'_>,
     cfg: &GenotypeConfig,
     alloc: &AllocatedIrrEvidence,
     prep: Option<ShortPrep>,
 ) -> LocusCall {
+    let on_target = on_target_reads(all.reads);
+    let inp = LocusHarvestInput {
+        reads: &on_target,
+        ..all
+    };
     let ploidy = inp.locus.ploidy_for_sex(cfg.sex);
     let (profile, pre) = match prep {
         Some(p) => (p.profile, Some((p.frags, p.thin_ratio))),
@@ -87,6 +102,13 @@ fn genotype_locus_internal(
     };
 
     if matches!(profile.assay, AssayMode::Amplicon | AssayMode::Cas9) {
+        if profile.tech.is_long_read() && cfg.short_model.long_off_target_reads {
+            let all_job = LocusJob {
+                reads: all.reads,
+                ..job
+            };
+            return genotype_amplicon_locus(&all_job, &profile);
+        }
         return genotype_amplicon_locus(&job, &profile);
     }
     if profile.tech.is_long_read() {
@@ -172,7 +194,8 @@ fn initial_locus_motif_weights(
 ) -> (BTreeMap<Vec<u8>, f64>, LocalPairs, f64, Option<ShortPrep>) {
     let mut weights = BTreeMap::new();
     let ploidy = inp.locus.ploidy_for_sex(cfg.sex);
-    let profile = SampleProfile::calibrate(inp.reads, inp.locus, inp.ref_ctx, ploidy, cfg);
+    let on_target = on_target_reads(inp.reads);
+    let profile = SampleProfile::calibrate(&on_target, inp.locus, inp.ref_ctx, ploidy, cfg);
     // Amplicon/Cas9 pairs stay with that locus: lent to the pool, a same-motif neighbour with one
     // stray anchored IRR would take a full mutation's pairs (the amplicon model never uses them).
     if profile.tech.is_long_read() || matches!(profile.assay, AssayMode::Amplicon | AssayMode::Cas9)

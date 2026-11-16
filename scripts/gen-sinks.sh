@@ -13,6 +13,8 @@ BUILD="$1"
 FASTA="$2"
 MIN_BP=30
 MAX_PER_MOTIF=32
+LONG_MIN_BP=150
+LONG_MAX_PER_MOTIF=8
 OUT="crates/tralala-cli/resources/sinks/${BUILD}.bed"
 if [[ -n "${TRALALA_BIN:-}" ]]; then
     BIN=("${TRALALA_BIN}")
@@ -23,11 +25,12 @@ fi
 tmp="$(mktemp)"
 trap 'rm -f "${tmp}"' EXIT
 "${BIN[@]}" sinks -f "${FASTA}" -p packs -b "${BUILD}" \
-    --min-bp "${MIN_BP}" --max-per-motif "${MAX_PER_MOTIF}" -o "${tmp}"
+    --min-bp "${MIN_BP}" --max-per-motif "${MAX_PER_MOTIF}" \
+    --long-min-bp "${LONG_MIN_BP}" --long-max-per-motif "${LONG_MAX_PER_MOTIF}" -o "${tmp}"
 motifs_sha="$(sed -n 's/^#motifs\t//p' "${tmp}" | tr , '\n' | sha256sum | cut -c1-64)"
 {
-    printf '# tralala sinks -f %s -p packs -b %s --min-bp %s --max-per-motif %s' \
-        "$(basename "${FASTA}")" "${BUILD}" "${MIN_BP}" "${MAX_PER_MOTIF}"
+    printf '# tralala sinks -f %s -p packs -b %s --min-bp %s --max-per-motif %s --long-min-bp %s --long-max-per-motif %s' \
+        "$(basename "${FASTA}")" "${BUILD}" "${MIN_BP}" "${MAX_PER_MOTIF}" "${LONG_MIN_BP}" "${LONG_MAX_PER_MOTIF}"
     printf ' | %s | motifs_sha256=%s | sim=%s\n' "$("${BIN[@]}" --version)" \
         "${motifs_sha}" "$(sed -n 2p packs/SOURCE)"
     # hg19 FASTAs mix b37 MT (rCRS) and UCSC chrM (NC_001807) coordinates: no mitochondrial tracts.

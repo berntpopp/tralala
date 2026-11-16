@@ -148,6 +148,9 @@ pub struct RawReadRecord {
     pub trail_soft_clip: u32,
     /// Compact `BAM` `CIGAR` words `(len << 4) | op_code` for coordinate projection & flank pileup.
     pub cigar_ops: Vec<u32>,
+    /// Harvested from an off-target tract of the locus motif and unplaced (`ref_id`/`pos0` `-1`,
+    /// no `CIGAR`): only its own sequence places it, and only amplicon/Cas9 long reads use it.
+    pub off_target: bool,
 }
 
 impl RawReadRecord {
