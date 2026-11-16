@@ -49,7 +49,7 @@ mod tests {
 
     #[test]
     fn links_core_version_and_wraps_core_error() {
-        assert_eq!(core_version(), "0.1.0");
+        assert_eq!(core_version(), "0.2.0");
         let err = IoError::from(CoreError::InvalidSequence("bad".to_owned()));
         assert!(err.to_string().contains("invalid"));
     }

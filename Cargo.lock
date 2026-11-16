@@ -582,7 +582,7 @@ dependencies = [
 
 [[package]]
 name = "tralala-cli"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "lexopt",
  "rayon",
@@ -592,7 +592,7 @@ dependencies = [
 
 [[package]]
 name = "tralala-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "rayon",
  "rustc-hash",
@@ -603,7 +603,7 @@ dependencies = [
 
 [[package]]
 name = "tralala-io"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "flate2",
  "noodles-bam",
