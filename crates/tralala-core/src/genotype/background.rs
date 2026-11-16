@@ -180,8 +180,8 @@ mod tests {
         Ok(())
     }
 
-    /// Locus 5000-5030 in window 0-10000: a clean `MAPQ` >= 1 read placed off the window is the
-    /// copy's evidence; a tie (`MAPQ` 0), a clipped or long-indel alignment, a read in the window
+    /// Locus 5000-5030 in window 0-10000: a clean `MAPQ` >= 5 read placed off the window is the
+    /// copy's evidence; a near tie (`MAPQ` < 5), a clipped or long-indel alignment, a read in the window
     /// and a repeat-pure read are kept.
     #[test]
     fn placed_elsewhere_rules() -> Result<(), String> {
@@ -209,8 +209,8 @@ mod tests {
         far.cigar_ops = vec![60 << 4, (9 << 4) | 1, 81 << 4];
         assert!(!f(&far), "a 9 bp insertion");
         far.cigar_ops = vec![150 << 4];
-        far.mapq = 0;
-        assert!(!f(&far), "MAPQ 0 ties the locus");
+        far.mapq = 4;
+        assert!(!f(&far), "MAPQ 4 nearly ties the locus");
         Ok(())
     }
 }
