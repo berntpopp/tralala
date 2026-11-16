@@ -175,6 +175,13 @@ impl BamIndexedReader {
         &self.index
     }
 
+    /// Shared handle to the parsed index, so sibling readers of the same file can be opened
+    /// with [`Self::from_parts`] without re-parsing it.
+    #[must_use]
+    pub fn index_arc(&self) -> Arc<BamIndex> {
+        Arc::clone(&self.index)
+    }
+
     /// Fetches all records overlapping `[start0, end)` on `chrom`, deduplicated and sorted
     /// deterministically by record start [`VirtualOffset`] (`Opus I9`).
     pub fn fetch_region(

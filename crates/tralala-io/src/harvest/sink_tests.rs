@@ -214,11 +214,16 @@ fn unplaced_sweep_is_thread_count_invariant() {
             .num_threads(threads)
             .build()
             .unwrap();
-        let sinks = (&[][..], usize::MAX);
+        let sinks = (&[][..], usize::MAX, u64::MAX);
         let open =
             || -> Result<UnplacedReader, IoError> { Err(IoError::MissingContig(String::new())) };
         pool.install(|| {
-            rescue_mates_and_harvest_sinks((&mut reader, &open), &loci, &mut reads, sinks)
+            rescue_mates_and_harvest_sinks(
+                (&mut reader, &open, usize::MAX),
+                &loci,
+                &mut reads,
+                sinks,
+            )
         })
         .unwrap()
     };
@@ -319,7 +324,7 @@ fn concurrent_sink_fetch_is_thread_count_invariant() {
                c0\t5000\t5030\tID=B;MOTIFS=GGGGCC;STRUC=(GGGGCC)n\n";
     let loci = tralala_core::catalog::parse_trgt_catalog(cat).unwrap();
     let (anchors, base) = placed_fixture();
-    let run = |threads: usize| {
+    let run = |threads: usize, window_bp: u64| {
         let opened = std::sync::atomic::AtomicUsize::new(0);
         let open = || {
             opened.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -330,22 +335,34 @@ fn concurrent_sink_fetch_is_thread_count_invariant() {
             .num_threads(threads)
             .build()
             .unwrap();
-        let sinks = (&[][..], usize::MAX);
+        let sinks = (&[][..], usize::MAX, window_bp);
         let irr = pool
             .install(|| {
-                rescue_mates_and_harvest_sinks((&mut reader, &open), &loci, &mut reads, sinks)
+                rescue_mates_and_harvest_sinks(
+                    (&mut reader, &open, usize::MAX),
+                    &loci,
+                    &mut reads,
+                    sinks,
+                )
             })
             .unwrap();
-        assert_eq!(opened.into_inner(), threads - 1);
+        // Each of the 11 mate contigs spans 2 kb: an 8 kb window holds 4, a 1 bp window 1.
+        let widest = match window_bp {
+            1 => 1,
+            8_000 => 4,
+            _ => 11,
+        };
+        assert_eq!(opened.into_inner(), threads.min(widest) - 1);
         (irr, reads)
     };
-    let one = run(1);
+    let one = run(1, u64::MAX);
     assert!(
         one.0.counts_by_motif.values().sum::<u32>() > 20,
         "{:?}",
         one.0
     );
     assert!(one.1[0].len() > 400 + 300, "{}", one.1[0].len());
-    assert_eq!(one, run(4));
-    assert_eq!(one, run(7));
+    for (threads, window_bp) in [(4, u64::MAX), (7, u64::MAX), (3, 8_000), (7, 8_000), (7, 1)] {
+        assert_eq!(one, run(threads, window_bp), "{threads} {window_bp}");
+    }
 }

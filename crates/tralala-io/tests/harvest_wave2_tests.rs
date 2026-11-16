@@ -22,7 +22,7 @@ use tralala_io::harvest::{
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 /// No reference sinks, no mate-rescue window cap.
-const NO_SINKS: (&[SinkTract], usize) = (&[], usize::MAX);
+const NO_SINKS: (&[SinkTract], usize, u64) = (&[], usize::MAX, u64::MAX);
 type RecPairVec = Vec<(BamRecord, Vec<u8>)>;
 
 fn synth_flank(len: usize, seed: u64) -> Vec<u8> {

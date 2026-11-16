@@ -98,6 +98,7 @@ impl Default for ShortModelParams {
             background_margin_bp: 200,
             max_short_templates: 2_000,
             max_rescue_windows_per_locus: 2_000,
+            sink_fetch_window_bp: 500_000,
             elsewhere_min_mapq: 5,
             elsewhere_max_clip_bp: 10,
             elsewhere_max_indel_bp: 2,
