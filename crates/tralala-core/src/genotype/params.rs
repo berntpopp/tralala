@@ -321,9 +321,10 @@ pub struct ShortModelParams {
     /// the flank are the same in every read, junk's are not.
     pub edge_insert_key_bp: usize,
     /// Far-flank log-likelihood ratio a flank piece shorter than `min_anchor_bp` at a read end
-    /// needs to anchor an enclosing read (`6.9`, 1000:1 flank over repeat, by its bases); weaker
-    /// pieces (a 5 bp chance match in a Q2 tail, OPMD prime3 harsh 3.8) make the read a partial
-    /// whose far flank is weighed, while clean 5 bp HTT anchors (10.1) stay.
+    /// needs to anchor an enclosing read (`6.9`, 1000:1 flank over repeat continuation). The
+    /// flank sequence decides as much as quality: a piece the repeat explains too (`GGGGC` after
+    /// OPMD's `GCG` tract: 4.7 at Q37, 3.8 in its Q2 tail) makes the read a partial whose far
+    /// flank is weighed; HTT's 5 bp right flank start at Q37 scores 10.1 and anchors.
     pub short_anchor_min_llr: f64,
     /// Longest indel a partial's far-flank overhang may carry against the flank (`15`, five
     /// trinucleotide units; one indel per overhang): flanking microsatellites stutter, and a
@@ -503,8 +504,13 @@ impl ShortModelParams {
 
     /// Inverted bounds and zero counts or steps, each with its rule text.
     /// WS-2K chance-edge knobs the cut cannot use.
-    fn edge_chance_rules(&self) -> [(&'static str, bool); 4] {
+    fn edge_chance_rules(&self) -> [(&'static str, bool); 6] {
         [
+            ("edge_chance_min_llr >= 0", self.edge_chance_min_llr >= 0.0),
+            (
+                "short_anchor_min_llr >= 0",
+                self.short_anchor_min_llr >= 0.0,
+            ),
             ("far_flank_indel_llr >= 0", self.far_flank_indel_llr >= 0.0),
             ("edge_insert_key_bp > 0", self.edge_insert_key_bp > 0),
             (

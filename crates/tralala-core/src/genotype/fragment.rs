@@ -24,7 +24,7 @@ use crate::genotype::unit_kmers::{UnitKmers, locus_has_multi_or_long_units};
 use crate::genotype::weak_anchor::{irr_mate_bam_plus, irr_mate_end_llrs};
 use crate::num::{f64_to_u32_clamped, stride_keep, u32_to_f64, usize_to_f64};
 pub(super) use partial::try_flanking_partial;
-use partial::{push_enclosing, settle_edge_cuts};
+use partial::{Demoted, push_enclosing, settle_edge_cuts};
 
 /// Enclosing short-read fragment spanning both 5' and 3' flanks.
 #[derive(Debug, Clone)]
@@ -277,7 +277,10 @@ fn classify_single_record(
         && le <= rs
     {
         let mol = molecule_key(&[read]);
-        push_enclosing(sink, (&hit, (le, rs)), (read.mapq, None, mol), env, scratch);
+        let demoted = push_enclosing(sink, (&hit, (le, rs)), (read.mapq, None, mol), env, scratch);
+        sink.frags
+            .flanking_partials
+            .extend(demoted.and_then(|d| d.0));
         return;
     }
     if let Some(fp) = try_flanking_partial(read, &hit, read.mapq, env, scratch) {
@@ -347,7 +350,10 @@ fn try_merged_pair(
         && !(le <= ov_in_plus_beg && ov_in_plus_end <= rs)
     {
         let mol = molecule_key(&[r1, r2]);
-        push_enclosing(sink, (&hit, (le, rs)), (syn.mapq, None, mol), env, scratch);
+        let demoted = push_enclosing(sink, (&hit, (le, rs)), (syn.mapq, None, mol), env, scratch);
+        sink.frags
+            .flanking_partials
+            .extend(demoted.and_then(|d| d.0));
         return true;
     }
     false
@@ -417,6 +423,29 @@ fn try_pair_spanning(
     })
 }
 
+/// The first mate that encloses the repeat is pushed (`None`). A mate demoted by a weak end
+/// piece does not end the pair: the other mate, the spanning and `IRR` classes come first, and
+/// its partial (`Some`) competes with the mates' own.
+fn enclose_pair(
+    (r1, r2): (&RawReadRecord, &RawReadRecord),
+    (h1, h2): (&ReadAnchorHit, &ReadAnchorHit),
+    (mapq, span): (u8, Option<i64>),
+    (env, scratch): (&ClassifyEnv<'_>, &mut DecompScratch),
+    sink: &mut ClassifySink,
+) -> Option<Demoted> {
+    let mut demoted = None;
+    for h in [h1, h2] {
+        if let (Some(le), Some(rs)) = (h.left_end, h.right_start)
+            && le <= rs
+        {
+            let mol = molecule_key(&[r1, r2]);
+            let fp = push_enclosing(sink, (h, (le, rs)), (mapq, span, mol), env, scratch)?;
+            demoted = demoted.or(fp.0);
+        }
+    }
+    Some(Demoted(demoted))
+}
+
 fn classify_pair_records(
     pair: (&RawReadRecord, &RawReadRecord),
     env: &ClassifyEnv<'_>,
@@ -436,15 +465,11 @@ fn classify_pair_records(
         r1.mapq.max(r2.mapq)
     };
 
-    for h in [&h1, &h2] {
-        if let (Some(le), Some(rs)) = (h.left_end, h.right_start)
-            && le <= rs
-        {
-            let mol = molecule_key(&[r1, r2]);
-            push_enclosing(sink, (h, (le, rs)), (mapq, outer_span, mol), env, scratch);
-            return;
-        }
-    }
+    let Some(Demoted(demoted)) =
+        enclose_pair(pair, (&h1, &h2), (mapq, outer_span), (env, scratch), sink)
+    else {
+        return;
+    };
 
     if let Some(mut sp) = try_pair_spanning(pair, (&h1, &h2), mapq, env) {
         sp.min_repeat_bp = spanning_repeat_bound(sp.min_repeat_bp, pair, (&h1, &h2), env, scratch);
@@ -467,10 +492,10 @@ fn classify_pair_records(
     }
     let fp1 = try_flanking_partial(r1, &h1, mapq, env, scratch);
     let fp2 = try_flanking_partial(r2, &h2, mapq, env, scratch);
-    let best_fp = match (fp1, fp2) {
-        (Some(a), Some(b)) => Some(if a.overhang_bp >= b.overhang_bp { a } else { b }),
-        (a, b) => a.or(b),
-    };
+    let best_fp = [fp1, fp2, demoted]
+        .into_iter()
+        .flatten()
+        .reduce(|a, b| if a.overhang_bp >= b.overhang_bp { a } else { b });
     match (pirr, best_fp) {
         (Some(irr), fallback) => sink.pending_irrs.push(PendingPairedIrr { fallback, ..irr }),
         (None, Some(fp)) => sink.frags.flanking_partials.push(fp),
