@@ -79,6 +79,7 @@ pub fn bam_record_to_raw(rec: &BamRecord) -> RawReadRecord {
         lead_soft_clip: leading_soft_clip(&rec.cigar),
         trail_soft_clip: trailing_soft_clip(&rec.cigar),
         cigar_ops: rec.cigar.iter().map(|op| op.raw()).collect(),
+        off_target: false,
     }
 }
 

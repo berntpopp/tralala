@@ -194,6 +194,10 @@ pub struct ShortModelParams {
     /// ... of one exact length and under this share of the reads (`0.02`) is duplicate PCR
     /// chimeras, not an allele (real alleles spread in length or are a larger share).
     pub long_amplicon_dup_max_fraction: f64,
+    /// Use amplicon/Cas9 long reads harvested off-locus (`RawReadRecord::off_target`) that carry
+    /// both locus flanks around a locus-motif repeat (`true`): a short-flank amplicon of an
+    /// expansion aligns to an off-target tract of the motif (DM2 `CCTG` on chr17).
+    pub long_off_target_reads: bool,
     /// Smallest `MAPQ` of a mapped anchor mate of an anchored `IRR` (`5`).
     pub min_irr_anchor_mapq: u8,
     /// `MAPQ` assigned to unmapped pairs and unmapped anchors (`40`).
@@ -339,6 +343,7 @@ impl Default for ShortModelParams {
             long_min_allele_fraction: 0.01,
             long_min_allele_fraction_amplicon: 0.005,
             long_small_allele_max_fraction: 0.08,
+            long_off_target_reads: true,
             long_small_allele_min_sep_units: 5,
             long_amplicon_dup_max_reads: 3,
             long_amplicon_dup_max_fraction: 0.02,

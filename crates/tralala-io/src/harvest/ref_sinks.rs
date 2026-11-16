@@ -22,6 +22,8 @@ pub struct SinkTract {
     pub end: u64,
     /// Canonical motif (smallest rotation over both strands).
     pub motif: Vec<u8>,
+    /// A [`find_period_tracts`] tract (BED column 5 `long`): only long-read harvests fetch it.
+    pub long_read: bool,
 }
 
 /// Pure tracts of `seq` at least `min_bp` long whose canonical motif is in `wanted`.
@@ -59,6 +61,85 @@ pub fn find_pure_tracts(
     out
 }
 
+/// Period-similarity window of [`find_period_tracts`] in bp (or 3 motif lengths if longer).
+const PERIOD_WINDOW_BP: usize = 50;
+/// Share of a window's bases equal to the base one period back (`60` %): the DM2 chr17 sink,
+/// hg38's longest CCTG-dominated tract, scores 71 % overall with no 30 bp pure run.
+const PERIOD_WINDOW_MIN_PCT: usize = 60;
+
+/// Degenerate (interrupted, unit-varying) tracts of `seq` at least `min_bp` long whose most
+/// frequent canonical unit is in `wanted`: maximal runs of 50 bp windows where
+/// `seq[i] == seq[i - p]` for at least 60 % of the bases.
+/// minimap2 parks a long read of an expanded allele with short flanks (an amplicon) on the
+/// longest such tract of its motif, which [`find_pure_tracts`] misses.
+#[must_use]
+pub fn find_period_tracts(
+    seq: &[u8],
+    wanted: &BTreeSet<Vec<u8>>,
+    min_bp: usize,
+) -> Vec<(u64, u64, Vec<u8>)> {
+    let periods: BTreeSet<usize> = wanted.iter().map(Vec::len).filter(|&p| p > 0).collect();
+    let mut out = Vec::new();
+    for &p in &periods {
+        let w = PERIOD_WINDOW_BP.max(3 * p);
+        if seq.len() < w {
+            continue;
+        }
+        let eq = |i: usize| {
+            usize::from(
+                i >= p
+                    && seq[i].eq_ignore_ascii_case(&seq[i - p])
+                    && !matches!(seq[i], b'N' | b'n'),
+            )
+        };
+        let need = w * PERIOD_WINDOW_MIN_PCT;
+        let mut sum: usize = (0..w).map(eq).sum();
+        let mut run: Option<usize> = None;
+        for j in 0..=seq.len() - w {
+            if j > 0 {
+                sum = sum + eq(j + w - 1) - eq(j - 1);
+            }
+            match (sum * 100 >= need, run) {
+                (true, None) => run = Some(j),
+                (false, Some(s)) => {
+                    push_period_tract(seq, (s, j - 1 + w, p), (wanted, min_bp), &mut out);
+                    run = None;
+                }
+                _ => {}
+            }
+        }
+        if let Some(s) = run {
+            push_period_tract(seq, (s, seq.len(), p), (wanted, min_bp), &mut out);
+        }
+    }
+    out.sort_unstable();
+    out
+}
+
+fn push_period_tract(
+    seq: &[u8],
+    (start, end, p): (usize, usize, usize),
+    (wanted, min_bp): (&BTreeSet<Vec<u8>>, usize),
+    out: &mut Vec<(u64, u64, Vec<u8>)>,
+) {
+    if end - start < min_bp {
+        return;
+    }
+    let mut counts: BTreeMap<Vec<u8>, usize> = BTreeMap::new();
+    for i in (start..end - p).step_by(p) {
+        *counts.entry(canonical_motif(&seq[i..i + p])).or_default() += 1;
+    }
+    // Ties go to the smallest motif (BTreeMap order) for a deterministic label.
+    let top = counts.iter().max_by(|a, b| a.1.cmp(b.1).then(b.0.cmp(a.0)));
+    if let Some((motif, _)) = top
+        && motif.len() == p
+        && wanted.contains(motif)
+    {
+        let to64 = |x: usize| u64::try_from(x).unwrap_or(0);
+        out.push((to64(start), to64(end), motif.clone()));
+    }
+}
+
 /// The `n` longest tracts of each motif, in input order. bwa parks a pure read on the motif's
 /// best-scoring (longest) tracts, read-length or not: on reseq2 hg38 the 32 longest per motif held
 /// 97.7 % of all in-repeat reads (16: 95.8 %; tracts >= 120 bp only: 26.5 %, missing TCF4's 72 bp
@@ -84,18 +165,19 @@ pub fn keep_longest_per_motif(tracts: Vec<SinkTract>, n: usize) -> Vec<SinkTract
         .collect()
 }
 
-/// `chrom start end motif` lines, one per tract.
+/// `chrom start end motif` lines, one per tract, with a 5th column `long` on long-read tracts.
 #[must_use]
 pub fn write_sink_bed(tracts: &[SinkTract]) -> String {
     let mut s = String::new();
     for t in tracts {
         let _ = writeln!(
             s,
-            "{}\t{}\t{}\t{}",
+            "{}\t{}\t{}\t{}{}",
             t.chrom,
             t.start0,
             t.end,
-            String::from_utf8_lossy(&t.motif)
+            String::from_utf8_lossy(&t.motif),
+            if t.long_read { "\tlong" } else { "" }
         );
     }
     s
@@ -122,11 +204,17 @@ fn parse_sink_line(line: &str) -> Option<SinkTract> {
     let start0 = fields.next()?.parse::<u64>().ok()?;
     let end = fields.next()?.parse::<u64>().ok()?;
     let motif = fields.next().filter(|m| !m.is_empty())?;
+    let long_read = match fields.next() {
+        None => false,
+        Some("long") => true,
+        Some(_) => return None,
+    };
     (start0 < end).then(|| SinkTract {
         chrom: chrom.to_owned(),
         start0,
         end,
         motif: canonical_motif(motif.as_bytes()),
+        long_read,
     })
 }
 
@@ -172,6 +260,7 @@ mod tests {
             start0: s,
             end: e,
             motif: m.to_vec(),
+            long_read: false,
         };
         let all = vec![
             tr(0, 100, b"AAG"),
@@ -188,14 +277,65 @@ mod tests {
 
     #[test]
     fn sink_bed_round_trips_and_rejects_junk() -> Result<(), String> {
-        let t = vec![SinkTract {
+        let mut t = vec![SinkTract {
             chrom: "chr1".into(),
             start0: 10,
             end: 190,
             motif: b"AAG".to_vec(),
+            long_read: false,
         }];
-        assert_eq!(parse_sink_bed(&write_sink_bed(&t))?, t);
+        t.push(SinkTract {
+            long_read: true,
+            ..t[0].clone()
+        });
+        let bed = write_sink_bed(&t);
+        assert!(bed.ends_with("chr1\t10\t190\tAAG\nchr1\t10\t190\tAAG\tlong\n"));
+        assert_eq!(parse_sink_bed(&bed)?, t);
         assert!(parse_sink_bed("chr1\t5\t3\tGAA\n").is_err());
+        assert!(parse_sink_bed("chr1\t5\t9\tGAA\tshort\n").is_err());
         Ok(())
+    }
+
+    fn random_seq(len: usize, rng: &mut tralala_core::rng::RngStream) -> Vec<u8> {
+        (0..len)
+            .map(|_| b"ACGT"[usize::try_from(rng.below(4)).unwrap_or(0)])
+            .collect()
+    }
+
+    /// DM2's chr17 sink is ~670 bp of CCTG mixed with TCTG/CCAT/CCGT units (no 30 bp pure run).
+    #[test]
+    fn finds_degenerate_long_tracts_by_dominant_motif() {
+        let mut rng = tralala_core::rng::RngStream::new(17, "PERIOD_TRACTS");
+        let units: [&[u8]; 4] = [b"CCTG", b"TCTG", b"CCAT", b"CCGT"];
+        // Runs of one unit (CCTG half the time), as in the reference tract.
+        let (mut tract, mut unit) = (Vec::new(), units[0]);
+        for _ in 0..170 {
+            if rng.below(4) == 0 {
+                unit = units[usize::try_from(rng.below(6).saturating_sub(2)).unwrap_or(0)];
+            }
+            tract.extend_from_slice(unit);
+        }
+        let seq = [
+            random_seq(2_000, &mut rng),
+            tract,
+            random_seq(2_000, &mut rng),
+        ]
+        .concat();
+        let t = super::find_period_tracts(&seq, &wanted(&["CAGG"]), 150);
+        assert_eq!(t.len(), 1, "{t:?}");
+        let (start, end, motif) = &t[0];
+        assert!(
+            (1_960..=2_000).contains(start) && (2_660..=2_720).contains(end),
+            "{start}-{end}"
+        );
+        assert_eq!(motif, b"AGGC");
+        assert_eq!(
+            super::find_period_tracts(&seq, &wanted(&["GAA"]), 150),
+            vec![]
+        );
+        assert_eq!(
+            super::find_period_tracts(&seq, &wanted(&["CAGG"]), 800),
+            vec![]
+        );
     }
 }

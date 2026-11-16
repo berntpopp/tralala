@@ -2,6 +2,7 @@
 
 pub mod bam_convert;
 pub mod fastq_bait;
+mod off_target;
 pub mod profile;
 mod purity;
 pub mod ref_sinks;
@@ -334,8 +335,11 @@ fn harvest_indexed_bam(
         }
     }
 
-    // A long read spans the whole repeat, so bwa's in-repeat pair scatter does not arise.
+    // A long read spans the whole repeat, so bwa's in-repeat pair scatter does not arise; a
+    // short-flank long amplicon of an expansion parks on a long-read tract instead.
     let sinks = if effective_tech.is_long_read() {
+        let ctx = (loci.as_slice(), ref_contexts.as_slice());
+        off_target::recruit_off_target_reads(reader, ctx, &mut locus_reads, sinks)?;
         &[]
     } else {
         sinks

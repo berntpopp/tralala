@@ -124,8 +124,9 @@ fn extract_long_observations(
                 cpg_meth: r.cpg_meth,
                 snv_calls: Vec::new(),
             });
-        } else if let Some(c_obs) =
-            try_extract_censored_obs(&hit, r, (job.locus, &profile.short_model), scratch)
+        } else if !r.off_target
+            && let Some(c_obs) =
+                try_extract_censored_obs(&hit, r, (job.locus, &profile.short_model), scratch)
         {
             censored.push(c_obs);
         }
