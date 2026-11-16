@@ -22,6 +22,7 @@ where
 
 fn main() -> ExitCode {
     timing::init();
+    timing::init_dbg();
     let mut stdout = io::stdout().lock();
     if let Err(msg) = run_args(std::env::args_os().skip(1), &mut stdout) {
         let mut stderr = io::stderr().lock();

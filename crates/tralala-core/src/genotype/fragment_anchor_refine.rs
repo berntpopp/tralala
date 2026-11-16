@@ -6,6 +6,7 @@
 //! target has no coordinates to stop it.
 
 use super::{AnchorCtx, AnchorState, hamming_mismatches};
+use crate::genotype::flank_realign::FlankRealignMode;
 
 /// Flank bases compared at a candidate junction (the boundary probe length).
 const WINDOW_BP: usize = 20;
@@ -93,6 +94,17 @@ pub(super) fn refine_junctions(
     if let Some(r) = rs {
         let j = refine_right_junction(seq, r, right, geom);
         (rs, r_bp) = (Some(j), r_bp.saturating_sub(j - r));
+    }
+    if p.flank_realign == FlankRealignMode::Shadow && (le, rs) != (state.0, state.1) {
+        crate::phase::dbg(|| {
+            let id = &locus.id;
+            let key = String::from_utf8_lossy(&seq[..seq.len().min(24)]);
+            format!(
+                "flank_refine locus={id} key={key} from={:?} to={:?}",
+                (state.0, state.1),
+                (le, rs)
+            )
+        });
     }
     (le, rs, l_bp, r_bp)
 }
