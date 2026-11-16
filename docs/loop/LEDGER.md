@@ -463,3 +463,9 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
   - NOTCH2NLC paralog false alleles: ws-2j 31c6961 (all-MAPQ mate rescue). WS-2P 587e3cc skips reads whose own off-locus alignment explains them (MAPQ>=1, clip<=10, indel<=2; pure-repeat reads exempt). niid_par normals 1/12 -> 12/12 exact, status 9 -> 12/16 (EH 12; the 66s are 50-61), opml1 10/10 4/4 and 10/100 recovered, about 1,870 other runs identical or closer. In review.
   - ZIC2 pack 15/24 -> 15/25: b84d46f. The caller arm has been 15/25 PASS (GQ 15-17) since R17. Harsh marked reads give 15/15 exactly, so the false allele rides on PCR duplicates of a few partials. Sent to WS-2K.
   - DM1 pack 19/35 -> 19/36 at one seed: 785c056 (the trailing-flank weight / R10 median on the pack arm). Not clinical; queued.
+
+## 2026-11-16 — WS-2P merged (587e3cc, c7c7f40)
+- Reads mapped off the locus window whose own alignment explains them there (MAPQ >= 5, clip <= 10, indel <= 2, not repeat-pure) are skipped before short-read classification, after the distant-background skip. The knobs are elsewhere_min_mapq, elsewhere_max_clip_bp and elsewhere_max_indel_bp.
+- niid_par: normals 12/12 exact; short allele 28/28; status 12/16 (EH 12; the 22/66 runs are called 50-61). opml1_par: 10/10 4/4; 10/100 recovered; pathogenic 8/8.
+- band/edge/seed10: 1,498 runs identical; fullrun byte-identical; runlr 9/10 byte-identical; check.sh full passes on the merged integration branch. About 4% faster on band.
+- Open: the 22/66 runs, where depth normalisation likely counts paralog flank reads.
