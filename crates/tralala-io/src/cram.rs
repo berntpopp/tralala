@@ -380,13 +380,15 @@ mod tests {
         assert!(!separate.contains(&b"c1_11".to_vec()));
         assert_eq!(names(&together), separate);
         assert_eq!(rdr.inner.reference_sequence_repository().len(), 1);
-        let before = crate::io_stats::snapshot()[0].1;
+        let before = crate::io_stats::thread_counts();
         let c2 = rdr.fetch_intervals_by_id(1, &[(2_000, 2_100)])?;
-        // The fetch is charged as on the `BAM` path (counters only grow: other tests may add).
-        let after = crate::io_stats::snapshot()[0].1;
+        // The fetch is charged as on the `BAM` path: this thread's exact deltas, so parallel
+        // tests charging the process-wide counters (or switching their source) cannot interfere.
+        let after = crate::io_stats::thread_counts();
+        let d: Vec<u64> = after.iter().zip(before).map(|(a, b)| a - b).collect();
         let n = u64::try_from(c2.len())?;
-        assert!(after.fetches > before.fetches && after.records >= before.records + n);
-        assert!(after.reads > before.reads && after.bytes > before.bytes);
+        assert_eq!((d[0], d[1], d[4]), (1, 1, n), "{d:?}");
+        assert!(d[2] > 0 && d[3] > 0, "{d:?}");
         assert!(c2.iter().all(|r| r.ref_id == 1) && !c2.is_empty());
         assert_eq!(rdr.inner.reference_sequence_repository().len(), 1);
         // Uniform depth: a 2 kb window gets about 2 kb / 300 kb of the contig's slice bytes.
