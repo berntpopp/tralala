@@ -345,3 +345,7 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
 - 2026-11-16: WS-2G killed (no commit): the caller's insert survival S(300–1000 bp) matches or exceeds the empirical TLEN tail (FRDA .700/.241/.040/.003 vs raw .693/.237/.037/.003 at 300/500/800/1000).
   - Conclusion: the residual reseq2 crossing excess (1.10–1.16, native ~0.95, real −2 %) is ReSeq2 GC behaviour; single harsh slices (~9 crossing fragments) are noise-dominated.
   - WS-2B is judged on many-seed cluster stats → C3 = 653f92d (per-junction) queued vs R30. Merge criterion: held-out gate 1 ≥ .80 both arms, no new missed expansion, edge3 gains present.
+- 2026-11-16: merged WS-LR-3 (16fa2fb, abff07b, c888105, a52204c) after three reviews. NOTE: the first commit's message still says "slip-aware centre"; c888105 removed it, and the long-allele size now uses only the fixed spread at the cluster median.
+  - Amplicon minorities: a one-sided mosaic forms an allele; duplicate PCR chimeras (≤ 3 identical-length reads under 2 %) are rejected; few-read (≤ 2) alleles beside a better-supported allele get LowSupport + SINGLE_READ_ALLELE + indeterminate + capped GQ; the MAD cap applies only with ≤ 20 % outliers.
+  - lr2o 9 misses → 1667, TBC1D7 1673; lrx amplicon 16/23 dropouts recovered exactly (7 DM2 misaligned to chr17); PureTarget and short-read output identical.
+  - lr_slices1 9 → 7/10 (CBL/FRAXE 1668 = what the sim reads show).
