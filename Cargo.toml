@@ -11,7 +11,7 @@ repository = "https://github.com/berntpopp/tralala"
 publish = false
 
 [workspace.dependencies]
-flate2 = { version = "1.1", default-features = false, features = ["zlib-rs"] }
+flate2 = { version = "1.1", default-features = false, features = ["zlib-rs", "runtime_detection"] }
 lexopt = "0.3"
 noodles-cram = "0.102"
 noodles-fasta = "0.68"
