@@ -711,3 +711,42 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
   - The CRAM io counters are not wired (`fetches=0`).
   - Gate stays opt-in until the sim's expansion-set check (always vs motif) is done.
 - Next lever is the rescue-window set. WS-5K (ws-5k-winprof) adds a TRL_DBG per-window profile (purpose, cause, records decoded vs used) and a report on how windows are built.
+
+## 2026-11-16 (night): WS-3M3 + WS-5N merged; R51 results
+
+- WS-3M3 merged (c015b5c): realigner stage 2 "on" plus a reference-consistency guard. The default stays off (byte-identical).
+  - The guard scores an error-free reference read at a fixed `guard_qual` (37) and blocks moves when the reference read would be miscounted or can't be built (fail-safe). "on" is short-read only; long.rs maps "on" to off.
+  - Two independent reviews, all findings fixed.
+  - Quick gates for on+guard vs off:
+    - HG002: false hets 127 → 110, exact 35 → 52, controls 164/164.
+    - fullexact 27/51 (SCA3 34 kept).
+    - 1920-row gate 485 = 485, with one swap (PPP2R2B 42 → 41, GLS fixed).
+  - The earlier "on is neutral" claim came from a broken gate run; "on" alone lost 6 ATXN3 rows.
+- WS-5N merged (06955e4): reference contexts are resolved per locus in parallel. The serial small FASTA preads explain a 0.4–43 s "index+header+locus prep" phase at 2% CPU on cephfs (sim A/B). Byte-identical. Timing not yet confirmed.
+- Sim, R51 (e64361f):
+  - Interleaved A/B on HG002 rw2k at -t 8: R51 166 s vs R50 209–296 s vs EH 186 s. The earlier +55 s was node noise.
+  - Sink sweep ~100 s.
+- rw2k exact rate (R51 vs EH):
+
+| sample | R51 | EH |
+|---|---|---|
+| HG002 | .864 | .881 |
+| CHM | .894 | .900 (within CI) |
+
+  - CHM CRAM is still the worst speed cell (~2.7x EH, 10.5 GB).
+- v3 strict, gate 1:
+
+| set | normal R51 | normal EH | intermediate R51 | intermediate EH | gate 1 |
+|---|---|---|---|---|---|
+| tune | .874 | .874 | .803 | .803 | PASS |
+| held-out | .818 | .886 | .803 | .859 | PASS only via the .80 bar |
+
+  - Info/legacy lines FAIL.
+- Mosaic: R51 beats EH and R44 in every cell, with ≤1 false PASS per cell (R44 had up to 8). The flag never fires at 15x (power floor; document it).
+- WS-5K profile (d52036b): the sink sweep cost is rescue windows for 1–12 mates in collapsed pileups (chrM, decoys, rDNA/satellite). The worst window decodes 3.46 M records for 3 mates.
+  - In rescue-only satellite windows, `used` is pure-IRR satellite reads, not rescued mates.
+  - So per-motif pure-pair counts depend on which rescue windows exist, i.e. on the catalogue (a non-locality bug).
+  - Bundled sinks cover only pack motifs (38), and none of AATGG/AAAG.
+- Plan:
+  - WS-5L (running): index-estimated density guard on rescue windows.
+  - WS-5M: bundled sinks for all canonical motifs ≤6 bp, plus `irr_from_rescue` (legacy true), so IRR evidence becomes catalogue-local.
