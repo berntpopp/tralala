@@ -120,13 +120,21 @@ pub(crate) fn irr_read_purity<'a>(
     best_catalog_motif_purity(&rec.seq, motif_table)
 }
 
-/// [`irr_read_purity`] of every record, scored on the current `rayon` pool, in input order.
+/// [`irr_read_purity`] of every record `skip` does not reject (`None` for those), scored on the
+/// current `rayon` pool, in input order.
 pub(crate) fn irr_read_purities<'a>(
     recs: &[BamRecord],
     motif_table: &'a CatalogMotifTable,
+    skip: impl Fn(&BamRecord) -> bool + Sync,
 ) -> Vec<Option<(&'a [u8], f64)>> {
     recs.par_iter()
-        .map(|rec| irr_read_purity(rec, motif_table))
+        .map(|rec| {
+            if skip(rec) {
+                None
+            } else {
+                irr_read_purity(rec, motif_table)
+            }
+        })
         .collect()
 }
 
