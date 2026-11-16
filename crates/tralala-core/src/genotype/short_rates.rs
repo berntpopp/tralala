@@ -7,6 +7,7 @@ use crate::genotype::fragment::{
 use crate::genotype::params::ShortModelParams;
 use crate::genotype::short_grid::ActiveBranch;
 use crate::genotype::types::PcrMode;
+use crate::genotype::weak_anchor::{end_weighted, partial_far_weight, weighted_irr_mass};
 use crate::num::{f64_to_u32_clamped, u32_to_f64, usize_to_f64};
 
 pub(super) fn frd_background_rate(mapq: u8, profile: &SampleProfile) -> f64 {
@@ -112,6 +113,23 @@ pub(super) fn flanking_partial_point_rate(
     } else {
         1.0
     };
+    // A tail that crosses every variable segment shows the count itself, not a lower bound.
+    if f.closes_count && f.branch_id == branch.branch_id {
+        let min_c = branch.min_counted_units;
+        return 2.0 * profile.rho * stutter_weight(f.min_units, repcn, min_c, profile.pcr, p);
+    }
+    // A tail ending a few bases into the far flank shows the repeat end (weighed like WS-2B).
+    // ponytail: only when both junctions border the same repeat (one segment, as far as the
+    // tail can tell); a multi-segment length projection (CCD polyQ|polyA) is not the tail's.
+    if !f.far_llrs.is_empty() && far_tails_weighed(branch) {
+        let tail = (f.overhang_bp as usize, len_bp as usize);
+        let w = partial_far_weight(
+            &f.far_llrs,
+            tail,
+            (p.short_floor_eps, p.partial_far_max_llr),
+        );
+        return 2.0 * profile.rho * branch_pen * w;
+    }
     // Mixed unit lengths (DM2 CAGG/CA): a unit count is not a length, so bound in bp.
     let (have, need, step) = if branch.has_mixed_unit_lengths() {
         (len_bp, f.overhang_bp, branch.unit_bp.max(1))
@@ -127,6 +145,32 @@ pub(super) fn flanking_partial_point_rate(
     }
 }
 
+/// Whether partial tails are weighed at the far flank on `branch`: both junctions border the
+/// same repeat of the branch's motif family (WS-2D) and its units have one length.
+fn far_tails_weighed(branch: &ActiveBranch) -> bool {
+    let edge = &branch.edge_units[0];
+    edge == &branch.edge_units[1]
+        && !branch.has_mixed_unit_lengths()
+        && branch
+            .canonical_motifs
+            .iter()
+            .any(|cm| end_weighted(edge, cm))
+}
+
+/// Whether some partial on a weighed `branch` reads into the far flank at an allele of `len_bp`
+/// (its far-flank ratio there exceeds `min_llr`): the reads then bound that allele from above.
+pub(super) fn far_flank_bounds_above(
+    partials: &[FlankingPartialFrag],
+    branch: &ActiveBranch,
+    (len_bp, min_llr): (u32, f64),
+) -> bool {
+    far_tails_weighed(branch)
+        && partials.iter().any(|f| {
+            let b = f.overhang_bp.saturating_sub(len_bp) as usize;
+            b > 0 && f.far_llrs.get(b).is_some_and(|&x| x > min_llr)
+        })
+}
+
 pub(super) fn anchored_irr_point_rate(
     f: &AnchoredIrrFrag,
     len_bp: u32,
@@ -137,20 +181,32 @@ pub(super) fn anchored_irr_point_rate(
     if !branch.matches_motif(&f.canonical_motif) {
         return p.motif_mismatch_rate;
     }
-    let anchor_pad = u32::try_from(p.min_anchor_bp.saturating_sub(1)).unwrap_or(9);
-    let lo = (f.anchor_dist_bp.saturating_add(f.irr_repeat_bp)) as usize;
-    let reach = f
-        .anchor_dist_bp
-        .saturating_add(len_bp)
-        .saturating_add(anchor_pad) as usize;
-    // Within the slack the read only fits via repeat-like flank bases, whatever the length.
-    let hi = reach.max(if reach >= lo {
-        lo + anchor_pad as usize
+    // Weak anchors per junction: multi-segment loci need segment-aware placement.
+    let weighed =
+        |left: bool| end_weighted(&branch.edge_units[usize::from(!left)], &f.canonical_motif);
+    let (near_w, far_w) = (weighed(f.anchored_left), weighed(!f.anchored_left));
+    let pad = p.min_anchor_bp.saturating_sub(1);
+    let mass = if near_w || far_w {
+        weighted_irr_mass(f, len_bp as usize, (near_w, far_w, pad), profile)
     } else {
-        0
-    });
-    let mass = profile.insert_mass_range(lo, hi);
+        purity_window_irr_mass(f, len_bp, pad, profile)
+    };
     2.0 * profile.rho * profile.dup_scale * profile.gc_ratio * mass
+}
+
+/// Pre-WS-2B placement: insert mass from `anchor + purity × length` to the allele end plus
+/// `pad` bp of slack, flat within the slack.
+fn purity_window_irr_mass(
+    f: &AnchoredIrrFrag,
+    len_bp: u32,
+    pad: usize,
+    profile: &SampleProfile,
+) -> f64 {
+    let lo = (f.anchor_dist_bp.saturating_add(f.irr_repeat_bp)) as usize;
+    let reach = f.anchor_dist_bp.saturating_add(len_bp) as usize + pad;
+    // Within the slack the read only fits via repeat-like flank bases, whatever the length.
+    let hi = reach.max(if reach >= lo { lo + pad } else { 0 });
+    profile.insert_mass_range(lo, hi)
 }
 
 pub(super) fn integrated_local_rate(len_bp: u32, unit_bp: u32, profile: &SampleProfile) -> f64 {

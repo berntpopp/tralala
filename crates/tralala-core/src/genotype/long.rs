@@ -8,7 +8,6 @@ use crate::automaton::{
 };
 use crate::catalog::LocusSpec;
 use crate::genotype::calibrate::SampleProfile;
-use crate::genotype::fragment::stride_keep;
 use crate::genotype::fragment_anchor::{
     FlankRepeatMemo, ReadAnchorHit, best_irr_motif_purity, locate_read_anchors_memo,
 };
@@ -21,7 +20,9 @@ use crate::genotype::types::{
     CalledAllele, EvidenceCounts, LocusCall, LocusJob, RawReadRecord, TechMode, UnitSpread,
     sort_coupled_alleles,
 };
-use crate::num::{f64_to_u32_clamped, ln_poisson_pmf, logsumexp, u32_to_f64, usize_to_f64};
+use crate::num::{
+    f64_to_u32_clamped, ln_poisson_pmf, logsumexp, stride_keep, u32_to_f64, usize_to_f64,
+};
 use crate::repeat_mut::{LongMutEvalEnv, evaluate_long_repeat_mut};
 
 #[path = "long_single.rs"]

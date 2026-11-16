@@ -203,7 +203,7 @@ fn harvest_alignments(
     args: &CallArgs,
     fasta: &IndexedFasta,
     raw_loci: &[LocusSpec],
-    sinks: &[SinkTract],
+    sinks: (&[SinkTract], usize),
 ) -> Result<HarvestedDataset, String> {
     if is_cram(path) {
         #[cfg(feature = "cram")]
@@ -258,7 +258,7 @@ fn harvest_reads(
     args: &CallArgs,
     fasta: &IndexedFasta,
     raw_loci: &[LocusSpec],
-    sinks: &[SinkTract],
+    sinks: (&[SinkTract], usize),
 ) -> Result<HarvestedDataset, String> {
     if let Some(ref bam_path) = args.bam {
         harvest_alignments(bam_path, args, fasta, raw_loci, sinks)
@@ -315,7 +315,8 @@ fn run_call<W: Write>(args: &CallArgs, stdout_sink: &mut W) -> Result<(), String
 
     let (mut sinks, sinks_label) = load_irr_sinks(args, &fasta)?;
     drop_unused_long_tracts(&mut sinks, args.assay, &short_model);
-    let ds = harvest_reads(args, &fasta, &raw_loci, &sinks)?;
+    let rescue_cap = short_model.max_rescue_windows_per_locus;
+    let ds = harvest_reads(args, &fasta, &raw_loci, (&sinks, rescue_cap))?;
 
     let sex = call_sex(args.sex, &ds);
     let effective_tech = if args.tech == TechMode::Auto {

@@ -13,6 +13,7 @@ use crate::genotype::fragment::ClassifiedFragments;
 use crate::genotype::params::ShortModelParams;
 use crate::genotype::types::CalledAllele;
 use crate::genotype::unit_kmers::{UnitKmers, is_exact_periodic_subrepeat};
+use crate::genotype::weak_anchor::edge_units;
 use crate::num::{f64_to_u32_clamped, i64_to_f64, u32_to_f64, u64_to_f64, usize_to_f64};
 use crate::seq::canonical_motif;
 
@@ -34,6 +35,8 @@ pub(crate) struct ActiveBranch {
     pub(crate) canonical_motifs: Vec<Vec<u8>>,
     pub(crate) unit_seqs: Vec<Vec<u8>>,
     pub(crate) unit_kmers: UnitKmers,
+    /// Units of the repeat segment next to the left / right flank (empty: not a repeat).
+    pub(crate) edge_units: [Vec<Vec<u8>>; 2],
 }
 
 impl ActiveBranch {
@@ -274,6 +277,7 @@ fn compile_catalog_branch(
         canonical_motifs: acc.canon_set.into_iter().collect(),
         unit_seqs: acc.unit_seqs,
         unit_kmers,
+        edge_units: edge_units(&branch.segments),
     };
     if mixed {
         calibrate_mixed_unit_branch(&mut active, b_idx, frags);
@@ -358,6 +362,7 @@ pub(crate) fn select_active_branches(
                 unit_bp: u32::try_from(nm.len()).unwrap_or(5).max(1),
                 bp_offset: 0,
                 canonical_motifs: vec![nm.clone()],
+                edge_units: [vec![nm.clone()], vec![nm.clone()]],
                 unit_seqs: vec![nm],
                 unit_kmers,
             });
