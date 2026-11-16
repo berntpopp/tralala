@@ -576,6 +576,10 @@ fn boundary_probe_does_not_anchor_on_repeat_bases_that_fit_it_as_well() -> Resul
             ..RawReadRecord::default()
         };
         let hit = locate_read_anchors(&rec, &locus, &ctx, &ShortModelParams::default());
+        // A read holding >= 20 bp of both flanks spans the repeat and must keep both anchors.
+        if (90..=180).contains(&h) && (hit.left_end.is_none() || hit.right_start.is_none()) {
+            bad.push((h, 0, 0));
+        }
         if let (Some(le), Some(rs)) = (hit.left_end, hit.right_start)
             && le <= rs
         {

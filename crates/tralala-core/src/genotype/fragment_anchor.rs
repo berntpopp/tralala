@@ -269,9 +269,11 @@ const STRADDLE_FLK_BP: usize = 6;
 /// A boundary-probe `hit` on `win` whose read bases a locus-unit tiling fits within
 /// `boundary_probe_repeat_excess` edits of the hit's own cost: repeat bases, no junction (a read
 /// ending in the repeat next to an impure flank places the 20 bp probe on the repeat).
+/// ponytail: a rejected hit does not retry the next-best probe position; a true junction that ties
+/// repeat bases (2+ errors in the flank piece) leaves the read a lower bound, never a wrong call.
 fn hit_fits_repeat(win: &[u8], hit: MyersHit, (locus, p, _, _): AnchorCtx<'_>) -> bool {
     let piece = &win[hit.start_pos..hit.end_exclusive()];
-    let need = hit.cost + p.boundary_probe_repeat_excess;
+    let need = hit.cost.saturating_add(p.boundary_probe_repeat_excess);
     #[expect(
         clippy::integer_division,
         reason = "units tiling the piece plus phase slack"
