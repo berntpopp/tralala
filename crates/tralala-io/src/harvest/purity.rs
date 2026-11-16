@@ -90,7 +90,15 @@ fn feasible_periods(seq: &[u8]) -> [bool; VNTR_KMER_LEN + 1] {
     let mut ok = [true; VNTR_KMER_LEN + 1];
     for (p, slot) in ok.iter_mut().enumerate().skip(1) {
         let tail = seq.get(p..).unwrap_or_default();
-        let lag = seq.iter().zip(tail).filter(|(a, b)| a == b).count();
+        // `u8` lanes over 255-byte blocks: auto-vectorizes, unlike `filter().count()`.
+        let lag: usize = seq
+            .chunks(255)
+            .zip(tail.chunks(255))
+            .map(|(a, b)| {
+                let block: u8 = a.iter().zip(b).map(|(x, y)| u8::from(x == y)).sum();
+                usize::from(block)
+            })
+            .sum();
         *slot = usize_to_f64((lag + n + p) >> 1) / denom >= ANCHOR_IRR_MIN_PURITY;
     }
     ok
@@ -166,11 +174,13 @@ struct ResidueCounts {
 impl ResidueCounts {
     fn new(seq: &[u8]) -> Self {
         let mut rows = [[0_u32; 8]; RESIDUE_ROWS];
+        // Classed once, not once per period; `None` bytes are dropped up front.
+        let classes: Vec<Option<usize>> = seq.iter().map(|&b| byte_class(b)).collect();
         for p in 1..=VNTR_KMER_LEN {
             let block = &mut rows[row_start(p)..row_start(p + 1)];
-            for chunk in seq.chunks(p) {
-                for (row, &b) in block.iter_mut().zip(chunk) {
-                    if let Some(k) = byte_class(b) {
+            for chunk in classes.chunks(p) {
+                for (row, &k) in block.iter_mut().zip(chunk) {
+                    if let Some(k) = k {
                         row[k] += 1;
                     }
                 }
