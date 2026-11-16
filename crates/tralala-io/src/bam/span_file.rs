@@ -12,19 +12,23 @@ use rayon::prelude::*;
 
 use crate::bgzf::VirtualOffset;
 
-/// Request size for reads outside the plan (the header, a record spilling past a chunk).
-const UNPLANNED_READ_BYTES: u64 = 256 << 10;
+/// First request size outside the plan (the header, a record spilling past a chunk): above
+/// the 99th-percentile compressed `BGZF` block of a 30x short-read `BAM` (~16 KiB). Consecutive
+/// misses double it (a long read spilling over many blocks), up to [`MAX_UNPLANNED_BYTES`].
+const UNPLANNED_READ_BYTES: u64 = 24 << 10;
+const MAX_UNPLANNED_BYTES: u64 = 1 << 20;
 /// Most bytes buffered at once; a longer span (a satellite sink, the unplaced tail) is read in
 /// consecutive buffers of this size.
 const MAX_BUFFER_BYTES: u64 = 16 << 20;
 /// Pieces of one buffer read in parallel (`MAX_BUFFER_BYTES / PIECE_BYTES` requests in flight).
 const PIECE_BYTES: usize = 4 << 20;
-/// Bytes planned past a chunk's last block start: that block (`<= 64 KiB`) plus one more for a
-/// record running past the chunk end.
-const CHUNK_TAIL_BYTES: u64 = 2 << 16;
+/// Bytes planned past a chunk's last block start for that block, whose size is unknown until
+/// read (`<= 64 KiB`, typically ~10 KiB). A longer block or a record running past it is read
+/// on demand.
+const CHUNK_TAIL_BYTES: u64 = 24 << 10;
 
 /// Default gap in compressed bytes under which two chunk spans are read as one.
-pub(crate) const DEFAULT_MERGE_GAP_BYTES: u64 = 1 << 20;
+pub(crate) const DEFAULT_MERGE_GAP_BYTES: u64 = 256 << 10;
 
 /// A `BAM` [`File`] served from a buffer filled by planned positional reads.
 #[derive(Debug)]
@@ -35,6 +39,8 @@ pub(crate) struct SpanFile {
     buf: Vec<u8>,
     buf_start: u64,
     plan: Vec<(u64, u64)>,
+    /// Size of the next unplanned read.
+    miss_bytes: u64,
 }
 
 impl SpanFile {
@@ -47,6 +53,7 @@ impl SpanFile {
             buf: Vec::new(),
             buf_start: 0,
             plan: Vec::new(),
+            miss_bytes: UNPLANNED_READ_BYTES,
         })
     }
 
@@ -56,10 +63,11 @@ impl SpanFile {
         &mut self,
         chunks: &[(VirtualOffset, VirtualOffset)],
         gap_bytes: u64,
+        stop_block: u64,
     ) {
         let spans = chunks.iter().map(|(b, e)| {
-            let end = e.block_offset().saturating_add(CHUNK_TAIL_BYTES);
-            (b.block_offset(), end)
+            let (b, e) = (b.block_offset(), e.block_offset());
+            (b, e.min(stop_block).max(b).saturating_add(CHUNK_TAIL_BYTES))
         });
         self.plan = merge_spans(spans, gap_bytes);
     }
@@ -73,8 +81,15 @@ impl SpanFile {
     fn refill(&mut self) -> io::Result<()> {
         let i = self.plan.partition_point(|&(_, e)| e <= self.pos);
         let end = match self.plan.get(i) {
-            Some(&(s, e)) if s <= self.pos => e,
-            _ => self.pos.saturating_add(UNPLANNED_READ_BYTES),
+            Some(&(s, e)) if s <= self.pos => {
+                self.miss_bytes = UNPLANNED_READ_BYTES;
+                e
+            }
+            _ => {
+                let n = self.miss_bytes;
+                self.miss_bytes = (n * 2).min(MAX_UNPLANNED_BYTES);
+                self.pos.saturating_add(n)
+            }
         };
         let end = end
             .min(self.pos.saturating_add(MAX_BUFFER_BYTES))
@@ -159,8 +174,9 @@ mod tests {
         f.plan_chunks(
             &[(voff(10), voff(5_000)), (voff(900_000), voff(1_200_000))],
             1 << 20,
+            1_000_000,
         );
-        assert_eq!(f.plan, vec![(10, 1_200_000 + CHUNK_TAIL_BYTES)]);
+        assert_eq!(f.plan, vec![(10, 1_000_000 + CHUNK_TAIL_BYTES)]);
         for &(at, n) in &[
             (10_u64, 70_000),
             (19_999_990, 64),

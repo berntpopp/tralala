@@ -219,13 +219,16 @@ fn debug_irr_pool(ds: &HarvestedDataset) {
     for (src, c) in tralala_io::io_stats::snapshot() {
         let _ = writeln!(
             err,
-            "tralala: dbg: io source={} intervals={} fetches={} chunks={} reads={} bytes={}",
+            "tralala: dbg: io source={} intervals={} merged={} widest_bp={} fetches={} chunks={} reads={} bytes={} records={}",
             src.name(),
             c.intervals,
+            c.merged,
+            c.widest_bp,
             c.fetches,
             c.chunks,
             c.reads,
-            c.bytes
+            c.bytes,
+            c.records
         );
     }
 }

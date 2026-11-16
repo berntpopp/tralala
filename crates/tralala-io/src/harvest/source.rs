@@ -106,10 +106,34 @@ pub(crate) fn contig_runs(
     let run_bp = window_bp.div_ceil(threads.max(1));
     let mut jobs = Vec::new();
     for (ref_id, merged) in contigs {
+        let widest = merged.iter().map(|&(s, e)| e.saturating_sub(s)).max();
+        crate::io_stats::add_merged(merged.len(), widest.unwrap_or(0));
+        let merged = split_long(&merged, run_bp.max(MIN_PIECE_BP));
         let runs = budget_chunks(&merged, run_bp, |&(s, e)| e.saturating_sub(s));
         jobs.extend(runs.into_iter().map(|run| (ref_id, run.to_vec())));
     }
     jobs
+}
+
+/// Shortest piece [`split_long`] cuts: each piece re-reads up to one 16 kb `BAI` linear-index
+/// tile before its start, so pieces stay at least four tiles long.
+const MIN_PIECE_BP: u64 = 4 << 14;
+
+/// `ivs` with every interval longer than `piece_bp` cut into consecutive pieces of at most
+/// `piece_bp`: a merged tract of dense mate windows (a satellite) then spreads over the reader
+/// pool and the fetch windows instead of being one serial fetch held in memory whole. The pieces
+/// become consecutive runs, so [`fetch_jobs_in_order`] hands the same records in the same order.
+fn split_long(ivs: &[(u64, u64)], piece_bp: u64) -> Vec<(u64, u64)> {
+    let mut out = Vec::with_capacity(ivs.len());
+    for &(s, e) in ivs {
+        let mut at = s;
+        while e.saturating_sub(at) > piece_bp {
+            out.push((at, at + piece_bp));
+            at += piece_bp;
+        }
+        out.push((at, e));
+    }
+    out
 }
 
 /// Fetches `jobs` with up to one reader per `rayon` worker (`reader` plus at most

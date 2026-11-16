@@ -250,7 +250,7 @@ pub struct ShortModelParams {
     /// fetch and the sink sweep alike: bounds the records held at once (×2 with prefetch: one
     /// window handed while the next is fetched); output does not depend on it.
     pub sink_fetch_window_bp: u64,
-    /// `BAM` index chunks closer than this many compressed bytes are read in one request (`1 MiB`).
+    /// `BAM` index chunks closer than this many compressed bytes are read in one request (`256 KiB`).
     pub io_merge_gap_bytes: u64,
     /// A read mapped off the locus window counts as placed elsewhere (a paralogous copy carrying
     /// this locus's flank) when its own alignment has `MAPQ` at least this (`5`, as

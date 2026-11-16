@@ -117,6 +117,8 @@ struct RegionScanSpec<'a> {
     max_end: u64,
     chunk_beg: VirtualOffset,
     chunk_end: VirtualOffset,
+    /// Block offset past which neither the read plan nor `BGZF` read-ahead go.
+    stop_block: u64,
 }
 
 /// Indexed `BAM` reader supporting coalesced region queries and `O(1)` unplaced `EOF` tail jumps.
@@ -165,7 +167,7 @@ impl BamIndexedReader {
     }
 
     /// Reads a fetch's index chunks closer than `bytes` compressed bytes in one request
-    /// (default `1 MiB`): a request is a round trip on network storage. Output does not
+    /// (default `256 KiB`): a request is a round trip on network storage. Output does not
     /// depend on it.
     #[must_use]
     pub const fn with_merge_gap_bytes(mut self, bytes: u64) -> Self {
@@ -224,9 +226,16 @@ impl BamIndexedReader {
         let max_end = intervals.last().map_or(0, |&(_, e)| e);
         let chunks = self.index.query_intervals(ref_id, intervals);
         crate::io_stats::add_fetch(chunks.len());
+        // The scan stops at the first record starting at or past `max_end`; with reads shorter
+        // than a 16 kb tile it lies before the linear-index offset of the tile after the next,
+        // so reads (and BGZF read-ahead) stop there. A longer read past it is read on demand.
+        let stop_block = self
+            .index
+            .tile_offset(ref_id, max_end.saturating_add(1 << BAI_MIN_SHIFT))
+            .map_or(u64::MAX, VirtualOffset::block_offset);
         self.bgzf
             .get_mut()
-            .plan_chunks(&chunks, self.merge_gap_bytes);
+            .plan_chunks(&chunks, self.merge_gap_bytes, stop_block);
         let mut results = Vec::new();
         let mut scratch = BamRecord::default();
 
@@ -237,9 +246,11 @@ impl BamIndexedReader {
                 max_end,
                 chunk_beg,
                 chunk_end,
+                stop_block,
             };
             self.scan_chunk(&spec, &mut scratch, &mut results)?;
         }
+        crate::io_stats::add_records(None, results.len());
         Ok(results)
     }
 
@@ -250,7 +261,9 @@ impl BamIndexedReader {
         results: &mut Vec<BamRecord>,
     ) -> Result<(), IoError> {
         self.bgzf.seek_virtual(spec.chunk_beg)?;
-        self.bgzf.set_prefetch_end(spec.chunk_end.block_offset());
+        let (beg, end) = (spec.chunk_beg.block_offset(), spec.chunk_end.block_offset());
+        self.bgzf
+            .set_prefetch_end(end.min(spec.stop_block).max(beg));
         while self.bgzf.virtual_offset() < spec.chunk_end {
             let Some(rec_voff) =
                 read_next_raw_record(&mut self.bgzf, &mut self.raw_record_buf, false)?
@@ -324,6 +337,7 @@ impl BamIndexedReader {
                 visited += 1;
             }
         }
+        crate::io_stats::add_records(None, usize::try_from(visited).unwrap_or(usize::MAX));
         Ok(visited)
     }
 
