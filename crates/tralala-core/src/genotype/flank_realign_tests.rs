@@ -1,6 +1,9 @@
 //! Design-B fixtures T1-T7 (issue #53): the realigner's best count is the truth.
 
-use super::{Band, LN_INS, best_count, count_profile, shadow_profile, step_row};
+use super::{
+    Band, LN_INS, ShadowProfile, best_count, count_profile, edge_is_flank, proposed_move,
+    shadow_profile, step_row,
+};
 use crate::genotype::fragment_anchor::ReadAnchorHit;
 use crate::rng::RngStream;
 use crate::seq::revcomp_bytes;
@@ -468,6 +471,9 @@ fn t14_guard_fails_safe() -> Result<(), Box<dyn std::error::Error>> {
     p.flank_realign.guard_anchor_bp = 20;
     p.flank_realign.mismatch_floor_ln = f64::NAN;
     assert!(p.validate().is_err());
+    p.flank_realign.mismatch_floor_ln = -4.6;
+    p.flank_realign.edge_flank_rate = 1.0;
+    assert!(p.validate().is_err());
     Ok(())
 }
 
@@ -551,4 +557,73 @@ fn t16_on_never_moves_to_the_band_edge() -> Result<(), Box<dyn std::error::Error
         "moved to {got:?}"
     );
     Ok(())
+}
+
+/// Band-edge rule (WS-3P review): a best count on the band edge, rising or flat to the last
+/// slot, never moves; count 0 at index 0 is a real floor and does.
+#[test]
+fn t17_band_edge_never_moves() {
+    let sp = |lo_n: usize, cur: usize, profile: &[f64]| ShadowProfile {
+        lo_n,
+        profile: profile.to_vec(),
+        cur: Some(cur),
+    };
+    let rising = sp(4, 7, &[0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0]);
+    assert_eq!(proposed_move(&rising, 1.0), None, "rising to the last slot");
+    let falling = sp(4, 7, &[6.0, 5.0, 4.0, 3.0, 2.0, 1.0, 0.0]);
+    assert_eq!(
+        proposed_move(&falling, 1.0),
+        None,
+        "falling to the first slot"
+    );
+    let flat = sp(4, 7, &[0.0, 1.0, 2.0, 3.0, 10.0, 12.0, 12.0, 12.0]);
+    assert_eq!(proposed_move(&flat, 1.0), None, "flat top at the edge");
+    let floor = sp(0, 2, &[5.0, 1.0, 0.0, -1.0]);
+    assert_eq!(
+        proposed_move(&floor, 1.0),
+        Some((2, 0)),
+        "count 0 is a floor"
+    );
+    let peak = sp(4, 7, &[0.0, 1.0, 2.0, 3.0, 9.0, 4.0, 0.0]);
+    assert_eq!(proposed_move(&peak, 1.0), Some((7, 8)), "interior peak");
+}
+
+/// Tract-end check (WS-3P): which right tract ends count as "unit after reference flank".
+/// Pins today's behaviour at the default tolerance (rate 0.25, slack 1).
+#[test]
+fn t18_tract_end_is_unit_after_reference_flank() {
+    let right = b"GGTACCTTAAGGCCTTAAGG";
+    let tol = (0.25, 1);
+    let cag = |n: usize| b"CAG".repeat(n);
+    let cases: [(&str, Vec<u8>, bool); 10] = [
+        ("pure", cag(10), true),
+        ("rotation", b"AGC".repeat(10), true),
+        ("one unit", cag(1), true),
+        (
+            "error in last unit",
+            [cag(9), b"CAT".to_vec()].concat(),
+            true,
+        ),
+        ("1 bp insertion", [cag(10), b"T".to_vec()].concat(), true),
+        ("2 bp insertion", [cag(10), b"TT".to_vec()].concat(), true),
+        ("3 bp insertion", [cag(10), b"TTA".to_vec()].concat(), true),
+        // Passes as k = 5 junk `GTTAT` vs flank `GGTAC` (2 mismatches): it resembles the flank.
+        ("4 bp insertion", [cag(10), b"TTAT".to_vec()].concat(), true),
+        (
+            "8 bp insertion",
+            [cag(10), b"TTATCTAT".to_vec()].concat(),
+            false,
+        ),
+        ("flank only", b"TTATCTATTA".to_vec(), false),
+    ];
+    for (label, tract, want) in cases {
+        assert_eq!(
+            edge_is_flank(&tract, b"CAG", right, false, tol),
+            want,
+            "{label}"
+        );
+    }
+    // Junk that is reference flank (a misplaced junction) passes at any length.
+    let misplaced = [cag(10), right[..8].to_vec()].concat();
+    assert!(edge_is_flank(&misplaced, b"CAG", right, false, tol));
 }
