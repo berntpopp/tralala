@@ -57,6 +57,7 @@ pub(super) fn enclosing_point_rate(
         (f.best_decomp.repcn, p.off_branch_fit)
     };
 
+    let obs_c = grid_count(f, obs_c, branch);
     let stutter = stutter_weight(obs_c, repcn, branch.min_counted_units, profile.pcr, p);
 
     let cand_bp = branch.len_bp(obs_c).unwrap_or(obs_c * branch.unit_bp);
@@ -74,6 +75,25 @@ pub(super) fn enclosing_point_rate(
         profile.insert_prob(span + l_c - locus_ref_bp).max(1e-7)
     });
     2.0 * profile.rho * rel_fit * stutter * obs_indicator * ins_factor
+}
+
+/// An enclosing read's decomposed count `obs_c` in the grid's geometry: the count whose
+/// `len_bp` is nearest its repeat span. An interrupted tract (SCA3 `C(CTG)n..TTGCTGCTTTTG..`)
+/// decomposes a 102 bp span to 33 units where the geometry puts 34 units at 102 bp; scored in
+/// count space such reads voted for 99 bp while partial tails, scored in bp, read 102.
+/// Mixed-unit branches are calibrated to their reads instead (`branch_calib`).
+/// ponytail: one tract only (both junctions border the same repeat); a multi-tract span mixes
+/// the tracts' lengths and needs segment-aware placement.
+pub(super) fn grid_count(f: &EnclosingFrag, obs_c: u32, branch: &ActiveBranch) -> u32 {
+    // Only one variable tract between the flanks: HTT's span also carries its (CCG)n.
+    let single = branch.edge_units[0] == branch.edge_units[1] && !branch.has_mixed_unit_lengths();
+    let Some(proj) = branch.len_bp(obs_c).filter(|_| single) else {
+        return obs_c;
+    };
+    let unit = i64::from(branch.unit_bp.max(1));
+    let span = i64::try_from(f.repeat_seq.len()).unwrap_or(i64::MAX);
+    let shift = (span - i64::from(proj) + (unit >> 1)).div_euclid(unit);
+    u32::try_from(i64::from(obs_c) + shift).unwrap_or(obs_c)
 }
 
 pub(super) fn spanning_point_rate(
