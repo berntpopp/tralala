@@ -490,3 +490,55 @@ fn shared_flank_memo_matches_fresh_anchoring() -> Result<(), String> {
         Err("no memo slot was used".to_owned())
     }
 }
+
+/// A random flank ending in `(GGA)n` next to `(GCA)n`: reads holding 7..=16 bp of that periodic
+/// flank, mapped elsewhere, must not place the junction a GGA early. A 9 bp exact piece fits
+/// one unit early when the read holds 12 bp, and the GGA became a mismatched GCA (+1 unit;
+/// TCF4 reseq2 40 called 41).
+#[test]
+fn near_motif_periodic_flank_is_not_absorbed_as_a_repeat_unit() -> Result<(), String> {
+    let mut rng = crate::rng::RngStream::new(0x3C, "WS3C_NEAR_MOTIF_FLANK");
+    let mut rand = |n: usize| -> Vec<u8> {
+        (0..n)
+            .map(|_| b"ACGT"[usize::try_from(rng.below(4)).unwrap_or(0)])
+            .collect()
+    };
+    let left = [rand(170), b"GGA".repeat(10)].concat();
+    let right = [b"T".to_vec(), rand(199)].concat();
+    let mut specs = parse_trgt_catalog("chr1\t200\t230\tID=X;MOTIFS=GCA;STRUC=(GCA)n\n")
+        .map_err(|e| e.to_string())?;
+    let locus = specs.remove(0);
+    let window = [&left[..], &b"GCA".repeat(10), &right[..]].concat();
+    let ctx = LocusRefContext::from_window(&locus, 0, &window).map_err(|e| e.to_string())?;
+    let mut scratch = DecompScratch::default();
+    let hap = [&left[..], &b"GCA".repeat(40), &right[..]].concat();
+    let mut bad = Vec::new();
+    for l_flank in 7..=16 {
+        let h = 200 - l_flank;
+        let rec = RawReadRecord {
+            seq: hap[h..h + 151].to_vec(),
+            qual: vec![37; 151],
+            pos0: 5_000,
+            end0: 5_151,
+            mapq: 60,
+            cigar_ops: vec![151 << 4],
+            ..RawReadRecord::default()
+        };
+        let hit = locate_read_anchors(&rec, &locus, &ctx, &ShortModelParams::default());
+        if let (Some(le), Some(rs)) = (hit.left_end, hit.right_start)
+            && le <= rs
+        {
+            let cn = decompose_slice(&locus, &hit.seq_plus[le..rs], None, false, &mut scratch);
+            if cn.repcn != 40 || le != l_flank {
+                bad.push((l_flank, le, cn.repcn));
+            }
+        }
+    }
+    if bad.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "misplaced (left flank bp, left_end, repcn): {bad:?}"
+        ))
+    }
+}
