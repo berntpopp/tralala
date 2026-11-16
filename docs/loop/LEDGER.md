@@ -591,3 +591,14 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
   - Merge fix: sink_tests mock updated to the index_sex_counts trait.
 - Review backlog (config rule): branch_calib MIN_CALIB_READS = 2 and the purity >= 0.80 calibration gate are const literals that are now output-changing. They should move to ShortModelParams.
 - Mosaic tune/held-out sets are ready (sim 2a797f9; truth INFO MOSAIC_REPCN/MOSAIC_FRAC). R44 baseline: tune f.25 exact .476 with 4 false PASS; held-out f.25 .300 with 8 false PASS. WS-3F is implementing the flag.
+
+## 2026-11-16 — prior reverted; WS-3E, WS-3F, WS-5B, WS-5C merged (14f9af0 = R48 candidate)
+
+- R47 and the attribution run: theta 2e-3 merged balanced near-equal hets on v1, all of them stutter-free: SCA3 34/36 → 36/36, HOXA13-I 14/15 → 15/15, FRDA 19/40 → 19/41, EIF4A3 9/14 → 5/13. Reverted in b574e93. WS-3D2 on its own is caller +2 and pack −1; the pack loss is prime3 mild RAI1 20/21 → 20/20, the known limit of its equal-length re-tile rule.
+- WS-3E: the v3 lost rows are mostly not stutter-model errors. Most are flat insert-only posteriors or sampling variance, because the v2 and v3 BAMs are separate read draws. TCF4 is a soft-clip bug: GAG flank counted as repeat; WS-3G is on it. Merged stutter_expansion_share_pcr_free 0.35, which brings back 3 hom calls (OPMD, SPD1, HOXA13-II) and loses fullexact FXS_FMR1_XY 44 → 43. Balanced 34/36 and 14/15 hets hold at both priors in synthetic data.
+- WS-3F mosaic: INFO MOSAIC_REPCN / MOSAIC_FRAC. Clinical loci never rewrite GT; on a clinical hom, STR_FLAGS gets MOSAIC_<BAND> and STR_ZYG goes from unaffected to indeterminate at premutation or worse. Non-clinical loci may rewrite to hom, carrying FILTER MosaicSwitch, which is never PASS. Review probe: 0 of 400 clinical GT rewrites. On mos_tune the caller goes .857 → 1.0 at f.10 and .476 → .619 at f.25; false PASS at f.25 is still 4. The sim's bench scores the flag (tralala-sim #119).
+- Perf, from the sim profile and sink sizing on HG002: the sink sweep (827 tracts fetched serially, latency-bound) took about 20 of 33 s at -t 8; purity scoring was 62% of CPU; inflate was serial.
+  - WS-5B: lag-bound STR prefilter, which is exact because every caller thresholds at ≥ .80 (audited); 12-mer bitset; concurrent sink fetch over a shared BAM index, with sink_fetch_window_bp windows (default 500 kb) and CRAM capped at 4 readers.
+  - WS-5C: parallel BGZF read-ahead inflate, with slots that grow lazily; UnitKmers memoised per locus.
+  - Both are byte-identical on every gate.
+- Mosaic STR_ZYG gap noted: under-sampled true hets (≤ 30% of the expected long-allele reads) can be called hom-normal by the base caller. That predates WS-3F.
