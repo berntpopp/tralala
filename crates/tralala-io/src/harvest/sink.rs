@@ -41,8 +41,8 @@ pub struct CatalogMotifTable {
     pub cyclic_motifs: Vec<(Vec<u8>, Vec<u8>, Vec<u8>)>,
     /// Multi-unit or `> 12 bp` `VNTR` 12-mer base-coverage entries.
     pub vntr_entries: Vec<VntrKmerEntry>,
-    /// Sorted deduplicated union of every `vntr_entries[].kmers12` (exact coverage upper bound).
-    pub vntr_union: Vec<u32>,
+    /// Direct-address 12-mer bitset (`kmer12_bitset`) of every `vntr_entries[].kmers12`.
+    pub vntr_union: Vec<u64>,
 }
 
 impl CatalogMotifTable {
@@ -220,17 +220,26 @@ pub fn compile_catalog_motif_table(loci: &[LocusSpec]) -> CatalogMotifTable {
             }
         })
         .collect::<Vec<_>>();
-    let mut vntr_union: Vec<u32> = vntr_entries
-        .iter()
-        .flat_map(|e| e.kmers12.iter().copied())
-        .collect();
-    vntr_union.sort_unstable();
-    vntr_union.dedup();
+    let vntr_union = kmer12_bitset(vntr_entries.iter().flat_map(|e| e.kmers12.iter().copied()));
     CatalogMotifTable {
         cyclic_motifs,
         vntr_entries,
         vntr_union,
     }
+}
+
+/// Direct-address bitset over all `4^12` canonical 12-mers (`2 MiB`); empty when `kmers` is.
+pub(crate) fn kmer12_bitset(kmers: impl IntoIterator<Item = u32>) -> Vec<u64> {
+    let mut bits = Vec::new();
+    for k in kmers {
+        if bits.is_empty() {
+            bits = vec![0_u64; 1 << (2 * VNTR_KMER_LEN - 6)];
+        }
+        if let Some(w) = usize::try_from(k >> 6).ok().and_then(|i| bits.get_mut(i)) {
+            *w |= 1 << (k & 63);
+        }
+    }
+    bits
 }
 
 #[derive(Debug, Clone)]
