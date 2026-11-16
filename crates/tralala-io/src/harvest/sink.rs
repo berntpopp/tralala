@@ -574,7 +574,8 @@ fn sweep_sink_contigs<R: IndexedAlignments + Send>(
 
 /// Executes dynamic mate-guided sink chasing and `EOF` unplaced `IRR` sweep on an indexed `BAM`;
 /// `open_sibling` opens another reader of the same file (at most `max_readers` in all) for the
-/// concurrent sink fetch, which holds at most `window_bp` of merged sink span at once.
+/// concurrent sink fetch, which holds at most two windows of `window_bp` merged sink span at once
+/// (one being ingested, the next prefetched).
 pub(crate) fn rescue_mates_and_harvest_sinks<R: IndexedAlignments + Send>(
     readers: (&mut R, &(impl Fn() -> Result<R, IoError> + Sync), usize),
     loci: &[LocusSpec],

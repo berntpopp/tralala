@@ -413,10 +413,10 @@ fn harvest_indexed_bam<R: IndexedAlignments + Send>(
     })
 }
 
-/// Most `CRAM` readers in the concurrent sink fetch: each keeps one decoded reference contig
+/// Most `CRAM` readers in the concurrent locus and sink fetches: each keeps one decoded reference contig
 /// (up to ~250 MB of hg38) resident.
 #[cfg(feature = "cram")]
-const CRAM_MAX_SINK_READERS: usize = 4;
+const CRAM_MAX_READERS: usize = 4;
 
 /// Harvests reads for `raw_loci` from an indexed `CRAM` (`<cram_path>.crai`), decoding against
 /// `fasta_path` (the `-f` reference). Sex is not inferred from `CRAI`; pass `--sex`.
@@ -436,7 +436,7 @@ pub fn harvest_cram_loci(
     let open_sibling = || crate::cram::CramIndexedReader::open(cram_path, fasta_path);
     harvest_indexed_bam(
         cram_path,
-        (&mut reader, &open_sibling, CRAM_MAX_SINK_READERS),
+        (&mut reader, &open_sibling, CRAM_MAX_READERS),
         prep,
         (effective_tech, platform_hint),
         (sinks, max_rescue, window_bp),
