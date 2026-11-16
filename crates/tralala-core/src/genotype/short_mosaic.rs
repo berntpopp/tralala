@@ -148,10 +148,18 @@ fn third_component(map: &[usize], tbl: &ModelTables) -> Option<MosaicFit> {
     best.filter(|b| b.llr >= p.mosaic_min_llr)
 }
 
-/// A diploid het whose longer allele fits as a minority share `mosaic_switch_min_llr` better
-/// than at one copy: majority homozygote of the shorter allele plus that minority.
-fn het_as_mosaic(map: &[usize], tbl: &ModelTables) -> Option<(Vec<usize>, MosaicFit)> {
-    let p = &tbl.params;
+/// A diploid het `(a, b)`, `a` the shorter, whose longer allele `b` is eligible as a minority
+/// over `a/a`: log-likelihoods of the het, of `a/a`, and of the best `a/a + b` at share `frac`.
+struct HetContest {
+    a: usize,
+    b: usize,
+    het_ll: f64,
+    hom_ll: f64,
+    frac: f64,
+    mosaic_ll: f64,
+}
+
+fn het_contest(map: &[usize], tbl: &ModelTables) -> Option<HetContest> {
     let [first, second] = *map else { return None };
     let (a, b) = if tbl.points[first].repcn <= tbl.points[second].repcn {
         (first, second)
@@ -161,31 +169,56 @@ fn het_as_mosaic(map: &[usize], tbl: &ModelTables) -> Option<(Vec<usize>, Mosaic
     if !eligible(b, tbl.points[a].repcn, tbl) {
         return None;
     }
-    let hom = [a, a];
-    let het_ll = weighted_ll(&[(a, 0.5), (b, 0.5)], tbl, 2);
-    let hom_ll = weighted_ll(&[(a, 0.5), (a, 0.5)], tbl, 2);
-    let (frac, ll) = best_frac(&hom, b, tbl);
-    let ok = ll - het_ll >= p.mosaic_switch_min_llr && ll - hom_ll >= p.mosaic_min_llr;
-    ok.then(|| {
-        let llr = ll - het_ll;
-        (
-            hom.to_vec(),
-            MosaicFit {
-                point: b,
-                frac,
-                llr,
-            },
-        )
+    let (frac, mosaic_ll) = best_frac(&[a, a], b, tbl);
+    Some(HetContest {
+        a,
+        b,
+        het_ll: weighted_ll(&[(a, 0.5), (b, 0.5)], tbl, 2),
+        hom_ll: weighted_ll(&[(a, 0.5), (a, 0.5)], tbl, 2),
+        frac,
+        mosaic_ll,
     })
+}
+
+/// A het whose longer allele fits as a minority share `mosaic_switch_min_llr` better than at
+/// one copy: majority homozygote of the shorter allele plus that minority.
+fn het_as_mosaic(c: &HetContest, tbl: &ModelTables) -> Option<(Vec<usize>, MosaicFit)> {
+    let p = &tbl.params;
+    let llr = c.mosaic_ll - c.het_ll;
+    let ok = llr >= p.mosaic_switch_min_llr && c.mosaic_ll - c.hom_ll >= p.mosaic_min_llr;
+    ok.then(|| {
+        let fit = MosaicFit {
+            point: c.b,
+            frac: c.frac,
+            llr,
+        };
+        (vec![c.a, c.a], fit)
+    })
+}
+
+/// A kept het's `GQ` capped by the Phred probability that the mosaic `a/a + b` explains the
+/// reads instead: `-10 log10(1 / (1 + e^m))`, `m` the het's margin in nats plus the prior
+/// log-odds against a mosaic that the switch itself applies (`mosaic_switch_min_llr`), so a
+/// het just short of the switch has odds near one and a clear het keeps its `GQ`.
+fn het_gq_vs_mosaic(c: &HetContest, het_gq: u32, tbl: &ModelTables) -> u32 {
+    let m = c.het_ll - c.mosaic_ll + tbl.params.mosaic_switch_min_llr;
+    let nats = m.max(0.0) + (-m.abs()).exp().ln_1p();
+    let phred = 10.0 * nats / std::f64::consts::LN_10;
+    crate::num::f64_to_u32_clamped(phred.min(u32_to_f64(het_gq)))
 }
 
 /// Mosaic fit over the MAP tuple `map`: the reported majority's point indices (the MAP, or a
 /// het's shorter allele twice) and the minority component.
-fn fit_mosaic(map: &[usize], tbl: &ModelTables) -> Option<(Vec<usize>, MosaicFit)> {
+fn fit_mosaic(
+    map: &[usize],
+    contest: Option<&HetContest>,
+    tbl: &ModelTables,
+) -> Option<(Vec<usize>, MosaicFit)> {
     if map.is_empty() {
         return None;
     }
-    het_as_mosaic(map, tbl).or_else(|| third_component(map, tbl).map(|f| (map.to_vec(), f)))
+    let switch = contest.and_then(|c| het_as_mosaic(c, tbl));
+    switch.or_else(|| third_component(map, tbl).map(|f| (map.to_vec(), f)))
 }
 
 /// Reported minority: `MOSAIC_REPCN`, share, branch, and whether it replaced a het's allele.
@@ -199,14 +232,22 @@ pub(super) struct Mosaic {
 /// Applies the mosaic fit over the MAP point indices `map` to its sorted `alleles` (none on a
 /// sum ridge): `(GQ, minority)`. On a locus without clinical bands a het whose longer allele
 /// became the minority keeps the shorter allele twice; a clinical locus never rewrites `GT`
-/// (allelic bias mimics a minority share), the fit only annotates it.
+/// (allelic bias mimics a minority share), the fit only annotates it. A het that stays a het
+/// has its `GQ` capped by its margin over that mosaic (WS-3H).
 pub(super) fn apply_mosaic(
     alleles: &mut [CalledAllele],
     (map, gq, ridge, locus): (&[usize], u32, bool, &LocusSpec),
     tbl: &ModelTables,
 ) -> (u32, Option<Mosaic>) {
-    let Some((majority, fit)) = (!ridge).then(|| fit_mosaic(map, tbl)).flatten() else {
-        return (gq, None);
+    let contest = (!ridge).then(|| het_contest(map, tbl)).flatten();
+    let kept_gq = contest
+        .as_ref()
+        .map_or(gq, |c| het_gq_vs_mosaic(c, gq, tbl));
+    let Some((majority, fit)) = (!ridge)
+        .then(|| fit_mosaic(map, contest.as_ref(), tbl))
+        .flatten()
+    else {
+        return (kept_gq, None);
     };
     let pt = &tbl.points[fit.point];
     let clinical = locus.clinical.as_ref().is_some_and(ClinicalSpec::has_bands);
@@ -223,7 +264,7 @@ pub(super) fn apply_mosaic(
         } else {
             alleles[1].repcn
         };
-        return (gq, Some(mosaic(repcn)));
+        return (kept_gq, Some(mosaic(repcn)));
     }
     let repcn = alleles[1].repcn;
     alleles[1] = alleles[0].clone();

@@ -295,3 +295,26 @@ fn mosaic_knobs_are_validated() {
         assert!(p.validate().is_err(), "{p:?}");
     }
 }
+
+#[test]
+fn clinical_quarter_mosaic_read_as_het_is_not_confident() -> TestResult {
+    // HTT-like 19/19 with 25 % of the molecules at 42 (half of copy 2), ~15x per copy: a clinical
+    // locus keeps a het GT, but its GQ must count the mosaic alternative (WS-3H).
+    for seed in 1_u64..=10 {
+        let c = call_with((19, 19, 42), (500, 273, 100), true, seed)?;
+        if repcns(&c) == [19, 42] {
+            assert!(c.gq < 20, "seed {seed}: het GQ {} ignores the mosaic", c.gq);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn balanced_clinical_het_at_30x_stays_confident() -> TestResult {
+    for seed in 1_u64..=10 {
+        let c = call_with((19, 42, 42), (0, 545, 100), true, seed)?;
+        assert_eq!(repcns(&c), [19, 42], "seed {seed}");
+        assert!(c.gq >= 20, "seed {seed}: GQ {}", c.gq);
+    }
+    Ok(())
+}
