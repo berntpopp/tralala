@@ -213,10 +213,16 @@ fn prepare_loci_and_contigs(
     fasta: &IndexedFasta,
     tech_hint: TechMode,
 ) -> Result<PreparedCatalog, IoError> {
+    // Each locus does a few small FASTA preads; serial, their latency dominated prep on network
+    // filesystems (~35 s at 2% CPU on cephfs). Collected in order, first error by locus order.
+    let resolved: Vec<_> = raw_loci
+        .par_iter()
+        .map(|spec| resolve_locus_and_context(spec, fasta, tech_hint))
+        .collect();
     let mut loci = Vec::with_capacity(raw_loci.len());
     let mut ref_contexts = Vec::with_capacity(raw_loci.len());
-    for spec in raw_loci {
-        let (res, ctx) = resolve_locus_and_context(spec, fasta, tech_hint)?;
+    for r in resolved {
+        let (res, ctx) = r?;
         loci.push(res);
         ref_contexts.push(ctx);
     }
