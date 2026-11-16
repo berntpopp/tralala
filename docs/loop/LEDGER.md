@@ -349,3 +349,5 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
   - Amplicon minorities: a one-sided mosaic forms an allele; duplicate PCR chimeras (≤ 3 identical-length reads under 2 %) are rejected; few-read (≤ 2) alleles beside a better-supported allele get LowSupport + SINGLE_READ_ALLELE + indeterminate + capped GQ; the MAD cap applies only with ≤ 20 % outliers.
   - lr2o 9 misses → 1667, TBC1D7 1673; lrx amplicon 16/23 dropouts recovered exactly (7 DM2 misaligned to chr17); PureTarget and short-read output identical.
   - lr_slices1 9 → 7/10 (CBL/FRAXE 1668 = what the sim reads show).
+- 2026-11-16: the sim's native long-read stutter (per_unit .002, expansion share .65) is fitted to REAL HG002 Revio (JSD .0007, sim #65), so real reads over-read very long alleles by ~+1 unit (~+0.1 at 200 units). The slip-aware centre removed in review is therefore principled → restoring it with the HG002-fitted defaults (ws-lr-3b).
+  - DM2 amplicon long reads align to chr17 (minimap2_amplicon); the sim is checking whether that is realistic aligner behaviour (then the caller should fetch by motif).
