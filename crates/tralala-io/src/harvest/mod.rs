@@ -285,7 +285,7 @@ pub fn harvest_bam_loci(
             check_bam_contig_lengths(reader.header(), &prep.loci, &prep.contigs)?;
             harvest_indexed_bam(
                 bam_path,
-                &mut reader,
+                (&mut reader, &|| BamIndexedReader::open(bam_path)),
                 prep,
                 (effective_tech, platform_hint),
                 (sinks, max_rescue),
@@ -300,9 +300,9 @@ pub fn harvest_bam_loci(
     }
 }
 
-fn harvest_indexed_bam(
+fn harvest_indexed_bam<R: IndexedAlignments + Send>(
     bam_path: &Path,
-    reader: &mut impl IndexedAlignments,
+    (reader, open_sibling): (&mut R, &(impl Fn() -> Result<R, IoError> + Sync)),
     prep: PreparedCatalog,
     (effective_tech, platform_hint): (TechMode, Option<TechMode>),
     (sinks, max_rescue): (&[SinkTract], usize),
@@ -351,8 +351,12 @@ fn harvest_indexed_bam(
     } else {
         sinks
     };
-    let global_irr_pool =
-        sink::rescue_mates_and_harvest_sinks(reader, &loci, &mut locus_reads, (sinks, max_rescue))?;
+    let global_irr_pool = sink::rescue_mates_and_harvest_sinks(
+        (reader, open_sibling),
+        &loci,
+        &mut locus_reads,
+        (sinks, max_rescue),
+    )?;
 
     Ok(HarvestedDataset {
         sample_name,
@@ -382,9 +386,10 @@ pub fn harvest_cram_loci(
     let effective_tech = resolve_effective_tech(tech_hint, platform_hint);
     let prep = prepare_loci_and_contigs(raw_loci, fasta, effective_tech)?;
     check_bam_contig_lengths(reader.header(), &prep.loci, &prep.contigs)?;
+    let open_sibling = || crate::cram::CramIndexedReader::open(cram_path, fasta_path);
     harvest_indexed_bam(
         cram_path,
-        &mut reader,
+        (&mut reader, &open_sibling),
         prep,
         (effective_tech, platform_hint),
         (sinks, max_rescue),

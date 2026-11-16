@@ -128,7 +128,7 @@ struct UnplacedReader {
     unplaced: Vec<BamRecord>,
 }
 
-impl crate::harvest::source::IndexedAlignments for UnplacedReader {
+impl IndexedAlignments for UnplacedReader {
     fn header(&self) -> &crate::bam::BamHeader {
         &self.header
     }
@@ -215,8 +215,12 @@ fn unplaced_sweep_is_thread_count_invariant() {
             .build()
             .unwrap();
         let sinks = (&[][..], usize::MAX);
-        pool.install(|| rescue_mates_and_harvest_sinks(&mut reader, &loci, &mut reads, sinks))
-            .unwrap()
+        let open =
+            || -> Result<UnplacedReader, IoError> { Err(IoError::MissingContig(String::new())) };
+        pool.install(|| {
+            rescue_mates_and_harvest_sinks((&mut reader, &open), &loci, &mut reads, sinks)
+        })
+        .unwrap()
     };
     let one = run(1);
     let pairs: u32 = one.counts_by_motif.values().sum();
@@ -225,6 +229,123 @@ fn unplaced_sweep_is_thread_count_invariant() {
         "{:?}",
         one.counts_by_motif
     );
+    assert_eq!(one, run(4));
+    assert_eq!(one, run(7));
+}
+
+/// Serves fixed placed records per contig; every clone is an independent "file handle".
+#[derive(Clone)]
+struct PlacedReader {
+    header: crate::bam::BamHeader,
+    by_ref: BTreeMap<usize, Vec<BamRecord>>,
+}
+
+impl IndexedAlignments for PlacedReader {
+    fn header(&self) -> &crate::bam::BamHeader {
+        &self.header
+    }
+    fn fetch_intervals_by_id(
+        &mut self,
+        ref_id: usize,
+        _: &[(u64, u64)],
+    ) -> Result<Vec<BamRecord>, IoError> {
+        Ok(self.by_ref.get(&ref_id).cloned().unwrap_or_default())
+    }
+    fn for_each_unplaced<F>(&mut self, _: F) -> Result<u64, IoError>
+    where
+        F: FnMut(&BamRecord) -> Result<(), IoError>,
+    {
+        Ok(0)
+    }
+    fn index_sex_counts(&self) -> Option<crate::harvest::SexIndexCounts> {
+        None
+    }
+}
+
+/// Locus anchors on `c0` whose mates sit on contigs `1..=11`, plus `IRR` pairs split across
+/// contigs (so the pending-mate tracker sees cross-contig order), in a [`PlacedReader`].
+fn placed_fixture() -> (Vec<Vec<RawReadRecord>>, PlacedReader) {
+    let mut rng = RngStream::new(29, "SINK_CONCURRENT_FETCH");
+    let contigs: Vec<_> = (0..12)
+        .map(|i| crate::bam::BamContig {
+            name: format!("c{i}"),
+            len: 100_000,
+        })
+        .collect();
+    let mut hdr = Vec::new();
+    crate::bam::encode_bam_header(&mut hdr, "@HD\tVN:1.6\n", &contigs).unwrap();
+    let header = crate::bam::BamHeader::read_from(&mut hdr.as_slice()).unwrap();
+    let (mut anchors, mut by_ref) = (Vec::new(), BTreeMap::<usize, Vec<BamRecord>>::new());
+    let mk = |qname: String, ref_id: usize, flag: u16, seq: Vec<u8>| BamRecord {
+        ref_id: i32::try_from(ref_id).unwrap(),
+        pos0: 50_000,
+        qname: qname.into_bytes(),
+        qual: vec![30; seq.len()],
+        seq,
+        flag,
+        ..BamRecord::default()
+    };
+    for i in 0..400_usize {
+        let m_ref = 1 + i % 11;
+        anchors.push(RawReadRecord {
+            qname: format!("a{i}").into_bytes(),
+            flag: 0x41,
+            mapq: 60,
+            pos0: 900,
+            end0: 1_050,
+            next_ref_id: i32::try_from(m_ref).unwrap(),
+            next_pos0: 50_000,
+            ..RawReadRecord::default()
+        });
+        let mate = mk(format!("a{i}"), m_ref, 0x81, noisy_repeat(&mut rng));
+        let (r1, r2) = (noisy_repeat(&mut rng), noisy_repeat(&mut rng));
+        by_ref.entry(m_ref).or_default().push(mate);
+        by_ref
+            .entry(m_ref)
+            .or_default()
+            .push(mk(format!("p{i}"), m_ref, 0x41, r1));
+        let r2_ref = 1 + (i * 7 + 3) % 11;
+        by_ref
+            .entry(r2_ref)
+            .or_default()
+            .push(mk(format!("p{i}"), r2_ref, 0x81, r2));
+    }
+    (vec![anchors], PlacedReader { header, by_ref })
+}
+
+#[test]
+fn concurrent_sink_fetch_is_thread_count_invariant() {
+    let cat = "c0\t1000\t1030\tID=A;MOTIFS=CAG;STRUC=(CAG)n\n\
+               c0\t5000\t5030\tID=B;MOTIFS=GGGGCC;STRUC=(GGGGCC)n\n";
+    let loci = tralala_core::catalog::parse_trgt_catalog(cat).unwrap();
+    let (anchors, base) = placed_fixture();
+    let run = |threads: usize| {
+        let opened = std::sync::atomic::AtomicUsize::new(0);
+        let open = || {
+            opened.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            Ok(base.clone())
+        };
+        let (mut reader, mut reads) = (base.clone(), anchors.clone());
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .unwrap();
+        let sinks = (&[][..], usize::MAX);
+        let irr = pool
+            .install(|| {
+                rescue_mates_and_harvest_sinks((&mut reader, &open), &loci, &mut reads, sinks)
+            })
+            .unwrap();
+        assert_eq!(opened.into_inner(), threads - 1);
+        (irr, reads)
+    };
+    let one = run(1);
+    assert!(
+        one.0.counts_by_motif.values().sum::<u32>() > 20,
+        "{:?}",
+        one.0
+    );
+    assert!(one.1[0].len() > 400 + 300, "{}", one.1[0].len());
     assert_eq!(one, run(4));
     assert_eq!(one, run(7));
 }
