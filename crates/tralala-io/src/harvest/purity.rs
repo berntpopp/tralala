@@ -11,8 +11,10 @@ use crate::harvest::sink::{
 
 /// Evaluates best repeat purity of `seq` across cyclic `STR` motifs and `VNTR` 12-mer dimers.
 ///
-/// Exact for any result `>= 0.80`; motifs that provably cannot reach `0.80` are skipped, so a
-/// lower purity may be under-reported or `None`. Every caller (`pair_pure_irr`, the sink and
+/// # Exactness
+/// The result is exact only when it is `>= 0.80`. Motifs that provably cannot reach `0.80` are
+/// skipped, so a purity below `0.80` may be under-reported or come back as `None`: callers must
+/// treat any value below `0.80` as "not a repeat read", never as a measurement. Every caller (`pair_pure_irr`, the sink and
 /// stream `IRR` trackers, mate-rescue `IRR` tagging, `FASTQ` baiting) only tests the result
 /// against `0.80` or `0.85`; no sub-cut value is stored or printed.
 #[must_use]

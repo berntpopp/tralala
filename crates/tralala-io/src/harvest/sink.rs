@@ -26,8 +26,6 @@ pub(crate) const MAX_PENDING_MATES: usize = 262_144;
 const UNPLACED_BATCH: usize = 16_384;
 /// Base budget per unplaced batch, so long unaligned reads (HiFi/ONT tails) stay bounded in memory.
 const UNPLACED_BATCH_BASES: usize = 32 << 20;
-/// Sink contigs fetched per reader per window (memory bound only; output does not depend on it).
-const SINK_CONTIGS_PER_READER: usize = 4;
 
 /// Precompiled multi-unit / long-motif `VNTR` 12-mer set keyed to a locus canonical motif.
 #[derive(Debug, Clone)]
@@ -539,26 +537,48 @@ impl SinkSweepState<'_> {
     }
 }
 
-/// Fetches each sink contig's records, up to one reader per `rayon` worker (`reader` plus
-/// readers from `open_sibling`; one that fails to open just means fewer), and ingests them
-/// strictly in contig order, so output equals the serial sweep. Each window holds
-/// [`SINK_CONTIGS_PER_READER`] contigs per reader, bounding the records held at once.
+type SinkJob = (usize, Vec<(u64, u64)>);
+
+/// Consecutive runs of `jobs` whose summed merged-interval span stays within `budget_bp`
+/// (a contig over budget gets a window to itself).
+fn budget_windows(jobs: &[SinkJob], budget_bp: u64) -> Vec<&[SinkJob]> {
+    let mut windows = Vec::new();
+    let (mut start, mut span) = (0_usize, 0_u64);
+    for (i, (_, merged)) in jobs.iter().enumerate() {
+        let len: u64 = merged.iter().map(|&(s, e)| e.saturating_sub(s)).sum();
+        if i > start && span.saturating_add(len) > budget_bp {
+            windows.extend(jobs.get(start..i));
+            (start, span) = (i, 0);
+        }
+        span = span.saturating_add(len);
+    }
+    windows.extend(jobs.get(start..).filter(|w| !w.is_empty()));
+    windows
+}
+
+/// Fetches each sink contig's records with up to one reader per `rayon` worker (`reader` plus
+/// at most `max_readers - 1` from `open_sibling`; one that fails to open just means fewer),
+/// in windows of at most `window_bp` merged span, and ingests them strictly in contig order:
+/// output equals the serial sweep, and each window's records are freed as they are ingested.
 fn sweep_sink_contigs<R: IndexedAlignments + Send>(
-    (reader, open_sibling): (&mut R, &(impl Fn() -> Result<R, IoError> + Sync)),
+    (reader, open_sibling, max_readers): (&mut R, &(impl Fn() -> Result<R, IoError> + Sync), usize),
+    window_bp: u64,
     plan: &RescuePlan,
     state: &mut SinkSweepState<'_>,
     locus_reads: &mut [Vec<RawReadRecord>],
 ) -> Result<(), IoError> {
-    let jobs: Vec<(usize, Vec<(u64, u64)>)> = plan
+    let jobs: Vec<SinkJob> = plan
         .sink_intervals
         .iter()
         .map(|(&id, ivs)| (id, coalesce_genomic_intervals(ivs, COALESCE_GAP_BP)))
         .filter(|(_, merged)| !merged.is_empty())
         .collect();
-    let wanted = rayon::current_num_threads().min(jobs.len());
+    let windows = budget_windows(&jobs, window_bp);
+    let widest = windows.iter().map(|w| w.len()).max().unwrap_or(0);
+    let wanted = rayon::current_num_threads().min(max_readers).min(widest);
     let mut siblings: Vec<R> = (1..wanted).map_while(|_| open_sibling().ok()).collect();
     let mut pool: Vec<&mut R> = std::iter::once(reader).chain(&mut siblings).collect();
-    for window in jobs.chunks(pool.len() * SINK_CONTIGS_PER_READER) {
+    for window in windows {
         let shard = window.len().div_ceil(pool.len());
         let fetched = pool
             .par_iter_mut()
@@ -569,21 +589,23 @@ fn sweep_sink_contigs<R: IndexedAlignments + Send>(
                     .collect::<Result<Vec<_>, IoError>>()
             })
             .collect::<Result<Vec<_>, IoError>>()?;
-        for records in fetched.iter().flatten() {
-            state.ingest_batch(records, plan, locus_reads);
+        for records in fetched.into_iter().flatten() {
+            state.ingest_batch(&records, plan, locus_reads);
         }
     }
     Ok(())
 }
 
 /// Executes dynamic mate-guided sink chasing and `EOF` unplaced `IRR` sweep on an indexed `BAM`;
-/// `open_sibling` opens another reader of the same file for the concurrent sink fetch.
+/// `open_sibling` opens another reader of the same file (at most `max_readers` in all) for the
+/// concurrent sink fetch, which holds at most `window_bp` of merged sink span at once.
 pub(crate) fn rescue_mates_and_harvest_sinks<R: IndexedAlignments + Send>(
-    (reader, open_sibling): (&mut R, &(impl Fn() -> Result<R, IoError> + Sync)),
+    readers: (&mut R, &(impl Fn() -> Result<R, IoError> + Sync), usize),
     loci: &[LocusSpec],
     locus_reads: &mut [Vec<RawReadRecord>],
-    (sinks, max_rescue_windows): (&[SinkTract], usize),
+    (sinks, max_rescue_windows, window_bp): (&[SinkTract], usize, u64),
 ) -> Result<GlobalIrrPool, IoError> {
+    let (reader, open_sibling, max_readers) = readers;
     let num_refs = reader.header().contigs().len();
     let mut plan = build_rescue_plan(loci, locus_reads, (num_refs, max_rescue_windows));
     let motif_table = compile_catalog_motif_table(loci);
@@ -596,7 +618,13 @@ pub(crate) fn rescue_mates_and_harvest_sinks<R: IndexedAlignments + Send>(
         recovered_plain_mates: 0,
     };
 
-    sweep_sink_contigs((&mut *reader, open_sibling), &plan, &mut state, locus_reads)?;
+    sweep_sink_contigs(
+        (&mut *reader, open_sibling, max_readers),
+        window_bp,
+        &plan,
+        &mut state,
+        locus_reads,
+    )?;
 
     // Unconditional: aligners leave pure in-repeat pairs unmapped with no anchor pointing at them.
     if !motif_table.is_empty() {

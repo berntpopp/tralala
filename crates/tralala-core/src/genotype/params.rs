@@ -240,6 +240,9 @@ pub struct ShortModelParams {
     /// Mate-rescue fetch windows per locus past which reads below MAPQ 10 add none (`2000`, in
     /// BAM order): bounds the scattered fetches of a paralogous or ultra-deep locus.
     pub max_rescue_windows_per_locus: usize,
+    /// Summed merged sink-interval span in bp fetched per concurrent window (`500000`): bounds
+    /// the sink records held at once; output does not depend on it.
+    pub sink_fetch_window_bp: u64,
     /// A read mapped off the locus window counts as placed elsewhere (a paralogous copy carrying
     /// this locus's flank) when its own alignment has `MAPQ` at least this (`5`, as
     /// `min_irr_anchor_mapq`: the aligner clearly prefers that site; low `MAPQ` ties the locus, and
@@ -560,7 +563,7 @@ impl ShortModelParams {
         ]
     }
 
-    fn ordering_rules(&self) -> [(&'static str, bool); 19] {
+    fn ordering_rules(&self) -> [(&'static str, bool); 20] {
         [
             (
                 "stutter_min_slip <= stutter_max_slip",
@@ -613,6 +616,7 @@ impl ShortModelParams {
                     && self.weak_anchor_max_base_err <= 0.75,
             ),
             ("max_short_templates > 0", self.max_short_templates > 0),
+            ("sink_fetch_window_bp > 0", self.sink_fetch_window_bp > 0),
             (
                 "grid_tail_steps > 0",
                 self.grid_tail_steps.iter().all(|&s| s > 0),
