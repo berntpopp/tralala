@@ -16,7 +16,7 @@ use crate::genotype::params::ShortModelParams;
 use crate::genotype::short::AllocatedIrrEvidence;
 use crate::genotype::types::{EvidenceCounts, LocusRefContext, RawReadRecord};
 use crate::genotype::unit_kmers::{UnitKmers, locus_has_multi_or_long_units};
-use crate::genotype::weak_anchor::{irr_mate_bam_plus, irr_mate_end_llrs};
+use crate::genotype::weak_anchor::{irr_mate_bam_plus, irr_mate_end_llrs, partial_far_llrs};
 use crate::num::{f64_to_u32_clamped, u32_to_f64, usize_to_f64};
 
 /// Enclosing short-read fragment spanning both 5' and 3' flanks.
@@ -53,6 +53,8 @@ pub(crate) struct FlankingPartialFrag {
     pub(crate) segments: Vec<u32>,
     /// Anchored in the 5' flank: completes the leading segments, the last one stays open.
     pub(crate) anchored_left: bool,
+    /// [`partial_far_llrs`] of the tail: a few far-flank bases at its end reveal the repeat end.
+    pub(crate) far_llrs: Vec<f64>,
 }
 
 /// Flank-anchored read paired with an interior pure-repeat (`IRR`) mate.
@@ -220,6 +222,7 @@ pub(super) fn try_flanking_partial(
     if dec.repcn == 0 || dec.purity < p.partial_min_purity {
         return None;
     }
+    let far = partial_far_llrs((tail_s, tail_q), (hit.left_end.is_some(), dec.purity), env);
     Some(FlankingPartialFrag {
         min_units: dec.repcn,
         overhang_bp: u32::try_from(tail_s.len()).unwrap_or(0),
@@ -227,6 +230,7 @@ pub(super) fn try_flanking_partial(
         branch_id: dec.branch_id,
         segments: dec.segment_counts,
         anchored_left: hit.left_end.is_some(),
+        far_llrs: far,
     })
 }
 
@@ -295,7 +299,7 @@ fn outer_pair_ref_span(r1: &RawReadRecord, r2: &RawReadRecord) -> Option<i64> {
 
 pub(super) struct ClassifyEnv<'a> {
     pub(super) locus: &'a LocusSpec,
-    ref_ctx: &'a LocusRefContext,
+    pub(super) ref_ctx: &'a LocusRefContext,
     max_ins: u64,
     unit_kmers: Option<UnitKmers>,
     pub(super) p: ShortModelParams,

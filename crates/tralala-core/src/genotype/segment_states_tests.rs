@@ -23,6 +23,7 @@ fn partial(segments: Vec<u32>, anchored_left: bool) -> FlankingPartialFrag {
         mapq: 60,
         branch_id: "b".to_owned(),
         segments,
+        far_llrs: Vec::new(),
         anchored_left,
     }
 }
