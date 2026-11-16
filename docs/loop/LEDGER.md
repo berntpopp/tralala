@@ -477,3 +477,4 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
 - Allele distance vs a165609: 54187 -> 53553 bp; 13 further (all reseq2 LowGQ expansions, mostly +1), 42 closer.
 - fullexact 26/51; runlr 9/10 with long-read output byte-identical; check.sh full passes.
 - Open: TBX1 12/16 (a flank 12 bp deletion; needs a gap-aware far-flank model); a real insertion in a single molecule is still treated as junk; ZIC2 GQ-15 PASS filter policy.
+- 2026-11-16 WS-2M merged (cdeeb38, 7586229): the far-flank score is now the best of a gap-free placement and placements with one indel of up to 15 bp (30 nats; the junction-side >= 8 bp must look like flank on its own). TBX1 12/16 -> 15/16 on both arms; across 1119 slices only TBX1 moves; ~3% CPU. Review: ship (insertion test and saturating span added). check.sh full passes, runlr 9/10, fullexact 26/51. Integration 7586229 = R38 candidate (R37 + WS-2M).
