@@ -750,3 +750,36 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
 - Plan:
   - WS-5L (running): index-estimated density guard on rescue windows.
   - WS-5M: bundled sinks for all canonical motifs ≤6 bp, plus `irr_from_rescue` (legacy true), so IRR evidence becomes catalogue-local.
+
+## 2026-11-16 (late night): WS-5L stack merged; WS-3O diagnosis; motif gate deleted
+
+- Merged 626c51e (ws-5l-density). Default output is byte-identical: on the local HG002 rw2k slice the full VCF and TSV match ac8190d. check.sh full passes on both the branch and the merge.
+  - Mate-rescue density guard `sink_gate.rescue_guard` (default off). It drops rescue-only merged windows when the index estimate exceeds max_records_per_mate (20k) × mates. The estimate uses BAM 55 B/record compressed, or 380 B/record uncompressed inside a block; CRAM uses the CRAI slices.
+    - The review's BAM estimate test found a real bug: a chunk inside a single block was estimated at 0. Fixed.
+  - Per-window TRL_DBG profile, and CRAM io counters (previously fetches=0).
+  - `##tralala_model_params=<sorted JSON>` header line when overrides are given.
+- sink_gate auto/motif modes DELETED (user decision, with numbers):
+  - 0/7,766 expansion-set rows differ, and the gate was verified to fire.
+  - 0 rw2k VCF diffs.
+  - It drops 35–70 % of tract records, but tracts are only 1.5 % of the sweep, so there is no speed gain.
+- The guard's expansion-set check came out 0/7,766, but it is VACUOUS: sim BAMs have no pileups, so the guard never fires. Sim realism fix in progress: `bench.py --background-extra` spikes real HG002 pileups (chrM, decoys, sinks, HSat, mate neighbourhoods) into expansion sims.
+- Reseed like-for-like (fixed report; supersedes earlier tables), R51:
+
+| stratum | R51 | R51pack | EH |
+|---|---|---|---|
+| intermediate_cmp | .800 | .818 | .839 |
+| normal_cmp | .867 | .877 | .865 |
+
+  69 % of the intermediate gap is long alleles at 0.7–1.0 × read length (C9orf72, FXN, TCF4). FGF14/EIF4A3/SCA3 contribute 0, because EH is equally wrong there.
+- WS-3O (no code; the work stopped on machine load) diagnosed the 40-row near-read-length bundle:
+  - C9 at 150 bp = read length is information-limited (flat likelihood above the longest-partial wall; EH spreads over 23–26 too).
+  - The posterior median moves a correct MAP on 2 rows. Median off gives +2/40 with nothing else changed. A sim arm is testing it.
+  - Unflagged duplicate stutter reads beat the truth (TCF4 s5). v3 and reseed BAMs are not dup-marked, while real pipelines are. The sim is building reseed-m (markdup).
+  - The sim's stutter rate is the HG002 MLE (0.002 per unit; 0.0016–0.0028 by motif length). Our stutter_theta_pcr_free of 5e-4 is about 4× low. A sim arm is testing it.
+  - FRDA mixed-unit (GAA)n(GAAGGA)n has far-flank weighting off (1 row). This is a small caller item.
+- Sim arms on 06955e4, each on reseed1–5 and reseed1–5m:
+  - R52 default;
+  - R53 realigner on;
+  - R54 median_min_map_mass 1.0;
+  - R55 stutter_theta_pcr_free 2e-3.
+- The user will decide whether reseed-m becomes the set of record, using both tables.
