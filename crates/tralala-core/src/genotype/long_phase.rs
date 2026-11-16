@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 
 use crate::automaton::{DecompositionResult, UnitSpanRecord};
 use crate::catalog::{ChromClass, Karyotype, LocusSpec};
+use crate::genotype::params::ShortModelParams;
 use crate::genotype::types::{AssayMode, LocusRefContext, RawReadRecord, TechMode};
 use crate::num::{f64_to_u32_clamped, ln_add_exp, u32_to_f64, usize_to_f64};
 use crate::seq::base_to_2bit;
@@ -218,8 +219,7 @@ pub(crate) fn tech_unit_sd(units: f64, tech: TechMode) -> f64 {
 }
 
 /// Symmetric robust unit-count log-density: Gaussian core, linear tails (arm L1a).
-fn unit_ln_pdf(obs_u: f64, mu_u: f64, tech: TechMode) -> f64 {
-    let sd = tech_unit_sd(mu_u, tech);
+fn unit_ln_pdf(obs_u: f64, mu_u: f64, sd: f64) -> f64 {
     let z = ((obs_u - mu_u) / sd).abs().min(1e4);
     let penalty = if z <= 6.0 {
         0.5 * z * z
@@ -237,6 +237,8 @@ struct ClusterParams {
     hp1_prob: f64,
     snv_min_probs: Vec<f64>,
     meth_mean: f64,
+    /// Unit sd fitted from the reads (het-vs-hom rescoring); `None` is the tech prior.
+    unit_sd: Option<f64>,
 }
 
 fn weighted_upper_median(obs: &[SpanningLongObs], weights: &[f64], w_sum: f64) -> f64 {
@@ -323,6 +325,7 @@ fn fit_cluster(
         hp1_prob: (hp_1 / hp_tot).clamp(0.02, 0.98),
         snv_min_probs,
         meth_mean: (meth_num / meth_den).clamp(0.02, 0.98),
+        unit_sd: None,
     }
 }
 
@@ -332,7 +335,10 @@ fn obs_cluster_ln_prob(
     tech: TechMode,
     use_meth: bool,
 ) -> f64 {
-    let mut ll = unit_ln_pdf(u32_to_f64(o.decomp.repcn), cl.mu_units, tech);
+    let sd = cl
+        .unit_sd
+        .unwrap_or_else(|| tech_unit_sd(cl.mu_units, tech));
+    let mut ll = unit_ln_pdf(u32_to_f64(o.decomp.repcn), cl.mu_units, sd);
     if o.decomp.branch_idx != cl.modal_branch {
         ll -= 4.0;
     }
@@ -376,11 +382,7 @@ fn run_single_em_start(
     }
     let mut c1 = fit_cluster(obs, &r_comp, num_snvs, use_meth, assay);
     let mut total_ll = f64::NEG_INFINITY;
-    let weight_prior = if matches!(assay, AssayMode::Amplicon) {
-        0.5
-    } else {
-        2.0
-    };
+    let weight_prior = mixture_weight_prior(assay);
 
     for _ in 0..EM_ITERATIONS {
         total_ll = 0.0;
@@ -399,6 +401,90 @@ fn run_single_em_start(
         c1 = fit_cluster(obs, &r_comp, num_snvs, use_meth, assay);
     }
     (total_ll, resp, c0, c1)
+}
+
+const fn mixture_weight_prior(assay: AssayMode) -> f64 {
+    if matches!(assay, AssayMode::Amplicon) {
+        0.5
+    } else {
+        2.0
+    }
+}
+
+/// `K=2` log-likelihood of the reads under fixed clusters, with the `EM` weight prior.
+fn mixture_ln_likelihood(
+    obs: &[SpanningLongObs],
+    (c0, c1): (&ClusterParams, &ClusterParams),
+    mode: (TechMode, AssayMode),
+    use_meth: bool,
+) -> f64 {
+    let (tech, assay) = mode;
+    let (ln_w0, ln_w1) = (c0.weight.ln(), (1.0 - c0.weight).ln());
+    let ll: f64 = obs
+        .iter()
+        .map(|o| {
+            ln_add_exp(
+                ln_w0 + obs_cluster_ln_prob(o, c0, tech, use_meth),
+                ln_w1 + obs_cluster_ln_prob(o, c1, tech, use_meth),
+            )
+        })
+        .sum();
+    ll + mixture_weight_prior(assay) * (4.0 * c0.weight * (1.0 - c0.weight)).max(1e-4).ln()
+}
+
+/// Pooled responsibility-weighted RMS of the reads' unit counts around their cluster centres.
+fn pooled_unit_rms(obs: &[SpanningLongObs], fits: &[(&ClusterParams, &[f64])]) -> f64 {
+    let (mut ss, mut w_sum) = (0.0_f64, 0.0_f64);
+    for &(cl, weights) in fits {
+        for (o, &w) in obs.iter().zip(weights) {
+            ss += w * (u32_to_f64(o.decomp.repcn) - cl.mu_units).powi(2);
+            w_sum += w;
+        }
+    }
+    (ss / w_sum.max(1e-6)).sqrt()
+}
+
+/// The reads' own unit spread, floored at `min_sd` and capped at the cluster's tech sd.
+fn with_fitted_sd(cl: &ClusterParams, rms: f64, tech: TechMode, min_sd: f64) -> ClusterParams {
+    let tech_sd = tech_unit_sd(cl.mu_units, tech);
+    ClusterParams {
+        unit_sd: Some(rms.clamp(min_sd.min(tech_sd), tech_sd)),
+        ..cl.clone()
+    }
+}
+
+/// Rescores `K=1` and `K=2` with the unit sd fitted from the reads when the `K=2` clusters are
+/// tighter than the tech prior: two clean modes one unit apart are a het the prior sd (ONT 0.6)
+/// lets one centre absorb. `None` keeps the tech-sd likelihoods.
+fn tight_cluster_rescore(
+    obs: &[SpanningLongObs],
+    (c_k1, c0, c1, resp): (&ClusterParams, &ClusterParams, &ClusterParams, &[f64]),
+    mode: (TechMode, AssayMode),
+    (use_meth, min_sd): (bool, f64),
+) -> Option<(f64, f64)> {
+    let tech = mode.0;
+    // Hard calls, as `supported_split` makes them: soft tech-sd responsibilities smear each read
+    // over both centres and inflate the spread.
+    let hard: Vec<f64> = resp
+        .iter()
+        .map(|&r| f64::from(u8::from(r >= 0.5)))
+        .collect();
+    let r_comp: Vec<f64> = hard.iter().map(|r| 1.0 - r).collect();
+    let rms2 = pooled_unit_rms(obs, &[(c0, &hard), (c1, &r_comp)]);
+    let tech_floor = tech_unit_sd(c0.mu_units, tech).min(tech_unit_sd(c1.mu_units, tech));
+    if rms2 >= tech_floor {
+        return None;
+    }
+    let ones = vec![1.0_f64; obs.len()];
+    let rms1 = pooled_unit_rms(obs, &[(c_k1, &ones)]);
+    let k1 = with_fitted_sd(c_k1, rms1, tech, min_sd);
+    let f0 = with_fitted_sd(c0, rms2, tech, min_sd);
+    let f1 = with_fitted_sd(c1, rms2, tech, min_sd);
+    let ll1 = obs
+        .iter()
+        .map(|o| obs_cluster_ln_prob(o, &k1, tech, use_meth))
+        .sum();
+    Some((ll1, mixture_ln_likelihood(obs, (&f0, &f1), mode, use_meth)))
 }
 
 fn build_deterministic_em_starts(obs: &[SpanningLongObs]) -> Vec<Vec<f64>> {
@@ -477,12 +563,24 @@ fn append_length_quantile_starts(obs: &[SpanningLongObs], starts: &mut Vec<Vec<f
     }
 }
 
+/// Haplotag, methylation or flank-`SNV` evidence that the two clusters are different haplotypes.
+fn clusters_differ_in_phase(c0: &ClusterParams, c1: &ClusterParams, use_meth: bool) -> bool {
+    (c0.hp1_prob - c1.hp1_prob).abs() >= 0.55
+        || (use_meth && (c0.meth_mean - c1.meth_mean).abs() >= 0.45)
+        || c0
+            .snv_min_probs
+            .iter()
+            .zip(&c1.snv_min_probs)
+            .any(|(&p0, &p1)| (p0 - p1).abs() >= 0.55)
+}
+
 /// Runs deterministic multi-start `EM` phasing and `BIC` `K=2` vs `K=1` selection (`Opus I4`).
 pub(crate) fn phase_diploid_spanning(
     obs: &[SpanningLongObs],
     locus: &LocusSpec,
     sex: Karyotype,
     mode: (TechMode, AssayMode),
+    p: &ShortModelParams,
 ) -> PhaseAssignment {
     let (tech, assay) = mode;
     let n = obs.len();
@@ -506,14 +604,10 @@ pub(crate) fn phase_diploid_spanning(
         .map(|o| obs_cluster_ln_prob(o, &c_k1, tech, use_meth))
         .sum();
 
-    let starts = build_deterministic_em_starts(obs);
-    let mut best_k2: Option<(f64, Vec<f64>, ClusterParams, ClusterParams)> = None;
-    for init in starts {
-        let cand = run_single_em_start(obs, init, (tech, assay), use_meth);
-        if best_k2.as_ref().is_none_or(|b| cand.0 > b.0) {
-            best_k2 = Some(cand);
-        }
-    }
+    let best_k2 = build_deterministic_em_starts(obs)
+        .into_iter()
+        .map(|init| run_single_em_start(obs, init, (tech, assay), use_meth))
+        .reduce(|best, cand| if cand.0 > best.0 { cand } else { best });
     let Some((ll_k2, resp, c0, c1)) = best_k2 else {
         return PhaseAssignment {
             is_heterozygous: false,
@@ -522,17 +616,18 @@ pub(crate) fn phase_diploid_spanning(
         };
     };
 
-    let has_phase_evidence = (c0.hp1_prob - c1.hp1_prob).abs() >= 0.55
-        || (use_meth && (c0.meth_mean - c1.meth_mean).abs() >= 0.45)
-        || c0
-            .snv_min_probs
-            .iter()
-            .zip(&c1.snv_min_probs)
-            .any(|(&p0, &p1)| (p0 - p1).abs() >= 0.55);
+    let has_phase_evidence = clusters_differ_in_phase(&c0, &c1, use_meth);
 
     let extra_df = 2.0 + usize_to_f64(num_snvs) * 0.6;
     let bic_threshold =
         0.5 * extra_df * usize_to_f64(n).ln() + if has_phase_evidence { 0.0 } else { 5.5 };
+    let (ll_k1, ll_k2) = tight_cluster_rescore(
+        obs,
+        (&c_k1, &c0, &c1, &resp),
+        mode,
+        (use_meth, p.long_het_min_unit_sd),
+    )
+    .unwrap_or((ll_k1, ll_k2));
     let delta_ll = ll_k2 - ll_k1;
     let mean_u = f64::midpoint(c0.mu_units, c1.mu_units);
     let min_unit_diff = tech_unit_sd(mean_u, tech).ceil().max(1.0);
