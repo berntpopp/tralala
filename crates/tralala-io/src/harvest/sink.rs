@@ -22,6 +22,8 @@ const MAX_VNTR_DIMER_UNITS: usize = 64;
 pub(crate) const MAX_PENDING_MATES: usize = 262_144;
 /// Unplaced reads scored per parallel batch (memory bound only; output does not depend on it).
 const UNPLACED_BATCH: usize = 16_384;
+/// Base budget per unplaced batch, so long unaligned reads (HiFi/ONT tails) stay bounded in memory.
+const UNPLACED_BATCH_BASES: usize = 32 << 20;
 
 /// Precompiled multi-unit / long-motif `VNTR` 12-mer set keyed to a locus canonical motif.
 #[derive(Debug, Clone)]
@@ -555,11 +557,14 @@ pub(crate) fn rescue_mates_and_harvest_sinks(
     // Unconditional: aligners leave pure in-repeat pairs unmapped with no anchor pointing at them.
     if !motif_table.is_empty() {
         let mut batch = Vec::with_capacity(UNPLACED_BATCH);
+        let mut bases = 0_usize;
         reader.for_each_unplaced(|rec| {
+            bases += rec.seq.len();
             batch.push(rec.clone());
-            if batch.len() == UNPLACED_BATCH {
+            if batch.len() == UNPLACED_BATCH || bases >= UNPLACED_BATCH_BASES {
                 state.ingest_batch(&batch, &plan, locus_reads);
                 batch.clear();
+                bases = 0;
             }
             Ok(())
         })?;
