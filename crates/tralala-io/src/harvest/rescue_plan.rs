@@ -169,8 +169,16 @@ pub(super) fn capture_efficiency(
     if denom_mates < 4 {
         return 1.0;
     }
-    let recovered_irr = recovered_irr.saturating_add(plan.dropped_near_mates);
-    let num = usize_to_f64(recovered_irr.min(denom_mates)) + 1.0;
-    let den = usize_to_f64(denom_mates) + 1.0;
+    // Guard-dropped near mates were never decoded: split them IRR/plain by the share seen among
+    // recovered near mates, so η matches the guard-off value whichever kind was dropped.
+    let (irr, other) = (usize_to_f64(recovered_irr), usize_to_f64(recovered_plain));
+    let irr_share = if irr + other > 0.0 {
+        irr / (irr + other)
+    } else {
+        0.0
+    };
+    let dropped = usize_to_f64(plan.dropped_near_mates);
+    let den = (usize_to_f64(denom_mates) - (1.0 - irr_share) * dropped).max(irr) + 1.0;
+    let num = (irr + irr_share * dropped).min(den - 1.0) + 1.0;
     (num / den).clamp(0.15, 1.0)
 }
