@@ -618,7 +618,7 @@ pub(crate) fn genotype_long_locus(job: &LocusJob<'_>, profile: &SampleProfile) -
         ..EvidenceCounts::default()
     };
     let mut call = job.finish_call(alleles, (gq, false), repeat_mut, counts);
-    flag_single_read_allele(&mut call);
+    flag_single_read_allele(&mut call, &profile.short_model);
     call
 }
 

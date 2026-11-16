@@ -6,6 +6,7 @@ use super::call_spanning_cluster;
 use crate::automaton::DecompScratch;
 use crate::genotype::calibrate::SampleProfile;
 use crate::genotype::long_phase::{PhaseAssignment, SpanningLongObs};
+use crate::genotype::params::ShortModelParams;
 use crate::genotype::types::{CalledAllele, LocusCall, LocusJob};
 use crate::num::{u32_to_f64, usize_to_f64};
 
@@ -61,19 +62,21 @@ fn is_pathogenic_if_banded(job: &LocusJob<'_>, a: &CalledAllele) -> bool {
     band.as_deref() == Some("pathogenic")
 }
 
-/// Flags a call holding a single-read allele next to a multi-read one (only
-/// [`homozygous_or_single_read`] makes one; spanning clusters need two reads): `LowSupport`,
-/// `SINGLE_READ_ALLELE`, and a pack `STR_ZYG` of `indeterminate` (the size stands, the status
-/// does not rest on one read).
-pub(super) fn flag_single_read_allele(call: &mut LocusCall) {
+/// Flags a call holding an allele of at most `long_min_allele_reads` spanning reads next to a
+/// better-supported one (from [`homozygous_or_single_read`] or a few-read phase cluster):
+/// `LowSupport`, `SINGLE_READ_ALLELE` (also for two or more reads), GQ capped at
+/// `single_read_allele_gq`, and a pack `STR_ZYG` of `indeterminate` (the size stands, the status
+/// does not rest on so few reads).
+pub(super) fn flag_single_read_allele(call: &mut LocusCall, p: &ShortModelParams) {
+    let k = p.long_min_allele_reads;
     let support = |a: &CalledAllele| a.spread.map_or(0, |s| s.support);
-    let single =
-        call.alleles.iter().any(|a| support(a) == 1) && call.alleles.iter().any(|a| support(a) > 1);
-    if !single {
+    let low = call.alleles.iter().any(|a| (1..=k).contains(&support(a)));
+    if !low || !call.alleles.iter().any(|a| support(a) > k) {
         return;
     }
     call.low_support = true;
     call.str_flags.push(SINGLE_READ_FLAG.to_owned());
+    call.gq = call.gq.min(p.single_read_allele_gq);
     if call.str_zyg.is_some() {
         call.str_zyg = Some("indeterminate".to_owned());
     }

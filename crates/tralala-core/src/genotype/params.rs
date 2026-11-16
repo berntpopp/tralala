@@ -172,14 +172,16 @@ pub struct ShortModelParams {
     pub long_min_allele_fraction: f64,
     /// ... and on an amplicon (`0.005`): PCR length bias leaves a long allele 1-3 % of reads.
     pub long_min_allele_fraction_amplicon: f64,
-    /// A long-read minority under this share of the reads (`0.08`) with more than
-    /// `long_min_allele_reads` reads must be a distinct allele, not a stutter tail:
+    /// A long-read minority under this share of the reads (`0.08`), or of at most
+    /// `long_min_allele_reads` reads, must be a distinct allele, not a stutter tail:
     pub long_small_allele_max_fraction: f64,
     /// its median at least this many units from the major allele's (`5`), all on one side.
     pub long_small_allele_min_sep_units: u32,
-    /// On an amplicon its share times this factor (`40`) must reach the share the length bias
-    /// `exp(-alpha * bp)` predicts for a het allele (duplicate PCR chimeras do not).
-    pub long_amplicon_minority_plausibility: f64,
+    /// On an amplicon a minority of at most this many reads (`3`) ...
+    pub long_amplicon_dup_max_reads: u32,
+    /// ... of one exact length and under this share of the reads (`0.02`) is duplicate PCR
+    /// chimeras, not an allele (real alleles spread in length or are a larger share).
+    pub long_amplicon_dup_max_fraction: f64,
     /// Smallest `MAPQ` of a mapped anchor mate of an anchored `IRR` (`5`).
     pub min_irr_anchor_mapq: u8,
     /// `MAPQ` assigned to unmapped pairs and unmapped anchors (`40`).
@@ -323,7 +325,8 @@ impl Default for ShortModelParams {
             long_min_allele_fraction_amplicon: 0.005,
             long_small_allele_max_fraction: 0.08,
             long_small_allele_min_sep_units: 5,
-            long_amplicon_minority_plausibility: 40.0,
+            long_amplicon_dup_max_reads: 3,
+            long_amplicon_dup_max_fraction: 0.02,
             min_irr_anchor_mapq: 5,
             unmapped_mapq: 40,
             spanning_mixed_unit_slack_bp: 6,
@@ -439,8 +442,12 @@ impl ShortModelParams {
     }
 
     /// Long-read knobs that are probabilities or shares, by name.
-    fn long_read_probabilities(&self) -> [(&'static str, f64); 4] {
+    fn long_read_probabilities(&self) -> [(&'static str, f64); 5] {
         [
+            (
+                "long_amplicon_dup_max_fraction",
+                self.long_amplicon_dup_max_fraction,
+            ),
             ("long_min_allele_fraction", self.long_min_allele_fraction),
             (
                 "long_min_allele_fraction_amplicon",
@@ -458,7 +465,7 @@ impl ShortModelParams {
     }
 
     /// Long-read ordering rules, each with its rule text.
-    fn long_read_ordering_rules(&self) -> [(&'static str, bool); 3] {
+    fn long_read_ordering_rules(&self) -> [(&'static str, bool); 2] {
         [
             (
                 "long_somatic_mad_cap >= 1",
@@ -467,10 +474,6 @@ impl ShortModelParams {
             (
                 "1 <= long_min_allele_reads <= long_min_allele_reads_cap",
                 (1..=self.long_min_allele_reads_cap).contains(&self.long_min_allele_reads),
-            ),
-            (
-                "long_amplicon_minority_plausibility >= 1",
-                self.long_amplicon_minority_plausibility >= 1.0,
             ),
         ]
     }
