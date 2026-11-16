@@ -162,6 +162,13 @@ pub struct ShortModelParams {
     /// Cap on a long-read cluster's observed unit sd before the somatic test, as a multiple of
     /// its robust sd `1.4826 * MAD` (`2.0`): a few gross outliers stay germline.
     pub long_somatic_mad_cap: f64,
+    /// Per-unit chance of a one-unit slip in a native long read (`0.002`), capped at one slip
+    /// per read: past ~500 units nearly every read is one unit off the allele.
+    pub long_stutter_per_unit: f64,
+    /// Share of those slips that expand (`0.65`), so long reads average
+    /// `slip * (2 * share - 1)` units over the allele. Both fitted to real HG002 Revio one-unit
+    /// errors (tralala-sim #65, JSD 0.0007; ONT JSD 0.006 with the same pair).
+    pub long_stutter_expansion_share: f64,
     /// ... applied only while the reads past that cap are at most this share (`0.2`).
     pub long_somatic_mad_cap_max_outlier_share: f64,
     /// Long-read allele support floor in reads (`2`) ...
@@ -318,6 +325,8 @@ impl Default for ShortModelParams {
             single_read_allele_min_bp: 300,
             single_read_allele_gq: 3,
             long_somatic_mad_cap: 2.0,
+            long_stutter_per_unit: 0.002,
+            long_stutter_expansion_share: 0.65,
             long_somatic_mad_cap_max_outlier_share: 0.2,
             long_min_allele_reads: 2,
             long_min_allele_reads_cap: 10,
@@ -442,8 +451,13 @@ impl ShortModelParams {
     }
 
     /// Long-read knobs that are probabilities or shares, by name.
-    fn long_read_probabilities(&self) -> [(&'static str, f64); 5] {
+    fn long_read_probabilities(&self) -> [(&'static str, f64); 7] {
         [
+            ("long_stutter_per_unit", self.long_stutter_per_unit),
+            (
+                "long_stutter_expansion_share",
+                self.long_stutter_expansion_share,
+            ),
             (
                 "long_amplicon_dup_max_fraction",
                 self.long_amplicon_dup_max_fraction,
