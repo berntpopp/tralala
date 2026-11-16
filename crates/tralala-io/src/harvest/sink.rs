@@ -332,7 +332,7 @@ struct RescuePlan {
 fn build_rescue_plan(
     loci: &[LocusSpec],
     locus_reads: &[Vec<RawReadRecord>],
-    num_refs: usize,
+    limits: (usize, usize),
 ) -> RescuePlan {
     let mut plan = RescuePlan::default();
 
@@ -348,7 +348,7 @@ fn build_rescue_plan(
                 }
             }
         }
-        collect_locus_missing_mates((loc_idx, loc, bag), &mask_by_qname, num_refs, &mut plan);
+        collect_locus_missing_mates((loc_idx, loc, bag), &mask_by_qname, limits, &mut plan);
     }
 
     plan
@@ -357,10 +357,11 @@ fn build_rescue_plan(
 fn collect_locus_missing_mates(
     locus_bundle: (usize, &LocusSpec, &[RawReadRecord]),
     mask_by_qname: &FxHashMap<&[u8], u8>,
-    num_refs: usize,
+    (num_refs, max_windows): (usize, usize),
     plan: &mut RescuePlan,
 ) {
     let (loc_idx, loc, bag) = locus_bundle;
+    let mut windows = 0_usize;
     let near_beg = i64::try_from(loc.start0.saturating_sub(650)).unwrap_or(0);
     let near_end = i64::try_from(loc.end.saturating_add(650)).unwrap_or(i64::MAX);
     let mut seen_qname: FxHashSet<&[u8]> = FxHashSet::default();
@@ -375,6 +376,7 @@ fn collect_locus_missing_mates(
             continue;
         }
         if mask_by_qname.get(r.qname.as_slice()).copied().unwrap_or(0) == 3
+            || (r.mapq < 10 && windows >= max_windows)
             || !seen_qname.insert(r.qname.as_slice())
         {
             continue;
@@ -403,6 +405,7 @@ fn collect_locus_missing_mates(
                 m_pos.saturating_sub(SINK_WINDOW_PAD_BP),
                 m_pos.saturating_add(SINK_WINDOW_PAD_BP),
             ));
+            windows += 1;
         }
     }
 }
@@ -509,10 +512,10 @@ pub(crate) fn rescue_mates_and_harvest_sinks(
     reader: &mut impl crate::harvest::source::IndexedAlignments,
     loci: &[LocusSpec],
     locus_reads: &mut [Vec<RawReadRecord>],
-    sinks: &[SinkTract],
+    (sinks, max_rescue_windows): (&[SinkTract], usize),
 ) -> Result<GlobalIrrPool, IoError> {
     let num_refs = reader.header().contigs().len();
-    let mut plan = build_rescue_plan(loci, locus_reads, num_refs);
+    let mut plan = build_rescue_plan(loci, locus_reads, (num_refs, max_rescue_windows));
     let motif_table = compile_catalog_motif_table(loci);
     add_reference_sinks(&mut plan, sinks, &motif_table, reader.header());
     let mut state = SinkSweepState {
@@ -592,7 +595,7 @@ mod tests {
             ..RawReadRecord::default()
         };
         let mut locus_reads = vec![vec![mk_raw(0x41), mk_raw(0x91)]];
-        let plan = build_rescue_plan(&loci, &locus_reads, 1);
+        let plan = build_rescue_plan(&loci, &locus_reads, (1, usize::MAX));
         assert!(plan.local_paired_qnames.contains(b"pair_local".as_slice()));
         let motif_table = compile_catalog_motif_table(&loci);
         let mut state = SinkSweepState {
@@ -627,7 +630,11 @@ mod tests {
             end0: 1_050,
             ..RawReadRecord::default()
         };
-        let plan = build_rescue_plan(&loci, &[vec![mk(b"ok", 0x41), mk(b"qc", 0x241)]], 1);
+        let plan = build_rescue_plan(
+            &loci,
+            &[vec![mk(b"ok", 0x41), mk(b"qc", 0x241)]],
+            (1, usize::MAX),
+        );
         assert_eq!(plan.expected_irr_mates, 1);
     }
 
@@ -647,9 +654,38 @@ mod tests {
             next_pos0: 50_000,
             ..RawReadRecord::default()
         };
-        let plan = build_rescue_plan(&loci, &[vec![r]], 2);
+        let plan = build_rescue_plan(&loci, &[vec![r]], (2, usize::MAX));
         assert!(plan.wanted_by_qname.contains_key(b"para".as_slice()));
         assert!(plan.sink_intervals.contains_key(&1));
         assert_eq!(plan.expected_irr_mates, 0);
+    }
+
+    #[test]
+    fn weak_anchor_rescue_windows_stop_at_the_per_locus_cap() {
+        let cat = "chr1\t1000\t1030\tID=T;MOTIFS=CAG;STRUC=(CAG)n\n";
+        let loci = tralala_core::catalog::parse_trgt_catalog(cat).unwrap();
+        let mk = |q: &str, mapq, mate: i64| RawReadRecord {
+            qname: q.as_bytes().to_vec(),
+            flag: 0x41,
+            mapq,
+            pos0: 900,
+            end0: 1_050,
+            next_ref_id: 1,
+            next_pos0: mate,
+            ..RawReadRecord::default()
+        };
+        // Bag order decides: the first two weak anchors fit a cap of 2, the third does not; a
+        // confident anchor past the cap still adds its window.
+        let bag = vec![
+            mk("w1", 0, 10_000),
+            mk("w2", 3, 20_000),
+            mk("w3", 0, 30_000),
+            mk("ok", 60, 40_000),
+        ];
+        let plan = build_rescue_plan(&loci, &[bag], (2, 2));
+        let starts: Vec<u64> = plan.sink_intervals[&1].iter().map(|iv| iv.0).collect();
+        assert_eq!(starts, [9_000, 19_000, 39_000]);
+        assert!(!plan.wanted_by_qname.contains_key(b"w3".as_slice()));
+        assert!(plan.wanted_by_qname.contains_key(b"ok".as_slice()));
     }
 }

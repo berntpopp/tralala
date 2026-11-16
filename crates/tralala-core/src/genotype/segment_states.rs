@@ -100,7 +100,7 @@ impl SegmentEvidence {
 
     /// A partial votes for the segments it closes and bounds the one it leaves open.
     pub(crate) fn add_partial(&mut self, f: &FlankingPartialFrag, p: &ShortModelParams) {
-        let (done, open) = closed_segments(&f.segments, f.anchored_left, p.segment_min_run);
+        let (done, open) = closed_segments(&f.segments, f.from_seg0, p.segment_min_run);
         for i in done {
             if let Some(&c) = f.segments.get(i) {
                 self.vote(i, c);
@@ -149,10 +149,11 @@ fn closed_segments(segs: &[u32], from_seg0: bool, min_run: u32) -> (Range<usize>
 
 /// Whether a partial's tail runs through every variable-length counted repeat into a segment
 /// past them (`CCD_RUNX2` polyQ(23) | GAG | polyA read from the 3' flank): it shows the count.
+/// A counted fixed-length open segment must show all its units (`RCPS_EIF4A3` 2-unit suffix).
 pub(crate) fn partial_closes_count(
     locus: &LocusSpec,
     (branch_id, segs): (&str, &[u32]),
-    anchored_left: bool,
+    from_seg0: bool,
     min_run: u32,
 ) -> bool {
     let Some(cb) = locus.branches.iter().find(|b| b.id == branch_id) else {
@@ -163,10 +164,19 @@ pub(crate) fn partial_closes_count(
             && matches!(cb.segments.get(i), Some(CompiledSegment::Repeat { length_prior, .. })
                 if !matches!(length_prior, SegmentLengthPrior::Fixed(_)))
     };
-    // Pack segment 0 sits at the 5' (left) reference flank unless pack space is flipped.
-    let (done, open) = closed_segments(segs, anchored_left != locus.orientation_flip, min_run);
+    let fixed_len = |j: usize| match cb.segments.get(j) {
+        Some(CompiledSegment::Repeat {
+            length_prior: SegmentLengthPrior::Fixed(n),
+            ..
+        }) => Some(*n),
+        Some(CompiledSegment::Fixed { counted_units, .. }) => Some(*counted_units),
+        _ => None,
+    };
+    let counted = |j: usize| cb.counted_mask.get(j).copied().unwrap_or(false);
+    let (done, open) = closed_segments(segs, from_seg0, min_run);
     segs.len() == cb.segments.len()
-        && open.is_some_and(|j| !variable(j))
+        && open
+            .is_some_and(|j| !variable(j) && (!counted(j) || segs.get(j).copied() == fixed_len(j)))
         && done.clone().any(variable)
         && (0..segs.len()).all(|i| !variable(i) || done.contains(&i))
 }
@@ -481,7 +491,7 @@ pub(crate) fn partial_state_factor(
     if f.branch_id != branch_id || f.segments.len() != state.len() {
         return 1.0;
     }
-    let (done, _) = closed_segments(&f.segments, f.anchored_left, p.segment_min_run);
+    let (done, _) = closed_segments(&f.segments, f.from_seg0, p.segment_min_run);
     done.map(|i| stutter(f.segments[i], state[i])).product()
 }
 

@@ -574,6 +574,7 @@ mod tests {
                 segments: Vec::new(),
                 far_llrs: Vec::new(),
                 closes_count: false,
+                from_seg0: true,
                 anchored_left: true,
             }],
             ..ClassifiedFragments::default()
