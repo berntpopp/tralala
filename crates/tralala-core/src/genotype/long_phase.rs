@@ -465,10 +465,13 @@ fn append_length_quantile_starts(obs: &[SpanningLongObs], starts: &mut Vec<Vec<f
             }
         }
     }
-    for split in splits {
-        let mut r = vec![0.05_f64; n];
+    // Plus a hard copy (the E-step clamp) of the gap split: from 0.05 a minority under ~4 % of the
+    // reads (PCR length bias) never owns its weighted median and collapses into the major allele.
+    let hard_gap = (splits[0], 1e-4);
+    for (split, lo) in splits.into_iter().map(|s| (s, 0.05)).chain([hard_gap]) {
+        let mut r = vec![lo; n];
         for &idx in &order[..split] {
-            r[idx] = 0.95;
+            r[idx] = 1.0 - lo;
         }
         starts.push(r);
     }

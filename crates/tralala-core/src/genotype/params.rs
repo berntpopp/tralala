@@ -149,6 +149,11 @@ pub struct ShortModelParams {
     /// Offsets into a flank of the 64 bp probes tried when the adjacent probe misses a long read
     /// (`[64, 128, 192]`): an indel next to the repeat (FXN Alu) fails the adjacent one.
     pub flank_reprobe_offsets_bp: [usize; 3],
+    /// Read bases a far probe hit must sit past the repeat boundary it places (`8`): a repeat-like
+    /// far flank (FRA7A ZNF713 GCG-like, 192 bp out) matches inside the repeat of a read that
+    /// ends there, with the boundary at the hit itself. Real hits keep the probe offset minus
+    /// flank deletions (>= 17 bp on the long-read gate sets).
+    pub flank_reprobe_min_flank_bp: usize,
     /// A single spanning long read calls an expanded allele (`FILTER=LowSupport`,
     /// `SINGLE_READ_ALLELE`) when it is at least this many times the other allele (`2.0`) and at
     /// least `single_read_allele_min_bp` long, always; at a locus with clinical bands it must also
@@ -159,6 +164,36 @@ pub struct ShortModelParams {
     pub single_read_allele_min_bp: u32,
     /// GQ cap of a call with a single-read allele (`3`).
     pub single_read_allele_gq: u32,
+    /// Cap on a long-read cluster's observed unit sd before the somatic test, as a multiple of
+    /// its robust sd `1.4826 * MAD` (`2.0`): a few gross outliers stay germline.
+    pub long_somatic_mad_cap: f64,
+    /// Per-unit chance of a one-unit slip in a native long read (`0.002`), capped at one slip
+    /// per read: past ~500 units nearly every read is one unit off the allele.
+    pub long_stutter_per_unit: f64,
+    /// Share of those slips that expand (`0.65`), so long reads average
+    /// `slip * (2 * share - 1)` units over the allele. Both fitted to real HG002 Revio one-unit
+    /// errors (tralala-sim #65, JSD 0.0007; ONT JSD 0.006 with the same pair).
+    pub long_stutter_expansion_share: f64,
+    /// ... applied only while the reads past that cap are at most this share (`0.2`).
+    pub long_somatic_mad_cap_max_outlier_share: f64,
+    /// Long-read allele support floor in reads (`2`) ...
+    pub long_min_allele_reads: u32,
+    /// ... and its cap (`10`), so deep targeted data keeps small clusters.
+    pub long_min_allele_reads_cap: u32,
+    /// Floor as a share of the spanning reads in between (`0.01`) ...
+    pub long_min_allele_fraction: f64,
+    /// ... and on an amplicon (`0.005`): PCR length bias leaves a long allele 1-3 % of reads.
+    pub long_min_allele_fraction_amplicon: f64,
+    /// A long-read minority under this share of the reads (`0.08`), or of at most
+    /// `long_min_allele_reads` reads, must be a distinct allele, not a stutter tail:
+    pub long_small_allele_max_fraction: f64,
+    /// its median at least this many units from the major allele's (`5`), all on one side.
+    pub long_small_allele_min_sep_units: u32,
+    /// On an amplicon a minority of at most this many reads (`3`) ...
+    pub long_amplicon_dup_max_reads: u32,
+    /// ... of one exact length and under this share of the reads (`0.02`) is duplicate PCR
+    /// chimeras, not an allele (real alleles spread in length or are a larger share).
+    pub long_amplicon_dup_max_fraction: f64,
     /// Smallest `MAPQ` of a mapped anchor mate of an anchored `IRR` (`5`).
     pub min_irr_anchor_mapq: u8,
     /// `MAPQ` assigned to unmapped pairs and unmapped anchors (`40`).
@@ -298,9 +333,22 @@ impl Default for ShortModelParams {
             overflow_gap_min_purity: 0.78,
             overflow_gap_min_decomp_purity: 0.72,
             flank_reprobe_offsets_bp: [64, 128, 192],
+            flank_reprobe_min_flank_bp: 8,
             single_read_allele_min_ratio: 2.0,
             single_read_allele_min_bp: 300,
             single_read_allele_gq: 3,
+            long_somatic_mad_cap: 2.0,
+            long_stutter_per_unit: 0.002,
+            long_stutter_expansion_share: 0.65,
+            long_somatic_mad_cap_max_outlier_share: 0.2,
+            long_min_allele_reads: 2,
+            long_min_allele_reads_cap: 10,
+            long_min_allele_fraction: 0.01,
+            long_min_allele_fraction_amplicon: 0.005,
+            long_small_allele_max_fraction: 0.08,
+            long_small_allele_min_sep_units: 5,
+            long_amplicon_dup_max_reads: 3,
+            long_amplicon_dup_max_fraction: 0.02,
             min_irr_anchor_mapq: 5,
             unmapped_mapq: 40,
             spanning_mixed_unit_slack_bp: 6,
@@ -406,11 +454,63 @@ impl ShortModelParams {
     /// # Errors
     /// Names the first offending field.
     pub fn validate(&self) -> Result<(), String> {
-        let probs = self.probabilities();
-        if let Some((name, v)) = probs.iter().find(|(_, v)| !(0.0..=1.0).contains(v)) {
+        let (probs, long_probs) = (self.probabilities(), self.long_read_probabilities());
+        let mut probs = probs.iter().chain(&long_probs);
+        if let Some((name, v)) = probs.find(|(_, v)| !(0.0..=1.0).contains(v)) {
             return Err(format!("{name} = {v} must lie in [0, 1]"));
         }
-        let ordered = [
+        let (rules, long_rules) = (self.ordering_rules(), self.long_read_ordering_rules());
+        match rules.iter().chain(&long_rules).find(|(_, ok)| !ok) {
+            Some((rule, _)) => Err(format!("model params violate {rule}")),
+            None => Ok(()),
+        }
+    }
+
+    /// Long-read knobs that are probabilities or shares, by name.
+    fn long_read_probabilities(&self) -> [(&'static str, f64); 7] {
+        [
+            ("long_stutter_per_unit", self.long_stutter_per_unit),
+            (
+                "long_stutter_expansion_share",
+                self.long_stutter_expansion_share,
+            ),
+            (
+                "long_amplicon_dup_max_fraction",
+                self.long_amplicon_dup_max_fraction,
+            ),
+            ("long_min_allele_fraction", self.long_min_allele_fraction),
+            (
+                "long_min_allele_fraction_amplicon",
+                self.long_min_allele_fraction_amplicon,
+            ),
+            (
+                "long_small_allele_max_fraction",
+                self.long_small_allele_max_fraction,
+            ),
+            (
+                "long_somatic_mad_cap_max_outlier_share",
+                self.long_somatic_mad_cap_max_outlier_share,
+            ),
+        ]
+    }
+
+    /// Long-read ordering rules, each with its rule text.
+    fn long_read_ordering_rules(&self) -> [(&'static str, bool); 2] {
+        [
+            (
+                "long_somatic_mad_cap >= 1",
+                self.long_somatic_mad_cap >= 1.0,
+            ),
+            (
+                "1 <= long_min_allele_reads <= long_min_allele_reads_cap",
+                (1..=self.long_min_allele_reads_cap).contains(&self.long_min_allele_reads),
+            ),
+        ]
+    }
+
+    /// Inverted bounds and zero counts or steps, each with its rule text.
+    fn ordering_rules(&self) -> [(&'static str, bool); 19] {
+        [
             (
                 "stutter_min_slip <= stutter_max_slip",
                 self.stutter_min_slip <= self.stutter_max_slip,
@@ -461,11 +561,7 @@ impl ShortModelParams {
                 "grid_tail_steps > 0",
                 self.grid_tail_steps.iter().all(|&s| s > 0),
             ),
-        ];
-        match ordered.iter().find(|(_, ok)| !ok) {
-            Some((rule, _)) => Err(format!("model params violate {rule}")),
-            None => Ok(()),
-        }
+        ]
     }
 }
 
@@ -519,6 +615,7 @@ mod tests {
                 .contains("single_read_allele_min_ratio")
         );
         assert!(bad(r#"{"single_read_allele_min_bp": 10}"#).contains("single_read_allele_min_bp"));
+        assert!(bad(r#"{"long_min_allele_reads": 0}"#).contains("long_min_allele_reads"));
         assert!(ShortModelParams::default().validate().is_ok());
     }
 
