@@ -322,6 +322,10 @@ pub struct ShortModelParams {
     /// above and so skip the posterior-median report (`1.0`): a base that both the flank and the
     /// repeat explain scores just above 0 (DRPLA `CAR | caTC`), which bounds nothing.
     pub far_flank_bound_min_llr: f64,
+    /// Far-flank log-likelihood ratio a spanning pair's repeat-side tail end needs before its
+    /// bound drops those bases as flank (`1.0`): TCF4's clipped `GGA` flank scores +4.9, while
+    /// +0.1-0.3 noise trims pushed TBP bounds off whole units (46/70 -> 45/71).
+    pub spanning_far_trim_min_llr: f64,
     /// Log-likelihood ratio by which a stretch at a repeat piece's end (next to a flank, a clip
     /// or the read end) must fit flank-composition sequence better than the edge motif before it
     /// stops counting as repeat (`12.0`, about three Q30 mismatches): a degenerate `GCN` unit
@@ -590,7 +594,7 @@ impl ShortModelParams {
 
     /// Inverted bounds and zero counts or steps, each with its rule text.
     /// WS-2K chance-edge knobs the cut cannot use.
-    fn edge_chance_rules(&self) -> [(&'static str, bool); 7] {
+    fn edge_chance_rules(&self) -> [(&'static str, bool); 8] {
         [
             ("edge_chance_min_llr >= 0", self.edge_chance_min_llr >= 0.0),
             (
@@ -598,6 +602,10 @@ impl ShortModelParams {
                 self.short_anchor_min_llr >= 0.0,
             ),
             ("far_flank_indel_llr >= 0", self.far_flank_indel_llr >= 0.0),
+            (
+                "spanning_far_trim_min_llr >= 0",
+                self.spanning_far_trim_min_llr >= 0.0,
+            ),
             ("joint_bp_decay > 0", self.joint_bp_decay > 0.0),
             ("edge_insert_key_bp > 0", self.edge_insert_key_bp > 0),
             (
