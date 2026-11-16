@@ -2,7 +2,6 @@
 //! for a small minority (PCR length bias), a distinct allele, not a stutter tail or duplicate
 //! chimeras.
 
-use crate::genotype::amplicon::AMPLICON_LENGTH_ALPHA;
 use crate::genotype::long_phase::{PhaseAssignment, SpanningLongObs};
 use crate::genotype::params::ShortModelParams;
 use crate::genotype::types::AssayMode;
@@ -24,12 +23,13 @@ fn min_allele_support(n_spanning: usize, assay: AssayMode, p: &ShortModelParams)
     usize::try_from(need).unwrap_or(usize::MAX)
 }
 
-/// A minority under `long_small_allele_max_fraction` of the reads with more than
-/// `long_min_allele_reads` reads is an allele only when distinct: its median at least
+/// A minority under `long_small_allele_max_fraction` of the reads, or of at most
+/// `long_min_allele_reads` reads, is an allele only when distinct: its median at least
 /// `long_small_allele_min_sep_units` from the major's and all of it on one side (not a stutter
-/// tail); a broad one-sided minority is a mosaic for the somatic path. On an amplicon its share
-/// must also be within `long_amplicon_minority_plausibility` of the share the length bias
-/// `exp(-alpha * bp)` predicts for a het (not duplicate PCR chimeras).
+/// tail); a broad one-sided minority is a mosaic for the somatic path. A few-read minority must
+/// also pass the single-read length test (`single_read_allele_min_ratio` times the major allele,
+/// `single_read_allele_min_bp`). On an amplicon, up to `long_amplicon_dup_max_reads` reads of one
+/// exact length under `long_amplicon_dup_max_fraction` of the reads are duplicate PCR chimeras.
 fn small_allele_is_distinct(
     minor: &[&SpanningLongObs],
     major: &[&SpanningLongObs],
@@ -37,8 +37,9 @@ fn small_allele_is_distinct(
     (assay, p): (AssayMode, &ShortModelParams),
 ) -> bool {
     let share = usize_to_f64(minor.len()) / usize_to_f64(n_spanning.max(1));
-    let few = u32::try_from(minor.len()).is_ok_and(|n| n <= p.long_min_allele_reads);
-    if few || share >= p.long_small_allele_max_fraction {
+    let n_minor = u32::try_from(minor.len()).unwrap_or(u32::MAX);
+    let few = n_minor <= p.long_min_allele_reads;
+    if !few && share >= p.long_small_allele_max_fraction {
         return true;
     }
     let median = |c: &[&SpanningLongObs], f: fn(&SpanningLongObs) -> u32| {
@@ -47,19 +48,27 @@ fn small_allele_is_distinct(
         u.get(u.len() >> 1).copied().unwrap_or(0)
     };
     let units = |o: &SpanningLongObs| o.decomp.repcn;
+    let bp = |o: &SpanningLongObs| o.decomp.allele_bp;
     let (m_minor, m_major) = (median(minor, units), median(major, units));
     let above = minor.iter().filter(|o| o.decomp.repcn > m_major).count();
     let one_sided = above == 0 || above == minor.len();
     if m_minor.abs_diff(m_major) < p.long_small_allele_min_sep_units || !one_sided {
         return false;
     }
-    if !matches!(assay, AssayMode::Amplicon) {
-        return true;
+    let b_minor = u32_to_f64(median(minor, bp));
+    let long_enough = b_minor >= u32_to_f64(median(major, bp)) * p.single_read_allele_min_ratio
+        && b_minor >= u32_to_f64(p.single_read_allele_min_bp);
+    if few && !long_enough {
+        return false;
     }
-    let bp = |o: &SpanningLongObs| o.decomp.allele_bp;
-    let d_bp = u32_to_f64(median(minor, bp)) - u32_to_f64(median(major, bp));
-    let w = (-AMPLICON_LENGTH_ALPHA * d_bp).exp();
-    share * p.long_amplicon_minority_plausibility >= w / (1.0 + w)
+    let one_length = minor
+        .windows(2)
+        .all(|w| w[0].decomp.allele_bp == w[1].decomp.allele_bp);
+    let duplicates = matches!(assay, AssayMode::Amplicon)
+        && n_minor <= p.long_amplicon_dup_max_reads
+        && share < p.long_amplicon_dup_max_fraction
+        && one_length;
+    !duplicates
 }
 
 type ReadCluster<'a> = Vec<&'a SpanningLongObs>;
