@@ -128,6 +128,7 @@ impl Default for ShortModelParams {
             weak_anchor_max_base_err: 0.4,
             partial_far_flank_max_bp: 150,
             far_flank_bound_min_llr: 1.0,
+            spanning_far_trim_min_llr: 1.0,
             edge_chance_min_llr: 12.0,
             edge_chance_phase_switch_llr: 6.9,
             edge_insert_min_reads: 2,
