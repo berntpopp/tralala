@@ -3,7 +3,7 @@
 use std::cell::OnceCell;
 
 use crate::catalog::LocusSpec;
-use crate::genotype::flank_realign::{FlankRealignMode, shadow_read};
+use crate::genotype::flank_realign::{FlankRealignMode, realign_hit, shadow_read};
 use crate::genotype::params::ShortModelParams;
 use crate::genotype::repeat_piece::{has_window_within_mism, is_locus_repeat_substring};
 use crate::genotype::types::{LocusRefContext, RawReadRecord};
@@ -16,7 +16,7 @@ use crate::simd::{FlankAnchors, MyersHit, locate_flank_anchors};
 use overflow::{RefEdgeShifts, rescue_overflow_flank};
 use refine::refine_junctions;
 
-const FLANK_PROBE_BP: usize = 64;
+pub(crate) const FLANK_PROBE_BP: usize = 64;
 const BOUNDARY_PROBE_BP: usize = 20;
 const LONG_READ_PROJ_MARGIN_BP: usize = 1_500;
 /// Reads longer than this are searched in a projected window and may be reprobed far in a flank.
@@ -38,6 +38,7 @@ pub(crate) struct FlankRepeatMemo(
     [[OnceCell<bool>; FLANK_PROBE_BP + 1]; 3],
     OnceCell<RefEdgeShifts>,
     OnceCell<Option<UnitKmers>>,
+    [OnceCell<bool>; 2],
 );
 
 impl Default for FlankRepeatMemo {
@@ -47,6 +48,7 @@ impl Default for FlankRepeatMemo {
             std::array::from_fn(|_| row()),
             OnceCell::new(),
             OnceCell::new(),
+            [OnceCell::new(), OnceCell::new()],
         )
     }
 }
@@ -651,9 +653,13 @@ pub(crate) fn locate_read_anchors_memo(
     ref_ctx: &LocusRefContext,
     ctx: AnchorCtx<'_>,
 ) -> ReadAnchorHit {
-    let hit = locate_oriented(read, ref_ctx, ctx);
-    if ctx.1.flank_realign.mode == FlankRealignMode::Shadow {
-        shadow_read(&hit, (ctx.0, ctx.1), ref_ctx, FLANK_PROBE_BP);
+    let mut hit = locate_oriented(read, ref_ctx, ctx);
+    match ctx.1.flank_realign.mode {
+        FlankRealignMode::Off => {}
+        FlankRealignMode::Shadow => shadow_read(&hit, (ctx.0, ctx.1), ref_ctx, FLANK_PROBE_BP),
+        FlankRealignMode::On => {
+            realign_hit(&mut hit, (ctx.0, ctx.1), ref_ctx, FLANK_PROBE_BP, &ctx.2.3);
+        }
     }
     hit
 }
