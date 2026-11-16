@@ -485,20 +485,26 @@ fn try_enclosing_consensus_allele(
     if supp.is_empty() {
         return None;
     }
-    let cons = build_motif_guided_consensus(locus, b_idx, repcn, &supp, scratch).ok()?;
-    let dec = decompose_slice_for_branch(
-        locus,
-        b_idx,
-        &cons.seq_ref_plus,
-        Some(&cons.quals_ref_plus),
-        scratch,
-    )
+    let mut build = |c: u32| {
+        let cons = build_motif_guided_consensus(locus, b_idx, c, &supp, scratch).ok()?;
+        let q = Some(cons.quals_ref_plus.as_slice());
+        let dec = decompose_slice_for_branch(locus, b_idx, &cons.seq_ref_plus, q, scratch)?;
+        Some((cons, dec))
+    };
+    // The grid point is a length: an interrupted tract (SCA3 `C(CTG)n..TTGCTGCTTTTG..`) can
+    // decompose its 102 bp to 33 units while the geometry puts 34 units at 102 bp, so the
+    // consensus whose length matches the point is kept, at the point's count.
+    let want_bp = branch.len_bp(repcn);
+    let by_bp = [repcn, repcn.saturating_sub(1), repcn + 1]
+        .into_iter()
+        .filter_map(&mut build)
+        .find(|(_, d)| Some(d.allele_bp) == want_bp);
     // A re-decomposed consensus can tie-break a mixed unit alphabet away from the posterior.
-    .filter(|d| d.repcn == repcn)?;
+    let (cons, dec) = by_bp.or_else(|| build(repcn).filter(|(_, d)| d.repcn == repcn))?;
     Some(CalledAllele {
-        repcn: dec.repcn,
-        ci_lo: ci.0.min(dec.repcn),
-        ci_hi: ci.1.max(dec.repcn),
+        repcn,
+        ci_lo: ci.0.min(repcn),
+        ci_hi: ci.1.max(repcn),
         allele_bp: dec.allele_bp,
         motif_counts: dec.motif_counts,
         branch_id: branch.branch_id.clone(),
