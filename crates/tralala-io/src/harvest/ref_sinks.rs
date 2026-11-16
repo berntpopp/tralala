@@ -66,7 +66,8 @@ pub fn find_pure_tracts(
 #[must_use]
 pub fn all_canonical_motifs(max_len: usize) -> BTreeSet<Vec<u8>> {
     let mut out = BTreeSet::new();
-    for len in 1..=max_len {
+    // Capped at 8 bp (65,536 words): the 2-bit code overflows at 32 bp and the loop explodes long before.
+    for len in 1..=max_len.min(8) {
         let mut word = vec![b'A'; len];
         for code in 0..1_u64 << (2 * len) {
             for (i, b) in word.iter_mut().enumerate() {

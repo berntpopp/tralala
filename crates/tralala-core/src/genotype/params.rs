@@ -404,7 +404,7 @@ pub struct ShortModelParams {
     pub mosaic_read_min_ratio: f64,
     /// `--sex auto` index-count thresholds (the `"sex"` JSON section).
     pub sex: crate::catalog::SexInferenceParams,
-    /// Mate-rescue density guard (the `"sink_gate"` JSON section).
+    /// Sink-sweep knobs (the `"sink_gate"` JSON section).
     pub sink_gate: super::sink_gate::SinkGateParams,
 }
 
