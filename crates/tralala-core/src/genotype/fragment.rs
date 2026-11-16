@@ -42,11 +42,13 @@ pub(crate) struct EnclosingFrag {
 }
 
 /// Non-enclosing mate pair with 5' flank start `u_L` and 3' flank end `u_R`.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub(crate) struct SpanningPairFrag {
     pub(crate) obs_ref_span: i64,
     pub(crate) min_repeat_bp: u32,
     pub(crate) mapq: u8,
+    /// `(overhang_bp, far_llrs)` of the tail that set `min_repeat_bp` (`spanning_far_weight`).
+    pub(crate) far_tail: Option<(u32, Vec<f64>)>,
 }
 
 /// Single-flank anchored read extending `min_units` into the repeat tract.
@@ -78,8 +80,7 @@ pub(crate) struct AnchoredIrrFrag {
     pub(crate) anchored_left: bool,
     /// Length of the in-repeat mate.
     pub(crate) read_len: u32,
-    /// Per candidate strand, [`end_flank_llrs`](crate::genotype::weak_anchor::end_flank_llrs) of its ends next to and away from the anchored
-    /// mate's flank.
+    /// Per candidate strand, [`end_flank_llrs`](crate::genotype::weak_anchor::end_flank_llrs) of its ends next to and away from the anchored mate's flank.
     pub(crate) end_llrs: Vec<(Vec<f64>, Vec<f64>)>,
     pub(crate) anchor_mapq: u8,
     pub(crate) canonical_motif: Vec<u8>,
@@ -442,6 +443,7 @@ fn try_pair_spanning(
         obs_ref_span: u_r - u_l,
         min_repeat_bp: ov_l.max(ov_r),
         mapq,
+        far_tail: None,
     })
 }
 
@@ -494,7 +496,7 @@ fn classify_pair_records(
     };
 
     if let Some(mut sp) = try_pair_spanning(pair, (&h1, &h2), mapq, env) {
-        sp.min_repeat_bp = spanning_repeat_bound(sp.min_repeat_bp, pair, (&h1, &h2), env, scratch);
+        spanning_repeat_bound(&mut sp, pair, (&h1, &h2), env, scratch);
         sink.frags.spanning_pairs.push(sp);
         return;
     }

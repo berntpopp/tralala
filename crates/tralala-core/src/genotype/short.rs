@@ -24,7 +24,7 @@ use crate::genotype::short_joint::{BpKernel, joint_states};
 use crate::genotype::short_rates::{
     anchored_irr_point_rate, enclosing_point_rate, far_flank_bounds_above,
     flanking_partial_point_rate, frd_background_rate, grid_count, integrated_local_rate,
-    spanning_point_rate, stutter_weight,
+    spanning_far_weight, spanning_point_rate, stutter_weight,
 };
 use crate::genotype::types::{AssayMode, LocusCall, LocusJob, sort_coupled_alleles};
 use crate::num::{f64_to_u32_clamped, ln_neg_binomial_pmf, u32_to_f64, usize_to_f64};
@@ -127,13 +127,9 @@ fn point_frag_rates(
         frag_rates.push(rate * f * bp_fit(e));
     }
     for s in &frags.spanning_pairs {
-        frag_rates.push(spanning_point_rate(
-            s,
-            len_bp,
-            branch.unit_bp,
-            profile,
-            l_ref_i,
-        ));
+        let far = spanning_far_weight(s, (len_bp, branch.unit_bp), branch, p);
+        let rate = spanning_point_rate(s, len_bp, branch.unit_bp, profile, l_ref_i);
+        frag_rates.push(rate * far);
     }
     for f in &frags.flanking_partials {
         let k = seg.map_or(1.0, |s| {
