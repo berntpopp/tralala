@@ -11,7 +11,7 @@ pub(crate) use crate::genotype::unit_kmers::{
     best_irr_motif_purity, best_irr_motif_purity_with_kmers,
 };
 use crate::seq::{PackedRead256, normalize_base, revcomp_bytes};
-use crate::simd::{FlankAnchors, locate_flank_anchors};
+use crate::simd::{FlankAnchors, MyersHit, locate_flank_anchors};
 use overflow::{RefEdgeShifts, rescue_overflow_flank};
 
 const FLANK_PROBE_BP: usize = 64;
@@ -266,6 +266,25 @@ const BOUNDARY_SEARCH_BP: usize = BOUNDARY_WINDOW_BP + BOUNDARY_PROBE_BP;
 const STRADDLE_REP_BP: usize = 18;
 const STRADDLE_FLK_BP: usize = 6;
 
+/// A boundary-probe `hit` on `win` whose read bases a locus-unit tiling fits within
+/// `boundary_probe_repeat_excess` edits of the hit's own cost: repeat bases, no junction (a read
+/// ending in the repeat next to an impure flank places the 20 bp probe on the repeat).
+fn hit_fits_repeat(win: &[u8], hit: MyersHit, (locus, p, _, _): AnchorCtx<'_>) -> bool {
+    let piece = &win[hit.start_pos..hit.end_exclusive()];
+    let need = hit.cost + p.boundary_probe_repeat_excess;
+    #[expect(
+        clippy::integer_division,
+        reason = "units tiling the piece plus phase slack"
+    )]
+    let tile = |u: &[u8]| u.repeat(piece.len() / u.len() + 2);
+    locus.motifs_ref_oriented.iter().any(|u| {
+        !u.is_empty()
+            && locate_flank_anchors(&tile(u), piece, &[], 1.0)
+                .left
+                .is_some_and(|r| r.cost < need)
+    })
+}
+
 fn boundary_probe_max_err(read: &RawReadRecord, p: &ShortModelParams) -> f64 {
     if read.mean_qual() >= p.low_qual_mean_q {
         p.boundary_probe_max_err
@@ -286,12 +305,13 @@ fn rescue_both_unanchored_20bp(
     let r_off = seq.len().saturating_sub(BOUNDARY_SEARCH_BP);
     let r_win = &seq[r_off..];
 
+    let ctx = (locus, p, memo, contig);
     let l_hit = locate_flank_anchors(l_win, lp20, &[], b_err)
         .left
-        .filter(|_| !repeat_flag(lp20, (1, lp20.len()), (locus, p, memo, contig)));
+        .filter(|&h| !repeat_flag(lp20, (1, lp20.len()), ctx) && !hit_fits_repeat(l_win, h, ctx));
     let r_hit = locate_flank_anchors(r_win, &[], rp20, b_err)
         .right
-        .filter(|_| !repeat_flag(rp20, (0, rp20.len()), (locus, p, memo, contig)));
+        .filter(|&h| !repeat_flag(rp20, (0, rp20.len()), ctx) && !hit_fits_repeat(r_win, h, ctx));
     if let (Some(lh), Some(rh)) = (l_hit, r_hit) {
         let le = lh.end_exclusive();
         let rs = r_off + rh.start_pos;
@@ -346,6 +366,7 @@ fn rescue_boundary_20bp(
             let hit = locate_flank_anchors(&seq[..lim], lp20, &[], b_err);
             if let (Some(le), Some(lh)) = (hit.left_end, hit.left)
                 && !repeat_flag(lp20, (1, lp20.len()), (locus, p, memo, contig))
+                && !hit_fits_repeat(seq, lh, (locus, p, memo, contig))
             {
                 l_end = Some(le);
                 l_bp = lh.end_exclusive() - lh.start_pos;
@@ -356,6 +377,7 @@ fn rescue_boundary_20bp(
             let hit = locate_flank_anchors(&seq[r_off..], &[], rp20, b_err);
             if let (Some(rs_rel), Some(rh)) = (hit.right_start, hit.right)
                 && !repeat_flag(rp20, (0, rp20.len()), (locus, p, memo, contig))
+                && !hit_fits_repeat(&seq[r_off..], rh, (locus, p, memo, contig))
             {
                 r_start = Some(r_off + rs_rel);
                 r_bp = rh.end_exclusive() - rh.start_pos;

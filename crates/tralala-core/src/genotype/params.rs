@@ -43,6 +43,9 @@ pub struct ShortModelParams {
     pub boundary_probe_max_err: f64,
     /// Boundary-probe mismatch rate for lower-quality reads (`0.16`).
     pub boundary_probe_max_err_low_qual: f64,
+    /// Edits fewer a boundary-probe hit must need on its read bases than the locus repeat (`1`):
+    /// bases the repeat fits as well are no junction (a read ending in the repeat, impure flank).
+    pub boundary_probe_repeat_excess: u32,
     /// Flank-probe mismatch rate for reads at or above the low-quality gate (`0.11`).
     pub flank_max_err: f64,
     /// Flank-probe mismatch rate for lower-quality reads (`0.18`).
