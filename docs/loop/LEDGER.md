@@ -444,3 +444,16 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
 - Local checks: check.sh full passes; runlr 9/10; fullexact 26/51; THAP11 harsh 29/38; DM2 amplicon x1 168/5070.
 - Open: the NOTCH2NLC 400-unit overcall (446-820) correlates with IRRs parked at the chr2:86914 kb CCG sink (~25 vs 3) -> ws-2j-sink. Known gap: benchmark long-read base Q is flat (HiFi Q30, ONT Q20), unlike real data.
 - 2026-11-16: the NOTCH2NLC 400-unit overcall is a sim artefact, not caller double-counting. Pure pairs are counted once; rho (per-haplotype depth from flank depth) is 0.023-0.032 vs ~0.05 nominal because ~320 of the locus reads mismap to NOTCH2NLA/B and none flow back (single-locus sim). At rho 0.05 the same counts are centred on 400. No caller change. Sim asked to simulate paralog-copy reads; NOTCH2NLC is gated on status only (24/24 pathogenic).
+
+## 2026-11-16 — R36 (5726b5d) results
+- Held-out gate 1 PASS: .812 (65/80) on both arms; marked .812/.850. No held-out sub-150 flip vs R35. Distance vs R35 on held-out: caller 23 closer / 14 further, pack 24/14.
+- Targets fixed:
+  - THAP11 harsh 29/38 on all arms; HOXA13-I harsh 14/15.
+  - FAM193B, GLS, BCLAF3 all closer.
+  - q6 calls changed 37 -> 25 (caller), 42 -> 30 (pack).
+  - DM2 amplicon recovers the expansion in all 14 lrx/lrxs cells. Both alleles are a constant +18-21 units off (an offset is suspected).
+  - niidexp status 16/16; niid2 FMR1/AFF2 exact.
+  - Long sets, HG002 and PureTarget otherwise identical.
+- BLOCKER: HPE5_ZIC2 prime3 mild 15/15 is called 15/25 PASS on the caller arm at every rung since R17. Pack 15/24 -> 15/25 crosses into affected in R36. This is a degenerate GCN polyAla with 3'-degraded tails, the same class as PRTS_ARX caller 12/19.
+- Also open: TOF_TBX1 seed10 short allele -3 (new); DM1 pack 19/36; SCA8/OPDM (identifiability).
+- Sim flank-depth audit: only NOTCH2NLC (17-18x flank, 40% of reads off-locus to the paralogs) and OPML1_NUTM2B-AS1 deviate. The sim is adding pack `paralogs[]`.
