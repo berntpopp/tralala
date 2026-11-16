@@ -498,3 +498,7 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
 - HTT: 3 changes, all now exact, no status changes. OPMD 10/10 PASS on all 4 prime3 slices; ZIC2 15/15; ARX 12/12; TBX1 0 seed10 misses; gap7 10/10. Paralog gate identical. Long 1188/1188 identical; HG002 45/47 and 46/47; PureTarget unchanged.
 - GQ/FILTER: 0 PASS calls with the wrong clinical status, short and long, both arms (R36 had 8, R37/R38 had 2). The c* safety net has no case left on this benchmark.
 - Known limits: NOTCH2NLC 22/66 (14-15/16 is the oracle bound); SCA8 51/72 (only the sum is identifiable); DM1 19/35 caller overcall at ~20% of seeds, filtered (ws-2n-dm1b in progress); gate-1 margin 0.
+- 2026-11-16 R39 gate 3 / long gate 2 (sim g3score):
+  - Tuning lr2n + lr2o, n = 1000 per arm, +1/-1 ratio: caller 1.55 PASS (v0.1.0 2.96); pack 2.10 FAIL (limit < 2; 7.0 vs 3.3; v0.1.0 3.96). Tuning long gate 2 PASS.
+  - Sealed held-out long (heldout/lr2 + lr3), first R39 run: exact .618 vs v0.1.0 .695; the bias flipped to -1 (.123 vs +1 .010); gate 2 worst counted drop -0.258 (hifi/wgs/expanded).
+  - Open: does heldout/lr2 use PBSIM3? Per the maintainer decision PBSIM3 lr2 is non-gating. Which set is the gate-3 "diverse" baseline? Pack-arm gate 3 fails by about 4 errors in 1000.
