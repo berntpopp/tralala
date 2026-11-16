@@ -246,7 +246,6 @@ pub(crate) fn kmer12_bitset(kmers: impl IntoIterator<Item = u32>) -> Vec<u64> {
 
 #[derive(Debug, Clone)]
 pub(crate) struct IrrPairCandidate {
-    pub(crate) qname: Vec<u8>,
     pub(crate) motif: Vec<u8>,
 }
 
@@ -257,7 +256,7 @@ pub(crate) fn pair_pure_irr(
     r2: (&[u8], &[u8]),
     motif_table: &CatalogMotifTable,
 ) -> Option<IrrPairCandidate> {
-    let (qn1, seq1) = r1;
+    let (_, seq1) = r1;
     let (_, seq2) = r2;
     let (cm1, p1) = best_catalog_motif_purity(seq1, motif_table)?;
     if p1 < PURE_IRR_MIN_PURITY {
@@ -268,51 +267,71 @@ pub(crate) fn pair_pure_irr(
         return None;
     }
     Some(IrrPairCandidate {
-        qname: qn1.to_vec(),
         motif: cm1.to_vec(),
     })
 }
 
-struct BufferedIrrRead {
+/// A pending pure read keeps only its mate bit and best motif: a pair needs nothing else.
+struct BufferedIrrRead<'a> {
     mate_bit: u16,
-    seq: Vec<u8>,
+    motif: &'a [u8],
 }
 
 /// Bounded streaming `IRR` mate reconciler shared by indexed sink sweeps and unindexed `BAM` streams.
+///
+/// Pure pairs are tallied per motif as they meet, so memory stays bounded by the pending map
+/// however many satellite pairs a sample holds (`HSat2/3`: tens of millions).
 #[derive(Default)]
-pub(crate) struct PendingIrrTracker {
-    pending: FxHashMap<Vec<u8>, BufferedIrrRead>,
-    pub(crate) candidates: Vec<IrrPairCandidate>,
+pub(crate) struct PendingIrrTracker<'a> {
+    pending: FxHashMap<Vec<u8>, BufferedIrrRead<'a>>,
+    counts: BTreeMap<&'a [u8], u32>,
+    /// `Some`: every pair's qname is kept instead of counted (the stream path drops pairs it
+    /// later sees at a locus).
+    pair_qnames: Option<Vec<(Vec<u8>, &'a [u8])>>,
 }
 
-impl PendingIrrTracker {
-    /// `pur` is [`irr_read_purity`] of `rec`, precomputed so batches can score in parallel.
-    pub(crate) fn ingest_bam_record(
-        &mut self,
-        rec: &BamRecord,
-        pur: Option<f64>,
-        motif_table: &CatalogMotifTable,
-    ) {
-        if pur.is_none_or(|p| p < PURE_IRR_MIN_PURITY) {
-            return;
+impl<'a> PendingIrrTracker<'a> {
+    /// A tracker that keeps pair qnames for [`Self::into_counts`] to filter.
+    pub(crate) fn keeping_qnames() -> Self {
+        Self {
+            pair_qnames: Some(Vec::new()),
+            ..Self::default()
         }
+    }
+
+    /// `pur` is the [`irr_read_purity`] of `rec`, precomputed so batches can score in parallel.
+    /// A pair counts when both mates reach `PURE_IRR_MIN_PURITY` on the same motif.
+    pub(crate) fn ingest_bam_record(&mut self, rec: &BamRecord, pur: Option<(&'a [u8], f64)>) {
+        let Some((motif, _)) = pur.filter(|&(_, p)| p >= PURE_IRR_MIN_PURITY) else {
+            return;
+        };
         let mate_bit = rec.flag & 0xC0;
         if let Some(prev) = self.pending.remove(rec.qname.as_slice())
             && prev.mate_bit != mate_bit
-            && let Some(cand) =
-                pair_pure_irr((&rec.qname, &prev.seq), (&rec.qname, &rec.seq), motif_table)
+            && prev.motif == motif
         {
-            self.candidates.push(cand);
+            match &mut self.pair_qnames {
+                Some(q) => q.push((rec.qname.clone(), motif)),
+                None => *self.counts.entry(motif).or_insert(0) += 1,
+            }
             return;
         }
         insert_bounded_pending(
             &mut self.pending,
             rec.qname.clone(),
-            BufferedIrrRead {
-                mate_bit,
-                seq: rec.seq.clone(),
-            },
+            BufferedIrrRead { mate_bit, motif },
         );
+    }
+
+    /// Pure-pair counts by motif, leaving out kept pairs whose qname `drop_qname` rejects.
+    pub(crate) fn into_counts(self, drop_qname: impl Fn(&[u8]) -> bool) -> BTreeMap<Vec<u8>, u32> {
+        let mut counts = self.counts;
+        for (qname, motif) in self.pair_qnames.into_iter().flatten() {
+            if !drop_qname(&qname) {
+                *counts.entry(motif).or_insert(0) += 1;
+            }
+        }
+        counts.into_iter().map(|(m, c)| (m.to_vec(), c)).collect()
     }
 }
 
@@ -458,12 +477,12 @@ fn add_reference_sinks(
 struct SinkSweepState<'a> {
     motif_table: &'a CatalogMotifTable,
     rescued_keys: FxHashSet<(usize, Vec<u8>, u16)>,
-    irr_tracker: PendingIrrTracker,
+    irr_tracker: PendingIrrTracker<'a>,
     recovered_irr_mates: usize,
     recovered_plain_mates: usize,
 }
 
-impl SinkSweepState<'_> {
+impl<'a> SinkSweepState<'a> {
     /// Scores `recs` in parallel (`rayon`), then ingests them in order: thread-count invariant.
     fn ingest_batch(
         &mut self,
@@ -480,7 +499,7 @@ impl SinkSweepState<'_> {
     fn ingest_bam_record(
         &mut self,
         rec: &BamRecord,
-        pur: Option<f64>,
+        pur: Option<(&'a [u8], f64)>,
         plan: &RescuePlan,
         locus_reads: &mut [Vec<RawReadRecord>],
     ) {
@@ -496,8 +515,7 @@ impl SinkSweepState<'_> {
         if plan.local_paired_qnames.contains(rec.qname.as_slice()) {
             return;
         }
-        self.irr_tracker
-            .ingest_bam_record(rec, pur, self.motif_table);
+        self.irr_tracker.ingest_bam_record(rec, pur);
     }
 
     fn try_rescue_wanted_mate(
@@ -643,8 +661,7 @@ pub(crate) fn rescue_mates_and_harvest_sinks<R: IndexedAlignments + Send>(
         state.ingest_batch(&batch, &plan, locus_reads);
     }
 
-    let mut counts_by_motif = BTreeMap::new();
-    commit_irr_candidates(state.irr_tracker.candidates, &mut counts_by_motif);
+    let counts_by_motif = state.irr_tracker.into_counts(|_| false);
 
     let denom_mates = plan
         .expected_irr_mates

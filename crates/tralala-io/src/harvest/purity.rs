@@ -104,23 +104,27 @@ fn has_kmer(bits: &[u64], k: u32) -> bool {
         .is_some_and(|w| (w >> (k & 63)) & 1 == 1)
 }
 
-/// Best purity of an `IRR`-eligible read: primary, paired, not `QC`-fail, not duplex-negative.
-/// No `0x400` skip: markdup cannot tell PCR copies of in-repeat pairs (degenerate placements).
-pub(crate) fn irr_read_purity(rec: &BamRecord, motif_table: &CatalogMotifTable) -> Option<f64> {
+/// Best motif and purity of an `IRR`-eligible read: primary, paired, not `QC`-fail, not
+/// duplex-negative. No `0x400` skip: markdup cannot tell PCR copies of in-repeat pairs
+/// (degenerate placements).
+pub(crate) fn irr_read_purity<'a>(
+    rec: &BamRecord,
+    motif_table: &'a CatalogMotifTable,
+) -> Option<(&'a [u8], f64)> {
     if (rec.flag & (0x100 | 0x200 | 0x800)) != 0
         || (rec.flag & 0x1) == 0
         || rec.duplex_code() == Some(-1)
     {
         return None;
     }
-    best_catalog_motif_purity(&rec.seq, motif_table).map(|(_, pur)| pur)
+    best_catalog_motif_purity(&rec.seq, motif_table)
 }
 
 /// [`irr_read_purity`] of every record, scored on the current `rayon` pool, in input order.
-pub(crate) fn irr_read_purities(
+pub(crate) fn irr_read_purities<'a>(
     recs: &[BamRecord],
-    motif_table: &CatalogMotifTable,
-) -> Vec<Option<f64>> {
+    motif_table: &'a CatalogMotifTable,
+) -> Vec<Option<(&'a [u8], f64)>> {
     recs.par_iter()
         .map(|rec| irr_read_purity(rec, motif_table))
         .collect()
