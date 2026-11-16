@@ -89,18 +89,19 @@ fn mixed_unit_partial_bound_is_in_bp() {
         uncounted_bp: 0,
         unit_bp: 4,
         bp_offset: 0,
-        canonical_motifs: Vec::new(),
+        canonical_motifs: vec![b"CAGG".to_vec()],
         unit_seqs: vec![b"CAGG".to_vec(), b"CAGA".to_vec(), b"CA".to_vec()],
         unit_kmers: crate::genotype::unit_kmers::UnitKmers::default(),
-        edge_units: Default::default(),
+        edge_units: [vec![b"CAGG".to_vec()], vec![b"CAGG".to_vec()]],
     };
+    // Flat far-flank ratios would let every allele fit: the mixed-unit guard keeps the bp bound.
     let part = FlankingPartialFrag {
         min_units: 43,
         overhang_bp: 139,
         mapq: 60,
         branch_id: "b".to_owned(),
         segments: Vec::new(),
-        far_llrs: Vec::new(),
+        far_llrs: vec![0.0; 40],
         anchored_left: true,
     };
     let rate = |c: u32| {
@@ -165,28 +166,25 @@ fn het_slot_that_fits_a_read_reports_its_posterior_median() {
         both_alleles_ge: None,
         allele_cis: vec![(24, 24), (43, 43)],
     };
+    let rep = |post: &PosteriorSummary, slot: usize, r: &RidgeSummary, read_len: f64| {
+        reported_repcn(
+            (post, &tbl),
+            slot,
+            (&branch, &[]),
+            r,
+            (&tbl.params, read_len),
+        )
+    };
     // Het, 129 bp + 20 <= 151: median 45 (cumulative 0.29, 0.48, 0.61), CI widened.
     let het = post(vec![0, 1], diffuse.clone());
-    assert_eq!(
-        reported_repcn((&het, &tbl), 1, &branch, &ridge, (&tbl.params, 151.0)),
-        (45, (43, 45))
-    );
+    assert_eq!(rep(&het, 1, &ridge, 151.0), (45, (43, 45)));
     // Concentrated slot: median equals MAP.
-    assert_eq!(
-        reported_repcn((&het, &tbl), 0, &branch, &ridge, (&tbl.params, 151.0)),
-        (24, (24, 24))
-    );
+    assert_eq!(rep(&het, 0, &ridge, 151.0), (24, (24, 24)));
     // Read too short to enclose 129 bp with two anchors: MAP kept.
-    assert_eq!(
-        reported_repcn((&het, &tbl), 1, &branch, &ridge, (&tbl.params, 140.0)).0,
-        43
-    );
+    assert_eq!(rep(&het, 1, &ridge, 140.0).0, 43);
     // Homozygous MAP: kept.
     let hom = post(vec![1, 1], diffuse);
-    assert_eq!(
-        reported_repcn((&hom, &tbl), 1, &branch, &ridge, (&tbl.params, 151.0)).0,
-        43
-    );
+    assert_eq!(rep(&hom, 1, &ridge, 151.0).0, 43);
     // Median past the next slot's MAP (60): kept.
     let three = PosteriorSummary {
         map_indices: vec![0, 1, 2],
@@ -201,10 +199,70 @@ fn het_slot_that_fits_a_read_reports_its_posterior_median() {
         allele_cis: vec![(24, 24), (43, 43), (60, 60)],
         ..ridge
     };
-    assert_eq!(
-        reported_repcn((&three, &tbl), 1, &branch, &ridge3, (&tbl.params, 151.0)).0,
-        43
-    );
+    assert_eq!(rep(&three, 1, &ridge3, 151.0).0, 43);
+}
+
+/// On a branch whose tails are weighed at the far flank (both junctions border its CGG), a
+/// partial reading 2 bp into the far flank at the MAP (129 bp, positive ratio there) bounds it
+/// from above: the MAP is kept. Tails ending inside the repeat, or a negative ratio, leave the
+/// R10 posterior median.
+#[test]
+fn a_far_flank_tail_at_the_map_keeps_it_else_the_median_applies() {
+    use super::{PosteriorSummary, RidgeSummary, reported_repcn};
+    use crate::genotype::fragment::FlankingPartialFrag;
+    let weighed = crate::genotype::short_grid::ActiveBranch {
+        canonical_motifs: vec![b"CCG".to_vec()],
+        edge_units: [vec![b"CGG".to_vec()], vec![b"CGG".to_vec()]],
+        ..cgg_branch()
+    };
+    let tbl = ModelTables {
+        points: vec![point(24, 0), point(43, 0)],
+        n_local: 0,
+        ..spread_table(0.0, 150.0)
+    };
+    let het = PosteriorSummary {
+        map_indices: vec![0, 1],
+        order_marginals: vec![
+            [(24, 1.0)].into(),
+            [(43, 0.29), (44, 0.19), (45, 0.13), (46, 0.39)].into(),
+        ],
+        sum_marginal: None,
+        gq: 1,
+        gq_exact: 1,
+        class_mass: Vec::new(),
+    };
+    let ridge = RidgeSummary {
+        is_ridge: false,
+        capture_lb: false,
+        sum_repcn_ci: None,
+        both_alleles_ge: None,
+        allele_cis: vec![(24, 24), (43, 43)],
+    };
+    let tail = |overhang_bp: u32, far_llrs: Vec<f64>| FlankingPartialFrag {
+        min_units: 43,
+        overhang_bp,
+        mapq: 60,
+        branch_id: "b".to_owned(),
+        segments: Vec::new(),
+        far_llrs,
+        anchored_left: true,
+    };
+    let call = |parts: &[FlankingPartialFrag]| {
+        reported_repcn(
+            (&het, &tbl),
+            1,
+            (&weighed, parts),
+            &ridge,
+            (&tbl.params, 151.0),
+        )
+        .0
+    };
+    assert_eq!(call(&[tail(131, vec![0.0, 1.0, 6.0])]), 43);
+    assert_eq!(call(&[tail(120, vec![0.0, 1.0, 6.0])]), 45);
+    assert_eq!(call(&[tail(131, vec![0.0, -1.0, -6.0])]), 45);
+    // A base both the flank and the repeat explain (ratio just above 0) bounds nothing.
+    assert_eq!(call(&[tail(131, vec![0.0, 0.0, 0.01])]), 45);
+    assert_eq!(call(&[]), 45);
 }
 
 fn cgg_profile() -> Option<crate::genotype::calibrate::SampleProfile> {

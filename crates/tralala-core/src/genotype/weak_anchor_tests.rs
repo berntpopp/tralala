@@ -1,4 +1,4 @@
-use super::{irr_mate_end_llrs, weighted_irr_mass};
+use super::{irr_mate_end_llrs, partial_far_weight, weighted_irr_mass};
 use crate::catalog::parse_trgt_catalog;
 use crate::genotype::calibrate::SampleProfile;
 use crate::genotype::fragment::AnchoredIrrFrag;
@@ -233,4 +233,44 @@ fn ends_are_weighed_next_to_their_own_motif_only() {
     assert!(end_weighted(&r, &ca) && !end_weighted(&l, &ca));
     let fmr1 = [b"CGG".to_vec(), b"AGG".to_vec()];
     assert!(end_weighted(&fmr1, &canonical_motif(b"CCG")));
+}
+
+/// A partial's tail of 105 bp: an allele holding it weighs 1, one 1 bp short takes `llr[1]`, one
+/// past the kept far-flank bases or with a ratio below the floor takes the floor.
+#[test]
+fn partial_far_weight_is_one_inside_ratio_at_the_end_and_floored() {
+    let far = [0.0, 2.0, -40.0];
+    let floor = 0.05;
+    assert!((partial_far_weight(&far, (105, 105), (floor, 30.0)) - 1.0).abs() < 1e-12);
+    assert!((partial_far_weight(&far, (105, 120), (floor, 30.0)) - 1.0).abs() < 1e-12);
+    assert!((partial_far_weight(&far, (105, 104), (floor, 30.0)) - 2.0_f64.exp()).abs() < 1e-9);
+    assert!((partial_far_weight(&far, (105, 103), (floor, 30.0)) - floor).abs() < 1e-12);
+    assert!((partial_far_weight(&far, (105, 90), (floor, 30.0)) - floor).abs() < 1e-12);
+}
+
+/// FRDA: a right-anchored partial opens with 13 bp of its poly-A left flank (no anchor there)
+/// before `(GAA)34`. The default range must reach the true placement (13 flank bases): cut at 12,
+/// it took the floor while a 3 bp shifted placement fit the poly-A at +13 (19/34 called 19/35).
+#[test]
+fn default_far_flank_range_reaches_a_low_complexity_flank() {
+    let p = crate::genotype::params::ShortModelParams::default();
+    let left = [b"CTGACCTTCGG".as_slice(), &[b'A'; 21]].concat();
+    let right = b"GTTGGCAGCTTCAGACCTCGG".to_vec();
+    let tail = [&[b'A'; 13][..], &b"GAA".repeat(34)].concat();
+    let qual = vec![37; tail.len()];
+    let ends = super::end_flank_llrs(
+        (&tail, &qual),
+        (&left, &right),
+        (3, p.partial_far_flank_max_bp),
+        (Some(true), 1.0),
+        &p,
+    );
+    let pre = ends.first().map(|e| e.0.clone()).unwrap_or_default();
+    assert!(pre.len() > 13, "kept {}", pre.len());
+    assert!(
+        pre[13] >= pre[10],
+        "true {} vs shifted {}",
+        pre[13],
+        pre[10]
+    );
 }
