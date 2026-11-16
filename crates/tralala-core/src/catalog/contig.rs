@@ -1,4 +1,4 @@
-//! Human contig naming (`chr`/bare/RefSeq aliases) and index-count sex inference parameters.
+//! Human contig naming (`chr`/bare/RefSeq aliases) and index-count sex inference parameters/report.
 
 use serde::{Deserialize, Serialize};
 
@@ -80,4 +80,17 @@ impl Default for SexInferenceParams {
             x_gain_copies: 2.55,
         }
     }
+}
+
+/// The karyotype a `call` used and where it came from (`JSON` `"sex"`, `##tralala_sex`).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct SexReport {
+    /// [`super::Karyotype::label`] of the karyotype used.
+    pub value: &'static str,
+    /// `"auto"` (inferred), `"fallback"` (`--sex auto` defaulted to `XX`) or `"user"` (`--sex`).
+    pub source: &'static str,
+    /// `chrX` over pooled `chr1..22` index reads per bp (`None` unless counts look whole-genome).
+    pub x_auto_ratio: Option<f64>,
+    /// `chrY` over pooled `chr1..22` index reads per bp (`None` unless counts look whole-genome).
+    pub y_auto_ratio: Option<f64>,
 }

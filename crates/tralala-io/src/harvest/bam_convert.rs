@@ -207,6 +207,14 @@ impl SexIndexCounts {
         let y_copies = 2.0 * density(y) / auto_dens;
         (karyotype_from_copies(x_copies, y_copies, p), false)
     }
+
+    /// `(X, Y)` reads per bp over pooled `chr1..22` (`0.5, ~0.5` male, `1.0, 0.0` female);
+    /// `None` without autosome reads.
+    #[must_use]
+    pub fn auto_ratios(&self) -> Option<(f64, f64)> {
+        let auto_dens = density(pooled(&self.autosomes));
+        (auto_dens > 0.0).then(|| (density(self.x) / auto_dens, density(self.y) / auto_dens))
+    }
 }
 
 /// Sums `.bai`/`.csi` per-contig mapped read counts onto `chr1..22`, `X`, `Y` (aliases resolved).
