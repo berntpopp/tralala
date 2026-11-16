@@ -363,3 +363,8 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
 - Gates: lr2o ZNF713 ALLR 12-14,367-1668 -> 12-14,1666-1668 (REPCN 13/1667 unchanged). Other 11 lr2o_vl cases, 18 lrfd cases and 11 PureTarget slices unchanged. Short-read fullrun byte-identical. runlr 9/10 on the rebased head, identical to d7e6a6d per case.
 - Review: ponytail-review said ship. Finding 1 (no test for the left guard) was fixed by 2e54cf5.
 - Gate-1 analysis (C3 tuning intermediate): misses are concentrated where the long allele >= read length. <150 bp 103/104; 150-174 bp 4/14; 175-210 bp 1/6; FGF14 0/4. In that band the caller CI is 151-300 bp. Held-out reseq2 aggregates (sealed): <150 60/64, >=150 2-3/17. WS-2H started on this band. The sim is building a fresh-seed band set (~/work/tmp/band_slices/, seeds 20261600+).
+
+## 2026-11-16 — R32 (3b10544) results
+- Long sets, R30 -> R32, caller arm (pack arm in brackets), newly exact / lost: lr2n +3 (2) / 0 (R31 had lost 17); lr2o +44 (46) / 0 (R31 lost 4); lrx +18 (17) / 0; lrxs +1 / 0; lrfd 0 / 0 (R31's CANVAS_RFC1/SCA27B changes are gone).
+- PureTarget ok .88, unchanged. HG002 HiFi 45/47 at pad 5 and 46/47 at pad 15, unchanged. HG002 ONT still 44/47 and 45/47, with 1 false het (HFG_HOXA13-II); WS-LR-5 is working on it.
+- Verdict: the restored slip centre fixes R31's lr2n regression. R32 is the best long-read rung so far. The next long run takes WS-LR-4 + WS-LR-5.
