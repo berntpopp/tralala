@@ -119,7 +119,7 @@ fn misses(far_bp: usize) -> Result<Vec<String>, Box<dyn std::error::Error>> {
 /// The remaining misses (4 of 60) are spanning-pair insert noise (seed 11: 4 nats), not tails.
 #[test]
 fn far_flank_tail_bounds_a_homozygous_allele_from_above() -> TestResult {
-    let (new, old) = (misses(12)?, misses(0)?);
+    let (new, old) = (misses(150)?, misses(0)?);
     assert!(new.len() <= 4, "AR-like 35/35 misses: {new:?}");
     assert!(
         old.len() > new.len(),

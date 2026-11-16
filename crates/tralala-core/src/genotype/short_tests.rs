@@ -208,6 +208,49 @@ fn het_slot_that_fits_a_read_reports_its_posterior_median() {
     );
 }
 
+/// Far-flank tails weighed (both junctions border the branch's CGG) bound a het slot in bp: the
+/// MAP is kept; with `partial_far_flank_max_bp = 0` the posterior median applies again.
+#[test]
+fn weighed_far_tails_keep_the_map_of_a_slot_that_fits_a_read() {
+    use super::{PosteriorSummary, RidgeSummary, reported_repcn};
+    use crate::genotype::params::ShortModelParams;
+    let weighed = crate::genotype::short_grid::ActiveBranch {
+        canonical_motifs: vec![b"CCG".to_vec()],
+        edge_units: [vec![b"CGG".to_vec()], vec![b"CGG".to_vec()]],
+        ..cgg_branch()
+    };
+    let tbl = ModelTables {
+        points: vec![point(24, 0), point(43, 0)],
+        n_local: 0,
+        ..spread_table(0.0, 150.0)
+    };
+    let het = PosteriorSummary {
+        map_indices: vec![0, 1],
+        order_marginals: vec![
+            [(24, 1.0)].into(),
+            [(43, 0.29), (44, 0.19), (45, 0.13), (46, 0.39)].into(),
+        ],
+        sum_marginal: None,
+        gq: 1,
+        gq_exact: 1,
+        class_mass: Vec::new(),
+    };
+    let ridge = RidgeSummary {
+        is_ridge: false,
+        capture_lb: false,
+        sum_repcn_ci: None,
+        both_alleles_ge: None,
+        allele_cis: vec![(24, 24), (43, 43)],
+    };
+    let call =
+        |p: &ShortModelParams| reported_repcn((&het, &tbl), 1, &weighed, &ridge, (p, 151.0)).0;
+    let off = ShortModelParams {
+        partial_far_flank_max_bp: 0,
+        ..tbl.params
+    };
+    assert_eq!((call(&tbl.params), call(&off)), (43, 45));
+}
+
 fn cgg_profile() -> Option<crate::genotype::calibrate::SampleProfile> {
     use crate::catalog::parse_trgt_catalog;
     use crate::genotype::calibrate::SampleProfile;

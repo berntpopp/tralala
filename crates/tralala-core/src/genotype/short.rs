@@ -18,7 +18,7 @@ use crate::genotype::short_grid::{
     refine_unit_sets, select_active_branches,
 };
 use crate::genotype::short_rates::{
-    anchored_irr_point_rate, enclosing_point_rate, flanking_partial_point_rate,
+    anchored_irr_point_rate, enclosing_point_rate, far_tails_weighed, flanking_partial_point_rate,
     frd_background_rate, integrated_local_rate, spanning_point_rate, stutter_weight,
 };
 use crate::genotype::types::{AssayMode, LocusCall, LocusJob, sort_coupled_alleles};
@@ -495,9 +495,11 @@ fn reported_repcn(
         .collect();
     let pt = &tbl.points[post.map_indices[slot]];
     let (map_c, (lo, hi)) = (pt.repcn, ridge.allele_cis[slot]);
+    // Weighed far-flank tails bound such an allele in bp already: the median then overshoots.
     let eligible = !ridge.is_ridge
         && map_cs.iter().any(|&c| c != map_c)
-        && f64::from(pt.len_bp) + 2.0 * usize_to_f64(p.min_anchor_bp) <= read_len;
+        && f64::from(pt.len_bp) + 2.0 * usize_to_f64(p.min_anchor_bp) <= read_len
+        && !(p.partial_far_flank_max_bp > 0 && far_tails_weighed(branch));
     // Only a one-sided posterior is the lower-bound regime: mass below the MAP means the reads
     // also bound the allele from above, and the median overshot (R10: FMR1 41 -> 42, OPDM1 42 -> 43;
     // below-MAP mass .17 / .14 vs .08 / .04 where it fixed FMR1 / FECD3).
