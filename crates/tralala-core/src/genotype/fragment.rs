@@ -10,7 +10,7 @@ use crate::genotype::fragment_anchor::{
     FlankRepeatMemo, ReadAnchorHit, best_irr_motif_purity_with_kmers, locate_read_anchors_memo,
 };
 use crate::genotype::fragment_span::spanning_repeat_bound;
-use crate::genotype::mate_merge::merge_overlapping_mates;
+use crate::genotype::mate_merge::{merge_overlapping_mates, template_mate_order};
 use crate::genotype::params::ShortModelParams;
 use pair_irr::{PendingPairedIrr, has_flank_hit, settle_pending_irrs, try_pure_paired_irr};
 
@@ -557,7 +557,7 @@ pub(crate) fn reconcile_and_classify_short_capped(
             continue;
         }
         kept_grp += 1;
-        grp.sort_by_key(|r| (r.is_second_in_pair(), r.is_unmapped(), r.pos0));
+        grp.sort_by(|a, b| template_mate_order(a, b));
         if grp.len() >= 2
             && super::background::is_distant_background(
                 (grp[0], grp[1]),
