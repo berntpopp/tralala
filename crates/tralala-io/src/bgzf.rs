@@ -3,6 +3,7 @@
 use std::io::{Read, Seek, SeekFrom, Write};
 
 use flate2::{Compress, Compression, Crc, Decompress, FlushCompress, FlushDecompress, Status};
+use rayon::prelude::*;
 
 use crate::error::IoError;
 
@@ -20,6 +21,52 @@ pub const BGZF_EOF_BLOCK: [u8; 28] = [
 
 const FIXED_HEADER_LEN: usize = 12;
 const TRAILER_LEN: usize = 8;
+
+/// Blocks read ahead and inflated per parallel window: bounds read-ahead memory to about
+/// `PREFETCH_WINDOW_BLOCKS * 2 * 64 KiB` (raw + inflated) per reader.
+const PREFETCH_WINDOW_BLOCKS: usize = 64;
+/// Compressed bytes left before the prefetch bound below which blocks stay serially inflated
+/// (a few blocks do not repay the rayon fork/join).
+const PREFETCH_MIN_BYTES: u64 = 4 * 65_536;
+
+/// One read-ahead `BGZF` block: its raw bytes, inflated payload and per-block verify result.
+#[derive(Debug)]
+struct InflateSlot {
+    raw: Vec<u8>,
+    out: Vec<u8>,
+    decompress: Decompress,
+    start: u64,
+    total: usize,
+    header_end: usize,
+    result: Result<usize, IoError>,
+}
+
+impl InflateSlot {
+    fn new() -> Self {
+        Self {
+            raw: vec![0_u8; MAX_BGZF_BLOCK_UNCOMPRESSED + 256],
+            out: vec![0_u8; MAX_BGZF_BLOCK_UNCOMPRESSED],
+            decompress: Decompress::new(false),
+            start: 0,
+            total: 0,
+            header_end: 0,
+            result: Ok(0),
+        }
+    }
+
+    /// Inflates and `CRC32`-verifies this block unless reading it already failed.
+    fn inflate(&mut self) {
+        if self.result.is_ok() {
+            self.result = inflate_and_verify(
+                &mut self.decompress,
+                &self.raw[..self.total],
+                self.header_end,
+                &mut self.out,
+                self.start,
+            );
+        }
+    }
+}
 
 /// 64-bit `SAM`/`BAM` virtual file offset `(compressed_block_offset << 16) | uncompressed_offset`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
@@ -60,7 +107,6 @@ impl VirtualOffset {
 pub struct BgzfReader<R> {
     inner: R,
     decompress: Decompress,
-    crc: Crc,
     raw_block_buf: Vec<u8>,
     uncompressed_buf: Vec<u8>,
     stream_pos: u64,
@@ -70,6 +116,10 @@ pub struct BgzfReader<R> {
     pos_in_block: usize,
     at_eof: bool,
     saw_eof_marker: bool,
+    slots: Vec<InflateSlot>,
+    filled: usize,
+    next_slot: usize,
+    prefetch_end: Option<u64>,
 }
 
 impl<R: Read> BgzfReader<R> {
@@ -79,7 +129,6 @@ impl<R: Read> BgzfReader<R> {
         Self {
             inner,
             decompress: Decompress::new(false),
-            crc: Crc::new(),
             raw_block_buf: vec![0_u8; MAX_BGZF_BLOCK_UNCOMPRESSED + 256],
             uncompressed_buf: vec![0_u8; MAX_BGZF_BLOCK_UNCOMPRESSED],
             stream_pos: 0,
@@ -89,7 +138,18 @@ impl<R: Read> BgzfReader<R> {
             pos_in_block: 0,
             at_eof: false,
             saw_eof_marker: false,
+            slots: Vec::new(),
+            filled: 0,
+            next_slot: 0,
+            prefetch_end: None,
         }
+    }
+
+    /// Reads ahead every block starting at or before compressed offset `block_end` and inflates
+    /// it in windows on the current `rayon` pool, in file order (payload is thread-count
+    /// invariant). Cleared by [`Self::seek_virtual`].
+    pub const fn set_prefetch_end(&mut self, block_end: u64) {
+        self.prefetch_end = Some(block_end);
     }
 
     /// Returns the normalized current [`VirtualOffset`].
@@ -188,27 +248,16 @@ impl<R: Read> BgzfReader<R> {
 
     fn load_next_block(&mut self, skip_empty: bool) -> Result<(), IoError> {
         loop {
-            let start_pos = self.stream_pos;
-            let first_read =
-                read_full_or_eof(&mut self.inner, &mut self.raw_block_buf[..FIXED_HEADER_LEN])?;
-            if first_read == 0 {
-                self.block_offset = start_pos;
-                self.next_block_offset = start_pos;
+            let Some((start_pos, total_block_size, isize_len)) = self.next_block()? else {
+                self.block_offset = self.stream_pos;
+                self.next_block_offset = self.stream_pos;
                 self.block_len = 0;
                 self.pos_in_block = 0;
                 self.at_eof = true;
                 return Ok(());
-            }
-            if first_read < FIXED_HEADER_LEN {
-                return Err(IoError::InvalidBgzf(format!(
-                    "truncated BGZF fixed header ({first_read} bytes) at offset {start_pos}"
-                )));
-            }
-            let (total_block_size, header_end) = self.read_rest_of_block(start_pos)?;
-            self.stream_pos = start_pos + (total_block_size as u64);
-            let isize_len = self.inflate_and_verify(start_pos, header_end, total_block_size)?;
+            };
             self.block_offset = start_pos;
-            self.next_block_offset = self.stream_pos;
+            self.next_block_offset = start_pos + (total_block_size as u64);
             self.block_len = isize_len;
             self.pos_in_block = 0;
             self.saw_eof_marker = isize_len == 0 && total_block_size == BGZF_EOF_BLOCK.len();
@@ -218,6 +267,89 @@ impl<R: Read> BgzfReader<R> {
             }
             return Ok(());
         }
+    }
+
+    /// Next block as `(start, total_size, isize)` with its payload in `uncompressed_buf`.
+    fn next_block(&mut self) -> Result<Option<(u64, usize, usize)>, IoError> {
+        if self.next_slot == self.filled && self.should_prefetch() {
+            self.prefetch_window();
+        }
+        if self.next_slot < self.filled {
+            let slot = &mut self.slots[self.next_slot];
+            self.next_slot += 1;
+            let isize_len = std::mem::replace(&mut slot.result, Ok(0))?;
+            std::mem::swap(&mut self.uncompressed_buf, &mut slot.out);
+            return Ok(Some((slot.start, slot.total, isize_len)));
+        }
+        let Some((start_pos, total, header_end)) = self.read_raw_block()? else {
+            return Ok(None);
+        };
+        let isize_len = inflate_and_verify(
+            &mut self.decompress,
+            &self.raw_block_buf[..total],
+            header_end,
+            &mut self.uncompressed_buf,
+            start_pos,
+        )?;
+        Ok(Some((start_pos, total, isize_len)))
+    }
+
+    fn should_prefetch(&self) -> bool {
+        self.prefetch_end
+            .is_some_and(|end| end.saturating_sub(self.stream_pos) >= PREFETCH_MIN_BYTES)
+            && rayon::current_num_threads() > 1
+    }
+
+    /// Reads up to a window of raw blocks serially, then inflates them in parallel. A read error
+    /// is parked in its slot so it surfaces only when the consumer reaches that block.
+    fn prefetch_window(&mut self) {
+        let end = self.prefetch_end.unwrap_or(0);
+        if self.slots.is_empty() {
+            self.slots = (0..PREFETCH_WINDOW_BLOCKS)
+                .map(|_| InflateSlot::new())
+                .collect();
+        }
+        (self.filled, self.next_slot) = (0, 0);
+        while self.filled < self.slots.len() && self.stream_pos <= end {
+            let read = self.read_raw_block();
+            let slot = &mut self.slots[self.filled];
+            match read {
+                Ok(None) => break,
+                Ok(Some((start, total, header_end))) => {
+                    std::mem::swap(&mut self.raw_block_buf, &mut slot.raw);
+                    (slot.start, slot.total, slot.header_end) = (start, total, header_end);
+                    slot.result = Ok(0);
+                    self.filled += 1;
+                }
+                Err(e) => {
+                    (slot.total, slot.result) = (0, Err(e));
+                    self.filled += 1;
+                    self.prefetch_end = None;
+                    break;
+                }
+            }
+        }
+        self.slots[..self.filled]
+            .par_iter_mut()
+            .for_each(InflateSlot::inflate);
+    }
+
+    /// Reads one raw block into `raw_block_buf`: `(start, total_size, header_end)`, `None` at `EOF`.
+    fn read_raw_block(&mut self) -> Result<Option<(u64, usize, usize)>, IoError> {
+        let start_pos = self.stream_pos;
+        let first_read =
+            read_full_or_eof(&mut self.inner, &mut self.raw_block_buf[..FIXED_HEADER_LEN])?;
+        if first_read == 0 {
+            return Ok(None);
+        }
+        if first_read < FIXED_HEADER_LEN {
+            return Err(IoError::InvalidBgzf(format!(
+                "truncated BGZF fixed header ({first_read} bytes) at offset {start_pos}"
+            )));
+        }
+        let (total_block_size, header_end) = self.read_rest_of_block(start_pos)?;
+        self.stream_pos = start_pos + (total_block_size as u64);
+        Ok(Some((start_pos, total_block_size, header_end)))
     }
 
     fn read_rest_of_block(&mut self, start_pos: u64) -> Result<(usize, usize), IoError> {
@@ -268,63 +400,6 @@ impl<R: Read> BgzfReader<R> {
         )?;
         Ok((total_size, header_end))
     }
-
-    fn inflate_and_verify(
-        &mut self,
-        start_pos: u64,
-        header_end: usize,
-        total_size: usize,
-    ) -> Result<usize, IoError> {
-        let trailer_start = total_size - TRAILER_LEN;
-        let expected_crc = u32::from_le_bytes([
-            self.raw_block_buf[trailer_start],
-            self.raw_block_buf[trailer_start + 1],
-            self.raw_block_buf[trailer_start + 2],
-            self.raw_block_buf[trailer_start + 3],
-        ]);
-        let expected_isize = u32::from_le_bytes([
-            self.raw_block_buf[trailer_start + 4],
-            self.raw_block_buf[trailer_start + 5],
-            self.raw_block_buf[trailer_start + 6],
-            self.raw_block_buf[trailer_start + 7],
-        ]) as usize;
-
-        if expected_isize > MAX_BGZF_BLOCK_UNCOMPRESSED {
-            return Err(IoError::InvalidBgzf(format!(
-                "BGZF block ISIZE {expected_isize} exceeds 65536 at offset {start_pos}"
-            )));
-        }
-
-        let deflate_slice = &self.raw_block_buf[header_end..trailer_start];
-        self.decompress.reset(false);
-        let status = self
-            .decompress
-            .decompress(
-                deflate_slice,
-                &mut self.uncompressed_buf[..expected_isize],
-                FlushDecompress::Finish,
-            )
-            .map_err(|e| {
-                IoError::InvalidBgzf(format!("deflate error at offset {start_pos}: {e}"))
-            })?;
-
-        let total_out = usize::try_from(self.decompress.total_out()).unwrap_or(usize::MAX);
-        if status != Status::StreamEnd || total_out != expected_isize {
-            return Err(IoError::InvalidBgzf(format!(
-                "incomplete deflate stream (status={status:?}, out={total_out}, expected={expected_isize}) at offset {start_pos}"
-            )));
-        }
-
-        self.crc.reset();
-        self.crc.update(&self.uncompressed_buf[..expected_isize]);
-        let got_crc = self.crc.sum();
-        if got_crc != expected_crc {
-            return Err(IoError::InvalidBgzf(format!(
-                "BGZF CRC32 mismatch at offset {start_pos}: expected {expected_crc:#010x}, got {got_crc:#010x}"
-            )));
-        }
-        Ok(expected_isize)
-    }
 }
 
 impl<R: Read + Seek> BgzfReader<R> {
@@ -341,6 +416,7 @@ impl<R: Read + Seek> BgzfReader<R> {
         self.pos_in_block = 0;
         self.at_eof = false;
         self.saw_eof_marker = false;
+        (self.filled, self.next_slot, self.prefetch_end) = (0, 0, None);
 
         self.load_next_block(false)?;
         if self.at_eof {
@@ -395,6 +471,52 @@ impl<R: Read> Read for BgzfReader<R> {
         self.consume_uncompressed(take);
         Ok(take)
     }
+}
+
+/// Inflates one raw `BGZF` block (`raw` = header..trailer) into `out`, checking `ISIZE` and `CRC32`.
+fn inflate_and_verify(
+    decompress: &mut Decompress,
+    raw: &[u8],
+    header_end: usize,
+    out: &mut [u8],
+    start_pos: u64,
+) -> Result<usize, IoError> {
+    let trailer_start = raw.len() - TRAILER_LEN;
+    let word = |at: usize| u32::from_le_bytes([raw[at], raw[at + 1], raw[at + 2], raw[at + 3]]);
+    let expected_crc = word(trailer_start);
+    let expected_isize = word(trailer_start + 4) as usize;
+
+    if expected_isize > MAX_BGZF_BLOCK_UNCOMPRESSED {
+        return Err(IoError::InvalidBgzf(format!(
+            "BGZF block ISIZE {expected_isize} exceeds 65536 at offset {start_pos}"
+        )));
+    }
+
+    decompress.reset(false);
+    let status = decompress
+        .decompress(
+            &raw[header_end..trailer_start],
+            &mut out[..expected_isize],
+            FlushDecompress::Finish,
+        )
+        .map_err(|e| IoError::InvalidBgzf(format!("deflate error at offset {start_pos}: {e}")))?;
+
+    let total_out = usize::try_from(decompress.total_out()).unwrap_or(usize::MAX);
+    if status != Status::StreamEnd || total_out != expected_isize {
+        return Err(IoError::InvalidBgzf(format!(
+            "incomplete deflate stream (status={status:?}, out={total_out}, expected={expected_isize}) at offset {start_pos}"
+        )));
+    }
+
+    let mut crc = Crc::new();
+    crc.update(&out[..expected_isize]);
+    let got_crc = crc.sum();
+    if got_crc != expected_crc {
+        return Err(IoError::InvalidBgzf(format!(
+            "BGZF CRC32 mismatch at offset {start_pos}: expected {expected_crc:#010x}, got {got_crc:#010x}"
+        )));
+    }
+    Ok(expected_isize)
 }
 
 pub(crate) fn read_full_or_eof<R: Read>(reader: &mut R, buf: &mut [u8]) -> Result<usize, IoError> {
@@ -560,88 +682,5 @@ pub fn write_bgzf_stream<W: Write>(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use std::io::Cursor;
-
-    #[test]
-    fn virtual_offset_packs_and_normalizes_block_boundaries() {
-        let mut raw = Vec::new();
-        let full_block = vec![b'A'; 65_536];
-        let b0_len = write_bgzf_block(&mut raw, &full_block).unwrap();
-        let _b1_len = write_bgzf_block(&mut raw, b"HELLO_WORLD").unwrap();
-        raw.extend_from_slice(&BGZF_EOF_BLOCK);
-
-        let mut reader = BgzfReader::new(Cursor::new(raw));
-        let mut first = Vec::new();
-        reader.read_exact_into(&mut first, 65_536).unwrap();
-        assert_eq!(first.len(), 65_536);
-
-        // Consuming exact end of 65536-byte block normalizes to (b0_len, 0)!
-        assert_eq!(
-            reader.virtual_offset(),
-            VirtualOffset::new(b0_len as u64, 0)
-        );
-
-        // Seeking explicitly to (0, block_len) on a smaller block also normalizes to next block!
-        let mut raw2 = Vec::new();
-        let s0 = write_bgzf_block(&mut raw2, b"ABCDEF").unwrap();
-        let _s1 = write_bgzf_block(&mut raw2, b"XYZ").unwrap();
-        raw2.extend_from_slice(&BGZF_EOF_BLOCK);
-
-        let mut r2 = BgzfReader::new(Cursor::new(raw2));
-        r2.seek_virtual(VirtualOffset::new(0, 6)).unwrap();
-        assert_eq!(r2.virtual_offset(), VirtualOffset::new(s0 as u64, 0));
-        let mut tail = Vec::new();
-        r2.read_exact_into(&mut tail, 3).unwrap();
-        assert_eq!(tail, b"XYZ");
-        assert_eq!(r2.fill_uncompressed_slice().unwrap(), b"");
-        assert!(r2.saw_eof_marker());
-    }
-
-    #[test]
-    fn reads_multi_megabyte_payload_across_20_plus_bgzf_blocks_and_checks_crc() {
-        let payload: Vec<u8> = (0..1_400_000_u32)
-            .map(|i| ((i.wrapping_mul(31) ^ (i >> 5)) & 0xFF) as u8)
-            .collect();
-        let mut compressed = Vec::new();
-        write_bgzf_stream(&mut compressed, &payload, DEFAULT_BGZF_WRITE_CHUNK).unwrap();
-
-        let mut reader = BgzfReader::new(Cursor::new(compressed.clone()));
-        let mut out = Vec::new();
-        reader.read_exact_into(&mut out, payload.len()).unwrap();
-        assert_eq!(out, payload);
-        assert_eq!(reader.read_u32_le_or_eof().unwrap(), None);
-        assert!(reader.saw_eof_marker());
-
-        // Corrupt a payload byte -> deflate verification must fail!
-        let mut bad_deflate = compressed.clone();
-        bad_deflate[25] ^= 0xFF;
-        let mut bad_reader = BgzfReader::new(Cursor::new(bad_deflate));
-        assert!(bad_reader.read_exact_into(&mut out, payload.len()).is_err());
-
-        // Corrupt the 4-byte CRC32 trailer of a valid single block -> CRC32 check itself must fail!
-        let mut single_blk = Vec::new();
-        let blk_len = write_bgzf_block(&mut single_blk, b"ACGTACGTACGTACGT").unwrap();
-        single_blk.extend_from_slice(&BGZF_EOF_BLOCK);
-        single_blk[blk_len - 8] ^= 0x01;
-        let mut crc_reader = BgzfReader::new(Cursor::new(single_blk));
-        let crc_err = crc_reader.read_exact_into(&mut out, 16).unwrap_err();
-        assert!(crc_err.to_string().contains("CRC32 mismatch"));
-    }
-
-    #[test]
-    fn saw_eof_marker_tracks_only_trailing_empty_eof_block() {
-        let mut truncated_after_middle_empty = Vec::new();
-        write_bgzf_block(&mut truncated_after_middle_empty, b"HEAD").unwrap();
-        truncated_after_middle_empty.extend_from_slice(&BGZF_EOF_BLOCK);
-        write_bgzf_block(&mut truncated_after_middle_empty, b"TAIL").unwrap();
-
-        let mut reader = BgzfReader::new(Cursor::new(truncated_after_middle_empty));
-        let mut buf = Vec::new();
-        reader.read_exact_into(&mut buf, 8).unwrap();
-        assert_eq!(buf, b"HEADTAIL");
-        assert_eq!(reader.read_u32_le_or_eof().unwrap(), None);
-        assert!(!reader.saw_eof_marker());
-    }
-}
+#[path = "bgzf_tests.rs"]
+mod tests;
