@@ -224,10 +224,7 @@ fn clinical_het_with_undersampled_long_allele_keeps_het_and_band() -> TestResult
         assert_eq!(repcns(&c), [19, 42], "seed {seed}");
         assert_eq!(c.str_band[1].as_deref(), Some("pathogenic"), "seed {seed}");
         assert_eq!(c.str_zyg.as_deref(), Some("affected"), "seed {seed}");
-        assert!(
-            !c.str_flags.iter().any(|f| f == "MOSAIC_SWITCH"),
-            "seed {seed}"
-        );
+        assert!(!c.mosaic_switch, "seed {seed}");
     }
     Ok(())
 }
