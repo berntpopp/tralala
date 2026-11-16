@@ -282,3 +282,122 @@ fn indexed_bam_sibling_readers_split_runs_like_one_fetch() {
         assert!(*got == serial, "split run {i}");
     }
 }
+
+/// `c0` (1 Mb): a 150 bp read every 20 kb, plus one every 4 bp over `100-120 kb`, with random
+/// bases and qualities (realistic compression).
+fn density_fixture() -> (BamHeader, Vec<BamRecord>) {
+    let mut rng = RngStream::new(47, "ESTIMATE_RECORDS");
+    let contigs = [BamContig {
+        name: "c0".into(),
+        len: 1_000_000,
+    }];
+    let mut hdr = Vec::new();
+    encode_bam_header(&mut hdr, "@HD\tVN:1.6\tSO:coordinate\n", &contigs).unwrap();
+    let header = BamHeader::read_from(&mut hdr.as_slice()).unwrap();
+    let mut starts: Vec<i32> = (0..50).map(|i| i * 20_000).collect();
+    starts.extend((100_000..120_000).step_by(4));
+    starts.sort_unstable();
+    let recs = starts
+        .into_iter()
+        .enumerate()
+        .map(|(i, pos0)| BamRecord {
+            pos0,
+            mapq: 60,
+            qname: format!("r{i}").into_bytes(),
+            cigar: vec![CigarOp::new(CigarKind::Match, 150).unwrap()],
+            seq: (0..150)
+                .map(|_| b"ACGT"[usize::try_from(rng.below(4)).unwrap()])
+                .collect(),
+            qual: (0..150)
+                .map(|_| 2 + u8::try_from(rng.below(40)).unwrap())
+                .collect(),
+            ..BamRecord::default()
+        })
+        .collect();
+    (header, recs)
+}
+
+/// Writes sorted one-contig `recs` as `BAM` blocks of `per_block` records plus a `BAI` binned
+/// per record with a linear index, as `samtools index` lays it out; returns the `BAM` path.
+fn write_binned_bam(dir: &Path, header: &BamHeader, recs: &[BamRecord]) -> std::path::PathBuf {
+    use crate::bai::{BAI_DEPTH, BAI_MIN_SHIFT, reg2bin};
+    use crate::bgzf::{BGZF_EOF_BLOCK, write_bgzf_block};
+    let mut raw = Vec::new();
+    let mut hdr = Vec::new();
+    encode_bam_header(&mut hdr, "@HD\tVN:1.6\tSO:coordinate\n", header.contigs()).unwrap();
+    write_bgzf_block(&mut raw, &hdr).unwrap();
+    let (mut bins, mut linear) = (BTreeMap::<u32, Vec<(u64, u64)>>::new(), vec![0_u64; 62]);
+    for block in recs.chunks(32) {
+        let (base, mut body, mut spans) = (raw.len() as u64, Vec::new(), Vec::new());
+        for r in block {
+            let at = body.len();
+            encode_bam_record(&mut body, r, &[]).unwrap();
+            spans.push((at, body.len()));
+        }
+        write_bgzf_block(&mut raw, &body).unwrap();
+        let voff = |at: usize| {
+            if at == body.len() {
+                VirtualOffset::new(raw.len() as u64, 0).raw()
+            } else {
+                VirtualOffset::new(base, u16::try_from(at).unwrap()).raw()
+            }
+        };
+        for (r, &(a, z)) in block.iter().zip(&spans) {
+            let (s, e) = (u64::try_from(r.pos0).unwrap(), r.reference_end0());
+            let (beg, end) = (voff(a), voff(z));
+            let chunks = bins
+                .entry(reg2bin(s, e, BAI_MIN_SHIFT, BAI_DEPTH))
+                .or_default();
+            match chunks.last_mut() {
+                Some(c) if c.1 == beg => c.1 = end,
+                _ => chunks.push((beg, end)),
+            }
+            for t in (s >> 14)..=((e - 1) >> 14) {
+                let t = usize::try_from(t).unwrap();
+                linear[t] = if linear[t] == 0 { beg } else { linear[t] };
+            }
+        }
+    }
+    raw.extend_from_slice(&BGZF_EOF_BLOCK);
+    let mut bai = b"BAI\x01".to_vec();
+    bai.extend_from_slice(&1_i32.to_le_bytes());
+    bai.extend_from_slice(&i32::try_from(bins.len()).unwrap().to_le_bytes());
+    for (bin, chunks) in &bins {
+        bai.extend_from_slice(&bin.to_le_bytes());
+        bai.extend_from_slice(&i32::try_from(chunks.len()).unwrap().to_le_bytes());
+        for v in chunks.iter().flat_map(|&(b, e)| [b, e]) {
+            bai.extend_from_slice(&v.to_le_bytes());
+        }
+    }
+    bai.extend_from_slice(&i32::try_from(linear.len()).unwrap().to_le_bytes());
+    for v in &linear {
+        bai.extend_from_slice(&v.to_le_bytes());
+    }
+    bai.extend_from_slice(&0_u64.to_le_bytes());
+    let bam = dir.join("density.bam");
+    std::fs::write(&bam, &raw).unwrap();
+    std::fs::write(dir.join("density.bam.bai"), &bai).unwrap();
+    bam
+}
+
+#[test]
+fn bam_estimate_records_tracks_density_and_counts_same_block_chunks() {
+    use tralala_core::genotype::sink_gate::RescueGuardParams;
+    let (header, recs) = density_fixture();
+    let dir = std::env::temp_dir().join(format!("tralala_estimate_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let reader = BamIndexedReader::open(write_binned_bam(&dir, &header, &recs)).unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+    let (dense_iv, sparse_iv) = ((104_000, 106_000), (660_000, 662_000));
+    let truth = |(s, e): (u64, u64)| recs.iter().filter(|r| r.overlaps(0, s, e)).count();
+    assert_eq!((truth(dense_iv), truth(sparse_iv)), (537, 1));
+    // The sparse window's records sit inside one BGZF block.
+    let chunks = reader.index().query_intervals(0, &[sparse_iv]);
+    assert_eq!(chunks.len(), 1);
+    assert_eq!(chunks[0].0.block_offset(), chunks[0].1.block_offset());
+    let p = RescueGuardParams::DEFAULT;
+    let est = |iv| reader.estimate_records(0, iv, &p).unwrap();
+    let (dense, sparse) = (est(dense_iv), est(sparse_iv));
+    assert!(sparse > 0.0, "{sparse}");
+    assert!(dense > 100.0 * sparse, "{dense} {sparse}");
+}

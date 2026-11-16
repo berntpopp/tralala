@@ -34,6 +34,9 @@ pub struct RescueGuardParams {
     pub max_records_per_mate: f64,
     /// Compressed `BAM` bytes per record (`55`: 57 measured on an `HG002` NovaSeq 30x slice).
     pub bam_bytes_per_record: f64,
+    /// Uncompressed `BAM` bytes per record (`380`: 378 measured on the same slice), for the
+    /// part of an index chunk inside one `BGZF` block.
+    pub bam_uncompressed_bytes_per_record: f64,
     /// Compressed `CRAM` bytes per record (`35`; real 30x `CRAM`s run ~25, so this errs
     /// toward fewer estimated records).
     pub cram_bytes_per_record: f64,
@@ -45,6 +48,7 @@ impl RescueGuardParams {
         mode: RescueGuardMode::Off,
         max_records_per_mate: 20_000.0,
         bam_bytes_per_record: 55.0,
+        bam_uncompressed_bytes_per_record: 380.0,
         cram_bytes_per_record: 35.0,
     };
 }

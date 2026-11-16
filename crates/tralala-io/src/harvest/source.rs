@@ -55,19 +55,30 @@ impl IndexedAlignments for BamIndexedReader {
     fn index_sex_counts(&self) -> Option<SexIndexCounts> {
         Some(sex_index_counts(self.header(), self.index()))
     }
-    /// The compressed span of the chunks a fetch of `iv` would read.
+    /// The chunks a fetch of `iv` would read: whole `BGZF` blocks by compressed bytes, the
+    /// in-block offsets (a chunk inside one block has only those) by uncompressed bytes.
     fn estimate_records(
         &self,
         ref_id: usize,
         iv: (u64, u64),
         p: &RescueGuardParams,
     ) -> Option<f64> {
-        let chunks = self.index().query_intervals(ref_id, &[iv]);
-        let bytes: u64 = chunks
-            .iter()
-            .map(|(b, e)| e.block_offset().saturating_sub(b.block_offset()))
-            .sum();
-        Some(tralala_core::num::u64_to_f64(bytes) / p.bam_bytes_per_record)
+        use tralala_core::num::{u64_to_f64, usize_to_f64};
+        let chunk = |(b, e): &(VirtualOffset, VirtualOffset)| {
+            let blocks = u64_to_f64(e.block_offset().saturating_sub(b.block_offset()));
+            let inner =
+                usize_to_f64(e.uncompressed_offset()) - usize_to_f64(b.uncompressed_offset());
+            let recs =
+                blocks / p.bam_bytes_per_record + inner / p.bam_uncompressed_bytes_per_record;
+            recs.max(0.0)
+        };
+        Some(
+            self.index()
+                .query_intervals(ref_id, &[iv])
+                .iter()
+                .map(chunk)
+                .sum(),
+        )
     }
 }
 
