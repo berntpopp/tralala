@@ -27,6 +27,9 @@ use crate::repeat_mut::{LongMutEvalEnv, evaluate_long_repeat_mut};
 #[path = "long_single.rs"]
 mod single;
 use single::{flag_single_read_allele, homozygous_or_single_read};
+#[path = "long_support.rs"]
+mod support;
+use support::supported_split;
 
 const MIN_CENSORED_TAIL_BP: usize = 150;
 
@@ -412,12 +415,6 @@ fn rescue_censored_allele(
     }
 }
 
-/// Germline allele support floor: max(2, 1% of spanning reads), capped at 10 so deep targeted
-/// data keeps small clusters (design §4.6.2, TRGT-style).
-fn min_allele_support(n_spanning: usize) -> usize {
-    n_spanning.div_ceil(100).clamp(2, 10)
-}
-
 fn solve_polyploid_long(
     job: &LocusJob<'_>,
     spanning: &[SpanningLongObs],
@@ -426,44 +423,31 @@ fn solve_polyploid_long(
 ) -> (Vec<CalledAllele>, u32, PhaseAssignment) {
     let mut scratch = DecompScratch::new();
     let phase = phase_diploid_spanning(spanning, job.locus, job.sex, (profile.tech, profile.assay));
-    if phase.is_heterozygous {
-        let mut c0: Vec<&SpanningLongObs> = Vec::new();
-        let mut c1: Vec<&SpanningLongObs> = Vec::new();
-        for (o, &r0) in spanning.iter().zip(&phase.resp_h0) {
-            if r0 >= 0.5 {
-                c0.push(o);
-            } else {
-                c1.push(o);
-            }
-        }
-        // Clusters under the support floor fold into the other allele via the all-reads path.
-        let floor = min_allele_support(spanning.len());
-        if c0.len() >= floor && c1.len() >= floor {
-            let a0 = call_spanning_cluster(&c0, job.locus, profile, &mut scratch);
-            let a1 = call_spanning_cluster(&c1, job.locus, profile, &mut scratch);
-            let (major, minor) = if c1.len() > c0.len() {
-                (a1, a0)
-            } else {
-                (a0, a1)
-            };
-            // Censored reads past both spanning alleles need an allele neither explains (issue
-            // #20); a shorter minor cluster (stutter, PCR-favoured short product) yields to it.
-            // A longer minor cluster is the expansion itself, measured by spanning reads: keep
-            // it (lr2n very_long 3/417 was called 3/594 when it yielded to overshooting reads).
-            let minor_is_stutter = minor.repcn <= major.repcn;
-            let (mut out, gq) = if minor_is_stutter
-                && censored_expansion_supported(censored, &major, spanning.len())
-            {
+    let mode = (profile.tech, profile.assay, &profile.short_model);
+    if let Some((c0, c1)) = supported_split(spanning, &phase, mode) {
+        let a0 = call_spanning_cluster(&c0, job.locus, profile, &mut scratch);
+        let a1 = call_spanning_cluster(&c1, job.locus, profile, &mut scratch);
+        let (major, minor) = if c1.len() > c0.len() {
+            (a1, a0)
+        } else {
+            (a0, a1)
+        };
+        // Censored reads past both spanning alleles need an allele neither explains (issue
+        // #20); a shorter minor cluster (stutter, PCR-favoured short product) yields to it.
+        // A longer minor cluster is the expansion itself, measured by spanning reads: keep
+        // it (lr2n very_long 3/417 was called 3/594 when it yielded to overshooting reads).
+        let minor_is_stutter = minor.repcn <= major.repcn;
+        let (mut out, gq) =
+            if minor_is_stutter && censored_expansion_supported(censored, &major, spanning.len()) {
                 let a_exp = rescue_censored_allele(censored, job.locus, profile, job.ploidy);
                 (vec![major, a_exp], 55)
             } else {
                 (vec![major, minor], phase.gq)
             };
-            if job.ploidy == 3 {
-                out.push(out[0].clone());
-            }
-            return (out, gq, phase);
+        if job.ploidy == 3 {
+            out.push(out[0].clone());
         }
+        return (out, gq, phase);
     }
 
     let refs: Vec<&SpanningLongObs> = spanning.iter().collect();
