@@ -11,8 +11,8 @@ use tralala_core::seq::{for_each_canonical_kmer, revcomp_bytes};
 use crate::error::IoError;
 use crate::fastq::{FastqReader, FastqRecordView, PairedFastqReader};
 use crate::harvest::sink::{
-    CatalogMotifTable, IrrPairCandidate, PURE_IRR_MIN_PURITY, best_catalog_motif_purity,
-    commit_irr_candidates, compile_catalog_motif_table, pair_pure_irr,
+    CatalogMotifTable, PURE_IRR_MIN_PURITY, best_catalog_motif_purity, compile_catalog_motif_table,
+    count_irr_pair, pair_pure_irr,
 };
 
 const BAIT_K: usize = 21;
@@ -502,7 +502,7 @@ pub fn harvest_fastq_files(
     let index = build_global_fastq_index(loci, ref_contexts)?;
     let motif_table = compile_catalog_motif_table(loci);
     let mut locus_reads = vec![Vec::new(); loci.len()];
-    let mut irr_candidates = Vec::new();
+    let mut counts_by_motif = BTreeMap::new();
 
     if let Some(fq2) = fastq2 {
         harvest_paired_stream(
@@ -514,7 +514,7 @@ pub fn harvest_fastq_files(
                 motif_table: &motif_table,
             },
             &mut locus_reads,
-            &mut irr_candidates,
+            &mut counts_by_motif,
         )?;
     } else {
         harvest_single_stream(
@@ -525,12 +525,10 @@ pub fn harvest_fastq_files(
                 motif_table: &motif_table,
             },
             &mut locus_reads,
-            &mut irr_candidates,
+            &mut counts_by_motif,
         )?;
     }
 
-    let mut counts_by_motif = BTreeMap::new();
-    commit_irr_candidates(irr_candidates, &mut counts_by_motif);
     Ok((
         locus_reads,
         GlobalIrrPool {
@@ -546,7 +544,7 @@ fn harvest_single_stream(
     fq: &Path,
     env: &PairedFastqEnv<'_>,
     locus_reads: &mut [Vec<RawReadRecord>],
-    irr_candidates: &mut Vec<IrrPairCandidate>,
+    irr_counts: &mut BTreeMap<Vec<u8>, u32>,
 ) -> Result<(), IoError> {
     let mut reader = FastqReader::open(fq)?;
     let mut scratch = CandidateScratch::new(env.loci.len());
@@ -554,7 +552,9 @@ fn harvest_single_stream(
         scratch.next_epoch();
         scratch.mark_seq(view.seq, env.index);
         if scratch.hits.is_empty() {
-            irr_candidates.extend(single_pure_irr(view, env));
+            if let Some(motif) = single_pure_irr(view, env) {
+                count_irr_pair(irr_counts, motif);
+            }
             continue;
         }
         for &idx in scratch.sorted_hits() {
@@ -564,10 +564,7 @@ fn harvest_single_stream(
     Ok(())
 }
 
-fn single_pure_irr(
-    view: FastqRecordView<'_>,
-    env: &PairedFastqEnv<'_>,
-) -> Option<IrrPairCandidate> {
+fn single_pure_irr<'a>(view: FastqRecordView<'_>, env: &PairedFastqEnv<'a>) -> Option<&'a [u8]> {
     let mut motif_hit = false;
     for_each_canonical_kmer(view.seq, BAIT_K, |_, kmer, _| {
         motif_hit |= env.index.motif_kmers.contains(&kmer);
@@ -576,10 +573,7 @@ fn single_pure_irr(
         return None;
     }
     let (cm, pur) = best_catalog_motif_purity(view.seq, env.motif_table)?;
-    (pur >= PURE_IRR_MIN_PURITY).then(|| IrrPairCandidate {
-        qname: view.qname.to_vec(),
-        motif: cm.to_vec(),
-    })
+    (pur >= PURE_IRR_MIN_PURITY).then_some(cm)
 }
 
 fn harvest_paired_stream(
@@ -587,14 +581,14 @@ fn harvest_paired_stream(
     fq2: &Path,
     env: &PairedFastqEnv<'_>,
     locus_reads: &mut [Vec<RawReadRecord>],
-    irr_candidates: &mut Vec<IrrPairCandidate>,
+    irr_counts: &mut BTreeMap<Vec<u8>, u32>,
 ) -> Result<(), IoError> {
     let mut reader = PairedFastqReader::open(fq1, fq2)?;
     let mut scratch = CandidateScratch::new(env.loci.len());
 
     while let Some((v1, v2)) = reader.next_pair()? {
-        if let Some(cand) = pair_pure_irr((v1.qname, v1.seq), (v2.qname, v2.seq), env.motif_table) {
-            irr_candidates.push(cand);
+        if let Some(motif) = pair_pure_irr(v1.seq, v2.seq, env.motif_table) {
+            count_irr_pair(irr_counts, motif);
             continue;
         }
 

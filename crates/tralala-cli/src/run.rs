@@ -194,6 +194,21 @@ fn genotype_dataset_parallel(
     pool.install(|| genotype_batch_with_irr_deconv(&inputs, cfg, &ds.global_irr_pool))
 }
 
+/// With `TRL_DBG` set: one stderr line per pooled motif with its pure-pair count.
+fn debug_irr_pool(ds: &HarvestedDataset) {
+    if std::env::var_os("TRL_DBG").is_none() {
+        return;
+    }
+    let mut err = io::stderr().lock();
+    for (motif, pairs) in &ds.global_irr_pool.counts_by_motif {
+        let _ = writeln!(
+            err,
+            "tralala: dbg: irr_pool motif={} pairs={pairs}",
+            String::from_utf8_lossy(motif)
+        );
+    }
+}
+
 fn is_cram(path: &Path) -> bool {
     path.extension()
         .is_some_and(|e| e.eq_ignore_ascii_case("cram"))
@@ -346,6 +361,7 @@ fn run_call<W: Write>(args: &CallArgs, stdout_sink: &mut W) -> Result<(), String
     let pool = build_pool(args.threads)?;
     let ds =
         pool.install(|| harvest_reads(args, &fasta, &raw_loci, (&sinks, rescue_cap, window_bp)))?;
+    debug_irr_pool(&ds);
 
     let (sex, sex_report) = call_sex(args.sex, &ds, &short_model.sex);
     let effective_tech = if args.tech == TechMode::Auto {
