@@ -534,3 +534,6 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
   - v2: held-out intermediate .775 unchanged (FAIL), normal .830 -> .840; tune normal +1. PRNP twins 16 -> 17/20.
   - Side effect: ADTKD_MUC1 (60 bp unit) +1 unit in every "further" row; held-out pack on marked reads +82 units in one call. Fix in progress: ref_offset_max_unit_bp upper bound.
 - 2026-11-16 merged 514d7b8: ref_offset_max_unit_bp = 30 (30 and 59 give identical results locally; MUC1 back to R41, PRNP kept). Integration 32e18f4 = R43. Requested blinded tuning twins of the held-out miss cells (with decoys) to find the remaining real sub-150 gap.
+- 2026-11-16 maintainer: PUSH v0.2.0 with the v2 gap noted; keep the current composite-locus scoring convention. The tag was recreated (unpushed, message plus v2 note), and main b0b9be1 and tag v0.2.0 were pushed to origin.
+- R43 (32e18f4): v1 gates PASS; MUC1 = R41 everywhere (+82 gone); v2 held-out intermediate .775 (FAIL), normal .840. The sim declined held-out-derived twins (it would leak) and built SUB150 instead (every v2/tune genotype with long < 150 bp, 5 seeds; held-out agnostic): intermediate EH .981 vs caller .934, pack .953.
+- Targets: RAI1 confident PASS miscalls (caller only), and pure-repeat +/-1 at 120-135 bp (TCF4, ABCD3, FMR1 t2t). WS-3B started.
