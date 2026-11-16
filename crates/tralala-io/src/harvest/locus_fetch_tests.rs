@@ -1,5 +1,5 @@
 use super::*;
-use crate::bam::{BamContig, CigarKind, CigarOp, encode_bam_header};
+use crate::bam::{BamContig, CigarKind, CigarOp, encode_bam_header, encode_bam_record};
 use crate::harvest::source::{contig_runs, fetch_jobs_in_order};
 use tralala_core::rng::RngStream;
 
@@ -188,5 +188,91 @@ fn run_split_fetch_hands_each_record_once_in_contig_order() {
             handed(threads, window_bp) == serial,
             "{threads} {window_bp}"
         );
+    }
+}
+
+/// Writes `reader`'s coordinate-sorted records as a `BAM` of <= 60 kB `BGZF` blocks plus a
+/// `BAI` with one chunk per contig, and returns the `BAM` path.
+fn write_indexed_bam(dir: &Path, reader: &SortedReader) -> std::path::PathBuf {
+    use crate::bai::{BAI_DEPTH, BAI_MIN_SHIFT, reg2bin};
+    use crate::bgzf::{BGZF_EOF_BLOCK, write_bgzf_block};
+    let contigs = reader.header.contigs().to_vec();
+    let mut hdr = Vec::new();
+    encode_bam_header(&mut hdr, "@HD\tVN:1.6\tSO:coordinate\n", &contigs).unwrap();
+    let mut raw = Vec::new();
+    write_bgzf_block(&mut raw, &hdr).unwrap();
+    let mut bai = b"BAI\x01".to_vec();
+    bai.extend_from_slice(&i32::try_from(contigs.len()).unwrap().to_le_bytes());
+    for recs in &reader.by_ref {
+        let beg = VirtualOffset::new(raw.len() as u64, 0).raw();
+        let mut block = Vec::new();
+        for r in recs {
+            let mut one = Vec::new();
+            encode_bam_record(&mut one, r, &[]).unwrap();
+            if block.len() + one.len() > 60_000 {
+                write_bgzf_block(&mut raw, &block).unwrap();
+                block.clear();
+            }
+            block.extend_from_slice(&one);
+        }
+        write_bgzf_block(&mut raw, &block).unwrap();
+        let end = VirtualOffset::new(raw.len() as u64, 0).raw();
+        let max_e = recs.iter().map(BamRecord::reference_end0).max().unwrap();
+        bai.extend_from_slice(&1_i32.to_le_bytes());
+        bai.extend_from_slice(&reg2bin(0, max_e, BAI_MIN_SHIFT, BAI_DEPTH).to_le_bytes());
+        bai.extend_from_slice(&1_i32.to_le_bytes());
+        bai.extend_from_slice(&beg.to_le_bytes());
+        bai.extend_from_slice(&end.to_le_bytes());
+        let tiles = (max_e >> 14) + 1;
+        bai.extend_from_slice(&i32::try_from(tiles).unwrap().to_le_bytes());
+        for _ in 0..tiles {
+            bai.extend_from_slice(&beg.to_le_bytes());
+        }
+    }
+    bai.extend_from_slice(&0_u64.to_le_bytes());
+    raw.extend_from_slice(&BGZF_EOF_BLOCK);
+    let bam = dir.join("runs.bam");
+    std::fs::write(&bam, &raw).unwrap();
+    std::fs::write(dir.join("runs.bam.bai"), &bai).unwrap();
+    bam
+}
+
+#[test]
+fn indexed_bam_sibling_readers_split_runs_like_one_fetch() {
+    let mut fixture = sorted_fixture();
+    for r in fixture.by_ref.iter_mut().flatten() {
+        (r.next_ref_id, r.next_pos0) = (-1, -1);
+    }
+    let dir = std::env::temp_dir().join(format!("tralala_runs_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let bam = write_indexed_bam(&dir, &fixture);
+    let bed: String = (0..36_u64)
+        .map(|i| {
+            let (c, at) = (i % 2, 10_000 + 10_000 * i - (i % 2) * 6_000);
+            format!("c{c}\t{at}\t{}\tID=L{i};MOTIFS=CAG;STRUC=(CAG)n\n", at + 30)
+        })
+        .collect::<Vec<_>>()
+        .concat();
+    let loci = tralala_core::catalog::parse_trgt_catalog(&bed).unwrap();
+    let run = |threads: usize, window_bp: u64| {
+        let mut reader = BamIndexedReader::open(&bam).unwrap();
+        let index = reader.index_arc();
+        let open = || BamIndexedReader::from_parts(File::open(&bam)?, Arc::clone(&index));
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .unwrap();
+        pool.install(|| {
+            let readers = (&mut reader, &open, usize::MAX);
+            harvest_locus_spans(readers, &loci, TechMode::ShortRead, window_bp)
+        })
+        .unwrap()
+    };
+    let serial = run(1, u64::MAX);
+    let split = [(4, 40_000), (4, 1)].map(|(t, w)| run(t, w));
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert!(serial.iter().all(|r| r.len() > 20));
+    for (i, got) in split.iter().enumerate() {
+        assert!(*got == serial, "split run {i}");
     }
 }

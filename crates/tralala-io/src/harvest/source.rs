@@ -95,6 +95,9 @@ pub(crate) fn interval_span(ivs: &[(u64, u64)]) -> u64 {
 
 /// Each contig's sorted, disjoint `merged` intervals as position-ordered runs of at most
 /// `window_bp / threads` span, so one contig's fetch can spread over the reader pool.
+/// ponytail: a `CRAM` reader loads the reference contig it visits, so a long contig split over
+/// 4 readers is decoded up to 4x (still net faster on chr1-3: 41.5 -> 16.2 s at `-t 8`); if
+/// `CRAM` profiles show it, give `CRAM` whole-contig jobs.
 pub(crate) fn contig_runs(
     contigs: impl IntoIterator<Item = (usize, Vec<(u64, u64)>)>,
     window_bp: u64,
@@ -154,16 +157,18 @@ fn fetch_window<R: IndexedAlignments + Send>(
     window: &[FetchJob],
 ) -> Result<Vec<Vec<BamRecord>>, IoError> {
     let shard = window.len().div_ceil(pool.len().max(1));
-    let fetched = pool
+    // Every shard runs to its end and the first error in job order wins: the error reported
+    // does not depend on thread timing.
+    let fetched: Vec<Vec<Result<Vec<BamRecord>, IoError>>> = pool
         .par_iter_mut()
         .zip(window.par_chunks(shard.max(1)))
         .map(|(r, part)| {
             part.iter()
                 .map(|(id, ivs)| r.fetch_intervals_by_id(*id, ivs))
-                .collect::<Result<Vec<_>, IoError>>()
+                .collect()
         })
-        .collect::<Result<Vec<_>, IoError>>()?;
-    Ok(fetched.into_iter().flatten().collect())
+        .collect();
+    fetched.into_iter().flatten().collect()
 }
 
 /// Hands each job's records to `on_records`, minus those the contig's previous run held.

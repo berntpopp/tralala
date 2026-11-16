@@ -246,8 +246,9 @@ pub struct ShortModelParams {
     /// Mate-rescue fetch windows per locus past which reads below MAPQ 10 add none (`2000`, in
     /// BAM order): bounds the scattered fetches of a paralogous or ultra-deep locus.
     pub max_rescue_windows_per_locus: usize,
-    /// Summed merged sink-interval span in bp fetched per concurrent window (`500000`): bounds
-    /// the sink records held at once; output does not depend on it.
+    /// Summed merged interval span in bp fetched per concurrent window (`500000`), for the locus
+    /// fetch and the sink sweep alike: bounds the records held at once (×2 with prefetch: one
+    /// window handed while the next is fetched); output does not depend on it.
     pub sink_fetch_window_bp: u64,
     /// A read mapped off the locus window counts as placed elsewhere (a paralogous copy carrying
     /// this locus's flank) when its own alignment has `MAPQ` at least this (`5`, as
