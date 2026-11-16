@@ -640,26 +640,27 @@ pub(crate) fn genotype_short_locus(
         alleles.push(allele);
     }
     sort_coupled_alleles(&mut alleles);
+    let ctx = (post.map_indices.as_slice(), post.gq, ridge.is_ridge, locus);
+    let (gq, mosaic) = short_mosaic::apply_mosaic(&mut alleles, ctx, &fine_tbl);
     let second =
         (alleles.len() == 2 && alleles[0].repcn != alleles[1].repcn).then(|| alleles[1].repcn);
     let low_support =
         post.gq_exact <= 5 && total_pirr == 0 && second.is_some_and(|c| !frags.supports_units(c));
 
-    let rmut = evaluate_short_locus_mut(
-        job.locus,
-        job.reads,
-        &alleles,
-        job.ploidy,
-        (profile.assay, profile.pcr),
-    );
+    let mode = (profile.assay, profile.pcr);
+    let rmut = evaluate_short_locus_mut(job.locus, job.reads, &alleles, job.ploidy, mode);
     let counts = frags.to_evidence_counts(total_pirr);
-    let mut call = job.finish_call(alleles, (post.gq, ridge.is_ridge), rmut, counts);
+    let mut call = job.finish_call(alleles, (gq, ridge.is_ridge), rmut, counts);
+    short_mosaic::write_mosaic(&mut call, mosaic, (locus, &branches));
     call.sum_repcn_ci = ridge.sum_repcn_ci;
     call.both_alleles_ge = ridge.both_alleles_ge;
     call.capture_lower_bound = ridge.capture_lb;
     call.low_support = low_support;
     call
 }
+
+#[path = "short_mosaic.rs"]
+mod short_mosaic;
 
 #[cfg(test)]
 #[path = "short_tests.rs"]

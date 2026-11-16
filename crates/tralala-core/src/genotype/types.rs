@@ -526,6 +526,17 @@ pub struct LocusCall {
     /// Second allele at `GQ <= 5` with no enclosing or `IRR` support (`FILTER=LowSupport`).
     #[serde(default)]
     pub low_support: bool,
+    /// Counted units (`REPCN` convention) of each expanded minority component not in `GT`
+    /// (`INFO/MOSAIC_REPCN`); empty when the reads show none.
+    #[serde(default)]
+    pub mosaic_repcn: Vec<u32>,
+    /// Estimated share of the locus' molecules per `mosaic_repcn` component (`INFO/MOSAIC_FRAC`).
+    #[serde(default)]
+    pub mosaic_frac: Vec<f64>,
+    /// `GT` is a majority homozygote that replaced a het MAP whose longer allele fits better as
+    /// a minority share (`FILTER=MosaicSwitch`; loci without clinical bands only).
+    #[serde(default)]
+    pub mosaic_switch: bool,
 }
 
 /// Internal per-locus calling context bundling slice references (`<= 5` fn argument hygiene).
@@ -605,6 +616,9 @@ impl LocusJob<'_> {
             str_zyg: str_zyg.map(str::to_owned),
             str_flags,
             low_support: false,
+            mosaic_repcn: Vec::new(),
+            mosaic_frac: Vec::new(),
+            mosaic_switch: false,
         }
     }
 }

@@ -112,6 +112,26 @@ impl ClinicalSpec {
     }
 }
 
+impl ClinicalSpec {
+    /// Whether any band applies: `ranges.bands` or a class's own bands.
+    #[must_use]
+    pub fn has_bands(&self) -> bool {
+        !self.bands.is_empty() || self.classes.iter().any(|c| !c.bands.is_empty())
+    }
+}
+
+/// `STR_FLAGS` entry of a mosaic minority of `n` units reported beside the called alleles:
+/// `MOSAIC_<BAND>` with its worst plausible band over every class (no read shows its class),
+/// and whether that band is premutation or worse (then `STR_ZYG` must not say `unaffected`).
+#[must_use]
+pub fn mosaic_flag(spec: &ClinicalSpec, class_id: &str, n: u32) -> Option<(String, bool)> {
+    let band = spec.allele_band(class_id, false, n, (n, n)).0?;
+    Some((
+        format!("MOSAIC_{}", band.to_uppercase()),
+        severity(&band) >= 2,
+    ))
+}
+
 /// `STR_ZYG` from per-allele bands, the pack rules `(zygosity_rule, risk_zygosity_rule)` and the
 /// locus ploidy. The risk rule (default: the main rule) sets how many risk-or-worse alleles make
 /// `at_risk`, so a biallelic disease can still carry a dominant risk (GLS, Hujoel et al. 2026).
