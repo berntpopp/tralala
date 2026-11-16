@@ -72,15 +72,11 @@ pub struct BamStreamReader<R> {
     raw_record_buf: Vec<u8>,
 }
 
-/// `BAM` read buffer: one syscall covers several 64 KiB `BGZF` blocks of an index chunk (an 8 KiB
-/// default made ~1.7 M small reads per genome-scale run, latency-bound on network storage).
-const BAM_READ_BUF_BYTES: usize = 256 << 10;
-
 impl BamStreamReader<BufReader<File>> {
     /// Opens a `BAM` file from disk for sequential streaming.
     pub fn open(bam_path: impl AsRef<Path>) -> Result<Self, IoError> {
         let file = File::open(bam_path.as_ref())?;
-        Self::new(BufReader::with_capacity(BAM_READ_BUF_BYTES, file))
+        Self::new(BufReader::new(file))
     }
 }
 
@@ -153,7 +149,7 @@ impl BamIndexedReader {
 
     /// Builds an indexed reader from an open `BAM` [`File`] and [`BamIndex`] (or shared [`Arc<BamIndex>`]).
     pub fn from_parts(bam_file: File, index: impl Into<Arc<BamIndex>>) -> Result<Self, IoError> {
-        let mut bgzf = BgzfReader::new(BufReader::with_capacity(BAM_READ_BUF_BYTES, bam_file));
+        let mut bgzf = BgzfReader::new(BufReader::new(bam_file));
         let header = BamHeader::read_from(&mut bgzf)?;
         let first_record_offset = bgzf.virtual_offset();
         Ok(Self {
