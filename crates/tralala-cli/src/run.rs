@@ -6,8 +6,8 @@ use std::io::{self, BufWriter, Write};
 use std::path::Path;
 
 use tralala_core::catalog::{
-    ChromClass, Karyotype, LocusSpec, load_pack_json, merge_pack_overrides, parse_bed_catalog,
-    parse_eh_catalog, parse_trgt_catalog,
+    ChromClass, Karyotype, LocusSpec, SexInferenceParams, SexReport, load_pack_json,
+    merge_pack_overrides, parse_bed_catalog, parse_eh_catalog, parse_trgt_catalog,
 };
 use tralala_core::genotype::{
     GenotypeConfig, LocusCall, LocusHarvestInput, ShortModelParams, TechMode,
@@ -272,24 +272,48 @@ fn harvest_reads(
     }
 }
 
-/// `--sex`, or the harvest's inferred karyotype, noting a fallback that matters for sex chromosomes.
-fn call_sex(sex: SexArg, ds: &HarvestedDataset) -> Karyotype {
-    if sex == SexArg::Auto
-        && ds.sex_was_fallback
+/// `--sex`, or the harvest's inferred karyotype, with its [`SexReport`]; `--sex auto` notes the
+/// inferred karyotype on `stderr`, or a fallback that matters for sex chromosomes.
+fn call_sex(sex: SexArg, ds: &HarvestedDataset, p: &SexInferenceParams) -> (Karyotype, SexReport) {
+    let (inferred, fallback) = ds.infer_sex(p);
+    // Ratios only from whole-genome-like counts: on a panel or window they mean nothing.
+    let ratios = ds
+        .sex_counts
+        .filter(|_| !fallback)
+        .and_then(|c| c.auto_ratios());
+    let (karyotype, source) = match sex {
+        SexArg::Fixed(k) => (k, "user"),
+        SexArg::Auto if fallback => (inferred, "fallback"),
+        SexArg::Auto => (inferred, "auto"),
+    };
+    let mut err = io::stderr().lock();
+    if source == "auto"
+        && let Some((x, y)) = ratios
+    {
+        let label = karyotype.label();
+        let _ = writeln!(
+            err,
+            "tralala: note: --sex auto: {label} (X/auto {x:.2}, Y/auto {y:.2})"
+        );
+    }
+    if source == "fallback"
         && ds
             .loci
             .iter()
             .any(|l| l.chrom_class != ChromClass::Autosome)
     {
         let _ = writeln!(
-            io::stderr().lock(),
+            err,
             "tralala: note: --sex auto fell back to XX (insufficient whole-genome index counts); pass --sex XY if male"
         );
     }
-    match sex {
-        SexArg::Auto => ds.inferred_sex,
-        SexArg::Fixed(k) => k,
-    }
+    let report = SexReport {
+        value: karyotype.label(),
+        source,
+        x_auto_ratio: ratios.map(|r| r.0),
+        y_auto_ratio: ratios.map(|r| r.1),
+    };
+    (karyotype, report)
 }
 
 fn run_call<W: Write>(args: &CallArgs, stdout_sink: &mut W) -> Result<(), String> {
@@ -321,7 +345,7 @@ fn run_call<W: Write>(args: &CallArgs, stdout_sink: &mut W) -> Result<(), String
     let pool = build_pool(args.threads)?;
     let ds = pool.install(|| harvest_reads(args, &fasta, &raw_loci, (&sinks, rescue_cap)))?;
 
-    let sex = call_sex(args.sex, &ds);
+    let (sex, sex_report) = call_sex(args.sex, &ds, &short_model.sex);
     let effective_tech = if args.tech == TechMode::Auto {
         ds.platform_hint.unwrap_or(TechMode::Auto)
     } else {
@@ -345,24 +369,28 @@ fn run_call<W: Write>(args: &CallArgs, stdout_sink: &mut W) -> Result<(), String
     );
     emit_call_outputs(
         args,
-        (sample_name, &sinks_label),
+        (sample_name, &sinks_label, &sex_report),
         &ds.contigs,
         &calls,
         stdout_sink,
     )
 }
 
-/// `head` is the sample name and the reference sinks label (`##tralala_sinks=`, `JSON` `irr_sinks`).
+/// `head` is the sample name, the reference sinks label (`##tralala_sinks=`, `JSON` `irr_sinks`)
+/// and the sex report (`##tralala_sex=`, `JSON` `sex`).
 fn emit_call_outputs<W: Write>(
     args: &CallArgs,
-    head: (&str, &str),
+    head: (&str, &str, &SexReport),
     contigs: &[(String, u64)],
     calls: &[LocusCall],
     stdout_sink: &mut W,
 ) -> Result<(), String> {
     let mut bw = open_output(args.vcf_out.as_deref(), stdout_sink, "VCF")?;
-    let (sample_name, sinks_label) = head;
-    let meta = [format!("##tralala_sinks={sinks_label}")];
+    let (sample_name, sinks_label, sex) = head;
+    let meta = [
+        format!("##tralala_sinks={sinks_label}"),
+        format!("##tralala_sex=<Value={},Source={}>", sex.value, sex.source),
+    ];
     write_vcf_with_meta(&mut bw, (sample_name, &meta), contigs, calls)
         .map_err(|e| e.to_string())?;
     bw.flush().map_err(|e| e.to_string())?;
@@ -370,8 +398,8 @@ fn emit_call_outputs<W: Write>(
 
     if let Some(ref json_path) = args.json_out {
         let mut bw = open_output(file_or_stdout(json_path), stdout_sink, "JSON")?;
-        write_json_report_with_sinks(&mut bw, (sample_name, Some(sinks_label)), contigs, calls)
-            .map_err(|e| e.to_string())?;
+        let head = (sample_name, Some(sinks_label), Some(sex));
+        write_json_report_with_sinks(&mut bw, head, contigs, calls).map_err(|e| e.to_string())?;
         bw.flush().map_err(|e| e.to_string())?;
     }
 

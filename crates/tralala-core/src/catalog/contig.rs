@@ -1,4 +1,4 @@
-//! Human contig naming (`chr`/bare/RefSeq aliases) and index-count sex inference parameters.
+//! Human contig naming (`chr`/bare/RefSeq aliases) and index-count sex inference parameters/report.
 
 use serde::{Deserialize, Serialize};
 
@@ -67,6 +67,41 @@ pub struct SexInferenceParams {
     pub x_gain_copies: f64,
 }
 
+impl SexInferenceParams {
+    /// Ordering rules, each with its rule text: a swapped or zero threshold would call every
+    /// sample one karyotype with full confidence.
+    #[must_use]
+    pub fn rules(&self) -> [(&'static str, bool); 5] {
+        let f = [
+            self.min_autosome_read_density,
+            self.max_autosome_density_ratio,
+            self.y_present_copies,
+        ];
+        let g = [
+            self.y_gain_copies,
+            self.x_gain_with_y_copies,
+            self.x_loss_copies,
+            self.x_gain_copies,
+        ];
+        [
+            ("sex thresholds >= 0", f.iter().chain(&g).all(|v| *v >= 0.0)),
+            ("sex.y_present_copies > 0", self.y_present_copies > 0.0),
+            (
+                "sex.y_present_copies < sex.y_gain_copies",
+                self.y_present_copies < self.y_gain_copies,
+            ),
+            (
+                "sex.x_loss_copies < sex.x_gain_copies",
+                self.x_loss_copies < self.x_gain_copies,
+            ),
+            (
+                "sex.max_autosome_density_ratio >= 1",
+                self.max_autosome_density_ratio >= 1.0,
+            ),
+        ]
+    }
+}
+
 impl Default for SexInferenceParams {
     fn default() -> Self {
         Self {
@@ -80,4 +115,17 @@ impl Default for SexInferenceParams {
             x_gain_copies: 2.55,
         }
     }
+}
+
+/// The karyotype a `call` used and where it came from (`JSON` `"sex"`, `##tralala_sex`).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct SexReport {
+    /// [`super::Karyotype::label`] of the karyotype used.
+    pub value: &'static str,
+    /// `"auto"` (inferred), `"fallback"` (`--sex auto` defaulted to `XX`) or `"user"` (`--sex`).
+    pub source: &'static str,
+    /// `chrX` over pooled `chr1..22` index reads per bp (`None` unless counts look whole-genome).
+    pub x_auto_ratio: Option<f64>,
+    /// `chrY` over pooled `chr1..22` index reads per bp (`None` unless counts look whole-genome).
+    pub y_auto_ratio: Option<f64>,
 }

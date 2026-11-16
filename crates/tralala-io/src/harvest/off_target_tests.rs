@@ -33,8 +33,8 @@ impl IndexedAlignments for MockReader {
     {
         Ok(0)
     }
-    fn index_sex(&self) -> (tralala_core::catalog::Karyotype, bool) {
-        (tralala_core::catalog::Karyotype::Xx, true)
+    fn index_sex_counts(&self) -> Option<crate::harvest::SexIndexCounts> {
+        None
     }
 }
 

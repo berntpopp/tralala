@@ -84,3 +84,28 @@ fn unknown_key_is_rejected() {
     let err = ShortModelParams::from_json(r#"{"short_floor_epsilon": 0.2}"#).err();
     assert!(err.is_some_and(|e| e.contains("unknown field `short_floor_epsilon`")));
 }
+
+#[test]
+fn sex_section_overrides_inference_thresholds() -> Result<(), String> {
+    let p = ShortModelParams::from_json(r#"{"sex": {"max_autosome_density_ratio": 1.1}}"#)?;
+    let expect = crate::catalog::SexInferenceParams {
+        max_autosome_density_ratio: 1.1,
+        ..crate::catalog::SexInferenceParams::default()
+    };
+    assert_eq!(p.sex, expect);
+    assert_eq!(
+        ShortModelParams::default().sex,
+        crate::catalog::SexInferenceParams::default()
+    );
+    let err = ShortModelParams::from_json(r#"{"sex": {"max_ratio": 1.1}}"#).err();
+    assert!(err.is_some_and(|e| e.contains("unknown field `max_ratio`")));
+    Ok(())
+}
+
+#[test]
+fn swapped_sex_thresholds_are_rejected() {
+    let swapped = r#"{"sex": {"y_present_copies": 2.0, "y_gain_copies": 1.0}}"#;
+    let err = ShortModelParams::from_json(swapped).err();
+    assert!(err.is_some_and(|e| e.contains("y_present_copies")));
+    assert!(ShortModelParams::from_json(r#"{"sex": {"y_present_copies": 0.0}}"#).is_err());
+}

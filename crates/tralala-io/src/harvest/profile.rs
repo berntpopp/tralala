@@ -242,25 +242,10 @@ fn reconcile_profile_mate(
     }
 }
 
-fn karyotype_label(k: Karyotype) -> &'static str {
-    match k {
-        Karyotype::Xx => "XX",
-        Karyotype::Xy => "XY",
-        Karyotype::X0 => "X0",
-        Karyotype::Xxy => "XXY",
-        Karyotype::Xyy => "XYY",
-        Karyotype::Xxx => "XXX",
-    }
-}
-
 /// Serializes a [`BamIrrProfile`] into deterministic header comments + per-motif `TSV` rows.
 pub fn write_profile_tsv<W: Write>(writer: &mut W, prof: &BamIrrProfile) -> Result<(), IoError> {
     writeln!(writer, "#sample\t{}", prof.sample_name)?;
-    writeln!(
-        writer,
-        "#inferred_sex\t{}",
-        karyotype_label(prof.inferred_sex)
-    )?;
+    writeln!(writer, "#inferred_sex\t{}", prof.inferred_sex.label())?;
     writeln!(writer, "#primary_reads\t{}", prof.primary_reads)?;
     writeln!(writer, "#paired_reads\t{}", prof.paired_reads)?;
     writeln!(writer, "#duplicate_reads\t{}", prof.duplicate_reads)?;

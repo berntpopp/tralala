@@ -365,6 +365,9 @@ pub struct ShortModelParams {
     pub joint_state_min_frac: f64,
     /// Reads at one count within this many bp form one cluster (`1`).
     pub joint_bp_merge: u32,
+    // --- Sex inference ----------------------------------------------------------------------
+    /// `--sex auto` index-count thresholds (the `"sex"` JSON section).
+    pub sex: crate::catalog::SexInferenceParams,
 }
 
 #[path = "params_default.rs"]
@@ -463,9 +466,11 @@ impl ShortModelParams {
         }
         let (rules, long_rules) = (self.ordering_rules(), self.long_read_ordering_rules());
         let (gates, edge) = (self.quality_gate_rules(), self.edge_chance_rules());
+        let sex = self.sex.rules();
         match rules
             .iter()
             .chain(&long_rules)
+            .chain(&sex)
             .chain(&gates)
             .chain(&edge)
             .find(|(_, ok)| !ok)

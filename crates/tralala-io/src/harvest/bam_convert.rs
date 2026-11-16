@@ -177,56 +177,74 @@ fn karyotype_from_copies(x_copies: f64, y_copies: f64, p: &SexInferenceParams) -
     }
 }
 
-/// Infers `(karyotype, was_fallback)` from per-contig `(bp, reads)` counts of `chr1..22`, `X`, `Y`.
-fn karyotype_from_counts(
-    autosomes: &[(u64, u64); 22],
-    x: (u64, u64),
-    y: (u64, u64),
-    p: &SexInferenceParams,
-) -> (Karyotype, bool) {
-    if !autosomes_look_wgs(autosomes, p) || (x.1 == 0 && y.1 == 0) {
-        return (Karyotype::Xx, true);
+/// Per-contig `(bp, mapped_reads)` index counts of `chr1..22`, `X` and `Y` (`--sex auto` input).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SexIndexCounts {
+    /// `chr1..22`, in order.
+    pub autosomes: [(u64, u64); 22],
+    /// `chrX`.
+    pub x: (u64, u64),
+    /// `chrY`.
+    pub y: (u64, u64),
+}
+
+impl SexIndexCounts {
+    /// Infers `(karyotype, was_fallback)` under `p`: `(Karyotype::Xx, true)` unless coverage is
+    /// whole-genome-like.
+    #[must_use]
+    pub fn infer(&self, p: &SexInferenceParams) -> (Karyotype, bool) {
+        let (autosomes, x, y) = (&self.autosomes, self.x, self.y);
+        if !autosomes_look_wgs(autosomes, p) || (x.1 == 0 && y.1 == 0) {
+            return (Karyotype::Xx, true);
+        }
+        let auto_dens = density(pooled(autosomes));
+        // No `X` reads at all (e.g. `X` absent from the index) keeps the diploid default.
+        let x_copies = if x.1 > 0 {
+            2.0 * density(x) / auto_dens
+        } else {
+            2.0
+        };
+        let y_copies = 2.0 * density(y) / auto_dens;
+        (karyotype_from_copies(x_copies, y_copies, p), false)
     }
-    let auto_dens = density(pooled(autosomes));
-    // No `X` reads at all (e.g. `X` absent from the index) keeps the diploid default.
-    let x_copies = if x.1 > 0 {
-        2.0 * density(x) / auto_dens
-    } else {
-        2.0
+
+    /// `(X, Y)` reads per bp over pooled `chr1..22` (`0.5, ~0.5` male, `1.0, 0.0` female);
+    /// `None` without autosome reads.
+    #[must_use]
+    pub fn auto_ratios(&self) -> Option<(f64, f64)> {
+        let auto_dens = density(pooled(&self.autosomes));
+        (auto_dens > 0.0).then(|| (density(self.x) / auto_dens, density(self.y) / auto_dens))
+    }
+}
+
+/// Sums `.bai`/`.csi` per-contig mapped read counts onto `chr1..22`, `X`, `Y` (aliases resolved).
+#[must_use]
+pub fn sex_index_counts(header: &BamHeader, index: &BamIndex) -> SexIndexCounts {
+    let mut c = SexIndexCounts {
+        autosomes: [(0, 0); 22],
+        x: (0, 0),
+        y: (0, 0),
     };
-    let y_copies = 2.0 * density(y) / auto_dens;
-    (karyotype_from_copies(x_copies, y_copies, p), false)
-}
-
-/// Infers `(karyotype, was_fallback)` from `.bai`/`.csi` per-contig mapped read counts,
-/// returning `(Karyotype::Xx, true)` unless coverage is whole-genome-like (panels, WES, window
-/// simulations, and single-contig `BAM`s fall back).
-#[must_use]
-pub fn infer_sex_from_index_with_status(header: &BamHeader, index: &BamIndex) -> (Karyotype, bool) {
-    infer_sex_from_index_with_params(header, index, &SexInferenceParams::default())
-}
-
-/// [`infer_sex_from_index_with_status`] with explicit [`SexInferenceParams`].
-#[must_use]
-pub fn infer_sex_from_index_with_params(
-    header: &BamHeader,
-    index: &BamIndex,
-    p: &SexInferenceParams,
-) -> (Karyotype, bool) {
-    let mut autosomes = [(0_u64, 0_u64); 22];
-    let (mut x, mut y) = ((0_u64, 0_u64), (0_u64, 0_u64));
     for (ref_id, contig) in header.contigs().iter().enumerate() {
         let reads = index.ref_metadata(ref_id).map_or(0, |m| m.mapped_count);
         let slot = match canonical_human_contig_id(&contig.name) {
-            Some(n @ 1..=22) => &mut autosomes[usize::from(n - 1)],
-            Some(23) => &mut x,
-            Some(24) => &mut y,
+            Some(n @ 1..=22) => &mut c.autosomes[usize::from(n - 1)],
+            Some(23) => &mut c.x,
+            Some(24) => &mut c.y,
             _ => continue,
         };
         slot.0 += contig.len;
         slot.1 += reads;
     }
-    karyotype_from_counts(&autosomes, x, y, p)
+    c
+}
+
+/// Infers `(karyotype, was_fallback)` from `.bai`/`.csi` per-contig mapped read counts with the
+/// default [`SexInferenceParams`], returning `(Karyotype::Xx, true)` unless coverage is
+/// whole-genome-like (panels, WES, window simulations, and single-contig `BAM`s fall back).
+#[must_use]
+pub fn infer_sex_from_index_with_status(header: &BamHeader, index: &BamIndex) -> (Karyotype, bool) {
+    sex_index_counts(header, index).infer(&SexInferenceParams::default())
 }
 
 /// Infers sample sex karyotype from `.bai`/`.csi` per-contig mapped read counts (`Opus` sex ploidy),
