@@ -18,7 +18,11 @@ pub(super) fn add_flank_indels(
     p: &ShortModelParams,
 ) {
     let k = p.far_flank_max_indel_bp;
-    let view = Diagonals::new(sc, flank, (at_start, far.len().saturating_sub(1) + k));
+    let view = Diagonals::new(
+        sc,
+        flank,
+        (at_start, far.len().saturating_sub(1).saturating_add(k)),
+    );
     for (b, x) in far.iter_mut().enumerate() {
         if let Some(gain) = view.best_indel_gain(b, (k, p.far_flank_indel_min_flank_bp)) {
             *x = x.max(view.gap_free(b) + gain - p.far_flank_indel_llr);
