@@ -156,9 +156,18 @@ pub(crate) fn merge_overlapping_mates(
     })
 }
 
+/// Order of a template's mates for pair classification: first mate, mapped, leftmost, then
+/// [`mate_order_key`] so ties do not fall back on `BAM` record order (#43).
+pub(crate) fn template_mate_order(a: &RawReadRecord, b: &RawReadRecord) -> std::cmp::Ordering {
+    let primary = |r: &RawReadRecord| (r.is_second_in_pair(), r.is_unmapped(), r.pos0);
+    primary(a)
+        .cmp(&primary(b))
+        .then_with(|| mate_order_key(a).cmp(&mate_order_key(b)))
+}
+
 #[cfg(test)]
 mod tests {
-    use super::merge_overlapping_mates;
+    use super::{merge_overlapping_mates, template_mate_order};
     use crate::genotype::types::RawReadRecord;
     use crate::rng::RngStream;
 
@@ -203,5 +212,22 @@ mod tests {
         let ab = merge_overlapping_mates(&a, &b);
         assert!(ab.is_some());
         assert_eq!(merge_overlapping_mates(&b, &a), ab);
+    }
+
+    #[test]
+    fn template_mate_order_ignores_record_order_on_ties() {
+        // Both flagged first-in-pair at one position: the (mate, unmapped, pos) key ties.
+        let f = fragment(160);
+        let a = rec(&f[..150], 200, 0x1 | 0x40);
+        let b = rec(&f, 200, 0x1 | 0x10 | 0x40);
+        let (mut ab, mut ba) = ([&a, &b], [&b, &a]);
+        ab.sort_by(|x, y| template_mate_order(x, y));
+        ba.sort_by(|x, y| template_mate_order(x, y));
+        assert!(std::ptr::eq(ab[0], ba[0]) && std::ptr::eq(ab[1], ba[1]));
+        // The primary key still leads: a second-in-pair mate sorts last whatever its flag.
+        let c = rec(&f[..150], 100, 0x1 | 0x80);
+        let mut cb = [&c, &b];
+        cb.sort_by(|x, y| template_mate_order(x, y));
+        assert!(std::ptr::eq(cb[0], std::ptr::from_ref(&b)));
     }
 }
