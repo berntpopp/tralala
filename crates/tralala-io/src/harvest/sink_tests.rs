@@ -1,4 +1,5 @@
 use super::*;
+use tralala_core::genotype::sink_gate::{RescueGuardMode, RescueGuardParams};
 use tralala_core::rng::RngStream;
 
 #[test]
@@ -215,7 +216,7 @@ fn unplaced_sweep_is_thread_count_invariant() {
             .num_threads(threads)
             .build()
             .unwrap();
-        let sinks = (&[][..], usize::MAX, u64::MAX);
+        let sinks = (&[][..], usize::MAX, u64::MAX, RescueGuardParams::DEFAULT);
         let open =
             || -> Result<UnplacedReader, IoError> { Err(IoError::MissingContig(String::new())) };
         pool.install(|| {
@@ -273,6 +274,8 @@ fn unplaced_tracker_counts_equal_per_pair_scoring() {
 struct PlacedReader {
     header: crate::bam::BamHeader,
     by_ref: BTreeMap<usize, Vec<BamRecord>>,
+    /// Contig whose windows the index estimates as a pileup.
+    dense_ref: Option<usize>,
 }
 
 impl IndexedAlignments for PlacedReader {
@@ -294,6 +297,13 @@ impl IndexedAlignments for PlacedReader {
     }
     fn index_sex_counts(&self) -> Option<crate::harvest::SexIndexCounts> {
         None
+    }
+    fn estimate_records(&self, ref_id: usize, _: (u64, u64), _: &RescueGuardParams) -> Option<f64> {
+        Some(if self.dense_ref == Some(ref_id) {
+            1e9
+        } else {
+            100.0
+        })
     }
 }
 
@@ -345,7 +355,14 @@ fn placed_fixture() -> (Vec<Vec<RawReadRecord>>, PlacedReader) {
             .or_default()
             .push(mk(format!("p{i}"), r2_ref, 0x81, r2));
     }
-    (vec![anchors], PlacedReader { header, by_ref })
+    (
+        vec![anchors],
+        PlacedReader {
+            header,
+            by_ref,
+            dense_ref: None,
+        },
+    )
 }
 
 #[test]
@@ -365,7 +382,7 @@ fn concurrent_sink_fetch_is_thread_count_invariant() {
             .num_threads(threads)
             .build()
             .unwrap();
-        let sinks = (&[][..], usize::MAX, window_bp);
+        let sinks = (&[][..], usize::MAX, window_bp, RescueGuardParams::DEFAULT);
         let irr = pool
             .install(|| {
                 rescue_mates_and_harvest_sinks(
@@ -395,4 +412,118 @@ fn concurrent_sink_fetch_is_thread_count_invariant() {
     for (threads, window_bp) in [(4, u64::MAX), (7, u64::MAX), (3, 8_000), (7, 8_000), (7, 1)] {
         assert_eq!(one, run(threads, window_bp), "{threads} {window_bp}");
     }
+}
+
+fn guard_on() -> RescueGuardParams {
+    RescueGuardParams {
+        mode: RescueGuardMode::On,
+        ..RescueGuardParams::DEFAULT
+    }
+}
+
+#[test]
+fn rescue_guard_drops_dense_mate_windows_and_keeps_sink_parts() {
+    let cat = "chr1\t1000\t1030\tID=T;MOTIFS=CAG;STRUC=(CAG)n\n";
+    let loci = tralala_core::catalog::parse_trgt_catalog(cat).unwrap();
+    let mk = |q: &str, m_ref: i32, m_pos: i64| RawReadRecord {
+        qname: q.as_bytes().to_vec(),
+        flag: 0x41,
+        mapq: 60,
+        pos0: 900,
+        end0: 1_050,
+        next_ref_id: m_ref,
+        next_pos0: m_pos,
+        ..RawReadRecord::default()
+    };
+    let bag = vec![
+        mk("dense", 1, 50_000),
+        mk("norm", 1, 500_000),
+        mk("sinkm", 2, 10_000),
+    ];
+    let build = || {
+        let mut plan = build_rescue_plan(&loci, std::slice::from_ref(&bag), (3, usize::MAX));
+        // A sink tract next to `sinkm`'s window: one rescue+sink merged window.
+        plan.sink_intervals
+            .entry(2)
+            .or_default()
+            .push((9_000, 12_000));
+        plan.sink_origins
+            .entry(2)
+            .or_default()
+            .push(WindowOrigin::Sink(0));
+        plan
+    };
+    // Window around chr1:50 kb is a pileup; so is the sink window, which must survive anyway.
+    let est = |_: usize, (s, _): (u64, u64)| Some(if s < 100_000 { 1e7 } else { 400.0 });
+    let mut off = build();
+    let dropped = apply_rescue_guard(&mut off, &RescueGuardParams::DEFAULT, est);
+    assert_eq!(dropped, []);
+    assert_eq!(off.expected_irr_mates, 3);
+
+    let mut plan = build();
+    let dropped = apply_rescue_guard(&mut plan, &guard_on(), est);
+    assert_eq!(dropped.len(), 1);
+    assert_eq!(
+        (dropped[0].ref_id, dropped[0].start, dropped[0].mates),
+        (1, 49_000, 1)
+    );
+    assert_eq!(plan.sink_intervals[&1], vec![(499_000, 501_000)]);
+    assert_eq!(plan.sink_intervals[&2].len(), 2);
+    assert_eq!(plan.sink_origins[&1].len(), 1);
+    assert!(!plan.wanted_by_qname.contains_key(b"dense".as_slice()));
+    assert!(plan.wanted_by_qname.contains_key(b"norm".as_slice()));
+    assert!(plan.wanted_by_qname.contains_key(b"sinkm".as_slice()));
+    assert_eq!(plan.expected_irr_mates, 2);
+}
+
+#[test]
+fn rescue_guard_keeps_dense_windows_with_enough_mates() {
+    let cat = "chr1\t1000\t1030\tID=T;MOTIFS=CAG;STRUC=(CAG)n\n";
+    let loci = tralala_core::catalog::parse_trgt_catalog(cat).unwrap();
+    let bag: Vec<RawReadRecord> = (0..600)
+        .map(|i| RawReadRecord {
+            qname: format!("s{i}").into_bytes(),
+            flag: 0x41,
+            mapq: 60,
+            pos0: 900,
+            end0: 1_050,
+            next_ref_id: 1,
+            next_pos0: 50_000 + i,
+            ..RawReadRecord::default()
+        })
+        .collect();
+    let mut plan = build_rescue_plan(&loci, &[bag], (2, usize::MAX));
+    // A satellite with hundreds of wanted mates: 1e7 / 600 is under the cap.
+    let dropped = apply_rescue_guard(&mut plan, &guard_on(), |_, _| Some(1e7));
+    assert_eq!(dropped, []);
+    assert_eq!(plan.wanted_by_qname.len(), 600);
+}
+
+#[test]
+fn rescue_guard_harvest_skips_mates_on_dense_contigs_only() {
+    let cat = "c0\t1000\t1030\tID=A;MOTIFS=CAG;STRUC=(CAG)n\n";
+    let loci = tralala_core::catalog::parse_trgt_catalog(cat).unwrap();
+    let (anchors, mut base) = placed_fixture();
+    let run = |reader: &PlacedReader, guard: RescueGuardParams| {
+        let (mut reader, mut reads) = (reader.clone(), anchors.clone());
+        let open =
+            || -> Result<PlacedReader, IoError> { Err(IoError::MissingContig(String::new())) };
+        rescue_mates_and_harvest_sinks(
+            (&mut reader, &open, 1),
+            &loci,
+            &mut reads,
+            (&[][..], usize::MAX, u64::MAX, guard),
+        )
+        .unwrap();
+        reads.swap_remove(0)
+    };
+    let all = run(&base, guard_on());
+    base.dense_ref = Some(3);
+    assert_eq!(run(&base, RescueGuardParams::DEFAULT), all);
+    let guarded = run(&base, guard_on());
+    // 400 anchors, mates spread over 11 contigs: contig 3 holds a{2}, a{13}, ... (37 mates).
+    let lost = all.len() - guarded.len();
+    assert_eq!(lost, 37, "{} {}", all.len(), guarded.len());
+    assert!(guarded.iter().all(|r| r.ref_id != 3));
+    assert!(all.iter().any(|r| r.ref_id == 3));
 }

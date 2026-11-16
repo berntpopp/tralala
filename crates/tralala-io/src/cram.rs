@@ -6,6 +6,7 @@
 
 use std::fs::File;
 use std::hash::{Hash, Hasher};
+use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 
 use noodles_core::{Position, Region};
@@ -18,15 +19,18 @@ use rustc_hash::{FxHashSet, FxHasher};
 use crate::IoError;
 use crate::bam::{BamContig, BamHeader, BamRecord, encode_bam_header};
 use crate::bgzf::VirtualOffset;
+use tralala_core::num::u64_to_f64;
 
 /// Indexed `CRAM` reader yielding decoded [`BamRecord`]s.
 pub struct CramIndexedReader {
-    inner: cram::io::IndexedReader<File>,
+    inner: cram::io::IndexedReader<CountedFile>,
     sam_header: sam::Header,
     header: BamHeader,
     bam_buf: noodles_bam::io::Writer<Vec<u8>>,
     /// Contig of the previous fetch; switching contigs evicts the cached `FASTA` sequences.
     last_ref_id: Option<usize>,
+    /// Placed `CRAI` slices as `(ref_id, start0, end, slice bytes)`, sorted, and the widest span.
+    slices: (Vec<(usize, u64, u64, u64)>, u64),
 }
 
 /// Exact query intervals closer than this share one `.crai` query, so a container holding
@@ -48,16 +52,38 @@ impl CramIndexedReader {
         let repo = fasta::Repository::new(fasta::repository::adapters::IndexedReader::new(fa));
         let mut inner = cram::io::indexed_reader::Builder::default()
             .set_reference_sequence_repository(repo)
-            .build_from_path(cram_path)?;
+            .set_index(cram::fs::read_associated_index(cram_path)?)
+            .build_from_reader(CountedFile(File::open(cram_path)?))?;
         let sam_header = inner.read_header()?;
         let header = bam_header_from_sam(&sam_header)?;
+        let slices = placed_slices(inner.index());
         Ok(Self {
             inner,
             sam_header,
             header,
             bam_buf: noodles_bam::io::Writer::from(Vec::new()),
             last_ref_id: None,
+            slices,
         })
+    }
+
+    /// Compressed bytes of `[start0, end)` on `ref_id`: each overlapping slice's size times the
+    /// share of its span the interval covers (a pileup slice is short, so it counts whole).
+    #[must_use]
+    pub fn estimate_bytes(&self, ref_id: usize, (start0, end): (u64, u64)) -> f64 {
+        let (slices, widest) = &self.slices;
+        let lo = slices.partition_point(|x| (x.0, x.1) < (ref_id, start0.saturating_sub(*widest)));
+        let hi = slices.partition_point(|x| (x.0, x.1) < (ref_id, end));
+        let share = |&(_, s, e, bytes): &(usize, u64, u64, u64)| {
+            let cover = e.min(end).saturating_sub(s.max(start0));
+            u64_to_f64(bytes) * u64_to_f64(cover) / u64_to_f64(e.saturating_sub(s).max(1))
+        };
+        slices
+            .get(lo..hi)
+            .unwrap_or_default()
+            .iter()
+            .map(share)
+            .sum()
     }
 
     /// Parsed header in the [`BamHeader`] shape every harvest path uses.
@@ -85,7 +111,10 @@ impl CramIndexedReader {
         let mut seen = FxHashSet::default();
         let mut out = Vec::new();
         let exact = crate::harvest::coalesce_genomic_intervals(intervals, 0);
-        for group in exact.chunk_by(|a, b| b.0 <= a.1.saturating_add(CRAM_QUERY_GAP_BP)) {
+        let groups = exact.chunk_by(|a, b| b.0 <= a.1.saturating_add(CRAM_QUERY_GAP_BP));
+        // One `CRAI` query per group stands in for the `BAM` path's index chunks.
+        crate::io_stats::add_fetch(groups.clone().count());
+        for group in groups {
             let (Some(&(s0, _)), Some(&(_, e))) = (group.first(), group.last()) else {
                 continue;
             };
@@ -110,6 +139,7 @@ impl CramIndexedReader {
                 }
             }
         }
+        crate::io_stats::add_records(None, out.len());
         Ok(out)
     }
 
@@ -137,12 +167,31 @@ impl CramIndexedReader {
             bam_buf,
             ..
         } = self;
+        crate::io_stats::add_fetch(1);
         let mut n = 0_u64;
         for rec in inner.query_unmapped(sam_header)? {
             on_record(&decode_as_bam(bam_buf, sam_header, &rec?)?)?;
             n += 1;
         }
+        crate::io_stats::add_records(None, usize::try_from(n).unwrap_or(usize::MAX));
         Ok(n)
+    }
+}
+
+/// The `CRAM` file, charging every read request to [`crate::io_stats`] as the `BAM` path does.
+struct CountedFile(File);
+
+impl Read for CountedFile {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.0.read(buf)?;
+        crate::io_stats::add_read(n);
+        Ok(n)
+    }
+}
+
+impl Seek for CountedFile {
+    fn seek(&mut self, pos: SeekFrom) -> std::io::Result<u64> {
+        self.0.seek(pos)
     }
 }
 
@@ -182,6 +231,23 @@ fn overlaps_any(rec: &sam::alignment::RecordBuf, ivs: &[(u64, u64)]) -> bool {
     };
     let i = ivs.partition_point(|&(_, e)| e < start);
     ivs.get(i).is_some_and(|&(s0, _)| s0 < end)
+}
+
+fn placed_slices(index: &cram::crai::Index) -> (Vec<(usize, u64, u64, u64)>, u64) {
+    let mut slices: Vec<(usize, u64, u64, u64)> = index
+        .iter()
+        .filter_map(|r| {
+            let id = r.reference_sequence_id()?;
+            let start0 = u64::try_from(usize::from(r.alignment_start()?))
+                .ok()?
+                .saturating_sub(1);
+            let span = u64::try_from(r.alignment_span()).ok()?;
+            Some((id, start0, start0.saturating_add(span), r.slice_length()))
+        })
+        .collect();
+    slices.sort_unstable();
+    let widest = slices.iter().map(|x| x.2 - x.1).max().unwrap_or(0);
+    (slices, widest)
 }
 
 fn to_position(one_based: u64) -> Option<Position> {
@@ -314,9 +380,26 @@ mod tests {
         assert!(!separate.contains(&b"c1_11".to_vec()));
         assert_eq!(names(&together), separate);
         assert_eq!(rdr.inner.reference_sequence_repository().len(), 1);
+        let before = crate::io_stats::thread_counts();
         let c2 = rdr.fetch_intervals_by_id(1, &[(2_000, 2_100)])?;
+        // The fetch is charged as on the `BAM` path: this thread's exact deltas, so parallel
+        // tests charging the process-wide counters (or switching their source) cannot interfere.
+        let after = crate::io_stats::thread_counts();
+        let d: Vec<u64> = after.iter().zip(before).map(|(a, b)| a - b).collect();
+        let n = u64::try_from(c2.len())?;
+        assert_eq!((d[0], d[1], d[4]), (1, 1, n), "{d:?}");
+        assert!(d[2] > 0 && d[3] > 0, "{d:?}");
         assert!(c2.iter().all(|r| r.ref_id == 1) && !c2.is_empty());
         assert_eq!(rdr.inner.reference_sequence_repository().len(), 1);
+        // Uniform depth: a 2 kb window gets about 2 kb / 300 kb of the contig's slice bytes.
+        let (all, win) = (
+            rdr.estimate_bytes(0, (0, 300_000)),
+            rdr.estimate_bytes(0, (1_000, 3_000)),
+        );
+        assert!(
+            all > 100.0 && (50.0..300.0).contains(&(all / win)),
+            "{all} {win}"
+        );
         let _ = std::fs::remove_dir_all(&dir);
         Ok(())
     }

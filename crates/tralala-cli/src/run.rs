@@ -9,6 +9,7 @@ use tralala_core::catalog::{
     ChromClass, Karyotype, LocusSpec, SexInferenceParams, SexReport, load_pack_json,
     merge_pack_overrides, parse_bed_catalog, parse_eh_catalog, parse_trgt_catalog,
 };
+use tralala_core::genotype::sink_gate::SinkGateParams;
 use tralala_core::genotype::{
     GenotypeConfig, LocusCall, LocusHarvestInput, ShortModelParams, TechMode,
     genotype_batch_with_irr_deconv,
@@ -244,7 +245,7 @@ fn harvest_alignments(
     args: &CallArgs,
     fasta: &IndexedFasta,
     raw_loci: &[LocusSpec],
-    sinks: (&[SinkTract], usize, u64, u64),
+    sinks: (&[SinkTract], usize, u64, u64, SinkGateParams),
 ) -> Result<HarvestedDataset, String> {
     if is_cram(path) {
         #[cfg(feature = "cram")]
@@ -253,7 +254,7 @@ fn harvest_alignments(
             fasta,
             raw_loci,
             args.tech,
-            (sinks.0, sinks.1, sinks.2),
+            (sinks.0, sinks.1, sinks.2, sinks.4),
         )
         .map_err(|e| format!("CRAM harvest failed on '{}': {e}", path.display()));
         #[cfg(not(feature = "cram"))]
@@ -284,14 +285,19 @@ fn load_irr_sinks(
 const SCALE_WARN_LOCI: usize = 50_000;
 
 /// Short-read model parameters: defaults, overridden by the `--model-params` JSON object.
-fn load_model_params(path: Option<&Path>) -> Result<ShortModelParams, String> {
+/// `--model-params` (defaults without it) and, for the `##tralala_model_params=` provenance
+/// line, the override file re-serialized compactly with sorted keys.
+fn load_model_params(path: Option<&Path>) -> Result<(ShortModelParams, Option<String>), String> {
     let Some(path) = path else {
-        return Ok(ShortModelParams::default());
+        return Ok((ShortModelParams::default(), None));
     };
     let text = fs::read_to_string(path)
         .map_err(|e| format!("failed reading --model-params '{}': {e}", path.display()))?;
-    ShortModelParams::from_json(&text)
-        .map_err(|e| format!("invalid --model-params '{}': {e}", path.display()))
+    let invalid =
+        |e: &dyn std::fmt::Display| format!("invalid --model-params '{}': {e}", path.display());
+    let params = ShortModelParams::from_json(&text).map_err(|e| invalid(&e))?;
+    let value: serde_json::Value = serde_json::from_str(&text).map_err(|e| invalid(&e))?;
+    Ok((params, Some(value.to_string())))
 }
 
 /// Harvests locus reads from the `BAM` or `FASTQ` input of `args`.
@@ -299,7 +305,7 @@ fn harvest_reads(
     args: &CallArgs,
     fasta: &IndexedFasta,
     raw_loci: &[LocusSpec],
-    sinks: (&[SinkTract], usize, u64, u64),
+    sinks: (&[SinkTract], usize, u64, u64, SinkGateParams),
 ) -> Result<HarvestedDataset, String> {
     if let Some(ref bam_path) = args.bam {
         harvest_alignments(bam_path, args, fasta, raw_loci, sinks)
@@ -355,8 +361,19 @@ fn call_sex(sex: SexArg, ds: &HarvestedDataset, p: &SexInferenceParams) -> (Kary
     (karyotype, report)
 }
 
+/// Warns above `SCALE_WARN_LOCI` loci.
+fn warn_scale(n_loci: usize) {
+    if n_loci > SCALE_WARN_LOCI {
+        // ponytail: every locus's reads are held at once; genome-wide batching is issue #11 (v0.3).
+        let _ = writeln!(
+            io::stderr().lock(),
+            "tralala: warning: {n_loci} loci; memory grows with the catalogue above {SCALE_WARN_LOCI}; shard it (README: Large catalogues)"
+        );
+    }
+}
+
 fn run_call<W: Write>(args: &CallArgs, stdout_sink: &mut W) -> Result<(), String> {
-    let short_model = load_model_params(args.model_params.as_deref())?;
+    let (short_model, overrides) = load_model_params(args.model_params.as_deref())?;
     let fasta = IndexedFasta::open(&args.reference).map_err(|e| {
         format!(
             "failed opening reference '{}': {e}",
@@ -369,22 +386,16 @@ fn run_call<W: Write>(args: &CallArgs, stdout_sink: &mut W) -> Result<(), String
         args.catalog_format,
         &args.build,
     )?;
-    if raw_loci.len() > SCALE_WARN_LOCI {
-        // ponytail: every locus's reads are held at once; genome-wide batching is issue #11 (v0.3).
-        let _ = writeln!(
-            io::stderr().lock(),
-            "tralala: warning: {} loci; memory grows with the catalogue above {SCALE_WARN_LOCI}; shard it (README: Large catalogues)",
-            raw_loci.len()
-        );
-    }
+    warn_scale(raw_loci.len());
 
     let (mut sinks, sinks_label) = load_irr_sinks(args, &fasta)?;
     drop_unused_long_tracts(&mut sinks, args.assay, &short_model);
     let m = &short_model;
     let (rescue_cap, window_bp) = (m.max_rescue_windows_per_locus, m.sink_fetch_window_bp);
+    let (gap, gate) = (m.io_merge_gap_bytes, m.sink_gate);
     let pool = build_pool(args.threads)?;
     tralala_core::phase::mark("catalog+fasta+sinks load");
-    let fetch = (&sinks[..], rescue_cap, window_bp, m.io_merge_gap_bytes);
+    let fetch = (&sinks[..], rescue_cap, window_bp, gap, gate);
     let ds = pool.install(|| harvest_reads(args, &fasta, &raw_loci, fetch))?;
     debug_irr_pool(&ds);
 
@@ -412,7 +423,7 @@ fn run_call<W: Write>(args: &CallArgs, stdout_sink: &mut W) -> Result<(), String
     );
     emit_call_outputs(
         args,
-        (sample_name, &sinks_label, &sex_report),
+        (sample_name, &sinks_label, &sex_report, overrides.as_deref()),
         &ds.contigs,
         &calls,
         stdout_sink,
@@ -421,21 +432,23 @@ fn run_call<W: Write>(args: &CallArgs, stdout_sink: &mut W) -> Result<(), String
     Ok(())
 }
 
-/// `head` is the sample name, the reference sinks label (`##tralala_sinks=`, `JSON` `irr_sinks`)
-/// and the sex report (`##tralala_sex=`, `JSON` `sex`).
+/// `head` is the sample name, the reference sinks label (`##tralala_sinks=`, `JSON` `irr_sinks`),
+/// the sex report (`##tralala_sex=`, `JSON` `sex`) and the `--model-params` overrides
+/// (`##tralala_model_params=`, only when given).
 fn emit_call_outputs<W: Write>(
     args: &CallArgs,
-    head: (&str, &str, &SexReport),
+    head: (&str, &str, &SexReport, Option<&str>),
     contigs: &[(String, u64)],
     calls: &[LocusCall],
     stdout_sink: &mut W,
 ) -> Result<(), String> {
     let mut bw = open_output(args.vcf_out.as_deref(), stdout_sink, "VCF")?;
-    let (sample_name, sinks_label, sex) = head;
-    let meta = [
+    let (sample_name, sinks_label, sex, overrides) = head;
+    let mut meta = vec![
         format!("##tralala_sinks={sinks_label}"),
         format!("##tralala_sex=<Value={},Source={}>", sex.value, sex.source),
     ];
+    meta.extend(overrides.map(|j| format!("##tralala_model_params={j}")));
     write_vcf_with_meta(&mut bw, (sample_name, &meta), contigs, calls)
         .map_err(|e| e.to_string())?;
     bw.flush().map_err(|e| e.to_string())?;
