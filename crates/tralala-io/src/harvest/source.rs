@@ -1,6 +1,10 @@
 //! Indexed alignment input as the harvest paths need it: `BAM` + `BAI`/`CSI`, or `CRAM` + `CRAI`.
 
+use rayon::prelude::*;
+use rustc_hash::FxHashSet;
+
 use crate::bam::{BamHeader, BamIndexedReader, BamRecord};
+use crate::bgzf::VirtualOffset;
 use crate::error::IoError;
 use crate::harvest::bam_convert::{SexIndexCounts, sex_index_counts};
 
@@ -62,4 +66,134 @@ impl IndexedAlignments for crate::cram::CramIndexedReader {
     fn index_sex_counts(&self) -> Option<SexIndexCounts> {
         None
     }
+}
+
+/// One region fetch: a contig and its sorted, disjoint intervals.
+pub(crate) type FetchJob = (usize, Vec<(u64, u64)>);
+
+/// Consecutive runs of `items` whose summed `len` stays within `budget` (an item over budget
+/// gets a run to itself).
+pub(crate) fn budget_chunks<T>(items: &[T], budget: u64, len: impl Fn(&T) -> u64) -> Vec<&[T]> {
+    let mut chunks = Vec::new();
+    let (mut start, mut span) = (0_usize, 0_u64);
+    for (i, item) in items.iter().enumerate() {
+        let l = len(item);
+        if i > start && span.saturating_add(l) > budget {
+            chunks.extend(items.get(start..i));
+            (start, span) = (i, 0);
+        }
+        span = span.saturating_add(l);
+    }
+    chunks.extend(items.get(start..).filter(|w| !w.is_empty()));
+    chunks
+}
+
+/// Summed span of half-open intervals.
+pub(crate) fn interval_span(ivs: &[(u64, u64)]) -> u64 {
+    ivs.iter().map(|&(s, e)| e.saturating_sub(s)).sum()
+}
+
+/// Each contig's sorted, disjoint `merged` intervals as position-ordered runs of at most
+/// `window_bp / threads` span, so one contig's fetch can spread over the reader pool.
+/// ponytail: a `CRAM` reader loads the reference contig it visits, so a long contig split over
+/// 4 readers is decoded up to 4x (still net faster on chr1-3: 41.5 -> 16.2 s at `-t 8`); if
+/// `CRAM` profiles show it, give `CRAM` whole-contig jobs.
+pub(crate) fn contig_runs(
+    contigs: impl IntoIterator<Item = (usize, Vec<(u64, u64)>)>,
+    window_bp: u64,
+) -> Vec<FetchJob> {
+    let threads = u64::try_from(rayon::current_num_threads()).unwrap_or(1);
+    let run_bp = window_bp.div_ceil(threads.max(1));
+    let mut jobs = Vec::new();
+    for (ref_id, merged) in contigs {
+        let runs = budget_chunks(&merged, run_bp, |&(s, e)| e.saturating_sub(s));
+        jobs.extend(runs.into_iter().map(|run| (ref_id, run.to_vec())));
+    }
+    jobs
+}
+
+/// Fetches `jobs` with up to one reader per `rayon` worker (`reader` plus at most
+/// `max_readers - 1` from `open_sibling`; one that fails to open just means fewer), in windows
+/// of at most `window_bp` interval span, and hands each job's records to `on_records` strictly
+/// in job order: output equals the serial fetch, and each window's records are freed once handed.
+/// The next window is fetched while one is being handed, so at most two are held at once.
+///
+/// A record overlapping several consecutive runs of one contig ([`contig_runs`]) is handed only
+/// with the first: it starts before every record the later runs alone hold, so the records
+/// handed equal one fetch of the whole contig, in the same (coordinate) order.
+pub(crate) fn fetch_jobs_in_order<R: IndexedAlignments + Send>(
+    (reader, open_sibling, max_readers): (&mut R, &(impl Fn() -> Result<R, IoError> + Sync), usize),
+    jobs: &[FetchJob],
+    window_bp: u64,
+    mut on_records: impl FnMut(usize, &[BamRecord]) + Send,
+) -> Result<(), IoError> {
+    let windows = budget_chunks(jobs, window_bp, |(_, ivs)| interval_span(ivs));
+    let widest = windows.iter().map(|w| w.len()).max().unwrap_or(0);
+    let wanted = rayon::current_num_threads().min(max_readers).min(widest);
+    let mut siblings: Vec<R> = (1..wanted).map_while(|_| open_sibling().ok()).collect();
+    let mut pool: Vec<&mut R> = std::iter::once(reader).chain(&mut siblings).collect();
+    let mut straddling: Straddling = (None, FxHashSet::default());
+    let Some(first) = windows.first() else {
+        return Ok(());
+    };
+    let mut fetched = fetch_window(&mut pool, first)?;
+    for (i, window) in windows.iter().enumerate() {
+        // The next window is fetched while this one is handed over (at most two in memory).
+        let (next, ()) = rayon::join(
+            || windows.get(i + 1).map(|w| fetch_window(&mut pool, w)),
+            || hand_window(window, fetched, &mut straddling, &mut on_records),
+        );
+        fetched = next.transpose()?.unwrap_or_default();
+    }
+    Ok(())
+}
+
+/// The contig of the last handed run and the virtual offsets of its records reaching past it.
+type Straddling = (Option<usize>, FxHashSet<VirtualOffset>);
+
+/// Fetches `window`'s jobs, contiguous shards of it per reader, in job order.
+fn fetch_window<R: IndexedAlignments + Send>(
+    pool: &mut [&mut R],
+    window: &[FetchJob],
+) -> Result<Vec<Vec<BamRecord>>, IoError> {
+    let shard = window.len().div_ceil(pool.len().max(1));
+    // Every shard runs to its end and the first error in job order wins: the error reported
+    // does not depend on thread timing.
+    let fetched: Vec<Vec<Result<Vec<BamRecord>, IoError>>> = pool
+        .par_iter_mut()
+        .zip(window.par_chunks(shard.max(1)))
+        .map(|(r, part)| {
+            part.iter()
+                .map(|(id, ivs)| r.fetch_intervals_by_id(*id, ivs))
+                .collect()
+        })
+        .collect();
+    fetched.into_iter().flatten().collect()
+}
+
+/// Hands each job's records to `on_records`, minus those the contig's previous run held.
+fn hand_window(
+    window: &[FetchJob],
+    fetched: Vec<Vec<BamRecord>>,
+    straddling: &mut Straddling,
+    on_records: &mut impl FnMut(usize, &[BamRecord]),
+) {
+    for (mut records, (id, ivs)) in fetched.into_iter().zip(window) {
+        let run_end = ivs.last().map_or(0, |iv| iv.1);
+        let next = (Some(*id), straddlers(&records, run_end));
+        if straddling.0 == Some(*id) {
+            records.retain(|r| !straddling.1.contains(&r.virtual_offset));
+        }
+        *straddling = next;
+        on_records(*id, &records);
+    }
+}
+
+/// Records reaching past `run_end`: the only ones the contig's next run can fetch again.
+fn straddlers(records: &[BamRecord], run_end: u64) -> FxHashSet<VirtualOffset> {
+    records
+        .iter()
+        .filter(|r| r.reference_end0() > run_end)
+        .map(|r| r.virtual_offset)
+        .collect()
 }
