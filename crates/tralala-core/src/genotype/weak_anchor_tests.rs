@@ -46,13 +46,15 @@ fn masses(window: &[u8], seq: &[u8], side: (bool, Option<bool>, f64), lens: &[us
     };
     let irr = AnchoredIrrFrag {
         anchor_dist_bp: 168,
+        irr_repeat_bp: 0,
+        anchored_left: side.0,
         read_len: u32::try_from(seq.len()).unwrap_or(0),
         end_llrs: irr_mate_end_llrs(&read, side, (&locus, &ref_ctx), &prof.short_model),
         anchor_mapq: 60,
         canonical_motif: b"CCG".to_vec(),
     };
     lens.iter()
-        .map(|&l| weighted_irr_mass(&irr, l, &prof))
+        .map(|&l| weighted_irr_mass(&irr, l, (true, true, 0), &prof))
         .collect()
 }
 
@@ -132,4 +134,103 @@ fn interruptions_inside_a_mate_are_not_flank_evidence() {
         lo > 1.0 && hi < 4.0 * lo,
         "r(200) / r(150) over phases: {lo} .. {hi}"
     );
+}
+
+/// hg38 `HD_HTT` flanks (chr4:3074676-3074876 and 3074966-3075166).
+const HTT_LEFT: &[u8] = b"GGGGGCTGCCGGGACGGGTCCAAGATGGACGGCCGCTCAGGTTCTGCTTTTACCTGCGGCCCAGAGCCCCATTCATTGCCCC\
+GGTGCTGAGCGGCGCCGCGAGTCGGCCCGAGGCCTCCGGGGACTGCCGTGCCGGGCGGGAGACCGCCATGGCGACCCTGGAAAAGCTGATGAAGGCCTTCGAGTCCCTCAAGTCCTTC";
+const HTT_RIGHT: &[u8] = b"CCTCCTCAGCTTCCTCAGCCGCCGCCGCAGGCACAGCCGCTGCTGCCTCAGCCGCAGCCGCCCCCGCCGCCGCCCCCGCCGCCACC\
+CGGCCCGGCTGTGGCTGAGGAGCCGCTGCACCGACCGTGAGTTTGGGCCCGCTGCAGCTCCCTGTCCCGGCGGGTCCCAGGCTACGGCGGGGATGGCGGTAACCCTGCAGCCTG";
+const HTT: &str = "chr4\t200\t290\tID=HD_HTT;MOTIFS=CAG,CCG;STRUC=(CAG)nCAACAGCCGCCA(CCG)n\n";
+
+/// Anchored `IRR` rates of mate `seq` (`side`: anchored left, BAM strand; purity 0.91) on the
+/// first active branch of `catalog` over `window`.
+fn branch_rates(
+    catalog: &str,
+    window: &[u8],
+    seq: &[u8],
+    side: (bool, Option<bool>),
+    lens: &[u32],
+) -> Vec<f64> {
+    use crate::genotype::fragment::ClassifiedFragments;
+    use crate::genotype::short_grid::select_active_branches;
+    use crate::genotype::short_rates::anchored_irr_point_rate;
+    let Ok(mut loci) = parse_trgt_catalog(catalog) else {
+        return Vec::new();
+    };
+    let locus = loci.remove(0);
+    let Ok(ref_ctx) = LocusRefContext::from_window(&locus, 0, window) else {
+        return Vec::new();
+    };
+    let prof = SampleProfile::calibrate(&[], &locus, &ref_ctx, 2, &GenotypeConfig::default());
+    let p = &prof.short_model;
+    let branches = select_active_branches(&locus, &ClassifiedFragments::default(), p);
+    let (Some(branch), Some(cm)) = (branches.first(), locus.canonical_motifs.first()) else {
+        return Vec::new();
+    };
+    let read = RawReadRecord {
+        seq: seq.to_vec(),
+        qual: vec![37; seq.len()],
+        ..RawReadRecord::default()
+    };
+    let irr = AnchoredIrrFrag {
+        anchor_dist_bp: 168,
+        irr_repeat_bp: 137,
+        anchored_left: side.0,
+        read_len: u32::try_from(seq.len()).unwrap_or(0),
+        end_llrs: irr_mate_end_llrs(&read, (side.0, side.1, 0.91), (&locus, &ref_ctx), p),
+        anchor_mapq: 60,
+        canonical_motif: cm.clone(),
+    };
+    lens.iter()
+        .map(|&l| anchored_irr_point_rate(&irr, l, branch, &prof))
+        .collect()
+}
+
+/// HTT reseq2 0.9x (WS-2D): a right-anchored mate opening with 2 bp of left flank ends in the
+/// `CAACAGCCGCCA` literal, 19 bp short of the right flank. Its `CCACC` end matched the right
+/// flank's `CCTCC` better than the read's `CAG` phases (+5 nats), so a 144 bp allele beat the
+/// true 168 bp one. That end is next to the literal, not a `CAG` segment: it is not weighed.
+#[test]
+fn body_sequence_at_a_mate_end_is_not_flank_evidence() {
+    let lit: &[u8] = b"CAACAGCCGCCA";
+    let w = [
+        HTT_LEFT,
+        &b"CAG".repeat(19),
+        lit,
+        &b"CCG".repeat(7),
+        HTT_RIGHT,
+    ]
+    .concat();
+    let allele = [&b"CAG".repeat(45), lit, &b"CCG".repeat(7)].concat();
+    let seq = [&HTT_LEFT[198..], &allele[..149]].concat();
+    let r = branch_rates(HTT, &w, &seq, (false, Some(true)), &[144, 168]);
+    assert!(ratio(&r) > 1.0, "168 / 144: {r:?}");
+}
+
+/// Per junction: an end is weighed only next to a repeat segment of the mate's motif family
+/// (rotation, strand, period, or an interruption unit such as FMR1's `AGG`).
+#[test]
+fn ends_are_weighed_next_to_their_own_motif_only() {
+    use super::{edge_units, end_weighted};
+    use crate::seq::canonical_motif;
+    let edges = |line: &str| {
+        parse_trgt_catalog(line)
+            .ok()
+            .and_then(|l| {
+                l.first()
+                    .and_then(|x| x.branches.first())
+                    .map(|b| edge_units(&b.segments))
+            })
+            .unwrap_or_default()
+    };
+    let cag = canonical_motif(b"CAG");
+    let [l, r] = edges(HTT);
+    assert!(end_weighted(&l, &cag) && !end_weighted(&r, &cag));
+    let [l, r] = edges("chr3\t200\t290\tID=DM2;MOTIFS=CAGG,CAGA,CA;STRUC=(CAGG)n(CAGA)n(CA)n\n");
+    let (cagg, ca) = (canonical_motif(b"CAGG"), canonical_motif(b"CA"));
+    assert!(end_weighted(&l, &cagg) && !end_weighted(&r, &cagg));
+    assert!(end_weighted(&r, &ca) && !end_weighted(&l, &ca));
+    let fmr1 = [b"CGG".to_vec(), b"AGG".to_vec()];
+    assert!(end_weighted(&fmr1, &canonical_motif(b"CCG")));
 }
