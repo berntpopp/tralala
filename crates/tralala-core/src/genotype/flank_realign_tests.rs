@@ -320,3 +320,51 @@ fn t11_banded_shadow_path_matches_truth() {
         );
     }
 }
+
+/// Stage 2 (`on`): T1/T2/T4 reads whose short anchor's junction the cascade put one unit off get
+/// the true count back; correctly placed control reads (random flank and near-repeat) keep theirs.
+#[test]
+fn t12_on_moves_a_misplaced_short_junction_to_the_truth() -> Result<(), Box<dyn std::error::Error>>
+{
+    let cases: [(&str, Vec<u8>, &[u8]); 4] = [
+        ("t1", b"GGA".repeat(4), b"GCA"),
+        ("t2", b"GAG".repeat(6), b"CAG"),
+        ("t4", b"A".repeat(12), b"GAA"),
+        ("ctl", b"T".to_vec(), b"GCA"),
+    ];
+    let p = crate::genotype::ShortModelParams {
+        flank_realign: super::FlankRealignParams {
+            mode: super::FlankRealignMode::On,
+            ..super::FlankRealignParams::default()
+        },
+        ..crate::genotype::ShortModelParams::default()
+    };
+    for (label, tail, unit) in cases {
+        let loc = Locus::new(label, &tail, unit);
+        let (k, u) = (20, unit.len());
+        let m = String::from_utf8_lossy(unit);
+        let bed = format!(
+            "chrT\t200\t{}\tID={label};MOTIFS={m};STRUC=({m})n\n",
+            200 + u * k
+        );
+        let locus = crate::catalog::parse_trgt_catalog(&bed)?.remove(0);
+        let hap = loc.haplotype(&unit.repeat(k));
+        let ref_ctx = crate::genotype::LocusRefContext::from_window(&locus, 0, &hap)?;
+        let read = read_at(&hap, 200, 30);
+        let (le, rs) = (30, 30 + u * k);
+        for shift in [-1_isize, 0, 1] {
+            let le_hard = usize::try_from(isize::try_from(le)? - shift * isize::try_from(u)?)?;
+            let mut hit = ReadAnchorHit {
+                seq_plus: read.clone(),
+                qual_plus: vec![30; read.len()],
+                left_end: Some(le_hard),
+                right_start: Some(rs),
+                left_anchor_bp: le_hard.min(12),
+                right_anchor_bp: 64,
+            };
+            super::realign_hit(&mut hit, (&locus, &p), &ref_ctx, 64);
+            assert_eq!(hit.left_end, Some(le), "{label} shift {shift}");
+        }
+    }
+    Ok(())
+}
