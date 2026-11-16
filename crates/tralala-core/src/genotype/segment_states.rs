@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 use std::ops::Range;
 
 use crate::catalog::LocusSpec;
-use crate::catalog::types::{ClassBranch, CompiledSegment};
+use crate::catalog::types::{ClassBranch, CompiledSegment, SegmentLengthPrior};
 use crate::genotype::fragment::{ClassifiedFragments, EnclosingFrag, FlankingPartialFrag};
 use crate::genotype::params::ShortModelParams;
 use crate::genotype::short_grid::ActiveBranch;
@@ -100,7 +100,7 @@ impl SegmentEvidence {
 
     /// A partial votes for the segments it closes and bounds the one it leaves open.
     pub(crate) fn add_partial(&mut self, f: &FlankingPartialFrag, p: &ShortModelParams) {
-        let (done, open) = closed_segments(f, p.segment_min_run);
+        let (done, open) = closed_segments(&f.segments, f.from_seg0, p.segment_min_run);
         for i in done {
             if let Some(&c) = f.segments.get(i) {
                 self.vote(i, c);
@@ -133,20 +133,52 @@ impl SegmentEvidence {
 
 /// Segments a partial completes and the one it leaves open. A run shorter than `min_run` at the
 /// open end is a clipped unit, not a segment (`DM2 [26, 4, 1]`: the read ends inside CAGA).
-fn closed_segments(f: &FlankingPartialFrag, min_run: u32) -> (Range<usize>, Option<usize>) {
+fn closed_segments(segs: &[u32], from_seg0: bool, min_run: u32) -> (Range<usize>, Option<usize>) {
     let run = |s: &u32| *s >= min_run;
-    let n = f.segments.len();
-    if f.anchored_left {
-        f.segments
-            .iter()
+    let n = segs.len();
+    if from_seg0 {
+        segs.iter()
             .rposition(run)
             .map_or((0..0, None), |j| (0..j, Some(j)))
     } else {
-        f.segments
-            .iter()
+        segs.iter()
             .position(run)
             .map_or((n..n, None), |j| (j + 1..n, Some(j)))
     }
+}
+
+/// Whether a partial's tail runs through every variable-length counted repeat into a segment
+/// past them (`CCD_RUNX2` polyQ(23) | GAG | polyA read from the 3' flank): it shows the count.
+/// A counted fixed-length open segment must show all its units (`RCPS_EIF4A3` 2-unit suffix).
+pub(crate) fn partial_closes_count(
+    locus: &LocusSpec,
+    (branch_id, segs): (&str, &[u32]),
+    from_seg0: bool,
+    min_run: u32,
+) -> bool {
+    let Some(cb) = locus.branches.iter().find(|b| b.id == branch_id) else {
+        return false;
+    };
+    let variable = |i: usize| {
+        cb.counted_mask.get(i).copied().unwrap_or(false)
+            && matches!(cb.segments.get(i), Some(CompiledSegment::Repeat { length_prior, .. })
+                if !matches!(length_prior, SegmentLengthPrior::Fixed(_)))
+    };
+    let fixed_len = |j: usize| match cb.segments.get(j) {
+        Some(CompiledSegment::Repeat {
+            length_prior: SegmentLengthPrior::Fixed(n),
+            ..
+        }) => Some(*n),
+        Some(CompiledSegment::Fixed { counted_units, .. }) => Some(*counted_units),
+        _ => None,
+    };
+    let counted = |j: usize| cb.counted_mask.get(j).copied().unwrap_or(false);
+    let (done, open) = closed_segments(segs, from_seg0, min_run);
+    segs.len() == cb.segments.len()
+        && open
+            .is_some_and(|j| !variable(j) && (!counted(j) || segs.get(j).copied() == fixed_len(j)))
+        && done.clone().any(variable)
+        && (0..segs.len()).all(|i| !variable(i) || done.contains(&i))
 }
 
 /// Segments that partial reads show longer than every completing vote `+ radius`.
@@ -459,7 +491,7 @@ pub(crate) fn partial_state_factor(
     if f.branch_id != branch_id || f.segments.len() != state.len() {
         return 1.0;
     }
-    let (done, _) = closed_segments(f, p.segment_min_run);
+    let (done, _) = closed_segments(&f.segments, f.from_seg0, p.segment_min_run);
     done.map(|i| stutter(f.segments[i], state[i])).product()
 }
 

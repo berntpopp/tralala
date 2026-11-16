@@ -102,7 +102,8 @@ fn mixed_unit_partial_bound_is_in_bp() {
         branch_id: "b".to_owned(),
         segments: Vec::new(),
         far_llrs: vec![0.0; 40],
-        anchored_left: true,
+        closes_count: false,
+        from_seg0: true,
     };
     let rate = |c: u32| {
         super::flanking_partial_point_rate(
@@ -245,7 +246,8 @@ fn a_far_flank_tail_at_the_map_keeps_it_else_the_median_applies() {
         branch_id: "b".to_owned(),
         segments: Vec::new(),
         far_llrs,
-        anchored_left: true,
+        closes_count: false,
+        from_seg0: true,
     };
     let call = |parts: &[FlankingPartialFrag]| {
         reported_repcn(

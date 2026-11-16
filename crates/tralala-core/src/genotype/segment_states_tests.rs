@@ -24,7 +24,8 @@ fn partial(segments: Vec<u32>, anchored_left: bool) -> FlankingPartialFrag {
         branch_id: "b".to_owned(),
         segments,
         far_llrs: Vec::new(),
-        anchored_left,
+        closes_count: false,
+        from_seg0: anchored_left,
     }
 }
 
@@ -251,4 +252,20 @@ fn supra_states_grow_only_the_sinks_past_the_vote_states() {
     };
     assert!(supra_states(&ev, (&counted, &sinks), grid, &cap(14)).is_some());
     assert!(supra_states(&ev, (&counted, &sinks), grid, &cap(13)).is_none());
+}
+
+#[test]
+fn an_incomplete_counted_fixed_segment_leaves_the_count_open() -> Result<(), String> {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../packs/RCPS_EIF4A3/pack.json"
+    );
+    let json = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+    let locus = crate::catalog::load_pack_json(&json, "hg38").map_err(|e| e.to_string())?;
+    let id = locus.branches[0].id.clone();
+    // EIF4A3 suffix(2, counted) | body | prefix(1): a 3'-anchored tail that shows 1 suffix unit
+    // has not seen the whole counted suffix, whatever the open-run threshold.
+    assert!(!partial_closes_count(&locus, (&id, &[1, 6, 1]), false, 1));
+    assert!(partial_closes_count(&locus, (&id, &[2, 6, 1]), false, 1));
+    Ok(())
 }

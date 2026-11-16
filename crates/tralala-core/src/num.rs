@@ -257,6 +257,16 @@ pub fn exact_binomial_tail_ln(k: u64, n: u64, p0: f64) -> Option<f64> {
     Some((ln_anchor + sum.ln()).min(0.0))
 }
 
+/// Bresenham stride: `true` when sorted group `idx` of `total` is kept under `cap` (`0` = no cap).
+/// Keeps exactly `cap` evenly spaced groups when `total > cap`.
+#[expect(
+    clippy::integer_division,
+    reason = "Bresenham deterministic stride over sorted qname groups"
+)]
+pub(crate) const fn stride_keep(idx: usize, total: usize, cap: usize) -> bool {
+    cap == 0 || total <= cap || (idx * cap) / total != ((idx + 1) * cap) / total
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

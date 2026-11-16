@@ -13,11 +13,12 @@ use crate::genotype::fragment_anchor::{
 use crate::genotype::fragment_span::spanning_repeat_bound;
 use crate::genotype::mate_merge::merge_overlapping_mates;
 use crate::genotype::params::ShortModelParams;
+use crate::genotype::segment_states::partial_closes_count;
 use crate::genotype::short::AllocatedIrrEvidence;
 use crate::genotype::types::{EvidenceCounts, LocusRefContext, RawReadRecord};
 use crate::genotype::unit_kmers::{UnitKmers, locus_has_multi_or_long_units};
 use crate::genotype::weak_anchor::{irr_mate_bam_plus, irr_mate_end_llrs, partial_far_llrs};
-use crate::num::{f64_to_u32_clamped, u32_to_f64, usize_to_f64};
+use crate::num::{f64_to_u32_clamped, stride_keep, u32_to_f64, usize_to_f64};
 
 /// Enclosing short-read fragment spanning both 5' and 3' flanks.
 #[derive(Debug, Clone)]
@@ -51,10 +52,12 @@ pub(crate) struct FlankingPartialFrag {
     pub(crate) branch_id: String,
     /// Per-grammar-segment unit counts of the overhang (`segment_states`).
     pub(crate) segments: Vec<u32>,
-    /// Anchored in the 5' flank: completes the leading segments, the last one stays open.
-    pub(crate) anchored_left: bool,
+    /// The tail starts at pack segment 0 (anchored in the 5' flank unless pack space is flipped).
+    pub(crate) from_seg0: bool,
     /// [`partial_far_llrs`] of the tail: a few far-flank bases at its end reveal the repeat end.
     pub(crate) far_llrs: Vec<f64>,
+    /// [`partial_closes_count`]: the tail passes every variable counted repeat, so `min_units` is exact.
+    pub(crate) closes_count: bool,
 }
 
 /// Flank-anchored read paired with an interior pure-repeat (`IRR`) mate.
@@ -223,14 +226,18 @@ pub(super) fn try_flanking_partial(
         return None;
     }
     let far = partial_far_llrs((tail_s, tail_q), (hit.left_end.is_some(), dec.purity), env);
+    let segs = (dec.branch_id.as_str(), dec.segment_counts.as_slice());
+    let from_seg0 = hit.left_end.is_some() != locus.orientation_flip;
+    let closes_count = partial_closes_count(locus, segs, from_seg0, p.segment_min_run);
     Some(FlankingPartialFrag {
         min_units: dec.repcn,
         overhang_bp: u32::try_from(tail_s.len()).unwrap_or(0),
         mapq,
         branch_id: dec.branch_id,
         segments: dec.segment_counts,
-        anchored_left: hit.left_end.is_some(),
+        from_seg0,
         far_llrs: far,
+        closes_count,
     })
 }
 
@@ -566,16 +573,6 @@ fn classify_pair_records(
     } {
         sink.frags.flanking_partials.push(best_fp);
     }
-}
-
-/// Bresenham stride: `true` when sorted group `idx` of `total` is kept under `cap` (`0` = no cap).
-/// Keeps exactly `cap` evenly spaced groups when `total > cap`.
-#[expect(
-    clippy::integer_division,
-    reason = "Bresenham deterministic stride over sorted qname groups"
-)]
-pub(crate) const fn stride_keep(idx: usize, total: usize, cap: usize) -> bool {
-    cap == 0 || total <= cap || (idx * cap) / total != ((idx + 1) * cap) / total
 }
 
 /// Deterministically reconciles mates by `qname`, striding ultra-deep (`> max_short_templates`) panels

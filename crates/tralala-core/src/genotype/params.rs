@@ -215,6 +215,9 @@ pub struct ShortModelParams {
     pub background_margin_bp: i64,
     /// Read-name groups kept per locus before deterministic striding (`2000`).
     pub max_short_templates: usize,
+    /// Mate-rescue fetch windows per locus past which reads below MAPQ 10 add none (`2000`, in
+    /// BAM order): bounds the scattered fetches of a paralogous or ultra-deep locus.
+    pub max_rescue_windows_per_locus: usize,
     // --- Insert size ------------------------------------------------------------------------
     /// Floor added to the smoothed insert-size `PMF` (`1e-7`).
     pub insert_pmf_floor: f64,
@@ -369,6 +372,7 @@ impl Default for ShortModelParams {
             enclosing_max_anchor_bp: 30,
             background_margin_bp: 200,
             max_short_templates: 2_000,
+            max_rescue_windows_per_locus: 2_000,
             insert_pmf_floor: 1e-7,
             default_max_insert_bp: 1_200,
             grid_cap_insert_sds: 2.5,
