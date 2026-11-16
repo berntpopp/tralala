@@ -6,6 +6,7 @@ mod branch_calib;
 pub mod calibrate;
 mod edge_chance;
 mod flank_depth;
+pub mod flank_realign;
 pub mod fragment;
 mod fragment_anchor;
 mod fragment_span;

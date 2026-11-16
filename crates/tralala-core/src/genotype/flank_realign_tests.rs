@@ -1,0 +1,322 @@
+//! Design-B fixtures T1-T7 (issue #53): the realigner's best count is the truth.
+
+use super::{Band, LN_INS, best_count, count_profile, shadow_profile, step_row};
+use crate::genotype::fragment_anchor::ReadAnchorHit;
+use crate::rng::RngStream;
+use crate::seq::revcomp_bytes;
+
+const K: usize = 64;
+
+/// Every cell scored: the exact semi-global DP.
+const UNBANDED: Band = Band {
+    shift: 0,
+    tail_shift: None,
+    half: usize::MAX >> 2,
+};
+
+fn rng(label: &str) -> RngStream {
+    RngStream::new(53, &format!("tralala-caller/1\0{label}"))
+}
+
+fn random_dna(r: &mut RngStream, n: usize) -> Vec<u8> {
+    (0..n)
+        .map(|_| b"ACGT"[usize::from(r.below(4) == 1) + usize::from(r.below(4) >= 2) * 2])
+        .collect()
+}
+
+/// Read bases with deterministic 0.5 % substitutions (Q30 everywhere).
+fn with_errors(r: &mut RngStream, seq: &[u8]) -> Vec<u8> {
+    seq.iter()
+        .map(|&b| {
+            if r.below(200) == 0 {
+                if b == b'A' { b'C' } else { b'A' }
+            } else {
+                b
+            }
+        })
+        .collect()
+}
+
+struct Locus {
+    left: Vec<u8>,
+    right: Vec<u8>,
+    unit: Vec<u8>,
+}
+
+impl Locus {
+    fn new(label: &str, left_tail: &[u8], unit: &[u8]) -> Self {
+        let mut r = rng(label);
+        let mut left = random_dna(&mut r, 200 - left_tail.len());
+        left.extend_from_slice(left_tail);
+        Self {
+            left,
+            right: random_dna(&mut r, 200),
+            unit: unit.to_vec(),
+        }
+    }
+
+    fn haplotype(&self, repeat: &[u8]) -> Vec<u8> {
+        [&self.left[..], repeat, &self.right[..]].concat()
+    }
+
+    fn profile(&self, read: &[u8]) -> Vec<f64> {
+        self.profile_q(read, &vec![30; read.len()])
+    }
+
+    fn profile_q(&self, read: &[u8], qual: &[u8]) -> Vec<f64> {
+        let tpl = (
+            &self.left[self.left.len() - K..],
+            &self.unit[..],
+            &self.right[..K],
+        );
+        let max_units = read.len().div_ceil(self.unit.len()) + 1;
+        count_profile((read, qual), tpl, (0, max_units), UNBANDED)
+    }
+
+    /// The shadow path: anchors at the true junctions (`None` drops one), banded, read-wide windows.
+    fn shadow_best(&self, read: &[u8], anchors: (Option<usize>, Option<usize>)) -> Option<usize> {
+        let hit = ReadAnchorHit {
+            seq_plus: read.to_vec(),
+            qual_plus: vec![30; read.len()],
+            left_end: anchors.0,
+            right_start: anchors.1,
+            left_anchor_bp: 20,
+            right_anchor_bp: 20,
+        };
+        let sp = shadow_profile(&hit, (&self.left, &self.right), &self.unit, (3, 8))?;
+        best_count(&sp.profile).map(|b| b + sp.lo_n)
+    }
+}
+
+/// A 150 bp read starting `left_bp` before the repeat.
+fn read_at(hap: &[u8], repeat_start: usize, left_bp: usize) -> Vec<u8> {
+    let s = repeat_start - left_bp;
+    hap[s..(s + 150).min(hap.len())].to_vec()
+}
+
+#[test]
+fn t1_tcf4_period3_flank_piece_lengths() {
+    let loc = Locus::new("t1", b"GGAGGAGGAGGA", b"GCA");
+    let hap = loc.haplotype(&b"GCA".repeat(25));
+    for piece in [9, 11, 12, 13] {
+        let read = read_at(&hap, 200, piece);
+        assert_eq!(best_count(&loc.profile(&read)), Some(25), "piece {piece}");
+    }
+}
+
+#[test]
+fn t2_gag_soft_clip_is_flank() {
+    let loc = Locus::new("t2", &b"GAG".repeat(6), b"CAG");
+    for n in [12, 20, 30] {
+        let hap = loc.haplotype(&b"CAG".repeat(n));
+        let read = read_at(&hap, 200, 25);
+        assert_eq!(best_count(&loc.profile(&read)), Some(n), "n {n}");
+    }
+}
+
+#[test]
+fn t3_near_repeat_flank_end_is_a_lower_bound() {
+    // Right flank is CAA x 7 (one mismatch per CAG unit), then unique; the read never reaches L.
+    let mut loc = Locus::new("t3", b"", b"CAG");
+    loc.right.splice(0..0, b"CAA".repeat(7));
+    let n = 60;
+    let hap = loc.haplotype(&b"CAG".repeat(n));
+    let read = hap[200 + 3 * n - 130..200 + 3 * n + 20].to_vec();
+    let prof = loc.profile(&read);
+    let best = prof.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    let k = best_count(&prof).unwrap_or(0);
+    assert!(
+        k <= 44,
+        "lower bound {k} must not exceed the units in the read"
+    );
+    assert!(
+        (prof[prof.len() - 1] - best).abs() < 1e-9,
+        "profile must stay flat above k"
+    );
+    assert!(prof[k - 1] < best - 1.0, "k - 1 units must be rejected");
+}
+
+#[test]
+fn t4_frda_poly_a_both_strands() {
+    let loc = Locus::new("t4", &b"A".repeat(12), b"GAA");
+    // Minus-strand view of the same locus: TTC repeat, poly-T now on the right.
+    let rc_loc = Locus {
+        left: revcomp_bytes(&loc.right),
+        right: revcomp_bytes(&loc.left),
+        unit: b"TTC".to_vec(),
+    };
+    for k in [8, 19, 33, 34] {
+        let hap = loc.haplotype(&b"GAA".repeat(k));
+        let lb = (150 - 3 * k).saturating_sub(20).clamp(15, 40);
+        let read = read_at(&hap, 200, lb);
+        assert_eq!(best_count(&loc.profile(&read)), Some(k), "fwd k {k}");
+        let mate = revcomp_bytes(&read);
+        assert_eq!(best_count(&rc_loc.profile(&mate)), Some(k), "rc k {k}");
+        // The off-target mate arrives reverse-complemented; the oriented read is its rc.
+        assert_eq!(
+            best_count(&loc.profile(&revcomp_bytes(&mate))),
+            Some(k),
+            "rc k {k}"
+        );
+    }
+}
+
+#[test]
+fn t5_snp_in_poly_a_single_and_shared() {
+    let k = 20;
+    for d in 1..=6 {
+        let mut loc = Locus::new("t5", &b"A".repeat(12), b"GAA");
+        let snp = loc.left.len() - d;
+        let mut hap = loc.haplotype(&b"GAA".repeat(k));
+        hap[snp] = b'G';
+        // (a) single read with the SNP against the reference flank.
+        assert_eq!(
+            best_count(&loc.profile(&read_at(&hap, 200, 25))),
+            Some(k),
+            "single d {d}"
+        );
+        // (b) shared SNP: every read of a 10-read set (errors drawn per read) still calls k.
+        let mut r = rng(&format!("t5/{d}"));
+        for _ in 0..10 {
+            let lb = 20 + usize::try_from(r.below(20)).unwrap_or(0);
+            let read = with_errors(&mut r, &read_at(&hap, 200, lb));
+            assert_eq!(best_count(&loc.profile(&read)), Some(k), "shared d {d}");
+        }
+        loc.left[snp] = b'G';
+        assert_eq!(
+            best_count(&loc.profile(&read_at(&hap, 200, 25))),
+            Some(k),
+            "patched d {d}"
+        );
+    }
+}
+
+#[test]
+fn t6_interruption_inside_repeat_counts_as_repeat() {
+    let loc = Locus::new("t6", b"", b"CAG");
+    let rep = [b"CAG".repeat(10), b"CAA".to_vec(), b"CAG".repeat(9)].concat();
+    let read = read_at(&loc.haplotype(&rep), 200, 30);
+    assert_eq!(best_count(&loc.profile(&read)), Some(20));
+}
+
+#[test]
+fn t7_thread_and_order_invariance() {
+    let loc = Locus::new("t7", &b"A".repeat(12), b"GAA");
+    let hap = loc.haplotype(&b"GAA".repeat(19));
+    let mut r = rng("t7");
+    let reads: Vec<Vec<u8>> = (0..16)
+        .map(|i| with_errors(&mut r, &read_at(&hap, 200, 10 + i * 3)))
+        .collect();
+    let serial: Vec<Vec<u64>> = reads
+        .iter()
+        .map(|x| loc.profile(x).iter().map(|v| v.to_bits()).collect())
+        .collect();
+    let threaded: Vec<Vec<u64>> = std::thread::scope(|s| {
+        let hs: Vec<_> = reads
+            .iter()
+            .rev()
+            .map(|x| {
+                s.spawn(|| {
+                    loc.profile(x)
+                        .iter()
+                        .map(|v| v.to_bits())
+                        .collect::<Vec<u64>>()
+                })
+            })
+            .collect();
+        hs.into_iter()
+            .rev()
+            .map(|h| h.join().unwrap_or_default())
+            .collect()
+    });
+    assert_eq!(serial, threaded);
+}
+
+/// Brute force: one full DP over the literal template `L · U^n · R` per count.
+fn full_dp(loc: &Locus, read: &[u8], qual: &[u8], n: usize) -> f64 {
+    let tpl = [
+        &loc.left[loc.left.len() - K..],
+        &loc.unit.repeat(n)[..],
+        &loc.right[..K],
+    ]
+    .concat();
+    let emis: Vec<_> = qual
+        .iter()
+        .map(|&q| crate::automaton::qual_emission_ln(q))
+        .collect();
+    let m = read.len();
+    let mut row: Vec<f64> = (0..=m)
+        .map(|j| LN_INS * f64::from(u32::try_from(j).unwrap_or(0)))
+        .collect();
+    let (mut cur, mut best) = (Vec::new(), row[m]);
+    for &b in &tpl {
+        step_row(&row, &mut cur, b, (read, &emis), (0, m));
+        std::mem::swap(&mut row, &mut cur);
+        best = best.max(row[m]);
+    }
+    best
+}
+
+#[test]
+fn t8_tail_decomposition_matches_full_dp_per_count() {
+    let loc = Locus::new("t8", &b"A".repeat(12), b"GAA");
+    let hap = loc.haplotype(&b"GAA".repeat(19));
+    let mut r = rng("t8");
+    let mut reads: Vec<(Vec<u8>, Vec<u8>)> = [0, 7, 30, 60]
+        .iter()
+        .map(|&lb| (with_errors(&mut r, &read_at(&hap, 200, lb)), vec![30; 150]))
+        .collect();
+    // Starts inside R (the start-inside path), and one read with varied qualities.
+    reads.push((hap[262..312].to_vec(), vec![30; 50]));
+    let varied: Vec<u8> = (0..150)
+        .map(|_| 2 + u8::try_from(r.below(39)).unwrap_or(0))
+        .collect();
+    reads.push((with_errors(&mut r, &read_at(&hap, 200, 20)), varied));
+    for (i, (read, qual)) in reads.iter().enumerate() {
+        for (n, &got) in loc.profile_q(read, qual).iter().enumerate() {
+            let want = full_dp(&loc, read, qual, n);
+            assert!((got - want).abs() < 1e-9, "read {i} n {n}: {got} vs {want}");
+        }
+    }
+}
+
+#[test]
+fn t10_wide_flanks_on_near_repeat_sides() {
+    // 60-100 bp of GAA-like flank on both sides: a 64 bp window scores the overhang as repeat.
+    let mut loc = Locus::new(
+        "t10",
+        &[b"GAAGAAGCA".repeat(12), b"A".repeat(12)].concat(),
+        b"GAA",
+    );
+    loc.right.splice(0..0, b"GCAGAAGAA".repeat(12));
+    let k = 10;
+    let hap = loc.haplotype(&b"GAA".repeat(k));
+    for lb in [60, 80, 100] {
+        for rb in [60, 80, 100] {
+            let read = hap[200 - lb..200 + 3 * k + rb].to_vec();
+            let got = loc.shadow_best(&read, (Some(lb), Some(lb + 3 * k)));
+            assert_eq!(got, Some(k), "lb {lb} rb {rb}");
+        }
+    }
+}
+
+#[test]
+fn t11_banded_shadow_path_matches_truth() {
+    let loc = Locus::new("t4", &b"A".repeat(12), b"GAA");
+    for k in [8, 19, 33, 34] {
+        let hap = loc.haplotype(&b"GAA".repeat(k));
+        let lb = (150 - 3 * k).saturating_sub(20).clamp(15, 40);
+        let read = read_at(&hap, 200, lb);
+        assert_eq!(
+            loc.shadow_best(&read, (Some(lb), Some(lb + 3 * k))),
+            Some(k),
+            "both k {k}"
+        );
+        // Right anchor only: scored reversed, unbanded in count up to the censoring point.
+        assert_eq!(
+            loc.shadow_best(&read, (None, Some(lb + 3 * k))),
+            Some(k),
+            "right k {k}"
+        );
+    }
+}

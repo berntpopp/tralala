@@ -1,0 +1,290 @@
+//! Local flank realigner (#53, design B stages 0-1): per-count `ln P(read | L · U^n · R)`.
+//!
+//! The grammar automaton (`run_base_dp` / `run_unit_viterbi`) keeps only the best path, with no
+//! count dimension, so this is the smallest count-banded variant: one Viterbi over the template
+//! `L · U^max` whose rows are shared by every count, plus an exact `R` tail per count. The read is
+//! global (every base aligned), the template free at both ends (partial start and end), so the
+//! junction is a nuisance maximised per count instead of an input. A diagonal band around the
+//! anchor's junction keeps the shadow cheap.
+//!
+//! ponytail: single-motif loci only; multi-unit grammars need a unit-level count layer in
+//! `run_unit_viterbi` (stage 2 if the census holds there too).
+
+use serde::{Deserialize, Serialize};
+
+use super::fragment_anchor::ReadAnchorHit;
+use super::params::ShortModelParams;
+use super::types::LocusRefContext;
+use crate::automaton::{LN_DEL, LN_INS, qual_emission_ln};
+use crate::catalog::LocusSpec;
+
+/// Whether the flank realigner runs (`Shadow`: computed and logged, calls unchanged).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FlankRealignMode {
+    /// Not computed: byte-identical to builds without the realigner.
+    #[default]
+    Off,
+    /// Computed for ambiguous anchors and logged under `TRL_DBG`; calls unchanged.
+    Shadow,
+}
+
+/// Flank realigner settings (`"flank_realign": {"mode": "shadow"}`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct FlankRealignParams {
+    /// `off` (default) or `shadow`.
+    pub mode: FlankRealignMode,
+    /// Counts scored on each side of the hard-junction count of an enclosing read (`3`).
+    pub band_units: usize,
+    /// Longest read scored (`1000`): the DP is O(read x band), and long reads need their own gate.
+    pub max_read_bp: usize,
+}
+
+impl Default for FlankRealignParams {
+    fn default() -> Self {
+        Self {
+            mode: FlankRealignMode::Off,
+            band_units: 3,
+            max_read_bp: 1_000,
+        }
+    }
+}
+
+/// Diagonal band: forward row `t` (template bases of `L · U^n` consumed) is scored at read
+/// columns within `half` of `t + shift`; backward tail row `r` within `half` of `r + tail_shift`
+/// (`None`: unbanded tail).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Band {
+    pub(crate) shift: isize,
+    pub(crate) tail_shift: Option<isize>,
+    pub(crate) half: usize,
+}
+
+/// Read bases and their per-base `(ln_match, ln_mismatch)`.
+type Read<'a> = (&'a [u8], &'a [(f64, f64)]);
+
+/// Read columns `lo..=hi` of a row centred on `center`.
+fn cols(center: isize, half: usize, m: usize) -> (usize, usize) {
+    let h = isize::try_from(half).unwrap_or(isize::MAX >> 2);
+    let lo = usize::try_from(center.saturating_sub(h)).unwrap_or(0);
+    let hi = usize::try_from(center.saturating_add(h)).unwrap_or(0);
+    (lo, hi.min(m))
+}
+
+/// One template row: `cur[j]` = best score with `j` read bases aligned through template base `b`.
+/// `cur[0] = 0` lets the read start at any template position (partial start).
+fn step_row(
+    prev: &[f64],
+    cur: &mut Vec<f64>,
+    b: u8,
+    (read, emis): Read<'_>,
+    (lo, hi): (usize, usize),
+) {
+    cur.clear();
+    cur.resize(prev.len(), f64::NEG_INFINITY);
+    cur[0] = 0.0;
+    for j in lo.max(1)..=hi {
+        let (ln_m, ln_x) = emis[j - 1];
+        let diag = prev[j - 1]
+            + if read[j - 1] == b && b != b'N' {
+                ln_m
+            } else {
+                ln_x
+            };
+        cur[j] = diag.max(prev[j] + LN_DEL).max(cur[j - 1] + LN_INS);
+    }
+}
+
+/// Backward DP over `tail`: `back[j]` = best score of `read[j..]` entering `tail` at its first
+/// base and ending anywhere in it (partial end), plus the best read that starts inside `tail`.
+/// Every path into `tail` crosses its first row once, so `max_j row_n[j] + back[j]` is exact.
+fn tail_scores(tail: &[u8], (read, emis): Read<'_>, band: Band) -> (Vec<f64>, f64) {
+    let m = read.len();
+    let mut next: Vec<f64> = (0..=m)
+        .map(|j| LN_INS * f64::from(u32::try_from(m - j).unwrap_or(u32::MAX)))
+        .collect();
+    let mut cur = vec![f64::NEG_INFINITY; m + 1];
+    let mut start_inside = next[0];
+    for (r, &b) in tail.iter().enumerate().rev() {
+        let (lo, hi) = band
+            .tail_shift
+            .map_or((0, m), |s| cols(s.saturating_add_unsigned(r), band.half, m));
+        cur.fill(f64::NEG_INFINITY);
+        cur[m] = 0.0;
+        for j in (lo..(hi + 1).min(m)).rev() {
+            let (ln_m, ln_x) = emis[j];
+            let diag = next[j + 1]
+                + if read[j] == b && b != b'N' {
+                    ln_m
+                } else {
+                    ln_x
+                };
+            cur[j] = diag.max(next[j] + LN_DEL).max(cur[j + 1] + LN_INS);
+        }
+        std::mem::swap(&mut next, &mut cur);
+        start_inside = start_inside.max(next[0]);
+    }
+    (next, start_inside)
+}
+
+/// `ln P(read | L · U^n · R)` for `n` in `counts.0..=counts.1`: the read is global, the template
+/// free at both ends (the read may start in `L` or the repeat and end in the repeat or `R`).
+pub(crate) fn count_profile(
+    (read, qual): (&[u8], &[u8]),
+    (left, unit, right): (&[u8], &[u8], &[u8]),
+    (lo_n, hi_n): (usize, usize),
+    band: Band,
+) -> Vec<f64> {
+    debug_assert_eq!(qual.len(), read.len(), "one quality per read base");
+    let emis: Vec<(f64, f64)> = (0..read.len()).map(|j| qual_emission_ln(qual[j])).collect();
+    let rd = (read, &emis[..]);
+    let m = read.len();
+    let mut row: Vec<f64> = (0..=m)
+        .map(|j| LN_INS * f64::from(u32::try_from(j).unwrap_or(u32::MAX)))
+        .collect();
+    let mut cur = Vec::with_capacity(m + 1);
+    let mut prefix_end = row[m];
+    let (back, start_inside) = tail_scores(right, rd, band);
+    let mut out = Vec::with_capacity(hi_n.saturating_sub(lo_n) + 1);
+    let mut t = 0_usize;
+    for n in 0..=hi_n {
+        for &b in if n == 0 { left } else { unit } {
+            t += 1;
+            let span = cols(band.shift.saturating_add_unsigned(t), band.half, m);
+            step_row(&row, &mut cur, b, rd, span);
+            std::mem::swap(&mut row, &mut cur);
+            prefix_end = prefix_end.max(row[m]);
+        }
+        if n >= lo_n {
+            let through = row
+                .iter()
+                .zip(&back)
+                .map(|(a, b)| a + b)
+                .fold(start_inside, f64::max);
+            out.push(prefix_end.max(through));
+        }
+    }
+    out
+}
+
+/// The lowest count with the maximal likelihood.
+pub(crate) fn best_count(profile: &[f64]) -> Option<usize> {
+    let mut best: Option<(usize, f64)> = None;
+    for (n, &v) in profile.iter().enumerate() {
+        if best.is_none_or(|(_, bv)| v > bv) {
+            best = Some((n, v));
+        }
+    }
+    best.map(|(n, _)| n)
+}
+
+/// One shadow-scored read: first scored count, its profile, and the hard-junction count.
+pub(crate) struct ShadowProfile {
+    pub(crate) lo_n: usize,
+    pub(crate) profile: Vec<f64>,
+    pub(crate) cur: Option<usize>,
+}
+
+/// Read and template turned so the read is left-anchored (a right-only read is reversed, as is
+/// its template: alignment scores are invariant under reversing both).
+fn left_anchored(hit: &ReadAnchorHit, flanks: (&[u8], &[u8]), unit: &[u8]) -> Option<[Vec<u8>; 5]> {
+    let rev = |s: &[u8]| s.iter().rev().copied().collect::<Vec<u8>>();
+    let (seq, qual) = (&hit.seq_plus, &hit.qual_plus);
+    match (hit.left_end, hit.right_start) {
+        (Some(_), _) => Some([
+            seq.clone(),
+            qual.clone(),
+            flanks.0.to_vec(),
+            unit.to_vec(),
+            flanks.1.to_vec(),
+        ]),
+        (None, Some(_)) => Some([rev(seq), rev(qual), rev(flanks.1), rev(unit), rev(flanks.0)]),
+        (None, None) => None,
+    }
+}
+
+/// Scores `hit` in a band of `band_units` counts around its hard-junction count (enclosing) or
+/// up to the censoring count (one anchor), with flank windows covering the whole read.
+pub(crate) fn shadow_profile(
+    hit: &ReadAnchorHit,
+    flanks: (&[u8], &[u8]),
+    unit: &[u8],
+    (band_units, slack): (usize, usize),
+) -> Option<ShadowProfile> {
+    let [seq, qual, left, unit, right] = left_anchored(hit, flanks, unit)?;
+    let (m, u) = (seq.len(), unit.len());
+    let le = hit
+        .left_end
+        .unwrap_or_else(|| m - hit.right_start.unwrap_or(m));
+    let rs = hit.left_end.and(hit.right_start);
+    let cur = rs.map(|rs| (2 * rs.saturating_sub(le) + u).div_euclid(2 * u));
+    let (lo_n, hi_n) = cur.map_or((0, (m - le).div_ceil(u) + 1), |c| {
+        (c.saturating_sub(band_units), c + band_units)
+    });
+    let half = u * band_units + slack;
+    let k_l = (le + half).min(left.len());
+    let k_r = (m - rs.unwrap_or(le) + half).min(right.len());
+    let band = Band {
+        shift: isize::try_from(le).ok()? - isize::try_from(k_l).ok()?,
+        tail_shift: rs.and_then(|r| isize::try_from(r).ok()),
+        half,
+    };
+    let tpl = (&left[left.len() - k_l..], &unit[..], &right[..k_r]);
+    let profile = count_profile((&seq, &qual), tpl, (lo_n, hi_n), band);
+    Some(ShadowProfile { lo_n, profile, cur })
+}
+
+/// Stage-1 shadow: scores a read whose placed anchor is shorter than a full `probe_bp` probe less
+/// its error allowance (a rescue, terminal or refined junction) and logs its best count beside
+/// the count its hard junctions imply. Single-motif loci and reads <= 1 kb only; the hit is kept.
+pub(crate) fn shadow_read(
+    hit: &ReadAnchorHit,
+    (locus, p): (&LocusSpec, &ShortModelParams),
+    ref_ctx: &LocusRefContext,
+    probe_bp: usize,
+) {
+    let probe = f64::from(u32::try_from(probe_bp).unwrap_or(u32::MAX));
+    let slack = usize::try_from(crate::num::f64_to_u32_clamped(
+        (p.flank_max_err * probe).ceil(),
+    ))
+    .unwrap_or(0);
+    let short = |pos: Option<usize>, bp: usize| pos.is_some() && bp + slack < probe_bp;
+    let gated =
+        short(hit.left_end, hit.left_anchor_bp) || short(hit.right_start, hit.right_anchor_bp);
+    let [unit] = &locus.motifs_ref_oriented[..] else {
+        return;
+    };
+    let fr = p.flank_realign;
+    let lens_ok = hit.qual_plus.len() == hit.seq_plus.len() && hit.seq_plus.len() <= fr.max_read_bp;
+    if !gated || unit.is_empty() || !lens_ok || !crate::phase::dbg_enabled() {
+        return;
+    }
+    let bands = (fr.band_units, slack);
+    let Some(sp) = shadow_profile(hit, ref_ctx.flanks(locus), unit, bands) else {
+        return;
+    };
+    let Some(bi) = best_count(&sp.profile) else {
+        return;
+    };
+    crate::phase::dbg(|| {
+        let at = |n: usize| n.checked_sub(sp.lo_n).and_then(|i| sp.profile.get(i));
+        let llr = sp.cur.and_then(at).map_or(f64::NAN, |v| sp.profile[bi] - v);
+        let edge = sp.profile.last().is_some_and(|&v| v >= sp.profile[bi]);
+        let key = String::from_utf8_lossy(&hit.seq_plus[..hit.seq_plus.len().min(24)]);
+        format!(
+            "flank_realign locus={} key={key} le={:?} rs={:?} lbp={} rbp={} cur={:?} best={} llr={llr:.3} flat={edge}",
+            locus.id,
+            hit.left_end,
+            hit.right_start,
+            hit.left_anchor_bp,
+            hit.right_anchor_bp,
+            sp.cur,
+            sp.lo_n + bi
+        )
+    });
+}
+
+#[cfg(test)]
+#[path = "flank_realign_tests.rs"]
+mod tests;

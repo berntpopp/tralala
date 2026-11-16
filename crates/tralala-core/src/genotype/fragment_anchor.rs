@@ -3,6 +3,7 @@
 use std::cell::OnceCell;
 
 use crate::catalog::LocusSpec;
+use crate::genotype::flank_realign::{FlankRealignMode, shadow_read};
 use crate::genotype::params::ShortModelParams;
 use crate::genotype::repeat_piece::{has_window_within_mism, is_locus_repeat_substring};
 use crate::genotype::types::{LocusRefContext, RawReadRecord};
@@ -646,6 +647,18 @@ pub(crate) fn locate_read_anchors(
 
 /// Re-anchors `read` (see `locate_read_anchors`) reusing `memo`, which must only ever see this `(locus, ref_ctx, p)`.
 pub(crate) fn locate_read_anchors_memo(
+    read: &RawReadRecord,
+    ref_ctx: &LocusRefContext,
+    ctx: AnchorCtx<'_>,
+) -> ReadAnchorHit {
+    let hit = locate_oriented(read, ref_ctx, ctx);
+    if ctx.1.flank_realign.mode == FlankRealignMode::Shadow {
+        shadow_read(&hit, (ctx.0, ctx.1), ref_ctx, FLANK_PROBE_BP);
+    }
+    hit
+}
+
+fn locate_oriented(
     read: &RawReadRecord,
     ref_ctx: &LocusRefContext,
     ctx: AnchorCtx<'_>,

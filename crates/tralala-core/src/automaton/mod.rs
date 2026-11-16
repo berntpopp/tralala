@@ -1,6 +1,7 @@
 //! Finite-state repeat slice decomposition, VNTR frameshift calling, and haplotype consensus.
 
 mod base_dp;
+pub(crate) use base_dp::{LN_DEL, LN_INS};
 mod base_dp_graph;
 pub mod consensus;
 pub mod decomposer;

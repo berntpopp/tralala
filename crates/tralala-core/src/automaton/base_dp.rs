@@ -6,8 +6,8 @@ use crate::automaton::{PackSliceView, qual_emission_ln};
 use crate::catalog::{ClassBranch, CompiledSegment};
 
 const BND_SENTINEL: u16 = u16::MAX;
-const LN_INS: f64 = -5.5;
-const LN_DEL: f64 = -5.5;
+pub(crate) const LN_INS: f64 = -5.5;
+pub(crate) const LN_DEL: f64 = -5.5;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum BpOp {

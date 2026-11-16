@@ -16,3 +16,22 @@ pub fn mark(name: &'static str) {
         hook(name);
     }
 }
+
+static DBG_HOOK: OnceLock<fn(&str)> = OnceLock::new();
+
+/// Installs `hook` for diagnostic lines (the CLI's `TRL_DBG`); the first install wins.
+pub fn set_dbg_hook(hook: fn(&str)) {
+    let _ = DBG_HOOK.set(hook);
+}
+
+/// Whether a diagnostic hook is installed (callers skip work whose only output is a `dbg` line).
+pub(crate) fn dbg_enabled() -> bool {
+    DBG_HOOK.get().is_some()
+}
+
+/// Sends the line built by `line` to the diagnostic hook: a no-op (never built) unless installed.
+pub(crate) fn dbg(line: impl FnOnce() -> String) {
+    if let Some(hook) = DBG_HOOK.get() {
+        hook(&line());
+    }
+}
