@@ -98,6 +98,21 @@ pub(super) fn hamming_mismatches(a: &[u8], b: &[u8]) -> usize {
         .count()
 }
 
+/// [`hamming_mismatches`] when it is `<= max`, else `None`: stops at the first mismatch past
+/// `max`, so a hopeless candidate costs a few bases instead of its whole length.
+pub(super) fn hamming_within(a: &[u8], b: &[u8], max: usize) -> Option<usize> {
+    let mut mism = 0;
+    for (&x, &y) in a.iter().zip(b) {
+        if normalize_base(x) != normalize_base(y) {
+            mism += 1;
+            if mism > max {
+                return None;
+            }
+        }
+    }
+    Some(mism)
+}
+
 fn short_terminal_anchor(
     seq: &[u8],
     flank: &[u8],
@@ -122,7 +137,7 @@ fn short_terminal_anchor(
             (p.min_rescue_anchor_bp..=max_k)
                 .filter(|&k| {
                     let (q, f, _) = pieces(k);
-                    hamming_mismatches(q, f) == 0
+                    hamming_within(q, f, 0).is_some()
                 })
                 .count()
         })
@@ -130,10 +145,10 @@ fn short_terminal_anchor(
     let mut best: Option<(usize, usize, usize)> = None;
     for k in (p.min_rescue_anchor_bp..=max_k).rev() {
         let (q_slice, f_slice, pos) = pieces(k);
-        let mism = hamming_mismatches(q_slice, f_slice);
+        // Only `mism <= k / 12` and fewer than the best so far can win.
         #[expect(clippy::integer_division, reason = "1 mismatch per 12 bp tolerance")]
-        if mism <= k / 12
-            && best.is_none_or(|b| mism < b.0)
+        let cap = best.map_or(Some(k / 12), |b| b.0.checked_sub(1).map(|c| c.min(k / 12)));
+        if let Some(mism) = cap.and_then(|c| hamming_within(q_slice, f_slice, c))
             && !repeat_flag(f_slice, (usize::from(is_left), k), (locus, p, memo, contig))
         {
             let k_i64 = i64::try_from(k).unwrap_or(0);
@@ -185,7 +200,7 @@ fn seeded_terminal_anchor(
     let mut hits = probe
         .windows(seed_bp)
         .enumerate()
-        .filter(|(_, w)| hamming_mismatches(w, seed) == 0)
+        .filter(|(_, w)| hamming_within(w, seed, 0).is_some())
         .map(|(j, _)| j);
     let j = hits.next()?;
     if hits.next().is_some() {
@@ -208,7 +223,7 @@ fn seeded_terminal_anchor(
         clippy::integer_division,
         reason = "1 mismatch per 6 bp beyond an exact seed"
     )]
-    (hamming_mismatches(q, f) <= k / 6 && !junction_fits_shifted(seq, probe, pos, is_left))
+    (hamming_within(q, f, k / 6).is_some() && !junction_fits_shifted(seq, probe, pos, is_left))
         .then_some((pos, k))
 }
 
@@ -475,7 +490,7 @@ fn short_exact_end(
             } else {
                 (&seq[seq.len() - k..], &flank[..k])
             };
-            hamming_mismatches(q, f) == 0 && !repeat_flag(f, (usize::from(is_left), k), ctx)
+            hamming_within(q, f, 0).is_some() && !repeat_flag(f, (usize::from(is_left), k), ctx)
         })
         .filter(|&k| k < ctx.1.min_short_anchor_bp)
 }
