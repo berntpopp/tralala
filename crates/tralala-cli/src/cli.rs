@@ -109,6 +109,8 @@ pub struct SinksArgs {
     pub long_min_bp: usize,
     /// Longest degenerate long-read tracts kept per motif (`--long-max-per-motif`).
     pub long_max_per_motif: usize,
+    /// Also every canonical motif of 1 to this many bp (`--all-motifs-up-to`).
+    pub all_motifs_up_to: Option<usize>,
     /// Output `BED` path (`-o` / `--out`; `None` writes to `stdout`).
     pub out: Option<PathBuf>,
 }
@@ -378,10 +380,18 @@ fn parse_positive(v: &str, flag: &str) -> Result<usize, String> {
         .ok_or_else(|| format!("{flag} needs a positive integer"))
 }
 
+/// `--all-motifs-up-to`: 1 to 8 bp (8 already enumerates 65,536 words).
+fn parse_motif_len(parser: &mut lexopt::Parser) -> Result<usize, String> {
+    let k = parse_positive(&next_str(parser)?, "--all-motifs-up-to")?;
+    (k <= 8)
+        .then_some(k)
+        .ok_or_else(|| "--all-motifs-up-to must be at most 8".to_owned())
+}
+
 const SINKS_HELP: &str = "\
 USAGE:
-    tralala sinks -f <FASTA> (-p <PACKS> | -c <CATALOG>) [--min-bp <N>] [--max-per-motif <N>]
-                  [--long-min-bp <N>] [--long-max-per-motif <N>] [-o <BED>]
+    tralala sinks -f <FASTA> (-p <PACKS> | -c <CATALOG> | --all-motifs-up-to <K>) [--min-bp <N>]
+                  [--max-per-motif <N>] [--long-min-bp <N>] [--long-max-per-motif <N>] [-o <BED>]
 
 Lists the --max-per-motif longest pure reference tracts of each catalogue motif (default 32, each at
 least --min-bp, default 30). bwa parks in-repeat read pairs of an expanded allele on the longest tracts of
@@ -391,6 +401,9 @@ the BED to `tralala call --irr-sinks` to fetch them.
 Also lists, with a 5th column `long`, the --long-max-per-motif longest degenerate tracts dominated by
 each motif (default 8, each at least --long-min-bp, default 150): minimap2 parks a short-flank amplicon
 of an expanded allele there (hg38 DM2 CCTG: chr17:81809119-81809788). Only long-read harvests use them.
+
+--all-motifs-up-to <K> adds every canonical motif of 1 to K bp (K <= 8; rotations and reverse
+complements are one motif) to the catalogue's, so motifs outside the packs get sink tracts too.
 ";
 
 fn parse_sinks_subcommand(parser: &mut lexopt::Parser) -> Result<Command, String> {
@@ -399,6 +412,7 @@ fn parse_sinks_subcommand(parser: &mut lexopt::Parser) -> Result<Command, String
     let (mut catalog_format, mut build) = (CatalogFormat::Auto, "hg38".to_owned());
     let (mut min_bp, mut max_per_motif) = (30, 32);
     let (mut long_min_bp, mut long_max_per_motif) = (150, 8);
+    let mut all_motifs_up_to = None;
     while let Some(arg) = parser.next().map_err(|e| e.to_string())? {
         match arg {
             Short('h') | Long("help") => return Ok(Command::Help(SINKS_HELP)),
@@ -421,14 +435,16 @@ fn parse_sinks_subcommand(parser: &mut lexopt::Parser) -> Result<Command, String
             Long("long-max-per-motif") => {
                 long_max_per_motif = parse_positive(&next_str(parser)?, "--long-max-per-motif")?;
             }
+            Long("all-motifs-up-to") => all_motifs_up_to = Some(parse_motif_len(parser)?),
             Short('o') | Long("out") => out = opt_stdout_path(next_path(parser)?),
             other => return Err(format!("unexpected option in 'sinks': {other:?}")),
         }
     }
     let reference = reference.ok_or_else(|| "missing required --reference <FASTA>".to_owned())?;
-    if packs.is_none() && catalog.is_none() {
+    if packs.is_none() && catalog.is_none() && all_motifs_up_to.is_none() {
         return Err(
-            "missing locus definitions: provide --packs <PATH> or --catalog <FILE>".to_owned(),
+            "missing motifs: provide --packs <PATH>, --catalog <FILE> or --all-motifs-up-to <K>"
+                .to_owned(),
         );
     }
     Ok(Command::Sinks(SinksArgs {
@@ -441,6 +457,7 @@ fn parse_sinks_subcommand(parser: &mut lexopt::Parser) -> Result<Command, String
         max_per_motif,
         long_min_bp,
         long_max_per_motif,
+        all_motifs_up_to,
         out,
     }))
 }
