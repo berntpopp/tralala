@@ -536,6 +536,7 @@ impl<'a> SinkSweepState<'a> {
             {
                 let raw = raw_opt.get_or_insert_with(|| bam_record_to_raw(rec));
                 locus_reads[t.loc_idx].push(raw.clone());
+                io_stats::add_records(Some(IoSource::MateRescue), 1);
                 matched_any = true;
                 if t.near_boundary {
                     let is_irr = *is_irr_opt.get_or_insert_with(|| {

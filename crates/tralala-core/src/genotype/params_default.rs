@@ -102,7 +102,7 @@ impl Default for ShortModelParams {
             max_short_templates: 2_000,
             max_rescue_windows_per_locus: 2_000,
             sink_fetch_window_bp: 500_000,
-            io_merge_gap_bytes: 1 << 20,
+            io_merge_gap_bytes: 256 << 10,
             elsewhere_min_mapq: 5,
             elsewhere_max_clip_bp: 10,
             elsewhere_max_indel_bp: 2,

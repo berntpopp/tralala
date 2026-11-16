@@ -151,7 +151,12 @@ fn run_split_fetch_hands_each_record_once_in_contig_order() {
         .map(|id| {
             (
                 id,
-                (0..40).map(|i| (i * 8_000, i * 8_000 + 2_000)).collect(),
+                // Contig 5: one long tract, cut into pieces that 20 kb reads straddle.
+                if id == 5 {
+                    vec![(5_000, 395_000)]
+                } else {
+                    (0..40).map(|i| (i * 8_000, i * 8_000 + 2_000)).collect()
+                },
             )
         })
         .collect();
@@ -183,6 +188,7 @@ fn run_split_fetch_hands_each_record_once_in_contig_order() {
         })
         .collect();
     assert!(serial.len() > 1_000, "{}", serial.len());
+    assert!(contig_runs(vec![(5, vec![(5_000, 395_000)])], 1).len() >= 6);
     for (threads, window_bp) in [(1, u64::MAX), (4, 30_000), (7, 6_000), (7, 1)] {
         assert!(
             handed(threads, window_bp) == serial,
