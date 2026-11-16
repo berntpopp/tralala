@@ -171,9 +171,17 @@ pub(crate) fn load_combined_catalog(
     Ok(all)
 }
 
+/// Worker stack for the Rayon pool, which decodes CRAM. In the fat-LTO release build noodles'
+/// rANS-Nx16 decoder inlines three 256 KiB order-1 tables (768 KiB frame) and recurses once
+/// for striped streams under a 516 KiB block decoder: ~2.07 MiB, past Rayon's 2 MiB default
+/// (CRAM 3.1 striped read names overflowed). 4 MiB is ~2x the measured need; untouched
+/// pages are never committed, so the cost is address space only.
+const WORKER_STACK_BYTES: usize = 4 << 20;
+
 fn build_pool(threads: usize) -> Result<rayon::ThreadPool, String> {
     rayon::ThreadPoolBuilder::new()
         .num_threads(threads.max(1))
+        .stack_size(WORKER_STACK_BYTES)
         .build()
         .map_err(|e| format!("failed building Rayon thread pool: {e}"))
 }

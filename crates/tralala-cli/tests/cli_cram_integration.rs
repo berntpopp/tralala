@@ -1,6 +1,7 @@
 //! CRAM input parity tests (design §4.7, `cram` feature).
 #![cfg(feature = "cram")]
 
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -19,11 +20,21 @@ fn samtools(args: &[&std::ffi::OsStr]) -> TestResult {
 
 /// Converts `bam` to an indexed `CRAM` next to it, with `fa` as the reference.
 fn to_indexed_cram(bam: &Path, fa: &Path) -> Result<PathBuf, Box<dyn std::error::Error>> {
+    to_indexed_cram_fmt(bam, fa, "cram")
+}
+
+/// [`to_indexed_cram`] with an explicit `samtools -O` format (e.g. `cram,version=3.1`).
+fn to_indexed_cram_fmt(
+    bam: &Path,
+    fa: &Path,
+    fmt: &str,
+) -> Result<PathBuf, Box<dyn std::error::Error>> {
     let cram = bam.with_extension("cram");
-    let (c, t, o) = ("-C".as_ref(), "-T".as_ref(), "-o".as_ref());
+    let (t, o) = ("-T".as_ref(), "-o".as_ref());
     samtools(&[
         "view".as_ref(),
-        c,
+        "-O".as_ref(),
+        fmt.as_ref(),
         t,
         fa.as_os_str(),
         o,
@@ -114,6 +125,47 @@ fn cli_call_cram_matches_bam_with_mate_rescue() -> TestResult {
         std::fs::read_to_string(&vcf_c)?
     );
     assert_eq!(json, std::fs::read_to_string(&json_c)?);
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+/// Regression (WS-5F): CRAM 3.1 read names as striped rANS-Nx16 decode through noodles frames
+/// of ~2.1 MiB in the fat-LTO release build, past rayon's 2 MiB default worker stack.
+/// Overflows under `cargo nextest run --release` if the CLI pool loses its stack size.
+#[test]
+fn cli_call_cram31_striped_names_fit_worker_stack() -> TestResult {
+    if Command::new("samtools").arg("--version").output().is_err() {
+        return Ok(());
+    }
+    let bin = env!("CARGO_BIN_EXE_tralala");
+    let dir = std::env::temp_dir().join(format!("tralala_cli_cram31_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let (chr4, _) = build_synthetic_chr4_and_reads("cram31")?;
+    let fa = write_ref_fasta(&dir, &[("chr4", &chr4)])?;
+    // ~1000 reads in one slice: enough read-name bytes for samtools to stripe them.
+    let mut sam = format!(
+        "@HD\tVN:1.6\tSO:coordinate\n@SQ\tSN:chr4\tLN:{}\n",
+        chr4.len()
+    );
+    let qual = "?".repeat(150);
+    for p in (0..chr4.len() - 150).step_by(9) {
+        let seq = String::from_utf8_lossy(&chr4[p..p + 150]);
+        let pos1 = p + 1;
+        writeln!(
+            sam,
+            "tile:{p}\t0\tchr4\t{pos1}\t60\t150M\t*\t0\t0\t{seq}\t{qual}"
+        )?;
+    }
+    let sam_path = dir.join("x.sam");
+    std::fs::write(&sam_path, sam)?;
+    let cram = to_indexed_cram_fmt(&sam_path, &fa, "cram,version=3.1")?;
+    let cat = dir.join("loci.trgt.bed");
+    std::fs::write(
+        &cat,
+        "chr4\t2500\t2545\tID=HTT_SYN;MOTIFS=CAG;STRUC=(CAG)n\n",
+    )?;
+    let (vcf, _, _) = run_cli_call_to_files(bin, (&cram, &fa, &cat), "2", &dir.join("c"))?;
+    assert!(std::fs::read_to_string(&vcf)?.contains("HTT_SYN"));
     let _ = std::fs::remove_dir_all(&dir);
     Ok(())
 }
