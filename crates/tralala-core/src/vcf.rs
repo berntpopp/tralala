@@ -329,6 +329,16 @@ fn build_sample_field(call: &LocusCall, alleles: &[CalledAllele], gt: &str) -> S
     )
 }
 
+/// `NoReads` for a locus present in the sample but without alleles: no informative read (#45).
+fn no_reads_filter(call: &LocusCall) -> Option<&'static str> {
+    (call.ploidy > 0 && call.alleles.is_empty()).then_some("NoReads")
+}
+
+/// Missing `GT` with one `.` per allele (`.` for an absent locus).
+fn missing_gt(call: &LocusCall) -> String {
+    vec!["."; call.ploidy.max(1)].join("/")
+}
+
 /// Writes sorted, deterministic `VCFv4.2` records (`bench.py` drop-in compatible) into `writer`.
 pub fn write_vcf<W: Write>(
     writer: &mut W,
@@ -360,12 +370,14 @@ pub fn write_vcf_with_meta<W: Write>(
         };
         if call.ploidy == 0 || call.alleles.is_empty() {
             let info = build_info_field(call, &[]);
+            let (gt, flt) = (missing_gt(call), no_reads_filter(call).unwrap_or("PASS"));
             writeln!(
                 writer,
-                "{}\t{}\t{id_col}\t{ref_col}\t.\t.\tPASS\t{info}\t{VCF_FORMAT_KEYS}\t.:.:.:.:.:.:.:.:.:.",
+                "{}\t{}\t{id_col}\t{ref_col}\t.\t.\t{flt}\t{info}\t{VCF_FORMAT_KEYS}\t{gt}:.:.:.:.:.:.:.:.:.",
                 call.chrom, call.pos_1based
             )
             .map_err(|e| io_to_core(&e))?;
+            write_sibling_vntrmut(writer, call, &id_col)?;
             continue;
         }
         let mut sorted_alleles = call.alleles.clone();
@@ -445,6 +457,9 @@ struct JsonLocusView<'a> {
     str_zyg: Option<&'a str>,
     str_flags: &'a [String],
     low_support: bool,
+    /// True only for a `NoReads` locus (#45); omitted otherwise, so other records are unchanged.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    no_reads: Option<bool>,
 }
 
 #[derive(Serialize)]
@@ -505,6 +520,7 @@ pub fn write_json_report_with_sinks<W: Write>(
             str_zyg: c.str_zyg.as_deref(),
             str_flags: &c.str_flags,
             low_support: c.low_support,
+            no_reads: no_reads_filter(c).map(|_| true),
         });
     }
     let report = JsonSampleReport {
@@ -605,7 +621,7 @@ fn format_tsv_alleles(call: &LocusCall, alleles: &[CalledAllele]) -> TsvAlleleCo
         let d = ".".to_owned();
         return (
             d.clone(),
-            d.clone(),
+            missing_gt(call),
             d.clone(),
             d.clone(),
             d.clone(),

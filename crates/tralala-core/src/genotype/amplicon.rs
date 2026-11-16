@@ -198,6 +198,8 @@ pub(crate) fn genotype_amplicon_locus(job: &LocusJob<'_>, profile: &SampleProfil
     let mut scratch = DecompScratch::new();
     let frags =
         reconcile_and_classify_short(job.reads, job.locus, job.ref_ctx, profile, &mut scratch);
+    // ponytail: this fallback drops the locus's own local paired IRRs (an amplicon or Cas9 locus with
+    // only pure-repeat pairs reports NoReads); count frags.local_paired_irrs here if that case shows up.
     if frags.enclosing.is_empty() {
         return genotype_short_locus(job, profile, &AllocatedIrrEvidence::default(), None);
     }

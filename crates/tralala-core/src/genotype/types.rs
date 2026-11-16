@@ -459,6 +459,15 @@ pub struct EvidenceCounts {
     pub censored_long: u32,
 }
 
+impl EvidenceCounts {
+    /// No fragment or read of any class reached the genotyper (#45). Pooled and sink `IRR`s
+    /// count only once allocated here, which needs a flank-anchored `IRR` at the locus.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 /// Complete genotype call and diagnostic evidence for one `LocusSpec`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[expect(
@@ -551,6 +560,12 @@ impl LocusJob<'_> {
         repeat_mut: RepeatMutReport,
         read_counts: EvidenceCounts,
     ) -> LocusCall {
+        // #45: without reads the alleles come from the prior or the reference: no call.
+        let (alleles, qual_flags) = if self.ploidy > 0 && read_counts.is_empty() {
+            (Vec::new(), (0, false))
+        } else {
+            (alleles, qual_flags)
+        };
         let pos_1based = if self.ref_ctx.has_pad_base {
             self.locus.start0.max(1)
         } else {
