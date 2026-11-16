@@ -49,21 +49,14 @@ pub enum Karyotype {
 }
 
 impl ChromClass {
-    /// Infers `ChromClass` from a chromosome/contig name (e.g. `"chrX"`, `"Y"`, `"chrM"`).
+    /// Infers `ChromClass` from a chromosome/contig name (e.g. `"chrX"`, `"Y"`, `"chrM"`, `"NC_000023.11"`).
     #[must_use]
     pub fn from_chrom_name(chrom: &str) -> Self {
-        let stripped = chrom
-            .strip_prefix("chr")
-            .or_else(|| chrom.strip_prefix("CHR"))
-            .unwrap_or(chrom);
-        if stripped.eq_ignore_ascii_case("x") {
-            Self::X
-        } else if stripped.eq_ignore_ascii_case("y") {
-            Self::Y
-        } else if stripped.eq_ignore_ascii_case("m") || stripped.eq_ignore_ascii_case("mt") {
-            Self::Mt
-        } else {
-            Self::Autosome
+        match super::contig::canonical_human_contig_id(chrom) {
+            Some(23) => Self::X,
+            Some(24) => Self::Y,
+            Some(25) => Self::Mt,
+            _ => Self::Autosome,
         }
     }
 

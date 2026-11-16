@@ -25,8 +25,8 @@ use crate::harvest::source::IndexedAlignments;
 
 pub use bam_convert::{
     bam_record_to_raw, canonical_human_contig_id, infer_sex_from_index,
-    infer_sex_from_index_with_status, platform_hint_from_header, resolve_bam_contig_id,
-    resolve_fasta_contig_name, resolve_locus_and_context,
+    infer_sex_from_index_with_params, infer_sex_from_index_with_status, platform_hint_from_header,
+    resolve_bam_contig_id, resolve_fasta_contig_name, resolve_locus_and_context,
 };
 pub use fastq_bait::harvest_fastq_files;
 pub use profile::{BamIrrProfile, profile_bam_file, write_profile_tsv};

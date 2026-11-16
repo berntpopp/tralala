@@ -1,6 +1,9 @@
 //! `BamRecord` to OS-free `RawReadRecord` conversion, karyotype inference, and `FASTA` context loading.
 
-use tralala_core::catalog::{CompiledSegment, GenomicInterval, Karyotype, LocusSpec};
+pub use tralala_core::catalog::canonical_human_contig_id;
+use tralala_core::catalog::{
+    CompiledSegment, GenomicInterval, Karyotype, LocusSpec, SexInferenceParams,
+};
 use tralala_core::genotype::{LocusRefContext, RawReadRecord, TechMode};
 use tralala_core::num::u64_to_f64;
 
@@ -14,7 +17,6 @@ const SHORT_FLANK_MAX_BP: u64 = 3_000;
 const LONG_FLANK_DEFAULT_BP: u64 = 20_000;
 /// Phasing reads +/-20 kb (`FLANK_PILEUP_RADIUS_BP`); larger pack values only cost memory.
 const LONG_FLANK_MAX_BP: u64 = 50_000;
-const MIN_WGS_AUTO_READ_DENSITY: f64 = 1e-4;
 
 fn leading_soft_clip(cigar: &[CigarOp]) -> u32 {
     for &op in cigar {
@@ -83,45 +85,6 @@ pub fn bam_record_to_raw(rec: &BamRecord) -> RawReadRecord {
     }
 }
 
-/// Maps human contig aliases (`chr1..22,X,Y,M/MT`, `1..22,X,Y,MT`, `NC_000001..24,NC_012920`)
-/// onto canonical IDs (`1..=22` autosomes, `23` `X`, `24` `Y`, `25` `MT`).
-#[must_use]
-pub fn canonical_human_contig_id(name: &str) -> Option<u8> {
-    let base = name.split('.').next().unwrap_or(name);
-    if let Some(nc_num) = base
-        .strip_prefix("NC_")
-        .or_else(|| base.strip_prefix("nc_"))
-    {
-        return match nc_num.parse::<u32>().ok()? {
-            n @ 1..=22 => u8::try_from(n).ok(),
-            23 => Some(23),
-            24 => Some(24),
-            12_920 => Some(25),
-            _ => None,
-        };
-    }
-    let stripped = name
-        .strip_prefix("chr")
-        .or_else(|| name.strip_prefix("CHR"))
-        .unwrap_or(name);
-    if stripped.eq_ignore_ascii_case("X") {
-        return Some(23);
-    }
-    if stripped.eq_ignore_ascii_case("Y") {
-        return Some(24);
-    }
-    if stripped.eq_ignore_ascii_case("M") || stripped.eq_ignore_ascii_case("MT") {
-        return Some(25);
-    }
-    if !stripped.starts_with('0')
-        && let Ok(num) = stripped.parse::<u8>()
-        && (1..=22).contains(&num)
-    {
-        return Some(num);
-    }
-    None
-}
-
 /// Resolves `chrom` against `fasta` (exact match first, then canonical human contig alias).
 #[must_use]
 pub fn resolve_fasta_contig_name<'a>(fasta: &'a IndexedFasta, chrom: &str) -> Option<&'a str> {
@@ -153,23 +116,6 @@ pub fn resolve_bam_contig_id(header: &BamHeader, chrom: &str) -> Option<usize> {
         .position(|c| canonical_human_contig_id(&c.name) == Some(cid))
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum ContigRole {
-    Autosome,
-    ChrX,
-    ChrY,
-    Other,
-}
-
-fn classify_contig_name(name: &str) -> ContigRole {
-    match canonical_human_contig_id(name) {
-        Some(1..=22) => ContigRole::Autosome,
-        Some(23) => ContigRole::ChrX,
-        Some(24) => ContigRole::ChrY,
-        _ => ContigRole::Other,
-    }
-}
-
 /// Maps [`BamHeader::platform_hint`] (`"ont"`, `"hifi"`, `"pacbio"`, `"sr"`) to [`TechMode`].
 #[must_use]
 pub fn platform_hint_from_header(header: &BamHeader) -> Option<TechMode> {
@@ -182,87 +128,105 @@ pub fn platform_hint_from_header(header: &BamHeader) -> Option<TechMode> {
     }
 }
 
-fn karyotype_from_sex_ratios(
-    auto_bp: u64,
-    auto_reads: u64,
-    x_pair: (u64, u64),
-    y_pair: (u64, u64),
-) -> (Karyotype, bool) {
-    if auto_bp == 0 || auto_reads < 50 {
-        return (Karyotype::Xx, true);
-    }
-    let (x_bp, x_reads) = x_pair;
-    let (y_bp, y_reads) = y_pair;
-    if x_reads == 0 && y_reads == 0 {
-        return (Karyotype::Xx, true);
-    }
-    let auto_dens = u64_to_f64(auto_reads) / u64_to_f64(auto_bp);
-    if auto_dens < MIN_WGS_AUTO_READ_DENSITY {
-        return (Karyotype::Xx, true);
-    }
-    let x_copies = if x_bp > 0 {
-        2.0 * (u64_to_f64(x_reads) / u64_to_f64(x_bp)) / auto_dens
-    } else {
-        2.0
-    };
-    let y_copies = if y_bp > 0 {
-        2.0 * (u64_to_f64(y_reads) / u64_to_f64(y_bp)) / auto_dens
-    } else {
+/// Reads per bp of a `(bp, reads)` count, `0` on an empty contig.
+fn density((bp, reads): (u64, u64)) -> f64 {
+    if bp == 0 {
         0.0
-    };
-    let karyotype = if y_copies >= 0.35 {
-        if y_copies >= 1.45 {
+    } else {
+        u64_to_f64(reads) / u64_to_f64(bp)
+    }
+}
+
+/// Summed `(bp, reads)` over `chr1..22`.
+fn pooled(autosomes: &[(u64, u64); 22]) -> (u64, u64) {
+    autosomes
+        .iter()
+        .fold((0, 0), |(b, r), &(cb, cr)| (b + cb, r + cr))
+}
+
+/// `true` when `chr1..22` coverage looks whole-genome: every autosome has reads, densities agree
+/// within `max_autosome_density_ratio`, and the pooled density clears the sparse-`BAM` floor.
+fn autosomes_look_wgs(autosomes: &[(u64, u64); 22], p: &SexInferenceParams) -> bool {
+    let (lo, hi) = autosomes
+        .iter()
+        .fold((f64::INFINITY, 0.0_f64), |(lo, hi), &c| {
+            (lo.min(density(c)), hi.max(density(c)))
+        });
+    let pool = pooled(autosomes);
+    pool.1 >= p.min_autosome_reads
+        && density(pool) >= p.min_autosome_read_density
+        && lo > 0.0
+        && hi <= p.max_autosome_density_ratio * lo
+}
+
+fn karyotype_from_copies(x_copies: f64, y_copies: f64, p: &SexInferenceParams) -> Karyotype {
+    if y_copies >= p.y_present_copies {
+        if y_copies >= p.y_gain_copies {
             Karyotype::Xyy
-        } else if x_copies >= 1.45 {
+        } else if x_copies >= p.x_gain_with_y_copies {
             Karyotype::Xxy
         } else {
             Karyotype::Xy
         }
-    } else if x_copies < 1.35 {
+    } else if x_copies < p.x_loss_copies {
         Karyotype::X0
-    } else if x_copies >= 2.55 {
+    } else if x_copies >= p.x_gain_copies {
         Karyotype::Xxx
     } else {
         Karyotype::Xx
+    }
+}
+
+/// Infers `(karyotype, was_fallback)` from per-contig `(bp, reads)` counts of `chr1..22`, `X`, `Y`.
+fn karyotype_from_counts(
+    autosomes: &[(u64, u64); 22],
+    x: (u64, u64),
+    y: (u64, u64),
+    p: &SexInferenceParams,
+) -> (Karyotype, bool) {
+    if !autosomes_look_wgs(autosomes, p) || (x.1 == 0 && y.1 == 0) {
+        return (Karyotype::Xx, true);
+    }
+    let auto_dens = density(pooled(autosomes));
+    // No `X` reads at all (e.g. `X` absent from the index) keeps the diploid default.
+    let x_copies = if x.1 > 0 {
+        2.0 * density(x) / auto_dens
+    } else {
+        2.0
     };
-    (karyotype, false)
+    let y_copies = 2.0 * density(y) / auto_dens;
+    (karyotype_from_copies(x_copies, y_copies, p), false)
 }
 
 /// Infers `(karyotype, was_fallback)` from `.bai`/`.csi` per-contig mapped read counts,
-/// returning `(Karyotype::Xx, true)` on sparse panels, window simulations, or single-contig `BAM`s.
+/// returning `(Karyotype::Xx, true)` unless coverage is whole-genome-like (panels, WES, window
+/// simulations, and single-contig `BAM`s fall back).
 #[must_use]
 pub fn infer_sex_from_index_with_status(header: &BamHeader, index: &BamIndex) -> (Karyotype, bool) {
-    let mut auto_bp = 0_u64;
-    let mut auto_reads = 0_u64;
-    let mut x_bp = 0_u64;
-    let mut x_reads = 0_u64;
-    let mut y_bp = 0_u64;
-    let mut y_reads = 0_u64;
+    infer_sex_from_index_with_params(header, index, &SexInferenceParams::default())
+}
 
+/// [`infer_sex_from_index_with_status`] with explicit [`SexInferenceParams`].
+#[must_use]
+pub fn infer_sex_from_index_with_params(
+    header: &BamHeader,
+    index: &BamIndex,
+    p: &SexInferenceParams,
+) -> (Karyotype, bool) {
+    let mut autosomes = [(0_u64, 0_u64); 22];
+    let (mut x, mut y) = ((0_u64, 0_u64), (0_u64, 0_u64));
     for (ref_id, contig) in header.contigs().iter().enumerate() {
-        let Some(meta) = index.ref_metadata(ref_id) else {
-            continue;
+        let reads = index.ref_metadata(ref_id).map_or(0, |m| m.mapped_count);
+        let slot = match canonical_human_contig_id(&contig.name) {
+            Some(n @ 1..=22) => &mut autosomes[usize::from(n - 1)],
+            Some(23) => &mut x,
+            Some(24) => &mut y,
+            _ => continue,
         };
-        if meta.mapped_count == 0 {
-            continue;
-        }
-        match classify_contig_name(&contig.name) {
-            ContigRole::Autosome => {
-                auto_bp += contig.len;
-                auto_reads += meta.mapped_count;
-            }
-            ContigRole::ChrX => {
-                x_bp += contig.len;
-                x_reads += meta.mapped_count;
-            }
-            ContigRole::ChrY => {
-                y_bp += contig.len;
-                y_reads += meta.mapped_count;
-            }
-            ContigRole::Other => {}
-        }
+        slot.0 += contig.len;
+        slot.1 += reads;
     }
-    karyotype_from_sex_ratios(auto_bp, auto_reads, (x_bp, x_reads), (y_bp, y_reads))
+    karyotype_from_counts(&autosomes, x, y, p)
 }
 
 /// Infers sample sex karyotype from `.bai`/`.csi` per-contig mapped read counts (`Opus` sex ploidy),

@@ -560,7 +560,9 @@ fn verify_sex_inference_and_meth() -> Result<(), IoError> {
         ],
     )?;
     let hdr = BamHeader::read_from(&mut std::io::Cursor::new(hdr_buf))?;
-    assert_eq!(infer_sex_from_index(&hdr, &idx), Karyotype::Xy);
+    // One autosome is not whole-genome coverage: fall back to XX (#39; XY on WGS counts is
+    // covered in `sex_inference_tests`).
+    assert_eq!(infer_sex_from_index(&hdr, &idx), Karyotype::Xx);
 
     let rec = BamRecord {
         mean_cpg_methylation: Some(0.875),
