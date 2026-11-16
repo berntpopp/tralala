@@ -246,14 +246,14 @@ pub struct ShortModelParams {
     /// Mate-rescue fetch windows per locus past which reads below MAPQ 10 add none (`2000`, in
     /// BAM order): bounds the scattered fetches of a paralogous or ultra-deep locus.
     pub max_rescue_windows_per_locus: usize,
-    /// Summed merged interval span in bp fetched per concurrent window (`500000`), for the locus
-    /// fetch and the sink sweep alike: bounds the records held at once (×2 with prefetch: one
-    /// window handed while the next is fetched); output does not depend on it.
+    /// Summed merged interval span in bp fetched per concurrent window (`500000`), locus fetch and
+    /// sink sweep alike: bounds records held (×2: one handed, one prefetched); not output.
     pub sink_fetch_window_bp: u64,
+    /// `BAM` index chunks closer than this many compressed bytes are read in one request (`256 KiB`).
+    pub io_merge_gap_bytes: u64,
     /// A read mapped off the locus window counts as placed elsewhere (a paralogous copy carrying
-    /// this locus's flank) when its own alignment has `MAPQ` at least this (`5`, as
-    /// `min_irr_anchor_mapq`: the aligner clearly prefers that site; low `MAPQ` ties the locus, and
-    /// copy-number variation of the copies is not modelled), ...
+    /// this locus's flank) when its own `MAPQ` is at least this (`5`, as `min_irr_anchor_mapq`:
+    /// the aligner prefers that site; low `MAPQ` ties the locus; copy number is not modelled), ...
     pub elsewhere_min_mapq: u8,
     /// ... at most this many soft-clipped bp (`10`: end trimming, while
     /// an expanded or contracted locus read parked at a copy clips > 20 bp) ...

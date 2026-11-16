@@ -25,6 +25,7 @@ use crate::bgzf::VirtualOffset;
 use crate::error::IoError;
 use crate::fasta::IndexedFasta;
 use crate::harvest::source::{IndexedAlignments, contig_runs, fetch_jobs_in_order};
+use crate::io_stats::{self, IoSource};
 
 pub use bam_convert::{
     SexIndexCounts, bam_record_to_raw, canonical_human_contig_id, infer_sex_from_index,
@@ -276,13 +277,14 @@ fn resolve_effective_tech(tech_hint: TechMode, platform_hint: Option<TechMode>) 
 }
 
 /// Harvests reads for `raw_loci` from `bam_path` (supporting `-` for `stdin`, `.bai`/`.csi`
-/// coalesced seeks when indexed, or single-pass bidirectional-rescue streaming on unindexed `BAM`s).
+/// coalesced seeks when indexed, reading index chunks closer than `merge_gap` compressed bytes
+/// in one request, or single-pass bidirectional-rescue streaming on unindexed `BAM`s).
 pub fn harvest_bam_loci(
     bam_path: &Path,
     fasta: &IndexedFasta,
     raw_loci: &[LocusSpec],
     tech_hint: TechMode,
-    (sinks, max_rescue, window_bp): (&[SinkTract], usize, u64),
+    (sinks, max_rescue, window_bp, merge_gap): (&[SinkTract], usize, u64, u64),
 ) -> Result<HarvestedDataset, IoError> {
     if bam_path == Path::new("-") {
         let stdin = std::io::stdin();
@@ -290,15 +292,18 @@ pub fn harvest_bam_loci(
         return stream_rescue::harvest_bam_stream(stream, "stdin", fasta, raw_loci, tech_hint);
     }
     match BamIndexedReader::open(bam_path) {
-        Ok(mut reader) => {
+        Ok(reader) => {
+            let mut reader = reader.with_merge_gap_bytes(merge_gap);
             let platform_hint = platform_hint_from_header(reader.header());
             let effective_tech = resolve_effective_tech(tech_hint, platform_hint);
             let prep = prepare_loci_and_contigs(raw_loci, fasta, effective_tech)?;
             check_bam_contig_lengths(reader.header(), &prep.loci, &prep.contigs)?;
             // Siblings share the parsed index: only the file handle and header are per reader.
             let index = reader.index_arc();
-            let open_sibling =
-                || BamIndexedReader::from_parts(File::open(bam_path)?, Arc::clone(&index));
+            let open_sibling = || {
+                BamIndexedReader::from_parts(File::open(bam_path)?, Arc::clone(&index))
+                    .map(|r| r.with_merge_gap_bytes(merge_gap))
+            };
             harvest_indexed_bam(
                 bam_path,
                 (&mut reader, &open_sibling, usize::MAX),
@@ -326,6 +331,8 @@ fn harvest_locus_spans<R: IndexedAlignments + Send>(
     window_bp: u64,
 ) -> Result<Vec<Vec<RawReadRecord>>, IoError> {
     let spans_by_ref = build_contig_target_spans(readers.0.header(), loci, effective_tech);
+    io_stats::set_source(IoSource::Locus);
+    io_stats::add_intervals(IoSource::Locus, spans_by_ref.values().map(Vec::len).sum());
     let merged = spans_by_ref.iter().map(|(&ref_id, spans)| {
         let raw_ivs: Vec<(u64, u64)> = spans.iter().map(|s| (s.start0, s.end)).collect();
         (
@@ -390,6 +397,7 @@ fn harvest_indexed_bam<R: IndexedAlignments + Send>(
     // short-flank long amplicon of an expansion parks on a long-read tract instead.
     let sinks = if effective_tech.is_long_read() {
         let ctx = (loci.as_slice(), ref_contexts.as_slice());
+        io_stats::set_source(IoSource::OffTarget);
         off_target::recruit_off_target_reads(reader, ctx, &mut locus_reads, sinks)?;
         &[]
     } else {

@@ -13,6 +13,7 @@ use crate::bam::BamRecord;
 use crate::error::IoError;
 use crate::harvest::bam_convert::bam_record_to_raw;
 use crate::harvest::source::{IndexedAlignments, contig_runs, fetch_jobs_in_order};
+use crate::io_stats::{self, IoSource};
 
 const SINK_WINDOW_PAD_BP: u64 = 1_000;
 const COALESCE_GAP_BP: u64 = 2_048;
@@ -475,6 +476,7 @@ struct SinkSweepState<'a> {
     irr_tracker: PendingIrrTracker<'a>,
     recovered_irr_mates: usize,
     recovered_plain_mates: usize,
+    rescued_mates: usize,
 }
 
 impl<'a> SinkSweepState<'a> {
@@ -535,6 +537,7 @@ impl<'a> SinkSweepState<'a> {
             {
                 let raw = raw_opt.get_or_insert_with(|| bam_record_to_raw(rec));
                 locus_reads[t.loc_idx].push(raw.clone());
+                self.rescued_mates += 1;
                 matched_any = true;
                 if t.near_boundary {
                     let is_irr = *is_irr_opt.get_or_insert_with(|| {
@@ -586,14 +589,20 @@ pub(crate) fn rescue_mates_and_harvest_sinks<R: IndexedAlignments + Send>(
     let num_refs = reader.header().contigs().len();
     let mut plan = build_rescue_plan(loci, locus_reads, (num_refs, max_rescue_windows));
     let motif_table = compile_catalog_motif_table(loci);
+    let planned = |p: &RescuePlan| p.sink_intervals.values().map(Vec::len).sum::<usize>();
+    let rescue_windows = planned(&plan);
     add_reference_sinks(&mut plan, sinks, &motif_table, reader.header());
     tralala_core::phase::mark("rescue plan");
+    io_stats::add_intervals(IoSource::MateRescue, rescue_windows);
+    io_stats::add_intervals(IoSource::Sink, planned(&plan) - rescue_windows);
+    io_stats::set_source(IoSource::Sink);
     let mut state = SinkSweepState {
         motif_table: &motif_table,
         rescued_keys: FxHashSet::default(),
         irr_tracker: PendingIrrTracker::default(),
         recovered_irr_mates: 0,
         recovered_plain_mates: 0,
+        rescued_mates: 0,
     };
 
     sweep_sink_contigs(
@@ -607,6 +616,7 @@ pub(crate) fn rescue_mates_and_harvest_sinks<R: IndexedAlignments + Send>(
 
     // Unconditional: aligners leave pure in-repeat pairs unmapped with no anchor pointing at them.
     if !motif_table.is_empty() {
+        io_stats::set_source(IoSource::Unplaced);
         let mut batch = Vec::with_capacity(UNPLACED_BATCH);
         let mut bases = 0_usize;
         reader.for_each_unplaced(|rec| {
@@ -623,6 +633,7 @@ pub(crate) fn rescue_mates_and_harvest_sinks<R: IndexedAlignments + Send>(
     }
 
     tralala_core::phase::mark("unplaced tail");
+    io_stats::add_records(Some(IoSource::MateRescue), state.rescued_mates);
     let counts_by_motif = state.irr_tracker.into_counts(|_| false);
 
     let denom_mates = plan
