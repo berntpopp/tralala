@@ -320,3 +320,140 @@ fn t11_banded_shadow_path_matches_truth() {
         );
     }
 }
+
+/// Stage 2 (`on`): T1/T2/T4 reads whose short anchor's junction the cascade put one unit off get
+/// the true count back; correctly placed control reads (random flank and near-repeat) keep theirs.
+#[test]
+fn t12_on_moves_a_misplaced_short_junction_to_the_truth() -> Result<(), Box<dyn std::error::Error>>
+{
+    let cases: [(&str, Vec<u8>, &[u8]); 4] = [
+        ("t1", b"GGA".repeat(4), b"GCA"),
+        ("t2", b"GAG".repeat(6), b"CAG"),
+        ("t4", b"A".repeat(12), b"GAA"),
+        ("ctl", b"T".to_vec(), b"GCA"),
+    ];
+    let p = crate::genotype::ShortModelParams {
+        flank_realign: super::FlankRealignParams {
+            mode: super::FlankRealignMode::On,
+            ..super::FlankRealignParams::default()
+        },
+        ..crate::genotype::ShortModelParams::default()
+    };
+    for (label, tail, unit) in cases {
+        let loc = Locus::new(label, &tail, unit);
+        let (k, u) = (20, unit.len());
+        let m = String::from_utf8_lossy(unit);
+        let bed = format!(
+            "chrT\t200\t{}\tID={label};MOTIFS={m};STRUC=({m})n\n",
+            200 + u * k
+        );
+        let locus = crate::catalog::parse_trgt_catalog(&bed)?.remove(0);
+        let hap = loc.haplotype(&unit.repeat(k));
+        let ref_ctx = crate::genotype::LocusRefContext::from_window(&locus, 0, &hap)?;
+        let read = read_at(&hap, 200, 30);
+        let (le, rs) = (30, 30 + u * k);
+        for shift in [-1_isize, 0, 1] {
+            let le_hard = usize::try_from(isize::try_from(le)? - shift * isize::try_from(u)?)?;
+            let mut hit = ReadAnchorHit {
+                seq_plus: read.clone(),
+                qual_plus: vec![30; read.len()],
+                left_end: Some(le_hard),
+                right_start: Some(rs),
+                left_anchor_bp: le_hard.min(12),
+                right_anchor_bp: 64,
+            };
+            super::realign_hit(&mut hit, (&locus, &p), &ref_ctx, 64, &Default::default());
+            assert_eq!(hit.left_end, Some(le), "{label} shift {shift}");
+            // Mirror: long left anchor, short right anchor one unit off.
+            let rs_hard = usize::try_from(isize::try_from(rs)? + shift * isize::try_from(u)?)?;
+            let mut hit = ReadAnchorHit {
+                seq_plus: read.clone(),
+                qual_plus: vec![30; read.len()],
+                left_end: Some(le),
+                right_start: Some(rs_hard),
+                left_anchor_bp: 64,
+                right_anchor_bp: (read.len() - rs_hard).min(12),
+            };
+            super::realign_hit(&mut hit, (&locus, &p), &ref_ctx, 64, &Default::default());
+            assert_eq!(hit.right_start, Some(rs), "{label} right shift {shift}");
+        }
+    }
+    Ok(())
+}
+
+/// ATXN3 (hg38 chr14:92071010-92071052): `(CTG)n` ending in impure units, then `TCTGAAAC`. A
+/// pure-`CTG` tiling prefers one unit fewer for some short-anchor reads, so `on` must leave the
+/// correctly placed junctions of an expanded allele where they are (reference-consistency guard).
+#[test]
+fn t13_on_keeps_atxn3_impure_tail_count() -> Result<(), Box<dyn std::error::Error>> {
+    const TAIL: &[u8] = b"TTGCTGCTTTTGCTGCTG";
+    let mut r = rng("atxn3");
+    let left = [
+        random_dna(&mut r, 170),
+        b"ATGGATGTGAACTCTGTCCTGATAGGTCCCC".to_vec(),
+    ]
+    .concat();
+    let right = [
+        b"TCTGAAACATTCAAAAGTGAAGTATATTTA".to_vec(),
+        random_dna(&mut r, 170),
+    ]
+    .concat();
+    let tract = |n: usize| [b"CTG".repeat(n - 6), TAIL.to_vec()].concat();
+    let (s, e) = (left.len(), left.len() + 42);
+    let bed = format!("chr14\t{s}\t{e}\tID=ATXN3;MOTIFS=CTG;STRUC=(CTG)n\n");
+    let locus = crate::catalog::parse_trgt_catalog(&bed)?.remove(0);
+    let window = [&left[..], &tract(14), &right].concat();
+    let ref_ctx = crate::genotype::LocusRefContext::from_window(&locus, 0, &window)?;
+    let p = crate::genotype::ShortModelParams {
+        flank_realign: super::FlankRealignParams {
+            mode: super::FlankRealignMode::On,
+            ..super::FlankRealignParams::default()
+        },
+        ..crate::genotype::ShortModelParams::default()
+    };
+    let hap = [&left[..], &tract(34), &right].concat();
+    let mut moved = Vec::new();
+    for lb in (6..=42).step_by(3) {
+        let read = read_at(&hap, left.len(), lb);
+        let (le, rs) = (lb, lb + 102);
+        let mut hit = ReadAnchorHit {
+            seq_plus: read.clone(),
+            qual_plus: vec![37; read.len()],
+            left_end: Some(le),
+            right_start: Some(rs),
+            left_anchor_bp: lb,
+            right_anchor_bp: read.len() - rs,
+        };
+        super::realign_hit(&mut hit, (&locus, &p), &ref_ctx, 64, &Default::default());
+        if (hit.left_end, hit.right_start) != (Some(le), Some(rs)) {
+            moved.push((lb, hit.left_end, hit.right_start));
+        }
+    }
+    assert!(moved.is_empty(), "moved: {moved:?}");
+    Ok(())
+}
+
+/// Fail-safe guard: a reference read that cannot be cut (a 10 bp right flank, shorter than the
+/// guard's anchor) blocks moves, and a guard anchor too long to be gated is a config error.
+#[test]
+fn t14_guard_fails_safe() -> Result<(), Box<dyn std::error::Error>> {
+    let mut r = rng("t14");
+    let (left, right) = (random_dna(&mut r, 200), random_dna(&mut r, 10));
+    let bed = "chrT\t200\t260\tID=T14;MOTIFS=GCA;STRUC=(GCA)n\n";
+    let locus = crate::catalog::parse_trgt_catalog(bed)?.remove(0);
+    let window = [&left[..], &b"GCA".repeat(20), &right].concat();
+    let ref_ctx = crate::genotype::LocusRefContext::from_window(&locus, 0, &window)?;
+    let mut p = crate::genotype::ShortModelParams::default();
+    for left_short in [false, true] {
+        assert!(super::ref_read_moves(
+            (&locus, &p),
+            &ref_ctx,
+            64,
+            left_short
+        ));
+    }
+    assert!(p.validate().is_ok());
+    p.flank_realign.guard_anchor_bp = 60;
+    assert!(p.validate().is_err());
+    Ok(())
+}
