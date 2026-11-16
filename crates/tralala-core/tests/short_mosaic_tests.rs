@@ -40,16 +40,29 @@ fn read(seq: &[u8], pos0: i64, flag: u16, mate: (i64, i32)) -> RawReadRecord {
     }
 }
 
+/// `units` of `CAG`, ATXN1-like `CAT` interruptions at units 13 and 15 when `cat` (and long
+/// enough to hold them).
+fn tract(units: usize, cat: bool) -> Vec<u8> {
+    let unit = |i: usize| {
+        if cat && units > 15 && (i == 12 || i == 14) {
+            b"CAT"
+        } else {
+            UNIT
+        }
+    };
+    (0..units).flat_map(|i| unit(i).iter().copied()).collect()
+}
+
 /// Error-free pairs (1–10 bp steps, insert 380–459 bp, ~55x per copy) over one haplotype of
-/// `units`, each kept with probability `keep_per_1e8 / 1e8`; reads starting inside the repeat
-/// are placed at the repeat start, as an aligner would.
+/// `units` (`tract`), each kept with probability `keep_per_1e8 / 1e8`; reads starting inside
+/// the repeat are placed at the repeat start, as an aligner would.
 fn tile(
     flanks: (&[u8], &[u8]),
-    (units, keep_per_1e8): (usize, u64),
+    (units, keep_per_1e8, cat): (usize, u64, bool),
     tag: &str,
     rng: &mut RngStream,
 ) -> Vec<RawReadRecord> {
-    let hap = [flanks.0, &UNIT.repeat(units), flanks.1].concat();
+    let hap = [flanks.0, &tract(units, cat), flanks.1].concat();
     let rep = (FLANK, FLANK + UNIT.len() * units);
     let to_ref = |h: usize| {
         let r = if h < rep.0 {
@@ -108,8 +121,18 @@ fn htt_like_spec() -> ClinicalSpec {
 /// `units.2` instead; `clinical` attaches the HTT-like bands.
 fn call_with(
     units: (usize, usize, usize),
-    (per_mille, keep, copy2_pct): Sampling,
+    sampling: Sampling,
     clinical: bool,
+    seed: u64,
+) -> Result<LocusCall, Box<dyn std::error::Error>> {
+    call_tract(units, sampling, (clinical, false), seed)
+}
+
+/// `call_with` whose alleles carry `CAT` interruptions when `cat` (`tract`).
+fn call_tract(
+    units: (usize, usize, usize),
+    (per_mille, keep, copy2_pct): Sampling,
+    (clinical, cat): (bool, bool),
     seed: u64,
 ) -> Result<LocusCall, Box<dyn std::error::Error>> {
     let end = FLANK + UNIT.len() * REF_UNITS;
@@ -125,14 +148,14 @@ fn call_with(
     let mut rr = RngStream::new(seed, "MOSAIC_READS");
     let fl = (left.as_slice(), right.as_slice());
     let kept2 = keep * copy2_pct;
-    let mut reads = tile(fl, (units.0, keep * 100_000), "c1", &mut rr);
+    let mut reads = tile(fl, (units.0, keep * 100_000, cat), "c1", &mut rr);
     reads.extend(tile(
         fl,
-        (units.1, kept2 * (1_000 - per_mille)),
+        (units.1, kept2 * (1_000 - per_mille), cat),
         "c2",
         &mut rr,
     ));
-    reads.extend(tile(fl, (units.2, kept2 * per_mille), "c2m", &mut rr));
+    reads.extend(tile(fl, (units.2, kept2 * per_mille, cat), "c2m", &mut rr));
     let cfg = GenotypeConfig::default();
     Ok(genotype_locus(&locus, &ref_ctx, &reads, &cfg, None))
 }
@@ -279,6 +302,10 @@ fn mosaic_knobs_are_validated() {
             ..d
         },
         ShortModelParams {
+            mosaic_switch_min_read_llr: -0.5,
+            ..d
+        },
+        ShortModelParams {
             mosaic_read_min_ratio: 0.5,
             ..d
         },
@@ -315,6 +342,24 @@ fn balanced_clinical_het_at_30x_stays_confident() -> TestResult {
         let c = call_with((19, 42, 42), (0, 545, 100), true, seed)?;
         assert_eq!(repcns(&c), [19, 42], "seed {seed}");
         assert!(c.gq >= 20, "seed {seed}: GQ {}", c.gq);
+    }
+    Ok(())
+}
+
+#[test]
+fn balanced_long_allele_hets_at_30x_stay_hets() -> TestResult {
+    // Smoke test (WS-3I; the switch rule itself is unit-tested in `short_mosaic`): SCA12-like
+    // 18/33 CAG (99 bp) and SCA1-like CAT-interrupted 20/40 (120 bp) at 30x stay balanced hets.
+    for (units, cat) in [((18, 33, 33), false), ((20, 40, 40), true)] {
+        for seed in 1_u64..=3 {
+            let c = call_tract(units, (0, 273, 100), (false, cat), seed)?;
+            assert!(!c.mosaic_switch, "{units:?} seed {seed}: {:?}", repcns(&c));
+            assert_eq!(
+                repcns(&c),
+                [u32::try_from(units.0)?, u32::try_from(units.1)?],
+                "seed {seed}"
+            );
+        }
     }
     Ok(())
 }

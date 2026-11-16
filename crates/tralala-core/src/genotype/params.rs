@@ -384,6 +384,9 @@ pub struct ShortModelParams {
     /// Gain by which a het's longer allele must fit better as a minority share than as one copy
     /// before `GT` reports the shorter allele's homozygote plus `MOSAIC_REPCN` (`6.5`).
     pub mosaic_switch_min_llr: f64,
+    /// Part of that gain the reads that tell the two alleles apart must carry (`2.0`, about a
+    /// 5 % one-df chi-square test): insert sizes and depth alone never make a het a mosaic.
+    pub mosaic_switch_min_read_llr: f64,
     /// Largest molecule share a minority may take (`0.3`; a het copy is `0.5`).
     pub mosaic_max_frac: f64,
     /// Grid step of the minority share fit (`0.005`).
@@ -517,7 +520,7 @@ impl ShortModelParams {
 
     /// Mosaic knobs (`short_mosaic`): a positive share step below one, non-negative gains, and
     /// a read gate that needs reads.
-    fn mosaic_rules(&self) -> [(&'static str, bool); 6] {
+    fn mosaic_rules(&self) -> [(&'static str, bool); 7] {
         [
             ("mosaic_min_gap_units >= 1", self.mosaic_min_gap_units >= 1),
             (
@@ -530,6 +533,10 @@ impl ShortModelParams {
             (
                 "mosaic_switch_min_llr >= 0",
                 self.mosaic_switch_min_llr >= 0.0,
+            ),
+            (
+                "mosaic_switch_min_read_llr >= 0",
+                self.mosaic_switch_min_read_llr >= 0.0,
             ),
             (
                 "mosaic_read_min_ratio >= 1",
