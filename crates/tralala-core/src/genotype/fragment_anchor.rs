@@ -38,6 +38,7 @@ pub(crate) struct FlankRepeatMemo(
     [[OnceCell<bool>; FLANK_PROBE_BP + 1]; 3],
     OnceCell<RefEdgeShifts>,
     OnceCell<Option<UnitKmers>>,
+    [OnceCell<bool>; 2],
 );
 
 impl Default for FlankRepeatMemo {
@@ -47,6 +48,7 @@ impl Default for FlankRepeatMemo {
             std::array::from_fn(|_| row()),
             OnceCell::new(),
             OnceCell::new(),
+            [OnceCell::new(), OnceCell::new()],
         )
     }
 }
@@ -655,7 +657,9 @@ pub(crate) fn locate_read_anchors_memo(
     match ctx.1.flank_realign.mode {
         FlankRealignMode::Off => {}
         FlankRealignMode::Shadow => shadow_read(&hit, (ctx.0, ctx.1), ref_ctx, FLANK_PROBE_BP),
-        FlankRealignMode::On => realign_hit(&mut hit, (ctx.0, ctx.1), ref_ctx, FLANK_PROBE_BP),
+        FlankRealignMode::On => {
+            realign_hit(&mut hit, (ctx.0, ctx.1), ref_ctx, FLANK_PROBE_BP, &ctx.2.3);
+        }
     }
     hit
 }
