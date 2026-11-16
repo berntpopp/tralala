@@ -3,7 +3,7 @@
 
 use tralala_core::catalog::parse_trgt_catalog;
 use tralala_core::genotype::{
-    GenotypeConfig, LocusCall, LocusRefContext, RawReadRecord, genotype_locus,
+    GenotypeConfig, LocusCall, LocusRefContext, PcrMode, RawReadRecord, genotype_locus,
 };
 use tralala_core::rng::RngStream;
 
@@ -175,14 +175,16 @@ fn homozygote_with_stutter_reads_stays_homozygous() {
     let h = [8, 3, 11];
     let s = [[8, 3, 10], [7, 3, 11]];
     let want = vec![(mc(h), al(h)); 2];
+    // Contraction-only stutter at ~15% is a PCR library's: PCR-free slips are rarer and 35%
+    // expansions (WS-3E), so a PCR-free model reads this many contractions as a second allele.
+    let cfg = GenotypeConfig {
+        pcr: PcrMode::Pcr,
+        ..GenotypeConfig::default()
+    };
     let mut misses = Vec::new();
     for seed in [3_u64, 17, 41, 77] {
         // ~35 enclosing reads per locus, ~15% one-unit stutter.
-        let got = call(
-            [(h, &s), (h, &s)],
-            (16, [16, 16]),
-            (seed, &GenotypeConfig::default()),
-        );
+        let got = call([(h, &s), (h, &s)], (16, [16, 16]), (seed, &cfg));
         if got != want {
             misses.push(format!("seed {seed}: {got:?}"));
         }

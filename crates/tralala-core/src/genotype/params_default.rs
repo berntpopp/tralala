@@ -38,6 +38,7 @@ impl Default for ShortModelParams {
             stutter_max_slip: 0.45,
             stutter_contraction_weight: 0.90,
             stutter_expansion_weight: 0.10,
+            stutter_expansion_share_pcr_free: 0.35,
             stutter_geom_rho: 0.85,
             stutter_geom_continue: 0.15,
             stutter_tail_scale: 1e-5,

@@ -86,6 +86,9 @@ pub struct ShortModelParams {
     pub stutter_contraction_weight: f64,
     /// Share of slips that expand (`0.10`).
     pub stutter_expansion_weight: f64,
+    /// Share of slips that expand in a PCR-free library, replacing the split above (`0.35`, the
+    /// v3 sim's HG002 PCR-free fit): at 9:1 two stutter-plus reads made a het (OPMD 10/11).
+    pub stutter_expansion_share_pcr_free: f64,
     /// Geometric step-size `rho` of a slip (`0.85`, HipSTR/GangSTR).
     pub stutter_geom_rho: f64,
     /// Geometric continuation `1 - rho` (`0.15`); a separate field so the default is exact.
@@ -416,7 +419,7 @@ impl ShortModelParams {
     }
 
     /// Fields that are probabilities or purities, by name.
-    fn probabilities(&self) -> [(&'static str, f64); 40] {
+    fn probabilities(&self) -> [(&'static str, f64); 41] {
         [
             ("boundary_probe_max_err", self.boundary_probe_max_err),
             (
@@ -440,6 +443,10 @@ impl ShortModelParams {
                 self.stutter_contraction_weight,
             ),
             ("stutter_expansion_weight", self.stutter_expansion_weight),
+            (
+                "stutter_expansion_share_pcr_free",
+                self.stutter_expansion_share_pcr_free,
+            ),
             ("stutter_geom_rho", self.stutter_geom_rho),
             ("stutter_geom_continue", self.stutter_geom_continue),
             ("median_max_below_mass", self.median_max_below_mass),
