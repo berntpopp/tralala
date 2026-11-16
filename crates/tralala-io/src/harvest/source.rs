@@ -3,6 +3,8 @@
 use rayon::prelude::*;
 use rustc_hash::FxHashSet;
 
+use tralala_core::genotype::sink_gate::RescueGuardParams;
+
 use crate::bam::{BamHeader, BamIndexedReader, BamRecord};
 use crate::bgzf::VirtualOffset;
 use crate::error::IoError;
@@ -21,6 +23,16 @@ pub(crate) trait IndexedAlignments {
         F: FnMut(&BamRecord) -> Result<(), IoError>;
     /// Per-contig index read counts for sex inference; `None` when the index has none.
     fn index_sex_counts(&self) -> Option<SexIndexCounts>;
+    /// Records the index puts in `[start0, end)` of `ref_id`, from its compressed byte span
+    /// (no decoding); `None` when unknown.
+    fn estimate_records(
+        &self,
+        _ref_id: usize,
+        _iv: (u64, u64),
+        _p: &RescueGuardParams,
+    ) -> Option<f64> {
+        None
+    }
 }
 
 impl IndexedAlignments for BamIndexedReader {
@@ -42,6 +54,20 @@ impl IndexedAlignments for BamIndexedReader {
     }
     fn index_sex_counts(&self) -> Option<SexIndexCounts> {
         Some(sex_index_counts(self.header(), self.index()))
+    }
+    /// The compressed span of the chunks a fetch of `iv` would read.
+    fn estimate_records(
+        &self,
+        ref_id: usize,
+        iv: (u64, u64),
+        p: &RescueGuardParams,
+    ) -> Option<f64> {
+        let chunks = self.index().query_intervals(ref_id, &[iv]);
+        let bytes: u64 = chunks
+            .iter()
+            .map(|(b, e)| e.block_offset().saturating_sub(b.block_offset()))
+            .sum();
+        Some(tralala_core::num::u64_to_f64(bytes) / p.bam_bytes_per_record)
     }
 }
 
@@ -65,6 +91,14 @@ impl IndexedAlignments for crate::cram::CramIndexedReader {
     }
     fn index_sex_counts(&self) -> Option<SexIndexCounts> {
         None
+    }
+    fn estimate_records(
+        &self,
+        ref_id: usize,
+        iv: (u64, u64),
+        p: &RescueGuardParams,
+    ) -> Option<f64> {
+        Some(self.estimate_bytes(ref_id, iv) / p.cram_bytes_per_record)
     }
 }
 

@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use tralala_core::catalog::{CompiledSegment, LocusSpec};
+use tralala_core::genotype::sink_gate::RescueGuardParams;
 use tralala_core::genotype::{GlobalIrrPool, RawReadRecord};
 use tralala_core::num::usize_to_f64;
 use tralala_core::seq::{canonical_motif, for_each_canonical_kmer, revcomp_bytes};
@@ -347,6 +348,8 @@ struct WantedTarget {
     loc_idx: usize,
     want_bit: u16,
     near_boundary: bool,
+    /// Contig and start of the mate window planned for it, if any.
+    window: Option<(usize, u64)>,
 }
 
 #[derive(Default)]
@@ -416,6 +419,10 @@ fn collect_locus_missing_mates(
         // MAPQ 0 while its mate, carrying the long allele, is parked off-locus. Only confident
         // anchors feed the IRR capture-efficiency estimate; the classifier gates IRR anchors itself.
         let near_boundary = r.mapq >= 10 && r.end0 >= near_beg && r.pos0 <= near_end;
+        let window = usize::try_from(r.next_ref_id)
+            .ok()
+            .filter(|&m_ref| m_ref < num_refs)
+            .zip(u64::try_from(r.next_pos0).ok());
         plan.wanted_by_qname
             .entry(r.qname.clone())
             .or_default()
@@ -423,14 +430,11 @@ fn collect_locus_missing_mates(
                 loc_idx,
                 want_bit,
                 near_boundary,
+                window: window
+                    .map(|(m_ref, m_pos)| (m_ref, m_pos.saturating_sub(SINK_WINDOW_PAD_BP))),
             });
-        if near_boundary {
-            plan.expected_irr_mates += 1;
-        }
-        if let Ok(m_ref) = usize::try_from(r.next_ref_id)
-            && m_ref < num_refs
-            && let Ok(m_pos) = u64::try_from(r.next_pos0)
-        {
+        plan.expected_irr_mates += usize::from(near_boundary);
+        if let Some((m_ref, m_pos)) = window {
             plan.sink_intervals.entry(m_ref).or_default().push((
                 m_pos.saturating_sub(SINK_WINDOW_PAD_BP),
                 m_pos.saturating_add(SINK_WINDOW_PAD_BP),
@@ -612,7 +616,7 @@ pub(crate) fn rescue_mates_and_harvest_sinks<R: IndexedAlignments + Send>(
     readers: (&mut R, &(impl Fn() -> Result<R, IoError> + Sync), usize),
     loci: &[LocusSpec],
     locus_reads: &mut [Vec<RawReadRecord>],
-    (sinks, max_rescue_windows, window_bp): (&[SinkTract], usize, u64),
+    (sinks, max_rescue_windows, window_bp, guard): (&[SinkTract], usize, u64, RescueGuardParams),
 ) -> Result<GlobalIrrPool, IoError> {
     let (reader, open_sibling, max_readers) = readers;
     let num_refs = reader.header().contigs().len();
@@ -621,10 +625,8 @@ pub(crate) fn rescue_mates_and_harvest_sinks<R: IndexedAlignments + Send>(
     let planned = |p: &RescuePlan| p.sink_intervals.values().map(Vec::len).sum::<usize>();
     let rescue_windows = planned(&plan);
     add_reference_sinks(&mut plan, sinks, &motif_table, reader.header());
+    rescue_guard::guard_plan(&mut plan, &guard, &*reader, rescue_windows);
     tralala_core::phase::mark("rescue plan");
-    io_stats::add_intervals(IoSource::MateRescue, rescue_windows);
-    io_stats::add_intervals(IoSource::Sink, planned(&plan) - rescue_windows);
-    io_stats::set_source(IoSource::Sink);
     let mut state = SinkSweepState {
         motif_table: &motif_table,
         rescued_keys: FxHashSet::default(),
@@ -681,6 +683,11 @@ pub(crate) fn rescue_mates_and_harvest_sinks<R: IndexedAlignments + Send>(
         capture_efficiency,
     })
 }
+
+#[path = "rescue_guard.rs"]
+mod rescue_guard;
+#[cfg(test)]
+use rescue_guard::apply_rescue_guard;
 
 #[cfg(test)]
 #[path = "sink_tests.rs"]
