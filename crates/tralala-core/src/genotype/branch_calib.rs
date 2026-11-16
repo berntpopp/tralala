@@ -11,7 +11,7 @@ const MIN_CALIB_READS: usize = 2;
 
 /// Sets branch `b_idx`'s `bp_offset`: read-calibrated on mixed unit lengths, else the
 /// reference's part unit on the reference branch (`b_idx == 0`, primary motif length) when it
-/// has no fixed or uncounted bp and long units; other branches keep `0`.
+/// has no fixed or uncounted bp and units within the knobs' range; other branches keep `0`.
 pub(crate) fn calibrate_branch_offset(
     branch: &mut ActiveBranch,
     (b_idx, mixed): (usize, bool),
@@ -21,7 +21,7 @@ pub(crate) fn calibrate_branch_offset(
         calibrate_mixed_unit_branch(branch, b_idx, frags);
     } else if b_idx == 0
         && branch.unit_bp == locus.primary_motif_len
-        && branch.unit_bp >= p.ref_offset_min_unit_bp
+        && (p.ref_offset_min_unit_bp..=p.ref_offset_max_unit_bp).contains(&branch.unit_bp)
         && branch.uncounted_bp == 0
         && branch.counted_fixed_bp == 0
     {
