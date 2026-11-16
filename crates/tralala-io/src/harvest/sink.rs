@@ -587,6 +587,7 @@ pub(crate) fn rescue_mates_and_harvest_sinks<R: IndexedAlignments + Send>(
     let mut plan = build_rescue_plan(loci, locus_reads, (num_refs, max_rescue_windows));
     let motif_table = compile_catalog_motif_table(loci);
     add_reference_sinks(&mut plan, sinks, &motif_table, reader.header());
+    tralala_core::phase::mark("rescue plan");
     let mut state = SinkSweepState {
         motif_table: &motif_table,
         rescued_keys: FxHashSet::default(),
@@ -602,6 +603,7 @@ pub(crate) fn rescue_mates_and_harvest_sinks<R: IndexedAlignments + Send>(
         &mut state,
         locus_reads,
     )?;
+    tralala_core::phase::mark("sink sweep");
 
     // Unconditional: aligners leave pure in-repeat pairs unmapped with no anchor pointing at them.
     if !motif_table.is_empty() {
@@ -620,6 +622,7 @@ pub(crate) fn rescue_mates_and_harvest_sinks<R: IndexedAlignments + Send>(
         state.ingest_batch(&batch, &plan, locus_reads);
     }
 
+    tralala_core::phase::mark("unplaced tail");
     let counts_by_motif = state.irr_tracker.into_counts(|_| false);
 
     let denom_mates = plan
