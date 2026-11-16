@@ -183,22 +183,32 @@ fn flank_pileup_bench() {
     );
 }
 
-/// ONT-like spanning reads: each read draws a haplotype from `alleles`, then slips one unit
-/// (two thirds expansions) with chance `slip`.
-fn ont_like_obs(n: usize, alleles: [u32; 2], slip: f64, seed: u64) -> Vec<SpanningLongObs> {
+/// ONT-like spanning reads: each read draws a haplotype from `alleles`, then slips one unit:
+/// a contraction with chance `minus`, an expansion with chance `plus`.
+fn slip_obs(
+    n: usize,
+    alleles: [u32; 2],
+    (minus, plus): (f64, f64),
+    seed: u64,
+) -> Vec<SpanningLongObs> {
     let mut rng = RngStream::new(seed, "tralala-caller/1\0");
     (0..n)
         .map(|i| {
             let mut o = empty_obs(i);
             let u = alleles[usize::from(rng.unit_f64() < 0.5)];
             o.decomp.repcn = match rng.unit_f64() {
-                x if x < slip / 3.0 => u - 1,
-                x if x < slip => u + 1,
+                x if x < minus => u - 1,
+                x if x < minus + plus => u + 1,
                 _ => u,
             };
             o
         })
         .collect()
+}
+
+/// [`slip_obs`] with `slip` split one third contractions, two thirds expansions.
+fn ont_like_obs(n: usize, alleles: [u32; 2], slip: f64, seed: u64) -> Vec<SpanningLongObs> {
+    slip_obs(n, alleles, (slip / 3.0, slip * 2.0 / 3.0), seed)
 }
 
 /// Medians of the two phased clusters, or `None` when the reads stay homozygous.
@@ -243,5 +253,18 @@ fn ont_homozygous_stutter_stays_homozygous() {
             None,
             "n={n} slip={slip} seed={seed}"
         );
+    }
+}
+
+/// One-way +1 stutter at 25 % of the reads: a sample that lands near 50/50 is a balanced 1-unit
+/// het by the reads alone, so a few false hets are expected (measured 2, 1, 1 of 50 at 20, 30
+/// and 40 reads; 30 % stutter gives 7/4/3, 35 % 15/13/15). Bound: at most 3 of 50 per depth.
+#[test]
+fn ont_one_way_stutter_false_het_rate_is_bounded() {
+    for n in [20, 30, 40] {
+        let false_hets = (0..50)
+            .filter(|&seed| ont_split_medians(&slip_obs(n, [17, 17], (0.0, 0.25), seed)).is_some())
+            .count();
+        assert!(false_hets <= 3, "n={n}: {false_hets}/50 false hets");
     }
 }
