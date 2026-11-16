@@ -89,6 +89,7 @@ impl Default for ShortModelParams {
             unmapped_mapq: 40,
             spanning_mixed_unit_slack_bp: 6,
             ref_offset_min_unit_bp: 12,
+            ref_offset_max_unit_bp: 30,
             mate_anchor_slack_bp: 12,
             partial_trim_max_bp: 10,
             partial_min_tail_bp: 4,
