@@ -20,8 +20,8 @@ use crate::genotype::short_grid::{
 };
 use crate::genotype::short_rates::{
     anchored_irr_point_rate, enclosing_point_rate, far_flank_bounds_above,
-    flanking_partial_point_rate, frd_background_rate, integrated_local_rate, spanning_point_rate,
-    stutter_weight,
+    flanking_partial_point_rate, frd_background_rate, grid_count, integrated_local_rate,
+    spanning_point_rate, stutter_weight,
 };
 use crate::genotype::types::{AssayMode, LocusCall, LocusJob, sort_coupled_alleles};
 use crate::num::{f64_to_u32_clamped, ln_neg_binomial_pmf, u32_to_f64, usize_to_f64};
@@ -97,8 +97,10 @@ fn point_frag_rates(
     let mut frag_rates = Vec::with_capacity(frags.local_count());
     for e in &frags.enclosing {
         // A voting read's stutter is the per-segment product: replace the total's, not add to it.
-        let total =
-            |(o, _): (u32, f64)| stutter_weight(o, c, branch.min_counted_units, profile.pcr, p);
+        let total = |(o, _): (u32, f64)| {
+            let o = grid_count(e, o, branch);
+            stutter_weight(o, c, branch.min_counted_units, profile.pcr, p)
+        };
         let f = seg
             .and_then(|s| enclosing_factor(e, (b_idx, s), &stutter, p))
             .zip(e.branch_decomps.get(b_idx).copied().flatten())
