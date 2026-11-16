@@ -111,6 +111,27 @@ fn call_bodies_at(
     bodies: (&[u8], &[u8]),
     seed: u64,
 ) -> Result<Vec<(u32, u32)>, Box<dyn std::error::Error>> {
+    let mut haps = Vec::new();
+    for r in 0..reps {
+        for (h, body) in [("h1", bodies.0), ("h2", bodies.1)] {
+            let tag = if r == 0 {
+                h.to_owned()
+            } else {
+                format!("{h}r{r}")
+            };
+            haps.push((tag, body));
+        }
+    }
+    call_tiles_at((info, ref_body, err), &haps, seed)
+}
+
+/// Called `(repcn, len_bp)` of one read pool: each `(tag, body)` tiled once, so a body's share
+/// of the tiles is its share of the reads.
+fn call_tiles_at(
+    (info, ref_body, err): (&str, &[u8], u64),
+    haps: &[(String, &[u8])],
+    seed: u64,
+) -> Result<Vec<(u32, u32)>, Box<dyn std::error::Error>> {
     let end = FLANK + ref_body.len();
     let bed = format!("chr8\t{FLANK}\t{end}\t{info}\n");
     let mut locus = parse_trgt_catalog(&bed)?.remove(0);
@@ -122,16 +143,9 @@ fn call_bodies_at(
     let ref_ctx = LocusRefContext::from_window(&locus, 0, &window)?;
     let mut rr = RngStream::new(seed, "MIX_READS");
     let mut reads = Vec::new();
-    for r in 0..reps {
-        for (h, body) in [("h1", bodies.0), ("h2", bodies.1)] {
-            let tag = if r == 0 {
-                h.to_owned()
-            } else {
-                format!("{h}r{r}")
-            };
-            let flanks = (left.as_slice(), right.as_slice());
-            reads.extend(tile(flanks, body, (ref_body.len(), err), &tag, &mut rr));
-        }
+    for (tag, body) in haps {
+        let flanks = (left.as_slice(), right.as_slice());
+        reads.extend(tile(flanks, body, (ref_body.len(), err), tag, &mut rr));
     }
     let c = genotype_locus(&locus, &ref_ctx, &reads, &GenotypeConfig::default(), None);
     Ok(c.alleles.iter().map(|a| (a.repcn, a.allele_bp)).collect())
@@ -233,5 +247,76 @@ fn mixed_unit_equal_count_alleles_ten_bp_apart_stay_het() -> TestResult {
         .filter(|g| g[0].0.abs_diff(89) > 1 || g[1].0.abs_diff(99) > 1 || g[0].1 != g[1].1)
         .collect();
     assert!(bad.is_empty(), "equal-count alleles: {bad:?}");
+    Ok(())
+}
+
+/// RAI1 bodies of 98 bp (the reference) and 89 bp, each a homozygote. The 1-D grid called them
+/// 20/93 + 21/98 and 20/85 + 21/89: a false het on a mixed-unit locus.
+#[test]
+fn mixed_unit_homozygotes_stay_homozygous() -> TestResult {
+    let a: &[u8] = b"TTTTATTTTATTATTTTATATTTTATTTTATTTTATTTTATTATTTTATTTTATTTTATTTTATTTTATTATTTTATTTTATTATTTTA";
+    let mut bad = Vec::new();
+    for h in [RAI1_REF, a] {
+        let want = u32::try_from(h.len())?;
+        for g in rai1_calls((h, h), 8)? {
+            if g[0].0.abs_diff(want) > 1 || g[1].0.abs_diff(want) > 1 || g[0].1 != g[1].1 {
+                bad.push((want, g));
+            }
+        }
+    }
+    assert!(bad.is_empty(), "false het: {bad:?}");
+    Ok(())
+}
+
+const RAI1_99: &[u8] = b"TTTTATTTTATTTTATTTTATTTTATTTTATTTTATTTTATTATTTTATTTTATTTTATTTTATTATTTTATTATTTTATTTTATTTTATTTTATTTTA";
+
+/// Sorted called `(allele_bp, repcn)` per seed of the RAI1 99 bp homozygote whose reads come
+/// `n_main` tiles from the true body and one tile from each `noise` body.
+fn rai1_hom_with_noise(
+    n_main: usize,
+    noise: &[&[u8]],
+) -> Result<Calls, Box<dyn std::error::Error>> {
+    let mut haps: Vec<(String, &[u8])> = (0..n_main).map(|i| (format!("m{i}"), RAI1_99)).collect();
+    haps.extend(noise.iter().enumerate().map(|(i, &b)| (format!("n{i}"), b)));
+    let mut out = Vec::new();
+    for seed in [3_u64, 17, 41, 77] {
+        let mut got: Vec<(u32, u32)> = call_tiles_at((RAI1, RAI1_REF, 8), &haps, seed)?
+            .into_iter()
+            .map(|(c, bp)| (bp, c))
+            .collect();
+        got.sort_unstable();
+        out.push(got);
+    }
+    Ok(out)
+}
+
+/// Every seed's call is the 99 bp homozygote at one count.
+fn all_hom_99(calls: &Calls) -> bool {
+    calls
+        .iter()
+        .all(|g| g.len() == 2 && g[0].0 == 99 && g[1].0 == 99 && g[0].1 == g[1].1)
+}
+
+/// T6: 5 % of reads carry a 1 bp homopolymer indel (`TTTTA` → `TTTA` / `TTTTTA`). Clusters
+/// merge reads within 1 bp, so the jitter must not buy a 98/99 (or 99/100) split.
+#[test]
+fn mixed_unit_hom_with_one_bp_indel_reads_stays_hom() -> TestResult {
+    let del = [&RAI1_99[..21], &RAI1_99[22..]].concat();
+    let ins = [&RAI1_99[..21], b"T", &RAI1_99[21..]].concat();
+    for noise in [del, ins] {
+        let calls = rai1_hom_with_noise(19, &[&noise])?;
+        assert!(all_hom_99(&calls), "1 bp indel split: {calls:?}");
+    }
+    Ok(())
+}
+
+/// T4: PCR-level stutter, 10 % of reads one unit off (a `TTTTA` lost, a `TA` gained): no
+/// false het.
+#[test]
+fn mixed_unit_hom_with_pcr_stutter_reads_stays_hom() -> TestResult {
+    let minus = [&RAI1_99[..20], &RAI1_99[25..]].concat();
+    let plus = [&RAI1_99[..40], b"TA", &RAI1_99[40..]].concat();
+    let calls = rai1_hom_with_noise(18, &[&minus, &plus])?;
+    assert!(all_hom_99(&calls), "stutter het: {calls:?}");
     Ok(())
 }
