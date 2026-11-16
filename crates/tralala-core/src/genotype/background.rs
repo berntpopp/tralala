@@ -1,21 +1,32 @@
 //! Background read pairs far from a short-read locus, skipped before flank anchoring.
 
+use std::cmp::Reverse;
+use std::collections::BTreeMap;
+
 use crate::catalog::LocusSpec;
 use crate::genotype::fragment_anchor::best_irr_motif_purity_with_kmers;
 use crate::genotype::params::ShortModelParams;
 use crate::genotype::types::{LocusRefContext, RawReadRecord};
 use crate::genotype::unit_kmers::UnitKmers;
 
-/// Contig id of the first mapped read overlapping the locus, if any.
+/// Most common contig id among mapped reads overlapping the locus (ties: smallest id), if any.
+/// A majority, not the first read: a rescued mate on another contig at these coordinates may lead.
 pub(crate) fn locus_contig(reads: &[RawReadRecord], locus: &LocusSpec) -> Option<i32> {
     let (start, end) = (
         i64::try_from(locus.start0).ok()?,
         i64::try_from(locus.end).ok()?,
     );
-    reads
+    let mut counts: BTreeMap<i32, usize> = BTreeMap::new();
+    for r in reads
         .iter()
-        .find(|r| !r.is_unmapped() && r.pos0 < end && r.end0 > start)
-        .map(|r| r.ref_id)
+        .filter(|r| !r.is_unmapped() && r.pos0 < end && r.end0 > start)
+    {
+        *counts.entry(r.ref_id).or_default() += 1;
+    }
+    counts
+        .into_iter()
+        .max_by_key(|&(id, n)| (n, Reverse(id)))
+        .map(|(id, _)| id)
 }
 
 /// Both mates mapped on the locus contig and, padded by their full length (any soft clip), at
@@ -103,7 +114,7 @@ pub(crate) fn is_placed_elsewhere(
 
 #[cfg(test)]
 mod tests {
-    use super::{is_distant_background, is_placed_elsewhere};
+    use super::{is_distant_background, is_placed_elsewhere, locus_contig};
     use crate::catalog::parse_trgt_catalog;
     use crate::genotype::params::ShortModelParams;
     use crate::genotype::types::{LocusRefContext, RawReadRecord};
@@ -176,6 +187,29 @@ mod tests {
                 &ShortModelParams::default()
             ),
             "no contig"
+        );
+        Ok(())
+    }
+
+    /// An off-contig read at the locus coordinates listed first does not set the locus contig.
+    #[test]
+    fn locus_contig_is_the_majority_overlapping_contig() -> Result<(), String> {
+        let locus = parse_trgt_catalog("chr1\t5000\t5030\tID=T;MOTIFS=CAG;STRUC=(CAG)n\n")
+            .map_err(|e| e.to_string())?
+            .remove(0);
+        let seq = b"ACGT".repeat(25);
+        let on = |id| read(id, 4_990, &seq);
+        let reads = [on(7), on(2), read(7, 900, &seq), on(2), on(2)];
+        assert_eq!(locus_contig(&reads, &locus), Some(2));
+        assert_eq!(
+            locus_contig(&[on(7), on(2)], &locus),
+            Some(2),
+            "tie: smallest id"
+        );
+        assert_eq!(
+            locus_contig(&reads[2..3], &locus),
+            None,
+            "no overlapping read"
         );
         Ok(())
     }
