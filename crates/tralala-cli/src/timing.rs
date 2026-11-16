@@ -44,6 +44,17 @@ pub(crate) fn init() {
     tralala_core::phase::set_hook(mark);
 }
 
+/// Installs the core diagnostic-line hook when `TRL_DBG` is set.
+pub(crate) fn init_dbg() {
+    if std::env::var_os("TRL_DBG").is_some() {
+        tralala_core::phase::set_dbg_hook(dbg_line);
+    }
+}
+
+fn dbg_line(line: &str) {
+    let _ = writeln!(io::stderr().lock(), "tralala: dbg: {line}");
+}
+
 fn mark(phase: &'static str) {
     let Ok(mut last) = LAST.lock() else { return };
     let Some(prev) = *last else {
