@@ -1,5 +1,4 @@
 //! Tunable short-read model parameters (`GenotypeConfig::short_model`, CLI `--model-params`).
-//!
 //! Every default is the value the short-read genotyper was tuned with; JSON may override any
 //! subset of fields, and unknown keys are rejected. Pure numeric-safety clamps (`ln` floors,
 //! `exp` clamps, the GQ cap) and read/probe geometry stay in code.
@@ -34,10 +33,12 @@ pub struct ShortModelParams {
     pub seed_anchor_bp: usize,
     /// Units a placed short-read junction may move back into its anchor (`2`, `0` off; WS-3L).
     pub junction_refine_max_units: usize,
-    /// Local flank realigner (#53): `off` (default) or `shadow` (computed and logged, calls kept).
-    pub flank_realign: crate::genotype::flank_realign::FlankRealignMode,
-    /// Mean Phred below which a read gets the `*_low_qual` probe budgets (`12`: Q12 loses 4.8 %
-    /// of 64 bp, 12.9 % of 20 bp probes; Q10 31 %, 32 %; far below typical Q; `13` moved a call).
+    /// Local flank realigner (#53, see [`crate::genotype::flank_realign`]).
+    pub flank_realign: crate::genotype::flank_realign::FlankRealignParams,
+    /// Short-read mean Phred below which a read gets the `*_low_qual` probe budgets (`12`: at a
+    /// true Q12 the strict budgets lose 4.8 % of 64 bp flank and 12.9 % of 20 bp boundary probes,
+    /// at Q10 31 % and 32 %). Far below typical reported Q, so a run-wide few-Q miscalibration
+    /// does not move reads across it (`13` moved one q6 call).
     pub low_qual_mean_q: f64,
     /// [`Self::low_qual_mean_q`] for long reads (`20`), whose mean Q sits near the gate by design.
     pub long_low_qual_mean_q: f64,
@@ -401,7 +402,6 @@ pub struct ShortModelParams {
     pub mosaic_min_reads: u32,
     /// That per-fragment rate ratio (`10.0`).
     pub mosaic_read_min_ratio: f64,
-    // --- Sex inference ----------------------------------------------------------------------
     /// `--sex auto` index-count thresholds (the `"sex"` JSON section).
     pub sex: crate::catalog::SexInferenceParams,
 }

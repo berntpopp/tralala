@@ -95,7 +95,7 @@ pub(super) fn refine_junctions(
         let j = refine_right_junction(seq, r, right, geom);
         (rs, r_bp) = (Some(j), r_bp.saturating_sub(j - r));
     }
-    if p.flank_realign == FlankRealignMode::Shadow && (le, rs) != (state.0, state.1) {
+    if p.flank_realign.mode == FlankRealignMode::Shadow && (le, rs) != (state.0, state.1) {
         crate::phase::dbg(|| {
             let id = &locus.id;
             let key = String::from_utf8_lossy(&seq[..seq.len().min(24)]);

@@ -1,10 +1,18 @@
 //! Design-B fixtures T1-T7 (issue #53): the realigner's best count is the truth.
 
-use super::{LN_INS, best_count, count_profile, step_row};
+use super::{Band, LN_INS, best_count, count_profile, shadow_profile, step_row};
+use crate::genotype::fragment_anchor::ReadAnchorHit;
 use crate::rng::RngStream;
 use crate::seq::revcomp_bytes;
 
 const K: usize = 64;
+
+/// Every cell scored: the exact semi-global DP.
+const UNBANDED: Band = Band {
+    shift: 0,
+    tail_shift: None,
+    half: usize::MAX >> 2,
+};
 
 fn rng(label: &str) -> RngStream {
     RngStream::new(53, &format!("tralala-caller/1\0{label}"))
@@ -52,17 +60,31 @@ impl Locus {
     }
 
     fn profile(&self, read: &[u8]) -> Vec<f64> {
+        self.profile_q(read, &vec![30; read.len()])
+    }
+
+    fn profile_q(&self, read: &[u8], qual: &[u8]) -> Vec<f64> {
         let tpl = (
             &self.left[self.left.len() - K..],
             &self.unit[..],
             &self.right[..K],
         );
-        count_profile(
-            read,
-            &vec![30; read.len()],
-            tpl,
-            read.len().div_ceil(self.unit.len()) + 1,
-        )
+        let max_units = read.len().div_ceil(self.unit.len()) + 1;
+        count_profile((read, qual), tpl, (0, max_units), UNBANDED)
+    }
+
+    /// The shadow path: anchors at the true junctions (`None` drops one), banded, read-wide windows.
+    fn shadow_best(&self, read: &[u8], anchors: (Option<usize>, Option<usize>)) -> Option<usize> {
+        let hit = ReadAnchorHit {
+            seq_plus: read.to_vec(),
+            qual_plus: vec![30; read.len()],
+            left_end: anchors.0,
+            right_start: anchors.1,
+            left_anchor_bp: 20,
+            right_anchor_bp: 20,
+        };
+        let sp = shadow_profile(&hit, (&self.left, &self.right), &self.unit, (3, 8))?;
+        best_count(&sp.profile).map(|b| b + sp.lo_n)
     }
 }
 
@@ -210,33 +232,91 @@ fn t7_thread_and_order_invariance() {
     assert_eq!(serial, threaded);
 }
 
+/// Brute force: one full DP over the literal template `L · U^n · R` per count.
+fn full_dp(loc: &Locus, read: &[u8], qual: &[u8], n: usize) -> f64 {
+    let tpl = [
+        &loc.left[loc.left.len() - K..],
+        &loc.unit.repeat(n)[..],
+        &loc.right[..K],
+    ]
+    .concat();
+    let emis: Vec<_> = qual
+        .iter()
+        .map(|&q| crate::automaton::qual_emission_ln(q))
+        .collect();
+    let m = read.len();
+    let mut row: Vec<f64> = (0..=m)
+        .map(|j| LN_INS * f64::from(u32::try_from(j).unwrap_or(0)))
+        .collect();
+    let (mut cur, mut best) = (Vec::new(), row[m]);
+    for &b in &tpl {
+        step_row(&row, &mut cur, b, (read, &emis), (0, m));
+        std::mem::swap(&mut row, &mut cur);
+        best = best.max(row[m]);
+    }
+    best
+}
+
 #[test]
 fn t8_tail_decomposition_matches_full_dp_per_count() {
     let loc = Locus::new("t8", &b"A".repeat(12), b"GAA");
     let hap = loc.haplotype(&b"GAA".repeat(19));
     let mut r = rng("t8");
-    for lb in [0, 7, 30, 60] {
-        let read = with_errors(&mut r, &read_at(&hap, 200, lb));
-        let prof = loc.profile(&read);
-        let emis = vec![crate::automaton::qual_emission_ln(30); read.len()];
-        for (n, &got) in prof.iter().enumerate() {
-            let tpl = [
-                &loc.left[loc.left.len() - K..],
-                &loc.unit.repeat(n)[..],
-                &loc.right[..K],
-            ]
-            .concat();
-            let m = read.len();
-            let mut row: Vec<f64> = (0..=m)
-                .map(|j| LN_INS * f64::from(u32::try_from(j).unwrap_or(0)))
-                .collect();
-            let (mut cur, mut best) = (Vec::new(), row[m]);
-            for &b in &tpl {
-                step_row(&row, &mut cur, b, (&read, &emis));
-                std::mem::swap(&mut row, &mut cur);
-                best = best.max(row[m]);
-            }
-            assert!((got - best).abs() < 1e-9, "lb {lb} n {n}: {got} vs {best}");
+    let mut reads: Vec<(Vec<u8>, Vec<u8>)> = [0, 7, 30, 60]
+        .iter()
+        .map(|&lb| (with_errors(&mut r, &read_at(&hap, 200, lb)), vec![30; 150]))
+        .collect();
+    // Starts inside R (the start-inside path), and one read with varied qualities.
+    reads.push((hap[262..312].to_vec(), vec![30; 50]));
+    let varied: Vec<u8> = (0..150)
+        .map(|_| 2 + u8::try_from(r.below(39)).unwrap_or(0))
+        .collect();
+    reads.push((with_errors(&mut r, &read_at(&hap, 200, 20)), varied));
+    for (i, (read, qual)) in reads.iter().enumerate() {
+        for (n, &got) in loc.profile_q(read, qual).iter().enumerate() {
+            let want = full_dp(&loc, read, qual, n);
+            assert!((got - want).abs() < 1e-9, "read {i} n {n}: {got} vs {want}");
         }
+    }
+}
+
+#[test]
+fn t10_wide_flanks_on_near_repeat_sides() {
+    // 60-100 bp of GAA-like flank on both sides: a 64 bp window scores the overhang as repeat.
+    let mut loc = Locus::new(
+        "t10",
+        &[b"GAAGAAGCA".repeat(12), b"A".repeat(12)].concat(),
+        b"GAA",
+    );
+    loc.right.splice(0..0, b"GCAGAAGAA".repeat(12));
+    let k = 10;
+    let hap = loc.haplotype(&b"GAA".repeat(k));
+    for lb in [60, 80, 100] {
+        for rb in [60, 80, 100] {
+            let read = hap[200 - lb..200 + 3 * k + rb].to_vec();
+            let got = loc.shadow_best(&read, (Some(lb), Some(lb + 3 * k)));
+            assert_eq!(got, Some(k), "lb {lb} rb {rb}");
+        }
+    }
+}
+
+#[test]
+fn t11_banded_shadow_path_matches_truth() {
+    let loc = Locus::new("t4", &b"A".repeat(12), b"GAA");
+    for k in [8, 19, 33, 34] {
+        let hap = loc.haplotype(&b"GAA".repeat(k));
+        let lb = (150 - 3 * k).saturating_sub(20).clamp(15, 40);
+        let read = read_at(&hap, 200, lb);
+        assert_eq!(
+            loc.shadow_best(&read, (Some(lb), Some(lb + 3 * k))),
+            Some(k),
+            "both k {k}"
+        );
+        // Right anchor only: scored reversed, unbanded in count up to the censoring point.
+        assert_eq!(
+            loc.shadow_best(&read, (None, Some(lb + 3 * k))),
+            Some(k),
+            "right k {k}"
+        );
     }
 }
