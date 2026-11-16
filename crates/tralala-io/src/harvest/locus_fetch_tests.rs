@@ -317,6 +317,13 @@ fn density_fixture() -> (BamHeader, Vec<BamRecord>) {
     (header, recs)
 }
 
+/// The contig's pseudo-bin 37450 (`raw` holds all its blocks): byte span and record counts.
+fn add_pseudo_bin(bins: &mut BTreeMap<u32, Vec<(u64, u64)>>, raw: &[u8], n: usize) {
+    let first = bins.values().flatten().map(|c| c.0).min().unwrap();
+    let last = VirtualOffset::new(raw.len() as u64, 0).raw();
+    bins.insert(37_450, vec![(first, last), (n as u64, 0)]);
+}
+
 /// Writes sorted one-contig `recs` as `BAM` blocks of `per_block` records plus a `BAI` binned
 /// per record with a linear index, as `samtools index` lays it out; returns the `BAM` path.
 fn write_binned_bam(dir: &Path, header: &BamHeader, recs: &[BamRecord]) -> std::path::PathBuf {
@@ -358,6 +365,7 @@ fn write_binned_bam(dir: &Path, header: &BamHeader, recs: &[BamRecord]) -> std::
             }
         }
     }
+    add_pseudo_bin(&mut bins, &raw, recs.len());
     raw.extend_from_slice(&BGZF_EOF_BLOCK);
     let mut bai = b"BAI\x01".to_vec();
     bai.extend_from_slice(&1_i32.to_le_bytes());
@@ -383,6 +391,7 @@ fn write_binned_bam(dir: &Path, header: &BamHeader, recs: &[BamRecord]) -> std::
 #[test]
 fn bam_estimate_records_tracks_density_and_counts_same_block_chunks() {
     use tralala_core::genotype::sink_gate::RescueGuardParams;
+    use tralala_core::num::usize_to_f64;
     let (header, recs) = density_fixture();
     let dir = std::env::temp_dir().join(format!("tralala_estimate_{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
@@ -400,4 +409,16 @@ fn bam_estimate_records_tracks_density_and_counts_same_block_chunks() {
     let (dense, sparse) = (est(dense_iv), est(sparse_iv));
     assert!(sparse > 0.0, "{sparse}");
     assert!(dense > 100.0 * sparse, "{dense} {sparse}");
+    // Per-file bytes per record from the index (the config value is only a fallback), and only
+    // the window's share of its 16 kb tiles: near the records overlapping it, not the tiles'.
+    let p = reader.calibrated_guard(&RescueGuardParams {
+        bam_bytes_per_record: 1e6,
+        ..p
+    });
+    let dense = reader.estimate_records(0, dense_iv, &p).unwrap();
+    let truth = usize_to_f64(truth(dense_iv));
+    assert!(
+        (0.5 * truth..2.0 * truth).contains(&dense),
+        "{dense} vs {truth}"
+    );
 }

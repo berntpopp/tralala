@@ -477,7 +477,7 @@ fn rescue_guard_drops_dense_mate_windows_and_keeps_sink_parts() {
     assert!(!plan.wanted_by_qname.contains_key(b"dense".as_slice()));
     assert!(plan.wanted_by_qname.contains_key(b"norm".as_slice()));
     assert!(plan.wanted_by_qname.contains_key(b"sinkm".as_slice()));
-    assert_eq!(plan.expected_irr_mates, 2);
+    assert_eq!((plan.expected_irr_mates, plan.dropped_near_mates), (3, 1));
 }
 
 #[test]
@@ -501,6 +501,31 @@ fn rescue_guard_keeps_dense_windows_with_enough_mates() {
     let dropped = apply_rescue_guard(&mut plan, &guard_on(), |_, _| Some(1e7));
     assert_eq!(dropped, []);
     assert_eq!(plan.wanted_by_qname.len(), 600);
+}
+
+/// A satellite window with `keep_min_mates` wanted mates is never dropped, however dense.
+#[test]
+fn rescue_guard_never_drops_windows_with_keep_min_mates() {
+    let cat = "chr1\t1000\t1030\tID=T;MOTIFS=CAG;STRUC=(CAG)n\n";
+    let loci = tralala_core::catalog::parse_trgt_catalog(cat).unwrap();
+    let dropped_with = |n: i64| {
+        let bag: Vec<RawReadRecord> = (0..n)
+            .map(|i| RawReadRecord {
+                qname: format!("s{i}").into_bytes(),
+                flag: 0x41,
+                mapq: 60,
+                pos0: 900,
+                end0: 1_050,
+                next_ref_id: 1,
+                next_pos0: 50_000 + i,
+                ..RawReadRecord::default()
+            })
+            .collect();
+        let mut plan = build_rescue_plan(&loci, &[bag], (2, usize::MAX));
+        apply_rescue_guard(&mut plan, &guard_on(), |_, _| Some(1e12)).len()
+    };
+    assert_eq!(guard_on().keep_min_mates, 50);
+    assert_eq!((dropped_with(49), dropped_with(50)), (1, 0));
 }
 
 #[test]
@@ -584,4 +609,53 @@ fn irr_from_rescue_off_counts_only_reads_in_sink_tracts() {
     let (near, near_reads) = run(&cag_sinks(49_990), false);
     assert_eq!(near, legacy);
     assert_eq!(near_reads, rescued);
+}
+
+/// [`placed_fixture`] plus 40 near-boundary anchors whose mates are never found, so capture
+/// efficiency sits below 1; `pure_dense` makes every mate on contig 3 a pure `CAG` read.
+fn eta_fixture(pure_dense: bool) -> (Vec<Vec<RawReadRecord>>, PlacedReader) {
+    let (mut anchors, mut reader) = placed_fixture();
+    let a0 = anchors[0][0].clone();
+    let lost = (0..40).map(|i| RawReadRecord {
+        qname: format!("lost{i}").into_bytes(),
+        next_ref_id: 1,
+        ..a0.clone()
+    });
+    anchors[0].extend(lost);
+    if pure_dense && let Some(recs) = reader.by_ref.get_mut(&3) {
+        for r in recs.iter_mut().filter(|r| r.qname.starts_with(b"a")) {
+            r.seq = b"CAG".repeat(50);
+        }
+    }
+    (anchors, reader)
+}
+
+fn capture_efficiency_with(pure_dense: bool, guard: RescueGuardParams) -> f64 {
+    let cat = "c0\t1000\t1030\tID=A;MOTIFS=CAG;STRUC=(CAG)n\n";
+    let loci = tralala_core::catalog::parse_trgt_catalog(cat).unwrap();
+    let (mut reads, mut reader) = eta_fixture(pure_dense);
+    reader.dense_ref = Some(3);
+    let open = || -> Result<PlacedReader, IoError> { Err(IoError::MissingContig(String::new())) };
+    rescue_mates_and_harvest_sinks(
+        (&mut reader, &open, 1),
+        &loci,
+        &mut reads,
+        (&[][..], usize::MAX, u64::MAX, gate(guard, true)),
+    )
+    .unwrap()
+    .capture_efficiency
+}
+
+/// A dropped window's mates are mapped there, so they would have been found: dropping them
+/// must not lower capture efficiency (which would inflate every long allele).
+#[test]
+fn rescue_guard_drop_never_lowers_capture_efficiency() {
+    let off = capture_efficiency_with(true, RescueGuardParams::DEFAULT);
+    assert!(off < 0.95, "{off}");
+    let on = capture_efficiency_with(true, guard_on());
+    assert!((on - off).abs() < 1e-12, "IRR mates dropped: {on} vs {off}");
+    // Mixed IRR and plain mates dropped: efficiency may only rise.
+    let off = capture_efficiency_with(false, RescueGuardParams::DEFAULT);
+    let on = capture_efficiency_with(false, guard_on());
+    assert!(on >= off - 1e-12, "{on} vs {off}");
 }

@@ -206,13 +206,15 @@ fn genotype_dataset_parallel(
     pool.install(|| genotype_batch_with_irr_deconv(&inputs, cfg, &ds.global_irr_pool))
 }
 
-/// With `TRL_DBG` set: one stderr line per pooled motif with its pure-pair count, then one per
+/// With `TRL_DBG` set: the capture efficiency, one stderr line per pooled motif with its pure-pair count, then one per
 /// `BAM` I/O source with its fetch and read counters.
 fn debug_irr_pool(ds: &HarvestedDataset) {
     if std::env::var_os("TRL_DBG").is_none() {
         return;
     }
     let mut err = io::stderr().lock();
+    let eta = ds.global_irr_pool.capture_efficiency;
+    let _ = writeln!(err, "tralala: dbg: irr_pool capture_efficiency={eta:.6}");
     for (motif, pairs) in &ds.global_irr_pool.counts_by_motif {
         let _ = writeln!(
             err,
