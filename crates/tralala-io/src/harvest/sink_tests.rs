@@ -207,7 +207,7 @@ fn unplaced_sweep_is_thread_count_invariant() {
     let mut hdr = Vec::new();
     crate::bam::encode_bam_header(&mut hdr, "@HD\tVN:1.6\n", &contigs).unwrap();
     let unplaced = unplaced_tail();
-    let run = |threads: usize| {
+    let run = |threads: usize, from_rescue: bool| {
         let mut reader = UnplacedReader {
             header: crate::bam::BamHeader::read_from(&mut hdr.as_slice()).unwrap(),
             unplaced: unplaced.clone(),
@@ -217,7 +217,8 @@ fn unplaced_sweep_is_thread_count_invariant() {
             .num_threads(threads)
             .build()
             .unwrap();
-        let sinks = (&[][..], usize::MAX, u64::MAX, SinkGateParams::DEFAULT);
+        let g = gate(RescueGuardParams::DEFAULT, from_rescue);
+        let sinks = (&[][..], usize::MAX, u64::MAX, g);
         let open =
             || -> Result<UnplacedReader, IoError> { Err(IoError::MissingContig(String::new())) };
         pool.install(|| {
@@ -230,15 +231,17 @@ fn unplaced_sweep_is_thread_count_invariant() {
         })
         .unwrap()
     };
-    let one = run(1);
+    let one = run(1, true);
     let pairs: u32 = one.counts_by_motif.values().sum();
     assert!(
         pairs > 1_000 && one.counts_by_motif.len() == 2,
         "{:?}",
         one.counts_by_motif
     );
-    assert_eq!(one, run(4));
-    assert_eq!(one, run(7));
+    assert_eq!(one, run(4, true));
+    assert_eq!(one, run(7, true));
+    // Unplaced pure pairs do not depend on the catalogue: they still count with the pool local.
+    assert_eq!(one, run(1, false));
 }
 
 #[test]
