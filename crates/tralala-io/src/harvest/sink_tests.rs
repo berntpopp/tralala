@@ -146,8 +146,8 @@ impl crate::harvest::source::IndexedAlignments for UnplacedReader {
         self.unplaced.iter().try_for_each(&mut on_record)?;
         Ok(u64::try_from(self.unplaced.len()).unwrap_or(0))
     }
-    fn index_sex(&self) -> (tralala_core::catalog::Karyotype, bool) {
-        (tralala_core::catalog::Karyotype::Xx, true)
+    fn index_sex_counts(&self) -> Option<crate::harvest::SexIndexCounts> {
+        None
     }
 }
 
