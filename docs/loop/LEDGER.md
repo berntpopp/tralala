@@ -700,3 +700,14 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
   - Stage 2 "on" (ws-3m2-on 4b0d0a3): HG002 false hets 127 → 110, exact 35 → 52, controls 164/164. But SCA3_ATXN3 regresses 34 → 33: the impure CTG tail is absorbed as a gap.
   - WS-3M3 is building a reference-consistency guard that skips loci where the realigner miscounts the reference.
 - Open: WS-3N (FGF14/EIF4A3/ATXN10 instability); WS-3M3 guard; the R51 rung and rw2k results; the sg.sh sink measurement. Multi-unit realigner support is not done (ponytail note in the module).
+
+## 2026-11-16 (late): WS-3N merged; motif sink gate measured
+
+- WS-3N merged (44c12b4, fix 4f4c3e5, OUTPUT-CHANGING): the mate-merge self-shift alias check now allows the overlap's own mismatch count (`max(len/12, best_mism)`). This fixes SCA10's fake merge (11/20 → 20/27); no other gate cells changed. Independent review: Ship. On 20k random genuine 16–64 bp overlaps with 1–2 errors, 0 were rejected by either old or new code. `check.sh full` passes.
+  - FGF14 and EIF4A3 are information-limited: the posterior is flat along the sum on reseq2. They are already LowGQ/WideCI. Follow-up: a joint-posterior flat-split test, plus the RCPS C-unit misassignment in `best_irr_motif_purity_with_kmers`. A posterior-median attempt was reverted (net churn).
+- WS-5J sg.sh (sim job 31527162, one node, HG002 rw2k -t 8; CHM CRAM 200 loci):
+  - The motif gate changes 0 VCF body lines (HG002 a/b/c, CHM a/b).
+  - Tract records are only 1.5% of the 33 M records swept; 98.5% come from the 667 sink+rescue windows (widest 74 kb, 11,803 chunks). The gate removes 35% (HG002) and 70% (CHM) of tract records, which is ≤0.5% of the sweep, so no measurable speed gain. Wall time on the node varies by ±40 s.
+  - The CRAM io counters are not wired (`fetches=0`).
+  - Gate stays opt-in until the sim's expansion-set check (always vs motif) is done.
+- Next lever is the rescue-window set. WS-5K (ws-5k-winprof) adds a TRL_DBG per-window profile (purpose, cause, records decoded vs used) and a report on how windows are built.
