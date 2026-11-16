@@ -32,6 +32,8 @@ pub struct ShortModelParams {
     pub min_rescue_anchor_bp: usize,
     /// Exact unique flank seed that alone places a read-end junction (`12`).
     pub seed_anchor_bp: usize,
+    /// Units a placed short-read junction may move back into its anchor (`2`, `0` off; WS-3L).
+    pub junction_refine_max_units: usize,
     /// Short-read mean Phred below which a read gets the `*_low_qual` probe budgets (`12`: at a
     /// true Q12 the strict budgets lose 4.8 % of 64 bp flank and 12.9 % of 20 bp boundary probes,
     /// at Q10 31 % and 32 %). Far below typical reported Q, so a run-wide few-Q miscalibration
@@ -73,8 +75,7 @@ pub struct ShortModelParams {
     pub enclosing_len_slack_bp: u32,
     /// Smallest read length in bp used by the integrated local rate (`50`).
     pub min_model_read_len_bp: u32,
-    /// Floor on the `GC` ratio scaling anchored-`IRR` positions (`0.5`, #21.2): below it a longer
-    /// hidden allele would be cheaper.
+    /// `GC`-ratio floor scaling anchored-`IRR` positions (`0.5`, #21.2): below it longer alleles win.
     pub airr_min_gc_ratio: f64,
     // --- Stutter ----------------------------------------------------------------------------
     /// Per-unit slip probability for PCR-free libraries (`5e-4`).
@@ -155,9 +156,8 @@ pub struct ShortModelParams {
     pub pair_irr_min_purity_kmers: f64,
     /// Purity of the gap before an overflow flank hit (`0.78`, issue #17).
     pub overflow_gap_min_purity: f64,
-    /// Long-read repeat-like grammar-decomposition purity floor (`0.72`): it also passes that gap
-    /// (indel-dense reads shift the motif phase and fail the motif purity) and admits spanning
-    /// and censored long-read repeat slices.
+    /// Long-read repeat-like decomposition purity floor (`0.72`): also passes that gap (indel-dense
+    /// reads shift the motif phase, failing motif purity) and admits spanning/censored slices.
     pub overflow_gap_min_decomp_purity: f64,
     /// Offsets into a flank of the 64 bp probes tried when the adjacent probe misses a long read
     /// (`[64, 128, 192]`): an indel next to the repeat (FXN Alu) fails the adjacent one.
@@ -330,6 +330,8 @@ pub struct ShortModelParams {
     /// bound drops those bases as flank (`1.0`): TCF4's clipped `GGA` flank scores +4.9, while
     /// +0.1-0.3 noise trims pushed TBP bounds off whole units (46/70 -> 45/71).
     pub spanning_far_trim_min_llr: f64,
+    /// Peak far-flank ratio a spanning tail needs to place the repeat end (`5.0`; WS-3L).
+    pub spanning_far_min_llr: f64,
     /// Log-likelihood ratio by which a stretch at a repeat piece's end (next to a flank, a clip
     /// or the read end) must fit flank-composition sequence better than the edge motif before it
     /// stops counting as repeat (`12.0`, about three Q30 mismatches): a degenerate `GCN` unit
