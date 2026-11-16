@@ -32,9 +32,10 @@ impl Snap {
 /// Counters at the previous mark.
 static LAST: Mutex<Option<Snap>> = Mutex::new(None);
 
-/// Installs the phase hook when `TRL_TIMING` is set; otherwise every mark stays a no-op.
+/// Installs the phase hook when `TRL_TIMING` is set (not empty or `0`); otherwise every mark
+/// stays a no-op.
 pub(crate) fn init() {
-    if std::env::var_os("TRL_TIMING").is_none() {
+    if std::env::var_os("TRL_TIMING").is_none_or(|v| v.is_empty() || v == "0") {
         return;
     }
     if let Ok(mut last) = LAST.lock() {
