@@ -12,6 +12,8 @@ use tralala_core::seq::{canonical_motif, for_each_canonical_kmer, revcomp_bytes}
 use crate::bam::BamRecord;
 use crate::error::IoError;
 use crate::harvest::bam_convert::bam_record_to_raw;
+use crate::harvest::source::IndexedAlignments;
+use rayon::prelude::*;
 
 const SINK_WINDOW_PAD_BP: u64 = 1_000;
 const COALESCE_GAP_BP: u64 = 2_048;
@@ -24,6 +26,8 @@ pub(crate) const MAX_PENDING_MATES: usize = 262_144;
 const UNPLACED_BATCH: usize = 16_384;
 /// Base budget per unplaced batch, so long unaligned reads (HiFi/ONT tails) stay bounded in memory.
 const UNPLACED_BATCH_BASES: usize = 32 << 20;
+/// Sink contigs fetched per reader per window (memory bound only; output does not depend on it).
+const SINK_CONTIGS_PER_READER: usize = 4;
 
 /// Precompiled multi-unit / long-motif `VNTR` 12-mer set keyed to a locus canonical motif.
 #[derive(Debug, Clone)]
@@ -535,9 +539,47 @@ impl SinkSweepState<'_> {
     }
 }
 
-/// Executes dynamic mate-guided sink chasing and `EOF` unplaced `IRR` sweep on an indexed `BAM`.
-pub(crate) fn rescue_mates_and_harvest_sinks(
-    reader: &mut impl crate::harvest::source::IndexedAlignments,
+/// Fetches each sink contig's records, up to one reader per `rayon` worker (`reader` plus
+/// readers from `open_sibling`; one that fails to open just means fewer), and ingests them
+/// strictly in contig order, so output equals the serial sweep. Each window holds
+/// [`SINK_CONTIGS_PER_READER`] contigs per reader, bounding the records held at once.
+fn sweep_sink_contigs<R: IndexedAlignments + Send>(
+    (reader, open_sibling): (&mut R, &(impl Fn() -> Result<R, IoError> + Sync)),
+    plan: &RescuePlan,
+    state: &mut SinkSweepState<'_>,
+    locus_reads: &mut [Vec<RawReadRecord>],
+) -> Result<(), IoError> {
+    let jobs: Vec<(usize, Vec<(u64, u64)>)> = plan
+        .sink_intervals
+        .iter()
+        .map(|(&id, ivs)| (id, coalesce_genomic_intervals(ivs, COALESCE_GAP_BP)))
+        .filter(|(_, merged)| !merged.is_empty())
+        .collect();
+    let wanted = rayon::current_num_threads().min(jobs.len());
+    let mut siblings: Vec<R> = (1..wanted).map_while(|_| open_sibling().ok()).collect();
+    let mut pool: Vec<&mut R> = std::iter::once(reader).chain(&mut siblings).collect();
+    for window in jobs.chunks(pool.len() * SINK_CONTIGS_PER_READER) {
+        let shard = window.len().div_ceil(pool.len());
+        let fetched = pool
+            .par_iter_mut()
+            .zip(window.par_chunks(shard))
+            .map(|(r, part)| {
+                part.iter()
+                    .map(|(id, merged)| r.fetch_intervals_by_id(*id, merged))
+                    .collect::<Result<Vec<_>, IoError>>()
+            })
+            .collect::<Result<Vec<_>, IoError>>()?;
+        for records in fetched.iter().flatten() {
+            state.ingest_batch(records, plan, locus_reads);
+        }
+    }
+    Ok(())
+}
+
+/// Executes dynamic mate-guided sink chasing and `EOF` unplaced `IRR` sweep on an indexed `BAM`;
+/// `open_sibling` opens another reader of the same file for the concurrent sink fetch.
+pub(crate) fn rescue_mates_and_harvest_sinks<R: IndexedAlignments + Send>(
+    (reader, open_sibling): (&mut R, &(impl Fn() -> Result<R, IoError> + Sync)),
     loci: &[LocusSpec],
     locus_reads: &mut [Vec<RawReadRecord>],
     (sinks, max_rescue_windows): (&[SinkTract], usize),
@@ -554,14 +596,7 @@ pub(crate) fn rescue_mates_and_harvest_sinks(
         recovered_plain_mates: 0,
     };
 
-    for (ref_id, ivs) in &plan.sink_intervals {
-        let merged = coalesce_genomic_intervals(ivs, COALESCE_GAP_BP);
-        if merged.is_empty() {
-            continue;
-        }
-        let records = reader.fetch_intervals_by_id(*ref_id, &merged)?;
-        state.ingest_batch(&records, &plan, locus_reads);
-    }
+    sweep_sink_contigs((&mut *reader, open_sibling), &plan, &mut state, locus_reads)?;
 
     // Unconditional: aligners leave pure in-repeat pairs unmapped with no anchor pointing at them.
     if !motif_table.is_empty() {
