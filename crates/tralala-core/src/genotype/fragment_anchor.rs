@@ -49,12 +49,21 @@ impl Default for FlankRepeatMemo {
     }
 }
 
+impl FlankRepeatMemo {
+    /// The [`UnitKmers`] of `locus` (`None` unless multi/long-unit), built on first use.
+    pub(crate) fn unit_kmers(&self, locus: &LocusSpec) -> Option<&UnitKmers> {
+        self.2
+            .get_or_init(|| {
+                locus_has_multi_or_long_units(locus).then(|| UnitKmers::from_locus(locus))
+            })
+            .as_ref()
+    }
+}
+
 /// [`best_irr_motif_purity`] with the locus [`UnitKmers`] memoized in `memo`.
 fn memo_irr_motif_purity(seq: &[u8], (locus, p, memo, _): AnchorCtx<'_>) -> Option<(Vec<u8>, f64)> {
-    let uk = memo
-        .2
-        .get_or_init(|| locus_has_multi_or_long_units(locus).then(|| UnitKmers::from_locus(locus)));
-    best_irr_motif_purity_with_kmers(seq, locus, uk.as_ref(), p.purity_phase_window_bp)
+    let uk = memo.unit_kmers(locus);
+    best_irr_motif_purity_with_kmers(seq, locus, uk, p.purity_phase_window_bp)
 }
 
 /// `is_locus_repeat_substring(slice)`, memoized in slot `(row, k)` when it exists.

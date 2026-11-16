@@ -304,13 +304,12 @@ impl<R: Read> BgzfReader<R> {
     /// is parked in its slot so it surfaces only when the consumer reaches that block.
     fn prefetch_window(&mut self) {
         let end = self.prefetch_end.unwrap_or(0);
-        if self.slots.is_empty() {
-            self.slots = (0..PREFETCH_WINDOW_BLOCKS)
-                .map(|_| InflateSlot::new())
-                .collect();
-        }
         (self.filled, self.next_slot) = (0, 0);
-        while self.filled < self.slots.len() && self.stream_pos <= end {
+        while self.filled < PREFETCH_WINDOW_BLOCKS && self.stream_pos <= end {
+            // Slots grow on demand: short fetches never pay for a full window.
+            if self.filled == self.slots.len() {
+                self.slots.push(InflateSlot::new());
+            }
             let read = self.read_raw_block();
             let slot = &mut self.slots[self.filled];
             match read {
