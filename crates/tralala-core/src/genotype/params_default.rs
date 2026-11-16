@@ -127,6 +127,7 @@ impl Default for ShortModelParams {
             edge_chance_phase_switch_llr: 6.9,
             edge_insert_min_reads: 2,
             edge_insert_key_bp: 8,
+            short_anchor_min_llr: 6.9,
             far_flank_max_indel_bp: 15,
             far_flank_indel_llr: 30.0,
             far_flank_indel_min_flank_bp: 8,

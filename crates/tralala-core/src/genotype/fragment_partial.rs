@@ -61,11 +61,34 @@ pub(in crate::genotype) fn try_flanking_partial(
     scratch: &mut DecompScratch,
 ) -> Option<FlankingPartialFrag> {
     let (beg, end) = partial_repeat_bounds(read, hit, (env.locus, env.p.partial_trim_max_bp))?;
-    let left = hit.left_end.is_some();
+    partial_cut(
+        hit,
+        (beg, end),
+        (hit.left_end.is_some(), mapq),
+        env,
+        scratch,
+    )
+}
+
+/// [`partial_from_tail`] of `seq_plus[beg..end]` after its chance-level far end is cut.
+fn partial_cut(
+    hit: &ReadAnchorHit,
+    (beg, end): (usize, usize),
+    (left, mapq): (bool, u8),
+    env: &ClassifyEnv<'_>,
+    scratch: &mut DecompScratch,
+) -> Option<FlankingPartialFrag> {
     let k = env
         .edge
         .cut_bp(&hit.seq_plus[beg..end], usize::from(left), &env.p);
-    let k = if k > 0 && far_flank_explains(hit, (beg, end), (left, k), env, scratch) {
+    let k = if k > 0
+        && far_flank_explains(
+            hit,
+            (beg, end),
+            (left, k, env.p.edge_chance_min_llr),
+            env,
+            scratch,
+        ) {
         0
     } else {
         k
@@ -74,12 +97,12 @@ pub(in crate::genotype) fn try_flanking_partial(
     partial_from_tail(hit, cut, (left, k, mapq), env, scratch)
 }
 
-/// Whether the far flank explains a tail's `k` chance-level far bases (to a unit): they then
-/// stay for its placement model instead of being cut.
+/// Whether the far flank explains a tail's `k` far bases (to a unit) by `min_llr`: cut
+/// chance-level bases then stay for its placement model, a short end piece stays an anchor.
 fn far_flank_explains(
     hit: &ReadAnchorHit,
     (beg, end): (usize, usize),
-    (left, k): (bool, usize),
+    (left, k, min_llr): (bool, usize, f64),
     env: &ClassifyEnv<'_>,
     scratch: &mut DecompScratch,
 ) -> bool {
@@ -92,7 +115,7 @@ fn far_flank_explains(
     let raw = partial_far_llrs(full, (left, purity), env);
     let unit = env.locus.primary_motif_len as usize;
     let flank = raw.get(k.saturating_sub(unit)..).unwrap_or(&[]);
-    flank.iter().any(|&x| x >= env.p.edge_chance_min_llr)
+    flank.iter().any(|&x| x >= min_llr)
 }
 
 /// Flanking partial of `hit.seq_plus[beg..end]`, whose `k` chance-level far bases were cut: the
@@ -148,7 +171,49 @@ pub(super) struct EdgeCut {
     partial: Option<FlankingPartialFrag>,
 }
 
-/// An enclosing read ([`build_enclosing_frag`]), unless its repeat has chance-level ends
+/// An enclosing read demoted by a weak read-end piece: its partial from the other end, or none.
+pub(super) struct Demoted(pub(super) Option<FlankingPartialFrag>);
+
+/// A read-end flank piece shorter than `min_anchor_bp` anchors only if the WS-2B far-flank
+/// model reads its bases as that flank rather than as repeat continuation by
+/// `short_anchor_min_llr`. That is decided by the flank sequence as much as by quality: a 5 bp
+/// `GGGGC` after a `GCG` tract scores 4.7 even at Q37, which the repeat explains too.
+/// `None`: both ends anchor. `Some(fp)`: one fails, a partial from the other end; both fail,
+/// nothing (`Some(Demoted(None))`).
+fn weak_end_demotion(
+    hit: &ReadAnchorHit,
+    (le, rs): (usize, usize),
+    mapq: u8,
+    env: &ClassifyEnv<'_>,
+    scratch: &mut DecompScratch,
+) -> Option<Demoted> {
+    let (n, min_llr) = (hit.seq_plus.len(), env.p.short_anchor_min_llr);
+    let short = |bp: usize| bp < env.p.min_anchor_bp;
+    let fail_l = short(le) && !far_flank_explains(hit, (0, rs), (false, le, min_llr), env, scratch);
+    let fail_r =
+        short(n - rs) && !far_flank_explains(hit, (le, n), (true, n - rs, min_llr), env, scratch);
+    match (fail_l, fail_r) {
+        (false, false) => None,
+        (true, true) => Some(Demoted(None)),
+        (false, true) => Some(Demoted(partial_cut(
+            hit,
+            (le, n),
+            (true, mapq),
+            env,
+            scratch,
+        ))),
+        (true, false) => Some(Demoted(partial_cut(
+            hit,
+            (0, rs),
+            (false, mapq),
+            env,
+            scratch,
+        ))),
+    }
+}
+
+/// An enclosing read ([`build_enclosing_frag`]), unless a read-end piece fails as anchor
+/// ([`weak_end_demotion`], returned for the caller to place) or its repeat has chance-level ends
 /// ([`EdgeChance`](crate::genotype::edge_chance::EdgeChance)): both make it nothing, one an
 /// [`EdgeCut`] that [`settle_edge_cuts`] resolves.
 pub(super) fn push_enclosing(
@@ -157,7 +222,10 @@ pub(super) fn push_enclosing(
     (mapq, span, molecule): (u8, Option<i64>, Vec<u8>),
     env: &ClassifyEnv<'_>,
     scratch: &mut DecompScratch,
-) {
+) -> Option<Demoted> {
+    if let Some(demoted) = weak_end_demotion(hit, (le, rs), mapq, env, scratch) {
+        return Some(demoted);
+    }
     let rep = &hit.seq_plus[le..rs];
     let (kl, kr) = (
         env.edge.cut_bp(rep, 0, &env.p),
@@ -181,6 +249,7 @@ pub(super) fn push_enclosing(
             partial: partial_from_tail(hit, bounds, (right, 0, mapq), env, scratch),
         });
     }
+    None
 }
 
 /// A cut seen with the same flank-side bases in `edge_insert_min_reads` molecules is a real
@@ -226,5 +295,89 @@ mod tests {
             ("junk", b"m4"),
         ];
         assert_eq!(recurring(&keys, 2), [true, true, false, false, false]);
+    }
+
+    /// Enclosing and partial counts of one 150 bp read on a `(GCR)10` locus that ends (`left`:
+    /// starts) in the 5 bases of the flank next to the repeat, after (before) `junk`, its 30
+    /// bases at that end at `end_q`; `piece` sets those 5 flank bases, else they are random.
+    fn classes(junk: &[u8], end_q: u8, piece: Option<&[u8]>, left: bool) -> Option<(usize, usize)> {
+        use crate::automaton::DecompScratch;
+        use crate::catalog::parse_trgt_catalog;
+        use crate::genotype::calibrate::SampleProfile;
+        use crate::genotype::fragment::reconcile_and_classify_short;
+        use crate::genotype::types::{GenotypeConfig, LocusRefContext, RawReadRecord};
+        use crate::rng::RngStream;
+        let bed = "chr14\t200\t230\tID=O;MOTIFS=GCR;STRUC=(GCR)n\n";
+        let locus = parse_trgt_catalog(bed).ok()?.remove(0);
+        let mut rng = RngStream::new(5, "WS2K_SHORT_ANCHOR");
+        let mut rnd = |n: usize| -> Vec<u8> {
+            (0..n)
+                .map(|_| b"ACGT"[usize::try_from(rng.below(4)).unwrap_or(0)])
+                .collect()
+        };
+        let (mut lf, mut rf) = (rnd(200), rnd(200));
+        if let Some(x) = piece {
+            if left {
+                lf[195..].copy_from_slice(x);
+            } else {
+                rf[..5].copy_from_slice(x);
+            }
+        }
+        let rep = b"GCG".repeat(10);
+        let ref_ctx =
+            LocusRefContext::from_window(&locus, 0, &[&lf[..], &rep, &rf].concat()).ok()?;
+        let lead = 150 - 30 - junk.len() - 5;
+        let (seq, pos0) = if left {
+            (
+                [&lf[195..], junk, &rep, &rf[..lead]].concat(),
+                195 - junk.len(),
+            )
+        } else {
+            (
+                [&lf[200 - lead..], &rep, junk, &rf[..5]].concat(),
+                200 - lead,
+            )
+        };
+        let mut qual = vec![37; 150];
+        let tail = if left { 0..30 } else { 120..150 };
+        qual[tail].fill(end_q);
+        let pos0 = i64::try_from(pos0).ok()?;
+        let read = RawReadRecord {
+            qname: b"r".to_vec(),
+            seq,
+            qual,
+            pos0,
+            end0: pos0 + 150,
+            mapq: 60,
+            cigar_ops: vec![150 << 4],
+            ..RawReadRecord::default()
+        };
+        let cfg = GenotypeConfig::default();
+        let prof = SampleProfile::calibrate(&[], &locus, &ref_ctx, 2, &cfg);
+        let reads = [read];
+        let mut scratch = DecompScratch::default();
+        let f = reconcile_and_classify_short(&reads, &locus, &ref_ctx, &prof, &mut scratch);
+        Some((f.enclosing.len(), f.flanking_partials.len()))
+    }
+
+    /// OPMD prime3 harsh: a 5 bp flank match at the end of a Q3 tail is no anchor, the read only
+    /// bounds the allele from below. A clean random 5 bp piece at Q37 anchors; a clean `GGGGC`
+    /// after the `GCG` tract does not: the repeat explains it too (the sequence decides, not Q).
+    /// Mirrored at the left end.
+    #[test]
+    fn weak_short_anchor_makes_a_partial() {
+        for left in [false, true] {
+            let side = if left { "left" } else { "right" };
+            assert_eq!(
+                classes(b"", 37, None, left),
+                Some((1, 0)),
+                "{side}: clean 5 bp anchor"
+            );
+            let junk = classes(b"CATCGCCC", 3, None, left);
+            assert_eq!(junk, Some((0, 1)), "{side}: Q3 junk and 5 bp match");
+            let gggg = if left { b"CGGGG" } else { b"GGGGC" };
+            let repeat_like = classes(b"", 37, Some(gggg), left);
+            assert_eq!(repeat_like, Some((0, 1)), "{side}: clean repeat-like piece");
+        }
     }
 }
