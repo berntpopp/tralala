@@ -54,6 +54,8 @@ pub(crate) struct FlankingPartialFrag {
     pub(crate) segments: Vec<u32>,
     /// Anchored in the 5' flank: completes the leading segments, the last one stays open.
     pub(crate) anchored_left: bool,
+    /// The tail starts at pack segment 0 (`anchored_left` unless pack space is flipped).
+    pub(crate) from_seg0: bool,
     /// [`partial_far_llrs`] of the tail: a few far-flank bases at its end reveal the repeat end.
     pub(crate) far_llrs: Vec<f64>,
     /// [`partial_closes_count`]: the tail passes every variable counted repeat, so `min_units` is exact.
@@ -227,7 +229,8 @@ pub(super) fn try_flanking_partial(
     }
     let far = partial_far_llrs((tail_s, tail_q), (hit.left_end.is_some(), dec.purity), env);
     let segs = (dec.branch_id.as_str(), dec.segment_counts.as_slice());
-    let closes_count = partial_closes_count(locus, segs, hit.left_end.is_some(), p.segment_min_run);
+    let from_seg0 = hit.left_end.is_some() != locus.orientation_flip;
+    let closes_count = partial_closes_count(locus, segs, from_seg0, p.segment_min_run);
     Some(FlankingPartialFrag {
         min_units: dec.repcn,
         overhang_bp: u32::try_from(tail_s.len()).unwrap_or(0),
@@ -235,6 +238,7 @@ pub(super) fn try_flanking_partial(
         branch_id: dec.branch_id,
         segments: dec.segment_counts,
         anchored_left: hit.left_end.is_some(),
+        from_seg0,
         far_llrs: far,
         closes_count,
     })

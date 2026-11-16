@@ -102,6 +102,7 @@ fn mixed_unit_partial_bound_is_in_bp() {
         segments: Vec::new(),
         far_llrs: Vec::new(),
         closes_count: false,
+        from_seg0: true,
         anchored_left: true,
     };
     let rate = |c: u32| {
