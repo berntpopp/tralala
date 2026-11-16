@@ -526,3 +526,5 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
   - So the v0.3 target is sub-150 long-allele miscounts (±1/±2, long_big, one het->hom).
   - v2/tune EH-win slices: 9 rows in ~/work/tmp/v2tune_ehwins/. 4 are clean like-for-like (FMR1 x2 +1, FAME1 het->hom, PRNP +1); 6 are composite loci where the caller is scored on all units (HTT/SCA17/PRNP).
   - Fresh 10-seed twins requested before any fix.
+- 2026-11-16 v3 twins (10 seeds each, 9 EH-win genotypes): only CJD_PRNP is a clean target (R41 caller 8/10, pack 7/10, EH 9-10/10). FAME1, FMR1 and HTT are noise. SCA17 0/10 is a scoring convention (EH is scored on a single CAG segment; both alleles > 150 bp).
+- EH-gap decomposition (reseq2 normal + intermediate, n=182): rows where EH's truth equals ours: tune at parity (139 vs 138), held-out real gap 5 (139 vs 134). Rows with a different truth (7 composite loci): tune 15 vs 10, held-out 15 vs 11, i.e. a convention gap. Scoring tralala on an EH-equivalent segment (option a) goes to the user. WS-3A is working on PRNP.
