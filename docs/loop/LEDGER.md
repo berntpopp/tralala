@@ -357,3 +357,9 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
 - 2026-11-16: merged ws-lr-3b (slip-aware long-allele centre restored, knobs long_stutter_per_unit .002 / expansion share .65 fitted to HG002 Revio; at most one slip per read): lr_slices1 7 → 9/10 (CBL/FRAXE 1667); lr2o, lrx, PureTarget and short-read output unchanged.
 - 2026-11-16: R31 (a52204c) scored. lr2o ONT +44/−4 exact; lrx amplicon +18/0; lrxs +1; lrfd +2/−1; PureTarget .88; short 0 changes.
   - REGRESSIONS: lr2n HiFi very_long .92 → .74 (17 lost; R31 lacked the slip centre, restored in e5be8d6 → R32 queued); real HG002 ONT 45 → 44 exact with 1 new false het (minority-allele logic suspected; slice requested).
+
+## 2026-11-16 — WS-LR-4 merged (662b441, 2e54cf5)
+- Fix: a far-flank reprobe hit must leave >= `flank_reprobe_min_flank_bp` (new ShortModelParams knob, default 8) read bases between the repeat boundary it places and the probe, on both sides. Root cause: FRA7A_ZNF713's right flank is ~90% GCG from ~55 bp out, so the 192 bp probe matched inside the repeat of truncated ONT reads (4395 and 22214 bp reads), always with a 0 bp gap. Real hits on the gate sets had >= 17 bp.
+- Gates: lr2o ZNF713 ALLR 12-14,367-1668 -> 12-14,1666-1668 (REPCN 13/1667 unchanged). Other 11 lr2o_vl cases, 18 lrfd cases and 11 PureTarget slices unchanged. Short-read fullrun byte-identical. runlr 9/10 on the rebased head, identical to d7e6a6d per case.
+- Review: ponytail-review said ship. Finding 1 (no test for the left guard) was fixed by 2e54cf5.
+- Gate-1 analysis (C3 tuning intermediate): misses are concentrated where the long allele >= read length. <150 bp 103/104; 150-174 bp 4/14; 175-210 bp 1/6; FGF14 0/4. In that band the caller CI is 151-300 bp. Held-out reseq2 aggregates (sealed): <150 60/64, >=150 2-3/17. WS-2H started on this band. The sim is building a fresh-seed band set (~/work/tmp/band_slices/, seeds 20261600+).
