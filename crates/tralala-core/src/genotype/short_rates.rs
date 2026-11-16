@@ -162,10 +162,13 @@ pub(super) fn flanking_partial_point_rate(
 }
 
 /// Whether partial tails are weighed at the far flank on `branch`: both junctions border the
-/// same repeat of the branch's motif family (WS-2D) and its units have one length.
+/// same repeat of the branch's motif family (WS-2D) and its units have one length. "Same" is up
+/// to rotation and strand: a TRGT `(CAG)n(CTG)n` lists one tract's two strands (DM1), whose
+/// unit-bound tails read flank bases as extra units; `(CAR)nGAG(GCD)n` stays unweighed.
 fn far_tails_weighed(branch: &ActiveBranch) -> bool {
-    let edge = &branch.edge_units[0];
-    edge == &branch.edge_units[1]
+    let [edge, far] = &branch.edge_units;
+    edge.iter().all(|u| end_weighted(far, u))
+        && far.iter().all(|u| end_weighted(edge, u))
         && !branch.has_mixed_unit_lengths()
         && branch
             .canonical_motifs
