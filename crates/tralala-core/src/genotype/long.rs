@@ -161,7 +161,15 @@ fn estimate_somatic_sd(units_sorted: &[u32], (tech, p): (TechMode, &ShortModelPa
         .collect();
     dev.sort_unstable_by(f64::total_cmp);
     let robust_sd = 1.4826 * dev[dev.len() >> 1] * p.long_somatic_mad_cap;
-    let var_obs = var_obs.min(robust_sd * robust_sd);
+    // Only when the reads past the cap are few: a majority on one count (MAD 0) under a real
+    // somatic tail keeps its spread.
+    let past = usize_to_f64(dev.iter().filter(|&&d| d > robust_sd).count());
+    let capped = past <= p.long_somatic_mad_cap_max_outlier_share * usize_to_f64(dev.len());
+    let var_obs = if capped {
+        var_obs.min(robust_sd * robust_sd)
+    } else {
+        var_obs
+    };
     let var_tech = tech_unit_sd(mean, tech).powi(2);
     (var_obs - var_tech).max(0.0).sqrt()
 }
@@ -191,7 +199,7 @@ fn hpd_from_candidates(cands: &[u32], lls: &[f64], best_c: u32) -> (u32, u32) {
 fn debiased_germline_units_and_ci(
     units_sorted: &[u32],
     som_sd: f64,
-    (tech, p): (TechMode, &ShortModelParams),
+    tech: TechMode,
 ) -> (u32, (u32, u32)) {
     let slice = if units_sorted.len() >= 10 {
         #[expect(clippy::integer_division, reason = "symmetric 10% outlier trim")]
@@ -209,11 +217,9 @@ fn debiased_germline_units_and_ci(
     // units toward shorter counts (ONT -1 unit at ~1667 units, lr2o very_long).
     let sd = tech_unit_sd(u32_to_f64(slice[slice.len() >> 1]), tech).hypot(som_sd);
 
-    let skew = 2.0_f64.mul_add(p.long_stutter_expansion_share, -1.0);
     for c in lo_cand..=hi_cand {
-        let slip = (p.long_stutter_per_unit * u32_to_f64(c)).min(1.0);
-        let exp_u = slip.mul_add(skew, u32_to_f64(c));
-        // Symmetric around the count plus that shift (real HG002 in-repeat reads show no length-proportional
+        let exp_u = u32_to_f64(c);
+        // Symmetric around the count (real HG002 in-repeat reads show no length-proportional
         // bias, so the former flank-indel beta scaling only shifted long alleles, #16); the split normal (1.45/0.85 sd) let a
         // longer mean absorb shorter reads (+1 bias, 1-unit hets collapsed; arm L1a).
         let mut ll = 0.0_f64;
@@ -309,7 +315,7 @@ fn call_spanning_cluster(
             (lower_med.saturating_sub(half_ci), lower_med + half_ci),
         )
     } else {
-        debiased_germline_units_and_ci(&units_sorted, som_sd, tp)
+        debiased_germline_units_and_ci(&units_sorted, som_sd, tp.0)
     };
 
     let (win_b_idx, win_b_id) = cluster_modal_branch(cluster);
@@ -423,7 +429,7 @@ fn solve_polyploid_long(
 ) -> (Vec<CalledAllele>, u32, PhaseAssignment) {
     let mut scratch = DecompScratch::new();
     let phase = phase_diploid_spanning(spanning, job.locus, job.sex, (profile.tech, profile.assay));
-    let mode = (profile.tech, profile.assay, &profile.short_model);
+    let mode = (profile.assay, &profile.short_model);
     if let Some((c0, c1)) = supported_split(spanning, &phase, mode) {
         let a0 = call_spanning_cluster(&c0, job.locus, profile, &mut scratch);
         let a1 = call_spanning_cluster(&c1, job.locus, profile, &mut scratch);

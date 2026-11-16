@@ -1,10 +1,11 @@
 //! Whether a heterozygous long-read phase split is two supported alleles: a support floor and,
-//! for a small minority (PCR length bias), a distinct and clean allele, not a stutter tail or
-//! scattered chimeras.
+//! for a small minority (PCR length bias), a distinct allele, not a stutter tail or duplicate
+//! chimeras.
 
-use crate::genotype::long_phase::{PhaseAssignment, SpanningLongObs, tech_unit_sd};
+use crate::genotype::amplicon::AMPLICON_LENGTH_ALPHA;
+use crate::genotype::long_phase::{PhaseAssignment, SpanningLongObs};
 use crate::genotype::params::ShortModelParams;
-use crate::genotype::types::{AssayMode, TechMode};
+use crate::genotype::types::AssayMode;
 use crate::num::{f64_to_u32_clamped, u32_to_f64, usize_to_f64};
 
 /// Germline allele support floor: `long_min_allele_fraction` (amplicon:
@@ -23,32 +24,42 @@ fn min_allele_support(n_spanning: usize, assay: AssayMode, p: &ShortModelParams)
     usize::try_from(need).unwrap_or(usize::MAX)
 }
 
-/// A minority under `long_small_allele_max_fraction` of the reads (PCR length bias) is an allele
-/// only when distinct and clean: its median at least `long_small_allele_min_sep_units` from the
-/// major's (not a stutter tail) and `long_small_allele_clean_share` of its reads within
-/// `long_small_allele_window_sds` tech sds (at least 1 unit) of it (not scattered chimeras).
+/// A minority under `long_small_allele_max_fraction` of the reads with more than
+/// `long_min_allele_reads` reads is an allele only when distinct: its median at least
+/// `long_small_allele_min_sep_units` from the major's and all of it on one side (not a stutter
+/// tail); a broad one-sided minority is a mosaic for the somatic path. On an amplicon its share
+/// must also be within `long_amplicon_minority_plausibility` of the share the length bias
+/// `exp(-alpha * bp)` predicts for a het (not duplicate PCR chimeras).
 fn small_allele_is_distinct(
     minor: &[&SpanningLongObs],
     major: &[&SpanningLongObs],
     n_spanning: usize,
-    (tech, p): (TechMode, &ShortModelParams),
+    (assay, p): (AssayMode, &ShortModelParams),
 ) -> bool {
-    if usize_to_f64(minor.len()) >= p.long_small_allele_max_fraction * usize_to_f64(n_spanning) {
+    let share = usize_to_f64(minor.len()) / usize_to_f64(n_spanning.max(1));
+    let few = u32::try_from(minor.len()).is_ok_and(|n| n <= p.long_min_allele_reads);
+    if few || share >= p.long_small_allele_max_fraction {
         return true;
     }
-    let median = |c: &[&SpanningLongObs]| {
-        let mut u: Vec<u32> = c.iter().map(|o| o.decomp.repcn).collect();
+    let median = |c: &[&SpanningLongObs], f: fn(&SpanningLongObs) -> u32| {
+        let mut u: Vec<u32> = c.iter().map(|o| f(o)).collect();
         u.sort_unstable();
         u.get(u.len() >> 1).copied().unwrap_or(0)
     };
-    let (m_minor, m_major) = (median(minor), median(major));
-    let half = (p.long_small_allele_window_sds * tech_unit_sd(u32_to_f64(m_minor), tech)).max(1.0);
-    let clean = minor
-        .iter()
-        .filter(|o| u32_to_f64(o.decomp.repcn.abs_diff(m_minor)) <= half)
-        .count();
-    m_minor.abs_diff(m_major) >= p.long_small_allele_min_sep_units
-        && usize_to_f64(clean) >= p.long_small_allele_clean_share * usize_to_f64(minor.len())
+    let units = |o: &SpanningLongObs| o.decomp.repcn;
+    let (m_minor, m_major) = (median(minor, units), median(major, units));
+    let above = minor.iter().filter(|o| o.decomp.repcn > m_major).count();
+    let one_sided = above == 0 || above == minor.len();
+    if m_minor.abs_diff(m_major) < p.long_small_allele_min_sep_units || !one_sided {
+        return false;
+    }
+    if !matches!(assay, AssayMode::Amplicon) {
+        return true;
+    }
+    let bp = |o: &SpanningLongObs| o.decomp.allele_bp;
+    let d_bp = u32_to_f64(median(minor, bp)) - u32_to_f64(median(major, bp));
+    let w = (-AMPLICON_LENGTH_ALPHA * d_bp).exp();
+    share * p.long_amplicon_minority_plausibility >= w / (1.0 + w)
 }
 
 type ReadCluster<'a> = Vec<&'a SpanningLongObs>;
@@ -58,7 +69,7 @@ type ReadCluster<'a> = Vec<&'a SpanningLongObs>;
 pub(super) fn supported_split<'a>(
     spanning: &'a [SpanningLongObs],
     phase: &PhaseAssignment,
-    (tech, assay, p): (TechMode, AssayMode, &ShortModelParams),
+    (assay, p): (AssayMode, &ShortModelParams),
 ) -> Option<(ReadCluster<'a>, ReadCluster<'a>)> {
     if !phase.is_heterozygous {
         return None;
@@ -77,6 +88,6 @@ pub(super) fn supported_split<'a>(
         (&c1, &c0)
     };
     let ok = minor.len() >= min_allele_support(spanning.len(), assay, p)
-        && small_allele_is_distinct(minor, major, spanning.len(), (tech, p));
+        && small_allele_is_distinct(minor, major, spanning.len(), (assay, p));
     ok.then_some((c0, c1))
 }

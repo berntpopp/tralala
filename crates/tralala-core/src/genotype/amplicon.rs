@@ -16,7 +16,8 @@ use crate::genotype::types::{
 use crate::num::{f64_to_u32_clamped, u32_to_f64, usize_to_f64};
 use crate::repeat_mut::evaluate_short_locus_mut;
 
-const AMPLICON_LENGTH_ALPHA: f64 = 1.5e-4;
+/// Per-bp `PCR` length bias: an amplicon molecule's weight is `exp(-alpha * len_bp)`.
+pub(crate) const AMPLICON_LENGTH_ALPHA: f64 = 1.5e-4;
 const CHIMERA_PI: f64 = 0.02;
 const CHIMERA_UNIFORM_PROB: f64 = 1e-3;
 
