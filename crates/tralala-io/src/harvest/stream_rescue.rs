@@ -14,6 +14,7 @@ use crate::fasta::IndexedFasta;
 use crate::harvest::bam_convert::{bam_record_to_raw, platform_hint_from_header};
 use crate::harvest::sink::{
     PendingIrrTracker, commit_irr_candidates, compile_catalog_motif_table, insert_bounded_pending,
+    irr_read_purity,
 };
 use crate::harvest::{
     HarvestedDataset, PreparedCatalog, TargetSpan, build_contig_target_spans, candidate_span_slice,
@@ -235,7 +236,8 @@ pub(crate) fn harvest_bam_stream<R: Read>(
         if matched {
             mate_state.on_locus_record(&rec, &spans_by_ref, &mut locus_reads);
         } else if !mate_state.on_off_target_record(&rec, &spans_by_ref, &mut locus_reads) {
-            irr_tracker.ingest_bam_record(&rec, &motif_table);
+            let pur = irr_read_purity(&rec, &motif_table);
+            irr_tracker.ingest_bam_record(&rec, pur, &motif_table);
         }
     }
 
