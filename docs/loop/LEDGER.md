@@ -643,3 +643,23 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
 - WS-5E merged: parallel locus and sink fetch over position-ordered runs on sibling readers (shared index, CRAM capped at 4), a purity skip for locally paired sink reads, window prefetch. Byte-identical. Local CRAM sr at -t 8: 41.5 → 16.2 s. Two-pass memory design is documented but not landed.
 - rw2k a08b317: −17% wall vs R48, still 5.1× EH (907 s vs 178 s). RSS 4.9 GB is unchanged; that is the all-loci hold. The irr_pool is dominated by AATGG at 97,741 pairs; the next motif has ≤ 99. The pool is counts-only, so no cap is needed.
 - Open: WS-5F (CRAM stack overflow at the default stack, pre-existing); WS-3L (6 genuine EH-only misses: long ±1, TCF4 median, FMR1/PRNP het→hom, two PASS errors).
+
+## 2026-11-16 — R50 gate 1 on tune PASS; held-out generalisation gap; WS-5F and WS-5H merged (43cff1a)
+
+- R50 (6425baa), v3 like-for-like gate 1 (scorer ed4b620):
+  - tune: normal_cmp .831 vs EH .865 → PASS; intermediate_cmp .781 vs .795 → PASS. This is the first passing rung.
+  - held-out: .789 vs .878 and .781 vs .849 → FAIL. This is a generalisation gap; asked the sim for v3/dev, a fresh open set from the held-out generator.
+  - sub150 intermediate .953, the best caller result so far.
+  - sealed mosaic f.25 at 30x: .800 exact, 1 false PASS.
+  - -t 1 and -t 8 are byte-identical on 61 BAMs.
+- WS-5F: the rayon worker stack is now 4 MiB. noodles' CRAM 3.1 rANS order-1 decode needs ~2.07 MiB in the fat-LTO release build, which overflowed the 2 MiB default. This bug predates the change.
+- PULSAR review (~/work/tmp/research/pulsar_perf_ideas.md): at genome scale, harvest uses about 0.5 of 8 cores for 949 of 997 s, so it is waiting on I/O (CephFS), not CPU-bound. Fixes, by construction byte-identical:
+  - flate2 `runtime_detection`: it had been dropped by default-features = false, so zlib-rs ran its scalar inflate and CRC.
+  - BAM BufReader raised from 8 KiB to 256 KiB.
+  - Cluster measurement is pending; /proc/pid/io will test the I/O hypothesis.
+- rw2k HG002 timing: 5deb48f 690 s vs a08b317 907 s, against EH 178 s.
+- Local machine overload: the user said "dont crash machine" (load 75–130 from other projects). Local heavy work is paused, and agents run at cargo -j 2 and serial.
+- Cluster: the cephfs-1 group quota filled; the sim moved its outputs to cephfs-2.
+- Open:
+  - WS-3L: the 6 genuine EH-only v3 tune misses. Gate runs n1–n3 are in ~/work/tmp/ws3l/; paused by the restart.
+  - WS-5G: TRL_TIMING phase timer; paused.
