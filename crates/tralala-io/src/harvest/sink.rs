@@ -424,7 +424,10 @@ fn add_reference_sinks(
                 .map(|e| e.canon_motif.as_slice()),
         )
         .collect();
-    for t in sinks.iter().filter(|t| wanted.contains(t.motif.as_slice())) {
+    for t in sinks
+        .iter()
+        .filter(|t| !t.long_read && wanted.contains(t.motif.as_slice()))
+    {
         // FASTA (`1`) and BAM (`chr1`) naming may differ, as for the loci themselves.
         if let Some(id) = crate::harvest::bam_convert::resolve_bam_contig_id(header, &t.chrom) {
             plan.sink_intervals.entry(id).or_default().push((

@@ -105,6 +105,10 @@ pub struct SinksArgs {
     pub min_bp: usize,
     /// Longest tracts kept per motif (`--max-per-motif`).
     pub max_per_motif: usize,
+    /// Shortest degenerate long-read tract kept (`--long-min-bp`).
+    pub long_min_bp: usize,
+    /// Longest degenerate long-read tracts kept per motif (`--long-max-per-motif`).
+    pub long_max_per_motif: usize,
     /// Output `BED` path (`-o` / `--out`; `None` writes to `stdout`).
     pub out: Option<PathBuf>,
 }
@@ -184,7 +188,7 @@ OPTIONS:
         --model-params <JSON>     Short-read model parameter overrides (JSON object; omitted keys keep defaults)
         --irr-sinks <BED>         Reference sink tracts from `tralala sinks`: fetch in-repeat pairs aligned there
                                   [default: bundled sinks of the build detected from chr1's length (hg38, hg19, T2T);
-                                  used for indexed short-read BAM/CRAM only]
+                                  used for indexed BAM/CRAM only; `long` (5th column) tracts by long reads only]
         --no-irr-sinks            Fetch no reference sink tracts, bundled default included
     -h, --help                    Print help";
 
@@ -376,12 +380,17 @@ fn parse_positive(v: &str, flag: &str) -> Result<usize, String> {
 
 const SINKS_HELP: &str = "\
 USAGE:
-    tralala sinks -f <FASTA> (-p <PACKS> | -c <CATALOG>) [--min-bp <N>] [--max-per-motif <N>] [-o <BED>]
+    tralala sinks -f <FASTA> (-p <PACKS> | -c <CATALOG>) [--min-bp <N>] [--max-per-motif <N>]
+                  [--long-min-bp <N>] [--long-max-per-motif <N>] [-o <BED>]
 
 Lists the --max-per-motif longest pure reference tracts of each catalogue motif (default 32, each at
 least --min-bp, default 30). bwa parks in-repeat read pairs of an expanded allele on the longest tracts of
 the motif with MAPQ 0, even when none is a read long (hg38 CAG: TCF4's 72 bp tract takes 84 %). Pass
 the BED to `tralala call --irr-sinks` to fetch them.
+
+Also lists, with a 5th column `long`, the --long-max-per-motif longest degenerate tracts dominated by
+each motif (default 8, each at least --long-min-bp, default 150): minimap2 parks a short-flank amplicon
+of an expanded allele there (hg38 DM2 CCTG: chr17:81809119-81809788). Only long-read harvests use them.
 ";
 
 fn parse_sinks_subcommand(parser: &mut lexopt::Parser) -> Result<Command, String> {
@@ -389,6 +398,7 @@ fn parse_sinks_subcommand(parser: &mut lexopt::Parser) -> Result<Command, String
     let (mut reference, mut packs, mut catalog, mut out) = (None, None, None, None);
     let (mut catalog_format, mut build) = (CatalogFormat::Auto, "hg38".to_owned());
     let (mut min_bp, mut max_per_motif) = (30, 32);
+    let (mut long_min_bp, mut long_max_per_motif) = (150, 8);
     while let Some(arg) = parser.next().map_err(|e| e.to_string())? {
         match arg {
             Short('h') | Long("help") => return Ok(Command::Help(SINKS_HELP)),
@@ -404,6 +414,12 @@ fn parse_sinks_subcommand(parser: &mut lexopt::Parser) -> Result<Command, String
             Long("min-bp") => min_bp = parse_positive(&next_str(parser)?, "--min-bp")?,
             Long("max-per-motif") => {
                 max_per_motif = parse_positive(&next_str(parser)?, "--max-per-motif")?;
+            }
+            Long("long-min-bp") => {
+                long_min_bp = parse_positive(&next_str(parser)?, "--long-min-bp")?;
+            }
+            Long("long-max-per-motif") => {
+                long_max_per_motif = parse_positive(&next_str(parser)?, "--long-max-per-motif")?;
             }
             Short('o') | Long("out") => out = opt_stdout_path(next_path(parser)?),
             other => return Err(format!("unexpected option in 'sinks': {other:?}")),
@@ -423,6 +439,8 @@ fn parse_sinks_subcommand(parser: &mut lexopt::Parser) -> Result<Command, String
         build,
         min_bp,
         max_per_motif,
+        long_min_bp,
+        long_max_per_motif,
         out,
     }))
 }
