@@ -572,6 +572,7 @@ mod tests {
                 mapq: 60,
                 branch_id: "b7".to_owned(),
                 segments: Vec::new(),
+                far_llrs: Vec::new(),
                 anchored_left: true,
             }],
             ..ClassifiedFragments::default()

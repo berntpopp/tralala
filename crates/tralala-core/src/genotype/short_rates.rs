@@ -7,7 +7,7 @@ use crate::genotype::fragment::{
 use crate::genotype::params::ShortModelParams;
 use crate::genotype::short_grid::ActiveBranch;
 use crate::genotype::types::PcrMode;
-use crate::genotype::weak_anchor::{end_weighted, weighted_irr_mass};
+use crate::genotype::weak_anchor::{end_weighted, partial_far_weight, weighted_irr_mass};
 use crate::num::{f64_to_u32_clamped, u32_to_f64, usize_to_f64};
 
 pub(super) fn frd_background_rate(mapq: u8, profile: &SampleProfile) -> f64 {
@@ -113,6 +113,21 @@ pub(super) fn flanking_partial_point_rate(
     } else {
         1.0
     };
+    // A tail ending a few bases into the far flank shows the repeat end (weighed like WS-2B).
+    // ponytail: only when both junctions border the same repeat (one segment, as far as the
+    // tail can tell); a multi-segment length projection (CCD polyQ|polyA) is not the tail's.
+    let far = &branch.edge_units[usize::from(f.anchored_left)];
+    if !f.far_llrs.is_empty()
+        && branch.edge_units[0] == branch.edge_units[1]
+        && !branch.has_mixed_unit_lengths()
+        && branch
+            .canonical_motifs
+            .iter()
+            .any(|cm| end_weighted(far, cm))
+    {
+        let w = partial_far_weight(&f.far_llrs, f.overhang_bp as usize, len_bp as usize);
+        return 2.0 * profile.rho * branch_pen * w.unwrap_or(p.short_floor_eps);
+    }
     // Mixed unit lengths (DM2 CAGG/CA): a unit count is not a length, so bound in bp.
     let (have, need, step) = if branch.has_mixed_unit_lengths() {
         (len_bp, f.overhang_bp, branch.unit_bp.max(1))

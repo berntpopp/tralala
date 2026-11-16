@@ -5,7 +5,7 @@
 
 use crate::catalog::{CompiledSegment, LocusSpec};
 use crate::genotype::calibrate::SampleProfile;
-use crate::genotype::fragment::AnchoredIrrFrag;
+use crate::genotype::fragment::{AnchoredIrrFrag, ClassifyEnv};
 use crate::genotype::fragment_anchor::ReadAnchorHit;
 use crate::genotype::params::ShortModelParams;
 use crate::genotype::types::{LocusRefContext, RawReadRecord};
@@ -62,6 +62,37 @@ pub(crate) fn irr_mate_end_llrs(
         }
     })
     .collect()
+}
+
+/// [`end_flank_llrs`] of a flanking partial's tail (locus `+` strand, from the near junction to
+/// the read end) at its far end: `[b]` reads its last `b` bases (first `b` if right-anchored)
+/// as the far flank's first (last) `b`, for `b <= partial_far_flank_max_bp`. Empty when off.
+pub(crate) fn partial_far_llrs(
+    (tail, qual): (&[u8], &[u8]),
+    (anchored_left, purity): (bool, f64),
+    env: &ClassifyEnv<'_>,
+) -> Vec<f64> {
+    let (locus, ref_ctx, p) = (env.locus, env.ref_ctx, &env.p);
+    if p.partial_far_flank_max_bp == 0 || qual.len() != tail.len() {
+        return Vec::new();
+    }
+    let shape = (locus.primary_motif_len as usize, p.partial_far_flank_max_bp);
+    let flanks = ref_ctx.flanks(locus);
+    let ends = end_flank_llrs((tail, qual), flanks, shape, (Some(true), purity), p);
+    ends.into_iter()
+        .next()
+        .map(|(pre, suf)| if anchored_left { suf } else { pre })
+        .unwrap_or_default()
+}
+
+/// Weight of a flanking partial's tail (`tail_bp` from the near junction) under an allele of
+/// `len` bp: 1 when the allele holds the whole tail, else the far-flank likelihood ratio of the
+/// `tail_bp - len` overhanging bases (`None` past the kept ones: the allele is too short).
+pub(crate) fn partial_far_weight(far: &[f64], tail_bp: usize, len: usize) -> Option<f64> {
+    match tail_bp.checked_sub(len) {
+        None | Some(0) => Some(1.0),
+        Some(b) => far.get(b).map(|&x| x.exp()),
+    }
 }
 
 /// Whether an in-repeat mate's BAM sequence is on the locus `+` strand, from its FR pair: the
