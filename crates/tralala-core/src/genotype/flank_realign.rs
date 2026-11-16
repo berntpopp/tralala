@@ -39,7 +39,7 @@ pub enum FlankRealignMode {
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct FlankRealignParams {
-    /// `off` (default), `shadow` or `on`.
+    /// `off`, `shadow` or `on` (default since R53).
     pub mode: FlankRealignMode,
     /// Counts scored on each side of the hard-junction count of an enclosing read (`6`). A best
     /// count on the band edge is unconverged and never moves a read (WS-3P).
@@ -63,6 +63,11 @@ pub struct FlankRealignParams {
     /// prices a Q37 mismatch at ~9.6 nats, above an indel's 5.5, so a real interruption or
     /// flank variant in the sample was cheaper as dropped units plus insertions (WS-3P).
     pub mismatch_floor_ln: f64,
+    /// Tract-end check: mismatches allowed per base between a tract end's non-unit bases and the
+    /// reference flank (`0.25`; in `[0, 1)`), on top of `edge_flank_slack`.
+    pub edge_flank_rate: f64,
+    /// Tract-end check: mismatches always allowed there (`1`, a sequencing error or SNP).
+    pub edge_flank_slack: usize,
 }
 
 impl Default for FlankRealignParams {
@@ -76,14 +81,16 @@ impl Default for FlankRealignParams {
             guard_anchor_bp: 20,
             guard_qual: 37,
             mismatch_floor_ln: -4.6,
+            edge_flank_rate: 0.25,
+            edge_flank_slack: 1,
         }
     }
 }
 
 impl FlankRealignParams {
-    /// Config rules: the guard's reference read must itself be a gated (short-anchor) read, and the
-    /// substitution floor is a log-probability.
-    pub(crate) fn rules(&self, flank_max_err: f64) -> [(&'static str, bool); 2] {
+    /// Config rules: the guard's reference read must itself be a gated (short-anchor) read, the
+    /// substitution floor is a log-probability and the tract-end mismatch rate a fraction.
+    pub(crate) fn rules(&self, flank_max_err: f64) -> [(&'static str, bool); 3] {
         let probe = super::fragment_anchor::FLANK_PROBE_BP;
         [
             (
@@ -93,6 +100,10 @@ impl FlankRealignParams {
             (
                 "flank_realign.mismatch_floor_ln <= 0",
                 self.mismatch_floor_ln <= 0.0,
+            ),
+            (
+                "0 <= flank_realign.edge_flank_rate < 1",
+                (0.0..1.0).contains(&self.edge_flank_rate),
             ),
         ]
     }
@@ -327,7 +338,9 @@ fn gated_profile(
 /// the profile may still rise beyond it, so that count is an artefact of the band.
 fn proposed_move(sp: &ShadowProfile, min_llr: f64) -> Option<(usize, usize)> {
     let (cur, bi) = (sp.cur?, best_count(&sp.profile)?);
-    if (bi == 0 && sp.lo_n > 0) || bi + 1 == sp.profile.len() {
+    // `best_count` takes the lowest of tied counts: a flat top reaching the last slot is an edge.
+    let flat_to_edge = sp.profile.last().is_some_and(|&v| v >= sp.profile[bi]);
+    if (bi == 0 && sp.lo_n > 0) || flat_to_edge {
         return None;
     }
     let (best, at_cur) = (sp.lo_n + bi, *sp.profile.get(cur.checked_sub(sp.lo_n)?)?);
@@ -375,10 +388,20 @@ fn ref_read_moves(
 }
 
 /// Whether the tract's end (`at_start`: its start) is a whole repeat unit (any rotation) after
-/// `k >= 0` bases that are reference flank (one error per 4 bases plus one allowed), for some `k`.
+/// `k >= 0` bases that are reference flank (`tol`: up to `slack + rate * k` mismatches), for some
+/// `k`.
 /// The realigner resolves repeat / flank boundaries; a non-motif, non-flank stretch there is a
 /// sample-only insertion (WS-3P) that `L · U^n · R` would absorb as repeat units.
-fn edge_is_flank(tract: &[u8], unit: &[u8], flank: &[u8], at_start: bool) -> bool {
+/// ponytail: 1-3 bp insertions slip through (the slack absorbs them), and a longer one does when
+/// it happens to resemble the flank; a local re-alignment of the junk would catch them.
+fn edge_is_flank(
+    tract: &[u8],
+    unit: &[u8],
+    flank: &[u8],
+    at_start: bool,
+    (rate, slack): (f64, usize),
+) -> bool {
+    let n = |x: usize| f64::from(u32::try_from(x).unwrap_or(u32::MAX));
     let (m, u) = (tract.len(), unit.len());
     let rot = unit.repeat(2);
     let is_unit = |e: &[u8]| rot.windows(u).any(|w| w == e);
@@ -388,17 +411,22 @@ fn edge_is_flank(tract: &[u8], unit: &[u8], flank: &[u8], at_start: bool) -> boo
         } else {
             (m - k - u, &tract[m - k..], flank.get(..k))
         };
-        let near_flank = |r: &[u8]| 4 * junk.iter().zip(r).filter(|(a, b)| a != b).count() <= k + 4;
+        let mm = |r: &[u8]| junk.iter().zip(r).filter(|(a, b)| a != b).count();
+        let near_flank = |r: &[u8]| n(mm(r)) <= n(slack) + rate * n(k);
         is_unit(&tract[at..at + u]) && refs.is_some_and(near_flank)
     })
 }
 
 /// [`edge_is_flank`] at both ends of the read's hard-junction tract.
+/// ponytail: safe-side limits. A tract shorter than one unit never moves (a hard count of 0
+/// cannot grow), and a catalog tract whose reference end has >= 2 non-unit bases fails the check
+/// for every read, so no read moves at that locus.
 fn tract_edges_are_flank(
     hit: &ReadAnchorHit,
     locus: &LocusSpec,
     ref_ctx: &LocusRefContext,
     (le, rs): (usize, usize),
+    tol: (f64, usize),
 ) -> bool {
     let (Some(unit), Some(tract)) = (locus.motifs_ref_oriented.first(), hit.seq_plus.get(le..rs))
     else {
@@ -407,8 +435,8 @@ fn tract_edges_are_flank(
     let (left, right) = ref_ctx.flanks(locus);
     !unit.is_empty()
         && tract.len() >= unit.len()
-        && edge_is_flank(tract, unit, left, true)
-        && edge_is_flank(tract, unit, right, false)
+        && edge_is_flank(tract, unit, left, true, tol)
+        && edge_is_flank(tract, unit, right, false, tol)
 }
 
 /// Stage 2 (`on`): an enclosing gated read whose best count beats its hard-junction count by
@@ -425,14 +453,15 @@ pub(crate) fn realign_hit(
     let (Some(le), Some(rs)) = (hit.left_end, hit.right_start) else {
         return;
     };
-    if !tract_edges_are_flank(hit, ctx.0, ref_ctx, (le, rs)) {
-        return;
-    }
     let sp = gated_profile(hit, ctx, ref_ctx, probe_bp);
-    let min_llr = ctx.1.flank_realign.min_llr;
-    let Some((cur, best)) = sp.and_then(|sp| proposed_move(&sp, min_llr)) else {
+    let fr = ctx.1.flank_realign;
+    let Some((cur, best)) = sp.and_then(|sp| proposed_move(&sp, fr.min_llr)) else {
         return;
     };
+    let tol = (fr.edge_flank_rate, fr.edge_flank_slack);
+    if !tract_edges_are_flank(hit, ctx.0, ref_ctx, (le, rs), tol) {
+        return;
+    }
     let left_short = hit.left_anchor_bp < hit.right_anchor_bp;
     let cell = &guard[usize::from(left_short)];
     if *cell.get_or_init(|| ref_read_moves(ctx, ref_ctx, probe_bp, left_short)) {
