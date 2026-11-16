@@ -546,3 +546,18 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
 - ABCD3 and FMR1 t2t ±1 at 132-135 bp: no read encloses the long allele, so the likelihood is flat to within 0.1-0.7 nats across ±1. Information-limited near the read length; this is not the boundary bug.
 - CLEAN-ROOM INCIDENT: ~/work/tmp/research/str_best_practices.md (research pass 1, LEDGER entry dd381d3) says in its header that its ExpansionHunter mechanisms were read from a cloned EH source tree. The dd381d3 entry claimed published descriptions only, and that claim was wrong. The note is quarantined under research/quarantine/. Neither merged fix uses it: both come from our own debug traces. WS-3C tested hypothesis 1 (tiny anchors) only as a diagnostic and rejected it. From here on, ideas must be re-sourced from papers before use.
 - Research pass 2 (papers only): joint_count_length_model.md (Option A: (count, length) states for length-mixed branches; stutter S(k)*B_k(delta)); short_read_ideas_v2.md (11 ranked ideas: soft enclosing/partial mixture, boundary-shift marginalisation, single-molecule GQ cap, posterior-predictive misfit flag); issue_triage.md (36 open issues: 11 fixed or obsolete, top 10 starting with #45 zero-evidence loci written as 0/0).
+
+## 2026-11-16 — R44 clean; WS-3D + WS-4A merged (14a97f6 = R45 candidate); real data, perf, stutter realism, stress grid
+
+- R44 (f0884e7) vs R43:
+  - v1 gates 1/2/4 PASS; long identical. Every row that moved got closer to truth (TCF4, SCA36 s2, FAME1 s1).
+  - v2 held-out gate 1 still FAIL: intermediate .775, normal .850 (+1).
+  - SUB150 at 15 seeds, intermediate exact: caller .941/.947, pack .959/.973, EH .981/.975. The remaining gap of about 3 points is caller-arm specific.
+- Median-off probe: neutral. Only LowGQ/WideCI rows at GQ 1-2 move, in both directions; no DM1 row changes. The rule stays.
+- Real data (70 loci): HG002 caller 45/47 vs EH 44/47 at pad 15; CHM syndip 18/26 vs 17/26. 0 false hets on HG002. The v2 SUB150 gap does NOT show on real data (n is tiny).
+- Perf: R43 runs 168 s at 1, 8 and 16 threads, against 6.7 s for EH at 8 threads. 84% of the time is in harvest::purity::best_catalog_motif_purity, single-threaded. WS-5A is on it.
+- Stutter realism (sim): real HG002 PCR-free whole-unit slip is 0.0016-0.0025 per unit (±1 rate 5-6% at 60-120 bp). ReSeq2 has 20-50× less, and v1/v2 have none. tralala-sim PR #116 sets pcr_free to 0.002 (expand 0.35). v3 short set (pcr_free, fresh sealed held-out) is launched. Caller prior is 5e-4; retuning waits for the v2→v3 table.
+- Stress grid (R43): PCR stutter costs the caller arm about 9 points on normals (.844) while pack holds (.935). Mosaic 10/25% gives 12-30 false PASS per arm. User decision 2026-11-16: "flag mosaic" (GT = majority, flag + fraction for the minority expansion). Coverage 10x: caller ≥ EH.
+- Merged: WS-3D 6f69300 (joint count/length states; RAI1 s4 89/89 → 89/99; v3_twins FAME1 s3 fixed; the review asked for T4/T6 tests → WS-3D2) and WS-4A 5863a26/81fd78d (#43 mate-merge order; #39 sex guard, verified on real HG002 XY and CHM XX).
+- Pending: WS-4B 69ca65b (#45 NoReads ./., approved output change) under review; WS-3D2 (robustness tests + pre-existing mixed-unit homozygote false het 98/98 → 93/98); WS-4A2 (sex params, sex reporting, ARX overlap question); WS-5A (perf).
+- GitHub: closed #3 #9 #15 #21 #26 #30 #35 #48 #50 (user-approved); stale tag comments updated. EH source clone deleted (user-approved).
