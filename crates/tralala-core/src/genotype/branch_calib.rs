@@ -45,19 +45,37 @@ fn ref_part_unit_bp(ref_len: u64, unit_bp: u32) -> i32 {
     i32::try_from(folded).unwrap_or(0)
 }
 
+/// Clean `(count, bp)` enclosing reads on branch `b_idx` that fit its mixed-unit geometry.
+fn calib_reads<'a>(
+    branch: &'a ActiveBranch,
+    b_idx: usize,
+    frags: &'a ClassifiedFragments,
+) -> impl Iterator<Item = (u32, u32)> + 'a {
+    frags
+        .enclosing
+        .iter()
+        .map(|e| &e.best_decomp)
+        .filter(move |d| d.branch_idx == b_idx && d.purity >= 0.80)
+        .filter(|d| d.repcn > branch.min_counted_units)
+        .map(|d| (d.repcn, d.allele_bp))
+}
+
+/// The mixed-unit branch's `len_bp` was fit to its reads (else it is the unit alphabet's mean,
+/// FAME1 4 bp for 5 bp `TAAAA` units, and no read's bp can be held to it).
+pub(crate) fn mixed_unit_calibrated(branch: &ActiveBranch, frags: &ClassifiedFragments) -> bool {
+    branch.branch_idx.is_some_and(|b| {
+        calib_reads(branch, b, frags)
+            .nth(MIN_CALIB_READS - 1)
+            .is_some()
+    })
+}
+
 fn calibrate_mixed_unit_branch(
     branch: &mut ActiveBranch,
     b_idx: usize,
     frags: &ClassifiedFragments,
 ) {
-    let obs: Vec<(u32, u32)> = frags
-        .enclosing
-        .iter()
-        .map(|e| &e.best_decomp)
-        .filter(|d| d.branch_idx == b_idx && d.purity >= 0.80)
-        .filter(|d| d.repcn > branch.min_counted_units)
-        .map(|d| (d.repcn, d.allele_bp))
-        .collect();
+    let obs: Vec<(u32, u32)> = calib_reads(branch, b_idx, frags).collect();
     if obs.len() < MIN_CALIB_READS {
         return;
     }

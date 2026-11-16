@@ -1,9 +1,14 @@
-//! Joint `(count, length)` states on mixed unit-length branches (HipSTR-style stutter kernel).
+//! Joint `(count, length)` states on mixed unit-length branches, scored with the Willems et al.
+//! 2017 (HipSTR) single-indel stutter model.
 //!
 //! Interleaved units (FAME8 `TTTTA`/`TA`/`TTA`) let two alleles share a unit count at different
 //! lengths (89 and 99 bp, both 21 units), which a count-indexed state cannot separate. Where the
 //! enclosing reads show that, observed `(count, bp)` clusters become states, and an enclosing
 //! read's count stutter `S(k)` is split over its bp offset: `S(k) · B_k(δ)`, `Σ_δ B_k(δ) = 1`.
+//! Every 1-D state of a mixed branch whose `len_bp` is fit to its reads (`branch_calib`; a
+//! single read cannot fit it) scores its reads that way: a read error re-tiles a tract
+//! to another count at the same bp, and by count alone such reads back a state `(c - 1,
+//! L(c - 1))` no read's length fits (RAI1 98/98 called 20/93 + 21/98).
 
 use crate::genotype::fragment::ClassifiedFragments;
 use crate::genotype::params::ShortModelParams;
@@ -11,8 +16,13 @@ use crate::genotype::short_grid::ActiveBranch;
 use crate::num::{i64_to_f64, usize_to_f64};
 
 /// `(count, bp)` clusters of `branch`'s enclosing reads with `joint_state_min_reads` and
-/// `joint_state_min_frac` support; empty unless the unit lengths mix and two kept clusters share
-/// a count (only then does the count fail to determine the length: elsewhere the 1-D grid holds).
+/// `joint_state_min_frac` support, less re-tilings (a cluster at a larger one's bp, another
+/// count). Empty unless the unit lengths mix and the 1-D grid misses a cluster: two share a
+/// count, or one lies more than `joint_bp_merge` off its count's `len_bp` (the one-slope
+/// calibration cannot fit alleles 19/20 units at 95/96 bp; the bp kernel then fails the true
+/// count's reads).
+/// ponytail: equal bp at two counts (T3) is read as a re-tiling; separating it needs the
+/// sequence (design doc Option B).
 pub(crate) fn joint_states(
     branch: &ActiveBranch,
     frags: &ClassifiedFragments,
@@ -34,13 +44,30 @@ pub(crate) fn joint_states(
         .collect();
     obs.sort_unstable();
     let need = usize_to_f64(obs.len()) * p.joint_state_min_frac;
-    let kept: Vec<(u32, u32)> = clusters(&obs, p.joint_bp_merge)
+    let kept: Vec<((u32, u32), usize)> = clusters(&obs, p.joint_bp_merge)
         .into_iter()
         .filter(|&(_, n)| n >= p.joint_state_min_reads && usize_to_f64(n) >= need)
-        .map(|(s, _)| s)
         .collect();
-    let collide = kept.windows(2).any(|w| w[0].0 == w[1].0);
-    if collide { kept } else { Vec::new() }
+    let retiled = |&((c, l), n): &((u32, u32), usize)| {
+        kept.iter()
+            .any(|&((c2, l2), n2)| c2 != c && l2 == l && n2 > n)
+    };
+    let states: Vec<(u32, u32)> = kept
+        .iter()
+        .filter(|s| !retiled(s))
+        .map(|&(s, _)| s)
+        .collect();
+    let collide = states.windows(2).any(|w| w[0].0 == w[1].0);
+    let off_grid = |&(c, l): &(u32, u32)| {
+        branch
+            .len_bp(c)
+            .is_none_or(|g| g.abs_diff(l) > p.joint_bp_merge)
+    };
+    if collide || states.iter().any(off_grid) {
+        states
+    } else {
+        Vec::new()
+    }
 }
 
 /// Sorted `(count, bp)` reads chained into clusters (same count, bp steps within `merge`), each
@@ -68,53 +95,99 @@ fn clusters(obs: &[(u32, u32)], merge: u32) -> Vec<((u32, u32), usize)> {
     out
 }
 
-/// `K(x)`: a read's bp offset from its tract, `1 - ε` at 0, else `ε` split over a two-sided
-/// geometric (decay `λ`).
-fn bp_noise(x: i64, p: &ShortModelParams) -> f64 {
-    if x == 0 {
-        return 1.0 - p.joint_bp_eps;
-    }
-    let q = (-p.joint_bp_decay).exp();
-    let d = i64_to_f64(x.saturating_abs());
-    p.joint_bp_eps * 0.5 * (1.0 - q) * q.powf(d - 1.0)
+/// The bp axis of an enclosing read's likelihood on a mixed unit-length 1-D branch: its
+/// `(count, bp)` offset `(k, δ)` from a state, given the state's no-slip stutter `S(0)`.
+pub(crate) struct BpKernel {
+    units: Vec<u32>,
+    /// `exp(-joint_bp_decay)`.
+    q: f64,
+    eps: f64,
+    retile: f64,
 }
 
-/// `B_k(δ)`: bp offset `δ` of a read `k` units off its state; a `k`-unit slip is `k` copies of
-/// one unit (each of `unit_lens` alike), or a re-tiling that keeps the bp.
-pub(crate) fn bp_kernel(k: i64, delta: i64, unit_lens: &[u32], p: &ShortModelParams) -> f64 {
-    if k == 0 || unit_lens.is_empty() {
-        return bp_noise(delta, p);
+impl BpKernel {
+    /// `None` off mixed unit-length branches: there the count fixes the bp.
+    pub(crate) fn new(branch: &ActiveBranch, p: &ShortModelParams) -> Option<Self> {
+        (branch.branch_idx.is_some() && branch.has_mixed_unit_lengths()).then(|| Self {
+            units: branch
+                .unit_seqs
+                .iter()
+                .map(|u| u32::try_from(u.len()).unwrap_or(0))
+                .collect(),
+            q: (-p.joint_bp_decay).exp(),
+            eps: p.joint_bp_eps,
+            retile: p.joint_retile_rate,
+        })
     }
-    let w = 1.0 / usize_to_f64(unit_lens.len());
-    let slip: f64 = unit_lens
-        .iter()
-        .map(|&u| w * bp_noise(delta - k * i64::from(u), p))
-        .sum();
-    (1.0 - p.joint_retile_rate) * slip + p.joint_retile_rate * bp_noise(delta, p)
+
+    /// `K(x)`: a read's bp offset from its tract, `1 - ε` at 0, else `ε` split over a two-sided
+    /// geometric (decay `λ`).
+    fn noise(&self, x: i64) -> f64 {
+        if x == 0 {
+            return 1.0 - self.eps;
+        }
+        let d = i64_to_f64(x.saturating_abs());
+        self.eps * 0.5 * (1.0 - self.q) * self.q.powf(d - 1.0)
+    }
+
+    /// Factor on the read's count stutter `S(k)`: `(1 - τ) B_k(δ)`, the Willems et al. 2017
+    /// (HipSTR) single-indel stutter model (a `k`-unit slip is `k` copies of one unit), plus a
+    /// re-tiling `τ K(δ) / (1 - S(0))` that changes the count but keeps the bp. A read error
+    /// re-tiles a mixed tract (`TTTTA` read as `TTATA` is `TTA` + `TA`) independently of PCR
+    /// stutter, so its count offset borrows only the stutter's shape: `Σ_k S(k) · factor = 1`.
+    /// ponytail: each unit length slips alike; the allele's unit share would weight them (only
+    /// matters where a short and a long unit both explain a slip, untested so far).
+    pub(crate) fn fit(&self, k: i64, delta: i64, s0: f64) -> f64 {
+        if k == 0 {
+            return (1.0 - self.retile) * self.noise(delta);
+        }
+        let w = 1.0 / usize_to_f64(self.units.len().max(1));
+        let slip: f64 = self
+            .units
+            .iter()
+            .map(|&u| w * self.noise(delta - k * i64::from(u)))
+            .sum();
+        let retile = self.noise(delta) / (1.0 - s0).max(f64::MIN_POSITIVE);
+        (1.0 - self.retile) * slip + self.retile * retile
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[test]
-    fn kernel_sums_to_one_over_bp_offsets() {
+    fn kernel() -> BpKernel {
         let p = ShortModelParams::default();
-        for k in [-2_i64, -1, 0, 1, 3] {
-            let s: f64 = (-200..=200)
-                .map(|d| bp_kernel(k, d, &[5, 2, 3, 5], &p))
-                .sum();
-            assert!((s - 1.0).abs() < 1e-9, "k {k}: {s}");
+        BpKernel {
+            units: vec![5, 2, 3, 5],
+            q: (-p.joint_bp_decay).exp(),
+            eps: p.joint_bp_eps,
+            retile: p.joint_retile_rate,
         }
     }
 
-    /// Equal bp, one unit apart (T3): only a re-tiling explains it, far below a matching slip.
+    /// A count stutter `S(k)` summing to 1 over `k`.
+    const STUTTER: [(i64, f64); 5] = [(-2, 0.02), (-1, 0.06), (0, 0.85), (1, 0.05), (2, 0.02)];
+
     #[test]
-    fn kernel_keeps_equal_length_counts_apart() {
-        let p = ShortModelParams::default();
-        let u = [5, 2, 3, 5];
-        assert!(bp_kernel(1, 0, &u, &p) < 0.05 * bp_kernel(1, 2, &u, &p));
-        assert!(bp_kernel(0, 10, &u, &p) < 1e-4 * bp_kernel(0, 0, &u, &p));
+    fn kernel_sums_to_one_over_count_and_bp_offsets() {
+        let kn = kernel();
+        let s: f64 = STUTTER
+            .iter()
+            .map(|&(k, sk)| sk * (-200..=200).map(|d| kn.fit(k, d, 0.85)).sum::<f64>())
+            .sum();
+        assert!((s - 1.0).abs() < 1e-9, "{s}");
+    }
+
+    /// Equal bp, one unit apart (T3): only a re-tiling explains it, far below the read's own
+    /// state; a re-tiled read still beats a state its bp misses by 4 (RAI1 phantom `L(c - 1)`).
+    #[test]
+    fn kernel_keeps_equal_length_counts_apart_but_prefers_retile_to_phantom() {
+        let kn = kernel();
+        let (s0, s1) = (0.85, 0.05);
+        assert!(s1 * kn.fit(1, 0, s0) < 0.01 * s0 * kn.fit(0, 0, s0));
+        assert!(kn.fit(0, 10, s0) < 1e-4 * kn.fit(0, 0, s0));
+        assert!(s1 * kn.fit(1, 0, s0) > 4.0 * s0 * kn.fit(0, 4, s0));
     }
 
     #[test]
