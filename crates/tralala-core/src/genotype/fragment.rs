@@ -47,8 +47,8 @@ pub(crate) struct SpanningPairFrag {
     pub(crate) obs_ref_span: i64,
     pub(crate) min_repeat_bp: u32,
     pub(crate) mapq: u8,
-    /// `(overhang_bp, far_llrs)` of the tail that set `min_repeat_bp` (`spanning_far_weight`).
-    pub(crate) far_tail: Option<(u32, Vec<f64>)>,
+    /// `(overhang_bp, far_llrs, peak)` of the tail that set `min_repeat_bp` (`spanning_far_weight`).
+    pub(crate) far_tail: Option<(u32, Vec<f64>, f64)>,
 }
 
 /// Single-flank anchored read extending `min_units` into the repeat tract.

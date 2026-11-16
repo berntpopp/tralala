@@ -330,7 +330,7 @@ pub struct ShortModelParams {
     /// bound drops those bases as flank (`1.0`): TCF4's clipped `GGA` flank scores +4.9, while
     /// +0.1-0.3 noise trims pushed TBP bounds off whole units (46/70 -> 45/71).
     pub spanning_far_trim_min_llr: f64,
-    /// Peak far-flank ratio a spanning tail needs to place the repeat end (`5.0`; WS-3L).
+    /// Spanning-tail far-flank peak needed (`5.0`, WS-3L): one read-end base alone scores 5-5.7.
     pub spanning_far_min_llr: f64,
     /// Log-likelihood ratio by which a stretch at a repeat piece's end (next to a flank, a clip
     /// or the read end) must fit flank-composition sequence better than the edge motif before it
