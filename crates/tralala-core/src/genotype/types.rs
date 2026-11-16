@@ -59,7 +59,7 @@ pub enum PcrMode {
     /// Auto-detect from `AssayMode` and duplicate fraction.
     #[default]
     Auto,
-    /// `PCR`-free library (`theta_unit = 2e-3`, homopolymer floor `2e-4`).
+    /// `PCR`-free library (`theta_unit = 5e-4`, homopolymer floor `2e-4`).
     PcrFree,
     /// `PCR`-amplified library (`theta_unit = 4e-3`, homopolymer floor `1e-3`).
     Pcr,

@@ -74,7 +74,7 @@ pub struct ShortModelParams {
     /// hidden allele would be cheaper.
     pub airr_min_gc_ratio: f64,
     // --- Stutter ----------------------------------------------------------------------------
-    /// Per-unit slip probability for PCR-free libraries (`2e-3`, the HG002 PCR-free fit).
+    /// Per-unit slip probability for PCR-free libraries (`5e-4`).
     pub stutter_theta_pcr_free: f64,
     /// Per-unit slip probability for PCR libraries and `Auto` (`4e-3`).
     pub stutter_theta_pcr: f64,
