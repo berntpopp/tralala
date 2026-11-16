@@ -618,3 +618,19 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
   - Cost: hets with an undersampled long allele (≤ 50% of reads) lose GQ. A balanced 30× het now tops out at about GQ 40.
   - Review fix: mosaic_min_gap_units >= 1.
 - Disk: / reached 100%. About 450 GB of agent cargo caches were removed. Every brief now deletes its target dir when done.
+
+## 2026-11-16 — WS-5D, WS-3J, WS-3I merged (3f1b53b); real-data false hets; WS-3K finds no rate bias
+
+- R48 full: speed merges are byte-identical, including on real HG002 at -t 1/8/16 and with sinks on/off.
+  - 70 loci at -t 8: short reads 10.4 s (R46 19.2, EH 6.8); HiFi 10.7 s (R46 22.3, TRGT 12.1).
+  - Sealed mosaic, caller f.25 at 30x: .30 → .80.
+  - WS-3H (sealed): false PASS goes from 3/2/1/2 to 1/1/0/1.
+- rw2k real data:
+  - HG002 (1,828 loci): R48 exact .841, false het 164; EH .881, false het 109.
+  - CHM syndip (2,000 loci): R48 .863, false het 130; EH .900, false het 72.
+  - The gap is mostly far-short spurious alleles (class B) and 4-6-mers.
+- rw2k profile: harvest is serial (about 15 min at 0.82 of 8 cores). Every locus is harvested and held before genotyping starts. RSS reaches 4.9 GB (EH 0.4). WS-5E is working on this.
+- WS-5D: the satellite cost came from the pending-mate tracker, which held each pure read's sequence and re-scored it serially. It now keeps only mate bit + motif. On 3M AATGG pairs: 12 s/348 MB → 3.3 s/24 MB, byte-identical. FASTQ now counts IRRs per motif. TRL_DBG prints irr_pool lines.
+- WS-3J: the 20 bp boundary probe was anchoring on repeat bases next to a near-repeat flank, so lower bounds were scored as point lengths. The probe is now rejected when a unit tiling fits as well; new knob boundary_probe_repeat_excess = 1. HG002 pack: false het 158 → 129, far-short class 28/59 now exact, 4-6-mer exact .558 → .663, controls 164/164. All simulated gates are byte-identical.
+- WS-3I: a het → mosaic switch now needs ≥ mosaic_switch_min_read_llr (2.0) of its gain from reads that resolve the alleles. This fixes the SCA12 and SCA1 false switches. SCA12 is now 18/33 at GQ 8 (LowGQ). The hand-built unit test proves the guard.
+- WS-3K: no bias in the shared rates. Per-class counts are within 3% at every allele length; insert mean 497.8 vs true 499.3. On clean hets the het beats the mosaic by 1.5-1.75 nats. The "+1.9" came from an unbalanced decomposition. The real SCA12 bias is in the sim data: 88 unflagged duplicate pairs, and read ends garbled past 18 CTG units. Reported to the sim.
