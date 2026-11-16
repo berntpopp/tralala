@@ -439,19 +439,21 @@ fn rescue_short_opposite_flank(
     ctx: AnchorCtx<'_>,
 ) -> AnchorState {
     let min_k = ctx.1.min_short_anchor_bp;
-    // Testing k = 10 too: if the read holds >= 10 bp of a periodic flank (FRDA's poly-A), a
-    // 9 bp match fits at a wrong offset, so an exact 10 bp match means "cannot place".
+    // Testing k >= 10 too: if the read holds >= 10 bp of a periodic flank (FRDA's poly-A, TCF4's
+    // GGA next to GCA), a 9 bp match fits a period early, so any longer exact match (which the
+    // terminal anchor refused as ambiguous) means "cannot place".
+    let top = FLANK_PROBE_BP - 1;
     let end = |max_k: usize, is_left| short_exact_end(seq, flanks, (max_k, is_left), ctx);
     match (st.0, st.1) {
-        (Some(le), None) if st.2 >= min_k => end(min_k.min(seq.len().saturating_sub(le)), false)
+        (Some(le), None) if st.2 >= min_k => end(top.min(seq.len().saturating_sub(le)), false)
             .map_or(st, |k| (st.0, Some(seq.len() - k), st.2, k)),
         (None, Some(rs)) if st.3 >= min_k => {
-            end(min_k.min(rs), true).map_or(st, |k| (Some(k), st.1, k, st.3))
+            end(top.min(rs), true).map_or(st, |k| (Some(k), st.1, k, st.3))
         }
         // A read enclosing a near-read-length allele may hold < 10 bp of each flank.
         (None, None) => match (
-            end(min_k.min(seq.len() >> 1), true),
-            end(min_k.min(seq.len() >> 1), false),
+            end(top.min(seq.len() >> 1), true),
+            end(top.min(seq.len() >> 1), false),
         ) {
             // A piece that recurs inside the read (FMR1 AGG, CAG/CAA) marks no unique junction.
             (Some(kl), Some(kr))
