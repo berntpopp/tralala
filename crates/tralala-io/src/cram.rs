@@ -79,7 +79,7 @@ impl CramIndexedReader {
             .map(|c| c.name.clone())
             .ok_or_else(|| IoError::MissingContig(format!("ref_id={ref_id}")))?;
         if self.last_ref_id.replace(ref_id) != Some(ref_id) {
-            // Callers visit contigs in order: keep at most one decoded contig resident.
+            // Callers visit contigs in order: keep at most one decoded contig resident per reader.
             self.inner.reference_sequence_repository().clear();
         }
         let mut seen = FxHashSet::default();

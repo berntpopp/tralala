@@ -11,7 +11,9 @@ mod source;
 mod stream_rescue;
 
 use std::collections::BTreeMap;
+use std::fs::File;
 use std::path::Path;
+use std::sync::Arc;
 
 use rustc_hash::FxHashSet;
 use tralala_core::catalog::{Karyotype, LocusSpec, SexInferenceParams};
@@ -270,7 +272,7 @@ pub fn harvest_bam_loci(
     fasta: &IndexedFasta,
     raw_loci: &[LocusSpec],
     tech_hint: TechMode,
-    (sinks, max_rescue): (&[SinkTract], usize),
+    (sinks, max_rescue, window_bp): (&[SinkTract], usize, u64),
 ) -> Result<HarvestedDataset, IoError> {
     if bam_path == Path::new("-") {
         let stdin = std::io::stdin();
@@ -283,12 +285,16 @@ pub fn harvest_bam_loci(
             let effective_tech = resolve_effective_tech(tech_hint, platform_hint);
             let prep = prepare_loci_and_contigs(raw_loci, fasta, effective_tech)?;
             check_bam_contig_lengths(reader.header(), &prep.loci, &prep.contigs)?;
+            // Siblings share the parsed index: only the file handle and header are per reader.
+            let index = reader.index_arc();
+            let open_sibling =
+                || BamIndexedReader::from_parts(File::open(bam_path)?, Arc::clone(&index));
             harvest_indexed_bam(
                 bam_path,
-                &mut reader,
+                (&mut reader, &open_sibling, usize::MAX),
                 prep,
                 (effective_tech, platform_hint),
-                (sinks, max_rescue),
+                (sinks, max_rescue, window_bp),
             )
         }
         Err(IoError::InvalidIndex(_)) => {
@@ -300,12 +306,12 @@ pub fn harvest_bam_loci(
     }
 }
 
-fn harvest_indexed_bam(
+fn harvest_indexed_bam<R: IndexedAlignments + Send>(
     bam_path: &Path,
-    reader: &mut impl IndexedAlignments,
+    (reader, open_sibling, max_readers): (&mut R, &(impl Fn() -> Result<R, IoError> + Sync), usize),
     prep: PreparedCatalog,
     (effective_tech, platform_hint): (TechMode, Option<TechMode>),
-    (sinks, max_rescue): (&[SinkTract], usize),
+    (sinks, max_rescue, window_bp): (&[SinkTract], usize, u64),
 ) -> Result<HarvestedDataset, IoError> {
     let PreparedCatalog {
         loci,
@@ -351,8 +357,12 @@ fn harvest_indexed_bam(
     } else {
         sinks
     };
-    let global_irr_pool =
-        sink::rescue_mates_and_harvest_sinks(reader, &loci, &mut locus_reads, (sinks, max_rescue))?;
+    let global_irr_pool = sink::rescue_mates_and_harvest_sinks(
+        (reader, open_sibling, max_readers),
+        &loci,
+        &mut locus_reads,
+        (sinks, max_rescue, window_bp),
+    )?;
 
     Ok(HarvestedDataset {
         sample_name,
@@ -367,6 +377,11 @@ fn harvest_indexed_bam(
     })
 }
 
+/// Most `CRAM` readers in the concurrent sink fetch: each keeps one decoded reference contig
+/// (up to ~250 MB of hg38) resident.
+#[cfg(feature = "cram")]
+const CRAM_MAX_SINK_READERS: usize = 4;
+
 /// Harvests reads for `raw_loci` from an indexed `CRAM` (`<cram_path>.crai`), decoding against
 /// `fasta_path` (the `-f` reference). Sex is not inferred from `CRAI`; pass `--sex`.
 #[cfg(feature = "cram")]
@@ -375,19 +390,20 @@ pub fn harvest_cram_loci(
     fasta: &IndexedFasta,
     raw_loci: &[LocusSpec],
     tech_hint: TechMode,
-    (sinks, max_rescue): (&[SinkTract], usize),
+    (sinks, max_rescue, window_bp): (&[SinkTract], usize, u64),
 ) -> Result<HarvestedDataset, IoError> {
     let mut reader = crate::cram::CramIndexedReader::open(cram_path, fasta_path)?;
     let platform_hint = platform_hint_from_header(reader.header());
     let effective_tech = resolve_effective_tech(tech_hint, platform_hint);
     let prep = prepare_loci_and_contigs(raw_loci, fasta, effective_tech)?;
     check_bam_contig_lengths(reader.header(), &prep.loci, &prep.contigs)?;
+    let open_sibling = || crate::cram::CramIndexedReader::open(cram_path, fasta_path);
     harvest_indexed_bam(
         cram_path,
-        &mut reader,
+        (&mut reader, &open_sibling, CRAM_MAX_SINK_READERS),
         prep,
         (effective_tech, platform_hint),
-        (sinks, max_rescue),
+        (sinks, max_rescue, window_bp),
     )
 }
 
