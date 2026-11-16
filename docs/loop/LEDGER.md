@@ -514,3 +514,8 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
 - Maintainer decisions: tag v0.2.0 locally (no push); keep filters as they are (no c* safety net); start benchmark v2; close resolved issues.
 - v0.2.0 = main = b0b9be1 (R41 code + version bump 0.1.0 -> 0.2.0). check.sh full passes. Gates (R41): 1 .812/.840, 2 PASS, 3 0.98/0.97, 4 131/131. Real HG002 has 0 false hets; PureTarget .88; 0 wrong-status PASS calls.
 - Next cycle: benchmark v2 (sim; paralogs on, opt-in Q-6, fresh sealed held-out, and the FIRST native long held-out lr2n_ho/lr2o_ho), ~110-150 CPU-h, submitted. v0.2.0 is the baseline bar.
+- 2026-11-16 benchmark v2, short (paralogs on):
+  - v2/tune: R41 gate 1 PASS (.812/.830), identical to R39.
+  - v2 HELD-OUT (sealed, fresh seeds): gate 1 FAILS, reseq2 intermediate .775 [.688-.863], normal .830; R39 identical, so not a regression. EH on the same held-out: .838/.870. Pack: .800/.830.
+  - So v0.2.0's gate-1 pass on the v1 held-out was partly seed luck; the margin on unseen seeds is about -2 genotypes.
+  - v0.3 target: the reseq2 intermediate gap to EH. Requested held-out class counts (sealed) and v2/tune EH-win slices.
