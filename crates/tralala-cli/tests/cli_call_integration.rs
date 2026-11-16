@@ -215,6 +215,8 @@ fn cli_pack_override_duplicates_and_sex_auto_fallback_for_chr_x() -> TestResult 
     assert!(auto_stderr.contains(
         "tralala: note: --sex auto fell back to XX (insufficient whole-genome index counts); pass --sex XY if male"
     ));
+    let auto_vcf = String::from_utf8_lossy(&auto_out.stdout);
+    assert!(auto_vcf.contains("\n##tralala_sex=<Value=XX,Source=fallback>\n"));
 
     let xy_out = Command::new(bin)
         .args(["call", "-r"])
@@ -227,6 +229,12 @@ fn cli_pack_override_duplicates_and_sex_auto_fallback_for_chr_x() -> TestResult 
         .output()?;
     assert!(xy_out.status.success());
     assert_eq!(xy_out.stderr, b"");
+    let xy_vcf = String::from_utf8_lossy(&xy_out.stdout);
+    assert!(
+        xy_vcf.contains(
+            "\n##tralala_sinks=none:unknown-build\n##tralala_sex=<Value=XY,Source=user>\n"
+        )
+    );
 
     let _ = std::fs::remove_dir_all(&dir);
     Ok(())

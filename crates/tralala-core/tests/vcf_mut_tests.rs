@@ -1,11 +1,14 @@
 //! Integration tests for sibling `<VNTRMUT>` `VCFv4.2` rows, clinical `FILTER`s, and ridge `INFO` tags.
 
 use tralala_core::automaton::FrameshiftCall;
+use tralala_core::catalog::{Karyotype, SexReport};
 use tralala_core::genotype::{CalledAllele, EvidenceCounts, LocusCall, UnitSpread};
 use tralala_core::repeat_mut::{
     RepeatMutReport, RepeatMutStatus, VntrMutFilter, VntrMutTier, VntrMutationCall,
 };
-use tralala_core::vcf::{write_json_report_with_contigs, write_tsv_report, write_vcf};
+use tralala_core::vcf::{
+    write_json_report_with_contigs, write_json_report_with_sinks, write_tsv_report, write_vcf,
+};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -457,5 +460,27 @@ fn calibrated_gq_ten_or_more_is_not_low_gq() -> TestResult {
     let vcf = String::from_utf8(buf)?;
     assert!(vcf.contains("##FILTER=<ID=LowGQ,Description=\"Low genotype quality (< 10)\">"));
     assert_eq!(non_header_lines(&vcf)[0].split('\t').nth(6), Some("PASS"));
+    Ok(())
+}
+
+#[test]
+fn json_report_carries_the_sex_object_only_when_given() -> TestResult {
+    let mut plain = Vec::new();
+    write_json_report_with_contigs(&mut plain, "S", &[], &[])?;
+    assert!(!String::from_utf8(plain)?.contains("\"sex\""));
+
+    let sex = SexReport {
+        value: Karyotype::Xy.label(),
+        source: "auto",
+        x_auto_ratio: Some(0.5),
+        y_auto_ratio: Some(0.25),
+    };
+    let mut buf = Vec::new();
+    write_json_report_with_sinks(&mut buf, ("S", None, Some(&sex)), &[], &[])?;
+    let v: serde_json::Value = serde_json::from_slice(&buf)?;
+    let want = serde_json::json!({
+        "value": "XY", "source": "auto", "x_auto_ratio": 0.5, "y_auto_ratio": 0.25
+    });
+    assert_eq!(v["sex"], want);
     Ok(())
 }

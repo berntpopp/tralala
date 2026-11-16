@@ -48,6 +48,21 @@ pub enum Karyotype {
     Xxx,
 }
 
+impl Karyotype {
+    /// Upper-case label (`"XX"`, `"XY"`, `"X0"`, `"XXY"`, `"XYY"`, `"XXX"`).
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Xx => "XX",
+            Self::Xy => "XY",
+            Self::X0 => "X0",
+            Self::Xxy => "XXY",
+            Self::Xyy => "XYY",
+            Self::Xxx => "XXX",
+        }
+    }
+}
+
 impl ChromClass {
     /// Infers `ChromClass` from a chromosome/contig name (e.g. `"chrX"`, `"Y"`, `"chrM"`, `"NC_000023.11"`).
     #[must_use]

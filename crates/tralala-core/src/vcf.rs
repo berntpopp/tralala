@@ -6,6 +6,7 @@ use std::io::Write;
 use serde::Serialize;
 
 use crate::automaton::FrameshiftCall;
+use crate::catalog::SexReport;
 use crate::error::CoreError;
 use crate::genotype::{CalledAllele, EvidenceCounts, LocusCall, UnitSpread, sort_coupled_alleles};
 use crate::repeat_mut::RepeatMutReport;
@@ -453,6 +454,8 @@ struct JsonSampleReport<'a> {
     sample: &'a str,
     #[serde(skip_serializing_if = "Option::is_none")]
     irr_sinks: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sex: Option<&'a SexReport>,
     loci: Vec<JsonLocusView<'a>>,
 }
 
@@ -463,13 +466,14 @@ pub fn write_json_report_with_contigs<W: Write>(
     contigs: &[(String, u64)],
     calls: &[LocusCall],
 ) -> Result<(), CoreError> {
-    write_json_report_with_sinks(writer, (sample_name, None), contigs, calls)
+    write_json_report_with_sinks(writer, (sample_name, None, None), contigs, calls)
 }
 
-/// [`write_json_report_with_contigs`] with a top-level `irr_sinks` label (`head.1`, if any).
+/// [`write_json_report_with_contigs`] with top-level `irr_sinks` label and `sex` report (`head.1`,
+/// `head.2`, if any).
 pub fn write_json_report_with_sinks<W: Write>(
     writer: &mut W,
-    (sample_name, irr_sinks): (&str, Option<&str>),
+    (sample_name, irr_sinks, sex): (&str, Option<&str>, Option<&SexReport>),
     contigs: &[(String, u64)],
     calls: &[LocusCall],
 ) -> Result<(), CoreError> {
@@ -511,6 +515,7 @@ pub fn write_json_report_with_sinks<W: Write>(
         version: crate::VERSION,
         sample: sample_name,
         irr_sinks,
+        sex,
         loci: loci_views,
     };
     serde_json::to_writer_pretty(&mut *writer, &report)

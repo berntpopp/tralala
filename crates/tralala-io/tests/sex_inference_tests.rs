@@ -163,3 +163,21 @@ fn uneven_wgs_with_trisomy_21_still_infers_xy() -> Result<(), IoError> {
     assert_eq!(infer(&male)?, (Karyotype::Xy, false));
     Ok(())
 }
+
+#[test]
+fn index_counts_report_x_and_y_density_over_autosomes() -> Result<(), IoError> {
+    let male = genome(
+        |_, len| len.div_euclid(100),
+        HG38_X.div_euclid(200),
+        HG38_Y.div_euclid(400),
+    );
+    let (hdr, idx) = index_of(&male)?;
+    let (x, y) = sex_index_counts(&hdr, &idx)
+        .auto_ratios()
+        .ok_or_else(|| IoError::InvalidIndex("no autosome reads".to_owned()))?;
+    assert!((x - 0.5).abs() < 1e-3 && (y - 0.25).abs() < 1e-3, "{x} {y}");
+    let empty = genome(|_, _| 0, 0, 0);
+    let (hdr, idx) = index_of(&empty)?;
+    assert_eq!(sex_index_counts(&hdr, &idx).auto_ratios(), None);
+    Ok(())
+}

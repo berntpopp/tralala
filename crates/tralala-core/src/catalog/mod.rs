@@ -12,7 +12,7 @@ pub mod trgt;
 pub mod types;
 
 pub use bed::parse_bed_catalog;
-pub use contig::{SexInferenceParams, canonical_human_contig_id};
+pub use contig::{SexInferenceParams, SexReport, canonical_human_contig_id};
 pub use eh::parse_eh_catalog;
 pub use merge::merge_pack_overrides;
 pub use pack::{load_pack_json, load_pack_json_with_ref, load_packs_from_strs};
