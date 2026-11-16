@@ -1,10 +1,8 @@
 //! Indexed alignment input as the harvest paths need it: `BAM` + `BAI`/`CSI`, or `CRAM` + `CRAI`.
 
-use tralala_core::catalog::Karyotype;
-
 use crate::bam::{BamHeader, BamIndexedReader, BamRecord};
 use crate::error::IoError;
-use crate::harvest::bam_convert::infer_sex_from_index_with_status;
+use crate::harvest::bam_convert::{SexIndexCounts, sex_index_counts};
 
 /// Region fetch, unplaced sweep and index metadata over one indexed alignment file.
 pub(crate) trait IndexedAlignments {
@@ -17,8 +15,8 @@ pub(crate) trait IndexedAlignments {
     fn for_each_unplaced<F>(&mut self, on_record: F) -> Result<u64, IoError>
     where
         F: FnMut(&BamRecord) -> Result<(), IoError>;
-    /// Sex from index read counts; `(Xx, true)` (a fallback) when the index has none.
-    fn index_sex(&self) -> (Karyotype, bool);
+    /// Per-contig index read counts for sex inference; `None` when the index has none.
+    fn index_sex_counts(&self) -> Option<SexIndexCounts>;
 }
 
 impl IndexedAlignments for BamIndexedReader {
@@ -38,8 +36,8 @@ impl IndexedAlignments for BamIndexedReader {
     {
         Self::for_each_unplaced(self, on_record)
     }
-    fn index_sex(&self) -> (Karyotype, bool) {
-        infer_sex_from_index_with_status(self.header(), self.index())
+    fn index_sex_counts(&self) -> Option<SexIndexCounts> {
+        Some(sex_index_counts(self.header(), self.index()))
     }
 }
 
@@ -61,7 +59,7 @@ impl IndexedAlignments for crate::cram::CramIndexedReader {
     {
         Self::for_each_unplaced(self, on_record)
     }
-    fn index_sex(&self) -> (Karyotype, bool) {
-        (Karyotype::Xx, true)
+    fn index_sex_counts(&self) -> Option<SexIndexCounts> {
+        None
     }
 }

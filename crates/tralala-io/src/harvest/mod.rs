@@ -14,7 +14,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use rustc_hash::FxHashSet;
-use tralala_core::catalog::{Karyotype, LocusSpec};
+use tralala_core::catalog::{Karyotype, LocusSpec, SexInferenceParams};
 use tralala_core::genotype::{GlobalIrrPool, LocusRefContext, RawReadRecord, TechMode};
 
 use crate::bam::{BamHeader, BamIndexedReader, BamRecord, BamStreamReader};
@@ -24,9 +24,9 @@ use crate::fasta::IndexedFasta;
 use crate::harvest::source::IndexedAlignments;
 
 pub use bam_convert::{
-    bam_record_to_raw, canonical_human_contig_id, infer_sex_from_index,
-    infer_sex_from_index_with_params, infer_sex_from_index_with_status, platform_hint_from_header,
-    resolve_bam_contig_id, resolve_fasta_contig_name, resolve_locus_and_context,
+    SexIndexCounts, bam_record_to_raw, canonical_human_contig_id, infer_sex_from_index,
+    infer_sex_from_index_with_status, platform_hint_from_header, resolve_bam_contig_id,
+    resolve_fasta_contig_name, resolve_locus_and_context, sex_index_counts,
 };
 pub use fastq_bait::harvest_fastq_files;
 pub use profile::{BamIrrProfile, profile_bam_file, write_profile_tsv};
@@ -46,10 +46,8 @@ const CPG_METH_WINDOW_PAD_BP: u64 = 500;
 pub struct HarvestedDataset {
     /// Sample identifier (`@RG SM:` or file stem).
     pub sample_name: String,
-    /// Auto-inferred sample karyotype (`XX` default for `FASTQ` or sparse/single-contig `BAM`).
-    pub inferred_sex: Karyotype,
-    /// `true` when `inferred_sex` fell back to `XX` due to missing or low-density index counts.
-    pub sex_was_fallback: bool,
+    /// Index read counts for `--sex auto` (`None` for `FASTQ`, `CRAM` and unindexed `BAM`).
+    pub sex_counts: Option<SexIndexCounts>,
     /// Sequencing chemistry hint inferred from `BAM` `@RG`/`@PG` headers, if present.
     pub platform_hint: Option<TechMode>,
     /// Reference contig `(name, length)` list for `VCF` `##contig` headers.
@@ -64,6 +62,15 @@ pub struct HarvestedDataset {
     pub global_irr_pool: GlobalIrrPool,
     /// Whether the reference sink tracts were fetched: only indexed short-read harvests do.
     pub irr_sinks_used: bool,
+}
+
+impl HarvestedDataset {
+    /// `--sex auto` karyotype and whether it fell back to `XX` (no or non-WGS index counts).
+    #[must_use]
+    pub fn infer_sex(&self, p: &SexInferenceParams) -> (Karyotype, bool) {
+        self.sex_counts
+            .map_or((Karyotype::Xx, true), |c| c.infer(p))
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -309,7 +316,7 @@ fn harvest_indexed_bam(
         .header()
         .sample_name()
         .map_or_else(|| fallback_stem_name(bam_path), str::to_owned);
-    let (inferred_sex, sex_was_fallback) = reader.index_sex();
+    let sex_counts = reader.index_sex_counts();
     let spans_by_ref = build_contig_target_spans(reader.header(), &loci, effective_tech);
     let mut locus_reads = vec![Vec::new(); loci.len()];
     let mut seen_per_locus: Vec<FxHashSet<VirtualOffset>> = vec![FxHashSet::default(); loci.len()];
@@ -349,8 +356,7 @@ fn harvest_indexed_bam(
 
     Ok(HarvestedDataset {
         sample_name,
-        inferred_sex,
-        sex_was_fallback,
+        sex_counts,
         platform_hint,
         contigs,
         loci,
@@ -398,8 +404,7 @@ pub fn harvest_fastq_loci(
         harvest_fastq_files(fastq1, fastq2, &prep.loci, &prep.ref_contexts)?;
     Ok(HarvestedDataset {
         sample_name: fallback_stem_name(fastq1),
-        inferred_sex: Karyotype::Xx,
-        sex_was_fallback: true,
+        sex_counts: None,
         platform_hint: None,
         contigs: prep.contigs,
         loci: prep.loci,

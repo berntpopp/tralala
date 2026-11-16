@@ -1,10 +1,10 @@
 //! `--sex auto` index-count karyotype inference on WGS-like vs targeted (panel/WES) coverage (#39).
 
-use tralala_core::catalog::Karyotype;
+use tralala_core::catalog::{Karyotype, SexInferenceParams};
 use tralala_io::IoError;
 use tralala_io::bai::{BAI_PSEUDO_BIN, BamIndex};
 use tralala_io::bam::{BamContig, BamHeader, encode_bam_header};
-use tralala_io::harvest::infer_sex_from_index_with_status;
+use tralala_io::harvest::{infer_sex_from_index_with_status, sex_index_counts};
 
 /// `GRCh38` primary autosome lengths, `chr1..chr22`.
 const HG38_AUTOSOMES: [u64; 22] = [
@@ -34,8 +34,8 @@ const HG38_AUTOSOMES: [u64; 22] = [
 const HG38_X: u64 = 156_040_895;
 const HG38_Y: u64 = 57_227_415;
 
-/// Index-based inference over `(name, len, mapped_reads)` contigs.
-fn infer(contigs: &[(String, u64, u64)]) -> Result<(Karyotype, bool), IoError> {
+/// Header and `.bai` over `(name, len, mapped_reads)` contigs.
+fn index_of(contigs: &[(String, u64, u64)]) -> Result<(BamHeader, BamIndex), IoError> {
     let mut bai = Vec::new();
     bai.extend_from_slice(b"BAI\x01");
     bai.extend_from_slice(&i32::try_from(contigs.len()).unwrap_or(0).to_le_bytes());
@@ -60,6 +60,12 @@ fn infer(contigs: &[(String, u64, u64)]) -> Result<(Karyotype, bool), IoError> {
     let mut hdr_buf = Vec::new();
     encode_bam_header(&mut hdr_buf, "@HD\tVN:1.6\n", &named)?;
     let hdr = BamHeader::read_from(&mut std::io::Cursor::new(hdr_buf))?;
+    Ok((hdr, idx))
+}
+
+/// Index-based inference over `(name, len, mapped_reads)` contigs, default thresholds.
+fn infer(contigs: &[(String, u64, u64)]) -> Result<(Karyotype, bool), IoError> {
+    let (hdr, idx) = index_of(contigs)?;
     Ok(infer_sex_from_index_with_status(&hdr, &idx))
 }
 
@@ -114,5 +120,64 @@ fn a_missing_autosome_is_not_wgs_and_falls_back() -> Result<(), IoError> {
     );
     wes[20].2 = 0;
     assert_eq!(infer(&wes)?, (Karyotype::Xx, true));
+    Ok(())
+}
+
+#[test]
+fn sex_params_reach_index_count_inference() -> Result<(), IoError> {
+    let male = genome(
+        |_, len| len.div_euclid(100),
+        HG38_X.div_euclid(200),
+        HG38_Y.div_euclid(400),
+    );
+    let (hdr, idx) = index_of(&male)?;
+    let counts = sex_index_counts(&hdr, &idx);
+    assert_eq!(
+        counts.infer(&SexInferenceParams::default()),
+        (Karyotype::Xy, false)
+    );
+    let strict = SexInferenceParams {
+        min_autosome_reads: u64::MAX,
+        ..SexInferenceParams::default()
+    };
+    assert_eq!(counts.infer(&strict), (Karyotype::Xx, true));
+    Ok(())
+}
+
+#[test]
+fn uneven_wgs_with_trisomy_21_still_infers_xy() -> Result<(), IoError> {
+    // Real WGS: chr22 (GC-rich) at 0.77x the mean, chr21 trisomic (1.5x) at 0.86x, so the
+    // densities span 1.29 / 0.77 = 1.68; a ratio cap below that would fall back to XX.
+    let male = genome(
+        |i, len| {
+            let d = len.div_euclid(100);
+            match i {
+                20 => (d * 129).div_euclid(100),
+                21 => (d * 77).div_euclid(100),
+                _ => d,
+            }
+        },
+        HG38_X.div_euclid(200),
+        HG38_Y.div_euclid(400),
+    );
+    assert_eq!(infer(&male)?, (Karyotype::Xy, false));
+    Ok(())
+}
+
+#[test]
+fn index_counts_report_x_and_y_density_over_autosomes() -> Result<(), IoError> {
+    let male = genome(
+        |_, len| len.div_euclid(100),
+        HG38_X.div_euclid(200),
+        HG38_Y.div_euclid(400),
+    );
+    let (hdr, idx) = index_of(&male)?;
+    let (x, y) = sex_index_counts(&hdr, &idx)
+        .auto_ratios()
+        .ok_or_else(|| IoError::InvalidIndex("no autosome reads".to_owned()))?;
+    assert!((x - 0.5).abs() < 1e-3 && (y - 0.25).abs() < 1e-3, "{x} {y}");
+    let empty = genome(|_, _| 0, 0, 0);
+    let (hdr, idx) = index_of(&empty)?;
+    assert_eq!(sex_index_counts(&hdr, &idx).auto_ratios(), None);
     Ok(())
 }
