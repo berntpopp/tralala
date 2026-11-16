@@ -19,6 +19,7 @@ impl Default for ShortModelParams {
             long_low_qual_mean_q: 20.0,
             boundary_probe_max_err: 0.10,
             boundary_probe_max_err_low_qual: 0.16,
+            boundary_probe_repeat_excess: 1,
             flank_max_err: 0.11,
             flank_max_err_low_qual: 0.18,
             short_floor_eps: 0.05,
