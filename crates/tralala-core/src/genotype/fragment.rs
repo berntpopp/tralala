@@ -20,7 +20,7 @@ mod pair_irr;
 mod partial;
 use crate::genotype::short::AllocatedIrrEvidence;
 use crate::genotype::types::{EvidenceCounts, LocusRefContext, RawReadRecord};
-use crate::genotype::unit_kmers::{UnitKmers, locus_has_multi_or_long_units};
+use crate::genotype::unit_kmers::UnitKmers;
 use crate::genotype::weak_anchor::{irr_mate_bam_plus, irr_mate_end_llrs};
 use crate::num::{f64_to_u32_clamped, stride_keep, u32_to_f64, usize_to_f64};
 pub(super) use partial::try_flanking_partial;
@@ -257,7 +257,6 @@ pub(super) struct ClassifyEnv<'a> {
     pub(super) locus: &'a LocusSpec,
     pub(super) ref_ctx: &'a LocusRefContext,
     max_ins: u64,
-    unit_kmers: Option<UnitKmers>,
     pub(super) p: ShortModelParams,
     memo: FlankRepeatMemo,
     edge: EdgeChance,
@@ -266,6 +265,11 @@ pub(super) struct ClassifyEnv<'a> {
 }
 
 impl ClassifyEnv<'_> {
+    /// The locus [`UnitKmers`], built once in the memo (shared with flank anchoring).
+    pub(super) fn unit_kmers(&self) -> Option<&UnitKmers> {
+        self.memo.unit_kmers(self.locus)
+    }
+
     fn anchor(&self, read: &RawReadRecord) -> ReadAnchorHit {
         locate_read_anchors_memo(
             read,
@@ -278,7 +282,7 @@ impl ClassifyEnv<'_> {
         best_irr_motif_purity_with_kmers(
             s,
             self.locus,
-            self.unit_kmers.as_ref(),
+            self.unit_kmers(),
             self.p.purity_phase_window_bp,
         )
     }
@@ -536,7 +540,6 @@ pub(crate) fn reconcile_and_classify_short_capped(
         locus,
         ref_ctx,
         max_ins: (profile.max_insert as u64).max(p.default_max_insert_bp as u64),
-        unit_kmers: locus_has_multi_or_long_units(locus).then(|| UnitKmers::from_locus(locus)),
         p,
         memo: FlankRepeatMemo::default(),
         edge: EdgeChance::new(locus, ref_ctx, &p),
@@ -562,7 +565,7 @@ pub(crate) fn reconcile_and_classify_short_capped(
             && super::background::is_distant_background(
                 (grp[0], grp[1]),
                 locus,
-                (contig, env.unit_kmers.as_ref()),
+                (contig, env.unit_kmers()),
                 &p,
             )
         {
@@ -572,7 +575,7 @@ pub(crate) fn reconcile_and_classify_short_capped(
             !super::background::is_placed_elsewhere(
                 r,
                 (locus, ref_ctx),
-                (contig, env.unit_kmers.as_ref()),
+                (contig, env.unit_kmers()),
                 &p,
             )
         });
@@ -671,7 +674,6 @@ mod tests {
             locus: &locus,
             ref_ctx: &ref_ctx,
             max_ins: 1_000,
-            unit_kmers: None,
             p,
             memo: FlankRepeatMemo::default(),
             edge: EdgeChance::new(&locus, &ref_ctx, &p),

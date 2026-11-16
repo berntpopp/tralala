@@ -600,3 +600,73 @@ fn bai_rejects_hostile_ref_count_before_allocating() {
     let err = BamIndex::from_bai_reader(Cursor::new(bai));
     assert!(matches!(err, Err(IoError::InvalidIndex(msg)) if msg.contains("BAI n_ref")));
 }
+
+/// ~90-block single-contig `BAM` of `n` random 150 bp reads plus a one-chunk (bin 0) `.bai`.
+fn write_many_block_bam(dir: &Path, n: u32) -> Result<(), IoError> {
+    std::fs::create_dir_all(dir)?;
+    let contigs = [BamContig {
+        name: "chr1".to_owned(),
+        len: 50_000_000,
+    }];
+    let mut hdr = Vec::new();
+    encode_bam_header(&mut hdr, "@SQ\tSN:chr1\tLN:50000000\n", &contigs)?;
+    let mut x = 0x2545_F491_4F6C_DD1D_u64;
+    let mut recs = Vec::new();
+    for i in 0..n {
+        let seq = (0..150)
+            .map(|_| {
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                b"ACGT"[usize::from(x.to_le_bytes()[2] & 3)]
+            })
+            .collect();
+        let rec = BamRecord {
+            pos0: i32::try_from(i * 7).unwrap_or(0),
+            mapq: 60,
+            qname: format!("read{i}").into_bytes(),
+            cigar: vec![CigarOp::new(CigarKind::Match, 150)?],
+            seq,
+            qual: (0..150)
+                .map(|j| 20 + u8::try_from((i + j) % 21).unwrap_or(0))
+                .collect(),
+            ..BamRecord::default()
+        };
+        encode_bam_record(&mut recs, &rec, &[])?;
+    }
+    let mut bam = Vec::new();
+    let first = write_bgzf_block(&mut bam, &hdr)? as u64;
+    write_bgzf_stream(&mut bam, &recs, DEFAULT_BGZF_WRITE_CHUNK)?;
+    let eof_block = (bam.len() - BGZF_EOF_BLOCK.len()) as u64;
+    std::fs::write(dir.join("many.bam"), &bam)?;
+    let mut bai = b"BAI\x01".to_vec();
+    for v in [1_i32, 1, 0, 1] {
+        bai.extend_from_slice(&v.to_le_bytes());
+    }
+    bai.extend_from_slice(&VirtualOffset::new(first, 0).raw().to_le_bytes());
+    bai.extend_from_slice(&VirtualOffset::new(eof_block, 0).raw().to_le_bytes());
+    bai.extend_from_slice(&0_i32.to_le_bytes());
+    std::fs::write(dir.join("many.bam.bai"), &bai)?;
+    Ok(())
+}
+
+#[test]
+fn indexed_fetch_is_identical_at_1_and_4_rayon_threads() -> Result<(), IoError> {
+    let dir = std::env::temp_dir().join(format!("tralala_bam_par_{}", std::process::id()));
+    write_many_block_bam(&dir, 20_000)?;
+    let fetch = |threads: usize| -> Result<Vec<BamRecord>, IoError> {
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .map_err(|e| IoError::InvalidBam(e.to_string()))?;
+        let mut reader = BamIndexedReader::open(dir.join("many.bam"))?;
+        pool.install(|| reader.fetch_intervals_by_id(0, &[(1_000, 2_000), (50_000, 120_000)]))
+    };
+    let serial = fetch(1)?;
+    let parallel = fetch(4)?;
+    // Reads overlapping [1000, 2000) and [50000, 120000) at 7 bp spacing, 150 bp long.
+    assert_eq!(serial.len(), 164 + 10_021);
+    assert_eq!(parallel, serial);
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}

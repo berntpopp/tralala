@@ -6,6 +6,7 @@ use crate::catalog::LocusSpec;
 use crate::genotype::params::ShortModelParams;
 use crate::genotype::repeat_piece::{has_window_within_mism, is_locus_repeat_substring};
 use crate::genotype::types::{LocusRefContext, RawReadRecord};
+use crate::genotype::unit_kmers::{UnitKmers, locus_has_multi_or_long_units};
 pub(crate) use crate::genotype::unit_kmers::{
     best_irr_motif_purity, best_irr_motif_purity_with_kmers,
 };
@@ -29,17 +30,40 @@ type AnchorCtx<'a> = (
 
 /// `is_locus_repeat_substring` per static reference slice of one locus (#42), by `(row, k)`:
 /// right-flank prefix (row 0) / left-flank suffix (row 1) of length `k`, straddle probes (row 2);
-/// plus the reference repeat-edge shifts of the far flank probes.
+/// plus the reference repeat-edge shifts of the far flank probes and the locus [`UnitKmers`]
+/// (`None` unless multi/long-unit), built once per locus instead of per gap window.
 pub(crate) struct FlankRepeatMemo(
     [[OnceCell<bool>; FLANK_PROBE_BP + 1]; 3],
     OnceCell<RefEdgeShifts>,
+    OnceCell<Option<UnitKmers>>,
 );
 
 impl Default for FlankRepeatMemo {
     fn default() -> Self {
         let row = || std::array::from_fn(|_| OnceCell::new());
-        Self(std::array::from_fn(|_| row()), OnceCell::new())
+        Self(
+            std::array::from_fn(|_| row()),
+            OnceCell::new(),
+            OnceCell::new(),
+        )
     }
+}
+
+impl FlankRepeatMemo {
+    /// The [`UnitKmers`] of `locus` (`None` unless multi/long-unit), built on first use.
+    pub(crate) fn unit_kmers(&self, locus: &LocusSpec) -> Option<&UnitKmers> {
+        self.2
+            .get_or_init(|| {
+                locus_has_multi_or_long_units(locus).then(|| UnitKmers::from_locus(locus))
+            })
+            .as_ref()
+    }
+}
+
+/// [`best_irr_motif_purity`] with the locus [`UnitKmers`] memoized in `memo`.
+fn memo_irr_motif_purity(seq: &[u8], (locus, p, memo, _): AnchorCtx<'_>) -> Option<(Vec<u8>, f64)> {
+    let uk = memo.unit_kmers(locus);
+    best_irr_motif_purity_with_kmers(seq, locus, uk, p.purity_phase_window_bp)
 }
 
 /// `is_locus_repeat_substring(slice)`, memoized in slot `(row, k)` when it exists.
