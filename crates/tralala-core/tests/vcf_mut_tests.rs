@@ -398,6 +398,7 @@ fn make_novel_and_qc_fixture_calls() -> Vec<LocusCall> {
     let mut empty = make_base_tr_call("EMPTY_LOC", 50_000);
     empty.gq = 0;
     empty.read_counts = EvidenceCounts::default();
+    empty.alleles.clear();
     vec![make_novel_call(), neg, inc, ridge, empty]
 }
 
@@ -424,7 +425,7 @@ fn vcf_encodes_novel_review_not_detected_inconclusive_and_ridge_tags() -> TestRe
     assert!(rows[5].contains("\tLowDepth;AlleleDropout\t") && rows[5].ends_with("\t./.:0:6:6"));
     assert!(rows[6].contains("\tSumRidge;LowGQ\t"));
     assert!(rows[6].contains(";BIALLELIC_RIDGE;SUMCN=1573;SUMCI=1410-1740;BOTH_GE=400;CAPTURE_LB"));
-    assert!(rows[7].contains("\tNoSpanning\t"));
+    assert!(rows[7].contains("\tNoReads\t"));
 
     let json_v: serde_json::Value = serde_json::from_slice(&json_buf)?;
     assert_eq!(json_v["loci"][0]["repeat_mut"]["status"], "detected");
