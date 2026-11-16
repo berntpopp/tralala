@@ -1,11 +1,33 @@
 //! Read-calibrated bp geometry for catalog branches whose counted units differ in length.
 
+use crate::catalog::LocusSpec;
 use crate::genotype::fragment::ClassifiedFragments;
+use crate::genotype::params::ShortModelParams;
 use crate::genotype::short_grid::ActiveBranch;
 use crate::num::{f64_to_u32_clamped, u32_to_f64};
 
 /// Minimum clean enclosing reads before the branch geometry is re-fit from reads.
 const MIN_CALIB_READS: usize = 2;
+
+/// Sets branch `b_idx`'s `bp_offset`: read-calibrated on mixed unit lengths, else the
+/// reference's part unit on the reference branch (`b_idx == 0`, primary motif length) when it
+/// has no fixed or uncounted bp and long units; other branches keep `0`.
+pub(crate) fn calibrate_branch_offset(
+    branch: &mut ActiveBranch,
+    (b_idx, mixed): (usize, bool),
+    (locus, frags, p): (&LocusSpec, &ClassifiedFragments, &ShortModelParams),
+) {
+    if mixed {
+        calibrate_mixed_unit_branch(branch, b_idx, frags);
+    } else if b_idx == 0
+        && branch.unit_bp == locus.primary_motif_len
+        && branch.unit_bp >= p.ref_offset_min_unit_bp
+        && branch.uncounted_bp == 0
+        && branch.counted_fixed_bp == 0
+    {
+        branch.bp_offset = ref_part_unit_bp(locus.ref_len_bp(), branch.unit_bp);
+    }
+}
 
 /// Re-fits `unit_bp` and `bp_offset` from clean enclosing reads on branch `b_idx`.
 ///
@@ -14,7 +36,16 @@ const MIN_CALIB_READS: usize = 2;
 /// reads' own (repcn, bp) pairs give the slope (median bp per variable unit) and the intercept
 /// (median residual), so `len_bp` matches the observed alleles. No-op on uniform-length
 /// branches and below `MIN_CALIB_READS` reads.
-pub(crate) fn calibrate_mixed_unit_branch(
+/// The reference's part unit in bp, folded to `(-unit/2, unit/2]`: a TRGT span of PRNP's
+/// 27 bp R1 + 4 x 24 bp is 123 bp, which a pure `24 c` grid never reaches (+3).
+fn ref_part_unit_bp(ref_len: u64, unit_bp: u32) -> i32 {
+    let unit = i64::from(unit_bp.max(1));
+    let rem = i64::try_from(ref_len).unwrap_or(0).rem_euclid(unit);
+    let folded = if 2 * rem > unit { rem - unit } else { rem };
+    i32::try_from(folded).unwrap_or(0)
+}
+
+fn calibrate_mixed_unit_branch(
     branch: &mut ActiveBranch,
     b_idx: usize,
     frags: &ClassifiedFragments,
@@ -57,3 +88,7 @@ fn median(vals: &mut [f64]) -> f64 {
         f64::midpoint(vals[mid - 1], vals[mid])
     }
 }
+
+#[cfg(test)]
+#[path = "branch_calib_tests.rs"]
+mod tests;

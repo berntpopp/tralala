@@ -7,7 +7,7 @@ use crate::automaton::{
     decompose_slice_for_branch,
 };
 use crate::catalog::{ClassBranch, CompiledSegment, LocusSpec, SegmentLengthPrior};
-use crate::genotype::branch_calib::calibrate_mixed_unit_branch;
+use crate::genotype::branch_calib::calibrate_branch_offset;
 use crate::genotype::calibrate::SampleProfile;
 use crate::genotype::fragment::ClassifiedFragments;
 use crate::genotype::params::ShortModelParams;
@@ -30,7 +30,7 @@ pub(crate) struct ActiveBranch {
     pub(crate) counted_fixed_bp: u32,
     pub(crate) uncounted_bp: u32,
     pub(crate) unit_bp: u32,
-    /// Read-calibrated intercept in bp (mixed unit-length branches only, else 0).
+    /// Intercept in bp: read-calibrated (mixed unit lengths) or the reference's part unit.
     pub(crate) bp_offset: i32,
     pub(crate) canonical_motifs: Vec<Vec<u8>>,
     pub(crate) unit_seqs: Vec<Vec<u8>>,
@@ -279,9 +279,7 @@ fn compile_catalog_branch(
         unit_kmers,
         edge_units: edge_units(&branch.segments),
     };
-    if mixed {
-        calibrate_mixed_unit_branch(&mut active, b_idx, frags);
-    }
+    calibrate_branch_offset(&mut active, (b_idx, mixed), (locus, frags, p));
     active
 }
 
