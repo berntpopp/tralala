@@ -43,6 +43,8 @@ Indexed CRAM (`.cram` + `.crai`) is read natively when built with the optional `
 tralala call -r sample.cram -f ref.fa -c catalog.bed --sex XY -o out.vcf
 ```
 
+`--sex auto` infers karyotype only from whole-genome-like BAM index counts; targeted panels and exomes fall back to
+XX with a note, so pass `--sex` for them.
 `CRAI` has no per-contig read counts, so pass `--sex` with CRAM (`auto` falls back to XX with a note). Without the
 feature, a `.cram` input is rejected with a hint; the stop-gap is to stream it as BAM:
 `samtools view -u -T ref.fa sample.cram | tralala call -r - -f ref.fa ...`.

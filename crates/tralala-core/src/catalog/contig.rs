@@ -1,0 +1,83 @@
+//! Human contig naming (`chr`/bare/RefSeq aliases) and index-count sex inference parameters.
+
+use serde::{Deserialize, Serialize};
+
+/// Maps human contig aliases (`chr1..22,X,Y,M/MT`, `1..22,X,Y,MT`, `NC_000001..24,NC_012920`)
+/// onto canonical IDs (`1..=22` autosomes, `23` `X`, `24` `Y`, `25` `MT`).
+#[must_use]
+pub fn canonical_human_contig_id(name: &str) -> Option<u8> {
+    let base = name.split('.').next().unwrap_or(name);
+    if let Some(nc_num) = base
+        .strip_prefix("NC_")
+        .or_else(|| base.strip_prefix("nc_"))
+    {
+        return match nc_num.parse::<u32>().ok()? {
+            n @ 1..=22 => u8::try_from(n).ok(),
+            23 => Some(23),
+            24 => Some(24),
+            12_920 => Some(25),
+            _ => None,
+        };
+    }
+    let stripped = name
+        .strip_prefix("chr")
+        .or_else(|| name.strip_prefix("CHR"))
+        .unwrap_or(name);
+    if stripped.eq_ignore_ascii_case("X") {
+        return Some(23);
+    }
+    if stripped.eq_ignore_ascii_case("Y") {
+        return Some(24);
+    }
+    if stripped.eq_ignore_ascii_case("M") || stripped.eq_ignore_ascii_case("MT") {
+        return Some(25);
+    }
+    if !stripped.starts_with('0')
+        && let Ok(num) = stripped.parse::<u8>()
+        && (1..=22).contains(&num)
+    {
+        return Some(num);
+    }
+    None
+}
+
+/// `--sex auto` karyotype inference from per-contig index read counts (defaults: tuned values).
+///
+/// Inference runs only on whole-genome-like coverage; anything else (panels, WES, sparse or
+/// window `BAM`s) reports a fallback and the caller uses `XX` with a warning.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SexInferenceParams {
+    /// Fewest autosomal reads to attempt inference (`50`).
+    pub min_autosome_reads: u64,
+    /// Lowest autosomal reads/bp accepted as whole-genome coverage (`1e-4`).
+    pub min_autosome_read_density: f64,
+    /// Largest max/min reads-per-bp ratio across `chr1..22` (`2.0`): uniform WGS sits near
+    /// `1.0-1.3`; panel/exome density follows target or gene content, and one empty autosome fails.
+    pub max_autosome_density_ratio: f64,
+    /// `Y` copy estimate at which `Y` counts as present (`0.35`).
+    pub y_present_copies: f64,
+    /// `Y` copy estimate calling a second `Y` (`1.45`).
+    pub y_gain_copies: f64,
+    /// `X` copy estimate calling a second `X` when `Y` is present (`1.45`).
+    pub x_gain_with_y_copies: f64,
+    /// `X` copy estimate below which a female-pattern sample is `X0` (`1.35`).
+    pub x_loss_copies: f64,
+    /// `X` copy estimate calling `XXX` (`2.55`).
+    pub x_gain_copies: f64,
+}
+
+impl Default for SexInferenceParams {
+    fn default() -> Self {
+        Self {
+            min_autosome_reads: 50,
+            min_autosome_read_density: 1e-4,
+            max_autosome_density_ratio: 2.0,
+            y_present_copies: 0.35,
+            y_gain_copies: 1.45,
+            x_gain_with_y_copies: 1.45,
+            x_loss_copies: 1.35,
+            x_gain_copies: 2.55,
+        }
+    }
+}

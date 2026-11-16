@@ -261,6 +261,20 @@ fn karyotype_ploidy_all_six_sexes() {
 }
 
 #[test]
+fn refseq_accessions_map_to_chrom_classes() {
+    // #39: RefSeq `NC_` names used to default to `Autosome`.
+    assert_eq!(ChromClass::from_chrom_name("NC_000023.11"), ChromClass::X);
+    assert_eq!(ChromClass::from_chrom_name("NC_000024.10"), ChromClass::Y);
+    assert_eq!(ChromClass::from_chrom_name("NC_012920.1"), ChromClass::Mt);
+    assert_eq!(
+        ChromClass::from_chrom_name("NC_000001.11"),
+        ChromClass::Autosome
+    );
+    assert_eq!(ChromClass::from_chrom_name("chrX"), ChromClass::X);
+    assert_eq!(ChromClass::from_chrom_name("MT"), ChromClass::Mt);
+}
+
+#[test]
 fn trgt_eh_and_bed_catalog_parsers() -> TestResult {
     let trgt_txt = "\
 chr4\t3074876\t3074933\tID=HTT;MOTIFS=CAG,CCG;STRUC=(CAG)nCAACAGCCGCCA(CCG)n
