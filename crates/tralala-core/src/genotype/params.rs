@@ -149,6 +149,11 @@ pub struct ShortModelParams {
     /// Offsets into a flank of the 64 bp probes tried when the adjacent probe misses a long read
     /// (`[64, 128, 192]`): an indel next to the repeat (FXN Alu) fails the adjacent one.
     pub flank_reprobe_offsets_bp: [usize; 3],
+    /// Read bases a far probe hit must sit past the repeat boundary it places (`8`): a repeat-like
+    /// far flank (FRA7A ZNF713 GCG-like, 192 bp out) matches inside the repeat of a read that
+    /// ends there, with the boundary at the hit itself. Real hits keep the probe offset minus
+    /// flank deletions (>= 17 bp on the long-read gate sets).
+    pub flank_reprobe_min_flank_bp: usize,
     /// A single spanning long read calls an expanded allele (`FILTER=LowSupport`,
     /// `SINGLE_READ_ALLELE`) when it is at least this many times the other allele (`2.0`) and at
     /// least `single_read_allele_min_bp` long, always; at a locus with clinical bands it must also
@@ -321,6 +326,7 @@ impl Default for ShortModelParams {
             overflow_gap_min_purity: 0.78,
             overflow_gap_min_decomp_purity: 0.72,
             flank_reprobe_offsets_bp: [64, 128, 192],
+            flank_reprobe_min_flank_bp: 8,
             single_read_allele_min_ratio: 2.0,
             single_read_allele_min_bp: 300,
             single_read_allele_gq: 3,
