@@ -16,6 +16,7 @@ pub(crate) const VCF_MUT_META: &[&str] = &[
     "##FILTER=<ID=LowSupport,Description=\"Second allele at GQ <= 5 with no enclosing/IRR support (short) or a single spanning long read\">",
     "##FILTER=<ID=NoReads,Description=\"No informative reads at the locus\">",
     "##FILTER=<ID=SumRidge,Description=\"Supra-fragment biallelic expansion ridge\">",
+    "##FILTER=<ID=MosaicSwitch,Description=\"GT is a majority homozygote replacing a het whose longer allele fits as a minority share (MOSAIC_REPCN); allelic bias can mimic it\">",
     "##FILTER=<ID=WideCI,Description=\"An allele 95% CI spans >= 6 repeat units (imprecise length)\">",
     "##FILTER=<ID=AlleleDropout,Description=\"Suspected long-allele dropout in heterozygous amplicon\">",
     "##FILTER=<ID=StrandBias,Description=\"Mutant support confined to a single sequencing strand\">",
@@ -67,6 +68,9 @@ pub(crate) fn build_tr_filter(call: &LocusCall) -> String {
     }
     if call.low_support {
         filters.push("LowSupport");
+    }
+    if call.mosaic_switch {
+        filters.push("MosaicSwitch");
     }
     if total_ev < 4 && rc.paired_irr == 0 {
         filters.push("LowDepth");

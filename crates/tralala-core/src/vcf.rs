@@ -464,6 +464,9 @@ struct JsonLocusView<'a> {
     mosaic_repcn: &'a [u32],
     #[serde(skip_serializing_if = "<[f64]>::is_empty")]
     mosaic_frac: &'a [f64],
+    /// True only for a `MosaicSwitch` call; omitted otherwise.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    mosaic_switch: Option<bool>,
     /// True only for a `NoReads` locus (#45); omitted otherwise, so other records are unchanged.
     #[serde(skip_serializing_if = "Option::is_none")]
     no_reads: Option<bool>,
@@ -532,6 +535,7 @@ pub fn write_json_report_with_sinks<W: Write>(
             low_support: c.low_support,
             mosaic_repcn: &c.mosaic_repcn,
             mosaic_frac: &c.mosaic_frac,
+            mosaic_switch: c.mosaic_switch.then_some(true),
             no_reads: no_reads_filter(c).map(|_| true),
         });
     }

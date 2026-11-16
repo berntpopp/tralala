@@ -533,6 +533,10 @@ pub struct LocusCall {
     /// Estimated share of the locus' molecules per `mosaic_repcn` component (`INFO/MOSAIC_FRAC`).
     #[serde(default)]
     pub mosaic_frac: Vec<f64>,
+    /// `GT` is a majority homozygote that replaced a het MAP whose longer allele fits better as
+    /// a minority share (`FILTER=MosaicSwitch`; loci without clinical bands only).
+    #[serde(default)]
+    pub mosaic_switch: bool,
 }
 
 /// Internal per-locus calling context bundling slice references (`<= 5` fn argument hygiene).
@@ -614,6 +618,7 @@ impl LocusJob<'_> {
             low_support: false,
             mosaic_repcn: Vec::new(),
             mosaic_frac: Vec::new(),
+            mosaic_switch: false,
         }
     }
 }

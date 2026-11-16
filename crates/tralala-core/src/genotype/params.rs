@@ -498,14 +498,27 @@ impl ShortModelParams {
         }
     }
 
-    /// Mosaic share grid (`short_mosaic`): a positive step within a share below one.
-    fn mosaic_rules(&self) -> [(&'static str, bool); 1] {
-        [(
-            "0 < mosaic_frac_step <= mosaic_max_frac < 1",
-            self.mosaic_frac_step > 0.0
-                && self.mosaic_frac_step <= self.mosaic_max_frac
-                && self.mosaic_max_frac < 1.0,
-        )]
+    /// Mosaic knobs (`short_mosaic`): a positive share step below one, non-negative gains, and
+    /// a read gate that needs reads.
+    fn mosaic_rules(&self) -> [(&'static str, bool); 5] {
+        [
+            (
+                "0 < mosaic_frac_step <= mosaic_max_frac < 1",
+                self.mosaic_frac_step > 0.0
+                    && self.mosaic_frac_step <= self.mosaic_max_frac
+                    && self.mosaic_max_frac < 1.0,
+            ),
+            ("mosaic_min_llr >= 0", self.mosaic_min_llr >= 0.0),
+            (
+                "mosaic_switch_min_llr >= 0",
+                self.mosaic_switch_min_llr >= 0.0,
+            ),
+            (
+                "mosaic_read_min_ratio >= 1",
+                self.mosaic_read_min_ratio >= 1.0,
+            ),
+            ("mosaic_min_reads > 0", self.mosaic_min_reads > 0),
+        ]
     }
 
     /// Mean-Phred low-quality gates within the Phred range reads report.
