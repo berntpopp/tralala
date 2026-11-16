@@ -395,3 +395,12 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
 - NEW clinical false call: prime3 mild PRTS_ARX 12/12 -> 12/21 (caller both arms; pack marked 12/20), from a single trailing partial. It matches the review's must-fix (the trailing-flank weight is not clamped at short_floor_eps). C3 prime3 blockers remain (SCA8 mild pack 67/67, OPDM harsh pack 30/86).
 - c2b_regress identical; band sub150 +2/+1/+3/0; edge2/3 >= C3 except one cell; long output 1188/1188 identical to R33; HG002 and PureTarget unchanged.
 - Not merged: needs the clamp (WS-2I fix 1 + tests), PRTS_ARX back to 12/12, and an explanation or fix for the C3 prime3 blockers. Gate 1 margin is a single genotype.
+
+## 2026-11-16 — seed10 (10 fresh seeds, sr/diverse intermediate grid, long < 130 bp)
+- Below 120 bp, tralala is at noise level: reseq2 EH .989 vs caller .983 / pack .969 (R34); native .998 vs .995.
+- 120-129 bp is systematic: reseq2 EH .983 vs caller C3 .783 / R34 .817; native EH .967 vs .733 / .767.
+  - NIID_NOTCH2NLC 22/41 (GGC body with GGA interruptions): 5-6/10, with the long allele undercalled by 2-8 units.
+  - CCD_RUNX2 14/19: 4-6/10, mostly het->hom.
+  - Minor: TCF4, AFF3, EP400.
+- WS-2I unclamped-veto signature on the pack arm: reseq2 long+1 went 3 -> 11 (FRDA 19/34 -> 19/35, DM1 19/35 -> 19/36).
+- Actions: the WS-2I agent fixes the clamp and adds the FRDA/DM1/ARX gates; WS-2J (new, from 785c056) works on NOTCH2NLC/RUNX2.
