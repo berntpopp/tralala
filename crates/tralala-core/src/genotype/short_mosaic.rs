@@ -1,0 +1,213 @@
+//! Expanded minority (mosaic) component on top of the short-read MAP genotype (WS-3F).
+//!
+//! `GT` reports the majority genotype. An expanded allele held by a share `f` of the molecules
+//! is a further mixture component: a fragment's rate is the molecule-weighted sum of the
+//! per-allele rates, which already carry the length-dependent sampling and capture terms, so
+//! `f` is a molecule share, not a raw read fraction. A het's longer allele sits at `f = 1/2`; a
+//! mosaic well below it (prancSTR, Sehgal et al. 2024, models the same read-share mixture).
+
+use super::ModelTables;
+use crate::genotype::types::CalledAllele;
+use crate::num::{ln_neg_binomial_pmf, u32_to_f64, usize_to_f64};
+
+/// Fitted minority component: its grid point, molecule share, and log-likelihood gain.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct MosaicFit {
+    pub(super) point: usize,
+    pub(super) frac: f64,
+    pub(super) llr: f64,
+}
+
+/// Log-likelihood of `comps` (`(point, molecule share)`, shares summing to 1) without priors;
+/// equal shares give `score_genotype_tuple` less its prior term.
+fn weighted_ll(comps: &[(usize, f64)], tbl: &ModelTables, ploidy: usize) -> f64 {
+    let p = &tbl.params;
+    let pf = usize_to_f64(ploidy.max(1));
+    let mix = |x: &dyn Fn(usize) -> f64| pf * comps.iter().map(|&(i, w)| w * x(i)).sum::<f64>();
+    let mut ll = 0.0;
+    for (f_i, &frd) in tbl.frd_rates.iter().enumerate() {
+        let rate = frd + mix(&|i| tbl.points[i].frag_rates[f_i]);
+        ll += (rate / pf).max(1e-300).ln();
+    }
+    let (phi, n) = (p.gamma_poisson_phi, usize_to_f64(tbl.n_local));
+    let lambda = mix(&|i| tbl.points[i].big_lambda);
+    ll += n * pf.ln() - (n + 1.0 / phi) * phi.mul_add(lambda, 1.0).ln();
+    for (m_i, &k) in tbl.pirr_counts.iter().enumerate() {
+        let mu = p.irr_background_mean + mix(&|i| tbl.points[i].motif_mu_irr[m_i]);
+        if k > 0 || mu > p.irr_background_mean + 1e-6 {
+            ll += ln_neg_binomial_pmf(k, mu, phi);
+        }
+    }
+    ll
+}
+
+/// A minority that is `mosaic_min_gap_units` past `top` units and no longer than a read: past
+/// the read length only in-repeat pairs see it, whose count confounds its share with its length.
+fn eligible(m: usize, top: u32, tbl: &ModelTables) -> bool {
+    let pt = &tbl.points[m];
+    pt.repcn >= top.saturating_add(tbl.params.mosaic_min_gap_units)
+        && f64::from(pt.len_bp) <= tbl.read_len
+}
+
+/// Slot of the longest majority allele: it gives up the minority's share.
+fn longest_slot(majority: &[usize], tbl: &ModelTables) -> usize {
+    let key = |s: &usize| {
+        let pt = &tbl.points[majority[*s]];
+        (pt.repcn, pt.len_bp)
+    };
+    (0..majority.len()).max_by_key(key).unwrap_or(0)
+}
+
+/// Majority slots at `1/P` each, the longest less `f`, plus minority `m` at `f`.
+fn mixture(majority: &[usize], (m, f): (usize, f64), tbl: &ModelTables) -> Vec<(usize, f64)> {
+    let share = 1.0 / usize_to_f64(majority.len().max(1));
+    let top = longest_slot(majority, tbl);
+    let slots = majority.iter().enumerate();
+    let mut comps: Vec<(usize, f64)> = slots
+        .map(|(s, &i)| (i, if s == top { share - f } else { share }))
+        .collect();
+    comps.push((m, f));
+    comps
+}
+
+/// Maximum-likelihood share of minority `m` on the `mosaic_frac_step` grid up to
+/// `mosaic_max_frac` (and never past one copy): `(share, log-likelihood)`.
+fn best_frac(majority: &[usize], m: usize, tbl: &ModelTables) -> (f64, f64) {
+    let p = &tbl.params;
+    let cap = p
+        .mosaic_max_frac
+        .min(1.0 / usize_to_f64(majority.len().max(1)));
+    let steps = (cap / p.mosaic_frac_step).floor();
+    let mut best = (0.0, f64::NEG_INFINITY);
+    let mut k = 1.0;
+    while k <= steps {
+        let f = k * p.mosaic_frac_step;
+        let ll = weighted_ll(&mixture(majority, (m, f), tbl), tbl, majority.len());
+        if ll > best.1 {
+            best = (f, ll);
+        }
+        k += 1.0;
+    }
+    best
+}
+
+/// `mosaic_min_reads` fragments (or paired `IRR`s) fit minority `m` `mosaic_read_min_ratio`
+/// times better than the majority's per-copy mean: a cheap gate before the share fit.
+fn supported(majority: &[usize], m: usize, tbl: &ModelTables) -> bool {
+    let p = &tbl.params;
+    let (pf, ratio) = (usize_to_f64(majority.len().max(1)), p.mosaic_read_min_ratio);
+    let pts = &tbl.points;
+    let mut n = 0_u64;
+    for (f_i, &frd) in tbl.frd_rates.iter().enumerate() {
+        let maj = (frd
+            + majority
+                .iter()
+                .map(|&i| pts[i].frag_rates[f_i])
+                .sum::<f64>())
+            / pf;
+        n += u64::from(pts[m].frag_rates[f_i] > ratio * maj);
+    }
+    for (m_i, &k) in tbl.pirr_counts.iter().enumerate() {
+        let sum = majority
+            .iter()
+            .map(|&i| pts[i].motif_mu_irr[m_i])
+            .sum::<f64>();
+        let maj = (p.irr_background_mean + sum) / pf;
+        n += if pts[m].motif_mu_irr[m_i] > ratio * maj {
+            k
+        } else {
+            0
+        };
+    }
+    n >= u64::from(p.mosaic_min_reads)
+}
+
+/// Best expanded minority beyond the MAP tuple, if its share fit gains `mosaic_min_llr`.
+fn third_component(map: &[usize], tbl: &ModelTables) -> Option<MosaicFit> {
+    let p = &tbl.params;
+    let top = tbl.points[map[longest_slot(map, tbl)]].repcn;
+    // Share 0: the MAP tuple itself.
+    let base = weighted_ll(&mixture(map, (map[0], 0.0), tbl), tbl, map.len());
+    let mut best: Option<MosaicFit> = None;
+    for m in 0..tbl.points.len() {
+        if !eligible(m, top, tbl) || !supported(map, m, tbl) {
+            continue;
+        }
+        let (frac, ll) = best_frac(map, m, tbl);
+        if best.is_none_or(|b| ll - base > b.llr) {
+            best = Some(MosaicFit {
+                point: m,
+                frac,
+                llr: ll - base,
+            });
+        }
+    }
+    best.filter(|b| b.llr >= p.mosaic_min_llr)
+}
+
+/// A diploid het whose longer allele fits as a minority share `mosaic_switch_min_llr` better
+/// than at one copy: majority homozygote of the shorter allele plus that minority.
+fn het_as_mosaic(map: &[usize], tbl: &ModelTables) -> Option<(Vec<usize>, MosaicFit)> {
+    let p = &tbl.params;
+    let [first, second] = *map else { return None };
+    let (a, b) = if tbl.points[first].repcn <= tbl.points[second].repcn {
+        (first, second)
+    } else {
+        (second, first)
+    };
+    if !eligible(b, tbl.points[a].repcn, tbl) {
+        return None;
+    }
+    let hom = [a, a];
+    let het_ll = weighted_ll(&[(a, 0.5), (b, 0.5)], tbl, 2);
+    let hom_ll = weighted_ll(&[(a, 0.5), (a, 0.5)], tbl, 2);
+    let (frac, ll) = best_frac(&hom, b, tbl);
+    let ok = ll - het_ll >= p.mosaic_switch_min_llr && ll - hom_ll >= p.mosaic_min_llr;
+    ok.then(|| {
+        let llr = ll - het_ll;
+        (
+            hom.to_vec(),
+            MosaicFit {
+                point: b,
+                frac,
+                llr,
+            },
+        )
+    })
+}
+
+/// Mosaic fit over the MAP tuple `map`: the reported majority's point indices (the MAP, or a
+/// het's shorter allele twice) and the minority component.
+fn fit_mosaic(map: &[usize], tbl: &ModelTables) -> Option<(Vec<usize>, MosaicFit)> {
+    if map.is_empty() {
+        return None;
+    }
+    het_as_mosaic(map, tbl).or_else(|| third_component(map, tbl).map(|f| (map.to_vec(), f)))
+}
+
+/// Applies the mosaic fit over the MAP point indices `map` to its sorted `alleles` (none on a
+/// sum ridge): `(GQ, (MOSAIC_REPCN, MOSAIC_FRAC))`. A het whose longer allele became the
+/// minority reports it as called and keeps the shorter allele twice.
+pub(super) fn apply_mosaic(
+    alleles: &mut [CalledAllele],
+    (map, gq, ridge): (&[usize], u32, bool),
+    tbl: &ModelTables,
+) -> (u32, (Vec<u32>, Vec<f64>)) {
+    let Some((majority, fit)) = (!ridge).then(|| fit_mosaic(map, tbl)).flatten() else {
+        return (gq, (Vec::new(), Vec::new()));
+    };
+    if majority == map {
+        let repcn = tbl.points[fit.point].repcn;
+        return (gq, (vec![repcn], vec![fit.frac]));
+    }
+    let repcn = alleles[1].repcn;
+    alleles[1] = alleles[0].clone();
+    (switched_gq(&fit, gq), (vec![repcn], vec![fit.frac]))
+}
+
+/// `GQ` of a majority homozygote that replaced the het MAP: the switch's log-likelihood gain on
+/// the Phred scale, never above the het's own `GQ`.
+fn switched_gq(fit: &MosaicFit, het_gq: u32) -> u32 {
+    let phred = 10.0 * fit.llr / std::f64::consts::LN_10;
+    crate::num::f64_to_u32_clamped(phred.min(u32_to_f64(het_gq)).max(0.0))
+}
