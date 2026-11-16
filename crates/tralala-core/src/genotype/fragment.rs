@@ -185,7 +185,11 @@ fn left_side_anchor(
         let ov = u32::try_from(hit.seq_plus.len().saturating_sub(le)).unwrap_or(0);
         return Some((u_l, ov));
     }
-    if !read.is_unmapped() && !read.is_reverse() && read.pos0 >= 0 {
+    if !read.is_unmapped()
+        && !read.is_reverse()
+        && read.pos0 >= 0
+        && env.contig.is_none_or(|c| read.ref_id == c)
+    {
         let p0 = u64::try_from(read.pos0).unwrap_or(0);
         let e0 = u64::try_from(read.end0.max(read.pos0)).unwrap_or(0);
         if e0 <= locus.start0 + env.p.mate_anchor_slack_bp
@@ -212,7 +216,11 @@ fn right_side_anchor(
         let ov = u32::try_from(rs).unwrap_or(0);
         return Some((u_r, ov));
     }
-    if !read.is_unmapped() && read.is_reverse() && read.pos0 >= 0 {
+    if !read.is_unmapped()
+        && read.is_reverse()
+        && read.pos0 >= 0
+        && env.contig.is_none_or(|c| read.ref_id == c)
+    {
         let p0 = u64::try_from(read.pos0).unwrap_or(0);
         let e0 = u64::try_from(read.end0.max(read.pos0)).unwrap_or(0);
         if p0 + env.p.mate_anchor_slack_bp >= locus.end && e0.saturating_sub(locus.end) <= max_ins {
@@ -253,6 +261,8 @@ pub(super) struct ClassifyEnv<'a> {
     pub(super) p: ShortModelParams,
     memo: FlankRepeatMemo,
     edge: EdgeChance,
+    /// Locus contig; `None` (e.g. FASTQ-baited reads) skips the positional side-anchor contig check.
+    contig: Option<i32>,
 }
 
 impl ClassifyEnv<'_> {
@@ -513,6 +523,7 @@ pub(crate) fn reconcile_and_classify_short_capped(
     scratch: &mut DecompScratch,
 ) -> (ClassifiedFragments, f64) {
     let p = profile.short_model;
+    let contig = super::background::locus_contig(reads, locus);
     let env = ClassifyEnv {
         locus,
         ref_ctx,
@@ -521,6 +532,7 @@ pub(crate) fn reconcile_and_classify_short_capped(
         p,
         memo: FlankRepeatMemo::default(),
         edge: EdgeChance::new(locus, ref_ctx, &p),
+        contig,
     };
     let mut by_qname: BTreeMap<&[u8], Vec<&RawReadRecord>> = BTreeMap::new();
     for r in reads {
@@ -531,7 +543,6 @@ pub(crate) fn reconcile_and_classify_short_capped(
     let total_grp = by_qname.len();
     let mut sink = ClassifySink::default();
 
-    let contig = super::background::locus_contig(reads, locus);
     let mut kept_grp = 0_usize;
     for (idx, (_, mut grp)) in by_qname.into_iter().enumerate() {
         if !stride_keep(idx, total_grp, p.max_short_templates) {
@@ -628,4 +639,57 @@ pub(crate) fn reconcile_and_classify_short(
     scratch: &mut DecompScratch,
 ) -> ClassifiedFragments {
     reconcile_and_classify_short_capped(reads, locus, ref_ctx, profile, scratch).0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ClassifyEnv, left_side_anchor, right_side_anchor};
+    use crate::catalog::parse_trgt_catalog;
+    use crate::genotype::edge_chance::EdgeChance;
+    use crate::genotype::fragment_anchor::{FlankRepeatMemo, ReadAnchorHit};
+    use crate::genotype::params::ShortModelParams;
+    use crate::genotype::types::{LocusRefContext, RawReadRecord};
+
+    /// A mate beside the locus window but on another `ref_id` is no positional side anchor.
+    #[test]
+    fn positional_side_anchor_requires_the_locus_contig() -> Result<(), String> {
+        let locus = parse_trgt_catalog("chr1\t600\t660\tID=T;MOTIFS=CAG;STRUC=(CAG)n\n")
+            .map_err(|e| e.to_string())?
+            .remove(0);
+        let hap = [b"ACGT".repeat(150), b"CAG".repeat(20), b"TTGA".repeat(150)].concat();
+        let ref_ctx = LocusRefContext::from_window(&locus, 0, &hap).map_err(|e| e.to_string())?;
+        let p = ShortModelParams::default();
+        let env = |contig| ClassifyEnv {
+            locus: &locus,
+            ref_ctx: &ref_ctx,
+            max_ins: 1_000,
+            unit_kmers: None,
+            p,
+            memo: FlankRepeatMemo::default(),
+            edge: EdgeChance::new(&locus, &ref_ctx, &p),
+            contig,
+        };
+        let hit = ReadAnchorHit {
+            seq_plus: Vec::new(),
+            qual_plus: Vec::new(),
+            left_end: None,
+            right_start: None,
+            left_anchor_bp: 0,
+            right_anchor_bp: 0,
+        };
+        let mate = |ref_id, pos0, flag| RawReadRecord {
+            ref_id,
+            pos0,
+            end0: pos0 + 150,
+            flag,
+            ..RawReadRecord::default()
+        };
+        let (fwd, rev) = (mate(1, 400, 0x41), mate(1, 700, 0x91));
+        assert!(left_side_anchor(&fwd, &hit, &env(Some(0))).is_none());
+        assert!(right_side_anchor(&rev, &hit, &env(Some(0))).is_none());
+        // Same contig, or contig unknown (FASTQ-baited): the positional fallback still anchors.
+        assert!(left_side_anchor(&fwd, &hit, &env(Some(1))).is_some());
+        assert!(right_side_anchor(&rev, &hit, &env(None)).is_some());
+        Ok(())
+    }
 }
