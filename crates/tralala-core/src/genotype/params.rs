@@ -493,8 +493,7 @@ impl ShortModelParams {
         ]
     }
 
-    /// Rejects values the model cannot use: probabilities outside `[0, 1]`, inverted bounds and
-    /// zero counts or steps. JSON already excludes NaN and infinities.
+    /// Rejects unusable values (probabilities outside `[0, 1]`, inverted bounds, zero steps).
     ///
     /// # Errors
     /// Names the first offending field.
@@ -513,6 +512,7 @@ impl ShortModelParams {
             .chain(&mosaic)
             .chain(&sex)
             .chain(&gates)
+            .chain(&self.flank_realign.rules(self.flank_max_err))
             .chain(&edge)
             .find(|(_, ok)| !ok)
         {

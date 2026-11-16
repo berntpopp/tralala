@@ -364,6 +364,18 @@ fn t12_on_moves_a_misplaced_short_junction_to_the_truth() -> Result<(), Box<dyn 
             };
             super::realign_hit(&mut hit, (&locus, &p), &ref_ctx, 64, &Default::default());
             assert_eq!(hit.left_end, Some(le), "{label} shift {shift}");
+            // Mirror: long left anchor, short right anchor one unit off.
+            let rs_hard = usize::try_from(isize::try_from(rs)? + shift * isize::try_from(u)?)?;
+            let mut hit = ReadAnchorHit {
+                seq_plus: read.clone(),
+                qual_plus: vec![30; read.len()],
+                left_end: Some(le),
+                right_start: Some(rs_hard),
+                left_anchor_bp: 64,
+                right_anchor_bp: (read.len() - rs_hard).min(12),
+            };
+            super::realign_hit(&mut hit, (&locus, &p), &ref_ctx, 64, &Default::default());
+            assert_eq!(hit.right_start, Some(rs), "{label} right shift {shift}");
         }
     }
     Ok(())
@@ -418,5 +430,30 @@ fn t13_on_keeps_atxn3_impure_tail_count() -> Result<(), Box<dyn std::error::Erro
         }
     }
     assert!(moved.is_empty(), "moved: {moved:?}");
+    Ok(())
+}
+
+/// Fail-safe guard: a reference read that cannot be cut (a 10 bp right flank, shorter than the
+/// guard's anchor) blocks moves, and a guard anchor too long to be gated is a config error.
+#[test]
+fn t14_guard_fails_safe() -> Result<(), Box<dyn std::error::Error>> {
+    let mut r = rng("t14");
+    let (left, right) = (random_dna(&mut r, 200), random_dna(&mut r, 10));
+    let bed = "chrT\t200\t260\tID=T14;MOTIFS=GCA;STRUC=(GCA)n\n";
+    let locus = crate::catalog::parse_trgt_catalog(bed)?.remove(0);
+    let window = [&left[..], &b"GCA".repeat(20), &right].concat();
+    let ref_ctx = crate::genotype::LocusRefContext::from_window(&locus, 0, &window)?;
+    let mut p = crate::genotype::ShortModelParams::default();
+    for left_short in [false, true] {
+        assert!(super::ref_read_moves(
+            (&locus, &p),
+            &ref_ctx,
+            64,
+            left_short
+        ));
+    }
+    assert!(p.validate().is_ok());
+    p.flank_realign.guard_anchor_bp = 60;
+    assert!(p.validate().is_err());
     Ok(())
 }

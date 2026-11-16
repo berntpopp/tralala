@@ -52,7 +52,11 @@ pub struct FlankRealignParams {
     /// it miscounts the locus (an impure tract tail) and `on` moves no read there.
     pub guard_read_bp: usize,
     /// Guard: the reference read's short anchor (`20`; scored once per locus and short side).
+    /// Must stay gated: `guard_anchor_bp + flank error slack < 64` (checked by `validate`).
     pub guard_anchor_bp: usize,
+    /// Guard: base quality of every reference-read base (`37`; the miscount grows with the
+    /// mismatch cost, and a fixed value keeps the per-locus memo independent of read order).
+    pub guard_qual: u8,
 }
 
 impl Default for FlankRealignParams {
@@ -64,8 +68,29 @@ impl Default for FlankRealignParams {
             min_llr: 1.0,
             guard_read_bp: 150,
             guard_anchor_bp: 20,
+            guard_qual: 37,
         }
     }
+}
+
+impl FlankRealignParams {
+    /// Config rules: the guard's reference read must itself be a gated (short-anchor) read.
+    pub(crate) fn rules(&self, flank_max_err: f64) -> [(&'static str, bool); 1] {
+        let probe = super::fragment_anchor::FLANK_PROBE_BP;
+        [(
+            "flank_realign.guard_anchor_bp + flank error slack < 64",
+            self.guard_anchor_bp + slack(flank_max_err, probe) < probe,
+        )]
+    }
+}
+
+/// Junction error allowance of a `probe_bp` flank probe.
+fn slack(flank_max_err: f64, probe_bp: usize) -> usize {
+    let probe = f64::from(u32::try_from(probe_bp).unwrap_or(u32::MAX));
+    usize::try_from(crate::num::f64_to_u32_clamped(
+        (flank_max_err * probe).ceil(),
+    ))
+    .unwrap_or(0)
 }
 
 /// Diagonal band: forward row `t` (template bases of `L · U^n` consumed) is scored at read
@@ -261,11 +286,7 @@ fn gated_profile(
     ref_ctx: &LocusRefContext,
     probe_bp: usize,
 ) -> Option<ShadowProfile> {
-    let probe = f64::from(u32::try_from(probe_bp).unwrap_or(u32::MAX));
-    let slack = usize::try_from(crate::num::f64_to_u32_clamped(
-        (p.flank_max_err * probe).ceil(),
-    ))
-    .unwrap_or(0);
+    let slack = slack(p.flank_max_err, probe_bp);
     let short = |pos: Option<usize>, bp: usize| pos.is_some() && bp + slack < probe_bp;
     let gated =
         short(hit.left_end, hit.left_anchor_bp) || short(hit.right_start, hit.right_anchor_bp);
@@ -281,30 +302,23 @@ fn gated_profile(
     shadow_profile(hit, ref_ctx.flanks(locus), unit, bands)
 }
 
-/// `(hard-junction count, best count)` of an enclosing gated read whose best count beats its
-/// hard-junction count by `min_llr`; `None` when `on` keeps the read.
-fn proposed_move(
-    hit: &ReadAnchorHit,
-    ctx: (&LocusSpec, &ShortModelParams),
-    ref_ctx: &LocusRefContext,
-    probe_bp: usize,
-) -> Option<(usize, usize)> {
-    let sp = gated_profile(hit, ctx, ref_ctx, probe_bp)?;
+/// `(hard-junction count, best count)` when the best count of `sp` beats the hard-junction count
+/// by `min_llr`; `None` when `on` keeps the read.
+fn proposed_move(sp: &ShadowProfile, min_llr: f64) -> Option<(usize, usize)> {
     let (cur, bi) = (sp.cur?, best_count(&sp.profile)?);
     let (best, at_cur) = (sp.lo_n + bi, *sp.profile.get(cur.checked_sub(sp.lo_n)?)?);
-    let margin = sp.profile[bi] - at_cur;
-    (best != cur && margin >= ctx.1.flank_realign.min_llr).then_some((cur, best))
+    (best != cur && sp.profile[bi] - at_cur >= min_llr).then_some((cur, best))
 }
 
 /// Reference-consistency guard: whether an error-free read cut from the reference
-/// (`guard_anchor_bp` of flank on the `left_short` side, `guard_read_bp` long, every base at `qual`,
-/// the triggering read's best quality: the miscount grows with the mismatch cost) would itself be
-/// moved off the reference count, i.e. the realigner miscounts this locus.
+/// (`guard_anchor_bp` of flank on the `left_short` side, `guard_read_bp` long, every base at
+/// `guard_qual`) would itself be moved off the reference count, i.e. the realigner miscounts this
+/// locus. Fail-safe: a reference read that cannot be built or scored blocks every move.
 fn ref_read_moves(
     ctx: (&LocusSpec, &ShortModelParams),
     ref_ctx: &LocusRefContext,
     probe_bp: usize,
-    (left_short, qual): (bool, u8),
+    left_short: bool,
 ) -> bool {
     let (left, right) = ref_ctx.flanks(ctx.0);
     let w = &ref_ctx.ref_window;
@@ -321,18 +335,19 @@ fn ref_read_moves(
         (long, short)
     };
     if a_l > left.len() || a_r > right.len() {
-        return false;
+        return true;
     }
     let seq = [&left[left.len() - a_l..], tract, &right[..a_r]].concat();
     let hit = ReadAnchorHit {
-        qual_plus: vec![qual; seq.len()],
+        qual_plus: vec![fr.guard_qual; seq.len()],
         seq_plus: seq,
         left_end: Some(a_l),
         right_start: Some(a_l + tract.len()),
         left_anchor_bp: a_l,
         right_anchor_bp: a_r,
     };
-    proposed_move(&hit, ctx, ref_ctx, probe_bp).is_some()
+    gated_profile(&hit, ctx, ref_ctx, probe_bp)
+        .is_none_or(|sp| proposed_move(&sp, fr.min_llr).is_some())
 }
 
 /// Stage 2 (`on`): an enclosing gated read whose best count beats its hard-junction count by
@@ -349,52 +364,41 @@ pub(crate) fn realign_hit(
     let (Some(le), Some(rs)) = (hit.left_end, hit.right_start) else {
         return;
     };
-    let Some((cur, best)) = proposed_move(hit, ctx, ref_ctx, probe_bp) else {
+    let sp = gated_profile(hit, ctx, ref_ctx, probe_bp);
+    let min_llr = ctx.1.flank_realign.min_llr;
+    let Some((cur, best)) = sp.and_then(|sp| proposed_move(&sp, min_llr)) else {
         return;
     };
     let left_short = hit.left_anchor_bp < hit.right_anchor_bp;
     let cell = &guard[usize::from(left_short)];
-    let best_q = hit.qual_plus.iter().copied().max().unwrap_or(0);
-    if *cell.get_or_init(|| ref_read_moves(ctx, ref_ctx, probe_bp, (left_short, best_q))) {
+    if *cell.get_or_init(|| ref_read_moves(ctx, ref_ctx, probe_bp, left_short)) {
         let id = &ctx.0.id;
         crate::phase::dbg(|| format!("flank_realign guard locus={id} cur={cur} best={best}"));
         return;
     }
     let u = ctx.0.motifs_ref_oriented.first().map_or(1, Vec::len);
-    let grow = best > cur;
-    let d = best.abs_diff(cur) * u;
-    let m = hit.seq_plus.len();
-    if left_short {
-        let Some(j) = (if grow {
-            le.checked_sub(d)
-        } else {
-            Some(le + d)
-        })
-        .filter(|&j| j <= rs) else {
-            return;
-        };
-        hit.left_end = Some(j);
-        hit.left_anchor_bp = if grow {
-            hit.left_anchor_bp.saturating_sub(d)
-        } else {
-            hit.left_anchor_bp + d
-        };
+    let (grow, d) = (best > cur, best.abs_diff(cur) * u);
+    // The short junction moves outward to grow the count: down on the left, up on the right.
+    let (j0, range) = if left_short {
+        (le, 0..=rs)
     } else {
-        let Some(j) = (if grow {
-            Some(rs + d)
-        } else {
-            rs.checked_sub(d)
-        })
-        .filter(|&j| j <= m && j >= le) else {
-            return;
-        };
-        hit.right_start = Some(j);
-        hit.right_anchor_bp = if grow {
-            hit.right_anchor_bp.saturating_sub(d)
-        } else {
-            hit.right_anchor_bp + d
-        };
-    }
+        (rs, le..=hit.seq_plus.len())
+    };
+    let moved = if grow == left_short {
+        j0.checked_sub(d)
+    } else {
+        Some(j0 + d)
+    };
+    let Some(j) = moved.filter(|j| range.contains(j)) else {
+        return;
+    };
+    let (pos, bp) = if left_short {
+        (&mut hit.left_end, &mut hit.left_anchor_bp)
+    } else {
+        (&mut hit.right_start, &mut hit.right_anchor_bp)
+    };
+    *pos = Some(j);
+    *bp = if grow { bp.saturating_sub(d) } else { *bp + d };
 }
 
 /// Stage-1 shadow: logs a gated read's best count beside the count its hard junctions imply
