@@ -389,3 +389,9 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
 - Sub-150 misses (130 slice-arms): 108 have the long allele at 131-150 bp. With no enclosing read the likelihood is flat, and the call sits on the longest partial. v2 got 0 exact, C3 56 (C3's mechanism; above the ideal caller's 0.16-0.36, partly because the sim places truth at 49 units, the top of the flat region).
 - A second mechanism: at <=130 bp, partials reach the far flank with fewer than 10 anchor bp, and flank bases that look like the repeat are counted as repeat, which pushes calls up (SBMA 35/35 -> 35/38-40, ZNF713, FRDA +1-2). Ceiling ~8-12/180. WS-2I (trailing-flank partial signal) is branching from C3 653f92d.
 - Machine load: the oracle at -P 12 x 3.5 GB nearly exhausted RAM. It was stopped; agents are now capped (see memory local-resource-caps).
+
+## 2026-11-16 — R34 (94a8221 = C3 + WS-2I 785c056 + integration) results
+- Held-out gate 1 PASS on both arms: intermediate .800 [.713-.887] = 64/80, normal .840. Marked: .800 / .850. Gate 2 PASS; gate 4 131/131. The one flip vs C3: the class-3 held-out miss (pure CCG, long -2, 120-129 bp) is now exact. Classes 1 (het->hom, <120), 2 (GGC/GGA, long -1) and 4 (pure CTG, long +2) still miss.
+- NEW clinical false call: prime3 mild PRTS_ARX 12/12 -> 12/21 (caller both arms; pack marked 12/20), from a single trailing partial. It matches the review's must-fix (the trailing-flank weight is not clamped at short_floor_eps). C3 prime3 blockers remain (SCA8 mild pack 67/67, OPDM harsh pack 30/86).
+- c2b_regress identical; band sub150 +2/+1/+3/0; edge2/3 >= C3 except one cell; long output 1188/1188 identical to R33; HG002 and PureTarget unchanged.
+- Not merged: needs the clamp (WS-2I fix 1 + tests), PRTS_ARX back to 12/12, and an explanation or fix for the C3 prime3 blockers. Gate 1 margin is a single genotype.
