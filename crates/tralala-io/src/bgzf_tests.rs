@@ -141,23 +141,21 @@ fn parallel_prefetch_matches_serial_bytes_and_offsets_across_windows() {
     assert_eq!((parallel.0, parallel.1), (serial.0, serial.1));
 }
 
+/// Compressed offset of block `n` (from each header's `BSIZE`).
+fn block_start(bgzf: &[u8], n: usize) -> usize {
+    (0..n).fold(0, |at, _| {
+        at + usize::from(u16::from_le_bytes([bgzf[at + 16], bgzf[at + 17]])) + 1
+    })
+}
+
 #[test]
 fn parallel_prefetch_reports_corrupt_block_crc_like_serial() {
     let payload = noise(80 * DEFAULT_BGZF_WRITE_CHUNK);
     let mut compressed = Vec::new();
     write_bgzf_stream(&mut compressed, &payload, DEFAULT_BGZF_WRITE_CHUNK).unwrap();
-    let block_len = |at: usize| {
-        usize::from(u16::from_le_bytes([
-            compressed[at + 16],
-            compressed[at + 17],
-        ])) + 1
-    };
     // Flip one CRC32 bit of block 70 (second prefetch window).
-    let mut pos = 0_usize;
-    for _ in 0..70 {
-        pos += block_len(pos);
-    }
-    let crc_at = pos + block_len(pos) - 8;
+    let pos = block_start(&compressed, 70);
+    let crc_at = block_start(&compressed, 71) - 8;
     compressed[crc_at] ^= 0x01;
     let serial = read_with_prefetch(&compressed, 1).unwrap_err();
     let parallel = read_with_prefetch(&compressed, 4).unwrap_err();
@@ -166,4 +164,42 @@ fn parallel_prefetch_reports_corrupt_block_crc_like_serial() {
         "{serial}"
     );
     assert_eq!(parallel, serial);
+}
+
+#[test]
+fn prefetched_corrupt_block_past_the_consumed_range_never_surfaces() {
+    const N: usize = 40;
+    let payload = noise(80 * DEFAULT_BGZF_WRITE_CHUNK);
+    let mut compressed = Vec::new();
+    write_bgzf_stream(&mut compressed, &payload, DEFAULT_BGZF_WRITE_CHUNK).unwrap();
+    // Block N is read ahead (chunk ends at (N, 0)) and fails CRC; block N + 1 is never reached.
+    let end_n = block_start(&compressed, N);
+    for crc_at in [N + 1, N + 2].map(|b| block_start(&compressed, b) - 8) {
+        compressed[crc_at] ^= 0x01;
+    }
+    let read_to_n = |threads: usize| -> Vec<Vec<u8>> {
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .unwrap();
+        pool.install(|| {
+            let mut reader = BgzfReader::new(Cursor::new(&compressed));
+            let mut passes = Vec::new();
+            for _ in 0..2 {
+                reader.seek_virtual(VirtualOffset(0)).unwrap();
+                reader.set_prefetch_end(end_n as u64);
+                let mut got = Vec::new();
+                reader
+                    .read_exact_into(&mut got, N * DEFAULT_BGZF_WRITE_CHUNK)
+                    .unwrap();
+                assert_eq!(reader.virtual_offset(), VirtualOffset::new(end_n as u64, 0));
+                passes.push(got);
+            }
+            assert_eq!(!reader.slots.is_empty(), threads > 1);
+            passes
+        })
+    };
+    let serial = read_to_n(1);
+    assert_eq!(serial[0], payload[..N * DEFAULT_BGZF_WRITE_CHUNK]);
+    assert_eq!(read_to_n(4), serial);
 }

@@ -27,7 +27,7 @@ pub(super) fn try_pure_paired_irr(
     if placed(r1, hits.0) || placed(r2, hits.1) {
         return None;
     }
-    let uk = env.unit_kmers.as_ref();
+    let uk = env.unit_kmers();
     let min_pur = if uk.is_some() {
         env.p.pair_irr_min_purity_kmers
     } else {
