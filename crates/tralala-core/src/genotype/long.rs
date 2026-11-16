@@ -562,13 +562,20 @@ fn thin_long_reads(reads: &[RawReadRecord], cap: usize) -> Option<(Vec<RawReadRe
 /// `None` when every record is distinct, else `(reads, kept / total)`.
 fn distinct_long_records(reads: &[RawReadRecord]) -> Option<(Vec<RawReadRecord>, f64)> {
     let mut seen = BTreeSet::new();
+    let keep: Vec<bool> = reads
+        .iter()
+        .map(|r| seen.insert((r.qname.as_slice(), r.flag, r.pos0)))
+        .collect();
+    if seen.len() == reads.len() {
+        return None;
+    }
     let kept: Vec<RawReadRecord> = reads
         .iter()
-        .filter(|r| seen.insert((r.qname.as_slice(), r.flag, r.pos0)))
-        .cloned()
+        .zip(&keep)
+        .filter(|&(_, &k)| k)
+        .map(|(r, _)| r.clone())
         .collect();
-    let ratio = usize_to_f64(kept.len()) / usize_to_f64(reads.len().max(1));
-    (kept.len() < reads.len()).then_some((kept, ratio))
+    Some((kept, usize_to_f64(seen.len()) / usize_to_f64(reads.len())))
 }
 
 /// The call on [`distinct_long_records`], else on loci deeper than `job.max_long_reads`
