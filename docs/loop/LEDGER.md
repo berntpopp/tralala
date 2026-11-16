@@ -351,3 +351,6 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
   - lr_slices1 9 → 7/10 (CBL/FRAXE 1668 = what the sim reads show).
 - 2026-11-16: the sim's native long-read stutter (per_unit .002, expansion share .65) is fitted to REAL HG002 Revio (JSD .0007, sim #65), so real reads over-read very long alleles by ~+1 unit (~+0.1 at 200 units). The slip-aware centre removed in review is therefore principled → restoring it with the HG002-fitted defaults (ws-lr-3b).
   - DM2 amplicon long reads align to chr17 (minimap2_amplicon); the sim is checking whether that is realistic aligner behaviour (then the caller should fetch by motif).
+- 2026-11-16: C3 (653f92d, per-junction WS-2B) NOT merged: held-out gate 1 .787 [.700–.875] / .840 (R30 .775 / .820) FAIL; 3 new prime3 misses (SCA8 mild 51/72 → 66/67; OPDM harsh 30/100 → 30/82).
+  - Gains: diverse caller missed 16 → 11, held-out 13 → 11, sr_cag_fc 5 → 1; edge3 FMR1/FXN 1.0× native 4.80 → 2.30, reseq2 5.80 → 3.10; marked ≈ unmarked.
+  - Gate 1 is stuck ~1 genotype below the bar → requested tuning-set intermediate miss rows + slices for a generic fix.
