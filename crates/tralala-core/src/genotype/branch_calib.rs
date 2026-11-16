@@ -92,3 +92,29 @@ fn median(vals: &mut [f64]) -> f64 {
 #[cfg(test)]
 #[path = "branch_calib_tests.rs"]
 mod tests;
+
+/// `bp` lies within half a unit of the median span of the enclosing reads decomposed to
+/// `repcn` units on `b_idx` (vacuous without such reads): a consensus forced to a count its
+/// reads do not share is shorter or longer than them (RAI1: 92 bp reads rebuilt to 86 bp).
+pub(crate) fn near_read_spans(
+    frags: &ClassifiedFragments,
+    (b_idx, repcn): (usize, u32),
+    (bp, unit_bp): (u32, u32),
+) -> bool {
+    let mut spans: Vec<usize> = frags
+        .enclosing
+        .iter()
+        .filter(|e| {
+            e.branch_decomps
+                .get(b_idx)
+                .and_then(|x| *x)
+                .is_some_and(|(c, _)| c == repcn)
+        })
+        .map(|e| e.repeat_seq.len())
+        .collect();
+    spans.sort_unstable();
+    spans
+        .get(spans.len() >> 1)
+        .and_then(|&n| u32::try_from(n).ok())
+        .is_none_or(|w| 2 * w.abs_diff(bp) <= unit_bp)
+}
