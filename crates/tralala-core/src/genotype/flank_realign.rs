@@ -374,6 +374,43 @@ fn ref_read_moves(
         .is_none_or(|sp| proposed_move(&sp, fr.min_llr).is_some())
 }
 
+/// Whether the tract's end (`at_start`: its start) is a whole repeat unit (any rotation) after
+/// `k >= 0` bases that are reference flank (one error per 4 bases plus one allowed), for some `k`.
+/// The realigner resolves repeat / flank boundaries; a non-motif, non-flank stretch there is a
+/// sample-only insertion (WS-3P) that `L · U^n · R` would absorb as repeat units.
+fn edge_is_flank(tract: &[u8], unit: &[u8], flank: &[u8], at_start: bool) -> bool {
+    let (m, u) = (tract.len(), unit.len());
+    let rot = unit.repeat(2);
+    let is_unit = |e: &[u8]| rot.windows(u).any(|w| w == e);
+    (0..=m.saturating_sub(u)).any(|k| {
+        let (at, junk, refs) = if at_start {
+            (k, &tract[..k], flank.get(flank.len().wrapping_sub(k)..))
+        } else {
+            (m - k - u, &tract[m - k..], flank.get(..k))
+        };
+        let near_flank = |r: &[u8]| 4 * junk.iter().zip(r).filter(|(a, b)| a != b).count() <= k + 4;
+        is_unit(&tract[at..at + u]) && refs.is_some_and(near_flank)
+    })
+}
+
+/// [`edge_is_flank`] at both ends of the read's hard-junction tract.
+fn tract_edges_are_flank(
+    hit: &ReadAnchorHit,
+    locus: &LocusSpec,
+    ref_ctx: &LocusRefContext,
+    (le, rs): (usize, usize),
+) -> bool {
+    let (Some(unit), Some(tract)) = (locus.motifs_ref_oriented.first(), hit.seq_plus.get(le..rs))
+    else {
+        return false;
+    };
+    let (left, right) = ref_ctx.flanks(locus);
+    !unit.is_empty()
+        && tract.len() >= unit.len()
+        && edge_is_flank(tract, unit, left, true)
+        && edge_is_flank(tract, unit, right, false)
+}
+
 /// Stage 2 (`on`): an enclosing gated read whose best count beats its hard-junction count by
 /// `min_llr` gets its shorter anchor's junction moved by whole units to imply the best count,
 /// unless the reference-consistency guard trips (`guard`: per locus, indexed by the short side).
@@ -388,6 +425,9 @@ pub(crate) fn realign_hit(
     let (Some(le), Some(rs)) = (hit.left_end, hit.right_start) else {
         return;
     };
+    if !tract_edges_are_flank(hit, ctx.0, ref_ctx, (le, rs)) {
+        return;
+    }
     let sp = gated_profile(hit, ctx, ref_ctx, probe_bp);
     let min_llr = ctx.1.flank_realign.min_llr;
     let Some((cur, best)) = sp.and_then(|sp| proposed_move(&sp, min_llr)) else {
