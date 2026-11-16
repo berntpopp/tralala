@@ -159,15 +159,11 @@ pub struct ShortModelParams {
     pub single_read_allele_min_bp: u32,
     /// GQ cap of a call with a single-read allele (`3`).
     pub single_read_allele_gq: u32,
-    /// Per-unit chance that a long read of an allele carries a one-unit slip (`0.002`), capped at
-    /// one slip per read: past ~500 units nearly every read is one unit off the allele.
-    pub long_stutter_per_unit: f64,
-    /// Share of those long-read slips that expand (`0.6`): reads then average
-    /// `slip * (2 * share - 1)` units above the allele (lr2o ONT +0.0-0.2, lr2n HiFi +0.2-0.5).
-    pub long_stutter_expansion_share: f64,
     /// Cap on a long-read cluster's observed unit sd before the somatic test, as a multiple of
     /// its robust sd `1.4826 * MAD` (`2.0`): a few gross outliers stay germline.
     pub long_somatic_mad_cap: f64,
+    /// ... applied only while the reads past that cap are at most this share (`0.2`).
+    pub long_somatic_mad_cap_max_outlier_share: f64,
     /// Long-read allele support floor in reads (`2`) ...
     pub long_min_allele_reads: u32,
     /// ... and its cap (`10`), so deep targeted data keeps small clusters.
@@ -176,15 +172,14 @@ pub struct ShortModelParams {
     pub long_min_allele_fraction: f64,
     /// ... and on an amplicon (`0.005`): PCR length bias leaves a long allele 1-3 % of reads.
     pub long_min_allele_fraction_amplicon: f64,
-    /// A long-read minority under this share of the reads (`0.08`) must be a distinct, clean
-    /// allele, not a stutter tail or scattered PCR chimeras:
+    /// A long-read minority under this share of the reads (`0.08`) with more than
+    /// `long_min_allele_reads` reads must be a distinct allele, not a stutter tail:
     pub long_small_allele_max_fraction: f64,
-    /// its median at least this many units from the major allele's (`5`),
+    /// its median at least this many units from the major allele's (`5`), all on one side.
     pub long_small_allele_min_sep_units: u32,
-    /// and this share of its reads (`0.8`) ...
-    pub long_small_allele_clean_share: f64,
-    /// ... within this many tech unit sds of its median, at least one unit (`2.0`).
-    pub long_small_allele_window_sds: f64,
+    /// On an amplicon its share times this factor (`40`) must reach the share the length bias
+    /// `exp(-alpha * bp)` predicts for a het allele (duplicate PCR chimeras do not).
+    pub long_amplicon_minority_plausibility: f64,
     /// Smallest `MAPQ` of a mapped anchor mate of an anchored `IRR` (`5`).
     pub min_irr_anchor_mapq: u8,
     /// `MAPQ` assigned to unmapped pairs and unmapped anchors (`40`).
@@ -320,17 +315,15 @@ impl Default for ShortModelParams {
             single_read_allele_min_ratio: 2.0,
             single_read_allele_min_bp: 300,
             single_read_allele_gq: 3,
-            long_stutter_per_unit: 0.002,
-            long_stutter_expansion_share: 0.6,
             long_somatic_mad_cap: 2.0,
+            long_somatic_mad_cap_max_outlier_share: 0.2,
             long_min_allele_reads: 2,
             long_min_allele_reads_cap: 10,
             long_min_allele_fraction: 0.01,
             long_min_allele_fraction_amplicon: 0.005,
             long_small_allele_max_fraction: 0.08,
             long_small_allele_min_sep_units: 5,
-            long_small_allele_clean_share: 0.8,
-            long_small_allele_window_sds: 2.0,
+            long_amplicon_minority_plausibility: 40.0,
             min_irr_anchor_mapq: 5,
             unmapped_mapq: 40,
             spanning_mixed_unit_slack_bp: 6,
@@ -446,13 +439,8 @@ impl ShortModelParams {
     }
 
     /// Long-read knobs that are probabilities or shares, by name.
-    fn long_read_probabilities(&self) -> [(&'static str, f64); 6] {
+    fn long_read_probabilities(&self) -> [(&'static str, f64); 4] {
         [
-            ("long_stutter_per_unit", self.long_stutter_per_unit),
-            (
-                "long_stutter_expansion_share",
-                self.long_stutter_expansion_share,
-            ),
             ("long_min_allele_fraction", self.long_min_allele_fraction),
             (
                 "long_min_allele_fraction_amplicon",
@@ -463,8 +451,8 @@ impl ShortModelParams {
                 self.long_small_allele_max_fraction,
             ),
             (
-                "long_small_allele_clean_share",
-                self.long_small_allele_clean_share,
+                "long_somatic_mad_cap_max_outlier_share",
+                self.long_somatic_mad_cap_max_outlier_share,
             ),
         ]
     }
@@ -477,12 +465,12 @@ impl ShortModelParams {
                 self.long_somatic_mad_cap >= 1.0,
             ),
             (
-                "long_min_allele_reads <= long_min_allele_reads_cap",
-                self.long_min_allele_reads <= self.long_min_allele_reads_cap,
+                "1 <= long_min_allele_reads <= long_min_allele_reads_cap",
+                (1..=self.long_min_allele_reads_cap).contains(&self.long_min_allele_reads),
             ),
             (
-                "long_small_allele_window_sds >= 0",
-                self.long_small_allele_window_sds >= 0.0,
+                "long_amplicon_minority_plausibility >= 1",
+                self.long_amplicon_minority_plausibility >= 1.0,
             ),
         ]
     }
@@ -593,6 +581,7 @@ mod tests {
                 .contains("single_read_allele_min_ratio")
         );
         assert!(bad(r#"{"single_read_allele_min_bp": 10}"#).contains("single_read_allele_min_bp"));
+        assert!(bad(r#"{"long_min_allele_reads": 0}"#).contains("long_min_allele_reads"));
         assert!(ShortModelParams::default().validate().is_ok());
     }
 

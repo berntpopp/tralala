@@ -369,27 +369,22 @@ fn flank_deletion_inside_a_separated_stretch_piece_still_anchors() -> Result<(),
 }
 
 #[test]
-fn long_germline_size_is_centred_between_one_unit_slips() {
-    // Past ~500 units nearly every read slips one unit, mostly up. A candidate-dependent sd added
-    // a -ln sd(c) pull of ~kappa^2 * c units (ONT -0.96 at 1667: called 1666); the plain mean
-    // follows the up-slips (HiFi 3x1666 + 10x1668 averages 1667.5).
-    let p = ShortModelParams::default();
+fn long_germline_size_has_no_length_proportional_pull() {
+    // A candidate-dependent sd added a -ln sd(c) pull of ~kappa^2 * c units (ONT -0.96 at 1667:
+    // reads centred on 1667 were called 1666).
     let ont = [[1666; 9].as_slice(), &[1667; 3], &[1668; 7]].concat();
-    let (best, (lo, hi)) = debiased_germline_units_and_ci(&ont, 0.0, (TechMode::Ont, &p));
+    let (best, (lo, hi)) = debiased_germline_units_and_ci(&ont, 0.0, TechMode::Ont);
     assert_eq!(best, 1667);
     assert!(lo <= 1667 && hi >= 1667);
-    let hifi = [[1666; 3].as_slice(), &[1668; 10]].concat();
-    let (best, _) = debiased_germline_units_and_ci(&hifi, 0.0, (TechMode::HiFi, &p));
-    assert_eq!(best, 1667);
     let short = [8, 9, 9, 9, 9, 9, 9];
     assert_eq!(
-        debiased_germline_units_and_ci(&short, 0.0, (TechMode::Ont, &p)).0,
+        debiased_germline_units_and_ci(&short, 0.0, TechMode::Ont).0,
         9
     );
-    // A short clean het-like split stays at its mean: slips are rare at 10 units.
+    // A short clean het-like split stays at its mean.
     let split = [9, 9, 9, 10, 10, 10, 10];
     assert_eq!(
-        debiased_germline_units_and_ci(&split, 0.0, (TechMode::HiFi, &p)).0,
+        debiased_germline_units_and_ci(&split, 0.0, TechMode::HiFi).0,
         10
     );
 }
@@ -402,6 +397,10 @@ fn gross_outliers_do_not_make_a_germline_cluster_somatic() {
     // A broad mosaic keeps its spread: 1500..=1800 in steps of 20.
     let broad: Vec<u32> = (0..16).map(|i| 1_500 + 20 * i).collect();
     assert!(estimate_somatic_sd(&broad, (TechMode::Ont, p)) > 2.8);
+    // Review probe: a majority sharing one count (MAD 0) must not zero a real somatic tail.
+    let tail: Vec<u32> = (0..9).map(|i| 205 + 8 * i).collect();
+    let mosaic = [[200; 11].as_slice(), &tail].concat();
+    assert!(estimate_somatic_sd(&mosaic, (TechMode::HiFi, p)) > 2.8);
 }
 
 fn unit_obs(units: &[u32]) -> Vec<SpanningLongObs> {
@@ -430,26 +429,28 @@ fn unit_obs(units: &[u32]) -> Vec<SpanningLongObs> {
     units.iter().enumerate().map(obs).collect()
 }
 
-/// Phases HiFi amplicon reads of a `(CGG)n` locus; `Some((short, long))` cluster sizes.
-fn amplicon_split(units: &[u32]) -> Result<Option<(usize, usize)>, String> {
+/// Phases HiFi reads of a `(CGG)n` locus on `assay`; `Some((short, long))` cluster sizes.
+fn split_sizes(units: &[u32], assay: AssayMode) -> Result<Option<(usize, usize)>, String> {
     let locus =
         crate::catalog::parse_trgt_catalog("chr1\t3000\t3018\tID=T;MOTIFS=CGG;STRUC=(CGG)n\n")
             .map_err(|e| e.to_string())?
             .remove(0);
     let obs = unit_obs(units);
-    let mode = (TechMode::HiFi, AssayMode::Amplicon);
+    let mode = (TechMode::HiFi, assay);
     let phase = phase_diploid_spanning(&obs, &locus, crate::catalog::Karyotype::Xx, mode);
     let p = ShortModelParams::default();
-    Ok(
-        supported_split(&obs, &phase, (mode.0, mode.1, &p)).map(|(a, b)| {
-            let (lo, hi) = if a[0].decomp.repcn < b[0].decomp.repcn {
-                (a, b)
-            } else {
-                (b, a)
-            };
-            (lo.len(), hi.len())
-        }),
-    )
+    Ok(supported_split(&obs, &phase, (mode.1, &p)).map(|(a, b)| {
+        let (lo, hi) = if a[0].decomp.repcn < b[0].decomp.repcn {
+            (a, b)
+        } else {
+            (b, a)
+        };
+        (lo.len(), hi.len())
+    }))
+}
+
+fn amplicon_split(units: &[u32]) -> Result<Option<(usize, usize)>, String> {
+    split_sizes(units, AssayMode::Amplicon)
 }
 
 #[test]
@@ -480,9 +481,8 @@ fn amplicon_minority_long_allele_forms_an_allele() -> Result<(), String> {
 }
 
 #[test]
-fn amplicon_stutter_and_chimera_tails_stay_homozygous() -> Result<(), String> {
-    // Stutter around 20 units plus a +2/+3 tail and 12 PCR chimeras of scattered lengths.
-    let chimeras: Vec<u32> = (1..=12).map(|i| 20 + 85 * i).collect();
+fn amplicon_stutter_tail_and_duplicate_chimeras_stay_homozygous() -> Result<(), String> {
+    // A +2/+3 stutter tail is not an allele (too close to the major one).
     let stutter = [
         [18; 4].as_slice(),
         &[19; 40],
@@ -491,9 +491,28 @@ fn amplicon_stutter_and_chimera_tails_stay_homozygous() -> Result<(), String> {
         &[22; 12],
         &[23; 5],
     ];
-    let units = [stutter.concat(), chimeras.clone()].concat();
+    assert_eq!(amplicon_split(&stutter.concat())?, None);
+    // Three duplicate chimeras at 85 units: 195 bp longer predicts ~49 % of the reads under the
+    // amplicon length bias, 1 % is implausible (review probe: was a false het 20/85).
+    let units = [[19; 40].as_slice(), &[20; 217], &[21; 40], &[85; 3]].concat();
     assert_eq!(amplicon_split(&units)?, None);
-    let units = [[20; 480].as_slice(), &chimeras].concat();
-    assert_eq!(amplicon_split(&units)?, None);
+    Ok(())
+}
+
+#[test]
+fn broad_one_sided_mosaic_minority_is_an_allele() -> Result<(), String> {
+    // Review probe: 475 reads at 30 plus 25 spread over 200-800 was folded into 30/30.
+    let spread: Vec<u32> = (0..25).map(|i| 200 + 25 * i).collect();
+    let units = [[30; 475].as_slice(), &spread].concat();
+    assert_eq!(split_sizes(&units, AssayMode::Cas9)?, Some((475, 25)));
+    assert_eq!(split_sizes(&units, AssayMode::Wgs)?, Some((475, 25)));
+    Ok(())
+}
+
+#[test]
+fn two_broad_expanded_reads_at_30x_are_an_allele() -> Result<(), String> {
+    // Review probe: one expanded read is called, two (400, 600) gave 30/30.
+    let units = [[30; 28].as_slice(), &[400, 600]].concat();
+    assert_eq!(split_sizes(&units, AssayMode::Wgs)?, Some((28, 2)));
     Ok(())
 }
