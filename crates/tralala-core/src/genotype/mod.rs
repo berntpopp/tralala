@@ -644,4 +644,52 @@ mod tests {
             )),
         }
     }
+
+    /// A pure-repeat pair whose only anchor is a few flank bases on a MAPQ-2 read (GLS `.c2.1:338`
+    /// parked at the locus, its mate on another CAG tract) is a paired IRR, not a partial.
+    #[test]
+    fn a_weakly_anchored_pure_pair_is_a_paired_irr() -> Result<(), String> {
+        let lf = b"ACGTTGCATGACCTAGGTCA".repeat(30);
+        let rf = b"TTGACCGATCAGGTACCATG".repeat(30);
+        let locus = parse_trgt_catalog("chr1\t600\t660\tID=T;MOTIFS=CAG;STRUC=(CAG)n\n")
+            .map_err(|e| e.to_string())?
+            .remove(0);
+        let hap = [lf.as_slice(), &b"CAG".repeat(20), &rf].concat();
+        let ref_ctx = LocusRefContext::from_window(&locus, 0, &hap).map_err(|e| e.to_string())?;
+        let mut reads: Vec<RawReadRecord> = (0..hap.len() - 400)
+            .step_by(7)
+            .flat_map(|h| fr_pair(&hap, (h, 400, 0)))
+            .collect();
+        let anchored = [&lf[588..], b"CAG".repeat(46).as_slice()].concat();
+        let calls = |mapq: u8, reads: &mut Vec<RawReadRecord>| {
+            let q = |seq: &[u8], pos0, flag| RawReadRecord {
+                qname: b"weak".to_vec(),
+                mapq,
+                next_ref_id: i32::from(flag == 0x41),
+                ..mate(seq, pos0, flag)
+            };
+            reads.extend([
+                q(&anchored, 588, 0x41),
+                RawReadRecord {
+                    ref_id: 1,
+                    ..q(&b"CAG".repeat(50), 9_000, 0x81)
+                },
+            ]);
+            let (locus, ref_ctx) = (&locus, &ref_ctx);
+            let inp = LocusHarvestInput {
+                locus,
+                ref_ctx,
+                reads,
+            };
+            let cfg = GenotypeConfig::default();
+            let locals = initial_locus_motif_weights(&inp, &cfg, &mut DecompScratch::new()).1;
+            reads.truncate(reads.len() - 2);
+            locals.values().any(|s| s.contains(b"weak".as_slice()))
+        };
+        // MAPQ 2 cannot place the pair; MAPQ 60 makes it an anchored IRR, not a paired one.
+        match (calls(2, &mut reads), calls(60, &mut reads)) {
+            (true, false) => Ok(()),
+            got => Err(format!("weak / confident in the paired-IRR pool: {got:?}")),
+        }
+    }
 }

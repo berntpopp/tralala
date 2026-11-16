@@ -472,12 +472,12 @@ fn try_pure_paired_irr(
     env: &ClassifyEnv<'_>,
 ) -> Option<PendingPairedIrr> {
     let (r1, r2) = pair;
-    let (h1, h2) = hits;
-    if h1.left_end.is_some()
-        || h1.right_start.is_some()
-        || h2.left_end.is_some()
-        || h2.right_start.is_some()
-    {
+    // A flank hit on a read too weakly mapped to anchor an IRR (a pair bwa parked here) places nothing.
+    let placed = |r: &RawReadRecord, h: &ReadAnchorHit| {
+        (h.left_end.is_some() || h.right_start.is_some())
+            && (r.is_unmapped() || r.mapq >= env.p.min_irr_anchor_mapq)
+    };
+    if placed(r1, hits.0) || placed(r2, hits.1) {
         return None;
     }
     let uk = env.unit_kmers.as_ref();
