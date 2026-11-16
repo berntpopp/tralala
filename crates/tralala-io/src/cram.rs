@@ -6,6 +6,7 @@
 
 use std::fs::File;
 use std::hash::{Hash, Hasher};
+use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 
 use noodles_core::{Position, Region};
@@ -22,7 +23,7 @@ use tralala_core::num::u64_to_f64;
 
 /// Indexed `CRAM` reader yielding decoded [`BamRecord`]s.
 pub struct CramIndexedReader {
-    inner: cram::io::IndexedReader<File>,
+    inner: cram::io::IndexedReader<CountedFile>,
     sam_header: sam::Header,
     header: BamHeader,
     bam_buf: noodles_bam::io::Writer<Vec<u8>>,
@@ -51,7 +52,8 @@ impl CramIndexedReader {
         let repo = fasta::Repository::new(fasta::repository::adapters::IndexedReader::new(fa));
         let mut inner = cram::io::indexed_reader::Builder::default()
             .set_reference_sequence_repository(repo)
-            .build_from_path(cram_path)?;
+            .set_index(cram::fs::read_associated_index(cram_path)?)
+            .build_from_reader(CountedFile(File::open(cram_path)?))?;
         let sam_header = inner.read_header()?;
         let header = bam_header_from_sam(&sam_header)?;
         let slices = placed_slices(inner.index());
@@ -109,7 +111,10 @@ impl CramIndexedReader {
         let mut seen = FxHashSet::default();
         let mut out = Vec::new();
         let exact = crate::harvest::coalesce_genomic_intervals(intervals, 0);
-        for group in exact.chunk_by(|a, b| b.0 <= a.1.saturating_add(CRAM_QUERY_GAP_BP)) {
+        let groups = exact.chunk_by(|a, b| b.0 <= a.1.saturating_add(CRAM_QUERY_GAP_BP));
+        // One `CRAI` query per group stands in for the `BAM` path's index chunks.
+        crate::io_stats::add_fetch(groups.clone().count());
+        for group in groups {
             let (Some(&(s0, _)), Some(&(_, e))) = (group.first(), group.last()) else {
                 continue;
             };
@@ -134,6 +139,7 @@ impl CramIndexedReader {
                 }
             }
         }
+        crate::io_stats::add_records(None, out.len());
         Ok(out)
     }
 
@@ -161,12 +167,31 @@ impl CramIndexedReader {
             bam_buf,
             ..
         } = self;
+        crate::io_stats::add_fetch(1);
         let mut n = 0_u64;
         for rec in inner.query_unmapped(sam_header)? {
             on_record(&decode_as_bam(bam_buf, sam_header, &rec?)?)?;
             n += 1;
         }
+        crate::io_stats::add_records(None, usize::try_from(n).unwrap_or(usize::MAX));
         Ok(n)
+    }
+}
+
+/// The `CRAM` file, charging every read request to [`crate::io_stats`] as the `BAM` path does.
+struct CountedFile(File);
+
+impl Read for CountedFile {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.0.read(buf)?;
+        crate::io_stats::add_read(n);
+        Ok(n)
+    }
+}
+
+impl Seek for CountedFile {
+    fn seek(&mut self, pos: SeekFrom) -> std::io::Result<u64> {
+        self.0.seek(pos)
     }
 }
 
@@ -355,7 +380,13 @@ mod tests {
         assert!(!separate.contains(&b"c1_11".to_vec()));
         assert_eq!(names(&together), separate);
         assert_eq!(rdr.inner.reference_sequence_repository().len(), 1);
+        let before = crate::io_stats::snapshot()[0].1;
         let c2 = rdr.fetch_intervals_by_id(1, &[(2_000, 2_100)])?;
+        // The fetch is charged as on the `BAM` path (counters only grow: other tests may add).
+        let after = crate::io_stats::snapshot()[0].1;
+        let n = u64::try_from(c2.len())?;
+        assert!(after.fetches > before.fetches && after.records >= before.records + n);
+        assert!(after.reads > before.reads && after.bytes > before.bytes);
         assert!(c2.iter().all(|r| r.ref_id == 1) && !c2.is_empty());
         assert_eq!(rdr.inner.reference_sequence_repository().len(), 1);
         // Uniform depth: a 2 kb window gets about 2 kb / 300 kb of the contig's slice bytes.
