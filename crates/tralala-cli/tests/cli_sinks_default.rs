@@ -102,3 +102,60 @@ fn hg38_chr1_length_selects_bundled_sinks_and_flags_override() -> TestResult {
     let _ = std::fs::remove_dir_all(&dir);
     Ok(())
 }
+
+/// `sinks --all-motifs-up-to` needs no catalogue, lists tracts of any short motif (canonical
+/// over rotations and strands) and keeps the `--max-per-motif` longest of each.
+#[test]
+fn sinks_all_motifs_lists_the_longest_tracts_of_any_short_motif() -> TestResult {
+    let bin = env!("CARGO_BIN_EXE_tralala");
+    let dir = std::env::temp_dir().join(format!("tralala_sinks_all_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let gap = b"GATCCTAGGCTTACGA".as_slice();
+    let seq = [
+        gap,
+        &b"AATGG".repeat(20), // 100 bp
+        gap,
+        &b"CCATT".repeat(8), // 40 bp, same motif on the minus strand: capped away
+        gap,
+        &b"CTTT".repeat(10), // AAAG
+        gap,
+        &b"A".repeat(35),
+        gap,
+        &b"GT".repeat(10), // 20 bp: under --min-bp
+        gap,
+    ]
+    .concat();
+    let fa = write_ref_fasta(&dir, &[("chr1", &seq)])?;
+    let bed = dir.join("all.bed");
+    let run = |extra: &[&str]| {
+        Command::new(bin)
+            .args(["sinks", "-f"])
+            .arg(&fa)
+            .args(["--max-per-motif", "1", "-o"])
+            .arg(&bed)
+            .args(extra)
+            .output()
+    };
+    let none = run(&[])?;
+    assert!(!none.status.success());
+    let out = run(&["--all-motifs-up-to", "6"])?;
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let text = std::fs::read_to_string(&bed)?;
+    let motifs = text.lines().next().unwrap_or_default();
+    assert_eq!(motifs.matches(',').count(), 500, "{motifs}");
+    let rows: Vec<&str> = text.lines().filter(|l| !l.starts_with('#')).collect();
+    // The 197 bp AATGG-dominated stretch is also a degenerate (`long`) tract.
+    let want = [
+        "chr1\t16\t116\tAATGG",
+        "chr1\t188\t228\tAAAG",
+        "chr1\t243\t279\tA",
+        "chr1\t0\t197\tAATGG\tlong",
+    ];
+    assert_eq!(rows, want);
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}

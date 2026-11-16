@@ -18,7 +18,10 @@ use tralala_core::vcf::{write_json_report_with_sinks, write_tsv_report, write_vc
 use tralala_io::fasta::IndexedFasta;
 use tralala_io::harvest::{
     HarvestedDataset, SinkTract, harvest_bam_loci, harvest_fastq_loci, profile_bam_file,
-    ref_sinks::{find_period_tracts, find_pure_tracts, keep_longest_per_motif, write_sink_bed},
+    ref_sinks::{
+        all_canonical_motifs, find_period_tracts, find_pure_tracts, keep_longest_per_motif,
+        write_sink_bed,
+    },
     resolve_locus_and_context, write_profile_tsv,
 };
 
@@ -497,15 +500,15 @@ pub(crate) fn catalogue_motifs(loci: &[LocusSpec]) -> BTreeSet<Vec<u8>> {
         .collect()
 }
 
-/// Scans every reference contig for pure tracts of the catalogue's motifs.
+/// Scans every reference contig for pure tracts of the catalogue's motifs (and with
+/// `--all-motifs-up-to`, of every short motif).
 fn run_sinks<W: Write>(args: &SinksArgs, stdout_sink: &mut W) -> Result<(), String> {
-    let loci = load_combined_catalog(
-        args.packs.as_deref(),
-        args.catalog.as_deref(),
-        args.catalog_format,
-        &args.build,
-    )?;
-    let wanted = catalogue_motifs(&loci);
+    let mut wanted = all_canonical_motifs(args.all_motifs_up_to.unwrap_or(0));
+    if args.packs.is_some() || args.catalog.is_some() {
+        let (p, c) = (args.packs.as_deref(), args.catalog.as_deref());
+        let loci = load_combined_catalog(p, c, args.catalog_format, &args.build)?;
+        wanted.extend(catalogue_motifs(&loci));
+    }
     let fasta = IndexedFasta::open(&args.reference)
         .map_err(|e| format!("failed opening FASTA '{}': {e}", args.reference.display()))?;
     let (mut tracts, mut long_tracts) = (Vec::new(), Vec::new());

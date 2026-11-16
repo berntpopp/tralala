@@ -61,6 +61,27 @@ pub fn find_pure_tracts(
     out
 }
 
+/// Every canonical motif of 1 to `max_len` bp (smallest rotation over both strands, primitive
+/// only: `ATAT` is `AT`), for `tralala sinks --all-motifs-up-to`.
+#[must_use]
+pub fn all_canonical_motifs(max_len: usize) -> BTreeSet<Vec<u8>> {
+    let mut out = BTreeSet::new();
+    // Capped at 8 bp (65,536 words): the 2-bit code overflows at 32 bp and the loop explodes long before.
+    for len in 1..=max_len.min(8) {
+        let mut word = vec![b'A'; len];
+        for code in 0..1_u64 << (2 * len) {
+            for (i, b) in word.iter_mut().enumerate() {
+                *b = b"ACGT"[usize::try_from((code >> (2 * i)) & 3).unwrap_or(0)];
+            }
+            let m = canonical_motif(&word);
+            if m.len() == len {
+                out.insert(m);
+            }
+        }
+    }
+    out
+}
+
 /// Period-similarity window of [`find_period_tracts`] in bp (or 3 motif lengths if longer).
 const PERIOD_WINDOW_BP: usize = 50;
 /// Share of a window's bases equal to the base one period back (`60` %): the DM2 chr17 sink,
@@ -294,6 +315,40 @@ mod tests {
         assert!(parse_sink_bed("chr1\t5\t3\tGAA\n").is_err());
         assert!(parse_sink_bed("chr1\t5\t9\tGAA\tshort\n").is_err());
         Ok(())
+    }
+
+    /// Rotation + reverse-complement classes of primitive words, by brute force: a word's class
+    /// is the smallest of its rotations and its reverse complement's rotations.
+    #[test]
+    fn all_canonical_motifs_counts_rotation_revcomp_classes() {
+        let rc = |w: &[u8]| -> Vec<u8> {
+            w.iter()
+                .rev()
+                .map(|&b| match b {
+                    b'A' => b'T',
+                    b'C' => b'G',
+                    b'G' => b'C',
+                    _ => b'A',
+                })
+                .collect()
+        };
+        let rot = |w: &[u8], r: usize| [&w[r..], &w[..r]].concat();
+        let all = super::all_canonical_motifs(6);
+        for (k, want) in [(1, 2), (2, 4), (3, 10), (4, 33), (5, 102), (6, 350)] {
+            let mut classes = BTreeSet::new();
+            for code in 0..4_usize.pow(u32::try_from(k).unwrap()) {
+                let w: Vec<u8> = (0..k).map(|i| b"ACGT"[(code >> (2 * i)) & 3]).collect();
+                if (1..k).any(|r| rot(&w, r) == w) {
+                    continue; // not primitive
+                }
+                let r = rc(&w);
+                classes.insert((0..k).flat_map(|i| [rot(&w, i), rot(&r, i)]).min().unwrap());
+            }
+            assert_eq!(classes.len(), want, "k={k}");
+            let got: BTreeSet<Vec<u8>> = all.iter().filter(|m| m.len() == k).cloned().collect();
+            assert_eq!(got, classes, "k={k}");
+        }
+        assert_eq!(all.len(), 501);
     }
 
     fn random_seq(len: usize, rng: &mut tralala_core::rng::RngStream) -> Vec<u8> {
