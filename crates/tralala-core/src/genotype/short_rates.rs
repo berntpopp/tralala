@@ -271,9 +271,15 @@ pub(crate) fn stutter_probs_7(
     pcr: PcrMode,
     p: &ShortModelParams,
 ) -> [f64; 7] {
-    let theta_unit = match pcr {
-        PcrMode::PcrFree => p.stutter_theta_pcr_free,
-        PcrMode::Pcr | PcrMode::Auto => p.stutter_theta_pcr,
+    let (theta_unit, (contract_w, expand_w)) = match pcr {
+        PcrMode::PcrFree => {
+            let share = p.stutter_expansion_share_pcr_free;
+            (p.stutter_theta_pcr_free, (1.0 - share, share))
+        }
+        PcrMode::Pcr | PcrMode::Auto => (
+            p.stutter_theta_pcr,
+            (p.stutter_contraction_weight, p.stutter_expansion_weight),
+        ),
     };
     let units_i = i32::try_from(repcn.saturating_sub(min_c).min(500)).unwrap_or(500);
     let p_slip =
@@ -288,11 +294,7 @@ pub(crate) fn stutter_probs_7(
         raw[idx] = if delta == 0 {
             1.0 - p_slip
         } else {
-            let dir_w = if delta < 0 {
-                p.stutter_contraction_weight
-            } else {
-                p.stutter_expansion_weight
-            };
+            let dir_w = if delta < 0 { contract_w } else { expand_w };
             let step = delta.unsigned_abs();
             // Geometric step size rho*(1-rho)^(k-1) (HipSTR/GangSTR).
             let decay = p

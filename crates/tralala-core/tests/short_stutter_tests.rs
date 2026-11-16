@@ -1,10 +1,9 @@
-//! PCR-free stutter on a het with a ~120 bp long allele (v3 sim: 0.002 slips per unit, 35% of
-//! them expansions, one slip per molecule). Few reads enclose the long allele, so one slipped
+//! PCR-free stutter on short-read hets and normals (v3 sim: 0.002 slips per unit, 35% of them
+//! expansions, one slip per molecule). Few reads enclose a ~120 bp long allele, so one slipped
 //! enclosing molecule can move it a unit (v3/tune `FRA2A_AFF3` 20/38: enclosing 38 and a
 //! stutter-plus 39, called 39). Over 800 calls (seeds 1-200) the MAP is exact on 765 with
-//! stutter vs 790 without, and the posterior-median step costs 15 more (750); a 35% expansion
-//! share in the kernel gains 3 MAP calls but loses `FXS_FMR1_XY` on the no-stutter slices (WS-3E).
-//! This guards the stutter regime against regressions.
+//! stutter vs 790 without; most of that gap is one stutter read among one or two enclosing
+//! reads, which no length model can tell from the allele (WS-3E).
 
 use tralala_core::catalog::parse_trgt_catalog;
 use tralala_core::genotype::{GenotypeConfig, LocusRefContext, RawReadRecord, genotype_locus};
@@ -147,5 +146,24 @@ fn stutter_molecules_do_not_move_a_long_het_allele() -> TestResult {
         }
     }
     assert!(misses.len() <= 4, "misses {}/{n}: {misses:?}", misses.len());
+    Ok(())
+}
+
+/// Short normals (v3/tune OPMD 10/10, SPD1 15/15, HOXA13-II 12/12 called 10/11, 15/16, 12/15 at
+/// the `5e-4` prior): one or two stutter-plus reads must not make a homozygote a het. A 9:1
+/// contraction split prices each expansion read 3.5x below the 35% the sim (an HG002 PCR-free
+/// fit) uses.
+#[test]
+fn stutter_plus_reads_do_not_make_a_short_normal_het() -> TestResult {
+    let mut hets = Vec::new();
+    for units in [10, 12, 15] {
+        for seed in 1_u64..=300 {
+            let got = call((units, units), seed)?;
+            if got.first() != got.last() {
+                hets.push(format!("{units} seed {seed}: {got:?}"));
+            }
+        }
+    }
+    assert!(hets.len() <= 7, "hom->het {}/900: {hets:?}", hets.len());
     Ok(())
 }
