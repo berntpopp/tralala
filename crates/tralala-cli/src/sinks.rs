@@ -200,7 +200,8 @@ mod tests {
     }
 
     /// A bundled BED lists the longest tracts of the packs' canonical motifs, so it is stale
-    /// exactly when that set changes: regenerate with `scripts/gen-sinks.sh <build> <fasta>`.
+    /// exactly when that set changes, or when it predates the `long` (long-read) tracts:
+    /// regenerate with `scripts/gen-sinks.sh <build> <fasta>`.
     #[test]
     fn bundled_sinks_match_the_packs_motif_set() -> Result<(), Box<dyn std::error::Error>> {
         let packs = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../packs"));
@@ -213,6 +214,10 @@ mod tests {
             assert!(
                 header.contains(&format!("motifs_sha256={want} ")),
                 "{build}.bed is stale (packs motifs_sha256={want}): run scripts/gen-sinks.sh {build} <fasta>"
+            );
+            assert!(
+                header.contains(" --long-min-bp ") && bed.lines().any(|l| l.ends_with("\tlong")),
+                "{build}.bed has no long-read tracts: run scripts/gen-sinks.sh {build} <fasta>"
             );
         }
         Ok(())
