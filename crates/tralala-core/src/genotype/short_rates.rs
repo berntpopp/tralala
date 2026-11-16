@@ -7,7 +7,7 @@ use crate::genotype::fragment::{
 use crate::genotype::params::ShortModelParams;
 use crate::genotype::short_grid::ActiveBranch;
 use crate::genotype::types::PcrMode;
-use crate::genotype::weak_anchor::weighted_irr_mass;
+use crate::genotype::weak_anchor::{end_weighted, weighted_irr_mass};
 use crate::num::{f64_to_u32_clamped, u32_to_f64, usize_to_f64};
 
 pub(super) fn frd_background_rate(mapq: u8, profile: &SampleProfile) -> f64 {
@@ -138,8 +138,32 @@ pub(super) fn anchored_irr_point_rate(
     if !branch.matches_motif(&f.canonical_motif) {
         return p.motif_mismatch_rate;
     }
-    let mass = weighted_irr_mass(f, len_bp as usize, profile);
+    // Weak anchors per junction: multi-segment loci need segment-aware placement.
+    let weighed =
+        |left: bool| end_weighted(&branch.edge_units[usize::from(!left)], &f.canonical_motif);
+    let (near_w, far_w) = (weighed(f.anchored_left), weighed(!f.anchored_left));
+    let pad = p.min_anchor_bp.saturating_sub(1);
+    let mass = if near_w || far_w {
+        weighted_irr_mass(f, len_bp as usize, (near_w, far_w, pad), profile)
+    } else {
+        purity_window_irr_mass(f, len_bp, pad, profile)
+    };
     2.0 * profile.rho * profile.dup_scale * profile.gc_ratio * mass
+}
+
+/// Pre-WS-2B placement: insert mass from `anchor + purity × length` to the allele end plus
+/// `pad` bp of slack, flat within the slack.
+fn purity_window_irr_mass(
+    f: &AnchoredIrrFrag,
+    len_bp: u32,
+    pad: usize,
+    profile: &SampleProfile,
+) -> f64 {
+    let lo = (f.anchor_dist_bp.saturating_add(f.irr_repeat_bp)) as usize;
+    let reach = f.anchor_dist_bp.saturating_add(len_bp) as usize + pad;
+    // Within the slack the read only fits via repeat-like flank bases, whatever the length.
+    let hi = reach.max(if reach >= lo { lo + pad } else { 0 });
+    profile.insert_mass_range(lo, hi)
 }
 
 pub(super) fn integrated_local_rate(len_bp: u32, unit_bp: u32, profile: &SampleProfile) -> f64 {

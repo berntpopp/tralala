@@ -92,6 +92,7 @@ fn mixed_unit_partial_bound_is_in_bp() {
         canonical_motifs: Vec::new(),
         unit_seqs: vec![b"CAGG".to_vec(), b"CAGA".to_vec(), b"CA".to_vec()],
         unit_kmers: crate::genotype::unit_kmers::UnitKmers::default(),
+        edge_units: Default::default(),
     };
     let part = FlankingPartialFrag {
         min_units: 43,
@@ -131,6 +132,7 @@ fn cgg_branch() -> crate::genotype::short_grid::ActiveBranch {
         canonical_motifs: Vec::new(),
         unit_seqs: vec![b"CGG".to_vec()],
         unit_kmers: crate::genotype::unit_kmers::UnitKmers::default(),
+        edge_units: Default::default(),
     }
 }
 

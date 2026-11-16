@@ -3,12 +3,13 @@
 //! by its base likelihoods, so a read with 3 bp of flank and 148 bp of repeat bounds the allele
 //! (EH's flanking-read model does the same by alignment).
 
-use crate::catalog::LocusSpec;
+use crate::catalog::{CompiledSegment, LocusSpec};
 use crate::genotype::calibrate::SampleProfile;
 use crate::genotype::fragment::AnchoredIrrFrag;
 use crate::genotype::fragment_anchor::ReadAnchorHit;
 use crate::genotype::params::ShortModelParams;
 use crate::genotype::types::{LocusRefContext, RawReadRecord};
+use crate::genotype::unit_kmers::is_exact_periodic_subrepeat;
 use crate::num::usize_to_f64;
 use crate::seq::{normalize_base, revcomp_bytes};
 
@@ -164,8 +165,18 @@ fn negligible_tail_cut(llrs: impl Iterator<Item = f64>) -> Vec<f64> {
 /// `end_llrs` length (the `e^-30` tail cut). Placements without overhang take the insert mass
 /// in bulk; the others are weighed by their end likelihood ratios, averaged over the read's
 /// candidate strands.
-pub(crate) fn weighted_irr_mass(f: &AnchoredIrrFrag, len: usize, profile: &SampleProfile) -> f64 {
+///
+/// `(near_w, far_w, pad)`: whether each end is weighed; an unweighed end keeps the purity
+/// window instead, flat over `read_len - irr_repeat_bp` near or `pad` far overhang bases.
+pub(crate) fn weighted_irr_mass(
+    f: &AnchoredIrrFrag,
+    len: usize,
+    (near_w, far_w, pad): (bool, bool, usize),
+    profile: &SampleProfile,
+) -> f64 {
     let (read_len, dist) = (f.read_len as usize, f.anchor_dist_bp as usize);
+    let near_flat = vec![0.0; read_len.saturating_sub(f.irr_repeat_bp as usize) + 1];
+    let far_flat = vec![0.0; pad + 1];
     let bulk = if len >= read_len {
         profile.insert_mass_range(dist + read_len, dist + len)
     } else {
@@ -175,7 +186,11 @@ pub(crate) fn weighted_irr_mass(f: &AnchoredIrrFrag, len: usize, profile: &Sampl
     let edges: f64 = f
         .end_llrs
         .iter()
-        .map(|(near, far)| edge_mass((near, far), (read_len, dist, len), profile))
+        .map(|(near, far)| {
+            let near = if near_w { near } else { &near_flat };
+            let far = if far_w { far } else { &far_flat };
+            edge_mass((near, far), (read_len, dist, len), profile)
+        })
         .sum();
     bulk + edges / usize_to_f64(n)
 }
@@ -199,6 +214,33 @@ fn edge_mass(
             profile.insert_prob(x) * (near[over_near] + far[over_far]).exp()
         })
         .sum()
+}
+
+/// Units of the repeat segment next to each flank (`[left, right]`), past empty fixed
+/// segments; empty when that segment is not a repeat (`HTT`'s right end is `(CCG)n` after a
+/// literal, a `CAG` mate's right end is then not weighed).
+pub(crate) fn edge_units(segments: &[CompiledSegment]) -> [Vec<Vec<u8>>; 2] {
+    let non_empty =
+        |s: &&CompiledSegment| !matches!(s, CompiledSegment::Fixed { seq, .. } if seq.is_empty());
+    let units = |s: Option<&CompiledSegment>| match s {
+        Some(CompiledSegment::Repeat { units, .. }) => {
+            units.iter().map(|u| u.seq.clone()).collect()
+        }
+        _ => Vec::new(),
+    };
+    [
+        units(segments.iter().find(non_empty)),
+        units(segments.iter().rev().find(non_empty)),
+    ]
+}
+
+/// Whether an in-repeat mate of motif `cm` is weighed at a junction whose adjacent repeat has
+/// `units`: its motif family (up to rotation, strand and period) is one of them, e.g. a `CGG`
+/// mate next to FMR1's `CGG`/`AGG` body. Otherwise its end may be body, not flank (WS-2D).
+pub(crate) fn end_weighted(units: &[Vec<u8>], cm: &[u8]) -> bool {
+    units
+        .iter()
+        .any(|u| is_exact_periodic_subrepeat(cm, u) || is_exact_periodic_subrepeat(u, cm))
 }
 
 #[cfg(test)]
