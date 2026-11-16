@@ -371,7 +371,6 @@ fn collect_locus_missing_mates(
             || r.is_secondary()
             || r.is_supplementary()
             || r.is_qc_fail()
-            || r.mapq < 10
         {
             continue;
         }
@@ -381,7 +380,10 @@ fn collect_locus_missing_mates(
             continue;
         }
         let want_bit = if r.is_first_in_pair() { 0x80 } else { 0x40 };
-        let near_boundary = r.end0 >= near_beg && r.pos0 <= near_end;
+        // Every mate is rescued (as the streaming path does): a paralogous flank leaves the anchor
+        // MAPQ 0 while its mate, carrying the long allele, is parked off-locus. Only confident
+        // anchors feed the IRR capture-efficiency estimate; the classifier gates IRR anchors itself.
+        let near_boundary = r.mapq >= 10 && r.end0 >= near_beg && r.pos0 <= near_end;
         plan.wanted_by_qname
             .entry(r.qname.clone())
             .or_default()
@@ -627,5 +629,27 @@ mod tests {
         };
         let plan = build_rescue_plan(&loci, &[vec![mk(b"ok", 0x41), mk(b"qc", 0x241)]], 1);
         assert_eq!(plan.expected_irr_mates, 1);
+    }
+
+    #[test]
+    fn low_mapq_locus_reads_still_rescue_their_mates() {
+        // A paralogous flank gives the anchored mate MAPQ 0 while its repeat-spanning mate sits
+        // elsewhere: rescue it (as the streaming path does), but keep it out of capture accounting.
+        let cat = "chr1\t1000\t1030\tID=T;MOTIFS=CAG;STRUC=(CAG)n\n";
+        let loci = tralala_core::catalog::parse_trgt_catalog(cat).unwrap();
+        let r = RawReadRecord {
+            qname: b"para".to_vec(),
+            flag: 0x41,
+            mapq: 0,
+            pos0: 900,
+            end0: 1_050,
+            next_ref_id: 1,
+            next_pos0: 50_000,
+            ..RawReadRecord::default()
+        };
+        let plan = build_rescue_plan(&loci, &[vec![r]], 2);
+        assert!(plan.wanted_by_qname.contains_key(b"para".as_slice()));
+        assert!(plan.sink_intervals.contains_key(&1));
+        assert_eq!(plan.expected_irr_mates, 0);
     }
 }
