@@ -368,3 +368,8 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
 - Long sets, R30 -> R32, caller arm (pack arm in brackets), newly exact / lost: lr2n +3 (2) / 0 (R31 had lost 17); lr2o +44 (46) / 0 (R31 lost 4); lrx +18 (17) / 0; lrxs +1 / 0; lrfd 0 / 0 (R31's CANVAS_RFC1/SCA27B changes are gone).
 - PureTarget ok .88, unchanged. HG002 HiFi 45/47 at pad 5 and 46/47 at pad 15, unchanged. HG002 ONT still 44/47 and 45/47, with 1 false het (HFG_HOXA13-II); WS-LR-5 is working on it.
 - Verdict: the restored slip centre fixes R31's lr2n regression. R32 is the best long-read rung so far. The next long run takes WS-LR-4 + WS-LR-5.
+
+## 2026-11-16 — HG002 ONT false het was a harness artefact
+- The sim harness cut the HG002 ONT loci BAM with one `samtools view` over overlapping ±10 kb windows without `-M`, so 134/5496 records were repeated (HOXA13-I/II/III among them). The HOXA13-II "minority" was one flank-misanchored read written 3x. PureTarget, HiFi HG002 and twin-real were not affected. The harness now uses `-M`.
+- Re-run on the clean BAM, pad 5: R20, R30 and R32 HiFi and ONT are all 45/47, with 0 false hets. Pad 15: all six runs are 46/47 exact and 47/47 within 1. R32 is now clean on real data.
+- ws-lr-5 (f251d6f): the long-read genotyper drops repeated identical records (name, flag, start). This is kept as robustness for real data that arrives this way. It is in review.
