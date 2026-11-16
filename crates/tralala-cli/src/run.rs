@@ -356,18 +356,15 @@ fn call_sex(sex: SexArg, ds: &HarvestedDataset, p: &SexInferenceParams) -> (Kary
     (karyotype, report)
 }
 
-/// `##tralala_sinks=` after the harvest: a gate skip reads as `--no-irr-sinks`, labelled `off:gate`.
-fn call_sinks_label(
-    label: String,
-    sinks: &[SinkTract],
-    ds: &HarvestedDataset,
-    long: bool,
-) -> String {
-    if ds.sink_gate_skipped {
-        return "off:gate".to_owned();
+/// Warns above `SCALE_WARN_LOCI` loci.
+fn warn_scale(n_loci: usize) {
+    if n_loci > SCALE_WARN_LOCI {
+        // ponytail: every locus's reads are held at once; genome-wide batching is issue #11 (v0.3).
+        let _ = writeln!(
+            io::stderr().lock(),
+            "tralala: warning: {n_loci} loci; memory grows with the catalogue above {SCALE_WARN_LOCI}; shard it (README: Large catalogues)"
+        );
     }
-    let n_tracts = sinks.iter().filter(|t| !t.long_read).count();
-    harvested_label(label, n_tracts, ds.irr_sinks_used, long)
 }
 
 fn run_call<W: Write>(args: &CallArgs, stdout_sink: &mut W) -> Result<(), String> {
@@ -384,14 +381,7 @@ fn run_call<W: Write>(args: &CallArgs, stdout_sink: &mut W) -> Result<(), String
         args.catalog_format,
         &args.build,
     )?;
-    if raw_loci.len() > SCALE_WARN_LOCI {
-        // ponytail: every locus's reads are held at once; genome-wide batching is issue #11 (v0.3).
-        let _ = writeln!(
-            io::stderr().lock(),
-            "tralala: warning: {} loci; memory grows with the catalogue above {SCALE_WARN_LOCI}; shard it (README: Large catalogues)",
-            raw_loci.len()
-        );
-    }
+    warn_scale(raw_loci.len());
 
     let (mut sinks, sinks_label) = load_irr_sinks(args, &fasta)?;
     drop_unused_long_tracts(&mut sinks, args.assay, &short_model);
@@ -420,7 +410,12 @@ fn run_call<W: Write>(args: &CallArgs, stdout_sink: &mut W) -> Result<(), String
     };
     let sample_name = args.sample.as_deref().unwrap_or(&ds.sample_name);
     let calls = genotype_dataset_parallel(&ds, &cfg, &pool);
-    let sinks_label = call_sinks_label(sinks_label, &sinks, &ds, effective_tech.is_long_read());
+    let sinks_label = harvested_label(
+        sinks_label,
+        sinks.iter().filter(|t| !t.long_read).count(),
+        ds.irr_sinks_used,
+        effective_tech.is_long_read(),
+    );
     emit_call_outputs(
         args,
         (sample_name, &sinks_label, &sex_report),

@@ -7,7 +7,6 @@ pub mod profile;
 mod purity;
 pub mod ref_sinks;
 pub mod sink;
-mod sink_gate;
 mod sink_profile;
 mod source;
 mod stream_rescue;
@@ -69,8 +68,6 @@ pub struct HarvestedDataset {
     pub global_irr_pool: GlobalIrrPool,
     /// Whether the reference sink tracts were fetched: only indexed short-read harvests do.
     pub irr_sinks_used: bool,
-    /// Whether the `auto` sink gate skipped the sink tracts (no locus showed long-allele evidence).
-    pub sink_gate_skipped: bool,
 }
 
 impl HarvestedDataset {
@@ -415,10 +412,6 @@ fn harvest_indexed_bam<R: IndexedAlignments + Send>(
         sinks
     };
     tralala_core::phase::mark("off-target recruit");
-    let gated = sink_gate::gate_sinks(&loci, &locus_reads, &gate, sinks);
-    let gate_skips = !sinks.is_empty() && gated.is_empty();
-    let sinks: &[SinkTract] = &gated;
-    tralala_core::phase::mark("sink gate");
     let global_irr_pool = sink::rescue_mates_and_harvest_sinks(
         (reader, open_sibling, max_readers),
         &loci,
@@ -436,7 +429,6 @@ fn harvest_indexed_bam<R: IndexedAlignments + Send>(
         locus_reads,
         global_irr_pool,
         irr_sinks_used: !sinks.is_empty(),
-        sink_gate_skipped: gate_skips,
     })
 }
 
@@ -491,7 +483,6 @@ pub fn harvest_fastq_loci(
         locus_reads,
         global_irr_pool,
         irr_sinks_used: false,
-        sink_gate_skipped: false,
     })
 }
 

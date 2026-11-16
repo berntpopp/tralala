@@ -404,7 +404,7 @@ pub struct ShortModelParams {
     // --- Sex inference ----------------------------------------------------------------------
     /// `--sex auto` index-count thresholds (the `"sex"` JSON section).
     pub sex: crate::catalog::SexInferenceParams,
-    /// When the reference sink tracts are swept (the `"sink_gate"` JSON section).
+    /// Mate-rescue density guard (the `"sink_gate"` JSON section).
     pub sink_gate: super::sink_gate::SinkGateParams,
 }
 
