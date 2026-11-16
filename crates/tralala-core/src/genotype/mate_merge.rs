@@ -76,18 +76,36 @@ fn build_merged_read(s1: &[u8], q1: &[u8], s2: &[u8], q2: &[u8], ov: usize) -> M
 }
 
 /// Merged sequence, quality array, and overlap bounds `(ov_start, ov_end)` for an overlapping mate pair.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct MergedMateRead {
     pub(crate) seq: Vec<u8>,
     pub(crate) qual: Vec<u8>,
     pub(crate) overlap_bounds: (usize, usize),
 }
 
+fn mate_order_key(r: &RawReadRecord) -> (bool, u16, i32, i64, &[u8], &[u8]) {
+    (
+        !r.is_first_in_pair(),
+        r.flag,
+        r.ref_id,
+        r.pos0,
+        &r.seq,
+        &r.qual,
+    )
+}
+
 /// Merges genuinely overlapping paired short reads (`Opus C4`), guarding against periodic repeat aliasing.
+///
+/// The result does not depend on argument (`BAM` record) order (#43).
 pub(crate) fn merge_overlapping_mates(
-    r1: &RawReadRecord,
-    r2: &RawReadRecord,
+    a: &RawReadRecord,
+    b: &RawReadRecord,
 ) -> Option<MergedMateRead> {
+    let (r1, r2) = if mate_order_key(b) < mate_order_key(a) {
+        (b, a)
+    } else {
+        (a, b)
+    };
     if r1.seq.len() > 600 || r2.seq.len() > 600 {
         return None;
     }
@@ -107,23 +125,83 @@ pub(crate) fn merge_overlapping_mates(
         ));
     }
 
-    let (fwd, mate) = if !r1.is_unmapped() && !r1.is_reverse() {
-        (r1, r2)
-    } else if !r2.is_unmapped() && !r2.is_reverse() {
-        (r2, r1)
-    } else {
-        (r1, r2)
+    // Lay the pair out 5'->3' on `+`: a mapped forward mate leads, a lone mapped reverse mate trails.
+    let lone_rev = |m: &RawReadRecord, u: &RawReadRecord| {
+        !m.is_unmapped() && m.is_reverse() && u.is_unmapped()
     };
-    if let Some(ov) = find_unique_suffix_prefix_overlap(&fwd.seq, &mate.seq) {
-        return Some(build_merged_read(
-            &fwd.seq, &fwd.qual, &mate.seq, &mate.qual, ov,
-        ));
+    let (anchor, mate, anchor_leads) = if !r1.is_unmapped() && !r1.is_reverse() {
+        (r1, r2, true)
+    } else if !r2.is_unmapped() && !r2.is_reverse() {
+        (r2, r1, true)
+    } else if lone_rev(r1, r2) {
+        (r1, r2, false)
+    } else if lone_rev(r2, r1) {
+        (r2, r1, false)
+    } else {
+        (r1, r2, true)
+    };
+    let merge_with = |m_seq: &[u8], m_qual: &[u8]| {
+        let ((s1, q1), (s2, q2)) = if anchor_leads {
+            ((&anchor.seq[..], &anchor.qual[..]), (m_seq, m_qual))
+        } else {
+            ((m_seq, m_qual), (&anchor.seq[..], &anchor.qual[..]))
+        };
+        let ov = find_unique_suffix_prefix_overlap(s1, s2)?;
+        Some(build_merged_read(s1, q1, s2, q2, ov))
+    };
+    merge_with(&mate.seq, &mate.qual).or_else(|| {
+        let mut rev_qual = mate.qual.clone();
+        rev_qual.reverse();
+        merge_with(&revcomp_bytes(&mate.seq), &rev_qual)
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::merge_overlapping_mates;
+    use crate::genotype::types::RawReadRecord;
+    use crate::rng::RngStream;
+
+    fn fragment(len: usize) -> Vec<u8> {
+        let mut rng = RngStream::new(43, "tralala-caller/1\0mate_merge");
+        (0..len)
+            .map(|_| b"ACGT"[usize::try_from(rng.below(4)).unwrap_or(0)])
+            .collect()
     }
-    let rev_seq = revcomp_bytes(&mate.seq);
-    let mut rev_qual = mate.qual.clone();
-    rev_qual.reverse();
-    let ov = find_unique_suffix_prefix_overlap(&fwd.seq, &rev_seq)?;
-    Some(build_merged_read(
-        &fwd.seq, &fwd.qual, &rev_seq, &rev_qual, ov,
-    ))
+
+    fn rec(seq: &[u8], pos0: i64, flag: u16) -> RawReadRecord {
+        RawReadRecord {
+            qname: b"frag".to_vec(),
+            seq: seq.to_vec(),
+            qual: vec![35; seq.len()],
+            pos0,
+            end0: pos0 + i64::try_from(seq.len()).unwrap_or(0),
+            mapq: 60,
+            flag,
+            ..RawReadRecord::default()
+        }
+    }
+
+    #[test]
+    fn unmapped_5p_mate_and_reverse_mapped_3p_mate_merge_in_either_order() {
+        // #43: the mapped mate is reverse, so the unmapped mate is the 5' (left) end of the fragment.
+        let f = fragment(120);
+        let unmapped = rec(&f[..80], 1_040, 0x1 | 0x4 | 0x20 | 0x40);
+        let reverse = rec(&f[40..], 1_040, 0x1 | 0x8 | 0x10 | 0x80);
+        let ab = merge_overlapping_mates(&unmapped, &reverse);
+        assert_eq!(ab.as_ref().map(|m| m.seq.as_slice()), Some(f.as_slice()));
+        assert_eq!(merge_overlapping_mates(&reverse, &unmapped), ab);
+    }
+
+    #[test]
+    fn unmapped_pair_merge_ignores_record_order() {
+        // R2 is sequenced from the opposite strand, so both overlap orientations are tried.
+        let f = fragment(120);
+        let r2 = crate::seq::revcomp_bytes(&f[40..]);
+        let a = rec(&f[..80], -1, 0x1 | 0x4 | 0x8 | 0x40);
+        let b = rec(&r2, -1, 0x1 | 0x4 | 0x8 | 0x80);
+        let ab = merge_overlapping_mates(&a, &b);
+        assert!(ab.is_some());
+        assert_eq!(merge_overlapping_mates(&b, &a), ab);
+    }
 }
