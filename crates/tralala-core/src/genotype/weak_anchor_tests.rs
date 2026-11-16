@@ -278,22 +278,27 @@ fn default_far_flank_range_reaches_a_low_complexity_flank() {
     );
 }
 
-/// WS-2M: an overhang whose flank lost 12 bp `del_at` bases from the junction, on either side:
-/// `(gap-free, gap-aware)` ratio at its true placement.
-fn flank_deletion_llrs(del_at: usize, at_start: bool) -> (f64, f64) {
+/// WS-2M: an overhang reading the flank's last 90 bases, less `del` and plus `ins` random
+/// bases `at` bases from the junction, on either side: `(gap-free, gap-aware)` ratio at its
+/// true placement.
+fn flank_indel_llrs((del, ins): (usize, usize), at: usize, at_start: bool) -> (f64, f64) {
     let p = crate::genotype::params::ShortModelParams::default();
     let mut rng = crate::rng::RngStream::new(7, "WS2M_UNIT");
-    let flank: Vec<u8> = (0..120)
-        .map(|_| b"ACGT"[usize::try_from(rng.below(4)).unwrap_or(0)])
-        .collect();
-    // The flank read toward the repeat (junction last), less 12 bp `del_at` from its end.
+    let mut random = |n: usize| -> Vec<u8> {
+        (0..n)
+            .map(|_| b"ACGT"[usize::try_from(rng.below(4)).unwrap_or(0)])
+            .collect()
+    };
+    let flank = random(120);
+    let inserted = random(ins);
+    // The flank read toward the repeat (junction last).
     let toward: Vec<u8> = if at_start {
         flank.clone()
     } else {
         flank.iter().rev().copied().collect()
     };
-    let cut = toward.len() - del_at;
-    let over = [&toward[..cut - 12], &toward[cut..]].concat();
+    let cut = toward.len() - at;
+    let over = [&toward[30..cut - del], &inserted, &toward[cut..]].concat();
     let tail = if at_start {
         [&over[..], &b"CAG".repeat(15)].concat()
     } else {
@@ -311,13 +316,28 @@ fn flank_deletion_llrs(del_at: usize, at_start: bool) -> (f64, f64) {
 #[test]
 fn a_flank_deletion_keeps_the_true_placement_but_not_at_the_junction() {
     for at_start in [true, false] {
-        let (gap_free, gapped) = flank_deletion_llrs(30, at_start);
+        let (gap_free, gapped) = flank_indel_llrs((12, 0), 30, at_start);
         assert!(
             gap_free < 0.0 && gapped > 50.0,
             "{at_start}: {gap_free} -> {gapped}"
         );
         // Two bases from the junction the deletion is another allele length: not rescued.
-        let (gap_free, gapped) = flank_deletion_llrs(2, at_start);
+        let (gap_free, gapped) = flank_indel_llrs((12, 0), 2, at_start);
+        assert!(gapped < 0.0, "{at_start}: {gap_free} -> {gapped}");
+    }
+}
+
+/// The insertion branch: up to `far_flank_max_indel_bp` (15) inserted bases are rescued, one
+/// more is not.
+#[test]
+fn a_flank_insertion_is_rescued_up_to_the_indel_cap() {
+    for at_start in [true, false] {
+        let (gap_free, gapped) = flank_indel_llrs((0, 15), 30, at_start);
+        assert!(
+            gap_free < 0.0 && gapped > 50.0,
+            "{at_start}: {gap_free} -> {gapped}"
+        );
+        let (gap_free, gapped) = flank_indel_llrs((0, 16), 30, at_start);
         assert!(gapped < 0.0, "{at_start}: {gap_free} -> {gapped}");
     }
 }
