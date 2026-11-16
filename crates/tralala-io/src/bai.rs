@@ -1,7 +1,6 @@
 //! `.bai` (`BAI\x01`) and `.csi` (`CSI\x01`) alignment index parsers and chunk coalescer.
 
-use std::fs::File;
-use std::io::{BufReader, Read};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use rustc_hash::FxHashMap;
@@ -150,17 +149,17 @@ impl BamIndex {
     /// Opens `.bai` or `.csi` from `index_path`, auto-detecting format from the magic header.
     pub fn open(index_path: impl AsRef<Path>) -> Result<Self, IoError> {
         let path = index_path.as_ref();
-        let mut head = [0_u8; 4];
-        {
-            let mut probe = File::open(path)?;
-            probe.read_exact(&mut head).map_err(|e| {
-                IoError::InvalidIndex(format!(
-                    "failed to read index header from '{}': {e}",
-                    path.display()
-                ))
-            })?;
-        }
-        let reader = BufReader::new(File::open(path)?);
+        // One read of the whole index: parsing through a small buffer was ~1,000 reads per
+        // genome-scale `.bai`, each a round trip on network storage.
+        let bytes = std::fs::read(path)?;
+        let Some(&[h0, h1, h2, h3]) = bytes.first_chunk::<4>() else {
+            return Err(IoError::InvalidIndex(format!(
+                "failed to read index header from '{}': file shorter than 4 bytes",
+                path.display()
+            )));
+        };
+        let head = [h0, h1, h2, h3];
+        let reader = bytes.as_slice();
         if &head == b"BAI\x01" {
             Self::from_bai_reader(reader)
         } else if head[0] == 0x1f && head[1] == 0x8b {
