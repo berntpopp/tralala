@@ -342,3 +342,6 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
   - Code trace: fragments are drawn on the assembled haplotype (no reference-length/coordinate step); GC of crossing = other fragments. No sim change.
   - WS-2F's 1.48× was likely an expectation-computation error, so the short pull is caller-side.
   - Real platform property: reseq2 insert SD 172 with a long tail vs native 50 → WS-2G tests whether the caller's insert profile under-represents the tail (crossing at 300–900 bp).
+- 2026-11-16: WS-2G killed (no commit): the caller's insert survival S(300–1000 bp) matches or exceeds the empirical TLEN tail (FRDA .700/.241/.040/.003 vs raw .693/.237/.037/.003 at 300/500/800/1000).
+  - Conclusion: the residual reseq2 crossing excess (1.10–1.16, native ~0.95, real −2 %) is ReSeq2 GC behaviour; single harsh slices (~9 crossing fragments) are noise-dominated.
+  - WS-2B is judged on many-seed cluster stats → C3 = 653f92d (per-junction) queued vs R30. Merge criterion: held-out gate 1 ≥ .80 both arms, no new missed expansion, edge3 gains present.
