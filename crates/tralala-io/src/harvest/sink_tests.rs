@@ -1,0 +1,230 @@
+use super::*;
+use tralala_core::rng::RngStream;
+
+#[test]
+fn bounded_pending_map_never_exceeds_max_capacity() {
+    let mut map: FxHashMap<Vec<u8>, u32> = FxHashMap::default();
+    let total = u32::try_from(MAX_PENDING_MATES + 4_096).unwrap();
+    for i in 0..total {
+        insert_bounded_pending(&mut map, i.to_le_bytes().to_vec(), i);
+    }
+    assert_eq!(map.len(), MAX_PENDING_MATES);
+    let probe_key = (total - 1).to_le_bytes().to_vec();
+    insert_bounded_pending(&mut map, probe_key.clone(), 999);
+    assert_eq!(map.len(), MAX_PENDING_MATES);
+    assert_eq!(map.get(&probe_key), Some(&999));
+}
+
+#[test]
+fn sink_sweep_skips_locally_paired_irr_qnames() {
+    let cat = "chr1\t1000\t1030\tID=T;MOTIFS=CAG;STRUC=(CAG)n\n";
+    let loci = tralala_core::catalog::parse_trgt_catalog(cat).unwrap();
+    let irr_seq = b"CAG".repeat(20);
+    let mk_raw = |flag| RawReadRecord {
+        qname: b"pair_local".to_vec(),
+        seq: irr_seq.clone(),
+        flag,
+        ..RawReadRecord::default()
+    };
+    let mut locus_reads = vec![vec![mk_raw(0x41), mk_raw(0x91)]];
+    let plan = build_rescue_plan(&loci, &locus_reads, (1, usize::MAX));
+    assert!(plan.local_paired_qnames.contains(b"pair_local".as_slice()));
+    let motif_table = compile_catalog_motif_table(&loci);
+    let mut state = SinkSweepState {
+        motif_table: &motif_table,
+        rescued_keys: FxHashSet::default(),
+        irr_tracker: PendingIrrTracker::default(),
+        recovered_irr_mates: 0,
+        recovered_plain_mates: 0,
+    };
+    for flag in [0x41_u16, 0x81] {
+        let rec = BamRecord {
+            qname: b"pair_local".to_vec(),
+            seq: irr_seq.clone(),
+            qual: vec![37; irr_seq.len()],
+            flag,
+            ..BamRecord::default()
+        };
+        let pur = irr_read_purity(&rec, &motif_table);
+        state.ingest_bam_record(&rec, pur, &plan, &mut locus_reads);
+    }
+    assert!(state.irr_tracker.candidates.is_empty());
+}
+
+#[test]
+fn qc_fail_boundary_reads_are_not_expected_irr_mates() {
+    let cat = "chr1\t1000\t1030\tID=T;MOTIFS=CAG;STRUC=(CAG)n\n";
+    let loci = tralala_core::catalog::parse_trgt_catalog(cat).unwrap();
+    let mk = |qname: &[u8], flag| RawReadRecord {
+        qname: qname.to_vec(),
+        flag,
+        mapq: 60,
+        pos0: 900,
+        end0: 1_050,
+        ..RawReadRecord::default()
+    };
+    let plan = build_rescue_plan(
+        &loci,
+        &[vec![mk(b"ok", 0x41), mk(b"qc", 0x241)]],
+        (1, usize::MAX),
+    );
+    assert_eq!(plan.expected_irr_mates, 1);
+}
+
+#[test]
+fn low_mapq_locus_reads_still_rescue_their_mates() {
+    // A paralogous flank gives the anchored mate MAPQ 0 while its repeat-spanning mate sits
+    // elsewhere: rescue it (as the streaming path does), but keep it out of capture accounting.
+    let cat = "chr1\t1000\t1030\tID=T;MOTIFS=CAG;STRUC=(CAG)n\n";
+    let loci = tralala_core::catalog::parse_trgt_catalog(cat).unwrap();
+    let r = RawReadRecord {
+        qname: b"para".to_vec(),
+        flag: 0x41,
+        mapq: 0,
+        pos0: 900,
+        end0: 1_050,
+        next_ref_id: 1,
+        next_pos0: 50_000,
+        ..RawReadRecord::default()
+    };
+    let plan = build_rescue_plan(&loci, &[vec![r]], (2, usize::MAX));
+    assert!(plan.wanted_by_qname.contains_key(b"para".as_slice()));
+    assert!(plan.sink_intervals.contains_key(&1));
+    assert_eq!(plan.expected_irr_mates, 0);
+}
+
+#[test]
+fn weak_anchor_rescue_windows_stop_at_the_per_locus_cap() {
+    let cat = "chr1\t1000\t1030\tID=T;MOTIFS=CAG;STRUC=(CAG)n\n";
+    let loci = tralala_core::catalog::parse_trgt_catalog(cat).unwrap();
+    let mk = |q: &str, mapq, mate: i64| RawReadRecord {
+        qname: q.as_bytes().to_vec(),
+        flag: 0x41,
+        mapq,
+        pos0: 900,
+        end0: 1_050,
+        next_ref_id: 1,
+        next_pos0: mate,
+        ..RawReadRecord::default()
+    };
+    // Bag order decides: the first two weak anchors fit a cap of 2, the third does not; a
+    // confident anchor past the cap still adds its window.
+    let bag = vec![
+        mk("w1", 0, 10_000),
+        mk("w2", 3, 20_000),
+        mk("w3", 0, 30_000),
+        mk("ok", 60, 40_000),
+    ];
+    let plan = build_rescue_plan(&loci, &[bag], (2, 2));
+    let starts: Vec<u64> = plan.sink_intervals[&1].iter().map(|iv| iv.0).collect();
+    assert_eq!(starts, [9_000, 19_000, 39_000]);
+    assert!(!plan.wanted_by_qname.contains_key(b"w3".as_slice()));
+    assert!(plan.wanted_by_qname.contains_key(b"ok".as_slice()));
+}
+
+/// Serves only an unplaced tail; nothing is placed.
+struct UnplacedReader {
+    header: crate::bam::BamHeader,
+    unplaced: Vec<BamRecord>,
+}
+
+impl crate::harvest::source::IndexedAlignments for UnplacedReader {
+    fn header(&self) -> &crate::bam::BamHeader {
+        &self.header
+    }
+    fn fetch_intervals_by_id(
+        &mut self,
+        _: usize,
+        _: &[(u64, u64)],
+    ) -> Result<Vec<BamRecord>, IoError> {
+        Ok(Vec::new())
+    }
+    fn for_each_unplaced<F>(&mut self, mut on_record: F) -> Result<u64, IoError>
+    where
+        F: FnMut(&BamRecord) -> Result<(), IoError>,
+    {
+        self.unplaced.iter().try_for_each(&mut on_record)?;
+        Ok(u64::try_from(self.unplaced.len()).unwrap_or(0))
+    }
+    fn index_sex(&self) -> (tralala_core::catalog::Karyotype, bool) {
+        (tralala_core::catalog::Karyotype::Xx, true)
+    }
+}
+
+fn noisy_repeat(rng: &mut RngStream) -> Vec<u8> {
+    let pick = |rng: &mut RngStream, n: u64| usize::try_from(rng.below(n)).unwrap_or(0);
+    let motif: &[u8] = [b"CAG".as_slice(), b"GGGGCC"][pick(rng, 2)];
+    let noise = [0_u64, 8, 25, 100][pick(rng, 4)];
+    (0..150)
+        .map(|i| {
+            if rng.below(100) < noise {
+                b"ACGT"[pick(rng, 4)]
+            } else {
+                motif[i % motif.len()]
+            }
+        })
+        .collect()
+}
+
+/// Unplaced pairs spanning several `UNPLACED_BATCH`es: pure, noisy and random reads of two motifs,
+/// with the second mate of every fifth pair held back past later batch boundaries.
+fn unplaced_tail() -> Vec<BamRecord> {
+    let mut rng = RngStream::new(23, "SINK_UNPLACED_THREADS");
+    let n_pairs = UNPLACED_BATCH + 5_000;
+    let (mut first, mut late) = (Vec::with_capacity(2 * n_pairs), Vec::new());
+    for i in 0..n_pairs {
+        let mut mk = |flag: u16| {
+            let seq = noisy_repeat(&mut rng);
+            BamRecord {
+                ref_id: -1,
+                qname: format!("u{i}").into_bytes(),
+                qual: vec![30; seq.len()],
+                seq,
+                flag,
+                ..BamRecord::default()
+            }
+        };
+        let (r1, r2) = (mk(0x4D), mk(0x8D));
+        first.push(r1);
+        if i % 5 == 0 { &mut late } else { &mut first }.push(r2);
+    }
+    first.extend(late);
+    first
+}
+
+#[test]
+fn unplaced_sweep_is_thread_count_invariant() {
+    let cat = "c1\t1000\t1030\tID=A;MOTIFS=CAG;STRUC=(CAG)n\n\
+               c1\t5000\t5030\tID=B;MOTIFS=GGGGCC;STRUC=(GGGGCC)n\n";
+    let loci = tralala_core::catalog::parse_trgt_catalog(cat).unwrap();
+    let contigs = [crate::bam::BamContig {
+        name: "c1".to_owned(),
+        len: 10_000,
+    }];
+    let mut hdr = Vec::new();
+    crate::bam::encode_bam_header(&mut hdr, "@HD\tVN:1.6\n", &contigs).unwrap();
+    let unplaced = unplaced_tail();
+    let run = |threads: usize| {
+        let mut reader = UnplacedReader {
+            header: crate::bam::BamHeader::read_from(&mut hdr.as_slice()).unwrap(),
+            unplaced: unplaced.clone(),
+        };
+        let mut reads = vec![Vec::new(); loci.len()];
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .unwrap();
+        let sinks = (&[][..], usize::MAX);
+        pool.install(|| rescue_mates_and_harvest_sinks(&mut reader, &loci, &mut reads, sinks))
+            .unwrap()
+    };
+    let one = run(1);
+    let pairs: u32 = one.counts_by_motif.values().sum();
+    assert!(
+        pairs > 1_000 && one.counts_by_motif.len() == 2,
+        "{:?}",
+        one.counts_by_motif
+    );
+    assert_eq!(one, run(4));
+    assert_eq!(one, run(7));
+}
