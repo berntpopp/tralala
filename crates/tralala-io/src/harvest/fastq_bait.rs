@@ -576,10 +576,7 @@ fn single_pure_irr(
         return None;
     }
     let (cm, pur) = best_catalog_motif_purity(view.seq, env.motif_table)?;
-    (pur >= PURE_IRR_MIN_PURITY).then(|| IrrPairCandidate {
-        qname: view.qname.to_vec(),
-        motif: cm.to_vec(),
-    })
+    (pur >= PURE_IRR_MIN_PURITY).then(|| IrrPairCandidate { motif: cm.to_vec() })
 }
 
 fn harvest_paired_stream(

@@ -13,8 +13,7 @@ use crate::error::IoError;
 use crate::fasta::IndexedFasta;
 use crate::harvest::bam_convert::{bam_record_to_raw, platform_hint_from_header};
 use crate::harvest::sink::{
-    PendingIrrTracker, commit_irr_candidates, compile_catalog_motif_table, insert_bounded_pending,
-    irr_read_purity,
+    PendingIrrTracker, compile_catalog_motif_table, insert_bounded_pending, irr_read_purity,
 };
 use crate::harvest::{
     HarvestedDataset, PreparedCatalog, TargetSpan, build_contig_target_spans, candidate_span_slice,
@@ -214,7 +213,7 @@ pub(crate) fn harvest_bam_stream<R: Read>(
     let mut locus_reads = vec![Vec::new(); loci.len()];
     let mut seen_per_locus: Vec<FxHashSet<VirtualOffset>> = vec![FxHashSet::default(); loci.len()];
     let mut mate_state = StreamMateState::default();
-    let mut irr_tracker = PendingIrrTracker::default();
+    let mut irr_tracker = PendingIrrTracker::keeping_qnames();
     let mut rec = BamRecord::default();
 
     while stream.read_record(&mut rec)? {
@@ -237,15 +236,14 @@ pub(crate) fn harvest_bam_stream<R: Read>(
             mate_state.on_locus_record(&rec, &spans_by_ref, &mut locus_reads);
         } else if !mate_state.on_off_target_record(&rec, &spans_by_ref, &mut locus_reads) {
             let pur = irr_read_purity(&rec, &motif_table);
-            irr_tracker.ingest_bam_record(&rec, pur, &motif_table);
+            irr_tracker.ingest_bam_record(&rec, pur);
         }
     }
 
-    irr_tracker
-        .candidates
-        .retain(|c| !mate_state.locus_qnames.contains_key(c.qname.as_slice()));
-    let mut global_irr_pool = GlobalIrrPool::default();
-    commit_irr_candidates(irr_tracker.candidates, &mut global_irr_pool.counts_by_motif);
+    let global_irr_pool = GlobalIrrPool {
+        counts_by_motif: irr_tracker.into_counts(|q| mate_state.locus_qnames.contains_key(q)),
+        ..GlobalIrrPool::default()
+    };
 
     Ok(HarvestedDataset {
         sample_name,
