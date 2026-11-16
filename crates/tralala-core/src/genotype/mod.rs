@@ -22,6 +22,7 @@ mod short_rates;
 mod split;
 pub mod types;
 mod unit_kmers;
+mod weak_anchor;
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
@@ -584,6 +585,7 @@ mod tests {
                 canonical_motifs: vec![b"AAAAG".to_vec()],
                 unit_seqs: vec![b"AAAAG".to_vec()],
                 unit_kmers: UnitKmers::from_unit_sequences(&[b"AAAAG".as_slice()]),
+                edge_units: Default::default(),
             })
             .collect();
         let frags = ClassifiedFragments {
@@ -593,7 +595,9 @@ mod tests {
                 mapq: 60,
                 branch_id: "b7".to_owned(),
                 segments: Vec::new(),
-                anchored_left: true,
+                far_llrs: Vec::new(),
+                closes_count: false,
+                from_seg0: true,
             }],
             ..ClassifiedFragments::default()
         };

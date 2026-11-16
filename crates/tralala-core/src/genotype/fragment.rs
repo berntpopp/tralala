@@ -13,10 +13,12 @@ use crate::genotype::fragment_anchor::{
 use crate::genotype::fragment_span::spanning_repeat_bound;
 use crate::genotype::mate_merge::merge_overlapping_mates;
 use crate::genotype::params::ShortModelParams;
+use crate::genotype::segment_states::partial_closes_count;
 use crate::genotype::short::AllocatedIrrEvidence;
 use crate::genotype::types::{EvidenceCounts, LocusRefContext, RawReadRecord};
 use crate::genotype::unit_kmers::{UnitKmers, locus_has_multi_or_long_units};
-use crate::num::{f64_to_u32_clamped, u32_to_f64, usize_to_f64};
+use crate::genotype::weak_anchor::{irr_mate_bam_plus, irr_mate_end_llrs, partial_far_llrs};
+use crate::num::{f64_to_u32_clamped, stride_keep, u32_to_f64, usize_to_f64};
 
 /// Enclosing short-read fragment spanning both 5' and 3' flanks.
 #[derive(Debug, Clone)]
@@ -50,17 +52,27 @@ pub(crate) struct FlankingPartialFrag {
     pub(crate) branch_id: String,
     /// Per-grammar-segment unit counts of the overhang (`segment_states`).
     pub(crate) segments: Vec<u32>,
-    /// Anchored in the 5' flank: completes the leading segments, the last one stays open.
-    pub(crate) anchored_left: bool,
+    /// The tail starts at pack segment 0 (anchored in the 5' flank unless pack space is flipped).
+    pub(crate) from_seg0: bool,
+    /// [`partial_far_llrs`] of the tail: a few far-flank bases at its end reveal the repeat end.
+    pub(crate) far_llrs: Vec<f64>,
+    /// [`partial_closes_count`]: the tail passes every variable counted repeat, so `min_units` is exact.
+    pub(crate) closes_count: bool,
 }
 
 /// Flank-anchored read paired with an interior pure-repeat (`IRR`) mate.
 #[derive(Debug, Clone)]
 pub(crate) struct AnchoredIrrFrag {
     pub(crate) anchor_dist_bp: u32,
-    /// Bp of the IRR mate explained by the repeat (`purity × length`): a read with ~12 bp of
-    /// unanchorable flank still fits an allele shorter than the read.
+    /// Bp of the IRR mate explained by the repeat (`purity × length`): the purity-window end.
     pub(crate) irr_repeat_bp: u32,
+    /// Anchored mate in the left flank (its near junction is the left one).
+    pub(crate) anchored_left: bool,
+    /// Length of the in-repeat mate.
+    pub(crate) read_len: u32,
+    /// Per candidate strand, [`end_flank_llrs`](crate::genotype::weak_anchor::end_flank_llrs) of its ends next to and away from the anchored
+    /// mate's flank.
+    pub(crate) end_llrs: Vec<(Vec<f64>, Vec<f64>)>,
     pub(crate) anchor_mapq: u8,
     pub(crate) canonical_motif: Vec<u8>,
 }
@@ -213,13 +225,19 @@ pub(super) fn try_flanking_partial(
     if dec.repcn == 0 || dec.purity < p.partial_min_purity {
         return None;
     }
+    let far = partial_far_llrs((tail_s, tail_q), (hit.left_end.is_some(), dec.purity), env);
+    let segs = (dec.branch_id.as_str(), dec.segment_counts.as_slice());
+    let from_seg0 = hit.left_end.is_some() != locus.orientation_flip;
+    let closes_count = partial_closes_count(locus, segs, from_seg0, p.segment_min_run);
     Some(FlankingPartialFrag {
         min_units: dec.repcn,
         overhang_bp: u32::try_from(tail_s.len()).unwrap_or(0),
         mapq,
         branch_id: dec.branch_id,
         segments: dec.segment_counts,
-        anchored_left: hit.left_end.is_some(),
+        from_seg0,
+        far_llrs: far,
+        closes_count,
     })
 }
 
@@ -288,7 +306,7 @@ fn outer_pair_ref_span(r1: &RawReadRecord, r2: &RawReadRecord) -> Option<i64> {
 
 pub(super) struct ClassifyEnv<'a> {
     pub(super) locus: &'a LocusSpec,
-    ref_ctx: &'a LocusRefContext,
+    pub(super) ref_ctx: &'a LocusRefContext,
     max_ins: u64,
     unit_kmers: Option<UnitKmers>,
     pub(super) p: ShortModelParams,
@@ -421,16 +439,24 @@ fn try_anchored_irr_direction(
     }
     let start_i = i64::try_from(env.locus.start0).unwrap_or(0);
     let end_i = i64::try_from(env.locus.end).unwrap_or(0);
-    let d_f = if let Some((u_l, _)) = left_side_anchor(anc_r, anc_h, env) {
-        u32::try_from((start_i - u_l).max(0)).unwrap_or(0)
+    let (d_f, left) = if let Some((u_l, _)) = left_side_anchor(anc_r, anc_h, env) {
+        (u32::try_from((start_i - u_l).max(0)).unwrap_or(0), true)
     } else if let Some((u_r, _)) = right_side_anchor(anc_r, anc_h, env) {
-        u32::try_from((u_r - end_i).max(0)).unwrap_or(0)
+        (u32::try_from((u_r - end_i).max(0)).unwrap_or(0), false)
     } else {
         return None;
     };
     Some(AnchoredIrrFrag {
         anchor_dist_bp: d_f,
         irr_repeat_bp: f64_to_u32_clamped((pur * usize_to_f64(irr_r.seq.len())).floor()),
+        anchored_left: left,
+        read_len: u32::try_from(irr_r.seq.len()).unwrap_or(u32::MAX),
+        end_llrs: irr_mate_end_llrs(
+            irr_r,
+            (left, irr_mate_bam_plus((anc_r, anc_h), irr_r, left), pur),
+            (env.locus, env.ref_ctx),
+            &env.p,
+        ),
         anchor_mapq: if anc_r.is_unmapped() {
             env.p.unmapped_mapq
         } else {
@@ -547,16 +573,6 @@ fn classify_pair_records(
     } {
         sink.frags.flanking_partials.push(best_fp);
     }
-}
-
-/// Bresenham stride: `true` when sorted group `idx` of `total` is kept under `cap` (`0` = no cap).
-/// Keeps exactly `cap` evenly spaced groups when `total > cap`.
-#[expect(
-    clippy::integer_division,
-    reason = "Bresenham deterministic stride over sorted qname groups"
-)]
-pub(crate) const fn stride_keep(idx: usize, total: usize, cap: usize) -> bool {
-    cap == 0 || total <= cap || (idx * cap) / total != ((idx + 1) * cap) / total
 }
 
 /// Deterministically reconciles mates by `qname`, striding ultra-deep (`> max_short_templates`) panels

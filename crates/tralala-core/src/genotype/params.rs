@@ -219,6 +219,9 @@ pub struct ShortModelParams {
     pub background_margin_bp: i64,
     /// Read-name groups kept per locus before deterministic striding (`2000`).
     pub max_short_templates: usize,
+    /// Mate-rescue fetch windows per locus past which reads below MAPQ 10 add none (`2000`, in
+    /// BAM order): bounds the scattered fetches of a paralogous or ultra-deep locus.
+    pub max_rescue_windows_per_locus: usize,
     // --- Insert size ------------------------------------------------------------------------
     /// Floor added to the smoothed insert-size `PMF` (`1e-7`).
     pub insert_pmf_floor: f64,
@@ -265,6 +268,23 @@ pub struct ShortModelParams {
     /// Most refine passes splitting a pooled shared motif across loci (`8`); stops early once
     /// the allocation repeats. `1` is the old single refine step.
     pub shared_pool_max_iters: u32,
+    // --- Weak anchors ------------------------------------------------------------------------
+    /// Floor on the per-base error when an in-repeat mate's end is read as a < `min_anchor_bp`
+    /// flank piece rather than repeat (`0.01`; base qualities above it are used as they are).
+    pub weak_anchor_base_err: f64,
+    /// Far-flank bases a flanking partial's tail is weighed for (`150`, a whole read): a read
+    /// ending in the far flank without anchoring there (fewer than `min_anchor_bp` bases, or a
+    /// low-complexity flank such as FRDA's poly-A) shows the repeat end; a shorter range scores
+    /// the true placement as unexplained while a shifted one fits. `0` keeps the unit bound.
+    pub partial_far_flank_max_bp: usize,
+    /// Far-flank log-likelihood ratio a partial's tail needs at the MAP to bound the allele from
+    /// above and so skip the posterior-median report (`1.0`): a base that both the flank and the
+    /// repeat explain scores just above 0 (DRPLA `CAR | caTC`), which bounds nothing.
+    pub far_flank_bound_min_llr: f64,
+    /// Cap on a far-flank placement's log-likelihood ratio in a partial's weight (`3.0`): one
+    /// read-end error that happens to match the flank (SCA3 `ctg|T`) scored +4.9 against the true
+    /// allele; capped, a tail the flank explains is no longer floored but does not outvote reads.
+    pub partial_far_max_llr: f64,
 }
 
 impl Default for ShortModelParams {
@@ -357,6 +377,7 @@ impl Default for ShortModelParams {
             enclosing_max_anchor_bp: 30,
             background_margin_bp: 200,
             max_short_templates: 2_000,
+            max_rescue_windows_per_locus: 2_000,
             insert_pmf_floor: 1e-7,
             default_max_insert_bp: 1_200,
             grid_cap_insert_sds: 2.5,
@@ -378,6 +399,10 @@ impl Default for ShortModelParams {
             pcr_dup_fraction_min: 0.12,
             refine_final_radius: 3,
             shared_pool_max_iters: 8,
+            weak_anchor_base_err: 0.01,
+            partial_far_flank_max_bp: 150,
+            far_flank_bound_min_llr: 1.0,
+            partial_far_max_llr: 3.0,
         }
     }
 }
@@ -394,7 +419,7 @@ impl ShortModelParams {
     }
 
     /// Fields that are probabilities or purities, by name.
-    fn probabilities(&self) -> [(&'static str, f64); 35] {
+    fn probabilities(&self) -> [(&'static str, f64); 36] {
         [
             ("boundary_probe_max_err", self.boundary_probe_max_err),
             (
@@ -440,6 +465,7 @@ impl ShortModelParams {
             ),
             ("refine_mode_min_mass", self.refine_mode_min_mass),
             ("pcr_dup_fraction_min", self.pcr_dup_fraction_min),
+            ("weak_anchor_base_err", self.weak_anchor_base_err),
         ]
     }
 
@@ -504,7 +530,7 @@ impl ShortModelParams {
     }
 
     /// Inverted bounds and zero counts or steps, each with its rule text.
-    fn ordering_rules(&self) -> [(&'static str, bool); 18] {
+    fn ordering_rules(&self) -> [(&'static str, bool); 19] {
         [
             (
                 "stutter_min_slip <= stutter_max_slip",
@@ -550,6 +576,7 @@ impl ShortModelParams {
                         .windows(2)
                         .all(|w| w[0] < w[1]),
             ),
+            ("weak_anchor_base_err > 0", self.weak_anchor_base_err > 0.0),
             ("max_short_templates > 0", self.max_short_templates > 0),
             (
                 "grid_tail_steps > 0",
