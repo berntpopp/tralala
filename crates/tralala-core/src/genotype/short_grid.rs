@@ -7,7 +7,7 @@ use crate::automaton::{
     decompose_slice_for_branch,
 };
 use crate::catalog::{ClassBranch, CompiledSegment, LocusSpec, SegmentLengthPrior};
-use crate::genotype::branch_calib::calibrate_branch_offset;
+use crate::genotype::branch_calib::{calibrate_branch_offset, near_read_spans};
 use crate::genotype::calibrate::SampleProfile;
 use crate::genotype::fragment::ClassifiedFragments;
 use crate::genotype::params::ShortModelParams;
@@ -497,8 +497,10 @@ fn try_enclosing_consensus_allele(
         .into_iter()
         .filter_map(&mut build)
         .find(|(_, d)| Some(d.allele_bp) == want_bp);
-    // A re-decomposed consensus can tie-break a mixed unit alphabet away from the posterior.
-    let (cons, dec) = by_bp.or_else(|| build(repcn).filter(|(_, d)| d.repcn == repcn))?;
+    // A re-decomposed consensus can tie-break a mixed alphabet away; keep it near its reads.
+    let near = |bp| near_read_spans(frags, (b_idx, repcn), (bp, branch.unit_bp));
+    let (cons, dec) =
+        by_bp.or_else(|| build(repcn).filter(|(_, d)| d.repcn == repcn && near(d.allele_bp)))?;
     Some(CalledAllele {
         repcn,
         ci_lo: ci.0.min(repcn),
