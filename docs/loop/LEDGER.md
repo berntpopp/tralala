@@ -470,3 +470,10 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
 - band/edge/seed10: 1,498 runs identical; fullrun byte-identical; runlr 9/10 byte-identical; check.sh full passes on the merged integration branch. About 4% faster on band.
 - Open: the 22/66 runs, where depth normalisation likely counts paralog flank reads.
 - 2026-11-16 WS-2Q (no code): NOTCH2NLC 22/66 is an information limit, not a rho bug. rho is inflated about 2x by paralog flank reads, but even rho x0.25 gives 0/4 >= 66, and removing every paralog read gives 62/61/50/64. The likelihood is flat (66 is within 0.3-2.7 nats of the best call); there are only 1-2 anchored IRRs, because about 40% of the anchors are parked at NOTCH2NLA/B. The same genotype without paralogs gives 70-75, so the run-to-run spread is about ±8 units with truth exactly on the threshold. Lowering rho pushes other calls further from truth. A possible later lever is fetching reads at pack `paralogs[]` copies (needs a sim pack sync plus loader support). WS-2K (b36d03e, ZIC2/ARX degenerate-edge chance cut) is in review.
+
+## 2026-11-16 — WS-2K merged (d49418c); R37 = v0.2-integration
+- edge_chance.rs: a repeat piece's end stretch is scored chance (flank composition) vs motif (IUPAC per-phase masks; degenerate positions carry no information), with no base Q and an offset from the reference end's own score. A partial's far end is cut when chance wins by 12 nats. An enclosing read with one chance end: if the 8 bp key next to the flank recurs in >= 2 distinct molecules it is a real insertion (kept enclosing, trimmed), otherwise junk (the read becomes a partial). Dup-flagged copies are truncated.
+- ZIC2 mild/harsh, marked/unmarked: 15/15 PASS on both arms. ARX mild 12/12. SBMA 35/35. Insertion probes give true counts.
+- Allele distance vs a165609: 54187 -> 53553 bp; 13 further (all reseq2 LowGQ expansions, mostly +1), 42 closer.
+- fullexact 26/51; runlr 9/10 with long-read output byte-identical; check.sh full passes.
+- Open: TBX1 12/16 (a flank 12 bp deletion; needs a gap-aware far-flank model); a real insertion in a single molecule is still treated as junk; ZIC2 GQ-15 PASS filter policy.
