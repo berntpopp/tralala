@@ -1,7 +1,7 @@
 //! Spanning-pair repeat bound: whole repeat units in the repeat-side read.
 
 use crate::automaton::DecompScratch;
-use crate::genotype::fragment::{ClassifyEnv, try_flanking_partial};
+use crate::genotype::fragment::{ClassifyEnv, FlankingPartialFrag, try_flanking_partial};
 use crate::genotype::fragment_anchor::ReadAnchorHit;
 use crate::genotype::types::RawReadRecord;
 
@@ -22,10 +22,31 @@ pub(super) fn spanning_repeat_bound(
     if motifs.iter().any(|m| m.len() != unit as usize) {
         return loose;
     }
-    let units = [(r1, h1), (r2, h2)]
+    let bound = [(r1, h1), (r2, h2)]
         .into_iter()
         .filter_map(|(r, h)| try_flanking_partial(r, h, 0, env, scratch))
-        .map(|p| p.min_units)
+        .map(|p| partial_repeat_bp(&p, unit, env.p.spanning_far_trim_min_llr))
         .max();
-    units.map_or(loose, |u| raw_bp.min(u.saturating_mul(unit)))
+    bound.map_or(loose, |b| raw_bp.min(b))
 }
+
+/// A partial's whole units in bp, less the far bases its far flank explains best, by more than
+/// `min_llr`: a near-motif flank piece in a clip (TCF4 `GGA` beside `(GCA)n`) decomposes as
+/// mismatched units, while a sub-mismatch score is noise and keeps the bound on whole units.
+fn partial_repeat_bp(p: &FlankingPartialFrag, unit: u32, min_llr: f64) -> u32 {
+    let (far_bp, _) =
+        p.far_llrs.iter().enumerate().fold(
+            (0, min_llr),
+            |best, (b, &x)| {
+                if x > best.1 { (b, x) } else { best }
+            },
+        );
+    let far_bp = u32::try_from(far_bp).unwrap_or(u32::MAX);
+    p.min_units
+        .saturating_mul(unit)
+        .min(p.overhang_bp.saturating_sub(far_bp))
+}
+
+#[cfg(test)]
+#[path = "fragment_span_tests.rs"]
+mod tests;
