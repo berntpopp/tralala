@@ -9,6 +9,7 @@ use tralala_core::catalog::{
     ChromClass, Karyotype, LocusSpec, SexInferenceParams, SexReport, load_pack_json,
     merge_pack_overrides, parse_bed_catalog, parse_eh_catalog, parse_trgt_catalog,
 };
+use tralala_core::genotype::sink_gate::SinkGateParams;
 use tralala_core::genotype::{
     GenotypeConfig, LocusCall, LocusHarvestInput, ShortModelParams, TechMode,
     genotype_batch_with_irr_deconv,
@@ -244,7 +245,7 @@ fn harvest_alignments(
     args: &CallArgs,
     fasta: &IndexedFasta,
     raw_loci: &[LocusSpec],
-    sinks: (&[SinkTract], usize, u64, u64),
+    sinks: (&[SinkTract], usize, u64, u64, SinkGateParams),
 ) -> Result<HarvestedDataset, String> {
     if is_cram(path) {
         #[cfg(feature = "cram")]
@@ -253,7 +254,7 @@ fn harvest_alignments(
             fasta,
             raw_loci,
             args.tech,
-            (sinks.0, sinks.1, sinks.2),
+            (sinks.0, sinks.1, sinks.2, sinks.4),
         )
         .map_err(|e| format!("CRAM harvest failed on '{}': {e}", path.display()));
         #[cfg(not(feature = "cram"))]
@@ -299,7 +300,7 @@ fn harvest_reads(
     args: &CallArgs,
     fasta: &IndexedFasta,
     raw_loci: &[LocusSpec],
-    sinks: (&[SinkTract], usize, u64, u64),
+    sinks: (&[SinkTract], usize, u64, u64, SinkGateParams),
 ) -> Result<HarvestedDataset, String> {
     if let Some(ref bam_path) = args.bam {
         harvest_alignments(bam_path, args, fasta, raw_loci, sinks)
@@ -355,6 +356,20 @@ fn call_sex(sex: SexArg, ds: &HarvestedDataset, p: &SexInferenceParams) -> (Kary
     (karyotype, report)
 }
 
+/// `##tralala_sinks=` after the harvest: a gate skip reads as `--no-irr-sinks`, labelled `off:gate`.
+fn call_sinks_label(
+    label: String,
+    sinks: &[SinkTract],
+    ds: &HarvestedDataset,
+    long: bool,
+) -> String {
+    if ds.sink_gate_skipped {
+        return "off:gate".to_owned();
+    }
+    let n_tracts = sinks.iter().filter(|t| !t.long_read).count();
+    harvested_label(label, n_tracts, ds.irr_sinks_used, long)
+}
+
 fn run_call<W: Write>(args: &CallArgs, stdout_sink: &mut W) -> Result<(), String> {
     let short_model = load_model_params(args.model_params.as_deref())?;
     let fasta = IndexedFasta::open(&args.reference).map_err(|e| {
@@ -382,9 +397,10 @@ fn run_call<W: Write>(args: &CallArgs, stdout_sink: &mut W) -> Result<(), String
     drop_unused_long_tracts(&mut sinks, args.assay, &short_model);
     let m = &short_model;
     let (rescue_cap, window_bp) = (m.max_rescue_windows_per_locus, m.sink_fetch_window_bp);
+    let (gap, gate) = (m.io_merge_gap_bytes, m.sink_gate);
     let pool = build_pool(args.threads)?;
     tralala_core::phase::mark("catalog+fasta+sinks load");
-    let fetch = (&sinks[..], rescue_cap, window_bp, m.io_merge_gap_bytes);
+    let fetch = (&sinks[..], rescue_cap, window_bp, gap, gate);
     let ds = pool.install(|| harvest_reads(args, &fasta, &raw_loci, fetch))?;
     debug_irr_pool(&ds);
 
@@ -404,12 +420,7 @@ fn run_call<W: Write>(args: &CallArgs, stdout_sink: &mut W) -> Result<(), String
     };
     let sample_name = args.sample.as_deref().unwrap_or(&ds.sample_name);
     let calls = genotype_dataset_parallel(&ds, &cfg, &pool);
-    let sinks_label = harvested_label(
-        sinks_label,
-        sinks.iter().filter(|t| !t.long_read).count(),
-        ds.irr_sinks_used,
-        effective_tech.is_long_read(),
-    );
+    let sinks_label = call_sinks_label(sinks_label, &sinks, &ds, effective_tech.is_long_read());
     emit_call_outputs(
         args,
         (sample_name, &sinks_label, &sex_report),
