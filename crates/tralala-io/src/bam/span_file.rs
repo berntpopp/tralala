@@ -67,7 +67,10 @@ impl SpanFile {
     ) {
         let spans = chunks.iter().map(|(b, e)| {
             let (b, e) = (b.block_offset(), e.block_offset());
-            (b, e.min(stop_block).max(b).saturating_add(CHUNK_TAIL_BYTES))
+            (
+                b,
+                clamp_end(b, e, stop_block).saturating_add(CHUNK_TAIL_BYTES),
+            )
         });
         self.plan = merge_spans(spans, gap_bytes);
     }
@@ -98,16 +101,26 @@ impl SpanFile {
         self.buf.clear();
         self.buf.resize(n, 0);
         let (file, start) = (&self.file, self.pos);
-        self.buf
+        let read = self
+            .buf
             .par_chunks_mut(PIECE_BYTES)
             .enumerate()
             .try_for_each(|(k, piece)| {
                 let off = (k as u64).saturating_mul(PIECE_BYTES as u64);
                 crate::io_stats::add_read(piece.len());
                 file.read_exact_at(piece, start.saturating_add(off))
-            })?;
+            });
+        if read.is_err() {
+            // A failed read leaves nothing buffered: no zero-filled bytes pass for file data.
+            self.buf.clear();
+        }
         self.buf_start = start;
-        Ok(())
+        read
+    }
+
+    /// Frees the buffer (up to 16 MiB after the unplaced tail); the next read refills it.
+    pub(crate) fn release_buffer(&mut self) {
+        self.buf = Vec::new();
     }
 }
 
@@ -138,6 +151,16 @@ impl Seek for SpanFile {
         };
         self.pos = pos.ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?;
         Ok(self.pos)
+    }
+}
+
+/// `end` capped at `stop_block` when that lies past `beg`: a long read starting before the
+/// chunk puts the linear-index bound at or before its start, and that bound says nothing.
+pub(crate) fn clamp_end(beg: u64, end: u64, stop_block: u64) -> u64 {
+    if stop_block > beg {
+        end.min(stop_block)
+    } else {
+        end
     }
 }
 
@@ -195,6 +218,30 @@ mod tests {
         f.read_to_end(&mut rest).unwrap();
         std::fs::remove_file(&path).unwrap();
         assert_eq!(rest, data[100..]);
+    }
+
+    #[test]
+    fn failed_read_serves_no_stale_or_zero_bytes() {
+        let data: Vec<u8> = (0..300_000_u32)
+            .map(|i| u8::try_from(i % 249 + 1).unwrap())
+            .collect();
+        let (path, file) = temp_file(&data);
+        let mut f = SpanFile::new(file).unwrap();
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_len(0)
+            .unwrap();
+        f.seek(SeekFrom::Start(100)).unwrap();
+        assert!(f.read(&mut [0_u8; 16]).is_err());
+        std::fs::write(&path, &data).unwrap();
+        let mut got = [0_u8; 16];
+        f.read_exact(&mut got).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(got[..], data[100..116]);
+        assert_eq!(clamp_end(100, 500, 50), 500);
+        assert_eq!(clamp_end(100, 500, 300), 300);
     }
 
     #[test]

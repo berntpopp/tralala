@@ -36,6 +36,7 @@ fn sink_sweep_skips_locally_paired_irr_qnames() {
         irr_tracker: PendingIrrTracker::default(),
         recovered_irr_mates: 0,
         recovered_plain_mates: 0,
+        rescued_mates: 0,
     };
     for flag in [0x41_u16, 0x81] {
         let rec = BamRecord {
