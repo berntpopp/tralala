@@ -102,10 +102,11 @@ fn call(
 }
 
 /// Seeds (of 60) whose homozygous 35/35 is not called, with far-flank tails weighed up to
-/// `far_bp` bases (`0`: the unit lower bound only).
-fn misses(far_bp: usize) -> Result<Vec<String>, Box<dyn std::error::Error>> {
+/// `far_bp` bases (`0`: the unit lower bound only) and chance-level read ends cut at `edge_llr`.
+fn misses(far_bp: usize, edge_llr: f64) -> Result<Vec<String>, Box<dyn std::error::Error>> {
     let mut cfg = GenotypeConfig::default();
     cfg.short_model.partial_far_flank_max_bp = far_bp;
+    cfg.short_model.edge_chance_min_llr = edge_llr;
     let mut out = Vec::new();
     for seed in 1_u64..=60 {
         let got = call((35, 35), seed, &cfg)?;
@@ -117,9 +118,11 @@ fn misses(far_bp: usize) -> Result<Vec<String>, Box<dyn std::error::Error>> {
 }
 
 /// The remaining misses (4 of 60) are spanning-pair insert noise (seed 11: 4 nats), not tails.
+/// The unit bound is measured without the WS-2K edge cut, which also drops those flank tails.
 #[test]
 fn far_flank_tail_bounds_a_homozygous_allele_from_above() -> TestResult {
-    let (new, old) = (misses(150)?, misses(0)?);
+    let edge = GenotypeConfig::default().short_model.edge_chance_min_llr;
+    let (new, old) = (misses(150, edge)?, misses(0, f64::INFINITY)?);
     assert!(new.len() <= 4, "AR-like 35/35 misses: {new:?}");
     assert!(
         old.len() > new.len(),

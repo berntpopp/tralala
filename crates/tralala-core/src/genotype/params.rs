@@ -289,6 +289,7 @@ pub struct ShortModelParams {
     // --- Weak anchors ------------------------------------------------------------------------
     /// Floor on the per-base error when an in-repeat mate's end is read as a < `min_anchor_bp`
     /// flank piece rather than repeat (`0.01`; base qualities above it are used as they are).
+    /// Also every base's error in the WS-2K chance-edge test, where it prices a mismatch.
     pub weak_anchor_base_err: f64,
     /// Ceiling on that per-base error (`0.4`, Q4): Q2-Q4 bases count alike, so a run-wide shift
     /// that floors tails at Q2 moves them no further, while honestly low tail Q still discounts
@@ -304,6 +305,21 @@ pub struct ShortModelParams {
     /// above and so skip the posterior-median report (`1.0`): a base that both the flank and the
     /// repeat explain scores just above 0 (DRPLA `CAR | caTC`), which bounds nothing.
     pub far_flank_bound_min_llr: f64,
+    /// Log-likelihood ratio by which a stretch at a repeat piece's end (next to a flank, a clip
+    /// or the read end) must fit flank-composition sequence better than the edge motif before it
+    /// stops counting as repeat (`12.0`, about three Q30 mismatches): a degenerate `GCN` unit
+    /// matches random sequence 1 in 16 times, so junk read bases otherwise become units.
+    pub edge_chance_min_llr: f64,
+    /// Cost of a unit-phase shift (an indel) inside that stretch when it is scored as repeat
+    /// (`6.9`, an indel per 1000 bases): bases past an indel near a read end are still repeat.
+    pub edge_chance_phase_switch_llr: f64,
+    /// Enclosing reads cut at one end with the same `edge_insert_key_bp` flank-side bases that
+    /// make the cut a real insertion (`2`): those stay enclosing, trimmed to the repeat; a cut
+    /// seen once is junk, which may have replaced units, and the read only bounds from below.
+    pub edge_insert_min_reads: u32,
+    /// Flank-side bases of a cut compared across reads (`8`): an insertion's outer bases next to
+    /// the flank are the same in every read, junk's are not.
+    pub edge_insert_key_bp: usize,
 }
 
 impl Default for ShortModelParams {
@@ -427,6 +443,10 @@ impl Default for ShortModelParams {
             weak_anchor_max_base_err: 0.4,
             partial_far_flank_max_bp: 150,
             far_flank_bound_min_llr: 1.0,
+            edge_chance_min_llr: 12.0,
+            edge_chance_phase_switch_llr: 6.9,
+            edge_insert_min_reads: 2,
+            edge_insert_key_bp: 8,
         }
     }
 }
@@ -520,11 +540,12 @@ impl ShortModelParams {
             return Err(format!("{name} = {v} must lie in [0, 1]"));
         }
         let (rules, long_rules) = (self.ordering_rules(), self.long_read_ordering_rules());
-        let gates = self.quality_gate_rules();
+        let (gates, edge) = (self.quality_gate_rules(), self.edge_chance_rules());
         match rules
             .iter()
             .chain(&long_rules)
             .chain(&gates)
+            .chain(&edge)
             .find(|(_, ok)| !ok)
         {
             Some((rule, _)) => Err(format!("model params violate {rule}")),
@@ -589,6 +610,21 @@ impl ShortModelParams {
     }
 
     /// Inverted bounds and zero counts or steps, each with its rule text.
+    /// WS-2K chance-edge knobs the cut cannot use.
+    fn edge_chance_rules(&self) -> [(&'static str, bool); 3] {
+        [
+            ("edge_insert_key_bp > 0", self.edge_insert_key_bp > 0),
+            (
+                "edge_insert_min_reads >= 2",
+                self.edge_insert_min_reads >= 2,
+            ),
+            (
+                "edge_chance_phase_switch_llr >= 0",
+                self.edge_chance_phase_switch_llr >= 0.0,
+            ),
+        ]
+    }
+
     fn ordering_rules(&self) -> [(&'static str, bool); 19] {
         [
             (

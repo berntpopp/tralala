@@ -329,12 +329,13 @@ fn clean_reads_control() -> TestResult {
 }
 
 /// Harsh tails leave a few spurious second alleles at GQ <= 5 with no enclosing or IRR read
-/// behind them; those must carry `FILTER=LowSupport` (design §4.5).
+/// behind them; those must carry `FILTER=LowSupport` (design §4.5). Since WS-2K cuts the
+/// chance-level junk ends that carried them, the panel has none.
 #[test]
 fn harsh_three_prime_misses_are_flagged_low_support() -> TestResult {
     let sc = score(Some(HARSH))?;
     assert!(
-        sc.flagged_misses >= 1,
+        sc.misses.is_empty() || sc.flagged_misses >= 1,
         "no flagged miss among {:?}",
         sc.misses
     );
