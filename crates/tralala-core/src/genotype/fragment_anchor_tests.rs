@@ -136,6 +136,74 @@ fn homopolymer_rescue_anchor_does_not_place_the_junction() -> Result<(), String>
     }
 }
 
+/// The same poly-A rescue confirmed only by position: it anchors on the locus contig, but a
+/// mate mapped on another contig at those coordinates confirms nothing.
+#[test]
+fn coordinate_confirmed_rescue_requires_the_locus_contig() -> Result<(), String> {
+    let locus = parse_trgt_catalog("chr9\t200\t218\tID=FXN;MOTIFS=GAA;STRUC=(GAA)n\n")
+        .map_err(|e| e.to_string())?
+        .remove(0);
+    let window = [LEFT, &b"GAA".repeat(6), RIGHT].concat();
+    let ctx = LocusRefContext::from_window(&locus, 0, &window).map_err(|e| e.to_string())?;
+    let (p, memo) = (ShortModelParams::default(), FlankRepeatMemo::default());
+    let hap = [LEFT, &b"GAA".repeat(19), RIGHT].concat();
+    for a_run in 10..=15_usize {
+        let h = 200 - a_run;
+        let pos0 = i64::try_from(h).map_err(|e| e.to_string())?;
+        let rec = RawReadRecord {
+            ref_id: 1,
+            seq: hap[h..h + 150].to_vec(),
+            qual: vec![37; 150],
+            pos0,
+            end0: pos0 + 150,
+            mapq: 60,
+            cigar_ops: vec![150 << 4],
+            ..RawReadRecord::default()
+        };
+        let left =
+            |contig| locate_read_anchors_memo(&rec, &ctx, (&locus, &p, &memo, contig)).left_end;
+        assert_eq!(left(Some(1)), Some(a_run), "a_run {a_run}");
+        assert_ne!(left(Some(0)), Some(a_run), "a_run {a_run}");
+    }
+    Ok(())
+}
+
+/// Reads holding 30 bp of a periodic flank (AC / TG runs at the repeat) and no far flank go
+/// through the 20 bp boundary rescue, trusted only when the mapping agrees within 30 bp: on the
+/// locus contig they anchor, on another contig at the same coordinates they do not.
+#[test]
+fn boundary_rescue_coordinates_require_the_locus_contig() -> Result<(), String> {
+    let locus = parse_trgt_catalog("chr1\t200\t260\tID=T;MOTIFS=CAG;STRUC=(CAG)n\n")
+        .map_err(|e| e.to_string())?
+        .remove(0);
+    let bg = |n: usize| -> Vec<u8> { (0..n).map(|i| b"ACGT"[(i * 7 + (i >> 2)) % 4]).collect() };
+    let (lf, rf) = (
+        [bg(170), b"AC".repeat(15)].concat(),
+        [b"TG".repeat(15), bg(170)].concat(),
+    );
+    let window = [lf.as_slice(), &b"CAG".repeat(20), &rf].concat();
+    let ctx = LocusRefContext::from_window(&locus, 0, &window).map_err(|e| e.to_string())?;
+    let (p, memo) = (ShortModelParams::default(), FlankRepeatMemo::default());
+    let mk = |seq: Vec<u8>, pos0: i64| RawReadRecord {
+        ref_id: 1,
+        qual: vec![37; seq.len()],
+        end0: pos0 + 150,
+        cigar_ops: vec![150 << 4],
+        seq,
+        pos0,
+        mapq: 60,
+        ..RawReadRecord::default()
+    };
+    let left = mk([b"AC".repeat(15), b"CAG".repeat(40)].concat(), 170);
+    let right = mk([b"CAG".repeat(40), b"TG".repeat(15)].concat(), 140);
+    let hit = |r: &RawReadRecord, c| locate_read_anchors_memo(r, &ctx, (&locus, &p, &memo, c));
+    assert!(hit(&left, Some(1)).left_end.is_some());
+    assert_eq!(hit(&left, Some(0)).left_end, None);
+    assert!(hit(&right, Some(1)).right_start.is_some());
+    assert_eq!(hit(&right, Some(0)).right_start, None);
+    Ok(())
+}
+
 /// hg38 `SCA7_ATXN7` flanks (chr3:63912485-63912685 and 63912715-63912915); the right flank
 /// opens with near-periodic `CCGCCGCCTCCG`.
 const SCA7_LEFT: &[u8] = b"CCACCCGGTCCGCGGGCCGCGCACGCCGCCGGAACTCCCTGGCGCCTCCTTAAAAAACGGCCCCCGCGCGACTCTTTCCCCCTTTTTTTTG\
@@ -368,7 +436,7 @@ fn memo_parity(
     for units in [2, n, 3 * n] {
         for rec in parity_reads(&[lf, &unit.repeat(units), rf].concat()) {
             let fresh = locate_read_anchors(&rec, &locus, &ctx, &p);
-            if locate_read_anchors_memo(&rec, &ctx, (&locus, &p, &memo)) != fresh {
+            if locate_read_anchors_memo(&rec, &ctx, (&locus, &p, &memo, None)) != fresh {
                 return Err(format!("{bed}: memo anchors differ for {rec:?}"));
             }
         }

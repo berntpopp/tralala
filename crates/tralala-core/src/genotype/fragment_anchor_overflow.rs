@@ -42,7 +42,7 @@ fn by_grammar(g: &[u8], ctx: AnchorCtx<'_>) -> bool {
         >= ctx.1.overflow_gap_min_decomp_purity
 }
 
-fn is_repeat_window(w: &[u8], (locus, p, _): AnchorCtx<'_>) -> bool {
+fn is_repeat_window(w: &[u8], (locus, p, _, _): AnchorCtx<'_>) -> bool {
     best_irr_motif_purity(w, locus, p.purity_phase_window_bp)
         .is_some_and(|(_, q)| q >= p.overflow_gap_min_purity)
 }
