@@ -216,7 +216,8 @@ pub struct ShortModelParams {
     /// Spanning-pair overhang slack in bp for mixed unit lengths / undecomposable tails (`6`).
     pub spanning_mixed_unit_slack_bp: u32,
     /// Smallest unit (bp) of a uniform single-repeat branch whose grid is shifted by the
-    /// reference's part unit, so `L(c)` hits the reference allele (`12`; PRNP's 27 bp R1).
+    /// reference's part unit, so `L(c)` hits the reference allele (PRNP's 27 bp R1). `12` is
+    /// measured, not derived: 3 bp moved only two rows, none across an allele-distance class.
     pub ref_offset_min_unit_bp: u32,
     /// How far in bp a mate may end past the repeat start (or start before its end) and still
     /// anchor its side of a spanning pair (`12`).

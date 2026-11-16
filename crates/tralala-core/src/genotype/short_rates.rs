@@ -81,7 +81,8 @@ pub(super) fn enclosing_point_rate(
 /// `len_bp` is nearest its repeat span. An interrupted tract (SCA3 `C(CTG)n..TTGCTGCTTTTG..`)
 /// decomposes a 102 bp span to 33 units where the geometry puts 34 units at 102 bp; scored in
 /// count space such reads voted for 99 bp while partial tails, scored in bp, read 102.
-/// Mixed-unit branches are calibrated to their reads instead (`branch_calib`).
+/// Mixed-unit branches are calibrated to their reads, and a long-unit reference branch is
+/// shifted onto the reference allele, before this runs (`branch_calib`).
 /// ponytail: one tract only (both junctions border the same repeat); a multi-tract span mixes
 /// the tracts' lengths and needs segment-aware placement.
 pub(super) fn grid_count(f: &EnclosingFrag, obs_c: u32, branch: &ActiveBranch) -> u32 {

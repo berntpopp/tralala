@@ -30,7 +30,7 @@ pub(crate) struct ActiveBranch {
     pub(crate) counted_fixed_bp: u32,
     pub(crate) uncounted_bp: u32,
     pub(crate) unit_bp: u32,
-    /// Read-calibrated intercept in bp (mixed unit-length branches only, else 0).
+    /// Intercept in bp: read-calibrated (mixed unit lengths) or the reference's part unit.
     pub(crate) bp_offset: i32,
     pub(crate) canonical_motifs: Vec<Vec<u8>>,
     pub(crate) unit_seqs: Vec<Vec<u8>>,
@@ -279,7 +279,7 @@ fn compile_catalog_branch(
         unit_kmers,
         edge_units: edge_units(&branch.segments),
     };
-    calibrate_branch_offset(&mut active, (b_idx, mixed), (locus.ref_len_bp(), frags, p));
+    calibrate_branch_offset(&mut active, (b_idx, mixed), (locus, frags, p));
     active
 }
 
