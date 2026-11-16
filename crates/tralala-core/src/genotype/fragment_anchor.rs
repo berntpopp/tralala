@@ -233,7 +233,7 @@ const STRADDLE_REP_BP: usize = 18;
 const STRADDLE_FLK_BP: usize = 6;
 
 fn boundary_probe_max_err(read: &RawReadRecord, p: &ShortModelParams) -> f64 {
-    if read.mean_qual() >= 20.0 {
+    if read.mean_qual() >= p.low_qual_mean_q {
         p.boundary_probe_max_err
     } else {
         p.boundary_probe_max_err_low_qual
@@ -488,7 +488,7 @@ fn anchor_single_orientation(
     let (left_flank, right_flank) = ref_ctx.flanks(locus);
     let lp = &left_flank[left_flank.len().saturating_sub(FLANK_PROBE_BP)..];
     let rp = &right_flank[..right_flank.len().min(FLANK_PROBE_BP)];
-    let max_err = if read.mean_qual() >= 20.0 {
+    let max_err = if read.mean_qual() >= p.low_qual_mean_q {
         p.flank_max_err
     } else {
         p.flank_max_err_low_qual
