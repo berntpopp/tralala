@@ -319,3 +319,6 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
   - Edge single-motif loci = C2B2; 1.0× 2.81 (C2B2 2.60, 2A 4.10); HTT reseq2 within 2A, native +0.6 at 1.2×/1.4× (single-seed ±1).
   - FRDA/JBS harsh unchanged (65/82). The remaining short pull comes from spanning-pair (−4.8 nats) and expected-count (−5.1) terms, previously masked by 2A's spurious purity-window push.
   - → WS-2E: profile out a per-locus rate scale (depth calibration) as a nuisance parameter.
+- 2026-11-16: WS-LR-3 (163ac99, aa4f277, branch ws-lr-3, in review).
+  - Bug A (ONT −1 at ~1667): count-dependent spread pulled toward shorter counts (~κ²·c ≈ −0.96 ONT). Fixed by spread at the cluster median, a slip-aware centre (long_stutter_per_unit .002, expansion share .6) and a MAD cap on somatic spread (ZNF713 false far-flank reads). lr2o 9 misses → 1667, TBC1D7 → 1673; controls, lr_slices1 and PureTarget unchanged.
+  - Bug B (amplicon dropout): soft EM starts let a 96 % majority own the minority's median (hidden ~3.7 % floor). Fixed by a hard largest-gap start plus explicit configurable floors and small-allele distinctness checks. 16/23 dropouts recover exactly; the 7 DM2 cases are misaligned to chr17 (alignment, not the caller). Stutter + chimera test stays homozygous.
