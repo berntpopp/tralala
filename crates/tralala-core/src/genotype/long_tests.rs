@@ -622,3 +622,23 @@ fn mad_cap_stops_at_a_fifth_of_the_cluster() {
     let three = [[300, 367, 535].as_slice(), &[1666; 4], &[1668; 5]].concat();
     assert!(estimate_somatic_sd(&three, (TechMode::Ont, p)) > 2.8);
 }
+
+/// The kept/total ratio scales `flank_depth`, which calibration took from on-target reads only.
+#[test]
+fn distinct_ratio_counts_on_target_records_only() {
+    let rec = |name: &[u8], off_target| RawReadRecord {
+        qname: name.to_vec(),
+        off_target,
+        ..RawReadRecord::default()
+    };
+    let reads = [
+        rec(b"a", false),
+        rec(b"a", false),
+        rec(b"b", false),
+        rec(b"c", true),
+        rec(b"d", true),
+    ];
+    let (kept, ratio) = distinct_long_records(&reads).unwrap_or_default();
+    assert_eq!(kept.len(), 4);
+    assert!((ratio - 2.0 / 3.0).abs() < 1e-12, "{ratio}");
+}

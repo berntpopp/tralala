@@ -6,7 +6,7 @@
 //! next to the repeat are handed to the locus unplaced and marked `off_target`; the genotyper
 //! re-anchors them by sequence and uses them only for an amplicon/Cas9 long-read call.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use tralala_core::catalog::LocusSpec;
@@ -98,12 +98,13 @@ fn to_off_target_raw(rec: &BamRecord) -> RawReadRecord {
     raw.cigar_ops.clear();
     raw.lead_soft_clip = 0;
     raw.trail_soft_clip = 0;
+    raw.hp = None;
     raw.off_target = true;
     raw
 }
 
 /// Fetches the `long_read` tracts of the loci's motifs and appends each primary read there that
-/// carries both flanks of a locus (and is not already among its reads) to that locus.
+/// carries both flanks of a locus (and is not already one of its primaries) to that locus.
 pub(crate) fn recruit_off_target_reads(
     reader: &mut impl IndexedAlignments,
     (loci, ref_contexts): (&[LocusSpec], &[LocusRefContext]),
@@ -111,22 +112,22 @@ pub(crate) fn recruit_off_target_reads(
     tracts: &[SinkTract],
 ) -> Result<(), IoError> {
     let mut intervals: BTreeMap<usize, Vec<(u64, u64)>> = BTreeMap::new();
-    let mut kmers = FlankKmers::default();
+    let mut wanting = BTreeSet::new();
     for t in tracts.iter().filter(|t| t.long_read) {
-        let wanting: Vec<usize> = (0..loci.len())
+        let motif_loci: Vec<usize> = (0..loci.len())
             .filter(|&i| loci[i].canonical_motifs.contains(&t.motif))
             .collect();
-        let Some(id) = resolve_bam_contig_id(reader.header(), &t.chrom) else {
-            continue;
-        };
-        if wanting.is_empty() {
-            continue;
+        if let Some(id) = resolve_bam_contig_id(reader.header(), &t.chrom)
+            && !motif_loci.is_empty()
+        {
+            let iv = (t.start0.saturating_sub(TRACT_PAD_BP), t.end + TRACT_PAD_BP);
+            intervals.entry(id).or_default().push(iv);
+            wanting.extend(motif_loci);
         }
-        let iv = (t.start0.saturating_sub(TRACT_PAD_BP), t.end + TRACT_PAD_BP);
-        intervals.entry(id).or_default().push(iv);
-        for i in wanting {
-            add_locus_flank_kmers(i, &loci[i], &ref_contexts[i], &mut kmers);
-        }
+    }
+    let mut kmers = FlankKmers::default();
+    for &i in &wanting {
+        add_locus_flank_kmers(i, &loci[i], &ref_contexts[i], &mut kmers);
     }
     let mut seen: Vec<Option<FxHashSet<Vec<u8>>>> = vec![None; loci.len()];
     for (id, ivs) in intervals {
@@ -136,12 +137,19 @@ pub(crate) fn recruit_off_target_reads(
                 || rec.is_supplementary()
                 || rec.is_unmapped()
                 || rec.seq.is_empty()
+                || rec.duplex_code() == Some(-1)
             {
                 continue;
             }
             for idx in loci_with_both_flanks(&rec.seq, &kmers) {
+                // Only a primary holds the sequence the genotyper uses; a supplementary does not.
                 let names = seen[idx].get_or_insert_with(|| {
-                    locus_reads[idx].iter().map(|r| r.qname.clone()).collect()
+                    let primary = |r: &&RawReadRecord| !r.is_secondary() && !r.is_supplementary();
+                    locus_reads[idx]
+                        .iter()
+                        .filter(primary)
+                        .map(|r| r.qname.clone())
+                        .collect()
                 });
                 if names.insert(rec.qname.clone()) {
                     locus_reads[idx].push(to_off_target_raw(&rec));

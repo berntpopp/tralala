@@ -4,6 +4,7 @@ use std::fs;
 use std::io::{self, Write as _};
 use std::path::Path;
 
+use tralala_core::genotype::{AssayMode, ShortModelParams};
 use tralala_io::harvest::{SinkTract, ref_sinks::parse_sink_bed};
 
 /// `(build, chr1 length, sink BED from scripts/gen-sinks.sh)`; a header-only BED means no sinks.
@@ -63,6 +64,19 @@ pub(crate) fn select_irr_sinks(
     Ok((t, format!("{label}:{build}")))
 }
 
+/// Drops the `long` tracts when the off-target reads they recruit could not be used: an
+/// explicit `--assay wgs|capture`, or `long_off_target_reads` off (auto keeps them: the assay
+/// is detected per locus after harvest).
+pub(crate) fn drop_unused_long_tracts(
+    sinks: &mut Vec<SinkTract>,
+    assay: AssayMode,
+    p: &ShortModelParams,
+) {
+    if !p.long_off_target_reads || matches!(assay, AssayMode::Wgs | AssayMode::Capture) {
+        sinks.retain(|t| !t.long_read);
+    }
+}
+
 /// Final label once harvest has run: selected sinks the harvest could not use are reported as
 /// `off:long-read` (long-read tech skips them) or `off:stream` (stdin or unindexed `BAM` streams
 /// every read anyway). Notes the sinks actually fetched on stderr.
@@ -92,7 +106,10 @@ pub(crate) fn harvested_label(
 
 #[cfg(test)]
 mod tests {
-    use super::{BUNDLED, detect_build, select_irr_sinks};
+    use super::{
+        AssayMode, BUNDLED, ShortModelParams, detect_build, drop_unused_long_tracts,
+        select_irr_sinks,
+    };
     use crate::cli::CatalogFormat;
     use std::io::Write as _;
     use std::path::Path;
@@ -105,6 +122,39 @@ mod tests {
         assert_eq!(detect_build(Some(248_387_328)), Some("t2t"));
         assert_eq!(detect_build(Some(20_076)), None);
         assert_eq!(detect_build(None), None);
+    }
+
+    /// Long-read tracts serve only the amplicon/Cas9 long-read model: an explicit WGS or
+    /// capture assay, or the knob off, fetches none of them.
+    #[test]
+    fn long_tracts_kept_only_where_the_amplicon_model_may_use_them() -> Result<(), String> {
+        let (all, _) = select_irr_sinks(None, None, Some(248_956_422))?;
+        let n_long = all.iter().filter(|t| t.long_read).count();
+        assert!(n_long > 0);
+        let p = ShortModelParams::default();
+        for (assay, keep) in [
+            (AssayMode::Auto, true),
+            (AssayMode::Amplicon, true),
+            (AssayMode::Cas9, true),
+            (AssayMode::Wgs, false),
+            (AssayMode::Capture, false),
+        ] {
+            let mut t = all.clone();
+            drop_unused_long_tracts(&mut t, assay, &p);
+            assert_eq!(
+                t.len(),
+                all.len() - if keep { 0 } else { n_long },
+                "{assay:?}"
+            );
+        }
+        let mut t = all.clone();
+        let off = ShortModelParams {
+            long_off_target_reads: false,
+            ..p
+        };
+        drop_unused_long_tracts(&mut t, AssayMode::Amplicon, &off);
+        assert_eq!(t.len(), all.len() - n_long);
+        Ok(())
     }
 
     /// `--no-irr-sinks` beats `--irr-sinks`, which beats the bundled default.

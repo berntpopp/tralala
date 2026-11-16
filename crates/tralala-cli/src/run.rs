@@ -24,7 +24,7 @@ use tralala_io::harvest::{
 use crate::cli::{
     CallArgs, CatalogFormat, Command, ProfileArgs, SexArg, SinksArgs, ValidateCatalogArgs,
 };
-use crate::sinks::{harvested_label, select_irr_sinks};
+use crate::sinks::{drop_unused_long_tracts, harvested_label, select_irr_sinks};
 
 const OUT_BUF_BYTES: usize = 64 * 1024;
 
@@ -313,7 +313,8 @@ fn run_call<W: Write>(args: &CallArgs, stdout_sink: &mut W) -> Result<(), String
         );
     }
 
-    let (sinks, sinks_label) = load_irr_sinks(args, &fasta)?;
+    let (mut sinks, sinks_label) = load_irr_sinks(args, &fasta)?;
+    drop_unused_long_tracts(&mut sinks, args.assay, &short_model);
     let ds = harvest_reads(args, &fasta, &raw_loci, &sinks)?;
 
     let sex = call_sex(args.sex, &ds);

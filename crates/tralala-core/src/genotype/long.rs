@@ -576,7 +576,15 @@ fn distinct_long_records(reads: &[RawReadRecord]) -> Option<(Vec<RawReadRecord>,
         .filter(|&(_, &k)| k)
         .map(|(r, _)| r.clone())
         .collect();
-    Some((kept, usize_to_f64(seen.len()) / usize_to_f64(reads.len())))
+    // Over on-target records: the ratio scales `flank_depth`, calibrated on those alone.
+    let on_target = |rs: &[RawReadRecord]| rs.iter().filter(|r| !r.off_target).count();
+    let (k_on, n_on) = (on_target(&kept), on_target(reads));
+    let ratio = if n_on == 0 {
+        1.0
+    } else {
+        usize_to_f64(k_on) / usize_to_f64(n_on)
+    };
+    Some((kept, ratio))
 }
 
 /// The call on [`distinct_long_records`], else on loci deeper than `job.max_long_reads`
