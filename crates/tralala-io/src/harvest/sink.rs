@@ -12,7 +12,7 @@ use tralala_core::seq::{canonical_motif, for_each_canonical_kmer, revcomp_bytes}
 use crate::bam::BamRecord;
 use crate::error::IoError;
 use crate::harvest::bam_convert::bam_record_to_raw;
-use crate::harvest::source::{FetchJob, IndexedAlignments, fetch_jobs_in_order};
+use crate::harvest::source::{IndexedAlignments, contig_runs, fetch_jobs_in_order};
 
 const SINK_WINDOW_PAD_BP: u64 = 1_000;
 const COALESCE_GAP_BP: u64 = 2_048;
@@ -559,12 +559,11 @@ fn sweep_sink_contigs<R: IndexedAlignments + Send>(
     state: &mut SinkSweepState<'_>,
     locus_reads: &mut [Vec<RawReadRecord>],
 ) -> Result<(), IoError> {
-    let jobs: Vec<FetchJob> = plan
+    let merged = plan
         .sink_intervals
         .iter()
-        .map(|(&id, ivs)| (id, coalesce_genomic_intervals(ivs, COALESCE_GAP_BP)))
-        .filter(|(_, merged)| !merged.is_empty())
-        .collect();
+        .map(|(&id, ivs)| (id, coalesce_genomic_intervals(ivs, COALESCE_GAP_BP)));
+    let jobs = contig_runs(merged, window_bp);
     fetch_jobs_in_order(readers, &jobs, window_bp, |_, records| {
         state.ingest_batch(records, plan, locus_reads);
     })

@@ -23,7 +23,7 @@ use crate::bam::{BamHeader, BamIndexedReader, BamRecord, BamStreamReader};
 use crate::bgzf::VirtualOffset;
 use crate::error::IoError;
 use crate::fasta::IndexedFasta;
-use crate::harvest::source::{FetchJob, IndexedAlignments, budget_chunks, fetch_jobs_in_order};
+use crate::harvest::source::{IndexedAlignments, contig_runs, fetch_jobs_in_order};
 
 pub use bam_convert::{
     SexIndexCounts, bam_record_to_raw, canonical_human_contig_id, infer_sex_from_index,
@@ -306,11 +306,9 @@ pub fn harvest_bam_loci(
     }
 }
 
-/// Fetches every locus span with contigs split into runs of merged intervals, fetched in
-/// parallel ([`fetch_jobs_in_order`]) and assigned in run order. Runs are position-ordered and
-/// a record overlapping two runs starts before the later one's records, so each locus still
-/// sees its records in file order, deduplicated by `seen_per_locus`: equal to one serial fetch
-/// per contig, whatever the run split or thread count.
+/// Fetches every locus span, each contig's merged intervals split into runs fetched in parallel
+/// and assigned in run order ([`contig_runs`], [`fetch_jobs_in_order`]): equal to one serial
+/// fetch per contig, whatever the run split or thread count.
 fn harvest_locus_spans<R: IndexedAlignments + Send>(
     readers: (&mut R, &(impl Fn() -> Result<R, IoError> + Sync), usize),
     loci: &[LocusSpec],
@@ -318,15 +316,14 @@ fn harvest_locus_spans<R: IndexedAlignments + Send>(
     window_bp: u64,
 ) -> Result<Vec<Vec<RawReadRecord>>, IoError> {
     let spans_by_ref = build_contig_target_spans(readers.0.header(), loci, effective_tech);
-    let threads = u64::try_from(rayon::current_num_threads()).unwrap_or(1);
-    let run_bp = window_bp.div_ceil(threads.max(1));
-    let mut jobs: Vec<FetchJob> = Vec::new();
-    for (&ref_id, spans) in &spans_by_ref {
+    let merged = spans_by_ref.iter().map(|(&ref_id, spans)| {
         let raw_ivs: Vec<(u64, u64)> = spans.iter().map(|s| (s.start0, s.end)).collect();
-        let merged = coalesce_genomic_intervals(&raw_ivs, REGION_MERGE_GAP_BP);
-        let runs = budget_chunks(&merged, run_bp, |&(s, e)| e.saturating_sub(s));
-        jobs.extend(runs.into_iter().map(|run| (ref_id, run.to_vec())));
-    }
+        (
+            ref_id,
+            coalesce_genomic_intervals(&raw_ivs, REGION_MERGE_GAP_BP),
+        )
+    });
+    let jobs = contig_runs(merged, window_bp);
     let mut locus_reads = vec![Vec::new(); loci.len()];
     let mut seen_per_locus: Vec<FxHashSet<VirtualOffset>> = vec![FxHashSet::default(); loci.len()];
     fetch_jobs_in_order(readers, &jobs, window_bp, |ref_id, records| {
