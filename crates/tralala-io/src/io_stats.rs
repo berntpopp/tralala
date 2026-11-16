@@ -90,6 +90,21 @@ fn add(source: usize, field: usize, n: usize) {
     if let Some(c) = counter(source, field) {
         c.fetch_add(u64::try_from(n).unwrap_or(u64::MAX), Relaxed);
     }
+    #[cfg(test)]
+    THREAD.with(|t| t[field].set(t[field].get() + u64::try_from(n).unwrap_or(u64::MAX)));
+}
+
+#[cfg(test)]
+thread_local! {
+    /// This thread's charges, any source: exact deltas while parallel tests charge the globals.
+    static THREAD: [std::cell::Cell<u64>; FIELDS] =
+        const { [const { std::cell::Cell::new(0) }; FIELDS] };
+}
+
+/// This thread's `(fetches, chunks, reads, bytes, records)` so far (tests only).
+#[cfg(test)]
+pub(crate) fn thread_counts() -> [u64; 5] {
+    THREAD.with(|t| [FETCHES, CHUNKS, READS, BYTES, RECORDS].map(|f| t[f].get()))
 }
 
 /// Adds `n` requested intervals to `source`.
