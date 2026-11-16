@@ -244,20 +244,14 @@ pub(crate) fn kmer12_bitset(kmers: impl IntoIterator<Item = u32>) -> Vec<u64> {
     bits
 }
 
-#[derive(Debug, Clone)]
-pub(crate) struct IrrPairCandidate {
-    pub(crate) motif: Vec<u8>,
-}
-
-/// Evaluates a synchronized `(R1, R2)` read pair (`FASTQ` or `BAM`) as a pure `PairedIrr` candidate.
+/// The shared catalog motif of a synchronized `(R1, R2)` read pair (`FASTQ` or `BAM`) when both
+/// mates are pure repeat reads of it (a `PairedIrr`).
 #[must_use]
-pub(crate) fn pair_pure_irr(
-    r1: (&[u8], &[u8]),
-    r2: (&[u8], &[u8]),
-    motif_table: &CatalogMotifTable,
-) -> Option<IrrPairCandidate> {
-    let (_, seq1) = r1;
-    let (_, seq2) = r2;
+pub(crate) fn pair_pure_irr<'a>(
+    seq1: &[u8],
+    seq2: &[u8],
+    motif_table: &'a CatalogMotifTable,
+) -> Option<&'a [u8]> {
     let (cm1, p1) = best_catalog_motif_purity(seq1, motif_table)?;
     if p1 < PURE_IRR_MIN_PURITY {
         return None;
@@ -266,9 +260,7 @@ pub(crate) fn pair_pure_irr(
     if p2 < PURE_IRR_MIN_PURITY || cm1 != cm2 {
         return None;
     }
-    Some(IrrPairCandidate {
-        motif: cm1.to_vec(),
-    })
+    Some(cm1)
 }
 
 /// A pending pure read keeps only its mate bit and best motif: a pair needs nothing else.
@@ -279,8 +271,9 @@ struct BufferedIrrRead<'a> {
 
 /// Bounded streaming `IRR` mate reconciler shared by indexed sink sweeps and unindexed `BAM` streams.
 ///
-/// Pure pairs are tallied per motif as they meet, so memory stays bounded by the pending map
-/// however many satellite pairs a sample holds (`HSat2/3`: tens of millions).
+/// Pure pairs are tallied per motif as they meet, so the indexed sweep's memory stays bounded
+/// by the pending map however many satellite pairs a sample holds (`HSat2/3`: tens of millions).
+/// A [`Self::keeping_qnames`] tracker (the stream path) still holds one qname per pure pair.
 #[derive(Default)]
 pub(crate) struct PendingIrrTracker<'a> {
     pending: FxHashMap<Vec<u8>, BufferedIrrRead<'a>>,
@@ -292,6 +285,8 @@ pub(crate) struct PendingIrrTracker<'a> {
 
 impl<'a> PendingIrrTracker<'a> {
     /// A tracker that keeps pair qnames for [`Self::into_counts`] to filter.
+    /// ponytail: one `(qname, motif)` per pure pair until EOF, so a satellite motif grows it
+    /// with every satellite pair; drop pairs as their qname shows up at a locus if this bites.
     pub(crate) fn keeping_qnames() -> Self {
         Self {
             pair_qnames: Some(Vec::new()),
@@ -335,13 +330,14 @@ impl<'a> PendingIrrTracker<'a> {
     }
 }
 
-/// Tallies `IrrPairCandidate`s by motif. No optical dedup: depth counts optical copies too.
-pub(crate) fn commit_irr_candidates(
-    candidates: Vec<IrrPairCandidate>,
-    counts_by_motif: &mut BTreeMap<Vec<u8>, u32>,
-) {
-    for cand in candidates {
-        *counts_by_motif.entry(cand.motif).or_insert(0) += 1;
+/// Counts one pure pair of `motif`, allocating its key only the first time. No optical dedup:
+/// depth counts optical copies too.
+pub(crate) fn count_irr_pair(counts: &mut BTreeMap<Vec<u8>, u32>, motif: &[u8]) {
+    match counts.get_mut(motif) {
+        Some(c) => *c += 1,
+        None => {
+            counts.insert(motif.to_vec(), 1);
+        }
     }
 }
 

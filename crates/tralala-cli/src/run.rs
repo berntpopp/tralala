@@ -194,8 +194,7 @@ fn genotype_dataset_parallel(
     pool.install(|| genotype_batch_with_irr_deconv(&inputs, cfg, &ds.global_irr_pool))
 }
 
-/// With `TRL_DBG` set: one stderr line per pooled motif. The pool holds counts, never reads,
-/// so `reads_stored` is 0 and `bytes` is the motif key plus its `u32` count.
+/// With `TRL_DBG` set: one stderr line per pooled motif with its pure-pair count.
 fn debug_irr_pool(ds: &HarvestedDataset) {
     if std::env::var_os("TRL_DBG").is_none() {
         return;
@@ -204,9 +203,8 @@ fn debug_irr_pool(ds: &HarvestedDataset) {
     for (motif, pairs) in &ds.global_irr_pool.counts_by_motif {
         let _ = writeln!(
             err,
-            "tralala: dbg: irr_pool motif={} pairs={pairs} reads_stored=0 bytes={}",
-            String::from_utf8_lossy(motif),
-            motif.len() + 4
+            "tralala: dbg: irr_pool motif={} pairs={pairs}",
+            String::from_utf8_lossy(motif)
         );
     }
 }

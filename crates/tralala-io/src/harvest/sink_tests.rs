@@ -259,8 +259,8 @@ fn unplaced_tracker_counts_equal_per_pair_scoring() {
     let mut want: BTreeMap<Vec<u8>, u32> = BTreeMap::new();
     for pair in by_qname.values() {
         let (a, b) = (pair[0], pair[1]);
-        if let Some(c) = pair_pure_irr((&a.qname, &a.seq), (&b.qname, &b.seq), &table) {
-            *want.entry(c.motif).or_insert(0) += 1;
+        if let Some(motif) = pair_pure_irr(&a.seq, &b.seq, &table) {
+            *want.entry(motif.to_vec()).or_insert(0) += 1;
         }
     }
     assert_eq!(want.len(), 2, "{want:?}");
