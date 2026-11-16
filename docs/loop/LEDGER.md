@@ -378,3 +378,8 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
 - The long-read genotyper drops repeated identical records (qname, flag, pos0) before the depth cap, and scales flank_depth by the kept share. Long-read amplicon/Cas9 calls go through genotype_long_locus too, so they also get this. Short reads are untouched.
 - Review: ship. Finding 1 (every locus copied its reads even when clean) is fixed in d7f714e: duplicates are found first, and clean loci copy nothing.
 - Gates: HOXA13-II is 12/12 (36/36 bp) on both the 3x and the clean slice. runlr 9/10. lr2o_vl, lrx, PureTarget and hg002_slices VCFs identical; short fullrun byte-identical (agent run on f251d6f). check.sh full passes.
+
+## 2026-11-16 — R33 (d7f714e: WS-LR-4 + WS-LR-5) results
+- Long sets, R32 -> R33, both arms: lr2n +1 exact / 0 lost (likely ZNF713). lr2o, lrx, lrfd, lrxs: no change.
+- PureTarget ok .88 (59/69 in-band; PacBio in-band .86), unchanged. HG002 pad 5: HiFi 45/47, ONT 45/47, and the old 3x ONT BAM 45/47 with 0 false hets (repeated-record drop works). Pad 15: 46/47 for all, 0 false hets.
+- Verdict: R33 is the best long rung, with no losses vs R32, R30 or R27. Long-read work is done unless new data says otherwise. The open item is gate 1 (short-read intermediate), via WS-2H on the sub-150 band set.
