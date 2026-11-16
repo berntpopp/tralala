@@ -354,3 +354,4 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
 - 2026-11-16: C3 (653f92d, per-junction WS-2B) NOT merged: held-out gate 1 .787 [.700–.875] / .840 (R30 .775 / .820) FAIL; 3 new prime3 misses (SCA8 mild 51/72 → 66/67; OPDM harsh 30/100 → 30/82).
   - Gains: diverse caller missed 16 → 11, held-out 13 → 11, sr_cag_fc 5 → 1; edge3 FMR1/FXN 1.0× native 4.80 → 2.30, reseq2 5.80 → 3.10; marked ≈ unmarked.
   - Gate 1 is stuck ~1 genotype below the bar → requested tuning-set intermediate miss rows + slices for a generic fix.
+- 2026-11-16: merged ws-lr-3b (slip-aware long-allele centre restored, knobs long_stutter_per_unit .002 / expansion share .65 fitted to HG002 Revio; at most one slip per read): lr_slices1 7 → 9/10 (CBL/FRAXE 1667); lr2o, lrx, PureTarget and short-read output unchanged.
