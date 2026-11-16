@@ -652,8 +652,8 @@ pub(crate) fn locate_read_anchors_memo(
     ctx: AnchorCtx<'_>,
 ) -> ReadAnchorHit {
     let hit = locate_oriented(read, ref_ctx, ctx);
-    if ctx.1.flank_realign == FlankRealignMode::Shadow {
-        shadow_read(&hit, ctx.0, ref_ctx, FLANK_PROBE_BP);
+    if ctx.1.flank_realign.mode == FlankRealignMode::Shadow {
+        shadow_read(&hit, (ctx.0, ctx.1), ref_ctx, FLANK_PROBE_BP);
     }
     hit
 }

@@ -16,7 +16,7 @@ impl Default for ShortModelParams {
             min_rescue_anchor_bp: 5,
             seed_anchor_bp: 12,
             junction_refine_max_units: 2,
-            flank_realign: crate::genotype::flank_realign::FlankRealignMode::Off,
+            flank_realign: crate::genotype::flank_realign::FlankRealignParams::default(),
             low_qual_mean_q: 12.0,
             long_low_qual_mean_q: 20.0,
             boundary_probe_max_err: 0.10,
