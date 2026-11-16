@@ -41,7 +41,8 @@ pub enum FlankRealignMode {
 pub struct FlankRealignParams {
     /// `off` (default), `shadow` or `on`.
     pub mode: FlankRealignMode,
-    /// Counts scored on each side of the hard-junction count of an enclosing read (`3`).
+    /// Counts scored on each side of the hard-junction count of an enclosing read (`6`). A best
+    /// count on the band edge is unconverged and never moves a read (WS-3P).
     pub band_units: usize,
     /// Longest read scored (`1000`): the DP is O(read x band), and long reads need their own gate.
     pub max_read_bp: usize,
@@ -58,30 +59,42 @@ pub struct FlankRealignParams {
     /// Guard: base quality of every reference-read base (`37`; the miscount grows with the
     /// mismatch cost, and a fixed value keeps the per-locus memo independent of read order).
     pub guard_qual: u8,
+    /// Least `ln` cost of a substitution (`-4.6`, a 1 % per-base variant rate). Quality alone
+    /// prices a Q37 mismatch at ~9.6 nats, above an indel's 5.5, so a real interruption or
+    /// flank variant in the sample was cheaper as dropped units plus insertions (WS-3P).
+    pub mismatch_floor_ln: f64,
 }
 
 impl Default for FlankRealignParams {
     fn default() -> Self {
         Self {
             mode: FlankRealignMode::On,
-            band_units: 3,
+            band_units: 6,
             max_read_bp: 1_000,
             min_llr: 1.0,
             guard_read_bp: 150,
             guard_anchor_bp: 20,
             guard_qual: 37,
+            mismatch_floor_ln: -4.6,
         }
     }
 }
 
 impl FlankRealignParams {
-    /// Config rules: the guard's reference read must itself be a gated (short-anchor) read.
-    pub(crate) fn rules(&self, flank_max_err: f64) -> [(&'static str, bool); 1] {
+    /// Config rules: the guard's reference read must itself be a gated (short-anchor) read, and the
+    /// substitution floor is a log-probability.
+    pub(crate) fn rules(&self, flank_max_err: f64) -> [(&'static str, bool); 2] {
         let probe = super::fragment_anchor::FLANK_PROBE_BP;
-        [(
-            "flank_realign.guard_anchor_bp + flank error slack < 64",
-            self.guard_anchor_bp + slack(flank_max_err, probe) < probe,
-        )]
+        [
+            (
+                "flank_realign.guard_anchor_bp + flank error slack < 64",
+                self.guard_anchor_bp + slack(flank_max_err, probe) < probe,
+            ),
+            (
+                "flank_realign.mismatch_floor_ln <= 0",
+                self.mismatch_floor_ln <= 0.0,
+            ),
+        ]
     }
 }
 
@@ -177,10 +190,15 @@ pub(crate) fn count_profile(
     (read, qual): (&[u8], &[u8]),
     (left, unit, right): (&[u8], &[u8], &[u8]),
     (lo_n, hi_n): (usize, usize),
-    band: Band,
+    (band, floor): (Band, f64),
 ) -> Vec<f64> {
     debug_assert_eq!(qual.len(), read.len(), "one quality per read base");
-    let emis: Vec<(f64, f64)> = (0..read.len()).map(|j| qual_emission_ln(qual[j])).collect();
+    let emis: Vec<(f64, f64)> = (0..read.len())
+        .map(|j| {
+            let (m, x) = qual_emission_ln(qual[j]);
+            (m, x.max(floor))
+        })
+        .collect();
     let rd = (read, &emis[..]);
     let m = read.len();
     let mut row: Vec<f64> = (0..=m)
@@ -248,12 +266,13 @@ fn left_anchored(hit: &ReadAnchorHit, flanks: (&[u8], &[u8]), unit: &[u8]) -> Op
 }
 
 /// Scores `hit` in a band of `band_units` counts around its hard-junction count (enclosing) or
-/// up to the censoring count (one anchor), with flank windows covering the whole read.
+/// up to the censoring count (one anchor), with flank windows covering the whole read;
+/// substitutions cost at least `floor`.
 pub(crate) fn shadow_profile(
     hit: &ReadAnchorHit,
     flanks: (&[u8], &[u8]),
     unit: &[u8],
-    (band_units, slack): (usize, usize),
+    (band_units, slack, floor): (usize, usize, f64),
 ) -> Option<ShadowProfile> {
     let [seq, qual, left, unit, right] = left_anchored(hit, flanks, unit)?;
     let (m, u) = (seq.len(), unit.len());
@@ -274,7 +293,7 @@ pub(crate) fn shadow_profile(
         half,
     };
     let tpl = (&left[left.len() - k_l..], &unit[..], &right[..k_r]);
-    let profile = count_profile((&seq, &qual), tpl, (lo_n, hi_n), band);
+    let profile = count_profile((&seq, &qual), tpl, (lo_n, hi_n), (band, floor));
     Some(ShadowProfile { lo_n, profile, cur })
 }
 
@@ -299,14 +318,18 @@ fn gated_profile(
     if !gated || unit.is_empty() || !lens_ok {
         return None;
     }
-    let bands = (fr.band_units, slack);
+    let bands = (fr.band_units, slack, fr.mismatch_floor_ln);
     shadow_profile(hit, ref_ctx.flanks(locus), unit, bands)
 }
 
 /// `(hard-junction count, best count)` when the best count of `sp` beats the hard-junction count
-/// by `min_llr`; `None` when `on` keeps the read.
+/// by `min_llr`; `None` when `on` keeps the read, or the best count is a band edge (not count 0):
+/// the profile may still rise beyond it, so that count is an artefact of the band.
 fn proposed_move(sp: &ShadowProfile, min_llr: f64) -> Option<(usize, usize)> {
     let (cur, bi) = (sp.cur?, best_count(&sp.profile)?);
+    if (bi == 0 && sp.lo_n > 0) || bi + 1 == sp.profile.len() {
+        return None;
+    }
     let (best, at_cur) = (sp.lo_n + bi, *sp.profile.get(cur.checked_sub(sp.lo_n)?)?);
     (best != cur && sp.profile[bi] - at_cur >= min_llr).then_some((cur, best))
 }
@@ -377,6 +400,12 @@ pub(crate) fn realign_hit(
         crate::phase::dbg(|| format!("flank_realign guard locus={id} cur={cur} best={best}"));
         return;
     }
+    crate::phase::dbg(|| {
+        format!(
+            "flank_realign move locus={} cur={cur} best={best}",
+            ctx.0.id
+        )
+    });
     let u = ctx.0.motifs_ref_oriented.first().map_or(1, Vec::len);
     let (grow, d) = (best > cur, best.abs_diff(cur) * u);
     // The short junction moves outward to grow the count: down on the left, up on the right.
