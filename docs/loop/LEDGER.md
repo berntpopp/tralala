@@ -683,3 +683,20 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
   - #52 hybrid catalog mode: already exists as --packs + --catalog; the per-arm stability answer is pending from reseed.
   - #53 local flank realigner: design doc ~/work/tmp/research/flank_realigner_design.md (Design B: grammar automaton with fixed flanks, per-count LL). WS-3M is building it in shadow mode.
 - Backlog: params.rs is at exactly 700 lines, so the next knob needs a split.
+
+## 2026-11-16 (late) — v3dev and reseed; realigner merged (off); WS-5J motif gate; open work
+
+- v3dev (299 fresh, open genotypes, one seed): gate 1 PASS. R50 normal .916 / intermediate .552; pack .940 / .582; EH .928 / .522.
+- reseed (5 public seeds on tune genotypes, like-for-like):
+  - mean exact, normal_cmp: R50 .845 / pack .854 / EH .864.
+  - mean exact, intermediate_cmp: R50 .771 / pack .786 / EH .834. FAIL at −.063.
+  - flip rate, intermediate_cmp: R50 .155 / pack .143 / EH .122.
+  - So the remaining gap is read-draw instability concentrated in a few loci: FGF14 (supra-read short allele lost or hom collapse), EIF4A3 (het/hom flip), and a one-off at ATXN10. TBC1D7's 36 vs 30 is a definition offset, not an error.
+  - The pack arm is more accurate and more stable everywhere. That is evidence for #52: packs by default.
+- WS-5I timing on HG002 at -t 8: 264 → 208 s (EH 186). Fetch and prep are near their floor. The sink sweep is 155 s, from 33 M records over 667 intervals.
+- WS-5J: a global gate is useless at scale (8.5% per-locus fire rate). Built a per-motif mode, `sink_gate.mode = "motif"` (branch ws-5j-motif 2b641ab, default always). It skips ~80% of sink tracts on the HG002 subset, and a TRL_DBG sink_profile was added. There are no satellite tracts in the bundled sinks. The cluster sg.sh run measures the profile, time and VCF diff on full BAMs.
+- #53 realigner:
+  - Merged 374a10c (stages 0–1.5, off by default, byte-identical). Shadow overhead is +14% genotype CPU. The HG002 census favours the realigner, 152 reads vs 26.
+  - Stage 2 "on" (ws-3m2-on 4b0d0a3): HG002 false hets 127 → 110, exact 35 → 52, controls 164/164. But SCA3_ATXN3 regresses 34 → 33: the impure CTG tail is absorbed as a gap.
+  - WS-3M3 is building a reference-consistency guard that skips loci where the realigner miscounts the reference.
+- Open: WS-3N (FGF14/EIF4A3/ATXN10 instability); WS-3M3 guard; the R51 rung and rw2k results; the sg.sh sink measurement. Multi-unit realigner support is not done (ponytail note in the module).
