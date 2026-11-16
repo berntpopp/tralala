@@ -12,6 +12,7 @@ fn point(repcn: u32, branch_idx: usize) -> GridPoint {
         frag_rates: vec![0.1; 3],
         motif_mu_irr: Vec::new(),
         segments: None,
+        joint: false,
     }
 }
 

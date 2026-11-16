@@ -51,17 +51,19 @@ fn class_mass<'a>(
 
 /// GQ mass: tuples whose every allele lies within `tol` repeat units of the MAP allele of the same
 /// rank (#18). Ranks are positions: indices ascend and states sort by repeat count. `tol` 0: exact.
+/// `tol(i).1` is a state key beyond the count: an exact slot also needs it equal (a joint
+/// `(count, bp)` state's bp, `short_joint`; `0` elsewhere).
 fn map_mass<'a>(
     map: &[usize],
     tuples: impl Iterator<Item = (&'a [usize], f64)>,
-    (repcn, tol): (&impl Fn(usize) -> u32, &impl Fn(usize) -> u32),
+    (repcn, tol): (&impl Fn(usize) -> u32, &impl Fn(usize) -> (u32, u32)),
 ) -> f64 {
-    let slots: Vec<(u32, u32)> = map.iter().map(|&i| (repcn(i), tol(i))).collect();
+    let slots: Vec<(u32, (u32, u32))> = map.iter().map(|&i| (repcn(i), tol(i))).collect();
     tuples
         .filter(|(t, _)| {
             t.iter()
                 .zip(&slots)
-                .all(|(&i, &(c, d))| repcn(i).abs_diff(c) <= d)
+                .all(|(&i, &(c, (d, k)))| repcn(i).abs_diff(c) <= d && (d > 0 || tol(i).1 == k))
         })
         .map(|(_, p)| p)
         .sum()
@@ -75,7 +77,8 @@ pub(crate) fn phred_gq(map_p: f64) -> u32 {
 /// Posterior over sorted `ploidy`-tuples of the `m` states (`ploidy` >= 3 is triploid).
 /// `score` is the joint log-likelihood of a tuple of ascending state indices, `repcn` a
 /// state's repeat count (states must be sorted by it within a branch), `branch` its branch. `top_k`: candidates kept
-/// per slot for the exhaustive triploid enumeration. `tol`: a MAP state's GQ size tolerance.
+/// per slot for the exhaustive triploid enumeration. `tol`: a MAP state's GQ size tolerance
+/// and state key ([`map_mass`]).
 pub(crate) fn solve_tuples(
     m: usize,
     (ploidy, top_k): (usize, usize),
@@ -83,7 +86,7 @@ pub(crate) fn solve_tuples(
     (repcn, branch, tol): (
         impl Fn(usize) -> u32,
         impl Fn(usize) -> usize,
-        impl Fn(usize) -> u32,
+        impl Fn(usize) -> (u32, u32),
     ),
 ) -> Posterior {
     let f = (&repcn, &branch, &tol);
@@ -100,7 +103,7 @@ fn solve_haploid(
     (repcn, branch, tol): (
         &impl Fn(usize) -> u32,
         &impl Fn(usize) -> usize,
-        &impl Fn(usize) -> u32,
+        &impl Fn(usize) -> (u32, u32),
     ),
 ) -> Posterior {
     let scores: Vec<f64> = (0..m).map(|i| score(&[i])).collect();
@@ -123,7 +126,7 @@ fn solve_haploid(
     } else {
         (
             map_mass(&map_indices, probs.clone(), (repcn, tol)),
-            map_mass(&map_indices, probs.clone(), (repcn, &|_| 0)),
+            map_mass(&map_indices, probs.clone(), (repcn, &|i| (0, tol(i).1))),
         )
     };
     Posterior {
@@ -151,7 +154,7 @@ fn solve_diploid(
     (repcn, branch, tol): (
         &impl Fn(usize) -> u32,
         &impl Fn(usize) -> usize,
-        &impl Fn(usize) -> u32,
+        &impl Fn(usize) -> (u32, u32),
     ),
 ) -> Posterior {
     let mut pairs: Vec<(usize, usize, f64)> = Vec::with_capacity((m * (m + 1)) >> 1);
@@ -195,7 +198,7 @@ fn solve_diploid(
     let map = [bi, bj];
     let pairs_iter = || tuples.iter().map(|(t, p)| (t.as_slice(), *p));
     let map_p = map_mass(&map, pairs_iter(), (repcn, tol));
-    let exact_p = map_mass(&map, pairs_iter(), (repcn, &|_| 0));
+    let exact_p = map_mass(&map, pairs_iter(), (repcn, &|i| (0, tol(i).1)));
     Posterior {
         class_mass: class_mass(
             &map,
@@ -218,10 +221,10 @@ fn solve_triploid(
     (repcn, branch, tol): (
         &impl Fn(usize) -> u32,
         &impl Fn(usize) -> usize,
-        &impl Fn(usize) -> u32,
+        &impl Fn(usize) -> (u32, u32),
     ),
 ) -> Posterior {
-    let single = solve_haploid(m, score, (repcn, branch, &|_| 0));
+    let single = solve_haploid(m, score, (repcn, branch, &|_| (0, 0)));
     let p1 = |i: usize| {
         single.order_marginals[0]
             .get(&repcn(i))
@@ -265,7 +268,7 @@ fn solve_triploid(
     }
     let probs = triples.iter().map(|(t, s)| (t.as_slice(), (s - lse).exp()));
     let map_p = map_mass(&best, probs.clone(), (repcn, tol));
-    let exact_p = map_mass(&best, probs.clone(), (repcn, &|_| 0));
+    let exact_p = map_mass(&best, probs.clone(), (repcn, &|i| (0, tol(i).1)));
     Posterior {
         class_mass: class_mass(&best, probs, (repcn, branch)),
         map_indices: best.to_vec(),

@@ -8,7 +8,8 @@ use crate::genotype::fragment::{ClassifiedFragments, EnclosingFrag, reconcile_an
 use crate::genotype::long::genotype_long_locus;
 use crate::genotype::posterior::solve_tuples;
 use crate::genotype::short::{AllocatedIrrEvidence, genotype_short_locus};
-use crate::genotype::short_grid::{ActiveBranch, materialize_short_allele, select_active_branches};
+use crate::genotype::short_allele::materialize_short_allele;
+use crate::genotype::short_grid::{ActiveBranch, select_active_branches};
 use crate::genotype::short_rates::stutter_probs_7;
 use crate::genotype::types::{
     AssayMode, EvidenceCounts, LocusCall, LocusJob, sort_coupled_alleles,
@@ -181,7 +182,7 @@ fn solve_amplicon_posterior(
         states.len(),
         ploidy,
         |idx| score_amplicon_tuple(idx, states, n_non_encl),
-        (|i| states[i].repcn, |_| 0, |_| 0),
+        (|i| states[i].repcn, |_| 0, |_| (0, 0)),
     );
     (post.map_indices, post.order_marginals, post.gq)
 }
@@ -223,7 +224,7 @@ pub(crate) fn genotype_amplicon_locus(job: &LocusJob<'_>, profile: &SampleProfil
         alleles.push(materialize_short_allele(
             job.locus,
             &branches[st.branch_idx],
-            (st.repcn, ci),
+            (st.repcn, ci, None),
             &frags,
             &mut scratch,
         ));

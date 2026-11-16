@@ -134,6 +134,12 @@ impl Default for ShortModelParams {
             far_flank_max_indel_bp: 15,
             far_flank_indel_llr: 30.0,
             far_flank_indel_min_flank_bp: 8,
+            joint_bp_eps: 0.02,
+            joint_bp_decay: 0.7,
+            joint_retile_rate: 0.01,
+            joint_state_min_reads: 2,
+            joint_state_min_frac: 0.20,
+            joint_bp_merge: 1,
         }
     }
 }

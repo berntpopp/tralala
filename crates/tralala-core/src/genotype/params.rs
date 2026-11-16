@@ -350,6 +350,21 @@ pub struct ShortModelParams {
     /// (`8`): an indel at the junction is another allele length, which the allele grid already
     /// scores (`0` moved harsh BCLAF3 14/81 to 14/80, truth 14/100).
     pub far_flank_indel_min_flank_bp: usize,
+    // --- Joint (count, length) states on mixed unit-length branches ---------------------------
+    /// Share of enclosing reads whose bp differs from their state's at equal count (`0.02`):
+    /// sequencing indels and slice-edge jitter (`short_joint`).
+    pub joint_bp_eps: f64,
+    /// Per-bp decay of that bp error, two-sided geometric (`0.7`).
+    pub joint_bp_decay: f64,
+    /// Share of count changes that keep the bp, a decomposition re-tiling (`0.01`): `TTTTA` read
+    /// as `TTATA` decomposes to `TTA` + `TA`.
+    pub joint_retile_rate: f64,
+    /// Reads a `(count, bp)` cluster needs to become a state (`2`).
+    pub joint_state_min_reads: usize,
+    /// Share of the branch's enclosing reads such a cluster needs (`0.20`).
+    pub joint_state_min_frac: f64,
+    /// Reads at one count within this many bp form one cluster (`1`).
+    pub joint_bp_merge: u32,
 }
 
 #[path = "params_default.rs"]
@@ -381,7 +396,7 @@ impl ShortModelParams {
     }
 
     /// Fields that are probabilities or purities, by name.
-    fn probabilities(&self) -> [(&'static str, f64); 37] {
+    fn probabilities(&self) -> [(&'static str, f64); 40] {
         [
             ("boundary_probe_max_err", self.boundary_probe_max_err),
             (
@@ -429,6 +444,9 @@ impl ShortModelParams {
             ("pcr_dup_fraction_min", self.pcr_dup_fraction_min),
             ("weak_anchor_base_err", self.weak_anchor_base_err),
             ("weak_anchor_max_base_err", self.weak_anchor_max_base_err),
+            ("joint_bp_eps", self.joint_bp_eps),
+            ("joint_retile_rate", self.joint_retile_rate),
+            ("joint_state_min_frac", self.joint_state_min_frac),
         ]
     }
 
@@ -516,7 +534,7 @@ impl ShortModelParams {
 
     /// Inverted bounds and zero counts or steps, each with its rule text.
     /// WS-2K chance-edge knobs the cut cannot use.
-    fn edge_chance_rules(&self) -> [(&'static str, bool); 6] {
+    fn edge_chance_rules(&self) -> [(&'static str, bool); 7] {
         [
             ("edge_chance_min_llr >= 0", self.edge_chance_min_llr >= 0.0),
             (
@@ -524,6 +542,7 @@ impl ShortModelParams {
                 self.short_anchor_min_llr >= 0.0,
             ),
             ("far_flank_indel_llr >= 0", self.far_flank_indel_llr >= 0.0),
+            ("joint_bp_decay > 0", self.joint_bp_decay > 0.0),
             ("edge_insert_key_bp > 0", self.edge_insert_key_bp > 0),
             (
                 "edge_insert_min_reads >= 2",

@@ -1,0 +1,126 @@
+//! `CalledAllele` assembly of a short-read grid point: enclosing-read consensus, or a template.
+
+use crate::automaton::{
+    ConsensusRead, DecompScratch, build_motif_guided_consensus, decompose_slice,
+    decompose_slice_for_branch,
+};
+use crate::catalog::LocusSpec;
+use crate::genotype::branch_calib::near_read_spans;
+use crate::genotype::fragment::ClassifiedFragments;
+use crate::genotype::short_grid::ActiveBranch;
+use crate::genotype::types::CalledAllele;
+
+/// `want_len`: a joint `(count, bp)` state's `(bp, tolerance)` (`short_joint`): only reads of
+/// that length back it, so equal-count alleles of different length keep their own consensus.
+fn try_enclosing_consensus_allele(
+    locus: &LocusSpec,
+    branch: &ActiveBranch,
+    (repcn, ci, want_len): (u32, (u32, u32), Option<(u32, u32)>),
+    frags: &ClassifiedFragments,
+    scratch: &mut DecompScratch,
+) -> Option<CalledAllele> {
+    let b_idx = branch.branch_idx?;
+    let len_ok = |n: usize| {
+        want_len.is_none_or(|(w, tol)| u32::try_from(n).is_ok_and(|n| n.abs_diff(w) <= tol))
+    };
+    let supp: Vec<ConsensusRead<'_>> = frags
+        .enclosing
+        .iter()
+        .filter(|e| {
+            e.branch_decomps
+                .get(b_idx)
+                .and_then(|x| *x)
+                .is_some_and(|(c_b, _)| c_b.abs_diff(repcn) <= 1)
+                && len_ok(e.repeat_seq.len())
+        })
+        .map(|e| ConsensusRead {
+            seq_ref_plus: &e.repeat_seq,
+            quals_ref_plus: Some(&e.repeat_qual),
+        })
+        .collect();
+    if supp.is_empty() {
+        return None;
+    }
+    let mut build = |c: u32| {
+        let cons = build_motif_guided_consensus(locus, b_idx, c, &supp, scratch).ok()?;
+        let q = Some(cons.quals_ref_plus.as_slice());
+        let dec = decompose_slice_for_branch(locus, b_idx, &cons.seq_ref_plus, q, scratch)?;
+        Some((cons, dec))
+    };
+    // The grid point is a length: an interrupted tract (SCA3 `C(CTG)n..TTGCTGCTTTTG..`) can
+    // decompose its 102 bp to 33 units while the geometry puts 34 units at 102 bp, so the
+    // consensus whose length matches the point is kept, at the point's count.
+    let want_bp = want_len.map(|w| w.0).or_else(|| branch.len_bp(repcn));
+    let by_bp = [repcn, repcn.saturating_sub(1), repcn + 1]
+        .into_iter()
+        .filter_map(&mut build)
+        .find(|(_, d)| Some(d.allele_bp) == want_bp);
+    // A re-decomposed consensus can tie-break a mixed alphabet away; keep it near its reads.
+    let near = |bp: u32| {
+        want_len.map_or_else(
+            || near_read_spans(frags, (b_idx, repcn), (bp, branch.unit_bp)),
+            |_| len_ok(usize::try_from(bp).unwrap_or(usize::MAX)),
+        )
+    };
+    let (cons, dec) =
+        by_bp.or_else(|| build(repcn).filter(|(_, d)| d.repcn == repcn && near(d.allele_bp)))?;
+    Some(CalledAllele {
+        repcn,
+        ci_lo: ci.0.min(repcn),
+        ci_hi: ci.1.max(repcn),
+        allele_bp: dec.allele_bp,
+        motif_counts: dec.motif_counts,
+        branch_id: branch.branch_id.clone(),
+        alt_seq: Some(cons.seq_ref_plus),
+        class_resolved: true,
+        purity: Some(dec.purity),
+        somatic_sd: None,
+        cpg_meth: None,
+        spread: None,
+    })
+}
+
+/// Materializes a [`CalledAllele`] (with sequence consensus when supported by enclosing reads).
+pub(crate) fn materialize_short_allele(
+    locus: &LocusSpec,
+    branch: &ActiveBranch,
+    target: (u32, (u32, u32), Option<(u32, u32)>),
+    frags: &ClassifiedFragments,
+    scratch: &mut DecompScratch,
+) -> CalledAllele {
+    if let Some(allele) = try_enclosing_consensus_allele(locus, branch, target, frags, scratch) {
+        return allele;
+    }
+    let (repcn, ci, want_len) = target;
+    let proj_bp = want_len.map_or_else(
+        || branch.len_bp(repcn).unwrap_or(repcn * branch.unit_bp),
+        |w| w.0,
+    );
+    let mut motif_counts = vec![0_u32; locus.motifs_ref_oriented.len()];
+    if !motif_counts.is_empty() {
+        motif_counts[0] = repcn;
+    }
+    if let Some(b_idx) = branch.branch_idx
+        && let Ok(tmpl) = build_motif_guided_consensus(locus, b_idx, repcn, &[], scratch)
+    {
+        let dec = decompose_slice(locus, &tmpl.seq_ref_plus, None, false, scratch);
+        if !dec.motif_counts.is_empty() {
+            motif_counts = dec.motif_counts;
+        }
+    }
+
+    CalledAllele {
+        repcn,
+        ci_lo: ci.0.min(repcn),
+        ci_hi: ci.1.max(repcn),
+        allele_bp: proj_bp,
+        motif_counts,
+        branch_id: branch.branch_id.clone(),
+        alt_seq: None,
+        class_resolved: false,
+        purity: None,
+        somatic_sd: None,
+        cpg_meth: None,
+        spread: None,
+    }
+}

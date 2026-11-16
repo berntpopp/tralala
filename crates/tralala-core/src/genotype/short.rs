@@ -14,10 +14,12 @@ use crate::genotype::posterior::{Posterior as PosteriorSummary, solve_tuples};
 use crate::genotype::segment_states::{
     branch_segment_states, enclosing_factor, partial_state_factor, write_state_allele,
 };
+use crate::genotype::short_allele::materialize_short_allele;
 use crate::genotype::short_grid::{
-    ActiveBranch, build_unit_grid, group_irr_buckets, hpd_95_interval, materialize_short_allele,
-    refine_unit_sets, select_active_branches,
+    ActiveBranch, build_unit_grid, group_irr_buckets, hpd_95_interval, refine_unit_sets,
+    select_active_branches,
 };
+use crate::genotype::short_joint::{bp_kernel, joint_states};
 use crate::genotype::short_rates::{
     anchored_irr_point_rate, enclosing_point_rate, far_flank_bounds_above,
     flanking_partial_point_rate, frd_background_rate, grid_count, integrated_local_rate,
@@ -45,6 +47,8 @@ struct GridPoint {
     motif_mu_irr: Vec<f64>,
     /// Per-grammar-segment counts of a motif-switch state (`segment_states`), else 1-D.
     segments: Option<Vec<u32>>,
+    /// On a branch with joint `(count, bp)` states (`short_joint`): `len_bp` is part of the state.
+    joint: bool,
 }
 
 struct ModelTables {
@@ -85,7 +89,7 @@ fn build_frd_vector(frags: &ClassifiedFragments, profile: &SampleProfile) -> Vec
 /// Per-fragment rates of one grid point, in `build_frd_vector` order. A segment-vector point
 /// scales enclosing and partial reads by their per-segment stutter fit.
 fn point_frag_rates(
-    (c, len_bp, seg): (u32, u32, Option<&[u32]>),
+    (c, len_bp, seg, joint): (u32, u32, Option<&[u32]>, bool),
     branch: &ActiveBranch,
     frags: &ClassifiedFragments,
     profile: &SampleProfile,
@@ -94,6 +98,30 @@ fn point_frag_rates(
     let p = &profile.short_model;
     let stutter = |o: u32, t: u32| stutter_weight(o, t, 0, profile.pcr, p);
     let b_idx = branch.branch_idx.unwrap_or(usize::MAX);
+    let units: Vec<u32> = branch
+        .unit_seqs
+        .iter()
+        .map(|u| u32::try_from(u.len()).unwrap_or(0))
+        .collect();
+    // A joint state splits the read's count stutter over its bp offset (`short_joint`).
+    let bp_fit = |e: &crate::genotype::fragment::EnclosingFrag| {
+        let Some((o, _)) = e
+            .branch_decomps
+            .get(b_idx)
+            .copied()
+            .flatten()
+            .filter(|_| joint)
+        else {
+            return 1.0;
+        };
+        let bp = i64::try_from(e.repeat_seq.len()).unwrap_or(i64::MAX);
+        bp_kernel(
+            i64::from(o) - i64::from(c),
+            bp - i64::from(len_bp),
+            &units,
+            p,
+        )
+    };
     let mut frag_rates = Vec::with_capacity(frags.local_count());
     for e in &frags.enclosing {
         // A voting read's stutter is the per-segment product: replace the total's, not add to it.
@@ -105,7 +133,8 @@ fn point_frag_rates(
             .and_then(|s| enclosing_factor(e, (b_idx, s), &stutter, p))
             .zip(e.branch_decomps.get(b_idx).copied().flatten())
             .map_or(1.0, |(k, d)| k / total(d).max(f64::MIN_POSITIVE));
-        frag_rates.push(enclosing_point_rate(e, (c, len_bp), branch, profile, l_ref_i) * f);
+        let rate = enclosing_point_rate(e, (c, len_bp), branch, profile, l_ref_i);
+        frag_rates.push(rate * f * bp_fit(e));
     }
     for s in &frags.spanning_pairs {
         frag_rates.push(spanning_point_rate(
@@ -128,8 +157,11 @@ fn point_frag_rates(
     frag_rates
 }
 
+/// `(branch index, count, length bp, segment vector)` of one grid point.
+type GridState = (usize, u32, u32, Option<Vec<u32>>);
+
 fn build_single_grid_point(
-    state: (usize, u32, u32, Option<Vec<u32>>),
+    (state, joint): (GridState, bool),
     branch: &ActiveBranch,
     frags: &ClassifiedFragments,
     profile: &SampleProfile,
@@ -138,7 +170,7 @@ fn build_single_grid_point(
     let (b_i, c, len_bp, segments) = state;
     let (bucket_masks, eta, l_ref_i) = irr_ctx;
     let frag_rates = point_frag_rates(
-        (c, len_bp, segments.as_deref()),
+        (c, len_bp, segments.as_deref(), joint),
         branch,
         frags,
         profile,
@@ -169,11 +201,38 @@ fn build_single_grid_point(
         frag_rates,
         motif_mu_irr,
         segments,
+        joint,
     }
 }
 
 /// `(total, segment vector, length bp)` states of an eligible branch, `None` for 1-D.
-type SegStates = Option<Vec<(u32, Vec<u32>, u32)>>;
+type SegStates = Option<Vec<SegState>>;
+type SegState = (u32, Vec<u32>, u32);
+/// `(count, segment vector, length bp)` of a grid point.
+type PointState = (u32, Option<Vec<u32>>, u32);
+
+/// A branch's `(count, segment vector, length bp)` states: its segment vectors, else the 1-D
+/// grid `totals` plus any joint `(count, bp)` states (`short_joint`; flag: the branch has them).
+fn branch_states(
+    branch: &ActiveBranch,
+    (totals, seg): (&[u32], Option<&[SegState]>),
+    frags: &ClassifiedFragments,
+    p: &ShortModelParams,
+) -> (Vec<PointState>, bool) {
+    if let Some(v) = seg {
+        let states = v.iter().map(|(c, s, len)| (*c, Some(s.clone()), *len));
+        return (states.collect(), false);
+    }
+    let one_d = |&c: &u32| branch.len_bp(c).map(|len| (c, None, len));
+    let mut states: Vec<_> = totals.iter().filter_map(one_d).collect();
+    let joint = joint_states(branch, frags, p);
+    for &(c, len) in &joint {
+        if !states.iter().any(|s| s.0 == c && s.2 == len) {
+            states.push((c, None, len));
+        }
+    }
+    (states, !joint.is_empty())
+}
 
 /// `seg_states`: per-branch segment-vector states replacing the 1-D totals (fine pass).
 fn build_model_tables(
@@ -195,22 +254,14 @@ fn build_model_tables(
     };
     let mut points = Vec::new();
     for (b_i, branch) in branches.iter().enumerate() {
-        let totals = &unit_sets[b_i];
-        let seg = seg_states.and_then(|t| t.get(b_i)).and_then(Option::as_ref);
-        let states: Vec<(u32, Option<Vec<u32>>, u32)> = seg.map_or_else(
-            || {
-                let one_d = |&c: &u32| branch.len_bp(c).map(|len| (c, None, len));
-                totals.iter().filter_map(one_d).collect()
-            },
-            |v| {
-                v.iter()
-                    .map(|(c, s, len)| (*c, Some(s.clone()), *len))
-                    .collect()
-            },
-        );
+        let seg = seg_states
+            .and_then(|t| t.get(b_i))
+            .and_then(Option::as_deref);
+        let p = &profile.short_model;
+        let (states, joint) = branch_states(branch, (&unit_sets[b_i], seg), frags, p);
         for (c, seg, len_bp) in states {
             points.push(build_single_grid_point(
-                (b_i, c, len_bp, seg),
+                ((b_i, c, len_bp, seg), joint),
                 branch,
                 frags,
                 profile,
@@ -281,10 +332,14 @@ fn solve_by_ploidy(ploidy: usize, tbl: &ModelTables, groups: &[usize]) -> Poster
             |i| {
                 let pt = &tbl.points[i];
                 let frac = tbl.params.gq_size_tolerance_frac;
+                let key = if pt.joint { pt.len_bp } else { 0 };
                 if f64::from(pt.len_bp) > tbl.read_len {
-                    f64_to_u32_clamped((frac * f64::from(pt.repcn)).floor())
+                    (
+                        f64_to_u32_clamped((frac * f64::from(pt.repcn)).floor()),
+                        key,
+                    )
                 } else {
-                    0
+                    (0, key)
                 }
             },
         ),
@@ -584,8 +639,9 @@ pub(crate) fn genotype_short_locus(
         let pt = &fine_tbl.points[g_idx];
         let branch = &branches[pt.branch_idx];
         let model = (&cn_prof.short_model, cn_prof.mean_read_len);
-        let reported = reported_repcn((&post, &fine_tbl), slot, (branch, partials), &ridge, model);
-        let mut allele = materialize_short_allele(locus, branch, reported, &frags, &mut scratch);
+        let (c, ci) = reported_repcn((&post, &fine_tbl), slot, (branch, partials), &ridge, model);
+        let w = (pt.joint && c == pt.repcn).then_some((pt.len_bp, model.0.joint_bp_merge));
+        let mut allele = materialize_short_allele(locus, branch, (c, ci, w), &frags, &mut scratch);
         let state = (pt.segments.as_deref(), pt.len_bp);
         write_state_allele(&mut allele, locus, branch, state);
         // A supra-read allele has no sequence; its class is known when the evidence is (#26).
