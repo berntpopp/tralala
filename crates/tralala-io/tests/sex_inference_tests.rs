@@ -143,3 +143,23 @@ fn sex_params_reach_index_count_inference() -> Result<(), IoError> {
     assert_eq!(counts.infer(&strict), (Karyotype::Xx, true));
     Ok(())
 }
+
+#[test]
+fn uneven_wgs_with_trisomy_21_still_infers_xy() -> Result<(), IoError> {
+    // Real WGS: chr22 (GC-rich) at 0.77x the mean, chr21 trisomic (1.5x) at 0.86x, so the
+    // densities span 1.29 / 0.77 = 1.68; a ratio cap below that would fall back to XX.
+    let male = genome(
+        |i, len| {
+            let d = len.div_euclid(100);
+            match i {
+                20 => (d * 129).div_euclid(100),
+                21 => (d * 77).div_euclid(100),
+                _ => d,
+            }
+        },
+        HG38_X.div_euclid(200),
+        HG38_Y.div_euclid(400),
+    );
+    assert_eq!(infer(&male)?, (Karyotype::Xy, false));
+    Ok(())
+}
