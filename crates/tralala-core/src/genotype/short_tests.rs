@@ -101,6 +101,7 @@ fn mixed_unit_partial_bound_is_in_bp() {
         branch_id: "b".to_owned(),
         segments: Vec::new(),
         far_llrs: Vec::new(),
+        closes_count: false,
         anchored_left: true,
     };
     let rate = |c: u32| {
