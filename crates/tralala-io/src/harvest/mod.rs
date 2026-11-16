@@ -423,7 +423,7 @@ fn harvest_indexed_bam<R: IndexedAlignments + Send>(
         (reader, open_sibling, max_readers),
         &loci,
         &mut locus_reads,
-        (sinks, max_rescue, window_bp),
+        (sinks, max_rescue, window_bp, gate.rescue_guard),
     )?;
 
     Ok(HarvestedDataset {
