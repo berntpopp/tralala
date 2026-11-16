@@ -783,3 +783,22 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
   - R54 median_min_map_mass 1.0;
   - R55 stutter_theta_pcr_free 2e-3.
 - The user will decide whether reseed-m becomes the set of record, using both tables.
+
+## 2026-11-17: realigner ON by default; WS-5M2/WS-3R started
+
+- b49ad23 merges ws-3p-realign-loss (OUTPUT-CHANGING). The flank realigner is now on by default (user decision, from R53: rw2k HG002 exact .864 → .878, CHM .894 → .903, false hets 131 → 121 and 77 → 64; expansion sets net +9; mosaic equal or better; gates hold).
+  - Loss fixes:
+    - substitution floor `mismatch_floor_ln` -4.6 (a sample-only interruption is no longer cheaper as −1 unit plus an insertion);
+    - band 3 → 6, with no move at the band edge or on a flat top;
+    - tract-end flank check (`edge_flank_rate` 0.25, `edge_flank_slack` 1), so a sample-only insertion of 8 bp or more blocks the move. Insertions of 1–4 bp can still slip through (ponytail note).
+  - r53loss slices vs plain on: HG002 losses fixed 7/13, gains kept 36/38; CHM 6/10 and 26/28; SCA12 2/2. Quick gates unchanged. `mode off` stays byte-identical to the pre-flip build.
+  - Two independent reviews; the flat-top tie bug and the hardcoded tolerance were fixed before merge.
+- 7f69dd1 merges WS-5L2. Guard η now uses a proportional IRR/plain split of dropped mates; keep_min_mates=50; the estimator counts the tile share plus a per-file BAM calibration; CRAM 60 B/record (measured 62.8). Default off, byte-identical.
+- fbb4b01 merges WS-5M. `irr_from_rescue` (default legacy) and `tralala sinks --all-motifs-up-to` (opt-in in gen-sinks.sh). Pure-pair allocation gives the whole motif pool to any locus with at least one anchored IRR against a 0.05 background (the non-locality bug).
+- HSat spike test: a synthetic AATGG locus in real HG002 context. Default calls hom 3991/3991 (20 kb) for every truth from 4/5 to 4/1000; EH gets 4/5 right. `irr_from_rescue=false` does not fix it and pushes the short allele from 4 to ~80. WS-5M2 (reference background + short-allele contamination + honest GQ) is running. TOP correctness bug.
+- Sim findings:
+  - Flank SNPs (snpA 1.5/kb, snpB 8/kb) are not what the realigner fixes; R53 = R52 on them.
+  - WS-3Q: only 2/14 snpB long-allele errors are caused by SNVs; the rest is drift from no spanning reads. The quality-scored terminal-anchor fallback stays unmerged (branch ws-3q-flank-snv), because it costs HG002 controls.
+  - The catalog-vs-pack gap (.739 vs .760, reseed-m) is 100 % on two-segment TRGT STRUC loci: FXS (CGG)n(AGG)n and FRDA (GAA)n(GAAGGA)n, long allele +1 second-segment unit. WS-3R is running.
+- Reseed-m (dup-marked) barely moves the numbers. R54 (median off) and R55 (stutter 2e-3) are within noise, so no change. Only R51pack passes reseed gate 1.
+- WS-5N confirmed on the cluster: the prep phase dropped from 21–37 s to about 2.8 s. R52/R53 HG002 run in about 180–189 s vs EH's 176–199 s on the same node.
