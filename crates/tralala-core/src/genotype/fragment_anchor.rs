@@ -19,8 +19,13 @@ const LONG_READ_PROJ_MARGIN_BP: usize = 1_500;
 /// Reads longer than this are searched in a projected window and may be reprobed far in a flank.
 const LONG_READ_MIN_BP: usize = 1_000;
 
-/// Locus, short-read model parameters and the locus's flank repeat memo.
-type AnchorCtx<'a> = (&'a LocusSpec, &'a ShortModelParams, &'a FlankRepeatMemo);
+/// Locus, params, memo, and the locus contig (`None` when unknown: positions alone are trusted).
+type AnchorCtx<'a> = (
+    &'a LocusSpec,
+    &'a ShortModelParams,
+    &'a FlankRepeatMemo,
+    Option<i32>,
+);
 
 /// `is_locus_repeat_substring` per static reference slice of one locus (#42), by `(row, k)`:
 /// right-flank prefix (row 0) / left-flank suffix (row 1) of length `k`, straddle probes (row 2);
@@ -38,7 +43,7 @@ impl Default for FlankRepeatMemo {
 }
 
 /// `is_locus_repeat_substring(slice)`, memoized in slot `(row, k)` when it exists.
-fn repeat_flag(slice: &[u8], (row, k): (usize, usize), (locus, p, memo): AnchorCtx<'_>) -> bool {
+fn repeat_flag(slice: &[u8], (row, k): (usize, usize), (locus, p, memo, _): AnchorCtx<'_>) -> bool {
     let compute = || is_locus_repeat_substring(slice, (locus, p));
     let cell = memo.0[row].get(k);
     cell.map_or_else(compute, |c| *c.get_or_init(compute))
@@ -73,7 +78,7 @@ fn short_terminal_anchor(
     seq: &[u8],
     flank: &[u8],
     read: &RawReadRecord,
-    (locus, p, memo): AnchorCtx<'_>,
+    (locus, p, memo, contig): AnchorCtx<'_>,
     is_left: bool,
 ) -> Option<(usize, usize)> {
     let max_k = flank.len().min(FLANK_PROBE_BP - 1).min(seq.len());
@@ -105,10 +110,11 @@ fn short_terminal_anchor(
         #[expect(clippy::integer_division, reason = "1 mismatch per 12 bp tolerance")]
         if mism <= k / 12
             && best.is_none_or(|b| mism < b.0)
-            && !repeat_flag(f_slice, (usize::from(is_left), k), (locus, p, memo))
+            && !repeat_flag(f_slice, (usize::from(is_left), k), (locus, p, memo, contig))
         {
             let k_i64 = i64::try_from(k).unwrap_or(0);
             let coord_ok = !read.is_unmapped()
+                && contig.is_none_or(|c| read.ref_id == c)
                 && if is_left {
                     read.pos0 >= 0
                         && (read.pos0 - (i64::try_from(locus.start0).unwrap_or(0) - k_i64)).abs()
@@ -204,8 +210,12 @@ fn junction_fits_shifted(seq: &[u8], probe: &[u8], pos: usize, is_left: bool) ->
 
 type AnchorState = (Option<usize>, Option<usize>, usize, usize);
 
-fn left_coord_agrees_30bp(le: usize, read: &RawReadRecord, locus_start0: u64) -> bool {
-    if read.is_unmapped() || read.pos0 < 0 {
+fn left_coord_agrees_30bp(
+    le: usize,
+    read: &RawReadRecord,
+    (locus_start0, contig): (u64, Option<i32>),
+) -> bool {
+    if read.is_unmapped() || read.pos0 < 0 || contig.is_some_and(|c| read.ref_id != c) {
         return false;
     }
     let exp_pos0 = i64::try_from(locus_start0).unwrap_or(0) - i64::try_from(le).unwrap_or(0);
@@ -216,9 +226,9 @@ fn right_coord_agrees_30bp(
     seq_len: usize,
     rs: usize,
     read: &RawReadRecord,
-    locus_end0: u64,
+    (locus_end0, contig): (u64, Option<i32>),
 ) -> bool {
-    if read.is_unmapped() || read.end0 <= 0 {
+    if read.is_unmapped() || read.end0 <= 0 || contig.is_some_and(|c| read.ref_id != c) {
         return false;
     }
     let r_tail = i64::try_from(seq_len.saturating_sub(rs)).unwrap_or(0);
@@ -244,7 +254,7 @@ fn rescue_both_unanchored_20bp(
     seq: &[u8],
     probes: (&[u8], &[u8]),
     read: &RawReadRecord,
-    (locus, p, memo): AnchorCtx<'_>,
+    (locus, p, memo, contig): AnchorCtx<'_>,
 ) -> AnchorState {
     let (lp20, rp20) = probes;
     let b_err = boundary_probe_max_err(read, p);
@@ -254,10 +264,10 @@ fn rescue_both_unanchored_20bp(
 
     let l_hit = locate_flank_anchors(l_win, lp20, &[], b_err)
         .left
-        .filter(|_| !repeat_flag(lp20, (1, lp20.len()), (locus, p, memo)));
+        .filter(|_| !repeat_flag(lp20, (1, lp20.len()), (locus, p, memo, contig)));
     let r_hit = locate_flank_anchors(r_win, &[], rp20, b_err)
         .right
-        .filter(|_| !repeat_flag(rp20, (0, rp20.len()), (locus, p, memo)));
+        .filter(|_| !repeat_flag(rp20, (0, rp20.len()), (locus, p, memo, contig)));
     if let (Some(lh), Some(rh)) = (l_hit, r_hit) {
         let le = lh.end_exclusive();
         let rs = r_off + rh.start_pos;
@@ -274,7 +284,7 @@ fn rescue_both_unanchored_20bp(
     let mut state: AnchorState = (None, None, 0, 0);
     if let Some(lh) = l_hit {
         let le = lh.end_exclusive();
-        if left_coord_agrees_30bp(le, read, locus.start0) || is_non_periodic_flank(lp20) {
+        if left_coord_agrees_30bp(le, read, (locus.start0, contig)) || is_non_periodic_flank(lp20) {
             state.0 = Some(le);
             state.2 = lh.end_exclusive() - lh.start_pos;
         }
@@ -283,7 +293,7 @@ fn rescue_both_unanchored_20bp(
         let rs = r_off + rh.start_pos;
         let ok_pair = state.0.is_some_and(|le| le <= rs);
         if ok_pair
-            || right_coord_agrees_30bp(seq.len(), rs, read, locus.end)
+            || right_coord_agrees_30bp(seq.len(), rs, read, (locus.end, contig))
             || is_non_periodic_flank(rp20)
         {
             state.1 = Some(rs);
@@ -298,7 +308,7 @@ fn rescue_boundary_20bp(
     state: AnchorState,
     flanks: (&[u8], &[u8]),
     read: &RawReadRecord,
-    (locus, p, memo): AnchorCtx<'_>,
+    (locus, p, memo, contig): AnchorCtx<'_>,
 ) -> AnchorState {
     let (mut l_end, mut r_start, mut l_bp, mut r_bp) = state;
     let (left_flank, right_flank) = flanks;
@@ -311,7 +321,7 @@ fn rescue_boundary_20bp(
             let lim = rs_abs.min(BOUNDARY_SEARCH_BP).min(seq.len());
             let hit = locate_flank_anchors(&seq[..lim], lp20, &[], b_err);
             if let (Some(le), Some(lh)) = (hit.left_end, hit.left)
-                && !repeat_flag(lp20, (1, lp20.len()), (locus, p, memo))
+                && !repeat_flag(lp20, (1, lp20.len()), (locus, p, memo, contig))
             {
                 l_end = Some(le);
                 l_bp = lh.end_exclusive() - lh.start_pos;
@@ -321,14 +331,14 @@ fn rescue_boundary_20bp(
             let r_off = seq.len().saturating_sub(BOUNDARY_SEARCH_BP).max(le_abs);
             let hit = locate_flank_anchors(&seq[r_off..], &[], rp20, b_err);
             if let (Some(rs_rel), Some(rh)) = (hit.right_start, hit.right)
-                && !repeat_flag(rp20, (0, rp20.len()), (locus, p, memo))
+                && !repeat_flag(rp20, (0, rp20.len()), (locus, p, memo, contig))
             {
                 r_start = Some(r_off + rs_rel);
                 r_bp = rh.end_exclusive() - rh.start_pos;
             }
         }
         (None, None) => {
-            return rescue_both_unanchored_20bp(seq, (lp20, rp20), read, (locus, p, memo));
+            return rescue_both_unanchored_20bp(seq, (lp20, rp20), read, (locus, p, memo, contig));
         }
         _ => {}
     }
@@ -339,7 +349,7 @@ fn rescue_straddling_terminal(
     seq: &[u8],
     state: AnchorState,
     read: &RawReadRecord,
-    (locus, p, memo): AnchorCtx<'_>,
+    (locus, p, memo, contig): AnchorCtx<'_>,
     ref_ctx: &LocusRefContext,
 ) -> AnchorState {
     let (mut l_end, mut r_start, mut l_bp, mut r_bp) = state;
@@ -364,7 +374,7 @@ fn rescue_straddling_terminal(
             && seq.len().saturating_sub(r_off + rh.end_exclusive()) <= 8
         {
             let interior = &ref_rep[..ref_rep.len() - STRADDLE_REP_BP];
-            if !repeat_flag(&probe, (2, 0), (locus, p, memo))
+            if !repeat_flag(&probe, (2, 0), (locus, p, memo, contig))
                 && locate_flank_anchors(interior, &[], &probe, 0.25)
                     .right
                     .is_none()
@@ -387,7 +397,7 @@ fn rescue_straddling_terminal(
             && lh.start_pos <= 8
         {
             let interior = &ref_rep[STRADDLE_REP_BP..];
-            if !repeat_flag(&probe, (2, 1), (locus, p, memo))
+            if !repeat_flag(&probe, (2, 1), (locus, p, memo, contig))
                 && locate_flank_anchors(interior, &probe, &[], 0.25)
                     .left
                     .is_none()
@@ -484,7 +494,7 @@ fn anchor_single_orientation(
     ctx: AnchorCtx<'_>,
     ref_ctx: &LocusRefContext,
 ) -> AnchorState {
-    let (locus, p, _) = ctx;
+    let (locus, p, _, _) = ctx;
     let (left_flank, right_flank) = ref_ctx.flanks(locus);
     let lp = &left_flank[left_flank.len().saturating_sub(FLANK_PROBE_BP)..];
     let rp = &right_flank[..right_flank.len().min(FLANK_PROBE_BP)];
@@ -564,7 +574,7 @@ pub(crate) fn locate_read_anchors(
     ref_ctx: &LocusRefContext,
     p: &ShortModelParams,
 ) -> ReadAnchorHit {
-    locate_read_anchors_memo(read, ref_ctx, (locus, p, &FlankRepeatMemo::default()))
+    locate_read_anchors_memo(read, ref_ctx, (locus, p, &FlankRepeatMemo::default(), None))
 }
 
 /// Re-anchors `read` (see `locate_read_anchors`) reusing `memo`, which must only ever see this `(locus, ref_ctx, p)`.

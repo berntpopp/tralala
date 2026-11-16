@@ -266,6 +266,14 @@ pub(super) struct ClassifyEnv<'a> {
 }
 
 impl ClassifyEnv<'_> {
+    fn anchor(&self, read: &RawReadRecord) -> ReadAnchorHit {
+        locate_read_anchors_memo(
+            read,
+            self.ref_ctx,
+            (self.locus, &self.p, &self.memo, self.contig),
+        )
+    }
+
     fn irr_purity(&self, s: &[u8]) -> Option<(Vec<u8>, f64)> {
         best_irr_motif_purity_with_kmers(
             s,
@@ -282,7 +290,7 @@ fn classify_single_record(
     scratch: &mut DecompScratch,
     sink: &mut ClassifySink,
 ) {
-    let hit = locate_read_anchors_memo(read, env.ref_ctx, (env.locus, &env.p, &env.memo));
+    let hit = env.anchor(read);
     if let (Some(le), Some(rs)) = (hit.left_end, hit.right_start)
         && le <= rs
     {
@@ -346,7 +354,7 @@ fn try_merged_pair(
         },
         ..RawReadRecord::default()
     };
-    let hit = locate_read_anchors_memo(&syn, env.ref_ctx, (env.locus, &env.p, &env.memo));
+    let hit = env.anchor(&syn);
     let (ov_in_plus_beg, ov_in_plus_end) = if hit.seq_plus == syn.seq {
         (ov_beg, ov_end)
     } else {
@@ -466,8 +474,8 @@ fn classify_pair_records(
     if try_merged_pair(pair, env, scratch, sink) {
         return;
     }
-    let h1 = locate_read_anchors_memo(r1, env.ref_ctx, (env.locus, &env.p, &env.memo));
-    let h2 = locate_read_anchors_memo(r2, env.ref_ctx, (env.locus, &env.p, &env.memo));
+    let h1 = env.anchor(r1);
+    let h2 = env.anchor(r2);
     let outer_span = outer_pair_ref_span(r1, r2);
     let mapq = if r1.is_unmapped() && r2.is_unmapped() {
         env.p.unmapped_mapq
@@ -646,7 +654,7 @@ mod tests {
     use super::{ClassifyEnv, left_side_anchor, right_side_anchor};
     use crate::catalog::parse_trgt_catalog;
     use crate::genotype::edge_chance::EdgeChance;
-    use crate::genotype::fragment_anchor::{FlankRepeatMemo, ReadAnchorHit};
+    use crate::genotype::fragment_anchor::FlankRepeatMemo;
     use crate::genotype::params::ShortModelParams;
     use crate::genotype::types::{LocusRefContext, RawReadRecord};
 
@@ -669,14 +677,7 @@ mod tests {
             edge: EdgeChance::new(&locus, &ref_ctx, &p),
             contig,
         };
-        let hit = ReadAnchorHit {
-            seq_plus: Vec::new(),
-            qual_plus: Vec::new(),
-            left_end: None,
-            right_start: None,
-            left_anchor_bp: 0,
-            right_anchor_bp: 0,
-        };
+        let hit = env(None).anchor(&RawReadRecord::default());
         let mate = |ref_id, pos0, flag| RawReadRecord {
             ref_id,
             pos0,

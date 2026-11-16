@@ -91,14 +91,18 @@ fn extract_long_observations(
     let mut spanning = Vec::new();
     let mut censored = Vec::new();
     let memo = FlankRepeatMemo::default();
+    let contig = super::background::locus_contig(job.reads, job.locus);
 
     for (r_idx, r) in job.reads.iter().enumerate() {
         if !SampleProfile::should_retain_read(r, profile.assay) || r.is_supplementary() {
             continue;
         }
 
-        let hit =
-            locate_read_anchors_memo(r, job.ref_ctx, (job.locus, &profile.short_model, &memo));
+        let hit = locate_read_anchors_memo(
+            r,
+            job.ref_ctx,
+            (job.locus, &profile.short_model, &memo, contig),
+        );
         if let (Some(le), Some(rs)) = (hit.left_end, hit.right_start)
             && le <= rs
         {
