@@ -3,6 +3,7 @@
 use super::*;
 use crate::genotype::fragment_anchor::locate_read_anchors;
 use crate::genotype::params::ShortModelParams;
+use crate::genotype::types::AssayMode;
 
 #[test]
 fn stride_keep_retains_exactly_cap_deterministically() {
@@ -401,4 +402,98 @@ fn gross_outliers_do_not_make_a_germline_cluster_somatic() {
     // A broad mosaic keeps its spread: 1500..=1800 in steps of 20.
     let broad: Vec<u32> = (0..16).map(|i| 1_500 + 20 * i).collect();
     assert!(estimate_somatic_sd(&broad, (TechMode::Ont, p)) > 2.8);
+}
+
+fn unit_obs(units: &[u32]) -> Vec<SpanningLongObs> {
+    let dec = |u: u32| crate::automaton::DecompositionResult {
+        branch_idx: 0,
+        branch_id: "default".to_owned(),
+        repcn: u,
+        allele_bp: u * 3,
+        segment_counts: Vec::new(),
+        motif_counts: vec![u],
+        unit_chain: Vec::new(),
+        purity: 1.0,
+        ln_likelihood: 0.0,
+        detected_variants: Vec::new(),
+    };
+    let obs = |(read_idx, &u): (usize, &u32)| SpanningLongObs {
+        read_idx,
+        repeat_seq: Vec::new(),
+        repeat_qual: Vec::new(),
+        decomp: dec(u),
+        unit_spans: Vec::new(),
+        hp: None,
+        cpg_meth: None,
+        snv_calls: Vec::new(),
+    };
+    units.iter().enumerate().map(obs).collect()
+}
+
+/// Phases HiFi amplicon reads of a `(CGG)n` locus; `Some((short, long))` cluster sizes.
+fn amplicon_split(units: &[u32]) -> Result<Option<(usize, usize)>, String> {
+    let locus =
+        crate::catalog::parse_trgt_catalog("chr1\t3000\t3018\tID=T;MOTIFS=CGG;STRUC=(CGG)n\n")
+            .map_err(|e| e.to_string())?
+            .remove(0);
+    let obs = unit_obs(units);
+    let mode = (TechMode::HiFi, AssayMode::Amplicon);
+    let phase = phase_diploid_spanning(&obs, &locus, crate::catalog::Karyotype::Xx, mode);
+    let p = ShortModelParams::default();
+    Ok(
+        supported_split(&obs, &phase, (mode.0, mode.1, &p)).map(|(a, b)| {
+            let (lo, hi) = if a[0].decomp.repcn < b[0].decomp.repcn {
+                (a, b)
+            } else {
+                (b, a)
+            };
+            (lo.len(), hi.len())
+        }),
+    )
+}
+
+#[test]
+fn amplicon_minority_long_allele_forms_an_allele() -> Result<(), String> {
+    // PCR length bias: 17 of 499 reads (3.4 %) span the 1200-unit allele; the soft 0.05/0.95 EM
+    // starts let the 482 short reads own the minority's weighted median and it collapsed (6/6).
+    let units = [
+        [5; 2].as_slice(),
+        &[6; 476],
+        &[7; 4],
+        &[1199; 5],
+        &[1200; 2],
+        &[1201; 10],
+    ]
+    .concat();
+    assert_eq!(amplicon_split(&units)?, Some((482, 17)));
+    // Four clean reads of a distinct allele are enough on an amplicon (FXN x1.6 2666/2668).
+    let units = [
+        [8; 7].as_slice(),
+        &[9; 479],
+        &[10; 7],
+        &[2666; 2],
+        &[2668; 2],
+    ]
+    .concat();
+    assert_eq!(amplicon_split(&units)?, Some((493, 4)));
+    Ok(())
+}
+
+#[test]
+fn amplicon_stutter_and_chimera_tails_stay_homozygous() -> Result<(), String> {
+    // Stutter around 20 units plus a +2/+3 tail and 12 PCR chimeras of scattered lengths.
+    let chimeras: Vec<u32> = (1..=12).map(|i| 20 + 85 * i).collect();
+    let stutter = [
+        [18; 4].as_slice(),
+        &[19; 40],
+        &[20; 400],
+        &[21; 40],
+        &[22; 12],
+        &[23; 5],
+    ];
+    let units = [stutter.concat(), chimeras.clone()].concat();
+    assert_eq!(amplicon_split(&units)?, None);
+    let units = [[20; 480].as_slice(), &chimeras].concat();
+    assert_eq!(amplicon_split(&units)?, None);
+    Ok(())
 }
