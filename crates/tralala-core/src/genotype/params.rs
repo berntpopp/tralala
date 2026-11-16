@@ -514,8 +514,9 @@ impl ShortModelParams {
 
     /// Mosaic knobs (`short_mosaic`): a positive share step below one, non-negative gains, and
     /// a read gate that needs reads.
-    fn mosaic_rules(&self) -> [(&'static str, bool); 5] {
+    fn mosaic_rules(&self) -> [(&'static str, bool); 6] {
         [
+            ("mosaic_min_gap_units >= 1", self.mosaic_min_gap_units >= 1),
             (
                 "0 < mosaic_frac_step <= mosaic_max_frac < 1",
                 self.mosaic_frac_step > 0.0
