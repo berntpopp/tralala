@@ -61,11 +61,34 @@ pub(in crate::genotype) fn try_flanking_partial(
     scratch: &mut DecompScratch,
 ) -> Option<FlankingPartialFrag> {
     let (beg, end) = partial_repeat_bounds(read, hit, (env.locus, env.p.partial_trim_max_bp))?;
-    let left = hit.left_end.is_some();
+    partial_cut(
+        hit,
+        (beg, end),
+        (hit.left_end.is_some(), mapq),
+        env,
+        scratch,
+    )
+}
+
+/// [`partial_from_tail`] of `seq_plus[beg..end]` after its chance-level far end is cut.
+fn partial_cut(
+    hit: &ReadAnchorHit,
+    (beg, end): (usize, usize),
+    (left, mapq): (bool, u8),
+    env: &ClassifyEnv<'_>,
+    scratch: &mut DecompScratch,
+) -> Option<FlankingPartialFrag> {
     let k = env
         .edge
         .cut_bp(&hit.seq_plus[beg..end], usize::from(left), &env.p);
-    let k = if k > 0 && far_flank_explains(hit, (beg, end), (left, k), env, scratch) {
+    let k = if k > 0
+        && far_flank_explains(
+            hit,
+            (beg, end),
+            (left, k, env.p.edge_chance_min_llr),
+            env,
+            scratch,
+        ) {
         0
     } else {
         k
@@ -74,12 +97,12 @@ pub(in crate::genotype) fn try_flanking_partial(
     partial_from_tail(hit, cut, (left, k, mapq), env, scratch)
 }
 
-/// Whether the far flank explains a tail's `k` chance-level far bases (to a unit): they then
-/// stay for its placement model instead of being cut.
+/// Whether the far flank explains a tail's `k` far bases (to a unit) by `min_llr`: cut
+/// chance-level bases then stay for its placement model, a short end piece stays an anchor.
 fn far_flank_explains(
     hit: &ReadAnchorHit,
     (beg, end): (usize, usize),
-    (left, k): (bool, usize),
+    (left, k, min_llr): (bool, usize, f64),
     env: &ClassifyEnv<'_>,
     scratch: &mut DecompScratch,
 ) -> bool {
@@ -92,7 +115,7 @@ fn far_flank_explains(
     let raw = partial_far_llrs(full, (left, purity), env);
     let unit = env.locus.primary_motif_len as usize;
     let flank = raw.get(k.saturating_sub(unit)..).unwrap_or(&[]);
-    flank.iter().any(|&x| x >= env.p.edge_chance_min_llr)
+    flank.iter().any(|&x| x >= min_llr)
 }
 
 /// Flanking partial of `hit.seq_plus[beg..end]`, whose `k` chance-level far bases were cut: the
@@ -158,6 +181,30 @@ pub(super) fn push_enclosing(
     env: &ClassifyEnv<'_>,
     scratch: &mut DecompScratch,
 ) {
+    // A flank piece shorter than `min_anchor_bp` at the read end is an anchor only if its bases
+    // read as that flank by `short_anchor_min_llr` (WS-2B weak anchor); a 5 bp chance match in a
+    // Q2 tail is no repeat end, and the read is a partial whose far flank is weighed instead.
+    let n = hit.seq_plus.len();
+    let short = |bp: usize| bp < env.p.min_anchor_bp;
+    let (short_l, short_r) = (short(le), short(n - rs));
+    if short_l != short_r {
+        let (bounds, k) = if short_r {
+            ((le, n), n - rs)
+        } else {
+            ((0, rs), le)
+        };
+        if !far_flank_explains(
+            hit,
+            bounds,
+            (short_r, k, env.p.short_anchor_min_llr),
+            env,
+            scratch,
+        ) {
+            let fp = partial_cut(hit, bounds, (short_r, mapq), env, scratch);
+            sink.frags.flanking_partials.extend(fp);
+            return;
+        }
+    }
     let rep = &hit.seq_plus[le..rs];
     let (kl, kr) = (
         env.edge.cut_bp(rep, 0, &env.p),
@@ -226,5 +273,64 @@ mod tests {
             ("junk", b"m4"),
         ];
         assert_eq!(recurring(&keys, 2), [true, true, false, false, false]);
+    }
+
+    /// Enclosing and partial counts of one 150 bp read ending in the right flank's first 5 bases
+    /// after `junk` (its last 30 bases at `tail_q`) on a `(GCR)10` locus.
+    fn classes(junk: &[u8], tail_q: u8) -> Option<(usize, usize)> {
+        use crate::automaton::DecompScratch;
+        use crate::catalog::parse_trgt_catalog;
+        use crate::genotype::calibrate::SampleProfile;
+        use crate::genotype::fragment::reconcile_and_classify_short;
+        use crate::genotype::types::{GenotypeConfig, LocusRefContext, RawReadRecord};
+        use crate::rng::RngStream;
+        let bed = "chr14\t200\t230\tID=O;MOTIFS=GCR;STRUC=(GCR)n\n";
+        let locus = parse_trgt_catalog(bed).ok()?.remove(0);
+        let mut rng = RngStream::new(5, "WS2K_SHORT_ANCHOR");
+        let mut rnd = |n: usize| -> Vec<u8> {
+            (0..n)
+                .map(|_| b"ACGT"[usize::try_from(rng.below(4)).unwrap_or(0)])
+                .collect()
+        };
+        let (left, right) = (rnd(200), rnd(200));
+        let window = [&left[..], &b"GCG".repeat(10), &right].concat();
+        let ref_ctx = LocusRefContext::from_window(&locus, 0, &window).ok()?;
+        let lead = 150 - 30 - junk.len() - 5;
+        let seq = [&left[200 - lead..], &b"GCG".repeat(10), junk, &right[..5]].concat();
+        let mut qual = vec![37; 120];
+        qual.resize(150, tail_q);
+        let read = RawReadRecord {
+            qname: b"r".to_vec(),
+            seq,
+            qual,
+            pos0: i64::try_from(200 - lead).ok()?,
+            end0: 350,
+            mapq: 60,
+            cigar_ops: vec![150 << 4],
+            ..RawReadRecord::default()
+        };
+        let cfg = GenotypeConfig::default();
+        let prof = SampleProfile::calibrate(&[], &locus, &ref_ctx, 2, &cfg);
+        let reads = [read];
+        let f = reconcile_and_classify_short(
+            &reads,
+            &locus,
+            &ref_ctx,
+            &prof,
+            &mut DecompScratch::default(),
+        );
+        Some((f.enclosing.len(), f.flanking_partials.len()))
+    }
+
+    /// OPMD prime3 harsh: a 5 bp flank match at the end of a Q3 tail is no anchor, the read only
+    /// bounds the allele from below; the same 5 bases at Q37 still anchor it.
+    #[test]
+    fn weak_short_anchor_makes_a_partial() {
+        assert_eq!(classes(b"", 37), Some((1, 0)), "clean 5 bp anchor");
+        assert_eq!(
+            classes(b"CATCGCCC", 3),
+            Some((0, 1)),
+            "Q3 junk and 5 bp match"
+        );
     }
 }

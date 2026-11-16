@@ -320,6 +320,11 @@ pub struct ShortModelParams {
     /// Flank-side bases of a cut compared across reads (`8`): an insertion's outer bases next to
     /// the flank are the same in every read, junk's are not.
     pub edge_insert_key_bp: usize,
+    /// Far-flank log-likelihood ratio a flank piece shorter than `min_anchor_bp` at a read end
+    /// needs to anchor an enclosing read (`6.9`, 1000:1 flank over repeat, by its bases); weaker
+    /// pieces (a 5 bp chance match in a Q2 tail, OPMD prime3 harsh 3.8) make the read a partial
+    /// whose far flank is weighed, while clean 5 bp HTT anchors (10.1) stay.
+    pub short_anchor_min_llr: f64,
     /// Longest indel a partial's far-flank overhang may carry against the flank (`15`, five
     /// trinucleotide units; one indel per overhang): flanking microsatellites stutter, and a
     /// gap-free comparison made a read with a 12 bp `(CAC)n` deletion fit a 3-unit-shorter
