@@ -97,29 +97,66 @@ pub(super) fn grid_count(f: &EnclosingFrag, obs_c: u32, branch: &ActiveBranch) -
     u32::try_from(i64::from(obs_c) + shift).unwrap_or(obs_c)
 }
 
+/// `far`: a [`spanning_far_weight`] factor, which replaces the unit bound's.
 pub(super) fn spanning_point_rate(
     f: &SpanningPairFrag,
-    len_bp: u32,
-    unit_bp: u32,
+    (len_bp, unit_bp, far): (u32, u32, Option<f64>),
     profile: &SampleProfile,
     locus_ref_bp: i64,
 ) -> f64 {
     let implied_x = f.obs_ref_span + i64::from(len_bp) - locus_ref_bp;
     // min_repeat_bp counts whole units seen in one read: a lower bound up to read-end errors
     // that mimic the repeat (OPDM1 +1 unit), so a few missing units cost a step factor, then the floor.
-    let p = &profile.short_model;
+    let floor =
+        far.unwrap_or_else(|| spanning_unit_floor(f, len_bp, unit_bp, &profile.short_model));
+    floor * profile.rho * profile.insert_prob(implied_x)
+}
+
+/// Factor of an allele `len_bp` below a spanning pair's whole-unit bound: a few missing units
+/// cost a step factor, then the floor.
+fn spanning_unit_floor(
+    f: &SpanningPairFrag,
+    len_bp: u32,
+    unit_bp: u32,
+    p: &ShortModelParams,
+) -> f64 {
     let short_units = f
         .min_repeat_bp
         .saturating_sub(len_bp)
         .div_ceil(unit_bp.max(1));
-    let floor = if short_units == 0 {
+    if short_units == 0 {
         1.0
     } else if short_units <= p.spanning_step_units {
         p.spanning_step_factor
     } else {
         p.short_floor_eps
+    }
+}
+
+/// Far-flank factor of a spanning pair at an allele of `len_bp`, replacing its unit bound: a
+/// repeat-side tail that reads into the far flank (peak ratio `M >= spanning_far_min_llr`)
+/// places the repeat end like an enclosing read. An allele then weighs `exp(far[b] - M)`, its
+/// `b` overhanging bases' ratio against the peak (`0` for an allele holding the whole tail),
+/// floored at `short_floor_eps` so one stutter read never vetoes harder than the unit bound
+/// (TCF4 v3 `(GAG)n|(CAG)39`: 25/41 called; only the unit bound saw it). Peaks: TCF4 +14.6 and
+/// +22.1, AFF3 `CAG|(CCG)38` +5.7; a harsh-error TCF4 read one unit off +4.9 stays below 5.0.
+/// One read-end base reading the flank alone scores 5-5.7: 5.0 is only just above that range.
+/// `None`: no qualifying tail, the unit bound applies.
+pub(super) fn spanning_far_weight(
+    f: &SpanningPairFrag,
+    len_bp: u32,
+    branch: &ActiveBranch,
+    p: &ShortModelParams,
+) -> Option<f64> {
+    let (tail_bp, far, peak) = f
+        .far_tail
+        .as_ref()
+        .filter(|t| t.2 >= p.spanning_far_min_llr && far_tails_weighed(branch))?;
+    let x = match tail_bp.checked_sub(len_bp) {
+        None | Some(0) => 0.0,
+        Some(b) => far.get(b as usize).copied().unwrap_or(f64::NEG_INFINITY),
     };
-    floor * profile.rho * profile.insert_prob(implied_x)
+    Some((x - peak).exp().max(p.short_floor_eps))
 }
 
 pub(super) fn flanking_partial_point_rate(

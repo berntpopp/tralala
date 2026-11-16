@@ -1,7 +1,9 @@
 //! Spanning-pair repeat bound: whole repeat units in the repeat-side read.
 
 use crate::automaton::DecompScratch;
-use crate::genotype::fragment::{ClassifyEnv, FlankingPartialFrag, try_flanking_partial};
+use crate::genotype::fragment::{
+    ClassifyEnv, FlankingPartialFrag, SpanningPairFrag, try_flanking_partial,
+};
 use crate::genotype::fragment_anchor::ReadAnchorHit;
 use crate::genotype::types::RawReadRecord;
 
@@ -9,25 +11,39 @@ use crate::genotype::types::RawReadRecord;
 /// overhang, capped by the overhang. Flank-like bases at either end and read errors would pass
 /// a raw-overhang bound (FMR1 `CG|CGG..` 2 bp, OPDM1 6 bp); units do not. Mixed unit lengths
 /// (DM2 CAGG/CA) and undecomposable tails keep the raw overhang less a slack (6 bp default).
+/// Sets `sp.min_repeat_bp` to it, and `sp.far_tail` to the bounding tail's far-flank ratios
+/// with their peak past its end (index 0 is the tail itself).
 pub(super) fn spanning_repeat_bound(
-    raw_bp: u32,
+    sp: &mut SpanningPairFrag,
     (r1, r2): (&RawReadRecord, &RawReadRecord),
     (h1, h2): (&ReadAnchorHit, &ReadAnchorHit),
     env: &ClassifyEnv<'_>,
     scratch: &mut DecompScratch,
-) -> u32 {
+) {
+    let raw_bp = sp.min_repeat_bp;
     let motifs = &env.locus.motifs_ref_oriented;
     let unit = env.locus.primary_motif_len;
     let loose = raw_bp.saturating_sub(env.p.spanning_mixed_unit_slack_bp);
     if motifs.iter().any(|m| m.len() != unit as usize) {
-        return loose;
+        sp.min_repeat_bp = loose;
+        return;
     }
     let bound = [(r1, h1), (r2, h2)]
         .into_iter()
         .filter_map(|(r, h)| try_flanking_partial(r, h, 0, env, scratch))
-        .map(|p| partial_repeat_bp(&p, unit, env.p.spanning_far_trim_min_llr))
-        .max();
-    bound.map_or(loose, |b| raw_bp.min(b))
+        .map(|p| {
+            let bp = partial_repeat_bp(&p, unit, env.p.spanning_far_trim_min_llr);
+            let peak = p
+                .far_llrs
+                .iter()
+                .skip(1)
+                .copied()
+                .fold(f64::NEG_INFINITY, f64::max);
+            (bp, (p.overhang_bp, p.far_llrs, peak))
+        })
+        .max_by_key(|b| b.0);
+    (sp.min_repeat_bp, sp.far_tail) =
+        bound.map_or((loose, None), |(b, tail)| (raw_bp.min(b), Some(tail)));
 }
 
 /// A partial's whole units in bp, less the far bases its far flank explains best, by more than
