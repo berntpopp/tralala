@@ -79,6 +79,18 @@ fn ref_offset_skips_branches_with_fixed_segments() {
     assert_eq!(calibrated(pack, 0, 123).bp_offset, 0);
 }
 
+/// A VNTR-length unit (MUC1's 60 bp) is above `ref_offset_max_unit_bp` and keeps its grid.
+#[test]
+fn ref_offset_skips_vntr_length_units() {
+    let p = ShortModelParams::default();
+    let frags = ClassifiedFragments::default();
+    let unit = [b"CCTCATGGTGGTGGCTGGGGGCAG".as_slice(); 3].concat();
+    let mut b = branch(&unit[..60]);
+    let motif = String::from_utf8_lossy(&unit[..60]).into_owned();
+    calibrate_branch_offset(&mut b, (0, false), (&locus(1243, &motif), &frags, &p));
+    assert_eq!(b.bp_offset, 0);
+}
+
 /// Only the reference branch inherits the reference's part unit: neither a later branch nor
 /// one whose unit differs from the primary motif is shifted.
 #[test]
