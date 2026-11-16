@@ -3,10 +3,13 @@
 use crate::catalog::{ClassBranch, CompiledSegment, LocusSpec};
 use crate::num::{u32_to_f64, usize_to_f64};
 use crate::seq::{
-    base_to_2bit, canonical_motif, for_each_canonical_kmer, normalize_base, revcomp_bytes,
+    base_to_2bit, canonical_motif, complement_base, for_each_canonical_kmer, normalize_base,
+    revcomp_bytes,
 };
 
 const UNIT_KMER_K: usize = 12;
+/// Motif periods up to this count residues on the stack in `single_phase_purity`.
+const STACK_PERIOD: usize = 16;
 const MAX_SHORT_TUPLE_EXPANSIONS: usize = 2_048;
 const NOVEL_SWITCH_CANDIDATES: &[&[u8]] =
     &[b"AAGGG", b"ACAGG", b"AAAGG", b"AAAAG", b"TTTCA", b"CCCTCT"];
@@ -294,24 +297,45 @@ fn single_phase_purity(seq: &[u8], motif: &[u8]) -> f64 {
         b'T' => 3,
         _ => 4,
     };
-    let mut cnt = vec![[0_u32; 5]; p];
+    // Hot (every read x motif): short motifs count on the stack, no per-call allocation.
+    let mut stack = [[0_u32; 5]; STACK_PERIOD];
+    let mut heap = Vec::new();
+    let cnt: &mut [[u32; 5]] = if p <= STACK_PERIOD {
+        &mut stack[..p]
+    } else {
+        heap.resize(p, [0_u32; 5]);
+        &mut heap
+    };
     let mut valid_cnt = 0_u32;
-    for (i, &b) in seq.iter().enumerate() {
+    let mut r = 0;
+    for &b in seq {
         let nb = normalize_base(b);
         valid_cnt += u32::from(nb != b'N');
-        cnt[i % p][class(nb)] += 1;
+        cnt[r][class(nb)] += 1;
+        r = if r + 1 == p { 0 } else { r + 1 };
     }
     if valid_cnt < 24 {
         return 0.0;
     }
-    let rc = revcomp_bytes(motif);
+    // A motif byte outside A/C/G/T/N never equals a normalized base; the reverse complement
+    // (`revcomp_bytes`) only holds A/C/G/T/N.
+    let fwd = |j: usize| {
+        let c = motif[j];
+        matches!(c, b'A' | b'C' | b'G' | b'T' | b'N').then(|| class(c))
+    };
+    let rev = |j: usize| Some(class(complement_base(motif[p - 1 - j])));
+    let (mut cls_stack, mut cls_heap) = ([None; STACK_PERIOD], Vec::new());
+    let cls: &mut [Option<usize>] = if p <= STACK_PERIOD {
+        &mut cls_stack[..p]
+    } else {
+        cls_heap.resize(p, None);
+        &mut cls_heap
+    };
     let mut best_matches = 0_u32;
-    for cand in [motif, rc.as_slice()] {
-        // A motif byte outside A/C/G/T/N never equals a normalized base.
-        let cls: Vec<Option<usize>> = cand
-            .iter()
-            .map(|&c| matches!(c, b'A' | b'C' | b'G' | b'T' | b'N').then(|| class(c)))
-            .collect();
+    for is_rev in [false, true] {
+        for (j, slot) in cls.iter_mut().enumerate() {
+            *slot = if is_rev { rev(j) } else { fwd(j) };
+        }
         for phase in 0..p {
             let m: u32 = (0..p)
                 .filter_map(|r| cls[(r + phase) % p].map(|c| cnt[r][c]))
