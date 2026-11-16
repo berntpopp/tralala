@@ -269,6 +269,45 @@ fn repeat_like_far_probe_does_not_anchor_a_read_ending_in_the_repeat() -> Result
     }
 }
 
+/// Mirror of the ZNF713 case on the left: a repeat-like stretch 150 bp into the left flank, and a
+/// read anchored on the right that starts inside the repeat, gets no far left anchor.
+#[test]
+fn repeat_like_far_probe_does_not_anchor_a_read_starting_in_the_repeat() -> Result<(), String> {
+    let mut locus =
+        crate::catalog::parse_trgt_catalog("chr9\t3000\t3024\tID=FRDA_T;MOTIFS=GAA;STRUC=(GAA)n\n")
+            .map_err(|e| e.to_string())?
+            .remove(0);
+    (locus.start0, locus.end) = (3_000, 3_024);
+    let l = rand_bases(3_000, "L");
+    let lf = [&l[..2_600], &b"GAAGAAGAAG".repeat(25), &l[2_850..]].concat();
+    let rf = rand_bases(3_000, "R");
+    let win = [lf.as_slice(), &b"GAA".repeat(8), &rf].concat();
+    let ref_ctx = crate::genotype::LocusRefContext::from_window(&locus, 0, &win)
+        .map_err(|e| e.to_string())?;
+    let noisy = [
+        b"GAA".repeat(400),
+        b"GAAGAAGAAG".repeat(3),
+        b"GAA".repeat(300),
+    ]
+    .concat();
+    let seq = [noisy.as_slice(), &rf[..1_500]].concat();
+    let clip = u32::try_from(seq.len() - 1_524).map_err(|e| e.to_string())?;
+    let read = RawReadRecord {
+        qual: vec![30; seq.len()],
+        pos0: 3_000,
+        end0: 4_524,
+        mapq: 60,
+        cigar_ops: vec![(clip << 4) | 4, 1_524 << 4],
+        seq,
+        ..RawReadRecord::default()
+    };
+    let hit = locate_read_anchors(&read, &locus, &ref_ctx, &ShortModelParams::default());
+    match (hit.left_end, hit.right_start) {
+        (None, Some(_)) => Ok(()),
+        got => Err(format!("want right anchor only, got {got:?}")),
+    }
+}
+
 /// The far-flank reprobe is long-read only: a 250 bp read with the right flank deletion anchors
 /// exactly as with the reprobe disabled.
 #[test]
