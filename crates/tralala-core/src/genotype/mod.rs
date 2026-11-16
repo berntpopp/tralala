@@ -4,6 +4,7 @@ pub mod amplicon;
 mod background;
 mod branch_calib;
 pub mod calibrate;
+mod edge_chance;
 mod flank_depth;
 pub mod fragment;
 mod fragment_anchor;

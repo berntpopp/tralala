@@ -2,27 +2,29 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::automaton::{
-    DecompScratch, DecompositionResult, decompose_slice, decompose_slice_with_branches,
-};
+use crate::automaton::{DecompScratch, DecompositionResult, decompose_slice_with_branches};
 use crate::catalog::LocusSpec;
 use crate::genotype::calibrate::SampleProfile;
+use crate::genotype::edge_chance::EdgeChance;
 use crate::genotype::fragment_anchor::{
     FlankRepeatMemo, ReadAnchorHit, best_irr_motif_purity_with_kmers, locate_read_anchors_memo,
 };
 use crate::genotype::fragment_span::spanning_repeat_bound;
 use crate::genotype::mate_merge::merge_overlapping_mates;
 use crate::genotype::params::ShortModelParams;
-use crate::genotype::segment_states::partial_closes_count;
 use pair_irr::{PendingPairedIrr, has_flank_hit, settle_pending_irrs, try_pure_paired_irr};
 
 #[path = "fragment_pair_irr.rs"]
 mod pair_irr;
+#[path = "fragment_partial.rs"]
+mod partial;
 use crate::genotype::short::AllocatedIrrEvidence;
 use crate::genotype::types::{EvidenceCounts, LocusRefContext, RawReadRecord};
 use crate::genotype::unit_kmers::{UnitKmers, locus_has_multi_or_long_units};
-use crate::genotype::weak_anchor::{irr_mate_bam_plus, irr_mate_end_llrs, partial_far_llrs};
+use crate::genotype::weak_anchor::{irr_mate_bam_plus, irr_mate_end_llrs};
 use crate::num::{f64_to_u32_clamped, stride_keep, u32_to_f64, usize_to_f64};
+pub(super) use partial::try_flanking_partial;
+use partial::{push_enclosing, settle_edge_cuts};
 
 /// Enclosing short-read fragment spanning both 5' and 3' flanks.
 #[derive(Debug, Clone)]
@@ -58,9 +60,11 @@ pub(crate) struct FlankingPartialFrag {
     pub(crate) segments: Vec<u32>,
     /// The tail starts at pack segment 0 (anchored in the 5' flank unless pack space is flipped).
     pub(crate) from_seg0: bool,
-    /// [`partial_far_llrs`] of the tail: a few far-flank bases at its end reveal the repeat end.
+    /// [`partial_far_llrs`](crate::genotype::weak_anchor::partial_far_llrs) of the tail: a few
+    /// far-flank bases at its end reveal the repeat end.
     pub(crate) far_llrs: Vec<f64>,
-    /// [`partial_closes_count`]: the tail passes every variable counted repeat, so `min_units` is exact.
+    /// [`partial_closes_count`](crate::genotype::segment_states::partial_closes_count): the tail
+    /// passes every variable counted repeat, so `min_units` is exact.
     pub(crate) closes_count: bool,
 }
 
@@ -127,9 +131,11 @@ impl ClassifiedFragments {
     }
 }
 
+#[derive(Default)]
 struct ClassifySink {
     frags: ClassifiedFragments,
     pending_irrs: Vec<PendingPairedIrr>,
+    edge_cuts: Vec<partial::EdgeCut>,
 }
 
 fn build_enclosing_frag(
@@ -163,80 +169,6 @@ fn build_enclosing_frag(
         best_decomp,
         branch_decomps,
     }
-}
-
-fn partial_repeat_bounds(
-    read: &RawReadRecord,
-    hit: &ReadAnchorHit,
-    (locus, trim_max): (&LocusSpec, i64),
-) -> Option<(usize, usize)> {
-    let start_i = i64::try_from(locus.start0).unwrap_or(0);
-    let end_i = i64::try_from(locus.end).unwrap_or(i64::MAX);
-    match (hit.left_end, hit.right_start) {
-        (Some(le), None) => {
-            let end_idx = if !read.is_unmapped()
-                && read.trail_soft_clip == 0
-                && read.end0 > end_i
-                && (read.end0 - end_i) < trim_max
-            {
-                let over = usize::try_from(read.end0 - end_i).unwrap_or(0);
-                hit.seq_plus.len().saturating_sub(over).max(le)
-            } else {
-                hit.seq_plus.len()
-            };
-            Some((le, end_idx))
-        }
-        (None, Some(rs)) => {
-            let lead_trim = if !read.is_unmapped()
-                && read.lead_soft_clip == 0
-                && read.pos0 >= 0
-                && read.pos0 < start_i
-                && (start_i - read.pos0) < trim_max
-            {
-                usize::try_from(start_i - read.pos0).unwrap_or(0).min(rs)
-            } else {
-                0
-            };
-            Some((lead_trim, rs))
-        }
-        _ => None,
-    }
-}
-
-pub(super) fn try_flanking_partial(
-    read: &RawReadRecord,
-    hit: &ReadAnchorHit,
-    mapq: u8,
-    env: &ClassifyEnv<'_>,
-    scratch: &mut DecompScratch,
-) -> Option<FlankingPartialFrag> {
-    let (locus, p) = (env.locus, &env.p);
-    let min_tail = (locus.primary_motif_len as usize).max(p.partial_min_tail_bp);
-    let (beg, end) = partial_repeat_bounds(read, hit, (locus, p.partial_trim_max_bp))?;
-    if end.saturating_sub(beg) < min_tail {
-        return None;
-    }
-    let tail_s = &hit.seq_plus[beg..end];
-    let tail_q = hit.qual_plus.get(beg..end).unwrap_or(&[]);
-    let qs_opt = (tail_q.len() == tail_s.len()).then_some(tail_q);
-    let dec = decompose_slice(locus, tail_s, qs_opt, true, scratch);
-    if dec.repcn == 0 || dec.purity < p.partial_min_purity {
-        return None;
-    }
-    let far = partial_far_llrs((tail_s, tail_q), (hit.left_end.is_some(), dec.purity), env);
-    let segs = (dec.branch_id.as_str(), dec.segment_counts.as_slice());
-    let from_seg0 = hit.left_end.is_some() != locus.orientation_flip;
-    let closes_count = partial_closes_count(locus, segs, from_seg0, p.segment_min_run);
-    Some(FlankingPartialFrag {
-        min_units: dec.repcn,
-        overhang_bp: u32::try_from(tail_s.len()).unwrap_or(0),
-        mapq,
-        branch_id: dec.branch_id,
-        segments: dec.segment_counts,
-        from_seg0,
-        far_llrs: far,
-        closes_count,
-    })
 }
 
 fn left_side_anchor(
@@ -290,6 +222,17 @@ fn right_side_anchor(
     None
 }
 
+/// A template's identity for counting molecules: its mapped outer start, end and first read's
+/// strand (what PCR copies share), or its name when a read is unmapped.
+fn molecule_key(reads: &[&RawReadRecord]) -> Vec<u8> {
+    let (Some(first), true) = (reads.first(), reads.iter().all(|r| !r.is_unmapped())) else {
+        return reads.first().map(|r| r.qname.clone()).unwrap_or_default();
+    };
+    let start = reads.iter().map(|r| r.pos0).min().unwrap_or(first.pos0);
+    let end = reads.iter().map(|r| r.end0).max().unwrap_or(first.end0);
+    format!("{start}-{end}-{}", first.is_reverse()).into_bytes()
+}
+
 fn outer_pair_ref_span(r1: &RawReadRecord, r2: &RawReadRecord) -> Option<i64> {
     if r1.is_unmapped() || r2.is_unmapped() || r1.ref_id != r2.ref_id {
         return None;
@@ -309,6 +252,7 @@ pub(super) struct ClassifyEnv<'a> {
     unit_kmers: Option<UnitKmers>,
     pub(super) p: ShortModelParams,
     memo: FlankRepeatMemo,
+    edge: EdgeChance,
 }
 
 impl ClassifyEnv<'_> {
@@ -332,13 +276,8 @@ fn classify_single_record(
     if let (Some(le), Some(rs)) = (hit.left_end, hit.right_start)
         && le <= rs
     {
-        sink.frags.enclosing.push(build_enclosing_frag(
-            &hit,
-            (le, rs),
-            (read.mapq, None),
-            env,
-            scratch,
-        ));
+        let mol = molecule_key(&[read]);
+        push_enclosing(sink, (&hit, (le, rs)), (read.mapq, None, mol), env, scratch);
         return;
     }
     if let Some(fp) = try_flanking_partial(read, &hit, read.mapq, env, scratch) {
@@ -363,7 +302,7 @@ fn try_merged_pair(
     pair: (&RawReadRecord, &RawReadRecord),
     env: &ClassifyEnv<'_>,
     scratch: &mut DecompScratch,
-    out: &mut ClassifiedFragments,
+    sink: &mut ClassifySink,
 ) -> bool {
     let (r1, r2) = pair;
     let Some(merged) = merge_overlapping_mates(r1, r2) else {
@@ -407,13 +346,8 @@ fn try_merged_pair(
         && le <= rs
         && !(le <= ov_in_plus_beg && ov_in_plus_end <= rs)
     {
-        out.enclosing.push(build_enclosing_frag(
-            &hit,
-            (le, rs),
-            (syn.mapq, None),
-            env,
-            scratch,
-        ));
+        let mol = molecule_key(&[r1, r2]);
+        push_enclosing(sink, (&hit, (le, rs)), (syn.mapq, None, mol), env, scratch);
         return true;
     }
     false
@@ -490,7 +424,7 @@ fn classify_pair_records(
     sink: &mut ClassifySink,
 ) {
     let (r1, r2) = pair;
-    if try_merged_pair(pair, env, scratch, &mut sink.frags) {
+    if try_merged_pair(pair, env, scratch, sink) {
         return;
     }
     let h1 = locate_read_anchors_memo(r1, env.ref_ctx, (env.locus, &env.p, &env.memo));
@@ -506,13 +440,8 @@ fn classify_pair_records(
         if let (Some(le), Some(rs)) = (h.left_end, h.right_start)
             && le <= rs
         {
-            sink.frags.enclosing.push(build_enclosing_frag(
-                h,
-                (le, rs),
-                (mapq, outer_span),
-                env,
-                scratch,
-            ));
+            let mol = molecule_key(&[r1, r2]);
+            push_enclosing(sink, (h, (le, rs)), (mapq, outer_span, mol), env, scratch);
             return;
         }
     }
@@ -566,6 +495,7 @@ pub(crate) fn reconcile_and_classify_short_capped(
         unit_kmers: locus_has_multi_or_long_units(locus).then(|| UnitKmers::from_locus(locus)),
         p,
         memo: FlankRepeatMemo::default(),
+        edge: EdgeChance::new(locus, ref_ctx, &p),
     };
     let mut by_qname: BTreeMap<&[u8], Vec<&RawReadRecord>> = BTreeMap::new();
     for r in reads {
@@ -574,10 +504,7 @@ pub(crate) fn reconcile_and_classify_short_capped(
         }
     }
     let total_grp = by_qname.len();
-    let mut sink = ClassifySink {
-        frags: ClassifiedFragments::default(),
-        pending_irrs: Vec::new(),
-    };
+    let mut sink = ClassifySink::default();
 
     let contig = super::background::locus_contig(reads, locus);
     let mut kept_grp = 0_usize;
@@ -612,6 +539,7 @@ pub(crate) fn reconcile_and_classify_short_capped(
     }
     // No optical dedup: depth counts optical copies too; the qname set counts a template once.
     settle_pending_irrs(sink.pending_irrs, &mut sink.frags);
+    settle_edge_cuts(sink.edge_cuts, &mut sink.frags, p.edge_insert_min_reads);
     let ratio = if total_grp > p.max_short_templates {
         usize_to_f64(kept_grp) / usize_to_f64(total_grp)
     } else {
@@ -633,6 +561,7 @@ fn classify_template(
         f.enclosing.len(),
         f.spanning_pairs.len(),
         f.flanking_partials.len(),
+        sink.edge_cuts.len(),
     );
     if grp.len() >= 2 {
         classify_pair_records((grp[0], grp[1]), env, scratch, sink);
@@ -644,6 +573,7 @@ fn classify_template(
         f.enclosing.truncate(lens.0);
         f.spanning_pairs.truncate(lens.1);
         f.flanking_partials.truncate(lens.2);
+        sink.edge_cuts.truncate(lens.3);
     }
 }
 

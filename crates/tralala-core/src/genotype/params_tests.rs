@@ -54,6 +54,9 @@ fn quality_knobs_out_of_range_are_rejected() {
     assert!(bad(r#"{"low_qual_mean_q": -1.0}"#).contains("low_qual_mean_q in"));
     assert!(bad(r#"{"long_low_qual_mean_q": 61.0}"#).contains("long_low_qual_mean_q"));
     assert!(bad(r#"{"weak_anchor_max_base_err": 0.005}"#).contains("weak_anchor_max_base_err"));
+    assert!(bad(r#"{"edge_insert_key_bp": 0}"#).contains("edge_insert_key_bp"));
+    assert!(bad(r#"{"edge_insert_min_reads": 1}"#).contains("edge_insert_min_reads"));
+    assert!(bad(r#"{"edge_chance_phase_switch_llr": -1.0}"#).contains("phase_switch"));
 }
 
 #[test]
