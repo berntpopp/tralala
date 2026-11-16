@@ -41,14 +41,22 @@ fn read(seq: &[u8], pos0: i64, flag: u16, mate: (i64, i32)) -> RawReadRecord {
 
 /// Error-free read pairs (1–40 bp steps, insert 380–459 bp) over one haplotype; reads starting
 /// inside the repeat are placed at the repeat start, as an aligner would.
-fn tile(flanks: (&[u8], &[u8]), body: &[u8], tag: &str, rng: &mut RngStream) -> Vec<RawReadRecord> {
+/// Tiles read pairs over one haplotype; `(ref_body_len, err_per_mille)` place the right flank
+/// and substitute bases at that rate.
+fn tile(
+    flanks: (&[u8], &[u8]),
+    body: &[u8],
+    (ref_len, err): (usize, u64),
+    tag: &str,
+    rng: &mut RngStream,
+) -> Vec<RawReadRecord> {
     let hap = [flanks.0, body, flanks.1].concat();
     let rep = (FLANK, FLANK + body.len());
     let to_ref = |h: usize| {
         let r = if h < rep.0 {
             h
         } else if h >= rep.1 {
-            h - rep.1 + FLANK + UNIT.len() * REF_UNITS
+            h - rep.1 + FLANK + ref_len
         } else {
             rep.0
         };
@@ -61,18 +69,17 @@ fn tile(flanks: (&[u8], &[u8]), body: &[u8], tag: &str, rng: &mut RngStream) -> 
         let r2s = h + ins - READ_LEN;
         let (p1, p2) = (to_ref(h), to_ref(r2s));
         let tlen = i32::try_from(p2 + 150 - p1).unwrap_or(400);
-        let mut a = read(
-            &hap[h..h + READ_LEN],
-            p1,
-            0x1 | 0x2 | 0x20 | 0x40,
-            (p2, tlen),
+        let (mut s1, mut s2) = (
+            hap[h..h + READ_LEN].to_vec(),
+            hap[r2s..r2s + READ_LEN].to_vec(),
         );
-        let mut b = read(
-            &hap[r2s..r2s + READ_LEN],
-            p2,
-            0x1 | 0x2 | 0x10 | 0x80,
-            (p1, -tlen),
-        );
+        for x in s1.iter_mut().chain(s2.iter_mut()) {
+            if rng.below(1000) < err {
+                *x = if *x == b'A' { b'C' } else { b'A' };
+            }
+        }
+        let mut a = read(&s1, p1, 0x1 | 0x2 | 0x20 | 0x40, (p2, tlen));
+        let mut b = read(&s2, p2, 0x1 | 0x2 | 0x10 | 0x80, (p1, -tlen));
         a.qname = format!("{tag}_{h}").into_bytes();
         b.qname.clone_from(&a.qname);
         out.extend([a, b]);
@@ -93,20 +100,40 @@ fn call_bodies(
     bodies: (&[u8], &[u8]),
     seed: u64,
 ) -> Result<Vec<(u32, u32)>, Box<dyn std::error::Error>> {
-    let end = FLANK + UNIT.len() * REF_UNITS;
-    let bed = format!(
-        "chr8\t{FLANK}\t{end}\tID=MIX;MOTIFS=TGAAA,TAAAA,TAA;STRUC=(TGAAA)n(TAAAA)n(TAA)n\n"
-    );
+    let info = "ID=MIX;MOTIFS=TGAAA,TAAAA,TAA;STRUC=(TGAAA)n(TAAAA)n(TAA)n";
+    call_bodies_at((info, &UNIT.repeat(REF_UNITS), 0), bodies, seed)
+}
+
+/// [`call_bodies`] on a catalog entry `info` whose reference body is `ref_body`.
+fn call_bodies_at(
+    (info, ref_body, err): (&str, &[u8], u64),
+    bodies: (&[u8], &[u8]),
+    seed: u64,
+) -> Result<Vec<(u32, u32)>, Box<dyn std::error::Error>> {
+    let end = FLANK + ref_body.len();
+    let bed = format!("chr8\t{FLANK}\t{end}\t{info}\n");
     let mut locus = parse_trgt_catalog(&bed)?.remove(0);
     let mut rng = RngStream::new(seed, "MIX_FLANK");
     let (left, right) = (random_seq(FLANK, &mut rng), random_seq(FLANK, &mut rng));
     locus.start0 = FLANK as u64;
     locus.end = end as u64;
-    let window = [left.as_slice(), &UNIT.repeat(REF_UNITS), &right].concat();
+    let window = [left.as_slice(), ref_body, &right].concat();
     let ref_ctx = LocusRefContext::from_window(&locus, 0, &window)?;
     let mut rr = RngStream::new(seed, "MIX_READS");
-    let mut reads = tile((&left, &right), bodies.0, "h1", &mut rr);
-    reads.extend(tile((&left, &right), bodies.1, "h2", &mut rr));
+    let mut reads = tile(
+        (&left, &right),
+        bodies.0,
+        (ref_body.len(), err),
+        "h1",
+        &mut rr,
+    );
+    reads.extend(tile(
+        (&left, &right),
+        bodies.1,
+        (ref_body.len(), err),
+        "h2",
+        &mut rr,
+    ));
     let c = genotype_locus(&locus, &ref_ctx, &reads, &GenotypeConfig::default(), None);
     Ok(c.alleles.iter().map(|a| (a.repcn, a.allele_bp)).collect())
 }
@@ -144,5 +171,33 @@ fn mixed_unit_alleles_one_unit_apart_but_close_in_bp_stay_het() -> TestResult {
         }
     }
     assert!(misses.is_empty(), "collapsed: {misses:?}");
+    Ok(())
+}
+
+/// SUB150 FAME8 (caller arm, PASS GQ 94): units interleaved against the catalog's STRUC order
+/// decompose short of the read, and a consensus forced to that count reported 86 bp for 92 bp
+/// reads. Each called length must stay within 2 bp of a haplotype's, and each haplotype
+/// must be called.
+#[test]
+fn mixed_unit_interleaved_allele_keeps_its_read_length() -> TestResult {
+    let info = "ID=RAI1;MOTIFS=TTTTA,TA,TTA,TTTCA;STRUC=(TTTTA)n(TA)n(TTA)n(TTTCA)n";
+    let ref_body: &[u8] = b"TTTTATTTTATTTTATATTTTATTTTATTATTTTATTTTATTTTATTTTATTTTATTATTTTATTTTATTTTATTTTATTTTATTTTATTTTATTTTA";
+    let h1: &[u8] = b"TTTTATTTTATTTTATTTTATTTTATTTTATTTTATATTTTATTTTATATTTTATTTTATTTTATTTTATTATTTTATTTTATTTTATTTTA";
+    let h2: &[u8] = b"TTTTATTTTATTTTATTTTATATTTTATTTTATTTTATTTTATTATTTTATTTTATTTTATTTTATTTTATTATTTTATTATTTTATTTTATTTTA";
+    let want = [u32::try_from(h1.len())?, u32::try_from(h2.len())?];
+    let mut misses = Vec::new();
+    for seed in [3_u64, 17, 41, 77, 101, 202] {
+        let got = call_bodies_at((info, ref_body, 8), (h1, h2), seed)?;
+        let drifted = got
+            .iter()
+            .any(|&(_, bp)| want.iter().all(|&w| bp.abs_diff(w) > 2));
+        let lost = !want
+            .iter()
+            .all(|&w| got.iter().any(|&(_, bp)| bp.abs_diff(w) <= 2));
+        if drifted || lost {
+            misses.push(format!("seed {seed}: {got:?} vs {want:?}"));
+        }
+    }
+    assert!(misses.is_empty(), "length drifted: {misses:?}");
     Ok(())
 }
