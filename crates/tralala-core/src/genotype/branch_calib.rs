@@ -79,22 +79,8 @@ fn calibrate_mixed_unit_branch(
     branch.bp_offset = offset;
 }
 
-fn median(vals: &mut [f64]) -> f64 {
-    vals.sort_by(f64::total_cmp);
-    let mid = vals.len() >> 1;
-    if vals.len() & 1 == 1 {
-        vals[mid]
-    } else {
-        f64::midpoint(vals[mid - 1], vals[mid])
-    }
-}
-
-#[cfg(test)]
-#[path = "branch_calib_tests.rs"]
-mod tests;
-
 /// `bp` lies within half a unit of the median span of the enclosing reads decomposed to
-/// `repcn` units on `b_idx` (vacuous without such reads): a consensus forced to a count its
+/// `repcn` units on `b_idx` (false without such reads: nothing then backs the forced count): a consensus forced to a count its
 /// reads do not share is shorter or longer than them (RAI1: 92 bp reads rebuilt to 86 bp).
 pub(crate) fn near_read_spans(
     frags: &ClassifiedFragments,
@@ -116,5 +102,19 @@ pub(crate) fn near_read_spans(
     spans
         .get(spans.len() >> 1)
         .and_then(|&n| u32::try_from(n).ok())
-        .is_none_or(|w| 2 * w.abs_diff(bp) <= unit_bp)
+        .is_some_and(|w| 2 * w.abs_diff(bp) <= unit_bp)
 }
+
+fn median(vals: &mut [f64]) -> f64 {
+    vals.sort_by(f64::total_cmp);
+    let mid = vals.len() >> 1;
+    if vals.len() & 1 == 1 {
+        vals[mid]
+    } else {
+        f64::midpoint(vals[mid - 1], vals[mid])
+    }
+}
+
+#[cfg(test)]
+#[path = "branch_calib_tests.rs"]
+mod tests;
