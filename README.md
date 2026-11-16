@@ -64,7 +64,8 @@ cutoffs, candidate-grid widths, ...) live in one config struct, `ShortModelParam
 rationale documented in `crates/tralala-core/src/genotype/params.rs`. `call --model-params <file.json>` overrides
 any subset with a JSON object such as `{"short_floor_eps": 0.1, "stutter_theta_pcr": 0.005}`; omitted keys keep
 their defaults and an unknown key is an error. The `--sex auto` thresholds sit in its `"sex"` section
-(`SexInferenceParams`), e.g. `{"sex": {"max_autosome_density_ratio": 2.5}}`.
+(`SexInferenceParams`), e.g. `{"sex": {"max_autosome_density_ratio": 2.5}}`. The VCF records the override file as
+`##tralala_model_params=<compact JSON, sorted keys>`; a run without `--model-params` has no such line.
 
 Loci defining `variant_rules` or pathogenic intra-unit `variants` (such as `packs/ADTKD_MUC1/pack.json`) emit a sibling `<VNTRMUT>` `VCFv4.2` record (`ID=<TRID>:VNTRMUT`, `INFO/VMUT_TRID=<TRID>`) with 4-state clinical evaluation (`detected`, `not_detected`, `inconclusive`, `not_evaluated`) alongside the parent repeat copy-number call. Human contig aliases (`chr1..22,X,Y,M/MT`, `1..22,X,Y,MT`, `NC_000001..24`) resolve automatically across catalog, `FASTA`, and `BAM` headers.
 
