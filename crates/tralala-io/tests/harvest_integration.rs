@@ -23,7 +23,9 @@ use tralala_io::harvest::{
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 /// No reference sinks, no mate-rescue window cap.
-const NO_SINKS: (&[SinkTract], usize, u64, u64) = (&[], usize::MAX, u64::MAX, 1 << 20);
+const NO_SINKS: (&[SinkTract], usize, u64, u64, SinkGateParams) =
+    (&[], usize::MAX, u64::MAX, 1 << 20, SinkGateParams::DEFAULT);
+use tralala_core::genotype::sink_gate::SinkGateParams;
 
 fn synth_flank(len: usize, seed: u64) -> Vec<u8> {
     let mut rng = RngStream::new(seed, "HARVEST_FLANK");

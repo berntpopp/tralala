@@ -255,5 +255,6 @@ pub(crate) fn harvest_bam_stream<R: Read>(
         locus_reads,
         global_irr_pool,
         irr_sinks_used: false,
+        sink_gate_skipped: false,
     })
 }

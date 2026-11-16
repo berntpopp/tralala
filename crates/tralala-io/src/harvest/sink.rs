@@ -1,6 +1,7 @@
 //! Dynamic mate-guided sink harvesting, mate rescue, and `EOF` unplaced `IRR` collection (`Opus C5, M5`).
 
 use crate::harvest::ref_sinks::SinkTract;
+use crate::harvest::sink_profile::TractTally;
 use std::collections::{BTreeMap, BTreeSet};
 
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -563,16 +564,22 @@ fn sweep_sink_contigs<R: IndexedAlignments + Send>(
     window_bp: u64,
     plan: &RescuePlan,
     state: &mut SinkSweepState<'_>,
-    locus_reads: &mut [Vec<RawReadRecord>],
+    (locus_reads, sinks): (&mut [Vec<RawReadRecord>], &[SinkTract]),
 ) -> Result<(), IoError> {
     let merged = plan
         .sink_intervals
         .iter()
         .map(|(&id, ivs)| (id, coalesce_genomic_intervals(ivs, COALESCE_GAP_BP)));
     let jobs = contig_runs(merged, window_bp);
-    fetch_jobs_in_order(readers, &jobs, window_bp, |_, records| {
+    let mut tally = TractTally::new(sinks, readers.0.header(), SINK_WINDOW_PAD_BP);
+    let done = fetch_jobs_in_order(readers, &jobs, window_bp, |ref_id, records| {
+        if let Some(t) = tally.as_mut() {
+            t.add(ref_id, records);
+        }
         state.ingest_batch(records, plan, locus_reads);
-    })
+    });
+    tally.iter().for_each(TractTally::log);
+    done
 }
 
 /// Executes dynamic mate-guided sink chasing and `EOF` unplaced `IRR` sweep on an indexed `BAM`;
@@ -610,7 +617,7 @@ pub(crate) fn rescue_mates_and_harvest_sinks<R: IndexedAlignments + Send>(
         window_bp,
         &plan,
         &mut state,
-        locus_reads,
+        (&mut *locus_reads, sinks),
     )?;
     tralala_core::phase::mark("sink sweep");
 

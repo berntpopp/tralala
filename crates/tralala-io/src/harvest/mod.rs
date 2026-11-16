@@ -7,6 +7,8 @@ pub mod profile;
 mod purity;
 pub mod ref_sinks;
 pub mod sink;
+mod sink_gate;
+mod sink_profile;
 mod source;
 mod stream_rescue;
 
@@ -18,6 +20,7 @@ use std::sync::Arc;
 use rayon::prelude::*;
 use rustc_hash::FxHashSet;
 use tralala_core::catalog::{Karyotype, LocusSpec, SexInferenceParams};
+use tralala_core::genotype::sink_gate::SinkGateParams;
 use tralala_core::genotype::{GlobalIrrPool, LocusRefContext, RawReadRecord, TechMode};
 
 use crate::bam::{BamHeader, BamIndexedReader, BamRecord, BamStreamReader};
@@ -66,6 +69,8 @@ pub struct HarvestedDataset {
     pub global_irr_pool: GlobalIrrPool,
     /// Whether the reference sink tracts were fetched: only indexed short-read harvests do.
     pub irr_sinks_used: bool,
+    /// Whether the `auto` sink gate skipped the sink tracts (no locus showed long-allele evidence).
+    pub sink_gate_skipped: bool,
 }
 
 impl HarvestedDataset {
@@ -284,7 +289,13 @@ pub fn harvest_bam_loci(
     fasta: &IndexedFasta,
     raw_loci: &[LocusSpec],
     tech_hint: TechMode,
-    (sinks, max_rescue, window_bp, merge_gap): (&[SinkTract], usize, u64, u64),
+    (sinks, max_rescue, window_bp, merge_gap, gate): (
+        &[SinkTract],
+        usize,
+        u64,
+        u64,
+        SinkGateParams,
+    ),
 ) -> Result<HarvestedDataset, IoError> {
     if bam_path == Path::new("-") {
         let stdin = std::io::stdin();
@@ -309,7 +320,7 @@ pub fn harvest_bam_loci(
                 (&mut reader, &open_sibling, usize::MAX),
                 prep,
                 (effective_tech, platform_hint),
-                (sinks, max_rescue, window_bp),
+                (sinks, max_rescue, window_bp, gate),
             )
         }
         Err(IoError::InvalidIndex(_)) => {
@@ -372,7 +383,7 @@ fn harvest_indexed_bam<R: IndexedAlignments + Send>(
     (reader, open_sibling, max_readers): (&mut R, &(impl Fn() -> Result<R, IoError> + Sync), usize),
     prep: PreparedCatalog,
     (effective_tech, platform_hint): (TechMode, Option<TechMode>),
-    (sinks, max_rescue, window_bp): (&[SinkTract], usize, u64),
+    (sinks, max_rescue, window_bp, gate): (&[SinkTract], usize, u64, SinkGateParams),
 ) -> Result<HarvestedDataset, IoError> {
     let PreparedCatalog {
         loci,
@@ -404,6 +415,10 @@ fn harvest_indexed_bam<R: IndexedAlignments + Send>(
         sinks
     };
     tralala_core::phase::mark("off-target recruit");
+    let gated = sink_gate::gate_sinks(&loci, &locus_reads, &gate, sinks);
+    let gate_skips = !sinks.is_empty() && gated.is_empty();
+    let sinks: &[SinkTract] = &gated;
+    tralala_core::phase::mark("sink gate");
     let global_irr_pool = sink::rescue_mates_and_harvest_sinks(
         (reader, open_sibling, max_readers),
         &loci,
@@ -421,6 +436,7 @@ fn harvest_indexed_bam<R: IndexedAlignments + Send>(
         locus_reads,
         global_irr_pool,
         irr_sinks_used: !sinks.is_empty(),
+        sink_gate_skipped: gate_skips,
     })
 }
 
@@ -437,7 +453,7 @@ pub fn harvest_cram_loci(
     fasta: &IndexedFasta,
     raw_loci: &[LocusSpec],
     tech_hint: TechMode,
-    (sinks, max_rescue, window_bp): (&[SinkTract], usize, u64),
+    (sinks, max_rescue, window_bp, gate): (&[SinkTract], usize, u64, SinkGateParams),
 ) -> Result<HarvestedDataset, IoError> {
     let mut reader = crate::cram::CramIndexedReader::open(cram_path, fasta_path)?;
     let platform_hint = platform_hint_from_header(reader.header());
@@ -450,7 +466,7 @@ pub fn harvest_cram_loci(
         (&mut reader, &open_sibling, CRAM_MAX_READERS),
         prep,
         (effective_tech, platform_hint),
-        (sinks, max_rescue, window_bp),
+        (sinks, max_rescue, window_bp, gate),
     )
 }
 
@@ -475,6 +491,7 @@ pub fn harvest_fastq_loci(
         locus_reads,
         global_irr_pool,
         irr_sinks_used: false,
+        sink_gate_skipped: false,
     })
 }
 

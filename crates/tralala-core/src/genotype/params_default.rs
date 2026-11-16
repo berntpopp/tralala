@@ -156,6 +156,7 @@ impl Default for ShortModelParams {
             mosaic_min_reads: 2,
             mosaic_read_min_ratio: 10.0,
             sex: crate::catalog::SexInferenceParams::default(),
+            sink_gate: super::super::sink_gate::SinkGateParams::DEFAULT,
         }
     }
 }
