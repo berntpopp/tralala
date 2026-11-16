@@ -1,6 +1,9 @@
 //! Design-B fixtures T1-T7 (issue #53): the realigner's best count is the truth.
 
-use super::{Band, LN_INS, best_count, count_profile, shadow_profile, step_row};
+use super::{
+    Band, LN_INS, ShadowProfile, best_count, count_profile, edge_is_flank, proposed_move,
+    shadow_profile, step_row,
+};
 use crate::genotype::fragment_anchor::ReadAnchorHit;
 use crate::rng::RngStream;
 use crate::seq::revcomp_bytes;
@@ -70,7 +73,12 @@ impl Locus {
             &self.right[..K],
         );
         let max_units = read.len().div_ceil(self.unit.len()) + 1;
-        count_profile((read, qual), tpl, (0, max_units), UNBANDED)
+        count_profile(
+            (read, qual),
+            tpl,
+            (0, max_units),
+            (UNBANDED, f64::NEG_INFINITY),
+        )
     }
 
     /// The shadow path: anchors at the true junctions (`None` drops one), banded, read-wide windows.
@@ -83,7 +91,12 @@ impl Locus {
             left_anchor_bp: 20,
             right_anchor_bp: 20,
         };
-        let sp = shadow_profile(&hit, (&self.left, &self.right), &self.unit, (3, 8))?;
+        let sp = shadow_profile(
+            &hit,
+            (&self.left, &self.right),
+            &self.unit,
+            (3, 8, f64::NEG_INFINITY),
+        )?;
         best_count(&sp.profile).map(|b| b + sp.lo_n)
     }
 }
@@ -455,5 +468,162 @@ fn t14_guard_fails_safe() -> Result<(), Box<dyn std::error::Error>> {
     assert!(p.validate().is_ok());
     p.flank_realign.guard_anchor_bp = 60;
     assert!(p.validate().is_err());
+    p.flank_realign.guard_anchor_bp = 20;
+    p.flank_realign.mismatch_floor_ln = f64::NAN;
+    assert!(p.validate().is_err());
+    p.flank_realign.mismatch_floor_ln = -4.6;
+    p.flank_realign.edge_flank_rate = 1.0;
+    assert!(p.validate().is_err());
     Ok(())
+}
+
+/// `on` defaults, one locus `L · ref_tract · R`: the realigned hard junctions `(le, rs)` of `read`.
+fn on_realigned(
+    (label, unit, ref_units): (&str, &[u8], usize),
+    (left, right): (&[u8], &[u8]),
+    read: &[u8],
+    hard: (usize, usize, usize, usize),
+) -> Result<(Option<usize>, Option<usize>), Box<dyn std::error::Error>> {
+    let m = String::from_utf8_lossy(unit);
+    let (s, e) = (left.len(), left.len() + unit.len() * ref_units);
+    let bed = format!("chrT\t{s}\t{e}\tID={label};MOTIFS={m};STRUC=({m})n\n");
+    let locus = crate::catalog::parse_trgt_catalog(&bed)?.remove(0);
+    let window = [left, &unit.repeat(ref_units), right].concat();
+    let ref_ctx = crate::genotype::LocusRefContext::from_window(&locus, 0, &window)?;
+    let p = crate::genotype::ShortModelParams {
+        flank_realign: super::FlankRealignParams {
+            mode: super::FlankRealignMode::On,
+            ..super::FlankRealignParams::default()
+        },
+        ..crate::genotype::ShortModelParams::default()
+    };
+    let mut hit = ReadAnchorHit {
+        seq_plus: read.to_vec(),
+        qual_plus: vec![37; read.len()],
+        left_end: Some(hard.0),
+        right_start: Some(hard.1),
+        left_anchor_bp: hard.2,
+        right_anchor_bp: hard.3,
+    };
+    super::realign_hit(&mut hit, (&locus, &p), &ref_ctx, 64, &Default::default());
+    Ok((hit.left_end, hit.right_start))
+}
+
+/// WS-3P loss A (HG002 TG chr1:187470557): the sample allele `(TG)8 CGCGCA (TG)2` (26 bp, 13
+/// units by length) is impure where the reference is pure, so the reference guard passes. At Q37
+/// its 4 substitutions cost more than 2 inserted bases plus 2 substitutions, and `on` dropped a
+/// unit. A real substitution is a variant, not only a sequencing error: correctly placed junctions
+/// stay, for both short sides.
+#[test]
+fn t15_on_keeps_sample_interruption_count() -> Result<(), Box<dyn std::error::Error>> {
+    let mut r = rng("t15");
+    let (left, right) = (random_dna(&mut r, 200), random_dna(&mut r, 200));
+    let tract = [b"TG".repeat(8), b"CGCGCA".to_vec(), b"TG".repeat(2)].concat();
+    let hap = [&left[..], &tract, &right].concat();
+    for lb in [20, 40, 64, 100] {
+        let read = read_at(&hap, 200, lb);
+        let (le, rs) = (lb, lb + 26);
+        let short = (lb.min(64), (read.len() - rs).min(64));
+        let got = on_realigned(
+            ("t15", b"TG", 19),
+            (&left, &right),
+            &read,
+            (le, rs, short.0, short.1),
+        )?;
+        assert_eq!(got, (Some(le), Some(rs)), "lb {lb}");
+    }
+    Ok(())
+}
+
+/// WS-3P loss B (CHM GA chr12:118363755): the short left anchor landed 4 units deep in an
+/// adjacent `(GT)n`, so the hard junctions say 15 for an 11-unit `(GA)n`. With a 3-unit band the
+/// best count was the band edge 12, a spurious allele; the read must move to 11 or stay.
+#[test]
+fn t16_on_never_moves_to_the_band_edge() -> Result<(), Box<dyn std::error::Error>> {
+    let mut r = rng("t16");
+    let left = [random_dna(&mut r, 170), b"CA".to_vec(), b"GT".repeat(14)].concat();
+    let right = random_dna(&mut r, 200);
+    let hap = [&left[..], &b"GA".repeat(11), &right].concat();
+    let read = read_at(&hap, left.len(), 40);
+    let (le, rs) = (40, 62);
+    let got = on_realigned(
+        ("t16", b"GA", 11),
+        (&left, &right),
+        &read,
+        (le - 8, rs, 12, 64),
+    )?;
+    assert!(
+        got == (Some(le), Some(rs)) || got == (Some(le - 8), Some(rs)),
+        "moved to {got:?}"
+    );
+    Ok(())
+}
+
+/// Band-edge rule (WS-3P review): a best count on the band edge, rising or flat to the last
+/// slot, never moves; count 0 at index 0 is a real floor and does.
+#[test]
+fn t17_band_edge_never_moves() {
+    let sp = |lo_n: usize, cur: usize, profile: &[f64]| ShadowProfile {
+        lo_n,
+        profile: profile.to_vec(),
+        cur: Some(cur),
+    };
+    let rising = sp(4, 7, &[0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0]);
+    assert_eq!(proposed_move(&rising, 1.0), None, "rising to the last slot");
+    let falling = sp(4, 7, &[6.0, 5.0, 4.0, 3.0, 2.0, 1.0, 0.0]);
+    assert_eq!(
+        proposed_move(&falling, 1.0),
+        None,
+        "falling to the first slot"
+    );
+    let flat = sp(4, 7, &[0.0, 1.0, 2.0, 3.0, 10.0, 12.0, 12.0, 12.0]);
+    assert_eq!(proposed_move(&flat, 1.0), None, "flat top at the edge");
+    let floor = sp(0, 2, &[5.0, 1.0, 0.0, -1.0]);
+    assert_eq!(
+        proposed_move(&floor, 1.0),
+        Some((2, 0)),
+        "count 0 is a floor"
+    );
+    let peak = sp(4, 7, &[0.0, 1.0, 2.0, 3.0, 9.0, 4.0, 0.0]);
+    assert_eq!(proposed_move(&peak, 1.0), Some((7, 8)), "interior peak");
+}
+
+/// Tract-end check (WS-3P): which right tract ends count as "unit after reference flank".
+/// Pins today's behaviour at the default tolerance (rate 0.25, slack 1).
+#[test]
+fn t18_tract_end_is_unit_after_reference_flank() {
+    let right = b"GGTACCTTAAGGCCTTAAGG";
+    let tol = (0.25, 1);
+    let cag = |n: usize| b"CAG".repeat(n);
+    let cases: [(&str, Vec<u8>, bool); 10] = [
+        ("pure", cag(10), true),
+        ("rotation", b"AGC".repeat(10), true),
+        ("one unit", cag(1), true),
+        (
+            "error in last unit",
+            [cag(9), b"CAT".to_vec()].concat(),
+            true,
+        ),
+        ("1 bp insertion", [cag(10), b"T".to_vec()].concat(), true),
+        ("2 bp insertion", [cag(10), b"TT".to_vec()].concat(), true),
+        ("3 bp insertion", [cag(10), b"TTA".to_vec()].concat(), true),
+        // Passes as k = 5 junk `GTTAT` vs flank `GGTAC` (2 mismatches): it resembles the flank.
+        ("4 bp insertion", [cag(10), b"TTAT".to_vec()].concat(), true),
+        (
+            "8 bp insertion",
+            [cag(10), b"TTATCTAT".to_vec()].concat(),
+            false,
+        ),
+        ("flank only", b"TTATCTATTA".to_vec(), false),
+    ];
+    for (label, tract, want) in cases {
+        assert_eq!(
+            edge_is_flank(&tract, b"CAG", right, false, tol),
+            want,
+            "{label}"
+        );
+    }
+    // Junk that is reference flank (a misplaced junction) passes at any length.
+    let misplaced = [cag(10), right[..8].to_vec()].concat();
+    assert!(edge_is_flank(&misplaced, b"CAG", right, false, tol));
 }
