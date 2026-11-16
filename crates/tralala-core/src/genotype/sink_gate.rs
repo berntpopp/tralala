@@ -33,22 +33,29 @@ pub enum RescueGuardMode {
 
 /// Mate-rescue density guard: a merged sweep window holding wanted mates and no sink tract is
 /// not decoded when its records estimated from the index exceed `max_records_per_mate` per
-/// wanted mate (collapsed pileups: `chrM`, decoys, `rDNA`). Its mates are just not rescued.
+/// wanted mate (collapsed pileups: `chrM`, decoys, `rDNA`), unless it holds `keep_min_mates`.
+/// Its mates are just not rescued.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct RescueGuardParams {
     /// `off` (default: output-changing, pending a sim A/B) or `on`.
     pub mode: RescueGuardMode,
     /// Estimated records per wanted mate past which a window is dropped (`20000`; a 2 kb
-    /// window at 30x holds ~400, its `BAI` estimate up to ~4000 with tile and gap slack).
+    /// window at 30x holds ~400, and the estimate counts only the window's share of its index
+    /// tiles, so 20000 is a ~50x pileup per mate). ponytail: the share assumes reads spread evenly
+    /// over a tile; a narrow pileup alone in a tile needs ~8x more before it is dropped.
     pub max_records_per_mate: f64,
-    /// Compressed `BAM` bytes per record (`55`: 57 measured on an `HG002` NovaSeq 30x slice).
+    /// Windows with at least this many wanted mates are never dropped (`50`): a satellite
+    /// holding hundreds of a locus's mates is its evidence, not a stray pileup.
+    pub keep_min_mates: usize,
+    /// Compressed `BAM` bytes per record, used only when the index has no pseudo-bin counts to
+    /// measure it per file (`55`: 57 on an `HG002` NovaSeq 30x slice, 60.4 on the whole file).
     pub bam_bytes_per_record: f64,
     /// Uncompressed `BAM` bytes per record (`380`: 378 measured on the same slice), for the
     /// part of an index chunk inside one `BGZF` block.
     pub bam_uncompressed_bytes_per_record: f64,
-    /// Compressed `CRAM` bytes per record (`35`; real 30x `CRAM`s run ~25, so this errs
-    /// toward fewer estimated records).
+    /// Compressed `CRAM` bytes per record (`60`: 62.8 measured on a whole `HiSeq X` 30x `CRAM`;
+    /// lossy binned-quality archives run 20-30, so set it lower for those).
     pub cram_bytes_per_record: f64,
 }
 
@@ -57,9 +64,10 @@ impl RescueGuardParams {
     pub const DEFAULT: Self = Self {
         mode: RescueGuardMode::Off,
         max_records_per_mate: 20_000.0,
+        keep_min_mates: 50,
         bam_bytes_per_record: 55.0,
         bam_uncompressed_bytes_per_record: 380.0,
-        cram_bytes_per_record: 35.0,
+        cram_bytes_per_record: 60.0,
     };
 }
 
@@ -94,6 +102,7 @@ mod tests {
         assert_eq!(g.mode, RescueGuardMode::On);
         assert!((g.max_records_per_mate - 5_000.0).abs() < 1e-9);
         assert!((g.bam_bytes_per_record - 55.0).abs() < 1e-9);
+        assert_eq!(g.keep_min_mates, 50);
     }
 
     #[test]

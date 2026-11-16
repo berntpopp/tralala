@@ -120,6 +120,7 @@ pub(super) fn guard_plan<R: IndexedAlignments>(
     reader: &R,
     rescue_windows: usize,
 ) {
+    let guard = &reader.calibrated_guard(guard);
     let est = |id, iv| reader.estimate_records(id, iv, guard);
     let dropped = apply_rescue_guard(plan, guard, est);
     let rescue_windows = rescue_windows.saturating_sub(log(&dropped, reader.header()));
@@ -129,8 +130,9 @@ pub(super) fn guard_plan<R: IndexedAlignments>(
     io_stats::set_source(IoSource::Sink);
 }
 
-/// Drops from `plan` every merged window with wanted mates, no sink tract, and more than
-/// `max_records_per_mate` records per mate by `estimate` (`None`: kept), with its mates.
+/// Drops from `plan` every merged window with wanted mates (fewer than `keep_min_mates`), no
+/// sink tract, and more than `max_records_per_mate` records per mate by `estimate` (`None`:
+/// kept), with its mates.
 pub(super) fn apply_rescue_guard(
     plan: &mut RescuePlan,
     p: &RescueGuardParams,
@@ -142,7 +144,7 @@ pub(super) fn apply_rescue_guard(
     let mut dropped = Vec::new();
     for w in plan_windows(&plan.sink_intervals, &plan.sink_origins, COALESCE_GAP_BP) {
         let mates = w.mates();
-        if w.has_sink() || mates == 0 {
+        if w.has_sink() || mates == 0 || mates >= p.keep_min_mates {
             continue;
         }
         let Some(est_records) = estimate(w.ref_id, (w.start, w.end)) else {
@@ -169,8 +171,9 @@ fn in_dropped(dropped: &[DroppedWindow], ref_id: usize, start: u64) -> bool {
         .any(|w| w.ref_id == ref_id && (w.start..w.end).contains(&start))
 }
 
-/// Removes the dropped windows' intervals and their wanted targets (and the targets' share of
-/// the capture-efficiency denominator, so an unrescued mate does not count as a missed one).
+/// Removes the dropped windows' intervals and their wanted targets, and counts their
+/// near-boundary targets as recovered for capture efficiency (see `RescuePlan`): keeping them
+/// out of both terms instead biases it low, as dropped pileups are mostly `IRR` mates.
 fn remove_dropped(plan: &mut RescuePlan, dropped: &[DroppedWindow]) {
     if dropped.is_empty() {
         return;
@@ -199,7 +202,7 @@ fn remove_dropped(plan: &mut RescuePlan, dropped: &[DroppedWindow]) {
         });
         !targets.is_empty()
     });
-    plan.expected_irr_mates = plan.expected_irr_mates.saturating_sub(lost_near);
+    plan.dropped_near_mates += lost_near;
 }
 
 /// With `TRL_DBG` set, one `stderr` line: totals and the top dropped windows by estimated
