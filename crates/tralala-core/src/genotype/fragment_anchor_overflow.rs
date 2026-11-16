@@ -1,12 +1,12 @@
 //! Long-read flank anchors past the projected window (overflow) or behind a flank indel (reprobe).
 
-use super::{AnchorCtx, AnchorState, FLANK_PROBE_BP, LONG_READ_MIN_BP, best_irr_motif_purity};
+use super::{AnchorCtx, AnchorState, FLANK_PROBE_BP, LONG_READ_MIN_BP, memo_irr_motif_purity};
 use crate::automaton::{DecompScratch, decompose_slice};
 use crate::genotype::types::LocusRefContext;
 use crate::seq::revcomp_bytes;
 use crate::simd::locate_flank_anchors;
 
-/// Shortest window `best_irr_motif_purity` scores; also the repeat-edge scan window.
+/// Shortest window `memo_irr_motif_purity` scores; also the repeat-edge scan window.
 const EDGE_WINDOW_BP: usize = 30;
 /// Gaps longer than this decompose in full only if both end pieces pass first (~0.2 µs/bp).
 const LONG_GAP_BP: usize = 5_000;
@@ -42,9 +42,8 @@ fn by_grammar(g: &[u8], ctx: AnchorCtx<'_>) -> bool {
         >= ctx.1.overflow_gap_min_decomp_purity
 }
 
-fn is_repeat_window(w: &[u8], (locus, p, _, _): AnchorCtx<'_>) -> bool {
-    best_irr_motif_purity(w, locus, p.purity_phase_window_bp)
-        .is_some_and(|(_, q)| q >= p.overflow_gap_min_purity)
+fn is_repeat_window(w: &[u8], ctx: AnchorCtx<'_>) -> bool {
+    memo_irr_motif_purity(w, ctx).is_some_and(|(_, q)| q >= ctx.1.overflow_gap_min_purity)
 }
 
 /// An overflow flank sits past the projected window only if the repeat runs on to it, so the gap
