@@ -404,6 +404,8 @@ pub struct ShortModelParams {
     pub mosaic_read_min_ratio: f64,
     /// `--sex auto` index-count thresholds (the `"sex"` JSON section).
     pub sex: crate::catalog::SexInferenceParams,
+    /// Mate-rescue density guard (the `"sink_gate"` JSON section).
+    pub sink_gate: super::sink_gate::SinkGateParams,
 }
 
 #[path = "params_default.rs"]
@@ -674,10 +676,7 @@ impl ShortModelParams {
             (
                 "flank_reprobe_offsets_bp > 0 and strictly ascending",
                 self.flank_reprobe_offsets_bp[0] > 0
-                    && self
-                        .flank_reprobe_offsets_bp
-                        .windows(2)
-                        .all(|w| w[0] < w[1]),
+                    && self.flank_reprobe_offsets_bp.is_sorted_by(|a, b| a < b),
             ),
             (
                 "0 < weak_anchor_base_err <= weak_anchor_max_base_err <= 0.75",

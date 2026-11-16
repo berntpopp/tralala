@@ -23,6 +23,7 @@ mod short_allele;
 mod short_grid;
 mod short_joint;
 mod short_rates;
+pub mod sink_gate;
 mod split;
 pub mod types;
 mod unit_kmers;

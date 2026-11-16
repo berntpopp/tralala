@@ -72,6 +72,16 @@ fn hg38_chr1_length_selects_bundled_sinks_and_flags_override() -> TestResult {
     let fa = dir.join("chr1").join("ref.fa");
     let (vcf, _) = call_vcf_and_json(bin, &dir, &fa, &["--no-irr-sinks"])?;
     assert!(vcf.contains("\n##tralala_sinks=off\n"));
+    assert!(!vcf.contains("##tralala_model_params"));
+    // `--model-params` provenance: the override file, compact with sorted keys.
+    let mp = dir.join("mp.json");
+    let raw =
+        "{ \"sink_gate\": {\"rescue_guard\": {\"mode\": \"off\"}},\n  \"mosaic_min_reads\": 2 }\n";
+    std::fs::write(&mp, raw)?;
+    let mp = mp.to_str().ok_or("non-UTF-8 temp dir")?;
+    let (vcf, _) = call_vcf_and_json(bin, &dir, &fa, &["--model-params", mp])?;
+    let line = r#"##tralala_model_params={"mosaic_min_reads":2,"sink_gate":{"rescue_guard":{"mode":"off"}}}"#;
+    assert!(vcf.contains(&format!("\n{line}\n##contig=")), "{vcf}");
     let my = dir.join("my.bed");
     let my = my.to_str().ok_or("non-UTF-8 temp dir")?;
     let (vcf, _) = call_vcf_and_json(bin, &dir, &fa, &["--irr-sinks", my])?;
