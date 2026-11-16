@@ -242,6 +242,33 @@ fn cleaner_flank_stretch_in_the_read_does_not_inflate_a_shifted_boundary() -> Re
     }
 }
 
+/// FRA7A ZNF713: the flank 192 bp out is GCG-like, so that far probe matches inside the repeat of
+/// a read that ends in the repeat and made it a false spanning read. A repeat-like probe is no
+/// flank evidence: the read stays one-sided.
+#[test]
+fn repeat_like_far_probe_does_not_anchor_a_read_ending_in_the_repeat() -> Result<(), String> {
+    let tail = rand_bases(3_000, "R");
+    // GAA with an extra G every third unit: no 30 bp window passes the purity floor, but a 64 bp
+    // probe is within the long-read error tolerance of pure GAA.
+    let rf = [&tail[..150], &b"GAAGAAGAAG".repeat(25), &tail[150..]].concat();
+    let (locus, ref_ctx) = gaa_locus_ctx(&rf)?;
+    // Sequencing errors mimicking the probe's extra G's deep in the repeat draw its best match there.
+    let noisy = [
+        b"GAA".repeat(300),
+        b"GAAGAAGAAG".repeat(3),
+        b"GAA".repeat(400),
+    ]
+    .concat();
+    let read = right_overflow_read(&noisy, b"")?;
+    let hit = locate_read_anchors(&read, &locus, &ref_ctx, &ShortModelParams::default());
+    match hit.right_start {
+        Some(rs) => Err(format!(
+            "false far anchor at {rs} in a read ending in the repeat"
+        )),
+        None => Ok(()),
+    }
+}
+
 /// The far-flank reprobe is long-read only: a 250 bp read with the right flank deletion anchors
 /// exactly as with the reprobe disabled.
 #[test]
