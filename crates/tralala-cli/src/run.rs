@@ -171,16 +171,18 @@ pub(crate) fn load_combined_catalog(
     Ok(all)
 }
 
+fn build_pool(threads: usize) -> Result<rayon::ThreadPool, String> {
+    rayon::ThreadPoolBuilder::new()
+        .num_threads(threads.max(1))
+        .build()
+        .map_err(|e| format!("failed building Rayon thread pool: {e}"))
+}
+
 fn genotype_dataset_parallel(
     ds: &HarvestedDataset,
     cfg: &GenotypeConfig,
-    threads: usize,
-) -> Result<Vec<LocusCall>, String> {
-    let pool = rayon::ThreadPoolBuilder::new()
-        .num_threads(threads.max(1))
-        .build()
-        .map_err(|e| format!("failed building Rayon thread pool: {e}"))?;
-
+    pool: &rayon::ThreadPool,
+) -> Vec<LocusCall> {
     let inputs: Vec<LocusHarvestInput<'_>> = (0..ds.loci.len())
         .map(|i| LocusHarvestInput {
             locus: &ds.loci[i],
@@ -189,7 +191,7 @@ fn genotype_dataset_parallel(
         })
         .collect();
 
-    Ok(pool.install(|| genotype_batch_with_irr_deconv(&inputs, cfg, &ds.global_irr_pool)))
+    pool.install(|| genotype_batch_with_irr_deconv(&inputs, cfg, &ds.global_irr_pool))
 }
 
 fn is_cram(path: &Path) -> bool {
@@ -316,7 +318,8 @@ fn run_call<W: Write>(args: &CallArgs, stdout_sink: &mut W) -> Result<(), String
     let (mut sinks, sinks_label) = load_irr_sinks(args, &fasta)?;
     drop_unused_long_tracts(&mut sinks, args.assay, &short_model);
     let rescue_cap = short_model.max_rescue_windows_per_locus;
-    let ds = harvest_reads(args, &fasta, &raw_loci, (&sinks, rescue_cap))?;
+    let pool = build_pool(args.threads)?;
+    let ds = pool.install(|| harvest_reads(args, &fasta, &raw_loci, (&sinks, rescue_cap)))?;
 
     let sex = call_sex(args.sex, &ds);
     let effective_tech = if args.tech == TechMode::Auto {
@@ -333,7 +336,7 @@ fn run_call<W: Write>(args: &CallArgs, stdout_sink: &mut W) -> Result<(), String
         short_model,
     };
     let sample_name = args.sample.as_deref().unwrap_or(&ds.sample_name);
-    let calls = genotype_dataset_parallel(&ds, &cfg, args.threads)?;
+    let calls = genotype_dataset_parallel(&ds, &cfg, &pool);
     let sinks_label = harvested_label(
         sinks_label,
         sinks.iter().filter(|t| !t.long_read).count(),
