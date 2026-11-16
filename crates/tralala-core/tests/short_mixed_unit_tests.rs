@@ -176,7 +176,8 @@ fn mixed_unit_alleles_one_unit_apart_but_close_in_bp_stay_het() -> TestResult {
 
 /// SUB150 FAME8 (caller arm, PASS GQ 94): units interleaved against the catalog's STRUC order
 /// decompose short of the read, and a consensus forced to that count reported 86 bp for 92 bp
-/// reads. Each called length must stay within 2 bp of a haplotype's.
+/// reads. Each called length must stay within 2 bp of a haplotype's, and each haplotype
+/// must be called.
 #[test]
 fn mixed_unit_interleaved_allele_keeps_its_read_length() -> TestResult {
     let info = "ID=RAI1;MOTIFS=TTTTA,TA,TTA,TTTCA;STRUC=(TTTTA)n(TA)n(TTA)n(TTTCA)n";
@@ -187,10 +188,13 @@ fn mixed_unit_interleaved_allele_keeps_its_read_length() -> TestResult {
     let mut misses = Vec::new();
     for seed in [3_u64, 17, 41, 77, 101, 202] {
         let got = call_bodies_at((info, ref_body, 8), (h1, h2), seed)?;
-        if got
+        let drifted = got
             .iter()
-            .any(|&(_, bp)| want.iter().all(|&w| bp.abs_diff(w) > 2))
-        {
+            .any(|&(_, bp)| want.iter().all(|&w| bp.abs_diff(w) > 2));
+        let lost = !want
+            .iter()
+            .all(|&w| got.iter().any(|&(_, bp)| bp.abs_diff(w) <= 2));
+        if drifted || lost {
             misses.push(format!("seed {seed}: {got:?} vs {want:?}"));
         }
     }
