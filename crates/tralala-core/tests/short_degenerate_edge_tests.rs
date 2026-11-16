@@ -149,14 +149,15 @@ fn het_seeds(edge_chance_min_llr: Option<f64>) -> Result<Vec<String>, Box<dyn st
 }
 
 /// R36 277a2ab (no edge test, as `edge_chance_min_llr = inf`): 4 of 12 seeds heterozygous,
-/// 15/22-15/25 from junk-extended tails.
+/// 15/22-15/25 from junk-extended tails. Since WS-3G (spanning bounds drop far bases the flank
+/// explains) 2 of 12 remain without the edge test.
 #[test]
 fn gcn_homozygote_with_junk_read_ends_stays_homozygous() -> TestResult {
     let wrong = het_seeds(None)?;
     assert!(wrong.is_empty(), "15/15 called {wrong:?}");
     let off = het_seeds(Some(f64::INFINITY))?;
     assert!(
-        off.len() >= 3,
+        off.len() >= 2,
         "panel no longer shows the junk absorption: {off:?}"
     );
     Ok(())
