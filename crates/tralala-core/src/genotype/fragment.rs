@@ -14,6 +14,10 @@ use crate::genotype::fragment_span::spanning_repeat_bound;
 use crate::genotype::mate_merge::merge_overlapping_mates;
 use crate::genotype::params::ShortModelParams;
 use crate::genotype::segment_states::partial_closes_count;
+use pair_irr::{PendingPairedIrr, has_flank_hit, settle_pending_irrs, try_pure_paired_irr};
+
+#[path = "fragment_pair_irr.rs"]
+mod pair_irr;
 use crate::genotype::short::AllocatedIrrEvidence;
 use crate::genotype::types::{EvidenceCounts, LocusRefContext, RawReadRecord};
 use crate::genotype::unit_kmers::{UnitKmers, locus_has_multi_or_long_units};
@@ -121,12 +125,6 @@ impl ClassifiedFragments {
             censored_long: 0,
         }
     }
-}
-
-#[derive(Clone)]
-struct PendingPairedIrr {
-    motif: Vec<u8>,
-    qname: Vec<u8>,
 }
 
 struct ClassifySink {
@@ -356,6 +354,7 @@ fn classify_single_record(
         sink.pending_irrs.push(PendingPairedIrr {
             motif: cm,
             qname: read.qname.clone(),
+            fallback: None,
         });
     }
 }
@@ -466,36 +465,6 @@ fn try_anchored_irr_direction(
     })
 }
 
-fn try_pure_paired_irr(
-    pair: (&RawReadRecord, &RawReadRecord),
-    hits: (&ReadAnchorHit, &ReadAnchorHit),
-    env: &ClassifyEnv<'_>,
-) -> Option<PendingPairedIrr> {
-    let (r1, r2) = pair;
-    // A flank hit on a read too weakly mapped to anchor an IRR (a pair bwa parked here) places nothing.
-    let placed = |r: &RawReadRecord, h: &ReadAnchorHit| {
-        (h.left_end.is_some() || h.right_start.is_some())
-            && (r.is_unmapped() || r.mapq >= env.p.min_irr_anchor_mapq)
-    };
-    if placed(r1, hits.0) || placed(r2, hits.1) {
-        return None;
-    }
-    let uk = env.unit_kmers.as_ref();
-    let min_pur = if uk.is_some() {
-        env.p.pair_irr_min_purity_kmers
-    } else {
-        env.p.pair_irr_min_purity
-    };
-    let (cm1, p1) = env.irr_purity(&r1.seq)?;
-    let (cm2, p2) = env.irr_purity(&r2.seq)?;
-    let same_vntr = cm1 == cm2
-        || (env.locus.canonical_motifs.contains(&cm1) && env.locus.canonical_motifs.contains(&cm2));
-    (p1 >= min_pur && p2 >= min_pur && same_vntr).then(|| PendingPairedIrr {
-        motif: cm1,
-        qname: r1.qname.clone(),
-    })
-}
-
 fn try_pair_spanning(
     pair: (&RawReadRecord, &RawReadRecord),
     anchors: (&ReadAnchorHit, &ReadAnchorHit),
@@ -560,18 +529,23 @@ fn classify_pair_records(
         sink.frags.anchored_irrs.push(airr);
         return;
     }
-    if let Some(pirr) = try_pure_paired_irr(pair, (&h1, &h2), env) {
-        sink.pending_irrs.push(pirr);
+    let pirr = try_pure_paired_irr(pair, (&h1, &h2), env);
+    if let Some(irr) = pirr.clone()
+        && !has_flank_hit((&h1, &h2))
+    {
+        sink.pending_irrs.push(irr);
         return;
     }
-
     let fp1 = try_flanking_partial(r1, &h1, mapq, env, scratch);
     let fp2 = try_flanking_partial(r2, &h2, mapq, env, scratch);
-    if let Some(best_fp) = match (fp1, fp2) {
+    let best_fp = match (fp1, fp2) {
         (Some(a), Some(b)) => Some(if a.overhang_bp >= b.overhang_bp { a } else { b }),
         (a, b) => a.or(b),
-    } {
-        sink.frags.flanking_partials.push(best_fp);
+    };
+    match (pirr, best_fp) {
+        (Some(irr), fallback) => sink.pending_irrs.push(PendingPairedIrr { fallback, ..irr }),
+        (None, Some(fp)) => sink.frags.flanking_partials.push(fp),
+        (None, None) => {}
     }
 }
 
@@ -629,10 +603,7 @@ pub(crate) fn reconcile_and_classify_short_capped(
         classify_template(&grp, dup, (&env, scratch), &mut sink);
     }
     // No optical dedup: depth counts optical copies too; the qname set counts a template once.
-    for irr in sink.pending_irrs {
-        let set = sink.frags.local_paired_irrs.entry(irr.motif).or_default();
-        set.insert(irr.qname);
-    }
+    settle_pending_irrs(sink.pending_irrs, &mut sink.frags);
     let ratio = if total_grp > p.max_short_templates {
         usize_to_f64(kept_grp) / usize_to_f64(total_grp)
     } else {
