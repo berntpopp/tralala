@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::automaton::DecompScratch;
 use crate::catalog::LocusSpec;
+use crate::genotype::branch_calib::mixed_unit_calibrated;
 use crate::genotype::calibrate::SampleProfile;
 use crate::genotype::fragment::{
     ClassifiedFragments, FlankingPartialFrag, reconcile_and_classify_short_capped,
@@ -19,7 +20,7 @@ use crate::genotype::short_grid::{
     ActiveBranch, build_unit_grid, group_irr_buckets, hpd_95_interval, refine_unit_sets,
     select_active_branches,
 };
-use crate::genotype::short_joint::{bp_kernel, joint_states};
+use crate::genotype::short_joint::{BpKernel, joint_states};
 use crate::genotype::short_rates::{
     anchored_irr_point_rate, enclosing_point_rate, far_flank_bounds_above,
     flanking_partial_point_rate, frd_background_rate, grid_count, integrated_local_rate,
@@ -98,29 +99,18 @@ fn point_frag_rates(
     let p = &profile.short_model;
     let stutter = |o: u32, t: u32| stutter_weight(o, t, 0, profile.pcr, p);
     let b_idx = branch.branch_idx.unwrap_or(usize::MAX);
-    let units: Vec<u32> = branch
-        .unit_seqs
-        .iter()
-        .map(|u| u32::try_from(u.len()).unwrap_or(0))
-        .collect();
-    // A joint state splits the read's count stutter over its bp offset (`short_joint`).
+    // A mixed unit-length 1-D state scores its reads' bp too (`short_joint`), once its `len_bp`
+    // comes from reads.
+    let on = seg.is_none() && (joint || mixed_unit_calibrated(branch, frags));
+    let kernel = on.then(|| BpKernel::new(branch, p)).flatten();
+    let s0 = stutter_weight(c, c, branch.min_counted_units, profile.pcr, p);
     let bp_fit = |e: &crate::genotype::fragment::EnclosingFrag| {
-        let Some((o, _)) = e
-            .branch_decomps
-            .get(b_idx)
-            .copied()
-            .flatten()
-            .filter(|_| joint)
+        let (Some(kn), Some((o, _))) = (&kernel, e.branch_decomps.get(b_idx).copied().flatten())
         else {
             return 1.0;
         };
         let bp = i64::try_from(e.repeat_seq.len()).unwrap_or(i64::MAX);
-        bp_kernel(
-            i64::from(o) - i64::from(c),
-            bp - i64::from(len_bp),
-            &units,
-            p,
-        )
+        kn.fit(i64::from(o) - i64::from(c), bp - i64::from(len_bp), s0)
     };
     let mut frag_rates = Vec::with_capacity(frags.local_count());
     for e in &frags.enclosing {

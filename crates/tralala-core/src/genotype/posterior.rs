@@ -278,3 +278,26 @@ fn solve_triploid(
         gq_exact: phred_gq(exact_p),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Two states at one count, 10 bp apart (`short_joint`): the exact GQ mass keys on the bp,
+    /// so `21/89 + 21/99` is not backed by the `21/99` homozygote's mass.
+    #[test]
+    fn map_mass_keys_equal_count_states_on_bp() {
+        let states = [(21_u32, 89_u32), (21, 99), (22, 99)];
+        let repcn = |i: usize| states[i].0;
+        let tuples: [(&[usize], f64); 4] = [
+            (&[0, 1], 0.5),
+            (&[1, 1], 0.3),
+            (&[0, 0], 0.15),
+            (&[0, 2], 0.05),
+        ];
+        let keyed = map_mass(&[0, 1], tuples.into_iter(), (&repcn, &|i| (0, states[i].1)));
+        assert!((keyed - 0.5).abs() < 1e-12, "{keyed}");
+        let count_only = map_mass(&[0, 1], tuples.into_iter(), (&repcn, &|_| (0, 0)));
+        assert!((count_only - 0.95).abs() < 1e-12, "{count_only}");
+    }
+}
