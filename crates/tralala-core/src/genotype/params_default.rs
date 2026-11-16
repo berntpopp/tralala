@@ -146,6 +146,7 @@ impl Default for ShortModelParams {
             joint_bp_merge: 1,
             mosaic_min_llr: 8.0,
             mosaic_switch_min_llr: 6.5,
+            mosaic_switch_min_read_llr: 2.0,
             mosaic_max_frac: 0.3,
             mosaic_frac_step: 0.005,
             mosaic_min_gap_units: 3,

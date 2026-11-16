@@ -21,6 +21,16 @@ pub(super) struct MosaicFit {
     pub(super) llr: f64,
 }
 
+/// Log per-copy rate of fragment `f_i` under `comps` (`(point, molecule share)`) at `ploidy`
+/// `pf`: its background plus `pf` times the share-weighted allele rates.
+fn frag_ln(comps: &[(usize, f64)], f_i: usize, tbl: &ModelTables, pf: f64) -> f64 {
+    let mix = comps
+        .iter()
+        .map(|&(i, w)| w * tbl.points[i].frag_rates[f_i])
+        .sum::<f64>();
+    ((tbl.frd_rates[f_i] + pf * mix) / pf).max(1e-300).ln()
+}
+
 /// Log-likelihood of `comps` (`(point, molecule share)`, shares summing to 1) without priors;
 /// equal shares give `score_genotype_tuple` less its prior term.
 fn weighted_ll(comps: &[(usize, f64)], tbl: &ModelTables, ploidy: usize) -> f64 {
@@ -28,9 +38,8 @@ fn weighted_ll(comps: &[(usize, f64)], tbl: &ModelTables, ploidy: usize) -> f64 
     let pf = usize_to_f64(ploidy.max(1));
     let mix = |x: &dyn Fn(usize) -> f64| pf * comps.iter().map(|&(i, w)| w * x(i)).sum::<f64>();
     let mut ll = 0.0;
-    for (f_i, &frd) in tbl.frd_rates.iter().enumerate() {
-        let rate = frd + mix(&|i| tbl.points[i].frag_rates[f_i]);
-        ll += (rate / pf).max(1e-300).ln();
+    for f_i in 0..tbl.frd_rates.len() {
+        ll += frag_ln(comps, f_i, tbl, pf);
     }
     let (phi, n) = (p.gamma_poisson_phi, usize_to_f64(tbl.n_local));
     let lambda = mix(&|i| tbl.points[i].big_lambda);
@@ -149,7 +158,8 @@ fn third_component(map: &[usize], tbl: &ModelTables) -> Option<MosaicFit> {
 }
 
 /// A diploid het `(a, b)`, `a` the shorter, whose longer allele `b` is eligible as a minority
-/// over `a/a`: log-likelihoods of the het, of `a/a`, and of the best `a/a + b` at share `frac`.
+/// over `a/a`: log-likelihoods of the het, of `a/a`, and of the best `a/a + b` at share `frac`,
+/// and that mosaic's gain over the het on the reads that tell `a` from `b` (`resolved_llr`).
 struct HetContest {
     a: usize,
     b: usize,
@@ -157,6 +167,27 @@ struct HetContest {
     hom_ll: f64,
     frac: f64,
     mosaic_ll: f64,
+    read_llr: Option<f64>,
+}
+
+/// Gain of `a/a + b` at share `frac` over the het `a/b` on the fragments that resolve the two
+/// alleles: rates (with background) `mosaic_read_min_ratio` fold apart in either direction;
+/// `None` when no fragment does. The share is a read share of those reads; spanning-pair
+/// inserts and the depth term see a few units' length only through the insert and depth
+/// calibration (SCA12 18/33: +6.2 of a +6.7 nat gain).
+fn resolved_llr((a, b): (usize, usize), frac: f64, tbl: &ModelTables) -> Option<f64> {
+    let (pa, pb) = (&tbl.points[a].frag_rates, &tbl.points[b].frag_rates);
+    let ratio = tbl.params.mosaic_read_min_ratio;
+    let (mosaic, het) = (mixture(&[a, a], (b, frac), tbl), [(a, 0.5), (b, 0.5)]);
+    let mut llr = None;
+    for (f_i, &frd) in tbl.frd_rates.iter().enumerate() {
+        let (ra, rb) = (frd + pa[f_i], frd + pb[f_i]);
+        if ra.max(rb) > ratio * ra.min(rb) {
+            let d = frag_ln(&mosaic, f_i, tbl, 2.0) - frag_ln(&het, f_i, tbl, 2.0);
+            llr = Some(llr.unwrap_or(0.0) + d);
+        }
+    }
+    llr
 }
 
 fn het_contest(map: &[usize], tbl: &ModelTables) -> Option<HetContest> {
@@ -177,15 +208,29 @@ fn het_contest(map: &[usize], tbl: &ModelTables) -> Option<HetContest> {
         hom_ll: weighted_ll(&[(a, 0.5), (a, 0.5)], tbl, 2),
         frac,
         mosaic_ll,
+        read_llr: resolved_llr((a, b), frac, tbl),
     })
 }
 
-/// A het whose longer allele fits as a minority share `mosaic_switch_min_llr` better than at
-/// one copy: majority homozygote of the shorter allele plus that minority.
+/// Nats by which the mosaic `a/a + b` clears the switch: its gain over the het past
+/// `mosaic_switch_min_llr`, and the resolving reads' share of it past
+/// `mosaic_switch_min_read_llr`, whichever is smaller (negative: the het stays). Without a
+/// resolving read the het always stays, whatever the knob.
+fn switch_margin(c: &HetContest, tbl: &ModelTables) -> f64 {
+    let p = &tbl.params;
+    let all = c.mosaic_ll - c.het_ll - p.mosaic_switch_min_llr;
+    let read = c
+        .read_llr
+        .map_or(f64::NEG_INFINITY, |r| r - p.mosaic_switch_min_read_llr);
+    all.min(read)
+}
+
+/// A het whose longer allele fits as a minority share past `switch_margin`: majority
+/// homozygote of the shorter allele plus that minority.
 fn het_as_mosaic(c: &HetContest, tbl: &ModelTables) -> Option<(Vec<usize>, MosaicFit)> {
     let p = &tbl.params;
     let llr = c.mosaic_ll - c.het_ll;
-    let ok = llr >= p.mosaic_switch_min_llr && c.mosaic_ll - c.hom_ll >= p.mosaic_min_llr;
+    let ok = switch_margin(c, tbl) >= 0.0 && c.mosaic_ll - c.hom_ll >= p.mosaic_min_llr;
     ok.then(|| {
         let fit = MosaicFit {
             point: c.b,
@@ -197,11 +242,10 @@ fn het_as_mosaic(c: &HetContest, tbl: &ModelTables) -> Option<(Vec<usize>, Mosai
 }
 
 /// A kept het's `GQ` capped by the Phred probability that the mosaic `a/a + b` explains the
-/// reads instead: `-10 log10(1 / (1 + e^m))`, `m` the het's margin in nats plus the prior
-/// log-odds against a mosaic that the switch itself applies (`mosaic_switch_min_llr`), so a
-/// het just short of the switch has odds near one and a clear het keeps its `GQ`.
+/// reads instead: `-10 log10(1 / (1 + e^m))`, `m` the het's `switch_margin` short of the
+/// switch, so a het just short of the switch has odds near one and a clear het keeps its `GQ`.
 fn het_gq_vs_mosaic(c: &HetContest, het_gq: u32, tbl: &ModelTables) -> u32 {
-    let m = c.het_ll - c.mosaic_ll + tbl.params.mosaic_switch_min_llr;
+    let m = -switch_margin(c, tbl);
     let nats = m.max(0.0) + (-m.abs()).exp().ln_1p();
     let phred = 10.0 * nats / std::f64::consts::LN_10;
     crate::num::f64_to_u32_clamped(phred.min(u32_to_f64(het_gq)))
@@ -299,3 +343,7 @@ fn switched_gq(fit: &MosaicFit, het_gq: u32) -> u32 {
     let phred = 10.0 * fit.llr / std::f64::consts::LN_10;
     crate::num::f64_to_u32_clamped(phred.min(u32_to_f64(het_gq)).max(0.0))
 }
+
+#[cfg(test)]
+#[path = "short_mosaic_unit_tests.rs"]
+mod tests;
