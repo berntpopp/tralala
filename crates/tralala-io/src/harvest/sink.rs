@@ -20,6 +20,8 @@ pub(crate) const ANCHOR_IRR_MIN_PURITY: f64 = 0.80;
 pub(crate) const VNTR_KMER_LEN: usize = 12;
 const MAX_VNTR_DIMER_UNITS: usize = 64;
 pub(crate) const MAX_PENDING_MATES: usize = 262_144;
+/// Unplaced reads scored per parallel batch (memory bound only; output does not depend on it).
+const UNPLACED_BATCH: usize = 16_384;
 
 /// Precompiled multi-unit / long-motif `VNTR` 12-mer set keyed to a locus canonical motif.
 #[derive(Debug, Clone)]
@@ -84,6 +86,7 @@ pub fn coalesce_genomic_intervals(raw: &[(u64, u64)], gap_bp: u64) -> Vec<(u64, 
 }
 
 pub use crate::harvest::purity::best_catalog_motif_purity;
+pub(crate) use crate::harvest::purity::{irr_read_purities, irr_read_purity};
 
 fn collect_locus_vntr_units(loc: &LocusSpec) -> (Option<Vec<u8>>, Vec<Vec<u8>>) {
     let min_len = if loc.primary_motif_len >= 3 { 3 } else { 1 };
@@ -270,18 +273,14 @@ pub(crate) struct PendingIrrTracker {
 }
 
 impl PendingIrrTracker {
-    pub(crate) fn ingest_bam_record(&mut self, rec: &BamRecord, motif_table: &CatalogMotifTable) {
-        // No `0x400` skip: markdup cannot tell PCR copies of in-repeat pairs (degenerate placements).
-        if (rec.flag & (0x100 | 0x200 | 0x800)) != 0
-            || (rec.flag & 0x1) == 0
-            || rec.duplex_code() == Some(-1)
-        {
-            return;
-        }
-        let Some((_, pur)) = best_catalog_motif_purity(&rec.seq, motif_table) else {
-            return;
-        };
-        if pur < PURE_IRR_MIN_PURITY {
+    /// `pur` is [`irr_read_purity`] of `rec`, precomputed so batches can score in parallel.
+    pub(crate) fn ingest_bam_record(
+        &mut self,
+        rec: &BamRecord,
+        pur: Option<f64>,
+        motif_table: &CatalogMotifTable,
+    ) {
+        if pur.is_none_or(|p| p < PURE_IRR_MIN_PURITY) {
             return;
         }
         let mate_bit = rec.flag & 0xC0;
@@ -452,9 +451,23 @@ struct SinkSweepState<'a> {
 }
 
 impl SinkSweepState<'_> {
+    /// Scores `recs` in parallel (`rayon`), then ingests them in order: thread-count invariant.
+    fn ingest_batch(
+        &mut self,
+        recs: &[BamRecord],
+        plan: &RescuePlan,
+        locus_reads: &mut [Vec<RawReadRecord>],
+    ) {
+        let purs = irr_read_purities(recs, self.motif_table);
+        for (rec, pur) in recs.iter().zip(purs) {
+            self.ingest_bam_record(rec, pur, plan, locus_reads);
+        }
+    }
+
     fn ingest_bam_record(
         &mut self,
         rec: &BamRecord,
+        pur: Option<f64>,
         plan: &RescuePlan,
         locus_reads: &mut [Vec<RawReadRecord>],
     ) {
@@ -470,7 +483,8 @@ impl SinkSweepState<'_> {
         if plan.local_paired_qnames.contains(rec.qname.as_slice()) {
             return;
         }
-        self.irr_tracker.ingest_bam_record(rec, self.motif_table);
+        self.irr_tracker
+            .ingest_bam_record(rec, pur, self.motif_table);
     }
 
     fn try_rescue_wanted_mate(
@@ -535,17 +549,21 @@ pub(crate) fn rescue_mates_and_harvest_sinks(
             continue;
         }
         let records = reader.fetch_intervals_by_id(*ref_id, &merged)?;
-        for rec in &records {
-            state.ingest_bam_record(rec, &plan, locus_reads);
-        }
+        state.ingest_batch(&records, &plan, locus_reads);
     }
 
     // Unconditional: aligners leave pure in-repeat pairs unmapped with no anchor pointing at them.
     if !motif_table.is_empty() {
+        let mut batch = Vec::with_capacity(UNPLACED_BATCH);
         reader.for_each_unplaced(|rec| {
-            state.ingest_bam_record(rec, &plan, locus_reads);
+            batch.push(rec.clone());
+            if batch.len() == UNPLACED_BATCH {
+                state.ingest_batch(&batch, &plan, locus_reads);
+                batch.clear();
+            }
             Ok(())
         })?;
+        state.ingest_batch(&batch, &plan, locus_reads);
     }
 
     let mut counts_by_motif = BTreeMap::new();
@@ -569,126 +587,5 @@ pub(crate) fn rescue_mates_and_harvest_sinks(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn bounded_pending_map_never_exceeds_max_capacity() {
-        let mut map: FxHashMap<Vec<u8>, u32> = FxHashMap::default();
-        let total = u32::try_from(MAX_PENDING_MATES + 4_096).unwrap();
-        for i in 0..total {
-            insert_bounded_pending(&mut map, i.to_le_bytes().to_vec(), i);
-        }
-        assert_eq!(map.len(), MAX_PENDING_MATES);
-        let probe_key = (total - 1).to_le_bytes().to_vec();
-        insert_bounded_pending(&mut map, probe_key.clone(), 999);
-        assert_eq!(map.len(), MAX_PENDING_MATES);
-        assert_eq!(map.get(&probe_key), Some(&999));
-    }
-
-    #[test]
-    fn sink_sweep_skips_locally_paired_irr_qnames() {
-        let cat = "chr1\t1000\t1030\tID=T;MOTIFS=CAG;STRUC=(CAG)n\n";
-        let loci = tralala_core::catalog::parse_trgt_catalog(cat).unwrap();
-        let irr_seq = b"CAG".repeat(20);
-        let mk_raw = |flag| RawReadRecord {
-            qname: b"pair_local".to_vec(),
-            seq: irr_seq.clone(),
-            flag,
-            ..RawReadRecord::default()
-        };
-        let mut locus_reads = vec![vec![mk_raw(0x41), mk_raw(0x91)]];
-        let plan = build_rescue_plan(&loci, &locus_reads, (1, usize::MAX));
-        assert!(plan.local_paired_qnames.contains(b"pair_local".as_slice()));
-        let motif_table = compile_catalog_motif_table(&loci);
-        let mut state = SinkSweepState {
-            motif_table: &motif_table,
-            rescued_keys: FxHashSet::default(),
-            irr_tracker: PendingIrrTracker::default(),
-            recovered_irr_mates: 0,
-            recovered_plain_mates: 0,
-        };
-        for flag in [0x41_u16, 0x81] {
-            let rec = BamRecord {
-                qname: b"pair_local".to_vec(),
-                seq: irr_seq.clone(),
-                qual: vec![37; irr_seq.len()],
-                flag,
-                ..BamRecord::default()
-            };
-            state.ingest_bam_record(&rec, &plan, &mut locus_reads);
-        }
-        assert!(state.irr_tracker.candidates.is_empty());
-    }
-
-    #[test]
-    fn qc_fail_boundary_reads_are_not_expected_irr_mates() {
-        let cat = "chr1\t1000\t1030\tID=T;MOTIFS=CAG;STRUC=(CAG)n\n";
-        let loci = tralala_core::catalog::parse_trgt_catalog(cat).unwrap();
-        let mk = |qname: &[u8], flag| RawReadRecord {
-            qname: qname.to_vec(),
-            flag,
-            mapq: 60,
-            pos0: 900,
-            end0: 1_050,
-            ..RawReadRecord::default()
-        };
-        let plan = build_rescue_plan(
-            &loci,
-            &[vec![mk(b"ok", 0x41), mk(b"qc", 0x241)]],
-            (1, usize::MAX),
-        );
-        assert_eq!(plan.expected_irr_mates, 1);
-    }
-
-    #[test]
-    fn low_mapq_locus_reads_still_rescue_their_mates() {
-        // A paralogous flank gives the anchored mate MAPQ 0 while its repeat-spanning mate sits
-        // elsewhere: rescue it (as the streaming path does), but keep it out of capture accounting.
-        let cat = "chr1\t1000\t1030\tID=T;MOTIFS=CAG;STRUC=(CAG)n\n";
-        let loci = tralala_core::catalog::parse_trgt_catalog(cat).unwrap();
-        let r = RawReadRecord {
-            qname: b"para".to_vec(),
-            flag: 0x41,
-            mapq: 0,
-            pos0: 900,
-            end0: 1_050,
-            next_ref_id: 1,
-            next_pos0: 50_000,
-            ..RawReadRecord::default()
-        };
-        let plan = build_rescue_plan(&loci, &[vec![r]], (2, usize::MAX));
-        assert!(plan.wanted_by_qname.contains_key(b"para".as_slice()));
-        assert!(plan.sink_intervals.contains_key(&1));
-        assert_eq!(plan.expected_irr_mates, 0);
-    }
-
-    #[test]
-    fn weak_anchor_rescue_windows_stop_at_the_per_locus_cap() {
-        let cat = "chr1\t1000\t1030\tID=T;MOTIFS=CAG;STRUC=(CAG)n\n";
-        let loci = tralala_core::catalog::parse_trgt_catalog(cat).unwrap();
-        let mk = |q: &str, mapq, mate: i64| RawReadRecord {
-            qname: q.as_bytes().to_vec(),
-            flag: 0x41,
-            mapq,
-            pos0: 900,
-            end0: 1_050,
-            next_ref_id: 1,
-            next_pos0: mate,
-            ..RawReadRecord::default()
-        };
-        // Bag order decides: the first two weak anchors fit a cap of 2, the third does not; a
-        // confident anchor past the cap still adds its window.
-        let bag = vec![
-            mk("w1", 0, 10_000),
-            mk("w2", 3, 20_000),
-            mk("w3", 0, 30_000),
-            mk("ok", 60, 40_000),
-        ];
-        let plan = build_rescue_plan(&loci, &[bag], (2, 2));
-        let starts: Vec<u64> = plan.sink_intervals[&1].iter().map(|iv| iv.0).collect();
-        assert_eq!(starts, [9_000, 19_000, 39_000]);
-        assert!(!plan.wanted_by_qname.contains_key(b"w3".as_slice()));
-        assert!(plan.wanted_by_qname.contains_key(b"ok".as_slice()));
-    }
-}
+#[path = "sink_tests.rs"]
+mod tests;

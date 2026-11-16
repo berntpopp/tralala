@@ -9,6 +9,7 @@ publish.workspace = true
 
 [dependencies]
 flate2.workspace = true
+rayon.workspace = true
 rustc-hash.workspace = true
 thiserror.workspace = true
 tralala-core.workspace = true
@@ -21,9 +22,6 @@ noodles-sam = { workspace = true, optional = true }
 [features]
 # CRAM input (design §4.7): pure-Rust noodles; adds the bzip2-1.0.6 licence (ADR 0001).
 cram = ["dep:noodles-bam", "dep:noodles-core", "dep:noodles-cram", "dep:noodles-fasta", "dep:noodles-sam"]
-
-[dev-dependencies]
-rayon.workspace = true
 
 [lints]
 workspace = true
