@@ -13,6 +13,7 @@ use crate::genotype::fragment::ClassifiedFragments;
 use crate::genotype::params::ShortModelParams;
 use crate::genotype::types::CalledAllele;
 use crate::genotype::unit_kmers::{UnitKmers, is_exact_periodic_subrepeat};
+use crate::genotype::weak_anchor::edge_units;
 use crate::num::{f64_to_u32_clamped, i64_to_f64, u32_to_f64, u64_to_f64, usize_to_f64};
 use crate::seq::canonical_motif;
 
@@ -34,6 +35,8 @@ pub(crate) struct ActiveBranch {
     pub(crate) canonical_motifs: Vec<Vec<u8>>,
     pub(crate) unit_seqs: Vec<Vec<u8>>,
     pub(crate) unit_kmers: UnitKmers,
+    /// Units of the repeat segment next to the left / right flank (empty: not a repeat).
+    pub(crate) edge_units: [Vec<Vec<u8>>; 2],
 }
 
 impl ActiveBranch {
@@ -274,6 +277,7 @@ fn compile_catalog_branch(
         canonical_motifs: acc.canon_set.into_iter().collect(),
         unit_seqs: acc.unit_seqs,
         unit_kmers,
+        edge_units: edge_units(&branch.segments),
     };
     if mixed {
         calibrate_mixed_unit_branch(&mut active, b_idx, frags);
@@ -358,6 +362,7 @@ pub(crate) fn select_active_branches(
                 unit_bp: u32::try_from(nm.len()).unwrap_or(5).max(1),
                 bp_offset: 0,
                 canonical_motifs: vec![nm.clone()],
+                edge_units: [vec![nm.clone()], vec![nm.clone()]],
                 unit_seqs: vec![nm],
                 unit_kmers,
             });
@@ -480,20 +485,26 @@ fn try_enclosing_consensus_allele(
     if supp.is_empty() {
         return None;
     }
-    let cons = build_motif_guided_consensus(locus, b_idx, repcn, &supp, scratch).ok()?;
-    let dec = decompose_slice_for_branch(
-        locus,
-        b_idx,
-        &cons.seq_ref_plus,
-        Some(&cons.quals_ref_plus),
-        scratch,
-    )
+    let mut build = |c: u32| {
+        let cons = build_motif_guided_consensus(locus, b_idx, c, &supp, scratch).ok()?;
+        let q = Some(cons.quals_ref_plus.as_slice());
+        let dec = decompose_slice_for_branch(locus, b_idx, &cons.seq_ref_plus, q, scratch)?;
+        Some((cons, dec))
+    };
+    // The grid point is a length: an interrupted tract (SCA3 `C(CTG)n..TTGCTGCTTTTG..`) can
+    // decompose its 102 bp to 33 units while the geometry puts 34 units at 102 bp, so the
+    // consensus whose length matches the point is kept, at the point's count.
+    let want_bp = branch.len_bp(repcn);
+    let by_bp = [repcn, repcn.saturating_sub(1), repcn + 1]
+        .into_iter()
+        .filter_map(&mut build)
+        .find(|(_, d)| Some(d.allele_bp) == want_bp);
     // A re-decomposed consensus can tie-break a mixed unit alphabet away from the posterior.
-    .filter(|d| d.repcn == repcn)?;
+    let (cons, dec) = by_bp.or_else(|| build(repcn).filter(|(_, d)| d.repcn == repcn))?;
     Some(CalledAllele {
-        repcn: dec.repcn,
-        ci_lo: ci.0.min(dec.repcn),
-        ci_hi: ci.1.max(dec.repcn),
+        repcn,
+        ci_lo: ci.0.min(repcn),
+        ci_hi: ci.1.max(repcn),
         allele_bp: dec.allele_bp,
         motif_counts: dec.motif_counts,
         branch_id: branch.branch_id.clone(),

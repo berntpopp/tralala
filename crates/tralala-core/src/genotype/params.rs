@@ -32,11 +32,18 @@ pub struct ShortModelParams {
     pub min_rescue_anchor_bp: usize,
     /// Exact unique flank seed that alone places a read-end junction (`12`).
     pub seed_anchor_bp: usize,
-    /// Boundary-probe mismatch rate for reads with mean quality `>= 20` (`0.10`).
+    /// Short-read mean Phred below which a read gets the `*_low_qual` probe budgets (`12`: at a
+    /// true Q12 the strict budgets lose 4.8 % of 64 bp flank and 12.9 % of 20 bp boundary probes,
+    /// at Q10 31 % and 32 %). Far below typical reported Q, so a run-wide few-Q miscalibration
+    /// does not move reads across it (`13` moved one q6 call).
+    pub low_qual_mean_q: f64,
+    /// [`Self::low_qual_mean_q`] for long reads (`20`), whose mean Q sits near the gate by design.
+    pub long_low_qual_mean_q: f64,
+    /// Boundary-probe mismatch rate for reads at or above the low-quality gate (`0.10`).
     pub boundary_probe_max_err: f64,
     /// Boundary-probe mismatch rate for lower-quality reads (`0.16`).
     pub boundary_probe_max_err_low_qual: f64,
-    /// Flank-probe mismatch rate for reads with mean quality `>= 20` (`0.11`).
+    /// Flank-probe mismatch rate for reads at or above the low-quality gate (`0.11`).
     pub flank_max_err: f64,
     /// Flank-probe mismatch rate for lower-quality reads (`0.18`).
     pub flank_max_err_low_qual: f64,
@@ -219,6 +226,9 @@ pub struct ShortModelParams {
     pub background_margin_bp: i64,
     /// Read-name groups kept per locus before deterministic striding (`2000`).
     pub max_short_templates: usize,
+    /// Mate-rescue fetch windows per locus past which reads below MAPQ 10 add none (`2000`, in
+    /// BAM order): bounds the scattered fetches of a paralogous or ultra-deep locus.
+    pub max_rescue_windows_per_locus: usize,
     // --- Insert size ------------------------------------------------------------------------
     /// Floor added to the smoothed insert-size `PMF` (`1e-7`).
     pub insert_pmf_floor: f64,
@@ -265,6 +275,24 @@ pub struct ShortModelParams {
     /// Most refine passes splitting a pooled shared motif across loci (`8`); stops early once
     /// the allocation repeats. `1` is the old single refine step.
     pub shared_pool_max_iters: u32,
+    // --- Weak anchors ------------------------------------------------------------------------
+    /// Floor on the per-base error when an in-repeat mate's end is read as a < `min_anchor_bp`
+    /// flank piece rather than repeat (`0.01`; base qualities above it are used as they are).
+    pub weak_anchor_base_err: f64,
+    /// Ceiling on that per-base error (`0.4`, Q4): Q2-Q4 bases count alike, so a run-wide shift
+    /// that floors tails at Q2 moves them no further, while honestly low tail Q still discounts
+    /// the tail. `0.2` kept 3 more q6 calls but read near-random Q2 tails (Illumina's junk
+    /// marker) and 3'-degraded tails (FAM193B harsh) as too reliable.
+    pub weak_anchor_max_base_err: f64,
+    /// Far-flank bases a flanking partial's tail is weighed for (`150`, a whole read): a read
+    /// ending in the far flank without anchoring there (fewer than `min_anchor_bp` bases, or a
+    /// low-complexity flank such as FRDA's poly-A) shows the repeat end; a shorter range scores
+    /// the true placement as unexplained while a shifted one fits. `0` keeps the unit bound.
+    pub partial_far_flank_max_bp: usize,
+    /// Far-flank log-likelihood ratio a partial's tail needs at the MAP to bound the allele from
+    /// above and so skip the posterior-median report (`1.0`): a base that both the flank and the
+    /// repeat explain scores just above 0 (DRPLA `CAR | caTC`), which bounds nothing.
+    pub far_flank_bound_min_llr: f64,
 }
 
 impl Default for ShortModelParams {
@@ -280,6 +308,8 @@ impl Default for ShortModelParams {
             min_short_anchor_bp: 10,
             min_rescue_anchor_bp: 5,
             seed_anchor_bp: 12,
+            low_qual_mean_q: 12.0,
+            long_low_qual_mean_q: 20.0,
             boundary_probe_max_err: 0.10,
             boundary_probe_max_err_low_qual: 0.16,
             flank_max_err: 0.11,
@@ -357,6 +387,7 @@ impl Default for ShortModelParams {
             enclosing_max_anchor_bp: 30,
             background_margin_bp: 200,
             max_short_templates: 2_000,
+            max_rescue_windows_per_locus: 2_000,
             insert_pmf_floor: 1e-7,
             default_max_insert_bp: 1_200,
             grid_cap_insert_sds: 2.5,
@@ -378,11 +409,29 @@ impl Default for ShortModelParams {
             pcr_dup_fraction_min: 0.12,
             refine_final_radius: 3,
             shared_pool_max_iters: 8,
+            weak_anchor_base_err: 0.01,
+            weak_anchor_max_base_err: 0.4,
+            partial_far_flank_max_bp: 150,
+            far_flank_bound_min_llr: 1.0,
         }
     }
 }
 
 impl ShortModelParams {
+    /// These params as a read technology sees them: long reads share the flank-anchoring code
+    /// but keep their own low-quality gate ([`Self::long_low_qual_mean_q`]).
+    #[must_use]
+    pub const fn for_read_tech(self, long_read: bool) -> Self {
+        if long_read {
+            Self {
+                low_qual_mean_q: self.long_low_qual_mean_q,
+                ..self
+            }
+        } else {
+            self
+        }
+    }
+
     /// Parses a JSON object of overrides; missing fields keep their defaults.
     ///
     /// # Errors
@@ -394,7 +443,7 @@ impl ShortModelParams {
     }
 
     /// Fields that are probabilities or purities, by name.
-    fn probabilities(&self) -> [(&'static str, f64); 35] {
+    fn probabilities(&self) -> [(&'static str, f64); 37] {
         [
             ("boundary_probe_max_err", self.boundary_probe_max_err),
             (
@@ -440,6 +489,8 @@ impl ShortModelParams {
             ),
             ("refine_mode_min_mass", self.refine_mode_min_mass),
             ("pcr_dup_fraction_min", self.pcr_dup_fraction_min),
+            ("weak_anchor_base_err", self.weak_anchor_base_err),
+            ("weak_anchor_max_base_err", self.weak_anchor_max_base_err),
         ]
     }
 
@@ -455,10 +506,30 @@ impl ShortModelParams {
             return Err(format!("{name} = {v} must lie in [0, 1]"));
         }
         let (rules, long_rules) = (self.ordering_rules(), self.long_read_ordering_rules());
-        match rules.iter().chain(&long_rules).find(|(_, ok)| !ok) {
+        let gates = self.quality_gate_rules();
+        match rules
+            .iter()
+            .chain(&long_rules)
+            .chain(&gates)
+            .find(|(_, ok)| !ok)
+        {
             Some((rule, _)) => Err(format!("model params violate {rule}")),
             None => Ok(()),
         }
+    }
+
+    /// Mean-Phred low-quality gates within the Phred range reads report.
+    fn quality_gate_rules(&self) -> [(&'static str, bool); 2] {
+        [
+            (
+                "low_qual_mean_q in [0, 60]",
+                (0.0..=60.0).contains(&self.low_qual_mean_q),
+            ),
+            (
+                "long_low_qual_mean_q in [0, 60]",
+                (0.0..=60.0).contains(&self.long_low_qual_mean_q),
+            ),
+        ]
     }
 
     /// Long-read knobs that are probabilities or shares, by name.
@@ -504,7 +575,7 @@ impl ShortModelParams {
     }
 
     /// Inverted bounds and zero counts or steps, each with its rule text.
-    fn ordering_rules(&self) -> [(&'static str, bool); 18] {
+    fn ordering_rules(&self) -> [(&'static str, bool); 19] {
         [
             (
                 "stutter_min_slip <= stutter_max_slip",
@@ -550,6 +621,12 @@ impl ShortModelParams {
                         .windows(2)
                         .all(|w| w[0] < w[1]),
             ),
+            (
+                "0 < weak_anchor_base_err <= weak_anchor_max_base_err <= 0.75",
+                self.weak_anchor_base_err > 0.0
+                    && self.weak_anchor_base_err <= self.weak_anchor_max_base_err
+                    && self.weak_anchor_max_base_err <= 0.75,
+            ),
             ("max_short_templates > 0", self.max_short_templates > 0),
             (
                 "grid_tail_steps > 0",
@@ -560,62 +637,5 @@ impl ShortModelParams {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::ShortModelParams;
-
-    #[test]
-    fn defaults_round_trip_through_json() -> Result<(), String> {
-        let def = ShortModelParams::default();
-        let json = serde_json::to_string(&def).map_err(|e| e.to_string())?;
-        assert_eq!(ShortModelParams::from_json(&json)?, def);
-        assert_eq!(ShortModelParams::from_json("{}")?, def);
-        Ok(())
-    }
-
-    #[test]
-    fn partial_override_keeps_other_defaults() -> Result<(), String> {
-        let p = ShortModelParams::from_json(r#"{"short_floor_eps": 0.2}"#)?;
-        let expect = ShortModelParams {
-            short_floor_eps: 0.2,
-            ..ShortModelParams::default()
-        };
-        assert_eq!(p, expect);
-        Ok(())
-    }
-
-    #[test]
-    fn unusable_values_are_rejected() {
-        let bad = |j: &str| ShortModelParams::from_json(j).err().unwrap_or_default();
-        assert!(bad(r#"{"short_floor_eps": 1.5}"#).contains("short_floor_eps"));
-        assert!(
-            bad(r#"{"stutter_min_slip": 0.5, "stutter_max_slip": 0.1}"#)
-                .contains("stutter_min_slip")
-        );
-        assert!(bad(r#"{"gq_size_tolerance_frac": 1.1}"#).contains("gq_size_tolerance_frac"));
-        assert!(bad(r#"{"triploid_top_k": 0}"#).contains("triploid_top_k"));
-        assert!(bad(r#"{"seed_anchor_bp": 0}"#).contains("seed_anchor_bp"));
-        assert!(
-            bad(r#"{"flank_reprobe_offsets_bp": [0, 64, 192]}"#)
-                .contains("flank_reprobe_offsets_bp")
-        );
-        assert!(
-            bad(r#"{"flank_reprobe_offsets_bp": [128, 64, 192]}"#)
-                .contains("flank_reprobe_offsets_bp")
-        );
-        assert!(bad(r#"{"default_max_insert_bp": 6000}"#).contains("default_max_insert_bp"));
-        assert!(bad(r#"{"shared_pool_max_iters": 0}"#).contains("shared_pool_max_iters"));
-        assert!(
-            bad(r#"{"single_read_allele_min_ratio": 0.5}"#)
-                .contains("single_read_allele_min_ratio")
-        );
-        assert!(bad(r#"{"single_read_allele_min_bp": 10}"#).contains("single_read_allele_min_bp"));
-        assert!(bad(r#"{"long_min_allele_reads": 0}"#).contains("long_min_allele_reads"));
-        assert!(ShortModelParams::default().validate().is_ok());
-    }
-
-    #[test]
-    fn unknown_key_is_rejected() {
-        let err = ShortModelParams::from_json(r#"{"short_floor_epsilon": 0.2}"#).err();
-        assert!(err.is_some_and(|e| e.contains("unknown field `short_floor_epsilon`")));
-    }
-}
+#[path = "params_tests.rs"]
+mod tests;

@@ -263,7 +263,7 @@ pub fn harvest_bam_loci(
     fasta: &IndexedFasta,
     raw_loci: &[LocusSpec],
     tech_hint: TechMode,
-    sinks: &[SinkTract],
+    (sinks, max_rescue): (&[SinkTract], usize),
 ) -> Result<HarvestedDataset, IoError> {
     if bam_path == Path::new("-") {
         let stdin = std::io::stdin();
@@ -281,7 +281,7 @@ pub fn harvest_bam_loci(
                 &mut reader,
                 prep,
                 (effective_tech, platform_hint),
-                sinks,
+                (sinks, max_rescue),
             )
         }
         Err(IoError::InvalidIndex(_)) => {
@@ -298,7 +298,7 @@ fn harvest_indexed_bam(
     reader: &mut impl IndexedAlignments,
     prep: PreparedCatalog,
     (effective_tech, platform_hint): (TechMode, Option<TechMode>),
-    sinks: &[SinkTract],
+    (sinks, max_rescue): (&[SinkTract], usize),
 ) -> Result<HarvestedDataset, IoError> {
     let PreparedCatalog {
         loci,
@@ -345,7 +345,7 @@ fn harvest_indexed_bam(
         sinks
     };
     let global_irr_pool =
-        sink::rescue_mates_and_harvest_sinks(reader, &loci, &mut locus_reads, sinks)?;
+        sink::rescue_mates_and_harvest_sinks(reader, &loci, &mut locus_reads, (sinks, max_rescue))?;
 
     Ok(HarvestedDataset {
         sample_name,
@@ -369,7 +369,7 @@ pub fn harvest_cram_loci(
     fasta: &IndexedFasta,
     raw_loci: &[LocusSpec],
     tech_hint: TechMode,
-    sinks: &[SinkTract],
+    (sinks, max_rescue): (&[SinkTract], usize),
 ) -> Result<HarvestedDataset, IoError> {
     let mut reader = crate::cram::CramIndexedReader::open(cram_path, fasta_path)?;
     let platform_hint = platform_hint_from_header(reader.header());
@@ -381,7 +381,7 @@ pub fn harvest_cram_loci(
         &mut reader,
         prep,
         (effective_tech, platform_hint),
-        sinks,
+        (sinks, max_rescue),
     )
 }
 
