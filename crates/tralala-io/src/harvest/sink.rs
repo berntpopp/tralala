@@ -485,7 +485,10 @@ impl<'a> SinkSweepState<'a> {
         plan: &RescuePlan,
         locus_reads: &mut [Vec<RawReadRecord>],
     ) {
-        let purs = irr_read_purities(recs, self.motif_table);
+        // A locally paired qname never reaches the tracker (`ingest_bam_record`), so its purity
+        // would go unused.
+        let local = |r: &BamRecord| plan.local_paired_qnames.contains(r.qname.as_slice());
+        let purs = irr_read_purities(recs, self.motif_table, local);
         for (rec, pur) in recs.iter().zip(purs) {
             self.ingest_bam_record(rec, pur, plan, locus_reads);
         }
