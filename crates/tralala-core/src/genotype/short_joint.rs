@@ -147,7 +147,12 @@ impl BpKernel {
             .iter()
             .map(|&u| w * self.noise(delta - k * i64::from(u)))
             .sum();
-        let retile = self.noise(delta) / (1.0 - s0).max(f64::MIN_POSITIVE);
+        // No slip mass (stutter_min_slip = 0 at a short state): nothing to spread a re-tile over.
+        let retile = if s0 < 1.0 {
+            self.noise(delta) / (1.0 - s0)
+        } else {
+            0.0
+        };
         (1.0 - self.retile) * slip + self.retile * retile
     }
 }
@@ -188,6 +193,7 @@ mod tests {
         assert!(s1 * kn.fit(1, 0, s0) < 0.01 * s0 * kn.fit(0, 0, s0));
         assert!(kn.fit(0, 10, s0) < 1e-4 * kn.fit(0, 0, s0));
         assert!(s1 * kn.fit(1, 0, s0) > 4.0 * s0 * kn.fit(0, 4, s0));
+        assert!(kn.fit(4, 0, 1.0).is_finite() && kn.fit(4, 0, 1.0) < 1.0);
     }
 
     #[test]
