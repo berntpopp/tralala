@@ -331,3 +331,9 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
   - amplicon duplicate PCR chimeras become a false het (20/85).
   - Also: the MAD cap zeroes somatic spread for modal-plus-tail clusters; long_min_allele_reads ≥ 1 validation is missing.
   - The slip-aware centre is a simulator fit (always pulls down) → delete it; keep the fixed-SD change. Fixes in progress.
+- 2026-11-16: WS-2F killed (no commit). The caller's crossing/partial rate formulas match the empirical inserts on every slice. Classification leak: ~11 % of harsh partials are dropped (no flank anchor at ~10 probe errors), a minor count effect that doesn't move expanded calls (the partial share is length-flat above ~132 bp).
+  - The excess crossing fragments are in the SIMULATED reads: vs each haplotype's own density and inserts, true crossing is 1.16× overall and 1.48× on expanded alleles.
+  - Sim fragment placement on expanded haplotypes is suspected (reference-coordinate lift or density from the reference length); investigation requested. This decides between WS-2B (C2B2 model) and R26-style calls.
+- 2026-11-16: WS-LR-3 review fixes (fd04620): mosaic one-sided minorities form alleles, ≤ min-read minorities skip the small-allele check, amplicon minority plausibility via the PCR length model, MAD cap only with ≤ 20 % outliers, slip-aware centre deleted.
+  - lr2o 9 misses stay 1667; amplicon 16 recoveries kept; PureTarget and fullrun identical.
+  - lr_slices1 9 → 7/10 (CBL/FRAXE 1668 = what the reads show; the sim slips upward). Re-review running.
