@@ -66,7 +66,8 @@ pub(crate) fn irr_mate_end_llrs(
 
 /// [`end_flank_llrs`] of a flanking partial's tail (locus `+` strand, from the near junction to
 /// the read end) at its far end: `[b]` reads its last `b` bases (first `b` if right-anchored)
-/// as the far flank's first (last) `b`, for `b <= partial_far_flank_max_bp`. Empty when off.
+/// as the far flank's first (last) `b`, for `b <= partial_far_flank_max_bp`, allowing one flank
+/// indel ([`gap`]). Empty when off.
 pub(crate) fn partial_far_llrs(
     (tail, qual): (&[u8], &[u8]),
     (anchored_left, purity): (bool, f64),
@@ -76,13 +77,23 @@ pub(crate) fn partial_far_llrs(
     if p.partial_far_flank_max_bp == 0 || qual.len() != tail.len() {
         return Vec::new();
     }
-    let shape = (locus.primary_motif_len as usize, p.partial_far_flank_max_bp);
-    let flanks = ref_ctx.flanks(locus);
-    let ends = end_flank_llrs((tail, qual), flanks, shape, (Some(true), purity), p);
-    ends.into_iter()
-        .next()
-        .map(|(pre, suf)| if anchored_left { suf } else { pre })
-        .unwrap_or_default()
+    let (lf, rf) = ref_ctx.flanks(locus);
+    let k_max = p
+        .partial_far_flank_max_bp
+        .min(tail.len())
+        .min(lf.len())
+        .min(rf.len());
+    let sc = EndScorer::new((tail, qual), (locus.primary_motif_len as usize, purity), p);
+    let (flank, at_start) = if anchored_left {
+        (rf, false)
+    } else {
+        (lf, true)
+    };
+    let mut far = side_llrs(&sc, flank, (at_start, k_max));
+    if p.far_flank_max_indel_bp > 0 {
+        gap::add_flank_indels(&sc, flank, (at_start, &mut far), p);
+    }
+    negligible_tail_cut(far)
 }
 
 /// Weight of a flanking partial's tail (`tail_bp` from the near junction) under an allele of
@@ -123,46 +134,94 @@ fn one_strand(
     (unit, max_k, purity): (usize, usize, f64),
     p: &ShortModelParams,
 ) -> (Vec<f64>, Vec<f64>) {
-    let n = seq.len();
-    let unit = unit.max(1);
-    let k_max = max_k.min(n).min(lf.len()).min(rf.len());
-    let base = |i: usize| normalize_base(seq[i]);
-    let cons = phase_consensus(seq, unit);
-    let off_cons = (0..n).filter(|&i| base(i) != cons[i % unit]).count();
-    let off_rate = (1.0 - purity).max(usize_to_f64(off_cons) / usize_to_f64(n.max(1)));
-    let logs: Vec<(f64, f64, f64, f64)> = (0..n)
-        .map(|i| {
-            let q_err = qual
-                .get(i)
-                .map_or(0.0, |&q| 10.0_f64.powf(-f64::from(q) / 10.0));
-            let err = q_err
-                .max(p.weak_anchor_base_err)
-                .min(p.weak_anchor_max_base_err);
-            let chance = (err.max(off_rate) / 3.0).min(0.25);
-            (
-                (1.0 - err).ln(),
-                (err / 3.0).ln(),
-                (1.0 - 3.0 * chance).ln(),
-                chance.ln(),
-            )
+    let k_max = max_k.min(seq.len()).min(lf.len()).min(rf.len());
+    let sc = EndScorer::new((seq, qual), (unit, purity), p);
+    let left = side_llrs(&sc, lf, (true, k_max));
+    let right = side_llrs(&sc, rf, (false, k_max));
+    (negligible_tail_cut(left), negligible_tail_cut(right))
+}
+
+/// One end's gap-free ratios, uncut: `[b]` reads the first `b` bases as the last `b` of
+/// `flank` (`at_start`, the left flank) or the last `b` as its first `b`, for `b <= k_max`.
+fn side_llrs(sc: &EndScorer, flank: &[u8], (at_start, k_max): (bool, usize)) -> Vec<f64> {
+    let (n, l) = (sc.base.len(), flank.len());
+    (0..=k_max)
+        .map(|b| {
+            if at_start {
+                (0..b).map(|i| sc.lr(i, flank[l - b + i])).sum()
+            } else {
+                (n - b..n).map(|i| sc.lr(i, flank[i + b - n])).sum()
+            }
         })
-        .collect();
-    let lr = |i: usize, flank: u8| {
-        let (hit, miss, rep_hit, rep_miss) = logs[i];
-        let on = if base(i) == normalize_base(flank) {
-            hit
-        } else {
-            miss
-        };
-        on - if base(i) == cons[i % unit] {
+        .collect()
+}
+
+/// Per-base flank-vs-repeat log-likelihood ratios of a read (see [`one_strand`]).
+struct EndScorer {
+    base: Vec<u8>,
+    cons: Vec<u8>,
+    /// Per base: `ln` of a flank hit and miss, a repeat (phase consensus) hit and miss.
+    logs: Vec<(f64, f64, f64, f64)>,
+}
+
+impl EndScorer {
+    fn new(
+        (seq, qual): (&[u8], &[u8]),
+        (unit, purity): (usize, f64),
+        p: &ShortModelParams,
+    ) -> Self {
+        let n = seq.len();
+        let unit = unit.max(1);
+        let base: Vec<u8> = seq.iter().map(|&b| normalize_base(b)).collect();
+        let cons = phase_consensus(seq, unit);
+        let cons: Vec<u8> = (0..n).map(|i| cons[i % unit]).collect();
+        let off_cons = (0..n).filter(|&i| base[i] != cons[i]).count();
+        let off_rate = (1.0 - purity).max(usize_to_f64(off_cons) / usize_to_f64(n.max(1)));
+        let logs = (0..n)
+            .map(|i| {
+                let q_err = qual
+                    .get(i)
+                    .map_or(0.0, |&q| 10.0_f64.powf(-f64::from(q) / 10.0));
+                let err = q_err
+                    .max(p.weak_anchor_base_err)
+                    .min(p.weak_anchor_max_base_err);
+                let chance = (err.max(off_rate) / 3.0).min(0.25);
+                (
+                    (1.0 - err).ln(),
+                    (err / 3.0).ln(),
+                    (1.0 - 3.0 * chance).ln(),
+                    chance.ln(),
+                )
+            })
+            .collect();
+        Self { base, cons, logs }
+    }
+
+    /// `ln P(base | repeat)` of read base `i`.
+    fn repeat(&self, i: usize) -> f64 {
+        let (_, _, rep_hit, rep_miss) = self.logs[i];
+        if self.base[i] == self.cons[i] {
             rep_hit
         } else {
             rep_miss
         }
-    };
-    let left = (0..=k_max).map(|a| (0..a).map(|i| lr(i, lf[lf.len() - a + i])).sum());
-    let right = (0..=k_max).map(|b| (n - b..n).map(|i| lr(i, rf[i + b - n])).sum());
-    (negligible_tail_cut(left), negligible_tail_cut(right))
+    }
+
+    /// Read base `i` as flank base `flank` against repeat.
+    fn lr(&self, i: usize, flank: u8) -> f64 {
+        let (hit, miss, _, _) = self.logs[i];
+        let on = if self.base[i] == normalize_base(flank) {
+            hit
+        } else {
+            miss
+        };
+        on - self.repeat(i)
+    }
+
+    /// Read base `i` as a base inserted into the flank (any base, `1/4`) against repeat.
+    fn ins(&self, i: usize) -> f64 {
+        0.25_f64.ln() - self.repeat(i)
+    }
 }
 
 /// Most common base at each phase `i mod unit` of `seq` (ties: first in `ACGTN` order).
@@ -187,8 +246,7 @@ fn phase_consensus(seq: &[u8], unit: usize) -> Vec<u8> {
 
 /// Drops overhangs past the last one with a non-negligible weight (`e^-30`, numeric safety):
 /// the rate sums placements over the kept ones only.
-fn negligible_tail_cut(llrs: impl Iterator<Item = f64>) -> Vec<f64> {
-    let mut v: Vec<f64> = llrs.collect();
+fn negligible_tail_cut(mut v: Vec<f64>) -> Vec<f64> {
     let keep = v.iter().rposition(|&x| x > -30.0).map_or(1, |i| i + 1);
     v.truncate(keep);
     v
@@ -277,6 +335,9 @@ pub(crate) fn end_weighted(units: &[Vec<u8>], cm: &[u8]) -> bool {
         .iter()
         .any(|u| is_exact_periodic_subrepeat(cm, u) || is_exact_periodic_subrepeat(u, cm))
 }
+
+#[path = "weak_anchor_gap.rs"]
+mod gap;
 
 #[cfg(test)]
 #[path = "weak_anchor_tests.rs"]

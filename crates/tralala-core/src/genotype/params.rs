@@ -320,136 +320,23 @@ pub struct ShortModelParams {
     /// Flank-side bases of a cut compared across reads (`8`): an insertion's outer bases next to
     /// the flank are the same in every read, junk's are not.
     pub edge_insert_key_bp: usize,
+    /// Longest indel a partial's far-flank overhang may carry against the flank (`15`, five
+    /// trinucleotide units; one indel per overhang): flanking microsatellites stutter, and a
+    /// gap-free comparison made a read with a 12 bp `(CAC)n` deletion fit a 3-unit-shorter
+    /// allele (TBX1 15/16 called 12/16). `0` compares gap-free.
+    pub far_flank_max_indel_bp: usize,
+    /// Cost in nats of that indel (`30.0`): the placement must beat the gap-free one by more
+    /// than about five Q30 flank bases (TBX1's true placement gains 65). At `10` or `20`
+    /// degraded 3' tails found shifted fits: EP400 harsh and C9orf72 q6 expansions lost 1-2.
+    pub far_flank_indel_llr: f64,
+    /// Overhang bases next to the repeat that stay gap-free and must read as flank on their own
+    /// (`8`): an indel at the junction is another allele length, which the allele grid already
+    /// scores (`0` moved harsh BCLAF3 14/81 to 14/80, truth 14/100).
+    pub far_flank_indel_min_flank_bp: usize,
 }
 
-impl Default for ShortModelParams {
-    #[expect(clippy::too_many_lines, reason = "one line per parameter default")]
-    fn default() -> Self {
-        Self {
-            gamma_poisson_phi: 0.04,
-            irr_background_mean: 0.05,
-            branch_prior_weight: 0.15,
-            enclosing_mismap_scale: 0.01,
-            mismap_rate_scale: 1e-2,
-            min_anchor_bp: 10,
-            min_short_anchor_bp: 10,
-            min_rescue_anchor_bp: 5,
-            seed_anchor_bp: 12,
-            low_qual_mean_q: 12.0,
-            long_low_qual_mean_q: 20.0,
-            boundary_probe_max_err: 0.10,
-            boundary_probe_max_err_low_qual: 0.16,
-            flank_max_err: 0.11,
-            flank_max_err_low_qual: 0.18,
-            short_floor_eps: 0.05,
-            partial_step_factor: 0.45,
-            spanning_step_factor: 0.45,
-            spanning_step_units: 2,
-            branch_mismatch_penalty: 1e-3,
-            off_branch_fit: 1e-6,
-            motif_mismatch_rate: 1e-9,
-            over_read_enclosing_weight: 0.02,
-            enclosing_len_slack_bp: 4,
-            min_model_read_len_bp: 50,
-            airr_min_gc_ratio: 0.5,
-            stutter_theta_pcr_free: 5e-4,
-            stutter_theta_pcr: 4e-3,
-            stutter_min_slip: 1e-4,
-            stutter_max_slip: 0.45,
-            stutter_contraction_weight: 0.90,
-            stutter_expansion_weight: 0.10,
-            stutter_geom_rho: 0.85,
-            stutter_geom_continue: 0.15,
-            stutter_tail_scale: 1e-5,
-            stutter_tail_decay: 1.4,
-            median_max_below_mass: 0.10,
-            median_min_map_mass: 0.20,
-            class_resolved_min_mass: 0.99,
-            gq_size_tolerance_frac: 0.10,
-            unphased_gq: 3,
-            triploid_top_k: 28,
-            novel_branch_ln_prior: -6.0,
-            split_literal_bp: 20,
-            purity_phase_window_bp: 150,
-            partial_min_purity: 0.75,
-            segment_contiguity_min: 0.80,
-            segment_min_run: 2,
-            segment_purity_min: 0.85,
-            segment_state_cap: 3000,
-            segment_max_values: 4,
-            segment_cluster_radius: 1,
-            segment_cover_frac: 0.25,
-            uncounted_min_purity: 0.80,
-            anchored_irr_min_purity: 0.80,
-            single_irr_min_purity: 0.88,
-            pair_irr_min_purity: 0.85,
-            pair_irr_min_purity_kmers: 0.78,
-            overflow_gap_min_purity: 0.78,
-            overflow_gap_min_decomp_purity: 0.72,
-            flank_reprobe_offsets_bp: [64, 128, 192],
-            flank_reprobe_min_flank_bp: 8,
-            single_read_allele_min_ratio: 2.0,
-            single_read_allele_min_bp: 300,
-            single_read_allele_gq: 3,
-            long_somatic_mad_cap: 2.0,
-            long_stutter_per_unit: 0.002,
-            long_stutter_expansion_share: 0.65,
-            long_somatic_mad_cap_max_outlier_share: 0.2,
-            long_min_allele_reads: 2,
-            long_min_allele_reads_cap: 10,
-            long_min_allele_fraction: 0.01,
-            long_min_allele_fraction_amplicon: 0.005,
-            long_small_allele_max_fraction: 0.08,
-            long_off_target_reads: true,
-            long_small_allele_min_sep_units: 5,
-            long_amplicon_dup_max_reads: 3,
-            long_amplicon_dup_max_fraction: 0.02,
-            min_irr_anchor_mapq: 5,
-            unmapped_mapq: 40,
-            spanning_mixed_unit_slack_bp: 6,
-            mate_anchor_slack_bp: 12,
-            partial_trim_max_bp: 10,
-            partial_min_tail_bp: 4,
-            enclosing_min_anchor_bp: 5,
-            enclosing_max_anchor_bp: 30,
-            background_margin_bp: 200,
-            max_short_templates: 2_000,
-            max_rescue_windows_per_locus: 2_000,
-            elsewhere_min_mapq: 5,
-            elsewhere_max_clip_bp: 10,
-            elsewhere_max_indel_bp: 2,
-            insert_pmf_floor: 1e-7,
-            default_max_insert_bp: 1_200,
-            grid_cap_insert_sds: 2.5,
-            grid_min_dense_units: 40,
-            grid_max_dense_units: 220,
-            grid_enclosing_radius: 4,
-            grid_partial_below: 2,
-            grid_partial_above: 8,
-            grid_spanning_radius: 15,
-            grid_dense_past_evidence: 10,
-            grid_irr_len_factor: 2.2,
-            grid_max_units: 4_000,
-            grid_tail_past_cap: 60,
-            grid_tail_steps: [5, 10, 25],
-            grid_tail_step_breaks: [400, 1_200],
-            refine_map_radius: 15,
-            refine_mode_radius: 5,
-            refine_mode_min_mass: 0.01,
-            pcr_dup_fraction_min: 0.12,
-            refine_final_radius: 3,
-            shared_pool_max_iters: 8,
-            weak_anchor_base_err: 0.01,
-            weak_anchor_max_base_err: 0.4,
-            partial_far_flank_max_bp: 150,
-            far_flank_bound_min_llr: 1.0,
-            edge_chance_min_llr: 12.0,
-            edge_chance_phase_switch_llr: 6.9,
-            edge_insert_min_reads: 2,
-            edge_insert_key_bp: 8,
-        }
-    }
-}
+#[path = "params_default.rs"]
+mod defaults;
 
 impl ShortModelParams {
     /// These params as a read technology sees them: long reads share the flank-anchoring code
@@ -611,8 +498,9 @@ impl ShortModelParams {
 
     /// Inverted bounds and zero counts or steps, each with its rule text.
     /// WS-2K chance-edge knobs the cut cannot use.
-    fn edge_chance_rules(&self) -> [(&'static str, bool); 3] {
+    fn edge_chance_rules(&self) -> [(&'static str, bool); 4] {
         [
+            ("far_flank_indel_llr >= 0", self.far_flank_indel_llr >= 0.0),
             ("edge_insert_key_bp > 0", self.edge_insert_key_bp > 0),
             (
                 "edge_insert_min_reads >= 2",

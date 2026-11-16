@@ -277,3 +277,47 @@ fn default_far_flank_range_reaches_a_low_complexity_flank() {
         pre[10]
     );
 }
+
+/// WS-2M: an overhang whose flank lost 12 bp `del_at` bases from the junction, on either side:
+/// `(gap-free, gap-aware)` ratio at its true placement.
+fn flank_deletion_llrs(del_at: usize, at_start: bool) -> (f64, f64) {
+    let p = crate::genotype::params::ShortModelParams::default();
+    let mut rng = crate::rng::RngStream::new(7, "WS2M_UNIT");
+    let flank: Vec<u8> = (0..120)
+        .map(|_| b"ACGT"[usize::try_from(rng.below(4)).unwrap_or(0)])
+        .collect();
+    // The flank read toward the repeat (junction last), less 12 bp `del_at` from its end.
+    let toward: Vec<u8> = if at_start {
+        flank.clone()
+    } else {
+        flank.iter().rev().copied().collect()
+    };
+    let cut = toward.len() - del_at;
+    let over = [&toward[..cut - 12], &toward[cut..]].concat();
+    let tail = if at_start {
+        [&over[..], &b"CAG".repeat(15)].concat()
+    } else {
+        let rev: Vec<u8> = over.iter().rev().copied().collect();
+        [&b"CAG".repeat(15)[..], &rev].concat()
+    };
+    let qual = vec![37; tail.len()];
+    let sc = super::EndScorer::new((&tail, &qual), (3, 1.0), &p);
+    let mut far = super::side_llrs(&sc, &flank, (at_start, over.len()));
+    let gap_free = far[over.len()];
+    super::gap::add_flank_indels(&sc, &flank, (at_start, &mut far), &p);
+    (gap_free, far[over.len()])
+}
+
+#[test]
+fn a_flank_deletion_keeps_the_true_placement_but_not_at_the_junction() {
+    for at_start in [true, false] {
+        let (gap_free, gapped) = flank_deletion_llrs(30, at_start);
+        assert!(
+            gap_free < 0.0 && gapped > 50.0,
+            "{at_start}: {gap_free} -> {gapped}"
+        );
+        // Two bases from the junction the deletion is another allele length: not rescued.
+        let (gap_free, gapped) = flank_deletion_llrs(2, at_start);
+        assert!(gapped < 0.0, "{at_start}: {gap_free} -> {gapped}");
+    }
+}
