@@ -576,3 +576,18 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
   - Known gap, marked with a ponytail comment: an amplicon/Cas9 fallback that ignores local paired IRRs.
 - Merged WS-5A (cf28764 + 32-Mbase batch cap): the purity kernel is now a division-free residue table, and the unplaced sweep scores reads in parallel. Byte-identical on all gates. Local stress BAM: 38 s -> 4.5 s at -t 8.
 - ARX pack overlap refusal is intended (#33, 2396a6e).
+
+## 2026-11-16: stutter probe; R47 candidate e5e0548 (WS-4A2 + prior + WS-3D2); WS-3F mosaic started
+
+- Stutter prior probe (R45, v3/tune, config only), theta .001/.002/.004:
+  - All three remove the 3 stutter hom→het calls on normals, and the rate barely matters otherwise. The direction split doesn't matter either; .90/.10 is as good as .65/.35 or better.
+  - sub150x (no stutter) is unchanged within one row.
+  - Took P4 as the default: stutter_theta_pcr_free 5e-4 -> 2e-3 (b38705d).
+- The real v3 loss is structural. Of 17 rows lost from v2 to v3, nearly all are the long allele of a normal/intermediate het at 100-150 bp, off by 1-4 units, and 15 of 17 are already non-PASS. Hypothesis: partial/flanking evidence is not stutter-aware. Next: WS-3E, once the sim sends the lost-row BAMs.
+- New gate 1 (sim PR #118) is live. R45/R44/v0.2.0 all FAIL on v3. Bars: tune intermediate needs +.03, normal +.04.
+- Merged into e5e0548:
+  - WS-4A2: sex params from --model-params, validated (review fix); sex reporting on stderr, in the JSON and as a ##tralala_sex VCF meta line; mate tie-break.
+  - WS-3D2: fixes the mixed-unit homozygote false het (98/98 called 93/98, which predates WS-3D); bp kernel on calibrated mixed-unit 1-D states; separate re-tile term with a zero-slip guard (review fix).
+  - Merge fix: sink_tests mock updated to the index_sex_counts trait.
+- Review backlog (config rule): branch_calib MIN_CALIB_READS = 2 and the purity >= 0.80 calibration gate are const literals that are now output-changing. They should move to ShortModelParams.
+- Mosaic tune/held-out sets are ready (sim 2a797f9; truth INFO MOSAIC_REPCN/MOSAIC_FRAC). R44 baseline: tune f.25 exact .476 with 4 false PASS; held-out f.25 .300 with 8 false PASS. WS-3F is implementing the flag.
