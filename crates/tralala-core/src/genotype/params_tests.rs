@@ -57,6 +57,7 @@ fn quality_knobs_out_of_range_are_rejected() {
     assert!(bad(r#"{"edge_insert_key_bp": 0}"#).contains("edge_insert_key_bp"));
     assert!(bad(r#"{"edge_insert_min_reads": 1}"#).contains("edge_insert_min_reads"));
     assert!(bad(r#"{"edge_chance_phase_switch_llr": -1.0}"#).contains("phase_switch"));
+    assert!(bad(r#"{"far_flank_indel_llr": -1.0}"#).contains("far_flank_indel_llr"));
 }
 
 #[test]
