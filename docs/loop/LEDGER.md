@@ -663,3 +663,23 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
 - Open:
   - WS-3L: the 6 genuine EH-only v3 tune misses. Gate runs n1–n3 are in ~/work/tmp/ws3l/; paused by the restart.
   - WS-5G: TRL_TIMING phase timer; paused.
+
+## 2026-11-16 — Real-data perf attribution; WS-5G/3L/5I merged (e64361f = R51 candidate); issues #52-55; strict gate 1
+
+- io50 (rw2k HG002 at -t 8, same node): f78645e took 251 s and 6.6 GB; EH 186 s and 0.40 GB. That puts us at ~1.35x EH, down from ~5x before WS-5E.
+  - TRL_TIMING phases: the sink sweep (with mate-rescue windows) is 141 of 231 s, reads 17.9 GB and adds 6.2 GB RSS; locus fetch 64 s at -t 8 vs 31 s at -t 1; genotyping ~24 s.
+  - CHM CRAM: the sink sweep is 151 of 165 s, which is the whole 6.6x gap to EH.
+  - The 256 KiB BufReader read 2.8x more bytes and was 12 s slower, so it is reverted (b41ef27). zlib-rs runtime detection is kept.
+- Strict like-for-like gate 1 (tralala-sim #122): comparable now requires EH interval == TRGT interval exactly, which moves 26 packs to _seg. R50 tune normal_cmp is then .783 vs EH .817 and intermediate .729 vs .750, both FAIL. The earlier tune PASS was partly an interval artefact.
+- Held-out vs tune: identical genotypes, only read draws differ. EH is stable across draws and we are not, so the gap is read-draw variance. Asked the sim for reseed (5 public seeds) with per-genotype flip rates per arm, and for v3/dev (fresh genotypes).
+- Merged:
+  - WS-5G: TRL_TIMING timer plus -35% CPU, byte-identical.
+  - WS-3L: far-flank tails on spanning pairs (spanning_far_min_llr) and strict junction refinement. The review found a SNP-in-poly-A +1/+2 risk; it is fixed by the strict-fit rule. Fresh draws 287 → 290/320; HG002 pack 33 → 35; regression 487 → 485 (LowGQ near-ties).
+  - WS-5I: merged-range positional BAM reads with exact linear-index bounds, parallel unplaced tail, single-read BAI. Locally 30-50x fewer read requests, byte-identical.
+- WS-5J (user decision: build a gated sink sweep, benchmark it, default stays always): a global gate fires on 8.5% of real normal loci, so it never skips at genome scale. Now building a per-motif sweep. Report: ~/work/tmp/ws5j/report.md.
+- Issues #52-55 (user-filed proposals):
+  - #54 lock contention: falsified, there is no shared queue. The real t8 slowdown was 8 KiB small reads (fixed by WS-5I).
+  - #55 zero-copy: mmap ruled out (needs unsafe, slow on CephFS). The read-count part is done by WS-5I; compact held reads are still to do.
+  - #52 hybrid catalog mode: already exists as --packs + --catalog; the per-arm stability answer is pending from reseed.
+  - #53 local flank realigner: design doc ~/work/tmp/research/flank_realigner_design.md (Design B: grammar automaton with fixed flanks, per-count LL). WS-3M is building it in shadow mode.
+- Backlog: params.rs is at exactly 700 lines, so the next knob needs a split.
