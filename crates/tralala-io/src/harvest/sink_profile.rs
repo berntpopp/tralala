@@ -1,5 +1,5 @@
-//! `TRL_DBG` sink-sweep profile: records decoded per reference sink tract and per merged sweep
-//! window (with why it was planned), to find what dominates the sweep. Off unless `TRL_DBG` is set; never changes output.
+//! `TRL_DBG` sink-sweep profile: records decoded per merged sweep window (with why it was
+//! planned), to find what dominates the sweep. Off unless `TRL_DBG` is set; never changes output.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
@@ -8,113 +8,16 @@ use tralala_core::catalog::LocusSpec;
 
 use crate::bam::{BamHeader, BamRecord};
 use crate::harvest::SinkTract;
-use crate::harvest::bam_convert::resolve_bam_contig_id;
-use crate::harvest::sink::coalesce_genomic_intervals;
+use crate::harvest::sink::rescue_guard::{PlanWindow, WindowOrigin, plan_windows};
 
-/// Tracts (and windows) listed in the profile.
-const TOP_TRACTS: usize = 20;
+/// Windows listed in the profile.
+const TOP_WINDOWS: usize = 20;
 /// Loci named per window line.
 const TOP_LOCI: usize = 5;
 
-/// Records per sink tract (padded by `pad` bp, as fetched); the rest are rescue-window records.
-pub(crate) struct TractTally<'a> {
-    sinks: &'a [SinkTract],
-    /// Per `BAM` contig: `(padded start, padded end, tract index)` sorted by start.
-    by_ref: BTreeMap<usize, Vec<(u64, u64, usize)>>,
-    counts: Vec<u64>,
-    other: u64,
-}
-
-impl<'a> TractTally<'a> {
-    /// `None` unless `TRL_DBG` is set.
-    pub(crate) fn new(sinks: &'a [SinkTract], header: &BamHeader, pad: u64) -> Option<Self> {
-        std::env::var_os("TRL_DBG")?;
-        let mut by_ref: BTreeMap<usize, Vec<(u64, u64, usize)>> = BTreeMap::new();
-        for (i, t) in sinks.iter().enumerate().filter(|(_, t)| !t.long_read) {
-            if let Some(id) = resolve_bam_contig_id(header, &t.chrom) {
-                let iv = (t.start0.saturating_sub(pad), t.end.saturating_add(pad), i);
-                by_ref.entry(id).or_default().push(iv);
-            }
-        }
-        for v in by_ref.values_mut() {
-            v.sort_unstable();
-        }
-        Some(Self {
-            sinks,
-            by_ref,
-            counts: vec![0; sinks.len()],
-            other: 0,
-        })
-    }
-
-    /// Counts each record in the first padded tract holding its start.
-    pub(crate) fn add(&mut self, ref_id: usize, records: &[BamRecord]) {
-        let ivs = self.by_ref.get(&ref_id).map_or(&[][..], Vec::as_slice);
-        for rec in records {
-            let pos = u64::try_from(rec.pos0).unwrap_or(0);
-            let hi = ivs.partition_point(|iv| iv.0 <= pos);
-            match ivs[..hi].iter().find(|iv| pos < iv.1) {
-                Some(iv) => self.counts[iv.2] += 1,
-                None => self.other += 1,
-            }
-        }
-    }
-
-    /// One `stderr` line per top tract, per motif, and the totals.
-    pub(crate) fn log(&self) {
-        let mut err = std::io::stderr().lock();
-        let total: u64 = self.counts.iter().sum();
-        let _ = writeln!(
-            err,
-            "tralala: dbg: sink_profile tract_records={total} other_records={}",
-            self.other
-        );
-        let mut order: Vec<usize> = (0..self.counts.len()).collect();
-        order.sort_by(|&a, &b| self.counts[b].cmp(&self.counts[a]).then(a.cmp(&b)));
-        for &i in order
-            .iter()
-            .take(TOP_TRACTS)
-            .filter(|&&i| self.counts[i] > 0)
-        {
-            let t = &self.sinks[i];
-            let _ = writeln!(
-                err,
-                "tralala: dbg: sink_profile tract {}:{}-{} motif={} records={}",
-                t.chrom,
-                t.start0,
-                t.end,
-                String::from_utf8_lossy(&t.motif),
-                self.counts[i]
-            );
-        }
-        let mut by_motif: BTreeMap<&[u8], u64> = BTreeMap::new();
-        for (t, &c) in self.sinks.iter().zip(&self.counts) {
-            *by_motif.entry(t.motif.as_slice()).or_insert(0) += c;
-        }
-        for (m, c) in by_motif.into_iter().filter(|&(_, c)| c > 0) {
-            let m = String::from_utf8_lossy(m);
-            let _ = writeln!(err, "tralala: dbg: sink_profile motif={m} records={c}");
-        }
-    }
-}
-
-/// Why a raw sink-sweep window was planned.
-#[derive(Clone, Copy)]
-pub(crate) enum WindowOrigin {
-    /// A wanted mate of this locus (index into the loci) sits here.
-    Mate(usize),
-    /// A reference sink tract (index into the sinks).
-    Sink(usize),
-}
-
-/// One merged (coalesced) sweep window and what planned and filled it.
+/// One merged sweep window, what planned it, and what it held.
 struct SweepWindow {
-    ref_id: usize,
-    start: u64,
-    end: u64,
-    /// Wanted mates planned here, per locus index.
-    mates: BTreeMap<usize, u32>,
-    sinks: Vec<usize>,
+    plan: PlanWindow,
     records: u64,
     used: u64,
 }
@@ -142,39 +45,24 @@ impl WindowTally {
         Some(Self::from_plan(intervals, origins, gap_bp, names))
     }
 
-    /// Merges each contig's raw windows as the sweep does and credits each raw window's origin.
+    /// Merges each contig's raw windows as the sweep (and the rescue guard) does.
     fn from_plan(
         intervals: &BTreeMap<usize, Vec<(u64, u64)>>,
         origins: &BTreeMap<usize, Vec<WindowOrigin>>,
         gap_bp: u64,
         names: Vec<String>,
     ) -> Self {
-        let (mut windows, mut by_ref) = (Vec::new(), BTreeMap::new());
-        for (&ref_id, ivs) in intervals {
-            let first = windows.len();
-            windows.extend(coalesce_genomic_intervals(ivs, gap_bp).into_iter().map(
-                |(start, end)| SweepWindow {
-                    ref_id,
-                    start,
-                    end,
-                    mates: BTreeMap::new(),
-                    sinks: Vec::new(),
-                    records: 0,
-                    used: 0,
-                },
-            ));
-            let mine = &mut windows[first..];
-            let why = origins.get(&ref_id).map_or(&[][..], Vec::as_slice);
-            for (&(s, _), &o) in ivs.iter().zip(why) {
-                let at = mine.partition_point(|w| w.start <= s);
-                if let Some(w) = at.checked_sub(1).and_then(|i| mine.get_mut(i)) {
-                    match o {
-                        WindowOrigin::Mate(l) => *w.mates.entry(l).or_insert(0) += 1,
-                        WindowOrigin::Sink(t) => w.sinks.push(t),
-                    }
-                }
-            }
-            by_ref.insert(ref_id, (first, windows.len()));
+        let windows: Vec<SweepWindow> = plan_windows(intervals, origins, gap_bp)
+            .into_iter()
+            .map(|plan| SweepWindow {
+                plan,
+                records: 0,
+                used: 0,
+            })
+            .collect();
+        let mut by_ref = BTreeMap::new();
+        for (i, w) in windows.iter().enumerate() {
+            by_ref.entry(w.plan.ref_id).or_insert((i, i)).1 = i + 1;
         }
         Self {
             windows,
@@ -190,9 +78,9 @@ impl WindowTally {
         let (lo, hi) = self.by_ref.get(&ref_id).copied().unwrap_or((0, 0));
         let mine = &mut self.windows[lo..hi];
         let pos = u64::try_from(rec.pos0).unwrap_or(0);
-        let at = mine.partition_point(|w| w.start <= pos);
+        let at = mine.partition_point(|w| w.plan.start <= pos);
         let idx = match at.checked_sub(1) {
-            Some(i) if pos < mine[i].end => i,
+            Some(i) if pos < mine[i].plan.end => i,
             _ => at,
         };
         match mine.get_mut(idx) {
@@ -225,54 +113,62 @@ impl WindowTally {
         );
         let mut order: Vec<&SweepWindow> = self.windows.iter().collect();
         order.sort_by_key(|w| std::cmp::Reverse(w.records));
-        for w in order.into_iter().take(TOP_TRACTS) {
+        for w in order.into_iter().take(TOP_WINDOWS) {
             let _ = writeln!(err, "{}", self.window_line(w, loci, sinks));
         }
     }
 
     fn window_line(&self, w: &SweepWindow, loci: &[LocusSpec], sinks: &[SinkTract]) -> String {
-        let purpose = match (w.mates.is_empty(), w.sinks.is_empty()) {
-            (false, false) => "rescue+sink",
-            (false, true) => "rescue",
+        let p = &w.plan;
+        let purpose = match (p.mates() > 0, p.has_sink()) {
+            (true, true) => "rescue+sink",
+            (true, false) => "rescue",
             _ => "sink",
         };
-        let mut by_locus: Vec<(&usize, &u32)> = w.mates.iter().collect();
-        by_locus.sort_by(|x, y| y.1.cmp(x.1).then(x.0.cmp(y.0)));
+        let mut mates: BTreeMap<usize, u32> = BTreeMap::new();
+        let mut motifs: BTreeSet<String> = BTreeSet::new();
+        for &o in &p.origins {
+            match o {
+                WindowOrigin::Mate(l) => *mates.entry(l).or_insert(0) += 1,
+                WindowOrigin::Sink(t) => {
+                    motifs.extend(
+                        sinks
+                            .get(t)
+                            .map(|t| String::from_utf8_lossy(&t.motif).into()),
+                    );
+                }
+            }
+        }
+        let mut by_locus: Vec<(usize, u32)> = mates.into_iter().collect();
+        by_locus.sort_by(|x, y| y.1.cmp(&x.1).then(x.0.cmp(&y.0)));
         let mut top: Vec<String> = by_locus
             .iter()
             .take(TOP_LOCI)
-            .map(|&(&l, n)| format!("{}:{n}", loci.get(l).map_or("?", |x| x.id.as_str())))
+            .map(|&(l, n)| format!("{}:{n}", loci.get(l).map_or("?", |x| x.id.as_str())))
             .collect();
         if by_locus.len() > TOP_LOCI {
             top.push(format!("+{}", by_locus.len() - TOP_LOCI));
         }
-        let motifs: BTreeSet<String> = w
-            .sinks
-            .iter()
-            .filter_map(|&t| sinks.get(t))
-            .map(|t| String::from_utf8_lossy(&t.motif).into_owned())
-            .collect();
+        let or_dash = |v: Vec<String>| {
+            if v.is_empty() {
+                "-".to_owned()
+            } else {
+                v.join(",")
+            }
+        };
         format!(
             "tralala: dbg: sink_window {}:{}-{} width={} purpose={purpose} records={} used={} \
              mates={} loci={} sinks={} motifs={}",
-            self.names.get(w.ref_id).map_or("?", String::as_str),
-            w.start,
-            w.end,
-            w.end - w.start,
+            self.names.get(p.ref_id).map_or("?", String::as_str),
+            p.start,
+            p.end,
+            p.end - p.start,
             w.records,
             w.used,
-            w.mates.values().sum::<u32>(),
-            if top.is_empty() {
-                "-".to_owned()
-            } else {
-                top.join(",")
-            },
-            w.sinks.len(),
-            if motifs.is_empty() {
-                "-".to_owned()
-            } else {
-                motifs.into_iter().collect::<Vec<_>>().join(",")
-            },
+            p.mates(),
+            or_dash(top),
+            p.origins.len() - p.mates(),
+            or_dash(motifs.into_iter().collect()),
         )
     }
 }
@@ -281,7 +177,7 @@ impl WindowTally {
 fn width_histogram(windows: &[SweepWindow]) -> [u64; 5] {
     let mut h = [0_u64; 5];
     for w in windows {
-        let width = w.end - w.start;
+        let width = w.plan.end - w.plan.start;
         let bin = [2_000, 5_000, 10_000, 50_000]
             .iter()
             .position(|&edge| width <= edge)
@@ -325,16 +221,14 @@ mod tests {
         t.add(2, &rec(0), false);
         let w = &t.windows;
         assert_eq!(w.len(), 3);
+        let p = |i: usize| &w[i].plan;
         assert_eq!(
-            (w[0].start, w[0].end, w[0].records, w[0].used),
+            (p(0).start, p(0).end, w[0].records, w[0].used),
             (0, 3_500, 2, 1)
         );
-        assert_eq!(w[0].mates, BTreeMap::from([(0, 1), (1, 1)]));
-        assert_eq!(
-            (w[1].records, w[1].used, w[1].sinks.clone()),
-            (1, 1, vec![0])
-        );
-        assert_eq!((w[2].ref_id, w[2].records, w[2].used), (1, 1, 1));
+        assert_eq!(p(0).origins, [WindowOrigin::Mate(0), WindowOrigin::Mate(1)]);
+        assert_eq!((w[1].records, w[1].used, p(1).has_sink()), (1, 1, true));
+        assert_eq!((p(2).ref_id, w[2].records, w[2].used), (1, 1, 1));
         assert_eq!(t.other, 1);
         assert_eq!(width_histogram(w), [2, 1, 0, 0, 0]);
     }

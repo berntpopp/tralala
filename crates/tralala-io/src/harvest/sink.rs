@@ -1,7 +1,8 @@
 //! Dynamic mate-guided sink harvesting, mate rescue, and `EOF` unplaced `IRR` collection (`Opus C5, M5`).
 
 use crate::harvest::ref_sinks::SinkTract;
-use crate::harvest::sink_profile::{TractTally, WindowOrigin, WindowTally};
+use crate::harvest::sink_profile::WindowTally;
+use rescue_guard::WindowOrigin;
 use std::collections::{BTreeMap, BTreeSet};
 
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -357,7 +358,8 @@ struct RescuePlan {
     wanted_by_qname: FxHashMap<Vec<u8>, Vec<WantedTarget>>,
     local_paired_qnames: FxHashSet<Vec<u8>>,
     sink_intervals: BTreeMap<usize, Vec<(u64, u64)>>,
-    /// Why each `sink_intervals` entry was planned (same order), for the `TRL_DBG` profile.
+    /// Why each `sink_intervals` entry was planned (same order): the rescue guard and the
+    /// `TRL_DBG` window profile read it.
     sink_origins: BTreeMap<usize, Vec<WindowOrigin>>,
     expected_irr_mates: usize,
 }
@@ -587,21 +589,15 @@ fn sweep_sink_contigs<R: IndexedAlignments + Send>(
         .iter()
         .map(|(&id, ivs)| (id, coalesce_genomic_intervals(ivs, COALESCE_GAP_BP)));
     let jobs = contig_runs(merged, window_bp);
-    let header = readers.0.header();
-    let mut tally = TractTally::new(sinks, header, SINK_WINDOW_PAD_BP);
     let (ivs, why) = (&plan.sink_intervals, &plan.sink_origins);
-    let mut wins = WindowTally::new(ivs, why, COALESCE_GAP_BP, header);
+    let mut wins = WindowTally::new(ivs, why, COALESCE_GAP_BP, readers.0.header());
     let done = fetch_jobs_in_order(readers, &jobs, window_bp, |ref_id, records| {
-        if let Some(t) = tally.as_mut() {
-            t.add(ref_id, records);
-        }
         state.ingest_batch(records, plan, locus_reads, |rec, used| {
             if let Some(w) = wins.as_mut() {
                 w.add(ref_id, rec, used);
             }
         });
     });
-    tally.iter().for_each(TractTally::log);
     if let Some(w) = &wins {
         w.log(loci, sinks);
     }
@@ -685,7 +681,7 @@ pub(crate) fn rescue_mates_and_harvest_sinks<R: IndexedAlignments + Send>(
 }
 
 #[path = "rescue_guard.rs"]
-mod rescue_guard;
+pub(crate) mod rescue_guard;
 #[cfg(test)]
 use rescue_guard::apply_rescue_guard;
 
