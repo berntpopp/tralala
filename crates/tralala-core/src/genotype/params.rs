@@ -277,10 +277,6 @@ pub struct ShortModelParams {
     /// above and so skip the posterior-median report (`1.0`): a base that both the flank and the
     /// repeat explain scores just above 0 (DRPLA `CAR | caTC`), which bounds nothing.
     pub far_flank_bound_min_llr: f64,
-    /// Cap on a far-flank placement's log-likelihood ratio in a partial's weight (`3.0`): one
-    /// read-end error that happens to match the flank (SCA3 `ctg|T`) scored +4.9 against the true
-    /// allele; capped, a tail the flank explains is no longer floored but does not outvote reads.
-    pub partial_far_max_llr: f64,
 }
 
 impl Default for ShortModelParams {
@@ -397,7 +393,6 @@ impl Default for ShortModelParams {
             weak_anchor_base_err: 0.01,
             partial_far_flank_max_bp: 150,
             far_flank_bound_min_llr: 1.0,
-            partial_far_max_llr: 3.0,
         }
     }
 }

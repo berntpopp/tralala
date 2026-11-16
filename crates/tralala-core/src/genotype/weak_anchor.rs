@@ -87,19 +87,13 @@ pub(crate) fn partial_far_llrs(
 
 /// Weight of a flanking partial's tail (`tail_bp` from the near junction) under an allele of
 /// `len` bp: 1 when the allele holds the whole tail, else the far-flank likelihood ratio of the
-/// `tail_bp - len` overhanging bases, capped at `max_llr` and never below `floor` (the unit
-/// bound's too-short weight: one stutter read must not veto the true allele harder than a
-/// far-too-short allele is).
-pub(crate) fn partial_far_weight(
-    far: &[f64],
-    (tail_bp, len): (usize, usize),
-    (floor, max_llr): (f64, f64),
-) -> f64 {
+/// `tail_bp - len` overhanging bases, never below `floor` (the unit bound's too-short weight:
+/// one stutter read must not veto the true allele harder than a far-too-short allele is). Not
+/// capped above: a single base reading the flank (THAP11 prime3, +7.5) is the evidence.
+pub(crate) fn partial_far_weight(far: &[f64], (tail_bp, len): (usize, usize), floor: f64) -> f64 {
     match tail_bp.checked_sub(len) {
         None | Some(0) => 1.0,
-        Some(b) => far
-            .get(b)
-            .map_or(floor, |&x| x.min(max_llr).exp().max(floor)),
+        Some(b) => far.get(b).map_or(floor, |&x| x.exp().max(floor)),
     }
 }
 
