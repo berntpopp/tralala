@@ -377,12 +377,14 @@ fn harvest_indexed_bam<R: IndexedAlignments + Send>(
         .sample_name()
         .map_or_else(|| fallback_stem_name(bam_path), str::to_owned);
     let sex_counts = reader.index_sex_counts();
+    tralala_core::phase::mark("index+header+locus prep");
     let mut locus_reads = harvest_locus_spans(
         (&mut *reader, open_sibling, max_readers),
         &loci,
         effective_tech,
         window_bp,
     )?;
+    tralala_core::phase::mark("locus fetch");
 
     // A long read spans the whole repeat, so bwa's in-repeat pair scatter does not arise; a
     // short-flank long amplicon of an expansion parks on a long-read tract instead.
@@ -393,6 +395,7 @@ fn harvest_indexed_bam<R: IndexedAlignments + Send>(
     } else {
         sinks
     };
+    tralala_core::phase::mark("off-target recruit");
     let global_irr_pool = sink::rescue_mates_and_harvest_sinks(
         (reader, open_sibling, max_readers),
         &loci,

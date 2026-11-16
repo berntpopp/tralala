@@ -28,6 +28,7 @@ pub mod clinical;
 pub mod error;
 pub mod genotype;
 pub mod num;
+pub mod phase;
 pub mod repeat_mut;
 pub mod rng;
 pub mod seq;
