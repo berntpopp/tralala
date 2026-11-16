@@ -602,3 +602,19 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
   - WS-5C: parallel BGZF read-ahead inflate, with slots that grow lazily; UnitKmers memoised per locus.
   - Both are byte-identical on every gate.
 - Mosaic STR_ZYG gap noted: under-sampled true hets (≤ 30% of the expected long-allele reads) can be called hom-normal by the base caller. That predates WS-3F.
+
+## 2026-11-16 — R49, rw2k real data, satellite cost; WS-3G and WS-3H merged (96ebaed)
+
+- WS-3G (spanning lower bound trims a clipped near-motif flank; spanning_far_trim_min_llr 1.0 nat after review) = R49.
+  - v1 net closer: prime3 caller 39 closer / 13 further. Regression to check: SCA12 18/33 → 18/18.
+  - v3 tune intermediate .750 → .762. Gate 1 still FAIL (EH .800/.860).
+  - sub150x normal .942, best so far.
+- rw2k real HG002, 1,828 GIAB Tier1 loci, R46: exact .840 vs EH .881; false het 170 vs 109, mainly 2-mers and 4–6-mers. This is the biggest open accuracy gap.
+- rw2k time: per-locus cost is about 0.28 s at -t 8 vs EH's 0.1 s.
+- Satellite cost: any HSat2/3-class motif (AATGG/TCCAT) adds about 45 s and 3 GB per run, because the global IRR pool collects every genome-wide satellite read. WS-5D is working on this.
+- WS-3H: a kept het's GQ is capped by the het-vs-mosaic margin, with 6.5 nats prior against mosaic.
+  - USER DECISION 2026-11-16: "ship, honest GQ".
+  - mos_tune false PASS at f.25 goes 4 → 0 per arm, with 0 GT changes.
+  - Cost: hets with an undersampled long allele (≤ 50% of reads) lose GQ. A balanced 30× het now tops out at about GQ 40.
+  - Review fix: mosaic_min_gap_units >= 1.
+- Disk: / reached 100%. About 450 GB of agent cargo caches were removed. Every brief now deletes its target dir when done.
