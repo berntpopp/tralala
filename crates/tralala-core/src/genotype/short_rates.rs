@@ -123,11 +123,7 @@ pub(super) fn flanking_partial_point_rate(
     // tail can tell); a multi-segment length projection (CCD polyQ|polyA) is not the tail's.
     if !f.far_llrs.is_empty() && far_tails_weighed(branch) {
         let tail = (f.overhang_bp as usize, len_bp as usize);
-        let w = partial_far_weight(
-            &f.far_llrs,
-            tail,
-            (p.short_floor_eps, p.partial_far_max_llr),
-        );
+        let w = partial_far_weight(&f.far_llrs, tail, p.short_floor_eps);
         return 2.0 * profile.rho * branch_pen * w;
     }
     // Mixed unit lengths (DM2 CAGG/CA): a unit count is not a length, so bound in bp.
