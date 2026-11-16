@@ -35,8 +35,11 @@ fn find_unique_suffix_prefix_overlap(s1: &[u8], s2: &[u8]) -> Option<usize> {
     let has_periodic_alias = candidates
         .iter()
         .any(|&(ov, mism)| ov.abs_diff(best_ov) >= 2 && mism <= best_mism + 2 && mism * 12 <= ov)
-        || (1..=best_ov >> 1)
-            .any(|p| hamming_within(&o[p..], &o[..best_ov - p], alias_cap(best_ov - p)).is_some());
+        || (1..=best_ov >> 1).any(|p| {
+            // The shifted-copy test tolerates the mismatches the overlap itself was allowed.
+            let cap = alias_cap(best_ov - p).max(best_mism);
+            hamming_within(&o[p..], &o[..best_ov - p], cap).is_some()
+        });
 
     // A purely periodic overlap is unidentifiable, and reference placement of mates inside an
     // expanded repeat is no tie-breaker: merging would fake an enclosing short allele (#18.1).
@@ -173,7 +176,7 @@ pub(crate) fn template_mate_order(a: &RawReadRecord, b: &RawReadRecord) -> std::
 
 #[cfg(test)]
 mod tests {
-    use super::{merge_overlapping_mates, template_mate_order};
+    use super::{find_unique_suffix_prefix_overlap, merge_overlapping_mates, template_mate_order};
     use crate::genotype::types::RawReadRecord;
     use crate::rng::RngStream;
 
@@ -195,6 +198,24 @@ mod tests {
             flag,
             ..RawReadRecord::default()
         }
+    }
+
+    #[test]
+    fn repeat_overlap_with_one_junction_mismatch_is_an_alias_not_a_merge() {
+        // SCA10 seed5: R1 = flank + 57 bp ATTCT, R2 = 15 bp ATTCT + flank; the 16 bp "overlap" is
+        // 15 repeat bases plus one mismatching flank base, so the mates need not overlap at all.
+        let flank = fragment(200);
+        let rep: Vec<u8> = b"ATTCT".iter().copied().cycle().take(57).collect();
+        let s1 = [&flank[..94], &rep[..]].concat();
+        let mut head = rep[rep.len() - 16..rep.len() - 1].to_vec();
+        let junction = if rep[rep.len() - 1] == b'G' {
+            b'C'
+        } else {
+            b'G'
+        };
+        head.push(junction);
+        let s2 = [&head[..], &flank[100..180]].concat();
+        assert_eq!(find_unique_suffix_prefix_overlap(&s1, &s2), None);
     }
 
     #[test]
