@@ -369,22 +369,27 @@ fn flank_deletion_inside_a_separated_stretch_piece_still_anchors() -> Result<(),
 }
 
 #[test]
-fn long_germline_size_has_no_length_proportional_pull() {
+fn long_germline_size_is_centred_between_one_unit_slips() {
     // A candidate-dependent sd added a -ln sd(c) pull of ~kappa^2 * c units (ONT -0.96 at 1667:
-    // reads centred on 1667 were called 1666).
+    // reads centred on 1667 were called 1666). Past ~500 units nearly every read slips one unit,
+    // 65 % of them up (HG002 Revio fit): HiFi 3x1666 + 10x1668 averages 1667.5 and is 1667.
+    let p = ShortModelParams::default();
     let ont = [[1666; 9].as_slice(), &[1667; 3], &[1668; 7]].concat();
-    let (best, (lo, hi)) = debiased_germline_units_and_ci(&ont, 0.0, TechMode::Ont);
+    let (best, (lo, hi)) = debiased_germline_units_and_ci(&ont, 0.0, (TechMode::Ont, &p));
     assert_eq!(best, 1667);
     assert!(lo <= 1667 && hi >= 1667);
+    let hifi = [[1666; 3].as_slice(), &[1668; 10]].concat();
+    let (best, _) = debiased_germline_units_and_ci(&hifi, 0.0, (TechMode::HiFi, &p));
+    assert_eq!(best, 1667);
     let short = [8, 9, 9, 9, 9, 9, 9];
     assert_eq!(
-        debiased_germline_units_and_ci(&short, 0.0, TechMode::Ont).0,
+        debiased_germline_units_and_ci(&short, 0.0, (TechMode::Ont, &p)).0,
         9
     );
-    // A short clean het-like split stays at its mean.
+    // A short clean het-like split stays at its mean: slips are rare at 10 units.
     let split = [9, 9, 9, 10, 10, 10, 10];
     assert_eq!(
-        debiased_germline_units_and_ci(&split, 0.0, TechMode::HiFi).0,
+        debiased_germline_units_and_ci(&split, 0.0, (TechMode::HiFi, &p)).0,
         10
     );
 }
