@@ -519,3 +519,10 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
   - v2 HELD-OUT (sealed, fresh seeds): gate 1 FAILS, reseq2 intermediate .775 [.688-.863], normal .830; R39 identical, so not a regression. EH on the same held-out: .838/.870. Pack: .800/.830.
   - So v0.2.0's gate-1 pass on the v1 held-out was partly seed luck; the margin on unseen seeds is about -2 genotypes.
   - v0.3 target: the reseq2 intermediate gap to EH. Requested held-out class counts (sealed) and v2/tune EH-win slices.
+- 2026-11-16 v2 more:
+  - v0.2.0 (b0b9be1) = R41 calls.
+  - v2 NATIVE LONG HELD-OUT (first unseen native, n=1000) generalises: caller exact .959, +1/-1 ratio 0.79; pack .964, ratio 0.45; gates 2/3 PASS.
+  - v2 short held-out misses (classes only). Intermediate: 18 misses; the 5 below 150 bp are all EH-right; of the 13 at >= 150 bp, EH gets 2 right. Normal: 17 misses, 6 EH-right, mostly below 150.
+  - So the v0.3 target is sub-150 long-allele miscounts (±1/±2, long_big, one het->hom).
+  - v2/tune EH-win slices: 9 rows in ~/work/tmp/v2tune_ehwins/. 4 are clean like-for-like (FMR1 x2 +1, FAME1 het->hom, PRNP +1); 6 are composite loci where the caller is scored on all units (HTT/SCA17/PRNP).
+  - Fresh 10-seed twins requested before any fix.
