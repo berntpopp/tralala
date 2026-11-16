@@ -44,7 +44,8 @@ pub struct SampleProfile {
     pub max_insert: usize,
     /// Relative `GC` efficiency `gamma(gc_motif) / gamma(gc_flank)` clamped to `[0.05, 4.0]`.
     pub gc_ratio: f64,
-    /// Short-read model parameters copied from [`GenotypeConfig::short_model`].
+    /// [`GenotypeConfig::short_model`] as this sample's read technology sees it
+    /// ([`ShortModelParams::for_read_tech`]: long reads keep their own low-quality gate).
     pub short_model: ShortModelParams,
     pmf: Vec<f64>,
     ln_pmf: Vec<f64>,
@@ -398,7 +399,7 @@ impl SampleProfile {
             f99_insert: ins.f99,
             max_insert: ins.max_ins,
             gc_ratio,
-            short_model: cfg.short_model,
+            short_model: cfg.short_model.for_read_tech(tech.is_long_read()),
             pmf: ins.pmf,
             ln_pmf: ins.ln_pmf,
             cdf: ins.cdf,
@@ -545,6 +546,44 @@ mod tests {
             (0.95..=1.05).contains(&ratio),
             "pmf(900)/pmf(300) = {ratio}"
         );
+    }
+
+    /// Long-read samples keep the long-read low-quality gate; short reads get the short one.
+    #[test]
+    fn sample_settings_carry_the_tech_low_quality_gate() {
+        use crate::catalog::parse_trgt_catalog;
+        use crate::genotype::types::{GenotypeConfig, LocusRefContext, TechMode};
+        let Ok(mut loci) = parse_trgt_catalog("chr1\t5000\t5030\tID=T;MOTIFS=CAG;STRUC=(CAG)n\n")
+        else {
+            return;
+        };
+        let locus = loci.remove(0);
+        let window = vec![b'A'; 10_000];
+        let Ok(ref_ctx) = LocusRefContext::from_window(&locus, 0, &window) else {
+            return;
+        };
+        let gate = |tech| {
+            let cfg = GenotypeConfig {
+                tech,
+                ..GenotypeConfig::default()
+            };
+            SampleProfile::calibrate(&[], &locus, &ref_ctx, 2, &cfg)
+                .short_model
+                .low_qual_mean_q
+        };
+        let sm = GenotypeConfig::default().short_model;
+        for (tech, want) in [
+            (TechMode::HiFi, sm.long_low_qual_mean_q),
+            (TechMode::Ont, sm.long_low_qual_mean_q),
+            (TechMode::ShortRead, sm.low_qual_mean_q),
+        ] {
+            assert!(
+                (gate(tech) - want).abs() < 1e-12,
+                "{tech:?}: {}",
+                gate(tech)
+            );
+        }
+        assert!((sm.long_low_qual_mean_q - 20.0).abs() < 1e-12);
     }
 
     /// `flank_depth` (hence `rho`) stays deduplicated; `0x400` reads only raise `dup_scale`.

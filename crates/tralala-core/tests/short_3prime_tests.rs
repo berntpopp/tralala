@@ -213,6 +213,15 @@ fn call_case(
     case: &Case,
     perturb: Option<TailModel>,
 ) -> Result<(u32, u32, bool), Box<dyn std::error::Error>> {
+    call_case_q_shift(case, perturb, 0)
+}
+
+/// [`call_case`] with every base quality lowered by `q_drop` (floor Q2) after degradation.
+fn call_case_q_shift(
+    case: &Case,
+    perturb: Option<TailModel>,
+    q_drop: u8,
+) -> Result<(u32, u32, bool), Box<dyn std::error::Error>> {
     let win = build_window(case.seed)?;
     let mut rng = RngStream::new(case.seed, "3P_READS");
     let mut reads = tile(&win, case.truth.0, "h1", &mut rng);
@@ -222,6 +231,9 @@ fn call_case(
         for r in &mut reads {
             degrade_3prime(r, &mut err_rng, model);
         }
+    }
+    for q in reads.iter_mut().flat_map(|r| r.qual.iter_mut()) {
+        *q = q.saturating_sub(q_drop).max(2);
     }
     let call = genotype_locus(
         &win.locus,
@@ -285,6 +297,22 @@ fn three_prime_errors_keep_true_genotype() -> TestResult {
         exact >= 25 && long_ok >= 8,
         "exact {exact}/26, long {long_ok}/8: {misses:?}"
     );
+    Ok(())
+}
+
+/// Near-random tails (70 % of reads, 75 % substitutions at Q2-Q11, like Illumina's Q2 junk
+/// tails) at the original Q: the weak-anchor error ceiling must not make those bases count as
+/// reliable. Summed allele distance to truth over the panel, in units: R35 6c696fb 36; a 0.2
+/// ceiling gave 38.
+#[test]
+fn near_random_tails_keep_allele_distance() -> TestResult {
+    let mut dist = 0;
+    for case in cases() {
+        let (lo, hi, _) = call_case(&case, Some((0.7, 0.75)))?;
+        let t = (u32::try_from(case.truth.0)?, u32::try_from(case.truth.1)?);
+        dist += lo.abs_diff(t.0) + hi.abs_diff(t.1);
+    }
+    assert!(dist <= 36, "near-random tails: allele distance {dist} > 36");
     Ok(())
 }
 
@@ -371,5 +399,45 @@ fn equal_long_alleles_are_not_split() -> TestResult {
             "seed {seed}: {u}/{u} called {lo}/{hi}"
         );
     }
+    Ok(())
+}
+
+/// Reported base qualities are not calibrated at the few-Q level (ReSeq2 reports ~Q35 for a
+/// 0.3-0.6 % error; real Illumina is ~3-4x overconfident). The same reads with every Q lowered
+/// by 6, floor Q2 (Q37 -> Q31; tails Q2-Q11 collapse to Q2-Q5, as in the reseq2 q6 copy), must
+/// give the same confident genotype. Calls flagged `LowSupport` in either run are exempt, and an
+/// allele beyond read length, estimated from fragment counts, may move by one unit.
+#[test]
+fn uniform_quality_shift_keeps_the_call() -> TestResult {
+    // Two fresh seed sets for the panel (the base set has no flip; R35 6c696fb had 3 here).
+    let panel: Vec<Case> = (1..=2_u64)
+        .flat_map(|k| {
+            cases().into_iter().map(move |c| Case {
+                truth: c.truth,
+                seed: c.seed + 100_000 * k,
+            })
+        })
+        .collect();
+    let mut flips = Vec::new();
+    for model in [None, Some(MILD), Some(HARSH)] {
+        for case in &panel {
+            let (a, b) = (
+                call_case_q_shift(case, model, 0)?,
+                call_case_q_shift(case, model, 6)?,
+            );
+            let long_slack = u32::from(case.truth.1 * 3 > READ_LEN);
+            if (a.0 != b.0 || a.1.abs_diff(b.1) > long_slack) && !a.2 && !b.2 {
+                flips.push(format!(
+                    "{:?} seed {}: {a:?} -> {b:?}",
+                    case.truth, case.seed
+                ));
+            }
+        }
+    }
+    assert!(
+        flips.is_empty(),
+        "Q-6 changed {} calls: {flips:?}",
+        flips.len()
+    );
     Ok(())
 }
