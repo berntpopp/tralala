@@ -15,6 +15,8 @@ use crate::seq::{PackedRead256, normalize_base, revcomp_bytes};
 use crate::simd::{FlankAnchors, MyersHit, locate_flank_anchors};
 use overflow::{RefEdgeShifts, rescue_overflow_flank};
 use refine::refine_junctions;
+pub use terminal::TerminalAnchorParams;
+use terminal::short_terminal_anchor;
 
 pub(crate) const FLANK_PROBE_BP: usize = 64;
 const BOUNDARY_PROBE_BP: usize = 20;
@@ -115,140 +117,6 @@ pub(super) fn hamming_within(a: &[u8], b: &[u8], max: usize) -> Option<usize> {
         }
     }
     Some(mism)
-}
-
-fn short_terminal_anchor(
-    seq: &[u8],
-    flank: &[u8],
-    read: &RawReadRecord,
-    (locus, p, memo, contig): AnchorCtx<'_>,
-    is_left: bool,
-) -> Option<(usize, usize)> {
-    let max_k = flank.len().min(FLANK_PROBE_BP - 1).min(seq.len());
-    let pieces = |k: usize| {
-        if is_left {
-            (&seq[..k], &flank[flank.len() - k..], k)
-        } else {
-            let rs = seq.len() - k;
-            (&seq[rs..], &flank[..k], rs)
-        }
-    };
-    // One exact k places the junction even in a near-periodic flank (SCA7 CCGCCGCCTCCG); a
-    // truly periodic one (FRDA poly-A) matches at several k.
-    let mut exact_ks: Option<usize> = None;
-    let mut count_exact = || {
-        *exact_ks.get_or_insert_with(|| {
-            (p.min_rescue_anchor_bp..=max_k)
-                .filter(|&k| {
-                    let (q, f, _) = pieces(k);
-                    hamming_within(q, f, 0).is_some()
-                })
-                .count()
-        })
-    };
-    let mut best: Option<(usize, usize, usize)> = None;
-    for k in (p.min_rescue_anchor_bp..=max_k).rev() {
-        let (q_slice, f_slice, pos) = pieces(k);
-        // Only `mism <= k / 12` and fewer than the best so far can win.
-        #[expect(clippy::integer_division, reason = "1 mismatch per 12 bp tolerance")]
-        let cap = best.map_or(Some(k / 12), |b| b.0.checked_sub(1).map(|c| c.min(k / 12)));
-        if let Some(mism) = cap.and_then(|c| hamming_within(q_slice, f_slice, c))
-            && !repeat_flag(f_slice, (usize::from(is_left), k), (locus, p, memo, contig))
-        {
-            let k_i64 = i64::try_from(k).unwrap_or(0);
-            let coord_ok = !read.is_unmapped()
-                && contig.is_none_or(|c| read.ref_id == c)
-                && if is_left {
-                    read.pos0 >= 0
-                        && (read.pos0 - (i64::try_from(locus.start0).unwrap_or(0) - k_i64)).abs()
-                            <= 4
-                } else {
-                    read.end0 > 0
-                        && (read.end0 - (i64::try_from(locus.end).unwrap_or(0) + k_i64)).abs() <= 4
-                };
-            if coord_ok || is_non_periodic_flank(f_slice) || (mism == 0 && count_exact() == 1) {
-                best = Some((mism, pos, k));
-            }
-        }
-    }
-    // Fewest mismatches wins: a longer k with one mismatch swallows a unit into a poly-A flank.
-    best.filter(|b| b.2 >= p.min_short_anchor_bp)
-        .map(|b| (b.1, b.2))
-        .or_else(|| seeded_terminal_anchor(seq, flank, is_left, p.seed_anchor_bp))
-}
-
-/// An exact, non-periodic, unique flank seed at the read end fixes the junction by itself, so
-/// clustered errors in GC-rich flank bases next to the repeat (FMR1) may exceed 1 per 12 bp.
-fn seeded_terminal_anchor(
-    seq: &[u8],
-    flank: &[u8],
-    is_left: bool,
-    seed_bp: usize,
-) -> Option<(usize, usize)> {
-    if seq.len() < seed_bp {
-        return None;
-    }
-    let probe = if is_left {
-        &flank[flank.len().saturating_sub(FLANK_PROBE_BP)..]
-    } else {
-        &flank[..flank.len().min(FLANK_PROBE_BP)]
-    };
-    let seed = if is_left {
-        &seq[..seed_bp]
-    } else {
-        &seq[seq.len() - seed_bp..]
-    };
-    if !is_non_periodic_flank(seed) {
-        return None;
-    }
-    let mut hits = probe
-        .windows(seed_bp)
-        .enumerate()
-        .filter(|(_, w)| hamming_within(w, seed, 0).is_some())
-        .map(|(j, _)| j);
-    let j = hits.next()?;
-    if hits.next().is_some() {
-        return None;
-    }
-    let k = if is_left {
-        probe.len() - j
-    } else {
-        j + seed_bp
-    };
-    if k > seq.len() {
-        return None;
-    }
-    let (q, f, pos) = if is_left {
-        (&seq[..k], &probe[j..], k)
-    } else {
-        (&seq[seq.len() - k..], &probe[..k], seq.len() - k)
-    };
-    #[expect(
-        clippy::integer_division,
-        reason = "1 mismatch per 6 bp beyond an exact seed"
-    )]
-    (hamming_within(q, f, k / 6).is_some() && !junction_fits_shifted(seq, probe, pos, is_left))
-        .then_some((pos, k))
-}
-
-/// A 1 bp indel between seed and junction shows as the 8 read bases next to the junction fitting
-/// the flank strictly better one base off: the seed's placement is then not trusted.
-fn junction_fits_shifted(seq: &[u8], probe: &[u8], pos: usize, is_left: bool) -> bool {
-    const W: usize = 8;
-    if pos <= W || pos + W >= seq.len() || probe.len() < W {
-        return false;
-    }
-    let fl = if is_left {
-        &probe[probe.len() - W..]
-    } else {
-        &probe[..W]
-    };
-    let at = |shift: isize| {
-        let start = pos.saturating_add_signed(shift) - if is_left { W } else { 0 };
-        hamming_mismatches(&seq[start..start + W], fl)
-    };
-    let here = at(0);
-    at(-1) < here || at(1) < here
 }
 
 type AnchorState = (Option<usize>, Option<usize>, usize, usize);
@@ -558,7 +426,7 @@ fn select_anchor_search_slice<'a>(
 }
 
 fn anchor_single_orientation(
-    seq: &[u8],
+    (seq, qual): (&[u8], &[u8]),
     read: &RawReadRecord,
     ctx: AnchorCtx<'_>,
     ref_ctx: &LocusRefContext,
@@ -598,13 +466,15 @@ fn anchor_single_orientation(
 
     if seq.len() <= 600 {
         if state.0.is_none()
-            && let Some((le, l_len)) = short_terminal_anchor(seq, left_flank, read, ctx, true)
+            && let Some((le, l_len)) =
+                short_terminal_anchor((seq, qual), left_flank, read, ctx, true)
         {
             state.0 = Some(le);
             state.2 = l_len;
         }
         if state.1.is_none()
-            && let Some((rs, r_len)) = short_terminal_anchor(seq, right_flank, read, ctx, false)
+            && let Some((rs, r_len)) =
+                short_terminal_anchor((seq, qual), right_flank, read, ctx, false)
         {
             state.1 = Some(rs);
             state.3 = r_len;
@@ -669,7 +539,7 @@ fn locate_oriented(
     ref_ctx: &LocusRefContext,
     ctx: AnchorCtx<'_>,
 ) -> ReadAnchorHit {
-    let fwd = anchor_single_orientation(&read.seq, read, ctx, ref_ctx);
+    let fwd = anchor_single_orientation((&read.seq, &read.qual), read, ctx, ref_ctx);
     // A rescued mate placed off the window may sit on the opposite strand (FXN GAA on a TTC tract).
     // ponytail: coordinates only; a mate on another contig inside these coordinates skips the rc try.
     let in_window = read.pos0 < i64::try_from(ref_ctx.win_end0).unwrap_or(i64::MAX)
@@ -678,10 +548,10 @@ fn locate_oriented(
         return anchor_hit_from_state(read.seq.clone(), read.qual.clone(), fwd);
     }
     let rc_seq = revcomp_bytes(&read.seq);
-    let rc = anchor_single_orientation(&rc_seq, read, ctx, ref_ctx);
+    let mut rc_qual = read.qual.clone();
+    rc_qual.reverse();
+    let rc = anchor_single_orientation((&rc_seq, &rc_qual), read, ctx, ref_ctx);
     if rc.0.is_some() || rc.1.is_some() {
-        let mut rc_qual = read.qual.clone();
-        rc_qual.reverse();
         return anchor_hit_from_state(rc_seq, rc_qual, rc);
     }
     anchor_hit_from_state(read.seq.clone(), read.qual.clone(), (None, None, 0, 0))
@@ -691,6 +561,8 @@ fn locate_oriented(
 mod overflow;
 #[path = "fragment_anchor_refine.rs"]
 mod refine;
+#[path = "fragment_anchor_terminal.rs"]
+mod terminal;
 
 #[cfg(test)]
 #[path = "fragment_anchor_tests.rs"]

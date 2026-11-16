@@ -17,8 +17,7 @@ pub struct ShortModelParams {
     pub irr_background_mean: f64,
     /// Weight of a branch's log prior in the genotype score (`0.15`: priors nudge, reads decide).
     pub branch_prior_weight: f64,
-    /// Scale of an enclosing read's mismap background relative to other fragments (`0.01`:
-    /// both flanks anchored makes a mismap far less likely).
+    /// Enclosing-read mismap background scale (`0.01`: two anchored flanks make mismaps rarer).
     pub enclosing_mismap_scale: f64,
     /// Mismap background per fragment, times `2 rho` and the `MAPQ` error (`1e-2`).
     pub mismap_rate_scale: f64,
@@ -35,6 +34,8 @@ pub struct ShortModelParams {
     pub junction_refine_max_units: usize,
     /// Local flank realigner (#53, see [`crate::genotype::flank_realign`]).
     pub flank_realign: crate::genotype::flank_realign::FlankRealignParams,
+    /// Read-end flank anchors over the mismatch cap (WS-3Q).
+    pub terminal_anchor: crate::genotype::TerminalAnchorParams,
     /// Short-read mean Phred below which a read gets the `*_low_qual` probe budgets (`12`: at a
     /// true Q12 the strict budgets lose 4.8 % of 64 bp flank and 12.9 % of 20 bp boundary probes,
     /// at Q10 31 % and 32 %). Far below typical reported Q, so a run-wide few-Q miscalibration
@@ -497,8 +498,7 @@ impl ShortModelParams {
 
     /// Rejects unusable values (probabilities outside `[0, 1]`, inverted bounds, zero steps).
     ///
-    /// # Errors
-    /// Names the first offending field.
+    /// # Errors: names the first offending field.
     pub fn validate(&self) -> Result<(), String> {
         let (probs, long_probs) = (self.probabilities(), self.long_read_probabilities());
         let mut probs = probs.iter().chain(&long_probs);
@@ -515,6 +515,7 @@ impl ShortModelParams {
             .chain(&sex)
             .chain(&gates)
             .chain(&self.flank_realign.rules(self.flank_max_err))
+            .chain(&self.terminal_anchor.rules())
             .chain(&edge)
             .find(|(_, ok)| !ok)
         {

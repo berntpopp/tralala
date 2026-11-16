@@ -141,6 +141,22 @@ fn one_strand(
     (negligible_tail_cut(left), negligible_tail_cut(right))
 }
 
+/// One end's flank-vs-repeat ratios ([`side_llrs`], uncut) of `seq` against `flank`, the read
+/// taken as fully periodic apart from its own off-consensus bases (`purity` 1).
+pub(crate) fn end_side_llrs(
+    (seq, qual): (&[u8], &[u8]),
+    flank: &[u8],
+    (unit, k_max, at_start): (usize, usize, bool),
+    p: &ShortModelParams,
+) -> Vec<f64> {
+    let sc = EndScorer::new((seq, qual), (unit, 1.0), p);
+    side_llrs(
+        &sc,
+        flank,
+        (at_start, k_max.min(seq.len()).min(flank.len())),
+    )
+}
+
 /// One end's gap-free ratios, uncut: `[b]` reads the first `b` bases as the last `b` of
 /// `flank` (`at_start`, the left flank) or the last `b` as its first `b`, for `b <= k_max`.
 fn side_llrs(sc: &EndScorer, flank: &[u8], (at_start, k_max): (bool, usize)) -> Vec<f64> {

@@ -35,6 +35,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use rayon::prelude::*;
 
 pub use calibrate::SampleProfile;
+pub use fragment_anchor::TerminalAnchorParams;
 pub use params::ShortModelParams;
 pub use types::{
     AssayMode, CalledAllele, EvidenceCounts, GenotypeConfig, GlobalIrrPool, LocusCall,
