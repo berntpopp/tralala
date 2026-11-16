@@ -182,3 +182,66 @@ fn flank_pileup_bench() {
         start.elapsed() / 3
     );
 }
+
+/// ONT-like spanning reads: each read draws a haplotype from `alleles`, then slips one unit
+/// (two thirds expansions) with chance `slip`.
+fn ont_like_obs(n: usize, alleles: [u32; 2], slip: f64, seed: u64) -> Vec<SpanningLongObs> {
+    let mut rng = RngStream::new(seed, "tralala-caller/1\0");
+    (0..n)
+        .map(|i| {
+            let mut o = empty_obs(i);
+            let u = alleles[usize::from(rng.unit_f64() < 0.5)];
+            o.decomp.repcn = match rng.unit_f64() {
+                x if x < slip / 3.0 => u - 1,
+                x if x < slip => u + 1,
+                _ => u,
+            };
+            o
+        })
+        .collect()
+}
+
+/// Medians of the two phased clusters, or `None` when the reads stay homozygous.
+fn ont_split_medians(obs: &[SpanningLongObs]) -> Option<(u32, u32)> {
+    let locus = parse_trgt_catalog("chr1\t3000\t3051\tID=T;MOTIFS=CAG;STRUC=(CAG)n\n")
+        .ok()?
+        .remove(0);
+    let p = ShortModelParams::default();
+    let mode = (TechMode::Ont, AssayMode::Wgs);
+    let phase = phase_diploid_spanning(obs, &locus, Karyotype::Xx, mode, &p);
+    if !phase.is_heterozygous {
+        return None;
+    }
+    let med = |h0: bool| {
+        let mut u: Vec<u32> = (obs.iter().zip(&phase.resp_h0))
+            .filter(|&(_, &r0)| (r0 >= 0.5) == h0)
+            .map(|(o, _)| o.decomp.repcn)
+            .collect();
+        u.sort_unstable();
+        u.get(u.len() >> 1).copied().unwrap_or(0)
+    };
+    let (a, b) = (med(true), med(false));
+    Some((a.min(b), a.max(b)))
+}
+
+/// lr2o 1-unit hets (RUNX2 17/18, OPMD 10/11 at 15-30x) collapsed onto the longer allele: the
+/// fixed ONT unit sd (0.6) let one centre explain two tight modes one unit apart.
+#[test]
+fn ont_one_unit_het_does_not_collapse() {
+    for (n, seed) in [(24, 1), (24, 2), (48, 3), (48, 4)] {
+        let obs = ont_like_obs(n, [17, 18], 0.06, seed);
+        assert_eq!(ont_split_medians(&obs), Some((17, 18)), "n={n} seed={seed}");
+    }
+}
+
+#[test]
+fn ont_homozygous_stutter_stays_homozygous() {
+    for (n, slip, seed) in [(24, 0.06, 5), (48, 0.06, 6), (48, 0.2, 7), (80, 0.3, 8)] {
+        let obs = ont_like_obs(n, [17, 17], slip, seed);
+        assert_eq!(
+            ont_split_medians(&obs),
+            None,
+            "n={n} slip={slip} seed={seed}"
+        );
+    }
+}
