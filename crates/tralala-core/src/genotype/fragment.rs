@@ -597,6 +597,14 @@ pub(crate) fn reconcile_and_classify_short_capped(
         {
             continue;
         }
+        grp.retain(|r| {
+            !super::background::is_placed_elsewhere(
+                r,
+                (locus, ref_ctx),
+                (contig, env.unit_kmers.as_ref()),
+                &p,
+            )
+        });
         let dup = !grp
             .iter()
             .all(|r| SampleProfile::should_retain_read(r, profile.assay));

@@ -3,7 +3,7 @@
 use crate::catalog::LocusSpec;
 use crate::genotype::fragment_anchor::best_irr_motif_purity_with_kmers;
 use crate::genotype::params::ShortModelParams;
-use crate::genotype::types::RawReadRecord;
+use crate::genotype::types::{LocusRefContext, RawReadRecord};
 use crate::genotype::unit_kmers::UnitKmers;
 
 /// Contig id of the first mapped read overlapping the locus, if any.
@@ -66,12 +66,47 @@ pub(crate) fn is_distant_background(
     !pure(r1) && !pure(r2)
 }
 
+/// A mapped read off the locus window whose own alignment explains it (`MAPQ`, clip and indel within
+/// the `elsewhere_*` limits) and that is not repeat-pure: its flank bases also exist at that site, a
+/// paralogous copy, so the tract it carries is that copy's (NOTCH2NL rescued mates, WS-2P). An
+/// expanded locus read parked there needs a clip or a long indel and is kept; pure `IRR`s are kept.
+pub(crate) fn is_placed_elsewhere(
+    r: &RawReadRecord,
+    (locus, ref_ctx): (&LocusSpec, &LocusRefContext),
+    (contig, unit_kmers): (Option<i32>, Option<&UnitKmers>),
+    p: &ShortModelParams,
+) -> bool {
+    let (Some(contig), Ok(beg), Ok(end)) = (
+        contig,
+        i64::try_from(ref_ctx.win_start0),
+        i64::try_from(ref_ctx.win_end0),
+    ) else {
+        return false;
+    };
+    if r.is_unmapped() || r.mapq < p.elsewhere_min_mapq {
+        return false;
+    }
+    if r.ref_id == contig && r.pos0 < end && r.end0 > beg {
+        return false;
+    }
+    let indel: u32 = r
+        .cigar_ops
+        .iter()
+        .filter(|&&op| matches!(op & 0xF, 1 | 2))
+        .map(|&op| op >> 4)
+        .sum();
+    r.lead_soft_clip + r.trail_soft_clip <= p.elsewhere_max_clip_bp
+        && indel <= p.elsewhere_max_indel_bp
+        && !best_irr_motif_purity_with_kmers(&r.seq, locus, unit_kmers, p.purity_phase_window_bp)
+            .is_some_and(|(_, pur)| pur >= p.anchored_irr_min_purity)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::is_distant_background;
+    use super::{is_distant_background, is_placed_elsewhere};
     use crate::catalog::parse_trgt_catalog;
     use crate::genotype::params::ShortModelParams;
-    use crate::genotype::types::RawReadRecord;
+    use crate::genotype::types::{LocusRefContext, RawReadRecord};
 
     fn read(ref_id: i32, pos0: i64, seq: &[u8]) -> RawReadRecord {
         RawReadRecord {
@@ -142,6 +177,40 @@ mod tests {
             ),
             "no contig"
         );
+        Ok(())
+    }
+
+    /// Locus 5000-5030 in window 0-10000: a clean `MAPQ` >= 5 read placed off the window is the
+    /// copy's evidence; a near tie (`MAPQ` < 5), a clipped or long-indel alignment, a read in the window
+    /// and a repeat-pure read are kept.
+    #[test]
+    fn placed_elsewhere_rules() -> Result<(), String> {
+        let locus = parse_trgt_catalog("chr1\t5000\t5030\tID=T;MOTIFS=CAG;STRUC=(CAG)n\n")
+            .map_err(|e| e.to_string())?
+            .remove(0);
+        let ctx = LocusRefContext::from_window(&locus, 0, &vec![b'A'; 10_000])
+            .map_err(|e| e.to_string())?;
+        let flank: Vec<u8> = (0..150_usize)
+            .map(|i| b"ACGT"[(i * 7 + (i >> 2)) % 4])
+            .collect();
+        let p = ShortModelParams::default();
+        let f = |r: &RawReadRecord| is_placed_elsewhere(r, (&locus, &ctx), (Some(0), None), &p);
+        let mut far = read(0, 900_000, &flank);
+        assert!(f(&far), "clean copy placement");
+        assert!(f(&read(3, 5_000, &flank)), "another contig");
+        assert!(!f(&read(0, 4_900, &flank)), "inside the window");
+        assert!(!f(&read(0, 900_000, &b"CAG".repeat(50))), "repeat-pure IRR");
+        far.lead_soft_clip = 30;
+        assert!(
+            !f(&far),
+            "clipped: an expanded locus read parked at the copy"
+        );
+        far.lead_soft_clip = 0;
+        far.cigar_ops = vec![60 << 4, (9 << 4) | 1, 81 << 4];
+        assert!(!f(&far), "a 9 bp insertion");
+        far.cigar_ops = vec![150 << 4];
+        far.mapq = 4;
+        assert!(!f(&far), "MAPQ 4 nearly ties the locus");
         Ok(())
     }
 }
