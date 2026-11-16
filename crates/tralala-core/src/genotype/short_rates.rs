@@ -113,6 +113,11 @@ pub(super) fn flanking_partial_point_rate(
     } else {
         1.0
     };
+    // A tail that crosses every variable segment shows the count itself, not a lower bound.
+    if f.closes_count && f.branch_id == branch.branch_id {
+        let min_c = branch.min_counted_units;
+        return 2.0 * profile.rho * stutter_weight(f.min_units, repcn, min_c, profile.pcr, p);
+    }
     // A tail ending a few bases into the far flank shows the repeat end (weighed like WS-2B).
     // ponytail: only when both junctions border the same repeat (one segment, as far as the
     // tail can tell); a multi-segment length projection (CCD polyQ|polyA) is not the tail's.
