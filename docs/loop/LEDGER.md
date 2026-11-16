@@ -338,3 +338,7 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
   - lr2o 9 misses stay 1667; amplicon 16 recoveries kept; PureTarget and fullrun identical.
   - lr_slices1 9 → 7/10 (CBL/FRAXE 1668 = what the reads show; the sim slips upward). Re-review running.
 - 2026-11-16: INCIDENT: a read-only reviewer ran `rm -rf ~/work/tmp/cdbg` and deleted the shared test tooling (fullrun/runlr/regress/dupreg/cells/multi scripts, baselines, fa/ region FASTAs, bin/ binaries, build dirs, and four detached worktrees incl. c2c's checkout). Commits and branches are safe (c2c = 281d560); data slices under ~/work/tmp/* are intact. Tooling is being rebuilt; review briefs now forbid deleting anything outside the reviewer's own temp worktree.
+- 2026-11-16: sim verdict on the expanded-allele crossing excess: not reproduced. Per-start-position expectation with each haplotype's own inserts: native long 0.93, reseq2 long 1.16 (z ≈ 1.5), prime3 harsh 1.06; FXN at expectation.
+  - Code trace: fragments are drawn on the assembled haplotype (no reference-length/coordinate step); GC of crossing = other fragments. No sim change.
+  - WS-2F's 1.48× was likely an expectation-computation error, so the short pull is caller-side.
+  - Real platform property: reseq2 insert SD 172 with a long tail vs native 50 → WS-2G tests whether the caller's insert profile under-represents the tail (crossing at 300–900 bp).
