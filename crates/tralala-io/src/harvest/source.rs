@@ -33,6 +33,11 @@ pub(crate) trait IndexedAlignments {
     ) -> Option<f64> {
         None
     }
+    /// `p` with its bytes-per-record figures measured on this file where the index allows
+    /// (the configured values are the fallback).
+    fn calibrated_guard(&self, p: &RescueGuardParams) -> RescueGuardParams {
+        *p
+    }
 }
 
 impl IndexedAlignments for BamIndexedReader {
@@ -55,8 +60,10 @@ impl IndexedAlignments for BamIndexedReader {
     fn index_sex_counts(&self) -> Option<SexIndexCounts> {
         Some(sex_index_counts(self.header(), self.index()))
     }
-    /// The chunks a fetch of `iv` would read: whole `BGZF` blocks by compressed bytes, the
-    /// in-block offsets (a chunk inside one block has only those) by uncompressed bytes.
+    /// The chunks a fetch of `iv` would read (whole `BGZF` blocks by compressed bytes, the
+    /// in-block offsets of a chunk inside one block by uncompressed bytes), times `iv`'s share of
+    /// the 16 kb tiles they cover: records overlapping `iv`, not its tiles (a window beside a
+    /// pileup in the same tile is not the pileup).
     fn estimate_records(
         &self,
         ref_id: usize,
@@ -72,13 +79,34 @@ impl IndexedAlignments for BamIndexedReader {
                 blocks / p.bam_bytes_per_record + inner / p.bam_uncompressed_bytes_per_record;
             recs.max(0.0)
         };
-        Some(
-            self.index()
-                .query_intervals(ref_id, &[iv])
-                .iter()
-                .map(chunk)
-                .sum(),
-        )
+        let shift = crate::bai::BAI_MIN_SHIFT;
+        let tiles = ((iv.1.saturating_sub(1) >> shift) + 1).saturating_sub(iv.0 >> shift);
+        let share = u64_to_f64(iv.1.saturating_sub(iv.0)) / u64_to_f64(tiles.max(1) << shift);
+        let recs: f64 = self
+            .index()
+            .query_intervals(ref_id, &[iv])
+            .iter()
+            .map(chunk)
+            .sum();
+        Some(recs * share.min(1.0))
+    }
+    /// Compressed bytes per record from the index pseudo-bins (each contig's byte span over its
+    /// mapped + placed-unmapped records).
+    fn calibrated_guard(&self, p: &RescueGuardParams) -> RescueGuardParams {
+        use tralala_core::num::u64_to_f64;
+        let (mut bytes, mut recs) = (0_u64, 0_u64);
+        for id in 0..self.header().contigs().len() {
+            if let Some(m) = self.index().ref_metadata(id) {
+                let span = m.unmapped_end.block_offset();
+                bytes += span.saturating_sub(m.unmapped_begin.block_offset());
+                recs += m.mapped_count + m.unmapped_count;
+            }
+        }
+        let mut out = *p;
+        if bytes > 0 && recs > 0 {
+            out.bam_bytes_per_record = u64_to_f64(bytes) / u64_to_f64(recs);
+        }
+        out
     }
 }
 
