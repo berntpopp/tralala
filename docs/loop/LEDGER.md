@@ -561,3 +561,18 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
 - Merged: WS-3D 6f69300 (joint count/length states; RAI1 s4 89/89 → 89/99; v3_twins FAME1 s3 fixed; the review asked for T4/T6 tests → WS-3D2) and WS-4A 5863a26/81fd78d (#43 mate-merge order; #39 sex guard, verified on real HG002 XY and CHM XX).
 - Pending: WS-4B 69ca65b (#45 NoReads ./., approved output change) under review; WS-3D2 (robustness tests + pre-existing mixed-unit homozygote false het 98/98 → 93/98); WS-4A2 (sex params, sex reporting, ARX overlap question); WS-5A (perf).
 - GitHub: closed #3 #9 #15 #21 #26 #30 #35 #48 #50 (user-approved); stale tag comments updated. EH source clone deleted (user-approved).
+
+## 2026-11-16: R45 clean; v3 benchmark + relative gate 1 (user decision); #45 and perf merged (6a8c764)
+
+- R45 (14a97f6): v1 shows no change at all; v2 normal +.01/+.02; v3/tune normal +.02.
+- v2→v3 (realistic PCR-free stutter, sim 1852fcc):
+  - caller loses .05-.06 on normal/intermediate; EH loses 0 on normals.
+  - The bench runs `--pcr auto`, and with no dup flags that resolves to PcrFree, so the live slip prior is stutter_theta_pcr_free = 5e-4, about 4x below HG002's 0.002.
+  - Config-only probe P1-P4 (theta .001/.002/.004; contraction/expansion .65/.35 vs .90/.10) is running on v3/tune + sub150x.
+- USER DECISION 2026-11-16: v3 is the next-cycle benchmark. Gate 1 is now per stratum, PASS if exact >= EH - .02 or >= .80.
+- Merged #45 (69ca65b + review follow-up 368ea6b):
+  - VCF: `./.` FILTER NoReads; the dead NoSpanning FILTER and its header line are removed.
+  - JSON: `"no_reads": true`.
+  - Known gap, marked with a ponytail comment: an amplicon/Cas9 fallback that ignores local paired IRRs.
+- Merged WS-5A (cf28764 + 32-Mbase batch cap): the purity kernel is now a division-free residue table, and the unplaced sweep scores reads in parallel. Byte-identical on all gates. Local stress BAM: 38 s -> 4.5 s at -t 8.
+- ARX pack overlap refusal is intended (#33, 2396a6e).
