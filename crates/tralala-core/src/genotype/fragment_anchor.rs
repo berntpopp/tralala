@@ -13,6 +13,7 @@ pub(crate) use crate::genotype::unit_kmers::{
 use crate::seq::{PackedRead256, normalize_base, revcomp_bytes};
 use crate::simd::{FlankAnchors, MyersHit, locate_flank_anchors};
 use overflow::{RefEdgeShifts, rescue_overflow_flank};
+use refine::refine_junctions;
 
 const FLANK_PROBE_BP: usize = 64;
 const BOUNDARY_PROBE_BP: usize = 20;
@@ -606,6 +607,7 @@ fn anchor_single_orientation(
             state.3 = r_len;
         }
         state = rescue_short_opposite_flank(seq, state, (left_flank, right_flank), ctx);
+        state = refine_junctions(seq, state, (left_flank, right_flank), ctx);
         if let (Some(le), Some(rs)) = (state.0, state.1)
             && le > rs
         {
@@ -668,6 +670,8 @@ pub(crate) fn locate_read_anchors_memo(
 
 #[path = "fragment_anchor_overflow.rs"]
 mod overflow;
+#[path = "fragment_anchor_refine.rs"]
+mod refine;
 
 #[cfg(test)]
 #[path = "fragment_anchor_tests.rs"]
