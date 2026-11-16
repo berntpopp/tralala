@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::io::Read;
 
 use rustc_hash::{FxHashMap, FxHashSet};
-use tralala_core::catalog::{Karyotype, LocusSpec};
+use tralala_core::catalog::LocusSpec;
 use tralala_core::genotype::{GlobalIrrPool, RawReadRecord, TechMode};
 
 use crate::bam::{BamRecord, BamStreamReader};
@@ -247,8 +247,7 @@ pub(crate) fn harvest_bam_stream<R: Read>(
 
     Ok(HarvestedDataset {
         sample_name,
-        inferred_sex: Karyotype::Xx,
-        sex_was_fallback: true,
+        sex_counts: None,
         platform_hint,
         contigs,
         loci,

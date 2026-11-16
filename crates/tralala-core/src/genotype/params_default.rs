@@ -140,6 +140,7 @@ impl Default for ShortModelParams {
             joint_state_min_reads: 2,
             joint_state_min_frac: 0.20,
             joint_bp_merge: 1,
+            sex: crate::catalog::SexInferenceParams::default(),
         }
     }
 }
