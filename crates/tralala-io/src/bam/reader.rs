@@ -227,6 +227,7 @@ impl BamIndexedReader {
         results: &mut Vec<BamRecord>,
     ) -> Result<(), IoError> {
         self.bgzf.seek_virtual(spec.chunk_beg)?;
+        self.bgzf.set_prefetch_end(spec.chunk_end.block_offset());
         while self.bgzf.virtual_offset() < spec.chunk_end {
             let Some(rec_voff) =
                 read_next_raw_record(&mut self.bgzf, &mut self.raw_record_buf, false)?
@@ -285,6 +286,7 @@ impl BamIndexedReader {
             .unplaced_start_offset()
             .unwrap_or(self.first_record_offset);
         self.bgzf.seek_virtual(start_voff)?;
+        self.bgzf.set_prefetch_end(u64::MAX);
 
         let mut scratch = BamRecord::default();
         let mut visited = 0_u64;
