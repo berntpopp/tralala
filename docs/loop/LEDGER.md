@@ -383,3 +383,9 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
 - Long sets, R32 -> R33, both arms: lr2n +1 exact / 0 lost (likely ZNF713). lr2o, lrx, lrfd, lrxs: no change.
 - PureTarget ok .88 (59/69 in-band; PacBio in-band .86), unchanged. HG002 pad 5: HiFi 45/47, ONT 45/47, and the old 3x ONT BAM 45/47 with 0 false hets (repeated-record drop works). Pad 15: 46/47 for all, 0 false hets.
 - Verdict: R33 is the best long rung, with no losses vs R32, R30 or R27. Long-read work is done unless new data says otherwise. The open item is gate 1 (short-read intermediate), via WS-2H on the sub-150 band set.
+
+## 2026-11-16 — WS-2H: band hypothesis falsified (no code)
+- Ideal simulated caller (knows the short allele, perfect read classes, Poisson; uses in-repeat counts, spanning-pair inserts, partial overhangs and the absence of enclosing reads) on the fresh band set: 58.3/756 (7.7%) exact, vs C3 at 59/756 (7.8%), with EH at 5-10%. Above read length the size information is not in 2x150 data. Insert sd is ~50 bp native and ~150 bp reseq2, giving ±5-7 CAG units; in-repeat reads are 0.1-3 per allele. No band work.
+- Sub-150 misses (130 slice-arms): 108 have the long allele at 131-150 bp. With no enclosing read the likelihood is flat, and the call sits on the longest partial. v2 got 0 exact, C3 56 (C3's mechanism; above the ideal caller's 0.16-0.36, partly because the sim places truth at 49 units, the top of the flat region).
+- A second mechanism: at <=130 bp, partials reach the far flank with fewer than 10 anchor bp, and flank bases that look like the repeat are counted as repeat, which pushes calls up (SBMA 35/35 -> 35/38-40, ZNF713, FRDA +1-2). Ceiling ~8-12/180. WS-2I (trailing-flank partial signal) is branching from C3 653f92d.
+- Machine load: the oracle at -P 12 x 3.5 GB nearly exhausted RAM. It was stopped; agents are now capped (see memory local-resource-caps).
