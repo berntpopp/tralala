@@ -32,7 +32,7 @@ impl Default for ShortModelParams {
             enclosing_len_slack_bp: 4,
             min_model_read_len_bp: 50,
             airr_min_gc_ratio: 0.5,
-            stutter_theta_pcr_free: 5e-4,
+            stutter_theta_pcr_free: 2e-3,
             stutter_theta_pcr: 4e-3,
             stutter_min_slip: 1e-4,
             stutter_max_slip: 0.45,
