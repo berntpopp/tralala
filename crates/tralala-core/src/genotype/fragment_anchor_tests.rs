@@ -136,6 +136,38 @@ fn homopolymer_rescue_anchor_does_not_place_the_junction() -> Result<(), String>
     }
 }
 
+/// The same poly-A rescue confirmed only by position: it anchors on the locus contig, but a
+/// mate mapped on another contig at those coordinates confirms nothing.
+#[test]
+fn coordinate_confirmed_rescue_requires_the_locus_contig() -> Result<(), String> {
+    let locus = parse_trgt_catalog("chr9\t200\t218\tID=FXN;MOTIFS=GAA;STRUC=(GAA)n\n")
+        .map_err(|e| e.to_string())?
+        .remove(0);
+    let window = [LEFT, &b"GAA".repeat(6), RIGHT].concat();
+    let ctx = LocusRefContext::from_window(&locus, 0, &window).map_err(|e| e.to_string())?;
+    let (p, memo) = (ShortModelParams::default(), FlankRepeatMemo::default());
+    let hap = [LEFT, &b"GAA".repeat(19), RIGHT].concat();
+    for a_run in 10..=15_usize {
+        let h = 200 - a_run;
+        let pos0 = i64::try_from(h).map_err(|e| e.to_string())?;
+        let rec = RawReadRecord {
+            ref_id: 1,
+            seq: hap[h..h + 150].to_vec(),
+            qual: vec![37; 150],
+            pos0,
+            end0: pos0 + 150,
+            mapq: 60,
+            cigar_ops: vec![150 << 4],
+            ..RawReadRecord::default()
+        };
+        let left =
+            |contig| locate_read_anchors_memo(&rec, &ctx, (&locus, &p, &memo, contig)).left_end;
+        assert_eq!(left(Some(1)), Some(a_run), "a_run {a_run}");
+        assert_ne!(left(Some(0)), Some(a_run), "a_run {a_run}");
+    }
+    Ok(())
+}
+
 /// hg38 `SCA7_ATXN7` flanks (chr3:63912485-63912685 and 63912715-63912915); the right flank
 /// opens with near-periodic `CCGCCGCCTCCG`.
 const SCA7_LEFT: &[u8] = b"CCACCCGGTCCGCGGGCCGCGCACGCCGCCGGAACTCCCTGGCGCCTCCTTAAAAAACGGCCCCCGCGCGACTCTTTCCCCCTTTTTTTTG\
@@ -368,7 +400,7 @@ fn memo_parity(
     for units in [2, n, 3 * n] {
         for rec in parity_reads(&[lf, &unit.repeat(units), rf].concat()) {
             let fresh = locate_read_anchors(&rec, &locus, &ctx, &p);
-            if locate_read_anchors_memo(&rec, &ctx, (&locus, &p, &memo)) != fresh {
+            if locate_read_anchors_memo(&rec, &ctx, (&locus, &p, &memo, None)) != fresh {
                 return Err(format!("{bed}: memo anchors differ for {rec:?}"));
             }
         }
