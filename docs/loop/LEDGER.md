@@ -414,3 +414,10 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
   - seed10 misses: NOTCH 0 -> 7/9 per arm; RUNX2 pack 2 -> 10/10; caller 3 -> 10/37, pack 2 -> 17/37, no new misses.
   - Costs: c2b 8 -> 10 FAIL (ctl NOTCH harsh 22/40 -> 22/39, truth 41); HTT 73/73 pack 78 -> 80, caller 85 -> 86/87 (flat likelihood; both wrong; now matches streaming).
   - In review.
+
+## 2026-11-16 — R35 candidate sent (r35-candidate 6c696fb)
+- Contents: c3i-candidate + ws-2i-trailing 5b09605 + ws-2j-120 af57635. Merge conflicts resolved in favour of WS-2I's far-tail gate; the dead `FlankingPartialFrag.anchored_left` was removed (replaced by `from_seg0`).
+- Choice: 5b09605 (median kept unless a partial truly bounds the allele) over 04d82ce (branch-shape gate). On 1,119 local slices, 5b09605 moves 14 slice-arms further from truth vs 04d82ce's 20; exact 297/80 vs 299/84. Held-out was not used to choose between them.
+- Local checks: check.sh full passes, runlr 9/10, fullexact 26/51, seed10 RUNX2 pack 6/6 and NOTCH2NLC 2/2 spot checks exact.
+- WS-LR-6 (4ef9811, DM2 amplicon off-target recruit; x1 168/5070 vs truth 5068): in review, separate long rung.
+- Ops: /tmp is a RAM tmpfs; scratch cargo targets filled it (EDQUOT). Cleared; builds go on disk from now on.
