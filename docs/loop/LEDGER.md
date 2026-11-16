@@ -434,3 +434,12 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
 - DM2 x0.4/x1/x1.6: 140/2072, 168/5070 (truth 5068), 168/8076. All 7 lrx DM2 slices recover the expansion. Other lrx amplicon cases: calls unchanged; FRDA/SCA27B x1.4/x1.6 gain support.
 - Review fixes: duplex parents skipped; dedup against locus primaries only; haplotag cleared; skipped for explicit wgs/capture; dedup ratio on-target only; bundled-sinks test requires the long tracts in every build.
 - check.sh full passes on the merged integration branch.
+
+## 2026-11-16 — R36 candidate sent (r36-candidate 5726b5d)
+- Contents: v0.2-integration 8497aa2 (with WS-LR-6), R35 6c696fb, and four reviewed fixes:
+  - ws-2i-r35fix 43f0e7c: partial_far cap removed, which fixes THAP11 29/38. A +7.5 far-flank observation had been cut to 3.
+  - ws-2i-r35fix b84d46f: SCA3 count/bp mismatch (grid_count + bp-matched materialization); 17 closer / 2 further vs R35; exact 305 -> 311 / 97 -> 100.
+  - ws-2l dc5021f: short-read mean-Q gate 20 -> 12 and weak-anchor error ceiling 0.4. q6 agreement 10/11 -> 18/18 of 30, with no allele further from truth. The 0.2 ceiling was dropped because it hurts honest low-Q tails (FAM193B).
+  - ws-2j-r35fix 26bcb70 + 9a0e74a: weak-flank pairs are pooled only when the locus has anchored IRRs. GLS/BCLAF3/SCA8 recover.
+- Local checks: check.sh full passes; runlr 9/10; fullexact 26/51; THAP11 harsh 29/38; DM2 amplicon x1 168/5070.
+- Open: the NOTCH2NLC 400-unit overcall (446-820) correlates with IRRs parked at the chr2:86914 kb CCG sink (~25 vs 3) -> ws-2j-sink. Known gap: benchmark long-read base Q is flat (HiFi Q30, ONT Q20), unlike real data.
