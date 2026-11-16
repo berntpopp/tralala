@@ -322,3 +322,6 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
 - 2026-11-16: WS-LR-3 (163ac99, aa4f277, branch ws-lr-3, in review).
   - Bug A (ONT −1 at ~1667): count-dependent spread pulled toward shorter counts (~κ²·c ≈ −0.96 ONT). Fixed by spread at the cluster median, a slip-aware centre (long_stutter_per_unit .002, expansion share .6) and a MAD cap on somatic spread (ZNF713 false far-flank reads). lr2o 9 misses → 1667, TBC1D7 → 1673; controls, lr_slices1 and PureTarget unchanged.
   - Bug B (amplicon dropout): soft EM starts let a 96 % majority own the minority's median (hidden ~3.7 % floor). Fixed by a hard largest-gap start plus explicit configurable floors and small-allele distinctness checks. 16/23 dropouts recover exactly; the 7 DM2 cases are misaligned to chr17 (alignment, not the caller). Stutter + chimera test stays homozygous.
+- 2026-11-16: WS-2E killed (no commit). The model already integrates a common rate scale (Gamma-Poisson φ .04); the count term is within ±0.34 nats on 24 slices, and φ 0.0001–0.5 moves FRDA only 65–66.
+  - The driver is the class SHARES: crossing obs/exp 1.18–1.34 (failing) up to 2.3 (controls); flanking partials 0.56–0.91 including native HTT.
+  - → WS-2F: class-leak/rate audit against truth geometry.
