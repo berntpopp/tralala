@@ -527,25 +527,8 @@ fn no_spanning_fallback(
         let a = rescue_censored_allele(censored, job.locus, profile, job.ploidy);
         return (vec![a; job.ploidy], 35);
     }
-    let mut scratch = DecompScratch::new();
-    let ref_body = &job.ref_ctx.ref_bases[usize::from(job.ref_ctx.has_pad_base)..];
-    let ref_dec = decompose_slice(job.locus, ref_body, None, false, &mut scratch);
-    let a = CalledAllele {
-        repcn: ref_dec.repcn,
-        ci_lo: ref_dec.repcn,
-        ci_hi: ref_dec.repcn,
-        allele_bp: ref_dec.allele_bp,
-        motif_counts: ref_dec.motif_counts,
-        branch_id: ref_dec.branch_id,
-        // The reference body itself, so the VCF writer emits GT 0 instead of a symbolic ALT.
-        alt_seq: Some(ref_body.to_vec()),
-        class_resolved: true,
-        purity: None,
-        somatic_sd: None,
-        cpg_meth: None,
-        spread: None,
-    };
-    (vec![a; job.ploidy], 0)
+    // No read at all: `finish_call` writes a missing call (#45).
+    (Vec::new(), 0)
 }
 
 /// Keeps every record of an evenly strided `cap` subset of sorted distinct `qname`s.
