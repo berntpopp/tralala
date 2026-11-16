@@ -325,3 +325,9 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
 - 2026-11-16: WS-2E killed (no commit). The model already integrates a common rate scale (Gamma-Poisson φ .04); the count term is within ±0.34 nats on 24 slices, and φ 0.0001–0.5 moves FRDA only 65–66.
   - The driver is the class SHARES: crossing obs/exp 1.18–1.34 (failing) up to 2.3 (controls); flanking partials 0.56–0.91 including native HTT.
   - → WS-2F: class-leak/rate audit against truth geometry.
+- 2026-11-16: WS-LR-3 review: HOLD. Three probe-confirmed regressions:
+  - broad mosaic minority folded into the normal allele (incl. Cas9/PureTarget);
+  - 2 broad expanded reads dropped while 1 is called;
+  - amplicon duplicate PCR chimeras become a false het (20/85).
+  - Also: the MAD cap zeroes somatic spread for modal-plus-tail clusters; long_min_allele_reads ≥ 1 validation is missing.
+  - The slip-aware centre is a simulator fit (always pulls down) → delete it; keep the fixed-SD change. Fixes in progress.
