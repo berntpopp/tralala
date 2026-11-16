@@ -230,8 +230,9 @@ pub struct ShortModelParams {
     /// BAM order): bounds the scattered fetches of a paralogous or ultra-deep locus.
     pub max_rescue_windows_per_locus: usize,
     /// A read mapped off the locus window counts as placed elsewhere (a paralogous copy carrying
-    /// this locus's flank) when its own alignment has `MAPQ` at least this (`1`: the aligner prefers that
-    /// site; `MAPQ` 0 ties the locus, and NOTCH2NLC's own reads sit there), ...
+    /// this locus's flank) when its own alignment has `MAPQ` at least this (`5`, as
+    /// `min_irr_anchor_mapq`: the aligner clearly prefers that site; low `MAPQ` ties the locus, and
+    /// copy-number variation of the copies is not modelled), ...
     pub elsewhere_min_mapq: u8,
     /// ... at most this many soft-clipped bp (`10`: end trimming, while
     /// an expanded or contracted locus read parked at a copy clips > 20 bp) ...
@@ -398,7 +399,7 @@ impl Default for ShortModelParams {
             background_margin_bp: 200,
             max_short_templates: 2_000,
             max_rescue_windows_per_locus: 2_000,
-            elsewhere_min_mapq: 1,
+            elsewhere_min_mapq: 5,
             elsewhere_max_clip_bp: 10,
             elsewhere_max_indel_bp: 2,
             insert_pmf_floor: 1e-7,
