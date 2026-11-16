@@ -79,7 +79,7 @@ impl IndexedAlignments for BamIndexedReader {
                 blocks / p.bam_bytes_per_record + inner / p.bam_uncompressed_bytes_per_record;
             recs.max(0.0)
         };
-        let shift = crate::bai::BAI_MIN_SHIFT;
+        let shift = self.index().min_shift();
         let tiles = ((iv.1.saturating_sub(1) >> shift) + 1).saturating_sub(iv.0 >> shift);
         let share = u64_to_f64(iv.1.saturating_sub(iv.0)) / u64_to_f64(tiles.max(1) << shift);
         let recs: f64 = self

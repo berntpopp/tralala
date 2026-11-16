@@ -42,7 +42,8 @@ pub struct RescueGuardParams {
     pub mode: RescueGuardMode,
     /// Estimated records per wanted mate past which a window is dropped (`20000`; a 2 kb
     /// window at 30x holds ~400, and the estimate counts only the window's share of its index
-    /// tiles, so 20000 is a ~50x pileup per mate).
+    /// tiles, so 20000 is a ~50x pileup per mate). ponytail: the share assumes reads spread evenly
+    /// over a tile; a narrow pileup alone in a tile needs ~8x more before it is dropped.
     pub max_records_per_mate: f64,
     /// Windows with at least this many wanted mates are never dropped (`50`): a satellite
     /// holding hundreds of a locus's mates is its evidence, not a stray pileup.

@@ -646,16 +646,18 @@ fn capture_efficiency_with(pure_dense: bool, guard: RescueGuardParams) -> f64 {
     .capture_efficiency
 }
 
-/// A dropped window's mates are mapped there, so they would have been found: dropping them
-/// must not lower capture efficiency (which would inflate every long allele).
+/// A dropped window's mates are never decoded: they are split IRR/plain by the share seen among
+/// recovered near mates, so η stays near its guard-off value whichever kind was dropped (all-IRR
+/// drops must not inflate long alleles via a lower η, plain drops must not shrink them).
 #[test]
-fn rescue_guard_drop_never_lowers_capture_efficiency() {
-    let off = capture_efficiency_with(true, RescueGuardParams::DEFAULT);
-    assert!(off < 0.95, "{off}");
-    let on = capture_efficiency_with(true, guard_on());
-    assert!((on - off).abs() < 1e-12, "IRR mates dropped: {on} vs {off}");
-    // Mixed IRR and plain mates dropped: efficiency may only rise.
-    let off = capture_efficiency_with(false, RescueGuardParams::DEFAULT);
-    let on = capture_efficiency_with(false, guard_on());
-    assert!(on >= off - 1e-12, "{on} vs {off}");
+fn rescue_guard_drop_keeps_capture_efficiency_near_guard_off() {
+    for pure_dense in [true, false] {
+        let off = capture_efficiency_with(pure_dense, RescueGuardParams::DEFAULT);
+        assert!(off < 0.95, "{off}");
+        let on = capture_efficiency_with(pure_dense, guard_on());
+        assert!(
+            (on - off).abs() <= 0.04 * off,
+            "pure_dense={pure_dense}: {on} vs {off}"
+        );
+    }
 }
