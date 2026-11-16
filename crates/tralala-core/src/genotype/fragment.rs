@@ -586,6 +586,14 @@ pub(crate) fn reconcile_and_classify_short_capped(
             continue;
         }
         kept_grp += 1;
+        grp.retain(|r| {
+            !super::background::is_placed_elsewhere(
+                r,
+                (locus, ref_ctx),
+                (contig, env.unit_kmers.as_ref()),
+                &p,
+            )
+        });
         grp.sort_by_key(|r| (r.is_second_in_pair(), r.is_unmapped(), r.pos0));
         if grp.len() >= 2
             && super::background::is_distant_background(
