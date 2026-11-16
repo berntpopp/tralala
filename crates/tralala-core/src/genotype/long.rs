@@ -433,7 +433,13 @@ fn solve_polyploid_long(
     profile: &SampleProfile,
 ) -> (Vec<CalledAllele>, u32, PhaseAssignment) {
     let mut scratch = DecompScratch::new();
-    let phase = phase_diploid_spanning(spanning, job.locus, job.sex, (profile.tech, profile.assay));
+    let phase = phase_diploid_spanning(
+        spanning,
+        job.locus,
+        job.sex,
+        (profile.tech, profile.assay),
+        &profile.short_model,
+    );
     let mode = (profile.assay, &profile.short_model);
     if let Some((c0, c1)) = supported_split(spanning, &phase, mode) {
         let a0 = call_spanning_cluster(&c0, job.locus, profile, &mut scratch);

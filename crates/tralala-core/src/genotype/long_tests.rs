@@ -513,8 +513,8 @@ fn split_sizes(units: &[u32], assay: AssayMode) -> Result<Option<(usize, usize)>
             .remove(0);
     let obs = unit_obs(units);
     let mode = (TechMode::HiFi, assay);
-    let phase = phase_diploid_spanning(&obs, &locus, crate::catalog::Karyotype::Xx, mode);
     let p = ShortModelParams::default();
+    let phase = phase_diploid_spanning(&obs, &locus, crate::catalog::Karyotype::Xx, mode, &p);
     Ok(supported_split(&obs, &phase, (mode.1, &p)).map(|(a, b)| {
         let (lo, hi) = if a[0].decomp.repcn < b[0].decomp.repcn {
             (a, b)
