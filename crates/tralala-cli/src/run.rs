@@ -241,7 +241,7 @@ fn harvest_alignments(
     args: &CallArgs,
     fasta: &IndexedFasta,
     raw_loci: &[LocusSpec],
-    sinks: (&[SinkTract], usize, u64),
+    sinks: (&[SinkTract], usize, u64, u64),
 ) -> Result<HarvestedDataset, String> {
     if is_cram(path) {
         #[cfg(feature = "cram")]
@@ -250,7 +250,7 @@ fn harvest_alignments(
             fasta,
             raw_loci,
             args.tech,
-            sinks,
+            (sinks.0, sinks.1, sinks.2),
         )
         .map_err(|e| format!("CRAM harvest failed on '{}': {e}", path.display()));
         #[cfg(not(feature = "cram"))]
@@ -296,7 +296,7 @@ fn harvest_reads(
     args: &CallArgs,
     fasta: &IndexedFasta,
     raw_loci: &[LocusSpec],
-    sinks: (&[SinkTract], usize, u64),
+    sinks: (&[SinkTract], usize, u64, u64),
 ) -> Result<HarvestedDataset, String> {
     if let Some(ref bam_path) = args.bam {
         harvest_alignments(bam_path, args, fasta, raw_loci, sinks)
@@ -377,12 +377,12 @@ fn run_call<W: Write>(args: &CallArgs, stdout_sink: &mut W) -> Result<(), String
 
     let (mut sinks, sinks_label) = load_irr_sinks(args, &fasta)?;
     drop_unused_long_tracts(&mut sinks, args.assay, &short_model);
-    let rescue_cap = short_model.max_rescue_windows_per_locus;
-    let window_bp = short_model.sink_fetch_window_bp;
+    let m = &short_model;
+    let (rescue_cap, window_bp) = (m.max_rescue_windows_per_locus, m.sink_fetch_window_bp);
     let pool = build_pool(args.threads)?;
     tralala_core::phase::mark("catalog+fasta+sinks load");
-    let ds =
-        pool.install(|| harvest_reads(args, &fasta, &raw_loci, (&sinks, rescue_cap, window_bp)))?;
+    let fetch = (&sinks[..], rescue_cap, window_bp, m.io_merge_gap_bytes);
+    let ds = pool.install(|| harvest_reads(args, &fasta, &raw_loci, fetch))?;
     debug_irr_pool(&ds);
 
     let (sex, sex_report) = call_sex(args.sex, &ds, &short_model.sex);

@@ -277,13 +277,14 @@ fn resolve_effective_tech(tech_hint: TechMode, platform_hint: Option<TechMode>) 
 }
 
 /// Harvests reads for `raw_loci` from `bam_path` (supporting `-` for `stdin`, `.bai`/`.csi`
-/// coalesced seeks when indexed, or single-pass bidirectional-rescue streaming on unindexed `BAM`s).
+/// coalesced seeks when indexed, reading index chunks closer than `merge_gap` compressed bytes
+/// in one request, or single-pass bidirectional-rescue streaming on unindexed `BAM`s).
 pub fn harvest_bam_loci(
     bam_path: &Path,
     fasta: &IndexedFasta,
     raw_loci: &[LocusSpec],
     tech_hint: TechMode,
-    (sinks, max_rescue, window_bp): (&[SinkTract], usize, u64),
+    (sinks, max_rescue, window_bp, merge_gap): (&[SinkTract], usize, u64, u64),
 ) -> Result<HarvestedDataset, IoError> {
     if bam_path == Path::new("-") {
         let stdin = std::io::stdin();
@@ -291,15 +292,18 @@ pub fn harvest_bam_loci(
         return stream_rescue::harvest_bam_stream(stream, "stdin", fasta, raw_loci, tech_hint);
     }
     match BamIndexedReader::open(bam_path) {
-        Ok(mut reader) => {
+        Ok(reader) => {
+            let mut reader = reader.with_merge_gap_bytes(merge_gap);
             let platform_hint = platform_hint_from_header(reader.header());
             let effective_tech = resolve_effective_tech(tech_hint, platform_hint);
             let prep = prepare_loci_and_contigs(raw_loci, fasta, effective_tech)?;
             check_bam_contig_lengths(reader.header(), &prep.loci, &prep.contigs)?;
             // Siblings share the parsed index: only the file handle and header are per reader.
             let index = reader.index_arc();
-            let open_sibling =
-                || BamIndexedReader::from_parts(File::open(bam_path)?, Arc::clone(&index));
+            let open_sibling = || {
+                BamIndexedReader::from_parts(File::open(bam_path)?, Arc::clone(&index))
+                    .map(|r| r.with_merge_gap_bytes(merge_gap))
+            };
             harvest_indexed_bam(
                 bam_path,
                 (&mut reader, &open_sibling, usize::MAX),

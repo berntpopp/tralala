@@ -2,6 +2,7 @@
 
 mod aux;
 mod reader;
+mod span_file;
 
 use std::io::Read;
 
