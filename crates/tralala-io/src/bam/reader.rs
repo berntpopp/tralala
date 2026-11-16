@@ -1,7 +1,7 @@
 //! Streaming & indexed `BAM` readers and binary `BAM\x01` serializers.
 
 use std::fs::File;
-use std::io::{BufReader, Read, Write};
+use std::io::{BufReader, Read, Seek, SeekFrom, Write};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -110,6 +110,24 @@ impl<R: Read> BamStreamReader<R> {
     }
 }
 
+/// A `BAM` file whose read requests are counted ([`crate::io_stats`]).
+#[derive(Debug)]
+pub(crate) struct CountingFile(File);
+
+impl Read for CountingFile {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.0.read(buf)?;
+        crate::io_stats::add_read(n);
+        Ok(n)
+    }
+}
+
+impl Seek for CountingFile {
+    fn seek(&mut self, pos: SeekFrom) -> std::io::Result<u64> {
+        self.0.seek(pos)
+    }
+}
+
 struct RegionScanSpec<'a> {
     ref_id: usize,
     intervals: &'a [(u64, u64)],
@@ -121,7 +139,7 @@ struct RegionScanSpec<'a> {
 /// Indexed `BAM` reader supporting coalesced region queries and `O(1)` unplaced `EOF` tail jumps.
 #[derive(Debug)]
 pub struct BamIndexedReader {
-    bgzf: BgzfReader<BufReader<File>>,
+    bgzf: BgzfReader<BufReader<CountingFile>>,
     header: BamHeader,
     index: Arc<BamIndex>,
     first_record_offset: VirtualOffset,
@@ -149,7 +167,7 @@ impl BamIndexedReader {
 
     /// Builds an indexed reader from an open `BAM` [`File`] and [`BamIndex`] (or shared [`Arc<BamIndex>`]).
     pub fn from_parts(bam_file: File, index: impl Into<Arc<BamIndex>>) -> Result<Self, IoError> {
-        let mut bgzf = BgzfReader::new(BufReader::new(bam_file));
+        let mut bgzf = BgzfReader::new(BufReader::new(CountingFile(bam_file)));
         let header = BamHeader::read_from(&mut bgzf)?;
         let first_record_offset = bgzf.virtual_offset();
         Ok(Self {
@@ -211,6 +229,7 @@ impl BamIndexedReader {
         let intervals = &crate::harvest::coalesce_genomic_intervals(intervals, 0);
         let max_end = intervals.last().map_or(0, |&(_, e)| e);
         let chunks = self.index.query_intervals(ref_id, intervals);
+        crate::io_stats::add_fetch(chunks.len());
         let mut results = Vec::new();
         let mut scratch = BamRecord::default();
 
@@ -292,6 +311,7 @@ impl BamIndexedReader {
             .index
             .unplaced_start_offset()
             .unwrap_or(self.first_record_offset);
+        crate::io_stats::add_fetch(1);
         self.bgzf.seek_virtual(start_voff)?;
         self.bgzf.set_prefetch_end(u64::MAX);
 

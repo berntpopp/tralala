@@ -25,6 +25,7 @@ use crate::bgzf::VirtualOffset;
 use crate::error::IoError;
 use crate::fasta::IndexedFasta;
 use crate::harvest::source::{IndexedAlignments, contig_runs, fetch_jobs_in_order};
+use crate::io_stats::{self, IoSource};
 
 pub use bam_convert::{
     SexIndexCounts, bam_record_to_raw, canonical_human_contig_id, infer_sex_from_index,
@@ -326,6 +327,8 @@ fn harvest_locus_spans<R: IndexedAlignments + Send>(
     window_bp: u64,
 ) -> Result<Vec<Vec<RawReadRecord>>, IoError> {
     let spans_by_ref = build_contig_target_spans(readers.0.header(), loci, effective_tech);
+    io_stats::set_source(IoSource::Locus);
+    io_stats::add_intervals(IoSource::Locus, spans_by_ref.values().map(Vec::len).sum());
     let merged = spans_by_ref.iter().map(|(&ref_id, spans)| {
         let raw_ivs: Vec<(u64, u64)> = spans.iter().map(|s| (s.start0, s.end)).collect();
         (
@@ -390,6 +393,7 @@ fn harvest_indexed_bam<R: IndexedAlignments + Send>(
     // short-flank long amplicon of an expansion parks on a long-read tract instead.
     let sinks = if effective_tech.is_long_read() {
         let ctx = (loci.as_slice(), ref_contexts.as_slice());
+        io_stats::set_source(IoSource::OffTarget);
         off_target::recruit_off_target_reads(reader, ctx, &mut locus_reads, sinks)?;
         &[]
     } else {
