@@ -5,6 +5,7 @@ use std::io::{BufReader, Read, Write};
 use std::path::Path;
 use std::sync::Arc;
 
+use super::span_file::{DEFAULT_MERGE_GAP_BYTES, SpanFile, clamp_end};
 use super::{
     BamContig, BamHeader, BamRecord, CigarKind, CigarOp, FIXED_RECORD_HEADER_BYTES,
     MAX_BAM_BLOCK_SIZE, le_i32,
@@ -116,16 +117,19 @@ struct RegionScanSpec<'a> {
     max_end: u64,
     chunk_beg: VirtualOffset,
     chunk_end: VirtualOffset,
+    /// Block offset past which neither the read plan nor `BGZF` read-ahead go.
+    stop_block: u64,
 }
 
 /// Indexed `BAM` reader supporting coalesced region queries and `O(1)` unplaced `EOF` tail jumps.
 #[derive(Debug)]
 pub struct BamIndexedReader {
-    bgzf: BgzfReader<BufReader<File>>,
+    bgzf: BgzfReader<SpanFile>,
     header: BamHeader,
     index: Arc<BamIndex>,
     first_record_offset: VirtualOffset,
     raw_record_buf: Vec<u8>,
+    merge_gap_bytes: u64,
 }
 
 impl BamIndexedReader {
@@ -149,7 +153,7 @@ impl BamIndexedReader {
 
     /// Builds an indexed reader from an open `BAM` [`File`] and [`BamIndex`] (or shared [`Arc<BamIndex>`]).
     pub fn from_parts(bam_file: File, index: impl Into<Arc<BamIndex>>) -> Result<Self, IoError> {
-        let mut bgzf = BgzfReader::new(BufReader::new(bam_file));
+        let mut bgzf = BgzfReader::new(SpanFile::new(bam_file)?);
         let header = BamHeader::read_from(&mut bgzf)?;
         let first_record_offset = bgzf.virtual_offset();
         Ok(Self {
@@ -158,7 +162,17 @@ impl BamIndexedReader {
             index: index.into(),
             first_record_offset,
             raw_record_buf: Vec::with_capacity(1024),
+            merge_gap_bytes: DEFAULT_MERGE_GAP_BYTES,
         })
+    }
+
+    /// Reads a fetch's index chunks closer than `bytes` compressed bytes in one request
+    /// (default `256 KiB`): a request is a round trip on network storage. Output does not
+    /// depend on it.
+    #[must_use]
+    pub const fn with_merge_gap_bytes(mut self, bytes: u64) -> Self {
+        self.merge_gap_bytes = bytes;
+        self
     }
 
     /// Parsed `BAM` header.
@@ -211,6 +225,17 @@ impl BamIndexedReader {
         let intervals = &crate::harvest::coalesce_genomic_intervals(intervals, 0);
         let max_end = intervals.last().map_or(0, |&(_, e)| e);
         let chunks = self.index.query_intervals(ref_id, intervals);
+        crate::io_stats::add_fetch(chunks.len());
+        // The scan stops at the first record starting at or past `max_end`; with reads shorter
+        // than a 16 kb tile it lies before the linear-index offset of the tile after the next,
+        // so reads (and BGZF read-ahead) stop there. A longer read past it is read on demand.
+        let stop_block = self
+            .index
+            .tile_offset(ref_id, max_end.saturating_add(1 << BAI_MIN_SHIFT))
+            .map_or(u64::MAX, VirtualOffset::block_offset);
+        self.bgzf
+            .get_mut()
+            .plan_chunks(&chunks, self.merge_gap_bytes, stop_block);
         let mut results = Vec::new();
         let mut scratch = BamRecord::default();
 
@@ -221,9 +246,11 @@ impl BamIndexedReader {
                 max_end,
                 chunk_beg,
                 chunk_end,
+                stop_block,
             };
             self.scan_chunk(&spec, &mut scratch, &mut results)?;
         }
+        crate::io_stats::add_records(None, results.len());
         Ok(results)
     }
 
@@ -234,7 +261,9 @@ impl BamIndexedReader {
         results: &mut Vec<BamRecord>,
     ) -> Result<(), IoError> {
         self.bgzf.seek_virtual(spec.chunk_beg)?;
-        self.bgzf.set_prefetch_end(spec.chunk_end.block_offset());
+        let (beg, end) = (spec.chunk_beg.block_offset(), spec.chunk_end.block_offset());
+        self.bgzf
+            .set_prefetch_end(clamp_end(beg, end, spec.stop_block));
         while self.bgzf.virtual_offset() < spec.chunk_end {
             let Some(rec_voff) =
                 read_next_raw_record(&mut self.bgzf, &mut self.raw_record_buf, false)?
@@ -292,6 +321,9 @@ impl BamIndexedReader {
             .index
             .unplaced_start_offset()
             .unwrap_or(self.first_record_offset);
+        crate::io_stats::add_fetch(1);
+        // One planned span to EOF: 16 MiB buffers read as 4 MiB pieces in parallel.
+        self.bgzf.get_mut().plan_to_end(start_voff.block_offset());
         self.bgzf.seek_virtual(start_voff)?;
         self.bgzf.set_prefetch_end(u64::MAX);
 
@@ -305,6 +337,8 @@ impl BamIndexedReader {
                 visited += 1;
             }
         }
+        crate::io_stats::add_records(None, usize::try_from(visited).unwrap_or(usize::MAX));
+        self.bgzf.get_mut().release_buffer();
         Ok(visited)
     }
 
