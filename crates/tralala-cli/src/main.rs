@@ -4,6 +4,7 @@
 pub mod cli;
 pub mod run;
 mod sinks;
+mod timing;
 
 use std::ffi::OsString;
 use std::io::{self, Write};
@@ -20,6 +21,7 @@ where
 }
 
 fn main() -> ExitCode {
+    timing::init();
     let mut stdout = io::stdout().lock();
     if let Err(msg) = run_args(std::env::args_os().skip(1), &mut stdout) {
         let mut stderr = io::stderr().lock();

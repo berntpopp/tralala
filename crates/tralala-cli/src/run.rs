@@ -367,6 +367,7 @@ fn run_call<W: Write>(args: &CallArgs, stdout_sink: &mut W) -> Result<(), String
     let rescue_cap = short_model.max_rescue_windows_per_locus;
     let window_bp = short_model.sink_fetch_window_bp;
     let pool = build_pool(args.threads)?;
+    tralala_core::phase::mark("catalog+fasta+sinks load");
     let ds =
         pool.install(|| harvest_reads(args, &fasta, &raw_loci, (&sinks, rescue_cap, window_bp)))?;
     debug_irr_pool(&ds);
@@ -399,7 +400,9 @@ fn run_call<W: Write>(args: &CallArgs, stdout_sink: &mut W) -> Result<(), String
         &ds.contigs,
         &calls,
         stdout_sink,
-    )
+    )?;
+    tralala_core::phase::mark("output write");
+    Ok(())
 }
 
 /// `head` is the sample name, the reference sinks label (`##tralala_sinks=`, `JSON` `irr_sinks`)

@@ -425,6 +425,7 @@ fn deconvolve_with_preps(
             (w, ((pairs, ratio), prep))
         })
         .unzip();
+    crate::phase::mark("genotype pass 1");
     let pool = &pool_with_local_pairs(pool, &locals);
     if pool.counts_by_motif.is_empty() {
         return (vec![BTreeMap::new(); n], preps);
@@ -460,8 +461,9 @@ pub fn genotype_batch_with_irr_deconv(
     pool: &GlobalIrrPool,
 ) -> Vec<LocusCall> {
     let (allocs, preps) = deconvolve_with_preps(inputs, cfg, pool);
+    crate::phase::mark("IRR alloc+refine");
     let eta = pool.capture_efficiency.clamp(0.05, 1.0);
-    inputs
+    let calls = inputs
         .par_iter()
         .zip(allocs)
         .zip(preps)
@@ -472,7 +474,9 @@ pub fn genotype_batch_with_irr_deconv(
             };
             genotype_locus_internal(inp, cfg, &alloc, prep)
         })
-        .collect()
+        .collect();
+    crate::phase::mark("final calls");
+    calls
 }
 
 #[cfg(test)]
