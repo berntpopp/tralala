@@ -82,6 +82,7 @@ impl Default for ShortModelParams {
             long_small_allele_max_fraction: 0.08,
             long_off_target_reads: true,
             long_small_allele_min_sep_units: 5,
+            long_het_min_unit_sd: 0.3,
             long_amplicon_dup_max_reads: 3,
             long_amplicon_dup_max_fraction: 0.02,
             min_irr_anchor_mapq: 5,

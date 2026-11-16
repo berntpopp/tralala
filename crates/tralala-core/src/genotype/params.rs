@@ -196,6 +196,10 @@ pub struct ShortModelParams {
     pub long_small_allele_max_fraction: f64,
     /// its median at least this many units from the major allele's (`5`), all on one side.
     pub long_small_allele_min_sep_units: u32,
+    /// Floor of the per-read unit sd fitted from the reads in the long-read het-vs-hom test
+    /// (`0.3`, HiFi's real HG002 base sd): reads tighter than the tech prior (two clean modes one
+    /// unit apart) are scored at their own spread, capped at the tech sd.
+    pub long_het_min_unit_sd: f64,
     /// On an amplicon a minority of at most this many reads (`3`) ...
     pub long_amplicon_dup_max_reads: u32,
     /// ... of one exact length and under this share of the reads (`0.02`) is duplicate PCR
@@ -489,8 +493,9 @@ impl ShortModelParams {
     }
 
     /// Long-read ordering rules, each with its rule text.
-    fn long_read_ordering_rules(&self) -> [(&'static str, bool); 2] {
+    fn long_read_ordering_rules(&self) -> [(&'static str, bool); 3] {
         [
+            ("long_het_min_unit_sd > 0", self.long_het_min_unit_sd > 0.0),
             (
                 "long_somatic_mad_cap >= 1",
                 self.long_somatic_mad_cap >= 1.0,
