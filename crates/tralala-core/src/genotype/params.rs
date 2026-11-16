@@ -365,6 +365,23 @@ pub struct ShortModelParams {
     pub joint_state_min_frac: f64,
     /// Reads at one count within this many bp form one cluster (`1`).
     pub joint_bp_merge: u32,
+    // --- Mosaic minority (`short_mosaic`) ---------------------------------------------------
+    /// Log-likelihood gain an expanded minority component needs over the MAP genotype (`8.0`).
+    pub mosaic_min_llr: f64,
+    /// Gain by which a het's longer allele must fit better as a minority share than as one copy
+    /// before `GT` reports the shorter allele's homozygote plus `MOSAIC_REPCN` (`6.5`).
+    pub mosaic_switch_min_llr: f64,
+    /// Largest molecule share a minority may take (`0.3`; a het copy is `0.5`).
+    pub mosaic_max_frac: f64,
+    /// Grid step of the minority share fit (`0.005`).
+    pub mosaic_frac_step: f64,
+    /// Units a minority must exceed the longest majority allele by (`3`: stutter stays stutter).
+    pub mosaic_min_gap_units: u32,
+    /// Fragments (or paired `IRR`s) that must fit the minority `mosaic_read_min_ratio` times
+    /// better than the majority before its share is fitted (`2`).
+    pub mosaic_min_reads: u32,
+    /// That per-fragment rate ratio (`10.0`).
+    pub mosaic_read_min_ratio: f64,
     // --- Sex inference ----------------------------------------------------------------------
     /// `--sex auto` index-count thresholds (the `"sex"` JSON section).
     pub sex: crate::catalog::SexInferenceParams,
@@ -466,10 +483,11 @@ impl ShortModelParams {
         }
         let (rules, long_rules) = (self.ordering_rules(), self.long_read_ordering_rules());
         let (gates, edge) = (self.quality_gate_rules(), self.edge_chance_rules());
-        let sex = self.sex.rules();
+        let (sex, mosaic) = (self.sex.rules(), self.mosaic_rules());
         match rules
             .iter()
             .chain(&long_rules)
+            .chain(&mosaic)
             .chain(&sex)
             .chain(&gates)
             .chain(&edge)
@@ -478,6 +496,29 @@ impl ShortModelParams {
             Some((rule, _)) => Err(format!("model params violate {rule}")),
             None => Ok(()),
         }
+    }
+
+    /// Mosaic knobs (`short_mosaic`): a positive share step below one, non-negative gains, and
+    /// a read gate that needs reads.
+    fn mosaic_rules(&self) -> [(&'static str, bool); 5] {
+        [
+            (
+                "0 < mosaic_frac_step <= mosaic_max_frac < 1",
+                self.mosaic_frac_step > 0.0
+                    && self.mosaic_frac_step <= self.mosaic_max_frac
+                    && self.mosaic_max_frac < 1.0,
+            ),
+            ("mosaic_min_llr >= 0", self.mosaic_min_llr >= 0.0),
+            (
+                "mosaic_switch_min_llr >= 0",
+                self.mosaic_switch_min_llr >= 0.0,
+            ),
+            (
+                "mosaic_read_min_ratio >= 1",
+                self.mosaic_read_min_ratio >= 1.0,
+            ),
+            ("mosaic_min_reads > 0", self.mosaic_min_reads > 0),
+        ]
     }
 
     /// Mean-Phred low-quality gates within the Phred range reads report.

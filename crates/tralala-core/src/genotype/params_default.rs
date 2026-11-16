@@ -140,6 +140,13 @@ impl Default for ShortModelParams {
             joint_state_min_reads: 2,
             joint_state_min_frac: 0.20,
             joint_bp_merge: 1,
+            mosaic_min_llr: 8.0,
+            mosaic_switch_min_llr: 6.5,
+            mosaic_max_frac: 0.3,
+            mosaic_frac_step: 0.005,
+            mosaic_min_gap_units: 3,
+            mosaic_min_reads: 2,
+            mosaic_read_min_ratio: 10.0,
             sex: crate::catalog::SexInferenceParams::default(),
         }
     }

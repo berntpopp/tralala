@@ -103,8 +103,10 @@ fn write_vcf_meta_definitions<W: Write>(writer: &mut W) -> Result<(), CoreError>
         "##INFO=<ID=BIALLELIC_RIDGE,Number=0,Type=Flag,Description=\"Supra-fragment sum ridge\">",
         "##INFO=<ID=STR_BAND,Number=.,Type=String,Description=\"Clinical band per allele in CLASS order (pack loci only)\">",
         "##INFO=<ID=STR_ZYG,Number=1,Type=String,Description=\"Clinical status: affected, at_risk (rule met only with reduced-penetrance alleles), carrier, unaffected or indeterminate (pack loci only)\">",
-        "##INFO=<ID=STR_FLAGS,Number=.,Type=String,Description=\"Clinical flags (CLASS_UNRESOLVED: allele class not seen, worst plausible band reported; SINGLE_READ_ALLELE: an allele from one spanning long read, STR_ZYG indeterminate)\">",
+        "##INFO=<ID=STR_FLAGS,Number=.,Type=String,Description=\"Clinical flags (CLASS_UNRESOLVED: allele class not seen, worst plausible band reported; SINGLE_READ_ALLELE: an allele from one spanning long read, STR_ZYG indeterminate; MOSAIC_<BAND>: a mosaic allele (MOSAIC_REPCN) in that band, STR_ZYG not unaffected at premutation or worse)\">",
         "##INFO=<ID=SUMMED_MOTIFS,Number=0,Type=Flag,Description=\"Multi-motif catalog line without a pack; REPCN sums all motifs\">",
+        "##INFO=<ID=MOSAIC_REPCN,Number=.,Type=Integer,Description=\"Counted repeat units (REPCN convention) of each minority (mosaic) component; on clinical loci GT is never rewritten, so it may also be a GT allele\">",
+        "##INFO=<ID=MOSAIC_FRAC,Number=.,Type=Float,Description=\"Estimated share of the sample's molecules at the locus per MOSAIC_REPCN component\">",
         "##INFO=<ID=FS_VAR,Number=1,Type=String,Description=\"Detected VNTR frameshift variant\">",
         "##FORMAT=<ID=GT,Number=1,Type=String,Description=\"Genotype\">",
         "##FORMAT=<ID=AL,Number=.,Type=Integer,Description=\"Allele repeat lengths in bp\">",
@@ -458,6 +460,13 @@ struct JsonLocusView<'a> {
     str_zyg: Option<&'a str>,
     str_flags: &'a [String],
     low_support: bool,
+    #[serde(skip_serializing_if = "<[u32]>::is_empty")]
+    mosaic_repcn: &'a [u32],
+    #[serde(skip_serializing_if = "<[f64]>::is_empty")]
+    mosaic_frac: &'a [f64],
+    /// True only for a `MosaicSwitch` call; omitted otherwise.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    mosaic_switch: Option<bool>,
     /// True only for a `NoReads` locus (#45); omitted otherwise, so other records are unchanged.
     #[serde(skip_serializing_if = "Option::is_none")]
     no_reads: Option<bool>,
@@ -524,6 +533,9 @@ pub fn write_json_report_with_sinks<W: Write>(
             str_zyg: c.str_zyg.as_deref(),
             str_flags: &c.str_flags,
             low_support: c.low_support,
+            mosaic_repcn: &c.mosaic_repcn,
+            mosaic_frac: &c.mosaic_frac,
+            mosaic_switch: c.mosaic_switch.then_some(true),
             no_reads: no_reads_filter(c).map(|_| true),
         });
     }
