@@ -405,9 +405,9 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
 - WS-2I unclamped-veto signature on the pack arm: reseq2 long+1 went 3 -> 11 (FRDA 19/34 -> 19/35, DM1 19/35 -> 19/36).
 - Actions: the WS-2I agent fixes the clamp and adds the FRDA/DM1/ARX gates; WS-2J (new, from 785c056) works on NOTCH2NLC/RUNX2.
 
-## 2026-11-16 — WS-2I re-review; Q-recal A/B; WS-2J done
+## 2026-11-16 — WS-2I re-review; Q-recalibration A/B; WS-2J done
 - WS-2I 04d82ce re-review, must fix: `far_tails_weighed` disables R10's posterior median on nearly every simple branch. On 1,119 local slices it gains 8 exact calls but loses 2 (C9 edge 0.9, 132 -> 126) and pushes 6 undercalls further from truth. Sent back with an evidence-based gate and an allele-distance gate across all local slices.
-- Sim Q-recal A/B (tuning only, every reseq2 base Q -6): EH is Q-invariant. R34 caller intermediate .863 -> .825 (C9orf72 13/25 -> 13/24, long allele exactly at read length); 37-43 calls change. So tralala IS Q-sensitive. Base emissions use per-base Q (`qual_emission_ln` in base_dp, motif_switch, unit_viterbi_ext), which corrects my earlier claim. WS-2L (an emission-Q cap or overconfidence knob, gated on sr vs sr_q6 stability) is queued after R35.
+- Sim Q-recalibration A/B (tuning only, every reseq2 base Q -6): EH is Q-invariant. R34 caller intermediate .863 -> .825 (C9orf72 13/25 -> 13/24, long allele exactly at read length); 37-43 calls change. So tralala IS Q-sensitive. Base emissions use per-base Q (`qual_emission_ln` in base_dp, motif_switch, unit_viterbi_ext), which corrects my earlier claim. WS-2L (an emission-Q cap or overconfidence knob, gated on sr vs sr_q6 stability) is queued after R35.
 - WS-2J (ws-2j-120: 31c6961, bb9036d):
   - NOTCH2NLC root cause: the indexed-BAM mate rescue skipped locus reads with MAPQ < 10; the streaming path had no such gate. The paralogous flank gives the anchors MAPQ 0, so their long-allele mates at the chr7 CCG tract were never recruited. The fix brings indexed/streaming parity to 37/37 seed10 and 467/467 band slices. No sink change was needed.
   - RUNX2: a partial whose tail closes every counted variable segment (fixed pack segments) is scored as enclosing.
