@@ -48,7 +48,7 @@ fn sink_sweep_skips_locally_paired_irr_qnames() {
         let pur = irr_read_purity(&rec, &motif_table);
         state.ingest_bam_record(&rec, pur, &plan, &mut locus_reads);
     }
-    assert!(state.irr_tracker.candidates.is_empty());
+    assert!(state.irr_tracker.into_counts(|_| false).is_empty());
 }
 
 #[test]
@@ -236,6 +236,35 @@ fn unplaced_sweep_is_thread_count_invariant() {
     );
     assert_eq!(one, run(4));
     assert_eq!(one, run(7));
+}
+
+#[test]
+fn unplaced_tracker_counts_equal_per_pair_scoring() {
+    // The tracker keeps only a motif per pending read and a count per motif: its tally must equal
+    // scoring each mate pair from its sequences (`pair_pure_irr`), late mates included.
+    let cat = "c1\t1000\t1030\tID=A;MOTIFS=CAG;STRUC=(CAG)n\n\
+               c1\t5000\t5030\tID=B;MOTIFS=GGGGCC;STRUC=(GGGGCC)n\n";
+    let loci = tralala_core::catalog::parse_trgt_catalog(cat).unwrap();
+    let table = compile_catalog_motif_table(&loci);
+    let tail = unplaced_tail();
+    let mut tracker = PendingIrrTracker::default();
+    for rec in &tail {
+        tracker.ingest_bam_record(rec, irr_read_purity(rec, &table));
+    }
+    let got = tracker.into_counts(|_| false);
+    let mut by_qname: BTreeMap<&[u8], Vec<&BamRecord>> = BTreeMap::new();
+    for rec in &tail {
+        by_qname.entry(rec.qname.as_slice()).or_default().push(rec);
+    }
+    let mut want: BTreeMap<Vec<u8>, u32> = BTreeMap::new();
+    for pair in by_qname.values() {
+        let (a, b) = (pair[0], pair[1]);
+        if let Some(motif) = pair_pure_irr(&a.seq, &b.seq, &table) {
+            *want.entry(motif.to_vec()).or_insert(0) += 1;
+        }
+    }
+    assert_eq!(want.len(), 2, "{want:?}");
+    assert_eq!(got, want);
 }
 
 /// Serves fixed placed records per contig; every clone is an independent "file handle".
