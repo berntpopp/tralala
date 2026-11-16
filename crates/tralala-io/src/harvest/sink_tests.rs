@@ -1,5 +1,5 @@
 use super::*;
-use tralala_core::genotype::sink_gate::{RescueGuardMode, RescueGuardParams};
+use tralala_core::genotype::sink_gate::{RescueGuardMode, RescueGuardParams, SinkGateParams};
 use tralala_core::rng::RngStream;
 
 #[test]
@@ -38,6 +38,7 @@ fn sink_sweep_skips_locally_paired_irr_qnames() {
         recovered_irr_mates: 0,
         recovered_plain_mates: 0,
         rescued_mates: 0,
+        irr_spans: None,
     };
     for flag in [0x41_u16, 0x81] {
         let rec = BamRecord {
@@ -216,7 +217,7 @@ fn unplaced_sweep_is_thread_count_invariant() {
             .num_threads(threads)
             .build()
             .unwrap();
-        let sinks = (&[][..], usize::MAX, u64::MAX, RescueGuardParams::DEFAULT);
+        let sinks = (&[][..], usize::MAX, u64::MAX, SinkGateParams::DEFAULT);
         let open =
             || -> Result<UnplacedReader, IoError> { Err(IoError::MissingContig(String::new())) };
         pool.install(|| {
@@ -382,7 +383,7 @@ fn concurrent_sink_fetch_is_thread_count_invariant() {
             .num_threads(threads)
             .build()
             .unwrap();
-        let sinks = (&[][..], usize::MAX, window_bp, RescueGuardParams::DEFAULT);
+        let sinks = (&[][..], usize::MAX, window_bp, SinkGateParams::DEFAULT);
         let irr = pool
             .install(|| {
                 rescue_mates_and_harvest_sinks(
@@ -512,7 +513,7 @@ fn rescue_guard_harvest_skips_mates_on_dense_contigs_only() {
             (&mut reader, &open, 1),
             &loci,
             &mut reads,
-            (&[][..], usize::MAX, u64::MAX, guard),
+            (&[][..], usize::MAX, u64::MAX, gate(guard, true)),
         )
         .unwrap();
         reads.swap_remove(0)
@@ -526,4 +527,58 @@ fn rescue_guard_harvest_skips_mates_on_dense_contigs_only() {
     assert_eq!(lost, 37, "{} {}", all.len(), guarded.len());
     assert!(guarded.iter().all(|r| r.ref_id != 3));
     assert!(all.iter().any(|r| r.ref_id == 3));
+}
+
+fn gate(rescue_guard: RescueGuardParams, irr_from_rescue: bool) -> SinkGateParams {
+    SinkGateParams {
+        rescue_guard,
+        irr_from_rescue,
+    }
+}
+
+/// Short `CAG` sink tracts at `pos` on every mate contig of [`placed_fixture`].
+fn cag_sinks(pos: u64) -> Vec<SinkTract> {
+    (1..12)
+        .map(|i| SinkTract {
+            chrom: format!("c{i}"),
+            start0: pos,
+            end: pos + 30,
+            motif: canonical_motif(b"CAG"),
+            long_read: false,
+        })
+        .collect()
+}
+
+/// Rescue-only windows full of pure pairs: with `irr_from_rescue` off they still rescue every
+/// wanted mate but feed no pure pairs; reads inside declared sink tracts still do.
+#[test]
+fn irr_from_rescue_off_counts_only_reads_in_sink_tracts() {
+    let cat = "c0\t1000\t1030\tID=A;MOTIFS=CAG;STRUC=(CAG)n\n";
+    let loci = tralala_core::catalog::parse_trgt_catalog(cat).unwrap();
+    let (anchors, base) = placed_fixture();
+    let run = |sinks: &[SinkTract], from_rescue: bool| {
+        let (mut reader, mut reads) = (base.clone(), anchors.clone());
+        let open =
+            || -> Result<PlacedReader, IoError> { Err(IoError::MissingContig(String::new())) };
+        let g = gate(RescueGuardParams::DEFAULT, from_rescue);
+        let irr = rescue_mates_and_harvest_sinks(
+            (&mut reader, &open, 1),
+            &loci,
+            &mut reads,
+            (sinks, usize::MAX, u64::MAX, g),
+        )
+        .unwrap();
+        (irr.counts_by_motif, reads.swap_remove(0))
+    };
+    let (legacy, rescued) = run(&[], true);
+    assert!(legacy.values().sum::<u32>() > 20, "{legacy:?}");
+    let (local, local_reads) = run(&[], false);
+    assert!(local.is_empty(), "{local:?}");
+    assert_eq!(local_reads, rescued);
+    // Tracts 40 kb from the reads: their windows are swept, the reads are not in them.
+    let (far, _) = run(&cag_sinks(90_000), false);
+    assert!(far.is_empty(), "{far:?}");
+    let (near, near_reads) = run(&cag_sinks(49_990), false);
+    assert_eq!(near, legacy);
+    assert_eq!(near_reads, rescued);
 }

@@ -114,6 +114,7 @@ mod tests {
     use std::io::Write as _;
     use std::path::Path;
     use std::process::{Command, Stdio};
+    use tralala_io::harvest::ref_sinks::all_canonical_motifs;
 
     #[test]
     fn detects_build_from_chr1_length() {
@@ -199,18 +200,23 @@ mod tests {
         Ok(String::from_utf8(out.stdout)?.chars().take(64).collect())
     }
 
-    /// A bundled BED lists the longest tracts of the packs' canonical motifs, so it is stale
-    /// exactly when that set changes, or when it predates the `long` (long-read) tracts:
-    /// regenerate with `scripts/gen-sinks.sh <build> <fasta>`.
+    /// A bundled BED lists the longest tracts of the packs' canonical motifs (plus every motif
+    /// up to K bp when its header has `--all-motifs-up-to K`), so it is stale exactly when that
+    /// set changes, or when it predates the `long` (long-read) tracts: regenerate with
+    /// `scripts/gen-sinks.sh <build> <fasta>`.
     #[test]
     fn bundled_sinks_match_the_packs_motif_set() -> Result<(), Box<dyn std::error::Error>> {
         let packs = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../packs"));
         for (build, _, bed) in BUNDLED {
             let loci =
                 crate::run::load_combined_catalog(Some(packs), None, CatalogFormat::Auto, build)?;
-            let motifs = crate::run::catalogue_motifs(&loci);
-            let want = sha256_hex(&motifs_text(&motifs))?;
             let header = bed.lines().next().unwrap_or_default();
+            let all_k = header
+                .split_once(" --all-motifs-up-to ")
+                .and_then(|(_, k)| k.split(' ').next()?.parse().ok());
+            let mut motifs = all_canonical_motifs(all_k.unwrap_or(0));
+            motifs.extend(crate::run::catalogue_motifs(&loci));
+            let want = sha256_hex(&motifs_text(&motifs))?;
             assert!(
                 header.contains(&format!("motifs_sha256={want} ")),
                 "{build}.bed is stale (packs motifs_sha256={want}): run scripts/gen-sinks.sh {build} <fasta>"

@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use tralala_core::catalog::{CompiledSegment, LocusSpec};
-use tralala_core::genotype::sink_gate::RescueGuardParams;
+use tralala_core::genotype::sink_gate::SinkGateParams;
 use tralala_core::genotype::{GlobalIrrPool, RawReadRecord};
 use tralala_core::num::usize_to_f64;
 use tralala_core::seq::{canonical_motif, for_each_canonical_kmer, revcomp_bytes};
@@ -493,6 +493,8 @@ struct SinkSweepState<'a> {
     recovered_irr_mates: usize,
     recovered_plain_mates: usize,
     rescued_mates: usize,
+    /// `Some`: only records starting in these per-contig spans feed `irr_tracker`.
+    irr_spans: Option<BTreeMap<usize, Vec<(u64, u64)>>>,
 }
 
 impl<'a> SinkSweepState<'a> {
@@ -530,7 +532,12 @@ impl<'a> SinkSweepState<'a> {
         {
             return true;
         }
-        if plan.local_paired_qnames.contains(rec.qname.as_slice()) {
+        if plan.local_paired_qnames.contains(rec.qname.as_slice())
+            || self
+                .irr_spans
+                .as_ref()
+                .is_some_and(|s| !rescue_guard::in_spans(s, rec))
+        {
             return false;
         }
         self.irr_tracker.ingest_bam_record(rec, pur);
@@ -612,7 +619,7 @@ pub(crate) fn rescue_mates_and_harvest_sinks<R: IndexedAlignments + Send>(
     readers: (&mut R, &(impl Fn() -> Result<R, IoError> + Sync), usize),
     loci: &[LocusSpec],
     locus_reads: &mut [Vec<RawReadRecord>],
-    (sinks, max_rescue_windows, window_bp, guard): (&[SinkTract], usize, u64, RescueGuardParams),
+    (sinks, max_rescue_windows, window_bp, gate): (&[SinkTract], usize, u64, SinkGateParams),
 ) -> Result<GlobalIrrPool, IoError> {
     let (reader, open_sibling, max_readers) = readers;
     let num_refs = reader.header().contigs().len();
@@ -621,7 +628,7 @@ pub(crate) fn rescue_mates_and_harvest_sinks<R: IndexedAlignments + Send>(
     let planned = |p: &RescuePlan| p.sink_intervals.values().map(Vec::len).sum::<usize>();
     let rescue_windows = planned(&plan);
     add_reference_sinks(&mut plan, sinks, &motif_table, reader.header());
-    rescue_guard::guard_plan(&mut plan, &guard, &*reader, rescue_windows);
+    rescue_guard::guard_plan(&mut plan, &gate.rescue_guard, &*reader, rescue_windows);
     tralala_core::phase::mark("rescue plan");
     let mut state = SinkSweepState {
         motif_table: &motif_table,
@@ -630,6 +637,7 @@ pub(crate) fn rescue_mates_and_harvest_sinks<R: IndexedAlignments + Send>(
         recovered_irr_mates: 0,
         recovered_plain_mates: 0,
         rescued_mates: 0,
+        irr_spans: (!gate.irr_from_rescue).then(|| rescue_guard::sink_spans(&plan)),
     };
 
     sweep_sink_contigs(
