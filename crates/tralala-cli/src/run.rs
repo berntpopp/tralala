@@ -6,8 +6,8 @@ use std::io::{self, BufWriter, Write};
 use std::path::Path;
 
 use tralala_core::catalog::{
-    ChromClass, Karyotype, LocusSpec, load_pack_json, merge_pack_overrides, parse_bed_catalog,
-    parse_eh_catalog, parse_trgt_catalog,
+    ChromClass, Karyotype, LocusSpec, SexInferenceParams, load_pack_json, merge_pack_overrides,
+    parse_bed_catalog, parse_eh_catalog, parse_trgt_catalog,
 };
 use tralala_core::genotype::{
     GenotypeConfig, LocusCall, LocusHarvestInput, ShortModelParams, TechMode,
@@ -271,9 +271,10 @@ fn harvest_reads(
 }
 
 /// `--sex`, or the harvest's inferred karyotype, noting a fallback that matters for sex chromosomes.
-fn call_sex(sex: SexArg, ds: &HarvestedDataset) -> Karyotype {
+fn call_sex(sex: SexArg, ds: &HarvestedDataset, p: &SexInferenceParams) -> Karyotype {
+    let (inferred, fallback) = ds.infer_sex(p);
     if sex == SexArg::Auto
-        && ds.sex_was_fallback
+        && fallback
         && ds
             .loci
             .iter()
@@ -285,7 +286,7 @@ fn call_sex(sex: SexArg, ds: &HarvestedDataset) -> Karyotype {
         );
     }
     match sex {
-        SexArg::Auto => ds.inferred_sex,
+        SexArg::Auto => inferred,
         SexArg::Fixed(k) => k,
     }
 }
@@ -318,7 +319,7 @@ fn run_call<W: Write>(args: &CallArgs, stdout_sink: &mut W) -> Result<(), String
     let rescue_cap = short_model.max_rescue_windows_per_locus;
     let ds = harvest_reads(args, &fasta, &raw_loci, (&sinks, rescue_cap))?;
 
-    let sex = call_sex(args.sex, &ds);
+    let sex = call_sex(args.sex, &ds, &short_model.sex);
     let effective_tech = if args.tech == TechMode::Auto {
         ds.platform_hint.unwrap_or(TechMode::Auto)
     } else {

@@ -365,6 +365,9 @@ pub struct ShortModelParams {
     pub joint_state_min_frac: f64,
     /// Reads at one count within this many bp form one cluster (`1`).
     pub joint_bp_merge: u32,
+    // --- Sex inference ----------------------------------------------------------------------
+    /// `--sex auto` index-count thresholds (the `"sex"` JSON section).
+    pub sex: crate::catalog::SexInferenceParams,
 }
 
 #[path = "params_default.rs"]

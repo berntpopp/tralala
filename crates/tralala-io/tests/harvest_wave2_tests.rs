@@ -481,7 +481,10 @@ fn skips_duplex_parents_and_projects_locus_windowed_cpg_methylation() -> TestRes
 
     let ds = harvest_bam_loci(&bam_path, &fasta, &specs, TechMode::Auto, NO_SINKS)?;
     assert_eq!(ds.platform_hint, Some(TechMode::Ont));
-    assert!(ds.sex_was_fallback);
+    assert!(
+        ds.infer_sex(&tralala_core::catalog::SexInferenceParams::default())
+            .1
+    );
     assert_eq!(ds.locus_reads[0].len(), 1);
     assert_eq!(ds.locus_reads[0][0].qname, b"ont_duplex_consensus");
     assert!(ds.locus_reads[0][0].cpg_meth.unwrap() < 0.01);
