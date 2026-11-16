@@ -492,10 +492,17 @@ fn amplicon_stutter_tail_and_duplicate_chimeras_stay_homozygous() -> Result<(), 
         &[23; 5],
     ];
     assert_eq!(amplicon_split(&stutter.concat())?, None);
-    // Three duplicate chimeras at 85 units: 195 bp longer predicts ~49 % of the reads under the
-    // amplicon length bias, 1 % is implausible (review probe: was a false het 20/85).
-    let units = [[19; 40].as_slice(), &[20; 217], &[21; 40], &[85; 3]].concat();
-    assert_eq!(amplicon_split(&units)?, None);
+    // Two or three duplicate PCR chimeras share one exact length (review probes: false hets 20/85).
+    for (n_major, n_dup) in [(217, 3), (218, 2)] {
+        let units = [
+            vec![19; 40],
+            vec![20; n_major],
+            vec![21; 40],
+            vec![85; n_dup],
+        ]
+        .concat();
+        assert_eq!(amplicon_split(&units)?, None, "{n_dup} chimeras");
+    }
     Ok(())
 }
 
@@ -515,4 +522,32 @@ fn two_broad_expanded_reads_at_30x_are_an_allele() -> Result<(), String> {
     let units = [[30; 28].as_slice(), &[400, 600]].concat();
     assert_eq!(split_sizes(&units, AssayMode::Wgs)?, Some((28, 2)));
     Ok(())
+}
+
+#[test]
+fn real_four_read_amplicon_alleles_of_1_to_3_kb_form() -> Result<(), String> {
+    // Review probes: 4 of 497 reads at 200, 409 and 1000 units (0.8 %) are alleles.
+    for u in [200, 409, 1_000] {
+        let units = [[9; 493].as_slice(), &[u; 4]].concat();
+        assert_eq!(amplicon_split(&units)?, Some((493, 4)), "{u} units");
+    }
+    Ok(())
+}
+
+#[test]
+fn two_read_close_stutter_is_not_an_allele() -> Result<(), String> {
+    // Review probes: 2 reads at +3 units (stutter) were hets at 60x and 120x.
+    for n in [58, 118] {
+        let units = [vec![30; n], vec![33; 2]].concat();
+        assert_eq!(split_sizes(&units, AssayMode::Wgs)?, None, "{n} + 2");
+    }
+    Ok(())
+}
+
+#[test]
+fn mad_cap_stops_at_a_fifth_of_the_cluster() {
+    // 2 of 12 past the cap (ZNF713) stay germline; 3 of 12 (25 %) keep the observed spread.
+    let p = &ShortModelParams::default();
+    let three = [[300, 367, 535].as_slice(), &[1666; 4], &[1668; 5]].concat();
+    assert!(estimate_somatic_sd(&three, (TechMode::Ont, p)) > 2.8);
 }
