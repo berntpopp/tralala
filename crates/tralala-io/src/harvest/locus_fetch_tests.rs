@@ -1,5 +1,6 @@
 use super::*;
 use crate::bam::{BamContig, CigarKind, CigarOp, encode_bam_header};
+use crate::harvest::source::{contig_runs, fetch_jobs_in_order};
 use tralala_core::rng::RngStream;
 
 /// Coordinate-sorted records per contig; a fetch returns, like the `BAM` reader, every record
@@ -139,5 +140,53 @@ fn parallel_locus_fetch_is_thread_count_invariant() {
                 "{contigs} contigs, {threads} threads, {window_bp}"
             );
         }
+    }
+}
+
+#[test]
+fn run_split_fetch_hands_each_record_once_in_contig_order() {
+    let base = sorted_fixture();
+    // 2 kb intervals 6 kb apart: a 20 kb read straddles up to four single-interval runs.
+    let contigs: Vec<(usize, Vec<(u64, u64)>)> = (0..6)
+        .map(|id| {
+            (
+                id,
+                (0..40).map(|i| (i * 8_000, i * 8_000 + 2_000)).collect(),
+            )
+        })
+        .collect();
+    let handed = |threads: usize, window_bp: u64| {
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .unwrap();
+        let (open, mut reader) = (|| Ok(base.clone()), base.clone());
+        let mut out = Vec::new();
+        pool.install(|| {
+            let jobs = contig_runs(contigs.clone(), window_bp);
+            let readers = (&mut reader, &open, usize::MAX);
+            fetch_jobs_in_order(readers, &jobs, window_bp, |id, recs| {
+                out.extend(recs.iter().map(|r| (id, r.virtual_offset)));
+            })
+        })
+        .unwrap();
+        out
+    };
+    let mut serial_reader = base.clone();
+    let serial: Vec<_> = contigs
+        .iter()
+        .flat_map(|(id, ivs)| {
+            let recs = serial_reader.fetch_intervals_by_id(*id, ivs).unwrap();
+            recs.into_iter()
+                .map(|r| (*id, r.virtual_offset))
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    assert!(serial.len() > 1_000, "{}", serial.len());
+    for (threads, window_bp) in [(1, u64::MAX), (4, 30_000), (7, 6_000), (7, 1)] {
+        assert!(
+            handed(threads, window_bp) == serial,
+            "{threads} {window_bp}"
+        );
     }
 }
