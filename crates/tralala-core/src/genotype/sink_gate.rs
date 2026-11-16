@@ -1,14 +1,24 @@
-//! Mate-rescue density guard knobs (`"sink_gate"` JSON section).
+//! Sink-sweep knobs (`"sink_gate"` JSON section): mate-rescue density guard and where pure
+//! in-repeat pairs are counted.
 
 use serde::{Deserialize, Serialize};
 
-/// The `"sink_gate"` JSON section: only the mate-rescue density guard (`--no-irr-sinks` skips
-/// the sink sweep).
-#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+/// The `"sink_gate"` JSON section (`--no-irr-sinks` skips the sink sweep).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct SinkGateParams {
     /// Mate-rescue density guard (the `"rescue_guard"` sub-section).
     pub rescue_guard: RescueGuardParams,
+    /// Whether pure in-repeat reads in rescue-only sweep windows feed the per-motif pure-pair
+    /// pool (`true`, legacy). `false`: only reads placed in declared sink tracts (and unplaced
+    /// reads) do, so a motif's pool no longer depends on which other loci sent mates where.
+    pub irr_from_rescue: bool,
+}
+
+impl Default for SinkGateParams {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
 }
 
 /// Whether the mate-rescue density guard drops windows.
@@ -63,6 +73,7 @@ impl SinkGateParams {
     /// The defaults, `const` for test fixtures.
     pub const DEFAULT: Self = Self {
         rescue_guard: RescueGuardParams::DEFAULT,
+        irr_from_rescue: true,
     };
 }
 
@@ -83,5 +94,14 @@ mod tests {
         assert_eq!(g.mode, RescueGuardMode::On);
         assert!((g.max_records_per_mate - 5_000.0).abs() < 1e-9);
         assert!((g.bam_bytes_per_record - 55.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn irr_from_rescue_defaults_on_and_json_turns_it_off() {
+        assert!(ShortModelParams::default().sink_gate.irr_from_rescue);
+        let j = r#"{"sink_gate":{"irr_from_rescue":false}}"#;
+        let p = ShortModelParams::from_json(j).unwrap().sink_gate;
+        assert!(!p.irr_from_rescue);
+        assert_eq!(p.rescue_guard, super::RescueGuardParams::DEFAULT);
     }
 }

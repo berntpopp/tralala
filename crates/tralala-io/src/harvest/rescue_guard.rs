@@ -9,7 +9,7 @@ use tralala_core::genotype::sink_gate::{RescueGuardMode, RescueGuardParams};
 use tralala_core::num::usize_to_f64;
 
 use super::{COALESCE_GAP_BP, RescuePlan, coalesce_genomic_intervals};
-use crate::bam::BamHeader;
+use crate::bam::{BamHeader, BamRecord};
 use crate::harvest::source::IndexedAlignments;
 use crate::io_stats::{self, IoSource};
 
@@ -72,6 +72,33 @@ pub(crate) fn plan_windows(
         }
     }
     out
+}
+
+/// Each contig's sink-tract windows (`WindowOrigin::Sink`), merged: with `irr_from_rescue`
+/// off, only records starting in them (or unplaced) feed the pure-pair pool.
+pub(super) fn sink_spans(plan: &RescuePlan) -> BTreeMap<usize, Vec<(u64, u64)>> {
+    let mut out = BTreeMap::new();
+    for (&id, ivs) in &plan.sink_intervals {
+        let why = plan.sink_origins.get(&id).map_or(&[][..], Vec::as_slice);
+        let is_sink = |(_, o): &(&(u64, u64), &WindowOrigin)| matches!(o, WindowOrigin::Sink(_));
+        let tracts: Vec<(u64, u64)> = ivs.iter().zip(why).filter(is_sink).map(|p| *p.0).collect();
+        if !tracts.is_empty() {
+            out.insert(id, coalesce_genomic_intervals(&tracts, 0));
+        }
+    }
+    out
+}
+
+/// Whether `rec` starts inside one of `spans` (merged, sorted); an unplaced record always does.
+pub(super) fn in_spans(spans: &BTreeMap<usize, Vec<(u64, u64)>>, rec: &BamRecord) -> bool {
+    let (Ok(id), Ok(pos)) = (usize::try_from(rec.ref_id), u64::try_from(rec.pos0)) else {
+        return true;
+    };
+    let v = spans.get(&id).map_or(&[][..], Vec::as_slice);
+    let at = v.partition_point(|iv| iv.0 <= pos);
+    at.checked_sub(1)
+        .and_then(|i| v.get(i))
+        .is_some_and(|iv| pos < iv.1)
 }
 
 /// One merged sweep window the guard dropped.
