@@ -356,8 +356,8 @@ pub struct ShortModelParams {
     pub joint_bp_eps: f64,
     /// Per-bp decay of that bp error, two-sided geometric (`0.7`).
     pub joint_bp_decay: f64,
-    /// Share of count changes that keep the bp, a decomposition re-tiling (`0.01`): `TTTTA` read
-    /// as `TTATA` decomposes to `TTA` + `TA`.
+    /// Share of enclosing reads whose count changes at the same bp, a decomposition re-tiling
+    /// independent of PCR stutter (`0.01`): `TTTTA` read as `TTATA` decomposes to `TTA` + `TA`.
     pub joint_retile_rate: f64,
     /// Reads a `(count, bp)` cluster needs to become a state (`2`).
     pub joint_state_min_reads: usize,
