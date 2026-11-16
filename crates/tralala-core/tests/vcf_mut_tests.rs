@@ -57,6 +57,8 @@ fn make_base_tr_call(id: &str, pos_1based: u64) -> LocusCall {
         str_zyg: None,
         str_flags: Vec::new(),
         low_support: false,
+        mosaic_repcn: Vec::new(),
+        mosaic_frac: Vec::new(),
     }
 }
 
