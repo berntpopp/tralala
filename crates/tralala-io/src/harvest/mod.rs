@@ -15,6 +15,7 @@ use std::fs::File;
 use std::path::Path;
 use std::sync::Arc;
 
+use rayon::prelude::*;
 use rustc_hash::FxHashSet;
 use tralala_core::catalog::{Karyotype, LocusSpec, SexInferenceParams};
 use tralala_core::genotype::{GlobalIrrPool, LocusRefContext, RawReadRecord, TechMode};
@@ -23,7 +24,7 @@ use crate::bam::{BamHeader, BamIndexedReader, BamRecord, BamStreamReader};
 use crate::bgzf::VirtualOffset;
 use crate::error::IoError;
 use crate::fasta::IndexedFasta;
-use crate::harvest::source::IndexedAlignments;
+use crate::harvest::source::{IndexedAlignments, contig_runs, fetch_jobs_in_order};
 
 pub use bam_convert::{
     SexIndexCounts, bam_record_to_raw, canonical_human_contig_id, infer_sex_from_index,
@@ -158,37 +159,46 @@ fn resolve_locus_cpg_meth(
         .map_or(Some(fallback), |(mean_p, _)| Some(mean_p))
 }
 
+/// Whether `rec` overlaps a span: the cheap test run in parallel before converting it.
+fn overlaps_any_span(rec: &BamRecord, spans: &[TargetSpan]) -> bool {
+    let Ok(rec_beg) = u64::try_from(rec.pos0) else {
+        return false;
+    };
+    candidate_span_slice(spans, rec_beg, rec.reference_end0())
+        .iter()
+        .any(|sp| sp.end > rec_beg)
+}
+
+/// Pushes `raw` (`rec` converted) to every overlapping span's locus that has not seen `rec`
+/// yet, each with its own `CpG` mean; the last one takes `raw` itself.
 fn assign_record_to_overlapping_spans(
-    rec: &BamRecord,
+    (rec, raw): (&BamRecord, RawReadRecord),
     spans: &[TargetSpan],
     loci: &[LocusSpec],
     seen_per_locus: &mut [FxHashSet<VirtualOffset>],
     locus_reads: &mut [Vec<RawReadRecord>],
-) -> bool {
+) {
     let Ok(rec_beg) = u64::try_from(rec.pos0) else {
-        return false;
+        return;
     };
-    let rec_end = rec.reference_end0();
-    let cands = candidate_span_slice(spans, rec_beg, rec_end);
-    if cands.is_empty() {
-        return false;
-    }
-    let mut raw_opt: Option<RawReadRecord> = None;
-    let mut matched_locus = false;
-    for sp in cands {
-        if sp.end > rec_beg {
-            matched_locus = true;
-            if seen_per_locus[sp.locus_idx].insert(rec.virtual_offset) {
-                let mut loc_raw = raw_opt
-                    .get_or_insert_with(|| bam_record_to_raw(rec))
-                    .clone();
-                loc_raw.cpg_meth =
-                    resolve_locus_cpg_meth(rec, &loc_raw, &loci[sp.locus_idx], sp.is_paralog);
-                locus_reads[sp.locus_idx].push(loc_raw);
-            }
+    let mut hits = Vec::new();
+    for sp in candidate_span_slice(spans, rec_beg, rec.reference_end0()) {
+        if sp.end > rec_beg && seen_per_locus[sp.locus_idx].insert(rec.virtual_offset) {
+            hits.push(sp);
         }
     }
-    matched_locus
+    let Some((last, rest)) = hits.split_last() else {
+        return;
+    };
+    let cpg =
+        |sp: &TargetSpan| resolve_locus_cpg_meth(rec, &raw, &loci[sp.locus_idx], sp.is_paralog);
+    for sp in rest {
+        let mut loc_raw = raw.clone();
+        loc_raw.cpg_meth = cpg(sp);
+        locus_reads[sp.locus_idx].push(loc_raw);
+    }
+    let cpg_meth = cpg(last);
+    locus_reads[last.locus_idx].push(RawReadRecord { cpg_meth, ..raw });
 }
 
 struct PreparedCatalog {
@@ -306,6 +316,50 @@ pub fn harvest_bam_loci(
     }
 }
 
+/// Fetches every locus span, each contig's merged intervals split into runs fetched in parallel
+/// and assigned in run order ([`contig_runs`], [`fetch_jobs_in_order`]): equal to one serial
+/// fetch per contig, whatever the run split or thread count.
+fn harvest_locus_spans<R: IndexedAlignments + Send>(
+    readers: (&mut R, &(impl Fn() -> Result<R, IoError> + Sync), usize),
+    loci: &[LocusSpec],
+    effective_tech: TechMode,
+    window_bp: u64,
+) -> Result<Vec<Vec<RawReadRecord>>, IoError> {
+    let spans_by_ref = build_contig_target_spans(readers.0.header(), loci, effective_tech);
+    let merged = spans_by_ref.iter().map(|(&ref_id, spans)| {
+        let raw_ivs: Vec<(u64, u64)> = spans.iter().map(|s| (s.start0, s.end)).collect();
+        (
+            ref_id,
+            coalesce_genomic_intervals(&raw_ivs, REGION_MERGE_GAP_BP),
+        )
+    });
+    let jobs = contig_runs(merged, window_bp);
+    let mut locus_reads = vec![Vec::new(); loci.len()];
+    let mut seen_per_locus: Vec<FxHashSet<VirtualOffset>> = vec![FxHashSet::default(); loci.len()];
+    fetch_jobs_in_order(readers, &jobs, window_bp, |ref_id, records| {
+        let Some(spans) = spans_by_ref.get(&ref_id) else {
+            return;
+        };
+        // Converting is the costly part: done in parallel, assigned in record order.
+        let raws: Vec<Option<RawReadRecord>> = records
+            .par_iter()
+            .map(|rec| {
+                let wanted = rec.duplex_code() != Some(-1)
+                    && usize::try_from(rec.ref_id) == Ok(ref_id)
+                    && overlaps_any_span(rec, spans);
+                wanted.then(|| bam_record_to_raw(rec))
+            })
+            .collect();
+        for (rec, raw) in records.iter().zip(raws) {
+            if let Some(raw) = raw {
+                let (seen, reads) = (&mut seen_per_locus, &mut locus_reads);
+                assign_record_to_overlapping_spans((rec, raw), spans, loci, seen, reads);
+            }
+        }
+    })?;
+    Ok(locus_reads)
+}
+
 fn harvest_indexed_bam<R: IndexedAlignments + Send>(
     bam_path: &Path,
     (reader, open_sibling, max_readers): (&mut R, &(impl Fn() -> Result<R, IoError> + Sync), usize),
@@ -323,30 +377,12 @@ fn harvest_indexed_bam<R: IndexedAlignments + Send>(
         .sample_name()
         .map_or_else(|| fallback_stem_name(bam_path), str::to_owned);
     let sex_counts = reader.index_sex_counts();
-    let spans_by_ref = build_contig_target_spans(reader.header(), &loci, effective_tech);
-    let mut locus_reads = vec![Vec::new(); loci.len()];
-    let mut seen_per_locus: Vec<FxHashSet<VirtualOffset>> = vec![FxHashSet::default(); loci.len()];
-
-    for (&ref_id, spans) in &spans_by_ref {
-        let raw_ivs: Vec<(u64, u64)> = spans.iter().map(|s| (s.start0, s.end)).collect();
-        let merged = coalesce_genomic_intervals(&raw_ivs, REGION_MERGE_GAP_BP);
-        if merged.is_empty() {
-            continue;
-        }
-        let fetched = reader.fetch_intervals_by_id(ref_id, &merged)?;
-        for rec in &fetched {
-            if rec.duplex_code() == Some(-1) || usize::try_from(rec.ref_id) != Ok(ref_id) {
-                continue;
-            }
-            let _ = assign_record_to_overlapping_spans(
-                rec,
-                spans,
-                &loci,
-                &mut seen_per_locus,
-                &mut locus_reads,
-            );
-        }
-    }
+    let mut locus_reads = harvest_locus_spans(
+        (&mut *reader, open_sibling, max_readers),
+        &loci,
+        effective_tech,
+        window_bp,
+    )?;
 
     // A long read spans the whole repeat, so bwa's in-repeat pair scatter does not arise; a
     // short-flank long amplicon of an expansion parks on a long-read tract instead.
@@ -377,10 +413,10 @@ fn harvest_indexed_bam<R: IndexedAlignments + Send>(
     })
 }
 
-/// Most `CRAM` readers in the concurrent sink fetch: each keeps one decoded reference contig
+/// Most `CRAM` readers in the concurrent locus and sink fetches: each keeps one decoded reference contig
 /// (up to ~250 MB of hg38) resident.
 #[cfg(feature = "cram")]
-const CRAM_MAX_SINK_READERS: usize = 4;
+const CRAM_MAX_READERS: usize = 4;
 
 /// Harvests reads for `raw_loci` from an indexed `CRAM` (`<cram_path>.crai`), decoding against
 /// `fasta_path` (the `-f` reference). Sex is not inferred from `CRAI`; pass `--sex`.
@@ -400,7 +436,7 @@ pub fn harvest_cram_loci(
     let open_sibling = || crate::cram::CramIndexedReader::open(cram_path, fasta_path);
     harvest_indexed_bam(
         cram_path,
-        (&mut reader, &open_sibling, CRAM_MAX_SINK_READERS),
+        (&mut reader, &open_sibling, CRAM_MAX_READERS),
         prep,
         (effective_tech, platform_hint),
         (sinks, max_rescue, window_bp),
@@ -430,3 +466,7 @@ pub fn harvest_fastq_loci(
         irr_sinks_used: false,
     })
 }
+
+#[cfg(test)]
+#[path = "locus_fetch_tests.rs"]
+mod locus_fetch_tests;
