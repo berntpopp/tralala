@@ -2,7 +2,7 @@
 
 use rayon::prelude::*;
 use tralala_core::num::usize_to_f64;
-use tralala_core::seq::{base_to_2bit, for_each_canonical_kmer};
+use tralala_core::seq::base_to_2bit;
 
 use crate::bam::BamRecord;
 use crate::harvest::sink::{
@@ -11,8 +11,12 @@ use crate::harvest::sink::{
 
 /// Evaluates best repeat purity of `seq` across cyclic `STR` motifs and `VNTR` 12-mer dimers.
 ///
-/// Exact for any result `>= 0.80`; motifs that provably cannot reach `0.80` are skipped, so a
-/// lower purity may be under-reported or `None` (every caller rejects `< 0.80` anyway).
+/// # Exactness
+/// The result is exact only when it is `>= 0.80`. Motifs that provably cannot reach `0.80` are
+/// skipped, so a purity below `0.80` may be under-reported or come back as `None`: callers must
+/// treat any value below `0.80` as "not a repeat read", never as a measurement. Every caller (`pair_pure_irr`, the sink and
+/// stream `IRR` trackers, mate-rescue `IRR` tagging, `FASTQ` baiting) only tests the result
+/// against `0.80` or `0.85`; no sub-cut value is stored or printed.
 #[must_use]
 pub fn best_catalog_motif_purity<'a>(
     seq: &[u8],
@@ -21,11 +25,38 @@ pub fn best_catalog_motif_purity<'a>(
     if seq.len() < 24 {
         return None;
     }
-    let denom = usize_to_f64(seq.len());
-    let mut best: Option<(&'a [u8], f64)> = None;
-    let counts = ResidueCounts::new(seq);
+    let mut best = best_cyclic_purity(seq, motif_table);
+    let union = &motif_table.vntr_union;
+    // Union coverage bounds every entry's coverage, so one walk rejects all entries exactly.
+    if best.is_none_or(|(_, b)| b < PURE_IRR_MIN_PURITY)
+        && !motif_table.vntr_entries.is_empty()
+        && vntr_12mer_coverage(seq, |k| has_kmer(union, k)) >= ANCHOR_IRR_MIN_PURITY
+    {
+        for entry in &motif_table.vntr_entries {
+            let in_entry = |k| has_kmer(union, k) && entry.kmers12.binary_search(&k).is_ok();
+            let cov = vntr_12mer_coverage(seq, in_entry);
+            if cov >= ANCHOR_IRR_MIN_PURITY && best.is_none_or(|(_, b)| cov > b) {
+                best = Some((entry.canon_motif.as_slice(), cov));
+            }
+        }
+    }
+    best
+}
 
+/// Best cyclic `STR` motif of `seq`; exact for results `>= 0.80` (see [`feasible_periods`]).
+fn best_cyclic_purity<'a>(
+    seq: &[u8],
+    motif_table: &'a CatalogMotifTable,
+) -> Option<(&'a [u8], f64)> {
+    let denom = usize_to_f64(seq.len());
+    let feasible = feasible_periods(seq);
+    let mut counts: Option<ResidueCounts> = None;
+    let mut best: Option<(&'a [u8], f64)> = None;
     for (canon, fwd, rev) in &motif_table.cyclic_motifs {
+        if !feasible.get(fwd.len()).copied().unwrap_or(true) {
+            continue;
+        }
+        let counts = counts.get_or_insert_with(|| ResidueCounts::new(seq));
         if counts
             .hit_bound(fwd.len())
             .is_some_and(|ub| usize_to_f64(ub) / denom < ANCHOR_IRR_MIN_PURITY)
@@ -40,19 +71,37 @@ pub fn best_catalog_motif_purity<'a>(
             best = Some((canon.as_slice(), pur));
         }
     }
-    // Union coverage bounds every entry's coverage, so one walk rejects all entries exactly.
-    if best.is_none_or(|(_, b)| b < PURE_IRR_MIN_PURITY)
-        && (motif_table.vntr_entries.len() < 2
-            || vntr_12mer_coverage(seq, &motif_table.vntr_union) >= ANCHOR_IRR_MIN_PURITY)
-    {
-        for entry in &motif_table.vntr_entries {
-            let cov = vntr_12mer_coverage(seq, &entry.kmers12);
-            if cov >= ANCHOR_IRR_MIN_PURITY && best.is_none_or(|(_, b)| cov > b) {
-                best = Some((entry.canon_motif.as_slice(), cov));
-            }
-        }
-    }
     best
+}
+
+/// `ok[p]` (`1 <= p <= 12`): whether some period-`p` motif may reach [`ANCHOR_IRR_MIN_PURITY`].
+///
+/// Proof. Let a period-`p` motif `M` (either strand, any phase `f`) hit `seq` (length `n`) at
+/// the `h` positions `H`. For every `i < n - p` with `i` and `i + p` both in `H`,
+/// `seq[i] = M[(i + f) mod p] = seq[i + p]` (exact bytes, as [`ResidueCounts::cyclic_hits`]
+/// compares), so `i` counts in `lag(p) = #{i < n - p : seq[i] == seq[i + p]}`. At most `n - h`
+/// of the `n - p` pairs have `i` outside `H` and at most `n - h` have `i + p` outside `H`, so
+/// `lag(p) >= 2h - n - p`, i.e. `h <= (lag(p) + n + p) / 2` (floored: `h` is an integer).
+/// Float division by `n` is monotone, so when that bound's purity is `< 0.80` so is every
+/// period-`p` motif's, and skipping them changes no result `>= 0.80`.
+fn feasible_periods(seq: &[u8]) -> [bool; VNTR_KMER_LEN + 1] {
+    let n = seq.len();
+    let denom = usize_to_f64(n);
+    let mut ok = [true; VNTR_KMER_LEN + 1];
+    for (p, slot) in ok.iter_mut().enumerate().skip(1) {
+        let tail = seq.get(p..).unwrap_or_default();
+        let lag = seq.iter().zip(tail).filter(|(a, b)| a == b).count();
+        *slot = usize_to_f64((lag + n + p) >> 1) / denom >= ANCHOR_IRR_MIN_PURITY;
+    }
+    ok
+}
+
+/// Membership in a `kmer12_bitset` (an empty set holds nothing).
+fn has_kmer(bits: &[u64], k: u32) -> bool {
+    usize::try_from(k >> 6)
+        .ok()
+        .and_then(|i| bits.get(i))
+        .is_some_and(|w| (w >> (k & 63)) & 1 == 1)
 }
 
 /// Best purity of an `IRR`-eligible read: primary, paired, not `QC`-fail, not duplex-negative.
@@ -171,30 +220,48 @@ fn cyclic_hits_scan(seq: &[u8], motif: &[u8]) -> usize {
         .unwrap_or(0)
 }
 
-fn vntr_12mer_coverage(seq: &[u8], kmers12: &[u32]) -> f64 {
-    if seq.len() < VNTR_KMER_LEN || kmers12.is_empty() {
-        return 0.0;
-    }
-    let mut covered_until = 0_usize;
-    let mut covered_bases = 0_usize;
-    for_each_canonical_kmer(seq, VNTR_KMER_LEN, |start, kmer, _| {
-        if let Ok(k32) = u32::try_from(kmer)
-            && kmers12.binary_search(&k32).is_ok()
-        {
-            let end = start + VNTR_KMER_LEN;
-            covered_bases += end - start.max(covered_until);
-            covered_until = end;
+/// Fraction of `seq` covered by canonical 12-mers in `contains` (enumerated exactly as
+/// `for_each_canonical_kmer` does). Once even full coverage of the rest cannot reach
+/// [`ANCHOR_IRR_MIN_PURITY`], returns that bound early: it is `< 0.80`, and callers only test
+/// `>= 0.80`.
+fn vntr_12mer_coverage(seq: &[u8], contains: impl Fn(u32) -> bool) -> f64 {
+    const MASK: u32 = (1 << (2 * VNTR_KMER_LEN)) - 1;
+    let n = seq.len();
+    let denom = usize_to_f64(n.max(1));
+    let (mut fwd, mut rev, mut run) = (0_u32, 0_u32, 0_usize);
+    let (mut covered_until, mut covered_bases) = (0_usize, 0_usize);
+    for (idx, &b) in seq.iter().enumerate() {
+        // No register reset on a gap: `run` restarts, and 12 fresh bases overwrite both.
+        let Some(code) = base_to_2bit(b).map(u32::from) else {
+            run = 0;
+            continue;
+        };
+        fwd = ((fwd << 2) | code) & MASK;
+        rev = (rev >> 2) | ((code ^ 0b11) << (2 * (VNTR_KMER_LEN - 1)));
+        run += 1;
+        if run >= VNTR_KMER_LEN && contains(fwd.min(rev)) {
+            covered_bases += idx + 1 - (idx + 1 - VNTR_KMER_LEN).max(covered_until);
+            covered_until = idx + 1;
         }
-    });
-    usize_to_f64(covered_bases) / usize_to_f64(seq.len())
+        if idx & 15 == 15 {
+            // Later 12-mers start at `>= idx + 2 - 12`: at most `n` minus that many new bases.
+            let floor = covered_until.max((idx + 2).saturating_sub(VNTR_KMER_LEN));
+            let bound = usize_to_f64(covered_bases + n - floor) / denom;
+            if bound < ANCHOR_IRR_MIN_PURITY {
+                return bound;
+            }
+        }
+    }
+    usize_to_f64(covered_bases) / denom
 }
 
 #[cfg(test)]
 mod tests {
     use tralala_core::rng::RngStream;
-    use tralala_core::seq::{canonical_motif, revcomp_bytes};
+    use tralala_core::seq::{canonical_motif, for_each_canonical_kmer, revcomp_bytes};
 
     use super::*;
+    use crate::harvest::sink::kmer12_bitset;
 
     /// Pre-`ResidueCounts` reference kernels (`14a97f6`), kept verbatim for equivalence tests.
     fn period_hit_bounds(seq: &[u8]) -> [usize; VNTR_KMER_LEN + 1] {
@@ -294,12 +361,25 @@ mod tests {
             let fast = best_catalog_motif_purity(&seq, &table).map(|(c, p)| (c.to_vec(), p));
             let slow = reference_best(&seq, &table);
             passing += usize::from(slow.as_ref().is_some_and(|s| s.1 >= ANCHOR_IRR_MIN_PURITY));
+            assert_exact_at_or_above_anchor(fast, slow);
+        }
+        assert!(passing > 300 && passing < 2_700, "{passing}");
+    }
+
+    /// Bit-identical when the reference reaches `0.80`; otherwise the fast result stays below.
+    fn assert_exact_at_or_above_anchor(fast: Option<(Vec<u8>, f64)>, slow: Option<(Vec<u8>, f64)>) {
+        if slow.as_ref().is_some_and(|s| s.1 >= ANCHOR_IRR_MIN_PURITY) {
             assert_eq!(
                 fast.map(|(c, p)| (c, p.to_bits())),
                 slow.map(|(c, p)| (c, p.to_bits()))
             );
+        } else {
+            assert!(
+                fast.as_ref()
+                    .is_none_or(|(_, p)| *p < ANCHOR_IRR_MIN_PURITY),
+                "{fast:?} {slow:?}"
+            );
         }
-        assert!(passing > 300 && passing < 2_700, "{passing}");
     }
 
     fn unfiltered_best(seq: &[u8], table: &CatalogMotifTable) -> Option<(Vec<u8>, f64)> {
@@ -368,22 +448,85 @@ mod tests {
         }
     }
 
+    /// `b574e93` `vntr_12mer_coverage`, kept verbatim for equivalence tests.
+    fn old_coverage(seq: &[u8], kmers12: &[u32]) -> f64 {
+        if seq.len() < VNTR_KMER_LEN || kmers12.is_empty() {
+            return 0.0;
+        }
+        let mut covered_until = 0_usize;
+        let mut covered_bases = 0_usize;
+        for_each_canonical_kmer(seq, VNTR_KMER_LEN, |start, kmer, _| {
+            if let Ok(k32) = u32::try_from(kmer)
+                && kmers12.binary_search(&k32).is_ok()
+            {
+                let end = start + VNTR_KMER_LEN;
+                covered_bases += end - start.max(covered_until);
+                covered_until = end;
+            }
+        });
+        usize_to_f64(covered_bases) / usize_to_f64(seq.len())
+    }
+
+    /// `b574e93` `best_catalog_motif_purity` (sorted-`Vec` union), kept verbatim.
+    fn old_best(seq: &[u8], table: &CatalogMotifTable, union: &[u32]) -> Option<(Vec<u8>, f64)> {
+        if seq.len() < 24 {
+            return None;
+        }
+        let denom = usize_to_f64(seq.len());
+        let mut best: Option<(&[u8], f64)> = None;
+        let counts = ResidueCounts::new(seq);
+        for (canon, fwd, rev) in &table.cyclic_motifs {
+            if counts
+                .hit_bound(fwd.len())
+                .is_some_and(|ub| usize_to_f64(ub) / denom < ANCHOR_IRR_MIN_PURITY)
+            {
+                continue;
+            }
+            let hits = counts
+                .cyclic_hits(seq, fwd)
+                .max(counts.cyclic_hits(seq, rev));
+            let pur = usize_to_f64(hits) / denom;
+            if best.is_none_or(|(_, b)| pur > b) {
+                best = Some((canon.as_slice(), pur));
+            }
+        }
+        if best.is_none_or(|(_, b)| b < PURE_IRR_MIN_PURITY)
+            && (table.vntr_entries.len() < 2 || old_coverage(seq, union) >= ANCHOR_IRR_MIN_PURITY)
+        {
+            for entry in &table.vntr_entries {
+                let cov = old_coverage(seq, &entry.kmers12);
+                if cov >= ANCHOR_IRR_MIN_PURITY && best.is_none_or(|(_, b)| cov > b) {
+                    best = Some((entry.canon_motif.as_slice(), cov));
+                }
+            }
+        }
+        best.map(|(c, p)| (c.to_vec(), p))
+    }
+
+    fn table_with(cyclic: &[Vec<u8>], units: &[Vec<u8>]) -> (CatalogMotifTable, Vec<u32>) {
+        let vntr_entries: Vec<_> = units.iter().map(|u| vntr_entry(u)).collect();
+        let mut union: Vec<u32> = vntr_entries
+            .iter()
+            .flat_map(|e| e.kmers12.clone())
+            .collect();
+        union.sort_unstable();
+        union.dedup();
+        let table = CatalogMotifTable {
+            cyclic_motifs: cyclic
+                .iter()
+                .map(|m| (canonical_motif(m), m.clone(), revcomp_bytes(m)))
+                .collect(),
+            vntr_union: kmer12_bitset(union.iter().copied()),
+            vntr_entries,
+        };
+        (table, union)
+    }
+
     #[test]
     fn vntr_union_gate_is_exact_across_multiple_entries() {
         let mut rng = RngStream::new(11, "PURITY_VNTR_UNION");
         let units: Vec<Vec<u8>> = (0..5).map(|i| random_bases(&mut rng, 30 + 7 * i)).collect();
-        let vntr_entries: Vec<_> = units.iter().map(|u| vntr_entry(u)).collect();
-        let mut vntr_union: Vec<u32> = vntr_entries
-            .iter()
-            .flat_map(|e| e.kmers12.clone())
-            .collect();
-        vntr_union.sort_unstable();
-        vntr_union.dedup();
-        let table = CatalogMotifTable {
-            cyclic_motifs: Vec::new(),
-            vntr_entries,
-            vntr_union,
-        };
+        let (table, union) = table_with(&[], &units);
         let mut gated_hits = 0_usize;
         for trial in 0..600_usize {
             let (a, b) = (&units[trial % 5], &units[trial % 7 % 5]);
@@ -396,16 +539,46 @@ mod tests {
                 seq[i] = b"ACGT"[usize::try_from(rng.below(4)).unwrap_or(0)];
             }
             let fast = best_catalog_motif_purity(&seq, &table).map(|(c, p)| (c.to_vec(), p));
-            let mut slow: Option<(Vec<u8>, f64)> = None;
-            for e in &table.vntr_entries {
-                let cov = vntr_12mer_coverage(&seq, &e.kmers12);
-                if cov >= ANCHOR_IRR_MIN_PURITY && slow.as_ref().is_none_or(|(_, b)| cov > *b) {
-                    slow = Some((e.canon_motif.clone(), cov));
-                }
-            }
+            let slow = old_best(&seq, &table, &union);
             gated_hits += usize::from(slow.is_some());
             assert_eq!(fast, slow);
         }
         assert!(gated_hits > 50 && gated_hits < 550, "{gated_hits}");
+    }
+
+    /// A read of `unit` repeats (random phase) with `n - ceil(q * n)` random positions replaced by
+    /// a byte from `ACGTNacgt`, so its purity lands near `q`.
+    fn near_purity_read(rng: &mut RngStream, unit: &[u8], n: usize, q_pct: usize) -> Vec<u8> {
+        let phase = usize::try_from(rng.below(u64::try_from(unit.len()).unwrap_or(1))).unwrap_or(0);
+        let mut seq: Vec<u8> = unit.iter().cycle().skip(phase).take(n).copied().collect();
+        for _ in 0..n - (q_pct * n).div_ceil(100) {
+            let i = usize::try_from(rng.below(u64::try_from(n).unwrap_or(1))).unwrap_or(0);
+            seq[i] = b"ACGTNacgt"[usize::try_from(rng.below(9)).unwrap_or(0)];
+        }
+        seq
+    }
+
+    #[test]
+    fn lag_prefilter_and_bitset_match_old_kernel_near_threshold() {
+        let mut rng = RngStream::new(23, "PURITY_LAG_PREFILTER");
+        let cyclic: Vec<Vec<u8>> = (1..=12).map(|m| random_bases(&mut rng, m)).collect();
+        let units = [random_bases(&mut rng, 30), random_bases(&mut rng, 41)];
+        let (table, union) = table_with(&cyclic, &units);
+        let (mut above, mut below) = (0_usize, 0_usize);
+        for trial in 0..12_000_usize {
+            let n = [24, 37, 100, 150, 151, 250][trial % 6];
+            let q_pct = 78 + trial % 8;
+            let seq = match trial % 7 {
+                5 => near_purity_read(&mut rng, &units[trial % 2], n, q_pct),
+                6 => near_purity_read(&mut rng, &revcomp_bytes(&units[trial % 2]), n, q_pct),
+                _ => near_purity_read(&mut rng, &cyclic[trial % 12], n, q_pct),
+            };
+            let fast = best_catalog_motif_purity(&seq, &table).map(|(c, p)| (c.to_vec(), p));
+            let slow = old_best(&seq, &table, &union);
+            let hit = slow.as_ref().is_some_and(|s| s.1 >= ANCHOR_IRR_MIN_PURITY);
+            (above, below) = (above + usize::from(hit), below + usize::from(!hit));
+            assert_exact_at_or_above_anchor(fast, slow);
+        }
+        assert!(above > 2_000 && below > 2_000, "{above} {below}");
     }
 }

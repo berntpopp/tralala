@@ -12,6 +12,8 @@ use tralala_core::seq::{canonical_motif, for_each_canonical_kmer, revcomp_bytes}
 use crate::bam::BamRecord;
 use crate::error::IoError;
 use crate::harvest::bam_convert::bam_record_to_raw;
+use crate::harvest::source::IndexedAlignments;
+use rayon::prelude::*;
 
 const SINK_WINDOW_PAD_BP: u64 = 1_000;
 const COALESCE_GAP_BP: u64 = 2_048;
@@ -41,8 +43,8 @@ pub struct CatalogMotifTable {
     pub cyclic_motifs: Vec<(Vec<u8>, Vec<u8>, Vec<u8>)>,
     /// Multi-unit or `> 12 bp` `VNTR` 12-mer base-coverage entries.
     pub vntr_entries: Vec<VntrKmerEntry>,
-    /// Sorted deduplicated union of every `vntr_entries[].kmers12` (exact coverage upper bound).
-    pub vntr_union: Vec<u32>,
+    /// Direct-address 12-mer bitset (`kmer12_bitset`) of every `vntr_entries[].kmers12`.
+    pub vntr_union: Vec<u64>,
 }
 
 impl CatalogMotifTable {
@@ -220,17 +222,26 @@ pub fn compile_catalog_motif_table(loci: &[LocusSpec]) -> CatalogMotifTable {
             }
         })
         .collect::<Vec<_>>();
-    let mut vntr_union: Vec<u32> = vntr_entries
-        .iter()
-        .flat_map(|e| e.kmers12.iter().copied())
-        .collect();
-    vntr_union.sort_unstable();
-    vntr_union.dedup();
+    let vntr_union = kmer12_bitset(vntr_entries.iter().flat_map(|e| e.kmers12.iter().copied()));
     CatalogMotifTable {
         cyclic_motifs,
         vntr_entries,
         vntr_union,
     }
+}
+
+/// Direct-address bitset over all `4^12` canonical 12-mers (`2 MiB`); empty when `kmers` is.
+pub(crate) fn kmer12_bitset(kmers: impl IntoIterator<Item = u32>) -> Vec<u64> {
+    let mut bits = Vec::new();
+    for k in kmers {
+        if bits.is_empty() {
+            bits = vec![0_u64; 1 << (2 * VNTR_KMER_LEN - 6)];
+        }
+        if let Some(w) = usize::try_from(k >> 6).ok().and_then(|i| bits.get_mut(i)) {
+            *w |= 1 << (k & 63);
+        }
+    }
+    bits
 }
 
 #[derive(Debug, Clone)]
@@ -526,13 +537,75 @@ impl SinkSweepState<'_> {
     }
 }
 
-/// Executes dynamic mate-guided sink chasing and `EOF` unplaced `IRR` sweep on an indexed `BAM`.
-pub(crate) fn rescue_mates_and_harvest_sinks(
-    reader: &mut impl crate::harvest::source::IndexedAlignments,
+type SinkJob = (usize, Vec<(u64, u64)>);
+
+/// Consecutive runs of `jobs` whose summed merged-interval span stays within `budget_bp`
+/// (a contig over budget gets a window to itself).
+fn budget_windows(jobs: &[SinkJob], budget_bp: u64) -> Vec<&[SinkJob]> {
+    let mut windows = Vec::new();
+    let (mut start, mut span) = (0_usize, 0_u64);
+    for (i, (_, merged)) in jobs.iter().enumerate() {
+        let len: u64 = merged.iter().map(|&(s, e)| e.saturating_sub(s)).sum();
+        if i > start && span.saturating_add(len) > budget_bp {
+            windows.extend(jobs.get(start..i));
+            (start, span) = (i, 0);
+        }
+        span = span.saturating_add(len);
+    }
+    windows.extend(jobs.get(start..).filter(|w| !w.is_empty()));
+    windows
+}
+
+/// Fetches each sink contig's records with up to one reader per `rayon` worker (`reader` plus
+/// at most `max_readers - 1` from `open_sibling`; one that fails to open just means fewer),
+/// in windows of at most `window_bp` merged span, and ingests them strictly in contig order:
+/// output equals the serial sweep, and each window's records are freed as they are ingested.
+fn sweep_sink_contigs<R: IndexedAlignments + Send>(
+    (reader, open_sibling, max_readers): (&mut R, &(impl Fn() -> Result<R, IoError> + Sync), usize),
+    window_bp: u64,
+    plan: &RescuePlan,
+    state: &mut SinkSweepState<'_>,
+    locus_reads: &mut [Vec<RawReadRecord>],
+) -> Result<(), IoError> {
+    let jobs: Vec<SinkJob> = plan
+        .sink_intervals
+        .iter()
+        .map(|(&id, ivs)| (id, coalesce_genomic_intervals(ivs, COALESCE_GAP_BP)))
+        .filter(|(_, merged)| !merged.is_empty())
+        .collect();
+    let windows = budget_windows(&jobs, window_bp);
+    let widest = windows.iter().map(|w| w.len()).max().unwrap_or(0);
+    let wanted = rayon::current_num_threads().min(max_readers).min(widest);
+    let mut siblings: Vec<R> = (1..wanted).map_while(|_| open_sibling().ok()).collect();
+    let mut pool: Vec<&mut R> = std::iter::once(reader).chain(&mut siblings).collect();
+    for window in windows {
+        let shard = window.len().div_ceil(pool.len());
+        let fetched = pool
+            .par_iter_mut()
+            .zip(window.par_chunks(shard))
+            .map(|(r, part)| {
+                part.iter()
+                    .map(|(id, merged)| r.fetch_intervals_by_id(*id, merged))
+                    .collect::<Result<Vec<_>, IoError>>()
+            })
+            .collect::<Result<Vec<_>, IoError>>()?;
+        for records in fetched.into_iter().flatten() {
+            state.ingest_batch(&records, plan, locus_reads);
+        }
+    }
+    Ok(())
+}
+
+/// Executes dynamic mate-guided sink chasing and `EOF` unplaced `IRR` sweep on an indexed `BAM`;
+/// `open_sibling` opens another reader of the same file (at most `max_readers` in all) for the
+/// concurrent sink fetch, which holds at most `window_bp` of merged sink span at once.
+pub(crate) fn rescue_mates_and_harvest_sinks<R: IndexedAlignments + Send>(
+    readers: (&mut R, &(impl Fn() -> Result<R, IoError> + Sync), usize),
     loci: &[LocusSpec],
     locus_reads: &mut [Vec<RawReadRecord>],
-    (sinks, max_rescue_windows): (&[SinkTract], usize),
+    (sinks, max_rescue_windows, window_bp): (&[SinkTract], usize, u64),
 ) -> Result<GlobalIrrPool, IoError> {
+    let (reader, open_sibling, max_readers) = readers;
     let num_refs = reader.header().contigs().len();
     let mut plan = build_rescue_plan(loci, locus_reads, (num_refs, max_rescue_windows));
     let motif_table = compile_catalog_motif_table(loci);
@@ -545,14 +618,13 @@ pub(crate) fn rescue_mates_and_harvest_sinks(
         recovered_plain_mates: 0,
     };
 
-    for (ref_id, ivs) in &plan.sink_intervals {
-        let merged = coalesce_genomic_intervals(ivs, COALESCE_GAP_BP);
-        if merged.is_empty() {
-            continue;
-        }
-        let records = reader.fetch_intervals_by_id(*ref_id, &merged)?;
-        state.ingest_batch(&records, &plan, locus_reads);
-    }
+    sweep_sink_contigs(
+        (&mut *reader, open_sibling, max_readers),
+        window_bp,
+        &plan,
+        &mut state,
+        locus_reads,
+    )?;
 
     // Unconditional: aligners leave pure in-repeat pairs unmapped with no anchor pointing at them.
     if !motif_table.is_empty() {
