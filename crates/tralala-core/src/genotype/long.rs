@@ -557,21 +557,45 @@ fn thin_long_reads(reads: &[RawReadRecord], cap: usize) -> Option<(Vec<RawReadRe
     Some((thinned, usize_to_f64(kept.len()) / usize_to_f64(total)))
 }
 
-/// Runs the long-read genotyper across `ploidy` in `0..=3` (`Opus I4`), thinning loci deeper than
-/// `job.max_long_reads` templates with depth-scaled `flank_depth` (`TRGT --max-depth` analogue).
+/// Drops repeats of one alignment record (same `qname`, flag and start; e.g. a BAM cut with
+/// overlapping regions writes a read once per region) so one molecule is one read. Returns
+/// `None` when every record is distinct, else `(reads, kept / total)`.
+fn distinct_long_records(reads: &[RawReadRecord]) -> Option<(Vec<RawReadRecord>, f64)> {
+    let mut seen = BTreeSet::new();
+    let kept: Vec<RawReadRecord> = reads
+        .iter()
+        .filter(|r| seen.insert((r.qname.as_slice(), r.flag, r.pos0)))
+        .cloned()
+        .collect();
+    let ratio = usize_to_f64(kept.len()) / usize_to_f64(reads.len().max(1));
+    (kept.len() < reads.len()).then_some((kept, ratio))
+}
+
+/// The call on [`distinct_long_records`], else on loci deeper than `job.max_long_reads`
+/// templates thinned, with depth-scaled `flank_depth` (`TRGT --max-depth` analogue); `None` when
+/// the reads need neither.
+fn genotype_reduced_long_reads(job: &LocusJob<'_>, profile: &SampleProfile) -> Option<LocusCall> {
+    let (reads, ratio, cap) = distinct_long_records(job.reads)
+        .map(|(r, x)| (r, x, job.max_long_reads))
+        .or_else(|| thin_long_reads(job.reads, job.max_long_reads).map(|(r, x)| (r, x, 0)))?;
+    let thin_job = LocusJob {
+        reads: &reads,
+        max_long_reads: cap,
+        ..*job
+    };
+    let mut thin_prof = profile.clone();
+    thin_prof.flank_depth = (thin_prof.flank_depth * ratio).max(1.0);
+    Some(genotype_long_locus(&thin_job, &thin_prof))
+}
+
+/// Runs the long-read genotyper across `ploidy` in `0..=3` (`Opus I4`) on distinct, depth-capped
+/// reads ([`genotype_reduced_long_reads`]).
 pub(crate) fn genotype_long_locus(job: &LocusJob<'_>, profile: &SampleProfile) -> LocusCall {
     if job.ploidy == 0 {
         return job.empty_call();
     }
-    if let Some((reads, ratio)) = thin_long_reads(job.reads, job.max_long_reads) {
-        let thin_job = LocusJob {
-            reads: &reads,
-            max_long_reads: 0,
-            ..*job
-        };
-        let mut thin_prof = profile.clone();
-        thin_prof.flank_depth = (thin_prof.flank_depth * ratio).max(1.0);
-        return genotype_long_locus(&thin_job, &thin_prof);
+    if let Some(call) = genotype_reduced_long_reads(job, profile) {
+        return call;
     }
     let mut scratch = DecompScratch::new();
     let (mut spanning, censored) = extract_long_observations(job, profile, &mut scratch);
