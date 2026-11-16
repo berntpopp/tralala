@@ -127,9 +127,9 @@ fn point_frag_rates(
         frag_rates.push(rate * f * bp_fit(e));
     }
     for s in &frags.spanning_pairs {
-        let far = spanning_far_weight(s, (len_bp, branch.unit_bp), branch, p);
-        let rate = spanning_point_rate(s, len_bp, branch.unit_bp, profile, l_ref_i);
-        frag_rates.push(rate * far);
+        let far = spanning_far_weight(s, len_bp, branch, p);
+        let geom = (len_bp, branch.unit_bp, far);
+        frag_rates.push(spanning_point_rate(s, geom, profile, l_ref_i));
     }
     for f in &frags.flanking_partials {
         let k = seg.map_or(1.0, |s| {

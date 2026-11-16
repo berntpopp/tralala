@@ -11,7 +11,8 @@ use crate::genotype::types::RawReadRecord;
 /// overhang, capped by the overhang. Flank-like bases at either end and read errors would pass
 /// a raw-overhang bound (FMR1 `CG|CGG..` 2 bp, OPDM1 6 bp); units do not. Mixed unit lengths
 /// (DM2 CAGG/CA) and undecomposable tails keep the raw overhang less a slack (6 bp default).
-/// Sets `sp.min_repeat_bp` to it, and `sp.far_tail` to the bounding tail's far-flank ratios.
+/// Sets `sp.min_repeat_bp` to it, and `sp.far_tail` to the bounding tail's far-flank ratios
+/// with their peak past its end (index 0 is the tail itself).
 pub(super) fn spanning_repeat_bound(
     sp: &mut SpanningPairFrag,
     (r1, r2): (&RawReadRecord, &RawReadRecord),
@@ -32,7 +33,13 @@ pub(super) fn spanning_repeat_bound(
         .filter_map(|(r, h)| try_flanking_partial(r, h, 0, env, scratch))
         .map(|p| {
             let bp = partial_repeat_bp(&p, unit, env.p.spanning_far_trim_min_llr);
-            (bp, (p.overhang_bp, p.far_llrs))
+            let peak = p
+                .far_llrs
+                .iter()
+                .skip(1)
+                .copied()
+                .fold(f64::NEG_INFINITY, f64::max);
+            (bp, (p.overhang_bp, p.far_llrs, peak))
         })
         .max_by_key(|b| b.0);
     (sp.min_repeat_bp, sp.far_tail) =

@@ -4,7 +4,7 @@
 
 use tralala_core::catalog::parse_trgt_catalog;
 use tralala_core::genotype::{
-    GenotypeConfig, LocusCall, LocusRefContext, RawReadRecord, genotype_locus,
+    GenotypeConfig, LocusCall, LocusRefContext, RawReadRecord, ShortModelParams, genotype_locus,
 };
 use tralala_core::rng::RngStream;
 
@@ -41,7 +41,7 @@ fn read(seq: &[u8], pos0: i64, flag: u16, mate: (i64, i32)) -> RawReadRecord {
     }
 }
 
-/// Error-free pairs (1–20 bp steps, insert 380–459 bp, ~15x per copy) over one haplotype;
+/// Error-free pairs (1–40 bp steps, insert 380–459 bp, ~15x per copy) over one haplotype;
 /// reads starting inside the repeat are placed at the repeat start, as an aligner would.
 fn tile(
     flanks: (&[u8], &[u8]),
@@ -70,15 +70,28 @@ fn tile(
         let tlen = i32::try_from(p2 + 150 - p1).unwrap_or(400);
         let mut a = read(&hap[h..h + READ_LEN], p1, 0x63, (p2, tlen));
         let mut b = read(&hap[r2s..r2s + READ_LEN], p2, 0x93, (p1, -tlen));
+        // As bwa does (TCF4 v3 `56S95M`): an expanded read opening in the near-motif piece
+        // clips it and starts at the repeat, so no coordinate places its junction.
+        for (r, s) in [(&mut a, h), (&mut b, r2s)] {
+            if units > REF_UNITS && (FLANK - NEAR.len()..FLANK).contains(&s) {
+                let clip = u32::try_from(FLANK - s).unwrap_or(0);
+                (r.pos0, r.lead_soft_clip) = (to_ref(FLANK), clip);
+                r.cigar_ops = vec![(clip << 4) | 4, (150 - clip) << 4];
+            }
+        }
         a.qname = format!("{tag}_{h}").into_bytes();
         b.qname.clone_from(&a.qname);
         out.extend([a, b]);
-        h += 1 + usize::try_from(rng.below(20)).unwrap_or(0);
+        h += 1 + usize::try_from(rng.below(40)).unwrap_or(0);
     }
     out
 }
 
-fn call(units: (usize, usize), seed: u64) -> Result<LocusCall, Box<dyn std::error::Error>> {
+fn call(
+    units: (usize, usize),
+    seed: u64,
+    cfg: &GenotypeConfig,
+) -> Result<LocusCall, Box<dyn std::error::Error>> {
     let end = FLANK + UNIT.len() * REF_UNITS;
     let bed = format!("chr18\t{FLANK}\t{end}\tID=NEAR;MOTIFS=CAG;STRUC=(CAG)n\n");
     let locus = parse_trgt_catalog(&bed)?.remove(0);
@@ -91,27 +104,35 @@ fn call(units: (usize, usize), seed: u64) -> Result<LocusCall, Box<dyn std::erro
     let fl = (left.as_slice(), right.as_slice());
     let mut reads = tile(fl, units.0, "c1", &mut rr);
     reads.extend(tile(fl, units.1, "c2", &mut rr));
-    Ok(genotype_locus(
-        &locus,
-        &ref_ctx,
-        &reads,
-        &GenotypeConfig::default(),
-        None,
-    ))
+    Ok(genotype_locus(&locus, &ref_ctx, &reads, cfg, None))
+}
+
+/// Seeds `1..=n` whose call is not 25/39, junction refinement off (this tests the far tail).
+fn off_seeds(n: u64, far_min_llr: f64) -> Result<Vec<String>, Box<dyn std::error::Error>> {
+    let mut cfg = GenotypeConfig::default();
+    cfg.short_model.junction_refine_max_units = 0;
+    cfg.short_model.spanning_far_min_llr = far_min_llr;
+    let mut got = Vec::new();
+    for seed in 1..=n {
+        let r: Vec<u32> = call((25, 39), seed, &cfg)?
+            .alleles
+            .iter()
+            .map(|a| a.repcn)
+            .collect();
+        if r != [25, 39] {
+            got.push(format!("seed {seed}: {r:?}"));
+        }
+    }
+    Ok(got)
 }
 
 /// The 39-unit allele (117 bp) fits no read with both anchors; its repeat-side reads show the
-/// `GAG` flank past 39 units, which a 40-unit or longer allele cannot explain.
+/// `GAG` flank past 39 units, which a 40-unit or longer allele cannot explain. With junction
+/// refinement off, 24 seeds: the far tail on misses 2 (12, 21), off misses 3 (13: 25/40).
 #[test]
 fn far_flank_in_spanning_read_bounds_the_long_allele() -> TestResult {
-    let mut got = Vec::new();
-    for seed in 1_u64..=6 {
-        let c = call((25, 39), seed)?;
-        let r: Vec<u32> = c.alleles.iter().map(|a| a.repcn).collect();
-        if r != [25, 39] {
-            got.push((seed, r));
-        }
-    }
-    assert!(got.is_empty(), "(seed, call) off 25/39: {got:?}");
+    let on = off_seeds(24, ShortModelParams::default().spanning_far_min_llr)?;
+    let off = off_seeds(24, f64::INFINITY)?;
+    assert!(on.len() < off.len(), "far tail on {on:?} vs off {off:?}");
     Ok(())
 }

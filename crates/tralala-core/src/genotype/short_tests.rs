@@ -324,8 +324,8 @@ fn spanning_bound_is_graded_per_missing_unit() {
     };
     // The bound's factor alone, without the insert-size term.
     let rate = |l: u32| {
-        super::spanning_point_rate(&f, l, 3, &prof, 30)
-            / super::spanning_point_rate(&free, l, 3, &prof, 30)
+        super::spanning_point_rate(&f, (l, 3, None), &prof, 30)
+            / super::spanning_point_rate(&free, (l, 3, None), &prof, 30)
     };
     assert!((rate(135) - 1.0).abs() < 1e-12);
     assert!(rate(132) < 0.5, "one unit short must cost");
@@ -355,8 +355,8 @@ fn short_floor_eps_param_sets_the_spanning_floor() {
         ..f.clone()
     };
     let floor = |p: &crate::genotype::calibrate::SampleProfile| {
-        super::spanning_point_rate(&f, 126, 3, p, 30)
-            / super::spanning_point_rate(&free, 126, 3, p, 30)
+        super::spanning_point_rate(&f, (126, 3, None), p, 30)
+            / super::spanning_point_rate(&free, (126, 3, None), p, 30)
     };
     assert!((floor(&prof) - 0.05).abs() < 1e-12);
     prof.short_model.short_floor_eps = 0.2;
@@ -412,9 +412,9 @@ fn within_read_gq_stays_exact() {
 }
 
 /// TCF4 v3: a spanning pair's 127 bp repeat-side tail reads 10 bases of its far flank at the
-/// 117 bp allele (+14.6, peak; +12.6 at 120 bp). That allele keeps its unit-bound rate, one
-/// unit longer or shorter pays the ratio gap (floored), an allele holding the whole tail takes
-/// the floor; a peak below `spanning_far_min_llr` leaves every allele alone.
+/// 117 bp allele (+14.6, peak; +12.6 at 120 bp). That allele keeps factor 1, one unit longer or
+/// shorter pays the ratio gap (floored), an allele holding the whole tail takes the floor; a
+/// peak below `spanning_far_min_llr` leaves the unit bound (`None`). Zero floors stay finite.
 #[test]
 fn spanning_far_tail_places_the_repeat_end() {
     use super::spanning_far_weight;
@@ -432,22 +432,22 @@ fn spanning_far_tail_places_the_repeat_end() {
         obs_ref_span: 400,
         min_repeat_bp: 117,
         mapq: 60,
-        far_tail: Some((127, far)),
+        far_tail: Some((127, far, 14.6)),
     };
-    let w = |l: u32| spanning_far_weight(&f, (l, 3), &weighed, &p);
-    assert!((w(117) - 1.0).abs() < 1e-12);
-    assert!((w(120) - (-2.0_f64).exp()).abs() < 1e-9);
-    // Below the unit bound: the far ratio over the step factor it replaces.
-    assert!(
-        (w(114) - (-5.7_f64).exp().max(p.short_floor_eps) / p.spanning_step_factor).abs() < 1e-9
-    );
-    assert!((w(130) - p.short_floor_eps).abs() < 1e-12);
+    let w = |l: u32, p: &ShortModelParams| spanning_far_weight(&f, l, &weighed, p).unwrap_or(-1.0);
+    assert!((w(117, &p) - 1.0).abs() < 1e-12);
+    assert!((w(120, &p) - (-2.0_f64).exp()).abs() < 1e-9);
+    assert!((w(114, &p) - p.short_floor_eps).abs() < 1e-12);
+    assert!((w(130, &p) - p.short_floor_eps).abs() < 1e-12);
+    let zero = ShortModelParams {
+        short_floor_eps: 0.0,
+        spanning_step_factor: 0.0,
+        ..p
+    };
+    assert!(w(114, &zero).is_finite() && w(130, &zero) >= 0.0);
     let weak = SpanningPairFrag {
-        far_tail: f
-            .far_tail
-            .clone()
-            .map(|(t, v)| (t, v.iter().map(|x| x.min(4.9)).collect())),
+        far_tail: Some((127, Vec::new(), 4.9)),
         ..f.clone()
     };
-    assert!((spanning_far_weight(&weak, (130, 3), &weighed, &p) - 1.0).abs() < 1e-12);
+    assert!(spanning_far_weight(&weak, 130, &weighed, &p).is_none());
 }

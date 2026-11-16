@@ -10,19 +10,22 @@ use super::{AnchorCtx, AnchorState, hamming_mismatches};
 /// Flank bases compared at a candidate junction (the boundary probe length).
 const WINDOW_BP: usize = 20;
 
-/// The left junction `le` moved back by up to `max_units` units to the latest junction where the
-/// `WINDOW_BP` read bases before it fit the flank exactly (cut at the read start) and the moved
-/// bases fit the read's own unit after `le` up to one error (FRDA read `A16|GAAGATGAA..`).
-/// Unchanged when its flank piece already matches; never below `min_k` flank bases. Only a
-/// near-exact fit moves it: junk read ends by a degenerate `GCN` unit fit both sides loosely
-/// (WS-2K HPE5 panel 15/15 -> 15/16 under a fewest-mismatches rule).
+/// The left junction `le` moved back by up to `max_units` units to the junction with the fewest
+/// errors (ties: the latest), counting the `WINDOW_BP` read bases before it against the flank
+/// (cut at the read start, at most one error) plus the moved bases against the read's own unit
+/// after `le` (at most one error; an error in that unit itself, FRDA v3 read 316 `A16|GATGAA..`,
+/// keeps the junction), and only below `le`'s own flank errors. The moved bases must fit the
+/// unit strictly better than the flank: a sample SNP in a poly-A flank leaves them one error
+/// off either way (review probe: `(GAA)20` called 21-22).
+/// Unchanged when `le`'s flank piece matches; never below `min_k` flank bases. Only near-exact
+/// fits move it: junk read ends by a degenerate `GCN` unit fit loosely (WS-2K HPE5 15/15).
 pub(super) fn refine_left_junction(
     seq: &[u8],
     le: usize,
     flank: &[u8],
     (unit, max_units, min_k): (usize, usize, usize),
 ) -> usize {
-    if unit == 0 || le + unit > seq.len() || le > seq.len() {
+    if unit == 0 || le + unit > seq.len() {
         return le;
     }
     let flank_mism = |j: usize| {
@@ -39,10 +42,19 @@ pub(super) fn refine_left_junction(
             .count()
     };
     let lo = le.saturating_sub(max_units * unit).max(min_k);
+    let fit = |j: usize| {
+        let moved_flank =
+            hamming_mismatches(&seq[j..le], &flank[flank.len().saturating_sub(le - j)..]);
+        let (rep, fl) = (rep_mism(j), flank_mism(j));
+        (fl <= 1 && rep <= 1 && rep < moved_flank).then_some(fl + rep)
+    };
     (lo..le)
         .rev()
-        .find(|&j| flank_mism(j) == 0 && rep_mism(j) <= 1)
-        .unwrap_or(le)
+        .fold((base, le), |best, j| match fit(j) {
+            Some(t) if t < best.0 => (t, j),
+            _ => best,
+        })
+        .1
 }
 
 /// [`refine_left_junction`] mirrored for the right junction `rs` (`flank`: the right flank).
@@ -52,6 +64,12 @@ pub(super) fn refine_right_junction(
     flank: &[u8],
     geom: (usize, usize, usize),
 ) -> usize {
+    let m = (seq.len().saturating_sub(rs))
+        .min(WINDOW_BP)
+        .min(flank.len());
+    if rs > seq.len() || hamming_mismatches(&seq[rs..rs + m], &flank[..m]) == 0 {
+        return rs;
+    }
     let rev: Vec<u8> = seq.iter().rev().copied().collect();
     let rev_flank: Vec<u8> = flank.iter().rev().copied().collect();
     let n = seq.len();
