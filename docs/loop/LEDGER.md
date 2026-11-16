@@ -421,3 +421,10 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
 - Local checks: check.sh full passes, runlr 9/10, fullexact 26/51, seed10 RUNX2 pack 6/6 and NOTCH2NLC 2/2 spot checks exact.
 - WS-LR-6 (4ef9811, DM2 amplicon off-target recruit; x1 168/5070 vs truth 5068): in review, separate long rung.
 - Ops: /tmp is a RAM tmpfs; scratch cargo targets filled it (EDQUOT). Cleared; builds go on disk from now on.
+
+## 2026-11-16 — R35 (r35-candidate 6c696fb) results
+- Held-out gate 1 PASS: .812 [.725-.887] = 65/80 on both arms, up one on R34 (class 2, GGC with GGA interruptions, fixed). Normal .840; marked .812/.850. Gate 2 PASS; gate 4 131/131. CCG and PRNP fixes kept.
+- seed10, 120-129 bin: reseq2 caller .817 -> .867, pack .833 -> .933; native caller .767 -> .817, pack .783 -> .917 (EH .97-.98). NOTCH2NLC 5-6 -> 9/10; RUNX2 pack -> 10/10 (the caller arm can't be fixed without segment structure).
+- Distance to truth vs R34 (closer/further): held-out caller 54/24, pack 68/24; seed10 9/4 and 22/4; sr 37/27 and 52/27. The prime3 caller arm alone is worse (6/9): FAM193B, GLS, THAP11, BCLAF3.
+- Long: 1188/1188 identical to R34; HG002 and PureTarget unchanged. HTT: no status flip anywhere (7 sr_cag_fc moves, 3 closer / 3 further / 1 same).
+- Blockers: NEW false expansion SCA51_THAP11 prime3_dup harsh 29/38 -> 29/45 (unaffected -> affected); unmarked 29/43. Also seed10 DM1 pack 19/36 at one seed. Slices requested (r35_slices). PRTS_ARX caller 12/19 predates WS-2I. sr_q6 changes: 37/42, the baseline for WS-2L.
