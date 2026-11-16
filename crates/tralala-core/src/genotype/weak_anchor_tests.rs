@@ -241,11 +241,11 @@ fn ends_are_weighed_next_to_their_own_motif_only() {
 fn partial_far_weight_is_one_inside_ratio_at_the_end_and_floored() {
     let far = [0.0, 2.0, -40.0];
     let floor = 0.05;
-    assert!((partial_far_weight(&far, (105, 105), floor) - 1.0).abs() < 1e-12);
-    assert!((partial_far_weight(&far, (105, 120), floor) - 1.0).abs() < 1e-12);
-    assert!((partial_far_weight(&far, (105, 104), floor) - 2.0_f64.exp()).abs() < 1e-9);
-    assert!((partial_far_weight(&far, (105, 103), floor) - floor).abs() < 1e-12);
-    assert!((partial_far_weight(&far, (105, 90), floor) - floor).abs() < 1e-12);
+    assert!((partial_far_weight(&far, (105, 105), (floor, 30.0)) - 1.0).abs() < 1e-12);
+    assert!((partial_far_weight(&far, (105, 120), (floor, 30.0)) - 1.0).abs() < 1e-12);
+    assert!((partial_far_weight(&far, (105, 104), (floor, 30.0)) - 2.0_f64.exp()).abs() < 1e-9);
+    assert!((partial_far_weight(&far, (105, 103), (floor, 30.0)) - floor).abs() < 1e-12);
+    assert!((partial_far_weight(&far, (105, 90), (floor, 30.0)) - floor).abs() < 1e-12);
 }
 
 /// FRDA: a right-anchored partial opens with 13 bp of its poly-A left flank (no anchor there)

@@ -6,7 +6,8 @@ use crate::automaton::DecompScratch;
 use crate::catalog::LocusSpec;
 use crate::genotype::calibrate::SampleProfile;
 use crate::genotype::fragment::{
-    ClassifiedFragments, reconcile_and_classify_short_capped, scale_ultra_deep_cn_inputs,
+    ClassifiedFragments, FlankingPartialFrag, reconcile_and_classify_short_capped,
+    scale_ultra_deep_cn_inputs,
 };
 use crate::genotype::params::ShortModelParams;
 use crate::genotype::posterior::{Posterior as PosteriorSummary, solve_tuples};
@@ -18,8 +19,9 @@ use crate::genotype::short_grid::{
     refine_unit_sets, select_active_branches,
 };
 use crate::genotype::short_rates::{
-    anchored_irr_point_rate, enclosing_point_rate, far_tails_weighed, flanking_partial_point_rate,
-    frd_background_rate, integrated_local_rate, spanning_point_rate, stutter_weight,
+    anchored_irr_point_rate, enclosing_point_rate, far_flank_bounds_above,
+    flanking_partial_point_rate, frd_background_rate, integrated_local_rate, spanning_point_rate,
+    stutter_weight,
 };
 use crate::genotype::types::{AssayMode, LocusCall, LocusJob, sort_coupled_alleles};
 use crate::num::{f64_to_u32_clamped, ln_neg_binomial_pmf, u32_to_f64, usize_to_f64};
@@ -484,7 +486,7 @@ fn solve_two_stage_posterior(
 fn reported_repcn(
     (post, tbl): (&PosteriorSummary, &ModelTables),
     slot: usize,
-    branch: &ActiveBranch,
+    (branch, partials): (&ActiveBranch, &[FlankingPartialFrag]),
     ridge: &RidgeSummary,
     (p, read_len): (&ShortModelParams, f64),
 ) -> (u32, (u32, u32)) {
@@ -495,11 +497,12 @@ fn reported_repcn(
         .collect();
     let pt = &tbl.points[post.map_indices[slot]];
     let (map_c, (lo, hi)) = (pt.repcn, ridge.allele_cis[slot]);
-    // Weighed far-flank tails bound such an allele in bp already: the median then overshoots.
+    // A tail that reads into the far flank at the MAP bounds the allele from above: no median.
+    let bound = (pt.len_bp, p.far_flank_bound_min_llr);
     let eligible = !ridge.is_ridge
         && map_cs.iter().any(|&c| c != map_c)
         && f64::from(pt.len_bp) + 2.0 * usize_to_f64(p.min_anchor_bp) <= read_len
-        && !(p.partial_far_flank_max_bp > 0 && far_tails_weighed(branch));
+        && !far_flank_bounds_above(partials, branch, bound);
     // Only a one-sided posterior is the lower-bound regime: mass below the MAP means the reads
     // also bound the allele from above, and the median overshot (R10: FMR1 41 -> 42, OPDM1 42 -> 43;
     // below-MAP mass .17 / .14 vs .08 / .04 where it fixed FMR1 / FECD3).
@@ -574,13 +577,12 @@ pub(crate) fn genotype_short_locus(
         (&cn_prof, unbridged),
     );
 
-    let mut alleles = Vec::with_capacity(job.ploidy);
+    let (mut alleles, partials) = (Vec::with_capacity(job.ploidy), &frags.flanking_partials);
     for (slot, &g_idx) in post.map_indices.iter().enumerate() {
         let pt = &fine_tbl.points[g_idx];
         let branch = &branches[pt.branch_idx];
-        let ctx = (&post, &fine_tbl);
         let model = (&cn_prof.short_model, cn_prof.mean_read_len);
-        let reported = reported_repcn(ctx, slot, branch, &ridge, model);
+        let reported = reported_repcn((&post, &fine_tbl), slot, (branch, partials), &ridge, model);
         let mut allele = materialize_short_allele(locus, branch, reported, &frags, &mut scratch);
         let state = (pt.segments.as_deref(), pt.len_bp);
         write_state_allele(&mut allele, locus, branch, state);
