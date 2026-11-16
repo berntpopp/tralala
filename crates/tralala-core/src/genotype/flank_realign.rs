@@ -10,6 +10,8 @@
 //! ponytail: single-motif loci only; multi-unit grammars need a unit-level count layer in
 //! `run_unit_viterbi` (stage 2 if the census holds there too).
 
+use std::cell::OnceCell;
+
 use serde::{Deserialize, Serialize};
 
 use super::fragment_anchor::ReadAnchorHit;
@@ -45,6 +47,12 @@ pub struct FlankRealignParams {
     /// `on`: least `ln` margin of the best count over the hard-junction count before a junction
     /// moves (`1.0`); keeps near-flat profiles (a SNP in a near-repeat flank) where they were.
     pub min_llr: f64,
+    /// `on`, reference-consistency guard: length of the read cut from the reference
+    /// (`L · tract · R`, `150`). If the realigner would move that read off the reference count,
+    /// it miscounts the locus (an impure tract tail) and `on` moves no read there.
+    pub guard_read_bp: usize,
+    /// Guard: the reference read's short anchor (`20`; scored once per locus and short side).
+    pub guard_anchor_bp: usize,
 }
 
 impl Default for FlankRealignParams {
@@ -54,6 +62,8 @@ impl Default for FlankRealignParams {
             band_units: 3,
             max_read_bp: 1_000,
             min_llr: 1.0,
+            guard_read_bp: 150,
+            guard_anchor_bp: 20,
         }
     }
 }
@@ -271,34 +281,90 @@ fn gated_profile(
     shadow_profile(hit, ref_ctx.flanks(locus), unit, bands)
 }
 
+/// `(hard-junction count, best count)` of an enclosing gated read whose best count beats its
+/// hard-junction count by `min_llr`; `None` when `on` keeps the read.
+fn proposed_move(
+    hit: &ReadAnchorHit,
+    ctx: (&LocusSpec, &ShortModelParams),
+    ref_ctx: &LocusRefContext,
+    probe_bp: usize,
+) -> Option<(usize, usize)> {
+    let sp = gated_profile(hit, ctx, ref_ctx, probe_bp)?;
+    let (cur, bi) = (sp.cur?, best_count(&sp.profile)?);
+    let (best, at_cur) = (sp.lo_n + bi, *sp.profile.get(cur.checked_sub(sp.lo_n)?)?);
+    let margin = sp.profile[bi] - at_cur;
+    (best != cur && margin >= ctx.1.flank_realign.min_llr).then_some((cur, best))
+}
+
+/// Reference-consistency guard: whether an error-free read cut from the reference
+/// (`guard_anchor_bp` of flank on the `left_short` side, `guard_read_bp` long, every base at `qual`,
+/// the triggering read's best quality: the miscount grows with the mismatch cost) would itself be
+/// moved off the reference count, i.e. the realigner miscounts this locus.
+fn ref_read_moves(
+    ctx: (&LocusSpec, &ShortModelParams),
+    ref_ctx: &LocusRefContext,
+    probe_bp: usize,
+    (left_short, qual): (bool, u8),
+) -> bool {
+    let (left, right) = ref_ctx.flanks(ctx.0);
+    let w = &ref_ctx.ref_window;
+    let tract = &w[left.len()..w.len() - right.len()];
+    let fr = ctx.1.flank_realign;
+    let short = fr.guard_anchor_bp;
+    let long = fr
+        .guard_read_bp
+        .saturating_sub(tract.len() + short)
+        .max(short);
+    let (a_l, a_r) = if left_short {
+        (short, long)
+    } else {
+        (long, short)
+    };
+    if a_l > left.len() || a_r > right.len() {
+        return false;
+    }
+    let seq = [&left[left.len() - a_l..], tract, &right[..a_r]].concat();
+    let hit = ReadAnchorHit {
+        qual_plus: vec![qual; seq.len()],
+        seq_plus: seq,
+        left_end: Some(a_l),
+        right_start: Some(a_l + tract.len()),
+        left_anchor_bp: a_l,
+        right_anchor_bp: a_r,
+    };
+    proposed_move(&hit, ctx, ref_ctx, probe_bp).is_some()
+}
+
 /// Stage 2 (`on`): an enclosing gated read whose best count beats its hard-junction count by
-/// `min_llr` gets its shorter anchor's junction moved by whole units to imply the best count.
+/// `min_llr` gets its shorter anchor's junction moved by whole units to imply the best count,
+/// unless the reference-consistency guard trips (`guard`: per locus, indexed by the short side).
 /// ponytail: argmax, enclosing reads only; a soft count distribution into the rates is the next step.
 pub(crate) fn realign_hit(
     hit: &mut ReadAnchorHit,
     ctx: (&LocusSpec, &ShortModelParams),
     ref_ctx: &LocusRefContext,
     probe_bp: usize,
+    guard: &[OnceCell<bool>; 2],
 ) {
     let (Some(le), Some(rs)) = (hit.left_end, hit.right_start) else {
         return;
     };
-    let Some(sp) = gated_profile(hit, ctx, ref_ctx, probe_bp) else {
+    let Some((cur, best)) = proposed_move(hit, ctx, ref_ctx, probe_bp) else {
         return;
     };
-    let (Some(cur), Some(bi)) = (sp.cur, best_count(&sp.profile)) else {
-        return;
-    };
-    let best = sp.lo_n + bi;
-    let at_cur = cur.checked_sub(sp.lo_n).and_then(|i| sp.profile.get(i));
-    if best == cur || at_cur.is_none_or(|&v| sp.profile[bi] - v < ctx.1.flank_realign.min_llr) {
+    let left_short = hit.left_anchor_bp < hit.right_anchor_bp;
+    let cell = &guard[usize::from(left_short)];
+    let best_q = hit.qual_plus.iter().copied().max().unwrap_or(0);
+    if *cell.get_or_init(|| ref_read_moves(ctx, ref_ctx, probe_bp, (left_short, best_q))) {
+        let id = &ctx.0.id;
+        crate::phase::dbg(|| format!("flank_realign guard locus={id} cur={cur} best={best}"));
         return;
     }
     let u = ctx.0.motifs_ref_oriented.first().map_or(1, Vec::len);
     let grow = best > cur;
     let d = best.abs_diff(cur) * u;
     let m = hit.seq_plus.len();
-    if hit.left_anchor_bp < hit.right_anchor_bp {
+    if left_short {
         let Some(j) = (if grow {
             le.checked_sub(d)
         } else {

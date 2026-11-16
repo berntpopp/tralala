@@ -362,9 +362,61 @@ fn t12_on_moves_a_misplaced_short_junction_to_the_truth() -> Result<(), Box<dyn 
                 left_anchor_bp: le_hard.min(12),
                 right_anchor_bp: 64,
             };
-            super::realign_hit(&mut hit, (&locus, &p), &ref_ctx, 64);
+            super::realign_hit(&mut hit, (&locus, &p), &ref_ctx, 64, &Default::default());
             assert_eq!(hit.left_end, Some(le), "{label} shift {shift}");
         }
     }
+    Ok(())
+}
+
+/// ATXN3 (hg38 chr14:92071010-92071052): `(CTG)n` ending in impure units, then `TCTGAAAC`. A
+/// pure-`CTG` tiling prefers one unit fewer for some short-anchor reads, so `on` must leave the
+/// correctly placed junctions of an expanded allele where they are (reference-consistency guard).
+#[test]
+fn t13_on_keeps_atxn3_impure_tail_count() -> Result<(), Box<dyn std::error::Error>> {
+    const TAIL: &[u8] = b"TTGCTGCTTTTGCTGCTG";
+    let mut r = rng("atxn3");
+    let left = [
+        random_dna(&mut r, 170),
+        b"ATGGATGTGAACTCTGTCCTGATAGGTCCCC".to_vec(),
+    ]
+    .concat();
+    let right = [
+        b"TCTGAAACATTCAAAAGTGAAGTATATTTA".to_vec(),
+        random_dna(&mut r, 170),
+    ]
+    .concat();
+    let tract = |n: usize| [b"CTG".repeat(n - 6), TAIL.to_vec()].concat();
+    let (s, e) = (left.len(), left.len() + 42);
+    let bed = format!("chr14\t{s}\t{e}\tID=ATXN3;MOTIFS=CTG;STRUC=(CTG)n\n");
+    let locus = crate::catalog::parse_trgt_catalog(&bed)?.remove(0);
+    let window = [&left[..], &tract(14), &right].concat();
+    let ref_ctx = crate::genotype::LocusRefContext::from_window(&locus, 0, &window)?;
+    let p = crate::genotype::ShortModelParams {
+        flank_realign: super::FlankRealignParams {
+            mode: super::FlankRealignMode::On,
+            ..super::FlankRealignParams::default()
+        },
+        ..crate::genotype::ShortModelParams::default()
+    };
+    let hap = [&left[..], &tract(34), &right].concat();
+    let mut moved = Vec::new();
+    for lb in (6..=42).step_by(3) {
+        let read = read_at(&hap, left.len(), lb);
+        let (le, rs) = (lb, lb + 102);
+        let mut hit = ReadAnchorHit {
+            seq_plus: read.clone(),
+            qual_plus: vec![37; read.len()],
+            left_end: Some(le),
+            right_start: Some(rs),
+            left_anchor_bp: lb,
+            right_anchor_bp: read.len() - rs,
+        };
+        super::realign_hit(&mut hit, (&locus, &p), &ref_ctx, 64, &Default::default());
+        if (hit.left_end, hit.right_start) != (Some(le), Some(rs)) {
+            moved.push((lb, hit.left_end, hit.right_start));
+        }
+    }
+    assert!(moved.is_empty(), "moved: {moved:?}");
     Ok(())
 }
