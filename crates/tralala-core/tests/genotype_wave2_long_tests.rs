@@ -12,7 +12,8 @@ use std::path::PathBuf;
 use tralala_core::automaton::FrameshiftCall;
 use tralala_core::catalog::{CompiledSegment, LocusSpec, load_pack_json, parse_trgt_catalog};
 use tralala_core::genotype::{
-    AssayMode, GenotypeConfig, LocusRefContext, RawReadRecord, TechMode, genotype_locus,
+    AssayMode, CalledAllele, GenotypeConfig, LocusRefContext, RawReadRecord, TechMode,
+    genotype_locus,
 };
 use tralala_core::rng::RngStream;
 use tralala_core::seq::revcomp_bytes;
@@ -396,6 +397,24 @@ fn assert_muc1_dropout_dupc_positive(
     Ok(())
 }
 
+/// A `CAG` allele of `units` without sequence (symbolic `<STRn>`).
+fn str_allele(units: u32) -> CalledAllele {
+    CalledAllele {
+        repcn: units,
+        ci_lo: units,
+        ci_hi: units,
+        allele_bp: 3 * units,
+        motif_counts: vec![units],
+        branch_id: "default".to_owned(),
+        alt_seq: None,
+        class_resolved: true,
+        purity: None,
+        somatic_sd: None,
+        cpg_meth: None,
+        spread: None,
+    }
+}
+
 #[test]
 fn vcf_id_fs_sanitization_tsv_dedup_and_json_contig_order() -> TestResult {
     let specs = parse_trgt_catalog(
@@ -419,6 +438,8 @@ fn vcf_id_fs_sanitization_tsv_dedup_and_json_contig_order() -> TestResult {
         None,
     );
     "BAD;ID\t1".clone_into(&mut c1.locus_id);
+    // A read-less call has no alleles (#45); the sample column needs one to carry `FS`.
+    c1.alleles = vec![str_allele(12); 2];
     c1.frameshift = Some(FrameshiftCall {
         variant_name: "dupC;bad:tok|x".to_owned(),
         copy_state: 1,
