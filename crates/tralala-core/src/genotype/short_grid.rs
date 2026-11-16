@@ -2,16 +2,11 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::automaton::{
-    ConsensusRead, DecompScratch, build_motif_guided_consensus, decompose_slice,
-    decompose_slice_for_branch,
-};
 use crate::catalog::{ClassBranch, CompiledSegment, LocusSpec, SegmentLengthPrior};
-use crate::genotype::branch_calib::{calibrate_branch_offset, near_read_spans};
+use crate::genotype::branch_calib::calibrate_branch_offset;
 use crate::genotype::calibrate::SampleProfile;
 use crate::genotype::fragment::ClassifiedFragments;
 use crate::genotype::params::ShortModelParams;
-use crate::genotype::types::CalledAllele;
 use crate::genotype::unit_kmers::{UnitKmers, is_exact_periodic_subrepeat};
 use crate::genotype::weak_anchor::edge_units;
 use crate::num::{f64_to_u32_clamped, i64_to_f64, u32_to_f64, u64_to_f64, usize_to_f64};
@@ -454,110 +449,6 @@ fn add_sparse_tail(
         } else {
             s2
         };
-    }
-}
-
-fn try_enclosing_consensus_allele(
-    locus: &LocusSpec,
-    branch: &ActiveBranch,
-    target_with_ci: (u32, (u32, u32)),
-    frags: &ClassifiedFragments,
-    scratch: &mut DecompScratch,
-) -> Option<CalledAllele> {
-    let b_idx = branch.branch_idx?;
-    let (repcn, ci) = target_with_ci;
-    let supp: Vec<ConsensusRead<'_>> = frags
-        .enclosing
-        .iter()
-        .filter(|e| {
-            e.branch_decomps
-                .get(b_idx)
-                .and_then(|x| *x)
-                .is_some_and(|(c_b, _)| c_b.abs_diff(repcn) <= 1)
-        })
-        .map(|e| ConsensusRead {
-            seq_ref_plus: &e.repeat_seq,
-            quals_ref_plus: Some(&e.repeat_qual),
-        })
-        .collect();
-    if supp.is_empty() {
-        return None;
-    }
-    let mut build = |c: u32| {
-        let cons = build_motif_guided_consensus(locus, b_idx, c, &supp, scratch).ok()?;
-        let q = Some(cons.quals_ref_plus.as_slice());
-        let dec = decompose_slice_for_branch(locus, b_idx, &cons.seq_ref_plus, q, scratch)?;
-        Some((cons, dec))
-    };
-    // The grid point is a length: an interrupted tract (SCA3 `C(CTG)n..TTGCTGCTTTTG..`) can
-    // decompose its 102 bp to 33 units while the geometry puts 34 units at 102 bp, so the
-    // consensus whose length matches the point is kept, at the point's count.
-    let want_bp = branch.len_bp(repcn);
-    let by_bp = [repcn, repcn.saturating_sub(1), repcn + 1]
-        .into_iter()
-        .filter_map(&mut build)
-        .find(|(_, d)| Some(d.allele_bp) == want_bp);
-    // A re-decomposed consensus can tie-break a mixed alphabet away; keep it near its reads.
-    let near = |bp| near_read_spans(frags, (b_idx, repcn), (bp, branch.unit_bp));
-    let (cons, dec) =
-        by_bp.or_else(|| build(repcn).filter(|(_, d)| d.repcn == repcn && near(d.allele_bp)))?;
-    Some(CalledAllele {
-        repcn,
-        ci_lo: ci.0.min(repcn),
-        ci_hi: ci.1.max(repcn),
-        allele_bp: dec.allele_bp,
-        motif_counts: dec.motif_counts,
-        branch_id: branch.branch_id.clone(),
-        alt_seq: Some(cons.seq_ref_plus),
-        class_resolved: true,
-        purity: Some(dec.purity),
-        somatic_sd: None,
-        cpg_meth: None,
-        spread: None,
-    })
-}
-
-/// Materializes a [`CalledAllele`] (with sequence consensus when supported by enclosing reads).
-pub(crate) fn materialize_short_allele(
-    locus: &LocusSpec,
-    branch: &ActiveBranch,
-    target_with_ci: (u32, (u32, u32)),
-    frags: &ClassifiedFragments,
-    scratch: &mut DecompScratch,
-) -> CalledAllele {
-    if let Some(allele) =
-        try_enclosing_consensus_allele(locus, branch, target_with_ci, frags, scratch)
-    {
-        return allele;
-    }
-    let (repcn, ci) = target_with_ci;
-    let proj_bp = branch.len_bp(repcn).unwrap_or(repcn * branch.unit_bp);
-    let mut motif_counts = vec![0_u32; locus.motifs_ref_oriented.len()];
-    if !motif_counts.is_empty() {
-        motif_counts[0] = repcn;
-    }
-    if let Some(b_idx) = branch.branch_idx
-        && let Ok(tmpl) = build_motif_guided_consensus(locus, b_idx, repcn, &[], scratch)
-    {
-        let dec = decompose_slice(locus, &tmpl.seq_ref_plus, None, false, scratch);
-        if !dec.motif_counts.is_empty() {
-            motif_counts = dec.motif_counts;
-        }
-    }
-
-    CalledAllele {
-        repcn,
-        ci_lo: ci.0.min(repcn),
-        ci_hi: ci.1.max(repcn),
-        allele_bp: proj_bp,
-        motif_counts,
-        branch_id: branch.branch_id.clone(),
-        alt_seq: None,
-        class_resolved: false,
-        purity: None,
-        somatic_sd: None,
-        cpg_meth: None,
-        spread: None,
     }
 }
 

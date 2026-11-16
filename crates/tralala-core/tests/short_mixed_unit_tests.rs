@@ -101,12 +101,13 @@ fn call_bodies(
     seed: u64,
 ) -> Result<Vec<(u32, u32)>, Box<dyn std::error::Error>> {
     let info = "ID=MIX;MOTIFS=TGAAA,TAAAA,TAA;STRUC=(TGAAA)n(TAAAA)n(TAA)n";
-    call_bodies_at((info, &UNIT.repeat(REF_UNITS), 0), bodies, seed)
+    call_bodies_at((info, &UNIT.repeat(REF_UNITS), 0, 1), bodies, seed)
 }
 
-/// [`call_bodies`] on a catalog entry `info` whose reference body is `ref_body`.
+/// [`call_bodies`] on a catalog entry `info` whose reference body is `ref_body`, each haplotype
+/// tiled `reps` times.
 fn call_bodies_at(
-    (info, ref_body, err): (&str, &[u8], u64),
+    (info, ref_body, err, reps): (&str, &[u8], u64, usize),
     bodies: (&[u8], &[u8]),
     seed: u64,
 ) -> Result<Vec<(u32, u32)>, Box<dyn std::error::Error>> {
@@ -120,20 +121,18 @@ fn call_bodies_at(
     let window = [left.as_slice(), ref_body, &right].concat();
     let ref_ctx = LocusRefContext::from_window(&locus, 0, &window)?;
     let mut rr = RngStream::new(seed, "MIX_READS");
-    let mut reads = tile(
-        (&left, &right),
-        bodies.0,
-        (ref_body.len(), err),
-        "h1",
-        &mut rr,
-    );
-    reads.extend(tile(
-        (&left, &right),
-        bodies.1,
-        (ref_body.len(), err),
-        "h2",
-        &mut rr,
-    ));
+    let mut reads = Vec::new();
+    for r in 0..reps {
+        for (h, body) in [("h1", bodies.0), ("h2", bodies.1)] {
+            let tag = if r == 0 {
+                h.to_owned()
+            } else {
+                format!("{h}r{r}")
+            };
+            let flanks = (left.as_slice(), right.as_slice());
+            reads.extend(tile(flanks, body, (ref_body.len(), err), &tag, &mut rr));
+        }
+    }
     let c = genotype_locus(&locus, &ref_ctx, &reads, &GenotypeConfig::default(), None);
     Ok(c.alleles.iter().map(|a| (a.repcn, a.allele_bp)).collect())
 }
@@ -187,7 +186,7 @@ fn mixed_unit_interleaved_allele_keeps_its_read_length() -> TestResult {
     let want = [u32::try_from(h1.len())?, u32::try_from(h2.len())?];
     let mut misses = Vec::new();
     for seed in [3_u64, 17, 41, 77, 101, 202] {
-        let got = call_bodies_at((info, ref_body, 8), (h1, h2), seed)?;
+        let got = call_bodies_at((info, ref_body, 8, 1), (h1, h2), seed)?;
         let drifted = got
             .iter()
             .any(|&(_, bp)| want.iter().all(|&w| bp.abs_diff(w) > 2));
@@ -199,5 +198,40 @@ fn mixed_unit_interleaved_allele_keeps_its_read_length() -> TestResult {
         }
     }
     assert!(misses.is_empty(), "length drifted: {misses:?}");
+    Ok(())
+}
+
+const RAI1: &str = "ID=RAI1;MOTIFS=TTTTA,TA,TTA,TTTCA;STRUC=(TTTTA)n(TA)n(TTA)n(TTTCA)n";
+const RAI1_REF: &[u8] = b"TTTTATTTTATTTTATATTTTATTTTATTATTTTATTTTATTTTATTTTATTTTATTATTTTATTTTATTTTATTTTATTTTATTTTATTTTATTTTA";
+
+type Calls = Vec<Vec<(u32, u32)>>;
+
+/// Sorted called `(allele_bp, repcn)` per seed on the RAI1 catalog entry.
+fn rai1_calls(h: (&[u8], &[u8]), err: u64) -> Result<Calls, Box<dyn std::error::Error>> {
+    let mut out = Vec::new();
+    for seed in [3_u64, 17, 41, 77] {
+        let mut got: Vec<(u32, u32)> = call_bodies_at((RAI1, RAI1_REF, err, 2), h, seed)?
+            .into_iter()
+            .map(|(c, bp)| (bp, c))
+            .collect();
+        got.sort_unstable();
+        out.push(got);
+    }
+    Ok(out)
+}
+
+/// SUB150 `FAME8_RAI1` s4 (caller arm, 89/89 PASS GQ 21): interleaved alleles of 89 and 99 bp
+/// both decompose to 21 units, so a count-only state cannot tell them apart. Each length must be
+/// called within 1 bp (the consensus of 8/1000-error reads can lose a base) at one shared count.
+#[test]
+fn mixed_unit_equal_count_alleles_ten_bp_apart_stay_het() -> TestResult {
+    let a: &[u8] = b"TTTTATTTTATTATTTTATATTTTATTTTATTTTATTTTATTATTTTATTTTATTTTATTTTATTTTATTATTTTATTTTATTATTTTA";
+    let b: &[u8] = b"TTTTATTTTATTTTATTTTATTTTATTTTATTTTATTTTATTATTTTATTTTATTTTATTTTATTATTTTATTATTTTATTTTATTTTATTTTATTTTA";
+    let calls = rai1_calls((a, b), 8)?;
+    let bad: Vec<_> = calls
+        .iter()
+        .filter(|g| g[0].0.abs_diff(89) > 1 || g[1].0.abs_diff(99) > 1 || g[0].1 != g[1].1)
+        .collect();
+    assert!(bad.is_empty(), "equal-count alleles: {bad:?}");
     Ok(())
 }
