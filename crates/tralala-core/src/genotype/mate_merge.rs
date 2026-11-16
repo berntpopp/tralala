@@ -1,6 +1,6 @@
 //! Mate-overlap merging (`Opus C4`).
 
-use crate::genotype::fragment_anchor::hamming_mismatches;
+use crate::genotype::fragment_anchor::hamming_within;
 use crate::genotype::types::RawReadRecord;
 use crate::seq::{normalize_base, revcomp_bytes};
 
@@ -13,8 +13,8 @@ fn find_unique_suffix_prefix_overlap(s1: &[u8], s2: &[u8]) -> Option<usize> {
     }
     let mut candidates: Vec<(usize, usize)> = Vec::new();
     for ov in MIN_MATE_OVERLAP_BP..=max_ov {
-        let mism = hamming_mismatches(&s1[s1.len() - ov..], &s2[..ov]);
-        if mism * 16 <= ov {
+        // `mism * 16 <= ov` is `mism <= ov / 16`.
+        if let Some(mism) = hamming_within(&s1[s1.len() - ov..], &s2[..ov], ov >> 4) {
             candidates.push((ov, mism));
         }
     }
@@ -26,11 +26,17 @@ fn find_unique_suffix_prefix_overlap(s1: &[u8], s2: &[u8]) -> Option<usize> {
 
     // An overlap that is itself periodic aliases even when its shifts fall below the minimum.
     let o = &s2[..best_ov];
+    // `mism * 12 <= len` is `mism <= len / 12`.
+    #[expect(
+        clippy::integer_division,
+        reason = "floor of the 1-per-12 bp cap is exact"
+    )]
+    let alias_cap = |len: usize| len / 12;
     let has_periodic_alias = candidates
         .iter()
         .any(|&(ov, mism)| ov.abs_diff(best_ov) >= 2 && mism <= best_mism + 2 && mism * 12 <= ov)
         || (1..=best_ov >> 1)
-            .any(|p| hamming_mismatches(&o[p..], &o[..best_ov - p]) * 12 <= best_ov - p);
+            .any(|p| hamming_within(&o[p..], &o[..best_ov - p], alias_cap(best_ov - p)).is_some());
 
     // A purely periodic overlap is unidentifiable, and reference placement of mates inside an
     // expanded repeat is no tie-breaker: merging would fake an enclosing short allele (#18.1).

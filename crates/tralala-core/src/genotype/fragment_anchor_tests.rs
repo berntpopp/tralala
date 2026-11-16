@@ -595,3 +595,29 @@ fn boundary_probe_does_not_anchor_on_repeat_bases_that_fit_it_as_well() -> Resul
         Err(format!("(offset, slice bp, repcn): {bad:?}"))
     }
 }
+
+/// `hamming_within` is `hamming_mismatches` capped: equal within `max`, `None` past it, on
+/// near-identical pairs of unequal length with `N`, lowercase and odd bytes.
+#[test]
+fn hamming_within_matches_full_count_under_cap() {
+    use super::{hamming_mismatches, hamming_within};
+    let mut rng = crate::rng::RngStream::new(7, "tralala-caller/1\0hamming");
+    let alphabet = b"ACGTNacgtX";
+    let mut pick = |bound: u64| usize::try_from(rng.below(bound)).unwrap_or(0);
+    for _ in 0..2_000 {
+        let len = pick(40);
+        let a: Vec<u8> = (0..len).map(|_| alphabet[pick(10)]).collect();
+        let mut b: Vec<u8> = a.clone();
+        for x in &mut b {
+            if pick(6) == 0 {
+                *x = alphabet[pick(10)];
+            }
+        }
+        b.truncate(len - usize::from(len % 3 == 1));
+        let full = hamming_mismatches(&a, &b);
+        for max in 0..6 {
+            let capped = hamming_within(&a, &b, max);
+            assert_eq!(capped, (full <= max).then_some(full), "{a:?} {b:?} {max}");
+        }
+    }
+}
