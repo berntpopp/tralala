@@ -25,12 +25,13 @@ use crate::catalog::LocusSpec;
 #[serde(rename_all = "snake_case")]
 pub enum FlankRealignMode {
     /// Not computed: byte-identical to builds without the realigner.
-    #[default]
     Off,
     /// Computed for ambiguous anchors and logged under `TRL_DBG`; calls unchanged.
     Shadow,
     /// Gated enclosing reads take the realigner's best count: the short anchor's junction moves
-    /// by whole units so the hard junctions imply it (OUTPUT-CHANGING).
+    /// by whole units so the hard junctions imply it. Default since R53 (rw2k HG002/CHM +25/+18
+    /// exact, fewer false hets; user decision 2026-11-17).
+    #[default]
     On,
 }
 
@@ -62,7 +63,7 @@ pub struct FlankRealignParams {
 impl Default for FlankRealignParams {
     fn default() -> Self {
         Self {
-            mode: FlankRealignMode::Off,
+            mode: FlankRealignMode::On,
             band_units: 3,
             max_read_bp: 1_000,
             min_llr: 1.0,
