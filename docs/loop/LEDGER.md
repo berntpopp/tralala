@@ -355,3 +355,5 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
   - Gains: diverse caller missed 16 → 11, held-out 13 → 11, sr_cag_fc 5 → 1; edge3 FMR1/FXN 1.0× native 4.80 → 2.30, reseq2 5.80 → 3.10; marked ≈ unmarked.
   - Gate 1 is stuck ~1 genotype below the bar → requested tuning-set intermediate miss rows + slices for a generic fix.
 - 2026-11-16: merged ws-lr-3b (slip-aware long-allele centre restored, knobs long_stutter_per_unit .002 / expansion share .65 fitted to HG002 Revio; at most one slip per read): lr_slices1 7 → 9/10 (CBL/FRAXE 1667); lr2o, lrx, PureTarget and short-read output unchanged.
+- 2026-11-16: R31 (a52204c) scored. lr2o ONT +44/−4 exact; lrx amplicon +18/0; lrxs +1; lrfd +2/−1; PureTarget .88; short 0 changes.
+  - REGRESSIONS: lr2n HiFi very_long .92 → .74 (17 lost; R31 lacked the slip centre, restored in e5be8d6 → R32 queued); real HG002 ONT 45 → 44 exact with 1 new false het (minority-allele logic suspected; slice requested).
