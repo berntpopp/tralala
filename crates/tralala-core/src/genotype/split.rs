@@ -179,6 +179,7 @@ pub(crate) fn merge_tract_calls(
         max_counts(tracts),
     );
     call.capture_lower_bound = tracts.iter().any(|t| t.capture_lower_bound);
+    call.lower_bound_bp = tracts.iter().filter_map(|t| t.lower_bound_bp).min();
     call.low_support = het_tracts >= 2 || tracts.iter().any(|t| t.low_support);
     Some(call)
 }

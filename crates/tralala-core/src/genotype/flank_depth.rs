@@ -149,8 +149,9 @@ pub(super) fn estimate_gc_ratio(
     else {
         return (1.0, false);
     };
+    // No flank depth to fit (FASTQ-baited input, short windows): nothing to call unfitted.
     if depth.len() < 200 || ref_ctx.ref_window.len() != depth.len() {
-        return (1.0, true);
+        return (1.0, false);
     }
     let excl_l = locus.start0.saturating_sub(150);
     let excl_r = locus.end + 150;
@@ -175,7 +176,7 @@ pub(super) fn estimate_gc_ratio(
         }
     }
     if flank_win_cnt < 2.0 {
-        return (1.0, true);
+        return (1.0, false);
     }
     let m_bin = gc_decile_bin(motif_gc);
     let f_bin = gc_decile_bin(flank_gc_sum / flank_win_cnt);
@@ -200,7 +201,7 @@ fn gc_extrapolated(
     let seen: Vec<usize> = (0..11).filter(|&i| real(i) >= 1.0).collect();
     match (seen.first(), seen.last()) {
         (Some(&lo), Some(&hi)) => m_bin + max_bins < lo || m_bin > hi + max_bins,
-        _ => true,
+        _ => false,
     }
 }
 
@@ -231,6 +232,34 @@ mod tests {
         // One decile past the flanks, or inside their range, interpolates.
         assert!(!gc_extrapolated(&bins(&[(4, 3.0), (6, 3.0)]), 7, (2, 1)));
         assert!(!gc_extrapolated(&bins(&[(4, 3.0), (6, 3.0)]), 5, (2, 1)));
-        assert!(gc_extrapolated(&bins(&[]), 5, (2, 1)));
+        assert!(
+            !gc_extrapolated(&bins(&[]), 5, (2, 1)),
+            "no windows: nothing fitted"
+        );
+    }
+
+    /// FASTQ-baited input (no aligned depth) or too few flank windows: no fit, so not unfitted.
+    #[test]
+    fn missing_flank_depth_is_not_extrapolated() -> Result<(), Box<dyn std::error::Error>> {
+        let bed = "chr9\t2000\t2078\tID=C9;MOTIFS=GGGGCC;STRUC=(GGGGCC)n\n";
+        let locus = crate::catalog::parse_trgt_catalog(bed)?.remove(0);
+        let window = [
+            b"ACGT".repeat(500),
+            b"GGGGCC".repeat(13),
+            b"ACGT".repeat(500),
+        ]
+        .concat();
+        let ctx = crate::genotype::types::LocusRefContext::from_window(&locus, 0, &window)?;
+        let p = crate::genotype::gc_dropout::GcDropoutParams::default();
+        assert_eq!(
+            super::estimate_gc_ratio(&[30; 100], &locus, &ctx, (30.0, &p)),
+            (1.0, false)
+        );
+        let flat = vec![0_u32; window.len()];
+        assert_eq!(
+            super::estimate_gc_ratio(&flat, &locus, &ctx, (30.0, &p)),
+            (1.0, false)
+        );
+        Ok(())
     }
 }

@@ -478,6 +478,23 @@ fn lower_bound_allele_opens_repci_and_sets_lower_bound_filter() -> TestResult {
     );
     let json_v: serde_json::Value = serde_json::from_slice(&json)?;
     assert_eq!(json_v["loci"][0]["lower_bound_bp"], 197);
+    assert!(json_v["loci"][0]["alleles"][1]["ci_hi"].is_null());
+    assert_eq!(json_v["loci"][0]["alleles"][0]["ci_hi"], 13);
+    Ok(())
+}
+
+#[test]
+fn lower_bound_repci_never_exceeds_the_read_length() -> TestResult {
+    // An over-call (DM2 truth 27 called 54 at 216 bp, ci_lo 47) prints what 150 bp reads bound.
+    let mut call = make_base_tr_call("DM2", 1_000);
+    call.alleles = vec![make_called_allele(18, 72), make_called_allele(54, 216)];
+    call.alleles[1].ci_lo = 47;
+    call.lower_bound_bp = Some(150);
+    let mut buf = Vec::new();
+    write_vcf(&mut buf, "S1", &[("chr1".to_owned(), 250_000_000)], &[call])?;
+    let vcf = String::from_utf8(buf)?;
+    assert!(vcf.contains("an upper end '.' is open (FILTER=LowerBound)"));
+    assert!(non_header_lines(&vcf)[0].contains(":18/54:18-18/37-.:"));
     Ok(())
 }
 
