@@ -43,6 +43,11 @@ pub struct GcDropoutParams {
     /// read-length allele's (`0.2`): below it templates holding the long repeat dropped out
     /// (`GC` dropout capture C9/FMR1 0.08-0.11; 1000x WGS 0.37; 30x WGS >= 1.4).
     pub min_span_ratio: f64,
+    /// A spanning pair supports every called allele it fits within this likelihood factor of
+    /// the best one (`1`: the best only). Off by default: 1.25 keeps DM2 150/168 bp at 30x
+    /// (19 pairs split 16/3, read as depleted) but even 1.05 drops a true `LowerBound` (FXS 55
+    /// called 54, deepedge).
+    pub span_tie_ratio: f64,
     /// `GQ` cap on a call with a lower-bound allele (`5`).
     pub lower_bound_max_gq: u32,
 }
@@ -57,6 +62,7 @@ impl Default for GcDropoutParams {
             min_pure_pairs: 5,
             min_pure_ratio: 0.5,
             min_span_ratio: 0.2,
+            span_tie_ratio: 1.0,
             lower_bound_max_gq: 5,
         }
     }
@@ -64,7 +70,7 @@ impl Default for GcDropoutParams {
 
 impl GcDropoutParams {
     /// Validation rules: an efficiency floor in `(0, 1]`, non-negative ratios.
-    pub(super) fn rules(&self) -> [(&'static str, bool); 3] {
+    pub(super) fn rules(&self) -> [(&'static str, bool); 4] {
         [
             (
                 "gc_dropout.min_efficiency in (0, 1]",
@@ -72,6 +78,7 @@ impl GcDropoutParams {
             ),
             ("gc_dropout.min_pure_ratio >= 0", self.min_pure_ratio >= 0.0),
             ("gc_dropout.min_span_ratio >= 0", self.min_span_ratio >= 0.0),
+            ("gc_dropout.span_tie_ratio >= 1", self.span_tie_ratio >= 1.0),
         ]
     }
 }
