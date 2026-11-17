@@ -19,10 +19,10 @@ impl PassGqParams {
         low_gq_below_long: 10,
     };
 
-    /// The `LowGQ` floor for a run of this read type.
+    /// The `LowGQ` floor for a call of this read technology (`Auto` counts as short).
     #[must_use]
-    pub const fn low_gq_below(&self, long_read: bool) -> u32 {
-        if long_read {
+    pub const fn for_tech(&self, tech: super::TechMode) -> u32 {
+        if tech.is_long_read() {
             self.low_gq_below_long
         } else {
             self.low_gq_below_short

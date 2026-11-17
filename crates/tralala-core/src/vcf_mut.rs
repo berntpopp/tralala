@@ -5,6 +5,7 @@ use std::io::Write;
 
 use crate::error::CoreError;
 use crate::genotype::LocusCall;
+use crate::genotype::pass_gq::PassGqParams;
 use crate::genotype::pool_only::POOL_ONLY_FLAG;
 use crate::genotype::satellite::SATELLITE_FLAG;
 use crate::num::f64_to_u32_clamped;
@@ -14,7 +15,7 @@ use crate::vcf::sanitize_vcf_token;
 /// Additional `VCFv4.2` header definitions for clinical `FILTER`s, ridge `INFO`s, and `<VNTRMUT>`.
 pub(crate) const VCF_MUT_META: &[&str] = &[
     "##FILTER=<ID=LowDepth,Description=\"Insufficient repeat or haplotype read depth\">",
-    "##FILTER=<ID=LowGQ,Description=\"Low genotype quality (GQ below pass_gq.low_gq_below_short on short reads, default 15; low_gq_below_long on long reads, default 10)\">",
+    "##FILTER=<ID=LowGQ,Description=\"GQ below the read type's floor (##tralala_low_gq_below)\">",
     "##FILTER=<ID=LowSupport,Description=\"Second allele at GQ <= 5 with no enclosing/IRR support (short) or a single spanning long read\">",
     "##FILTER=<ID=NoReads,Description=\"No informative reads at the locus\">",
     "##FILTER=<ID=SumRidge,Description=\"Supra-fragment biallelic expansion ridge\">",
@@ -52,7 +53,7 @@ fn sanitize_tok(raw: &str) -> String {
 
 /// Computes the clinical `FILTER` string for a parent tandem-repeat `VCF` row.
 #[must_use]
-pub(crate) fn build_tr_filter(call: &LocusCall, low_gq_below: u32) -> String {
+pub(crate) fn build_tr_filter(call: &LocusCall, pass_gq: PassGqParams) -> String {
     if call.ploidy == 0 || call.alleles.is_empty() {
         return "PASS".to_owned();
     }
@@ -67,7 +68,7 @@ pub(crate) fn build_tr_filter(call: &LocusCall, low_gq_below: u32) -> String {
     if call.biallelic_ridge {
         filters.push("SumRidge");
     }
-    if call.gq < low_gq_below {
+    if call.gq < pass_gq.for_tech(call.read_tech) {
         filters.push("LowGQ");
     }
     if call.low_support {
