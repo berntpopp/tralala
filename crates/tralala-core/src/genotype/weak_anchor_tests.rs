@@ -478,3 +478,58 @@ fn an_in_repeat_mate_one_unit_long_is_placed_through_stutter() {
     assert!(at(0) > 1e-3 * at(1), "144 bp vs 147 bp: {r:?}");
     assert!(at(1) > 3.0 * at(0), "147 bp must still win: {r:?}");
 }
+
+/// `RCPS_EIF4A3`-like mixed-unit locus: units `C` (20 bp, primary), `B` (18 bp) and `A` (20 bp),
+/// reference `BABAAAA` (136 bp) between [`random_window`]'s flanks.
+const EIF_A: &[u8] = b"CCTCGCTGTGCCGCTGCCGA";
+
+fn eif_masses(seq: &[u8], lens: &[usize]) -> Vec<f64> {
+    let (b, w) = (&b"CCTCGCTGCCGCTGCCGA"[..], random_window());
+    let rep = [b, EIF_A, b, &EIF_A.repeat(4)].concat();
+    let window = [&w[..200], &rep, &w[260..]].concat();
+    let cat = "chr17\t200\t336\tID=E;MOTIFS=CCTCGCTGCGCCGCTGCCGA,CCTCGCTGCCGCTGCCGA,\
+CCTCGCTGTGCCGCTGCCGA;STRUC=(CCTCGCTGCGCCGCTGCCGA)n(CCTCGCTGCCGCTGCCGA)n(CCTCGCTGTGCCGCTGCCGA)n\n";
+    let Ok(mut loci) = parse_trgt_catalog(cat) else {
+        return Vec::new();
+    };
+    let locus = loci.remove(0);
+    let Ok(ref_ctx) = LocusRefContext::from_window(&locus, 0, &window) else {
+        return Vec::new();
+    };
+    let prof = SampleProfile::calibrate(&[], &locus, &ref_ctx, 2, &GenotypeConfig::default());
+    let read = RawReadRecord {
+        seq: seq.to_vec(),
+        qual: vec![37; seq.len()],
+        ..RawReadRecord::default()
+    };
+    let side = (false, Some(true), 1.0);
+    let irr = AnchoredIrrFrag {
+        anchor_dist_bp: 168,
+        irr_repeat_bp: 0,
+        anchored_left: false,
+        read_len: u32::try_from(seq.len()).unwrap_or(0),
+        end_llrs: irr_mate_end_llrs(&read, side, (&locus, &ref_ctx), &prof.short_model),
+        anchor_mapq: 60,
+        canonical_motif: b"CCGCTGCCGACCTCGCTGTG".to_vec(),
+    };
+    lens.iter()
+        .map(|&l| weighted_irr_mass(&irr, l, (true, true, 0), &prof))
+        .collect()
+}
+
+/// EIF4A3 10/16 was called 10/22 with a point CI: on a mixed-unit locus an allele's length is
+/// no multiple of the primary unit, so unit-phased placement let a mate's flank-like far end
+/// count at one bp residue mod 20 only, spiking the rate at whichever grid length hit it. The
+/// mate is placed phase-blind there: its rate moves smoothly bp by bp (phased: 1e-6 dips and
+/// 2x steps).
+#[test]
+fn a_mixed_unit_mate_has_no_single_in_phase_length() {
+    let w = random_window();
+    let seq = [&w[197..200], &EIF_A.repeat(8)[..148]].concat();
+    let lens: Vec<usize> = (160..=200).collect();
+    let m = eif_masses(&seq, &lens);
+    assert_eq!(m.len(), lens.len());
+    for p in m.windows(2) {
+        assert!(p[1] < 1.2 * p[0] && p[0] < 1.2 * p[1], "{m:?}");
+    }
+}
