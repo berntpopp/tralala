@@ -406,6 +406,7 @@ pub struct ShortModelParams {
     /// Sink-sweep knobs (the `"sink_gate"` JSON section).
     pub sink_gate: super::sink_gate::SinkGateParams,
     pub pass_gq: super::pass_gq::PassGqParams,
+    pub depth_temper: super::depth_temper::DepthTemperParams,
     pub gc_dropout: super::gc_dropout::GcDropoutParams,
     pub irr_robust: super::irr_robust::IrrRobustParams,
 }

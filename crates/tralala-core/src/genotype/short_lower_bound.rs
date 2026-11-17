@@ -38,7 +38,17 @@ pub(super) fn solve_short_posterior(
     let solve = |prof: &SampleProfile| {
         solve_two_stage_posterior((ploidy, locus), branches, frags, prof, ctx)
     };
-    let (tbl, post) = solve(profile);
+    let (mut tbl, mut post) = solve(profile);
+    let tempered = depth_tempered(&tbl, &post.map_indices, profile);
+    let mut profile = profile;
+    if let Some(t_prof) = tempered.as_ref() {
+        let (t_tbl, t_post) = solve(t_prof);
+        // The temper only saturates `GQ`: a re-solve that moves the call inside the reads is
+        // a flip, and the first solve stays.
+        if depth_tempered(&t_tbl, &t_post.map_indices, profile).is_some() {
+            (tbl, post, profile) = (t_tbl, t_post, t_prof);
+        }
+    }
     let Some(read_bp) = open_allele_bp(&tbl, &post.map_indices, profile) else {
         return (tbl, post, None);
     };
@@ -49,6 +59,24 @@ pub(super) fn solve_short_posterior(
     let missing = bound_missing(fit, frags, (profile, read_bp));
     // The plain call stays: the profiled sizes overshoot at low depth (WGS 30x OPDM 66 -> 116).
     (tbl, post, missing.then_some(read_bp))
+}
+
+/// The `depth_temper` re-solve profile when a called allele is past what the reads enclose
+/// and the locus has more reads than `n0` (else the power is `1`: nothing to re-solve).
+fn depth_tempered(
+    tbl: &ModelTables,
+    map: &[usize],
+    profile: &SampleProfile,
+) -> Option<SampleProfile> {
+    let p = &profile.short_model;
+    let open = (map.iter().filter_map(|&i| tbl.points.get(i)))
+        .any(|pt| (p.depth_temper).applies(pt.len_bp, profile.mean_read_len, p.min_anchor_bp));
+    let capped = (p.depth_temper).class_weight(tbl.temper_reads()) < 1.0;
+    (open && capped).then(|| {
+        let mut t = profile.clone();
+        t.depth_tempered = Some(p.depth_temper);
+        t
+    })
 }
 
 /// A solved fit: its tables and called grid points.

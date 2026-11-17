@@ -30,6 +30,7 @@ fn triploid_gq_merges_tuples_by_repeat_count() {
         dropout: None,
         params: ShortModelParams::default(),
         read_len: 150.0,
+        temper: None,
     };
     assert!(solve_by_ploidy(2, &tbl, &[]).gq >= 90);
     let gq = solve_by_ploidy(3, &tbl, &[]).gq;
@@ -391,6 +392,7 @@ fn spread_table(frac: f64, read_len: f64) -> ModelTables {
             ..ShortModelParams::default()
         },
         read_len,
+        temper: None,
     }
 }
 
@@ -479,6 +481,7 @@ fn unfitted_gc_makes_missing_irrs_uninformative() {
         dropout: None,
         params: ShortModelParams::default(),
         read_len: 150.0,
+        temper: None,
     };
     let fitted = score_genotype_tuple(&[0, 1], &tbl) - score_genotype_tuple(&[0, 0], &tbl);
     tbl.dropout = Some(IrrDropout {
