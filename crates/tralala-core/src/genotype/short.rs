@@ -23,7 +23,7 @@ use crate::genotype::short_grid::{
 };
 use crate::genotype::short_joint::{BpKernel, joint_states};
 use crate::genotype::short_rates::{
-    anchored_irr_local_rate, anchored_irr_point_rate, enclosing_point_rate, far_flank_bounds_above,
+    anchored_irr_point_rate, enclosing_point_rate, expected_anchored_irrs, far_flank_bounds_above,
     flanking_partial_point_rate, frd_background_rate, grid_count, integrated_local_rate,
     spanning_far_weight, spanning_point_rate, stutter_weight,
 };
@@ -188,7 +188,7 @@ fn build_single_grid_point(
         branch_idx: b_i,
         ln_prior: branch.ln_prior,
         big_lambda: integrated_local_rate(len_bp, branch.unit_bp, profile),
-        irr_lambda: anchored_irr_local_rate(len_bp, profile),
+        irr_lambda: expected_anchored_irrs(len_bp, profile),
         frag_rates,
         motif_mu_irr,
         segments,
@@ -664,6 +664,8 @@ pub(crate) fn genotype_short_locus(
     call.capture_lower_bound = ridge.capture_lb;
     call.low_support = low_support;
     short_lower_bound::mark_lower_bound(&mut call, open_bp, &cn_prof.short_model.gc_dropout);
+    super::satellite::flag_call(&mut call, &frags, &cn_prof);
+    super::pool_only::flag_call(&mut call, &cn_alloc, &cn_prof);
     call
 }
 

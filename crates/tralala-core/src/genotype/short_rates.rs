@@ -141,6 +141,8 @@ fn spanning_unit_floor(
 /// (TCF4 v3 `(GAG)n|(CAG)39`: 25/41 called; only the unit bound saw it). Peaks: TCF4 +14.6 and
 /// +22.1, AFF3 `CAG|(CCG)38` +5.7; a harsh-error TCF4 read one unit off +4.9 stays below 5.0.
 /// One read-end base reading the flank alone scores 5-5.7: 5.0 is only just above that range.
+/// Weighed on the branches a partial's tail is (`tail_weighed`): FXS `(CGG)n(AGG)n` 24/44, a
+/// one-segment 136 bp tail (132 + 4 flank bases) unit-bound gave 44 the step factor, 46 1.0.
 /// `None`: no qualifying tail, the unit bound applies.
 pub(super) fn spanning_far_weight(
     f: &SpanningPairFrag,
@@ -148,13 +150,17 @@ pub(super) fn spanning_far_weight(
     branch: &ActiveBranch,
     p: &ShortModelParams,
 ) -> Option<f64> {
-    let (tail_bp, far, peak) = f
+    let (tail, peak) = f
         .far_tail
         .as_ref()
-        .filter(|t| t.2 >= p.spanning_far_min_llr && far_tails_weighed(branch))?;
-    let x = match tail_bp.checked_sub(len_bp) {
+        .filter(|t| t.1 >= p.spanning_far_min_llr && tail_weighed(&t.0, branch))?;
+    let x = match tail.overhang_bp.checked_sub(len_bp) {
         None | Some(0) => 0.0,
-        Some(b) => far.get(b as usize).copied().unwrap_or(f64::NEG_INFINITY),
+        Some(b) => tail
+            .far_llrs
+            .get(b as usize)
+            .copied()
+            .unwrap_or(f64::NEG_INFINITY),
     };
     Some((x - peak).exp().max(p.short_floor_eps))
 }
@@ -221,6 +227,10 @@ fn far_tails_weighed(branch: &ActiveBranch) -> bool {
 /// `(GAA)n(GAAGGA)n` on a pure tract) must not make the tail a unit bound that reads flank bases
 /// as extra units (FXS 24/44 called 24/45, FRDA 19/33 as 19/37). A tail with units of two
 /// segments stays a bound (`SCA8` `CTA` then `CTG`).
+/// Packs too, deliberately: the test is on the tail's bases and the branch geometry, not the
+/// catalog source. A segment of several units (pack chain, TRGT IUPAC `(GCN)n`) is still one
+/// tract when the units share a length (`len_bp` is then the tail's bp); interleaved lengths
+/// within one segment (pack `TTTTA`/`TA`/`TTA`) fail `single_unit_geometry`, as on TRGT.
 fn tail_weighed(f: &FlankingPartialFrag, branch: &ActiveBranch) -> bool {
     far_tails_weighed(branch)
         || (f.branch_id == branch.branch_id
@@ -231,8 +241,9 @@ fn tail_weighed(f: &FlankingPartialFrag, branch: &ActiveBranch) -> bool {
             && f.segments.iter().filter(|&&n| n > 0).count() == 1)
 }
 
-/// `len_bp` steps by one unit's own length with no intercept: always on uniform unit lengths; on
-/// mixed ones only when the read calibration (`branch_calib`) fit the sample's alleles so (FRDA
+/// `len_bp` is a faithful bp length of a one-unit tract: always on uniform unit lengths (any
+/// intercept there is the reference's part unit, PRNP `+3`, still real bp); on mixed ones only
+/// when the read calibration (`branch_calib`) fit one unit's own length with no intercept (FRDA
 /// pure `GAA` under `(GAA)n(GAAGGA)n`), not an interleaved tract's slope and intercept (FAME8
 /// `TTTTA`/`TA`/`TTA`: 5 bp, -3) or the uncalibrated mean unit, which a tail's bp cannot test.
 fn single_unit_geometry(branch: &ActiveBranch) -> bool {
@@ -319,17 +330,14 @@ pub(super) fn integrated_local_rate(len_bp: u32, unit_bp: u32, profile: &SampleP
     } else {
         0.0
     };
-    profile.rho * (cross_both + lambda_part) + anchored_irr_local_rate(len_bp, profile)
+    profile.rho * (cross_both + lambda_part + anchored_irr_positions(cross_both, profile))
 }
 
-/// The anchored-`IRR` share of [`integrated_local_rate`] (the part `gc_ratio` scales).
-pub(super) fn anchored_irr_local_rate(len_bp: u32, profile: &SampleProfile) -> f64 {
+/// Anchored-`IRR` positions (per `rho`) of an allele whose spanning positions are `cross_both`:
+/// the in-repeat share of [`integrated_local_rate`].
+fn anchored_irr_positions(cross_both: f64, profile: &SampleProfile) -> f64 {
     let p = &profile.short_model;
     let r_bp = f64_to_u32_clamped(profile.mean_read_len).max(p.min_model_read_len_bp) as usize;
-    if !profile.is_paired_end {
-        return 0.0;
-    }
-    let cross_both = profile.expected_spanning_positions(len_bp as usize + 2 * p.min_anchor_bp);
     // The inner mate has no anchor once it reaches past read - anchor into the repeat: IRR
     // depths start where partial depths end, so the rate is continuous at the read length.
     let all_x = profile.expected_spanning_positions(r_bp + 1);
@@ -337,7 +345,14 @@ pub(super) fn anchored_irr_local_rate(len_bp: u32, profile: &SampleProfile) -> f
     // make a longer hidden allele cheaper (#21.2).
     let gc = profile.gc_ratio.max(p.airr_min_gc_ratio);
     let lambda_airr = 2.0 * gc * (all_x - cross_both).max(0.0);
-    profile.rho * lambda_airr * profile.dup_scale
+    lambda_airr * profile.dup_scale
+}
+
+/// Expected anchored-`IRR` fragments of one allele of `len_bp`, as the likelihood rates them
+/// ([`integrated_local_rate`]); pass the thinned profile of a thinned locus.
+pub(super) fn expected_anchored_irrs(len_bp: u32, profile: &SampleProfile) -> f64 {
+    let min_span = len_bp as usize + 2 * profile.short_model.min_anchor_bp;
+    profile.rho * anchored_irr_positions(profile.expected_spanning_positions(min_span), profile)
 }
 
 /// Computes normalized stutter probabilities for `delta in -3..=3` at repeat count `c` (`Opus C1`).

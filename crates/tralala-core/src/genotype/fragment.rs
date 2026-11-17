@@ -9,7 +9,7 @@ use crate::genotype::edge_chance::EdgeChance;
 use crate::genotype::fragment_anchor::{
     FlankRepeatMemo, ReadAnchorHit, best_irr_motif_purity_with_kmers, locate_read_anchors_memo,
 };
-use crate::genotype::fragment_span::spanning_repeat_bound;
+use crate::genotype::fragment_span::{outer_pair_ref_span, spanning_repeat_bound};
 use crate::genotype::mate_merge::{merge_overlapping_mates, template_mate_order};
 use crate::genotype::params::ShortModelParams;
 use pair_irr::{PendingPairedIrr, has_flank_hit, settle_pending_irrs, try_pure_paired_irr};
@@ -47,8 +47,8 @@ pub(crate) struct SpanningPairFrag {
     pub(crate) obs_ref_span: i64,
     pub(crate) min_repeat_bp: u32,
     pub(crate) mapq: u8,
-    /// `(overhang_bp, far_llrs, peak)` of the tail that set `min_repeat_bp` (`spanning_far_weight`).
-    pub(crate) far_tail: Option<(u32, Vec<f64>, f64)>,
+    /// The tail that set `min_repeat_bp` and its far-flank peak (`spanning_far_weight`).
+    pub(crate) far_tail: Option<(FlankingPartialFrag, f64)>,
 }
 
 /// Single-flank anchored read extending `min_units` into the repeat tract.
@@ -96,6 +96,12 @@ pub(crate) struct ClassifiedFragments {
     /// Local `PairedIrr` qnames (one per template) keyed by canonical motif. They carry no
     /// locus information, so short-read calling pools them sample-wide (issue #25).
     pub(crate) local_paired_irrs: BTreeMap<Vec<u8>, BTreeSet<Vec<u8>>>,
+    /// A satellite-embedded locus (`satellite.rs`): no pool claim.
+    pub(crate) satellite_locus: bool,
+    /// ... whose flank is too pure for any `IRR` to count (`irr_purity_bar_max`).
+    pub(crate) satellite_irr_blind: bool,
+    /// The reference flank is a satellite of the motif (with or without a contig): flag calls.
+    pub(crate) satellite_flank: bool,
 }
 
 impl ClassifiedFragments {
@@ -242,18 +248,6 @@ fn molecule_key(reads: &[&RawReadRecord]) -> Vec<u8> {
     format!("{start}-{end}-{}", first.is_reverse()).into_bytes()
 }
 
-fn outer_pair_ref_span(r1: &RawReadRecord, r2: &RawReadRecord) -> Option<i64> {
-    if r1.is_unmapped() || r2.is_unmapped() || r1.ref_id != r2.ref_id {
-        return None;
-    }
-    if r1.is_reverse() == r2.is_reverse() || r1.pos0 < 0 || r2.pos0 < 0 {
-        return None;
-    }
-    let u_l = r1.pos0.min(r2.pos0);
-    let u_r = r1.end0.max(r2.end0);
-    (u_r > u_l && u_r - u_l <= 5_000).then_some(u_r - u_l)
-}
-
 pub(super) struct ClassifyEnv<'a> {
     pub(super) locus: &'a LocusSpec,
     pub(super) ref_ctx: &'a LocusRefContext,
@@ -263,20 +257,39 @@ pub(super) struct ClassifyEnv<'a> {
     edge: EdgeChance,
     /// Locus contig; `None` (e.g. FASTQ-baited reads) skips the positional side-anchor contig check.
     contig: Option<i32>,
+    sat: super::satellite::SatelliteGate,
 }
 
-impl ClassifyEnv<'_> {
+impl<'a> ClassifyEnv<'a> {
+    fn new(
+        (locus, ref_ctx): (&'a LocusSpec, &'a LocusRefContext),
+        profile: &SampleProfile,
+        contig: Option<i32>,
+    ) -> Self {
+        let p = profile.short_model;
+        let max_ins = (profile.max_insert as u64).max(p.default_max_insert_bp as u64);
+        Self {
+            locus,
+            ref_ctx,
+            max_ins,
+            p,
+            memo: FlankRepeatMemo::default(),
+            edge: EdgeChance::new(locus, ref_ctx, &p),
+            contig,
+            sat: super::satellite::SatelliteGate::new((locus, ref_ctx), contig, max_ins, &p),
+        }
+    }
+
     /// The locus [`UnitKmers`], built once in the memo (shared with flank anchoring).
     pub(super) fn unit_kmers(&self) -> Option<&UnitKmers> {
         self.memo.unit_kmers(self.locus)
     }
 
     fn anchor(&self, read: &RawReadRecord) -> ReadAnchorHit {
-        locate_read_anchors_memo(
-            read,
-            self.ref_ctx,
-            (self.locus, &self.p, &self.memo, self.contig),
-        )
+        let ctx = (self.locus, &self.p, &self.memo, self.contig);
+        let mut hit = locate_read_anchors_memo(read, self.ref_ctx, ctx);
+        self.sat.place_anchors(read, &mut hit);
+        hit
     }
 
     fn irr_purity(&self, s: &[u8]) -> Option<(Vec<u8>, f64)> {
@@ -396,7 +409,7 @@ fn try_anchored_irr_direction(
         return None;
     }
     let (cm, pur) = env.irr_purity(&irr_r.seq)?;
-    if pur < env.p.anchored_irr_min_purity {
+    if pur < env.p.anchored_irr_min_purity || !env.sat.irr_ok(pur) {
         return None;
     }
     let start_i = i64::try_from(env.locus.start0).unwrap_or(0);
@@ -538,18 +551,12 @@ pub(crate) fn reconcile_and_classify_short_capped(
 ) -> (ClassifiedFragments, f64) {
     let p = profile.short_model;
     let contig = super::background::locus_contig(reads, locus);
-    let env = ClassifyEnv {
-        locus,
-        ref_ctx,
-        max_ins: (profile.max_insert as u64).max(p.default_max_insert_bp as u64),
-        p,
-        memo: FlankRepeatMemo::default(),
-        edge: EdgeChance::new(locus, ref_ctx, &p),
-        contig,
-    };
+    let env = ClassifyEnv::new((locus, ref_ctx), profile, contig);
     let mut by_qname: BTreeMap<&[u8], Vec<&RawReadRecord>> = BTreeMap::new();
     for r in reads {
-        if !r.is_secondary() && !r.is_qc_fail() && !r.is_supplementary() {
+        // Before thinning: parked satellite reads would stride out the locus's own templates.
+        if !r.is_secondary() && !r.is_qc_fail() && !r.is_supplementary() && env.sat.keeps(r, locus)
+        {
             by_qname.entry(r.qname.as_slice()).or_default().push(r);
         }
     }
@@ -588,6 +595,7 @@ pub(crate) fn reconcile_and_classify_short_capped(
     }
     // No optical dedup: depth counts optical copies too; the qname set counts a template once.
     settle_pending_irrs(sink.pending_irrs, &mut sink.frags);
+    env.sat.scrub(&mut sink.frags);
     settle_edge_cuts(sink.edge_cuts, &mut sink.frags, p.edge_insert_min_reads);
     let ratio = if total_grp > p.max_short_templates {
         usize_to_f64(kept_grp) / usize_to_f64(total_grp)
@@ -655,46 +663,5 @@ pub(crate) fn reconcile_and_classify_short(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::{ClassifyEnv, left_side_anchor, right_side_anchor};
-    use crate::catalog::parse_trgt_catalog;
-    use crate::genotype::edge_chance::EdgeChance;
-    use crate::genotype::fragment_anchor::FlankRepeatMemo;
-    use crate::genotype::params::ShortModelParams;
-    use crate::genotype::types::{LocusRefContext, RawReadRecord};
-
-    /// A mate beside the locus window but on another `ref_id` is no positional side anchor.
-    #[test]
-    fn positional_side_anchor_requires_the_locus_contig() -> Result<(), String> {
-        let locus = parse_trgt_catalog("chr1\t600\t660\tID=T;MOTIFS=CAG;STRUC=(CAG)n\n")
-            .map_err(|e| e.to_string())?
-            .remove(0);
-        let hap = [b"ACGT".repeat(150), b"CAG".repeat(20), b"TTGA".repeat(150)].concat();
-        let ref_ctx = LocusRefContext::from_window(&locus, 0, &hap).map_err(|e| e.to_string())?;
-        let p = ShortModelParams::default();
-        let env = |contig| ClassifyEnv {
-            locus: &locus,
-            ref_ctx: &ref_ctx,
-            max_ins: 1_000,
-            p,
-            memo: FlankRepeatMemo::default(),
-            edge: EdgeChance::new(&locus, &ref_ctx, &p),
-            contig,
-        };
-        let hit = env(None).anchor(&RawReadRecord::default());
-        let mate = |ref_id, pos0, flag| RawReadRecord {
-            ref_id,
-            pos0,
-            end0: pos0 + 150,
-            flag,
-            ..RawReadRecord::default()
-        };
-        let (fwd, rev) = (mate(1, 400, 0x41), mate(1, 700, 0x91));
-        assert!(left_side_anchor(&fwd, &hit, &env(Some(0))).is_none());
-        assert!(right_side_anchor(&rev, &hit, &env(Some(0))).is_none());
-        // Same contig, or contig unknown (FASTQ-baited): the positional fallback still anchors.
-        assert!(left_side_anchor(&fwd, &hit, &env(Some(1))).is_some());
-        assert!(right_side_anchor(&rev, &hit, &env(None)).is_some());
-        Ok(())
-    }
-}
+#[path = "fragment_tests.rs"]
+mod tests;
