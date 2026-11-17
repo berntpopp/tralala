@@ -394,3 +394,24 @@ fn partial_prefix_seed_does_not_inherit_stale_literal_trace() -> TestResult {
     }
     Ok(())
 }
+
+/// `MC` tallies each decoded unit's motif: an `AGG` inside the `CGG` run of a catalogue
+/// `(CGG)n(AGG)n` decodes as a mismatched `CGG` unit, but it is one of the allele's `AGG`s.
+#[test]
+fn interior_agg_counts_as_agg_in_motif_counts() -> TestResult {
+    let specs =
+        parse_trgt_catalog("chrX\t1000\t1060\tID=FMR1L;MOTIFS=CGG,AGG;STRUC=(CGG)n(AGG)n\n")?;
+    let mut scratch = DecompScratch::new();
+    let seq = [
+        b"CGG".repeat(9),
+        b"AGG".to_vec(),
+        b"CGG".repeat(9),
+        b"AGG".to_vec(),
+        b"CGG".repeat(20),
+    ]
+    .concat();
+    let dec = decompose_slice(&specs[0], &seq, None, false, &mut scratch);
+    assert_eq!(dec.repcn, 40);
+    assert_eq!(dec.motif_counts, vec![38, 2]);
+    Ok(())
+}

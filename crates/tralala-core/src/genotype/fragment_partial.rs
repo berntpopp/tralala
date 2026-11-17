@@ -3,10 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::{
-    ClassifiedFragments, ClassifyEnv, ClassifySink, EnclosingFrag, FlankingPartialFrag,
-    build_enclosing_frag,
-};
+use super::{ClassifiedFragments, ClassifyEnv, ClassifySink, EnclosingFrag, build_enclosing_frag};
 use crate::automaton::{DecompScratch, decompose_slice};
 use crate::catalog::LocusSpec;
 use crate::genotype::edge_chance::shift_far_llrs;
@@ -14,6 +11,28 @@ use crate::genotype::fragment_anchor::ReadAnchorHit;
 use crate::genotype::segment_states::partial_closes_count;
 use crate::genotype::types::RawReadRecord;
 use crate::genotype::weak_anchor::partial_far_llrs;
+
+/// Single-flank anchored read extending `min_units` into the repeat tract.
+#[derive(Debug, Clone)]
+pub(crate) struct FlankingPartialFrag {
+    pub(crate) min_units: u32,
+    pub(crate) overhang_bp: u32,
+    pub(crate) mapq: u8,
+    pub(crate) branch_id: String,
+    /// Per-grammar-segment unit counts of the overhang (`segment_states`).
+    pub(crate) segments: Vec<u32>,
+    /// The tail starts at pack segment 0 (anchored in the 5' flank unless pack space is flipped).
+    pub(crate) from_seg0: bool,
+    /// [`partial_far_llrs`] of the tail: a few
+    /// far-flank bases at its end reveal the repeat end.
+    pub(crate) far_llrs: Vec<f64>,
+    /// [`partial_closes_count`]: the tail
+    /// passes every variable counted repeat, so `min_units` is exact.
+    pub(crate) closes_count: bool,
+    /// Motif index of each decoded unit of the tail in pack order (the decomposition's
+    /// `unit_chain`): the per-motif makeup an expanded allele's `MC` is read from.
+    pub(crate) units: Vec<u16>,
+}
 
 fn partial_repeat_bounds(
     read: &RawReadRecord,
@@ -157,6 +176,7 @@ fn partial_from_tail(
         from_seg0,
         far_llrs: far,
         closes_count,
+        units: dec.unit_chain,
     })
 }
 

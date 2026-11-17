@@ -14,6 +14,7 @@ mod insert_kde;
 pub mod long;
 pub(crate) mod long_phase;
 mod mate_merge;
+mod motif_tally;
 pub mod params;
 pub mod pool_only;
 mod posterior;
@@ -614,6 +615,7 @@ mod tests {
                 segments: Vec::new(),
                 far_llrs: Vec::new(),
                 closes_count: false,
+                units: Vec::new(),
                 from_seg0: true,
             }],
             ..ClassifiedFragments::default()

@@ -45,15 +45,9 @@ fn read(seq: &[u8], pos0: i64, flag: u16, mate: (i64, i32)) -> RawReadRecord {
 
 /// Error-free pairs (1-4 bp steps, insert 380-459 bp) over flank + `truth` + flank; a read
 /// inside the tract is placed at the tract start, as an aligner would soft-clip it.
-fn tile(
-    flanks: (&[u8], &[u8]),
-    truth: [usize; 2],
-    tag: &str,
-    rng: &mut RngStream,
-) -> Vec<RawReadRecord> {
-    let seq = body(truth);
+fn tile(flanks: (&[u8], &[u8]), seq: &[u8], tag: &str, rng: &mut RngStream) -> Vec<RawReadRecord> {
     let ref_end = FLANK + REF_UNITS * 5;
-    let hap = [flanks.0, &seq, flanks.1].concat();
+    let hap = [flanks.0, seq, flanks.1].concat();
     let to_ref = |x: usize| {
         let r = if x < FLANK {
             x
@@ -80,7 +74,7 @@ fn tile(
     out
 }
 
-fn locus_call(haps: [[usize; 2]; 2], seed: u64) -> Option<LocusCall> {
+fn locus_call(haps: &[Vec<u8>; 2], seed: u64) -> Option<LocusCall> {
     let ref_end = FLANK + REF_UNITS * 5;
     let bed =
         format!("chr1\t{FLANK}\t{ref_end}\tID=SCA37L;MOTIFS=AAAAT,GAAAT;STRUC=(AAAAT)n(GAAAT)n\n");
@@ -100,7 +94,7 @@ fn locus_call(haps: [[usize; 2]; 2], seed: u64) -> Option<LocusCall> {
     let ref_ctx = LocusRefContext::from_window(&locus, 0, &window).ok()?;
     let mut rr = RngStream::new(seed, "SCA37L_READS");
     let mut reads = Vec::new();
-    for (i, truth) in haps.into_iter().enumerate() {
+    for (i, truth) in haps.iter().enumerate() {
         reads.extend(tile((&left, &right), truth, &format!("h{i}"), &mut rr));
     }
     Some(genotype_locus(
@@ -114,6 +108,10 @@ fn locus_call(haps: [[usize; 2]; 2], seed: u64) -> Option<LocusCall> {
 
 /// Called `(REPCN, MC)` per allele, sorted.
 fn call(haps: [[usize; 2]; 2], seed: u64) -> Vec<(u32, Vec<u32>)> {
+    call_seqs(&haps.map(body), seed)
+}
+
+fn call_seqs(haps: &[Vec<u8>; 2], seed: u64) -> Vec<(u32, Vec<u32>)> {
     let mut got: Vec<(u32, Vec<u32>)> = locus_call(haps, seed)
         .map(|c| {
             c.alleles
@@ -160,6 +158,29 @@ fn mixed_long_allele_reports_its_split() {
 #[test]
 fn unsplittable_long_allele_reports_unknown_counts() {
     let got = call([[18, 0], [40, 40]], 1);
+    assert_eq!(got.len(), 2, "{got:?}");
+    assert!(got[1].1.is_empty(), "{got:?}");
+}
+
+/// A 200 bp `AAAAT` allele with one interior `GAAAT` (unit 11): the grammar puts it in the
+/// `AAAAT` segment as a mismatch, but the flank partials read it, so `MC = [n - 1, 1]`.
+#[test]
+fn interior_gaaat_of_a_long_allele_is_counted() {
+    let long = [b"AAAAT".repeat(10), b"GAAAT".to_vec(), b"AAAAT".repeat(29)].concat();
+    for seed in 1..=3 {
+        let got = call_seqs(&[body([18, 0]), long.clone()], seed);
+        assert_eq!(got.len(), 2, "seed {seed}: {got:?}");
+        let (n, mc) = &got[1];
+        assert_eq!(mc, &vec![n - 1, 1], "seed {seed}: {got:?}");
+    }
+}
+
+/// A 355 bp `AAAAT` allele with an interior `GAAAT`: the tails cannot cover it end to end, and a
+/// segment split would hide the `GAAAT` they show, so `MC` is unknown (empty), never `[n, 0]`.
+#[test]
+fn uncovered_allele_with_an_interior_unit_reports_unknown_counts() {
+    let long = [b"AAAAT".repeat(10), b"GAAAT".to_vec(), b"AAAAT".repeat(60)].concat();
+    let got = call_seqs(&[body([18, 0]), long], 1);
     assert_eq!(got.len(), 2, "{got:?}");
     assert!(got[1].1.is_empty(), "{got:?}");
 }

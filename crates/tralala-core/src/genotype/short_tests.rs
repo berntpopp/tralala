@@ -104,6 +104,7 @@ fn mixed_unit_partial_bound_is_in_bp() {
         segments: Vec::new(),
         far_llrs: vec![0.0; 40],
         closes_count: false,
+        units: Vec::new(),
         from_seg0: true,
     };
     let rate = |c: u32| {
@@ -248,6 +249,7 @@ fn a_far_flank_tail_at_the_map_keeps_it_else_the_median_applies() {
         segments: Vec::new(),
         far_llrs,
         closes_count: false,
+        units: Vec::new(),
         from_seg0: true,
     };
     let call = |parts: &[FlankingPartialFrag]| {

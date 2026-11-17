@@ -328,11 +328,11 @@ fn branch_evidence(
     ev
 }
 
-/// Per-motif counts of a sequence-less allele of `total` units on a branch with >= 2 counted
-/// repeat segments, from the reads that close a segment: the [`candidate_states`] vector whose
+/// Per-motif counts of a sequence-less allele of `total` units on a branch whose counted
+/// repeat segments carry >= 2 motifs, from the reads that close a segment: the [`candidate_states`] vector whose
 /// values the most votes show. A default split put an `SCA37 (AAAAT)n(GAAAT)n` pure-`AAAAT`
 /// 200 bp allele at `[1, 40]`. Empty when no state is backed or two tie: the reads cannot split
-/// it. `None`: at most one counted repeat segment, so the total is the split.
+/// it. `None`: one motif, so the total is the split.
 pub(crate) fn evidence_motif_counts(
     locus: &LocusSpec,
     branch: &ActiveBranch,
@@ -342,12 +342,7 @@ pub(crate) fn evidence_motif_counts(
 ) -> Option<Vec<u32>> {
     let b_idx = branch.branch_idx?;
     let cb = locus.branches.get(b_idx)?;
-    let reps = cb.segments.iter().zip(&cb.counted_mask);
-    if reps
-        .filter(|(s, c)| **c && matches!(s, CompiledSegment::Repeat { .. }))
-        .count()
-        < 2
-    {
+    if !needs_read_split(cb) {
         return None;
     }
     let ev = branch_evidence((b_idx, &branch.branch_id, cb.segments.len()), frags, p);
@@ -365,6 +360,21 @@ pub(crate) fn evidence_motif_counts(
         [(top, s)] if top > 0 => state_motif_counts(locus, cb, s),
         _ => Vec::new(),
     })
+}
+
+/// Whether the counted repeat segments carry >= 2 motifs, so a total has a per-motif split
+/// (`SCA17 (CAG)nCAACAGCAA(CAG)n` counts one motif in two segments: nothing to split).
+fn needs_read_split(cb: &ClassBranch) -> bool {
+    let mut motifs = cb
+        .segments
+        .iter()
+        .zip(&cb.counted_mask)
+        .filter(|t| *t.1)
+        .filter_map(|(s, _)| match s {
+            CompiledSegment::Repeat { units, .. } => units.first().map(|u| u.motif_idx),
+            _ => None,
+        });
+    motifs.next().is_some_and(|m| motifs.any(|o| o != m))
 }
 
 /// `(total, segment vector, length bp)` grid states of an eligible branch; `None` keeps 1-D.
