@@ -397,8 +397,7 @@ pub struct ShortModelParams {
     pub mosaic_frac_step: f64,
     /// Units a minority must exceed the longest majority allele by (`3`: stutter stays stutter).
     pub mosaic_min_gap_units: u32,
-    /// Fragments (or paired `IRR`s) that must fit the minority `mosaic_read_min_ratio` times
-    /// better than the majority before its share is fitted (`2`).
+    /// Fragments (or paired `IRR`s) fitting the minority `mosaic_read_min_ratio`x better (`2`).
     pub mosaic_min_reads: u32,
     /// That per-fragment rate ratio (`10.0`).
     pub mosaic_read_min_ratio: f64,
@@ -406,6 +405,8 @@ pub struct ShortModelParams {
     pub sex: crate::catalog::SexInferenceParams,
     /// Sink-sweep knobs (the `"sink_gate"` JSON section).
     pub sink_gate: super::sink_gate::SinkGateParams,
+    /// `LowGQ` floor and het-vs-mosaic `GQ` cap (the `"pass_gq"` JSON section).
+    pub pass_gq: super::pass_gq::PassGqParams,
 }
 
 #[path = "params_default.rs"]

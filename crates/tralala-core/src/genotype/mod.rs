@@ -17,6 +17,7 @@ pub(crate) mod long_phase;
 mod mate_merge;
 mod motif_tally;
 pub mod params;
+pub mod pass_gq;
 pub mod pool_only;
 mod posterior;
 mod repeat_piece;

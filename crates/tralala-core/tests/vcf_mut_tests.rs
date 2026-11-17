@@ -8,6 +8,7 @@ use tralala_core::repeat_mut::{
 };
 use tralala_core::vcf::{
     write_json_report_with_contigs, write_json_report_with_sinks, write_tsv_report, write_vcf,
+    write_vcf_filtered,
 };
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -517,5 +518,30 @@ fn unknown_motif_counts_write_a_missing_mc_component() -> TestResult {
     };
     assert_eq!(mc(&String::from_utf8(buf)?).as_deref(), Some("18_0,."));
     assert_eq!(mc(&both_unknown).as_deref(), Some(".,."));
+    Ok(())
+}
+
+/// WS-4D: the `LowGQ` floor is the `pass_gq.low_gq_below` knob (default 10).
+#[test]
+fn low_gq_floor_is_a_knob() -> TestResult {
+    let mut call = make_base_tr_call("HTT", 3_074_877);
+    call.gq = 12;
+    let contigs = [("chr1".to_owned(), 250_000_000)];
+    let filter = |below: Option<u32>| -> Result<String, Box<dyn std::error::Error>> {
+        let mut buf = Vec::new();
+        match below {
+            Some(b) => write_vcf_filtered(&mut buf, ("S1", &[]), &contigs, &[call.clone()], b)?,
+            None => write_vcf(&mut buf, "S1", &contigs, &[call.clone()])?,
+        }
+        let s = String::from_utf8(buf)?;
+        Ok(non_header_lines(&s)[0]
+            .split('\t')
+            .nth(6)
+            .unwrap_or("")
+            .to_owned())
+    };
+    assert_eq!(filter(None)?, "PASS");
+    assert_eq!(filter(Some(10))?, "PASS");
+    assert_eq!(filter(Some(15))?, "LowGQ");
     Ok(())
 }

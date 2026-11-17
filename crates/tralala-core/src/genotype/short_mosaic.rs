@@ -243,9 +243,12 @@ fn het_as_mosaic(c: &HetContest, tbl: &ModelTables) -> Option<(Vec<usize>, Mosai
 
 /// A kept het's `GQ` capped by the Phred probability that the mosaic `a/a + b` explains the
 /// reads instead: `-10 log10(1 / (1 + e^m))`, `m` the het's `switch_margin` short of the
-/// switch, so a het just short of the switch has odds near one and a clear het keeps its `GQ`.
+/// switch or its whole-read margin over the mosaic plus `pass_gq.mosaic_prior_nats`, whichever
+/// is smaller: a low-share expansion the mosaic outfits short of the strict switch is no
+/// confident het (WS-4D), a clear het keeps its `GQ`.
 fn het_gq_vs_mosaic(c: &HetContest, het_gq: u32, tbl: &ModelTables) -> u32 {
-    let m = -switch_margin(c, tbl);
+    let prior = tbl.params.pass_gq.mosaic_prior_nats;
+    let m = (-switch_margin(c, tbl)).min(prior - (c.mosaic_ll - c.het_ll));
     let nats = m.max(0.0) + (-m.abs()).exp().ln_1p();
     let phred = 10.0 * nats / std::f64::consts::LN_10;
     crate::num::f64_to_u32_clamped(phred.min(u32_to_f64(het_gq)))
