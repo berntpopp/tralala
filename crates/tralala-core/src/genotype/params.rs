@@ -1,7 +1,6 @@
 //! Tunable short-read model parameters (`GenotypeConfig::short_model`, CLI `--model-params`).
-//! Every default is the value the short-read genotyper was tuned with; JSON may override any
-//! subset of fields, and unknown keys are rejected. Pure numeric-safety clamps (`ln` floors,
-//! `exp` clamps, the GQ cap) and read/probe geometry stay in code.
+//! Defaults are the tuned values; JSON may override any subset, unknown keys are rejected.
+//! Numeric-safety clamps (`ln` floors, `exp` clamps, the GQ cap) and geometry stay in code.
 
 use serde::{Deserialize, Serialize};
 
@@ -134,8 +133,9 @@ pub struct ShortModelParams {
     pub segment_min_run: u32,
     /// Decomposition purity a read needs to vote for a per-segment state (`0.85`).
     pub segment_purity_min: f64,
-    /// Segment-vector states of a branch beyond this many fall back to the 1-D grid (`3000`;
-    /// CPU ~linear: an expanded DM2 needs ~2500 states, ~0.9 s vs 0.03 s 1-D).
+    /// Exponent on a literal-crossing partial's per-segment stutter: weaker than enclosing (`0.25`).
+    pub segment_cross_weight: f64,
+    /// Segment-vector states beyond this fall back to 1-D (`3000`; expanded DM2 ~2500, ~0.9 s).
     pub segment_state_cap: usize,
     /// Observed per-segment counts kept as cluster centres, by read support (`4`).
     pub segment_max_values: usize,
@@ -393,8 +393,7 @@ pub struct ShortModelParams {
     pub mosaic_switch_min_read_llr: f64,
     /// Largest molecule share a minority may take (`0.3`; a het copy is `0.5`).
     pub mosaic_max_frac: f64,
-    /// Grid step of the minority share fit (`0.005`).
-    pub mosaic_frac_step: f64,
+    pub mosaic_frac_step: f64, // grid step of the minority share fit (`0.005`)
     /// Units a minority must exceed the longest majority allele by (`3`: stutter stays stutter).
     pub mosaic_min_gap_units: u32,
     /// Fragments (or paired `IRR`s) fitting the minority `mosaic_read_min_ratio`x better (`2`).
@@ -406,6 +405,7 @@ pub struct ShortModelParams {
     pub sink_gate: super::sink_gate::SinkGateParams,
     pub pass_gq: super::pass_gq::PassGqParams,
     pub depth_temper: super::depth_temper::DepthTemperParams,
+    pub compound: super::compound_split::CompoundSplitParams,
     pub gc_dropout: super::gc_dropout::GcDropoutParams,
     pub irr_robust: super::irr_robust::IrrRobustParams,
 }
@@ -414,8 +414,7 @@ pub struct ShortModelParams {
 mod defaults;
 
 impl ShortModelParams {
-    /// These params as a read technology sees them: long reads share the flank-anchoring code
-    /// but keep their own low-quality gate ([`Self::long_low_qual_mean_q`]).
+    /// These params for a read technology: long reads keep [`Self::long_low_qual_mean_q`].
     #[must_use]
     pub const fn for_read_tech(self, long_read: bool) -> Self {
         if long_read {
@@ -474,6 +473,7 @@ impl ShortModelParams {
             ("partial_min_purity", self.partial_min_purity),
             ("segment_contiguity_min", self.segment_contiguity_min),
             ("segment_purity_min", self.segment_purity_min),
+            ("segment_cross_weight", self.segment_cross_weight),
             ("segment_cover_frac", self.segment_cover_frac),
             ("uncounted_min_purity", self.uncounted_min_purity),
             ("anchored_irr_min_purity", self.anchored_irr_min_purity),

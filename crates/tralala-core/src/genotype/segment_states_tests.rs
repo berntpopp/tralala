@@ -1,4 +1,5 @@
 use super::*;
+use crate::genotype::tail_anchor::partial_state_factor;
 
 fn p() -> ShortModelParams {
     ShortModelParams::default()
@@ -6,6 +7,10 @@ fn p() -> ShortModelParams {
 
 fn rep(m: &[u8]) -> SegShape {
     SegShape::Repeat(m.to_vec())
+}
+
+fn mixed(units: &[&[u8]]) -> SegShape {
+    SegShape::Mixed(units.iter().map(|u| u.to_vec()).collect())
 }
 
 fn stutter(o: u32, t: u32) -> f64 {
@@ -25,6 +30,7 @@ fn partial(segments: Vec<u32>, anchored_left: bool) -> FlankingPartialFrag {
         segments,
         far_llrs: Vec::new(),
         closes_count: false,
+        crosses_literal: false,
         units: Vec::new(),
         from_seg0: anchored_left,
     }
@@ -106,14 +112,32 @@ fn partials_complete_only_their_closed_segments() {
     assert_eq!(ev.complete[0].keys().copied().collect::<Vec<_>>(), [7]);
     assert_eq!(ev.complete[1].keys().copied().collect::<Vec<_>>(), [3]);
     assert_eq!(ev.complete[2].keys().copied().collect::<Vec<_>>(), [26]);
-    // Closed segments pay stutter; the open one is left to the 1-D bp bound.
+    // Closed segments pay stutter; the open one is bounded below by the tail's run.
     let left = partial(vec![7, 3, 11], true);
-    let f_fit = partial_state_factor(&left, ("b", &[7, 3, 18]), &stutter, &p());
-    let f_open = partial_state_factor(&left, ("b", &[7, 3, 5]), &stutter, &p());
-    let f_off = partial_state_factor(&left, ("b", &[8, 3, 18]), &stutter, &p());
-    assert!((f_fit - f_open).abs() < 1e-12 && f_fit > f_off);
-    let other = partial_state_factor(&left, ("other", &[7, 3, 5]), &stutter, &p());
+    let f_fit = partial_state_factor(&left, ("b", &[7, 3, 18], 1.0), &stutter, &p());
+    let f_step = partial_state_factor(&left, ("b", &[7, 3, 10], 1.0), &stutter, &p());
+    let f_open = partial_state_factor(&left, ("b", &[7, 3, 5], 1.0), &stutter, &p());
+    let f_off = partial_state_factor(&left, ("b", &[8, 3, 18], 1.0), &stutter, &p());
+    assert!(f_fit > f_off);
+    assert!((f_step - f_fit * p().partial_step_factor).abs() < 1e-12);
+    assert!((f_open - f_fit * p().short_floor_eps).abs() < 1e-12);
+    // The tract bound replaces the 1-D total's: a state failing both pays the floor once.
+    let eps = p().short_floor_eps;
+    let f_once = partial_state_factor(&left, ("b", &[7, 3, 5], eps), &stutter, &p());
+    assert!((f_once - f_fit).abs() < 1e-12);
+    let other = partial_state_factor(&left, ("other", &[7, 3, 5], 1.0), &stutter, &p());
     assert!((other - 1.0).abs() < 1e-12);
+    // Through a literal (RUNX2 polyQ | GAG) the closed counts weigh less than an enclosing read's.
+    let through = FlankingPartialFrag {
+        crosses_literal: true,
+        ..left.clone()
+    };
+    let w = p().segment_cross_weight;
+    let t_off = partial_state_factor(&through, ("b", &[8, 3, 18], 1.0), &stutter, &p());
+    assert!(
+        (t_off - f_off.powf(w)).abs() < 1e-12,
+        "{t_off} vs {f_off}^{w}"
+    );
 }
 
 #[test]
@@ -147,7 +171,7 @@ fn empty_trailing_segments_are_not_contiguous() {
 
 #[test]
 fn fmr1_like_interrupted_repeat_is_excluded() {
-    let shapes = [SegShape::Mixed, rep(b"CGG")];
+    let shapes = [mixed(&[b"CGG", b"AGG"]), rep(b"CGG")];
     assert!(!is_eligible(&shapes, true, &[1.0, 1.0], &p()));
     let switch = [rep(b"CGG"), rep(b"AGG")];
     assert!(!is_eligible(&switch, true, &[0.5, 1.0], &p()));
@@ -159,6 +183,95 @@ fn fmr1_like_interrupted_repeat_is_excluded() {
         &p()
     ));
     assert!(is_eligible(&switch, true, &[1.0, 1.0], &p()));
+}
+
+/// Repeats either side of a short literal get per-segment states (`RUNX2 (CAR)n GAG (GCD)n`,
+/// `HTT (CAG)n CAACAGCCGCCA (CCG)n`, `SCA17 (CAG)n CAACAGCAA (CAG)n`, whose partials
+/// `tail_anchor` places by their flank).
+#[test]
+fn short_literal_compound_is_eligible() {
+    let all = [1.0; 3];
+    let (car, gcd) = (mixed(&[b"CAA", b"CAG"]), mixed(&[b"GCA", b"GCG", b"GCT"]));
+    let runx2 = [car, SegShape::Literal(3), gcd];
+    assert!(is_eligible(&runx2, true, &all, &p()));
+    assert!(!is_eligible(&runx2, true, &[1.0, 0.0, 0.5], &p()));
+    assert!(!is_eligible(&runx2, false, &all, &p()));
+    let htt = [rep(b"CAG"), SegShape::Literal(12), rep(b"CCG")];
+    assert!(is_eligible(&htt, true, &[1.0, 0.0, 1.0], &p()));
+    let sca17 = [rep(b"CAG"), SegShape::Literal(9), rep(b"CAG")];
+    assert!(is_eligible(&sca17, true, &all, &p()));
+}
+
+/// Another member of one motif family either side of a literal (rotation, strand, interruption)
+/// stays 1-D, and one such window anywhere rejects the locus.
+#[test]
+fn same_family_short_literal_compound_is_rejected() {
+    let lit = SegShape::Literal(9);
+    let all = [1.0; 5];
+    for other in [rep(b"AGC"), rep(b"CTG"), mixed(&[b"CAG", b"CAA"])] {
+        let shapes = [rep(b"CAG"), lit.clone(), other];
+        assert!(!is_eligible(&shapes, true, &all, &p()), "{shapes:?}");
+    }
+    let tail_same = [rep(b"CAG"), lit.clone(), rep(b"CCG"), lit, rep(b"CGG")];
+    assert!(!is_eligible(&tail_same, true, &all, &p()));
+}
+
+fn pack_locus(gene: &str) -> Result<LocusSpec, String> {
+    let path = format!(
+        "{}/../../packs/{gene}/pack.json",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let json = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+    crate::catalog::load_pack_json(&json, "hg38").map_err(|e| e.to_string())
+}
+
+/// Only a closed non-empty literal is crossed: FAME1 `default` ends in a zero-length `body2`
+/// (pure TAAAA tails), DM2 `default` is all repeat (CAGG then CAGA); HTT's `CAACAGCCGCCA` is.
+#[test]
+fn only_a_closed_non_empty_literal_is_crossed() -> Result<(), String> {
+    let r = p().segment_min_run;
+    let fame1 = pack_locus("FAME1_SAMD12")?;
+    let dm2 = pack_locus("DM2_CNBP")?;
+    assert!(!partial_crosses_literal(
+        &fame1,
+        ("default", &[21, 0]),
+        false,
+        r
+    ));
+    assert!(!partial_crosses_literal(
+        &fame1,
+        ("default", &[21, 0]),
+        true,
+        r
+    ));
+    assert!(!partial_crosses_literal(
+        &dm2,
+        ("default", &[20, 8, 0]),
+        true,
+        r
+    ));
+    assert!(!partial_crosses_literal(
+        &dm2,
+        ("default", &[1, 8, 18]),
+        false,
+        r
+    ));
+    let htt = crate::catalog::parse_trgt_catalog(
+        "chr4\t200\t290\tID=HD;MOTIFS=CAG,CCG;STRUC=(CAG)nCAACAGCCGCCA(CCG)n\n",
+    )
+    .map_err(|e| e.to_string())?
+    .remove(0);
+    let id = htt.branches[0].id.clone();
+    assert!(partial_crosses_literal(&htt, (&id, &[20, 0, 7]), true, r));
+    assert!(!partial_crosses_literal(&htt, (&id, &[20, 0, 0]), true, r));
+    // A `spacer_lost` tail CAG -> CCG crosses where `default` has the literal.
+    assert!(partial_crosses_literal(
+        &htt,
+        ("spacer_lost", &[20, 0, 7]),
+        true,
+        r
+    ));
+    Ok(())
 }
 
 #[test]

@@ -109,6 +109,7 @@ fn mixed_unit_partial_bound_is_in_bp() {
         segments: Vec::new(),
         far_llrs: vec![0.0; 40],
         closes_count: false,
+        crosses_literal: false,
         units: Vec::new(),
         from_seg0: true,
     };
@@ -126,6 +127,56 @@ fn mixed_unit_partial_bound_is_in_bp() {
         "fits {fits} vs too_short {too_short}"
     );
     assert!((fits - rate(48)).abs() < 1e-12);
+}
+
+/// A tail decomposed through a literal on `default` shows the literal: on `spacer_lost` it is
+/// a branch mismatch, as on a non-catalogue branch (`RUNX2` 40/51 called 40/45 on
+/// `spacer_lost`). A tail that crosses no literal fits either branch.
+#[test]
+fn partial_through_a_literal_mismatches_another_branch() {
+    use crate::catalog::parse_trgt_catalog;
+    use crate::genotype::calibrate::SampleProfile;
+    use crate::genotype::fragment::FlankingPartialFrag;
+    use crate::genotype::types::{GenotypeConfig, LocusRefContext};
+    let Ok(mut loci) = parse_trgt_catalog("chr1\t2000\t2030\tID=T;MOTIFS=CGG;STRUC=(CGG)n\n")
+    else {
+        return;
+    };
+    let locus = loci.remove(0);
+    let Ok(ref_ctx) = LocusRefContext::from_window(&locus, 0, &[b'A'; 5_000]) else {
+        return;
+    };
+    let prof = SampleProfile::calibrate(&[], &locus, &ref_ctx, 2, &GenotypeConfig::default());
+    let tail = |segments: Vec<u32>, crosses_literal: bool| FlankingPartialFrag {
+        min_units: segments.iter().sum(),
+        overhang_bp: 3 * segments.iter().sum::<u32>(),
+        mapq: 60,
+        branch_id: "default".to_owned(),
+        segments,
+        far_llrs: Vec::new(),
+        closes_count: false,
+        crosses_literal,
+        units: Vec::new(),
+        from_seg0: false,
+    };
+    let mut spacer_lost = cgg_branch();
+    spacer_lost.branch_id = "spacer_lost".to_owned();
+    let rate = |f: &FlankingPartialFrag| {
+        super::flanking_partial_point_rate(f, (60, 180), &spacer_lost, &prof)
+    };
+    let through = rate(&tail(vec![12, 0, 27], true));
+    let inside = rate(&tail(vec![0, 0, 20], false));
+    let pen = prof.short_model.branch_mismatch_penalty;
+    assert!(
+        (through - pen * inside).abs() < 1e-12 * inside,
+        "{through} vs {inside}"
+    );
+    // DM2 CAGG -> CAGA and FAME1 TAAAA | zero-length `body2` tails close a segment but cross
+    // no literal: they fit a sibling branch unpenalised.
+    for segs in [vec![20, 8, 0], vec![0, 21, 0]] {
+        let r = rate(&tail(segs, false));
+        assert!((r - inside).abs() < 1e-12 * inside, "{r} vs {inside}");
+    }
 }
 
 fn cgg_branch() -> crate::genotype::short_grid::ActiveBranch {
@@ -256,6 +307,7 @@ fn a_far_flank_tail_at_the_map_keeps_it_else_the_median_applies() {
         segments: Vec::new(),
         far_llrs,
         closes_count: false,
+        crosses_literal: false,
         units: Vec::new(),
         from_seg0: true,
     };
@@ -413,6 +465,39 @@ fn supra_read_gq_tolerates_size_spread() {
     }
 }
 
+/// RUNX2 38/51 called 38/53 GQ50 PASS, SCA17 29/50 as 29/51 GQ50: per-segment states put 39%
+/// and 67% on the MAP total; the 10% window counted all their +-2 neighbours as the call. A
+/// supra-read segment state takes the exact GQ; a 1-D one, or one within a read, keeps #18's.
+#[test]
+fn supra_read_segment_state_gq_stays_exact() {
+    for ploidy in 1..=3 {
+        let mut tbl = spread_table(0.10, 150.0);
+        let one_d = solve_by_ploidy(ploidy, &tbl, &[]);
+        assert_eq!(super::segment_supra_gq(&one_d, &tbl), None);
+        for pt in &mut tbl.points {
+            pt.segments = Some(vec![pt.repcn]);
+        }
+        let post = solve_by_ploidy(ploidy, &tbl, &[]);
+        let exact = solve_by_ploidy(ploidy, &spread_table(0.0, 150.0), &[]).gq;
+        assert!(
+            post.gq >= 20 && exact <= 2,
+            "ploidy {ploidy} gq {}",
+            post.gq
+        );
+        assert_eq!(
+            super::segment_supra_gq(&post, &tbl),
+            Some(exact),
+            "ploidy {ploidy}"
+        );
+        tbl.read_len = 1000.0;
+        assert_eq!(
+            super::segment_supra_gq(&post, &tbl),
+            None,
+            "ploidy {ploidy}"
+        );
+    }
+}
+
 #[test]
 fn within_read_gq_stays_exact() {
     for ploidy in 1..=3 {
@@ -529,6 +614,7 @@ fn spanning_one_segment_tail_is_weighed_on_a_two_segment_branch() {
         from_seg0: true,
         far_llrs: far.clone(),
         closes_count: false,
+        crosses_literal: false,
         units: Vec::new(),
     };
     let pair = |segments| SpanningPairFrag {
@@ -555,6 +641,7 @@ fn partial_tail(overhang_bp: u32, far: Vec<f64>) -> crate::genotype::fragment::F
         from_seg0: true,
         far_llrs: far,
         closes_count: false,
+        crosses_literal: false,
         units: Vec::new(),
     }
 }

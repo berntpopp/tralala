@@ -14,7 +14,7 @@ use crate::genotype::gc_dropout::{IrrDropout, irr_dropout};
 use crate::genotype::motif_tally;
 use crate::genotype::params::ShortModelParams;
 use crate::genotype::posterior::{Posterior as PosteriorSummary, solve_tuples};
-use crate::genotype::segment_states::{enclosing_factor, partial_state_factor, write_state_allele};
+use crate::genotype::segment_states::{enclosing_factor, write_state_allele};
 use crate::genotype::short_allele::materialize_short_allele;
 use crate::genotype::short_grid::{
     ActiveBranch, group_irr_buckets, hpd_95_interval, select_active_branches,
@@ -23,8 +23,9 @@ use crate::genotype::short_joint::{BpKernel, joint_states};
 use crate::genotype::short_rates::{
     anchored_irr_point_rate, enclosing_point_rate, expected_anchored_irrs, far_flank_bounds_above,
     flanking_partial_point_rate, frd_background_rate, grid_count, integrated_local_rate,
-    spanning_far_weight, spanning_point_rate, stutter_weight,
+    partial_total_bound, spanning_far_weight, spanning_point_rate, stutter_weight,
 };
+use crate::genotype::tail_anchor::partial_state_factor;
 use crate::genotype::types::{AssayMode, CalledAllele, LocusCall, LocusJob, sort_coupled_alleles};
 use crate::genotype::uncounted_states::run_factors;
 use crate::num::{f64_to_u32_clamped, ln_neg_binomial_pmf, u32_to_f64, usize_to_f64};
@@ -146,7 +147,8 @@ fn point_frag_rates(
     for (i, f) in frags.flanking_partials.iter().enumerate() {
         let k = run_f(i, false)
             * seg.map_or(1.0, |s| {
-                partial_state_factor(f, (&branch.branch_id, s), &stutter, p)
+                let total = partial_total_bound(f, (c, len_bp), branch, p);
+                partial_state_factor(f, (&branch.branch_id, s, total), &stutter, p)
             });
         frag_rates.push(flanking_partial_point_rate(f, (c, len_bp), branch, profile) * k);
     }
@@ -569,8 +571,30 @@ pub(crate) fn genotype_short_locus(
     alloc: &AllocatedIrrEvidence,
     pre: Option<(ClassifiedFragments, f64)>,
 ) -> LocusCall {
+    genotype_short_locus_windowed(job, profile, alloc, pre).0
+}
+
+/// The exact `GQ` of a MAP tuple holding a supra-read per-segment state, else `None`. Its count
+/// claims each segment, so a neighbour in #18's size window is another call (RUNX2 38/51 called
+/// 38/53 on 39% of the mass, SCA17 29/50 as 29/51 on 67%: both `GQ` 50 in the window).
+fn segment_supra_gq(post: &PosteriorSummary, tbl: &ModelTables) -> Option<u32> {
+    let supra = |&i: &usize| {
+        let pt = tbl.points.get(i);
+        pt.is_some_and(|p| p.segments.is_some() && f64::from(p.len_bp) > tbl.read_len)
+    };
+    post.map_indices.iter().any(supra).then_some(post.gq_exact)
+}
+
+/// [`genotype_short_locus`] and the call's #18 size-window `GQ` (before [`segment_supra_gq`]),
+/// which `compound_split` takes as the pairing confidence of the whole call.
+pub(crate) fn genotype_short_locus_windowed(
+    job: &LocusJob<'_>,
+    profile: &SampleProfile,
+    alloc: &AllocatedIrrEvidence,
+    pre: Option<(ClassifiedFragments, f64)>,
+) -> (LocusCall, u32) {
     if job.ploidy == 0 {
-        return job.empty_call();
+        return (job.empty_call(), 0);
     }
     let mut scratch = DecompScratch::new();
     let (reads, locus, ref_ctx) = (job.reads, job.locus, job.ref_ctx);
@@ -624,7 +648,11 @@ pub(crate) fn genotype_short_locus(
     short_lower_bound::mark_lower_bound(&mut call, open_bp, (&branches, &frags, &cn_prof));
     super::satellite::flag_call(&mut call, &frags, &cn_prof);
     super::pool_only::flag_call(&mut call, &cn_alloc, &cn_prof);
-    call
+    let window = call.gq;
+    call.gq = call
+        .gq
+        .min(segment_supra_gq(&post, &fine_tbl).unwrap_or(u32::MAX));
+    (call, window)
 }
 
 #[path = "short_lower_bound.rs"]

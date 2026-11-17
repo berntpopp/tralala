@@ -59,6 +59,7 @@ impl Default for ShortModelParams {
             segment_contiguity_min: 0.80,
             segment_min_run: 2,
             segment_purity_min: 0.85,
+            segment_cross_weight: 0.25,
             segment_state_cap: 3000,
             segment_max_values: 4,
             segment_cluster_radius: 1,
@@ -161,6 +162,7 @@ impl Default for ShortModelParams {
             sink_gate: super::super::sink_gate::SinkGateParams::DEFAULT,
             pass_gq: super::super::pass_gq::PassGqParams::DEFAULT,
             depth_temper: super::super::depth_temper::DepthTemperParams::DEFAULT,
+            compound: super::super::compound_split::CompoundSplitParams::DEFAULT,
             gc_dropout: super::super::gc_dropout::GcDropoutParams::default(),
             irr_robust: super::super::irr_robust::IrrRobustParams::DEFAULT,
         }
