@@ -3,16 +3,20 @@
 //! Each record is decoded by `noodles-cram` against the `-f` reference, re-encoded as a raw
 //! `BAM` record and parsed by the same decoder as `BAM` input, so tags, flags and qualities
 //! follow one code path. `CRAI` has no per-contig read counts: sex inference falls back.
+//!
+//! A fetch is one sorted pass over the `CRAI`: each container overlapping a requested interval
+//! is read (through a large buffer) and decoded once, and a reader and its siblings share the
+//! decoded reference and boundary containers ([`CramSiblings`]): a contig is read from the
+//! `FASTA` once, not once per reader.
 
-use std::fs::File;
 use std::hash::{Hash, Hasher};
-use std::io::{Read, Seek, SeekFrom};
-use std::path::Path;
+use std::io::{Seek, SeekFrom};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
-use noodles_core::{Position, Region};
 use noodles_cram as cram;
-use noodles_fasta as fasta;
 use noodles_sam as sam;
+use noodles_sam::alignment::RecordBuf;
 use noodles_sam::alignment::io::Write as _;
 use rustc_hash::{FxHashSet, FxHasher};
 
@@ -21,21 +25,39 @@ use crate::bam::{BamContig, BamHeader, BamRecord, encode_bam_header};
 use crate::bgzf::VirtualOffset;
 use tralala_core::num::u64_to_f64;
 
+#[path = "cram_io.rs"]
+mod cram_io;
+use cram_io::{ContainerCache, CramReference, Decoded, SeekBuf, container_offsets};
+
 /// Indexed `CRAM` reader yielding decoded [`BamRecord`]s.
 pub struct CramIndexedReader {
-    inner: cram::io::IndexedReader<CountedFile>,
+    inner: cram::io::IndexedReader<SeekBuf>,
     sam_header: sam::Header,
     header: BamHeader,
     bam_buf: noodles_bam::io::Writer<Vec<u8>>,
-    /// Contig of the previous fetch; switching contigs evicts the cached `FASTA` sequences.
-    last_ref_id: Option<usize>,
+    shared: CramSiblings,
     /// Placed `CRAI` slices as `(ref_id, start0, end, slice bytes)`, sorted, and the widest span.
     slices: (Vec<(usize, u64, u64, u64)>, u64),
+    /// The last container this reader used: its consecutive runs of one contig share their
+    /// boundary container, which is then decoded once.
+    last: Option<Decoded>,
 }
 
-/// Exact query intervals closer than this share one `.crai` query, so a container holding
-/// several loci is decoded once; records are then filtered back to the exact intervals.
-const CRAM_QUERY_GAP_BP: u64 = 65_536;
+/// Opens more readers of one `CRAM` file that share its decoded reference and boundary
+/// containers ([`CramIndexedReader::siblings`]).
+#[derive(Clone, Debug)]
+pub struct CramSiblings {
+    path: PathBuf,
+    reference: CramReference,
+    containers: ContainerCache,
+}
+
+impl CramSiblings {
+    /// Another reader of the file.
+    pub fn open(&self) -> Result<CramIndexedReader, IoError> {
+        CramIndexedReader::open_shared(self.clone())
+    }
+}
 
 impl std::fmt::Debug for CramIndexedReader {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -48,12 +70,25 @@ impl std::fmt::Debug for CramIndexedReader {
 impl CramIndexedReader {
     /// Opens `<cram_path>` with `<cram_path>.crai`, decoding against the indexed `fasta_path`.
     pub fn open(cram_path: &Path, fasta_path: &Path) -> Result<Self, IoError> {
-        let fa = fasta::io::indexed_reader::Builder::default().build_from_path(fasta_path)?;
-        let repo = fasta::Repository::new(fasta::repository::adapters::IndexedReader::new(fa));
+        Self::open_shared(CramSiblings {
+            path: cram_path.to_owned(),
+            reference: CramReference::open(fasta_path)?,
+            containers: ContainerCache::default(),
+        })
+    }
+
+    /// The opener of more readers of this file, sharing this reader's caches.
+    #[must_use]
+    pub fn siblings(&self) -> CramSiblings {
+        self.shared.clone()
+    }
+
+    fn open_shared(shared: CramSiblings) -> Result<Self, IoError> {
+        let cram_path = shared.path.as_path();
         let mut inner = cram::io::indexed_reader::Builder::default()
-            .set_reference_sequence_repository(repo)
+            .set_reference_sequence_repository(shared.reference.repo.clone())
             .set_index(cram::fs::read_associated_index(cram_path)?)
-            .build_from_reader(CountedFile(File::open(cram_path)?))?;
+            .build_from_reader(SeekBuf::open(cram_path)?)?;
         let sam_header = inner.read_header()?;
         let header = bam_header_from_sam(&sam_header)?;
         let slices = placed_slices(inner.index());
@@ -62,8 +97,9 @@ impl CramIndexedReader {
             sam_header,
             header,
             bam_buf: noodles_bam::io::Writer::from(Vec::new()),
-            last_ref_id: None,
+            shared,
             slices,
+            last: None,
         })
     }
 
@@ -108,49 +144,83 @@ impl CramIndexedReader {
         intervals: &[(u64, u64)],
         map: &(impl Fn(&BamRecord) -> T + Sync),
     ) -> Result<Vec<T>, IoError> {
-        let name = self
+        let len = self
             .header
             .contigs()
             .get(ref_id)
-            .map(|c| c.name.clone())
+            .map(|c| c.len)
             .ok_or_else(|| IoError::MissingContig(format!("ref_id={ref_id}")))?;
-        if self.last_ref_id.replace(ref_id) != Some(ref_id) {
-            // Callers visit contigs in order: keep at most one decoded contig resident per reader.
-            self.inner.reference_sequence_repository().clear();
-        }
+        self.shared.reference.enter(ref_id, len);
+        let exact = crate::harvest::coalesce_genomic_intervals(intervals, 0);
         let mut seen = FxHashSet::default();
         let mut out = crate::bam::MapBatch::new(map);
-        let exact = crate::harvest::coalesce_genomic_intervals(intervals, 0);
-        let groups = exact.chunk_by(|a, b| b.0 <= a.1.saturating_add(CRAM_QUERY_GAP_BP));
-        // One `CRAI` query per group stands in for the `BAM` path's index chunks.
-        crate::io_stats::add_fetch(groups.clone().count());
-        for group in groups {
-            let (Some(&(s0, _)), Some(&(_, e))) = (group.first(), group.last()) else {
-                continue;
-            };
-            let (Some(lo), Some(hi)) = (to_position(s0 + 1), to_position(e.max(s0 + 1))) else {
-                continue;
-            };
-            let region = Region::new(name.as_str(), lo..=hi);
+        let mut decoded = 0_usize;
+        let offsets = container_offsets(self.inner.index(), ref_id, &exact);
+        for (i, &offset) in offsets.iter().enumerate() {
+            // Only a fetch's first and last containers can be another reader's too.
+            let edge = i == 0 || i + 1 == offsets.len();
+            decoded += usize::from(self.use_container(offset, edge)?);
             let Self {
-                inner,
                 sam_header,
                 bam_buf,
+                last,
                 ..
             } = self;
-            for rec in inner.query(sam_header, &region)?.records() {
-                let rec = rec?;
-                if !overlaps_any(&rec, group) {
+            // Records of a sorted file in file order: equal to per-interval queries merged.
+            for rec in last.iter().flat_map(|l| l.1.iter()) {
+                if rec.reference_sequence_id() != Some(ref_id) || !overlaps_any(rec, &exact) {
                     continue;
                 }
-                let bam = decode_as_bam(bam_buf, sam_header, &rec)?;
+                let bam = decode_as_bam(bam_buf, sam_header, rec)?;
                 if seen.insert(bam.virtual_offset) {
                     out.push(&bam);
                 }
             }
         }
+        // The containers decoded stand in for the `BAM` path's index chunks.
+        crate::io_stats::add_fetch(decoded);
         let out = out.finish();
         crate::io_stats::add_records(None, out.len());
+        Ok(out)
+    }
+
+    /// Makes the container at `offset` this reader's last one, decoding it unless this reader
+    /// or a sibling just did (`true` when decoded). An `edge` container is offered to siblings.
+    fn use_container(&mut self, offset: u64, edge: bool) -> Result<bool, IoError> {
+        if self.last.as_ref().is_some_and(|l| l.0 == offset) {
+            return Ok(false);
+        }
+        self.last = None;
+        if let Some(records) = self.shared.containers.get(offset) {
+            self.last = Some((offset, records));
+            return Ok(false);
+        }
+        let decoded = (offset, Arc::from(self.decode_container(offset)?));
+        if edge {
+            self.shared.containers.put(&decoded);
+        }
+        self.last = Some(decoded);
+        Ok(true)
+    }
+
+    /// Reads the container at `offset` and decodes every slice of it.
+    fn decode_container(&mut self, offset: u64) -> Result<Vec<RecordBuf>, IoError> {
+        self.inner.get_mut().seek(SeekFrom::Start(offset))?;
+        let mut container = cram::io::reader::Container::default();
+        if self.inner.read_container(&mut container)? == 0 {
+            return Ok(Vec::new());
+        }
+        let compression_header = container.compression_header()?;
+        let header = &self.sam_header;
+        let mut out = Vec::new();
+        for slice in container.slices() {
+            let slice = slice?;
+            let (core, external) = slice.decode_blocks()?;
+            let repo = self.shared.reference.repo.clone();
+            for rec in slice.records(repo, header, &compression_header, &core, &external)? {
+                out.push(RecordBuf::try_from_alignment_record(header, &rec)?);
+            }
+        }
         Ok(out)
     }
 
@@ -169,8 +239,8 @@ impl CramIndexedReader {
             return Ok(0);
         }
         // Unmapped records need no reference sequence.
-        self.inner.reference_sequence_repository().clear();
-        self.last_ref_id = None;
+        self.shared.reference.clear();
+        self.last = None;
         // Streamed one record at a time: a WGS unmapped tail can be millions of reads.
         let Self {
             inner,
@@ -189,30 +259,13 @@ impl CramIndexedReader {
     }
 }
 
-/// The `CRAM` file, charging every read request to [`crate::io_stats`] as the `BAM` path does.
-struct CountedFile(File);
-
-impl Read for CountedFile {
-    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        let n = self.0.read(buf)?;
-        crate::io_stats::add_read(n);
-        Ok(n)
-    }
-}
-
-impl Seek for CountedFile {
-    fn seek(&mut self, pos: SeekFrom) -> std::io::Result<u64> {
-        self.0.seek(pos)
-    }
-}
-
 /// Re-encodes `rec` as a raw `BAM` record and decodes it with the `BAM` parser. The synthetic
 /// virtual offset hashes (ref, pos, flag, name): unique per alignment record, stable across
 /// fetches, so per-locus deduplication behaves as for `BAM`.
 fn decode_as_bam(
     buf: &mut noodles_bam::io::Writer<Vec<u8>>,
     header: &sam::Header,
-    rec: &sam::alignment::RecordBuf,
+    rec: &RecordBuf,
 ) -> Result<BamRecord, IoError> {
     buf.get_mut().clear();
     buf.write_alignment_record(header, rec)?;
@@ -230,7 +283,7 @@ fn decode_as_bam(
 
 /// `noodles` query semantics against sorted disjoint 0-based half-open `ivs`: the closed 1-based
 /// alignment span `[start, end]` intersects some `[s0 + 1, e]`.
-fn overlaps_any(rec: &sam::alignment::RecordBuf, ivs: &[(u64, u64)]) -> bool {
+fn overlaps_any(rec: &RecordBuf, ivs: &[(u64, u64)]) -> bool {
     let (Some(start), Some(end)) = (rec.alignment_start(), rec.alignment_end()) else {
         return false;
     };
@@ -261,10 +314,6 @@ fn placed_slices(index: &cram::crai::Index) -> (Vec<(usize, u64, u64, u64)>, u64
     (slices, widest)
 }
 
-fn to_position(one_based: u64) -> Option<Position> {
-    usize::try_from(one_based).ok().and_then(Position::new)
-}
-
 fn bam_header_from_sam(h: &sam::Header) -> Result<BamHeader, IoError> {
     let mut text = sam::io::Writer::new(Vec::new());
     text.write_header(h)?;
@@ -287,6 +336,8 @@ mod tests {
     use std::fmt::Write as _;
     use std::path::PathBuf;
     use std::process::Command;
+
+    use noodles_core::{Position, Region};
 
     use super::*;
 
@@ -351,18 +402,25 @@ mod tests {
         .then_some((cram, fa))
     }
 
+    fn to_position(one_based: u64) -> Option<Position> {
+        usize::try_from(one_based).ok().and_then(Position::new)
+    }
+
     fn names(recs: &[BamRecord]) -> Vec<Vec<u8>> {
         recs.iter().map(|r| r.qname.clone()).collect()
     }
 
     #[test]
-    fn coalesced_queries_match_per_interval_queries_and_evict_fasta_per_contig() -> TestResult {
+    fn one_pass_fetch_matches_per_interval_queries_and_decodes_each_container_once() -> TestResult {
         let dir = std::env::temp_dir().join(format!("tralala_cram_unit_{}", std::process::id()));
         let Some((cram, fa)) = write_two_contig_cram(&dir) else {
             return Ok(()); // samtools unavailable
         };
+        let start = crate::io_stats::thread_counts();
         let mut rdr = CramIndexedReader::open(&cram, &fa)?;
-        // Close intervals share one query and the 100 kb jump starts a second group. One interval
+        // Two contigs do not fit, so entering the second evicts the first.
+        rdr.shared.reference.budget_bp = 400_000;
+        // Every interval lies in c1's single container, which is decoded once. One interval
         // ends inside a deletion; (1_217, ..) starts right after read c1_11's last base and
         // (.., 1_265) ends on read c1_12's first base (off-by-one guards).
         let ivs = [
@@ -373,6 +431,8 @@ mod tests {
             (105_000, 105_400),
         ];
         let together = rdr.fetch_intervals_by_id(0, &ivs)?;
+        let after_c1 = crate::io_stats::thread_counts();
+        assert_eq!(after_c1[1] - start[1], 1, "containers decoded");
         // Reference: the pre-coalescing path, one raw noodles query per exact interval.
         let mut separate: Vec<Vec<u8>> = Vec::new();
         for (s0, e) in ivs {
@@ -399,9 +459,17 @@ mod tests {
         let d: Vec<u64> = after.iter().zip(before).map(|(a, b)| a - b).collect();
         let n = u64::try_from(c2.len())?;
         assert_eq!((d[0], d[1], d[4]), (1, 1, n), "{d:?}");
-        assert!(d[2] > 0 && d[3] > 0, "{d:?}");
+        // The whole small file is one buffered read or two, header included.
+        let reads = (after[2] - start[2], after[3] - start[3]);
+        assert!(reads.0 <= 3 && reads.1 > 0, "{reads:?}");
         assert!(c2.iter().all(|r| r.ref_id == 1) && !c2.is_empty());
         assert_eq!(rdr.inner.reference_sequence_repository().len(), 1);
+        // A sibling takes the boundary container the first reader published, decoding nothing.
+        let mut sib = rdr.siblings().open()?;
+        let before = crate::io_stats::thread_counts();
+        let again = sib.fetch_intervals_by_id(1, &[(2_050, 2_100)])?;
+        assert_eq!(crate::io_stats::thread_counts()[1], before[1], "decoded");
+        assert!(names(&c2).ends_with(&names(&again)) && !again.is_empty());
         // Uniform depth: a 2 kb window gets about 2 kb / 300 kb of the contig's slice bytes.
         let (all, win) = (
             rdr.estimate_bytes(0, (0, 300_000)),
