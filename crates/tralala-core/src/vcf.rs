@@ -300,7 +300,7 @@ fn format_allele_strings(
         .iter()
         .map(|a| {
             let lo = a.ci_lo.min(a.repcn);
-            // `ci_lo` of a lower-bound allele is what the reads show (`mark_lower_bound`).
+            // `ci_lo` of a lower-bound allele is the longest repeat a read shows (`mark_lower_bound`).
             if lower_bound_bp.is_some_and(|bp| a.allele_bp > bp) {
                 format!("{lo}-.")
             } else {
