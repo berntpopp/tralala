@@ -8,6 +8,7 @@ use crate::automaton::{DecompScratch, decompose_slice};
 use crate::catalog::LocusSpec;
 use crate::genotype::edge_chance::shift_far_llrs;
 use crate::genotype::fragment_anchor::ReadAnchorHit;
+use crate::genotype::motif_tally::counted_unit_chain;
 use crate::genotype::segment_states::partial_closes_count;
 use crate::genotype::types::RawReadRecord;
 use crate::genotype::weak_anchor::partial_far_llrs;
@@ -167,6 +168,12 @@ fn partial_from_tail(
     let segs = (dec.branch_id.as_str(), dec.segment_counts.as_slice());
     let from_seg0 = left != locus.orientation_flip;
     let closes_count = partial_closes_count(locus, segs, from_seg0, p.segment_min_run);
+    let units = locus
+        .branches
+        .get(dec.branch_idx)
+        .map_or_else(Vec::new, |cb| {
+            counted_unit_chain(cb, &dec.segment_counts, &dec.unit_chain)
+        });
     Some(FlankingPartialFrag {
         min_units: dec.repcn,
         overhang_bp: u32::try_from(tail_s.len()).unwrap_or(0),
@@ -176,7 +183,7 @@ fn partial_from_tail(
         from_seg0,
         far_llrs: far,
         closes_count,
-        units: dec.unit_chain,
+        units,
     })
 }
 

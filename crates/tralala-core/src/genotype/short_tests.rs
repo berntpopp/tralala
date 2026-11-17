@@ -480,6 +480,7 @@ fn spanning_one_segment_tail_is_weighed_on_a_two_segment_branch() {
         from_seg0: true,
         far_llrs: far.clone(),
         closes_count: false,
+        units: Vec::new(),
     };
     let pair = |segments| SpanningPairFrag {
         obs_ref_span: 400,
@@ -505,5 +506,6 @@ fn partial_tail(overhang_bp: u32, far: Vec<f64>) -> crate::genotype::fragment::F
         from_seg0: true,
         far_llrs: far,
         closes_count: false,
+        units: Vec::new(),
     }
 }

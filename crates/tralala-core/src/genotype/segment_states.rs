@@ -328,6 +328,50 @@ fn branch_evidence(
     ev
 }
 
+/// `(motif slot, modal count)` of each uncounted repeat segment of branch `b_idx` over the reads
+/// that close it on any class with that segment at that place (`HD_HTT` CCG after the counted
+/// CAG tract, read on `default` for a `loss_of_interruption` allele); `None` if one has no vote.
+pub(crate) fn uncounted_repeat_modes(
+    locus: &LocusSpec,
+    (b_idx, frags): (usize, &ClassifiedFragments),
+    p: &ShortModelParams,
+) -> Option<Vec<(usize, u32)>> {
+    let cb = locus.branches.get(b_idx)?;
+    let seg_id = |b: &ClassBranch, i: usize| match b.segments.get(i) {
+        Some(CompiledSegment::Repeat { id, .. }) => Some(id.clone()),
+        _ => None,
+    };
+    let evs: Vec<(&ClassBranch, SegmentEvidence)> = locus
+        .branches
+        .iter()
+        .enumerate()
+        .map(|(j, b)| (b, branch_evidence((j, &b.id, b.segments.len()), frags, p)))
+        .collect();
+    let mut out = Vec::new();
+    for (i, seg) in cb.segments.iter().enumerate() {
+        let CompiledSegment::Repeat { units, .. } = seg else {
+            continue;
+        };
+        if cb.counted_mask.get(i).copied().unwrap_or(true) {
+            continue;
+        }
+        let slot = units
+            .first()
+            .and_then(|u| locus.motifs_ref_oriented.iter().position(|m| *m == u.seq))?;
+        let mut votes = BTreeMap::<u32, u32>::new();
+        for (_, ev) in evs.iter().filter(|(b, _)| seg_id(b, i) == seg_id(cb, i)) {
+            for (&c, &n) in ev.complete.get(i).into_iter().flatten() {
+                *votes.entry(c).or_insert(0) += n;
+            }
+        }
+        let mode = votes
+            .iter()
+            .max_by(|a, b| a.1.cmp(b.1).then(b.0.cmp(a.0)))?;
+        out.push((slot, *mode.0));
+    }
+    Some(out)
+}
+
 /// Per-motif counts of a sequence-less allele of `total` units on a branch whose counted
 /// repeat segments carry >= 2 motifs, from the reads that close a segment: the [`candidate_states`] vector whose
 /// values the most votes show. A default split put an `SCA37 (AAAAT)n(GAAAT)n` pure-`AAAAT`
