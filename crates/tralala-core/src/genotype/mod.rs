@@ -14,6 +14,7 @@ mod fragment_anchor;
 mod fragment_span;
 mod gc_dropout;
 mod insert_kde;
+mod insert_window;
 mod irr_robust;
 mod locus_timing;
 pub mod long;
@@ -322,7 +323,7 @@ fn refine_shared_locus_weight(
     let excess_sum: f64 = call
         .alleles
         .iter()
-        .map(|a| prof.expected_excess_span(a.allele_bp))
+        .map(|a| prof.pure_pair_positions(a.allele_bp))
         .sum();
     let updated = (prof.gc_ratio * prof.rho * prof.dup_scale * eta * excess_sum).max(0.25);
     // #40: keep the locus's anchored-IRR motif proportions; only the total load is refined.

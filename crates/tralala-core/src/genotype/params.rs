@@ -406,6 +406,7 @@ pub struct ShortModelParams {
     pub compound: super::compound_split::CompoundSplitParams,
     pub gc_dropout: super::gc_dropout::GcDropoutParams,
     pub irr_robust: super::irr_robust::IrrRobustParams,
+    pub insert_window: super::insert_window::InsertWindowParams,
     pub long_gq: super::long::gq::LongGqParams,
     pub mosaic_gq: super::mosaic_gq::MosaicGqParams,
 }
@@ -497,7 +498,6 @@ impl ShortModelParams {
     }
 
     /// Rejects unusable values (probabilities outside `[0, 1]`, inverted bounds, zero steps).
-    ///
     /// # Errors
     /// Names the first offending field.
     pub fn validate(&self) -> Result<(), String> {
