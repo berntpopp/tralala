@@ -360,17 +360,17 @@ pub fn write_vcf_with_meta<W: Write>(
     contigs: &[(String, u64)],
     calls: &[LocusCall],
 ) -> Result<(), CoreError> {
-    let below = crate::genotype::pass_gq::PassGqParams::DEFAULT.low_gq_below(false);
-    write_vcf_filtered(writer, head, contigs, calls, below)
+    let pg = crate::genotype::pass_gq::PassGqParams::DEFAULT;
+    write_vcf_filtered(writer, head, contigs, calls, pg)
 }
 
-/// [`write_vcf_with_meta`] with `FILTER=LowGQ` below `low_gq_below` (`pass_gq.low_gq_below_short`/`_long`).
+/// [`write_vcf_with_meta`] with `FILTER=LowGQ` below each call's `pass_gq` floor (by `read_tech`).
 pub fn write_vcf_filtered<W: Write>(
     writer: &mut W,
     head: (&str, &[String]),
     contigs: &[(String, u64)],
     calls: &[LocusCall],
-    low_gq_below: u32,
+    pass_gq: crate::genotype::pass_gq::PassGqParams,
 ) -> Result<(), CoreError> {
     let sym_counts = collect_symbolic_str_counts(calls);
     write_vcf_header(writer, head, contigs, &sym_counts)?;
@@ -399,7 +399,7 @@ pub fn write_vcf_filtered<W: Write>(
         let mut sorted_alleles = call.alleles.clone();
         sort_coupled_alleles(&mut sorted_alleles);
         let (alt_col, gt) = build_alleles_and_gt(call, &sorted_alleles);
-        let flt_col = build_tr_filter(call, low_gq_below);
+        let flt_col = build_tr_filter(call, pass_gq);
         let info = build_info_field(call, &sorted_alleles);
         let sample = build_sample_field(call, &sorted_alleles, &gt);
         writeln!(

@@ -2,7 +2,8 @@
 
 use tralala_core::automaton::FrameshiftCall;
 use tralala_core::catalog::{Karyotype, SexReport};
-use tralala_core::genotype::{CalledAllele, EvidenceCounts, LocusCall, UnitSpread};
+use tralala_core::genotype::pass_gq::PassGqParams;
+use tralala_core::genotype::{CalledAllele, EvidenceCounts, LocusCall, TechMode, UnitSpread};
 use tralala_core::repeat_mut::{
     RepeatMutReport, RepeatMutStatus, VntrMutFilter, VntrMutTier, VntrMutationCall,
 };
@@ -33,6 +34,7 @@ fn make_called_allele(repcn: u32, allele_bp: u32) -> CalledAllele {
 fn make_base_tr_call(id: &str, pos_1based: u64) -> LocusCall {
     LocusCall {
         locus_id: id.to_owned(),
+        read_tech: TechMode::ShortRead,
         chrom: "chr1".to_owned(),
         pos_1based,
         end_1based: pos_1based + 1_200,
@@ -456,14 +458,14 @@ fn wide_allele_ci_sets_wide_ci_filter() -> TestResult {
 }
 
 #[test]
-fn calibrated_gq_ten_or_more_is_not_low_gq() -> TestResult {
+fn calibrated_gq_at_the_short_floor_is_not_low_gq() -> TestResult {
     // GQ is phred-calibrated (iter-004: ONT GQ 10-20 is 5.4 % wrong), so LowGQ starts below 10.
     let mut call = make_base_tr_call("HTT", 3_074_877);
     call.gq = 15;
     let mut buf = Vec::new();
     write_vcf(&mut buf, "S1", &[("chr1".to_owned(), 250_000_000)], &[call])?;
     let vcf = String::from_utf8(buf)?;
-    assert!(vcf.contains("##FILTER=<ID=LowGQ,Description=\"Low genotype quality (GQ below pass_gq.low_gq_below_short on short reads, default 15; low_gq_below_long on long reads, default 10)\">"));
+    assert!(vcf.contains("##FILTER=<ID=LowGQ,Description=\"GQ below the read type's floor (##tralala_low_gq_below)\">"));
     assert_eq!(non_header_lines(&vcf)[0].split('\t').nth(6), Some("PASS"));
     Ok(())
 }
@@ -521,19 +523,26 @@ fn unknown_motif_counts_write_a_missing_mc_component() -> TestResult {
     Ok(())
 }
 
-/// WS-4D: the `LowGQ` floor is per read type (`pass_gq.low_gq_below_short` 15,
-/// `low_gq_below_long` 10); `write_vcf` uses the short-read floor.
+/// WS-4D: the `LowGQ` floor follows each call's `read_tech` (`pass_gq.low_gq_below_short` 15,
+/// `low_gq_below_long` 10; `Auto` counts as short).
 #[test]
-fn low_gq_floor_is_a_knob() -> TestResult {
-    let mut call = make_base_tr_call("HTT", 3_074_877);
-    call.gq = 12;
+fn low_gq_floor_follows_call_read_tech() -> TestResult {
+    let pg = PassGqParams::DEFAULT;
+    let floors = [
+        TechMode::ShortRead,
+        TechMode::Auto,
+        TechMode::HiFi,
+        TechMode::Ont,
+        TechMode::Clr,
+    ]
+    .map(|t| pg.for_tech(t));
+    assert_eq!(floors, [15, 15, 10, 10, 10]);
     let contigs = [("chr1".to_owned(), 250_000_000)];
-    let filter = |below: Option<u32>| -> Result<String, Box<dyn std::error::Error>> {
+    let filter = |tech: TechMode| -> Result<String, Box<dyn std::error::Error>> {
+        let mut call = make_base_tr_call("HTT", 3_074_877);
+        (call.gq, call.read_tech) = (12, tech);
         let mut buf = Vec::new();
-        match below {
-            Some(b) => write_vcf_filtered(&mut buf, ("S1", &[]), &contigs, &[call.clone()], b)?,
-            None => write_vcf(&mut buf, "S1", &contigs, &[call.clone()])?,
-        }
+        write_vcf_filtered(&mut buf, ("S1", &[]), &contigs, &[call], pg)?;
         let s = String::from_utf8(buf)?;
         Ok(non_header_lines(&s)[0]
             .split('\t')
@@ -541,10 +550,7 @@ fn low_gq_floor_is_a_knob() -> TestResult {
             .unwrap_or("")
             .to_owned())
     };
-    let pg = tralala_core::genotype::pass_gq::PassGqParams::DEFAULT;
-    assert_eq!((pg.low_gq_below(false), pg.low_gq_below(true)), (15, 10));
-    assert_eq!(filter(None)?, "LowGQ");
-    assert_eq!(filter(Some(10))?, "PASS");
-    assert_eq!(filter(Some(15))?, "LowGQ");
+    assert_eq!(filter(TechMode::ShortRead)?, "LowGQ");
+    assert_eq!(filter(TechMode::HiFi)?, "PASS");
     Ok(())
 }
