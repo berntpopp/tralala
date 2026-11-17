@@ -68,9 +68,9 @@ enum Span {
 }
 
 /// Whether the profiled fit's alleles longer than the reads are evidence-starved (supported only
-/// by `IRR`/flanking reads). Spanning pairs that support every one bound them; otherwise pure
-/// pairs missing where the anchored `IRR`s predict them flag any allele not spanning-supported,
-/// and with too few predicted to tell, an unreachable or depleted one.
+/// by `IRR`/flanking reads). Spanning pairs that support every one bound them; otherwise, with
+/// enough pure pairs predicted to test (kept or missing), any allele not spanning-supported is
+/// flagged, and with too few to tell, an unreachable or depleted one.
 fn bound_missing(
     fit: Fit<'_>,
     frags: &ClassifiedFragments,
@@ -84,8 +84,9 @@ fn bound_missing(
         .collect();
     let spans = long_allele_spans(fit, frags, (profile, read_bp));
     match d.pure_pair_test(&rates, &profile.short_model.gc_dropout) {
-        PureTest::Shown => false,
-        PureTest::Missing => spans.iter().any(|&s| s != Span::Supported),
+        // Kept pure pairs only show efficiency >= min_pure_ratio, which still sizes an allele
+        // down: they bound none (WS-6N, FXS 24/500 -> 379).
+        PureTest::Shown | PureTest::Missing => spans.iter().any(|&s| s != Span::Supported),
         PureTest::Underpowered => {
             (spans.iter()).any(|&s| matches!(s, Span::Unreachable | Span::Depleted))
         }
@@ -202,4 +203,72 @@ fn evidence_units(branch: &ActiveBranch, frags: &ClassifiedFragments) -> u32 {
         .filter(|t| t.branch_id == branch.branch_id)
         .map(|t| t.min_units)
         .fold(branch.units_within(0), u32::max)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{GridPoint, ModelTables};
+    use super::bound_missing;
+    use crate::genotype::calibrate::SampleProfile;
+    use crate::genotype::fragment::ClassifiedFragments;
+    use crate::genotype::gc_dropout::IrrDropout;
+    use crate::genotype::params::ShortModelParams;
+
+    fn point(repcn: u32, irr_lambda: f64, pure: f64) -> GridPoint {
+        GridPoint {
+            repcn,
+            len_bp: 3 * repcn,
+            branch_idx: 0,
+            ln_prior: 0.0,
+            big_lambda: 3.0,
+            irr_lambda,
+            frag_rates: Vec::new(),
+            motif_mu_irr: vec![pure],
+            segments: None,
+            joint: false,
+        }
+    }
+
+    fn profile() -> Option<SampleProfile> {
+        use crate::catalog::parse_trgt_catalog;
+        use crate::genotype::types::{GenotypeConfig, LocusRefContext};
+        let locus = parse_trgt_catalog("chr1\t2000\t2030\tID=T;MOTIFS=CGG;STRUC=(CGG)n\n")
+            .ok()?
+            .remove(0);
+        let window: Vec<u8> = (0..5_000_usize)
+            .map(|i| b"ACGT"[(i * 7 + (i >> 2)) % 4])
+            .collect();
+        let ref_ctx = LocusRefContext::from_window(&locus, 0, &window).ok()?;
+        let cfg = GenotypeConfig::default();
+        let mut p = SampleProfile::calibrate(&[], &locus, &ref_ctx, 2, &cfg);
+        (p.mean_read_len, p.f99_insert, p.rho) = (151.0, 920, 0.28);
+        Some(p)
+    }
+
+    /// WS-6N: FXS 24/500 at 1000x (deep, no dropout) called 24/379. The anchored `IRR`s
+    /// predict the pure pairs seen (`Shown`), but no spanning pair can reach the 1242 bp allele:
+    /// nothing bounds it from above, so it is a lower bound.
+    #[test]
+    fn kept_pure_pairs_do_not_bound_an_unspanned_allele() {
+        let Some(prof) = profile() else {
+            return;
+        };
+        let tbl = ModelTables {
+            points: vec![point(24, 0.0, 0.0), point(414, 154.5, 261.5)],
+            frd_rates: Vec::new(),
+            pirr_counts: Vec::new(),
+            n_local: 0,
+            dropout: Some(IrrDropout {
+                s_min: 0.01,
+                first_airr: 0,
+                n_airr: 146.0,
+                k_pure: 224,
+                active: true,
+            }),
+            params: ShortModelParams::default(),
+            read_len: 151.0,
+        };
+        let frags = ClassifiedFragments::default();
+        assert!(bound_missing((&tbl, &[0, 1]), &frags, (&prof, 151)));
+    }
 }
