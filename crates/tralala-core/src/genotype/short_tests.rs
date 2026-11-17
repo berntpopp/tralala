@@ -463,6 +463,39 @@ fn supra_read_gq_tolerates_size_spread() {
     }
 }
 
+/// RUNX2 38/51 called 38/53 GQ50 PASS, SCA17 29/50 as 29/51 GQ50: per-segment states put 39%
+/// and 67% on the MAP total; the 10% window counted all their +-2 neighbours as the call. A
+/// supra-read segment state takes the exact GQ; a 1-D one, or one within a read, keeps #18's.
+#[test]
+fn supra_read_segment_state_gq_stays_exact() {
+    for ploidy in 1..=3 {
+        let mut tbl = spread_table(0.10, 150.0);
+        let one_d = solve_by_ploidy(ploidy, &tbl, &[]);
+        assert_eq!(super::segment_supra_gq(&one_d, &tbl), None);
+        for pt in &mut tbl.points {
+            pt.segments = Some(vec![pt.repcn]);
+        }
+        let post = solve_by_ploidy(ploidy, &tbl, &[]);
+        let exact = solve_by_ploidy(ploidy, &spread_table(0.0, 150.0), &[]).gq;
+        assert!(
+            post.gq >= 20 && exact <= 2,
+            "ploidy {ploidy} gq {}",
+            post.gq
+        );
+        assert_eq!(
+            super::segment_supra_gq(&post, &tbl),
+            Some(exact),
+            "ploidy {ploidy}"
+        );
+        tbl.read_len = 1000.0;
+        assert_eq!(
+            super::segment_supra_gq(&post, &tbl),
+            None,
+            "ploidy {ploidy}"
+        );
+    }
+}
+
 #[test]
 fn within_read_gq_stays_exact() {
     for ploidy in 1..=3 {

@@ -108,7 +108,7 @@ pub(super) fn resize_compound(
     inp: LocusHarvestInput<'_>,
     (cfg, alloc): (&GenotypeConfig, &AllocatedIrrEvidence),
     (job, profile): (&LocusJob<'_>, &SampleProfile),
-    whole: LocusCall,
+    (whole, window_gq): (LocusCall, u32),
 ) -> LocusCall {
     let p = &cfg.short_model;
     let min_lit = p.compound.min_literal_bp;
@@ -149,7 +149,8 @@ pub(super) fn resize_compound(
     }
     let room = (profile.mean_read_len, p.enclosing_min_anchor_bp);
     let phased = enclosed_short(&whole, inp.locus.primary_motif_len, room);
-    let whole_gq = whole.gq.max(p.unphased_gq);
+    // The size-window GQ: the split re-sizes the segments, the whole call only pairs them.
+    let whole_gq = window_gq.max(p.unphased_gq);
     let pairing_from_whole = phased.is_some();
     split::merge_tract_calls(job, &tracts, &literals, (p.unphased_gq, phased)).map_or(
         whole,

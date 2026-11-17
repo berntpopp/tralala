@@ -104,9 +104,11 @@ fn resized(open: fn(&mut LocusCall)) -> Result<(LocusCall, LocusCall), Box<dyn s
         ref_ctx: &ref_ctx,
         reads: &reads,
     };
-    let split = resize_compound(inp, (&cfg, &alloc), (&job, &profile), whole.clone());
+    let resize =
+        |w: &LocusCall| resize_compound(inp, (&cfg, &alloc), (&job, &profile), (w.clone(), w.gq));
+    let split = resize(&whole);
     open(&mut whole);
-    let kept = resize_compound(inp, (&cfg, &alloc), (&job, &profile), whole.clone());
+    let kept = resize(&whole);
     assert_ne!(
         split.alleles, whole.alleles,
         "fixture must split: {:?}",
