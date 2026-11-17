@@ -108,6 +108,7 @@ fn mixed_unit_partial_bound_is_in_bp() {
         segments: Vec::new(),
         far_llrs: vec![0.0; 40],
         closes_count: false,
+        crosses_literal: false,
         units: Vec::new(),
         from_seg0: true,
     };
@@ -129,7 +130,7 @@ fn mixed_unit_partial_bound_is_in_bp() {
 
 /// A tail decomposed through a literal on `default` shows the literal: on `spacer_lost` it is
 /// a branch mismatch, as on a non-catalogue branch (`RUNX2` 40/51 called 40/45 on
-/// `spacer_lost`). A tail that closes no segment shows no literal and fits either branch.
+/// `spacer_lost`). A tail that crosses no literal fits either branch.
 #[test]
 fn partial_through_a_literal_mismatches_another_branch() {
     use crate::catalog::parse_trgt_catalog;
@@ -145,7 +146,7 @@ fn partial_through_a_literal_mismatches_another_branch() {
         return;
     };
     let prof = SampleProfile::calibrate(&[], &locus, &ref_ctx, 2, &GenotypeConfig::default());
-    let tail = |segments: Vec<u32>| FlankingPartialFrag {
+    let tail = |segments: Vec<u32>, crosses_literal: bool| FlankingPartialFrag {
         min_units: segments.iter().sum(),
         overhang_bp: 3 * segments.iter().sum::<u32>(),
         mapq: 60,
@@ -153,6 +154,7 @@ fn partial_through_a_literal_mismatches_another_branch() {
         segments,
         far_llrs: Vec::new(),
         closes_count: false,
+        crosses_literal,
         units: Vec::new(),
         from_seg0: false,
     };
@@ -161,12 +163,19 @@ fn partial_through_a_literal_mismatches_another_branch() {
     let rate = |f: &FlankingPartialFrag| {
         super::flanking_partial_point_rate(f, (60, 180), &spacer_lost, &prof)
     };
-    let (through, inside) = (rate(&tail(vec![12, 0, 27])), rate(&tail(vec![0, 0, 20])));
+    let through = rate(&tail(vec![12, 0, 27], true));
+    let inside = rate(&tail(vec![0, 0, 20], false));
     let pen = prof.short_model.branch_mismatch_penalty;
     assert!(
         (through - pen * inside).abs() < 1e-12 * inside,
         "{through} vs {inside}"
     );
+    // DM2 CAGG -> CAGA and FAME1 TAAAA | zero-length `body2` tails close a segment but cross
+    // no literal: they fit a sibling branch unpenalised.
+    for segs in [vec![20, 8, 0], vec![0, 21, 0]] {
+        let r = rate(&tail(segs, false));
+        assert!((r - inside).abs() < 1e-12 * inside, "{r} vs {inside}");
+    }
 }
 
 fn cgg_branch() -> crate::genotype::short_grid::ActiveBranch {
@@ -297,6 +306,7 @@ fn a_far_flank_tail_at_the_map_keeps_it_else_the_median_applies() {
         segments: Vec::new(),
         far_llrs,
         closes_count: false,
+        crosses_literal: false,
         units: Vec::new(),
         from_seg0: true,
     };
@@ -568,6 +578,7 @@ fn spanning_one_segment_tail_is_weighed_on_a_two_segment_branch() {
         from_seg0: true,
         far_llrs: far.clone(),
         closes_count: false,
+        crosses_literal: false,
         units: Vec::new(),
     };
     let pair = |segments| SpanningPairFrag {
@@ -594,6 +605,7 @@ fn partial_tail(overhang_bp: u32, far: Vec<f64>) -> crate::genotype::fragment::F
         from_seg0: true,
         far_llrs: far,
         closes_count: false,
+        crosses_literal: false,
         units: Vec::new(),
     }
 }
