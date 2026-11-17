@@ -19,6 +19,7 @@ mod locus_timing;
 pub mod long;
 pub(crate) mod long_phase;
 mod mate_merge;
+mod mosaic_gq;
 mod motif_tally;
 pub mod params;
 pub mod pass_gq;

@@ -60,6 +60,49 @@ pub(crate) fn anchor_tail_counts(segs: &[CompiledSegment], counts: &mut [u32], f
     }
 }
 
+fn motifs(seg: &CompiledSegment) -> Vec<u16> {
+    match seg {
+        CompiledSegment::Repeat { units, .. } | CompiledSegment::Array { units, .. } => {
+            units.iter().map(|u| u.motif_idx).collect()
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// Folds a tail's open-end run back into the closed segment before it when the run decodes a
+/// unit of that segment's motif and not its own: the grammar cannot return to an earlier
+/// segment, so DM2 `(CAGG)9 CAGA CAGG` decodes `[9, 2, 0]`, an interruption, not a `CAGA`
+/// tract closing `CAGG` at 9 (`chain`: the decomposition's per-unit motifs in pack order).
+pub(crate) fn fold_interrupted_open_run(
+    segs: &[CompiledSegment],
+    (counts, chain): (&mut [u32], &[u16]),
+    (from_seg0, min_run): (bool, u32),
+) {
+    let (_, Some(j)) = closed_segments(counts, from_seg0, min_run) else {
+        return;
+    };
+    let near = |i: &usize| counts[*i] > 0;
+    let k = if from_seg0 {
+        (0..j).rev().find(near)
+    } else {
+        (j + 1..counts.len()).find(near)
+    };
+    // Only repeat segments decode units into the chain.
+    let at: usize = (0..j)
+        .filter(|&i| segs.get(i).is_some_and(|s| !motifs(s).is_empty()))
+        .map(|i| counts[i] as usize)
+        .sum();
+    let run = chain.get(at..at + counts[j] as usize);
+    let (Some(k), Some(run), true) = (k, run, segs.len() == counts.len()) else {
+        return;
+    };
+    let (own, prev) = (motifs(&segs[j]), motifs(&segs[k]));
+    if run.iter().any(|m| prev.contains(m) && !own.contains(m)) {
+        counts[k] += counts[j];
+        counts[j] = 0;
+    }
+}
+
 fn seg_bp(seg: &CompiledSegment, count: u32) -> usize {
     match seg {
         CompiledSegment::Repeat { units, .. } => {
@@ -130,16 +173,20 @@ pub(crate) fn partial_state_factor(
 
 #[cfg(test)]
 mod tests {
-    use super::{anchor_tail_counts, literal_ambiguous};
+    use super::{anchor_tail_counts, fold_interrupted_open_run, literal_ambiguous};
     use crate::catalog::types::{CompiledSegment, SegmentLengthPrior, UnitDef};
 
     fn rep(seq: &[u8]) -> CompiledSegment {
+        rep_m(seq, 0)
+    }
+
+    fn rep_m(seq: &[u8], motif_idx: u16) -> CompiledSegment {
         CompiledSegment::Repeat {
             id: "r".to_owned(),
             units: vec![UnitDef {
                 symbol: "u".to_owned(),
                 seq: seq.to_vec(),
-                motif_idx: 0,
+                motif_idx,
             }],
             start_ln: vec![0.0],
             trans_ln_sparse: vec![Vec::new()],
@@ -188,6 +235,39 @@ mod tests {
         let mut c = [23, 0];
         anchor_tail_counts(&[rep(b"GAA"), rep(b"GAAGGA")], &mut c, false);
         assert_eq!(c, [23, 0]);
+    }
+
+    /// DM2 5' tail `(CAGG)9 CAGA CAGG`: the grammar cannot go back to `CAGG`, so it decodes
+    /// `[9, 2, 0]`, an interruption, not a `CAGA` tract closing `CAGG` at 9. A real crossing, a
+    /// 3' tail, or a clipped last unit keep their counts.
+    #[test]
+    fn an_open_run_holding_the_closed_motif_stays_open() {
+        let segs = [rep_m(b"CAGG", 0), rep_m(b"CAGA", 1), rep_m(b"CA", 2)];
+        let chain = |v: &[(u16, usize)]| -> Vec<u16> {
+            v.iter()
+                .flat_map(|&(m, n)| std::iter::repeat_n(m, n))
+                .collect()
+        };
+        for (c0, ch, want) in [
+            ([9, 2, 0], chain(&[(0, 9), (1, 1), (0, 1)]), [11, 0, 0]),
+            (
+                [9, 2, 1],
+                chain(&[(0, 9), (1, 1), (0, 1), (2, 1)]),
+                [11, 0, 1],
+            ),
+            ([9, 2, 0], chain(&[(0, 9), (1, 2)]), [9, 2, 0]),
+            ([9, 1, 0], chain(&[(0, 9), (1, 1)]), [9, 1, 0]),
+        ] {
+            let mut c = c0;
+            fold_interrupted_open_run(&segs, (&mut c, &ch), (true, 2));
+            assert_eq!(c, want, "{c0:?}");
+        }
+        let mut c = [0, 2, 26];
+        fold_interrupted_open_run(&segs, (&mut c, &chain(&[(1, 2), (2, 26)])), (false, 2));
+        assert_eq!(c, [0, 2, 26]);
+        let mut c = [0, 2, 26];
+        fold_interrupted_open_run(&segs, (&mut c, &chain(&[(1, 1), (2, 27)])), (false, 2));
+        assert_eq!(c, [0, 0, 28]);
     }
 
     /// `SCA17` 5' tail `(CAG)3 CAACAACAA (CAG)4`: decomposed `[3, 0, 4]`, the literal it shows

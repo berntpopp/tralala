@@ -217,8 +217,13 @@ fn het_contest(map: &[usize], tbl: &ModelTables) -> Option<HetContest> {
 /// `mosaic_switch_min_read_llr`, whichever is smaller (negative: the het stays). Without a
 /// resolving read the het always stays, whatever the knob.
 fn switch_margin(c: &HetContest, tbl: &ModelTables) -> f64 {
+    margin(c, tbl.params.mosaic_switch_min_llr, tbl)
+}
+
+/// [`switch_margin`] with `min_llr` in place of `mosaic_switch_min_llr`.
+fn margin(c: &HetContest, min_llr: f64, tbl: &ModelTables) -> f64 {
     let p = &tbl.params;
-    let all = c.mosaic_ll - c.het_ll - p.mosaic_switch_min_llr;
+    let all = c.mosaic_ll - c.het_ll - min_llr;
     let read = c
         .read_llr
         .map_or(f64::NEG_INFINITY, |r| r - p.mosaic_switch_min_read_llr);
@@ -242,10 +247,11 @@ fn het_as_mosaic(c: &HetContest, tbl: &ModelTables) -> Option<(Vec<usize>, Mosai
 }
 
 /// A kept het's `GQ` capped by the Phred probability that the mosaic `a/a + b` explains the
-/// reads instead: `-10 log10(1 / (1 + e^m))`, `m` the het's `switch_margin` short of the
-/// switch, so a het just short of the switch has odds near one and a clear het keeps its `GQ`.
+/// reads instead: `-10 log10(1 / (1 + e^m))`, `m` the het's [`margin`] short of the
+/// mosaic at `mosaic_gq.min_llr` (`mosaic_gq`), so a het the mosaic fits about as well has
+/// odds near one and a clear het keeps its `GQ`.
 fn het_gq_vs_mosaic(c: &HetContest, het_gq: u32, tbl: &ModelTables) -> u32 {
-    let m = -switch_margin(c, tbl);
+    let m = -margin(c, tbl.params.mosaic_gq.min_llr, tbl);
     let nats = m.max(0.0) + (-m.abs()).exp().ln_1p();
     let phred = 10.0 * nats / std::f64::consts::LN_10;
     crate::num::f64_to_u32_clamped(phred.min(u32_to_f64(het_gq)))

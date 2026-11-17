@@ -251,11 +251,17 @@ fn far_tails_weighed(branch: &ActiveBranch) -> bool {
 fn tail_weighed(f: &FlankingPartialFrag, branch: &ActiveBranch) -> bool {
     far_tails_weighed(branch)
         || (f.branch_id == branch.branch_id
-            && branch.branch_idx.is_some()
-            && branch.uncounted_bp == 0
-            && branch.counted_fixed_bp == 0
-            && single_unit_geometry(branch)
+            && one_tract_geometry(branch)
             && f.segments.iter().filter(|&&n| n > 0).count() == 1)
+}
+
+/// A catalog branch whose length is all counted repeat of one unit length (`tail_weighed`): a
+/// read of one tract's units then reads that tract up to either flank.
+fn one_tract_geometry(branch: &ActiveBranch) -> bool {
+    branch.branch_idx.is_some()
+        && branch.uncounted_bp == 0
+        && branch.counted_fixed_bp == 0
+        && single_unit_geometry(branch)
 }
 
 /// `len_bp` is a faithful bp length of a one-unit tract: always on uniform unit lengths (any
@@ -299,8 +305,10 @@ pub(super) fn anchored_irr_point_rate(
         return p.motif_mismatch_rate;
     }
     // Weak anchors per junction: multi-segment loci need segment-aware placement.
-    let weighed =
-        |left: bool| end_weighted(&branch.edge_units[usize::from(!left)], &f.canonical_motif);
+    let one_tract = p.irr_robust.one_tract_ends && one_tract_geometry(branch);
+    let weighed = |left: bool| {
+        one_tract || end_weighted(&branch.edge_units[usize::from(!left)], &f.canonical_motif)
+    };
     let (near_w, far_w) = (weighed(f.anchored_left), weighed(!f.anchored_left));
     let pad = p.min_anchor_bp.saturating_sub(1);
     let mass_at = |len: u32| {
