@@ -221,3 +221,57 @@ fn thirty_x_full_mutation_within_the_insert_has_no_lower_bound() -> TestResult {
     }
     Ok(())
 }
+
+#[test]
+fn thirty_x_spanned_allele_at_one_and_a_half_read_lengths_has_no_lower_bound() -> TestResult {
+    // 13/38 (228 bp, ~1.5x the 150 bp reads) at ~30x: spanning pairs reach and support it,
+    // so it is sized, not a lower bound (R63: 30x misfires in the 101-300 bp regime).
+    for (truth, seed) in [
+        (36, 3_u64),
+        (38, 17),
+        (38, 41),
+        (40, 77),
+        (42, 91),
+        (45, 103),
+        (38, 131),
+    ] {
+        let mut s = sim((13, truth), Drop::None, true);
+        s.max_step = 40;
+        let c = call(&s, seed)?;
+        assert_eq!(
+            c.lower_bound_bp,
+            None,
+            "13/{truth} seed {seed}: {:?}",
+            repcns(&c)
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn capture_like_dropout_lower_end_is_what_the_reads_show() -> TestResult {
+    // 13/40 and 13/45 at ~120x with one in 8 mostly-repeat templates kept: flagged, and the printed
+    // lower end (`ci_lo`) never exceeds the truth or the longest repeat a read shows.
+    for (truth, step) in [(40, 10), (45, 10)] {
+        let mut s = sim((13, truth), Drop::Templates(8), true);
+        s.max_step = step;
+        let c = call(&s, 3)?;
+        assert_eq!(c.lower_bound_bp, Some(150), "13/{truth}: {:?}", repcns(&c));
+        let long = c
+            .alleles
+            .iter()
+            .max_by_key(|a| a.repcn)
+            .ok_or("no allele")?;
+        assert!(
+            long.ci_lo <= u32::try_from(truth)?,
+            "13/{truth}: lower end {}",
+            long.ci_lo
+        );
+        assert!(
+            long.ci_lo >= 13,
+            "13/{truth}: lower end {} below the reads",
+            long.ci_lo
+        );
+    }
+    Ok(())
+}

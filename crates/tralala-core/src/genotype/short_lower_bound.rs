@@ -27,7 +27,7 @@ pub(super) fn tuple_irr_scale(indices: &[usize], tbl: &ModelTables) -> (f64, usi
 
 /// Solves the locus. At an unfitted motif `GC` with a called allele longer than the reads, it
 /// re-solves with the in-repeat efficiency profiled (missing in-repeat reads uninformative);
-/// when nothing bounds that fit's alleles from above ([`bound_missing`]), the plain call's
+/// when nothing bounds the called alleles from above ([`bound_missing`]), the plain call's
 /// alleles longer than the reads are lower bounds: it returns the read length.
 pub(super) fn solve_short_posterior(
     (ploidy, locus): (usize, &LocusSpec),
@@ -45,66 +45,91 @@ pub(super) fn solve_short_posterior(
     let mut profiled = profile.clone();
     profiled.gc_profile_irr = true;
     let (p_tbl, p_post) = solve(&profiled);
-    let missing = bound_missing(&p_tbl, &p_post.map_indices, frags, profile);
+    let fit = (&p_tbl, p_post.map_indices.as_slice());
+    let missing = bound_missing(fit, frags, (profile, read_bp));
     // The plain call stays: the profiled sizes overshoot at low depth (WGS 30x OPDM 66 -> 116).
     (tbl, post, missing.then_some(read_bp))
 }
 
-/// Whether no evidence bounds the called alleles longer than the reads from above: pure pairs
-/// missing where the anchored `IRR`s predict them, or, when too few are predicted to tell, an
-/// allele that spanning pairs cannot reach, that none supports, or whose spanning pairs dropped
-/// out against the read-length allele's ([`span_unbounded`]).
-fn bound_missing(
-    tbl: &ModelTables,
-    map: &[usize],
-    frags: &ClassifiedFragments,
-    profile: &SampleProfile,
-) -> bool {
-    let Some(read_bp) = open_allele_bp(tbl, map, profile) else {
-        return false;
-    };
-    let Some(d) = tbl.dropout else {
-        return false;
-    };
-    let rates: Vec<(f64, f64)> = (map.iter().filter_map(|&i| tbl.points.get(i)))
-        .map(|pt| (pt.irr_lambda, pt.motif_mu_irr.iter().sum()))
-        .collect();
-    match d.pure_pair_test(&rates, &profile.short_model.gc_dropout) {
-        PureTest::Shown => false,
-        PureTest::Missing => true,
-        PureTest::Underpowered => span_unbounded((tbl, map), frags, (profile, read_bp)),
-    }
+/// A solved fit: its tables and called grid points.
+type Fit<'a> = (&'a ModelTables, &'a [usize]);
+
+/// Spanning-pair evidence of a called allele longer than the reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Span {
+    /// Past the insert: no pair can span it.
+    Unreachable,
+    /// Fewer than `min_pure_pairs` spanning pairs expected: they show nothing.
+    Underpowered,
+    /// Expected, but none or fewer than `min_span_ratio` per expected one support it.
+    Depleted,
+    /// Spanning pairs support it: it is sized, not a lower bound.
+    Supported,
 }
 
-/// Whether a called allele longer than the reads lacks a spanning-pair upper bound: past the
-/// insert (no pair can span it), or, where it should have at least `min_pure_pairs` spanning
-/// pairs, none supports it or fewer per expected one than `min_span_ratio` of a called
-/// read-length allele's (templates holding the long repeat lost). Without that power the
-/// model's CI stands.
-fn span_unbounded(
-    (tbl, map): (&ModelTables, &[usize]),
+/// Whether the profiled fit's alleles longer than the reads are evidence-starved (supported only
+/// by `IRR`/flanking reads). Spanning pairs that support every one bound them; otherwise pure
+/// pairs missing where the anchored `IRR`s predict them flag any allele not spanning-supported,
+/// and with too few predicted to tell, an unreachable or depleted one.
+fn bound_missing(
+    fit: Fit<'_>,
     frags: &ClassifiedFragments,
     (profile, read_bp): (&SampleProfile, u32),
 ) -> bool {
+    let Some(d) = fit.0.dropout else {
+        return false;
+    };
+    let rates: Vec<(f64, f64)> = (fit.1.iter().filter_map(|&i| fit.0.points.get(i)))
+        .map(|pt| (pt.irr_lambda, pt.motif_mu_irr.iter().sum()))
+        .collect();
+    let spans = long_allele_spans(fit, frags, (profile, read_bp));
+    match d.pure_pair_test(&rates, &profile.short_model.gc_dropout) {
+        PureTest::Shown => false,
+        PureTest::Missing => spans.iter().any(|&s| s != Span::Supported),
+        PureTest::Underpowered => {
+            (spans.iter()).any(|&s| matches!(s, Span::Unreachable | Span::Depleted))
+        }
+    }
+}
+
+/// [`Span`] of each called allele longer than the reads. Support is per expected spanning pair,
+/// against a called read-length allele's when that one is powered too (`GC` dropout capture
+/// C9/FMR1 0.08-0.11 of it; 1000x WGS 0.37; 30x WGS >= 1.4), else against one per expected.
+fn long_allele_spans(
+    (tbl, map): Fit<'_>,
+    frags: &ClassifiedFragments,
+    (profile, read_bp): (&SampleProfile, u32),
+) -> Vec<Span> {
     let p = &profile.short_model;
+    let gp = &p.gc_dropout;
     let reach = profile
         .f99_insert
         .saturating_sub(2 * p.min_anchor_bp as u64);
     let pts = || (map.iter()).filter_map(|&i| tbl.points.get(i).map(|pt| (i, pt.len_bp)));
+    let powered =
+        |len_bp| expected_spanning_pairs(len_bp, profile) >= u64_to_f64(gp.min_pure_pairs);
     let per_expected = |i: usize, len_bp: u32| {
         let support = usize_to_f64(spanning_support(tbl, (map, i), frags));
         support / expected_spanning_pairs(len_bp, profile).max(1e-9)
     };
-    let short = pts()
-        .filter(|p| p.1 <= read_bp)
-        .map(|(i, l)| per_expected(i, l));
-    let reference = short.fold(0.0_f64, f64::max);
-    let gp = &p.gc_dropout;
-    pts().filter(|p| p.1 > read_bp).any(|(i, len_bp)| {
-        let powered = expected_spanning_pairs(len_bp, profile) >= u64_to_f64(gp.min_pure_pairs);
-        let r = per_expected(i, len_bp);
-        u64::from(len_bp) > reach || (powered && (r <= 0.0 || r < gp.min_span_ratio * reference))
-    })
+    let reference = (pts().filter(|&(_, l)| l <= read_bp && powered(l)))
+        .map(|(i, l)| per_expected(i, l))
+        .reduce(f64::max)
+        .unwrap_or(1.0);
+    (pts().filter(|p| p.1 > read_bp))
+        .map(|(i, len_bp)| {
+            let r = per_expected(i, len_bp);
+            if u64::from(len_bp) > reach {
+                Span::Unreachable
+            } else if !powered(len_bp) {
+                Span::Underpowered
+            } else if r <= 0.0 || r < gp.min_span_ratio * reference {
+                Span::Depleted
+            } else {
+                Span::Supported
+            }
+        })
+        .collect()
 }
 
 /// Expected spanning pairs of one allele of `len_bp`: templates whose mates anchor both flanks,
@@ -149,12 +174,12 @@ fn open_allele_bp(tbl: &ModelTables, map: &[usize], profile: &SampleProfile) -> 
         .then_some(read_bp)
 }
 
-/// Marks alleles longer than `open_bp` as lower bounds, lowers their `ci_lo` to the units
-/// their branch fits in `open_bp` (what the reads show), and caps the `GQ`.
+/// Marks alleles longer than `open_bp` as lower bounds, sets their `ci_lo` to the longest repeat
+/// a single read shows ([`evidence_units`], never above the call), and caps the `GQ`.
 pub(super) fn mark_lower_bound(
     call: &mut LocusCall,
     open_bp: Option<u32>,
-    (branches, profile): (&[ActiveBranch], &SampleProfile),
+    (branches, frags, profile): (&[ActiveBranch], &ClassifiedFragments, &SampleProfile),
 ) {
     let p = &profile.short_model.gc_dropout;
     let Some(bp) = open_bp else {
@@ -162,9 +187,19 @@ pub(super) fn mark_lower_bound(
     };
     for a in call.alleles.iter_mut().filter(|a| a.allele_bp > bp) {
         if let Some(b) = branches.iter().find(|b| b.branch_id == a.branch_id) {
-            a.ci_lo = a.ci_lo.min(b.units_within(bp));
+            a.ci_lo = a.repcn.min(evidence_units(b, frags));
         }
     }
     call.lower_bound_bp = open_bp;
     call.gq = call.gq.min(p.lower_bound_max_gq);
+}
+
+/// Units of the longest repeat one read shows on `branch`: the most units a flanking partial or
+/// a spanning pair's tail reaches, at least the branch's fewest (a true lower bound).
+fn evidence_units(branch: &ActiveBranch, frags: &ClassifiedFragments) -> u32 {
+    let tails = (frags.spanning_pairs.iter()).filter_map(|s| s.far_tail.as_ref().map(|t| &t.0));
+    (frags.flanking_partials.iter().chain(tails))
+        .filter(|t| t.branch_id == branch.branch_id)
+        .map(|t| t.min_units)
+        .fold(branch.units_within(0), u32::max)
 }
