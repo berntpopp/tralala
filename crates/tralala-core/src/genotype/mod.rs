@@ -15,8 +15,10 @@ pub mod long;
 pub(crate) mod long_phase;
 mod mate_merge;
 pub mod params;
+pub mod pool_only;
 mod posterior;
 mod repeat_piece;
+pub mod satellite;
 mod segment_states;
 pub mod short;
 mod short_allele;
@@ -123,7 +125,11 @@ fn genotype_locus_internal(
     if let Some(call) = genotype_split_tracts(inp, cfg, alloc, &job) {
         return call;
     }
-    genotype_short_locus(&job, &profile, alloc, pre)
+    let mut call = genotype_short_locus(&job, &profile, alloc, pre);
+    let p = &cfg.short_model;
+    satellite::flag_call(&mut call, (inp.locus, inp.ref_ctx), &profile, p);
+    pool_only::flag_call(&mut call, alloc, &profile, p);
+    call
 }
 
 /// Catalogue loci with a long interior literal are genotyped per tract (`split.rs`); the
@@ -216,7 +222,13 @@ fn initial_locus_motif_weights(
         return (weights, locals, thin_ratio, None);
     }
     let inv_ratio = 1.0 / thin_ratio.max(1e-6);
-    for a in &frags.anchored_irrs {
+    // A satellite locus claims no pool share (`satellite.rs`).
+    let claims = if frags.satellite_locus {
+        &[][..]
+    } else {
+        &frags.anchored_irrs[..]
+    };
+    for a in claims {
         *weights.entry(a.canonical_motif.clone()).or_insert(0.0) += inv_ratio;
     }
     let prep = ShortPrep {

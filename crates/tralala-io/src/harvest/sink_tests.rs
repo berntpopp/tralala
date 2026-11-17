@@ -561,6 +561,7 @@ fn gate(rescue_guard: RescueGuardParams, irr_from_rescue: bool) -> SinkGateParam
     SinkGateParams {
         rescue_guard,
         irr_from_rescue,
+        ..SinkGateParams::DEFAULT
     }
 }
 

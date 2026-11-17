@@ -5,6 +5,8 @@ use std::io::Write;
 
 use crate::error::CoreError;
 use crate::genotype::LocusCall;
+use crate::genotype::pool_only::POOL_ONLY_FLAG;
+use crate::genotype::satellite::SATELLITE_FLAG;
 use crate::num::f64_to_u32_clamped;
 use crate::repeat_mut::{RepeatMutReport, RepeatMutStatus, VntrMutFilter, VntrMutationCall};
 use crate::vcf::sanitize_vcf_token;
@@ -17,6 +19,8 @@ pub(crate) const VCF_MUT_META: &[&str] = &[
     "##FILTER=<ID=NoReads,Description=\"No informative reads at the locus\">",
     "##FILTER=<ID=SumRidge,Description=\"Supra-fragment biallelic expansion ridge\">",
     "##FILTER=<ID=MosaicSwitch,Description=\"GT is a majority homozygote replacing a het whose longer allele fits as a minority share (MOSAIC_REPCN); allelic bias can mimic it\">",
+    "##FILTER=<ID=PoolOnly,Description=\"A supra-fragment allele sized by pooled in-repeat pairs with too few locus-anchored IRRs (STR_FLAGS=POOL_ONLY)\">",
+    "##FILTER=<ID=SatelliteFlank,Description=\"Locus flank is a satellite of its motif: in-repeat pairs unusable, an allele longer than a read is a flanking lower bound (STR_FLAGS=SATELLITE_FLANK)\">",
     "##FILTER=<ID=WideCI,Description=\"An allele 95% CI spans >= 6 repeat units (imprecise length)\">",
     "##FILTER=<ID=AlleleDropout,Description=\"Suspected long-allele dropout in heterozygous amplicon\">",
     "##FILTER=<ID=StrandBias,Description=\"Mutant support confined to a single sequencing strand\">",
@@ -71,6 +75,12 @@ pub(crate) fn build_tr_filter(call: &LocusCall) -> String {
     }
     if call.mosaic_switch {
         filters.push("MosaicSwitch");
+    }
+    if call.str_flags.iter().any(|f| f == SATELLITE_FLAG) {
+        filters.push("SatelliteFlank");
+    }
+    if call.str_flags.iter().any(|f| f == POOL_ONLY_FLAG) {
+        filters.push("PoolOnly");
     }
     if total_ev < 4 && rc.paired_irr == 0 {
         filters.push("LowDepth");
