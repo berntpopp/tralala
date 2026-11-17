@@ -320,3 +320,22 @@ fn mixed_unit_hom_with_pcr_stutter_reads_stays_hom() -> TestResult {
     assert!(all_hom_99(&calls), "stutter het: {calls:?}");
     Ok(())
 }
+
+/// Fullexact `FAME8_RAI1` s3 haplotype (96 bp, `TTA` interleaved): the fitted geometry is not one
+/// unit's length with offset 0, so a partial tail decomposed to one segment stays a lower bound
+/// (`single_unit_geometry`). Weighed at the far flank, such tails called this homozygote 96/101
+/// (seed 11) and the gate's 96/102 het as 87/102.
+#[test]
+fn mixed_unit_interleaved_tails_stay_bounds() -> TestResult {
+    let h: &[u8] = b"TTTTATTTTATTTTATTTTATTATTTTATTTTATTTTATTTTATTTTATTATTTTATTTTATTTTATTTTATTTTATTTTATTTTATTTTATTTTA";
+    let haps: Vec<(String, &[u8])> = vec![("a".into(), h), ("b".into(), h)];
+    let mut bad = Vec::new();
+    for seed in 1_u64..=40 {
+        let g = call_tiles_at((RAI1, RAI1_REF, 8), &haps, seed)?;
+        if g.iter().any(|&(_, bp)| bp != 96) {
+            bad.push((seed, g));
+        }
+    }
+    assert!(bad.is_empty(), "interleaved homozygote: {bad:?}");
+    Ok(())
+}
