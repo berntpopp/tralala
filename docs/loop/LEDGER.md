@@ -1041,3 +1041,7 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
   - In true germline hets the long allele gets only a 0.22–0.25 share of enclosing reads, because read length biases enclosure.
   - A 12.5 % clone therefore looks like a het. No setting met the bar: clearing clone-hets cost ≥ 100 right PASS.
   - The mosfrac cell (open) shows we already beat EH on minority clones (f = 0.25: 4 vs 10 clone-as-het at 30×).
+- Limit (mosaic clones at 30×): the full-likelihood mixture test already exists. `het_contest` fits the minority share over all fragment classes, and `het_gq_vs_mosaic` caps a het's GQ by the mosaic−het LLR.
+  - Threshold sweeps: R68 prior, then ws-7g min_llr 5.5 and 3.0. Each cost ≥ 5 right PASS per wrong PASS removed.
+  - A 25 % clone at 30× gains about 3 nats over a het, inside the germline het range, so the reads lack the information.
+  - Floor: mosfrac f = 0.25 at 30× has 2 clone-as-het PASS (EH 10–13); 100× has 0. The DM1 mos_tune_m C8 case is the same limit.
