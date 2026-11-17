@@ -66,3 +66,16 @@ fn partial_repeat_bp(p: &FlankingPartialFrag, unit: u32, min_llr: f64) -> u32 {
 #[cfg(test)]
 #[path = "fragment_span_tests.rs"]
 mod tests;
+
+/// Outer reference span `u_R - u_L` of an FR pair on one contig (`<= 5000` bp), else `None`.
+pub(super) fn outer_pair_ref_span(r1: &RawReadRecord, r2: &RawReadRecord) -> Option<i64> {
+    if r1.is_unmapped() || r2.is_unmapped() || r1.ref_id != r2.ref_id {
+        return None;
+    }
+    if r1.is_reverse() == r2.is_reverse() || r1.pos0 < 0 || r2.pos0 < 0 {
+        return None;
+    }
+    let u_l = r1.pos0.min(r2.pos0);
+    let u_r = r1.end0.max(r2.end0);
+    (u_r > u_l && u_r - u_l <= 5_000).then_some(u_r - u_l)
+}
