@@ -902,3 +902,24 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
   - No gate covers XYLT1.
 - Mosaic: the dup-marked _m sets show the remaining wrong PASS are low-fraction mosaic expansions called as hets at GQ 11–16, not dup artefacts.
 - GQ calibration (WS-3Y, all local gates): PASS GQ 10–14 is 53 % right, 15–19 78 %, ≥ 20 ~95 %. The LowGQ threshold is a hardcoded 10.
+
+## 2026-11-17 (late morning): user decisions; R59/R63/R65/R66/R67 results; handover
+
+- User decisions:
+  - PASS floor GQ ≥ 15 for short reads, 10 for long reads.
+  - Dup-marked sets and flank SNPs at 1.5/kb are the record from the next generation.
+  - 4-variant GC gate (no wrong PASS in raw/deepgc/deepirr/deepreal): `$C/bin2/gcgate.sh`.
+  - LowerBound: fix the trigger, then default on.
+- R59:
+  - v3 and v2 gates PASS; reseed-m intermediate .815 vs EH .839 (gate 1 info FAIL); mosaic beats EH in all 6 cells.
+  - rw2k exact: HG002 1623 / CHM 1822 (EH 1610 / 1800).
+  - New false expansion at chr13_99464136 ATCC (24 → 964, regressed vs R57) and chr21_37383837 TG (22 → 1570, CHM). Both are sink-pileup loci.
+- R63 (LowerBound):
+  - Correct on capture, GC stress and PCR-WGS 30× (7/7); 0 effect on real data.
+  - But in the 30× expansion sets the lower end exceeds truth on 33/107 flagged rows, concentrated at 1–2× read length (the spanning regime). Fix in progress on branch merge-3t.
+- R65:
+  - v3 identical apart from MC.
+  - MC fails the invariant sum(MC) == REPCN: HTT drops interruption units, DM2 folds CAGC, and FXS AGG MC is 0/41.
+  - HTT on tralala-uncounted at 30× is poorly sized (GQ 0–5).
+- R66 (cap 20000): no time or call change on rw2k. Still blocked by gcgate: C9 13/49–50 wrong PASS, plus 13/25 → 26 PASS GQ 99 at 1000×, where GQ saturates.
+- R67 (WS-4D mosaic GQ cap): mosaic wrong PASS on tuning 7 → 1, but sealed only 20 → 17. Not targeted: at floor 15 it costs 17 correct hets. Revision in progress.
