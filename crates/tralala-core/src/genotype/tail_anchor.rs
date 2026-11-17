@@ -103,10 +103,11 @@ pub(crate) fn literal_ambiguous(
 
 /// Partial-read factor: stutter on each completed segment (tempered by `segment_cross_weight`
 /// through a literal) and the open one's lower bound, scored like the 1-D bound: a 3' `SCA17`
-/// tail of 25 units bounds the last tract, not the total. 1 on another branch.
+/// tail of 25 units bounds the last tract, not the total. That bound replaces the 1-D one
+/// (`total_bound`, divided out), as an enclosing read's segment stutter does. 1 on another branch.
 pub(crate) fn partial_state_factor(
     f: &FlankingPartialFrag,
-    (branch_id, state): (&str, &[u32]),
+    (branch_id, state, total_bound): (&str, &[u32], f64),
     stutter: &dyn Fn(u32, u32) -> f64,
     p: &ShortModelParams,
 ) -> f64 {
@@ -119,7 +120,7 @@ pub(crate) fn partial_state_factor(
         h if h > f.segments[j] => 1.0,
         h if h == f.segments[j] => p.partial_step_factor,
         _ => p.short_floor_eps,
-    });
+    } / total_bound.max(f64::MIN_POSITIVE));
     bound
         * done
             .map(|i| stutter(f.segments[i], state[i]))

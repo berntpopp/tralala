@@ -191,6 +191,22 @@ pub(super) fn flanking_partial_point_rate(
         let w = partial_far_weight(&f.far_llrs, tail, p.short_floor_eps);
         return 2.0 * profile.rho * branch_pen * w;
     }
+    2.0 * profile.rho * branch_pen * partial_total_bound(f, (repcn, len_bp), branch, p)
+}
+
+/// The 1-D lower bound a partial's run puts on the total (1, step, floor). A per-segment state
+/// bounds its open tract instead and divides this out (`partial_state_factor`). 1 where the
+/// rate scores the count or the far flank instead.
+pub(super) fn partial_total_bound(
+    f: &FlankingPartialFrag,
+    (repcn, len_bp): (u32, u32),
+    branch: &ActiveBranch,
+    p: &ShortModelParams,
+) -> f64 {
+    let counted = f.closes_count && f.branch_id == branch.branch_id;
+    if counted || (!f.far_llrs.is_empty() && tail_weighed(f, branch)) {
+        return 1.0;
+    }
     // Mixed unit lengths (DM2 CAGG/CA): a unit count is not a length, so bound in bp.
     let (have, need, step) = if branch.has_mixed_unit_lengths() {
         (len_bp, f.overhang_bp, branch.unit_bp.max(1))
@@ -198,11 +214,11 @@ pub(super) fn flanking_partial_point_rate(
         (repcn, f.min_units, 1)
     };
     if have >= need {
-        2.0 * profile.rho * branch_pen
+        1.0
     } else if have + step >= need {
-        p.partial_step_factor * 2.0 * profile.rho * branch_pen
+        p.partial_step_factor
     } else {
-        2.0 * profile.rho * branch_pen * p.short_floor_eps
+        p.short_floor_eps
     }
 }
 
