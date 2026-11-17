@@ -520,6 +520,10 @@ pub struct LocusCall {
     /// Clinical zygosity status (`INFO/STR_ZYG`).
     #[serde(default)]
     pub str_zyg: Option<String>,
+    /// Read technology the genotyper resolved for this locus (picks the `LowGQ` floor);
+    /// `ShortRead` unless the long-read genotyper made the call.
+    #[serde(default)]
+    pub read_tech: TechMode,
     /// `INFO/STR_FLAGS` values (`CLASS_UNRESOLVED`, `SINGLE_READ_ALLELE`).
     #[serde(default)]
     pub str_flags: Vec<String>,
@@ -594,6 +598,7 @@ impl LocusJob<'_> {
         let frameshift = repeat_mut.top_legacy_frameshift();
         LocusCall {
             locus_id: self.locus.id.clone(),
+            read_tech: TechMode::ShortRead,
             chrom: self.locus.chrom.clone(),
             pos_1based,
             end_1based: self.locus.end.max(pos_1based),

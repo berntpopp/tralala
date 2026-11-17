@@ -163,3 +163,20 @@ fn off_target_reads_without_both_locus_flanks_are_rejected() -> TestResult {
     assert_eq!(repcns(&call(&win, &reads, &amp)), vec![23, 23]);
     Ok(())
 }
+
+/// WS-4D: an `Auto` run on long reads records the resolved long-read tech on the call, so the
+/// VCF applies the long-read `LowGQ` floor (10), not the short-read one.
+#[test]
+fn auto_run_resolved_long_read_gets_long_floor() -> TestResult {
+    let (win, _, _) = setup()?;
+    let on = deep_spanning_reads(&win, 20, SHORT_UNITS);
+    let cfg = GenotypeConfig {
+        tech: TechMode::Auto,
+        ..hifi(AssayMode::Wgs)
+    };
+    let c = call(&win, &on, &cfg);
+    assert!(c.read_tech.is_long_read(), "{:?}", c.read_tech);
+    let pg = tralala_core::genotype::pass_gq::PassGqParams::DEFAULT;
+    assert_eq!(pg.for_tech(c.read_tech), 10);
+    Ok(())
+}

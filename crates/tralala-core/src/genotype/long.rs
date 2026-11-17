@@ -606,6 +606,12 @@ fn genotype_reduced_long_reads(job: &LocusJob<'_>, profile: &SampleProfile) -> O
 /// Runs the long-read genotyper across `ploidy` in `0..=3` (`Opus I4`) on distinct, depth-capped
 /// reads ([`genotype_reduced_long_reads`]).
 pub(crate) fn genotype_long_locus(job: &LocusJob<'_>, profile: &SampleProfile) -> LocusCall {
+    let mut call = long_locus_call(job, profile);
+    call.read_tech = profile.tech;
+    call
+}
+
+fn long_locus_call(job: &LocusJob<'_>, profile: &SampleProfile) -> LocusCall {
     if job.ploidy == 0 {
         return job.empty_call();
     }
