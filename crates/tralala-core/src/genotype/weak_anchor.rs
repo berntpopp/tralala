@@ -49,14 +49,14 @@ pub(crate) fn irr_mate_end_llrs(
         .ref_bases
         .get(usize::from(ref_ctx.has_pad_base)..)
         .unwrap_or_default();
-    // An error-laden mate (indels, a deleted flank) shifts its phase mid-read: phase-blind.
-    let junction = if purity < p.irr_phase_min_purity {
-        None
-    } else if anchored_left {
+    // An error-laden mate (indels, a deleted flank) shifts its phase mid-read: it blends into
+    // phase-blind placement below `irr_phase_min_purity` (`weighted_irr_mass`).
+    let junction = if anchored_left {
         rep.get(..unit)
     } else {
         rep.len().checked_sub(unit).and_then(|i| rep.get(i..))
     };
+    let phased_w = p.irr_robust.phased_weight(purity, p.irr_phase_min_purity);
     // Same strand order as `end_flank_llrs`.
     let rc = || revcomp_bytes(&irr.seq);
     let plus = match bam_plus {
@@ -64,7 +64,7 @@ pub(crate) fn irr_mate_end_llrs(
         Some(false) => vec![rc()],
         None => vec![irr.seq.clone(), rc()],
     };
-    end_flank_llrs(
+    let mut strands: Vec<EndLlrs> = end_flank_llrs(
         (&irr.seq, &irr.qual),
         ref_ctx.flanks(locus),
         (unit, irr.seq.len()),
@@ -76,16 +76,22 @@ pub(crate) fn irr_mate_end_llrs(
     .map(|((pre, suf), seq)| {
         let phase = junction.and_then(|u| near_phase(&seq, u, anchored_left));
         if anchored_left {
-            (pre, suf, phase)
+            (pre, suf, phase, phased_w)
         } else {
-            (suf, pre, phase)
+            (suf, pre, phase, phased_w)
         }
     })
-    .collect()
+    .collect();
+    // An unknown strand whose consensus is no rotation of the unit cannot be the read's.
+    if strands.iter().any(|s| s.2.is_some()) {
+        strands.retain(|s| s.2.is_some());
+    }
+    strands
 }
 
-/// `(near, far, phase)` ratios of one candidate strand of an in-repeat mate.
-pub(crate) type EndLlrs = (Vec<f64>, Vec<f64>, Option<(usize, usize)>);
+/// `(near, far, phase, phased weight)` of one candidate strand of an in-repeat mate: the weight
+/// of its unit-phased placement against phase-blind (`IrrRobustParams::phased_weight`).
+pub(crate) type EndLlrs = (Vec<f64>, Vec<f64>, Option<(usize, usize)>, f64);
 
 /// Unit phase `(r, u)` of an in-repeat mate (locus `+` strand) against the reference unit at its
 /// near junction: only a placement whose near overhang `a` (negative inside the repeat) has
@@ -321,10 +327,15 @@ pub(crate) fn weighted_irr_mass(
     let mass: f64 = f
         .end_llrs
         .iter()
-        .map(|(near, far, phase)| {
+        .map(|(near, far, phase, phased_w)| {
             let near = if near_w { near } else { &near_flat };
             let far = if far_w { far } else { &far_flat };
-            bulk_mass(*phase, geo, profile) + edge_mass((near, far), *phase, geo, profile)
+            let at = |ph| bulk_mass(ph, geo, profile) + edge_mass((near, far), ph, geo, profile);
+            match phase {
+                Some(_) if *phased_w < 1.0 => phased_w * at(*phase) + (1.0 - phased_w) * at(None),
+                Some(_) => at(*phase),
+                None => at(None),
+            }
         })
         .sum();
     mass / usize_to_f64(f.end_llrs.len())
@@ -403,6 +414,9 @@ pub(crate) fn end_weighted(units: &[Vec<u8>], cm: &[u8]) -> bool {
         .iter()
         .any(|u| is_exact_periodic_subrepeat(cm, u) || is_exact_periodic_subrepeat(u, cm))
 }
+
+#[path = "irr_robust.rs"]
+pub(super) mod irr_robust;
 
 #[path = "weak_anchor_gap.rs"]
 mod gap;

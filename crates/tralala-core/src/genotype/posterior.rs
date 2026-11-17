@@ -61,9 +61,11 @@ fn map_mass<'a>(
     let slots: Vec<(u32, (u32, u32))> = map.iter().map(|&i| (repcn(i), tol(i))).collect();
     tuples
         .filter(|(t, _)| {
-            t.iter()
-                .zip(&slots)
-                .all(|(&i, &(c, (d, k)))| repcn(i).abs_diff(c) <= d && (d > 0 || tol(i).1 == k))
+            t.iter().zip(&slots).all(|(&i, &(c, (d, k)))| {
+                let (n, (d_i, k_i)) = (repcn(i), tol(i));
+                // Only a supra-read neighbour (its own tolerance > 0) shares the size spread.
+                (n == c || d_i > 0) && n.abs_diff(c) <= d && (d > 0 || k_i == k)
+            })
         })
         .map(|(_, p)| p)
         .sum()
@@ -299,5 +301,18 @@ mod tests {
         assert!((keyed - 0.5).abs() < 1e-12, "{keyed}");
         let count_only = map_mass(&[0, 1], tuples.into_iter(), (&repcn, &|_| (0, 0)));
         assert!((count_only - 0.95).abs() < 1e-12, "{count_only}");
+    }
+
+    /// WS-6F: a supra-read MAP (`13/26`, 156 bp, tolerance 2 units) lumps only alternatives that
+    /// are themselves supra-read: `13/25` (150 bp, within a 151 bp read) is its own call. It
+    /// used to count as the MAP, so a 1.7-nat `13/26` over truth `13/25` passed at `GQ` 33.
+    #[test]
+    fn supra_read_gq_does_not_lump_a_within_read_neighbour() {
+        let states = [(13_u32, 0_u32), (25, 0), (26, 2), (27, 2)];
+        let repcn = |i: usize| states[i].0;
+        let tol = |i: usize| (states[i].1, 0);
+        let tuples: [(&[usize], f64); 3] = [(&[0, 2], 0.6), (&[0, 1], 0.3), (&[0, 3], 0.1)];
+        let m = map_mass(&[0, 2], tuples.into_iter(), (&repcn, &tol));
+        assert!((m - 0.7).abs() < 1e-12, "{m}");
     }
 }

@@ -293,7 +293,13 @@ pub(super) fn anchored_irr_point_rate(
             purity_window_irr_mass(f, len, pad, profile)
         }
     };
-    let probs = stutter_probs_7(repcn, branch.min_counted_units, profile.pcr, p);
+    // A unit outlier share bounds what one mate's end says about adjacent alleles (WS-6F).
+    let probs = p.irr_robust.mix(stutter_probs_7(
+        repcn,
+        branch.min_counted_units,
+        profile.pcr,
+        p,
+    ));
     let unit = i64::from(branch.unit_bp.max(1));
     let mass: f64 = (-3_i64..=3)
         .zip(probs)
