@@ -845,7 +845,7 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
   - REPCN/GT/GQ/FILTER identical on every gate.
   - HTT MC convention: TRGT counts CCA under CCG (doc example 17_9,24_9), same as tralala. Sim truth aligned (#126).
 - 54df8c4 WS-3V (OUTPUT-CHANGING REPCN):
-  - The pre-existing bug: an uncounted variable run (HTT CCG, DM2 tctg/tg, RUNX2 polyQ, XYLT1) had one length per class, from the short allele, so the long allele was mis-counted when the alleles differed (HTT (CAG)60(CCG)10 beside CCG7 → 62–63).
+  - The pre-existing bug: an uncounted variable run (HTT CCG, DM2 tctg/tg, RUNX2 polyQ, XYLT1) had one length per class, from the short allele, so the long allele was miscounted when the alleles differed (HTT (CAG)60(CCG)10 beside CCG7 → 62–63).
   - Fix: the run length is a per-allele latent state, and run-completing reads are scored by stutter on every run-branch point. Partial reads also score the counted segment, which fixes a DM2 run swap found in review.
   - Synthetic results:
 
