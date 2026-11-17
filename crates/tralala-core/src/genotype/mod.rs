@@ -4,6 +4,7 @@ pub mod amplicon;
 mod background;
 mod branch_calib;
 pub mod calibrate;
+pub mod depth_temper;
 mod edge_chance;
 mod flank_depth;
 pub mod flank_realign;
@@ -51,11 +52,10 @@ pub use types::{
 
 use crate::automaton::DecompScratch;
 use crate::catalog::LocusSpec;
-use crate::genotype::amplicon::genotype_amplicon_locus;
 use crate::genotype::fragment::{ClassifiedFragments, reconcile_and_classify_short_capped};
-use crate::genotype::long::genotype_long_locus;
 use crate::genotype::short::{AllocatedIrrEvidence, genotype_short_locus};
 use crate::genotype::types::LocusJob;
+use crate::genotype::{amplicon::genotype_amplicon_locus, long::genotype_long_locus};
 use crate::num::{f64_to_u32_clamped, u32_to_f64, usize_to_f64};
 
 /// Bundled per-locus input view for multi-locus `GlobalIrrPool` deconvolution (`Opus C5, M3`).

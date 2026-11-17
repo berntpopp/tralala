@@ -49,6 +49,9 @@ pub struct SampleProfile {
     /// Short-read scores profile the in-repeat efficiency (`gc_dropout`); set only on the
     /// re-solve of a locus whose called alleles lack the pure pairs `gc_ratio` predicts.
     pub gc_profile_irr: bool,
+    /// The size-only read class temper short-read scores apply (`depth_temper`); set only on
+    /// the re-solve of a locus whose plain call has an allele the reads cannot enclose.
+    pub depth_tempered: Option<super::depth_temper::DepthTemperParams>,
     /// [`GenotypeConfig::short_model`] as this sample's read technology sees it
     /// ([`ShortModelParams::for_read_tech`]: long reads keep their own low-quality gate).
     pub short_model: ShortModelParams,
@@ -414,6 +417,7 @@ impl SampleProfile {
             gc_ratio,
             gc_extrapolated,
             gc_profile_irr: false,
+            depth_tempered: None,
             short_model: cfg.short_model.for_read_tech(tech.is_long_read()),
             pmf: ins.pmf,
             ln_pmf: ins.ln_pmf,

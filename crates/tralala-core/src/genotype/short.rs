@@ -62,6 +62,8 @@ struct ModelTables {
     dropout: Option<IrrDropout>,
     params: ShortModelParams,
     read_len: f64,
+    /// `depth_temper` power `min(1, n0 / n)` of the likelihood (`None`: untempered).
+    temper: Option<f64>,
 }
 
 /// Paired `IRR`s come only from the sample-wide pool allocation: local pure pairs carry no
@@ -269,7 +271,7 @@ fn build_model_tables(
     }
     points.sort_by_key(|p| (p.repcn, p.len_bp, p.branch_idx));
     let dropout = irr_dropout(frags, &pirr_counts, profile);
-    ModelTables {
+    let mut tbl = ModelTables {
         points,
         frd_rates,
         pirr_counts,
@@ -277,17 +279,29 @@ fn build_model_tables(
         dropout,
         params: profile.short_model,
         read_len: profile.mean_read_len,
+        temper: None,
+    };
+    tbl.temper = (profile.depth_tempered).map(|t| t.class_weight(tbl.temper_reads()));
+    tbl
+}
+
+impl ModelTables {
+    /// Reads the `depth_temper` power counts: local fragments and pooled `IRR` pairs, whose
+    /// negative-binomial terms it tempers too.
+    fn temper_reads(&self) -> usize {
+        let pooled = usize::try_from(self.pirr_counts.iter().sum::<u64>()).unwrap_or(usize::MAX);
+        self.n_local.saturating_add(pooled)
     }
 }
 
 fn score_genotype_tuple(indices: &[usize], tbl: &ModelTables) -> f64 {
     let p = &tbl.params;
     let inv_p = 1.0 / usize_to_f64(indices.len().max(1));
-    let mut ln_prob = 0.0_f64;
-
+    let mut ln_prior = 0.0_f64;
     for idx in indices {
-        ln_prob += p.branch_prior_weight * tbl.points[*idx].ln_prior;
+        ln_prior += p.branch_prior_weight * tbl.points[*idx].ln_prior;
     }
+    let mut ln_prob = ln_prior;
     let (s, first_airr) = short_lower_bound::tuple_irr_scale(indices, tbl);
     for (f_i, &frd) in tbl.frd_rates.iter().enumerate() {
         let k = if f_i >= first_airr { s } else { 1.0 };
@@ -317,7 +331,9 @@ fn score_genotype_tuple(indices: &[usize], tbl: &ModelTables) -> f64 {
             ln_prob += ln_neg_binomial_pmf(k_irr, mu_m, phi);
         }
     }
-    ln_prob
+    // A power likelihood: the prior stays, the reads count for `n0` (`depth_temper`).
+    tbl.temper
+        .map_or(ln_prob, |t| t.mul_add(ln_prob - ln_prior, ln_prior))
 }
 
 /// `groups[b]`: the first branch with branch `b`'s motif set. In-repeat reads only see motifs,

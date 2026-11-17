@@ -36,6 +36,7 @@ fn sca12_like(lean: usize, resolving: bool, params: &ShortModelParams) -> ModelT
         dropout: None,
         params: *params,
         read_len: 150.0,
+        temper: None,
     }
 }
 
