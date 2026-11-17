@@ -10,6 +10,7 @@ use crate::genotype::fragment::{
     ClassifiedFragments, FlankingPartialFrag, reconcile_and_classify_short_capped,
     scale_ultra_deep_cn_inputs,
 };
+use crate::genotype::motif_tally;
 use crate::genotype::params::ShortModelParams;
 use crate::genotype::posterior::{Posterior as PosteriorSummary, solve_tuples};
 use crate::genotype::segment_states::{
@@ -26,7 +27,7 @@ use crate::genotype::short_rates::{
     flanking_partial_point_rate, frd_background_rate, grid_count, integrated_local_rate,
     spanning_far_weight, spanning_point_rate, stutter_weight,
 };
-use crate::genotype::types::{AssayMode, LocusCall, LocusJob, sort_coupled_alleles};
+use crate::genotype::types::{AssayMode, CalledAllele, LocusCall, LocusJob, sort_coupled_alleles};
 use crate::num::{f64_to_u32_clamped, ln_neg_binomial_pmf, u32_to_f64, usize_to_f64};
 use crate::repeat_mut::evaluate_short_locus_mut;
 
@@ -585,6 +586,33 @@ fn reported_repcn(
         .unwrap_or(map_c);
     (c, (lo.min(c), hi.max(c)))
 }
+/// The posterior's MAP alleles with their reported counts, sequence and `MC`.
+fn map_alleles(
+    locus: &LocusSpec,
+    (post, fine_tbl): (&PosteriorSummary, &ModelTables),
+    (branches, frags, ridge): (&[ActiveBranch], &ClassifiedFragments, &RidgeSummary),
+    cn_prof: &SampleProfile,
+    scratch: &mut DecompScratch,
+) -> Vec<CalledAllele> {
+    let (mut alleles, partials) = (Vec::new(), &frags.flanking_partials);
+    for (slot, &g_idx) in post.map_indices.iter().enumerate() {
+        let pt = &fine_tbl.points[g_idx];
+        let branch = &branches[pt.branch_idx];
+        let model = (&cn_prof.short_model, cn_prof.mean_read_len);
+        let (c, ci) = reported_repcn((post, fine_tbl), slot, (branch, partials), ridge, model);
+        let w = (pt.joint && c == pt.repcn).then_some((pt.len_bp, model.0.joint_bp_merge));
+        let fp = (frags, model.0);
+        let mut allele = materialize_short_allele(locus, branch, (c, ci, w), fp, scratch);
+        let state = (pt.segments.as_deref(), pt.len_bp);
+        write_state_allele(&mut allele, locus, branch, state);
+        // A supra-read allele has no sequence; its class is known when the evidence is (#26).
+        let mass = post.class_mass.get(slot).copied().unwrap_or(0.0);
+        allele.class_resolved |= mass >= cn_prof.short_model.class_resolved_min_mass;
+        alleles.push(allele);
+    }
+    motif_tally::apply_partial_tallies(&mut alleles, locus, frags, &cn_prof.short_model);
+    alleles
+}
 
 pub(crate) fn genotype_short_locus(
     job: &LocusJob<'_>,
@@ -602,8 +630,7 @@ pub(crate) fn genotype_short_locus(
     });
     let (cn_prof, cn_alloc) = scale_ultra_deep_cn_inputs(profile, alloc, thin_ratio);
     let branches = select_active_branches(job.locus, &frags, &profile.short_model);
-    let (_, pirr_counts_all) = combine_paired_irrs(&cn_alloc);
-    let total_pirr: u64 = pirr_counts_all.iter().sum();
+    let total_pirr: u64 = combine_paired_irrs(&cn_alloc).1.iter().sum();
     let (fine_tbl, post) = solve_two_stage_posterior(
         (job.ploidy, job.locus),
         &branches,
@@ -620,21 +647,14 @@ pub(crate) fn genotype_short_locus(
         (&cn_prof, unbridged),
     );
 
-    let (mut alleles, partials) = (Vec::with_capacity(job.ploidy), &frags.flanking_partials);
-    for (slot, &g_idx) in post.map_indices.iter().enumerate() {
-        let pt = &fine_tbl.points[g_idx];
-        let branch = &branches[pt.branch_idx];
-        let model = (&cn_prof.short_model, cn_prof.mean_read_len);
-        let (c, ci) = reported_repcn((&post, &fine_tbl), slot, (branch, partials), &ridge, model);
-        let w = (pt.joint && c == pt.repcn).then_some((pt.len_bp, model.0.joint_bp_merge));
-        let mut allele = materialize_short_allele(locus, branch, (c, ci, w), &frags, &mut scratch);
-        let state = (pt.segments.as_deref(), pt.len_bp);
-        write_state_allele(&mut allele, locus, branch, state);
-        // A supra-read allele has no sequence; its class is known when the evidence is (#26).
-        let mass = post.class_mass.get(slot).copied().unwrap_or(0.0);
-        allele.class_resolved |= mass >= cn_prof.short_model.class_resolved_min_mass;
-        alleles.push(allele);
-    }
+    let tbls = (&post, &fine_tbl);
+    let mut alleles = map_alleles(
+        locus,
+        tbls,
+        (&branches, &frags, &ridge),
+        &cn_prof,
+        &mut scratch,
+    );
     sort_coupled_alleles(&mut alleles);
     let ctx = (post.map_indices.as_slice(), post.gq, ridge.is_ridge, locus);
     let (gq, mosaic) = short_mosaic::apply_mosaic(&mut alleles, ctx, &fine_tbl);
