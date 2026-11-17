@@ -1,10 +1,12 @@
 //! Zero-`syn` `lexopt` command-line parser for `tralala` (`call`, `profile`, `validate-catalog`, `version`).
 
+use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::PathBuf;
 
 use tralala_core::catalog::Karyotype;
 use tralala_core::genotype::{AssayMode, PcrMode, TechMode};
+use tralala_core::seq::canonical_motif;
 
 /// Catalog file format selector (`--catalog-format`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -103,8 +105,10 @@ pub struct SinksArgs {
     pub build: String,
     /// Shortest pure tract kept (`--min-bp`).
     pub min_bp: usize,
-    /// Longest tracts kept per motif (`--max-per-motif`).
+    /// Longest tracts kept per motif (`--max-per-motif <N>`).
     pub max_per_motif: usize,
+    /// Per-motif overrides of `max_per_motif` (`--max-per-motif <MOTIF>=<N>`), canonical motif keys.
+    pub motif_max: BTreeMap<Vec<u8>, usize>,
     /// Shortest degenerate long-read tract kept (`--long-min-bp`).
     pub long_min_bp: usize,
     /// Longest degenerate long-read tracts kept per motif (`--long-max-per-motif`).
@@ -391,12 +395,13 @@ fn parse_motif_len(parser: &mut lexopt::Parser) -> Result<usize, String> {
 const SINKS_HELP: &str = "\
 USAGE:
     tralala sinks -f <FASTA> (-p <PACKS> | -c <CATALOG> | --all-motifs-up-to <K>) [--min-bp <N>]
-                  [--max-per-motif <N>] [--long-min-bp <N>] [--long-max-per-motif <N>] [-o <BED>]
+                  [--max-per-motif <N>]... [--long-min-bp <N>] [--long-max-per-motif <N>] [-o <BED>]
 
 Lists the --max-per-motif longest pure reference tracts of each catalogue motif (default 32, each at
 least --min-bp, default 30). bwa parks in-repeat read pairs of an expanded allele on the longest tracts of
 the motif with MAPQ 0, even when none is a read long (hg38 CAG: TCF4's 72 bp tract takes 84 %). Pass
-the BED to `tralala call --irr-sinks` to fetch them.
+the BED to `tralala call --irr-sinks` to fetch them. --max-per-motif <MOTIF>=<N> (repeatable) sets
+the cap of one motif (any rotation or strand), e.g. AGC=160.
 
 Also lists, with a 5th column `long`, the --long-max-per-motif longest degenerate tracts dominated by
 each motif (default 8, each at least --long-min-bp, default 150): minimap2 parks a short-flank amplicon
@@ -412,7 +417,7 @@ fn parse_sinks_subcommand(parser: &mut lexopt::Parser) -> Result<Command, String
     let (mut catalog_format, mut build) = (CatalogFormat::Auto, "hg38".to_owned());
     let (mut min_bp, mut max_per_motif) = (30, 32);
     let (mut long_min_bp, mut long_max_per_motif) = (150, 8);
-    let mut all_motifs_up_to = None;
+    let (mut all_motifs_up_to, mut motif_max) = (None, BTreeMap::new());
     while let Some(arg) = parser.next().map_err(|e| e.to_string())? {
         match arg {
             Short('h') | Long("help") => return Ok(Command::Help(SINKS_HELP)),
@@ -427,7 +432,7 @@ fn parse_sinks_subcommand(parser: &mut lexopt::Parser) -> Result<Command, String
             Short('b') | Long("build") => build = next_str(parser)?,
             Long("min-bp") => min_bp = parse_positive(&next_str(parser)?, "--min-bp")?,
             Long("max-per-motif") => {
-                max_per_motif = parse_positive(&next_str(parser)?, "--max-per-motif")?;
+                parse_max_per_motif(&next_str(parser)?, &mut max_per_motif, &mut motif_max)?;
             }
             Long("long-min-bp") => {
                 long_min_bp = parse_positive(&next_str(parser)?, "--long-min-bp")?;
@@ -455,11 +460,31 @@ fn parse_sinks_subcommand(parser: &mut lexopt::Parser) -> Result<Command, String
         build,
         min_bp,
         max_per_motif,
+        motif_max,
         long_min_bp,
         long_max_per_motif,
         all_motifs_up_to,
         out,
     }))
+}
+
+/// `--max-per-motif <N>` sets the default cap; `<MOTIF>=<N>` (repeatable) overrides it for that
+/// motif, in any rotation or strand.
+fn parse_max_per_motif(
+    v: &str,
+    default: &mut usize,
+    per: &mut BTreeMap<Vec<u8>, usize>,
+) -> Result<(), String> {
+    let Some((m, n)) = v.split_once('=') else {
+        *default = parse_positive(v, "--max-per-motif")?;
+        return Ok(());
+    };
+    if m.is_empty() || !m.bytes().all(|b| b"ACGTacgt".contains(&b)) {
+        return Err(format!("--max-per-motif: invalid motif '{m}'"));
+    }
+    let motif = canonical_motif(&m.to_ascii_uppercase().into_bytes());
+    per.insert(motif, parse_positive(n, "--max-per-motif")?);
+    Ok(())
 }
 
 fn parse_validate_subcommand(parser: &mut lexopt::Parser) -> Result<Command, String> {

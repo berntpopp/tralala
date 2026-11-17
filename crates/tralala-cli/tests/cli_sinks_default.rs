@@ -104,7 +104,8 @@ fn hg38_chr1_length_selects_bundled_sinks_and_flags_override() -> TestResult {
 }
 
 /// `sinks --all-motifs-up-to` needs no catalogue, lists tracts of any short motif (canonical
-/// over rotations and strands) and keeps the `--max-per-motif` longest of each.
+/// over rotations and strands) and keeps the `--max-per-motif` longest of each (or its
+/// `<MOTIF>=<N>` override).
 #[test]
 fn sinks_all_motifs_lists_the_longest_tracts_of_any_short_motif() -> TestResult {
     let bin = env!("CARGO_BIN_EXE_tralala");
@@ -156,6 +157,17 @@ fn sinks_all_motifs_lists_the_longest_tracts_of_any_short_motif() -> TestResult 
         "chr1\t0\t197\tAATGG\tlong",
     ];
     assert_eq!(rows, want);
+    // A per-motif cap, given as any rotation or strand, lifts the 1-tract cap for AATGG only.
+    let out = run(&["--all-motifs-up-to", "6", "--max-per-motif", "ccatt=2"])?;
+    assert!(out.status.success());
+    let text = std::fs::read_to_string(&bed)?;
+    let rows: Vec<&str> = text.lines().filter(|l| !l.starts_with('#')).collect();
+    assert_eq!(rows[..3], [want[0], "chr1\t132\t172\tAATGG", want[1]]);
+    assert!(
+        !run(&["--all-motifs-up-to", "6", "--max-per-motif", "AXG=2"])?
+            .status
+            .success()
+    );
     let _ = std::fs::remove_dir_all(&dir);
     Ok(())
 }
