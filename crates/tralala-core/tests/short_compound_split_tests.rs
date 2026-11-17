@@ -214,3 +214,18 @@ fn neighbour_tract_in_a_segment_flank_keeps_the_short_allele_exact() -> TestResu
     }
     Ok(())
 }
+
+/// 17+7 / 40+10 and 17+7 / 36+10 (sim `HTT 28/54`, `28/50`: `PASS GQ29 -> GQ3`): the whole
+/// call's `spacer_lost` branch (`CAG` then `CCG`, no literal) is not one tract, so a `CAG`
+/// mate's far end is not weighed against the flank; the whole call's `GQ` caps the split call.
+#[test]
+fn spacer_lost_htt_ignores_one_tract_ends() -> TestResult {
+    let mut off = GenotypeConfig::default();
+    off.short_model.irr_robust.one_tract_ends = false;
+    let gq = |v: &[LocusCall]| v.iter().map(|c| c.gq).collect::<Vec<_>>();
+    for long in [(40, 10), (36, 10)] {
+        let on = calls((17, 7), long, &GenotypeConfig::default())?;
+        assert_eq!(gq(&on), gq(&calls((17, 7), long, &off)?), "{long:?}");
+    }
+    Ok(())
+}

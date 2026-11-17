@@ -171,8 +171,8 @@ fn expected_spanning_pairs(len_bp: u32, profile: &SampleProfile) -> f64 {
     profile.rho * (span - usize_to_f64(enclosing)).max(0.0)
 }
 
-/// Spanning pairs the called allele at `idx` fits better than their background and every other
-/// called allele.
+/// Spanning pairs the called allele at `idx` fits better than their background and within
+/// `span_tie_ratio` of every other called allele (`gc_dropout`).
 fn spanning_support(
     tbl: &ModelTables,
     (map, idx): (&[usize], usize),
@@ -182,13 +182,14 @@ fn spanning_support(
     let Some(pt) = tbl.points.get(idx) else {
         return 0;
     };
+    let tie = tbl.params.gc_dropout.span_tie_ratio;
     let rate = |p: &super::GridPoint, f: usize| p.frag_rates.get(f).copied().unwrap_or(0.0);
     (first..first + frags.spanning_pairs.len())
         .filter(|&f| {
             let r = rate(pt, f);
             r > tbl.frd_rates.get(f).copied().unwrap_or(0.0)
                 && (map.iter().filter(|&&j| j != idx))
-                    .all(|&j| tbl.points.get(j).is_none_or(|o| r > rate(o, f)))
+                    .all(|&j| tbl.points.get(j).is_none_or(|o| r * tie > rate(o, f)))
         })
         .count()
 }
@@ -299,5 +300,56 @@ mod tests {
         };
         let frags = ClassifiedFragments::default();
         assert!(bound_missing((&tbl, &[0, 1]), &frags, (&prof, 151)));
+    }
+
+    /// DM2 mb1 150/168 bp at 30x (exact, `PASS GQ58 -> LowerBound GQ5`): 19 spanning pairs fit
+    /// both alleles, 18 bp apart, about equally. Won outright they split 16/3, a span ratio of
+    /// 0.1999 against 0.2 (here 17/3, 0.195), as by default; with `span_tie_ratio` 1.25 a pair
+    /// supports both. A long allele the pairs fit far worse than the short one stays depleted.
+    #[test]
+    fn near_alleles_share_their_spanning_pairs() {
+        use crate::genotype::fragment::SpanningPairFrag;
+        let Some(prof) = profile() else {
+            return;
+        };
+        let tbl = |far: f64, tie: f64| {
+            let mut params = ShortModelParams::default();
+            params.gc_dropout.span_tie_ratio = tie;
+            let mut pts = vec![point(50, 0.0, 0.0), point(56, 1.0, 0.0)];
+            pts[0].frag_rates = (0..20).map(|i| if i < 17 { 1.0 } else { 0.9 }).collect();
+            pts[1].frag_rates = (0..20)
+                .map(|i| if i < 17 { 0.9 * far } else { far })
+                .collect();
+            ModelTables {
+                points: pts,
+                frd_rates: vec![1e-3; 20],
+                pirr_counts: Vec::new(),
+                n_local: 0,
+                dropout: Some(IrrDropout {
+                    s_min: 0.01,
+                    first_airr: 0,
+                    n_airr: 1.0,
+                    k_pure: 0,
+                    active: true,
+                }),
+                params,
+                read_len: 151.0,
+                temper: None,
+            }
+        };
+        let pair = SpanningPairFrag {
+            obs_ref_span: 400,
+            min_repeat_bp: 0,
+            mapq: 60,
+            far_tail: None,
+        };
+        let frags = ClassifiedFragments {
+            spanning_pairs: vec![pair; 20],
+            ..ClassifiedFragments::default()
+        };
+        let missing = |far, tie| bound_missing((&tbl(far, tie), &[0, 1]), &frags, (&prof, 151));
+        assert!(missing(1.0, 1.0));
+        assert!(!missing(1.0, 1.25));
+        assert!(missing(0.01, 1.25));
     }
 }
