@@ -9,7 +9,8 @@ use crate::catalog::LocusSpec;
 use crate::genotype::edge_chance::shift_far_llrs;
 use crate::genotype::fragment_anchor::ReadAnchorHit;
 use crate::genotype::motif_tally::counted_unit_chain;
-use crate::genotype::segment_states::partial_closes_count;
+use crate::genotype::segment_states::{partial_closes_count, partial_crosses_literal};
+use crate::genotype::tail_anchor::{anchor_tail_counts, literal_ambiguous};
 use crate::genotype::types::RawReadRecord;
 use crate::genotype::weak_anchor::partial_far_llrs;
 
@@ -30,6 +31,9 @@ pub(crate) struct FlankingPartialFrag {
     /// [`partial_closes_count`]: the tail
     /// passes every variable counted repeat, so `min_units` is exact.
     pub(crate) closes_count: bool,
+    /// [`partial_crosses_literal`]: the tail closes a non-empty literal of its branch, which a
+    /// sibling branch without it cannot explain.
+    pub(crate) crosses_literal: bool,
     /// Motif index of each decoded unit of the tail in pack order (the decomposition's
     /// `unit_chain`): the per-motif makeup an expanded allele's `MC` is read from.
     pub(crate) units: Vec<u16>,
@@ -165,24 +169,33 @@ fn partial_from_tail(
         hit.qual_plus.get(fb..fe).unwrap_or(&[]),
     );
     let far = shift_far_llrs(partial_far_llrs(full, (left, dec.purity), env), k);
-    let segs = (dec.branch_id.as_str(), dec.segment_counts.as_slice());
     let from_seg0 = left != locus.orientation_flip;
+    let mut counts = dec.segment_counts.clone();
+    let cb = locus.branches.get(dec.branch_idx);
+    let ambiguous = cb.is_some_and(|cb| {
+        anchor_tail_counts(&cb.segments, &mut counts, from_seg0);
+        let at = (from_seg0, p.segment_min_run);
+        !locus.orientation_flip && literal_ambiguous(&cb.segments, (&counts, tail_s), at)
+    });
+    let segs = (dec.branch_id.as_str(), counts.as_slice());
     let closes_count = partial_closes_count(locus, segs, from_seg0, p.segment_min_run);
-    let units = locus
-        .branches
-        .get(dec.branch_idx)
-        .map_or_else(Vec::new, |cb| {
-            counted_unit_chain(cb, &dec.segment_counts, &dec.unit_chain)
-        });
+    let crosses_literal = partial_crosses_literal(locus, segs, from_seg0, p.segment_min_run);
+    if ambiguous {
+        counts.clear();
+    }
+    let units = cb.map_or_else(Vec::new, |cb| {
+        counted_unit_chain(cb, &dec.segment_counts, &dec.unit_chain)
+    });
     Some(FlankingPartialFrag {
         min_units: dec.repcn,
         overhang_bp: u32::try_from(tail_s.len()).unwrap_or(0),
         mapq,
         branch_id: dec.branch_id,
-        segments: dec.segment_counts,
+        segments: counts,
         from_seg0,
         far_llrs: far,
         closes_count,
+        crosses_literal,
         units,
     })
 }
@@ -406,5 +419,80 @@ mod tests {
             let repeat_like = classes(b"", 37, Some(gggg), left);
             assert_eq!(repeat_like, Some((0, 1)), "{side}: clean repeat-like piece");
         }
+    }
+
+    /// Partials of one 150 bp read on `SCA17 (CAG)n CAACAGCAA (CAG)n` whose 50 anchor bases sit
+    /// in the 5' (`left`) or 3' flank and whose `tail` runs into the repeat.
+    fn sca17_partials(tail: &[u8], left: bool) -> Vec<super::FlankingPartialFrag> {
+        use crate::automaton::DecompScratch;
+        use crate::catalog::parse_trgt_catalog;
+        use crate::genotype::calibrate::SampleProfile;
+        use crate::genotype::fragment::reconcile_and_classify_short;
+        use crate::genotype::types::{GenotypeConfig, LocusRefContext, RawReadRecord};
+        use crate::rng::RngStream;
+        let bed = "chr6\t200\t269\tID=SCA17;MOTIFS=CAG;STRUC=(CAG)nCAACAGCAA(CAG)n\n";
+        let Some(locus) = parse_trgt_catalog(bed).ok().and_then(|mut v| v.pop()) else {
+            return Vec::new();
+        };
+        let mut rng = RngStream::new(7, "WS6J_SCA17_TAIL");
+        let mut rnd = |n: usize| -> Vec<u8> {
+            (0..n)
+                .map(|_| b"ACGT"[usize::try_from(rng.below(4)).unwrap_or(0)])
+                .collect()
+        };
+        let (lf, rf) = (rnd(200), rnd(200));
+        let rep = [b"CAG".repeat(10), b"CAACAGCAA".to_vec(), b"CAG".repeat(10)].concat();
+        let Ok(ref_ctx) = LocusRefContext::from_window(&locus, 0, &[&lf[..], &rep, &rf].concat())
+        else {
+            return Vec::new();
+        };
+        let (seq, pos0) = if left {
+            ([&lf[150..], &tail[..100]].concat(), 150)
+        } else {
+            ([&tail[tail.len() - 100..], &rf[..50]].concat(), 269 - 100)
+        };
+        let read = RawReadRecord {
+            qname: b"r".to_vec(),
+            seq,
+            qual: vec![37; 150],
+            pos0,
+            end0: pos0 + 150,
+            mapq: 60,
+            cigar_ops: vec![150 << 4],
+            ..RawReadRecord::default()
+        };
+        let cfg = GenotypeConfig::default();
+        let prof = SampleProfile::calibrate(&[], &locus, &ref_ctx, 2, &cfg);
+        let mut scratch = DecompScratch::default();
+        reconcile_and_classify_short(&[read], &locus, &ref_ctx, &prof, &mut scratch)
+            .flanking_partials
+    }
+
+    /// Snap, then clear: a 3' pure-`CAG` tail is snapped to the last tract; a 5' tail whose
+    /// literal has a 1-base error (`CAACTGCAA`) keeps the strict exact-literal check, so its
+    /// per-segment vote is cleared, yet it still votes in the 1-D model (`min_units`), with the
+    /// literal flags taken from the snapped counts before the clear and `units` from the
+    /// un-snapped decomposition.
+    #[test]
+    fn sca17_tails_snap_then_clear() {
+        let three = sca17_partials(&b"CAG".repeat(40), false);
+        assert_eq!(three.len(), 1, "{three:?}");
+        let n = three[0].min_units;
+        assert_eq!(three[0].segments, [0, 0, n], "{three:?}");
+        assert!(!three[0].closes_count && !three[0].crosses_literal);
+        assert_eq!(three[0].units.len(), n as usize, "{three:?}");
+
+        let lit = |l: &[u8]| [b"CAG".repeat(12), l.to_vec(), b"CAG".repeat(30)].concat();
+        let exact = sca17_partials(&lit(b"CAACAGCAA"), true);
+        assert_eq!(exact.len(), 1, "{exact:?}");
+        assert_eq!(exact[0].segments.first(), Some(&12), "{exact:?}");
+        assert!(exact[0].crosses_literal, "{exact:?}");
+
+        let typo = sca17_partials(&lit(b"CAACTGCAA"), true);
+        assert_eq!(typo.len(), 1, "{typo:?}");
+        assert!(typo[0].segments.is_empty(), "{typo:?}");
+        assert!(typo[0].min_units >= 30, "{typo:?}");
+        assert!(typo[0].crosses_literal && !typo[0].closes_count, "{typo:?}");
+        assert!(!typo[0].units.is_empty(), "{typo:?}");
     }
 }

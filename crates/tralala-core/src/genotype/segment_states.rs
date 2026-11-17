@@ -6,7 +6,7 @@
 //! takes `c` minus the rest. Catalogue loci only, whose pack orientation is the reference `+`
 //! strand, so a 5'-anchored partial starts at segment 0.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
 use crate::catalog::LocusSpec;
@@ -16,14 +16,15 @@ use crate::genotype::params::ShortModelParams;
 use crate::genotype::short_grid::ActiveBranch;
 use crate::genotype::types::CalledAllele;
 use crate::genotype::uncounted_states::uncounted_run_states;
+use crate::seq::canonical_motif;
 
 /// Grammar segment shape as seen by the eligibility rule.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum SegShape {
     /// Pure single-motif repeat `(M)n`.
     Repeat(Vec<u8>),
-    /// Repeat with more than one unit (interrupted, e.g. `FMR1` `CGG/AGG`).
-    Mixed,
+    /// Repeat with more than one unit (interrupted, e.g. `FMR1` `CGG/AGG`), and its units.
+    Mixed(Vec<Vec<u8>>),
     /// Fixed literal of this many bp (choices count as their longest option).
     Literal(usize),
 }
@@ -38,20 +39,25 @@ pub(crate) fn shapes_from_segments(segs: &[CompiledSegment]) -> Vec<SegShape> {
             CompiledSegment::Choice { options, .. } => {
                 SegShape::Literal(options.iter().map(|o| o.0.len()).max().unwrap_or(0))
             }
-            _ => SegShape::Mixed,
+            CompiledSegment::Repeat { units, .. } => {
+                SegShape::Mixed(units.iter().map(|u| u.seq.clone()).collect())
+            }
+            _ => SegShape::Mixed(Vec::new()),
         })
         .collect()
 }
 
-/// Catalogue locus (`pack_gene` None), >= 2 adjacent distinct-motif `(M)n` groups, no long literal,
-/// no interrupted repeat, and every repeat segment contiguous in enough of the reads showing it.
+/// Catalogue locus (`pack_gene` None), >= 2 adjacent distinct-motif `(M)n` groups or a
+/// [`short_literal_compound`], no long literal, no other interrupted repeat, and every repeat
+/// segment contiguous in enough of the reads showing it.
 pub(crate) fn is_eligible(
     shapes: &[SegShape],
     is_catalogue: bool,
     contiguity: &[f64],
     p: &ShortModelParams,
 ) -> bool {
-    if !is_catalogue || shapes.contains(&SegShape::Mixed) {
+    let short_literal = short_literal_compound(shapes);
+    if !is_catalogue || (shapes.iter().any(|s| matches!(s, SegShape::Mixed(_))) && !short_literal) {
         return false;
     }
     if shapes
@@ -64,11 +70,41 @@ pub(crate) fn is_eligible(
         (SegShape::Repeat(a), SegShape::Repeat(b)) => a != b,
         _ => false,
     });
-    adjacent_switch
+    (adjacent_switch || short_literal)
         && shapes
             .iter()
             .zip(contiguity)
-            .all(|(s, &f)| !matches!(s, SegShape::Repeat(_)) || f >= p.segment_contiguity_min)
+            .all(|(s, &f)| matches!(s, SegShape::Literal(_)) || f >= p.segment_contiguity_min)
+}
+
+/// Different motif families either side of every short literal (`RUNX2 (CAR)nGAG(GCD)n`, `HTT`):
+/// a read through one segment and the literal sizes it (RUNX2 40/51 called 40/45). The same unit
+/// either side (`SCA17 (CAG)nCAACAGCAA(CAG)n`) too: `tail_anchor` places its partials. Another
+/// member of one family (rotation, strand, shared unit) stays 1-D: its partials tie.
+fn short_literal_compound(shapes: &[SegShape]) -> bool {
+    let rep = |s: &SegShape| !matches!(s, SegShape::Literal(_));
+    let mut windows = shapes
+        .windows(3)
+        .filter(|w| rep(&w[0]) && matches!(w[1], SegShape::Literal(n) if n > 0) && rep(&w[2]))
+        .peekable();
+    windows.peek().is_some() && windows.all(|w| w[0] == w[2] || !same_family(&w[0], &w[2]))
+}
+
+/// One family: equal canonical unit sets (`CAG`/`AGC`/`CTG`) or a shared unit (`(CAG/CAA)n`).
+/// ponytail: not any shared canonical unit: RUNX2 `(CAR)n`/`(GCD)n` share `AGC` out of frame.
+fn same_family(a: &SegShape, b: &SegShape) -> bool {
+    let units = |s: &SegShape| match s {
+        SegShape::Repeat(u) => vec![u.clone()],
+        SegShape::Mixed(us) => us.clone(),
+        SegShape::Literal(_) => Vec::new(),
+    };
+    let (ua, ub) = (units(a), units(b));
+    let canon = |us: &[Vec<u8>]| {
+        us.iter()
+            .map(|u| canonical_motif(u))
+            .collect::<BTreeSet<_>>()
+    };
+    ua.iter().any(|u| ub.contains(u)) || canon(&ua) == canon(&ub)
 }
 
 /// Per-segment observed complete counts with read support, and the longest open count.
@@ -186,6 +222,26 @@ pub(crate) fn partial_closes_count(
         && (0..segs.len()).all(|i| !variable(i) || done.contains(&i))
 }
 
+/// Whether a tail closes a non-empty literal of a same-shape branch (RUNX2 `GAG`, also via
+/// `spacer_lost`, which clears it); FAME1's empty `body2` or DM2's `CAGG`/`CAGA` is not.
+pub(crate) fn partial_crosses_literal(
+    locus: &LocusSpec,
+    (branch_id, segs): (&str, &[u32]),
+    from_seg0: bool,
+    min_run: u32,
+) -> bool {
+    let own = locus.branches.iter().find(|b| b.id == branch_id);
+    let n = own.map(|b| b.segments.len());
+    let literals: Vec<usize> = (locus.branches.iter())
+        .filter(|b| Some(b.segments.len()) == n)
+        .flat_map(|b| shapes_from_segments(&b.segments).into_iter().enumerate())
+        .filter_map(|(i, s)| matches!(s, SegShape::Literal(l) if l > 0).then_some(i))
+        .collect();
+    closed_segments(segs, from_seg0, min_run)
+        .0
+        .any(|i| literals.contains(&i))
+}
+
 /// Segments that partial reads show longer than every completing vote `+ radius`.
 fn free_segments(ev: &SegmentEvidence, r: u32) -> Vec<usize> {
     (0..ev.complete.len())
@@ -219,7 +275,7 @@ fn excess_sinks(
         .filter(|&j| match cb.segments.get(j) {
             Some(CompiledSegment::Repeat { units, .. }) => units
                 .first()
-                .is_some_and(|u| seen(&crate::seq::canonical_motif(&u.seq))),
+                .is_some_and(|u| seen(&canonical_motif(&u.seq))),
             _ => false,
         })
         .collect();
@@ -600,21 +656,6 @@ pub(crate) fn enclosing_factor(
 ) -> Option<f64> {
     votes(e, b_idx, state.len(), p)
         .then(|| enclosing_state_factor(&e.best_decomp.segment_counts, state, stutter))
-}
-
-/// Partial-read factor: stutter on each completed segment; the open one is left to the 1-D bp
-/// bound. 1 for a read decomposed on another branch.
-pub(crate) fn partial_state_factor(
-    f: &FlankingPartialFrag,
-    (branch_id, state): (&str, &[u32]),
-    stutter: &dyn Fn(u32, u32) -> f64,
-    p: &ShortModelParams,
-) -> f64 {
-    if f.branch_id != branch_id || f.segments.len() != state.len() {
-        return 1.0;
-    }
-    let (done, _) = closed_segments(&f.segments, f.from_seg0, p.segment_min_run);
-    done.map(|i| stutter(f.segments[i], state[i])).product()
 }
 
 /// True when every coarse 1-D allele total has a state within `max(radius, frac x total)` units:
