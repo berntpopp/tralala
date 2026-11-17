@@ -802,3 +802,32 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
   - The catalog-vs-pack gap (.739 vs .760, reseed-m) is 100 % on two-segment TRGT STRUC loci: FXS (CGG)n(AGG)n and FRDA (GAA)n(GAAGGA)n, long allele +1 second-segment unit. WS-3R is running.
 - Reseed-m (dup-marked) barely moves the numbers. R54 (median off) and R55 (stutter 2e-3) are within noise, so no change. Only R51pack passes reseed gate 1.
 - WS-5N confirmed on the cluster: the prep phase dropped from 21–37 s to about 2.8 s. R52/R53 HG002 run in about 180–189 s vs EH's 176–199 s on the same node.
+
+## 2026-11-17 (night 2): R59 = 56d19f4 (segment grammar, satellite flank, PoolOnly)
+
+- f52a12a: WS-3R (OUTPUT-CHANGING). On multi-segment TRGT branches, far-flank weighting was off, so partial reads running into the far flank only set a lower bound and their flank bases counted as repeat.
+  - Partial tails whose units sit in one segment of a no-literal, unit-step branch are now weighed.
+  - Results: FRDA nearrl caller 23 → 27/30; 1920-row 485 → 487; fullexact 27 → 28; 0 lost. The catalog-vs-pack gap on the reseed set is 100% FXS + FRDA.
+  - The (n1,n2) split-count hypothesis was falsified.
+- 9b538ed: WS-3S (feb89bf..edbb6a9). FAME8 guard test, pack decision doc, and spanning-pair far tails weighed with the same test (OUTPUT-CHANGING, small: SCA37 reseq2 18/27 → 18/26, noise per review).
+  - The split-prior commit 5979366 was dropped. It enumerated split counts rather than true ones, so MAP and mass came from two models (GQ can contradict the call; REPCN vs MC can disagree). Re-land only with the real split counts in both MAP and mass.
+- 56d19f4: WS-5M2 (OUTPUT-CHANGING).
+  - HSat spike diagnosis: the locus sits inside degenerate HSat3. The pool comes from collapsed HSat rescue windows; the locus claims it via MAPQ<20 parked HSat reads and degenerate-flank "pure" mates; the flank probes match satellite 75–1800 bp away. A reference background is ruled out (hg38 HSat3 purity ~0.51).
+  - Satellite-flank loci are decided from the reference: an in-repeat window within 500 bp. There:
+    - MAPQ>=20 own-contig evidence;
+    - anchors must agree with the alignment;
+    - IRR must be at least +0.05 purer than the flank;
+    - no pool share;
+    - SatelliteFlank filter with GQ cap 10, also for FASTQ input and for IRR-blind flanks.
+  - PoolOnly: an allele longer than the insert, sized from the pool while anchored IRRs are below 0.1 × the model's own expected anchored rate on the thinned profile. GQ <= 10; GT is never changed.
+  - Results:
+    - HSat spike: 4/5 → exact PASS; 4/120 and 4/1000 → under-call flagged GQ 2 (was 3991/3991 GQ 99).
+    - rw2k slice: false-het exact 35 → 39; controls 164/164.
+    - gcdrop 1000× and capture: 0 PoolOnly.
+    - Satellite flank fires on 0/70 packs.
+  - Two reviews caught the clinical blockers before merge: thinning and gc_ratio missing from the PoolOnly expectation.
+- New findings, in progress:
+  - WS-3T: in a capture panel with GC dropout, FXS 24/250 is called 24/72 (CI 67–78, excludes truth) and C9 13/50 is called 13/33 PASS GQ 42. EH under-calls too. The flank-based gc_ratio can't see pure-repeat dropout. Planned: a repeat-GC-aware expected IRR rate plus lower-bound output.
+  - WS-3U: SCA37 pure-AAAAT alleles are reported as MC [1,41] (41 GAAAT). The sim's MC scoring now covers the caller arm.
+  - At 1000×, large expansions get GQ 3–8 and a normal C9 13/25 gets GQ 5 (GQ-at-depth issue; diagnosis only).
+- The rescue guard after WS-5L2 is call-neutral on rw2k (0/0 both genomes); RSS −38 %, CHM sink −17 %. Default-on decision after R59.
