@@ -399,6 +399,12 @@ fn xylt1_alleles_with_different_internal_runs_count_body_exactly() -> TestResult
 /// every count >= 21 (-78.667 at 21..30); the count then rests on spanning pairs, whose fit
 /// peaks at 22 (seeds 1-6: 19-23; the passing control too: 20-24, pinned there by partials
 /// that read the whole body). Fix needs a new evidence path (the `tail` literal as an anchor).
+/// WS-4A (seed 1, `gc_ratio` forced 1, truth 25 vs MAP 23): not the spanning term. Its class
+/// nets +0.15 for truth against its own expected count; the expected total is the culprit:
+/// `integrated_local_rate` scores the spacer and 163 bp `tail` as pure repeat, so it expects
+/// 466 local fragments where 186 are seen (112 anchored `IRR`s for the long allele, 20 seen).
+/// The shared Gamma-Poisson depth factor drops to 0.43 and the `IRR` class's expected growth
+/// with length pulls the count low (span -1.85, airr +1.13, count -0.87: -1.59).
 #[test]
 #[ignore = "WS-3V2: no read reaches the long allele's body end; count rests on spanning pairs"]
 fn xylt1_long_allele_with_longer_internal_run_is_exact() -> TestResult {
