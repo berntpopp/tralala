@@ -7,6 +7,7 @@ use crate::genotype::branch_calib::calibrate_branch_offset;
 use crate::genotype::calibrate::SampleProfile;
 use crate::genotype::fragment::ClassifiedFragments;
 use crate::genotype::params::ShortModelParams;
+use crate::genotype::repeat_layout::RepeatLayout;
 use crate::genotype::uncounted_states::{UncountedRuns, uncounted_runs};
 use crate::genotype::unit_kmers::{UnitKmers, is_exact_periodic_subrepeat};
 use crate::genotype::weak_anchor::edge_units;
@@ -35,6 +36,8 @@ pub(crate) struct ActiveBranch {
     pub(crate) edge_units: [Vec<Vec<u8>>; 2],
     /// Uncounted repeat runs, whose per-allele length is latent (`uncounted_states`).
     pub(crate) runs: UncountedRuns,
+    /// Repeat stretches of an allele (`repeat_layout`).
+    pub(crate) layout: RepeatLayout,
 }
 
 impl ActiveBranch {
@@ -277,6 +280,7 @@ fn compile_catalog_branch(
         unit_kmers,
         edge_units: edge_units(&branch.segments),
         runs: uncounted_runs(locus, b_idx, frags, p),
+        layout: RepeatLayout::new(branch, b_idx, locus, (frags, p)),
     };
     calibrate_branch_offset(&mut active, (b_idx, mixed), (locus, frags, p));
     active
@@ -363,6 +367,7 @@ pub(crate) fn select_active_branches(
                 unit_seqs: vec![nm],
                 unit_kmers,
                 runs: UncountedRuns::default(),
+                layout: RepeatLayout::default(),
             });
         }
     }

@@ -253,7 +253,7 @@ pub(crate) fn is_exact_periodic_subrepeat(motif: &[u8], unit: &[u8]) -> bool {
 /// `window`-bp chunk, each with its own best phase, so one indel in a long read (HiFi, a
 /// 3.5 kb CCG overflow gap) does not shift every later base out of phase; read-length inputs
 /// are unchanged.
-fn single_motif_purity(seq: &[u8], motif: &[u8], window: usize) -> f64 {
+pub(crate) fn single_motif_purity(seq: &[u8], motif: &[u8], window: usize) -> f64 {
     if window == 0 || seq.len() <= 2 * window {
         return single_phase_purity(seq, motif);
     }

@@ -266,8 +266,53 @@ fn an_incomplete_counted_fixed_segment_leaves_the_count_open() -> Result<(), Str
     let id = locus.branches[0].id.clone();
     // EIF4A3 suffix(2, counted) | body | prefix(1): a 3'-anchored tail that shows 1 suffix unit
     // has not seen the whole counted suffix, whatever the open-run threshold.
-    assert!(!partial_closes_count(&locus, (&id, &[1, 6, 1]), false, 1));
-    assert!(partial_closes_count(&locus, (&id, &[2, 6, 1]), false, 1));
+    assert!(!partial_closes_count(
+        &locus,
+        (&id, &[1, 6, 1]),
+        (false, 1),
+        (&[], 10, 30)
+    ));
+    assert!(partial_closes_count(
+        &locus,
+        (&id, &[2, 6, 1]),
+        (false, 1),
+        (&[], 10, 30)
+    ));
+    Ok(())
+}
+
+/// `DBQD2_XYLT1` `(GCC)7 | 24 bp spacer | body | 163 bp tail`: a 5' tail through 16 body units
+/// (93 bp) closes the count once it reads `min_anchor_bp` (10) bases into the tail literal,
+/// more off-motif than a read absorbs, and its bases are the literal's.
+#[test]
+fn a_tail_reading_into_the_literal_past_the_count_closes_it() -> Result<(), String> {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../packs/DBQD2_XYLT1/pack.json"
+    );
+    let json = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+    let locus = crate::catalog::load_pack_json(&json, "hg38").map_err(|e| e.to_string())?;
+    let id = locus.branches[0].id.clone();
+    let CompiledSegment::Fixed { seq: tail_lit, .. } = &locus.branches[0].segments[3] else {
+        return Err("no tail literal".into());
+    };
+    let spacer = b"TCGGCTCGCCGCTGCTCCTCCTCC".as_slice();
+    let reads =
+        |far: &[u8]| [b"GCC".repeat(7).as_slice(), spacer, &b"GCC".repeat(16), far].concat();
+    let closes = |far: &[u8], absorb| {
+        let tail = reads(far);
+        partial_closes_count(
+            &locus,
+            (&id, &[7, 0, 16, 0]),
+            (true, 1),
+            (&tail, 10, absorb),
+        )
+    };
+    assert!(closes(&tail_lit[..10], 30));
+    assert!(!closes(&tail_lit[..9], 30));
+    // A junk end does not close; nor does a literal a read can hold as repeat.
+    assert!(!closes(b"ATATATATAT", 30));
+    assert!(!closes(&tail_lit[..10], 200));
     Ok(())
 }
 

@@ -13,6 +13,7 @@ use crate::catalog::LocusSpec;
 use crate::catalog::types::{ClassBranch, CompiledSegment, SegmentLengthPrior};
 use crate::genotype::fragment::{ClassifiedFragments, EnclosingFrag, FlankingPartialFrag};
 use crate::genotype::params::ShortModelParams;
+use crate::genotype::repeat_layout::reads_into_literal;
 use crate::genotype::short_grid::ActiveBranch;
 use crate::genotype::types::CalledAllele;
 use crate::genotype::uncounted_states::uncounted_run_states;
@@ -155,11 +156,16 @@ pub(crate) fn closed_segments(
 /// Whether a partial's tail runs through every variable-length counted repeat into a segment
 /// past them (`CCD_RUNX2` polyQ(23) | GAG | polyA read from the 3' flank): it shows the count.
 /// A counted fixed-length open segment must show all its units (`RCPS_EIF4A3` 2-unit suffix).
+/// `tail`: the tail's bp, the bp it must read into an uncounted literal right past the open
+/// counted repeat to close it there (`DBQD2_XYLT1` body into its `tail`), which shows no units,
+/// and the off-motif bases a read absorbs (`repeat_layout::absorbable_bp`): a literal within
+/// them (`HD_HTT` CAACAGCCGCCA) reads as more repeat, so a decode cannot place the repeat's end
+/// in it. The tail's far bases must match the literal: a junk end does not close.
 pub(crate) fn partial_closes_count(
     locus: &LocusSpec,
     (branch_id, segs): (&str, &[u32]),
-    from_seg0: bool,
-    min_run: u32,
+    (from_seg0, min_run): (bool, u32),
+    tail: (&[u8], usize, usize),
 ) -> bool {
     let Some(cb) = locus.branches.iter().find(|b| b.id == branch_id) else {
         return false;
@@ -179,11 +185,14 @@ pub(crate) fn partial_closes_count(
     };
     let counted = |j: usize| cb.counted_mask.get(j).copied().unwrap_or(false);
     let (done, open) = closed_segments(segs, from_seg0, min_run);
-    segs.len() == cb.segments.len()
-        && open
-            .is_some_and(|j| !variable(j) && (!counted(j) || segs.get(j).copied() == fixed_len(j)))
-        && done.clone().any(variable)
-        && (0..segs.len()).all(|i| !variable(i) || done.contains(&i))
+    let Some(j) = open.filter(|_| segs.len() == cb.segments.len()) else {
+        return false;
+    };
+    let past = !variable(j) && (!counted(j) || segs.get(j).copied() == fixed_len(j));
+    let into =
+        variable(j) && reads_into_literal(cb, (segs, j), (from_seg0, locus.orientation_flip), tail);
+    (past && done.clone().any(variable) || into)
+        && (0..segs.len()).all(|i| !variable(i) || done.contains(&i) || (into && i == j))
 }
 
 /// Segments that partial reads show longer than every completing vote `+ radius`.
@@ -516,7 +525,7 @@ fn supra_states(
     (n_states + out.len() <= p.segment_state_cap).then_some(out)
 }
 
-fn state_len_bp(segs: &[CompiledSegment], state: &[u32]) -> u32 {
+pub(crate) fn state_len_bp(segs: &[CompiledSegment], state: &[u32]) -> u32 {
     let lit = |s: &[u8]| u32::try_from(s.len()).unwrap_or(0);
     segs.iter()
         .zip(state)

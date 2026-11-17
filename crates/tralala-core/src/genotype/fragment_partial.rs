@@ -9,6 +9,7 @@ use crate::catalog::LocusSpec;
 use crate::genotype::edge_chance::shift_far_llrs;
 use crate::genotype::fragment_anchor::ReadAnchorHit;
 use crate::genotype::motif_tally::counted_unit_chain;
+use crate::genotype::repeat_layout::absorbable_bp;
 use crate::genotype::segment_states::partial_closes_count;
 use crate::genotype::types::RawReadRecord;
 use crate::genotype::weak_anchor::partial_far_llrs;
@@ -167,7 +168,9 @@ fn partial_from_tail(
     let far = shift_far_llrs(partial_far_llrs(full, (left, dec.purity), env), k);
     let segs = (dec.branch_id.as_str(), dec.segment_counts.as_slice());
     let from_seg0 = left != locus.orientation_flip;
-    let closes_count = partial_closes_count(locus, segs, from_seg0, p.segment_min_run);
+    let absorb = absorbable_bp(hit.seq_plus.len(), p.anchored_irr_min_purity);
+    let tail = (tail_s, p.min_anchor_bp, absorb);
+    let closes_count = partial_closes_count(locus, segs, (from_seg0, p.segment_min_run), tail);
     let units = locus
         .branches
         .get(dec.branch_idx)

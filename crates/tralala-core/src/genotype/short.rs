@@ -13,6 +13,7 @@ use crate::genotype::fragment::{
 use crate::genotype::motif_tally;
 use crate::genotype::params::ShortModelParams;
 use crate::genotype::posterior::{Posterior as PosteriorSummary, solve_tuples};
+use crate::genotype::repeat_layout::absorbable_bp;
 use crate::genotype::segment_states::{
     branch_segment_states, enclosing_factor, partial_state_factor, write_state_allele,
 };
@@ -25,7 +26,7 @@ use crate::genotype::short_joint::{BpKernel, joint_states};
 use crate::genotype::short_rates::{
     anchored_irr_point_rate, enclosing_point_rate, far_flank_bounds_above,
     flanking_partial_point_rate, frd_background_rate, grid_count, integrated_local_rate,
-    spanning_far_weight, spanning_point_rate, stutter_weight,
+    model_read_len, pure_irr_span, spanning_far_weight, spanning_point_rate, stutter_weight,
 };
 use crate::genotype::types::{AssayMode, CalledAllele, LocusCall, LocusJob, sort_coupled_alleles};
 use crate::genotype::uncounted_states::run_factors;
@@ -165,6 +166,9 @@ fn build_single_grid_point(
 ) -> GridPoint {
     let (b_i, c, len_bp, segments) = state;
     let (bucket_masks, eta, l_ref_i) = irr_ctx;
+    let min_pur = profile.short_model.anchored_irr_min_purity;
+    let absorb = absorbable_bp(model_read_len(profile), min_pur);
+    let stretches = branch.layout.stretches(len_bp, segments.as_deref(), absorb);
     let frag_rates = point_frag_rates(
         (c, len_bp, segments.as_deref(), joint),
         branch,
@@ -179,7 +183,7 @@ fn build_single_grid_point(
             * profile.rho
             * profile.dup_scale
             * eta
-            * profile.expected_excess_span(len_bp)
+            * pure_irr_span(len_bp, stretches.as_deref(), profile)
             / usize_to_f64(k_match)
     } else {
         0.0
@@ -193,7 +197,7 @@ fn build_single_grid_point(
         len_bp,
         branch_idx: b_i,
         ln_prior: branch.ln_prior,
-        big_lambda: integrated_local_rate(len_bp, branch.unit_bp, profile),
+        big_lambda: integrated_local_rate(len_bp, branch.unit_bp, stretches.as_deref(), profile),
         frag_rates,
         motif_mu_irr,
         segments,
