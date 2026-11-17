@@ -14,6 +14,7 @@ mod fragment_anchor;
 mod fragment_span;
 mod gc_dropout;
 mod insert_kde;
+mod insert_window;
 mod irr_robust;
 mod locus_timing;
 pub mod long;

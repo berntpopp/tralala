@@ -7,6 +7,7 @@ use crate::genotype::flank_depth::{
     compute_flank_depth_and_coverage, dup_scale_of, estimate_gc_ratio,
 };
 use crate::genotype::insert_kde::adaptive_kde;
+use crate::genotype::insert_window::ht_positions;
 use crate::genotype::params::ShortModelParams;
 use crate::genotype::types::{
     AssayMode, GenotypeConfig, LocusRefContext, PcrMode, RawReadRecord, TechMode,
@@ -63,11 +64,14 @@ pub struct SampleProfile {
 
 /// Insert histogram and largest insert of the flank pairs, else of all pairs when fewer than 5
 /// flank pairs exist and all pairs give more.
-fn flank_insert_hist(reads: &[RawReadRecord], locus: &LocusSpec, ht_w: f64) -> (Vec<f64>, usize) {
-    let (mut hist, mut max_obs, n_flank_pairs) =
-        collect_ht_insert_weights(reads, locus, ht_w, true);
+fn flank_insert_hist(
+    reads: &[RawReadRecord],
+    locus: &LocusSpec,
+    win: (i64, i64),
+) -> (Vec<f64>, usize) {
+    let (mut hist, mut max_obs, n_flank_pairs) = collect_ht_insert_weights(reads, locus, win, true);
     if n_flank_pairs < 5 {
-        let fallback = collect_ht_insert_weights(reads, locus, ht_w, false);
+        let fallback = collect_ht_insert_weights(reads, locus, win, false);
         if fallback.2 > n_flank_pairs {
             hist = fallback.0;
             max_obs = fallback.1;
@@ -229,19 +233,10 @@ struct InsertTables {
     first_moment: Vec<f64>,
 }
 
-/// Reference span covered by mapped reads: the harvest window that truncates fragments (the
-/// `--tech auto` reference window can be 40 kb around a ±2.5–5 kb harvest, issue #21.1).
-fn covered_span_bp(retained: &[&RawReadRecord]) -> Option<f64> {
-    let mapped = retained.iter().filter(|r| !r.is_unmapped() && r.pos0 >= 0);
-    let lo = mapped.clone().map(|r| r.pos0).min()?;
-    let hi = mapped.map(|r| r.end0).max()?;
-    (hi > lo).then(|| i64_to_f64(hi - lo))
-}
-
 fn collect_ht_insert_weights(
     reads: &[RawReadRecord],
     locus: &LocusSpec,
-    win_width: f64,
+    win: (i64, i64),
     exclude_locus: bool,
 ) -> (Vec<f64>, usize, usize) {
     let mut hist = vec![0.0_f64; HARD_MAX_INSERT + 1];
@@ -262,11 +257,15 @@ fn collect_ht_insert_weights(
             continue;
         }
         let mate_end = r.pos0 + i64::from(r.tlen);
+        if r.pos0 < win.0 || mate_end > win.1 {
+            continue;
+        }
         if exclude_locus && r.pos0 < excl_end && mate_end > excl_beg {
             continue;
         }
-        // Horvitz-Thompson window truncation debiasing (`Opus I2`).
-        let w_ht = 1.0 / (win_width - usize_to_f64(x_u) + 1.0).max(1.0);
+        // Horvitz-Thompson window truncation and locus-exclusion debiasing (`Opus I2`).
+        let excl = exclude_locus.then_some((excl_beg, excl_end));
+        let w_ht = 1.0 / ht_positions(i64::from(r.tlen), win, excl);
         hist[x_u] += w_ht;
         max_obs = max_obs.max(x_u);
         n_used += 1;
@@ -382,9 +381,8 @@ impl SampleProfile {
         };
 
         let raw_win_w = u64_to_f64(ref_ctx.win_end0.saturating_sub(ref_ctx.win_start0)).max(1000.0);
-        let ht_w = covered_span_bp(&retained).unwrap_or(raw_win_w);
-        let (hist, max_obs) = flank_insert_hist(reads, locus, ht_w);
         let sm = &cfg.short_model;
+        let (hist, max_obs) = flank_insert_hist(reads, locus, sm.insert_window.window(locus));
         let max_ins = (max_obs + 150).clamp(sm.default_max_insert_bp, HARD_MAX_INSERT);
         let fallback_mu = (2.4 * mean_read_len).clamp(300.0, 550.0);
         let ins = smooth_and_index_insert_pmf(&hist, max_ins, fallback_mu, sm.insert_pmf_floor);
@@ -519,54 +517,6 @@ mod tests {
         assert!(ratio > 0.1, "pmf(1009)/pmf(967) = {ratio:e}");
     }
 
-    /// Issue #21.1: Horvitz-Thompson debiasing must use the covered read span (here 5 kb), not
-    /// the 40 kb `--tech auto` reference window, or fragments truncated by the harvest window
-    /// leave the pmf favouring short inserts.
-    #[test]
-    fn insert_pmf_debiases_by_covered_span_not_reference_window() {
-        use crate::catalog::parse_trgt_catalog;
-        use crate::genotype::types::{GenotypeConfig, LocusRefContext, RawReadRecord};
-        let Ok(mut loci) = parse_trgt_catalog("chr1\t20000\t20030\tID=T;MOTIFS=CAG;STRUC=(CAG)n\n")
-        else {
-            return;
-        };
-        let locus = loci.remove(0);
-        let window: Vec<u8> = (0..40_000_usize)
-            .map(|i| b"ACGT"[(i * 7 + (i >> 2)) % 4])
-            .collect();
-        let Ok(ref_ctx) = LocusRefContext::from_window(&locus, 0, &window) else {
-            return;
-        };
-        let mut reads = Vec::new();
-        for x in [300_usize, 900] {
-            for p in (25_000..30_000 - x).step_by(5) {
-                let mk = |pos: usize, flag: u16, tlen: i32| RawReadRecord {
-                    qname: format!("{x}_{p}").into_bytes(),
-                    seq: window[pos..pos + 100].to_vec(),
-                    qual: vec![35; 100],
-                    pos0: i64::try_from(pos).unwrap_or(0),
-                    end0: i64::try_from(pos + 100).unwrap_or(0),
-                    mapq: 60,
-                    flag,
-                    tlen,
-                    next_pos0: i64::try_from(p + x - 100 + p - pos).unwrap_or(0),
-                    cigar_ops: vec![100 << 4],
-                    ..RawReadRecord::default()
-                };
-                let t = i32::try_from(x).unwrap_or(0);
-                reads.push(mk(p, 0x1 | 0x2 | 0x20 | 0x40, t));
-                reads.push(mk(p + x - 100, 0x1 | 0x2 | 0x10 | 0x80, -t));
-            }
-        }
-        let prof =
-            SampleProfile::calibrate(&reads, &locus, &ref_ctx, 2, &GenotypeConfig::default());
-        let ratio = prof.insert_prob(900) / prof.insert_prob(300);
-        assert!(
-            (0.95..=1.05).contains(&ratio),
-            "pmf(900)/pmf(300) = {ratio}"
-        );
-    }
-
     /// Long-read samples keep the long-read low-quality gate; short reads get the short one.
     #[test]
     fn sample_settings_carry_the_tech_low_quality_gate() {
@@ -649,3 +599,7 @@ mod tests {
         assert!(dup.dup_scale > 1.2 && (dedup.dup_scale - 1.0).abs() < 1e-12);
     }
 }
+
+#[cfg(test)]
+#[path = "calibrate_insert_tests.rs"]
+mod insert_tests;
