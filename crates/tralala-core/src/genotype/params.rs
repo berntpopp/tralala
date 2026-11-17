@@ -403,10 +403,11 @@ pub struct ShortModelParams {
     pub mosaic_read_min_ratio: f64,
     /// `--sex auto` index-count thresholds (the `"sex"` JSON section).
     pub sex: crate::catalog::SexInferenceParams,
+    /// Sink-sweep knobs (the `"sink_gate"` JSON section).
     pub sink_gate: super::sink_gate::SinkGateParams,
     pub pass_gq: super::pass_gq::PassGqParams,
     pub gc_dropout: super::gc_dropout::GcDropoutParams,
-    pub irr_robust: super::weak_anchor::irr_robust::IrrRobustParams,
+    pub irr_robust: super::irr_robust::IrrRobustParams,
 }
 
 #[path = "params_default.rs"]
@@ -432,8 +433,7 @@ impl ShortModelParams {
     /// Returns the `serde_json` message for malformed JSON, wrong types or unknown keys.
     pub fn from_json(text: &str) -> Result<Self, String> {
         let p: Self = serde_json::from_str(text).map_err(|e| e.to_string())?;
-        p.validate()?;
-        Ok(p)
+        p.validate().map(|()| p)
     }
 
     /// Fields that are probabilities or purities, by name.
@@ -497,6 +497,7 @@ impl ShortModelParams {
     }
 
     /// Rejects unusable values (probabilities outside `[0, 1]`, inverted bounds, zero steps).
+    ///
     /// # Errors
     /// Names the first offending field.
     pub fn validate(&self) -> Result<(), String> {
@@ -507,12 +508,11 @@ impl ShortModelParams {
         }
         let (rules, long_rules) = (self.ordering_rules(), self.long_read_ordering_rules());
         let (gates, edge) = (self.quality_gate_rules(), self.edge_chance_rules());
-        let (sex, mosaic) = (self.sex.rules(), self.mosaic_rules());
         match rules
             .iter()
             .chain(&long_rules)
-            .chain(&mosaic)
-            .chain(&sex)
+            .chain(&self.mosaic_rules())
+            .chain(&self.sex.rules())
             .chain(&gates)
             .chain(&self.flank_realign.rules(self.flank_max_err))
             .chain(&edge)

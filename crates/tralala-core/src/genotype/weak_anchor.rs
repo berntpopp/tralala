@@ -420,9 +420,6 @@ pub(crate) fn end_weighted(units: &[Vec<u8>], cm: &[u8]) -> bool {
         .any(|u| is_exact_periodic_subrepeat(cm, u) || is_exact_periodic_subrepeat(u, cm))
 }
 
-#[path = "irr_robust.rs"]
-pub(super) mod irr_robust;
-
 #[path = "weak_anchor_gap.rs"]
 mod gap;
 
