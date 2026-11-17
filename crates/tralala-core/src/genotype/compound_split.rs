@@ -50,6 +50,10 @@ fn tract_calls(
     // gate only the inner sides if compound loci show short-anchor errors.
     let mut cfg = *cfg;
     cfg.short_model.flank_realign.mode = super::flank_realign::FlankRealignMode::Off;
+    // The sibling tracts in a segment's flank shift its insert sizes by their own expansion
+    // (HTT 40+10: +24 CCG), so a segment's enclosing reads keep the bare stutter model: with
+    // the outlier mixture, the biased spanning pairs outweighed them (CCG 10 -> 28).
+    cfg.short_model.enclosing_robust.outlier_share = 0.0;
     let tracts = parts
         .iter()
         .enumerate()
