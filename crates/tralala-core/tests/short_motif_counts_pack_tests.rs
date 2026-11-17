@@ -212,31 +212,30 @@ fn htt_repcns(a: (usize, usize), b: (usize, usize)) -> Result<Vec<Vec<u32>>, Box
         .collect())
 }
 
-/// A reduced-penetrance 36 beside a normal allele keeps its count whichever allele has the
-/// longer CCG run (`(CCG)10` on the 36 was called 38-39).
+/// A reduced-penetrance 36 (or 39) beside a normal allele keeps its count whichever allele has
+/// the longer CCG run (`(CCG)10` on the 36 was called 38-39, on the 39 41-42).
 #[test]
 fn htt_36_beside_a_normal_allele_with_another_ccg_run_is_exact() -> TestResult {
-    for (a, b) in [((17, 7), (36, 10)), ((17, 10), (36, 7))] {
+    for (a, b) in [
+        ((17, 7), (36, 10)),
+        ((17, 10), (36, 7)),
+        ((17, 7), (39, 10)),
+    ] {
         for got in htt_repcns(a, b)? {
-            assert_eq!(got, vec![17, 36], "{a:?}/{b:?}");
+            assert_eq!(got, vec![17, u32::try_from(b.0)?], "{a:?}/{b:?}");
         }
     }
     Ok(())
 }
 
-/// 36/39 (141/159 bp, no enclosing read at 150 bp) calls as its same-CCG control does whichever
-/// allele has `(CCG)10`: the CCG difference no longer moves a count (both were called 39).
-/// ponytail: the control itself is 39/39 on one seed, and no read links a CCG run to its CAG
-/// count here (`MC` CCG can swap); far-flank weighing of multi-segment tails would.
+/// 36/39 (141/159 bp, no enclosing read at 150 bp) is exact whichever allele has `(CCG)10`
+/// (both were called 39), as is its same-CCG control (39/39 on one seed).
 #[test]
-fn htt_36_39_with_different_ccg_runs_call_as_the_same_ccg_control() -> TestResult {
-    let control = htt_repcns((36, 7), (39, 7))?;
-    assert!(
-        control.iter().filter(|g| **g == [36, 39]).count() >= 2,
-        "{control:?}"
-    );
-    for (a, b) in [((36, 7), (39, 10)), ((36, 10), (39, 7))] {
-        assert_eq!(htt_repcns(a, b)?, control, "{a:?}/{b:?}");
+fn htt_36_39_with_different_ccg_runs_are_exact() -> TestResult {
+    for (a, b) in [((36, 7), (39, 10)), ((36, 10), (39, 7)), ((36, 7), (39, 7))] {
+        for got in htt_repcns(a, b)? {
+            assert_eq!(got, vec![36, 39], "{a:?}/{b:?}");
+        }
     }
     Ok(())
 }
@@ -259,6 +258,25 @@ fn dm2_alleles_with_different_uncounted_runs_count_cctg_only() -> TestResult {
                 .collect();
             assert_eq!(got, vec![12, 40], "seed {seed} {a:?}/{b:?}");
         }
+    }
+    Ok(())
+}
+
+/// Neither allele is enclosed (144 / 220 bp): tails closing the CCTG tract tie its count to
+/// the allele, so the runs cannot swap and shift both counts by their 9-unit difference (21/30).
+#[test]
+fn dm2_unenclosed_alleles_keep_their_own_runs() -> TestResult {
+    let locus = pack("DM2_CNBP")?;
+    for seed in 1..=3 {
+        let haps = [dm2(12, 12, 24), dm2(40, 7, 16)];
+        let got: Vec<u32> = call(locus.clone(), &haps, seed)
+            .iter()
+            .map(|t| t.0)
+            .collect();
+        assert!(
+            got.len() == 2 && got[0] == 12 && got[1].abs_diff(40) <= 1,
+            "seed {seed}: {got:?}"
+        );
     }
     Ok(())
 }

@@ -605,7 +605,7 @@ mod tests {
                 unit_seqs: vec![b"AAAAG".to_vec()],
                 unit_kmers: UnitKmers::from_unit_sequences(&[b"AAAAG".as_slice()]),
                 edge_units: Default::default(),
-                runs: Vec::new(),
+                runs: crate::genotype::uncounted_states::UncountedRuns::default(),
             })
             .collect();
         let frags = ClassifiedFragments {

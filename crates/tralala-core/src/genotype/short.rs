@@ -105,8 +105,8 @@ fn point_frag_rates(
     // comes from reads.
     let on = seg.is_none() && (joint || mixed_unit_calibrated(branch, frags));
     let kernel = on.then(|| BpKernel::new(branch, p)).flatten();
-    // Uncounted runs score only the runs: their states skip the per-segment factors.
-    let runs = run_factors(branch, seg, &stutter);
+    // Run branches score runs and counted repeat (`run_factors`), not the per-segment factors.
+    let runs = run_factors(branch, (c, seg), &stutter);
     let seg = seg.filter(|_| runs.is_none());
     let run_f = |i: usize, enc: bool| {
         let v = runs.as_ref().map(|r| if enc { &r.0 } else { &r.1 });
