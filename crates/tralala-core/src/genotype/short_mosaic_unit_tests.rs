@@ -82,7 +82,8 @@ fn het_without_resolving_reads_never_switches() {
 /// kept het's `GQ` must not clear the short-read `LowGQ` floor on the switch bar alone.
 #[test]
 fn het_that_fits_worse_than_its_mosaic_keeps_no_pass_gq() {
-    let d = ShortModelParams::default();
+    let mut d = ShortModelParams::default();
+    d.mosaic_gq.min_llr = 5.5; // opt-in: the default keeps the switch bar
     let (mut ra, mut rb) = (vec![0.05; 30], vec![0.05; 30]);
     for (x, y, n) in [(0.1, 1e-16, 10), (1e-16, 0.1, 2)] {
         ra.extend(std::iter::repeat_n(x, n));

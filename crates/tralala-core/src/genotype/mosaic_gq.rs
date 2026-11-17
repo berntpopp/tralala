@@ -11,13 +11,14 @@ use serde::{Deserialize, Serialize};
 #[serde(default, deny_unknown_fields)]
 pub struct MosaicGqParams {
     /// Nats the mosaic `a/a + b` is charged for its free share in a kept het's `GQ` cap, in
-    /// place of `mosaic_switch_min_llr` (`5.5`).
+    /// place of `mosaic_switch_min_llr` (`6.5`, the switch bar: no change by default; 5.5 cost 5
+    /// right PASS for 1 wrong on the 227 enclosed sweeps, as the mosaic prior did in R68).
     pub min_llr: f64,
 }
 
 impl MosaicGqParams {
     /// The defaults.
-    pub const DEFAULT: Self = Self { min_llr: 5.5 };
+    pub const DEFAULT: Self = Self { min_llr: 6.5 };
 
     /// Validation rules.
     #[must_use]
