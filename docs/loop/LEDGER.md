@@ -964,3 +964,27 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
     - HTT short allele −2, caused by the flank realigner on split segments;
     - RUNX2 per-segment overconfidence.
   - ws-6j: SCA17 same-motif segments.
+
+## 2026-11-17: integration merges R82 + R84 + R83 (caller-side cluster rungs)
+
+- From R82 on, the caller session submits its own rungs on bih-hpc ($C/bin2/r8N*.sh). The sim session finished R81 and rw77.
+- Merged 99df8e1 (R82, C9 line):
+  - in-phase IRR placement, `irr_robust` outlier share;
+  - supra-read GQ rule;
+  - mixed-unit phase-blind fallback (EIF4A3 10/16 point-CI collapse fixed).
+  - R82 vs R72: GC gate 0 wrong PASS, the first build to pass it.
+  - v4 tune intermediate_cmp .803 → .817 (EH .859), normal .852 → .841. Held-out gates identical; 0 calls changed, 1 right PASS lost (tune), 1 wrong PASS removed (held-out).
+  - Near-read-length edge audit (R77, sim): ~20 wrong PASS removed for 6 right PASS lost near the floor.
+- Merged 29f2dee (R84): LowerBound now fires on unspanned supra-read alleles even when the pure-pair count matches.
+  - FXS 24/250, 24/500 and C9 13/125, 13/250 now carry LowerBound.
+  - Audit: v4/gcrun/pcrwgs 127/128 inside, capture 28/28, gx sets 214/215 (known OPDM_FAM193B), 0 PASS demoted.
+- Merged 6e84d44 (R83, depth temper, default on). Pre-registered default rules were met on the fresh SEALED deep cell deep_ho (594 genotypes, 100×/300×):
+  - PASS precision .596 → 1.000;
+  - wrong PASS removed 103, right lost 71;
+  - 0 calls changed.
+  - It is identical to R72 on v4, mosaic, gcrun and compound.
+- Still open:
+  - 30× enclosed GQ 15–19 is overconfident (14 % error), and the temper does not reach it.
+  - At depth, read-length-edge sizing trails EH by 49 exact on deep_ho.
+  - The compound line (R80, +36 right PASS) carries 2 overconfident wrong PASS. afa6a2e (R85) removes them but costs 4 right PASS locally; R85 is pending.
+- v4 tune EH-only exact rows (R72): 18, of which 10 are compound loci (HTT ×5, RUNX2, SCA17, DM2). A 5-seed reseed (R72/R80/R82, plus R86 = median off) is running to separate real gap from seed noise.
