@@ -8,6 +8,13 @@ use crate::genotype::long_phase::SpanningLongObs;
 use crate::genotype::types::CalledAllele;
 use crate::num::{u32_to_f64, usize_to_f64};
 
+/// `STR_FLAGS` value of a hom call capped for one-sided +-1-unit reads.
+pub(crate) const HOM_LEAN_FLAG: &str = "LongGqHomLean";
+/// `STR_FLAGS` value of a call capped for an imprecise somatic median.
+pub(crate) const SOMATIC_SE_FLAG: &str = "LongGqSomaticSe";
+/// `STR_FLAGS` value of a call capped for an impure mixed-motif allele.
+pub(crate) const MIXED_MOTIF_FLAG: &str = "LongGqMixedMotif";
+
 /// The `"long_gq"` JSON section.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -55,37 +62,46 @@ impl LongGqParams {
         ]
     }
 
-    /// The `GQ` cap of `alleles` (sorted), given the spanning reads' unit counts and the
-    /// locus motif lengths (aligned to `motif_counts`); `u32::MAX` when nothing is ambiguous.
+    /// The `STR_FLAGS` of the caps `alleles` (sorted) trip, given the spanning reads' unit
+    /// counts and the locus motif lengths (aligned to `motif_counts`); empty when none does.
     #[must_use]
-    pub(crate) fn cap(
+    pub(crate) fn flags(
         &self,
         alleles: &[CalledAllele],
         span_units: &[u32],
         motif_lens: &[usize],
-    ) -> u32 {
-        let ambiguous = self.one_sided_hom(alleles, span_units)
-            || alleles
-                .iter()
-                .any(|a| self.somatic_imprecise(a) || self.mixed_period_impure(a, motif_lens));
-        if ambiguous {
-            self.ambiguous_gq
-        } else {
-            u32::MAX
-        }
+    ) -> Vec<&'static str> {
+        let somatic = alleles.iter().any(|a| self.somatic_imprecise(a));
+        let mixed = alleles
+            .iter()
+            .any(|a| self.mixed_period_impure(a, motif_lens));
+        [
+            (self.one_sided_hom(alleles, span_units), HOM_LEAN_FLAG),
+            (somatic, SOMATIC_SE_FLAG),
+            (mixed, MIXED_MOTIF_FLAG),
+        ]
+        .into_iter()
+        .filter_map(|(fired, flag)| fired.then_some(flag))
+        .collect()
     }
 
-    /// [`Self::cap`] of a call on these spanning reads at `locus`.
+    /// The `GQ` cap and [`Self::flags`] of a call on these spanning reads at `locus`.
     #[must_use]
     pub(crate) fn call_cap(
         &self,
         locus: &LocusSpec,
         spanning: &[SpanningLongObs],
         alleles: &[CalledAllele],
-    ) -> u32 {
+    ) -> (u32, Vec<&'static str>) {
         let span_units: Vec<u32> = spanning.iter().map(|o| o.decomp.repcn).collect();
         let motif_lens: Vec<usize> = locus.motifs_ref_oriented.iter().map(Vec::len).collect();
-        self.cap(alleles, &span_units, &motif_lens)
+        let flags = self.flags(alleles, &span_units, &motif_lens);
+        let cap = if flags.is_empty() {
+            u32::MAX
+        } else {
+            self.ambiguous_gq
+        };
+        (cap, flags)
     }
 
     fn one_sided_hom(&self, alleles: &[CalledAllele], span_units: &[u32]) -> bool {
