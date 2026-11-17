@@ -55,7 +55,7 @@ use crate::catalog::LocusSpec;
 use crate::genotype::amplicon::genotype_amplicon_locus;
 use crate::genotype::fragment::{ClassifiedFragments, reconcile_and_classify_short_capped};
 use crate::genotype::long::genotype_long_locus;
-use crate::genotype::short::{AllocatedIrrEvidence, genotype_short_locus};
+use crate::genotype::short::{AllocatedIrrEvidence, genotype_short_locus_windowed};
 use crate::genotype::types::LocusJob;
 use crate::num::{f64_to_u32_clamped, u32_to_f64, usize_to_f64};
 
@@ -133,7 +133,7 @@ fn genotype_locus_internal(
     if let Some(call) = compound_split::genotype_split_tracts(inp, (cfg, alloc), &job, long_lit) {
         return call;
     }
-    let whole = genotype_short_locus(&job, &profile, alloc, pre);
+    let whole = genotype_short_locus_windowed(&job, &profile, alloc, pre);
     compound_split::resize_compound(inp, (cfg, alloc), (&job, &profile), whole)
 }
 

@@ -555,8 +555,30 @@ pub(crate) fn genotype_short_locus(
     alloc: &AllocatedIrrEvidence,
     pre: Option<(ClassifiedFragments, f64)>,
 ) -> LocusCall {
+    genotype_short_locus_windowed(job, profile, alloc, pre).0
+}
+
+/// The exact `GQ` of a MAP tuple holding a supra-read per-segment state, else `None`. Its count
+/// claims each segment, so a neighbour in #18's size window is another call (RUNX2 38/51 called
+/// 38/53 on 39% of the mass, SCA17 29/50 as 29/51 on 67%: both `GQ` 50 in the window).
+fn segment_supra_gq(post: &PosteriorSummary, tbl: &ModelTables) -> Option<u32> {
+    let supra = |&i: &usize| {
+        let pt = tbl.points.get(i);
+        pt.is_some_and(|p| p.segments.is_some() && f64::from(p.len_bp) > tbl.read_len)
+    };
+    post.map_indices.iter().any(supra).then_some(post.gq_exact)
+}
+
+/// [`genotype_short_locus`] and the call's #18 size-window `GQ` (before [`segment_supra_gq`]),
+/// which `compound_split` takes as the pairing confidence of the whole call.
+pub(crate) fn genotype_short_locus_windowed(
+    job: &LocusJob<'_>,
+    profile: &SampleProfile,
+    alloc: &AllocatedIrrEvidence,
+    pre: Option<(ClassifiedFragments, f64)>,
+) -> (LocusCall, u32) {
     if job.ploidy == 0 {
-        return job.empty_call();
+        return (job.empty_call(), 0);
     }
     let mut scratch = DecompScratch::new();
     let (reads, locus, ref_ctx) = (job.reads, job.locus, job.ref_ctx);
@@ -610,7 +632,11 @@ pub(crate) fn genotype_short_locus(
     short_lower_bound::mark_lower_bound(&mut call, open_bp, (&branches, &frags, &cn_prof));
     super::satellite::flag_call(&mut call, &frags, &cn_prof);
     super::pool_only::flag_call(&mut call, &cn_alloc, &cn_prof);
-    call
+    let window = call.gq;
+    call.gq = call
+        .gq
+        .min(segment_supra_gq(&post, &fine_tbl).unwrap_or(u32::MAX));
+    (call, window)
 }
 
 #[path = "short_lower_bound.rs"]
