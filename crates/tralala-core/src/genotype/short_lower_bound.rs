@@ -295,6 +295,7 @@ mod tests {
             }),
             params: ShortModelParams::default(),
             read_len: 151.0,
+            temper: None,
         };
         let frags = ClassifiedFragments::default();
         assert!(bound_missing((&tbl, &[0, 1]), &frags, (&prof, 151)));
