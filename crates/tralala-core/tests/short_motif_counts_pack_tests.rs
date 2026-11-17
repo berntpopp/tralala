@@ -393,10 +393,14 @@ fn xylt1_alleles_with_different_internal_runs_count_body_exactly() -> TestResult
 /// ponytail: KNOWN FAIL, left ignored (WS-3Y). The long allele with the LONGER internal run is
 /// undercounted, more so the larger the difference: (7,16)/(12,25) calls 23-24 and
 /// (7,16)/(17,25) 21-23, while the control (7,16)/(7,25) is 25 and (12,16)/(7,25) is exact.
-/// The latent states cover it ((c, u) for every c, u in {7, 12}), so the posterior itself
-/// prefers the shorter count: not a state-coverage gap. Needs a WS-3V follow-up diagnosis.
+/// WS-3V2 diagnosis (per-class log-likelihood, seed 1): not a run-state scoring bug. No read
+/// shows the long allele's count: from the 5' flank, anchor + 36 + 24 + 75 bp > 150 (partials
+/// stop at 21 units), and the 3' flank is 163 bp of literal `tail` away. Partials are flat for
+/// every count >= 21 (-78.667 at 21..30); the count then rests on spanning pairs, whose fit
+/// peaks at 22 (seeds 1-6: 19-23; the passing control too: 20-24, pinned there by partials
+/// that read the whole body). Fix needs a new evidence path (the `tail` literal as an anchor).
 #[test]
-#[ignore = "WS-3V follow-up: long allele with the longer uncounted internal run is undercounted"]
+#[ignore = "WS-3V2: no read reaches the long allele's body end; count rests on spanning pairs"]
 fn xylt1_long_allele_with_longer_internal_run_is_exact() -> TestResult {
     for (a, b) in [((7, 16), (12, 25)), ((7, 16), (17, 25))] {
         for got in pack_repcns("DBQD2_XYLT1", xylt1, (a, b))? {
