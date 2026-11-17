@@ -43,7 +43,7 @@ pub struct SatelliteFlankParams {
     /// from the near-pure flank, every `IRR` is dropped, and every call there is flagged (else a
     /// real expansion would come out at reference length, unflagged).
     pub irr_purity_bar_max: f64,
-    /// `GQ` cap of a flagged call (`10`, the `LowGQ` line): its long allele is a lower bound.
+    /// `GQ` cap of a flagged call (`10`, the long-read `LowGQ` floor; below the short-read one): its long allele is a lower bound.
     pub max_gq: u32,
 }
 

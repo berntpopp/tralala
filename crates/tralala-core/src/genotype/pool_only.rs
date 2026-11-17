@@ -25,7 +25,7 @@ pub struct PoolOnlyParams {
     /// allele to place (`short_rates::expected_anchored_irrs`, thinned at a thinned locus):
     /// 2 strays at 33x sit near 0.07 of it, a true expansion at 15-30 % in-repeat capture well above.
     pub min_anchored_frac: f64,
-    /// `GQ` cap of a flagged call (`10`, the `LowGQ` line).
+    /// `GQ` cap of a flagged call (`10`, the long-read `LowGQ` floor; below the short-read one).
     pub max_gq: u32,
 }
 

@@ -9,12 +9,13 @@ use tralala_core::catalog::{
     ChromClass, Karyotype, LocusSpec, SexInferenceParams, SexReport, load_pack_json,
     merge_pack_overrides, parse_bed_catalog, parse_eh_catalog, parse_trgt_catalog,
 };
+use tralala_core::genotype::pass_gq::PassGqParams;
 use tralala_core::genotype::sink_gate::SinkGateParams;
 use tralala_core::genotype::{
     GenotypeConfig, LocusCall, LocusHarvestInput, ShortModelParams, TechMode,
     genotype_batch_with_irr_deconv,
 };
-use tralala_core::vcf::{write_json_report_with_sinks, write_tsv_report, write_vcf_with_meta};
+use tralala_core::vcf::{write_json_report_with_sinks, write_tsv_report, write_vcf_filtered};
 use tralala_io::fasta::IndexedFasta;
 use tralala_io::harvest::{
     HarvestedDataset, SinkTract, harvest_bam_loci, harvest_fastq_loci, profile_bam_file,
@@ -429,7 +430,7 @@ fn run_call<W: Write>(args: &CallArgs, stdout_sink: &mut W) -> Result<(), String
     emit_call_outputs(
         args,
         (sample_name, &sinks_label, &sex_report, overrides.as_deref()),
-        &ds.contigs,
+        (&ds.contigs, cfg.short_model.pass_gq),
         &calls,
         stdout_sink,
     )?;
@@ -443,7 +444,7 @@ fn run_call<W: Write>(args: &CallArgs, stdout_sink: &mut W) -> Result<(), String
 fn emit_call_outputs<W: Write>(
     args: &CallArgs,
     head: (&str, &str, &SexReport, Option<&str>),
-    contigs: &[(String, u64)],
+    (contigs, pass_gq): (&[(String, u64)], PassGqParams),
     calls: &[LocusCall],
     stdout_sink: &mut W,
 ) -> Result<(), String> {
@@ -453,8 +454,12 @@ fn emit_call_outputs<W: Write>(
         format!("##tralala_sinks={sinks_label}"),
         format!("##tralala_sex=<Value={},Source={}>", sex.value, sex.source),
     ];
+    meta.push(format!(
+        "##tralala_low_gq_below=<ShortRead={},LongRead={}>",
+        pass_gq.low_gq_below_short, pass_gq.low_gq_below_long
+    ));
     meta.extend(overrides.map(|j| format!("##tralala_model_params={j}")));
-    write_vcf_with_meta(&mut bw, (sample_name, &meta), contigs, calls)
+    write_vcf_filtered(&mut bw, (sample_name, &meta), contigs, calls, pass_gq)
         .map_err(|e| e.to_string())?;
     bw.flush().map_err(|e| e.to_string())?;
     drop(bw);
