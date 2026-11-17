@@ -112,7 +112,7 @@ fn write_vcf_meta_definitions<W: Write>(writer: &mut W) -> Result<(), CoreError>
         "##FORMAT=<ID=AL,Number=.,Type=Integer,Description=\"Allele repeat lengths in bp\">",
         "##FORMAT=<ID=MC,Number=.,Type=String,Description=\"Per-motif unit counts per allele\">",
         "##FORMAT=<ID=REPCN,Number=1,Type=String,Description=\"Clinical repeat copy counts\">",
-        "##FORMAT=<ID=REPCI,Number=1,Type=String,Description=\"95% HPD repeat copy intervals\">",
+        "##FORMAT=<ID=REPCI,Number=1,Type=String,Description=\"95% HPD repeat copy intervals; an upper end '.' is open (FILTER=LowerBound)\">",
         "##FORMAT=<ID=GQ,Number=1,Type=Integer,Description=\"Genotype quality\">",
         "##FORMAT=<ID=AP,Number=.,Type=Float,Description=\"Allele sequence purity\">",
         "##FORMAT=<ID=SOM_SD,Number=.,Type=Float,Description=\"Somatic mosaicism SD in units\">",
@@ -299,8 +299,14 @@ fn format_allele_strings(
         .iter()
         .map(|a| {
             let lo = a.ci_lo.min(a.repcn);
-            if lower_bound_bp.is_some_and(|bp| a.allele_bp > bp) {
-                format!("{lo}-.")
+            if let Some(bp) = lower_bound_bp.filter(|&bp| a.allele_bp > bp) {
+                // The evidence bounds it at the read length; an over-call's `ci_lo` may not.
+                let read_units =
+                    (u64::from(bp) * u64::from(a.repcn)).div_euclid(u64::from(a.allele_bp.max(1)));
+                format!(
+                    "{}-.",
+                    lo.min(u32::try_from(read_units).unwrap_or(u32::MAX))
+                )
             } else {
                 format!("{lo}-{}", a.ci_hi.max(a.repcn))
             }
@@ -415,7 +421,7 @@ pub fn write_vcf_with_meta<W: Write>(
 struct JsonAlleleView<'a> {
     repcn: u32,
     ci_lo: u32,
-    ci_hi: u32,
+    ci_hi: Option<u32>,
     allele_bp: u32,
     motif_counts: &'a [u32],
     branch_id: &'a str,
@@ -431,7 +437,7 @@ impl<'a> From<&'a CalledAllele> for JsonAlleleView<'a> {
         Self {
             repcn: a.repcn,
             ci_lo: a.ci_lo,
-            ci_hi: a.ci_hi,
+            ci_hi: Some(a.ci_hi),
             allele_bp: a.allele_bp,
             motif_counts: &a.motif_counts,
             branch_id: &a.branch_id,
@@ -518,7 +524,14 @@ pub fn write_json_report_with_sinks<W: Write>(
     let mut loci_views = Vec::with_capacity(calls.len());
     for idx in order {
         let c = &calls[idx];
-        let alleles = c.alleles.iter().map(JsonAlleleView::from).collect();
+        // A lower-bound allele has no upper end (`null`), as its `REPCI` prints `.`.
+        let open = |a: &CalledAllele| c.lower_bound_bp.is_some_and(|bp| a.allele_bp > bp);
+        let alleles = (c.alleles.iter())
+            .map(|a| JsonAlleleView {
+                ci_hi: (!open(a)).then_some(a.ci_hi),
+                ..JsonAlleleView::from(a)
+            })
+            .collect();
         loci_views.push(JsonLocusView {
             locus_id: &c.locus_id,
             chrom: &c.chrom,

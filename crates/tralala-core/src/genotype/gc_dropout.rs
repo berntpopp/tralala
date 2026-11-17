@@ -32,13 +32,17 @@ pub struct GcDropoutParams {
     /// Lowest in-repeat efficiency relative to the flank the profile may fit (`0.01`;
     /// `PCR` dropout of pure `CGG` reaches a few percent).
     pub min_efficiency: f64,
-    /// Fewest allocated pure in-repeat pairs that show the sample keeps pure-repeat templates
-    /// (`5`); with fewer, a supra-read allele at an unfitted motif `GC` is a lower bound.
+    /// Fewest expected pure in-repeat pairs that can show whether the sample keeps pure-repeat
+    /// templates (`5`); with fewer, spanning pairs must bound a supra-read allele instead.
     pub min_pure_pairs: u64,
     /// Least ratio of pure pairs to those the anchored `IRR`s predict at the called alleles
     /// (`0.5`): below it pure-repeat templates dropped out more than anchored ones, so the
     /// called size is a lower bound.
     pub min_pure_ratio: f64,
+    /// Least ratio of a supra-read allele's spanning pairs per expected one to a called
+    /// read-length allele's (`0.2`): below it templates holding the long repeat dropped out
+    /// (`GC` dropout capture C9/FMR1 0.08-0.11; 1000x WGS 0.37; 30x WGS >= 1.4).
+    pub min_span_ratio: f64,
     /// `GQ` cap on a call with a lower-bound allele (`5`).
     pub lower_bound_max_gq: u32,
 }
@@ -52,20 +56,22 @@ impl Default for GcDropoutParams {
             min_efficiency: 0.01,
             min_pure_pairs: 5,
             min_pure_ratio: 0.5,
+            min_span_ratio: 0.2,
             lower_bound_max_gq: 5,
         }
     }
 }
 
 impl GcDropoutParams {
-    /// Validation rules: an efficiency floor in `(0, 1]`, a non-negative ratio.
-    pub(super) fn rules(&self) -> [(&'static str, bool); 2] {
+    /// Validation rules: an efficiency floor in `(0, 1]`, non-negative ratios.
+    pub(super) fn rules(&self) -> [(&'static str, bool); 3] {
         [
             (
                 "gc_dropout.min_efficiency in (0, 1]",
                 self.min_efficiency > 0.0 && self.min_efficiency <= 1.0,
             ),
             ("gc_dropout.min_pure_ratio >= 0", self.min_pure_ratio >= 0.0),
+            ("gc_dropout.min_span_ratio >= 0", self.min_span_ratio >= 0.0),
         ]
     }
 }
@@ -95,13 +101,11 @@ impl IrrDropout {
         ((self.n_airr + u64_to_f64(self.k_pure)) / expected).clamp(self.s_min, 1.0)
     }
 
-    /// Whether the called alleles' in-repeat evidence fails to show the sample keeps pure-repeat
-    /// templates: too few pure pairs, or fewer than the anchored `IRR`s' scale predicts.
-    /// `map`: `(anchored-IRR rate, pure-pair rate)` of each called allele at the tables' `gc_ratio`.
-    pub(super) fn pure_pairs_missing(&self, map: &[(f64, f64)], p: &GcDropoutParams) -> bool {
-        if self.k_pure < p.min_pure_pairs {
-            return true;
-        }
+    /// Whether the called alleles' pure in-repeat pairs show the sample keeps pure-repeat
+    /// templates. `map`: `(anchored-IRR rate, pure-pair rate)` of each called allele at the
+    /// tables' `gc_ratio`. The anchored `IRR`s' scale `s_a` predicts `s_a · pure` pure pairs;
+    /// below `min_pure_pairs` of them the count cannot show either way.
+    pub(super) fn pure_pair_test(&self, map: &[(f64, f64)], p: &GcDropoutParams) -> PureTest {
         let airr: f64 = map.iter().map(|m| m.0).sum();
         let pure: f64 = map.iter().map(|m| m.1).sum();
         let s_a = if airr > 1e-9 {
@@ -109,8 +113,26 @@ impl IrrDropout {
         } else {
             1.0
         };
-        u64_to_f64(self.k_pure) < p.min_pure_ratio * s_a * pure
+        let expected = s_a * pure;
+        if expected < u64_to_f64(p.min_pure_pairs) {
+            PureTest::Underpowered
+        } else if u64_to_f64(self.k_pure) < p.min_pure_ratio * expected {
+            PureTest::Missing
+        } else {
+            PureTest::Shown
+        }
     }
+}
+
+/// Outcome of [`IrrDropout::pure_pair_test`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum PureTest {
+    /// As many pure pairs as the anchored `IRR`s predict: pure-repeat templates are kept.
+    Shown,
+    /// Fewer than `min_pure_ratio` of them: pure-repeat templates dropped out.
+    Missing,
+    /// Fewer than `min_pure_pairs` expected: the count shows nothing.
+    Underpowered,
 }
 
 /// The nuisance of a locus whose motif `GC` bin was not fitted, else `None` (paired-end only:
@@ -136,7 +158,7 @@ pub(super) fn irr_dropout(
 
 #[cfg(test)]
 mod tests {
-    use super::{GcDropoutParams, IrrDropout};
+    use super::{GcDropoutParams, IrrDropout, PureTest};
 
     const fn dropout(n_airr: f64, k_pure: u64) -> IrrDropout {
         IrrDropout {
@@ -161,13 +183,20 @@ mod tests {
     }
 
     #[test]
-    fn pure_pairs_show_or_miss_kept_pure_repeat_templates() {
+    fn pure_pair_test_needs_power() {
         let p = GcDropoutParams::default();
         // Deep, no dropout: 66 pure pairs where 134 anchored ones predict ~72.
-        assert!(!dropout(134.0, 66).pure_pairs_missing(&[(0.0, 0.0), (140.0, 75.0)], &p));
+        let deep = dropout(134.0, 66).pure_pair_test(&[(0.0, 0.0), (140.0, 75.0)], &p);
+        assert_eq!(deep, PureTest::Shown);
         // Capture GC dropout: 7 pure pairs where 90 anchored ones predict ~31.
-        assert!(dropout(90.0, 7).pure_pairs_missing(&[(0.0, 0.0), (209.0, 100.0)], &p));
-        // Too few pure pairs to show anything, even when few are expected.
-        assert!(dropout(108.0, 2).pure_pairs_missing(&[(0.0, 0.0), (66.0, 1.8)], &p));
+        let cap = dropout(90.0, 7).pure_pair_test(&[(0.0, 0.0), (209.0, 100.0)], &p);
+        assert_eq!(cap, PureTest::Missing);
+        // Allele between read and insert length: ~2 pure pairs expected, 2 seen. No power.
+        let mid = dropout(108.0, 2).pure_pair_test(&[(0.0, 0.0), (66.0, 1.8)], &p);
+        assert_eq!(mid, PureTest::Underpowered);
+        assert_eq!(
+            dropout(5.0, 0).pure_pair_test(&[(0.0, 0.0)], &p),
+            PureTest::Underpowered
+        );
     }
 }
