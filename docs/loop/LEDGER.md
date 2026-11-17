@@ -948,3 +948,19 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
 - Long-read gate 3 on the merge head is pending as sim R70.
 - LowerBound v2 (merge-3t c6f1545) is pending as sim R69.
 - WS-4F (unenclosed-allele insert-model σ_bias, branch ws-4f-unenclosed-gq) is in progress.
+
+## 2026-11-17: 58a7cb7 IRR stutter mixture merged; WS-6 status
+
+- Merged f999fdf (WS-6A): an in-repeat mate's placement mass is a mixture over the allele ±1–3 units, weighted by the existing `stutter_probs_7`. No new knob.
+  - R72 vs R71: gcgate wrong PASS 2 → 1 (FXS deepirr 24/45 fixed). v4 tune gates identical (1 wrong PASS removed, 0 right PASS lost). v4 heldout normal .851 → .862. Mosaic, gcrun and long gates identical. LowerBound 98/107 inside, unchanged.
+  - Same-node timing on HG002 rw2k: within ±1 % of R71.
+- Falsified (WS-6A): the C9 13/25 → 26 gcgate row is not count-term overdispersion. The gamma-Poisson φ is already 0.04, and raising it to 1.0 changed nothing.
+  - The cause was in-repeat mate placement. It counted every 1 bp shift where only 1 in 6 keeps the unit phase, so 26 was favoured up to 7×.
+  - Separately, the flank unit CGCCCC is one mismatch from GGCCCC.
+- Candidates in flight:
+  - ws-6f 8ba18e7 = R77: in-phase IRR placement + a supra-read GQ rule + `irr_robust`. Pending: the rlen cell and an edge-flip audit (does the new GQ rule cost right PASS near read length?).
+  - ws-6i 7e1161e = R78, a compound split + per-segment states. Fixes three sim-found defects:
+    - FAME1 pack false het from the branch penalty;
+    - HTT short allele −2, caused by the flank realigner on split segments;
+    - RUNX2 per-segment overconfidence.
+  - ws-6j: SCA17 same-motif segments.
