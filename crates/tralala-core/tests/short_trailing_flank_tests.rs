@@ -149,3 +149,20 @@ fn two_strand_struc_weighs_far_flank_tails() -> TestResult {
     assert_eq!(two, misses(150, edge)?, "two-strand struc vs (CAG)n");
     Ok(())
 }
+
+/// A second TRGT segment of another family (FXS `(CGG)n(AGG)n`) or unit length (FRDA
+/// `(GAA)n(GAAGGA)n`) that the sample's tract does not use: a tail through the first tract alone
+/// is one repeat up to the far flank, so it is weighed there as under the single-motif STRUC
+/// (unit-bound tails called FXS 24/44 as 24/45, FRDA 19/33 as 19/37).
+#[test]
+fn unused_second_segment_weighs_one_tract_tails() -> TestResult {
+    let edge = GenotypeConfig::default().short_model.edge_chance_min_llr;
+    let one = misses(150, edge)?;
+    for struc in [
+        "MOTIFS=CAG,CAA;STRUC=(CAG)n(CAA)n",
+        "MOTIFS=CAG,CAGCTG;STRUC=(CAG)n(CAGCTG)n",
+    ] {
+        assert_eq!(misses_with(150, edge, struc)?, one, "{struc} vs (CAG)n");
+    }
+    Ok(())
+}
