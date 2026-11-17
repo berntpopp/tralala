@@ -9,7 +9,7 @@ use crate::catalog::LocusSpec;
 use crate::genotype::edge_chance::shift_far_llrs;
 use crate::genotype::fragment_anchor::ReadAnchorHit;
 use crate::genotype::motif_tally::counted_unit_chain;
-use crate::genotype::segment_states::partial_closes_count;
+use crate::genotype::segment_states::{partial_closes_count, partial_crosses_literal};
 use crate::genotype::types::RawReadRecord;
 use crate::genotype::weak_anchor::partial_far_llrs;
 
@@ -30,6 +30,9 @@ pub(crate) struct FlankingPartialFrag {
     /// [`partial_closes_count`]: the tail
     /// passes every variable counted repeat, so `min_units` is exact.
     pub(crate) closes_count: bool,
+    /// [`partial_crosses_literal`]: the tail closes a non-empty literal of its branch, which a
+    /// sibling branch without it cannot explain.
+    pub(crate) crosses_literal: bool,
     /// Motif index of each decoded unit of the tail in pack order (the decomposition's
     /// `unit_chain`): the per-motif makeup an expanded allele's `MC` is read from.
     pub(crate) units: Vec<u16>,
@@ -168,6 +171,7 @@ fn partial_from_tail(
     let segs = (dec.branch_id.as_str(), dec.segment_counts.as_slice());
     let from_seg0 = left != locus.orientation_flip;
     let closes_count = partial_closes_count(locus, segs, from_seg0, p.segment_min_run);
+    let crosses_literal = partial_crosses_literal(locus, segs, from_seg0, p.segment_min_run);
     let units = locus
         .branches
         .get(dec.branch_idx)
@@ -183,6 +187,7 @@ fn partial_from_tail(
         from_seg0,
         far_llrs: far,
         closes_count,
+        crosses_literal,
         units,
     })
 }

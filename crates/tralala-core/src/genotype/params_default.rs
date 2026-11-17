@@ -59,6 +59,7 @@ impl Default for ShortModelParams {
             segment_contiguity_min: 0.80,
             segment_min_run: 2,
             segment_purity_min: 0.85,
+            segment_cross_weight: 0.25,
             segment_state_cap: 3000,
             segment_max_values: 4,
             segment_cluster_radius: 1,

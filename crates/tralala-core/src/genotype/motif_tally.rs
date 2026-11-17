@@ -205,6 +205,7 @@ mod tests {
             from_seg0,
             far_llrs: Vec::new(),
             closes_count: false,
+            crosses_literal: false,
             units: units.to_vec(),
         }
     }

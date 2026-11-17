@@ -172,13 +172,8 @@ pub(super) fn flanking_partial_point_rate(
     profile: &SampleProfile,
 ) -> f64 {
     let p = &profile.short_model;
-    let crosses = || {
-        !super::segment_states::closed_segments(&f.segments, f.from_seg0, p.segment_min_run)
-            .0
-            .is_empty()
-    };
     let branch_pen =
-        if f.branch_id != branch.branch_id && (branch.branch_idx.is_none() || crosses()) {
+        if f.branch_id != branch.branch_id && (branch.branch_idx.is_none() || f.crosses_literal) {
             p.branch_mismatch_penalty
         } else {
             1.0

@@ -601,6 +601,7 @@ mod tests {
                 segments: Vec::new(),
                 far_llrs: Vec::new(),
                 closes_count: false,
+                crosses_literal: false,
                 units: Vec::new(),
                 from_seg0: true,
             }],
