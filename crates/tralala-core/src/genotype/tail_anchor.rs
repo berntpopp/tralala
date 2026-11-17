@@ -69,8 +69,8 @@ fn motifs(seg: &CompiledSegment) -> Vec<u16> {
     }
 }
 
-/// Folds a tail's open-end run back into the closed segment before it when the run decodes a
-/// unit of that segment's motif and not its own: the grammar cannot return to an earlier
+/// Folds a tail's open-end run back into the closed segment before it when the run's outermost
+/// unit is of that segment's motif and not its own: the grammar cannot return to an earlier
 /// segment, so DM2 `(CAGG)9 CAGA CAGG` decodes `[9, 2, 0]`, an interruption, not a `CAGA`
 /// tract closing `CAGG` at 9 (`chain`: the decomposition's per-unit motifs in pack order).
 pub(crate) fn fold_interrupted_open_run(
@@ -97,7 +97,10 @@ pub(crate) fn fold_interrupted_open_run(
         return;
     };
     let (own, prev) = (motifs(&segs[j]), motifs(&segs[k]));
-    if run.iter().any(|m| prev.contains(m) && !own.contains(m)) {
+    // The closed motif must resume at the open end: `CAGG CAGA (CAGG)11` read outward from a
+    // closed `CAGA` is an open `CAGG` run with one interruption, not `CAGA` units.
+    let outer = if from_seg0 { run.last() } else { run.first() };
+    if outer.is_some_and(|m| prev.contains(m) && !own.contains(m)) {
         counts[k] += counts[j];
         counts[j] = 0;
     }
@@ -239,7 +242,7 @@ mod tests {
 
     /// DM2 5' tail `(CAGG)9 CAGA CAGG`: the grammar cannot go back to `CAGG`, so it decodes
     /// `[9, 2, 0]`, an interruption, not a `CAGA` tract closing `CAGG` at 9. A real crossing, a
-    /// 3' tail, or a clipped last unit keep their counts.
+    /// 3' tail without its mirror pattern, or a clipped last unit keep their counts.
     #[test]
     fn an_open_run_holding_the_closed_motif_stays_open() {
         let segs = [rep_m(b"CAGG", 0), rep_m(b"CAGA", 1), rep_m(b"CA", 2)];
@@ -266,8 +269,24 @@ mod tests {
         fold_interrupted_open_run(&segs, (&mut c, &chain(&[(1, 2), (2, 26)])), (false, 2));
         assert_eq!(c, [0, 2, 26]);
         let mut c = [0, 2, 26];
-        fold_interrupted_open_run(&segs, (&mut c, &chain(&[(1, 1), (2, 27)])), (false, 2));
+        let ch = chain(&[(2, 1), (1, 1), (2, 26)]);
+        fold_interrupted_open_run(&segs, (&mut c, &ch), (false, 2));
         assert_eq!(c, [0, 0, 28]);
+    }
+
+    /// DM2 3' tail `CAGG CAGA (CAGG)11 (CAGA)10 (CA)18`: the `CAGA` near the read edge
+    /// interrupts the open `CAGG` run, whose own motif follows it, so `CAGG` stays open
+    /// (folded, `CAGA` read 23 and the sweep called 140/232, truth 140/180).
+    #[test]
+    fn an_open_run_whose_own_motif_follows_the_closed_unit_keeps_its_count() {
+        let segs = [rep_m(b"CAGG", 0), rep_m(b"CAGA", 1), rep_m(b"CA", 2)];
+        let ch: Vec<u16> = [(0, 1), (1, 1), (0, 11), (1, 10), (2, 18)]
+            .iter()
+            .flat_map(|&(m, n)| std::iter::repeat_n(m, n))
+            .collect();
+        let mut c = [13, 10, 18];
+        fold_interrupted_open_run(&segs, (&mut c, &ch), (false, 2));
+        assert_eq!(c, [13, 10, 18]);
     }
 
     /// `SCA17` 5' tail `(CAG)3 CAACAACAA (CAG)4`: decomposed `[3, 0, 4]`, the literal it shows
