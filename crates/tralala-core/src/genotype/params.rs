@@ -399,8 +399,7 @@ pub struct ShortModelParams {
     pub mosaic_min_gap_units: u32,
     /// Fragments (or paired `IRR`s) fitting the minority `mosaic_read_min_ratio`x better (`2`).
     pub mosaic_min_reads: u32,
-    /// That per-fragment rate ratio (`10.0`).
-    pub mosaic_read_min_ratio: f64,
+    pub mosaic_read_min_ratio: f64, // that per-fragment rate ratio (`10.0`)
     /// `--sex auto` index-count thresholds (the `"sex"` JSON section).
     pub sex: crate::catalog::SexInferenceParams,
     /// Sink-sweep knobs (the `"sink_gate"` JSON section).
