@@ -436,7 +436,7 @@ impl ShortModelParams {
     }
 
     /// Fields that are probabilities or purities, by name.
-    fn probabilities(&self) -> [(&'static str, f64); 42] {
+    fn probabilities(&self) -> [(&'static str, f64); 43] {
         [
             ("boundary_probe_max_err", self.boundary_probe_max_err),
             (
