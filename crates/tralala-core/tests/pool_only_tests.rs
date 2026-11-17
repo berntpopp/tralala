@@ -1,6 +1,6 @@
 //! `POOL_ONLY` must flag a pool-sized allele only when its locus lacks the anchored `IRR`s a
 //! long allele places there: a true anchored `CGG` 30/300 expansion is never flagged, whether at
-//! 33x, at 1200x (thinned to `max_short_templates`) or with 30 % in-repeat capture.
+//! 33x, at 6000x (thinned to `max_short_templates`) or with 30 % in-repeat capture.
 
 use std::error::Error;
 
@@ -166,9 +166,9 @@ fn true_expansion_at_33x_is_not_pool_only() -> TestResult {
 }
 
 #[test]
-fn thinned_true_expansion_at_1200x_is_not_pool_only() -> TestResult {
+fn thinned_true_expansion_at_6000x_is_not_pool_only() -> TestResult {
     assert_long_and_not_pool_only(&Sim {
-        depth: 1_200,
+        depth: 6_000,
         insert: (380, 460),
         keep_irr: 1.0,
     })
