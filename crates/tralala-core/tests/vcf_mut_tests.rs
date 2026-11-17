@@ -463,7 +463,7 @@ fn calibrated_gq_ten_or_more_is_not_low_gq() -> TestResult {
     let mut buf = Vec::new();
     write_vcf(&mut buf, "S1", &[("chr1".to_owned(), 250_000_000)], &[call])?;
     let vcf = String::from_utf8(buf)?;
-    assert!(vcf.contains("##FILTER=<ID=LowGQ,Description=\"Low genotype quality (< 10)\">"));
+    assert!(vcf.contains("##FILTER=<ID=LowGQ,Description=\"Low genotype quality (GQ below pass_gq.low_gq_below_short on short reads, default 15; low_gq_below_long on long reads, default 10)\">"));
     assert_eq!(non_header_lines(&vcf)[0].split('\t').nth(6), Some("PASS"));
     Ok(())
 }
@@ -521,7 +521,8 @@ fn unknown_motif_counts_write_a_missing_mc_component() -> TestResult {
     Ok(())
 }
 
-/// WS-4D: the `LowGQ` floor is the `pass_gq.low_gq_below` knob (default 10).
+/// WS-4D: the `LowGQ` floor is per read type (`pass_gq.low_gq_below_short` 15,
+/// `low_gq_below_long` 10); `write_vcf` uses the short-read floor.
 #[test]
 fn low_gq_floor_is_a_knob() -> TestResult {
     let mut call = make_base_tr_call("HTT", 3_074_877);
@@ -540,7 +541,9 @@ fn low_gq_floor_is_a_knob() -> TestResult {
             .unwrap_or("")
             .to_owned())
     };
-    assert_eq!(filter(None)?, "PASS");
+    let pg = tralala_core::genotype::pass_gq::PassGqParams::DEFAULT;
+    assert_eq!((pg.low_gq_below(false), pg.low_gq_below(true)), (15, 10));
+    assert_eq!(filter(None)?, "LowGQ");
     assert_eq!(filter(Some(10))?, "PASS");
     assert_eq!(filter(Some(15))?, "LowGQ");
     Ok(())

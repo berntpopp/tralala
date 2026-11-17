@@ -429,7 +429,12 @@ fn run_call<W: Write>(args: &CallArgs, stdout_sink: &mut W) -> Result<(), String
     emit_call_outputs(
         args,
         (sample_name, &sinks_label, &sex_report, overrides.as_deref()),
-        (&ds.contigs, cfg.short_model.pass_gq.low_gq_below),
+        (
+            &ds.contigs,
+            cfg.short_model
+                .pass_gq
+                .low_gq_below(effective_tech.is_long_read()),
+        ),
         &calls,
         stdout_sink,
     )?;

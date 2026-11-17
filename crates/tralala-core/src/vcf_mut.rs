@@ -14,7 +14,7 @@ use crate::vcf::sanitize_vcf_token;
 /// Additional `VCFv4.2` header definitions for clinical `FILTER`s, ridge `INFO`s, and `<VNTRMUT>`.
 pub(crate) const VCF_MUT_META: &[&str] = &[
     "##FILTER=<ID=LowDepth,Description=\"Insufficient repeat or haplotype read depth\">",
-    "##FILTER=<ID=LowGQ,Description=\"Low genotype quality (< 10)\">",
+    "##FILTER=<ID=LowGQ,Description=\"Low genotype quality (GQ below pass_gq.low_gq_below_short on short reads, default 15; low_gq_below_long on long reads, default 10)\">",
     "##FILTER=<ID=LowSupport,Description=\"Second allele at GQ <= 5 with no enclosing/IRR support (short) or a single spanning long read\">",
     "##FILTER=<ID=NoReads,Description=\"No informative reads at the locus\">",
     "##FILTER=<ID=SumRidge,Description=\"Supra-fragment biallelic expansion ridge\">",
