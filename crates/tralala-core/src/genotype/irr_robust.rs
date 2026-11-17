@@ -33,16 +33,23 @@ impl IrrRobustParams {
         ((purity - center) / w + 0.5).clamp(0.0, 1.0)
     }
 
-    /// `stutter` (7 weights, `-3..=3` units) mixed with the unit outlier share.
+    /// `stutter` (7 weights, `-3..=3` units) mixed with the unit outlier share: an `IRR`-only
+    /// minimum slip rate on the same channel as +-1 stutter. A side the stutter model zeroes
+    /// (below `min_counted_units`) gets none; the total is kept.
     #[must_use]
-    pub(crate) fn mix(&self, mut stutter: [f64; 7]) -> [f64; 7] {
+    pub(crate) fn mix(&self, stutter: [f64; 7]) -> [f64; 7] {
         let e = self.unit_outlier_share.clamp(0.0, 1.0);
-        for v in &mut stutter {
-            *v *= 1.0 - e;
+        let mut out = stutter.map(|v| v * (1.0 - e));
+        for i in [2, 4] {
+            if stutter[i] > 0.0 {
+                out[i] += 0.5 * e;
+            }
         }
-        stutter[2] += 0.5 * e;
-        stutter[4] += 0.5 * e;
-        stutter
+        let (total, sum) = (stutter.iter().sum::<f64>(), out.iter().sum::<f64>());
+        if sum > 0.0 {
+            out = out.map(|v| v * total / sum);
+        }
+        out
     }
 
     /// Validation rules.
@@ -65,5 +72,32 @@ impl IrrRobustParams {
 impl Default for IrrRobustParams {
     fn default() -> Self {
         Self::DEFAULT
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::IrrRobustParams;
+
+    #[test]
+    fn mix_skips_a_zeroed_contraction_and_keeps_the_total() {
+        let p = IrrRobustParams::DEFAULT;
+        let out = p.mix([0.0, 0.0, 0.0, 0.9, 0.1, 0.0, 0.0]);
+        assert!(out[2].abs() < 1e-15, "{out:?}");
+        assert!((out.iter().sum::<f64>() - 1.0).abs() < 1e-12, "{out:?}");
+        assert!(out[4] > 0.1, "{out:?}");
+        let both = p.mix([0.0, 0.0, 0.1, 0.8, 0.1, 0.0, 0.0]);
+        assert!((both[2] - (0.1 * 0.95 + 0.025)).abs() < 1e-12, "{both:?}");
+        assert!((both.iter().sum::<f64>() - 1.0).abs() < 1e-12, "{both:?}");
+    }
+
+    #[test]
+    fn phased_weight_ramps_across_the_width() {
+        let (p, c) = (IrrRobustParams::DEFAULT, 0.8);
+        let w = p.phase_purity_width;
+        for (purity, want) in [(c - w / 2.0, 0.0), (c, 0.5), (c + w / 2.0, 1.0)] {
+            let got = p.phased_weight(purity, c);
+            assert!((got - want).abs() < 1e-12, "{purity}: {got}");
+        }
     }
 }

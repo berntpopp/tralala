@@ -12,6 +12,7 @@ mod fragment_anchor;
 mod fragment_span;
 mod gc_dropout;
 mod insert_kde;
+mod irr_robust;
 mod locus_timing;
 pub mod long;
 pub(crate) mod long_phase;
@@ -113,7 +114,6 @@ fn genotype_locus_internal(
         sex: cfg.sex,
         max_long_reads: cfg.long_read_cap(profile.assay),
     };
-
     if matches!(profile.assay, AssayMode::Amplicon | AssayMode::Cas9) {
         if profile.tech.is_long_read() && cfg.short_model.long_off_target_reads {
             let all_job = LocusJob {
