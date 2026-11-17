@@ -127,6 +127,48 @@ fn mixed_unit_partial_bound_is_in_bp() {
     assert!((fits - rate(48)).abs() < 1e-12);
 }
 
+/// A tail decomposed through a literal on `default` shows the literal: on `spacer_lost` it is
+/// a branch mismatch, as on a non-catalogue branch (`RUNX2` 40/51 called 40/45 on
+/// `spacer_lost`). A tail that closes no segment shows no literal and fits either branch.
+#[test]
+fn partial_through_a_literal_mismatches_another_branch() {
+    use crate::catalog::parse_trgt_catalog;
+    use crate::genotype::calibrate::SampleProfile;
+    use crate::genotype::fragment::FlankingPartialFrag;
+    use crate::genotype::types::{GenotypeConfig, LocusRefContext};
+    let Ok(mut loci) = parse_trgt_catalog("chr1\t2000\t2030\tID=T;MOTIFS=CGG;STRUC=(CGG)n\n")
+    else {
+        return;
+    };
+    let locus = loci.remove(0);
+    let Ok(ref_ctx) = LocusRefContext::from_window(&locus, 0, &[b'A'; 5_000]) else {
+        return;
+    };
+    let prof = SampleProfile::calibrate(&[], &locus, &ref_ctx, 2, &GenotypeConfig::default());
+    let tail = |segments: Vec<u32>| FlankingPartialFrag {
+        min_units: segments.iter().sum(),
+        overhang_bp: 3 * segments.iter().sum::<u32>(),
+        mapq: 60,
+        branch_id: "default".to_owned(),
+        segments,
+        far_llrs: Vec::new(),
+        closes_count: false,
+        units: Vec::new(),
+        from_seg0: false,
+    };
+    let mut spacer_lost = cgg_branch();
+    spacer_lost.branch_id = "spacer_lost".to_owned();
+    let rate = |f: &FlankingPartialFrag| {
+        super::flanking_partial_point_rate(f, (60, 180), &spacer_lost, &prof)
+    };
+    let (through, inside) = (rate(&tail(vec![12, 0, 27])), rate(&tail(vec![0, 0, 20])));
+    let pen = prof.short_model.branch_mismatch_penalty;
+    assert!(
+        (through - pen * inside).abs() < 1e-12 * inside,
+        "{through} vs {inside}"
+    );
+}
+
 fn cgg_branch() -> crate::genotype::short_grid::ActiveBranch {
     crate::genotype::short_grid::ActiveBranch {
         branch_idx: Some(0),
