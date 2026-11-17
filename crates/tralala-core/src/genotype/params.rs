@@ -105,7 +105,7 @@ pub struct ShortModelParams {
     // --- Calls ------------------------------------------------------------------------------
     /// Posterior-median rule: largest mass below the MAP for a one-sided posterior (`0.10`, R10).
     pub median_max_below_mass: f64,
-    /// Posterior-median rule: smallest MAP mass (`0.20`: flat posteriors drift, NIID).
+    /// Posterior-median rule: smallest MAP mass (`1.0`, off: WS-7B, it moved 4 correct MAPs, fixed 0).
     pub median_min_map_mass: f64,
     /// Short-read posterior mass on an allele's branch that resolves its class without an allele
     /// sequence (`0.99`, #26: supra-read benign `RFC1`/`SCA37` alleles took the worst class band).

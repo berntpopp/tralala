@@ -146,6 +146,55 @@ fn cgg_branch() -> crate::genotype::short_grid::ActiveBranch {
     }
 }
 
+/// The R10 posterior-median rule with its pre-WS-7B MAP-mass gate (`0.20`), opted into.
+fn median_on_table(points: Vec<GridPoint>) -> ModelTables {
+    let mut tbl = ModelTables {
+        points,
+        n_local: 0,
+        ..spread_table(0.0, 150.0)
+    };
+    tbl.params.median_min_map_mass = 0.20;
+    tbl
+}
+
+/// WS-7B: by default the reported count is the MAP. The median moved 4 correct MAPs and fixed
+/// none on 227 enclosed sweeps, 467 band slices, 120 v4-wrong rows and the GC gate.
+#[test]
+fn default_params_report_the_map_of_a_diffuse_het_slot() {
+    use super::{PosteriorSummary, RidgeSummary, reported_repcn};
+    let tbl = ModelTables {
+        points: vec![point(24, 0), point(43, 0)],
+        n_local: 0,
+        ..spread_table(0.0, 150.0)
+    };
+    let post = PosteriorSummary {
+        map_indices: vec![0, 1],
+        order_marginals: vec![
+            [(24, 1.0)].into(),
+            [(43, 0.29), (44, 0.19), (45, 0.13), (46, 0.39)].into(),
+        ],
+        sum_marginal: None,
+        gq: 1,
+        gq_exact: 1,
+        class_mass: Vec::new(),
+    };
+    let ridge = RidgeSummary {
+        is_ridge: false,
+        capture_lb: false,
+        sum_repcn_ci: None,
+        both_alleles_ge: None,
+        allele_cis: vec![(24, 24), (43, 43)],
+    };
+    let rep = reported_repcn(
+        (&post, &tbl),
+        1,
+        (&cgg_branch(), &[]),
+        &ridge,
+        (&tbl.params, 151.0),
+    );
+    assert_eq!(rep, (43, (43, 43)));
+}
+
 /// Posterior-median reporting (FMR1 44 called 43): a diffuse het slot that fits a read moves
 /// to its median; a homozygote, a non-enclosable allele and a median past the other slot do not.
 #[test]
@@ -153,11 +202,7 @@ fn het_slot_that_fits_a_read_reports_its_posterior_median() {
     use super::{PosteriorSummary, RidgeSummary, reported_repcn};
     use std::collections::BTreeMap;
     let branch = cgg_branch();
-    let tbl = ModelTables {
-        points: vec![point(24, 0), point(43, 0), point(60, 0)],
-        n_local: 0,
-        ..spread_table(0.0, 150.0)
-    };
+    let tbl = median_on_table(vec![point(24, 0), point(43, 0), point(60, 0)]);
     let diffuse: BTreeMap<u32, f64> = [(43, 0.29), (44, 0.19), (45, 0.13), (46, 0.39)].into();
     let post = |idx: Vec<usize>, m1: BTreeMap<u32, f64>| PosteriorSummary {
         map_indices: idx,
@@ -224,11 +269,7 @@ fn a_far_flank_tail_at_the_map_keeps_it_else_the_median_applies() {
         runs: crate::genotype::uncounted_states::UncountedRuns::default(),
         ..cgg_branch()
     };
-    let tbl = ModelTables {
-        points: vec![point(24, 0), point(43, 0)],
-        n_local: 0,
-        ..spread_table(0.0, 150.0)
-    };
+    let tbl = median_on_table(vec![point(24, 0), point(43, 0)]);
     let het = PosteriorSummary {
         map_indices: vec![0, 1],
         order_marginals: vec![

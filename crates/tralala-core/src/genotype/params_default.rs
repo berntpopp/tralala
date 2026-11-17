@@ -47,7 +47,7 @@ impl Default for ShortModelParams {
             stutter_tail_scale: 1e-5,
             stutter_tail_decay: 1.4,
             median_max_below_mass: 0.10,
-            median_min_map_mass: 0.20,
+            median_min_map_mass: 1.0,
             class_resolved_min_mass: 0.99,
             gq_size_tolerance_frac: 0.10,
             unphased_gq: 3,

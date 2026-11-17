@@ -107,10 +107,13 @@ fn call(
     Ok(genotype_locus(&locus, &ref_ctx, &reads, cfg, None))
 }
 
-/// Seeds `1..=n` whose call is not 25/39, junction refinement off (this tests the far tail).
+/// Seeds `1..=n` whose call is not 25/39, junction refinement off (this tests the far tail) and
+/// the R10 posterior median on at its old `0.20` gate: WS-7B turned it off by default, and with
+/// it off both arms call 24/24 here, so the far tail's bound has nothing left to fix.
 fn off_seeds(n: u64, far_min_llr: f64) -> Result<Vec<String>, Box<dyn std::error::Error>> {
     let mut cfg = GenotypeConfig::default();
     cfg.short_model.junction_refine_max_units = 0;
+    cfg.short_model.median_min_map_mass = 0.20;
     cfg.short_model.spanning_far_min_llr = far_min_llr;
     let mut got = Vec::new();
     for seed in 1..=n {
