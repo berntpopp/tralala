@@ -114,14 +114,18 @@ fn partials_complete_only_their_closed_segments() {
     assert_eq!(ev.complete[2].keys().copied().collect::<Vec<_>>(), [26]);
     // Closed segments pay stutter; the open one is bounded below by the tail's run.
     let left = partial(vec![7, 3, 11], true);
-    let f_fit = partial_state_factor(&left, ("b", &[7, 3, 18]), &stutter, &p());
-    let f_step = partial_state_factor(&left, ("b", &[7, 3, 10]), &stutter, &p());
-    let f_open = partial_state_factor(&left, ("b", &[7, 3, 5]), &stutter, &p());
-    let f_off = partial_state_factor(&left, ("b", &[8, 3, 18]), &stutter, &p());
+    let f_fit = partial_state_factor(&left, ("b", &[7, 3, 18], 1.0), &stutter, &p());
+    let f_step = partial_state_factor(&left, ("b", &[7, 3, 10], 1.0), &stutter, &p());
+    let f_open = partial_state_factor(&left, ("b", &[7, 3, 5], 1.0), &stutter, &p());
+    let f_off = partial_state_factor(&left, ("b", &[8, 3, 18], 1.0), &stutter, &p());
     assert!(f_fit > f_off);
     assert!((f_step - f_fit * p().partial_step_factor).abs() < 1e-12);
     assert!((f_open - f_fit * p().short_floor_eps).abs() < 1e-12);
-    let other = partial_state_factor(&left, ("other", &[7, 3, 5]), &stutter, &p());
+    // The tract bound replaces the 1-D total's: a state failing both pays the floor once.
+    let eps = p().short_floor_eps;
+    let f_once = partial_state_factor(&left, ("b", &[7, 3, 5], eps), &stutter, &p());
+    assert!((f_once - f_fit).abs() < 1e-12);
+    let other = partial_state_factor(&left, ("other", &[7, 3, 5], 1.0), &stutter, &p());
     assert!((other - 1.0).abs() < 1e-12);
     // Through a literal (RUNX2 polyQ | GAG) the closed counts weigh less than an enclosing read's.
     let through = FlankingPartialFrag {
@@ -129,7 +133,7 @@ fn partials_complete_only_their_closed_segments() {
         ..left.clone()
     };
     let w = p().segment_cross_weight;
-    let t_off = partial_state_factor(&through, ("b", &[8, 3, 18]), &stutter, &p());
+    let t_off = partial_state_factor(&through, ("b", &[8, 3, 18], 1.0), &stutter, &p());
     assert!(
         (t_off - f_off.powf(w)).abs() < 1e-12,
         "{t_off} vs {f_off}^{w}"

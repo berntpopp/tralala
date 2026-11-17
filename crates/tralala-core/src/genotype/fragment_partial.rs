@@ -420,4 +420,79 @@ mod tests {
             assert_eq!(repeat_like, Some((0, 1)), "{side}: clean repeat-like piece");
         }
     }
+
+    /// Partials of one 150 bp read on `SCA17 (CAG)n CAACAGCAA (CAG)n` whose 50 anchor bases sit
+    /// in the 5' (`left`) or 3' flank and whose `tail` runs into the repeat.
+    fn sca17_partials(tail: &[u8], left: bool) -> Vec<super::FlankingPartialFrag> {
+        use crate::automaton::DecompScratch;
+        use crate::catalog::parse_trgt_catalog;
+        use crate::genotype::calibrate::SampleProfile;
+        use crate::genotype::fragment::reconcile_and_classify_short;
+        use crate::genotype::types::{GenotypeConfig, LocusRefContext, RawReadRecord};
+        use crate::rng::RngStream;
+        let bed = "chr6\t200\t269\tID=SCA17;MOTIFS=CAG;STRUC=(CAG)nCAACAGCAA(CAG)n\n";
+        let Some(locus) = parse_trgt_catalog(bed).ok().and_then(|mut v| v.pop()) else {
+            return Vec::new();
+        };
+        let mut rng = RngStream::new(7, "WS6J_SCA17_TAIL");
+        let mut rnd = |n: usize| -> Vec<u8> {
+            (0..n)
+                .map(|_| b"ACGT"[usize::try_from(rng.below(4)).unwrap_or(0)])
+                .collect()
+        };
+        let (lf, rf) = (rnd(200), rnd(200));
+        let rep = [b"CAG".repeat(10), b"CAACAGCAA".to_vec(), b"CAG".repeat(10)].concat();
+        let Ok(ref_ctx) = LocusRefContext::from_window(&locus, 0, &[&lf[..], &rep, &rf].concat())
+        else {
+            return Vec::new();
+        };
+        let (seq, pos0) = if left {
+            ([&lf[150..], &tail[..100]].concat(), 150)
+        } else {
+            ([&tail[tail.len() - 100..], &rf[..50]].concat(), 269 - 100)
+        };
+        let read = RawReadRecord {
+            qname: b"r".to_vec(),
+            seq,
+            qual: vec![37; 150],
+            pos0,
+            end0: pos0 + 150,
+            mapq: 60,
+            cigar_ops: vec![150 << 4],
+            ..RawReadRecord::default()
+        };
+        let cfg = GenotypeConfig::default();
+        let prof = SampleProfile::calibrate(&[], &locus, &ref_ctx, 2, &cfg);
+        let mut scratch = DecompScratch::default();
+        reconcile_and_classify_short(&[read], &locus, &ref_ctx, &prof, &mut scratch)
+            .flanking_partials
+    }
+
+    /// Snap, then clear: a 3' pure-`CAG` tail is snapped to the last tract; a 5' tail whose
+    /// literal has a 1-base error (`CAACTGCAA`) keeps the strict exact-literal check, so its
+    /// per-segment vote is cleared, yet it still votes in the 1-D model (`min_units`), with the
+    /// literal flags taken from the snapped counts before the clear and `units` from the
+    /// un-snapped decomposition.
+    #[test]
+    fn sca17_tails_snap_then_clear() {
+        let three = sca17_partials(&b"CAG".repeat(40), false);
+        assert_eq!(three.len(), 1, "{three:?}");
+        let n = three[0].min_units;
+        assert_eq!(three[0].segments, [0, 0, n], "{three:?}");
+        assert!(!three[0].closes_count && !three[0].crosses_literal);
+        assert_eq!(three[0].units.len(), n as usize, "{three:?}");
+
+        let lit = |l: &[u8]| [b"CAG".repeat(12), l.to_vec(), b"CAG".repeat(30)].concat();
+        let exact = sca17_partials(&lit(b"CAACAGCAA"), true);
+        assert_eq!(exact.len(), 1, "{exact:?}");
+        assert_eq!(exact[0].segments.first(), Some(&12), "{exact:?}");
+        assert!(exact[0].crosses_literal, "{exact:?}");
+
+        let typo = sca17_partials(&lit(b"CAACTGCAA"), true);
+        assert_eq!(typo.len(), 1, "{typo:?}");
+        assert!(typo[0].segments.is_empty(), "{typo:?}");
+        assert!(typo[0].min_units >= 30, "{typo:?}");
+        assert!(typo[0].crosses_literal && !typo[0].closes_count, "{typo:?}");
+        assert!(!typo[0].units.is_empty(), "{typo:?}");
+    }
 }
