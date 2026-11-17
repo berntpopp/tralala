@@ -268,9 +268,12 @@ pub(super) fn far_flank_bounds_above(
     })
 }
 
+/// `(repcn, len_bp)`: the grid point. The in-repeat mate's template may carry a stutter of the
+/// allele, so its placement is the enclosing reads' stutter mixture over `len_bp +- k` units:
+/// one pure read a unit past the allele no longer outweighs the rest (C9 13/25 at 1000x).
 pub(super) fn anchored_irr_point_rate(
     f: &AnchoredIrrFrag,
-    len_bp: u32,
+    (repcn, len_bp): (u32, u32),
     branch: &ActiveBranch,
     profile: &SampleProfile,
 ) -> f64 {
@@ -283,11 +286,23 @@ pub(super) fn anchored_irr_point_rate(
         |left: bool| end_weighted(&branch.edge_units[usize::from(!left)], &f.canonical_motif);
     let (near_w, far_w) = (weighed(f.anchored_left), weighed(!f.anchored_left));
     let pad = p.min_anchor_bp.saturating_sub(1);
-    let mass = if near_w || far_w {
-        weighted_irr_mass(f, len_bp as usize, (near_w, far_w, pad), profile)
-    } else {
-        purity_window_irr_mass(f, len_bp, pad, profile)
+    let mass_at = |len: u32| {
+        if near_w || far_w {
+            weighted_irr_mass(f, len as usize, (near_w, far_w, pad), profile)
+        } else {
+            purity_window_irr_mass(f, len, pad, profile)
+        }
     };
+    let probs = stutter_probs_7(repcn, branch.min_counted_units, profile.pcr, p);
+    let unit = i64::from(branch.unit_bp.max(1));
+    let mass: f64 = (-3_i64..=3)
+        .zip(probs)
+        .filter(|&(_, w)| w > 0.0)
+        .filter_map(|(d, w)| {
+            let len = u32::try_from(i64::from(len_bp) + d * unit).ok()?;
+            Some(w * mass_at(len))
+        })
+        .sum();
     2.0 * profile.rho * profile.dup_scale * profile.gc_ratio * mass
 }
 
