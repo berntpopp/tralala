@@ -10,6 +10,9 @@ use crate::genotype::types::PcrMode;
 use crate::genotype::weak_anchor::{end_weighted, partial_far_weight, weighted_irr_mass};
 use crate::num::{f64_to_u32_clamped, u32_to_f64, usize_to_f64};
 
+#[path = "enclosing_robust.rs"]
+pub(crate) mod enclosing_robust;
+
 pub(super) fn frd_background_rate(mapq: u8, profile: &SampleProfile) -> f64 {
     let pi_frd = 10.0_f64.powf(-f64::from(mapq) / 10.0).clamp(1e-5, 0.5);
     (2.0 * profile.rho * pi_frd * profile.short_model.mismap_rate_scale).max(1e-12)
@@ -33,10 +36,12 @@ pub(super) fn stutter_weight(
     }
 }
 
-/// `len_bp`: the grid point's allele length (`branch.len_bp(repcn)`, or a segment vector's).
+/// `len_bp`: the grid point's allele length (`branch.len_bp(repcn)`, or a segment vector's);
+/// `model_k`: the caller's per-read factor on the stutter term. The stutter term is mixed with
+/// the enclosing outlier law (`enclosing_robust`), which `model_k` does not scale.
 pub(super) fn enclosing_point_rate(
     f: &EnclosingFrag,
-    (repcn, len_bp): (u32, u32),
+    (repcn, len_bp, model_k): (u32, u32, f64),
     branch: &ActiveBranch,
     profile: &SampleProfile,
     locus_ref_bp: i64,
@@ -59,6 +64,15 @@ pub(super) fn enclosing_point_rate(
 
     let obs_c = grid_count(f, obs_c, branch);
     let stutter = stutter_weight(obs_c, repcn, branch.min_counted_units, profile.pcr, p);
+    // ponytail: a mixed-unit branch keeps the bare model; its count offsets are not length
+    // offsets (19 TAAAA 95 bp vs 18 TAAAA + 2 TAA 96 bp), so a count-space outlier law blurs it.
+    let unit = usize::try_from(branch.unit_bp).unwrap_or(usize::MAX);
+    let stutter = if branch.unit_seqs.iter().any(|u| u.len() != unit) {
+        stutter * model_k
+    } else {
+        let delta = i64::from(obs_c) - i64::from(repcn);
+        p.enclosing_robust.mix(stutter * model_k, delta)
+    };
 
     let cand_bp = branch.len_bp(obs_c).unwrap_or(obs_c * branch.unit_bp);
     let max_encl_bp = f
