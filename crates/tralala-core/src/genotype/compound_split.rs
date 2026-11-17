@@ -87,7 +87,7 @@ fn past_enclosing(alleles: &[CalledAllele], motif_len: u32, read_len: f64, ancho
 }
 
 /// The whole-interval call `whole`, or the per-segment one when `whole` may be past what reads
-/// enclose, the locus splits at a short literal and every segment call fits a read. A segment
+/// enclose, is not open (`LowerBound`, `PoolOnly`), the locus splits at a short literal and every segment call fits a read. A segment
 /// past a read is better sized by the whole-interval spanning and `IRR` model (HTT 13/83 native
 /// split went 20/90 -> 20/128).
 pub(super) fn resize_compound(
@@ -106,7 +106,18 @@ pub(super) fn resize_compound(
             p.enclosing_min_anchor_bp,
         )
     };
-    if min_lit == 0 || min_lit >= p.split_literal_bp || !past(&whole, inp.locus.primary_motif_len) {
+    // An open whole call (lower bound, pool-only) keeps its length: pooled `IRR`s reach the
+    // first segment only, so a segment would close the expansion short.
+    let open = whole.lower_bound_bp.is_some()
+        || whole
+            .str_flags
+            .iter()
+            .any(|f| f == super::pool_only::POOL_ONLY_FLAG);
+    if open
+        || min_lit == 0
+        || min_lit >= p.split_literal_bp
+        || !past(&whole, inp.locus.primary_motif_len)
+    {
         return whole;
     }
     let Some((tracts, literals)) = tract_calls(inp, (cfg, alloc), min_lit) else {
@@ -174,3 +185,7 @@ mod tests {
         assert!(!past_enclosing(&call(&[]), 3, 150.0, 5));
     }
 }
+
+#[cfg(test)]
+#[path = "compound_split_tests.rs"]
+mod resize_tests;
