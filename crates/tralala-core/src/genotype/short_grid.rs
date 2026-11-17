@@ -7,6 +7,7 @@ use crate::genotype::branch_calib::calibrate_branch_offset;
 use crate::genotype::calibrate::SampleProfile;
 use crate::genotype::fragment::ClassifiedFragments;
 use crate::genotype::params::ShortModelParams;
+use crate::genotype::uncounted_states::{UncountedRun, uncounted_runs};
 use crate::genotype::unit_kmers::{UnitKmers, is_exact_periodic_subrepeat};
 use crate::genotype::weak_anchor::edge_units;
 use crate::num::{f64_to_u32_clamped, i64_to_f64, u32_to_f64, u64_to_f64, usize_to_f64};
@@ -32,6 +33,8 @@ pub(crate) struct ActiveBranch {
     pub(crate) unit_kmers: UnitKmers,
     /// Units of the repeat segment next to the left / right flank (empty: not a repeat).
     pub(crate) edge_units: [Vec<Vec<u8>>; 2],
+    /// Uncounted repeat runs, whose per-allele length is latent (`uncounted_states`).
+    pub(crate) runs: Vec<UncountedRun>,
 }
 
 impl ActiveBranch {
@@ -80,7 +83,7 @@ impl ActiveBranch {
     }
 }
 
-fn uncounted_repeat_modal_units(
+pub(crate) fn uncounted_repeat_modal_units(
     seg_idx: usize,
     prior: &SegmentLengthPrior,
     (frags, min_purity): (&ClassifiedFragments, f64),
@@ -100,7 +103,7 @@ fn uncounted_repeat_modal_units(
 }
 
 #[expect(clippy::integer_division, reason = "rounded mean unit length in bp")]
-fn rounded_mean_u32(vals: &[u32], fallback: u32) -> u32 {
+pub(crate) fn rounded_mean_u32(vals: &[u32], fallback: u32) -> u32 {
     if vals.is_empty() {
         return fallback.max(1);
     }
@@ -273,6 +276,7 @@ fn compile_catalog_branch(
         unit_seqs: acc.unit_seqs,
         unit_kmers,
         edge_units: edge_units(&branch.segments),
+        runs: uncounted_runs(locus, b_idx, frags, p),
     };
     calibrate_branch_offset(&mut active, (b_idx, mixed), (locus, frags, p));
     active
@@ -358,6 +362,7 @@ pub(crate) fn select_active_branches(
                 edge_units: [vec![nm.clone()], vec![nm.clone()]],
                 unit_seqs: vec![nm],
                 unit_kmers,
+                runs: Vec::new(),
             });
         }
     }

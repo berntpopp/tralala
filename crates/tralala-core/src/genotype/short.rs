@@ -28,6 +28,7 @@ use crate::genotype::short_rates::{
     spanning_far_weight, spanning_point_rate, stutter_weight,
 };
 use crate::genotype::types::{AssayMode, CalledAllele, LocusCall, LocusJob, sort_coupled_alleles};
+use crate::genotype::uncounted_states::run_factors;
 use crate::num::{f64_to_u32_clamped, ln_neg_binomial_pmf, u32_to_f64, usize_to_f64};
 use crate::repeat_mut::evaluate_short_locus_mut;
 
@@ -104,6 +105,13 @@ fn point_frag_rates(
     // comes from reads.
     let on = seg.is_none() && (joint || mixed_unit_calibrated(branch, frags));
     let kernel = on.then(|| BpKernel::new(branch, p)).flatten();
+    // Uncounted runs score only the runs: their states skip the per-segment factors.
+    let runs = run_factors(branch, seg, &stutter);
+    let seg = seg.filter(|_| runs.is_none());
+    let run_f = |i: usize, enc: bool| {
+        let v = runs.as_ref().map(|r| if enc { &r.0 } else { &r.1 });
+        v.and_then(|v| v.get(i)).copied().unwrap_or(1.0)
+    };
     let s0 = stutter_weight(c, c, branch.min_counted_units, profile.pcr, p);
     let bp_fit = |e: &crate::genotype::fragment::EnclosingFrag| {
         let (Some(kn), Some((o, _))) = (&kernel, e.branch_decomps.get(b_idx).copied().flatten())
@@ -114,7 +122,7 @@ fn point_frag_rates(
         kn.fit(i64::from(o) - i64::from(c), bp - i64::from(len_bp), s0)
     };
     let mut frag_rates = Vec::with_capacity(frags.local_count());
-    for e in &frags.enclosing {
+    for (i, e) in frags.enclosing.iter().enumerate() {
         // A voting read's stutter is the per-segment product: replace the total's, not add to it.
         let total = |(o, _): (u32, f64)| {
             let o = grid_count(e, o, branch);
@@ -125,17 +133,18 @@ fn point_frag_rates(
             .zip(e.branch_decomps.get(b_idx).copied().flatten())
             .map_or(1.0, |(k, d)| k / total(d).max(f64::MIN_POSITIVE));
         let rate = enclosing_point_rate(e, (c, len_bp), branch, profile, l_ref_i);
-        frag_rates.push(rate * f * bp_fit(e));
+        frag_rates.push(rate * f * bp_fit(e) * run_f(i, true));
     }
     for s in &frags.spanning_pairs {
         let far = spanning_far_weight(s, len_bp, branch, p);
         let geom = (len_bp, branch.unit_bp, far);
         frag_rates.push(spanning_point_rate(s, geom, profile, l_ref_i));
     }
-    for f in &frags.flanking_partials {
-        let k = seg.map_or(1.0, |s| {
-            partial_state_factor(f, (&branch.branch_id, s), &stutter, p)
-        });
+    for (i, f) in frags.flanking_partials.iter().enumerate() {
+        let k = run_f(i, false)
+            * seg.map_or(1.0, |s| {
+                partial_state_factor(f, (&branch.branch_id, s), &stutter, p)
+            });
         frag_rates.push(flanking_partial_point_rate(f, (c, len_bp), branch, profile) * k);
     }
     for a in &frags.anchored_irrs {

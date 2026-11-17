@@ -22,6 +22,7 @@ fn branch(unit: &[u8]) -> ActiveBranch {
         unit_seqs: vec![unit.to_vec()],
         unit_kmers: UnitKmers::from_unit_sequences(&[unit]),
         edge_units: Default::default(),
+        runs: Vec::new(),
     }
 }
 
