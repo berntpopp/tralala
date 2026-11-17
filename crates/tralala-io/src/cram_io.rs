@@ -3,12 +3,12 @@
 use std::collections::VecDeque;
 use std::fs::File;
 use std::io::{BufReader, Read, Seek, SeekFrom};
+use std::ops::Range;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use noodles_cram as cram;
 use noodles_fasta as fasta;
-use noodles_sam::alignment::RecordBuf;
 
 use crate::IoError;
 
@@ -49,9 +49,10 @@ impl CramReference {
         } else {
             let mut fai = fasta_path.as_os_str().to_owned();
             fai.push(".fai");
-            let file = BufReader::with_capacity(READ_BUF_BYTES, File::open(fasta_path)?);
-            let fa = fasta::io::IndexedReader::new(file, fasta::fai::fs::read(fai)?);
-            fasta::Repository::new(fasta::repository::adapters::IndexedReader::new(fa))
+            fasta::Repository::new(ContigReader {
+                file: File::open(fasta_path)?,
+                index: fasta::fai::fs::read(fai)?,
+            })
         };
         Ok(Self {
             repo,
@@ -86,11 +87,91 @@ impl CramReference {
     }
 }
 
+/// Whole contigs of a plain indexed `FASTA`, each read in one exact-size request and stripped
+/// of its line ends in place: the bases `noodles`' line-by-line reader yields, without its
+/// buffer regrowth.
+struct ContigReader {
+    file: File,
+    index: fasta::fai::Index,
+}
+
+impl fasta::repository::Adapter for ContigReader {
+    fn get(&mut self, name: &[u8]) -> Option<std::io::Result<fasta::Record>> {
+        let Some(rec) = self.index.as_ref().iter().find(|r| r.name() == name) else {
+            let name = String::from_utf8_lossy(name);
+            return Some(Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!("invalid reference sequence name: {name}"),
+            )));
+        };
+        let layout = (rec.line_base_count().get(), rec.line_width().get());
+        let seq = read_contig(&mut self.file, rec.position(), rec.length(), layout);
+        Some(seq.map(|seq| {
+            let def = fasta::record::Definition::new(name.to_vec(), None);
+            fasta::Record::new(def, fasta::record::Sequence::from(seq))
+        }))
+    }
+}
+
+/// The `len` bases at `offset` of a `FASTA` whose full lines hold `bases` bases in `width` bytes.
+#[expect(
+    clippy::integer_division,
+    reason = "exact FAI base-count-to-line integer arithmetic"
+)]
+fn read_contig<R: Read + Seek>(
+    file: &mut R,
+    offset: u64,
+    len: u64,
+    (bases, width): (u64, u64),
+) -> std::io::Result<Vec<u8>> {
+    let invalid = || std::io::Error::from(std::io::ErrorKind::InvalidData);
+    if bases == 0 || width < bases {
+        return if len == 0 {
+            Ok(Vec::new())
+        } else {
+            Err(invalid())
+        };
+    }
+    // The last line's terminator is never read: a file may end without one.
+    let (full, rem) = (len / bases, len % bases);
+    let raw_len = if rem == 0 {
+        (full * width).saturating_sub(width - bases)
+    } else {
+        full * width + rem
+    };
+    let mut raw = vec![0; usize::try_from(raw_len).map_err(|_| invalid())?];
+    file.seek(SeekFrom::Start(offset))?;
+    file.read_exact(&mut raw)?;
+    let to_usize = |n: u64| usize::try_from(n).map_err(|_| invalid());
+    let (bases, width) = (to_usize(bases)?, to_usize(width)?);
+    let (mut kept, mut line) = (0, 0);
+    while line < raw.len() {
+        let end = (line + bases).min(raw.len());
+        raw.copy_within(line..end, kept);
+        kept += end - line;
+        line += width;
+    }
+    raw.truncate(kept);
+    Ok(raw)
+}
+
 /// Decoded containers kept for the sibling readers, oldest dropped first.
 const SHARED_CONTAINERS: usize = 8;
 
+/// One decoded container: its records re-encoded as raw `BAM` records back to back, each with
+/// its contig, its closed 1-based reference span (`None` without a position) and the range of
+/// its record body (after the length word) in `bam`.
+#[derive(Debug, Default)]
+pub(super) struct DecodedContainer {
+    pub(super) bam: Vec<u8>,
+    pub(super) recs: Vec<DecodedRecord>,
+}
+
+/// A record of a [`DecodedContainer`]: contig, closed 1-based span, body range in `bam`.
+pub(super) type DecodedRecord = (Option<usize>, Option<(u64, u64)>, Range<usize>);
+
 /// Decoded records of one container, by file offset.
-pub(super) type Decoded = (u64, Arc<[RecordBuf]>);
+pub(super) type Decoded = (u64, Arc<DecodedContainer>);
 
 /// The first and last container of each recent fetch, shared by a `CRAM` file's readers: two
 /// readers fetching neighbouring runs of a contig both need their boundary container, and the
@@ -106,7 +187,7 @@ impl std::fmt::Debug for ContainerCache {
 }
 
 impl ContainerCache {
-    pub(super) fn get(&self, offset: u64) -> Option<Arc<[RecordBuf]>> {
+    pub(super) fn get(&self, offset: u64) -> Option<Arc<DecodedContainer>> {
         let cache = self.0.lock().ok()?;
         cache
             .iter()
@@ -255,9 +336,51 @@ mod tests {
     }
 
     #[test]
+    fn contig_reads_match_the_noodles_line_reader() -> TestResult {
+        use std::io::Cursor;
+        // (bases per line, terminator, contig length): full and partial last lines, CRLF, and
+        // files ending with and without a final line end.
+        for (bases, eol, len, tail) in [
+            (4_usize, "\n", 10_usize, "\n"),
+            (4, "\n", 8, "\n"),
+            (4, "\r\n", 9, ""),
+            (60, "\n", 7, ""),
+            (5, "\n", 0, "\n"),
+        ] {
+            let seq: Vec<u8> = (0..len).map(|i| b"ACGTN"[i % 5]).collect();
+            let mut fa = b">x desc\n".to_vec();
+            for line in seq.chunks(bases) {
+                fa.extend_from_slice(line);
+                fa.extend_from_slice(eol.as_bytes());
+            }
+            fa.truncate(fa.len() - if len > 0 { eol.len() } else { 0 });
+            if !tail.is_empty() {
+                fa.extend_from_slice(tail.as_bytes());
+                fa.extend_from_slice(b">y\nAC\n");
+            }
+            let width = u64::try_from(bases + eol.len())?;
+            let layout = (u64::try_from(bases)?, width);
+            let got = read_contig(&mut Cursor::new(&fa), 8, u64::try_from(len)?, layout)?;
+            assert_eq!(got, seq, "{bases} {eol:?} {len}");
+            let nz = |n: u64| std::num::NonZero::new(n).ok_or("zero");
+            let fai = fasta::fai::Index::from(vec![fasta::fai::Record::new(
+                "x",
+                u64::try_from(len)?,
+                8,
+                nz(layout.0)?,
+                nz(width)?,
+            )]);
+            let mut noodles = fasta::io::IndexedReader::new(Cursor::new(&fa), fai);
+            let rec = noodles.query(&noodles_core::Region::new("x", ..))?;
+            assert_eq!(rec.sequence().as_ref(), &seq[..], "{bases} {eol:?} {len}");
+        }
+        Ok(())
+    }
+
+    #[test]
     fn container_cache_keeps_the_newest_once_each() {
         let cache = ContainerCache::default();
-        let recs: Arc<[RecordBuf]> = Arc::from(vec![RecordBuf::default()]);
+        let recs = Arc::new(DecodedContainer::default());
         for off in 0..u64::try_from(SHARED_CONTAINERS).unwrap_or(0) + 2 {
             cache.put(&(off, Arc::clone(&recs)));
             cache.put(&(off, Arc::clone(&recs)));
