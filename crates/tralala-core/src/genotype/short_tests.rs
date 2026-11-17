@@ -94,6 +94,7 @@ fn mixed_unit_partial_bound_is_in_bp() {
         unit_seqs: vec![b"CAGG".to_vec(), b"CAGA".to_vec(), b"CA".to_vec()],
         unit_kmers: crate::genotype::unit_kmers::UnitKmers::default(),
         edge_units: [vec![b"CAGG".to_vec()], vec![b"CAGG".to_vec()]],
+        runs: crate::genotype::uncounted_states::UncountedRuns::default(),
     };
     // Flat far-flank ratios would let every allele fit: the mixed-unit guard keeps the bp bound.
     let part = FlankingPartialFrag {
@@ -138,6 +139,7 @@ fn cgg_branch() -> crate::genotype::short_grid::ActiveBranch {
         unit_seqs: vec![b"CGG".to_vec()],
         unit_kmers: crate::genotype::unit_kmers::UnitKmers::default(),
         edge_units: Default::default(),
+        runs: crate::genotype::uncounted_states::UncountedRuns::default(),
     }
 }
 
@@ -216,6 +218,7 @@ fn a_far_flank_tail_at_the_map_keeps_it_else_the_median_applies() {
     let weighed = crate::genotype::short_grid::ActiveBranch {
         canonical_motifs: vec![b"CCG".to_vec()],
         edge_units: [vec![b"CGG".to_vec()], vec![b"CGG".to_vec()]],
+        runs: crate::genotype::uncounted_states::UncountedRuns::default(),
         ..cgg_branch()
     };
     let tbl = ModelTables {
@@ -425,6 +428,7 @@ fn spanning_far_tail_places_the_repeat_end() {
     let weighed = crate::genotype::short_grid::ActiveBranch {
         canonical_motifs: vec![b"CCG".to_vec()],
         edge_units: [vec![b"CGG".to_vec()], vec![b"CGG".to_vec()]],
+        runs: crate::genotype::uncounted_states::UncountedRuns::default(),
         ..cgg_branch()
     };
     let mut far = vec![-5.0; 20];
@@ -467,6 +471,7 @@ fn spanning_one_segment_tail_is_weighed_on_a_two_segment_branch() {
         canonical_motifs: vec![b"CCG".to_vec(), b"AGG".to_vec()],
         unit_seqs: vec![b"CGG".to_vec(), b"AGG".to_vec()],
         edge_units: [vec![b"CGG".to_vec()], vec![b"AGG".to_vec()]],
+        runs: crate::genotype::uncounted_states::UncountedRuns::default(),
         ..cgg_branch()
     };
     let mut far = vec![-5.0; 20];
