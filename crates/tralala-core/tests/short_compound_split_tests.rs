@@ -5,8 +5,10 @@
 //! Sized as one interval, a 40 CAG + 10 CCG allele (162 bp, past 150 bp reads) sat on the
 //! partial-read and spanning-pair evidence: sim R71 `HTT 28/50 -> 28/68`.
 
-use tralala_core::catalog::parse_trgt_catalog;
-use tralala_core::genotype::{GenotypeConfig, LocusRefContext, RawReadRecord, genotype_locus};
+use tralala_core::catalog::{LocusSpec, parse_trgt_catalog};
+use tralala_core::genotype::{
+    GenotypeConfig, LocusCall, LocusRefContext, RawReadRecord, genotype_locus,
+};
 use tralala_core::rng::RngStream;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -87,20 +89,23 @@ fn body(cag: usize, ccg: usize) -> Vec<u8> {
     [b"CAG".repeat(cag).as_slice(), LITERAL, &b"CCG".repeat(ccg)].concat()
 }
 
-/// Sorted allele bp of the `HTT`-like call for haplotypes `(cag, ccg)`, over three seeds.
-fn misses(
-    h1: (usize, usize),
-    h2: (usize, usize),
-) -> Result<Vec<String>, Box<dyn std::error::Error>> {
+fn htt_locus() -> Result<LocusSpec, Box<dyn std::error::Error>> {
     let end = FLANK + REF_BODY_BP;
     let bed = format!(
         "chr4\t{FLANK}\t{end}\tID=HTT;MOTIFS=CAG,CCG;STRUC=(CAG)n{}(CCG)n\n",
         String::from_utf8_lossy(LITERAL)
     );
-    let locus = parse_trgt_catalog(&bed)?.remove(0);
+    Ok(parse_trgt_catalog(&bed)?.remove(0))
+}
+
+/// Calls of the `HTT`-like locus for haplotypes `(cag, ccg)` over three seeds.
+fn calls(
+    h1: (usize, usize),
+    h2: (usize, usize),
+    cfg: &GenotypeConfig,
+) -> Result<Vec<LocusCall>, Box<dyn std::error::Error>> {
+    let locus = htt_locus()?;
     let (b1, b2) = (body(h1.0, h1.1), body(h2.0, h2.1));
-    let mut want = [b1.len(), b2.len()].map(|n| u32::try_from(n).unwrap_or(0));
-    want.sort_unstable();
     let mut out = Vec::new();
     for seed in [3_u64, 17, 41] {
         let mut rng = RngStream::new(seed, "COMPOUND_FLANK");
@@ -110,7 +115,24 @@ fn misses(
         let mut rr = RngStream::new(seed, "COMPOUND_READS");
         let mut reads = tile((&left, &right), &b1, "h1", &mut rr);
         reads.extend(tile((&left, &right), &b2, "h2", &mut rr));
-        let c = genotype_locus(&locus, &ref_ctx, &reads, &GenotypeConfig::default(), None);
+        out.push(genotype_locus(&locus, &ref_ctx, &reads, cfg, None));
+    }
+    Ok(out)
+}
+
+/// Sorted allele bp of the `HTT`-like call for haplotypes `(cag, ccg)`, over three seeds.
+fn misses(
+    h1: (usize, usize),
+    h2: (usize, usize),
+) -> Result<Vec<String>, Box<dyn std::error::Error>> {
+    let mut want =
+        [body(h1.0, h1.1).len(), body(h2.0, h2.1).len()].map(|n| u32::try_from(n).unwrap_or(0));
+    want.sort_unstable();
+    let mut out = Vec::new();
+    for (seed, c) in [3_u64, 17, 41]
+        .iter()
+        .zip(calls(h1, h2, &GenotypeConfig::default())?)
+    {
         let mut bp: Vec<u32> = c.alleles.iter().map(|a| a.allele_bp).collect();
         bp.sort_unstable();
         if bp != want {
@@ -118,6 +140,37 @@ fn misses(
         }
     }
     Ok(out)
+}
+
+/// Crossed segments 18+10 (96 bp) / 40+7 (153 bp): short reads do not phase the segments
+/// across the literal, so the merged call may pair them wrongly (18+7 / 40+10). The call then
+/// says so: each `REPCI` covers both true lengths, `GQ` is at most the unphased cap and the
+/// call is low-support (`split::merge_tract_calls`).
+#[test]
+fn crossed_segments_are_flagged_unphased() -> TestResult {
+    let cfg = GenotypeConfig::default();
+    let cap = cfg.short_model.unphased_gq;
+    for c in calls((18, 10), (40, 7), &cfg)? {
+        let covered = c.alleles.iter().all(|a| a.ci_lo <= 28 && a.ci_hi >= 47);
+        assert!(covered && c.gq <= cap && c.low_support, "{c:?}");
+    }
+    Ok(())
+}
+
+/// 18+7 / 60+7 (213 bp): the 60-CAG segment is itself past a read, so the whole-interval call
+/// stays (as with the split off) or is a lower bound.
+#[test]
+fn segment_past_a_read_keeps_the_whole_call() -> TestResult {
+    let mut off = GenotypeConfig::default();
+    off.short_model.compound.min_literal_bp = 0;
+    let whole = calls((18, 7), (60, 7), &off)?;
+    for (c, w) in calls((18, 7), (60, 7), &GenotypeConfig::default())?
+        .iter()
+        .zip(&whole)
+    {
+        assert!(c == w || c.lower_bound_bp.is_some(), "{c:?}");
+    }
+    Ok(())
 }
 
 /// 18+7 (87 bp) / 40+10 (162 bp): each segment fits a read with the literal as its flank.
