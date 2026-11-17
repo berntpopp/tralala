@@ -11,6 +11,7 @@ pub mod fragment;
 mod fragment_anchor;
 mod fragment_span;
 mod insert_kde;
+mod locus_timing;
 pub mod long;
 pub(crate) mod long_phase;
 mod mate_merge;
@@ -361,7 +362,7 @@ pub fn deconvolve_global_irr_pool(
     cfg: &GenotypeConfig,
     pool: &GlobalIrrPool,
 ) -> Vec<BTreeMap<Vec<u8>, u32>> {
-    deconvolve_with_preps(inputs, cfg, pool).0
+    deconvolve_with_preps(inputs, cfg, (pool, &locus_timing::LocusClock::new(0))).0
 }
 
 type Allocs = Vec<BTreeMap<Vec<u8>, u32>>;
@@ -424,7 +425,7 @@ type Pass1 = (
 fn deconvolve_with_preps(
     inputs: &[LocusHarvestInput<'_>],
     cfg: &GenotypeConfig,
-    pool: &GlobalIrrPool,
+    (pool, clock): (&GlobalIrrPool, &locus_timing::LocusClock),
 ) -> (Allocs, Vec<Option<ShortPrep>>) {
     let n = inputs.len();
     if n == 0 {
@@ -432,8 +433,10 @@ fn deconvolve_with_preps(
     }
     let (weights, (locals, preps)): Pass1 = inputs
         .par_iter()
-        .map_init(DecompScratch::new, |scratch, inp| {
-            let (w, pairs, ratio, prep) = initial_locus_motif_weights(inp, cfg, scratch);
+        .enumerate()
+        .map_init(DecompScratch::new, |scratch, (i, inp)| {
+            let one = || initial_locus_motif_weights(inp, cfg, scratch);
+            let (w, pairs, ratio, prep) = clock.time(i, one);
             (w, ((pairs, ratio), prep))
         })
         .unzip();
@@ -472,22 +475,26 @@ pub fn genotype_batch_with_irr_deconv(
     cfg: &GenotypeConfig,
     pool: &GlobalIrrPool,
 ) -> Vec<LocusCall> {
-    let (allocs, preps) = deconvolve_with_preps(inputs, cfg, pool);
+    // ponytail: shared-pool refine steps are untimed (pass 1 + final call only).
+    let clock = locus_timing::LocusClock::new(inputs.len());
+    let (allocs, preps) = deconvolve_with_preps(inputs, cfg, (pool, &clock));
     crate::phase::mark("IRR alloc+refine");
     let eta = pool.capture_efficiency.clamp(0.05, 1.0);
     let calls = inputs
         .par_iter()
+        .enumerate()
         .zip(allocs)
         .zip(preps)
-        .map(|((&inp, extra_counts), prep)| {
+        .map(|(((i, &inp), extra_counts), prep)| {
             let alloc = AllocatedIrrEvidence {
                 extra_counts,
                 capture_efficiency: eta,
             };
-            genotype_locus_internal(inp, cfg, &alloc, prep)
+            clock.time(i, || genotype_locus_internal(inp, cfg, &alloc, prep))
         })
         .collect();
     crate::phase::mark("final calls");
+    clock.report(inputs);
     calls
 }
 
