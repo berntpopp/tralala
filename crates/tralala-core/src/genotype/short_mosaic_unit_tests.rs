@@ -9,6 +9,7 @@ fn point(repcn: u32, big_lambda: f64, frag_rates: Vec<f64>) -> GridPoint {
         branch_idx: 0,
         ln_prior: 0.0,
         big_lambda,
+        irr_lambda: 0.0,
         frag_rates,
         motif_mu_irr: Vec::new(),
         segments: None,
@@ -32,6 +33,7 @@ fn sca12_like(lean: usize, resolving: bool, params: &ShortModelParams) -> ModelT
         n_local: ra.len(),
         points: vec![point(18, 28.9, ra), point(33, 31.7, rb)],
         pirr_counts: Vec::new(),
+        dropout: None,
         params: *params,
         read_len: 150.0,
     }

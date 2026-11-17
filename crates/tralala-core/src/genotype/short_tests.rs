@@ -1,4 +1,5 @@
-use super::{GridPoint, ModelTables, solve_by_ploidy};
+use super::{GridPoint, ModelTables, score_genotype_tuple, solve_by_ploidy};
+use crate::genotype::gc_dropout::IrrDropout;
 use crate::genotype::params::ShortModelParams;
 use crate::num::f64_to_u32_clamped;
 
@@ -9,6 +10,7 @@ fn point(repcn: u32, branch_idx: usize) -> GridPoint {
         branch_idx,
         ln_prior: 0.0,
         big_lambda: 3.0,
+        irr_lambda: 0.0,
         frag_rates: vec![0.1; 3],
         motif_mu_irr: Vec::new(),
         segments: None,
@@ -25,6 +27,7 @@ fn triploid_gq_merges_tuples_by_repeat_count() {
         frd_rates: vec![1e-9; 3],
         pirr_counts: Vec::new(),
         n_local: 3,
+        dropout: None,
         params: ShortModelParams::default(),
         read_len: 150.0,
     };
@@ -382,6 +385,7 @@ fn spread_table(frac: f64, read_len: f64) -> ModelTables {
         frd_rates: vec![1e-9; 3],
         pirr_counts: Vec::new(),
         n_local: 3,
+        dropout: None,
         params: ShortModelParams {
             gq_size_tolerance_frac: frac,
             ..ShortModelParams::default()
@@ -458,6 +462,43 @@ fn spanning_far_tail_places_the_repeat_end() {
     assert!(spanning_far_weight(&weak, 130, &weighed, &p).is_none());
 }
 
+/// WS-3T: at an unfitted motif `GC`, missing in-repeat reads do not count against a long
+/// allele (its anchored-IRR share of `big_lambda` scales down to the observed `IRR`s).
+#[test]
+fn unfitted_gc_makes_missing_irrs_uninformative() {
+    let long = GridPoint {
+        big_lambda: 53.0,
+        irr_lambda: 50.0,
+        ..point(100, 0)
+    };
+    let mut tbl = ModelTables {
+        points: vec![point(10, 0), long],
+        frd_rates: vec![1e-9; 3],
+        pirr_counts: Vec::new(),
+        n_local: 3,
+        dropout: None,
+        params: ShortModelParams::default(),
+        read_len: 150.0,
+    };
+    let fitted = score_genotype_tuple(&[0, 1], &tbl) - score_genotype_tuple(&[0, 0], &tbl);
+    tbl.dropout = Some(IrrDropout {
+        s_min: 0.01,
+        first_airr: 3,
+        n_airr: 0.0,
+        k_pure: 0,
+        active: true,
+    });
+    let unfitted = score_genotype_tuple(&[0, 1], &tbl) - score_genotype_tuple(&[0, 0], &tbl);
+    assert!(
+        fitted < -20.0,
+        "fitted GC: 50 missing IRRs exclude the long allele ({fitted})"
+    );
+    assert!(
+        unfitted > -2.0,
+        "unfitted GC: they barely count ({unfitted})"
+    );
+}
+
 /// FXS `(CGG)n(AGG)n` on a pure CGG tract: a spanning pair's 136 bp tail (132 bp repeat + 4 flank
 /// bases) decomposed to the first segment alone places the repeat end as a partial's does
 /// (`tail_weighed`); the unit bound gave the true 44 units the step factor and 46 units 1.0.
@@ -512,5 +553,22 @@ fn partial_tail(overhang_bp: u32, far: Vec<f64>) -> crate::genotype::fragment::F
         far_llrs: far,
         closes_count: false,
         units: Vec::new(),
+    }
+}
+
+/// WS-3T: the units an allele fills in `bp` invert `len_bp`, uncounted bases included (a pack
+/// with 60 uncounted bp and 3 bp units shows 30 units in 150 bp, not 150 * 100 / 360 = 41).
+#[test]
+fn units_within_inverts_len_bp() {
+    let b = crate::genotype::short_grid::ActiveBranch {
+        uncounted_bp: 60,
+        ..cgg_branch()
+    };
+    assert_eq!(b.len_bp(100), Some(360));
+    assert_eq!(b.units_within(150), 30);
+    assert_eq!(b.units_within(152), 30);
+    assert_eq!(b.units_within(40), 0, "fixed bases past the bound");
+    for c in [5_u32, 30, 77] {
+        assert_eq!(b.len_bp(c).map(|bp| b.units_within(bp)), Some(c));
     }
 }

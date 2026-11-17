@@ -44,6 +44,11 @@ pub struct SampleProfile {
     pub max_insert: usize,
     /// Relative `GC` efficiency `gamma(gc_motif) / gamma(gc_flank)` clamped to `[0.05, 4.0]`.
     pub gc_ratio: f64,
+    /// `gc_ratio` is the bin prior, not a fit: no flank window has the motif's `GC` (`WS-3T`).
+    pub gc_extrapolated: bool,
+    /// Short-read scores profile the in-repeat efficiency (`gc_dropout`); set only on the
+    /// re-solve of a locus whose called alleles lack the pure pairs `gc_ratio` predicts.
+    pub gc_profile_irr: bool,
     /// [`GenotypeConfig::short_model`] as this sample's read technology sees it
     /// ([`ShortModelParams::for_read_tech`]: long reads keep their own low-quality gate).
     pub short_model: ShortModelParams,
@@ -51,6 +56,21 @@ pub struct SampleProfile {
     ln_pmf: Vec<f64>,
     cdf: Vec<f64>,
     first_moment: Vec<f64>,
+}
+
+/// Insert histogram and largest insert of the flank pairs, else of all pairs when fewer than 5
+/// flank pairs exist and all pairs give more.
+fn flank_insert_hist(reads: &[RawReadRecord], locus: &LocusSpec, ht_w: f64) -> (Vec<f64>, usize) {
+    let (mut hist, mut max_obs, n_flank_pairs) =
+        collect_ht_insert_weights(reads, locus, ht_w, true);
+    if n_flank_pairs < 5 {
+        let fallback = collect_ht_insert_weights(reads, locus, ht_w, false);
+        if fallback.2 > n_flank_pairs {
+            hist = fallback.0;
+            max_obs = fallback.1;
+        }
+    }
+    (hist, max_obs)
 }
 
 fn detect_tech_mode(reads: &[RawReadRecord], requested: TechMode) -> TechMode {
@@ -360,15 +380,7 @@ impl SampleProfile {
 
         let raw_win_w = u64_to_f64(ref_ctx.win_end0.saturating_sub(ref_ctx.win_start0)).max(1000.0);
         let ht_w = covered_span_bp(&retained).unwrap_or(raw_win_w);
-        let (mut hist, mut max_obs, n_flank_pairs) =
-            collect_ht_insert_weights(reads, locus, ht_w, true);
-        if n_flank_pairs < 5 {
-            let fallback = collect_ht_insert_weights(reads, locus, ht_w, false);
-            if fallback.2 > n_flank_pairs {
-                hist = fallback.0;
-                max_obs = fallback.1;
-            }
-        }
+        let (hist, max_obs) = flank_insert_hist(reads, locus, ht_w);
         let sm = &cfg.short_model;
         let max_ins = (max_obs + 150).clamp(sm.default_max_insert_bp, HARD_MAX_INSERT);
         let fallback_mu = (2.4 * mean_read_len).clamp(300.0, 550.0);
@@ -383,7 +395,8 @@ impl SampleProfile {
             flank_depth = (usize_to_f64(total_bp) / raw_win_w.max(500.0)).max(1.0);
         }
         let rho = flank_depth / (2.0 * mean_read_len * usize_to_f64(ploidy.max(1)));
-        let gc_ratio = estimate_gc_ratio(&depth_vec, locus, ref_ctx, flank_depth);
+        let gc_bins = (flank_depth, &cfg.short_model.gc_dropout);
+        let (gc_ratio, gc_extrapolated) = estimate_gc_ratio(&depth_vec, locus, ref_ctx, gc_bins);
 
         Self {
             tech,
@@ -399,6 +412,8 @@ impl SampleProfile {
             f99_insert: ins.f99,
             max_insert: ins.max_ins,
             gc_ratio,
+            gc_extrapolated,
+            gc_profile_irr: false,
             short_model: cfg.short_model.for_read_tech(tech.is_long_read()),
             pmf: ins.pmf,
             ln_pmf: ins.ln_pmf,
