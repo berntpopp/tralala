@@ -505,6 +505,11 @@ pub struct LocusCall {
     pub both_alleles_ge: Option<u32>,
     /// `true` on `AssayMode::Capture` when an allele exceeds fragment span (`INFO/CAPTURE_LB`).
     pub capture_lower_bound: bool,
+    /// Alleles longer than this many bp (the read length) are lower bounds (`FILTER=LowerBound`,
+    /// open `REPCI` upper end): the sample cannot show it keeps in-repeat reads at the motif's
+    /// `GC` (`WS-3T`, the `"gc_dropout"` knobs).
+    #[serde(default)]
+    pub lower_bound_bp: Option<u32>,
     /// Backward-compatible top intra-unit frameshift alias (`FORMAT/FS` and `INFO/FS_VAR`).
     pub frameshift: Option<FrameshiftCall>,
     /// Full 4-state intra-repeat mutation report (`<VNTRMUT>` sibling record).
@@ -613,6 +618,7 @@ impl LocusJob<'_> {
             sum_repcn_ci: None,
             both_alleles_ge: None,
             capture_lower_bound: false,
+            lower_bound_bp: None,
             frameshift,
             repeat_mut,
             read_counts,

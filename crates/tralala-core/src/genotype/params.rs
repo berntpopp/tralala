@@ -405,8 +405,8 @@ pub struct ShortModelParams {
     pub sex: crate::catalog::SexInferenceParams,
     /// Sink-sweep knobs (the `"sink_gate"` JSON section).
     pub sink_gate: super::sink_gate::SinkGateParams,
-    /// Per-read-type `LowGQ` floor (the `"pass_gq"` JSON section).
     pub pass_gq: super::pass_gq::PassGqParams,
+    pub gc_dropout: super::gc_dropout::GcDropoutParams,
 }
 
 #[path = "params_default.rs"]
@@ -428,7 +428,6 @@ impl ShortModelParams {
     }
 
     /// Parses a JSON object of overrides; missing fields keep their defaults.
-    ///
     /// # Errors
     /// Returns the `serde_json` message for malformed JSON, wrong types or unknown keys.
     pub fn from_json(text: &str) -> Result<Self, String> {
@@ -517,6 +516,7 @@ impl ShortModelParams {
             .chain(&gates)
             .chain(&self.flank_realign.rules(self.flank_max_err))
             .chain(&edge)
+            .chain(&self.gc_dropout.rules())
             .find(|(_, ok)| !ok)
         {
             Some((rule, _)) => Err(format!("model params violate {rule}")),
@@ -524,8 +524,7 @@ impl ShortModelParams {
         }
     }
 
-    /// Mosaic knobs (`short_mosaic`): a positive share step below one, non-negative gains, and
-    /// a read gate that needs reads.
+    /// Mosaic knobs: a positive share step below one, non-negative gains, a read gate.
     fn mosaic_rules(&self) -> [(&'static str, bool); 7] {
         [
             ("mosaic_min_gap_units >= 1", self.mosaic_min_gap_units >= 1),
