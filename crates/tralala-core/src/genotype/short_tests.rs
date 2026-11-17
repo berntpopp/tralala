@@ -432,7 +432,7 @@ fn spanning_far_tail_places_the_repeat_end() {
         obs_ref_span: 400,
         min_repeat_bp: 117,
         mapq: 60,
-        far_tail: Some((127, far, 14.6)),
+        far_tail: Some((partial_tail(127, far), 14.6)),
     };
     let w = |l: u32, p: &ShortModelParams| spanning_far_weight(&f, l, &weighed, p).unwrap_or(-1.0);
     assert!((w(117, &p) - 1.0).abs() < 1e-12);
@@ -446,8 +446,62 @@ fn spanning_far_tail_places_the_repeat_end() {
     };
     assert!(w(114, &zero).is_finite() && w(130, &zero) >= 0.0);
     let weak = SpanningPairFrag {
-        far_tail: Some((127, Vec::new(), 4.9)),
+        far_tail: Some((partial_tail(127, Vec::new()), 4.9)),
         ..f.clone()
     };
     assert!(spanning_far_weight(&weak, 130, &weighed, &p).is_none());
+}
+
+/// FXS `(CGG)n(AGG)n` on a pure CGG tract: a spanning pair's 136 bp tail (132 bp repeat + 4 flank
+/// bases) decomposed to the first segment alone places the repeat end as a partial's does
+/// (`tail_weighed`); the unit bound gave the true 44 units the step factor and 46 units 1.0.
+/// A tail with units of both segments keeps the unit bound.
+#[test]
+fn spanning_one_segment_tail_is_weighed_on_a_two_segment_branch() {
+    use super::spanning_far_weight;
+    use crate::genotype::fragment::{FlankingPartialFrag, SpanningPairFrag};
+    let p = ShortModelParams::default();
+    let fxs = crate::genotype::short_grid::ActiveBranch {
+        canonical_motifs: vec![b"CCG".to_vec(), b"AGG".to_vec()],
+        unit_seqs: vec![b"CGG".to_vec(), b"AGG".to_vec()],
+        edge_units: [vec![b"CGG".to_vec()], vec![b"AGG".to_vec()]],
+        ..cgg_branch()
+    };
+    let mut far = vec![-5.0; 20];
+    (far[0], far[4]) = (0.0, 11.0);
+    let tail = |segments: Vec<u32>| FlankingPartialFrag {
+        min_units: 45,
+        overhang_bp: 136,
+        mapq: 60,
+        branch_id: "b".to_owned(),
+        segments,
+        from_seg0: true,
+        far_llrs: far.clone(),
+        closes_count: false,
+    };
+    let pair = |segments| SpanningPairFrag {
+        obs_ref_span: 400,
+        min_repeat_bp: 135,
+        mapq: 60,
+        far_tail: Some((tail(segments), 11.0)),
+    };
+    let one = pair(vec![45, 0]);
+    assert_eq!(spanning_far_weight(&one, 132, &fxs, &p), Some(1.0));
+    let w138 = spanning_far_weight(&one, 138, &fxs, &p);
+    assert!(w138.is_some_and(|w| (w - p.short_floor_eps).abs() < 1e-12));
+    assert!(spanning_far_weight(&pair(vec![40, 5]), 132, &fxs, &p).is_none());
+}
+
+/// A one-segment flanking tail on [`cgg_branch`] with far-flank ratios `far`.
+fn partial_tail(overhang_bp: u32, far: Vec<f64>) -> crate::genotype::fragment::FlankingPartialFrag {
+    crate::genotype::fragment::FlankingPartialFrag {
+        min_units: 42,
+        overhang_bp,
+        mapq: 60,
+        branch_id: "b".to_owned(),
+        segments: vec![42],
+        from_seg0: true,
+        far_llrs: far,
+        closes_count: false,
+    }
 }
