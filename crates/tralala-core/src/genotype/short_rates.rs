@@ -290,6 +290,14 @@ pub(super) fn integrated_local_rate(len_bp: u32, unit_bp: u32, profile: &SampleP
     } else {
         0.0
     };
+    profile.rho * (cross_both + lambda_part + anchored_irr_positions(cross_both, profile))
+}
+
+/// Anchored-`IRR` positions (per `rho`) of an allele whose spanning positions are `cross_both`:
+/// the in-repeat share of [`integrated_local_rate`].
+fn anchored_irr_positions(cross_both: f64, profile: &SampleProfile) -> f64 {
+    let p = &profile.short_model;
+    let r_bp = f64_to_u32_clamped(profile.mean_read_len).max(p.min_model_read_len_bp) as usize;
     // The inner mate has no anchor once it reaches past read - anchor into the repeat: IRR
     // depths start where partial depths end, so the rate is continuous at the read length.
     let all_x = profile.expected_spanning_positions(r_bp + 1);
@@ -297,7 +305,14 @@ pub(super) fn integrated_local_rate(len_bp: u32, unit_bp: u32, profile: &SampleP
     // make a longer hidden allele cheaper (#21.2).
     let gc = profile.gc_ratio.max(p.airr_min_gc_ratio);
     let lambda_airr = 2.0 * gc * (all_x - cross_both).max(0.0);
-    profile.rho * (cross_both + lambda_part + lambda_airr * profile.dup_scale)
+    lambda_airr * profile.dup_scale
+}
+
+/// Expected anchored-`IRR` fragments of one allele of `len_bp`, as the likelihood rates them
+/// ([`integrated_local_rate`]); pass the thinned profile of a thinned locus.
+pub(super) fn expected_anchored_irrs(len_bp: u32, profile: &SampleProfile) -> f64 {
+    let min_span = len_bp as usize + 2 * profile.short_model.min_anchor_bp;
+    profile.rho * anchored_irr_positions(profile.expected_spanning_positions(min_span), profile)
 }
 
 /// Computes normalized stutter probabilities for `delta in -3..=3` at repeat count `c` (`Opus C1`).

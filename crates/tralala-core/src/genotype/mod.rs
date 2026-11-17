@@ -125,11 +125,7 @@ fn genotype_locus_internal(
     if let Some(call) = genotype_split_tracts(inp, cfg, alloc, &job) {
         return call;
     }
-    let mut call = genotype_short_locus(&job, &profile, alloc, pre);
-    let p = &cfg.short_model;
-    satellite::flag_call(&mut call, (inp.locus, inp.ref_ctx), &profile, p);
-    pool_only::flag_call(&mut call, alloc, &profile, p);
-    call
+    genotype_short_locus(&job, &profile, alloc, pre)
 }
 
 /// Catalogue loci with a long interior literal are genotyped per tract (`split.rs`); the

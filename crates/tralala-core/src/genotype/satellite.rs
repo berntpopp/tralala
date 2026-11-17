@@ -39,6 +39,10 @@ pub struct SatelliteFlankParams {
     /// Purity margin (`0.05`) by which an in-repeat mate must exceed the flank's best window
     /// to count as an anchored `IRR` (and to be kept when placed off the locus).
     pub irr_excess_purity: f64,
+    /// Highest purity bar (`0.97`) at which `IRR`s stay usable: above it a read cannot be told
+    /// from the near-pure flank, every `IRR` is dropped, and every call there is flagged (else a
+    /// real expansion would come out at reference length, unflagged).
+    pub irr_purity_bar_max: f64,
     /// `GQ` cap of a flagged call (`10`, the `LowGQ` line): its long allele is a lower bound.
     pub max_gq: u32,
 }
@@ -51,6 +55,7 @@ impl SatelliteFlankParams {
         min_mapq: 20,
         anchor_slack_bp: 30,
         irr_excess_purity: 0.05,
+        irr_purity_bar_max: 0.97,
         max_gq: 10,
     };
 }
@@ -99,6 +104,8 @@ pub(crate) struct SatelliteGate {
     repeat: (i64, i64),
     /// Purity an in-repeat read needs here: the flank's best plus `irr_excess_purity`.
     irr_min_purity: f64,
+    /// The bar is past `irr_purity_bar_max`: no `IRR` can count here.
+    irr_blind: bool,
     window: usize,
 }
 
@@ -117,6 +124,7 @@ impl SatelliteGate {
         Self {
             on: flank.is_some(),
             irr_min_purity: flank.unwrap_or(0.0) + sp.irr_excess_purity,
+            irr_blind: flank.is_some_and(|f| f + sp.irr_excess_purity > sp.irr_purity_bar_max),
             window: p.purity_phase_window_bp,
             contig: contig.unwrap_or(-1),
             min_mapq: sp.min_mapq,
@@ -176,27 +184,23 @@ impl SatelliteGate {
         if self.on {
             f.local_paired_irrs.clear();
             f.satellite_locus = true;
+            f.satellite_irr_blind = self.irr_blind;
         }
     }
 }
 
-/// Flags (and caps the `GQ` of) a satellite-locus call with an allele no read can enclose.
-pub(crate) fn flag_call(
-    call: &mut LocusCall,
-    (locus, ref_ctx): (&LocusSpec, &LocusRefContext),
-    profile: &SampleProfile,
-    p: &ShortModelParams,
-) {
-    let read_len = profile.mean_read_len;
-    let sp = p.sink_gate.satellite_flank;
-    let enclosable =
-        read_len - 2.0 * f64::from(u32::try_from(p.enclosing_min_anchor_bp).unwrap_or(0));
+/// Flags (and caps the `GQ` of) a satellite-locus call (the read gate was on) with an allele
+/// no read can enclose (its length is a flanking lower bound), or any call at an `IRR`-blind one.
+pub(crate) fn flag_call(call: &mut LocusCall, f: &ClassifiedFragments, profile: &SampleProfile) {
+    let p = &profile.short_model;
+    let anchors = f64::from(u32::try_from(p.enclosing_min_anchor_bp).unwrap_or(0));
+    let enclosable = profile.mean_read_len - 2.0 * anchors;
     let unenclosed = call
         .alleles
         .iter()
         .any(|a| f64::from(a.allele_bp) > enclosable);
-    if unenclosed && satellite_flank_purity(locus, ref_ctx, p).is_some() {
-        call.gq = call.gq.min(sp.max_gq);
+    if f.satellite_locus && (unenclosed || f.satellite_irr_blind) {
+        call.gq = call.gq.min(p.sink_gate.satellite_flank.max_gq);
         call.str_flags.push(SATELLITE_FLAG.to_owned());
     }
 }

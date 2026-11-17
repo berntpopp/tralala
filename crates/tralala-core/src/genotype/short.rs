@@ -652,6 +652,8 @@ pub(crate) fn genotype_short_locus(
     call.both_alleles_ge = ridge.both_alleles_ge;
     call.capture_lower_bound = ridge.capture_lb;
     call.low_support = low_support;
+    super::satellite::flag_call(&mut call, &frags, &cn_prof);
+    super::pool_only::flag_call(&mut call, alloc, &cn_prof);
     call
 }
 

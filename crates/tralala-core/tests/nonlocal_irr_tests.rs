@@ -120,13 +120,13 @@ fn satellite_pool_pairs_do_not_make_a_reference_locus_a_20kb_expansion() -> Test
 fn pool_sized_allele_without_its_anchored_irrs_is_flagged_pool_only() -> TestResult {
     let call = stray_irr_call()?;
     let max_bp = call.alleles.iter().map(|a| a.allele_bp).max().unwrap_or(0);
-    if max_bp > 1_000 {
-        assert!(
-            call.str_flags.iter().any(|f| f == "POOL_ONLY"),
-            "{:?}",
-            call.str_flags
-        );
-        assert!(call.gq <= 10, "GQ {}", call.gq);
-    }
+    // Precondition: the pool still sizes a 20 kb allele (else the ignored test above passes).
+    assert!(max_bp > 1_000, "no pool-sized allele: {max_bp} bp");
+    assert!(
+        call.str_flags.iter().any(|f| f == "POOL_ONLY"),
+        "{:?}",
+        call.str_flags
+    );
+    assert!(call.gq <= 10, "GQ {}", call.gq);
     Ok(())
 }
