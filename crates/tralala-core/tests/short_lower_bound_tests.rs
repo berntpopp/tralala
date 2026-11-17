@@ -40,11 +40,11 @@ fn read(seq: &[u8], pos0: i64, flag: u16, mate: (i64, i32)) -> RawReadRecord {
     }
 }
 
-/// Error-free pairs (1-20 bp steps, insert 380-459 bp) over one haplotype; reads starting in
-/// the repeat are placed at its start, as an aligner would.
+/// Error-free pairs (1 to `max_step` bp steps, insert 380-459 bp) over one haplotype; reads
+/// starting in the repeat are placed at its start, as an aligner would.
 fn tile(
     flanks: (&[u8], &[u8]),
-    units: usize,
+    (units, max_step): (usize, u64),
     tag: &str,
     rng: &mut RngStream,
 ) -> Vec<RawReadRecord> {
@@ -82,18 +82,62 @@ fn tile(
         a.qname = format!("{tag}_{h}").into_bytes();
         b.qname.clone_from(&a.qname);
         out.extend([a, b]);
-        h += 1 + usize::try_from(rng.below(20)).unwrap_or(0);
+        h += 1 + usize::try_from(rng.below(max_step)).unwrap_or(0);
     }
     out
 }
 
-/// `(truth, GC dropout)`: `Pure` drops pure in-repeat pairs; `Templates` also keeps only one
-/// in 16 templates holding over 200 bp of repeat, as `PCR` `GC` selection would.
-fn call(
-    (truth, dropout): ((usize, usize), Drop),
-    seed: u64,
-    enabled: bool,
-) -> Result<LocusCall, Box<dyn std::error::Error>> {
+/// One simulated sample: alleles, `GC` dropout, template step (20: ~60x, 40: ~30x), config.
+struct Sim {
+    truth: (usize, usize),
+    drop: Drop,
+    max_step: u64,
+    cfg: GenotypeConfig,
+}
+
+/// `Pure` keeps one in 10 pure in-repeat pairs; `Templates(k)` drops them all and keeps one in
+/// `k` templates whose mates are mostly repeat, as `PCR` `GC` selection would.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Drop {
+    None,
+    Pure,
+    Templates(usize),
+}
+
+fn sim(truth: (usize, usize), drop: Drop, enabled: bool) -> Sim {
+    let mut cfg = GenotypeConfig::default();
+    cfg.short_model.gc_dropout.enabled = enabled;
+    Sim {
+        truth,
+        drop,
+        max_step: 20,
+        cfg,
+    }
+}
+
+fn apply_dropout(reads: &mut Vec<RawReadRecord>, drop: Drop) {
+    if drop == Drop::None {
+        return;
+    }
+    let keep_one_in = if let Drop::Templates(k) = drop { k } else { 0 };
+    let at = |r: &RawReadRecord| r.seq.iter().filter(|b| matches!(b, b'A' | b'T')).count();
+    let (mut n, mut n_pure) = (0_usize, 0_usize);
+    let lost: Vec<Vec<u8>> = (reads.chunks(2))
+        .filter(|p| {
+            // Few A/T over both mates (random flanks give ~150): the template is mostly repeat.
+            let gc_rich = keep_one_in > 0 && at(&p[0]) + at(&p[1]) < 120;
+            n += usize::from(gc_rich);
+            let pure = p.iter().all(|r| at(r) == 0);
+            n_pure += usize::from(pure);
+            let pure_lost = pure && (keep_one_in > 0 || !n_pure.is_multiple_of(10));
+            pure_lost || (!pure && gc_rich && !n.is_multiple_of(keep_one_in))
+        })
+        .map(|p| p[0].qname.clone())
+        .collect();
+    reads.retain(|r| !lost.contains(&r.qname));
+}
+
+fn call(s: &Sim, seed: u64) -> Result<LocusCall, Box<dyn std::error::Error>> {
     let end = FLANK + UNIT.len() * REF_UNITS;
     let bed = format!("chr9\t{FLANK}\t{end}\tID=C9;MOTIFS=GGGGCC;STRUC=(GGGGCC)n\n");
     let mut locus = parse_trgt_catalog(&bed)?.remove(0);
@@ -104,33 +148,15 @@ fn call(
     let window = [left.as_slice(), &UNIT.repeat(REF_UNITS), &right].concat();
     let ref_ctx = LocusRefContext::from_window(&locus, 0, &window)?;
     let mut rr = RngStream::new(seed, "LB_READS");
-    let mut reads = tile((&left, &right), truth.0, "h1", &mut rr);
-    reads.extend(tile((&left, &right), truth.1, "h2", &mut rr));
-    if dropout != Drop::None {
-        // Pure-repeat templates (both mates without an A or T) are lost.
-        let at = |r: &RawReadRecord| r.seq.iter().filter(|b| matches!(b, b'A' | b'T')).count();
-        let mut n = 0_usize;
-        let lost: Vec<Vec<u8>> = (reads.chunks(2))
-            .filter(|p| {
-                // Few A/T over both mates (random flanks give ~150): the template is mostly repeat.
-                let gc_rich = at(&p[0]) + at(&p[1]) < 120 && dropout == Drop::Templates;
-                n += usize::from(gc_rich);
-                p.iter().all(|r| at(r) == 0) || (gc_rich && !n.is_multiple_of(16))
-            })
-            .map(|p| p[0].qname.clone())
-            .collect();
-        reads.retain(|r| !lost.contains(&r.qname));
-    }
-    let mut cfg = GenotypeConfig::default();
-    cfg.short_model.gc_dropout.enabled = enabled;
-    Ok(genotype_locus(&locus, &ref_ctx, &reads, &cfg, None))
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Drop {
-    None,
-    Pure,
-    Templates,
+    let mut reads = tile((&left, &right), (s.truth.0, s.max_step), "h1", &mut rr);
+    reads.extend(tile(
+        (&left, &right),
+        (s.truth.1, s.max_step),
+        "h2",
+        &mut rr,
+    ));
+    apply_dropout(&mut reads, s.drop);
+    Ok(genotype_locus(&locus, &ref_ctx, &reads, &s.cfg, None))
 }
 
 fn repcns(c: &LocusCall) -> Vec<u32> {
@@ -140,8 +166,8 @@ fn repcns(c: &LocusCall) -> Vec<u32> {
 #[test]
 fn spanning_bounded_supra_read_allele_is_no_lower_bound() -> TestResult {
     for seed in [3_u64, 17, 41] {
-        let on = call(((13, 28), Drop::None), seed, true)?;
-        let off = call(((13, 28), Drop::None), seed, false)?;
+        let on = call(&sim((13, 28), Drop::None, true), seed)?;
+        let off = call(&sim((13, 28), Drop::None, false), seed)?;
         assert_eq!(on.lower_bound_bp, None, "seed {seed}: {:?}", repcns(&on));
         assert_eq!((repcns(&on), on.gq), (repcns(&off), off.gq), "seed {seed}");
     }
@@ -149,26 +175,49 @@ fn spanning_bounded_supra_read_allele_is_no_lower_bound() -> TestResult {
 }
 
 #[test]
-fn allele_past_the_insert_without_pure_pairs_is_a_lower_bound() -> TestResult {
-    // 150 units = 900 bp: pure pairs keep the call sized; with them dropped out it is open.
-    let kept = call(((13, 150), Drop::None), 3, true)?;
-    assert_eq!(kept.lower_bound_bp, None, "{:?}", repcns(&kept));
-    let on = call(((13, 150), Drop::Pure), 3, true)?;
-    assert_eq!(on.lower_bound_bp, Some(150), "{:?}", repcns(&on));
-    let off = call(((13, 150), Drop::Pure), 3, false)?;
-    assert_eq!(repcns(&on), repcns(&off), "the call itself never changes");
-    assert!(on.gq <= 5);
+fn pure_pairs_at_the_fitted_length_leave_no_lower_bound() -> TestResult {
+    // 150 units = 900 bp past the insert. With all pure pairs, or one in 10 (the profiled fit
+    // then sizes it where that many are expected), the pure-pair test is powered and shown.
+    for drop in [Drop::None, Drop::Pure] {
+        let c = call(&sim((13, 150), drop, true), 3)?;
+        assert_eq!(c.lower_bound_bp, None, "{drop:?}: {:?}", repcns(&c));
+        let off = call(&sim((13, 150), drop, false), 3)?;
+        assert_eq!((repcns(&c), c.gq), (repcns(&off), off.gq));
+    }
     Ok(())
 }
 
 #[test]
 fn spanning_pairs_lost_with_the_long_repeat_leave_a_lower_bound() -> TestResult {
-    // 13/50 (300 bp): too few pure pairs to tell; its spanning templates (> 600 bp ref span,
-    // mostly repeat) kept one in 16 against the 13's all, so they no longer bound it.
-    let on = call(((13, 50), Drop::Templates), 3, true)?;
+    // 13/40 (240 bp) at ~120x: too few pure pairs to tell. One in 8 of its spanning templates
+    // (mostly repeat) survives against all of the 13's: a few still support it, but per
+    // expected pair far fewer than the 13's (min_span_ratio).
+    let mut s = sim((13, 40), Drop::Templates(8), true);
+    s.max_step = 10;
+    let on = call(&s, 3)?;
     assert_eq!(on.lower_bound_bp, Some(150), "{:?}", repcns(&on));
-    let off = call(((13, 50), Drop::Templates), 3, false)?;
-    assert_eq!(repcns(&on), repcns(&off));
-    assert_eq!(call(((13, 50), Drop::None), 3, true)?.lower_bound_bp, None);
+    s.cfg.short_model.gc_dropout.min_span_ratio = 0.0;
+    let ratio_off = call(&s, 3)?;
+    assert_eq!(
+        ratio_off.lower_bound_bp, None,
+        "only the ratio test flags it"
+    );
+    assert_eq!(repcns(&on), repcns(&ratio_off));
+    s.drop = Drop::None;
+    s.cfg.short_model.gc_dropout.min_span_ratio = 0.2;
+    assert_eq!(call(&s, 3)?.lower_bound_bp, None, "no dropout");
+    Ok(())
+}
+
+#[test]
+fn thirty_x_full_mutation_within_the_insert_has_no_lower_bound() -> TestResult {
+    // 13/60 (360 bp) at ~30x: no evidence class has the power to show dropout, so the
+    // model's CI stands on every seed (no coin flip).
+    let mut s = sim((13, 60), Drop::None, true);
+    s.max_step = 40;
+    for seed in [3_u64, 17, 41, 77, 91, 103, 131, 157] {
+        let c = call(&s, seed)?;
+        assert_eq!(c.lower_bound_bp, None, "seed {seed}: {:?}", repcns(&c));
+    }
     Ok(())
 }

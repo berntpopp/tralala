@@ -51,6 +51,19 @@ impl ActiveBranch {
         )
     }
 
+    /// Most clinical units whose [`Self::len_bp`] fits in `bp` (`min_counted_units` if none).
+    #[must_use]
+    pub(crate) fn units_within(&self, bp: u32) -> u32 {
+        let fixed = i64::from(self.uncounted_bp)
+            + i64::from(self.counted_fixed_bp)
+            + i64::from(self.bp_offset);
+        let var = (i64::from(bp) - fixed)
+            .max(0)
+            .div_euclid(i64::from(self.unit_bp.max(1)));
+        self.min_counted_units
+            .saturating_add(u32::try_from(var).unwrap_or(u32::MAX))
+    }
+
     /// Unit repertoire mixes lengths (unit counts are then not proportional to bp).
     #[must_use]
     pub(crate) fn has_mixed_unit_lengths(&self) -> bool {

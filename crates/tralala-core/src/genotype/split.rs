@@ -179,9 +179,35 @@ pub(crate) fn merge_tract_calls(
         max_counts(tracts),
     );
     call.capture_lower_bound = tracts.iter().any(|t| t.capture_lower_bound);
-    call.lower_bound_bp = tracts.iter().filter_map(|t| t.lower_bound_bp).min();
+    call.lower_bound_bp = tract_lower_bound(tracts, lit_bp);
     call.low_support = het_tracts >= 2 || tracts.iter().any(|t| t.low_support);
     Some(call)
+}
+
+/// [`merged_lower_bound`] of tract calls whose allele `i` merge (with `lit_bp` of literals).
+fn tract_lower_bound(tracts: &[LocusCall], lit_bp: u32) -> Option<u32> {
+    let n = tracts.first().map_or(0, |t| t.alleles.len());
+    let bp = |t: &LocusCall, i: usize| t.alleles.get(i).map_or(0, |a| a.allele_bp);
+    let merged: Vec<u32> = (0..n)
+        .map(|i| lit_bp + tracts.iter().map(|t| bp(t, i)).sum::<u32>())
+        .collect();
+    let open: Vec<(Option<u32>, Vec<u32>)> = (tracts.iter())
+        .map(|t| (t.lower_bound_bp, (0..n).map(|i| bp(t, i)).collect()))
+        .collect();
+    merged_lower_bound(&open, &merged)
+}
+
+/// `lower_bound_bp` of the merged call: just below the shortest merged allele holding an open
+/// tract allele (`(tract lower_bound_bp, tract allele bp)`, alleles in `merged_bp` order), or
+/// `None` when a merged allele with no open tract allele is as long.
+fn merged_lower_bound(tracts: &[(Option<u32>, Vec<u32>)], merged_bp: &[u32]) -> Option<u32> {
+    let open = |i: usize| {
+        (tracts.iter()).any(|(lb, bps)| lb.zip(bps.get(i)).is_some_and(|(lb, &bp)| bp > lb))
+    };
+    let (opened, closed): (Vec<_>, Vec<_>) =
+        (merged_bp.iter().enumerate()).partition(|(i, _)| open(*i));
+    let bound = opened.iter().map(|&(_, &bp)| bp).min()?.saturating_sub(1);
+    closed.iter().all(|&(_, &bp)| bp <= bound).then_some(bound)
 }
 
 fn empty_allele(allele_bp: u32, n_motifs: usize) -> CalledAllele {
@@ -244,7 +270,22 @@ fn add_tract_allele(
 
 #[cfg(test)]
 mod tests {
-    use super::split_at_long_literals;
+    use super::{merged_lower_bound, split_at_long_literals};
+
+    /// ARX `(GCG)n` + 84 bp + `(GCG)n`: tract 1's 180 bp allele past 150 bp reads is open; the
+    /// merged normal allele (tract 1's 30 bp + literal + tract 2's 60 bp = 174 bp) is not.
+    #[test]
+    fn only_merged_alleles_holding_an_open_tract_allele_are_open() {
+        let tracts = [(Some(150), vec![30, 180]), (None, vec![60, 60])];
+        assert_eq!(merged_lower_bound(&tracts, &[174, 324]), Some(323));
+        assert_eq!(
+            merged_lower_bound(&[(None, vec![30, 180])], &[30, 180]),
+            None
+        );
+        // No threshold separates an open 200 bp allele from a closed 250 bp one.
+        let crossed = [(Some(150), vec![20, 160]), (None, vec![230, 40])];
+        assert_eq!(merged_lower_bound(&crossed, &[250, 200]), None);
+    }
     use crate::catalog::parse_trgt_catalog;
     use crate::genotype::types::LocusRefContext;
 

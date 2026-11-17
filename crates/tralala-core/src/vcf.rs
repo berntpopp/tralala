@@ -299,14 +299,9 @@ fn format_allele_strings(
         .iter()
         .map(|a| {
             let lo = a.ci_lo.min(a.repcn);
-            if let Some(bp) = lower_bound_bp.filter(|&bp| a.allele_bp > bp) {
-                // The evidence bounds it at the read length; an over-call's `ci_lo` may not.
-                let read_units =
-                    (u64::from(bp) * u64::from(a.repcn)).div_euclid(u64::from(a.allele_bp.max(1)));
-                format!(
-                    "{}-.",
-                    lo.min(u32::try_from(read_units).unwrap_or(u32::MAX))
-                )
+            // `ci_lo` of a lower-bound allele is what the reads show (`mark_lower_bound`).
+            if lower_bound_bp.is_some_and(|bp| a.allele_bp > bp) {
+                format!("{lo}-.")
             } else {
                 format!("{lo}-{}", a.ci_hi.max(a.repcn))
             }
