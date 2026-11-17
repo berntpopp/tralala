@@ -46,6 +46,8 @@ fn tract_calls(
     let none = AllocatedIrrEvidence::default();
     // A segment's flank holds its sibling tracts, whose sample length is not the reference's:
     // the flank realigner scored it as fixed flank (HTT 17 CAG vs 19: 7 CCG moved to 5).
+    // ponytail: off on both sides, so the outer (true reference) flanks also lose the realigner;
+    // gate only the inner sides if compound loci show short-anchor errors.
     let mut cfg = *cfg;
     cfg.short_model.flank_realign.mode = super::flank_realign::FlankRealignMode::Off;
     let tracts = parts
@@ -147,7 +149,18 @@ pub(super) fn resize_compound(
     }
     let room = (profile.mean_read_len, p.enclosing_min_anchor_bp);
     let phased = enclosed_short(&whole, inp.locus.primary_motif_len, room);
-    split::merge_tract_calls(job, &tracts, &literals, (p.unphased_gq, phased)).unwrap_or(whole)
+    let whole_gq = whole.gq.max(p.unphased_gq);
+    let pairing_from_whole = phased.is_some();
+    split::merge_tract_calls(job, &tracts, &literals, (p.unphased_gq, phased)).map_or(
+        whole,
+        |mut c| {
+            // The pairing comes from the whole call, so it is no surer than that call.
+            if pairing_from_whole {
+                c.gq = c.gq.min(whole_gq);
+            }
+            c
+        },
+    )
 }
 
 #[cfg(test)]
