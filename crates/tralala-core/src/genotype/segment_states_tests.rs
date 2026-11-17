@@ -25,6 +25,7 @@ fn partial(segments: Vec<u32>, anchored_left: bool) -> FlankingPartialFrag {
         segments,
         far_llrs: Vec::new(),
         closes_count: false,
+        units: Vec::new(),
         from_seg0: anchored_left,
     }
 }
@@ -267,5 +268,19 @@ fn an_incomplete_counted_fixed_segment_leaves_the_count_open() -> Result<(), Str
     // has not seen the whole counted suffix, whatever the open-run threshold.
     assert!(!partial_closes_count(&locus, (&id, &[1, 6, 1]), false, 1));
     assert!(partial_closes_count(&locus, (&id, &[2, 6, 1]), false, 1));
+    Ok(())
+}
+
+#[test]
+fn only_a_multi_motif_branch_needs_a_read_split() -> Result<(), String> {
+    let bed = "chr1\t200\t275\tID=SCA37;MOTIFS=AAAAT,GAAAT;STRUC=(AAAAT)n(GAAAT)n\n\
+               chr6\t200\t314\tID=SCA17;MOTIFS=CAG;STRUC=(CAG)nCAACAGCAA(CAG)n\n\
+               chr4\t200\t260\tID=HD;MOTIFS=CAG;STRUC=(CAG)n\n";
+    let specs = crate::catalog::parse_trgt_catalog(bed).map_err(|e| e.to_string())?;
+    let need: Vec<bool> = specs
+        .iter()
+        .map(|l| needs_read_split(&l.branches[0]))
+        .collect();
+    assert_eq!(need, [true, false, false]);
     Ok(())
 }

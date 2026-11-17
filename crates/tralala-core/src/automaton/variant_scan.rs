@@ -108,3 +108,56 @@ fn match_variant_on_span(
     }
     None
 }
+
+/// Per-motif tally of the decoded units: a repeat unit whose bases match another repeat unit
+/// of the branch (same length) with fewer mismatches counts as that unit's motif. Catalogue
+/// `FMR1 (CGG)n(AGG)n`: an `AGG` inside the `CGG` run decodes as a mismatched `CGG` unit,
+/// yet it is one of the allele's `AGG`s.
+/// `unit_chain[k]` (the motif of span `k`) is relabelled alike.
+pub(crate) fn retally_motif_counts(
+    branch: &ClassBranch,
+    (slice_pack, spans): (&[u8], &[UnitSpanRecord]),
+    motif_counts: &mut [u32],
+    unit_chain: &mut [u16],
+) {
+    fn repeat_units(s: &CompiledSegment) -> Option<&[UnitDef]> {
+        match s {
+            CompiledSegment::Repeat { units, .. } => Some(units.as_slice()),
+            _ => None,
+        }
+    }
+    let all: Vec<&UnitDef> = branch
+        .segments
+        .iter()
+        .filter_map(repeat_units)
+        .flatten()
+        .collect();
+    let ham = |a: &[u8], b: &[u8]| a.iter().zip(b).filter(|(x, y)| x != y).count();
+    for (k, span) in spans.iter().enumerate().filter(|t| t.1.edits > 0) {
+        let own = branch
+            .segments
+            .get(usize::from(span.seg_idx))
+            .and_then(repeat_units)
+            .and_then(|u| u.get(usize::from(span.local_unit_idx)));
+        let obs = slice_pack.get(span.start_byte as usize..span.end_byte as usize);
+        let (Some(own), Some(obs)) = (own, obs) else {
+            continue;
+        };
+        let near = all
+            .iter()
+            .filter(|w| w.seq.len() == obs.len() && w.motif_idx != own.motif_idx)
+            .min_by_key(|w| ham(obs, &w.seq));
+        if obs.len() == own.seq.len()
+            && let Some(w) = near.filter(|w| ham(obs, &w.seq) < ham(obs, &own.seq))
+            && let Some(from) = motif_counts.get_mut(usize::from(own.motif_idx))
+        {
+            *from = from.saturating_sub(1);
+            if let Some(to) = motif_counts.get_mut(usize::from(w.motif_idx)) {
+                *to += 1;
+            }
+            if let Some(c) = unit_chain.get_mut(k) {
+                *c = w.motif_idx;
+            }
+        }
+    }
+}

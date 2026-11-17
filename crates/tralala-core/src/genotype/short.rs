@@ -10,6 +10,7 @@ use crate::genotype::fragment::{
     ClassifiedFragments, FlankingPartialFrag, reconcile_and_classify_short_capped,
     scale_ultra_deep_cn_inputs,
 };
+use crate::genotype::motif_tally;
 use crate::genotype::params::ShortModelParams;
 use crate::genotype::posterior::{Posterior as PosteriorSummary, solve_tuples};
 use crate::genotype::segment_states::{
@@ -636,6 +637,7 @@ pub(crate) fn genotype_short_locus(
         allele.class_resolved |= mass >= cn_prof.short_model.class_resolved_min_mass;
         alleles.push(allele);
     }
+    motif_tally::apply_partial_tallies(&mut alleles, locus, &frags);
     sort_coupled_alleles(&mut alleles);
     let ctx = (post.map_indices.as_slice(), post.gq, ridge.is_ridge, locus);
     let (gq, mosaic) = short_mosaic::apply_mosaic(&mut alleles, ctx, &fine_tbl);
