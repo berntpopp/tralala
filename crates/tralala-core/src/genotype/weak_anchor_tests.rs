@@ -158,6 +158,18 @@ fn branch_rates(
     side: (bool, Option<bool>, f64),
     lens: &[u32],
 ) -> Vec<f64> {
+    calibrated_branch_rates(catalog, window, seq, side, (lens, None))
+}
+
+/// [`branch_rates`] with the branch's unit length set as `branch_calib` fits it from enclosing
+/// reads (`Some(unit)`: `unit` bp, no intercept).
+fn calibrated_branch_rates(
+    catalog: &str,
+    window: &[u8],
+    seq: &[u8],
+    side: (bool, Option<bool>, f64),
+    (lens, unit): (&[u32], Option<u32>),
+) -> Vec<f64> {
     use crate::genotype::fragment::ClassifiedFragments;
     use crate::genotype::short_grid::select_active_branches;
     use crate::genotype::short_rates::anchored_irr_point_rate;
@@ -171,9 +183,14 @@ fn branch_rates(
     let prof = SampleProfile::calibrate(&[], &locus, &ref_ctx, 2, &GenotypeConfig::default());
     let p = &prof.short_model;
     let branches = select_active_branches(&locus, &ClassifiedFragments::default(), p);
-    let (Some(branch), Some(cm)) = (branches.first(), locus.canonical_motifs.first()) else {
+    let (Some(mut branch), Some(cm)) = (branches.first().cloned(), locus.canonical_motifs.first())
+    else {
         return Vec::new();
     };
+    if let Some(u) = unit {
+        (branch.unit_bp, branch.bp_offset) = (u, 0);
+    }
+    let branch = &branch;
     let read = RawReadRecord {
         seq: seq.to_vec(),
         qual: vec![37; seq.len()],
@@ -181,7 +198,9 @@ fn branch_rates(
     };
     let irr = AnchoredIrrFrag {
         anchor_dist_bp: 168,
-        irr_repeat_bp: 137,
+        irr_repeat_bp: crate::num::f64_to_u32_clamped(
+            (side.2 * crate::num::usize_to_f64(seq.len())).floor(),
+        ),
         anchored_left: side.0,
         read_len: u32::try_from(seq.len()).unwrap_or(0),
         end_llrs: irr_mate_end_llrs(&read, side, (&locus, &ref_ctx), p),
@@ -219,6 +238,27 @@ fn body_sequence_at_a_mate_end_is_not_flank_evidence() {
     let seq = [&HTT_LEFT[198..], &allele[..149]].concat();
     let r = branch_rates(HTT, &w, &seq, (false, Some(true), 0.91), &[144, 168]);
     assert!(ratio(&r) > 1.0, "168 / 144: {r:?}");
+}
+
+/// hg38 `FRDA_FXN` flanks (chr9:69037086-69037286 and 69037304-69037504): poly-A, `A`-rich.
+const FXN_LEFT: &[u8] = b"ACTTTGGGATTGGTTGCCAGTGCTTAAAAGTTAGGACTTAGAAAATGGATTTCCTGGCAGGACGCGGTGGCTCATGCCCATAAT\
+CTCAGCACTTTGGGAGGCCTAGGAAGGTGGATCACCTGAGGTCCGGAGTTCAAGACTAACCTGGCCAACATGGTGAAACCCAGTATCTACTAAAAAATACAAAAAAAAAAAAAAAA";
+const FXN_RIGHT: &[u8] = b"AATAAAGAAAAGTTAGCCGGGCGTGGTGTCGCGCGCCTGTAATCCCAGCTACTCCAGAGGCTGCGGCAGGAGAATCGCTTGAGCCCGG\
+GAGGCAGAGGTTGCATTAAGCCAAGATCGCCCAATGCACTCCGGCCTGGGCGACAGAGCAAGACTCCGTCTCAAAAAATAATAATAATAAATAAAAATAAAAAATAAAATGG";
+
+/// FRDA deepedge 19/48 (WS-7F): a right-anchored pure `GAA` mate ends in 8 bp of the `A`-rich
+/// right flank (purity 148/151). The TRGT `(GAA)n(GAAGGA)n` puts `GAAGGA` at the right junction,
+/// so that end was not weighed: its purity window allowed 3 bp and the 8 bp piece could not
+/// fit 144 bp, only a 156 bp allele (90x more mass). A one-tract branch (`GAA` fit by
+/// `branch_calib`) weighs both ends: the piece fits either allele alike.
+#[test]
+fn a_one_tract_mate_is_weighed_next_to_an_empty_second_segment() {
+    let cat = "chr9\t200\t218\tID=FRDA;MOTIFS=GAA,GAAGGA;STRUC=(GAA)n(GAAGGA)n\n";
+    let w = [FXN_LEFT, &b"GAA".repeat(6), FXN_RIGHT].concat();
+    let seq = [&b"GAA".repeat(48)[1..], &FXN_RIGHT[..8]].concat();
+    let side = (false, Some(true), 148.0 / 151.0);
+    let r = calibrated_branch_rates(cat, &w, &seq, side, (&[156, 144], Some(3)));
+    assert!(ratio(&r) > 0.5, "144 / 156: {r:?}");
 }
 
 /// Per junction: an end is weighed only next to a repeat segment of the mate's motif family
