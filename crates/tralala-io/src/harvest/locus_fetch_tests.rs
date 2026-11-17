@@ -170,9 +170,14 @@ fn run_split_fetch_hands_each_record_once_in_contig_order() {
         pool.install(|| {
             let jobs = contig_runs(contigs.clone(), window_bp);
             let readers = (&mut reader, &open, usize::MAX);
-            fetch_jobs_in_order(readers, &jobs, window_bp, |id, recs| {
-                out.extend(recs.iter().map(|r| (id, r.virtual_offset)));
-            })
+            fetch_jobs_in_order(
+                readers,
+                (&jobs, &BamRecord::clone),
+                window_bp,
+                |id, recs| {
+                    out.extend(recs.iter().map(|r| (id, r.virtual_offset)));
+                },
+            )
         })
         .unwrap();
         out

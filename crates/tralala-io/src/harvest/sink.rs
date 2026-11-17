@@ -11,10 +11,12 @@ use tralala_core::genotype::{GlobalIrrPool, RawReadRecord};
 use tralala_core::seq::{canonical_motif, for_each_canonical_kmer, revcomp_bytes};
 
 use crate::bam::BamRecord;
+use crate::bgzf::VirtualOffset;
 use crate::error::IoError;
 use crate::harvest::bam_convert::bam_record_to_raw;
-use crate::harvest::source::{IndexedAlignments, contig_runs, fetch_jobs_in_order};
+use crate::harvest::source::{Fetched, IndexedAlignments, contig_runs, fetch_jobs_in_order};
 use crate::io_stats::{self, IoSource};
+use rayon::prelude::*;
 
 const SINK_WINDOW_PAD_BP: u64 = 1_000;
 const COALESCE_GAP_BP: u64 = 2_048;
@@ -91,7 +93,7 @@ pub fn coalesce_genomic_intervals(raw: &[(u64, u64)], gap_bp: u64) -> Vec<(u64, 
 }
 
 pub use crate::harvest::purity::best_catalog_motif_purity;
-pub(crate) use crate::harvest::purity::{irr_read_purities, irr_read_purity};
+pub(crate) use crate::harvest::purity::irr_read_purity;
 
 fn collect_locus_vntr_units(loc: &LocusSpec) -> (Option<Vec<u8>>, Vec<Vec<u8>>) {
     let min_len = if loc.primary_motif_len >= 3 { 3 } else { 1 };
@@ -298,23 +300,26 @@ impl<'a> PendingIrrTracker<'a> {
     /// `pur` is the [`irr_read_purity`] of `rec`, precomputed so batches can score in parallel.
     /// A pair counts when both mates reach `PURE_IRR_MIN_PURITY` on the same motif.
     pub(crate) fn ingest_bam_record(&mut self, rec: &BamRecord, pur: Option<(&'a [u8], f64)>) {
-        let Some((motif, _)) = pur.filter(|&(_, p)| p >= PURE_IRR_MIN_PURITY) else {
-            return;
-        };
-        let mate_bit = rec.flag & 0xC0;
-        if let Some(prev) = self.pending.remove(rec.qname.as_slice())
+        if let Some((motif, _)) = pur.filter(|&(_, p)| p >= PURE_IRR_MIN_PURITY) {
+            self.ingest_pure(&rec.qname, rec.flag & 0xC0, motif);
+        }
+    }
+
+    /// A pure read (purity at least `PURE_IRR_MIN_PURITY` on `motif`).
+    fn ingest_pure(&mut self, qname: &[u8], mate_bit: u16, motif: &'a [u8]) {
+        if let Some(prev) = self.pending.remove(qname)
             && prev.mate_bit != mate_bit
             && prev.motif == motif
         {
             match &mut self.pair_qnames {
-                Some(q) => q.push((rec.qname.clone(), motif)),
+                Some(q) => q.push((qname.to_vec(), motif)),
                 None => *self.counts.entry(motif).or_insert(0) += 1,
             }
             return;
         }
         insert_bounded_pending(
             &mut self.pending,
-            rec.qname.clone(),
+            qname.to_vec(),
             BufferedIrrRead { mate_bit, motif },
         );
     }
@@ -350,26 +355,120 @@ struct SinkSweepState<'a> {
     recovered_plain_mates: usize,
     rescued_mates: usize,
     /// `Some`: only records starting in these per-contig spans feed `irr_tracker`.
-    irr_spans: Option<BTreeMap<usize, Vec<(u64, u64)>>>,
+    irr_spans: Option<&'a IrrSpans>,
+}
+
+/// What the sweep keeps of one record, decided as it is decoded ([`sift`]): a
+/// pileup's records are never held whole, only wanted mates are.
+pub(super) struct SweepRec<'a> {
+    virtual_offset: VirtualOffset,
+    pos0: i32,
+    end0: u64,
+    kind: SweepKind<'a>,
+}
+
+enum SweepKind<'a> {
+    /// Unused by the sweep.
+    Skip,
+    /// A pure read the `IRR` tracker takes.
+    Pure {
+        qname: Box<[u8]>,
+        mate_bit: u16,
+        motif: &'a [u8],
+    },
+    /// A record with a wanted qname, whole, with its purity.
+    Wanted(Box<(BamRecord, Purity<'a>)>),
+}
+
+impl Fetched for SweepRec<'_> {
+    fn virtual_offset(&self) -> VirtualOffset {
+        self.virtual_offset
+    }
+    fn reference_end0(&self) -> u64 {
+        self.end0
+    }
+}
+
+/// The per-contig spans whose records alone feed the `IRR` tracker (`None`: all of them).
+type IrrSpans = BTreeMap<usize, Vec<(u64, u64)>>;
+
+/// A read's best catalogue motif and its purity ([`irr_read_purity`]).
+type Purity<'a> = Option<(&'a [u8], f64)>;
+
+/// `rec` as [`SinkSweepState::ingest_bam_record`] would use it: read-only, so the reader threads
+/// sift in parallel and in-order ingest stays thread-count invariant.
+fn sift<'a>(
+    rec: &BamRecord,
+    plan: &RescuePlan,
+    (motif_table, irr_spans): (&'a CatalogMotifTable, Option<&IrrSpans>),
+) -> SweepRec<'a> {
+    let item = |kind| SweepRec {
+        virtual_offset: rec.virtual_offset,
+        pos0: rec.pos0,
+        end0: rec.reference_end0(),
+        kind,
+    };
+    if (rec.flag & (0x100 | 0x200 | 0x800)) != 0 || rec.duplex_code() == Some(-1) {
+        return item(SweepKind::Skip);
+    }
+    // A locally paired qname never reaches the tracker, so its purity would go unused.
+    let local = plan.local_paired_qnames.contains(rec.qname.as_slice());
+    let pur = if local {
+        None
+    } else {
+        irr_read_purity(rec, motif_table)
+    };
+    if plan.wanted_by_qname.contains_key(rec.qname.as_slice()) {
+        return item(SweepKind::Wanted(Box::new((rec.clone(), pur))));
+    }
+    let out_of_spans = irr_spans.is_some_and(|s| !rescue_guard::in_spans(s, rec));
+    match pur.filter(|&(_, p)| p >= PURE_IRR_MIN_PURITY) {
+        Some((motif, _)) if !out_of_spans => item(SweepKind::Pure {
+            qname: rec.qname.clone().into_boxed_slice(),
+            mate_bit: rec.flag & 0xC0,
+            motif,
+        }),
+        _ => item(SweepKind::Skip),
+    }
 }
 
 impl<'a> SinkSweepState<'a> {
-    /// Scores `recs` in parallel (`rayon`), then ingests them in order: thread-count invariant.
-    /// `on_used` sees each record and whether the sweep used it (profile only).
+    /// Ingests sifted `recs` in order; `on_used` sees each one's start and whether the sweep
+    /// used it (profile only).
+    fn ingest_sifted(
+        &mut self,
+        recs: &[SweepRec<'a>],
+        plan: &RescuePlan,
+        locus_reads: &mut [Vec<RawReadRecord>],
+        mut on_used: impl FnMut(i32, bool),
+    ) {
+        for r in recs {
+            let used = match &r.kind {
+                SweepKind::Skip => false,
+                SweepKind::Pure {
+                    qname,
+                    mate_bit,
+                    motif,
+                } => {
+                    self.irr_tracker.ingest_pure(qname, *mate_bit, motif);
+                    true
+                }
+                SweepKind::Wanted(w) => self.ingest_bam_record(&w.0, w.1, plan, locus_reads),
+            };
+            on_used(r.pos0, used);
+        }
+    }
+
+    /// Sifts `recs` in parallel (`rayon`), then ingests them in order: thread-count invariant.
     fn ingest_batch(
         &mut self,
         recs: &[BamRecord],
         plan: &RescuePlan,
         locus_reads: &mut [Vec<RawReadRecord>],
-        mut on_used: impl FnMut(&BamRecord, bool),
     ) {
-        // A locally paired qname never reaches the tracker (`ingest_bam_record`), so its purity
-        // would go unused.
-        let local = |r: &BamRecord| plan.local_paired_qnames.contains(r.qname.as_slice());
-        let purs = irr_read_purities(recs, self.motif_table, local);
-        for (rec, pur) in recs.iter().zip(purs) {
-            on_used(rec, self.ingest_bam_record(rec, pur, plan, locus_reads));
-        }
+        let ctx = (self.motif_table, self.irr_spans);
+        let sifted: Vec<SweepRec<'a>> = recs.par_iter().map(|r| sift(r, plan, ctx)).collect();
+        self.ingest_sifted(&sifted, plan, locus_reads, |_, _| ());
     }
 
     fn ingest_bam_record(
@@ -391,7 +490,6 @@ impl<'a> SinkSweepState<'a> {
         if plan.local_paired_qnames.contains(rec.qname.as_slice())
             || self
                 .irr_spans
-                .as_ref()
                 .is_some_and(|s| !rescue_guard::in_spans(s, rec))
         {
             return false;
@@ -454,10 +552,12 @@ fn sweep_sink_contigs<R: IndexedAlignments + Send>(
     let jobs = contig_runs(merged, window_bp);
     let (ivs, why) = (&plan.sink_intervals, &plan.sink_origins);
     let mut wins = WindowTally::new(ivs, why, COALESCE_GAP_BP, readers.0.header());
-    let done = fetch_jobs_in_order(readers, &jobs, window_bp, |ref_id, records| {
-        state.ingest_batch(records, plan, locus_reads, |rec, used| {
+    let ctx = (state.motif_table, state.irr_spans);
+    let sifter = |rec: &BamRecord| sift(rec, plan, ctx);
+    let done = fetch_jobs_in_order(readers, (&jobs, &sifter), window_bp, |ref_id, records| {
+        state.ingest_sifted(records, plan, locus_reads, |pos0, used| {
             if let Some(w) = wins.as_mut() {
-                w.add(ref_id, rec, used);
+                w.add(ref_id, pos0, used);
             }
         });
     });
@@ -486,6 +586,7 @@ pub(crate) fn rescue_mates_and_harvest_sinks<R: IndexedAlignments + Send>(
     add_reference_sinks(&mut plan, sinks, &motif_table, reader.header());
     rescue_guard::guard_plan(&mut plan, &gate.rescue_guard, &*reader, rescue_windows);
     tralala_core::phase::mark("rescue plan");
+    let irr_spans = (!gate.irr_from_rescue).then(|| rescue_guard::sink_spans(&plan));
     let mut state = SinkSweepState {
         motif_table: &motif_table,
         rescued_keys: FxHashSet::default(),
@@ -493,7 +594,7 @@ pub(crate) fn rescue_mates_and_harvest_sinks<R: IndexedAlignments + Send>(
         recovered_irr_mates: 0,
         recovered_plain_mates: 0,
         rescued_mates: 0,
-        irr_spans: (!gate.irr_from_rescue).then(|| rescue_guard::sink_spans(&plan)),
+        irr_spans: irr_spans.as_ref(),
     };
 
     sweep_sink_contigs(
@@ -514,13 +615,13 @@ pub(crate) fn rescue_mates_and_harvest_sinks<R: IndexedAlignments + Send>(
             bases += rec.seq.len();
             batch.push(rec.clone());
             if batch.len() == UNPLACED_BATCH || bases >= UNPLACED_BATCH_BASES {
-                state.ingest_batch(&batch, &plan, locus_reads, |_, _| ());
+                state.ingest_batch(&batch, &plan, locus_reads);
                 batch.clear();
                 bases = 0;
             }
             Ok(())
         })?;
-        state.ingest_batch(&batch, &plan, locus_reads, |_, _| ());
+        state.ingest_batch(&batch, &plan, locus_reads);
     }
 
     tralala_core::phase::mark("unplaced tail");
@@ -547,6 +648,9 @@ pub(crate) mod rescue_guard;
 #[cfg(test)]
 use rescue_guard::{WindowOrigin, apply_rescue_guard};
 
+#[cfg(test)]
+#[path = "sift_tests.rs"]
+mod sift_tests;
 #[cfg(test)]
 #[path = "sink_tests.rs"]
 mod tests;

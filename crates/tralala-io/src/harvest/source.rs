@@ -18,6 +18,20 @@ pub(crate) trait IndexedAlignments {
         ref_id: usize,
         intervals: &[(u64, u64)],
     ) -> Result<Vec<BamRecord>, IoError>;
+    /// `map` of each record [`Self::fetch_intervals_by_id`] returns; a reader that maps as it
+    /// decodes never holds the records.
+    fn fetch_intervals_map<T: Send>(
+        &mut self,
+        ref_id: usize,
+        intervals: &[(u64, u64)],
+        map: &(impl Fn(&BamRecord) -> T + Sync),
+    ) -> Result<Vec<T>, IoError> {
+        Ok(self
+            .fetch_intervals_by_id(ref_id, intervals)?
+            .iter()
+            .map(map)
+            .collect())
+    }
     fn for_each_unplaced<F>(&mut self, on_record: F) -> Result<u64, IoError>
     where
         F: FnMut(&BamRecord) -> Result<(), IoError>;
@@ -50,6 +64,14 @@ impl IndexedAlignments for BamIndexedReader {
         intervals: &[(u64, u64)],
     ) -> Result<Vec<BamRecord>, IoError> {
         Self::fetch_intervals_by_id(self, ref_id, intervals)
+    }
+    fn fetch_intervals_map<T: Send>(
+        &mut self,
+        ref_id: usize,
+        intervals: &[(u64, u64)],
+        map: &(impl Fn(&BamRecord) -> T + Sync),
+    ) -> Result<Vec<T>, IoError> {
+        Self::fetch_intervals_map(self, ref_id, intervals, map)
     }
     fn for_each_unplaced<F>(&mut self, on_record: F) -> Result<u64, IoError>
     where
@@ -121,6 +143,14 @@ impl IndexedAlignments for crate::cram::CramIndexedReader {
         intervals: &[(u64, u64)],
     ) -> Result<Vec<BamRecord>, IoError> {
         Self::fetch_intervals_by_id(self, ref_id, intervals)
+    }
+    fn fetch_intervals_map<T: Send>(
+        &mut self,
+        ref_id: usize,
+        intervals: &[(u64, u64)],
+        map: &(impl Fn(&BamRecord) -> T + Sync),
+    ) -> Result<Vec<T>, IoError> {
+        Self::fetch_intervals_map(self, ref_id, intervals, map)
     }
     fn for_each_unplaced<F>(&mut self, on_record: F) -> Result<u64, IoError>
     where
@@ -218,11 +248,11 @@ fn split_long(ivs: &[(u64, u64)], piece_bp: u64) -> Vec<(u64, u64)> {
 /// A record overlapping several consecutive runs of one contig ([`contig_runs`]) is handed only
 /// with the first: it starts before every record the later runs alone hold, so the records
 /// handed equal one fetch of the whole contig, in the same (coordinate) order.
-pub(crate) fn fetch_jobs_in_order<R: IndexedAlignments + Send>(
+pub(crate) fn fetch_jobs_in_order<R: IndexedAlignments + Send, T: Fetched + Send>(
     (reader, open_sibling, max_readers): (&mut R, &(impl Fn() -> Result<R, IoError> + Sync), usize),
-    jobs: &[FetchJob],
+    (jobs, map): (&[FetchJob], &(impl Fn(&BamRecord) -> T + Sync)),
     window_bp: u64,
-    mut on_records: impl FnMut(usize, &[BamRecord]) + Send,
+    mut on_records: impl FnMut(usize, &[T]) + Send,
 ) -> Result<(), IoError> {
     let windows = budget_chunks(jobs, window_bp, |(_, ivs)| interval_span(ivs));
     let widest = windows.iter().map(|w| w.len()).max().unwrap_or(0);
@@ -233,11 +263,11 @@ pub(crate) fn fetch_jobs_in_order<R: IndexedAlignments + Send>(
     let Some(first) = windows.first() else {
         return Ok(());
     };
-    let mut fetched = fetch_window(&mut pool, first)?;
+    let mut fetched = fetch_window(&mut pool, first, map)?;
     for (i, window) in windows.iter().enumerate() {
         // The next window is fetched while this one is handed over (at most two in memory).
         let (next, ()) = rayon::join(
-            || windows.get(i + 1).map(|w| fetch_window(&mut pool, w)),
+            || windows.get(i + 1).map(|w| fetch_window(&mut pool, w, map)),
             || hand_window(window, fetched, &mut straddling, &mut on_records),
         );
         fetched = next.transpose()?.unwrap_or_default();
@@ -249,19 +279,20 @@ pub(crate) fn fetch_jobs_in_order<R: IndexedAlignments + Send>(
 type Straddling = (Option<usize>, FxHashSet<VirtualOffset>);
 
 /// Fetches `window`'s jobs, contiguous shards of it per reader, in job order.
-fn fetch_window<R: IndexedAlignments + Send>(
+fn fetch_window<R: IndexedAlignments + Send, T: Send>(
     pool: &mut [&mut R],
     window: &[FetchJob],
-) -> Result<Vec<Vec<BamRecord>>, IoError> {
+    map: &(impl Fn(&BamRecord) -> T + Sync),
+) -> Result<Vec<Vec<T>>, IoError> {
     let shard = window.len().div_ceil(pool.len().max(1));
     // Every shard runs to its end and the first error in job order wins: the error reported
     // does not depend on thread timing.
-    let fetched: Vec<Vec<Result<Vec<BamRecord>, IoError>>> = pool
+    let fetched: Vec<Vec<Result<Vec<T>, IoError>>> = pool
         .par_iter_mut()
         .zip(window.par_chunks(shard.max(1)))
         .map(|(r, part)| {
             part.iter()
-                .map(|(id, ivs)| r.fetch_intervals_by_id(*id, ivs))
+                .map(|(id, ivs)| r.fetch_intervals_map(*id, ivs, map))
                 .collect()
         })
         .collect();
@@ -269,17 +300,17 @@ fn fetch_window<R: IndexedAlignments + Send>(
 }
 
 /// Hands each job's records to `on_records`, minus those the contig's previous run held.
-fn hand_window(
+fn hand_window<T: Fetched>(
     window: &[FetchJob],
-    fetched: Vec<Vec<BamRecord>>,
+    fetched: Vec<Vec<T>>,
     straddling: &mut Straddling,
-    on_records: &mut impl FnMut(usize, &[BamRecord]),
+    on_records: &mut impl FnMut(usize, &[T]),
 ) {
     for (mut records, (id, ivs)) in fetched.into_iter().zip(window) {
         let run_end = ivs.last().map_or(0, |iv| iv.1);
         let next = (Some(*id), straddlers(&records, run_end));
         if straddling.0 == Some(*id) {
-            records.retain(|r| !straddling.1.contains(&r.virtual_offset));
+            records.retain(|r| !straddling.1.contains(&r.virtual_offset()));
         }
         *straddling = next;
         on_records(*id, &records);
@@ -287,10 +318,25 @@ fn hand_window(
 }
 
 /// Records reaching past `run_end`: the only ones the contig's next run can fetch again.
-fn straddlers(records: &[BamRecord], run_end: u64) -> FxHashSet<VirtualOffset> {
+fn straddlers<T: Fetched>(records: &[T], run_end: u64) -> FxHashSet<VirtualOffset> {
     records
         .iter()
         .filter(|r| r.reference_end0() > run_end)
-        .map(|r| r.virtual_offset)
+        .map(Fetched::virtual_offset)
         .collect()
+}
+
+/// What [`fetch_jobs_in_order`] needs of a handed item to drop a run's straddling duplicates.
+pub(crate) trait Fetched {
+    fn virtual_offset(&self) -> VirtualOffset;
+    fn reference_end0(&self) -> u64;
+}
+
+impl Fetched for BamRecord {
+    fn virtual_offset(&self) -> VirtualOffset {
+        self.virtual_offset
+    }
+    fn reference_end0(&self) -> u64 {
+        Self::reference_end0(self)
+    }
 }
