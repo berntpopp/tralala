@@ -227,7 +227,7 @@ pub(crate) fn genotype_amplicon_locus(job: &LocusJob<'_>, profile: &SampleProfil
             job.locus,
             &branches[st.branch_idx],
             (st.repcn, ci, None),
-            &frags,
+            (&frags, &profile.short_model),
             &mut scratch,
         ));
     }

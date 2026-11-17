@@ -7,6 +7,8 @@ use crate::automaton::{
 use crate::catalog::LocusSpec;
 use crate::genotype::branch_calib::near_read_spans;
 use crate::genotype::fragment::ClassifiedFragments;
+use crate::genotype::params::ShortModelParams;
+use crate::genotype::segment_states::evidence_motif_counts;
 use crate::genotype::short_grid::ActiveBranch;
 use crate::genotype::types::CalledAllele;
 
@@ -85,7 +87,7 @@ pub(crate) fn materialize_short_allele(
     locus: &LocusSpec,
     branch: &ActiveBranch,
     target: (u32, (u32, u32), Option<(u32, u32)>),
-    frags: &ClassifiedFragments,
+    (frags, p): (&ClassifiedFragments, &ShortModelParams),
     scratch: &mut DecompScratch,
 ) -> CalledAllele {
     if let Some(allele) = try_enclosing_consensus_allele(locus, branch, target, frags, scratch) {
@@ -107,6 +109,10 @@ pub(crate) fn materialize_short_allele(
         if !dec.motif_counts.is_empty() {
             motif_counts = dec.motif_counts;
         }
+    }
+    // The template splits a multi-segment total by default, not by reads.
+    if let Some(mc) = evidence_motif_counts(locus, branch, frags, repcn, p) {
+        motif_counts = mc;
     }
 
     CalledAllele {
