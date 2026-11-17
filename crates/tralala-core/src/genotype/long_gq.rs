@@ -31,6 +31,8 @@ pub struct LongGqParams {
     /// An allele mixing motif lengths with at least this many units the grammar does not
     /// explain (`(1 - AP) * REPCN`, `1.0`) is ambiguous by half a unit: the decomposition can
     /// trade a long unit for a short one (DM2 `CAGC` without a `CAGC` motif, +2 bp).
+    /// `0` (default) turns the cap off: on the sim's long sets it capped 21 exact DM2 calls for
+    /// 3 wrong ones, because `AP` counts the locus' own `CA`/`CAGA` units as unexplained.
     pub mixed_period_impure_units: f64,
 }
 
@@ -40,7 +42,7 @@ impl LongGqParams {
         ambiguous_gq: 9,
         hom_one_sided_share: 0.2,
         somatic_max_median_se: 0.3,
-        mixed_period_impure_units: 1.0,
+        mixed_period_impure_units: 0.0,
     };
 
     /// Validation rules.
@@ -56,8 +58,8 @@ impl LongGqParams {
                 self.somatic_max_median_se > 0.0,
             ),
             (
-                "long_gq.mixed_period_impure_units > 0",
-                self.mixed_period_impure_units > 0.0,
+                "long_gq.mixed_period_impure_units >= 0",
+                self.mixed_period_impure_units >= 0.0,
             ),
         ]
     }
@@ -134,7 +136,7 @@ impl LongGqParams {
             .map(|(_, &l)| l);
         let mixed = lens.next().is_some_and(|l0| lens.any(|l| l != l0));
         let impure = a.purity.map_or(0.0, |p| (1.0 - p) * u32_to_f64(a.repcn));
-        mixed && impure >= self.mixed_period_impure_units
+        self.mixed_period_impure_units > 0.0 && mixed && impure >= self.mixed_period_impure_units
     }
 }
 

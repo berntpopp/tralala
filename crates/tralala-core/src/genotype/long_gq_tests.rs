@@ -75,7 +75,11 @@ fn imprecise_somatic_median_is_ambiguous() {
 
 #[test]
 fn impure_mixed_period_allele_is_ambiguous() {
-    let p = LongGqParams::DEFAULT;
+    // Off by default; opted in here to pin the rule.
+    let p = LongGqParams {
+        mixed_period_impure_units: 1.0,
+        ..LongGqParams::DEFAULT
+    };
     let dm2 = |repcn: u32, mc: Vec<u32>, ap: f64| {
         let mut a = allele(repcn);
         a.motif_counts = mc;
@@ -103,6 +107,17 @@ fn impure_mixed_period_allele_is_ambiguous() {
     // One motif length (FMR1 CGG with AGG) is not mixed, however impure.
     let fmr1 = dm2(1334, vec![1300, 34], 0.979);
     assert_eq!(p.flags(&[fmr1], &[], &[3, 3]), Vec::<&str>::new());
+}
+
+#[test]
+fn mixed_period_cap_is_off_by_default() {
+    let mut long = allele(781);
+    long.motif_counts = vec![688, 73, 20];
+    long.purity = Some(0.968);
+    assert_eq!(
+        LongGqParams::DEFAULT.flags(&[long], &[], &[4, 4, 2]),
+        Vec::<&str>::new()
+    );
 }
 
 #[test]
