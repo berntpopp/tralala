@@ -121,12 +121,13 @@ fn tract_part(
 /// the literals between them; GQ is the weakest tract's. With two or more het tracts the
 /// pairing is unphased (short reads rarely phase tracts across a long literal): GQ is capped at
 /// `unphased_gq`, the call is flagged low-support and each CI spans both
-/// pairings. `None` if a tract call has another ploidy.
+/// pairings, unless the shortest merged allele has the per-motif counts `phased_short` (reads
+/// enclose that whole allele, so the pairing is known). `None` if a tract call has another ploidy.
 pub(crate) fn merge_tract_calls(
     job: &LocusJob<'_>,
     tracts: &[LocusCall],
     literals: &[Vec<u8>],
-    unphased_gq: u32,
+    (unphased_gq, phased_short): (u32, Option<&[u32]>),
 ) -> Option<LocusCall> {
     let n = job.ploidy;
     if tracts.is_empty() || tracts.iter().any(|t| t.alleles.len() != n) {
@@ -156,8 +157,10 @@ pub(crate) fn merge_tract_calls(
         .iter()
         .filter(|t| t.alleles.iter().any(|a| a.repcn != t.alleles[0].repcn))
         .count();
+    let unphased = het_tracts >= 2
+        && phased_short.is_none_or(|mc| alleles.first().is_none_or(|a| a.motif_counts != mc));
     let mut gq = tracts.iter().map(|t| t.gq).min().unwrap_or(0);
-    if het_tracts >= 2 {
+    if unphased {
         gq = gq.min(unphased_gq);
         let lo: u32 = tracts
             .iter()
@@ -180,7 +183,7 @@ pub(crate) fn merge_tract_calls(
     );
     call.capture_lower_bound = tracts.iter().any(|t| t.capture_lower_bound);
     call.lower_bound_bp = tract_lower_bound(tracts, lit_bp);
-    call.low_support = het_tracts >= 2 || tracts.iter().any(|t| t.low_support);
+    call.low_support = unphased || tracts.iter().any(|t| t.low_support);
     Some(call)
 }
 

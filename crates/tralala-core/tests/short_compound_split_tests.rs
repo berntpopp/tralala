@@ -181,10 +181,36 @@ fn compound_longer_than_a_read_is_sized_per_segment() -> TestResult {
     Ok(())
 }
 
+/// 18+7 / 40+10: both segments are het, but reads enclose the whole 18+7 allele, so the
+/// pairing is known and the unphased `GQ` cap does not apply.
+#[test]
+fn enclosed_short_allele_lifts_the_unphased_cap() -> TestResult {
+    let cfg = GenotypeConfig::default();
+    for c in calls((18, 7), (40, 10), &cfg)? {
+        assert!(
+            c.gq > cfg.short_model.unphased_gq && !c.low_support,
+            "{c:?}"
+        );
+    }
+    Ok(())
+}
+
 /// 18+7 / 22+10 (108 bp): reads enclose the whole interval, which stays sized as one.
 #[test]
 fn enclosable_compound_stays_exact() -> TestResult {
     let m = misses((18, 7), (22, 10))?;
     assert!(m.is_empty(), "enclosable misses: {m:?}");
+    Ok(())
+}
+
+/// 17+7 (84 bp) / 17+40 (183 bp), reference 19 CAG: the CCG segment's left flank holds the
+/// sample's 2-unit-short CAG tract, which the flank realigner took for fixed flank and moved
+/// short-anchored 7-CCG reads to 5 (sim `28/61 -> 26/28` PASS).
+#[test]
+fn neighbour_tract_in_a_segment_flank_keeps_the_short_allele_exact() -> TestResult {
+    for c in calls((17, 7), (17, 40), &GenotypeConfig::default())? {
+        let short = c.alleles.iter().map(|a| a.allele_bp).min();
+        assert_eq!(short, Some(84), "{c:?}");
+    }
     Ok(())
 }
