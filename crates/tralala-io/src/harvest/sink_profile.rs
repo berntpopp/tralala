@@ -6,7 +6,7 @@ use std::io::Write;
 
 use tralala_core::catalog::LocusSpec;
 
-use crate::bam::{BamHeader, BamRecord};
+use crate::bam::BamHeader;
 use crate::harvest::SinkTract;
 use crate::harvest::sink::rescue_guard::{PlanWindow, WindowOrigin, plan_windows};
 
@@ -74,10 +74,10 @@ impl WindowTally {
 
     /// Credits `rec` to the window holding its start, else to the next one (it starts in the
     /// gap before it and overlaps it).
-    pub(crate) fn add(&mut self, ref_id: usize, rec: &BamRecord, used: bool) {
+    pub(crate) fn add(&mut self, ref_id: usize, pos0: i32, used: bool) {
         let (lo, hi) = self.by_ref.get(&ref_id).copied().unwrap_or((0, 0));
         let mine = &mut self.windows[lo..hi];
-        let pos = u64::try_from(rec.pos0).unwrap_or(0);
+        let pos = u64::try_from(pos0).unwrap_or(0);
         let at = mine.partition_point(|w| w.plan.start <= pos);
         let idx = match at.checked_sub(1) {
             Some(i) if pos < mine[i].plan.end => i,
@@ -209,16 +209,12 @@ mod tests {
             (1, vec![WindowOrigin::Mate(0)]),
         ]);
         let mut t = WindowTally::from_plan(&ivs, &origins, 2_048, vec![]);
-        let rec = |pos0| BamRecord {
-            pos0,
-            ..BamRecord::default()
-        };
-        t.add(0, &rec(10), true);
-        t.add(0, &rec(3_000), false);
+        t.add(0, 10, true);
+        t.add(0, 3_000, false);
         // Starts in the gap before the sink window and overlaps it.
-        t.add(0, &rec(99_990), true);
-        t.add(1, &rec(6_000), true);
-        t.add(2, &rec(0), false);
+        t.add(0, 99_990, true);
+        t.add(1, 6_000, true);
+        t.add(2, 0, false);
         let w = &t.windows;
         assert_eq!(w.len(), 3);
         let p = |i: usize| &w[i].plan;

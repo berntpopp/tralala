@@ -357,27 +357,32 @@ fn harvest_locus_spans<R: IndexedAlignments + Send>(
     let jobs = contig_runs(merged, window_bp);
     let mut locus_reads = vec![Vec::new(); loci.len()];
     let mut seen_per_locus: Vec<FxHashSet<VirtualOffset>> = vec![FxHashSet::default(); loci.len()];
-    fetch_jobs_in_order(readers, &jobs, window_bp, |ref_id, records| {
-        let Some(spans) = spans_by_ref.get(&ref_id) else {
-            return;
-        };
-        // Converting is the costly part: done in parallel, assigned in record order.
-        let raws: Vec<Option<RawReadRecord>> = records
-            .par_iter()
-            .map(|rec| {
-                let wanted = rec.duplex_code() != Some(-1)
-                    && usize::try_from(rec.ref_id) == Ok(ref_id)
-                    && overlaps_any_span(rec, spans);
-                wanted.then(|| bam_record_to_raw(rec))
-            })
-            .collect();
-        for (rec, raw) in records.iter().zip(raws) {
-            if let Some(raw) = raw {
-                let (seen, reads) = (&mut seen_per_locus, &mut locus_reads);
-                assign_record_to_overlapping_spans((rec, raw), spans, loci, seen, reads);
+    fetch_jobs_in_order(
+        readers,
+        (&jobs, &BamRecord::clone),
+        window_bp,
+        |ref_id, records| {
+            let Some(spans) = spans_by_ref.get(&ref_id) else {
+                return;
+            };
+            // Converting is the costly part: done in parallel, assigned in record order.
+            let raws: Vec<Option<RawReadRecord>> = records
+                .par_iter()
+                .map(|rec| {
+                    let wanted = rec.duplex_code() != Some(-1)
+                        && usize::try_from(rec.ref_id) == Ok(ref_id)
+                        && overlaps_any_span(rec, spans);
+                    wanted.then(|| bam_record_to_raw(rec))
+                })
+                .collect();
+            for (rec, raw) in records.iter().zip(raws) {
+                if let Some(raw) = raw {
+                    let (seen, reads) = (&mut seen_per_locus, &mut locus_reads);
+                    assign_record_to_overlapping_spans((rec, raw), spans, loci, seen, reads);
+                }
             }
-        }
-    })?;
+        },
+    )?;
     Ok(locus_reads)
 }
 

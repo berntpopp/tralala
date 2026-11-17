@@ -218,6 +218,17 @@ impl BamIndexedReader {
         ref_id: usize,
         intervals: &[(u64, u64)],
     ) -> Result<Vec<BamRecord>, IoError> {
+        self.fetch_intervals_map(ref_id, intervals, &BamRecord::clone)
+    }
+
+    /// [`Self::fetch_intervals_by_id`], keeping `map` of each record instead of the record: a
+    /// compact `T` keeps a dense pileup from being held decoded.
+    pub fn fetch_intervals_map<T: Send>(
+        &mut self,
+        ref_id: usize,
+        intervals: &[(u64, u64)],
+        map: &(impl Fn(&BamRecord) -> T + Sync),
+    ) -> Result<Vec<T>, IoError> {
         if ref_id >= self.header.contigs().len() {
             return Err(IoError::MissingContig(format!("ref_id={ref_id}")));
         }
@@ -236,7 +247,7 @@ impl BamIndexedReader {
         self.bgzf
             .get_mut()
             .plan_chunks(&chunks, self.merge_gap_bytes, stop_block);
-        let mut results = Vec::new();
+        let mut results = super::MapBatch::new(map);
         let mut scratch = BamRecord::default();
 
         for (chunk_beg, chunk_end) in chunks {
@@ -248,8 +259,9 @@ impl BamIndexedReader {
                 chunk_end,
                 stop_block,
             };
-            self.scan_chunk(&spec, &mut scratch, &mut results)?;
+            self.scan_chunk(&spec, &mut scratch, &mut |r| results.push(r))?;
         }
+        let results = results.finish();
         crate::io_stats::add_records(None, results.len());
         Ok(results)
     }
@@ -258,7 +270,7 @@ impl BamIndexedReader {
         &mut self,
         spec: &RegionScanSpec<'_>,
         scratch: &mut BamRecord,
-        results: &mut Vec<BamRecord>,
+        keep: &mut impl FnMut(&BamRecord),
     ) -> Result<(), IoError> {
         self.bgzf.seek_virtual(spec.chunk_beg)?;
         let (beg, end) = (spec.chunk_beg.block_offset(), spec.chunk_end.block_offset());
@@ -302,7 +314,7 @@ impl BamIndexedReader {
             }
             scratch.decode_from_block(&self.raw_record_buf, rec_voff)?;
             if scratch.reference_end0() > s0 {
-                results.push(scratch.clone());
+                keep(scratch);
             }
         }
         Ok(())
