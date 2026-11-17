@@ -37,31 +37,75 @@ pub(crate) fn end_flank_llrs(
 }
 
 /// [`end_flank_llrs`] of an in-repeat mate as `(near, far)` ends relative to its anchored
-/// mate's flank (`anchored_left`).
+/// mate's flank (`anchored_left`), with its [`near_phase`] on that strand.
 pub(crate) fn irr_mate_end_llrs(
     irr: &RawReadRecord,
     (anchored_left, bam_plus, purity): (bool, Option<bool>, f64),
     (locus, ref_ctx): (&LocusSpec, &LocusRefContext),
     p: &ShortModelParams,
-) -> Vec<(Vec<f64>, Vec<f64>)> {
-    let shape = (locus.primary_motif_len as usize, irr.seq.len());
-    let strand = (bam_plus, purity);
+) -> Vec<EndLlrs> {
+    let unit = locus.primary_motif_len as usize;
+    let rep = ref_ctx
+        .ref_bases
+        .get(usize::from(ref_ctx.has_pad_base)..)
+        .unwrap_or_default();
+    // An error-laden mate (indels, a deleted flank) shifts its phase mid-read: phase-blind.
+    let junction = if purity < p.irr_phase_min_purity {
+        None
+    } else if anchored_left {
+        rep.get(..unit)
+    } else {
+        rep.len().checked_sub(unit).and_then(|i| rep.get(i..))
+    };
+    // Same strand order as `end_flank_llrs`.
+    let rc = || revcomp_bytes(&irr.seq);
+    let plus = match bam_plus {
+        Some(true) => vec![irr.seq.clone()],
+        Some(false) => vec![rc()],
+        None => vec![irr.seq.clone(), rc()],
+    };
     end_flank_llrs(
         (&irr.seq, &irr.qual),
         ref_ctx.flanks(locus),
-        shape,
-        strand,
+        (unit, irr.seq.len()),
+        (bam_plus, purity),
         p,
     )
     .into_iter()
-    .map(|(pre, suf)| {
+    .zip(plus)
+    .map(|((pre, suf), seq)| {
+        let phase = junction.and_then(|u| near_phase(&seq, u, anchored_left));
         if anchored_left {
-            (pre, suf)
+            (pre, suf, phase)
         } else {
-            (suf, pre)
+            (suf, pre, phase)
         }
     })
     .collect()
+}
+
+/// `(near, far, phase)` ratios of one candidate strand of an in-repeat mate.
+pub(crate) type EndLlrs = (Vec<f64>, Vec<f64>, Option<(usize, usize)>);
+
+/// Unit phase `(r, u)` of an in-repeat mate (locus `+` strand) against the reference unit at its
+/// near junction: only a placement whose near overhang `a` (negative inside the repeat) has
+/// `a ≡ r (mod u)` puts the read's units on the allele's; the other `u - 1` of each `u` shifts
+/// would read a rotated unit. `None` when its phase consensus is no rotation of that unit
+/// (another tract's motif, a short unit): placement then stays phase-blind.
+fn near_phase(seq: &[u8], unit_seq: &[u8], anchored_left: bool) -> Option<(usize, usize)> {
+    let u = unit_seq.len();
+    if u < 2 {
+        return None;
+    }
+    let cons = phase_consensus(seq, u);
+    let s = (0..u).find(|&s| (0..u).all(|j| cons[(s + j) % u] == normalize_base(unit_seq[j])))?;
+    // Right junction: the unit starting at read base `s (mod u)` must end at base `n - 1 - a`.
+    let r = if anchored_left {
+        s
+    } else {
+        (seq.len() % u + u - s) % u
+    };
+    Some((r, u))
 }
 
 /// [`end_flank_llrs`] of a flanking partial's tail (locus `+` strand, from the near junction to
@@ -270,34 +314,57 @@ pub(crate) fn weighted_irr_mass(
     let (read_len, dist) = (f.read_len as usize, f.anchor_dist_bp as usize);
     let near_flat = vec![0.0; read_len.saturating_sub(f.irr_repeat_bp as usize) + 1];
     let far_flat = vec![0.0; pad + 1];
-    let bulk = if len >= read_len {
-        profile.insert_mass_range(dist + read_len, dist + len)
-    } else {
-        0.0
-    };
-    let n = f.end_llrs.len().max(1);
-    let edges: f64 = f
+    let geo = (read_len, dist, len);
+    if f.end_llrs.is_empty() {
+        return bulk_mass(None, geo, profile);
+    }
+    let mass: f64 = f
         .end_llrs
         .iter()
-        .map(|(near, far)| {
+        .map(|(near, far, phase)| {
             let near = if near_w { near } else { &near_flat };
             let far = if far_w { far } else { &far_flat };
-            edge_mass((near, far), (read_len, dist, len), profile)
+            bulk_mass(*phase, geo, profile) + edge_mass((near, far), *phase, geo, profile)
         })
         .sum();
-    bulk + edges / usize_to_f64(n)
+    mass / usize_to_f64(f.end_llrs.len())
 }
 
+/// Insert mass of the placements without overhang (the mate's far end `read_len..=len` bp past
+/// the near junction). Phased (WS-6C), only every `u`-th keeps the read's units, each standing
+/// for the `u` bp around it: the phase-blind scale, but a 1-unit-longer allele no longer gains
+/// `u` placements a read pinned in phase to a flank cannot take (C9orf72 25 vs 26 units).
+fn bulk_mass(
+    phase: Option<(usize, usize)>,
+    (read_len, dist, len): (usize, usize, usize),
+    profile: &SampleProfile,
+) -> f64 {
+    let (r, u) = phase.unwrap_or((0, 1));
+    let first = read_len + (u - r) % u;
+    if first > len {
+        return 0.0;
+    }
+    let last = len - (len - first) % u;
+    let h = (u - 1) >> 1;
+    profile.insert_mass_range(dist + first - h, dist + last + u - 1 - h)
+}
+
+/// Placements overhanging a flank, weighed by their end ratios; phased, only every `u`-th, `u`
+/// times (as [`bulk_mass`]).
 fn edge_mass(
     (near, far): (&[f64], &[f64]),
+    phase: Option<(usize, usize)>,
     (read_len, dist, len): (usize, usize, usize),
     profile: &SampleProfile,
 ) -> f64 {
     let (kn, kf) = (near.len().saturating_sub(1), far.len().saturating_sub(1));
     let near_edge = read_len.saturating_sub(kn)..read_len.min(len + kf + 1);
     let far_edge = (len + 1).max(read_len)..=len + kf;
-    near_edge
+    let (r, u) = phase.unwrap_or((0, 1));
+    let in_phase = |end: &usize| (end + r) % u == read_len % u;
+    let w: f64 = near_edge
         .chain(far_edge)
+        .filter(in_phase)
         .map(|end| {
             let (over_near, over_far) = (read_len.saturating_sub(end), end.saturating_sub(len));
             if over_far > kf {
@@ -306,7 +373,8 @@ fn edge_mass(
             let x = i64::try_from(dist + end).unwrap_or(i64::MAX);
             profile.insert_prob(x) * (near[over_near] + far[over_far]).exp()
         })
-        .sum()
+        .sum();
+    w * usize_to_f64(u)
 }
 
 /// Units of the repeat segment next to each flank (`[left, right]`), past empty fixed

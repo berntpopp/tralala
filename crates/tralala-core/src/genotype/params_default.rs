@@ -65,6 +65,7 @@ impl Default for ShortModelParams {
             segment_cover_frac: 0.25,
             uncounted_min_purity: 0.80,
             anchored_irr_min_purity: 0.80,
+            irr_phase_min_purity: 0.90,
             single_irr_min_purity: 0.88,
             pair_irr_min_purity: 0.85,
             pair_irr_min_purity_kmers: 0.78,

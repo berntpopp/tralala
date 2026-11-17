@@ -111,29 +111,35 @@ fn a_pure_in_repeat_mate_grows_with_the_allele() {
 /// FMR1-like `(CGG)9AGG` mates between the real GC-rich flanks (review of 64eeba6): comparing
 /// each base with the one a period away flagged both the base before an AGG and the AGG
 /// itself (+7 nats per interruption), so some phases favoured a ~read-length allele 1000x
-/// (phase 27: `r(150) / r(200)` 2e-4). Against the phase consensus no phase may do so.
+/// (phase 27: `r(150) / r(200)` 2e-4). Against the phase consensus no AGG position may do so.
+/// Compared within one unit phase (`ph mod 3`): since WS-6C the unit phase itself fixes which
+/// flank bases a 150 bp allele makes the read overhang, which is real evidence; so is an AGG
+/// among those overhanging bases (phase 27: 4x the others of its unit phase, not 1000x).
 #[test]
 fn interruptions_inside_a_mate_are_not_flank_evidence() {
     let w = [FMR1_LEFT, &b"CGG".repeat(20), FMR1_RIGHT].concat();
     let unit = [b"CGG".repeat(9), b"AGG".to_vec()].concat().repeat(7);
     let purity = 1.0 - 1.0 / 30.0;
-    let ratios: Vec<f64> = (0..30)
-        .map(|ph| {
-            ratio(&masses(
-                &w,
-                &unit[ph..ph + 151],
-                (true, Some(true), purity),
-                &[150, 200],
-            ))
-        })
-        .collect();
-    let (lo, hi) = ratios
-        .iter()
-        .fold((f64::MAX, 0.0_f64), |(l, h), &r| (l.min(r), h.max(r)));
-    assert!(
-        lo > 1.0 && hi < 4.0 * lo,
-        "r(200) / r(150) over phases: {lo} .. {hi}"
-    );
+    for unit_phase in 0..3 {
+        let ratios: Vec<f64> = (unit_phase..30)
+            .step_by(3)
+            .map(|ph| {
+                ratio(&masses(
+                    &w,
+                    &unit[ph..ph + 151],
+                    (true, Some(true), purity),
+                    &[150, 200],
+                ))
+            })
+            .collect();
+        let (lo, hi) = ratios
+            .iter()
+            .fold((f64::MAX, 0.0_f64), |(l, h), &r| (l.min(r), h.max(r)));
+        assert!(
+            lo > 1.0 && hi < 8.0 * lo,
+            "r(200) / r(150) over AGG positions, unit phase {unit_phase}: {lo} .. {hi}"
+        );
+    }
 }
 
 /// hg38 `HD_HTT` flanks (chr4:3074676-3074876 and 3074966-3075166).
@@ -339,5 +345,59 @@ fn a_flank_insertion_is_rescued_up_to_the_indel_cap() {
         );
         let (gap_free, gapped) = flank_indel_llrs((0, 16), 30, at_start);
         assert!(gapped < 0.0, "{at_start}: {gap_free} -> {gapped}");
+    }
+}
+
+/// hg38 `FTDALS1_C9orf72` flanks (chr9:27573329-27573528 and 27573547-27573746): the left one
+/// ends in `CGCCCC`, one mismatch from the `GGCCCC` unit.
+const C9_LEFT: &[u8] = b"AAATGCGTCGAGCTCTGAGGAGAGCCCCCGCTTCTACCCGCGCCTCTTCCCGGCAGCCGAACCCCAAACAGCCACCCGCCAGGATGC\
+CGCCTCCTCACTCACCCACTCGCCACCGCCTGCGCCTCCGCCGCCGCGGGCGCAGGCACCGCAACCGCAGCCCCGCCCCGGGCCCGCCCCCGGGCCCGCCCCGACCACGCCCC";
+const C9_RIGHT: &[u8] = b"TAGCGCGCGACTCCTGAGTTCCAGAGCTTGCTACAGGCTGCGGTTGTTTCCCTCCTTGTTTTCTTCTGGTTAATCTTTATCAGGTCTTT\
+TCTTGTTCACCCTCAGCGAGTACTGTGAGAGCAAGTAGTGGGGAGAGAGGGTGGGAAAAACAAAAACACACACCTCCTAAACCCACACCTGCTCTTGCTAGACCCCGCCCC";
+
+/// [`masses`] at the C9orf72 locus (`(GGCCCC)3` in the reference), anchored mate 168 bp away.
+fn c9_masses(seq: &[u8], side: (bool, Option<bool>, f64), lens: &[usize]) -> Vec<f64> {
+    let w = [C9_LEFT, &b"GGCCCC".repeat(3), C9_RIGHT].concat();
+    let line = "chr9\t200\t218\tID=C9;MOTIFS=GGCCCC;STRUC=(GGCCCC)n\n";
+    let Ok(mut loci) = parse_trgt_catalog(line) else {
+        return Vec::new();
+    };
+    let locus = loci.remove(0);
+    let Ok(ref_ctx) = LocusRefContext::from_window(&locus, 0, &w) else {
+        return Vec::new();
+    };
+    let prof = SampleProfile::calibrate(&[], &locus, &ref_ctx, 6, &GenotypeConfig::default());
+    let read = RawReadRecord {
+        seq: seq.to_vec(),
+        qual: vec![37; seq.len()],
+        ..RawReadRecord::default()
+    };
+    let irr = AnchoredIrrFrag {
+        anchor_dist_bp: 168,
+        irr_repeat_bp: 0,
+        anchored_left: side.0,
+        read_len: u32::try_from(seq.len()).unwrap_or(0),
+        end_llrs: irr_mate_end_llrs(&read, side, (&locus, &ref_ctx), &prof.short_model),
+        anchor_mapq: 60,
+        canonical_motif: b"CCCCGG".to_vec(),
+    };
+    lens.iter()
+        .map(|&l| weighted_irr_mass(&irr, l, (true, true, 0), &prof))
+        .collect()
+}
+
+/// C9orf72 `13/25` (WS-6C): 151 bp in-repeat mates of a 25-unit (150 bp) allele next to the
+/// left flank's `CGCCCC`. Only one in six bp shifts of an in-repeat mate keeps the read's unit
+/// phase, so a mate pinned in phase to the flank (`C` + 25 units, or `CGCCCC` + 24 units + `G`)
+/// fits 25 units about as well as 26; phase-blind interior placements made 26 up to ~7x likelier.
+#[test]
+fn an_in_phase_c9_mate_fits_25_units_as_well_as_26() {
+    let rep = b"GGCCCC".repeat(30);
+    let flank_unit = [&b"CGCCCC"[..], &rep[..145]].concat();
+    let one_flank_base = [&b"C"[..], &rep[..150]].concat();
+    for seq in [flank_unit, one_flank_base] {
+        let m = c9_masses(&seq, (true, Some(true), 1.0), &[150, 156]);
+        assert!(ratio(&m) < 2.5, "26 / 25: {m:?}");
+        assert!(ratio(&m) > 0.4, "26 / 25: {m:?}");
     }
 }
