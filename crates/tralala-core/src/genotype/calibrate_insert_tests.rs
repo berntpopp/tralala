@@ -52,3 +52,28 @@ fn insert_pmf_reweights_locus_exclusion_and_ignores_stray_reads() {
         "pmf(900)/pmf(300) = {ratio}"
     );
 }
+
+/// A pure in-repeat pair's mates may each read up to `min_rescue_anchor_bp - 1` bp into a
+/// flank before a rescue anchor places them: fragments inside the allele alone left DM1 100
+/// units expecting 6.0 pure pairs where 7-9 came, and the pure-pair count called it 2-13 units
+/// high once the insert histogram was right (ws-7j).
+#[test]
+fn pure_pairs_count_mates_reaching_unanchored_into_the_flanks() {
+    let Ok(mut loci) = parse_trgt_catalog("chr1\t2000\t2030\tID=T;MOTIFS=CTG;STRUC=(CTG)n\n")
+    else {
+        return;
+    };
+    let locus = loci.remove(0);
+    let window = vec![b'A'; 5_000];
+    let Ok(ref_ctx) = LocusRefContext::from_window(&locus, 0, &window) else {
+        return;
+    };
+    let prof = SampleProfile::calibrate(&[], &locus, &ref_ctx, 2, &GenotypeConfig::default());
+    let pad = u32::try_from(prof.short_model.min_rescue_anchor_bp - 1).unwrap_or(0);
+    for len in [0_u32, 150, 300, 900] {
+        let want = prof.expected_excess_span(len + 2 * pad);
+        let got = prof.pure_pair_positions(len);
+        assert!((got - want).abs() < 1e-9, "{len}: {got} vs {want}");
+    }
+    assert!(prof.pure_pair_positions(300) > 1.2 * prof.expected_excess_span(300));
+}
