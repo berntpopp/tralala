@@ -258,7 +258,10 @@ fn tail_weighed(f: &FlankingPartialFrag, branch: &ActiveBranch) -> bool {
 /// A catalog branch whose length is all counted repeat of one unit length (`tail_weighed`): a
 /// read of one tract's units then reads that tract up to either flank.
 fn one_tract_geometry(branch: &ActiveBranch) -> bool {
+    // `spacer_lost` clears a literal the reference holds between two tracts: still two tracts
+    // (HTT `CAG` then `CCG`: a `CAG` mate's far end read as flank, GQ 29 -> 3).
     branch.branch_idx.is_some()
+        && branch.branch_id != "spacer_lost"
         && branch.uncounted_bp == 0
         && branch.counted_fixed_bp == 0
         && single_unit_geometry(branch)
