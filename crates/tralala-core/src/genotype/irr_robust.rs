@@ -14,6 +14,10 @@ pub struct IrrRobustParams {
     /// Purity width over which unit-phased placement blends into phase-blind, centred on
     /// `irr_phase_min_purity` (`0.10`).
     pub phase_purity_width: f64,
+    /// Weigh both ends of a mate on a one-tract branch (all counted repeat of one unit length),
+    /// whatever segment its catalog puts at a junction (`true`, WS-7F): a pure `GAA` mate reads
+    /// FRDA's `(GAA)n(GAAGGA)n` up to the right flank when the `GAAGGA` segment is empty.
+    pub one_tract_ends: bool,
 }
 
 impl IrrRobustParams {
@@ -21,6 +25,7 @@ impl IrrRobustParams {
     pub const DEFAULT: Self = Self {
         unit_outlier_share: 0.05,
         phase_purity_width: 0.10,
+        one_tract_ends: true,
     };
 
     /// Weight of the phased placement at `purity`, around `center` (`irr_phase_min_purity`).
