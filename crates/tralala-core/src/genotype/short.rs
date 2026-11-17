@@ -271,7 +271,7 @@ fn build_model_tables(
     }
     points.sort_by_key(|p| (p.repcn, p.len_bp, p.branch_idx));
     let dropout = irr_dropout(frags, &pirr_counts, profile);
-    ModelTables {
+    let mut tbl = ModelTables {
         points,
         frd_rates,
         pirr_counts,
@@ -279,7 +279,18 @@ fn build_model_tables(
         dropout,
         params: profile.short_model,
         read_len: profile.mean_read_len,
-        temper: (profile.depth_tempered).map(|t| t.class_weight(frags.local_count())),
+        temper: None,
+    };
+    tbl.temper = (profile.depth_tempered).map(|t| t.class_weight(tbl.temper_reads()));
+    tbl
+}
+
+impl ModelTables {
+    /// Reads the `depth_temper` power counts: local fragments and pooled `IRR` pairs, whose
+    /// negative-binomial terms it tempers too.
+    fn temper_reads(&self) -> usize {
+        let pooled = usize::try_from(self.pirr_counts.iter().sum::<u64>()).unwrap_or(usize::MAX);
+        self.n_local.saturating_add(pooled)
     }
 }
 
