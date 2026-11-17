@@ -1,6 +1,6 @@
 //! Subcommand execution engine (`call`, `profile`, `validate-catalog`) with deterministic `Rayon` reduction.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs::{self, File};
 use std::io::{self, BufWriter, Write};
 use std::path::Path;
@@ -548,10 +548,15 @@ fn run_sinks<W: Write>(args: &SinksArgs, stdout_sink: &mut W) -> Result<(), Stri
     let bed = format!(
         "#motifs\t{}\n{}{}",
         motifs.join(","),
-        write_sink_bed(&keep_longest_per_motif(tracts, args.max_per_motif)),
+        write_sink_bed(&keep_longest_per_motif(
+            tracts,
+            args.max_per_motif,
+            &args.motif_max
+        )),
         write_sink_bed(&keep_longest_per_motif(
             long_tracts,
-            args.long_max_per_motif
+            args.long_max_per_motif,
+            &BTreeMap::new()
         ))
     );
     match &args.out {
