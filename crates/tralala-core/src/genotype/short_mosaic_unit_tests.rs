@@ -86,9 +86,9 @@ fn het_gq_capped_by_mosaic_odds_not_switch_shortfall() {
     assert!(het_gq_vs_mosaic(&c, 60, &tbl) < 3);
 }
 
-/// A balanced het (7:7 resolving reads, the mosaic loses) stays past `LowGQ`: any het the
-/// mosaic does not outfit keeps at least the Phred odds of `mosaic_prior_nats` (23 at 5.5 nats);
-/// `mosaic_prior_nats` = 1e9 is the pre-WS-4D cap.
+/// A balanced het (7:7 resolving reads) that beats the mosaic by more than
+/// `mosaic_competitive_nats` keeps the pre-WS-4D cap (`mosaic_prior_nats` = 1e9); with the
+/// cap always on (`k` = 1e9) its `GQ` drops.
 #[test]
 fn balanced_het_gq_not_capped() {
     let mut d = ShortModelParams::default();
@@ -106,8 +106,16 @@ fn balanced_het_gq_not_capped() {
         read_len: 150.0,
     };
     let c = het_contest(&[0, 1], &tbl).expect("eligible het");
+    // 7:7 loses to the best mosaic share (0.3) by 1.22 nats: exempt at k = 1.
+    d.pass_gq.mosaic_competitive_nats = 1.0;
+    tbl.params = d;
+    assert!(c.mosaic_ll - c.het_ll < -1.0);
     let gq = het_gq_vs_mosaic(&c, 60, &tbl);
     d.pass_gq.mosaic_prior_nats = 1e9;
     tbl.params = d;
-    assert!(gq >= 20 && gq <= het_gq_vs_mosaic(&c, 60, &tbl), "{gq}");
+    assert_eq!(gq, het_gq_vs_mosaic(&c, 60, &tbl));
+    d.pass_gq.mosaic_prior_nats = 5.5;
+    d.pass_gq.mosaic_competitive_nats = 1e9;
+    tbl.params = d;
+    assert!(het_gq_vs_mosaic(&c, 60, &tbl) < gq, "always-on cap bites");
 }

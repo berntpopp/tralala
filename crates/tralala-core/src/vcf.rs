@@ -360,11 +360,11 @@ pub fn write_vcf_with_meta<W: Write>(
     contigs: &[(String, u64)],
     calls: &[LocusCall],
 ) -> Result<(), CoreError> {
-    let below = crate::genotype::pass_gq::PassGqParams::DEFAULT.low_gq_below;
+    let below = crate::genotype::pass_gq::PassGqParams::DEFAULT.low_gq_below(false);
     write_vcf_filtered(writer, head, contigs, calls, below)
 }
 
-/// [`write_vcf_with_meta`] with `FILTER=LowGQ` below `low_gq_below` (`pass_gq.low_gq_below`).
+/// [`write_vcf_with_meta`] with `FILTER=LowGQ` below `low_gq_below` (`pass_gq.low_gq_below_short`/`_long`).
 pub fn write_vcf_filtered<W: Write>(
     writer: &mut W,
     head: (&str, &[String]),

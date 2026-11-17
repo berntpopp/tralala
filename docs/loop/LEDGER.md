@@ -932,3 +932,7 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
   - 1920-row gate: exact unchanged; 2 wrong and 2 right PASS → LowGQ (dm1_19-35_s6, a true het indistinguishable from a 12 % mosaic). PASS GQ 10–14: 21/40 → 28/45 right.
   - No other gate changes FILTER or GT; many correct hets lose a few GQ points.
   - Still open: these rows get no MOSAIC_* INFO; that needs a weaker switch, which breaks SCA12-like true hets.
+- WS-4D follow-up (OUTPUT-CHANGING, FILTER/GQ only): per-read-type PASS floor and a targeted mosaic cap.
+  - Floor: `pass_gq.low_gq_below_short` 15 (user decision) and `low_gq_below_long` 10, chosen by the run's effective tech; the LowGQ header names both. Floor 15 alone vs floor 10 (1920-row gate): 21 right PASS lost, 19 wrong PASS removed.
+  - Cap: applies only while mosaic − het > −`pass_gq.mosaic_competitive_nats` (default 0: the reads must favour the mosaic). k does not separate the losses: the 9 correct hets that dropped below 15 at prior 5.5 (17→13 and similar) all have the mosaic ahead by about 2.5–2.8 nats, so every k ≥ 0 still caps them.
+  - Prior: `mosaic_prior_nats` 5.5 → 6.5. On the 1920-row gate at floor 15 with no cap: 26 wrong / 278 right PASS. At 5.5 (k 0/1/3): 26 / 269 (9 right lost, 0 wrong removed). At 6.5/7/8: identical to no cap. Mosaic gate at floor 15: 0 wrong PASS for every setting, cap or not. Locally the cap at 6.5 is inert at the floor; it still caps C8-like hets (gain +3.6..+4.9 → GQ ≤ 13). The R67 held-out benefit was not re-measured.
