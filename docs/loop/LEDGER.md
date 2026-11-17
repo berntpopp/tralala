@@ -884,3 +884,21 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
 - Cause: geometry. From the 5' flank, anchor + 36 + 24 + 75 bp > 150, so partials stop at 21 units. The 3' flank is 163 bp of literal `tail` away. No read shows the count. Spanning pairs alone peak low: seeds 1-6 give 19-23. The passing control does too (20-24); there, partials that read the whole body pin the count.
 - Fix: a new evidence path is needed. Reads anchored on the `tail` literal would read the whole body (body 75 + spacer 24 + 20 bp anchor < 150). XYLT1 is the only pack with a long edge literal. Under hg38 the locus is a 15 bp patch, so trimming the locus is not a small change. Needs a decision.
 - Side finding: the short allele's partials read into the `tail` (overhang up to 140 > 93) but are not `closes_count`. The `tail` is a literal reported as 0 units, so `closed_segments` leaves the body open, and they only bound from below. MC `17_0` for body 16 (15 GCC + 1 GCT) is 2 GCC too many and 1 GCT short. The cause was not traced, and it is not fixed.
+
+## 2026-11-17 (morning): GC realism, spanning-pair sizing, structure-aware IRR (parked)
+
+- The deep-cell C9/FXS undercall is a simulator artefact. ReSeq2's learned fragment-GC curve over-represents GC 0.8–0.9 fragments relative to real HG002 (full-depth real: 0.80 → 0.89, 0.85 → 0.85; ReSeq2 1.30, 1.43). That inflates spanning pairs at GC-rich expansions by about 1.45×, which pulls lengths short. The sim's `gc = none` does not turn ReSeq2's curve off.
+  - The bracket cells (raw, deepgc, deepirr, deepreal) show sizing at C9 ≥ 125 / FXS ≥ 250 moves 20–25 % with the IRR GC weight alone.
+  - WS-3W (cap 20000) gives a confident wrong PASS on C9 13/49 and 13/50 in all 4 cells. Blocked.
+- WS-3Z (fragment-GC latent-bias model) works at cap 2000 but breaks C9 controls at cap 20000. It ships default-off and is NOT merged (branch ws-3z-gc-robust).
+- WS-4A (248e0dd, tests only): spanning-pair sizing is unbiased once its own expected count is included.
+  - Synthetic, 4 insert models: 0–3 units low at 2.5× read length.
+  - flatspan (real-like flat GC): R59 within CI everywhere; EH is the one biased low (−13/−20 at 2.0/2.5×).
+- XYLT1 undercount, parked:
+  - The expected in-locus / anchored-IRR count (`integrated_local_rate`) treats literals/spacers as pure repeat.
+  - WS-4B made it structure-aware, but expectation and per-read placement (`anchored_irr_point_rate`) still disagree: the classifier absorbs ~30 off-motif bases, and the observed IRRs likely come from motif-like flank sequence.
+  - Neither ws-4b-struct-irr (cancelling errors) nor the ws-4c-irr-window fallback 0f00360 (gate-identical, XYLT1 (17,25) = 20, worse than baseline) is merged.
+  - Proper fix: one shared in-repeat eligibility rule for expectation and placement, counting off-motif bases from the actual flank/literal sequence.
+  - No gate covers XYLT1.
+- Mosaic: the dup-marked _m sets show the remaining wrong PASS are low-fraction mosaic expansions called as hets at GQ 11–16, not dup artefacts.
+- GQ calibration (WS-3Y, all local gates): PASS GQ 10–14 is 53 % right, 15–19 78 %, ≥ 20 ~95 %. The LowGQ threshold is a hardcoded 10.
