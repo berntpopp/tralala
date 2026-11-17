@@ -12,6 +12,7 @@ use crate::genotype::motif_tally::counted_unit_chain;
 use crate::genotype::segment_states::partial_closes_count;
 use crate::genotype::types::RawReadRecord;
 use crate::genotype::weak_anchor::partial_far_llrs;
+use crate::num::{f64_to_u32_clamped, usize_to_f64};
 
 /// Single-flank anchored read extending `min_units` into the repeat tract.
 #[derive(Debug, Clone)]
@@ -167,7 +168,10 @@ fn partial_from_tail(
     let far = shift_far_llrs(partial_far_llrs(full, (left, dec.purity), env), k);
     let segs = (dec.branch_id.as_str(), dec.segment_counts.as_slice());
     let from_seg0 = left != locus.orientation_flip;
-    let closes_count = partial_closes_count(locus, segs, from_seg0, p.segment_min_run);
+    let off = (1.0 - p.anchored_irr_min_purity).max(0.0) * usize_to_f64(hit.seq_plus.len());
+    let tail_bp = u32::try_from(tail_s.len()).unwrap_or(0);
+    let tail = (tail_bp, p.min_anchor_bp, f64_to_u32_clamped(off) as usize);
+    let closes_count = partial_closes_count(locus, segs, (from_seg0, p.segment_min_run), tail);
     let units = locus
         .branches
         .get(dec.branch_idx)

@@ -19,6 +19,7 @@ mod motif_tally;
 pub mod params;
 pub mod pool_only;
 mod posterior;
+mod repeat_layout;
 mod repeat_piece;
 pub mod satellite;
 mod segment_states;
@@ -613,6 +614,7 @@ mod tests {
                 unit_kmers: UnitKmers::from_unit_sequences(&[b"AAAAG".as_slice()]),
                 edge_units: Default::default(),
                 runs: crate::genotype::uncounted_states::UncountedRuns::default(),
+                layout: crate::genotype::repeat_layout::RepeatLayout::default(),
             })
             .collect();
         let frags = ClassifiedFragments {

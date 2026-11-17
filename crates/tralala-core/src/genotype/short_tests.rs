@@ -54,8 +54,8 @@ fn low_gc_ratio_does_not_make_longer_alleles_cheaper() {
     let mut prof = SampleProfile::calibrate(&[], &locus, &ref_ctx, 2, &GenotypeConfig::default());
     prof.gc_ratio = 0.3;
     let (short, long) = (
-        super::integrated_local_rate(300, 3, &prof),
-        super::integrated_local_rate(600, 3, &prof),
+        super::integrated_local_rate(300, 3, None, &prof),
+        super::integrated_local_rate(600, 3, None, &prof),
     );
     assert!(long >= short, "Lambda(600) {long} < Lambda(300) {short}");
 }
@@ -95,6 +95,7 @@ fn mixed_unit_partial_bound_is_in_bp() {
         unit_kmers: crate::genotype::unit_kmers::UnitKmers::default(),
         edge_units: [vec![b"CAGG".to_vec()], vec![b"CAGG".to_vec()]],
         runs: crate::genotype::uncounted_states::UncountedRuns::default(),
+        layout: crate::genotype::repeat_layout::RepeatLayout::default(),
     };
     // Flat far-flank ratios would let every allele fit: the mixed-unit guard keeps the bp bound.
     let part = FlankingPartialFrag {
@@ -140,6 +141,7 @@ fn cgg_branch() -> crate::genotype::short_grid::ActiveBranch {
         unit_kmers: crate::genotype::unit_kmers::UnitKmers::default(),
         edge_units: Default::default(),
         runs: crate::genotype::uncounted_states::UncountedRuns::default(),
+        layout: crate::genotype::repeat_layout::RepeatLayout::default(),
     }
 }
 
@@ -219,6 +221,7 @@ fn a_far_flank_tail_at_the_map_keeps_it_else_the_median_applies() {
         canonical_motifs: vec![b"CCG".to_vec()],
         edge_units: [vec![b"CGG".to_vec()], vec![b"CGG".to_vec()]],
         runs: crate::genotype::uncounted_states::UncountedRuns::default(),
+        layout: crate::genotype::repeat_layout::RepeatLayout::default(),
         ..cgg_branch()
     };
     let tbl = ModelTables {
@@ -300,7 +303,7 @@ fn cgg_profile() -> Option<crate::genotype::calibrate::SampleProfile> {
 fn local_rate_has_no_step_at_the_read_length() {
     let Some(prof) = cgg_profile() else { return };
     let r = f64_to_u32_clamped(prof.mean_read_len);
-    let lam = |l: u32| super::integrated_local_rate(l, 3, &prof);
+    let lam = |l: u32| super::integrated_local_rate(l, 3, None, &prof);
     let per_bp = (lam(r + 60) - lam(r + 30)) / 30.0;
     for l in r - 30..r + 30 {
         let step = (lam(l + 1) - lam(l)).abs();
@@ -429,6 +432,7 @@ fn spanning_far_tail_places_the_repeat_end() {
         canonical_motifs: vec![b"CCG".to_vec()],
         edge_units: [vec![b"CGG".to_vec()], vec![b"CGG".to_vec()]],
         runs: crate::genotype::uncounted_states::UncountedRuns::default(),
+        layout: crate::genotype::repeat_layout::RepeatLayout::default(),
         ..cgg_branch()
     };
     let mut far = vec![-5.0; 20];
@@ -472,6 +476,7 @@ fn spanning_one_segment_tail_is_weighed_on_a_two_segment_branch() {
         unit_seqs: vec![b"CGG".to_vec(), b"AGG".to_vec()],
         edge_units: [vec![b"CGG".to_vec()], vec![b"AGG".to_vec()]],
         runs: crate::genotype::uncounted_states::UncountedRuns::default(),
+        layout: crate::genotype::repeat_layout::RepeatLayout::default(),
         ..cgg_branch()
     };
     let mut far = vec![-5.0; 20];

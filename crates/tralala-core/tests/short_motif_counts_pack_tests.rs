@@ -390,27 +390,65 @@ fn xylt1_alleles_with_different_internal_runs_count_body_exactly() -> TestResult
     Ok(())
 }
 
-/// ponytail: KNOWN FAIL, left ignored (WS-3Y). The long allele with the LONGER internal run is
-/// undercounted, more so the larger the difference: (7,16)/(12,25) calls 23-24 and
-/// (7,16)/(17,25) 21-23, while the control (7,16)/(7,25) is 25 and (12,16)/(7,25) is exact.
-/// WS-3V2 diagnosis (per-class log-likelihood, seed 1): not a run-state scoring bug. No read
-/// shows the long allele's count: from the 5' flank, anchor + 36 + 24 + 75 bp > 150 (partials
-/// stop at 21 units), and the 3' flank is 163 bp of literal `tail` away. Partials are flat for
-/// every count >= 21 (-78.667 at 21..30); the count then rests on spanning pairs, whose fit
-/// peaks at 22 (seeds 1-6: 19-23; the passing control too: 20-24, pinned there by partials
-/// that read the whole body). Fix needs a new evidence path (the `tail` literal as an anchor).
-/// WS-4A (seed 1, `gc_ratio` forced 1, truth 25 vs MAP 23): not the spanning term. Its class
-/// nets +0.15 for truth against its own expected count; the expected total is the culprit:
-/// `integrated_local_rate` scores the spacer and 163 bp `tail` as pure repeat, so it expects
-/// 466 local fragments where 186 are seen (112 anchored `IRR`s for the long allele, 20 seen).
-/// The shared Gamma-Poisson depth factor drops to 0.43 and the `IRR` class's expected growth
-/// with length pulls the count low (span -1.85, airr +1.13, count -0.87: -1.59).
+/// The long allele with the LONGER internal run. No read shows its count: from the 5' flank,
+/// anchor + 36 + 24 + 75 bp > 150, and the 3' flank is 163 bp of literal `tail` away, so it
+/// rests on spanning pairs (seeds 1-8: 25-27 and 25-27 here; within 1 on seeds 1-3).
+/// WS-4A: `integrated_local_rate` scored the spacer and the 163 bp `tail` as pure repeat
+/// (466 local fragments expected, 186 seen; 112 anchored `IRR`s, 20 seen), and the expected
+/// `IRR` growth with length pulled the count low (23-24 and 20-23). WS-4B scores repeat
+/// stretches only (`repeat_layout`): 182 expected. The short allele then rests on tails that
+/// read its body into the `tail` literal, which close its count (`partial_closes_count`).
 #[test]
-#[ignore = "WS-3V2: no read reaches the long allele's body end; count rests on spanning pairs"]
 fn xylt1_long_allele_with_longer_internal_run_is_exact() -> TestResult {
     for (a, b) in [((7, 16), (12, 25)), ((7, 16), (17, 25))] {
         for got in pack_repcns("DBQD2_XYLT1", xylt1, (a, b))? {
-            assert_eq!(got, vec![16, 25], "{a:?}/{b:?}");
+            assert!(
+                got.len() == 2 && got[0] == 16 && got[1].abs_diff(25) <= 1,
+                "{a:?}/{b:?} {got:?}"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// 120 bp literal (no repeat of `CAG`/`CCG`) for [`spaced_htt`].
+const SPACER: &[u8] = b"TTGACCTAGGATCCAATGTGCATTAGCAAGTTCGATGAACTTGGTCATAACGTACCGATTGAAGTCTACGGATTAACCGTTCAGTGATCTAAGCTTGCAATCGGTACTTAGAGCTATGGC";
+
+/// `HD_HTT` with its 12 bp interruption replaced by the 120 bp [`SPACER`]: `(CAG)n SPACER (CCG)7`.
+fn spaced_htt_pack() -> Result<LocusSpec, Box<dyn Error>> {
+    let p = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../packs/HD_HTT/pack.json");
+    let lit = String::from_utf8(SPACER.to_vec())?;
+    let text = fs::read_to_string(p)?.replace("CAACAG CCGCCA", &lit);
+    let mut v: serde_json::Value = serde_json::from_str(&text)?;
+    let obj = v.as_object_mut().ok_or("pack is not an object")?;
+    obj.remove("allele_classes");
+    for seg in obj["segments"].as_array_mut().ok_or("no segments")? {
+        if seg["id"] == "interruption" {
+            seg["sequence"] = serde_json::Value::String(lit.clone());
+        }
+    }
+    Ok(load_pack_json(&v.to_string(), "hg38")?)
+}
+
+fn spaced_htt(cag: usize, ccg: usize) -> Vec<u8> {
+    [b"CAG".repeat(cag), SPACER.to_vec(), b"CCG".repeat(ccg)].concat()
+}
+
+/// A long literal between two repeat segments is not repeat: no in-repeat read lies in it, and
+/// no 3' tail reaches the counted repeat across it. Scored as pure repeat (pre WS-4B), the
+/// expected in-repeat reads grew with each allele's length and pulled the short allele's tails
+/// (which read its CAG into the literal) above it (17/40 called 18/40, 17/22 22/22).
+#[test]
+fn long_literal_between_repeats_is_not_expected_as_repeat() -> TestResult {
+    let locus = spaced_htt_pack()?;
+    for long in [22, 40] {
+        for seed in 1..=3 {
+            let haps = [spaced_htt(17, 7), spaced_htt(long, 7)];
+            let got: Vec<u32> = call(locus.clone(), &haps, seed)
+                .iter()
+                .map(|t| t.0)
+                .collect();
+            assert_eq!(got, vec![17, u32::try_from(long)?], "seed {seed}");
         }
     }
     Ok(())

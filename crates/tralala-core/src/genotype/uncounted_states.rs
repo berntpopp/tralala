@@ -240,7 +240,7 @@ fn counted(cb: &ClassBranch, i: usize) -> bool {
 }
 
 /// The one counted repeat of variable length, else `None`.
-fn variable_counted_segment(cb: &ClassBranch) -> Option<usize> {
+pub(crate) fn variable_counted_segment(cb: &ClassBranch) -> Option<usize> {
     let mut var = cb.segments.iter().enumerate().filter(|&(i, s)| {
         counted(cb, i)
             && matches!(s, CompiledSegment::Repeat { length_prior, .. }

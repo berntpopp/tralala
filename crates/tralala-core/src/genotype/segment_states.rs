@@ -155,11 +155,15 @@ pub(crate) fn closed_segments(
 /// Whether a partial's tail runs through every variable-length counted repeat into a segment
 /// past them (`CCD_RUNX2` polyQ(23) | GAG | polyA read from the 3' flank): it shows the count.
 /// A counted fixed-length open segment must show all its units (`RCPS_EIF4A3` 2-unit suffix).
+/// `tail`: the tail's bp, the bp it must read into an uncounted literal right past the open
+/// counted repeat to close it there (`DBQD2_XYLT1` body into its `tail`), which shows no units,
+/// and the length a literal must exceed: a read takes a shorter one for off-motif repeat bases
+/// (`HD_HTT` CAACAGCCGCCA, `CJD_PRNP` r1), so a decode cannot place the repeat's end in it.
 pub(crate) fn partial_closes_count(
     locus: &LocusSpec,
     (branch_id, segs): (&str, &[u32]),
-    from_seg0: bool,
-    min_run: u32,
+    (from_seg0, min_run): (bool, u32),
+    tail: (u32, usize, usize),
 ) -> bool {
     let Some(cb) = locus.branches.iter().find(|b| b.id == branch_id) else {
         return false;
@@ -179,11 +183,46 @@ pub(crate) fn partial_closes_count(
     };
     let counted = |j: usize| cb.counted_mask.get(j).copied().unwrap_or(false);
     let (done, open) = closed_segments(segs, from_seg0, min_run);
-    segs.len() == cb.segments.len()
-        && open
-            .is_some_and(|j| !variable(j) && (!counted(j) || segs.get(j).copied() == fixed_len(j)))
-        && done.clone().any(variable)
-        && (0..segs.len()).all(|i| !variable(i) || done.contains(&i))
+    let Some(j) = open.filter(|_| segs.len() == cb.segments.len()) else {
+        return false;
+    };
+    let past = !variable(j) && (!counted(j) || segs.get(j).copied() == fixed_len(j));
+    let into = variable(j) && reads_into_literal(cb, (segs, j), from_seg0, tail);
+    (past && done.clone().any(variable) || into)
+        && (0..segs.len()).all(|i| !variable(i) || done.contains(&i) || (into && i == j))
+}
+
+/// Whether a tail of `tail.0` bp reads `tail.1` bp past open segment `j` into the uncounted
+/// literal of over `tail.2` bp next to it (repeat segments sized by their counts in `segs`).
+fn reads_into_literal(
+    cb: &ClassBranch,
+    (segs, j): (&[u32], usize),
+    from_seg0: bool,
+    (tail_bp, margin, min_lit): (u32, usize, usize),
+) -> bool {
+    let next = if from_seg0 {
+        j.checked_add(1)
+    } else {
+        j.checked_sub(1)
+    };
+    let lit = |i: usize| match cb.segments.get(i) {
+        Some(CompiledSegment::Fixed {
+            seq,
+            counted_units: 0,
+            ..
+        }) => seq.len() >= margin && seq.len() > min_lit,
+        _ => false,
+    };
+    if !next.is_some_and(lit) {
+        return false;
+    }
+    let range = if from_seg0 { 0..j + 1 } else { j..segs.len() };
+    let one = |i: usize| match (cb.segments.get(i..=i), segs.get(i..=i)) {
+        (Some(seg), Some(v)) => state_len_bp(seg, v) as usize,
+        _ => 0,
+    };
+    let seen: usize = range.map(one).sum();
+    tail_bp as usize >= seen.saturating_add(margin)
 }
 
 /// Segments that partial reads show longer than every completing vote `+ radius`.

@@ -5,6 +5,7 @@ use crate::genotype::fragment::{
     AnchoredIrrFrag, EnclosingFrag, FlankingPartialFrag, SpanningPairFrag,
 };
 use crate::genotype::params::ShortModelParams;
+use crate::genotype::repeat_layout::Stretch;
 use crate::genotype::short_grid::ActiveBranch;
 use crate::genotype::types::PcrMode;
 use crate::genotype::weak_anchor::{end_weighted, partial_far_weight, weighted_irr_mass};
@@ -306,38 +307,71 @@ fn purity_window_irr_mass(
     profile.insert_mass_range(lo, hi)
 }
 
-pub(super) fn integrated_local_rate(len_bp: u32, unit_bp: u32, profile: &SampleProfile) -> f64 {
+/// `stretches`: the allele's repeat stretches (`repeat_layout`), `None` for an all-repeat allele.
+/// Only reads ending in repeat are partials, and only mates wholly in a stretch are `IRR`s.
+pub(super) fn integrated_local_rate(
+    len_bp: u32,
+    unit_bp: u32,
+    stretches: Option<&[Stretch]>,
+    profile: &SampleProfile,
+) -> f64 {
     let p = &profile.short_model;
     let anchor = p.min_anchor_bp;
-    let r_bp = f64_to_u32_clamped(profile.mean_read_len).max(p.min_model_read_len_bp) as usize;
+    let r_bp = model_read_len(profile);
     let l_u = len_bp as usize;
     let u_bp = (unit_bp as usize).max(1);
     let min_span = l_u + 2 * anchor;
     // A read reaching < `anchor` into the far flank is still partial, up to read - anchor.
     let max_part = (l_u + anchor - 1).min(r_bp.saturating_sub(anchor));
+    // Repeat-free bp a tail crosses from each flank before it reads repeat.
+    let leads = stretches.map(|st| {
+        let lead = |k: usize| st.iter().map(|s| s[k]).min().unwrap_or(usize::MAX);
+        [lead(0), lead(2)]
+    });
 
     if !profile.is_paired_end {
         let single_encl = r_bp.saturating_sub(min_span - 1);
-        let part_pos = (max_part + 1).saturating_sub(u_bp);
-        return profile.rho * 2.0 * usize_to_f64(single_encl + part_pos);
+        let Some(leads) = leads else {
+            let part_pos = (max_part + 1).saturating_sub(u_bp);
+            return profile.rho * 2.0 * usize_to_f64(single_encl + part_pos);
+        };
+        let part_pos: usize = leads
+            .iter()
+            .map(|&o| (max_part + 1).saturating_sub(o.saturating_add(u_bp)))
+            .sum();
+        return profile.rho * usize_to_f64(2 * single_encl + part_pos);
     }
 
     let cross_both = profile.expected_spanning_positions(min_span);
-    let lambda_part = if max_part >= u_bp {
-        let lo = profile.expected_spanning_positions(u_bp + anchor);
-        let hi = profile.expected_spanning_positions(max_part + anchor + 1);
-        2.0 * (lo - hi).max(0.0)
-    } else {
-        0.0
+    let hi = || profile.expected_spanning_positions(max_part + anchor + 1);
+    let Some((leads, st)) = leads.zip(stretches) else {
+        let lambda_part = if max_part >= u_bp {
+            let lo = profile.expected_spanning_positions(u_bp + anchor);
+            2.0 * (lo - hi()).max(0.0)
+        } else {
+            0.0
+        };
+        return profile.rho
+            * (cross_both + lambda_part + anchored_irr_positions(cross_both, profile));
     };
-    profile.rho * (cross_both + lambda_part + anchored_irr_positions(cross_both, profile))
+    let lambda_part: f64 = leads
+        .iter()
+        .filter(|&&o| max_part >= o.saturating_add(u_bp))
+        .map(|&o| (profile.expected_spanning_positions(o + u_bp + anchor) - hi()).max(0.0))
+        .sum();
+    profile.rho * (cross_both + lambda_part + stretch_irr_positions(st, profile))
+}
+
+fn model_read_len(profile: &SampleProfile) -> usize {
+    let p = &profile.short_model;
+    f64_to_u32_clamped(profile.mean_read_len).max(p.min_model_read_len_bp) as usize
 }
 
 /// Anchored-`IRR` positions (per `rho`) of an allele whose spanning positions are `cross_both`:
 /// the in-repeat share of [`integrated_local_rate`].
 fn anchored_irr_positions(cross_both: f64, profile: &SampleProfile) -> f64 {
     let p = &profile.short_model;
-    let r_bp = f64_to_u32_clamped(profile.mean_read_len).max(p.min_model_read_len_bp) as usize;
+    let r_bp = model_read_len(profile);
     // The inner mate has no anchor once it reaches past read - anchor into the repeat: IRR
     // depths start where partial depths end, so the rate is continuous at the read length.
     let all_x = profile.expected_spanning_positions(r_bp + 1);
@@ -346,6 +380,40 @@ fn anchored_irr_positions(cross_both: f64, profile: &SampleProfile) -> f64 {
     let gc = profile.gc_ratio.max(p.airr_min_gc_ratio);
     let lambda_airr = 2.0 * gc * (all_x - cross_both).max(0.0);
     lambda_airr * profile.dup_scale
+}
+
+/// Off-motif bp an anchored `IRR` mate holds at the purity floor:
+/// `(1 - anchored_irr_min_purity) x read length`.
+pub(super) fn irr_off_motif_bp(profile: &SampleProfile) -> usize {
+    let off = (1.0 - profile.short_model.anchored_irr_min_purity).max(0.0);
+    f64_to_u32_clamped(off * usize_to_f64(model_read_len(profile))) as usize
+}
+
+/// [`anchored_irr_positions`] over repeat stretches: per stretch and flank, the inner mate lies
+/// in the stretch `o` bp past that flank. A stretch of the whole allele (`o = 0`) is the
+/// all-repeat rate.
+fn stretch_irr_positions(stretches: &[Stretch], profile: &SampleProfile) -> f64 {
+    let p = &profile.short_model;
+    let (r_bp, two_a) = (model_read_len(profile), 2 * p.min_anchor_bp);
+    let e = |m: usize| profile.expected_spanning_positions(m);
+    let sum: f64 = stretches
+        .iter()
+        .flat_map(|&[l, s, r]| [l, r].map(|o| (e(o + r_bp + 1) - e(o + s + two_a)).max(0.0)))
+        .sum();
+    profile.gc_ratio.max(p.airr_min_gc_ratio) * sum * profile.dup_scale
+}
+
+/// Expected fragments wholly in repeat (paired `IRR`s) of an allele of `len_bp`, per insert:
+/// within one stretch.
+pub(super) fn pure_irr_span(len_bp: u32, st: Option<&[Stretch]>, profile: &SampleProfile) -> f64 {
+    st.map_or_else(
+        || profile.expected_excess_span(len_bp),
+        |st| {
+            st.iter()
+                .map(|s| profile.expected_excess_span(u32::try_from(s[1]).unwrap_or(u32::MAX)))
+                .sum()
+        },
+    )
 }
 
 /// Expected anchored-`IRR` fragments of one allele of `len_bp`, as the likelihood rates them

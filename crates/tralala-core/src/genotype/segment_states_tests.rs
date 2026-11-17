@@ -266,8 +266,39 @@ fn an_incomplete_counted_fixed_segment_leaves_the_count_open() -> Result<(), Str
     let id = locus.branches[0].id.clone();
     // EIF4A3 suffix(2, counted) | body | prefix(1): a 3'-anchored tail that shows 1 suffix unit
     // has not seen the whole counted suffix, whatever the open-run threshold.
-    assert!(!partial_closes_count(&locus, (&id, &[1, 6, 1]), false, 1));
-    assert!(partial_closes_count(&locus, (&id, &[2, 6, 1]), false, 1));
+    assert!(!partial_closes_count(
+        &locus,
+        (&id, &[1, 6, 1]),
+        (false, 1),
+        (0, 10, 30)
+    ));
+    assert!(partial_closes_count(
+        &locus,
+        (&id, &[2, 6, 1]),
+        (false, 1),
+        (0, 10, 30)
+    ));
+    Ok(())
+}
+
+/// `DBQD2_XYLT1` `(GCC)7 | 24 bp spacer | body | 163 bp tail`: a 5' tail through 16 body units
+/// (93 bp) closes the count once it reads `min_anchor_bp` (10) bases into the tail literal,
+/// longer than the off-motif bp a read holds.
+#[test]
+fn a_tail_reading_into_the_literal_past_the_count_closes_it() -> Result<(), String> {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../packs/DBQD2_XYLT1/pack.json"
+    );
+    let json = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+    let locus = crate::catalog::load_pack_json(&json, "hg38").map_err(|e| e.to_string())?;
+    let id = locus.branches[0].id.clone();
+    let closes = |bp| partial_closes_count(&locus, (&id, &[7, 0, 16, 0]), (true, 1), (bp, 10, 30));
+    assert!(closes(103));
+    assert!(!closes(102));
+    // A literal a read takes for off-motif repeat bases (163 bp within 0.2 x 1000) never closes.
+    let long_read = partial_closes_count(&locus, (&id, &[7, 0, 16, 0]), (true, 1), (103, 10, 200));
+    assert!(!long_read);
     Ok(())
 }
 
