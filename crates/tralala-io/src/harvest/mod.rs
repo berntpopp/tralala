@@ -443,8 +443,8 @@ fn harvest_indexed_bam<R: IndexedAlignments + Send>(
     })
 }
 
-/// Most `CRAM` readers in the concurrent locus and sink fetches: each keeps one decoded reference contig
-/// (up to ~250 MB of hg38) resident.
+/// Most `CRAM` readers in the concurrent locus and sink fetches (each holds one decoded
+/// container; the decoded reference is shared).
 #[cfg(feature = "cram")]
 const CRAM_MAX_READERS: usize = 4;
 
@@ -459,14 +459,16 @@ pub fn harvest_cram_loci(
     (sinks, max_rescue, window_bp, gate): (&[SinkTract], usize, u64, SinkGateParams),
 ) -> Result<HarvestedDataset, IoError> {
     let mut reader = crate::cram::CramIndexedReader::open(cram_path, fasta_path)?;
+    // Siblings share the decoded reference and boundary containers.
+    let siblings = reader.siblings();
+    let open = || siblings.open();
     let platform_hint = platform_hint_from_header(reader.header());
     let effective_tech = resolve_effective_tech(tech_hint, platform_hint);
     let prep = prepare_loci_and_contigs(raw_loci, fasta, effective_tech)?;
     check_bam_contig_lengths(reader.header(), &prep.loci, &prep.contigs)?;
-    let open_sibling = || crate::cram::CramIndexedReader::open(cram_path, fasta_path);
     harvest_indexed_bam(
         cram_path,
-        (&mut reader, &open_sibling, CRAM_MAX_READERS),
+        (&mut reader, &open, CRAM_MAX_READERS),
         prep,
         (effective_tech, platform_hint),
         (sinks, max_rescue, window_bp, gate),
