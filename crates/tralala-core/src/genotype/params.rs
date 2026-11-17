@@ -403,10 +403,10 @@ pub struct ShortModelParams {
     pub mosaic_read_min_ratio: f64,
     /// `--sex auto` index-count thresholds (the `"sex"` JSON section).
     pub sex: crate::catalog::SexInferenceParams,
-    /// Sink-sweep knobs (the `"sink_gate"` JSON section).
     pub sink_gate: super::sink_gate::SinkGateParams,
     pub pass_gq: super::pass_gq::PassGqParams,
     pub gc_dropout: super::gc_dropout::GcDropoutParams,
+    pub irr_robust: super::weak_anchor::irr_robust::IrrRobustParams,
 }
 
 #[path = "params_default.rs"]
@@ -497,7 +497,6 @@ impl ShortModelParams {
     }
 
     /// Rejects unusable values (probabilities outside `[0, 1]`, inverted bounds, zero steps).
-    ///
     /// # Errors
     /// Names the first offending field.
     pub fn validate(&self) -> Result<(), String> {
@@ -518,6 +517,7 @@ impl ShortModelParams {
             .chain(&self.flank_realign.rules(self.flank_max_err))
             .chain(&edge)
             .chain(&self.gc_dropout.rules())
+            .chain(&self.irr_robust.rules())
             .find(|(_, ok)| !ok)
         {
             Some((rule, _)) => Err(format!("model params violate {rule}")),

@@ -161,6 +161,7 @@ impl Default for ShortModelParams {
             sink_gate: super::super::sink_gate::SinkGateParams::DEFAULT,
             pass_gq: super::super::pass_gq::PassGqParams::DEFAULT,
             gc_dropout: super::super::gc_dropout::GcDropoutParams::default(),
+            irr_robust: super::super::weak_anchor::irr_robust::IrrRobustParams::DEFAULT,
         }
     }
 }

@@ -149,13 +149,13 @@ const HTT_RIGHT: &[u8] = b"CCTCCTCAGCTTCCTCAGCCGCCGCCGCAGGCACAGCCGCTGCTGCCTCAGCC
 CGGCCCGGCTGTGGCTGAGGAGCCGCTGCACCGACCGTGAGTTTGGGCCCGCTGCAGCTCCCTGTCCCGGCGGGTCCCAGGCTACGGCGGGGATGGCGGTAACCCTGCAGCCTG";
 const HTT: &str = "chr4\t200\t290\tID=HD_HTT;MOTIFS=CAG,CCG;STRUC=(CAG)nCAACAGCCGCCA(CCG)n\n";
 
-/// Anchored `IRR` rates of mate `seq` (`side`: anchored left, BAM strand; purity 0.91) on the
+/// Anchored `IRR` rates of mate `seq` (`side`: anchored left, BAM strand, purity) on the
 /// first active branch of `catalog` over `window`.
 fn branch_rates(
     catalog: &str,
     window: &[u8],
     seq: &[u8],
-    side: (bool, Option<bool>),
+    side: (bool, Option<bool>, f64),
     lens: &[u32],
 ) -> Vec<f64> {
     use crate::genotype::fragment::ClassifiedFragments;
@@ -184,12 +184,19 @@ fn branch_rates(
         irr_repeat_bp: 137,
         anchored_left: side.0,
         read_len: u32::try_from(seq.len()).unwrap_or(0),
-        end_llrs: irr_mate_end_llrs(&read, (side.0, side.1, 0.91), (&locus, &ref_ctx), p),
+        end_llrs: irr_mate_end_llrs(&read, side, (&locus, &ref_ctx), p),
         anchor_mapq: 60,
         canonical_motif: cm.clone(),
     };
     lens.iter()
-        .map(|&l| anchored_irr_point_rate(&irr, (l.div_euclid(3), l), branch, &prof))
+        .map(|&l| {
+            anchored_irr_point_rate(
+                &irr,
+                (l.div_euclid(branch.unit_bp.max(1)), l),
+                branch,
+                &prof,
+            )
+        })
         .collect()
 }
 
@@ -210,7 +217,7 @@ fn body_sequence_at_a_mate_end_is_not_flank_evidence() {
     .concat();
     let allele = [&b"CAG".repeat(45), lit, &b"CCG".repeat(7)].concat();
     let seq = [&HTT_LEFT[198..], &allele[..149]].concat();
-    let r = branch_rates(HTT, &w, &seq, (false, Some(true)), &[144, 168]);
+    let r = branch_rates(HTT, &w, &seq, (false, Some(true), 0.91), &[144, 168]);
     assert!(ratio(&r) > 1.0, "168 / 144: {r:?}");
 }
 
@@ -355,11 +362,12 @@ CGCCTCCTCACTCACCCACTCGCCACCGCCTGCGCCTCCGCCGCCGCGGGCGCAGGCACCGCAACCGCAGCCCCGCCCCG
 const C9_RIGHT: &[u8] = b"TAGCGCGCGACTCCTGAGTTCCAGAGCTTGCTACAGGCTGCGGTTGTTTCCCTCCTTGTTTTCTTCTGGTTAATCTTTATCAGGTCTTT\
 TCTTGTTCACCCTCAGCGAGTACTGTGAGAGCAAGTAGTGGGGAGAGAGGGTGGGAAAAACAAAAACACACACCTCCTAAACCCACACCTGCTCTTGCTAGACCCCGCCCC";
 
+const C9: &str = "chr9\t200\t218\tID=C9;MOTIFS=GGCCCC;STRUC=(GGCCCC)n\n";
+
 /// [`masses`] at the C9orf72 locus (`(GGCCCC)3` in the reference), anchored mate 168 bp away.
 fn c9_masses(seq: &[u8], side: (bool, Option<bool>, f64), lens: &[usize]) -> Vec<f64> {
     let w = [C9_LEFT, &b"GGCCCC".repeat(3), C9_RIGHT].concat();
-    let line = "chr9\t200\t218\tID=C9;MOTIFS=GGCCCC;STRUC=(GGCCCC)n\n";
-    let Ok(mut loci) = parse_trgt_catalog(line) else {
+    let Ok(mut loci) = parse_trgt_catalog(C9) else {
         return Vec::new();
     };
     let locus = loci.remove(0);
@@ -402,6 +410,61 @@ fn an_in_phase_c9_mate_fits_25_units_as_well_as_26() {
     }
 }
 
+/// The same in-phase fit on every strand path: right-anchored (25 units + the right flank's
+/// `T`), the BAM holding the reverse complement (`Some(false)`), and an unmapped mate of unknown
+/// strand (`None`). The wrong strand's consensus is no rotation of the unit; it used to count
+/// phase-blind at weight 1/2, so an unknown-strand mate favoured 26 about 4x.
+#[test]
+fn an_in_phase_c9_mate_fits_25_as_26_on_every_strand_path() {
+    let rep = b"GGCCCC".repeat(30);
+    let left = [&b"C"[..], &rep[..150]].concat();
+    let right = [&rep[..150], &b"T"[..]].concat();
+    let cases = [
+        (left.clone(), (true, Some(true))),
+        (revcomp_bytes(&left), (true, Some(false))),
+        (revcomp_bytes(&left), (true, None)),
+        (right.clone(), (false, Some(true))),
+        (revcomp_bytes(&right), (false, Some(false))),
+        (revcomp_bytes(&right), (false, None)),
+    ];
+    for (seq, (anchored_left, strand)) in cases {
+        let m = c9_masses(&seq, (anchored_left, strand, 1.0), &[150, 156]);
+        let r = ratio(&m);
+        assert!(
+            r < 2.5 && r > 0.4,
+            "{anchored_left} {strand:?} 26 / 25: {m:?}"
+        );
+    }
+}
+
+/// Loose cross-phase bound: over the six unit phases of a pure 151 bp mate, `26 / 25` varies
+/// less than 20x, so no single bp shift of a read decides between adjacent alleles.
+#[test]
+fn c9_unit_phases_agree_within_20x() {
+    let w = [C9_LEFT, &b"GGCCCC".repeat(3), C9_RIGHT].concat();
+    let rep = b"GGCCCC".repeat(30);
+    for strand in [Some(true), None] {
+        let r: Vec<f64> = (0..6)
+            .map(|s| {
+                ratio(&branch_rates(
+                    C9,
+                    &w,
+                    &rep[s..s + 151],
+                    (true, strand, 1.0),
+                    &[150, 156],
+                ))
+            })
+            .collect();
+        let (lo, hi) = r
+            .iter()
+            .fold((f64::MAX, 0.0_f64), |(a, b), &x| (a.min(x), b.max(x)));
+        assert!(
+            lo > 0.0 && hi < 20.0 * lo,
+            "{strand:?} 26 / 25 per phase: {r:?}"
+        );
+    }
+}
+
 /// WS-6A: a mate opening with 3 bp of left flank then 148 bp of `CGG` fits a 147 bp allele but
 /// not a 144 bp one. At 144 bp it can still come from a +1-unit stutter template, so it keeps
 /// stutter-weighted placement mass there (it was ~1e-7 of the 147 bp rate); 147 bp still wins.
@@ -410,7 +473,7 @@ fn an_in_repeat_mate_one_unit_long_is_placed_through_stutter() {
     let w = random_window();
     let seq = [&w[197..200], &b"CGG".repeat(50)[..148]].concat();
     let cat = "chrX\t200\t260\tID=T;MOTIFS=CGG;STRUC=(CGG)n\n";
-    let r = branch_rates(cat, &w, &seq, (true, Some(true)), &[144, 147]);
+    let r = branch_rates(cat, &w, &seq, (true, Some(true), 0.91), &[144, 147]);
     let at = |i: usize| r.get(i).copied().unwrap_or(0.0);
     assert!(at(0) > 1e-3 * at(1), "144 bp vs 147 bp: {r:?}");
     assert!(at(1) > 3.0 * at(0), "147 bp must still win: {r:?}");
