@@ -43,15 +43,17 @@ pub(crate) fn shapes_from_segments(segs: &[CompiledSegment]) -> Vec<SegShape> {
         .collect()
 }
 
-/// Catalogue locus (`pack_gene` None), >= 2 adjacent distinct-motif `(M)n` groups, no long literal,
-/// no interrupted repeat, and every repeat segment contiguous in enough of the reads showing it.
+/// Catalogue locus (`pack_gene` None), >= 2 adjacent distinct-motif `(M)n` groups or a
+/// [`short_literal_compound`], no long literal, no other interrupted repeat, and every repeat
+/// segment contiguous in enough of the reads showing it.
 pub(crate) fn is_eligible(
     shapes: &[SegShape],
     is_catalogue: bool,
     contiguity: &[f64],
     p: &ShortModelParams,
 ) -> bool {
-    if !is_catalogue || shapes.contains(&SegShape::Mixed) {
+    let short_literal = short_literal_compound(shapes);
+    if !is_catalogue || (shapes.contains(&SegShape::Mixed) && !short_literal) {
         return false;
     }
     if shapes
@@ -64,11 +66,26 @@ pub(crate) fn is_eligible(
         (SegShape::Repeat(a), SegShape::Repeat(b)) => a != b,
         _ => false,
     });
-    adjacent_switch
+    (adjacent_switch || short_literal)
         && shapes
             .iter()
             .zip(contiguity)
-            .all(|(s, &f)| !matches!(s, SegShape::Repeat(_)) || f >= p.segment_contiguity_min)
+            .all(|(s, &f)| matches!(s, SegShape::Literal(_)) || f >= p.segment_contiguity_min)
+}
+
+/// Two repeat segments of different units either side of a short literal (`RUNX2 (CAR)n GAG
+/// (GCD)n`, `HTT`): a read through one segment and the literal encloses that segment, so
+/// per-segment states size each one past what reads enclose whole (RUNX2 40/51 called 40/45).
+/// One unit both sides (`SCA17 (CAG)n CAACAGCAA (CAG)n`) stays 1-D: a partial's tie between the
+/// two tracts and the unmodelled `CAACAACAA` votes misplaced counts.
+fn short_literal_compound(shapes: &[SegShape]) -> bool {
+    let rep = |s: &SegShape| !matches!(s, SegShape::Literal(_));
+    shapes.windows(3).any(|w| {
+        rep(&w[0])
+            && matches!(w[1], SegShape::Literal(n) if n > 0)
+            && rep(&w[2])
+            && !matches!((&w[0], &w[2]), (SegShape::Repeat(a), SegShape::Repeat(b)) if a == b)
+    })
 }
 
 /// Per-segment observed complete counts with read support, and the longest open count.

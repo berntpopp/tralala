@@ -161,6 +161,22 @@ fn fmr1_like_interrupted_repeat_is_excluded() {
     assert!(is_eligible(&switch, true, &[1.0, 1.0], &p()));
 }
 
+/// Repeats either side of a short literal get per-segment states (`RUNX2 (CAR)n GAG (GCD)n`,
+/// `HTT (CAG)n CAACAGCCGCCA (CCG)n`); one motif either side does not: partials cannot tell
+/// the two `SCA17 (CAG)n CAACAGCAA (CAG)n` tracts apart.
+#[test]
+fn short_literal_compound_is_eligible() {
+    let all = [1.0; 3];
+    let runx2 = [SegShape::Mixed, SegShape::Literal(3), SegShape::Mixed];
+    assert!(is_eligible(&runx2, true, &all, &p()));
+    assert!(!is_eligible(&runx2, true, &[1.0, 0.0, 0.5], &p()));
+    assert!(!is_eligible(&runx2, false, &all, &p()));
+    let htt = [rep(b"CAG"), SegShape::Literal(12), rep(b"CCG")];
+    assert!(is_eligible(&htt, true, &[1.0, 0.0, 1.0], &p()));
+    let sca17 = [rep(b"CAG"), SegShape::Literal(9), rep(b"CAG")];
+    assert!(!is_eligible(&sca17, true, &all, &p()));
+}
+
 #[test]
 fn shapes_map_fixed_literals() {
     let segs = [CompiledSegment::Fixed {

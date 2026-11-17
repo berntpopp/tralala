@@ -172,11 +172,17 @@ pub(super) fn flanking_partial_point_rate(
     profile: &SampleProfile,
 ) -> f64 {
     let p = &profile.short_model;
-    let branch_pen = if branch.branch_idx.is_none() && f.branch_id != branch.branch_id {
-        p.branch_mismatch_penalty
-    } else {
-        1.0
+    let crosses = || {
+        !super::segment_states::closed_segments(&f.segments, f.from_seg0, p.segment_min_run)
+            .0
+            .is_empty()
     };
+    let branch_pen =
+        if f.branch_id != branch.branch_id && (branch.branch_idx.is_none() || crosses()) {
+            p.branch_mismatch_penalty
+        } else {
+            1.0
+        };
     // A tail that crosses every variable segment shows the count itself, not a lower bound.
     if f.closes_count && f.branch_id == branch.branch_id {
         let min_c = branch.min_counted_units;
