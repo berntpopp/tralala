@@ -412,10 +412,12 @@ fn rescue_censored_allele(
         .collect();
     let cpg_meth = (!meth_vals.is_empty())
         .then(|| meth_vals.iter().sum::<f64>() / usize_to_f64(meth_vals.len()));
-    let mut mc = vec![0_u32; locus.motifs_ref_oriented.len()];
-    if !mc.is_empty() {
-        mc[0] = best_u;
-    }
+    // No read spans a censored allele: a multi-motif split is unknown (empty), never all-first.
+    let mc = if locus.motifs_ref_oriented.len() == 1 {
+        vec![best_u]
+    } else {
+        Vec::new()
+    };
 
     CalledAllele {
         repcn: best_u,

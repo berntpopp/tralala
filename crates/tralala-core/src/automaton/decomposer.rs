@@ -3,7 +3,7 @@
 use crate::automaton::base_dp::{BaseDpScratch, RawDpPath, run_base_dp};
 use crate::automaton::motif_switch::try_dynamic_motif_switch;
 use crate::automaton::unit_viterbi::{UnitViterbiScratch, run_unit_viterbi};
-use crate::automaton::variant_scan::{UnitSpanRecord, scan_unit_variants};
+use crate::automaton::variant_scan::{UnitSpanRecord, retally_motif_counts, scan_unit_variants};
 use crate::automaton::{DecompositionResult, PackSliceView, orient_slice_to_pack};
 use crate::catalog::{ClassBranch, CompiledSegment, LocusSpec};
 use crate::num::usize_to_f64;
@@ -127,7 +127,9 @@ pub(crate) fn decompose_branch_with_spans(
     if has_unresolved_ref_gap(branch) {
         return None;
     }
-    let raw = run_raw_branch_dp(locus, branch, view, is_partial, scratch)?;
+    let mut raw = run_raw_branch_dp(locus, branch, view, is_partial, scratch)?;
+    let (mc, chain) = (&mut raw.motif_counts, &mut raw.unit_chain);
+    retally_motif_counts(branch, (view.seq, &raw.unit_spans), mc, chain);
     let (detected_variants, rescued_edits) =
         scan_unit_variants(locus, branch, view.seq, &raw.unit_spans);
     let adj_edits = raw.total_edits.saturating_sub(rescued_edits);

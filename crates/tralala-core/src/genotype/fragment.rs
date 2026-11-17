@@ -23,6 +23,7 @@ use crate::genotype::types::{EvidenceCounts, LocusRefContext, RawReadRecord};
 use crate::genotype::unit_kmers::UnitKmers;
 use crate::genotype::weak_anchor::{irr_mate_bam_plus, irr_mate_end_llrs};
 use crate::num::{f64_to_u32_clamped, stride_keep, u32_to_f64, usize_to_f64};
+pub(crate) use partial::FlankingPartialFrag;
 pub(super) use partial::try_flanking_partial;
 use partial::{Demoted, push_enclosing, settle_edge_cuts};
 
@@ -49,25 +50,6 @@ pub(crate) struct SpanningPairFrag {
     pub(crate) mapq: u8,
     /// The tail that set `min_repeat_bp` and its far-flank peak (`spanning_far_weight`).
     pub(crate) far_tail: Option<(FlankingPartialFrag, f64)>,
-}
-
-/// Single-flank anchored read extending `min_units` into the repeat tract.
-#[derive(Debug, Clone)]
-pub(crate) struct FlankingPartialFrag {
-    pub(crate) min_units: u32,
-    pub(crate) overhang_bp: u32,
-    pub(crate) mapq: u8,
-    pub(crate) branch_id: String,
-    /// Per-grammar-segment unit counts of the overhang (`segment_states`).
-    pub(crate) segments: Vec<u32>,
-    /// The tail starts at pack segment 0 (anchored in the 5' flank unless pack space is flipped).
-    pub(crate) from_seg0: bool,
-    /// [`partial_far_llrs`](crate::genotype::weak_anchor::partial_far_llrs) of the tail: a few
-    /// far-flank bases at its end reveal the repeat end.
-    pub(crate) far_llrs: Vec<f64>,
-    /// [`partial_closes_count`](crate::genotype::segment_states::partial_closes_count): the tail
-    /// passes every variable counted repeat, so `min_units` is exact.
-    pub(crate) closes_count: bool,
 }
 
 /// Flank-anchored read paired with an interior pure-repeat (`IRR`) mate.
