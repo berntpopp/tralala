@@ -831,3 +831,33 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
   - WS-3U: SCA37 pure-AAAAT alleles are reported as MC [1,41] (41 GAAAT). The sim's MC scoring now covers the caller arm.
   - At 1000×, large expansions get GQ 3–8 and a normal C9 13/25 gets GQ 5 (GQ-at-depth issue; diagnosis only).
 - The rescue guard after WS-5L2 is call-neutral on rw2k (0/0 both genomes); RSS −38 %, CHM sink −17 %. Default-on decision after R59.
+
+## 2026-11-17 (early morning): MC from read evidence; per-allele uncounted runs
+
+- 49b83ff WS-3U (OUTPUT-CHANGING, MC only):
+  - Per-segment motif counts now come from read evidence: a closest-motif unit tally, flank-partial unit majorities over counted segments only, and an uncounted run taken from the allele's own tails. MC is `.` when unknown (user decision).
+  - Cause: `allocate_segment_targets` gave read-less segments 1 unit and the excess to the last segment (SCA37 pure AAAAT → `1_40`).
+  - Gate results:
+    - mc_exact 93 → 137 / 749 multi-motif rows;
+    - right-total-wrong-split 126 → 84;
+    - FXS AGG per allele 31 → 106 / 188;
+    - 0 rows went from MC-correct to wrong.
+  - REPCN/GT/GQ/FILTER identical on every gate.
+  - HTT MC convention: TRGT counts CCA under CCG (doc example 17_9,24_9), same as tralala. Sim truth aligned (#126).
+- 54df8c4 WS-3V (OUTPUT-CHANGING REPCN):
+  - The pre-existing bug: an uncounted variable run (HTT CCG, DM2 tctg/tg, RUNX2 polyQ, XYLT1) had one length per class, from the short allele, so the long allele was mis-counted when the alleles differed (HTT (CAG)60(CCG)10 beside CCG7 → 62–63).
+  - Fix: the run length is a per-allele latent state, and run-completing reads are scored by stutter on every run-branch point. Partial reads also score the counted segment, which fixes a DM2 run swap found in review.
+  - Synthetic results:
+
+    | genotype | before | after |
+    |---|---|---|
+    | HTT 17/36 (CCG10) | 38–39 | 36 |
+    | HTT 36/39 with differing CCG | 39/39 | 36/39 on every seed |
+    | DM2 15/40 | 43 | 40 |
+    | DM2 swap probe | 18–20/37 | 12/39 |
+
+  - Gate: 1920-row 486 → 487, 0 lost; HTT band pack short alleles 39/43/16 → 13 (truth).
+  - Watch: mosaic HTT i1-C7-s3 13/15 LowGQ → 13/14 PASS GQ10 (truth 13/13).
+- In review / measurement:
+  - WS-3T LowerBound, 1401fc9. Power-aware: every check must have ≥5 expected pairs to flag; the reach rule is kept. Capture: all FXS/C9 GC-dropout under-calls flagged; 30× 13/60 never flagged. 1920-row: 166 tokens flagged, 0 previously PASS. Sim R63 is measuring PCR-WGS 30× plus the GC stress cells. The default goes to the user.
+  - Open: deep 1000× GQ (template cap 2000 plus the mosaic-vs-het GQ cap), RUNX2/XYLT1 uncounted-run tests, polyAla codon-mix MC.
