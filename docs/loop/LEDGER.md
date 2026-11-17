@@ -861,3 +861,26 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
 - In review / measurement:
   - WS-3T LowerBound, 1401fc9. Power-aware: every check must have ≥5 expected pairs to flag; the reach rule is kept. Capture: all FXS/C9 GC-dropout under-calls flagged; 30× 13/60 never flagged. 1920-row: 166 tokens flagged, 0 previously PASS. Sim R63 is measuring PCR-WGS 30× plus the GC stress cells. The default goes to the user.
   - Open: deep 1000× GQ (template cap 2000 plus the mosaic-vs-het GQ cap), RUNX2/XYLT1 uncounted-run tests, polyAla codon-mix MC.
+
+## 2026-11-17: WS-3V2 XYLT1 long-run undercount, diagnosis (no fix)
+
+- Case: `DBQD2_XYLT1` (internal, body) (7,16)/(12,25) calls 23-24, (7,16)/(17,25) 21-23 (test `xylt1_long_allele_with_longer_internal_run_is_exact`, still ignored).
+- Per-class LL, seed 1, short allele fixed at (16, run 7), long allele (c, run 12):
+
+  | c | span | partial | anchored IRR | total |
+  |---|---|---|---|---|
+  | 21 | -546.21 | -78.67 | 142.10 | -1005.69 |
+  | 22 | -545.63 | -78.67 | 142.91 | -1004.94 |
+  | 23 (MAP) | -545.68 | -78.67 | 143.63 | -1004.91 |
+  | 25 (truth) | -547.53 | -78.67 | 144.76 | -1006.90 |
+  | 27 | -551.44 | -78.67 | 145.54 | -1011.29 |
+
+  Run 7 at c=24 scores partial -458.2: the run states work. The partial class is flat for c >= 21.
+- Candidates checked:
+  - Partial bounds use the body units only: correct.
+  - Spanning pairs use the state's length (298 for (25,12), 283 for (25,7)): correct.
+  - Far-flank weighting never fires: spanning far peaks are below 5.0, and the tails are not weighed on this multi-segment branch.
+  - `run_factors` ratio: flat in c.
+- Cause: geometry. From the 5' flank, anchor + 36 + 24 + 75 bp > 150, so partials stop at 21 units. The 3' flank is 163 bp of literal `tail` away. No read shows the count. Spanning pairs alone peak low: seeds 1-6 give 19-23. The passing control does too (20-24); there, partials that read the whole body pin the count.
+- Fix: a new evidence path is needed. Reads anchored on the `tail` literal would read the whole body (body 75 + spacer 24 + 20 bp anchor < 150). XYLT1 is the only pack with a long edge literal. Under hg38 the locus is a 15 bp patch, so trimming the locus is not a small change. Needs a decision.
+- Side finding: the short allele's partials read into the `tail` (overhang up to 140 > 93) but are not `closes_count`. The `tail` is a literal reported as 0 units, so `closed_segments` leaves the body open, and they only bound from below. MC `17_0` for body 16 (15 GCC + 1 GCT) is 2 GCC too many and 1 GCT short. The cause was not traced, and it is not fixed.
