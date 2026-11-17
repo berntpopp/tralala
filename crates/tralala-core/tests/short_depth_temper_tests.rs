@@ -90,8 +90,12 @@ fn tile(
     out
 }
 
-/// `GQ` of a 10 / `long` GAA sample at `depth` per haplotype.
-fn gq(long: usize, depth: usize, seed: u64) -> Result<u32, Box<dyn std::error::Error>> {
+/// `(GQ, allele bp)` of a 10 / `long` GAA sample at `depth` per haplotype, `n0` the temper.
+fn call(
+    long: usize,
+    depth: usize,
+    (seed, n0): (u64, f64),
+) -> Result<(u32, Vec<u32>), Box<dyn std::error::Error>> {
     let line = format!(
         "chr1\t{FLANK}\t{}\tID=T;MOTIFS=GAA;STRUC=(GAA)n\n",
         FLANK + UNIT.len() * REF_UNITS
@@ -104,8 +108,15 @@ fn gq(long: usize, depth: usize, seed: u64) -> Result<u32, Box<dyn std::error::E
     let mut rr = RngStream::new(seed, "WS6K_READS");
     let mut reads = tile((&left, &right), (REF_UNITS, depth), "h0", &mut rr);
     reads.extend(tile((&left, &right), (long, depth), "h1", &mut rr));
-    let c = genotype_locus(&locus, &ref_ctx, &reads, &GenotypeConfig::default(), None);
-    Ok(c.gq)
+    let mut cfg = GenotypeConfig::default();
+    cfg.short_model.depth_temper.n0 = n0;
+    let c = genotype_locus(&locus, &ref_ctx, &reads, &cfg, None);
+    Ok((c.gq, c.alleles.iter().map(|a| a.allele_bp).collect()))
+}
+
+/// `GQ` of a 10 / `long` GAA sample at `depth` per haplotype, temper at its default.
+fn gq(long: usize, depth: usize, seed: u64) -> Result<u32, Box<dyn std::error::Error>> {
+    Ok(call(long, depth, (seed, 80.0))?.0)
 }
 
 /// 56 units (168 bp, past the 150 bp reads): untempered, `GQ` rose 11 -> 46-50 -> 55-59 from
@@ -117,6 +128,34 @@ fn unenclosed_allele_gq_saturates_with_depth() -> TestResult {
         assert!(
             mid <= 30 && hi <= mid + 3,
             "seed {seed}: GQ 30x {lo}, 300x {mid}, 1200x {hi}"
+        );
+    }
+    Ok(())
+}
+
+/// At 30x the locus has fewer than `n0` reads: nothing is re-solved and `GQ` is unchanged.
+#[test]
+fn shallow_unenclosed_gq_is_untempered() -> TestResult {
+    for seed in 1..=3 {
+        assert_eq!(call(56, 15, (seed, 80.0))?, call(56, 15, (seed, 0.0))?);
+    }
+    Ok(())
+}
+
+/// The temper only saturates `GQ`: the called alleles stay those of the untempered solve.
+#[test]
+fn temper_keeps_the_call() -> TestResult {
+    for (seed, depth) in [(1, 150), (2, 300), (3, 600)] {
+        let (on, off) = (
+            call(56, depth, (seed, 80.0))?,
+            call(56, depth, (seed, 0.0))?,
+        );
+        assert_eq!(on.1, off.1, "seed {seed} depth {depth}");
+        assert!(
+            on.0 <= off.0,
+            "seed {seed} depth {depth}: GQ {} > {}",
+            on.0,
+            off.0
         );
     }
     Ok(())
