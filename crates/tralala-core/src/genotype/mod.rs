@@ -32,6 +32,7 @@ mod short_joint;
 mod short_rates;
 pub mod sink_gate;
 mod split;
+mod tail_anchor;
 pub mod types;
 mod uncounted_states;
 mod unit_kmers;

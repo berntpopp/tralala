@@ -1,4 +1,5 @@
 use super::*;
+use crate::genotype::tail_anchor::partial_state_factor;
 
 fn p() -> ShortModelParams {
     ShortModelParams::default()
@@ -111,12 +112,15 @@ fn partials_complete_only_their_closed_segments() {
     assert_eq!(ev.complete[0].keys().copied().collect::<Vec<_>>(), [7]);
     assert_eq!(ev.complete[1].keys().copied().collect::<Vec<_>>(), [3]);
     assert_eq!(ev.complete[2].keys().copied().collect::<Vec<_>>(), [26]);
-    // Closed segments pay stutter; the open one is left to the 1-D bp bound.
+    // Closed segments pay stutter; the open one is bounded below by the tail's run.
     let left = partial(vec![7, 3, 11], true);
     let f_fit = partial_state_factor(&left, ("b", &[7, 3, 18]), &stutter, &p());
+    let f_step = partial_state_factor(&left, ("b", &[7, 3, 10]), &stutter, &p());
     let f_open = partial_state_factor(&left, ("b", &[7, 3, 5]), &stutter, &p());
     let f_off = partial_state_factor(&left, ("b", &[8, 3, 18]), &stutter, &p());
-    assert!((f_fit - f_open).abs() < 1e-12 && f_fit > f_off);
+    assert!(f_fit > f_off);
+    assert!((f_step - f_fit * p().partial_step_factor).abs() < 1e-12);
+    assert!((f_open - f_fit * p().short_floor_eps).abs() < 1e-12);
     let other = partial_state_factor(&left, ("other", &[7, 3, 5]), &stutter, &p());
     assert!((other - 1.0).abs() < 1e-12);
     // Through a literal (RUNX2 polyQ | GAG) the closed counts weigh less than an enclosing read's.
@@ -178,8 +182,8 @@ fn fmr1_like_interrupted_repeat_is_excluded() {
 }
 
 /// Repeats either side of a short literal get per-segment states (`RUNX2 (CAR)n GAG (GCD)n`,
-/// `HTT (CAG)n CAACAGCCGCCA (CCG)n`); one motif either side does not: partials cannot tell
-/// the two `SCA17 (CAG)n CAACAGCAA (CAG)n` tracts apart.
+/// `HTT (CAG)n CAACAGCCGCCA (CCG)n`, `SCA17 (CAG)n CAACAGCAA (CAG)n`, whose partials
+/// `tail_anchor` places by their flank).
 #[test]
 fn short_literal_compound_is_eligible() {
     let all = [1.0; 3];
@@ -191,11 +195,11 @@ fn short_literal_compound_is_eligible() {
     let htt = [rep(b"CAG"), SegShape::Literal(12), rep(b"CCG")];
     assert!(is_eligible(&htt, true, &[1.0, 0.0, 1.0], &p()));
     let sca17 = [rep(b"CAG"), SegShape::Literal(9), rep(b"CAG")];
-    assert!(!is_eligible(&sca17, true, &all, &p()));
+    assert!(is_eligible(&sca17, true, &all, &p()));
 }
 
-/// One motif family either side of a literal stays 1-D, whatever its rotation, strand or
-/// interruption, and one such window anywhere rejects the locus.
+/// Another member of one motif family either side of a literal (rotation, strand, interruption)
+/// stays 1-D, and one such window anywhere rejects the locus.
 #[test]
 fn same_family_short_literal_compound_is_rejected() {
     let lit = SegShape::Literal(9);
