@@ -16,10 +16,16 @@ BUILD="$1"
 FASTA="$2"
 MIN_BP=30
 MAX_PER_MOTIF=32
+# Per-motif caps (MOTIF=N): CAG-family in-repeat mates land on short (30-43 bp) pure AGC tracts
+# inside long interrupted ones (hg38 chr16:67842920, 54/59 missed DRPLA mates): keep every
+# >= 30 bp AGC tract (hg38 154).
+MOTIF_CAPS=(AGC=160)
 LONG_MIN_BP=150
 LONG_MAX_PER_MOTIF=8
 ALL_MOTIFS_UP_TO="${ALL_MOTIFS_UP_TO:-}"
 ALL_ARGS=()
+CAP_ARGS=()
+for c in "${MOTIF_CAPS[@]}"; do CAP_ARGS+=(--max-per-motif "${c}"); done
 [[ -n "${ALL_MOTIFS_UP_TO}" ]] && ALL_ARGS=(--all-motifs-up-to "${ALL_MOTIFS_UP_TO}")
 OUT="crates/tralala-cli/resources/sinks/${BUILD}.bed"
 if [[ -n "${TRALALA_BIN:-}" ]]; then
@@ -31,12 +37,13 @@ fi
 tmp="$(mktemp)"
 trap 'rm -f "${tmp}"' EXIT
 "${BIN[@]}" sinks -f "${FASTA}" -p packs -b "${BUILD}" "${ALL_ARGS[@]}" \
-    --min-bp "${MIN_BP}" --max-per-motif "${MAX_PER_MOTIF}" \
+    --min-bp "${MIN_BP}" --max-per-motif "${MAX_PER_MOTIF}" "${CAP_ARGS[@]}" \
     --long-min-bp "${LONG_MIN_BP}" --long-max-per-motif "${LONG_MAX_PER_MOTIF}" -o "${tmp}"
 motifs_sha="$(sed -n 's/^#motifs\t//p' "${tmp}" | tr , '\n' | sha256sum | cut -c1-64)"
 {
-    printf '# tralala sinks -f %s -p packs -b %s%s --min-bp %s --max-per-motif %s --long-min-bp %s --long-max-per-motif %s' \
-        "$(basename "${FASTA}")" "${BUILD}" "${ALL_ARGS[*]:+ ${ALL_ARGS[*]}}" "${MIN_BP}" "${MAX_PER_MOTIF}" "${LONG_MIN_BP}" "${LONG_MAX_PER_MOTIF}"
+    printf '# tralala sinks -f %s -p packs -b %s%s --min-bp %s --max-per-motif %s%s --long-min-bp %s --long-max-per-motif %s' \
+        "$(basename "${FASTA}")" "${BUILD}" "${ALL_ARGS[*]:+ ${ALL_ARGS[*]}}" "${MIN_BP}" "${MAX_PER_MOTIF}" \
+        "${CAP_ARGS[*]:+ ${CAP_ARGS[*]}}" "${LONG_MIN_BP}" "${LONG_MAX_PER_MOTIF}"
     printf ' | %s | motifs_sha256=%s | sim=%s\n' "$("${BIN[@]}" --version)" \
         "${motifs_sha}" "$(sed -n 2p packs/SOURCE)"
     # hg19 FASTAs mix b37 MT (rCRS) and UCSC chrM (NC_001807) coordinates: no mitochondrial tracts.

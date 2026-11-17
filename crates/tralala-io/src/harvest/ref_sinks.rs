@@ -165,8 +165,13 @@ fn push_period_tract(
 /// best-scoring (longest) tracts, read-length or not: on reseq2 hg38 the 32 longest per motif held
 /// 97.7 % of all in-repeat reads (16: 95.8 %; tracts >= 120 bp only: 26.5 %, missing TCF4's 72 bp
 /// CAG sink). Low-complexity motifs (AT, AC) have thousands of short tracts; the cap bounds fetches.
+/// `per_motif` overrides `n` for its motifs (hg38 AGC needs every >= 30 bp tract: see gen-sinks.sh).
 #[must_use]
-pub fn keep_longest_per_motif(tracts: Vec<SinkTract>, n: usize) -> Vec<SinkTract> {
+pub fn keep_longest_per_motif(
+    tracts: Vec<SinkTract>,
+    n: usize,
+    per_motif: &BTreeMap<Vec<u8>, usize>,
+) -> Vec<SinkTract> {
     let mut by_motif: BTreeMap<Vec<u8>, Vec<(u64, usize)>> = BTreeMap::new();
     for (i, t) in tracts.iter().enumerate() {
         by_motif
@@ -175,9 +180,10 @@ pub fn keep_longest_per_motif(tracts: Vec<SinkTract>, n: usize) -> Vec<SinkTract
             .push((t.end - t.start0, i));
     }
     let mut keep: BTreeSet<usize> = BTreeSet::new();
-    for v in by_motif.values_mut() {
+    for (m, v) in &mut by_motif {
         v.sort_unstable_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
-        keep.extend(v.iter().take(n).map(|&(_, i)| i));
+        let cap = per_motif.get(m).copied().unwrap_or(n);
+        keep.extend(v.iter().take(cap).map(|&(_, i)| i));
     }
     tracts
         .into_iter()
@@ -242,7 +248,7 @@ fn parse_sink_line(line: &str) -> Option<SinkTract> {
 #[cfg(test)]
 mod tests {
     use super::{SinkTract, find_pure_tracts, parse_sink_bed, write_sink_bed};
-    use std::collections::BTreeSet;
+    use std::collections::{BTreeMap, BTreeSet};
 
     fn wanted(m: &[&str]) -> BTreeSet<Vec<u8>> {
         m.iter()
@@ -289,11 +295,14 @@ mod tests {
             tr(500, 650, b"AAG"),
             tr(0, 90, b"AC"),
         ];
-        let kept = super::keep_longest_per_motif(all, 2);
+        let none = BTreeMap::new();
+        let kept = super::keep_longest_per_motif(all.clone(), 2, &none);
         assert_eq!(
             kept,
             vec![tr(200, 400, b"AAG"), tr(500, 650, b"AAG"), tr(0, 90, b"AC")]
         );
+        let aag3 = BTreeMap::from([(b"AAG".to_vec(), 3)]);
+        assert_eq!(super::keep_longest_per_motif(all.clone(), 2, &aag3), all);
     }
 
     #[test]
