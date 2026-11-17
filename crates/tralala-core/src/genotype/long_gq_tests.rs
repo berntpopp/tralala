@@ -1,6 +1,6 @@
 //! The lrgap wrong-`PASS` cases (WS-LR-8), as reads and alleles, and their correct neighbours.
 
-use super::LongGqParams;
+use super::{HOM_LEAN_FLAG, LongGqParams, MIXED_MOTIF_FLAG, SOMATIC_SE_FLAG};
 use crate::genotype::types::{CalledAllele, UnitSpread};
 
 fn allele(repcn: u32) -> CalledAllele {
@@ -37,15 +37,18 @@ fn one_sided_hom_is_ambiguous_symmetric_noise_is_not() {
         (41, units(&[(39, 1), (40, 20), (41, 26), (42, 2)])),
         (3, units(&[(1, 1), (2, 8), (3, 11), (4, 1)])),
     ] {
-        assert_eq!(p.cap(&hom(c), &hist, &[3]), 9, "{hist:?}");
+        assert_eq!(p.flags(&hom(c), &hist, &[3]), [HOM_LEAN_FLAG], "{hist:?}");
     }
     // Real HG002 ONT HOXA13-II hom 14 and a symmetric ONT spread stay uncapped; so does a het.
     let hg002 = units(&[(12, 2), (13, 1), (14, 25), (15, 2)]);
-    assert_eq!(p.cap(&hom(14), &hg002, &[3]), u32::MAX);
+    assert_eq!(p.flags(&hom(14), &hg002, &[3]), Vec::<&str>::new());
     let sym = units(&[(40, 8), (41, 14), (42, 8)]);
-    assert_eq!(p.cap(&hom(41), &sym, &[3]), u32::MAX);
+    assert_eq!(p.flags(&hom(41), &sym, &[3]), Vec::<&str>::new());
     let het = units(&[(40, 11), (41, 16)]);
-    assert_eq!(p.cap(&[allele(40), allele(41)], &het, &[3]), u32::MAX);
+    assert_eq!(
+        p.flags(&[allele(40), allele(41)], &het, &[3]),
+        Vec::<&str>::new()
+    );
 }
 
 #[test]
@@ -64,10 +67,10 @@ fn imprecise_somatic_median_is_ambiguous() {
         [allele(23), a]
     };
     // HTT somatic 27/72 -> 27/73: HiFi SOM_SD 2.52 over 43 reads, ONT 2.92 over 54.
-    assert_eq!(p.cap(&somatic(2.52, 43), &[], &[3]), 9);
-    assert_eq!(p.cap(&somatic(2.92, 54), &[], &[3]), 9);
+    assert_eq!(p.flags(&somatic(2.52, 43), &[], &[3]), [SOMATIC_SE_FLAG]);
+    assert_eq!(p.flags(&somatic(2.92, 54), &[], &[3]), [SOMATIC_SE_FLAG]);
     // A mild spread over many reads pins the median.
-    assert_eq!(p.cap(&somatic(1.0, 400), &[], &[3]), u32::MAX);
+    assert_eq!(p.flags(&somatic(1.0, 400), &[], &[3]), Vec::<&str>::new());
 }
 
 #[test]
@@ -83,14 +86,23 @@ fn impure_mixed_period_allele_is_ambiguous() {
     // DM2 caller arm 42/770 -> 42/771: 25 of 781 units unexplained, CAGG/CAGA next to CA.
     let long = dm2(781, vec![688, 73, 20], 0.968);
     let short = dm2(51, vec![21, 12, 18], 0.988);
-    assert_eq!(p.cap(&[short.clone(), long], &[], &lens), 9);
+    assert_eq!(
+        p.flags(&[short.clone(), long], &[], &lens),
+        [MIXED_MOTIF_FLAG]
+    );
     // The short allele alone (< 1 unexplained unit) and a pure GAA/GAAGGA allele stay uncapped.
-    assert_eq!(p.cap(&[short.clone(), short], &[], &lens), u32::MAX);
+    assert_eq!(
+        p.flags(&[short.clone(), short], &[], &lens),
+        Vec::<&str>::new()
+    );
     let fxn = dm2(99, vec![90, 9], 1.0);
-    assert_eq!(p.cap(&[fxn.clone(), fxn], &[], &[3, 6]), u32::MAX);
+    assert_eq!(
+        p.flags(&[fxn.clone(), fxn], &[], &[3, 6]),
+        Vec::<&str>::new()
+    );
     // One motif length (FMR1 CGG with AGG) is not mixed, however impure.
     let fmr1 = dm2(1334, vec![1300, 34], 0.979);
-    assert_eq!(p.cap(&[fmr1], &[], &[3, 3]), u32::MAX);
+    assert_eq!(p.flags(&[fmr1], &[], &[3, 3]), Vec::<&str>::new());
 }
 
 #[test]
