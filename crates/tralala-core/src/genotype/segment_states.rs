@@ -15,6 +15,7 @@ use crate::genotype::fragment::{ClassifiedFragments, EnclosingFrag, FlankingPart
 use crate::genotype::params::ShortModelParams;
 use crate::genotype::short_grid::ActiveBranch;
 use crate::genotype::types::CalledAllele;
+use crate::genotype::uncounted_states::uncounted_run_states;
 
 /// Grammar segment shape as seen by the eligibility rule.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -133,7 +134,11 @@ impl SegmentEvidence {
 
 /// Segments a partial completes and the one it leaves open. A run shorter than `min_run` at the
 /// open end is a clipped unit, not a segment (`DM2 [26, 4, 1]`: the read ends inside CAGA).
-fn closed_segments(segs: &[u32], from_seg0: bool, min_run: u32) -> (Range<usize>, Option<usize>) {
+pub(crate) fn closed_segments(
+    segs: &[u32],
+    from_seg0: bool,
+    min_run: u32,
+) -> (Range<usize>, Option<usize>) {
     let run = |s: &u32| *s >= min_run;
     let n = segs.len();
     if from_seg0 {
@@ -288,7 +293,7 @@ fn cluster_values(obs: &BTreeMap<u32, u32>, radius: u32, max_values: usize) -> V
     out
 }
 
-fn cartesian(per_seg: &[Vec<u32>]) -> Vec<Vec<u32>> {
+pub(crate) fn cartesian(per_seg: &[Vec<u32>]) -> Vec<Vec<u32>> {
     let mut acc: Vec<Vec<u32>> = vec![Vec::new()];
     for vals in per_seg {
         acc = acc
@@ -436,6 +441,9 @@ pub(crate) fn branch_segment_states(
 ) -> Option<Vec<(u32, Vec<u32>, u32)>> {
     let b_idx = branch.branch_idx?;
     let cb = locus.branches.get(b_idx)?;
+    if !branch.runs.is_empty() {
+        return uncounted_run_states((cb, branch), (totals, fine), p);
+    }
     let shapes = shapes_from_segments(&cb.segments);
     let ev = branch_evidence((b_idx, &branch.branch_id, shapes.len()), frags, p);
     let contiguity = ev.contiguity(p.segment_min_run);
@@ -549,7 +557,11 @@ pub(crate) fn write_state_allele(
     if allele.alt_seq.is_some() || total != allele.repcn {
         return;
     }
-    allele.motif_counts = state_motif_counts(locus, cb, state);
+    // A segment of several units cannot split its motifs (`DM2` CCTG with CAGA/CAGC units).
+    let one_unit = |s: &CompiledSegment| !matches!(s, CompiledSegment::Repeat { units, .. } if units.len() > 1);
+    if cb.segments.iter().all(one_unit) {
+        allele.motif_counts = state_motif_counts(locus, cb, state);
+    }
     allele.allele_bp = len_bp;
 }
 

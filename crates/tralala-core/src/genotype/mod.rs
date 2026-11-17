@@ -29,6 +29,7 @@ mod short_rates;
 pub mod sink_gate;
 mod split;
 pub mod types;
+mod uncounted_states;
 mod unit_kmers;
 mod weak_anchor;
 
@@ -604,6 +605,7 @@ mod tests {
                 unit_seqs: vec![b"AAAAG".to_vec()],
                 unit_kmers: UnitKmers::from_unit_sequences(&[b"AAAAG".as_slice()]),
                 edge_units: Default::default(),
+                runs: crate::genotype::uncounted_states::UncountedRuns::default(),
             })
             .collect();
         let frags = ClassifiedFragments {

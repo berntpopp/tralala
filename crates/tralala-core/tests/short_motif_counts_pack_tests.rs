@@ -152,21 +152,22 @@ fn htt_long_mc(ccg: [usize; 2], tol: Option<u32>) -> TestResult {
 /// last CAG units (it gave `53_7` for REPCN 60).
 #[test]
 fn htt_expanded_cag_counts_no_ccg() -> TestResult {
-    htt_long_mc([7, 7], Some(2))
+    htt_long_mc([7, 7], Some(1))
 }
 
 /// The long allele's CCG run is read off its own tails only, never the short allele's reads
 /// (`(CCG)10` short gave the long allele `60_10`).
 #[test]
 fn htt_long_allele_ccg_is_its_own_not_the_short_alleles() -> TestResult {
-    htt_long_mc([10, 7], Some(2))
+    htt_long_mc([10, 7], Some(1))
 }
 
-/// ponytail: REPCN here is over-called (62-63 for 60), a length-to-count issue outside `MC`;
-/// bound it again once that is fixed.
+/// The long allele's own `(CCG)10`, not the short allele's 7, enters its length: 9 extra CCG
+/// bp were read as 3 extra CAG (62-63 for 60). Within 1: the spanning-pair length of a
+/// 222 bp allele calls `(CAG)60(CCG)7` beside `(CAG)18(CCG)7` 59-60 too.
 #[test]
 fn htt_long_allele_ccg10_beside_a_short_ccg7() -> TestResult {
-    htt_long_mc([7, 10], None)
+    htt_long_mc([7, 10], Some(1))
 }
 
 fn fmr1(runs: &[usize]) -> Vec<u8> {
@@ -196,6 +197,86 @@ fn fmr1_pack_long_allele_borrows_tails_of_other_classes() -> TestResult {
         let (n, mc) = &got[1];
         assert_eq!(mc.get(agg), Some(&2), "seed {seed}: {got:?}");
         assert_eq!(mc.iter().sum::<u32>(), *n, "seed {seed}: {got:?}");
+    }
+    Ok(())
+}
+
+/// `REPCN`s, sorted, of `HD_HTT` `htt(a) / htt(b)` for seeds 1-3.
+fn htt_repcns(a: (usize, usize), b: (usize, usize)) -> Result<Vec<Vec<u32>>, Box<dyn Error>> {
+    let locus = pack("HD_HTT")?;
+    Ok((1..=3)
+        .map(|seed| {
+            let got = call(locus.clone(), &[htt(a.0, a.1), htt(b.0, b.1)], seed);
+            got.into_iter().map(|t| t.0).collect()
+        })
+        .collect())
+}
+
+/// A reduced-penetrance 36 (or 39) beside a normal allele keeps its count whichever allele has
+/// the longer CCG run (`(CCG)10` on the 36 was called 38-39, on the 39 41-42).
+#[test]
+fn htt_36_beside_a_normal_allele_with_another_ccg_run_is_exact() -> TestResult {
+    for (a, b) in [
+        ((17, 7), (36, 10)),
+        ((17, 10), (36, 7)),
+        ((17, 7), (39, 10)),
+    ] {
+        for got in htt_repcns(a, b)? {
+            assert_eq!(got, vec![17, u32::try_from(b.0)?], "{a:?}/{b:?}");
+        }
+    }
+    Ok(())
+}
+
+/// 36/39 (141/159 bp, no enclosing read at 150 bp) is exact whichever allele has `(CCG)10`
+/// (both were called 39), as is its same-CCG control (39/39 on one seed).
+#[test]
+fn htt_36_39_with_different_ccg_runs_are_exact() -> TestResult {
+    for (a, b) in [((36, 7), (39, 10)), ((36, 10), (39, 7)), ((36, 7), (39, 7))] {
+        for got in htt_repcns(a, b)? {
+            assert_eq!(got, vec![36, 39], "{a:?}/{b:?}");
+        }
+    }
+    Ok(())
+}
+
+fn dm2(cctg: usize, tctg: usize, tg: usize) -> Vec<u8> {
+    [b"CAGG".repeat(cctg), b"CAGA".repeat(tctg), b"CA".repeat(tg)].concat()
+}
+
+/// `DM2_CNBP` counts the CCTG tract only: the uncounted TCTG and TG runs differ between the
+/// alleles (18 bp, 4.5 CCTG units) and each allele's own runs enter its length.
+#[test]
+fn dm2_alleles_with_different_uncounted_runs_count_cctg_only() -> TestResult {
+    let locus = pack("DM2_CNBP")?;
+    for (a, b) in [((7, 18), (10, 21)), ((10, 21), (7, 18))] {
+        for seed in 1..=3 {
+            let haps = [dm2(12, a.0, a.1), dm2(40, b.0, b.1)];
+            let got: Vec<u32> = call(locus.clone(), &haps, seed)
+                .iter()
+                .map(|t| t.0)
+                .collect();
+            assert_eq!(got, vec![12, 40], "seed {seed} {a:?}/{b:?}");
+        }
+    }
+    Ok(())
+}
+
+/// Neither allele is enclosed (144 / 220 bp): tails closing the CCTG tract tie its count to
+/// the allele, so the runs cannot swap and shift both counts by their 9-unit difference (21/30).
+#[test]
+fn dm2_unenclosed_alleles_keep_their_own_runs() -> TestResult {
+    let locus = pack("DM2_CNBP")?;
+    for seed in 1..=3 {
+        let haps = [dm2(12, 12, 24), dm2(40, 7, 16)];
+        let got: Vec<u32> = call(locus.clone(), &haps, seed)
+            .iter()
+            .map(|t| t.0)
+            .collect();
+        assert!(
+            got.len() == 2 && got[0] == 12 && got[1].abs_diff(40) <= 1,
+            "seed {seed}: {got:?}"
+        );
     }
     Ok(())
 }
