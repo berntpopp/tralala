@@ -328,12 +328,14 @@ fn branch_evidence(
     ev
 }
 
-/// `(motif slot, modal count)` of each uncounted repeat segment of branch `b_idx` over the reads
-/// that close it on any class with that segment at that place (`HD_HTT` CCG after the counted
-/// CAG tract, read on `default` for a `loss_of_interruption` allele); `None` if one has no vote.
+/// `(motif slot, modal count)` of each uncounted repeat segment of branch `b_idx` over the
+/// flank tails that close it, on any class with that segment at that place (`HD_HTT` CCG after
+/// the counted CAG tract, read on `default` for a `loss_of_interruption` allele). Only tails of
+/// more than `floor` counted units vote: they come from an allele longer than any shorter one,
+/// whose enclosing reads and tails hold its own CCG run. `None` if a segment has no vote.
 pub(crate) fn uncounted_repeat_modes(
     locus: &LocusSpec,
-    (b_idx, frags): (usize, &ClassifiedFragments),
+    (b_idx, frags, floor): (usize, &ClassifiedFragments, u32),
     p: &ShortModelParams,
 ) -> Option<Vec<(usize, u32)>> {
     let cb = locus.branches.get(b_idx)?;
@@ -341,12 +343,6 @@ pub(crate) fn uncounted_repeat_modes(
         Some(CompiledSegment::Repeat { id, .. }) => Some(id.clone()),
         _ => None,
     };
-    let evs: Vec<(&ClassBranch, SegmentEvidence)> = locus
-        .branches
-        .iter()
-        .enumerate()
-        .map(|(j, b)| (b, branch_evidence((j, &b.id, b.segments.len()), frags, p)))
-        .collect();
     let mut out = Vec::new();
     for (i, seg) in cb.segments.iter().enumerate() {
         let CompiledSegment::Repeat { units, .. } = seg else {
@@ -359,9 +355,16 @@ pub(crate) fn uncounted_repeat_modes(
             .first()
             .and_then(|u| locus.motifs_ref_oriented.iter().position(|m| *m == u.seq))?;
         let mut votes = BTreeMap::<u32, u32>::new();
-        for (_, ev) in evs.iter().filter(|(b, _)| seg_id(b, i) == seg_id(cb, i)) {
-            for (&c, &n) in ev.complete.get(i).into_iter().flatten() {
-                *votes.entry(c).or_insert(0) += n;
+        for f in frags
+            .flanking_partials
+            .iter()
+            .filter(|f| f.min_units > floor)
+        {
+            let fb = locus.branches.iter().find(|b| b.id == f.branch_id);
+            let same = fb.is_some_and(|b| seg_id(b, i) == seg_id(cb, i));
+            let (done, _) = closed_segments(&f.segments, f.from_seg0, p.segment_min_run);
+            if let Some(&c) = f.segments.get(i).filter(|_| same && done.contains(&i)) {
+                *votes.entry(c).or_insert(0) += 1;
             }
         }
         let mode = votes
