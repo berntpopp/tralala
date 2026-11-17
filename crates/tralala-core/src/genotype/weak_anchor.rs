@@ -51,7 +51,12 @@ pub(crate) fn irr_mate_end_llrs(
         .unwrap_or_default();
     // An error-laden mate (indels, a deleted flank) shifts its phase mid-read: it blends into
     // phase-blind placement below `irr_phase_min_purity` (`weighted_irr_mass`).
-    let junction = if anchored_left {
+    // A mixed-unit locus (EIF4A3 18 + 20 bp) has allele lengths off the primary unit's grid:
+    // unit phase from the near junction says nothing about the far end, so place phase-blind.
+    let one_len = locus.motifs_ref_oriented.iter().all(|m| m.len() == unit);
+    let junction = if !one_len {
+        None
+    } else if anchored_left {
         rep.get(..unit)
     } else {
         rep.len().checked_sub(unit).and_then(|i| rep.get(i..))
