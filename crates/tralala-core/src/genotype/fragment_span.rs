@@ -11,8 +11,8 @@ use crate::genotype::types::RawReadRecord;
 /// overhang, capped by the overhang. Flank-like bases at either end and read errors would pass
 /// a raw-overhang bound (FMR1 `CG|CGG..` 2 bp, OPDM1 6 bp); units do not. Mixed unit lengths
 /// (DM2 CAGG/CA) and undecomposable tails keep the raw overhang less a slack (6 bp default).
-/// Sets `sp.min_repeat_bp` to it, and `sp.far_tail` to the bounding tail's far-flank ratios
-/// with their peak past its end (index 0 is the tail itself).
+/// Sets `sp.min_repeat_bp` to it, and `sp.far_tail` to the bounding tail with the peak of its
+/// far-flank ratios past its end (index 0 is the tail itself).
 pub(super) fn spanning_repeat_bound(
     sp: &mut SpanningPairFrag,
     (r1, r2): (&RawReadRecord, &RawReadRecord),
@@ -39,7 +39,7 @@ pub(super) fn spanning_repeat_bound(
                 .skip(1)
                 .copied()
                 .fold(f64::NEG_INFINITY, f64::max);
-            (bp, (p.overhang_bp, p.far_llrs, peak))
+            (bp, (p, peak))
         })
         .max_by_key(|b| b.0);
     (sp.min_repeat_bp, sp.far_tail) =
@@ -66,3 +66,16 @@ fn partial_repeat_bp(p: &FlankingPartialFrag, unit: u32, min_llr: f64) -> u32 {
 #[cfg(test)]
 #[path = "fragment_span_tests.rs"]
 mod tests;
+
+/// Outer reference span `u_R - u_L` of an FR pair on one contig (`<= 5000` bp), else `None`.
+pub(super) fn outer_pair_ref_span(r1: &RawReadRecord, r2: &RawReadRecord) -> Option<i64> {
+    if r1.is_unmapped() || r2.is_unmapped() || r1.ref_id != r2.ref_id {
+        return None;
+    }
+    if r1.is_reverse() == r2.is_reverse() || r1.pos0 < 0 || r2.pos0 < 0 {
+        return None;
+    }
+    let u_l = r1.pos0.min(r2.pos0);
+    let u_r = r1.end0.max(r2.end0);
+    (u_r > u_l && u_r - u_l <= 5_000).then_some(u_r - u_l)
+}

@@ -16,8 +16,10 @@ pub mod long;
 pub(crate) mod long_phase;
 mod mate_merge;
 pub mod params;
+pub mod pool_only;
 mod posterior;
 mod repeat_piece;
+pub mod satellite;
 mod segment_states;
 pub mod short;
 mod short_allele;
@@ -217,7 +219,13 @@ fn initial_locus_motif_weights(
         return (weights, locals, thin_ratio, None);
     }
     let inv_ratio = 1.0 / thin_ratio.max(1e-6);
-    for a in &frags.anchored_irrs {
+    // A satellite locus claims no pool share (`satellite.rs`).
+    let claims = if frags.satellite_locus {
+        &[][..]
+    } else {
+        &frags.anchored_irrs[..]
+    };
+    for a in claims {
         *weights.entry(a.canonical_motif.clone()).or_insert(0.0) += inv_ratio;
     }
     let prep = ShortPrep {

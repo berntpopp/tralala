@@ -13,6 +13,10 @@ pub struct SinkGateParams {
     /// pool (`true`, legacy). `false`: only reads placed in declared sink tracts (and unplaced
     /// reads) do, so a motif's pool no longer depends on which other loci sent mates where.
     pub irr_from_rescue: bool,
+    /// Satellite-embedded locus gate (the `"satellite_flank"` sub-section).
+    pub satellite_flank: super::satellite::SatelliteFlankParams,
+    /// Pool-only supra-fragment call flag (the `"pool_only"` sub-section).
+    pub pool_only: super::pool_only::PoolOnlyParams,
 }
 
 impl Default for SinkGateParams {
@@ -82,6 +86,8 @@ impl SinkGateParams {
     pub const DEFAULT: Self = Self {
         rescue_guard: RescueGuardParams::DEFAULT,
         irr_from_rescue: true,
+        satellite_flank: super::satellite::SatelliteFlankParams::DEFAULT,
+        pool_only: super::pool_only::PoolOnlyParams::DEFAULT,
     };
 }
 
