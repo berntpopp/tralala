@@ -1,6 +1,7 @@
 //! Binary `BAM\x01` header & record decoder and indexed/stream readers.
 
 mod aux;
+mod map_batch;
 mod reader;
 mod span_file;
 
@@ -11,6 +12,7 @@ use rustc_hash::FxHashMap;
 use crate::bgzf::VirtualOffset;
 use crate::error::IoError;
 
+pub(crate) use map_batch::MapBatch;
 pub use reader::{BamIndexedReader, BamStreamReader, encode_bam_header, encode_bam_record};
 
 const BAM_NIBBLE_TO_ACGTN: [u8; 16] = *b"NACNGNNNTNNNNNNN";
