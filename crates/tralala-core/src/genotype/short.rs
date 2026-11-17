@@ -184,7 +184,7 @@ fn build_single_grid_point(
             * profile.rho
             * profile.dup_scale
             * eta
-            * profile.expected_excess_span(len_bp)
+            * profile.pure_pair_positions(len_bp)
             / usize_to_f64(k_match)
     } else {
         0.0

@@ -165,6 +165,7 @@ impl Default for ShortModelParams {
             compound: super::super::compound_split::CompoundSplitParams::DEFAULT,
             gc_dropout: super::super::gc_dropout::GcDropoutParams::default(),
             irr_robust: super::super::irr_robust::IrrRobustParams::DEFAULT,
+            insert_window: super::super::insert_window::InsertWindowParams::DEFAULT,
             long_gq: super::super::long::gq::LongGqParams::DEFAULT,
             mosaic_gq: super::super::mosaic_gq::MosaicGqParams::DEFAULT,
         }
