@@ -159,6 +159,7 @@ impl Default for ShortModelParams {
             sex: crate::catalog::SexInferenceParams::default(),
             sink_gate: super::super::sink_gate::SinkGateParams::DEFAULT,
             pass_gq: super::super::pass_gq::PassGqParams::DEFAULT,
+            gc_dropout: super::super::gc_dropout::GcDropoutParams::default(),
         }
     }
 }
