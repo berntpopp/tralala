@@ -39,6 +39,13 @@ pub(super) fn solve_short_posterior(
         solve_two_stage_posterior((ploidy, locus), branches, frags, prof, ctx)
     };
     let (tbl, post) = solve(profile);
+    let tempered = depth_tempered(&tbl, &post.map_indices, profile);
+    let profile = tempered.as_ref().unwrap_or(profile);
+    let (tbl, post) = if tempered.is_some() {
+        solve(profile)
+    } else {
+        (tbl, post)
+    };
     let Some(read_bp) = open_allele_bp(&tbl, &post.map_indices, profile) else {
         return (tbl, post, None);
     };
@@ -49,6 +56,22 @@ pub(super) fn solve_short_posterior(
     let missing = bound_missing(fit, frags, (profile, read_bp));
     // The plain call stays: the profiled sizes overshoot at low depth (WGS 30x OPDM 66 -> 116).
     (tbl, post, missing.then_some(read_bp))
+}
+
+/// The `depth_temper` re-solve profile when a called allele is past what the reads enclose.
+fn depth_tempered(
+    tbl: &ModelTables,
+    map: &[usize],
+    profile: &SampleProfile,
+) -> Option<SampleProfile> {
+    let p = &profile.short_model;
+    let open = (map.iter().filter_map(|&i| tbl.points.get(i)))
+        .any(|pt| (p.depth_temper).applies(pt.len_bp, profile.mean_read_len, p.min_anchor_bp));
+    open.then(|| {
+        let mut t = profile.clone();
+        t.depth_tempered = Some(p.depth_temper);
+        t
+    })
 }
 
 /// A solved fit: its tables and called grid points.
