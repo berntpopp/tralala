@@ -408,6 +408,7 @@ pub struct ShortModelParams {
     pub depth_temper: super::depth_temper::DepthTemperParams,
     pub gc_dropout: super::gc_dropout::GcDropoutParams,
     pub irr_robust: super::irr_robust::IrrRobustParams,
+    pub long_gq: super::long::gq::LongGqParams,
 }
 
 #[path = "params_default.rs"]
@@ -507,17 +508,17 @@ impl ShortModelParams {
             return Err(format!("{name} = {v} must lie in [0, 1]"));
         }
         let (rules, long_rules) = (self.ordering_rules(), self.long_read_ordering_rules());
-        let (gates, edge) = (self.quality_gate_rules(), self.edge_chance_rules());
         match rules
             .iter()
             .chain(&long_rules)
             .chain(&self.mosaic_rules())
             .chain(&self.sex.rules())
-            .chain(&gates)
+            .chain(&self.quality_gate_rules())
             .chain(&self.flank_realign.rules(self.flank_max_err))
-            .chain(&edge)
+            .chain(&self.edge_chance_rules())
             .chain(&self.gc_dropout.rules())
             .chain(&self.irr_robust.rules())
+            .chain(&self.long_gq.rules())
             .find(|(_, ok)| !ok)
         {
             Some((rule, _)) => Err(format!("model params violate {rule}")),
@@ -609,7 +610,6 @@ impl ShortModelParams {
         ]
     }
 
-    /// Inverted bounds and zero counts or steps, each with its rule text.
     /// WS-2K chance-edge knobs the cut cannot use.
     fn edge_chance_rules(&self) -> [(&'static str, bool); 8] {
         [
