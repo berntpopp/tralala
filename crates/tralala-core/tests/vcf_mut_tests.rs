@@ -532,3 +532,34 @@ fn json_report_carries_the_sex_object_only_when_given() -> TestResult {
     assert_eq!(v["sex"], want);
     Ok(())
 }
+
+/// An empty `motif_counts` is a split the reads could not resolve: `MC` writes `.` for it.
+#[test]
+fn unknown_motif_counts_write_a_missing_mc_component() -> TestResult {
+    let mut call = make_base_tr_call("SCA37_DAB1", 1_000);
+    call.motifs_ref = vec![b"AAAAT".to_vec(), b"GAAAT".to_vec()];
+    call.alleles[0].motif_counts = vec![18, 0];
+    call.alleles[1].motif_counts = Vec::new();
+    let mut buf = Vec::new();
+    write_vcf(
+        &mut buf,
+        "S",
+        &[("chr1".to_owned(), 250_000_000)],
+        &[call.clone()],
+    )?;
+    let both_unknown = {
+        call.alleles[0].motif_counts = Vec::new();
+        let mut b = Vec::new();
+        write_vcf(&mut b, "S", &[("chr1".to_owned(), 250_000_000)], &[call])?;
+        String::from_utf8(b)?
+    };
+    let mc = |vcf: &str| -> Option<String> {
+        let row = vcf.lines().find(|l| !l.starts_with('#'))?;
+        let cols: Vec<&str> = row.split('\t').collect();
+        let i = cols.get(8)?.split(':').position(|k| k == "MC")?;
+        cols.get(9)?.split(':').nth(i).map(str::to_owned)
+    };
+    assert_eq!(mc(&String::from_utf8(buf)?).as_deref(), Some("18_0,."));
+    assert_eq!(mc(&both_unknown).as_deref(), Some(".,."));
+    Ok(())
+}

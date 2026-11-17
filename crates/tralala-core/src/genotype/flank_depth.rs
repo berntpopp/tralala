@@ -1,6 +1,7 @@
 //! Flank depth, its duplicate-inclusive ratio, and the motif/flank `GC` coverage ratio of a locus window.
 
 use crate::catalog::LocusSpec;
+use crate::genotype::gc_bias::GcFit;
 use crate::genotype::gc_dropout::GcDropoutParams;
 use crate::genotype::types::{AssayMode, LocusRefContext, RawReadRecord, TechMode};
 use crate::num::{u32_to_f64, u64_to_f64, usize_to_f64};
@@ -136,22 +137,24 @@ fn gc_decile_bin(gc: f64) -> usize {
     idx
 }
 
+/// `(gc_ratio, gc_extrapolated, fit)`: `fit` holds the fitted fragment-`GC` range
+/// ([`GcFit`]) when flank windows fit one.
 pub(super) fn estimate_gc_ratio(
     depth: &[u32],
     locus: &LocusSpec,
     ref_ctx: &LocusRefContext,
     (flank_depth, gcp): (f64, &GcDropoutParams),
-) -> (f64, bool) {
+) -> (f64, bool, Option<GcFit>) {
     let Some(motif_gc) = locus
         .motifs_ref_oriented
         .first()
         .and_then(|m| gc_fraction(m))
     else {
-        return (1.0, false);
+        return (1.0, false, None);
     };
     // No flank depth to fit (FASTQ-baited input, short windows): nothing to call unfitted.
     if depth.len() < 200 || ref_ctx.ref_window.len() != depth.len() {
-        return (1.0, false);
+        return (1.0, false, None);
     }
     let excl_l = locus.start0.saturating_sub(150);
     let excl_r = locus.end + 150;
@@ -176,7 +179,7 @@ pub(super) fn estimate_gc_ratio(
         }
     }
     if flank_win_cnt < 2.0 {
-        return (1.0, false);
+        return (1.0, false, None);
     }
     let m_bin = gc_decile_bin(motif_gc);
     let f_bin = gc_decile_bin(flank_gc_sum / flank_win_cnt);
@@ -184,7 +187,37 @@ pub(super) fn estimate_gc_ratio(
     let gamma_flank = (bin_sum[f_bin] / bin_cnt[f_bin]).max(1e-6);
     let ratio = (gamma_motif / gamma_flank).clamp(0.05, 4.0);
     let bins = (gcp.min_bin_windows, gcp.max_extrapolation_bins);
-    (ratio, gc_extrapolated(&bin_cnt, m_bin, bins))
+    let fit = seen_bins(&bin_cnt).map(|seen| {
+        let gc = (
+            motif_gc,
+            adjacent_flank_gc(locus, ref_ctx, gcp.bias_flank_bp),
+        );
+        GcFit::new(seen, gc, gcp)
+    });
+    (ratio, gc_extrapolated(&bin_cnt, m_bin, bins), fit)
+}
+
+/// `(lowest, highest)` decile holding a real flank window (the 3 pseudo-windows are the prior).
+fn seen_bins(bin_cnt: &[f64; 11]) -> Option<(usize, usize)> {
+    let seen = || (0..11).filter(|&i| bin_cnt[i] - 3.0 >= 1.0);
+    seen().next().zip(seen().next_back())
+}
+
+/// `GC` of the `flank_bp` reference bases on each side of the repeat (`0.5` when none).
+fn adjacent_flank_gc(locus: &LocusSpec, ref_ctx: &LocusRefContext, flank_bp: usize) -> f64 {
+    let w = &ref_ctx.ref_window;
+    let off = |x: u64| {
+        usize::try_from(x.saturating_sub(ref_ctx.win_start0))
+            .unwrap_or(0)
+            .min(w.len())
+    };
+    let (s, e) = (off(locus.start0), off(locus.end));
+    let bases = [
+        &w[s.saturating_sub(flank_bp)..s],
+        &w[e..(e + flank_bp).min(w.len())],
+    ]
+    .concat();
+    gc_fraction(&bases).unwrap_or(0.5)
 }
 
 /// Whether the motif's `GC` decile lies past the deciles the flank windows fitted by more than
@@ -198,11 +231,7 @@ fn gc_extrapolated(
     if real(m_bin) >= usize_to_f64(min_windows).max(1.0) {
         return false;
     }
-    let seen: Vec<usize> = (0..11).filter(|&i| real(i) >= 1.0).collect();
-    match (seen.first(), seen.last()) {
-        (Some(&lo), Some(&hi)) => m_bin + max_bins < lo || m_bin > hi + max_bins,
-        _ => false,
-    }
+    seen_bins(bin_cnt).is_some_and(|(lo, hi)| m_bin + max_bins < lo || m_bin > hi + max_bins)
 }
 
 #[cfg(test)]
@@ -253,12 +282,12 @@ mod tests {
         let p = crate::genotype::gc_dropout::GcDropoutParams::default();
         assert_eq!(
             super::estimate_gc_ratio(&[30; 100], &locus, &ctx, (30.0, &p)),
-            (1.0, false)
+            (1.0, false, None)
         );
         let flat = vec![0_u32; window.len()];
         assert_eq!(
             super::estimate_gc_ratio(&flat, &locus, &ctx, (30.0, &p)),
-            (1.0, false)
+            (1.0, false, None)
         );
         Ok(())
     }

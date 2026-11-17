@@ -376,9 +376,9 @@ pub struct ShortModelParams {
     /// Share of enclosing reads whose count changes at the same bp, a decomposition re-tiling
     /// independent of PCR stutter (`0.01`): `TTTTA` read as `TTATA` decomposes to `TTA` + `TA`.
     pub joint_retile_rate: f64,
-    /// Reads a `(count, bp)` cluster needs to become a state (`2`).
+    /// Reads a `(count, bp)` cluster, or an uncounted run length, needs to become a state (`2`).
     pub joint_state_min_reads: usize,
-    /// Share of the branch's enclosing reads such a cluster needs (`0.20`).
+    /// Share of the enclosing reads (run: of reads completing the run) such a state needs (`0.20`).
     pub joint_state_min_frac: f64,
     /// Reads at one count within this many bp form one cluster (`1`).
     pub joint_bp_merge: u32,

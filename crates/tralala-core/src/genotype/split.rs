@@ -253,9 +253,15 @@ fn add_tract_allele(
     acc.ci_lo += t.ci_lo;
     acc.ci_hi += t.ci_hi;
     acc.allele_bp += t.allele_bp;
+    // An unknown tract split (empty) leaves the whole split unknown, not a partial sum.
+    if t.motif_counts.is_empty() {
+        acc.motif_counts.clear();
+    }
     for (m, &c) in t_motifs.iter().zip(&t.motif_counts) {
-        if let Some(j) = motifs.iter().position(|x| x == m) {
-            acc.motif_counts[j] += c;
+        if let Some(j) = motifs.iter().position(|x| x == m)
+            && let Some(acc_c) = acc.motif_counts.get_mut(j)
+        {
+            *acc_c += c;
         }
     }
     acc.alt_seq = match (acc.alt_seq.take(), &t.alt_seq) {
@@ -270,7 +276,7 @@ fn add_tract_allele(
 
 #[cfg(test)]
 mod tests {
-    use super::{merged_lower_bound, split_at_long_literals};
+    use super::{add_tract_allele, empty_allele, merged_lower_bound, split_at_long_literals};
 
     /// ARX `(GCG)n` + 84 bp + `(GCG)n`: tract 1's 180 bp allele past 150 bp reads is open; the
     /// merged normal allele (tract 1's 30 bp + literal + tract 2's 60 bp = 174 bp) is not.
@@ -322,5 +328,23 @@ mod tests {
             "literal twice"
         );
         Ok(())
+    }
+
+    /// A tract whose split is unknown (empty `MC`) leaves the merged allele's split unknown,
+    /// not a partial sum.
+    #[test]
+    fn an_unknown_tract_split_makes_the_merged_split_unknown() {
+        let motifs = [b"CAG".to_vec(), b"CCG".to_vec()];
+        let mut acc = empty_allele(0, 2);
+        let mut t = empty_allele(30, 2);
+        (t.repcn, t.motif_counts) = (10, vec![10, 0]);
+        add_tract_allele(&mut acc, (&t, &motifs), &motifs, None);
+        assert_eq!(acc.motif_counts, vec![10, 0]);
+        t.motif_counts = Vec::new();
+        add_tract_allele(&mut acc, (&t, &motifs), &motifs, None);
+        assert_eq!(acc.motif_counts, Vec::<u32>::new());
+        t.motif_counts = vec![0, 5];
+        add_tract_allele(&mut acc, (&t, &motifs), &motifs, None);
+        assert_eq!(acc.motif_counts, Vec::<u32>::new());
     }
 }

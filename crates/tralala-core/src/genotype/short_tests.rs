@@ -15,6 +15,7 @@ fn point(repcn: u32, branch_idx: usize) -> GridPoint {
         motif_mu_irr: Vec::new(),
         segments: None,
         joint: false,
+        bias: None,
     }
 }
 
@@ -28,6 +29,7 @@ fn triploid_gq_merges_tuples_by_repeat_count() {
         pirr_counts: Vec::new(),
         n_local: 3,
         dropout: None,
+        bias: None,
         params: ShortModelParams::default(),
         read_len: 150.0,
     };
@@ -97,6 +99,7 @@ fn mixed_unit_partial_bound_is_in_bp() {
         unit_seqs: vec![b"CAGG".to_vec(), b"CAGA".to_vec(), b"CA".to_vec()],
         unit_kmers: crate::genotype::unit_kmers::UnitKmers::default(),
         edge_units: [vec![b"CAGG".to_vec()], vec![b"CAGG".to_vec()]],
+        runs: crate::genotype::uncounted_states::UncountedRuns::default(),
     };
     // Flat far-flank ratios would let every allele fit: the mixed-unit guard keeps the bp bound.
     let part = FlankingPartialFrag {
@@ -107,6 +110,7 @@ fn mixed_unit_partial_bound_is_in_bp() {
         segments: Vec::new(),
         far_llrs: vec![0.0; 40],
         closes_count: false,
+        units: Vec::new(),
         from_seg0: true,
     };
     let rate = |c: u32| {
@@ -140,6 +144,7 @@ fn cgg_branch() -> crate::genotype::short_grid::ActiveBranch {
         unit_seqs: vec![b"CGG".to_vec()],
         unit_kmers: crate::genotype::unit_kmers::UnitKmers::default(),
         edge_units: Default::default(),
+        runs: crate::genotype::uncounted_states::UncountedRuns::default(),
     }
 }
 
@@ -218,6 +223,7 @@ fn a_far_flank_tail_at_the_map_keeps_it_else_the_median_applies() {
     let weighed = crate::genotype::short_grid::ActiveBranch {
         canonical_motifs: vec![b"CCG".to_vec()],
         edge_units: [vec![b"CGG".to_vec()], vec![b"CGG".to_vec()]],
+        runs: crate::genotype::uncounted_states::UncountedRuns::default(),
         ..cgg_branch()
     };
     let tbl = ModelTables {
@@ -251,6 +257,7 @@ fn a_far_flank_tail_at_the_map_keeps_it_else_the_median_applies() {
         segments: Vec::new(),
         far_llrs,
         closes_count: false,
+        units: Vec::new(),
         from_seg0: true,
     };
     let call = |parts: &[FlankingPartialFrag]| {
@@ -381,6 +388,7 @@ fn spread_table(frac: f64, read_len: f64) -> ModelTables {
         pirr_counts: Vec::new(),
         n_local: 3,
         dropout: None,
+        bias: None,
         params: ShortModelParams {
             gq_size_tolerance_frac: frac,
             ..ShortModelParams::default()
@@ -427,6 +435,7 @@ fn spanning_far_tail_places_the_repeat_end() {
     let weighed = crate::genotype::short_grid::ActiveBranch {
         canonical_motifs: vec![b"CCG".to_vec()],
         edge_units: [vec![b"CGG".to_vec()], vec![b"CGG".to_vec()]],
+        runs: crate::genotype::uncounted_states::UncountedRuns::default(),
         ..cgg_branch()
     };
     let mut far = vec![-5.0; 20];
@@ -471,6 +480,7 @@ fn unfitted_gc_makes_missing_irrs_uninformative() {
         pirr_counts: Vec::new(),
         n_local: 3,
         dropout: None,
+        bias: None,
         params: ShortModelParams::default(),
         read_len: 150.0,
     };
@@ -506,6 +516,7 @@ fn spanning_one_segment_tail_is_weighed_on_a_two_segment_branch() {
         canonical_motifs: vec![b"CCG".to_vec(), b"AGG".to_vec()],
         unit_seqs: vec![b"CGG".to_vec(), b"AGG".to_vec()],
         edge_units: [vec![b"CGG".to_vec()], vec![b"AGG".to_vec()]],
+        runs: crate::genotype::uncounted_states::UncountedRuns::default(),
         ..cgg_branch()
     };
     let mut far = vec![-5.0; 20];
@@ -519,6 +530,7 @@ fn spanning_one_segment_tail_is_weighed_on_a_two_segment_branch() {
         from_seg0: true,
         far_llrs: far.clone(),
         closes_count: false,
+        units: Vec::new(),
     };
     let pair = |segments| SpanningPairFrag {
         obs_ref_span: 400,
@@ -544,6 +556,7 @@ fn partial_tail(overhang_bp: u32, far: Vec<f64>) -> crate::genotype::fragment::F
         from_seg0: true,
         far_llrs: far,
         closes_count: false,
+        units: Vec::new(),
     }
 }
 
@@ -562,4 +575,43 @@ fn units_within_inverts_len_bp() {
     for c in [5_u32, 30, 77] {
         assert_eq!(b.len_bp(c).map(|bp| b.units_within(bp)), Some(c));
     }
+}
+
+/// WS-3Z: past the fitted fragment `GC`, the in-repeat rate of a long allele is uncertain by
+/// its in-repeat factor `exp(x)` (`x ~ N(0, 0.4^2)`); its Laplace marginal leaves 50 missing
+/// anchored `IRR`s a weaker, not a vanishing, case against it.
+#[test]
+fn unfitted_fragment_gc_bias_is_marginalised() {
+    use crate::genotype::gc_bias::{FITTED, PointBias};
+    let one: crate::genotype::gc_bias::Basis = [(1, 1.0), (0, 0.0)];
+    let bias = PointBias {
+        frag: vec![FITTED; 3],
+        pure: [(2, 1.0), (0, 0.0)],
+        airr: one,
+        lambda: vec![(FITTED, 3.0), (one, 50.0)],
+    };
+    let long = GridPoint {
+        big_lambda: 53.0,
+        irr_lambda: 50.0,
+        ..point(100, 0)
+    };
+    let mut tbl = ModelTables {
+        points: vec![point(10, 0), long],
+        frd_rates: vec![1e-9; 3],
+        pirr_counts: Vec::new(),
+        n_local: 3,
+        dropout: None,
+        bias: Some((3, 0.4, 8)),
+        params: ShortModelParams::default(),
+        read_len: 150.0,
+    };
+    let llr = |t: &ModelTables| score_genotype_tuple(&[0, 1], t) - score_genotype_tuple(&[0, 0], t);
+    let fitted = llr(&tbl);
+    tbl.points[1].bias = Some(bias);
+    let unfitted = llr(&tbl);
+    assert!(fitted < -20.0, "fitted: excluded ({fitted})");
+    assert!(
+        unfitted > fitted + 10.0 && unfitted < -3.0,
+        "bias range: weaker ({unfitted})"
+    );
 }

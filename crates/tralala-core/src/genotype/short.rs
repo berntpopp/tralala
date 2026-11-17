@@ -10,7 +10,9 @@ use crate::genotype::fragment::{
     ClassifiedFragments, FlankingPartialFrag, reconcile_and_classify_short_capped,
     scale_ultra_deep_cn_inputs,
 };
+use crate::genotype::gc_bias::{PointBias, point_bias};
 use crate::genotype::gc_dropout::{IrrDropout, irr_dropout};
+use crate::genotype::motif_tally;
 use crate::genotype::params::ShortModelParams;
 use crate::genotype::posterior::{Posterior as PosteriorSummary, solve_tuples};
 use crate::genotype::segment_states::{
@@ -27,8 +29,9 @@ use crate::genotype::short_rates::{
     flanking_partial_point_rate, frd_background_rate, grid_count, integrated_local_rate,
     spanning_far_weight, spanning_point_rate, stutter_weight,
 };
-use crate::genotype::types::{AssayMode, LocusCall, LocusJob, sort_coupled_alleles};
-use crate::num::{f64_to_u32_clamped, ln_neg_binomial_pmf, u32_to_f64, usize_to_f64};
+use crate::genotype::types::{AssayMode, CalledAllele, LocusCall, LocusJob, sort_coupled_alleles};
+use crate::genotype::uncounted_states::run_factors;
+use crate::num::{f64_to_u32_clamped, u32_to_f64, usize_to_f64};
 use crate::repeat_mut::evaluate_short_locus_mut;
 
 /// Allocated external `PairedIrr` counts and capture efficiency for one locus (`Opus C5, M3`).
@@ -53,6 +56,8 @@ struct GridPoint {
     segments: Option<Vec<u32>>,
     /// On a branch with joint `(count, bp)` states (`short_joint`): `len_bp` is part of the state.
     joint: bool,
+    /// Fragment-`GC` bias past the fitted range (`gc_bias`), `None` when all fitted.
+    bias: Option<PointBias>,
 }
 
 struct ModelTables {
@@ -61,6 +66,9 @@ struct ModelTables {
     pirr_counts: Vec<u64>,
     n_local: usize,
     dropout: Option<IrrDropout>,
+    /// `(knots, step sd, Newton steps)` of the bias curve when some point carries a bias
+    /// (`gc_bias`).
+    bias: Option<(usize, f64, usize)>,
     params: ShortModelParams,
     read_len: f64,
 }
@@ -107,6 +115,13 @@ fn point_frag_rates(
     // comes from reads.
     let on = seg.is_none() && (joint || mixed_unit_calibrated(branch, frags));
     let kernel = on.then(|| BpKernel::new(branch, p)).flatten();
+    // Run branches score runs and counted repeat (`run_factors`), not the per-segment factors.
+    let runs = run_factors(branch, (c, seg), &stutter);
+    let seg = seg.filter(|_| runs.is_none());
+    let run_f = |i: usize, enc: bool| {
+        let v = runs.as_ref().map(|r| if enc { &r.0 } else { &r.1 });
+        v.and_then(|v| v.get(i)).copied().unwrap_or(1.0)
+    };
     let s0 = stutter_weight(c, c, branch.min_counted_units, profile.pcr, p);
     let bp_fit = |e: &crate::genotype::fragment::EnclosingFrag| {
         let (Some(kn), Some((o, _))) = (&kernel, e.branch_decomps.get(b_idx).copied().flatten())
@@ -117,7 +132,7 @@ fn point_frag_rates(
         kn.fit(i64::from(o) - i64::from(c), bp - i64::from(len_bp), s0)
     };
     let mut frag_rates = Vec::with_capacity(frags.local_count());
-    for e in &frags.enclosing {
+    for (i, e) in frags.enclosing.iter().enumerate() {
         // A voting read's stutter is the per-segment product: replace the total's, not add to it.
         let total = |(o, _): (u32, f64)| {
             let o = grid_count(e, o, branch);
@@ -128,17 +143,18 @@ fn point_frag_rates(
             .zip(e.branch_decomps.get(b_idx).copied().flatten())
             .map_or(1.0, |(k, d)| k / total(d).max(f64::MIN_POSITIVE));
         let rate = enclosing_point_rate(e, (c, len_bp), branch, profile, l_ref_i);
-        frag_rates.push(rate * f * bp_fit(e));
+        frag_rates.push(rate * f * bp_fit(e) * run_f(i, true));
     }
     for s in &frags.spanning_pairs {
         let far = spanning_far_weight(s, len_bp, branch, p);
         let geom = (len_bp, branch.unit_bp, far);
         frag_rates.push(spanning_point_rate(s, geom, profile, l_ref_i));
     }
-    for f in &frags.flanking_partials {
-        let k = seg.map_or(1.0, |s| {
-            partial_state_factor(f, (&branch.branch_id, s), &stutter, p)
-        });
+    for (i, f) in frags.flanking_partials.iter().enumerate() {
+        let k = run_f(i, false)
+            * seg.map_or(1.0, |s| {
+                partial_state_factor(f, (&branch.branch_id, s), &stutter, p)
+            });
         frag_rates.push(flanking_partial_point_rate(f, (c, len_bp), branch, profile) * k);
     }
     for a in &frags.anchored_irrs {
@@ -182,17 +198,20 @@ fn build_single_grid_point(
         .iter()
         .map(|&mk| if (mk & bit) != 0 { per_bucket } else { 0.0 })
         .collect();
+    let big_lambda = integrated_local_rate(len_bp, branch.unit_bp, profile);
+    let irr_lambda = expected_anchored_irrs(len_bp, profile);
     GridPoint {
         repcn: c,
         len_bp,
         branch_idx: b_i,
         ln_prior: branch.ln_prior,
-        big_lambda: integrated_local_rate(len_bp, branch.unit_bp, profile),
-        irr_lambda: expected_anchored_irrs(len_bp, profile),
+        big_lambda,
+        irr_lambda,
         frag_rates,
         motif_mu_irr,
         segments,
         joint,
+        bias: point_bias(len_bp, frags, profile, (big_lambda, irr_lambda, l_ref_i)),
     }
 }
 
@@ -262,55 +281,20 @@ fn build_model_tables(
     }
     points.sort_by_key(|p| (p.repcn, p.len_bp, p.branch_idx));
     let dropout = irr_dropout(frags, &pirr_counts, profile);
+    let biased = points.iter().any(|p| p.bias.is_some());
     ModelTables {
         points,
         frd_rates,
         pirr_counts,
         n_local: frags.local_count(),
         dropout,
+        bias: (profile.gc_fit.filter(|_| biased)).map(|f| {
+            let g = &profile.short_model.gc_dropout;
+            (f.knots + 2, g.bias_sigma_per_decile, g.bias_newton_iters)
+        }),
         params: profile.short_model,
         read_len: profile.mean_read_len,
     }
-}
-
-fn score_genotype_tuple(indices: &[usize], tbl: &ModelTables) -> f64 {
-    let p = &tbl.params;
-    let inv_p = 1.0 / usize_to_f64(indices.len().max(1));
-    let mut ln_prob = 0.0_f64;
-
-    for idx in indices {
-        ln_prob += p.branch_prior_weight * tbl.points[*idx].ln_prior;
-    }
-    let (s, first_airr) = short_lower_bound::tuple_irr_scale(indices, tbl);
-    for (f_i, &frd) in tbl.frd_rates.iter().enumerate() {
-        let k = if f_i >= first_airr { s } else { 1.0 };
-        let mut sum_rate = frd;
-        for &g_i in indices {
-            sum_rate = k.mul_add(tbl.points[g_i].frag_rates[f_i], sum_rate);
-        }
-        ln_prob += (sum_rate * inv_p).max(1e-300).ln();
-    }
-
-    let total_lambda: f64 = indices
-        .iter()
-        .map(|&g_i| (s - 1.0).mul_add(tbl.points[g_i].irr_lambda, tbl.points[g_i].big_lambda))
-        .sum();
-    let phi = p.gamma_poisson_phi;
-    let inv_phi = 1.0 / phi;
-    let n_loc_f = usize_to_f64(tbl.n_local);
-    ln_prob += n_loc_f * usize_to_f64(indices.len()).ln();
-    ln_prob -= (n_loc_f + inv_phi) * (1.0 + phi * total_lambda).ln();
-
-    for (m_i, &k_irr) in tbl.pirr_counts.iter().enumerate() {
-        let mut mu_m = p.irr_background_mean;
-        for &g_i in indices {
-            mu_m = s.mul_add(tbl.points[g_i].motif_mu_irr[m_i], mu_m);
-        }
-        if k_irr > 0 || mu_m > p.irr_background_mean + 1e-6 {
-            ln_prob += ln_neg_binomial_pmf(k_irr, mu_m, phi);
-        }
-    }
-    ln_prob
 }
 
 /// `groups[b]`: the first branch with branch `b`'s motif set. In-repeat reads only see motifs,
@@ -597,6 +581,33 @@ fn reported_repcn(
         .unwrap_or(map_c);
     (c, (lo.min(c), hi.max(c)))
 }
+/// The posterior's MAP alleles with their reported counts, sequence and `MC`.
+fn map_alleles(
+    locus: &LocusSpec,
+    (post, fine_tbl): (&PosteriorSummary, &ModelTables),
+    (branches, frags, ridge): (&[ActiveBranch], &ClassifiedFragments, &RidgeSummary),
+    cn_prof: &SampleProfile,
+    scratch: &mut DecompScratch,
+) -> Vec<CalledAllele> {
+    let (mut alleles, partials) = (Vec::new(), &frags.flanking_partials);
+    for (slot, &g_idx) in post.map_indices.iter().enumerate() {
+        let pt = &fine_tbl.points[g_idx];
+        let branch = &branches[pt.branch_idx];
+        let model = (&cn_prof.short_model, cn_prof.mean_read_len);
+        let (c, ci) = reported_repcn((post, fine_tbl), slot, (branch, partials), ridge, model);
+        let w = (pt.joint && c == pt.repcn).then_some((pt.len_bp, model.0.joint_bp_merge));
+        let fp = (frags, model.0);
+        let mut allele = materialize_short_allele(locus, branch, (c, ci, w), fp, scratch);
+        let state = (pt.segments.as_deref(), pt.len_bp);
+        write_state_allele(&mut allele, locus, branch, state);
+        // A supra-read allele has no sequence; its class is known when the evidence is (#26).
+        let mass = post.class_mass.get(slot).copied().unwrap_or(0.0);
+        allele.class_resolved |= mass >= cn_prof.short_model.class_resolved_min_mass;
+        alleles.push(allele);
+    }
+    motif_tally::apply_partial_tallies(&mut alleles, locus, frags, &cn_prof.short_model);
+    alleles
+}
 
 pub(crate) fn genotype_short_locus(
     job: &LocusJob<'_>,
@@ -614,8 +625,7 @@ pub(crate) fn genotype_short_locus(
     });
     let (cn_prof, cn_alloc) = scale_ultra_deep_cn_inputs(profile, alloc, thin_ratio);
     let branches = select_active_branches(job.locus, &frags, &profile.short_model);
-    let (_, pirr_counts_all) = combine_paired_irrs(&cn_alloc);
-    let total_pirr: u64 = pirr_counts_all.iter().sum();
+    let total_pirr: u64 = combine_paired_irrs(&cn_alloc).1.iter().sum();
     let (fine_tbl, post, open_bp) = short_lower_bound::solve_short_posterior(
         (job.ploidy, job.locus),
         (&branches, &frags),
@@ -631,21 +641,14 @@ pub(crate) fn genotype_short_locus(
         (&cn_prof, unbridged),
     );
 
-    let (mut alleles, partials) = (Vec::with_capacity(job.ploidy), &frags.flanking_partials);
-    for (slot, &g_idx) in post.map_indices.iter().enumerate() {
-        let pt = &fine_tbl.points[g_idx];
-        let branch = &branches[pt.branch_idx];
-        let model = (&cn_prof.short_model, cn_prof.mean_read_len);
-        let (c, ci) = reported_repcn((&post, &fine_tbl), slot, (branch, partials), &ridge, model);
-        let w = (pt.joint && c == pt.repcn).then_some((pt.len_bp, model.0.joint_bp_merge));
-        let mut allele = materialize_short_allele(locus, branch, (c, ci, w), &frags, &mut scratch);
-        let state = (pt.segments.as_deref(), pt.len_bp);
-        write_state_allele(&mut allele, locus, branch, state);
-        // A supra-read allele has no sequence; its class is known when the evidence is (#26).
-        let mass = post.class_mass.get(slot).copied().unwrap_or(0.0);
-        allele.class_resolved |= mass >= cn_prof.short_model.class_resolved_min_mass;
-        alleles.push(allele);
-    }
+    let tbls = (&post, &fine_tbl);
+    let mut alleles = map_alleles(
+        locus,
+        tbls,
+        (&branches, &frags, &ridge),
+        &cn_prof,
+        &mut scratch,
+    );
     sort_coupled_alleles(&mut alleles);
     let ctx = (post.map_indices.as_slice(), post.gq, ridge.is_ridge, locus);
     let (gq, mosaic) = short_mosaic::apply_mosaic(&mut alleles, ctx, &fine_tbl);
@@ -674,6 +677,10 @@ mod short_lower_bound;
 
 #[path = "short_mosaic.rs"]
 mod short_mosaic;
+
+#[path = "short_score.rs"]
+mod short_score;
+use short_score::score_genotype_tuple;
 
 #[cfg(test)]
 #[path = "short_tests.rs"]

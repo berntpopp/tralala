@@ -49,6 +49,8 @@ pub struct SampleProfile {
     /// Short-read scores profile the in-repeat efficiency (`gc_dropout`); set only on the
     /// re-solve of a locus whose called alleles lack the pure pairs `gc_ratio` predicts.
     pub gc_profile_irr: bool,
+    /// Fitted fragment-`GC` range of the locus flank windows (`WS-3Z`, [`super::gc_bias`]).
+    pub(crate) gc_fit: Option<super::gc_bias::GcFit>,
     /// [`GenotypeConfig::short_model`] as this sample's read technology sees it
     /// ([`ShortModelParams::for_read_tech`]: long reads keep their own low-quality gate).
     pub short_model: ShortModelParams,
@@ -396,7 +398,8 @@ impl SampleProfile {
         }
         let rho = flank_depth / (2.0 * mean_read_len * usize_to_f64(ploidy.max(1)));
         let gc_bins = (flank_depth, &cfg.short_model.gc_dropout);
-        let (gc_ratio, gc_extrapolated) = estimate_gc_ratio(&depth_vec, locus, ref_ctx, gc_bins);
+        let (gc_ratio, gc_extrapolated, gc_fit) =
+            estimate_gc_ratio(&depth_vec, locus, ref_ctx, gc_bins);
 
         Self {
             tech,
@@ -414,6 +417,7 @@ impl SampleProfile {
             gc_ratio,
             gc_extrapolated,
             gc_profile_irr: false,
+            gc_fit,
             short_model: cfg.short_model.for_read_tech(tech.is_long_read()),
             pmf: ins.pmf,
             ln_pmf: ins.ln_pmf,
@@ -475,6 +479,18 @@ impl SampleProfile {
         }
         let k = (len_bp as usize - 1).min(self.max_insert);
         (u32_to_f64(len_bp) * self.cdf[k] - self.first_moment[k]).max(0.0)
+    }
+
+    /// Calls `f(x, (x - min_span + 1) · f_F(x))` for each insert `x` of
+    /// [`Self::expected_spanning_positions`].
+    pub(crate) fn for_each_spanning_position(
+        &self,
+        min_span: usize,
+        mut f: impl FnMut(usize, f64),
+    ) {
+        for x in min_span.max(1)..=self.max_insert {
+            f(x, usize_to_f64(x - min_span + 1) * self.pmf[x]);
+        }
     }
 
     /// Computes `sum_{x = min_span ..= max_insert} (x - min_span + 1) * f_F(x)` in `O(1)`.

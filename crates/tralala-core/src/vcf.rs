@@ -278,8 +278,9 @@ fn format_allele_strings(
     let mc = alleles
         .iter()
         .map(|a| {
+            // Empty: the reads could not split the allele's total between its motifs.
             if a.motif_counts.is_empty() {
-                a.repcn.to_string()
+                ".".to_owned()
             } else {
                 a.motif_counts
                     .iter()

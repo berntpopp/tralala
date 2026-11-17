@@ -15,6 +15,7 @@ use crate::genotype::fragment::{ClassifiedFragments, EnclosingFrag, FlankingPart
 use crate::genotype::params::ShortModelParams;
 use crate::genotype::short_grid::ActiveBranch;
 use crate::genotype::types::CalledAllele;
+use crate::genotype::uncounted_states::uncounted_run_states;
 
 /// Grammar segment shape as seen by the eligibility rule.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -133,7 +134,11 @@ impl SegmentEvidence {
 
 /// Segments a partial completes and the one it leaves open. A run shorter than `min_run` at the
 /// open end is a clipped unit, not a segment (`DM2 [26, 4, 1]`: the read ends inside CAGA).
-fn closed_segments(segs: &[u32], from_seg0: bool, min_run: u32) -> (Range<usize>, Option<usize>) {
+pub(crate) fn closed_segments(
+    segs: &[u32],
+    from_seg0: bool,
+    min_run: u32,
+) -> (Range<usize>, Option<usize>) {
     let run = |s: &u32| *s >= min_run;
     let n = segs.len();
     if from_seg0 {
@@ -288,7 +293,7 @@ fn cluster_values(obs: &BTreeMap<u32, u32>, radius: u32, max_values: usize) -> V
     out
 }
 
-fn cartesian(per_seg: &[Vec<u32>]) -> Vec<Vec<u32>> {
+pub(crate) fn cartesian(per_seg: &[Vec<u32>]) -> Vec<Vec<u32>> {
     let mut acc: Vec<Vec<u32>> = vec![Vec::new()];
     for vals in per_seg {
         acc = acc
@@ -310,6 +315,120 @@ fn votes(e: &EnclosingFrag, b_idx: usize, n: usize, p: &ShortModelParams) -> boo
     d.branch_idx == b_idx && d.segment_counts.len() == n && d.purity >= p.segment_purity_min
 }
 
+/// Votes of the enclosing reads and partials decomposed on branch `(index, id, n segments)`.
+fn branch_evidence(
+    (b_idx, branch_id, n): (usize, &str, usize),
+    frags: &ClassifiedFragments,
+    p: &ShortModelParams,
+) -> SegmentEvidence {
+    let mut ev = SegmentEvidence::new(n);
+    for e in frags.enclosing.iter().filter(|e| votes(e, b_idx, n, p)) {
+        ev.add_enclosing(&e.best_decomp.segment_counts);
+    }
+    for f in &frags.flanking_partials {
+        if f.branch_id == branch_id && f.segments.len() == n {
+            ev.add_partial(f, p);
+        }
+    }
+    ev
+}
+
+/// `(motif slot, modal count)` of each uncounted repeat segment of branch `b_idx` over the
+/// flank tails that close it, on any class with that segment at that place (`HD_HTT` CCG after
+/// the counted CAG tract, read on `default` for a `loss_of_interruption` allele). Only tails of
+/// more than `floor` counted units vote: they come from an allele longer than any shorter one,
+/// whose enclosing reads and tails hold its own CCG run. `None` if a segment has no vote.
+pub(crate) fn uncounted_repeat_modes(
+    locus: &LocusSpec,
+    (b_idx, frags, floor): (usize, &ClassifiedFragments, u32),
+    p: &ShortModelParams,
+) -> Option<Vec<(usize, u32)>> {
+    let cb = locus.branches.get(b_idx)?;
+    let seg_id = |b: &ClassBranch, i: usize| match b.segments.get(i) {
+        Some(CompiledSegment::Repeat { id, .. }) => Some(id.clone()),
+        _ => None,
+    };
+    let mut out = Vec::new();
+    for (i, seg) in cb.segments.iter().enumerate() {
+        let CompiledSegment::Repeat { units, .. } = seg else {
+            continue;
+        };
+        if cb.counted_mask.get(i).copied().unwrap_or(true) {
+            continue;
+        }
+        let slot = units
+            .first()
+            .and_then(|u| locus.motifs_ref_oriented.iter().position(|m| *m == u.seq))?;
+        let mut votes = BTreeMap::<u32, u32>::new();
+        for f in frags
+            .flanking_partials
+            .iter()
+            .filter(|f| f.min_units > floor)
+        {
+            let fb = locus.branches.iter().find(|b| b.id == f.branch_id);
+            let same = fb.is_some_and(|b| seg_id(b, i) == seg_id(cb, i));
+            let (done, _) = closed_segments(&f.segments, f.from_seg0, p.segment_min_run);
+            if let Some(&c) = f.segments.get(i).filter(|_| same && done.contains(&i)) {
+                *votes.entry(c).or_insert(0) += 1;
+            }
+        }
+        let mode = votes
+            .iter()
+            .max_by(|a, b| a.1.cmp(b.1).then(b.0.cmp(a.0)))?;
+        out.push((slot, *mode.0));
+    }
+    Some(out)
+}
+
+/// Per-motif counts of a sequence-less allele of `total` units on a branch whose counted
+/// repeat segments carry >= 2 motifs, from the reads that close a segment: the [`candidate_states`] vector whose
+/// values the most votes show. A default split put an `SCA37 (AAAAT)n(GAAAT)n` pure-`AAAAT`
+/// 200 bp allele at `[1, 40]`. Empty when no state is backed or two tie: the reads cannot split
+/// it. `None`: one motif, so the total is the split.
+pub(crate) fn evidence_motif_counts(
+    locus: &LocusSpec,
+    branch: &ActiveBranch,
+    frags: &ClassifiedFragments,
+    total: u32,
+    p: &ShortModelParams,
+) -> Option<Vec<u32>> {
+    let b_idx = branch.branch_idx?;
+    let cb = locus.branches.get(b_idx)?;
+    if !needs_read_split(cb) {
+        return None;
+    }
+    let ev = branch_evidence((b_idx, &branch.branch_id, cb.segments.len()), frags, p);
+    let states = candidate_states(&ev, &cb.counted_mask, &[total], p).unwrap_or_default();
+    let support = |s: &[u32]| -> u32 {
+        s.iter()
+            .zip(&ev.complete)
+            .map(|(v, m)| m.get(v).copied().unwrap_or(0))
+            .sum()
+    };
+    let mut ranked: Vec<(u32, &[u32])> = states.iter().map(|(_, s)| (support(s), &s[..])).collect();
+    ranked.sort_by_key(|r| std::cmp::Reverse(r.0));
+    Some(match ranked[..] {
+        [(top, s), (next, _), ..] if top > next => state_motif_counts(locus, cb, s),
+        [(top, s)] if top > 0 => state_motif_counts(locus, cb, s),
+        _ => Vec::new(),
+    })
+}
+
+/// Whether the counted repeat segments carry >= 2 motifs, so a total has a per-motif split
+/// (`SCA17 (CAG)nCAACAGCAA(CAG)n` counts one motif in two segments: nothing to split).
+fn needs_read_split(cb: &ClassBranch) -> bool {
+    let mut motifs = cb
+        .segments
+        .iter()
+        .zip(&cb.counted_mask)
+        .filter(|t| *t.1)
+        .filter_map(|(s, _)| match s {
+            CompiledSegment::Repeat { units, .. } => units.first().map(|u| u.motif_idx),
+            _ => None,
+        });
+    motifs.next().is_some_and(|m| motifs.any(|o| o != m))
+}
+
 /// `(total, segment vector, length bp)` grid states of an eligible branch; `None` keeps 1-D.
 /// `grid`: totals near the coarse MAP, the coarse MAP totals the states must cover (else an
 /// expanded segment no read completes would be unrepresentable), and the fine 1-D totals.
@@ -322,17 +441,11 @@ pub(crate) fn branch_segment_states(
 ) -> Option<Vec<(u32, Vec<u32>, u32)>> {
     let b_idx = branch.branch_idx?;
     let cb = locus.branches.get(b_idx)?;
+    if !branch.runs.is_empty() {
+        return uncounted_run_states((cb, branch), (totals, fine), p);
+    }
     let shapes = shapes_from_segments(&cb.segments);
-    let n = shapes.len();
-    let mut ev = SegmentEvidence::new(n);
-    for e in frags.enclosing.iter().filter(|e| votes(e, b_idx, n, p)) {
-        ev.add_enclosing(&e.best_decomp.segment_counts);
-    }
-    for f in &frags.flanking_partials {
-        if f.branch_id == branch.branch_id && f.segments.len() == n {
-            ev.add_partial(f, p);
-        }
-    }
+    let ev = branch_evidence((b_idx, &branch.branch_id, shapes.len()), frags, p);
     let contiguity = ev.contiguity(p.segment_min_run);
     if !is_eligible(&shapes, locus.pack_gene.is_none(), &contiguity, p) {
         return None;
@@ -444,6 +557,16 @@ pub(crate) fn write_state_allele(
     if allele.alt_seq.is_some() || total != allele.repcn {
         return;
     }
+    // A segment of several units cannot split its motifs (`DM2` CCTG with CAGA/CAGC units).
+    let one_unit = |s: &CompiledSegment| !matches!(s, CompiledSegment::Repeat { units, .. } if units.len() > 1);
+    if cb.segments.iter().all(one_unit) {
+        allele.motif_counts = state_motif_counts(locus, cb, state);
+    }
+    allele.allele_bp = len_bp;
+}
+
+/// A segment vector as per-motif counts (each repeat segment's unit in the locus motif list).
+fn state_motif_counts(locus: &LocusSpec, cb: &ClassBranch, state: &[u32]) -> Vec<u32> {
     let mut mc = vec![0_u32; locus.motifs_ref_oriented.len()];
     for (seg, &v) in cb.segments.iter().zip(state) {
         if let CompiledSegment::Repeat { units, .. } = seg
@@ -453,8 +576,7 @@ pub(crate) fn write_state_allele(
             mc[slot] += v;
         }
     }
-    allele.motif_counts = mc;
-    allele.allele_bp = len_bp;
+    mc
 }
 
 /// Enclosing-read factor: product of per-segment stutter weights `stutter(obs, truth)`.

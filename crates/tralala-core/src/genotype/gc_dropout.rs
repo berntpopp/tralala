@@ -45,6 +45,20 @@ pub struct GcDropoutParams {
     pub min_span_ratio: f64,
     /// `GQ` cap on a call with a lower-bound allele (`5`).
     pub lower_bound_max_gq: u32,
+    /// Step sd of the random-walk log fragment-`GC` bias per `GC` decile past the fitted range
+    /// ([`crate::genotype::gc_bias`]; `0`, the default, turns the `WS-3Z` model off).
+    /// ponytail: off by default: at `max_short_templates` 20000 the free bias absorbs model
+    /// misfit unrelated to GC and pulls normal C9 alleles long (13/24 -> 0/184); `0.4` was tried.
+    pub bias_sigma_per_decile: f64,
+    /// Fragment `GC` below which no sample is fitted, whatever the flank windows (`0.2`).
+    pub bias_fitted_gc_min: f64,
+    /// Fragment `GC` above which no sample is fitted (`0.8`: genome-wide, fragments past it are
+    /// too few to fit, real `HG002` ~4e3 of 1.4e8).
+    pub bias_fitted_gc_max: f64,
+    /// Flank bases on each side of the repeat whose `GC` a fragment over it carries (`300`).
+    pub bias_flank_bp: usize,
+    /// Newton steps to the bias curve's mode per genotype tuple (`8`).
+    pub bias_newton_iters: usize,
 }
 
 impl Default for GcDropoutParams {
@@ -58,13 +72,19 @@ impl Default for GcDropoutParams {
             min_pure_ratio: 0.5,
             min_span_ratio: 0.2,
             lower_bound_max_gq: 5,
+            bias_sigma_per_decile: 0.0,
+            bias_fitted_gc_min: 0.2,
+            bias_fitted_gc_max: 0.8,
+            bias_flank_bp: 300,
+            bias_newton_iters: 8,
         }
     }
 }
 
 impl GcDropoutParams {
-    /// Validation rules: an efficiency floor in `(0, 1]`, non-negative ratios.
-    pub(super) fn rules(&self) -> [(&'static str, bool); 3] {
+    /// Validation rules: an efficiency floor in `(0, 1]`, non-negative ratios and bias sds, an
+    /// ordered fitted range.
+    pub(super) fn rules(&self) -> [(&'static str, bool); 5] {
         [
             (
                 "gc_dropout.min_efficiency in (0, 1]",
@@ -72,6 +92,14 @@ impl GcDropoutParams {
             ),
             ("gc_dropout.min_pure_ratio >= 0", self.min_pure_ratio >= 0.0),
             ("gc_dropout.min_span_ratio >= 0", self.min_span_ratio >= 0.0),
+            (
+                "gc_dropout.bias_sigma_per_decile >= 0",
+                self.bias_sigma_per_decile >= 0.0,
+            ),
+            (
+                "gc_dropout.bias_fitted_gc_min < bias_fitted_gc_max",
+                self.bias_fitted_gc_min < self.bias_fitted_gc_max,
+            ),
         ]
     }
 }
