@@ -44,6 +44,10 @@ fn tract_calls(
     let (parts, literals) = split::split_at_long_literals(inp.locus, inp.ref_ctx, min_literal_bp)?;
     // ponytail: the pooled IRR allocation goes to the first tract only.
     let none = AllocatedIrrEvidence::default();
+    // A segment's flank holds its sibling tracts, whose sample length is not the reference's:
+    // the flank realigner scored it as fixed flank (HTT 17 CAG vs 19: 7 CCG moved to 5).
+    let mut cfg = *cfg;
+    cfg.short_model.flank_realign.mode = super::flank_realign::FlankRealignMode::Off;
     let tracts = parts
         .iter()
         .enumerate()
@@ -53,7 +57,7 @@ fn tract_calls(
                 ref_ctx: &p.ref_ctx,
                 reads: inp.reads,
             };
-            super::genotype_locus_internal(sub, cfg, if k == 0 { alloc } else { &none }, None)
+            super::genotype_locus_internal(sub, &cfg, if k == 0 { alloc } else { &none }, None)
         })
         .collect();
     Some((tracts, literals))
@@ -68,7 +72,7 @@ pub(super) fn genotype_split_tracts(
     min_literal_bp: usize,
 ) -> Option<LocusCall> {
     let (tracts, literals) = tract_calls(inp, (cfg, alloc), min_literal_bp)?;
-    split::merge_tract_calls(job, &tracts, &literals, cfg.short_model.unphased_gq)
+    split::merge_tract_calls(job, &tracts, &literals, (cfg.short_model.unphased_gq, None))
 }
 
 /// Whether the longest of `alleles` at its upper `REPCI` plus an anchor on each side is longer
@@ -84,6 +88,14 @@ fn past_enclosing(alleles: &[CalledAllele], motif_len: u32, read_len: f64, ancho
         .unwrap_or(0);
     let room = f64_to_u32_clamped(read_len - 2.0 * usize_to_f64(anchor));
     top > room
+}
+
+/// Per-motif counts of the shorter allele of a diploid whole call when it is tight and fits a
+/// read (`room`: read length, anchor): reads enclose it, so the segment pairing is known.
+fn enclosed_short(whole: &LocusCall, motif_len: u32, room: (f64, usize)) -> Option<&[u32]> {
+    let a = whole.alleles.iter().min_by_key(|a| a.allele_bp)?;
+    let fits = !past_enclosing(std::slice::from_ref(a), motif_len, room.0, room.1);
+    (whole.alleles.len() == 2 && a.ci_lo == a.ci_hi && fits).then_some(a.motif_counts.as_slice())
 }
 
 /// The whole-interval call `whole`, or the per-segment one when `whole` may be past what reads
@@ -133,7 +145,9 @@ pub(super) fn resize_compound(
     }) {
         return whole;
     }
-    split::merge_tract_calls(job, &tracts, &literals, p.unphased_gq).unwrap_or(whole)
+    let room = (profile.mean_read_len, p.enclosing_min_anchor_bp);
+    let phased = enclosed_short(&whole, inp.locus.primary_motif_len, room);
+    split::merge_tract_calls(job, &tracts, &literals, (p.unphased_gq, phased)).unwrap_or(whole)
 }
 
 #[cfg(test)]
