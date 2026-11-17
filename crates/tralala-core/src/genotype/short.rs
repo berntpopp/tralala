@@ -136,8 +136,14 @@ fn point_frag_rates(
             .and_then(|s| enclosing_factor(e, (b_idx, s), &stutter, p))
             .zip(e.branch_decomps.get(b_idx).copied().flatten())
             .map_or(1.0, |(k, d)| k / total(d).max(f64::MIN_POSITIVE));
-        let rate = enclosing_point_rate(e, (c, len_bp), branch, profile, l_ref_i);
-        frag_rates.push(rate * f * bp_fit(e) * run_f(i, true));
+        let k = f * bp_fit(e) * run_f(i, true);
+        frag_rates.push(enclosing_point_rate(
+            e,
+            (c, len_bp, k),
+            branch,
+            profile,
+            l_ref_i,
+        ));
     }
     for s in &frags.spanning_pairs {
         let far = spanning_far_weight(s, len_bp, branch, p);

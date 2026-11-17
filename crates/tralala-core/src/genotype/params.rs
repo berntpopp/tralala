@@ -391,11 +391,9 @@ pub struct ShortModelParams {
     /// Part of that gain the reads that tell the two alleles apart must carry (`2.0`, about a
     /// 5 % one-df chi-square test): insert sizes and depth alone never make a het a mosaic.
     pub mosaic_switch_min_read_llr: f64,
-    /// Largest molecule share a minority may take (`0.3`; a het copy is `0.5`).
-    pub mosaic_max_frac: f64,
+    pub mosaic_max_frac: f64, // largest molecule share of a minority (`0.3`; a het copy: `0.5`)
     pub mosaic_frac_step: f64, // grid step of the minority share fit (`0.005`)
-    /// Units a minority must exceed the longest majority allele by (`3`: stutter stays stutter).
-    pub mosaic_min_gap_units: u32,
+    pub mosaic_min_gap_units: u32, // units a minority must exceed the longest majority by (`3`)
     /// Fragments (or paired `IRR`s) fitting the minority `mosaic_read_min_ratio`x better (`2`).
     pub mosaic_min_reads: u32,
     pub mosaic_read_min_ratio: f64, // that per-fragment rate ratio (`10.0`)
@@ -408,6 +406,7 @@ pub struct ShortModelParams {
     pub compound: super::compound_split::CompoundSplitParams,
     pub gc_dropout: super::gc_dropout::GcDropoutParams,
     pub irr_robust: super::irr_robust::IrrRobustParams,
+    pub enclosing_robust: super::short_rates::enclosing_robust::EnclosingRobustParams,
 }
 
 #[path = "params_default.rs"]
@@ -518,6 +517,7 @@ impl ShortModelParams {
             .chain(&edge)
             .chain(&self.gc_dropout.rules())
             .chain(&self.irr_robust.rules())
+            .chain(&self.enclosing_robust.rules())
             .find(|(_, ok)| !ok)
         {
             Some((rule, _)) => Err(format!("model params violate {rule}")),

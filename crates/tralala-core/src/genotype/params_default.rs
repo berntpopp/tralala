@@ -165,6 +165,8 @@ impl Default for ShortModelParams {
             compound: super::super::compound_split::CompoundSplitParams::DEFAULT,
             gc_dropout: super::super::gc_dropout::GcDropoutParams::default(),
             irr_robust: super::super::irr_robust::IrrRobustParams::DEFAULT,
+            enclosing_robust:
+                super::super::short_rates::enclosing_robust::EnclosingRobustParams::DEFAULT,
         }
     }
 }

@@ -456,8 +456,10 @@ fn write_paired_fastq_fixture(
         &right_flank[..55],
     ]
     .concat();
-    let mate_flank = tralala_core::seq::revcomp_bytes(&right_flank[150..300]);
     for i in 0..12 {
+        // Mates 0-55 bp apart: the locus-learned insert pmf is a spread, not one spike that
+        // only a 15-unit allele fits (the enclosing outlier law would then follow the inserts).
+        let mate_flank = tralala_core::seq::revcomp_bytes(&right_flank[150 + 5 * i..300 + 5 * i]);
         let _ = writeln!(
             r1_fq,
             "@frag_{i}/1\n{}\n+\n{}",
