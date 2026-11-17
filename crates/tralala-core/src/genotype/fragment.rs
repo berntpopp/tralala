@@ -542,26 +542,33 @@ pub(crate) fn reconcile_and_classify_short_capped(
             by_qname.entry(r.qname.as_slice()).or_default().push(r);
         }
     }
-    let total_grp = by_qname.len();
+    // Background before thinning: it holds no evidence, so it must not count toward the cap
+    // (300x FRAXE/C9: ~3,850 templates, most background, strided out half the anchored IRRs).
+    let groups: Vec<Vec<&RawReadRecord>> = by_qname
+        .into_values()
+        .map(|mut grp| {
+            grp.sort_by(|a, b| template_mate_order(a, b));
+            grp
+        })
+        .filter(|grp| {
+            grp.len() < 2
+                || !super::background::is_distant_background(
+                    (grp[0], grp[1]),
+                    locus,
+                    (contig, env.unit_kmers()),
+                    &p,
+                )
+        })
+        .collect();
+    let total_grp = groups.len();
     let mut sink = ClassifySink::default();
 
     let mut kept_grp = 0_usize;
-    for (idx, (_, mut grp)) in by_qname.into_iter().enumerate() {
+    for (idx, mut grp) in groups.into_iter().enumerate() {
         if !stride_keep(idx, total_grp, p.max_short_templates) {
             continue;
         }
         kept_grp += 1;
-        grp.sort_by(|a, b| template_mate_order(a, b));
-        if grp.len() >= 2
-            && super::background::is_distant_background(
-                (grp[0], grp[1]),
-                locus,
-                (contig, env.unit_kmers()),
-                &p,
-            )
-        {
-            continue;
-        }
         grp.retain(|r| {
             !super::background::is_placed_elsewhere(
                 r,
