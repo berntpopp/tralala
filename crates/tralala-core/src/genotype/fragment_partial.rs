@@ -10,7 +10,9 @@ use crate::genotype::edge_chance::shift_far_llrs;
 use crate::genotype::fragment_anchor::ReadAnchorHit;
 use crate::genotype::motif_tally::counted_unit_chain;
 use crate::genotype::segment_states::{partial_closes_count, partial_crosses_literal};
-use crate::genotype::tail_anchor::{anchor_tail_counts, literal_ambiguous};
+use crate::genotype::tail_anchor::{
+    anchor_tail_counts, fold_interrupted_open_run, literal_ambiguous,
+};
 use crate::genotype::types::RawReadRecord;
 use crate::genotype::weak_anchor::partial_far_llrs;
 
@@ -175,6 +177,7 @@ fn partial_from_tail(
     let ambiguous = cb.is_some_and(|cb| {
         anchor_tail_counts(&cb.segments, &mut counts, from_seg0);
         let at = (from_seg0, p.segment_min_run);
+        fold_interrupted_open_run(&cb.segments, (&mut counts, &dec.unit_chain), at);
         !locus.orientation_flip && literal_ambiguous(&cb.segments, (&counts, tail_s), at)
     });
     let segs = (dec.branch_id.as_str(), counts.as_slice());

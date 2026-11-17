@@ -166,6 +166,7 @@ impl Default for ShortModelParams {
             gc_dropout: super::super::gc_dropout::GcDropoutParams::default(),
             irr_robust: super::super::irr_robust::IrrRobustParams::DEFAULT,
             long_gq: super::super::long::gq::LongGqParams::DEFAULT,
+            mosaic_gq: super::super::mosaic_gq::MosaicGqParams::DEFAULT,
         }
     }
 }
