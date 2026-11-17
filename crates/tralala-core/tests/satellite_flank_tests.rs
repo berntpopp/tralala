@@ -160,3 +160,24 @@ fn irr_blind_satellite_locus_is_always_flagged() -> TestResult {
     assert!(call.gq <= 10, "GQ {}", call.gq);
     Ok(())
 }
+
+/// FASTQ-baited input has no locus contig (every read unplaced), so the read gate is off; the
+/// call at a satellite locus must still be flagged (here the legacy pool claim sizes it).
+#[test]
+fn satellite_locus_without_a_contig_is_still_flagged() -> TestResult {
+    let (_, _, hap) = satellite_locus(4)?;
+    let mut reads = ref_pairs(&hap, 9);
+    for r in &mut reads {
+        (r.ref_id, r.pos0, r.end0, r.next_ref_id, r.next_pos0, r.mapq) = (-1, -1, -1, -1, -1, 0);
+        r.flag |= 0x4 | 0x8;
+        r.cigar_ops.clear();
+    }
+    let call = call_with_pool(&reads, (&GenotypeConfig::default(), 4))?;
+    assert!(
+        call.str_flags.iter().any(|f| f == "SATELLITE_FLANK"),
+        "{:?} {:?}",
+        call.str_flags,
+        call.alleles
+    );
+    Ok(())
+}

@@ -100,6 +100,8 @@ pub(crate) struct ClassifiedFragments {
     pub(crate) satellite_locus: bool,
     /// ... whose flank is too pure for any `IRR` to count (`irr_purity_bar_max`).
     pub(crate) satellite_irr_blind: bool,
+    /// The reference flank is a satellite of the motif (with or without a contig): flag calls.
+    pub(crate) satellite_flank: bool,
 }
 
 impl ClassifiedFragments {

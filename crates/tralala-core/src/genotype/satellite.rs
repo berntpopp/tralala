@@ -97,6 +97,8 @@ pub(crate) fn satellite_flank_purity(
 /// Per-locus read gate; inert off satellite loci and when the locus contig is unknown.
 pub(crate) struct SatelliteGate {
     on: bool,
+    /// The flank alone is a satellite (reference only, contig known or not): calls get flagged.
+    flagged: bool,
     contig: i32,
     min_mapq: u8,
     slack: i64,
@@ -120,9 +122,11 @@ impl SatelliteGate {
         let beg = i64::try_from(locus.start0).unwrap_or(0);
         let end = i64::try_from(locus.end).unwrap_or(0);
         let sp = p.sink_gate.satellite_flank;
-        let flank = contig.and(satellite_flank_purity(locus, ref_ctx, p));
+        let purity = satellite_flank_purity(locus, ref_ctx, p);
+        let flank = contig.and(purity);
         Self {
             on: flank.is_some(),
+            flagged: purity.is_some(),
             irr_min_purity: flank.unwrap_or(0.0) + sp.irr_excess_purity,
             irr_blind: flank.is_some_and(|f| f + sp.irr_excess_purity > sp.irr_purity_bar_max),
             window: p.purity_phase_window_bp,
@@ -181,6 +185,7 @@ impl SatelliteGate {
     /// Drops local pure pairs (the flank's own satellite) and marks the locus, which then
     /// claims no pool share: its pure pairs cannot be told from the satellite's.
     pub(crate) fn scrub(&self, f: &mut ClassifiedFragments) {
+        f.satellite_flank = self.flagged;
         if self.on {
             f.local_paired_irrs.clear();
             f.satellite_locus = true;
@@ -189,7 +194,7 @@ impl SatelliteGate {
     }
 }
 
-/// Flags (and caps the `GQ` of) a satellite-locus call (the read gate was on) with an allele
+/// Flags (and caps the `GQ` of) a satellite-locus call (FASTQ-baited too: no contig) with an allele
 /// no read can enclose (its length is a flanking lower bound), or any call at an `IRR`-blind one.
 pub(crate) fn flag_call(call: &mut LocusCall, f: &ClassifiedFragments, profile: &SampleProfile) {
     let p = &profile.short_model;
@@ -199,7 +204,7 @@ pub(crate) fn flag_call(call: &mut LocusCall, f: &ClassifiedFragments, profile: 
         .alleles
         .iter()
         .any(|a| f64::from(a.allele_bp) > enclosable);
-    if f.satellite_locus && (unenclosed || f.satellite_irr_blind) {
+    if f.satellite_flank && (unenclosed || f.satellite_irr_blind) {
         call.gq = call.gq.min(p.sink_gate.satellite_flank.max_gq);
         call.str_flags.push(SATELLITE_FLAG.to_owned());
     }
