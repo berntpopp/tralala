@@ -16,7 +16,6 @@ use std::sync::Arc;
 
 use noodles_cram as cram;
 use noodles_sam as sam;
-use noodles_sam::alignment::RecordBuf;
 use noodles_sam::alignment::io::Write as _;
 use rustc_hash::{FxHashSet, FxHasher};
 
@@ -27,14 +26,15 @@ use tralala_core::num::u64_to_f64;
 
 #[path = "cram_io.rs"]
 mod cram_io;
-use cram_io::{ContainerCache, CramReference, Decoded, SeekBuf, container_offsets};
+use cram_io::{
+    ContainerCache, CramReference, Decoded, DecodedContainer, SeekBuf, container_offsets,
+};
 
 /// Indexed `CRAM` reader yielding decoded [`BamRecord`]s.
 pub struct CramIndexedReader {
     inner: cram::io::IndexedReader<SeekBuf>,
     sam_header: sam::Header,
     header: BamHeader,
-    bam_buf: noodles_bam::io::Writer<Vec<u8>>,
     shared: CramSiblings,
     /// Placed `CRAI` slices as `(ref_id, start0, end, slice bytes)`, sorted, and the widest span.
     slices: (Vec<(usize, u64, u64, u64)>, u64),
@@ -96,7 +96,6 @@ impl CramIndexedReader {
             inner,
             sam_header,
             header,
-            bam_buf: noodles_bam::io::Writer::from(Vec::new()),
             shared,
             slices,
             last: None,
@@ -160,18 +159,15 @@ impl CramIndexedReader {
             // Only a fetch's first and last containers can be another reader's too.
             let edge = i == 0 || i + 1 == offsets.len();
             decoded += usize::from(self.use_container(offset, edge)?);
-            let Self {
-                sam_header,
-                bam_buf,
-                last,
-                ..
-            } = self;
+            let Some((_, container)) = &self.last else {
+                continue;
+            };
             // Records of a sorted file in file order: equal to per-interval queries merged.
-            for rec in last.iter().flat_map(|l| l.1.iter()) {
-                if rec.reference_sequence_id() != Some(ref_id) || !overlaps_any(rec, &exact) {
+            for (id, span, body) in &container.recs {
+                if *id != Some(ref_id) || !span.is_some_and(|s| overlaps_any(s, &exact)) {
                     continue;
                 }
-                let bam = decode_as_bam(bam_buf, sam_header, rec)?;
+                let bam = bam_from_body(container.bam.get(body.clone()).unwrap_or_default())?;
                 if seen.insert(bam.virtual_offset) {
                     out.push(&bam);
                 }
@@ -203,76 +199,79 @@ impl CramIndexedReader {
         Ok(true)
     }
 
-    /// Reads the container at `offset` and decodes every slice of it.
-    fn decode_container(&mut self, offset: u64) -> Result<Vec<RecordBuf>, IoError> {
+    /// Reads the container at `offset` and decodes every slice of it, each record straight to
+    /// raw `BAM` (no owned `RecordBuf` in between).
+    fn decode_container(&mut self, offset: u64) -> Result<DecodedContainer, IoError> {
         self.inner.get_mut().seek(SeekFrom::Start(offset))?;
+        Ok(self.decode_next_container()?.unwrap_or_default())
+    }
+
+    /// Reads and decodes the container at the file position (`None` at the end of the file).
+    fn decode_next_container(&mut self) -> Result<Option<DecodedContainer>, IoError> {
         let mut container = cram::io::reader::Container::default();
+        let mut out = DecodedContainer::default();
         if self.inner.read_container(&mut container)? == 0 {
-            return Ok(Vec::new());
+            return Ok(None);
         }
         let compression_header = container.compression_header()?;
         let header = &self.sam_header;
-        let mut out = Vec::new();
+        let mut bam = noodles_bam::io::Writer::from(Vec::new());
         for slice in container.slices() {
             let slice = slice?;
             let (core, external) = slice.decode_blocks()?;
             let repo = self.shared.reference.repo.clone();
             for rec in slice.records(repo, header, &compression_header, &core, &external)? {
-                out.push(RecordBuf::try_from_alignment_record(header, &rec)?);
+                let body = bam.get_ref().len() + 4;
+                bam.write_alignment_record(header, &rec)?;
+                let ref_id = sam::alignment::Record::reference_sequence_id(&rec, header);
+                let span = closed_span(&rec)?;
+                out.recs
+                    .push((ref_id.transpose()?, span, body..bam.get_ref().len()));
             }
         }
-        Ok(out)
+        out.bam = std::mem::take(bam.get_mut());
+        Ok(Some(out))
     }
 
-    /// Streams every unplaced (unmapped, no coordinate) record.
+    /// Streams every unplaced record: the unmapped records of every container from the first
+    /// unplaced `CRAI` slice to the end of the file (`noodles`' `query_unmapped`), decoded one
+    /// container at a time, as the placed path decodes them.
     pub fn for_each_unplaced<F>(&mut self, mut on_record: F) -> Result<u64, IoError>
     where
         F: FnMut(&BamRecord) -> Result<(), IoError>,
     {
-        // noodles seeks to EOF and fails to read a container when CRAI has no unmapped slice.
-        if self
+        let first = self
             .inner
             .index()
             .iter()
-            .all(|r| r.reference_sequence_id().is_some())
-        {
+            .find_map(|r| r.reference_sequence_id().is_none().then_some(r.offset()));
+        let Some(first) = first else {
             return Ok(0);
-        }
+        };
         // Unmapped records need no reference sequence.
         self.shared.reference.clear();
         self.last = None;
-        // Streamed one record at a time: a WGS unmapped tail can be millions of reads.
-        let Self {
-            inner,
-            sam_header,
-            bam_buf,
-            ..
-        } = self;
         crate::io_stats::add_fetch(1);
+        self.inner.get_mut().seek(SeekFrom::Start(first))?;
         let mut n = 0_u64;
-        for rec in inner.query_unmapped(sam_header)? {
-            on_record(&decode_as_bam(bam_buf, sam_header, &rec?)?)?;
-            n += 1;
+        while let Some(container) = self.decode_next_container()? {
+            for (_, _, body) in &container.recs {
+                let bam = bam_from_body(container.bam.get(body.clone()).unwrap_or_default())?;
+                if bam.is_unmapped() {
+                    on_record(&bam)?;
+                    n += 1;
+                }
+            }
         }
         crate::io_stats::add_records(None, usize::try_from(n).unwrap_or(usize::MAX));
         Ok(n)
     }
 }
 
-/// Re-encodes `rec` as a raw `BAM` record and decodes it with the `BAM` parser. The synthetic
-/// virtual offset hashes (ref, pos, flag, name): unique per alignment record, stable across
-/// fetches, so per-locus deduplication behaves as for `BAM`.
-fn decode_as_bam(
-    buf: &mut noodles_bam::io::Writer<Vec<u8>>,
-    header: &sam::Header,
-    rec: &RecordBuf,
-) -> Result<BamRecord, IoError> {
-    buf.get_mut().clear();
-    buf.write_alignment_record(header, rec)?;
-    let body = buf
-        .get_ref()
-        .get(4..)
-        .ok_or_else(|| IoError::InvalidBam("CRAM record re-encode was empty".to_owned()))?;
+/// Decodes the raw `BAM` record `body` (after its length word) with the `BAM` parser. The
+/// synthetic virtual offset hashes (ref, pos, flag, name): unique per alignment record, stable
+/// across fetches, so per-locus deduplication behaves as for `BAM`.
+fn bam_from_body(body: &[u8]) -> Result<BamRecord, IoError> {
     let mut out = BamRecord::default();
     out.decode_from_block(body, VirtualOffset(0))?;
     let mut h = FxHasher::default();
@@ -281,18 +280,29 @@ fn decode_as_bam(
     Ok(out)
 }
 
+/// The closed 1-based reference span of `rec` as `RecordBuf::alignment_end` computes it: the
+/// reference-consuming `CIGAR` length, a record without one ending where it starts.
+fn closed_span(rec: &dyn sam::alignment::Record) -> std::io::Result<Option<(u64, u64)>> {
+    let Some(start) = rec.alignment_start().transpose()? else {
+        return Ok(None);
+    };
+    let mut span = 0_usize;
+    for op in rec.cigar().iter() {
+        let op = op?;
+        span += if op.kind().consumes_reference() {
+            op.len()
+        } else {
+            0
+        };
+    }
+    let start = usize::from(start);
+    let end = start + span.saturating_sub(1);
+    Ok(u64::try_from(start).ok().zip(u64::try_from(end).ok()))
+}
+
 /// `noodles` query semantics against sorted disjoint 0-based half-open `ivs`: the closed 1-based
 /// alignment span `[start, end]` intersects some `[s0 + 1, e]`.
-fn overlaps_any(rec: &RecordBuf, ivs: &[(u64, u64)]) -> bool {
-    let (Some(start), Some(end)) = (rec.alignment_start(), rec.alignment_end()) else {
-        return false;
-    };
-    let (Ok(start), Ok(end)) = (
-        u64::try_from(usize::from(start)),
-        u64::try_from(usize::from(end)),
-    ) else {
-        return false;
-    };
+fn overlaps_any((start, end): (u64, u64), ivs: &[(u64, u64)]) -> bool {
     let i = ivs.partition_point(|&(_, e)| e < start);
     ivs.get(i).is_some_and(|&(s0, _)| s0 < end)
 }
@@ -338,6 +348,7 @@ mod tests {
     use std::process::Command;
 
     use noodles_core::{Position, Region};
+    use noodles_sam::alignment::RecordBuf;
 
     use super::*;
 
@@ -386,12 +397,24 @@ mod tests {
                     ("50M", s[p0..p0 + 50].to_vec())
                 };
                 let r = String::from_utf8_lossy(&read).into_owned();
+                // Odd reads carry varied qualities and a tag, so every field round-trips.
+                let (q, tag) = if i % 2 == 1 {
+                    (quals(read.len(), i), "\tNM:i:1")
+                } else {
+                    ("*".to_owned(), "")
+                };
                 let _ = writeln!(
                     sam_txt,
-                    "{n}_{i}\t0\t{n}\t{}\t60\t{cigar}\t*\t0\t0\t{r}\t*",
+                    "{n}_{i}\t0\t{n}\t{}\t60\t{cigar}\t*\t0\t0\t{r}\t{q}{tag}",
                     p0 + 1
                 );
             }
+        }
+        // An unplaced tail after the placed records.
+        for i in 0..UNPLACED {
+            let r = String::from_utf8_lossy(&seqs[0][i * 50..i * 50 + 40]).into_owned();
+            let q = quals(40, i);
+            let _ = writeln!(sam_txt, "u_{i}\t4\t*\t0\t0\t*\t*\t0\t0\t{r}\t{q}");
         }
         std::fs::write(&fa, fa_txt).ok()?;
         std::fs::write(&sam, sam_txt).ok()?;
@@ -400,6 +423,55 @@ mod tests {
             && samtools(&["view", "-C", "-T", fa_s, "-o", cram_s, sam_s])
             && samtools(&["index", cram_s]))
         .then_some((cram, fa))
+    }
+
+    const UNPLACED: usize = 30;
+
+    /// `len` Phred+33 qualities varying with `i` and position.
+    fn quals(len: usize, i: usize) -> String {
+        (0..len)
+            .map(|j| char::from(b'#' + u8::try_from((i * 7 + j * 3) % 39).unwrap_or(0)))
+            .collect()
+    }
+
+    /// The pre-`ws-5z` path: an owned `RecordBuf`, re-encoded as `BAM` and parsed.
+    fn via_record_buf(header: &sam::Header, rec: &RecordBuf) -> Result<BamRecord, IoError> {
+        let mut w = noodles_bam::io::Writer::from(Vec::new());
+        w.write_alignment_record(header, rec)?;
+        bam_from_body(w.get_ref().get(4..).unwrap_or_default())
+    }
+
+    #[test]
+    fn direct_bam_encoding_matches_the_record_buf_path() -> TestResult {
+        let dir = std::env::temp_dir().join(format!("tralala_cram_direct_{}", std::process::id()));
+        let Some((cram, fa)) = write_two_contig_cram(&dir) else {
+            return Ok(()); // samtools unavailable
+        };
+        let mut rdr = CramIndexedReader::open(&cram, &fa)?;
+        let whole = u64::try_from(CONTIG_LEN)?;
+        let ours = rdr.fetch_intervals_by_id(1, &[(0, whole)])?;
+        let header = rdr.sam_header.clone();
+        let region = Region::new("c2", ..);
+        let theirs = rdr.inner.query(&header, &region)?.records();
+        let theirs: Vec<BamRecord> = theirs
+            .map(|r| via_record_buf(&header, &r?))
+            .collect::<Result<_, IoError>>()?;
+        assert!(ours.len() > 3_000);
+        assert_eq!(ours, theirs);
+        let mut unplaced = Vec::new();
+        let n = rdr.for_each_unplaced(|r| {
+            unplaced.push(r.clone());
+            Ok(())
+        })?;
+        let theirs: Vec<BamRecord> = rdr
+            .inner
+            .query_unmapped(&header)?
+            .map(|r| via_record_buf(&header, &r?))
+            .collect::<Result<_, IoError>>()?;
+        assert_eq!((n, unplaced.len()), (u64::try_from(UNPLACED)?, UNPLACED));
+        assert_eq!(unplaced, theirs);
+        let _ = std::fs::remove_dir_all(&dir);
+        Ok(())
     }
 
     fn to_position(one_based: u64) -> Option<Position> {
@@ -441,7 +513,7 @@ mod tests {
             };
             let region = Region::new("c1", lo..=hi);
             for rec in rdr.inner.query(&rdr.sam_header, &region)?.records() {
-                let r = decode_as_bam(&mut rdr.bam_buf, &rdr.sam_header, &rec?)?;
+                let r = via_record_buf(&rdr.sam_header, &rec?)?;
                 if !separate.contains(&r.qname) {
                     separate.push(r.qname);
                 }
