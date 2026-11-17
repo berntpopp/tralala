@@ -4,6 +4,7 @@ pub mod amplicon;
 mod background;
 mod branch_calib;
 pub mod calibrate;
+pub mod compound_split;
 mod edge_chance;
 mod flank_depth;
 pub mod flank_realign;
@@ -127,38 +128,12 @@ fn genotype_locus_internal(
     if profile.tech.is_long_read() {
         return genotype_long_locus(&job, &profile);
     }
-    if let Some(call) = genotype_split_tracts(inp, cfg, alloc, &job) {
+    let long_lit = cfg.short_model.split_literal_bp;
+    if let Some(call) = compound_split::genotype_split_tracts(inp, (cfg, alloc), &job, long_lit) {
         return call;
     }
-    genotype_short_locus(&job, &profile, alloc, pre)
-}
-
-/// Catalogue loci with a long interior literal are genotyped per tract (`split.rs`); the
-/// parent itself is not genotyped.
-fn genotype_split_tracts(
-    inp: LocusHarvestInput<'_>,
-    cfg: &GenotypeConfig,
-    alloc: &AllocatedIrrEvidence,
-    job: &LocusJob<'_>,
-) -> Option<LocusCall> {
-    let p = &cfg.short_model;
-    let (parts, literals) =
-        split::split_at_long_literals(inp.locus, inp.ref_ctx, p.split_literal_bp)?;
-    // ponytail: the pooled IRR allocation goes to the first tract only.
-    let none = AllocatedIrrEvidence::default();
-    let tracts: Vec<LocusCall> = parts
-        .iter()
-        .enumerate()
-        .map(|(k, p)| {
-            let sub = LocusHarvestInput {
-                locus: &p.locus,
-                ref_ctx: &p.ref_ctx,
-                reads: inp.reads,
-            };
-            genotype_locus_internal(sub, cfg, if k == 0 { alloc } else { &none }, None)
-        })
-        .collect();
-    split::merge_tract_calls(job, &tracts, &literals, p.unphased_gq)
+    let whole = genotype_short_locus(&job, &profile, alloc, pre);
+    compound_split::resize_compound(inp, (cfg, alloc), (&job, &profile), whole)
 }
 
 /// Genotypes a single `LocusSpec` with pre-allocated external `PairedIrr` counts and efficiency.

@@ -1,0 +1,176 @@
+//! Compound catalogue loci sized per counted segment (`"compound"` JSON section).
+//!
+//! `HD_HTT (CAG)n CAACAGCCGCCA (CCG)n` sized as one interval needs reads enclosing every
+//! segment: a 40 CAG + 10 CCG allele (162 bp) is past 150 bp reads and sat on partial and
+//! spanning evidence (sim R71 `28/50 -> 28/68`). When the whole call's longest allele may be
+//! longer than a read encloses, the locus is split at its short literals like a long-literal
+//! locus (`split.rs`): each segment fits a read with the literal as its flank, as
+//! `ExpansionHunter` sizes segments, and the segment calls are summed.
+
+use serde::{Deserialize, Serialize};
+
+use super::{AllocatedIrrEvidence, GenotypeConfig, LocusHarvestInput, SampleProfile, split};
+use crate::genotype::types::{CalledAllele, LocusCall, LocusJob};
+use crate::num::{f64_to_u32_clamped, usize_to_f64};
+
+/// The `"compound"` JSON section.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct CompoundSplitParams {
+    /// Shortest interior literal a compound locus is split at once its whole interval is past
+    /// what reads enclose (`12`, `HD_HTT`; `0` off). Literals of `split_literal_bp` always split.
+    /// Shorter flanks anchor poorly: `SCA17` (9 bp) and `RUNX2` (3 bp) split lost 10-12 units.
+    pub min_literal_bp: usize,
+}
+
+impl CompoundSplitParams {
+    /// The defaults.
+    pub const DEFAULT: Self = Self { min_literal_bp: 12 };
+}
+
+impl Default for CompoundSplitParams {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+/// Per-tract calls of a catalogue locus split at interior literals of at least
+/// `min_literal_bp`, with the literals; `None` when it does not split.
+fn tract_calls(
+    inp: LocusHarvestInput<'_>,
+    (cfg, alloc): (&GenotypeConfig, &AllocatedIrrEvidence),
+    min_literal_bp: usize,
+) -> Option<(Vec<LocusCall>, Vec<Vec<u8>>)> {
+    let (parts, literals) = split::split_at_long_literals(inp.locus, inp.ref_ctx, min_literal_bp)?;
+    // ponytail: the pooled IRR allocation goes to the first tract only.
+    let none = AllocatedIrrEvidence::default();
+    let tracts = parts
+        .iter()
+        .enumerate()
+        .map(|(k, p)| {
+            let sub = LocusHarvestInput {
+                locus: &p.locus,
+                ref_ctx: &p.ref_ctx,
+                reads: inp.reads,
+            };
+            super::genotype_locus_internal(sub, cfg, if k == 0 { alloc } else { &none }, None)
+        })
+        .collect();
+    Some((tracts, literals))
+}
+
+/// Catalogue loci with an interior literal of at least `min_literal_bp` genotyped per tract
+/// (`split.rs`); the parent itself is not genotyped.
+pub(super) fn genotype_split_tracts(
+    inp: LocusHarvestInput<'_>,
+    (cfg, alloc): (&GenotypeConfig, &AllocatedIrrEvidence),
+    job: &LocusJob<'_>,
+    min_literal_bp: usize,
+) -> Option<LocusCall> {
+    let (tracts, literals) = tract_calls(inp, (cfg, alloc), min_literal_bp)?;
+    split::merge_tract_calls(job, &tracts, &literals, cfg.short_model.unphased_gq)
+}
+
+/// Whether the longest of `alleles` at its upper `REPCI` plus an anchor on each side is longer
+/// than a read.
+fn past_enclosing(alleles: &[CalledAllele], motif_len: u32, read_len: f64, anchor: usize) -> bool {
+    let top = alleles
+        .iter()
+        .map(|a| {
+            let extra = a.ci_hi.saturating_sub(a.repcn).saturating_mul(motif_len);
+            a.allele_bp.saturating_add(extra)
+        })
+        .max()
+        .unwrap_or(0);
+    let room = f64_to_u32_clamped(read_len - 2.0 * usize_to_f64(anchor));
+    top > room
+}
+
+/// The whole-interval call `whole`, or the per-segment one when `whole` may be past what reads
+/// enclose, the locus splits at a short literal and every segment call fits a read. A segment
+/// past a read is better sized by the whole-interval spanning and `IRR` model (HTT 13/83 native
+/// split went 20/90 -> 20/128).
+pub(super) fn resize_compound(
+    inp: LocusHarvestInput<'_>,
+    (cfg, alloc): (&GenotypeConfig, &AllocatedIrrEvidence),
+    (job, profile): (&LocusJob<'_>, &SampleProfile),
+    whole: LocusCall,
+) -> LocusCall {
+    let p = &cfg.short_model;
+    let min_lit = p.compound.min_literal_bp;
+    let past = |c: &LocusCall, motif_len: u32| {
+        past_enclosing(
+            &c.alleles,
+            motif_len,
+            profile.mean_read_len,
+            p.enclosing_min_anchor_bp,
+        )
+    };
+    if min_lit == 0 || min_lit >= p.split_literal_bp || !past(&whole, inp.locus.primary_motif_len) {
+        return whole;
+    }
+    let Some((tracts, literals)) = tract_calls(inp, (cfg, alloc), min_lit) else {
+        return whole;
+    };
+    if tracts.iter().any(|t| {
+        past(
+            t,
+            t.motifs_ref
+                .first()
+                .map_or(0, |m| u32::try_from(m.len()).unwrap_or(0)),
+        )
+    }) {
+        return whole;
+    }
+    split::merge_tract_calls(job, &tracts, &literals, p.unphased_gq).unwrap_or(whole)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::past_enclosing;
+    use crate::genotype::types::CalledAllele;
+
+    fn call(alleles: &[(u32, u32, u32)]) -> Vec<CalledAllele> {
+        alleles
+            .iter()
+            .map(|&(repcn, ci_hi, allele_bp)| CalledAllele {
+                repcn,
+                ci_lo: repcn,
+                ci_hi,
+                allele_bp,
+                motif_counts: Vec::new(),
+                branch_id: "default".to_owned(),
+                alt_seq: None,
+                class_resolved: true,
+                purity: None,
+                somatic_sd: None,
+                cpg_meth: None,
+                spread: None,
+            })
+            .collect()
+    }
+
+    /// 150 bp reads, 5 bp anchors: room for 140 bp; the upper `REPCI` counts.
+    #[test]
+    fn past_enclosing_uses_the_upper_ci_of_the_longest_allele() {
+        assert!(!past_enclosing(
+            &call(&[(25, 25, 87), (46, 46, 140)]),
+            3,
+            150.0,
+            5
+        ));
+        assert!(past_enclosing(
+            &call(&[(25, 25, 87), (46, 47, 140)]),
+            3,
+            150.0,
+            5
+        ));
+        assert!(past_enclosing(
+            &call(&[(54, 54, 162), (25, 25, 87)]),
+            3,
+            150.0,
+            5
+        ));
+        assert!(!past_enclosing(&call(&[]), 3, 150.0, 5));
+    }
+}
