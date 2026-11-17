@@ -151,7 +151,7 @@ fn point_frag_rates(
         frag_rates.push(flanking_partial_point_rate(f, (c, len_bp), branch, profile) * k);
     }
     for a in &frags.anchored_irrs {
-        frag_rates.push(anchored_irr_point_rate(a, len_bp, branch, profile));
+        frag_rates.push(anchored_irr_point_rate(a, (c, len_bp), branch, profile));
     }
     frag_rates
 }

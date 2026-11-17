@@ -183,7 +183,7 @@ fn branch_rates(
         canonical_motif: cm.clone(),
     };
     lens.iter()
-        .map(|&l| anchored_irr_point_rate(&irr, l, branch, &prof))
+        .map(|&l| anchored_irr_point_rate(&irr, (l.div_euclid(3), l), branch, &prof))
         .collect()
 }
 
@@ -340,4 +340,18 @@ fn a_flank_insertion_is_rescued_up_to_the_indel_cap() {
         let (gap_free, gapped) = flank_indel_llrs((0, 16), 30, at_start);
         assert!(gapped < 0.0, "{at_start}: {gap_free} -> {gapped}");
     }
+}
+
+/// WS-6A: a mate opening with 3 bp of left flank then 148 bp of `CGG` fits a 147 bp allele but
+/// not a 144 bp one. At 144 bp it can still come from a +1-unit stutter template, so it keeps
+/// stutter-weighted placement mass there (it was ~1e-7 of the 147 bp rate); 147 bp still wins.
+#[test]
+fn an_in_repeat_mate_one_unit_long_is_placed_through_stutter() {
+    let w = random_window();
+    let seq = [&w[197..200], &b"CGG".repeat(50)[..148]].concat();
+    let cat = "chrX\t200\t260\tID=T;MOTIFS=CGG;STRUC=(CGG)n\n";
+    let r = branch_rates(cat, &w, &seq, (true, Some(true)), &[144, 147]);
+    let at = |i: usize| r.get(i).copied().unwrap_or(0.0);
+    assert!(at(0) > 1e-3 * at(1), "144 bp vs 147 bp: {r:?}");
+    assert!(at(1) > 3.0 * at(0), "147 bp must still win: {r:?}");
 }
