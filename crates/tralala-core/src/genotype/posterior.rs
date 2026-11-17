@@ -75,14 +75,16 @@ pub(crate) fn phred_gq(map_p: f64) -> u32 {
 }
 
 /// Posterior over sorted `ploidy`-tuples of the `m` states (`ploidy` >= 3 is triploid).
-/// `score` is the joint log-likelihood of a tuple of ascending state indices, `repcn` a
+/// `score` is `(map, ln_weight)` of a tuple of ascending state indices: the MAP tuple maximises
+/// `map`, the posterior mass is over `ln_weight` (they differ by a prior that spreads one
+/// hypothesis over several states, the short-read split prior; equal elsewhere), `repcn` a
 /// state's repeat count (states must be sorted by it within a branch), `branch` its branch. `top_k`: candidates kept
 /// per slot for the exhaustive triploid enumeration. `tol`: a MAP state's GQ size tolerance
 /// and state key ([`map_mass`]).
 pub(crate) fn solve_tuples(
     m: usize,
     (ploidy, top_k): (usize, usize),
-    score: impl Fn(&[usize]) -> f64,
+    score: impl Fn(&[usize]) -> (f64, f64),
     (repcn, branch, tol): (
         impl Fn(usize) -> u32,
         impl Fn(usize) -> usize,
@@ -99,19 +101,19 @@ pub(crate) fn solve_tuples(
 
 fn solve_haploid(
     m: usize,
-    score: &impl Fn(&[usize]) -> f64,
+    score: &impl Fn(&[usize]) -> (f64, f64),
     (repcn, branch, tol): (
         &impl Fn(usize) -> u32,
         &impl Fn(usize) -> usize,
         &impl Fn(usize) -> (u32, u32),
     ),
 ) -> Posterior {
-    let scores: Vec<f64> = (0..m).map(|i| score(&[i])).collect();
+    let (map_s, scores): (Vec<f64>, Vec<f64>) = (0..m).map(|i| score(&[i])).unzip();
     let lse = logsumexp(&scores);
     let mut best_i = 0_usize;
     let mut marg = BTreeMap::new();
     for (i, &s) in scores.iter().enumerate() {
-        if s > scores[best_i] {
+        if map_s[i] > map_s[best_i] {
             best_i = i;
         }
         *marg.entry(repcn(i)).or_insert(0.0) += (s - lse).exp();
@@ -150,7 +152,7 @@ fn better_pair(cand: (u32, f64), best: (u32, f64)) -> bool {
 
 fn solve_diploid(
     m: usize,
-    score: &impl Fn(&[usize]) -> f64,
+    score: &impl Fn(&[usize]) -> (f64, f64),
     (repcn, branch, tol): (
         &impl Fn(usize) -> u32,
         &impl Fn(usize) -> usize,
@@ -158,16 +160,16 @@ fn solve_diploid(
     ),
 ) -> Posterior {
     let mut pairs: Vec<(usize, usize, f64)> = Vec::with_capacity((m * (m + 1)) >> 1);
-    let mut best_idx = 0_usize;
+    let (mut best_idx, mut best_map) = (0_usize, f64::NEG_INFINITY);
     for i in 0..m {
         for j in i..m {
-            let s = score(&[i, j]);
+            let (map_s, s) = score(&[i, j]);
             let gap = |a: usize, b: usize| repcn(b).abs_diff(repcn(a));
-            let is_better = pairs
-                .get(best_idx)
-                .is_none_or(|&(bi, bj, bs)| better_pair((gap(i, j), s), (gap(bi, bj), bs)));
+            let is_better = pairs.get(best_idx).is_none_or(|&(bi, bj, _)| {
+                better_pair((gap(i, j), map_s), (gap(bi, bj), best_map))
+            });
             if is_better {
-                best_idx = pairs.len();
+                (best_idx, best_map) = (pairs.len(), map_s);
             }
             pairs.push((i, j, s));
         }
@@ -217,7 +219,7 @@ fn solve_diploid(
 fn solve_triploid(
     m: usize,
     top_k: usize,
-    score: &impl Fn(&[usize]) -> f64,
+    score: &impl Fn(&[usize]) -> (f64, f64),
     (repcn, branch, tol): (
         &impl Fn(usize) -> u32,
         &impl Fn(usize) -> usize,
@@ -236,13 +238,13 @@ fn solve_triploid(
     ranked.truncate(top_k);
     ranked.sort_unstable();
     let mut triples: Vec<([usize; 3], f64)> = Vec::new();
-    let mut best_t = 0_usize;
+    let (mut best_t, mut best_map) = (0_usize, f64::NEG_INFINITY);
     for (ai, &i) in ranked.iter().enumerate() {
         for (aj, &j) in ranked.iter().enumerate().skip(ai) {
             for &k in ranked.iter().skip(aj) {
-                let s = score(&[i, j, k]);
-                if triples.get(best_t).is_none_or(|t| s > t.1) {
-                    best_t = triples.len();
+                let (map_s, s) = score(&[i, j, k]);
+                if triples.is_empty() || map_s > best_map {
+                    (best_t, best_map) = (triples.len(), map_s);
                 }
                 triples.push(([i, j, k], s));
             }

@@ -8,6 +8,7 @@ fn point(repcn: u32, big_lambda: f64, frag_rates: Vec<f64>) -> GridPoint {
         len_bp: 3 * repcn,
         branch_idx: 0,
         ln_prior: 0.0,
+        n_splits: 1,
         big_lambda,
         frag_rates,
         motif_mu_irr: Vec::new(),

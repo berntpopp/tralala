@@ -8,6 +8,7 @@ fn point(repcn: u32, branch_idx: usize) -> GridPoint {
         len_bp: 3 * repcn,
         branch_idx,
         ln_prior: 0.0,
+        n_splits: 1,
         big_lambda: 3.0,
         frag_rates: vec![0.1; 3],
         motif_mu_irr: Vec::new(),
@@ -503,5 +504,68 @@ fn partial_tail(overhang_bp: u32, far: Vec<f64>) -> crate::genotype::fragment::F
         from_seg0: true,
         far_llrs: far,
         closes_count: false,
+    }
+}
+
+/// WS-3S: a 2-segment branch whose reads do not separate the splits gives each total as many
+/// equal-likelihood states as its segment vectors (here 1, 2, 3, 4, 3, 2, 1, a two-cluster
+/// convolution). The split prior is normalised within each total, so the order marginals, the
+/// HPD CIs, GQ and class mass match the 1-D branch with one state per total.
+#[test]
+fn split_prior_is_normalised_within_each_total() {
+    // Asymmetric about the peak: no HPD ties for float noise to break.
+    let rate = |c: u32| 0.1 * (-(f64::from(c) - 12.3).powi(2) / 4.0).exp();
+    let one_d = |c: u32| GridPoint {
+        frag_rates: vec![rate(c); 3],
+        ..point(c, 0)
+    };
+    let table = |points| ModelTables {
+        points,
+        frd_rates: vec![1e-9; 3],
+        pirr_counts: Vec::new(),
+        n_local: 3,
+        params: ShortModelParams::default(),
+        read_len: 150.0,
+    };
+    let flat = table((10_u32..=16).map(one_d).collect());
+    let mut seg_points = Vec::new();
+    for c in 10_u32..=16 {
+        for a in 0..4_u32.min(c - 9).min(17 - c) {
+            let segments = Some(vec![5 + a, c - 5 - a]);
+            seg_points.push(GridPoint {
+                segments,
+                ..one_d(c)
+            });
+        }
+    }
+    super::count_splits(&mut seg_points);
+    let seg = table(seg_points);
+    for ploidy in 1..=2 {
+        let (a, b) = (
+            solve_by_ploidy(ploidy, &flat, &[]),
+            solve_by_ploidy(ploidy, &seg, &[]),
+        );
+        let map =
+            |t: &ModelTables, m: &[usize]| m.iter().map(|&i| t.points[i].repcn).collect::<Vec<_>>();
+        assert_eq!(
+            map(&flat, &a.map_indices),
+            map(&seg, &b.map_indices),
+            "ploidy {ploidy}"
+        );
+        assert_eq!((a.gq, a.gq_exact), (b.gq, b.gq_exact), "ploidy {ploidy}");
+        for (ma, mb) in a.order_marginals.iter().zip(&b.order_marginals) {
+            assert_eq!(ma.keys().collect::<Vec<_>>(), mb.keys().collect::<Vec<_>>());
+            for (x, y) in ma.values().zip(mb.values()) {
+                assert!((x - y).abs() < 1e-9, "ploidy {ploidy}: {ma:?} vs {mb:?}");
+            }
+            let map_c = map(&flat, &a.map_indices)[0];
+            assert_eq!(
+                super::hpd_95_interval(ma, map_c),
+                super::hpd_95_interval(mb, map_c)
+            );
+        }
+        for (x, y) in a.class_mass.iter().zip(&b.class_mass) {
+            assert!((x - y).abs() < 1e-9, "ploidy {ploidy}");
+        }
     }
 }

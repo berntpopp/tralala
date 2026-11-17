@@ -43,6 +43,8 @@ struct GridPoint {
     len_bp: u32,
     branch_idx: usize,
     ln_prior: f64,
+    /// Segment vectors sharing this state's branch and total (`1` on a 1-D grid).
+    n_splits: u32,
     big_lambda: f64,
     frag_rates: Vec<f64>,
     motif_mu_irr: Vec<f64>,
@@ -183,6 +185,7 @@ fn build_single_grid_point(
         len_bp,
         branch_idx: b_i,
         ln_prior: branch.ln_prior,
+        n_splits: 1,
         big_lambda: integrated_local_rate(len_bp, branch.unit_bp, profile),
         frag_rates,
         motif_mu_irr,
@@ -255,6 +258,7 @@ fn build_model_tables(
             ));
         }
     }
+    count_splits(&mut points);
     points.sort_by_key(|p| (p.repcn, p.len_bp, p.branch_idx));
     ModelTables {
         points,
@@ -264,6 +268,36 @@ fn build_model_tables(
         params: profile.short_model,
         read_len: profile.mean_read_len,
     }
+}
+
+fn count_splits(points: &mut [GridPoint]) {
+    let mut k: BTreeMap<(usize, u32), u32> = BTreeMap::new();
+    for pt in points.iter().filter(|pt| pt.segments.is_some()) {
+        *k.entry((pt.branch_idx, pt.repcn)).or_insert(0) += 1;
+    }
+    for pt in points.iter_mut().filter(|pt| pt.segments.is_some()) {
+        pt.n_splits = k.get(&(pt.branch_idx, pt.repcn)).copied().unwrap_or(1);
+    }
+}
+
+/// Log prior of a tuple's segment vectors given its branch totals: uniform over the multisets of
+/// vectors (`C(k + m - 1, m)` for `m` slots sharing a total of `k = n_splits` vectors). The
+/// branch prior is over totals, so a total with more vectors (`candidate_states` is a cartesian
+/// product) gains no mass when the reads do not separate its splits: order marginals, CIs, GQ
+/// and class mass then match a 1-D branch. Unweighted by `branch_prior_weight`: it sums to one.
+fn ln_split_prior(indices: &[usize], tbl: &ModelTables) -> f64 {
+    let key = |i: usize| (tbl.points[i].branch_idx, tbl.points[i].repcn);
+    let mut ln = 0.0;
+    for (a, &i) in indices.iter().enumerate() {
+        let k = u32_to_f64(tbl.points[i].n_splits);
+        if k > 1.0 && !indices[..a].iter().any(|&j| key(j) == key(i)) {
+            let m = indices.iter().filter(|&&j| key(j) == key(i)).count();
+            ln -= (1..=m)
+                .map(|t| ((k - 1.0) / usize_to_f64(t)).ln_1p())
+                .sum::<f64>();
+        }
+    }
+    ln
 }
 
 fn score_genotype_tuple(indices: &[usize], tbl: &ModelTables) -> f64 {
@@ -307,7 +341,10 @@ fn solve_by_ploidy(ploidy: usize, tbl: &ModelTables, groups: &[usize]) -> Poster
     solve_tuples(
         tbl.points.len(),
         (ploidy, tbl.params.triploid_top_k),
-        |idx| score_genotype_tuple(idx, tbl),
+        |idx| {
+            let s = score_genotype_tuple(idx, tbl);
+            (s, s + ln_split_prior(idx, tbl))
+        },
         (
             |i| tbl.points[i].repcn,
             |i| {
