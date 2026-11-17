@@ -479,6 +479,16 @@ impl SampleProfile {
         (u32_to_f64(len_bp) * self.cdf[k] - self.first_moment[k]).max(0.0)
     }
 
+    /// Start positions of the pure in-repeat pairs of a `len_bp` allele: fragments inside it
+    /// widened by `min_rescue_anchor_bp - 1` bp each side, the flank a pure mate may read before
+    /// a rescue anchor places it.
+    #[must_use]
+    pub fn pure_pair_positions(&self, len_bp: u32) -> f64 {
+        let pad = self.short_model.min_rescue_anchor_bp.saturating_sub(1);
+        let pad = u32::try_from(pad).unwrap_or(0);
+        self.expected_excess_span(len_bp.saturating_add(pad.saturating_mul(2)))
+    }
+
     /// Computes `sum_{x = min_span ..= max_insert} (x - min_span + 1) * f_F(x)` in `O(1)`.
     #[inline]
     #[must_use]
