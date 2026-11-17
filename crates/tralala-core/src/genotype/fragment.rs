@@ -98,6 +98,8 @@ pub(crate) struct ClassifiedFragments {
     pub(crate) local_paired_irrs: BTreeMap<Vec<u8>, BTreeSet<Vec<u8>>>,
     /// A satellite-embedded locus (`satellite.rs`): no pool claim.
     pub(crate) satellite_locus: bool,
+    /// ... whose flank is too pure for any `IRR` to count (`irr_purity_bar_max`).
+    pub(crate) satellite_irr_blind: bool,
 }
 
 impl ClassifiedFragments {
