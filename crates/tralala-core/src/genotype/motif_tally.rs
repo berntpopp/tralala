@@ -47,8 +47,8 @@ pub(crate) fn apply_partial_tallies(
         });
         let maj = unit_majorities(parts, (a.repcn, floor.unwrap_or(0)));
         if let Some(mut mc) = tally(&maj, slots) {
-            // Tails carry counted units only; an uncounted run takes its closing reads' mode.
-            match uncounted_repeat_modes(locus, (b_idx, frags), p) {
+            // Tails carry counted units only; an uncounted run takes its own tails' mode.
+            match uncounted_repeat_modes(locus, (b_idx, frags, floor.unwrap_or(0)), p) {
                 Some(modes) => modes.into_iter().for_each(|(m, c)| mc[m] = c),
                 None => mc.clear(),
             }
@@ -259,5 +259,64 @@ mod tests {
         assert!(fits_segment_order(&[1, 1], &[0, 1]));
         assert!(!fits_segment_order(&[0, 1, 0], &[0, 1]));
         assert!(!fits_segment_order(&[0, 1, 0], &[0]));
+    }
+
+    /// A pack allele called on one class takes its `MC` from tails decoded on another class
+    /// that shares its counted motif (`FMR1` `hprc_10A9` tails for a `default` allele).
+    #[test]
+    fn tails_of_another_class_lend_their_units() -> Result<(), String> {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../packs/FXS_FMR1/pack.json"
+        );
+        let json = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+        let locus = crate::catalog::load_pack_json(&json, "hg38").map_err(|e| e.to_string())?;
+        let slot = |m: &[u8]| locus.motifs_ref_oriented.iter().position(|x| x == m);
+        let (c, g) = (slot(b"CGG").ok_or("CGG")?, slot(b"AGG").ok_or("AGG")?);
+        let (c16, g16) = (
+            u16::try_from(c).map_err(|e| e.to_string())?,
+            u16::try_from(g).map_err(|e| e.to_string())?,
+        );
+        let has = |id: &str| locus.branches.iter().any(|b| b.id == id);
+        let ids: Vec<&str> = locus.branches.iter().map(|b| b.id.as_str()).collect();
+        assert!(has("default") && has("hprc_10A9"), "{ids:?}");
+        // 30 units: 9 CGG, AGG, 9 CGG, AGG, 10 CGG.
+        let chain: Vec<u16> = [
+            vec![c16; 9],
+            vec![g16],
+            vec![c16; 9],
+            vec![g16],
+            vec![c16; 10],
+        ]
+        .concat();
+        let mut tails = vec![
+            tail(&[&chain[..20], &[c16]].concat(), true),
+            tail(&[&[c16], &chain[10..]].concat(), false),
+        ];
+        for t in &mut tails {
+            t.branch_id = "hprc_10A9".to_owned();
+        }
+        let frags = ClassifiedFragments {
+            flanking_partials: tails,
+            ..ClassifiedFragments::default()
+        };
+        let mut alleles = vec![CalledAllele {
+            repcn: 30,
+            ci_lo: 30,
+            ci_hi: 30,
+            allele_bp: 90,
+            motif_counts: vec![0; locus.motifs_ref_oriented.len()],
+            branch_id: "default".to_owned(),
+            alt_seq: None,
+            class_resolved: false,
+            purity: None,
+            somatic_sd: None,
+            cpg_meth: None,
+            spread: None,
+        }];
+        apply_partial_tallies(&mut alleles, &locus, &frags, &ShortModelParams::default());
+        let mc = &alleles[0].motif_counts;
+        assert_eq!((mc.get(c), mc.get(g)), (Some(&28), Some(&2)), "{mc:?}");
+        Ok(())
     }
 }
