@@ -405,7 +405,7 @@ pub struct ShortModelParams {
     pub sex: crate::catalog::SexInferenceParams,
     /// Sink-sweep knobs (the `"sink_gate"` JSON section).
     pub sink_gate: super::sink_gate::SinkGateParams,
-    /// `LowGQ` floor and het-vs-mosaic `GQ` cap (the `"pass_gq"` JSON section).
+    /// Per-read-type `LowGQ` floor (the `"pass_gq"` JSON section).
     pub pass_gq: super::pass_gq::PassGqParams,
 }
 
