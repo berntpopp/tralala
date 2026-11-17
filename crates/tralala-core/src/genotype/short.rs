@@ -225,9 +225,10 @@ fn branch_states(
         let states = v.iter().map(|(c, s, len)| (*c, Some(s.clone()), *len));
         return (states.collect(), false);
     }
+    let (joint, phantom) = joint_states(branch, frags, p);
     let one_d = |&c: &u32| branch.len_bp(c).map(|len| (c, None, len));
-    let mut states: Vec<_> = totals.iter().filter_map(one_d).collect();
-    let joint = joint_states(branch, frags, p);
+    let real = |c: &&u32| !phantom.contains(c);
+    let mut states: Vec<_> = totals.iter().filter(real).filter_map(one_d).collect();
     for &(c, len) in &joint {
         if !states.iter().any(|s| s.0 == c && s.2 == len) {
             states.push((c, None, len));
