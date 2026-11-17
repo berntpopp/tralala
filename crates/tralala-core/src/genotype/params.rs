@@ -146,9 +146,10 @@ pub struct ShortModelParams {
     pub segment_cover_frac: f64,
     /// Enclosing-read purity that informs an uncounted segment's modal length (`0.80`).
     pub uncounted_min_purity: f64,
-    /// Purity of the in-repeat mate of an anchored `IRR` (`0.80`). Locus classification only: the
-    /// BAM harvest pool and capture estimate keep their own fixed thresholds (`tralala-io`).
+    /// Purity of the in-repeat mate of an anchored `IRR` (`0.80`; locus classification only).
     pub anchored_irr_min_purity: f64,
+    /// Purity from which such a mate's unit phase restricts its placements (`0.90`, WS-6C).
+    pub irr_phase_min_purity: f64,
     /// Purity of an unpaired read counted as `IRR` (`0.88`).
     pub single_irr_min_purity: f64,
     /// Purity of both mates of a pure paired `IRR` (`0.85`). Locus classification only, as above.
@@ -169,9 +170,8 @@ pub struct ShortModelParams {
     /// flank deletions (>= 17 bp on the long-read gate sets).
     pub flank_reprobe_min_flank_bp: usize,
     /// A single spanning long read calls an expanded allele (`FILTER=LowSupport`,
-    /// `SINGLE_READ_ALLELE`) when it is at least this many times the other allele (`2.0`) and at
-    /// least `single_read_allele_min_bp` long, always; at a locus with clinical bands it must also
-    /// be `pathogenic` by them.
+    /// `SINGLE_READ_ALLELE`) when it is at least this many times the other allele (`2.0`) and
+    /// `single_read_allele_min_bp` long; at a locus with clinical bands, also `pathogenic` by them.
     pub single_read_allele_min_ratio: f64,
     /// Length floor of that read in bp (`300`: past the normal range of the known STR loci; at
     /// least 30, below which spanning slices skip the repeat-like check).
@@ -437,7 +437,7 @@ impl ShortModelParams {
     }
 
     /// Fields that are probabilities or purities, by name.
-    fn probabilities(&self) -> [(&'static str, f64); 41] {
+    fn probabilities(&self) -> [(&'static str, f64); 42] {
         [
             ("boundary_probe_max_err", self.boundary_probe_max_err),
             (
@@ -477,6 +477,7 @@ impl ShortModelParams {
             ("segment_cover_frac", self.segment_cover_frac),
             ("uncounted_min_purity", self.uncounted_min_purity),
             ("anchored_irr_min_purity", self.anchored_irr_min_purity),
+            ("irr_phase_min_purity", self.irr_phase_min_purity),
             ("single_irr_min_purity", self.single_irr_min_purity),
             ("pair_irr_min_purity", self.pair_irr_min_purity),
             ("pair_irr_min_purity_kmers", self.pair_irr_min_purity_kmers),
