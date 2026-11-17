@@ -98,6 +98,16 @@ impl CramIndexedReader {
         ref_id: usize,
         intervals: &[(u64, u64)],
     ) -> Result<Vec<BamRecord>, IoError> {
+        self.fetch_intervals_map(ref_id, intervals, &BamRecord::clone)
+    }
+
+    /// [`Self::fetch_intervals_by_id`], keeping `map` of each record instead of the record.
+    pub fn fetch_intervals_map<T: Send>(
+        &mut self,
+        ref_id: usize,
+        intervals: &[(u64, u64)],
+        map: &(impl Fn(&BamRecord) -> T + Sync),
+    ) -> Result<Vec<T>, IoError> {
         let name = self
             .header
             .contigs()
@@ -109,7 +119,7 @@ impl CramIndexedReader {
             self.inner.reference_sequence_repository().clear();
         }
         let mut seen = FxHashSet::default();
-        let mut out = Vec::new();
+        let mut out = crate::bam::MapBatch::new(map);
         let exact = crate::harvest::coalesce_genomic_intervals(intervals, 0);
         let groups = exact.chunk_by(|a, b| b.0 <= a.1.saturating_add(CRAM_QUERY_GAP_BP));
         // One `CRAI` query per group stands in for the `BAM` path's index chunks.
@@ -135,10 +145,11 @@ impl CramIndexedReader {
                 }
                 let bam = decode_as_bam(bam_buf, sam_header, &rec)?;
                 if seen.insert(bam.virtual_offset) {
-                    out.push(bam);
+                    out.push(&bam);
                 }
             }
         }
+        let out = out.finish();
         crate::io_stats::add_records(None, out.len());
         Ok(out)
     }
