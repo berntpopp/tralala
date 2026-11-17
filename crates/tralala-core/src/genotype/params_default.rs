@@ -100,7 +100,7 @@ impl Default for ShortModelParams {
             enclosing_min_anchor_bp: 5,
             enclosing_max_anchor_bp: 30,
             background_margin_bp: 200,
-            max_short_templates: 2_000,
+            max_short_templates: 20_000,
             max_rescue_windows_per_locus: 2_000,
             sink_fetch_window_bp: 500_000,
             io_merge_gap_bytes: 256 << 10,

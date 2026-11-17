@@ -242,7 +242,8 @@ pub struct ShortModelParams {
     pub enclosing_max_anchor_bp: usize,
     /// Margin in bp beyond a pair's padded span that makes it distant background (`200`).
     pub background_margin_bp: i64,
-    /// Read-name groups kept per locus before deterministic striding (`2000`).
+    /// Read-name groups kept per locus before deterministic striding (`20000`, ~1300x WGS: below
+    /// it all evidence is used, so `GQ` grows with depth; thinning keeps only the subsample's).
     pub max_short_templates: usize,
     /// Mate-rescue fetch windows per locus past which reads below MAPQ 10 add none (`2000`, in
     /// BAM order): bounds the scattered fetches of a paralogous or ultra-deep locus.

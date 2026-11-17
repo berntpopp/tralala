@@ -182,3 +182,31 @@ fn low_capture_true_expansion_is_not_pool_only() -> TestResult {
         keep_irr: 0.3,
     })
 }
+
+/// Anchored evidence per call: enclosing, spanning, partial and anchored `IRR` fragments.
+fn anchored(call: &LocusCall) -> u32 {
+    let c = &call.read_counts;
+    c.enclosing + c.spanning_pairs + c.flanking_partial + c.anchored_irr
+}
+
+/// WS-3W: a 1000x WGS locus (~10 000 templates here) is not thinned to the 200x template count,
+/// so evidence, and with it `GQ`, keeps growing with depth.
+#[test]
+fn evidence_grows_from_200x_to_1000x() -> TestResult {
+    let at = |depth| {
+        call_cgg_30_300(&Sim {
+            depth,
+            insert: (380, 460),
+            keep_irr: 1.0,
+        })
+    };
+    let (lo, hi) = (at(200)?, at(1_000)?);
+    assert!(
+        anchored(&hi) >= 4 * anchored(&lo),
+        "1000x {:?} vs 200x {:?}",
+        hi.read_counts,
+        lo.read_counts
+    );
+    assert!(hi.gq >= lo.gq, "GQ 1000x {} < 200x {}", hi.gq, lo.gq);
+    Ok(())
+}
