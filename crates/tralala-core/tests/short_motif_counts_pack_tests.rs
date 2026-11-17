@@ -280,3 +280,128 @@ fn dm2_unenclosed_alleles_keep_their_own_runs() -> TestResult {
     }
     Ok(())
 }
+
+/// `CCD_RUNX2` reference allele `(CAA/CAG)23 GAG (GCN)17`, the last CAG and first GCG runs
+/// resized to `gln` polyQ and `ala` polyA units (`gln >= 17`, `ala >= 13`).
+fn runx2(gln: usize, ala: usize) -> Vec<u8> {
+    let q = [
+        b"CAA".as_slice(),
+        &b"CAG".repeat(3),
+        b"CAA",
+        &b"CAG".repeat(4),
+        b"CAA",
+    ]
+    .concat();
+    let q = [
+        q,
+        b"CAG".repeat(6),
+        b"CAA".to_vec(),
+        b"CAG".repeat(gln - 17),
+    ]
+    .concat();
+    let a = [
+        b"GCG".repeat(ala - 13),
+        b"GCT".to_vec(),
+        b"GCG".repeat(5),
+        b"GCT".to_vec(),
+    ]
+    .concat();
+    [
+        q,
+        b"GAG".to_vec(),
+        a,
+        b"GCG".repeat(3),
+        b"GCAGCTGCA".to_vec(),
+    ]
+    .concat()
+}
+
+/// `DBQD2_XYLT1` `(GCC)internal spacer (GCC)8 GCT (GCC)(body - 9) tail` (`body >= 9`).
+fn xylt1(internal: usize, body: usize) -> Vec<u8> {
+    let spacer = b"TCGGCTCGCCGCTGCTCCTCCTCC".to_vec();
+    let tail = b"TCCACCGCCGCGGCGCGGAGTTTTCAGACGGGCAGGGACCCGGACGTCACCAGGAGGAGGAGAAGGCGGGAGGCGGGAGCGGGGAGGCCGCGGAGGGGGGCGCCGGGCGCGCGCTCGGGGACGGGGCGCGCAGGGAGGGGCGGGCGCCTGGCCCGCGCGGCGC".to_vec();
+    let b = [b"GCC".repeat(8), b"GCT".to_vec(), b"GCC".repeat(body - 9)].concat();
+    [b"GCC".repeat(internal), spacer, b, tail].concat()
+}
+
+/// `REPCN`s, sorted, of `name` with alleles `hap(a) / hap(b)` for seeds 1-3.
+fn pack_repcns(
+    name: &str,
+    hap: fn(usize, usize) -> Vec<u8>,
+    (a, b): ((usize, usize), (usize, usize)),
+) -> Result<Vec<Vec<u32>>, Box<dyn Error>> {
+    let locus = pack(name)?;
+    Ok((1..=3)
+        .map(|seed| {
+            let got = call(locus.clone(), &[hap(a.0, a.1), hap(b.0, b.1)], seed);
+            got.into_iter().map(|t| t.0).collect()
+        })
+        .collect())
+}
+
+/// `CCD_RUNX2` counts the polyA only; the uncounted polyQ (fixed 23 in the pack) is each
+/// allele's own: exact with the same polyQ (control) and with 17/23/30 on either allele,
+/// including a 40-unit polyA allele (192 bp, beyond the 150 bp reads).
+#[test]
+fn runx2_alleles_with_different_polyq_count_polya_exactly() -> TestResult {
+    for (a, b) in [
+        ((23, 17), (23, 27)),
+        ((23, 17), (23, 40)),
+        ((23, 17), (30, 27)),
+        ((30, 17), (23, 27)),
+        ((23, 17), (30, 40)),
+        ((30, 17), (23, 40)),
+        ((23, 17), (17, 40)),
+        ((17, 17), (23, 40)),
+    ] {
+        for got in pack_repcns("CCD_RUNX2", runx2, (a, b))? {
+            assert_eq!(got, vec![17, u32::try_from(b.1)?], "{a:?}/{b:?}");
+        }
+    }
+    Ok(())
+}
+
+/// `DBQD2_XYLT1` alleles (307 bp at the reference) are never enclosed. Same `internal` run
+/// (control): 16/25 is exact on the long allele, the short within 1 (17 on one seed).
+#[test]
+fn xylt1_same_internal_run_control() -> TestResult {
+    for got in pack_repcns("DBQD2_XYLT1", xylt1, ((7, 16), (7, 25)))? {
+        assert!(
+            got.len() == 2 && got[0].abs_diff(16) <= 1 && got[1] == 25,
+            "{got:?}"
+        );
+    }
+    Ok(())
+}
+
+/// `DBQD2_XYLT1` counts the body only; an `internal` run of 12 (pack: fixed 7) on either
+/// allele leaves both counts exact.
+#[test]
+fn xylt1_alleles_with_different_internal_runs_count_body_exactly() -> TestResult {
+    for (a, b) in [
+        ((7, 16), (12, 20)),
+        ((12, 16), (7, 20)),
+        ((12, 16), (7, 25)),
+    ] {
+        for got in pack_repcns("DBQD2_XYLT1", xylt1, (a, b))? {
+            assert_eq!(got, vec![16, u32::try_from(b.1)?], "{a:?}/{b:?}");
+        }
+    }
+    Ok(())
+}
+
+/// ponytail: KNOWN FAIL, left ignored (WS-3Y). The long allele with the LONGER internal run is
+/// undercounted, more so the larger the difference: (7,16)/(12,25) calls 23-24 and
+/// (7,16)/(17,25) 21-23, while the control (7,16)/(7,25) is 25 and (12,16)/(7,25) is exact.
+/// The latent states cover it ((c, u) for every c, u in {7, 12}), so the posterior itself
+/// prefers the shorter count: not a state-coverage gap. Needs a WS-3V follow-up diagnosis.
+#[test]
+#[ignore = "WS-3V follow-up: long allele with the longer uncounted internal run is undercounted"]
+fn xylt1_long_allele_with_longer_internal_run_is_exact() -> TestResult {
+    for (a, b) in [((7, 16), (12, 25)), ((7, 16), (17, 25))] {
+        for got in pack_repcns("DBQD2_XYLT1", xylt1, (a, b))? {
+            assert_eq!(got, vec![16, 25], "{a:?}/{b:?}");
+        }
+    }
+    Ok(())
+}
