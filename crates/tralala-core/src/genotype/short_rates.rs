@@ -319,6 +319,17 @@ pub(super) fn integrated_local_rate(len_bp: u32, unit_bp: u32, profile: &SampleP
     } else {
         0.0
     };
+    profile.rho * (cross_both + lambda_part) + anchored_irr_local_rate(len_bp, profile)
+}
+
+/// The anchored-`IRR` share of [`integrated_local_rate`] (the part `gc_ratio` scales).
+pub(super) fn anchored_irr_local_rate(len_bp: u32, profile: &SampleProfile) -> f64 {
+    let p = &profile.short_model;
+    let r_bp = f64_to_u32_clamped(profile.mean_read_len).max(p.min_model_read_len_bp) as usize;
+    if !profile.is_paired_end {
+        return 0.0;
+    }
+    let cross_both = profile.expected_spanning_positions(len_bp as usize + 2 * p.min_anchor_bp);
     // The inner mate has no anchor once it reaches past read - anchor into the repeat: IRR
     // depths start where partial depths end, so the rate is continuous at the read length.
     let all_x = profile.expected_spanning_positions(r_bp + 1);
@@ -326,7 +337,7 @@ pub(super) fn integrated_local_rate(len_bp: u32, unit_bp: u32, profile: &SampleP
     // make a longer hidden allele cheaper (#21.2).
     let gc = profile.gc_ratio.max(p.airr_min_gc_ratio);
     let lambda_airr = 2.0 * gc * (all_x - cross_both).max(0.0);
-    profile.rho * (cross_both + lambda_part + lambda_airr * profile.dup_scale)
+    profile.rho * lambda_airr * profile.dup_scale
 }
 
 /// Computes normalized stutter probabilities for `delta in -3..=3` at repeat count `c` (`Opus C1`).

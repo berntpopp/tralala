@@ -265,7 +265,11 @@ struct FormattedAlleleStrings {
     ci_str: String,
 }
 
-fn format_allele_strings(alleles: &[CalledAllele]) -> FormattedAlleleStrings {
+/// `lower_bound_bp`: alleles longer than it print an open `REPCI` upper end (`lo-.`).
+fn format_allele_strings(
+    alleles: &[CalledAllele],
+    lower_bound_bp: Option<u32>,
+) -> FormattedAlleleStrings {
     let al_bp = alleles
         .iter()
         .map(|a| a.allele_bp.to_string())
@@ -293,7 +297,14 @@ fn format_allele_strings(alleles: &[CalledAllele]) -> FormattedAlleleStrings {
         .join("/");
     let ci_str = alleles
         .iter()
-        .map(|a| format!("{}-{}", a.ci_lo.min(a.repcn), a.ci_hi.max(a.repcn)))
+        .map(|a| {
+            let lo = a.ci_lo.min(a.repcn);
+            if lower_bound_bp.is_some_and(|bp| a.allele_bp > bp) {
+                format!("{lo}-.")
+            } else {
+                format!("{lo}-{}", a.ci_hi.max(a.repcn))
+            }
+        })
         .collect::<Vec<_>>()
         .join("/");
     FormattedAlleleStrings {
@@ -317,7 +328,7 @@ fn format_spread(alleles: &[CalledAllele], proj: fn(&UnitSpread) -> String) -> S
 }
 
 fn build_sample_field(call: &LocusCall, alleles: &[CalledAllele], gt: &str) -> String {
-    let fmt = format_allele_strings(alleles);
+    let fmt = format_allele_strings(alleles, call.lower_bound_bp);
     let gq = call.gq.min(99);
     let ap = format_optional_floats(alleles, 3, |a| a.purity);
     let som_sd = format_optional_floats(alleles, 2, |a| a.somatic_sd);
@@ -451,6 +462,8 @@ struct JsonLocusView<'a> {
     sum_repcn_ci: Option<(u32, u32, u32)>,
     both_alleles_ge: Option<u32>,
     capture_lower_bound: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    lower_bound_bp: Option<u32>,
     alleles: Vec<JsonAlleleView<'a>>,
     frameshift: &'a Option<FrameshiftCall>,
     repeat_mut: &'a RepeatMutReport,
@@ -524,6 +537,7 @@ pub fn write_json_report_with_sinks<W: Write>(
             sum_repcn_ci: c.sum_repcn_ci,
             both_alleles_ge: c.both_alleles_ge,
             capture_lower_bound: c.capture_lower_bound,
+            lower_bound_bp: c.lower_bound_bp,
             alleles,
             frameshift: &c.frameshift,
             repeat_mut: &c.repeat_mut,
@@ -647,7 +661,7 @@ fn format_tsv_alleles(call: &LocusCall, alleles: &[CalledAllele]) -> TsvAlleleCo
         );
     }
     let (alt, gt) = build_alleles_and_gt(call, alleles);
-    let fmt = format_allele_strings(alleles);
+    let fmt = format_allele_strings(alleles, call.lower_bound_bp);
     let classes = alleles
         .iter()
         .map(|a| sanitize_vcf_token(&a.branch_id))

@@ -17,6 +17,7 @@ pub(crate) const VCF_MUT_META: &[&str] = &[
     "##FILTER=<ID=NoReads,Description=\"No informative reads at the locus\">",
     "##FILTER=<ID=SumRidge,Description=\"Supra-fragment biallelic expansion ridge\">",
     "##FILTER=<ID=MosaicSwitch,Description=\"GT is a majority homozygote replacing a het whose longer allele fits as a minority share (MOSAIC_REPCN); allelic bias can mimic it\">",
+    "##FILTER=<ID=LowerBound,Description=\"An allele longer than the reads is a lower bound (REPCI upper end '.'): the motif GC lies outside the flank GC the sample was fitted on, and too few pure in-repeat pairs show it keeps such reads\">",
     "##FILTER=<ID=WideCI,Description=\"An allele 95% CI spans >= 6 repeat units (imprecise length)\">",
     "##FILTER=<ID=AlleleDropout,Description=\"Suspected long-allele dropout in heterozygous amplicon\">",
     "##FILTER=<ID=StrandBias,Description=\"Mutant support confined to a single sequencing strand\">",
@@ -68,6 +69,9 @@ pub(crate) fn build_tr_filter(call: &LocusCall) -> String {
     }
     if call.low_support {
         filters.push("LowSupport");
+    }
+    if (call.lower_bound_bp).is_some_and(|bp| call.alleles.iter().any(|a| a.allele_bp > bp)) {
+        filters.push("LowerBound");
     }
     if call.mosaic_switch {
         filters.push("MosaicSwitch");
