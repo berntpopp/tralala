@@ -407,6 +407,7 @@ pub struct ShortModelParams {
     pub sink_gate: super::sink_gate::SinkGateParams,
     pub pass_gq: super::pass_gq::PassGqParams,
     pub gc_dropout: super::gc_dropout::GcDropoutParams,
+    pub enclosing_only: super::short::enclosing_only::EnclosingOnlyParams,
 }
 
 #[path = "params_default.rs"]

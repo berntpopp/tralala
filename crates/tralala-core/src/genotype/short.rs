@@ -558,10 +558,15 @@ pub(crate) fn genotype_short_locus(
     }
     let mut scratch = DecompScratch::new();
     let (reads, locus, ref_ctx) = (job.reads, job.locus, job.ref_ctx);
-    let (frags, thin_ratio) = pre.unwrap_or_else(|| {
+    let (mut frags, thin_ratio) = pre.unwrap_or_else(|| {
         reconcile_and_classify_short_capped(reads, locus, ref_ctx, profile, &mut scratch)
     });
-    let (cn_prof, cn_alloc) = scale_ultra_deep_cn_inputs(profile, alloc, thin_ratio);
+    let (cn_prof, mut cn_alloc) = scale_ultra_deep_cn_inputs(profile, alloc, thin_ratio);
+    enclosing_only::apply(
+        profile.short_model.enclosing_only,
+        &mut frags,
+        &mut cn_alloc,
+    );
     let branches = select_active_branches(job.locus, &frags, &profile.short_model);
     let (_, pirr_counts_all) = combine_paired_irrs(&cn_alloc);
     let total_pirr: u64 = pirr_counts_all.iter().sum();
@@ -610,6 +615,9 @@ pub(crate) fn genotype_short_locus(
     super::pool_only::flag_call(&mut call, &cn_alloc, &cn_prof);
     call
 }
+
+#[path = "short_enclosing_only.rs"]
+pub mod enclosing_only;
 
 #[path = "short_lower_bound.rs"]
 mod short_lower_bound;
