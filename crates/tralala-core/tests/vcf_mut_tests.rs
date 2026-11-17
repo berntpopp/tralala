@@ -484,11 +484,11 @@ fn lower_bound_allele_opens_repci_and_sets_lower_bound_filter() -> TestResult {
 }
 
 #[test]
-fn lower_bound_repci_never_exceeds_the_read_length() -> TestResult {
-    // An over-call (DM2 truth 27 called 54 at 216 bp, ci_lo 47) prints what 150 bp reads bound.
+fn lower_bound_repci_prints_its_ci_lo_open() -> TestResult {
+    // The caller lowers an open allele's ci_lo to what the reads show; VCF prints it as is.
     let mut call = make_base_tr_call("DM2", 1_000);
     call.alleles = vec![make_called_allele(18, 72), make_called_allele(54, 216)];
-    call.alleles[1].ci_lo = 47;
+    call.alleles[1].ci_lo = 37;
     call.lower_bound_bp = Some(150);
     let mut buf = Vec::new();
     write_vcf(&mut buf, "S1", &[("chr1".to_owned(), 250_000_000)], &[call])?;

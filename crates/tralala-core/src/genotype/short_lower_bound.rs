@@ -4,10 +4,10 @@ use super::{AllocatedIrrEvidence, ModelTables, PosteriorSummary, solve_two_stage
 use crate::catalog::LocusSpec;
 use crate::genotype::calibrate::SampleProfile;
 use crate::genotype::fragment::ClassifiedFragments;
-use crate::genotype::gc_dropout::{GcDropoutParams, PureTest};
+use crate::genotype::gc_dropout::PureTest;
 use crate::genotype::short_grid::ActiveBranch;
 use crate::genotype::types::LocusCall;
-use crate::num::{f64_to_u32_clamped, usize_to_f64};
+use crate::num::{f64_to_u32_clamped, u64_to_f64, usize_to_f64};
 
 /// `(scale, first anchored-IRR fragment)` of a tuple's in-repeat rates: `1` unless the locus
 /// profiles its in-repeat efficiency.
@@ -77,32 +77,44 @@ fn bound_missing(
 }
 
 /// Whether a called allele longer than the reads lacks a spanning-pair upper bound: past the
-/// insert, no supporting pair, or supported by fewer pairs per expected one than
-/// `min_span_ratio` of a called read-length allele's (templates holding the long repeat lost).
+/// insert (no pair can span it), or, where it should have at least `min_pure_pairs` spanning
+/// pairs, none supports it or fewer per expected one than `min_span_ratio` of a called
+/// read-length allele's (templates holding the long repeat lost). Without that power the
+/// model's CI stands.
 fn span_unbounded(
     (tbl, map): (&ModelTables, &[usize]),
     frags: &ClassifiedFragments,
     (profile, read_bp): (&SampleProfile, u32),
 ) -> bool {
-    let anchors = 2 * profile.short_model.min_anchor_bp;
-    let reach = profile.f99_insert.saturating_sub(anchors as u64);
+    let p = &profile.short_model;
+    let reach = profile
+        .f99_insert
+        .saturating_sub(2 * p.min_anchor_bp as u64);
+    let pts = || (map.iter()).filter_map(|&i| tbl.points.get(i).map(|pt| (i, pt.len_bp)));
     let per_expected = |i: usize, len_bp: u32| {
-        let expected = profile.rho * profile.expected_spanning_positions(len_bp as usize + anchors);
-        usize_to_f64(spanning_support(tbl, (map, i), frags)) / expected.max(1e-9)
-    };
-    let pts = || {
-        map.iter()
-            .filter_map(|&i| tbl.points.get(i).map(|pt| (i, pt.len_bp)))
+        let support = usize_to_f64(spanning_support(tbl, (map, i), frags));
+        support / expected_spanning_pairs(len_bp, profile).max(1e-9)
     };
     let short = pts()
         .filter(|p| p.1 <= read_bp)
         .map(|(i, l)| per_expected(i, l));
     let reference = short.fold(0.0_f64, f64::max);
-    let min_ratio = profile.short_model.gc_dropout.min_span_ratio;
+    let gp = &p.gc_dropout;
     pts().filter(|p| p.1 > read_bp).any(|(i, len_bp)| {
+        let powered = expected_spanning_pairs(len_bp, profile) >= u64_to_f64(gp.min_pure_pairs);
         let r = per_expected(i, len_bp);
-        u64::from(len_bp) > reach || r <= 0.0 || r < min_ratio * reference
+        u64::from(len_bp) > reach || (powered && (r <= 0.0 || r < gp.min_span_ratio * reference))
     })
+}
+
+/// Expected spanning pairs of one allele of `len_bp`: templates whose mates anchor both flanks,
+/// less those a mate encloses (filed as enclosing reads, `fragment.rs`).
+fn expected_spanning_pairs(len_bp: u32, profile: &SampleProfile) -> f64 {
+    let anchors = 2 * profile.short_model.min_anchor_bp;
+    let span = profile.expected_spanning_positions(len_bp as usize + anchors);
+    let read_bp = f64_to_u32_clamped(profile.mean_read_len) as usize;
+    let enclosing = 2 * (read_bp + 1).saturating_sub(len_bp as usize + anchors);
+    profile.rho * (span - usize_to_f64(enclosing)).max(0.0)
 }
 
 /// Spanning pairs the called allele at `idx` fits better than their background and every other
@@ -137,10 +149,22 @@ fn open_allele_bp(tbl: &ModelTables, map: &[usize], profile: &SampleProfile) -> 
         .then_some(read_bp)
 }
 
-/// Marks alleles longer than `open_bp` as lower bounds and caps the `GQ`.
-pub(super) fn mark_lower_bound(call: &mut LocusCall, open_bp: Option<u32>, p: &GcDropoutParams) {
-    if open_bp.is_some() {
-        call.lower_bound_bp = open_bp;
-        call.gq = call.gq.min(p.lower_bound_max_gq);
+/// Marks alleles longer than `open_bp` as lower bounds, lowers their `ci_lo` to the units
+/// their branch fits in `open_bp` (what the reads show), and caps the `GQ`.
+pub(super) fn mark_lower_bound(
+    call: &mut LocusCall,
+    open_bp: Option<u32>,
+    (branches, profile): (&[ActiveBranch], &SampleProfile),
+) {
+    let p = &profile.short_model.gc_dropout;
+    let Some(bp) = open_bp else {
+        return;
+    };
+    for a in call.alleles.iter_mut().filter(|a| a.allele_bp > bp) {
+        if let Some(b) = branches.iter().find(|b| b.branch_id == a.branch_id) {
+            a.ci_lo = a.ci_lo.min(b.units_within(bp));
+        }
     }
+    call.lower_bound_bp = open_bp;
+    call.gq = call.gq.min(p.lower_bound_max_gq);
 }

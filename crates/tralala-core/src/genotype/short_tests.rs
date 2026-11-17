@@ -546,3 +546,20 @@ fn partial_tail(overhang_bp: u32, far: Vec<f64>) -> crate::genotype::fragment::F
         closes_count: false,
     }
 }
+
+/// WS-3T: the units an allele fills in `bp` invert `len_bp`, uncounted bases included (a pack
+/// with 60 uncounted bp and 3 bp units shows 30 units in 150 bp, not 150 * 100 / 360 = 41).
+#[test]
+fn units_within_inverts_len_bp() {
+    let b = crate::genotype::short_grid::ActiveBranch {
+        uncounted_bp: 60,
+        ..cgg_branch()
+    };
+    assert_eq!(b.len_bp(100), Some(360));
+    assert_eq!(b.units_within(150), 30);
+    assert_eq!(b.units_within(152), 30);
+    assert_eq!(b.units_within(40), 0, "fixed bases past the bound");
+    for c in [5_u32, 30, 77] {
+        assert_eq!(b.len_bp(c).map(|bp| b.units_within(bp)), Some(c));
+    }
+}
