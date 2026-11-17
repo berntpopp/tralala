@@ -1,5 +1,5 @@
 use super::super::{GridPoint, ModelTables};
-use super::{het_as_mosaic, het_contest, switch_margin};
+use super::{het_as_mosaic, het_contest, het_gq_vs_mosaic, switch_margin};
 use crate::genotype::params::ShortModelParams;
 
 fn point(repcn: u32, big_lambda: f64, frag_rates: Vec<f64>) -> GridPoint {
@@ -72,4 +72,42 @@ fn het_without_resolving_reads_never_switches() {
     assert!(c.read_llr.is_none());
     assert!(c.mosaic_ll > c.het_ll, "the lean alone favours the mosaic");
     assert!(switch_margin(&c, &tbl) < 0.0);
+}
+
+/// WS-4D: a kept het the mosaic outfits on all reads by more than the prior odds (SCA12-like
+/// 7:2 resolving split, a ~20 % share) is not a confident het although it is short of the
+/// strict switch: its `GQ` is the mosaic's odds, near zero.
+#[test]
+fn het_gq_capped_by_mosaic_odds_not_switch_shortfall() {
+    let d = ShortModelParams::default();
+    let tbl = sca12_like(40, true, &d);
+    let c = het_contest(&[0, 1], &tbl).expect("eligible het");
+    assert!(c.mosaic_ll - c.het_ll > d.pass_gq.mosaic_prior_nats);
+    assert!(het_gq_vs_mosaic(&c, 60, &tbl) < 3);
+}
+
+/// A balanced het (7:7 resolving reads, the mosaic loses) stays past `LowGQ`: any het the
+/// mosaic does not outfit keeps at least the Phred odds of `mosaic_prior_nats` (23 at 5.5 nats);
+/// `mosaic_prior_nats` = 1e9 is the pre-WS-4D cap.
+#[test]
+fn balanced_het_gq_not_capped() {
+    let mut d = ShortModelParams::default();
+    let (mut ra, mut rb) = (Vec::new(), Vec::new());
+    for (x, y) in [(0.1, 1e-6), (1e-6, 0.1)] {
+        ra.extend(std::iter::repeat_n(x, 7));
+        rb.extend(std::iter::repeat_n(y, 7));
+    }
+    let mut tbl = ModelTables {
+        frd_rates: vec![1e-9; ra.len()],
+        n_local: ra.len(),
+        points: vec![point(18, 1.4, ra), point(33, 1.4, rb)],
+        pirr_counts: Vec::new(),
+        params: d,
+        read_len: 150.0,
+    };
+    let c = het_contest(&[0, 1], &tbl).expect("eligible het");
+    let gq = het_gq_vs_mosaic(&c, 60, &tbl);
+    d.pass_gq.mosaic_prior_nats = 1e9;
+    tbl.params = d;
+    assert!(gq >= 20 && gq <= het_gq_vs_mosaic(&c, 60, &tbl), "{gq}");
 }

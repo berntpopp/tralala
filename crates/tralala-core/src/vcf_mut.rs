@@ -52,7 +52,7 @@ fn sanitize_tok(raw: &str) -> String {
 
 /// Computes the clinical `FILTER` string for a parent tandem-repeat `VCF` row.
 #[must_use]
-pub(crate) fn build_tr_filter(call: &LocusCall) -> String {
+pub(crate) fn build_tr_filter(call: &LocusCall, low_gq_below: u32) -> String {
     if call.ploidy == 0 || call.alleles.is_empty() {
         return "PASS".to_owned();
     }
@@ -67,7 +67,7 @@ pub(crate) fn build_tr_filter(call: &LocusCall) -> String {
     if call.biallelic_ridge {
         filters.push("SumRidge");
     }
-    if call.gq < 10 {
+    if call.gq < low_gq_below {
         filters.push("LowGQ");
     }
     if call.low_support {

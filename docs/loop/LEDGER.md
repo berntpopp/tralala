@@ -923,3 +923,12 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
   - HTT on tralala-uncounted at 30× is poorly sized (GQ 0–5).
 - R66 (cap 20000): no time or call change on rw2k. Still blocked by gcgate: C9 13/49–50 wrong PASS, plus 13/25 → 26 PASS GQ 99 at 1000×, where GQ saturates.
 - R67 (WS-4D mosaic GQ cap): mosaic wrong PASS on tuning 7 → 1, but sealed only 20 → 17. Not targeted: at floor 15 it costs 17 correct hets. Revision in progress.
+
+- WS-4D (OUTPUT-CHANGING, GQ/FILTER only, no GT change): low-fraction mosaic expansions called as PASS hets.
+  - Diagnosis: in every wrong-PASS C8 row the mosaic `a/a + b` already beats the het on all reads (+3.6..+4.9 nats). The het is kept because the switch needs 6.5 nats total and 2.0 on resolving reads, and the long allele has few enclosing reads (read_llr −0.8..+1.0). `het_gq_vs_mosaic` phred-scaled the het's shortfall of those strict switch thresholds, not the het-vs-mosaic odds, so it gave GQ 11–16 and PASS. The prior and eligibility are not the cause.
+  - Fix: a kept het's GQ is also capped at the Phred odds of (`pass_gq.mosaic_prior_nats` − whole-read mosaic gain), default 5.5. A 1e9 prior restores the old cap byte-identically (checked on the mosaic gate). `pass_gq.low_gq_below` (default 10) is the LowGQ floor, byte-identical.
+  - Prior window: 5.24 or more keeps the balanced 19/42 30x het test at GQ ≥ 20; 5.77 or less puts DM1 C8 s1 below 10. The window is narrow and tuned on these rows.
+  - Mosaic gate: wrong PASS 6 → 1 (the remaining one is HTT 13/14 at GQ 10, a 1-unit error, not a contest); exact 60/84 unchanged.
+  - 1920-row gate: exact unchanged; 2 wrong and 2 right PASS → LowGQ (dm1_19-35_s6, a true het indistinguishable from a 12 % mosaic). PASS GQ 10–14: 21/40 → 28/45 right.
+  - No other gate changes FILTER or GT; many correct hets lose a few GQ points.
+  - Still open: these rows get no MOSAIC_* INFO; that needs a weaker switch, which breaks SCA12-like true hets.
