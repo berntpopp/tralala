@@ -988,3 +988,18 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
   - At depth, read-length-edge sizing trails EH by 49 exact on deep_ho.
   - The compound line (R80, +36 right PASS) carries 2 overconfident wrong PASS. afa6a2e (R85) removes them but costs 4 right PASS locally; R85 is pending.
 - v4 tune EH-only exact rows (R72): 18, of which 10 are compound loci (HTT ×5, RUNX2, SCA17, DM2). A 5-seed reseed (R72/R80/R82, plus R86 = median off) is running to separate real gap from seed noise.
+
+## 2026-11-17: integration afc176b (+ compound R85); EH gap measured over 5 seeds
+
+- Merged afa6a2e (R85, compound line): vs R72, exact +54, right PASS +30/−2, 0 wrong PASS added in any cell. R87 confirmed 2850585: all gates pass, GC gate 0 wrong PASS. R88 confirmed afc176b: gate 1 PASS, GC gate 0 wrong PASS.
+- The EH intermediate gap over 5 dup-marked reseeds (v3dev reseed1m-5m):
+  - Aggregate: EH .835±.022 vs R72 .774, R80 .784, R82 .790 (R86 = median off: .782).
+  - The aggregate is NOT like-for-like. 150 of our 385 intermediate rows have no matching EH whole-locus row, because EH scores compound loci per segment.
+  - On matched rows (n = 235), R82 has EH-only 5 vs us-only 4 (intermediate) and 4 vs 4 (normal). That is parity. The v4 tune single-seed encgap agrees (7 vs 4).
+  - So gate 1's intermediate_cmp gap (.817 vs .859, n = 71) is about 3 genotypes, within noise.
+- The median-off reporting step (7da3b32, R86): +.008 over 5 seeds, within noise. Not merged.
+- Insert-histogram bias (ws-7d) is 13–18 bp short. The read-window part only fits the simulator's haplotype-limited BAMs, so it was rejected. A locus-exclusion-only variant is under test (ws-7d2).
+- 30× enclosing-read outlier mixture: dd0f2fd plus 373d202 (off in segment sub-solves).
+  - At GQ 15–19, error goes 20 % → 11 % (target 5 % not met).
+  - 2 wrong PASS removed, 1 right PASS lost. R89 is pending.
+- Long-read GQ (ws-lr-8, 5b7e8c3): the 9 wrong long PASS → GQ 9. L8 is pending on the sim.
