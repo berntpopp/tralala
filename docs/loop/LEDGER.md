@@ -1003,3 +1003,24 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
   - At GQ 15–19, error goes 20 % → 11 % (target 5 % not met).
   - 2 wrong PASS removed, 1 right PASS lost. R89 is pending.
 - Long-read GQ (ws-lr-8, 5b7e8c3): the 9 wrong long PASS → GQ 9. L8 is pending on the sim.
+
+## 2026-11-17: merges L8c, ws-5x (memory), R93 (deepedge + gross calls); integration 61691bd
+
+- L8c a39925f, long-read GQ caps:
+  - One-sided hom lean and imprecise somatic median are on; the mixed-motif cap is off (it capped 21 exact DM2 calls).
+  - Open: 2 right PASS lost / 6 wrong removed. Sealed: 2 / 6.
+  - Long PASS error at GQ 10–14 is 2.3 % → 1.0 %; HG002 and PureTarget unchanged.
+  - The merged head's long calls are identical to L8c on all 5 open long sets (sim L9).
+- ws-5x b984a8f: sink-sweep records are reduced to summaries during decode.
+  - HG002 BAM: 85 s / 7.4 GB → 70 s / 1.9 GB.
+  - CHM CRAM: 1048 s / 11.1 GB → 809 s / 3.6 GB.
+  - Byte-identical on HG002, CHM and 404 v4 configs.
+- R93 c96916b:
+  - ws-7f 06f0125: on a one-tract counted branch, the IRR mate's far end is now scored next to an empty second segment. This fixes FRDA +1..+4 and FXS at the read-length edge.
+  - ws-7g2: DM2 interruption fold; FAME8 re-tiling tie.
+  - Results vs R88: 0 wrong PASS added in 17 cells, 2 removed; right PASS +13/−7; deepedge exact +34; GC gate 0.
+  - mosaic_gq 5.5 was rejected (5 right lost per 1 wrong, the same result as R68) and stays at 6.5.
+- R89 (30× enclosing-read outlier mixture) is not merged: 5 wrong removed vs 11 right lost against R88.
+- Rejected: insert-histogram read-window correction (simulator artefact); median-off reporting step (+.008 over 5 seeds, noise).
+- deepedge after R93: the FRAXE/C9/DM1 −1 bias remains (spanning + count favour −1); ws-7i is on it. ws-5y CRAM I/O batching (76a65f8) is pending its CHM run.
+- Same-node cost on HG002 30×: tralala 105 s / 7.4 GB before ws-5x; EH 197 s / 0.4 GB; GangSTR 43 s; HipSTR 72 s.
