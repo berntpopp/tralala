@@ -627,7 +627,8 @@ pub(crate) fn genotype_short_locus(
         let model = (&cn_prof.short_model, cn_prof.mean_read_len);
         let (c, ci) = reported_repcn((&post, &fine_tbl), slot, (branch, partials), &ridge, model);
         let w = (pt.joint && c == pt.repcn).then_some((pt.len_bp, model.0.joint_bp_merge));
-        let mut allele = materialize_short_allele(locus, branch, (c, ci, w), &frags, &mut scratch);
+        let fp = (&frags, model.0);
+        let mut allele = materialize_short_allele(locus, branch, (c, ci, w), fp, &mut scratch);
         let state = (pt.segments.as_deref(), pt.len_bp);
         write_state_allele(&mut allele, locus, branch, state);
         // A supra-read allele has no sequence; its class is known when the evidence is (#26).
