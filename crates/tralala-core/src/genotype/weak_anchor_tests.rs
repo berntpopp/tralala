@@ -111,29 +111,35 @@ fn a_pure_in_repeat_mate_grows_with_the_allele() {
 /// FMR1-like `(CGG)9AGG` mates between the real GC-rich flanks (review of 64eeba6): comparing
 /// each base with the one a period away flagged both the base before an AGG and the AGG
 /// itself (+7 nats per interruption), so some phases favoured a ~read-length allele 1000x
-/// (phase 27: `r(150) / r(200)` 2e-4). Against the phase consensus no phase may do so.
+/// (phase 27: `r(150) / r(200)` 2e-4). Against the phase consensus no AGG position may do so.
+/// Compared within one unit phase (`ph mod 3`): since WS-6C the unit phase itself fixes which
+/// flank bases a 150 bp allele makes the read overhang, which is real evidence; so is an AGG
+/// among those overhanging bases (phase 27: 4x the others of its unit phase, not 1000x).
 #[test]
 fn interruptions_inside_a_mate_are_not_flank_evidence() {
     let w = [FMR1_LEFT, &b"CGG".repeat(20), FMR1_RIGHT].concat();
     let unit = [b"CGG".repeat(9), b"AGG".to_vec()].concat().repeat(7);
     let purity = 1.0 - 1.0 / 30.0;
-    let ratios: Vec<f64> = (0..30)
-        .map(|ph| {
-            ratio(&masses(
-                &w,
-                &unit[ph..ph + 151],
-                (true, Some(true), purity),
-                &[150, 200],
-            ))
-        })
-        .collect();
-    let (lo, hi) = ratios
-        .iter()
-        .fold((f64::MAX, 0.0_f64), |(l, h), &r| (l.min(r), h.max(r)));
-    assert!(
-        lo > 1.0 && hi < 4.0 * lo,
-        "r(200) / r(150) over phases: {lo} .. {hi}"
-    );
+    for unit_phase in 0..3 {
+        let ratios: Vec<f64> = (unit_phase..30)
+            .step_by(3)
+            .map(|ph| {
+                ratio(&masses(
+                    &w,
+                    &unit[ph..ph + 151],
+                    (true, Some(true), purity),
+                    &[150, 200],
+                ))
+            })
+            .collect();
+        let (lo, hi) = ratios
+            .iter()
+            .fold((f64::MAX, 0.0_f64), |(l, h), &r| (l.min(r), h.max(r)));
+        assert!(
+            lo > 1.0 && hi < 8.0 * lo,
+            "r(200) / r(150) over AGG positions, unit phase {unit_phase}: {lo} .. {hi}"
+        );
+    }
 }
 
 /// hg38 `HD_HTT` flanks (chr4:3074676-3074876 and 3074966-3075166).
@@ -143,13 +149,13 @@ const HTT_RIGHT: &[u8] = b"CCTCCTCAGCTTCCTCAGCCGCCGCCGCAGGCACAGCCGCTGCTGCCTCAGCC
 CGGCCCGGCTGTGGCTGAGGAGCCGCTGCACCGACCGTGAGTTTGGGCCCGCTGCAGCTCCCTGTCCCGGCGGGTCCCAGGCTACGGCGGGGATGGCGGTAACCCTGCAGCCTG";
 const HTT: &str = "chr4\t200\t290\tID=HD_HTT;MOTIFS=CAG,CCG;STRUC=(CAG)nCAACAGCCGCCA(CCG)n\n";
 
-/// Anchored `IRR` rates of mate `seq` (`side`: anchored left, BAM strand; purity 0.91) on the
+/// Anchored `IRR` rates of mate `seq` (`side`: anchored left, BAM strand, purity) on the
 /// first active branch of `catalog` over `window`.
 fn branch_rates(
     catalog: &str,
     window: &[u8],
     seq: &[u8],
-    side: (bool, Option<bool>),
+    side: (bool, Option<bool>, f64),
     lens: &[u32],
 ) -> Vec<f64> {
     use crate::genotype::fragment::ClassifiedFragments;
@@ -178,12 +184,19 @@ fn branch_rates(
         irr_repeat_bp: 137,
         anchored_left: side.0,
         read_len: u32::try_from(seq.len()).unwrap_or(0),
-        end_llrs: irr_mate_end_llrs(&read, (side.0, side.1, 0.91), (&locus, &ref_ctx), p),
+        end_llrs: irr_mate_end_llrs(&read, side, (&locus, &ref_ctx), p),
         anchor_mapq: 60,
         canonical_motif: cm.clone(),
     };
     lens.iter()
-        .map(|&l| anchored_irr_point_rate(&irr, (l.div_euclid(3), l), branch, &prof))
+        .map(|&l| {
+            anchored_irr_point_rate(
+                &irr,
+                (l.div_euclid(branch.unit_bp.max(1)), l),
+                branch,
+                &prof,
+            )
+        })
         .collect()
 }
 
@@ -204,7 +217,7 @@ fn body_sequence_at_a_mate_end_is_not_flank_evidence() {
     .concat();
     let allele = [&b"CAG".repeat(45), lit, &b"CCG".repeat(7)].concat();
     let seq = [&HTT_LEFT[198..], &allele[..149]].concat();
-    let r = branch_rates(HTT, &w, &seq, (false, Some(true)), &[144, 168]);
+    let r = branch_rates(HTT, &w, &seq, (false, Some(true), 0.91), &[144, 168]);
     assert!(ratio(&r) > 1.0, "168 / 144: {r:?}");
 }
 
@@ -342,6 +355,116 @@ fn a_flank_insertion_is_rescued_up_to_the_indel_cap() {
     }
 }
 
+/// hg38 `FTDALS1_C9orf72` flanks (chr9:27573329-27573528 and 27573547-27573746): the left one
+/// ends in `CGCCCC`, one mismatch from the `GGCCCC` unit.
+const C9_LEFT: &[u8] = b"AAATGCGTCGAGCTCTGAGGAGAGCCCCCGCTTCTACCCGCGCCTCTTCCCGGCAGCCGAACCCCAAACAGCCACCCGCCAGGATGC\
+CGCCTCCTCACTCACCCACTCGCCACCGCCTGCGCCTCCGCCGCCGCGGGCGCAGGCACCGCAACCGCAGCCCCGCCCCGGGCCCGCCCCCGGGCCCGCCCCGACCACGCCCC";
+const C9_RIGHT: &[u8] = b"TAGCGCGCGACTCCTGAGTTCCAGAGCTTGCTACAGGCTGCGGTTGTTTCCCTCCTTGTTTTCTTCTGGTTAATCTTTATCAGGTCTTT\
+TCTTGTTCACCCTCAGCGAGTACTGTGAGAGCAAGTAGTGGGGAGAGAGGGTGGGAAAAACAAAAACACACACCTCCTAAACCCACACCTGCTCTTGCTAGACCCCGCCCC";
+
+const C9: &str = "chr9\t200\t218\tID=C9;MOTIFS=GGCCCC;STRUC=(GGCCCC)n\n";
+
+/// [`masses`] at the C9orf72 locus (`(GGCCCC)3` in the reference), anchored mate 168 bp away.
+fn c9_masses(seq: &[u8], side: (bool, Option<bool>, f64), lens: &[usize]) -> Vec<f64> {
+    let w = [C9_LEFT, &b"GGCCCC".repeat(3), C9_RIGHT].concat();
+    let Ok(mut loci) = parse_trgt_catalog(C9) else {
+        return Vec::new();
+    };
+    let locus = loci.remove(0);
+    let Ok(ref_ctx) = LocusRefContext::from_window(&locus, 0, &w) else {
+        return Vec::new();
+    };
+    let prof = SampleProfile::calibrate(&[], &locus, &ref_ctx, 6, &GenotypeConfig::default());
+    let read = RawReadRecord {
+        seq: seq.to_vec(),
+        qual: vec![37; seq.len()],
+        ..RawReadRecord::default()
+    };
+    let irr = AnchoredIrrFrag {
+        anchor_dist_bp: 168,
+        irr_repeat_bp: 0,
+        anchored_left: side.0,
+        read_len: u32::try_from(seq.len()).unwrap_or(0),
+        end_llrs: irr_mate_end_llrs(&read, side, (&locus, &ref_ctx), &prof.short_model),
+        anchor_mapq: 60,
+        canonical_motif: b"CCCCGG".to_vec(),
+    };
+    lens.iter()
+        .map(|&l| weighted_irr_mass(&irr, l, (true, true, 0), &prof))
+        .collect()
+}
+
+/// C9orf72 `13/25` (WS-6C): 151 bp in-repeat mates of a 25-unit (150 bp) allele next to the
+/// left flank's `CGCCCC`. Only one in six bp shifts of an in-repeat mate keeps the read's unit
+/// phase, so a mate pinned in phase to the flank (`C` + 25 units, or `CGCCCC` + 24 units + `G`)
+/// fits 25 units about as well as 26; phase-blind interior placements made 26 up to ~7x likelier.
+#[test]
+fn an_in_phase_c9_mate_fits_25_units_as_well_as_26() {
+    let rep = b"GGCCCC".repeat(30);
+    let flank_unit = [&b"CGCCCC"[..], &rep[..145]].concat();
+    let one_flank_base = [&b"C"[..], &rep[..150]].concat();
+    for seq in [flank_unit, one_flank_base] {
+        let m = c9_masses(&seq, (true, Some(true), 1.0), &[150, 156]);
+        assert!(ratio(&m) < 2.5, "26 / 25: {m:?}");
+        assert!(ratio(&m) > 0.4, "26 / 25: {m:?}");
+    }
+}
+
+/// The same in-phase fit on every strand path: right-anchored (25 units + the right flank's
+/// `T`), the BAM holding the reverse complement (`Some(false)`), and an unmapped mate of unknown
+/// strand (`None`). The wrong strand's consensus is no rotation of the unit; it used to count
+/// phase-blind at weight 1/2, so an unknown-strand mate favoured 26 about 4x.
+#[test]
+fn an_in_phase_c9_mate_fits_25_as_26_on_every_strand_path() {
+    let rep = b"GGCCCC".repeat(30);
+    let left = [&b"C"[..], &rep[..150]].concat();
+    let right = [&rep[..150], &b"T"[..]].concat();
+    let cases = [
+        (left.clone(), (true, Some(true))),
+        (revcomp_bytes(&left), (true, Some(false))),
+        (revcomp_bytes(&left), (true, None)),
+        (right.clone(), (false, Some(true))),
+        (revcomp_bytes(&right), (false, Some(false))),
+        (revcomp_bytes(&right), (false, None)),
+    ];
+    for (seq, (anchored_left, strand)) in cases {
+        let m = c9_masses(&seq, (anchored_left, strand, 1.0), &[150, 156]);
+        let r = ratio(&m);
+        assert!(
+            r < 2.5 && r > 0.4,
+            "{anchored_left} {strand:?} 26 / 25: {m:?}"
+        );
+    }
+}
+
+/// Loose cross-phase bound: over the six unit phases of a pure 151 bp mate, `26 / 25` varies
+/// less than 20x, so no single bp shift of a read decides between adjacent alleles.
+#[test]
+fn c9_unit_phases_agree_within_20x() {
+    let w = [C9_LEFT, &b"GGCCCC".repeat(3), C9_RIGHT].concat();
+    let rep = b"GGCCCC".repeat(30);
+    for strand in [Some(true), None] {
+        let r: Vec<f64> = (0..6)
+            .map(|s| {
+                ratio(&branch_rates(
+                    C9,
+                    &w,
+                    &rep[s..s + 151],
+                    (true, strand, 1.0),
+                    &[150, 156],
+                ))
+            })
+            .collect();
+        let (lo, hi) = r
+            .iter()
+            .fold((f64::MAX, 0.0_f64), |(a, b), &x| (a.min(x), b.max(x)));
+        assert!(
+            lo > 0.0 && hi < 20.0 * lo,
+            "{strand:?} 26 / 25 per phase: {r:?}"
+        );
+    }
+}
+
 /// WS-6A: a mate opening with 3 bp of left flank then 148 bp of `CGG` fits a 147 bp allele but
 /// not a 144 bp one. At 144 bp it can still come from a +1-unit stutter template, so it keeps
 /// stutter-weighted placement mass there (it was ~1e-7 of the 147 bp rate); 147 bp still wins.
@@ -350,8 +473,63 @@ fn an_in_repeat_mate_one_unit_long_is_placed_through_stutter() {
     let w = random_window();
     let seq = [&w[197..200], &b"CGG".repeat(50)[..148]].concat();
     let cat = "chrX\t200\t260\tID=T;MOTIFS=CGG;STRUC=(CGG)n\n";
-    let r = branch_rates(cat, &w, &seq, (true, Some(true)), &[144, 147]);
+    let r = branch_rates(cat, &w, &seq, (true, Some(true), 0.91), &[144, 147]);
     let at = |i: usize| r.get(i).copied().unwrap_or(0.0);
     assert!(at(0) > 1e-3 * at(1), "144 bp vs 147 bp: {r:?}");
     assert!(at(1) > 3.0 * at(0), "147 bp must still win: {r:?}");
+}
+
+/// `RCPS_EIF4A3`-like mixed-unit locus: units `C` (20 bp, primary), `B` (18 bp) and `A` (20 bp),
+/// reference `BABAAAA` (136 bp) between [`random_window`]'s flanks.
+const EIF_A: &[u8] = b"CCTCGCTGTGCCGCTGCCGA";
+
+fn eif_masses(seq: &[u8], lens: &[usize]) -> Vec<f64> {
+    let (b, w) = (&b"CCTCGCTGCCGCTGCCGA"[..], random_window());
+    let rep = [b, EIF_A, b, &EIF_A.repeat(4)].concat();
+    let window = [&w[..200], &rep, &w[260..]].concat();
+    let cat = "chr17\t200\t336\tID=E;MOTIFS=CCTCGCTGCGCCGCTGCCGA,CCTCGCTGCCGCTGCCGA,\
+CCTCGCTGTGCCGCTGCCGA;STRUC=(CCTCGCTGCGCCGCTGCCGA)n(CCTCGCTGCCGCTGCCGA)n(CCTCGCTGTGCCGCTGCCGA)n\n";
+    let Ok(mut loci) = parse_trgt_catalog(cat) else {
+        return Vec::new();
+    };
+    let locus = loci.remove(0);
+    let Ok(ref_ctx) = LocusRefContext::from_window(&locus, 0, &window) else {
+        return Vec::new();
+    };
+    let prof = SampleProfile::calibrate(&[], &locus, &ref_ctx, 2, &GenotypeConfig::default());
+    let read = RawReadRecord {
+        seq: seq.to_vec(),
+        qual: vec![37; seq.len()],
+        ..RawReadRecord::default()
+    };
+    let side = (false, Some(true), 1.0);
+    let irr = AnchoredIrrFrag {
+        anchor_dist_bp: 168,
+        irr_repeat_bp: 0,
+        anchored_left: false,
+        read_len: u32::try_from(seq.len()).unwrap_or(0),
+        end_llrs: irr_mate_end_llrs(&read, side, (&locus, &ref_ctx), &prof.short_model),
+        anchor_mapq: 60,
+        canonical_motif: b"CCGCTGCCGACCTCGCTGTG".to_vec(),
+    };
+    lens.iter()
+        .map(|&l| weighted_irr_mass(&irr, l, (true, true, 0), &prof))
+        .collect()
+}
+
+/// EIF4A3 10/16 was called 10/22 with a point CI: on a mixed-unit locus an allele's length is
+/// no multiple of the primary unit, so unit-phased placement let a mate's flank-like far end
+/// count at one bp residue mod 20 only, spiking the rate at whichever grid length hit it. The
+/// mate is placed phase-blind there: its rate moves smoothly bp by bp (phased: 1e-6 dips and
+/// 2x steps).
+#[test]
+fn a_mixed_unit_mate_has_no_single_in_phase_length() {
+    let w = random_window();
+    let seq = [&w[197..200], &EIF_A.repeat(8)[..148]].concat();
+    let lens: Vec<usize> = (160..=200).collect();
+    let m = eif_masses(&seq, &lens);
+    assert_eq!(m.len(), lens.len());
+    for p in m.windows(2) {
+        assert!(p[1] < 1.2 * p[0] && p[0] < 1.2 * p[1], "{m:?}");
+    }
 }
