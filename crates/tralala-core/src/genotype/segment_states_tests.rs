@@ -270,20 +270,20 @@ fn an_incomplete_counted_fixed_segment_leaves_the_count_open() -> Result<(), Str
         &locus,
         (&id, &[1, 6, 1]),
         (false, 1),
-        (0, 10, 30)
+        (0, 10, 0.8)
     ));
     assert!(partial_closes_count(
         &locus,
         (&id, &[2, 6, 1]),
         (false, 1),
-        (0, 10, 30)
+        (0, 10, 0.8)
     ));
     Ok(())
 }
 
 /// `DBQD2_XYLT1` `(GCC)7 | 24 bp spacer | body | 163 bp tail`: a 5' tail through 16 body units
 /// (93 bp) closes the count once it reads `min_anchor_bp` (10) bases into the tail literal,
-/// longer than the off-motif bp a read holds.
+/// which is not motif-like.
 #[test]
 fn a_tail_reading_into_the_literal_past_the_count_closes_it() -> Result<(), String> {
     let path = concat!(
@@ -293,12 +293,12 @@ fn a_tail_reading_into_the_literal_past_the_count_closes_it() -> Result<(), Stri
     let json = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
     let locus = crate::catalog::load_pack_json(&json, "hg38").map_err(|e| e.to_string())?;
     let id = locus.branches[0].id.clone();
-    let closes = |bp| partial_closes_count(&locus, (&id, &[7, 0, 16, 0]), (true, 1), (bp, 10, 30));
+    let closes = |bp| partial_closes_count(&locus, (&id, &[7, 0, 16, 0]), (true, 1), (bp, 10, 0.8));
     assert!(closes(103));
     assert!(!closes(102));
-    // A literal a read takes for off-motif repeat bases (163 bp within 0.2 x 1000) never closes.
-    let long_read = partial_closes_count(&locus, (&id, &[7, 0, 16, 0]), (true, 1), (103, 10, 200));
-    assert!(!long_read);
+    // A literal motif-like at the purity floor (the tail at 0.6) never closes.
+    let lenient = partial_closes_count(&locus, (&id, &[7, 0, 16, 0]), (true, 1), (103, 10, 0.6));
+    assert!(!lenient);
     Ok(())
 }
 

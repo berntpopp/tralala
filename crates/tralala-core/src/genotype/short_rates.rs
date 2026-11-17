@@ -382,13 +382,6 @@ fn anchored_irr_positions(cross_both: f64, profile: &SampleProfile) -> f64 {
     lambda_airr * profile.dup_scale
 }
 
-/// Off-motif bp an anchored `IRR` mate holds at the purity floor:
-/// `(1 - anchored_irr_min_purity) x read length`.
-pub(super) fn irr_off_motif_bp(profile: &SampleProfile) -> usize {
-    let off = (1.0 - profile.short_model.anchored_irr_min_purity).max(0.0);
-    f64_to_u32_clamped(off * usize_to_f64(model_read_len(profile))) as usize
-}
-
 /// [`anchored_irr_positions`] over repeat stretches: per stretch and flank, the inner mate lies
 /// in the stretch `o` bp past that flank. A stretch of the whole allele (`o = 0`) is the
 /// all-repeat rate.

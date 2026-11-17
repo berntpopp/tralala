@@ -25,7 +25,7 @@ use crate::genotype::short_joint::{BpKernel, joint_states};
 use crate::genotype::short_rates::{
     anchored_irr_point_rate, enclosing_point_rate, far_flank_bounds_above,
     flanking_partial_point_rate, frd_background_rate, grid_count, integrated_local_rate,
-    irr_off_motif_bp, pure_irr_span, spanning_far_weight, spanning_point_rate, stutter_weight,
+    pure_irr_span, spanning_far_weight, spanning_point_rate, stutter_weight,
 };
 use crate::genotype::types::{AssayMode, CalledAllele, LocusCall, LocusJob, sort_coupled_alleles};
 use crate::genotype::uncounted_states::run_factors;
@@ -165,8 +165,7 @@ fn build_single_grid_point(
 ) -> GridPoint {
     let (b_i, c, len_bp, segments) = state;
     let (bucket_masks, eta, l_ref_i) = irr_ctx;
-    let edge = irr_off_motif_bp(profile);
-    let stretches = branch.layout.stretches(len_bp, segments.as_deref(), edge);
+    let stretches = branch.layout.stretches(len_bp, segments.as_deref());
     let frag_rates = point_frag_rates(
         (c, len_bp, segments.as_deref(), joint),
         branch,

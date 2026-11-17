@@ -13,6 +13,7 @@ use crate::catalog::LocusSpec;
 use crate::catalog::types::{ClassBranch, CompiledSegment, SegmentLengthPrior};
 use crate::genotype::fragment::{ClassifiedFragments, EnclosingFrag, FlankingPartialFrag};
 use crate::genotype::params::ShortModelParams;
+use crate::genotype::repeat_layout::motif_like_literal;
 use crate::genotype::short_grid::ActiveBranch;
 use crate::genotype::types::CalledAllele;
 use crate::genotype::uncounted_states::uncounted_run_states;
@@ -157,13 +158,13 @@ pub(crate) fn closed_segments(
 /// A counted fixed-length open segment must show all its units (`RCPS_EIF4A3` 2-unit suffix).
 /// `tail`: the tail's bp, the bp it must read into an uncounted literal right past the open
 /// counted repeat to close it there (`DBQD2_XYLT1` body into its `tail`), which shows no units,
-/// and the length a literal must exceed: a read takes a shorter one for off-motif repeat bases
-/// (`HD_HTT` CAACAGCCGCCA, `CJD_PRNP` r1), so a decode cannot place the repeat's end in it.
+/// and `anchored_irr_min_purity`: a motif-like literal (`HD_HTT` CAACAGCCGCCA) reads as more
+/// repeat, so a decode cannot place the repeat's end in it.
 pub(crate) fn partial_closes_count(
     locus: &LocusSpec,
     (branch_id, segs): (&str, &[u32]),
     (from_seg0, min_run): (bool, u32),
-    tail: (u32, usize, usize),
+    tail: (u32, usize, f64),
 ) -> bool {
     let Some(cb) = locus.branches.iter().find(|b| b.id == branch_id) else {
         return false;
@@ -193,12 +194,12 @@ pub(crate) fn partial_closes_count(
 }
 
 /// Whether a tail of `tail.0` bp reads `tail.1` bp past open segment `j` into the uncounted
-/// literal of over `tail.2` bp next to it (repeat segments sized by their counts in `segs`).
+/// literal next to it, not motif-like at purity `tail.2` (repeat segments sized by `segs`).
 fn reads_into_literal(
     cb: &ClassBranch,
     (segs, j): (&[u32], usize),
     from_seg0: bool,
-    (tail_bp, margin, min_lit): (u32, usize, usize),
+    (tail_bp, margin, min_purity): (u32, usize, f64),
 ) -> bool {
     let next = if from_seg0 {
         j.checked_add(1)
@@ -210,7 +211,7 @@ fn reads_into_literal(
             seq,
             counted_units: 0,
             ..
-        }) => seq.len() >= margin && seq.len() > min_lit,
+        }) => seq.len() >= margin && !motif_like_literal(cb, i, min_purity),
         _ => false,
     };
     if !next.is_some_and(lit) {

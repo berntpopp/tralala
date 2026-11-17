@@ -5,11 +5,10 @@
 //! read, and a tail must cross them to reach the repeat: `DBQD2_XYLT1`'s spacer and 163 bp
 //! `tail` made 466 local fragments expected where 186 were seen (112 anchored `IRR`s, 20 seen),
 //! and the expected `IRR` growth with length pulled the long allele low (25 called 23).
-//! ponytail: a literal is repeat or not by kind and length, not by its bases' purity (an
-//! interior `HD_HTT` CAACAGCCGCCA breaks a stretch, though reads across it pass as `IRR`s); and
-//! the per-read `IRR` placement (`anchored_irr_point_rate`) still spans the whole allele: placed
-//! per stretch, reads that only partly lie in repeat pulled alleles up to where a stretch holds
-//! them (XYLT1 20 -> 25, 17/40 -> 17/50). Scoring literal purity would allow both.
+//! A literal breaks a stretch only when its bases are not motif-like ([`motif_like_literal`]).
+//! ponytail: the per-read `IRR` placement (`anchored_irr_point_rate`) still spans the whole
+//! allele: placed per stretch, reads that only partly lie in repeat pulled alleles up to where a
+//! stretch holds them (XYLT1 20 -> 25, 17/40 -> 17/50); fixing it needs per-window purity.
 
 use crate::catalog::types::UnitDef;
 use crate::catalog::{ClassBranch, CompiledSegment, LocusSpec, SegmentLengthPrior};
@@ -17,6 +16,7 @@ use crate::genotype::fragment::ClassifiedFragments;
 use crate::genotype::params::ShortModelParams;
 use crate::genotype::short_grid::{rounded_mean_u32, uncounted_repeat_modal_units};
 use crate::genotype::uncounted_states::variable_counted_segment;
+use crate::num::usize_to_f64;
 
 /// A repeat stretch: `[bp from the left flank, length bp, bp from the right flank]`.
 pub(crate) type Stretch = [usize; 3];
@@ -56,7 +56,9 @@ impl RepeatLayout {
             .enumerate()
             .map(|(i, seg)| {
                 let counted = cb.counted_mask.get(i).copied().unwrap_or(false);
-                piece(seg, (i, counted), b_idx, locus, (frags, p))
+                let mut pc = piece(seg, (i, counted), b_idx, locus, (frags, p));
+                pc.repeat |= motif_like_literal(cb, i, p.anchored_irr_min_purity);
+                pc
             })
             .collect();
         let rest = pieces.iter().enumerate().filter(|&(i, _)| i != sink);
@@ -67,16 +69,10 @@ impl RepeatLayout {
     }
 
     /// The repeat stretches of an allele of `len_bp` (`state`: its segment vector, if any);
-    /// `None`: the whole allele is one stretch. Adjacent repeat segments are one stretch: an
-    /// in-repeat read tolerates a few off-motif bases (`DM2_CNBP` CCTG|TCTG|TG reads are `IRR`s).
-    /// So does the flank junction: literals of at most `edge_bp` between a flank and the
-    /// repeat are repeat (`OPDM_TBC1D7` 18 bp prefix, `CJD_PRNP` 27 bp r1).
-    pub(crate) fn stretches(
-        &self,
-        len_bp: u32,
-        state: Option<&[u32]>,
-        edge_bp: usize,
-    ) -> Option<Vec<Stretch>> {
+    /// `None`: the whole allele is one stretch. Adjacent repeat segments are one stretch (an
+    /// in-repeat read tolerates a few off-motif bases: `DM2_CNBP` CCTG|TCTG|TG reads are
+    /// `IRR`s), as are motif-like literals ([`motif_like_literal`]).
+    pub(crate) fn stretches(&self, len_bp: u32, state: Option<&[u32]>) -> Option<Vec<Stretch>> {
         if self.pieces.is_empty() {
             return None;
         }
@@ -96,17 +92,9 @@ impl RepeatLayout {
             *b = sink_bp;
         }
         let total = rest + sink_bp;
-        let mut repeat: Vec<bool> = self.pieces.iter().map(|pc| pc.repeat).collect();
-        absorb_edge(&mut repeat, &bps, edge_bp);
-        repeat.reverse();
-        absorb_edge(
-            &mut repeat,
-            &bps.iter().rev().copied().collect::<Vec<_>>(),
-            edge_bp,
-        );
-        repeat.reverse();
         let (mut out, mut open, mut at) = (Vec::new(), None::<(usize, usize)>, 0);
-        for (&rep, &bp) in repeat.iter().zip(&bps) {
+        for (pc, &bp) in self.pieces.iter().zip(&bps) {
+            let rep = pc.repeat;
             let start = at;
             at += bp;
             if bp == 0 {
@@ -126,14 +114,61 @@ impl RepeatLayout {
     }
 }
 
-/// Marks the literals before the first repeat as repeat when they total at most `edge_bp`.
-fn absorb_edge(repeat: &mut [bool], bps: &[usize], edge_bp: usize) {
-    let Some(first) = repeat.iter().position(|&r| r) else {
-        return;
+/// Whether literal segment `i` of `cb` reads as its neighbouring repeats' first units (not
+/// their interruption units: XYLT1's GCT would pass its spacer) at `min_purity`
+/// (`anchored_irr_min_purity`): per unit-length window, the bases a unit's tandem copies explain
+/// ([`best_unit_matches`]). A read across it can then still pass as in-repeat (`HD_HTT` CAACAGCCGCCA
+/// 0.83); `DBQD2_XYLT1`'s spacer (0.75) and tail (0.60) cannot.
+pub(crate) fn motif_like_literal(cb: &ClassBranch, i: usize, min_purity: f64) -> bool {
+    let Some(CompiledSegment::Fixed { seq, .. }) = cb.segments.get(i) else {
+        return false;
     };
-    if bps.iter().take(first).sum::<usize>() <= edge_bp {
-        repeat.iter_mut().take(first).for_each(|r| *r = true);
-    }
+    let units: Vec<&[u8]> = [i.checked_sub(1), i.checked_add(1)]
+        .into_iter()
+        .flatten()
+        .filter_map(|j| match cb.segments.get(j) {
+            Some(CompiledSegment::Repeat { units, .. }) => units.first(),
+            _ => None,
+        })
+        .map(|u| u.seq.as_slice())
+        .filter(|u| !u.is_empty())
+        .collect();
+    let Some(k) = units
+        .iter()
+        .map(|u| u.len())
+        .min()
+        .filter(|_| !seq.is_empty())
+    else {
+        return false;
+    };
+    let matches: usize = seq.chunks(k).map(|w| best_unit_matches(w, &units)).sum();
+    usize_to_f64(matches) >= min_purity * usize_to_f64(seq.len())
+}
+
+/// Bases of `w` the units explain: `w`'s length less its fewest edits fitted anywhere into one
+/// unit's tandem copies (any rotation; indels too: `CJD_PRNP` r1 is R2 with 3 bp inserted).
+fn best_unit_matches(w: &[u8], units: &[&[u8]]) -> usize {
+    let edits = |u: &[u8]| {
+        let text: Vec<u8> = u
+            .iter()
+            .copied()
+            .cycle()
+            .take(w.len() + 2 * u.len())
+            .collect();
+        // Semi-global edit distance: `w` whole, `text` with free ends.
+        let mut prev = vec![0_usize; text.len() + 1];
+        for (i, &x) in w.iter().enumerate() {
+            let mut cur = vec![i + 1; text.len() + 1];
+            for (j, &y) in text.iter().enumerate() {
+                let sub = prev[j] + usize::from(x != y);
+                cur[j + 1] = sub.min(prev[j + 1] + 1).min(cur[j] + 1);
+            }
+            prev = cur;
+        }
+        prev.into_iter().min().unwrap_or(w.len())
+    };
+    let best = units.iter().map(|u| edits(u)).min().unwrap_or(w.len());
+    w.len().saturating_sub(best)
 }
 
 /// A repeat segment: counted ones at their fixed length (variable: `0`, the sink's), uncounted
@@ -187,13 +222,7 @@ fn piece(
             locus,
             (frags, p),
         ),
-        // Counted units are repeat units (`SCA3_ATXN3` prefix, `CJD_PRNP` r4).
-        CompiledSegment::Fixed {
-            seq, counted_units, ..
-        } => Piece {
-            repeat: *counted_units > 0,
-            ..lit(seq.len())
-        },
+        CompiledSegment::Fixed { seq, .. } => lit(seq.len()),
         CompiledSegment::Choice { options, .. } => lit(options
             .iter()
             .max_by(|a, b| a.1.total_cmp(&b.1))
@@ -225,7 +254,49 @@ fn piece(
 
 #[cfg(test)]
 mod tests {
-    use super::{Piece, RepeatLayout};
+    use super::{Piece, RepeatLayout, motif_like_literal};
+    use crate::genotype::fragment::ClassifiedFragments;
+    use crate::genotype::params::ShortModelParams;
+
+    fn pack(name: &str) -> Result<crate::catalog::LocusSpec, String> {
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../packs/");
+        let json =
+            std::fs::read_to_string(format!("{dir}{name}/pack.json")).map_err(|e| e.to_string())?;
+        crate::catalog::load_pack_json(&json, "hg38").map_err(|e| e.to_string())
+    }
+
+    /// A literal is repeat when its bases score as its neighbouring repeat's units at the purity
+    /// an in-repeat read needs (0.80): `HD_HTT` CAACAGCCGCCA (0.83), `SCA3_ATXN3` and
+    /// `OPDM_TBC1D7` prefixes (0.83), `CJD_PRNP` r4 (0.92) and r1 (0.85, R2 with 3 bp inserted);
+    /// `DBQD2_XYLT1`'s spacer (0.75) and tail (0.60) are not.
+    #[test]
+    fn motif_like_literals_do_not_break_a_stretch() -> Result<(), String> {
+        let min = ShortModelParams::default().anchored_irr_min_purity;
+        let like = |name: &str, seg: usize| -> Result<bool, String> {
+            Ok(motif_like_literal(&pack(name)?.branches[0], seg, min))
+        };
+        for (name, seg) in [
+            ("HD_HTT", 1),
+            ("SCA3_ATXN3", 1),
+            ("OPDM_TBC1D7", 0),
+            ("CJD_PRNP", 0),
+            ("CJD_PRNP", 2),
+        ] {
+            assert!(like(name, seg)?, "{name} segment {seg}");
+        }
+        for (name, seg) in [("DBQD2_XYLT1", 1), ("DBQD2_XYLT1", 3)] {
+            assert!(!like(name, seg)?, "{name} segment {seg}");
+        }
+        // HTT's alleles are then one stretch: the all-repeat model, as before WS-4B.
+        let htt = pack("HD_HTT")?;
+        let env = (
+            &ClassifiedFragments::default(),
+            &ShortModelParams::default(),
+        );
+        let layout = RepeatLayout::new(&htt.branches[0], 0, &htt, env);
+        assert_eq!(layout.stretches(180 + 33, None), None);
+        Ok(())
+    }
 
     const fn rep(bp: u32) -> Piece {
         Piece {
@@ -248,23 +319,29 @@ mod tests {
             pieces: vec![rep(21), lit(24), rep(0), lit(163)],
             sink: 2,
         };
-        let one_d = l.stretches(283, None, 0);
+        let one_d = l.stretches(283, None);
         assert_eq!(one_d, Some(vec![[0, 21, 262], [45, 75, 163]]));
-        let vec_state = l.stretches(298, Some(&[12, 0, 25, 0]), 30);
+        let vec_state = l.stretches(298, Some(&[12, 0, 25, 0]));
         assert_eq!(vec_state, Some(vec![[0, 36, 262], [60, 75, 163]]));
-        assert_eq!(RepeatLayout::default().stretches(283, None, 30), None);
+        assert_eq!(RepeatLayout::default().stretches(283, None), None);
         // Adjacent repeats (`DM2_CNBP` CCTG|TCTG|TG, an empty literal between) are one.
         let dm2 = RepeatLayout {
             pieces: vec![rep(0), rep(28), lit(0), rep(36)],
             sink: 0,
         };
-        assert_eq!(dm2.stretches(224, None, 0), None);
-        // `OPDM_TBC1D7` 18 bp prefix | (CCG)n: within the junction allowance, all repeat.
-        let tbc = RepeatLayout {
-            pieces: vec![lit(18), rep(0)],
-            sink: 1,
+        assert_eq!(dm2.stretches(224, None), None);
+        // A motif-like literal (flagged repeat) joins its sides.
+        let htt = RepeatLayout {
+            pieces: vec![
+                rep(0),
+                Piece {
+                    repeat: true,
+                    ..lit(12)
+                },
+                rep(21),
+            ],
+            sink: 0,
         };
-        assert_eq!(tbc.stretches(198, None, 30), None);
-        assert_eq!(tbc.stretches(198, None, 17), Some(vec![[18, 180, 0]]));
+        assert_eq!(htt.stretches(213, None), None);
     }
 }
