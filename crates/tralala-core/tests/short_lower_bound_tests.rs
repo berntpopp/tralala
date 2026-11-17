@@ -175,14 +175,17 @@ fn spanning_bounded_supra_read_allele_is_no_lower_bound() -> TestResult {
 }
 
 #[test]
-fn pure_pairs_at_the_fitted_length_leave_no_lower_bound() -> TestResult {
-    // 150 units = 900 bp past the insert. With all pure pairs, or one in 10 (the profiled fit
-    // then sizes it where that many are expected), the pure-pair test is powered and shown.
+fn pure_pairs_at_the_fitted_length_still_leave_a_lower_bound() -> TestResult {
+    // 150 units = 900 bp past the insert. With all pure pairs, or one in 10, the pure-pair test
+    // is powered and shown, but kept pure pairs bound nothing: an efficiency anywhere in
+    // [min_pure_ratio, 1] passes and sizes the allele down (WS-6N, FXS 24/500 -> 379). No
+    // spanning pair reaches it, so it is a lower bound; the call itself is unchanged.
     for drop in [Drop::None, Drop::Pure] {
         let c = call(&sim((13, 150), drop, true), 3)?;
-        assert_eq!(c.lower_bound_bp, None, "{drop:?}: {:?}", repcns(&c));
+        assert_eq!(c.lower_bound_bp, Some(150), "{drop:?}: {:?}", repcns(&c));
         let off = call(&sim((13, 150), drop, false), 3)?;
-        assert_eq!((repcns(&c), c.gq), (repcns(&off), off.gq));
+        assert_eq!(off.lower_bound_bp, None, "{drop:?}");
+        assert_eq!(repcns(&c), repcns(&off), "{drop:?}");
     }
     Ok(())
 }
