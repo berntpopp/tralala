@@ -26,6 +26,8 @@ use crate::num::{
 };
 use crate::repeat_mut::{LongMutEvalEnv, evaluate_long_repeat_mut};
 
+#[path = "long_gq.rs"]
+pub(crate) mod gq;
 #[path = "long_single.rs"]
 mod single;
 use single::{flag_single_read_allele, homozygous_or_single_read};
@@ -642,6 +644,12 @@ fn long_locus_call(job: &LocusJob<'_>, profile: &SampleProfile) -> LocusCall {
     let gq = gq.min(size_gq(
         alleles.iter().map(|a| a.ci_hi.saturating_sub(a.ci_lo)),
     ));
+    let gq = gq.min(
+        profile
+            .short_model
+            .long_gq
+            .call_cap(job.locus, &spanning, &alleles),
+    );
 
     let mean_u = if alleles.is_empty() {
         30.0
