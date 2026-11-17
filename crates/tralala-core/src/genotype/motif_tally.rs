@@ -8,6 +8,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::catalog::LocusSpec;
 use crate::catalog::types::{ClassBranch, CompiledSegment, UnitDef};
 use crate::genotype::fragment::{ClassifiedFragments, FlankingPartialFrag};
+use crate::genotype::params::ShortModelParams;
+use crate::genotype::segment_states::uncounted_repeat_modes;
 use crate::genotype::types::CalledAllele;
 
 /// Rewrites the `MC` of each sequence-less allele of a multi-motif locus from the longest
@@ -18,11 +20,17 @@ pub(crate) fn apply_partial_tallies(
     alleles: &mut [CalledAllele],
     locus: &LocusSpec,
     frags: &ClassifiedFragments,
+    p: &ShortModelParams,
 ) {
     let totals: Vec<u32> = alleles.iter().map(|a| a.repcn).collect();
     let slots = locus.motifs_ref_oriented.len();
     for a in alleles.iter_mut().filter(|a| a.alt_seq.is_none()) {
-        let Some(cb) = locus.branches.iter().find(|b| b.id == a.branch_id) else {
+        let Some((b_idx, cb)) = locus
+            .branches
+            .iter()
+            .enumerate()
+            .find(|b| b.1.id == a.branch_id)
+        else {
             continue;
         };
         // A shorter allele's tails mix with the longer one's at the same unit positions.
@@ -38,7 +46,12 @@ pub(crate) fn apply_partial_tallies(
             fb.is_some_and(|b| branch_motifs(b).iter().any(|m| mine.contains(m)))
         });
         let maj = unit_majorities(parts, (a.repcn, floor.unwrap_or(0)));
-        if let Some(mc) = tally(&maj, slots) {
+        if let Some(mut mc) = tally(&maj, slots) {
+            // Tails carry counted units only; an uncounted run takes its closing reads' mode.
+            match uncounted_repeat_modes(locus, (b_idx, frags), p) {
+                Some(modes) => modes.into_iter().for_each(|(m, c)| mc[m] = c),
+                None => mc.clear(),
+            }
             a.motif_counts = mc;
         } else if !fits_segment_order(
             &maj.iter().flatten().copied().collect::<Vec<_>>(),
@@ -57,6 +70,35 @@ fn counted_repeat_units(cb: &ClassBranch) -> impl Iterator<Item = &[UnitDef]> {
             CompiledSegment::Repeat { units, .. } if c => Some(units.as_slice()),
             _ => None,
         })
+}
+
+/// A tail's unit motifs of counted repeat segments only. `chain` holds every decoded unit in
+/// segment order (`segment_counts` of each repeat or array segment); an uncounted run (the
+/// `HD_HTT` CCG after the counted CAG tract) would otherwise take counted unit positions.
+/// Empty if the chain does not match the counts.
+pub(crate) fn counted_unit_chain(
+    cb: &ClassBranch,
+    segment_counts: &[u32],
+    chain: &[u16],
+) -> Vec<u16> {
+    let (mut out, mut at) = (Vec::new(), 0_usize);
+    for (i, seg) in cb.segments.iter().enumerate() {
+        if !matches!(
+            seg,
+            CompiledSegment::Repeat { .. } | CompiledSegment::Array { .. }
+        ) {
+            continue;
+        }
+        let n = segment_counts.get(i).map_or(0, |&n| n as usize);
+        let Some(run) = chain.get(at..at + n) else {
+            return Vec::new();
+        };
+        if cb.counted_mask.get(i).copied().unwrap_or(false) {
+            out.extend_from_slice(run);
+        }
+        at += n;
+    }
+    if at == chain.len() { out } else { Vec::new() }
 }
 
 /// Motifs of a branch's counted repeat units.
@@ -188,6 +230,27 @@ mod tests {
         // A 3' tail longer than the allele votes only on the allele's units.
         let parts = [tail(&[1, 1, 1, 0, 0, 0, 0, 0, 0, 1, 0], false)];
         assert_eq!(run(&parts, 0), Some(vec![7, 1]));
+    }
+
+    #[test]
+    fn only_counted_segment_units_stay_in_a_tail_chain() -> Result<(), String> {
+        let bed = "chr4\t200\t230\tID=H;MOTIFS=CAG,CCG;STRUC=(CAG)nCAACAG(CCG)n\n";
+        let mut l = crate::catalog::parse_trgt_catalog(bed).map_err(|e| e.to_string())?;
+        let mut cb = l.remove(0).branches.remove(0);
+        let n = cb.segments.len();
+        cb.counted_mask = (0..n).map(|i| i == 0).collect();
+        let counts: Vec<u32> = (0..n)
+            .map(|i| [3, 2, 2].get(i).copied().unwrap_or(0))
+            .collect();
+        assert_eq!(
+            counted_unit_chain(&cb, &counts, &[0, 0, 0, 1, 1]),
+            vec![0, 0, 0]
+        );
+        assert_eq!(
+            counted_unit_chain(&cb, &counts, &[0, 0, 1, 1]),
+            Vec::<u16>::new()
+        );
+        Ok(())
     }
 
     #[test]
