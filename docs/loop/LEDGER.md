@@ -1024,3 +1024,20 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
 - Rejected: insert-histogram read-window correction (simulator artefact); median-off reporting step (+.008 over 5 seeds, noise).
 - deepedge after R93: the FRAXE/C9/DM1 −1 bias remains (spanning + count favour −1); ws-7i is on it. ws-5y CRAM I/O batching (76a65f8) is pending its CHM run.
 - Same-node cost on HG002 30×: tralala 105 s / 7.4 GB before ws-5x; EH 197 s / 0.4 GB; GangSTR 43 s; HipSTR 72 s.
+
+## 2026-11-17: merges ws-7k (DM2 fold fix), ws-5y (CRAM I/O), ws-7l (insert window); integration d4d9702
+
+- ws-7k 55b6b61 fixes the R93 regression (DM2 v4 tune sweep-0000 140/232 → 140/180 PASS).
+  - Cause: ws-7g2's fold-back over-counted.
+  - Fix: fold only when the tail run's outermost unit is the closed segment's motif.
+  - R94 gates: 1/2 PASS, GC 0, long gate 3 PASS.
+- ws-5y 76a65f8, CRAM: one sorted pass per fetch, 4 MiB buffers, shared reference. Byte-identical.
+  - CHM CRAM warm: 809 → 696 s. HG002: 70 → 65 s.
+  - Against EH: HG002 3× faster. CHM still 1.9× slower; CRAM decode CPU now dominates. Memory is about 5× EH (see #56).
+- ws-7l a630db7: insert histogram fitted from locus ±1500 bp flank pairs (the old window spanned all reads, 81–160 Mb), plus a pure-pair rescue pad.
+  - R95 vs R94: 0 wrong PASS added, right PASS +5/−3, exact net +1.
+- Gate 5 (expanded alleles; within 10 % or CI-contains, plus band) was adopted by the user via tralala-sim #133. R93 tune 319/388 vs EH 198/424.
+- Falsified: het allele-balance GQ (ws-7m).
+  - In true germline hets the long allele gets only a 0.22–0.25 share of enclosing reads, because read length biases enclosure.
+  - A 12.5 % clone therefore looks like a het. No setting met the bar: clearing clone-hets cost ≥ 100 right PASS.
+  - The mosfrac cell (open) shows we already beat EH on minority clones (f = 0.25: 4 vs 10 clone-as-het at 30×).
