@@ -177,9 +177,9 @@ pub(super) fn flanking_partial_point_rate(
         return 2.0 * profile.rho * stutter_weight(f.min_units, repcn, min_c, profile.pcr, p);
     }
     // A tail ending a few bases into the far flank shows the repeat end (weighed like WS-2B).
-    // ponytail: only when both junctions border the same repeat (one segment, as far as the
-    // tail can tell); a multi-segment length projection (CCD polyQ|polyA) is not the tail's.
-    if !f.far_llrs.is_empty() && far_tails_weighed(branch) {
+    // ponytail: only when the tail sees one repeat up to the far flank (see `tail_weighed`); a
+    // multi-segment length projection (CCD polyQ|polyA) is not the tail's.
+    if !f.far_llrs.is_empty() && tail_weighed(f, branch) {
         let tail = (f.overhang_bp as usize, len_bp as usize);
         let w = partial_far_weight(&f.far_llrs, tail, p.short_floor_eps);
         return 2.0 * profile.rho * branch_pen * w;
@@ -214,18 +214,47 @@ fn far_tails_weighed(branch: &ActiveBranch) -> bool {
             .any(|cm| end_weighted(edge, cm))
 }
 
-/// Whether some partial on a weighed `branch` reads into the far flank at an allele of `len_bp`
+/// Whether `f`'s tail is weighed at the far flank: on a weighed branch, or a tail decomposed to a
+/// single segment of a branch whose length is all counted repeat (no literal or uncounted bp).
+/// The far-flank ratio scores the tail end against the read's own phase consensus, which one
+/// tract holds up to its end; a second segment the tract does not use (FXS `(CGG)n(AGG)n`, FRDA
+/// `(GAA)n(GAAGGA)n` on a pure tract) must not make the tail a unit bound that reads flank bases
+/// as extra units (FXS 24/44 called 24/45, FRDA 19/33 as 19/37). A tail with units of two
+/// segments stays a bound (`SCA8` `CTA` then `CTG`).
+fn tail_weighed(f: &FlankingPartialFrag, branch: &ActiveBranch) -> bool {
+    far_tails_weighed(branch)
+        || (f.branch_id == branch.branch_id
+            && branch.branch_idx.is_some()
+            && branch.uncounted_bp == 0
+            && branch.counted_fixed_bp == 0
+            && single_unit_geometry(branch)
+            && f.segments.iter().filter(|&&n| n > 0).count() == 1)
+}
+
+/// `len_bp` steps by one unit's own length with no intercept: always on uniform unit lengths; on
+/// mixed ones only when the read calibration (`branch_calib`) fit the sample's alleles so (FRDA
+/// pure `GAA` under `(GAA)n(GAAGGA)n`), not an interleaved tract's slope and intercept (FAME8
+/// `TTTTA`/`TA`/`TTA`: 5 bp, -3) or the uncalibrated mean unit, which a tail's bp cannot test.
+fn single_unit_geometry(branch: &ActiveBranch) -> bool {
+    !branch.has_mixed_unit_lengths()
+        || (branch.bp_offset == 0
+            && branch
+                .unit_seqs
+                .iter()
+                .any(|u| u.len() == branch.unit_bp as usize))
+}
+
+/// Whether some weighed partial (`tail_weighed`) reads into the far flank at an allele of `len_bp`
 /// (its far-flank ratio there exceeds `min_llr`): the reads then bound that allele from above.
 pub(super) fn far_flank_bounds_above(
     partials: &[FlankingPartialFrag],
     branch: &ActiveBranch,
     (len_bp, min_llr): (u32, f64),
 ) -> bool {
-    far_tails_weighed(branch)
-        && partials.iter().any(|f| {
-            let b = f.overhang_bp.saturating_sub(len_bp) as usize;
-            b > 0 && f.far_llrs.get(b).is_some_and(|&x| x > min_llr)
-        })
+    partials.iter().any(|f| {
+        let b = f.overhang_bp.saturating_sub(len_bp) as usize;
+        b > 0 && f.far_llrs.get(b).is_some_and(|&x| x > min_llr) && tail_weighed(f, branch)
+    })
 }
 
 pub(super) fn anchored_irr_point_rate(
