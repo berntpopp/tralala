@@ -62,8 +62,8 @@ pub(crate) struct AnchoredIrrFrag {
     pub(crate) anchored_left: bool,
     /// Length of the in-repeat mate.
     pub(crate) read_len: u32,
-    /// Per candidate strand, [`end_flank_llrs`](crate::genotype::weak_anchor::end_flank_llrs) of its ends next to and away from the anchored mate's flank.
-    pub(crate) end_llrs: Vec<(Vec<f64>, Vec<f64>)>,
+    /// Per candidate strand, [`end_flank_llrs`](crate::genotype::weak_anchor::end_flank_llrs) of its ends next to and away from the anchored mate's flank, and its unit phase.
+    pub(crate) end_llrs: Vec<crate::genotype::weak_anchor::EndLlrs>,
     pub(crate) anchor_mapq: u8,
     pub(crate) canonical_motif: Vec<u8>,
 }

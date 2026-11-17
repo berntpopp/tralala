@@ -1,0 +1,103 @@
+//! Robust anchored-`IRR` placement (`"irr_robust"` JSON section, WS-6F): no single in-repeat
+//! mate decides between adjacent alleles.
+
+use serde::{Deserialize, Serialize};
+
+/// The `"irr_robust"` JSON section.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct IrrRobustParams {
+    /// Outlier share of an in-repeat mate's template one unit off its allele, half each way
+    /// (`0.05`): an end error reading a flank base as repeat (C9orf72 25 units + `G` at Q11)
+    /// then moves adjacent alleles at most ~`2 / share`x.
+    pub unit_outlier_share: f64,
+    /// Purity width over which unit-phased placement blends into phase-blind, centred on
+    /// `irr_phase_min_purity` (`0.10`).
+    pub phase_purity_width: f64,
+}
+
+impl IrrRobustParams {
+    /// The defaults.
+    pub const DEFAULT: Self = Self {
+        unit_outlier_share: 0.05,
+        phase_purity_width: 0.10,
+    };
+
+    /// Weight of the phased placement at `purity`, around `center` (`irr_phase_min_purity`).
+    #[must_use]
+    pub(crate) fn phased_weight(&self, purity: f64, center: f64) -> f64 {
+        let w = self.phase_purity_width;
+        if w <= 0.0 {
+            return if purity < center { 0.0 } else { 1.0 };
+        }
+        ((purity - center) / w + 0.5).clamp(0.0, 1.0)
+    }
+
+    /// `stutter` (7 weights, `-3..=3` units) mixed with the unit outlier share: an `IRR`-only
+    /// minimum slip rate on the same channel as +-1 stutter. A side the stutter model zeroes
+    /// (below `min_counted_units`) gets none; the total is kept.
+    #[must_use]
+    pub(crate) fn mix(&self, stutter: [f64; 7]) -> [f64; 7] {
+        let e = self.unit_outlier_share.clamp(0.0, 1.0);
+        let mut out = stutter.map(|v| v * (1.0 - e));
+        for i in [2, 4] {
+            if stutter[i] > 0.0 {
+                out[i] += 0.5 * e;
+            }
+        }
+        let (total, sum) = (stutter.iter().sum::<f64>(), out.iter().sum::<f64>());
+        if sum > 0.0 {
+            out = out.map(|v| v * total / sum);
+        }
+        out
+    }
+
+    /// Validation rules.
+    #[must_use]
+    pub(crate) fn rules(&self) -> [(&'static str, bool); 2] {
+        let frac = |x: f64| (0.0..=1.0).contains(&x);
+        [
+            (
+                "irr_robust.unit_outlier_share in [0, 1]",
+                frac(self.unit_outlier_share),
+            ),
+            (
+                "irr_robust.phase_purity_width in [0, 1]",
+                frac(self.phase_purity_width),
+            ),
+        ]
+    }
+}
+
+impl Default for IrrRobustParams {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::IrrRobustParams;
+
+    #[test]
+    fn mix_skips_a_zeroed_contraction_and_keeps_the_total() {
+        let p = IrrRobustParams::DEFAULT;
+        let out = p.mix([0.0, 0.0, 0.0, 0.9, 0.1, 0.0, 0.0]);
+        assert!(out[2].abs() < 1e-15, "{out:?}");
+        assert!((out.iter().sum::<f64>() - 1.0).abs() < 1e-12, "{out:?}");
+        assert!(out[4] > 0.1, "{out:?}");
+        let both = p.mix([0.0, 0.0, 0.1, 0.8, 0.1, 0.0, 0.0]);
+        assert!((both[2] - (0.1 * 0.95 + 0.025)).abs() < 1e-12, "{both:?}");
+        assert!((both.iter().sum::<f64>() - 1.0).abs() < 1e-12, "{both:?}");
+    }
+
+    #[test]
+    fn phased_weight_ramps_across_the_width() {
+        let (p, c) = (IrrRobustParams::DEFAULT, 0.8);
+        let w = p.phase_purity_width;
+        for (purity, want) in [(c - w / 2.0, 0.0), (c, 0.5), (c + w / 2.0, 1.0)] {
+            let got = p.phased_weight(purity, c);
+            assert!((got - want).abs() < 1e-12, "{purity}: {got}");
+        }
+    }
+}
