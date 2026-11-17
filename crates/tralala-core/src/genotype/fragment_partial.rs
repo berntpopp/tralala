@@ -10,6 +10,7 @@ use crate::genotype::edge_chance::shift_far_llrs;
 use crate::genotype::fragment_anchor::ReadAnchorHit;
 use crate::genotype::motif_tally::counted_unit_chain;
 use crate::genotype::segment_states::{partial_closes_count, partial_crosses_literal};
+use crate::genotype::tail_anchor::{anchor_tail_counts, literal_ambiguous};
 use crate::genotype::types::RawReadRecord;
 use crate::genotype::weak_anchor::partial_far_llrs;
 
@@ -168,22 +169,29 @@ fn partial_from_tail(
         hit.qual_plus.get(fb..fe).unwrap_or(&[]),
     );
     let far = shift_far_llrs(partial_far_llrs(full, (left, dec.purity), env), k);
-    let segs = (dec.branch_id.as_str(), dec.segment_counts.as_slice());
     let from_seg0 = left != locus.orientation_flip;
+    let mut counts = dec.segment_counts.clone();
+    let cb = locus.branches.get(dec.branch_idx);
+    let ambiguous = cb.is_some_and(|cb| {
+        anchor_tail_counts(&cb.segments, &mut counts, from_seg0);
+        let at = (from_seg0, p.segment_min_run);
+        !locus.orientation_flip && literal_ambiguous(&cb.segments, (&counts, tail_s), at)
+    });
+    let segs = (dec.branch_id.as_str(), counts.as_slice());
     let closes_count = partial_closes_count(locus, segs, from_seg0, p.segment_min_run);
     let crosses_literal = partial_crosses_literal(locus, segs, from_seg0, p.segment_min_run);
-    let units = locus
-        .branches
-        .get(dec.branch_idx)
-        .map_or_else(Vec::new, |cb| {
-            counted_unit_chain(cb, &dec.segment_counts, &dec.unit_chain)
-        });
+    if ambiguous {
+        counts.clear();
+    }
+    let units = cb.map_or_else(Vec::new, |cb| {
+        counted_unit_chain(cb, &dec.segment_counts, &dec.unit_chain)
+    });
     Some(FlankingPartialFrag {
         min_units: dec.repcn,
         overhang_bp: u32::try_from(tail_s.len()).unwrap_or(0),
         mapq,
         branch_id: dec.branch_id,
-        segments: dec.segment_counts,
+        segments: counts,
         from_seg0,
         far_llrs: far,
         closes_count,

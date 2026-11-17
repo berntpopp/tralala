@@ -78,15 +78,16 @@ pub(crate) fn is_eligible(
 }
 
 /// Different motif families either side of every short literal (`RUNX2 (CAR)nGAG(GCD)n`, `HTT`):
-/// a read through one segment and the literal sizes it (RUNX2 40/51 called 40/45). One family
-/// either side (`SCA17 (CAG)nCAACAGCAA(CAG)n`) stays 1-D: partials tie between the tracts.
+/// a read through one segment and the literal sizes it (RUNX2 40/51 called 40/45). The same unit
+/// either side (`SCA17 (CAG)nCAACAGCAA(CAG)n`) too: `tail_anchor` places its partials. Another
+/// member of one family (rotation, strand, shared unit) stays 1-D: its partials tie.
 fn short_literal_compound(shapes: &[SegShape]) -> bool {
     let rep = |s: &SegShape| !matches!(s, SegShape::Literal(_));
     let mut windows = shapes
         .windows(3)
         .filter(|w| rep(&w[0]) && matches!(w[1], SegShape::Literal(n) if n > 0) && rep(&w[2]))
         .peekable();
-    windows.peek().is_some() && windows.all(|w| !same_family(&w[0], &w[2]))
+    windows.peek().is_some() && windows.all(|w| w[0] == w[2] || !same_family(&w[0], &w[2]))
 }
 
 /// One family: equal canonical unit sets (`CAG`/`AGC`/`CTG`) or a shared unit (`(CAG/CAA)n`).
@@ -655,23 +656,6 @@ pub(crate) fn enclosing_factor(
 ) -> Option<f64> {
     votes(e, b_idx, state.len(), p)
         .then(|| enclosing_state_factor(&e.best_decomp.segment_counts, state, stutter))
-}
-
-/// Partial-read factor: stutter on each completed segment (tempered by `segment_cross_weight`
-/// through a literal); the open one is left to the 1-D bp bound. 1 on another branch.
-pub(crate) fn partial_state_factor(
-    f: &FlankingPartialFrag,
-    (branch_id, state): (&str, &[u32]),
-    stutter: &dyn Fn(u32, u32) -> f64,
-    p: &ShortModelParams,
-) -> f64 {
-    if f.branch_id != branch_id || f.segments.len() != state.len() {
-        return 1.0;
-    }
-    let w = [1.0, p.segment_cross_weight][usize::from(f.crosses_literal)];
-    let (done, _) = closed_segments(&f.segments, f.from_seg0, p.segment_min_run);
-    done.map(|i| stutter(f.segments[i], state[i]).powf(w))
-        .product()
 }
 
 /// True when every coarse 1-D allele total has a state within `max(radius, frac x total)` units:

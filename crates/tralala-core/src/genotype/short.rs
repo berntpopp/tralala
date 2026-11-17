@@ -14,7 +14,7 @@ use crate::genotype::gc_dropout::{IrrDropout, irr_dropout};
 use crate::genotype::motif_tally;
 use crate::genotype::params::ShortModelParams;
 use crate::genotype::posterior::{Posterior as PosteriorSummary, solve_tuples};
-use crate::genotype::segment_states::{enclosing_factor, partial_state_factor, write_state_allele};
+use crate::genotype::segment_states::{enclosing_factor, write_state_allele};
 use crate::genotype::short_allele::materialize_short_allele;
 use crate::genotype::short_grid::{
     ActiveBranch, group_irr_buckets, hpd_95_interval, select_active_branches,
@@ -25,6 +25,7 @@ use crate::genotype::short_rates::{
     flanking_partial_point_rate, frd_background_rate, grid_count, integrated_local_rate,
     spanning_far_weight, spanning_point_rate, stutter_weight,
 };
+use crate::genotype::tail_anchor::partial_state_factor;
 use crate::genotype::types::{AssayMode, CalledAllele, LocusCall, LocusJob, sort_coupled_alleles};
 use crate::genotype::uncounted_states::run_factors;
 use crate::num::{f64_to_u32_clamped, ln_neg_binomial_pmf, u32_to_f64, usize_to_f64};
