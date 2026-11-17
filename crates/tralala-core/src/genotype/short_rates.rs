@@ -221,6 +221,10 @@ fn far_tails_weighed(branch: &ActiveBranch) -> bool {
 /// `(GAA)n(GAAGGA)n` on a pure tract) must not make the tail a unit bound that reads flank bases
 /// as extra units (FXS 24/44 called 24/45, FRDA 19/33 as 19/37). A tail with units of two
 /// segments stays a bound (`SCA8` `CTA` then `CTG`).
+/// Packs too, deliberately: the test is on the tail's bases and the branch geometry, not the
+/// catalog source. A segment of several units (pack chain, TRGT IUPAC `(GCN)n`) is still one
+/// tract when the units share a length (`len_bp` is then the tail's bp); interleaved lengths
+/// within one segment (pack `TTTTA`/`TA`/`TTA`) fail `single_unit_geometry`, as on TRGT.
 fn tail_weighed(f: &FlankingPartialFrag, branch: &ActiveBranch) -> bool {
     far_tails_weighed(branch)
         || (f.branch_id == branch.branch_id
@@ -231,8 +235,9 @@ fn tail_weighed(f: &FlankingPartialFrag, branch: &ActiveBranch) -> bool {
             && f.segments.iter().filter(|&&n| n > 0).count() == 1)
 }
 
-/// `len_bp` steps by one unit's own length with no intercept: always on uniform unit lengths; on
-/// mixed ones only when the read calibration (`branch_calib`) fit the sample's alleles so (FRDA
+/// `len_bp` is a faithful bp length of a one-unit tract: always on uniform unit lengths (any
+/// intercept there is the reference's part unit, PRNP `+3`, still real bp); on mixed ones only
+/// when the read calibration (`branch_calib`) fit one unit's own length with no intercept (FRDA
 /// pure `GAA` under `(GAA)n(GAAGGA)n`), not an interleaved tract's slope and intercept (FAME8
 /// `TTTTA`/`TA`/`TTA`: 5 bp, -3) or the uncalibrated mean unit, which a tail's bp cannot test.
 fn single_unit_geometry(branch: &ActiveBranch) -> bool {
