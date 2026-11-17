@@ -10,6 +10,7 @@ pub mod flank_realign;
 pub mod fragment;
 mod fragment_anchor;
 mod fragment_span;
+mod gc_dropout;
 mod insert_kde;
 mod locus_timing;
 pub mod long;

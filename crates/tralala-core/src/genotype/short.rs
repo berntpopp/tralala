@@ -10,6 +10,7 @@ use crate::genotype::fragment::{
     ClassifiedFragments, FlankingPartialFrag, reconcile_and_classify_short_capped,
     scale_ultra_deep_cn_inputs,
 };
+use crate::genotype::gc_dropout::{IrrDropout, irr_dropout};
 use crate::genotype::motif_tally;
 use crate::genotype::params::ShortModelParams;
 use crate::genotype::posterior::{Posterior as PosteriorSummary, solve_tuples};
@@ -23,7 +24,7 @@ use crate::genotype::short_grid::{
 };
 use crate::genotype::short_joint::{BpKernel, joint_states};
 use crate::genotype::short_rates::{
-    anchored_irr_point_rate, enclosing_point_rate, far_flank_bounds_above,
+    anchored_irr_point_rate, enclosing_point_rate, expected_anchored_irrs, far_flank_bounds_above,
     flanking_partial_point_rate, frd_background_rate, grid_count, integrated_local_rate,
     spanning_far_weight, spanning_point_rate, stutter_weight,
 };
@@ -46,6 +47,8 @@ struct GridPoint {
     branch_idx: usize,
     ln_prior: f64,
     big_lambda: f64,
+    /// The anchored-`IRR` share of `big_lambda` (`gc_dropout` scales it).
+    irr_lambda: f64,
     frag_rates: Vec<f64>,
     motif_mu_irr: Vec<f64>,
     /// Per-grammar-segment counts of a motif-switch state (`segment_states`), else 1-D.
@@ -59,6 +62,7 @@ struct ModelTables {
     frd_rates: Vec<f64>,
     pirr_counts: Vec<u64>,
     n_local: usize,
+    dropout: Option<IrrDropout>,
     params: ShortModelParams,
     read_len: f64,
 }
@@ -194,6 +198,7 @@ fn build_single_grid_point(
         branch_idx: b_i,
         ln_prior: branch.ln_prior,
         big_lambda: integrated_local_rate(len_bp, branch.unit_bp, profile),
+        irr_lambda: expected_anchored_irrs(len_bp, profile),
         frag_rates,
         motif_mu_irr,
         segments,
@@ -266,11 +271,13 @@ fn build_model_tables(
         }
     }
     points.sort_by_key(|p| (p.repcn, p.len_bp, p.branch_idx));
+    let dropout = irr_dropout(frags, &pirr_counts, profile);
     ModelTables {
         points,
         frd_rates,
         pirr_counts,
         n_local: frags.local_count(),
+        dropout,
         params: profile.short_model,
         read_len: profile.mean_read_len,
     }
@@ -284,15 +291,20 @@ fn score_genotype_tuple(indices: &[usize], tbl: &ModelTables) -> f64 {
     for idx in indices {
         ln_prob += p.branch_prior_weight * tbl.points[*idx].ln_prior;
     }
+    let (s, first_airr) = short_lower_bound::tuple_irr_scale(indices, tbl);
     for (f_i, &frd) in tbl.frd_rates.iter().enumerate() {
+        let k = if f_i >= first_airr { s } else { 1.0 };
         let mut sum_rate = frd;
         for &g_i in indices {
-            sum_rate += tbl.points[g_i].frag_rates[f_i];
+            sum_rate = k.mul_add(tbl.points[g_i].frag_rates[f_i], sum_rate);
         }
         ln_prob += (sum_rate * inv_p).max(1e-300).ln();
     }
 
-    let total_lambda: f64 = indices.iter().map(|&g_i| tbl.points[g_i].big_lambda).sum();
+    let total_lambda: f64 = indices
+        .iter()
+        .map(|&g_i| (s - 1.0).mul_add(tbl.points[g_i].irr_lambda, tbl.points[g_i].big_lambda))
+        .sum();
     let phi = p.gamma_poisson_phi;
     let inv_phi = 1.0 / phi;
     let n_loc_f = usize_to_f64(tbl.n_local);
@@ -302,7 +314,7 @@ fn score_genotype_tuple(indices: &[usize], tbl: &ModelTables) -> f64 {
     for (m_i, &k_irr) in tbl.pirr_counts.iter().enumerate() {
         let mut mu_m = p.irr_background_mean;
         for &g_i in indices {
-            mu_m += tbl.points[g_i].motif_mu_irr[m_i];
+            mu_m = s.mul_add(tbl.points[g_i].motif_mu_irr[m_i], mu_m);
         }
         if k_irr > 0 || mu_m > p.irr_background_mean + 1e-6 {
             ln_prob += ln_neg_binomial_pmf(k_irr, mu_m, phi);
@@ -639,11 +651,11 @@ pub(crate) fn genotype_short_locus(
     });
     let (cn_prof, cn_alloc) = scale_ultra_deep_cn_inputs(profile, alloc, thin_ratio);
     let branches = select_active_branches(job.locus, &frags, &profile.short_model);
-    let total_pirr: u64 = combine_paired_irrs(&cn_alloc).1.iter().sum();
-    let (fine_tbl, post) = solve_two_stage_posterior(
+    let (_, pirr_counts_all) = combine_paired_irrs(&cn_alloc);
+    let total_pirr: u64 = pirr_counts_all.iter().sum();
+    let (fine_tbl, post, open_bp) = short_lower_bound::solve_short_posterior(
         (job.ploidy, job.locus),
-        &branches,
-        &frags,
+        (&branches, &frags),
         &cn_prof,
         (&cn_alloc, job.locus.ref_len_bp(), total_pirr),
     );
@@ -681,10 +693,14 @@ pub(crate) fn genotype_short_locus(
     call.both_alleles_ge = ridge.both_alleles_ge;
     call.capture_lower_bound = ridge.capture_lb;
     call.low_support = low_support;
+    short_lower_bound::mark_lower_bound(&mut call, open_bp, (&branches, &cn_prof));
     super::satellite::flag_call(&mut call, &frags, &cn_prof);
     super::pool_only::flag_call(&mut call, &cn_alloc, &cn_prof);
     call
 }
+
+#[path = "short_lower_bound.rs"]
+mod short_lower_bound;
 
 #[path = "short_mosaic.rs"]
 mod short_mosaic;
