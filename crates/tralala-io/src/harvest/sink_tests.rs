@@ -564,7 +564,7 @@ fn cag_sinks(pos: u64) -> Vec<SinkTract> {
             chrom: format!("c{i}"),
             start0: pos,
             end: pos + 30,
-            motif: canonical_motif(b"CAG"),
+            motif: tralala_core::seq::canonical_motif(b"CAG"),
             long_read: false,
         })
         .collect()
