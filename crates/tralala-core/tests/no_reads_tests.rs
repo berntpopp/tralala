@@ -1,5 +1,5 @@
 //! A locus with no informative reads is a missing call (`./.`, `FILTER=NoReads`, no clinical
-//! status), never a confident reference genotype (#45); one informative read still calls.
+//! status), never a confident reference genotype (#45); a short-read locus needs two own reads (ws-7y).
 
 use tralala_core::catalog::{Karyotype, parse_trgt_catalog};
 use tralala_core::clinical::{Band, ClinicalSpec};
@@ -114,29 +114,41 @@ fn one_spanning_long_read_still_calls() -> TestResult {
     Ok(())
 }
 
-#[test]
-fn one_enclosing_short_read_still_calls() -> TestResult {
-    let win = window("chr4")?;
+/// A 150 bp read enclosing the 6-unit repeat, starting `lead` bp into the left flank.
+fn enclosing_read(win: &SynthLongWindow, lead: usize, qname: &str) -> RawReadRecord {
     let seq = [
-        &win.left_flank[2_940..],
+        &win.left_flank[3_000 - lead..],
         &b"CAG".repeat(6)[..],
-        &win.right_flank[..72],
+        &win.right_flank[..132 - lead],
     ]
     .concat();
-    let read = RawReadRecord {
-        qname: b"s1".to_vec(),
+    let pos0 = i64::try_from(3_000 - lead).unwrap_or(0);
+    RawReadRecord {
+        qname: qname.as_bytes().to_vec(),
         qual: vec![37; seq.len()],
         ref_id: 0,
-        pos0: 2_940,
-        end0: 3_090,
+        pos0,
+        end0: pos0 + 150,
         mapq: 60,
         cigar_ops: vec![150 << 4],
         seq,
         ..RawReadRecord::default()
-    };
-    let c = call(&win, TechMode::ShortRead, Karyotype::Xx, &[read]);
+    }
+}
+
+/// ws-7y: one own read sizes no locus (`no_reads.min_own_reads` 2); two enclosing reads call.
+#[test]
+fn one_enclosing_short_read_is_no_reads_two_call() -> TestResult {
+    let win = window("chr4")?;
+    let one = [enclosing_read(&win, 60, "s1")];
+    let c = call(&win, TechMode::ShortRead, Karyotype::Xx, &one);
     let (row, _) = render(&c)?;
     assert_eq!(c.read_counts.enclosing, 1, "{row}");
+    assert!(c.alleles.is_empty() && row.contains("NoReads"), "{row}");
+    let two = [one[0].clone(), enclosing_read(&win, 63, "s2")];
+    let c = call(&win, TechMode::ShortRead, Karyotype::Xx, &two);
+    let (row, _) = render(&c)?;
+    assert_eq!(c.read_counts.enclosing, 2, "{row}");
     assert_eq!(c.alleles.len(), 2, "{row}");
     assert!(!row.contains("NoReads"), "{row}");
     Ok(())
