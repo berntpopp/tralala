@@ -5,7 +5,7 @@ use std::io::Read;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use tralala_core::catalog::LocusSpec;
-use tralala_core::genotype::{GlobalIrrPool, RawReadRecord, TechMode};
+use tralala_core::genotype::{GlobalIrrPool, RawReadRecord, ReadBag, TechMode};
 
 use crate::bam::{BamRecord, BamStreamReader};
 use crate::bgzf::VirtualOffset;
@@ -62,7 +62,7 @@ impl StreamMateState {
         &mut self,
         rec: &BamRecord,
         spans_by_ref: &BTreeMap<usize, Vec<TargetSpan>>,
-        locus_reads: &mut [Vec<RawReadRecord>],
+        locus_reads: &mut [ReadBag],
     ) {
         if (rec.flag & 0x1) == 0 || (rec.flag & (0x100 | 0x200 | 0x800)) != 0 {
             return;
@@ -118,7 +118,7 @@ impl StreamMateState {
         &mut self,
         rec: &BamRecord,
         spans_by_ref: &BTreeMap<usize, Vec<TargetSpan>>,
-        locus_reads: &mut [Vec<RawReadRecord>],
+        locus_reads: &mut [ReadBag],
     ) -> bool {
         if (rec.flag & (0x100 | 0x200 | 0x800)) != 0 {
             return true;
@@ -156,7 +156,7 @@ fn assign_stream_record(
     spans: &[TargetSpan],
     loci: &[LocusSpec],
     seen_per_locus: &mut [FxHashSet<VirtualOffset>],
-    out: (&mut [Vec<RawReadRecord>], &mut Vec<usize>),
+    out: (&mut [ReadBag], &mut Vec<usize>),
 ) -> bool {
     let (locus_reads, matched_buf) = out;
     matched_buf.clear();
@@ -210,7 +210,7 @@ pub(crate) fn harvest_bam_stream<R: Read>(
     let spans_by_ref = build_contig_target_spans(stream.header(), &loci, effective_tech);
     let motif_table = compile_catalog_motif_table(&loci);
 
-    let mut locus_reads = vec![Vec::new(); loci.len()];
+    let mut locus_reads = vec![ReadBag::default(); loci.len()];
     let mut seen_per_locus: Vec<FxHashSet<VirtualOffset>> = vec![FxHashSet::default(); loci.len()];
     let mut mate_state = StreamMateState::default();
     let mut irr_tracker = PendingIrrTracker::keeping_qnames();

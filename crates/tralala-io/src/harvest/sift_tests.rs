@@ -52,14 +52,9 @@ fn fresh_state<'a>(
     }
 }
 
-type Outcome = (
-    Vec<bool>,
-    BTreeMap<Vec<u8>, u32>,
-    [usize; 3],
-    Vec<Vec<RawReadRecord>>,
-);
+type Outcome = (Vec<bool>, BTreeMap<Vec<u8>, u32>, [usize; 3], Vec<ReadBag>);
 
-fn outcome(state: SinkSweepState<'_>, used: Vec<bool>, reads: Vec<Vec<RawReadRecord>>) -> Outcome {
+fn outcome(state: SinkSweepState<'_>, used: Vec<bool>, reads: Vec<ReadBag>) -> Outcome {
     let n = [
         state.rescued_mates,
         state.recovered_irr_mates,
@@ -87,12 +82,12 @@ fn sifted_ingest_equals_whole_record_ingest() {
         anchor("local".to_owned(), 0x41),
         anchor("local".to_owned(), 0x81),
     ]);
-    let plan = build_rescue_plan(&loci, &[bag.clone()], (2, usize::MAX));
+    let plan = build_rescue_plan(&loci, &[ReadBag::from(bag.clone())], (2, usize::MAX));
     let table = compile_catalog_motif_table(&loci);
     let recs = mixed_records();
     let spans: IrrSpans = BTreeMap::from([(1, vec![(0, 8_000)])]);
     for spans in [None, Some(&spans)] {
-        let (mut whole, mut reads) = (fresh_state(&table, spans), vec![bag.clone()]);
+        let (mut whole, mut reads) = (fresh_state(&table, spans), vec![ReadBag::from(bag.clone())]);
         let used: Vec<bool> = recs
             .iter()
             .map(|r| {
@@ -114,7 +109,8 @@ fn sifted_ingest_equals_whole_record_ingest() {
             want.1
         );
 
-        let (mut sifted, mut reads) = (fresh_state(&table, spans), vec![bag.clone()]);
+        let (mut sifted, mut reads) =
+            (fresh_state(&table, spans), vec![ReadBag::from(bag.clone())]);
         let items: Vec<_> = recs
             .iter()
             .map(|r| sift(r, &plan, (&table, spans)))

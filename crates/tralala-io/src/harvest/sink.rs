@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use rustc_hash::{FxHashMap, FxHashSet};
 use tralala_core::catalog::{CompiledSegment, LocusSpec};
 use tralala_core::genotype::sink_gate::SinkGateParams;
-use tralala_core::genotype::{GlobalIrrPool, RawReadRecord};
+use tralala_core::genotype::{GlobalIrrPool, RawReadRecord, ReadBag};
 use tralala_core::seq::{canonical_motif, for_each_canonical_kmer, revcomp_bytes};
 
 use crate::bam::BamRecord;
@@ -439,7 +439,7 @@ impl<'a> SinkSweepState<'a> {
         &mut self,
         recs: &[SweepRec<'a>],
         plan: &RescuePlan,
-        locus_reads: &mut [Vec<RawReadRecord>],
+        locus_reads: &mut [ReadBag],
         mut on_used: impl FnMut(i32, bool),
     ) {
         for r in recs {
@@ -460,12 +460,7 @@ impl<'a> SinkSweepState<'a> {
     }
 
     /// Sifts `recs` in parallel (`rayon`), then ingests them in order: thread-count invariant.
-    fn ingest_batch(
-        &mut self,
-        recs: &[BamRecord],
-        plan: &RescuePlan,
-        locus_reads: &mut [Vec<RawReadRecord>],
-    ) {
+    fn ingest_batch(&mut self, recs: &[BamRecord], plan: &RescuePlan, locus_reads: &mut [ReadBag]) {
         let ctx = (self.motif_table, self.irr_spans);
         let sifted: Vec<SweepRec<'a>> = recs.par_iter().map(|r| sift(r, plan, ctx)).collect();
         self.ingest_sifted(&sifted, plan, locus_reads, |_, _| ());
@@ -476,7 +471,7 @@ impl<'a> SinkSweepState<'a> {
         rec: &BamRecord,
         pur: Option<(&'a [u8], f64)>,
         plan: &RescuePlan,
-        locus_reads: &mut [Vec<RawReadRecord>],
+        locus_reads: &mut [ReadBag],
     ) -> bool {
         if (rec.flag & (0x100 | 0x200 | 0x800)) != 0 || rec.duplex_code() == Some(-1) {
             return false;
@@ -503,7 +498,7 @@ impl<'a> SinkSweepState<'a> {
         rec: &BamRecord,
         mate_bit: u16,
         targets: &[WantedTarget],
-        locus_reads: &mut [Vec<RawReadRecord>],
+        locus_reads: &mut [ReadBag],
     ) -> bool {
         let mut raw_opt: Option<RawReadRecord> = None;
         let mut is_irr_opt: Option<bool> = None;
@@ -543,7 +538,7 @@ fn sweep_sink_contigs<R: IndexedAlignments + Send>(
     window_bp: u64,
     plan: &RescuePlan,
     state: &mut SinkSweepState<'_>,
-    (loci, locus_reads, sinks): (&[LocusSpec], &mut [Vec<RawReadRecord>], &[SinkTract]),
+    (loci, locus_reads, sinks): (&[LocusSpec], &mut [ReadBag], &[SinkTract]),
 ) -> Result<(), IoError> {
     let merged = plan
         .sink_intervals
@@ -574,7 +569,7 @@ fn sweep_sink_contigs<R: IndexedAlignments + Send>(
 pub(crate) fn rescue_mates_and_harvest_sinks<R: IndexedAlignments + Send>(
     readers: (&mut R, &(impl Fn() -> Result<R, IoError> + Sync)),
     loci: &[LocusSpec],
-    locus_reads: &mut [Vec<RawReadRecord>],
+    locus_reads: &mut [ReadBag],
     (sinks, max_rescue_windows, window_bp, gate): (&[SinkTract], usize, u64, SinkGateParams),
 ) -> Result<GlobalIrrPool, IoError> {
     let (reader, open_sibling) = readers;

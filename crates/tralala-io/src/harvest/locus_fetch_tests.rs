@@ -91,7 +91,7 @@ fn locus_reads_at(
     loci: &[LocusSpec],
     threads: usize,
     window_bp: u64,
-) -> Vec<Vec<RawReadRecord>> {
+) -> Vec<ReadBag> {
     let open = || Ok(base.clone());
     let mut reader = base.clone();
     let pool = rayon::ThreadPoolBuilder::new()

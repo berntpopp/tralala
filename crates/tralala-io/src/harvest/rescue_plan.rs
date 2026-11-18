@@ -4,7 +4,7 @@
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::BTreeMap;
 use tralala_core::catalog::LocusSpec;
-use tralala_core::genotype::RawReadRecord;
+use tralala_core::genotype::{RawReadRecord, ReadBag};
 use tralala_core::num::usize_to_f64;
 
 use super::rescue_guard::WindowOrigin;
@@ -37,12 +37,13 @@ pub(super) struct RescuePlan {
 
 pub(super) fn build_rescue_plan(
     loci: &[LocusSpec],
-    locus_reads: &[Vec<RawReadRecord>],
+    locus_reads: &[ReadBag],
     limits: (usize, usize),
 ) -> RescuePlan {
     let mut plan = RescuePlan::default();
 
     for (loc_idx, (loc, bag)) in loci.iter().zip(locus_reads).enumerate() {
+        let bag = &bag.to_records()[..];
         let mut mask_by_qname: FxHashMap<&[u8], u8> = FxHashMap::default();
         for r in bag {
             if r.is_paired() && !r.is_secondary() && !r.is_supplementary() && !r.is_qc_fail() {

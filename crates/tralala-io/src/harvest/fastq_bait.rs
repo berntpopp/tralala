@@ -5,7 +5,7 @@ use std::path::Path;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use tralala_core::catalog::LocusSpec;
-use tralala_core::genotype::{GlobalIrrPool, LocusRefContext, RawReadRecord};
+use tralala_core::genotype::{GlobalIrrPool, LocusRefContext, RawReadRecord, ReadBag};
 use tralala_core::seq::{for_each_canonical_kmer, revcomp_bytes};
 
 use crate::error::IoError;
@@ -498,10 +498,10 @@ pub fn harvest_fastq_files(
     fastq2: Option<&Path>,
     loci: &[LocusSpec],
     ref_contexts: &[LocusRefContext],
-) -> Result<(Vec<Vec<RawReadRecord>>, GlobalIrrPool), IoError> {
+) -> Result<(Vec<ReadBag>, GlobalIrrPool), IoError> {
     let index = build_global_fastq_index(loci, ref_contexts)?;
     let motif_table = compile_catalog_motif_table(loci);
-    let mut locus_reads = vec![Vec::new(); loci.len()];
+    let mut locus_reads = vec![ReadBag::default(); loci.len()];
     let mut counts_by_motif = BTreeMap::new();
 
     if let Some(fq2) = fastq2 {
@@ -543,7 +543,7 @@ pub fn harvest_fastq_files(
 fn harvest_single_stream(
     fq: &Path,
     env: &PairedFastqEnv<'_>,
-    locus_reads: &mut [Vec<RawReadRecord>],
+    locus_reads: &mut [ReadBag],
     irr_counts: &mut BTreeMap<Vec<u8>, u32>,
 ) -> Result<(), IoError> {
     let mut reader = FastqReader::open(fq)?;
@@ -580,7 +580,7 @@ fn harvest_paired_stream(
     fq1: &Path,
     fq2: &Path,
     env: &PairedFastqEnv<'_>,
-    locus_reads: &mut [Vec<RawReadRecord>],
+    locus_reads: &mut [ReadBag],
     irr_counts: &mut BTreeMap<Vec<u8>, u32>,
 ) -> Result<(), IoError> {
     let mut reader = PairedFastqReader::open(fq1, fq2)?;
