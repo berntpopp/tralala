@@ -236,7 +236,7 @@ pub(crate) fn harvest_bam_stream<R: Read>(
             mate_state.on_locus_record(&rec, &spans_by_ref, &mut locus_reads);
         } else if !mate_state.on_off_target_record(&rec, &spans_by_ref, &mut locus_reads) {
             let pur = irr_read_purity(&rec, &motif_table);
-            irr_tracker.ingest_bam_record(&rec, pur);
+            irr_tracker.ingest_bam_record(&rec, pur, &motif_table);
         }
     }
 

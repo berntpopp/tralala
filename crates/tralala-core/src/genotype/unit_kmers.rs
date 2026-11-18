@@ -32,6 +32,10 @@ fn expand_short_unit_tuples(units: &[Vec<u8>], target_bp: usize, out_kmers: &mut
     let mut frontier: Vec<Vec<u8>> = units.to_vec();
     let mut expansions = frontier.len();
 
+    // ponytail: depth-first under a 2,048-chain cap. Past it (5 codon units, ~3,900 chains to
+    // 15 bp: RUNX2) only the last units' subtrees are whole; they still hold every 4-unit run
+    // as a suffix, so in-frame coverage is complete, but some off-frame 5-unit 12-mers are
+    // missing. Go breadth-first with a larger cap if a 5+-unit locus undercounts.
     while let Some(cur) = frontier.pop() {
         if cur.len() >= UNIT_KMER_K {
             collect_seq_12mers(&cur, out_kmers);
@@ -50,6 +54,19 @@ fn expand_short_unit_tuples(units: &[Vec<u8>], target_bp: usize, out_kmers: &mut
             expansions += 1;
         }
     }
+}
+
+/// Canonical 2-bit 12-mers of every concatenation of 2..=8 short `units` (all `<= 12` bp, one
+/// `< 12`), so a degenerate `(GCN)n` tract's mixed codon runs are covered; empty otherwise.
+#[must_use]
+pub fn short_unit_tuple_kmers(units: &[Vec<u8>]) -> Vec<u32> {
+    let min_len = units.iter().map(Vec::len).min().unwrap_or(UNIT_KMER_K);
+    let max_len = units.iter().map(Vec::len).max().unwrap_or(UNIT_KMER_K);
+    let mut kmers = Vec::new();
+    if min_len < UNIT_KMER_K && (2..=8).contains(&units.len()) && max_len <= UNIT_KMER_K {
+        expand_short_unit_tuples(units, UNIT_KMER_K + max_len - 1, &mut kmers);
+    }
+    kmers
 }
 
 fn deduplicate_normalized_units(raw_units: &[&[u8]]) -> Vec<Vec<u8>> {
@@ -96,12 +113,7 @@ impl UnitKmers {
             }
         }
 
-        let min_len = unique.iter().map(Vec::len).min().unwrap_or(UNIT_KMER_K);
-        let max_len = unique.iter().map(Vec::len).max().unwrap_or(UNIT_KMER_K);
-        if min_len < UNIT_KMER_K && (2..=8).contains(&unique.len()) && max_len <= UNIT_KMER_K {
-            expand_short_unit_tuples(&unique, UNIT_KMER_K + max_len - 1, &mut kmers);
-        }
-
+        kmers.extend(short_unit_tuple_kmers(&unique));
         kmers.sort_unstable();
         kmers.dedup();
         Self { kmers }
@@ -481,5 +493,28 @@ mod tests {
             single_phase_purity(&short, b"CCG"),
         );
         assert_eq!(a.to_bits(), b.to_bits());
+    }
+
+    /// RUNX2's five 3 bp units make ~3,900 chains to 15 bp, past the 2,048 cap: every
+    /// four-unit run must still be scored, the first unit's included.
+    #[test]
+    fn five_codon_units_keep_every_four_unit_run() {
+        let units: Vec<Vec<u8>> = ["CAA", "CAG", "GCA", "GCG", "GCT"]
+            .iter()
+            .map(|u| u.as_bytes().to_vec())
+            .collect();
+        let mut kmers = super::short_unit_tuple_kmers(&units);
+        kmers.sort_unstable();
+        let mut missing = 0_usize;
+        for n in 0..625_usize {
+            let run: Vec<u8> = (0..4)
+                .flat_map(|d| units[n.div_euclid(5_usize.pow(d)) % 5].clone())
+                .collect();
+            crate::seq::for_each_canonical_kmer(&run, 12, |_, k, _| {
+                let found = u32::try_from(k).is_ok_and(|k| kmers.binary_search(&k).is_ok());
+                missing += usize::from(!found);
+            });
+        }
+        assert_eq!(missing, 0);
     }
 }
