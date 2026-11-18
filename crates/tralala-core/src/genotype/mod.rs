@@ -54,6 +54,7 @@ pub use types::{
     AssayMode, CalledAllele, EvidenceCounts, GenotypeConfig, GlobalIrrPool, LocusCall,
     LocusRefContext, PcrMode, RawReadRecord, TechMode, UnitSpread, sort_coupled_alleles,
 };
+pub use unit_kmers::short_unit_tuple_kmers;
 
 use crate::automaton::DecompScratch;
 use crate::catalog::LocusSpec;

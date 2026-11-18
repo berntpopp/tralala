@@ -111,6 +111,26 @@ fn has_kmer(bits: &[u64], k: u32) -> bool {
         .is_some_and(|w| (w >> (k & 63)) & 1 == 1)
 }
 
+impl CatalogMotifTable {
+    /// The motif a pure pair counts under: the mates' shared motif, or the `VNTR` entry canon
+    /// when the mates scored two motifs of one degenerate locus (a codon-mix mate and a
+    /// `CCG`-rich mate of the same `(GCN)n` tract).
+    #[must_use]
+    pub fn pair_motif<'a>(&'a self, m1: &'a [u8], m2: &'a [u8]) -> Option<&'a [u8]> {
+        if m1 == m2 {
+            return Some(m1);
+        }
+        let canon = |m: &'a [u8]| -> &'a [u8] {
+            self.vntr_siblings
+                .iter()
+                .find(|(s, _)| s.as_slice() == m)
+                .map_or(m, |(_, c)| c.as_slice())
+        };
+        let c = canon(m1);
+        (c == canon(m2)).then_some(c)
+    }
+}
+
 /// Best motif and purity of an `IRR`-eligible read: primary, paired, not `QC`-fail, not
 /// duplex-negative. No `0x400` skip: markdup cannot tell PCR copies of in-repeat pairs
 /// (degenerate placements).
@@ -406,8 +426,7 @@ mod tests {
             .collect();
         let table = CatalogMotifTable {
             cyclic_motifs,
-            vntr_entries: Vec::new(),
-            vntr_union: Vec::new(),
+            ..CatalogMotifTable::default()
         };
         let mut rng = RngStream::new(7, "PURITY_PREFILTER");
         for trial in 0..600_usize {
@@ -521,6 +540,7 @@ mod tests {
                 .collect(),
             vntr_union: kmer12_bitset(union.iter().copied()),
             vntr_entries,
+            ..CatalogMotifTable::default()
         };
         (table, union)
     }
@@ -583,5 +603,28 @@ mod tests {
             assert_exact_at_or_above_anchor(fast, slow);
         }
         assert!(above > 2_000 && below > 2_000, "{above} {below}");
+    }
+
+    /// A clean in-repeat pair (1 and 2 edits) of a degenerate `(GCN)n` polyalanine tract (TBX1,
+    /// R99, WS-7W). Mate 1's codon mix reaches no cyclic motif's 0.85 and is not a unit dimer:
+    /// only every unit tuple covers it (`AGC`). Mate 2 is cyclic `CCG` at 0.86, a sibling motif
+    /// of the same locus, so the pair still pools.
+    #[test]
+    fn mixed_codon_polyalanine_pair_is_pooled() {
+        let cat = "chr22\t19766762\t19766807\tID=T;MOTIFS=GCN;STRUC=(GCN)n\n";
+        let loci = tralala_core::catalog::parse_trgt_catalog(cat).unwrap_or_default();
+        let table = crate::harvest::sink::compile_catalog_motif_table(&loci);
+        let r1 = concat!(
+            "CTGCCGCCGCGGCCGCCGCTGCCGCCGCCGCAGCTGCCGCCGCGGCCGCCGCGGCCGCGGCCGCGGCCGCGGCCGCCGCCGCC",
+            "GCCGCAGCTGCCGCTGCCGCCGCCGCCGCTGCCGCTGCCGCTGCCGCCGCGCCGCCGCAGCTGCCGCC"
+        );
+        let r2 = concat!(
+            "CCGCTGCCGCGGCCGCAGCTGCCGCCGCGGCCGCAGCTGCCGCCGCGGCCGCCGCGGCCGCGGCCGCCGCAGCTGCCGCAGCT",
+            "TCCGCGGCCGCCGCTGCCGCGGCCGCCGCCGCCGCAGCTGCCGCCGCCGCCGCCGCTGCCGCCGCCGC"
+        );
+        let m1 = best_catalog_motif_purity(r1.as_bytes(), &table);
+        assert!(m1.is_some_and(|(_, p)| p >= PURE_IRR_MIN_PURITY), "{m1:?}");
+        let pair = crate::harvest::sink::pair_pure_irr(r1.as_bytes(), r2.as_bytes(), &table);
+        assert_eq!(pair, Some(b"AGC".as_slice()));
     }
 }
