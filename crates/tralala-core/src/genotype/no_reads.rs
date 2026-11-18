@@ -13,7 +13,8 @@ use crate::genotype::types::CalledAllele;
 pub struct NoReadsParams {
     /// No-call a locus short of own reads (`true`); `false` genotypes it from pooled pairs.
     pub no_call: bool,
-    /// Own reads a locus needs to be genotyped (`1`).
+    /// Own reads a locus needs to be genotyped (`2`: one stray read, often a weak flank
+    /// anchor of a pure read from an expansion elsewhere, sizes no locus).
     pub min_own_reads: usize,
 }
 
@@ -21,7 +22,7 @@ impl NoReadsParams {
     /// The defaults, `const` for test fixtures.
     pub const DEFAULT: Self = Self {
         no_call: true,
-        min_own_reads: 1,
+        min_own_reads: 2,
     };
 }
 
@@ -58,26 +59,40 @@ mod tests {
 
     const FLANK: usize = 2_000;
 
-    fn read(seq: &[u8], pos0: usize, flag: u16, mate: (usize, i32)) -> RawReadRecord {
+    fn read(seq: &[u8], pos0: usize, flag: u16, (qname, mate): (&str, usize)) -> RawReadRecord {
         let p = |x: usize| i64::try_from(x).unwrap_or(0);
         RawReadRecord {
-            qname: b"own".to_vec(),
+            qname: qname.as_bytes().to_vec(),
             seq: seq.to_vec(),
             qual: vec![37; seq.len()],
             pos0: p(pos0),
             end0: p(pos0 + seq.len()),
             mapq: 60,
             flag,
-            next_pos0: p(mate.0),
-            tlen: mate.1,
+            next_pos0: p(mate),
             cigar_ops: vec![u32::try_from(seq.len()).unwrap_or(150) << 4],
             ..RawReadRecord::default()
         }
     }
 
-    /// A 10-unit `CGG` locus given 20 pooled pure pairs and `own` reads (`own_partial`: one
-    /// pair whose first read runs from the left flank 50 bp into the repeat).
-    fn call_with(own_partial: bool) -> Result<LocusCall, Box<dyn std::error::Error>> {
+    /// A locus's own read pair: one read runs from the left flank `n` bp into the repeat
+    /// (a flanking partial), or `None`: a left-flank mate anchors a pure in-repeat read.
+    fn own_pair(left: &[u8], into: Option<usize>, i: usize) -> [RawReadRecord; 2] {
+        let q = format!("own{i}");
+        let (m0, flank_len) = (FLANK - 300 - 9 * i, 150);
+        let r1 = match into {
+            Some(n) => [&left[FLANK + n - 150..], b"CGG".repeat(60).as_slice()].concat(),
+            None => b"CGG".repeat(50),
+        };
+        let p1 = into.map_or(FLANK, |n| FLANK + n - 150);
+        [
+            read(&r1[..150], p1, 0x93, (&q, m0)),
+            read(&left[m0..m0 + flank_len], m0, 0x63, (&q, p1)),
+        ]
+    }
+
+    /// A 10-unit `CGG` locus given 20 pooled pure pairs and the `own` pairs of [`own_pair`].
+    fn call_with(own: &[Option<usize>]) -> Result<LocusCall, Box<dyn std::error::Error>> {
         let end = FLANK + 30;
         let bed = format!("chr1\t{FLANK}\t{end}\tID=T;MOTIFS=CGG;STRUC=(CGG)n\n");
         let locus = parse_trgt_catalog(&bed)?.remove(0);
@@ -90,21 +105,11 @@ mod tests {
         let (left, right) = (flank(), flank());
         let window = [left.as_slice(), &b"CGG".repeat(10), &right].concat();
         let ref_ctx = LocusRefContext::from_window(&locus, 0, &window)?;
-        let reads = if own_partial {
-            let r1 = [&left[FLANK - 100..], b"CGG".repeat(17).as_slice()].concat();
-            let r1 = &r1[..150];
-            vec![
-                read(r1, FLANK - 100, 0x63, (FLANK - 400, -400)),
-                read(
-                    &left[FLANK - 400..FLANK - 250],
-                    FLANK - 400,
-                    0x93,
-                    (FLANK - 100, 400),
-                ),
-            ]
-        } else {
-            Vec::new()
-        };
+        let reads: Vec<RawReadRecord> = own
+            .iter()
+            .enumerate()
+            .flat_map(|(i, &into)| own_pair(&left, into, i))
+            .collect();
         let cfg = GenotypeConfig::default();
         let profile = SampleProfile::calibrate(&[], &locus, &ref_ctx, 2, &cfg);
         let job = LocusJob {
@@ -128,10 +133,7 @@ mod tests {
         Ok(String::from_utf8(out)?)
     }
 
-    #[test]
-    fn a_locus_with_only_pooled_pairs_is_a_no_reads_no_call() -> TestResult {
-        let call = call_with(false)?;
-        assert_eq!(call.read_counts.paired_irr, 20, "{:?}", call.read_counts);
+    fn assert_no_reads(call: LocusCall) -> TestResult {
         assert!(call.alleles.is_empty(), "{:?}", call.alleles);
         assert_eq!(call.gq, 0);
         let row = tsv(call)?;
@@ -143,13 +145,24 @@ mod tests {
     }
 
     #[test]
-    fn one_own_flanking_read_still_gets_a_genotype() -> TestResult {
-        let call = call_with(true)?;
-        assert_eq!(
-            call.read_counts.flanking_partial, 1,
-            "{:?}",
-            call.read_counts
-        );
+    fn a_locus_with_only_pooled_pairs_is_a_no_reads_no_call() -> TestResult {
+        let call = call_with(&[])?;
+        assert_eq!(call.read_counts.paired_irr, 20, "{:?}", call.read_counts);
+        assert_no_reads(call)
+    }
+
+    #[test]
+    fn one_own_anchored_read_and_the_pool_is_a_no_reads_no_call() -> TestResult {
+        let call = call_with(&[None])?;
+        assert_eq!(call.read_counts.anchored_irr, 1, "{:?}", call.read_counts);
+        assert_no_reads(call)
+    }
+
+    #[test]
+    fn two_own_reads_get_a_genotype() -> TestResult {
+        let call = call_with(&[None, Some(50)])?;
+        let rc = call.read_counts;
+        assert_eq!((rc.anchored_irr, rc.flanking_partial), (1, 1), "{rc:?}");
         assert_eq!(call.alleles.len(), 2, "{:?}", call.alleles);
         assert!(!tsv(call)?.contains("NoReads"));
         Ok(())
