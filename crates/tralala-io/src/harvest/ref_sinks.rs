@@ -9,7 +9,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
-use tralala_core::seq::canonical_motif;
+use tralala_core::degenerate::complement_mask;
+pub use tralala_core::degenerate::degenerate_motif;
+use tralala_core::seq::{canonical_motif, iupac_mask};
 
 /// A pure reference tract `[start0, end)` of canonical motif `motif` on `chrom`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -159,6 +161,103 @@ fn push_period_tract(
         let to64 = |x: usize| u64::try_from(x).unwrap_or(0);
         out.push((to64(start), to64(end), motif.clone()));
     }
+}
+
+/// A degenerate tract tolerates mismatched bases at least this many bp apart (one per 20 bp).
+const DEGENERATE_MISMATCH_SPACING_BP: usize = 20;
+/// A degenerate tract whose most frequent unit fills at least this % of it is a pure tract, which
+/// [`find_pure_tracts`] reports: only mixed-unit tracts are kept.
+const DEGENERATE_MAX_TOP_UNIT_PCT: usize = 80;
+
+/// Mixed-unit tracts of `seq` at least `min_bp` long matching a degenerate class of `classes`
+/// ([`degenerate_motif`]) in phase on either strand, with isolated mismatched bases at least
+/// 20 bp apart. bwa scatters in-repeat pairs of a mixed-codon allele (FOXL2's `(GCN)n`) over such
+/// tracts, which [`find_pure_tracts`] misses. Labelled by the most frequent canonical unit, which
+/// must be in `wanted`; tracts inside another are dropped.
+#[must_use]
+pub fn find_degenerate_tracts(
+    seq: &[u8],
+    classes: &BTreeSet<Vec<u8>>,
+    wanted: &BTreeSet<Vec<u8>>,
+    min_bp: usize,
+) -> Vec<(u64, u64, Vec<u8>)> {
+    let mut out = Vec::new();
+    for class in classes {
+        let pat: Vec<u8> = class.iter().map(|&b| iupac_mask(b)).collect();
+        let rc: Vec<u8> = pat.iter().rev().map(|&m| complement_mask(m)).collect();
+        let strands = if rc == pat { vec![pat] } else { vec![pat, rc] };
+        for pat in &strands {
+            for frame in 0..pat.len() {
+                for (s, e) in degenerate_runs(seq, pat, frame) {
+                    if e - s >= min_bp
+                        && let Some(label) = mixed_label(&seq[s..e], pat.len(), wanted)
+                    {
+                        let to64 = |x: usize| u64::try_from(x).unwrap_or(0);
+                        out.push((to64(s), to64(e), label));
+                    }
+                }
+            }
+        }
+    }
+    out.sort_unstable_by(|a, b| a.0.cmp(&b.0).then(b.1.cmp(&a.1)).then(a.2.cmp(&b.2)));
+    let mut max_end = 0;
+    out.retain(|t| {
+        let keep = t.1 > max_end;
+        max_end = max_end.max(t.1);
+        keep
+    });
+    out
+}
+
+/// Maximal runs where base `k` matches `pat[(k - frame) mod p]`, starting and ending on a match.
+fn degenerate_runs(seq: &[u8], pat: &[u8], frame: usize) -> Vec<(usize, usize)> {
+    let period = pat.len();
+    let mut out = Vec::new();
+    // (start, end after the last match, last mismatch)
+    let mut run: Option<(usize, usize, Option<usize>)> = None;
+    // Pattern index of each base, rolled instead of `(k - frame) mod p` per base.
+    let mut idx = (period - frame % period) % period;
+    for (k, &base) in seq.iter().enumerate() {
+        let mask = iupac_mask(base);
+        let hit = mask.is_power_of_two() && mask & pat[idx] != 0;
+        idx = if idx + 1 == period { 0 } else { idx + 1 };
+        run = match (run, hit) {
+            (None, true) => Some((k, k + 1, None)),
+            (None, false) => None,
+            (Some((start, _, last)), true) => Some((start, k + 1, last)),
+            (Some((start, end, last)), false)
+                if end == k && last.is_none_or(|x| k - x >= DEGENERATE_MISMATCH_SPACING_BP) =>
+            {
+                Some((start, end, Some(k)))
+            }
+            (Some((start, end, _)), false) => {
+                out.push((start, end));
+                None
+            }
+        };
+    }
+    out.extend(run.map(|(start, end, _)| (start, end)));
+    out
+}
+
+/// The most frequent canonical `p`-bp unit of `tract` (ties: smallest) if it is in `wanted` and
+/// no single unit fills 80 % of the tract.
+fn mixed_label(tract: &[u8], p: usize, wanted: &BTreeSet<Vec<u8>>) -> Option<Vec<u8>> {
+    let mut exact: BTreeMap<Vec<u8>, usize> = BTreeMap::new();
+    let mut canon: BTreeMap<Vec<u8>, usize> = BTreeMap::new();
+    for u in tract.chunks_exact(p) {
+        *exact.entry(u.to_ascii_uppercase()).or_default() += 1;
+        *canon.entry(canonical_motif(u)).or_default() += 1;
+    }
+    let n: usize = exact.values().sum();
+    let top = exact.values().max().copied().unwrap_or(n);
+    if top * 100 >= n * DEGENERATE_MAX_TOP_UNIT_PCT {
+        return None;
+    }
+    let best = canon
+        .iter()
+        .max_by(|a, b| a.1.cmp(b.1).then(b.0.cmp(a.0)))?;
+    (best.0.len() == p && wanted.contains(best.0)).then(|| best.0.clone())
 }
 
 /// The `n` longest tracts of each motif, in input order. bwa parks a pure read on the motif's
@@ -399,6 +498,35 @@ mod tests {
         );
         assert_eq!(
             super::find_period_tracts(&seq, &wanted(&["CAGG"]), 800),
+            vec![]
+        );
+    }
+
+    /// A mixed-codon GCN tract (FOXL2's hg38 chr17 sink) is found on either strand, labelled by
+    /// its most frequent canonical codon; one bad base is tolerated, pure tracts are not mixed.
+    #[test]
+    fn finds_mixed_codon_tracts_of_degenerate_classes() {
+        let mut rng = tralala_core::rng::RngStream::new(5, "DEGENERATE_TRACTS");
+        let mixed = b"GCAGCTGCGGCAGCCGCAGCAGCGGCTGCAGCTGTAGCAGCC".to_vec(); // GTA: one bad base
+        let seq = [
+            random_seq(500, &mut rng),
+            mixed.clone(),
+            random_seq(500, &mut rng),
+            tralala_core::seq::revcomp_bytes(&mixed),
+            random_seq(500, &mut rng),
+            b"CAG".repeat(20),
+            random_seq(500, &mut rng),
+        ]
+        .concat();
+        let classes = BTreeSet::from([b"CNG".to_vec()]);
+        let t = super::find_degenerate_tracts(&seq, &classes, &wanted(&["CAG", "CCG"]), 30);
+        let spans: Vec<(u64, u64)> = t.iter().map(|x| (x.0, x.1)).collect();
+        assert!(t.iter().all(|x| x.2 == b"AGC"), "{t:?}");
+        assert_eq!(spans.len(), 2, "{t:?}");
+        assert!(spans[0].0 <= 500 && spans[0].1 >= 542, "{spans:?}");
+        assert!(spans[1].0 <= 1042 && spans[1].1 >= 1084, "{spans:?}");
+        assert_eq!(
+            super::find_degenerate_tracts(&seq, &classes, &wanted(&["GAA"]), 30),
             vec![]
         );
     }

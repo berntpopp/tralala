@@ -1,10 +1,12 @@
 //! Unified locus catalog data structures compiled from packs, TRGT, `ExpansionHunter`, and BED.
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use serde::{Deserialize, Serialize};
 
 use crate::error::CoreError;
 use crate::num::{f64_to_u32_clamped, u32_to_f64};
-use crate::seq::normalize_base;
+use crate::seq::{canonical_motif, normalize_base};
 
 /// Epsilon transition probability floor (`0.01`) preventing `-inf` on unseen transitions.
 pub const TRANSITION_EPSILON: f64 = 0.01;
@@ -584,6 +586,24 @@ impl LocusSpec {
             .iter()
             .filter(|r| r.matches(&var.segment, unit_index_1based, var.net_len))
             .any(|r| r.clinical_class.is_pathogenic())
+    }
+
+    /// Pool label ([`crate::degenerate::degenerate_family`]) of each repeat segment whose units
+    /// form a degenerate family, with the canonical motifs of those units. `HTT`'s `CAG` and
+    /// `CCG` are two segments, so it has none.
+    #[must_use]
+    pub fn degenerate_families(&self) -> BTreeMap<Vec<u8>, BTreeSet<Vec<u8>>> {
+        let mut out: BTreeMap<Vec<u8>, BTreeSet<Vec<u8>>> = BTreeMap::new();
+        for seg in self.branches.iter().flat_map(|b| &b.segments) {
+            if let CompiledSegment::Repeat { units, .. } = seg {
+                let seqs: Vec<Vec<u8>> = units.iter().map(|u| u.seq.clone()).collect();
+                if let Some(label) = crate::degenerate::degenerate_family(&seqs) {
+                    let members = seqs.iter().map(|u| canonical_motif(u));
+                    out.entry(label).or_default().extend(members);
+                }
+            }
+        }
+        out
     }
 
     /// Resolves `ReferenceGap` segments from a 0-based `+`-strand chromosome FASTA slice.

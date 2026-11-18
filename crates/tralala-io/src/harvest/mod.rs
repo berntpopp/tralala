@@ -1,6 +1,7 @@
 //! Unified `BAM` (indexed + stream fallback) and `FASTQ` locus read harvester (`Opus C5, I9, I10`).
 
 pub mod bam_convert;
+pub mod family;
 pub mod fastq_bait;
 mod off_target;
 pub mod profile;
@@ -19,7 +20,7 @@ use std::sync::Arc;
 use rayon::prelude::*;
 use rustc_hash::FxHashSet;
 use tralala_core::catalog::{Karyotype, LocusSpec, SexInferenceParams};
-use tralala_core::genotype::sink_gate::SinkGateParams;
+use tralala_core::genotype::sink_gate::{PureIrrParams, SinkGateParams};
 use tralala_core::genotype::{
     GlobalIrrPool, HeldRead, LocusRefContext, RawReadRecord, ReadBag, TechMode,
 };
@@ -312,7 +313,13 @@ pub fn harvest_bam_loci(
     if bam_path == Path::new("-") {
         let stdin = std::io::stdin();
         let stream = BamStreamReader::new(stdin.lock())?;
-        return stream_rescue::harvest_bam_stream(stream, "stdin", fasta, raw_loci, tech_hint);
+        return stream_rescue::harvest_bam_stream(
+            stream,
+            "stdin",
+            fasta,
+            raw_loci,
+            (tech_hint, gate.pure_irr),
+        );
     }
     match BamIndexedReader::open(bam_path) {
         Ok(reader) => {
@@ -338,7 +345,13 @@ pub fn harvest_bam_loci(
         Err(IoError::InvalidIndex(_)) => {
             let stream = BamStreamReader::open(bam_path)?;
             let fallback = fallback_stem_name(bam_path);
-            stream_rescue::harvest_bam_stream(stream, &fallback, fasta, raw_loci, tech_hint)
+            stream_rescue::harvest_bam_stream(
+                stream,
+                &fallback,
+                fasta,
+                raw_loci,
+                (tech_hint, gate.pure_irr),
+            )
         }
         Err(other) => Err(other),
     }
@@ -485,11 +498,11 @@ pub fn harvest_fastq_loci(
     fastq2: Option<&Path>,
     fasta: &IndexedFasta,
     raw_loci: &[LocusSpec],
-    tech_hint: TechMode,
+    (tech_hint, pure_irr): (TechMode, PureIrrParams),
 ) -> Result<HarvestedDataset, IoError> {
     let prep = prepare_loci_and_contigs(raw_loci, fasta, tech_hint)?;
     let (locus_reads, global_irr_pool) =
-        harvest_fastq_files(fastq1, fastq2, &prep.loci, &prep.ref_contexts)?;
+        harvest_fastq_files(fastq1, fastq2, &prep.loci, &prep.ref_contexts, pure_irr)?;
     Ok(HarvestedDataset {
         sample_name: fallback_stem_name(fastq1),
         sex_counts: None,

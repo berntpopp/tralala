@@ -646,7 +646,9 @@ pub(crate) fn genotype_short_locus_windowed(
     let mode = (profile.assay, profile.pcr);
     let rmut = evaluate_short_locus_mut(job.locus, job.reads, &alleles, job.ploidy, mode);
     let counts = frags.to_evidence_counts(total_pirr);
-    let mut call = job.finish_call(alleles, (gq, ridge.is_ridge), rmut, counts);
+    let nr = cn_prof.short_model.sink_gate.no_reads;
+    let (alleles, qual) = super::no_reads::gate(nr, &frags, (alleles, (gq, ridge.is_ridge)));
+    let mut call = job.finish_call(alleles, qual, rmut, counts);
     short_mosaic::write_mosaic(&mut call, mosaic, (locus, &branches));
     call.sum_repcn_ci = ridge.sum_repcn_ci;
     call.both_alleles_ge = ridge.both_alleles_ge;

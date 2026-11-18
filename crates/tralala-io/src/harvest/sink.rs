@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use tralala_core::catalog::{CompiledSegment, LocusSpec};
-use tralala_core::genotype::sink_gate::SinkGateParams;
+use tralala_core::genotype::sink_gate::{PureIrrParams, SinkGateParams};
 use tralala_core::genotype::{GlobalIrrPool, RawReadRecord, ReadBag, short_unit_tuple_kmers};
 use tralala_core::seq::{for_each_canonical_kmer, revcomp_bytes};
 
@@ -20,7 +20,6 @@ use rayon::prelude::*;
 
 const SINK_WINDOW_PAD_BP: u64 = 1_000;
 const COALESCE_GAP_BP: u64 = 2_048;
-pub(crate) const PURE_IRR_MIN_PURITY: f64 = 0.85;
 pub(crate) const ANCHOR_IRR_MIN_PURITY: f64 = 0.80;
 pub(crate) const VNTR_KMER_LEN: usize = 12;
 const MAX_VNTR_DIMER_UNITS: usize = 64;
@@ -52,6 +51,10 @@ pub struct CatalogMotifTable {
     /// Sorted motif pair `(a < b)` of one locus with a `VNTR` entry (`(GCN)n`: `AGC`, `CCG`) ->
     /// that entry's canon (first such locus): mates scored by either motif still make one pair.
     pub vntr_pair_canon: BTreeMap<(Vec<u8>, Vec<u8>), Vec<u8>>,
+    /// Degenerate unit families: a codon-mix read counts under the family label.
+    pub families: Vec<crate::harvest::family::DegenerateFamily>,
+    /// Pure-read tests (`"sink_gate": {"pure_irr"}`); defaults until a caller sets its config.
+    pub pure_irr: PureIrrParams,
 }
 
 impl CatalogMotifTable {
@@ -242,6 +245,8 @@ pub fn compile_catalog_motif_table(loci: &[LocusSpec]) -> CatalogMotifTable {
         vntr_entries,
         vntr_union,
         vntr_pair_canon,
+        families: crate::harvest::family::compile_families(loci),
+        pure_irr: PureIrrParams::DEFAULT,
     }
 }
 
@@ -268,11 +273,11 @@ pub(crate) fn pair_pure_irr<'a>(
     motif_table: &'a CatalogMotifTable,
 ) -> Option<&'a [u8]> {
     let (cm1, p1) = best_catalog_motif_purity(seq1, motif_table)?;
-    if p1 < PURE_IRR_MIN_PURITY {
+    if p1 < motif_table.pure_irr.min_purity {
         return None;
     }
     let (cm2, p2) = best_catalog_motif_purity(seq2, motif_table)?;
-    if p2 < PURE_IRR_MIN_PURITY {
+    if p2 < motif_table.pure_irr.min_purity {
         return None;
     }
     motif_table.pair_motif(cm1, cm2)
@@ -310,19 +315,19 @@ impl<'a> PendingIrrTracker<'a> {
     }
 
     /// `pur` is the [`irr_read_purity`] of `rec`, precomputed so batches can score in parallel.
-    /// A pair counts when both mates reach `PURE_IRR_MIN_PURITY` on one `pair_motif`.
+    /// A pair counts when both mates reach `pure_irr.min_purity` on one `pair_motif`.
     pub(crate) fn ingest_bam_record(
         &mut self,
         rec: &BamRecord,
         pur: Option<(&'a [u8], f64)>,
         table: &'a CatalogMotifTable,
     ) {
-        if let Some((motif, _)) = pur.filter(|&(_, p)| p >= PURE_IRR_MIN_PURITY) {
+        if let Some((motif, _)) = pur.filter(|&(_, p)| p >= table.pure_irr.min_purity) {
             self.ingest_pure(&rec.qname, rec.flag & 0xC0, motif, table);
         }
     }
 
-    /// A pure read (purity at least `PURE_IRR_MIN_PURITY` on `motif`).
+    /// A pure read (purity at least `pure_irr.min_purity` on `motif`).
     fn ingest_pure(
         &mut self,
         qname: &[u8],
@@ -445,7 +450,7 @@ fn sift<'a>(
         return item(SweepKind::Wanted(Box::new((rec.clone(), pur))));
     }
     let out_of_spans = irr_spans.is_some_and(|s| !rescue_guard::in_spans(s, rec));
-    match pur.filter(|&(_, p)| p >= PURE_IRR_MIN_PURITY) {
+    match pur.filter(|&(_, p)| p >= motif_table.pure_irr.min_purity) {
         Some((motif, _)) if !out_of_spans => item(SweepKind::Pure {
             qname: rec.qname.clone().into_boxed_slice(),
             mate_bit: rec.flag & 0xC0,
@@ -515,7 +520,7 @@ impl<'a> SinkSweepState<'a> {
         }
         self.irr_tracker
             .ingest_bam_record(rec, pur, self.motif_table);
-        pur.is_some_and(|(_, p)| p >= PURE_IRR_MIN_PURITY)
+        pur.is_some_and(|(_, p)| p >= self.motif_table.pure_irr.min_purity)
     }
 
     fn try_rescue_wanted_mate(
@@ -600,7 +605,10 @@ pub(crate) fn rescue_mates_and_harvest_sinks<R: IndexedAlignments + Send>(
     let (reader, open_sibling) = readers;
     let num_refs = reader.header().contigs().len();
     let mut plan = build_rescue_plan(loci, locus_reads, (num_refs, max_rescue_windows));
-    let motif_table = compile_catalog_motif_table(loci);
+    let motif_table = CatalogMotifTable {
+        pure_irr: gate.pure_irr,
+        ..compile_catalog_motif_table(loci)
+    };
     let planned = |p: &RescuePlan| p.sink_intervals.values().map(Vec::len).sum::<usize>();
     let rescue_windows = planned(&plan);
     add_reference_sinks(&mut plan, sinks, &motif_table, reader.header());

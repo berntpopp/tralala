@@ -607,14 +607,20 @@ fn joined_bands(call: &LocusCall) -> String {
     bands.join(",")
 }
 
-/// Trailing `str_band`, `str_zyg`, `str_flags` `TSV` columns (`.` when absent).
+/// Trailing `str_band`, `str_zyg`, `str_flags` `TSV` columns (`.` when absent; `NoReads` flagged).
 fn format_tsv_clinical(call: &LocusCall) -> String {
     let or_dot = |s: String| if s.is_empty() { ".".to_owned() } else { s };
+    let flags: Vec<&str> = call
+        .str_flags
+        .iter()
+        .map(String::as_str)
+        .chain(no_reads_filter(call))
+        .collect();
     format!(
         "{}\t{}\t{}",
         or_dot(joined_bands(call)),
         call.str_zyg.as_deref().unwrap_or("."),
-        or_dot(call.str_flags.join(","))
+        or_dot(flags.join(","))
     )
 }
 
@@ -670,16 +676,8 @@ type TsvAlleleCols = (String, String, String, String, String, String, String);
 
 fn format_tsv_alleles(call: &LocusCall, alleles: &[CalledAllele]) -> TsvAlleleCols {
     if call.ploidy == 0 || alleles.is_empty() {
-        let d = ".".to_owned();
-        return (
-            d.clone(),
-            missing_gt(call),
-            d.clone(),
-            d.clone(),
-            d.clone(),
-            d.clone(),
-            d,
-        );
+        let d = || ".".to_owned();
+        return (d(), missing_gt(call), d(), d(), d(), d(), d());
     }
     let (alt, gt) = build_alleles_and_gt(call, alleles);
     let fmt = format_allele_strings(alleles, call.lower_bound_bp);

@@ -4,9 +4,8 @@ use tralala_core::num::usize_to_f64;
 use tralala_core::seq::base_to_2bit;
 
 use crate::bam::BamRecord;
-use crate::harvest::sink::{
-    ANCHOR_IRR_MIN_PURITY, CatalogMotifTable, PURE_IRR_MIN_PURITY, VNTR_KMER_LEN,
-};
+use crate::harvest::family::{DegenerateFamily, family_relabel};
+use crate::harvest::sink::{ANCHOR_IRR_MIN_PURITY, CatalogMotifTable, VNTR_KMER_LEN};
 
 /// Evaluates best repeat purity of `seq` across cyclic `STR` motifs and `VNTR` unit 12-mers
 /// (unit-pair dimers and, for short units, every unit tuple).
@@ -28,7 +27,7 @@ pub fn best_catalog_motif_purity<'a>(
     let mut best = best_cyclic_purity(seq, motif_table);
     let union = &motif_table.vntr_union;
     // Union coverage bounds every entry's coverage, so one walk rejects all entries exactly.
-    if best.is_none_or(|(_, b)| b < PURE_IRR_MIN_PURITY)
+    if best.is_none_or(|(_, b)| b < motif_table.pure_irr.min_purity)
         && !motif_table.vntr_entries.is_empty()
         && vntr_12mer_coverage(seq, |k| has_kmer(union, k)) >= ANCHOR_IRR_MIN_PURITY
     {
@@ -40,7 +39,13 @@ pub fn best_catalog_motif_purity<'a>(
             }
         }
     }
-    best
+    best.map(|b| {
+        if b.1 >= ANCHOR_IRR_MIN_PURITY {
+            family_relabel(seq, b, motif_table)
+        } else {
+            b
+        }
+    })
 }
 
 /// Best cyclic `STR` motif of `seq`; exact for results `>= 0.80` (see [`feasible_periods`]).
@@ -113,13 +118,25 @@ fn has_kmer(bits: &[u64], k: u32) -> bool {
 }
 
 impl CatalogMotifTable {
-    /// The motif a pure pair counts under: the mates' shared motif, or the `VNTR` entry canon
-    /// when the mates scored two motifs of one degenerate locus (a codon-mix mate and a
-    /// `CCG`-rich mate of the same `(GCN)n` tract).
+    /// The motif a pure pair counts under: the mates' shared motif, the family label when the
+    /// mates scored the family label or its members (a codon-mix mate and a `CCG`-rich mate of
+    /// one `(GCN)n` tract), a member two mates' family labels share, or else the `VNTR` entry
+    /// canon when the mates scored two motifs of one multi-unit locus.
     #[must_use]
     pub fn pair_motif<'a>(&'a self, m1: &'a [u8], m2: &'a [u8]) -> Option<&'a [u8]> {
         if m1 == m2 {
             return Some(m1);
+        }
+        let of = |f: &DegenerateFamily, m: &[u8]| f.label == m || f.members.contains(m);
+        if let Some(f) = self.families.iter().find(|f| of(f, m1) && of(f, m2)) {
+            return Some(&f.label);
+        }
+        // Mates relabelled into two families (`CNG`, `ANC`) meet on a shared member (`AGC`).
+        let fam = |m: &[u8]| self.families.iter().find(|f| f.label == m);
+        if let (Some(f1), Some(f2)) = (fam(m1), fam(m2))
+            && let Some(shared) = f1.members.intersection(&f2.members).next()
+        {
+            return Some(shared);
         }
         let key = if m1 < m2 { (m1, m2) } else { (m2, m1) };
         self.vntr_pair_canon
@@ -509,7 +526,7 @@ mod tests {
                 best = Some((canon.as_slice(), pur));
             }
         }
-        if best.is_none_or(|(_, b)| b < PURE_IRR_MIN_PURITY)
+        if best.is_none_or(|(_, b)| b < table.pure_irr.min_purity)
             && (table.vntr_entries.len() < 2 || old_coverage(seq, union) >= ANCHOR_IRR_MIN_PURITY)
         {
             for entry in &table.vntr_entries {
@@ -605,7 +622,7 @@ mod tests {
     /// A clean in-repeat pair (1 and 2 edits) of a degenerate `(GCN)n` polyalanine tract (TBX1,
     /// R99, WS-7W). Mate 1's codon mix reaches no cyclic motif's 0.85 and is not a unit dimer:
     /// only every unit tuple covers it (`AGC`). Mate 2 is cyclic `CCG` at 0.86, a sibling motif
-    /// of the same locus, so the pair still pools.
+    /// of the same locus, so the pair still pools (under the family label `CNG`).
     fn mixed_codon_pair(loci: &[tralala_core::catalog::LocusSpec]) -> Option<Vec<u8>> {
         let table = crate::harvest::sink::compile_catalog_motif_table(loci);
         let r1 = concat!(
@@ -617,7 +634,10 @@ mod tests {
             "TCCGCGGCCGCCGCTGCCGCGGCCGCCGCCGCCGCAGCTGCCGCCGCCGCCGCCGCTGCCGCCGCCGC"
         );
         let m1 = best_catalog_motif_purity(r1.as_bytes(), &table);
-        assert!(m1.is_some_and(|(_, p)| p >= PURE_IRR_MIN_PURITY), "{m1:?}");
+        assert!(
+            m1.is_some_and(|(_, p)| p >= table.pure_irr.min_purity),
+            "{m1:?}"
+        );
         crate::harvest::sink::pair_pure_irr(r1.as_bytes(), r2.as_bytes(), &table)
             .map(<[u8]>::to_vec)
     }
@@ -626,7 +646,7 @@ mod tests {
     fn mixed_codon_polyalanine_pair_is_pooled() {
         let cat = "chr22\t19766762\t19766807\tID=T;MOTIFS=GCN;STRUC=(GCN)n\n";
         let loci = tralala_core::catalog::parse_trgt_catalog(cat).unwrap_or_default();
-        assert_eq!(mixed_codon_pair(&loci), Some(b"AGC".to_vec()));
+        assert_eq!(mixed_codon_pair(&loci), Some(b"CNG".to_vec()));
     }
 
     /// With the packs loaded the `AGC`/`CCG` links point both ways (`XYLT1`, `HTT`) and
@@ -644,13 +664,12 @@ mod tests {
             .filter_map(|j| tralala_core::catalog::load_pack_json(j, "hg38").ok())
             .collect();
         assert_eq!(loci.len(), 4);
-        // Under the label the locus weights use (`canonical_motifs[0]`, `CCG` for the pack),
-        // or the pool share never reaches TBX1.
+        // Under the family label TBX1 weighs under, or the pool share never reaches TBX1.
         let tbx1 = loci
             .iter()
             .find(|l| l.id == "TOF_TBX1")
-            .map(|l| l.canonical_motifs[0].clone());
-        assert_eq!(tbx1.as_deref(), Some(b"CCG".as_slice()));
+            .and_then(|l| l.degenerate_families().into_keys().next());
+        assert_eq!(tbx1.as_deref(), Some(b"CNG".as_slice()));
         assert_eq!(mixed_codon_pair(&loci), tbx1);
     }
 }

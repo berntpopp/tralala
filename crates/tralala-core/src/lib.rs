@@ -25,6 +25,7 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub mod automaton;
 pub mod catalog;
 pub mod clinical;
+pub mod degenerate;
 pub mod error;
 pub mod genotype;
 pub mod num;
