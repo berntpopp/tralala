@@ -20,8 +20,8 @@ use tralala_io::fasta::IndexedFasta;
 use tralala_io::harvest::{
     HarvestedDataset, SinkTract, harvest_bam_loci, harvest_fastq_loci, profile_bam_file,
     ref_sinks::{
-        all_canonical_motifs, find_period_tracts, find_pure_tracts, keep_longest_per_motif,
-        write_sink_bed,
+        all_canonical_motifs, degenerate_motif, find_degenerate_tracts, find_period_tracts,
+        find_pure_tracts, keep_longest_per_motif, write_sink_bed,
     },
     resolve_locus_and_context, write_profile_tsv,
 };
@@ -507,18 +507,28 @@ pub(crate) fn catalogue_motifs(loci: &[LocusSpec]) -> BTreeSet<Vec<u8>> {
         .collect()
 }
 
+/// IUPAC classes of the catalogue loci whose units differ at one position (`(GCN)n`: `CNG`).
+pub(crate) fn catalogue_degenerate_motifs(loci: &[LocusSpec]) -> BTreeSet<Vec<u8>> {
+    loci.iter()
+        .filter_map(|l| degenerate_motif(&l.motifs_ref_oriented))
+        .collect()
+}
+
 /// Scans every reference contig for pure tracts of the catalogue's motifs (and with
-/// `--all-motifs-up-to`, of every short motif).
+/// `--all-motifs-up-to`, of every short motif), and for mixed-unit tracts of its degenerate
+/// classes.
 fn run_sinks<W: Write>(args: &SinksArgs, stdout_sink: &mut W) -> Result<(), String> {
     let mut wanted = all_canonical_motifs(args.all_motifs_up_to.unwrap_or(0));
+    let mut classes = BTreeSet::new();
     if args.packs.is_some() || args.catalog.is_some() {
         let (p, c) = (args.packs.as_deref(), args.catalog.as_deref());
         let loci = load_combined_catalog(p, c, args.catalog_format, &args.build)?;
         wanted.extend(catalogue_motifs(&loci));
+        classes = catalogue_degenerate_motifs(&loci);
     }
     let fasta = IndexedFasta::open(&args.reference)
         .map_err(|e| format!("failed opening FASTA '{}': {e}", args.reference.display()))?;
-    let (mut tracts, mut long_tracts) = (Vec::new(), Vec::new());
+    let (mut tracts, mut long_tracts, mut mixed) = (Vec::new(), Vec::new(), Vec::new());
     for chrom in fasta.contig_names() {
         let len = fasta.contig_len(chrom).unwrap_or(0);
         let seq = fasta
@@ -543,22 +553,25 @@ fn run_sinks<W: Write>(args: &SinksArgs, stdout_sink: &mut W) -> Result<(), Stri
                 .into_iter()
                 .map(to_tract(true)),
         );
+        mixed.extend(
+            find_degenerate_tracts(&seq, &classes, &wanted, args.min_bp)
+                .into_iter()
+                .map(to_tract(false)),
+        );
     }
-    let motifs: Vec<_> = wanted.iter().map(|m| String::from_utf8_lossy(m)).collect();
-    let bed = format!(
-        "#motifs\t{}\n{}{}",
-        motifs.join(","),
-        write_sink_bed(&keep_longest_per_motif(
-            tracts,
-            args.max_per_motif,
-            &args.motif_max
-        )),
-        write_sink_bed(&keep_longest_per_motif(
-            long_tracts,
-            args.long_max_per_motif,
-            &BTreeMap::new()
-        ))
-    );
+    let motifs: Vec<_> = wanted
+        .union(&classes)
+        .map(|m| String::from_utf8_lossy(m))
+        .collect();
+    let mut bed = format!("#motifs\t{}\n", motifs.join(","));
+    let none = BTreeMap::new();
+    for (t, n, per) in [
+        (tracts, args.max_per_motif, &args.motif_max),
+        (long_tracts, args.long_max_per_motif, &none),
+        (mixed, args.mixed_max_per_motif, &args.mixed_motif_max),
+    ] {
+        bed.push_str(&write_sink_bed(&keep_longest_per_motif(t, n, per)));
+    }
     match &args.out {
         Some(p) => fs::write(p, bed).map_err(|e| format!("failed writing '{}': {e}", p.display())),
         None => stdout_sink
