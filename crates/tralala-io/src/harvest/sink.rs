@@ -389,6 +389,8 @@ pub(super) struct SweepRec<'a> {
     end0: u64,
     flag: u16,
     mapq: u8,
+    /// Pure enough for the `IRR` pool (`PURE_IRR_MIN_PURITY`): never an in-repeat depth start.
+    pure: bool,
     kind: SweepKind<'a>,
 }
 
@@ -427,16 +429,17 @@ fn sift<'a>(
     plan: &RescuePlan,
     (motif_table, irr_spans): (&'a CatalogMotifTable, Option<&IrrSpans>),
 ) -> SweepRec<'a> {
-    let item = |kind| SweepRec {
+    let item = |kind, pure| SweepRec {
         virtual_offset: rec.virtual_offset,
         pos0: rec.pos0,
         end0: rec.reference_end0(),
         flag: rec.flag,
         mapq: rec.mapq,
+        pure,
         kind,
     };
     if (rec.flag & (0x100 | 0x200 | 0x800)) != 0 || rec.duplex_code() == Some(-1) {
-        return item(SweepKind::Skip);
+        return item(SweepKind::Skip, false);
     }
     // A locally paired qname never reaches the tracker, so its purity would go unused.
     let local = plan.local_paired_qnames.contains(rec.qname.as_slice());
@@ -445,17 +448,22 @@ fn sift<'a>(
     } else {
         irr_read_purity(rec, motif_table)
     };
+    let pure = pur.filter(|&(_, p)| p >= PURE_IRR_MIN_PURITY);
+    let is_pure = pure.is_some();
     if plan.wanted_by_qname.contains_key(rec.qname.as_slice()) {
-        return item(SweepKind::Wanted(Box::new((rec.clone(), pur))));
+        return item(SweepKind::Wanted(Box::new((rec.clone(), pur))), is_pure);
     }
     let out_of_spans = irr_spans.is_some_and(|s| !rescue_guard::in_spans(s, rec));
-    match pur.filter(|&(_, p)| p >= PURE_IRR_MIN_PURITY) {
-        Some((motif, _)) if !out_of_spans => item(SweepKind::Pure {
-            qname: rec.qname.clone().into_boxed_slice(),
-            mate_bit: rec.flag & 0xC0,
-            motif,
-        }),
-        _ => item(SweepKind::Skip),
+    match pure {
+        Some((motif, _)) if !out_of_spans => item(
+            SweepKind::Pure {
+                qname: rec.qname.clone().into_boxed_slice(),
+                mate_bit: rec.flag & 0xC0,
+                motif,
+            },
+            true,
+        ),
+        _ => item(SweepKind::Skip, is_pure),
     }
 }
 
@@ -560,14 +568,6 @@ impl<'a> SinkSweepState<'a> {
     }
 }
 
-/// Loci, their read bags, the sink tracts, and the start-density tally (`None`: off).
-type Swept<'b> = (
-    &'b [LocusSpec],
-    &'b mut [ReadBag],
-    &'b [SinkTract],
-    Option<&'b mut StartDensity>,
-);
-
 /// Fetches each sink contig's records in parallel ([`fetch_jobs_in_order`]) and ingests them
 /// strictly in contig order: output equals the serial sweep.
 fn sweep_sink_contigs<R: IndexedAlignments + Send>(
@@ -632,7 +632,8 @@ pub(crate) fn rescue_mates_and_harvest_sinks<R: IndexedAlignments + Send>(
         irr_spans: irr_spans.as_ref(),
     };
 
-    let mut depth = StartDensity::new(&plan.sink_origins, sinks, gate.in_repeat_depth);
+    let depth = StartDensity::new(&plan.sink_origins, sinks, gate.in_repeat_depth);
+    let mut depth = depth.map(|d| d.without_loci(loci, reader.header()));
     sweep_sink_contigs(
         (&mut *reader, open_sibling),
         window_bp,
@@ -679,7 +680,7 @@ pub(crate) fn rescue_mates_and_harvest_sinks<R: IndexedAlignments + Send>(
 
 #[path = "start_density.rs"]
 mod start_density;
-use start_density::StartDensity;
+use start_density::{StartDensity, Swept};
 #[path = "rescue_plan.rs"]
 mod rescue_plan;
 use rescue_plan::{RescuePlan, WantedTarget, add_reference_sinks, build_rescue_plan};

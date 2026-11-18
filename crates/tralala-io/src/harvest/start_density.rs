@@ -11,15 +11,28 @@ use tralala_core::genotype::in_repeat_depth::{
     EtaRow, InRepeatDepthMode, InRepeatDepthParams, StartTally, estimate_eta,
 };
 
+use tralala_core::catalog::LocusSpec;
+use tralala_core::genotype::ReadBag;
+
 use super::SweepRec;
 use super::rescue_guard::WindowOrigin;
+use crate::bam::BamHeader;
 use crate::harvest::SinkTract;
+use crate::harvest::bam_convert::resolve_bam_contig_id;
 
 /// Environment variable naming the opt-in `TSV` report of the estimate.
 const TSV_ENV: &str = "TRL_IN_REPEAT_TSV";
 
 /// Unmapped, secondary, `QC`-fail, duplicate, supplementary.
 const SKIP_FLAGS: u16 = 0x4 | 0x100 | 0x200 | 0x400 | 0x800;
+
+/// Loci, their read bags, the sink tracts, and the start-density tally (`None`: off).
+pub(super) type Swept<'b> = (
+    &'b [LocusSpec],
+    &'b mut [ReadBag],
+    &'b [SinkTract],
+    Option<&'b mut StartDensity>,
+);
 
 /// `(flank start, tract start, tract end, flank end, tract index)` of one swept tract.
 type Span = (u64, u64, u64, u64, usize);
@@ -53,10 +66,15 @@ impl StartDensity {
             p,
         };
         for (&ref_id, os) in origins {
+            let (min_bp, max_bp) = (p.min_tract_bp, p.max_tract_bp);
             for t in os.iter().filter_map(|o| match o {
                 WindowOrigin::Sink(i) => sinks.get(*i),
                 WindowOrigin::Mate(_) => None,
             }) {
+                // Shorter than a read: a read truly starting inside runs out into the flank.
+                if !(min_bp..=max_bp).contains(&(t.end - t.start0)) {
+                    continue;
+                }
                 let lo = t.start0.saturating_sub(p.flank_bp);
                 let hi = t.end.saturating_add(p.flank_bp);
                 let row = (lo, t.start0, t.end, hi, s.tallies.len());
@@ -75,9 +93,33 @@ impl StartDensity {
         Some(s)
     }
 
+    /// Drops the tracts within `locus_exclusion_bp` of a catalogue locus: its own reads are
+    /// no background.
+    pub(super) fn without_loci(mut self, loci: &[LocusSpec], header: &BamHeader) -> Self {
+        let ids = loci.iter().map(|l| resolve_bam_contig_id(header, &l.chrom));
+        let wins: Vec<_> = (ids.zip(loci))
+            .filter_map(|(id, l)| Some((id?, l.start0, l.end)))
+            .collect();
+        self.drop_near(&wins);
+        self
+    }
+
+    /// [`Self::without_loci`] on resolved `(contig, start0, end)` locus intervals.
+    fn drop_near(&mut self, loci: &[(usize, u64, u64)]) {
+        let pad = self.p.locus_exclusion_bp;
+        for &(id, start0, end) in loci {
+            let (lo, hi) = (start0.saturating_sub(pad), end.saturating_add(pad));
+            if let Some(v) = self.by_ref.get_mut(&id) {
+                v.retain(|s| s.2 <= lo || s.1 >= hi);
+            }
+        }
+    }
+
     /// Credits `rec`'s start to every tract whose tract or flank holds it.
     pub(super) fn add(&mut self, ref_id: usize, rec: &SweepRec<'_>) {
-        if (rec.flag & SKIP_FLAGS) != 0 || rec.mapq < self.p.min_mapq {
+        // Pool-pure reads are excluded in tracts and flanks alike: an expansion's in-repeat
+        // pairs land in its motif's sink tracts and would inflate that motif's `eta`.
+        if (rec.flag & SKIP_FLAGS) != 0 || rec.mapq < self.p.min_mapq || rec.pure {
             return;
         }
         let (Some(spans), Ok(pos)) = (self.by_ref.get(&ref_id), u64::try_from(rec.pos0)) else {
@@ -150,61 +192,124 @@ mod tests {
             end0: 0,
             flag,
             mapq,
+            pure: false,
             kind: super::super::SweepKind::Skip,
         }
     }
 
+    /// `AAG` tracts; the last two are longer than `max_tract_bp` or near a catalogue locus.
+    fn sinks() -> Vec<SinkTract> {
+        let tract = |start0, end| SinkTract {
+            chrom: "1".into(),
+            start0,
+            end,
+            motif: b"AAG".to_vec(),
+            long_read: false,
+        };
+        vec![
+            tract(1_000, 1_100),
+            tract(20_000, 20_100),
+            tract(5_000, 5_050),
+            tract(30_000, 30_300),
+            tract(40_000, 40_100),
+        ]
+    }
+
     #[test]
     fn counts_starts_in_tract_and_flanks_per_motif() {
-        let sinks = vec![
-            SinkTract {
-                chrom: "1".into(),
-                start0: 1_000,
-                end: 1_100,
-                motif: b"AAG".to_vec(),
-                long_read: false,
+        let sinks = sinks();
+        let origins = BTreeMap::from([(0, (0..5).map(WindowOrigin::Sink).collect())]);
+        let p = InRepeatDepthParams {
+            mode: InRepeatDepthMode::PerSample,
+            prior_starts: 0.0,
+            max_eta: 20.0,
+            ..InRepeatDepthParams::DEFAULT
+        };
+        assert!(StartDensity::new(&origins, &sinks, InRepeatDepthParams::DEFAULT).is_none());
+        let mut d = StartDensity::new(&origins, &sinks, p).unwrap();
+        d.drop_near(&[(0, 40_800, 40_900), (1, 0, 50_000)]);
+        for pos in [600, 999, 1_100, 1_599, 4_600, 5_300] {
+            d.add(0, &rec(pos, 0x1, 60));
+        }
+        for pos in [1_000, 1_050, 5_000, 5_010, 5_020, 5_049, 30_010, 40_010] {
+            d.add(0, &rec(pos, 0x1, 60));
+        }
+        // Not counted: past a flank, MAPQ 0, duplicate, pool-pure, other contig.
+        d.add(0, &rec(1_600, 0, 60));
+        d.add(
+            0,
+            &SweepRec {
+                pure: true,
+                ..rec(1_010, 0, 60)
             },
-            SinkTract {
-                chrom: "1".into(),
-                start0: 20_000,
-                end: 20_100,
-                motif: b"AAG".to_vec(),
-                long_read: false,
-            },
-            SinkTract {
-                chrom: "1".into(),
-                start0: 5_000,
-                end: 5_200,
-                motif: b"AAG".to_vec(),
-                long_read: false,
-            },
-        ];
-        let origins = BTreeMap::from([(0, (0..3).map(WindowOrigin::Sink).collect())]);
+        );
+        d.add(0, &rec(1_010, 0, 0));
+        d.add(0, &rec(1_010, 0x400, 60));
+        d.add(1, &rec(1_010, 0, 60));
+        let t0 = d.tallies[0];
+        assert_eq!((t0.in_starts, t0.flank_starts, t0.flank_bp), (2, 4, 1_000));
+        // 6 flank starts over 2000 bp, 6 in-tract over 150 bp: eta = 0.04 / 0.003. The tract
+        // without a start (outside a sliced BAM) adds no bp.
+        let etas = d.finish();
+        assert!((etas[b"AAG".as_slice()] - 40.0 / 3.0).abs() < 1e-9);
+        assert!(tsv(&[]).starts_with("class\teta_raw"));
+    }
+
+    /// An expanded `CTG` locus's pure in-repeat reads mapped (`MAPQ` 60) into a same-motif sink
+    /// tract must not count: `eta` stays at the background value (`1`).
+    #[test]
+    fn expansion_pure_reads_in_a_sink_tract_leave_eta_at_background() {
+        use super::super::{build_rescue_plan, compile_catalog_motif_table, sift};
+        use crate::bam::BamRecord;
+        use tralala_core::rng::RngStream;
+        let cat = "chr13\t1000\t1075\tID=SCA8;MOTIFS=CTG;STRUC=(CTG)n\n";
+        let loci = tralala_core::catalog::parse_trgt_catalog(cat).unwrap();
+        let table = compile_catalog_motif_table(&loci);
+        let plan = build_rescue_plan(&[], &[], (2, usize::MAX));
+        let sinks = vec![SinkTract {
+            chrom: "1".into(),
+            start0: 10_000,
+            end: 10_060,
+            motif: b"AGC".to_vec(),
+            long_read: false,
+        }];
+        let origins = BTreeMap::from([(0, vec![WindowOrigin::Sink(0)])]);
         let p = InRepeatDepthParams {
             mode: InRepeatDepthMode::PerSample,
             prior_starts: 0.0,
             max_eta: 10.0,
             ..InRepeatDepthParams::DEFAULT
         };
-        assert!(StartDensity::new(&origins, &sinks, InRepeatDepthParams::DEFAULT).is_none());
         let mut d = StartDensity::new(&origins, &sinks, p).unwrap();
-        for pos in [600, 999, 1_100, 1_599, 4_600, 5_300] {
-            d.add(0, &rec(pos, 0x1, 60));
+        let mut rng = RngStream::new(7, "ETA_EXPANSION_SINK");
+        let mut bam = |pos0: u64, seq: Vec<u8>| BamRecord {
+            ref_id: 0,
+            pos0: i32::try_from(pos0).unwrap(),
+            qname: format!("q{pos0}.{}", rng.below(1 << 30)).into_bytes(),
+            qual: vec![30; seq.len()],
+            seq,
+            flag: 0x41,
+            mapq: 60,
+            ..BamRecord::default()
+        };
+        let mut seq_rng = RngStream::new(8, "ETA_BACKGROUND_SEQ");
+        let mut recs = Vec::new();
+        // Background: one start per 4 bp over the tract and both 500 bp flanks.
+        for pos in (9_500..10_560).step_by(4) {
+            let seq = (0..150)
+                .map(|_| b"ACGT"[usize::try_from(seq_rng.below(4)).unwrap()])
+                .collect();
+            recs.push(bam(pos, seq));
         }
-        for pos in [1_000, 1_050, 5_000, 5_100, 5_150, 5_199] {
-            d.add(0, &rec(pos, 0x1, 60));
+        // The expansion's pure pairs, placed in the tract.
+        for k in 0..100 {
+            recs.push(bam(10_000 + k % 30, b"CTG".repeat(50)));
         }
-        // Not counted: past a flank, MAPQ 0, duplicate, other contig.
-        d.add(0, &rec(1_600, 0, 60));
-        d.add(0, &rec(1_010, 0, 0));
-        d.add(0, &rec(1_010, 0x400, 60));
-        d.add(1, &rec(1_010, 0, 60));
-        let t0 = d.tallies[0];
-        assert_eq!((t0.in_starts, t0.flank_starts, t0.flank_bp), (2, 4, 1_000));
-        // 6 flank starts over 2000 bp, 6 in-tract over 300 bp: eta = 0.02 / 0.003. The tract
-        // without a start (outside a sliced BAM) adds no bp.
-        let etas = d.finish();
-        assert!((etas[b"AAG".as_slice()] - 20.0 / 3.0).abs() < 1e-9);
-        assert!(tsv(&[]).starts_with("class\teta_raw"));
+        recs.sort_by_key(|r| r.pos0);
+        for r in &recs {
+            d.add(0, &sift(r, &plan, (&table, None)));
+        }
+        let eta = d.finish()[b"AGC".as_slice()];
+        assert!((eta - 1.0).abs() < 1e-9, "eta {eta}");
     }
 }

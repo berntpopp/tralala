@@ -34,6 +34,14 @@ pub struct InRepeatDepthParams {
     /// Pseudo-count, in expected starts, shrinking a motif toward its `GC` bin and a bin toward
     /// `1` (`100`: a 30x sample gives ~0.2 starts/bp, so ~500 bp of tract weighs as much).
     pub prior_starts: f64,
+    /// Shortest estimating tract (`30` bp).
+    pub min_tract_bp: u64,
+    /// Longest estimating tract (`120` bp): shorter than a read, so a read truly starting
+    /// inside runs out into the flank and is not pool-pure. Keep it below read length.
+    pub max_tract_bp: u64,
+    /// Tracts within this many bp of a catalogue locus do not estimate (`1000`: at least an
+    /// insert f99, so the locus's own pairs stay out). ponytail: fixed, not the sample's f99.
+    pub locus_exclusion_bp: u64,
     /// Lower clamp of `eta` (`0.5`).
     pub min_eta: f64,
     /// Upper clamp of `eta` (`2.0`).
@@ -49,6 +57,9 @@ impl InRepeatDepthParams {
         flank_bp: 500,
         min_mapq: 1,
         prior_starts: 100.0,
+        min_tract_bp: 30,
+        max_tract_bp: 120,
+        locus_exclusion_bp: 1_000,
         min_eta: 0.5,
         max_eta: 2.0,
         gc_bin_edges: [0.5, 0.7, 0.85],
