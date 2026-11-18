@@ -195,8 +195,15 @@ fn assign_record_to_overlapping_spans(
     let Some((last, rest)) = hits.split_last() else {
         return;
     };
-    // Only a methylation-tagged read needs its CIGAR back for the per-locus CpG window.
-    let raw = rec.mean_cpg_methylation.map(|_| held.decode());
+    // Only a methylation-tagged read projects its per-locus CpG window: flag, start, CIGAR and
+    // the query length (the projection clamps to `seq.len()`).
+    let raw = rec.mean_cpg_methylation.map(|_| RawReadRecord {
+        flag: rec.flag,
+        pos0: i64::from(rec.pos0),
+        seq: rec.seq.clone(),
+        cigar_ops: rec.cigar.iter().map(|op| op.raw()).collect(),
+        ..RawReadRecord::default()
+    });
     let cpg = |sp: &TargetSpan| {
         resolve_locus_cpg_meth(rec, raw.as_ref()?, &loci[sp.locus_idx], sp.is_paralog)
     };
