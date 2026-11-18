@@ -44,8 +44,8 @@ pub struct CramIndexedReader {
     last: Option<Decoded>,
     /// Distinct `CRAI` container offsets, sorted: where each container ends.
     starts: Vec<u64>,
-    /// CRAM 3.1 or later: our block decoders (rANS Nx16, tok3 exist only from 3.1) get the raw
-    /// container bytes. A 3.0 file captures nothing and goes straight to `noodles`.
+    /// CRAM 3.0 or later: our block decoders get the raw container bytes, and a slice with a
+    /// codec we lack (bzip2, lzma, ...) falls back to `noodles`. A 2.x block has no CRC.
     own_codecs: bool,
 }
 
@@ -98,7 +98,7 @@ impl CramIndexedReader {
         let sam_header = inner.read_header()?;
         let header = bam_header_from_sam(&sam_header)?;
         let slices = placed_slices(inner.index());
-        let own_codecs = cram_version(cram_path)? >= (3, 1);
+        let own_codecs = cram_version(cram_path)? >= (3, 0);
         let mut starts: Vec<u64> = inner
             .index()
             .iter()
@@ -527,9 +527,9 @@ mod tests {
             return Ok(()); // samtools unavailable
         };
         let mut rdr = CramIndexedReader::open(&cram, &fa)?;
-        // 3.0: no raw-byte capture, `noodles` decodes every slice.
+        // 3.0 (rANS 4x8) decodes with our codecs too.
         assert_eq!(cram_version(&cram)?, (3, 0));
-        assert!(!rdr.own_codecs);
+        assert!(rdr.own_codecs);
         let whole = u64::try_from(CONTIG_LEN)?;
         let ours = rdr.fetch_intervals_by_id(1, &[(0, whole)])?;
         let header = rdr.sam_header.clone();

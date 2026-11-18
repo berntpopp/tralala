@@ -1,5 +1,5 @@
-//! Decodes a `CRAM` slice's core and external blocks from the raw container body: rANS Nx16
-//! and name-tokeniser blocks with our own decoders, gzip with `flate2`, raw blocks as they are. A slice with any other
+//! Decodes a `CRAM` slice's core and external blocks from the raw container body: rANS 4x8,
+//! rANS Nx16 and name-tokeniser blocks with our own decoders, gzip with `flate2`, raw blocks as they are. A slice with any other
 //! codec returns `None`, and the caller falls back to `noodles`' own slice decode.
 
 use std::borrow::Cow;
@@ -73,6 +73,7 @@ fn decode_block<'c>(b: &Block<'c>) -> Result<Option<Cow<'c, [u8]>>> {
     let out = match b.method {
         0 => return Ok(Some(Cow::from(b.data))),
         1 => gunzip(b.data, b.ulen)?,
+        4 => crate::rans4x8::decode(b.data, b.ulen)?,
         5 => crate::rans_nx16::decode(b.data, b.ulen)?,
         8 => crate::tok3::decode(b.data, b.ulen)?,
         _ => return Ok(None),
