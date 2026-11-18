@@ -1219,3 +1219,9 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
   - 5 false_path rows: FRDA gaagga_nonpathogenic (65 GAAGGA ≈ 130 GAA), called 84–122 GAA units, filtered GQ 3–4. Cause: the pack's class weight is 0 (maintainer decision #54), so the call is reported in GAA units and lands in the pathogenic GAA band.
   - Not an eta effect; raise with the user (#54).
 - gc_bins eta (ws-7z2) defaults to AT-only [1.35, 1.0, 1.0, 1.0]. Mid (0.93) and GC (0.95) are within ~1–1.4 SE of 1.0 on 3 real samples, so they are not applied. Acceptance uses the pure AT very_long rows.
+- Real-data rescore (rwscore2; GIAB TR v1.0.1 Tier1 HG002, syndip STR truth v1 CHM), exact / within1:
+  - HG002 n = 1828: EH 1610/1737, R92b 1624/1722, R103 1626/1725, R109 1627/1726.
+  - CHM n = 2000: EH 1800/1922, R92b 1823/1904, R103 1824/1907, R109 1826/1909.
+  - We beat EH on exact (89.0 vs 88.1 %, 91.3 vs 90.0 %) and trail on within1 by 11–13, mostly at 4–6-mers. Recent merges are small steady gains.
+- User decision: the FRDA GAAGGA class becomes detectable (nonzero prior); its band comes from the class label; the count is reported in class units. This supersedes #54 for this class (ws-7f).
+- R110 = b1a8b7b + gc_bins (AT-only eta 1.35), default off. Locally only AT motifs move (FRDA 500 681 → 539). The sim battery is pending.
