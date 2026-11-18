@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use rustc_hash::{FxHashMap, FxHashSet};
 use tralala_core::catalog::{CompiledSegment, LocusSpec};
 use tralala_core::genotype::sink_gate::SinkGateParams;
-use tralala_core::genotype::{GlobalIrrPool, RawReadRecord};
+use tralala_core::genotype::{GlobalIrrPool, RawReadRecord, short_unit_tuple_kmers};
 use tralala_core::seq::{canonical_motif, for_each_canonical_kmer, revcomp_bytes};
 
 use crate::bam::BamRecord;
@@ -48,6 +48,9 @@ pub struct CatalogMotifTable {
     pub vntr_entries: Vec<VntrKmerEntry>,
     /// Direct-address 12-mer bitset (`kmer12_bitset`) of every `vntr_entries[].kmers12`.
     pub vntr_union: Vec<u64>,
+    /// `(motif, entry canon)`: another canonical motif of a locus with a `VNTR` entry (`(GCN)n`
+    /// has `AGC` and `CCG`), so mates scored by either motif still make one pair.
+    pub vntr_siblings: BTreeSet<(Vec<u8>, Vec<u8>)>,
 }
 
 impl CatalogMotifTable {
@@ -180,6 +183,8 @@ fn build_locus_vntr_entry(loc: &LocusSpec) -> Option<VntrKmerEntry> {
             });
         }
     }
+    // Mixed codon runs (`(GCN)n` polyalanine) are not unit dimers: a clean pair would miss the pool.
+    kmers12.extend(short_unit_tuple_kmers(&units));
     kmers12.sort_unstable();
     kmers12.dedup();
     (!kmers12.is_empty()).then_some(VntrKmerEntry {
@@ -193,6 +198,7 @@ fn build_locus_vntr_entry(loc: &LocusSpec) -> Option<VntrKmerEntry> {
 pub fn compile_catalog_motif_table(loci: &[LocusSpec]) -> CatalogMotifTable {
     let mut canons = BTreeSet::new();
     let mut vntr_by_canon: BTreeMap<Vec<u8>, Vec<u32>> = BTreeMap::new();
+    let mut vntr_siblings = BTreeSet::new();
 
     for loc in loci {
         for cm in &loc.canonical_motifs {
@@ -201,6 +207,13 @@ pub fn compile_catalog_motif_table(loci: &[LocusSpec]) -> CatalogMotifTable {
             }
         }
         if let Some(entry) = build_locus_vntr_entry(loc) {
+            for cm in loc
+                .canonical_motifs
+                .iter()
+                .filter(|&m| *m != entry.canon_motif)
+            {
+                vntr_siblings.insert((cm.clone(), entry.canon_motif.clone()));
+            }
             vntr_by_canon
                 .entry(entry.canon_motif)
                 .or_default()
@@ -230,6 +243,7 @@ pub fn compile_catalog_motif_table(loci: &[LocusSpec]) -> CatalogMotifTable {
         cyclic_motifs,
         vntr_entries,
         vntr_union,
+        vntr_siblings,
     }
 }
 
@@ -260,10 +274,10 @@ pub(crate) fn pair_pure_irr<'a>(
         return None;
     }
     let (cm2, p2) = best_catalog_motif_purity(seq2, motif_table)?;
-    if p2 < PURE_IRR_MIN_PURITY || cm1 != cm2 {
+    if p2 < PURE_IRR_MIN_PURITY {
         return None;
     }
-    Some(cm1)
+    motif_table.pair_motif(cm1, cm2)
 }
 
 /// A pending pure read keeps only its mate bit and best motif: a pair needs nothing else.
@@ -298,18 +312,29 @@ impl<'a> PendingIrrTracker<'a> {
     }
 
     /// `pur` is the [`irr_read_purity`] of `rec`, precomputed so batches can score in parallel.
-    /// A pair counts when both mates reach `PURE_IRR_MIN_PURITY` on the same motif.
-    pub(crate) fn ingest_bam_record(&mut self, rec: &BamRecord, pur: Option<(&'a [u8], f64)>) {
+    /// A pair counts when both mates reach `PURE_IRR_MIN_PURITY` on one `pair_motif`.
+    pub(crate) fn ingest_bam_record(
+        &mut self,
+        rec: &BamRecord,
+        pur: Option<(&'a [u8], f64)>,
+        table: &'a CatalogMotifTable,
+    ) {
         if let Some((motif, _)) = pur.filter(|&(_, p)| p >= PURE_IRR_MIN_PURITY) {
-            self.ingest_pure(&rec.qname, rec.flag & 0xC0, motif);
+            self.ingest_pure(&rec.qname, rec.flag & 0xC0, motif, table);
         }
     }
 
     /// A pure read (purity at least `PURE_IRR_MIN_PURITY` on `motif`).
-    fn ingest_pure(&mut self, qname: &[u8], mate_bit: u16, motif: &'a [u8]) {
+    fn ingest_pure(
+        &mut self,
+        qname: &[u8],
+        mate_bit: u16,
+        motif: &'a [u8],
+        table: &'a CatalogMotifTable,
+    ) {
         if let Some(prev) = self.pending.remove(qname)
             && prev.mate_bit != mate_bit
-            && prev.motif == motif
+            && let Some(motif) = table.pair_motif(prev.motif, motif)
         {
             match &mut self.pair_qnames {
                 Some(q) => q.push((qname.to_vec(), motif)),
@@ -450,7 +475,8 @@ impl<'a> SinkSweepState<'a> {
                     mate_bit,
                     motif,
                 } => {
-                    self.irr_tracker.ingest_pure(qname, *mate_bit, motif);
+                    self.irr_tracker
+                        .ingest_pure(qname, *mate_bit, motif, self.motif_table);
                     true
                 }
                 SweepKind::Wanted(w) => self.ingest_bam_record(&w.0, w.1, plan, locus_reads),
@@ -494,7 +520,8 @@ impl<'a> SinkSweepState<'a> {
         {
             return false;
         }
-        self.irr_tracker.ingest_bam_record(rec, pur);
+        self.irr_tracker
+            .ingest_bam_record(rec, pur, self.motif_table);
         pur.is_some_and(|(_, p)| p >= PURE_IRR_MIN_PURITY)
     }
 
