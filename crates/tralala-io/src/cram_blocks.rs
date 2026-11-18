@@ -74,9 +74,12 @@ fn decode_block<'c>(b: &Block<'c>) -> Result<Option<Cow<'c, [u8]>>> {
         0 => return Ok(Some(Cow::from(b.data))),
         1 => gunzip(b.data, b.ulen)?,
         5 => crate::rans_nx16::decode(b.data, b.ulen)?,
-        8 => crate::tok3::decode(b.data)?,
+        8 => crate::tok3::decode(b.data, b.ulen)?,
         _ => return Ok(None),
     };
+    if out.len() != b.ulen {
+        return Err(bad("decoded block length"));
+    }
     Ok(Some(Cow::from(out)))
 }
 

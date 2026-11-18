@@ -82,3 +82,69 @@ fn slice_blocks_are_byte_identical_to_noodles_on_local_crams() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn committed_cram31_fixture_matches_noodles_and_exercises_order0_order1_and_tok3() -> Result<()> {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/v31_small.cram");
+    let mut seen = std::collections::BTreeSet::new();
+    let (ours, fallback) = compare_file(&path, &mut seen)?;
+    assert!(
+        ours > 0 && fallback == 0,
+        "{ours} ours, {fallback} fallback"
+    );
+    assert!(
+        seen.iter().any(|&f| f < 0x100 && f & 1 == 0),
+        "order 0: {seen:x?}"
+    );
+    assert!(
+        seen.iter().any(|&f| f < 0x100 && f & 1 == 1),
+        "order 1: {seen:x?}"
+    );
+    assert!(seen.contains(&0x100), "tok3: {seen:x?}");
+    Ok(())
+}
+
+#[test]
+fn hand_made_stripe_and_n32_streams_decode() -> Result<()> {
+    // STRIPE (8), length 5, two lanes, each CAT | NoSize (0x30): "ace" and "bd".
+    let stripe = [8, 5, 2, 4, 3, 0x30, b'a', b'c', b'e', 0x30, b'b', b'd'];
+    assert_eq!(crate::rans_nx16::decode(&stripe, 0)?, b"abcde");
+    // N32 order 0 (4 | NoSize), alphabet {A}, freq 4096: a state of 2^15 decodes A forever.
+    let mut n32 = vec![0x14, b'A', 0, 0xa0, 0x00];
+    for _ in 0..32 {
+        n32.extend_from_slice(&0x8000_u32.to_le_bytes());
+    }
+    assert_eq!(crate::rans_nx16::decode(&n32, 40)?, vec![b'A'; 40]);
+    Ok(())
+}
+
+#[test]
+fn crafted_tables_and_length_mismatches_are_errors_not_panics() {
+    // Order 0, alphabet {1, 2, 3}, freqs 2^31, 2^31, 4096 (a u32 sum wraps to 4096).
+    let mut wrap = vec![0x10, 1, 2, 1, 0];
+    wrap.extend([0x88, 0x80, 0x80, 0x80, 0x00]);
+    wrap.extend([0x88, 0x80, 0x80, 0x80, 0x00]);
+    wrap.extend([0xa0, 0x00]);
+    wrap.extend([0; 16]);
+    assert!(crate::rans_nx16::decode(&wrap, 4).is_err());
+    // Order 0, alphabet {1}, freq 0: an empty model decodes nothing.
+    let mut empty = vec![0x10, 1, 0, 0];
+    empty.extend([0, 0x80, 0, 0].repeat(4));
+    assert!(crate::rans_nx16::decode(&empty, 4).is_err());
+    // tok3: the header length must equal the block's, and names cannot outnumber bytes.
+    let mut tok = 4_u32.to_le_bytes().to_vec();
+    tok.extend(u32::MAX.to_le_bytes());
+    tok.push(0);
+    assert!(crate::tok3::decode(&tok, 4).is_err());
+    assert!(crate::tok3::decode(&tok, 5).is_err());
+    // A block decoding to a length other than its header's is an error (noodles then decodes).
+    let ace = [0x20, 3, b'a', b'c', b'e'];
+    let b = super::Block {
+        method: 5,
+        content_type: 4,
+        content_id: 0,
+        ulen: 4,
+        data: &ace,
+    };
+    assert!(super::decode_block(&b).is_err());
+}
