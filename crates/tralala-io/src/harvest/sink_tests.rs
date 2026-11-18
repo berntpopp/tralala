@@ -250,7 +250,7 @@ fn unplaced_tracker_counts_equal_per_pair_scoring() {
     let tail = unplaced_tail();
     let mut tracker = PendingIrrTracker::default();
     for rec in &tail {
-        tracker.ingest_bam_record(rec, irr_read_purity(rec, &table));
+        tracker.ingest_bam_record(rec, irr_read_purity(rec, &table), &table);
     }
     let got = tracker.into_counts(|_| false);
     let mut by_qname: BTreeMap<&[u8], Vec<&BamRecord>> = BTreeMap::new();
@@ -564,7 +564,7 @@ fn cag_sinks(pos: u64) -> Vec<SinkTract> {
             chrom: format!("c{i}"),
             start0: pos,
             end: pos + 30,
-            motif: canonical_motif(b"CAG"),
+            motif: tralala_core::seq::canonical_motif(b"CAG"),
             long_read: false,
         })
         .collect()
