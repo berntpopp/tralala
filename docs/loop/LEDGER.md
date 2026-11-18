@@ -1094,3 +1094,8 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
   - Of 240 truth enclosing reads, 47 were not counted: 34 became spanning pairs, 11 were unmapped with no flank anchor, 1 partial, 1 absent.
   - Every lost read failed its flank anchor. The lost reads carry a median of 27–33 edits per 151 bp (counted reads: 0) and about 50 low-quality bases. They are not rejected for codon phase, MAPQ or duplicates.
   - Loosening `flank_max_err` would over-count in GC-rich low-complexity flanks. No fix.
+- ws-5v merged (14568bc):
+  - CRAM container reads stop at the planned container run (index next-offset) instead of a 4 MiB refill.
+  - Own decoders and capture run only for CRAM ≥ 3.1; 40bd731 had cost CHM 3.0 +9 % wall in capture overhead.
+  - CHM same node: sink-sweep rchar 41.7 → 17.3 GB, wall 519 → 507 s (EH 377 s); calls identical to 298a04c.
+  - Decode CPU now dominates. ws-5u is writing an own rANS 4x8 decoder so 3.0 slices can use our path.
