@@ -281,7 +281,7 @@ pub(super) fn push_enclosing(
     if let Some(demoted) = weak_end_demotion(hit, (le, rs), mapq, env, scratch) {
         return Some(demoted);
     }
-    if let Some(demoted) = slid_anchor_demotion(hit, (le, rs), mapq, env, scratch) {
+    if let Some(demoted) = slid_anchor_demotion(hit, (le, rs), env) {
         return Some(demoted);
     }
     let rep = &hit.seq_plus[le..rs];
@@ -310,17 +310,16 @@ pub(super) fn push_enclosing(
     None
 }
 
-/// A read under `slid_anchor_max_tract_frac` of the reference tract whose flank piece is repeat-like
-/// ([`UniqueFlank::tested_repeat_like`](super::UniqueFlank)) and differs from the reference flank
-/// next to the tract in `slid_anchor_min_mismatch` of its `min_unique_anchor_bp` junction bases:
-/// that flank was placed inside the tract. Its partial from the other end, or nothing when both
-/// ends slid. `None`: it stays enclosing.
+/// A read under `slid_anchor_max_tract_frac` of the reference tract whose flank piece is
+/// repeat-like and differs from the reference flank next to the tract in
+/// `slid_anchor_min_mismatch` of its `min_unique_anchor_bp` junction bases ([`slid_piece`]):
+/// that flank was placed inside the tract. It is dropped: its partial from the other end would
+/// run on through the repeat-like flank (syn `L362` `TA` 6 units → 38) and size a phantom.
+/// `None`: it stays enclosing.
 fn slid_anchor_demotion(
     hit: &ReadAnchorHit,
     (le, rs): (usize, usize),
-    mapq: u8,
     env: &ClassifyEnv<'_>,
-    scratch: &mut DecompScratch,
 ) -> Option<Demoted> {
     let nr = env.p.sink_gate.no_reads;
     let ref_bp = usize::try_from(env.locus.ref_len_bp()).unwrap_or(usize::MAX);
@@ -328,27 +327,10 @@ fn slid_anchor_demotion(
     if !nr.contraction_needs_unique_anchor || !short {
         return None;
     }
-    let (n, seq) = (hit.seq_plus.len(), &hit.seq_plus);
+    let seq = &hit.seq_plus;
     let bad_l = slid_piece(env, &seq[..le], true);
     let bad_r = slid_piece(env, &seq[rs..], false);
-    match (bad_l, bad_r) {
-        (false, false) => None,
-        (false, true) => Some(Demoted(partial_from_tail(
-            hit,
-            (le, n),
-            (true, 0, mapq),
-            env,
-            scratch,
-        ))),
-        (true, false) => Some(Demoted(partial_from_tail(
-            hit,
-            (0, rs),
-            (false, 0, mapq),
-            env,
-            scratch,
-        ))),
-        (true, true) => Some(Demoted(None)),
-    }
+    (bad_l || bad_r).then_some(Demoted(None))
 }
 
 /// Whether a read's flank `piece` (`left`: the left flank, its junction at the end) is
@@ -370,9 +352,7 @@ fn slid_piece(env: &ClassifyEnv<'_>, piece: &[u8], left: bool) -> bool {
     let (Some(read), Some(refr)) = (read, refr) else {
         return false;
     };
-    let mism = read
-        .iter()
-        .zip(refr)
+    let mism = (read.iter().zip(refr))
         .filter(|(a, b)| !a.eq_ignore_ascii_case(b))
         .count();
     read.len() == k && mism >= nr.slid_anchor_min_mismatch && env.unique.tested_repeat_like(piece)

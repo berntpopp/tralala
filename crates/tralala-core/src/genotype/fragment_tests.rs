@@ -150,3 +150,37 @@ fn repeat_like_far_flank_piece_makes_no_contraction() -> Result<(), String> {
     assert!(units.len() >= 2, "true enclosing reads kept: {units:?}");
     Ok(())
 }
+
+/// syn `L362` (`TA`)14 with a `TA`-like right flank (`AATATATATATATAAAT`...): reads of a real
+/// (`TA`)6 allele place that flank a unit off, so the junction bases mismatch it in phase. They
+/// stay enclosing at 6; only an anchor unlike the flank in every phase slid (ws-7p review).
+#[test]
+fn phase_shifted_repeat_like_flank_keeps_a_real_contraction() -> Result<(), String> {
+    let locus = parse_trgt_catalog("chr1\t3000\t3028\tID=T;MOTIFS=TA;STRUC=(TA)n\n")
+        .map_err(|e| e.to_string())?
+        .remove(0);
+    let mut rng = RngStream::new(0x80, "WS7P_PHASE");
+    let mut rand = |n: usize| -> Vec<u8> {
+        (0..n)
+            .map(|_| b"ACGT"[usize::try_from(rng.below(4)).unwrap_or(0)])
+            .collect()
+    };
+    let (lf, tail) = (rand(3000), rand(3000));
+    let rf = [&b"AATATATATATATAAATATATATATATAAATATATATAT"[..], &tail[..]].concat();
+    let window = [&lf[..], &b"TA".repeat(14), &rf[..]].concat();
+    let ref_ctx = LocusRefContext::from_window(&locus, 0, &window).map_err(|e| e.to_string())?;
+    let prof = SampleProfile::calibrate(&[], &locus, &ref_ctx, 2, &GenotypeConfig::default());
+    let hap = [&lf[..], &b"TA".repeat(6), &rf[..]].concat();
+    let mut reads = Vec::new();
+    for i in 0..8_usize {
+        let (q, h) = (format!("s{i}"), 2_900 + i * 7);
+        let p = i64::try_from(h).unwrap_or(0);
+        reads.push(rec(&q, &hap[h..h + 151], (p, 0x63, 60, 0)));
+        reads.push(rec(&q, &hap[h + 300..h + 451], (p + 284, 0x93, 60, 0)));
+    }
+    let mut scratch = DecompScratch::default();
+    let (f, _) = reconcile_and_classify_short_capped(&reads, &locus, &ref_ctx, &prof, &mut scratch);
+    let units: Vec<u32> = f.enclosing.iter().map(|e| e.best_decomp.repcn).collect();
+    assert!(units.iter().filter(|&&u| u == 6).count() >= 6, "{units:?}");
+    Ok(())
+}
