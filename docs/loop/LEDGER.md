@@ -1233,3 +1233,8 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
   - The long-cell false_path rows came from catalogue mode (tralala_caller + TRGT), which has no classes.
   - The pack edit (weight 0.001, provenance) is output-neutral; it is made upstream in tralala-sim (packs are synced), not merged here.
   - Scoring proposal: class sweeps are judged on tralala_pack rows.
+- Sim multi-locus cell (tralala-multi: 70 packs per BAM + 5 expansions, 4 seeds), R109. It shows family-pool leaks that one-locus cells can't:
+  - SCA27B (GAA) inflated by the FRDA expansion (82/133 → 83/379, filtered);
+  - HOXA13-I/II normal → 64/59 (filtered);
+  - SPD1_HOXD13 15/15 → 15/16 PASS GQ99, a wrong PASS.
+  - XYLT1 is a no-call in all seeds (to check). This is ws-7p's second acceptance set.
