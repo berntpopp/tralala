@@ -238,8 +238,8 @@ fn split_long(ivs: &[(u64, u64)], piece_bp: u64) -> Vec<(u64, u64)> {
     out
 }
 
-/// Fetches `jobs` with up to one reader per `rayon` worker (`reader` plus at most
-/// `max_readers - 1` from `open_sibling`; one that fails to open just means fewer), in windows
+/// Fetches `jobs` with up to one reader per `rayon` worker (`reader` plus siblings from
+/// `open_sibling`; one that fails to open just means fewer), in windows
 /// of at most `window_bp` interval span, and hands each job's records to `on_records` strictly
 /// in job order: output equals the serial fetch, and each window's records are freed once handed.
 /// The next window is fetched while one is being handed, so at most two are held at once.
@@ -248,14 +248,14 @@ fn split_long(ivs: &[(u64, u64)], piece_bp: u64) -> Vec<(u64, u64)> {
 /// with the first: it starts before every record the later runs alone hold, so the records
 /// handed equal one fetch of the whole contig, in the same (coordinate) order.
 pub(crate) fn fetch_jobs_in_order<R: IndexedAlignments + Send, T: Fetched + Send>(
-    (reader, open_sibling, max_readers): (&mut R, &(impl Fn() -> Result<R, IoError> + Sync), usize),
+    (reader, open_sibling): (&mut R, &(impl Fn() -> Result<R, IoError> + Sync)),
     (jobs, map): (&[FetchJob], &(impl Fn(&BamRecord) -> T + Sync)),
     window_bp: u64,
     mut on_records: impl FnMut(usize, &[T]) + Send,
 ) -> Result<(), IoError> {
     let windows = budget_chunks(jobs, window_bp, |(_, ivs)| interval_span(ivs));
     let widest = windows.iter().map(|w| w.len()).max().unwrap_or(0);
-    let wanted = rayon::current_num_threads().min(max_readers).min(widest);
+    let wanted = rayon::current_num_threads().min(widest);
     let mut siblings: Vec<R> = (1..wanted).map_while(|_| open_sibling().ok()).collect();
     let mut pool: Vec<&mut R> = std::iter::once(reader).chain(&mut siblings).collect();
     let mut straddling: Straddling = (None, FxHashSet::default());
