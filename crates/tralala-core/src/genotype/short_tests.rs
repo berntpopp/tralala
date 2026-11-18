@@ -5,6 +5,7 @@ use crate::num::f64_to_u32_clamped;
 
 fn point(repcn: u32, branch_idx: usize) -> GridPoint {
     GridPoint {
+        long_rates: Vec::new(),
         repcn,
         len_bp: 3 * repcn,
         branch_idx,
@@ -23,6 +24,7 @@ fn point(repcn: u32, branch_idx: usize) -> GridPoint {
 #[test]
 fn triploid_gq_merges_tuples_by_repeat_count() {
     let tbl = ModelTables {
+        partial_runs: (0, Vec::new()),
         points: vec![point(10, 0), point(10, 1)],
         frd_rates: vec![1e-9; 3],
         pirr_counts: Vec::new(),
@@ -434,6 +436,7 @@ fn spread_table(frac: f64, read_len: f64) -> ModelTables {
         })
         .collect();
     ModelTables {
+        partial_runs: (0, Vec::new()),
         points,
         frd_rates: vec![1e-9; 3],
         pirr_counts: Vec::new(),
@@ -559,6 +562,7 @@ fn unfitted_gc_makes_missing_irrs_uninformative() {
         ..point(100, 0)
     };
     let mut tbl = ModelTables {
+        partial_runs: (0, Vec::new()),
         points: vec![point(10, 0), long],
         frd_rates: vec![1e-9; 3],
         pirr_counts: Vec::new(),

@@ -245,6 +245,7 @@ mod tests {
 
     fn point(repcn: u32, irr_lambda: f64, pure: f64) -> GridPoint {
         GridPoint {
+            long_rates: Vec::new(),
             repcn,
             len_bp: 3 * repcn,
             branch_idx: 0,
@@ -283,6 +284,7 @@ mod tests {
             return;
         };
         let tbl = ModelTables {
+            partial_runs: (0, Vec::new()),
             points: vec![point(24, 0.0, 0.0), point(414, 154.5, 261.5)],
             frd_rates: Vec::new(),
             pirr_counts: Vec::new(),
@@ -321,6 +323,7 @@ mod tests {
                 .map(|i| if i < 17 { 0.9 * far } else { far })
                 .collect();
             ModelTables {
+                partial_runs: (0, Vec::new()),
                 points: pts,
                 frd_rates: vec![1e-3; 20],
                 pirr_counts: Vec::new(),

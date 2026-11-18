@@ -195,6 +195,26 @@ pub(super) fn flanking_partial_point_rate(
     2.0 * profile.rho * branch_pen * partial_total_bound(f, (repcn, len_bp), branch, p)
 }
 
+/// `(partial index, rate share)` of each partial whose run outgrows `repcn` past stutter: its
+/// rate under `on` (the long floor) over its rate under `off` (`short_floor_eps`), where lower.
+/// `score_genotype_tuple` takes the share only on a genotype with few such reads (`few_long`).
+pub(super) fn long_partial_shares(
+    partials: &[FlankingPartialFrag],
+    state: (u32, u32),
+    branch: &ActiveBranch,
+    (on, off): (&SampleProfile, &SampleProfile),
+) -> Vec<(usize, f64)> {
+    let guard = &on.short_model.read_guard;
+    let long = partials.iter().enumerate();
+    let long = long.filter(|(_, f)| guard.long_under(f.min_units, state.0));
+    long.filter_map(|(i, f)| {
+        let lo = flanking_partial_point_rate(f, state, branch, on);
+        let hi = flanking_partial_point_rate(f, state, branch, off);
+        (lo < hi).then(|| (i, lo / hi))
+    })
+    .collect()
+}
+
 /// The 1-D lower bound a partial's run puts on the total (1, step, floor). A per-segment state
 /// bounds its open tract instead and divides this out (`partial_state_factor`). 1 where the
 /// rate scores the count or the far flank instead.

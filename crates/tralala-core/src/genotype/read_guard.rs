@@ -19,8 +19,8 @@ pub struct ReadGuardParams {
     /// stutter) is not a stutter read of it (C9 13/23 called 13/13 on a 22-unit partial).
     pub long_partial_gap_units: u32,
     /// Weight floor of such a partial under that allele, where below `short_floor_eps` (`1`:
-    /// off). `1e-4` drops the C9 13/13 and FXS 30/34 wrong `PASS` but turns a 5-10 % mosaic
-    /// expansion's many long partials against the hom (`short_mosaic_tests`): opt-in.
+    /// off; `1e-4`: the C9 13/13 and FXS 30/34 wrong `PASS` drop). Per genotype (`few_long`):
+    /// a 5-10 % mosaic expansion's many long partials keep the hom (`short_mosaic_tests`).
     pub long_partial_floor: f64,
 }
 
@@ -30,7 +30,7 @@ impl ReadGuardParams {
         enclosing_outlier_frac: 1e-3,
         enclosing_outlier_min_others: 3,
         long_partial_gap_units: 3,
-        long_partial_floor: 1.0,
+        long_partial_floor: 1e-4,
     };
 
     /// Validation rules: the outlier share in `[0, 1)`, the long-partial floor in `(0, 1]`.
@@ -85,11 +85,25 @@ impl ReadGuardParams {
     /// The too-short weight floor of a partial run of `run_units` under an allele of `repcn`:
     /// `floor`, or `long_partial_floor` past `long_partial_gap_units` of stutter.
     pub(super) fn partial_floor(&self, floor: f64, run_units: u32, repcn: u32) -> f64 {
-        if run_units > repcn.saturating_add(self.long_partial_gap_units) {
+        if self.long_under(run_units, repcn) {
             floor.min(self.long_partial_floor)
         } else {
             floor
         }
+    }
+
+    /// Whether a partial run of `run_units` outgrows an allele of `repcn` past stutter.
+    pub(super) fn long_under(&self, run_units: u32, repcn: u32) -> bool {
+        run_units > repcn.saturating_add(self.long_partial_gap_units)
+    }
+
+    /// Whether a genotype whose longest allele is `top` takes the long floor on its partial
+    /// `runs`: some outgrow `top`, but fewer than `min_reads` (`mosaic_min_reads`), the support
+    /// a mosaic component needs. More are a mosaic expansion's (5-10 % on a hom), which the
+    /// share fit after the MAP absorbs: they keep `short_floor_eps`.
+    pub(super) fn few_long(&self, runs: &[u32], top: u32, min_reads: u32) -> bool {
+        let n = runs.iter().filter(|&&r| self.long_under(r, top)).count();
+        self.long_partial_floor < 1.0 && n > 0 && n < usize::try_from(min_reads).unwrap_or(0)
     }
 }
 

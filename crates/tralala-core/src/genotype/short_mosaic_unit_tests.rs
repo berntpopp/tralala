@@ -4,6 +4,7 @@ use crate::genotype::params::ShortModelParams;
 
 fn point(repcn: u32, big_lambda: f64, frag_rates: Vec<f64>) -> GridPoint {
     GridPoint {
+        long_rates: Vec::new(),
         repcn,
         len_bp: 3 * repcn,
         branch_idx: 0,
@@ -29,6 +30,7 @@ fn sca12_like(lean: usize, resolving: bool, params: &ShortModelParams) -> ModelT
         }
     }
     ModelTables {
+        partial_runs: (0, Vec::new()),
         frd_rates: vec![1e-9; ra.len()],
         n_local: ra.len(),
         points: vec![point(18, 28.9, ra), point(33, 31.7, rb)],

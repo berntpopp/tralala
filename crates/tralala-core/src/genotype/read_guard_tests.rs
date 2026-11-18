@@ -9,10 +9,11 @@ fn partial_run_past_stutter_takes_the_long_floor() {
         ..ReadGuardParams::DEFAULT
     };
     let eps = 0.05;
-    assert!(
-        (ReadGuardParams::DEFAULT.partial_floor(eps, 22, 13) - eps).abs() < 1e-15,
-        "off"
-    );
+    let off = ReadGuardParams {
+        long_partial_floor: 1.0,
+        ..g
+    };
+    assert!((off.partial_floor(eps, 22, 13) - eps).abs() < 1e-15, "off");
     assert!((g.partial_floor(eps, 22, 13) - g.long_partial_floor).abs() < 1e-15);
     assert!(g.long_partial_floor < eps);
     assert!((g.partial_floor(eps, 16, 13) - eps).abs() < 1e-15);
@@ -65,4 +66,27 @@ fn lone_enclosing_read_floors_at_share_of_best_rate() {
     let mut frd = vec![1e-11; 5];
     off.floor_enclosing(&mut frd, 4, &pts.into_iter());
     assert!((frd[0] - 1e-11).abs() < 1e-20);
+}
+
+/// The long floor is per genotype: it bites only when fewer than `min_reads` partials outgrow
+/// the genotype's longest allele. A lone 22-unit partial on C9 13/13 has no allele and no
+/// mosaic to stand on; many on a hom are a mosaic expansion's, which the share fit absorbs.
+#[test]
+fn long_floor_bites_only_on_few_unexplained_partials() {
+    let g = ReadGuardParams {
+        long_partial_floor: 1e-4,
+        ..ReadGuardParams::DEFAULT
+    };
+    assert!(g.few_long(&[15, 22, 9], 13, 2), "one 22 past 13+3");
+    assert!(!g.few_long(&[15, 22, 9], 23, 2), "23 explains the 22");
+    assert!(!g.few_long(&[15, 16, 9], 13, 2), "stutter only");
+    assert!(
+        !g.few_long(&[34, 33, 35, 19], 19, 2),
+        "a mosaic's many long partials"
+    );
+    let off = ReadGuardParams {
+        long_partial_floor: 1.0,
+        ..g
+    };
+    assert!(!off.few_long(&[22], 13, 2), "off");
 }

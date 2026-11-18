@@ -48,6 +48,8 @@ struct GridPoint {
     /// The anchored-`IRR` share of `big_lambda` (`gc_dropout` scales it).
     irr_lambda: f64,
     frag_rates: Vec<f64>,
+    /// `(fragment, rate)` of the partials that outgrow `repcn` at the long floor (`read_guard`).
+    long_rates: Vec<(usize, f64)>,
     motif_mu_irr: Vec<f64>,
     /// Per-grammar-segment counts of a motif-switch state (`segment_states`), else 1-D.
     segments: Option<Vec<u32>>,
@@ -59,6 +61,8 @@ struct ModelTables {
     points: Vec<GridPoint>,
     frd_rates: Vec<f64>,
     pirr_counts: Vec<u64>,
+    /// First partial's fragment index and every partial's run (`read_guard::few_long`).
+    partial_runs: (usize, Vec<u32>),
     n_local: usize,
     dropout: Option<IrrDropout>,
     params: ShortModelParams,
@@ -165,7 +169,7 @@ fn build_single_grid_point(
     (state, joint): (GridState, bool),
     branch: &ActiveBranch,
     frags: &ClassifiedFragments,
-    profile: &SampleProfile,
+    (profile, on): (&SampleProfile, &SampleProfile),
     irr_ctx: (&[u64], f64, i64),
 ) -> GridPoint {
     let (b_i, c, len_bp, segments) = state;
@@ -177,6 +181,8 @@ fn build_single_grid_point(
         profile,
         l_ref_i,
     );
+    let long_rates =
+        short_long_floor::long_rates(frags, &frag_rates, (c, len_bp), branch, (on, profile));
     let bit = if b_i < 63 { 1_u64 << b_i } else { 0 };
     let k_match = bucket_masks.iter().filter(|&&mk| (mk & bit) != 0).count();
     let per_bucket = if profile.is_paired_end && k_match > 0 {
@@ -201,6 +207,7 @@ fn build_single_grid_point(
         big_lambda: integrated_local_rate(len_bp, branch.unit_bp, profile),
         irr_lambda: expected_anchored_irrs(len_bp, profile),
         frag_rates,
+        long_rates,
         motif_mu_irr,
         segments,
         joint,
@@ -255,6 +262,9 @@ fn build_model_tables(
     } else {
         1.0
     };
+    // The table's rates keep `short_floor_eps`; the long floor is per genotype (`few_long`).
+    let mut off = profile.clone();
+    off.short_model.read_guard.long_partial_floor = 1.0;
     let mut points = Vec::new();
     for (b_i, branch) in branches.iter().enumerate() {
         let seg = seg_states
@@ -267,7 +277,7 @@ fn build_model_tables(
                 ((b_i, c, len_bp, seg), joint),
                 branch,
                 frags,
-                profile,
+                (&off, profile),
                 (&bucket_masks, eta, l_ref_i),
             ));
         }
@@ -278,6 +288,7 @@ fn build_model_tables(
         points,
         frd_rates,
         pirr_counts,
+        partial_runs: short_long_floor::partial_runs(frags),
         n_local: frags.local_count(),
         dropout,
         params: profile.short_model,
@@ -312,11 +323,12 @@ fn score_genotype_tuple(indices: &[usize], tbl: &ModelTables) -> f64 {
     }
     let mut ln_prob = ln_prior;
     let (s, first_airr) = short_lower_bound::tuple_irr_scale(indices, tbl);
+    let top = tbl.long_top(indices);
     for (f_i, &frd) in tbl.frd_rates.iter().enumerate() {
         let k = if f_i >= first_airr { s } else { 1.0 };
         let mut sum_rate = frd;
         for &g_i in indices {
-            sum_rate = k.mul_add(tbl.points[g_i].frag_rates[f_i], sum_rate);
+            sum_rate = k.mul_add(tbl.tuple_rate(g_i, f_i, top), sum_rate);
         }
         ln_prob += (sum_rate * inv_p).max(1e-300).ln();
     }
@@ -675,3 +687,6 @@ mod short_mosaic;
 #[cfg(test)]
 #[path = "short_tests.rs"]
 mod tests;
+
+#[path = "short_long_floor.rs"]
+mod short_long_floor;
