@@ -63,9 +63,9 @@ pub use unit_kmers::short_unit_tuple_kmers;
 
 use crate::automaton::DecompScratch;
 use crate::catalog::LocusSpec;
-use crate::degenerate::Families;
+use crate::degenerate::{Families, catalogue_families};
 use crate::genotype::fragment::{ClassifiedFragments, reconcile_and_classify_short_capped};
-use crate::genotype::pool_split::{add_catalogue_family_weights, partition_pool_by_weights};
+use crate::genotype::pool_split::partition_pool_by_weights;
 use crate::genotype::short::{AllocatedIrrEvidence, genotype_short_locus_windowed};
 use crate::genotype::types::LocusJob;
 use crate::genotype::{amplicon::genotype_amplicon_locus, long::genotype_long_locus};
@@ -186,11 +186,13 @@ pub fn genotype_locus(
 type LocalPairs = BTreeMap<Vec<u8>, BTreeSet<Vec<u8>>>;
 
 /// Anchored-`IRR` motif weights (the only placement evidence for pure pairs, issue #25) plus
-/// the locus's local pure-pair qnames and its ultra-deep thinning ratio.
+/// the locus's local pure-pair qnames and its ultra-deep thinning ratio. Both carry the pool
+/// label of their own reads under the catalogue `fams` ([`pool_split::read_label`]).
 fn initial_locus_motif_weights(
     inp: &LocusHarvestInput<'_>,
     cfg: &GenotypeConfig,
     scratch: &mut DecompScratch,
+    fams: &Families,
 ) -> (BTreeMap<Vec<u8>, f64>, LocalPairs, f64, Option<ShortPrep>) {
     let mut weights = BTreeMap::new();
     let ploidy = inp.locus.ploidy_for_sex(cfg.sex);
@@ -204,7 +206,13 @@ fn initial_locus_motif_weights(
     }
     let (mut frags, thin_ratio) =
         reconcile_and_classify_short_capped(inp.reads, inp.locus, inp.ref_ctx, &profile, scratch);
+    let min_extra = cfg
+        .short_model
+        .sink_gate
+        .pure_irr
+        .family_min_explained_bases;
     let locals = std::mem::take(&mut frags.local_paired_irrs);
+    let locals = pool_split::relabel_local_pairs(locals, inp.reads, fams, min_extra);
     // The io layer keeps a locus's pure pairs out of the pool; an absent locus hands them back.
     if ploidy == 0 {
         return (weights, locals, thin_ratio, None);
@@ -218,7 +226,8 @@ fn initial_locus_motif_weights(
     };
     // An IRR anchored by a repeat-like mate (a mismapped pure read) claims nothing (ws-7y2).
     for a in claims.iter().filter(|a| a.unique_anchor) {
-        *weights.entry(a.canonical_motif.clone()).or_insert(0.0) += inv_ratio;
+        let label = pool_split::read_label(&a.irr_seq, &a.canonical_motif, fams, min_extra);
+        *weights.entry(label).or_insert(0.0) += inv_ratio;
     }
     let prep = ShortPrep {
         profile,
@@ -253,7 +262,7 @@ fn pool_with_local_pairs(pool: &GlobalIrrPool, locals: &[(LocalPairs, f64)]) -> 
 fn refine_shared_locus_weight(
     inp: LocusHarvestInput<'_>,
     cfg: &GenotypeConfig,
-    (alloc, eta, fams): (&BTreeMap<Vec<u8>, u32>, f64, &Families),
+    (alloc, eta): (&BTreeMap<Vec<u8>, u32>, f64),
     mut wmap: BTreeMap<Vec<u8>, f64>,
     prep: Option<&ShortPrep>,
 ) -> BTreeMap<Vec<u8>, f64> {
@@ -281,12 +290,7 @@ fn refine_shared_locus_weight(
         .sum();
     let updated = (prof.gc_ratio * prof.rho * prof.dup_scale * eta * excess_sum).max(0.25);
     // #40: keep the locus's anchored-IRR motif proportions; only the total load is refined.
-    // A family label repeats its members' weight (`add_catalogue_family_weights`): count it once.
-    let anchored: f64 = wmap
-        .iter()
-        .filter(|(m, _)| !fams.contains_key(*m))
-        .map(|(_, w)| w)
-        .sum();
+    let anchored: f64 = wmap.values().sum();
     for val in wmap.values_mut() {
         *val *= updated / anchored;
     }
@@ -314,7 +318,7 @@ fn refine_shared_weights<S: LocusSource>(
     cfg: &GenotypeConfig,
     (allocs, last, eta): (&Allocs, Option<&Allocs>, f64),
     weights: &[BTreeMap<Vec<u8>, f64>],
-    (preps, shared, fams): (&[Option<ShortPrep>], &BTreeSet<&Vec<u8>>, &Families),
+    (preps, shared): (&[Option<ShortPrep>], &BTreeSet<&Vec<u8>>),
 ) -> Vec<BTreeMap<Vec<u8>, f64>> {
     inputs
         .par_iter()
@@ -327,7 +331,7 @@ fn refine_shared_weights<S: LocusSource>(
             if !same && wmap.keys().any(|m| shared.contains(m)) {
                 let w = wmap.clone();
                 src.with_input(|inp| {
-                    refine_shared_locus_weight(inp, cfg, (alloc, eta, fams), w, prep.as_ref())
+                    refine_shared_locus_weight(inp, cfg, (alloc, eta), w, prep.as_ref())
                 })
             } else {
                 wmap.clone()
@@ -373,11 +377,14 @@ fn deconvolve_with_preps<S: LocusSource>(
     if n == 0 {
         return (Vec::new(), Vec::new());
     }
+    let fams = &catalogue_families(inputs.iter().map(LocusSource::locus));
     let (mut weights, (locals, preps)): Pass1 = inputs
         .par_iter()
         .enumerate()
         .map_init(DecompScratch::new, |scratch, (i, src)| {
-            let one = || src.with_input(|inp| initial_locus_motif_weights(&inp, cfg, scratch));
+            let w =
+                |inp: LocusHarvestInput<'_>| initial_locus_motif_weights(&inp, cfg, scratch, fams);
+            let one = || src.with_input(w);
             let (w, pairs, ratio, prep) = clock.time(i, one);
             (w, ((pairs, ratio), prep))
         })
@@ -387,7 +394,6 @@ fn deconvolve_with_preps<S: LocusSource>(
     if pool.counts_by_motif.is_empty() {
         return (vec![BTreeMap::new(); n], preps);
     }
-    let fams = add_catalogue_family_weights(inputs.iter().map(LocusSource::locus), &mut weights);
     let allocs = partition_pool_by_weights(pool, &weights);
 
     let shared: BTreeSet<&Vec<u8>> = pool
@@ -403,10 +409,11 @@ fn deconvolve_with_preps<S: LocusSource>(
     let eta = pool.capture_efficiency.clamp(0.05, 1.0);
     let max_iters = cfg.short_model.shared_pool_max_iters;
     let allocs = iterate_to_fixed_point(allocs, max_iters, |allocs, last| {
-        let ctx = (&preps[..], &shared, &fams);
+        let ctx = (&preps[..], &shared);
         weights = refine_shared_weights(inputs, cfg, (allocs, last, eta), &weights, ctx);
         partition_pool_by_weights(pool, &weights)
     });
+    pool_split::dbg_allocs(inputs.iter().map(LocusSource::locus), &weights, &allocs);
     (allocs, preps)
 }
 
@@ -627,11 +634,11 @@ mod tests {
             reads: &reads,
         };
         let cfg = GenotypeConfig::default();
-        let prep = initial_locus_motif_weights(&inp, &cfg, &mut DecompScratch::new()).3;
+        let fams = crate::degenerate::Families::new();
+        let prep = initial_locus_motif_weights(&inp, &cfg, &mut DecompScratch::new(), &fams).3;
         let wmap = BTreeMap::from([(canonical_motif(b"CAG"), 1.0)]);
         let alloc = BTreeMap::from([(canonical_motif(b"CAG"), 7)]);
-        let fams = crate::degenerate::Families::new();
-        let ctx = (&alloc, 0.8, &fams);
+        let ctx = (&alloc, 0.8);
         let reused = refine_shared_locus_weight(inp, &cfg, ctx, wmap.clone(), prep.as_ref());
         let fresh = refine_shared_locus_weight(inp, &cfg, ctx, wmap, None);
         match (prep, reused == fresh) {

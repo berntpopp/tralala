@@ -118,27 +118,39 @@ pub fn catalogue_families<'a>(
     out
 }
 
-/// Gives each family label of `families` (label -> member motifs) its members' summed weight,
-/// so a family locus claims the family's codon-mix pool pairs in proportion to its own `IRR`s.
-pub fn add_family_weights(
-    families: &BTreeMap<Vec<u8>, BTreeSet<Vec<u8>>>,
-    weights: &mut BTreeMap<Vec<u8>, f64>,
-) {
-    for (label, members) in families {
-        let w: f64 = members.iter().filter_map(|m| weights.get(m)).sum();
-        if w > 0.0 {
-            weights.insert(label.clone(), w);
+/// The family of `families` (label, members) whose class explains `seq` best when `seq` is a
+/// codon mix of it: a family holding `motif` (the read's best single motif) whose class explains
+/// at least `min_extra` more bases than any one member. Returns the label and its class hits.
+/// One rule for every pure read, pooled or anchored, so a locus weighs under the label its own
+/// reads carry (a pure `CAG` locus never under `CNG` unless its reads are `CNG` mixes).
+pub fn mix_family<'a>(
+    seq: &[u8],
+    motif: &[u8],
+    families: impl IntoIterator<Item = (&'a [u8], &'a BTreeSet<Vec<u8>>)>,
+    min_extra: usize,
+) -> Option<(&'a [u8], usize)> {
+    let mut out = None;
+    let mut top = 0;
+    for (label, members) in families.into_iter().filter(|f| f.1.contains(motif)) {
+        let hits = class_hits(seq, label);
+        let single = members
+            .iter()
+            .map(|m| class_hits(seq, m))
+            .max()
+            .unwrap_or(0);
+        if hits > top && hits >= single + min_extra {
+            top = hits;
+            out = Some((label, hits));
         }
     }
+    out
 }
 
 #[cfg(test)]
 mod tests {
     use std::collections::{BTreeMap, BTreeSet};
 
-    use super::{
-        add_family_weights, class_hits, degenerate_family, degenerate_motif, unit_fits_class,
-    };
+    use super::{class_hits, degenerate_family, degenerate_motif, mix_family, unit_fits_class};
 
     fn u(m: &[&str]) -> Vec<Vec<u8>> {
         m.iter().map(|x| x.as_bytes().to_vec()).collect()
@@ -187,19 +199,18 @@ mod tests {
         assert_eq!(class_hits(mix, b"AGC"), 14);
     }
 
-    /// The family label weighs its members' sum; a family without weighted members is left out.
+    /// A codon mix takes its family label; a pure read, or one whose family lacks its motif,
+    /// takes none.
     #[test]
-    fn family_weight_is_the_member_sum() {
-        let fams = BTreeMap::from([
-            (
-                b"CNG".to_vec(),
-                BTreeSet::from([b"AGC".to_vec(), b"CCG".to_vec()]),
-            ),
-            (b"AAN".to_vec(), BTreeSet::from([b"AAC".to_vec()])),
-        ]);
-        let mut w = BTreeMap::from([(b"AGC".to_vec(), 1.5), (b"CCG".to_vec(), 2.0)]);
-        add_family_weights(&fams, &mut w);
-        assert_eq!(w.len(), 3);
-        assert!((w[&b"CNG".to_vec()] - 3.5).abs() < 1e-12);
+    fn mix_family_needs_the_motif_and_extra_bases() {
+        let fams = BTreeMap::from([(
+            b"CNG".to_vec(),
+            BTreeSet::from([b"AGC".to_vec(), b"CCG".to_vec()]),
+        )]);
+        let it = || fams.iter().map(|(l, m)| (l.as_slice(), m));
+        let mix = b"GCAGCCGCGGCTGCAGCC".repeat(5);
+        assert_eq!(mix_family(&mix, b"AGC", it(), 3), Some((&b"CNG"[..], 90)));
+        assert_eq!(mix_family(&mix, b"AAG", it(), 3), None);
+        assert_eq!(mix_family(&b"CAG".repeat(30), b"AGC", it(), 3), None);
     }
 }

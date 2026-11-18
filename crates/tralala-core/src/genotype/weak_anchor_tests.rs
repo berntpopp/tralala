@@ -53,6 +53,7 @@ fn masses(window: &[u8], seq: &[u8], side: (bool, Option<bool>, f64), lens: &[us
         anchor_mapq: 60,
         canonical_motif: b"CCG".to_vec(),
         unique_anchor: true,
+        irr_seq: Vec::new(),
     };
     lens.iter()
         .map(|&l| weighted_irr_mass(&irr, l, (true, true, 0), &prof))
@@ -208,6 +209,7 @@ fn calibrated_branch_rates(
         anchor_mapq: 60,
         canonical_motif: cm.clone(),
         unique_anchor: true,
+        irr_seq: Vec::new(),
     };
     lens.iter()
         .map(|&l| {
@@ -431,6 +433,7 @@ fn c9_masses(seq: &[u8], side: (bool, Option<bool>, f64), lens: &[usize]) -> Vec
         anchor_mapq: 60,
         canonical_motif: b"CCCCGG".to_vec(),
         unique_anchor: true,
+        irr_seq: Vec::new(),
     };
     lens.iter()
         .map(|&l| weighted_irr_mass(&irr, l, (true, true, 0), &prof))
@@ -555,6 +558,7 @@ CCTCGCTGTGCCGCTGCCGA;STRUC=(CCTCGCTGCGCCGCTGCCGA)n(CCTCGCTGCCGCTGCCGA)n(CCTCGCTG
         anchor_mapq: 60,
         canonical_motif: b"CCGCTGCCGACCTCGCTGTG".to_vec(),
         unique_anchor: true,
+        irr_seq: Vec::new(),
     };
     lens.iter()
         .map(|&l| weighted_irr_mass(&irr, l, (true, true, 0), &prof))

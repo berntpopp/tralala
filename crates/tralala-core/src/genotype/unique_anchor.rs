@@ -4,6 +4,8 @@
 
 use crate::catalog::LocusSpec;
 use crate::degenerate::complement_mask;
+use crate::genotype::fragment_anchor::ReadAnchorHit;
+use crate::genotype::types::RawReadRecord;
 use crate::seq::iupac_mask;
 
 /// Unit lengths whose one-base degenerate classes are tested (longer units: the unit only).
@@ -108,6 +110,28 @@ impl UniqueFlank {
     }
 }
 
+/// The flank bases of an anchor read: before its left junction (`left`) or after its right
+/// one; a read placed only by its mapping (no junction) offers its aligned bases, as bases the
+/// aligner clipped are no evidence of this place (FOXL2 junction reads clipped onto `HOXA13`).
+pub(crate) fn flank_piece<'r>(
+    read: &'r RawReadRecord,
+    hit: &'r ReadAnchorHit,
+    left: bool,
+) -> &'r [u8] {
+    let s = &hit.seq_plus;
+    let cut = if left { hit.left_end } else { hit.right_start };
+    match cut {
+        Some(c) if left => s.get(..c).unwrap_or(s),
+        Some(c) => s.get(c..).unwrap_or(s),
+        None => {
+            let lead = usize::try_from(read.lead_soft_clip).unwrap_or(0);
+            let trail = usize::try_from(read.trail_soft_clip).unwrap_or(0);
+            let end = read.seq.len().saturating_sub(trail);
+            read.seq.get(lead..end).unwrap_or_default()
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::UniqueFlank;
@@ -148,6 +172,31 @@ mod tests {
             )
             .is_unique(&mix)
         );
+        Ok(())
+    }
+
+    /// A read placed by its mapping alone offers only its aligned bases: a FOXL2 junction read
+    /// whose unique flank bwa clipped onto HOXA13 is repeat there, not a unique anchor (ws-8a).
+    #[test]
+    fn a_clipped_flank_is_no_anchor() -> Result<(), Box<dyn std::error::Error>> {
+        let u = fraxe()?;
+        let mut rng = RngStream::new(5, "UNIQUE_ANCHOR");
+        let mix = b"GCAGCCGCTGCCGCCGCGGCAGCTGCCGCCGCAGCTGCCGCCGCGGCA".repeat(2);
+        let read = crate::genotype::types::RawReadRecord {
+            seq: [random(40, &mut rng), mix].concat(),
+            lead_soft_clip: 40,
+            ..Default::default()
+        };
+        let hit = super::ReadAnchorHit {
+            seq_plus: read.seq.clone(),
+            qual_plus: Vec::new(),
+            left_end: None,
+            right_start: None,
+            left_anchor_bp: 0,
+            right_anchor_bp: 0,
+        };
+        assert!(u.is_unique(&read.seq));
+        assert!(u.tested_repeat_like(super::flank_piece(&read, &hit, true)));
         Ok(())
     }
 }

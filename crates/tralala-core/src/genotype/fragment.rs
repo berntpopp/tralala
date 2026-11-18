@@ -20,7 +20,7 @@ mod pair_irr;
 mod partial;
 use crate::genotype::short::AllocatedIrrEvidence;
 use crate::genotype::types::{EvidenceCounts, LocusRefContext, RawReadRecord};
-use crate::genotype::unique_anchor::UniqueFlank;
+use crate::genotype::unique_anchor::{UniqueFlank, flank_piece};
 use crate::genotype::unit_kmers::UnitKmers;
 use crate::genotype::weak_anchor::{irr_mate_bam_plus, irr_mate_end_llrs};
 use crate::num::{f64_to_u32_clamped, stride_keep, u32_to_f64, usize_to_f64};
@@ -69,6 +69,8 @@ pub(crate) struct AnchoredIrrFrag {
     pub(crate) canonical_motif: Vec<u8>,
     /// The anchor mate's flank piece is unique ([`UniqueFlank`]): the locus's own read.
     pub(crate) unique_anchor: bool,
+    /// The in-repeat mate's bases: its pool label ([`crate::degenerate::mix_family`]).
+    pub(crate) irr_seq: Vec<u8>,
 }
 
 /// Reconciled short-read evidence across all 5 generative point-process classes.
@@ -430,6 +432,17 @@ fn try_anchored_irr_direction(
     } else {
         return None;
     };
+    let piece = flank_piece(anc_r, anc_h, left);
+    // Placed by its mapping alone, an anchor whose aligned bases are repeat is a mismapped pure
+    // read (FOXL2's GCN on HOXA13), not this locus's flank: its pair anchors nothing here.
+    let junction = if left {
+        anc_h.left_end
+    } else {
+        anc_h.right_start
+    };
+    if junction.is_none() && env.unique.tested_repeat_like(piece) {
+        return None;
+    }
     Some(AnchoredIrrFrag {
         anchor_dist_bp: d_f,
         irr_repeat_bp: f64_to_u32_clamped((pur * usize_to_f64(irr_r.seq.len())).floor()),
@@ -447,20 +460,9 @@ fn try_anchored_irr_direction(
             anc_r.mapq
         },
         canonical_motif: cm,
-        unique_anchor: env.unique.is_unique(flank_piece(anc_h, left)),
+        unique_anchor: env.unique.is_unique(piece),
+        irr_seq: irr_r.seq.clone(),
     })
-}
-
-/// The flank bases of an anchor read: before its left junction (`left`) or after its right
-/// one, or the whole read when it does not reach the repeat.
-fn flank_piece(hit: &ReadAnchorHit, left: bool) -> &[u8] {
-    let s = &hit.seq_plus;
-    let cut = if left { hit.left_end } else { hit.right_start };
-    match cut {
-        Some(c) if left => s.get(..c).unwrap_or(s),
-        Some(c) => s.get(c..).unwrap_or(s),
-        None => s,
-    }
 }
 
 fn try_pair_spanning(
