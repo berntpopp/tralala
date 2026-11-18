@@ -43,7 +43,7 @@ pub(super) fn build_rescue_plan(
     let mut plan = RescuePlan::default();
 
     for (loc_idx, (loc, bag)) in loci.iter().zip(locus_reads).enumerate() {
-        let bag = &bag.to_records()[..];
+        let bag = &bag.heads()[..];
         let mut mask_by_qname: FxHashMap<&[u8], u8> = FxHashMap::default();
         for r in bag {
             if r.is_paired() && !r.is_secondary() && !r.is_supplementary() && !r.is_qc_fail() {
