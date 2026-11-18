@@ -1197,3 +1197,8 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
 - R108 = 82160d6 is the merge candidate: R105 (NoReads min 2 own reads + rescue_guard on) + ws-5p/ws-7v2 c9b31cc (mixed-codon GC sinks; one pool label per degenerate unit family, with every member-motif locus weighing under its families).
   - It supersedes R107, which leaked HTT/TBP pairs.
   - Sim battery running on v5.1/v5.2, leak108 and the low-depth cell (5–8×, 28 configs).
+- Merged R108 (82160d6).
+  - vs R103: 0 PASS flips on v5.1 and v5.2 tune+heldout; gate 5 v5.1 tune 333 → 346, heldout 338 → 346, v5.2 tune 315 → 320, heldout 317 → 325; v5.2 tune missed_path 11 → 10.
+  - Low-depth cell (5–8×): the only NoReads row is a wrong GQ 0 RFC1 call. R105 vs R104 is identical on v4, all cells and v5.1.
+  - Real HG002/CHM full catalogue: 1 GQ change, 1 filtered pool-only call, no new expansion; RSS HG002 1.87 → 1.39 GB, CHM 2.74 → 2.20 GB.
+  - Open must-fix (ws-7y2): a FOXL2 500 carrier gets a filtered HOXA13-I 322/322 GQ 0 phantom from family-pooled pairs plus 3 mismapped "anchored" reads; HOXA13 sample → FRAXE 40/45.
