@@ -1,0 +1,64 @@
+use super::{HeldRead, ReadBag};
+use crate::genotype::types::RawReadRecord;
+
+fn read(qname: &[u8], seq: &[u8], qual: &[u8], cigar: &[u32]) -> RawReadRecord {
+    RawReadRecord {
+        qname: qname.to_vec(),
+        seq: seq.to_vec(),
+        qual: qual.to_vec(),
+        ref_id: 3,
+        pos0: 1_000_123,
+        end0: 1_000_273,
+        mapq: 60,
+        flag: 0x63,
+        next_ref_id: -1,
+        next_pos0: 5_000_000_000,
+        tlen: -350,
+        hp: Some(2),
+        rq: Some(0.999),
+        cpg_meth: None,
+        has_sa: true,
+        lead_soft_clip: 4,
+        trail_soft_clip: 9,
+        cigar_ops: cigar.to_vec(),
+        off_target: true,
+    }
+}
+
+#[test]
+fn held_reads_decode_exactly() {
+    let reads = vec![
+        read(
+            b"odd_len",
+            b"ACGTN=MRSVWYHKDBA",
+            &[2, 12, 23, 37, 40, 0, 93],
+            &[0x964, 0x14],
+        ),
+        read(b"even", b"ACGT", &[30, 30, 30, 30], &[0x40]),
+        // Bytes outside the BAM nt16 alphabet are held verbatim.
+        read(b"lower", b"acgtX*", &[1, 2, 3, 4, 5, 6], &[]),
+        read(b"", b"", &[], &[]),
+        RawReadRecord::default(),
+    ];
+    let mut bag = ReadBag::default();
+    for r in reads.clone() {
+        bag.push(r);
+    }
+    assert_eq!(bag.len(), reads.len());
+    assert_eq!(bag.to_records(), reads);
+    assert_eq!(ReadBag::from(reads.clone()).to_records(), reads);
+}
+
+#[test]
+fn held_read_takes_a_new_cpg_mean() {
+    let r = read(b"m", b"ACGT", &[9; 4], &[0x40]);
+    let mut bag = ReadBag::default();
+    bag.push_held(HeldRead::new(r.clone()).with_cpg_meth(Some(0.25)));
+    assert_eq!(
+        bag.to_records(),
+        [RawReadRecord {
+            cpg_meth: Some(0.25),
+            ..r
+        }]
+    );
+}

@@ -110,9 +110,9 @@ fn recruit(
         motif: b"AGGC".to_vec(),
         long_read,
     };
-    let mut reads = vec![locus_reads];
+    let mut reads = vec![ReadBag::from(locus_reads)];
     recruit_off_target_reads(&mut reader, (&[locus], &[ctx]), &mut reads, &[tract])?;
-    Ok(reads.remove(0))
+    Ok(reads.remove(0).to_records())
 }
 
 fn names(reads: &[RawReadRecord]) -> Vec<&str> {

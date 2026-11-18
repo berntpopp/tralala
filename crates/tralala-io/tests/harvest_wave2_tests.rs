@@ -488,15 +488,18 @@ fn skips_duplex_parents_and_projects_locus_windowed_cpg_methylation() -> TestRes
             .1
     );
     assert_eq!(ds.locus_reads[0].len(), 1);
-    assert_eq!(ds.locus_reads[0][0].qname, b"ont_duplex_consensus");
-    assert!(ds.locus_reads[0][0].cpg_meth.unwrap() < 0.01);
+    assert_eq!(
+        ds.locus_reads[0].to_records()[0].qname,
+        b"ont_duplex_consensus"
+    );
+    assert!(ds.locus_reads[0].to_records()[0].cpg_meth.unwrap() < 0.01);
     assert_eq!(ds.locus_reads[1].len(), 0);
 
     std::fs::remove_file(dir.join("ont.bam.bai"))?;
     let ds_stream = harvest_bam_loci(&bam_path, &fasta, &specs, TechMode::Auto, NO_SINKS)?;
     assert_eq!(ds_stream.platform_hint, Some(TechMode::Ont));
     assert_eq!(ds_stream.locus_reads[0].len(), 1);
-    assert!(ds_stream.locus_reads[0][0].cpg_meth.unwrap() < 0.01);
+    assert!(ds_stream.locus_reads[0].to_records()[0].cpg_meth.unwrap() < 0.01);
 
     let _ = std::fs::remove_dir_all(&dir);
     Ok(())
