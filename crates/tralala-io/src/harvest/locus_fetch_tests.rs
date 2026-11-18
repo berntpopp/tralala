@@ -202,6 +202,64 @@ fn run_split_fetch_hands_each_record_once_in_contig_order() {
     }
 }
 
+/// A reader whose fetches take 50 ms and count how many run at once.
+#[derive(Clone)]
+struct BusyReader {
+    inner: SortedReader,
+    /// Fetches running now and the most seen at once.
+    active: Arc<[std::sync::atomic::AtomicUsize; 2]>,
+}
+
+impl IndexedAlignments for BusyReader {
+    fn header(&self) -> &BamHeader {
+        self.inner.header()
+    }
+    fn fetch_intervals_by_id(
+        &mut self,
+        ref_id: usize,
+        intervals: &[(u64, u64)],
+    ) -> Result<Vec<BamRecord>, IoError> {
+        use std::sync::atomic::Ordering::SeqCst;
+        let now = self.active[0].fetch_add(1, SeqCst) + 1;
+        self.active[1].fetch_max(now, SeqCst);
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        self.active[0].fetch_sub(1, SeqCst);
+        self.inner.fetch_intervals_by_id(ref_id, intervals)
+    }
+    fn for_each_unplaced<F>(&mut self, f: F) -> Result<u64, IoError>
+    where
+        F: FnMut(&BamRecord) -> Result<(), IoError>,
+    {
+        self.inner.for_each_unplaced(f)
+    }
+    fn index_sex_counts(&self) -> Option<SexIndexCounts> {
+        None
+    }
+}
+
+#[test]
+fn every_reader_fetches_while_jobs_remain() {
+    // 9 jobs on 8 readers: contiguous shards of ceil(9 / 8) = 2 jobs kept 3 readers idle.
+    let base = BusyReader {
+        inner: sorted_fixture(),
+        active: Arc::default(),
+    };
+    let jobs: Vec<_> = (0..9)
+        .map(|i| (0, vec![(i * 1_000, i * 1_000 + 500)]))
+        .collect();
+    let (open, mut reader) = (|| Ok(base.clone()), base.clone());
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(8)
+        .build()
+        .unwrap();
+    pool.install(|| {
+        let readers = (&mut reader, &open, usize::MAX);
+        fetch_jobs_in_order(readers, (&jobs, &BamRecord::clone), u64::MAX, |_, _| {})
+    })
+    .unwrap();
+    assert_eq!(base.active[1].load(std::sync::atomic::Ordering::SeqCst), 8);
+}
+
 /// Writes `reader`'s coordinate-sorted records as a `BAM` of <= 60 kB `BGZF` blocks plus a
 /// `BAI` with one chunk per contig, and returns the `BAM` path.
 fn write_indexed_bam(dir: &Path, reader: &SortedReader) -> std::path::PathBuf {
