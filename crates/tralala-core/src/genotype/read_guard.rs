@@ -1,0 +1,97 @@
+//! Single-read guards on a short-read call (`"read_guard"` JSON section, WS-7S): an enclosing
+//! read no grid allele explains is an artefact at a floor, not a new allele; a flanking
+//! partial whose run outgrows an allele by more than stutter is near-impossible under it.
+
+use serde::{Deserialize, Serialize};
+
+/// The `"read_guard"` JSON section.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ReadGuardParams {
+    /// An enclosing read's background rate is at least this share of its best grid rate
+    /// (`1e-3`): one chimeric read (FXS 30/30 with one 22-unit read, `MC` `18_4` on no
+    /// haplotype) no longer founds an allele at `PASS`; `0` turns it off.
+    pub enclosing_outlier_frac: f64,
+    /// A partial run longer than an allele by more than this many units (`3`: stutter stays
+    /// stutter) is not a stutter read of it (C9 13/23 called 13/13 on a 22-unit partial).
+    pub long_partial_gap_units: u32,
+    /// Weight floor of such a partial under that allele, where below `short_floor_eps` (`1`:
+    /// off). `1e-4` drops the C9 13/13 and FXS 30/34 wrong `PASS` but turns a 5-10 % mosaic
+    /// expansion's many long partials against the hom (`short_mosaic_tests`): opt-in.
+    pub long_partial_floor: f64,
+}
+
+impl ReadGuardParams {
+    /// The defaults.
+    pub const DEFAULT: Self = Self {
+        enclosing_outlier_frac: 1e-3,
+        long_partial_gap_units: 3,
+        long_partial_floor: 1.0,
+    };
+
+    /// Validation rules: the outlier share in `[0, 1)`, the long-partial floor in `(0, 1]`.
+    pub(super) fn rules(&self) -> [(&'static str, bool); 2] {
+        [
+            (
+                "read_guard.enclosing_outlier_frac in [0, 1)",
+                (0.0..1.0).contains(&self.enclosing_outlier_frac),
+            ),
+            (
+                "read_guard.long_partial_floor in (0, 1]",
+                self.long_partial_floor > 0.0 && self.long_partial_floor <= 1.0,
+            ),
+        ]
+    }
+
+    /// Raises each of the first `n_enc` background rates to `enclosing_outlier_frac` of that
+    /// read's best rate over the `(count, rates)` grid points, for a read whose best count is
+    /// over a unit below every other enclosing read's: two reads found a short allele, one does
+    /// not. Not on every read (an 18+7 / 40+10 compound's long allele drifted to 72 units), nor
+    /// on a lone longer read (a 5 % mosaic 45 on 19/19 lost its pathogenic band).
+    pub(super) fn floor_enclosing<'a>(
+        &self,
+        frd: &mut [f64],
+        n_enc: usize,
+        points: &(impl Iterator<Item = (u32, &'a [f64])> + Clone),
+    ) {
+        let best: Vec<(f64, u32)> = (0..n_enc.min(frd.len()))
+            .map(|i| {
+                let at = points
+                    .clone()
+                    .filter_map(|(c, r)| r.get(i).map(|&x| (x, c)));
+                at.fold((0.0, 0), |a, b| if b.0 > a.0 { b } else { a })
+            })
+            .collect();
+        for (i, &(rate, c)) in best.iter().enumerate() {
+            // Shorter than every other read: an allele that short is the easiest to enclose.
+            if best
+                .iter()
+                .filter(|&&(_, o)| o <= c.saturating_add(1))
+                .count()
+                == 1
+            {
+                frd[i] = frd[i].max(self.enclosing_outlier_frac * rate);
+            }
+        }
+    }
+
+    /// The too-short weight floor of a partial run of `run_units` under an allele of `repcn`:
+    /// `floor`, or `long_partial_floor` past `long_partial_gap_units` of stutter.
+    pub(super) fn partial_floor(&self, floor: f64, run_units: u32, repcn: u32) -> f64 {
+        if run_units > repcn.saturating_add(self.long_partial_gap_units) {
+            floor.min(self.long_partial_floor)
+        } else {
+            floor
+        }
+    }
+}
+
+impl Default for ReadGuardParams {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+#[cfg(test)]
+#[path = "read_guard_tests.rs"]
+mod tests;
