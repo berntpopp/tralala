@@ -1071,3 +1071,8 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
   - R98 (no minimum) lost SCA2 22/32: its short allele had 1 enclosing read in that draw.
   - R99 vs R96: 0 right PASS lost in every cell. Wrong removed: TBX1 (v4 tune) and the FXS mf3 s0002 chimera. Gate 5 PASS. Long identity identical. FECD3 25/38 stays a wrong PASS (R96 state).
   - `long_partial_floor` ships off: on, it fixes C9 rl1 s0000 and FXS mf3 s0005 but breaks 2 mosaic tests.
+- Rejected: ws-7u `long_partial_floor` on (R100 5a2423c; R101 1ed9202 review fix).
+  - R100 vs R99: 2 wrong removed (rlen C9 rl1 s0000, mosfrac FXS mf3 s0005) against 18 right lost and 4 gained.
+  - The lost rows are exact homs in the mosaic sets (DM1 19/19, HTT 24/24: GQ 22–38 → 2–12) and HTT CCG hets in htccg. A somatic clone gives a hom one long partial, so the hom pays the 1e-4 floor.
+  - grossedge (120 fresh 30× sweeps of both patterns) has 0 wrong PASS on R99, so both targets are rare draws (< ~5 %). The knob stays off; don't retry a count-gated hom floor.
+- CHM CRAM, same node (rwspeed99): 298a04c (CAG sinks + own 3.1 codecs) calls identical to fc1493d; 449 vs 453 s wall (EH 374 s). HG002 BAM identical, 66 vs 63 s (EH 154 s). ws-5v e7bbde5 (3.0 skips capture; fill-end reads) is on CHM now.
