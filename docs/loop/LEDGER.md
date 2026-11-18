@@ -1128,3 +1128,4 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
     - status .958 (EH .877); missed pathogenic 7/265; gate 5 ok 330/388;
     - PASS 377: 374 right, 3 wrong.
 - v4's 7 ±1 wrong PASS on tune drop to 2 on v5. The GCN rows are gone, which confirms they were simulator artefacts.
+- Process correction (sim audit): the ws-5t cluster timing used c8bdecc, but the merge brought in f724fb5 (review fixes: +121/−77 in harvest). The sim is running a byte-identity sweep of 6b7e751 against R99 on all of v5 tune+heldout. New rule: time and identity-check the exact SHA that is merged.
