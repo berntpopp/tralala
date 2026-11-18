@@ -256,23 +256,41 @@ impl Seek for CountedFile {
 
 /// Buffered `CRAM` file whose seeks stay inside the buffer when they can: the next container is
 /// usually already buffered, so seeking to it costs no read.
-pub(super) struct SeekBuf {
+pub(crate) struct SeekBuf {
     inner: BufReader<CountedFile>,
     pos: u64,
+    /// Bytes read since [`SeekBuf::start_capture`] (the raw container body for our decoders).
+    capture: Option<Vec<u8>>,
 }
 
 impl SeekBuf {
-    pub(super) fn open(path: &Path) -> Result<Self, IoError> {
+    pub(crate) fn open(path: &Path) -> Result<Self, IoError> {
         Ok(Self {
             inner: BufReader::with_capacity(READ_BUF_BYTES, CountedFile(File::open(path)?)),
             pos: 0,
+            capture: None,
         })
+    }
+
+    /// Starts recording the bytes read, replacing any earlier recording.
+    pub(crate) fn start_capture(&mut self) {
+        let mut buf = self.capture.take().unwrap_or_default();
+        buf.clear();
+        self.capture = Some(buf);
+    }
+
+    /// The bytes read since [`SeekBuf::start_capture`]; recording stops.
+    pub(crate) fn take_capture(&mut self) -> Vec<u8> {
+        self.capture.take().unwrap_or_default()
     }
 }
 
 impl Read for SeekBuf {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
         let n = self.inner.read(buf)?;
+        if let Some(c) = &mut self.capture {
+            c.extend_from_slice(buf.get(..n).unwrap_or_default());
+        }
         self.pos += u64::try_from(n).unwrap_or(0);
         Ok(n)
     }
