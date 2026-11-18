@@ -103,7 +103,12 @@ impl StartDensity {
     pub(super) fn finish(self) -> BTreeMap<Vec<u8>, f64> {
         let mut by_motif: BTreeMap<Vec<u8>, StartTally> = BTreeMap::new();
         for (m, t) in self.motifs.into_iter().zip(&self.tallies) {
-            by_motif.entry(m).or_default().add(t);
+            // A tract without a start lies outside the reads (a sliced `BAM`): its bp would
+            // skew the pooled tract/flank bp ratio. Its motif still takes its `GC` bin's `eta`.
+            let e = by_motif.entry(m).or_default();
+            if t.in_starts + t.flank_starts > 0 {
+                e.add(t);
+            }
         }
         let (etas, rows) = estimate_eta(&by_motif, &self.p);
         if let Some(path) = std::env::var_os(TSV_ENV)
@@ -161,16 +166,24 @@ mod tests {
             },
             SinkTract {
                 chrom: "1".into(),
+                start0: 20_000,
+                end: 20_100,
+                motif: b"AAG".to_vec(),
+                long_read: false,
+            },
+            SinkTract {
+                chrom: "1".into(),
                 start0: 5_000,
                 end: 5_200,
                 motif: b"AAG".to_vec(),
                 long_read: false,
             },
         ];
-        let origins = BTreeMap::from([(0, vec![WindowOrigin::Sink(0), WindowOrigin::Sink(1)])]);
+        let origins = BTreeMap::from([(0, (0..3).map(WindowOrigin::Sink).collect())]);
         let p = InRepeatDepthParams {
             mode: InRepeatDepthMode::PerSample,
             prior_starts: 0.0,
+            max_eta: 10.0,
             ..InRepeatDepthParams::DEFAULT
         };
         assert!(StartDensity::new(&origins, &sinks, InRepeatDepthParams::DEFAULT).is_none());
@@ -188,9 +201,10 @@ mod tests {
         d.add(1, &rec(1_010, 0, 60));
         let t0 = d.tallies[0];
         assert_eq!((t0.in_starts, t0.flank_starts, t0.flank_bp), (2, 4, 1_000));
-        // 6 flank starts over 2000 bp; 6 in-tract over 300 bp: eta = 0.02 / 0.003 -> clamped 2.
+        // 6 flank starts over 2000 bp, 6 in-tract over 300 bp: eta = 0.02 / 0.003. The tract
+        // without a start (outside a sliced BAM) adds no bp.
         let etas = d.finish();
-        assert!((etas[b"AAG".as_slice()] - 2.0).abs() < 1e-12);
+        assert!((etas[b"AAG".as_slice()] - 20.0 / 3.0).abs() < 1e-9);
         assert!(tsv(&[]).starts_with("class\teta_raw"));
     }
 }
