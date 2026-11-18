@@ -8,7 +8,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use tralala_core::catalog::{CompiledSegment, LocusSpec};
 use tralala_core::genotype::sink_gate::SinkGateParams;
 use tralala_core::genotype::{GlobalIrrPool, RawReadRecord, short_unit_tuple_kmers};
-use tralala_core::seq::{canonical_motif, for_each_canonical_kmer, revcomp_bytes};
+use tralala_core::seq::{for_each_canonical_kmer, revcomp_bytes};
 
 use crate::bam::BamRecord;
 use crate::bgzf::VirtualOffset;
@@ -101,12 +101,11 @@ pub(crate) use crate::harvest::purity::irr_read_purity;
 
 fn collect_locus_vntr_units(loc: &LocusSpec) -> (Option<Vec<u8>>, Vec<Vec<u8>>) {
     let min_len = if loc.primary_motif_len >= 3 { 3 } else { 1 };
-    let mut rep_canon: Option<Vec<u8>> = None;
     let mut unique = BTreeSet::new();
     let mut ordered = Vec::new();
 
     for branch in &loc.branches {
-        for (seg, &is_counted) in branch.segments.iter().zip(&branch.counted_mask) {
+        for seg in &branch.segments {
             let seg_units = match seg {
                 CompiledSegment::Repeat { units, .. } | CompiledSegment::Array { units, .. } => {
                     units.as_slice()
@@ -114,13 +113,8 @@ fn collect_locus_vntr_units(loc: &LocusSpec) -> (Option<Vec<u8>>, Vec<Vec<u8>>) 
                 _ => continue,
             };
             for u in seg_units {
-                if u.seq.len() >= min_len {
-                    if rep_canon.is_none() && is_counted {
-                        rep_canon = Some(canonical_motif(&u.seq));
-                    }
-                    if unique.insert(u.seq.clone()) {
-                        ordered.push(u.seq.clone());
-                    }
+                if u.seq.len() >= min_len && unique.insert(u.seq.clone()) {
+                    ordered.push(u.seq.clone());
                 }
             }
         }
@@ -131,7 +125,9 @@ fn collect_locus_vntr_units(loc: &LocusSpec) -> (Option<Vec<u8>>, Vec<Vec<u8>>) 
         }
     }
     append_variant_vntr_units(loc, min_len, &mut unique, &mut ordered);
-    let canon = rep_canon.or_else(|| loc.canonical_motifs.first().cloned());
+    // The locus-side label of a unit-k-mer read (`best_irr_motif_purity_with_kmers`): pool pairs
+    // must carry it, or the locus weights give them no share (WS-7W, TBX1 `CCG` vs `AGC`).
+    let canon = loc.canonical_motifs.first().cloned();
     (canon, ordered)
 }
 

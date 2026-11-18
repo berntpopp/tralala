@@ -629,8 +629,8 @@ mod tests {
         assert_eq!(mixed_codon_pair(&loci), Some(b"AGC".to_vec()));
     }
 
-    /// With the packs loaded the `AGC`/`CCG` links point both ways (`XYLT1`'s canon is `CCG`,
-    /// `HTT`'s `AGC`) and `NOTCH2NLC` adds `CCG`/`AGG`: the mate pair must still find its locus.
+    /// With the packs loaded the `AGC`/`CCG` links point both ways (`XYLT1`, `HTT`) and
+    /// `NOTCH2NLC` adds `CCG`/`AGG`: the mate pair must still find its locus.
     #[test]
     fn mixed_codon_pair_pools_beside_other_gc_packs() {
         let packs = [
@@ -644,6 +644,13 @@ mod tests {
             .filter_map(|j| tralala_core::catalog::load_pack_json(j, "hg38").ok())
             .collect();
         assert_eq!(loci.len(), 4);
-        assert_eq!(mixed_codon_pair(&loci), Some(b"AGC".to_vec()));
+        // Under the label the locus weights use (`canonical_motifs[0]`, `CCG` for the pack),
+        // or the pool share never reaches TBX1.
+        let tbx1 = loci
+            .iter()
+            .find(|l| l.id == "TOF_TBX1")
+            .map(|l| l.canonical_motifs[0].clone());
+        assert_eq!(tbx1.as_deref(), Some(b"CCG".as_slice()));
+        assert_eq!(mixed_codon_pair(&loci), tbx1);
     }
 }
