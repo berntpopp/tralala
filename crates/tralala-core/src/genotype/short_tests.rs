@@ -111,6 +111,7 @@ fn mixed_unit_partial_bound_is_in_bp() {
         closes_count: false,
         crosses_literal: false,
         units: Vec::new(),
+        unique_anchor: true,
         from_seg0: true,
     };
     let rate = |c: u32| {
@@ -157,6 +158,7 @@ fn partial_through_a_literal_mismatches_another_branch() {
         closes_count: false,
         crosses_literal,
         units: Vec::new(),
+        unique_anchor: true,
         from_seg0: false,
     };
     let mut spacer_lost = cgg_branch();
@@ -309,6 +311,7 @@ fn a_far_flank_tail_at_the_map_keeps_it_else_the_median_applies() {
         closes_count: false,
         crosses_literal: false,
         units: Vec::new(),
+        unique_anchor: true,
         from_seg0: true,
     };
     let call = |parts: &[FlankingPartialFrag]| {
@@ -616,6 +619,7 @@ fn spanning_one_segment_tail_is_weighed_on_a_two_segment_branch() {
         closes_count: false,
         crosses_literal: false,
         units: Vec::new(),
+        unique_anchor: true,
     };
     let pair = |segments| SpanningPairFrag {
         obs_ref_span: 400,
@@ -643,6 +647,7 @@ fn partial_tail(overhang_bp: u32, far: Vec<f64>) -> crate::genotype::fragment::F
         closes_count: false,
         crosses_literal: false,
         units: Vec::new(),
+        unique_anchor: true,
     }
 }
 

@@ -20,6 +20,7 @@ mod pair_irr;
 mod partial;
 use crate::genotype::short::AllocatedIrrEvidence;
 use crate::genotype::types::{EvidenceCounts, LocusRefContext, RawReadRecord};
+use crate::genotype::unique_anchor::UniqueFlank;
 use crate::genotype::unit_kmers::UnitKmers;
 use crate::genotype::weak_anchor::{irr_mate_bam_plus, irr_mate_end_llrs};
 use crate::num::{f64_to_u32_clamped, stride_keep, u32_to_f64, usize_to_f64};
@@ -66,6 +67,8 @@ pub(crate) struct AnchoredIrrFrag {
     pub(crate) end_llrs: Vec<crate::genotype::weak_anchor::EndLlrs>,
     pub(crate) anchor_mapq: u8,
     pub(crate) canonical_motif: Vec<u8>,
+    /// The anchor mate's flank piece is unique ([`UniqueFlank`]): the locus's own read.
+    pub(crate) unique_anchor: bool,
 }
 
 /// Reconciled short-read evidence across all 5 generative point-process classes.
@@ -95,6 +98,24 @@ impl ClassifiedFragments {
                 .enclosing
                 .iter()
                 .any(|e| e.best_decomp.repcn.abs_diff(repcn) <= 1)
+    }
+
+    /// The locus's own reads for `NoReads`: [`Self::local_count`] less the partials and
+    /// anchored `IRR`s whose flank piece is not unique ([`UniqueFlank`]).
+    #[must_use]
+    pub(crate) fn own_count(&self) -> usize {
+        self.enclosing.len()
+            + self.spanning_pairs.len()
+            + self
+                .flanking_partials
+                .iter()
+                .filter(|f| f.unique_anchor)
+                .count()
+            + self
+                .anchored_irrs
+                .iter()
+                .filter(|a| a.unique_anchor)
+                .count()
     }
 
     /// Total count of local flank-associated fragments `N_local` (`Opus C1`).
@@ -240,6 +261,7 @@ pub(super) struct ClassifyEnv<'a> {
     /// Locus contig; `None` (e.g. FASTQ-baited reads) skips the positional side-anchor contig check.
     contig: Option<i32>,
     sat: super::satellite::SatelliteGate,
+    pub(super) unique: UniqueFlank,
 }
 
 impl<'a> ClassifyEnv<'a> {
@@ -259,6 +281,11 @@ impl<'a> ClassifyEnv<'a> {
             edge: EdgeChance::new(locus, ref_ctx, &p),
             contig,
             sat: super::satellite::SatelliteGate::new((locus, ref_ctx), contig, max_ins, &p),
+            unique: UniqueFlank::new(
+                locus,
+                p.sink_gate.no_reads.min_unique_anchor_bp,
+                p.sink_gate.pure_irr.min_purity,
+            ),
         }
     }
 
@@ -420,7 +447,20 @@ fn try_anchored_irr_direction(
             anc_r.mapq
         },
         canonical_motif: cm,
+        unique_anchor: env.unique.is_unique(flank_piece(anc_h, left)),
     })
+}
+
+/// The flank bases of an anchor read: before its left junction (`left`) or after its right
+/// one, or the whole read when it does not reach the repeat.
+fn flank_piece(hit: &ReadAnchorHit, left: bool) -> &[u8] {
+    let s = &hit.seq_plus;
+    let cut = if left { hit.left_end } else { hit.right_start };
+    match cut {
+        Some(c) if left => s.get(..c).unwrap_or(s),
+        Some(c) => s.get(c..).unwrap_or(s),
+        None => s,
+    }
 }
 
 fn try_pair_spanning(
