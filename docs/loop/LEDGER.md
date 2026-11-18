@@ -1193,3 +1193,7 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
   - GC < .5: 0.91/0.93 vs 1.28/1.50 (wrong direction); .5–.7: 0.84/0.87 vs 0.86/0.98; ≥ .85: 1.00/1.02 vs 0.91/0.94.
   - Dinucleotide/AGG tracts read 0.46–0.64 (likely MAPQ loss), which inflated pool-only giant calls (CHM TG 780 → 933) and flipped an HG002 GQ 0 call.
   - Short reference tracts don't measure the in-repeat start density of long expansions (locus selection). If retried, estimate from the catalogue's own reference-length loci pooled by GC bin (the startbias method), with error bars.
+- User decision (via sim): gcthin is the v5.2 default. v5.2 = v5.1 + GC ≥ 0.85 tract fragment-end thinning (tune + sealed heldout), with R103 = e21190b as the baseline; rungs are judged on v5.2 from now on.
+- R108 = 82160d6 is the merge candidate: R105 (NoReads min 2 own reads + rescue_guard on) + ws-5p/ws-7v2 c9b31cc (mixed-codon GC sinks; one pool label per degenerate unit family, with every member-motif locus weighing under its families).
+  - It supersedes R107, which leaked HTT/TBP pairs.
+  - Sim battery running on v5.1/v5.2, leak108 and the low-depth cell (5–8×, 28 configs).
