@@ -539,7 +539,7 @@ impl<'a> SinkSweepState<'a> {
 /// Fetches each sink contig's records in parallel ([`fetch_jobs_in_order`]) and ingests them
 /// strictly in contig order: output equals the serial sweep.
 fn sweep_sink_contigs<R: IndexedAlignments + Send>(
-    readers: (&mut R, &(impl Fn() -> Result<R, IoError> + Sync), usize),
+    readers: (&mut R, &(impl Fn() -> Result<R, IoError> + Sync)),
     window_bp: u64,
     plan: &RescuePlan,
     state: &mut SinkSweepState<'_>,
@@ -568,16 +568,16 @@ fn sweep_sink_contigs<R: IndexedAlignments + Send>(
 }
 
 /// Executes dynamic mate-guided sink chasing and `EOF` unplaced `IRR` sweep on an indexed `BAM`;
-/// `open_sibling` opens another reader of the same file (at most `max_readers` in all) for the
+/// `open_sibling` opens another reader of the same file (up to one per `rayon` worker) for the
 /// concurrent sink fetch, which holds at most two windows of `window_bp` merged sink span at once
 /// (one being ingested, the next prefetched).
 pub(crate) fn rescue_mates_and_harvest_sinks<R: IndexedAlignments + Send>(
-    readers: (&mut R, &(impl Fn() -> Result<R, IoError> + Sync), usize),
+    readers: (&mut R, &(impl Fn() -> Result<R, IoError> + Sync)),
     loci: &[LocusSpec],
     locus_reads: &mut [Vec<RawReadRecord>],
     (sinks, max_rescue_windows, window_bp, gate): (&[SinkTract], usize, u64, SinkGateParams),
 ) -> Result<GlobalIrrPool, IoError> {
-    let (reader, open_sibling, max_readers) = readers;
+    let (reader, open_sibling) = readers;
     let num_refs = reader.header().contigs().len();
     let mut plan = build_rescue_plan(loci, locus_reads, (num_refs, max_rescue_windows));
     let motif_table = compile_catalog_motif_table(loci);
@@ -598,7 +598,7 @@ pub(crate) fn rescue_mates_and_harvest_sinks<R: IndexedAlignments + Send>(
     };
 
     sweep_sink_contigs(
-        (&mut *reader, open_sibling, max_readers),
+        (&mut *reader, open_sibling),
         window_bp,
         &plan,
         &mut state,

@@ -98,15 +98,8 @@ fn locus_reads_at(
         .num_threads(threads)
         .build()
         .unwrap();
-    pool.install(|| {
-        harvest_locus_spans(
-            (&mut reader, &open, usize::MAX),
-            loci,
-            TechMode::ShortRead,
-            window_bp,
-        )
-    })
-    .unwrap()
+    pool.install(|| harvest_locus_spans((&mut reader, &open), loci, TechMode::ShortRead, window_bp))
+        .unwrap()
 }
 
 #[test]
@@ -169,7 +162,7 @@ fn run_split_fetch_hands_each_record_once_in_contig_order() {
         let mut out = Vec::new();
         pool.install(|| {
             let jobs = contig_runs(contigs.clone(), window_bp);
-            let readers = (&mut reader, &open, usize::MAX);
+            let readers = (&mut reader, &open);
             fetch_jobs_in_order(
                 readers,
                 (&jobs, &BamRecord::clone),
@@ -198,6 +191,109 @@ fn run_split_fetch_hands_each_record_once_in_contig_order() {
         assert!(
             handed(threads, window_bp) == serial,
             "{threads} {window_bp}"
+        );
+    }
+}
+
+/// Fetches running now and the most seen at once, with a wake-up for each start.
+type Busy = Arc<(std::sync::Mutex<[usize; 2]>, std::sync::Condvar)>;
+
+/// A reader whose fetches wait (at most 2 s) until 8 have run at once, and whose fetch of an
+/// interval starting at a key of `fail` fails with that error text.
+#[derive(Clone)]
+struct BusyReader {
+    inner: SortedReader,
+    busy: Option<Busy>,
+    fail: Vec<(u64, &'static str)>,
+}
+
+impl BusyReader {
+    fn wait_for_eight(busy: &Busy) {
+        let (lock, wake) = &**busy;
+        let mut s = lock.lock().unwrap();
+        s[0] += 1;
+        s[1] = s[1].max(s[0]);
+        wake.notify_all();
+        let two_s = std::time::Duration::from_secs(2);
+        let (mut s, _) = wake.wait_timeout_while(s, two_s, |s| s[1] < 8).unwrap();
+        s[0] -= 1;
+    }
+}
+
+impl IndexedAlignments for BusyReader {
+    fn header(&self) -> &BamHeader {
+        self.inner.header()
+    }
+    fn fetch_intervals_by_id(
+        &mut self,
+        ref_id: usize,
+        intervals: &[(u64, u64)],
+    ) -> Result<Vec<BamRecord>, IoError> {
+        if let Some(busy) = &self.busy {
+            Self::wait_for_eight(busy);
+        }
+        let start = intervals.first().map_or(0, |iv| iv.0);
+        if let Some(&(_, why)) = self.fail.iter().find(|f| f.0 == start) {
+            if why == "job 2" {
+                // The earlier job fails last.
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            return Err(IoError::MissingContig(why.to_owned()));
+        }
+        self.inner.fetch_intervals_by_id(ref_id, intervals)
+    }
+    fn for_each_unplaced<F>(&mut self, f: F) -> Result<u64, IoError>
+    where
+        F: FnMut(&BamRecord) -> Result<(), IoError>,
+    {
+        self.inner.for_each_unplaced(f)
+    }
+    fn index_sex_counts(&self) -> Option<SexIndexCounts> {
+        None
+    }
+}
+
+/// Fetches 9 jobs (job `i` at `i * 1000`) in one window on `threads` threads.
+fn fetch_nine(base: &BusyReader, threads: usize) -> Result<(), IoError> {
+    let jobs: Vec<_> = (0..9)
+        .map(|i| (0, vec![(i * 1_000, i * 1_000 + 500)]))
+        .collect();
+    let (open, mut reader) = (|| Ok(base.clone()), base.clone());
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(threads)
+        .build()
+        .unwrap();
+    pool.install(|| {
+        let readers = (&mut reader, &open);
+        fetch_jobs_in_order(readers, (&jobs, &BamRecord::clone), u64::MAX, |_, _| {})
+    })
+}
+
+#[test]
+fn every_reader_fetches_while_jobs_remain() {
+    // 9 jobs on 8 readers: contiguous shards of ceil(9 / 8) = 2 jobs kept 3 readers idle.
+    let busy = Busy::default();
+    let base = BusyReader {
+        inner: sorted_fixture(),
+        busy: Some(Arc::clone(&busy)),
+        fail: Vec::new(),
+    };
+    fetch_nine(&base, 8).unwrap();
+    assert_eq!(busy.0.lock().unwrap()[1], 8);
+}
+
+#[test]
+fn first_error_in_job_order_wins() {
+    let base = BusyReader {
+        inner: sorted_fixture(),
+        busy: None,
+        fail: vec![(2_000, "job 2"), (5_000, "job 5")],
+    };
+    for threads in [1, 8] {
+        let err = fetch_nine(&base, threads).unwrap_err();
+        assert!(
+            matches!(&err, IoError::MissingContig(m) if m == "job 2"),
+            "{threads}: {err}"
         );
     }
 }
@@ -274,7 +370,7 @@ fn indexed_bam_sibling_readers_split_runs_like_one_fetch() {
             .build()
             .unwrap();
         pool.install(|| {
-            let readers = (&mut reader, &open, usize::MAX);
+            let readers = (&mut reader, &open);
             harvest_locus_spans(readers, &loci, TechMode::ShortRead, window_bp)
         })
         .unwrap()
