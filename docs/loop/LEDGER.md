@@ -1142,3 +1142,11 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
   - No long-read gap.
 - v5 tune GC undersizing: caller paired_irr is 15–60 % of the BAM-retained in-repeat pairs at GCN loci (500 units), against about 100 % at AT/plain loci.
   - ws-7w traces rejection reason × read damage. The sim builds v5.1 (gcheal now also covers stutter molecules; v5.0 frozen). v5 rungs are on hold until then.
+- ws-5r bfd8a16 (ReadBag: packed per-locus read hold), same node, warm, calls identical:
+  - HG002 BAM peak RSS 1.90 → 1.59 GB, wall 62 vs 62 s (EH 151 s, 0.40 GB).
+  - CHM CRAM 2.79 → 2.35 GB, wall 371 → 362 s (EH 374 s).
+  - Merge pending the sim's v5.0 identity sweep.
+- ws-7w 4aafc6c (GC IRR pool: all-codon purity, per-locus motif pairs, pool label = canonical_motifs[0]):
+  - Real HG002 and CHM, full rw2k catalogue: calls identical to 66699b8, so no leak to FMR1/FRAXE in normal genomes.
+  - Local full-packs: TBX1 500 217 → 277, HOXA13-I 218 → 243.
+  - Pending: the sim leak103 test (≈ 50 expansions, full packs) and the R103 PASS audit.
