@@ -1181,3 +1181,11 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
 - Fragment-end realism (sim startbias, HG002 30×): read starts in-tract vs flank, real vs sim. GC < .5: 1.28 vs 1.44; .5–.7: 0.86 vs 1.03; ≥ .85: 0.91 vs 1.19.
   - The sim puts 15–30 % more fragment ends inside repeats. Real AT-rich tracts also over-start, and real GC-rich tracts under-start.
   - Caller takeaway, pending CHM replication: real in-repeat depth ≈ 0.9 × flank, and sim-calibrated length is slightly optimistic. The sim fix is a ReSeq2 fragment-end correction.
+- ws-5p 18c0135: the sink generator adds mixed-codon degenerate tracts (hg38 +1702 rows, about 68 kb; existing rows identical). 3 of 4 FOXL2 landing sites are covered.
+  - Locally 11 sets byte-identical, sweep cost within noise.
+  - FOXL2 pool 1 → 39 pairs, but paired_irr 17 → 18: a label mismatch (pool AGC, FOXL2 weights under CCG). SOX3 363 → 412, TBX1 325 → 364.
+  - ws-7v2 unifies degenerate-family pool labels on top.
+- ws-7z 026b4a5: per-sample in-repeat depth (eta), redesigned so an expansion can't inflate its own motif's eta (short tracts, pool-pure and soft-clipped reads excluded, locus windows excluded). Default off.
+  - Synthetic expansion test: 7.67 → 1.0. Locally no tracts survive (eta 1.0).
+  - Real HG002/CHM run rweta and sim cells pending.
+- R104 (NoReads, min 2 own reads) on v5.1: 0 changes. R105 = f60c90f (+ rescue_guard default on, user decision; real-data identical, 15–20 % faster) is in rung. The sim's low-depth cell is pending for the NoReads single-read risk.
