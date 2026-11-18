@@ -28,6 +28,7 @@ use tralala_core::num::u64_to_f64;
 pub(crate) mod cram_io;
 use cram_io::{
     ContainerCache, CramReference, Decoded, DecodedContainer, SeekBuf, container_offsets,
+    cram_version,
 };
 
 /// Indexed `CRAM` reader yielding decoded [`BamRecord`]s.
@@ -43,6 +44,9 @@ pub struct CramIndexedReader {
     last: Option<Decoded>,
     /// Distinct `CRAI` container offsets, sorted: where each container ends.
     starts: Vec<u64>,
+    /// CRAM 3.1 or later: our block decoders (rANS Nx16, tok3 exist only from 3.1) get the raw
+    /// container bytes. A 3.0 file captures nothing and goes straight to `noodles`.
+    own_codecs: bool,
 }
 
 /// Opens more readers of one `CRAM` file that share its decoded reference and boundary
@@ -94,6 +98,7 @@ impl CramIndexedReader {
         let sam_header = inner.read_header()?;
         let header = bam_header_from_sam(&sam_header)?;
         let slices = placed_slices(inner.index());
+        let own_codecs = cram_version(cram_path)? >= (3, 1);
         let mut starts: Vec<u64> = inner
             .index()
             .iter()
@@ -109,6 +114,7 @@ impl CramIndexedReader {
             slices,
             last: None,
             starts,
+            own_codecs,
         })
     }
 
@@ -251,7 +257,9 @@ impl CramIndexedReader {
     fn decode_next_container(&mut self) -> Result<Option<DecodedContainer>, IoError> {
         let mut container = cram::io::reader::Container::default();
         let mut out = DecodedContainer::default();
-        self.inner.get_mut().start_capture();
+        if self.own_codecs {
+            self.inner.get_mut().start_capture();
+        }
         let len = self.inner.read_container(&mut container)?;
         let raw = self.inner.get_mut().take_capture();
         if len == 0 {
@@ -264,7 +272,11 @@ impl CramIndexedReader {
         let mut bam = noodles_bam::io::Writer::from(Vec::new());
         for (i, slice) in container.slices().enumerate() {
             let slice = slice?;
-            let (core, external) = slice_blocks(|| slice.decode_blocks(), body, landmarks, i)?;
+            let (core, external) = if self.own_codecs {
+                slice_blocks(|| slice.decode_blocks(), body, landmarks, i)?
+            } else {
+                slice.decode_blocks()?
+            };
             let repo = self.shared.reference.repo.clone();
             for rec in slice.records(repo, header, &compression_header, &core, &external)? {
                 let body = bam.get_ref().len() + 4;
@@ -510,10 +522,14 @@ mod tests {
     #[test]
     fn direct_bam_encoding_matches_the_record_buf_path() -> TestResult {
         let dir = std::env::temp_dir().join(format!("tralala_cram_direct_{}", std::process::id()));
-        let Some((cram, fa)) = write_two_contig_cram(&dir, &[]) else {
+        let Some((cram, fa)) = write_two_contig_cram(&dir, &["--output-fmt", "cram,version=3.0"])
+        else {
             return Ok(()); // samtools unavailable
         };
         let mut rdr = CramIndexedReader::open(&cram, &fa)?;
+        // 3.0: no raw-byte capture, `noodles` decodes every slice.
+        assert_eq!(cram_version(&cram)?, (3, 0));
+        assert!(!rdr.own_codecs);
         let whole = u64::try_from(CONTIG_LEN)?;
         let ours = rdr.fetch_intervals_by_id(1, &[(0, whole)])?;
         let header = rdr.sam_header.clone();
@@ -628,7 +644,7 @@ mod tests {
     fn merged_fetch_gives_each_window_its_own_records_and_reads_only_its_containers() -> TestResult
     {
         let dir = std::env::temp_dir().join(format!("tralala_cram_plan_{}", std::process::id()));
-        let opts = ["--output-fmt-option", "seqs_per_slice=100"];
+        let opts = ["--output-fmt", "cram,version=3.1,seqs_per_slice=100"];
         let Some((cram, fa)) = write_two_contig_cram(&dir, &opts) else {
             return Ok(()); // samtools unavailable
         };
@@ -639,6 +655,7 @@ mod tests {
             (150_000, 150_300),
         ];
         let mut rdr = CramIndexedReader::open(&cram, &fa)?;
+        assert!(rdr.own_codecs, "3.1 decodes with our codecs");
         let offsets = container_offsets(rdr.inner.index(), 0, &wins);
         assert!(
             offsets.len() >= 2 && offsets.len() < wins.len(),
