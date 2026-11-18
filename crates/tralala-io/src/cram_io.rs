@@ -113,19 +113,37 @@ impl CramReference {
             resident.push_back(c);
             return repo;
         }
+        self.evict_idle(&mut resident, len);
+        let repo = Arc::new(fasta::Repository::new(self.fasta.clone()));
+        resident.push_back((ref_id, len, Arc::clone(&repo)));
+        repo
+    }
+
+    /// Drops idle contigs, least recently entered first, while the held bases plus `extra`
+    /// exceed the budget.
+    fn evict_idle(&self, resident: &mut VecDeque<ResidentContig>, extra: u64) {
         let mut held = resident
             .iter()
             .map(|c| c.1)
             .sum::<u64>()
-            .saturating_add(len);
+            .saturating_add(extra);
         resident.retain(|c| {
             let evict = held > self.budget_bp && Arc::strong_count(&c.2) == 1;
             held -= if evict { c.1 } else { 0 };
             !evict
         });
-        let repo = Arc::new(fasta::Repository::new(self.fasta.clone()));
-        resident.push_back((ref_id, len, Arc::clone(&repo)));
-        repo
+    }
+
+    /// Called as a reader stops decoding against its contig: a finished contig is dropped now,
+    /// not at the next contig entered, while other readers still load and decode theirs. The
+    /// newest contig stays (counted as held): its next jobs would reload it per fetch.
+    pub(super) fn release(&self) {
+        if let Ok(mut resident) = self.resident.lock()
+            && let Some(newest) = resident.pop_back()
+        {
+            self.evict_idle(&mut resident, newest.1);
+            resident.push_back(newest);
+        }
     }
 
     /// Drops every idle contig.
@@ -554,6 +572,56 @@ mod tests {
         assert_eq!(reference.resident_ids(), [2, 3]);
         reference.clear();
         assert_eq!(reference.resident_ids(), Vec::<usize>::new());
+        let _ = std::fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[test]
+    fn releasing_a_contig_drops_idle_ones_over_budget() -> TestResult {
+        let dir = std::env::temp_dir().join(format!("tralala_refrel_{}", std::process::id()));
+        std::fs::create_dir_all(&dir)?;
+        let fa = dir.join("r.fa");
+        std::fs::write(&fa, ">a\nACGT\n")?;
+        std::fs::write(dir.join("r.fa.fai"), "a\t4\t3\t4\t5\n")?;
+        let mut reference = CramReference::open(&fa)?;
+        reference.budget_bp = 250;
+        let (first, second) = (reference.enter(0, 100), reference.enter(1, 100));
+        let third = reference.enter(2, 100);
+        drop((first, second));
+        // 300 bp held, 2 in use: releasing drops the least recent idle one only.
+        reference.release();
+        assert_eq!(reference.resident_ids(), [1, 2]);
+        drop(third);
+        reference.release();
+        assert_eq!(reference.resident_ids(), [1, 2], "within budget");
+        // The newest idle contig survives a release over budget.
+        let (a, b) = (reference.enter(3, 200), reference.enter(4, 200));
+        drop(b);
+        reference.release();
+        assert_eq!(reference.resident_ids(), [3, 4]);
+        drop(a);
+        let _ = std::fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[test]
+    fn a_contig_over_budget_loads_once_across_fetches() -> TestResult {
+        let dir = std::env::temp_dir().join(format!("tralala_refbig_{}", std::process::id()));
+        std::fs::create_dir_all(&dir)?;
+        let fa = dir.join("r.fa");
+        std::fs::write(&fa, ">a\nACGT\n")?;
+        std::fs::write(dir.join("r.fa.fai"), "a\t4\t3\t4\t5\n")?;
+        let mut reference = CramReference::open(&fa)?;
+        reference.budget_bp = 2;
+        let first = reference.enter(0, 4);
+        reference.load(&first, b"a");
+        drop(first);
+        reference.release();
+        let second = reference.enter(0, 4);
+        assert!(!second.is_empty(), "still loaded");
+        drop(second);
+        reference.release();
+        assert_eq!(reference.resident_ids(), [0]);
         let _ = std::fs::remove_dir_all(&dir);
         Ok(())
     }
