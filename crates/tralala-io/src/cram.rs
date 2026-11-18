@@ -172,6 +172,7 @@ impl CramIndexedReader {
         let out = self.fetch_entered(ref_id, intervals, map);
         // Released on every exit, a failed fetch included: only then is the contig idle.
         self.current = None;
+        self.shared.reference.release();
         out
     }
 
