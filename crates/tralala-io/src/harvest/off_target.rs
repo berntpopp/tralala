@@ -146,7 +146,7 @@ pub(crate) fn recruit_off_target_reads(
                 let names = seen[idx].get_or_insert_with(|| {
                     let primary = |r: &&RawReadRecord| !r.is_secondary() && !r.is_supplementary();
                     locus_reads[idx]
-                        .to_records()
+                        .heads()
                         .iter()
                         .filter(primary)
                         .map(|r| r.qname.clone())

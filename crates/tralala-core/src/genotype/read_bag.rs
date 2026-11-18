@@ -138,7 +138,7 @@ impl HeldRead {
     /// The read as pushed.
     #[must_use]
     pub fn decode(&self) -> RawReadRecord {
-        let (qname, rest) = self.blob.split_at(self.qname_len);
+        let rest = &self.blob[self.qname_len..];
         let seq_bytes = if self.packed {
             self.seq_len.div_ceil(2)
         } else {
@@ -147,13 +147,29 @@ impl HeldRead {
         let (seq, rest) = rest.split_at(seq_bytes);
         let (qual, cigar) = rest.split_at(self.qual_len);
         RawReadRecord {
-            qname: qname.to_vec(),
             seq: if self.packed {
                 unpack_seq(seq, self.seq_len)
             } else {
                 seq.to_vec()
             },
             qual: qual.to_vec(),
+            cigar_ops: cigar
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|&c| u32::from_le_bytes(c))
+                .collect(),
+            ..self.head()
+        }
+    }
+
+    /// The read without its sequence, qualities and `CIGAR` (left empty): name, flags, placement.
+    #[must_use]
+    pub fn head(&self) -> RawReadRecord {
+        RawReadRecord {
+            qname: self.blob[..self.qname_len].to_vec(),
+            seq: Vec::new(),
+            qual: Vec::new(),
             ref_id: self.ref_id,
             pos0: self.pos0,
             end0: self.end0,
@@ -168,12 +184,7 @@ impl HeldRead {
             has_sa: self.has_sa,
             lead_soft_clip: self.lead_soft_clip,
             trail_soft_clip: self.trail_soft_clip,
-            cigar_ops: cigar
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .map(|&c| u32::from_le_bytes(c))
-                .collect(),
+            cigar_ops: Vec::new(),
             off_target: self.off_target,
         }
     }
@@ -210,6 +221,12 @@ impl ReadBag {
     #[must_use]
     pub fn to_records(&self) -> Vec<RawReadRecord> {
         self.0.iter().map(HeldRead::decode).collect()
+    }
+
+    /// Every held read's [`HeldRead::head`], in push order: no sequence is unpacked.
+    #[must_use]
+    pub fn heads(&self) -> Vec<RawReadRecord> {
+        self.0.iter().map(HeldRead::head).collect()
     }
 }
 

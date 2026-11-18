@@ -38,6 +38,8 @@ fn held_reads_decode_exactly() {
         // Bytes outside the BAM nt16 alphabet are held verbatim.
         read(b"lower", b"acgtX*", &[1, 2, 3, 4, 5, 6], &[]),
         read(b"", b"", &[], &[]),
+        // A BAM missing-quality run (0xFF) is held as is.
+        read(b"noqual", b"ACG", &[0xFF, 0xFF, 0xFF], &[0x34]),
         RawReadRecord::default(),
     ];
     let mut bag = ReadBag::default();
@@ -47,6 +49,16 @@ fn held_reads_decode_exactly() {
     assert_eq!(bag.len(), reads.len());
     assert_eq!(bag.to_records(), reads);
     assert_eq!(ReadBag::from(reads.clone()).to_records(), reads);
+    let heads: Vec<RawReadRecord> = reads
+        .iter()
+        .map(|r| RawReadRecord {
+            seq: Vec::new(),
+            qual: Vec::new(),
+            cigar_ops: Vec::new(),
+            ..r.clone()
+        })
+        .collect();
+    assert_eq!(bag.heads(), heads);
 }
 
 #[test]
