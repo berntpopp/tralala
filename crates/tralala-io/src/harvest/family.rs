@@ -1,10 +1,10 @@
 //! Degenerate unit families in the pure-`IRR` pool: a codon-mix pair of a `(GCN)n` tract counts
 //! under the one family label (`CNG`) that every locus of the family also weighs under.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 use tralala_core::catalog::LocusSpec;
-use tralala_core::degenerate::class_hits;
+use tralala_core::degenerate::{catalogue_families, class_hits};
 use tralala_core::num::usize_to_f64;
 
 use crate::harvest::sink::CatalogMotifTable;
@@ -18,13 +18,9 @@ pub struct DegenerateFamily {
     pub members: BTreeSet<Vec<u8>>,
 }
 
-/// Every family of the catalogue loci ([`LocusSpec::degenerate_families`]), merged by label.
+/// Every family of the catalogue loci ([`catalogue_families`]: the table the locus weights use).
 pub(crate) fn compile_families(loci: &[LocusSpec]) -> Vec<DegenerateFamily> {
-    let mut by_label: BTreeMap<Vec<u8>, BTreeSet<Vec<u8>>> = BTreeMap::new();
-    for (label, members) in loci.iter().flat_map(LocusSpec::degenerate_families) {
-        by_label.entry(label).or_default().extend(members);
-    }
-    by_label
+    catalogue_families(loci)
         .into_iter()
         .map(|(label, members)| DegenerateFamily { label, members })
         .collect()
@@ -150,5 +146,28 @@ mod tests {
         assert_eq!(pair_pure_irr(&r, &rc, &table), Some(&b"CNG"[..]));
         table.pure_irr = pure_irr;
         assert_eq!(pair_pure_irr(&r, &rc, &table), Some(&b"AGC"[..]));
+    }
+
+    /// Pure-locus reads relabelled into a family (core then hands those pairs back to the `CAG`
+    /// locus by its `AGC` weight): three middle-slot errors make a `CAG` read `CNG`, `TBP`-like
+    /// `CAA` interruptions make it `ATXN1`'s `ANC`. Mates under two families meet on `AGC`.
+    #[test]
+    fn pure_locus_reads_relabel_and_mixed_family_mates_meet() {
+        let loci = full_packs();
+        let table = compile_catalog_motif_table(&loci);
+        let anc = locus(&loci, "SCA1_ATXN1").degenerate_families();
+        let anc = anc.keys().next().map(Vec::as_slice);
+        assert_eq!(anc, Some(&b"ANC"[..]));
+        let mut cag = b"CAG".repeat(50);
+        for i in [1, 61, 121] {
+            cag[i] = b'C';
+        }
+        assert_eq!(
+            pair_pure_irr(&cag, &revcomp_bytes(&cag), &table),
+            Some(&b"CNG"[..])
+        );
+        let tbp = [b"CAG".repeat(4), b"CAA".to_vec()].concat().repeat(10);
+        assert_eq!(pair_pure_irr(&tbp, &revcomp_bytes(&tbp), &table), anc);
+        assert_eq!(table.pair_motif(b"CNG", b"ANC"), Some(&b"AGC"[..]));
     }
 }

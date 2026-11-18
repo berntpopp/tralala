@@ -120,8 +120,8 @@ fn has_kmer(bits: &[u64], k: u32) -> bool {
 impl CatalogMotifTable {
     /// The motif a pure pair counts under: the mates' shared motif, the family label when the
     /// mates scored the family label or its members (a codon-mix mate and a `CCG`-rich mate of
-    /// one `(GCN)n` tract), or else the `VNTR` entry canon when the mates scored two motifs of
-    /// one multi-unit locus.
+    /// one `(GCN)n` tract), a member two mates' family labels share, or else the `VNTR` entry
+    /// canon when the mates scored two motifs of one multi-unit locus.
     #[must_use]
     pub fn pair_motif<'a>(&'a self, m1: &'a [u8], m2: &'a [u8]) -> Option<&'a [u8]> {
         if m1 == m2 {
@@ -130,6 +130,13 @@ impl CatalogMotifTable {
         let of = |f: &DegenerateFamily, m: &[u8]| f.label == m || f.members.contains(m);
         if let Some(f) = self.families.iter().find(|f| of(f, m1) && of(f, m2)) {
             return Some(&f.label);
+        }
+        // Mates relabelled into two families (`CNG`, `ANC`) meet on a shared member (`AGC`).
+        let fam = |m: &[u8]| self.families.iter().find(|f| f.label == m);
+        if let (Some(f1), Some(f2)) = (fam(m1), fam(m2))
+            && let Some(shared) = f1.members.intersection(&f2.members).next()
+        {
+            return Some(shared);
         }
         let key = if m1 < m2 { (m1, m2) } else { (m2, m1) };
         self.vntr_pair_canon
