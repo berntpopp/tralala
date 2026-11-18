@@ -28,7 +28,7 @@ use tralala_core::num::u64_to_f64;
 pub(crate) mod cram_io;
 use cram_io::{
     ContainerCache, CramReference, Decoded, DecodedContainer, SeekBuf, container_offsets,
-    cram_version,
+    cram_version, run_ends,
 };
 
 /// Indexed `CRAM` reader yielding decoded [`BamRecord`]s.
@@ -171,7 +171,7 @@ impl CramIndexedReader {
         let mut out = crate::bam::MapBatch::new(map);
         let mut decoded = 0_usize;
         let offsets = container_offsets(self.inner.index(), ref_id, &exact);
-        let ends = self.run_ends(&offsets);
+        let ends = run_ends(&self.starts, &offsets);
         for (i, (&offset, &end)) in offsets.iter().zip(&ends).enumerate() {
             // Only a fetch's first and last containers can be another reader's too.
             let edge = i == 0 || i + 1 == offsets.len();
@@ -195,30 +195,6 @@ impl CramIndexedReader {
         let out = out.finish();
         crate::io_stats::add_records(None, out.len());
         Ok(out)
-    }
-
-    /// For each of the sorted container `offsets`, the file end of its run of back-to-back
-    /// containers in `offsets` (`None` after the last indexed container): what one read covers.
-    fn run_ends(&self, offsets: &[u64]) -> Vec<Option<u64>> {
-        let next = |o: u64| {
-            self.starts
-                .get(self.starts.partition_point(|&s| s <= o))
-                .copied()
-        };
-        let (mut ends, mut later, mut carry) = (Vec::with_capacity(offsets.len()), None, None);
-        for &o in offsets.iter().rev() {
-            let end = next(o);
-            // Back to back with the next one: the run ends where that one's run does.
-            carry = if end.is_some() && end == later {
-                carry
-            } else {
-                end
-            };
-            ends.push(carry);
-            later = Some(o);
-        }
-        ends.reverse();
-        ends
     }
 
     /// Makes the container at `offset` this reader's last one, decoding it unless this reader
@@ -669,7 +645,7 @@ mod tests {
             u64::try_from(offsets.len())?,
             "containers decoded"
         );
-        let size = |o: &u64| rdr.run_ends(&[*o])[0].map_or(u64::MAX, |e| e - o);
+        let size = |o: &u64| run_ends(&rdr.starts, &[*o])[0].map_or(u64::MAX, |e| e - o);
         let needed: u64 = offsets.iter().map(size).sum();
         assert!(
             after[3] - before[3] <= needed,
