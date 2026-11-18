@@ -8,7 +8,8 @@ use crate::harvest::sink::{
     ANCHOR_IRR_MIN_PURITY, CatalogMotifTable, PURE_IRR_MIN_PURITY, VNTR_KMER_LEN,
 };
 
-/// Evaluates best repeat purity of `seq` across cyclic `STR` motifs and `VNTR` 12-mer dimers.
+/// Evaluates best repeat purity of `seq` across cyclic `STR` motifs and `VNTR` unit 12-mers
+/// (unit-pair dimers and, for short units, every unit tuple).
 ///
 /// # Exactness
 /// The result is exact only when it is `>= 0.80`. Motifs that provably cannot reach `0.80` are
@@ -120,14 +121,10 @@ impl CatalogMotifTable {
         if m1 == m2 {
             return Some(m1);
         }
-        let canon = |m: &'a [u8]| -> &'a [u8] {
-            self.vntr_siblings
-                .iter()
-                .find(|(s, _)| s.as_slice() == m)
-                .map_or(m, |(_, c)| c.as_slice())
-        };
-        let c = canon(m1);
-        (c == canon(m2)).then_some(c)
+        let key = if m1 < m2 { (m1, m2) } else { (m2, m1) };
+        self.vntr_pair_canon
+            .get(&(key.0.to_vec(), key.1.to_vec()))
+            .map(Vec::as_slice)
     }
 }
 
@@ -609,11 +606,8 @@ mod tests {
     /// R99, WS-7W). Mate 1's codon mix reaches no cyclic motif's 0.85 and is not a unit dimer:
     /// only every unit tuple covers it (`AGC`). Mate 2 is cyclic `CCG` at 0.86, a sibling motif
     /// of the same locus, so the pair still pools.
-    #[test]
-    fn mixed_codon_polyalanine_pair_is_pooled() {
-        let cat = "chr22\t19766762\t19766807\tID=T;MOTIFS=GCN;STRUC=(GCN)n\n";
-        let loci = tralala_core::catalog::parse_trgt_catalog(cat).unwrap_or_default();
-        let table = crate::harvest::sink::compile_catalog_motif_table(&loci);
+    fn mixed_codon_pair(loci: &[tralala_core::catalog::LocusSpec]) -> Option<Vec<u8>> {
+        let table = crate::harvest::sink::compile_catalog_motif_table(loci);
         let r1 = concat!(
             "CTGCCGCCGCGGCCGCCGCTGCCGCCGCCGCAGCTGCCGCCGCGGCCGCCGCGGCCGCGGCCGCGGCCGCGGCCGCCGCCGCC",
             "GCCGCAGCTGCCGCTGCCGCCGCCGCCGCTGCCGCTGCCGCTGCCGCCGCGCCGCCGCAGCTGCCGCC"
@@ -624,7 +618,32 @@ mod tests {
         );
         let m1 = best_catalog_motif_purity(r1.as_bytes(), &table);
         assert!(m1.is_some_and(|(_, p)| p >= PURE_IRR_MIN_PURITY), "{m1:?}");
-        let pair = crate::harvest::sink::pair_pure_irr(r1.as_bytes(), r2.as_bytes(), &table);
-        assert_eq!(pair, Some(b"AGC".as_slice()));
+        crate::harvest::sink::pair_pure_irr(r1.as_bytes(), r2.as_bytes(), &table)
+            .map(<[u8]>::to_vec)
+    }
+
+    #[test]
+    fn mixed_codon_polyalanine_pair_is_pooled() {
+        let cat = "chr22\t19766762\t19766807\tID=T;MOTIFS=GCN;STRUC=(GCN)n\n";
+        let loci = tralala_core::catalog::parse_trgt_catalog(cat).unwrap_or_default();
+        assert_eq!(mixed_codon_pair(&loci), Some(b"AGC".to_vec()));
+    }
+
+    /// With the packs loaded the `AGC`/`CCG` links point both ways (`XYLT1`'s canon is `CCG`,
+    /// `HTT`'s `AGC`) and `NOTCH2NLC` adds `CCG`/`AGG`: the mate pair must still find its locus.
+    #[test]
+    fn mixed_codon_pair_pools_beside_other_gc_packs() {
+        let packs = [
+            include_str!("../../../../packs/HD_HTT/pack.json"),
+            include_str!("../../../../packs/DBQD2_XYLT1/pack.json"),
+            include_str!("../../../../packs/NIID_NOTCH2NLC/pack.json"),
+            include_str!("../../../../packs/TOF_TBX1/pack.json"),
+        ];
+        let loci: Vec<_> = packs
+            .iter()
+            .filter_map(|j| tralala_core::catalog::load_pack_json(j, "hg38").ok())
+            .collect();
+        assert_eq!(loci.len(), 4);
+        assert_eq!(mixed_codon_pair(&loci), Some(b"AGC".to_vec()));
     }
 }

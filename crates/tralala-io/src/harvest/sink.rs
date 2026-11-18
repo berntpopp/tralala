@@ -35,7 +35,8 @@ const UNPLACED_BATCH_BASES: usize = 32 << 20;
 pub struct VntrKmerEntry {
     /// Representative canonical motif (`locus.canonical_motifs`) for `GlobalIrrPool` accounting.
     pub canon_motif: Vec<u8>,
-    /// Sorted deduplicated 2-bit canonical 12-mers (`u32`) across units and unit-pair dimers.
+    /// Sorted deduplicated 2-bit canonical 12-mers (`u32`) across units, unit-pair dimers and,
+    /// for 2..=8 short units, every unit tuple (`short_unit_tuple_kmers`).
     pub kmers12: Vec<u32>,
 }
 
@@ -48,9 +49,9 @@ pub struct CatalogMotifTable {
     pub vntr_entries: Vec<VntrKmerEntry>,
     /// Direct-address 12-mer bitset (`kmer12_bitset`) of every `vntr_entries[].kmers12`.
     pub vntr_union: Vec<u64>,
-    /// `(motif, entry canon)`: another canonical motif of a locus with a `VNTR` entry (`(GCN)n`
-    /// has `AGC` and `CCG`), so mates scored by either motif still make one pair.
-    pub vntr_siblings: BTreeSet<(Vec<u8>, Vec<u8>)>,
+    /// Sorted motif pair `(a < b)` of one locus with a `VNTR` entry (`(GCN)n`: `AGC`, `CCG`) ->
+    /// that entry's canon (first such locus): mates scored by either motif still make one pair.
+    pub vntr_pair_canon: BTreeMap<(Vec<u8>, Vec<u8>), Vec<u8>>,
 }
 
 impl CatalogMotifTable {
@@ -198,7 +199,7 @@ fn build_locus_vntr_entry(loc: &LocusSpec) -> Option<VntrKmerEntry> {
 pub fn compile_catalog_motif_table(loci: &[LocusSpec]) -> CatalogMotifTable {
     let mut canons = BTreeSet::new();
     let mut vntr_by_canon: BTreeMap<Vec<u8>, Vec<u32>> = BTreeMap::new();
-    let mut vntr_siblings = BTreeSet::new();
+    let mut vntr_pair_canon = BTreeMap::new();
 
     for loc in loci {
         for cm in &loc.canonical_motifs {
@@ -207,12 +208,13 @@ pub fn compile_catalog_motif_table(loci: &[LocusSpec]) -> CatalogMotifTable {
             }
         }
         if let Some(entry) = build_locus_vntr_entry(loc) {
-            for cm in loc
-                .canonical_motifs
-                .iter()
-                .filter(|&m| *m != entry.canon_motif)
-            {
-                vntr_siblings.insert((cm.clone(), entry.canon_motif.clone()));
+            for (i, a) in loc.canonical_motifs.iter().enumerate() {
+                for b in &loc.canonical_motifs[i + 1..] {
+                    let key = if a < b { (a, b) } else { (b, a) };
+                    vntr_pair_canon
+                        .entry((key.0.clone(), key.1.clone()))
+                        .or_insert_with(|| entry.canon_motif.clone());
+                }
             }
             vntr_by_canon
                 .entry(entry.canon_motif)
@@ -243,7 +245,7 @@ pub fn compile_catalog_motif_table(loci: &[LocusSpec]) -> CatalogMotifTable {
         cyclic_motifs,
         vntr_entries,
         vntr_union,
-        vntr_siblings,
+        vntr_pair_canon,
     }
 }
 
