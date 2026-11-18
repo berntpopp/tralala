@@ -1090,3 +1090,7 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
   - Flank realignment rescues the missing reads, which confirms the 30× tail is an information floor.
   - Outliers: TBX1 0.70 and PRTS_ARX 0.82 (polyalanine GCN); ws-7v is on them.
   - Sim realism: exact 12 bp flanks on real HG002 30× 0.881 vs sim 0.850; no realism fix needed.
+- ws-7v (no code): the TBX1 and PRTS_ARX enclosing undercount is legitimate.
+  - Of 240 truth enclosing reads, 47 were not counted: 34 became spanning pairs, 11 were unmapped with no flank anchor, 1 partial, 1 absent.
+  - Every lost read failed its flank anchor. The lost reads carry a median of 27–33 edits per 151 bp (counted reads: 0) and about 50 low-quality bases. They are not rejected for codon phase, MAPQ or duplicates.
+  - Loosening `flank_max_err` would over-count in GC-rich low-complexity flanks. No fix.
