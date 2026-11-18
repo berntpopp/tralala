@@ -1214,3 +1214,8 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
   - Same node t8: HG002 1.43 → 1.39 GB, CHM 2.24 → 2.17 GB, wall unchanged. Local sliced CRAMs showed −15 to −27 %; on WGS the read hold dominates.
 - NA12878 confirms the v5.2 GC calibration (tract/flank starts at GC ≥ .85: HG002 0.91, CHM 0.94, NA12878 0.92, v5.2 0.96). AT/mid bins vary ±0.15 between real samples.
 - Real-data truth (GIAB TR v1.0.1 Tier1 for HG002; CHM1/CHM13 syndip STR truth set v1): false giant filtered calls at normal loci, e.g. HG002 chr19 ATCC 11/12 → 11/543, CHM chr1 TCT → 963. Rescoring R92b/R103/R109 vs EH (rwscore2).
+- Long cell (sim, $C/tralala-long, 408 sweeps, v5.2 processing), R108:
+  - missed_path 0/174; PASS 128/1 (the wrong one is FRDA ±1 at GQ 21); beyond_5x 41/54 vs EH 12/66.
+  - 5 false_path rows: FRDA gaagga_nonpathogenic (65 GAAGGA ≈ 130 GAA), called 84–122 GAA units, filtered GQ 3–4. Cause: the pack's class weight is 0 (maintainer decision #54), so the call is reported in GAA units and lands in the pathogenic GAA band.
+  - Not an eta effect; raise with the user (#54).
+- gc_bins eta (ws-7z2) defaults to AT-only [1.35, 1.0, 1.0, 1.0]. Mid (0.93) and GC (0.95) are within ~1–1.4 SE of 1.0 on 3 real samples, so they are not applied. Acceptance uses the pure AT very_long rows.
