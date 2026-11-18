@@ -334,7 +334,8 @@ fn slid_anchor_demotion(
 }
 
 /// Whether a read's flank `piece` (`left`: the left flank, its junction at the end) is
-/// repeat-like and unlike the reference flank at the junction ([`slid_anchor_demotion`]).
+/// repeat-like and unlike the reference flank at the junction ([`slid_anchor_demotion`]). One
+/// phase only: the best shift within a unit also explains real slides (ws-7p review).
 fn slid_piece(env: &ClassifyEnv<'_>, piece: &[u8], left: bool) -> bool {
     let nr = env.p.sink_gate.no_reads;
     let k = nr.min_unique_anchor_bp;

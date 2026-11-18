@@ -42,6 +42,11 @@ pub struct NoReadsParams {
     /// Shortest repeat unit (bp) that rule applies to (`3`): long di-nucleotide tracts often
     /// lose their enclosing reads, so a real 2-mer allele can have none (CHM `AT` 24,56).
     pub unenclosed_allele_min_period: u32,
+    /// Enclosing reads of the other allele that rule needs (`8`): with fewer, missing a
+    /// haplotype is chance (`0.5^n`; `0.004` at 8), and the read-start scaling is noise.
+    pub unenclosed_allele_min_support: usize,
+    /// `GQ` cap of a call that rule made homozygous (`20`): its posterior was the dropped het's.
+    pub unenclosed_drop_max_gq: u32,
 }
 
 impl NoReadsParams {
@@ -56,6 +61,8 @@ impl NoReadsParams {
         unenclosed_allele_min_expected: 4.0,
         enclosing_anchor_bp: 10,
         unenclosed_allele_min_period: 3,
+        unenclosed_allele_min_support: 8,
+        unenclosed_drop_max_gq: 20,
     };
 }
 
@@ -73,10 +80,9 @@ impl Default for NoReadsParams {
 /// (`SPD1` 15/15 called 15/16 `GQ` 99 against 22 enclosing reads at 15).
 pub(crate) fn drop_unenclosed(
     p: NoReadsParams,
-    enc: &[u32],
-    read_len: f64,
-    alleles: &mut [CalledAllele],
-) {
+    (enc, read_len): (&[u32], f64),
+    (alleles, open_bp): (&mut [CalledAllele], Option<u32>),
+) -> bool {
     // Reads within a unit of `a` and nearer it than the other allele `o` (stutter goes to the nearer).
     let seen = |a: &CalledAllele, o: &CalledAllele| {
         let near = |u: u32| u.abs_diff(a.repcn) <= 1 && u.abs_diff(a.repcn) < u.abs_diff(o.repcn);
@@ -87,7 +93,7 @@ pub(crate) fn drop_unenclosed(
         (read_len - need).max(0.0)
     };
     if p.unenclosed_allele_min_expected <= 0.0 || alleles.len() != 2 {
-        return;
+        return false;
     }
     for (bad, good) in [(0, 1), (1, 0)] {
         let (b, g) = (&alleles[bad], &alleles[good]);
@@ -95,39 +101,59 @@ pub(crate) fn drop_unenclosed(
             < p.unenclosed_allele_min_period
                 .saturating_mul(g.repcn.max(1))
         {
-            return;
+            return false;
         }
+        // A lower bound (past `open_bp`) or a mosaic allele is no point length reads contradict.
+        let bound = open_bp.is_some_and(|o| b.allele_bp > o) || b.somatic_sd.is_some();
         let (seen_b, seen_g) = (seen(b, g), seen(g, b));
         let expected = usize_to_f64(seen_g) * starts(b) / starts(g).max(1.0);
-        if b.repcn != g.repcn
+        if !bound
+            && b.repcn != g.repcn
             && seen_b == 0
-            && seen_g > 0
+            && seen_g >= p.unenclosed_allele_min_support
             && expected >= p.unenclosed_allele_min_expected
         {
             alleles[bad] = alleles[good].clone();
-            return;
+            return true;
         }
     }
+    false
 }
 
-/// The alleles and (`GQ`, ridge) to report: none (a no-call) when the locus is short of own reads.
-/// Otherwise the alleles after [`drop_unenclosed`] (`prof`: its knobs and mean read length).
-pub(crate) fn gate(
+/// [`drop_unenclosed`] on a short-read call before anything is derived from its alleles: none
+/// when `lower` says a capture lower bound; a swap caps `gq` at `unenclosed_drop_max_gq`.
+pub(crate) fn drop_unenclosed_call(
     prof: &SampleProfile,
     frags: &ClassifiedFragments,
-    (mut alleles, qual): (Vec<CalledAllele>, (u32, bool)),
-) -> (Vec<CalledAllele>, (u32, bool)) {
-    let (p, read_len) = (prof.short_model.sink_gate.no_reads, prof.mean_read_len);
-    if p.no_call && frags.own_count() < p.min_own_reads {
-        return (Vec::new(), (0, false));
-    }
+    (open_bp, capture_lb): (Option<u32>, bool),
+    (alleles, gq): (&mut [CalledAllele], u32),
+) -> u32 {
+    let p = prof.short_model.sink_gate.no_reads;
     let enc: Vec<u32> = frags
         .enclosing
         .iter()
         .map(|e| e.best_decomp.repcn)
         .collect();
-    drop_unenclosed(p, &enc, read_len, &mut alleles);
-    (alleles, qual)
+    let swapped = !capture_lb && drop_unenclosed(p, (&enc, prof.mean_read_len), (alleles, open_bp));
+    if swapped {
+        gq.min(p.unenclosed_drop_max_gq)
+    } else {
+        gq
+    }
+}
+
+/// The alleles and (`GQ`, ridge) to report: none (a no-call) when the locus is short of own reads.
+pub(crate) fn gate(
+    prof: &SampleProfile,
+    frags: &ClassifiedFragments,
+    (alleles, qual): (Vec<CalledAllele>, (u32, bool)),
+) -> (Vec<CalledAllele>, (u32, bool)) {
+    let p = prof.short_model.sink_gate.no_reads;
+    if p.no_call && frags.own_count() < p.min_own_reads {
+        (Vec::new(), (0, false))
+    } else {
+        (alleles, qual)
+    }
 }
 
 #[cfg(test)]
@@ -382,21 +408,71 @@ mod tests {
         };
         let p = super::NoReadsParams::DEFAULT;
         let mut a = vec![al(15, 45), al(16, 48)];
-        super::drop_unenclosed(p, &[15; 22], 151.0, &mut a);
+        super::drop_unenclosed(p, (&[15; 22], 151.0), (&mut a, None));
         assert_eq!((a[0].repcn, a[1].repcn), (15, 15));
         let mut a = vec![al(5, 20), al(18, 72)];
-        super::drop_unenclosed(p, &[5; 15], 151.0, &mut a);
+        super::drop_unenclosed(p, (&[5; 15], 151.0), (&mut a, None));
         assert_eq!(a[1].repcn, 5);
         let mut a = vec![al(5, 20), al(33, 132)];
-        super::drop_unenclosed(p, &[5; 6], 151.0, &mut a);
+        super::drop_unenclosed(p, (&[5; 6], 151.0), (&mut a, None));
         assert_eq!(a[1].repcn, 33);
         let mut a = vec![al(15, 45), al(16, 48)];
-        super::drop_unenclosed(p, &[15, 15, 16], 151.0, &mut a);
+        super::drop_unenclosed(p, (&[15, 15, 16], 151.0), (&mut a, None));
         assert_eq!(a[1].repcn, 16);
         // CHM chr3:164240882 AT 24,56 (12/28 units): no read encloses the 28 (dinucleotide
         // tracts that long drop out), yet it is real; a period under 3 is left alone.
         let mut a = vec![al(12, 24), al(28, 56)];
-        super::drop_unenclosed(p, &[12; 14], 151.0, &mut a);
+        super::drop_unenclosed(p, (&[12; 14], 151.0), (&mut a, None));
         assert_eq!(a[1].repcn, 28);
+    }
+
+    /// Review of e48d33b: `C9orf72` `G4C2` 2/8 under `GC` dropout, 10 enclosing reads at 2: the 8 is
+    /// a lower bound (`open_bp`, the capture bound), not an allele every read contradicts. A
+    /// mosaic allele is not either, and fewer than `unenclosed_allele_min_support` reads of the
+    /// other allele miss one allele by chance (2^-n). A swap caps the `GQ`.
+    #[test]
+    fn lower_bound_mosaic_and_thin_alleles_stay_and_a_swap_caps_gq() {
+        let al = |repcn: u32, allele_bp: u32| crate::genotype::types::CalledAllele {
+            repcn,
+            ci_lo: repcn,
+            ci_hi: repcn,
+            allele_bp,
+            motif_counts: vec![repcn],
+            branch_id: "default".to_owned(),
+            alt_seq: None,
+            class_resolved: true,
+            purity: Some(1.0),
+            somatic_sd: None,
+            cpg_meth: None,
+            spread: None,
+        };
+        let p = super::NoReadsParams::DEFAULT;
+        let mut a = vec![al(2, 12), al(8, 48)];
+        assert!(!super::drop_unenclosed(
+            p,
+            (&[2; 10], 151.0),
+            (&mut a, Some(30))
+        ));
+        assert_eq!(a[1].repcn, 8);
+        let mut a = vec![al(15, 45), al(16, 48)];
+        a[1].somatic_sd = Some(1.0);
+        assert!(!super::drop_unenclosed(
+            p,
+            (&[15; 22], 151.0),
+            (&mut a, None)
+        ));
+        let mut a = vec![al(15, 45), al(16, 48)];
+        assert!(!super::drop_unenclosed(
+            p,
+            (&[15; 7], 151.0),
+            (&mut a, None)
+        ));
+        let mut a = vec![al(15, 45), al(16, 48)];
+        assert!(super::drop_unenclosed(
+            p,
+            (&[15; 22], 151.0),
+            (&mut a, None)
+        ));
+        assert!(p.unenclosed_drop_max_gq < 99);
     }
 }
