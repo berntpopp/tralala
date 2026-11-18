@@ -1130,3 +1130,9 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
 - v4's 7 ±1 wrong PASS on tune drop to 2 on v5. The GCN rows are gone, which confirms they were simulator artefacts.
 - Process correction (sim audit): the ws-5t cluster timing used c8bdecc, but the merge brought in f724fb5 (review fixes: +121/−77 in harvest). The sim is running a byte-identity sweep of 6b7e751 against R99 on all of v5 tune+heldout. New rule: time and identity-check the exact SHA that is merged.
 - Identity PASS (sim): 6b7e751 (merged ws-5v + ws-5u + ws-5t) vs R99 on all of v5, both arms, caller and pack: tune 4136/4136 files identical, heldout 4136/4136. The speed merges change no output.
+- ws-5s merged (exact SHA 0d89bd2).
+  - CRAM reference cache: one entry per contig, idle contigs evicted oldest-first past 256 Mbp, serialized loads.
+  - Removed after review: an in-use wait (rayon deadlock risk) and a failed fetch that kept its contig held.
+  - Real CHM CRAM, same node: peak RSS 3.28 → 2.72 GB (−17 %; local sets showed −25 to −40 %); locus-fetch hwm delta 2.7 → 1.8 GB. Wall unchanged within noise (the node was shared with sim thr5s).
+  - Sim thr5s: -t 2/4/16 identical to -t 8. Peak RSS t2 2.38, t4 2.51, t16 3.10 GB; -t 16 wall 274 s vs EH 375 s at 8.
+  - HG002 BAM unchanged (1.83 GB). The remaining memory is per-thread decoders and the read hold (`RawReadRecord`, about 660 B/read).
