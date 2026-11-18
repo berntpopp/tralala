@@ -1045,3 +1045,16 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
   - Threshold sweeps: R68 prior, then ws-7g min_llr 5.5 and 3.0. Each cost ≥ 5 right PASS per wrong PASS removed.
   - A 25 % clone at 30× gains about 3 nats over a het, inside the germline het range, so the reads lack the information.
   - Floor: mosfrac f = 0.25 at 30× has 2 clone-as-het PASS (EH 10–13); 100× has 0. The DM1 mos_tune_m C8 case is the same limit.
+
+## 2026-11-18: merges ws-7o (spacer_lost GQ), ws-7r (template cap), ws-5z (CRAM decode); integration 85cd46f
+
+- ws-7o 662ff1d + aff3e5f: one-tract read-end scoring skips spacer_lost branches (HTT GQ). Adds the `gc_dropout.span_tie_ratio` knob, default 1.0 (inert).
+- ws-7r 5a11a3d: distant background pairs are dropped before the `max_short_templates` stride, not after.
+  - Truth trace: about half of the true IRRs were thinned at 300×.
+  - R96: tune 320/388 vs EH 198/424; heldout status .940; missed pathogenic 12.
+- ws-5z fc1493d: CRAM records go straight to BAM bytes, with one-request contig reads. Byte-identical. CHM CRAM 1048 → 483 s (about 1.3× EH).
+- DRPLA 300× after 5a11a3d (deepedge-sub, 33/cell): wrong PASS 0 → 0, PASS 6 → 5, exact 23 → 16.
+  - Every changed row is a LowGQ;WideCI ±1 at 46–52 units (about read length), spread symmetrically.
+  - Net exact at 300× over DRPLA, FRAXE and C9: 56 → 53. Non-gating.
+  - Falsified (ws-7t, code reading): "distant pairs with pure far mates are dropped". The test already keeps any pair with a mate at ≥ 0.85 purity. 5a11a3d moved the same test before the stride, so the change is more surviving templates and a thin ratio closer to 1.
+- CAG sink catalogue (f326a8a, AGC=160; DRPLA mates in sinks 57 → 115/116) is calling as R97 (2adb540). hg19 sinks were regenerated from the cluster FASTA (bfdb5bb): non-AGC rows unchanged.
