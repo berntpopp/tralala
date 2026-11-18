@@ -67,14 +67,14 @@ impl UniqueFlank {
         usize::from(m.is_power_of_two() && m & pat[i % pat.len()] != 0)
     }
 
-    /// Whether `piece` has `need` bases no repeat-like window (`min_hits` of `window` bases in
-    /// one phase of one class) covers. Stops once found.
     /// Whether `piece` is long enough to be tested yet repeat-like: an anchor that may have
     /// slid into a tract. A shorter piece is no evidence either way.
     pub(crate) fn tested_repeat_like(&self, piece: &[u8]) -> bool {
         self.need > 0 && piece.len() >= self.need && !self.is_unique(piece)
     }
 
+    /// Whether `piece` has `need` bases no repeat-like window (`min_hits` of `window` bases in
+    /// one phase of one class) covers. Stops once found.
     pub(crate) fn is_unique(&self, piece: &[u8]) -> bool {
         let (w, n) = (self.window, piece.len());
         if self.need == 0 {
