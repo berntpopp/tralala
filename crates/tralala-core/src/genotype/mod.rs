@@ -26,6 +26,7 @@ pub mod params;
 pub mod pass_gq;
 pub mod pool_only;
 mod posterior;
+mod read_bag;
 pub mod read_guard;
 mod repeat_piece;
 pub mod satellite;
@@ -50,6 +51,7 @@ use rayon::prelude::*;
 
 pub use calibrate::SampleProfile;
 pub use params::ShortModelParams;
+pub use read_bag::{HeldLocusInput, HeldRead, LocusSource, ReadBag};
 pub use types::{
     AssayMode, CalledAllele, EvidenceCounts, GenotypeConfig, GlobalIrrPool, LocusCall,
     LocusRefContext, PcrMode, RawReadRecord, TechMode, UnitSpread, sort_coupled_alleles,
@@ -351,8 +353,8 @@ type Allocs = Vec<BTreeMap<Vec<u8>, u32>>;
 /// One refine pass over every locus holding a shared motif; the others keep their whole share
 /// whatever their weight, so they are skipped. `last` is the allocation behind `weights`
 /// (`None` for pass-1 weights): a locus whose share did not change keeps its weight.
-fn refine_shared_weights(
-    inputs: &[LocusHarvestInput<'_>],
+fn refine_shared_weights<S: LocusSource>(
+    inputs: &[S],
     cfg: &GenotypeConfig,
     (allocs, last, eta): (&Allocs, Option<&Allocs>, f64),
     weights: &[BTreeMap<Vec<u8>, f64>],
@@ -364,10 +366,13 @@ fn refine_shared_weights(
         .zip(allocs)
         .zip(weights)
         .zip(preps)
-        .map(|((((i, &inp), alloc), wmap), prep)| {
+        .map(|((((i, src), alloc), wmap), prep)| {
             let same = last.is_some_and(|l| l[i] == *alloc);
             if !same && wmap.keys().any(|m| shared.contains(m)) {
-                refine_shared_locus_weight(inp, cfg, (alloc, eta), wmap.clone(), prep.as_ref())
+                let w = wmap.clone();
+                src.with_input(|inp| {
+                    refine_shared_locus_weight(inp, cfg, (alloc, eta), w, prep.as_ref())
+                })
             } else {
                 wmap.clone()
             }
@@ -403,8 +408,8 @@ type Pass1 = (
     (Vec<(LocalPairs, f64)>, Vec<Option<ShortPrep>>),
 );
 
-fn deconvolve_with_preps(
-    inputs: &[LocusHarvestInput<'_>],
+fn deconvolve_with_preps<S: LocusSource>(
+    inputs: &[S],
     cfg: &GenotypeConfig,
     (pool, clock): (&GlobalIrrPool, &locus_timing::LocusClock),
 ) -> (Allocs, Vec<Option<ShortPrep>>) {
@@ -415,8 +420,8 @@ fn deconvolve_with_preps(
     let (weights, (locals, preps)): Pass1 = inputs
         .par_iter()
         .enumerate()
-        .map_init(DecompScratch::new, |scratch, (i, inp)| {
-            let one = || initial_locus_motif_weights(inp, cfg, scratch);
+        .map_init(DecompScratch::new, |scratch, (i, src)| {
+            let one = || src.with_input(|inp| initial_locus_motif_weights(&inp, cfg, scratch));
             let (w, pairs, ratio, prep) = clock.time(i, one);
             (w, ((pairs, ratio), prep))
         })
@@ -451,8 +456,8 @@ fn deconvolve_with_preps(
 
 /// Genotypes a batch of loci with automatic `GlobalIrrPool` deconvolution.
 #[must_use]
-pub fn genotype_batch_with_irr_deconv(
-    inputs: &[LocusHarvestInput<'_>],
+pub fn genotype_batch_with_irr_deconv<S: LocusSource>(
+    inputs: &[S],
     cfg: &GenotypeConfig,
     pool: &GlobalIrrPool,
 ) -> Vec<LocusCall> {
@@ -466,12 +471,13 @@ pub fn genotype_batch_with_irr_deconv(
         .enumerate()
         .zip(allocs)
         .zip(preps)
-        .map(|(((i, &inp), extra_counts), prep)| {
+        .map(|(((i, src), extra_counts), prep)| {
             let alloc = AllocatedIrrEvidence {
                 extra_counts,
                 capture_efficiency: eta,
             };
-            clock.time(i, || genotype_locus_internal(inp, cfg, &alloc, prep))
+            let call = |inp: LocusHarvestInput<'_>| genotype_locus_internal(inp, cfg, &alloc, prep);
+            clock.time(i, || src.with_input(call))
         })
         .collect();
     crate::phase::mark("final calls");

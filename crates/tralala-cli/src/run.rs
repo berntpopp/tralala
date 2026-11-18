@@ -12,7 +12,7 @@ use tralala_core::catalog::{
 use tralala_core::genotype::pass_gq::PassGqParams;
 use tralala_core::genotype::sink_gate::SinkGateParams;
 use tralala_core::genotype::{
-    GenotypeConfig, LocusCall, LocusHarvestInput, ShortModelParams, TechMode,
+    GenotypeConfig, HeldLocusInput, LocusCall, ShortModelParams, TechMode,
     genotype_batch_with_irr_deconv,
 };
 use tralala_core::vcf::{write_json_report_with_sinks, write_tsv_report, write_vcf_filtered};
@@ -196,8 +196,8 @@ fn genotype_dataset_parallel(
     cfg: &GenotypeConfig,
     pool: &rayon::ThreadPool,
 ) -> Vec<LocusCall> {
-    let inputs: Vec<LocusHarvestInput<'_>> = (0..ds.loci.len())
-        .map(|i| LocusHarvestInput {
+    let inputs: Vec<HeldLocusInput<'_>> = (0..ds.loci.len())
+        .map(|i| HeldLocusInput {
             locus: &ds.loci[i],
             ref_ctx: &ds.ref_contexts[i],
             reads: &ds.locus_reads[i],

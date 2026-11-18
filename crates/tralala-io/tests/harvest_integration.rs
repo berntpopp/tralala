@@ -311,7 +311,7 @@ fn indexed_and_stream_bam_harvest_rescues_remote_sink_mates_and_unplaced_irrs() 
     let ds = harvest_bam_loci(&bam_path, &fasta, &specs, TechMode::ShortRead, NO_SINKS)?;
     assert_eq!(ds.sample_name, "TEST_SAMPLE");
     assert_eq!(ds.locus_reads[0].len(), 2);
-    assert_eq!(ds.locus_reads[0][0].lead_soft_clip, 5);
+    assert_eq!(ds.locus_reads[0].to_records()[0].lead_soft_clip, 5);
     let cag_canon = canonical_motif(b"CAG");
     assert_eq!(ds.global_irr_pool.counts_by_motif.get(&cag_canon), Some(&2));
 
@@ -515,7 +515,7 @@ fn fastq_paired_baiting_and_karyotype_index_inference_succeed() -> TestResult {
     let call = genotype_locus(
         &ds.loci[0],
         &ds.ref_contexts[0],
-        &ds.locus_reads[0],
+        &ds.locus_reads[0].to_records(),
         &GenotypeConfig::default(),
         Some(&ds.global_irr_pool),
     );

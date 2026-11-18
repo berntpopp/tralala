@@ -27,7 +27,7 @@ fn sink_sweep_skips_locally_paired_irr_qnames() {
         flag,
         ..RawReadRecord::default()
     };
-    let mut locus_reads = vec![vec![mk_raw(0x41), mk_raw(0x91)]];
+    let mut locus_reads = vec![ReadBag::from(vec![mk_raw(0x41), mk_raw(0x91)])];
     let plan = build_rescue_plan(&loci, &locus_reads, (1, usize::MAX));
     assert!(plan.local_paired_qnames.contains(b"pair_local".as_slice()));
     let motif_table = compile_catalog_motif_table(&loci);
@@ -68,7 +68,7 @@ fn qc_fail_boundary_reads_are_not_expected_irr_mates() {
     };
     let plan = build_rescue_plan(
         &loci,
-        &[vec![mk(b"ok", 0x41), mk(b"qc", 0x241)]],
+        &[ReadBag::from(vec![mk(b"ok", 0x41), mk(b"qc", 0x241)])],
         (1, usize::MAX),
     );
     assert_eq!(plan.expected_irr_mates, 1);
@@ -90,7 +90,7 @@ fn low_mapq_locus_reads_still_rescue_their_mates() {
         next_pos0: 50_000,
         ..RawReadRecord::default()
     };
-    let plan = build_rescue_plan(&loci, &[vec![r]], (2, usize::MAX));
+    let plan = build_rescue_plan(&loci, &[ReadBag::from(vec![r])], (2, usize::MAX));
     assert!(plan.wanted_by_qname.contains_key(b"para".as_slice()));
     assert!(plan.sink_intervals.contains_key(&1));
     assert_eq!(plan.expected_irr_mates, 0);
@@ -118,7 +118,7 @@ fn weak_anchor_rescue_windows_stop_at_the_per_locus_cap() {
         mk("w3", 0, 30_000),
         mk("ok", 60, 40_000),
     ];
-    let plan = build_rescue_plan(&loci, &[bag], (2, 2));
+    let plan = build_rescue_plan(&loci, &[ReadBag::from(bag)], (2, 2));
     let starts: Vec<u64> = plan.sink_intervals[&1].iter().map(|iv| iv.0).collect();
     assert_eq!(starts, [9_000, 19_000, 39_000]);
     assert!(!plan.wanted_by_qname.contains_key(b"w3".as_slice()));
@@ -212,7 +212,7 @@ fn unplaced_sweep_is_thread_count_invariant() {
             header: crate::bam::BamHeader::read_from(&mut hdr.as_slice()).unwrap(),
             unplaced: unplaced.clone(),
         };
-        let mut reads = vec![Vec::new(); loci.len()];
+        let mut reads = vec![ReadBag::default(); loci.len()];
         let pool = rayon::ThreadPoolBuilder::new()
             .num_threads(threads)
             .build()
@@ -376,7 +376,7 @@ fn concurrent_sink_fetch_is_thread_count_invariant() {
             opened.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             Ok(base.clone())
         };
-        let (mut reader, mut reads) = (base.clone(), anchors.clone());
+        let (mut reader, mut reads) = (base.clone(), bags(&anchors));
         let pool = rayon::ThreadPoolBuilder::new()
             .num_threads(threads)
             .build()
@@ -435,7 +435,7 @@ fn rescue_guard_drops_dense_mate_windows_and_keeps_sink_parts() {
         mk("sinkm", 2, 10_000),
     ];
     let build = || {
-        let mut plan = build_rescue_plan(&loci, std::slice::from_ref(&bag), (3, usize::MAX));
+        let mut plan = build_rescue_plan(&loci, &[ReadBag::from(bag.clone())], (3, usize::MAX));
         // A sink tract next to `sinkm`'s window: one rescue+sink merged window.
         plan.sink_intervals
             .entry(2)
@@ -486,7 +486,7 @@ fn rescue_guard_keeps_dense_windows_with_enough_mates() {
             ..RawReadRecord::default()
         })
         .collect();
-    let mut plan = build_rescue_plan(&loci, &[bag], (2, usize::MAX));
+    let mut plan = build_rescue_plan(&loci, &[ReadBag::from(bag)], (2, usize::MAX));
     // A satellite with hundreds of wanted mates: 1e7 / 600 is under the cap.
     let dropped = apply_rescue_guard(&mut plan, &guard_on(), |_, _| Some(1e7));
     assert_eq!(dropped, []);
@@ -511,7 +511,7 @@ fn rescue_guard_never_drops_windows_with_keep_min_mates() {
                 ..RawReadRecord::default()
             })
             .collect();
-        let mut plan = build_rescue_plan(&loci, &[bag], (2, usize::MAX));
+        let mut plan = build_rescue_plan(&loci, &[ReadBag::from(bag)], (2, usize::MAX));
         apply_rescue_guard(&mut plan, &guard_on(), |_, _| Some(1e12)).len()
     };
     assert_eq!(guard_on().keep_min_mates, 50);
@@ -524,7 +524,7 @@ fn rescue_guard_harvest_skips_mates_on_dense_contigs_only() {
     let loci = tralala_core::catalog::parse_trgt_catalog(cat).unwrap();
     let (anchors, mut base) = placed_fixture();
     let run = |reader: &PlacedReader, guard: RescueGuardParams| {
-        let (mut reader, mut reads) = (reader.clone(), anchors.clone());
+        let (mut reader, mut reads) = (reader.clone(), bags(&anchors));
         let open =
             || -> Result<PlacedReader, IoError> { Err(IoError::MissingContig(String::new())) };
         one_thread(|| {
@@ -545,8 +545,8 @@ fn rescue_guard_harvest_skips_mates_on_dense_contigs_only() {
     // 400 anchors, mates spread over 11 contigs: contig 3 holds a{2}, a{13}, ... (37 mates).
     let lost = all.len() - guarded.len();
     assert_eq!(lost, 37, "{} {}", all.len(), guarded.len());
-    assert!(guarded.iter().all(|r| r.ref_id != 3));
-    assert!(all.iter().any(|r| r.ref_id == 3));
+    assert!(guarded.to_records().iter().all(|r| r.ref_id != 3));
+    assert!(all.to_records().iter().any(|r| r.ref_id == 3));
 }
 
 fn gate(rescue_guard: RescueGuardParams, irr_from_rescue: bool) -> SinkGateParams {
@@ -578,7 +578,7 @@ fn irr_from_rescue_off_counts_only_reads_in_sink_tracts() {
     let loci = tralala_core::catalog::parse_trgt_catalog(cat).unwrap();
     let (anchors, base) = placed_fixture();
     let run = |sinks: &[SinkTract], from_rescue: bool| {
-        let (mut reader, mut reads) = (base.clone(), anchors.clone());
+        let (mut reader, mut reads) = (base.clone(), bags(&anchors));
         let open =
             || -> Result<PlacedReader, IoError> { Err(IoError::MissingContig(String::new())) };
         let g = gate(RescueGuardParams::DEFAULT, from_rescue);
@@ -628,7 +628,8 @@ fn eta_fixture(pure_dense: bool) -> (Vec<Vec<RawReadRecord>>, PlacedReader) {
 fn capture_efficiency_with(pure_dense: bool, guard: RescueGuardParams) -> f64 {
     let cat = "c0\t1000\t1030\tID=A;MOTIFS=CAG;STRUC=(CAG)n\n";
     let loci = tralala_core::catalog::parse_trgt_catalog(cat).unwrap();
-    let (mut reads, mut reader) = eta_fixture(pure_dense);
+    let (reads, mut reader) = eta_fixture(pure_dense);
+    let mut reads = bags(&reads);
     reader.dense_ref = Some(3);
     let open = || -> Result<PlacedReader, IoError> { Err(IoError::MissingContig(String::new())) };
     one_thread(|| {
@@ -666,4 +667,8 @@ fn rescue_guard_drop_keeps_capture_efficiency_near_guard_off() {
             "pure_dense={pure_dense}: {on} vs {off}"
         );
     }
+}
+
+fn bags(reads: &[Vec<RawReadRecord>]) -> Vec<ReadBag> {
+    reads.iter().cloned().map(ReadBag::from).collect()
 }

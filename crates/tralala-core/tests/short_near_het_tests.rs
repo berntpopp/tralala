@@ -4,8 +4,12 @@
 //! WS-3E: over 100 seeds neither prior (`5e-4`, `2e-3`) collapses this fixture; at 1:2 coverage
 //! the collapses (9 vs 12 of 100) all had one or no enclosing read (<= 17%) on the short allele.
 
+use tralala_core::catalog::LocusSpec;
 use tralala_core::catalog::parse_trgt_catalog;
-use tralala_core::genotype::{GenotypeConfig, LocusRefContext, RawReadRecord, genotype_locus};
+use tralala_core::genotype::{
+    GenotypeConfig, GlobalIrrPool, HeldLocusInput, LocusHarvestInput, LocusRefContext,
+    RawReadRecord, ReadBag, genotype_batch_with_irr_deconv, genotype_locus,
+};
 use tralala_core::rng::RngStream;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -89,13 +93,15 @@ fn tile(
     out
 }
 
-/// Calls a het of `units` (`unit_seq(i)`: the `i`-th unit) under a `motif` catalog.
-fn call(
+type Fixture = (LocusSpec, LocusRefContext, Vec<RawReadRecord>);
+
+/// A het of `units` (`unit_seq(i)`: the `i`-th unit) under a `motif` catalog, with its reads.
+fn fixture(
     motif: &str,
     unit_seq: &dyn Fn(usize) -> Vec<u8>,
     units: (usize, usize),
     seed: u64,
-) -> Result<Vec<u32>, Box<dyn std::error::Error>> {
+) -> Result<Fixture, Box<dyn std::error::Error>> {
     let allele = |n: usize| (0..n).flat_map(unit_seq).collect::<Vec<u8>>();
     let ref_rep = allele(REF_UNITS);
     let end = FLANK + ref_rep.len();
@@ -114,6 +120,17 @@ fn call(
         let hap = [left.as_slice(), &a, &right].concat();
         reads.extend(tile(&hap, a.len(), (ref_rep.len(), tag), &mut rr));
     }
+    Ok((locus, ref_ctx, reads))
+}
+
+/// Calls a het of `units` (`unit_seq(i)`: the `i`-th unit) under a `motif` catalog.
+fn call(
+    motif: &str,
+    unit_seq: &dyn Fn(usize) -> Vec<u8>,
+    units: (usize, usize),
+    seed: u64,
+) -> Result<Vec<u32>, Box<dyn std::error::Error>> {
+    let (locus, ref_ctx, reads) = fixture(motif, unit_seq, units, seed)?;
     let c = genotype_locus(&locus, &ref_ctx, &reads, &GenotypeConfig::default(), None);
     let mut got: Vec<u32> = c.alleles.iter().map(|a| a.repcn).collect();
     got.sort_unstable();
@@ -145,4 +162,27 @@ fn balanced_ngc_14_15_het_stays_het() -> TestResult {
         b"GGC", b"AGC", b"CGC", b"CGC", b"TGC", b"AGC", b"CGC", b"TGC",
     ];
     misses("NGC", &|i| CODONS[i % CODONS.len()].to_vec(), (14, 15))
+}
+
+/// Reads held in a [`ReadBag`] until genotyping call exactly as the plain reads do (#56).
+#[test]
+fn held_reads_call_like_plain_reads() -> TestResult {
+    let (locus, ref_ctx, reads) = fixture("CAG", &|_| b"CAG".to_vec(), (34, 36), 3)?;
+    let (cfg, pool) = (GenotypeConfig::default(), GlobalIrrPool::default());
+    let plain = LocusHarvestInput {
+        locus: &locus,
+        ref_ctx: &ref_ctx,
+        reads: &reads,
+    };
+    let bag = ReadBag::from(reads.clone());
+    let held = HeldLocusInput {
+        locus: &locus,
+        ref_ctx: &ref_ctx,
+        reads: &bag,
+    };
+    let want = genotype_batch_with_irr_deconv(&[plain], &cfg, &pool);
+    let got = genotype_batch_with_irr_deconv(&[held], &cfg, &pool);
+    assert_eq!(format!("{got:?}"), format!("{want:?}"));
+    assert_eq!(want[0].alleles.len(), 2);
+    Ok(())
 }
