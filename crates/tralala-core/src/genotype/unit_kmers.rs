@@ -52,6 +52,19 @@ fn expand_short_unit_tuples(units: &[Vec<u8>], target_bp: usize, out_kmers: &mut
     }
 }
 
+/// Canonical 2-bit 12-mers of every concatenation of 2..=8 short `units` (all `<= 12` bp, one
+/// `< 12`), so a degenerate `(GCN)n` tract's mixed codon runs are covered; empty otherwise.
+#[must_use]
+pub fn short_unit_tuple_kmers(units: &[Vec<u8>]) -> Vec<u32> {
+    let min_len = units.iter().map(Vec::len).min().unwrap_or(UNIT_KMER_K);
+    let max_len = units.iter().map(Vec::len).max().unwrap_or(UNIT_KMER_K);
+    let mut kmers = Vec::new();
+    if min_len < UNIT_KMER_K && (2..=8).contains(&units.len()) && max_len <= UNIT_KMER_K {
+        expand_short_unit_tuples(units, UNIT_KMER_K + max_len - 1, &mut kmers);
+    }
+    kmers
+}
+
 fn deduplicate_normalized_units(raw_units: &[&[u8]]) -> Vec<Vec<u8>> {
     let mut unique: Vec<Vec<u8>> = Vec::new();
     for &u in raw_units {
@@ -96,12 +109,7 @@ impl UnitKmers {
             }
         }
 
-        let min_len = unique.iter().map(Vec::len).min().unwrap_or(UNIT_KMER_K);
-        let max_len = unique.iter().map(Vec::len).max().unwrap_or(UNIT_KMER_K);
-        if min_len < UNIT_KMER_K && (2..=8).contains(&unique.len()) && max_len <= UNIT_KMER_K {
-            expand_short_unit_tuples(&unique, UNIT_KMER_K + max_len - 1, &mut kmers);
-        }
-
+        kmers.extend(short_unit_tuple_kmers(&unique));
         kmers.sort_unstable();
         kmers.dedup();
         Self { kmers }
