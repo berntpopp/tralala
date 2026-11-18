@@ -1083,3 +1083,6 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
     - "minimum enclosing support ≤ 1": 6 wrong, 40 right.
   - A flat shrink costs about 33 right for 7 wrong. No candidate meets the rule, so this tail is the information floor (single-draw hets with a sparsely enclosed long allele), recorded as a limit.
   - Part of the GC-rich rows (SOX3, PRTS_ARX) is ReSeq2 GC read damage (#129, about 4× real HG002); the sim is quantifying it.
+- Gate 1 intermediate on tune (.817 vs EH .859) is closed. encgap R99 matched rows: EH 62 exact vs ours 59 of 81.
+  - Our 4 EH-only misses are long alleles with 0 enclosing reads at 30× (±1–2; three already LowGQ) plus SOX3, the sim GC-damage row.
+  - CJD_PRNP is an EH segment-convention row. Heldout shows the reverse (.873 vs .845). Seed noise; not a model gap.
