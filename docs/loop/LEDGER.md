@@ -1086,3 +1086,7 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
 - Gate 1 intermediate on tune (.817 vs EH .859) is closed. encgap R99 matched rows: EH 62 exact vs ours 59 of 81.
   - Our 4 EH-only misses are long alleles with 0 enclosing reads at 30× (±1–2; three already LowGQ) plus SOX3, the sim GC-damage row.
   - CJD_PRNP is an EH segment-convention row. Heldout shows the reverse (.873 vs .845). Seed noise; not a model gap.
+- Enclosing recovery (sim encsurv2, v4 tune 30× enclosable): caller `enclosing` / truth reads = 0.994 (1996/2009); BAM exact-flank proxy 0.755.
+  - Flank realignment rescues the missing reads, which confirms the 30× tail is an information floor.
+  - Outliers: TBX1 0.70 and PRTS_ARX 0.82 (polyalanine GCN); ws-7v is on them.
+  - Sim realism: exact 12 bp flanks on real HG002 30× 0.881 vs sim 0.850; no realism fix needed.
