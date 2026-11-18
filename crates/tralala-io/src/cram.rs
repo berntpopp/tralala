@@ -28,6 +28,7 @@ use tralala_core::num::u64_to_f64;
 pub(crate) mod cram_io;
 use cram_io::{
     ContainerCache, CramReference, Decoded, DecodedContainer, SeekBuf, container_offsets,
+    cram_version, run_ends,
 };
 
 /// Indexed `CRAM` reader yielding decoded [`BamRecord`]s.
@@ -41,6 +42,11 @@ pub struct CramIndexedReader {
     /// The last container this reader used: its consecutive runs of one contig share their
     /// boundary container, which is then decoded once.
     last: Option<Decoded>,
+    /// Distinct `CRAI` container offsets, sorted: where each container ends.
+    starts: Vec<u64>,
+    /// CRAM 3.1 or later: our block decoders (rANS Nx16, tok3 exist only from 3.1) get the raw
+    /// container bytes. A 3.0 file captures nothing and goes straight to `noodles`.
+    own_codecs: bool,
 }
 
 /// Opens more readers of one `CRAM` file that share its decoded reference and boundary
@@ -92,6 +98,14 @@ impl CramIndexedReader {
         let sam_header = inner.read_header()?;
         let header = bam_header_from_sam(&sam_header)?;
         let slices = placed_slices(inner.index());
+        let own_codecs = cram_version(cram_path)? >= (3, 1);
+        let mut starts: Vec<u64> = inner
+            .index()
+            .iter()
+            .map(cram::crai::Record::offset)
+            .collect();
+        starts.sort_unstable();
+        starts.dedup();
         Ok(Self {
             inner,
             sam_header,
@@ -99,6 +113,8 @@ impl CramIndexedReader {
             shared,
             slices,
             last: None,
+            starts,
+            own_codecs,
         })
     }
 
@@ -155,10 +171,11 @@ impl CramIndexedReader {
         let mut out = crate::bam::MapBatch::new(map);
         let mut decoded = 0_usize;
         let offsets = container_offsets(self.inner.index(), ref_id, &exact);
-        for (i, &offset) in offsets.iter().enumerate() {
+        let ends = run_ends(&self.starts, &offsets);
+        for (i, (&offset, &end)) in offsets.iter().zip(&ends).enumerate() {
             // Only a fetch's first and last containers can be another reader's too.
             let edge = i == 0 || i + 1 == offsets.len();
-            decoded += usize::from(self.use_container(offset, edge)?);
+            decoded += usize::from(self.use_container((offset, end), edge)?);
             let Some((_, container)) = &self.last else {
                 continue;
             };
@@ -181,8 +198,13 @@ impl CramIndexedReader {
     }
 
     /// Makes the container at `offset` this reader's last one, decoding it unless this reader
-    /// or a sibling just did (`true` when decoded). An `edge` container is offered to siblings.
-    fn use_container(&mut self, offset: u64, edge: bool) -> Result<bool, IoError> {
+    /// or a sibling just did (`true` when decoded); a decode reads at most up to `end`. An
+    /// `edge` container is offered to siblings.
+    fn use_container(
+        &mut self,
+        (offset, end): (u64, Option<u64>),
+        edge: bool,
+    ) -> Result<bool, IoError> {
         if self.last.as_ref().is_some_and(|l| l.0 == offset) {
             return Ok(false);
         }
@@ -191,6 +213,7 @@ impl CramIndexedReader {
             self.last = Some((offset, records));
             return Ok(false);
         }
+        self.inner.get_mut().set_fill_end(end);
         let decoded = (offset, Arc::from(self.decode_container(offset)?));
         if edge {
             self.shared.containers.put(&decoded);
@@ -210,7 +233,9 @@ impl CramIndexedReader {
     fn decode_next_container(&mut self) -> Result<Option<DecodedContainer>, IoError> {
         let mut container = cram::io::reader::Container::default();
         let mut out = DecodedContainer::default();
-        self.inner.get_mut().start_capture();
+        if self.own_codecs {
+            self.inner.get_mut().start_capture();
+        }
         let len = self.inner.read_container(&mut container)?;
         let raw = self.inner.get_mut().take_capture();
         if len == 0 {
@@ -223,7 +248,11 @@ impl CramIndexedReader {
         let mut bam = noodles_bam::io::Writer::from(Vec::new());
         for (i, slice) in container.slices().enumerate() {
             let slice = slice?;
-            let (core, external) = slice_blocks(|| slice.decode_blocks(), body, landmarks, i)?;
+            let (core, external) = if self.own_codecs {
+                slice_blocks(|| slice.decode_blocks(), body, landmarks, i)?
+            } else {
+                slice.decode_blocks()?
+            };
             let repo = self.shared.reference.repo.clone();
             for rec in slice.records(repo, header, &compression_header, &core, &external)? {
                 let body = bam.get_ref().len() + 4;
@@ -257,6 +286,7 @@ impl CramIndexedReader {
         self.shared.reference.clear();
         self.last = None;
         crate::io_stats::add_fetch(1);
+        self.inner.get_mut().set_fill_end(None);
         self.inner.get_mut().seek(SeekFrom::Start(first))?;
         let mut n = 0_u64;
         while let Some(container) = self.decode_next_container()? {
@@ -383,7 +413,7 @@ mod tests {
     }
 
     /// Two-contig indexed `CRAM` with 50 bp reads every 97 bp, some spanning a 30 bp deletion.
-    fn write_two_contig_cram(dir: &Path) -> Option<(PathBuf, PathBuf)> {
+    fn write_two_contig_cram(dir: &Path, view_opts: &[&str]) -> Option<(PathBuf, PathBuf)> {
         std::fs::create_dir_all(dir).ok()?;
         let (fa, sam, cram) = (dir.join("r.fa"), dir.join("r.sam"), dir.join("r.cram"));
         let mut fa_txt = String::new();
@@ -440,10 +470,13 @@ mod tests {
         std::fs::write(&fa, fa_txt).ok()?;
         std::fs::write(&sam, sam_txt).ok()?;
         let (fa_s, sam_s, cram_s) = (fa.to_str()?, sam.to_str()?, cram.to_str()?);
-        (samtools(&["faidx", fa_s])
-            && samtools(&["view", "-C", "-T", fa_s, "-o", cram_s, sam_s])
-            && samtools(&["index", cram_s]))
-        .then_some((cram, fa))
+        samtools_index_cram((fa_s, sam_s, cram_s), view_opts).then_some((cram, fa))
+    }
+
+    /// `faidx` the `FASTA`, write the `SAM` as an indexed `CRAM` (`view_opts` added to `view`).
+    fn samtools_index_cram((fa, sam, cram): (&str, &str, &str), view_opts: &[&str]) -> bool {
+        let view = [&["view", "-C", "-T", fa, "-o", cram], view_opts, &[sam]].concat();
+        samtools(&["faidx", fa]) && samtools(&view) && samtools(&["index", cram])
     }
 
     const UNPLACED: usize = 30;
@@ -465,10 +498,14 @@ mod tests {
     #[test]
     fn direct_bam_encoding_matches_the_record_buf_path() -> TestResult {
         let dir = std::env::temp_dir().join(format!("tralala_cram_direct_{}", std::process::id()));
-        let Some((cram, fa)) = write_two_contig_cram(&dir) else {
+        let Some((cram, fa)) = write_two_contig_cram(&dir, &["--output-fmt", "cram,version=3.0"])
+        else {
             return Ok(()); // samtools unavailable
         };
         let mut rdr = CramIndexedReader::open(&cram, &fa)?;
+        // 3.0: no raw-byte capture, `noodles` decodes every slice.
+        assert_eq!(cram_version(&cram)?, (3, 0));
+        assert!(!rdr.own_codecs);
         let whole = u64::try_from(CONTIG_LEN)?;
         let ours = rdr.fetch_intervals_by_id(1, &[(0, whole)])?;
         let header = rdr.sam_header.clone();
@@ -506,7 +543,7 @@ mod tests {
     #[test]
     fn one_pass_fetch_matches_per_interval_queries_and_decodes_each_container_once() -> TestResult {
         let dir = std::env::temp_dir().join(format!("tralala_cram_unit_{}", std::process::id()));
-        let Some((cram, fa)) = write_two_contig_cram(&dir) else {
+        let Some((cram, fa)) = write_two_contig_cram(&dir, &[]) else {
             return Ok(()); // samtools unavailable
         };
         let start = crate::io_stats::thread_counts();
@@ -572,6 +609,62 @@ mod tests {
             all > 100.0 && (50.0..300.0).contains(&(all / win)),
             "{all} {win}"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    /// Sweep plan: one fetch over sorted windows (several sharing a container) hands each window
+    /// exactly the records its own fetch returns, decodes each container once, and a far seek
+    /// reads that container run's bytes, not a whole read buffer.
+    #[test]
+    fn merged_fetch_gives_each_window_its_own_records_and_reads_only_its_containers() -> TestResult
+    {
+        let dir = std::env::temp_dir().join(format!("tralala_cram_plan_{}", std::process::id()));
+        let opts = ["--output-fmt", "cram,version=3.1,seqs_per_slice=100"];
+        let Some((cram, fa)) = write_two_contig_cram(&dir, &opts) else {
+            return Ok(()); // samtools unavailable
+        };
+        let wins = [
+            (1_000, 1_100),
+            (1_150, 1_400),
+            (2_000, 2_050),
+            (150_000, 150_300),
+        ];
+        let mut rdr = CramIndexedReader::open(&cram, &fa)?;
+        assert!(rdr.own_codecs, "3.1 decodes with our codecs");
+        let offsets = container_offsets(rdr.inner.index(), 0, &wins);
+        assert!(
+            offsets.len() >= 2 && offsets.len() < wins.len(),
+            "{offsets:?}"
+        );
+        let before = crate::io_stats::thread_counts();
+        let merged = rdr.fetch_intervals_by_id(0, &wins)?;
+        let after = crate::io_stats::thread_counts();
+        assert_eq!(
+            after[1] - before[1],
+            u64::try_from(offsets.len())?,
+            "containers decoded"
+        );
+        let size = |o: &u64| run_ends(&rdr.starts, &[*o])[0].map_or(u64::MAX, |e| e - o);
+        let needed: u64 = offsets.iter().map(size).sum();
+        assert!(
+            after[3] - before[3] <= needed,
+            "{} > {needed}",
+            after[3] - before[3]
+        );
+        for w in wins {
+            let mut own = CramIndexedReader::open(&cram, &fa)?;
+            let alone = own.fetch_intervals_by_id(0, &[w])?;
+            let handed: Vec<BamRecord> = merged
+                .iter()
+                .filter(|r| {
+                    u64::try_from(r.pos0).is_ok_and(|p| p < w.1) && r.reference_end0() > w.0
+                })
+                .cloned()
+                .collect();
+            assert_ne!(alone.len(), 0);
+            assert_eq!(handed, alone, "{w:?}");
+        }
         let _ = std::fs::remove_dir_all(&dir);
         Ok(())
     }
