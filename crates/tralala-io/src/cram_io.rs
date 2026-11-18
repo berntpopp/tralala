@@ -16,19 +16,31 @@ use crate::IoError;
 /// a few large requests instead of thousands of 1-8 KiB ones.
 const READ_BUF_BYTES: usize = 4 << 20;
 
-/// Resident decoded reference bases above which the shared cache is emptied before a new contig
-/// is loaded (hg38's chr1-4 fit): readers walk contigs in order, so older ones are done. With one
-/// reader per thread the readers of a window span a few neighbouring contigs at once; half this
-/// re-read the `FASTA` 3x at `-t 8` when they spanned two or three long ones.
-const REFERENCE_BUDGET_BP: u64 = 1 << 30;
+/// Decoded reference bases of contigs no reader is decoding against that stay resident (hg38's
+/// longest fits): readers walk contigs in order, so older ones are done, but between two fetch
+/// windows every contig is idle for a moment, and the next window often continues one. Contigs
+/// in use are never dropped, so a contig is never loaded twice at once. The old 1 Gbp cache
+/// emptied all at once kept up to 1 GB of finished contigs resident (issue #56).
+const REFERENCE_BUDGET_BP: u64 = 1 << 28;
+
+/// Bases of the contigs readers decode against at once: a reader entering another contig
+/// waits for one to finish (one per reader would be eight whole contigs at `-t 8`).
+const IN_USE_BUDGET_BP: u64 = 1 << 29;
+
+/// One loaded (or loading) contig: `(ref_id, length, its single-contig repository)`. A reader
+/// decoding against it holds a clone of the `Arc`, so it is idle when the count is one.
+type ResidentContig = (usize, u64, Arc<fasta::Repository>);
 
 /// The decoded reference shared by a `CRAM` reader and its siblings: each contig is read from
-/// the `FASTA` once while resident, not once per reader that visits it.
+/// the `FASTA` once while resident, not once per reader that visits it, and dropped on its own.
 #[derive(Clone)]
 pub(super) struct CramReference {
+    /// Every contig through one cache: `noodles`' own queries and unplaced records.
     pub(super) repo: fasta::Repository,
-    /// Contigs loaded since the cache was last emptied, as `(ref_id, length)`.
-    resident: Arc<Mutex<Vec<(usize, u64)>>>,
+    fasta: SharedFasta,
+    /// Contigs held, least recently entered first.
+    resident: Arc<Mutex<VecDeque<ResidentContig>>>,
+    loading: Arc<Mutex<()>>,
     pub(super) budget_bp: u64,
 }
 
@@ -38,53 +50,116 @@ impl std::fmt::Debug for CramReference {
     }
 }
 
+/// One `FASTA` reader behind every repository of a [`CramReference`].
+#[derive(Clone)]
+struct SharedFasta(Arc<Mutex<Box<dyn fasta::repository::Adapter>>>);
+
+impl fasta::repository::Adapter for SharedFasta {
+    fn get(&mut self, name: &[u8]) -> Option<std::io::Result<fasta::Record>> {
+        match self.0.lock() {
+            Ok(mut fasta) => fasta.get(name),
+            Err(_) => Some(Err(std::io::Error::other("reference reader poisoned"))),
+        }
+    }
+}
+
 impl CramReference {
     /// Opens the indexed `fasta_path` (plain or `bgzip`), plain files with a large read buffer.
     pub(super) fn open(fasta_path: &Path) -> Result<Self, IoError> {
         let gz = fasta_path
             .extension()
             .is_some_and(|e| e == "gz" || e == "bgz");
-        let repo = if gz {
+        let adapter: Box<dyn fasta::repository::Adapter> = if gz {
             let fa = fasta::io::indexed_reader::Builder::default().build_from_path(fasta_path)?;
-            fasta::Repository::new(fasta::repository::adapters::IndexedReader::new(fa))
+            Box::new(fasta::repository::adapters::IndexedReader::new(fa))
         } else {
             let mut fai = fasta_path.as_os_str().to_owned();
             fai.push(".fai");
-            fasta::Repository::new(ContigReader {
+            Box::new(ContigReader {
                 file: File::open(fasta_path)?,
                 index: fasta::fai::fs::read(fai)?,
             })
         };
+        let fasta = SharedFasta(Arc::new(Mutex::new(adapter)));
         Ok(Self {
-            repo,
+            repo: fasta::Repository::new(fasta.clone()),
+            fasta,
             resident: Arc::default(),
+            loading: Arc::default(),
             budget_bp: REFERENCE_BUDGET_BP,
         })
     }
 
-    /// Notes that `ref_id` (`len` bp) is about to be decoded against, first emptying the cache
-    /// when it would exceed the budget. A reader still decoding an evicted contig holds its own
-    /// handle to it, so eviction never changes records, only what a later load costs.
-    pub(super) fn enter(&self, ref_id: usize, len: u64) {
-        let Ok(mut resident) = self.resident.lock() else {
-            return;
-        };
-        if resident.iter().any(|&(id, _)| id == ref_id) {
-            return;
+    /// Loads contig `name` into `repo` unless it is there, one load at a time: `noodles` copies a
+    /// contig as it caches it, so concurrent loads would each hold two copies at once. A load
+    /// error recurs when the decode asks for it.
+    pub(super) fn load(&self, repo: &fasta::Repository, name: &[u8]) {
+        if repo.is_empty()
+            && let Ok(_one) = self.loading.lock()
+        {
+            let _ = repo.get(name);
         }
-        let held: u64 = resident.iter().map(|&(_, l)| l).sum();
-        if !resident.is_empty() && held.saturating_add(len) > self.budget_bp {
-            self.repo.clear();
-            resident.clear();
-        }
-        resident.push((ref_id, len));
     }
 
+    /// The repository to decode contig `ref_id` (`len` bp) against, held while decoding.
+    /// Entering a new contig first drops idle ones, least recently entered first, while the
+    /// held bases would exceed the budget. Which contigs are resident never changes records,
+    /// only what a later load costs.
+    pub(super) fn enter(&self, ref_id: usize, len: u64) -> Arc<fasta::Repository> {
+        let Ok(mut resident) = self.resident.lock() else {
+            return Arc::new(fasta::Repository::new(self.fasta.clone()));
+        };
+        // A new contig waits while the contigs in use would exceed their budget with it.
+        while !resident.iter().any(|c| c.0 == ref_id) {
+            let busy = resident.iter().filter(|c| Arc::strong_count(&c.2) > 1);
+            let in_use: u64 = busy.map(|c| c.1).sum();
+            if in_use == 0 || in_use.saturating_add(len) <= IN_USE_BUDGET_BP {
+                break;
+            }
+            drop(resident);
+            std::thread::sleep(std::time::Duration::from_millis(2));
+            let Ok(again) = self.resident.lock() else {
+                return Arc::new(fasta::Repository::new(self.fasta.clone()));
+            };
+            resident = again;
+        }
+        if let Some(i) = resident.iter().position(|c| c.0 == ref_id)
+            && let Some(c) = resident.remove(i)
+        {
+            let repo = Arc::clone(&c.2);
+            resident.push_back(c);
+            return repo;
+        }
+        let mut held = resident
+            .iter()
+            .map(|c| c.1)
+            .sum::<u64>()
+            .saturating_add(len);
+        resident.retain(|c| {
+            let evict = held > self.budget_bp && Arc::strong_count(&c.2) == 1;
+            held -= if evict { c.1 } else { 0 };
+            !evict
+        });
+        let repo = Arc::new(fasta::Repository::new(self.fasta.clone()));
+        resident.push_back((ref_id, len, Arc::clone(&repo)));
+        repo
+    }
+
+    /// Drops every idle contig.
     pub(super) fn clear(&self) {
         self.repo.clear();
         if let Ok(mut resident) = self.resident.lock() {
-            resident.clear();
+            resident.retain(|c| Arc::strong_count(&c.2) > 1);
         }
+    }
+
+    /// The contigs held, least recently entered first.
+    #[cfg(test)]
+    pub(super) fn resident_ids(&self) -> Vec<usize> {
+        self.resident
+            .lock()
+            .map(|r| r.iter().map(|c| c.0).collect())
+            .unwrap_or_default()
     }
 }
 
@@ -470,6 +545,33 @@ mod tests {
             let rec = noodles.query(&noodles_core::Region::new("x", ..))?;
             assert_eq!(rec.sequence().as_ref(), &seq[..], "{bases} {eol:?} {len}");
         }
+        Ok(())
+    }
+
+    #[test]
+    fn entering_a_contig_drops_only_idle_ones_least_recent_first() -> TestResult {
+        let dir = std::env::temp_dir().join(format!("tralala_refcache_{}", std::process::id()));
+        std::fs::create_dir_all(&dir)?;
+        let fa = dir.join("r.fa");
+        std::fs::write(&fa, ">a\nACGT\n")?;
+        std::fs::write(dir.join("r.fa.fai"), "a\t4\t3\t4\t5\n")?;
+        let mut reference = CramReference::open(&fa)?;
+        reference.budget_bp = 250;
+        let held = reference.enter(0, 100);
+        drop(reference.enter(1, 100));
+        assert!(
+            Arc::ptr_eq(&held, &reference.enter(0, 100)),
+            "a resident contig is reused"
+        );
+        // 0 is in use, 1 idle: 300 bp held, so entering 2 drops 1 only.
+        drop(reference.enter(2, 100));
+        assert_eq!(reference.resident_ids(), [0, 2]);
+        drop(held);
+        drop(reference.enter(3, 100));
+        assert_eq!(reference.resident_ids(), [2, 3]);
+        reference.clear();
+        assert_eq!(reference.resident_ids(), Vec::<usize>::new());
+        let _ = std::fs::remove_dir_all(&dir);
         Ok(())
     }
 
