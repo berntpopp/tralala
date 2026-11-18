@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use tralala_core::catalog::LocusSpec;
-use tralala_core::genotype::{LocusRefContext, RawReadRecord};
+use tralala_core::genotype::{LocusRefContext, RawReadRecord, ReadBag};
 use tralala_core::seq::for_each_canonical_kmer;
 
 use crate::bam::BamRecord;
@@ -108,7 +108,7 @@ fn to_off_target_raw(rec: &BamRecord) -> RawReadRecord {
 pub(crate) fn recruit_off_target_reads(
     reader: &mut impl IndexedAlignments,
     (loci, ref_contexts): (&[LocusSpec], &[LocusRefContext]),
-    locus_reads: &mut [Vec<RawReadRecord>],
+    locus_reads: &mut [ReadBag],
     tracts: &[SinkTract],
 ) -> Result<(), IoError> {
     let mut intervals: BTreeMap<usize, Vec<(u64, u64)>> = BTreeMap::new();
@@ -146,6 +146,7 @@ pub(crate) fn recruit_off_target_reads(
                 let names = seen[idx].get_or_insert_with(|| {
                     let primary = |r: &&RawReadRecord| !r.is_secondary() && !r.is_supplementary();
                     locus_reads[idx]
+                        .heads()
                         .iter()
                         .filter(primary)
                         .map(|r| r.qname.clone())

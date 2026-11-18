@@ -135,6 +135,7 @@ fn single_end_pure_motif_reads_go_to_global_pool_not_every_locus() -> TestResult
     let ds = harvest_fastq_loci(&fq_path, None, &fasta, &specs, TechMode::ShortRead)?;
     let names = |i: usize| -> Vec<String> {
         ds.locus_reads[i]
+            .to_records()
             .iter()
             .map(|r| String::from_utf8_lossy(&r.qname).into_owned())
             .collect()

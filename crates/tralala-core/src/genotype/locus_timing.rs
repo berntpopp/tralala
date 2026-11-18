@@ -6,7 +6,7 @@ use std::fmt::Write as _;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use super::LocusHarvestInput;
+use super::{LocusHarvestInput, LocusSource};
 
 /// Loci listed on the `slowest_loci` line.
 const TOP: usize = 10;
@@ -37,7 +37,7 @@ impl LocusClock {
     }
 
     /// Emits `slowest_loci loci=N (id:ms:templates) id:ms:templates ...`, slowest first.
-    pub(super) fn report(&self, inputs: &[LocusHarvestInput<'_>]) {
+    pub(super) fn report<S: LocusSource>(&self, inputs: &[S]) {
         if self.0.is_empty() {
             return;
         }
@@ -59,12 +59,15 @@ fn templates(inp: &LocusHarvestInput<'_>) -> usize {
 }
 
 /// Sorted by microseconds (descending), ties by locus id, so equal times list deterministically.
-fn slowest_line(inputs: &[LocusHarvestInput<'_>], us: &[u64]) -> String {
-    let mut rows: Vec<(u64, &LocusHarvestInput<'_>)> = us.iter().copied().zip(inputs).collect();
-    rows.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.locus.id.cmp(&b.1.locus.id)));
+fn slowest_line<S: LocusSource>(inputs: &[S], us: &[u64]) -> String {
+    let mut rows: Vec<(u64, &S)> = us.iter().copied().zip(inputs).collect();
+    rows.sort_by(|a, b| {
+        b.0.cmp(&a.0)
+            .then_with(|| a.1.locus().id.cmp(&b.1.locus().id))
+    });
     let mut line = format!("slowest_loci loci={} (id:ms:templates)", inputs.len());
     for (t, inp) in rows.into_iter().take(TOP) {
-        let (id, n) = (&inp.locus.id, templates(inp));
+        let (id, n) = (&inp.locus().id, inp.with_input(|i| templates(&i)));
         let ms = Duration::from_micros(t).as_secs_f64() * 1e3;
         let _ = write!(line, " {id}:{ms:.3}:{n}");
     }

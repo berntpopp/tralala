@@ -20,7 +20,9 @@ use rayon::prelude::*;
 use rustc_hash::FxHashSet;
 use tralala_core::catalog::{Karyotype, LocusSpec, SexInferenceParams};
 use tralala_core::genotype::sink_gate::SinkGateParams;
-use tralala_core::genotype::{GlobalIrrPool, LocusRefContext, RawReadRecord, TechMode};
+use tralala_core::genotype::{
+    GlobalIrrPool, HeldRead, LocusRefContext, RawReadRecord, ReadBag, TechMode,
+};
 
 use crate::bam::{BamHeader, BamIndexedReader, BamRecord, BamStreamReader};
 use crate::bgzf::VirtualOffset;
@@ -63,7 +65,7 @@ pub struct HarvestedDataset {
     /// Clamped per-locus reference flank windows and unpatched `VCF` `REF` alleles.
     pub ref_contexts: Vec<LocusRefContext>,
     /// Per-locus harvested `RawReadRecord` bags (including paralogs and rescued mates).
-    pub locus_reads: Vec<Vec<RawReadRecord>>,
+    pub locus_reads: Vec<ReadBag>,
     /// Sample-wide off-target sink and unplaced `*` `PairedIrr` pool (`Opus C5`).
     pub global_irr_pool: GlobalIrrPool,
     /// Whether the reference sink tracts were fetched: only indexed short-read harvests do.
@@ -172,14 +174,14 @@ fn overlaps_any_span(rec: &BamRecord, spans: &[TargetSpan]) -> bool {
         .any(|sp| sp.end > rec_beg)
 }
 
-/// Pushes `raw` (`rec` converted) to every overlapping span's locus that has not seen `rec`
-/// yet, each with its own `CpG` mean; the last one takes `raw` itself.
+/// Pushes `held` (`rec` converted) to every overlapping span's locus that has not seen `rec`
+/// yet, each with its own `CpG` mean; the last one takes `held` itself.
 fn assign_record_to_overlapping_spans(
-    (rec, raw): (&BamRecord, RawReadRecord),
+    (rec, held): (&BamRecord, HeldRead),
     spans: &[TargetSpan],
     loci: &[LocusSpec],
     seen_per_locus: &mut [FxHashSet<VirtualOffset>],
-    locus_reads: &mut [Vec<RawReadRecord>],
+    locus_reads: &mut [ReadBag],
 ) {
     let Ok(rec_beg) = u64::try_from(rec.pos0) else {
         return;
@@ -193,15 +195,22 @@ fn assign_record_to_overlapping_spans(
     let Some((last, rest)) = hits.split_last() else {
         return;
     };
-    let cpg =
-        |sp: &TargetSpan| resolve_locus_cpg_meth(rec, &raw, &loci[sp.locus_idx], sp.is_paralog);
+    // Only a methylation-tagged read projects its per-locus CpG window: flag, start, CIGAR and
+    // the query length (the projection clamps to `seq.len()`).
+    let raw = rec.mean_cpg_methylation.map(|_| RawReadRecord {
+        flag: rec.flag,
+        pos0: i64::from(rec.pos0),
+        seq: rec.seq.clone(),
+        cigar_ops: rec.cigar.iter().map(|op| op.raw()).collect(),
+        ..RawReadRecord::default()
+    });
+    let cpg = |sp: &TargetSpan| {
+        resolve_locus_cpg_meth(rec, raw.as_ref()?, &loci[sp.locus_idx], sp.is_paralog)
+    };
     for sp in rest {
-        let mut loc_raw = raw.clone();
-        loc_raw.cpg_meth = cpg(sp);
-        locus_reads[sp.locus_idx].push(loc_raw);
+        locus_reads[sp.locus_idx].push_held(held.clone().with_cpg_meth(cpg(sp)));
     }
-    let cpg_meth = cpg(last);
-    locus_reads[last.locus_idx].push(RawReadRecord { cpg_meth, ..raw });
+    locus_reads[last.locus_idx].push_held(held.with_cpg_meth(cpg(last)));
 }
 
 struct PreparedCatalog {
@@ -343,7 +352,7 @@ fn harvest_locus_spans<R: IndexedAlignments + Send>(
     loci: &[LocusSpec],
     effective_tech: TechMode,
     window_bp: u64,
-) -> Result<Vec<Vec<RawReadRecord>>, IoError> {
+) -> Result<Vec<ReadBag>, IoError> {
     let spans_by_ref = build_contig_target_spans(readers.0.header(), loci, effective_tech);
     io_stats::set_source(IoSource::Locus);
     io_stats::add_intervals(IoSource::Locus, spans_by_ref.values().map(Vec::len).sum());
@@ -355,7 +364,7 @@ fn harvest_locus_spans<R: IndexedAlignments + Send>(
         )
     });
     let jobs = contig_runs(merged, window_bp);
-    let mut locus_reads = vec![Vec::new(); loci.len()];
+    let mut locus_reads = vec![ReadBag::default(); loci.len()];
     let mut seen_per_locus: Vec<FxHashSet<VirtualOffset>> = vec![FxHashSet::default(); loci.len()];
     fetch_jobs_in_order(
         readers,
@@ -365,20 +374,20 @@ fn harvest_locus_spans<R: IndexedAlignments + Send>(
             let Some(spans) = spans_by_ref.get(&ref_id) else {
                 return;
             };
-            // Converting is the costly part: done in parallel, assigned in record order.
-            let raws: Vec<Option<RawReadRecord>> = records
+            // Converting (and packing) is the costly part: done in parallel, assigned in order.
+            let held: Vec<Option<HeldRead>> = records
                 .par_iter()
                 .map(|rec| {
                     let wanted = rec.duplex_code() != Some(-1)
                         && usize::try_from(rec.ref_id) == Ok(ref_id)
                         && overlaps_any_span(rec, spans);
-                    wanted.then(|| bam_record_to_raw(rec))
+                    wanted.then(|| HeldRead::new(bam_record_to_raw(rec)))
                 })
                 .collect();
-            for (rec, raw) in records.iter().zip(raws) {
-                if let Some(raw) = raw {
+            for (rec, held) in records.iter().zip(held) {
+                if let Some(held) = held {
                     let (seen, reads) = (&mut seen_per_locus, &mut locus_reads);
-                    assign_record_to_overlapping_spans((rec, raw), spans, loci, seen, reads);
+                    assign_record_to_overlapping_spans((rec, held), spans, loci, seen, reads);
                 }
             }
         },
