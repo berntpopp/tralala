@@ -1058,3 +1058,7 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
   - Net exact at 300× over DRPLA, FRAXE and C9: 56 → 53. Non-gating.
   - Falsified (ws-7t, code reading): "distant pairs with pure far mates are dropped". The test already keeps any pair with a mate at ≥ 0.85 purity. 5a11a3d moved the same test before the stride, so the change is more surviving templates and a thin ratio closer to 1.
 - CAG sink catalogue (f326a8a, AGC=160; DRPLA mates in sinks 57 → 115/116) is calling as R97 (2adb540). hg19 sinks were regenerated from the cluster FASTA (bfdb5bb): non-AGC rows unchanged.
+- Merged ws-5s2-cand (CAG sinks, AGC=160, + hg19 bfdb5bb) as 2e71dcf; check.sh full passes.
+  - R97 vs R96: 0 PASS flips in v4 tune/heldout, deepedge, deep_ho, mbranch, compound, htccg, gcrun, rlen and mos_tune.
+  - Gate 5 PASS. Heldout expanded within-10 % 199 → 203/388. mosfrac identical; long identity identical (L97).
+  - The real-data cost check runs with the codec build.
