@@ -1106,3 +1106,6 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
 - Formal gcab A/B (sim #136 gcheal.py, 169 reads healed; HTT a true control), R99:
   - HTT: 0 changes in 8 rows.
   - GCN loci: wrong PASS 2 → 0, right PASS +1 (TBX1 15/15), 0 right lost, exact +2 (PRTS_ARX 12/20, SOX3 15/16). This confirms the prototype result.
+- ws-5u merged (216ffad): own rANS 4x8 decoder; own block decode now applies to CRAM ≥ 3.0 (100 % of local 3.0 slices).
+  - CHM same node, warm round: 471 → 438 s wall, 1355 → 1257 s user (−7 %); calls identical. EH: 378 s.
+  - New finding: CPU/wall = 2.9 of 8 cores (EH 6.4). The sink sweep (387 s wall, 1086 CPU-s) scales poorly, so parallelism, not decode, is the remaining lever.
