@@ -5,11 +5,15 @@ use std::path::{Path, PathBuf};
 
 use tralala_core::catalog::{LocusSpec, parse_trgt_catalog};
 use tralala_core::genotype::TechMode;
+use tralala_core::genotype::sink_gate::PureIrrParams;
 use tralala_core::rng::RngStream;
 use tralala_core::seq::canonical_motif;
 use tralala_io::IoError;
 use tralala_io::fasta::IndexedFasta;
 use tralala_io::harvest::harvest_fastq_loci;
+
+/// Short-read `FASTQ` harvest with the default pure-`IRR` tests.
+const SHORT_READ: (TechMode, PureIrrParams) = (TechMode::ShortRead, PureIrrParams::DEFAULT);
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -89,7 +93,7 @@ fn paired_repeat_mate_enters_locus_only_via_other_mates_flank() -> TestResult {
     std::fs::write(&fq1, r1)?;
     std::fs::write(&fq2, r2)?;
 
-    let ds = harvest_fastq_loci(&fq1, Some(&fq2), &fasta, &specs, TechMode::ShortRead)?;
+    let ds = harvest_fastq_loci(&fq1, Some(&fq2), &fasta, &specs, SHORT_READ)?;
     assert_eq!(ds.locus_reads[0].len(), 2);
     assert_eq!(ds.locus_reads[1].len(), 0);
     assert_eq!(
@@ -132,7 +136,7 @@ fn single_end_pure_motif_reads_go_to_global_pool_not_every_locus() -> TestResult
     let fq_path = dir.join("se.fq");
     std::fs::write(&fq_path, fq)?;
 
-    let ds = harvest_fastq_loci(&fq_path, None, &fasta, &specs, TechMode::ShortRead)?;
+    let ds = harvest_fastq_loci(&fq_path, None, &fasta, &specs, SHORT_READ)?;
     let names = |i: usize| -> Vec<String> {
         ds.locus_reads[i]
             .to_records()
