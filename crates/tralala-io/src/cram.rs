@@ -25,7 +25,7 @@ use crate::bgzf::VirtualOffset;
 use tralala_core::num::u64_to_f64;
 
 #[path = "cram_io.rs"]
-mod cram_io;
+pub(crate) mod cram_io;
 use cram_io::{
     ContainerCache, CramReference, Decoded, DecodedContainer, SeekBuf, container_offsets,
 };
@@ -210,15 +210,20 @@ impl CramIndexedReader {
     fn decode_next_container(&mut self) -> Result<Option<DecodedContainer>, IoError> {
         let mut container = cram::io::reader::Container::default();
         let mut out = DecodedContainer::default();
-        if self.inner.read_container(&mut container)? == 0 {
+        self.inner.get_mut().start_capture();
+        let len = self.inner.read_container(&mut container)?;
+        let raw = self.inner.get_mut().take_capture();
+        if len == 0 {
             return Ok(None);
         }
+        let body = raw.get(raw.len().saturating_sub(len)..).unwrap_or_default();
+        let landmarks = container.header().landmarks();
         let compression_header = container.compression_header()?;
         let header = &self.sam_header;
         let mut bam = noodles_bam::io::Writer::from(Vec::new());
-        for slice in container.slices() {
+        for (i, slice) in container.slices().enumerate() {
             let slice = slice?;
-            let (core, external) = slice.decode_blocks()?;
+            let (core, external) = slice_blocks(|| slice.decode_blocks(), body, landmarks, i)?;
             let repo = self.shared.reference.repo.clone();
             for rec in slice.records(repo, header, &compression_header, &core, &external)? {
                 let body = bam.get_ref().len() + 4;
@@ -265,6 +270,22 @@ impl CramIndexedReader {
         }
         crate::io_stats::add_records(None, usize::try_from(n).unwrap_or(usize::MAX));
         Ok(n)
+    }
+}
+
+/// Slice `i`'s decoded blocks: our decoders on its raw bytes in the container `body`, or
+/// `noodles`' own decode for a slice with another codec.
+fn slice_blocks<'c>(
+    fallback: impl FnOnce() -> std::io::Result<crate::cram_blocks::SliceBlocks<'c>>,
+    body: &'c [u8],
+    landmarks: &[usize],
+    i: usize,
+) -> std::io::Result<crate::cram_blocks::SliceBlocks<'c>> {
+    let start = landmarks.get(i).copied().unwrap_or(body.len());
+    let end = landmarks.get(i + 1).copied().unwrap_or(body.len());
+    match body.get(start..end).map(crate::cram_blocks::decode_slice) {
+        Some(Ok(Some(blocks))) => Ok(blocks),
+        _ => fallback(),
     }
 }
 
