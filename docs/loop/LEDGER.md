@@ -1099,3 +1099,7 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
   - Own decoders and capture run only for CRAM ≥ 3.1; 40bd731 had cost CHM 3.0 +9 % wall in capture overhead.
   - CHM same node: sink-sweep rchar 41.7 → 17.3 GB, wall 519 → 507 s (EH 377 s); calls identical to 298a04c.
   - Decode CPU now dominates. ws-5u is writing an own rANS 4x8 decoder so 3.0 slices can use our path.
+- gcab A/B (sim #129 prototype: GCN-tract crossing reads with ≥ 10 haplotype edits redrawn at HG002-like damage; 32 sweeps, same truth), R99 71bc726:
+  - Both GC-rich ±1 wrong PASS calls turn right in B: PRTS_ARX 12/20 (A 12/19 PASS GQ22 → B 12/20 PASS GQ27) and SOX3 15/16 (A 15/15 GQ18 → B 15/16 GQ99).
+  - TBX1 15/15 goes from LowGQ GQ8 to PASS GQ32. ZIC2, PRTS_ARX and SOX3 exact +1 each. Wrong PASS 2 → 0, right PASS +3, 0 lost. HTT excluded (partly healed).
+  - So the GCN ±1 wrong-PASS tail on v4 is a simulator damage artefact (#129, about 3–5× real), not a caller defect. No caller change.
