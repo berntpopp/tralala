@@ -313,7 +313,13 @@ pub fn harvest_bam_loci(
     if bam_path == Path::new("-") {
         let stdin = std::io::stdin();
         let stream = BamStreamReader::new(stdin.lock())?;
-        return stream_rescue::harvest_bam_stream(stream, "stdin", fasta, raw_loci, tech_hint);
+        return stream_rescue::harvest_bam_stream(
+            stream,
+            "stdin",
+            fasta,
+            raw_loci,
+            (tech_hint, gate.pure_irr),
+        );
     }
     match BamIndexedReader::open(bam_path) {
         Ok(reader) => {
@@ -339,7 +345,13 @@ pub fn harvest_bam_loci(
         Err(IoError::InvalidIndex(_)) => {
             let stream = BamStreamReader::open(bam_path)?;
             let fallback = fallback_stem_name(bam_path);
-            stream_rescue::harvest_bam_stream(stream, &fallback, fasta, raw_loci, tech_hint)
+            stream_rescue::harvest_bam_stream(
+                stream,
+                &fallback,
+                fasta,
+                raw_loci,
+                (tech_hint, gate.pure_irr),
+            )
         }
         Err(other) => Err(other),
     }
