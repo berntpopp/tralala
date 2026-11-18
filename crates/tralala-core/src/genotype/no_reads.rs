@@ -4,11 +4,13 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::genotype::calibrate::SampleProfile;
 use crate::genotype::fragment::ClassifiedFragments;
 use crate::genotype::types::CalledAllele;
+use crate::num::usize_to_f64;
 
 /// The `"no_reads"` sub-section of `"sink_gate"`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct NoReadsParams {
     /// No-call a locus short of own reads (`true`); `false` genotypes it from pooled pairs.
@@ -22,6 +24,21 @@ pub struct NoReadsParams {
     /// (`20`; `0` counts every anchor): a pure read mismapped onto a `GC`-repeat-like flank is
     /// not the locus's.
     pub min_unique_anchor_bp: usize,
+    /// An enclosing read shorter than the reference tract whose repeat-like flank piece slid into
+    /// the tract (`slid_anchor_min_mismatch`) only bounds from below (`true`): a far flank placed
+    /// inside the tract next to a repeat-like flank made 0-unit reads (ws-7p, `AGAT` 52,56 → 0,56).
+    pub contraction_needs_unique_anchor: bool,
+    /// Of a read flank piece's `min_unique_anchor_bp` junction bases, how many must differ from
+    /// the reference flank for that piece to have slid into the tract (`6`).
+    pub slid_anchor_min_mismatch: usize,
+    /// Fraction of the reference tract below which a read's tract is tested for that (`0.5`): a
+    /// slid anchor drops most of the tract; a one-unit contraction is a real allele's.
+    pub slid_anchor_max_tract_frac: f64,
+    /// Expected enclosing reads (`4.0`; `0` disables) above which an enclosable allele with none
+    /// is dropped for the other allele: every enclosing read contradicts it (ws-7p).
+    pub unenclosed_allele_min_expected: f64,
+    /// Flank bases each side an enclosing read needs, for that expectation (`10`).
+    pub enclosing_anchor_bp: usize,
 }
 
 impl NoReadsParams {
@@ -30,6 +47,11 @@ impl NoReadsParams {
         no_call: true,
         min_own_reads: 2,
         min_unique_anchor_bp: 20,
+        contraction_needs_unique_anchor: true,
+        slid_anchor_min_mismatch: 6,
+        slid_anchor_max_tract_frac: 0.5,
+        unenclosed_allele_min_expected: 4.0,
+        enclosing_anchor_bp: 10,
     };
 }
 
@@ -39,17 +61,62 @@ impl Default for NoReadsParams {
     }
 }
 
-/// The alleles and (`GQ`, ridge) to report: none (a no-call) when the locus is short of own reads.
-pub(crate) fn gate(
+/// [`NoReadsParams::unenclosed_allele_min_expected`]: with two alleles, one that `enc` (the
+/// enclosing reads' unit counts) never shows within one unit, though its haplotype's share of
+/// the reads enclosing the other one (scaled by how many read starts enclose each, `read_len`)
+/// expects that many, becomes a copy of the other. Pooled pairs or a slid partial built it
+/// (`SPD1` 15/15 called 15/16 `GQ` 99 against 22 enclosing reads at 15).
+pub(crate) fn drop_unenclosed(
     p: NoReadsParams,
-    frags: &ClassifiedFragments,
-    called: (Vec<CalledAllele>, (u32, bool)),
-) -> (Vec<CalledAllele>, (u32, bool)) {
-    if p.no_call && frags.own_count() < p.min_own_reads {
-        (Vec::new(), (0, false))
-    } else {
-        called
+    enc: &[u32],
+    read_len: f64,
+    alleles: &mut [CalledAllele],
+) {
+    // Reads within a unit of `a` and nearer it than the other allele `o` (stutter goes to the nearer).
+    let seen = |a: &CalledAllele, o: &CalledAllele| {
+        let near = |u: u32| u.abs_diff(a.repcn) <= 1 && u.abs_diff(a.repcn) < u.abs_diff(o.repcn);
+        enc.iter().filter(|&&u| near(u)).count()
+    };
+    let starts = |a: &CalledAllele| {
+        let need = f64::from(a.allele_bp) + 2.0 * usize_to_f64(p.enclosing_anchor_bp);
+        (read_len - need).max(0.0)
+    };
+    if p.unenclosed_allele_min_expected <= 0.0 || alleles.len() != 2 {
+        return;
     }
+    for (bad, good) in [(0, 1), (1, 0)] {
+        let (b, g) = (&alleles[bad], &alleles[good]);
+        let (seen_b, seen_g) = (seen(b, g), seen(g, b));
+        let expected = usize_to_f64(seen_g) * starts(b) / starts(g).max(1.0);
+        if b.repcn != g.repcn
+            && seen_b == 0
+            && seen_g > 0
+            && expected >= p.unenclosed_allele_min_expected
+        {
+            alleles[bad] = alleles[good].clone();
+            return;
+        }
+    }
+}
+
+/// The alleles and (`GQ`, ridge) to report: none (a no-call) when the locus is short of own reads.
+/// Otherwise the alleles after [`drop_unenclosed`] (`prof`: its knobs and mean read length).
+pub(crate) fn gate(
+    prof: &SampleProfile,
+    frags: &ClassifiedFragments,
+    (mut alleles, qual): (Vec<CalledAllele>, (u32, bool)),
+) -> (Vec<CalledAllele>, (u32, bool)) {
+    let (p, read_len) = (prof.short_model.sink_gate.no_reads, prof.mean_read_len);
+    if p.no_call && frags.own_count() < p.min_own_reads {
+        return (Vec::new(), (0, false));
+    }
+    let enc: Vec<u32> = frags
+        .enclosing
+        .iter()
+        .map(|e| e.best_decomp.repcn)
+        .collect();
+    drop_unenclosed(p, &enc, read_len, &mut alleles);
+    (alleles, qual)
 }
 
 #[cfg(test)]
@@ -263,12 +330,57 @@ mod tests {
     }
 
     #[test]
-    fn no_call_off_genotypes_from_pooled_pairs() {
+    fn no_call_off_genotypes_from_pooled_pairs() -> Result<(), String> {
         let p = super::NoReadsParams {
             no_call: false,
             ..super::NoReadsParams::DEFAULT
         };
         let frags = crate::genotype::fragment::ClassifiedFragments::default();
-        assert_eq!(super::gate(p, &frags, (Vec::new(), (7, true))).1, (7, true));
+        let locus = parse_trgt_catalog("chr1\t100\t130\tID=T;MOTIFS=CGG;STRUC=(CGG)n\n")
+            .map_err(|e| e.to_string())?
+            .remove(0);
+        let win = [b"A".repeat(100), b"CGG".repeat(10), b"T".repeat(100)].concat();
+        let ref_ctx = LocusRefContext::from_window(&locus, 0, &win).map_err(|e| e.to_string())?;
+        let cfg = GenotypeConfig::default();
+        let mut prof = SampleProfile::calibrate(&[], &locus, &ref_ctx, 2, &cfg);
+        prof.short_model.sink_gate.no_reads = p;
+        assert_eq!(
+            super::gate(&prof, &frags, (Vec::new(), (7, true))).1,
+            (7, true)
+        );
+        Ok(())
+    }
+
+    /// `SPD1_HOXD13` (sim ml4): 22 enclosing reads at 15 units, called 15/16; `TATC` 20,20 called
+    /// 20,72 with 15 at 5 units. A 132 bp allele no 151 bp read encloses stays.
+    #[test]
+    fn an_allele_every_enclosing_read_contradicts_is_dropped() {
+        let al = |repcn: u32, allele_bp: u32| crate::genotype::types::CalledAllele {
+            repcn,
+            ci_lo: repcn,
+            ci_hi: repcn,
+            allele_bp,
+            motif_counts: vec![repcn],
+            branch_id: "default".to_owned(),
+            alt_seq: None,
+            class_resolved: true,
+            purity: Some(1.0),
+            somatic_sd: None,
+            cpg_meth: None,
+            spread: None,
+        };
+        let p = super::NoReadsParams::DEFAULT;
+        let mut a = vec![al(15, 45), al(16, 48)];
+        super::drop_unenclosed(p, &[15; 22], 151.0, &mut a);
+        assert_eq!((a[0].repcn, a[1].repcn), (15, 15));
+        let mut a = vec![al(5, 20), al(18, 72)];
+        super::drop_unenclosed(p, &[5; 15], 151.0, &mut a);
+        assert_eq!(a[1].repcn, 5);
+        let mut a = vec![al(5, 20), al(33, 132)];
+        super::drop_unenclosed(p, &[5; 6], 151.0, &mut a);
+        assert_eq!(a[1].repcn, 33);
+        let mut a = vec![al(15, 45), al(16, 48)];
+        super::drop_unenclosed(p, &[15, 15, 16], 151.0, &mut a);
+        assert_eq!(a[1].repcn, 16);
     }
 }

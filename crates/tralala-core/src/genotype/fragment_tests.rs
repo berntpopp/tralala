@@ -110,3 +110,43 @@ fn distant_background_does_not_thin_anchored_irrs() -> Result<(), String> {
     assert!((ratio - 1.0).abs() < 1e-12, "thin ratio {ratio}");
     Ok(())
 }
+
+/// HG002/CHM `chr3:164482171` (`AGAT`)14 whose right flank (`AGGAGAGAGATATATAAG` + `AGAT`n) is
+/// repeat-like: a read ending in the tract had its right flank placed at the left junction, a
+/// 0-unit enclosing read (four of nine; called 0,56 for truth 52,56). It only bounds from below.
+#[test]
+fn repeat_like_far_flank_piece_makes_no_contraction() -> Result<(), String> {
+    let locus = parse_trgt_catalog("chr1\t3000\t3056\tID=T;MOTIFS=AGAT;STRUC=(AGAT)n\n")
+        .map_err(|e| e.to_string())?
+        .remove(0);
+    let mut rng = RngStream::new(0x7F, "WS7P_CONTRACT");
+    let mut rand = |n: usize| -> Vec<u8> {
+        (0..n)
+            .map(|_| b"ACGT"[usize::try_from(rng.below(4)).unwrap_or(0)])
+            .collect()
+    };
+    let (lf, tail) = (rand(3000), rand(3000));
+    let rf = [&b"AGGAGAGAGATATATAAG"[..], &b"AGAT".repeat(13), &tail[..]].concat();
+    let window = [&lf[..], &b"AGAT".repeat(14), &rf[..]].concat();
+    let ref_ctx = LocusRefContext::from_window(&locus, 0, &window).map_err(|e| e.to_string())?;
+    let prof = SampleProfile::calibrate(&[], &locus, &ref_ctx, 2, &GenotypeConfig::default());
+    let mut reads = Vec::new();
+    for i in 0..6_usize {
+        let (q, h) = (format!("t{i}"), 2_910 - i * 3);
+        let p = i64::try_from(h).unwrap_or(0);
+        reads.push(rec(&q, &window[h..h + 151], (p, 0x63, 60, 0)));
+        reads.push(rec(&q, &window[h + 300..h + 451], (p + 300, 0x93, 60, 0)));
+    }
+    for i in 0..4_usize {
+        let (q, h) = (format!("e{i}"), 2_960 + i * 2);
+        let p = i64::try_from(h).unwrap_or(0);
+        reads.push(rec(&q, &window[h..h + 151], (p, 0x63, 60, 0)));
+        reads.push(rec(&q, &window[h + 300..h + 451], (p + 300, 0x93, 60, 0)));
+    }
+    let mut scratch = DecompScratch::default();
+    let (f, _) = reconcile_and_classify_short_capped(&reads, &locus, &ref_ctx, &prof, &mut scratch);
+    let units: Vec<u32> = f.enclosing.iter().map(|e| e.best_decomp.repcn).collect();
+    assert!(units.iter().all(|&u| u >= 13), "{units:?}");
+    assert!(units.len() >= 2, "true enclosing reads kept: {units:?}");
+    Ok(())
+}
