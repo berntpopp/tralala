@@ -100,6 +100,24 @@ pub fn class_hits(seq: &[u8], class: &[u8]) -> usize {
         .unwrap_or(0)
 }
 
+/// Family label -> the canonical member motifs (`AGC`, `CCG`) of its units.
+pub type Families = BTreeMap<Vec<u8>, BTreeSet<Vec<u8>>>;
+
+/// Every family of `loci` ([`crate::catalog::LocusSpec::degenerate_families`]), merged by label:
+/// one table for the pool labels and the locus weights alike.
+pub fn catalogue_families<'a>(
+    loci: impl IntoIterator<Item = &'a crate::catalog::LocusSpec>,
+) -> Families {
+    let mut out = Families::new();
+    for (label, members) in loci
+        .into_iter()
+        .flat_map(crate::catalog::LocusSpec::degenerate_families)
+    {
+        out.entry(label).or_default().extend(members);
+    }
+    out
+}
+
 /// Gives each family label of `families` (label -> member motifs) its members' summed weight,
 /// so a family locus claims the family's codon-mix pool pairs in proportion to its own `IRR`s.
 pub fn add_family_weights(

@@ -5,6 +5,7 @@ use std::path::Path;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use tralala_core::catalog::LocusSpec;
+use tralala_core::genotype::sink_gate::PureIrrParams;
 use tralala_core::genotype::{GlobalIrrPool, LocusRefContext, RawReadRecord, ReadBag};
 use tralala_core::seq::{for_each_canonical_kmer, revcomp_bytes};
 
@@ -498,9 +499,13 @@ pub fn harvest_fastq_files(
     fastq2: Option<&Path>,
     loci: &[LocusSpec],
     ref_contexts: &[LocusRefContext],
+    pure_irr: PureIrrParams,
 ) -> Result<(Vec<ReadBag>, GlobalIrrPool), IoError> {
     let index = build_global_fastq_index(loci, ref_contexts)?;
-    let motif_table = compile_catalog_motif_table(loci);
+    let motif_table = CatalogMotifTable {
+        pure_irr,
+        ..compile_catalog_motif_table(loci)
+    };
     let mut locus_reads = vec![ReadBag::default(); loci.len()];
     let mut counts_by_motif = BTreeMap::new();
 

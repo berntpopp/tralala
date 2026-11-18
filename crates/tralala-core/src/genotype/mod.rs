@@ -25,6 +25,7 @@ mod motif_tally;
 pub mod params;
 pub mod pass_gq;
 pub mod pool_only;
+mod pool_split;
 mod posterior;
 mod read_bag;
 pub mod read_guard;
@@ -60,12 +61,13 @@ pub use unit_kmers::short_unit_tuple_kmers;
 
 use crate::automaton::DecompScratch;
 use crate::catalog::LocusSpec;
-use crate::degenerate::add_family_weights;
+use crate::degenerate::Families;
 use crate::genotype::fragment::{ClassifiedFragments, reconcile_and_classify_short_capped};
+use crate::genotype::pool_split::{add_catalogue_family_weights, partition_pool_by_weights};
 use crate::genotype::short::{AllocatedIrrEvidence, genotype_short_locus_windowed};
 use crate::genotype::types::LocusJob;
 use crate::genotype::{amplicon::genotype_amplicon_locus, long::genotype_long_locus};
-use crate::num::{f64_to_u32_clamped, u32_to_f64, usize_to_f64};
+use crate::num::{f64_to_u32_clamped, usize_to_f64};
 
 /// Bundled per-locus input view for multi-locus `GlobalIrrPool` deconvolution (`Opus C5, M3`).
 #[derive(Debug, Clone, Copy)]
@@ -215,7 +217,6 @@ fn initial_locus_motif_weights(
     for a in claims {
         *weights.entry(a.canonical_motif.clone()).or_insert(0.0) += inv_ratio;
     }
-    add_family_weights(&inp.locus.degenerate_families(), &mut weights);
     let prep = ShortPrep {
         profile,
         frags,
@@ -245,67 +246,11 @@ fn pool_with_local_pairs(pool: &GlobalIrrPool, locals: &[(LocalPairs, f64)]) -> 
     merged
 }
 
-fn partition_pool_by_weights(
-    pool: &GlobalIrrPool,
-    per_locus_weights: &[BTreeMap<Vec<u8>, f64>],
-) -> Vec<BTreeMap<Vec<u8>, u32>> {
-    let n = per_locus_weights.len();
-    let mut out = vec![BTreeMap::new(); n];
-    for (motif, &total_cnt) in &pool.counts_by_motif {
-        if total_cnt == 0 {
-            continue;
-        }
-        let sum_w: f64 = per_locus_weights
-            .iter()
-            .filter_map(|m| m.get(motif).copied())
-            .sum();
-        if sum_w <= 0.0 {
-            continue;
-        }
-        let shares: Vec<(usize, f64)> = per_locus_weights
-            .iter()
-            .enumerate()
-            .filter_map(|(i, m)| m.get(motif).filter(|&&w| w > 0.0).map(|&w| (i, w / sum_w)))
-            .collect();
-        for (i, c) in apportion_counts(total_cnt, &shares) {
-            out[i].insert(motif.clone(), c);
-        }
-    }
-    out
-}
-
-/// Largest-remainder split of `total` by `shares` (fractions summing to 1): the parts sum to
-/// `total` exactly, so a shared `IRR` is neither duplicated nor dropped by rounding.
-fn apportion_counts(total: u32, shares: &[(usize, f64)]) -> Vec<(usize, u32)> {
-    let mut parts: Vec<(usize, u32, f64)> = shares
-        .iter()
-        .map(|&(i, s)| {
-            let exact = u32_to_f64(total) * s;
-            let floor = f64_to_u32_clamped(exact.floor());
-            (i, floor, exact - u32_to_f64(floor))
-        })
-        .collect();
-    let assigned: u32 = parts.iter().map(|p| p.1).sum();
-    let mut order: Vec<usize> = (0..parts.len()).collect();
-    order.sort_by(|&a, &b| parts[b].2.total_cmp(&parts[a].2).then(a.cmp(&b)));
-    for &k in order
-        .iter()
-        .take(usize::try_from(total.saturating_sub(assigned)).unwrap_or(0))
-    {
-        parts[k].1 += 1;
-    }
-    parts
-        .into_iter()
-        .filter(|p| p.1 > 0)
-        .map(|(i, c, _)| (i, c))
-        .collect()
-}
-
 /// Pass-2 weight from the locus call under `alloc`; reuses the pass-1 `prep` (#42) when given.
 fn refine_shared_locus_weight(
     inp: LocusHarvestInput<'_>,
     cfg: &GenotypeConfig,
-    (alloc, eta): (&BTreeMap<Vec<u8>, u32>, f64),
+    (alloc, eta, fams): (&BTreeMap<Vec<u8>, u32>, f64, &Families),
     mut wmap: BTreeMap<Vec<u8>, f64>,
     prep: Option<&ShortPrep>,
 ) -> BTreeMap<Vec<u8>, f64> {
@@ -333,8 +278,7 @@ fn refine_shared_locus_weight(
         .sum();
     let updated = (prof.gc_ratio * prof.rho * prof.dup_scale * eta * excess_sum).max(0.25);
     // #40: keep the locus's anchored-IRR motif proportions; only the total load is refined.
-    // A family label repeats its members' weight (`add_family_weights`): count it once.
-    let fams = inp.locus.degenerate_families();
+    // A family label repeats its members' weight (`add_catalogue_family_weights`): count it once.
     let anchored: f64 = wmap
         .iter()
         .filter(|(m, _)| !fams.contains_key(*m))
@@ -367,7 +311,7 @@ fn refine_shared_weights<S: LocusSource>(
     cfg: &GenotypeConfig,
     (allocs, last, eta): (&Allocs, Option<&Allocs>, f64),
     weights: &[BTreeMap<Vec<u8>, f64>],
-    (preps, shared): (&[Option<ShortPrep>], &BTreeSet<&Vec<u8>>),
+    (preps, shared, fams): (&[Option<ShortPrep>], &BTreeSet<&Vec<u8>>, &Families),
 ) -> Vec<BTreeMap<Vec<u8>, f64>> {
     inputs
         .par_iter()
@@ -380,7 +324,7 @@ fn refine_shared_weights<S: LocusSource>(
             if !same && wmap.keys().any(|m| shared.contains(m)) {
                 let w = wmap.clone();
                 src.with_input(|inp| {
-                    refine_shared_locus_weight(inp, cfg, (alloc, eta), w, prep.as_ref())
+                    refine_shared_locus_weight(inp, cfg, (alloc, eta, fams), w, prep.as_ref())
                 })
             } else {
                 wmap.clone()
@@ -426,7 +370,7 @@ fn deconvolve_with_preps<S: LocusSource>(
     if n == 0 {
         return (Vec::new(), Vec::new());
     }
-    let (weights, (locals, preps)): Pass1 = inputs
+    let (mut weights, (locals, preps)): Pass1 = inputs
         .par_iter()
         .enumerate()
         .map_init(DecompScratch::new, |scratch, (i, src)| {
@@ -440,6 +384,7 @@ fn deconvolve_with_preps<S: LocusSource>(
     if pool.counts_by_motif.is_empty() {
         return (vec![BTreeMap::new(); n], preps);
     }
+    let fams = add_catalogue_family_weights(inputs.iter().map(LocusSource::locus), &mut weights);
     let allocs = partition_pool_by_weights(pool, &weights);
 
     let shared: BTreeSet<&Vec<u8>> = pool
@@ -453,10 +398,9 @@ fn deconvolve_with_preps<S: LocusSource>(
     // One refine step stops far from the fixed point when anchored IRRs saturate (GLS 300 vs
     // TCF4 90 both weigh alike in pass 1): iterate call -> expected pure pairs -> split.
     let eta = pool.capture_efficiency.clamp(0.05, 1.0);
-    let mut weights = weights;
     let max_iters = cfg.short_model.shared_pool_max_iters;
     let allocs = iterate_to_fixed_point(allocs, max_iters, |allocs, last| {
-        let ctx = (&preps[..], &shared);
+        let ctx = (&preps[..], &shared, &fams);
         weights = refine_shared_weights(inputs, cfg, (allocs, last, eta), &weights, ctx);
         partition_pool_by_weights(pool, &weights)
     });
@@ -496,11 +440,12 @@ pub fn genotype_batch_with_irr_deconv<S: LocusSource>(
 
 #[cfg(test)]
 mod tests {
+    use super::pool_split::apportion_counts;
     use std::collections::BTreeMap;
 
     use super::{
-        Allocs, GenotypeConfig, LocusHarvestInput, LocusRefContext, apportion_counts,
-        initial_locus_motif_weights, iterate_to_fixed_point, refine_shared_locus_weight,
+        Allocs, GenotypeConfig, LocusHarvestInput, LocusRefContext, initial_locus_motif_weights,
+        iterate_to_fixed_point, refine_shared_locus_weight,
     };
     use crate::automaton::DecompScratch;
     use crate::catalog::parse_trgt_catalog;
@@ -681,9 +626,10 @@ mod tests {
         let prep = initial_locus_motif_weights(&inp, &cfg, &mut DecompScratch::new()).3;
         let wmap = BTreeMap::from([(canonical_motif(b"CAG"), 1.0)]);
         let alloc = BTreeMap::from([(canonical_motif(b"CAG"), 7)]);
-        let reused =
-            refine_shared_locus_weight(inp, &cfg, (&alloc, 0.8), wmap.clone(), prep.as_ref());
-        let fresh = refine_shared_locus_weight(inp, &cfg, (&alloc, 0.8), wmap, None);
+        let fams = crate::degenerate::Families::new();
+        let ctx = (&alloc, 0.8, &fams);
+        let reused = refine_shared_locus_weight(inp, &cfg, ctx, wmap.clone(), prep.as_ref());
+        let fresh = refine_shared_locus_weight(inp, &cfg, ctx, wmap, None);
         match (prep, reused == fresh) {
             (Some(_), true) if reused.values().all(|&w| w > 0.25) => Ok(()),
             (p, _) => Err(format!(

@@ -25,7 +25,10 @@ type TestResult = Result<(), Box<dyn std::error::Error>>;
 /// No reference sinks, no mate-rescue window cap.
 const NO_SINKS: (&[SinkTract], usize, u64, u64, SinkGateParams) =
     (&[], usize::MAX, u64::MAX, 1 << 20, SinkGateParams::DEFAULT);
-use tralala_core::genotype::sink_gate::SinkGateParams;
+use tralala_core::genotype::sink_gate::{PureIrrParams, SinkGateParams};
+
+/// Short-read `FASTQ` harvest with the default pure-`IRR` tests.
+const SHORT_READ: (TechMode, PureIrrParams) = (TechMode::ShortRead, PureIrrParams::DEFAULT);
 
 fn synth_flank(len: usize, seed: u64) -> Vec<u8> {
     let mut rng = RngStream::new(seed, "HARVEST_FLANK");
@@ -510,7 +513,7 @@ fn fastq_paired_baiting_and_karyotype_index_inference_succeed() -> TestResult {
     let specs = parse_trgt_catalog("chr4\t2500\t2545\tID=HTT_FQ;MOTIFS=CAG;STRUC=(CAG)n\n")?;
 
     let (fq1, fq2) = write_paired_fastq_fixture(&dir, &left_flank, &right_flank)?;
-    let ds = harvest_fastq_loci(&fq1, Some(&fq2), &fasta, &specs, TechMode::ShortRead)?;
+    let ds = harvest_fastq_loci(&fq1, Some(&fq2), &fasta, &specs, SHORT_READ)?;
     assert_eq!(ds.locus_reads[0].len(), 24);
     let call = genotype_locus(
         &ds.loci[0],
