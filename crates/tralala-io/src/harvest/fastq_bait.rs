@@ -11,8 +11,8 @@ use tralala_core::seq::{for_each_canonical_kmer, revcomp_bytes};
 use crate::error::IoError;
 use crate::fastq::{FastqReader, FastqRecordView, PairedFastqReader};
 use crate::harvest::sink::{
-    CatalogMotifTable, PURE_IRR_MIN_PURITY, best_catalog_motif_purity, compile_catalog_motif_table,
-    count_irr_pair, pair_pure_irr,
+    CatalogMotifTable, best_catalog_motif_purity, compile_catalog_motif_table, count_irr_pair,
+    pair_pure_irr,
 };
 
 const BAIT_K: usize = 21;
@@ -573,7 +573,7 @@ fn single_pure_irr<'a>(view: FastqRecordView<'_>, env: &PairedFastqEnv<'a>) -> O
         return None;
     }
     let (cm, pur) = best_catalog_motif_purity(view.seq, env.motif_table)?;
-    (pur >= PURE_IRR_MIN_PURITY).then_some(cm)
+    (pur >= env.motif_table.pure_irr.min_purity).then_some(cm)
 }
 
 fn harvest_paired_stream(

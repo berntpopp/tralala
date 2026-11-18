@@ -7,6 +7,8 @@ use tralala_core::catalog::LocusSpec;
 use tralala_core::degenerate::class_hits;
 use tralala_core::num::usize_to_f64;
 
+use crate::harvest::sink::CatalogMotifTable;
+
 /// A family label and the canonical motifs (`AGC`, `CCG`) its loci's units score as.
 #[derive(Debug, Clone)]
 pub struct DegenerateFamily {
@@ -28,23 +30,19 @@ pub(crate) fn compile_families(loci: &[LocusSpec]) -> Vec<DegenerateFamily> {
         .collect()
 }
 
-/// Bases a read's family class must explain beyond its best single member before the read counts
-/// as a codon mix: a pure `CAG` read with a sequencing error at the varying position stays `AGC`.
-/// ponytail: a const like `PURE_IRR_MIN_PURITY`; move both into a pool config if they need tuning.
-const FAMILY_MIN_EXPLAINED_BASES: usize = 3;
-
 /// `best` relabelled to the family whose class explains `seq` best when `seq` is a codon mix of
-/// it (at least [`FAMILY_MIN_EXPLAINED_BASES`] more bases than any single member) and the class
+/// it (at least `pure_irr.family_min_explained_bases` more bases than any single member) and the class
 /// purity is no lower than `best`'s. Pure reads and other motifs keep `best`.
 pub(crate) fn family_relabel<'a>(
     seq: &[u8],
     best: (&'a [u8], f64),
-    families: &'a [DegenerateFamily],
+    table: &'a CatalogMotifTable,
 ) -> (&'a [u8], f64) {
+    let min_extra = table.pure_irr.family_min_explained_bases;
     let (motif, pur) = best;
     let mut out = best;
     let mut top = 0;
-    for fam in families.iter().filter(|f| f.members.contains(motif)) {
+    for fam in table.families.iter().filter(|f| f.members.contains(motif)) {
         let hits = class_hits(seq, &fam.label);
         let single = fam
             .members
@@ -53,7 +51,7 @@ pub(crate) fn family_relabel<'a>(
             .max()
             .unwrap_or(0);
         let fam_pur = usize_to_f64(hits) / usize_to_f64(seq.len().max(1));
-        if hits > top && hits >= single + FAMILY_MIN_EXPLAINED_BASES && fam_pur >= pur {
+        if hits > top && hits >= single + min_extra && fam_pur >= pur {
             top = hits;
             out = (fam.label.as_slice(), fam_pur);
         }
@@ -135,5 +133,22 @@ mod tests {
         r1[41] = b'T';
         r2[61] = b'A';
         assert_eq!(pair_pure_irr(&r1, &r2, &table), Some(&b"AGC"[..]));
+    }
+
+    /// `family_min_explained_bases` (JSON `sink_gate.pure_irr`) sets how mixed a read must be:
+    /// past the 15 explained bases of the 70 % `AGC` mix, it keeps its majority motif `AGC`.
+    #[test]
+    fn family_min_explained_bases_is_a_knob() {
+        let j = r#"{"sink_gate":{"pure_irr":{"family_min_explained_bases":16}}}"#;
+        let params = tralala_core::genotype::ShortModelParams::from_json(j);
+        let pure_irr = params.map(|p| p.sink_gate.pure_irr).unwrap_or_default();
+        assert_eq!(pure_irr.family_min_explained_bases, 16);
+        let loci = full_packs();
+        let mut table = compile_catalog_motif_table(&loci);
+        let r = mixed_read("AGC", ["CGC", "GGC", "TGC"]);
+        let rc = revcomp_bytes(&r);
+        assert_eq!(pair_pure_irr(&r, &rc, &table), Some(&b"CNG"[..]));
+        table.pure_irr = pure_irr;
+        assert_eq!(pair_pure_irr(&r, &rc, &table), Some(&b"AGC"[..]));
     }
 }

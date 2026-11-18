@@ -5,9 +5,7 @@ use tralala_core::seq::base_to_2bit;
 
 use crate::bam::BamRecord;
 use crate::harvest::family::{DegenerateFamily, family_relabel};
-use crate::harvest::sink::{
-    ANCHOR_IRR_MIN_PURITY, CatalogMotifTable, PURE_IRR_MIN_PURITY, VNTR_KMER_LEN,
-};
+use crate::harvest::sink::{ANCHOR_IRR_MIN_PURITY, CatalogMotifTable, VNTR_KMER_LEN};
 
 /// Evaluates best repeat purity of `seq` across cyclic `STR` motifs and `VNTR` unit 12-mers
 /// (unit-pair dimers and, for short units, every unit tuple).
@@ -29,7 +27,7 @@ pub fn best_catalog_motif_purity<'a>(
     let mut best = best_cyclic_purity(seq, motif_table);
     let union = &motif_table.vntr_union;
     // Union coverage bounds every entry's coverage, so one walk rejects all entries exactly.
-    if best.is_none_or(|(_, b)| b < PURE_IRR_MIN_PURITY)
+    if best.is_none_or(|(_, b)| b < motif_table.pure_irr.min_purity)
         && !motif_table.vntr_entries.is_empty()
         && vntr_12mer_coverage(seq, |k| has_kmer(union, k)) >= ANCHOR_IRR_MIN_PURITY
     {
@@ -43,7 +41,7 @@ pub fn best_catalog_motif_purity<'a>(
     }
     best.map(|b| {
         if b.1 >= ANCHOR_IRR_MIN_PURITY {
-            family_relabel(seq, b, &motif_table.families)
+            family_relabel(seq, b, motif_table)
         } else {
             b
         }
@@ -521,7 +519,7 @@ mod tests {
                 best = Some((canon.as_slice(), pur));
             }
         }
-        if best.is_none_or(|(_, b)| b < PURE_IRR_MIN_PURITY)
+        if best.is_none_or(|(_, b)| b < table.pure_irr.min_purity)
             && (table.vntr_entries.len() < 2 || old_coverage(seq, union) >= ANCHOR_IRR_MIN_PURITY)
         {
             for entry in &table.vntr_entries {
@@ -629,7 +627,10 @@ mod tests {
             "TCCGCGGCCGCCGCTGCCGCGGCCGCCGCCGCCGCAGCTGCCGCCGCCGCCGCCGCTGCCGCCGCCGC"
         );
         let m1 = best_catalog_motif_purity(r1.as_bytes(), &table);
-        assert!(m1.is_some_and(|(_, p)| p >= PURE_IRR_MIN_PURITY), "{m1:?}");
+        assert!(
+            m1.is_some_and(|(_, p)| p >= table.pure_irr.min_purity),
+            "{m1:?}"
+        );
         crate::harvest::sink::pair_pure_irr(r1.as_bytes(), r2.as_bytes(), &table)
             .map(<[u8]>::to_vec)
     }
