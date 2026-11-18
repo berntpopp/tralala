@@ -42,6 +42,9 @@ pub struct InRepeatDepthParams {
     /// Tracts within this many bp of a catalogue locus do not estimate (`1000`: at least an
     /// insert f99, so the locus's own pairs stay out). ponytail: fixed, not the sample's f99.
     pub locus_exclusion_bp: u64,
+    /// Reads with at least this many soft-clipped bp do not count (`20`), in tracts and flanks
+    /// alike: an expansion's error-laden reads parked in a sink tract are clipped there.
+    pub soft_clip_exclude_bp: u32,
     /// Lower clamp of `eta` (`0.5`).
     pub min_eta: f64,
     /// Upper clamp of `eta` (`2.0`).
@@ -60,6 +63,7 @@ impl InRepeatDepthParams {
         min_tract_bp: 30,
         max_tract_bp: 120,
         locus_exclusion_bp: 1_000,
+        soft_clip_exclude_bp: 20,
         min_eta: 0.5,
         max_eta: 2.0,
         gc_bin_edges: [0.5, 0.7, 0.85],

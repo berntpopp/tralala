@@ -16,7 +16,7 @@ use tralala_core::genotype::ReadBag;
 
 use super::SweepRec;
 use super::rescue_guard::WindowOrigin;
-use crate::bam::BamHeader;
+use crate::bam::{BamHeader, BamRecord, CigarKind};
 use crate::harvest::SinkTract;
 use crate::harvest::bam_convert::resolve_bam_contig_id;
 
@@ -119,7 +119,9 @@ impl StartDensity {
     pub(super) fn add(&mut self, ref_id: usize, rec: &SweepRec<'_>) {
         // Pool-pure reads are excluded in tracts and flanks alike: an expansion's in-repeat
         // pairs land in its motif's sink tracts and would inflate that motif's `eta`.
-        if (rec.flag & SKIP_FLAGS) != 0 || rec.mapq < self.p.min_mapq || rec.pure {
+        // Soft-clipped likewise: an expansion's error-laden or adapter reads parked there.
+        let clipped = rec.clip_bp >= self.p.soft_clip_exclude_bp;
+        if (rec.flag & SKIP_FLAGS) != 0 || rec.mapq < self.p.min_mapq || rec.pure || clipped {
             return;
         }
         let (Some(spans), Ok(pos)) = (self.by_ref.get(&ref_id), u64::try_from(rec.pos0)) else {
@@ -162,6 +164,12 @@ impl StartDensity {
     }
 }
 
+/// Soft-clipped bases of `rec`.
+pub(super) fn soft_clip_bp(rec: &BamRecord) -> u32 {
+    let clips = rec.cigar.iter().filter(|c| c.kind() == CigarKind::SoftClip);
+    clips.map(|c| c.len()).sum()
+}
+
 /// The report: header, then one row per `GC` bin and motif.
 fn tsv(rows: &[EtaRow]) -> String {
     let mut out = String::from(
@@ -193,6 +201,7 @@ mod tests {
             flag,
             mapq,
             pure: false,
+            clip_bp: 0,
             kind: super::super::SweepKind::Skip,
         }
     }
@@ -260,7 +269,7 @@ mod tests {
     #[test]
     fn expansion_pure_reads_in_a_sink_tract_leave_eta_at_background() {
         use super::super::{build_rescue_plan, compile_catalog_motif_table, sift};
-        use crate::bam::BamRecord;
+        use crate::bam::CigarOp;
         use tralala_core::rng::RngStream;
         let cat = "chr13\t1000\t1075\tID=SCA8;MOTIFS=CTG;STRUC=(CTG)n\n";
         let loci = tralala_core::catalog::parse_trgt_catalog(cat).unwrap();
@@ -282,11 +291,20 @@ mod tests {
         };
         let mut d = StartDensity::new(&origins, &sinks, p).unwrap();
         let mut rng = RngStream::new(7, "ETA_EXPANSION_SINK");
-        let mut bam = |pos0: u64, seq: Vec<u8>| BamRecord {
+        let mut bam = |pos0: u64, seq: Vec<u8>, clip: u32| BamRecord {
             ref_id: 0,
             pos0: i32::try_from(pos0).unwrap(),
             qname: format!("q{pos0}.{}", rng.below(1 << 30)).into_bytes(),
             qual: vec![30; seq.len()],
+            cigar: [
+                (CigarKind::SoftClip, clip),
+                (CigarKind::Match, 150 - 2 * clip),
+            ]
+            .into_iter()
+            .chain([(CigarKind::SoftClip, clip)])
+            .filter(|&(_, n)| n > 0)
+            .map(|(k, n)| CigarOp::new(k, n).unwrap())
+            .collect(),
             seq,
             flag: 0x41,
             mapq: 60,
@@ -299,13 +317,15 @@ mod tests {
             let seq = (0..150)
                 .map(|_| b"ACGT"[usize::try_from(seq_rng.below(4)).unwrap()])
                 .collect();
-            recs.push(bam(pos, seq));
+            recs.push(bam(pos, seq, 0));
         }
-        // The expansion's pure pairs, placed in the tract.
+        // The expansion's pure pairs, placed in the tract; and its error-laden or
+        // adapter-bearing reads, soft-clipped there (not pool-pure).
         for k in 0..100 {
-            recs.push(bam(10_000 + k % 30, b"CTG".repeat(50)));
+            recs.push(bam(10_000 + k % 30, b"CTG".repeat(50), 0));
+            let noisy = (0..150).map(|i| if i % 4 == 0 { b'A' } else { b"CTG"[i % 3] });
+            recs.push(bam(10_000 + k % 30, noisy.collect(), 30));
         }
-        recs.sort_by_key(|r| r.pos0);
         for r in &recs {
             d.add(0, &sift(r, &plan, (&table, None)));
         }

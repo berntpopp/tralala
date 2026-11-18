@@ -389,8 +389,9 @@ pub(super) struct SweepRec<'a> {
     end0: u64,
     flag: u16,
     mapq: u8,
-    /// Pure enough for the `IRR` pool (`PURE_IRR_MIN_PURITY`): never an in-repeat depth start.
+    /// Pool-pure (`PURE_IRR_MIN_PURITY`), and soft-clipped bp: in-repeat depth skips such reads.
     pure: bool,
+    clip_bp: u32,
     kind: SweepKind<'a>,
 }
 
@@ -436,6 +437,7 @@ fn sift<'a>(
         flag: rec.flag,
         mapq: rec.mapq,
         pure,
+        clip_bp: start_density::soft_clip_bp(rec),
         kind,
     };
     if (rec.flag & (0x100 | 0x200 | 0x800)) != 0 || rec.duplex_code() == Some(-1) {
