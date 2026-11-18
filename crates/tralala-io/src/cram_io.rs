@@ -17,8 +17,9 @@ use crate::IoError;
 const READ_BUF_BYTES: usize = 4 << 20;
 
 /// Resident decoded reference bases above which the shared cache is emptied before a new contig
-/// is loaded (hg38's chr1-4 fit): readers walk contigs in order, so older ones are done. Half
-/// this re-read 3x the `FASTA` at `-t 8`, four readers spanning two or three long contigs.
+/// is loaded (hg38's chr1-4 fit): readers walk contigs in order, so older ones are done. With one
+/// reader per thread the readers of a window span a few neighbouring contigs at once; half this
+/// re-read the `FASTA` 3x at `-t 8` when they spanned two or three long ones.
 const REFERENCE_BUDGET_BP: u64 = 1 << 30;
 
 /// The decoded reference shared by a `CRAM` reader and its siblings: each contig is read from
