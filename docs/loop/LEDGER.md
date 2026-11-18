@@ -1150,3 +1150,13 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
   - Real HG002 and CHM, full rw2k catalogue: calls identical to 66699b8, so no leak to FMR1/FRAXE in normal genomes.
   - Local full-packs: TBX1 500 217 → 277, HOXA13-I 218 → 243.
   - Pending: the sim leak103 test (≈ 50 expansions, full packs) and the R103 PASS audit.
+- Merged ws-5r (bfd8a16, sim identv5 4136/4136) and ws-7w (4aafc6c) as integration e21190b; check.sh full passes on the merged head.
+  - R103 (4aafc6c) vs R99: 0 PASS flips in 17 cells; v4 gate 5 tune 320 → 325, heldout 326 → 330; 0 normal inflation; real HG002/CHM rw2k identical.
+  - Leak test: 1 extra pooled pair on an already-phantom FRAXE call.
+  - GC 500-unit alleles: PHOX2B 255 → 438, TBX1 217 → 277, ZFHX3 313 → 368, HOXD13 349 → 393.
+  - Pending: the sim identity of e21190b vs it4R103, then R103 on v5.1.
+- Open:
+  - SCA8 length model overshoots (+80–110 at 500, pre-existing; counted pairs ≤ truth);
+  - FOXL2 pairs map to GC sites missing from the sinks;
+  - HOXA13 multi-pack sharing;
+  - phantom genotypes from pooled pairs at loci with zero own reads (NoReads no-call is a user decision).
