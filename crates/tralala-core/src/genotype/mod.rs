@@ -13,6 +13,7 @@ pub mod fragment;
 mod fragment_anchor;
 mod fragment_span;
 mod gc_dropout;
+pub mod in_repeat_depth;
 mod insert_kde;
 mod insert_window;
 mod irr_robust;
@@ -260,17 +261,18 @@ fn refine_shared_locus_weight(
     if wmap.is_empty() {
         return wmap;
     }
+    // `eta`: the clamped capture efficiency times the locus's in-repeat density (unclamped).
+    let alloc = AllocatedIrrEvidence {
+        extra_counts: alloc.clone(),
+        capture_efficiency: eta,
+    };
     let (call, prof) = if let Some(prep) = prep {
-        let alloc = AllocatedIrrEvidence {
-            extra_counts: alloc.clone(),
-            capture_efficiency: eta.clamp(0.05, 1.0),
-        };
         let call = genotype_locus_internal(inp, cfg, &alloc, Some(prep.clone()));
         (call, prep.profile.clone())
     } else {
         let ploidy = inp.locus.ploidy_for_sex(cfg.sex);
         (
-            genotype_locus_with_irr_alloc(inp, cfg, alloc, eta),
+            genotype_locus_internal(inp, cfg, &alloc, None),
             SampleProfile::calibrate(inp.reads, inp.locus, inp.ref_ctx, ploidy, cfg),
         )
     };
@@ -312,7 +314,7 @@ type Allocs = Vec<BTreeMap<Vec<u8>, u32>>;
 fn refine_shared_weights<S: LocusSource>(
     inputs: &[S],
     cfg: &GenotypeConfig,
-    (allocs, last, eta): (&Allocs, Option<&Allocs>, f64),
+    (allocs, last, eta): (&Allocs, Option<&Allocs>, in_repeat_depth::EtaCtx<'_>),
     weights: &[BTreeMap<Vec<u8>, f64>],
     (preps, shared, fams): (&[Option<ShortPrep>], &BTreeSet<&Vec<u8>>, &Families),
 ) -> Vec<BTreeMap<Vec<u8>, f64>> {
@@ -327,6 +329,7 @@ fn refine_shared_weights<S: LocusSource>(
             if !same && wmap.keys().any(|m| shared.contains(m)) {
                 let w = wmap.clone();
                 src.with_input(|inp| {
+                    let eta = in_repeat_depth::scaled_eta(eta, inp.locus, alloc);
                     refine_shared_locus_weight(inp, cfg, (alloc, eta, fams), w, prep.as_ref())
                 })
             } else {
@@ -400,7 +403,10 @@ fn deconvolve_with_preps<S: LocusSource>(
     }
     // One refine step stops far from the fixed point when anchored IRRs saturate (GLS 300 vs
     // TCF4 90 both weigh alike in pass 1): iterate call -> expected pure pairs -> split.
-    let eta = pool.capture_efficiency.clamp(0.05, 1.0);
+    let eta = (
+        pool.capture_efficiency.clamp(0.05, 1.0),
+        &cfg.short_model.sink_gate.in_repeat_depth,
+    );
     let max_iters = cfg.short_model.shared_pool_max_iters;
     let allocs = iterate_to_fixed_point(allocs, max_iters, |allocs, last| {
         let ctx = (&preps[..], &shared, &fams);
@@ -421,16 +427,20 @@ pub fn genotype_batch_with_irr_deconv<S: LocusSource>(
     let clock = locus_timing::LocusClock::new(inputs.len());
     let (allocs, preps) = deconvolve_with_preps(inputs, cfg, (pool, &clock));
     crate::phase::mark("IRR alloc+refine");
-    let eta = pool.capture_efficiency.clamp(0.05, 1.0);
+    let eta = (
+        pool.capture_efficiency.clamp(0.05, 1.0),
+        &cfg.short_model.sink_gate.in_repeat_depth,
+    );
     let calls = inputs
         .par_iter()
         .enumerate()
         .zip(allocs)
         .zip(preps)
         .map(|(((i, src), extra_counts), prep)| {
+            let capture_efficiency = in_repeat_depth::scaled_eta(eta, src.locus(), &extra_counts);
             let alloc = AllocatedIrrEvidence {
                 extra_counts,
-                capture_efficiency: eta,
+                capture_efficiency,
             };
             let call = |inp: LocusHarvestInput<'_>| genotype_locus_internal(inp, cfg, &alloc, prep);
             clock.time(i, || src.with_input(call))

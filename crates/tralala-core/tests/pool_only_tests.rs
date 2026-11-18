@@ -114,7 +114,7 @@ fn tile(
     (reads, pool)
 }
 
-fn call_cgg_30_300(sim: &Sim) -> Result<LocusCall, Box<dyn Error>> {
+fn call_cgg_30_300(sim: &Sim, cfg: &GenotypeConfig) -> Result<LocusCall, Box<dyn Error>> {
     let mut rng = RngStream::new(11, "POOL_ONLY_TRUE_EXP");
     let (left, right) = (random_seq(FLANK, &mut rng), random_seq(FLANK, &mut rng));
     let cat = format!(
@@ -131,17 +131,11 @@ fn call_cgg_30_300(sim: &Sim) -> Result<LocusCall, Box<dyn Error>> {
     let mut pool = GlobalIrrPool::default();
     pool.counts_by_motif.insert(canonical_motif(b"CGG"), pooled);
     pool.capture_efficiency = sim.keep_irr;
-    Ok(genotype_locus(
-        &locus,
-        &ref_ctx,
-        &reads,
-        &GenotypeConfig::default(),
-        Some(&pool),
-    ))
+    Ok(genotype_locus(&locus, &ref_ctx, &reads, cfg, Some(&pool)))
 }
 
 fn assert_long_and_not_pool_only(sim: &Sim) -> TestResult {
-    let call = call_cgg_30_300(sim)?;
+    let call = call_cgg_30_300(sim, &GenotypeConfig::default())?;
     let max_bp = call.alleles.iter().map(|a| a.allele_bp).max().unwrap_or(0);
     assert!(
         max_bp > 500,
@@ -181,4 +175,34 @@ fn low_capture_true_expansion_is_not_pool_only() -> TestResult {
         insert: (450, 550),
         keep_irr: 0.3,
     })
+}
+
+/// `in_repeat_depth`: `gc_bins` scales the expected pure pairs by the unit's `GC`-bin `eta` (a
+/// low `eta` sizes a longer allele from the same pooled pairs); `off` is the default call.
+#[test]
+fn in_repeat_depth_gc_bins_scales_pool_sized_allele() -> TestResult {
+    use tralala_core::genotype::in_repeat_depth::InRepeatDepthMode;
+    let sim = Sim {
+        depth: 33,
+        insert: (380, 460),
+        keep_irr: 1.0,
+    };
+    let longest = |c: &LocusCall| c.alleles.iter().map(|a| a.allele_bp).max().unwrap_or(0);
+    let base = call_cgg_30_300(&sim, &GenotypeConfig::default())?;
+    let mut cfg = GenotypeConfig::default();
+    cfg.short_model.sink_gate.in_repeat_depth.eta_per_bin = [0.5; 4];
+    assert_eq!(
+        call_cgg_30_300(&sim, &cfg)?,
+        base,
+        "off ignores eta_per_bin"
+    );
+    cfg.short_model.sink_gate.in_repeat_depth.mode = InRepeatDepthMode::GcBins;
+    let half = call_cgg_30_300(&sim, &cfg)?;
+    assert!(
+        4 * longest(&half) > 5 * longest(&base),
+        "{} vs {}",
+        longest(&half),
+        longest(&base)
+    );
+    Ok(())
 }

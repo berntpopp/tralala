@@ -21,6 +21,8 @@ pub struct SinkGateParams {
     pub no_reads: super::no_reads::NoReadsParams,
     /// Which reads count as pure in-repeat reads for the pool (the `"pure_irr"` sub-section).
     pub pure_irr: PureIrrParams,
+    /// In-repeat read-start density `eta` (the `"in_repeat_depth"` sub-section).
+    pub in_repeat_depth: super::in_repeat_depth::InRepeatDepthParams,
 }
 
 /// Pure in-repeat read tests of the pure-pair pool (`"sink_gate": {"pure_irr": {..}}`).
@@ -120,6 +122,7 @@ impl SinkGateParams {
         pool_only: super::pool_only::PoolOnlyParams::DEFAULT,
         no_reads: super::no_reads::NoReadsParams::DEFAULT,
         pure_irr: PureIrrParams::DEFAULT,
+        in_repeat_depth: super::in_repeat_depth::InRepeatDepthParams::DEFAULT,
     };
 }
 
