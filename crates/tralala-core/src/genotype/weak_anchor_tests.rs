@@ -52,6 +52,7 @@ fn masses(window: &[u8], seq: &[u8], side: (bool, Option<bool>, f64), lens: &[us
         end_llrs: irr_mate_end_llrs(&read, side, (&locus, &ref_ctx), &prof.short_model),
         anchor_mapq: 60,
         canonical_motif: b"CCG".to_vec(),
+        unique_anchor: true,
     };
     lens.iter()
         .map(|&l| weighted_irr_mass(&irr, l, (true, true, 0), &prof))
@@ -206,6 +207,7 @@ fn calibrated_branch_rates(
         end_llrs: irr_mate_end_llrs(&read, side, (&locus, &ref_ctx), p),
         anchor_mapq: 60,
         canonical_motif: cm.clone(),
+        unique_anchor: true,
     };
     lens.iter()
         .map(|&l| {
@@ -428,6 +430,7 @@ fn c9_masses(seq: &[u8], side: (bool, Option<bool>, f64), lens: &[usize]) -> Vec
         end_llrs: irr_mate_end_llrs(&read, side, (&locus, &ref_ctx), &prof.short_model),
         anchor_mapq: 60,
         canonical_motif: b"CCCCGG".to_vec(),
+        unique_anchor: true,
     };
     lens.iter()
         .map(|&l| weighted_irr_mass(&irr, l, (true, true, 0), &prof))
@@ -551,6 +554,7 @@ CCTCGCTGTGCCGCTGCCGA;STRUC=(CCTCGCTGCGCCGCTGCCGA)n(CCTCGCTGCCGCTGCCGA)n(CCTCGCTG
         end_llrs: irr_mate_end_llrs(&read, side, (&locus, &ref_ctx), &prof.short_model),
         anchor_mapq: 60,
         canonical_motif: b"CCGCTGCCGACCTCGCTGTG".to_vec(),
+        unique_anchor: true,
     };
     lens.iter()
         .map(|&l| weighted_irr_mass(&irr, l, (true, true, 0), &prof))
