@@ -1175,3 +1175,9 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
   - Manifest fragments fully in-tract vs uniform placement: SCA8 1.35–1.37, FRDA 1.27, HOXA13 1.09, BPES 0.96, NOP56 0.83, TBX1 0.83. The bias is motif-specific and not monotone in GC.
   - The caller's expected pairs at truth match uniform placement within ~5 %; its length is where expected = counted. Asked the sim to check per-motif in-repeat/flank depth on real HG002.
   - Side notes, not fixed: GC ratio uses the first motif (CTA), not the expanding one; decoy-mapped pairs can reach 20 bp into the flank vs the 4 bp model allowance.
+- Unenclosed-allele GQ rule rejected again, on clean v5.1 + v5.0 native data (377 PASS: 2 wrong, 375 right).
+  - Flagged wrong / right: (a) 2 / 118; (b) het long-unenclosed 2 / 102; (c) plus GQ < 25: 2 / 21.
+  - The 2 wrong PASS (native FXS 24/41 → 42, GLS 21/40 → 39) are the 30× sparse-draw floor. Don't retry.
+- Fragment-end realism (sim startbias, HG002 30×): read starts in-tract vs flank, real vs sim. GC < .5: 1.28 vs 1.44; .5–.7: 0.86 vs 1.03; ≥ .85: 0.91 vs 1.19.
+  - The sim puts 15–30 % more fragment ends inside repeats. Real AT-rich tracts also over-start, and real GC-rich tracts under-start.
+  - Caller takeaway, pending CHM replication: real in-repeat depth ≈ 0.9 × flank, and sim-calibrated length is slightly optimistic. The sim fix is a ReSeq2 fragment-end correction.
