@@ -1062,3 +1062,6 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
   - R97 vs R96: 0 PASS flips in v4 tune/heldout, deepedge, deep_ho, mbranch, compound, htccg, gcrun, rlen and mos_tune.
   - Gate 5 PASS. Heldout expanded within-10 % 199 → 203/388. mosfrac identical; long identity identical (L97).
   - The real-data cost check runs with the codec build.
+- drplaseeds (DRPLA 300×, 10 fresh seeds × dist −4..+6, 110 sweeps): exact R95 66, R96 73, R97 73, EH 62. Wrong PASS 0 in every arm.
+  - The deepedge "regression" was a 3-seed draw; 5a11a3d is net +7 exact on DRPLA. DRPLA is closed.
+  - PASS 13 → 10: three exact calls near the floor (GQ 15–20 → 12–14) at dist −4..−2. That is GQ softening, folded into the GQ calibration item.
