@@ -320,7 +320,7 @@ pub fn harvest_bam_loci(
             };
             harvest_indexed_bam(
                 bam_path,
-                (&mut reader, &open_sibling, usize::MAX),
+                (&mut reader, &open_sibling),
                 prep,
                 (effective_tech, platform_hint),
                 (sinks, max_rescue, window_bp, gate),
@@ -339,7 +339,7 @@ pub fn harvest_bam_loci(
 /// and assigned in run order ([`contig_runs`], [`fetch_jobs_in_order`]): equal to one serial
 /// fetch per contig, whatever the run split or thread count.
 fn harvest_locus_spans<R: IndexedAlignments + Send>(
-    readers: (&mut R, &(impl Fn() -> Result<R, IoError> + Sync), usize),
+    readers: (&mut R, &(impl Fn() -> Result<R, IoError> + Sync)),
     loci: &[LocusSpec],
     effective_tech: TechMode,
     window_bp: u64,
@@ -388,7 +388,7 @@ fn harvest_locus_spans<R: IndexedAlignments + Send>(
 
 fn harvest_indexed_bam<R: IndexedAlignments + Send>(
     bam_path: &Path,
-    (reader, open_sibling, max_readers): (&mut R, &(impl Fn() -> Result<R, IoError> + Sync), usize),
+    (reader, open_sibling): (&mut R, &(impl Fn() -> Result<R, IoError> + Sync)),
     prep: PreparedCatalog,
     (effective_tech, platform_hint): (TechMode, Option<TechMode>),
     (sinks, max_rescue, window_bp, gate): (&[SinkTract], usize, u64, SinkGateParams),
@@ -405,7 +405,7 @@ fn harvest_indexed_bam<R: IndexedAlignments + Send>(
     let sex_counts = reader.index_sex_counts();
     tralala_core::phase::mark("index+header+locus prep");
     let mut locus_reads = harvest_locus_spans(
-        (&mut *reader, open_sibling, max_readers),
+        (&mut *reader, open_sibling),
         &loci,
         effective_tech,
         window_bp,
@@ -424,7 +424,7 @@ fn harvest_indexed_bam<R: IndexedAlignments + Send>(
     };
     tralala_core::phase::mark("off-target recruit");
     let global_irr_pool = sink::rescue_mates_and_harvest_sinks(
-        (reader, open_sibling, max_readers),
+        (reader, open_sibling),
         &loci,
         &mut locus_reads,
         (sinks, max_rescue, window_bp, gate),
@@ -442,11 +442,6 @@ fn harvest_indexed_bam<R: IndexedAlignments + Send>(
         irr_sinks_used: !sinks.is_empty(),
     })
 }
-
-/// Most `CRAM` readers in the concurrent locus and sink fetches (each holds one decoded
-/// container; the decoded reference is shared).
-#[cfg(feature = "cram")]
-const CRAM_MAX_READERS: usize = 4;
 
 /// Harvests reads for `raw_loci` from an indexed `CRAM` (`<cram_path>.crai`), decoding against
 /// `fasta_path` (the `-f` reference). Sex is not inferred from `CRAI`; pass `--sex`.
@@ -468,7 +463,7 @@ pub fn harvest_cram_loci(
     check_bam_contig_lengths(reader.header(), &prep.loci, &prep.contigs)?;
     harvest_indexed_bam(
         cram_path,
-        (&mut reader, &open, CRAM_MAX_READERS),
+        (&mut reader, &open),
         prep,
         (effective_tech, platform_hint),
         (sinks, max_rescue, window_bp, gate),

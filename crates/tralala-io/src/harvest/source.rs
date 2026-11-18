@@ -1,5 +1,7 @@
 //! Indexed alignment input as the harvest paths need it: `BAM` + `BAI`/`CSI`, or `CRAM` + `CRAI`.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
+
 use rayon::prelude::*;
 use rustc_hash::FxHashSet;
 
@@ -198,9 +200,6 @@ pub(crate) fn interval_span(ivs: &[(u64, u64)]) -> u64 {
 
 /// Each contig's sorted, disjoint `merged` intervals as position-ordered runs of at most
 /// `window_bp / threads` span, so one contig's fetch can spread over the reader pool.
-/// ponytail: a `CRAM` reader loads the reference contig it visits, so a long contig split over
-/// 4 readers is decoded up to 4x (still net faster on chr1-3: 41.5 -> 16.2 s at `-t 8`); if
-/// `CRAM` profiles show it, give `CRAM` whole-contig jobs.
 pub(crate) fn contig_runs(
     contigs: impl IntoIterator<Item = (usize, Vec<(u64, u64)>)>,
     window_bp: u64,
@@ -239,8 +238,8 @@ fn split_long(ivs: &[(u64, u64)], piece_bp: u64) -> Vec<(u64, u64)> {
     out
 }
 
-/// Fetches `jobs` with up to one reader per `rayon` worker (`reader` plus at most
-/// `max_readers - 1` from `open_sibling`; one that fails to open just means fewer), in windows
+/// Fetches `jobs` with up to one reader per `rayon` worker (`reader` plus siblings from
+/// `open_sibling`; one that fails to open just means fewer), in windows
 /// of at most `window_bp` interval span, and hands each job's records to `on_records` strictly
 /// in job order: output equals the serial fetch, and each window's records are freed once handed.
 /// The next window is fetched while one is being handed, so at most two are held at once.
@@ -249,14 +248,14 @@ fn split_long(ivs: &[(u64, u64)], piece_bp: u64) -> Vec<(u64, u64)> {
 /// with the first: it starts before every record the later runs alone hold, so the records
 /// handed equal one fetch of the whole contig, in the same (coordinate) order.
 pub(crate) fn fetch_jobs_in_order<R: IndexedAlignments + Send, T: Fetched + Send>(
-    (reader, open_sibling, max_readers): (&mut R, &(impl Fn() -> Result<R, IoError> + Sync), usize),
+    (reader, open_sibling): (&mut R, &(impl Fn() -> Result<R, IoError> + Sync)),
     (jobs, map): (&[FetchJob], &(impl Fn(&BamRecord) -> T + Sync)),
     window_bp: u64,
     mut on_records: impl FnMut(usize, &[T]) + Send,
 ) -> Result<(), IoError> {
     let windows = budget_chunks(jobs, window_bp, |(_, ivs)| interval_span(ivs));
     let widest = windows.iter().map(|w| w.len()).max().unwrap_or(0);
-    let wanted = rayon::current_num_threads().min(max_readers).min(widest);
+    let wanted = rayon::current_num_threads().min(widest);
     let mut siblings: Vec<R> = (1..wanted).map_while(|_| open_sibling().ok()).collect();
     let mut pool: Vec<&mut R> = std::iter::once(reader).chain(&mut siblings).collect();
     let mut straddling: Straddling = (None, FxHashSet::default());
@@ -278,25 +277,29 @@ pub(crate) fn fetch_jobs_in_order<R: IndexedAlignments + Send, T: Fetched + Send
 /// The contig of the last handed run and the virtual offsets of its records reaching past it.
 type Straddling = (Option<usize>, FxHashSet<VirtualOffset>);
 
-/// Fetches `window`'s jobs, contiguous shards of it per reader, in job order.
+/// Fetches `window`'s jobs, in job order. Each reader pulls the next unclaimed job, so no
+/// reader idles while jobs remain; which reader fetches a job never changes its records.
 fn fetch_window<R: IndexedAlignments + Send, T: Send>(
     pool: &mut [&mut R],
     window: &[FetchJob],
     map: &(impl Fn(&BamRecord) -> T + Sync),
 ) -> Result<Vec<Vec<T>>, IoError> {
-    let shard = window.len().div_ceil(pool.len().max(1));
-    // Every shard runs to its end and the first error in job order wins: the error reported
-    // does not depend on thread timing.
-    let fetched: Vec<Vec<Result<Vec<T>, IoError>>> = pool
+    let next = AtomicUsize::new(0);
+    // Every job runs and the first error in job order wins: the error reported does not
+    // depend on thread timing.
+    let mut fetched: Vec<(usize, Result<Vec<T>, IoError>)> = pool
         .par_iter_mut()
-        .zip(window.par_chunks(shard.max(1)))
-        .map(|(r, part)| {
-            part.iter()
-                .map(|(id, ivs)| r.fetch_intervals_map(*id, ivs, map))
-                .collect()
+        .flat_map_iter(|r| {
+            std::iter::from_fn(|| {
+                let i = next.fetch_add(1, Ordering::Relaxed);
+                let (id, ivs) = window.get(i)?;
+                Some((i, r.fetch_intervals_map(*id, ivs, map)))
+            })
+            .collect::<Vec<_>>()
         })
         .collect();
-    fetched.into_iter().flatten().collect()
+    fetched.sort_unstable_by_key(|&(i, _)| i);
+    fetched.into_iter().map(|(_, v)| v).collect()
 }
 
 /// Hands each job's records to `on_records`, minus those the contig's previous run held.
