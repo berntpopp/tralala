@@ -105,10 +105,15 @@ fn read_streams(src: &mut Src<'_>, n_names: usize, arith: bool) -> Result<Stream
 }
 
 /// Decodes a `tok3` block to its `NUL`-terminated names.
-pub(crate) fn decode(src: &[u8]) -> Result<Vec<u8>> {
+/// `block_len` is the block's uncompressed size, which the `tok3` header must repeat.
+pub(crate) fn decode(src: &[u8], block_len: usize) -> Result<Vec<u8>> {
     let mut src = Src(src);
     let ulen = usize::try_from(src.u32()?).map_err(|_| bad("tok3 length"))?;
     let n_names = usize::try_from(src.u32()?).map_err(|_| bad("tok3 count"))?;
+    // Every name ends in a NUL, so it takes at least one byte.
+    if ulen != block_len || n_names > ulen {
+        return Err(bad("tok3 header length"));
+    }
     let arith = src.u8()? != 0;
     let mut st = read_streams(&mut src, n_names, arith)?;
     let mut out = Vec::with_capacity(ulen);
