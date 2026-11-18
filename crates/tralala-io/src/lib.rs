@@ -25,11 +25,17 @@ pub mod bam;
 pub mod bgzf;
 #[cfg(feature = "cram")]
 pub mod cram;
+#[cfg(feature = "cram")]
+mod cram_blocks;
 pub mod error;
 pub mod fasta;
 pub mod fastq;
 pub mod harvest;
 pub mod io_stats;
+#[cfg(feature = "cram")]
+mod rans_nx16;
+#[cfg(feature = "cram")]
+mod tok3;
 
 pub use error::IoError;
 
