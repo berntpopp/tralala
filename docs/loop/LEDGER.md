@@ -1209,3 +1209,8 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
 - Open:
   - pool-only giant calls at normal loci still absorb pooled pairs (filtered, GQ ≤ 3);
   - HOXA13-I/II/III spill-over between adjacent packs.
+- Merged ws-5o (abe10e0) as a29d0f5: the CRAM reference cache trims finished contigs to budget after each fetch and never evicts the newest (the review found newest-contig reload churn in 347c573).
+  - v5.2 tune+heldout byte-identical; CHM CRAM -t 2/4/16 identical to R108 -t 8.
+  - Same node t8: HG002 1.43 → 1.39 GB, CHM 2.24 → 2.17 GB, wall unchanged. Local sliced CRAMs showed −15 to −27 %; on WGS the read hold dominates.
+- NA12878 confirms the v5.2 GC calibration (tract/flank starts at GC ≥ .85: HG002 0.91, CHM 0.94, NA12878 0.92, v5.2 0.96). AT/mid bins vary ±0.15 between real samples.
+- Real-data truth (GIAB TR v1.0.1 Tier1 for HG002; CHM1/CHM13 syndip STR truth set v1): false giant filtered calls at normal loci, e.g. HG002 chr19 ATCC 11/12 → 11/543, CHM chr1 TCT → 963. Rescoring R92b/R103/R109 vs EH (rwscore2).
