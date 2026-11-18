@@ -52,6 +52,8 @@ pub struct CatalogMotifTable {
     /// Sorted motif pair `(a < b)` of one locus with a `VNTR` entry (`(GCN)n`: `AGC`, `CCG`) ->
     /// that entry's canon (first such locus): mates scored by either motif still make one pair.
     pub vntr_pair_canon: BTreeMap<(Vec<u8>, Vec<u8>), Vec<u8>>,
+    /// Degenerate unit families: a codon-mix read counts under the family label.
+    pub families: Vec<crate::harvest::family::DegenerateFamily>,
 }
 
 impl CatalogMotifTable {
@@ -242,6 +244,7 @@ pub fn compile_catalog_motif_table(loci: &[LocusSpec]) -> CatalogMotifTable {
         vntr_entries,
         vntr_union,
         vntr_pair_canon,
+        families: crate::harvest::family::compile_families(loci),
     }
 }
 
