@@ -1171,3 +1171,7 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
   - 0 normal inflation; L103 long identical.
 - Correction (sim): v5 tune's 2 wrong PASS (FXS 24/41 → 42, GLS 21/40 → 39, GQ 15–18) are on the native LONG-read arm. Short reads are 215/0.
 - Open: SCA8 length overshoot (ws-7x), NoReads no-call (ws-7y, user chose no-call), rescue_guard re-measure (rwguard), FOXL2 sink gap, GC very_long still about 45 % short, long-read ±1 at GQ 15–18.
+- ws-7x (no code): the SCA8 overshoot is a simulator in-repeat coverage bias, not the caller.
+  - Manifest fragments fully in-tract vs uniform placement: SCA8 1.35–1.37, FRDA 1.27, HOXA13 1.09, BPES 0.96, NOP56 0.83, TBX1 0.83. The bias is motif-specific and not monotone in GC.
+  - The caller's expected pairs at truth match uniform placement within ~5 %; its length is where expected = counted. Asked the sim to check per-motif in-repeat/flank depth on real HG002.
+  - Side notes, not fixed: GC ratio uses the first motif (CTA), not the expanding one; decoy-mapped pairs can reach 20 bp into the flank vs the 4 bp model allowance.
