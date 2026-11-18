@@ -33,6 +33,8 @@ pub mod fastq;
 pub mod harvest;
 pub mod io_stats;
 #[cfg(feature = "cram")]
+mod rans4x8;
+#[cfg(feature = "cram")]
 mod rans_nx16;
 #[cfg(feature = "cram")]
 mod tok3;
