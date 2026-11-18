@@ -68,7 +68,7 @@ pub struct RescueGuardParams {
 impl RescueGuardParams {
     /// The defaults, `const` for test fixtures.
     pub const DEFAULT: Self = Self {
-        mode: RescueGuardMode::Off,
+        mode: RescueGuardMode::On,
         max_records_per_mate: 20_000.0,
         keep_min_mates: 50,
         bam_bytes_per_record: 55.0,
@@ -99,9 +99,15 @@ mod tests {
     use crate::genotype::ShortModelParams;
 
     #[test]
-    fn rescue_guard_defaults_off_and_json_turns_it_on() {
+    fn rescue_guard_defaults_on_and_json_tunes_it() {
         use super::RescueGuardMode;
         let g = ShortModelParams::default().sink_gate.rescue_guard;
+        assert_eq!(g.mode, RescueGuardMode::On);
+        let off = r#"{"sink_gate":{"rescue_guard":{"mode":"off"}}}"#;
+        let g = ShortModelParams::from_json(off)
+            .unwrap()
+            .sink_gate
+            .rescue_guard;
         assert_eq!(g.mode, RescueGuardMode::Off);
         let j = r#"{"sink_gate":{"rescue_guard":{"mode":"on","max_records_per_mate":5000}}}"#;
         let g = ShortModelParams::from_json(j)
