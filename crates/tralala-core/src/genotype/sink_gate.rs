@@ -19,6 +19,34 @@ pub struct SinkGateParams {
     pub pool_only: super::pool_only::PoolOnlyParams,
     /// Short-read `NoReads` no-call (the `"no_reads"` sub-section).
     pub no_reads: super::no_reads::NoReadsParams,
+    /// Which reads count as pure in-repeat reads for the pool (the `"pure_irr"` sub-section).
+    pub pure_irr: PureIrrParams,
+}
+
+/// Pure in-repeat read tests of the pure-pair pool (`"sink_gate": {"pure_irr": {..}}`).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct PureIrrParams {
+    /// Catalogue-motif purity both mates of a pooled pair reach (`0.85`).
+    pub min_purity: f64,
+    /// Bases a read's degenerate family class (`CNG`) must explain beyond its best single member
+    /// before the read counts under the family label as a codon mix (`3`): a pure `CAG` read
+    /// with one sequencing error at the varying position keeps `AGC`.
+    pub family_min_explained_bases: usize,
+}
+
+impl PureIrrParams {
+    /// The defaults, `const` for test fixtures.
+    pub const DEFAULT: Self = Self {
+        min_purity: 0.85,
+        family_min_explained_bases: 3,
+    };
+}
+
+impl Default for PureIrrParams {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
 }
 
 impl Default for SinkGateParams {
@@ -91,6 +119,7 @@ impl SinkGateParams {
         satellite_flank: super::satellite::SatelliteFlankParams::DEFAULT,
         pool_only: super::pool_only::PoolOnlyParams::DEFAULT,
         no_reads: super::no_reads::NoReadsParams::DEFAULT,
+        pure_irr: PureIrrParams::DEFAULT,
     };
 }
 
@@ -127,5 +156,21 @@ mod tests {
         let p = ShortModelParams::from_json(j).unwrap().sink_gate;
         assert!(!p.irr_from_rescue);
         assert_eq!(p.rescue_guard, super::RescueGuardParams::DEFAULT);
+    }
+
+    #[test]
+    fn pure_irr_defaults_and_json_override() {
+        let d = ShortModelParams::default().sink_gate.pure_irr;
+        assert_eq!(d, super::PureIrrParams::DEFAULT);
+        assert!((d.min_purity - 0.85).abs() < 1e-12);
+        assert_eq!(d.family_min_explained_bases, 3);
+        let j = r#"{"sink_gate":{"pure_irr":{"family_min_explained_bases":5}}}"#;
+        let p = ShortModelParams::from_json(j).unwrap().sink_gate.pure_irr;
+        assert_eq!(p.family_min_explained_bases, 5);
+        assert!((p.min_purity - 0.85).abs() < 1e-12);
+        let j = r#"{"sink_gate":{"pure_irr":{"min_purity":0.9}}}"#;
+        let p = ShortModelParams::from_json(j).unwrap().sink_gate.pure_irr;
+        assert!((p.min_purity - 0.9).abs() < 1e-12);
+        assert!(ShortModelParams::from_json(r#"{"sink_gate":{"pure_irr":{"x":1}}}"#).is_err());
     }
 }

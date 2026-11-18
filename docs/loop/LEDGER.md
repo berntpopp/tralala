@@ -1160,3 +1160,18 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
   - FOXL2 pairs map to GC sites missing from the sinks;
   - HOXA13 multi-pack sharing;
   - phantom genotypes from pooled pairs at loci with zero own reads (NoReads no-call is a user decision).
+
+## 2026-11-19: v5.1 (stutter-aware GC heal) + R103 = e21190b is the new rung baseline
+
+- v5.1 vs v5.0 (R99): PASS unchanged; 70 LowGQ long rows changed (TBX1 500 222 → 257). The stutter damage was real but minor.
+- e21190b identity vs it4R103 (4aafc6c): v4 tune 4136/4136, heldout 4136/4136, mbranch 384/384, gcab A/B 112/112.
+- R103 on v5.1 vs R99:
+  - gates 1/2 PASS; 0 PASS flips (tune 215/0, heldout 217/2 both);
+  - gate 5 tune 324 → 333/388 (very_long 61 → 66, beyond_5x 80 → 83), heldout 331 → 338;
+  - 0 normal inflation; L103 long identical.
+- Correction (sim): v5 tune's 2 wrong PASS (FXS 24/41 → 42, GLS 21/40 → 39, GQ 15–18) are on the native LONG-read arm. Short reads are 215/0.
+- Open: SCA8 length overshoot (ws-7x), NoReads no-call (ws-7y, user chose no-call), rescue_guard re-measure (rwguard), FOXL2 sink gap, GC very_long still about 45 % short, long-read ±1 at GQ 15–18.
+- ws-7x (no code): the SCA8 overshoot is a simulator in-repeat coverage bias, not the caller.
+  - Manifest fragments fully in-tract vs uniform placement: SCA8 1.35–1.37, FRDA 1.27, HOXA13 1.09, BPES 0.96, NOP56 0.83, TBX1 0.83. The bias is motif-specific and not monotone in GC.
+  - The caller's expected pairs at truth match uniform placement within ~5 %; its length is where expected = counted. Asked the sim to check per-motif in-repeat/flank depth on real HG002.
+  - Side notes, not fixed: GC ratio uses the first motif (CTA), not the expanding one; decoy-mapped pairs can reach 20 bp into the flank vs the 4 bp model allowance.

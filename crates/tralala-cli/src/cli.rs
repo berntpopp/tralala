@@ -113,6 +113,10 @@ pub struct SinksArgs {
     pub long_min_bp: usize,
     /// Longest degenerate long-read tracts kept per motif (`--long-max-per-motif`).
     pub long_max_per_motif: usize,
+    /// Longest mixed-unit tracts of the degenerate classes kept per label (`--mixed-max-per-motif`).
+    pub mixed_max_per_motif: usize,
+    /// Per-label overrides of `mixed_max_per_motif` (`--mixed-max-per-motif <MOTIF>=<N>`).
+    pub mixed_motif_max: BTreeMap<Vec<u8>, usize>,
     /// Also every canonical motif of 1 to this many bp (`--all-motifs-up-to`).
     pub all_motifs_up_to: Option<usize>,
     /// Output `BED` path (`-o` / `--out`; `None` writes to `stdout`).
@@ -395,7 +399,8 @@ fn parse_motif_len(parser: &mut lexopt::Parser) -> Result<usize, String> {
 const SINKS_HELP: &str = "\
 USAGE:
     tralala sinks -f <FASTA> (-p <PACKS> | -c <CATALOG> | --all-motifs-up-to <K>) [--min-bp <N>]
-                  [--max-per-motif <N>]... [--long-min-bp <N>] [--long-max-per-motif <N>] [-o <BED>]
+                  [--max-per-motif <N>]... [--long-min-bp <N>] [--long-max-per-motif <N>]
+                  [--mixed-max-per-motif <N>] [-o <BED>]
 
 Lists the --max-per-motif longest pure reference tracts of each catalogue motif (default 32, each at
 least --min-bp, default 30). bwa parks in-repeat read pairs of an expanded allele on the longest tracts of
@@ -407,83 +412,101 @@ Also lists, with a 5th column `long`, the --long-max-per-motif longest degenerat
 each motif (default 8, each at least --long-min-bp, default 150): minimap2 parks a short-flank amplicon
 of an expanded allele there (hg38 DM2 CCTG: chr17:81809119-81809788). Only long-read harvests use them.
 
+Then lists the --mixed-max-per-motif longest mixed-unit tracts (default 32 per label, each at least
+--min-bp; <MOTIF>=<N> as for --max-per-motif) of each degenerate class: a locus whose units differ at one position (FOXL2 AGC CGC GGC TGC:
+NGC). Each unit in phase matches the class (mismatched bases >= 20 bp apart), no unit fills 80 % of
+it, and the row is labelled with its most frequent canonical unit. bwa scatters in-repeat pairs of a
+mixed-codon (GCN)n allele over such tracts (hg38 FOXL2: chr17:28043078-28043122).
+
 --all-motifs-up-to <K> adds every canonical motif of 1 to K bp (K <= 8; rotations and reverse
 complements are one motif) to the catalogue's, so motifs outside the packs get sink tracts too.
 ";
 
+/// `tralala sinks` defaults (the `--help` text's).
+impl Default for SinksArgs {
+    fn default() -> Self {
+        Self {
+            reference: PathBuf::new(),
+            packs: None,
+            catalog: None,
+            catalog_format: CatalogFormat::Auto,
+            build: "hg38".to_owned(),
+            min_bp: 30,
+            max_per_motif: 32,
+            motif_max: BTreeMap::new(),
+            long_min_bp: 150,
+            long_max_per_motif: 8,
+            mixed_max_per_motif: 32,
+            mixed_motif_max: BTreeMap::new(),
+            all_motifs_up_to: None,
+            out: None,
+        }
+    }
+}
+
 fn parse_sinks_subcommand(parser: &mut lexopt::Parser) -> Result<Command, String> {
     use lexopt::prelude::*;
-    let (mut reference, mut packs, mut catalog, mut out) = (None, None, None, None);
-    let (mut catalog_format, mut build) = (CatalogFormat::Auto, "hg38".to_owned());
-    let (mut min_bp, mut max_per_motif) = (30, 32);
-    let (mut long_min_bp, mut long_max_per_motif) = (150, 8);
-    let (mut all_motifs_up_to, mut motif_max) = (None, BTreeMap::new());
+    let (mut a, mut reference) = (SinksArgs::default(), None);
     while let Some(arg) = parser.next().map_err(|e| e.to_string())? {
         match arg {
             Short('h') | Long("help") => return Ok(Command::Help(SINKS_HELP)),
             Short('f') | Long("reference") => {
                 set_once(&mut reference, next_path(parser)?, "--reference")?;
             }
-            Short('p') | Long("packs") => set_once(&mut packs, next_path(parser)?, "--packs")?,
+            Short('p') | Long("packs") => set_once(&mut a.packs, next_path(parser)?, "--packs")?,
             Short('c') | Long("catalog") => {
-                set_once(&mut catalog, next_path(parser)?, "--catalog")?;
+                set_once(&mut a.catalog, next_path(parser)?, "--catalog")?;
             }
-            Long("catalog-format") => catalog_format = parse_catalog_format(&next_str(parser)?)?,
-            Short('b') | Long("build") => build = next_str(parser)?,
-            Long("min-bp") => min_bp = parse_positive(&next_str(parser)?, "--min-bp")?,
+            Long("catalog-format") => a.catalog_format = parse_catalog_format(&next_str(parser)?)?,
+            Short('b') | Long("build") => a.build = next_str(parser)?,
+            Long("min-bp") => a.min_bp = parse_positive(&next_str(parser)?, "--min-bp")?,
             Long("max-per-motif") => {
-                parse_max_per_motif(&next_str(parser)?, &mut max_per_motif, &mut motif_max)?;
+                let v = next_str(parser)?;
+                let (n, per) = (&mut a.max_per_motif, &mut a.motif_max);
+                parse_max_per_motif(("--max-per-motif", &v), n, per)?;
             }
             Long("long-min-bp") => {
-                long_min_bp = parse_positive(&next_str(parser)?, "--long-min-bp")?;
+                a.long_min_bp = parse_positive(&next_str(parser)?, "--long-min-bp")?;
             }
             Long("long-max-per-motif") => {
-                long_max_per_motif = parse_positive(&next_str(parser)?, "--long-max-per-motif")?;
+                a.long_max_per_motif = parse_positive(&next_str(parser)?, "--long-max-per-motif")?;
             }
-            Long("all-motifs-up-to") => all_motifs_up_to = Some(parse_motif_len(parser)?),
-            Short('o') | Long("out") => out = opt_stdout_path(next_path(parser)?),
+            Long("mixed-max-per-motif") => {
+                let v = next_str(parser)?;
+                let (n, per) = (&mut a.mixed_max_per_motif, &mut a.mixed_motif_max);
+                parse_max_per_motif(("--mixed-max-per-motif", &v), n, per)?;
+            }
+            Long("all-motifs-up-to") => a.all_motifs_up_to = Some(parse_motif_len(parser)?),
+            Short('o') | Long("out") => a.out = opt_stdout_path(next_path(parser)?),
             other => return Err(format!("unexpected option in 'sinks': {other:?}")),
         }
     }
-    let reference = reference.ok_or_else(|| "missing required --reference <FASTA>".to_owned())?;
-    if packs.is_none() && catalog.is_none() && all_motifs_up_to.is_none() {
+    a.reference = reference.ok_or_else(|| "missing required --reference <FASTA>".to_owned())?;
+    if a.packs.is_none() && a.catalog.is_none() && a.all_motifs_up_to.is_none() {
         return Err(
             "missing motifs: provide --packs <PATH>, --catalog <FILE> or --all-motifs-up-to <K>"
                 .to_owned(),
         );
     }
-    Ok(Command::Sinks(SinksArgs {
-        reference,
-        packs,
-        catalog,
-        catalog_format,
-        build,
-        min_bp,
-        max_per_motif,
-        motif_max,
-        long_min_bp,
-        long_max_per_motif,
-        all_motifs_up_to,
-        out,
-    }))
+    Ok(Command::Sinks(a))
 }
 
 /// `--max-per-motif <N>` sets the default cap; `<MOTIF>=<N>` (repeatable) overrides it for that
 /// motif, in any rotation or strand.
 fn parse_max_per_motif(
-    v: &str,
+    (flag, v): (&str, &str),
     default: &mut usize,
     per: &mut BTreeMap<Vec<u8>, usize>,
 ) -> Result<(), String> {
     let Some((m, n)) = v.split_once('=') else {
-        *default = parse_positive(v, "--max-per-motif")?;
+        *default = parse_positive(v, flag)?;
         return Ok(());
     };
     if m.is_empty() || !m.bytes().all(|b| b"ACGTacgt".contains(&b)) {
-        return Err(format!("--max-per-motif: invalid motif '{m}'"));
+        return Err(format!("{flag}: invalid motif '{m}'"));
     }
     let motif = canonical_motif(&m.to_ascii_uppercase().into_bytes());
-    per.insert(motif, parse_positive(n, "--max-per-motif")?);
+    per.insert(motif, parse_positive(n, flag)?);
     Ok(())
 }
 

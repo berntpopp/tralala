@@ -76,7 +76,8 @@ impl ActiveBranch {
     }
 
     /// Returns `true` if `canon_motif` belongs to this branch's repeat unit repertoire
-    /// (exact canonical motif, exact periodic sub/super-repeat, or `>= 0.70` 12-mer overlap).
+    /// (exact canonical motif, exact periodic sub/super-repeat, a unit of a family label such as
+    /// `CNG`, or `>= 0.70` 12-mer overlap).
     #[must_use]
     pub(crate) fn matches_motif(&self, canon_motif: &[u8]) -> bool {
         if self
@@ -89,6 +90,7 @@ impl ActiveBranch {
         if self.unit_seqs.iter().any(|u| {
             is_exact_periodic_subrepeat(canon_motif, u)
                 || is_exact_periodic_subrepeat(u, canon_motif)
+                || crate::degenerate::unit_fits_class(canon_motif, u)
         }) {
             return true;
         }
