@@ -8,7 +8,8 @@ use crate::harvest::sink::{
     ANCHOR_IRR_MIN_PURITY, CatalogMotifTable, PURE_IRR_MIN_PURITY, VNTR_KMER_LEN,
 };
 
-/// Evaluates best repeat purity of `seq` across cyclic `STR` motifs and `VNTR` 12-mer dimers.
+/// Evaluates best repeat purity of `seq` across cyclic `STR` motifs and `VNTR` unit 12-mers
+/// (unit-pair dimers and, for short units, every unit tuple).
 ///
 /// # Exactness
 /// The result is exact only when it is `>= 0.80`. Motifs that provably cannot reach `0.80` are
@@ -109,6 +110,22 @@ fn has_kmer(bits: &[u64], k: u32) -> bool {
         .ok()
         .and_then(|i| bits.get(i))
         .is_some_and(|w| (w >> (k & 63)) & 1 == 1)
+}
+
+impl CatalogMotifTable {
+    /// The motif a pure pair counts under: the mates' shared motif, or the `VNTR` entry canon
+    /// when the mates scored two motifs of one degenerate locus (a codon-mix mate and a
+    /// `CCG`-rich mate of the same `(GCN)n` tract).
+    #[must_use]
+    pub fn pair_motif<'a>(&'a self, m1: &'a [u8], m2: &'a [u8]) -> Option<&'a [u8]> {
+        if m1 == m2 {
+            return Some(m1);
+        }
+        let key = if m1 < m2 { (m1, m2) } else { (m2, m1) };
+        self.vntr_pair_canon
+            .get(&(key.0.to_vec(), key.1.to_vec()))
+            .map(Vec::as_slice)
+    }
 }
 
 /// Best motif and purity of an `IRR`-eligible read: primary, paired, not `QC`-fail, not
@@ -406,8 +423,7 @@ mod tests {
             .collect();
         let table = CatalogMotifTable {
             cyclic_motifs,
-            vntr_entries: Vec::new(),
-            vntr_union: Vec::new(),
+            ..CatalogMotifTable::default()
         };
         let mut rng = RngStream::new(7, "PURITY_PREFILTER");
         for trial in 0..600_usize {
@@ -521,6 +537,7 @@ mod tests {
                 .collect(),
             vntr_union: kmer12_bitset(union.iter().copied()),
             vntr_entries,
+            ..CatalogMotifTable::default()
         };
         (table, union)
     }
@@ -583,5 +600,57 @@ mod tests {
             assert_exact_at_or_above_anchor(fast, slow);
         }
         assert!(above > 2_000 && below > 2_000, "{above} {below}");
+    }
+
+    /// A clean in-repeat pair (1 and 2 edits) of a degenerate `(GCN)n` polyalanine tract (TBX1,
+    /// R99, WS-7W). Mate 1's codon mix reaches no cyclic motif's 0.85 and is not a unit dimer:
+    /// only every unit tuple covers it (`AGC`). Mate 2 is cyclic `CCG` at 0.86, a sibling motif
+    /// of the same locus, so the pair still pools.
+    fn mixed_codon_pair(loci: &[tralala_core::catalog::LocusSpec]) -> Option<Vec<u8>> {
+        let table = crate::harvest::sink::compile_catalog_motif_table(loci);
+        let r1 = concat!(
+            "CTGCCGCCGCGGCCGCCGCTGCCGCCGCCGCAGCTGCCGCCGCGGCCGCCGCGGCCGCGGCCGCGGCCGCGGCCGCCGCCGCC",
+            "GCCGCAGCTGCCGCTGCCGCCGCCGCCGCTGCCGCTGCCGCTGCCGCCGCGCCGCCGCAGCTGCCGCC"
+        );
+        let r2 = concat!(
+            "CCGCTGCCGCGGCCGCAGCTGCCGCCGCGGCCGCAGCTGCCGCCGCGGCCGCCGCGGCCGCGGCCGCCGCAGCTGCCGCAGCT",
+            "TCCGCGGCCGCCGCTGCCGCGGCCGCCGCCGCCGCAGCTGCCGCCGCCGCCGCCGCTGCCGCCGCCGC"
+        );
+        let m1 = best_catalog_motif_purity(r1.as_bytes(), &table);
+        assert!(m1.is_some_and(|(_, p)| p >= PURE_IRR_MIN_PURITY), "{m1:?}");
+        crate::harvest::sink::pair_pure_irr(r1.as_bytes(), r2.as_bytes(), &table)
+            .map(<[u8]>::to_vec)
+    }
+
+    #[test]
+    fn mixed_codon_polyalanine_pair_is_pooled() {
+        let cat = "chr22\t19766762\t19766807\tID=T;MOTIFS=GCN;STRUC=(GCN)n\n";
+        let loci = tralala_core::catalog::parse_trgt_catalog(cat).unwrap_or_default();
+        assert_eq!(mixed_codon_pair(&loci), Some(b"AGC".to_vec()));
+    }
+
+    /// With the packs loaded the `AGC`/`CCG` links point both ways (`XYLT1`, `HTT`) and
+    /// `NOTCH2NLC` adds `CCG`/`AGG`: the mate pair must still find its locus.
+    #[test]
+    fn mixed_codon_pair_pools_beside_other_gc_packs() {
+        let packs = [
+            include_str!("../../../../packs/HD_HTT/pack.json"),
+            include_str!("../../../../packs/DBQD2_XYLT1/pack.json"),
+            include_str!("../../../../packs/NIID_NOTCH2NLC/pack.json"),
+            include_str!("../../../../packs/TOF_TBX1/pack.json"),
+        ];
+        let loci: Vec<_> = packs
+            .iter()
+            .filter_map(|j| tralala_core::catalog::load_pack_json(j, "hg38").ok())
+            .collect();
+        assert_eq!(loci.len(), 4);
+        // Under the label the locus weights use (`canonical_motifs[0]`, `CCG` for the pack),
+        // or the pool share never reaches TBX1.
+        let tbx1 = loci
+            .iter()
+            .find(|l| l.id == "TOF_TBX1")
+            .map(|l| l.canonical_motifs[0].clone());
+        assert_eq!(tbx1.as_deref(), Some(b"CCG".as_slice()));
+        assert_eq!(mixed_codon_pair(&loci), tbx1);
     }
 }

@@ -7,8 +7,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use rustc_hash::{FxHashMap, FxHashSet};
 use tralala_core::catalog::{CompiledSegment, LocusSpec};
 use tralala_core::genotype::sink_gate::SinkGateParams;
-use tralala_core::genotype::{GlobalIrrPool, RawReadRecord, ReadBag};
-use tralala_core::seq::{canonical_motif, for_each_canonical_kmer, revcomp_bytes};
+use tralala_core::genotype::{GlobalIrrPool, RawReadRecord, ReadBag, short_unit_tuple_kmers};
+use tralala_core::seq::{for_each_canonical_kmer, revcomp_bytes};
 
 use crate::bam::BamRecord;
 use crate::bgzf::VirtualOffset;
@@ -35,7 +35,8 @@ const UNPLACED_BATCH_BASES: usize = 32 << 20;
 pub struct VntrKmerEntry {
     /// Representative canonical motif (`locus.canonical_motifs`) for `GlobalIrrPool` accounting.
     pub canon_motif: Vec<u8>,
-    /// Sorted deduplicated 2-bit canonical 12-mers (`u32`) across units and unit-pair dimers.
+    /// Sorted deduplicated 2-bit canonical 12-mers (`u32`) across units, unit-pair dimers and,
+    /// for 2..=8 short units, every unit tuple (`short_unit_tuple_kmers`).
     pub kmers12: Vec<u32>,
 }
 
@@ -48,6 +49,9 @@ pub struct CatalogMotifTable {
     pub vntr_entries: Vec<VntrKmerEntry>,
     /// Direct-address 12-mer bitset (`kmer12_bitset`) of every `vntr_entries[].kmers12`.
     pub vntr_union: Vec<u64>,
+    /// Sorted motif pair `(a < b)` of one locus with a `VNTR` entry (`(GCN)n`: `AGC`, `CCG`) ->
+    /// that entry's canon (first such locus): mates scored by either motif still make one pair.
+    pub vntr_pair_canon: BTreeMap<(Vec<u8>, Vec<u8>), Vec<u8>>,
 }
 
 impl CatalogMotifTable {
@@ -97,12 +101,11 @@ pub(crate) use crate::harvest::purity::irr_read_purity;
 
 fn collect_locus_vntr_units(loc: &LocusSpec) -> (Option<Vec<u8>>, Vec<Vec<u8>>) {
     let min_len = if loc.primary_motif_len >= 3 { 3 } else { 1 };
-    let mut rep_canon: Option<Vec<u8>> = None;
     let mut unique = BTreeSet::new();
     let mut ordered = Vec::new();
 
     for branch in &loc.branches {
-        for (seg, &is_counted) in branch.segments.iter().zip(&branch.counted_mask) {
+        for seg in &branch.segments {
             let seg_units = match seg {
                 CompiledSegment::Repeat { units, .. } | CompiledSegment::Array { units, .. } => {
                     units.as_slice()
@@ -110,13 +113,8 @@ fn collect_locus_vntr_units(loc: &LocusSpec) -> (Option<Vec<u8>>, Vec<Vec<u8>>) 
                 _ => continue,
             };
             for u in seg_units {
-                if u.seq.len() >= min_len {
-                    if rep_canon.is_none() && is_counted {
-                        rep_canon = Some(canonical_motif(&u.seq));
-                    }
-                    if unique.insert(u.seq.clone()) {
-                        ordered.push(u.seq.clone());
-                    }
+                if u.seq.len() >= min_len && unique.insert(u.seq.clone()) {
+                    ordered.push(u.seq.clone());
                 }
             }
         }
@@ -127,7 +125,9 @@ fn collect_locus_vntr_units(loc: &LocusSpec) -> (Option<Vec<u8>>, Vec<Vec<u8>>) 
         }
     }
     append_variant_vntr_units(loc, min_len, &mut unique, &mut ordered);
-    let canon = rep_canon.or_else(|| loc.canonical_motifs.first().cloned());
+    // The locus-side label of a unit-k-mer read (`best_irr_motif_purity_with_kmers`): pool pairs
+    // must carry it, or the locus weights give them no share (WS-7W, TBX1 `CCG` vs `AGC`).
+    let canon = loc.canonical_motifs.first().cloned();
     (canon, ordered)
 }
 
@@ -180,6 +180,8 @@ fn build_locus_vntr_entry(loc: &LocusSpec) -> Option<VntrKmerEntry> {
             });
         }
     }
+    // Mixed codon runs (`(GCN)n` polyalanine) are not unit dimers: a clean pair would miss the pool.
+    kmers12.extend(short_unit_tuple_kmers(&units));
     kmers12.sort_unstable();
     kmers12.dedup();
     (!kmers12.is_empty()).then_some(VntrKmerEntry {
@@ -193,6 +195,7 @@ fn build_locus_vntr_entry(loc: &LocusSpec) -> Option<VntrKmerEntry> {
 pub fn compile_catalog_motif_table(loci: &[LocusSpec]) -> CatalogMotifTable {
     let mut canons = BTreeSet::new();
     let mut vntr_by_canon: BTreeMap<Vec<u8>, Vec<u32>> = BTreeMap::new();
+    let mut vntr_pair_canon = BTreeMap::new();
 
     for loc in loci {
         for cm in &loc.canonical_motifs {
@@ -201,6 +204,14 @@ pub fn compile_catalog_motif_table(loci: &[LocusSpec]) -> CatalogMotifTable {
             }
         }
         if let Some(entry) = build_locus_vntr_entry(loc) {
+            for (i, a) in loc.canonical_motifs.iter().enumerate() {
+                for b in &loc.canonical_motifs[i + 1..] {
+                    let key = if a < b { (a, b) } else { (b, a) };
+                    vntr_pair_canon
+                        .entry((key.0.clone(), key.1.clone()))
+                        .or_insert_with(|| entry.canon_motif.clone());
+                }
+            }
             vntr_by_canon
                 .entry(entry.canon_motif)
                 .or_default()
@@ -230,6 +241,7 @@ pub fn compile_catalog_motif_table(loci: &[LocusSpec]) -> CatalogMotifTable {
         cyclic_motifs,
         vntr_entries,
         vntr_union,
+        vntr_pair_canon,
     }
 }
 
@@ -260,10 +272,10 @@ pub(crate) fn pair_pure_irr<'a>(
         return None;
     }
     let (cm2, p2) = best_catalog_motif_purity(seq2, motif_table)?;
-    if p2 < PURE_IRR_MIN_PURITY || cm1 != cm2 {
+    if p2 < PURE_IRR_MIN_PURITY {
         return None;
     }
-    Some(cm1)
+    motif_table.pair_motif(cm1, cm2)
 }
 
 /// A pending pure read keeps only its mate bit and best motif: a pair needs nothing else.
@@ -298,18 +310,29 @@ impl<'a> PendingIrrTracker<'a> {
     }
 
     /// `pur` is the [`irr_read_purity`] of `rec`, precomputed so batches can score in parallel.
-    /// A pair counts when both mates reach `PURE_IRR_MIN_PURITY` on the same motif.
-    pub(crate) fn ingest_bam_record(&mut self, rec: &BamRecord, pur: Option<(&'a [u8], f64)>) {
+    /// A pair counts when both mates reach `PURE_IRR_MIN_PURITY` on one `pair_motif`.
+    pub(crate) fn ingest_bam_record(
+        &mut self,
+        rec: &BamRecord,
+        pur: Option<(&'a [u8], f64)>,
+        table: &'a CatalogMotifTable,
+    ) {
         if let Some((motif, _)) = pur.filter(|&(_, p)| p >= PURE_IRR_MIN_PURITY) {
-            self.ingest_pure(&rec.qname, rec.flag & 0xC0, motif);
+            self.ingest_pure(&rec.qname, rec.flag & 0xC0, motif, table);
         }
     }
 
     /// A pure read (purity at least `PURE_IRR_MIN_PURITY` on `motif`).
-    fn ingest_pure(&mut self, qname: &[u8], mate_bit: u16, motif: &'a [u8]) {
+    fn ingest_pure(
+        &mut self,
+        qname: &[u8],
+        mate_bit: u16,
+        motif: &'a [u8],
+        table: &'a CatalogMotifTable,
+    ) {
         if let Some(prev) = self.pending.remove(qname)
             && prev.mate_bit != mate_bit
-            && prev.motif == motif
+            && let Some(motif) = table.pair_motif(prev.motif, motif)
         {
             match &mut self.pair_qnames {
                 Some(q) => q.push((qname.to_vec(), motif)),
@@ -450,7 +473,8 @@ impl<'a> SinkSweepState<'a> {
                     mate_bit,
                     motif,
                 } => {
-                    self.irr_tracker.ingest_pure(qname, *mate_bit, motif);
+                    self.irr_tracker
+                        .ingest_pure(qname, *mate_bit, motif, self.motif_table);
                     true
                 }
                 SweepKind::Wanted(w) => self.ingest_bam_record(&w.0, w.1, plan, locus_reads),
@@ -489,7 +513,8 @@ impl<'a> SinkSweepState<'a> {
         {
             return false;
         }
-        self.irr_tracker.ingest_bam_record(rec, pur);
+        self.irr_tracker
+            .ingest_bam_record(rec, pur, self.motif_table);
         pur.is_some_and(|(_, p)| p >= PURE_IRR_MIN_PURITY)
     }
 
