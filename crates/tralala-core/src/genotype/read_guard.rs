@@ -12,6 +12,9 @@ pub struct ReadGuardParams {
     /// (`1e-3`): one chimeric read (FXS 30/30 with one 22-unit read, `MC` `18_4` on no
     /// haplotype) no longer founds an allele at `PASS`; `0` turns it off.
     pub enclosing_outlier_frac: f64,
+    /// Other enclosing reads a lone read needs to be an outlier among (`3`): SCA2 22/32 at
+    /// 30x drew one 22 and two 32 reads, a true allele the floor cost its `PASS`.
+    pub enclosing_outlier_min_others: usize,
     /// A partial run longer than an allele by more than this many units (`3`: stutter stays
     /// stutter) is not a stutter read of it (C9 13/23 called 13/13 on a 22-unit partial).
     pub long_partial_gap_units: u32,
@@ -25,6 +28,7 @@ impl ReadGuardParams {
     /// The defaults.
     pub const DEFAULT: Self = Self {
         enclosing_outlier_frac: 1e-3,
+        enclosing_outlier_min_others: 3,
         long_partial_gap_units: 3,
         long_partial_floor: 1.0,
     };
@@ -62,6 +66,9 @@ impl ReadGuardParams {
                 at.fold((0.0, 0), |a, b| if b.0 > a.0 { b } else { a })
             })
             .collect();
+        if best.len() <= self.enclosing_outlier_min_others {
+            return;
+        }
         for (i, &(rate, c)) in best.iter().enumerate() {
             // Shorter than every other read: an allele that short is the easiest to enclose.
             if best

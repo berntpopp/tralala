@@ -25,35 +25,44 @@ fn partial_run_past_stutter_takes_the_long_floor() {
 
 /// FXS 30/30 with one chimeric 22-unit enclosing read: its background rises to the outlier
 /// share of its best rate, so it costs `ln 1e3`, not the stutter tail (`e^-14`). Two reads
-/// within a unit of each other found an allele and keep their background.
+/// within a unit of each other found an allele and keep their background, and a lone read
+/// among fewer than `enclosing_outlier_min_others` others is no outlier.
 #[test]
 fn lone_enclosing_read_floors_at_share_of_best_rate() {
     let g = ReadGuardParams::DEFAULT;
-    // Reads: 0 best at 22 (alone, shortest), 1 and 2 best at 30 and 31, 3 past `n_enc`.
+    // Reads: 0 best at 22 (alone, shortest), 1-3 best at 30 or 31, 4 past `n_enc`.
     let (c22, c30, c31) = (
-        [0.08_f64, 1e-14, 1e-14, 0.5],
-        [1e-14_f64, 0.04, 0.01, 0.5],
-        [1e-14_f64, 0.01, 0.04, 0.5],
+        [0.08_f64, 1e-14, 1e-14, 1e-14, 0.5],
+        [1e-14_f64, 0.04, 0.01, 0.04, 0.5],
+        [1e-14_f64, 0.01, 0.04, 0.01, 0.5],
     );
     let pts = [(22, &c22[..]), (30, &c30[..]), (31, &c31[..])];
-    let mut frd = vec![1e-11; 4];
-    g.floor_enclosing(&mut frd, 3, &pts.into_iter());
+    let mut frd = vec![1e-11; 5];
+    g.floor_enclosing(&mut frd, 4, &pts.into_iter());
     assert!((frd[0] - 8e-5).abs() < 1e-12, "{frd:?}");
     assert!(
         frd[1..].iter().all(|&x| (x - 1e-11).abs() < 1e-20),
         "{frd:?}"
     );
-    let mut frd = vec![1e-11; 4];
-    g.floor_enclosing(&mut frd, 3, &[(30, &c30[..]), (36, &c22[..])].into_iter());
+    let mut frd = vec![1e-11; 5];
+    g.floor_enclosing(&mut frd, 4, &[(30, &c30[..]), (36, &c22[..])].into_iter());
     assert!(
         (frd[0] - 1e-11).abs() < 1e-20,
         "a lone longer read keeps it: {frd:?}"
+    );
+    // SCA2 22/32 (CTG,TTG) at 30x: one read at 22, two at 32. Two others are no majority the
+    // lone read stands out from: the guard stays off.
+    let mut frd = vec![1e-11; 5];
+    g.floor_enclosing(&mut frd, 3, &[(22, &c22[..]), (32, &c30[..])].into_iter());
+    assert!(
+        (frd[0] - 1e-11).abs() < 1e-20,
+        "a lone read among 2 others keeps it: {frd:?}"
     );
     let off = ReadGuardParams {
         enclosing_outlier_frac: 0.0,
         ..g
     };
-    let mut frd = vec![1e-11; 4];
-    off.floor_enclosing(&mut frd, 3, &pts.into_iter());
+    let mut frd = vec![1e-11; 5];
+    off.floor_enclosing(&mut frd, 4, &pts.into_iter());
     assert!((frd[0] - 1e-11).abs() < 1e-20);
 }
