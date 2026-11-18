@@ -238,19 +238,31 @@ pub(super) fn container_offsets(
 }
 
 /// The `CRAM` file, charging every read request to [`crate::io_stats`] as the `BAM` path does.
-struct CountedFile(File);
+/// A read never passes `fill_end` (when ahead): a far seek to a sparse container then refills
+/// the buffer with that container run's bytes, not a whole buffer of containers never decoded.
+struct CountedFile {
+    file: File,
+    pos: u64,
+    fill_end: Option<u64>,
+}
 
 impl Read for CountedFile {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        let n = self.0.read(buf)?;
+        let ahead = self.fill_end.and_then(|e| e.checked_sub(self.pos));
+        let cap = ahead.filter(|&a| a > 0).map_or(buf.len(), |a| {
+            buf.len().min(usize::try_from(a).unwrap_or(usize::MAX))
+        });
+        let n = self.file.read(buf.get_mut(..cap).unwrap_or_default())?;
         crate::io_stats::add_read(n);
+        self.pos += u64::try_from(n).unwrap_or(0);
         Ok(n)
     }
 }
 
 impl Seek for CountedFile {
     fn seek(&mut self, pos: SeekFrom) -> std::io::Result<u64> {
-        self.0.seek(pos)
+        self.pos = self.file.seek(pos)?;
+        Ok(self.pos)
     }
 }
 
@@ -266,10 +278,22 @@ pub(crate) struct SeekBuf {
 impl SeekBuf {
     pub(crate) fn open(path: &Path) -> Result<Self, IoError> {
         Ok(Self {
-            inner: BufReader::with_capacity(READ_BUF_BYTES, CountedFile(File::open(path)?)),
+            inner: BufReader::with_capacity(
+                READ_BUF_BYTES,
+                CountedFile {
+                    file: File::open(path)?,
+                    pos: 0,
+                    fill_end: None,
+                },
+            ),
             pos: 0,
             capture: None,
         })
+    }
+
+    /// File offset buffer refills stop at while ahead of them (`None`: whole buffers).
+    pub(crate) fn set_fill_end(&mut self, end: Option<u64>) {
+        self.inner.get_mut().fill_end = end;
     }
 
     /// Starts recording the bytes read, replacing any earlier recording.
@@ -346,6 +370,33 @@ mod tests {
             f.read_exact(&mut got)?;
             assert_eq!(&got[..], &data[at(p)..at(p) + 64], "{pos:?}");
             assert_eq!(f.stream_position()?, p + 64, "{pos:?}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[test]
+    fn a_planned_far_seek_reads_only_up_to_the_fill_end() -> TestResult {
+        let dir = std::env::temp_dir().join(format!("tralala_seekfill_{}", std::process::id()));
+        std::fs::create_dir_all(&dir)?;
+        let path = dir.join("f.bin");
+        let data: Vec<u8> = (0..(READ_BUF_BYTES * 3))
+            .map(|i| u8::try_from(i % 253).unwrap_or(0))
+            .collect();
+        std::fs::write(&path, &data)?;
+        let at = u64::try_from(READ_BUF_BYTES * 2)?;
+        // Planned: one exact 2.5 kb read; unplanned: a whole buffer.
+        for (fill_end, want) in [(Some(at + 2_500), 2_500), (None, READ_BUF_BYTES)] {
+            let mut f = SeekBuf::open(&path)?;
+            f.set_fill_end(fill_end);
+            let before = crate::io_stats::thread_counts()[3];
+            f.seek(SeekFrom::Start(at))?;
+            let mut got = vec![0_u8; 2_000];
+            f.read_exact(&mut got)?;
+            let off = usize::try_from(at)?;
+            assert_eq!(got, &data[off..off + 2_000]);
+            let read = crate::io_stats::thread_counts()[3] - before;
+            assert_eq!(read, u64::try_from(want)?, "{fill_end:?}");
         }
         let _ = std::fs::remove_dir_all(&dir);
         Ok(())
