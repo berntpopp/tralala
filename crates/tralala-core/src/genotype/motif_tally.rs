@@ -207,6 +207,7 @@ mod tests {
             closes_count: false,
             crosses_literal: false,
             units: units.to_vec(),
+            unique_anchor: true,
         }
     }
 

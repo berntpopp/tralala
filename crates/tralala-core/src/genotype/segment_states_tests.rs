@@ -32,6 +32,7 @@ fn partial(segments: Vec<u32>, anchored_left: bool) -> FlankingPartialFrag {
         closes_count: false,
         crosses_literal: false,
         units: Vec::new(),
+        unique_anchor: true,
         from_seg0: anchored_left,
     }
 }

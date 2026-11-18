@@ -18,6 +18,10 @@ use crate::genotype::weak_anchor::partial_far_llrs;
 
 /// Single-flank anchored read extending `min_units` into the repeat tract.
 #[derive(Debug, Clone)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent per-read evidence flags, not a state machine"
+)]
 pub(crate) struct FlankingPartialFrag {
     pub(crate) min_units: u32,
     pub(crate) overhang_bp: u32,
@@ -39,6 +43,8 @@ pub(crate) struct FlankingPartialFrag {
     /// Motif index of each decoded unit of the tail in pack order (the decomposition's
     /// `unit_chain`): the per-motif makeup an expanded allele's `MC` is read from.
     pub(crate) units: Vec<u16>,
+    /// Its flank piece is unique ([`super::UniqueFlank`]): the locus's own read for `NoReads`.
+    pub(crate) unique_anchor: bool,
 }
 
 fn partial_repeat_bounds(
@@ -200,6 +206,11 @@ fn partial_from_tail(
         closes_count,
         crosses_literal,
         units,
+        unique_anchor: env.unique.is_unique(if left {
+            &hit.seq_plus[..beg]
+        } else {
+            &hit.seq_plus[end..]
+        }),
     })
 }
 
