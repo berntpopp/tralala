@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
+use crate::catalog::LocusSpec;
 use crate::num::{u64_to_f64, usize_to_f64};
 
 /// Whether `eta` is estimated.
@@ -178,14 +179,36 @@ pub fn estimate_eta(
     (etas, rows)
 }
 
-/// The `eta` of a locus: its first canonical motif's (`1` when unestimated).
+/// The `eta` of a locus: that of the motif with the most pooled pairs allocated to it
+/// (`alloc`; ties: the smallest motif), else its first canonical motif's; `1` when unestimated.
 #[must_use]
-pub fn locus_eta(etas: &BTreeMap<Vec<u8>, f64>, canonical_motifs: &[Vec<u8>]) -> f64 {
-    canonical_motifs
-        .first()
+pub fn locus_eta(
+    etas: &BTreeMap<Vec<u8>, f64>,
+    canonical_motifs: &[Vec<u8>],
+    alloc: &BTreeMap<Vec<u8>, u32>,
+) -> f64 {
+    let pooled = alloc
+        .iter()
+        .filter(|&(_, &c)| c > 0)
+        .min_by_key(|&(m, &c)| (std::cmp::Reverse(c), m))
+        .map(|(m, _)| m);
+    pooled
+        .or_else(|| canonical_motifs.first())
         .and_then(|m| etas.get(m))
         .copied()
         .unwrap_or(1.0)
+}
+
+/// The pool's clamped capture efficiency and its per-motif in-repeat densities.
+pub(crate) type EtaCtx<'a> = (f64, &'a BTreeMap<Vec<u8>, f64>);
+
+/// A locus's capture efficiency times the in-repeat density of its main pooled motif.
+pub(crate) fn scaled_eta(
+    (eta, irr): EtaCtx<'_>,
+    locus: &LocusSpec,
+    alloc: &BTreeMap<Vec<u8>, u32>,
+) -> f64 {
+    eta * locus_eta(irr, &locus.canonical_motifs, alloc)
 }
 
 #[cfg(test)]

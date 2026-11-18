@@ -75,9 +75,14 @@ fn thin_motif_follows_its_gc_bin_and_eta_is_clamped() {
 }
 
 #[test]
-fn locus_eta_uses_first_canonical_motif_else_one() {
-    let etas = BTreeMap::from([(b"AGC".to_vec(), 1.3)]);
-    assert!((locus_eta(&etas, &[b"AGC".to_vec()]) - 1.3).abs() < 1e-12);
-    assert!((locus_eta(&etas, &[b"AAG".to_vec(), b"AGC".to_vec()]) - 1.0).abs() < 1e-12);
-    assert!((locus_eta(&etas, &[]) - 1.0).abs() < 1e-12);
+fn locus_eta_uses_main_pooled_motif_else_first_canonical_else_one() {
+    let etas = BTreeMap::from([(b"AGC".to_vec(), 1.3), (b"ACT".to_vec(), 0.8)]);
+    let none = BTreeMap::new();
+    let sca8 = [b"ACT".to_vec(), b"AGC".to_vec()];
+    assert!((locus_eta(&etas, &sca8, &none) - 0.8).abs() < 1e-12);
+    let pooled = BTreeMap::from([(b"ACT".to_vec(), 3), (b"AGC".to_vec(), 70)]);
+    assert!((locus_eta(&etas, &sca8, &pooled) - 1.3).abs() < 1e-12);
+    let unknown = BTreeMap::from([(b"AAG".to_vec(), 9)]);
+    assert!((locus_eta(&etas, &sca8, &unknown) - 1.0).abs() < 1e-12);
+    assert!((locus_eta(&etas, &[], &none) - 1.0).abs() < 1e-12);
 }

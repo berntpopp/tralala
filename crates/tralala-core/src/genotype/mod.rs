@@ -359,7 +359,7 @@ type Allocs = Vec<BTreeMap<Vec<u8>, u32>>;
 fn refine_shared_weights<S: LocusSource>(
     inputs: &[S],
     cfg: &GenotypeConfig,
-    (allocs, last, etas): (&Allocs, Option<&Allocs>, &[f64]),
+    (allocs, last, eta): (&Allocs, Option<&Allocs>, in_repeat_depth::EtaCtx<'_>),
     weights: &[BTreeMap<Vec<u8>, f64>],
     (preps, shared): (&[Option<ShortPrep>], &BTreeSet<&Vec<u8>>),
 ) -> Vec<BTreeMap<Vec<u8>, f64>> {
@@ -374,7 +374,8 @@ fn refine_shared_weights<S: LocusSource>(
             if !same && wmap.keys().any(|m| shared.contains(m)) {
                 let w = wmap.clone();
                 src.with_input(|inp| {
-                    refine_shared_locus_weight(inp, cfg, (alloc, etas[i]), w, prep.as_ref())
+                    let eta = in_repeat_depth::scaled_eta(eta, inp.locus, alloc);
+                    refine_shared_locus_weight(inp, cfg, (alloc, eta), w, prep.as_ref())
                 })
             } else {
                 wmap.clone()
@@ -446,23 +447,18 @@ fn deconvolve_with_preps<S: LocusSource>(
     }
     // One refine step stops far from the fixed point when anchored IRRs saturate (GLS 300 vs
     // TCF4 90 both weigh alike in pass 1): iterate call -> expected pure pairs -> split.
-    let etas = locus_etas(inputs, pool);
+    let eta = (
+        pool.capture_efficiency.clamp(0.05, 1.0),
+        &pool.in_repeat_eta,
+    );
     let mut weights = weights;
     let max_iters = cfg.short_model.shared_pool_max_iters;
     let allocs = iterate_to_fixed_point(allocs, max_iters, |allocs, last| {
         let ctx = (&preps[..], &shared);
-        weights = refine_shared_weights(inputs, cfg, (allocs, last, &etas), &weights, ctx);
+        weights = refine_shared_weights(inputs, cfg, (allocs, last, eta), &weights, ctx);
         partition_pool_by_weights(pool, &weights)
     });
     (allocs, preps)
-}
-
-/// Per locus: the pool's clamped capture efficiency times the locus's in-repeat density.
-fn locus_etas<S: LocusSource>(inputs: &[S], pool: &GlobalIrrPool) -> Vec<f64> {
-    let eta = pool.capture_efficiency.clamp(0.05, 1.0);
-    let irr = &pool.in_repeat_eta;
-    let one = |s: &S| eta * in_repeat_depth::locus_eta(irr, &s.locus().canonical_motifs);
-    inputs.iter().map(one).collect()
 }
 
 /// Genotypes a batch of loci with automatic `GlobalIrrPool` deconvolution.
@@ -476,16 +472,20 @@ pub fn genotype_batch_with_irr_deconv<S: LocusSource>(
     let clock = locus_timing::LocusClock::new(inputs.len());
     let (allocs, preps) = deconvolve_with_preps(inputs, cfg, (pool, &clock));
     crate::phase::mark("IRR alloc+refine");
-    let etas = locus_etas(inputs, pool);
+    let eta = (
+        pool.capture_efficiency.clamp(0.05, 1.0),
+        &pool.in_repeat_eta,
+    );
     let calls = inputs
         .par_iter()
         .enumerate()
         .zip(allocs)
         .zip(preps)
         .map(|(((i, src), extra_counts), prep)| {
+            let capture_efficiency = in_repeat_depth::scaled_eta(eta, src.locus(), &extra_counts);
             let alloc = AllocatedIrrEvidence {
                 extra_counts,
-                capture_efficiency: etas[i],
+                capture_efficiency,
             };
             let call = |inp: LocusHarvestInput<'_>| genotype_locus_internal(inp, cfg, &alloc, prep);
             clock.time(i, || src.with_input(call))
