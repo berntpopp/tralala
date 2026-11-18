@@ -1076,3 +1076,10 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
   - The lost rows are exact homs in the mosaic sets (DM1 19/19, HTT 24/24: GQ 22–38 → 2–12) and HTT CCG hets in htccg. A somatic clone gives a hom one long partial, so the hom pays the 1e-4 floor.
   - grossedge (120 fresh 30× sweeps of both patterns) has 0 wrong PASS on R99, so both targets are rare draws (< ~5 %). The knob stays off; don't retry a count-gated hom floor.
 - CHM CRAM, same node (rwspeed99): 298a04c (CAG sinks + own 3.1 codecs) calls identical to fc1493d; 449 vs 453 s wall (EH 374 s). HG002 BAM identical, 66 vs 63 s (EH 154 s). ws-5v e7bbde5 (3.0 skips capture; fill-end reads) is on CHM now.
+- 30× GQ calibration (sim gqrel/encrows on R99, open sets, reseq2 arm):
+  - The overconfident stratum is 30× × enclosable (long allele ≤ 127 bp at 2×151) × trinucleotide: GQ 15–19 7/37 wrong, GQ 20–24 1/37. Everything else (≥ 100×, unenclosed, motif ≥ 6) shows no excess.
+  - Pre-registered rules, both rejected:
+    - "a called enclosable allele has 0 enclosing reads": 6 wrong, 22 right.
+    - "minimum enclosing support ≤ 1": 6 wrong, 40 right.
+  - A flat shrink costs about 33 right for 7 wrong. No candidate meets the rule, so this tail is the information floor (single-draw hets with a sparsely enclosed long allele), recorded as a limit.
+  - Part of the GC-rich rows (SOX3, PRTS_ARX) is ReSeq2 GC read damage (#129, about 4× real HG002); the sim is quantifying it.
