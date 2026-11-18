@@ -1133,8 +1133,8 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
 - ws-5s merged (exact SHA 0d89bd2).
   - CRAM reference cache: one entry per contig, idle contigs evicted oldest-first past 256 Mbp, serialized loads.
   - Removed after review: an in-use wait (rayon deadlock risk) and a failed fetch that kept its contig held.
-  - Real CHM CRAM, same node: peak RSS 3.28 → 2.72 GB (−17 %; local sets showed −25 to −40 %); locus-fetch hwm delta 2.7 → 1.8 GB. Wall unchanged within noise (the node was shared with sim thr5s).
-  - Sim thr5s: -t 2/4/16 identical to -t 8. Peak RSS t2 2.38, t4 2.51, t16 3.10 GB; -t 16 wall 274 s vs EH 375 s at 8.
+  - Real CHM CRAM, same node: peak RSS 3.28 → 2.72 GB (−17 %; local sets showed −25 to −40 %); locus-fetch hwm delta 2.7 → 1.8 GB. Wall unchanged within noise (the node was shared with the sim thread-count check).
+  - Sim thread-count check: -t 2/4/16 identical to -t 8. Peak RSS t2 2.38, t4 2.51, t16 3.10 GB; -t 16 wall 274 s vs EH 375 s at 8.
   - HG002 BAM unchanged (1.83 GB). The remaining memory is per-thread decoders and the read hold (`RawReadRecord`, about 660 B/read).
 - Long reads, L99 vs all competitors (sim lrcmp, shared rows): first on exact in every open set.
   - lr2n 484 vs treat 429; lr2o 481 vs 420; lrx 210 vs trgt 146; lrfd 61 vs 46; lrxs 51 vs 22.
