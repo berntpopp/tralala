@@ -23,10 +23,6 @@ const READ_BUF_BYTES: usize = 4 << 20;
 /// emptied all at once kept up to 1 GB of finished contigs resident (issue #56).
 const REFERENCE_BUDGET_BP: u64 = 1 << 28;
 
-/// Bases of the contigs readers decode against at once: a reader entering another contig
-/// waits for one to finish (one per reader would be eight whole contigs at `-t 8`).
-const IN_USE_BUDGET_BP: u64 = 1 << 29;
-
 /// One loaded (or loading) contig: `(ref_id, length, its single-contig repository)`. A reader
 /// decoding against it holds a clone of the `Arc`, so it is idle when the count is one.
 type ResidentContig = (usize, u64, Arc<fasta::Repository>);
@@ -103,26 +99,13 @@ impl CramReference {
 
     /// The repository to decode contig `ref_id` (`len` bp) against, held while decoding.
     /// Entering a new contig first drops idle ones, least recently entered first, while the
-    /// held bases would exceed the budget. Which contigs are resident never changes records,
+    /// held bases would exceed the budget; contigs in use are bounded by one per reader (a
+    /// reader never waits here: it may be a task stolen by a reader below it on the stack). Which contigs are resident never changes records,
     /// only what a later load costs.
     pub(super) fn enter(&self, ref_id: usize, len: u64) -> Arc<fasta::Repository> {
         let Ok(mut resident) = self.resident.lock() else {
             return Arc::new(fasta::Repository::new(self.fasta.clone()));
         };
-        // A new contig waits while the contigs in use would exceed their budget with it.
-        while !resident.iter().any(|c| c.0 == ref_id) {
-            let busy = resident.iter().filter(|c| Arc::strong_count(&c.2) > 1);
-            let in_use: u64 = busy.map(|c| c.1).sum();
-            if in_use == 0 || in_use.saturating_add(len) <= IN_USE_BUDGET_BP {
-                break;
-            }
-            drop(resident);
-            std::thread::sleep(std::time::Duration::from_millis(2));
-            let Ok(again) = self.resident.lock() else {
-                return Arc::new(fasta::Repository::new(self.fasta.clone()));
-            };
-            resident = again;
-        }
         if let Some(i) = resident.iter().position(|c| c.0 == ref_id)
             && let Some(c) = resident.remove(i)
         {
