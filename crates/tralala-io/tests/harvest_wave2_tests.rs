@@ -24,8 +24,11 @@ type TestResult = Result<(), Box<dyn std::error::Error>>;
 /// No reference sinks, no mate-rescue window cap.
 const NO_SINKS: (&[SinkTract], usize, u64, u64, SinkGateParams) =
     (&[], usize::MAX, u64::MAX, 1 << 20, SinkGateParams::DEFAULT);
-use tralala_core::genotype::sink_gate::SinkGateParams;
+use tralala_core::genotype::sink_gate::{PureIrrParams, SinkGateParams};
 type RecPairVec = Vec<(BamRecord, Vec<u8>)>;
+
+/// Short-read `FASTQ` harvest with the default pure-`IRR` tests.
+const SHORT_READ: (TechMode, PureIrrParams) = (TechMode::ShortRead, PureIrrParams::DEFAULT);
 
 fn synth_flank(len: usize, seed: u64) -> Vec<u8> {
     let mut rng = RngStream::new(seed, "WAVE2_FLANK");
@@ -414,7 +417,7 @@ fn multi_unit_vntr_dimers_harvest_paired_irrs_in_bam_and_fastq() -> TestResult {
             "I".repeat(mixed_r2.len())
         ),
     )?;
-    let ds_fq = harvest_fastq_loci(&fq1, Some(&fq2), &fasta, &specs, TechMode::ShortRead)?;
+    let ds_fq = harvest_fastq_loci(&fq1, Some(&fq2), &fasta, &specs, SHORT_READ)?;
     assert_eq!(
         ds_fq.global_irr_pool.counts_by_motif.get(&matched_cm),
         Some(&1)
@@ -552,7 +555,7 @@ fn inverted_21mer_fastq_index_scales_across_hundreds_of_loci() -> TestResult {
     let fq_path = dir.join("many.fq");
     std::fs::write(&fq_path, fq)?;
 
-    let ds = harvest_fastq_loci(&fq_path, None, &fasta, &specs, TechMode::ShortRead)?;
+    let ds = harvest_fastq_loci(&fq_path, None, &fasta, &specs, SHORT_READ)?;
     assert_eq!(ds.locus_reads[0].len(), 1);
     assert_eq!(ds.locus_reads[99].len(), 1);
     assert_eq!(ds.locus_reads[199].len(), 1);

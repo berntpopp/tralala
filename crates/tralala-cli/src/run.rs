@@ -316,8 +316,14 @@ fn harvest_reads(
     if let Some(ref bam_path) = args.bam {
         harvest_alignments(bam_path, args, fasta, raw_loci, sinks)
     } else if let Some(ref fq1) = args.fastq {
-        harvest_fastq_loci(fq1, args.fastq2.as_deref(), fasta, raw_loci, args.tech)
-            .map_err(|e| format!("FASTQ harvest failed on '{}': {e}", fq1.display()))
+        harvest_fastq_loci(
+            fq1,
+            args.fastq2.as_deref(),
+            fasta,
+            raw_loci,
+            (args.tech, sinks.4.pure_irr),
+        )
+        .map_err(|e| format!("FASTQ harvest failed on '{}': {e}", fq1.display()))
     } else {
         Err("missing input reads".to_owned())
     }
