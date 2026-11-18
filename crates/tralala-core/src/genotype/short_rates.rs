@@ -165,13 +165,13 @@ pub(super) fn spanning_far_weight(
     Some((x - peak).exp().max(p.short_floor_eps))
 }
 
+/// A flanking partial's rate at a point under the model params `p` (the long floor on or off).
 pub(super) fn flanking_partial_point_rate(
     f: &FlankingPartialFrag,
     (repcn, len_bp): (u32, u32),
     branch: &ActiveBranch,
-    profile: &SampleProfile,
+    (profile, p): (&SampleProfile, &ShortModelParams),
 ) -> f64 {
-    let p = &profile.short_model;
     let branch_pen =
         if f.branch_id != branch.branch_id && (branch.branch_idx.is_none() || f.crosses_literal) {
             p.branch_mismatch_penalty
@@ -193,26 +193,6 @@ pub(super) fn flanking_partial_point_rate(
         return 2.0 * profile.rho * branch_pen * w;
     }
     2.0 * profile.rho * branch_pen * partial_total_bound(f, (repcn, len_bp), branch, p)
-}
-
-/// `(partial index, rate share)` of each partial whose run outgrows `repcn` past stutter: its
-/// rate under `on` (the long floor) over its rate under `off` (`short_floor_eps`), where lower.
-/// `score_genotype_tuple` takes the share only on a genotype with few such reads (`few_long`).
-pub(super) fn long_partial_shares(
-    partials: &[FlankingPartialFrag],
-    state: (u32, u32),
-    branch: &ActiveBranch,
-    (on, off): (&SampleProfile, &SampleProfile),
-) -> Vec<(usize, f64)> {
-    let guard = &on.short_model.read_guard;
-    let long = partials.iter().enumerate();
-    let long = long.filter(|(_, f)| guard.long_under(f.min_units, state.0));
-    long.filter_map(|(i, f)| {
-        let lo = flanking_partial_point_rate(f, state, branch, on);
-        let hi = flanking_partial_point_rate(f, state, branch, off);
-        (lo < hi).then(|| (i, lo / hi))
-    })
-    .collect()
 }
 
 /// The 1-D lower bound a partial's run puts on the total (1, step, floor). A per-segment state

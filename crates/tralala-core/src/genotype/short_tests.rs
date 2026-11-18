@@ -120,7 +120,7 @@ fn mixed_unit_partial_bound_is_in_bp() {
             &part,
             (c, branch.len_bp(c).unwrap_or(0)),
             &branch,
-            &prof,
+            (&prof, &prof.short_model),
         )
     };
     let (fits, too_short) = (rate(35), rate(30));
@@ -164,7 +164,7 @@ fn partial_through_a_literal_mismatches_another_branch() {
     let mut spacer_lost = cgg_branch();
     spacer_lost.branch_id = "spacer_lost".to_owned();
     let rate = |f: &FlankingPartialFrag| {
-        super::flanking_partial_point_rate(f, (60, 180), &spacer_lost, &prof)
+        super::flanking_partial_point_rate(f, (60, 180), &spacer_lost, (&prof, &prof.short_model))
     };
     let through = rate(&tail(vec![12, 0, 27], true));
     let inside = rate(&tail(vec![0, 0, 20], false));

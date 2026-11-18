@@ -97,15 +97,16 @@ fn build_frd_vector(frags: &ClassifiedFragments, profile: &SampleProfile) -> Vec
     frd_rates
 }
 
-/// Per-fragment rates of one grid point, in `build_frd_vector` order. A segment-vector point
-/// scales enclosing and partial reads by their per-segment stutter fit.
+/// Per-fragment rates of one grid point, in `build_frd_vector` order, at `short_floor_eps`
+/// (`off`), and `(fragment, rate)` of the partials lower at the long floor (`on`). A
+/// segment-vector point scales enclosing and partial reads by their per-segment stutter fit.
 fn point_frag_rates(
     (c, len_bp, seg, joint): (u32, u32, Option<&[u32]>, bool),
     branch: &ActiveBranch,
     frags: &ClassifiedFragments,
-    profile: &SampleProfile,
+    (profile, floors): (&SampleProfile, short_long_floor::PartialFloors<'_>),
     l_ref_i: i64,
-) -> Vec<f64> {
+) -> (Vec<f64>, Vec<(usize, f64)>) {
     let p = &profile.short_model;
     let stutter = |o: u32, t: u32| stutter_weight(o, t, 0, profile.pcr, p);
     let b_idx = branch.branch_idx.unwrap_or(usize::MAX);
@@ -148,18 +149,27 @@ fn point_frag_rates(
         let geom = (len_bp, branch.unit_bp, far);
         frag_rates.push(spanning_point_rate(s, geom, profile, l_ref_i));
     }
+    let first = frag_rates.len();
+    let mut long_rates = Vec::new();
     for (i, f) in frags.flanking_partials.iter().enumerate() {
-        let k = run_f(i, false)
-            * seg.map_or(1.0, |s| {
-                let total = partial_total_bound(f, (c, len_bp), branch, p);
-                partial_state_factor(f, (&branch.branch_id, s, total), &stutter, p)
-            });
-        frag_rates.push(flanking_partial_point_rate(f, (c, len_bp), branch, profile) * k);
+        let rate = |q: &ShortModelParams| {
+            let k = run_f(i, false)
+                * seg.map_or(1.0, |s| {
+                    let total = partial_total_bound(f, (c, len_bp), branch, q);
+                    partial_state_factor(f, (&branch.branch_id, s, total), &stutter, q)
+                });
+            flanking_partial_point_rate(f, (c, len_bp), branch, (profile, q)) * k
+        };
+        let hi = rate(floors.0);
+        let long = floors.1.read_guard.long_under(f.min_units, c);
+        let lo = (long && floors.1.read_guard.long_partial_floor < 1.0).then(|| rate(floors.1));
+        long_rates.extend(lo.filter(|&lo| lo < hi).map(|lo| (first + i, lo)));
+        frag_rates.push(hi);
     }
     for a in &frags.anchored_irrs {
         frag_rates.push(anchored_irr_point_rate(a, (c, len_bp), branch, profile));
     }
-    frag_rates
+    (frag_rates, long_rates)
 }
 
 /// `(branch index, count, length bp, segment vector)` of one grid point.
@@ -169,20 +179,18 @@ fn build_single_grid_point(
     (state, joint): (GridState, bool),
     branch: &ActiveBranch,
     frags: &ClassifiedFragments,
-    (profile, on): (&SampleProfile, &SampleProfile),
+    (profile, floors): (&SampleProfile, short_long_floor::PartialFloors<'_>),
     irr_ctx: (&[u64], f64, i64),
 ) -> GridPoint {
     let (b_i, c, len_bp, segments) = state;
     let (bucket_masks, eta, l_ref_i) = irr_ctx;
-    let frag_rates = point_frag_rates(
+    let (frag_rates, long_rates) = point_frag_rates(
         (c, len_bp, segments.as_deref(), joint),
         branch,
         frags,
-        profile,
+        (profile, floors),
         l_ref_i,
     );
-    let long_rates =
-        short_long_floor::long_rates(frags, &frag_rates, (c, len_bp), branch, (on, profile));
     let bit = if b_i < 63 { 1_u64 << b_i } else { 0 };
     let k_match = bucket_masks.iter().filter(|&&mk| (mk & bit) != 0).count();
     let per_bucket = if profile.is_paired_end && k_match > 0 {
@@ -263,8 +271,8 @@ fn build_model_tables(
         1.0
     };
     // The table's rates keep `short_floor_eps`; the long floor is per genotype (`few_long`).
-    let mut off = profile.clone();
-    off.short_model.read_guard.long_partial_floor = 1.0;
+    let mut off = profile.short_model;
+    off.read_guard.long_partial_floor = 1.0;
     let mut points = Vec::new();
     for (b_i, branch) in branches.iter().enumerate() {
         let seg = seg_states
@@ -277,7 +285,7 @@ fn build_model_tables(
                 ((b_i, c, len_bp, seg), joint),
                 branch,
                 frags,
-                (&off, profile),
+                (profile, (&off, &profile.short_model)),
                 (&bucket_masks, eta, l_ref_i),
             ));
         }
