@@ -43,6 +43,7 @@ mod split;
 mod tail_anchor;
 pub mod types;
 mod uncounted_states;
+mod unique_anchor;
 mod unit_kmers;
 mod weak_anchor;
 
@@ -215,7 +216,8 @@ fn initial_locus_motif_weights(
     } else {
         &frags.anchored_irrs[..]
     };
-    for a in claims {
+    // An IRR anchored by a repeat-like mate (a mismapped pure read) claims nothing (ws-7y2).
+    for a in claims.iter().filter(|a| a.unique_anchor) {
         *weights.entry(a.canonical_motif.clone()).or_insert(0.0) += inv_ratio;
     }
     let prep = ShortPrep {
@@ -568,6 +570,7 @@ mod tests {
                 closes_count: false,
                 crosses_literal: false,
                 units: Vec::new(),
+                unique_anchor: true,
                 from_seg0: true,
             }],
             ..ClassifiedFragments::default()

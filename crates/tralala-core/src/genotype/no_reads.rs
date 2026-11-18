@@ -16,6 +16,12 @@ pub struct NoReadsParams {
     /// Own reads a locus needs to be genotyped (`2`: one stray read, often a weak flank
     /// anchor of a pure read from an expansion elsewhere, sizes no locus).
     pub min_own_reads: usize,
+    /// Bases of non-repeat sequence (no `min_purity` window of a locus unit or its one-base
+    /// degenerate class, `pure_irr.min_purity`) a flank anchor needs for its anchored `IRR` or
+    /// flanking partial to count as the locus's own read and its `IRR` to weigh in the pool
+    /// (`20`; `0` counts every anchor): a pure read mismapped onto a `GC`-repeat-like flank is
+    /// not the locus's.
+    pub min_unique_anchor_bp: usize,
 }
 
 impl NoReadsParams {
@@ -23,6 +29,7 @@ impl NoReadsParams {
     pub const DEFAULT: Self = Self {
         no_call: true,
         min_own_reads: 2,
+        min_unique_anchor_bp: 20,
     };
 }
 
@@ -38,7 +45,7 @@ pub(crate) fn gate(
     frags: &ClassifiedFragments,
     called: (Vec<CalledAllele>, (u32, bool)),
 ) -> (Vec<CalledAllele>, (u32, bool)) {
-    if p.no_call && frags.local_count() < p.min_own_reads {
+    if p.no_call && frags.own_count() < p.min_own_reads {
         (Vec::new(), (0, false))
     } else {
         called
@@ -75,6 +82,29 @@ mod tests {
         }
     }
 
+    /// A `GCN` codon mix (the polyalanine family of the locus's `CGG`), `n` bp long.
+    fn gcn_mix(n: usize, rng: &mut RngStream) -> Vec<u8> {
+        let codon = |r: &mut RngStream| {
+            [
+                b'G',
+                b'C',
+                b"ACGT"[usize::try_from(r.below(4)).unwrap_or(0)],
+            ]
+        };
+        (0..n.div_ceil(3))
+            .flat_map(|_| codon(rng))
+            .take(n)
+            .collect()
+    }
+
+    /// How the reads of [`call_in`] look: the last `gcn_tail` bp of the left flank are a `GCN`
+    /// mix; `gcn_anchor`: the anchor mates of in-repeat reads are `GCN` mixes, not flank.
+    #[derive(Default, Clone, Copy)]
+    struct Shape {
+        gcn_tail: usize,
+        gcn_anchor: bool,
+    }
+
     /// A locus's own read pair: one read runs from the left flank `n` bp into the repeat
     /// (a flanking partial), or `None`: a left-flank mate anchors a pure in-repeat read.
     fn own_pair(left: &[u8], into: Option<usize>, i: usize) -> [RawReadRecord; 2] {
@@ -93,6 +123,14 @@ mod tests {
 
     /// A 10-unit `CGG` locus given 20 pooled pure pairs and the `own` pairs of [`own_pair`].
     fn call_with(own: &[Option<usize>]) -> Result<LocusCall, Box<dyn std::error::Error>> {
+        call_in(own, Shape::default())
+    }
+
+    /// [`call_with`] with the reads shaped by `shape`.
+    fn call_in(
+        own: &[Option<usize>],
+        shape: Shape,
+    ) -> Result<LocusCall, Box<dyn std::error::Error>> {
         let end = FLANK + 30;
         let bed = format!("chr1\t{FLANK}\t{end}\tID=T;MOTIFS=CGG;STRUC=(CGG)n\n");
         let locus = parse_trgt_catalog(&bed)?.remove(0);
@@ -102,14 +140,21 @@ mod tests {
                 .map(|_| b"ACGT"[usize::try_from(rng.below(4)).unwrap_or(0)])
                 .collect()
         };
-        let (left, right) = (flank(), flank());
+        let (mut left, right) = (flank(), flank());
+        let tail = gcn_mix(shape.gcn_tail, &mut rng);
+        left[FLANK - shape.gcn_tail..].copy_from_slice(&tail);
         let window = [left.as_slice(), &b"CGG".repeat(10), &right].concat();
         let ref_ctx = LocusRefContext::from_window(&locus, 0, &window)?;
-        let reads: Vec<RawReadRecord> = own
+        let mut reads: Vec<RawReadRecord> = own
             .iter()
             .enumerate()
             .flat_map(|(i, &into)| own_pair(&left, into, i))
             .collect();
+        if shape.gcn_anchor {
+            for r in reads.iter_mut().filter(|r| r.flag & 0x40 != 0) {
+                r.seq = gcn_mix(r.seq.len(), &mut rng);
+            }
+        }
         let cfg = GenotypeConfig::default();
         let profile = SampleProfile::calibrate(&[], &locus, &ref_ctx, 2, &cfg);
         let job = LocusJob {
@@ -165,6 +210,55 @@ mod tests {
         assert_eq!((rc.anchored_irr, rc.flanking_partial), (1, 1), "{rc:?}");
         assert_eq!(call.alleles.len(), 2, "{:?}", call.alleles);
         assert!(!tsv(call)?.contains("NoReads"));
+        Ok(())
+    }
+
+    /// FOXL2's pure reads mismapped onto `HOXA13`'s `GCN` flank: an anchor mate without
+    /// `min_unique_anchor_bp` of non-repeat sequence is not the locus's own read.
+    #[test]
+    fn irrs_anchored_by_repeat_mates_are_not_own_reads() -> TestResult {
+        let shape = Shape {
+            gcn_anchor: true,
+            ..Shape::default()
+        };
+        let call = call_in(&[None, None], shape)?;
+        assert_eq!(call.read_counts.anchored_irr, 2, "{:?}", call.read_counts);
+        assert_no_reads(call)?;
+        assert_eq!(call_with(&[None, None])?.alleles.len(), 2);
+        Ok(())
+    }
+
+    /// `HOXA13`'s pure `GCN` reads on `FRAXE`: partials whose flank piece lies in a repeat-like
+    /// (`GCN`) flank are not own reads; with a unique flank piece they are.
+    #[test]
+    fn partials_anchored_in_a_repeat_like_flank_are_not_own_reads() -> TestResult {
+        let shape = Shape {
+            gcn_tail: 120,
+            ..Shape::default()
+        };
+        let call = call_in(&[Some(40), Some(50)], shape)?;
+        assert_eq!(
+            call.read_counts.flanking_partial, 2,
+            "{:?}",
+            call.read_counts
+        );
+        assert_no_reads(call)?;
+        let shape = Shape {
+            gcn_tail: 60,
+            ..Shape::default()
+        };
+        let call = call_in(&[Some(40), Some(50)], shape)?;
+        assert_eq!(call.alleles.len(), 2, "{:?}", call.read_counts);
+        Ok(())
+    }
+
+    /// `min_unique_anchor_bp` 0 counts every anchored read (the pre-ws-7y2 rule).
+    #[test]
+    fn min_unique_anchor_bp_is_a_knob() -> TestResult {
+        let j = r#"{"sink_gate":{"no_reads":{"min_unique_anchor_bp":0}}}"#;
+        let p = crate::genotype::params::ShortModelParams::from_json(j)?;
+        assert_eq!(p.sink_gate.no_reads.min_unique_anchor_bp, 0);
+        assert_eq!(super::NoReadsParams::DEFAULT.min_unique_anchor_bp, 20);
         Ok(())
     }
 
