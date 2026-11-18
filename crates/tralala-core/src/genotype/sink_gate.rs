@@ -17,6 +17,8 @@ pub struct SinkGateParams {
     pub satellite_flank: super::satellite::SatelliteFlankParams,
     /// Pool-only supra-fragment call flag (the `"pool_only"` sub-section).
     pub pool_only: super::pool_only::PoolOnlyParams,
+    /// Short-read `NoReads` no-call (the `"no_reads"` sub-section).
+    pub no_reads: super::no_reads::NoReadsParams,
 }
 
 impl Default for SinkGateParams {
@@ -88,6 +90,7 @@ impl SinkGateParams {
         irr_from_rescue: true,
         satellite_flank: super::satellite::SatelliteFlankParams::DEFAULT,
         pool_only: super::pool_only::PoolOnlyParams::DEFAULT,
+        no_reads: super::no_reads::NoReadsParams::DEFAULT,
     };
 }
 
