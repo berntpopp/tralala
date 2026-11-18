@@ -408,6 +408,13 @@ fn concurrent_sink_fetch_is_thread_count_invariant() {
     }
 }
 
+fn guard_off() -> RescueGuardParams {
+    RescueGuardParams {
+        mode: RescueGuardMode::Off,
+        ..RescueGuardParams::DEFAULT
+    }
+}
+
 fn guard_on() -> RescueGuardParams {
     RescueGuardParams {
         mode: RescueGuardMode::On,
@@ -450,7 +457,7 @@ fn rescue_guard_drops_dense_mate_windows_and_keeps_sink_parts() {
     // Window around chr1:50 kb is a pileup; so is the sink window, which must survive anyway.
     let est = |_: usize, (s, _): (u64, u64)| Some(if s < 100_000 { 1e7 } else { 400.0 });
     let mut off = build();
-    let dropped = apply_rescue_guard(&mut off, &RescueGuardParams::DEFAULT, est);
+    let dropped = apply_rescue_guard(&mut off, &guard_off(), est);
     assert_eq!(dropped, []);
     assert_eq!(off.expected_irr_mates, 3);
 
@@ -540,7 +547,7 @@ fn rescue_guard_harvest_skips_mates_on_dense_contigs_only() {
     };
     let all = run(&base, guard_on());
     base.dense_ref = Some(3);
-    assert_eq!(run(&base, RescueGuardParams::DEFAULT), all);
+    assert_eq!(run(&base, guard_off()), all);
     let guarded = run(&base, guard_on());
     // 400 anchors, mates spread over 11 contigs: contig 3 holds a{2}, a{13}, ... (37 mates).
     let lost = all.len() - guarded.len();
