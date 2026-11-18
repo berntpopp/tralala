@@ -295,10 +295,16 @@ fn a_failed_fetch_releases_its_contig() -> TestResult {
         })
         .collect();
     std::fs::write(&fa, swapped)?;
+    // Contig 1 idle and older: the failed fetch's release drops it (budget 0), keeps contig 0.
+    rdr.shared.reference.budget_bp = 0;
+    drop((
+        rdr.shared.reference.enter(0, 1),
+        rdr.shared.reference.enter(1, 1),
+    ));
     assert!(rdr.fetch_intervals_by_id(0, &[(1_000, 1_100)]).is_err());
     assert!(rdr.current.is_none());
-    // Idle, so clearing drops it.
     assert_eq!(rdr.shared.reference.resident_ids(), [0]);
+    // Idle, so clearing drops it.
     rdr.shared.reference.clear();
     assert_eq!(rdr.shared.reference.resident_ids(), Vec::<usize>::new());
     let _ = std::fs::remove_dir_all(&dir);
