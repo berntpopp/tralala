@@ -39,6 +39,9 @@ pub struct NoReadsParams {
     pub unenclosed_allele_min_expected: f64,
     /// Flank bases each side an enclosing read needs, for that expectation (`10`).
     pub enclosing_anchor_bp: usize,
+    /// Shortest repeat unit (bp) that rule applies to (`3`): long di-nucleotide tracts often
+    /// lose their enclosing reads, so a real 2-mer allele can have none (CHM `AT` 24,56).
+    pub unenclosed_allele_min_period: u32,
 }
 
 impl NoReadsParams {
@@ -52,6 +55,7 @@ impl NoReadsParams {
         slid_anchor_max_tract_frac: 0.5,
         unenclosed_allele_min_expected: 4.0,
         enclosing_anchor_bp: 10,
+        unenclosed_allele_min_period: 3,
     };
 }
 
@@ -61,7 +65,8 @@ impl Default for NoReadsParams {
     }
 }
 
-/// [`NoReadsParams::unenclosed_allele_min_expected`]: with two alleles, one that `enc` (the
+/// [`NoReadsParams::unenclosed_allele_min_expected`]: with two alleles of a unit of at least
+/// `unenclosed_allele_min_period` bp, one that `enc` (the
 /// enclosing reads' unit counts) never shows within one unit, though its haplotype's share of
 /// the reads enclosing the other one (scaled by how many read starts enclose each, `read_len`)
 /// expects that many, becomes a copy of the other. Pooled pairs or a slid partial built it
@@ -86,6 +91,12 @@ pub(crate) fn drop_unenclosed(
     }
     for (bad, good) in [(0, 1), (1, 0)] {
         let (b, g) = (&alleles[bad], &alleles[good]);
+        if g.allele_bp
+            < p.unenclosed_allele_min_period
+                .saturating_mul(g.repcn.max(1))
+        {
+            return;
+        }
         let (seen_b, seen_g) = (seen(b, g), seen(g, b));
         let expected = usize_to_f64(seen_g) * starts(b) / starts(g).max(1.0);
         if b.repcn != g.repcn
@@ -382,5 +393,10 @@ mod tests {
         let mut a = vec![al(15, 45), al(16, 48)];
         super::drop_unenclosed(p, &[15, 15, 16], 151.0, &mut a);
         assert_eq!(a[1].repcn, 16);
+        // CHM chr3:164240882 AT 24,56 (12/28 units): no read encloses the 28 (dinucleotide
+        // tracts that long drop out), yet it is real; a period under 3 is left alone.
+        let mut a = vec![al(12, 24), al(28, 56)];
+        super::drop_unenclosed(p, &[12; 14], 151.0, &mut a);
+        assert_eq!(a[1].repcn, 28);
     }
 }
