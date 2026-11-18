@@ -73,6 +73,7 @@ pub(super) fn settle_pending_irrs(pending: Vec<PendingPairedIrr>, frags: &mut Cl
 mod tests {
     use crate::automaton::DecompScratch;
     use crate::catalog::parse_trgt_catalog;
+    use crate::degenerate::Families;
     use crate::genotype::types::{LocusRefContext, RawReadRecord};
     use crate::genotype::{GenotypeConfig, LocusHarvestInput, initial_locus_motif_weights};
 
@@ -134,7 +135,7 @@ mod tests {
         };
         let cfg = GenotypeConfig::default();
         let (_, locals, _, prep) =
-            initial_locus_motif_weights(&inp, &cfg, &mut DecompScratch::new());
+            initial_locus_motif_weights(&inp, &cfg, &mut DecompScratch::new(), &Families::new());
         let pooled = locals.values().any(|s| s.contains(b"weak".as_slice()));
         let deep = prep.is_some_and(|p| {
             p.frags
