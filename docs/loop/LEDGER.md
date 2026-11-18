@@ -1189,3 +1189,7 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
   - Synthetic expansion test: 7.67 → 1.0. Locally no tracts survive (eta 1.0).
   - Real HG002/CHM run rweta and sim cells pending.
 - R104 (NoReads, min 2 own reads) on v5.1: 0 changes. R105 = f60c90f (+ rescue_guard default on, user decision; real-data identical, 15–20 % faster) is in rung. The sim's low-depth cell is pending for the NoReads single-read risk.
+- Rejected (not merged): ws-7z per-sample eta over short sink tracts (026b4a5). Real HG002/CHM estimates vs sim startbias at disease loci:
+  - GC < .5: 0.91/0.93 vs 1.28/1.50 (wrong direction); .5–.7: 0.84/0.87 vs 0.86/0.98; ≥ .85: 1.00/1.02 vs 0.91/0.94.
+  - Dinucleotide/AGG tracts read 0.46–0.64 (likely MAPQ loss), which inflated pool-only giant calls (CHM TG 780 → 933) and flipped an HG002 GQ 0 call.
+  - Short reference tracts don't measure the in-repeat start density of long expansions (locus selection). If retried, estimate from the catalogue's own reference-length loci pooled by GC bin (the startbias method), with error bars.
