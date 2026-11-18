@@ -22,6 +22,7 @@ pub(crate) mod long_phase;
 mod mate_merge;
 mod mosaic_gq;
 mod motif_tally;
+pub mod no_reads;
 pub mod params;
 pub mod pass_gq;
 pub mod pool_only;
