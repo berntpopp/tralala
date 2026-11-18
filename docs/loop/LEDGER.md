@@ -1113,3 +1113,18 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
   - Cause of 2.9/8 cores: fixed ceil(jobs/readers) blocks per 500 kb window, so with 8 readers only 5 worked; CRAM was also capped at 4 readers.
   - Now readers take jobs from a shared counter, results are re-sorted by job, and CRAM opens one reader per thread.
   - Same node, warm: CHM CRAM 414 → 372 s (EH 375; first time at or below EH), RSS 3.28 → 3.19 GB. HG002 BAM 116 → 104 s (EH 288; slower node). Calls identical.
+
+## 2026-11-19: v5 benchmark (sim, GC heal by default per the user) becomes the rung reference
+
+- v5 = v4 design on fresh seeds, plus gcheal on sweeps whose tract overlaps a GC run (389 of 618 reseq2 sweeps per set). v4 stays frozen.
+- R99 (71bc726) baseline:
+  - Tune (open):
+    - gate 1 PASS: intermediate .845 vs EH .817; normal .862 vs EH .874;
+    - missed pathogenic 8/265 (EH 44/263); false pathogenic 2/333;
+    - beyond 5× 82/104 (EH 9/114); very long 61/82 (EH 7/90);
+    - PASS 377: 375 right, 2 wrong. Both wrong are ±1 at the GQ floor (FXS 24/41 → 42 GQ15, GLS 21/40 → 39 GQ18).
+  - Heldout (sealed, pooled):
+    - gate 1 PASS: .845 vs .831, .851 vs .851;
+    - status .958 (EH .877); missed pathogenic 7/265; gate 5 ok 330/388;
+    - PASS 377: 374 right, 3 wrong.
+- v4's 7 ±1 wrong PASS on tune drop to 2 on v5. The GCN rows are gone, which confirms they were simulator artefacts.
