@@ -344,6 +344,26 @@ impl Seek for SeekBuf {
     }
 }
 
+/// For each of the sorted container `offsets`, the file end of its run of back-to-back
+/// containers in `offsets` (`None` after the last indexed container): what one read covers.
+pub(crate) fn run_ends(starts: &[u64], offsets: &[u64]) -> Vec<Option<u64>> {
+    let next = |o: u64| starts.get(starts.partition_point(|&s| s <= o)).copied();
+    let (mut ends, mut later, mut carry) = (Vec::with_capacity(offsets.len()), None, None);
+    for &o in offsets.iter().rev() {
+        let end = next(o);
+        // Back to back with the next one: the run ends where that one's run does.
+        carry = if end.is_some() && end == later {
+            carry
+        } else {
+            end
+        };
+        ends.push(carry);
+        later = Some(o);
+    }
+    ends.reverse();
+    ends
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -465,6 +485,15 @@ mod tests {
         assert_eq!(
             cache.0.lock().map(|c| c.len()).ok(),
             Some(SHARED_CONTAINERS)
+        );
+    }
+
+    #[test]
+    fn back_to_back_containers_share_one_run_end() {
+        // Containers 0 and 10 are adjacent, so both read up to 20; 30 is the last indexed one.
+        assert_eq!(
+            run_ends(&[0, 10, 20, 30], &[0, 10, 30]),
+            vec![Some(20), Some(20), None]
         );
     }
 }
