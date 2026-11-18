@@ -1065,3 +1065,9 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
 - drplaseeds (DRPLA 300×, 10 fresh seeds × dist −4..+6, 110 sweeps): exact R95 66, R96 73, R97 73, EH 62. Wrong PASS 0 in every arm.
   - The deepedge "regression" was a 3-seed draw; 5a11a3d is net +7 exact on DRPLA. DRPLA is closed.
   - PASS 13 → 10: three exact calls near the floor (GQ 15–20 → 12–14) at dist −4..−2. That is GQ softening, folded into the GQ calibration item.
+- ws-5w f133595 merged (298a04c): own rANS Nx16 + tok3 CRAM 3.1 decoders, falling back to noodles per slice. Byte-identical; local CRAM 3.1 -t 8 19.8 → 13.8 s. Review fixes: bounded frequency tables, length checks, committed 3.1 fixture.
+- ws-5z on CHM (sim, same node): 446 s vs EH 376 s (1.19×; was 1.85×), CPU −47 % vs EH, 3.2 GB. The sink sweep is 394 s and still re-reads containers (rchar about 42 GB); ws-5v is merging windows.
+- ws-7s c7bd174 merged (R99 = 71bc726): read_guard floors a lone enclosing read more than one unit shorter than ≥ 3 others.
+  - R98 (no minimum) lost SCA2 22/32: its short allele had 1 enclosing read in that draw.
+  - R99 vs R96: 0 right PASS lost in every cell. Wrong removed: TBX1 (v4 tune) and the FXS mf3 s0002 chimera. Gate 5 PASS. Long identity identical. FECD3 25/38 stays a wrong PASS (R96 state).
+  - `long_partial_floor` ships off: on, it fixes C9 rl1 s0000 and FXS mf3 s0005 but breaks 2 mosaic tests.
