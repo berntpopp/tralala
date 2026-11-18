@@ -1202,3 +1202,10 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
   - Low-depth cell (5–8×): the only NoReads row is a wrong GQ 0 RFC1 call. R105 vs R104 is identical on v4, all cells and v5.1.
   - Real HG002/CHM full catalogue: 1 GQ change, 1 filtered pool-only call, no new expansion; RSS HG002 1.87 → 1.39 GB, CHM 2.74 → 2.20 GB.
   - Open must-fix (ws-7y2): a FOXL2 500 carrier gets a filtered HOXA13-I 322/322 GQ 0 phantom from family-pooled pairs plus 3 mismapped "anchored" reads; HOXA13 sample → FRAXE 40/45.
+- Merged R109 (669b27b): own-evidence anchors and partials need ≥ 20 bp non-repeat flank (knob sink_gate.no_reads.min_unique_anchor_bp).
+  - v5.1/v5.2, low-depth and v4 + 16 cells: 0 call changes.
+  - leak109: the HOXA13-I 322/322 (FOXL2 sample) and FRAXE 40/45 (HOXA13 sample) phantoms become NoReads. FOXL2 500 193 → 242, HOXA13-I 267 → 290.
+  - Real data: HG002 chr13 6/237 → 6/6 PASS; CHM chr7 16/280 → 16/16 PASS and chr19 12/281 → 12/12 PASS. Two filtered pool-only giants grow (HG002 chr19 375 → 543, CHM chr13 232 → 416).
+- Open:
+  - pool-only giant calls at normal loci still absorb pooled pairs (filtered, GQ ≤ 3);
+  - HOXA13-I/II/III spill-over between adjacent packs.
