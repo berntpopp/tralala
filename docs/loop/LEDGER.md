@@ -1103,3 +1103,6 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
   - Both GC-rich ±1 wrong PASS calls turn right in B: PRTS_ARX 12/20 (A 12/19 PASS GQ22 → B 12/20 PASS GQ27) and SOX3 15/16 (A 15/15 GQ18 → B 15/16 GQ99).
   - TBX1 15/15 goes from LowGQ GQ8 to PASS GQ32. ZIC2, PRTS_ARX and SOX3 exact +1 each. Wrong PASS 2 → 0, right PASS +3, 0 lost. HTT excluded (partly healed).
   - So the GCN ±1 wrong-PASS tail on v4 is a simulator damage artefact (#129, about 3–5× real), not a caller defect. No caller change.
+- Formal gcab A/B (sim #136 gcheal.py, 169 reads healed; HTT a true control), R99:
+  - HTT: 0 changes in 8 rows.
+  - GCN loci: wrong PASS 2 → 0, right PASS +1 (TBX1 15/15), 0 right lost, exact +2 (PRTS_ARX 12/20, SOX3 15/16). This confirms the prototype result.
