@@ -26,6 +26,7 @@ pub mod params;
 pub mod pass_gq;
 pub mod pool_only;
 mod posterior;
+pub mod read_guard;
 mod repeat_piece;
 pub mod satellite;
 mod segment_states;
