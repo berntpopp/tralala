@@ -135,10 +135,14 @@ impl CramReference {
     }
 
     /// Called as a reader stops decoding against its contig: a finished contig is dropped now,
-    /// not at the next contig entered, while other readers still load and decode theirs.
+    /// not at the next contig entered, while other readers still load and decode theirs. The
+    /// newest contig stays (counted as held): its next jobs would reload it per fetch.
     pub(super) fn release(&self) {
-        if let Ok(mut resident) = self.resident.lock() {
-            self.evict_idle(&mut resident, 0);
+        if let Ok(mut resident) = self.resident.lock()
+            && let Some(newest) = resident.pop_back()
+        {
+            self.evict_idle(&mut resident, newest.1);
+            resident.push_back(newest);
         }
     }
 
@@ -590,6 +594,34 @@ mod tests {
         drop(third);
         reference.release();
         assert_eq!(reference.resident_ids(), [1, 2], "within budget");
+        // The newest idle contig survives a release over budget.
+        let (a, b) = (reference.enter(3, 200), reference.enter(4, 200));
+        drop(b);
+        reference.release();
+        assert_eq!(reference.resident_ids(), [3, 4]);
+        drop(a);
+        let _ = std::fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[test]
+    fn a_contig_over_budget_loads_once_across_fetches() -> TestResult {
+        let dir = std::env::temp_dir().join(format!("tralala_refbig_{}", std::process::id()));
+        std::fs::create_dir_all(&dir)?;
+        let fa = dir.join("r.fa");
+        std::fs::write(&fa, ">a\nACGT\n")?;
+        std::fs::write(dir.join("r.fa.fai"), "a\t4\t3\t4\t5\n")?;
+        let mut reference = CramReference::open(&fa)?;
+        reference.budget_bp = 2;
+        let first = reference.enter(0, 4);
+        reference.load(&first, b"a");
+        drop(first);
+        reference.release();
+        let second = reference.enter(0, 4);
+        assert!(!second.is_empty(), "still loaded");
+        drop(second);
+        reference.release();
+        assert_eq!(reference.resident_ids(), [0]);
         let _ = std::fs::remove_dir_all(&dir);
         Ok(())
     }
