@@ -5,6 +5,7 @@ use std::io::Read;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use tralala_core::catalog::LocusSpec;
+use tralala_core::genotype::sink_gate::PureIrrParams;
 use tralala_core::genotype::{GlobalIrrPool, RawReadRecord, ReadBag, TechMode};
 
 use crate::bam::{BamRecord, BamStreamReader};
@@ -13,7 +14,8 @@ use crate::error::IoError;
 use crate::fasta::IndexedFasta;
 use crate::harvest::bam_convert::{bam_record_to_raw, platform_hint_from_header};
 use crate::harvest::sink::{
-    PendingIrrTracker, compile_catalog_motif_table, insert_bounded_pending, irr_read_purity,
+    CatalogMotifTable, PendingIrrTracker, compile_catalog_motif_table, insert_bounded_pending,
+    irr_read_purity,
 };
 use crate::harvest::{
     HarvestedDataset, PreparedCatalog, TargetSpan, build_contig_target_spans, candidate_span_slice,
@@ -193,7 +195,7 @@ pub(crate) fn harvest_bam_stream<R: Read>(
     fallback_sample: &str,
     fasta: &IndexedFasta,
     raw_loci: &[LocusSpec],
-    tech_hint: TechMode,
+    (tech_hint, pure_irr): (TechMode, PureIrrParams),
 ) -> Result<HarvestedDataset, IoError> {
     let platform_hint = platform_hint_from_header(stream.header());
     let effective_tech = resolve_effective_tech(tech_hint, platform_hint);
@@ -208,7 +210,10 @@ pub(crate) fn harvest_bam_stream<R: Read>(
         .sample_name()
         .map_or_else(|| fallback_sample.to_owned(), str::to_owned);
     let spans_by_ref = build_contig_target_spans(stream.header(), &loci, effective_tech);
-    let motif_table = compile_catalog_motif_table(&loci);
+    let motif_table = CatalogMotifTable {
+        pure_irr,
+        ..compile_catalog_motif_table(&loci)
+    };
 
     let mut locus_reads = vec![ReadBag::default(); loci.len()];
     let mut seen_per_locus: Vec<FxHashSet<VirtualOffset>> = vec![FxHashSet::default(); loci.len()];

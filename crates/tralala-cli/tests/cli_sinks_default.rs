@@ -163,11 +163,11 @@ fn sinks_all_motifs_lists_the_longest_tracts_of_any_short_motif() -> TestResult 
     let text = std::fs::read_to_string(&bed)?;
     let rows: Vec<&str> = text.lines().filter(|l| !l.starts_with('#')).collect();
     assert_eq!(rows[..3], [want[0], "chr1\t132\t172\tAATGG", want[1]]);
-    assert!(
-        !run(&["--all-motifs-up-to", "6", "--max-per-motif", "AXG=2"])?
-            .status
-            .success()
-    );
+    for flag in ["--max-per-motif", "--mixed-max-per-motif"] {
+        let bad = run(&["--all-motifs-up-to", "6", flag, "AXG=2"])?;
+        assert!(!bad.status.success());
+        assert!(String::from_utf8_lossy(&bad.stderr).contains(flag));
+    }
     let _ = std::fs::remove_dir_all(&dir);
     Ok(())
 }
