@@ -285,6 +285,12 @@ fn build_model_tables(
         temper: None,
     };
     tbl.temper = (profile.depth_tempered).map(|t| t.class_weight(tbl.temper_reads()));
+    let rates = (tbl.points.iter()).map(|pt| (pt.repcn, pt.frag_rates.as_slice()));
+    (profile.short_model.read_guard).floor_enclosing(
+        &mut tbl.frd_rates,
+        frags.enclosing.len(),
+        &rates,
+    );
     tbl
 }
 

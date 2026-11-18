@@ -188,7 +188,8 @@ pub(super) fn flanking_partial_point_rate(
     // multi-segment length projection (CCD polyQ|polyA) is not the tail's.
     if !f.far_llrs.is_empty() && tail_weighed(f, branch) {
         let tail = (f.overhang_bp as usize, len_bp as usize);
-        let w = partial_far_weight(&f.far_llrs, tail, p.short_floor_eps);
+        let floor = (p.read_guard).partial_floor(p.short_floor_eps, f.min_units, repcn);
+        let w = partial_far_weight(&f.far_llrs, tail, floor);
         return 2.0 * profile.rho * branch_pen * w;
     }
     2.0 * profile.rho * branch_pen * partial_total_bound(f, (repcn, len_bp), branch, p)
@@ -218,7 +219,7 @@ pub(super) fn partial_total_bound(
     } else if have + step >= need {
         p.partial_step_factor
     } else {
-        p.short_floor_eps
+        (p.read_guard).partial_floor(p.short_floor_eps, f.min_units, repcn)
     }
 }
 

@@ -380,8 +380,7 @@ pub struct ShortModelParams {
     pub joint_state_min_reads: usize,
     /// Share of the enclosing reads (run: of reads completing the run) such a state needs (`0.20`).
     pub joint_state_min_frac: f64,
-    /// Reads at one count within this many bp form one cluster (`1`).
-    pub joint_bp_merge: u32,
+    pub joint_bp_merge: u32, // reads at one count within this many bp: one cluster (`1`)
     // --- Mosaic minority (`short_mosaic`) ---------------------------------------------------
     /// Log-likelihood gain an expanded minority component needs over the MAP genotype (`8.0`).
     pub mosaic_min_llr: f64,
@@ -398,10 +397,10 @@ pub struct ShortModelParams {
     /// Fragments (or paired `IRR`s) fitting the minority `mosaic_read_min_ratio`x better (`2`).
     pub mosaic_min_reads: u32,
     pub mosaic_read_min_ratio: f64, // that per-fragment rate ratio (`10.0`)
-    /// `--sex auto` index-count thresholds (the `"sex"` JSON section).
-    pub sex: crate::catalog::SexInferenceParams,
+    pub sex: crate::catalog::SexInferenceParams, // `--sex auto` index-count thresholds
     pub sink_gate: super::sink_gate::SinkGateParams,
     pub pass_gq: super::pass_gq::PassGqParams,
+    pub read_guard: super::read_guard::ReadGuardParams,
     pub depth_temper: super::depth_temper::DepthTemperParams,
     pub compound: super::compound_split::CompoundSplitParams,
     pub gc_dropout: super::gc_dropout::GcDropoutParams,
@@ -516,6 +515,7 @@ impl ShortModelParams {
             .chain(&self.flank_realign.rules(self.flank_max_err))
             .chain(&self.edge_chance_rules())
             .chain(&self.gc_dropout.rules())
+            .chain(&self.read_guard.rules())
             .chain(&self.irr_robust.rules())
             .chain(&self.long_gq.rules())
             .chain(&self.mosaic_gq.rules())
