@@ -1225,3 +1225,7 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
   - We beat EH on exact (89.0 vs 88.1 %, 91.3 vs 90.0 %) and trail on within1 by 11–13, mostly at 4–6-mers. Recent merges are small steady gains.
 - User decision: the FRDA GAAGGA class becomes detectable (nonzero prior); its band comes from the class label; the count is reported in class units. This supersedes #54 for this class (ws-7f).
 - R110 = b1a8b7b + gc_bins (AT-only eta 1.35), default off. Locally only AT motifs move (FRDA 500 681 → 539). The sim battery is pending.
+- Rejected (shelved, not merged): R110 gc_bins eta (b1a8b7b, AT-only 1.35).
+  - Long cell R109 → R110: AT very_long gets worse (FRDA 500 mean |err| 57 → 92, SCA10 300 17 → 54, RFC1 down 20 %). The uniform length model already sizes AT very_long near truth on average; the earlier FRDA 681 / SCA8 overshoots were single-sweep noise.
+  - Bug seen: eta also hit mid-GC CAG loci (SCA2 500 437 → 362, DRPLA, SCA1), so the bin assignment didn't use the expanding motif's GC.
+  - No real truth with sized AT expansions exists. Don't retry without one.
