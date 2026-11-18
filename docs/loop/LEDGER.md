@@ -1229,3 +1229,7 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
   - Long cell R109 → R110: AT very_long gets worse (FRDA 500 mean |err| 57 → 92, SCA10 300 17 → 54, RFC1 down 20 %). The uniform length model already sizes AT very_long near truth on average; the earlier FRDA 681 / SCA8 overshoots were single-sweep noise.
   - Bug seen: eta also hit mid-GC CAG loci (SCA2 500 437 → 362, DRPLA, SCA1), so the bin assignment didn't use the expanding motif's GC.
   - No real truth with sized AT expansions exists. Don't retry without one.
+- ws-7f (FRDA GAAGGA, user decision): pack mode already calls the class benign in hexamer units, because weight 0 is floored to 1e-4 at compile.
+  - The long-cell false_path rows came from catalogue mode (tralala_caller + TRGT), which has no classes.
+  - The pack edit (weight 0.001, provenance) is output-neutral; it is made upstream in tralala-sim (packs are synced), not merged here.
+  - Scoring proposal: class sweeps are judged on tralala_pack rows.
