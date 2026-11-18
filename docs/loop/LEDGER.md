@@ -1160,3 +1160,14 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
   - FOXL2 pairs map to GC sites missing from the sinks;
   - HOXA13 multi-pack sharing;
   - phantom genotypes from pooled pairs at loci with zero own reads (NoReads no-call is a user decision).
+
+## 2026-11-19: v5.1 (stutter-aware GC heal) + R103 = e21190b is the new rung baseline
+
+- v5.1 vs v5.0 (R99): PASS unchanged; 70 LowGQ long rows changed (TBX1 500 222 → 257). The stutter damage was real but minor.
+- e21190b identity vs it4R103 (4aafc6c): v4 tune 4136/4136, heldout 4136/4136, mbranch 384/384, gcab A/B 112/112.
+- R103 on v5.1 vs R99:
+  - gates 1/2 PASS; 0 PASS flips (tune 215/0, heldout 217/2 both);
+  - gate 5 tune 324 → 333/388 (very_long 61 → 66, beyond_5x 80 → 83), heldout 331 → 338;
+  - 0 normal inflation; L103 long identical.
+- Correction (sim): v5 tune's 2 wrong PASS (FXS 24/41 → 42, GLS 21/40 → 39, GQ 15–18) are on the native LONG-read arm. Short reads are 215/0.
+- Open: SCA8 length overshoot (ws-7x), NoReads no-call (ws-7y, user chose no-call), rescue_guard re-measure (rwguard), FOXL2 sink gap, GC very_long still about 45 % short, long-read ±1 at GQ 15–18.
