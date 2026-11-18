@@ -60,6 +60,7 @@ pub use unit_kmers::short_unit_tuple_kmers;
 
 use crate::automaton::DecompScratch;
 use crate::catalog::LocusSpec;
+use crate::degenerate::add_family_weights;
 use crate::genotype::fragment::{ClassifiedFragments, reconcile_and_classify_short_capped};
 use crate::genotype::short::{AllocatedIrrEvidence, genotype_short_locus_windowed};
 use crate::genotype::types::LocusJob;
@@ -214,6 +215,7 @@ fn initial_locus_motif_weights(
     for a in claims {
         *weights.entry(a.canonical_motif.clone()).or_insert(0.0) += inv_ratio;
     }
+    add_family_weights(&inp.locus.degenerate_families(), &mut weights);
     let prep = ShortPrep {
         profile,
         frags,
@@ -331,7 +333,13 @@ fn refine_shared_locus_weight(
         .sum();
     let updated = (prof.gc_ratio * prof.rho * prof.dup_scale * eta * excess_sum).max(0.25);
     // #40: keep the locus's anchored-IRR motif proportions; only the total load is refined.
-    let anchored: f64 = wmap.values().sum();
+    // A family label repeats its members' weight (`add_family_weights`): count it once.
+    let fams = inp.locus.degenerate_families();
+    let anchored: f64 = wmap
+        .iter()
+        .filter(|(m, _)| !fams.contains_key(*m))
+        .map(|(_, w)| w)
+        .sum();
     for val in wmap.values_mut() {
         *val *= updated / anchored;
     }

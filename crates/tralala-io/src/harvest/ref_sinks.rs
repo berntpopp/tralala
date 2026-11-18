@@ -9,6 +9,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
+use tralala_core::degenerate::complement_mask;
+pub use tralala_core::degenerate::degenerate_motif;
 use tralala_core::seq::{canonical_motif, iupac_mask};
 
 /// A pure reference tract `[start0, end)` of canonical motif `motif` on `chrom`.
@@ -166,35 +168,6 @@ const DEGENERATE_MISMATCH_SPACING_BP: usize = 20;
 /// A degenerate tract whose most frequent unit fills at least this % of it is a pure tract, which
 /// [`find_pure_tracts`] reports: only mixed-unit tracts are kept.
 const DEGENERATE_MAX_TOP_UNIT_PCT: usize = 80;
-
-/// The IUPAC class of a locus' units when they share one length and differ at exactly one
-/// position (`AGC CGC GGC TGC` -> `NGC`), as its smallest rotation over both strands (`CNG`).
-#[must_use]
-pub fn degenerate_motif(units: &[Vec<u8>]) -> Option<Vec<u8>> {
-    let p = units.first()?.len();
-    if p < 2 || units.iter().any(|u| u.len() != p) {
-        return None;
-    }
-    let masks: Vec<u8> = (0..p)
-        .map(|j| units.iter().fold(0, |m, u| m | iupac_mask(u[j])))
-        .collect();
-    let n_degenerate = masks.iter().filter(|m| m.count_ones() > 1).count();
-    (n_degenerate == 1 && !masks.contains(&0)).then(|| {
-        let rc: Vec<u8> = masks.iter().rev().map(|&m| complement_mask(m)).collect();
-        (0..p)
-            .flat_map(|r| [&masks, &rc].map(|m| [&m[r..], &m[..r]].concat()))
-            .map(|m| m.iter().map(|&x| IUPAC_BY_MASK[usize::from(x)]).collect())
-            .min()
-            .unwrap_or_default()
-    })
-}
-
-/// IUPAC letter of each 4-bit allele mask (`A=1 C=2 G=4 T=8`).
-const IUPAC_BY_MASK: &[u8; 16] = b"-ACMGRSVTWYHKDBN";
-
-const fn complement_mask(m: u8) -> u8 {
-    ((m & 1) << 3) | ((m & 2) << 1) | ((m & 4) >> 1) | ((m & 8) >> 3)
-}
 
 /// Mixed-unit tracts of `seq` at least `min_bp` long matching a degenerate class of `classes`
 /// ([`degenerate_motif`]) in phase on either strand, with isolated mismatched bases at least
@@ -527,22 +500,6 @@ mod tests {
             super::find_period_tracts(&seq, &wanted(&["CAGG"]), 800),
             vec![]
         );
-    }
-
-    /// Same-length units differing at one position name their IUPAC class (both strands, any
-    /// rotation): FOXL2's `NGC` and TBX1's `GCN` are one class; other unit sets have none.
-    #[test]
-    fn degenerate_motif_of_units() {
-        let u = |m: &[&str]| m.iter().map(|x| x.as_bytes().to_vec()).collect::<Vec<_>>();
-        let ngc = super::degenerate_motif(&u(&["AGC", "CGC", "GGC", "TGC"]));
-        assert_eq!(ngc.as_deref(), Some(&b"CNG"[..]));
-        let gcn = super::degenerate_motif(&u(&["GCA", "GCC", "GCG", "GCT"]));
-        assert_eq!(gcn, ngc);
-        let gcy = super::degenerate_motif(&u(&["GCC", "GCT"]));
-        assert_eq!(gcy.as_deref(), Some(&b"CRG"[..]));
-        assert_eq!(super::degenerate_motif(&u(&["CAG"])), None);
-        assert_eq!(super::degenerate_motif(&u(&["ACC", "ACT", "GCC"])), None);
-        assert_eq!(super::degenerate_motif(&u(&["GAA", "GAAGGA"])), None);
     }
 
     /// A mixed-codon GCN tract (FOXL2's hg38 chr17 sink) is found on either strand, labelled by
