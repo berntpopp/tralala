@@ -44,6 +44,8 @@ pub struct CramIndexedReader {
     last: Option<Decoded>,
     /// Distinct `CRAI` container offsets, sorted: where each container ends.
     starts: Vec<u64>,
+    /// The contig repository the current fetch decodes against ([`CramReference::enter`]).
+    current: Option<(Arc<noodles_fasta::Repository>, Vec<u8>)>,
     /// CRAM 3.0 or later: our block decoders get the raw container bytes, and a slice with a
     /// codec we lack (bzip2, lzma, ...) falls back to `noodles`. A 2.x block has no CRC.
     own_codecs: bool,
@@ -113,6 +115,7 @@ impl CramIndexedReader {
             shared,
             slices,
             last: None,
+            current: None,
             starts,
             own_codecs,
         })
@@ -159,13 +162,15 @@ impl CramIndexedReader {
         intervals: &[(u64, u64)],
         map: &(impl Fn(&BamRecord) -> T + Sync),
     ) -> Result<Vec<T>, IoError> {
-        let len = self
+        let contig = self
             .header
             .contigs()
             .get(ref_id)
-            .map(|c| c.len)
             .ok_or_else(|| IoError::MissingContig(format!("ref_id={ref_id}")))?;
-        self.shared.reference.enter(ref_id, len);
+        // Released first: a failed earlier fetch left its contig held, and enter() waits on it.
+        self.current = None;
+        let repo = self.shared.reference.enter(ref_id, contig.len);
+        self.current = Some((repo, contig.name.clone().into_bytes()));
         let exact = crate::harvest::coalesce_genomic_intervals(intervals, 0);
         let mut seen = FxHashSet::default();
         let mut out = crate::bam::MapBatch::new(map);
@@ -192,6 +197,7 @@ impl CramIndexedReader {
         }
         // The containers decoded stand in for the `BAM` path's index chunks.
         crate::io_stats::add_fetch(decoded);
+        self.current = None;
         let out = out.finish();
         crate::io_stats::add_records(None, out.len());
         Ok(out)
@@ -253,8 +259,14 @@ impl CramIndexedReader {
             } else {
                 slice.decode_blocks()?
             };
-            let repo = self.shared.reference.repo.clone();
-            for rec in slice.records(repo, header, &compression_header, &core, &external)? {
+            let repo = match &self.current {
+                Some((repo, name)) => {
+                    self.shared.reference.load(repo, name);
+                    repo
+                }
+                None => &self.shared.reference.repo,
+            };
+            for rec in slice.records(repo.clone(), header, &compression_header, &core, &external)? {
                 let body = bam.get_ref().len() + 4;
                 bam.write_alignment_record(header, &rec)?;
                 let ref_id = sam::alignment::Record::reference_sequence_id(&rec, header);
@@ -283,6 +295,7 @@ impl CramIndexedReader {
             return Ok(0);
         };
         // Unmapped records need no reference sequence.
+        self.current = None;
         self.shared.reference.clear();
         self.last = None;
         crate::io_stats::add_fetch(1);
@@ -548,7 +561,7 @@ mod tests {
         };
         let start = crate::io_stats::thread_counts();
         let mut rdr = CramIndexedReader::open(&cram, &fa)?;
-        // Two contigs do not fit, so entering the second evicts the first.
+        // Two contigs do not fit, so entering the second evicts the first (idle by then).
         rdr.shared.reference.budget_bp = 400_000;
         // Every interval lies in c1's single container, which is decoded once. One interval
         // ends inside a deletion; (1_217, ..) starts right after read c1_11's last base and
@@ -580,7 +593,7 @@ mod tests {
         assert!(together.len() >= 6, "{}", together.len());
         assert!(!separate.contains(&b"c1_11".to_vec()));
         assert_eq!(names(&together), separate);
-        assert_eq!(rdr.inner.reference_sequence_repository().len(), 1);
+        assert_eq!(rdr.shared.reference.resident_ids(), [0]);
         let before = crate::io_stats::thread_counts();
         let c2 = rdr.fetch_intervals_by_id(1, &[(2_000, 2_100)])?;
         // The fetch is charged as on the `BAM` path: this thread's exact deltas, so parallel
@@ -593,7 +606,7 @@ mod tests {
         let reads = (after[2] - start[2], after[3] - start[3]);
         assert!(reads.0 <= 3 && reads.1 > 0, "{reads:?}");
         assert!(c2.iter().all(|r| r.ref_id == 1) && !c2.is_empty());
-        assert_eq!(rdr.inner.reference_sequence_repository().len(), 1);
+        assert_eq!(rdr.shared.reference.resident_ids(), [1]);
         // A sibling takes the boundary container the first reader published, decoding nothing.
         let mut sib = rdr.siblings().open()?;
         let before = crate::io_stats::thread_counts();
