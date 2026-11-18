@@ -274,9 +274,7 @@ impl SeekBuf {
 
     /// Starts recording the bytes read, replacing any earlier recording.
     pub(crate) fn start_capture(&mut self) {
-        let mut buf = self.capture.take().unwrap_or_default();
-        buf.clear();
-        self.capture = Some(buf);
+        self.capture = Some(Vec::new());
     }
 
     /// The bytes read since [`SeekBuf::start_capture`]; recording stops.

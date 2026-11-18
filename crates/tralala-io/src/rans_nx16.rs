@@ -225,8 +225,12 @@ impl Model {
     /// Scales `freq` up to `1 << bits` (the encoder stores a smaller power of two) and builds
     /// the lookup table.
     fn new(mut freq: [u32; 256], bits: u32) -> Result<Self> {
-        let total: u32 = freq.iter().sum();
         let full = 1_u32 << bits;
+        // Each frequency is at most `full`, so the sum of 256 cannot wrap.
+        if freq.iter().any(|&f| f > full) {
+            return Err(bad("frequency too large"));
+        }
+        let total: u32 = freq.iter().sum();
         if total > 0 && total < full {
             let shift = full.div_euclid(total).ilog2();
             for f in &mut freq {
@@ -238,7 +242,7 @@ impl Model {
             return Err(bad("frequency total"));
         }
         let mut cum = [0_u32; 256];
-        let mut sym = vec![0_u8; full as usize];
+        let mut sym = vec![0_u8; if total == 0 { 0 } else { full as usize }];
         let mut c = 0_u32;
         for s in 0..=255_u8 {
             let i = usize::from(s);
