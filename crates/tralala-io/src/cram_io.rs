@@ -237,6 +237,14 @@ pub(super) fn container_offsets(
     out
 }
 
+/// The `(major, minor)` format version from the file definition (`CRAM` + two bytes).
+pub(super) fn cram_version(path: &Path) -> Result<(u8, u8), IoError> {
+    let mut def = [0_u8; 6];
+    File::open(path)?.read_exact(&mut def)?;
+    let [.., major, minor] = def;
+    Ok((major, minor))
+}
+
 /// The `CRAM` file, charging every read request to [`crate::io_stats`] as the `BAM` path does.
 /// A read never passes `fill_end` (when ahead): a far seek to a sparse container then refills
 /// the buffer with that container run's bytes, not a whole buffer of containers never decoded.
