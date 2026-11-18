@@ -387,6 +387,8 @@ pub(super) struct SweepRec<'a> {
     virtual_offset: VirtualOffset,
     pos0: i32,
     end0: u64,
+    flag: u16,
+    mapq: u8,
     kind: SweepKind<'a>,
 }
 
@@ -429,6 +431,8 @@ fn sift<'a>(
         virtual_offset: rec.virtual_offset,
         pos0: rec.pos0,
         end0: rec.reference_end0(),
+        flag: rec.flag,
+        mapq: rec.mapq,
         kind,
     };
     if (rec.flag & (0x100 | 0x200 | 0x800)) != 0 || rec.duplex_code() == Some(-1) {
@@ -463,7 +467,7 @@ impl<'a> SinkSweepState<'a> {
         recs: &[SweepRec<'a>],
         plan: &RescuePlan,
         locus_reads: &mut [ReadBag],
-        mut on_used: impl FnMut(i32, bool),
+        mut on_used: impl FnMut(&SweepRec<'a>, bool),
     ) {
         for r in recs {
             let used = match &r.kind {
@@ -479,7 +483,7 @@ impl<'a> SinkSweepState<'a> {
                 }
                 SweepKind::Wanted(w) => self.ingest_bam_record(&w.0, w.1, plan, locus_reads),
             };
-            on_used(r.pos0, used);
+            on_used(r, used);
         }
     }
 
@@ -556,6 +560,14 @@ impl<'a> SinkSweepState<'a> {
     }
 }
 
+/// Loci, their read bags, the sink tracts, and the start-density tally (`None`: off).
+type Swept<'b> = (
+    &'b [LocusSpec],
+    &'b mut [ReadBag],
+    &'b [SinkTract],
+    Option<&'b mut StartDensity>,
+);
+
 /// Fetches each sink contig's records in parallel ([`fetch_jobs_in_order`]) and ingests them
 /// strictly in contig order: output equals the serial sweep.
 fn sweep_sink_contigs<R: IndexedAlignments + Send>(
@@ -563,7 +575,7 @@ fn sweep_sink_contigs<R: IndexedAlignments + Send>(
     window_bp: u64,
     plan: &RescuePlan,
     state: &mut SinkSweepState<'_>,
-    (loci, locus_reads, sinks): (&[LocusSpec], &mut [ReadBag], &[SinkTract]),
+    (loci, locus_reads, sinks, mut depth): Swept<'_>,
 ) -> Result<(), IoError> {
     let merged = plan
         .sink_intervals
@@ -575,9 +587,12 @@ fn sweep_sink_contigs<R: IndexedAlignments + Send>(
     let ctx = (state.motif_table, state.irr_spans);
     let sifter = |rec: &BamRecord| sift(rec, plan, ctx);
     let done = fetch_jobs_in_order(readers, (&jobs, &sifter), window_bp, |ref_id, records| {
-        state.ingest_sifted(records, plan, locus_reads, |pos0, used| {
+        state.ingest_sifted(records, plan, locus_reads, |rec, used| {
             if let Some(w) = wins.as_mut() {
-                w.add(ref_id, pos0, used);
+                w.add(ref_id, rec.pos0, used);
+            }
+            if let Some(d) = depth.as_deref_mut() {
+                d.add(ref_id, rec);
             }
         });
     });
@@ -617,12 +632,13 @@ pub(crate) fn rescue_mates_and_harvest_sinks<R: IndexedAlignments + Send>(
         irr_spans: irr_spans.as_ref(),
     };
 
+    let mut depth = StartDensity::new(&plan.sink_origins, sinks, gate.in_repeat_depth);
     sweep_sink_contigs(
         (&mut *reader, open_sibling),
         window_bp,
         &plan,
         &mut state,
-        (loci, &mut *locus_reads, sinks),
+        (loci, &mut *locus_reads, sinks, depth.as_mut()),
     )?;
     tralala_core::phase::mark("sink sweep");
 
@@ -657,9 +673,13 @@ pub(crate) fn rescue_mates_and_harvest_sinks<R: IndexedAlignments + Send>(
     Ok(GlobalIrrPool {
         counts_by_motif,
         capture_efficiency,
+        in_repeat_eta: depth.map(StartDensity::finish).unwrap_or_default(),
     })
 }
 
+#[path = "start_density.rs"]
+mod start_density;
+use start_density::StartDensity;
 #[path = "rescue_plan.rs"]
 mod rescue_plan;
 use rescue_plan::{RescuePlan, WantedTarget, add_reference_sinks, build_rescue_plan};

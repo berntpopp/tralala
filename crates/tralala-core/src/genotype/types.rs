@@ -357,6 +357,8 @@ pub struct GlobalIrrPool {
     pub counts_by_motif: BTreeMap<Vec<u8>, u32>,
     /// Empirical `IRR` mate recovery efficiency `eta_u` in `(0.0, 1.0]`.
     pub capture_efficiency: f64,
+    /// Per-motif in-repeat read-start density `eta` (`in_repeat_depth`; empty: `1`).
+    pub in_repeat_eta: BTreeMap<Vec<u8>, f64>,
 }
 
 impl Default for GlobalIrrPool {
@@ -364,6 +366,7 @@ impl Default for GlobalIrrPool {
         Self {
             counts_by_motif: BTreeMap::new(),
             capture_efficiency: 1.0,
+            in_repeat_eta: BTreeMap::new(),
         }
     }
 }

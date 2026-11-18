@@ -533,7 +533,7 @@ pub fn harvest_fastq_files(
         locus_reads,
         GlobalIrrPool {
             counts_by_motif,
-            capture_efficiency: 1.0,
+            ..GlobalIrrPool::default()
         },
     ))
 }

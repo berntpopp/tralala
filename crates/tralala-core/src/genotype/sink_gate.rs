@@ -17,6 +17,8 @@ pub struct SinkGateParams {
     pub satellite_flank: super::satellite::SatelliteFlankParams,
     /// Pool-only supra-fragment call flag (the `"pool_only"` sub-section).
     pub pool_only: super::pool_only::PoolOnlyParams,
+    /// Per-sample in-repeat read-start density (the `"in_repeat_depth"` sub-section).
+    pub in_repeat_depth: super::in_repeat_depth::InRepeatDepthParams,
 }
 
 impl Default for SinkGateParams {
@@ -88,6 +90,7 @@ impl SinkGateParams {
         irr_from_rescue: true,
         satellite_flank: super::satellite::SatelliteFlankParams::DEFAULT,
         pool_only: super::pool_only::PoolOnlyParams::DEFAULT,
+        in_repeat_depth: super::in_repeat_depth::InRepeatDepthParams::DEFAULT,
     };
 }
 

@@ -114,7 +114,7 @@ fn tile(
     (reads, pool)
 }
 
-fn call_cgg_30_300(sim: &Sim) -> Result<LocusCall, Box<dyn Error>> {
+fn call_cgg_30_300(sim: &Sim, eta: Option<f64>) -> Result<LocusCall, Box<dyn Error>> {
     let mut rng = RngStream::new(11, "POOL_ONLY_TRUE_EXP");
     let (left, right) = (random_seq(FLANK, &mut rng), random_seq(FLANK, &mut rng));
     let cat = format!(
@@ -131,6 +131,8 @@ fn call_cgg_30_300(sim: &Sim) -> Result<LocusCall, Box<dyn Error>> {
     let mut pool = GlobalIrrPool::default();
     pool.counts_by_motif.insert(canonical_motif(b"CGG"), pooled);
     pool.capture_efficiency = sim.keep_irr;
+    pool.in_repeat_eta
+        .extend(eta.map(|e| (canonical_motif(b"CGG"), e)));
     Ok(genotype_locus(
         &locus,
         &ref_ctx,
@@ -141,7 +143,7 @@ fn call_cgg_30_300(sim: &Sim) -> Result<LocusCall, Box<dyn Error>> {
 }
 
 fn assert_long_and_not_pool_only(sim: &Sim) -> TestResult {
-    let call = call_cgg_30_300(sim)?;
+    let call = call_cgg_30_300(sim, None)?;
     let max_bp = call.alleles.iter().map(|a| a.allele_bp).max().unwrap_or(0);
     assert!(
         max_bp > 500,
@@ -181,4 +183,26 @@ fn low_capture_true_expansion_is_not_pool_only() -> TestResult {
         insert: (450, 550),
         keep_irr: 0.3,
     })
+}
+
+/// Per-sample in-repeat start density `eta` scales the expected pure pairs: at `eta = 0.5` the
+/// same pooled pairs size a longer allele; `eta = 1` is the unestimated call, bit for bit.
+#[test]
+fn in_repeat_eta_scales_pool_sized_allele() -> TestResult {
+    let sim = Sim {
+        depth: 33,
+        insert: (380, 460),
+        keep_irr: 1.0,
+    };
+    let longest = |c: &LocusCall| c.alleles.iter().map(|a| a.allele_bp).max().unwrap_or(0);
+    let base = call_cgg_30_300(&sim, None)?;
+    assert_eq!(call_cgg_30_300(&sim, Some(1.0))?, base);
+    let half = call_cgg_30_300(&sim, Some(0.5))?;
+    assert!(
+        4 * longest(&half) > 5 * longest(&base),
+        "{} vs {}",
+        longest(&half),
+        longest(&base)
+    );
+    Ok(())
 }
