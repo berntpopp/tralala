@@ -145,7 +145,8 @@ fn tail_into_literal(
     } else {
         Cow::Borrowed(tail)
     };
-    let at = (from_seg0, env.p.segment_min_run, env.p.min_anchor_bp);
+    let bp = (env.p.min_anchor_bp, env.p.edge_literal_anchor_bp);
+    let at = (from_seg0, env.p.segment_min_run, bp);
     reads_into_literal(&cb.segments, (counts, &pack), at)
 }
 
