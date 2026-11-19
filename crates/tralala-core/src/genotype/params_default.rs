@@ -169,6 +169,7 @@ impl Default for ShortModelParams {
             irr_robust: super::super::irr_robust::IrrRobustParams::DEFAULT,
             insert_window: super::super::insert_window::InsertWindowParams::DEFAULT,
             long_gq: super::super::long::gq::LongGqParams::DEFAULT,
+            long_censored: super::super::long::censored::LongCensoredParams::DEFAULT,
             mosaic_gq: super::super::mosaic_gq::MosaicGqParams::DEFAULT,
             mc_split: super::super::mc_split::McSplitParams::DEFAULT,
         }

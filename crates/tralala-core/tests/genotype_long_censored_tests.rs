@@ -2,6 +2,7 @@
 
 use tralala_core::catalog::{Karyotype, parse_trgt_catalog};
 use tralala_core::genotype::{GenotypeConfig, RawReadRecord, TechMode, genotype_locus};
+use tralala_core::rng::RngStream;
 
 #[path = "long_common.rs"]
 mod long_common;
@@ -179,5 +180,91 @@ fn spanning_expansion_minor_cluster_is_not_replaced_by_censored_reads() -> TestR
     let call = genotype_locus(&win.locus, &win.ref_ctx, &reads, &cfg, None);
     let got: Vec<u32> = call.alleles.iter().map(|a| a.repcn).collect();
     assert_eq!(got, vec![10, 200], "got {got:?}");
+    Ok(())
+}
+
+/// A tail where a read of a length-biased `U[1000, 5000]` bp sample ends inside an allele of
+/// `allele_bp`: whole `GGGGCC` units, at least 150 bp, never past the allele (no read spans).
+fn censored_tail(rng: &mut RngStream, allele_bp: u64) -> Vec<u8> {
+    loop {
+        let len = 1_000 + rng.below(4_001);
+        let rest = rng.below(len);
+        if rng.below(5_000) < len && (150..allele_bp).contains(&rest) {
+            return b"GGGGCC".repeat(usize::try_from(rest.div_euclid(6)).unwrap_or(25));
+        }
+    }
+}
+
+/// `(REPCN, REPCI)` of a C9orf72 het's expanded allele (10 units spanned) seen only by four
+/// censored reads.
+fn censored_only_c9_expansion(
+    rng: &mut RngStream,
+    cfg: &GenotypeConfig,
+    units: u32,
+) -> TestResult<(u32, u32, u32)> {
+    let specs = parse_trgt_catalog("chr9\t3000\t3060\tID=C9_LR;MOTIFS=GGGGCC;STRUC=(GGGGCC)n\n")?;
+    let win = build_long_window(specs[0].clone(), &b"GGGGCC".repeat(10), 3_333)?;
+    let normal = b"GGGGCC".repeat(10);
+    let mut reads: Vec<RawReadRecord> = (0..12)
+        .map(|i| {
+            let name = format!("sp_{i}");
+            make_spanning_long_read(name.as_bytes(), &win, &normal, None, (0.995, 30))
+        })
+        .collect();
+    for i in 0..4 {
+        let tail = censored_tail(rng, u64::from(units) * 6);
+        reads.push(censored_long_read(&win, &format!("cens_{i}"), &tail)?);
+    }
+    let call = genotype_locus(&win.locus, &win.ref_ctx, &reads, cfg, None);
+    let a = call
+        .alleles
+        .iter()
+        .max_by_key(|a| a.repcn)
+        .ok_or("no allele")?;
+    Ok((a.repcn, a.ci_lo, a.ci_hi))
+}
+
+/// Mean relative size error and `REPCI` hits over `reps` simulated 300-unit expansions.
+fn censored_size_error(cfg: &GenotypeConfig, reps: u32) -> TestResult<(f64, u32)> {
+    let truth = 300_u32;
+    let mut rng = RngStream::new(0x12E, "CENSORED_TAILS");
+    let (mut rel_err, mut covered) = (0.0_f64, 0_u32);
+    for _ in 0..reps {
+        let (repcn, lo, hi) = censored_only_c9_expansion(&mut rng, cfg, truth)?;
+        rel_err += (f64::from(repcn) - f64::from(truth)) / f64::from(truth) / f64::from(reps);
+        covered += u32::from((lo..=hi).contains(&truth));
+    }
+    Ok((rel_err, covered))
+}
+
+/// ws-12e: the longest censored tail is a lower bound, not the size. Four reads ending inside a
+/// 300-unit allele put their longest tail ~20 % short; the call must sit near 300 on average,
+/// with `REPCI` still holding the truth.
+#[test]
+fn censored_only_expansion_is_sized_past_the_longest_tail() -> TestResult {
+    let cfg = GenotypeConfig {
+        tech: TechMode::Ont,
+        ..GenotypeConfig::default()
+    };
+    let reps = 24;
+    let (rel_err, covered) = censored_size_error(&cfg, reps)?;
+    assert!(
+        rel_err.abs() < 0.08,
+        "mean relative size error {rel_err:+.3}"
+    );
+    assert!(
+        covered * 10 >= reps * 9,
+        "REPCI holds the truth in {covered}/{reps}"
+    );
+
+    // `gap_scale` 0 is the pre-ws-12e size: the longest tail, far short of the allele.
+    let mut old = cfg;
+    old.short_model.long_censored.gap_scale = 0.0;
+    let (old_err, old_covered) = censored_size_error(&old, reps)?;
+    assert!(old_err < -0.15, "longest-tail size error {old_err:+.3}");
+    assert_eq!(
+        old_covered, covered,
+        "REPCI is unchanged by the point estimate"
+    );
     Ok(())
 }

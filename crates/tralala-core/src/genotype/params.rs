@@ -9,15 +9,13 @@ use serde::{Deserialize, Serialize};
 #[serde(default, deny_unknown_fields)]
 pub struct ShortModelParams {
     // --- Likelihood -------------------------------------------------------------------------
-    /// Gamma-Poisson overdispersion `phi` of local and `IRR` fragment counts (`0.04`: WGS depth
-    /// variance about 4 % beyond Poisson at typical coverage).
+    /// Gamma-Poisson overdispersion `phi` of local and `IRR` counts (`0.04`: WGS ~4 % > Poisson).
     pub gamma_poisson_phi: f64,
     /// Background mean of paired-`IRR` counts per motif bucket under no expansion (`0.05`).
     pub irr_background_mean: f64,
     /// Weight of a branch's log prior in the genotype score (`0.15`: priors nudge, reads decide).
     pub branch_prior_weight: f64,
-    /// Scale of an enclosing read's mismap background relative to other fragments (`0.01`:
-    /// both flanks anchored makes a mismap far less likely).
+    /// Enclosing reads' mismap background relative to other fragments (`0.01`: two anchors).
     pub enclosing_mismap_scale: f64,
     /// Mismap background per fragment, times `2 rho` and the `MAPQ` error (`1e-2`).
     pub mismap_rate_scale: f64,
@@ -405,6 +403,7 @@ pub struct ShortModelParams {
     pub irr_robust: super::irr_robust::IrrRobustParams,
     pub insert_window: super::insert_window::InsertWindowParams,
     pub long_gq: super::long::gq::LongGqParams,
+    pub long_censored: super::long::censored::LongCensoredParams,
     pub mosaic_gq: super::mosaic_gq::MosaicGqParams,
     pub mc_split: super::mc_split::McSplitParams,
 }
@@ -517,6 +516,7 @@ impl ShortModelParams {
             .chain(&self.read_guard.rules())
             .chain(&self.irr_robust.rules())
             .chain(&self.long_gq.rules())
+            .chain(&self.long_censored.rules())
             .chain(&self.mosaic_gq.rules())
             .chain(&self.mc_split.rules())
             .find(|(_, ok)| !ok)
