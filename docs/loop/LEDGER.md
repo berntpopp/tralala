@@ -1360,3 +1360,23 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
 - Tag v0.3.0 on main; GitHub release published. Sim referee released as tralala-sim v0.4.0 (pins cells/seeds/tools in its docs/referee.md).
 - Follow-ups: caller issues #57–#65; sim issues tralala-sim #154–#159.
 - Housekeeping: all agent worktrees removed (dirty diffs archived off-repo), 296 merged branches deleted, 49 unmerged branches kept as local archive/* tags.
+
+## R121 (2026-11-19): ws-12a/12b/12c merged to main at c18da9e
+
+- **ws-12a** (C9 real-data fixes):
+  - Capture-only open lower bound: partials past the kept allele keep an unenclosed allele as `lo-.`. Applies only with `--assay capture`; in WGS it made 4 TATC/TGGA right→wrong rw2k calls.
+  - Censored long reads confirm a single-spanning-read allele.
+  - `STR_ZYG` `indeterminate` renamed to `inconclusive`.
+  - Review fixes: saturating split-merge CI sums.
+- **ws-12b:** GC tract efficiency on by default (user decision; sim v5.3 real-GC curves, GCN error 0.23 → 0.16, no PASS or band change).
+- **ws-12c:** `pass_gq.long_band_pass` on by default (user decision).
+  - A band-certain long-read expansion skips LowGQ and WideCI.
+  - Somatic calls are excluded, and `LOWER_BOUND_SIZE` flags censored-only sizes.
+  - Sim deep test: 0 wrong-band PASS in 121 flips (Wilson upper bound 3.1 %).
+- **WGS identity:** cca8215 and 918ba4f equal 0895a98 on HG002 and CHM, 0 changed rows (rwspeed32).
+- **Timing:** HG002 59 s vs EH 195 s on a slower node; CHM CRAM 214 s vs EH 372 s.
+- **Real diagnostic validation** (private data, aggregates only):
+  - ONT adaptive-sampling C9orf72: 4/4 carriers affected, 3/3 controls unaffected.
+  - Exome C9 carriers are detectable from ≥90 %-pure GGGGCC fragments at the MAPQ-0 sinks: 7–18 per carrier vs 0–2 in 206 non-ALS controls. The capture-mode pool rule is still to build.
+- **Next:** ws-13 (capture specificity: no-call below 5 own reads, FAME1 class ambiguity, LowSupport STR_ZYG cap, EIF4A3 unit-k-mer IRR placement, censored-size estimator) is pending its sim battery and rwspeed33.
+- **Curation:** STRchive #543 filed (EIF4A3 pathogenic motif is CGCA-20nt; the pack is correct).
