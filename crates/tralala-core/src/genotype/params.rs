@@ -178,6 +178,10 @@ pub struct ShortModelParams {
     pub single_read_allele_min_bp: u32,
     /// GQ cap of a call with a single-read allele (`3`).
     pub single_read_allele_gq: u32,
+    /// Long reads ending inside the expansion (the censored rescue's test: at least 2, past the
+    /// normal allele by > 12 units) lift that flag (`true`): they prove the expansion, only its
+    /// size rests on one read (ws-12a, real ONT C9orf72: 1 spanning + 8-9 censored reads).
+    pub single_read_censored_confirms: bool,
     /// Cap on a long-read cluster's observed unit sd before the somatic test, as a multiple of
     /// its robust sd `1.4826 * MAD` (`2.0`): a few gross outliers stay germline.
     pub long_somatic_mad_cap: f64,

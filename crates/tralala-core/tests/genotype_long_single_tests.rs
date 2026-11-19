@@ -1,5 +1,5 @@
 //! A single clean spanning long read may call an expanded allele, flagged `LowSupport`,
-//! `SINGLE_READ_ALLELE` and (pack loci) `STR_ZYG=indeterminate`.
+//! `SINGLE_READ_ALLELE` and (pack loci) `STR_ZYG=inconclusive`.
 
 use tralala_core::catalog::parse_trgt_catalog;
 use tralala_core::clinical::{Band, ClinicalSpec};
@@ -15,6 +15,16 @@ fn call_with_one_long_read(
     unit: &[u8],
     (n_normal, normal, extra): (usize, usize, usize),
     clinical: Option<ClinicalSpec>,
+) -> TestResult<LocusCall> {
+    call_with_censored(unit, (n_normal, normal, extra), clinical, 0)
+}
+
+/// [`call_with_one_long_read`] plus `n_cens` reads that enter the repeat and end 100 units in.
+fn call_with_censored(
+    unit: &[u8],
+    (n_normal, normal, extra): (usize, usize, usize),
+    clinical: Option<ClinicalSpec>,
+    n_cens: usize,
 ) -> TestResult<LocusCall> {
     let motif = String::from_utf8(unit.to_vec())?;
     let bed = format!("chr9\t3000\t3018\tID=T1R;MOTIFS={motif};STRUC=({motif})n\n");
@@ -34,6 +44,13 @@ fn call_with_one_long_read(
         None,
         (1.0, 35),
     ));
+    for i in 0..n_cens {
+        reads.push(censored_long_read(
+            &win,
+            &format!("c{i}"),
+            &unit.repeat(100),
+        )?);
+    }
     let cfg = GenotypeConfig {
         tech: TechMode::HiFi,
         ..GenotypeConfig::default()
@@ -91,13 +108,13 @@ fn single_longer_normal_read_leaves_the_call_unchanged() -> TestResult {
     Ok(())
 }
 
-/// Banded locus: a pathogenic single read keeps its size but is `indeterminate`, not `affected`;
+/// Banded locus: a pathogenic single read keeps its size but is `inconclusive`, not `affected`;
 /// one that passes the length rule but is not pathogenic by the bands stays unaffected 8/8.
 #[test]
-fn banded_single_read_allele_is_indeterminate_and_needs_a_pathogenic_band() -> TestResult {
+fn banded_single_read_allele_is_inconclusive_and_needs_a_pathogenic_band() -> TestResult {
     let call = call_with_one_long_read(b"GGGGCC", (15, 8, 790), Some(banded(61)))?;
     assert!(units(&call)[1].abs_diff(790) <= 2, "{:?}", units(&call));
-    assert_eq!(call.str_zyg.as_deref(), Some("indeterminate"));
+    assert_eq!(call.str_zyg.as_deref(), Some("inconclusive"));
     assert!(call.low_support && call.str_flags.iter().any(|f| f == "SINGLE_READ_ALLELE"));
     let call = call_with_one_long_read(b"GGGGCC", (15, 8, 790), Some(banded(1_000)))?;
     assert_eq!(units(&call), vec![8, 8]);
@@ -115,5 +132,21 @@ fn normal_allele_excludes_the_single_expanded_read() -> TestResult {
     let a0 = &call.alleles[0];
     assert_eq!(a0.spread.map(|s| (s.max, s.support)), Some((17, 5)));
     assert!(a0.ci_hi <= 18, "ci {}-{}", a0.ci_lo, a0.ci_hi);
+    Ok(())
+}
+
+/// Real ONT C9orf72 (ws-12a): one read spans 144 units, eight more end inside the expansion. The
+/// censored reads prove the expansion, so the status is `affected` (the size still rests on the
+/// one read); a single censored read is not enough and stays `inconclusive`.
+#[test]
+fn censored_reads_confirm_a_single_read_allele() -> TestResult {
+    let call = call_with_censored(b"GGGGCC", (15, 8, 790), Some(banded(61)), 8)?;
+    assert!(units(&call)[1] >= 100, "{:?}", units(&call));
+    assert_eq!(call.str_zyg.as_deref(), Some("affected"));
+    assert!(!call.str_flags.iter().any(|f| f == "SINGLE_READ_ALLELE"));
+    assert!(!call.low_support);
+    let call = call_with_censored(b"GGGGCC", (15, 8, 790), Some(banded(61)), 1)?;
+    assert_eq!(call.str_zyg.as_deref(), Some("inconclusive"));
+    assert!(call.str_flags.iter().any(|f| f == "SINGLE_READ_ALLELE"));
     Ok(())
 }
