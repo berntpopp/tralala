@@ -117,6 +117,33 @@ pub(super) fn apportion_counts(total: u32, shares: &[(usize, f64)]) -> Vec<(usiz
         .collect()
 }
 
+/// Each locus's share cut to its source cap (`caps`, pairs; `None`: no cap), its motifs in
+/// proportion; the pairs cut stay unassigned (they came from no catalogue locus that can hold them).
+pub(super) fn cap_allocs(
+    mut allocs: Vec<BTreeMap<Vec<u8>, u32>>,
+    caps: &[Option<f64>],
+) -> Vec<BTreeMap<Vec<u8>, u32>> {
+    for (alloc, cap) in allocs.iter_mut().zip(caps) {
+        let total: u32 = alloc.values().sum();
+        let Some(cap) = cap
+            .map(|c| f64_to_u32_clamped(c.floor()))
+            .filter(|&c| c < total)
+        else {
+            continue;
+        };
+        let motifs: Vec<Vec<u8>> = alloc.keys().cloned().collect();
+        let shares: Vec<(usize, f64)> = (alloc.values().enumerate())
+            .map(|(i, &c)| (i, u32_to_f64(c) / u32_to_f64(total)))
+            .collect();
+        let kept = apportion_counts(cap, &shares);
+        *alloc = kept
+            .into_iter()
+            .map(|(i, c)| (motifs[i].clone(), c))
+            .collect();
+    }
+    allocs
+}
+
 /// With a diagnostic hook: one line per locus holding a pool share (its weights and its pairs).
 pub(super) fn dbg_allocs<'a>(
     loci: impl Iterator<Item = &'a LocusSpec>,
@@ -151,7 +178,7 @@ pub(super) fn dbg_allocs<'a>(
 mod tests {
     use std::collections::{BTreeMap, BTreeSet};
 
-    use super::{read_label, relabel_local_pairs};
+    use super::{cap_allocs, read_label, relabel_local_pairs};
     use crate::degenerate::catalogue_families;
     use crate::genotype::types::RawReadRecord;
 
@@ -202,5 +229,21 @@ mod tests {
         let want = |q: &str| BTreeSet::from([q.as_bytes().to_vec()]);
         assert_eq!(out.get(b"CNG".as_slice()), Some(&want("mix")));
         assert_eq!(out.get(b"AGC".as_slice()), Some(&want("pure")));
+    }
+
+    /// A capped share keeps its motif proportions; an uncapped or under-cap one is untouched.
+    #[test]
+    fn caps_cut_a_share_and_drop_the_rest() {
+        let a = BTreeMap::from([(b"AGC".to_vec(), 30), (b"CNG".to_vec(), 10)]);
+        let out = cap_allocs(
+            vec![a.clone(), a.clone(), a.clone()],
+            &[Some(8.5), None, Some(99.0)],
+        );
+        assert_eq!(
+            out[0],
+            BTreeMap::from([(b"AGC".to_vec(), 6), (b"CNG".to_vec(), 2)])
+        );
+        assert_eq!(out[1], a);
+        assert_eq!(out[2], a);
     }
 }
