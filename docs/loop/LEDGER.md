@@ -1268,3 +1268,23 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
   - HTT 0.98, HOXA13 fixed, FOXL2/TBX1 → 0.93/0.71, no PASS changes; sim ACCEPT as a partial.
   - Held anyway: the review found that clipped real anchors are dropped (sim: PRDM12/FRA7A/TBX1/SOX3 shrink by 1–13 units), plus an ANC-family risk for CAG loci with a CAA interruption.
   - SCA27B ← FRDA GAA is still open: the total is right but the split is arbitrary. It needs a length-aware split; SCA27B anchored is also about 2× truth.
+- Merged ws-8a (d8d46e2) as dcf9f38 (R114, OUTPUT-CHANGING).
+  - Root causes:
+    - Since c9b31cc, every CAG locus also weighed under the CNG/ANC family labels, while core labelled its own reads by the single best motif. GCN mixes from FOXL2/TBX1 pooled under both labels, and HTT took about a third.
+    - HOXA13 14→64 / 12→59 and the HG002 chr19 ATCC giant came from position-only anchors: other loci's repeat reads whose unique bases the aligner had soft-clipped.
+  - Fixes:
+    - one label rule (degenerate::mix_family) for pooled, local and anchored pure reads, and a locus weighs only under labels its own anchored reads carry;
+    - orphan labels keep member-sum weights (ATXN2-with-CAA case);
+    - an anchor is dropped only if its aligned bases are repeat-like and at least half the read is clipped;
+    - pool_cap: a locus takes at most the pure pairs its unique anchored IRRs support (shares pool_only.enabled).
+  - Sim (it4P8e) against R113:
+    - multi 16 configs: HTT paired/truth 2.76 → 1.00 [0.58–1.38], long 0.97; HOXA13 0/16; FOXL2 0.61 → 0.94; TBX1 0.53 → 0.71; wrong PASS 7 = 7; exact 1865 → 1868.
+    - v5.2/long/lowdepth/gcab: no PASS changes. A residual small shrink of polyAla expansions (TBX1/SOX3/RUNX2, 2–10 units, all LowGQ) is left for refinement.
+  - rw2k exact/within1: HG002 1637/1737 (= R113), CHM 1833/1917 → 1834/1918; zero right→wrong.
+    - The ATCC giants shrink (HG002 chr19 2172 → 188 bp, CHM chr13 1664 → 436 bp) but are still wrong.
+    - CHM chr21 TG 1636 → 22 becomes exact.
+  - Timing same node: HG002 50 s (EH 153 s), CHM 334–338 s (EH 378–381 s); memory unchanged.
+  - The review caught dropped real clipped anchors (polyAla shrink) and the ANC orphan-label risk in 1a3f3a6; both were fixed in d8d46e2.
+- SCA27B ← FRDA GAA is not identifiable (agent and referee agree with truth): both tracts are pure GAA and both long alleles sit at or above read-pair saturation. Spanning, flanking and enclosing reads number 0–5, anchored counts overlap (9–26 vs 9–20), and only the pooled count differs. The caller conserves the total but every split is a fixed point.
+  - Decision: honest uncertainty (ws-8b PoolShared FILTER plus a CI up to "the whole pool"), judged on multi plus the new multi3 cell (FRDA/SCA27B varied both ways).
+  - The ~2× anchored count against irrtruth is a definition difference (the caller accepts mates ≥ 85 % repeat), not a leak.
