@@ -126,11 +126,10 @@ fn gc_fraction(seq: &[u8]) -> Option<f64> {
     (valid > 0).then(|| u32_to_f64(gc) / u32_to_f64(valid))
 }
 
-/// `(tract, window)` reference `GC`: the tract, not `motifs[0]`, is what an expansion's
-/// fragments read (`GCN` lists `GCA` first); `None` without bases.
-pub(super) fn tract_window_gc(ref_ctx: &LocusRefContext) -> Option<(f64, f64)> {
-    let tract = (ref_ctx.ref_bases).get(usize::from(ref_ctx.has_pad_base)..)?;
-    Some((gc_fraction(tract)?, gc_fraction(&ref_ctx.ref_window)?))
+/// Reference tract `GC`: the tract, not `motifs[0]`, is what an expansion's fragments read
+/// (`GCN` lists `GCA` first); `None` without bases.
+pub(super) fn tract_gc_of(ref_ctx: &LocusRefContext) -> Option<f64> {
+    gc_fraction((ref_ctx.ref_bases).get(usize::from(ref_ctx.has_pad_base)..)?)
 }
 
 fn gc_decile_bin(gc: f64) -> usize {
@@ -257,11 +256,11 @@ mod tests {
             let locus = crate::catalog::parse_trgt_catalog(&bed)?.remove(0);
             let window = [b"ACGT".repeat(500), tract.to_vec(), b"ACGT".repeat(500)].concat();
             let ctx = crate::genotype::types::LocusRefContext::from_window(&locus, 0, &window)?;
-            let gc = super::tract_window_gc(&ctx).ok_or("no tract")?;
-            Ok(p.tract_efficiency_at(gc.0))
+            let gc = super::tract_gc_of(&ctx).ok_or("no tract")?;
+            Ok(p.tract_efficiency_at(gc))
         };
         let tbx1 = eff("GCN", b"GCCGCCGCGGCCGCCGCCGCCGCTGCCGCAGCTGCCGCGGCCGCC")?;
-        assert!((tbx1 - 0.684).abs() < 0.01, "TBX1 {tbx1}");
+        assert!((tbx1 - 0.714).abs() < 0.01, "TBX1 {tbx1}");
         assert!((eff("CAG", &b"CAG".repeat(20))? - 1.0).abs() < 1e-12);
         Ok(())
     }

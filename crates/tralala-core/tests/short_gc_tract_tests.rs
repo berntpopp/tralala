@@ -111,7 +111,7 @@ fn long_units(c: &LocusCall) -> u32 {
 fn gc_rich_tract_efficiency_sizes_a_gcn_expansion() -> TestResult {
     let on = call_tbx1(&GenotypeConfig::default())?;
     let mut flat = GenotypeConfig::default();
-    flat.short_model.gc_dropout.tract_efficiency = [[0.8, 1.0], [0.9, 1.0], [1.0, 1.0]];
+    flat.short_model.gc_dropout.tract_efficiency_enabled = false;
     let off = call_tbx1(&flat)?;
     let (on_u, off_u) = (long_units(&on), long_units(&off));
     assert!(off_u < 400, "flat efficiency undersizes the 500: {off_u}");

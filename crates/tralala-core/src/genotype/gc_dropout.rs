@@ -50,12 +50,18 @@ pub struct GcDropoutParams {
     pub span_tie_ratio: f64,
     /// `GQ` cap on a call with a lower-bound allele (`5`).
     pub lower_bound_max_gq: u32,
-    /// Kept share of pure in-repeat pairs by their fragment `GC` (the reference tract's, diluted
-    /// by the window's when the allele is shorter than the mean insert), on top of `gc_ratio`:
-    /// piecewise-linear `[gc, efficiency]` knots, flat past either end (`[0.80, 1.0],
-    /// [0.90, 0.72], [1.0, 0.60]`). A fragment inside a long polyalanine `GCN` tract is all
-    /// high-`GC`, unlike any 100 bp flank window `gc_ratio` fits; the sim keeps 0.6-0.8 of
-    /// those fragments (tract `GC` 0.88-1.0) against ~1.1 inside `CAG` (`GC` 0.67).
+    /// Scale pure in-repeat pairs by `tract_efficiency` (`true`); `false` is the pre-ws-11a
+    /// model (every pure pair kept at `gc_ratio`), output-identical to R120.
+    pub tract_efficiency_enabled: bool,
+    /// SIM-CALIBRATED. Kept share of a long allele's pure in-repeat pairs by the reference
+    /// tract's `GC` (ramped in past the mean insert, `SampleProfile::pure_pair_positions`), on
+    /// top of `gc_ratio`: piecewise-linear `[gc, efficiency]` knots, flat past either end
+    /// (`[0.80, 1.0], [0.90, 0.72], [1.0, 0.70]`). A fragment inside a long `GC`-rich tract is
+    /// all high-`GC`, unlike any 100 bp flank window `gc_ratio` fits. Fit to sim v5.2 in-tract
+    /// fragment starts over flank at 750-1500 bp tracts: ~1.1 at `CAG` (`GC` 0.67), 0.6-0.8 at
+    /// polyalanine `GCN` (0.88-0.97) and 0.6-0.9 at `GC` 1.0 (`C9` `GGGGCC`, `CSTB`, `FRAXE`,
+    /// `FMR1`): flat above 0.90, as the sim is. Above `GC` 0.9 these values are ReSeq2's
+    /// extrapolation, not real data: refit when real expanded `GC`-rich samples exist.
     pub tract_efficiency: [[f64; 2]; 3],
 }
 
@@ -71,7 +77,8 @@ impl Default for GcDropoutParams {
             min_span_ratio: 0.2,
             span_tie_ratio: 1.0,
             lower_bound_max_gq: 5,
-            tract_efficiency: [[0.80, 1.0], [0.90, 0.72], [1.0, 0.60]],
+            tract_efficiency_enabled: true,
+            tract_efficiency: [[0.80, 1.0], [0.90, 0.72], [1.0, 0.70]],
         }
     }
 }
@@ -213,8 +220,8 @@ mod tests {
             (0.67, 1.0),
             (0.8, 1.0),
             (0.85, 0.86),
-            (0.93, 0.684),
-            (1.0, 0.6),
+            (0.93, 0.714),
+            (1.0, 0.7),
         ] {
             let got = p.tract_efficiency_at(gc);
             assert!((got - want).abs() < 1e-9, "gc {gc}: {got} vs {want}");
