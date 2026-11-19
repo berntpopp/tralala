@@ -355,29 +355,17 @@ fn orphan_unit_symbols(pack: &RawPack) -> BTreeSet<String> {
         .collect()
 }
 
-/// `(fewest, most)` counted units of a segment list: sums over its counted repeat segments (all
-/// repeat segments when the pack names none); `None` without any, the max `None` if unbounded.
-fn class_unit_bounds(
-    segments: &[RawSegment],
-    counted: Option<&[String]>,
-) -> (Option<u32>, Option<u32>) {
+/// Fewest counted units of a class: the sum of its counted repeat segments' minimum lengths
+/// (every repeat segment when the pack names none); `None` without any.
+fn class_min_units(segments: &[RawSegment], counted: Option<&[String]>) -> Option<u32> {
     let is_counted = |id: &str| counted.is_none_or(|c| c.iter().any(|x| x == id));
-    let lens: Vec<&crate::catalog::pack_raw::RawLength> = (segments.iter())
+    let mins: Vec<u32> = (segments.iter())
         .filter_map(|s| match s {
-            RawSegment::Repeat { id, length, .. } if is_counted(id) => Some(length),
+            RawSegment::Repeat { id, length, .. } if is_counted(id) => length.min_units(),
             _ => None,
         })
         .collect();
-    let sum = |f: fn(&crate::catalog::pack_raw::RawLength) -> Option<u32>| {
-        let v: Option<Vec<u32>> = lens.iter().map(|l| f(l)).collect();
-        v.filter(|v| !v.is_empty())
-            .map(|v| v.iter().fold(0_u32, |a, &m| a.saturating_add(m)))
-    };
-    let raw = crate::catalog::pack_raw::RawLength::min_units;
-    (
-        sum(raw),
-        sum(crate::catalog::pack_raw::RawLength::max_units),
-    )
+    (!mins.is_empty()).then(|| mins.iter().fold(0_u32, |a, &m| a.saturating_add(m)))
 }
 
 fn clinical_spec(pack: &RawPack) -> ClinicalSpec {
@@ -392,13 +380,11 @@ fn clinical_spec(pack: &RawPack) -> ClinicalSpec {
                 id: c.id.clone(),
                 label: c.label.clone(),
                 bands: c.bands.clone(),
-                min_units: class_unit_bounds(&c.segments, counted).0,
-                max_units: class_unit_bounds(&c.segments, counted).1,
+                min_units: class_min_units(&c.segments, counted),
             })
             .collect(),
         zygosity_rule: ranges.and_then(|r| r.zygosity_rule.clone()),
         risk_zygosity_rule: ranges.and_then(|r| r.risk_zygosity_rule.clone()),
-        default_max_units: class_unit_bounds(&pack.segments, counted).1,
     }
 }
 
