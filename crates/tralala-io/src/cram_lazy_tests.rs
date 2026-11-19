@@ -212,30 +212,38 @@ fn compare(cram: &Path, fa: &Path, light: bool) -> Result<usize, Box<dyn std::er
     Ok(fell_back)
 }
 
+/// `samtools view --output-fmt` options of the committed fixtures `v{i}.cram`, and whether the
+/// light decode reads every container (the bzip2 one sends containers to `noodles`).
+const VARIANTS: [(&str, bool); 7] = [
+    ("cram,version=3.0,seqs_per_slice=40", true),
+    (
+        "cram,version=3.1,seqs_per_slice=40,slices_per_container=3",
+        true,
+    ),
+    ("cram,version=3.0,lossy_names=1,seqs_per_slice=300", true),
+    ("cram,version=3.1", true),
+    ("cram,version=3.0,embed_ref=1,seqs_per_slice=200", true),
+    ("cram,version=3.0,no_ref=1,seqs_per_slice=200", true),
+    ("cram,version=3.0,use_bzip2=1,use_rans=0,use_lzma=0", false),
+];
+
+fn fixture_dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/lazy")
+}
+
+/// Rewrites the fixtures: `cargo test -p tralala-io --features cram --lib -- --ignored
+/// regenerate_lazy_cram_fixtures` (needs `samtools`; written with samtools 1.22.1).
 #[test]
-fn light_fetches_equal_the_full_decode_minus_qualities_tags_and_mates() -> TestResult {
-    let dir = std::env::temp_dir().join(format!("tralala_cram_lazy_{}", std::process::id()));
+#[ignore = "rewrites the committed fixtures"]
+fn regenerate_lazy_cram_fixtures() -> TestResult {
+    let dir = fixture_dir();
     let (fa, sam) = write_inputs(&dir)?;
     let (fa_s, sam_s) = (fa.to_str().ok_or("path")?, sam.to_str().ok_or("path")?);
-    if !samtools(&["faidx", fa_s]) {
-        return Ok(()); // samtools unavailable
-    }
-    let variants: [(&str, bool); 7] = [
-        ("cram,version=3.0,seqs_per_slice=40", true),
-        (
-            "cram,version=3.1,seqs_per_slice=40,slices_per_container=3",
-            true,
-        ),
-        ("cram,version=3.0,lossy_names=1,seqs_per_slice=300", true),
-        ("cram,version=3.1", true),
-        ("cram,version=3.0,embed_ref=1,seqs_per_slice=200", true),
-        ("cram,version=3.0,no_ref=1,seqs_per_slice=200", true),
-        ("cram,version=3.0,use_bzip2=1,use_rans=0,use_lzma=0", false),
-    ];
-    for (i, (fmt, light)) in variants.iter().enumerate() {
+    assert!(samtools(&["faidx", fa_s]), "samtools faidx");
+    for (i, (fmt, _)) in VARIANTS.iter().enumerate() {
         let cram = dir.join(format!("v{i}.cram"));
         let cram_s = cram.to_str().ok_or("path")?;
-        let ok = samtools(&[
+        let view = [
             "view",
             "-C",
             "-T",
@@ -245,12 +253,20 @@ fn light_fetches_equal_the_full_decode_minus_qualities_tags_and_mates() -> TestR
             "-o",
             cram_s,
             sam_s,
-        ]) && samtools(&["index", cram_s]);
-        assert!(ok, "{fmt}");
-        let fell_back = compare(&cram, &fa, *light)?;
-        // A bzip2 block (no codec of ours) sends its container to `noodles`.
+        ];
+        assert!(samtools(&view) && samtools(&["index", cram_s]), "{fmt}");
+    }
+    std::fs::remove_file(&sam)?;
+    Ok(())
+}
+
+#[test]
+fn light_fetches_equal_the_full_decode_minus_qualities_tags_and_mates() -> TestResult {
+    let dir = fixture_dir();
+    let fa = dir.join("r.fa");
+    for (i, (fmt, light)) in VARIANTS.iter().enumerate() {
+        let fell_back = compare(&dir.join(format!("v{i}.cram")), &fa, *light)?;
         assert_eq!(fell_back > 0, !*light, "{fmt}");
     }
-    let _ = std::fs::remove_dir_all(&dir);
     Ok(())
 }

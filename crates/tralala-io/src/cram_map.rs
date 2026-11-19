@@ -72,10 +72,12 @@ impl<I> Enc<I> {
         }
     }
 
-    /// Adds the external blocks it reads to `out`; `true` when it reads the core bit stream.
+    /// Adds the external blocks it reads to `out`; `true` when it reads (or, unknown, may
+    /// read) the core bit stream, so it is never left unread.
     pub(crate) fn blocks<'e>(&'e self, out: &mut Vec<&'e I>) -> bool {
         match self {
-            Self::Null | Self::Unknown => false,
+            Self::Null => false,
+            Self::Unknown => true,
             Self::External(i) | Self::ByteArrayStop(_, i) => {
                 out.push(i);
                 false
@@ -300,6 +302,16 @@ impl<'b> Streams<'b> {
         Self {
             core: Bits { src: core, at: 0 },
             ext,
+        }
+    }
+
+    /// `Ok` when every core byte was read (the last one's spare bits are padding): a slice
+    /// decoded with a misread core stream is an error, not shifted records.
+    pub(crate) fn core_consumed(&self) -> Result<()> {
+        if self.core.at.div_ceil(8) == self.core.src.len() {
+            Ok(())
+        } else {
+            Err(bad("core block not consumed exactly"))
         }
     }
 
