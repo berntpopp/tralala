@@ -1238,3 +1238,33 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
   - HOXA13-I/II normal → 64/59 (filtered);
   - SPD1_HOXD13 15/15 → 15/16 PASS GQ99, a wrong PASS.
   - XYLT1 is a no-call in all seeds (to check). This is ws-7p's second acceptance set.
+
+## 2026-11-19: ws-7p merged (R113); pool-leak stream (ws-8a)
+
+- Merged ws-7p (d194652) as fe93f3b (OUTPUT-CHANGING). Knobs live under `sink_gate.no_reads`.
+  - Rule 1: a read whose far-flank piece looks like repeat and differs from the reference flank in at least 6 of 20 bases no longer counts as enclosing, and is dropped.
+  - Rule 2: in a het call, an allele that no enclosing read supports is replaced by the other allele. It applies only when at least 4 enclosing reads are expected for it and the other allele has at least 8. It is skipped for motif period < 3, lower bounds (open_bp or capture), mosaic alleles, and adjacent alleles when any read stutters. A swap caps GQ at 14, so a swap is never PASS.
+  - Root cause of the class-A phantoms: the catalogue locus is the pure core of a longer interrupted repeat, and partial reads run on into the repeat-like flank. Only 2 of 10 were pool-driven. Class B: a repeat-like flank is placed at the wrong edge, which gives 0-unit enclosing reads.
+  - rw2k (exact build, glibc), exact / within1:
+    - HG002: R109 1627/1726 → 1637/1737 (EH 1610/1737);
+    - CHM: R109 1826/1909 → 1833/1917 (EH 1800/1922);
+    - zero right→wrong.
+  - Sim battery (it4P7p6) against R109:
+    - v5.2 tune/heldout, lowdepth, gcab: 0 changes;
+    - long: 1 non-PASS LOST (FRDA lc3 19/34 → 19/19, GQ1);
+    - multi: SPD1 15/16 GQ99 PASS → 15/15 GQ14 (filtered); wrong PASS 8 → 7.
+  - Same-node timing: HG002 92 s (EH 291–309 s), CHM 320 s (EH 376 s); memory unchanged.
+  - Review and referee loop:
+    - The review of e48d33b found rule 2 collapsing lower bounds and keeping the het's GQ (fixed in f9acc7c).
+    - The sim's multi2 caught SCA3 20/21 → 20/20 at GQ20 PASS: stutter put the reads at 19/20 and none at 21. Fixed in d194652.
+    - The shift-tolerant slid test was rejected: it undid the class-B fixes.
+- XYLT1 no-call in the sim is by design: on hg38/hg19 the locus is a patched build, and the catalogue exporter skips it for all callers.
+- Sim multi cells extended: multi2 (12 seeds) plus -52 heal/thin variants, giving 16 configs. Leak baseline (R112):
+  - HTT paired/truth 2.76 (16 of 16 configs > 1.3);
+  - SCA27B inflated in 11 of 16;
+  - HOXA13 in 1 of 16;
+  - donors undersized: FOXL2 0.61, TBX1 0.53, FRDA 0.67.
+- ws-8a (pool leak), 1a3f3a6:
+  - HTT 0.98, HOXA13 fixed, FOXL2/TBX1 → 0.93/0.71, no PASS changes; sim ACCEPT as a partial.
+  - Held anyway: the review found that clipped real anchors are dropped (sim: PRDM12/FRA7A/TBX1/SOX3 shrink by 1–13 units), plus an ANC-family risk for CAG loci with a CAA interruption.
+  - SCA27B ← FRDA GAA is still open: the total is right but the split is arbitrary. It needs a length-aware split; SCA27B anchored is also about 2× truth.
