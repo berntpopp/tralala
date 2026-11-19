@@ -17,6 +17,8 @@ pub struct SinkGateParams {
     pub satellite_flank: super::satellite::SatelliteFlankParams,
     /// Pool-only supra-fragment call flag (the `"pool_only"` sub-section).
     pub pool_only: super::pool_only::PoolOnlyParams,
+    /// Shared-pool loci flag and `REPCI` (the `"pool_shared"` sub-section).
+    pub pool_shared: super::pool_shared::PoolSharedParams,
     /// Short-read `NoReads` no-call (the `"no_reads"` sub-section).
     pub no_reads: super::no_reads::NoReadsParams,
     /// Which reads count as pure in-repeat reads for the pool (the `"pure_irr"` sub-section).
@@ -118,6 +120,7 @@ impl SinkGateParams {
         irr_from_rescue: true,
         satellite_flank: super::satellite::SatelliteFlankParams::DEFAULT,
         pool_only: super::pool_only::PoolOnlyParams::DEFAULT,
+        pool_shared: super::pool_shared::PoolSharedParams::DEFAULT,
         no_reads: super::no_reads::NoReadsParams::DEFAULT,
         pure_irr: PureIrrParams::DEFAULT,
     };
@@ -156,6 +159,19 @@ mod tests {
         let p = ShortModelParams::from_json(j).unwrap().sink_gate;
         assert!(!p.irr_from_rescue);
         assert_eq!(p.rescue_guard, super::RescueGuardParams::DEFAULT);
+    }
+
+    #[test]
+    fn pool_shared_defaults_on_and_json_turns_it_off() {
+        assert!(ShortModelParams::default().sink_gate.pool_shared.enabled);
+        let j = r#"{"sink_gate":{"pool_shared":{"enabled":false}}}"#;
+        assert!(
+            !ShortModelParams::from_json(j)
+                .unwrap()
+                .sink_gate
+                .pool_shared
+                .enabled
+        );
     }
 
     #[test]

@@ -7,6 +7,7 @@ use crate::error::CoreError;
 use crate::genotype::LocusCall;
 use crate::genotype::pass_gq::PassGqParams;
 use crate::genotype::pool_only::POOL_ONLY_FLAG;
+use crate::genotype::pool_shared::POOL_SHARED_FLAG;
 use crate::genotype::satellite::SATELLITE_FLAG;
 use crate::num::f64_to_u32_clamped;
 use crate::repeat_mut::{RepeatMutReport, RepeatMutStatus, VntrMutFilter, VntrMutationCall};
@@ -86,6 +87,9 @@ pub(crate) fn build_tr_filter(call: &LocusCall, pass_gq: PassGqParams) -> String
     }
     if call.str_flags.iter().any(|f| f == POOL_ONLY_FLAG) {
         filters.push("PoolOnly");
+    }
+    if call.str_flags.iter().any(|f| f == POOL_SHARED_FLAG) {
+        filters.push("PoolShared");
     }
     if total_ev < 4 && rc.paired_irr == 0 {
         filters.push("LowDepth");
