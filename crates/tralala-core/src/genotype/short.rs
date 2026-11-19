@@ -676,7 +676,7 @@ pub(crate) fn genotype_short_locus_windowed(
     call.sum_repcn_ci = ridge.sum_repcn_ci;
     call.both_alleles_ge = ridge.both_alleles_ge;
     call.capture_lower_bound = ridge.capture_lb;
-    call.low_support = low_support;
+    no_reads::flag_low_support(&mut call, low_support);
     short_lower_bound::mark_lower_bound(&mut call, open_bp, (&branches, &frags, &cn_prof));
     super::satellite::flag_call(&mut call, &frags, &cn_prof);
     super::pool_only::flag_call(&mut call, &cn_alloc, &cn_prof);
