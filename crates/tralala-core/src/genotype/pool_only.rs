@@ -18,7 +18,8 @@ pub const POOL_ONLY_FLAG: &str = "POOL_ONLY";
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct PoolOnlyParams {
-    /// Flag pool-only calls (`true`).
+    /// Flag pool-only calls (`true`). Also gates the pool split's source cap
+    /// (`pool_cap`): `false` turns off both.
     pub enabled: bool,
     /// A call with an allele past the insert mean that took pooled pairs is flagged when its
     /// anchored `IRR`s are under this share (`0.1`) of those the likelihood expects that
@@ -61,5 +62,66 @@ pub(crate) fn flag_call(
     if po.enabled && pooled && supra && anchored < po.min_anchored_frac * expected {
         call.gq = call.gq.min(po.max_gq);
         call.str_flags.push(POOL_ONLY_FLAG.to_owned());
+    }
+}
+
+/// The most pooled pairs a locus can be the source of: the pure pairs (`eta`-captured) of the
+/// longest allele its `anchored` `IRR`s are still `min_anchored_frac` of
+/// ([`expected_anchored_irrs`]), or `None` when they are for any length. A locus with three
+/// anchored `IRR`s cannot take a genome's worth of its motif's pairs (CHM `ATCC`, ws-8a).
+pub(crate) fn pool_cap(profile: &SampleProfile, anchored: f64, eta: f64) -> Option<f64> {
+    let po = profile.short_model.sink_gate.pool_only;
+    let fits = |len: u32| anchored >= po.min_anchored_frac * expected_anchored_irrs(len, profile);
+    // Fragments past `max_insert` do not exist, so anchored IRRs saturate below this length.
+    let top = u32::try_from(profile.max_insert.saturating_mul(4)).unwrap_or(u32::MAX);
+    if !po.enabled || fits(top) {
+        return None;
+    }
+    let (mut lo, mut hi) = (0_u32, top);
+    while hi - lo > 1 {
+        let mid = lo + ((hi - lo) >> 1);
+        if fits(mid) { lo = mid } else { hi = mid }
+    }
+    let p = profile;
+    Some(p.gc_ratio * p.rho * p.dup_scale * eta * p.pure_pair_positions(lo))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{expected_anchored_irrs, pool_cap};
+    use crate::genotype::GenotypeConfig;
+    use crate::genotype::calibrate::SampleProfile;
+    use crate::genotype::types::LocusRefContext;
+
+    fn profile() -> Option<SampleProfile> {
+        let bed = "chr1\t1000\t1040\tID=X;MOTIFS=ATCC;STRUC=(ATCC)n\n";
+        let locus = crate::catalog::parse_trgt_catalog(bed).ok()?.remove(0);
+        let window: Vec<u8> = (0..5_000_usize)
+            .map(|i| b"ACGT"[(i * 7 + (i >> 2)) % 4])
+            .collect();
+        let ref_ctx = LocusRefContext::from_window(&locus, 0, &window).ok()?;
+        Some(SampleProfile::calibrate(
+            &[],
+            &locus,
+            &ref_ctx,
+            2,
+            &GenotypeConfig::default(),
+        ))
+    }
+
+    /// A locus whose anchored IRRs fit any length takes any share; with a handful it can be the
+    /// source of the pairs of a short allele only, and with none of nothing (ws-8a).
+    #[test]
+    fn anchored_irrs_cap_the_pairs_a_locus_can_source() {
+        let Some(p) = profile() else {
+            unreachable!("profile")
+        };
+        let sat = expected_anchored_irrs(100_000, &p);
+        assert!(sat > 0.0, "{sat}");
+        assert_eq!(pool_cap(&p, sat, 1.0), None);
+        let few = pool_cap(&p, 0.05 * sat, 1.0).unwrap_or(f64::MAX);
+        let more = pool_cap(&p, 0.09 * sat, 1.0).unwrap_or(f64::MAX);
+        assert!(few < more && more < f64::MAX, "{few} {more}");
+        assert!(pool_cap(&p, 0.0, 1.0).is_some_and(|c| c < 1.0));
     }
 }

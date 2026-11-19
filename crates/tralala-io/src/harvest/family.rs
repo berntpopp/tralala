@@ -4,7 +4,7 @@
 use std::collections::BTreeSet;
 
 use tralala_core::catalog::LocusSpec;
-use tralala_core::degenerate::{catalogue_families, class_hits};
+use tralala_core::degenerate::{catalogue_families, mix_family};
 use tralala_core::num::usize_to_f64;
 
 use crate::harvest::sink::CatalogMotifTable;
@@ -34,25 +34,15 @@ pub(crate) fn family_relabel<'a>(
     best: (&'a [u8], f64),
     table: &'a CatalogMotifTable,
 ) -> (&'a [u8], f64) {
+    let fams = table
+        .families
+        .iter()
+        .map(|f| (f.label.as_slice(), &f.members));
     let min_extra = table.pure_irr.family_min_explained_bases;
-    let (motif, pur) = best;
-    let mut out = best;
-    let mut top = 0;
-    for fam in table.families.iter().filter(|f| f.members.contains(motif)) {
-        let hits = class_hits(seq, &fam.label);
-        let single = fam
-            .members
-            .iter()
-            .map(|m| class_hits(seq, m))
-            .max()
-            .unwrap_or(0);
-        let fam_pur = usize_to_f64(hits) / usize_to_f64(seq.len().max(1));
-        if hits > top && hits >= single + min_extra && fam_pur >= pur {
-            top = hits;
-            out = (fam.label.as_slice(), fam_pur);
-        }
-    }
-    out
+    mix_family(seq, best.0, fams, min_extra)
+        .map(|(label, hits)| (label, usize_to_f64(hits) / usize_to_f64(seq.len().max(1))))
+        .filter(|&(_, fam_pur)| fam_pur >= best.1)
+        .unwrap_or(best)
 }
 
 #[cfg(test)]

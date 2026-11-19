@@ -3,23 +3,62 @@
 use std::collections::BTreeMap;
 
 use crate::catalog::LocusSpec;
-use crate::degenerate::{Families, add_family_weights, catalogue_families};
+use std::collections::BTreeSet;
+
+use crate::degenerate::{Families, mix_family};
 use crate::genotype::GlobalIrrPool;
+use crate::genotype::types::RawReadRecord;
 use crate::num::{f64_to_u32_clamped, u32_to_f64};
 
-/// Every degenerate family of `loci` ([`catalogue_families`]), and each locus's `weights` under
-/// every family label: the sum of its weights on that family's member motifs. A pure `CAG` locus
-/// (`HTT`, `TBP`) thus claims the `CNG`/`ANC` pairs its own reads were relabelled into, in
-/// proportion to its `AGC` weight, like the family loci (WS-7V2 review).
-pub(super) fn add_catalogue_family_weights<'a>(
-    loci: impl IntoIterator<Item = &'a LocusSpec>,
-    weights: &mut [BTreeMap<Vec<u8>, f64>],
-) -> Families {
-    let families = catalogue_families(loci);
-    for w in weights {
-        add_family_weights(&families, w);
+type LocalPairs = BTreeMap<Vec<u8>, BTreeSet<Vec<u8>>>;
+
+/// The pool label of a pure read whose best motif is `motif`: the catalogue family (`fams`) it is
+/// a codon mix of ([`mix_family`], the rule io's pool uses), else `motif` itself.
+pub(super) fn read_label(seq: &[u8], motif: &[u8], fams: &Families, min_extra: usize) -> Vec<u8> {
+    let it = fams.iter().map(|(l, m)| (l.as_slice(), m));
+    mix_family(seq, motif, it, min_extra).map_or_else(|| motif.to_vec(), |(l, _)| l.to_vec())
+}
+
+/// A locus's local pure pairs (motif -> qnames) under their mates' pool labels: a family when a
+/// mate is a mix of it and no mate is a mix of another (io's `pair_motif`), else the motif.
+pub(super) fn relabel_local_pairs(
+    locals: LocalPairs,
+    reads: &[RawReadRecord],
+    fams: &Families,
+    min_extra: usize,
+) -> LocalPairs {
+    if fams.is_empty() || locals.is_empty() {
+        return locals;
     }
-    families
+    let wanted: BTreeSet<&[u8]> = locals.values().flatten().map(Vec::as_slice).collect();
+    let mut seqs: BTreeMap<&[u8], Vec<&[u8]>> = BTreeMap::new();
+    for r in reads {
+        let primary = !r.is_secondary() && !r.is_supplementary();
+        if primary && wanted.contains(r.qname.as_slice()) {
+            seqs.entry(r.qname.as_slice()).or_default().push(&r.seq);
+        }
+    }
+    let mut out = LocalPairs::new();
+    for (motif, qnames) in locals {
+        for q in qnames {
+            let mut labels: BTreeSet<Vec<u8>> = seqs
+                .get(q.as_slice())
+                .into_iter()
+                .flatten()
+                .map(|s| read_label(s, &motif, fams, min_extra))
+                .filter(|l| *l != motif)
+                .collect();
+            let label = if labels.len() == 1 {
+                labels.pop_first()
+            } else {
+                None
+            };
+            out.entry(label.unwrap_or_else(|| motif.clone()))
+                .or_default()
+                .insert(q);
+        }
+    }
+    out
 }
 
 pub(super) fn partition_pool_by_weights(
@@ -78,18 +117,94 @@ pub(super) fn apportion_counts(total: u32, shares: &[(usize, f64)]) -> Vec<(usiz
         .collect()
 }
 
+/// A family label in the `pool` no locus's own reads claim (an `ATXN2`-like `CAG` expansion
+/// whose one `CAA` no anchored mate covers) goes to its members' loci: each weighs under it the
+/// sum of its weights on the family's members (the pre-ws-8a rule, now only for orphans).
+pub(super) fn claim_orphan_families(
+    fams: &Families,
+    pool: &GlobalIrrPool,
+    weights: &mut [BTreeMap<Vec<u8>, f64>],
+) {
+    for (label, members) in fams {
+        let pooled = pool.counts_by_motif.get(label).is_some_and(|&c| c > 0);
+        if !pooled || weights.iter().any(|w| w.contains_key(label)) {
+            continue;
+        }
+        for w in weights.iter_mut() {
+            let sum: f64 = members.iter().filter_map(|m| w.get(m)).sum();
+            if sum > 0.0 {
+                w.insert(label.clone(), sum);
+            }
+        }
+    }
+}
+
+/// Each locus's share cut to its source cap (`caps`, pairs; `None`: no cap), its motifs in
+/// proportion; the pairs cut stay unassigned (they came from no catalogue locus that can hold them).
+pub(super) fn cap_allocs(
+    mut allocs: Vec<BTreeMap<Vec<u8>, u32>>,
+    caps: &[Option<f64>],
+) -> Vec<BTreeMap<Vec<u8>, u32>> {
+    for (alloc, cap) in allocs.iter_mut().zip(caps) {
+        let total: u32 = alloc.values().sum();
+        let Some(cap) = cap
+            .map(|c| f64_to_u32_clamped(c.floor()))
+            .filter(|&c| c < total)
+        else {
+            continue;
+        };
+        let motifs: Vec<Vec<u8>> = alloc.keys().cloned().collect();
+        let shares: Vec<(usize, f64)> = (alloc.values().enumerate())
+            .map(|(i, &c)| (i, u32_to_f64(c) / u32_to_f64(total)))
+            .collect();
+        let kept = apportion_counts(cap, &shares);
+        *alloc = kept
+            .into_iter()
+            .map(|(i, c)| (motifs[i].clone(), c))
+            .collect();
+    }
+    allocs
+}
+
+/// With a diagnostic hook: one line per locus holding a pool share (its weights and its pairs).
+pub(super) fn dbg_allocs<'a>(
+    loci: impl Iterator<Item = &'a LocusSpec>,
+    weights: &[BTreeMap<Vec<u8>, f64>],
+    allocs: &[BTreeMap<Vec<u8>, u32>],
+) {
+    if !crate::phase::dbg_enabled() {
+        return;
+    }
+    let txt = |m: &Vec<u8>| String::from_utf8_lossy(m).into_owned();
+    for ((locus, w), a) in loci.zip(weights).zip(allocs) {
+        if a.is_empty() {
+            continue;
+        }
+        let w: Vec<String> = w
+            .iter()
+            .map(|(m, x)| format!("{}:{x:.1}", txt(m)))
+            .collect();
+        let a: Vec<String> = a.iter().map(|(m, c)| format!("{}:{c}", txt(m))).collect();
+        crate::phase::dbg(|| {
+            format!(
+                "pool_share locus={} w={} pairs={}",
+                locus.id,
+                w.join(","),
+                a.join(",")
+            )
+        });
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
+    use std::collections::{BTreeMap, BTreeSet};
 
-    use super::{add_catalogue_family_weights, partition_pool_by_weights};
-    use crate::genotype::GlobalIrrPool;
+    use super::{cap_allocs, claim_orphan_families, read_label, relabel_local_pairs};
+    use crate::degenerate::catalogue_families;
+    use crate::genotype::types::RawReadRecord;
 
-    /// A pure `CAG` locus with anchored `AGC` reads gets back its relabelled pairs: `CNG` (three
-    /// middle-slot errors) and `ANC` (`TBP`'s `CAA` interruptions), not the normal polyalanine
-    /// or `ATXN1`-like locus holding one stray family read.
-    #[test]
-    fn pure_locus_claims_its_relabelled_family_pairs() {
+    fn fams() -> crate::degenerate::Families {
         let cat = concat!(
             "chr4\t3074876\t3074933\tID=HTT;MOTIFS=CAG;STRUC=(CAG)n\n",
             "chr6\t16327634\t16327723\tID=ATXN1;MOTIFS=CAR;STRUC=(CAR)n\n",
@@ -97,19 +212,79 @@ mod tests {
         );
         let loci = crate::catalog::parse_trgt_catalog(cat).unwrap_or_default();
         assert_eq!(loci.len(), 3);
-        let w = |m: &[u8], x: f64| BTreeMap::from([(m.to_vec(), x)]);
-        let mut weights = vec![w(b"AGC", 20.0), w(b"AAC", 1.0), w(b"CCG", 1.0)];
-        let fams = add_catalogue_family_weights(&loci, &mut weights);
-        assert_eq!(
-            fams.keys().cloned().collect::<Vec<_>>(),
-            [b"ANC".to_vec(), b"CNG".to_vec()]
+        catalogue_families(&loci)
+    }
+
+    /// A pool label is what the read itself is: a `GCN` codon mix is `CNG` (claimed by the
+    /// polyalanine loci), a pure `CAG` read with an error stays `AGC` (HTT's), and `TBP`-like `CAA`
+    /// interruptions make `ANC` (ws-8a: `GCN` pairs no longer reach HTT through `CNG`).
+    #[test]
+    fn a_read_takes_the_label_its_bases_support() {
+        let f = fams();
+        let mix = b"GCAGCCGCGGCTGCAGCC".repeat(8);
+        assert_eq!(read_label(&mix, b"AGC", &f, 3), b"CNG");
+        let mut cag = b"CAG".repeat(50);
+        cag[61] = b'C';
+        assert_eq!(read_label(&cag, b"AGC", &f, 3), b"AGC");
+        let tbp = [b"CAG".repeat(4), b"CAA".to_vec()].concat().repeat(10);
+        assert_eq!(read_label(&tbp, b"AGC", &f, 3), b"ANC");
+    }
+
+    /// A local pair moves to its mix mate's family; a pure pair keeps its motif.
+    #[test]
+    fn local_pairs_follow_their_mates() {
+        let rec = |q: &str, seq: Vec<u8>| RawReadRecord {
+            qname: q.as_bytes().to_vec(),
+            seq,
+            ..RawReadRecord::default()
+        };
+        let mix = b"GCAGCCGCGGCTGCAGCC".repeat(8);
+        let cag = b"CAG".repeat(50);
+        let reads = [
+            rec("mix", mix),
+            rec("mix", cag.clone()),
+            rec("pure", cag.clone()),
+            rec("pure", cag),
+        ];
+        let qs = BTreeSet::from([b"mix".to_vec(), b"pure".to_vec()]);
+        let out = relabel_local_pairs(BTreeMap::from([(b"AGC".to_vec(), qs)]), &reads, &fams(), 3);
+        let want = |q: &str| BTreeSet::from([q.as_bytes().to_vec()]);
+        assert_eq!(out.get(b"CNG".as_slice()), Some(&want("mix")));
+        assert_eq!(out.get(b"AGC".as_slice()), Some(&want("pure")));
+    }
+
+    /// A capped share keeps its motif proportions; an uncapped or under-cap one is untouched.
+    #[test]
+    fn caps_cut_a_share_and_drop_the_rest() {
+        let a = BTreeMap::from([(b"AGC".to_vec(), 30), (b"CNG".to_vec(), 10)]);
+        let out = cap_allocs(
+            vec![a.clone(), a.clone(), a.clone()],
+            &[Some(8.5), None, Some(99.0)],
         );
-        let pool = GlobalIrrPool {
-            counts_by_motif: BTreeMap::from([(b"CNG".to_vec(), 6), (b"ANC".to_vec(), 8)]),
+        assert_eq!(
+            out[0],
+            BTreeMap::from([(b"AGC".to_vec(), 6), (b"CNG".to_vec(), 2)])
+        );
+        assert_eq!(out[1], a);
+        assert_eq!(out[2], a);
+    }
+
+    /// An `ANC` pair no locus's reads claim goes to the `CAG` locus by its `AGC` weight; once a
+    /// locus claims `ANC` itself (`ATXN1`), the `CAG` locus does not (HTT stays off `CNG`).
+    #[test]
+    fn orphan_family_pairs_go_to_member_loci() {
+        let pool = crate::genotype::GlobalIrrPool {
+            counts_by_motif: BTreeMap::from([(b"ANC".to_vec(), 6)]),
             capture_efficiency: 1.0,
         };
-        let alloc = partition_pool_by_weights(&pool, &weights);
-        assert_eq!(alloc[0].get(b"CNG".as_slice()), Some(&6), "{alloc:?}");
-        assert_eq!(alloc[0].get(b"ANC".as_slice()), Some(&8), "{alloc:?}");
+        let mut w = vec![BTreeMap::from([(b"AGC".to_vec(), 3.0)]), BTreeMap::new()];
+        claim_orphan_families(&fams(), &pool, &mut w);
+        assert_eq!(w[0].get(b"ANC".as_slice()), Some(&3.0));
+        let mut w = vec![
+            BTreeMap::from([(b"AGC".to_vec(), 3.0)]),
+            BTreeMap::from([(b"ANC".to_vec(), 1.0)]),
+        ];
+        claim_orphan_families(&fams(), &pool, &mut w);
+        assert_eq!(w[0].get(b"ANC".as_slice()), None);
     }
 }

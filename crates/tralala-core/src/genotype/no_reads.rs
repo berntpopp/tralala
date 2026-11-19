@@ -323,7 +323,8 @@ mod tests {
     }
 
     /// FOXL2's pure reads mismapped onto `HOXA13`'s `GCN` flank: an anchor mate without
-    /// `min_unique_anchor_bp` of non-repeat sequence is not the locus's own read.
+    /// `min_unique_anchor_bp` of non-repeat sequence is not the locus's own read (fully aligned,
+    /// it still counts as an anchored IRR; a mostly clipped one anchors nothing, ws-8a).
     #[test]
     fn irrs_anchored_by_repeat_mates_are_not_own_reads() -> TestResult {
         let shape = Shape {
