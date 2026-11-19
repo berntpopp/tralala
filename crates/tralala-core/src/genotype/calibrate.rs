@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use crate::catalog::LocusSpec;
 use crate::genotype::flank_depth::{
-    compute_flank_depth_and_coverage, dup_scale_of, estimate_gc_ratio, tract_window_gc,
+    compute_flank_depth_and_coverage, dup_scale_of, estimate_gc_ratio, tract_gc_of,
 };
 use crate::genotype::insert_kde::adaptive_kde;
 use crate::genotype::insert_window::ht_positions;
@@ -47,9 +47,9 @@ pub struct SampleProfile {
     pub gc_ratio: f64,
     /// `gc_ratio` is the bin prior, not a fit: no flank window has the motif's `GC` (`WS-3T`).
     pub gc_extrapolated: bool,
-    /// `(tract, window)` reference `GC`: a pure pair's fragment `GC` for
+    /// Reference tract `GC`: a long allele's pure-pair fragment `GC` for
     /// `gc_dropout.tract_efficiency` ([`Self::pure_pair_positions`]).
-    pub tract_gc: Option<(f64, f64)>,
+    pub tract_gc: Option<f64>,
     /// Short-read scores profile the in-repeat efficiency (`gc_dropout`); set only on the
     /// re-solve of a locus whose called alleles lack the pure pairs `gc_ratio` predicts.
     pub gc_profile_irr: bool,
@@ -401,7 +401,7 @@ impl SampleProfile {
         let rho = flank_depth / (2.0 * mean_read_len * usize_to_f64(ploidy.max(1)));
         let gc_bins = (flank_depth, &cfg.short_model.gc_dropout);
         let (gc_ratio, gc_extrapolated) = estimate_gc_ratio(&depth_vec, locus, ref_ctx, gc_bins);
-        let tract_gc = tract_window_gc(ref_ctx);
+        let tract_gc = tract_gc_of(ref_ctx);
 
         Self {
             tech,
@@ -495,14 +495,20 @@ impl SampleProfile {
         self.pure_pair_efficiency(len_bp) * span
     }
 
-    /// Kept share of a `len_bp` allele's pure pairs (`gc_dropout.tract_efficiency`) at their
-    /// fragment `GC`: the tract's, diluted by the window's over the part of a mean insert the
-    /// allele cannot fill (a 300 bp tract's pairs read flank too).
+    /// Kept share of a `len_bp` allele's pure pairs (`gc_dropout.tract_efficiency` at the tract
+    /// `GC`), ramped in from the mean insert to 1.5 inserts: an allele no longer than an insert
+    /// keeps every pure pair, so the sizes at the clinical boundaries of short alleles (`C9`
+    /// 61 units = 366 bp, `CSTB` 30 x 12 = 360 bp) never move (sim: `C9` intermediates 13/50
+    /// called 62-84 and `CSTB` 25/25 called 35 when the efficiency applied there).
     fn pure_pair_efficiency(&self, len_bp: u32) -> f64 {
-        self.tract_gc.map_or(1.0, |(tract, window)| {
-            let f = (u32_to_f64(len_bp) / self.insert_mean.max(1.0)).min(1.0);
-            let gc = f.mul_add(tract - window, window);
-            self.short_model.gc_dropout.tract_efficiency_at(gc)
+        let p = &self.short_model.gc_dropout;
+        if !p.tract_efficiency_enabled {
+            return 1.0;
+        }
+        self.tract_gc.map_or(1.0, |tract| {
+            let ins = self.insert_mean.max(1.0);
+            let w = (2.0 * (u32_to_f64(len_bp) - ins) / ins).clamp(0.0, 1.0);
+            w.mul_add(p.tract_efficiency_at(tract) - 1.0, 1.0)
         })
     }
 
