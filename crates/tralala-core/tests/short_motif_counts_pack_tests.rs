@@ -121,7 +121,10 @@ fn call_on(
         }
         reads.extend(tiles);
     }
-    let c = genotype_locus(&locus, &ref_ctx, &reads, &GenotypeConfig::default(), None);
+    // The tiles cover every base evenly: no `GC`-rich tract dropout to model.
+    let mut cfg = GenotypeConfig::default();
+    cfg.short_model.gc_dropout.tract_efficiency_enabled = false;
+    let c = genotype_locus(&locus, &ref_ctx, &reads, &cfg, None);
     (c.alleles.into_iter())
         .map(|a| (a.repcn, a.allele_bp, a.motif_counts))
         .collect()
