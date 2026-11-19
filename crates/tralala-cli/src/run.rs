@@ -9,7 +9,6 @@ use tralala_core::catalog::{
     ChromClass, Karyotype, LocusSpec, SexInferenceParams, SexReport, load_pack_json,
     merge_pack_overrides, parse_bed_catalog, parse_eh_catalog, parse_trgt_catalog,
 };
-use tralala_core::genotype::pool_shared;
 use tralala_core::genotype::sink_gate::SinkGateParams;
 use tralala_core::genotype::{
     GenotypeConfig, HeldLocusInput, LocusCall, ShortModelParams, TechMode,
@@ -465,9 +464,6 @@ fn emit_call_outputs<W: Write>(
         "##tralala_low_gq_below=<ShortRead={},LongRead={}>",
         pass_gq.low_gq_below_short, pass_gq.low_gq_below_long
     ));
-    // Only with the flag on, so a flag-off header stays byte-identical to the one before it.
-    let shared = model.sink_gate.pool_shared.enabled;
-    meta.extend(shared.then(|| pool_shared::POOL_SHARED_META.to_owned()));
     meta.extend(overrides.map(|j| format!("##tralala_model_params={j}")));
     write_vcf_filtered(&mut bw, (sample_name, &meta), contigs, calls, pass_gq)
         .map_err(|e| e.to_string())?;
