@@ -1380,3 +1380,26 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
   - Exome C9 carriers are detectable from ≥90 %-pure GGGGCC fragments at the MAPQ-0 sinks: 7–18 per carrier vs 0–2 in 206 non-ALS controls. The capture-mode pool rule is still to build.
 - **Next:** ws-13 (capture specificity: no-call below 5 own reads, FAME1 class ambiguity, LowSupport STR_ZYG cap, EIF4A3 unit-k-mer IRR placement, censored-size estimator) is pending its sim battery and rwspeed33.
 - **Curation:** STRchive #543 filed (EIF4A3 pathogenic motif is CGCA-20nt; the pack is correct).
+
+## R122 (2026-11-19): ws-13 capture specificity merged to main
+
+- **Contents:**
+  - Capture no-call below 5 own reads; loci with paired IRRs bypass it.
+  - Class-ambiguous allele caps `STR_ZYG` at `inconclusive` only when its best band changes zygosity.
+  - LowSupport calls never claim affected, at_risk or carrier.
+  - Censored-only long-read size estimator (d147fc8) with the `LOWER_BOUND_SIZE` flag.
+  - EIF4A3 unit-k-mer anchored IRRs are placed relative to the mate's best branch coverage (1ff3fc3, ba236bb).
+  - 355a3fb reverted: pack class/default lengths are placeholders, not biological limits.
+- **Sim verdict (aa1c3ed vs ba236bb): ACCEPT.**
+  - v5.2 tune, heldout and long: 0 calls changed (618/618/408 pairs).
+  - Lowdepth, gcab and multi: unchanged.
+  - STR_ZYG on lr2n, lr2o and panel: 0 changes in 1025.
+- **Cumulative vs c18da9e:**
+  - Multi pack exact 1870 → 1873; PASS-wrong 97 → 95.
+  - exome3: EIF4A3 false carriers 31/40 → 0, with carriers 3/3. FAME1 false affected removed, HTT phantom capped.
+  - 0 new wrong calls anywhere.
+- **Accepted cost (user decision):** per WGS tune set, FAME3 1 and EIF4A3 A×N 4 move right → inconclusive. FAME class detection follows in ws-15.
+- **WGS identity:** HG002 and CHM, 0 changed rows vs 0895a98 (rwspeed34). aa1c3ed differs from ba236bb only in clinical fields.
+- **Next:**
+  - ws-14: capture pool C9 detection and polyAla/FMR1 no_call.
+  - ws-15: FAME1/3/8 motif-class detection; FAME1 benign long → affected is still wrong today.
