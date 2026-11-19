@@ -45,7 +45,8 @@ pub struct NoReadsParams {
     /// Enclosing reads of the other allele that rule needs (`8`): with fewer, missing a
     /// haplotype is chance (`0.5^n`; `0.004` at 8), and the read-start scaling is noise.
     pub unenclosed_allele_min_support: usize,
-    /// `GQ` cap of a call that rule made homozygous (`20`): its posterior was the dropped het's.
+    /// `GQ` cap of a call that rule made homozygous (`14`, under the short-read `PASS` floor): its
+    /// posterior was the dropped het's, so it is never `PASS`.
     pub unenclosed_drop_max_gq: u32,
 }
 
@@ -62,7 +63,7 @@ impl NoReadsParams {
         enclosing_anchor_bp: 10,
         unenclosed_allele_min_period: 3,
         unenclosed_allele_min_support: 8,
-        unenclosed_drop_max_gq: 20,
+        unenclosed_drop_max_gq: 14,
     };
 }
 
@@ -105,9 +106,13 @@ pub(crate) fn drop_unenclosed(
         }
         // A lower bound (past `open_bp`) or a mosaic allele is no point length reads contradict.
         let bound = open_bp.is_some_and(|o| b.allele_bp > o) || b.somatic_sd.is_some();
+        // Alleles a unit apart: stutter moves reads between them, so "none at `b`" counts only
+        // when no read strays from `g` at all (`SCA3` 20/21: reads at 19 and 20, none at 21).
+        let stutter = b.repcn.abs_diff(g.repcn) <= 1 && enc.iter().any(|&u| u != g.repcn);
         let (seen_b, seen_g) = (seen(b, g), seen(g, b));
         let expected = usize_to_f64(seen_g) * starts(b) / starts(g).max(1.0);
         if !bound
+            && !stutter
             && b.repcn != g.repcn
             && seen_b == 0
             && seen_g >= p.unenclosed_allele_min_support
@@ -473,6 +478,36 @@ mod tests {
             (&[15; 22], 151.0),
             (&mut a, None)
         ));
-        assert!(p.unenclosed_drop_max_gq < 99);
+        let pass = crate::genotype::params::ShortModelParams::default().pass_gq;
+        assert!(
+            p.unenclosed_drop_max_gq < pass.low_gq_below_short,
+            "a swap is never PASS"
+        );
+    }
+
+    /// sim multi2 ml12 `SCA3_ATXN3` `CTG` truth 20/21: 14 enclosing reads, five at 19 and nine at
+    /// 20, none at 21 (stutter shifts both haplotypes). With alleles a unit apart, "no read at 21"
+    /// says nothing while reads stutter; `SPD1` (22 reads, all exactly 15) shows none.
+    #[test]
+    fn adjacent_alleles_with_stutter_stay() {
+        let al = |repcn: u32| crate::genotype::types::CalledAllele {
+            repcn,
+            ci_lo: repcn,
+            ci_hi: repcn,
+            allele_bp: repcn * 3,
+            motif_counts: vec![repcn],
+            branch_id: "default".to_owned(),
+            alt_seq: None,
+            class_resolved: true,
+            purity: Some(1.0),
+            somatic_sd: None,
+            cpg_meth: None,
+            spread: None,
+        };
+        let p = super::NoReadsParams::DEFAULT;
+        let enc = [[19; 5].as_slice(), &[20; 9]].concat();
+        let mut a = vec![al(20), al(21)];
+        assert!(!super::drop_unenclosed(p, (&enc, 151.0), (&mut a, None)));
+        assert_eq!(a[1].repcn, 21);
     }
 }
