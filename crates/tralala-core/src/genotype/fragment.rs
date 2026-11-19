@@ -428,7 +428,7 @@ fn try_anchored_irr_direction(
         return None;
     }
     let placed = (env.locus, env.ref_ctx);
-    if super::background::is_flank_placed(irr_r, placed, (env.contig, pur), &env.p) {
+    if super::background::is_flank_placed(irr_r, placed, (env.contig, &cm), &env.p) {
         return None;
     }
     let start_i = i64::try_from(env.locus.start0).unwrap_or(0);
