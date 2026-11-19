@@ -1353,3 +1353,10 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
   - CHM: 2-mer 914/965 vs 894/968; 4–6-mer 854/874 vs 836/869.
   - We win 11 of 12 cells; the only loss is CHM 2-mer within1 (−3).
   - CHM data is older Illumina, mean Q24.5 with 17 % of bases < Q20 (HG002 NovaSeq Q34.7, 6 %), ~55× vs ~30×. Our flank anchoring drops low-quality long-allele reads (8 2-mer het → hom).
+
+## Release v0.3.0 (2026-11-19) — main fast-forwarded to 0895a98
+
+- Calls = R120 (20e0176); ws-11a GC tract efficiency merged OFF by default (user decision). Confirmation run rwspeed30: HG002 calls identical old vs new, 0895a98 49 s vs EH 153 s; CHM CRAM 217 s (round 1) vs EH ~378 s. Sim referee: column-identical to R120 on 4055 rows.
+- Tag v0.3.0 on main; GitHub release published. Sim referee released as tralala-sim v0.4.0 (pins cells/seeds/tools in its docs/referee.md).
+- Follow-ups: caller issues #57–#65; sim issues tralala-sim #154–#159.
+- Housekeeping: all agent worktrees removed (dirty diffs archived off-repo), 296 merged branches deleted, 49 unmerged branches kept as local archive/* tags.
