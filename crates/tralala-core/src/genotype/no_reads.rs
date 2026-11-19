@@ -201,7 +201,19 @@ pub(crate) fn drop_unenclosed_call(
 
 /// Sets `LowSupport`; such a call never claims `affected`, `at_risk` or `carrier`: its second
 /// allele has no enclosing or `IRR` read (ws-13 sim exome HTT 19/79 with 0 IRRs was affected).
-pub(crate) fn flag_low_support(call: &mut LocusCall, low_support: bool) {
+pub(crate) fn flag_low_support(
+    call: &mut LocusCall,
+    (gq_exact, pirr): (u32, u64),
+    frags: &ClassifiedFragments,
+) {
+    let a = &call.alleles;
+    let second = (a.len() == 2 && a[0].repcn != a[1].repcn).then(|| a[1].repcn);
+    let low = gq_exact <= 5 && pirr == 0 && second.is_some_and(|c| !frags.supports_units(c));
+    apply_low_support(call, low);
+}
+
+/// Sets `low_support` and caps a clinical claim at `inconclusive` when it is set.
+fn apply_low_support(call: &mut LocusCall, low_support: bool) {
     call.low_support = low_support;
     let claims = |z: &str| matches!(z, "affected" | "at_risk" | "carrier");
     if low_support && call.str_zyg.as_deref().is_some_and(claims) {
@@ -212,11 +224,12 @@ pub(crate) fn flag_low_support(call: &mut LocusCall, low_support: bool) {
 /// The alleles and (`GQ`, ridge) to report: none (a no-call) when the locus is short of own reads.
 pub(crate) fn gate(
     prof: &SampleProfile,
-    frags: &ClassifiedFragments,
+    (frags, pirr): (&ClassifiedFragments, u64),
     (alleles, qual): (Vec<CalledAllele>, (u32, bool)),
 ) -> (Vec<CalledAllele>, (u32, bool)) {
     let p = prof.short_model.sink_gate.no_reads;
-    let need = if prof.assay == AssayMode::Capture {
+    // Paired in-repeat reads are an expansion's main short-read evidence: never drop them.
+    let need = if prof.assay == AssayMode::Capture && pirr == 0 {
         p.min_own_reads
             .max(usize::try_from(p.min_own_reads_capture).unwrap_or(usize::MAX))
     } else {
@@ -281,6 +294,7 @@ mod tests {
         gcn_tail: usize,
         gcn_anchor: bool,
         capture: bool,
+        no_pool: bool,
     }
 
     /// A locus's own read pair: one read runs from the left flank `n` bp into the repeat
@@ -347,7 +361,10 @@ mod tests {
             max_long_reads: 0,
         };
         let alloc = AllocatedIrrEvidence {
-            extra_counts: BTreeMap::from([(locus.canonical_motifs[0].clone(), 20)]),
+            extra_counts: BTreeMap::from([(
+                locus.canonical_motifs[0].clone(),
+                if shape.no_pool { 0 } else { 20 },
+            )]),
             capture_efficiency: 1.0,
         };
         Ok(genotype_short_locus(&job, &profile, &alloc, None))
@@ -400,7 +417,7 @@ mod tests {
         for (low, want) in [(true, "inconclusive"), (false, "affected")] {
             let mut call = call_with(&[None, Some(50)])?;
             call.str_zyg = Some("affected".to_owned());
-            super::flag_low_support(&mut call, low);
+            super::apply_low_support(&mut call, low);
             assert_eq!(call.str_zyg.as_deref(), Some(want));
         }
         Ok(())
@@ -411,9 +428,16 @@ mod tests {
     fn capture_needs_more_own_reads() -> TestResult {
         let capture = Shape {
             capture: true,
+            no_pool: true,
             ..Shape::default()
         };
         assert_no_reads(call_in(&[None, Some(50)], capture)?)?;
+        // Paired in-repeat reads are kept: an expansion's main evidence (review ws-13 #2).
+        let pooled = Shape {
+            capture: true,
+            ..Shape::default()
+        };
+        assert_eq!(call_in(&[None, Some(50)], pooled)?.alleles.len(), 2);
         let five = [None, Some(50), Some(40), Some(60), Some(30)];
         let call = call_in(&five, capture)?;
         assert_eq!(call.alleles.len(), 2, "{:?}", call.read_counts);
@@ -486,7 +510,7 @@ mod tests {
         let mut prof = SampleProfile::calibrate(&[], &locus, &ref_ctx, 2, &cfg);
         prof.short_model.sink_gate.no_reads = p;
         assert_eq!(
-            super::gate(&prof, &frags, (Vec::new(), (7, true))).1,
+            super::gate(&prof, (&frags, 0), (Vec::new(), (7, true))).1,
             (7, true)
         );
         Ok(())
