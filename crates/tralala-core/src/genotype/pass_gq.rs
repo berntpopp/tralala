@@ -2,6 +2,15 @@
 
 use serde::{Deserialize, Serialize};
 
+use super::LocusCall;
+
+/// `STR_FLAGS` value of a short-read het one unit apart whose minor allele has few enclosing
+/// fragments (ws-9d): its `GQ` is capped at the `PASS` floor.
+pub const THIN_PM1_FLAG: &str = "THIN_PM1";
+
+/// `VCF` header line for [`THIN_PM1_FLAG`] (written when a call carries it).
+pub const THIN_PM1_META: &str = "##tralala_str_flag=<ID=THIN_PM1,Description=\"Het one repeat unit apart whose minor allele has at most pass_gq.thin_pm1_max_minor_fragments enclosing fragments: GQ capped at the PASS floor (sim: such hets are ~10 % wrong at GQ < 40)\">";
+
 /// The `"pass_gq"` JSON section.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -10,6 +19,9 @@ pub struct PassGqParams {
     pub low_gq_below_short: u32,
     /// `FILTER=LowGQ` below this `GQ` on a long-read run (`10`).
     pub low_gq_below_long: u32,
+    /// A het one unit apart whose minor allele has at most this many enclosing fragments
+    /// reports `GQ` at most the floor, flagged `THIN_PM1` (`3`; `0` turns it off, ws-9d).
+    pub thin_pm1_max_minor_fragments: u32,
 }
 
 impl PassGqParams {
@@ -17,6 +29,7 @@ impl PassGqParams {
     pub const DEFAULT: Self = Self {
         low_gq_below_short: 15,
         low_gq_below_long: 10,
+        thin_pm1_max_minor_fragments: 3,
     };
 
     /// The `LowGQ` floor for a call of this read technology (`Auto` counts as short).
@@ -26,6 +39,24 @@ impl PassGqParams {
             self.low_gq_below_long
         } else {
             self.low_gq_below_short
+        }
+    }
+
+    /// Caps `call`'s `GQ` at its floor and flags it [`THIN_PM1_FLAG`] when it is a het one
+    /// unit apart whose minor allele has at most `thin_pm1_max_minor_fragments` of the
+    /// enclosing fragments (`enclosing_units`: their unit counts). The floor stays `PASS`.
+    pub fn cap_thin_pm1(&self, call: &mut LocusCall, enclosing_units: &[u32]) {
+        let [a, b] = call.alleles.as_slice() else {
+            return;
+        };
+        if self.thin_pm1_max_minor_fragments == 0 || a.repcn.abs_diff(b.repcn) != 1 {
+            return;
+        }
+        let n = |u: u32| enclosing_units.iter().filter(|&&x| x == u).count();
+        let minor = n(a.repcn).min(n(b.repcn));
+        if u32::try_from(minor).is_ok_and(|m| m <= self.thin_pm1_max_minor_fragments) {
+            call.gq = call.gq.min(self.for_tech(call.read_tech));
+            call.str_flags.push(THIN_PM1_FLAG.to_owned());
         }
     }
 }
