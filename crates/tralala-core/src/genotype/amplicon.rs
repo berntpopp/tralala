@@ -77,14 +77,16 @@ fn build_amplicon_states(
 
     for (b_i, b) in branches.iter().enumerate() {
         let mut units: BTreeSet<u32> = BTreeSet::new();
+        // The grid's floor: a class offers no count below its segment minima.
+        let floor = b.min_counted_units.max(b.grid_floor_units);
         for e in &frags.enclosing {
-            let c0 = e.best_decomp.repcn.max(b.min_counted_units);
-            for c in c0.saturating_sub(3).max(b.min_counted_units)..=(c0 + 3) {
+            let c0 = e.best_decomp.repcn.max(floor);
+            for c in c0.saturating_sub(3).max(floor)..=(c0 + 3) {
                 units.insert(c);
             }
         }
         for fp in &frags.flanking_partials {
-            let c0 = fp.min_units.max(b.min_counted_units);
+            let c0 = fp.min_units.max(floor);
             units.insert(c0);
             units.insert(c0 + 10);
         }
@@ -95,7 +97,7 @@ fn build_amplicon_states(
             }
         }
         if units.is_empty() {
-            units.insert(b.min_counted_units + 10);
+            units.insert(floor + 10);
         }
 
         for c in units {
@@ -292,5 +294,64 @@ mod tests {
         assert_eq!(got, vec![20, 25, 30]);
         assert_eq!(margs.len(), 3);
         assert!(gq >= 50, "gq {gq}");
+    }
+
+    /// The grid's class floor holds in amplicon mode too: a 19-unit `FMR1` tail offers no
+    /// `two_AGG` state below the class's 21 units.
+    #[test]
+    fn amplicon_states_respect_the_class_floor() -> Result<(), String> {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/fmr1_two_agg_pack.json"
+        );
+        let json = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+        let locus = crate::catalog::load_pack_json(&json, "hg38").map_err(|e| e.to_string())?;
+        let two = locus
+            .branches
+            .iter()
+            .position(|b| b.id == "two_AGG")
+            .ok_or("two_AGG")?;
+        let tail = crate::genotype::fragment::FlankingPartialFrag {
+            min_units: 19,
+            overhang_bp: 57,
+            mapq: 60,
+            branch_id: "two_AGG".to_owned(),
+            segments: Vec::new(),
+            from_seg0: true,
+            far_llrs: Vec::new(),
+            closes_count: false,
+            crosses_literal: false,
+            units: Vec::new(),
+            unique_anchor: true,
+        };
+        let frags = ClassifiedFragments {
+            flanking_partials: vec![tail],
+            ..ClassifiedFragments::default()
+        };
+        let flank = b"ACGT".repeat(250);
+        let window = [flank.as_slice(), &b"CGG".repeat(20), &flank].concat();
+        let start = locus.start0 - 1_000;
+        let ref_ctx = crate::genotype::types::LocusRefContext::from_window(&locus, start, &window)
+            .map_err(|e| e.to_string())?;
+        let cfg = crate::genotype::types::GenotypeConfig::default();
+        let profile = SampleProfile::calibrate(&[], &locus, &ref_ctx, 2, &cfg);
+        let branches = select_active_branches(&locus, &frags, &profile.short_model);
+        let states = build_amplicon_states(&branches, &frags, &profile, AMPLICON_LENGTH_ALPHA);
+        let below: Vec<u32> = states
+            .iter()
+            .filter(|s| branches[s.branch_idx].branch_idx == Some(two))
+            .map(|s| s.repcn)
+            .filter(|&c| c < locus.branches[two].count_floor())
+            .collect();
+        assert!(
+            states
+                .iter()
+                .any(|s| branches[s.branch_idx].branch_idx == Some(two))
+        );
+        assert!(
+            below.is_empty(),
+            "two_AGG states below its floor: {below:?}"
+        );
+        Ok(())
     }
 }

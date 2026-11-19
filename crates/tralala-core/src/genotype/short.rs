@@ -553,6 +553,7 @@ fn map_alleles(
     scratch: &mut DecompScratch,
 ) -> Vec<CalledAllele> {
     let (mut alleles, partials) = (Vec::new(), &frags.flanking_partials);
+    let mut keys = Vec::new();
     for (slot, &g_idx) in post.map_indices.iter().enumerate() {
         let pt = &fine_tbl.points[g_idx];
         let branch = &branches[pt.branch_idx];
@@ -571,8 +572,10 @@ fn map_alleles(
         let mass = post.class_mass.get(slot).copied().unwrap_or(0.0);
         allele.class_resolved |= mass >= cn_prof.short_model.class_resolved_min_mass;
         alleles.push(allele);
+        keys.push(keyed);
     }
-    motif_tally::apply_partial_tallies(&mut alleles, locus, frags, &cn_prof.short_model);
+    let p = &cn_prof.short_model;
+    motif_tally::apply_partial_tallies(&mut alleles, &keys, locus, frags, p);
     alleles
 }
 
