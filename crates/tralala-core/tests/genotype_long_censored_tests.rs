@@ -55,6 +55,11 @@ fn right_censored_long_read_rescue_calls_expanded_allele() -> TestResult {
     let call = genotype_locus(&win.locus, &win.ref_ctx, &reads, &cfg, None);
     assert_eq!(call.alleles[0].repcn, 10);
     assert!(
+        call.str_flags.iter().any(|f| f == "LOWER_BOUND_SIZE"),
+        "censored-only size is flagged: {:?}",
+        call.str_flags
+    );
+    assert!(
         call.alleles[1].repcn >= 100,
         "expected rescued expansion >= 100 units, got {}",
         call.alleles[1].repcn
