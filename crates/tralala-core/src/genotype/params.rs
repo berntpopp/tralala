@@ -118,6 +118,7 @@ pub struct ShortModelParams {
     pub novel_branch_ln_prior: f64,
     /// Shortest interior literal that splits a locus into tracts (`20`: two 10 bp anchors).
     pub split_literal_bp: usize,
+    pub edge_literal_anchor_bp: usize, // a flank-side literal this long is an anchor (`100`, ws-16)
     /// Motif purity of sequences longer than twice this many bp is scored per chunk with its own
     /// phase (`150`): one HiFi indel in a multi-kb run would otherwise shift every later base out
     /// of phase (lr2n FRA2A 3.5 kb overflow gaps scored < 0.75 and every spanning read was lost).
@@ -388,8 +389,7 @@ pub struct ShortModelParams {
     pub mosaic_switch_min_read_llr: f64,
     pub mosaic_max_frac: f64, // largest molecule share of a minority (`0.3`; a het copy: `0.5`)
     pub mosaic_frac_step: f64, // grid step of the minority share fit (`0.005`)
-    /// Units a minority must exceed the longest majority allele by (`3`: stutter stays stutter).
-    pub mosaic_min_gap_units: u32,
+    pub mosaic_min_gap_units: u32, // units a minority must top the majority by (`3`: not stutter)
     /// Fragments (or paired `IRR`s) fitting the minority `mosaic_read_min_ratio`x better (`2`).
     pub mosaic_min_reads: u32,
     pub mosaic_read_min_ratio: f64, // that per-fragment rate ratio (`10.0`)
