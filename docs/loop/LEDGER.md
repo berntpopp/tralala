@@ -1334,3 +1334,22 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
   - The review added guard tests: an indel-bearing pure IRR stays the locus's; a true contraction keeps its count; a noisy CAG overhang still bounds.
   - Still open: CHM chr13:99464136 ATCC 24,436 (truth 24; pooled pairs dominate, and the clean signal is a ~1.1 kb anchor distance); 8 real 2-mer het → hom collapses (long-allele reads lost to Q11 flank ends and 4–7 bp flank indels).
 - Queued after R117: ws-9c 4039154 (MC codon-het split, sim ACCEPT, MC-only); ws-5aa 6376b5a (lazy CRAM sweep decode, ~1.8× sweep speedup, byte-identical 36/36 + real CRAMs; review must-fixes pending: Unknown encoding skippable, untrusted capacity); ws-9d (GQ cap 15 + flag for called ±1 hets on ≤ 3 minor fragments; observed ~10 % wrong, 3/31, against ≤ 1 % nominal at GQ 20–39).
+- R118 = R117 + ws-9c 4039154 (MC codon-het split, mc_split): sim MC exact 2710 → 3212 of 4365 alleles (+502), only `mc` changes (4475 rows column-identical otherwise). 22 false composition splits at ARX/HOXA13 (per-read decomposition noise); the second allele's ALT is still the shared consensus (ALT/MC wart, backlog). rw2k VCFs identical.
+- R119 = R118 + ws-5aa e50c519 (lazy CRAM decode, byte-identical):
+  - Same-sample HG002 BAM vs CRAM (R115): sweep 37 s vs 156–195 s (CRAM about 4× in the sweep).
+  - Profile: per-record BAM conversion 27 % (reference rebuild 11.5 %); block decompression 24 % (rANS o1 on qualities, 79 % of file bytes); noodles decode 11 %; malloc 8 %.
+  - Change: a light decoder (seq/name/flags/CIGAR/dx; quality and tag blocks never decompressed); kept records re-decoded by noodles; containers decoded in parallel (4); faster rANS 4x8 o1.
+  - Review fixes: unknown encodings never skippable; leftover core bits fall back; untrusted record counts capped; committed CRAM fixtures.
+  - Identity: sim 36/36 (BAM, CRAM 3.0/3.1); rw2k R119 vs R117 byte-identical on both samples.
+  - Timing (same node): CHM CRAM 344 → 220 s (EH 373 s); HG002 BAM 53 s (EH 171 s); CRAM peak memory +0.25 GB.
+- R120 = 20e0176 = R119 + ws-9d ea89fef (thin ±1 GQ cap):
+  - Called ±1-unit hets with ≤ 3 minor enclosing fragments get GQ = min(GQ, PASS floor 15) and STR_FLAGS=THIN_PM1 (set on every such call, capped or not).
+  - Evidence: these were 3/31 wrong (~10 %) at GQ < 40 vs ≤ 1 % nominal; a cap below the floor would lose about 12 right PASS hets for 2 wrong.
+  - Sim: 0 PASS/call changes; only gq/str_flags move. rw2k: HG002 48 rows / CHM 31 rows changed, GQ and flag only.
+- Sim expansion scorecard (R117 vs EH, expanded rows, short-read sims): band right 1471/1680 vs 1210/1638; missed pathogenic 30 vs 175; false pathogenic 33 (all non-PASS: 24 SCA27B pool-shared, 7 FRDA edge) vs 0; median |err| 0.12 vs 0.45; w10|CI 85 % vs 30 %; PASS on expanded rows 127 right / 1 wrong.
+  - Weakest class: GC polyAla/GCN (0.15 median, 71 % w10|CI; single-locus 0.16 vs CAG 0.07); the point estimate is biased low while the CI covers the truth. Next stream: ws-11a.
+- Real rw2k by motif bin (R117 vs EH, exact/within1):
+  - HG002: 2-mer 840/909 vs 821/904; 4–6-mer 727/755 vs 712/748.
+  - CHM: 2-mer 914/965 vs 894/968; 4–6-mer 854/874 vs 836/869.
+  - We win 11 of 12 cells; the only loss is CHM 2-mer within1 (−3).
+  - CHM data is older Illumina, mean Q24.5 with 17 % of bases < Q20 (HG002 NovaSeq Q34.7, 6 %), ~55× vs ~30×. Our flank anchoring drops low-quality long-allele reads (8 2-mer het → hom).
