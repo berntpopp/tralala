@@ -224,17 +224,9 @@ fn initial_locus_motif_weights(
     } else {
         &frags.anchored_irrs[..]
     };
-    // An anchored mate sits at the tract's edge: a family it mixes there (HTT's CAG|CCG) is no
-    // claim on the family's pool pairs unless the locus's own units are that family.
-    let own = inp.locus.degenerate_families();
-    let own: Families = fams
-        .iter()
-        .filter(|f| own.contains_key(f.0))
-        .map(|(l, m)| (l.clone(), m.clone()))
-        .collect();
     // An IRR anchored by a repeat-like mate (a mismapped pure read) claims nothing (ws-7y2).
     for a in claims.iter().filter(|a| a.unique_anchor) {
-        let label = pool_split::read_label(&a.irr_seq, &a.canonical_motif, &own, min_extra);
+        let label = pool_split::read_label(&a.irr_seq, &a.canonical_motif, fams, min_extra);
         *weights.entry(label).or_insert(0.0) += inv_ratio;
     }
     let prep = ShortPrep {
