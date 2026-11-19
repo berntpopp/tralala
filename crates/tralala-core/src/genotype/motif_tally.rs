@@ -23,6 +23,7 @@ pub(crate) fn apply_partial_tallies(
     p: &ShortModelParams,
 ) {
     let totals: Vec<u32> = alleles.iter().map(|a| a.repcn).collect();
+    let sizes: Vec<(u32, u32)> = alleles.iter().map(|a| (a.repcn, a.allele_bp)).collect();
     let slots = locus.motifs_ref_oriented.len();
     for a in alleles.iter_mut().filter(|a| a.alt_seq.is_none()) {
         let Some((b_idx, cb)) = locus
@@ -33,8 +34,10 @@ pub(crate) fn apply_partial_tallies(
         else {
             continue;
         };
-        // A shorter allele's tails mix with the longer one's at the same unit positions.
-        if slots < 2 || totals.iter().any(|&t| t > a.repcn) {
+        // A shorter allele's tails mix with the longer one's at the same unit positions, and an
+        // equal total of another length (`DM2` segment vectors) is another allele's too.
+        let other = |&(t, bp): &(u32, u32)| t > a.repcn || (t == a.repcn && bp != a.allele_bp);
+        if slots < 2 || sizes.iter().any(other) {
             continue;
         }
         let floor = totals.iter().copied().filter(|&t| t < a.repcn).max();

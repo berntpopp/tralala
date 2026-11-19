@@ -19,6 +19,7 @@ mod pair_irr;
 #[path = "fragment_partial.rs"]
 mod partial;
 use crate::genotype::short::AllocatedIrrEvidence;
+use crate::genotype::short_rates::feasible_fit_norm;
 use crate::genotype::types::{EvidenceCounts, LocusRefContext, RawReadRecord};
 use crate::genotype::unique_anchor::{UniqueFlank, flank_piece};
 use crate::genotype::unit_kmers::UnitKmers;
@@ -41,6 +42,8 @@ pub(crate) struct EnclosingFrag {
     pub(crate) best_decomp: DecompositionResult,
     /// Per-branch `(repcn, ln_likelihood)` for every branch in `locus.branches`.
     pub(crate) branch_decomps: Vec<Option<(u32, f64)>>,
+    /// The fit each branch's fit is measured against ([`feasible_fit_norm`]).
+    pub(crate) fit_norm_ln: f64,
 }
 
 /// Non-enclosing mate pair with 5' flank start `u_L` and 3' flank end `u_R`.
@@ -178,6 +181,7 @@ fn build_enclosing_frag(
         min_anchor_bp: u32::try_from(min_anc).unwrap_or(10),
         mapq,
         outer_ref_span,
+        fit_norm_ln: feasible_fit_norm(env.locus, &best_decomp, &branch_decomps),
         best_decomp,
         branch_decomps,
     }
