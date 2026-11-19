@@ -394,7 +394,22 @@ fn deconvolve_with_preps<S: LocusSource>(
     if pool.counts_by_motif.is_empty() {
         return (vec![BTreeMap::new(); n], preps);
     }
-    let allocs = partition_pool_by_weights(pool, &weights);
+    let eta = pool.capture_efficiency.clamp(0.05, 1.0);
+    // Pure pairs placed at the locus itself are its own: the cap never cuts below them.
+    let own = |(pairs, ratio): &(LocalPairs, f64)| {
+        usize_to_f64(pairs.values().map(BTreeSet::len).sum()) / ratio.max(1e-6)
+    };
+    let caps: Vec<Option<f64>> = (preps.iter().zip(&locals))
+        .map(|(p, l)| {
+            p.as_ref()
+                .and_then(|p| source_cap(p, eta))
+                .map(|c| c.max(own(l)))
+        })
+        .collect();
+    let split = |w: &[BTreeMap<Vec<u8>, f64>]| {
+        pool_split::cap_allocs(partition_pool_by_weights(pool, w), &caps)
+    };
+    let allocs = split(&weights);
 
     let shared: BTreeSet<&Vec<u8>> = pool
         .counts_by_motif
@@ -406,15 +421,27 @@ fn deconvolve_with_preps<S: LocusSource>(
     }
     // One refine step stops far from the fixed point when anchored IRRs saturate (GLS 300 vs
     // TCF4 90 both weigh alike in pass 1): iterate call -> expected pure pairs -> split.
-    let eta = pool.capture_efficiency.clamp(0.05, 1.0);
     let max_iters = cfg.short_model.shared_pool_max_iters;
     let allocs = iterate_to_fixed_point(allocs, max_iters, |allocs, last| {
         let ctx = (&preps[..], &shared);
         weights = refine_shared_weights(inputs, cfg, (allocs, last, eta), &weights, ctx);
-        partition_pool_by_weights(pool, &weights)
+        split(&weights)
     });
     pool_split::dbg_allocs(inputs.iter().map(LocusSource::locus), &weights, &allocs);
     (allocs, preps)
+}
+
+/// The pool share a locus can be the source of ([`pool_only::pool_cap`]) by its own anchored
+/// `IRR`s (those with a unique anchor, scaled back from thinning).
+fn source_cap(prep: &ShortPrep, eta: f64) -> Option<f64> {
+    let own = prep
+        .frags
+        .anchored_irrs
+        .iter()
+        .filter(|a| a.unique_anchor)
+        .count();
+    let anchored = usize_to_f64(own) / prep.thin_ratio.max(1e-6);
+    pool_only::pool_cap(&prep.profile, anchored, eta)
 }
 
 /// Genotypes a batch of loci with automatic `GlobalIrrPool` deconvolution.
