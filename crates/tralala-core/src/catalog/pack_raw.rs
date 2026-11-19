@@ -172,6 +172,17 @@ pub(crate) enum RawLength {
     },
 }
 
+impl RawLength {
+    /// The fewest units this prior allows (`Empirical`: its smallest key).
+    pub(crate) fn min_units(&self) -> Option<u32> {
+        match self {
+            Self::Fixed { value } => Some(*value),
+            Self::Uniform { min, .. } | Self::TruncatedNormal { min, .. } => Some(*min),
+            Self::Empirical { pmf } => pmf.keys().filter_map(|k| k.parse().ok()).min(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Deserialize)]
 pub(crate) struct RawRefInterval {
     pub start0: u64,
