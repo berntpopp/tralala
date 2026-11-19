@@ -32,7 +32,9 @@ fn try_enclosing_consensus_allele(
             e.branch_decomps
                 .get(b_idx)
                 .and_then(|x| *x)
-                .is_some_and(|(c_b, _)| c_b.abs_diff(repcn) <= 1)
+                // A keyed state is one (count, length): a read one unit off at that length
+                // is another allele's (`DM2` 43 / 44 units at 130 bp).
+                .is_some_and(|(c_b, _)| c_b.abs_diff(repcn) <= u32::from(want_len.is_none()))
                 && len_ok(e.repeat_seq.len())
         })
         .map(|e| ConsensusRead {
