@@ -339,3 +339,19 @@ fn mixed_unit_interleaved_tails_stay_bounds() -> TestResult {
     assert!(bad.is_empty(), "interleaved homozygote: {bad:?}");
     Ok(())
 }
+
+/// Sim multi3/ml5 `FAME8_RAI1` 88/90 bp (called 87/90, PASS GQ 77; ml3 89/98 called 87/98): a
+/// `TTTTA TA` run decomposes as unit `TTTATA` plus one inserted `T`, and the consensus built
+/// from unit spans dropped the inserted base. Error-free reads must give their exact length.
+#[test]
+fn mixed_unit_consensus_keeps_bases_between_unit_spans() -> TestResult {
+    let h1: &[u8] =
+        b"TTTTATTATTTTATTTTATTTTATATTTTATTTTATTTTATTTTATTTTATTATTTTATTTTATTTTATTTTATTTTATTTTATTTTA";
+    let h2: &[u8] = b"TTTTATTTTATTTTATTTTATTTTATATTTTATTTTATTATTTTATTTTATTTTATTTTATTTTATTTTATTTTATTTTATTTTATTTTA";
+    let bad: Vec<_> = rai1_calls((h1, h2), 0)?
+        .into_iter()
+        .filter(|g| g.iter().map(|a| a.0).collect::<Vec<_>>() != [88, 90])
+        .collect();
+    assert!(bad.is_empty(), "consensus lengths: {bad:?}");
+    Ok(())
+}
