@@ -24,6 +24,10 @@ pub struct IrrRobustParams {
     /// on 15 mates of a `CATC` satellite 0.5-0.9 kb away. A pure mate rescued beside its anchor
     /// fits the repeat better and stays.
     pub flank_mate_err_ratio: f64,
+    /// A branch its label does not match places a unit-k-mer in-repeat mate only when its unit
+    /// 12-mers cover the mate within this of the mate's best coverage over the active branches
+    /// (`0.03`): `RCPS_EIF4A3` `C` mates are ~0.9 covered by the `B`/`A` reference branch.
+    pub kmer_cover_tolerance: f64,
 }
 
 impl IrrRobustParams {
@@ -33,6 +37,7 @@ impl IrrRobustParams {
         phase_purity_width: 0.10,
         one_tract_ends: true,
         flank_mate_err_ratio: 1.0,
+        kmer_cover_tolerance: 0.03,
     };
 
     /// Weight of the phased placement at `purity`, around `center` (`irr_phase_min_purity`).
@@ -66,7 +71,7 @@ impl IrrRobustParams {
 
     /// Validation rules.
     #[must_use]
-    pub(crate) fn rules(&self) -> [(&'static str, bool); 3] {
+    pub(crate) fn rules(&self) -> [(&'static str, bool); 4] {
         let frac = |x: f64| (0.0..=1.0).contains(&x);
         [
             (
@@ -80,6 +85,10 @@ impl IrrRobustParams {
             (
                 "irr_robust.flank_mate_err_ratio >= 0",
                 self.flank_mate_err_ratio >= 0.0,
+            ),
+            (
+                "irr_robust.kmer_cover_tolerance in [0, 1]",
+                frac(self.kmer_cover_tolerance),
             ),
         ]
     }

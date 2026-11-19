@@ -613,3 +613,26 @@ pub(crate) fn refine_unit_sets(
         .map(|(mut s, b)| s.split_off(&b.grid_floor_units).into_iter().collect())
         .collect()
 }
+
+/// Marks on each anchored `IRR` the active branches its label does not match that place it by
+/// unit 12-mers: they cover its bases at `pair_irr_min_purity_kmers` and within
+/// `irr_robust.kmer_cover_tolerance` of its best coverage over all active branches. A `C` mate
+/// of `RCPS_EIF4A3` is ~0.9 covered by the `B`/`A` reference branch, ~1.0 by the `C` class: the
+/// reference branch must not absorb a `C` expansion's mates (ws-13d).
+pub(crate) fn mark_kmer_branches(
+    frags: &mut ClassifiedFragments,
+    branches: &[ActiveBranch],
+    p: &ShortModelParams,
+) {
+    for a in &mut frags.anchored_irrs {
+        let cov: Vec<f64> = (branches.iter())
+            .map(|b| b.unit_kmers.base_coverage(&a.irr_seq))
+            .collect();
+        let floor = cov.iter().copied().fold(0.0, f64::max) - p.irr_robust.kmer_cover_tolerance;
+        a.kmer_branches = (branches.iter().zip(&cov))
+            .filter(|&(_, &c)| c >= floor && c >= p.pair_irr_min_purity_kmers)
+            .filter(|(b, _)| !b.matches_motif(&a.canonical_motif))
+            .map(|(b, _)| b.branch_id.clone())
+            .collect();
+    }
+}
