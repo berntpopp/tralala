@@ -23,7 +23,7 @@ pub struct PassGqParams {
     /// A het one unit apart whose minor allele has at most this many enclosing fragments
     /// reports `GQ` at most the floor, flagged `THIN_PM1` (`3`; `0` turns it off, ws-9d).
     pub thin_pm1_max_minor_fragments: u32,
-    /// A long-read call whose clinical bands are certain skips `LowGQ` and `WideCI` (`false`,
+    /// A long-read call whose clinical bands are certain skips `LowGQ` and `WideCI` (`true`,
     /// ws-12c): see [`Self::band_confident`]. `GQ` is an exact-length probability; past read
     /// length the band, not the unit, is what a report needs (sim ONT C9 7/400: `GQ` 1).
     pub long_band_pass: bool,
@@ -35,7 +35,7 @@ impl PassGqParams {
         low_gq_below_short: 15,
         low_gq_below_long: 10,
         thin_pm1_max_minor_fragments: 3,
-        long_band_pass: false,
+        long_band_pass: true,
     };
 
     /// The `LowGQ` floor for a call of this read technology (`Auto` counts as short).
