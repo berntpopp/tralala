@@ -628,8 +628,13 @@ fn t18_tract_end_is_unit_after_reference_flank() {
     assert!(edge_is_flank(&misplaced, b"CAG", right, false, tol));
 }
 
-/// Tract bp the anchors of a fixture's forward mate (`flag 99`) leave at the `bed` locus.
-fn fixture_tract(fixture: &str, bed: &str) -> Result<Option<usize>, String> {
+/// Tract bp the anchors of a fixture's forward mate (`flag 99`) leave at the `bed` locus;
+/// `contract`: that read is replaced by a 151 bp reference read with the tract cut to that many bp.
+fn fixture_tract(
+    fixture: &str,
+    bed: &str,
+    contract: Option<usize>,
+) -> Result<Option<usize>, String> {
     let rows: Vec<Vec<&str>> = (fixture.lines())
         .filter(|l| !l.starts_with('#'))
         .map(|l| l.split('\t').collect())
@@ -643,7 +648,17 @@ fn fixture_tract(fixture: &str, bed: &str) -> Result<Option<usize>, String> {
     let start: u64 = win[1].parse().map_err(|e| format!("{e}"))?;
     let ref_ctx = crate::genotype::LocusRefContext::from_window(&locus, start, win[2].as_bytes())
         .map_err(|e| e.to_string())?;
-    let r = crate::genotype::fragment::tests::fixture_read(read, b"q")?;
+    let mut r = crate::genotype::fragment::tests::fixture_read(read, b"q")?;
+    if let Some(keep) = contract {
+        let off = |x: u64| usize::try_from(x - start).unwrap_or(0);
+        let (ts, te, w) = (off(locus.start0), off(locus.end), win[2].as_bytes());
+        let hap = [&w[..ts + keep], &w[te..]].concat();
+        r.seq = hap[ts - 70..ts + 81].to_vec();
+        r.qual = vec![37; 151];
+        r.cigar_ops = vec![151 << 4];
+        r.pos0 = i64::try_from(locus.start0).unwrap_or(0) - 70;
+        r.end0 = r.pos0 + 151;
+    }
     let p = crate::genotype::ShortModelParams::default();
     let hit = crate::genotype::fragment_anchor::locate_read_anchors(&r, &locus, &ref_ctx, &p);
     Ok(hit.left_end.zip(hit.right_start).map(|(le, rs)| rs - le))
@@ -658,7 +673,13 @@ fn fixture_tract(fixture: &str, bed: &str) -> Result<Option<usize>, String> {
 fn a_full_probe_slid_into_a_lookalike_tract_is_realigned() -> Result<(), String> {
     let fixture = include_str!("../../tests/fixtures/real/hg002_chr2_215980865_slid_read.tsv");
     let bed = "chr2\t215980865\t215980885\tID=RW_neg_chr2_215980865;MOTIFS=AGGGC;STRUC=(AGGGC)n\n";
-    assert_eq!(fixture_tract(fixture, bed)?, Some(20));
+    assert_eq!(fixture_tract(fixture, bed, None)?, Some(20));
+    // Review of 1a1e125: a true 2-unit contraction there, full probes both sides, keeps its count.
+    assert_eq!(
+        fixture_tract(fixture, bed, Some(10))?,
+        Some(10),
+        "a real contraction"
+    );
     Ok(())
 }
 
@@ -671,7 +692,7 @@ fn a_contraction_gated_read_moves_no_further_than_the_reference() -> Result<(), 
     let fixture = include_str!("../../tests/fixtures/real/hg002_chr7_148253055_six_unit_read.tsv");
     let bed = "chr7\t148253055\t148253075\tID=RW_pos_chr7_148253055;MOTIFS=GATA;STRUC=(GATA)n\n";
     assert_eq!(
-        fixture_tract(fixture, bed)?,
+        fixture_tract(fixture, bed, None)?,
         Some(9),
         "left where its anchors put it"
     );

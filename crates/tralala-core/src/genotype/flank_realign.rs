@@ -470,8 +470,9 @@ pub(crate) fn realign_hit(
         return;
     };
     let u = ctx.0.motifs_ref_oriented.first().map_or(1, Vec::len);
-    // A read gated only for its contraction undoes a slide: back to the reference at most (a
-    // `GATA` read of a 6-unit allele slid to 2 is one, but its count is not the slide's to set).
+    // A read gated only for its contraction is not moved when its best count is past the
+    // reference: the gate undoes slides into the tract, not counts beyond it (`GATA` 6 units read
+    // as 2 stays at 2; moved, its allele's 10-unit partner turned mosaic).
     let past_ref = u64::try_from(best * u).is_ok_and(|bp| bp > ctx.0.ref_len_bp());
     if past_ref && !short_anchor(hit, ctx.1, probe_bp) {
         return;

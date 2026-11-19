@@ -115,12 +115,13 @@ pub(crate) fn is_placed_elsewhere(
 
 /// [`IrrRobustParams::flank_mate_err_ratio`](super::irr_robust::IrrRobustParams): an in-repeat
 /// mate aligned (`elsewhere_min_mapq`) in the locus window clear of the tract, whose alignment
-/// there costs fewer edits (mismatches, indel and clipped bp) than its repeat impurity
-/// `(1 - pur) x length`, is that flank stretch's read.
+/// there costs fewer edits (mismatches, indel and clipped bp) than aligning it to the pure
+/// `motif` repeat does ([`repeat_edits`], indels counted as one edit each on both sides), is that
+/// flank stretch's read.
 pub(crate) fn is_flank_placed(
     r: &RawReadRecord,
     (locus, ref_ctx): (&LocusSpec, &LocusRefContext),
-    (contig, pur): (Option<i32>, f64),
+    (contig, motif): (Option<i32>, &[u8]),
     p: &ShortModelParams,
 ) -> bool {
     let ratio = p.irr_robust.flank_mate_err_ratio;
@@ -138,9 +139,38 @@ pub(crate) fn is_flank_placed(
         return false;
     }
     let (edits, compared) = alignment_edits(r, &ref_ctx.ref_window, r.pos0 - win);
-    let len = r.seq.len();
-    let flank_err = usize_to_f64(edits + len.saturating_sub(compared));
-    flank_err < ratio * (1.0 - pur) * usize_to_f64(len)
+    let flank_err = usize_to_f64(edits + r.seq.len().saturating_sub(compared));
+    flank_err < ratio * usize_to_f64(repeat_edits(&r.seq, motif))
+}
+
+/// Fewest substitutions plus inserted and deleted bases aligning all of `seq` to a pure tandem
+/// repeat of `motif` on either strand, starting at any phase. A phase-window purity charges a
+/// 1 bp indel the rest of its window (review of 1a1e125: ~15 bp for one indel 15 bp from the end).
+fn repeat_edits(seq: &[u8], motif: &[u8]) -> usize {
+    let one = |m: &[u8]| {
+        let n = m.len();
+        // `cost[j]`: best edits so far with motif base `j` next.
+        let mut cost = vec![0_usize; n];
+        for &b in seq {
+            let mut next: Vec<usize> = (0..n)
+                .map(|j| {
+                    let prev = (j + n - 1) % n;
+                    let sub = usize::from(!b.eq_ignore_ascii_case(&m[prev]));
+                    (cost[prev] + sub).min(cost[j] + 1)
+                })
+                .collect();
+            for k in 0..2 * n {
+                let (j, to) = (k % n, (k + 1) % n);
+                next[to] = next[to].min(next[j] + 1);
+            }
+            cost = next;
+        }
+        cost.into_iter().min().unwrap_or(seq.len())
+    };
+    if motif.is_empty() {
+        return seq.len();
+    }
+    one(motif).min(one(&crate::seq::revcomp_bytes(motif)))
 }
 
 /// `(mismatched aligned plus deleted bp, compared read bases)` of `r`'s alignment against
@@ -173,7 +203,7 @@ fn alignment_edits(r: &RawReadRecord, window: &[u8], off: i64) -> (usize, usize)
 
 #[cfg(test)]
 mod tests {
-    use super::{is_distant_background, is_placed_elsewhere, locus_contig};
+    use super::{is_distant_background, is_placed_elsewhere, locus_contig, repeat_edits};
     use crate::catalog::parse_trgt_catalog;
     use crate::genotype::params::ShortModelParams;
     use crate::genotype::types::{LocusRefContext, RawReadRecord};
@@ -305,5 +335,17 @@ mod tests {
         far.mapq = 4;
         assert!(!f(&far), "MAPQ 4 nearly ties the locus");
         Ok(())
+    }
+
+    /// One inserted, one substituted base cost one edit each, on either strand and any phase.
+    #[test]
+    fn repeat_edits_count_an_indel_once() {
+        let pure = b"CCAT".repeat(38);
+        let ins = [&pure[..135], b"G", &pure[135..150]].concat();
+        assert_eq!(repeat_edits(&ins, b"ATCC"), 1);
+        let mut sub = crate::seq::revcomp_bytes(&pure[2..140]);
+        sub[60] = b'C';
+        assert_eq!(repeat_edits(&sub, b"ATCC"), 1);
+        assert_eq!(repeat_edits(&pure[1..], b"ATCC"), 0);
     }
 }
