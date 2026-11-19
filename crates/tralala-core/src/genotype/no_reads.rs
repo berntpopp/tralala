@@ -182,7 +182,10 @@ pub(crate) fn drop_unenclosed_call(
     match drop_unenclosed(p, lens, (alleles, open_bp)) {
         Unenclosed::Kept => (gq, open_bp),
         Unenclosed::Dropped => (gq.min(p.unenclosed_drop_max_gq), open_bp),
-        Unenclosed::Open(bp) => (gq.min(p.unenclosed_drop_max_gq), open_bp.or(Some(bp))),
+        Unenclosed::Open(bp) => (
+            gq.min(p.unenclosed_drop_max_gq),
+            Some(open_bp.map_or(bp, |o| o.min(bp))),
+        ),
     }
 }
 
