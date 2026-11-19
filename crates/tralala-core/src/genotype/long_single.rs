@@ -89,3 +89,15 @@ pub(super) fn flag_single_read_allele(
         call.str_zyg = Some("inconclusive".to_owned());
     }
 }
+
+/// Censored reads ending well past the best-supported allele confirm an expansion
+/// ([`super::censored_expansion_supported`] against that allele).
+pub(super) fn censored_confirms(
+    alleles: &[CalledAllele],
+    censored: &[super::CensoredLongObs],
+    n_span: usize,
+) -> bool {
+    let support = |a: &CalledAllele| a.spread.map_or(0, |sp| sp.support);
+    (alleles.iter().max_by_key(|a| support(a)))
+        .is_some_and(|norm| super::censored_expansion_supported(censored, norm, n_span))
+}
