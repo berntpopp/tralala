@@ -50,8 +50,8 @@ pub struct GcDropoutParams {
     pub span_tie_ratio: f64,
     /// `GQ` cap on a call with a lower-bound allele (`5`).
     pub lower_bound_max_gq: u32,
-    /// Scale pure in-repeat pairs by `tract_efficiency`. Off by default (user decision): the
-    /// knots are sim-calibrated only; `false` is the pre-ws-11a model, output-identical to R120.
+    /// Scale pure in-repeat pairs by `tract_efficiency` (`true`, user decision ws-12b: helps GCN
+    /// sizing under the real HG002/CHM fragment-GC curves, sim v5.3); `false` is the R120 model.
     pub tract_efficiency_enabled: bool,
     /// SIM-CALIBRATED. Kept share of a long allele's pure in-repeat pairs by the reference
     /// tract's `GC` (ramped in past the mean insert, `SampleProfile::pure_pair_positions`), on
@@ -77,7 +77,7 @@ impl Default for GcDropoutParams {
             min_span_ratio: 0.2,
             span_tie_ratio: 1.0,
             lower_bound_max_gq: 5,
-            tract_efficiency_enabled: false,
+            tract_efficiency_enabled: true,
             tract_efficiency: [[0.80, 1.0], [0.90, 0.72], [1.0, 0.70]],
         }
     }
