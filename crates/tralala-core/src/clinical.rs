@@ -28,6 +28,10 @@ pub struct ClassClinical {
     /// class it is too short for (ws-13: FAME1 2/2 from 2 reads was `affected`).
     #[serde(default)]
     pub min_units: Option<u32>,
+    /// Canonical motifs of the class's repeat units that the default class lacks (FAME
+    /// `AAATG`); non-empty makes the class motif-defined (ws-15).
+    #[serde(default)]
+    pub motifs: Vec<Vec<u8>>,
 }
 
 /// Pack clinical metadata: `ranges.bands`, per-class bands/labels and `zygosity_rule`.
@@ -85,7 +89,9 @@ impl ClinicalSpec {
             let benign = label == Some("benign");
             return Some(if benign { "normal" } else { band }.to_owned());
         }
-        label.map(|l| label_band(l).to_owned())
+        // A motif-gated default is the benign repeat at any length (ws-15).
+        let gated = (class_id == "default" && self.motif_gated()).then_some("normal");
+        label.map(label_band).or(gated).map(str::to_owned)
     }
 
     /// Band over the 95% CI `(lo, hi)` for one class: `uncertain` when the CI crosses a boundary.
@@ -154,6 +160,13 @@ impl ClinicalSpec {
     #[must_use]
     pub fn has_bands(&self) -> bool {
         !self.bands.is_empty() || self.classes.iter().any(|c| !c.bands.is_empty())
+    }
+
+    /// No band anywhere and a class defined by a motif the default lacks (FAME, SCA37): the
+    /// class comes from motif evidence, never from length (ws-15).
+    #[must_use]
+    pub fn motif_gated(&self) -> bool {
+        !self.has_bands() && self.classes.iter().any(|c| !c.motifs.is_empty())
     }
 }
 

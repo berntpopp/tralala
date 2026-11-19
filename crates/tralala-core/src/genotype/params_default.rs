@@ -172,6 +172,7 @@ impl Default for ShortModelParams {
             long_censored: super::super::long::censored::LongCensoredParams::DEFAULT,
             mosaic_gq: super::super::mosaic_gq::MosaicGqParams::DEFAULT,
             mc_split: super::super::mc_split::McSplitParams::DEFAULT,
+            class_motif: super::super::class_motif::ClassMotifParams::DEFAULT,
         }
     }
 }

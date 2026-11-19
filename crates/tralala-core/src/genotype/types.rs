@@ -557,6 +557,8 @@ pub(crate) struct LocusJob<'a> {
     pub(crate) ploidy: usize,
     pub(crate) sex: Karyotype,
     pub(crate) max_long_reads: usize,
+    /// Motif-gated class evidence ([`crate::genotype::class_motif`]).
+    pub(crate) class_motif: crate::genotype::class_motif::ClassMotifParams,
 }
 
 impl LocusJob<'_> {
@@ -591,6 +593,8 @@ impl LocusJob<'_> {
         } else {
             1
         };
+        let mut alleles = alleles;
+        crate::genotype::class_motif::apply(self, &mut alleles, &read_counts);
         let (str_band, str_zyg, unresolved) = self.locus.clinical.as_ref().map_or_else(
             || (Vec::new(), None, false),
             |c| crate::clinical::locus_fields(c, &alleles, self.ploidy),
