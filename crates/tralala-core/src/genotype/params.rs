@@ -380,11 +380,9 @@ pub struct ShortModelParams {
     // --- Mosaic minority (`short_mosaic`) ---------------------------------------------------
     /// Log-likelihood gain an expanded minority component needs over the MAP genotype (`8.0`).
     pub mosaic_min_llr: f64,
-    /// Gain by which a het's longer allele must fit better as a minority share than as one copy
-    /// before `GT` reports the shorter allele's homozygote plus `MOSAIC_REPCN` (`6.5`).
+    /// Gain a het's longer allele must fit better as a minority share than as one copy (`6.5`).
     pub mosaic_switch_min_llr: f64,
-    /// Part of that gain the reads that tell the two alleles apart must carry (`2.0`, about a
-    /// 5 % one-df chi-square test): insert sizes and depth alone never make a het a mosaic.
+    /// Part of that gain the reads telling the alleles apart must carry (`2.0`, ~5 % chi-square).
     pub mosaic_switch_min_read_llr: f64,
     pub mosaic_max_frac: f64, // largest molecule share of a minority (`0.3`; a het copy: `0.5`)
     pub mosaic_frac_step: f64, // grid step of the minority share fit (`0.005`)
@@ -406,6 +404,7 @@ pub struct ShortModelParams {
     pub long_censored: super::long::censored::LongCensoredParams,
     pub mosaic_gq: super::mosaic_gq::MosaicGqParams,
     pub mc_split: super::mc_split::McSplitParams,
+    pub class_motif: super::class_motif::ClassMotifParams,
 }
 
 #[path = "params_default.rs"]
@@ -519,6 +518,7 @@ impl ShortModelParams {
             .chain(&self.long_censored.rules())
             .chain(&self.mosaic_gq.rules())
             .chain(&self.mc_split.rules())
+            .chain(&self.class_motif.rules())
             .find(|(_, ok)| !ok)
         {
             Some((rule, _)) => Err(format!("model params violate {rule}")),
