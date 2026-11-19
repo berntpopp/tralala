@@ -332,13 +332,21 @@ pub(super) fn anchored_irr_point_rate(
     profile: &SampleProfile,
 ) -> f64 {
     let p = &profile.short_model;
-    if !branch.matches_motif(&f.canonical_motif) {
+    let labelled = branch.matches_motif(&f.canonical_motif);
+    // A unit-k-mer mate carries the locus's first motif whatever its units: a branch whose units
+    // cover its bases is its source (`RCPS_EIF4A3` `B`/`A` mates labelled `C`, ws-13c).
+    let covered =
+        !labelled && branch.unit_kmers.base_coverage(&f.irr_seq) >= p.pair_irr_min_purity_kmers;
+    if !labelled && !covered {
         return p.motif_mismatch_rate;
     }
-    // Weak anchors per junction: multi-segment loci need segment-aware placement.
+    // Weak anchors per junction: multi-segment loci need segment-aware placement. A covered
+    // mate is of this branch's units, so either end may be flank.
     let one_tract = p.irr_robust.one_tract_ends && one_tract_geometry(branch);
     let weighed = |left: bool| {
-        one_tract || end_weighted(&branch.edge_units[usize::from(!left)], &f.canonical_motif)
+        one_tract
+            || covered
+            || end_weighted(&branch.edge_units[usize::from(!left)], &f.canonical_motif)
     };
     let (near_w, far_w) = (weighed(f.anchored_left), weighed(!f.anchored_left));
     let pad = p.min_anchor_bp.saturating_sub(1);
