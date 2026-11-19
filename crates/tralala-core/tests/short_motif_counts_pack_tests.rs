@@ -467,3 +467,34 @@ fn rai1_pack_noisy_allele_keeps_length_and_motif_counts() -> TestResult {
     }
     Ok(())
 }
+
+/// Codons (`GGC CGC ..`) concatenated.
+fn codons(names: &str) -> Vec<u8> {
+    names.split(' ').flat_map(str::bytes).collect()
+}
+
+/// Sim multi `EIEE1_ARX`: two 16-codon alleles of one length but another codon mix were both
+/// reported with one `MC` (`2_12_2`). Each allele keeps its own reads' counts; one tract on both
+/// alleles keeps one `MC`.
+#[test]
+fn arx_equal_length_alleles_keep_their_own_motif_counts() -> TestResult {
+    let locus = pack("EIEE1_ARX")?;
+    let ml3 = [
+        codons("GGC CGC TGC CGC CGC TGC CGC CGC CGC CGC CGC CGC CGC CGC CGC CGC"),
+        codons("GGC CGC CGC CGC CGC CGC CGC CGC CGC CGC CGC CGC CGC CGC CGC CGC"),
+    ];
+    let ml1 = [
+        codons("GGC GGC CGC CGC CGC CGC TGC CGC CGC CGC TGC CGC CGC CGC CGC CGC"),
+        codons("GGC GGC GGC GGC GGC CGC CGC CGC CGC TGC CGC CGC CGC CGC CGC CGC"),
+    ];
+    let hom = [ml1[1].clone(), ml1[1].clone()];
+    for seed in 1..=3 {
+        let got = call(locus.clone(), &ml3, seed);
+        assert_eq!(got, [(16, vec![1, 13, 2]), (16, vec![1, 15, 0])], "{seed}");
+        let got = call(locus.clone(), &ml1, seed);
+        assert_eq!(got, [(16, vec![2, 12, 2]), (16, vec![5, 10, 1])], "{seed}");
+        let got = call(locus.clone(), &hom, seed);
+        assert_eq!(got, [(16, vec![5, 10, 1]), (16, vec![5, 10, 1])], "{seed}");
+    }
+    Ok(())
+}

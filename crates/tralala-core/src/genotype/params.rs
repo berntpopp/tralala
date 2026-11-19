@@ -368,13 +368,11 @@ pub struct ShortModelParams {
     /// scores (`0` moved harsh BCLAF3 14/81 to 14/80, truth 14/100).
     pub far_flank_indel_min_flank_bp: usize,
     // --- Joint (count, length) states on mixed unit-length branches ---------------------------
-    /// Share of enclosing reads whose bp differs from their state's at equal count (`0.02`):
-    /// sequencing indels and slice-edge jitter (`short_joint`).
+    /// Enclosing-read share off their state's bp at its count: indels, edge jitter (`0.02`).
     pub joint_bp_eps: f64,
     /// Per-bp decay of that bp error, two-sided geometric (`0.7`).
     pub joint_bp_decay: f64,
-    /// Share of enclosing reads whose count changes at the same bp, a decomposition re-tiling
-    /// independent of PCR stutter (`0.01`): `TTTTA` read as `TTATA` decomposes to `TTA` + `TA`.
+    /// Enclosing-read share re-tiled to another count at one bp (`TTTTA` as `TTA`+`TA`, `0.01`).
     pub joint_retile_rate: f64,
     /// Reads a `(count, bp)` cluster, or an uncounted run length, needs to become a state (`2`).
     pub joint_state_min_reads: usize,
@@ -408,6 +406,7 @@ pub struct ShortModelParams {
     pub insert_window: super::insert_window::InsertWindowParams,
     pub long_gq: super::long::gq::LongGqParams,
     pub mosaic_gq: super::mosaic_gq::MosaicGqParams,
+    pub mc_split: super::mc_split::McSplitParams,
 }
 
 #[path = "params_default.rs"]
@@ -519,6 +518,7 @@ impl ShortModelParams {
             .chain(&self.irr_robust.rules())
             .chain(&self.long_gq.rules())
             .chain(&self.mosaic_gq.rules())
+            .chain(&self.mc_split.rules())
             .find(|(_, ok)| !ok)
         {
             Some((rule, _)) => Err(format!("model params violate {rule}")),
