@@ -134,7 +134,7 @@ fn zygosity_follows_rule_ploidy_and_uncertainty() {
     );
     assert_eq!(
         zygosity((Some("monoallelic"), None), &[n.clone(), u.clone()], 2),
-        Some("indeterminate")
+        Some("inconclusive")
     );
     assert_eq!(
         zygosity((Some("biallelic"), None), &[n.clone(), p.clone()], 2),
@@ -146,7 +146,7 @@ fn zygosity_follows_rule_ploidy_and_uncertainty() {
     );
     assert_eq!(
         zygosity((Some("biallelic"), None), &[p.clone(), u], 2),
-        Some("indeterminate")
+        Some("inconclusive")
     );
     assert_eq!(
         zygosity((Some("biallelic"), None), &[p], 1),

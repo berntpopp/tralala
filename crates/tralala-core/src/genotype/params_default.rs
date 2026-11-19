@@ -77,6 +77,7 @@ impl Default for ShortModelParams {
             single_read_allele_min_ratio: 2.0,
             single_read_allele_min_bp: 300,
             single_read_allele_gq: 3,
+            single_read_censored_confirms: true,
             long_somatic_mad_cap: 2.0,
             long_stutter_per_unit: 0.002,
             long_stutter_expansion_share: 0.65,

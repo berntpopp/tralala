@@ -258,7 +258,7 @@ fn json_and_tsv_carry_clinical_band_zygosity_flags_and_spread() -> TestResult {
     let mut call = make_base_tr_call("SCA1_ATXN1", 1_000);
     call.pack_gene = Some("ATXN1".to_owned());
     call.str_band = vec![Some("normal".to_owned()), None];
-    call.str_zyg = Some("indeterminate".to_owned());
+    call.str_zyg = Some("inconclusive".to_owned());
     call.str_flags = vec!["CLASS_UNRESOLVED".to_owned()];
     call.low_support = true;
     call.alleles[1].spread = Some(UnitSpread {
@@ -277,7 +277,7 @@ fn json_and_tsv_carry_clinical_band_zygosity_flags_and_spread() -> TestResult {
     let pack = &json["loci"][0];
     assert_eq!(pack["pack_gene"], "ATXN1");
     assert_eq!(pack["str_band"], serde_json::json!(["normal", null]));
-    assert_eq!(pack["str_zyg"], "indeterminate");
+    assert_eq!(pack["str_zyg"], "inconclusive");
     assert_eq!(pack["str_flags"], serde_json::json!(["CLASS_UNRESOLVED"]));
     assert_eq!(pack["low_support"], true);
     assert_eq!(pack["alleles"][0]["spread"], serde_json::Value::Null);
@@ -291,7 +291,7 @@ fn json_and_tsv_carry_clinical_band_zygosity_flags_and_spread() -> TestResult {
     let tsv = String::from_utf8(tsv_buf)?;
     let rows: Vec<&str> = tsv.lines().collect();
     assert!(
-        rows[1].ends_with("\tnormal,.\tindeterminate\tCLASS_UNRESOLVED"),
+        rows[1].ends_with("\tnormal,.\tinconclusive\tCLASS_UNRESOLVED"),
         "{}",
         rows[1]
     );

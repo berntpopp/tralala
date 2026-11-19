@@ -48,6 +48,10 @@ pub struct NoReadsParams {
     /// `GQ` cap of a call that rule made homozygous (`14`, under the short-read `PASS` floor): its
     /// posterior was the dropped het's, so it is never `PASS`.
     pub unenclosed_drop_max_gq: u32,
+    /// Flanking partials ending more than a unit past the kept allele that keep a longer
+    /// unenclosed allele (`3`; `0` disables): `GC`-rich capture loses a long allele's enclosing
+    /// reads, the partials still prove it (ws-12a, exome C9orf72 8/14: partials at 11-13).
+    pub unenclosed_keep_min_partials: usize,
 }
 
 impl NoReadsParams {
@@ -64,6 +68,7 @@ impl NoReadsParams {
         unenclosed_allele_min_period: 3,
         unenclosed_allele_min_support: 8,
         unenclosed_drop_max_gq: 14,
+        unenclosed_keep_min_partials: 3,
     };
 }
 
@@ -81,9 +86,9 @@ impl Default for NoReadsParams {
 /// (`SPD1` 15/15 called 15/16 `GQ` 99 against 22 enclosing reads at 15).
 pub(crate) fn drop_unenclosed(
     p: NoReadsParams,
-    (enc, read_len): (&[u32], f64),
+    (enc, partials, read_len): (&[u32], &[u32], f64),
     (alleles, open_bp): (&mut [CalledAllele], Option<u32>),
-) -> bool {
+) -> Unenclosed {
     // Reads within a unit of `a` and nearer it than the other allele `o` (stutter goes to the nearer).
     let seen = |a: &CalledAllele, o: &CalledAllele| {
         let near = |u: u32| u.abs_diff(a.repcn) <= 1 && u.abs_diff(a.repcn) < u.abs_diff(o.repcn);
@@ -94,7 +99,7 @@ pub(crate) fn drop_unenclosed(
         (read_len - need).max(0.0)
     };
     if p.unenclosed_allele_min_expected <= 0.0 || alleles.len() != 2 {
-        return false;
+        return Unenclosed::Kept;
     }
     for (bad, good) in [(0, 1), (1, 0)] {
         let (b, g) = (&alleles[bad], &alleles[good]);
@@ -102,48 +107,82 @@ pub(crate) fn drop_unenclosed(
             < p.unenclosed_allele_min_period
                 .saturating_mul(g.repcn.max(1))
         {
-            return false;
+            return Unenclosed::Kept;
         }
         // A lower bound (past `open_bp`) or a mosaic allele is no point length reads contradict.
         let bound = open_bp.is_some_and(|o| b.allele_bp > o) || b.somatic_sd.is_some();
+        let past_g: Vec<u32> = (partials.iter().copied())
+            .filter(|&u| u > g.repcn.saturating_add(1))
+            .collect();
+        let backed = b.repcn > g.repcn
+            && p.unenclosed_keep_min_partials > 0
+            && past_g.len() >= p.unenclosed_keep_min_partials;
         // Alleles a unit apart: stutter moves reads between them, so "none at `b`" counts only
         // when no read strays from `g` at all (`SCA3` 20/21: reads at 19 and 20, none at 21).
         let stutter = b.repcn.abs_diff(g.repcn) <= 1 && enc.iter().any(|&u| u != g.repcn);
         let (seen_b, seen_g) = (seen(b, g), seen(g, b));
         let expected = usize_to_f64(seen_g) * starts(b) / starts(g).max(1.0);
-        if !bound
+        let contradicted = !bound
             && !stutter
             && b.repcn != g.repcn
             && seen_b == 0
             && seen_g >= p.unenclosed_allele_min_support
-            && expected >= p.unenclosed_allele_min_expected
-        {
+            && expected >= p.unenclosed_allele_min_expected;
+        if contradicted && backed {
+            // Partials prove it longer than `g`, no read sizes it: a lower bound, length open.
+            let longest = past_g.iter().copied().max().unwrap_or(b.repcn);
+            let open_from = g.allele_bp;
+            let a = &mut alleles[bad];
+            (a.ci_lo, a.ci_hi) = (a.repcn.min(longest), u32::MAX);
+            return Unenclosed::Open(open_from);
+        }
+        if contradicted {
             alleles[bad] = alleles[good].clone();
-            return true;
+            return Unenclosed::Dropped;
         }
     }
-    false
+    Unenclosed::Kept
+}
+
+/// What [`drop_unenclosed`] did with the allele no enclosing read shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Unenclosed {
+    /// Nothing contradicts it (or the rule does not apply).
+    Kept,
+    /// Replaced by a copy of the other allele.
+    Dropped,
+    /// Kept as a lower bound: alleles longer than this many bp have no upper end.
+    Open(u32),
 }
 
 /// [`drop_unenclosed`] on a short-read call before anything is derived from its alleles: none
-/// when `lower` says a capture lower bound; a swap caps `gq` at `unenclosed_drop_max_gq`.
+/// when `lower` says a capture lower bound. A drop or an open lower bound caps `gq` at
+/// `unenclosed_drop_max_gq`; the second value is that lower bound's `open_bp`.
 pub(crate) fn drop_unenclosed_call(
     prof: &SampleProfile,
     frags: &ClassifiedFragments,
     (open_bp, capture_lb): (Option<u32>, bool),
     (alleles, gq): (&mut [CalledAllele], u32),
-) -> u32 {
+) -> (u32, Option<u32>) {
     let p = prof.short_model.sink_gate.no_reads;
     let enc: Vec<u32> = frags
         .enclosing
         .iter()
         .map(|e| e.best_decomp.repcn)
         .collect();
-    let swapped = !capture_lb && drop_unenclosed(p, (&enc, prof.mean_read_len), (alleles, open_bp));
-    if swapped {
-        gq.min(p.unenclosed_drop_max_gq)
-    } else {
-        gq
+    let partials: Vec<u32> = frags
+        .flanking_partials
+        .iter()
+        .map(|f| f.min_units)
+        .collect();
+    let lens = (enc.as_slice(), partials.as_slice(), prof.mean_read_len);
+    if capture_lb {
+        return (gq, None);
+    }
+    match drop_unenclosed(p, lens, (alleles, open_bp)) {
+        Unenclosed::Kept => (gq, None),
+        Unenclosed::Dropped => (gq.min(p.unenclosed_drop_max_gq), None),
+        Unenclosed::Open(bp) => (gq.min(p.unenclosed_drop_max_gq), Some(bp)),
     }
 }
 
@@ -414,22 +453,71 @@ mod tests {
         };
         let p = super::NoReadsParams::DEFAULT;
         let mut a = vec![al(15, 45), al(16, 48)];
-        super::drop_unenclosed(p, (&[15; 22], 151.0), (&mut a, None));
+        super::drop_unenclosed(p, (&[15; 22], &[], 151.0), (&mut a, None));
         assert_eq!((a[0].repcn, a[1].repcn), (15, 15));
         let mut a = vec![al(5, 20), al(18, 72)];
-        super::drop_unenclosed(p, (&[5; 15], 151.0), (&mut a, None));
+        super::drop_unenclosed(p, (&[5; 15], &[], 151.0), (&mut a, None));
         assert_eq!(a[1].repcn, 5);
         let mut a = vec![al(5, 20), al(33, 132)];
-        super::drop_unenclosed(p, (&[5; 6], 151.0), (&mut a, None));
+        super::drop_unenclosed(p, (&[5; 6], &[], 151.0), (&mut a, None));
         assert_eq!(a[1].repcn, 33);
         let mut a = vec![al(15, 45), al(16, 48)];
-        super::drop_unenclosed(p, (&[15, 15, 16], 151.0), (&mut a, None));
+        super::drop_unenclosed(p, (&[15, 15, 16], &[], 151.0), (&mut a, None));
         assert_eq!(a[1].repcn, 16);
         // CHM chr3:164240882 AT 24,56 (12/28 units): no read encloses the 28 (dinucleotide
         // tracts that long drop out), yet it is real; a period under 3 is left alone.
         let mut a = vec![al(12, 24), al(28, 56)];
-        super::drop_unenclosed(p, (&[12; 14], 151.0), (&mut a, None));
+        super::drop_unenclosed(p, (&[12; 14], &[], 151.0), (&mut a, None));
         assert_eq!(a[1].repcn, 28);
+    }
+
+    /// Real exome C9orf72 (ws-12a): 8/14, 11 enclosing reads at 8, none at 14, but five clean
+    /// partials end 11-13 units into the repeat. GC-rich capture loses the long allele's
+    /// enclosing reads; the partials prove it, so it stays. Two partials, or partials within a
+    /// unit of the kept allele (stutter), do not.
+    #[test]
+    fn partials_past_the_kept_allele_keep_an_unenclosed_allele() {
+        let al = |repcn: u32| crate::genotype::types::CalledAllele {
+            repcn,
+            ci_lo: repcn,
+            ci_hi: repcn,
+            allele_bp: 6 * repcn,
+            motif_counts: vec![repcn],
+            branch_id: "default".to_owned(),
+            alt_seq: None,
+            class_resolved: true,
+            purity: Some(1.0),
+            somatic_sd: None,
+            cpg_meth: None,
+            spread: None,
+        };
+        let p = super::NoReadsParams::DEFAULT;
+        let partials = [11, 12, 12, 12, 13, 3, 5, 8];
+        let mut a = vec![al(8), al(14)];
+        let out = super::drop_unenclosed(p, (&[8; 11], &partials, 151.0), (&mut a, None));
+        assert_eq!(
+            out,
+            super::Unenclosed::Open(48),
+            "open past the 8-unit allele"
+        );
+        assert_eq!((a[1].repcn, a[1].ci_lo, a[1].ci_hi), (14, 13, u32::MAX));
+        for few in [&[12, 13, 3][..], &[9, 9, 9, 9][..]] {
+            let mut a = vec![al(8), al(14)];
+            assert_eq!(
+                super::Unenclosed::Dropped,
+                super::drop_unenclosed(p, (&[8; 11], few, 151.0), (&mut a, None))
+            );
+            assert_eq!(a[1].repcn, 8, "{few:?}");
+        }
+        let off = super::NoReadsParams {
+            unenclosed_keep_min_partials: 0,
+            ..p
+        };
+        let mut a = vec![al(8), al(14)];
+        assert_eq!(
+            super::Unenclosed::Dropped,
+            super::drop_unenclosed(off, (&[8; 11], &partials, 151.0), (&mut a, None))
+        );
     }
 
     /// Review of e48d33b: `C9orf72` `G4C2` 2/8 under `GC` dropout, 10 enclosing reads at 2: the 8 is
@@ -454,31 +542,27 @@ mod tests {
         };
         let p = super::NoReadsParams::DEFAULT;
         let mut a = vec![al(2, 12), al(8, 48)];
-        assert!(!super::drop_unenclosed(
-            p,
-            (&[2; 10], 151.0),
-            (&mut a, Some(30))
-        ));
+        assert_ne!(
+            super::Unenclosed::Dropped,
+            super::drop_unenclosed(p, (&[2; 10], &[], 151.0), (&mut a, Some(30)))
+        );
         assert_eq!(a[1].repcn, 8);
         let mut a = vec![al(15, 45), al(16, 48)];
         a[1].somatic_sd = Some(1.0);
-        assert!(!super::drop_unenclosed(
-            p,
-            (&[15; 22], 151.0),
-            (&mut a, None)
-        ));
+        assert_ne!(
+            super::Unenclosed::Dropped,
+            super::drop_unenclosed(p, (&[15; 22], &[], 151.0), (&mut a, None))
+        );
         let mut a = vec![al(15, 45), al(16, 48)];
-        assert!(!super::drop_unenclosed(
-            p,
-            (&[15; 7], 151.0),
-            (&mut a, None)
-        ));
+        assert_ne!(
+            super::Unenclosed::Dropped,
+            super::drop_unenclosed(p, (&[15; 7], &[], 151.0), (&mut a, None))
+        );
         let mut a = vec![al(15, 45), al(16, 48)];
-        assert!(super::drop_unenclosed(
-            p,
-            (&[15; 22], 151.0),
-            (&mut a, None)
-        ));
+        assert_eq!(
+            super::Unenclosed::Dropped,
+            super::drop_unenclosed(p, (&[15; 22], &[], 151.0), (&mut a, None))
+        );
         let pass = crate::genotype::params::ShortModelParams::default().pass_gq;
         assert!(
             p.unenclosed_drop_max_gq < pass.low_gq_below_short,
@@ -508,7 +592,10 @@ mod tests {
         let p = super::NoReadsParams::DEFAULT;
         let enc = [[19; 5].as_slice(), &[20; 9]].concat();
         let mut a = vec![al(20), al(21)];
-        assert!(!super::drop_unenclosed(p, (&enc, 151.0), (&mut a, None)));
+        assert_ne!(
+            super::Unenclosed::Dropped,
+            super::drop_unenclosed(p, (&enc, &[], 151.0), (&mut a, None))
+        );
         assert_eq!(a[1].repcn, 21);
     }
 }
