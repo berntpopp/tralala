@@ -241,3 +241,77 @@ fn a_class_below_its_count_floor_sets_no_fit_bar() -> Result<(), String> {
     );
     Ok(())
 }
+
+/// A real read from a fixture `read` line (flag, 0-based pos, `MAPQ`, `CIGAR`, seq, qual).
+pub(crate) fn fixture_read(f: &[&str], qname: &[u8]) -> Result<RawReadRecord, String> {
+    let num = |i: usize| f.get(i).ok_or(format!("field {i}: {f:?}"));
+    let (mut ops, mut ref_len, mut clips, mut n) = (Vec::new(), 0_i64, [0_u32; 2], 0_u32);
+    for c in num(4)?.bytes() {
+        if c.is_ascii_digit() {
+            n = n * 10 + u32::from(c - b'0');
+            continue;
+        }
+        let code = b"MIDNS".iter().position(|&o| o == c).ok_or("cigar op")?;
+        ref_len += if matches!(c, b'M' | b'D' | b'N') {
+            i64::from(n)
+        } else {
+            0
+        };
+        if c == b'S' {
+            clips[usize::from(!ops.is_empty())] = n;
+        }
+        ops.push((n << 4) | u32::try_from(code).map_err(|e| e.to_string())?);
+        n = 0;
+    }
+    let pos0: i64 = num(2)?.parse().map_err(|e| format!("{e}"))?;
+    Ok(RawReadRecord {
+        qname: qname.to_vec(),
+        flag: num(1)?.parse().map_err(|e| format!("{e}"))?,
+        pos0,
+        end0: pos0 + ref_len,
+        mapq: num(3)?.parse().map_err(|e| format!("{e}"))?,
+        cigar_ops: ops,
+        lead_soft_clip: clips[0],
+        trail_soft_clip: clips[1],
+        seq: num(5)?.as_bytes().to_vec(),
+        qual: num(6)?.bytes().map(|b| b - 33).collect(),
+        ..RawReadRecord::default()
+    })
+}
+
+/// `HG002` `chr19:6777234` `(ATCC)13` (truth 44,48, called 44,188 on 15 anchored `IRR`s). Both
+/// mates of each such pair align (`MAPQ` 60) in a degenerate `CATC` satellite 0.5-0.9 kb left of
+/// the tract, at a normal insert: that stretch matched the `ATCC`-like mate, not this tract.
+#[test]
+fn an_irr_mate_aligned_in_a_flank_is_not_the_locus_irr() -> Result<(), String> {
+    let bed = "chr19\t6777234\t6777286\tID=RW_pos_chr19_6777234;MOTIFS=ATCC;STRUC=(ATCC)n\n";
+    let locus = parse_trgt_catalog(bed)
+        .map_err(|e| e.to_string())?
+        .remove(0);
+    let fixture = include_str!("../../tests/fixtures/real/hg002_chr19_6777234_irr_pair.tsv");
+    let rows: Vec<Vec<&str>> = (fixture.lines())
+        .filter(|l| !l.starts_with('#'))
+        .map(|l| l.split('\t').collect())
+        .collect();
+    let win = rows.iter().find(|r| r[0] == "window").ok_or("no window")?;
+    let start: u64 = win[1].parse().map_err(|e| format!("{e}"))?;
+    let ref_ctx = LocusRefContext::from_window(&locus, start, win[2].as_bytes())
+        .map_err(|e| e.to_string())?;
+    let mut reads = (rows.iter().filter(|r| r[0] == "read"))
+        .map(|r| fixture_read(r, b"A00744:46:HV3C3DSXX:2:2232:9462:30874"))
+        .collect::<Result<Vec<_>, _>>()?;
+    let (p0, p1) = (reads[0].pos0, reads[1].pos0);
+    (reads[0].next_pos0, reads[1].next_pos0) = (p1, p0);
+    let prof = SampleProfile::calibrate(&[], &locus, &ref_ctx, 2, &GenotypeConfig::default());
+    let mut scratch = DecompScratch::default();
+    let mut classify = |reads: &[RawReadRecord]| {
+        let (f, _) =
+            reconcile_and_classify_short_capped(reads, &locus, &ref_ctx, &prof, &mut scratch);
+        f.anchored_irrs.len()
+    };
+    assert_eq!(classify(&reads), 0, "the satellite's own mate is an IRR");
+    // A pure mate rescued there (an expansion's) mismatches the satellite: it stays an IRR.
+    reads[0].seq = b"CCAT".repeat(38)[..151].to_vec();
+    assert_eq!(classify(&reads), 1, "a pure rescued mate is no IRR");
+    Ok(())
+}
