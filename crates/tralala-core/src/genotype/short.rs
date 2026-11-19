@@ -16,7 +16,7 @@ use crate::genotype::posterior::{Posterior as PosteriorSummary, solve_tuples};
 use crate::genotype::segment_states::{enclosing_factor, write_state_allele};
 use crate::genotype::short_allele::materialize_short_allele;
 use crate::genotype::short_grid::{
-    ActiveBranch, group_irr_buckets, hpd_95_interval, select_active_branches,
+    ActiveBranch, group_irr_buckets, hpd_95_interval, mark_kmer_branches, select_active_branches,
 };
 use crate::genotype::short_joint::{BpKernel, joint_states};
 use crate::genotype::short_rates::{
@@ -629,11 +629,12 @@ pub(crate) fn genotype_short_locus_windowed(
     }
     let mut scratch = DecompScratch::new();
     let (reads, locus, ref_ctx) = (job.reads, job.locus, job.ref_ctx);
-    let (frags, thin_ratio) = pre.unwrap_or_else(|| {
+    let (mut frags, thin_ratio) = pre.unwrap_or_else(|| {
         reconcile_and_classify_short_capped(reads, locus, ref_ctx, profile, &mut scratch)
     });
     let (cn_prof, cn_alloc) = scale_ultra_deep_cn_inputs(profile, alloc, thin_ratio);
     let branches = select_active_branches(job.locus, &frags, &profile.short_model);
+    mark_kmer_branches(&mut frags, &branches, &profile.short_model);
     let (_, pirr_counts_all) = combine_paired_irrs(&cn_alloc);
     let total_pirr: u64 = pirr_counts_all.iter().sum();
     let (fine_tbl, post, open_bp) = short_lower_bound::solve_short_posterior(
