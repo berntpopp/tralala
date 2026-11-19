@@ -617,6 +617,7 @@ name = "tralala-io"
 version = "0.2.0"
 dependencies = [
  "flate2",
+ "md-5",
  "noodles-bam",
  "noodles-core",
  "noodles-cram",
