@@ -10,7 +10,9 @@ use crate::genotype::types::RawReadRecord;
 /// Lower bound on the allele from a spanning pair's repeat-side read: whole repeat units in its
 /// overhang, capped by the overhang. Flank-like bases at either end and read errors would pass
 /// a raw-overhang bound (FMR1 `CG|CGG..` 2 bp, OPDM1 6 bp); units do not. Mixed unit lengths
-/// (DM2 CAGG/CA) and undecomposable tails keep the raw overhang less a slack (6 bp default).
+/// (DM2 CAGG/CA) keep the raw overhang less a slack (6 bp default). An overhang in which no
+/// partial decomposes bounds nothing: it is no repeat (`HG002` `chr14` `CCTT` 20,20: a junk read
+/// end after a look-alike flank piece kept 120 bp and called 20,132).
 /// Sets `sp.min_repeat_bp` to it, and `sp.far_tail` to the bounding tail with the peak of its
 /// far-flank ratios past its end (index 0 is the tail itself).
 pub(super) fn spanning_repeat_bound(
@@ -43,7 +45,7 @@ pub(super) fn spanning_repeat_bound(
         })
         .max_by_key(|b| b.0);
     (sp.min_repeat_bp, sp.far_tail) =
-        bound.map_or((loose, None), |(b, tail)| (raw_bp.min(b), Some(tail)));
+        bound.map_or((0, None), |(b, tail)| (raw_bp.min(b), Some(tail)));
 }
 
 /// A partial's whole units in bp, less the far bases its far flank explains best, by more than

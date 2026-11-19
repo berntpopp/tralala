@@ -309,8 +309,11 @@ pub(crate) fn shadow_profile(
 }
 
 /// Scores a read whose placed anchor is shorter than a full `probe_bp` probe less its error
-/// allowance (a rescue, terminal or refined junction). Single-motif loci and reads within
-/// `max_read_bp` only; `None` for every other read.
+/// allowance (a rescue, terminal or refined junction), or whose anchors leave a tract shorter
+/// than the reference's: a full probe slides into a tract its flank resembles, its overhang past
+/// the read end costing more than the slide's mismatches (`HG002` `chr2:215980865` `AGGGC`, a
+/// reference read 4 units counted 1). Single-motif loci and reads within `max_read_bp` only;
+/// `None` for every other read.
 fn gated_profile(
     hit: &ReadAnchorHit,
     (locus, p): (&LocusSpec, &ShortModelParams),
@@ -318,9 +321,9 @@ fn gated_profile(
     probe_bp: usize,
 ) -> Option<ShadowProfile> {
     let slack = slack(p.flank_max_err, probe_bp);
-    let short = |pos: Option<usize>, bp: usize| pos.is_some() && bp + slack < probe_bp;
-    let gated =
-        short(hit.left_end, hit.left_anchor_bp) || short(hit.right_start, hit.right_anchor_bp);
+    let tract = (hit.left_end.zip(hit.right_start)).map(|(le, rs)| rs.saturating_sub(le));
+    let contracted = tract.is_some_and(|t| u64::try_from(t).is_ok_and(|t| t < locus.ref_len_bp()));
+    let gated = contracted || short_anchor(hit, p, probe_bp);
     let [unit] = &locus.motifs_ref_oriented[..] else {
         return None;
     };
@@ -331,6 +334,14 @@ fn gated_profile(
     }
     let bands = (fr.band_units, slack, fr.mismatch_floor_ln);
     shadow_profile(hit, ref_ctx.flanks(locus), unit, bands)
+}
+
+/// Whether a placed anchor of `hit` is shorter than a full `probe_bp` probe less its error
+/// allowance (a rescue, terminal or refined junction).
+fn short_anchor(hit: &ReadAnchorHit, p: &ShortModelParams, probe_bp: usize) -> bool {
+    let slack = slack(p.flank_max_err, probe_bp);
+    let short = |pos: Option<usize>, bp: usize| pos.is_some() && bp + slack < probe_bp;
+    short(hit.left_end, hit.left_anchor_bp) || short(hit.right_start, hit.right_anchor_bp)
 }
 
 /// `(hard-junction count, best count)` when the best count of `sp` beats the hard-junction count
@@ -458,6 +469,13 @@ pub(crate) fn realign_hit(
     let Some((cur, best)) = sp.and_then(|sp| proposed_move(&sp, fr.min_llr)) else {
         return;
     };
+    let u = ctx.0.motifs_ref_oriented.first().map_or(1, Vec::len);
+    // A read gated only for its contraction undoes a slide: back to the reference at most (a
+    // `GATA` read of a 6-unit allele slid to 2 is one, but its count is not the slide's to set).
+    let past_ref = u64::try_from(best * u).is_ok_and(|bp| bp > ctx.0.ref_len_bp());
+    if past_ref && !short_anchor(hit, ctx.1, probe_bp) {
+        return;
+    }
     let tol = (fr.edge_flank_rate, fr.edge_flank_slack);
     if !tract_edges_are_flank(hit, ctx.0, ref_ctx, (le, rs), tol) {
         return;
@@ -475,7 +493,6 @@ pub(crate) fn realign_hit(
             ctx.0.id
         )
     });
-    let u = ctx.0.motifs_ref_oriented.first().map_or(1, Vec::len);
     let (grow, d) = (best > cur, best.abs_diff(cur) * u);
     // The short junction moves outward to grow the count: down on the left, up on the right.
     let (j0, range) = if left_short {
