@@ -388,13 +388,36 @@ fn decompose_cluster_reads(
             quals: Some(&qp),
             min_ln_likelihood: f64::NEG_INFINITY,
         };
-        if let Some((res, spans)) =
+        if let Some((res, mut spans)) =
             decompose_branch_with_spans(locus, branch_idx, view, false, scratch)
         {
+            if let Some(b) = locus.branches.get(branch_idx) {
+                close_unit_gaps(&b.segments, &mut spans);
+            }
             out.push((sp, qp, res.segment_counts, spans));
         }
     }
     out
+}
+
+/// Gives bases the decomposition left between two units to the unit before it (an inserted `T`
+/// in `TTTTA TA` read as `T` + `TTTATA`), so the consensus keeps the read's length (sim
+/// `FAME8_RAI1` 88 bp reads called 87 bp). Only across repeat segments: a fixed segment
+/// between them is the template's, not the unit's.
+fn close_unit_gaps(segments: &[CompiledSegment], spans: &mut [UnitSpanRecord]) {
+    let repeat = |s: u16| {
+        matches!(
+            segments.get(usize::from(s)),
+            Some(CompiledSegment::Repeat { .. })
+        )
+    };
+    for i in 1..spans.len() {
+        let (seg, start) = (spans[i].seg_idx, spans[i].start_byte);
+        let prev = &mut spans[i - 1];
+        if prev.end_byte < start && prev.seg_idx <= seg && (prev.seg_idx..=seg).all(repeat) {
+            prev.end_byte = start;
+        }
+    }
 }
 
 fn assemble_repeat_consensus_pack(
