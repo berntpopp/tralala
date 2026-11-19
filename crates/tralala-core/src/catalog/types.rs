@@ -184,6 +184,20 @@ impl SegmentLengthPrior {
         }
     }
 
+    /// `(min, max)` units the prior allows (`Unbounded`: `0..=u32::MAX`).
+    #[must_use]
+    pub fn bounds(&self) -> (u32, u32) {
+        match self {
+            Self::Fixed(n) => (*n, *n),
+            Self::Uniform { min, max } | Self::TruncatedNormal { min, max, .. } => (*min, *max),
+            Self::Empirical { pmf } => {
+                let units = || pmf.iter().map(|e| e.0);
+                units().min().zip(units().max()).unwrap_or((0, u32::MAX))
+            }
+            Self::Unbounded => (0, u32::MAX),
+        }
+    }
+
     /// Soft tie-breaking log-penalty for segment boundary disambiguation without clamping expansions.
     #[must_use]
     pub fn soft_boundary_ln_bias(&self, observed_units: u32) -> f64 {
@@ -301,6 +315,23 @@ impl ClassBranch {
                         | SegmentLengthPrior::TruncatedNormal { min, .. },
                     ..
                 } => *min,
+                _ => 0,
+            })
+            .fold(0, u32::saturating_add)
+    }
+
+    /// Most clinical units the branch's length priors allow (counted repeats at their maxima,
+    /// counted fixed and array units).
+    #[must_use]
+    pub fn count_ceiling(&self) -> u32 {
+        (self.segments.iter().zip(&self.counted_mask))
+            .filter(|s| *s.1)
+            .map(|(s, _)| match s {
+                CompiledSegment::Repeat { length_prior, .. } => length_prior.bounds().1,
+                CompiledSegment::Fixed { counted_units, .. } => *counted_units,
+                CompiledSegment::Array { unit_indices, .. } => {
+                    u32::try_from(unit_indices.len()).unwrap_or(u32::MAX)
+                }
                 _ => 0,
             })
             .fold(0, u32::saturating_add)

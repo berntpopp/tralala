@@ -359,6 +359,7 @@ mod tests {
             ploidy: 2,
             sex: cfg.sex,
             max_long_reads: 0,
+            depth: crate::genotype::class_motif::MotifDepth::default(),
             class_motif: crate::genotype::class_motif::ClassMotifParams::DEFAULT,
         };
         let alloc = AllocatedIrrEvidence {
