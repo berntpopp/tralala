@@ -98,6 +98,9 @@ pub(super) fn censored_confirms(
     n_span: usize,
 ) -> bool {
     let support = |a: &CalledAllele| a.spread.map_or(0, |sp| sp.support);
-    (alleles.iter().max_by_key(|a| support(a)))
-        .is_some_and(|norm| super::censored_expansion_supported(censored, norm, n_span))
+    let longest = alleles.iter().map(|a| a.repcn).max().unwrap_or(0);
+    // Only the expansion past the normal allele: censored reads say nothing about a shorter one.
+    (alleles.iter().max_by_key(|a| support(a))).is_some_and(|norm| {
+        longest > norm.repcn && super::censored_expansion_supported(censored, norm, n_span)
+    })
 }
