@@ -673,7 +673,11 @@ fn long_locus_call(job: &LocusJob<'_>, profile: &SampleProfile) -> LocusCall {
     let mut call = job.finish_call(alleles, (gq, false), repeat_mut, counts);
     call.str_flags
         .extend(gq_flags.into_iter().map(str::to_owned));
-    flag_single_read_allele(&mut call, &profile.short_model);
+    // Censored reads that end well past the best-supported allele confirm the expansion.
+    let support = |a: &CalledAllele| a.spread.map_or(0, |sp| sp.support);
+    let confirmed = (call.alleles.iter().max_by_key(|a| support(a)))
+        .is_some_and(|norm| censored_expansion_supported(&censored, norm, spanning.len()));
+    flag_single_read_allele(&mut call, confirmed, &profile.short_model);
     call
 }
 

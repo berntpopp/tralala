@@ -162,7 +162,7 @@ pub fn zygosity(
         return Some("at_risk");
     }
     if bands.iter().any(unsure) {
-        return Some("indeterminate");
+        return Some("inconclusive");
     }
     Some(if n_risk == 1 { "carrier" } else { "unaffected" })
 }

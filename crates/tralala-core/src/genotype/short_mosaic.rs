@@ -339,7 +339,7 @@ pub(super) fn write_mosaic(
     };
     call.str_flags.push(flag);
     if risky && call.str_zyg.as_deref() == Some("unaffected") {
-        call.str_zyg = Some("indeterminate".to_owned());
+        call.str_zyg = Some("inconclusive".to_owned());
     }
 }
 

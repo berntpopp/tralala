@@ -663,7 +663,9 @@ pub(crate) fn genotype_short_locus_windowed(
     let ctx = (post.map_indices.as_slice(), post.gq, ridge.is_ridge, locus);
     let (gq, mosaic) = short_mosaic::apply_mosaic(&mut alleles, ctx, &fine_tbl);
     let lb = (open_bp, ridge.capture_lb);
-    let gq = super::no_reads::drop_unenclosed_call(&cn_prof, &frags, lb, (&mut alleles, gq));
+    let (gq, unenclosed_open) =
+        super::no_reads::drop_unenclosed_call(&cn_prof, &frags, lb, (&mut alleles, gq));
+    let open_bp = open_bp.or(unenclosed_open);
     let second =
         (alleles.len() == 2 && alleles[0].repcn != alleles[1].repcn).then(|| alleles[1].repcn);
     let low_support =

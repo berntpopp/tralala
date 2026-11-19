@@ -1,5 +1,5 @@
 //! A single spanning long read may call an expanded allele, flagged `FILTER=LowSupport`,
-//! `STR_FLAGS=SINGLE_READ_ALLELE` and, at pack loci, `STR_ZYG=indeterminate` (maintainer
+//! `STR_FLAGS=SINGLE_READ_ALLELE` and, at pack loci, `STR_ZYG=inconclusive` (maintainer
 //! decision: C9ORF72 ND11494 has 1 of 16 reads spanning 4747 bp).
 
 use super::call_spanning_cluster;
@@ -65,9 +65,17 @@ fn is_pathogenic_if_banded(job: &LocusJob<'_>, a: &CalledAllele) -> bool {
 /// Flags a call holding an allele of at most `long_min_allele_reads` spanning reads next to a
 /// better-supported one (from [`homozygous_or_single_read`] or a few-read phase cluster):
 /// `LowSupport`, `SINGLE_READ_ALLELE` (also for two or more reads), GQ capped at
-/// `single_read_allele_gq`, and a pack `STR_ZYG` of `indeterminate` (the size stands, the status
-/// does not rest on so few reads).
-pub(super) fn flag_single_read_allele(call: &mut LocusCall, p: &ShortModelParams) {
+/// `single_read_allele_gq`, and a pack `STR_ZYG` of `inconclusive` (the size stands, the status
+/// does not rest on so few reads). Not when `censored_confirmed` and
+/// `single_read_censored_confirms`: reads ending inside the expansion prove it exists.
+pub(super) fn flag_single_read_allele(
+    call: &mut LocusCall,
+    censored_confirmed: bool,
+    p: &ShortModelParams,
+) {
+    if censored_confirmed && p.single_read_censored_confirms {
+        return;
+    }
     let k = p.long_min_allele_reads;
     let support = |a: &CalledAllele| a.spread.map_or(0, |s| s.support);
     let low = call.alleles.iter().any(|a| (1..=k).contains(&support(a)));
@@ -78,6 +86,6 @@ pub(super) fn flag_single_read_allele(call: &mut LocusCall, p: &ShortModelParams
     call.str_flags.push(SINGLE_READ_FLAG.to_owned());
     call.gq = call.gq.min(p.single_read_allele_gq);
     if call.str_zyg.is_some() {
-        call.str_zyg = Some("indeterminate".to_owned());
+        call.str_zyg = Some("inconclusive".to_owned());
     }
 }
