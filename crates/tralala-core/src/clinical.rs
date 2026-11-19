@@ -23,6 +23,11 @@ pub struct ClassClinical {
     pub label: Option<String>,
     /// Class-specific bands; empty when the class has none.
     pub bands: Vec<Band>,
+    /// Fewest counted units an allele of this class can have (its repeat segments' minimum
+    /// lengths); `None` when the pack gives none. An unresolved allele never takes the band of a
+    /// class it is too short for (ws-13: FAME1 2/2 from 2 reads was `affected`).
+    #[serde(default)]
+    pub min_units: Option<u32>,
 }
 
 /// Pack clinical metadata: `ranges.bands`, per-class bands/labels and `zygosity_rule`.
@@ -104,11 +109,32 @@ impl ClinicalSpec {
         if resolved || self.classes.is_empty() {
             return (self.ci_band(class_id, n, ci), false);
         }
-        let ids = std::iter::once("default").chain(self.classes.iter().map(|c| c.id.as_str()));
-        let worst = ids
-            .filter_map(|id| self.ci_band(id, n, ci))
-            .max_by_key(|b| severity(b));
+        let worst = (self.plausible_bands(n, ci)).max_by_key(|b| severity(b));
         (worst, true)
+    }
+
+    /// Bands of the default class and of every class the allele can belong to (ws-13: not one
+    /// it is too short for).
+    fn plausible_bands(&self, n: u32, ci: (u32, u32)) -> impl Iterator<Item = String> + '_ {
+        let fits = move |c: &&ClassClinical| c.min_units.is_none_or(|m| m <= ci.1.max(n));
+        let classes = self.classes.iter().filter(fits).map(|c| c.id.as_str());
+        std::iter::once("default")
+            .chain(classes)
+            .filter_map(move |id| self.ci_band(id, n, ci))
+    }
+
+    /// An unresolved allele whose plausible classes give different bands: its worst band is a
+    /// warning, not a finding, so it never makes a call `affected`, `at_risk` or `carrier`.
+    fn class_ambiguous(&self, a: &crate::genotype::CalledAllele) -> bool {
+        let ci = (a.ci_lo, a.ci_hi);
+        let mut sevs: Vec<u8> = (self.plausible_bands(a.repcn, ci))
+            .map(|b| severity(&b))
+            .collect();
+        // A motif-gated pack's default class has no bands: it is the normal one.
+        if self.ci_band("default", a.repcn, ci).is_none() {
+            sevs.push(severity("normal"));
+        }
+        !a.class_resolved && sevs.iter().min() != sevs.iter().max()
     }
 }
 
@@ -184,13 +210,20 @@ pub fn locus_fields(
             band
         })
         .collect();
+    let ambiguous = !spec.classes.is_empty() && alleles.iter().any(|a| spec.class_ambiguous(a));
     let zyg = (!alleles.is_empty())
         .then(|| {
             let rules = (
                 spec.zygosity_rule.as_deref(),
                 spec.risk_zygosity_rule.as_deref(),
             );
-            zygosity(rules, &bands, ploidy)
+            zygosity(rules, &bands, ploidy).map(|z| {
+                if ambiguous && z != "unaffected" {
+                    "inconclusive"
+                } else {
+                    z
+                }
+            })
         })
         .flatten();
     (bands, zyg, unresolved)
