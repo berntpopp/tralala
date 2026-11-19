@@ -19,16 +19,23 @@ pub const POOL_SHARED_FLAG: &str = "POOL_SHARED";
 pub const POOL_SHARED_META: &str = "##FILTER=<ID=PoolShared,Description=\"The long allele is sized by pooled in-repeat pairs that another locus of the same pool label also claims with no enclosing or spanning reads of its own: the split is not identifiable, REPCI runs from the locus's own reads to the whole shared pool (STR_FLAGS=POOL_SHARED)\">";
 
 /// The `"pool_shared"` sub-section of `"sink_gate"`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct PoolSharedParams {
     /// Flag shared-pool loci and widen their `REPCI` (`true`; output-changing, ws-8b).
     pub enabled: bool,
+    /// A label is shared only between loci it supplies at least this share of the pooled
+    /// pairs to (`0.5`: the label that sizes the locus). `HTT`'s few `CNG` junction pairs beside
+    /// its `AGC` bulk do not tie it to the `GCN` loci, whose split by sequence is identifiable.
+    pub min_label_frac: f64,
 }
 
 impl PoolSharedParams {
     /// The defaults, `const` for test fixtures.
-    pub const DEFAULT: Self = Self { enabled: true };
+    pub const DEFAULT: Self = Self {
+        enabled: true,
+        min_label_frac: 0.5,
+    };
 }
 
 impl Default for PoolSharedParams {
@@ -44,20 +51,19 @@ fn longest(call: &LocusCall) -> Option<usize> {
     (0..call.alleles.len()).max_by_key(|&i| call.alleles[i].allele_bp)
 }
 
-/// Per pool label, the loci holding its pairs whose longest allele is past the read length
-/// (no read encloses it); only labels with two or more such loci.
+/// Per pool label, the `supra` loci (longest allele past the read length: no read encloses
+/// it) that take at least `min_frac` of their pooled pairs from the label; only labels with
+/// two or more such loci.
 fn holders<'a>(
     allocs: &'a [Alloc],
-    calls: &[LocusCall],
-    read_lens: &[f64],
+    supra: &[bool],
+    min_frac: f64,
 ) -> BTreeMap<&'a [u8], Vec<usize>> {
     let mut out: BTreeMap<&[u8], Vec<usize>> = BTreeMap::new();
-    for (i, alloc) in allocs.iter().enumerate() {
-        let long = longest(&calls[i]).map(|k| f64::from(calls[i].alleles[k].allele_bp));
-        if !long.is_some_and(|bp| bp > read_lens[i]) {
-            continue;
-        }
-        for (m, _) in alloc.iter().filter(|e| *e.1 > 0) {
+    for (i, alloc) in allocs.iter().enumerate().filter(|(i, _)| supra[*i]) {
+        let total = f64::from(alloc.values().sum::<u32>());
+        let bulk = |c: u32| c > 0 && f64::from(c) >= min_frac * total;
+        for (m, _) in alloc.iter().filter(|e| bulk(*e.1)) {
             out.entry(m.as_slice()).or_default().push(i);
         }
     }
@@ -114,10 +120,14 @@ pub(super) fn flag_shared<S: LocusSource>(
     (allocs, read_lens, eta): (&[Alloc], &[f64], f64),
     mut calls: Vec<LocusCall>,
 ) -> Vec<LocusCall> {
-    if !cfg.short_model.sink_gate.pool_shared.enabled {
+    let ps = cfg.short_model.sink_gate.pool_shared;
+    if !ps.enabled {
         return calls;
     }
-    let shared = holders(allocs, &calls, read_lens);
+    let supra: Vec<bool> = (calls.iter().zip(read_lens))
+        .map(|(c, &len)| longest(c).is_some_and(|k| f64::from(c.alleles[k].allele_bp) > len))
+        .collect();
+    let shared = holders(allocs, &supra, ps.min_label_frac);
     let mut loci: Vec<usize> = shared.values().flatten().copied().collect();
     loci.sort_unstable();
     loci.dedup();
@@ -146,4 +156,33 @@ pub(super) fn flag_shared<S: LocusSource>(
         call.str_flags.push(POOL_SHARED_FLAG.to_owned());
     }
     calls
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Alloc, holders};
+
+    fn alloc(pairs: &[(&str, u32)]) -> Alloc {
+        pairs
+            .iter()
+            .map(|(m, c)| (m.as_bytes().to_vec(), *c))
+            .collect()
+    }
+
+    /// `HTT` (`AGC` bulk, a few `CNG` junction pairs) is not tied to the `GCN` loci (`CNG`
+    /// bulk), which share their label with each other; an enclosed locus shares nothing.
+    #[test]
+    fn a_label_is_shared_only_by_loci_it_mostly_sizes() {
+        let allocs = [
+            alloc(&[("AGC", 30), ("CNG", 6)]),
+            alloc(&[("CNG", 40)]),
+            alloc(&[("CNG", 35), ("AGC", 2)]),
+            alloc(&[("CNG", 9)]),
+        ];
+        let shared = holders(&allocs, &[true, true, true, false], 0.5);
+        assert_eq!(shared.get(b"CNG".as_slice()), Some(&vec![1, 2]));
+        assert_eq!(shared.len(), 1);
+        let loose = holders(&allocs, &[true; 4], 0.1);
+        assert_eq!(loose.get(b"CNG".as_slice()).map(Vec::len), Some(4));
+    }
 }
