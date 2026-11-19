@@ -558,7 +558,11 @@ fn map_alleles(
         let branch = &branches[pt.branch_idx];
         let model = (&cn_prof.short_model, cn_prof.mean_read_len);
         let (c, ci) = reported_repcn((post, fine_tbl), slot, (branch, partials), ridge, model);
-        let w = (pt.joint && c == pt.repcn).then_some((pt.len_bp, model.0.joint_bp_merge));
+        // A motif-switch segment vector is a length too: an equal total of another vector is
+        // another allele (`DM2`). Uncounted-run states keep the count's consensus: one read of
+        // a run one unit longer can carry a run state (`RUNX2` polyQ).
+        let keyed = pt.joint || (pt.segments.is_some() && branch.runs.is_empty());
+        let w = (keyed && c == pt.repcn).then_some((pt.len_bp, model.0.joint_bp_merge));
         let fp = (frags, model.0);
         let mut allele = materialize_short_allele(locus, branch, (c, ci, w), fp, scratch);
         let state = (pt.segments.as_deref(), pt.len_bp);
