@@ -13,6 +13,7 @@ fn class(id: &str, label: Option<&str>, bands: Vec<Band>) -> ClassClinical {
         id: id.to_owned(),
         label: label.map(str::to_owned),
         bands,
+        min_units: None,
     }
 }
 
@@ -223,4 +224,68 @@ fn premutation_alleles_count_as_at_risk() {
     assert_eq!(zygosity(mono, &[pm.clone(), p], 2), Some("affected"));
     assert_eq!(zygosity(bi, &[n, pm.clone()], 2), Some("carrier"));
     assert_eq!(zygosity(bi, &[pm.clone(), pm], 2), Some("at_risk"));
+}
+
+/// ws-13: FAME1 is motif-gated (no length bands); its pathogenic class is a TGAAA insertion of
+/// at least 27 counted units. An unresolved 2-unit allele (CI 0-87 from 2 exome reads) must not
+/// take that class's band: only classes whose minimum length fits under the CI's upper end count.
+#[test]
+fn unresolved_class_ignores_classes_longer_than_the_allele_can_be() {
+    let mut patho = class("pathogenic_canonical", Some("pathogenic"), Vec::new());
+    patho.min_units = Some(27);
+    let spec = ClinicalSpec {
+        bands: Vec::new(),
+        classes: vec![patho],
+        zygosity_rule: Some("monoallelic".to_owned()),
+        risk_zygosity_rule: None,
+    };
+    let (band, unresolved) = spec.allele_band("default", false, 2, (0, 20));
+    assert!(unresolved);
+    assert_ne!(
+        band.as_deref(),
+        Some("pathogenic"),
+        "a 2-unit allele cannot be the 27+ class"
+    );
+    let (band, _) = spec.allele_band("default", false, 2, (0, 87));
+    assert_eq!(
+        band.as_deref(),
+        Some("pathogenic"),
+        "a CI reaching 87 still could be"
+    );
+}
+
+/// ws-13: the worst band of an unresolved, class-ambiguous allele is reported, but the call is
+/// `inconclusive`, not `affected` (FAME1 2/2 at CI 0-87 from 2 exome reads in 21/206 controls).
+#[test]
+fn class_ambiguous_worst_band_is_inconclusive_not_affected() {
+    let mut patho = class("pathogenic_canonical", Some("pathogenic"), Vec::new());
+    patho.min_units = Some(27);
+    let spec = ClinicalSpec {
+        bands: Vec::new(),
+        classes: vec![patho],
+        zygosity_rule: Some("monoallelic".to_owned()),
+        risk_zygosity_rule: None,
+    };
+    let al = |repcn: u32, hi: u32, resolved: bool| crate::genotype::CalledAllele {
+        repcn,
+        ci_lo: 0,
+        ci_hi: hi,
+        allele_bp: 5 * repcn,
+        motif_counts: vec![repcn],
+        branch_id: "default".to_owned(),
+        alt_seq: None,
+        class_resolved: resolved,
+        purity: None,
+        somatic_sd: None,
+        cpg_meth: None,
+        spread: None,
+    };
+    let (bands, zyg, unres) = super::locus_fields(&spec, &[al(2, 87, false), al(2, 87, false)], 2);
+    assert!(unres);
+    assert_eq!(
+        bands[0].as_deref(),
+        Some("pathogenic"),
+        "the worst band stays as a warning"
+    );
+    assert_eq!(zyg, Some("inconclusive"));
 }

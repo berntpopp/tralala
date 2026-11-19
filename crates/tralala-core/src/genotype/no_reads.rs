@@ -52,6 +52,10 @@ pub struct NoReadsParams {
     /// unenclosed allele (`3`; `0` disables): `GC`-rich capture loses a long allele's enclosing
     /// reads, the partials still prove it (ws-12a, exome C9orf72 8/14: partials at 11-13).
     pub unenclosed_keep_min_partials: u32,
+    /// Own reads a locus needs in capture data (`--assay capture`) to be genotyped (`5`): exome
+    /// baits miss GC-rich repeats, and 0-4 reads gave `inconclusive` in 80-96 % of 206 normal
+    /// exomes at ARX/HOXA13/FRAXE/PHOX2B (ws-13); such a locus is not assessable, a no-call.
+    pub min_own_reads_capture: u32,
 }
 
 impl NoReadsParams {
@@ -69,6 +73,7 @@ impl NoReadsParams {
         unenclosed_allele_min_support: 8,
         unenclosed_drop_max_gq: 14,
         unenclosed_keep_min_partials: 3,
+        min_own_reads_capture: 5,
     };
 }
 
@@ -201,7 +206,13 @@ pub(crate) fn gate(
     (alleles, qual): (Vec<CalledAllele>, (u32, bool)),
 ) -> (Vec<CalledAllele>, (u32, bool)) {
     let p = prof.short_model.sink_gate.no_reads;
-    if p.no_call && frags.own_count() < p.min_own_reads {
+    let need = if prof.assay == AssayMode::Capture {
+        p.min_own_reads
+            .max(usize::try_from(p.min_own_reads_capture).unwrap_or(usize::MAX))
+    } else {
+        p.min_own_reads
+    };
+    if p.no_call && frags.own_count() < need {
         (Vec::new(), (0, false))
     } else {
         (alleles, qual)
@@ -259,6 +270,7 @@ mod tests {
     struct Shape {
         gcn_tail: usize,
         gcn_anchor: bool,
+        capture: bool,
     }
 
     /// A locus's own read pair: one read runs from the left flank `n` bp into the repeat
@@ -312,7 +324,10 @@ mod tests {
             }
         }
         let cfg = GenotypeConfig::default();
-        let profile = SampleProfile::calibrate(&[], &locus, &ref_ctx, 2, &cfg);
+        let mut profile = SampleProfile::calibrate(&[], &locus, &ref_ctx, 2, &cfg);
+        if shape.capture {
+            profile.assay = crate::genotype::types::AssayMode::Capture;
+        }
         let job = LocusJob {
             locus: &locus,
             ref_ctx: &ref_ctx,
@@ -366,6 +381,20 @@ mod tests {
         assert_eq!((rc.anchored_irr, rc.flanking_partial), (1, 1), "{rc:?}");
         assert_eq!(call.alleles.len(), 2, "{:?}", call.alleles);
         assert!(!tsv(call)?.contains("NoReads"));
+        Ok(())
+    }
+
+    /// ws-13: capture data needs `min_own_reads_capture` (5) own reads; two are a no-call there.
+    #[test]
+    fn capture_needs_more_own_reads() -> TestResult {
+        let capture = Shape {
+            capture: true,
+            ..Shape::default()
+        };
+        assert_no_reads(call_in(&[None, Some(50)], capture)?)?;
+        let five = [None, Some(50), Some(40), Some(60), Some(30)];
+        let call = call_in(&five, capture)?;
+        assert_eq!(call.alleles.len(), 2, "{:?}", call.read_counts);
         Ok(())
     }
 
