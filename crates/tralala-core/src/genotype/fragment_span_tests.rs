@@ -136,6 +136,54 @@ const CHR14_FWD: (&str, &str) = (
     "FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF::,:F,,:,,,,,,,,,,,F,F:F,F:F:F,,::F,,,,,,,,,,,:,,,,,,,,,,,,,,,,,,:,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,:,,,,,,::,,",
 );
 
+/// Review of 1a1e125: an `HTT`-like `CAG` allele of 80 units (240 bp, between read and fragment
+/// length) and a spanning pair whose repeat-side read holds 101 bp of it with a substitution every
+/// 11 bp and one deleted base. The noisy overhang is still repeat: it bounds the allele.
+#[test]
+fn a_noisy_cag_overhang_still_bounds_the_allele() -> Result<(), String> {
+    let locus = parse_trgt_catalog("chr4\t200\t230\tID=HTT;MOTIFS=CAG;STRUC=(CAG)n\n")
+        .map_err(|e| e.to_string())?
+        .remove(0);
+    let mut rng = RngStream::new(0x47, "WS10A_NOISY_CAG");
+    let mut rand = |n: usize| -> Vec<u8> {
+        (0..n)
+            .map(|_| b"ACGT"[usize::try_from(rng.below(4)).unwrap_or(0)])
+            .collect()
+    };
+    let (left, right) = (rand(200), rand(600));
+    let window = [&left[..], &b"CAG".repeat(10), &right[..]].concat();
+    let ref_ctx = LocusRefContext::from_window(&locus, 0, &window).map_err(|e| e.to_string())?;
+    let prof = SampleProfile::calibrate(&[], &locus, &ref_ctx, 2, &GenotypeConfig::default());
+    let mut noisy = b"CAG".repeat(34);
+    for i in (5..noisy.len()).step_by(11) {
+        noisy[i] = if noisy[i] == b'A' { b'T' } else { b'A' };
+    }
+    noisy.remove(50);
+    let mate = |seq: Vec<u8>, pos0: i64, flag: u16| RawReadRecord {
+        qname: b"p".to_vec(),
+        qual: vec![30; seq.len()],
+        end0: pos0 + 151,
+        mapq: 60,
+        cigar_ops: vec![151 << 4],
+        seq,
+        pos0,
+        flag,
+        ..RawReadRecord::default()
+    };
+    let (p1, p2) = (150, 330);
+    let mut r1 = mate([&left[150..], &noisy[..101]].concat(), p1, 0x63);
+    let mut r2 = mate(right[100..251].to_vec(), p2, 0x93);
+    (r1.next_pos0, r2.next_pos0) = (p2, p1);
+    let mut scratch = DecompScratch::default();
+    let f = reconcile_and_classify_short(&[r1, r2], &locus, &ref_ctx, &prof, &mut scratch);
+    let got: Vec<u32> = f.spanning_pairs.iter().map(|s| s.min_repeat_bp).collect();
+    if got.len() == 1 && got[0] >= 60 {
+        Ok(())
+    } else {
+        Err(format!("spanning min_repeat_bp {got:?}"))
+    }
+}
+
 /// The pair's reverse mate (`76M20D55M1D20M`).
 const CHR14_REV: (&str, &str) = (
     "GCTTCCTCTCTCCCTCCCTTCCTTCCTATCTTCATTCCTTCCTTCCTCCCTCCCTCCTTCCTTCTTTCTTCCTTCCTTCCTTCCTTCTTCCCTTCCTTCCTCCCTCCCTCACTCCCTCCTTCCTTCTTTCCTTCCTCCTCCCTTCCTCCCT",
