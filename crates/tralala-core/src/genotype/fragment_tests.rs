@@ -304,14 +304,40 @@ fn an_irr_mate_aligned_in_a_flank_is_not_the_locus_irr() -> Result<(), String> {
     (reads[0].next_pos0, reads[1].next_pos0) = (p1, p0);
     let prof = SampleProfile::calibrate(&[], &locus, &ref_ctx, 2, &GenotypeConfig::default());
     let mut scratch = DecompScratch::default();
-    let mut classify = |reads: &[RawReadRecord]| {
+    let mut classify = |reads: &[RawReadRecord], ref_ctx: &LocusRefContext| {
         let (f, _) =
-            reconcile_and_classify_short_capped(reads, &locus, &ref_ctx, &prof, &mut scratch);
+            reconcile_and_classify_short_capped(reads, &locus, ref_ctx, &prof, &mut scratch);
         f.anchored_irrs.len()
     };
-    assert_eq!(classify(&reads), 0, "the satellite's own mate is an IRR");
+    assert_eq!(
+        classify(&reads, &ref_ctx),
+        0,
+        "the satellite's own mate is an IRR"
+    );
     // A pure mate rescued there (an expansion's) mismatches the satellite: it stays an IRR.
     reads[0].seq = b"CCAT".repeat(38)[..151].to_vec();
-    assert_eq!(classify(&reads), 1, "a pure rescued mate is no IRR");
+    assert_eq!(
+        classify(&reads, &ref_ctx),
+        1,
+        "a pure rescued mate is no IRR"
+    );
+    // Review of 1a1e125: the satellite a pure `CCAT` stretch where the mate aligns, the mate pure
+    // with one inserted base 15 bp from its end (`135M1I15M`, one edit). Its phase-window purity
+    // charges the indel ~15 bp, so purity against the alignment's one edit dropped it.
+    let off = usize::try_from(reads[0].pos0 - i64::try_from(start).map_err(|e| e.to_string())?)
+        .map_err(|e| e.to_string())?;
+    let mut window = win[2].as_bytes().to_vec();
+    window[off..off + 152].copy_from_slice(&b"CCAT".repeat(38));
+    let ref_pure =
+        LocusRefContext::from_window(&locus, start, &window).map_err(|e| e.to_string())?;
+    reads[0].seq = [&window[off..off + 135], b"G", &window[off + 135..off + 150]].concat();
+    reads[0].qual = vec![37; 151];
+    reads[0].cigar_ops = vec![135 << 4, (1 << 4) | 1, 15 << 4];
+    reads[0].end0 = reads[0].pos0 + 150;
+    assert_eq!(
+        classify(&reads, &ref_pure),
+        1,
+        "a pure mate with one indel is no IRR"
+    );
     Ok(())
 }
