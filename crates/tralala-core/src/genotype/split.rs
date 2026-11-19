@@ -166,10 +166,9 @@ pub(crate) fn merge_tract_calls(
             .iter()
             .filter_map(|t| t.alleles.iter().map(|a| a.ci_lo).min())
             .sum();
-        let hi: u32 = tracts
-            .iter()
+        let hi = (tracts.iter())
             .filter_map(|t| t.alleles.iter().map(|a| a.ci_hi).max())
-            .sum();
+            .fold(0, u32::saturating_add);
         for a in &mut alleles {
             (a.ci_lo, a.ci_hi) = (lo.min(a.repcn), hi.max(a.repcn));
         }
@@ -254,7 +253,7 @@ fn add_tract_allele(
 ) {
     acc.repcn += t.repcn;
     acc.ci_lo += t.ci_lo;
-    acc.ci_hi += t.ci_hi;
+    acc.ci_hi = acc.ci_hi.saturating_add(t.ci_hi);
     acc.allele_bp += t.allele_bp;
     // An unknown tract split (empty) leaves the whole split unknown, not a partial sum.
     if t.motif_counts.is_empty() {
