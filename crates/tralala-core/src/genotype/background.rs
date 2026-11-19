@@ -8,6 +8,7 @@ use crate::genotype::fragment_anchor::best_irr_motif_purity_with_kmers;
 use crate::genotype::params::ShortModelParams;
 use crate::genotype::types::{LocusRefContext, RawReadRecord};
 use crate::genotype::unit_kmers::UnitKmers;
+use crate::num::usize_to_f64;
 
 /// Most common contig id among mapped reads overlapping the locus (ties: smallest id), if any.
 /// A majority, not the first read: a rescued mate on another contig at these coordinates may lead.
@@ -110,6 +111,64 @@ pub(crate) fn is_placed_elsewhere(
         && indel <= p.elsewhere_max_indel_bp
         && !best_irr_motif_purity_with_kmers(&r.seq, locus, unit_kmers, p.purity_phase_window_bp)
             .is_some_and(|(_, pur)| pur >= p.anchored_irr_min_purity)
+}
+
+/// [`IrrRobustParams::flank_mate_err_ratio`](super::irr_robust::IrrRobustParams): an in-repeat
+/// mate aligned (`elsewhere_min_mapq`) in the locus window clear of the tract, whose alignment
+/// there costs fewer edits (mismatches, indel and clipped bp) than its repeat impurity
+/// `(1 - pur) x length`, is that flank stretch's read.
+pub(crate) fn is_flank_placed(
+    r: &RawReadRecord,
+    (locus, ref_ctx): (&LocusSpec, &LocusRefContext),
+    (contig, pur): (Option<i32>, f64),
+    p: &ShortModelParams,
+) -> bool {
+    let ratio = p.irr_robust.flank_mate_err_ratio;
+    let (Ok(win), Ok(start), Ok(end)) = (
+        i64::try_from(ref_ctx.win_start0),
+        i64::try_from(locus.start0),
+        i64::try_from(locus.end),
+    ) else {
+        return false;
+    };
+    let placed =
+        !r.is_unmapped() && r.mapq >= p.elsewhere_min_mapq && contig.is_none_or(|c| c == r.ref_id);
+    let clear = r.end0 <= start || r.pos0 >= end;
+    if ratio <= 0.0 || !placed || !clear || r.pos0 < win {
+        return false;
+    }
+    let (edits, compared) = alignment_edits(r, &ref_ctx.ref_window, r.pos0 - win);
+    let len = r.seq.len();
+    let flank_err = usize_to_f64(edits + len.saturating_sub(compared));
+    flank_err < ratio * (1.0 - pur) * usize_to_f64(len)
+}
+
+/// `(mismatched aligned plus deleted bp, compared read bases)` of `r`'s alignment against
+/// `window` (the read starts at its offset `off`); bases past the window are not compared.
+fn alignment_edits(r: &RawReadRecord, window: &[u8], off: i64) -> (usize, usize) {
+    let (mut rp, mut qp, mut edits, mut seen) = (off, 0_usize, 0_usize, 0_usize);
+    for &op in &r.cigar_ops {
+        let n = (op >> 4) as usize;
+        match op & 0xF {
+            0 | 7 | 8 => {
+                for k in 0..n {
+                    let w = usize::try_from(rp).ok().and_then(|i| window.get(i + k));
+                    if let (Some(w), Some(b)) = (w, r.seq.get(qp + k)) {
+                        seen += 1;
+                        edits += usize::from(!w.eq_ignore_ascii_case(b));
+                    }
+                }
+                (rp, qp) = (rp + i64::try_from(n).unwrap_or(0), qp + n);
+            }
+            1 | 4 => qp += n,
+            2 | 3 => {
+                edits += n;
+                rp += i64::try_from(n).unwrap_or(0);
+            }
+            _ => {}
+        }
+    }
+    (edits, seen)
 }
 
 #[cfg(test)]

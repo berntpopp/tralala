@@ -627,3 +627,53 @@ fn t18_tract_end_is_unit_after_reference_flank() {
     let misplaced = [cag(10), right[..8].to_vec()].concat();
     assert!(edge_is_flank(&misplaced, b"CAG", right, false, tol));
 }
+
+/// Tract bp the anchors of a fixture's forward mate (`flag 99`) leave at the `bed` locus.
+fn fixture_tract(fixture: &str, bed: &str) -> Result<Option<usize>, String> {
+    let rows: Vec<Vec<&str>> = (fixture.lines())
+        .filter(|l| !l.starts_with('#'))
+        .map(|l| l.split('\t').collect())
+        .collect();
+    let win = rows.first().ok_or("window")?;
+    let read = rows
+        .iter()
+        .find(|r| r.get(1) == Some(&"99"))
+        .ok_or("read")?;
+    let locus = (crate::catalog::parse_trgt_catalog(bed).map_err(|e| e.to_string())?).remove(0);
+    let start: u64 = win[1].parse().map_err(|e| format!("{e}"))?;
+    let ref_ctx = crate::genotype::LocusRefContext::from_window(&locus, start, win[2].as_bytes())
+        .map_err(|e| e.to_string())?;
+    let r = crate::genotype::fragment::tests::fixture_read(read, b"q")?;
+    let p = crate::genotype::ShortModelParams::default();
+    let hit = crate::genotype::fragment_anchor::locate_read_anchors(&r, &locus, &ref_ctx, &p);
+    Ok(hit.left_end.zip(hit.right_start).map(|(le, rs)| rs - le))
+}
+
+/// `HG002` `chr2:215980865` `(AGGGC)4` (truth 20,20) between `AGGGG` and `AGGAC..` flanks: read
+/// `2:1150:21667:12712` matches the reference but ends 53 bp into the right flank, so the full
+/// right probe fits better 15 bp into the tract (a few mismatches) than at the junction (11 bp
+/// off the read end): one unit counted. Its tract is shorter than the reference's, so the
+/// realigner scores it and moves the junction back (`on`).
+#[test]
+fn a_full_probe_slid_into_a_lookalike_tract_is_realigned() -> Result<(), String> {
+    let fixture = include_str!("../../tests/fixtures/real/hg002_chr2_215980865_slid_read.tsv");
+    let bed = "chr2\t215980865\t215980885\tID=RW_neg_chr2_215980865;MOTIFS=AGGGC;STRUC=(AGGGC)n\n";
+    assert_eq!(fixture_tract(fixture, bed)?, Some(20));
+    Ok(())
+}
+
+/// `HG002` `chr7:148253055` `(GATA)5` (truth 24,40) after a `GATA`-like left flank: read
+/// `2:2440:10203:12305` holds 6 units but its anchors leave 9 bp. A read gated only for its
+/// contraction moves back to the reference count at most: past it (6) the slide does not say
+/// where its tract ends (moved, 17 of 18 reads sat at 6-7 and the 10-unit allele turned mosaic).
+#[test]
+fn a_contraction_gated_read_moves_no_further_than_the_reference() -> Result<(), String> {
+    let fixture = include_str!("../../tests/fixtures/real/hg002_chr7_148253055_six_unit_read.tsv");
+    let bed = "chr7\t148253055\t148253075\tID=RW_pos_chr7_148253055;MOTIFS=GATA;STRUC=(GATA)n\n";
+    assert_eq!(
+        fixture_tract(fixture, bed)?,
+        Some(9),
+        "left where its anchors put it"
+    );
+    Ok(())
+}
