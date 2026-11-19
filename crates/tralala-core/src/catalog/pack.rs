@@ -393,6 +393,37 @@ fn class_motifs(branches: &[ClassBranch], id: &str) -> Vec<Vec<u8>> {
         .collect()
 }
 
+/// `[bp before, units, bp after]` of the first class-`id` repeat segment holding a motif the
+/// default lacks, at the pack's minimum lengths.
+fn class_motif_geometry(branches: &[ClassBranch], id: &str) -> Option<[u32; 3]> {
+    let sig = class_motifs(branches, id);
+    let own = (branches.iter()).find(|b| b.id == id || b.merged_ids.iter().any(|m| m == id))?;
+    let min_bp = |s: &CompiledSegment| match s {
+        CompiledSegment::Repeat {
+            units,
+            length_prior,
+            ..
+        } => {
+            let unit = units
+                .first()
+                .map_or(0, |u| u32::try_from(u.seq.len()).unwrap_or(0));
+            length_prior.bounds().0.saturating_mul(unit)
+        }
+        CompiledSegment::Fixed { seq, .. } => u32::try_from(seq.len()).unwrap_or(0),
+        _ => 0,
+    };
+    let at = own.segments.iter().position(|s| {
+        matches!(s, CompiledSegment::Repeat { units, .. }
+            if units.iter().any(|u| sig.contains(&canonical_motif(&u.seq))))
+    })?;
+    let CompiledSegment::Repeat { length_prior, .. } = &own.segments[at] else {
+        return None;
+    };
+    let sum = |r: &[CompiledSegment]| r.iter().map(min_bp).fold(0, u32::saturating_add);
+    let (before, after) = own.segments.split_at(at);
+    Some([sum(before), length_prior.bounds().0, sum(&after[1..])])
+}
+
 fn clinical_spec(pack: &RawPack, branches: &[ClassBranch]) -> ClinicalSpec {
     let ranges = pack.ranges.as_ref();
     let counted = ranges.and_then(|r| r.counted_segments.as_deref());
@@ -407,6 +438,7 @@ fn clinical_spec(pack: &RawPack, branches: &[ClassBranch]) -> ClinicalSpec {
                 bands: c.bands.clone(),
                 min_units: class_min_units(&c.segments, counted),
                 motifs: class_motifs(branches, &c.id),
+                motif_geometry: class_motif_geometry(branches, &c.id),
             })
             .collect(),
         zygosity_rule: ranges.and_then(|r| r.zygosity_rule.clone()),

@@ -131,6 +131,7 @@ fn genotype_locus_internal(
         ploidy,
         sex: cfg.sex,
         max_long_reads: cfg.long_read_cap(profile.assay),
+        depth: class_motif::MotifDepth::of(&profile, ploidy),
         class_motif: cfg.short_model.class_motif,
     };
     if matches!(profile.assay, AssayMode::Amplicon | AssayMode::Cas9) {
