@@ -191,10 +191,11 @@ pub(crate) fn closed_segments(
 /// Whether a partial's tail runs through every variable-length counted repeat into a segment
 /// past them (`CCD_RUNX2` polyQ(23) | GAG | polyA read from the 3' flank): it shows the count.
 /// A counted fixed-length open segment must show all its units (`RCPS_EIF4A3` 2-unit suffix).
+/// `into_literal` ([`super::tail_anchor::reads_into_literal`]): the open repeat is closed too.
 pub(crate) fn partial_closes_count(
     locus: &LocusSpec,
     (branch_id, segs): (&str, &[u32]),
-    from_seg0: bool,
+    (from_seg0, into_literal): (bool, bool),
     min_run: u32,
 ) -> bool {
     let Some(cb) = locus.branches.iter().find(|b| b.id == branch_id) else {
@@ -214,10 +215,16 @@ pub(crate) fn partial_closes_count(
         _ => None,
     };
     let counted = |j: usize| cb.counted_mask.get(j).copied().unwrap_or(false);
-    let (done, open) = closed_segments(segs, from_seg0, min_run);
+    let (done, open) = match closed_segments(segs, from_seg0, min_run) {
+        (_, Some(j)) if into_literal && from_seg0 => (0..j + 1, None),
+        (_, Some(j)) if into_literal => (j..segs.len(), None),
+        x => x,
+    };
     segs.len() == cb.segments.len()
-        && open
-            .is_some_and(|j| !variable(j) && (!counted(j) || segs.get(j).copied() == fixed_len(j)))
+        && (into_literal
+            || open.is_some_and(|j| {
+                !variable(j) && (!counted(j) || segs.get(j).copied() == fixed_len(j))
+            }))
         && done.clone().any(variable)
         && (0..segs.len()).all(|i| !variable(i) || done.contains(&i))
 }

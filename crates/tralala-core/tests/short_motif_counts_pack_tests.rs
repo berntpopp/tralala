@@ -85,19 +85,25 @@ fn tile(
 /// `(REPCN, MC)` per allele, sorted, of a diploid sample of `haps` on `locus` (reference tract
 /// `haps[0]`).
 fn call(locus: LocusSpec, haps: &[Vec<u8>; 2], seed: u64) -> Vec<(u32, Vec<u32>)> {
-    let alleles = call_on(locus, &haps[0], &[(&haps[0], 37), (&haps[1], 37)], seed);
+    let alleles = call_on(
+        locus,
+        &haps[0],
+        &[(&haps[0], 37), (&haps[1], 37)],
+        (seed, 1),
+    );
     let mut got: Vec<(u32, Vec<u32>)> = alleles.into_iter().map(|a| (a.0, a.2)).collect();
     got.sort();
     got
 }
 
 /// `(REPCN, AL, MC)` per allele of a diploid sample whose reads tile each `(tract, base
-/// quality)` of `haps` once, on `locus` with reference tract `ref_body`.
+/// quality)` of `haps` once, keeping every `thin`-th pair, on `locus` with reference tract
+/// `ref_body`.
 fn call_on(
     mut locus: LocusSpec,
     ref_body: &[u8],
     haps: &[(&[u8], u8)],
-    seed: u64,
+    (seed, thin): (u64, usize),
 ) -> Vec<(u32, u32, Vec<u32>)> {
     let mut rng = RngStream::new(seed, "MCPACK_FLANK");
     let (left, right) = (random_seq(FLANK, &mut rng), random_seq(FLANK, &mut rng));
@@ -119,7 +125,7 @@ fn call_on(
         for r in &mut tiles {
             r.qual.fill(q);
         }
-        reads.extend(tiles);
+        reads.extend(tiles.chunks(2).step_by(thin).flatten().cloned());
     }
     // The tiles cover every base evenly: no `GC`-rich tract dropout to model.
     let mut cfg = GenotypeConfig::default();
@@ -411,6 +417,36 @@ fn xylt1_alleles_with_different_internal_runs_count_body_exactly() -> TestResult
     Ok(())
 }
 
+/// `DBQD2_XYLT1` normal alleles at ~30x (every 8th pair, ~15x per allele): too few tiles
+/// for spanning pairs to pin the body. 5'-anchored reads that run through the body into the
+/// 163 bp `tail` literal show the count (ws-16; sim 14/16 called 0/16, inconclusive).
+#[test]
+fn xylt1_normal_alleles_at_30x_are_exact() -> TestResult {
+    let locus = pack("DBQD2_XYLT1")?;
+    for (a, b) in [(14, 16), (12, 15), (9, 17)] {
+        for seed in 1..=3 {
+            let haps = [xylt1(7, a), xylt1(7, b)];
+            let got: Vec<u32> = call_on(
+                locus.clone(),
+                &haps[0],
+                &[(&haps[0], 37), (&haps[1], 37)],
+                (seed, 8),
+            )
+            .into_iter()
+            .map(|t| t.0)
+            .collect();
+            let mut got = got;
+            got.sort_unstable();
+            assert_eq!(
+                got,
+                vec![u32::try_from(a)?, u32::try_from(b)?],
+                "{a}/{b} seed {seed}"
+            );
+        }
+    }
+    Ok(())
+}
+
 /// ponytail: KNOWN FAIL, left ignored (WS-3Y). The long allele with the LONGER internal run is
 /// undercounted, more so the larger the difference: (7,16)/(12,25) calls 23-24 and
 /// (7,16)/(17,25) 21-23, while the control (7,16)/(7,25) is 25 and (12,16)/(7,25) is exact.
@@ -455,7 +491,7 @@ fn rai1_pack_noisy_allele_keeps_length_and_motif_counts() -> TestResult {
         .collect::<Result<_, _>>()?;
     let haps: [(&[u8], u8); 3] = [(h1, 37), (h2, 15), (noisy, 37)];
     for seed in 1..=3 {
-        let got = call_on(locus.clone(), ref_body, &haps, seed);
+        let got = call_on(locus.clone(), ref_body, &haps, (seed, 1));
         let mut al_mc: Vec<(u32, Vec<u32>)> = got.iter().map(|a| (a.1, a.2.clone())).collect();
         al_mc.sort();
         assert_eq!(
