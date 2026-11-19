@@ -97,12 +97,10 @@ fn stray_irr_call() -> Result<LocusCall, Box<dyn Error>> {
     Ok(genotype_locus(&locus, &ref_ctx, &reads, &cfg, Some(&pool)))
 }
 
-/// Still fails: the locus takes the whole 2,000-pair pool and calls 20/19965 bp. A reference
-/// background for the pool does not exist for satellites (WS-5M2: hg38 `HSat3` windows hold
-/// ~no pure read-length windows yet yield 96k pure pairs at 2,700-11,000x collapsed depth), so
-/// the call is flagged `POOL_ONLY` instead (next test). Run with `--run-ignored all`.
+/// Two stray anchored `IRR`s cannot source a 2,000-pair pool: the locus takes only the pairs
+/// of the longest allele its anchored `IRR`s fit (`pool_only::pool_cap`, ws-8a), so the
+/// reference allele stays (was 20/19965 bp, flagged `POOL_ONLY`; WS-5M repro).
 #[test]
-#[ignore = "WS-5M repro: non-local pool pairs size a 20 kb false expansion (flagged POOL_ONLY, not fixed)"]
 fn satellite_pool_pairs_do_not_make_a_reference_locus_a_20kb_expansion() -> TestResult {
     let call = stray_irr_call()?;
     let bp: Vec<u32> = call.alleles.iter().map(|a| a.allele_bp).collect();
@@ -111,22 +109,5 @@ fn satellite_pool_pairs_do_not_make_a_reference_locus_a_20kb_expansion() -> Test
         "called {bp:?} bp, GQ {}",
         call.gq
     );
-    Ok(())
-}
-
-/// A supra-fragment allele sized by pooled pairs with far fewer anchored `IRR`s than such an
-/// allele places at the locus is no confident call: `POOL_ONLY` at capped `GQ`.
-#[test]
-fn pool_sized_allele_without_its_anchored_irrs_is_flagged_pool_only() -> TestResult {
-    let call = stray_irr_call()?;
-    let max_bp = call.alleles.iter().map(|a| a.allele_bp).max().unwrap_or(0);
-    // Precondition: the pool still sizes a 20 kb allele (else the ignored test above passes).
-    assert!(max_bp > 1_000, "no pool-sized allele: {max_bp} bp");
-    assert!(
-        call.str_flags.iter().any(|f| f == "POOL_ONLY"),
-        "{:?}",
-        call.str_flags
-    );
-    assert!(call.gq <= 10, "GQ {}", call.gq);
     Ok(())
 }
