@@ -354,3 +354,21 @@ fn motif_gated_default_class_is_normal_at_any_length() {
     );
     assert_eq!(p, b("pathogenic"));
 }
+
+/// Review ws-15 #6: a motif-gated minority of no shown class is the default: `MOSAIC_NORMAL`.
+#[test]
+fn motif_gated_mosaic_minority_takes_its_given_class() {
+    let mut patho = class("pathogenic", Some("pathogenic"), Vec::new());
+    patho.motifs = vec![b"AAATG".to_vec()];
+    patho.min_units = Some(27);
+    let spec = ClinicalSpec {
+        bands: Vec::new(),
+        classes: vec![patho],
+        zygosity_rule: Some("monoallelic".to_owned()),
+        risk_zygosity_rule: None,
+    };
+    assert_eq!(
+        super::mosaic_flag(&spec, "default", 300),
+        Some(("MOSAIC_NORMAL".to_owned(), false))
+    );
+}

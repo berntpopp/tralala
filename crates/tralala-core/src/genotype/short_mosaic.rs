@@ -334,7 +334,14 @@ pub(super) fn write_mosaic(
     let (Some(spec), Some(b)) = (&locus.clinical, branches.get(m.branch_idx)) else {
         return;
     };
-    let Some((flag, risky)) = crate::clinical::mosaic_flag(spec, &b.branch_id, m.repcn) else {
+    // Motif-gated: the default unless a called allele holds a motif class (ws-15).
+    let held = (call.alleles.iter()).find(|a| a.branch_id != "default");
+    let class = match held {
+        _ if !spec.motif_gated() => &b.branch_id,
+        Some(a) => &a.branch_id,
+        None => "default",
+    };
+    let Some((flag, risky)) = crate::clinical::mosaic_flag(spec, class, m.repcn) else {
         return;
     };
     call.str_flags.push(flag);

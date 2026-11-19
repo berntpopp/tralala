@@ -594,11 +594,15 @@ impl LocusJob<'_> {
             1
         };
         let mut alleles = alleles;
-        crate::genotype::class_motif::apply(self, &mut alleles, &read_counts);
-        let (str_band, str_zyg, unresolved) = self.locus.clinical.as_ref().map_or_else(
+        let unplaced = crate::genotype::class_motif::apply(self, &mut alleles, &read_counts);
+        let (str_band, mut str_zyg, mut unresolved) = self.locus.clinical.as_ref().map_or_else(
             || (Vec::new(), None, false),
             |c| crate::clinical::locus_fields(c, &alleles, self.ploidy),
         );
+        // A class motif the reads show but no allele holds: never a silent `unaffected` (ws-15).
+        if unplaced && str_zyg.is_some() {
+            (str_zyg, unresolved) = (Some("inconclusive"), true);
+        }
         let str_flags = if unresolved {
             vec!["CLASS_UNRESOLVED".to_owned()]
         } else {
