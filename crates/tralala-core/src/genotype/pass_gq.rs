@@ -22,6 +22,10 @@ pub struct PassGqParams {
     /// A het one unit apart whose minor allele has at most this many enclosing fragments
     /// reports `GQ` at most the floor, flagged `THIN_PM1` (`3`; `0` turns it off, ws-9d).
     pub thin_pm1_max_minor_fragments: u32,
+    /// A long-read call whose clinical bands are certain skips `LowGQ` and `WideCI` (`false`,
+    /// ws-12c): see [`Self::band_confident`]. `GQ` is an exact-length probability; past read
+    /// length the band, not the unit, is what a report needs (sim ONT C9 7/400: `GQ` 1).
+    pub long_band_pass: bool,
 }
 
 impl PassGqParams {
@@ -30,6 +34,7 @@ impl PassGqParams {
         low_gq_below_short: 15,
         low_gq_below_long: 10,
         thin_pm1_max_minor_fragments: 3,
+        long_band_pass: false,
     };
 
     /// The `LowGQ` floor for a call of this read technology (`Auto` counts as short).
@@ -40,6 +45,19 @@ impl PassGqParams {
         } else {
             self.low_gq_below_short
         }
+    }
+
+    /// `long_band_pass` and a long-read call with an allele past `normal`, every allele's 95% CI
+    /// inside one clinical band (no `uncertain` or missing `STR_BAND`) and no low-support allele.
+    #[must_use]
+    pub fn band_confident(&self, call: &LocusCall) -> bool {
+        let certain = |b: &Option<String>| b.as_deref().is_some_and(|l| l != "uncertain");
+        self.long_band_pass
+            && call.read_tech.is_long_read()
+            && !call.low_support
+            && !call.str_band.is_empty()
+            && call.str_band.iter().all(certain)
+            && call.str_band.iter().any(|b| b.as_deref() != Some("normal"))
     }
 
     /// Caps `call`'s `GQ` at its floor and flags it [`THIN_PM1_FLAG`] when it is a het one
