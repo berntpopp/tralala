@@ -509,7 +509,7 @@ fn calibrated_gq_at_the_short_floor_is_not_low_gq() -> TestResult {
     let mut buf = Vec::new();
     write_vcf(&mut buf, "S1", &[("chr1".to_owned(), 250_000_000)], &[call])?;
     let vcf = String::from_utf8(buf)?;
-    assert!(vcf.contains("##FILTER=<ID=LowGQ,Description=\"GQ below the read type's floor (##tralala_low_gq_below)\">"));
+    assert!(vcf.contains("##FILTER=<ID=LowGQ,Description=\"GQ below the read type's floor (##tralala_low_gq_below; not on band-certain long-read calls, pass_gq.long_band_pass)\">"));
     assert_eq!(non_header_lines(&vcf)[0].split('\t').nth(6), Some("PASS"));
     Ok(())
 }
@@ -647,6 +647,13 @@ fn long_band_pass_skips_lowgq_and_wideci_when_bands_are_certain() -> TestResult 
         filter(true, ["normal", "pathogenic"], true)?,
         "LowGQ;LowSupport;WideCI"
     );
+    Ok(())
+}
+
+/// ws-12c/13: a somatic allele or an `inconclusive` status (an unresolved class's worst band)
+/// never band-passes.
+#[test]
+fn band_pass_skips_somatic_and_inconclusive_calls() {
     let mut call = make_base_tr_call("C9", 3_074_877);
     (call.gq, call.read_tech) = (1, TechMode::Ont);
     call.str_band = vec![Some("normal".to_owned()), Some("pathogenic".to_owned())];
@@ -661,5 +668,12 @@ fn long_band_pass_skips_lowgq_and_wideci_when_bands_are_certain() -> TestResult 
         !pg.band_confident(&call),
         "a somatic allele never band-passes"
     );
-    Ok(())
+    if let Some(a) = call.alleles.last_mut() {
+        a.somatic_sd = None;
+    }
+    call.str_zyg = Some("inconclusive".to_owned());
+    assert!(
+        !pg.band_confident(&call),
+        "an inconclusive call never band-passes"
+    );
 }
