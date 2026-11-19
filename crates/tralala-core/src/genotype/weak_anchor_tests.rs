@@ -209,7 +209,7 @@ fn calibrated_branch_rates(
         anchor_mapq: 60,
         canonical_motif: cm.clone(),
         unique_anchor: true,
-        irr_seq: Vec::new(),
+        irr_seq: seq.to_vec(),
     };
     lens.iter()
         .map(|&l| {
@@ -580,4 +580,25 @@ fn a_mixed_unit_mate_has_no_single_in_phase_length() {
     for p in m.windows(2) {
         assert!(p[1] < 1.2 * p[0] && p[0] < 1.2 * p[1], "{m:?}");
     }
+}
+
+/// A unit-k-mer in-repeat mate carries the locus's first motif as its label whatever its units
+/// (`best_irr_motif_purity_with_kmers`). On `RCPS_EIF4A3` that is the pathogenic `C` unit, so the
+/// reference `B`/`A` branch scored every reference-like mate at the motif-mismatch floor and only
+/// a `C` expansion explained them (capture exome: 134 of 206 called carriers). A branch whose
+/// units cover the mate's bases places it.
+#[test]
+fn a_kmer_labelled_mate_of_the_branch_units_is_placed() {
+    let (b, w) = (&b"CCTCGCTGCCGCTGCCGA"[..], random_window());
+    let rep = [b, EIF_A, b, &EIF_A.repeat(4)].concat();
+    let window = [&w[..200], &rep, &w[260..]].concat();
+    let cat = "chr17\t200\t336\tID=E;MOTIFS=CCTCGCTGCGCCGCTGCCGA,CCTCGCTGCCGCTGCCGA,\
+CCTCGCTGTGCCGCTGCCGA;STRUC=(CCTCGCTGCCGCTGCCGA)n(CCTCGCTGTGCCGCTGCCGA)n\n";
+    let seq = [&rep[..], &EIF_A.repeat(2)].concat()[..151].to_vec();
+    let r = branch_rates(cat, &window, &seq, (true, Some(true), 1.0), &[176, 196]);
+    assert_eq!(r.len(), 2, "{r:?}");
+    assert!(
+        r.iter().all(|&x| x > 1e-6),
+        "B/A mate on the B/A branch: {r:?}"
+    );
 }
