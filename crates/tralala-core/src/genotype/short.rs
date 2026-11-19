@@ -11,7 +11,6 @@ use crate::genotype::fragment::{
     scale_ultra_deep_cn_inputs,
 };
 use crate::genotype::gc_dropout::{IrrDropout, irr_dropout};
-use crate::genotype::motif_tally;
 use crate::genotype::params::ShortModelParams;
 use crate::genotype::posterior::{Posterior as PosteriorSummary, solve_tuples};
 use crate::genotype::segment_states::{enclosing_factor, write_state_allele};
@@ -28,6 +27,7 @@ use crate::genotype::short_rates::{
 use crate::genotype::tail_anchor::partial_state_factor;
 use crate::genotype::types::{AssayMode, CalledAllele, LocusCall, LocusJob, sort_coupled_alleles};
 use crate::genotype::uncounted_states::run_factors;
+use crate::genotype::{mc_split, motif_tally};
 use crate::num::{f64_to_u32_clamped, ln_neg_binomial_pmf, u32_to_f64, usize_to_f64};
 use crate::repeat_mut::evaluate_short_locus_mut;
 
@@ -576,6 +576,7 @@ fn map_alleles(
     }
     let p = &cn_prof.short_model;
     motif_tally::apply_partial_tallies(&mut alleles, &keys, locus, frags, p);
+    mc_split::split_equal_length_mc(&mut alleles, locus, frags, &p.mc_split, scratch);
     alleles
 }
 
