@@ -6,6 +6,8 @@
 //! pathogenic branch (its one-unit-length geometry fits partials better than the default's
 //! mixed `TAAAA`/`TAA` one), and left FAME3/FAME8 carriers on the default branch.
 
+use std::collections::BTreeSet;
+
 use serde::{Deserialize, Serialize};
 
 use crate::clinical::ClinicalSpec;
@@ -49,6 +51,9 @@ impl Default for ClassMotifParams {
     }
 }
 
+/// A read's `(qname, seq)`.
+type NamedSeq<'a> = (&'a [u8], &'a [u8]);
+
 /// Whether `seq` holds `n` consecutive units of `motif` in any phase, on either strand.
 fn has_run(seq: &[u8], motif: &[u8], n: usize) -> bool {
     let k = motif.len();
@@ -70,77 +75,104 @@ fn class_in<'a>(spec: &'a ClinicalSpec, seq: &[u8], n: usize) -> Option<&'a str>
         .map(|c| c.id.as_str())
 }
 
-/// Whether `r` (or, for an in-repeat read, its mate) is placed in the locus window; unplaced
-/// pairs (FASTQ baiting) count too. Sink-tract pairs placed elsewhere do not.
+/// Whether `r` is locus evidence: placed in the window (uniquely, or with its mate there), or
+/// an in-repeat read whose mate is there; unplaced pairs (FASTQ baiting) count too. Sink-tract
+/// pairs placed elsewhere and `MAPQ` 0 reads of another `AAATG` locus do not.
 fn at_locus(r: &RawReadRecord, (lo, hi): (i64, i64)) -> bool {
     let inside = |p: i64| p >= lo && p < hi;
-    (r.pos0 < 0 && r.next_pos0 < 0)
-        || (r.pos0 >= 0 && r.end0 > lo && r.pos0 < hi)
-        || inside(r.next_pos0)
+    let placed_here = r.pos0 >= 0 && r.end0 > lo && r.pos0 < hi;
+    (r.pos0 < 0 && r.next_pos0 < 0) || (placed_here && r.mapq > 0) || inside(r.next_pos0)
 }
 
-/// [`assign_motif_classes`] on `job`'s locus reads and in-repeat read counts.
-pub(crate) fn apply(job: &LocusJob<'_>, alleles: &mut [CalledAllele], counts: &EvidenceCounts) {
+/// `(qname, seq)` of the non-duplicate locus-evidence reads in window `win`.
+fn locus_reads(reads: &[RawReadRecord], win: (i64, i64)) -> Vec<NamedSeq<'_>> {
+    (reads.iter())
+        .filter(|r| !r.is_duplicate() && at_locus(r, win))
+        .map(|r| (r.qname.as_slice(), r.seq.as_slice()))
+        .collect()
+}
+
+/// [`assign_motif_classes`] on `job`'s locus reads and in-repeat read counts: whether a shown
+/// class found no allele to hold it.
+pub(crate) fn apply(
+    job: &LocusJob<'_>,
+    alleles: &mut [CalledAllele],
+    counts: &EvidenceCounts,
+) -> bool {
     let Some(spec) = job.locus.clinical.as_ref().filter(|c| c.motif_gated()) else {
-        return;
+        return false;
     };
-    let win = [job.ref_ctx.win_start0, job.ref_ctx.win_end0]
+    let [lo, hi] = [job.ref_ctx.win_start0, job.ref_ctx.win_end0]
         .map(|x| i64::try_from(x).unwrap_or(i64::MAX));
-    let reads: Vec<&[u8]> = (job.reads.iter())
-        .filter(|r| at_locus(r, (win[0], win[1])))
-        .map(|r| r.seq.as_slice())
-        .collect();
+    let reads = locus_reads(job.reads, (lo, hi));
     let in_repeat = counts.flanking_partial + counts.anchored_irr + counts.censored_long;
-    assign_motif_classes(alleles, spec, (&reads, in_repeat), &job.class_motif);
+    assign_motif_classes(alleles, spec, (&reads, in_repeat), &job.class_motif)
 }
 
-/// Re-assigns the class of each allele of a motif-gated locus from motif evidence: an allele
-/// with sequence takes the class its own sequence shows (else default); a sequence-less one
-/// keeps a class `min_reads` of `reads` show, else becomes default (resolved once
-/// `in_repeat` reads saw none). A shown class no allele holds goes to the longest
-/// sequence-less allele.
+/// The class at least `min_reads` molecules (distinct `qname`s) of `reads` show, and whether any
+/// read shows a class motif at all.
+fn shown_class<'a>(
+    spec: &'a ClinicalSpec,
+    reads: &[NamedSeq<'_>],
+    p: &ClassMotifParams,
+) -> (Option<&'a str>, bool) {
+    let hits: BTreeSet<(&str, &[u8])> = (reads.iter())
+        .filter_map(|&(q, s)| class_in(spec, s, p.min_units).map(|c| (c, q)))
+        .collect();
+    let shown = (spec.classes.iter())
+        .map(|c| c.id.as_str())
+        .find(|&c| hits.iter().filter(|h| h.0 == c).count() >= p.min_reads);
+    (shown, !hits.is_empty())
+}
+
+/// Re-assigns the class of each allele of a motif-gated locus from motif evidence (`reads` as
+/// `(qname, seq)`): a class needs `min_reads` molecules showing its motif. An allele sequence
+/// showing the shown class takes it; one without a class motif is the default, resolved; one
+/// showing an unshown class (a one-read medoid, a branch-guided consensus) is the default,
+/// unresolved. A sequence-less allele keeps a shown class, else is the default, resolved only
+/// when `in_repeat` reads showed no class motif at all. A shown class no allele holds goes to
+/// the longest sequence-less allele; returns `true` when there is none (shown but unplaced).
 pub(crate) fn assign_motif_classes(
     alleles: &mut [CalledAllele],
     spec: &ClinicalSpec,
-    (reads, in_repeat): (&[&[u8]], u32),
+    (reads, in_repeat): (&[NamedSeq<'_>], u32),
     p: &ClassMotifParams,
-) {
+) -> bool {
     if !spec.motif_gated() {
-        return;
+        return false;
     }
-    let hits: Vec<&str> = (reads.iter())
-        .filter_map(|r| class_in(spec, r, p.min_units))
-        .collect();
-    let shown =
-        (spec.classes.iter()).find(|c| hits.iter().filter(|&&h| h == c.id).count() >= p.min_reads);
-    let absent = hits.is_empty() && in_repeat >= p.absent_min_reads;
+    let (shown, any_hit) = shown_class(spec, reads, p);
+    let absent = !any_hit && in_repeat >= p.absent_min_reads;
     for a in alleles.iter_mut() {
-        if let Some(seq) = &a.alt_seq {
-            a.branch_id = class_in(spec, seq, p.min_units)
-                .unwrap_or("default")
-                .to_owned();
-            a.class_resolved = true;
-        } else if shown.is_some_and(|c| c.id == a.branch_id) {
-            a.class_resolved = true;
-        } else {
-            "default".clone_into(&mut a.branch_id);
-            a.class_resolved |= absent;
-        }
+        let own = a.alt_seq.as_ref().map(|s| class_in(spec, s, p.min_units));
+        let (class, resolved) = match own {
+            Some(None) => (None, true),
+            Some(Some(c)) => (shown.filter(|&s| s == c), shown == Some(c)),
+            None => (
+                shown.filter(|&s| s == a.branch_id),
+                shown == Some(a.branch_id.as_str()) || absent,
+            ),
+        };
+        class.unwrap_or("default").clone_into(&mut a.branch_id);
+        a.class_resolved = resolved;
     }
-    let Some(c) = shown.filter(|c| alleles.iter().all(|a| a.branch_id != c.id)) else {
-        return;
+    let Some(c) = shown.filter(|&c| alleles.iter().all(|a| a.branch_id != c)) else {
+        return false;
     };
-    if let Some(a) = (alleles.iter_mut().filter(|a| a.alt_seq.is_none())).max_by_key(|a| a.repcn) {
-        a.branch_id.clone_from(&c.id);
-        a.class_resolved = true;
-    }
+    let free = alleles.iter_mut().filter(|a| a.alt_seq.is_none());
+    let Some(a) = free.max_by_key(|a| a.repcn) else {
+        return true;
+    };
+    c.clone_into(&mut a.branch_id);
+    a.class_resolved = true;
+    false
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{ClassMotifParams, assign_motif_classes, has_run};
+    use super::{ClassMotifParams, assign_motif_classes, has_run, locus_reads};
     use crate::clinical::{ClassClinical, ClinicalSpec, locus_fields};
-    use crate::genotype::types::CalledAllele;
+    use crate::genotype::types::{CalledAllele, RawReadRecord};
 
     fn fame() -> ClinicalSpec {
         ClinicalSpec {
@@ -174,10 +206,18 @@ mod tests {
         }
     }
 
-    fn zyg(alleles: &mut [CalledAllele], reads: &[&[u8]], in_repeat: u32) -> Option<&'static str> {
+    type Called = (Option<&'static str>, Vec<Option<String>>, bool);
+
+    /// `(STR_ZYG, STR_BAND, shown but unplaced)` after the gate over `(qname, seq)` reads.
+    fn call(alleles: &mut [CalledAllele], reads: &[(&[u8], &[u8])], in_repeat: u32) -> Called {
         let p = ClassMotifParams::DEFAULT;
-        assign_motif_classes(alleles, &fame(), (reads, in_repeat), &p);
-        locus_fields(&fame(), alleles, 2).1
+        let unplaced = assign_motif_classes(alleles, &fame(), (reads, in_repeat), &p);
+        let (bands, zyg, _) = locus_fields(&fame(), alleles, 2);
+        (zyg, bands, unplaced)
+    }
+
+    fn motif_read() -> Vec<u8> {
+        [b"TTTAT".repeat(10), b"TTCAT".repeat(6)].concat()
     }
 
     #[test]
@@ -197,15 +237,31 @@ mod tests {
             allele(300, "pathogenic", None, false),
         ];
         let plain = b"TAAAA".repeat(30);
-        assert_eq!(zyg(&mut al, &[&plain, &plain], 40), Some("unaffected"));
+        let reads: [(&[u8], &[u8]); 2] = [(b"a", &plain), (b"b", &plain)];
+        assert_eq!(call(&mut al, &reads, 40).0, Some("unaffected"));
         assert_eq!(al[1].branch_id, "default");
-        // Few in-repeat reads: still default, but unresolved, so never `affected`.
+        // Few in-repeat reads: default but unresolved: `uncertain`, never `pathogenic`.
         let mut al = [
             allele(21, "default", None, false),
-            allele(300, "pathogenic", None, false),
+            allele(300, "pathogenic", None, true),
         ];
-        assert_ne!(zyg(&mut al, &[], 2), Some("affected"));
-        assert_eq!(al[1].branch_id, "default");
+        let (zyg, bands, _) = call(&mut al, &[], 2);
+        assert_eq!(zyg, Some("inconclusive"));
+        assert_eq!(bands[1].as_deref(), Some("uncertain"));
+        assert!(!al[1].class_resolved && al[1].branch_id == "default");
+    }
+
+    /// Review 1: the length posterior's `resolved` does not survive one motif read.
+    #[test]
+    fn posterior_resolution_is_dropped_without_enough_reads() {
+        let m = motif_read();
+        let mut al = [
+            allele(13, "default", None, true),
+            allele(400, "default", None, true),
+        ];
+        let (zyg, _, _) = call(&mut al, &[(b"a", &m)], 2);
+        assert_eq!(zyg, Some("inconclusive"));
+        assert!(!al[1].class_resolved);
     }
 
     #[test]
@@ -215,14 +271,83 @@ mod tests {
             allele(13, "default", normal, true),
             allele(400, "default", None, false),
         ];
-        let motif = [b"TTTAT".repeat(10), b"TTCAT".repeat(6)].concat();
-        assert_eq!(zyg(&mut al, &[&motif, &motif], 40), Some("affected"));
+        let m = motif_read();
+        assert_eq!(
+            call(&mut al, &[(b"a", &m), (b"b", &m)], 40).0,
+            Some("affected")
+        );
         assert_eq!(al[1].branch_id, "pathogenic");
-        // One read is not enough.
+    }
+
+    /// Review 2: two records of one molecule (mates) are one read.
+    #[test]
+    fn mates_count_once() {
+        let m = motif_read();
         let mut al = [
             allele(13, "default", None, true),
             allele(400, "default", None, false),
         ];
-        assert_ne!(zyg(&mut al, &[&motif], 40), Some("affected"));
+        assert_ne!(
+            call(&mut al, &[(b"a", &m), (b"a", &m)], 40).0,
+            Some("affected")
+        );
+    }
+
+    /// Review 2 and 4: duplicates and MAPQ-0 reads without a mate at the locus are no evidence.
+    #[test]
+    fn locus_reads_drop_duplicates_and_unanchored_mapq0() {
+        let rec = |q: &[u8], flag: u16, mapq: u8, mate: i64| RawReadRecord {
+            qname: q.to_vec(),
+            seq: motif_read(),
+            pos0: 1_100,
+            end0: 1_250,
+            mapq,
+            flag,
+            next_pos0: mate,
+            ..RawReadRecord::default()
+        };
+        let reads = [
+            rec(b"a", 0, 60, 1_400),
+            rec(b"b", 0x400, 60, 1_400),
+            rec(b"c", 0, 0, 900_000),
+            rec(b"d", 0, 0, 1_400),
+        ];
+        let kept: Vec<&[u8]> = locus_reads(&reads, (1_000, 3_000))
+            .iter()
+            .map(|r| r.0)
+            .collect();
+        assert_eq!(kept, [b"a".as_slice(), b"d"]);
+    }
+
+    /// Review 3: an allele sequence showing the motif that too few reads show (a single-read
+    /// medoid, a branch-guided consensus filling unread units) is no class call.
+    #[test]
+    fn sequence_motif_needs_read_support() {
+        let mut al = [
+            allele(13, "default", Some(b"TTTAT".repeat(13)), true),
+            allele(60, "pathogenic", Some(motif_read()), true),
+        ];
+        let (zyg, _, _) = call(&mut al, &[], 40);
+        assert_ne!(zyg, Some("affected"));
+        assert_ne!(zyg, Some("unaffected"));
+        assert!(al[1].branch_id == "default" && !al[1].class_resolved);
+        let m = motif_read();
+        let mut al = [allele(60, "default", Some(motif_read()), true)];
+        assert_eq!(
+            call(&mut al, &[(b"a", &m), (b"b", &m)], 40).0,
+            Some("affected")
+        );
+    }
+
+    /// Review 5: a motif no allele can hold (all sequence-resolved without it) is reported.
+    #[test]
+    fn shown_but_unplaced_is_flagged() {
+        let normal = || Some(b"TTTAT".repeat(13));
+        let mut al = [
+            allele(13, "default", normal(), true),
+            allele(13, "default", normal(), true),
+        ];
+        let m = motif_read();
+        assert!(call(&mut al, &[(b"a", &m), (b"b", &m)], 40).2);
     }
 }
