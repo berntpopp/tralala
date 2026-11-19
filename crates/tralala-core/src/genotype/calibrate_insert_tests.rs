@@ -77,3 +77,33 @@ fn pure_pairs_count_mates_reaching_unanchored_into_the_flanks() {
     }
     assert!(prof.pure_pair_positions(300) > 1.2 * prof.expected_excess_span(300));
 }
+
+/// A `GC` 0.93 tract (hg38 `TOF_TBX1`) keeps 0.714 of the pure pairs of an allele past
+/// 1.5 mean inserts; an allele no longer than an insert keeps all, and off is exact (ws-11a).
+#[test]
+fn pure_pairs_of_a_gc_rich_tract_keep_their_fragment_gc_share() {
+    let Ok(mut loci) = parse_trgt_catalog("chr1\t2000\t2030\tID=T;MOTIFS=GCC;STRUC=(GCN)n\n")
+    else {
+        return;
+    };
+    let locus = loci.remove(0);
+    let Ok(ref_ctx) = LocusRefContext::from_window(&locus, 0, &[b'A'; 5_000]) else {
+        return;
+    };
+    let mut prof = SampleProfile::calibrate(&[], &locus, &ref_ctx, 2, &GenotypeConfig::default());
+    let pad = u32::try_from(prof.short_model.min_rescue_anchor_bp - 1).unwrap_or(0);
+    prof.tract_gc = Some(0.93);
+    prof.short_model.gc_dropout.tract_efficiency_enabled = true;
+    let kept = |len: u32| prof.pure_pair_positions(len) / prof.expected_excess_span(len + 2 * pad);
+    assert!((kept(1_500) - 0.714).abs() < 1e-9, "{}", kept(1_500));
+    assert!((kept(300) - 1.0).abs() < 1e-12, "{}", kept(300));
+    let mut off = prof.clone();
+    off.short_model.gc_dropout.tract_efficiency_enabled = false;
+    for len in [300_u32, 1_500] {
+        let plain = off.expected_excess_span(len + 2 * pad);
+        assert!(
+            off.pure_pair_positions(len).to_bits() == plain.to_bits(),
+            "{len}"
+        );
+    }
+}

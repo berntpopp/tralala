@@ -126,6 +126,12 @@ fn gc_fraction(seq: &[u8]) -> Option<f64> {
     (valid > 0).then(|| u32_to_f64(gc) / u32_to_f64(valid))
 }
 
+/// Reference tract `GC`: the tract, not `motifs[0]`, is what an expansion's fragments read
+/// (`GCN` lists `GCA` first); `None` without bases.
+pub(super) fn tract_gc_of(ref_ctx: &LocusRefContext) -> Option<f64> {
+    gc_fraction((ref_ctx.ref_bases).get(usize::from(ref_ctx.has_pad_base)..)?)
+}
+
 fn gc_decile_bin(gc: f64) -> usize {
     #[expect(
         clippy::cast_possible_truncation,
@@ -236,6 +242,27 @@ mod tests {
             !gc_extrapolated(&bins(&[]), 5, (2, 1)),
             "no windows: nothing fitted"
         );
+    }
+
+    /// The reference tract sets the efficiency, not `motifs[0]`: TRGT `GCN` lists `GCA`
+    /// (`GC` 0.67) first, but hg38 `TOF_TBX1`'s tract is `GC` 0.93 (sim keeps ~0.7 of its
+    /// in-tract fragments); a `CAG` tract keeps 1.
+    #[test]
+    fn tract_efficiency_reads_the_reference_tract() -> Result<(), Box<dyn std::error::Error>> {
+        let p = crate::genotype::gc_dropout::GcDropoutParams::default();
+        let eff = |motifs: &str, tract: &[u8]| -> Result<f64, Box<dyn std::error::Error>> {
+            let end = 2000 + tract.len();
+            let bed = format!("chr22\t2000\t{end}\tID=T;MOTIFS={motifs};STRUC=(GCN)n\n");
+            let locus = crate::catalog::parse_trgt_catalog(&bed)?.remove(0);
+            let window = [b"ACGT".repeat(500), tract.to_vec(), b"ACGT".repeat(500)].concat();
+            let ctx = crate::genotype::types::LocusRefContext::from_window(&locus, 0, &window)?;
+            let gc = super::tract_gc_of(&ctx).ok_or("no tract")?;
+            Ok(p.tract_efficiency_at(gc))
+        };
+        let tbx1 = eff("GCN", b"GCCGCCGCGGCCGCCGCCGCCGCTGCCGCAGCTGCCGCGGCCGCC")?;
+        assert!((tbx1 - 0.714).abs() < 0.01, "TBX1 {tbx1}");
+        assert!((eff("CAG", &b"CAG".repeat(20))? - 1.0).abs() < 1e-12);
+        Ok(())
     }
 
     /// FASTQ-baited input (no aligned depth) or too few flank windows: no fit, so not unfitted.
