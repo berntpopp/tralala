@@ -602,9 +602,13 @@ fn low_gq_floor_follows_call_read_tech() -> TestResult {
 /// ws-12c: `pass_gq.long_band_pass` lets a long-read call whose clinical bands are certain
 /// (an allele past `normal`, every allele's CI inside one band, no low-support allele) skip
 /// `LowGQ` and `WideCI`: its exact length is uncertain, its band is not (sim ONT C9 7/400 at
-/// REPCI 397-404 was `GQ` 1). Off by default; an `uncertain` band or `LowSupport` still fails.
+/// REPCI 397-404 was `GQ` 1). On by default; an `uncertain` band or `LowSupport` still fails.
 #[test]
 fn long_band_pass_skips_lowgq_and_wideci_when_bands_are_certain() -> TestResult {
+    assert!(
+        PassGqParams::default().long_band_pass,
+        "on by default (user decision, ws-12c)"
+    );
     let contigs = [("chr1".to_owned(), 250_000_000)];
     let filter = |band_pass: bool,
                   bands: [&str; 2],
