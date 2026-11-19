@@ -1,21 +1,24 @@
 //! Flanking partials (`hit.seq_plus` tails anchored in one flank) and enclosing reads, both cut
 //! of chance-level read ends (WS-2K).
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::{ClassifiedFragments, ClassifyEnv, ClassifySink, EnclosingFrag, build_enclosing_frag};
 use crate::automaton::{DecompScratch, decompose_slice};
 use crate::catalog::LocusSpec;
+use crate::catalog::types::{ClassBranch, CompiledSegment};
 use crate::genotype::edge_chance::shift_far_llrs;
 use crate::genotype::fragment_anchor::ReadAnchorHit;
 use crate::genotype::motif_tally::counted_unit_chain;
 use crate::genotype::segment_states::{partial_closes_count, partial_crosses_literal};
 use crate::genotype::tail_anchor::{
-    anchor_tail_counts, fold_interrupted_open_run, literal_ambiguous,
+    anchor_tail_counts, fold_interrupted_open_run, literal_ambiguous, reads_into_literal,
 };
 use crate::genotype::types::RawReadRecord;
 use crate::genotype::weak_anchor::partial_far_llrs;
 use crate::num::usize_to_f64;
+use crate::seq::revcomp_bytes;
 
 /// Single-flank anchored read extending `min_units` into the repeat tract.
 #[derive(Debug, Clone)]
@@ -130,6 +133,22 @@ fn partial_cut(
     partial_from_tail(hit, cut, (left, k, mapq), env, scratch)
 }
 
+/// [`reads_into_literal`] of a `+`-strand tail, oriented into pack space.
+fn tail_into_literal(
+    cb: &ClassBranch,
+    (counts, tail): (&[u32], &[u8]),
+    from_seg0: bool,
+    env: &ClassifyEnv<'_>,
+) -> bool {
+    let pack = if env.locus.orientation_flip {
+        Cow::Owned(revcomp_bytes(tail))
+    } else {
+        Cow::Borrowed(tail)
+    };
+    let at = (from_seg0, env.p.segment_min_run, env.p.min_anchor_bp);
+    reads_into_literal(&cb.segments, (counts, &pack), at)
+}
+
 /// Whether the far flank explains a tail's `k` far bases (to a unit) by `min_llr`: cut
 /// chance-level bases then stay for its placement model, a short end piece stays an anchor.
 fn far_flank_explains(
@@ -188,7 +207,8 @@ fn partial_from_tail(
         !locus.orientation_flip && literal_ambiguous(&cb.segments, (&counts, tail_s), at)
     });
     let segs = (dec.branch_id.as_str(), counts.as_slice());
-    let closes_count = partial_closes_count(locus, segs, from_seg0, p.segment_min_run);
+    let into = cb.is_some_and(|cb| tail_into_literal(cb, (&counts, tail_s), from_seg0, env));
+    let closes_count = partial_closes_count(locus, segs, (from_seg0, into), p.segment_min_run);
     let crosses_literal = partial_crosses_literal(locus, segs, from_seg0, p.segment_min_run);
     if ambiguous {
         counts.clear();
@@ -244,9 +264,13 @@ fn weak_end_demotion(
 ) -> Option<Demoted> {
     let (n, min_llr) = (hit.seq_plus.len(), env.p.short_anchor_min_llr);
     let short = |bp: usize| bp < env.p.min_anchor_bp;
-    let fail_l = short(le) && !far_flank_explains(hit, (0, rs), (false, le, min_llr), env, scratch);
-    let fail_r =
-        short(n - rs) && !far_flank_explains(hit, (le, n), (true, n - rs, min_llr), env, scratch);
+    let k = env.p.sink_gate.no_reads.min_unique_anchor_bp.min(n);
+    let fail_l = short(le)
+        && (in_literal(&hit.seq_plus[..k], env)
+            || !far_flank_explains(hit, (0, rs), (false, le, min_llr), env, scratch));
+    let fail_r = short(n - rs)
+        && (in_literal(&hit.seq_plus[n - k..], env)
+            || !far_flank_explains(hit, (le, n), (true, n - rs, min_llr), env, scratch));
     match (fail_l, fail_r) {
         (false, false) => None,
         (true, true) => Some(Demoted(None)),
@@ -265,6 +289,22 @@ fn weak_end_demotion(
             scratch,
         ))),
     }
+}
+
+/// Whether a read end's `min_unique_anchor_bp` bases (`+` strand) lie in a literal of the locus:
+/// its short flank piece is then the literal's (`DBQD2_XYLT1`'s `tail` holds the 5' flank's last
+/// 7 bp `CGCTCGG`, so reads starting there made 0-unit enclosing alleles; ws-16).
+fn in_literal(end: &[u8], env: &ClassifyEnv<'_>) -> bool {
+    let k = end.len();
+    let q = if env.locus.orientation_flip {
+        revcomp_bytes(end)
+    } else {
+        end.to_vec()
+    };
+    k > 0
+        && (env.locus.branches.iter().flat_map(|b| &b.segments)).any(
+            |s| matches!(s, CompiledSegment::Fixed { seq, .. } if seq.windows(k).any(|w| w == q)),
+        )
 }
 
 /// An enclosing read ([`build_enclosing_frag`]), unless a read-end piece fails as anchor
@@ -561,5 +601,46 @@ mod tests {
         assert!(typo[0].min_units >= 30, "{typo:?}");
         assert!(typo[0].crosses_literal && !typo[0].closes_count, "{typo:?}");
         assert!(!typo[0].units.is_empty(), "{typo:?}");
+    }
+
+    /// One 150 bp read on `(GCC)n` + an 82 bp literal that holds the 5' flank's last 7 bases
+    /// 45 bp before its end (`DBQD2_XYLT1` `tail`, ws-16): the read starts at that copy, so
+    /// those 7 bases are the literal's, not a short 5' anchor of a 0-unit enclosing allele.
+    #[test]
+    fn a_short_flank_piece_inside_a_literal_is_no_anchor() {
+        use crate::automaton::DecompScratch;
+        use crate::catalog::parse_trgt_catalog;
+        use crate::genotype::calibrate::SampleProfile;
+        use crate::genotype::fragment::reconcile_and_classify_short;
+        use crate::genotype::types::{GenotypeConfig, LocusRefContext, RawReadRecord};
+        use crate::rng::RngStream;
+        let mut rng = RngStream::new(16, "WS16_LITERAL_ANCHOR");
+        let mut rnd = |n: usize| -> Vec<u8> {
+            (0..n)
+                .map(|_| b"ACGT"[usize::try_from(rng.below(4)).unwrap_or(0)])
+                .collect()
+        };
+        let (lf, rf) = (rnd(200), rnd(200));
+        let lit = [&rnd(30)[..], &lf[193..], &rnd(45)].concat();
+        let lit_s = String::from_utf8_lossy(&lit);
+        let bed = format!("chr1\t200\t312\tID=X;MOTIFS=GCC;STRUC=(GCC)n{lit_s}\n");
+        let locus = parse_trgt_catalog(&bed).expect("catalog").remove(0);
+        let window = [&lf[..], &b"GCC".repeat(10), &lit, &rf].concat();
+        let ref_ctx = LocusRefContext::from_window(&locus, 0, &window).expect("window");
+        let read = RawReadRecord {
+            qname: b"r".to_vec(),
+            seq: [&lit[30..], &rf[..98]].concat(),
+            qual: vec![37; 150],
+            pos0: 260,
+            end0: 410,
+            mapq: 60,
+            cigar_ops: vec![150 << 4],
+            ..RawReadRecord::default()
+        };
+        let cfg = GenotypeConfig::default();
+        let prof = SampleProfile::calibrate(&[], &locus, &ref_ctx, 2, &cfg);
+        let mut scratch = DecompScratch::default();
+        let f = reconcile_and_classify_short(&[read], &locus, &ref_ctx, &prof, &mut scratch);
+        assert!(f.enclosing.is_empty(), "{:?}", f.enclosing.len());
     }
 }
