@@ -116,7 +116,16 @@ impl ClinicalSpec {
             return (self.ci_band(class_id, n, ci), false);
         }
         let worst = (self.plausible_bands(n, ci)).max_by_key(|b| severity(b));
-        (worst, true)
+        // A motif-gated class is read off motifs, not length: unseen, it is `uncertain` (ws-15).
+        let gated = self.motif_gated() && worst.as_deref().is_some_and(|b| severity(b) > 0);
+        (
+            if gated {
+                Some("uncertain".to_owned())
+            } else {
+                worst
+            },
+            true,
+        )
     }
 
     /// Bands of the default class and of every class the allele can belong to (ws-13: not one
@@ -175,7 +184,10 @@ impl ClinicalSpec {
 /// and whether that band is premutation or worse (then `STR_ZYG` must not say `unaffected`).
 #[must_use]
 pub fn mosaic_flag(spec: &ClinicalSpec, class_id: &str, n: u32) -> Option<(String, bool)> {
-    let band = spec.allele_band(class_id, false, n, (n, n)).0?;
+    // A motif-gated minority takes the class it is given: no read shows one of its own (ws-15).
+    let band = spec
+        .allele_band(class_id, spec.motif_gated(), n, (n, n))
+        .0?;
     Some((
         format!("MOSAIC_{}", band.to_uppercase()),
         severity(&band) >= 2,
