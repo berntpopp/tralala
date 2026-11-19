@@ -598,3 +598,50 @@ fn low_gq_floor_follows_call_read_tech() -> TestResult {
     assert_eq!(filter(TechMode::HiFi)?, "PASS");
     Ok(())
 }
+
+/// ws-12c: `pass_gq.long_band_pass` lets a long-read call whose clinical bands are certain
+/// (an allele past `normal`, every allele's CI inside one band, no low-support allele) skip
+/// `LowGQ` and `WideCI`: its exact length is uncertain, its band is not (sim ONT C9 7/400 at
+/// REPCI 397-404 was `GQ` 1). Off by default; an `uncertain` band or `LowSupport` still fails.
+#[test]
+fn long_band_pass_skips_lowgq_and_wideci_when_bands_are_certain() -> TestResult {
+    let contigs = [("chr1".to_owned(), 250_000_000)];
+    let filter = |band_pass: bool,
+                  bands: [&str; 2],
+                  low: bool|
+     -> Result<String, Box<dyn std::error::Error>> {
+        let mut call = make_base_tr_call("C9", 3_074_877);
+        (call.gq, call.read_tech, call.low_support) = (1, TechMode::Ont, low);
+        if let Some(a) = call.alleles.last_mut() {
+            (a.ci_lo, a.ci_hi) = (a.repcn, a.repcn + 600);
+        }
+        call.str_band = bands.iter().map(|b| Some((*b).to_owned())).collect();
+        let pg = PassGqParams {
+            long_band_pass: band_pass,
+            ..PassGqParams::DEFAULT
+        };
+        let mut buf = Vec::new();
+        write_vcf_filtered(&mut buf, ("S1", &[]), &contigs, &[call], pg)?;
+        let s = String::from_utf8(buf)?;
+        Ok(non_header_lines(&s)[0]
+            .split('\t')
+            .nth(6)
+            .unwrap_or("")
+            .to_owned())
+    };
+    assert_eq!(
+        filter(false, ["normal", "pathogenic"], false)?,
+        "LowGQ;WideCI"
+    );
+    assert_eq!(filter(true, ["normal", "pathogenic"], false)?, "PASS");
+    assert_eq!(
+        filter(true, ["normal", "uncertain"], false)?,
+        "LowGQ;WideCI"
+    );
+    assert_eq!(filter(true, ["normal", "normal"], false)?, "LowGQ;WideCI");
+    assert_eq!(
+        filter(true, ["normal", "pathogenic"], true)?,
+        "LowGQ;LowSupport;WideCI"
+    );
+    Ok(())
+}
