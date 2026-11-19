@@ -18,6 +18,7 @@ noodles-fasta = "0.68"
 noodles-sam = "0.93"
 noodles-bam = "0.98"
 noodles-core = "0.21"
+md-5 = "0.11"
 rayon = "1.12"
 rustc-hash = "2.1"
 serde = { version = "1.0", features = ["derive"] }

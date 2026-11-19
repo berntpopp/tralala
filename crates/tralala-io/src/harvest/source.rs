@@ -34,6 +34,18 @@ pub(crate) trait IndexedAlignments {
             .map(map)
             .collect())
     }
+    /// [`Self::fetch_intervals_map`] for a `map` that reads only the contig, position, flags,
+    /// mapping quality, name, `CIGAR`, bases and `dx` tag of a record whose name `whole`
+    /// rejects (`CRAM` then leaves qualities, mate fields and other tags out).
+    fn fetch_intervals_lite<T: Send>(
+        &mut self,
+        ref_id: usize,
+        intervals: &[(u64, u64)],
+        map: &(impl Fn(&BamRecord) -> T + Sync),
+        _whole: &(dyn Fn(&[u8]) -> bool + Sync),
+    ) -> Result<Vec<T>, IoError> {
+        self.fetch_intervals_map(ref_id, intervals, map)
+    }
     fn for_each_unplaced<F>(&mut self, on_record: F) -> Result<u64, IoError>
     where
         F: FnMut(&BamRecord) -> Result<(), IoError>;
@@ -154,6 +166,15 @@ impl IndexedAlignments for crate::cram::CramIndexedReader {
     ) -> Result<Vec<T>, IoError> {
         Self::fetch_intervals_map(self, ref_id, intervals, map)
     }
+    fn fetch_intervals_lite<T: Send>(
+        &mut self,
+        ref_id: usize,
+        intervals: &[(u64, u64)],
+        map: &(impl Fn(&BamRecord) -> T + Sync),
+        whole: &(dyn Fn(&[u8]) -> bool + Sync),
+    ) -> Result<Vec<T>, IoError> {
+        Self::fetch_intervals_lite(self, ref_id, intervals, map, &whole)
+    }
     fn for_each_unplaced<F>(&mut self, on_record: F) -> Result<u64, IoError>
     where
         F: FnMut(&BamRecord) -> Result<(), IoError>,
@@ -172,6 +193,9 @@ impl IndexedAlignments for crate::cram::CramIndexedReader {
         Some(self.estimate_bytes(ref_id, iv) / p.cram_bytes_per_record)
     }
 }
+
+/// The names of the records a light fetch keeps whole (`None`: every record is whole).
+pub(crate) type WholeFilter<'a> = Option<&'a (dyn Fn(&[u8]) -> bool + Sync)>;
 
 /// One region fetch: a contig and its sorted, disjoint intervals.
 pub(crate) type FetchJob = (usize, Vec<(u64, u64)>);
@@ -243,6 +267,8 @@ fn split_long(ivs: &[(u64, u64)], piece_bp: u64) -> Vec<(u64, u64)> {
 /// of at most `window_bp` interval span, and hands each job's records to `on_records` strictly
 /// in job order: output equals the serial fetch, and each window's records are freed once handed.
 /// The next window is fetched while one is being handed, so at most two are held at once.
+/// With `whole`, readers fetch light records but for names it accepts
+/// ([`IndexedAlignments::fetch_intervals_lite`]).
 ///
 /// A record overlapping several consecutive runs of one contig ([`contig_runs`]) is handed only
 /// with the first: it starts before every record the later runs alone hold, so the records
@@ -250,6 +276,7 @@ fn split_long(ivs: &[(u64, u64)], piece_bp: u64) -> Vec<(u64, u64)> {
 pub(crate) fn fetch_jobs_in_order<R: IndexedAlignments + Send, T: Fetched + Send>(
     (reader, open_sibling): (&mut R, &(impl Fn() -> Result<R, IoError> + Sync)),
     (jobs, map): (&[FetchJob], &(impl Fn(&BamRecord) -> T + Sync)),
+    whole: WholeFilter<'_>,
     window_bp: u64,
     mut on_records: impl FnMut(usize, &[T]) + Send,
 ) -> Result<(), IoError> {
@@ -262,11 +289,15 @@ pub(crate) fn fetch_jobs_in_order<R: IndexedAlignments + Send, T: Fetched + Send
     let Some(first) = windows.first() else {
         return Ok(());
     };
-    let mut fetched = fetch_window(&mut pool, first, map)?;
+    let mut fetched = fetch_window(&mut pool, first, (map, whole))?;
     for (i, window) in windows.iter().enumerate() {
         // The next window is fetched while this one is handed over (at most two in memory).
         let (next, ()) = rayon::join(
-            || windows.get(i + 1).map(|w| fetch_window(&mut pool, w, map)),
+            || {
+                windows
+                    .get(i + 1)
+                    .map(|w| fetch_window(&mut pool, w, (map, whole)))
+            },
             || hand_window(window, fetched, &mut straddling, &mut on_records),
         );
         fetched = next.transpose()?.unwrap_or_default();
@@ -282,7 +313,7 @@ type Straddling = (Option<usize>, FxHashSet<VirtualOffset>);
 fn fetch_window<R: IndexedAlignments + Send, T: Send>(
     pool: &mut [&mut R],
     window: &[FetchJob],
-    map: &(impl Fn(&BamRecord) -> T + Sync),
+    (map, whole): (&(impl Fn(&BamRecord) -> T + Sync), WholeFilter<'_>),
 ) -> Result<Vec<Vec<T>>, IoError> {
     let next = AtomicUsize::new(0);
     // Every job runs and the first error in job order wins: the error reported does not
@@ -293,7 +324,13 @@ fn fetch_window<R: IndexedAlignments + Send, T: Send>(
             std::iter::from_fn(|| {
                 let i = next.fetch_add(1, Ordering::Relaxed);
                 let (id, ivs) = window.get(i)?;
-                Some((i, r.fetch_intervals_map(*id, ivs, map)))
+                Some((
+                    i,
+                    match whole {
+                        Some(w) => r.fetch_intervals_lite(*id, ivs, map, w),
+                        None => r.fetch_intervals_map(*id, ivs, map),
+                    },
+                ))
             })
             .collect::<Vec<_>>()
         })

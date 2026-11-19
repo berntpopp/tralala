@@ -382,6 +382,7 @@ fn harvest_locus_spans<R: IndexedAlignments + Send>(
     fetch_jobs_in_order(
         readers,
         (&jobs, &BamRecord::clone),
+        None,
         window_bp,
         |ref_id, records| {
             let Some(spans) = spans_by_ref.get(&ref_id) else {

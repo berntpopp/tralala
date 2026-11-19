@@ -248,23 +248,34 @@ pub(super) struct DecodedContainer {
 pub(super) type DecodedRecord = (Option<usize>, Option<(u64, u64)>, Range<usize>);
 
 /// Decoded records of one container, by file offset.
-pub(super) type Decoded = (u64, Arc<DecodedContainer>);
+pub(super) type Decoded<T = DecodedContainer> = (u64, Arc<T>);
 
 /// The first and last container of each recent fetch, shared by a `CRAM` file's readers: two
 /// readers fetching neighbouring runs of a contig both need their boundary container, and the
 /// one that comes second takes it from here. Decoding is deterministic, so where a record came
 /// from never changes it.
-#[derive(Clone, Default)]
-pub(super) struct ContainerCache(Arc<Mutex<VecDeque<Decoded>>>);
+pub(super) struct ContainerCache<T = DecodedContainer>(Arc<Mutex<VecDeque<Decoded<T>>>>);
 
-impl std::fmt::Debug for ContainerCache {
+impl<T> Clone for ContainerCache<T> {
+    fn clone(&self) -> Self {
+        Self(Arc::clone(&self.0))
+    }
+}
+
+impl<T> Default for ContainerCache<T> {
+    fn default() -> Self {
+        Self(Arc::default())
+    }
+}
+
+impl<T> std::fmt::Debug for ContainerCache<T> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ContainerCache").finish_non_exhaustive()
     }
 }
 
-impl ContainerCache {
-    pub(super) fn get(&self, offset: u64) -> Option<Arc<DecodedContainer>> {
+impl<T> ContainerCache<T> {
+    pub(super) fn get(&self, offset: u64) -> Option<Arc<T>> {
         let cache = self.0.lock().ok()?;
         cache
             .iter()
@@ -272,7 +283,7 @@ impl ContainerCache {
             .map(|d| Arc::clone(&d.1))
     }
 
-    pub(super) fn put(&self, (offset, records): &Decoded) {
+    pub(super) fn put(&self, (offset, records): &Decoded<T>) {
         let Ok(mut cache) = self.0.lock() else {
             return;
         };
