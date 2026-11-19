@@ -93,6 +93,7 @@ fn pure_pairs_of_a_gc_rich_tract_keep_their_fragment_gc_share() {
     let mut prof = SampleProfile::calibrate(&[], &locus, &ref_ctx, 2, &GenotypeConfig::default());
     let pad = u32::try_from(prof.short_model.min_rescue_anchor_bp - 1).unwrap_or(0);
     prof.tract_gc = Some(0.93);
+    prof.short_model.gc_dropout.tract_efficiency_enabled = true;
     let kept = |len: u32| prof.pure_pair_positions(len) / prof.expected_excess_span(len + 2 * pad);
     assert!((kept(1_500) - 0.714).abs() < 1e-9, "{}", kept(1_500));
     assert!((kept(300) - 1.0).abs() < 1e-12, "{}", kept(300));
