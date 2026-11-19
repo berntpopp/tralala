@@ -12,6 +12,7 @@ use tralala_core::genotype::{
 };
 use tralala_core::rng::RngStream;
 use tralala_core::seq::canonical_motif;
+use tralala_core::vcf::write_vcf;
 
 type TestResult = Result<(), Box<dyn Error>>;
 
@@ -61,8 +62,14 @@ fn place(h: usize, len: usize, re: usize) -> Option<i64> {
     }
 }
 
-/// 33x uniform FR pairs (inserts 380-460) over one haplotype; both-pure pairs go to the pool.
-fn tile(hap: &[u8], units: usize, tag: &str, rng: &mut RngStream) -> (Vec<RawReadRecord>, u32) {
+/// 33x uniform FR pairs (inserts 380-460) over one haplotype; both-pure pairs go to the pool,
+/// or with `local` are mapped at the repeat start (the locus's own local pure pairs).
+fn tile(
+    hap: &[u8],
+    (units, local): (usize, bool),
+    tag: &str,
+    rng: &mut RngStream,
+) -> (Vec<RawReadRecord>, u32) {
     let (mut reads, mut pool) = (Vec::new(), 0);
     let re = FLANK + 3 * units;
     for i in 0..(33 * hap.len()).div_euclid(600) {
@@ -70,10 +77,15 @@ fn tile(hap: &[u8], units: usize, tag: &str, rng: &mut RngStream) -> (Vec<RawRea
         let start =
             usize::try_from(rng.below(u64::try_from(hap.len() - ins).unwrap_or(1))).unwrap_or(0);
         let (pa, pb) = (place(start, READ, re), place(start + ins - READ, READ, re));
-        if pa.is_none() && pb.is_none() {
-            pool += 1;
-            continue;
-        }
+        let at = i64::try_from(FLANK).ok();
+        let (pa, pb) = match (pa, pb) {
+            (None, None) if local => (at, at),
+            (None, None) => {
+                pool += 1;
+                continue;
+            }
+            placed => placed,
+        };
         let q = format!("{tag}{units}_{i}");
         let (p1, p2) = (pa.or(pb), pb.or(pa));
         let mut r1 = read(&q, &hap[start..start + READ], pa, 0x61);
@@ -104,7 +116,11 @@ struct Locus {
 }
 
 /// A `GAA` locus with alleles `units` (reference 20); returns it and its pure pairs.
-fn locus(id: &str, units: [usize; 2], seed: u64) -> Result<(Locus, u32), Box<dyn Error>> {
+fn locus(
+    id: &str,
+    (units, local): ([usize; 2], bool),
+    seed: u64,
+) -> Result<(Locus, u32), Box<dyn Error>> {
     let mut rng = RngStream::new(seed, "POOL_SHARED");
     let (left, right) = (random_seq(FLANK, &mut rng), random_seq(FLANK, &mut rng));
     let end = FLANK + 3 * REF_UNITS;
@@ -114,7 +130,7 @@ fn locus(id: &str, units: [usize; 2], seed: u64) -> Result<(Locus, u32), Box<dyn
     let ref_ctx = LocusRefContext::from_window(&spec, 0, &hap(REF_UNITS))?;
     let (mut reads, mut pool) = (Vec::new(), 0);
     for u in units {
-        let (r, p) = tile(&hap(u), u, id, &mut rng);
+        let (r, p) = tile(&hap(u), (u, local), id, &mut rng);
         reads.extend(r);
         pool += p;
     }
@@ -129,8 +145,17 @@ fn locus(id: &str, units: [usize; 2], seed: u64) -> Result<(Locus, u32), Box<dyn
 }
 
 fn call_pair(a: [usize; 2], b: [usize; 2]) -> Result<(Vec<LocusCall>, u32), Box<dyn Error>> {
+    call_pair_local((a, false), b, &GenotypeConfig::default())
+}
+
+/// `a.1`: locus A's pure pairs are mapped at A (local), not pooled.
+fn call_pair_local(
+    a: ([usize; 2], bool),
+    b: [usize; 2],
+    cfg: &GenotypeConfig,
+) -> Result<(Vec<LocusCall>, u32), Box<dyn Error>> {
     let (la, pa) = locus("A", a, 3)?;
-    let (lb, pb) = locus("B", b, 5)?;
+    let (lb, pb) = locus("B", (b, false), 5)?;
     let mut pool = GlobalIrrPool::default();
     pool.counts_by_motif
         .insert(canonical_motif(b"GAA"), pa + pb);
@@ -143,7 +168,7 @@ fn call_pair(a: [usize; 2], b: [usize; 2]) -> Result<(Vec<LocusCall>, u32), Box<
             reads: &l.reads,
         })
         .collect();
-    let calls = genotype_batch_with_irr_deconv(&inputs, &GenotypeConfig::default(), &pool);
+    let calls = genotype_batch_with_irr_deconv(&inputs, cfg, &pool);
     Ok((calls, pa + pb))
 }
 
@@ -195,5 +220,63 @@ fn spanned_supra_read_allele_pins_its_locus() -> TestResult {
     let (calls, _) = call_pair([20, 300], [19, 102])?;
     let seen: Vec<_> = calls.iter().map(|c| (&c.alleles, &c.str_flags)).collect();
     assert!(!flagged(&calls[0]) && !flagged(&calls[1]), "{seen:?}");
+    Ok(())
+}
+
+/// Review 1: A's pure pairs map back to A, so its own-read bound keeps them and its long
+/// allele's `ci_lo` stays near its length, not near the read length.
+#[test]
+fn own_local_pairs_hold_the_lower_bound() -> TestResult {
+    let cfg = GenotypeConfig::default();
+    let (calls, _) = call_pair_local(([20, 300], true), [20, 250], &cfg)?;
+    let long = calls[0].alleles.iter().max_by_key(|a| a.allele_bp);
+    let lo = long.map_or(0, |a| a.ci_lo);
+    let a = &calls[0];
+    assert!(
+        lo > 150,
+        "A ci_lo {lo}: {:?} {:?}",
+        a.alleles,
+        a.read_counts
+    );
+    Ok(())
+}
+
+/// Review 2: both alleles of a biallelic expansion past the read length are widened past
+/// their flag-off `REPCI`, and hold their truth.
+#[test]
+fn every_supra_read_allele_is_widened() -> TestResult {
+    let on = GenotypeConfig::default();
+    let mut off = on;
+    off.short_model.sink_gate.pool_shared.enabled = false;
+    let (calls, _) = call_pair_local(([200, 300], false), [20, 250], &on)?;
+    let (base, _) = call_pair_local(([200, 300], false), [20, 250], &off)?;
+    let a = &calls[0];
+    assert!(flagged(a), "{:?}", a.alleles);
+    let pairs = a.alleles.iter().zip(&base[0].alleles).zip([200, 300]);
+    for ((allele, was), truth) in pairs {
+        let ci = (allele.ci_lo, allele.ci_hi);
+        let wider = ci.1 - ci.0 > was.ci_hi - was.ci_lo;
+        assert!(
+            wider && ci.0 <= truth && truth <= ci.1,
+            "truth {truth} {ci:?} was {was:?}"
+        );
+    }
+    Ok(())
+}
+
+/// Review 3: the library `VCF` writer declares `PoolShared` exactly when a call carries it.
+#[test]
+fn library_vcf_declares_pool_shared_when_used() -> TestResult {
+    for (b, want) in [([20, 250], true), ([19, 25], false)] {
+        let (calls, _) = call_pair([20, 300], b)?;
+        let mut out = Vec::new();
+        write_vcf(&mut out, "S", &[("chr1".to_owned(), 10_000)], &calls)?;
+        let vcf = String::from_utf8(out)?;
+        let used = vcf
+            .lines()
+            .any(|l| !l.starts_with('#') && l.contains("PoolShared"));
+        assert_eq!(used, want, "{b:?}");
+        assert_eq!(vcf.contains("##FILTER=<ID=PoolShared,"), want, "{b:?}");
+    }
     Ok(())
 }

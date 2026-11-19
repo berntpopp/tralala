@@ -385,7 +385,8 @@ pub fn write_vcf_filtered<W: Write>(
     pass_gq: crate::genotype::pass_gq::PassGqParams,
 ) -> Result<(), CoreError> {
     let sym_counts = collect_symbolic_str_counts(calls);
-    write_vcf_header(writer, head, contigs, &sym_counts)?;
+    let meta = crate::genotype::pool_shared::header_meta(head.1, calls);
+    write_vcf_header(writer, (head.0, &meta), contigs, &sym_counts)?;
     let order = sorted_call_indices(calls, contigs);
 
     for idx in order {
