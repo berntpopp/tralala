@@ -51,7 +51,7 @@ pub struct NoReadsParams {
     /// Flanking partials ending more than a unit past the kept allele that keep a longer
     /// unenclosed allele (`3`; `0` disables): `GC`-rich capture loses a long allele's enclosing
     /// reads, the partials still prove it (ws-12a, exome C9orf72 8/14: partials at 11-13).
-    pub unenclosed_keep_min_partials: usize,
+    pub unenclosed_keep_min_partials: u32,
 }
 
 impl NoReadsParams {
@@ -116,7 +116,7 @@ pub(crate) fn drop_unenclosed(
             .collect();
         let backed = b.repcn > g.repcn
             && p.unenclosed_keep_min_partials > 0
-            && past_g.len() >= p.unenclosed_keep_min_partials;
+            && u32::try_from(past_g.len()).unwrap_or(u32::MAX) >= p.unenclosed_keep_min_partials;
         // Alleles a unit apart: stutter moves reads between them, so "none at `b`" counts only
         // when no read strays from `g` at all (`SCA3` 20/21: reads at 19 and 20, none at 21).
         let stutter = b.repcn.abs_diff(g.repcn) <= 1 && enc.iter().any(|&u| u != g.repcn);
@@ -157,7 +157,7 @@ pub(crate) enum Unenclosed {
 
 /// [`drop_unenclosed`] on a short-read call before anything is derived from its alleles: none
 /// when `lower` says a capture lower bound. A drop or an open lower bound caps `gq` at
-/// `unenclosed_drop_max_gq`; the second value is that lower bound's `open_bp`.
+/// `unenclosed_drop_max_gq`. Returns it and `open_bp`, or the open lower bound's when it adds one.
 pub(crate) fn drop_unenclosed_call(
     prof: &SampleProfile,
     frags: &ClassifiedFragments,
@@ -177,12 +177,12 @@ pub(crate) fn drop_unenclosed_call(
         .collect();
     let lens = (enc.as_slice(), partials.as_slice(), prof.mean_read_len);
     if capture_lb {
-        return (gq, None);
+        return (gq, open_bp);
     }
     match drop_unenclosed(p, lens, (alleles, open_bp)) {
-        Unenclosed::Kept => (gq, None),
-        Unenclosed::Dropped => (gq.min(p.unenclosed_drop_max_gq), None),
-        Unenclosed::Open(bp) => (gq.min(p.unenclosed_drop_max_gq), Some(bp)),
+        Unenclosed::Kept => (gq, open_bp),
+        Unenclosed::Dropped => (gq.min(p.unenclosed_drop_max_gq), open_bp),
+        Unenclosed::Open(bp) => (gq.min(p.unenclosed_drop_max_gq), open_bp.or(Some(bp))),
     }
 }
 

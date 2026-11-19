@@ -27,7 +27,7 @@ use crate::genotype::short_rates::{
 use crate::genotype::tail_anchor::partial_state_factor;
 use crate::genotype::types::{AssayMode, CalledAllele, LocusCall, LocusJob, sort_coupled_alleles};
 use crate::genotype::uncounted_states::run_factors;
-use crate::genotype::{mc_split, motif_tally};
+use crate::genotype::{mc_split, motif_tally, no_reads};
 use crate::num::{f64_to_u32_clamped, ln_neg_binomial_pmf, u32_to_f64, usize_to_f64};
 use crate::repeat_mut::evaluate_short_locus_mut;
 
@@ -663,16 +663,14 @@ pub(crate) fn genotype_short_locus_windowed(
     let ctx = (post.map_indices.as_slice(), post.gq, ridge.is_ridge, locus);
     let (gq, mosaic) = short_mosaic::apply_mosaic(&mut alleles, ctx, &fine_tbl);
     let lb = (open_bp, ridge.capture_lb);
-    let (gq, unenclosed_open) =
-        super::no_reads::drop_unenclosed_call(&cn_prof, &frags, lb, (&mut alleles, gq));
-    let open_bp = open_bp.or(unenclosed_open);
+    let (gq, open_bp) = no_reads::drop_unenclosed_call(&cn_prof, &frags, lb, (&mut alleles, gq));
     let second =
         (alleles.len() == 2 && alleles[0].repcn != alleles[1].repcn).then(|| alleles[1].repcn);
     let low_support =
         post.gq_exact <= 5 && total_pirr == 0 && second.is_some_and(|c| !frags.supports_units(c));
     let mode = (profile.assay, profile.pcr);
     let rmut = evaluate_short_locus_mut(job.locus, job.reads, &alleles, job.ploidy, mode);
-    let (alleles, qual) = super::no_reads::gate(&cn_prof, &frags, (alleles, (gq, ridge.is_ridge)));
+    let (alleles, qual) = no_reads::gate(&cn_prof, &frags, (alleles, (gq, ridge.is_ridge)));
     let mut call = job.finish_call(alleles, qual, rmut, frags.to_evidence_counts(total_pirr));
     short_mosaic::write_mosaic(&mut call, mosaic, (locus, &branches));
     call.sum_repcn_ci = ridge.sum_repcn_ci;
