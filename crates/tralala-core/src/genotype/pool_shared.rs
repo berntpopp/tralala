@@ -197,11 +197,14 @@ pub(super) fn flag_shared<S: LocusSource>(
     calls
 }
 
-/// `meta` plus the `PoolShared` `FILTER` line when a call carries the flag.
+/// `meta` plus the `PoolShared` `FILTER` line (and the `THIN_PM1` flag line) when a call
+/// carries the flag.
 pub(crate) fn header_meta(meta: &[String], calls: &[LocusCall]) -> Vec<String> {
-    let used = (calls.iter()).any(|c| c.str_flags.iter().any(|f| f == POOL_SHARED_FLAG));
+    let used = |flag: &str| (calls.iter()).any(|c| c.str_flags.iter().any(|f| f == flag));
     let mut out = meta.to_vec();
-    out.extend(used.then(|| POOL_SHARED_META.to_owned()));
+    out.extend(used(POOL_SHARED_FLAG).then(|| POOL_SHARED_META.to_owned()));
+    let thin = super::pass_gq::THIN_PM1_FLAG;
+    out.extend(used(thin).then(|| super::pass_gq::THIN_PM1_META.to_owned()));
     out
 }
 
