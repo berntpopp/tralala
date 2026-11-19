@@ -14,7 +14,6 @@ fn class(id: &str, label: Option<&str>, bands: Vec<Band>) -> ClassClinical {
         label: label.map(str::to_owned),
         bands,
         min_units: None,
-        max_units: None,
     }
 }
 
@@ -35,7 +34,6 @@ fn sca1() -> ClinicalSpec {
         ],
         zygosity_rule: Some("monoallelic".to_owned()),
         risk_zygosity_rule: None,
-        default_max_units: None,
     }
 }
 
@@ -96,7 +94,6 @@ fn label_only_classes_and_benign_demotion() {
         ],
         zygosity_rule: Some("biallelic".to_owned()),
         risk_zygosity_rule: None,
-        default_max_units: None,
     };
     assert_eq!(
         rfc1.allele_band("AAGGG_exp", true, 400, (380, 420)).0,
@@ -117,7 +114,6 @@ fn label_only_classes_and_benign_demotion() {
         classes: vec![class("gaagga_nonpathogenic", Some("benign"), Vec::new())],
         zygosity_rule: Some("biallelic".to_owned()),
         risk_zygosity_rule: None,
-        default_max_units: None,
     };
     assert_eq!(
         frda.allele_band("gaagga_nonpathogenic", true, 200, (190, 210))
@@ -242,7 +238,6 @@ fn unresolved_class_ignores_classes_longer_than_the_allele_can_be() {
         classes: vec![patho],
         zygosity_rule: Some("monoallelic".to_owned()),
         risk_zygosity_rule: None,
-        default_max_units: None,
     };
     let (band, unresolved) = spec.allele_band("default", false, 2, (0, 20));
     assert!(unresolved);
@@ -270,7 +265,6 @@ fn class_ambiguous_worst_band_is_inconclusive_not_affected() {
         classes: vec![patho],
         zygosity_rule: Some("monoallelic".to_owned()),
         risk_zygosity_rule: None,
-        default_max_units: None,
     };
     let al = |repcn: u32, hi: u32, resolved: bool| crate::genotype::CalledAllele {
         repcn,
@@ -307,7 +301,6 @@ fn ambiguous_allele_that_decides_nothing_keeps_the_status() {
         classes: vec![patho],
         zygosity_rule: Some("monoallelic".to_owned()),
         risk_zygosity_rule: None,
-        default_max_units: None,
     };
     let al = |repcn: u32, hi: u32, resolved: bool, branch: &str| crate::genotype::CalledAllele {
         repcn,
@@ -328,37 +321,5 @@ fn ambiguous_allele_that_decides_nothing_keeps_the_status() {
         al(400, 400, true, "pathogenic_canonical"),
     ];
     let (_, zyg, _) = super::locus_fields(&spec, &alleles, 2);
-    assert_eq!(zyg, Some("affected"));
-}
-
-/// ws-13: FAME3's default allele is the reference `TTTAT` x13 (pack prior fixed at 13); the only
-/// class that can be 326 units is the pathogenic insertion class, so an unresolved 13/326 is
-/// `affected`, not `inconclusive` (sim v5.2/v5.3 tune).
-#[test]
-fn a_default_too_short_for_the_allele_is_no_alternative() {
-    let mut patho = class("pathogenic_small_insertion", Some("pathogenic"), Vec::new());
-    (patho.min_units, patho.max_units) = (Some(393), Some(465));
-    let spec = ClinicalSpec {
-        bands: Vec::new(),
-        classes: vec![patho],
-        zygosity_rule: Some("monoallelic".to_owned()),
-        risk_zygosity_rule: None,
-        default_max_units: Some(13),
-    };
-    let al = |repcn: u32, lo: u32, hi: u32| crate::genotype::CalledAllele {
-        repcn,
-        ci_lo: lo,
-        ci_hi: hi,
-        allele_bp: 5 * repcn,
-        motif_counts: vec![repcn],
-        branch_id: "default".to_owned(),
-        alt_seq: None,
-        class_resolved: false,
-        purity: None,
-        somatic_sd: None,
-        cpg_meth: None,
-        spread: None,
-    };
-    let (_, zyg, _) = super::locus_fields(&spec, &[al(13, 13, 13), al(326, 300, 420)], 2);
     assert_eq!(zyg, Some("affected"));
 }
