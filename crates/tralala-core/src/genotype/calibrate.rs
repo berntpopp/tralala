@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use crate::catalog::LocusSpec;
 use crate::genotype::flank_depth::{
-    compute_flank_depth_and_coverage, dup_scale_of, estimate_gc_ratio, tract_efficiency,
+    compute_flank_depth_and_coverage, dup_scale_of, estimate_gc_ratio, tract_window_gc,
 };
 use crate::genotype::insert_kde::adaptive_kde;
 use crate::genotype::insert_window::ht_positions;
@@ -47,6 +47,9 @@ pub struct SampleProfile {
     pub gc_ratio: f64,
     /// `gc_ratio` is the bin prior, not a fit: no flank window has the motif's `GC` (`WS-3T`).
     pub gc_extrapolated: bool,
+    /// `(tract, window)` reference `GC`: a pure pair's fragment `GC` for
+    /// `gc_dropout.tract_efficiency` ([`Self::pure_pair_positions`]).
+    pub tract_gc: Option<(f64, f64)>,
     /// Short-read scores profile the in-repeat efficiency (`gc_dropout`); set only on the
     /// re-solve of a locus whose called alleles lack the pure pairs `gc_ratio` predicts.
     pub gc_profile_irr: bool,
@@ -398,7 +401,7 @@ impl SampleProfile {
         let rho = flank_depth / (2.0 * mean_read_len * usize_to_f64(ploidy.max(1)));
         let gc_bins = (flank_depth, &cfg.short_model.gc_dropout);
         let (gc_ratio, gc_extrapolated) = estimate_gc_ratio(&depth_vec, locus, ref_ctx, gc_bins);
-        let gc_ratio = gc_ratio * tract_efficiency(ref_ctx, &cfg.short_model.gc_dropout);
+        let tract_gc = tract_window_gc(ref_ctx);
 
         Self {
             tech,
@@ -415,6 +418,7 @@ impl SampleProfile {
             max_insert: ins.max_ins,
             gc_ratio,
             gc_extrapolated,
+            tract_gc,
             gc_profile_irr: false,
             depth_tempered: None,
             short_model: cfg.short_model.for_read_tech(tech.is_long_read()),
@@ -487,7 +491,19 @@ impl SampleProfile {
     pub fn pure_pair_positions(&self, len_bp: u32) -> f64 {
         let pad = self.short_model.min_rescue_anchor_bp.saturating_sub(1);
         let pad = u32::try_from(pad).unwrap_or(0);
-        self.expected_excess_span(len_bp.saturating_add(pad.saturating_mul(2)))
+        let span = self.expected_excess_span(len_bp.saturating_add(pad.saturating_mul(2)));
+        self.pure_pair_efficiency(len_bp) * span
+    }
+
+    /// Kept share of a `len_bp` allele's pure pairs (`gc_dropout.tract_efficiency`) at their
+    /// fragment `GC`: the tract's, diluted by the window's over the part of a mean insert the
+    /// allele cannot fill (a 300 bp tract's pairs read flank too).
+    fn pure_pair_efficiency(&self, len_bp: u32) -> f64 {
+        self.tract_gc.map_or(1.0, |(tract, window)| {
+            let f = (u32_to_f64(len_bp) / self.insert_mean.max(1.0)).min(1.0);
+            let gc = f.mul_add(tract - window, window);
+            self.short_model.gc_dropout.tract_efficiency_at(gc)
+        })
     }
 
     /// Computes `sum_{x = min_span ..= max_insert} (x - min_span + 1) * f_F(x)` in `O(1)`.

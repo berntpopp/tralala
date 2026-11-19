@@ -2,8 +2,8 @@
 //!
 //! The fixture is the sim's v5.2 `TOF_TBX1` 15/500 sweep (hg38 window, both haplotypes, every
 //! sequenced fragment after gcthin): its 1500 bp `GCN` tract (`GC` 0.93) keeps ~0.7 of the
-//! fragment starts the flanks predict, so the pure pairs and anchored `IRR`s a flank-calibrated
-//! model expects there were never sequenced. The catalog lists `GCN` (`GCA` first, `GC` 0.67);
+//! fragment starts the flanks predict, so the pure pairs a flank-calibrated model expects there
+//! were never sequenced. The catalog lists `GCN` (`GCA` first, `GC` 0.67);
 //! the tract the fragments read is what sets their efficiency.
 
 use tralala_core::catalog::parse_trgt_catalog;
