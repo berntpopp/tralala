@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::genotype::calibrate::SampleProfile;
 use crate::genotype::fragment::ClassifiedFragments;
-use crate::genotype::types::CalledAllele;
+use crate::genotype::types::{AssayMode, CalledAllele};
 use crate::num::usize_to_f64;
 
 /// The `"no_reads"` sub-section of `"sink_gate"`.
@@ -164,7 +164,12 @@ pub(crate) fn drop_unenclosed_call(
     (open_bp, capture_lb): (Option<u32>, bool),
     (alleles, gq): (&mut [CalledAllele], u32),
 ) -> (u32, Option<u32>) {
-    let p = prof.short_model.sink_gate.no_reads;
+    let mut p = prof.short_model.sink_gate.no_reads;
+    // Partials keep an unenclosed allele only in capture data, where the long allele's other
+    // reads are lost; in WGS they were phantoms (HG002/CHM TATC 5/5 -> 5/18, ws-12a rw2k).
+    if prof.assay != AssayMode::Capture {
+        p.unenclosed_keep_min_partials = 0;
+    }
     let enc: Vec<u32> = frags
         .enclosing
         .iter()

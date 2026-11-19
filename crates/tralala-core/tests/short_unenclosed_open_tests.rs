@@ -5,7 +5,7 @@
 
 use tralala_core::catalog::parse_trgt_catalog;
 use tralala_core::genotype::{
-    GenotypeConfig, LocusCall, LocusRefContext, RawReadRecord, genotype_locus,
+    AssayMode, GenotypeConfig, LocusCall, LocusRefContext, RawReadRecord, genotype_locus,
 };
 use tralala_core::rng::RngStream;
 use tralala_core::vcf::write_tsv_report;
@@ -76,7 +76,15 @@ fn right_partial(right: &[u8], units: usize, i: usize) -> RawReadRecord {
 }
 
 fn call(partials: &[usize]) -> Result<LocusCall, Box<dyn std::error::Error>> {
-    call_cfg(partials, &GenotypeConfig::default())
+    call_cfg(partials, &capture())
+}
+
+/// Capture data (`--assay capture`): the only assay the keep rule applies to.
+fn capture() -> GenotypeConfig {
+    GenotypeConfig {
+        assay: AssayMode::Capture,
+        ..GenotypeConfig::default()
+    }
 }
 
 fn call_cfg(
@@ -129,12 +137,21 @@ fn two_partials_do_not_keep_an_unenclosed_allele() -> TestResult {
 /// With `unenclosed_keep_min_partials = 0` the pre-ws-12a rule drops the long allele: `8/8`.
 #[test]
 fn keep_rule_off_restores_the_old_drop() -> TestResult {
-    let mut cfg = GenotypeConfig::default();
+    let mut cfg = capture();
     cfg.short_model
         .sink_gate
         .no_reads
         .unenclosed_keep_min_partials = 0;
     let c = call_cfg(&[11, 12, 12, 12, 13], &cfg)?;
+    let units: Vec<u32> = c.alleles.iter().map(|a| a.repcn).collect();
+    assert_eq!(units, vec![8, 8]);
+    Ok(())
+}
+
+/// WGS keeps the pre-ws-12a drop: there such partials were phantoms (HG002/CHM TATC 5/5 -> 5/18).
+#[test]
+fn wgs_drops_the_partial_backed_allele() -> TestResult {
+    let c = call_cfg(&[11, 12, 12, 12, 13], &GenotypeConfig::default())?;
     let units: Vec<u32> = c.alleles.iter().map(|a| a.repcn).collect();
     assert_eq!(units, vec![8, 8]);
     Ok(())
