@@ -18,6 +18,12 @@ pub struct IrrRobustParams {
     /// whatever segment its catalog puts at a junction (`true`, WS-7F): a pure `GAA` mate reads
     /// FRDA's `(GAA)n(GAAGGA)n` up to the right flank when the `GAAGGA` segment is empty.
     pub one_tract_ends: bool,
+    /// An in-repeat mate aligned in the locus window clear of the tract whose alignment there
+    /// costs fewer edits than this share of its repeat impurity (`1.0`; `0` disables) is that
+    /// flank stretch's read, not an `IRR` of the locus: `HG002` `chr19` `ATCC` 44,48 called 44,188
+    /// on 15 mates of a `CATC` satellite 0.5-0.9 kb away. A pure mate rescued beside its anchor
+    /// fits the repeat better and stays.
+    pub flank_mate_err_ratio: f64,
 }
 
 impl IrrRobustParams {
@@ -26,6 +32,7 @@ impl IrrRobustParams {
         unit_outlier_share: 0.05,
         phase_purity_width: 0.10,
         one_tract_ends: true,
+        flank_mate_err_ratio: 1.0,
     };
 
     /// Weight of the phased placement at `purity`, around `center` (`irr_phase_min_purity`).
@@ -59,7 +66,7 @@ impl IrrRobustParams {
 
     /// Validation rules.
     #[must_use]
-    pub(crate) fn rules(&self) -> [(&'static str, bool); 2] {
+    pub(crate) fn rules(&self) -> [(&'static str, bool); 3] {
         let frac = |x: f64| (0.0..=1.0).contains(&x);
         [
             (
@@ -69,6 +76,10 @@ impl IrrRobustParams {
             (
                 "irr_robust.phase_purity_width in [0, 1]",
                 frac(self.phase_purity_width),
+            ),
+            (
+                "irr_robust.flank_mate_err_ratio >= 0",
+                self.flank_mate_err_ratio >= 0.0,
             ),
         ]
     }
