@@ -394,6 +394,7 @@ fn deconvolve_with_preps<S: LocusSource>(
     if pool.counts_by_motif.is_empty() {
         return (vec![BTreeMap::new(); n], preps);
     }
+    pool_split::claim_orphan_families(fams, pool, &mut weights);
     let eta = pool.capture_efficiency.clamp(0.05, 1.0);
     // Pure pairs placed at the locus itself are its own: the cap never cuts below them.
     let own = |(pairs, ratio): &(LocalPairs, f64)| {
