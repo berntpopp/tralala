@@ -13,12 +13,15 @@ use std::sync::Arc;
 use md5::{Digest, Md5};
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use crate::cram_blocks::{decode_block, read_block};
+use crate::cram_blocks::{decode_block, read_block, slice_parts};
 use crate::cram_map::{CompressionMap, Enc, SliceHeader, Streams, skippable};
 use crate::rans_nx16::{Src, bad};
 
 #[path = "cram_lite_out.rs"]
 mod out;
+#[cfg(test)]
+#[path = "cram_lite_tests.rs"]
+mod tests;
 pub(crate) use out::LiteRecords;
 use out::{Pending, SliceRef, resolve_mates};
 
@@ -293,24 +296,10 @@ fn slice_blocks<'c>(
     plan: &Plan,
     src: &'c [u8],
 ) -> Result<(SliceHeader, Cow<'c, [u8]>, ExtBlocks<'c>)> {
-    let mut src = Src(src);
-    let head = read_block(&mut src)?;
-    if head.content_type != 2 {
-        return Err(bad("expected a slice header block"));
-    }
-    let header = SliceHeader::parse(&decode_block(&head)?.ok_or_else(|| bad("header codec"))?)?;
     let unread = unread_blocks(plan);
-    let (mut core, mut ext) = (None, Vec::new());
-    while !src.0.is_empty() {
-        let b = read_block(&mut src)?;
-        if b.content_type == 5 {
-            core = Some(decode_block(&b)?.ok_or_else(|| bad("core block codec"))?);
-        } else if b.content_type == 4 && !unread.contains(&b.content_id) {
-            let data = decode_block(&b)?.ok_or_else(|| bad("block codec"))?;
-            ext.push((b.content_id, data));
-        }
-    }
-    Ok((header, core.ok_or_else(|| bad("no core block"))?, ext))
+    let parts = slice_parts(src, |id| !unread.contains(&id))?;
+    let (header, (core, ext)) = parts.ok_or_else(|| bad("block codec"))?;
+    Ok((SliceHeader::parse(header)?, core, ext))
 }
 
 /// `MD5` of `bases` with lowercase letters made uppercase and bytes outside `!`..=`~` left out
@@ -405,7 +394,8 @@ fn decode_slice(plan: &Plan, src: &[u8], contig: Contig<'_>, out: &mut LiteRecor
         st: Streams::new(&core, ext.iter().map(|(_, c)| c.as_ref()).collect()),
         feats: Vec::new(),
     };
-    let mut pending = Vec::with_capacity(header.records);
+    // The count is untrusted: a huge one fails on its first missing record, not in `alloc`.
+    let mut pending = Vec::with_capacity(header.records.min(1 << 12));
     let ap0 = if plan.map.ap_delta && ref_id.is_some() {
         header.start
     } else {
@@ -419,6 +409,7 @@ fn decode_slice(plan: &Plan, src: &[u8], contig: Contig<'_>, out: &mut LiteRecor
         p.store(&dec.feats, (reference, &plan.map.subst), out)?;
         pending.push(p);
     }
+    dec.st.core_consumed()?;
     resolve_mates(&mut pending, header.counter, ref_id, out)
 }
 

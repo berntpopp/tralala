@@ -59,3 +59,26 @@ fn only_encodings_on_blocks_no_kept_series_reads_are_skippable() {
     assert!(skippable(&len_ext, &used));
     assert!(!skippable(&Enc::Beta { offset: 0, bits: 3 }, &used));
 }
+
+#[test]
+fn an_unknown_encoding_is_never_skippable() {
+    // It may read core bits (GAMMA, SUBEXP, ...): left unread, later core reads would shift.
+    let used = FxHashSet::default();
+    assert!(!skippable(&Enc::Unknown, &used));
+    let len_unknown = Enc::ByteArrayLen(Box::new((Enc::Unknown, Enc::External(40))));
+    assert!(!skippable(&len_unknown, &used));
+}
+
+#[test]
+fn core_bits_left_over_are_an_error() -> TestResult {
+    let e = Enc::Beta { offset: 0, bits: 4 };
+    let mut st = Streams::new(&[0b1010_0110, 0b1000_0000], Vec::new());
+    assert_eq!(st.int(&e)?, 0b1010);
+    assert!(st.core_consumed().is_err(), "a whole byte and a half left");
+    st.int(&e)?;
+    assert!(st.core_consumed().is_err(), "one byte left");
+    st.int(&e)?;
+    // The rest of the last byte is padding.
+    st.core_consumed()?;
+    Ok(())
+}

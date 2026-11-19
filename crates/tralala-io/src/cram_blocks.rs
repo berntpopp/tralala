@@ -106,6 +106,15 @@ fn gunzip(src: &[u8], ulen: usize) -> Result<Vec<u8>> {
 
 /// Decodes the blocks of the slice `src` (from its header block to the slice end).
 pub(crate) fn decode_slice(src: &[u8]) -> Result<Option<SliceBlocks<'_>>> {
+    Ok(slice_parts(src, |_| true)?.map(|(_, blocks)| blocks))
+}
+
+/// The slice `src`'s (raw) header block data, its core block and the external blocks whose
+/// content id `keep` accepts, decoded; `None` when one of them has a codec left to `noodles`.
+pub(crate) fn slice_parts(
+    src: &[u8],
+    keep: impl Fn(i32) -> bool,
+) -> Result<Option<(&[u8], SliceBlocks<'_>)>> {
     let mut src = Src(src);
     let header = read_block(&mut src)?;
     if header.method != 0 || header.content_type != 2 {
@@ -124,18 +133,22 @@ pub(crate) fn decode_slice(src: &[u8]) -> Result<Option<SliceBlocks<'_>>> {
     let Some(core_out) = decode_block(&core)? else {
         return Ok(None);
     };
-    let mut external = Vec::with_capacity(n_blocks.saturating_sub(1));
+    // The count is untrusted: blocks past the slice end fail to read.
+    let mut external = Vec::with_capacity(n_blocks.saturating_sub(1).min(1 << 8));
     for _ in 1..n_blocks {
         let b = read_block(&mut src)?;
         if b.content_type != 4 {
             return Err(bad("expected an external data block"));
+        }
+        if !keep(b.content_id) {
+            continue;
         }
         let Some(out) = decode_block(&b)? else {
             return Ok(None);
         };
         external.push((b.content_id, out));
     }
-    Ok(Some((core_out, external)))
+    Ok(Some((header.data, (core_out, external))))
 }
 
 #[cfg(test)]
