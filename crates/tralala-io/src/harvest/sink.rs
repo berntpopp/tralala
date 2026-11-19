@@ -579,13 +579,22 @@ fn sweep_sink_contigs<R: IndexedAlignments + Send>(
     let mut wins = WindowTally::new(ivs, why, COALESCE_GAP_BP, readers.0.header());
     let ctx = (state.motif_table, state.irr_spans);
     let sifter = |rec: &BamRecord| sift(rec, plan, ctx);
-    let done = fetch_jobs_in_order(readers, (&jobs, &sifter), window_bp, |ref_id, records| {
-        state.ingest_sifted(records, plan, locus_reads, |pos0, used| {
-            if let Some(w) = wins.as_mut() {
-                w.add(ref_id, pos0, used);
-            }
-        });
-    });
+    // `sift` keeps only wanted mates whole; of the rest it reads no quality or tag but `dx`.
+    let wanted = |qname: &[u8]| plan.wanted_by_qname.contains_key(qname);
+    let lite = Some(&wanted as &(dyn Fn(&[u8]) -> bool + Sync));
+    let done = fetch_jobs_in_order(
+        readers,
+        (&jobs, &sifter),
+        lite,
+        window_bp,
+        |ref_id, records| {
+            state.ingest_sifted(records, plan, locus_reads, |pos0, used| {
+                if let Some(w) = wins.as_mut() {
+                    w.add(ref_id, pos0, used);
+                }
+            });
+        },
+    );
     if let Some(w) = &wins {
         w.log(loci, sinks);
     }
