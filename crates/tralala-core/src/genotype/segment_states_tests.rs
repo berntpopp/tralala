@@ -380,8 +380,18 @@ fn an_incomplete_counted_fixed_segment_leaves_the_count_open() -> Result<(), Str
     let id = locus.branches[0].id.clone();
     // EIF4A3 suffix(2, counted) | body | prefix(1): a 3'-anchored tail that shows 1 suffix unit
     // has not seen the whole counted suffix, whatever the open-run threshold.
-    assert!(!partial_closes_count(&locus, (&id, &[1, 6, 1]), false, 1));
-    assert!(partial_closes_count(&locus, (&id, &[2, 6, 1]), false, 1));
+    assert!(!partial_closes_count(
+        &locus,
+        (&id, &[1, 6, 1]),
+        (false, false),
+        1
+    ));
+    assert!(partial_closes_count(
+        &locus,
+        (&id, &[2, 6, 1]),
+        (false, false),
+        1
+    ));
     Ok(())
 }
 

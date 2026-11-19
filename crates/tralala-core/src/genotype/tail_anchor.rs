@@ -147,6 +147,46 @@ pub(crate) fn literal_ambiguous(
     })
 }
 
+/// Whether a tail runs on past its open repeat into the non-empty literal beside it by at least
+/// `min_bp` bases where the counts put it, give or take less than one unit (a flank-side junction
+/// base read into the tail: a `SNP` at the flank's last base), `tail` in pack orientation: the
+/// literal then closes the repeat like a flank. `DBQD2_XYLT1`'s 163 bp `tail` literal keeps its
+/// 3' flank out of short-read reach; reads through the body into it show the count (ws-16).
+pub(crate) fn reads_into_literal(
+    segs: &[CompiledSegment],
+    (counts, tail): (&[u32], &[u8]),
+    (from_seg0, min_run, min_bp): (bool, u32, usize),
+) -> bool {
+    let (true, (_, Some(j))) = (
+        segs.len() == counts.len(),
+        closed_segments(counts, from_seg0, min_run),
+    ) else {
+        return false;
+    };
+    let next = if from_seg0 {
+        j.checked_add(1)
+    } else {
+        j.checked_sub(1)
+    };
+    let Some(CompiledSegment::Fixed { seq, .. }) = next.and_then(|k| segs.get(k)) else {
+        return false;
+    };
+    let n = min_bp.max(1);
+    let bp = |r: Range<usize>| -> usize { r.map(|i| seg_bp(&segs[i], counts[i])).sum() };
+    let (at, want) = if from_seg0 {
+        (Some(bp(0..j + 1)), seq.get(..n))
+    } else {
+        let end = tail.len().checked_sub(bp(j..segs.len()));
+        (
+            end.and_then(|e| e.checked_sub(n)),
+            seq.len().checked_sub(n).and_then(|s| seq.get(s..)),
+        )
+    };
+    let slack = seg_bp(&segs[j], 1).saturating_sub(1);
+    let near = at.map_or(0..0, |a| a.saturating_sub(slack)..a + slack + 1);
+    want.is_some() && near.into_iter().any(|a| tail.get(a..a + n) == want)
+}
+
 /// Partial-read factor: stutter on each completed segment (tempered by `segment_cross_weight`
 /// through a literal) and the open one's lower bound, scored like the 1-D bound: a 3' `SCA17`
 /// tail of 25 units bounds the last tract, not the total. That bound replaces the 1-D one
@@ -176,7 +216,9 @@ pub(crate) fn partial_state_factor(
 
 #[cfg(test)]
 mod tests {
-    use super::{anchor_tail_counts, fold_interrupted_open_run, literal_ambiguous};
+    use super::{
+        anchor_tail_counts, fold_interrupted_open_run, literal_ambiguous, reads_into_literal,
+    };
     use crate::catalog::types::{CompiledSegment, SegmentLengthPrior, UnitDef};
 
     fn rep(seq: &[u8]) -> CompiledSegment {
@@ -304,5 +346,43 @@ mod tests {
         assert!(!literal_ambiguous(&segs, (&[0, 0, 9], wrong), (false, 2)));
         let runx = [rep(b"CAG"), lit(b"GAG"), rep(b"GCG")];
         assert!(!literal_ambiguous(&runx, (&[3, 0, 4], wrong), (true, 2)));
+    }
+
+    /// `XYLT1`-like `(GCC)n spacer (GCC)n tail`: a 5' tail through the body and 10 bases of the
+    /// tail literal closes the body; 9 bases, a wrong count, or a mismatched literal do not. The
+    /// mirror (3' tail through the first repeat into the spacer) closes it too.
+    #[test]
+    fn a_tail_read_into_the_literal_past_its_open_repeat_closes_it() {
+        let (spacer, tail) = (b"TCGGCTCGCCGCTGCTCC", b"TCCACCGCCGCGGCGCGGAG");
+        let segs = [rep(b"GCC"), lit(spacer), rep(b"GCC"), lit(tail)];
+        let read = |into: usize| -> Vec<u8> {
+            [
+                &b"GCC".repeat(7)[..],
+                spacer,
+                &b"GCC".repeat(16),
+                &tail[..into],
+            ]
+            .concat()
+        };
+        let at = |c: [u32; 4], r: &[u8]| reads_into_literal(&segs, (&c, r), (true, 2, 10));
+        assert!(at([7, 0, 16, 0], &read(10)));
+        assert!(!at([7, 0, 16, 0], &read(9)));
+        assert!(!at([7, 0, 15, 0], &read(13)));
+        let snp = [&b"T"[..], &read(12)].concat();
+        assert!(at([7, 0, 16, 0], &snp));
+        let mut typo = read(12);
+        typo[7 * 3 + spacer.len() + 48 + 4] = b'A';
+        assert!(!at([7, 0, 16, 0], &typo));
+        let three = [&spacer[spacer.len() - 12..], &b"GCC".repeat(16)[..], tail].concat();
+        assert!(reads_into_literal(
+            &segs,
+            (&[0, 0, 16, 0], &three),
+            (false, 2, 10)
+        ));
+        assert!(!reads_into_literal(
+            &segs,
+            (&[0, 0, 16, 0], &three),
+            (false, 2, 13)
+        ));
     }
 }
