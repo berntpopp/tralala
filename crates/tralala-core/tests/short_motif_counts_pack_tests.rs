@@ -84,29 +84,47 @@ fn tile(
 
 /// `(REPCN, MC)` per allele, sorted, of a diploid sample of `haps` on `locus` (reference tract
 /// `haps[0]`).
-fn call(mut locus: LocusSpec, haps: &[Vec<u8>; 2], seed: u64) -> Vec<(u32, Vec<u32>)> {
+fn call(locus: LocusSpec, haps: &[Vec<u8>; 2], seed: u64) -> Vec<(u32, Vec<u32>)> {
+    let alleles = call_on(locus, &haps[0], &[(&haps[0], 37), (&haps[1], 37)], seed);
+    let mut got: Vec<(u32, Vec<u32>)> = alleles.into_iter().map(|a| (a.0, a.2)).collect();
+    got.sort();
+    got
+}
+
+/// `(REPCN, AL, MC)` per allele of a diploid sample whose reads tile each `(tract, base
+/// quality)` of `haps` once, on `locus` with reference tract `ref_body`.
+fn call_on(
+    mut locus: LocusSpec,
+    ref_body: &[u8],
+    haps: &[(&[u8], u8)],
+    seed: u64,
+) -> Vec<(u32, u32, Vec<u32>)> {
     let mut rng = RngStream::new(seed, "MCPACK_FLANK");
     let (left, right) = (random_seq(FLANK, &mut rng), random_seq(FLANK, &mut rng));
     locus.start0 = FLANK as u64;
-    locus.end = (FLANK + haps[0].len()) as u64;
-    let window = [left.as_slice(), &haps[0], &right].concat();
+    locus.end = (FLANK + ref_body.len()) as u64;
+    let window = [left.as_slice(), ref_body, &right].concat();
     let Ok(ref_ctx) = LocusRefContext::from_window(&locus, 0, &window) else {
         return Vec::new();
     };
     let mut rr = RngStream::new(seed, "MCPACK_READS");
     let mut reads = Vec::new();
-    for (i, h) in haps.iter().enumerate() {
-        let src = (h.as_slice(), haps[0].len());
-        reads.extend(tile((&left, &right), src, &format!("h{i}"), &mut rr));
+    for (i, &(h, q)) in haps.iter().enumerate() {
+        let mut tiles = tile(
+            (&left, &right),
+            (h, ref_body.len()),
+            &format!("h{i}"),
+            &mut rr,
+        );
+        for r in &mut tiles {
+            r.qual.fill(q);
+        }
+        reads.extend(tiles);
     }
     let c = genotype_locus(&locus, &ref_ctx, &reads, &GenotypeConfig::default(), None);
-    let mut got: Vec<(u32, Vec<u32>)> = c
-        .alleles
-        .iter()
-        .map(|a| (a.repcn, a.motif_counts.clone()))
-        .collect();
-    got.sort();
-    got
+    (c.alleles.into_iter())
+        .map(|a| (a.repcn, a.allele_bp, a.motif_counts))
+        .collect()
 }
 
 fn htt(cag: usize, ccg: usize) -> Vec<u8> {
@@ -411,6 +429,40 @@ fn xylt1_long_allele_with_longer_internal_run_is_exact() -> TestResult {
     for (a, b) in [((7, 16), (12, 25)), ((7, 16), (17, 25))] {
         for got in pack_repcns("DBQD2_XYLT1", xylt1, (a, b))? {
             assert_eq!(got, vec![16, 25], "{a:?}/{b:?}");
+        }
+    }
+    Ok(())
+}
+
+/// Sim multi3/ml3 `FAME8_RAI1` pack 89/98 bp (`MC` `15_4_2_0`, `18_1_2_0`): the 98 bp allele's
+/// reads are a clean one at low base quality and a sharper one with errors, whose units split
+/// differently. The per-slot consensus mixed them into 100 bp, was rejected, and the template
+/// reported `MC` `21_0_0_0` at 98 bp. Each allele keeps its length and motif counts that sum to
+/// that length.
+#[test]
+fn rai1_pack_noisy_allele_keeps_length_and_motif_counts() -> TestResult {
+    let locus = pack("FAME8_RAI1")?;
+    let ref_body = b"TTTTATTTTATTTTATATTTTATTTTATTATTTTATTTTATTTTATTTTATTTTATTATTTTATTTTATTTTATTTTATTTTATTTTATTTTATTTTA";
+    let h1 = b"TTTTATTATTTTATTTTATTTTATATTTTATATTTTATATTTTATTTTATATTTTATTTTATTATTTTATTTTATTTTATTTTATTTTA";
+    let h2 = b"TTTTATTTTATTTTATTTTATTTTATTTTATTTTATTATTTTATTTTATTTTATTTTATTTTATTTTATATTTTATTTTATTTTATTTTATTATTTTA";
+    // The sim's second 98 bp read of h2, with its sequencing errors.
+    let noisy = b"TTTTATTTTATTTTATTTTATTTTATTTTATTTTTTTATTTTATATTATTTTATTTTATTTTATTTTATATTTAATTTAATTTTATTATATTATTTTA";
+    let lens: Vec<u32> = (locus.motifs_ref_oriented.iter())
+        .map(|m| u32::try_from(m.len()))
+        .collect::<Result<_, _>>()?;
+    let haps: [(&[u8], u8); 3] = [(h1, 37), (h2, 15), (noisy, 37)];
+    for seed in 1..=3 {
+        let got = call_on(locus.clone(), ref_body, &haps, seed);
+        let mut al_mc: Vec<(u32, Vec<u32>)> = got.iter().map(|a| (a.1, a.2.clone())).collect();
+        al_mc.sort();
+        assert_eq!(
+            al_mc,
+            [(89, vec![15, 4, 2, 0]), (98, vec![18, 1, 2, 0])],
+            "seed {seed}"
+        );
+        for (_, al, mc) in &got {
+            let sum: u32 = mc.iter().zip(&lens).map(|(c, l)| c * l).sum();
+            assert_eq!(sum, *al, "seed {seed}: MC {mc:?} vs AL {al}");
         }
     }
     Ok(())
