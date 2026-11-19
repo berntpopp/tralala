@@ -169,18 +169,14 @@ pub struct ShortModelParams {
     /// ends there, with the boundary at the hit itself. Real hits keep the probe offset minus
     /// flank deletions (>= 17 bp on the long-read gate sets).
     pub flank_reprobe_min_flank_bp: usize,
-    /// A single spanning long read calls an expanded allele (`FILTER=LowSupport`,
-    /// `SINGLE_READ_ALLELE`) when it is at least this many times the other allele (`2.0`) and
-    /// `single_read_allele_min_bp` long; at a locus with clinical bands, also `pathogenic` by them.
+    /// One spanning long read calls an expanded allele (`LowSupport`, `SINGLE_READ_ALLELE`) at
+    /// >= this times the other (`2.0`), `single_read_allele_min_bp` long, pathogenic if banded.
     pub single_read_allele_min_ratio: f64,
-    /// Length floor of that read in bp (`300`: past the normal range of the known STR loci; at
-    /// least 30, below which spanning slices skip the repeat-like check).
+    /// Length floor of that read in bp (`300`, past normal STR ranges; >= 30 for the repeat check).
     pub single_read_allele_min_bp: u32,
     /// GQ cap of a call with a single-read allele (`3`).
     pub single_read_allele_gq: u32,
-    /// Long reads ending inside the expansion (the censored rescue's test: at least 2, past the
-    /// normal allele by > 12 units) lift that flag (`true`): they prove the expansion, only its
-    /// size rests on one read (ws-12a, real ONT C9orf72: 1 spanning + 8-9 censored reads).
+    /// Censored reads that pass the rescue test prove the expansion: no such flag (`true`, ws-12a).
     pub single_read_censored_confirms: bool,
     /// Cap on a long-read cluster's observed unit sd before the somatic test, as a multiple of
     /// its robust sd `1.4826 * MAD` (`2.0`): a few gross outliers stay germline.
