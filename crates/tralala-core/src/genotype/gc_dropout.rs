@@ -50,11 +50,12 @@ pub struct GcDropoutParams {
     pub span_tie_ratio: f64,
     /// `GQ` cap on a call with a lower-bound allele (`5`).
     pub lower_bound_max_gq: u32,
-    /// In-repeat fragment efficiency by the reference tract's `GC`, relative to the flank
-    /// windows `gc_ratio` fits: piecewise-linear `[gc, efficiency]` knots, flat past either end
-    /// (`[0.80, 1.0], [0.90, 0.72], [1.0, 0.60]`). A fragment inside a long polyalanine `GCN`
-    /// tract is all high-`GC`, unlike any 100 bp flank window; the sim keeps 0.6-0.8 of its
-    /// fragment starts there (tract `GC` 0.88-1.0) against ~1.1 inside `CAG` (`GC` 0.67).
+    /// Kept share of pure in-repeat pairs by their fragment `GC` (the reference tract's, diluted
+    /// by the window's when the allele is shorter than the mean insert), on top of `gc_ratio`:
+    /// piecewise-linear `[gc, efficiency]` knots, flat past either end (`[0.80, 1.0],
+    /// [0.90, 0.72], [1.0, 0.60]`). A fragment inside a long polyalanine `GCN` tract is all
+    /// high-`GC`, unlike any 100 bp flank window `gc_ratio` fits; the sim keeps 0.6-0.8 of
+    /// those fragments (tract `GC` 0.88-1.0) against ~1.1 inside `CAG` (`GC` 0.67).
     pub tract_efficiency: [[f64; 2]; 3],
 }
 
