@@ -21,11 +21,12 @@ use crate::genotype::types::{
     CalledAllele, EvidenceCounts, LocusCall, LocusJob, RawReadRecord, TechMode, UnitSpread,
     sort_coupled_alleles,
 };
-use crate::num::{
-    f64_to_u32_clamped, ln_poisson_pmf, logsumexp, stride_keep, u32_to_f64, usize_to_f64,
-};
+use crate::num::{f64_to_u32_clamped, logsumexp, stride_keep, u32_to_f64, usize_to_f64};
 use crate::repeat_mut::{LongMutEvalEnv, evaluate_long_repeat_mut};
 
+#[path = "long_censored.rs"]
+pub(crate) mod censored;
+use censored::rescue_censored_allele;
 #[path = "long_gq.rs"]
 pub(crate) mod gq;
 #[path = "long_single.rs"]
@@ -370,72 +371,6 @@ fn call_spanning_cluster(
         somatic_sd: som_opt,
         cpg_meth,
         spread: UnitSpread::from_sorted(&units_sorted),
-    }
-}
-
-fn rescue_censored_allele(
-    censored: &[CensoredLongObs],
-    locus: &LocusSpec,
-    profile: &SampleProfile,
-    ploidy: usize,
-) -> CalledAllele {
-    let max_bp = censored.iter().map(|c| c.tail_bp).max().unwrap_or(300);
-    let max_u = censored.iter().map(|c| c.min_units).max().unwrap_or(10);
-    let u_bp = locus.primary_motif_len.max(1);
-    let r_long = profile.mean_read_len.max(1_000.0);
-    let hap_rate = (profile.flank_depth / (r_long * usize_to_f64(ploidy.max(1)))).max(1e-4);
-
-    let hi_u = max_u.saturating_mul(4).min(12_000).max(max_u + 100);
-    let step = f64_to_u32_clamped(u32_to_f64(hi_u - max_u) / 200.0).max(1);
-    let mut best_u = max_u;
-    let mut best_ll = f64::NEG_INFINITY;
-    let mut cands = Vec::new();
-    let mut lls = Vec::new();
-
-    let mut u = max_u;
-    while u <= hi_u {
-        let l_bp = f64::from(u.saturating_mul(u_bp)).max(f64::from(max_bp));
-        let exp_span = hap_rate * (r_long - l_bp - 40.0).max(0.0);
-        let eff_trunc = l_bp.min(r_long - 20.0).max(150.0);
-        let exp_cens = 2.0 * hap_rate * eff_trunc;
-        let ll = ln_poisson_pmf(0, exp_span) + ln_poisson_pmf(censored.len() as u64, exp_cens)
-            - usize_to_f64(censored.len()) * eff_trunc.ln();
-        if ll > best_ll {
-            best_ll = ll;
-            best_u = u;
-        }
-        cands.push(u);
-        lls.push(ll);
-        u += step;
-    }
-    let (ci_lo, ci_hi) = hpd_from_candidates(&cands, &lls, best_u);
-
-    let meth_vals: Vec<f64> = censored
-        .iter()
-        .filter_map(|c| c.cpg_meth.map(|m| f64::from(m.clamp(0.0, 1.0))))
-        .collect();
-    let cpg_meth = (!meth_vals.is_empty())
-        .then(|| meth_vals.iter().sum::<f64>() / usize_to_f64(meth_vals.len()));
-    // No read spans a censored allele: a multi-motif split is unknown (empty), never all-first.
-    let mc = if locus.motifs_ref_oriented.len() == 1 {
-        vec![best_u]
-    } else {
-        Vec::new()
-    };
-
-    CalledAllele {
-        repcn: best_u,
-        ci_lo: ci_lo.max(max_u).min(best_u),
-        ci_hi: ci_hi.max(best_u),
-        allele_bp: best_u.saturating_mul(u_bp).max(max_bp),
-        motif_counts: mc,
-        branch_id: censored[0].branch_id.clone(),
-        alt_seq: None,
-        class_resolved: false,
-        purity: None,
-        somatic_sd: None,
-        cpg_meth,
-        spread: None,
     }
 }
 
