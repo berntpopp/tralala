@@ -1288,3 +1288,22 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
 - SCA27B ← FRDA GAA is not identifiable (agent and referee agree with truth): both tracts are pure GAA and both long alleles sit at or above read-pair saturation. Spanning, flanking and enclosing reads number 0–5, anchored counts overlap (9–26 vs 9–20), and only the pooled count differs. The caller conserves the total but every split is a fixed point.
   - Decision: honest uncertainty (ws-8b PoolShared FILTER plus a CI up to "the whole pool"), judged on multi plus the new multi3 cell (FRDA/SCA27B varied both ways).
   - The ~2× anchored count against irrtruth is a definition difference (the caller accepts mates ≥ 85 % repeat), not a leak.
+- R115 = 709f554 (fast-forward of int-r115): ws-9a a08edb8 and ws-8b fb74e6f on top of R114 (OUTPUT-CHANGING).
+  - ws-9a (wrong PASS):
+    - A compound-locus allele builds its consensus only from reads of its own length and count. DM2 had two 43-unit alleles at 130 and 134 bp averaged into 132/132.
+    - A pack class sets the fit bar only for counts it can hold. FXS: `two_AGG` needs at least 21 units, which pulled a 19-unit read up to 21.
+    - Amplicon counts start at the class floor.
+    - The review caught the keyed restriction missing in motif_tally (RUNX2 run states) and the amplicon floor; both were fixed in a08edb8.
+  - ws-8b PoolShared (default on, by user decision): when ≥ 2 loci have a long allele (> read length) sized by one pool label that supplies ≥ 0.5 of their pool pairs, and their own REPCI excludes the no-pool or whole-pool call, each gets FILTER PoolShared and CIs widened from own reads (local pairs kept) to the whole pool, for every allele past read length plus SUMCI. The point call is unchanged. Knobs: sink_gate.pool_shared.{enabled, min_label_frac}.
+  - Sim (it4R115 vs R114):
+    - multi caller wrong PASS 7 → 3, exact 1868 → 1872; pack wrong PASS 100 → 97;
+    - DM2 multi2 ml6/ml9 → right PASS;
+    - single-locus sets: 0 changes;
+    - PoolShared: FOXL2/TBX1 56/56, SCA27B/FRDA 34, truth in CI 100 %, HTT 0, 0 PASS lost.
+  - rw2k: calls identical to R114 (HG002 1637/1737, CHM 1834/1918); real data has no PoolShared holders.
+  - Timing equal to R114 (HG002 55 s vs EH 171 s; CHM 350 s vs EH 372 s).
+- ws-9b (efad64f, sim P11a ACCEPT, held for an MC fix):
+  - RAI1 −1 was a consensus bug: `TTTTA TA` was decomposed as `T` + `TTTATA` and the loose base dropped. close_unit_gaps fixes it; multi wrong PASS 3 → 3, multi3 10 → 6.
+  - But multi3/ml3 MC regressed to 21_0_0_0 against truth 18_1_2_0 (inconsistent with 98 bp); a fix is pending.
+  - Thin ±1 hets (PHOX2B ml3 3/9 minor fragments, FAME1 ml7 3/7) are irreducible: true hets in the same cells sit at 2/8 and 2/6. Every rule tried (binomial cap, purity slip, stutter 1e-3/2e-3) fails "removed ≥ lost on every set". Their GQ (22, 34) sits in the true thin-het tail.
+  - Calibration note for later: ±1 hets at GQ 20–39 are about 15 % wrong (2/13).
