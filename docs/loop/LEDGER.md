@@ -1307,3 +1307,16 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
   - But multi3/ml3 MC regressed to 21_0_0_0 against truth 18_1_2_0 (inconsistent with 98 bp); a fix is pending.
   - Thin ±1 hets (PHOX2B ml3 3/9 minor fragments, FAME1 ml7 3/7) are irreducible: true hets in the same cells sit at 2/8 and 2/6. Every rule tried (binomial cap, purity slip, stutter 1e-3/2e-3) fails "removed ≥ lost on every set". Their GQ (22, 34) sits in the true thin-het tail.
   - Calibration note for later: ±1 hets at GQ 20–39 are about 15 % wrong (2/13).
+- Merged ws-9b (786f996) on R115 (R116, OUTPUT-CHANGING).
+  - RAI1 mixed-unit consensus keeps the bases between units (close_unit_gaps).
+  - MC falls back to a supporting read of the allele's exact length when the consensus counts miss bases. This fixes the efad64f MC regression: RAI1 multi3/ml3 21_0_0_0 → truth 18_1_2_0.
+  - Sim (it4P11b vs R115):
+    - multi exact 1872 → 1876, wrong PASS 3 = 3;
+    - multi3 wrong PASS 10 → 6, exact 1417 → 1421;
+    - single-locus sets 0 changes;
+    - mccheck 2305 = 2305 exact compound alleles, with no MC drift.
+  - rw2k: zero right→wrong; one HG002 TATT 36,48 → 37,48 is now bp-exact.
+  - Timing: HG002 55–56 s (R115 58 s; EH 172 s), CHM 418–429 s (R115 441–472 s; EH 471–495 s) on a slower node.
+- Backlog from the sim MC audit (58 % of compound alleles exact): same-length hets that differ in codon composition (PHOX2B, HOXA13-III, ARX, SOX3, ZIC2/3, PABPN1, HOXD13, RUNX2) report one MC. Fix idea: cluster enclosing reads by tract sequence when the length genotype is hom.
+- CRAM speed (ws-5aa): the sweep on CHM CRAM is 87 % of wall time (306 s, 1624 s CPU) against 41 s / 239 s CPU on the HG002 BAM, for similar bytes read. The purity test needs only seq/qname/flags, so the plan is lazy decoding; same-sample BAM vs CRAM is measured first.
+- User: memory is not a priority (commodity hardware is fine).
