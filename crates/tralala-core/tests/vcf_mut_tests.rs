@@ -643,5 +643,19 @@ fn long_band_pass_skips_lowgq_and_wideci_when_bands_are_certain() -> TestResult 
         filter(true, ["normal", "pathogenic"], true)?,
         "LowGQ;LowSupport;WideCI"
     );
+    let mut call = make_base_tr_call("C9", 3_074_877);
+    (call.gq, call.read_tech) = (1, TechMode::Ont);
+    call.str_band = vec![Some("normal".to_owned()), Some("pathogenic".to_owned())];
+    if let Some(a) = call.alleles.last_mut() {
+        a.somatic_sd = Some(40.0);
+    }
+    let pg = PassGqParams {
+        long_band_pass: true,
+        ..PassGqParams::DEFAULT
+    };
+    assert!(
+        !pg.band_confident(&call),
+        "a somatic allele never band-passes"
+    );
     Ok(())
 }
