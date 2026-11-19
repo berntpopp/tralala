@@ -600,6 +600,22 @@ fn segment_supra_gq(post: &PosteriorSummary, tbl: &ModelTables) -> Option<u32> {
     post.map_indices.iter().any(supra).then_some(post.gq_exact)
 }
 
+/// Caps the call's `GQ` by [`segment_supra_gq`] and the thin +-1-unit het cap (ws-9d).
+fn final_gq(
+    call: &mut LocusCall,
+    (post, tbl): (&PosteriorSummary, &ModelTables),
+    frags: &ClassifiedFragments,
+    prof: &SampleProfile,
+) {
+    call.gq = call.gq.min(segment_supra_gq(post, tbl).unwrap_or(u32::MAX));
+    let units: Vec<u32> = frags
+        .enclosing
+        .iter()
+        .map(|e| e.best_decomp.repcn)
+        .collect();
+    prof.short_model.pass_gq.cap_thin_pm1(call, &units);
+}
+
 /// [`genotype_short_locus`] and the call's #18 size-window `GQ` (before [`segment_supra_gq`]),
 /// which `compound_split` takes as the pairing confidence of the whole call.
 pub(crate) fn genotype_short_locus_windowed(
@@ -665,9 +681,7 @@ pub(crate) fn genotype_short_locus_windowed(
     super::satellite::flag_call(&mut call, &frags, &cn_prof);
     super::pool_only::flag_call(&mut call, &cn_alloc, &cn_prof);
     let window = call.gq;
-    call.gq = call
-        .gq
-        .min(segment_supra_gq(&post, &fine_tbl).unwrap_or(u32::MAX));
+    final_gq(&mut call, (&post, &fine_tbl), &frags, &cn_prof);
     (call, window)
 }
 
