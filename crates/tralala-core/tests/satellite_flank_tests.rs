@@ -140,6 +140,11 @@ fn satellite_gate_off_restores_the_legacy_pool_claim() -> TestResult {
     let reads = ref_pairs(&hap, 9);
     let mut cfg = GenotypeConfig::default();
     cfg.short_model.sink_gate.satellite_flank.enabled = false;
+    // The satellite's own mates fit the flank where they are aligned: no anchored IRRs (ws-10a).
+    let call = call_with_pool(&reads, (&cfg, 4))?;
+    let max_bp = call.alleles.iter().map(|a| a.allele_bp).max().unwrap_or(0);
+    assert!(max_bp < 100, "flank-placed mates size nothing: {max_bp} bp");
+    cfg.short_model.irr_robust.flank_mate_err_ratio = 0.0;
     let call = call_with_pool(&reads, (&cfg, 4))?;
     let max_bp = call.alleles.iter().map(|a| a.allele_bp).max().unwrap_or(0);
     assert!(max_bp > 1_000, "legacy model claims the pool: {max_bp} bp");

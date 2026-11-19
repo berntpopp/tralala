@@ -71,3 +71,73 @@ fn clipped_near_motif_flank_is_not_counted_as_spanning_repeat() -> Result<(), St
         ))
     }
 }
+
+/// `HG002` `chr14:96768742` `(CCTT)5` (truth 20,20) sits in a degenerate `CT`-rich stretch whose
+/// flanks look alike. Read pair `2:1171:7600:15655` lies wholly right of the tract; its forward
+/// mate (`39M112S`) matches the reference for 39 bp, then reads 112 bp of low-quality junk.
+/// A left-flank-like piece anchored it, so the 126 bp after it counted as repeat overhang: no
+/// unit decomposes there, yet the raw overhang kept a 120 bp bound (called 20,132).
+#[test]
+fn an_overhang_with_no_repeat_units_bounds_nothing() -> Result<(), String> {
+    let bed = "chr14\t96768742\t96768762\tID=RW_neg_chr14_96768742;MOTIFS=CCTT;STRUC=(CCTT)n\n";
+    let locus = parse_trgt_catalog(bed)
+        .map_err(|e| e.to_string())?
+        .remove(0);
+    let ref_ctx = LocusRefContext::from_window(&locus, 96_768_342, CHR14_WINDOW.as_bytes())
+        .map_err(|e| e.to_string())?;
+    let prof = SampleProfile::calibrate(&[], &locus, &ref_ctx, 2, &GenotypeConfig::default());
+    let read =
+        |(seq, qual): (&str, &str), (pos0, end0, flag): (i64, i64, u16), cigar| RawReadRecord {
+            qname: b"A00744:46:HV3C3DSXX:2:1171:7600:15655".to_vec(),
+            seq: seq.as_bytes().to_vec(),
+            qual: qual.bytes().map(|b| b - 33).collect(),
+            pos0,
+            end0,
+            mapq: 60,
+            flag,
+            trail_soft_clip: if flag == 163 { 112 } else { 0 },
+            cigar_ops: cigar,
+            ..RawReadRecord::default()
+        };
+    let mut fwd = read(
+        CHR14_FWD,
+        (96_768_777, 96_768_816, 163),
+        vec![39 << 4, (112 << 4) | 4],
+    );
+    let cigar = vec![76 << 4, (20 << 4) | 2, 55 << 4, (1 << 4) | 2, 20 << 4];
+    let mut rev = read(CHR14_REV, (96_768_849, 96_769_021, 83), cigar);
+    (fwd.next_pos0, rev.next_pos0) = (rev.pos0, fwd.pos0);
+    let mut scratch = DecompScratch::default();
+    let f = reconcile_and_classify_short(&[fwd, rev], &locus, &ref_ctx, &prof, &mut scratch);
+    let bounds: Vec<u32> = f.spanning_pairs.iter().map(|s| s.min_repeat_bp).collect();
+    if bounds.iter().all(|&bp| bp <= 20) {
+        Ok(())
+    } else {
+        Err(format!("spanning min_repeat_bp {bounds:?}"))
+    }
+}
+
+/// `hg38` `chr14:96768343-96769162`.
+const CHR14_WINDOW: &str = concat!(
+    "CCCACAGAGGGCACACCAGGAAGGCACACTACAGTTGCAAGAACGAACGGGAAAACAGAGGAAGTGAGGTCAGCTGAAGGGAGATAAAGGGCAGAGCCTC",
+    "CACAAGCCAGCCTATGAGTGCCCCTCTCCCCTTGCTCTCCTTCCCTTCCTCCTCCCTCCCTTCCTCCCTCCTTCTTTCCTTCCTTCCCAGCCTTGCTTCC",
+    "CTCCCTTCCATCCGTCCTTTCTTCCATCCCTCCCTCCCTCCCTTCCTCCCTACATCCTTCCTCTCTCTCCCTCCCTCCCTTCCATCCTTCCTCCCTCTCT",
+    "CCCTTCCATCCTTCCTCCCTCCCTTCTTCCTCCTTCCCTTCCTTCTTCCTTCCTTCCTTCCCTTCCTCCTTCCCTTCTTTCCTTCCATCCTTCCTCCTTC",
+    "CCTTCCTTCCTTCCTTCCTTCATCCTTCCCTCCCTCCCTGCCTTCCATCCTTCCTCCTTCCTTCCTCCCTCCCTTCCTTCTTTCCTTCCTCCCTCCCTCC",
+    "CTCGCTTGCTTCCTCTCTCCCTCCCTTCCTTCCTATCTTCATTCCTTCCTTCCTCCCTCCCTCCTTCCTTCTTTCTTCCTTCCTTCCCTCCTTCTTTCTT",
+    "TCTTTCCTTCCTTCTTCCCTTCCTTCCTCCCTCCCTCACTCCCTCCTTCCTTCTTTCCTTTCTTCCTCCCTCCCTCACTCCCTCCTTCTTTCTTTCCTTC",
+    "CTTCCTCCCTCCCTCACTCCCTCCTTCCTTCTTTCCTTCCTCCTCCCTTCCTCCCTCCTTCCTTCTTTCCTTACCTCCTTCCTTCTTCCCTCCCCTCTCC",
+    "CTTCCTTCCTTCCTTCCTTC",
+);
+
+/// The pair's forward mate (`39M112S`) and its `Phred+33` qualities.
+const CHR14_FWD: (&str, &str) = (
+    "CCCTGCCTTCCATCCTTCCTCCTTCCTTCCTCCCTCCCTACCTAAATACCTACCAACCGCACACCCACGCGAGCGTAATCACTCCCACCCGTGCATCAGATAGTAAGGAGGTGCGGACGACCGGCCGCGCTGGGGCGGGGGTCGGGGCGGG",
+    "FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF::,:F,,:,,,,,,,,,,,F,F:F,F:F:F,,::F,,,,,,,,,,,:,,,,,,,,,,,,,,,,,,:,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,:,,,,,,::,,",
+);
+
+/// The pair's reverse mate (`76M20D55M1D20M`).
+const CHR14_REV: (&str, &str) = (
+    "GCTTCCTCTCTCCCTCCCTTCCTTCCTATCTTCATTCCTTCCTTCCTCCCTCCCTCCTTCCTTCTTTCTTCCTTCCTTCCTTCCTTCTTCCCTTCCTTCCTCCCTCCCTCACTCCCTCCTTCCTTCTTTCCTTCCTCCTCCCTTCCTCCCT",
+    "FFFFFF,F,F,FFF,:FFFFFF:F:FFFFF,FF:,FFF:FFFFFFFFF:FFF::::F,F:F:FF,FFF::FFFFFF:FF::FFF:,FFF,:F:FFFFFFF:FFFFFFFFF:FFFFFFFFFFFFFFFFFFFFFFFFFFFFF:FFFFFFFFFF",
+);
