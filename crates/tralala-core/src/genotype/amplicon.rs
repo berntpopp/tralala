@@ -41,11 +41,7 @@ fn enclosing_mol_prob(
         let Some((c_b, ln_b)) = f.branch_decomps.get(b_idx).and_then(|x| *x) else {
             return 0.0;
         };
-        let mut max_ln = f.best_decomp.ln_likelihood;
-        for entry in f.branch_decomps.iter().flatten() {
-            max_ln = max_ln.max(entry.1);
-        }
-        (c_b, (ln_b - max_ln).clamp(-35.0, 0.0).exp())
+        (c_b, (ln_b - f.fit_norm_ln).clamp(-35.0, 0.0).exp())
     } else if f.best_decomp.branch_id == branch.branch_id {
         (f.best_decomp.repcn, 1.0)
     } else {
