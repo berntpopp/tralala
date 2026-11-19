@@ -129,6 +129,11 @@ fn call(
     let mut cfg = GenotypeConfig::default();
     if let Some(x) = edge_chance_min_llr {
         cfg.short_model.edge_chance_min_llr = x;
+        // The ws-7p unenclosed-allele rule also drops those tails' allele: off for the control.
+        cfg.short_model
+            .sink_gate
+            .no_reads
+            .unenclosed_allele_min_expected = 0.0;
     }
     let got = genotype_locus(&locus, &ref_ctx, &reads, &cfg, None);
     let mut units: Vec<u32> = got.alleles.iter().map(|a| a.repcn).collect();
@@ -149,7 +154,7 @@ fn het_seeds(edge_chance_min_llr: Option<f64>) -> Result<Vec<String>, Box<dyn st
 }
 
 /// R36 277a2ab (no edge test, as `edge_chance_min_llr = inf`): 4 of 12 seeds heterozygous,
-/// 15/22-15/25 from junk-extended tails. Since WS-3G (spanning bounds drop far bases the flank
+/// 15/22-15/25 from junk-extended tails (with `unenclosed_allele_min_expected = 0`, ws-7p). Since WS-3G (spanning bounds drop far bases the flank
 /// explains) 2 of 12 remain without the edge test.
 #[test]
 fn gcn_homozygote_with_junk_read_ends_stays_homozygous() -> TestResult {

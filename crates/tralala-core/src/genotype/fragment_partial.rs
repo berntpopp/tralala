@@ -15,6 +15,7 @@ use crate::genotype::tail_anchor::{
 };
 use crate::genotype::types::RawReadRecord;
 use crate::genotype::weak_anchor::partial_far_llrs;
+use crate::num::usize_to_f64;
 
 /// Single-flank anchored read extending `min_units` into the repeat tract.
 #[derive(Debug, Clone)]
@@ -280,6 +281,9 @@ pub(super) fn push_enclosing(
     if let Some(demoted) = weak_end_demotion(hit, (le, rs), mapq, env, scratch) {
         return Some(demoted);
     }
+    if let Some(demoted) = slid_anchor_demotion(hit, (le, rs), env) {
+        return Some(demoted);
+    }
     let rep = &hit.seq_plus[le..rs];
     let (kl, kr) = (
         env.edge.cut_bp(rep, 0, &env.p),
@@ -304,6 +308,55 @@ pub(super) fn push_enclosing(
         });
     }
     None
+}
+
+/// A read under `slid_anchor_max_tract_frac` of the reference tract whose flank piece is
+/// repeat-like and differs from the reference flank next to the tract in
+/// `slid_anchor_min_mismatch` of its `min_unique_anchor_bp` junction bases ([`slid_piece`]):
+/// that flank was placed inside the tract. It is dropped: its partial from the other end would
+/// run on through the repeat-like flank (syn `L362` `TA` 6 units → 38) and size a phantom.
+/// `None`: it stays enclosing.
+fn slid_anchor_demotion(
+    hit: &ReadAnchorHit,
+    (le, rs): (usize, usize),
+    env: &ClassifyEnv<'_>,
+) -> Option<Demoted> {
+    let nr = env.p.sink_gate.no_reads;
+    let ref_bp = usize::try_from(env.locus.ref_len_bp()).unwrap_or(usize::MAX);
+    let short = usize_to_f64(rs - le) < nr.slid_anchor_max_tract_frac * usize_to_f64(ref_bp);
+    if !nr.contraction_needs_unique_anchor || !short {
+        return None;
+    }
+    let seq = &hit.seq_plus;
+    let bad_l = slid_piece(env, &seq[..le], true);
+    let bad_r = slid_piece(env, &seq[rs..], false);
+    (bad_l || bad_r).then_some(Demoted(None))
+}
+
+/// Whether a read's flank `piece` (`left`: the left flank, its junction at the end) is
+/// repeat-like and unlike the reference flank at the junction ([`slid_anchor_demotion`]). One
+/// phase only: the best shift within a unit also explains real slides (ws-7p review).
+fn slid_piece(env: &ClassifyEnv<'_>, piece: &[u8], left: bool) -> bool {
+    let nr = env.p.sink_gate.no_reads;
+    let k = nr.min_unique_anchor_bp;
+    let w = &env.ref_ctx.ref_window;
+    let off = |x: u64| usize::try_from(x.saturating_sub(env.ref_ctx.win_start0)).unwrap_or(0);
+    let (ls, re) = (off(env.locus.start0), off(env.locus.end));
+    let (read, refr) = if left {
+        (
+            piece.get(piece.len().saturating_sub(k)..),
+            w.get(ls.saturating_sub(k)..ls),
+        )
+    } else {
+        (piece.get(..k), w.get(re..re + k))
+    };
+    let (Some(read), Some(refr)) = (read, refr) else {
+        return false;
+    };
+    let mism = (read.iter().zip(refr))
+        .filter(|(a, b)| !a.eq_ignore_ascii_case(b))
+        .count();
+    read.len() == k && mism >= nr.slid_anchor_min_mismatch && env.unique.tested_repeat_like(piece)
 }
 
 /// A cut seen with the same flank-side bases in `edge_insert_min_reads` molecules is a real
