@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::genotype::calibrate::SampleProfile;
 use crate::genotype::fragment::ClassifiedFragments;
-use crate::genotype::types::{AssayMode, CalledAllele};
+use crate::genotype::types::{AssayMode, CalledAllele, LocusCall};
 use crate::num::usize_to_f64;
 
 /// The `"no_reads"` sub-section of `"sink_gate"`.
@@ -199,6 +199,16 @@ pub(crate) fn drop_unenclosed_call(
     }
 }
 
+/// Sets `LowSupport`; such a call never claims `affected`, `at_risk` or `carrier`: its second
+/// allele has no enclosing or `IRR` read (ws-13 sim exome HTT 19/79 with 0 IRRs was affected).
+pub(crate) fn flag_low_support(call: &mut LocusCall, low_support: bool) {
+    call.low_support = low_support;
+    let claims = |z: &str| matches!(z, "affected" | "at_risk" | "carrier");
+    if low_support && call.str_zyg.as_deref().is_some_and(claims) {
+        call.str_zyg = Some("inconclusive".to_owned());
+    }
+}
+
 /// The alleles and (`GQ`, ridge) to report: none (a no-call) when the locus is short of own reads.
 pub(crate) fn gate(
     prof: &SampleProfile,
@@ -381,6 +391,18 @@ mod tests {
         assert_eq!((rc.anchored_irr, rc.flanking_partial), (1, 1), "{rc:?}");
         assert_eq!(call.alleles.len(), 2, "{:?}", call.alleles);
         assert!(!tsv(call)?.contains("NoReads"));
+        Ok(())
+    }
+
+    /// ws-13: a `LowSupport` call never reads `affected`: its long allele has no read of its own.
+    #[test]
+    fn low_support_caps_a_clinical_claim() -> TestResult {
+        for (low, want) in [(true, "inconclusive"), (false, "affected")] {
+            let mut call = call_with(&[None, Some(50)])?;
+            call.str_zyg = Some("affected".to_owned());
+            super::flag_low_support(&mut call, low);
+            assert_eq!(call.str_zyg.as_deref(), Some(want));
+        }
         Ok(())
     }
 
