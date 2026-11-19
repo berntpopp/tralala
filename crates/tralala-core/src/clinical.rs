@@ -123,6 +123,17 @@ impl ClinicalSpec {
             .filter_map(move |id| self.ci_band(id, n, ci))
     }
 
+    /// The mildest plausible band of an allele (a band-less default class counts as `normal`).
+    fn best_band(&self, a: &crate::genotype::CalledAllele) -> Option<String> {
+        let ci = (a.ci_lo, a.ci_hi);
+        let default = self
+            .ci_band("default", a.repcn, ci)
+            .unwrap_or_else(|| "normal".to_owned());
+        (self.plausible_bands(a.repcn, ci))
+            .chain(std::iter::once(default))
+            .min_by_key(|b| severity(b))
+    }
+
     /// An unresolved allele whose plausible classes give different bands: its worst band is a
     /// warning, not a finding, so it never makes a call `affected`, `at_risk` or `carrier`.
     fn class_ambiguous(&self, a: &crate::genotype::CalledAllele) -> bool {
@@ -210,20 +221,28 @@ pub fn locus_fields(
             band
         })
         .collect();
-    let ambiguous = !spec.classes.is_empty() && alleles.iter().any(|a| spec.class_ambiguous(a));
+    let rules = (
+        spec.zygosity_rule.as_deref(),
+        spec.risk_zygosity_rule.as_deref(),
+    );
+    // An ambiguous allele's worst band decides nothing unless its best band gives another status.
+    let best: Vec<Option<String>> = (alleles.iter().zip(&bands))
+        .map(|(a, b)| {
+            if spec.class_ambiguous(a) {
+                spec.best_band(a)
+            } else {
+                b.clone()
+            }
+        })
+        .collect();
     let zyg = (!alleles.is_empty())
         .then(|| {
-            let rules = (
-                spec.zygosity_rule.as_deref(),
-                spec.risk_zygosity_rule.as_deref(),
-            );
-            zygosity(rules, &bands, ploidy).map(|z| {
-                if ambiguous && z != "unaffected" {
-                    "inconclusive"
-                } else {
-                    z
-                }
-            })
+            let worst = zygosity(rules, &bands, ploidy);
+            if worst == zygosity(rules, &best, ploidy) {
+                worst
+            } else {
+                Some("inconclusive")
+            }
         })
         .flatten();
     (bands, zyg, unresolved)

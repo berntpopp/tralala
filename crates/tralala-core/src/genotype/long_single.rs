@@ -105,19 +105,19 @@ pub(super) fn censored_confirms(
     })
 }
 
-/// `STR_FLAGS` value of a call whose longest allele no read spans: its size comes from reads
-/// ending inside the repeat, so `REPCN` is low by up to half (sim ONT C9 400 -> 208); the REPCI
-/// still holds the truth.
+/// `STR_FLAGS` value of a call whose longest allele no read spans: its size comes from read ends
+/// inside the repeat, so `REPCN` is an estimate (sim ONT C9: up to half low where reads stall);
+/// `REPCI` holds the size.
 pub(crate) const LOWER_BOUND_SIZE_FLAG: &str = "LOWER_BOUND_SIZE";
 
 /// Flags [`LOWER_BOUND_SIZE_FLAG`] when the longest allele was sized from censored reads only
-/// (no spread) while another allele has spanning reads.
+/// (no spread), haploid and homozygous rescues included (review ws-13 #5).
 pub(super) fn flag_censored_size(call: &mut LocusCall) {
     let Some(longest) = call.alleles.iter().max_by_key(|a| a.repcn) else {
         return;
     };
     let spanned = |a: &CalledAllele| a.spread.is_some_and(|sp| sp.support > 0);
-    if call.read_counts.censored_long > 0 && !spanned(longest) && call.alleles.iter().any(spanned) {
+    if call.read_counts.censored_long > 0 && !spanned(longest) {
         call.str_flags.push(LOWER_BOUND_SIZE_FLAG.to_owned());
     }
 }

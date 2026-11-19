@@ -289,3 +289,37 @@ fn class_ambiguous_worst_band_is_inconclusive_not_affected() {
     );
     assert_eq!(zyg, Some("inconclusive"));
 }
+
+/// Review ws-13 #3: a resolved pathogenic allele decides a monoallelic call whatever the other,
+/// class-ambiguous allele is, so the call stays `affected`.
+#[test]
+fn ambiguous_allele_that_decides_nothing_keeps_the_status() {
+    let mut patho = class("pathogenic_canonical", Some("pathogenic"), Vec::new());
+    patho.min_units = Some(27);
+    let spec = ClinicalSpec {
+        bands: Vec::new(),
+        classes: vec![patho],
+        zygosity_rule: Some("monoallelic".to_owned()),
+        risk_zygosity_rule: None,
+    };
+    let al = |repcn: u32, hi: u32, resolved: bool, branch: &str| crate::genotype::CalledAllele {
+        repcn,
+        ci_lo: repcn,
+        ci_hi: hi,
+        allele_bp: 5 * repcn,
+        motif_counts: vec![repcn],
+        branch_id: branch.to_owned(),
+        alt_seq: None,
+        class_resolved: resolved,
+        purity: None,
+        somatic_sd: None,
+        cpg_meth: None,
+        spread: None,
+    };
+    let alleles = [
+        al(2, 87, false, "default"),
+        al(400, 400, true, "pathogenic_canonical"),
+    ];
+    let (_, zyg, _) = super::locus_fields(&spec, &alleles, 2);
+    assert_eq!(zyg, Some("affected"));
+}
