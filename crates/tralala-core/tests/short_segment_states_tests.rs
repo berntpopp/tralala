@@ -227,3 +227,44 @@ fn sparse_expansion_mass_survives_a_normal_coarse_map() {
     assert!(top.is_some_and(|hi| hi >= 100), "CI hi {top:?}, GQ {gq:?}");
     assert!(gq.is_some_and(|g| g < 10), "GQ {gq:?}");
 }
+
+/// `DM2` multi2 ml6 (truth 130/134 bp, called 132/132 GQ 59): two alleles of one total (43
+/// units) whose segment vectors differ in length. The MAP held both states; each allele must
+/// keep its own state's reads and length, not one consensus of both.
+#[test]
+fn equal_total_alleles_keep_their_own_segment_lengths() {
+    let (h1, h2, none) = ([15, 7, 21], [16, 8, 19], &[] as &[[usize; 3]]);
+    let want = vec![(mc(h1), al(h1)), (mc(h2), al(h2))];
+    let mut misses = Vec::new();
+    for seed in [3_u64, 17, 41, 77] {
+        let got = call(
+            [(h1, none), (h2, none)],
+            (0, [30, 30]),
+            (seed, &GenotypeConfig::default()),
+        );
+        if got != want {
+            misses.push(format!("seed {seed}: {got:?}"));
+        }
+    }
+    assert!(misses.is_empty(), "want {want:?}, misses: {misses:?}");
+}
+
+/// Two segment states of one length (130 bp) but counts one apart (43 / 44 units): a keyed
+/// state's consensus takes only reads of its own count, or both alleles share one sequence.
+#[test]
+fn equal_length_alleles_one_unit_apart_keep_their_own_reads() {
+    let (h1, h2, none) = ([15, 7, 21], [14, 7, 23], &[] as &[[usize; 3]]);
+    let want = vec![(mc(h2), al(h2)), (mc(h1), al(h1))];
+    let mut misses = Vec::new();
+    for seed in [3_u64, 17, 41, 77] {
+        let got = call(
+            [(h1, none), (h2, none)],
+            (0, [30, 30]),
+            (seed, &GenotypeConfig::default()),
+        );
+        if got != want {
+            misses.push(format!("seed {seed}: {got:?}"));
+        }
+    }
+    assert!(misses.is_empty(), "want {want:?}, misses: {misses:?}");
+}

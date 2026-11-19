@@ -305,6 +305,36 @@ impl ClassBranch {
             })
             .fold(0, u32::saturating_add)
     }
+
+    /// Fewest clinical units the branch holds: its counted fixed units (a fixed-length repeat
+    /// only beside a variable one) plus [`Self::counted_repeat_min_units`].
+    #[must_use]
+    pub fn count_floor(&self) -> u32 {
+        let counted = || {
+            self.segments
+                .iter()
+                .zip(&self.counted_mask)
+                .filter(|s| *s.1)
+        };
+        let variable = counted().any(|(s, _)| {
+            matches!(s, CompiledSegment::Repeat { length_prior, .. }
+                if !matches!(length_prior, SegmentLengthPrior::Fixed(_)))
+        });
+        let fixed = counted()
+            .map(|(s, _)| match s {
+                CompiledSegment::Repeat {
+                    length_prior: SegmentLengthPrior::Fixed(n),
+                    ..
+                } if variable => *n,
+                CompiledSegment::Fixed { counted_units, .. } => *counted_units,
+                CompiledSegment::Array { unit_indices, .. } => {
+                    u32::try_from(unit_indices.len()).unwrap_or(u32::MAX)
+                }
+                _ => 0,
+            })
+            .fold(0, u32::saturating_add);
+        fixed.saturating_add(self.counted_repeat_min_units())
+    }
 }
 
 /// Single sequential 1-based edit inside an `IntraUnitVariant`.

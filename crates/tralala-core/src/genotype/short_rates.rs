@@ -33,6 +33,37 @@ pub(super) fn stutter_weight(
     }
 }
 
+/// The best decomposition log-likelihood of a read over the branches that can hold its count:
+/// a class below its [`ClassBranch::count_floor`](crate::catalog::types::ClassBranch::count_floor)
+/// (`FMR1` `two_AGG`, at least 21 units, fitting a 19-unit read) sets no bar for the others.
+/// Branch 0 holds every count; a dynamic motif-switch winner counts as is.
+pub(super) fn feasible_fit_norm(
+    locus: &crate::catalog::LocusSpec,
+    best: &crate::automaton::DecompositionResult,
+    decomps: &[Option<(u32, f64)>],
+) -> f64 {
+    let listed = best.branch_idx < locus.branches.len();
+    let holds =
+        |b: usize, c: u32| b == 0 || locus.branches.get(b).is_none_or(|cb| c >= cb.count_floor());
+    let norm = decomps
+        .iter()
+        .enumerate()
+        .filter_map(|(b, d)| d.filter(|&(c, _)| holds(b, c)).map(|d| d.1))
+        .fold(
+            if listed {
+                f64::NEG_INFINITY
+            } else {
+                best.ln_likelihood
+            },
+            f64::max,
+        );
+    if norm > f64::NEG_INFINITY {
+        norm
+    } else {
+        best.ln_likelihood
+    }
+}
+
 /// `len_bp`: the grid point's allele length (`branch.len_bp(repcn)`, or a segment vector's).
 pub(super) fn enclosing_point_rate(
     f: &EnclosingFrag,
@@ -46,11 +77,7 @@ pub(super) fn enclosing_point_rate(
         let Some((c_b, ln_b)) = f.branch_decomps.get(b_idx).and_then(|x| *x) else {
             return 0.0;
         };
-        let mut max_ln = f.best_decomp.ln_likelihood;
-        for entry in f.branch_decomps.iter().flatten() {
-            max_ln = max_ln.max(entry.1);
-        }
-        (c_b, (ln_b - max_ln).clamp(-35.0, 0.0).exp())
+        (c_b, (ln_b - f.fit_norm_ln).clamp(-35.0, 0.0).exp())
     } else if f.best_decomp.branch_id == branch.branch_id {
         (f.best_decomp.repcn, 1.0)
     } else {

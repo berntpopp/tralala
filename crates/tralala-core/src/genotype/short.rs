@@ -553,12 +553,17 @@ fn map_alleles(
     scratch: &mut DecompScratch,
 ) -> Vec<CalledAllele> {
     let (mut alleles, partials) = (Vec::new(), &frags.flanking_partials);
+    let mut keys = Vec::new();
     for (slot, &g_idx) in post.map_indices.iter().enumerate() {
         let pt = &fine_tbl.points[g_idx];
         let branch = &branches[pt.branch_idx];
         let model = (&cn_prof.short_model, cn_prof.mean_read_len);
         let (c, ci) = reported_repcn((post, fine_tbl), slot, (branch, partials), ridge, model);
-        let w = (pt.joint && c == pt.repcn).then_some((pt.len_bp, model.0.joint_bp_merge));
+        // A motif-switch segment vector is a length too: an equal total of another vector is
+        // another allele (`DM2`). Uncounted-run states keep the count's consensus: one read of
+        // a run one unit longer can carry a run state (`RUNX2` polyQ).
+        let keyed = pt.joint || (pt.segments.is_some() && branch.runs.is_empty());
+        let w = (keyed && c == pt.repcn).then_some((pt.len_bp, model.0.joint_bp_merge));
         let fp = (frags, model.0);
         let mut allele = materialize_short_allele(locus, branch, (c, ci, w), fp, scratch);
         let state = (pt.segments.as_deref(), pt.len_bp);
@@ -567,8 +572,10 @@ fn map_alleles(
         let mass = post.class_mass.get(slot).copied().unwrap_or(0.0);
         allele.class_resolved |= mass >= cn_prof.short_model.class_resolved_min_mass;
         alleles.push(allele);
+        keys.push(keyed);
     }
-    motif_tally::apply_partial_tallies(&mut alleles, locus, frags, &cn_prof.short_model);
+    let p = &cn_prof.short_model;
+    motif_tally::apply_partial_tallies(&mut alleles, &keys, locus, frags, p);
     alleles
 }
 

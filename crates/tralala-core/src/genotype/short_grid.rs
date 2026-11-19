@@ -276,7 +276,11 @@ fn compile_catalog_branch(
     let mixed = acc.counted_unit_lens.iter().any(|&l| l != unit_bp);
 
     // Branch 0 (reference) stays the catch-all for every length.
-    let floor = acc.min_counted_units + branch.counted_repeat_min_units();
+    let floor = branch.count_floor();
+    debug_assert_eq!(
+        floor,
+        acc.min_counted_units + branch.counted_repeat_min_units()
+    );
     let mut active = ActiveBranch {
         branch_idx: Some(b_idx),
         branch_id: branch.id.clone(),

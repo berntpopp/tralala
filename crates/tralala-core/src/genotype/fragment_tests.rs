@@ -184,3 +184,60 @@ fn phase_shifted_repeat_like_flank_keeps_a_real_contraction() -> Result<(), Stri
     assert!(units.iter().filter(|&&u| u == 6).count() >= 6, "{units:?}");
     Ok(())
 }
+
+/// `FMR1` multi2 ml2 (truth 19/43, called 21/43 GQ 35): reads of the 19-unit allele
+/// `(CGG)3 AGG (CGG)10 AGG (CGG)4` fit `two_AGG` best, a class that holds no fewer than 21
+/// units. That class must not set the bar the other branches' read fit is measured against.
+#[test]
+fn a_class_below_its_count_floor_sets_no_fit_bar() -> Result<(), String> {
+    // The sim's `FMR1` pack: in the repo's, topology dedup merges `two_AGG` into a fixed class.
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/fmr1_two_agg_pack.json"
+    );
+    let json = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+    let locus = crate::catalog::load_pack_json(&json, "hg38").map_err(|e| e.to_string())?;
+    let read = [
+        b"CGG".repeat(3),
+        b"AGG".to_vec(),
+        b"CGG".repeat(10),
+        b"AGG".to_vec(),
+        b"CGG".repeat(4),
+    ]
+    .concat();
+    let mut scratch = DecompScratch::new();
+    let (best, decomps) =
+        crate::automaton::decompose_slice_with_branches(&locus, &read, None, false, &mut scratch);
+    let floor = |b: usize| locus.branches[b].count_floor();
+    let is_two = |b: &crate::catalog::types::ClassBranch| {
+        b.id == "two_AGG" || b.merged_ids.iter().any(|m| m == "two_AGG")
+    };
+    let ids: Vec<&str> = locus.branches.iter().map(|b| b.id.as_str()).collect();
+    let two = locus
+        .branches
+        .iter()
+        .position(is_two)
+        .ok_or(format!("{ids:?}"))?;
+    let (c2, ln2) = decomps[two].ok_or("no two_AGG fit")?;
+    assert!(
+        c2 < floor(two),
+        "two_AGG holds {c2} >= {} {:?}",
+        floor(two),
+        locus.branches[two]
+    );
+    let feasible = decomps
+        .iter()
+        .enumerate()
+        .filter_map(|(b, d)| d.filter(|&(c, _)| b == 0 || c >= floor(b)).map(|d| d.1))
+        .fold(f64::NEG_INFINITY, f64::max);
+    let norm = super::super::short_rates::feasible_fit_norm(&locus, &best, &decomps);
+    assert!(
+        ln2 > feasible,
+        "two_AGG {ln2} is not the better fit ({feasible})"
+    );
+    assert!(
+        (norm - feasible).abs() < 1e-9,
+        "norm {norm}, feasible {feasible}"
+    );
+    Ok(())
+}

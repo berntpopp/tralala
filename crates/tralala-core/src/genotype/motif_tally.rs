@@ -18,13 +18,19 @@ use crate::genotype::types::CalledAllele;
 /// interior `AGG`, [`fits_segment_order`]); otherwise the split stands.
 pub(crate) fn apply_partial_tallies(
     alleles: &mut [CalledAllele],
+    keyed: &[bool],
     locus: &LocusSpec,
     frags: &ClassifiedFragments,
     p: &ShortModelParams,
 ) {
     let totals: Vec<u32> = alleles.iter().map(|a| a.repcn).collect();
+    let sizes: Vec<(u32, u32)> = alleles.iter().map(|a| (a.repcn, a.allele_bp)).collect();
     let slots = locus.motifs_ref_oriented.len();
-    for a in alleles.iter_mut().filter(|a| a.alt_seq.is_none()) {
+    for (i, a) in alleles
+        .iter_mut()
+        .enumerate()
+        .filter(|a| a.1.alt_seq.is_none())
+    {
         let Some((b_idx, cb)) = locus
             .branches
             .iter()
@@ -33,8 +39,13 @@ pub(crate) fn apply_partial_tallies(
         else {
             continue;
         };
-        // A shorter allele's tails mix with the longer one's at the same unit positions.
-        if slots < 2 || totals.iter().any(|&t| t > a.repcn) {
+        // A shorter allele's tails mix with the longer one's at the same unit positions, and an
+        // equal total of another length is another allele's too when lengths key the states
+        // (`DM2` segment vectors; not `RUNX2` uncounted-run states).
+        let by_len = keyed.get(i).copied().unwrap_or(false);
+        let other =
+            |&(t, bp): &(u32, u32)| t > a.repcn || (by_len && t == a.repcn && bp != a.allele_bp);
+        if slots < 2 || sizes.iter().any(other) {
             continue;
         }
         let floor = totals.iter().copied().filter(|&t| t < a.repcn).max();
@@ -263,10 +274,8 @@ mod tests {
         assert!(!fits_segment_order(&[0, 1, 0], &[0]));
     }
 
-    /// A pack allele called on one class takes its `MC` from tails decoded on another class
-    /// that shares its counted motif (`FMR1` `hprc_10A9` tails for a `default` allele).
-    #[test]
-    fn tails_of_another_class_lend_their_units() -> Result<(), String> {
+    /// `FMR1` tails (28 CGG, 2 AGG at 30 units) and a `default` allele per `(repcn, bp)`.
+    fn fmr1_tally(sizes: &[(u32, u32)], keyed: &[bool]) -> Result<Vec<Vec<u32>>, String> {
         let path = concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/../../packs/FXS_FMR1/pack.json"
@@ -279,9 +288,6 @@ mod tests {
             u16::try_from(c).map_err(|e| e.to_string())?,
             u16::try_from(g).map_err(|e| e.to_string())?,
         );
-        let has = |id: &str| locus.branches.iter().any(|b| b.id == id);
-        let ids: Vec<&str> = locus.branches.iter().map(|b| b.id.as_str()).collect();
-        assert!(has("default") && has("hprc_10A9"), "{ids:?}");
         // 30 units: 9 CGG, AGG, 9 CGG, AGG, 10 CGG.
         let chain: Vec<u16> = [
             vec![c16; 9],
@@ -302,23 +308,51 @@ mod tests {
             flanking_partials: tails,
             ..ClassifiedFragments::default()
         };
-        let mut alleles = vec![CalledAllele {
-            repcn: 30,
-            ci_lo: 30,
-            ci_hi: 30,
-            allele_bp: 90,
-            motif_counts: vec![0; locus.motifs_ref_oriented.len()],
-            branch_id: "default".to_owned(),
-            alt_seq: None,
-            class_resolved: false,
-            purity: None,
-            somatic_sd: None,
-            cpg_meth: None,
-            spread: None,
-        }];
-        apply_partial_tallies(&mut alleles, &locus, &frags, &ShortModelParams::default());
-        let mc = &alleles[0].motif_counts;
-        assert_eq!((mc.get(c), mc.get(g)), (Some(&28), Some(&2)), "{mc:?}");
+        let mut alleles: Vec<CalledAllele> = sizes
+            .iter()
+            .map(|&(repcn, allele_bp)| CalledAllele {
+                repcn,
+                ci_lo: repcn,
+                ci_hi: repcn,
+                allele_bp,
+                motif_counts: vec![0; locus.motifs_ref_oriented.len()],
+                branch_id: "default".to_owned(),
+                alt_seq: None,
+                class_resolved: false,
+                purity: None,
+                somatic_sd: None,
+                cpg_meth: None,
+                spread: None,
+            })
+            .collect();
+        apply_partial_tallies(
+            &mut alleles,
+            keyed,
+            &locus,
+            &frags,
+            &ShortModelParams::default(),
+        );
+        Ok(alleles
+            .iter()
+            .map(|a| vec![a.motif_counts[c], a.motif_counts[g]])
+            .collect())
+    }
+
+    /// A pack allele called on one class takes its `MC` from tails decoded on another class
+    /// that shares its counted motif (`FMR1` `hprc_10A9` tails for a `default` allele).
+    #[test]
+    fn tails_of_another_class_lend_their_units() -> Result<(), String> {
+        assert_eq!(fmr1_tally(&[(30, 90)], &[false])?, vec![vec![28, 2]]);
+        Ok(())
+    }
+
+    /// Equal totals of other lengths are other alleles only when their state is keyed by
+    /// length (`DM2` segment vectors), not uncounted-run states (`RUNX2` polyQ).
+    #[test]
+    fn only_keyed_equal_totals_of_other_lengths_withhold_tails() -> Result<(), String> {
+        let sizes = [(30, 90), (30, 93)];
+        assert_eq!(fmr1_tally(&sizes, &[false; 2])?, vec![vec![28, 2]; 2]);
+        assert_eq!(fmr1_tally(&sizes, &[true; 2])?, vec![vec![0, 0]; 2]);
         Ok(())
     }
 }

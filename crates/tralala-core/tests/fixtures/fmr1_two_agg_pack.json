@@ -1,0 +1,244 @@
+{
+ "allele_classes": [
+  {
+   "id": "two_AGG",
+   "segments": [
+    {
+     "chain": {
+      "end_states": [
+       "CGG"
+      ],
+      "start": {
+       "CGG": 1.0
+      },
+      "transitions": {
+       "CGG": {
+        "CGG": 1.0
+       }
+      }
+     },
+     "id": "body",
+     "kind": "repeat",
+     "length": {
+      "kind": "uniform",
+      "max": 10,
+      "min": 9
+     }
+    },
+    {
+     "chain": {
+      "end_states": [
+       "AGG"
+      ],
+      "start": {
+       "AGG": 1.0
+      },
+      "transitions": {
+       "AGG": {
+        "AGG": 1.0
+       }
+      }
+     },
+     "id": "body2",
+     "kind": "repeat",
+     "length": {
+      "kind": "fixed",
+      "value": 1
+     }
+    },
+    {
+     "chain": {
+      "end_states": [
+       "CGG"
+      ],
+      "start": {
+       "CGG": 1.0
+      },
+      "transitions": {
+       "CGG": {
+        "CGG": 1.0
+       }
+      }
+     },
+     "id": "body3",
+     "kind": "repeat",
+     "length": {
+      "kind": "uniform",
+      "max": 10,
+      "min": 9
+     }
+    },
+    {
+     "chain": {
+      "end_states": [
+       "AGG"
+      ],
+      "start": {
+       "AGG": 1.0
+      },
+      "transitions": {
+       "AGG": {
+        "AGG": 1.0
+       }
+      }
+     },
+     "id": "body4",
+     "kind": "repeat",
+     "length": {
+      "kind": "fixed",
+      "value": 1
+     }
+    },
+    {
+     "chain": {
+      "end_states": [
+       "CGG"
+      ],
+      "start": {
+       "CGG": 1.0
+      },
+      "transitions": {
+       "CGG": {
+        "CGG": 1.0
+       }
+      }
+     },
+     "id": "body5",
+     "kind": "repeat",
+     "length": {
+      "kind": "uniform",
+      "max": 22,
+      "min": 1
+     }
+    }
+   ],
+   "weight": 0
+  }
+ ],
+ "builds": {
+  "hg38": {
+   "chrom": "chrX",
+   "end": 147912110,
+   "reference_allele": {
+    "copies": 20,
+    "normal": true,
+    "structure": "(CGG)10 AGG (CGG)9"
+   },
+   "start0": 147912050
+  }
+ },
+ "chrom_class": "X",
+ "count_convention": "total units CGG+AGG (clinical labs count all triplets incl. interruptions); allele classes replace ['body', 'body2', 'body3', 'body4', 'body5', 'body6', 'body7'] with their own units",
+ "flank_bp": 1000,
+ "id": "FXS_FMR1",
+ "identity": {
+  "gene": "FMR1",
+  "hgnc_id": "HGNC:3775",
+  "mane_select": "ENST00000370475",
+  "refseq_select": "NM_002024.6",
+  "region_type": "five_prime_utr",
+  "strand": "+"
+ },
+ "licence": "CC-BY-4.0",
+ "provenance": {},
+ "ranges": {
+  "bands": [
+   {
+    "label": "normal",
+    "max": 44,
+    "min": 5
+   },
+   {
+    "label": "intermediate",
+    "max": 54,
+    "min": 45
+   },
+   {
+    "label": "premutation",
+    "max": 200,
+    "min": 55
+   },
+   {
+    "label": "pathogenic",
+    "max": null,
+    "min": 201
+   }
+  ],
+  "counted_segments": [
+   "body",
+   "body2",
+   "body3",
+   "body4",
+   "body5",
+   "body6",
+   "body7"
+  ],
+  "zygosity_rule": "monoallelic"
+ },
+ "repeat_class": "interrupted_str",
+ "schema": "tralala-locus-pack/1",
+ "segments": [
+  {
+   "chain": {
+    "end_states": [
+     "CGG"
+    ],
+    "start": {
+     "CGG": 1.0
+    },
+    "transitions": {
+     "AGG": {
+      "CGG": 1.0
+     },
+     "CGG": {
+      "AGG": 0.06349206349206349,
+      "CGG": 0.9365079365079365
+     }
+    }
+   },
+   "id": "body",
+   "kind": "repeat",
+   "length": {
+    "kind": "uniform",
+    "max": 44,
+    "min": 5
+   }
+  },
+  {
+   "id": "body2",
+   "kind": "fixed",
+   "sequence": ""
+  },
+  {
+   "id": "body3",
+   "kind": "fixed",
+   "sequence": ""
+  },
+  {
+   "id": "body4",
+   "kind": "fixed",
+   "sequence": ""
+  },
+  {
+   "id": "body5",
+   "kind": "fixed",
+   "sequence": ""
+  },
+  {
+   "id": "body6",
+   "kind": "fixed",
+   "sequence": ""
+  },
+  {
+   "id": "body7",
+   "kind": "fixed",
+   "sequence": ""
+  }
+ ],
+ "unit_orientation": "reference",
+ "units": {
+  "AGG": "AGG",
+  "CGG": "CGG"
+ },
+ "version": "0.1.0"
+}
