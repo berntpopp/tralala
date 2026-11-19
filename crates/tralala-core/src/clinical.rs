@@ -28,6 +28,10 @@ pub struct ClassClinical {
     /// class it is too short for (ws-13: FAME1 2/2 from 2 reads was `affected`).
     #[serde(default)]
     pub min_units: Option<u32>,
+    /// Most counted units of this class (every counted repeat segment's prior bounded); used
+    /// only for a band-less (motif-gated) class, whose length prior is what defines it.
+    #[serde(default)]
+    pub max_units: Option<u32>,
 }
 
 /// Pack clinical metadata: `ranges.bands`, per-class bands/labels and `zygosity_rule`.
@@ -42,6 +46,11 @@ pub struct ClinicalSpec {
     /// Rule for `risk` / `reduced_penetrance` bands; `None` = `zygosity_rule`.
     #[serde(default)]
     pub risk_zygosity_rule: Option<String>,
+    /// Most counted units of the default (non-class) allele when the pack bounds it: a
+    /// motif-gated pack's default is the reference allele (FAME3 `TTTAT` x13), so a longer
+    /// unresolved allele cannot be it (ws-13: FAME3 13/326 was `inconclusive`).
+    #[serde(default)]
+    pub default_max_units: Option<u32>,
 }
 
 /// Higher is worse; drives "worst plausible class" and boundary checks.
@@ -116,21 +125,32 @@ impl ClinicalSpec {
     /// Bands of the default class and of every class the allele can belong to (ws-13: not one
     /// it is too short for).
     fn plausible_bands(&self, n: u32, ci: (u32, u32)) -> impl Iterator<Item = String> + '_ {
-        let fits = move |c: &&ClassClinical| c.min_units.is_none_or(|m| m <= ci.1.max(n));
+        let lo = ci.0.min(n);
+        let short_enough =
+            move |c: &ClassClinical| !c.bands.is_empty() || c.max_units.is_none_or(|m| m >= lo);
+        let fits = move |c: &&ClassClinical| {
+            c.min_units.is_none_or(|m| m <= ci.1.max(n)) && short_enough(c)
+        };
         let classes = self.classes.iter().filter(fits).map(|c| c.id.as_str());
-        std::iter::once("default")
+        let default = self.default_plausible(n, ci).then_some("default");
+        default
+            .into_iter()
             .chain(classes)
             .filter_map(move |id| self.ci_band(id, n, ci))
+    }
+
+    /// The default allele can be this long: banded, or no longer than `default_max_units`.
+    fn default_plausible(&self, n: u32, ci: (u32, u32)) -> bool {
+        !self.bands.is_empty() || self.default_max_units.is_none_or(|m| m >= ci.0.min(n))
     }
 
     /// The mildest plausible band of an allele (a band-less default class counts as `normal`).
     fn best_band(&self, a: &crate::genotype::CalledAllele) -> Option<String> {
         let ci = (a.ci_lo, a.ci_hi);
-        let default = self
-            .ci_band("default", a.repcn, ci)
-            .unwrap_or_else(|| "normal".to_owned());
+        let default = (self.default_plausible(a.repcn, ci))
+            .then(|| (self.ci_band("default", a.repcn, ci)).unwrap_or_else(|| "normal".to_owned()));
         (self.plausible_bands(a.repcn, ci))
-            .chain(std::iter::once(default))
+            .chain(default)
             .min_by_key(|b| severity(b))
     }
 
@@ -142,7 +162,7 @@ impl ClinicalSpec {
             .map(|b| severity(&b))
             .collect();
         // A motif-gated pack's default class has no bands: it is the normal one.
-        if self.ci_band("default", a.repcn, ci).is_none() {
+        if self.default_plausible(a.repcn, ci) && self.ci_band("default", a.repcn, ci).is_none() {
             sevs.push(severity("normal"));
         }
         !a.class_resolved && sevs.iter().min() != sevs.iter().max()
