@@ -477,6 +477,12 @@ impl BamRecord {
         None
     }
 
+    /// Sets the tag-derived fields from the `BAM` auxiliary block `aux` alone.
+    #[cfg(feature = "cram")]
+    pub(crate) fn decode_aux(&mut self, aux: &[u8]) -> Result<(), IoError> {
+        aux::decode_aux_block(aux, self)
+    }
+
     pub(crate) fn decode_from_block(
         &mut self,
         raw: &[u8],
