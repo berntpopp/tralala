@@ -50,6 +50,12 @@ pub struct GcDropoutParams {
     pub span_tie_ratio: f64,
     /// `GQ` cap on a call with a lower-bound allele (`5`).
     pub lower_bound_max_gq: u32,
+    /// In-repeat fragment efficiency by the reference tract's `GC`, relative to the flank
+    /// windows `gc_ratio` fits: piecewise-linear `[gc, efficiency]` knots, flat past either end
+    /// (`[0.80, 1.0], [0.90, 0.72], [1.0, 0.60]`). A fragment inside a long polyalanine `GCN`
+    /// tract is all high-`GC`, unlike any 100 bp flank window; the sim keeps 0.6-0.8 of its
+    /// fragment starts there (tract `GC` 0.88-1.0) against ~1.1 inside `CAG` (`GC` 0.67).
+    pub tract_efficiency: [[f64; 2]; 3],
 }
 
 impl Default for GcDropoutParams {
@@ -64,14 +70,34 @@ impl Default for GcDropoutParams {
             min_span_ratio: 0.2,
             span_tie_ratio: 1.0,
             lower_bound_max_gq: 5,
+            tract_efficiency: [[0.80, 1.0], [0.90, 0.72], [1.0, 0.60]],
         }
     }
 }
 
 impl GcDropoutParams {
-    /// Validation rules: an efficiency floor in `(0, 1]`, non-negative ratios.
-    pub(super) fn rules(&self) -> [(&'static str, bool); 4] {
+    /// In-repeat efficiency of a tract of `gc` ([`Self::tract_efficiency`]).
+    pub(super) fn tract_efficiency_at(&self, gc: f64) -> f64 {
+        let k = &self.tract_efficiency;
+        let i = k.iter().position(|x| gc < x[0]).unwrap_or(k.len());
+        match (i.checked_sub(1).and_then(|j| k.get(j)), k.get(i)) {
+            (Some(a), Some(b)) => a[1] + (b[1] - a[1]) * (gc - a[0]) / (b[0] - a[0]),
+            (Some(a), None) => a[1],
+            (None, Some(b)) => b[1],
+            (None, None) => 1.0,
+        }
+    }
+
+    /// Validation rules: an efficiency floor in `(0, 1]`, non-negative ratios, tract knots
+    /// in strictly ascending `GC` with efficiencies in `(0, 4]`.
+    pub(super) fn rules(&self) -> [(&'static str, bool); 5] {
+        let k = &self.tract_efficiency;
         [
+            (
+                "gc_dropout.tract_efficiency: ascending gc, efficiency in (0, 4]",
+                k.windows(2).all(|w| w[0][0] < w[1][0])
+                    && k.iter().all(|x| x[1] > 0.0 && x[1] <= 4.0),
+            ),
             (
                 "gc_dropout.min_efficiency in (0, 1]",
                 self.min_efficiency > 0.0 && self.min_efficiency <= 1.0,
@@ -175,6 +201,29 @@ mod tests {
             k_pure,
             active: true,
         }
+    }
+
+    /// Knots interpolate linearly and hold flat past either end; `CAG` (0.67) keeps 1.
+    #[test]
+    fn tract_efficiency_interpolates_its_knots() {
+        let p = GcDropoutParams::default();
+        for (gc, want) in [
+            (0.33, 1.0),
+            (0.67, 1.0),
+            (0.8, 1.0),
+            (0.85, 0.86),
+            (0.93, 0.684),
+            (1.0, 0.6),
+        ] {
+            let got = p.tract_efficiency_at(gc);
+            assert!((got - want).abs() < 1e-9, "gc {gc}: {got} vs {want}");
+        }
+        assert!(p.rules().iter().all(|r| r.1));
+        let bad = GcDropoutParams {
+            tract_efficiency: [[0.9, 1.0], [0.8, 0.7], [1.0, 0.6]],
+            ..p
+        };
+        assert!(!bad.rules()[0].1, "knots must ascend in GC");
     }
 
     #[test]

@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use crate::catalog::LocusSpec;
 use crate::genotype::flank_depth::{
-    compute_flank_depth_and_coverage, dup_scale_of, estimate_gc_ratio,
+    compute_flank_depth_and_coverage, dup_scale_of, estimate_gc_ratio, tract_efficiency,
 };
 use crate::genotype::insert_kde::adaptive_kde;
 use crate::genotype::insert_window::ht_positions;
@@ -398,6 +398,7 @@ impl SampleProfile {
         let rho = flank_depth / (2.0 * mean_read_len * usize_to_f64(ploidy.max(1)));
         let gc_bins = (flank_depth, &cfg.short_model.gc_dropout);
         let (gc_ratio, gc_extrapolated) = estimate_gc_ratio(&depth_vec, locus, ref_ctx, gc_bins);
+        let gc_ratio = gc_ratio * tract_efficiency(ref_ctx, &cfg.short_model.gc_dropout);
 
         Self {
             tech,
