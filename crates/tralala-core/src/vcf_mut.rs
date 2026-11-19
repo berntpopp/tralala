@@ -70,7 +70,8 @@ pub(crate) fn build_tr_filter(call: &LocusCall, pass_gq: PassGqParams) -> String
     if call.biallelic_ridge {
         filters.push("SumRidge");
     }
-    if call.gq < pass_gq.for_tech(call.read_tech) {
+    let band_ok = pass_gq.band_confident(call);
+    if call.gq < pass_gq.for_tech(call.read_tech) && !band_ok {
         filters.push("LowGQ");
     }
     if call.low_support {
@@ -94,10 +95,11 @@ pub(crate) fn build_tr_filter(call: &LocusCall, pass_gq: PassGqParams) -> String
     if total_ev < 4 && rc.paired_irr == 0 {
         filters.push("LowDepth");
     }
-    if call
-        .alleles
-        .iter()
-        .any(|a| a.ci_hi.saturating_sub(a.ci_lo) >= 6)
+    if !band_ok
+        && call
+            .alleles
+            .iter()
+            .any(|a| a.ci_hi.saturating_sub(a.ci_lo) >= 6)
     {
         filters.push("WideCI");
     }
