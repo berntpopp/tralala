@@ -334,9 +334,8 @@ pub(super) fn anchored_irr_point_rate(
     let p = &profile.short_model;
     let labelled = branch.matches_motif(&f.canonical_motif);
     // A unit-k-mer mate carries the locus's first motif whatever its units: a branch whose units
-    // cover its bases is its source (`RCPS_EIF4A3` `B`/`A` mates labelled `C`, ws-13c).
-    let covered =
-        !labelled && branch.unit_kmers.base_coverage(&f.irr_seq) >= p.pair_irr_min_purity_kmers;
+    // cover its bases best is its source (`RCPS_EIF4A3` `B`/`A` mates labelled `C`, ws-13c).
+    let covered = !labelled && f.kmer_branches.contains(&branch.branch_id);
     if !labelled && !covered {
         return p.motif_mismatch_rate;
     }

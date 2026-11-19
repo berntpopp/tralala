@@ -54,6 +54,7 @@ fn masses(window: &[u8], seq: &[u8], side: (bool, Option<bool>, f64), lens: &[us
         canonical_motif: b"CCG".to_vec(),
         unique_anchor: true,
         irr_seq: Vec::new(),
+        kmer_branches: Vec::new(),
     };
     lens.iter()
         .map(|&l| weighted_irr_mass(&irr, l, (true, true, 0), &prof))
@@ -210,6 +211,13 @@ fn calibrated_branch_rates(
         canonical_motif: cm.clone(),
         unique_anchor: true,
         irr_seq: seq.to_vec(),
+        kmer_branches: Vec::new(),
+    };
+    let mut fr = ClassifiedFragments::default();
+    fr.anchored_irrs.push(irr);
+    crate::genotype::short_grid::mark_kmer_branches(&mut fr, &branches, p);
+    let Some(irr) = fr.anchored_irrs.pop() else {
+        return Vec::new();
     };
     lens.iter()
         .map(|&l| {
@@ -434,6 +442,7 @@ fn c9_masses(seq: &[u8], side: (bool, Option<bool>, f64), lens: &[usize]) -> Vec
         canonical_motif: b"CCCCGG".to_vec(),
         unique_anchor: true,
         irr_seq: Vec::new(),
+        kmer_branches: Vec::new(),
     };
     lens.iter()
         .map(|&l| weighted_irr_mass(&irr, l, (true, true, 0), &prof))
@@ -559,6 +568,7 @@ CCTCGCTGTGCCGCTGCCGA;STRUC=(CCTCGCTGCGCCGCTGCCGA)n(CCTCGCTGCCGCTGCCGA)n(CCTCGCTG
         canonical_motif: b"CCGCTGCCGACCTCGCTGTG".to_vec(),
         unique_anchor: true,
         irr_seq: Vec::new(),
+        kmer_branches: Vec::new(),
     };
     lens.iter()
         .map(|&l| weighted_irr_mass(&irr, l, (true, true, 0), &prof))
@@ -601,4 +611,50 @@ CCTCGCTGTGCCGCTGCCGA;STRUC=(CCTCGCTGCCGCTGCCGA)n(CCTCGCTGTGCCGCTGCCGA)n\n";
         r.iter().all(|&x| x > 1e-6),
         "B/A mate on the B/A branch: {r:?}"
     );
+}
+
+/// ws-13d: a `C` mate of `RCPS_EIF4A3` is ~0.9 covered by the `B`/`A` reference branch's
+/// 12-mers, above `pair_irr_min_purity_kmers`, so the reference branch absorbed a real `C`
+/// expansion's mates (sim: 1 of 3 carriers flagged). Only branches near the mate's best
+/// coverage place it: the `B`/`A` mate on the reference branch, the `C` mate not.
+#[test]
+fn only_the_best_covering_branch_places_a_kmer_mate() -> Result<(), String> {
+    use crate::genotype::fragment::ClassifiedFragments;
+    use crate::genotype::short_grid::{mark_kmer_branches, select_active_branches};
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../packs/RCPS_EIF4A3/pack.json"
+    );
+    let json = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+    let locus = crate::catalog::load_pack_json(&json, "hg38").map_err(|e| e.to_string())?;
+    let p = GenotypeConfig::default().short_model;
+    let branches = select_active_branches(&locus, &ClassifiedFragments::default(), &p);
+    let reference = branches
+        .first()
+        .map(|b| b.branch_id.clone())
+        .ok_or("no branch")?;
+    let b = &b"CCTCGCTGCCGCTGCCGA"[..];
+    let ab = [b, EIF_A, b, &EIF_A.repeat(6)].concat()[..151].to_vec();
+    let c = b"CCTCGCTGCGCCGCTGCCGA".repeat(8)[..151].to_vec();
+    let mut fr = ClassifiedFragments::default();
+    for seq in [ab, c] {
+        fr.anchored_irrs.push(AnchoredIrrFrag {
+            anchor_dist_bp: 168,
+            irr_repeat_bp: 151,
+            anchored_left: true,
+            read_len: 151,
+            end_llrs: Vec::new(),
+            anchor_mapq: 60,
+            canonical_motif: locus.canonical_motifs.first().cloned().unwrap_or_default(),
+            unique_anchor: true,
+            irr_seq: seq,
+            kmer_branches: Vec::new(),
+        });
+    }
+    mark_kmer_branches(&mut fr, &branches, &p);
+    let placed: Vec<bool> = (fr.anchored_irrs.iter())
+        .map(|a| a.kmer_branches.contains(&reference))
+        .collect();
+    assert_eq!(placed, [true, false], "B/A mate, C mate on {reference}");
+    Ok(())
 }

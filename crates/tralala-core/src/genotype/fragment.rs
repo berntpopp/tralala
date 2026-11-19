@@ -74,6 +74,8 @@ pub(crate) struct AnchoredIrrFrag {
     pub(crate) unique_anchor: bool,
     /// The in-repeat mate's bases: its pool label ([`crate::degenerate::mix_family`]).
     pub(crate) irr_seq: Vec<u8>,
+    /// Active branches placing it by unit 12-mers, not its label (`short_grid::mark_kmer_branches`).
+    pub(crate) kmer_branches: Vec<String>,
 }
 
 /// Reconciled short-read evidence across all 5 generative point-process classes.
@@ -431,16 +433,14 @@ fn try_anchored_irr_direction(
     if super::background::is_flank_placed(irr_r, placed, (env.contig, &cm), &env.p) {
         return None;
     }
-    let start_i = i64::try_from(env.locus.start0).unwrap_or(0);
-    let end_i = i64::try_from(env.locus.end).unwrap_or(0);
     let (d_f, left) = if let Some((u_l, _)) = left_side_anchor(anc_r, anc_h, env) {
-        (u32::try_from((start_i - u_l).max(0)).unwrap_or(0), true)
+        (i64::try_from(env.locus.start0).unwrap_or(0) - u_l, true)
     } else if let Some((u_r, _)) = right_side_anchor(anc_r, anc_h, env) {
-        (u32::try_from((u_r - end_i).max(0)).unwrap_or(0), false)
+        (u_r - i64::try_from(env.locus.end).unwrap_or(0), false)
     } else {
         return None;
     };
-    let piece = flank_piece(anc_r, anc_h, left);
+    let d_f = u32::try_from(d_f.max(0)).unwrap_or(0);
     if env.unique.clipped_repeat_anchor(anc_r, anc_h, left) {
         return None;
     }
@@ -461,8 +461,9 @@ fn try_anchored_irr_direction(
             anc_r.mapq
         },
         canonical_motif: cm,
-        unique_anchor: env.unique.is_unique(piece),
+        unique_anchor: env.unique.is_unique(flank_piece(anc_r, anc_h, left)),
         irr_seq: irr_r.seq.clone(),
+        kmer_branches: Vec::new(),
     })
 }
 
