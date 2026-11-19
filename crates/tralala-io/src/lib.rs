@@ -27,6 +27,10 @@ pub mod bgzf;
 pub mod cram;
 #[cfg(feature = "cram")]
 mod cram_blocks;
+#[cfg(feature = "cram")]
+mod cram_lite;
+#[cfg(feature = "cram")]
+mod cram_map;
 pub mod error;
 pub mod fasta;
 pub mod fastq;

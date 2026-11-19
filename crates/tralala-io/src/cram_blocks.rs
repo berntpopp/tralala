@@ -11,16 +11,16 @@ use crate::rans_nx16::{Src, bad};
 pub(crate) type SliceBlocks<'c> = (Cow<'c, [u8]>, Vec<(i32, Cow<'c, [u8]>)>);
 
 /// One block header and its compressed bytes.
-struct Block<'c> {
-    method: u8,
-    content_type: u8,
-    content_id: i32,
+pub(crate) struct Block<'c> {
+    pub(crate) method: u8,
+    pub(crate) content_type: u8,
+    pub(crate) content_id: i32,
     ulen: usize,
-    data: &'c [u8],
+    pub(crate) data: &'c [u8],
 }
 
 /// `ITF8` integer.
-fn itf8(src: &mut Src<'_>) -> Result<i32> {
+pub(crate) fn itf8(src: &mut Src<'_>) -> Result<i32> {
     let first = src.u8()?;
     let extra = first.leading_ones() as usize;
     let b0 = u32::from(first);
@@ -45,7 +45,18 @@ fn skip_ltf8(src: &mut Src<'_>) -> Result<()> {
     src.take(extra).map(|_| ())
 }
 
-fn read_block<'c>(src: &mut Src<'c>) -> Result<Block<'c>> {
+/// `LTF8` integer: as many leading one bits in the first byte as bytes follow (big-endian).
+pub(crate) fn ltf8(src: &mut Src<'_>) -> Result<u64> {
+    let first = src.u8()?;
+    let extra = first.leading_ones() as usize;
+    let mut v = u64::from(first) & (0xff_u64 >> (extra + 1).min(8));
+    for &b in src.take(extra)? {
+        v = (v << 8) | u64::from(b);
+    }
+    Ok(v)
+}
+
+pub(crate) fn read_block<'c>(src: &mut Src<'c>) -> Result<Block<'c>> {
     let start = src.0;
     let method = src.u8()?;
     let content_type = src.u8()?;
@@ -69,7 +80,7 @@ fn read_block<'c>(src: &mut Src<'c>) -> Result<Block<'c>> {
 }
 
 /// Decodes one block (`None` for a codec left to `noodles`).
-fn decode_block<'c>(b: &Block<'c>) -> Result<Option<Cow<'c, [u8]>>> {
+pub(crate) fn decode_block<'c>(b: &Block<'c>) -> Result<Option<Cow<'c, [u8]>>> {
     let out = match b.method {
         0 => return Ok(Some(Cow::from(b.data))),
         1 => gunzip(b.data, b.ulen)?,

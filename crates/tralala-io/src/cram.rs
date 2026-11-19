@@ -30,6 +30,12 @@ use cram_io::{
     ContainerCache, CramReference, Decoded, DecodedContainer, SeekBuf, container_offsets,
     cram_version, run_ends,
 };
+#[path = "cram_lazy.rs"]
+mod cram_lazy;
+use cram_lazy::LazyContainer;
+
+/// A container as read: `noodles`' container and its body's bytes (empty before `CRAM` 3.0).
+type RawContainer = (cram::io::reader::Container, Vec<u8>);
 
 /// Indexed `CRAM` reader yielding decoded [`BamRecord`]s.
 pub struct CramIndexedReader {
@@ -42,6 +48,8 @@ pub struct CramIndexedReader {
     /// The last container this reader used: its consecutive runs of one contig share their
     /// boundary container, which is then decoded once.
     last: Option<Decoded>,
+    /// The last container a light fetch used ([`Self::fetch_intervals_lite`]).
+    last_lazy: Option<Decoded<LazyContainer>>,
     /// Distinct `CRAI` container offsets, sorted: where each container ends.
     starts: Vec<u64>,
     /// The contig repository the current fetch decodes against ([`CramReference::enter`]).
@@ -58,6 +66,7 @@ pub struct CramSiblings {
     path: PathBuf,
     reference: CramReference,
     containers: ContainerCache,
+    lazy: ContainerCache<LazyContainer>,
 }
 
 impl CramSiblings {
@@ -82,6 +91,7 @@ impl CramIndexedReader {
             path: cram_path.to_owned(),
             reference: CramReference::open(fasta_path)?,
             containers: ContainerCache::default(),
+            lazy: ContainerCache::default(),
         })
     }
 
@@ -115,6 +125,7 @@ impl CramIndexedReader {
             shared,
             slices,
             last: None,
+            last_lazy: None,
             current: None,
             starts,
             own_codecs,
@@ -247,21 +258,57 @@ impl CramIndexedReader {
 
     /// Reads and decodes the container at the file position (`None` at the end of the file).
     fn decode_next_container(&mut self) -> Result<Option<DecodedContainer>, IoError> {
+        match self.read_next_container()? {
+            Some(raw) => self.decode_full(&raw).map(Some),
+            None => Ok(None),
+        }
+    }
+
+    /// Reads the container at the file position (`None` at the end of the file), with its
+    /// body's bytes when our codecs decode it.
+    fn read_next_container(&mut self) -> Result<Option<RawContainer>, IoError> {
         let mut container = cram::io::reader::Container::default();
-        let mut out = DecodedContainer::default();
         if self.own_codecs {
             self.inner.get_mut().start_capture();
         }
         let len = self.inner.read_container(&mut container)?;
-        let raw = self.inner.get_mut().take_capture();
+        let mut raw = self.inner.get_mut().take_capture();
         if len == 0 {
             return Ok(None);
         }
-        let body = raw.get(raw.len().saturating_sub(len)..).unwrap_or_default();
+        raw.drain(..raw.len().saturating_sub(len));
+        Ok(Some((container, raw)))
+    }
+
+    /// Decodes every slice of a container read by [`Self::read_next_container`], each record
+    /// straight to raw `BAM`.
+    fn decode_full(&self, raw: &RawContainer) -> Result<DecodedContainer, IoError> {
+        let mut out = DecodedContainer::default();
+        let header = &self.sam_header;
+        let mut bam = noodles_bam::io::Writer::from(Vec::new());
+        self.each_record(raw, |_, rec| {
+            let body = bam.get_ref().len() + 4;
+            bam.write_alignment_record(header, rec)?;
+            let ref_id = sam::alignment::Record::reference_sequence_id(rec, header);
+            let span = closed_span(rec)?;
+            out.recs
+                .push((ref_id.transpose()?, span, body..bam.get_ref().len()));
+            Ok(())
+        })?;
+        out.bam = std::mem::take(bam.get_mut());
+        Ok(out)
+    }
+
+    /// Calls `f` with each record's index in the container and its `noodles` decode.
+    fn each_record(
+        &self,
+        (container, body): &RawContainer,
+        mut f: impl FnMut(usize, &cram::Record<'_>) -> Result<(), IoError>,
+    ) -> Result<(), IoError> {
         let landmarks = container.header().landmarks();
         let compression_header = container.compression_header()?;
         let header = &self.sam_header;
-        let mut bam = noodles_bam::io::Writer::from(Vec::new());
+        let mut k = 0;
         for (i, slice) in container.slices().enumerate() {
             let slice = slice?;
             let (core, external) = if self.own_codecs {
@@ -281,16 +328,33 @@ impl CramIndexedReader {
                 None => &self.shared.reference.repo,
             };
             for rec in slice.records(repo.clone(), header, &compression_header, &core, &external)? {
-                let body = bam.get_ref().len() + 4;
-                bam.write_alignment_record(header, &rec)?;
-                let ref_id = sam::alignment::Record::reference_sequence_id(&rec, header);
-                let span = closed_span(&rec)?;
-                out.recs
-                    .push((ref_id.transpose()?, span, body..bam.get_ref().len()));
+                f(k, &rec)?;
+                k += 1;
             }
         }
-        out.bam = std::mem::take(bam.get_mut());
-        Ok(Some(out))
+        Ok(())
+    }
+
+    /// The records at `wanted` indices of a container, decoded as [`Self::decode_full`] does.
+    fn decode_records(
+        &self,
+        raw: &RawContainer,
+        wanted: &FxHashSet<usize>,
+    ) -> Result<rustc_hash::FxHashMap<usize, BamRecord>, IoError> {
+        let mut out = rustc_hash::FxHashMap::default();
+        let mut bam = noodles_bam::io::Writer::from(Vec::new());
+        self.each_record(raw, |k, rec| {
+            if wanted.contains(&k) {
+                bam.get_mut().clear();
+                bam.write_alignment_record(&self.sam_header, rec)?;
+                out.insert(
+                    k,
+                    bam_from_body(bam.get_ref().get(4..).unwrap_or_default())?,
+                );
+            }
+            Ok(())
+        })?;
+        Ok(out)
     }
 
     /// Streams every unplaced record: the unmapped records of every container from the first
@@ -352,10 +416,15 @@ fn slice_blocks<'c>(
 fn bam_from_body(body: &[u8]) -> Result<BamRecord, IoError> {
     let mut out = BamRecord::default();
     out.decode_from_block(body, VirtualOffset(0))?;
-    let mut h = FxHasher::default();
-    (out.ref_id, out.pos0, out.flag, &out.qname).hash(&mut h);
-    out.virtual_offset = VirtualOffset(h.finish());
+    out.virtual_offset = synthetic_offset(&out);
     Ok(out)
+}
+
+/// The synthetic virtual offset of a decoded record ([`bam_from_body`]).
+fn synthetic_offset(rec: &BamRecord) -> VirtualOffset {
+    let mut h = FxHasher::default();
+    (rec.ref_id, rec.pos0, rec.flag, &rec.qname).hash(&mut h);
+    VirtualOffset(h.finish())
 }
 
 /// The closed 1-based reference span of `rec` as `RecordBuf::alignment_end` computes it: the
