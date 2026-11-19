@@ -535,6 +535,7 @@ fn genotype_reduced_long_reads(job: &LocusJob<'_>, profile: &SampleProfile) -> O
     let thin_job = LocusJob {
         reads: &reads,
         max_long_reads: cap,
+        depth: job.depth.thinned(ratio),
         ..*job
     };
     let mut thin_prof = profile.clone();

@@ -559,6 +559,8 @@ pub(crate) struct LocusJob<'a> {
     pub(crate) max_long_reads: usize,
     /// Motif-gated class evidence ([`crate::genotype::class_motif`]).
     pub(crate) class_motif: crate::genotype::class_motif::ClassMotifParams,
+    /// Depth, read length and inserts for the class-motif dosage ([`crate::genotype::class_motif`]).
+    pub(crate) depth: crate::genotype::class_motif::MotifDepth,
 }
 
 impl LocusJob<'_> {
@@ -594,20 +596,20 @@ impl LocusJob<'_> {
             1
         };
         let mut alleles = alleles;
-        let unplaced = crate::genotype::class_motif::apply(self, &mut alleles, &read_counts);
-        let (str_band, mut str_zyg, mut unresolved) = self.locus.clinical.as_ref().map_or_else(
+        let motif = crate::genotype::class_motif::apply(self, &mut alleles);
+        let fields = self.locus.clinical.as_ref().map_or_else(
             || (Vec::new(), None, false),
             |c| crate::clinical::locus_fields(c, &alleles, self.ploidy),
         );
-        // A class motif the reads show but no allele holds: never a silent `unaffected` (ws-15).
-        if unplaced && str_zyg.is_some() {
-            (str_zyg, unresolved) = (Some("inconclusive"), true);
-        }
-        let str_flags = if unresolved {
+        let (str_band, str_zyg, unresolved) = fields;
+        let clinical = self.locus.clinical.as_ref();
+        let (str_zyg, unresolved, mosaic) = motif.settle(clinical, (str_zyg, unresolved));
+        let mut str_flags = if unresolved {
             vec!["CLASS_UNRESOLVED".to_owned()]
         } else {
             Vec::new()
         };
+        str_flags.extend(mosaic);
         let frameshift = repeat_mut.top_legacy_frameshift();
         LocusCall {
             locus_id: self.locus.id.clone(),

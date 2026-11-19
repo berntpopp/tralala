@@ -32,6 +32,10 @@ pub struct ClassClinical {
     /// `AAATG`); non-empty makes the class motif-defined (ws-15).
     #[serde(default)]
     pub motifs: Vec<Vec<u8>>,
+    /// `[bp before, units, bp after]` of the class segment holding those motifs, at the pack's
+    /// minimum lengths (FAME3 `TTCAT`: `[1940, 5, 0]`, SCA37 `GAAAT`: `[290, 31, 300]`).
+    #[serde(default)]
+    pub motif_geometry: Option<[u32; 3]>,
 }
 
 /// Pack clinical metadata: `ranges.bands`, per-class bands/labels and `zygosity_rule`.

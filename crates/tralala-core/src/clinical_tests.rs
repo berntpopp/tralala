@@ -15,6 +15,7 @@ fn class(id: &str, label: Option<&str>, bands: Vec<Band>) -> ClassClinical {
         bands,
         min_units: None,
         motifs: Vec::new(),
+        motif_geometry: None,
     }
 }
 
