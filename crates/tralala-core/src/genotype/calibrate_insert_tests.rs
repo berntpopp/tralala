@@ -77,3 +77,28 @@ fn pure_pairs_count_mates_reaching_unanchored_into_the_flanks() {
     }
     assert!(prof.pure_pair_positions(300) > 1.2 * prof.expected_excess_span(300));
 }
+
+/// A `GC` 0.93 tract (hg38 `TOF_TBX1`) keeps 0.684 of the pure pairs of an allele that fills a
+/// mean insert; a shorter allele's pairs read the window's `GC` too and keep more (ws-11a).
+#[test]
+fn pure_pairs_of_a_gc_rich_tract_keep_their_fragment_gc_share() {
+    let Ok(mut loci) = parse_trgt_catalog("chr1\t2000\t2030\tID=T;MOTIFS=GCC;STRUC=(GCN)n\n")
+    else {
+        return;
+    };
+    let locus = loci.remove(0);
+    let Ok(ref_ctx) = LocusRefContext::from_window(&locus, 0, &[b'A'; 5_000]) else {
+        return;
+    };
+    let mut prof = SampleProfile::calibrate(&[], &locus, &ref_ctx, 2, &GenotypeConfig::default());
+    let pad = u32::try_from(prof.short_model.min_rescue_anchor_bp - 1).unwrap_or(0);
+    prof.tract_gc = Some((0.93, 0.5));
+    let kept = |len: u32| prof.pure_pair_positions(len) / prof.expected_excess_span(len + 2 * pad);
+    assert!((kept(1_500) - 0.684).abs() < 1e-9, "{}", kept(1_500));
+    assert!(
+        kept(300) > kept(1_500) + 0.05,
+        "{} vs {}",
+        kept(300),
+        kept(1_500)
+    );
+}
