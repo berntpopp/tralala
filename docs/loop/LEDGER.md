@@ -1320,3 +1320,17 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
 - Backlog from the sim MC audit (58 % of compound alleles exact): same-length hets that differ in codon composition (PHOX2B, HOXA13-III, ARX, SOX3, ZIC2/3, PABPN1, HOXD13, RUNX2) report one MC. Fix idea: cluster enclosing reads by tract sequence when the length genotype is hom.
 - CRAM speed (ws-5aa): the sweep on CHM CRAM is 87 % of wall time (306 s, 1624 s CPU) against 41 s / 239 s CPU on the HG002 BAM, for similar bytes read. The purity test needs only seq/qname/flags, so the plan is lazy decoding; same-sample BAM vs CRAM is measured first.
 - User: memory is not a priority (commodity hardware is fine).
+- R117 = 5e9c2a9 (fast-forward of int-r117): ws-10a 1a1e125 + review 73993cc on R116 (OUTPUT-CHANGING).
+  - Root causes, from 51 rows where EH is within1 and R115 is not (25 HG002, 26 CHM; 28 are 2-mers; 50/51 pure reference):
+    1. A spanning pair's repeat-side overhang that did not decompose into units still bounded the allele at raw−6 bp, so junk or flank-like ends claimed 100+ bp alleles (HG002 chr14 CCTT 20,132). Such ends now bound nothing; mixed-unit loci keep the old rule. 9 rows fixed.
+    2. Satellite pure reads aligned 0.5–0.9 kb away counted as the locus's IRRs (HG002 chr19:6777234 44,188 → 44,48). A pure mate whose own alignment sits clear of the tract with fewer edits than its repeat-alignment edits is the satellite's (irr_robust.flank_mate_err_ratio 1.0). The review fix weighs indels once on both sides.
+    3. Anchors slid into a flank-like tract (chr2:215980865) go to the flank realigner, never moved past the reference count.
+  - rw2k exact/within1 (exact-SHA rescore):
+    - HG002 1637/1737 → 1647/1750 (EH 1610/1737);
+    - CHM 1834/1918 → 1841/1925 (EH 1800/1922);
+    - zero right→wrong; we now lead EH on both samples and both metrics; false hets 102→93 (HG002), 44→40 (CHM).
+  - Sim (it4R117b vs R116): 0 PASS changes on every set; non-PASS expansions mostly moved toward truth; gate 5 320 → 319; leak and PoolShared identical; multi/multi3 calls identical.
+  - Timing (same node): HG002 48 s (EH 153 s), CHM 316 s (EH 375 s); memory unchanged.
+  - The review added guard tests: an indel-bearing pure IRR stays the locus's; a true contraction keeps its count; a noisy CAG overhang still bounds.
+  - Still open: CHM chr13:99464136 ATCC 24,436 (truth 24; pooled pairs dominate, and the clean signal is a ~1.1 kb anchor distance); 8 real 2-mer het → hom collapses (long-allele reads lost to Q11 flank ends and 4–7 bp flank indels).
+- Queued after R117: ws-9c 4039154 (MC codon-het split, sim ACCEPT, MC-only); ws-5aa 6376b5a (lazy CRAM sweep decode, ~1.8× sweep speedup, byte-identical 36/36 + real CRAMs; review must-fixes pending: Unknown encoding skippable, untrusted capacity); ws-9d (GQ cap 15 + flag for called ±1 hets on ≤ 3 minor fragments; observed ~10 % wrong, 3/31, against ≤ 1 % nominal at GQ 20–39).
