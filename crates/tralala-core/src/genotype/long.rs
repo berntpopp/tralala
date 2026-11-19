@@ -30,7 +30,9 @@ use crate::repeat_mut::{LongMutEvalEnv, evaluate_long_repeat_mut};
 pub(crate) mod gq;
 #[path = "long_single.rs"]
 mod single;
-use single::{censored_confirms, flag_single_read_allele, homozygous_or_single_read};
+use single::{
+    censored_confirms, flag_censored_size, flag_single_read_allele, homozygous_or_single_read,
+};
 #[path = "long_support.rs"]
 mod support;
 use support::supported_split;
@@ -675,6 +677,7 @@ fn long_locus_call(job: &LocusJob<'_>, profile: &SampleProfile) -> LocusCall {
         .extend(gq_flags.into_iter().map(str::to_owned));
     let confirmed = censored_confirms(&call.alleles, &censored, spanning.len());
     flag_single_read_allele(&mut call, confirmed, &profile.short_model);
+    flag_censored_size(&mut call);
     call
 }
 

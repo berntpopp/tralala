@@ -3,6 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 use super::LocusCall;
+use super::long::gq::SOMATIC_SE_FLAG;
 
 /// `STR_FLAGS` value of a short-read het one unit apart whose minor allele has few enclosing
 /// fragments (ws-9d): its `GQ` is capped at the `PASS` floor.
@@ -48,7 +49,8 @@ impl PassGqParams {
     }
 
     /// `long_band_pass` and a long-read call with an allele past `normal`, every allele's 95% CI
-    /// inside one clinical band (no `uncertain` or missing `STR_BAND`) and no low-support allele.
+    /// inside one clinical band (no `uncertain` or missing `STR_BAND`), no low-support allele and
+    /// no somatic allele (sim: a split somatic spread was the one wrong-band flip in 123).
     #[must_use]
     pub fn band_confident(&self, call: &LocusCall) -> bool {
         let certain = |b: &Option<String>| b.as_deref().is_some_and(|l| l != "uncertain");
@@ -58,6 +60,8 @@ impl PassGqParams {
             && !call.str_band.is_empty()
             && call.str_band.iter().all(certain)
             && call.str_band.iter().any(|b| b.as_deref() != Some("normal"))
+            && !call.alleles.iter().any(|a| a.somatic_sd.is_some())
+            && !call.str_flags.iter().any(|f| f == SOMATIC_SE_FLAG)
     }
 
     /// Caps `call`'s `GQ` at its floor and flags it [`THIN_PM1_FLAG`] when it is a het one
