@@ -368,7 +368,32 @@ fn class_min_units(segments: &[RawSegment], counted: Option<&[String]>) -> Optio
     (!mins.is_empty()).then(|| mins.iter().fold(0_u32, |a, &m| a.saturating_add(m)))
 }
 
-fn clinical_spec(pack: &RawPack) -> ClinicalSpec {
+/// Canonical repeat-unit motifs of a branch.
+fn branch_motifs(b: &ClassBranch) -> BTreeSet<Vec<u8>> {
+    (b.segments.iter())
+        .filter_map(|s| match s {
+            CompiledSegment::Repeat { units, .. } => Some(units),
+            _ => None,
+        })
+        .flatten()
+        .map(|u| canonical_motif(&u.seq))
+        .collect()
+}
+
+/// Canonical motifs of class `id`'s repeat units that the default branch lacks.
+fn class_motifs(branches: &[ClassBranch], id: &str) -> Vec<Vec<u8>> {
+    let base = branches.first().map(branch_motifs).unwrap_or_default();
+    let own = branches
+        .iter()
+        .find(|b| b.id == id || b.merged_ids.iter().any(|m| m == id));
+    own.map(branch_motifs)
+        .unwrap_or_default()
+        .difference(&base)
+        .cloned()
+        .collect()
+}
+
+fn clinical_spec(pack: &RawPack, branches: &[ClassBranch]) -> ClinicalSpec {
     let ranges = pack.ranges.as_ref();
     let counted = ranges.and_then(|r| r.counted_segments.as_deref());
     ClinicalSpec {
@@ -381,6 +406,7 @@ fn clinical_spec(pack: &RawPack) -> ClinicalSpec {
                 label: c.label.clone(),
                 bands: c.bands.clone(),
                 min_units: class_min_units(&c.segments, counted),
+                motifs: class_motifs(branches, &c.id),
             })
             .collect(),
         zygosity_rule: ranges.and_then(|r| r.zygosity_rule.clone()),
@@ -470,6 +496,7 @@ pub fn load_pack_json_with_ref(
     let primary_motif_len = infer_primary_motif_len(&motifs_ref_oriented);
     let struc_summary = build_struc_summary(&branches[0], orientation_flip);
 
+    let clinical = clinical_spec(&pack, &branches);
     Ok(LocusSpec {
         id: pack.id.clone(),
         chrom: b.chrom.clone(),
@@ -490,7 +517,7 @@ pub fn load_pack_json_with_ref(
         variant_rules,
         repeat_mut_cache: CachedRepeatMutIndex::default(),
         pack_gene: Some(pack.identity.gene.clone()),
-        clinical: Some(clinical_spec(&pack)),
+        clinical: Some(clinical),
     })
 }
 

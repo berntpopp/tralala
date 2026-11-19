@@ -4,6 +4,7 @@ pub mod amplicon;
 mod background;
 mod branch_calib;
 pub mod calibrate;
+pub mod class_motif;
 pub mod compound_split;
 pub mod depth_temper;
 mod edge_chance;
@@ -130,6 +131,7 @@ fn genotype_locus_internal(
         ploidy,
         sex: cfg.sex,
         max_long_reads: cfg.long_read_cap(profile.assay),
+        class_motif: cfg.short_model.class_motif,
     };
     if matches!(profile.assay, AssayMode::Amplicon | AssayMode::Cas9) {
         if profile.tech.is_long_read() && cfg.short_model.long_off_target_reads {

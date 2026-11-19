@@ -359,6 +359,7 @@ mod tests {
             ploidy: 2,
             sex: cfg.sex,
             max_long_reads: 0,
+            class_motif: crate::genotype::class_motif::ClassMotifParams::DEFAULT,
         };
         let alloc = AllocatedIrrEvidence {
             extra_counts: BTreeMap::from([(

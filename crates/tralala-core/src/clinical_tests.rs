@@ -14,6 +14,7 @@ fn class(id: &str, label: Option<&str>, bands: Vec<Band>) -> ClassClinical {
         label: label.map(str::to_owned),
         bands,
         min_units: None,
+        motifs: Vec::new(),
     }
 }
 
@@ -322,4 +323,34 @@ fn ambiguous_allele_that_decides_nothing_keeps_the_status() {
     ];
     let (_, zyg, _) = super::locus_fields(&spec, &alleles, 2);
     assert_eq!(zyg, Some("affected"));
+}
+
+/// ws-15: a motif-gated pack (FAME: no length bands, a class defined by a motif the default
+/// lacks) calls its default class `normal` at any length; only the class motif is pathogenic.
+#[test]
+fn motif_gated_default_class_is_normal_at_any_length() {
+    let mut patho = class("pathogenic", Some("pathogenic"), Vec::new());
+    patho.motifs = vec![b"AAATG".to_vec()];
+    let spec = ClinicalSpec {
+        bands: Vec::new(),
+        classes: vec![patho],
+        zygosity_rule: Some("monoallelic".to_owned()),
+        risk_zygosity_rule: None,
+    };
+    assert!(spec.motif_gated());
+    assert_eq!(
+        spec.allele_band("default", true, 21, (21, 21)).0,
+        b("normal")
+    );
+    assert_eq!(
+        spec.allele_band("default", true, 700, (600, 800)).0,
+        b("normal")
+    );
+    let n = b("normal");
+    let p = spec.allele_band("pathogenic", true, 700, (600, 800)).0;
+    assert_eq!(
+        zygosity((Some("monoallelic"), None), &[n.clone(), n], 2),
+        Some("unaffected")
+    );
+    assert_eq!(p, b("pathogenic"));
 }
