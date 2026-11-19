@@ -9,7 +9,6 @@ use tralala_core::catalog::{
     ChromClass, Karyotype, LocusSpec, SexInferenceParams, SexReport, load_pack_json,
     merge_pack_overrides, parse_bed_catalog, parse_eh_catalog, parse_trgt_catalog,
 };
-use tralala_core::genotype::pass_gq::PassGqParams;
 use tralala_core::genotype::sink_gate::SinkGateParams;
 use tralala_core::genotype::{
     GenotypeConfig, HeldLocusInput, LocusCall, ShortModelParams, TechMode,
@@ -436,7 +435,7 @@ fn run_call<W: Write>(args: &CallArgs, stdout_sink: &mut W) -> Result<(), String
     emit_call_outputs(
         args,
         (sample_name, &sinks_label, &sex_report, overrides.as_deref()),
-        (&ds.contigs, cfg.short_model.pass_gq),
+        (&ds.contigs, &cfg.short_model),
         &calls,
         stdout_sink,
     )?;
@@ -450,12 +449,13 @@ fn run_call<W: Write>(args: &CallArgs, stdout_sink: &mut W) -> Result<(), String
 fn emit_call_outputs<W: Write>(
     args: &CallArgs,
     head: (&str, &str, &SexReport, Option<&str>),
-    (contigs, pass_gq): (&[(String, u64)], PassGqParams),
+    (contigs, model): (&[(String, u64)], &ShortModelParams),
     calls: &[LocusCall],
     stdout_sink: &mut W,
 ) -> Result<(), String> {
     let mut bw = open_output(args.vcf_out.as_deref(), stdout_sink, "VCF")?;
     let (sample_name, sinks_label, sex, overrides) = head;
+    let pass_gq = model.pass_gq;
     let mut meta = vec![
         format!("##tralala_sinks={sinks_label}"),
         format!("##tralala_sex=<Value={},Source={}>", sex.value, sex.source),

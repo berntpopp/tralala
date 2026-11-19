@@ -26,6 +26,7 @@ pub mod no_reads;
 pub mod params;
 pub mod pass_gq;
 pub mod pool_only;
+pub mod pool_shared;
 mod pool_split;
 mod posterior;
 mod read_bag;
@@ -89,6 +90,8 @@ struct ShortPrep {
     profile: SampleProfile,
     frags: ClassifiedFragments,
     thin_ratio: f64,
+    /// [`pool_shared::own_pairs`] (ws-8b): the own-read bound of a shared-pool locus.
+    own_pairs: BTreeMap<Vec<u8>, u32>,
 }
 
 /// `reads` without the off-target ones, which only the amplicon/Cas9 long-read model may use.
@@ -233,6 +236,7 @@ fn initial_locus_motif_weights(
         profile,
         frags,
         thin_ratio,
+        own_pairs: pool_shared::own_pairs(&locals, thin_ratio),
     };
     (weights, locals, thin_ratio, Some(prep))
 }
@@ -457,6 +461,7 @@ pub fn genotype_batch_with_irr_deconv<S: LocusSource>(
     let (allocs, preps) = deconvolve_with_preps(inputs, cfg, (pool, &clock));
     crate::phase::mark("IRR alloc+refine");
     let eta = pool.capture_efficiency.clamp(0.05, 1.0);
+    let (kept, facts) = (allocs.clone(), pool_shared::prep_facts(&preps));
     let calls = inputs
         .par_iter()
         .enumerate()
@@ -473,7 +478,7 @@ pub fn genotype_batch_with_irr_deconv<S: LocusSource>(
         .collect();
     crate::phase::mark("final calls");
     clock.report(inputs);
-    calls
+    pool_shared::flag_shared(inputs, cfg, (&kept, &facts, eta), calls)
 }
 
 #[cfg(test)]
