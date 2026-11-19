@@ -323,8 +323,8 @@ mod tests {
     }
 
     /// FOXL2's pure reads mismapped onto `HOXA13`'s `GCN` flank: an anchor mate without
-    /// `min_unique_anchor_bp` of non-repeat aligned sequence anchors no IRR here (ws-8a), so it
-    /// is not the locus's own read.
+    /// `min_unique_anchor_bp` of non-repeat sequence is not the locus's own read (fully aligned,
+    /// it still counts as an anchored IRR; a mostly clipped one anchors nothing, ws-8a).
     #[test]
     fn irrs_anchored_by_repeat_mates_are_not_own_reads() -> TestResult {
         let shape = Shape {
@@ -332,7 +332,7 @@ mod tests {
             ..Shape::default()
         };
         let call = call_in(&[None, None], shape)?;
-        assert_eq!(call.read_counts.anchored_irr, 0, "{:?}", call.read_counts);
+        assert_eq!(call.read_counts.anchored_irr, 2, "{:?}", call.read_counts);
         assert_no_reads(call)?;
         assert_eq!(call_with(&[None, None])?.alleles.len(), 2);
         Ok(())

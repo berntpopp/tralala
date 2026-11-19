@@ -18,7 +18,8 @@ pub const POOL_ONLY_FLAG: &str = "POOL_ONLY";
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct PoolOnlyParams {
-    /// Flag pool-only calls (`true`).
+    /// Flag pool-only calls (`true`). Also gates the pool split's source cap
+    /// (`pool_cap`): `false` turns off both.
     pub enabled: bool,
     /// A call with an allele past the insert mean that took pooled pairs is flagged when its
     /// anchored `IRR`s are under this share (`0.1`) of those the likelihood expects that

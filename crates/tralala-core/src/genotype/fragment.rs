@@ -433,14 +433,7 @@ fn try_anchored_irr_direction(
         return None;
     };
     let piece = flank_piece(anc_r, anc_h, left);
-    // Placed by its mapping alone, an anchor whose aligned bases are repeat is a mismapped pure
-    // read (FOXL2's GCN on HOXA13), not this locus's flank: its pair anchors nothing here.
-    let junction = if left {
-        anc_h.left_end
-    } else {
-        anc_h.right_start
-    };
-    if junction.is_none() && env.unique.tested_repeat_like(piece) {
+    if env.unique.clipped_repeat_anchor(anc_r, anc_h, left) {
         return None;
     }
     Some(AnchoredIrrFrag {

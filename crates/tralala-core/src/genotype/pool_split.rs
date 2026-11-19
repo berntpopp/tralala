@@ -117,6 +117,28 @@ pub(super) fn apportion_counts(total: u32, shares: &[(usize, f64)]) -> Vec<(usiz
         .collect()
 }
 
+/// A family label in the `pool` no locus's own reads claim (an `ATXN2`-like `CAG` expansion
+/// whose one `CAA` no anchored mate covers) goes to its members' loci: each weighs under it the
+/// sum of its weights on the family's members (the pre-ws-8a rule, now only for orphans).
+pub(super) fn claim_orphan_families(
+    fams: &Families,
+    pool: &GlobalIrrPool,
+    weights: &mut [BTreeMap<Vec<u8>, f64>],
+) {
+    for (label, members) in fams {
+        let pooled = pool.counts_by_motif.get(label).is_some_and(|&c| c > 0);
+        if !pooled || weights.iter().any(|w| w.contains_key(label)) {
+            continue;
+        }
+        for w in weights.iter_mut() {
+            let sum: f64 = members.iter().filter_map(|m| w.get(m)).sum();
+            if sum > 0.0 {
+                w.insert(label.clone(), sum);
+            }
+        }
+    }
+}
+
 /// Each locus's share cut to its source cap (`caps`, pairs; `None`: no cap), its motifs in
 /// proportion; the pairs cut stay unassigned (they came from no catalogue locus that can hold them).
 pub(super) fn cap_allocs(
@@ -178,7 +200,7 @@ pub(super) fn dbg_allocs<'a>(
 mod tests {
     use std::collections::{BTreeMap, BTreeSet};
 
-    use super::{cap_allocs, read_label, relabel_local_pairs};
+    use super::{cap_allocs, claim_orphan_families, read_label, relabel_local_pairs};
     use crate::degenerate::catalogue_families;
     use crate::genotype::types::RawReadRecord;
 
@@ -245,5 +267,24 @@ mod tests {
         );
         assert_eq!(out[1], a);
         assert_eq!(out[2], a);
+    }
+
+    /// An `ANC` pair no locus's reads claim goes to the `CAG` locus by its `AGC` weight; once a
+    /// locus claims `ANC` itself (`ATXN1`), the `CAG` locus does not (HTT stays off `CNG`).
+    #[test]
+    fn orphan_family_pairs_go_to_member_loci() {
+        let pool = crate::genotype::GlobalIrrPool {
+            counts_by_motif: BTreeMap::from([(b"ANC".to_vec(), 6)]),
+            capture_efficiency: 1.0,
+        };
+        let mut w = vec![BTreeMap::from([(b"AGC".to_vec(), 3.0)]), BTreeMap::new()];
+        claim_orphan_families(&fams(), &pool, &mut w);
+        assert_eq!(w[0].get(b"ANC".as_slice()), Some(&3.0));
+        let mut w = vec![
+            BTreeMap::from([(b"AGC".to_vec(), 3.0)]),
+            BTreeMap::from([(b"ANC".to_vec(), 1.0)]),
+        ];
+        claim_orphan_families(&fams(), &pool, &mut w);
+        assert_eq!(w[0].get(b"ANC".as_slice()), None);
     }
 }

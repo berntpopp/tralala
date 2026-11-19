@@ -69,6 +69,22 @@ impl UniqueFlank {
         usize::from(m.is_power_of_two() && m & pat[i % pat.len()] != 0)
     }
 
+    /// Whether an anchor placed by its mapping alone (no junction on the `left`/right side) is a
+    /// mismapped pure read: its aligned bases are repeat-like and the aligner clipped at least as
+    /// many as it aligned (FOXL2's `GCN` reads on `HOXA13`, `40M` of `151`). A fully aligned read
+    /// in a neighbouring tract (`HOXA13-II` next to `HOXA13-I`) still anchors, unweighted.
+    pub(crate) fn clipped_repeat_anchor(
+        &self,
+        read: &RawReadRecord,
+        hit: &ReadAnchorHit,
+        left: bool,
+    ) -> bool {
+        let junction = if left { hit.left_end } else { hit.right_start };
+        let piece = flank_piece(read, hit, left);
+        let clipped = read.seq.len().saturating_sub(piece.len());
+        junction.is_none() && clipped >= piece.len() && self.tested_repeat_like(piece)
+    }
+
     /// Whether `piece` is long enough to be tested yet repeat-like: an anchor that may have
     /// slid into a tract. A shorter piece is no evidence either way.
     pub(crate) fn tested_repeat_like(&self, piece: &[u8]) -> bool {
@@ -182,13 +198,19 @@ mod tests {
         let u = fraxe()?;
         let mut rng = RngStream::new(5, "UNIQUE_ANCHOR");
         let mix = b"GCAGCCGCTGCCGCCGCGGCAGCTGCCGCCGCAGCTGCCGCCGCGGCA".repeat(2);
-        let read = crate::genotype::types::RawReadRecord {
-            seq: [random(40, &mut rng), mix].concat(),
+        let mut read = crate::genotype::types::RawReadRecord {
+            seq: [
+                random(40, &mut rng),
+                mix[..60].to_vec(),
+                random(50, &mut rng),
+            ]
+            .concat(),
             lead_soft_clip: 40,
+            trail_soft_clip: 50,
             ..Default::default()
         };
-        let hit = super::ReadAnchorHit {
-            seq_plus: read.seq.clone(),
+        let hit = |r: &crate::genotype::types::RawReadRecord| super::ReadAnchorHit {
+            seq_plus: r.seq.clone(),
             qual_plus: Vec::new(),
             left_end: None,
             right_start: None,
@@ -196,7 +218,12 @@ mod tests {
             right_anchor_bp: 0,
         };
         assert!(u.is_unique(&read.seq));
-        assert!(u.tested_repeat_like(super::flank_piece(&read, &hit, true)));
+        assert!(u.tested_repeat_like(super::flank_piece(&read, &hit(&read), true)));
+        assert!(u.clipped_repeat_anchor(&read, &hit(&read), true));
+        // A real anchor fully aligned in a neighbouring GCN tract (HOXA13-II next to -I) stays.
+        read.seq = mix.clone();
+        (read.lead_soft_clip, read.trail_soft_clip) = (0, 0);
+        assert!(!u.clipped_repeat_anchor(&read, &hit(&read), true));
         Ok(())
     }
 }
