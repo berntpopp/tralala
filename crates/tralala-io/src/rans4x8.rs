@@ -16,7 +16,7 @@ const MAX_LEN: usize = 1 << 30;
 struct Table {
     freq: [u32; 256],
     cum: [u32; 256],
-    sym: Vec<u8>,
+    sym: Box<[u8; TOTAL]>,
 }
 
 /// Decodes one rANS 4x8 stream whose header length must equal the block's `ulen`.
@@ -72,26 +72,29 @@ fn read_table(src: &mut Src<'_>) -> Result<Table> {
     let mut t = Table {
         freq: [0; 256],
         cum: [0; 256],
-        sym: Vec::with_capacity(TOTAL),
+        sym: Box::new([0; TOTAL]),
     };
     let mut seen = [false; 256];
+    let (mut c, mut last) = (0, None);
     runs(src, |src, s| {
         let i = usize::from(s);
         let f = freq(src)?;
-        let c = t.sym.len();
         if std::mem::replace(&mut seen[i], true) || c + f > TOTAL {
             return Err(bad("rANS 4x8 frequency table"));
         }
         // Both are at most `TOTAL` (checked above).
         t.freq[i] = u32::try_from(f).map_err(|_| bad("frequency"))?;
         t.cum[i] = u32::try_from(c).map_err(|_| bad("frequency"))?;
-        t.sym.resize(c + f, s);
+        t.sym[c..c + f].fill(s);
+        c += f;
+        last = if f > 0 { Some(s) } else { last };
         Ok(())
     })?;
-    match (t.sym.len(), t.sym.last().copied()) {
+    match (c, last) {
         (TOTAL, _) => Ok(t),
+        // Older encoders sum to one less: the last slot repeats the last symbol.
         (n, Some(s)) if n == TOTAL - 1 => {
-            t.sym.push(s);
+            t.sym[n] = s;
             Ok(t)
         }
         _ => Err(bad("rANS 4x8 frequency total")),
@@ -132,26 +135,34 @@ fn decode_o1(src: &mut Src<'_>, len: usize) -> Result<Vec<u8>> {
         tables[usize::from(ctx)] = Some(Box::new(read_table(src)?));
         Ok(())
     })?;
-    let mut r = states(src)?;
-    let mut ctx = [0_u8; 4];
+    let [mut r0, mut r1, mut r2, mut r3] = states(src)?;
     let mut out = vec![0_u8; len];
     let quarter = len >> 2;
-    let mut one = |j: usize, i: usize, src: &mut Src<'_>| -> Result<()> {
-        let t = tables[usize::from(ctx[j])]
-            .as_ref()
-            .ok_or_else(|| bad("rANS 4x8 order-1 context"))?;
-        let s = t.step(&mut r[j], src)?;
-        out[i] = s;
-        ctx[j] = s;
-        Ok(())
+    let table = |c: u8| {
+        tables[usize::from(c)]
+            .as_deref()
+            .ok_or_else(|| bad("rANS 4x8 order-1 context"))
     };
-    for i in 0..quarter {
-        for j in 0..4 {
-            one(j, i + j * quarter, src)?;
-        }
+    // Four states, one per quarter of the output, each in its own variable (registers).
+    let (q0, rest) = out.split_at_mut(quarter);
+    let (q1, rest) = rest.split_at_mut(quarter);
+    let (q2, q3) = rest.split_at_mut(quarter);
+    let (mut c0, mut c1, mut c2, mut c3) = (0_u8, 0_u8, 0_u8, 0_u8);
+    for (((o0, o1), o2), o3) in q0
+        .iter_mut()
+        .zip(q1.iter_mut())
+        .zip(q2.iter_mut())
+        .zip(&mut *q3)
+    {
+        c0 = table(c0)?.step(&mut r0, src)?;
+        c1 = table(c1)?.step(&mut r1, src)?;
+        c2 = table(c2)?.step(&mut r2, src)?;
+        c3 = table(c3)?.step(&mut r3, src)?;
+        (*o0, *o1, *o2, *o3) = (c0, c1, c2, c3);
     }
-    for i in quarter * 4..len {
-        one(3, i, src)?;
+    for o in q3.iter_mut().skip(quarter) {
+        c3 = table(c3)?.step(&mut r3, src)?;
+        *o = c3;
     }
     Ok(out)
 }
