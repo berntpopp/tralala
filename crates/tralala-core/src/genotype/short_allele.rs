@@ -98,7 +98,7 @@ fn fitter(locus: &LocusSpec, cons: Option<Decoded>, read: Option<Decoded>) -> Op
 }
 
 /// Bases the motif counts miss: `|Σ count · motif length - allele bp|` (fixed segments included).
-fn mc_gap(locus: &LocusSpec, d: &DecompositionResult) -> u32 {
+pub(crate) fn mc_gap(locus: &LocusSpec, d: &DecompositionResult) -> u32 {
     let lens = locus.motifs_ref_oriented.iter().map(Vec::len);
     let units: usize = d
         .motif_counts
