@@ -427,6 +427,10 @@ fn try_anchored_irr_direction(
     if pur < env.p.anchored_irr_min_purity || !env.sat.irr_ok(pur) {
         return None;
     }
+    let placed = (env.locus, env.ref_ctx);
+    if super::background::is_flank_placed(irr_r, placed, (env.contig, pur), &env.p) {
+        return None;
+    }
     let start_i = i64::try_from(env.locus.start0).unwrap_or(0);
     let end_i = i64::try_from(env.locus.end).unwrap_or(0);
     let (d_f, left) = if let Some((u_l, _)) = left_side_anchor(anc_r, anc_h, env) {
@@ -692,4 +696,4 @@ pub(crate) fn reconcile_and_classify_short(
 
 #[cfg(test)]
 #[path = "fragment_tests.rs"]
-mod tests;
+pub(crate) mod tests;
