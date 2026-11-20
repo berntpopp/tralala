@@ -9,6 +9,7 @@ use super::{CensoredLongObs, MIN_CENSORED_TAIL_BP, hpd_from_candidates};
 use crate::catalog::LocusSpec;
 use crate::genotype::calibrate::SampleProfile;
 use crate::genotype::class_motif::periodicity;
+use crate::genotype::params::ShortModelParams;
 use crate::genotype::types::CalledAllele;
 use crate::num::{f64_to_u32_clamped, ln_poisson_pmf, u32_to_f64, usize_to_f64};
 use crate::seq::revcomp_bytes;
@@ -20,7 +21,8 @@ pub struct LongCensoredParams {
     /// Share of the censored tails' mean spacing added past the longest tail (`1.0`). With `n`
     /// read ends spread evenly over an allele of `L` bp, the longest falls `(L - 150) / (n + 1)`
     /// short, so `max + (max - 150) / n` is unbiased (ws-12e: the longest tail called C9orf72
-    /// sim expansions 12-51 % short). `0` keeps the longest tail, the pre-ws-12e size.
+    /// sim expansions 12-51 % short). Since ws-19 it only widens the `CI` upward: a
+    /// `LOWER_BOUND_SIZE` `REPCN` never exceeds what the reads show.
     pub gap_scale: f64,
     /// Window (bp) a censored tail is tiled in; it counts only up to the end of the last window
     /// that passes the repeat-purity test, so trailing junk does not size the allele (ws-19,
@@ -43,6 +45,11 @@ pub struct LongCensoredParams {
     pub trim_max_period_bp: usize,
     /// Motif k-mer length of the fold-back scan (motif repeated cyclically to this length).
     pub foldback_kmer_bp: usize,
+    /// A minor spanning cluster yields to a supported censored expansion as stutter only within
+    /// `max(long_small_allele_min_sep_units, this share of the major)` units below the major
+    /// (`0.05`; SCA27B 105 with stutter at 100); farther below it is an allele (dm1fold 5/500,
+    /// whose 5 units fold-back-overshooting censored reads erased).
+    pub stutter_max_frac: f64,
     /// Reverse-complement motif k-mers past the forward/reverse change point that mark a
     /// fold-back (the read turning onto the other strand); the tail counts up to that point.
     /// `0` disables the scan.
@@ -60,11 +67,12 @@ impl LongCensoredParams {
         trim_max_period_bp: 12,
         foldback_kmer_bp: 6,
         foldback_min_rev_kmers: 100,
+        stutter_max_frac: 0.05,
     };
 
     /// Validation rules.
     #[must_use]
-    pub(crate) fn rules(self) -> [(&'static str, bool); 4] {
+    pub(crate) fn rules(self) -> [(&'static str, bool); 5] {
         [
             ("long_censored.gap_scale >= 0", self.gap_scale >= 0.0),
             (
@@ -74,6 +82,10 @@ impl LongCensoredParams {
             (
                 "long_censored.trim_min_periodicity in [0, 1]",
                 (0.0..=1.0).contains(&self.trim_min_periodicity),
+            ),
+            (
+                "long_censored.stutter_max_frac in [0, 1]",
+                (0.0..=1.0).contains(&self.stutter_max_frac),
             ),
             (
                 "long_censored.foldback_kmer_bp in 1..=32",
@@ -88,6 +100,20 @@ impl LongCensoredParams {
         let gap_bp = self.gap_scale * spread / usize_to_f64(n.max(1));
         f64_to_u32_clamped((gap_bp / u32_to_f64(unit_bp.max(1))).round())
     }
+}
+
+/// `minor` is stutter of `major` ([`LongCensoredParams::stutter_max_frac`]).
+pub(super) fn is_stutter_of(
+    minor: &CalledAllele,
+    major: &CalledAllele,
+    p: &ShortModelParams,
+) -> bool {
+    let share = (p.long_censored.stutter_max_frac * u32_to_f64(major.repcn)).ceil();
+    let max_gap = f64_to_u32_clamped(share).max(p.long_small_allele_min_sep_units);
+    major
+        .repcn
+        .checked_sub(minor.repcn)
+        .is_some_and(|d| d <= max_gap)
 }
 
 impl Default for LongCensoredParams {
@@ -249,8 +275,9 @@ fn size_grid(
     (cands, lls)
 }
 
-/// The expanded allele only `censored` (non-empty) reads see: sized past the longest tail by
-/// [`LongCensoredParams::gap_scale`], its `CI` the size likelihood's 95 % `HPD` from that tail.
+/// The expanded allele only `censored` (non-empty) reads see (`LOWER_BOUND_SIZE`): its size is
+/// what the reads show, the longest tail (`REPCN` = `CI` low, ws-19); the `CI` reaches up to the
+/// size likelihood's 95 % `HPD` and the [`LongCensoredParams::gap_scale`] extrapolation.
 pub(super) fn rescue_censored_allele(
     censored: &[CensoredLongObs],
     locus: &LocusSpec,
@@ -266,7 +293,7 @@ pub(super) fn rescue_censored_allele(
         .gap_units(max_bp, censored.len(), u_bp);
     let best_u = max_u.saturating_add(gap);
     let (cands, lls) = size_grid((max_u, max_bp, censored.len()), u_bp, profile, ploidy);
-    let (ci_lo, ci_hi) = hpd_from_candidates(&cands, &lls, best_u);
+    let (_, ci_hi) = hpd_from_candidates(&cands, &lls, best_u);
 
     let meth_vals: Vec<f64> = censored
         .iter()
@@ -276,16 +303,16 @@ pub(super) fn rescue_censored_allele(
         .then(|| meth_vals.iter().sum::<f64>() / usize_to_f64(meth_vals.len()));
     // No read spans a censored allele: a multi-motif split is unknown (empty), never all-first.
     let mc = if locus.motifs_ref_oriented.len() == 1 {
-        vec![best_u]
+        vec![max_u]
     } else {
         Vec::new()
     };
 
     CalledAllele {
-        repcn: best_u,
-        ci_lo: ci_lo.max(max_u).min(best_u),
+        repcn: max_u,
+        ci_lo: max_u,
         ci_hi: ci_hi.max(best_u),
-        allele_bp: best_u.saturating_mul(u_bp).max(max_bp),
+        allele_bp: max_u.saturating_mul(u_bp),
         motif_counts: mc,
         branch_id: censored[0].branch_id.clone(),
         alt_seq: None,
@@ -300,3 +327,7 @@ pub(super) fn rescue_censored_allele(
 #[cfg(test)]
 #[path = "long_censored_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "long_censored_call_tests.rs"]
+mod call_tests;
