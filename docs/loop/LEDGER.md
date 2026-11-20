@@ -1540,3 +1540,9 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
 - **Real data (private):** rendered for 7 ONT and 4 exome C9 cases locally; 4/4 ONT positives Pathogenic range, 3/3 negatives Normal, 4/4 exome positives Inconclusive POOL_ONLY with pooled-pair evidence shown. No patient data left the machine.
 - **Known limits:** spanning long-read allele assignment is rebuilt from the phase cluster or spread; paired IRRs are counts only (pool_evidence); assay unknown when auto-detected; HTML for a 47-locus exome ~1.2 MB.
 - **User decision:** merge approved.
+
+## R130 (2026-11-20): ws-22h report Analysis card merged to main
+
+- Report opens with an "Analysis" card: sample, platform, reads at the loci (median/mean length, locus insert median; labelled not library-wide because repeat recruitment favours long reads and fragments), assay, scope ("targeted genotyping of N known repeat loci; not a genome-wide scan"), result coverage, reference build + .fai hash, caller version + commit, UTC run time. New collapsed "Loci analysed" table of all catalogue loci with thresholds and status.
+- Provenance gains a `reads` object from a read-only `ReadBag::shapes()` accessor (no second pass). VCF/TSV untouched; rwspeed54 HG002/CHM 0 changed rows; sim: no round needed (report text + additive JSON).
+- User request; merge under the R129 approval.
