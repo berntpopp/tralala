@@ -374,3 +374,32 @@ fn motif_gated_mosaic_minority_takes_its_given_class() {
         Some(("MOSAIC_NORMAL".to_owned(), false))
     );
 }
+
+/// ws-15 round 6 (repo `CANVAS_RFC1`): only-normal `ranges.bands` plus a class motif the default
+/// lacks is motif-gated; the default allele takes `ranges.bands`, past them a benign class of the
+/// default's own motif (`AAAAG_exp`); a pathogenic length band is never motif-gated.
+#[test]
+fn normal_only_bands_with_class_motifs_are_motif_gated() {
+    let mut patho = class("AAGGG_exp", Some("pathogenic"), Vec::new());
+    patho.motifs = vec![b"AAGGG".to_vec()];
+    let benign = class("AAAAG_exp", Some("benign"), Vec::new());
+    let mut spec = ClinicalSpec {
+        bands: vec![band("normal", 1, Some(11))],
+        classes: vec![benign, patho],
+        zygosity_rule: Some("biallelic".to_owned()),
+        risk_zygosity_rule: None,
+    };
+    assert!(spec.motif_gated());
+    assert_eq!(spec.allele_band("default", true, 8, (8, 8)).0, b("normal"));
+    assert_eq!(
+        spec.allele_band("default", true, 200, (190, 210)).0,
+        b("normal")
+    );
+    spec.classes.remove(0);
+    assert_eq!(
+        spec.allele_band("default", true, 200, (190, 210)).0,
+        b("uncertain")
+    );
+    spec.bands.push(band("pathogenic", 50, None));
+    assert!(!spec.motif_gated());
+}

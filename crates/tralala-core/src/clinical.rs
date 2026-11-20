@@ -92,14 +92,34 @@ impl ClinicalSpec {
             return Some(lookup(&c.bands, n).unwrap_or("uncertain").to_owned());
         }
         let label = class.and_then(|c| c.label.as_deref());
+        let gated = self.motif_gated();
+        // Motif-gated: a class allele by its label (no own bands), never by `ranges.bands`.
+        if gated && class_id != "default" {
+            return label.map(|l| label_band(l).to_owned());
+        }
         if !self.bands.is_empty() {
-            let band = lookup(&self.bands, n).unwrap_or("uncertain");
+            let band = lookup(&self.bands, n).or_else(|| self.default_expansion(gated));
             let benign = label == Some("benign");
-            return Some(if benign { "normal" } else { band }.to_owned());
+            return Some(
+                if benign {
+                    "normal"
+                } else {
+                    band.unwrap_or("uncertain")
+                }
+                .to_owned(),
+            );
         }
         // A motif-gated default is the benign repeat at any length (ws-15).
-        let gated = (class_id == "default" && self.motif_gated()).then_some("normal");
+        let gated = (class_id == "default" && gated).then_some("normal");
         label.map(label_band).or(gated).map(str::to_owned)
+    }
+
+    /// Band of a motif-gated default allele past `ranges.bands`: `normal` when the pack labels
+    /// the default motif's own expansion benign (RFC1 `AAAAG_exp`: a class of no other motif).
+    fn default_expansion(&self, gated: bool) -> Option<&'static str> {
+        let benign =
+            |c: &ClassClinical| c.motifs.is_empty() && c.label.as_deref() == Some("benign");
+        (gated && self.classes.iter().any(benign)).then_some("normal")
     }
 
     /// Band over the 95% CI `(lo, hi)` for one class: `uncertain` when the CI crosses a boundary.
@@ -179,11 +199,14 @@ impl ClinicalSpec {
         !self.bands.is_empty() || self.classes.iter().any(|c| !c.bands.is_empty())
     }
 
-    /// No band anywhere and a class defined by a motif the default lacks (FAME, SCA37): the
-    /// class comes from motif evidence, never from length (ws-15).
+    /// A class defined by a motif the default lacks, and no `ranges.bands` label but `normal`
+    /// (length alone never makes an allele pathogenic: FAME, SCA37, RFC1): the class comes from
+    /// motif evidence; default alleles take `ranges.bands`, class alleles their label or own
+    /// bands (ws-15).
     #[must_use]
     pub fn motif_gated(&self) -> bool {
-        !self.has_bands() && self.classes.iter().any(|c| !c.motifs.is_empty())
+        self.bands.iter().all(|b| b.label == "normal")
+            && self.classes.iter().any(|c| !c.motifs.is_empty())
     }
 }
 

@@ -492,13 +492,15 @@ fn canvas_rfc1_pack_branch_genotyping() -> TestResult {
     assert_eq!(call.alleles[0].repcn, 11);
     assert_eq!(call.alleles[0].branch_id, "default");
     assert_eq!(call.alleles[1].repcn, 18);
-    // `AAGGG_exp` needs >= 250 units: 18 units is outside the class, so it never takes the band.
-    assert_ne!(call.alleles[1].branch_id, "AAGGG_exp");
+    // ws-15: motif-gated, 18 `AAGGG` units are `AAGGG_exp`, `uncertain` by its own bands (< 250).
+    assert_eq!(call.alleles[1].branch_id, "AAGGG_exp");
+    assert_eq!(call.str_band[1].as_deref(), Some("uncertain"));
     assert!(
         call.str_band
             .iter()
             .all(|b| b.as_deref() != Some("pathogenic"))
     );
+    assert_ne!(call.str_zyg.as_deref(), Some("affected"));
     Ok(())
 }
 
