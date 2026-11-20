@@ -11,6 +11,8 @@ use tralala_core::genotype::{GenotypeConfig, LocusRefContext, RawReadRecord, gen
 use tralala_core::rng::RngStream;
 
 type TestResult = Result<(), Box<dyn Error>>;
+/// `(REPCN, AL, MC, (CI low, CI high))` of one called allele.
+type CallRow = (u32, u32, Vec<u32>, (u32, u32));
 
 const FLANK: usize = 2_000;
 const READ_LEN: usize = 150;
@@ -96,7 +98,7 @@ fn call(locus: LocusSpec, haps: &[Vec<u8>; 2], seed: u64) -> Vec<(u32, Vec<u32>)
     got
 }
 
-/// `(REPCN, AL, MC)` per allele of a diploid sample whose reads tile each `(tract, base
+/// `(REPCN, AL, MC, CI)` per allele of a diploid sample whose reads tile each `(tract, base
 /// quality)` of `haps` once, keeping every `thin`-th pair, on `locus` with reference tract
 /// `ref_body`.
 fn call_on(
@@ -104,7 +106,7 @@ fn call_on(
     ref_body: &[u8],
     haps: &[(&[u8], u8)],
     (seed, thin): (u64, usize),
-) -> Vec<(u32, u32, Vec<u32>)> {
+) -> Vec<CallRow> {
     let mut rng = RngStream::new(seed, "MCPACK_FLANK");
     let (left, right) = (random_seq(FLANK, &mut rng), random_seq(FLANK, &mut rng));
     locus.start0 = FLANK as u64;
@@ -132,7 +134,7 @@ fn call_on(
     cfg.short_model.gc_dropout.tract_efficiency_enabled = false;
     let c = genotype_locus(&locus, &ref_ctx, &reads, &cfg, None);
     (c.alleles.into_iter())
-        .map(|a| (a.repcn, a.allele_bp, a.motif_counts))
+        .map(|a| (a.repcn, a.allele_bp, a.motif_counts, (a.ci_lo, a.ci_hi)))
         .collect()
 }
 
@@ -426,7 +428,7 @@ fn xylt1_normal_alleles_at_30x_are_exact() -> TestResult {
     for (a, b) in [(14, 16), (12, 15), (9, 17)] {
         for seed in 1..=3 {
             let haps = [xylt1(7, a), xylt1(7, b)];
-            let got: Vec<u32> = call_on(
+            let mut got: Vec<u32> = call_on(
                 locus.clone(),
                 &haps[0],
                 &[(&haps[0], 37), (&haps[1], 37)],
@@ -435,7 +437,6 @@ fn xylt1_normal_alleles_at_30x_are_exact() -> TestResult {
             .into_iter()
             .map(|t| t.0)
             .collect();
-            let mut got = got;
             got.sort_unstable();
             assert_eq!(
                 got,
@@ -443,6 +444,25 @@ fn xylt1_normal_alleles_at_30x_are_exact() -> TestResult {
                 "{a}/{b} seed {seed}"
             );
         }
+    }
+    Ok(())
+}
+
+/// `DBQD2_XYLT1` 16/40 at ~30x (every 8th pair): no read reaches the 40-unit body's end, so the
+/// long allele is >= 40 or its CI reaches 40; never an exact lower count (ws-16 review).
+#[test]
+fn xylt1_expanded_allele_at_30x_is_never_an_exact_undercount() -> TestResult {
+    let locus = pack("DBQD2_XYLT1")?;
+    let haps = [xylt1(7, 16), xylt1(7, 40)];
+    for seed in 1..=3 {
+        let got = call_on(
+            locus.clone(),
+            &haps[0],
+            &[(&haps[0], 37), (&haps[1], 37)],
+            (seed, 8),
+        );
+        let long = got.iter().max_by_key(|a| a.0).ok_or("no allele")?;
+        assert!(long.0 >= 40 || long.3.1 >= 40, "seed {seed}: {got:?}");
     }
     Ok(())
 }
@@ -499,7 +519,7 @@ fn rai1_pack_noisy_allele_keeps_length_and_motif_counts() -> TestResult {
             [(89, vec![15, 4, 2, 0]), (98, vec![18, 1, 2, 0])],
             "seed {seed}"
         );
-        for (_, al, mc) in &got {
+        for (_, al, mc, _) in &got {
             let sum: u32 = mc.iter().zip(&lens).map(|(c, l)| c * l).sum();
             assert_eq!(sum, *al, "seed {seed}: MC {mc:?} vs AL {al}");
         }
