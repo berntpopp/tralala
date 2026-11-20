@@ -8,6 +8,7 @@ pub mod class_motif;
 pub mod compound_split;
 pub mod depth_temper;
 mod edge_chance;
+pub mod expansion_evidence;
 mod flank_depth;
 pub mod flank_realign;
 pub mod fragment;
@@ -236,6 +237,7 @@ fn initial_locus_motif_weights(
         let label = pool_split::read_label(&a.irr_seq, &a.canonical_motif, fams, min_extra);
         *weights.entry(label).or_insert(0.0) += inv_ratio;
     }
+    pool_only::capture_motif_floor(&mut weights, inp.locus, &profile);
     let prep = ShortPrep {
         profile,
         frags,
@@ -415,8 +417,11 @@ fn deconvolve_with_preps<S: LocusSource>(
                 .map(|c| c.max(own(l)))
         })
         .collect();
+    let bg: Vec<Option<f64>> = (inputs.iter())
+        .map(|s| pool_only::capture_background(s.locus(), cfg.assay, &cfg.short_model))
+        .collect();
     let split = |w: &[BTreeMap<Vec<u8>, f64>]| {
-        pool_split::cap_allocs(partition_pool_by_weights(pool, w), &caps)
+        pool_split::cap_allocs(partition_pool_by_weights(pool, w), &caps, &bg)
     };
     let allocs = split(&weights);
 
