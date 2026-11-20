@@ -3,8 +3,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::automaton::{
-    ConsensusRead, DecompScratch, build_motif_guided_consensus, decompose_slice,
-    decompose_slice_for_branch, decompose_slice_with_spans,
+    ConsensusRead, DecompScratch, DecompositionResult, build_motif_guided_consensus,
+    decompose_slice, decompose_slice_for_branch, decompose_slice_with_spans,
 };
 use crate::catalog::LocusSpec;
 use crate::genotype::calibrate::SampleProfile;
@@ -68,6 +68,12 @@ fn try_extract_censored_obs(
     if !is_repeat_like(dec.purity, t_seq, (locus, p)) {
         return None;
     }
+    let (t_seq, dec) = trim_censored_tail(
+        (t_seq, qs, dec),
+        hit.left_end.is_some(),
+        (locus, p),
+        scratch,
+    )?;
     let raw_u =
         f64_to_u32_clamped(usize_to_f64(t_seq.len()) / u32_to_f64(locus.primary_motif_len.max(1)));
     Some(CensoredLongObs {
@@ -76,6 +82,40 @@ fn try_extract_censored_obs(
         branch_id: dec.branch_id,
         cpg_meth: read.cpg_meth,
     })
+}
+
+/// `(tail, decomposition)` cut by [`censored::trimmed_tail_len`] (re-decomposed when cut);
+/// `None` when under [`MIN_CENSORED_TAIL_BP`] remains.
+fn trim_censored_tail<'a>(
+    (t_seq, qs, dec): (&'a [u8], Option<&[u8]>, DecompositionResult),
+    at_start: bool,
+    (locus, p): (&LocusSpec, &ShortModelParams),
+    scratch: &mut DecompScratch,
+) -> Option<(&'a [u8], DecompositionResult)> {
+    let n = t_seq.len();
+    let keep = censored::trimmed_tail_len(
+        t_seq,
+        at_start,
+        &locus.motifs_ref_oriented,
+        p.long_censored,
+        |r| {
+            let (w, q) = (&t_seq[r.clone()], qs.and_then(|q| q.get(r)));
+            is_repeat_like(
+                decompose_slice(locus, w, q, true, scratch).purity,
+                w,
+                (locus, p),
+            )
+        },
+    );
+    if keep >= n {
+        return Some((t_seq, dec));
+    }
+    if keep < MIN_CENSORED_TAIL_BP {
+        return None;
+    }
+    let kept = if at_start { 0..keep } else { n - keep..n };
+    let (seq, quals) = (&t_seq[kept.clone()], qs.and_then(|q| q.get(kept)));
+    Some((seq, decompose_slice(locus, seq, quals, true, scratch)))
 }
 
 /// Grammar purity >= `overflow_gap_min_decomp_purity` or an `IRR`-like motif purity >= 0.78.

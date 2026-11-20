@@ -1,5 +1,8 @@
 //! Sizing an expansion no long read spans from its right-censored reads (`"long_censored"`).
 
+use std::collections::BTreeSet;
+use std::ops::Range;
+
 use serde::{Deserialize, Serialize};
 
 use super::{CensoredLongObs, MIN_CENSORED_TAIL_BP, hpd_from_candidates};
@@ -7,6 +10,7 @@ use crate::catalog::LocusSpec;
 use crate::genotype::calibrate::SampleProfile;
 use crate::genotype::types::CalledAllele;
 use crate::num::{f64_to_u32_clamped, ln_poisson_pmf, u32_to_f64, usize_to_f64};
+use crate::seq::revcomp_bytes;
 
 /// The `"long_censored"` JSON section.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -17,16 +21,50 @@ pub struct LongCensoredParams {
     /// short, so `max + (max - 150) / n` is unbiased (ws-12e: the longest tail called C9orf72
     /// sim expansions 12-51 % short). `0` keeps the longest tail, the pre-ws-12e size.
     pub gap_scale: f64,
+    /// Window (bp) a censored tail is tiled in; it counts only up to the end of the last window
+    /// that passes the repeat-purity test, so trailing junk does not size the allele (ws-19,
+    /// real ONT C9: ~1.5 kb of GC-rich junk after the repeat). `0` keeps the whole tail.
+    pub trim_window_bp: usize,
+    /// Step (bp) the last passing window then slides outward by while it still passes, so the
+    /// cut follows the repeat's end instead of a window boundary. `0` keeps the boundary.
+    pub trim_refine_step_bp: usize,
+    /// Share of a window's positions starting a motif k-mer (either strand) it needs to count:
+    /// ONT C9 GGGGCC miscalled with one substitution per unit passes the grammar purity window by
+    /// window but holds ~1 % motif k-mers (noisy real repeat windows: >= 15 %).
+    pub trim_min_motif_kmer_share: f64,
+    /// Motif k-mer length of the fold-back scan (motif repeated cyclically to this length).
+    pub foldback_kmer_bp: usize,
+    /// Reverse-complement motif k-mers past the forward/reverse change point that mark a
+    /// fold-back (the read turning onto the other strand); the tail counts up to that point.
+    /// `0` disables the scan.
+    pub foldback_min_rev_kmers: usize,
 }
 
 impl LongCensoredParams {
     /// The defaults.
-    pub const DEFAULT: Self = Self { gap_scale: 1.0 };
+    pub const DEFAULT: Self = Self {
+        gap_scale: 1.0,
+        trim_window_bp: 300,
+        trim_refine_step_bp: 30,
+        trim_min_motif_kmer_share: 0.08,
+        foldback_kmer_bp: 6,
+        foldback_min_rev_kmers: 100,
+    };
 
     /// Validation rules.
     #[must_use]
-    pub(crate) fn rules(self) -> [(&'static str, bool); 1] {
-        [("long_censored.gap_scale >= 0", self.gap_scale >= 0.0)]
+    pub(crate) fn rules(self) -> [(&'static str, bool); 3] {
+        [
+            ("long_censored.gap_scale >= 0", self.gap_scale >= 0.0),
+            (
+                "long_censored.trim_min_motif_kmer_share in [0, 1]",
+                (0.0..=1.0).contains(&self.trim_min_motif_kmer_share),
+            ),
+            (
+                "long_censored.foldback_kmer_bp in 1..=32",
+                (1..=32).contains(&self.foldback_kmer_bp),
+            ),
+        ]
     }
 
     /// Units past the longest tail (`max_bp`, one of `n` tails) the allele most likely ends.
@@ -41,6 +79,115 @@ impl Default for LongCensoredParams {
     fn default() -> Self {
         Self::DEFAULT
     }
+}
+
+/// Motif `k`-mer hit at each distance from the junction ([`LongCensoredParams::foldback_kmer_bp`]):
+/// forward only, reverse-complement only, either, or none.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Hit {
+    Fwd,
+    Rev,
+    Both,
+    None,
+}
+
+/// Length of a censored `tail` (junction at its start if `at_start`, else at its end) that counts
+/// toward the size: up to a fold-back, then up to the end of the last
+/// [`LongCensoredParams::trim_window_bp`] window that holds motif `k`-mers and that `passes` (a
+/// range of `tail`, the repeat-purity test) accepts.
+pub(super) fn trimmed_tail_len(
+    tail: &[u8],
+    at_start: bool,
+    motifs: &[Vec<u8>],
+    p: LongCensoredParams,
+    mut passes: impl FnMut(Range<usize>) -> bool,
+) -> usize {
+    let n = tail.len();
+    let hits = motif_hits(tail, at_start, motifs, p.foldback_kmer_bp);
+    let len = foldback_cut(&hits, p).unwrap_or(n);
+    let w = p.trim_window_bp;
+    if w == 0 || len <= w {
+        return len;
+    }
+    let to_tail = |a: usize, b: usize| if at_start { a..b } else { n - b..n - a };
+    let share = |a: usize, b: usize| {
+        let k = hits.get(a..b.min(hits.len())).unwrap_or_default();
+        usize_to_f64(k.iter().filter(|&&h| h != Hit::None).count()) / usize_to_f64(b - a)
+    };
+    let mut ok =
+        |a: usize, b: usize| share(a, b) >= p.trim_min_motif_kmer_share && passes(to_tail(a, b));
+    // Windows in distance from the junction; the last one ends at `len`.
+    let starts = (0..len - w).step_by(w).chain([len - w]);
+    let Some(mut end) = starts.filter(|&a| ok(a, a + w)).last().map(|a| a + w) else {
+        return len;
+    };
+    let step = p.trim_refine_step_bp;
+    while step > 0 && end + step <= len && ok(end + step - w, end + step) {
+        end += step;
+    }
+    // A passing window may hold junk past the repeat's last motif k-mer.
+    let last_hit = hits
+        .get(..end)
+        .and_then(|h| h.iter().rposition(|&x| x != Hit::None));
+    last_hit.map_or(end, |d| (d + p.foldback_kmer_bp).min(end))
+}
+
+/// Cyclic `k`-mers of the motifs and of their reverse complements.
+fn strand_kmers(motifs: &[Vec<u8>], k: usize) -> (BTreeSet<Vec<u8>>, BTreeSet<Vec<u8>>) {
+    let cyclic = |m: &[u8]| -> Vec<Vec<u8>> {
+        (0..m.len())
+            .map(|i| {
+                (0..k)
+                    .map(|j| m[(i + j) % m.len()].to_ascii_uppercase())
+                    .collect()
+            })
+            .collect()
+    };
+    let ms = motifs.iter().filter(|m| !m.is_empty());
+    let fwd = ms.clone().flat_map(|m| cyclic(m)).collect();
+    let rev = ms.flat_map(|m| cyclic(&revcomp_bytes(m))).collect();
+    (fwd, rev)
+}
+
+/// [`Hit`] of the `k`-mer starting at each distance `d` from the junction, read outward.
+fn motif_hits(tail: &[u8], at_start: bool, motifs: &[Vec<u8>], k: usize) -> Vec<Hit> {
+    let n = tail.len();
+    let (fwd, rev) = strand_kmers(motifs, k);
+    (0..(n + 1).saturating_sub(k))
+        .map(|d| {
+            let km = if at_start {
+                &tail[d..d + k]
+            } else {
+                &tail[n - d - k..n - d]
+            };
+            match (fwd.contains(km), rev.contains(km)) {
+                (true, false) => Hit::Fwd,
+                (false, true) => Hit::Rev,
+                (true, true) => Hit::Both,
+                (false, false) => Hit::None,
+            }
+        })
+        .collect()
+}
+
+/// Distance from the junction where forward motif k-mers stop outnumbering reverse-complement
+/// ones (the prefix-sum maximum), if at least `foldback_min_rev_kmers` reverse k-mers lie past it.
+fn foldback_cut(hits: &[Hit], p: LongCensoredParams) -> Option<usize> {
+    if p.foldback_min_rev_kmers == 0 {
+        return None;
+    }
+    let (mut sum, mut best, mut cut, mut rev_n, mut rev_at_cut) = (0_i64, 0_i64, None, 0, 0);
+    for (d, h) in hits.iter().enumerate() {
+        match h {
+            Hit::Fwd => sum += 1,
+            Hit::Rev => (sum, rev_n) = (sum - 1, rev_n + 1),
+            Hit::Both | Hit::None => {}
+        }
+        if sum > best {
+            (best, cut, rev_at_cut) = (sum, Some(d + p.foldback_kmer_bp), rev_n);
+        }
+    }
+    cut.filter(|_| rev_n - rev_at_cut >= p.foldback_min_rev_kmers)
 }
 
 /// `(units, ln L)` of the expansion sizes from the longest censored read (`max_u` units,
@@ -118,3 +265,7 @@ pub(super) fn rescue_censored_allele(
         spread: None,
     }
 }
+
+#[cfg(test)]
+#[path = "long_censored_tests.rs"]
+mod tests;
