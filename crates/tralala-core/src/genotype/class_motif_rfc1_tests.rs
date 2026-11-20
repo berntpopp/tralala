@@ -142,7 +142,6 @@ fn flank_like_motifs_are_matched_exactly() {
         default_max: 21,
         reference: &reference,
         default_motifs: vec![b"AAAAG".to_vec()],
-        whole: &[],
     };
     let mut al = [
         allele(11, "default", Some(b"AAAAG".repeat(11)), true),
@@ -364,24 +363,57 @@ fn read_ending_before_the_repeat_counts_its_trailing_clip() {
     assert_eq!(kept[0].1, m.as_slice());
 }
 
-/// Round 7: default-motif evidence is read on the whole locus-tied read: an in-repeat read
-/// aligned with M over the short reference repeat keeps its 150 `AAAAG` bases.
+/// Round 7 add-on (lr2o FAME1 ONT): an aligner left-shifts the expansion insertion a few bases
+/// into the flank (`I` at repeat start - 2): the padded repeat span keeps it.
 #[test]
-fn default_evidence_uses_whole_reads() {
-    let body = b"AAAAG".repeat(30);
-    let rec = |q: &[u8]| RawReadRecord {
-        qname: q.to_vec(),
-        seq: body.clone(),
-        pos0: 1_500,
-        end0: 1_650,
+fn insertions_shifted_just_before_the_repeat_are_kept() {
+    let ins = motif_read();
+    let n = u32::try_from(ins.len()).unwrap_or(0);
+    let rec = RawReadRecord {
+        qname: b"ont".to_vec(),
+        seq: [b"C".repeat(98), ins.clone(), b"C".repeat(102)].concat(),
+        pos0: 1_400,
+        end0: 1_600,
         mapq: 60,
-        cigar_ops: vec![150 << 4],
-        next_pos0: 1_200,
+        cigar_ops: vec![98 << 4, (n << 4) | 1, 102 << 4],
+        next_pos0: -1,
         ..RawReadRecord::default()
     };
-    let reads = [rec(b"a"), rec(b"b")];
-    let parts = locus_reads(&reads, (1_000, 3_000), (1_500, 1_555));
-    assert!(parts.iter().all(|r| r.1.len() == 55));
-    let whole = super::whole_reads(&reads, (1_000, 3_000));
-    assert!(whole.iter().all(|r| r.1.len() == 150));
+    let reads = [rec];
+    let pad = ClassMotifParams::DEFAULT.repeat_pad_bp;
+    let kept = locus_reads(&reads, (1_000, 3_000), (1_500 - pad, 1_550 + pad));
+    assert!(has_run(kept[0].1, b"AAATG", 5, 0));
+}
+
+/// Round 7 add-on (fame7 ONT (a)): a length call collapsed to two identical alleles while a
+/// second shown class finds no allele reports the duplicate as unresolved, not that class twice.
+#[test]
+fn collapsed_duplicate_allele_is_reported_unresolved() {
+    let (g, a) = (b"AAGGG".repeat(30), b"AAAGG".repeat(30));
+    let names: Vec<Vec<u8>> = (0..16_u8).map(|i| vec![b'q', i]).collect();
+    let reads: Vec<(&[u8], &[u8])> = (names.iter().enumerate())
+        .map(|(i, q)| {
+            (
+                q.as_slice(),
+                if i % 2 == 0 {
+                    g.as_slice()
+                } else {
+                    a.as_slice()
+                },
+            )
+        })
+        .collect();
+    let long = MotifDepth {
+        read_len: 5_000.0,
+        insert_mean: f64::INFINITY,
+        ..DEEP
+    };
+    let mut al = [
+        allele(800, "default", Some(b"AAGGG".repeat(800)), true),
+        allele(800, "default", Some(b"AAGGG".repeat(800)), true),
+    ];
+    assert_eq!(run(&mut al, &rfc1(), &reads, long), MotifCall::Unplaced);
+    let classes: Vec<&str> = al.iter().map(|x| x.branch_id.as_str()).collect();
+    assert_eq!(classes, ["pathogenic", "default"]);
+    assert!(!al[1].class_resolved);
 }
