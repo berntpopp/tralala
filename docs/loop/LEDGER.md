@@ -1564,3 +1564,10 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
 - Wide two-expanded long-read het splits are refit at each cluster's own spread (`long_phase_somatic_sd_ratio`, default 3.0). Sim somatic panel 8/12 pass (main 7/12; agreed bar 10/12); every changed row moves toward its read median; germline rows unchanged.
 - Sim accepted as a partial fix (it4P53m); rwspeed57 0 changed rows; auto-merge approved by user on ACCEPT.
 - **Open:** ws-26b for the remaining rows (HiFi a3, HiFi b0, ONT a0, ONT b3) and the sompanel2 spanontb-0000 shift.
+
+## R134 (2026-11-20): ws-23 TBC1D7 prefix-as-repeat partial anchoring merged to main
+
+- A flanking partial whose tail reads through an uncounted repeat's distinct unit (the TBC1D7 prefix) closes the count after `min_anchor_bp` instead of leaving it open; tail segment counting moved to `partial_tail.rs`. Sim T30/500 short allele 13 [13-39] -> 30 [30-30] (v5.3 and v5.4); real exomes 210/210 TBC1D7 calls unchanged (private cohort, aggregate).
+- Sim ACCEPT (it4P55m vs it4P54m): 0 changes elsewhere (batteries, exome3, fame1-7, newcls, poolccg, all TBC1D7 cells, lr2n/lr2o/panel). rwspeed59 HG002/CHM 0 changed rows (fb9425f vs 01df4b8). check.sh full green.
+- Open: tbcii sweep-0004 4/60 CI [40-54] misses 60; tbciiont ONT 4/4 called 5/5.
+- User decision: merge approved.
