@@ -2,6 +2,8 @@
 //! for a small minority (PCR length bias), a distinct allele, not a stutter tail or duplicate
 //! chimeras.
 
+use std::collections::BTreeMap;
+
 use crate::genotype::long_phase::{PhaseAssignment, SpanningLongObs};
 use crate::genotype::params::ShortModelParams;
 use crate::genotype::types::AssayMode;
@@ -99,4 +101,18 @@ pub(super) fn supported_split<'a>(
     let ok = minor.len() >= min_allele_support(spanning.len(), assay, p)
         && small_allele_is_distinct(minor, major, spanning.len(), (assay, p));
     ok.then_some((c0, c1))
+}
+
+/// The most common `(branch index, branch id)` of a cluster's reads.
+pub(super) fn cluster_modal_branch<'a>(cluster: &[&'a SpanningLongObs]) -> (usize, &'a str) {
+    let mut branch_counts: BTreeMap<(usize, &'a str), usize> = BTreeMap::new();
+    for o in cluster {
+        *branch_counts
+            .entry((o.decomp.branch_idx, o.decomp.branch_id.as_str()))
+            .or_insert(0) += 1;
+    }
+    branch_counts
+        .into_iter()
+        .max_by_key(|&(_, cnt)| cnt)
+        .map_or((0, "default"), |(k, _)| k)
 }

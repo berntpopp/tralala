@@ -8,8 +8,10 @@ use serde::Serialize;
 use crate::automaton::FrameshiftCall;
 use crate::catalog::SexReport;
 use crate::error::CoreError;
+use crate::genotype::read_evidence::{PoolEvidence, ReadEvidence};
 use crate::genotype::{CalledAllele, EvidenceCounts, LocusCall, UnitSpread, sort_coupled_alleles};
 use crate::repeat_mut::RepeatMutReport;
+use crate::vcf_json::JsonAlleleView;
 use crate::vcf_mut::{
     VCF_MUT_META, append_ridge_info, build_tr_filter, format_tsv_vmut, write_sibling_vntrmut,
 };
@@ -427,42 +429,6 @@ pub fn write_vcf_filtered<W: Write>(
 }
 
 #[derive(Serialize)]
-struct JsonAlleleView<'a> {
-    repcn: u32,
-    ci_lo: u32,
-    ci_hi: Option<u32>,
-    allele_bp: u32,
-    motif_counts: &'a [u32],
-    branch_id: &'a str,
-    alt_seq: Option<String>,
-    purity: Option<f64>,
-    somatic_sd: Option<f64>,
-    cpg_meth: Option<f64>,
-    spread: Option<UnitSpread>,
-}
-
-impl<'a> From<&'a CalledAllele> for JsonAlleleView<'a> {
-    fn from(a: &'a CalledAllele) -> Self {
-        Self {
-            repcn: a.repcn,
-            ci_lo: a.ci_lo,
-            ci_hi: Some(a.ci_hi),
-            allele_bp: a.allele_bp,
-            motif_counts: &a.motif_counts,
-            branch_id: &a.branch_id,
-            alt_seq: a
-                .alt_seq
-                .as_ref()
-                .map(|s| String::from_utf8_lossy(s).into_owned()),
-            purity: a.purity,
-            somatic_sd: a.somatic_sd,
-            cpg_meth: a.cpg_meth,
-            spread: a.spread,
-        }
-    }
-}
-
-#[derive(Serialize)]
 struct JsonLocusView<'a> {
     locus_id: &'a str,
     chrom: &'a str,
@@ -498,16 +464,33 @@ struct JsonLocusView<'a> {
     /// True only for a `NoReads` locus (#45); omitted otherwise, so other records are unchanged.
     #[serde(skip_serializing_if = "Option::is_none")]
     no_reads: Option<bool>,
+    /// Per-read evidence, only when enabled ([`crate::genotype::read_evidence`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    read_evidence: Option<&'a [ReadEvidence]>,
+    /// Pooled pure pairs, only with read evidence enabled.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pool_evidence: Option<&'a PoolEvidence>,
 }
 
+/// `(sample, irr_sinks, sex, provenance)` of [`write_json_report_with_sinks`]; the provenance
+/// is any serializable object, written in its own field order.
+pub type JsonHead<'a, P> = (
+    &'a str,
+    Option<&'a str>,
+    Option<&'a SexReport>,
+    Option<&'a P>,
+);
+
 #[derive(Serialize)]
-struct JsonSampleReport<'a> {
+struct JsonSampleReport<'a, P: Serialize> {
     version: &'static str,
     sample: &'a str,
     #[serde(skip_serializing_if = "Option::is_none")]
     irr_sinks: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     sex: Option<&'a SexReport>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    provenance: Option<&'a P>,
     loci: Vec<JsonLocusView<'a>>,
 }
 
@@ -518,14 +501,15 @@ pub fn write_json_report_with_contigs<W: Write>(
     contigs: &[(String, u64)],
     calls: &[LocusCall],
 ) -> Result<(), CoreError> {
-    write_json_report_with_sinks(writer, (sample_name, None, None), contigs, calls)
+    let head: JsonHead<'_, ()> = (sample_name, None, None, None);
+    write_json_report_with_sinks(writer, head, contigs, calls)
 }
 
-/// [`write_json_report_with_contigs`] with top-level `irr_sinks` label and `sex` report (`head.1`,
-/// `head.2`, if any).
-pub fn write_json_report_with_sinks<W: Write>(
+/// [`write_json_report_with_contigs`] with top-level `irr_sinks` label, `sex` report and
+/// run `provenance` object (`head.1`, `head.2`, `head.3`, if any).
+pub fn write_json_report_with_sinks<W: Write, P: Serialize>(
     writer: &mut W,
-    (sample_name, irr_sinks, sex): (&str, Option<&str>, Option<&SexReport>),
+    (sample_name, irr_sinks, sex, provenance): JsonHead<'_, P>,
     contigs: &[(String, u64)],
     calls: &[LocusCall],
 ) -> Result<(), CoreError> {
@@ -573,6 +557,8 @@ pub fn write_json_report_with_sinks<W: Write>(
             mosaic_frac: &c.mosaic_frac,
             mosaic_switch: c.mosaic_switch.then_some(true),
             no_reads: no_reads_filter(c).map(|_| true),
+            read_evidence: c.read_evidence.as_deref(),
+            pool_evidence: c.pool_evidence.as_ref(),
         });
     }
     let report = JsonSampleReport {
@@ -580,6 +566,7 @@ pub fn write_json_report_with_sinks<W: Write>(
         sample: sample_name,
         irr_sinks,
         sex,
+        provenance,
         loci: loci_views,
     };
     serde_json::to_writer_pretty(&mut *writer, &report)

@@ -146,6 +146,18 @@ impl Default for LongGqParams {
     }
 }
 
+/// Genotype quality from size uncertainty: phred of the wrong-genotype share for the widest
+/// allele 95% CI, fit on iter-003 ONT wgs (n=500; sim HiFi is biased, ONT matches real):
+/// width 0 → .03, 1–5 → ~.07, 6 → .53, ≥7 → ~.85 (arm L6). Caps the BIC phasing margin.
+pub(super) fn size_gq(ci_widths: impl IntoIterator<Item = u32>) -> u32 {
+    match ci_widths.into_iter().max().unwrap_or(0) {
+        0 => 15,
+        1..=5 => 11,
+        6 => 3,
+        _ => 1,
+    }
+}
+
 #[cfg(test)]
 #[path = "long_gq_tests.rs"]
 mod tests;

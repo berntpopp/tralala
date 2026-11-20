@@ -4,14 +4,16 @@
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::{ClassifiedFragments, ClassifyEnv, ClassifySink, EnclosingFrag, build_enclosing_frag};
-use crate::automaton::{DecompScratch, decompose_slice};
+use super::{ClassifiedFragments, ClassifyEnv, ClassifySink, EnclosingFrag, in_literal};
+use crate::automaton::{DecompScratch, decompose_slice, decompose_slice_with_branches};
 use crate::catalog::LocusSpec;
-use crate::catalog::types::{ClassBranch, CompiledSegment};
+use crate::catalog::types::ClassBranch;
 use crate::genotype::edge_chance::shift_far_llrs;
 use crate::genotype::fragment_anchor::ReadAnchorHit;
 use crate::genotype::motif_tally::counted_unit_chain;
+use crate::genotype::read_evidence::{EvidenceKind, ReadEvidence, of_tract};
 use crate::genotype::segment_states::{partial_closes_count, partial_crosses_literal};
+use crate::genotype::short_rates::feasible_fit_norm;
 use crate::genotype::tail_anchor::{
     anchor_tail_counts, fold_interrupted_open_run, literal_ambiguous, reads_into_literal,
 };
@@ -49,6 +51,8 @@ pub(crate) struct FlankingPartialFrag {
     pub(crate) units: Vec<u16>,
     /// Its flank piece is unique ([`super::UniqueFlank`]): the locus's own read for `NoReads`.
     pub(crate) unique_anchor: bool,
+    /// Its read evidence when enabled ([`crate::genotype::read_evidence`]).
+    pub(crate) ev: Option<ReadEvidence>,
 }
 
 fn partial_repeat_bounds(
@@ -216,7 +220,13 @@ fn partial_from_tail(
     let units = cb.map_or_else(Vec::new, |cb| {
         counted_unit_chain(cb, &dec.segment_counts, &dec.unit_chain)
     });
+    let (kind, tail) = (
+        (EvidenceKind::Flanking, dec.repcn, &dec, &[][..]),
+        (hit, (beg, end), (left, !left)),
+    );
+    let ev = of_tract(kind, tail, locus, &p.read_evidence, scratch);
     Some(FlankingPartialFrag {
+        ev,
         min_units: dec.repcn,
         overhang_bp: u32::try_from(tail_s.len()).unwrap_or(0),
         mapq,
@@ -227,12 +237,17 @@ fn partial_from_tail(
         closes_count,
         crosses_literal,
         units,
-        unique_anchor: env.unique.is_unique(if left {
-            &hit.seq_plus[..beg]
-        } else {
-            &hit.seq_plus[end..]
-        }),
+        unique_anchor: env.unique.is_unique(tail_flank(hit, (beg, end), left)),
     })
+}
+
+/// The flank piece next to a tail `seq_plus[beg..end]` anchored in the left (else right) flank.
+fn tail_flank(hit: &ReadAnchorHit, (beg, end): (usize, usize), left: bool) -> &[u8] {
+    if left {
+        &hit.seq_plus[..beg]
+    } else {
+        &hit.seq_plus[end..]
+    }
 }
 
 /// An enclosing read whose repeat has one chance-level end: trimmed, it is an allele with a
@@ -291,20 +306,52 @@ fn weak_end_demotion(
     }
 }
 
-/// Whether a read end's `2 * min_anchor_bp` bases (`+` strand) lie in a literal of the locus:
-/// its short flank piece is then the literal's (`DBQD2_XYLT1`'s `tail` holds the 5' flank's last
-/// 7 bp `CGCTCGG`, so reads starting there made 0-unit enclosing alleles; ws-16).
-fn in_literal(end: &[u8], env: &ClassifyEnv<'_>) -> bool {
-    let k = end.len();
-    let q = if env.locus.orientation_flip {
-        revcomp_bytes(end)
+pub(super) fn build_enclosing_frag(
+    hit: &ReadAnchorHit,
+    bounds: (usize, usize),
+    meta: (u8, Option<i64>),
+    env: &ClassifyEnv<'_>,
+    scratch: &mut DecompScratch,
+) -> EnclosingFrag {
+    let (le, rs) = bounds;
+    let (mapq, outer_ref_span) = meta;
+    let rep_seq = hit.seq_plus[le..rs].to_vec();
+    let rep_qual = if rs <= hit.qual_plus.len() {
+        hit.qual_plus[le..rs].to_vec()
     } else {
-        end.to_vec()
+        vec![30; rep_seq.len()]
     };
-    k > 0
-        && (env.locus.branches.iter().flat_map(|b| &b.segments)).any(
-            |s| matches!(s, CompiledSegment::Fixed { seq, .. } if seq.windows(k).any(|w| w == q)),
-        )
+    let (best_decomp, branch_decomps) =
+        decompose_slice_with_branches(env.locus, &rep_seq, Some(&rep_qual), false, scratch);
+    let min_anc = hit
+        .left_anchor_bp
+        .min(hit.right_anchor_bp)
+        .clamp(env.p.enclosing_min_anchor_bp, env.p.enclosing_max_anchor_bp);
+    let kind = (
+        EvidenceKind::Spanning,
+        best_decomp.repcn,
+        &best_decomp,
+        &[][..],
+    );
+    let ev = of_tract(
+        kind,
+        (hit, bounds, (true, true)),
+        env.locus,
+        &env.p.read_evidence,
+        scratch,
+    );
+    EnclosingFrag {
+        ev,
+        repeat_seq: rep_seq,
+        repeat_qual: rep_qual,
+        eff_read_len: u32::try_from(hit.seq_plus.len()).unwrap_or(150),
+        min_anchor_bp: u32::try_from(min_anc).unwrap_or(10),
+        mapq,
+        outer_ref_span,
+        fit_norm_ln: feasible_fit_norm(env.locus, &best_decomp, &branch_decomps),
+        best_decomp,
+        branch_decomps,
+    }
 }
 
 /// An enclosing read ([`build_enclosing_frag`]), unless a read-end piece fails as anchor

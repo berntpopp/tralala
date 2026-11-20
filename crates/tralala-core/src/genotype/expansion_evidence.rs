@@ -30,11 +30,28 @@ pub(crate) fn evidence(
     irrs: &[AnchoredIrrFrag],
     model: &ShortModelParams,
 ) -> usize {
-    let po = model.sink_gate.pool_only;
-    let irr = long_irrs(irrs, job.locus, po.capture_irr_tail_max);
+    let irr = long_irrs(
+        irrs,
+        job.locus,
+        model.sink_gate.pool_only.capture_irr_tail_max,
+    );
+    tract_molecules(job, model).map_or(irr, |m| m.len().max(irr))
+}
+
+/// One read per distinct mapped molecule ([`distinct_molecules`]) with a pure tract past the
+/// normal band ([`min_tract_units`]), with that tract's units and class (a counted unit or its
+/// degenerate family); `None` where the locus has no normal band.
+pub(crate) fn tract_molecules<'a>(
+    job: &LocusJob<'a>,
+    model: &ShortModelParams,
+) -> Option<Vec<(&'a RawReadRecord, usize, Vec<u8>)>> {
     let classes = classes(job.locus);
-    let Some(min_units) = min_tract_units(job, &classes, po.capture_expansion_margin) else {
-        return irr;
+    let margin = model.sink_gate.pool_only.capture_expansion_margin;
+    let min_units = min_tract_units(job, &classes, margin)?;
+    let run = |r: &RawReadRecord| {
+        (classes.iter())
+            .map(|c| (class_run(&r.seq, c), c))
+            .max_by_key(|x| x.0)
     };
     let long = |r: &&RawReadRecord| {
         !r.is_duplicate()
@@ -42,9 +59,11 @@ pub(crate) fn evidence(
             && !r.is_qc_fail()
             && !r.is_unmapped()
             && r.mapq >= model.min_irr_anchor_mapq
-            && classes.iter().any(|c| class_run(&r.seq, c) >= min_units)
+            && run(r).is_some_and(|x| x.0 >= min_units)
     };
-    distinct_molecules(job.reads.iter().filter(long)).max(irr)
+    let reads = distinct_molecules(job.reads.iter().filter(long));
+    let with_run = |r: &'a RawReadRecord| run(r).map(|(n, c)| (r, n, c.clone()));
+    Some(reads.into_iter().filter_map(with_run).collect())
 }
 
 /// Whether `job`'s expansion evidence lifts the capture own-read bar (`no_reads::gate`): at
@@ -186,18 +205,20 @@ fn normal_max(locus: &LocusSpec) -> Option<u32> {
         .max()
 }
 
-/// Distinct molecules among `reads`: one per qname, and a read starting where an earlier one
-/// did on the same strand is its `PCR` copy (unmarked duplicates, `FASTQ` input).
-fn distinct_molecules<'a>(reads: impl Iterator<Item = &'a RawReadRecord>) -> usize {
+/// Distinct molecules among `reads`, the first read of each: one per qname, and a read starting
+/// where an earlier one did on the same strand is its `PCR` copy (unmarked duplicates, `FASTQ`).
+fn distinct_molecules<'a>(
+    reads: impl Iterator<Item = &'a RawReadRecord>,
+) -> Vec<&'a RawReadRecord> {
     let (mut names, mut starts) = (BTreeSet::new(), BTreeSet::new());
-    let mut n = 0;
+    let mut out = Vec::new();
     for r in reads {
         let fresh_name = names.insert(r.qname.as_slice());
         if fresh_name && starts.insert((r.ref_id, r.pos0, r.is_reverse())) {
-            n += 1;
+            out.push(r);
         }
     }
-    n
+    out
 }
 
 /// The shortest pure tract (units) past the normal band: its maximum plus `margin` (stutter of

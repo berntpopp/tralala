@@ -223,6 +223,17 @@ pub(crate) fn run_cli_call_to_files(
     threads: &str,
     out_prefix: &Path,
 ) -> Result<(PathBuf, PathBuf, PathBuf), Box<dyn std::error::Error>> {
+    run_cli_call_with(bin, paths, threads, out_prefix, (&[], None))
+}
+
+/// [`run_cli_call_to_files`] with extra `call` flags and an optional `SOURCE_DATE_EPOCH`.
+pub(crate) fn run_cli_call_with(
+    bin: &str,
+    paths: (&Path, &Path, &Path),
+    threads: &str,
+    out_prefix: &Path,
+    (extra, epoch): (&[&str], Option<&str>),
+) -> Result<(PathBuf, PathBuf, PathBuf), Box<dyn std::error::Error>> {
     let (bam, fa, cat) = paths;
     let vcf = out_prefix.with_extension("vcf");
     let json = out_prefix.with_extension("json");
@@ -240,6 +251,9 @@ pub(crate) fn run_cli_call_to_files(
         .arg(&json)
         .arg("--tsv")
         .arg(&tsv)
+        .args(extra)
+        .env_remove("SOURCE_DATE_EPOCH")
+        .envs(epoch.map(|e| ("SOURCE_DATE_EPOCH", e)))
         .output()?;
     assert!(
         out.status.success(),
@@ -358,4 +372,17 @@ pub(crate) fn append_rescue_anchors_and_eof_mates(
         });
     }
     Ok(())
+}
+
+/// The `call --json` document without its run-specific `provenance` object.
+pub(crate) fn json_body(bytes: &[u8]) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
+    let mut v: serde_json::Value = serde_json::from_slice(bytes)?;
+    let prov = v.as_object_mut().and_then(|o| o.remove("provenance"));
+    assert!(prov.is_some(), "call --json always writes provenance");
+    Ok(v)
+}
+
+/// [`json_body`] of the file at `path`.
+pub(crate) fn read_json_body(path: &Path) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
+    json_body(&std::fs::read(path)?)
 }

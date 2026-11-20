@@ -23,6 +23,7 @@ fn stutter(o: u32, t: u32) -> f64 {
 
 fn partial(segments: Vec<u32>, anchored_left: bool) -> FlankingPartialFrag {
     FlankingPartialFrag {
+        ev: None,
         min_units: segments.iter().sum(),
         overhang_bp: 0,
         mapq: 60,
@@ -130,6 +131,7 @@ fn partials_complete_only_their_closed_segments() {
     assert!((other - 1.0).abs() < 1e-12);
     // Through a literal (RUNX2 polyQ | GAG) the closed counts weigh less than an enclosing read's.
     let through = FlankingPartialFrag {
+        ev: None,
         crosses_literal: true,
         ..left.clone()
     };

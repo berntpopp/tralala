@@ -209,8 +209,12 @@ mod tests {
     fn bundled_sinks_match_the_packs_motif_set() -> Result<(), Box<dyn std::error::Error>> {
         let packs = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../packs"));
         for (build, _, bed) in BUNDLED {
-            let loci =
-                crate::run::load_combined_catalog(Some(packs), None, CatalogFormat::Auto, build)?;
+            let loci = crate::catalog::load_combined_catalog(
+                Some(packs),
+                None,
+                CatalogFormat::Auto,
+                build,
+            )?;
             let header = bed.lines().next().unwrap_or_default();
             let all_k = header
                 .split_once(" --all-motifs-up-to ")

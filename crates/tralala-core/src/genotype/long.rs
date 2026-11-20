@@ -1,6 +1,6 @@
 //! Long-read `EM`-phased, indel-debiased, right-censored-rescued, and somatic genotyper (`Opus I4`).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 use crate::automaton::{
     ConsensusRead, DecompScratch, DecompositionResult, build_motif_guided_consensus,
@@ -29,6 +29,7 @@ pub(crate) mod censored;
 use censored::rescue_censored_allele;
 #[path = "long_gq.rs"]
 pub(crate) mod gq;
+use gq::size_gq;
 #[path = "long_single.rs"]
 mod single;
 use single::{
@@ -36,7 +37,7 @@ use single::{
 };
 #[path = "long_support.rs"]
 mod support;
-use support::supported_split;
+use support::{cluster_modal_branch, supported_split};
 
 const MIN_CENSORED_TAIL_BP: usize = 150;
 
@@ -46,6 +47,7 @@ struct CensoredLongObs {
     min_units: u32,
     branch_id: String,
     cpg_meth: Option<f32>,
+    ev: Option<crate::genotype::read_evidence::ReadEvidence>,
 }
 
 fn try_extract_censored_obs(
@@ -77,6 +79,12 @@ fn try_extract_censored_obs(
     let raw_u =
         f64_to_u32_clamped(usize_to_f64(t_seq.len()) / u32_to_f64(locus.primary_motif_len.max(1)));
     Some(CensoredLongObs {
+        ev: censored::evidence(
+            hit,
+            (t_seq, dec.repcn.max(raw_u), &dec),
+            (locus, p),
+            scratch,
+        ),
         tail_bp: u32::try_from(t_seq.len()).unwrap_or(0),
         min_units: dec.repcn.max(raw_u),
         branch_id: dec.branch_id,
@@ -164,7 +172,15 @@ fn extract_long_observations(
             if rep_seq.len() >= 30 && !is_repeat_like(decomp.purity, &rep_seq, (job.locus, p)) {
                 continue;
             }
+            let ev = censored::span_evidence(
+                &hit,
+                (le, rs),
+                (&decomp, &unit_spans),
+                (job.locus, p),
+                scratch,
+            );
             spanning.push(SpanningLongObs {
+                ev,
                 read_idx: r_idx,
                 repeat_seq: rep_seq,
                 repeat_qual: rep_qual,
@@ -290,19 +306,6 @@ fn debiased_germline_units_and_ci(
     let best_c = cands[best_i];
     let ci = hpd_from_candidates(&cands, &lls, best_c);
     (best_c, ci)
-}
-
-fn cluster_modal_branch<'a>(cluster: &[&'a SpanningLongObs]) -> (usize, &'a str) {
-    let mut branch_counts: BTreeMap<(usize, &'a str), usize> = BTreeMap::new();
-    for o in cluster {
-        *branch_counts
-            .entry((o.decomp.branch_idx, o.decomp.branch_id.as_str()))
-            .or_insert(0) += 1;
-    }
-    branch_counts
-        .into_iter()
-        .max_by_key(|&(_, cnt)| cnt)
-        .map_or((0, "default"), |(k, _)| k)
 }
 
 fn try_cluster_consensus(
@@ -678,19 +681,7 @@ fn long_locus_call(job: &LocusJob<'_>, profile: &SampleProfile) -> LocusCall {
     let confirmed = censored_confirms(&call.alleles, &censored, spanning.len());
     flag_single_read_allele(&mut call, confirmed, &profile.short_model);
     flag_censored_size(&mut call);
-    call
-}
-
-/// Genotype quality from size uncertainty: phred of the wrong-genotype share for the widest
-/// allele 95% CI, fit on iter-003 ONT wgs (n=500; sim HiFi is biased, ONT matches real):
-/// width 0 → .03, 1–5 → ~.07, 6 → .53, ≥7 → ~.85 (arm L6). Caps the BIC phasing margin.
-fn size_gq(ci_widths: impl IntoIterator<Item = u32>) -> u32 {
-    match ci_widths.into_iter().max().unwrap_or(0) {
-        0 => 15,
-        1..=5 => 11,
-        6 => 3,
-        _ => 1,
-    }
+    single::with_evidence(call, (&spanning, &censored, phase_opt.as_ref()), profile)
 }
 
 #[cfg(test)]

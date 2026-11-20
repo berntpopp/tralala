@@ -10,6 +10,7 @@
 use serde::{Deserialize, Serialize};
 
 use super::{AllocatedIrrEvidence, GenotypeConfig, LocusHarvestInput, SampleProfile, split};
+use crate::genotype::read_evidence;
 use crate::genotype::types::{CalledAllele, LocusCall, LocusJob};
 use crate::num::{f64_to_u32_clamped, usize_to_f64};
 
@@ -74,7 +75,13 @@ pub(super) fn genotype_split_tracts(
     min_literal_bp: usize,
 ) -> Option<LocusCall> {
     let (tracts, literals) = tract_calls(inp, (cfg, alloc), min_literal_bp)?;
-    split::merge_tract_calls(job, &tracts, &literals, (cfg.short_model.unphased_gq, None))
+    let mut call =
+        split::merge_tract_calls(job, &tracts, &literals, (cfg.short_model.unphased_gq, None))?;
+    let p = &cfg.short_model.read_evidence;
+    call.read_evidence = read_evidence::merge_tracts(&tracts, &job.locus.motifs_ref_oriented, p);
+    // The pooled pairs go to the first tract only (`tract_calls`).
+    call.pool_evidence = tracts.first().and_then(|t| t.pool_evidence.clone());
+    Some(call)
 }
 
 /// Whether the longest of `alleles` at its upper `REPCI` plus an anchor on each side is longer
@@ -152,16 +159,17 @@ pub(super) fn resize_compound(
     // The size-window GQ: the split re-sizes the segments, the whole call only pairs them.
     let whole_gq = window_gq.max(p.unphased_gq);
     let pairing_from_whole = phased.is_some();
-    split::merge_tract_calls(job, &tracts, &literals, (p.unphased_gq, phased)).map_or(
-        whole,
-        |mut c| {
-            // The pairing comes from the whole call, so it is no surer than that call.
-            if pairing_from_whole {
-                c.gq = c.gq.min(whole_gq);
-            }
-            c
-        },
-    )
+    let Some(mut c) = split::merge_tract_calls(job, &tracts, &literals, (p.unphased_gq, phased))
+    else {
+        return whole;
+    };
+    // The pairing comes from the whole call, so it is no surer than that call.
+    if pairing_from_whole {
+        c.gq = c.gq.min(whole_gq);
+    }
+    // The whole call saw every read of the interval: its evidence stands for the resized call.
+    (c.read_evidence, c.pool_evidence) = (whole.read_evidence, whole.pool_evidence);
+    c
 }
 
 #[cfg(test)]

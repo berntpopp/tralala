@@ -64,6 +64,8 @@ fn make_base_tr_call(id: &str, pos_1based: u64) -> LocusCall {
         mosaic_repcn: Vec::new(),
         mosaic_frac: Vec::new(),
         mosaic_switch: false,
+        read_evidence: None,
+        pool_evidence: None,
     }
 }
 
@@ -518,7 +520,8 @@ fn calibrated_gq_at_the_short_floor_is_not_low_gq() -> TestResult {
 fn json_report_carries_the_sex_object_only_when_given() -> TestResult {
     let mut plain = Vec::new();
     write_json_report_with_contigs(&mut plain, "S", &[], &[])?;
-    assert!(!String::from_utf8(plain)?.contains("\"sex\""));
+    let plain = String::from_utf8(plain)?;
+    assert!(!plain.contains("\"sex\"") && !plain.contains("\"provenance\""));
 
     let sex = SexReport {
         value: Karyotype::Xy.label(),
@@ -527,8 +530,10 @@ fn json_report_carries_the_sex_object_only_when_given() -> TestResult {
         y_auto_ratio: Some(0.25),
     };
     let mut buf = Vec::new();
-    write_json_report_with_sinks(&mut buf, ("S", None, Some(&sex)), &[], &[])?;
+    let prov = serde_json::json!({"run_start": "2026-11-20T16:05:12Z"});
+    write_json_report_with_sinks(&mut buf, ("S", None, Some(&sex), Some(&prov)), &[], &[])?;
     let v: serde_json::Value = serde_json::from_slice(&buf)?;
+    assert_eq!(v["provenance"], prov);
     let want = serde_json::json!({
         "value": "XY", "source": "auto", "x_auto_ratio": 0.5, "y_auto_ratio": 0.25
     });

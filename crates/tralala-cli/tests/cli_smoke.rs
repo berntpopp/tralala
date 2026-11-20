@@ -86,3 +86,22 @@ fn pack_dir_skips_packs_without_the_build_but_a_single_pack_file_errors() {
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("lacks build 'hg19'"));
 }
+
+#[test]
+fn read_evidence_without_json_is_rejected() {
+    let bin = env!("CARGO_BIN_EXE_tralala");
+    let base = [
+        "call",
+        "-r",
+        "a.bam",
+        "-f",
+        "a.fa",
+        "-p",
+        "packs",
+        "--read-evidence",
+    ];
+    let out = Command::new(bin).args(base).output().unwrap();
+    assert!(!out.status.success());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("--read-evidence needs --json"), "{err}");
+}
