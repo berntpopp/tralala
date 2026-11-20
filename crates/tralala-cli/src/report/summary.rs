@@ -53,12 +53,12 @@ fn run_rows(call: &CallJson) -> Vec<(&'static str, &'static str, String)> {
     let or_not = |v: Option<String>, fallback: &str| v.unwrap_or_else(|| fallback.to_owned());
     let reads = p.and_then(|p| p.reads.as_ref()).map(|r| {
         let mut s = format!(
-            "median {} bp, mean {} bp",
+            "median {} bp, mean {} bp (at the loci, not library-wide)",
             nice(r.read_length_median.into()),
             nice(crate::report::html::round_u64(r.read_length_mean))
         );
         if let Some(i) = r.insert_size_median {
-            let _ = write!(s, "; insert size median {} bp", nice(i.into()));
+            let _ = write!(s, "; locus insert median {} bp", nice(i.into()));
         }
         s
     });
@@ -72,8 +72,8 @@ fn run_rows(call: &CallJson) -> Vec<(&'static str, &'static str, String)> {
             ),
         ),
         (
-            "Read length",
-            "Lengths of the reads the caller collected at the loci (primary, not duplicates); insert size from paired short reads.",
+            "Reads at the loci",
+            "Reads the caller collected at the analysed loci (primary, not duplicates). Not library-wide: recruitment at repeats favours longer reads and longer fragments, so these exceed the library's typical read length and insert size.",
             or_not(reads, NOT_RECORDED),
         ),
         (
