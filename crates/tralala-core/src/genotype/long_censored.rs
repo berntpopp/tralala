@@ -59,6 +59,10 @@ pub struct LongCensoredParams {
     /// Units below the shortest expanded spanner (ws-18) the censored expansion's lower bound is
     /// raised to (`1`): each spanner shows at least its own length, less +-1-unit read noise.
     pub spanner_floor_slack_units: u32,
+    /// Expanded spanners (ws-18, too few for a phase cluster) that size the expansion themselves
+    /// instead of only raising its lower bound (`2`, ws-27: RFC1 1200 spanned by two reads was a
+    /// `LOWER_BOUND_SIZE` 1199). One spanner stays a floor (real ONT C9: one at 1228, tails 1374).
+    pub spanners_to_size: usize,
     /// Reverse-complement motif k-mers past the forward/reverse change point that mark a
     /// fold-back (the read turning onto the other strand); the tail counts up to that point.
     /// `0` disables the scan.
@@ -78,6 +82,7 @@ impl LongCensoredParams {
         foldback_min_rev_kmers: 100,
         stutter_max_frac: 0.05,
         spanner_floor_slack_units: 1,
+        spanners_to_size: 2,
     };
 
     /// Validation rules.

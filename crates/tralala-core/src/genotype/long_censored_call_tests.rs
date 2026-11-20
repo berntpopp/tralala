@@ -169,3 +169,38 @@ fn stutter_boundary_is_the_min_separation_inclusive() -> Result<(), String> {
     assert_eq!(call(&past, &[60, 55])?, vec![24, 30]);
     Ok(())
 }
+
+/// ws-27 motiffold v3 RFC1 600/1200 (ONT 30x): EM phasing mixes the two reads spanning 1200 with
+/// normal reads (no split), a fold-back/stalled read reaches 1199. At `spanners_to_size` (2)
+/// expanded spanners the expansion is sized from them (`alt_seq` set: no `LOWER_BOUND_SIZE`),
+/// its CI high at least the longest censored tail; one spanner keeps the lower bound (ws-18 C9).
+#[test]
+fn enough_expanded_spanners_size_the_expansion() -> Result<(), String> {
+    let (locus, ctx) = fixture()?;
+    let prof = profile(&locus, &ctx);
+    let exp_of = |span: &[u32], cens: &[u32]| {
+        let obs = spanning(span);
+        let refs: Vec<&SpanningLongObs> = obs.iter().collect();
+        let norm = super::super::call_spanning_cluster(
+            &refs[..11],
+            &locus,
+            &prof,
+            &mut crate::automaton::DecompScratch::new(),
+        );
+        let exp = rescue_censored_allele(&censored(cens), &locus, &prof, 2);
+        let out = super::super::expanded_spanners_to_censored(&refs, (norm, exp), &prof, &locus);
+        out.into_iter().max_by_key(|a| a.repcn).ok_or("no allele")
+    };
+    let two = exp_of(
+        &[[600; 11].as_slice(), &[1_200, 1_201]].concat(),
+        &[1_202, 900],
+    )?;
+    assert!(
+        two.alt_seq.is_some() && two.repcn.abs_diff(1_200) <= 1,
+        "{two:?}"
+    );
+    assert!(two.ci_lo <= two.repcn && two.ci_hi >= 1_202, "{two:?}");
+    let one = exp_of(&[[600; 11].as_slice(), &[1_300]].concat(), &[1_399, 900])?;
+    assert!(one.alt_seq.is_none() && one.repcn == 1_399, "{one:?}");
+    Ok(())
+}
