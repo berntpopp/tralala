@@ -647,3 +647,40 @@ fn distinct_ratio_counts_on_target_records_only() {
     assert_eq!(kept.len(), 4);
     assert!((ratio - 2.0 / 3.0).abs() < 1e-12, "{ratio}");
 }
+
+/// ws-18 (ONT C9): a spanning read holding only ~100 bp of left flank overflows the projected
+/// window by > 5 kb. One noisy kilobase at the window edge (low-quality ONT stretch) failed the
+/// `> 5 kb` gap's end-piece prefilter although the whole gap is repeat, so it became censored.
+#[test]
+fn noisy_end_piece_of_a_long_overflow_gap_still_anchors() -> Result<(), String> {
+    let rf = rand_bases(3_000, "R");
+    let (locus, ref_ctx) = gaa_locus_ctx(&rf)?;
+    let junk = rand_bases(3_000, "J");
+    // Indel-dense (fails motif purity, passes grammar), and 600 bp junk in the gap's last
+    // kilobase junk: that piece fails the grammar, the whole gap passes.
+    let rep: Vec<u8> = (0..2_460_usize)
+        .flat_map(|u| match u {
+            1_650..1_850 => junk[3 * (u % 900)..3 * (u % 900) + 3].to_vec(),
+            _ => b"GAA".to_vec(),
+        })
+        .enumerate()
+        .filter_map(|(i, b)| (i % 40 != 39).then_some(b))
+        .collect();
+    let seq = [&rand_bases(3_000, "L")[2_900..], &rep, &rf[..1_500]].concat();
+    // Aligned from 10 bp before the locus (as minimap2 does on C9), the rest soft-clipped.
+    let clip = u32::try_from(seq.len() - 1_534).map_err(|e| e.to_string())?;
+    let read = RawReadRecord {
+        qual: vec![30; seq.len()],
+        pos0: 2_990,
+        end0: 4_524,
+        mapq: 60,
+        cigar_ops: vec![(clip << 4) | 4, 1_534 << 4],
+        seq,
+        ..RawReadRecord::default()
+    };
+    let hit = locate_read_anchors(&read, &locus, &ref_ctx, &long_params());
+    match (hit.left_end, hit.right_start) {
+        (Some(le), Some(rs)) if le.abs_diff(100) <= 2 && rs.abs_diff(7_296) <= 2 => Ok(()),
+        got => Err(format!("anchors {got:?}, want (100, 7296)")),
+    }
+}

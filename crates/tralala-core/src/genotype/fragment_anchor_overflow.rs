@@ -8,7 +8,7 @@ use crate::simd::locate_flank_anchors;
 
 /// Shortest window `memo_irr_motif_purity` scores; also the repeat-edge scan window.
 const EDGE_WINDOW_BP: usize = 30;
-/// Gaps longer than this decompose in full only if both end pieces pass first (~0.2 µs/bp).
+/// Gaps longer than this decompose in full only if an end piece passes first (~0.2 µs/bp).
 const LONG_GAP_BP: usize = 5_000;
 const GAP_END_PIECE_BP: usize = 1_000;
 
@@ -30,9 +30,10 @@ pub(super) type RefEdgeShifts = [[Option<RefEdge>; 3]; 2];
 fn is_repeat_gap(gap: &[u8], ctx: AnchorCtx<'_>) -> bool {
     let n = gap.len();
     let ends_pass = || {
+        // A speed screen, not a stricter test: one noisy ONT kilobase (ws-18 C9) fails its piece.
         n <= LONG_GAP_BP
-            || (by_grammar(&gap[..GAP_END_PIECE_BP], ctx)
-                && by_grammar(&gap[n - GAP_END_PIECE_BP..], ctx))
+            || by_grammar(&gap[..GAP_END_PIECE_BP], ctx)
+            || by_grammar(&gap[n - GAP_END_PIECE_BP..], ctx)
     };
     n < FLANK_PROBE_BP || is_repeat_window(gap, ctx) || (ends_pass() && by_grammar(gap, ctx))
 }

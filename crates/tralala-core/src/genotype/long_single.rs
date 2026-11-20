@@ -116,7 +116,9 @@ pub(super) fn flag_censored_size(call: &mut LocusCall) {
     let Some(longest) = call.alleles.iter().max_by_key(|a| a.repcn) else {
         return;
     };
-    let spanned = |a: &CalledAllele| a.spread.is_some_and(|sp| sp.support > 0);
+    // A censored-sized allele has no sequence, even with a few short spanners in its spread.
+    let spanned =
+        |a: &CalledAllele| a.alt_seq.is_some() && a.spread.is_some_and(|sp| sp.support > 0);
     if call.read_counts.censored_long > 0 && !spanned(longest) {
         call.str_flags.push(LOWER_BOUND_SIZE_FLAG.to_owned());
     }
