@@ -189,6 +189,24 @@ impl RawReadRecord {
         (self.flag & 0x20) != 0
     }
 
+    /// `[start, end)` of `seq` inside its sequenced fragment: a read longer than its insert
+    /// (`|tlen|`) reads on into the adapter past the fragment end, never genome (ws-17).
+    #[must_use]
+    pub fn insert_span(&self) -> (usize, usize) {
+        let len = self.seq.len();
+        let ins = usize::try_from(self.tlen.unsigned_abs()).unwrap_or(usize::MAX);
+        let mapped_pair = self.is_paired() && !self.is_unmapped() && !self.is_mate_unmapped();
+        if !mapped_pair || self.next_ref_id != self.ref_id || ins == 0 || ins >= len {
+            return (0, len);
+        }
+        let clip = |c: u32| usize::try_from(c).unwrap_or(0);
+        if self.is_reverse() {
+            (len.saturating_sub(clip(self.trail_soft_clip) + ins), len)
+        } else {
+            (0, (clip(self.lead_soft_clip) + ins).min(len))
+        }
+    }
+
     /// `0x40`: first segment in template (`R1`).
     #[inline]
     #[must_use]
@@ -662,3 +680,7 @@ impl LocusJob<'_> {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "read_through_tests.rs"]
+mod read_through_tests;

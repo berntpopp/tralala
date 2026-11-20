@@ -96,6 +96,16 @@ pub(in crate::genotype) fn try_flanking_partial(
     scratch: &mut DecompScratch,
 ) -> Option<FlankingPartialFrag> {
     let (beg, end) = partial_repeat_bounds(read, hit, (env.locus, env.p.partial_trim_max_bp))?;
+    // Adapter read-through past the insert end is neither repeat nor prefix: the tail stops there.
+    let (lo, hi) = if hit.seq_plus == read.seq {
+        read.insert_span()
+    } else {
+        (0, hit.seq_plus.len())
+    };
+    let (beg, end) = (beg.max(lo), end.min(hi));
+    if beg >= end {
+        return None;
+    }
     partial_cut(
         hit,
         (beg, end),
