@@ -15,6 +15,7 @@ fn fame() -> ClinicalSpec {
             min_units: Some(27),
             motifs: vec![b"AAATG".to_vec()],
             motif_geometry: Some([0, 5, 0]),
+            absence_geometry: Some([0, 5, 0]),
         }],
         zygosity_rule: Some("monoallelic".to_owned()),
         risk_zygosity_rule: None,
@@ -172,7 +173,7 @@ fn locus_reads_drop_duplicates_and_unanchored_mapq0() {
         rec(b"c", 0, 0, 900_000),
         rec(b"d", 0, 0, 1_400),
     ];
-    let kept: Vec<&[u8]> = locus_reads(&reads, (1_000, 3_000))
+    let kept: Vec<&[u8]> = locus_reads(&reads, (1_000, 3_000), (1_000, 3_000))
         .iter()
         .map(|r| r.0)
         .collect();
@@ -340,14 +341,164 @@ fn long_read_allele_sequence_tolerates_a_broken_unit() {
     assert_eq!(locus_fields(&fame(), &al, 2).1, Some("affected"));
 }
 
-/// Round 3: a sequence-less allele shorter than every motif class's minimum (FAME1 27 units,
-/// SCA37 149) cannot be the class: resolved default without any expectation.
+/// Round 3/4: a sequence-less allele shorter than every motif class's minimum (FAME1 27
+/// units) and within the default's range is the default; one above the default's range is
+/// not (pack lengths are placeholders: an underestimated carrier) and stays unresolved.
 #[test]
 fn allele_too_short_for_the_class_is_resolved() {
     let mut al = [
         allele(20, "default", None, false),
-        allele(26, "default", None, false),
+        allele(21, "default", None, false),
     ];
     assert_eq!(run(&mut al, &fame(), &[], NONE), MotifCall::Clear);
     assert!(al.iter().all(|a| a.class_resolved));
+    let mut al = [
+        allele(20, "default", None, false),
+        allele(26, "default", None, false),
+    ];
+    assert_eq!(run(&mut al, &fame(), &[], NONE), MotifCall::LongUnresolved);
+    assert!(!al[1].class_resolved);
+}
+
+/// Round 4: a run starts on an exact unit; a broken first unit plus 4 exact is no 5-unit run.
+#[test]
+fn runs_start_on_an_exact_unit() {
+    let s = [b"GGGGG".to_vec(), b"TTCAT".repeat(4)].concat();
+    assert!(!has_run(&s, b"AAATG", 5, 1));
+}
+
+/// Round 4: short reads never get the long-read error allowance.
+#[test]
+fn short_reads_get_no_error_allowance() {
+    let broken = [
+        b"TTTAT".repeat(20),
+        b"TTCAT".repeat(2),
+        b"TTAT".to_vec(),
+        b"TTCAT".repeat(2),
+    ]
+    .concat();
+    let names: Vec<Vec<u8>> = (0..12_u8).map(|i| vec![b'q', i]).collect();
+    let reads: Vec<(&[u8], &[u8])> = names
+        .iter()
+        .map(|q| (q.as_slice(), broken.as_slice()))
+        .collect();
+    let mut al = [
+        allele(13, "default", None, true),
+        allele(400, "default", None, false),
+    ];
+    run(&mut al, &fame(), &reads, DEEP);
+    assert!(al.iter().all(|a| a.branch_id == "default"));
+    assert_ne!(locus_fields(&fame(), &al, 2).1, Some("affected"));
+}
+
+/// Round 4: unusable `class_motif` values are rejected.
+#[test]
+fn params_reject_unusable_values() {
+    let ok = |p: ClassMotifParams| p.rules().iter().all(|r| r.1);
+    let d = ClassMotifParams::DEFAULT;
+    assert!(ok(d));
+    for bad in [0.0, -1.0, f64::NAN] {
+        assert!(!ok(ClassMotifParams {
+            absent_min_expected: bad,
+            ..d
+        }));
+    }
+    assert!(!ok(ClassMotifParams {
+        max_errors_long: 4,
+        ..d
+    }));
+}
+
+/// Round 4: absence is judged on the least favourable class layout (SCA37 GAAAT behind the
+/// pack's longest flanking AAAAT), the dosage gate on the shortest.
+#[test]
+fn absence_uses_the_longest_flank_layout() {
+    let mut spec = fame();
+    spec.classes[0].motif_geometry = Some([290, 31, 300]);
+    spec.classes[0].absence_geometry = Some([450, 31, 395]);
+    spec.classes[0].min_units = Some(149);
+    let deep60 = MotifDepth {
+        depth: 30.0,
+        ..DEEP
+    };
+    let mut al = [
+        allele(18, "default", Some(b"AAAAT".repeat(18)), true),
+        allele(250, "default", None, false),
+    ];
+    assert_eq!(run(&mut al, &spec, &[], deep60), MotifCall::LongUnresolved);
+    assert!(!al[1].class_resolved);
+}
+
+/// Round 4 (RFC1 HiFi): a placed read counts only over its alignment to the repeat itself; a
+/// flank tract (RFC1's imperfect `AAGAG` run, a 1-error match on long reads) is no class.
+#[test]
+fn placed_reads_are_read_over_the_repeat_only() {
+    let flank = b"GAAGAGAAGAGAAGAGCTAGAGAAGAAG";
+    let seq = [
+        b"C".repeat(400),
+        flank.to_vec(),
+        b"C".repeat(72),
+        b"AAAAG".repeat(20),
+        b"C".repeat(400),
+    ]
+    .concat();
+    let rec = RawReadRecord {
+        qname: b"long".to_vec(),
+        seq,
+        pos0: 0,
+        end0: 1_000,
+        mapq: 60,
+        cigar_ops: vec![1_000 << 4],
+        next_pos0: -1,
+        ..RawReadRecord::default()
+    };
+    let reads = [rec];
+    let kept = locus_reads(&reads, (0, 1_000), (500, 600));
+    assert_eq!(kept.len(), 1);
+    assert_eq!(kept[0].1, b"AAAAG".repeat(20).as_slice());
+    assert!(has_run(&reads[0].seq, b"AAGAG", 5, 1));
+    assert!(!has_run(kept[0].1, b"AAGAG", 5, 1));
+}
+
+/// Round 4 (RFC1 AAGGG/ACAGG): two shown classes go to two sequence-less alleles.
+#[test]
+fn two_shown_classes_take_two_alleles() {
+    let mut spec = fame();
+    let mut other = spec.classes[0].clone();
+    other.id = "other".to_owned();
+    other.motifs = vec![b"AAGGG".to_vec()];
+    spec.classes.push(other);
+    spec.zygosity_rule = Some("biallelic".to_owned());
+    let a = motif_read();
+    let b = b"AAGGG".repeat(20);
+    let reads: [(&[u8], &[u8]); 4] = [(b"1", &a), (b"2", &a), (b"3", &b), (b"4", &b)];
+    let mut al = [
+        allele(300, "default", None, false),
+        allele(500, "default", None, false),
+    ];
+    assert_eq!(run(&mut al, &spec, &reads, NONE), MotifCall::Clear);
+    let mut got: Vec<&str> = al.iter().map(|x| x.branch_id.as_str()).collect();
+    got.sort_unstable();
+    assert_eq!(got, ["other", "pathogenic"]);
+    assert_eq!(locus_fields(&spec, &al, 2).1, Some("affected"));
+}
+
+/// Round 4 (RFC1 `maori_complex` = `AAAGG` + `AAGGG`): a class of several motifs is shown only
+/// when each of its motifs is; pure `AAGGG` reads show `AAGGG_exp`, not the complex.
+#[test]
+fn multi_motif_class_needs_every_motif() {
+    let mut spec = fame();
+    spec.classes[0].motifs = vec![b"AAGGG".to_vec()];
+    let mut complex = spec.classes[0].clone();
+    complex.id = "complex".to_owned();
+    complex.motifs = vec![b"AAAGG".to_vec(), b"AAGGG".to_vec()];
+    spec.classes.push(complex);
+    let b = b"AAGGG".repeat(20);
+    let reads: [(&[u8], &[u8]); 2] = [(b"1", &b), (b"2", &b)];
+    let mut al = [
+        allele(10, "default", Some(b"AAAAG".repeat(10)), true),
+        allele(500, "default", None, false),
+    ];
+    assert_eq!(run(&mut al, &spec, &reads, NONE), MotifCall::Clear);
+    assert_eq!(al[1].branch_id, "pathogenic");
 }
