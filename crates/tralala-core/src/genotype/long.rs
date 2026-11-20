@@ -419,7 +419,7 @@ fn solve_polyploid_long(
     let a_norm = call_spanning_cluster(&refs, job.locus, profile, &mut scratch);
     if job.ploidy >= 2 && censored_expansion_supported(censored, &a_norm, spanning.len()) {
         let a_exp = rescue_censored_allele(censored, job.locus, profile, job.ploidy);
-        let mut out = vec![a_norm, a_exp];
+        let mut out = expanded_spanners_to_censored(&refs, (a_norm, a_exp), profile, job.locus);
         if job.ploidy == 3 {
             out.push(out[0].clone());
         }
@@ -429,7 +429,12 @@ fn solve_polyploid_long(
     }
 }
 
-/// At least two censored reads reaching >12 units past the spanning call, and >=20% as many
+/// More than 12 units past the spanning call: a read of an expansion, not of that allele.
+fn past_call(units: u32, a_norm: &CalledAllele) -> bool {
+    units > a_norm.repcn.saturating_add(12)
+}
+
+/// At least two censored reads reaching past the spanning call ([`past_call`]), and >=20% as many
 /// censored as spanning reads, signal an expansion too long for reads to span (`FMR1`, `C9orf72`).
 fn censored_expansion_supported(
     censored: &[CensoredLongObs],
@@ -437,9 +442,29 @@ fn censored_expansion_supported(
     n_spanning: usize,
 ) -> bool {
     let max_cens_u = censored.iter().map(|c| c.min_units).max().unwrap_or(0);
-    censored.len() >= 2
-        && max_cens_u > a_norm.repcn.saturating_add(12)
-        && censored.len() * 5 >= n_spanning
+    censored.len() >= 2 && past_call(max_cens_u, a_norm) && censored.len() * 5 >= n_spanning
+}
+
+/// `[normal, censored expansion]`, with spanning reads past the normal call (too few for a phase
+/// cluster: somatic spread, ws-18 ONT C9) moved from the normal allele's spread and methylation
+/// to the expansion's spread (`ALLR`/`SD`); the censored size (`REPCN`/`REPCI`) is kept.
+fn expanded_spanners_to_censored(
+    refs: &[&SpanningLongObs],
+    (a_norm, mut a_exp): (CalledAllele, CalledAllele),
+    profile: &SampleProfile,
+    locus: &LocusSpec,
+) -> Vec<CalledAllele> {
+    let (exp, norm): (Vec<&SpanningLongObs>, Vec<&SpanningLongObs>) = refs
+        .iter()
+        .partition(|o| past_call(o.decomp.repcn, &a_norm));
+    if exp.is_empty() || norm.is_empty() {
+        return vec![a_norm, a_exp];
+    }
+    let a_norm = call_spanning_cluster(&norm, locus, profile, &mut DecompScratch::new());
+    let mut units: Vec<u32> = exp.iter().map(|o| o.decomp.repcn).collect();
+    units.sort_unstable();
+    a_exp.spread = UnitSpread::from_sorted(&units);
+    vec![a_norm, a_exp]
 }
 
 /// Haploid call; a supported censored expansion wins over short spanning reads (size mosaics).
