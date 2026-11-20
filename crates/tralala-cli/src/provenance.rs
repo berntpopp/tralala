@@ -10,6 +10,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use tralala_core::genotype::ReadBag;
+use tralala_core::num::usize_to_f64;
+
 use crate::cli::CallArgs;
 
 /// Read size of the streamed file digest.
@@ -30,10 +33,62 @@ pub(crate) struct Provenance {
     pub(crate) sample: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) read_group_sm: Option<String>,
+    /// Read lengths and insert size of the harvested reads ([`read_stats`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) reads: Option<ReadStats>,
     pub(crate) inputs: Vec<InputFile>,
     /// Digest over the sorted `<pack id>\t<sha256>\n` lines of every pack used.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) packs_sha256: Option<String>,
+}
+
+/// Read statistics of the harvested reads: primary, not duplicate, not QC-failed.
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct ReadStats {
+    pub(crate) read_length_median: u32,
+    /// Mean read length, bp, to one decimal.
+    pub(crate) read_length_mean: f64,
+    /// Median `TLEN` of paired templates, when most reads are paired.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) insert_size_median: Option<u32>,
+}
+
+/// [`ReadStats`] over the reads harvested for every locus (in memory: no new pass over the
+/// input). A read held for two loci counts twice. `None` without reads.
+pub(crate) fn read_stats(bags: &[ReadBag]) -> Option<ReadStats> {
+    // Secondary, QC-fail, duplicate, supplementary.
+    const SKIP: u16 = 0x100 | 0x200 | 0x400 | 0x800;
+    let mut lens = Vec::new();
+    let (mut paired, mut inserts) = (0_usize, Vec::new());
+    for (flag, len, tlen) in bags.iter().flat_map(ReadBag::shapes) {
+        if flag & SKIP != 0 || len == 0 {
+            continue;
+        }
+        lens.push(len);
+        if flag & 0x1 != 0 {
+            paired += 1;
+            if tlen > 0 {
+                inserts.push(tlen.unsigned_abs());
+            }
+        }
+    }
+    let total: usize = lens.iter().sum();
+    let n = lens.len();
+    let median_len = median(&mut lens)?;
+    let mean = usize_to_f64(total) / usize_to_f64(n);
+    let insert = (paired * 2 >= n).then(|| median(&mut inserts)).flatten();
+    Some(ReadStats {
+        read_length_median: u32::try_from(median_len).unwrap_or(u32::MAX),
+        read_length_mean: (mean * 10.0).round() / 10.0,
+        insert_size_median: insert,
+    })
+}
+
+/// The lower middle value, `None` when empty.
+fn median<T: Ord + Copy>(v: &mut [T]) -> Option<T> {
+    v.sort_unstable();
+    v.get(v.len().saturating_sub(1).div_euclid(2)).copied()
 }
 
 /// One input file: `role` is `reads`, `reads_index`, `reference_fai`, `pack`, `model_params`
@@ -186,7 +241,7 @@ pub(crate) fn for_call(
     args: &CallArgs,
     start: u64,
     packs: &[(String, PathBuf)],
-    sample: &str,
+    (sample, bags): (&str, &[ReadBag]),
 ) -> Result<Option<Provenance>, String> {
     if args.json_out.is_none() {
         return Ok(None);
@@ -221,6 +276,7 @@ pub(crate) fn for_call(
         time_source: from_sde.then(|| "SOURCE_DATE_EPOCH".to_owned()),
         sample: sample.to_owned(),
         read_group_sm,
+        reads: read_stats(bags),
         inputs,
         packs_sha256: (!digests.is_empty()).then(|| packs_digest(&digests)),
     };
@@ -318,6 +374,43 @@ mod tests {
         assert_eq!(input_file("catalog", &f, false, false)?.sha256, None);
         let _ = fs::remove_dir_all(&dir);
         Ok(())
+    }
+
+    #[test]
+    fn read_stats_give_the_length_median_and_mean_and_the_paired_insert_median() {
+        use tralala_core::genotype::{RawReadRecord, ReadBag};
+        let rec = |len: usize, flag: u16, tlen: i32| RawReadRecord {
+            seq: vec![b'A'; len],
+            qual: vec![30; len],
+            flag,
+            tlen,
+            ..RawReadRecord::default()
+        };
+        let a = ReadBag::from(vec![
+            rec(100, 0x1, 300),
+            rec(150, 0x1, -300),
+            rec(151, 0x1, 400),
+        ]);
+        let b = ReadBag::from(vec![
+            rec(150, 0x1, 350),
+            rec(999, 0x101, 1),
+            rec(999, 0x401, 1),
+            rec(999, 0x801, 1),
+        ]);
+        let s = read_stats(&[a, b]).unwrap();
+        assert_eq!(
+            (s.read_length_median, s.insert_size_median),
+            (150, Some(350))
+        );
+        assert!(
+            (s.read_length_mean - 137.8).abs() < 1e-9,
+            "{}",
+            s.read_length_mean
+        );
+        let long = ReadBag::from(vec![rec(9000, 0, 0), rec(11000, 0, 0)]);
+        let s = read_stats(&[long]).unwrap();
+        assert_eq!((s.read_length_median, s.insert_size_median), (9000, None));
+        assert!(read_stats(&[ReadBag::default()]).is_none());
     }
 
     #[test]

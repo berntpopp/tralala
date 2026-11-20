@@ -129,9 +129,9 @@ pub(crate) fn render(
         .filter(|l| l.no_reads != Some(true))
         .collect();
     let title = esc(args.title.as_deref().unwrap_or(&call.sample));
-    let meta = header_meta(call, args);
+    let card = super::summary::card(call, args);
     let mut o = format!(
-        "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<title>{title}</title>\n<style>\n{STYLE}\n</style>\n</head>\n<body>\n<svg width=\"0\" height=\"0\" style=\"position:absolute\" aria-hidden=\"true\"><defs><pattern id=\"hatch\" width=\"6\" height=\"6\" patternUnits=\"userSpaceOnUse\" patternTransform=\"rotate(45)\"><line x1=\"0\" y1=\"0\" x2=\"0\" y2=\"6\" stroke=\"#7A3E9D\" stroke-width=\"2\"/></pattern>{MARKER_DEFS}</defs></svg>\n<div class=\"wrap\" style=\"max-width:1180px;margin:0 auto;box-sizing:border-box;padding:40px 24px 64px;font-family:'IBM Plex Sans',system-ui,sans-serif;font-size:14px;line-height:1.5;color:{INK};font-variant-numeric:tabular-nums;display:flex;flex-direction:column;gap:40px\">\n<header style=\"display:flex;flex-direction:column;gap:8px;border-bottom:1px solid #D9DCE1;padding-bottom:16px\">\n<h1 style=\"margin:0;font-size:24px;line-height:1.25;font-weight:600\">{title}</h1>\n<p style=\"margin:0;color:{MUTED}\">{meta}</p>\n<p style=\"margin:0;color:{MUTED}\">Research use only.</p>\n</header>\n"
+        "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<title>{title}</title>\n<style>\n{STYLE}\n</style>\n</head>\n<body>\n<svg width=\"0\" height=\"0\" style=\"position:absolute\" aria-hidden=\"true\"><defs><pattern id=\"hatch\" width=\"6\" height=\"6\" patternUnits=\"userSpaceOnUse\" patternTransform=\"rotate(45)\"><line x1=\"0\" y1=\"0\" x2=\"0\" y2=\"6\" stroke=\"#7A3E9D\" stroke-width=\"2\"/></pattern>{MARKER_DEFS}</defs></svg>\n<div class=\"wrap\" style=\"max-width:1180px;margin:0 auto;box-sizing:border-box;padding:40px 24px 64px;font-family:'IBM Plex Sans',system-ui,sans-serif;font-size:14px;line-height:1.5;color:{INK};font-variant-numeric:tabular-nums;display:flex;flex-direction:column;gap:40px\">\n<header style=\"display:flex;flex-direction:column;gap:8px;border-bottom:1px solid #D9DCE1;padding-bottom:16px\">\n<h1 style=\"margin:0;font-size:24px;line-height:1.25;font-weight:600\">{title}</h1>\n{card}<p style=\"margin:0;color:{MUTED}\">Research use only.</p>\n</header>\n"
     );
     let gene_of = |l: &Locus| gene(l, packs.get(&l.locus_id)).to_owned();
     findings::findings(&mut o, &assessed, &gene_of);
@@ -147,6 +147,7 @@ pub(crate) fn render(
         o,
         "<section aria-labelledby=\"def-h\" style=\"display:flex;flex-direction:column;gap:8px;border-top:1px solid #D9DCE1;padding-top:20px\">\n<h2 id=\"def-h\" style=\"margin:0;font-size:18px;font-weight:600\">Reading the plots</h2>\n<dl style=\"margin:0;display:grid;grid-template-columns:160px minmax(0,1fr);gap:6px 16px\">\n{DEFS}\n</dl>\n</section>\n",
     );
+    super::summary::loci_table(&mut o, call, packs);
     findings::methods(&mut o, call, &assessed, packs);
     super::prov::section(&mut o, call.provenance.as_ref(), stamp);
     let _ = write!(
@@ -155,39 +156,6 @@ pub(crate) fn render(
         args.max_reads
     );
     o
-}
-
-/// The labelled header line: sample, read group, read type, assay, reference, version, run time.
-fn header_meta(call: &CallJson, args: &ReportArgs) -> String {
-    let mut meta = format!("Sample {}", esc(&call.sample));
-    if let Some(p) = &call.provenance {
-        if let Some(sm) = &p.read_group_sm {
-            let _ = write!(meta, " · Read group SM {}", esc(sm));
-        }
-        if let Some(t) = findings::run_option(&p.command_line, "--tech") {
-            let _ = write!(meta, " · {}", esc(&findings::read_type(t)));
-        }
-        if let Some(a) = findings::run_option(&p.command_line, "--assay") {
-            let _ = write!(meta, " · assay {}", esc(a));
-        }
-        let fai = p.inputs.iter().find(|f| f.role == "reference_fai");
-        if let Some(name) = fai.and_then(|f| f.path.rsplit(['/', '\\']).next()) {
-            let _ = write!(meta, " · reference {}", esc(name));
-        }
-    }
-    let _ = write!(
-        meta,
-        " · tralala {} · {} loci",
-        esc(&call.version),
-        call.loci.len()
-    );
-    if let Some(p) = &call.provenance {
-        let _ = write!(meta, " · run {}", esc(&p.run_start));
-    }
-    if let Some(d) = &args.date {
-        let _ = write!(meta, " · {}", esc(d));
-    }
-    meta
 }
 
 fn calls_table(

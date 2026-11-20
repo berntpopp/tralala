@@ -21,6 +21,15 @@ fn provenance(json: &Path) -> Result<Value, Box<dyn std::error::Error>> {
     Ok(v["provenance"].clone())
 }
 
+/// The harvested reads' length statistics are recorded.
+fn assert_read_stats(stats: &Value) {
+    assert!(
+        stats["read_length_median"].as_u64().is_some_and(|n| n > 0),
+        "{stats}"
+    );
+    assert!(stats["read_length_mean"].as_f64().is_some_and(|m| m > 0.0));
+}
+
 /// `git_commit` is the checkout's `HEAD` when tests run inside one (`build.rs`).
 fn assert_git_commit(pa: &Value) {
     let head = std::process::Command::new("git")
@@ -55,6 +64,7 @@ fn assert_run_record(pa: &Value, pc: &Value, bam: &Path) -> TestResult {
         "{cmd}"
     );
 
+    assert_read_stats(&pa["reads"]);
     let reads = input(pa, "reads");
     assert_eq!(reads["size_bytes"], std::fs::metadata(bam)?.len());
     assert!(reads["mtime"].as_str().is_some_and(|m| m.ends_with('Z')));
