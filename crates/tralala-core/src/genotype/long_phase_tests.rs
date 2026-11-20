@@ -269,3 +269,59 @@ fn ont_one_way_stutter_false_het_rate_is_bounded() {
         assert!(false_hets <= 3, "n={n}: {false_hets}/50 false hets");
     }
 }
+
+/// somhet v3 HiFi b3 (200/600) and ONT b1 (300/450) true read lengths, each somatic component once.
+const SOMHET_B3: [&[u32]; 2] = [
+    &[
+        46, 80, 83, 95, 101, 115, 121, 134, 141, 144, 147, 158, 180, 193, 196, 203, 220, 229, 236,
+        237, 251, 252, 252, 286, 308, 310, 315, 333, 364, 390,
+    ],
+    &[
+        464, 479, 488, 503, 514, 529, 539, 541, 542, 559, 567, 570, 576, 586, 587, 598, 599, 600,
+        610, 650, 671, 678, 680, 698, 716, 720, 722, 737, 755, 761,
+    ],
+];
+const SOMHET_ONT_B1: [&[u32]; 2] = [
+    &[
+        69, 188, 195, 200, 204, 211, 231, 238, 257, 268, 283, 289, 295, 327, 344, 355, 361, 370,
+        398, 417, 467,
+    ],
+    &[450, 450, 450, 450, 450, 450],
+];
+
+/// somhet: with two expanded alleles and a wide somatic spread, the longer allele's
+/// length-scaled tech sd stole the shorter allele's upper tail (HiFi 200/600 called 159).
+#[test]
+fn two_somatic_alleles_split_at_their_own_medians() {
+    let locus = parse_trgt_catalog("chr1\t3000\t3051\tID=T;MOTIFS=CAG;STRUC=(CAG)n\n")
+        .map(|mut v| v.remove(0));
+    let Ok(locus) = locus else { return };
+    let p = ShortModelParams::default();
+    for (haps, tech) in [(SOMHET_B3, TechMode::HiFi), (SOMHET_ONT_B1, TechMode::Ont)] {
+        let all: Vec<u32> = haps.concat();
+        let mut obs = Vec::new();
+        for (i, &u) in all.iter().enumerate() {
+            let mut o = empty_obs(i);
+            o.decomp.repcn = u;
+            obs.push(o);
+        }
+        let phase = phase_diploid_spanning(&obs, &locus, Karyotype::Xx, (tech, AssayMode::Wgs), &p);
+        assert!(phase.is_heterozygous, "{tech:?}");
+        let med = |h0: bool| {
+            let mut u: Vec<u32> = (obs.iter().zip(&phase.resp_h0))
+                .filter(|&(_, &r0)| (r0 >= 0.5) == h0)
+                .map(|(o, _)| o.decomp.repcn)
+                .collect();
+            u.sort_unstable();
+            u.get(u.len() >> 1).copied().unwrap_or(0)
+        };
+        let (a, b) = (med(true), med(false));
+        for (got, hap) in [(a.min(b), haps[0]), (a.max(b), haps[1])] {
+            let want = hap[hap.len() >> 1];
+            assert!(
+                got.abs_diff(want) <= want.div_ceil(10).max(10),
+                "{tech:?}: {got} vs {want}"
+            );
+        }
+    }
+}
