@@ -53,9 +53,9 @@ fn run_rows(call: &CallJson) -> Vec<(&'static str, &'static str, String)> {
     let or_not = |v: Option<String>, fallback: &str| v.unwrap_or_else(|| fallback.to_owned());
     let reads = p.and_then(|p| p.reads.as_ref()).map(|r| {
         let mut s = format!(
-            "median {} bp, mean {:.1} bp",
+            "median {} bp, mean {} bp",
             nice(r.read_length_median.into()),
-            r.read_length_mean
+            nice(crate::report::html::round_u64(r.read_length_mean))
         );
         if let Some(i) = r.insert_size_median {
             let _ = write!(s, "; insert size median {} bp", nice(i.into()));
