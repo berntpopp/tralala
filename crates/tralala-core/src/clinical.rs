@@ -36,6 +36,10 @@ pub struct ClassClinical {
     /// minimum lengths (FAME3 `TTCAT`: `[1940, 5, 0]`, SCA37 `GAAAT`: `[290, 31, 300]`).
     #[serde(default)]
     pub motif_geometry: Option<[u32; 3]>,
+    /// The same segment behind the pack's longest flanking segments (`bounds().1`): the layout
+    /// least favourable to seeing it, for proving it absent (SCA37 `GAAAT`: `[450, 31, 395]`).
+    #[serde(default)]
+    pub absence_geometry: Option<[u32; 3]>,
 }
 
 /// Pack clinical metadata: `ranges.bands`, per-class bands/labels and `zygosity_rule`.

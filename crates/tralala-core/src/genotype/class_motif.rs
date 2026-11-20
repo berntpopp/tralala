@@ -51,13 +51,21 @@ impl ClassMotifParams {
 
     /// Validation rules.
     #[must_use]
-    pub(crate) fn rules(self) -> [(&'static str, bool); 3] {
+    pub(crate) fn rules(self) -> [(&'static str, bool); 5] {
         [
             ("class_motif.min_units >= 2", self.min_units >= 2),
             ("class_motif.min_reads >= 1", self.min_reads >= 1),
             (
                 "0 <= class_motif.het_fraction_min <= 1",
                 (0.0..=1.0).contains(&self.het_fraction_min),
+            ),
+            (
+                "class_motif.absent_min_expected > 0",
+                self.absent_min_expected > 0.0,
+            ),
+            (
+                "class_motif.max_errors_long < class_motif.min_units - 1",
+                self.max_errors_long + 1 < self.min_units,
             ),
         ]
     }
@@ -150,16 +158,20 @@ fn has_run(seq: &[u8], motif: &[u8], n: usize, errs: usize) -> bool {
     [motif.to_vec(), revcomp_bytes(motif)].iter().any(|m| {
         (0..k).any(|r| {
             let unit = [&m[r..], &m[..r]].concat();
-            (0..=seq.len() - k).any(|i| run_at(seq, i, &unit, n, errs))
+            // A run starts on an exact unit: a broken first unit would be any k bases.
+            (0..=seq.len() - k).any(|i| {
+                seq.get(i..i + k) == Some(unit.as_slice()) && run_at(seq, i, &unit, n, errs)
+            })
         })
     })
 }
 
-/// The first class of `spec` whose motif `seq` shows as a run of `n` units (`errs` broken).
-fn class_in<'a>(spec: &'a ClinicalSpec, seq: &[u8], n: usize, errs: usize) -> Option<&'a str> {
+/// Every class of `spec` whose motif `seq` shows as a run of `n` units (`errs` broken).
+fn classes_in<'a>(spec: &'a ClinicalSpec, seq: &[u8], n: usize, errs: usize) -> Vec<&'a str> {
     (spec.classes.iter())
-        .find(|c| c.motifs.iter().any(|m| has_run(seq, m, n, errs)))
+        .filter(|c| c.motifs.iter().any(|m| has_run(seq, m, n, errs)))
         .map(|c| c.id.as_str())
+        .collect()
 }
 
 /// Whether `r` is locus evidence: placed in the window (uniquely, or with its mate there), or
@@ -171,11 +183,18 @@ fn at_locus(r: &RawReadRecord, (lo, hi): (i64, i64)) -> bool {
     (r.pos0 < 0 && r.next_pos0 < 0) || (placed_here && r.mapq > 0) || inside(r.next_pos0)
 }
 
-/// `(qname, seq)` of the non-duplicate locus-evidence reads in window `win`.
-fn locus_reads(reads: &[RawReadRecord], win: (i64, i64)) -> Vec<NamedSeq<'_>> {
+/// `(qname, repeat bases)` of the non-duplicate locus-evidence reads of window `win`: a placed
+/// read over its alignment to the repeat `span` only (inserted and clipped repeat bases kept;
+/// flank tracts are no class: RFC1's flank holds an imperfect `AAGAG` run, and a long read's far
+/// bases other loci's), an unplaced one whole.
+fn locus_reads(reads: &[RawReadRecord], win: (i64, i64), span: (u64, u64)) -> Vec<NamedSeq<'_>> {
     (reads.iter())
         .filter(|r| !r.is_duplicate() && at_locus(r, win))
-        .map(|r| (r.qname.as_slice(), r.seq.as_slice()))
+        .map(|r| {
+            let part = r.project_ref_span_to_query(span.0, span.1);
+            let seq = part.and_then(|(b, e)| r.seq.get(b..e)).unwrap_or(&r.seq);
+            (r.qname.as_slice(), seq)
+        })
         .collect()
 }
 
@@ -252,8 +271,8 @@ pub(crate) struct Evidence<'a> {
 
 impl Evidence<'_> {
     /// Broken units a run may hold: `max_errors_long` on long reads, none on short ones.
-    const fn errs(&self, p: &ClassMotifParams) -> usize {
-        if self.depth.insert_mean.is_infinite() {
+    fn errs(&self, p: &ClassMotifParams) -> usize {
+        if self.depth.long_reads() {
             p.max_errors_long
         } else {
             0
@@ -268,7 +287,7 @@ pub(crate) fn apply(job: &LocusJob<'_>, alleles: &mut [CalledAllele]) -> MotifCa
     };
     let [lo, hi] = [job.ref_ctx.win_start0, job.ref_ctx.win_end0]
         .map(|x| i64::try_from(x).unwrap_or(i64::MAX));
-    let reads = locus_reads(job.reads, (lo, hi));
+    let reads = locus_reads(job.reads, (lo, hi), (job.locus.start0, job.locus.end));
     let default_max = job
         .locus
         .branches
@@ -282,46 +301,63 @@ pub(crate) fn apply(job: &LocusJob<'_>, alleles: &mut [CalledAllele]) -> MotifCa
     assign_motif_classes(alleles, spec, &ev, &job.class_motif)
 }
 
-/// Per class: `(id, molecules showing it, molecules a het carrier shows)`, and whether any read
-/// shows a class motif at all.
+/// One motif class's evidence: id, molecules showing it, and the molecules a het carrier
+/// shows on the shortest (`motif_geometry`) and longest (`absence_geometry`) layouts.
+struct Dose<'a> {
+    id: &'a str,
+    seen: usize,
+    het: f64,
+    het_worst: f64,
+}
+
+/// [`Dose`] of every motif class, and whether any read shows a class motif at all.
 fn class_dosage<'a>(
     spec: &'a ClinicalSpec,
     ev: &Evidence<'_>,
     p: &ClassMotifParams,
-) -> (Vec<(&'a str, usize, f64)>, bool) {
-    let errs = if ev.depth.long_reads() {
-        p.max_errors_long
-    } else {
-        0
-    };
-    let hits: BTreeSet<(&str, &[u8])> = (ev.reads.iter())
-        .filter_map(|&(q, s)| class_in(spec, s, p.min_units, errs).map(|c| (c, q)))
+) -> (Vec<Dose<'a>>, bool) {
+    // Molecules per motif: a class of several motifs (RFC1 `maori_complex`) needs each.
+    let motifs: BTreeSet<&[u8]> = spec
+        .classes
+        .iter()
+        .flat_map(|c| &c.motifs)
+        .map(Vec::as_slice)
         .collect();
+    let hits: BTreeSet<(&[u8], &[u8])> = (ev.reads.iter())
+        .flat_map(|&(q, s)| {
+            let found = motifs
+                .iter()
+                .filter(|m| has_run(s, m, p.min_units, ev.errs(p)));
+            found.map(move |&m| (m, q)).collect::<Vec<_>>()
+        })
+        .collect();
+    let molecules = |m: &[u8]| hits.iter().filter(|h| h.0 == m).count();
     let dose = (spec.classes.iter())
         .filter(|c| !c.motifs.is_empty())
         .map(|c| {
-            let m = hits.iter().filter(|h| h.0 == c.id).count();
             let k = c.motifs.first().map_or(0, Vec::len);
             let geom = c.motif_geometry.unwrap_or([0, 0, 0]);
-            (
-                c.id.as_str(),
-                m,
-                expected_class(ev.depth, geom, k, p.min_units),
-            )
+            let worst = c.absence_geometry.unwrap_or(geom);
+            Dose {
+                id: c.id.as_str(),
+                seen: c.motifs.iter().map(|m| molecules(m)).min().unwrap_or(0),
+                het: expected_class(ev.depth, geom, k, p.min_units),
+                het_worst: expected_class(ev.depth, worst, k, p.min_units),
+            }
         })
         .collect();
     (dose, !hits.is_empty())
 }
 
-/// Re-assigns the class of each allele of a motif-gated locus from motif evidence: a class needs
-/// `min_reads` molecules (distinct `qname`s) showing its motif, and `het_fraction_min` of a het
-/// carrier's expected molecules, else it is a [`MotifCall::Mosaic`] minority given to no allele.
-/// An allele sequence showing the shown class takes it; one without a class motif is the
-/// default, resolved; one showing an unshown class (a one-read medoid, a branch-guided
-/// consensus) is the default, unresolved. A sequence-less allele keeps a shown class, else is
-/// the default, resolved only when no read shows a class motif where a carrier would show
-/// `absent_min_expected`; one past the default's range left unresolved is
-/// [`MotifCall::LongUnresolved`]. A shown class no allele holds goes to the longest
+/// Re-assigns the class of each allele of a motif-gated locus from motif evidence. A class is
+/// shown by `min_reads` molecules (distinct `qname`s) with its motif and `het_fraction_min` of
+/// a het carrier's expected molecules; fewer is a [`MotifCall::Mosaic`] minority. An allele
+/// sequence takes a shown class it holds; one with no class motif is the default, resolved; one
+/// with an unshown class (a one-read medoid) the default, unresolved. A sequence-less allele
+/// keeps a shown class, else is the default, resolved when no read shows a class motif where a
+/// carrier would show `absent_min_expected` even on the longest layout, or when it is within the
+/// default's range and too short for every class; else past the default's range it is
+/// [`MotifCall::LongUnresolved`]. A shown class no allele holds goes to the longest free
 /// sequence-less allele, else it is [`MotifCall::Unplaced`].
 pub(crate) fn assign_motif_classes(
     alleles: &mut [CalledAllele],
@@ -333,44 +369,48 @@ pub(crate) fn assign_motif_classes(
         return MotifCall::Clear;
     }
     let (dose, any_hit) = class_dosage(spec, ev, p);
-    let seen = dose.iter().find(|d| d.1 >= p.min_reads);
-    let germline = |d: &&(&str, usize, f64)| usize_to_f64(d.1) >= p.het_fraction_min * d.2;
-    let shown = seen.filter(germline).map(|d| d.0);
-    let reach = dose.iter().map(|d| d.2).fold(0.0, f64::max);
+    let seen = || dose.iter().filter(|d| d.seen >= p.min_reads);
+    let germline = |d: &&Dose<'_>| usize_to_f64(d.seen) >= p.het_fraction_min * d.het;
+    let shown: Vec<&str> = seen().filter(germline).map(|d| d.id).collect();
+    let reach = dose
+        .iter()
+        .map(|d| d.het_worst)
+        .fold(f64::INFINITY, f64::min);
     // ponytail: absence is judged over the whole locus, not per flank, so a carrier baited
     // from one flank only can still look absent; needs per-flank read counts.
-    let absent = !any_hit && reach >= p.absent_min_expected;
-    // Shorter than every motif class can be: the default (ws-13 class length bounds).
+    let absent = !any_hit && reach.is_finite() && reach >= p.absent_min_expected;
     let floor = (spec.classes.iter())
         .filter(|c| !c.motifs.is_empty())
         .map(|c| c.min_units.unwrap_or(0))
         .min()
         .unwrap_or(0);
-    let too_short = |a: &CalledAllele| a.ci_hi.max(a.repcn) < floor;
+    // Too short for every motif class, and within the default's range (ws-13 length bounds).
+    let short = |a: &CalledAllele| a.ci_hi.max(a.repcn) < floor && a.repcn <= ev.default_max;
     for a in alleles.iter_mut() {
-        let own = (a.alt_seq.as_ref()).map(|s| class_in(spec, s, p.min_units, ev.errs(p)));
-        let (class, resolved) = match own {
-            Some(None) => (None, true),
-            Some(Some(c)) => (shown.filter(|&s| s == c), shown == Some(c)),
-            None => (
-                shown.filter(|&s| s == a.branch_id),
-                shown == Some(a.branch_id.as_str()) || absent || too_short(a),
-            ),
+        let own = (a.alt_seq.as_ref()).map(|s| classes_in(spec, s, p.min_units, ev.errs(p)));
+        let held = |c: &&str| own.as_ref().map_or(*c == a.branch_id, |o| o.contains(c));
+        let class = shown.iter().copied().find(|c| held(c));
+        let resolved = match &own {
+            Some(o) => class.is_some() || o.is_empty(),
+            None => class.is_some() || absent || short(a),
         };
         class.unwrap_or("default").clone_into(&mut a.branch_id);
         a.class_resolved = resolved;
     }
-    if let Some(d) = seen.filter(|d| !germline(d)) {
-        return MotifCall::Mosaic(d.0.to_owned());
+    if let Some(d) = seen().find(|d| !germline(d)).filter(|_| shown.is_empty()) {
+        return MotifCall::Mosaic(d.id.to_owned());
     }
-    place_shown(alleles, shown, ev.default_max)
+    place_shown(alleles, &shown, ev.default_max)
 }
 
-/// Gives a shown class no allele holds to the longest sequence-less allele; flags an unresolved
-/// sequence-less allele past `default_max`.
-fn place_shown(alleles: &mut [CalledAllele], shown: Option<&str>, default_max: u32) -> MotifCall {
-    if let Some(c) = shown.filter(|&c| alleles.iter().all(|a| a.branch_id != c)) {
-        let free = alleles.iter_mut().filter(|a| a.alt_seq.is_none());
+/// Gives each shown class no allele holds to the longest free sequence-less allele; flags an
+/// unresolved sequence-less allele past `default_max`.
+fn place_shown(alleles: &mut [CalledAllele], shown: &[&str], default_max: u32) -> MotifCall {
+    for &c in shown {
+        if alleles.iter().any(|a| a.branch_id == c) {
+            continue;
+        }
+        let free = (alleles.iter_mut()).filter(|a| a.alt_seq.is_none() && a.branch_id == "default");
         let Some(a) = free.max_by_key(|a| a.repcn) else {
             return MotifCall::Unplaced;
         };

@@ -394,11 +394,12 @@ fn class_motifs(branches: &[ClassBranch], id: &str) -> Vec<Vec<u8>> {
 }
 
 /// `[bp before, units, bp after]` of the first class-`id` repeat segment holding a motif the
-/// default lacks, at the pack's minimum lengths.
-fn class_motif_geometry(branches: &[ClassBranch], id: &str) -> Option<[u32; 3]> {
+/// default lacks: its minimum units behind the flanking segments at their minimum (`longest`
+/// false) or maximum (`longest` true) lengths.
+fn class_motif_geometry(branches: &[ClassBranch], id: &str, longest: bool) -> Option<[u32; 3]> {
     let sig = class_motifs(branches, id);
     let own = (branches.iter()).find(|b| b.id == id || b.merged_ids.iter().any(|m| m == id))?;
-    let min_bp = |s: &CompiledSegment| match s {
+    let bp = |s: &CompiledSegment| match s {
         CompiledSegment::Repeat {
             units,
             length_prior,
@@ -407,7 +408,8 @@ fn class_motif_geometry(branches: &[ClassBranch], id: &str) -> Option<[u32; 3]> 
             let unit = units
                 .first()
                 .map_or(0, |u| u32::try_from(u.seq.len()).unwrap_or(0));
-            length_prior.bounds().0.saturating_mul(unit)
+            let (lo, hi) = length_prior.bounds();
+            (if longest { hi } else { lo }).saturating_mul(unit)
         }
         CompiledSegment::Fixed { seq, .. } => u32::try_from(seq.len()).unwrap_or(0),
         _ => 0,
@@ -419,7 +421,7 @@ fn class_motif_geometry(branches: &[ClassBranch], id: &str) -> Option<[u32; 3]> 
     let CompiledSegment::Repeat { length_prior, .. } = &own.segments[at] else {
         return None;
     };
-    let sum = |r: &[CompiledSegment]| r.iter().map(min_bp).fold(0, u32::saturating_add);
+    let sum = |r: &[CompiledSegment]| r.iter().map(bp).fold(0, u32::saturating_add);
     let (before, after) = own.segments.split_at(at);
     Some([sum(before), length_prior.bounds().0, sum(&after[1..])])
 }
@@ -438,7 +440,8 @@ fn clinical_spec(pack: &RawPack, branches: &[ClassBranch]) -> ClinicalSpec {
                 bands: c.bands.clone(),
                 min_units: class_min_units(&c.segments, counted),
                 motifs: class_motifs(branches, &c.id),
-                motif_geometry: class_motif_geometry(branches, &c.id),
+                motif_geometry: class_motif_geometry(branches, &c.id, false),
+                absence_geometry: class_motif_geometry(branches, &c.id, true),
             })
             .collect(),
         zygosity_rule: ranges.and_then(|r| r.zygosity_rule.clone()),
