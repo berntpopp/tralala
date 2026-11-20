@@ -58,6 +58,8 @@ fn het(a: u32, b: u32) -> LocusCall {
         mosaic_repcn: Vec::new(),
         mosaic_frac: Vec::new(),
         mosaic_switch: false,
+        read_evidence: None,
+        pool_evidence: None,
     }
 }
 

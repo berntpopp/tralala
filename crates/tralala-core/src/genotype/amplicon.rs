@@ -247,7 +247,10 @@ pub(crate) fn genotype_amplicon_locus(job: &LocusJob<'_>, profile: &SampleProfil
         paired_irr: u32::try_from(pirr_cnt).unwrap_or(u32::MAX),
         censored_long: 0,
     };
-    job.finish_call(alleles, (gq, false), rmut, counts)
+    let mut call = job.finish_call(alleles, (gq, false), rmut, counts);
+    let none = AllocatedIrrEvidence::default();
+    super::read_evidence::short(&mut call, (&frags, &none, job), profile);
+    call
 }
 
 #[cfg(test)]
@@ -314,6 +317,7 @@ mod tests {
             .position(|b| b.id == "two_AGG")
             .ok_or("two_AGG")?;
         let tail = crate::genotype::fragment::FlankingPartialFrag {
+            ev: None,
             min_units: 19,
             overhang_bp: 57,
             mapq: 60,

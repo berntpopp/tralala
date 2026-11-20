@@ -1,14 +1,11 @@
 //! Subcommand execution engine (`call`, `profile`, `validate-catalog`) with deterministic `Rayon` reduction.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::io::{self, BufWriter, Write};
 use std::path::Path;
 
-use tralala_core::catalog::{
-    ChromClass, Karyotype, LocusSpec, SexInferenceParams, SexReport, load_pack_json,
-    merge_pack_overrides, parse_bed_catalog, parse_eh_catalog, parse_trgt_catalog,
-};
+use tralala_core::catalog::{ChromClass, Karyotype, LocusSpec, SexInferenceParams, SexReport};
 use tralala_core::genotype::sink_gate::SinkGateParams;
 use tralala_core::genotype::{
     GenotypeConfig, HeldLocusInput, LocusCall, ShortModelParams, TechMode,
@@ -25,9 +22,8 @@ use tralala_io::harvest::{
     resolve_locus_and_context, write_profile_tsv,
 };
 
-use crate::cli::{
-    CallArgs, CatalogFormat, Command, ProfileArgs, SexArg, SinksArgs, ValidateCatalogArgs,
-};
+use crate::catalog::{load_catalog_and_packs, load_combined_catalog};
+use crate::cli::{CallArgs, Command, ProfileArgs, SexArg, SinksArgs, ValidateCatalogArgs};
 use crate::sinks::{drop_unused_long_tracts, harvested_label, select_irr_sinks};
 
 const OUT_BUF_BYTES: usize = 64 * 1024;
@@ -44,135 +40,8 @@ pub fn execute_command<W: Write>(cmd: Command, stdout_sink: &mut W) -> Result<()
         Command::Profile(args) => run_profile(&args, stdout_sink),
         Command::ValidateCatalog(args) => run_validate_catalog(&args, stdout_sink),
         Command::Sinks(args) => run_sinks(&args, stdout_sink),
+        Command::Report(args) => crate::report::run_report(&args),
     }
-}
-
-fn load_packs_path(path: &Path, build: &str) -> Result<Vec<LocusSpec>, String> {
-    if path.is_file() {
-        let text = fs::read_to_string(path)
-            .map_err(|e| format!("failed reading pack '{}': {e}", path.display()))?;
-        let spec = load_pack_json(&text, build)
-            .map_err(|e| format!("invalid pack '{}': {e}", path.display()))?;
-        return Ok(vec![spec]);
-    }
-    if !path.is_dir() {
-        return Err(format!("packs path '{}' does not exist", path.display()));
-    }
-    let mut entries: Vec<_> = fs::read_dir(path)
-        .map_err(|e| format!("failed reading directory '{}': {e}", path.display()))?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|e| e.to_string())?;
-    entries.sort_by_key(fs::DirEntry::file_name);
-
-    let mut candidate_files = Vec::new();
-    for entry in entries {
-        let p = entry.path();
-        if p.is_dir() {
-            let nested = p.join("pack.json");
-            if nested.is_file() {
-                candidate_files.push(nested);
-            }
-        } else if p.extension().and_then(|s| s.to_str()) == Some("json") {
-            candidate_files.push(p);
-        }
-    }
-    if candidate_files.is_empty() {
-        return Err(format!("no pack JSON files found in '{}'", path.display()));
-    }
-    let mut loci = Vec::with_capacity(candidate_files.len());
-    for file_path in candidate_files {
-        let text = fs::read_to_string(&file_path)
-            .map_err(|e| format!("failed reading '{}': {e}", file_path.display()))?;
-        match load_pack_json(&text, build) {
-            Ok(spec) => loci.push(spec),
-            // A directory is a pack set: a pack without this build is skipped, not fatal.
-            Err(e) if is_missing_build(&e, build) => {
-                let _ = writeln!(
-                    io::stderr().lock(),
-                    "tralala: note: skipping pack '{}': {e}",
-                    file_path.display()
-                );
-            }
-            Err(e) => return Err(format!("invalid pack '{}': {e}", file_path.display())),
-        }
-    }
-    Ok(loci)
-}
-
-/// Whether pack loading failed only because the pack has no coordinates on `build`.
-// ponytail: matches the pack.rs message; a typed CoreError variant would be sturdier.
-fn is_missing_build(err: &tralala_core::error::CoreError, build: &str) -> bool {
-    err.to_string().ends_with(&format!("lacks build '{build}'"))
-}
-
-fn detect_catalog_format(path: &Path, text: &str, requested: CatalogFormat) -> CatalogFormat {
-    if requested != CatalogFormat::Auto {
-        return requested;
-    }
-    let trimmed = text.trim_start();
-    if trimmed.starts_with('{') && trimmed.contains("tralala-locus-pack") {
-        return CatalogFormat::Pack;
-    }
-    if trimmed.starts_with('[')
-        || trimmed.starts_with('{')
-        || path.extension().and_then(|s| s.to_str()) == Some("json")
-    {
-        return CatalogFormat::Eh;
-    }
-    let has_trgt_tags = text
-        .lines()
-        .find(|l| !l.trim().is_empty() && !l.starts_with('#'))
-        .is_some_and(|l| l.contains("ID=") && l.contains("MOTIFS="));
-    if has_trgt_tags {
-        CatalogFormat::Trgt
-    } else {
-        CatalogFormat::Bed
-    }
-}
-
-fn load_catalog_file(
-    path: &Path,
-    fmt: CatalogFormat,
-    build: &str,
-) -> Result<Vec<LocusSpec>, String> {
-    let text = fs::read_to_string(path)
-        .map_err(|e| format!("failed reading catalog '{}': {e}", path.display()))?;
-    let resolved = detect_catalog_format(path, &text, fmt);
-    let res = match resolved {
-        CatalogFormat::Pack => load_pack_json(&text, build).map(|s| vec![s]),
-        CatalogFormat::Eh => parse_eh_catalog(&text),
-        CatalogFormat::Trgt => parse_trgt_catalog(&text),
-        CatalogFormat::Bed | CatalogFormat::Auto => parse_bed_catalog(&text),
-    };
-    res.map_err(|e| format!("catalog parse error in '{}': {e}", path.display()))
-}
-
-pub(crate) fn load_combined_catalog(
-    packs: Option<&Path>,
-    catalog: Option<&Path>,
-    fmt: CatalogFormat,
-    build: &str,
-) -> Result<Vec<LocusSpec>, String> {
-    let pack_loci = packs.map(|p| load_packs_path(p, build)).transpose()?;
-    let cat_loci = catalog
-        .map(|c| load_catalog_file(c, fmt, build))
-        .transpose()?;
-    // A pack replaces the catalog line for the same locus (#7, #33, design §4.4).
-    let all = merge_pack_overrides(pack_loci.unwrap_or_default(), cat_loci.unwrap_or_default())
-        .map_err(|e| format!("pack set on build {build}: {e}"))?;
-    if all.is_empty() {
-        return Err("catalog contains 0 loci".to_owned());
-    }
-    let mut seen_ids = HashSet::with_capacity(all.len());
-    for loc in &all {
-        if !seen_ids.insert(loc.id.as_str()) {
-            return Err(format!(
-                "duplicate locus ID '{}' in combined catalog",
-                loc.id
-            ));
-        }
-    }
-    Ok(all)
 }
 
 /// Worker stack for the Rayon pool, which decodes CRAM. In the fat-LTO release build noodles'
@@ -383,15 +252,26 @@ fn warn_scale(n_loci: usize) {
     }
 }
 
+/// `--tech auto` takes the platform the `BAM` header names, if any.
+fn effective_tech(args: &CallArgs, platform_hint: Option<TechMode>) -> TechMode {
+    if args.tech == TechMode::Auto {
+        platform_hint.unwrap_or(TechMode::Auto)
+    } else {
+        args.tech
+    }
+}
+
 fn run_call<W: Write>(args: &CallArgs, stdout_sink: &mut W) -> Result<(), String> {
-    let (short_model, overrides) = load_model_params(args.model_params.as_deref())?;
+    let (started, _) = crate::provenance::clock()?;
+    let (mut short_model, overrides) = load_model_params(args.model_params.as_deref())?;
+    short_model.read_evidence.enabled |= args.read_evidence;
     let fasta = IndexedFasta::open(&args.reference).map_err(|e| {
         format!(
             "failed opening reference '{}': {e}",
             args.reference.display()
         )
     })?;
-    let raw_loci = load_combined_catalog(
+    let (raw_loci, pack_files) = load_catalog_and_packs(
         args.packs.as_deref(),
         args.catalog.as_deref(),
         args.catalog_format,
@@ -411,11 +291,7 @@ fn run_call<W: Write>(args: &CallArgs, stdout_sink: &mut W) -> Result<(), String
     debug_irr_pool(&ds);
 
     let (sex, sex_report) = call_sex(args.sex, &ds, &short_model.sex);
-    let effective_tech = if args.tech == TechMode::Auto {
-        ds.platform_hint.unwrap_or(TechMode::Auto)
-    } else {
-        args.tech
-    };
+    let effective_tech = effective_tech(args, ds.platform_hint);
     let cfg = GenotypeConfig {
         tech: effective_tech,
         assay: args.assay,
@@ -432,9 +308,16 @@ fn run_call<W: Write>(args: &CallArgs, stdout_sink: &mut W) -> Result<(), String
         ds.irr_sinks_used,
         effective_tech.is_long_read(),
     );
+    let prov = crate::provenance::for_call(args, started, &pack_files, sample_name)?;
     emit_call_outputs(
         args,
-        (sample_name, &sinks_label, &sex_report, overrides.as_deref()),
+        (
+            sample_name,
+            &sinks_label,
+            &sex_report,
+            overrides.as_deref(),
+            prov.as_ref(),
+        ),
         (&ds.contigs, &cfg.short_model),
         &calls,
         stdout_sink,
@@ -445,16 +328,23 @@ fn run_call<W: Write>(args: &CallArgs, stdout_sink: &mut W) -> Result<(), String
 
 /// `head` is the sample name, the reference sinks label (`##tralala_sinks=`, `JSON` `irr_sinks`),
 /// the sex report (`##tralala_sex=`, `JSON` `sex`) and the `--model-params` overrides
-/// (`##tralala_model_params=`, only when given).
+/// (`##tralala_model_params=`, only when given) and the `JSON` `provenance` object (built
+/// only with `--json`: no hashing otherwise).
 fn emit_call_outputs<W: Write>(
     args: &CallArgs,
-    head: (&str, &str, &SexReport, Option<&str>),
+    head: (
+        &str,
+        &str,
+        &SexReport,
+        Option<&str>,
+        Option<&crate::provenance::Provenance>,
+    ),
     (contigs, model): (&[(String, u64)], &ShortModelParams),
     calls: &[LocusCall],
     stdout_sink: &mut W,
 ) -> Result<(), String> {
     let mut bw = open_output(args.vcf_out.as_deref(), stdout_sink, "VCF")?;
-    let (sample_name, sinks_label, sex, overrides) = head;
+    let (sample_name, sinks_label, sex, overrides, prov) = head;
     let pass_gq = model.pass_gq;
     let mut meta = vec![
         format!("##tralala_sinks={sinks_label}"),
@@ -472,7 +362,7 @@ fn emit_call_outputs<W: Write>(
 
     if let Some(ref json_path) = args.json_out {
         let mut bw = open_output(file_or_stdout(json_path), stdout_sink, "JSON")?;
-        let head = (sample_name, Some(sinks_label), Some(sex));
+        let head = (sample_name, Some(sinks_label), Some(sex), prov);
         write_json_report_with_sinks(&mut bw, head, contigs, calls).map_err(|e| e.to_string())?;
         bw.flush().map_err(|e| e.to_string())?;
     }

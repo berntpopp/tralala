@@ -43,6 +43,7 @@ fn spanning(units: &[u32]) -> Vec<SpanningLongObs> {
         detected_variants: Vec::new(),
     };
     let obs = |(read_idx, &u): (usize, &u32)| SpanningLongObs {
+        ev: None,
         read_idx,
         repeat_seq: b"CTG".repeat(usize::try_from(u).unwrap_or(0)),
         repeat_qual: Vec::new(),
@@ -57,6 +58,7 @@ fn spanning(units: &[u32]) -> Vec<SpanningLongObs> {
 
 fn censored(units: &[u32]) -> Vec<CensoredLongObs> {
     let obs = |&u: &u32| CensoredLongObs {
+        ev: None,
         tail_bp: u * 3,
         min_units: u,
         branch_id: "default".to_owned(),

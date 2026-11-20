@@ -6,10 +6,13 @@ use std::ops::Range;
 use serde::{Deserialize, Serialize};
 
 use super::{CensoredLongObs, MIN_CENSORED_TAIL_BP, hpd_from_candidates};
+use crate::automaton::{DecompScratch, DecompositionResult, UnitSpanRecord};
 use crate::catalog::LocusSpec;
 use crate::genotype::calibrate::SampleProfile;
 use crate::genotype::class_motif::periodicity;
+use crate::genotype::fragment_anchor::ReadAnchorHit;
 use crate::genotype::params::ShortModelParams;
+use crate::genotype::read_evidence::{EvidenceKind, ReadEvidence, of_tract};
 use crate::genotype::types::{CalledAllele, UnitSpread};
 use crate::num::{f64_to_u32_clamped, ln_poisson_pmf, u32_to_f64, usize_to_f64};
 use crate::seq::revcomp_bytes;
@@ -141,6 +144,46 @@ pub(super) fn is_stutter_of(
         .repcn
         .checked_sub(minor.repcn)
         .is_some_and(|d| d <= max_gap)
+}
+
+/// Evidence of a censored tail `t_seq` (a sub-slice of `hit.seq_plus`) of `units`.
+pub(super) fn evidence(
+    hit: &ReadAnchorHit,
+    (t_seq, units, dec): (&[u8], u32, &DecompositionResult),
+    (locus, p): (&LocusSpec, &ShortModelParams),
+    scratch: &mut DecompScratch,
+) -> Option<ReadEvidence> {
+    let n = t_seq.len();
+    let beg = hit
+        .left_end
+        .unwrap_or_else(|| hit.right_start.unwrap_or(0).saturating_sub(n));
+    let sides = (hit.left_end.is_some(), hit.right_start.is_some());
+    let kind = (EvidenceKind::InRepeat, units, dec, &[][..]);
+    of_tract(
+        kind,
+        (hit, (beg, beg + n), sides),
+        locus,
+        &p.read_evidence,
+        scratch,
+    )
+}
+
+/// Evidence of a spanning read's tract `seq_plus[le..rs]` decomposed as `dec`.
+pub(super) fn span_evidence(
+    hit: &ReadAnchorHit,
+    bounds: (usize, usize),
+    (dec, spans): (&DecompositionResult, &[UnitSpanRecord]),
+    (locus, p): (&LocusSpec, &ShortModelParams),
+    scratch: &mut DecompScratch,
+) -> Option<ReadEvidence> {
+    let kind = (EvidenceKind::Spanning, dec.repcn, dec, spans);
+    of_tract(
+        kind,
+        (hit, bounds, (true, true)),
+        locus,
+        &p.read_evidence,
+        scratch,
+    )
 }
 
 impl Default for LongCensoredParams {

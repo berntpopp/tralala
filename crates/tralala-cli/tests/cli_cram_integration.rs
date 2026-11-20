@@ -124,7 +124,10 @@ fn cli_call_cram_matches_bam_with_mate_rescue() -> TestResult {
         std::fs::read_to_string(&vcf_b)?,
         std::fs::read_to_string(&vcf_c)?
     );
-    assert_eq!(json, std::fs::read_to_string(&json_c)?);
+    assert_eq!(
+        json_body(json.as_bytes())?,
+        json_body(&std::fs::read(&json_c)?)?
+    );
     let _ = std::fs::remove_dir_all(&dir);
     Ok(())
 }

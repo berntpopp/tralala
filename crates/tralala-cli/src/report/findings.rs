@@ -1,0 +1,453 @@
+//! Plain-language parts of `tralala report`: classification wording, motif labels, flag
+//! explanations, the findings block, the flag glossary and the methods and limits.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
+
+use super::html::{MUTED, esc, sizes};
+use super::model::{CallJson, Locus, Pack};
+
+/// Motifs longer than this (bp) make a locus a `VNTR` in labels.
+const VNTR_MOTIF_BP: usize = 12;
+/// Motifs listed before "+ N more".
+const MAX_LISTED_MOTIFS: usize = 4;
+
+/// The classification of a locus in words, with its colour.
+pub(super) fn classification(l: &Locus) -> (String, &'static str) {
+    if l.not_assessable() {
+        return ("Not assessable".to_owned(), "#6B7280");
+    }
+    let (text, colour) = match l.str_zyg.as_deref() {
+        Some("affected") => ("Pathogenic range", "#A3261B"),
+        Some("at_risk") => ("Reduced-penetrance / risk range", "#8A4A00"),
+        Some("carrier") => ("Carrier", "#1F4FA8"),
+        Some("unaffected") => ("Normal", "#1E6B3E"),
+        Some("inconclusive") => ("Inconclusive", "#3D4450"),
+        _ => ("Not classified", "#3D4450"),
+    };
+    if l.str_zyg.as_deref() != Some("affected") || l.alleles.len() < 2 {
+        return (text.to_owned(), colour);
+    }
+    let pathogenic = |i: usize| {
+        l.str_band
+            .get(i)
+            .and_then(Option::as_deref)
+            .is_some_and(|b| b.contains("pathogenic"))
+    };
+    let zyg = if (0..l.alleles.len()).all(pathogenic) {
+        "biallelic"
+    } else {
+        "heterozygous"
+    };
+    (format!("{text} ({zyg})"), colour)
+}
+
+/// Whether a locus needs no attention: classified normal and without flags.
+pub(super) fn plainly_normal(l: &Locus) -> bool {
+    l.str_zyg.as_deref() == Some("unaffected") && l.flags().is_empty() && !l.not_assessable()
+}
+
+/// Rank of a locus that is not plainly normal: findings `0..=4` (pathogenic, risk, carrier,
+/// inconclusive, not classified), then notes (not assessable, normal with a flag).
+fn severity(l: &Locus) -> u8 {
+    if l.not_assessable() {
+        return 5;
+    }
+    match l.str_zyg.as_deref() {
+        Some("affected") => 0,
+        Some("at_risk") => 1,
+        Some("carrier") => 2,
+        Some("inconclusive") => 3,
+        Some("unaffected") => 6,
+        _ => 4,
+    }
+}
+
+/// Ranks from here on are notes.
+const FIRST_NOTE: u8 = 5;
+
+/// The finding of a short-read `VNTR` the reads cannot size.
+const NOT_ASSESSABLE: &str = "Not assessable with short reads: VNTR longer than the fragments; use a dedicated assay (e.g. long-read sequencing).";
+
+/// `(short label, full list)` of the motifs: `VNTR, 60-bp unit (36 variants)` for long units,
+/// `GCG + 3 more` for many, else the list.
+pub(super) fn motif_label(motifs: &[String]) -> (String, String) {
+    let full = motifs.join(", ");
+    let n = motifs.len();
+    let short = if let Some(long) = motifs.iter().find(|m| m.len() > VNTR_MOTIF_BP) {
+        let variants = if n > 1 {
+            format!(" ({n} variants)")
+        } else {
+            String::new()
+        };
+        format!("VNTR, {}-bp unit{variants}", long.len())
+    } else if n > MAX_LISTED_MOTIFS {
+        format!("{} + {} more", motifs[0], n - 1)
+    } else {
+        full.clone()
+    };
+    (short, full)
+}
+
+/// The motif label as `HTML`: abbreviated with the full list in its `title`.
+pub(super) fn motif_html(motifs: &[String]) -> String {
+    let (short, full) = motif_label(motifs);
+    if short == full {
+        esc(&full)
+    } else {
+        format!("<span title=\"{}\">{}</span>", esc(&full), esc(&short))
+    }
+}
+
+/// `(flag, what it means, suggested follow-up)`; meanings follow the caller's code and `VCF` headers.
+const FLAGS: [(&str, &str, &str); 17] = [
+    (
+        "POOL_ONLY",
+        "Expansion beyond read length suggested only by in-repeat read pairs pooled from the genome; the size cannot be determined from short reads.",
+        "Confirm by RP-PCR or long-read sequencing.",
+    ),
+    (
+        "POOL_SHARED",
+        "The long allele is sized by pooled in-repeat pairs that another locus with the same motif also claims, with no spanning reads of its own; how the pool splits between the loci is not identifiable.",
+        "Confirm by RP-PCR or long-read sequencing.",
+    ),
+    (
+        "LOWER_BOUND_SIZE",
+        "No read spans the expanded allele; the size shown is a lower bound.",
+        "If the exact size matters, size by a method that spans the expansion (long-range PCR or Southern blot).",
+    ),
+    (
+        "CLASS_UNRESOLVED",
+        "No read shows which motif class the allele carries; the worst plausible class was used for classification.",
+        "Determine the motif class by sequencing across the repeat (long reads).",
+    ),
+    (
+        "LowSupport",
+        "An allele has little direct read support (short reads: the second allele has GQ ≤ 5 and no spanning or in-repeat read; long reads: at most two spanning reads beside a better-supported allele); such a call is never classified Pathogenic, Risk or Carrier.",
+        "Repeat at higher depth or confirm by an orthogonal method.",
+    ),
+    (
+        "SINGLE_READ_ALLELE",
+        "An allele rests on at most two spanning long reads beside a better-supported allele; its size stands, but the locus is not classified on so few reads (a single chimeric or somatic read must not classify a sample).",
+        "Confirm with more long-read depth or an orthogonal method.",
+    ),
+    (
+        "BIALLELIC_RIDGE",
+        "Both alleles are longer than the sequenced fragments: only their sum is identifiable, so the split between the two alleles is uncertain.",
+        "Size the alleles by long reads, RP-PCR or Southern blot.",
+    ),
+    (
+        "CAPTURE_LB",
+        "Capture assay: an allele is longer than the captured fragments, so its size is a lower-bound estimate.",
+        "Size the allele by long reads or RP-PCR.",
+    ),
+    (
+        "LowerBound",
+        "An allele longer than the reads is a lower bound (open upper CI): the motif's GC content lies outside the range the sample was fitted on, and too few in-repeat read pairs show such reads are kept.",
+        "Size the allele by long reads or RP-PCR.",
+    ),
+    (
+        "THIN_PM1",
+        "Heterozygous call one repeat unit apart whose minor allele has few (by default at most 3) spanning fragments; GQ is capped, as such calls are about 10% wrong in simulation.",
+        "Treat the one-unit difference as uncertain.",
+    ),
+    (
+        "EXPANSION_EVIDENCE",
+        "Capture assay: a thin, inconclusive call is kept rather than dropped because at least one molecule carries a pure repeat tract longer than the normal range (or an anchored in-repeat read longer than it).",
+        "Test for an expansion by RP-PCR or long-read sequencing.",
+    ),
+    (
+        "WideCI",
+        "An allele's 95% CI spans 6 or more repeat units: its length is imprecise.",
+        "Near a range boundary, read the CI rather than the point size.",
+    ),
+    (
+        "SATELLITE_FLANK",
+        "The locus lies in satellite sequence of its own motif, so in-repeat reads cannot be told from the satellite's; an allele no read spans is a lower bound with capped GQ.",
+        "Size the allele by long reads.",
+    ),
+    (
+        "LongGqHomLean",
+        "Long reads: homozygous call whose GQ is capped because one-sided reads lean one unit off.",
+        "Treat a one-unit difference as uncertain.",
+    ),
+    (
+        "LongGqSomaticSe",
+        "Long reads: GQ is capped because the allele's size spread (somatic variation) leaves its median imprecise.",
+        "Read the CI rather than the point size.",
+    ),
+    (
+        "LongGqMixedMotif",
+        "Long reads: GQ is capped for an impure allele of mixed motifs.",
+        "Check the motif composition in the read pileup.",
+    ),
+    (
+        "MOSAIC_",
+        "A minority (mosaic) allele in the {} range is reported beside the called genotype; its share is not assessed here, and at premutation or worse the locus is not called Normal.",
+        "Confirm a relevant mosaic allele by an orthogonal method.",
+    ),
+];
+
+/// `(meaning, follow-up)` of a flag, `None` for an unknown one.
+pub(super) fn flag_text(flag: &str) -> Option<(String, &'static str)> {
+    if let Some(n) = flag.strip_prefix("BOTH_GE≥") {
+        return Some((
+            format!(
+                "Both alleles are at least {n} units long; their individual sizes are not resolved."
+            ),
+            "Size the alleles by long reads, RP-PCR or Southern blot.",
+        ));
+    }
+    if let Some(band) = flag.strip_prefix("MOSAIC_") {
+        let (_, what, next) = FLAGS[FLAGS.len() - 1];
+        let band = band.to_lowercase().replace('_', " ");
+        return Some((what.replace("{}", &band), next));
+    }
+    let (_, what, next) = FLAGS.iter().find(|f| f.0 == flag)?;
+    Some(((*what).to_owned(), next))
+}
+
+/// One flag as `HTML`: name, meaning and follow-up.
+fn flag_line(flag: &str) -> String {
+    let (what, next) = flag_text(flag).unwrap_or_default();
+    explained_line(flag, &what, next)
+}
+
+/// A flag with its meaning and follow-up, or the bare name when it has none.
+fn explained_line(flag: &str, what: &str, next: &str) -> String {
+    if what.is_empty() {
+        return format!("<b class=\"mono\">{}</b>", esc(flag));
+    }
+    format!(
+        "<b class=\"mono\">{}</b>: {} <i>{}</i>",
+        esc(flag),
+        esc(what),
+        esc(next)
+    )
+}
+
+/// The flags to explain for a locus, `(flag, meaning, follow-up)`: a flag implied by a more
+/// specific one folds into it (`LowerBound` into `POOL_ONLY` / `CAPTURE_LB`, `BOTH_GE` into
+/// `BIALLELIC_RIDGE`).
+fn explained(l: &Locus) -> Vec<(String, String, &'static str)> {
+    let flags = l.flags();
+    let has = |name: &str| flags.iter().any(|f| f == name);
+    let implied = |f: &str| {
+        (f == "LowerBound" && (has("POOL_ONLY") || has("CAPTURE_LB")))
+            || (f.starts_with("BOTH_GE") && has("BIALLELIC_RIDGE"))
+    };
+    let mut out = Vec::new();
+    for f in flags.iter().filter(|f| !implied(f)) {
+        let (mut what, next) = flag_text(f).unwrap_or_default();
+        if f == "BIALLELIC_RIDGE"
+            && let Some(n) = l.both_alleles_ge
+        {
+            let _ = write!(what, " Both alleles are at least {n} units long.");
+        }
+        out.push((f.clone(), what, next));
+    }
+    out
+}
+
+/// One `<li>` per flag.
+fn flag_items<'a>(flags: impl IntoIterator<Item = &'a String>) -> String {
+    flags.into_iter().fold(String::new(), |mut o, f| {
+        let _ = write!(o, "<li>{}</li>", flag_line(f));
+        o
+    })
+}
+
+/// The flags of a locus with their meanings, or "No flags.".
+pub(super) fn locus_flags(l: &Locus) -> String {
+    let flags = explained(l);
+    if flags.is_empty() {
+        return format!("<p style=\"margin:0;font-size:13px;color:{MUTED}\">No flags.</p>\n");
+    }
+    let items = flags.iter().fold(String::new(), |mut o, (f, what, next)| {
+        let _ = write!(o, "<li>{}</li>", explained_line(f, what, next));
+        o
+    });
+    format!("<ul style=\"margin:0;padding-left:18px;font-size:13px\">{items}</ul>\n")
+}
+
+/// The findings block, by severity: every assessed locus classified other than normal; then
+/// "Notes": short-read `VNTR`s that are not assessable and normal loci that only carry a flag.
+pub(super) fn findings(o: &mut String, assessed: &[&Locus], gene: &dyn Fn(&Locus) -> String) {
+    let mut ranked: Vec<(u8, &Locus)> = (assessed.iter())
+        .filter(|l| !plainly_normal(l))
+        .map(|l| (severity(l), *l))
+        .collect();
+    ranked.sort_by_key(|r| r.0);
+    let (found, notes): (Vec<_>, Vec<_>) = ranked.into_iter().partition(|r| r.0 < FIRST_NOTE);
+    o.push_str(&heading("findings-h", "Findings", ""));
+    if found.is_empty() {
+        let none = if notes.is_empty() {
+            format!(
+                "No findings: all {} assessed loci are in the normal range.",
+                assessed.len()
+            )
+        } else {
+            "No findings; see the notes below.".to_owned()
+        };
+        let _ = writeln!(o, "<p style=\"margin:0\">{none}</p>");
+    } else {
+        finding_list(o, &found, gene);
+    }
+    o.push_str("</section>\n");
+    if !notes.is_empty() {
+        o.push_str(&heading(
+            "notes-h",
+            "Notes",
+            "border-top:1px solid #D9DCE1;padding-top:20px;",
+        ));
+        finding_list(o, &notes, gene);
+        o.push_str("</section>\n");
+    }
+}
+
+/// An open section with an `h2`.
+fn heading(id: &str, title: &str, style: &str) -> String {
+    format!(
+        "<section aria-labelledby=\"{id}\" style=\"display:flex;flex-direction:column;gap:8px;{style}\">\n<h2 id=\"{id}\" style=\"margin:0;font-size:18px;font-weight:600\">{title}</h2>\n"
+    )
+}
+
+/// One line per locus: gene, sizes, classification and the reason.
+fn finding_list(o: &mut String, loci: &[(u8, &Locus)], gene: &dyn Fn(&Locus) -> String) {
+    o.push_str(
+        "<ul style=\"margin:0;padding-left:18px;display:flex;flex-direction:column;gap:6px\">\n",
+    );
+    for &(_, l) in loci {
+        let (class, colour) = classification(l);
+        let reasons = explained(l);
+        let reason = if l.not_assessable() {
+            NOT_ASSESSABLE.to_owned()
+        } else if reasons.is_empty() {
+            band_reason(l)
+        } else {
+            let text: Vec<String> = reasons
+                .iter()
+                .map(|(f, what, _)| if what.is_empty() { esc(f) } else { esc(what) })
+                .collect();
+            text.join(" ")
+        };
+        let _ = writeln!(
+            o,
+            "<li><a href=\"#{}\"><i>{}</i></a> {} · <b style=\"color:{colour}\">{}</b> · {reason}</li>",
+            esc(&l.locus_id),
+            esc(&gene(l)),
+            sizes(l).join(" / "),
+            esc(&class)
+        );
+    }
+    o.push_str("</ul>\n");
+}
+
+/// Which alleles lie outside the normal range: "allele 2 in the pathogenic range".
+fn band_reason(l: &Locus) -> String {
+    let off: Vec<(usize, &str)> = (l.str_band.iter().enumerate())
+        .filter_map(|(i, b)| Some((i, b.as_deref()?)))
+        .filter(|(_, b)| *b != "normal")
+        .collect();
+    let range = |b: &str| format!("the {} range", esc(&b.replace('_', " ")));
+    match off.as_slice() {
+        [] => format!("bands {}", super::html::bands(l)),
+        [(_, b), rest @ ..]
+            if off.len() == l.alleles.len() && off.len() > 1 && rest.iter().all(|r| r.1 == *b) =>
+        {
+            format!("both alleles in {}", range(b))
+        }
+        _ => off
+            .iter()
+            .map(|(i, b)| format!("allele {} in {}", i + 1, range(b)))
+            .collect::<Vec<_>>()
+            .join(", "),
+    }
+}
+
+/// "Flags in this report": the meaning of each flag present, `""` when there is none.
+pub(super) fn glossary(o: &mut String, assessed: &[&Locus]) {
+    let present: BTreeSet<String> = assessed.iter().flat_map(|l| l.flags()).collect();
+    if present.is_empty() {
+        return;
+    }
+    let rows = flag_items(present.iter());
+    let _ = write!(
+        o,
+        "<section aria-labelledby=\"flags-h\" style=\"display:flex;flex-direction:column;gap:8px;border-top:1px solid #D9DCE1;padding-top:20px\">\n<h2 id=\"flags-h\" style=\"margin:0;font-size:18px;font-weight:600\">Flags in this report</h2>\n<ul style=\"margin:0;padding-left:18px;display:flex;flex-direction:column;gap:6px\">{rows}</ul>\n</section>\n"
+    );
+}
+
+/// `--tech` / `--assay` values of a recorded command line.
+pub(super) fn run_option<'a>(command_line: &'a str, name: &str) -> Option<&'a str> {
+    let mut words = command_line.split_whitespace();
+    words.find(|w| *w == name)?;
+    words.next().filter(|v| *v != "auto")
+}
+
+/// Read type of a `--tech` value.
+pub(super) fn read_type(tech: &str) -> String {
+    match tech {
+        "ont" => "ONT long reads".to_owned(),
+        "hifi" => "PacBio HiFi long reads".to_owned(),
+        "clr" => "PacBio CLR long reads".to_owned(),
+        "sr" => "short reads".to_owned(),
+        other => other.to_owned(),
+    }
+}
+
+/// "Methods and limits": assay, read classes, what is not assessed, ranges and population sources.
+pub(super) fn methods(
+    o: &mut String,
+    call: &CallJson,
+    assessed: &[&Locus],
+    packs: &BTreeMap<String, Pack>,
+) {
+    let cmd = call
+        .provenance
+        .as_ref()
+        .map_or("", |p| p.command_line.as_str());
+    let tech =
+        run_option(cmd, "--tech").map_or_else(|| "read type not recorded".to_owned(), read_type);
+    let assay = run_option(cmd, "--assay").unwrap_or("auto-detected");
+    let pops: BTreeSet<&str> = assessed
+        .iter()
+        .filter_map(|l| packs.get(&l.locus_id))
+        .filter(|p| !p.pmf.is_empty())
+        .map(|p| p.pop_label.as_str())
+        .collect();
+    let pops = if pops.is_empty() {
+        "none in the packs used".to_owned()
+    } else {
+        pops.into_iter().collect::<Vec<_>>().join(", ")
+    };
+    let digest = call
+        .provenance
+        .as_ref()
+        .and_then(|p| p.packs_sha256.as_deref())
+        .map_or_else(String::new, |h| {
+            format!(
+                " (pack set sha256 <span class=\"mono\">{}…</span>)",
+                esc(&h.chars().take(12).collect::<String>())
+            )
+        });
+    let rows = [
+        ("Assay", format!("{}; assay {}", esc(&tech), esc(assay))),
+        ("Read counts", "<b>Spanning</b>: reads (or read pairs) that enclose the whole repeat with flank on both sides; they size an allele directly. <b>In repeat</b>: reads ending inside the repeat, or pairs with a mate in it; they show an allele is at least that long. <b>Pooled</b>: in-repeat read pairs with no locus of their own, pooled genome-wide by motif and shared among loci; a count only, with no per-read size.".to_owned()),
+        ("Not assessed", "DNA methylation; the interruption type, unless an allele class names it; mosaic fraction; VNTRs (e.g. MUC1) on short reads.".to_owned()),
+        ("Size ranges", format!("From the tralala locus packs{digest}.")),
+        ("Population", format!("{} size distributions from the packs.", esc(&pops))),
+        ("Use", "Research use only; not for clinical decisions without confirmation.".to_owned()),
+    ];
+    let dl = rows.iter().fold(String::new(), |mut o, (dt, dd)| {
+        let _ = writeln!(
+            o,
+            "<dt style=\"font-weight:600\">{dt}</dt><dd style=\"margin:0\">{dd}</dd>"
+        );
+        o
+    });
+    let _ = write!(
+        o,
+        "<section aria-labelledby=\"methods-h\" style=\"display:flex;flex-direction:column;gap:8px;border-top:1px solid #D9DCE1;padding-top:20px\">\n<h2 id=\"methods-h\" style=\"margin:0;font-size:18px;font-weight:600\">Methods and limits</h2>\n<dl style=\"margin:0;display:grid;grid-template-columns:160px minmax(0,1fr);gap:6px 16px\">\n{dl}</dl>\n</section>\n"
+    );
+}

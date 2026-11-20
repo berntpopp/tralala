@@ -546,6 +546,12 @@ pub struct LocusCall {
     /// a minority share (`FILTER=MosaicSwitch`; loci without clinical bands only).
     #[serde(default)]
     pub mosaic_switch: bool,
+    /// Per-read evidence ([`crate::genotype::read_evidence`]); `None` unless enabled.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub read_evidence: Option<Vec<crate::genotype::read_evidence::ReadEvidence>>,
+    /// Pooled pure pairs the call took, with read evidence enabled ([`crate::genotype::read_evidence`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pool_evidence: Option<crate::genotype::read_evidence::PoolEvidence>,
 }
 
 /// Internal per-locus calling context bundling slice references (`<= 5` fn argument hygiene).
@@ -640,6 +646,8 @@ impl LocusJob<'_> {
             mosaic_repcn: Vec::new(),
             mosaic_frac: Vec::new(),
             mosaic_switch: false,
+            read_evidence: None,
+            pool_evidence: None,
         }
     }
 }

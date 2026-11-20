@@ -193,6 +193,18 @@ pub fn decompose_slice_for_branch(
     quals: Option<&[u8]>,
     scratch: &mut DecompScratch,
 ) -> Option<DecompositionResult> {
+    let slice = (repeat_slice_ref_plus, quals);
+    decompose_spans_for_branch((locus, branch_idx), slice, false, scratch).map(|(r, _)| r)
+}
+
+/// [`decompose_slice_for_branch`] (`is_partial` as [`decompose_slice`]) with the pack-space
+/// spans of its decoded units, one per `unit_chain` entry.
+pub(crate) fn decompose_spans_for_branch(
+    (locus, branch_idx): (&LocusSpec, usize),
+    (repeat_slice_ref_plus, quals): (&[u8], Option<&[u8]>),
+    is_partial: bool,
+    scratch: &mut DecompScratch,
+) -> Option<(DecompositionResult, Vec<UnitSpanRecord>)> {
     let mut local_orient = std::mem::take(&mut scratch.orient_buf);
     let mut local_qrev = std::mem::take(&mut scratch.qual_rev_buf);
     let (slice_pack, quals_pack) = prepare_pack_inputs(
@@ -207,7 +219,7 @@ pub fn decompose_slice_for_branch(
         quals: quals_pack,
         min_ln_likelihood: f64::NEG_INFINITY,
     };
-    let out = decompose_branch_with_spans(locus, branch_idx, view, false, scratch).map(|(r, _)| r);
+    let out = decompose_branch_with_spans(locus, branch_idx, view, is_partial, scratch);
     scratch.orient_buf = local_orient;
     scratch.qual_rev_buf = local_qrev;
     out

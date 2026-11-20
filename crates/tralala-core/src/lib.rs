@@ -35,4 +35,5 @@ pub mod rng;
 pub mod seq;
 pub mod simd;
 pub mod vcf;
+mod vcf_json;
 pub(crate) mod vcf_mut;

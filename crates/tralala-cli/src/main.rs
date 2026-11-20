@@ -1,7 +1,10 @@
 //! Command-line entry point for `tralala`.
 #![forbid(unsafe_code)]
 
+mod catalog;
 pub mod cli;
+mod provenance;
+pub mod report;
 pub mod run;
 mod sinks;
 mod timing;
@@ -16,7 +19,15 @@ where
     I: IntoIterator<Item = OsString>,
     W: Write,
 {
-    let cmd = cli::parse_cli(args)?;
+    let given: Vec<OsString> = args.into_iter().collect();
+    let mut cmd = cli::parse_cli(given.iter().cloned())?;
+    if let cli::Command::Call(c) = &mut cmd {
+        let words = given.iter().map(|a| a.to_string_lossy());
+        c.command_line = std::iter::once("tralala".into())
+            .chain(words)
+            .collect::<Vec<_>>()
+            .join(" ");
+    }
     run::execute_command(cmd, out)
 }
 

@@ -2,8 +2,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::automaton::{DecompScratch, DecompositionResult, decompose_slice_with_branches};
+use crate::automaton::{DecompScratch, DecompositionResult};
 use crate::catalog::LocusSpec;
+use crate::catalog::types::CompiledSegment;
 use crate::genotype::calibrate::SampleProfile;
 use crate::genotype::edge_chance::EdgeChance;
 use crate::genotype::fragment_anchor::{
@@ -12,6 +13,7 @@ use crate::genotype::fragment_anchor::{
 use crate::genotype::fragment_span::{outer_pair_ref_span, spanning_repeat_bound};
 use crate::genotype::mate_merge::{merge_overlapping_mates, template_mate_order};
 use crate::genotype::params::ShortModelParams;
+use crate::genotype::read_evidence::ReadEvidence;
 use pair_irr::{PendingPairedIrr, has_flank_hit, settle_pending_irrs, try_pure_paired_irr};
 
 #[path = "fragment_pair_irr.rs"]
@@ -19,12 +21,12 @@ mod pair_irr;
 #[path = "fragment_partial.rs"]
 mod partial;
 use crate::genotype::short::AllocatedIrrEvidence;
-use crate::genotype::short_rates::feasible_fit_norm;
 use crate::genotype::types::{EvidenceCounts, LocusRefContext, RawReadRecord};
 use crate::genotype::unique_anchor::{UniqueFlank, flank_piece};
 use crate::genotype::unit_kmers::UnitKmers;
 use crate::genotype::weak_anchor::{irr_mate_bam_plus, irr_mate_end_llrs};
 use crate::num::{f64_to_u32_clamped, stride_keep, u32_to_f64, usize_to_f64};
+use crate::seq::revcomp_bytes;
 pub(crate) use partial::FlankingPartialFrag;
 pub(super) use partial::try_flanking_partial;
 use partial::{Demoted, push_enclosing, settle_edge_cuts};
@@ -42,8 +44,10 @@ pub(crate) struct EnclosingFrag {
     pub(crate) best_decomp: DecompositionResult,
     /// Per-branch `(repcn, ln_likelihood)` for every branch in `locus.branches`.
     pub(crate) branch_decomps: Vec<Option<(u32, f64)>>,
-    /// The fit each branch's fit is measured against ([`feasible_fit_norm`]).
+    /// The fit each branch's fit is measured against ([`crate::genotype::short_rates::feasible_fit_norm`]).
     pub(crate) fit_norm_ln: f64,
+    /// Its read evidence when enabled ([`crate::genotype::read_evidence`]).
+    pub(crate) ev: Option<ReadEvidence>,
 }
 
 /// Non-enclosing mate pair with 5' flank start `u_L` and 3' flank end `u_R`.
@@ -155,38 +159,20 @@ struct ClassifySink {
     edge_cuts: Vec<partial::EdgeCut>,
 }
 
-fn build_enclosing_frag(
-    hit: &ReadAnchorHit,
-    bounds: (usize, usize),
-    meta: (u8, Option<i64>),
-    env: &ClassifyEnv<'_>,
-    scratch: &mut DecompScratch,
-) -> EnclosingFrag {
-    let (le, rs) = bounds;
-    let (mapq, outer_ref_span) = meta;
-    let rep_seq = hit.seq_plus[le..rs].to_vec();
-    let rep_qual = if rs <= hit.qual_plus.len() {
-        hit.qual_plus[le..rs].to_vec()
+/// Whether a read end's `2 * min_anchor_bp` bases (`+` strand) lie in a literal of the locus:
+/// its short flank piece is then the literal's (`DBQD2_XYLT1`'s `tail` holds the 5' flank's last
+/// 7 bp `CGCTCGG`, so reads starting there made 0-unit enclosing alleles; ws-16).
+fn in_literal(end: &[u8], env: &ClassifyEnv<'_>) -> bool {
+    let k = end.len();
+    let q = if env.locus.orientation_flip {
+        revcomp_bytes(end)
     } else {
-        vec![30; rep_seq.len()]
+        end.to_vec()
     };
-    let (best_decomp, branch_decomps) =
-        decompose_slice_with_branches(env.locus, &rep_seq, Some(&rep_qual), false, scratch);
-    let min_anc = hit
-        .left_anchor_bp
-        .min(hit.right_anchor_bp)
-        .clamp(env.p.enclosing_min_anchor_bp, env.p.enclosing_max_anchor_bp);
-    EnclosingFrag {
-        repeat_seq: rep_seq,
-        repeat_qual: rep_qual,
-        eff_read_len: u32::try_from(hit.seq_plus.len()).unwrap_or(150),
-        min_anchor_bp: u32::try_from(min_anc).unwrap_or(10),
-        mapq,
-        outer_ref_span,
-        fit_norm_ln: feasible_fit_norm(env.locus, &best_decomp, &branch_decomps),
-        best_decomp,
-        branch_decomps,
-    }
+    k > 0
+        && (env.locus.branches.iter().flat_map(|b| &b.segments)).any(
+            |s| matches!(s, CompiledSegment::Fixed { seq, .. } if seq.windows(k).any(|w| w == q)),
+        )
 }
 
 fn left_side_anchor(

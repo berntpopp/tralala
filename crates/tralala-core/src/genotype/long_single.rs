@@ -7,7 +7,8 @@ use crate::automaton::DecompScratch;
 use crate::genotype::calibrate::SampleProfile;
 use crate::genotype::long_phase::{PhaseAssignment, SpanningLongObs};
 use crate::genotype::params::ShortModelParams;
-use crate::genotype::types::{CalledAllele, LocusCall, LocusJob};
+use crate::genotype::read_evidence::{ReadEvidence, censored_allele, finish, nearest_allele};
+use crate::genotype::types::{CalledAllele, LocusCall, LocusJob, UnitSpread};
 use crate::num::{u32_to_f64, usize_to_f64};
 
 /// `STR_FLAGS` value of a call with a single-read allele.
@@ -116,10 +117,72 @@ pub(super) fn flag_censored_size(call: &mut LocusCall) {
     let Some(longest) = call.alleles.iter().max_by_key(|a| a.repcn) else {
         return;
     };
-    // A censored-sized allele has no sequence, even with a few short spanners in its spread.
-    let spanned =
-        |a: &CalledAllele| a.alt_seq.is_some() && a.spread.is_some_and(|sp| sp.support > 0);
     if call.read_counts.censored_long > 0 && !spanned(longest) {
         call.str_flags.push(LOWER_BOUND_SIZE_FLAG.to_owned());
     }
+}
+
+/// A censored-sized allele has no sequence, even with a few short spanners in its spread.
+fn spanned(a: &CalledAllele) -> bool {
+    a.alt_seq.is_some() && a.spread.is_some_and(|sp| sp.support > 0)
+}
+
+/// The reads' evidence when enabled. A spanning read goes to the allele its heterozygous phase
+/// cluster (`resp_h0 >= 0.5`) was called as, found by that cluster's exact read spread; when
+/// there is no such allele (no het phase, or the cluster yielded to a censored expansion) to
+/// the allele whose read spread holds it ([`nearest_allele`]). A censored read goes to the
+/// shortest allele reaching it ([`censored_allele`]).
+pub(super) fn with_evidence(
+    mut call: LocusCall,
+    (spanning, censored, phase): Spanned<'_>,
+    profile: &SampleProfile,
+) -> LocusCall {
+    let p = &profile.short_model;
+    if !p.read_evidence.enabled {
+        return call;
+    }
+    let (alleles, q) = (&call.alleles, &p.read_evidence);
+    let by_phase = phase_alleles(spanning, phase, alleles);
+    let span = spanning.iter().enumerate().filter_map(|(i, o)| {
+        let ph = by_phase.as_ref().and_then(|(c, m)| m[usize::from(!c[i])]);
+        let e = o.ev.clone()?;
+        let allele = ph.or_else(|| nearest_allele(alleles, e.units));
+        Some(ReadEvidence { allele, ..e })
+    });
+    let cens = (censored.iter().filter_map(|c| c.ev.clone())).map(|e| ReadEvidence {
+        allele: censored_allele(alleles, e.units, q),
+        ..e
+    });
+    call.read_evidence = Some(finish(span.chain(cens).collect(), q));
+    call
+}
+
+/// Spanning reads, censored reads and the diploid phase of a long-read call.
+type Spanned<'a> = (
+    &'a [SpanningLongObs],
+    &'a [super::CensoredLongObs],
+    Option<&'a PhaseAssignment>,
+);
+
+/// Per read whether it is in phase cluster 0, and the allele each cluster was called as (the
+/// one whose read spread is that cluster's); `None` without a heterozygous phase.
+fn phase_alleles(
+    spanning: &[SpanningLongObs],
+    phase: Option<&PhaseAssignment>,
+    alleles: &[CalledAllele],
+) -> Option<(Vec<bool>, [Option<u32>; 2])> {
+    let ph = phase.filter(|ph| ph.is_heterozygous && ph.resp_h0.len() == spanning.len())?;
+    let in_c0: Vec<bool> = ph.resp_h0.iter().map(|&r| r >= 0.5).collect();
+    let cluster = |want: bool| {
+        let mut u: Vec<u32> = (spanning.iter().zip(&in_c0))
+            .filter(|&(_, &c)| c == want)
+            .map(|(o, _)| o.decomp.repcn)
+            .collect();
+        u.sort_unstable();
+        let spread = UnitSpread::from_sorted(&u)?;
+        let i = alleles.iter().position(|a| a.spread == Some(spread))?;
+        u32::try_from(i).ok()
+    };
+    let map = [cluster(true), cluster(false)];
+    Some((in_c0, map))
 }

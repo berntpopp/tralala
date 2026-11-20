@@ -208,6 +208,7 @@ mod tests {
 
     fn tail(units: &[u16], from_seg0: bool) -> FlankingPartialFrag {
         FlankingPartialFrag {
+            ev: None,
             min_units: 0,
             overhang_bp: 0,
             mapq: 60,
