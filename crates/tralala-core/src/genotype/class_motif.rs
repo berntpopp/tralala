@@ -183,18 +183,34 @@ fn at_locus(r: &RawReadRecord, (lo, hi): (i64, i64)) -> bool {
     (r.pos0 < 0 && r.next_pos0 < 0) || (placed_here && r.mapq > 0) || inside(r.next_pos0)
 }
 
-/// `(qname, repeat bases)` of the non-duplicate locus-evidence reads of window `win`: a placed
-/// read over its alignment to the repeat `span` only (inserted and clipped repeat bases kept;
-/// flank tracts are no class: RFC1's flank holds an imperfect `AAGAG` run, and a long read's far
-/// bases other loci's), an unplaced one whole.
+/// The bases of `r` over the repeat `span`: a read aligned over the window, over its alignment
+/// to the repeat plus the soft clips beside it (the expansion's bases); any other (an in-repeat
+/// mate placed elsewhere, an unplaced read) whole. Flank tracts are no class: RFC1's flank holds
+/// an imperfect `AAGAG` run, and a long read's far bases other loci's.
+fn repeat_part(r: &RawReadRecord, win: (i64, i64), span: (u64, u64)) -> &[u8] {
+    let here = r.pos0 >= 0 && r.end0 > win.0 && r.pos0 < win.1;
+    let Some((mut b, mut e)) = here
+        .then(|| r.project_ref_span_to_query(span.0, span.1))
+        .flatten()
+    else {
+        return &r.seq;
+    };
+    let len = r.seq.len();
+    let [lead, trail] = [r.lead_soft_clip, r.trail_soft_clip].map(|c| c as usize);
+    if u64::try_from(r.pos0).is_ok_and(|p| p >= span.0) {
+        (b, e) = (0, e.max(lead.min(len)));
+    }
+    if u64::try_from(r.end0).is_ok_and(|x| x <= span.1) {
+        (b, e) = (b.min(len.saturating_sub(trail)), len);
+    }
+    r.seq.get(b..e).unwrap_or(&r.seq)
+}
+
+/// `(qname, repeat bases)` ([`repeat_part`]) of the non-duplicate locus-evidence reads of `win`.
 fn locus_reads(reads: &[RawReadRecord], win: (i64, i64), span: (u64, u64)) -> Vec<NamedSeq<'_>> {
     (reads.iter())
         .filter(|r| !r.is_duplicate() && at_locus(r, win))
-        .map(|r| {
-            let part = r.project_ref_span_to_query(span.0, span.1);
-            let seq = part.and_then(|(b, e)| r.seq.get(b..e)).unwrap_or(&r.seq);
-            (r.qname.as_slice(), seq)
-        })
+        .map(|r| (r.qname.as_slice(), repeat_part(r, win, span)))
         .collect()
 }
 
@@ -267,6 +283,9 @@ pub(crate) struct Evidence<'a> {
     pub(crate) reads: &'a [NamedSeq<'a>],
     pub(crate) depth: MotifDepth,
     pub(crate) default_max: u32,
+    /// The locus reference window: a motif with a run there (at the long-read error
+    /// allowance) is matched exactly only (RFC1's flank `AAGAG` tract).
+    pub(crate) reference: &'a [u8],
 }
 
 impl Evidence<'_> {
@@ -276,6 +295,16 @@ impl Evidence<'_> {
             p.max_errors_long
         } else {
             0
+        }
+    }
+
+    /// Broken units a run of `motif` may hold: none when the reference window holds such a run.
+    fn motif_errs(&self, motif: &[u8], p: &ClassMotifParams) -> usize {
+        let errs = self.errs(p);
+        if errs > 0 && has_run(self.reference, motif, p.min_units, errs) {
+            0
+        } else {
+            errs
         }
     }
 }
@@ -297,6 +326,7 @@ pub(crate) fn apply(job: &LocusJob<'_>, alleles: &mut [CalledAllele]) -> MotifCa
         reads: &reads,
         depth: job.depth,
         default_max,
+        reference: &job.ref_ctx.ref_window,
     };
     assign_motif_classes(alleles, spec, &ev, &job.class_motif)
 }
@@ -323,12 +353,11 @@ fn class_dosage<'a>(
         .flat_map(|c| &c.motifs)
         .map(Vec::as_slice)
         .collect();
+    let errs: Vec<(&[u8], usize)> = motifs.iter().map(|&m| (m, ev.motif_errs(m, p))).collect();
     let hits: BTreeSet<(&[u8], &[u8])> = (ev.reads.iter())
         .flat_map(|&(q, s)| {
-            let found = motifs
-                .iter()
-                .filter(|m| has_run(s, m, p.min_units, ev.errs(p)));
-            found.map(move |&m| (m, q)).collect::<Vec<_>>()
+            let found = errs.iter().filter(|(m, e)| has_run(s, m, p.min_units, *e));
+            found.map(move |&(m, _)| (m, q)).collect::<Vec<_>>()
         })
         .collect();
     let molecules = |m: &[u8]| hits.iter().filter(|h| h.0 == m).count();
@@ -371,7 +400,10 @@ pub(crate) fn assign_motif_classes(
     let (dose, any_hit) = class_dosage(spec, ev, p);
     let seen = || dose.iter().filter(|d| d.seen >= p.min_reads);
     let germline = |d: &&Dose<'_>| usize_to_f64(d.seen) >= p.het_fraction_min * d.het;
-    let shown: Vec<&str> = seen().filter(germline).map(|d| d.id).collect();
+    let shown = explained_dropped(
+        spec,
+        &seen().filter(germline).map(|d| d.id).collect::<Vec<_>>(),
+    );
     let reach = dose
         .iter()
         .map(|d| d.het_worst)
@@ -401,6 +433,21 @@ pub(crate) fn assign_motif_classes(
         return MotifCall::Mosaic(d.id.to_owned());
     }
     place_shown(alleles, &shown, ev.default_max)
+}
+
+/// `shown` without the classes another shown class explains: its motifs a strict subset of
+/// the other's (RFC1 `AAAGG_exp` and `AAGGG_exp` under a shown `maori_complex`).
+fn explained_dropped<'a>(spec: &ClinicalSpec, shown: &[&'a str]) -> Vec<&'a str> {
+    let motifs = |id: &str| spec.classes.iter().find(|c| c.id == id).map(|c| &c.motifs);
+    let within = |a: &str, b: &str| {
+        let (Some(x), Some(y)) = (motifs(a), motifs(b)) else {
+            return false;
+        };
+        x.len() < y.len() && x.iter().all(|m| y.contains(m))
+    };
+    (shown.iter().copied())
+        .filter(|&a| !shown.iter().any(|&b| within(a, b)))
+        .collect()
 }
 
 /// Gives each shown class no allele holds to the longest free sequence-less allele; flags an
