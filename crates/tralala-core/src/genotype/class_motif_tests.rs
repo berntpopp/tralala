@@ -66,6 +66,7 @@ fn run(
         reads: r,
         depth: d,
         default_max: 21,
+        reference: b"",
     };
     assign_motif_classes(al, spec, &ev, &ClassMotifParams::DEFAULT)
 }
@@ -501,4 +502,99 @@ fn multi_motif_class_needs_every_motif() {
     ];
     assert_eq!(run(&mut al, &spec, &reads, NONE), MotifCall::Clear);
     assert_eq!(al[1].branch_id, "pathogenic");
+}
+
+/// Round 4 regression (6 FN): an in-repeat mate placed elsewhere (mate in the window) is read
+/// whole, and a read aligned past the repeat keeps its clipped repeat bases.
+#[test]
+fn mates_elsewhere_and_clipped_repeat_bases_are_kept() {
+    let m = motif_read();
+    let elsewhere = RawReadRecord {
+        qname: b"irr".to_vec(),
+        seq: m.clone(),
+        pos0: 900_000,
+        end0: 900_080,
+        mapq: 0,
+        cigar_ops: vec![80 << 4],
+        next_pos0: 1_200,
+        ..RawReadRecord::default()
+    };
+    let clipped = RawReadRecord {
+        qname: b"clip".to_vec(),
+        seq: [m.clone(), b"C".repeat(50)].concat(),
+        pos0: 2_000,
+        end0: 2_050,
+        mapq: 60,
+        lead_soft_clip: u32::try_from(m.len()).unwrap_or(0),
+        cigar_ops: vec![(u32::try_from(m.len()).unwrap_or(0) << 4) | 4, 50 << 4],
+        next_pos0: -1,
+        ..RawReadRecord::default()
+    };
+    let reads = [elsewhere, clipped];
+    let kept = locus_reads(&reads, (1_000, 3_000), (1_500, 2_000));
+    assert_eq!(kept.len(), 2);
+    assert!(
+        kept.iter().all(|r| has_run(r.1, b"AAATG", 5, 0)),
+        "{kept:?}"
+    );
+}
+
+/// Round 4 (RFC1 ONT): a motif whose 1-error run the reference flank holds (RFC1's imperfect
+/// `AAGAG` tract) is matched exactly only: flank bases clipped into a read are no class.
+#[test]
+fn flank_like_motifs_are_matched_exactly() {
+    let flank = b"GAAGAGAAGAGAAGAGCTAGAGAAGAAG";
+    let mut spec = fame();
+    spec.classes[0].motifs = vec![b"AAGAG".to_vec()];
+    let read = [b"AAGGG".repeat(30), flank.to_vec()].concat();
+    let names: Vec<Vec<u8>> = (0..12_u8).map(|i| vec![b'q', i]).collect();
+    let reads: Vec<(&[u8], &[u8])> = names
+        .iter()
+        .map(|q| (q.as_slice(), read.as_slice()))
+        .collect();
+    let long = MotifDepth {
+        read_len: 5_000.0,
+        insert_mean: f64::INFINITY,
+        ..DEEP
+    };
+    let reference = [b"C".repeat(100), flank.to_vec(), b"C".repeat(100)].concat();
+    let ev = Evidence {
+        reads: &reads,
+        depth: long,
+        default_max: 21,
+        reference: &reference,
+    };
+    let mut al = [
+        allele(11, "default", Some(b"AAAAG".repeat(11)), true),
+        allele(800, "default", Some(b"AAGGG".repeat(800)), true),
+    ];
+    assert_eq!(
+        assign_motif_classes(&mut al, &spec, &ev, &ClassMotifParams::DEFAULT),
+        MotifCall::Clear
+    );
+    assert!(al.iter().all(|a| a.branch_id == "default"));
+}
+
+/// Round 4 (RFC1 maori): a shown class whose motifs another shown class holds too is explained
+/// by it: the complex takes the allele, the single-motif classes are not unplaced.
+#[test]
+fn a_shown_superset_class_explains_its_parts() {
+    let mut spec = fame();
+    spec.classes[0].motifs = vec![b"AAGGG".to_vec()];
+    let mut part = spec.classes[0].clone();
+    part.id = "part".to_owned();
+    part.motifs = vec![b"AAAGG".to_vec()];
+    let mut complex = spec.classes[0].clone();
+    complex.id = "complex".to_owned();
+    complex.motifs = vec![b"AAAGG".to_vec(), b"AAGGG".to_vec()];
+    spec.classes.push(part);
+    spec.classes.push(complex);
+    let r = [b"AAAGG".repeat(15), b"AAGGG".repeat(15)].concat();
+    let reads: [(&[u8], &[u8]); 2] = [(b"1", &r), (b"2", &r)];
+    let mut al = [
+        allele(10, "default", Some(b"AAAAG".repeat(10)), true),
+        allele(500, "default", None, false),
+    ];
+    assert_eq!(run(&mut al, &spec, &reads, NONE), MotifCall::Clear);
+    assert_eq!(al[1].branch_id, "complex");
 }
