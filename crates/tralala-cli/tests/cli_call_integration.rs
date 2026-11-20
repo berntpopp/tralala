@@ -39,7 +39,7 @@ fn cli_call_threads_determinism_and_qname_blindness_and_subcommands() -> TestRes
         run_cli_call_to_files(bin, (&bam_rnd, &fa_path, &cat_path), "2", &dir.join("rnd"))?;
 
     assert_eq!(std::fs::read(&vcf_t1)?, std::fs::read(&vcf_t4)?);
-    assert_eq!(std::fs::read(&json_t1)?, std::fs::read(&json_t4)?);
+    assert_eq!(read_json_body(&json_t1)?, read_json_body(&json_t4)?);
     assert_eq!(std::fs::read(&tsv_t1)?, std::fs::read(&tsv_t4)?);
     assert_dash_reports_go_to_stdout(bin, (&bam_tll, &fa_path, &cat_path), &dir, &json_t1)?;
 
@@ -107,7 +107,10 @@ fn assert_dash_reports_go_to_stdout(
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
-    assert_eq!(out.stdout, std::fs::read(want_json)?);
+    assert_eq!(
+        json_body(&out.stdout)?,
+        json_body(&std::fs::read(want_json)?)?
+    );
     let out = call(&["-o", "dash.vcf", "--tsv", "-"])?;
     assert!(out.status.success());
     assert!(String::from_utf8_lossy(&out.stdout).starts_with("sample\tlocus\t"));

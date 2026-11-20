@@ -87,6 +87,7 @@ fn obs_plus(plus: &[u8], right: bool, motif: &str) -> Result<CensoredLongObs, St
         right_start,
         left_anchor_bp: 100,
         right_anchor_bp: 100,
+        reverse: false,
     };
     let p = ShortModelParams::default().for_read_tech(true);
     let read = RawReadRecord::default();

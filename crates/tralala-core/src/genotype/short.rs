@@ -680,6 +680,7 @@ pub(crate) fn genotype_short_locus_windowed(
     short_lower_bound::mark_lower_bound(&mut call, open_bp, (&branches, &frags, &cn_prof));
     super::satellite::flag_call(&mut call, &frags, &cn_prof);
     super::pool_only::flag_call(&mut call, &cn_alloc, &cn_prof);
+    super::read_evidence::short(&mut call, (&frags, &cn_alloc, job), profile);
     let window = call.gq;
     final_gq(&mut call, (&post, &fine_tbl), &frags, &cn_prof);
     (call, window)

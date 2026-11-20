@@ -79,6 +79,12 @@ pub struct CallArgs {
     pub irr_sinks: Option<PathBuf>,
     /// Disables reference sink fetching, bundled default included (`--no-irr-sinks`).
     pub no_irr_sinks: bool,
+    /// Adds per-read evidence to the `JSON` report (`--read-evidence`).
+    pub read_evidence: bool,
+    /// Adds the full-file `SHA-256` of the reads to the `JSON` provenance (`--hash-inputs`).
+    pub hash_inputs: bool,
+    /// The invocation as given (`tralala call ...`), for the `JSON` provenance.
+    pub command_line: String,
 }
 
 /// Parsed arguments for `tralala profile` (alias `calibrate`).
@@ -155,6 +161,8 @@ pub enum Command {
     ValidateCatalog(ValidateCatalogArgs),
     /// List reference sink tracts of the catalogue motifs.
     Sinks(SinksArgs),
+    /// Render an offline `HTML` review page from `call --json`.
+    Report(crate::report::ReportArgs),
 }
 
 const TOP_HELP: &str = "\
@@ -166,6 +174,7 @@ SUBCOMMANDS:
     profile            Profile library insert distribution and catalog-free IRR counts (alias: calibrate)
     validate-catalog   Validate locus packs or TRGT / ExpansionHunter / BED catalogs (alias: catalog)
     sinks              List reference tracts of catalogue motifs where in-repeat pairs misalign (for call --irr-sinks)
+    report             Render an offline HTML review page from call --json output and the locus packs
     version            Print version information
 
 OPTIONS:
@@ -200,6 +209,8 @@ OPTIONS:
                                   [default: bundled sinks of the build detected from chr1's length (hg38, hg19, T2T);
                                   used for indexed BAM/CRAM only; `long` (5th column) tracts by long reads only]
         --no-irr-sinks            Fetch no reference sink tracts, bundled default included
+        --read-evidence           Add per-read evidence (kind, allele, units, flanks, motif segments) to --json
+        --hash-inputs             Add the full-file SHA-256 of the reads to the --json provenance (reads them all)
     -h, --help                    Print help";
 
 const PROFILE_HELP: &str = "\
@@ -233,6 +244,7 @@ where
                 "call" => parse_call_subcommand(&mut parser),
                 "profile" | "calibrate" => parse_profile_subcommand(&mut parser),
                 "sinks" => parse_sinks_subcommand(&mut parser),
+                "report" => crate::report::parse_report_subcommand(&mut parser),
                 "validate-catalog" | "catalog" => parse_validate_subcommand(&mut parser),
                 _ => Err(format!("unrecognized argument or subcommand: {cmd}")),
             }
@@ -264,6 +276,8 @@ struct RawCallBuilder {
     model_params: Option<PathBuf>,
     irr_sinks: Option<PathBuf>,
     no_irr_sinks: bool,
+    read_evidence: bool,
+    hash_inputs: bool,
 }
 
 fn parse_call_subcommand(parser: &mut lexopt::Parser) -> Result<Command, String> {
@@ -302,10 +316,28 @@ fn parse_call_subcommand(parser: &mut lexopt::Parser) -> Result<Command, String>
             }
             Long("irr-sinks") => set_once(&mut b.irr_sinks, next_path(parser)?, "--irr-sinks")?,
             Long("no-irr-sinks") => b.no_irr_sinks = true,
+            Long("read-evidence") => b.read_evidence = true,
+            Long("hash-inputs") => b.hash_inputs = true,
             other => return Err(format!("unexpected option in 'call': {other:?}")),
         }
     }
     finalize_call_args(b).map(|c| Command::Call(Box::new(c)))
+}
+
+/// At most one of the `VCF`, `--json` and `--tsv` outputs may go to stdout.
+fn check_one_stdout_stream(b: &RawCallBuilder) -> Result<(), String> {
+    let is_dash = |p: &Option<PathBuf>| p.as_ref().is_some_and(|p| p.as_os_str() == "-");
+    let stdout_streams = usize::from(b.vcf_out.is_none())
+        + usize::from(is_dash(&b.json_out))
+        + usize::from(is_dash(&b.tsv_out));
+    if stdout_streams > 1 {
+        Err(
+            "only one of the VCF, --json and --tsv outputs can go to stdout ('-'); give -o <FILE> for the VCF"
+                .to_owned(),
+        )
+    } else {
+        Ok(())
+    }
 }
 
 fn finalize_call_args(b: RawCallBuilder) -> Result<CallArgs, String> {
@@ -321,22 +353,18 @@ fn finalize_call_args(b: RawCallBuilder) -> Result<CallArgs, String> {
     if b.fastq2.is_some() && b.fastq.is_none() {
         return Err("--fastq2 requires --fastq".to_owned());
     }
+    if b.read_evidence && b.json_out.is_none() {
+        return Err(
+            "--read-evidence needs --json <FILE>: the evidence is written there".to_owned(),
+        );
+    }
+    check_one_stdout_stream(&b)?;
     let reference = b
         .reference
         .ok_or_else(|| "missing required --reference <FASTA>".to_owned())?;
     if b.packs.is_none() && b.catalog.is_none() {
         return Err(
             "missing locus definitions: provide --packs <PATH> or --catalog <FILE>".to_owned(),
-        );
-    }
-    let is_dash = |p: &Option<PathBuf>| p.as_ref().is_some_and(|p| p.as_os_str() == "-");
-    let stdout_streams = usize::from(b.vcf_out.is_none())
-        + usize::from(is_dash(&b.json_out))
-        + usize::from(is_dash(&b.tsv_out));
-    if stdout_streams > 1 {
-        return Err(
-            "only one of the VCF, --json and --tsv outputs can go to stdout ('-'); give -o <FILE> for the VCF"
-                .to_owned(),
         );
     }
     Ok(CallArgs {
@@ -361,6 +389,9 @@ fn finalize_call_args(b: RawCallBuilder) -> Result<CallArgs, String> {
         model_params: b.model_params,
         irr_sinks: b.irr_sinks,
         no_irr_sinks: b.no_irr_sinks,
+        read_evidence: b.read_evidence,
+        hash_inputs: b.hash_inputs,
+        command_line: String::new(),
     })
 }
 
@@ -554,7 +585,7 @@ fn parse_validate_subcommand(parser: &mut lexopt::Parser) -> Result<Command, Str
 
 /// Stores `value` in `slot`, rejecting a repeated input/locus flag instead of silently
 /// keeping the last value.
-fn set_once<T>(slot: &mut Option<T>, value: T, flag: &str) -> Result<(), String> {
+pub(crate) fn set_once<T>(slot: &mut Option<T>, value: T, flag: &str) -> Result<(), String> {
     if slot.is_some() {
         return Err(format!("{flag} given more than once"));
     }
@@ -562,11 +593,11 @@ fn set_once<T>(slot: &mut Option<T>, value: T, flag: &str) -> Result<(), String>
     Ok(())
 }
 
-fn next_path(parser: &mut lexopt::Parser) -> Result<PathBuf, String> {
+pub(crate) fn next_path(parser: &mut lexopt::Parser) -> Result<PathBuf, String> {
     parser.value().map(PathBuf::from).map_err(|e| e.to_string())
 }
 
-fn next_str(parser: &mut lexopt::Parser) -> Result<String, String> {
+pub(crate) fn next_str(parser: &mut lexopt::Parser) -> Result<String, String> {
     let os = parser.value().map_err(|e| e.to_string())?;
     os.into_string()
         .map_err(|raw| format!("invalid UTF-8 argument: {}", raw.to_string_lossy()))

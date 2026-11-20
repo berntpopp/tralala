@@ -596,7 +596,9 @@ version = "0.3.0"
 dependencies = [
  "lexopt",
  "rayon",
+ "serde",
  "serde_json",
+ "sha2",
  "tralala-core",
  "tralala-io",
 ]

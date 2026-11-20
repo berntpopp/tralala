@@ -1,0 +1,173 @@
+//! Validation rule groups of [`ShortModelParams`] (split from `params.rs` for its line budget).
+
+use super::ShortModelParams;
+
+impl ShortModelParams {
+    /// Mosaic knobs: a positive share step below one, non-negative gains, a read gate.
+    pub(super) fn mosaic_rules(&self) -> [(&'static str, bool); 7] {
+        [
+            ("mosaic_min_gap_units >= 1", self.mosaic_min_gap_units >= 1),
+            (
+                "0 < mosaic_frac_step <= mosaic_max_frac < 1",
+                self.mosaic_frac_step > 0.0
+                    && self.mosaic_frac_step <= self.mosaic_max_frac
+                    && self.mosaic_max_frac < 1.0,
+            ),
+            ("mosaic_min_llr >= 0", self.mosaic_min_llr >= 0.0),
+            (
+                "mosaic_switch_min_llr >= 0",
+                self.mosaic_switch_min_llr >= 0.0,
+            ),
+            (
+                "mosaic_switch_min_read_llr >= 0",
+                self.mosaic_switch_min_read_llr >= 0.0,
+            ),
+            (
+                "mosaic_read_min_ratio >= 1",
+                self.mosaic_read_min_ratio >= 1.0,
+            ),
+            ("mosaic_min_reads > 0", self.mosaic_min_reads > 0),
+        ]
+    }
+
+    /// Mean-Phred low-quality gates within the Phred range reads report.
+    pub(super) fn quality_gate_rules(&self) -> [(&'static str, bool); 2] {
+        [
+            (
+                "low_qual_mean_q in [0, 60]",
+                (0.0..=60.0).contains(&self.low_qual_mean_q),
+            ),
+            (
+                "long_low_qual_mean_q in [0, 60]",
+                (0.0..=60.0).contains(&self.long_low_qual_mean_q),
+            ),
+        ]
+    }
+
+    /// Long-read knobs that are probabilities or shares, by name.
+    pub(super) fn long_read_probabilities(&self) -> [(&'static str, f64); 7] {
+        [
+            ("long_stutter_per_unit", self.long_stutter_per_unit),
+            (
+                "long_stutter_expansion_share",
+                self.long_stutter_expansion_share,
+            ),
+            (
+                "long_amplicon_dup_max_fraction",
+                self.long_amplicon_dup_max_fraction,
+            ),
+            ("long_min_allele_fraction", self.long_min_allele_fraction),
+            (
+                "long_min_allele_fraction_amplicon",
+                self.long_min_allele_fraction_amplicon,
+            ),
+            (
+                "long_small_allele_max_fraction",
+                self.long_small_allele_max_fraction,
+            ),
+            (
+                "long_somatic_mad_cap_max_outlier_share",
+                self.long_somatic_mad_cap_max_outlier_share,
+            ),
+        ]
+    }
+
+    /// Long-read ordering rules, each with its rule text.
+    pub(super) fn long_read_ordering_rules(&self) -> [(&'static str, bool); 3] {
+        [
+            ("long_het_min_unit_sd > 0", self.long_het_min_unit_sd > 0.0),
+            (
+                "long_somatic_mad_cap >= 1",
+                self.long_somatic_mad_cap >= 1.0,
+            ),
+            (
+                "1 <= long_min_allele_reads <= long_min_allele_reads_cap",
+                (1..=self.long_min_allele_reads_cap).contains(&self.long_min_allele_reads),
+            ),
+        ]
+    }
+
+    /// WS-2K chance-edge knobs the cut cannot use.
+    pub(super) fn edge_chance_rules(&self) -> [(&'static str, bool); 8] {
+        [
+            ("edge_chance_min_llr >= 0", self.edge_chance_min_llr >= 0.0),
+            (
+                "short_anchor_min_llr >= 0",
+                self.short_anchor_min_llr >= 0.0,
+            ),
+            ("far_flank_indel_llr >= 0", self.far_flank_indel_llr >= 0.0),
+            (
+                "spanning_far_trim_min_llr >= 0",
+                self.spanning_far_trim_min_llr >= 0.0,
+            ),
+            ("joint_bp_decay > 0", self.joint_bp_decay > 0.0),
+            ("edge_insert_key_bp > 0", self.edge_insert_key_bp > 0),
+            (
+                "edge_insert_min_reads >= 2",
+                self.edge_insert_min_reads >= 2,
+            ),
+            (
+                "edge_chance_phase_switch_llr >= 0",
+                self.edge_chance_phase_switch_llr >= 0.0,
+            ),
+        ]
+    }
+
+    pub(super) fn ordering_rules(&self) -> [(&'static str, bool); 20] {
+        [
+            (
+                "stutter_min_slip <= stutter_max_slip",
+                self.stutter_min_slip <= self.stutter_max_slip,
+            ),
+            (
+                "enclosing_min_anchor_bp <= enclosing_max_anchor_bp",
+                self.enclosing_min_anchor_bp <= self.enclosing_max_anchor_bp,
+            ),
+            (
+                "grid_min_dense_units <= grid_max_dense_units",
+                self.grid_min_dense_units <= self.grid_max_dense_units,
+            ),
+            (
+                "grid_tail_step_breaks ascending",
+                self.grid_tail_step_breaks[0] <= self.grid_tail_step_breaks[1],
+            ),
+            ("gamma_poisson_phi > 0", self.gamma_poisson_phi > 0.0),
+            ("triploid_top_k > 0", self.triploid_top_k > 0),
+            ("segment_state_cap > 0", self.segment_state_cap > 0),
+            ("segment_max_values > 0", self.segment_max_values > 0),
+            ("segment_min_run > 0", self.segment_min_run > 0),
+            ("seed_anchor_bp > 0", self.seed_anchor_bp > 0),
+            (
+                "purity_phase_window_bp > 0",
+                self.purity_phase_window_bp > 0,
+            ),
+            (
+                "default_max_insert_bp <= 5000 (insert histogram size)",
+                self.default_max_insert_bp <= crate::genotype::calibrate::HARD_MAX_INSERT,
+            ),
+            ("min_anchor_bp > 0", self.min_anchor_bp > 0),
+            ("shared_pool_max_iters > 0", self.shared_pool_max_iters > 0),
+            (
+                "single_read_allele_min_ratio >= 1 and single_read_allele_min_bp >= 30",
+                self.single_read_allele_min_ratio >= 1.0 && self.single_read_allele_min_bp >= 30,
+            ),
+            (
+                "flank_reprobe_offsets_bp > 0 and strictly ascending",
+                self.flank_reprobe_offsets_bp[0] > 0
+                    && self.flank_reprobe_offsets_bp.is_sorted_by(|a, b| a < b),
+            ),
+            (
+                "0 < weak_anchor_base_err <= weak_anchor_max_base_err <= 0.75",
+                self.weak_anchor_base_err > 0.0
+                    && self.weak_anchor_base_err <= self.weak_anchor_max_base_err
+                    && self.weak_anchor_max_base_err <= 0.75,
+            ),
+            ("max_short_templates > 0", self.max_short_templates > 0),
+            ("sink_fetch_window_bp > 0", self.sink_fetch_window_bp > 0),
+            (
+                "grid_tail_steps > 0",
+                self.grid_tail_steps.iter().all(|&s| s > 0),
+            ),
+        ]
+    }
+}

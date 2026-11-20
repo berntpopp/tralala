@@ -10,6 +10,25 @@ use crate::seq::revcomp_bytes;
 
 const K: usize = 64;
 
+/// A hit on `read` at quality `q` with junctions `(le, rs)` and anchors `(left, right)` bp.
+fn hit_at(
+    read: &[u8],
+    q: u8,
+    (left_end, right_start): (Option<usize>, Option<usize>),
+    (left_anchor_bp, right_anchor_bp): (usize, usize),
+) -> ReadAnchorHit {
+    let (seq_plus, qual_plus) = (read.to_vec(), vec![q; read.len()]);
+    ReadAnchorHit {
+        seq_plus,
+        qual_plus,
+        left_end,
+        right_start,
+        left_anchor_bp,
+        right_anchor_bp,
+        reverse: false,
+    }
+}
+
 /// Every cell scored: the exact semi-global DP.
 const UNBANDED: Band = Band {
     shift: 0,
@@ -83,14 +102,7 @@ impl Locus {
 
     /// The shadow path: anchors at the true junctions (`None` drops one), banded, read-wide windows.
     fn shadow_best(&self, read: &[u8], anchors: (Option<usize>, Option<usize>)) -> Option<usize> {
-        let hit = ReadAnchorHit {
-            seq_plus: read.to_vec(),
-            qual_plus: vec![30; read.len()],
-            left_end: anchors.0,
-            right_start: anchors.1,
-            left_anchor_bp: 20,
-            right_anchor_bp: 20,
-        };
+        let hit = hit_at(read, 30, anchors, (20, 20));
         let sp = shadow_profile(
             &hit,
             (&self.left, &self.right),
@@ -367,26 +379,17 @@ fn t12_on_moves_a_misplaced_short_junction_to_the_truth() -> Result<(), Box<dyn 
         let (le, rs) = (30, 30 + u * k);
         for shift in [-1_isize, 0, 1] {
             let le_hard = usize::try_from(isize::try_from(le)? - shift * isize::try_from(u)?)?;
-            let mut hit = ReadAnchorHit {
-                seq_plus: read.clone(),
-                qual_plus: vec![30; read.len()],
-                left_end: Some(le_hard),
-                right_start: Some(rs),
-                left_anchor_bp: le_hard.min(12),
-                right_anchor_bp: 64,
-            };
+            let mut hit = hit_at(&read, 30, (Some(le_hard), Some(rs)), (le_hard.min(12), 64));
             super::realign_hit(&mut hit, (&locus, &p), &ref_ctx, 64, &Default::default());
             assert_eq!(hit.left_end, Some(le), "{label} shift {shift}");
             // Mirror: long left anchor, short right anchor one unit off.
             let rs_hard = usize::try_from(isize::try_from(rs)? + shift * isize::try_from(u)?)?;
-            let mut hit = ReadAnchorHit {
-                seq_plus: read.clone(),
-                qual_plus: vec![30; read.len()],
-                left_end: Some(le),
-                right_start: Some(rs_hard),
-                left_anchor_bp: 64,
-                right_anchor_bp: (read.len() - rs_hard).min(12),
-            };
+            let mut hit = hit_at(
+                &read,
+                30,
+                (Some(le), Some(rs_hard)),
+                (64, (read.len() - rs_hard).min(12)),
+            );
             super::realign_hit(&mut hit, (&locus, &p), &ref_ctx, 64, &Default::default());
             assert_eq!(hit.right_start, Some(rs), "{label} right shift {shift}");
         }
@@ -429,14 +432,7 @@ fn t13_on_keeps_atxn3_impure_tail_count() -> Result<(), Box<dyn std::error::Erro
     for lb in (6..=42).step_by(3) {
         let read = read_at(&hap, left.len(), lb);
         let (le, rs) = (lb, lb + 102);
-        let mut hit = ReadAnchorHit {
-            seq_plus: read.clone(),
-            qual_plus: vec![37; read.len()],
-            left_end: Some(le),
-            right_start: Some(rs),
-            left_anchor_bp: lb,
-            right_anchor_bp: read.len() - rs,
-        };
+        let mut hit = hit_at(&read, 37, (Some(le), Some(rs)), (lb, read.len() - rs));
         super::realign_hit(&mut hit, (&locus, &p), &ref_ctx, 64, &Default::default());
         if (hit.left_end, hit.right_start) != (Some(le), Some(rs)) {
             moved.push((lb, hit.left_end, hit.right_start));
@@ -497,14 +493,7 @@ fn on_realigned(
         },
         ..crate::genotype::ShortModelParams::default()
     };
-    let mut hit = ReadAnchorHit {
-        seq_plus: read.to_vec(),
-        qual_plus: vec![37; read.len()],
-        left_end: Some(hard.0),
-        right_start: Some(hard.1),
-        left_anchor_bp: hard.2,
-        right_anchor_bp: hard.3,
-    };
+    let mut hit = hit_at(read, 37, (Some(hard.0), Some(hard.1)), (hard.2, hard.3));
     super::realign_hit(&mut hit, (&locus, &p), &ref_ctx, 64, &Default::default());
     Ok((hit.left_end, hit.right_start))
 }

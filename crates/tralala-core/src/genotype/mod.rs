@@ -34,6 +34,7 @@ pub mod pool_shared;
 mod pool_split;
 mod posterior;
 mod read_bag;
+pub mod read_evidence;
 pub mod read_guard;
 mod repeat_piece;
 pub mod satellite;
@@ -611,6 +612,7 @@ mod tests {
             .collect();
         let frags = ClassifiedFragments {
             flanking_partials: vec![FlankingPartialFrag {
+                ev: None,
                 min_units: 20,
                 overhang_bp: 100,
                 mapq: 60,

@@ -86,6 +86,7 @@ pub(crate) struct ReadAnchorHit {
     pub(crate) right_start: Option<usize>,
     pub(crate) left_anchor_bp: usize,
     pub(crate) right_anchor_bp: usize,
+    pub(crate) reverse: bool,
 }
 
 fn is_non_periodic_flank(slice: &[u8]) -> bool {
@@ -632,6 +633,7 @@ fn anchor_hit_from_state(seq_plus: Vec<u8>, qual_plus: Vec<u8>, s: AnchorState) 
         right_start: s.1,
         left_anchor_bp: s.2,
         right_anchor_bp: s.3,
+        reverse: false,
     }
 }
 
@@ -654,6 +656,7 @@ pub(crate) fn locate_read_anchors_memo(
     ctx: AnchorCtx<'_>,
 ) -> ReadAnchorHit {
     let mut hit = locate_oriented(read, ref_ctx, ctx);
+    hit.reverse = read.is_reverse() != (hit.seq_plus != read.seq);
     match ctx.1.flank_realign.mode {
         FlankRealignMode::Off => {}
         FlankRealignMode::Shadow => shadow_read(&hit, (ctx.0, ctx.1), ref_ctx, FLANK_PROBE_BP),

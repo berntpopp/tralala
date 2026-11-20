@@ -28,6 +28,8 @@ pub(crate) struct SpanningLongObs {
     pub(crate) hp: Option<u8>,
     pub(crate) cpg_meth: Option<f32>,
     pub(crate) snv_calls: Vec<Option<u8>>,
+    /// Its read evidence when enabled ([`crate::genotype::read_evidence`]).
+    pub(crate) ev: Option<crate::genotype::read_evidence::ReadEvidence>,
 }
 
 /// Output of `K=1` vs `K=2` diploid `EM` phasing on spanning long reads.

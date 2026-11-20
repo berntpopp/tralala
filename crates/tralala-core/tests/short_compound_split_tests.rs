@@ -6,6 +6,7 @@
 //! partial-read and spanning-pair evidence: sim R71 `HTT 28/50 -> 28/68`.
 
 use tralala_core::catalog::{LocusSpec, parse_trgt_catalog};
+use tralala_core::genotype::read_evidence::EvidenceKind;
 use tralala_core::genotype::{
     GenotypeConfig, LocusCall, LocusRefContext, RawReadRecord, genotype_locus,
 };
@@ -226,6 +227,27 @@ fn spacer_lost_htt_ignores_one_tract_ends() -> TestResult {
     for long in [(40, 10), (36, 10)] {
         let on = calls((17, 7), long, &GenotypeConfig::default())?;
         assert_eq!(gq(&on), gq(&calls((17, 7), long, &off)?), "{long:?}");
+    }
+    Ok(())
+}
+
+/// ws-22a: compound calls keep the per-read evidence, whether resized per segment (the 12 bp
+/// literal) or genotyped per tract (`split_literal_bp` lowered to 12): spanning reads, CCG too.
+#[test]
+fn compound_calls_keep_read_evidence() -> TestResult {
+    let mut resized = GenotypeConfig::default();
+    resized.short_model.read_evidence.enabled = true;
+    let mut native = resized;
+    native.short_model.split_literal_bp = 12;
+    for cfg in [resized, native] {
+        for c in calls((18, 7), (40, 10), &cfg)? {
+            let ev = c.read_evidence.as_deref().ok_or("no read_evidence")?;
+            assert!(
+                ev.iter().any(|e| e.kind == EvidenceKind::Spanning),
+                "{ev:?}"
+            );
+            assert!(ev.iter().any(|e| e.segs.iter().any(|s| s.0 == 1)), "{ev:?}");
+        }
     }
     Ok(())
 }

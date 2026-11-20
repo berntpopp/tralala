@@ -493,6 +493,7 @@ fn unit_obs(units: &[u32]) -> Vec<SpanningLongObs> {
         detected_variants: Vec::new(),
     };
     let obs = |(read_idx, &u): (usize, &u32)| SpanningLongObs {
+        ev: None,
         read_idx,
         repeat_seq: Vec::new(),
         repeat_qual: Vec::new(),

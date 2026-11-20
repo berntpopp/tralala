@@ -68,6 +68,7 @@ fn synth_alignment(
 
 fn empty_obs(read_idx: usize) -> SpanningLongObs {
     SpanningLongObs {
+        ev: None,
         read_idx,
         repeat_seq: Vec::new(),
         repeat_qual: Vec::new(),

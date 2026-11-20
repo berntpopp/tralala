@@ -102,6 +102,7 @@ fn mixed_unit_partial_bound_is_in_bp() {
     };
     // Flat far-flank ratios would let every allele fit: the mixed-unit guard keeps the bp bound.
     let part = FlankingPartialFrag {
+        ev: None,
         min_units: 43,
         overhang_bp: 139,
         mapq: 60,
@@ -149,6 +150,7 @@ fn partial_through_a_literal_mismatches_another_branch() {
     };
     let prof = SampleProfile::calibrate(&[], &locus, &ref_ctx, 2, &GenotypeConfig::default());
     let tail = |segments: Vec<u32>, crosses_literal: bool| FlankingPartialFrag {
+        ev: None,
         min_units: segments.iter().sum(),
         overhang_bp: 3 * segments.iter().sum::<u32>(),
         mapq: 60,
@@ -302,6 +304,7 @@ fn a_far_flank_tail_at_the_map_keeps_it_else_the_median_applies() {
         allele_cis: vec![(24, 24), (43, 43)],
     };
     let tail = |overhang_bp: u32, far_llrs: Vec<f64>| FlankingPartialFrag {
+        ev: None,
         min_units: 43,
         overhang_bp,
         mapq: 60,
@@ -609,6 +612,7 @@ fn spanning_one_segment_tail_is_weighed_on_a_two_segment_branch() {
     let mut far = vec![-5.0; 20];
     (far[0], far[4]) = (0.0, 11.0);
     let tail = |segments: Vec<u32>| FlankingPartialFrag {
+        ev: None,
         min_units: 45,
         overhang_bp: 136,
         mapq: 60,
@@ -637,6 +641,7 @@ fn spanning_one_segment_tail_is_weighed_on_a_two_segment_branch() {
 /// A one-segment flanking tail on [`cgg_branch`] with far-flank ratios `far`.
 fn partial_tail(overhang_bp: u32, far: Vec<f64>) -> crate::genotype::fragment::FlankingPartialFrag {
     crate::genotype::fragment::FlankingPartialFrag {
+        ev: None,
         min_units: 42,
         overhang_bp,
         mapq: 60,
