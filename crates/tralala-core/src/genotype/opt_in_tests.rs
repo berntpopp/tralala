@@ -64,17 +64,35 @@ fn class_reads_keep_the_class() -> TestResult {
     Ok(())
 }
 
-/// In-repeat pairs of a class motif show it too (an expansion longer than the insert); another
-/// motif's do not.
+/// In-repeat pairs show an opt-in class only in a motif no weighted class has (ws-20): `CCG`
+/// pairs fit the default's `CCG` body as well as `pure_ccg`, so they kept it on every
+/// `TBC1D7` expansion (sim tune 30/500: `CLASS_UNRESOLVED`, short allele 34). An
+/// `AAGGG` class beside the default does take its own motif's pairs; another motif's do not.
 #[test]
-fn class_motif_irrs_keep_the_class() -> TestResult {
+fn only_own_motif_irrs_keep_the_class() -> TestResult {
     let frags = ClassifiedFragments::default();
-    assert_eq!(
-        active(&frags, &[(b"CCG", 2)], 2)?,
-        vec!["default", "pure_ccg"]
-    );
-    assert_eq!(active(&frags, &[(b"AGG", 2)], 1)?, vec!["default"]);
-    assert_eq!(active(&frags, &[(b"CCG", 0)], 1)?, vec!["default"]);
+    assert_eq!(active(&frags, &[(b"CCG", 2)], 1)?, vec!["default"]);
+    let mut pack: serde_json::Value = serde_json::from_str(PACK)?;
+    pack["units"]["AAGGG"] = "AAGGG".into();
+    pack["allele_classes"][0]["segments"] = serde_json::json!([{
+        "id": "body", "kind": "repeat",
+        "chain": {"start": {"AAGGG": 1.0}, "transitions": {"AAGGG": {"AAGGG": 1.0}},
+                  "end_states": ["AAGGG"]},
+        "length": {"kind": "uniform", "min": 1, "max": 60}
+    }]);
+    let locus = load_pack_json(&pack.to_string(), "hg38")?;
+    let kept = |motif: &[u8]| {
+        let mut branches = select_active_branches(&locus, &frags, &ShortModelParams::default());
+        let alloc = AllocatedIrrEvidence {
+            extra_counts: [(motif.to_vec(), 2)].into_iter().collect(),
+            capture_efficiency: 1.0,
+        };
+        retain_shown(&mut branches, (&locus, &frags, &alloc), 2);
+        branches.len()
+    };
+    assert_eq!(kept(b"AAGGG"), 2);
+    assert_eq!(kept(b"CCG"), 1);
+    assert_eq!(kept(b"AGG"), 1);
     Ok(())
 }
 

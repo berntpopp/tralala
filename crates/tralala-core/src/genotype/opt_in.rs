@@ -5,7 +5,8 @@
 //! length evidence the default cannot: `TBC1D7` `pure_ccg`, one 3-bp unit, took the length of
 //! clipped `(CCGCTG)n` capture-artifact partials past the default's 8-unit prefix (real exomes:
 //! 4/24-4/39) and one reseq read with a deletion (8x sim: 4/7). It is entertained only when
-//! reads show it: enclosing reads or partials decoded on it, or in-repeat pairs of its motif.
+//! reads show it: enclosing reads or partials decoded on it, or in-repeat pairs of a motif only
+//! it has (ws-20).
 //! Motif-gated loci (FAME, RFC1) are left to `class_motif`, which already reads classes off
 //! motif reads.
 
@@ -37,17 +38,24 @@ fn retain_shown(
     {
         return;
     }
-    branches.retain(|b| {
-        let opt_in = b
-            .branch_idx
+    let opt_in = |b: &ActiveBranch| {
+        b.branch_idx
             .and_then(|i| locus.branches.get(i))
-            .is_some_and(|c| c.opt_in);
-        !opt_in || shown_by(b, frags, alloc) >= min
-    });
+            .is_some_and(|c| c.opt_in)
+    };
+    let regular: Vec<ActiveBranch> = branches.iter().filter(|b| !opt_in(b)).cloned().collect();
+    branches.retain(|b| !opt_in(b) || shown_by(b, &regular, frags, alloc) >= min);
 }
 
-/// Reads and in-repeat pairs that show `b`.
-fn shown_by(b: &ActiveBranch, frags: &ClassifiedFragments, alloc: &AllocatedIrrEvidence) -> usize {
+/// Reads and in-repeat pairs that show `b`: pairs only in a motif no weighted class matches
+/// (ws-20: `CCG` pairs fit `TBC1D7`'s default body as well as `pure_ccg`, and kept it always).
+fn shown_by(
+    b: &ActiveBranch,
+    regular: &[ActiveBranch],
+    frags: &ClassifiedFragments,
+    alloc: &AllocatedIrrEvidence,
+) -> usize {
+    let own = |m: &[u8]| b.matches_motif(m) && !regular.iter().any(|r| r.matches_motif(m));
     // A read shows every class that fits it as well as its best decode: same-motif classes that
     // differ only in length or purity (SCA1 `pure`/`pure_mutable_normal`) tie on such reads.
     let fits_best = |e: &crate::genotype::fragment::EnclosingFrag, i: usize| {
@@ -64,10 +72,10 @@ fn shown_by(b: &ActiveBranch, frags: &ClassifiedFragments, alloc: &AllocatedIrrE
         .filter(|f| f.branch_id == b.branch_id)
         .count();
     let anchored = (frags.anchored_irrs.iter())
-        .filter(|a| b.matches_motif(&a.canonical_motif))
+        .filter(|a| own(&a.canonical_motif))
         .count();
     let pooled: u32 = (alloc.extra_counts.iter())
-        .filter(|(m, _)| b.matches_motif(m))
+        .filter(|(m, _)| own(m))
         .map(|(_, &c)| c)
         .sum();
     enclosing + partials + anchored + usize::try_from(pooled).unwrap_or(usize::MAX)
