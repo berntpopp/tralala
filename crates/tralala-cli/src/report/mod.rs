@@ -9,6 +9,9 @@ mod model;
 mod notes_tests;
 mod pile;
 mod prov;
+mod summary;
+#[cfg(test)]
+mod summary_tests;
 mod svg;
 #[cfg(test)]
 mod tests;

@@ -204,9 +204,9 @@ fn the_header_labels_sample_read_group_assay_and_reference() {
         );
     let page = render_with(&CALL.replacen("{\n", &format!("{{\n{prov}"), 1));
     let head = &page[..page.find("</header>").unwrap()];
-    assert!(head.contains("Sample "), "{head}");
-    assert!(head.contains("Read group SM S1"));
-    assert!(head.contains("ONT long reads") && head.contains("amplicon"));
+    assert!(head.contains(">Sample<"), "{head}");
+    assert!(head.contains("(read group SM S1)"));
+    assert!(head.contains("Oxford Nanopore (long reads)") && head.contains(">Amplicon<"));
     assert!(head.contains("hg38.fa.fai"));
 }
 

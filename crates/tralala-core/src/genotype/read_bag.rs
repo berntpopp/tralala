@@ -223,6 +223,11 @@ impl ReadBag {
         self.0.iter().map(HeldRead::decode).collect()
     }
 
+    /// `(SAM flag, sequence length, TLEN)` of every held read, in push order: nothing is unpacked.
+    pub fn shapes(&self) -> impl Iterator<Item = (u16, usize, i32)> + '_ {
+        self.0.iter().map(|r| (r.flag, r.seq_len, r.tlen))
+    }
+
     /// Every held read's [`HeldRead::head`], in push order: no sequence is unpacked.
     #[must_use]
     pub fn heads(&self) -> Vec<RawReadRecord> {
