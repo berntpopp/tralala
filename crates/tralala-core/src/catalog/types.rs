@@ -298,6 +298,8 @@ pub struct ClassBranch {
     pub counted_mask: Vec<bool>,
     /// Additional `AlleleClass` IDs merged into this branch during topology deduplication.
     pub merged_ids: Vec<String>,
+    /// A `"weight": 0` class: no prior mass, entertained only when reads show it (ws-17).
+    pub opt_in: bool,
 }
 
 impl ClassBranch {
