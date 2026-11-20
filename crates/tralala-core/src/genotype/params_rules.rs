@@ -73,9 +73,13 @@ impl ShortModelParams {
     }
 
     /// Long-read ordering rules, each with its rule text.
-    pub(super) fn long_read_ordering_rules(&self) -> [(&'static str, bool); 3] {
+    pub(super) fn long_read_ordering_rules(&self) -> [(&'static str, bool); 4] {
         [
             ("long_het_min_unit_sd > 0", self.long_het_min_unit_sd > 0.0),
+            (
+                "long_phase_somatic_sd_ratio >= 1",
+                self.long_phase_somatic_sd_ratio >= 1.0,
+            ),
             (
                 "long_somatic_mad_cap >= 1",
                 self.long_somatic_mad_cap >= 1.0,

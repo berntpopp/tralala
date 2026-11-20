@@ -205,6 +205,10 @@ pub struct ShortModelParams {
     /// (`0.3`, HiFi's real HG002 base sd): reads tighter than the tech prior (two clean modes one
     /// unit apart) are scored at their own spread, capped at the tech sd.
     pub long_het_min_unit_sd: f64,
+    /// A het split with a cluster whose robust unit spread (`1.4826 * MAD`) is past this many
+    /// tech sds (`3.0`) is somatic: it is refitted with each cluster at its own spread, so a
+    /// long allele's length-scaled tech sd cannot take a short allele's upper tail (somhet).
+    pub long_phase_somatic_sd_ratio: f64,
     /// On an amplicon a minority of at most this many reads (`3`) ...
     pub long_amplicon_dup_max_reads: u32,
     /// ... of one exact length and under this share of the reads (`0.02`) is duplicate PCR
