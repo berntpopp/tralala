@@ -78,6 +78,28 @@ fn pure_pairs_count_mates_reaching_unanchored_into_the_flanks() {
     assert!(prof.pure_pair_positions(300) > 1.2 * prof.expected_excess_span(300));
 }
 
+/// A single-end read is its own fragment: an allele holds `len + 2 pad - read` pure-read starts.
+/// The paired insert span left HTT se150 17/40 with no in-repeat expectation, so no missing
+/// in-repeat read bounded the 40 from above (`REPCI` 40-216, ws-30).
+#[test]
+fn single_end_pure_reads_start_inside_the_allele_less_a_read() {
+    let Ok(mut loci) = parse_trgt_catalog("chr1\t2000\t2030\tID=T;MOTIFS=CAG;STRUC=(CAG)n\n")
+    else {
+        return;
+    };
+    let locus = loci.remove(0);
+    let Ok(ref_ctx) = LocusRefContext::from_window(&locus, 0, &[b'A'; 5_000]) else {
+        return;
+    };
+    let mut prof = SampleProfile::calibrate(&[], &locus, &ref_ctx, 2, &GenotypeConfig::default());
+    (prof.is_paired_end, prof.mean_read_len) = (false, 150.0);
+    let pad = u32::try_from(prof.short_model.min_rescue_anchor_bp - 1).unwrap_or(0);
+    for (len, want) in [(100_u32, 0.0), (142, 0.0), (300, f64::from(150 + 2 * pad))] {
+        let got = prof.pure_pair_positions(len);
+        assert!((got - want).abs() < 1e-9, "{len}: {got} vs {want}");
+    }
+}
+
 /// A `GC` 0.93 tract (hg38 `TOF_TBX1`) keeps 0.714 of the pure pairs of an allele past
 /// 1.5 mean inserts; an allele no longer than an insert keeps all, and off is exact (ws-11a).
 #[test]
