@@ -137,3 +137,28 @@ fn pure_ccg_carriers_are_called() -> TestResult {
     }
     Ok(())
 }
+
+/// A forward read anchored by 105 bp of 5' flank whose insert ends 4 bp into the repeat, then
+/// reads on (past the insert) through `(CCGCTG)n` read-through: the clip shortens its tail to
+/// 4 bp, but the read is still the locus's own flank-anchored read (the capture `NoReads` gate
+/// counts it: real `TBC1D7` 4/4 exomes lost their call when such reads vanished).
+#[test]
+fn clipped_read_through_read_still_counts() -> TestResult {
+    let mut locus = tbc1d7()?;
+    let mut rng = RngStream::new(1, "OPT_IN_FLANK");
+    let (left, right) = (random_seq(FLANK, &mut rng), random_seq(FLANK, &mut rng));
+    let tract = prefixed(3, 4);
+    locus.start0 = FLANK as u64;
+    locus.end = (FLANK + tract.len()) as u64;
+    let window = [left.as_slice(), &tract, &right].concat();
+    let ref_ctx = LocusRefContext::from_window(&locus, 0, &window)?;
+    let seq = [&left[FLANK - 105..], &b"CCGCTG".repeat(8)[..46]].concat();
+    let pos0 = i64::try_from(FLANK - 105)?;
+    let mut r = read(&seq, pos0, 0x63, (pos0, 109));
+    r.cigar_ops = vec![109 << 4, 42 << 4 | 4];
+    r.trail_soft_clip = 42;
+    r.end0 = pos0 + 109;
+    let c = genotype_locus(&locus, &ref_ctx, &[r], &GenotypeConfig::default(), None);
+    assert_eq!(c.read_counts.flanking_partial, 1, "{:?}", c.read_counts);
+    Ok(())
+}

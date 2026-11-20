@@ -95,24 +95,35 @@ pub(in crate::genotype) fn try_flanking_partial(
     env: &ClassifyEnv<'_>,
     scratch: &mut DecompScratch,
 ) -> Option<FlankingPartialFrag> {
-    let (beg, end) = partial_repeat_bounds(read, hit, (env.locus, env.p.partial_trim_max_bp))?;
+    let full = partial_repeat_bounds(read, hit, (env.locus, env.p.partial_trim_max_bp))?;
     // Adapter read-through past the insert end is neither repeat nor prefix: the tail stops there.
     let (lo, hi) = if hit.seq_plus == read.seq {
         read.insert_span()
     } else {
         (0, hit.seq_plus.len())
     };
-    let (beg, end) = (beg.max(lo), end.min(hi));
-    if beg >= end {
-        return None;
+    let kept = (full.0.max(lo), full.1.min(hi.max(full.0)));
+    let left = hit.left_end.is_some();
+    let mut cut = |b| partial_cut(hit, b, (left, mapq), env, scratch);
+    if kept == full {
+        return cut(full);
     }
-    partial_cut(
-        hit,
-        (beg, end),
-        (hit.left_end.is_some(), mapq),
-        env,
-        scratch,
-    )
+    // A clip shortens a read's evidence, never erases the read: a tail too short to decode
+    // keeps its anchored read as a bare lower bound (the capture `NoReads` gate counts it).
+    if kept.0 < kept.1
+        && let Some(fp) = cut(kept)
+    {
+        return Some(fp);
+    }
+    let mut fp = cut(full)?;
+    fp.min_units = 0;
+    fp.overhang_bp = u32::try_from(kept.1.saturating_sub(kept.0)).unwrap_or(0);
+    fp.closes_count = false;
+    fp.crosses_literal = false;
+    fp.far_llrs.clear();
+    fp.segments.clear();
+    fp.units.clear();
+    Some(fp)
 }
 
 /// [`partial_from_tail`] of `seq_plus[beg..end]` after its chance-level far end is cut.
