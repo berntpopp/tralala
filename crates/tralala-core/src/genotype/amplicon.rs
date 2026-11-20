@@ -202,6 +202,8 @@ pub(crate) fn genotype_amplicon_locus(job: &LocusJob<'_>, profile: &SampleProfil
         return genotype_short_locus(job, profile, &AllocatedIrrEvidence::default(), None);
     }
 
+    // ponytail: the ws-17 opt-in gate is short-read capture/WGS only (it targets capture-artifact
+    // partials); amplicon reads span the whole tract, so weight-0 classes stay entertained here.
     let branches = select_active_branches(job.locus, &frags, &profile.short_model);
     let alpha = if profile.assay == AssayMode::Amplicon {
         AMPLICON_LENGTH_ALPHA
