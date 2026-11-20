@@ -1428,3 +1428,30 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
 - **Next:**
   - ws-17: TBC1D7 (CCGCTG)n is a common polymorphism (5-copy allele ~30% in 210 real exomes). The pack fix (sim 80fc629/dce060c) cuts real-data wrong sizes from 101/208 to 3/208; it ships with the next pack sync.
   - ws-14, ws-15, ws-18 are in referee rounds.
+
+## R124 (2026-11-20): ws-15 motif-class calling (FAME1/3/8, SCA37, CANVAS_RFC1) merged to main
+
+- **Problem on main:**
+  - FAME/SCA37/RFC1 allele classes came from length;
+  - benign long FAME TTTTA expansions were called affected (sim FP 11–14);
+  - normals were 100% inconclusive;
+  - RFC1 hets were inconclusive, and RFC1 (a) was affected on ONT with the shipping pack.
+- **Fix:** motif-gated packs (a class motif the default lacks, and only `normal` ranges.bands) take allele classes from in-repeat motif runs:
+  - **Run detection:** ≥5 units, either strand, any phase, 1 broken unit allowed on long reads, read over the repeat (padded 30 bp) plus adjacent clips. Evidence is distinct molecules (no dups), locus-tied (MAPQ>0 or mate in window).
+  - **Dosage gate:** shown < 0.2 × the expected het count → MOSAIC_PATHOGENIC, inconclusive.
+  - **Absence:** proven only with ≥5 expected molecules (max-flank layout).
+  - **Past the default range:** default needs default-motif evidence (long reads) or no foreign repeat (short reads).
+  - **Multi-motif classes** need reads holding every motif.
+  - **Hom sharing:** two sequence-less alleles share a class only at hom dosage (1.5× het).
+  - **Safe fallbacks:** LongUnresolved turns carrier/unaffected → inconclusive.
+  - **Params:** `short.class_motif.*`, all validated.
+- **Sim verdict (02b8668, it4P34m/a vs it4P30m/a): ACCEPT.**
+  - WGS battery 7/7 with 0 changes; multi exact 1874/1876.
+  - famescore fame–fame6 FN 0 / FP 0; fame7 RFC1 0 FP / 0 FN.
+  - lr2n/lr2o +4 right each (RFC1).
+  - v5.3/v5.4 tune: 8 rows inconclusive → right.
+- **Real data:** 210-exome all-pack diff touches only FAME3 and CANVAS_RFC1 (inconclusive → unaffected).
+- **WGS identity:** HG002 and CHM, 0 changed rows vs 0895a98 (rwspeed40).
+- **Reviews:** four independent ponytail-reviews; every must-fix was resolved (rounds 2–7b).
+- **User decision:** merge approved.
+- **Process note:** sim pack-mode verdicts are judged on the repo-main packs from now on, with the frozen set kept for continuity. The old frozen pack set differs from main in 55 of 70 packs.
