@@ -1,0 +1,127 @@
+//! Unit tests for censored-allele calls: lower-bound size and the stutter yield (ws-19).
+
+use super::super::{CensoredLongObs, solve_polyploid_long};
+use super::rescue_censored_allele;
+use crate::automaton::DecompositionResult;
+use crate::catalog::LocusSpec;
+use crate::genotype::calibrate::SampleProfile;
+use crate::genotype::long_phase::SpanningLongObs;
+use crate::genotype::params::ShortModelParams;
+use crate::genotype::types::{AssayMode, GenotypeConfig, LocusJob, LocusRefContext, TechMode};
+
+fn fixture() -> Result<(LocusSpec, LocusRefContext), String> {
+    let mut locus =
+        crate::catalog::parse_trgt_catalog("chr1\t3000\t3018\tID=T;MOTIFS=CTG;STRUC=(CTG)n\n")
+            .map_err(|e| e.to_string())?
+            .remove(0);
+    (locus.start0, locus.end) = (3_000, 3_018);
+    let win = [b"ACGT".repeat(750), b"CTG".repeat(6), b"TGCA".repeat(750)].concat();
+    let ctx = LocusRefContext::from_window(&locus, 0, &win).map_err(|e| e.to_string())?;
+    Ok((locus, ctx))
+}
+
+fn profile(locus: &LocusSpec, ctx: &LocusRefContext) -> SampleProfile {
+    let mut p = SampleProfile::calibrate(&[], locus, ctx, 2, &GenotypeConfig::default());
+    (p.tech, p.assay) = (TechMode::HiFi, AssayMode::Wgs);
+    (p.mean_read_len, p.flank_depth) = (15_000.0, 30.0);
+    p.short_model = ShortModelParams::default().for_read_tech(true);
+    p
+}
+
+fn spanning(units: &[u32]) -> Vec<SpanningLongObs> {
+    let dec = |u: u32| DecompositionResult {
+        branch_idx: 0,
+        branch_id: "default".to_owned(),
+        repcn: u,
+        allele_bp: u * 3,
+        segment_counts: Vec::new(),
+        motif_counts: vec![u],
+        unit_chain: Vec::new(),
+        purity: 1.0,
+        ln_likelihood: 0.0,
+        detected_variants: Vec::new(),
+    };
+    let obs = |(read_idx, &u): (usize, &u32)| SpanningLongObs {
+        read_idx,
+        repeat_seq: b"CTG".repeat(usize::try_from(u).unwrap_or(0)),
+        repeat_qual: Vec::new(),
+        decomp: dec(u),
+        unit_spans: Vec::new(),
+        hp: None,
+        cpg_meth: None,
+        snv_calls: Vec::new(),
+    };
+    units.iter().enumerate().map(obs).collect()
+}
+
+fn censored(units: &[u32]) -> Vec<CensoredLongObs> {
+    let obs = |&u: &u32| CensoredLongObs {
+        tail_bp: u * 3,
+        min_units: u,
+        branch_id: "default".to_owned(),
+        cpg_meth: None,
+    };
+    units.iter().map(obs).collect()
+}
+
+/// Sorted `REPCN`s of the diploid long-read call.
+fn call(span: &[u32], cens: &[u32]) -> Result<Vec<u32>, String> {
+    let (locus, ctx) = fixture()?;
+    let prof = profile(&locus, &ctx);
+    let job = LocusJob {
+        locus: &locus,
+        ref_ctx: &ctx,
+        reads: &[],
+        ploidy: 2,
+        sex: GenotypeConfig::default().sex,
+        max_long_reads: 0,
+        depth: crate::genotype::class_motif::MotifDepth::default(),
+        class_motif: crate::genotype::class_motif::ClassMotifParams::DEFAULT,
+    };
+    let (alleles, _, _) = solve_polyploid_long(&job, &spanning(span), &censored(cens), &prof);
+    let mut u: Vec<u32> = alleles.iter().map(|a| a.repcn).collect();
+    u.sort_unstable();
+    Ok(u)
+}
+
+/// dm1fold: a spanned 5/500 with censored reads past 512 (fold-backs) keeps its 5-unit allele:
+/// a minor cluster 495 units below the major is an allele, not stutter.
+#[test]
+fn far_shorter_minor_cluster_is_not_stutter() -> Result<(), String> {
+    let span = [[5; 7].as_slice(), &[500; 10]].concat();
+    assert_eq!(call(&span, &[680, 640, 600, 560])?, vec![5, 500]);
+    Ok(())
+}
+
+/// Issue #20 (SCA27B 105/199): a stutter cluster a few units below the major yields to a
+/// supported censored expansion.
+#[test]
+fn close_stutter_cluster_yields_to_a_censored_expansion() -> Result<(), String> {
+    let span = [[100; 8].as_slice(), &[105; 20]].concat();
+    let got = call(&span, &[190, 185, 180, 175, 170, 165])?;
+    assert_eq!(got.first(), Some(&105), "{got:?}");
+    assert!(got.get(1).is_some_and(|&u| u >= 190), "{got:?}");
+    Ok(())
+}
+
+/// A true 500 with a -1/-2-unit stutter tail and no censored reads stays homozygous 500.
+#[test]
+fn one_two_unit_stutter_collapses_to_hom() -> Result<(), String> {
+    let span = [[498; 2].as_slice(), &[499; 3], &[500; 15]].concat();
+    let got = call(&span, &[])?;
+    assert!(got.iter().all(|u| u.abs_diff(500) <= 1), "{got:?}");
+    Ok(())
+}
+
+/// With `LOWER_BOUND_SIZE` the size is what the reads show: `REPCN` is the longest tail (the CI
+/// low), the `gap_scale` extrapolation only widens the CI upward.
+#[test]
+fn censored_only_repcn_is_the_observed_lower_bound() -> Result<(), String> {
+    let (locus, ctx) = fixture()?;
+    let cens = censored(&[1_489, 1_200, 900]);
+    let a = rescue_censored_allele(&cens, &locus, &profile(&locus, &ctx), 2);
+    assert_eq!((a.repcn, a.ci_lo), (1_489, 1_489));
+    assert!(a.ci_hi > a.repcn, "{a:?}");
+    assert!(a.allele_bp <= 1_489 * 3, "{a:?}");
+    Ok(())
+}
