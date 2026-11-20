@@ -224,48 +224,43 @@ fn censored_only_c9_expansion(
     Ok((a.repcn, a.ci_lo, a.ci_hi))
 }
 
-/// Mean relative size error and `REPCI` hits over `reps` simulated 300-unit expansions.
-fn censored_size_error(cfg: &GenotypeConfig, reps: u32) -> TestResult<(f64, u32)> {
+/// Mean relative size error, `REPCI` hits and calls above the truth over `reps` simulated
+/// 300-unit expansions.
+fn censored_size_error(cfg: &GenotypeConfig, reps: u32) -> TestResult<(f64, u32, u32)> {
     let truth = 300_u32;
     let mut rng = RngStream::new(0x12E, "CENSORED_TAILS");
-    let (mut rel_err, mut covered) = (0.0_f64, 0_u32);
+    let (mut rel_err, mut covered, mut above) = (0.0_f64, 0_u32, 0_u32);
     for _ in 0..reps {
         let (repcn, lo, hi) = censored_only_c9_expansion(&mut rng, cfg, truth)?;
         rel_err += (f64::from(repcn) - f64::from(truth)) / f64::from(truth) / f64::from(reps);
         covered += u32::from((lo..=hi).contains(&truth));
+        above += u32::from(repcn > truth);
     }
-    Ok((rel_err, covered))
+    Ok((rel_err, covered, above))
 }
 
-/// ws-12e: the longest censored tail is a lower bound, not the size. Four reads ending inside a
-/// 300-unit allele put their longest tail ~20 % short; the call must sit near 300 on average,
-/// with `REPCI` still holding the truth.
+/// ws-19 (was ws-12e): a censored-only allele (`LOWER_BOUND_SIZE`) is sized at what the reads
+/// show, its longest tail: never above the truth, ~20 % short with four reads. The `gap_scale`
+/// extrapolation past that tail only widens `REPCI`, which still holds the truth.
 #[test]
-fn censored_only_expansion_is_sized_past_the_longest_tail() -> TestResult {
+fn censored_only_expansion_is_its_longest_tail_and_repci_holds_the_truth() -> TestResult {
     let cfg = GenotypeConfig {
         tech: TechMode::Ont,
         ..GenotypeConfig::default()
     };
     let reps = 24;
-    let (rel_err, covered) = censored_size_error(&cfg, reps)?;
-    assert!(
-        rel_err.abs() < 0.08,
-        "mean relative size error {rel_err:+.3}"
-    );
+    let (rel_err, covered, above) = censored_size_error(&cfg, reps)?;
+    assert_eq!(above, 0, "REPCN above the truth in {above}/{reps}");
+    assert!(rel_err < -0.1, "mean relative size error {rel_err:+.3}");
     assert!(
         covered * 10 >= reps * 9,
         "REPCI holds the truth in {covered}/{reps}"
     );
-
-    // `gap_scale` 0 is the pre-ws-12e size: the longest tail, far short of the allele.
+    // `gap_scale` leaves the size alone.
     let mut old = cfg;
     old.short_model.long_censored.gap_scale = 0.0;
-    let (old_err, old_covered) = censored_size_error(&old, reps)?;
-    assert!(old_err < -0.15, "longest-tail size error {old_err:+.3}");
-    assert_eq!(
-        old_covered, covered,
-        "REPCI is unchanged by the point estimate"
-    );
+    let (old_err, _, _) = censored_size_error(&old, reps)?;
+    assert!((old_err - rel_err).abs() < 1e-12, "{old_err} vs {rel_err}");
     Ok(())
 }
 

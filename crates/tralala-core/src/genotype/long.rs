@@ -438,10 +438,11 @@ fn solve_polyploid_long(
             (a0, a1)
         };
         // Censored reads past both spanning alleles need an allele neither explains (issue
-        // #20); a shorter minor cluster (stutter, PCR-favoured short product) yields to it.
+        // #20); a minor cluster a few units below (stutter, PCR-favoured short product) yields
+        // to it, one farther below is an allele (ws-19 dm1fold 5/500).
         // A longer minor cluster is the expansion itself, measured by spanning reads: keep
         // it (lr2n very_long 3/417 was called 3/594 when it yielded to overshooting reads).
-        let minor_is_stutter = minor.repcn <= major.repcn;
+        let minor_is_stutter = censored::is_stutter_of(&minor, &major, &profile.short_model);
         let (mut out, gq) =
             if minor_is_stutter && censored_expansion_supported(censored, &major, spanning.len()) {
                 let a_exp = rescue_censored_allele(censored, job.locus, profile, job.ploidy);
