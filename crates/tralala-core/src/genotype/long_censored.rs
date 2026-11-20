@@ -49,7 +49,13 @@ pub struct LongCensoredParams {
     /// `max(long_small_allele_min_sep_units, this share of the major)` units below the major
     /// (`0.05`; issue #20: 35 with stutter at 30, SCA27B 105 with stutter at 100); farther below
     /// it is an allele (dm1fold 5/500, whose 5 units fold-back-overshooting censored reads erased).
+    /// ponytail: inclusive at `long_small_allele_min_sep_units` (issue #20's 35 with stutter at
+    /// 30), so a real 25/30 with two overshooting censored reads loses its 25; needs a
+    /// minor-share signal to tell apart.
     pub stutter_max_frac: f64,
+    /// Units below the shortest expanded spanner (ws-18) the censored expansion's lower bound is
+    /// raised to (`1`): each spanner shows at least its own length, less +-1-unit read noise.
+    pub spanner_floor_slack_units: u32,
     /// Reverse-complement motif k-mers past the forward/reverse change point that mark a
     /// fold-back (the read turning onto the other strand); the tail counts up to that point.
     /// `0` disables the scan.
@@ -68,6 +74,7 @@ impl LongCensoredParams {
         foldback_kmer_bp: 6,
         foldback_min_rev_kmers: 100,
         stutter_max_frac: 0.05,
+        spanner_floor_slack_units: 1,
     };
 
     /// Validation rules.
@@ -103,15 +110,23 @@ impl LongCensoredParams {
 }
 
 /// `exp` joined by expanded spanners of `units` (sorted, non-empty) (ws-18): their spread, and
-/// a size at least the longest of them, which the reads show.
-pub(super) fn join_spanners(exp: &mut CalledAllele, units: &[u32], unit_bp: u32) {
+/// a size at least the shortest of them less [`LongCensoredParams::spanner_floor_slack_units`].
+pub(super) fn join_spanners(
+    exp: &mut CalledAllele,
+    units: &[u32],
+    (unit_bp, p): (u32, &ShortModelParams),
+) {
     exp.spread = UnitSpread::from_sorted(units);
-    let top = units.last().copied().unwrap_or(0);
-    exp.repcn = exp.repcn.max(top);
-    exp.ci_lo = exp.ci_lo.max(top);
-    exp.ci_hi = exp.ci_hi.max(top);
-    exp.allele_bp = exp.allele_bp.max(top.saturating_mul(unit_bp));
-    exp.motif_counts.iter_mut().for_each(|u| *u = (*u).max(top));
+    // Each spanner shows at least its own length, less read noise: the shortest is the floor.
+    let shortest = units.first().copied().unwrap_or(0);
+    let floor = shortest.saturating_sub(p.long_censored.spanner_floor_slack_units);
+    exp.repcn = exp.repcn.max(floor);
+    exp.ci_lo = exp.ci_lo.max(floor);
+    exp.ci_hi = exp.ci_hi.max(floor);
+    exp.allele_bp = exp.allele_bp.max(floor.saturating_mul(unit_bp));
+    exp.motif_counts
+        .iter_mut()
+        .for_each(|u| *u = (*u).max(floor));
 }
 
 /// `minor` is stutter of `major` ([`LongCensoredParams::stutter_max_frac`]).

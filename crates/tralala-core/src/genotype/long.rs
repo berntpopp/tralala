@@ -100,11 +100,8 @@ fn trim_censored_tail<'a>(
         p.long_censored,
         |r| {
             let (w, q) = (&t_seq[r.clone()], qs.and_then(|q| q.get(r)));
-            is_repeat_like(
-                decompose_slice(locus, w, q, true, scratch).purity,
-                w,
-                (locus, p),
-            )
+            let purity = decompose_slice(locus, w, q, true, scratch).purity;
+            is_repeat_like(purity, w, (locus, p))
         },
     );
     if keep >= n {
@@ -488,7 +485,7 @@ fn censored_expansion_supported(
 
 /// `[normal, censored expansion]`, with spanning reads past the normal call (too few for a phase
 /// cluster: somatic spread, ws-18 ONT C9) moved from the normal allele's spread and methylation
-/// to the expansion's spread (`ALLR`/`SD`), its size raised to at least theirs (`join_spanners`).
+/// to the expansion's spread (`ALLR`/`SD`), its size raised to their floor (`join_spanners`).
 fn expanded_spanners_to_censored(
     refs: &[&SpanningLongObs],
     (a_norm, mut a_exp): (CalledAllele, CalledAllele),
@@ -504,7 +501,8 @@ fn expanded_spanners_to_censored(
     let a_norm = call_spanning_cluster(&norm, locus, profile, &mut DecompScratch::new());
     let mut units: Vec<u32> = exp.iter().map(|o| o.decomp.repcn).collect();
     units.sort_unstable();
-    censored::join_spanners(&mut a_exp, &units, locus.primary_motif_len);
+    let unit = (locus.primary_motif_len, &profile.short_model);
+    censored::join_spanners(&mut a_exp, &units, unit);
     vec![a_norm, a_exp]
 }
 

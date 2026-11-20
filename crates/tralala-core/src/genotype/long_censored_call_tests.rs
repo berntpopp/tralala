@@ -132,21 +132,27 @@ fn censored_only_repcn_is_the_observed_lower_bound() -> Result<(), String> {
     Ok(())
 }
 
-/// ws-18 lone expanded spanner joining the censored expansion: the reads show 300 units, so the
-/// lower bound is at least 300 even when the censored tails stop at 250.
+/// ws-18 expanded spanners joining the censored expansion raise its lower bound to the
+/// shortest of them less `spanner_floor_slack_units` (1): a true lower bound under +-1-unit read
+/// noise and somatic spread. One spanner at 301 (true 300) among 15 normal reads, censored tails
+/// stopping at 250: `REPCN` 300.
 #[test]
-fn censored_expansion_is_at_least_its_expanded_spanner() -> Result<(), String> {
-    let span = [[10; 15].as_slice(), &[300]].concat();
+fn censored_expansion_is_raised_to_its_shortest_spanner_less_slack() -> Result<(), String> {
+    let span = [[10; 15].as_slice(), &[301]].concat();
     let all = alleles(&span, &[250, 240, 230, 220])?;
-    let exp = all.iter().max_by_key(|a| a.repcn).ok_or("no allele")?;
+    let one = all.iter().max_by_key(|a| a.repcn).ok_or("no allele")?;
+    assert!((one.repcn, one.ci_lo) == (300, 300), "{one:?}");
+    // Spanners 300/310/320 (somatic spread): the floor is the shortest less 1.
+    let (locus, ctx) = fixture()?;
+    let mut three =
+        rescue_censored_allele(&censored(&[250, 240]), &locus, &profile(&locus, &ctx), 2);
+    let p = ShortModelParams::default();
+    super::join_spanners(&mut three, &[300, 310, 320], (3, &p));
     assert!(
-        exp.repcn >= 300 && exp.ci_lo >= 300 && exp.ci_hi >= 300,
-        "{exp:?}"
+        (three.repcn, three.ci_lo, three.allele_bp) == (299, 299, 897),
+        "{three:?}"
     );
-    assert!(
-        exp.allele_bp >= 900 && exp.motif_counts.iter().all(|&u| u >= 300),
-        "{exp:?}"
-    );
+    assert!(three.motif_counts.iter().all(|&u| u == 299), "{three:?}");
     Ok(())
 }
 
