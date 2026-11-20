@@ -71,7 +71,13 @@ fn compile_length_prior(raw: &RawLength) -> Result<SegmentLengthPrior, CoreError
                 max: *max,
             })
         }
-        RawLength::Empirical { pmf } => {
+        RawLength::Empirical {
+            pmf,
+            below_band_mass,
+            above_band_mass,
+            dropped_mass,
+            above_band_artefact,
+        } => {
             let mut entries = Vec::with_capacity(pmf.len());
             for (k_str, &prob) in pmf {
                 let count: u32 = k_str.parse().map_err(|_| {
@@ -85,7 +91,11 @@ fn compile_length_prior(raw: &RawLength) -> Result<SegmentLengthPrior, CoreError
                 entries.push((count, prob));
             }
             entries.sort_by_key(|&(c, _)| c);
-            Ok(SegmentLengthPrior::Empirical { pmf: entries })
+            let masses = [*below_band_mass, *above_band_mass, *dropped_mass];
+            Ok(SegmentLengthPrior::Empirical {
+                pmf: entries,
+                masses: crate::catalog::band_mass::compile(masses, *above_band_artefact)?,
+            })
         }
     }
 }
