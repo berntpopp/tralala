@@ -90,7 +90,10 @@ fn capture_call(
     });
     for seg in locus.branches.iter_mut().flat_map(|b| &mut b.segments) {
         if let (Some(pmf), CompiledSegment::Repeat { length_prior, .. }) = (&spec.pmf, seg) {
-            *length_prior = SegmentLengthPrior::Empirical { pmf: pmf.clone() };
+            *length_prior = SegmentLengthPrior::Empirical {
+                pmf: pmf.clone(),
+                masses: None,
+            };
         }
     }
     let mut rng = RngStream::new(11, "EXPANSION_EVIDENCE_UNIT");

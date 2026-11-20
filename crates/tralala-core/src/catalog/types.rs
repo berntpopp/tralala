@@ -161,6 +161,8 @@ pub enum SegmentLengthPrior {
     Empirical {
         /// Sorted `(count, prob)` entries.
         pmf: Vec<(u32, f64)>,
+        /// Population mass the pmf cut away, when the pack records it.
+        masses: Option<crate::catalog::BandMasses>,
     },
     /// Uninformative / flat repeat length prior (TRGT, `ExpansionHunter`, BED).
     Unbounded,
@@ -176,7 +178,7 @@ impl SegmentLengthPrior {
             Self::TruncatedNormal { mean, min, max, .. } => {
                 f64_to_u32_clamped(*mean).clamp(*min, *max)
             }
-            Self::Empirical { pmf } => pmf
+            Self::Empirical { pmf, .. } => pmf
                 .iter()
                 .max_by(|a, b| a.1.total_cmp(&b.1))
                 .map_or(5, |&(c, _)| c),
@@ -190,7 +192,7 @@ impl SegmentLengthPrior {
         match self {
             Self::Fixed(n) => (*n, *n),
             Self::Uniform { min, max } | Self::TruncatedNormal { min, max, .. } => (*min, *max),
-            Self::Empirical { pmf } => {
+            Self::Empirical { pmf, .. } => {
                 let units = || pmf.iter().map(|e| e.0);
                 units().min().zip(units().max()).unwrap_or((0, u32::MAX))
             }
