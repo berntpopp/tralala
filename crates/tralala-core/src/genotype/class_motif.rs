@@ -166,10 +166,11 @@ fn has_run(seq: &[u8], motif: &[u8], n: usize, errs: usize) -> bool {
     })
 }
 
-/// Every class of `spec` whose motif `seq` shows as a run of `n` units (`errs` broken).
+/// Every class of `spec` whose every motif `seq` shows as a run of `n` units (`errs` broken):
+/// a compound het's two single-motif alleles are not the two-motif complex.
 fn classes_in<'a>(spec: &'a ClinicalSpec, seq: &[u8], n: usize, errs: usize) -> Vec<&'a str> {
     (spec.classes.iter())
-        .filter(|c| c.motifs.iter().any(|m| has_run(seq, m, n, errs)))
+        .filter(|c| !c.motifs.is_empty() && c.motifs.iter().all(|m| has_run(seq, m, n, errs)))
         .map(|c| c.id.as_str())
         .collect()
 }
@@ -189,16 +190,23 @@ fn at_locus(r: &RawReadRecord, (lo, hi): (i64, i64)) -> bool {
 /// an imperfect `AAGAG` run, and a long read's far bases other loci's.
 fn repeat_part(r: &RawReadRecord, win: (i64, i64), span: (u64, u64)) -> &[u8] {
     let here = r.pos0 >= 0 && r.end0 > win.0 && r.pos0 < win.1;
+    let len = r.seq.len();
+    let [lead, trail] = [r.lead_soft_clip, r.trail_soft_clip].map(|c| (c as usize).min(len));
+    // Aligned wholly beside the repeat: only the clip that reaches into it.
+    if here && u64::try_from(r.end0).is_ok_and(|x| x <= span.0) {
+        return r.seq.get(len - trail..).unwrap_or(&r.seq);
+    }
+    if here && u64::try_from(r.pos0).is_ok_and(|x| x >= span.1) {
+        return r.seq.get(..lead).unwrap_or(&r.seq);
+    }
     let Some((mut b, mut e)) = here
         .then(|| r.project_ref_span_to_query(span.0, span.1))
         .flatten()
     else {
         return &r.seq;
     };
-    let len = r.seq.len();
-    let [lead, trail] = [r.lead_soft_clip, r.trail_soft_clip].map(|c| c as usize);
     if u64::try_from(r.pos0).is_ok_and(|p| p >= span.0) {
-        (b, e) = (0, e.max(lead.min(len)));
+        (b, e) = (0, e.max(lead));
     }
     if u64::try_from(r.end0).is_ok_and(|x| x <= span.1) {
         (b, e) = (b.min(len.saturating_sub(trail)), len);
@@ -238,7 +246,9 @@ impl MotifCall {
     ) -> (Option<&'static str>, bool, Option<String>) {
         match self {
             Self::Unplaced if zyg.is_some() => (Some("inconclusive"), true, None),
-            Self::LongUnresolved if zyg == Some("unaffected") => (Some("inconclusive"), true, None),
+            Self::LongUnresolved if matches!(zyg, Some("unaffected" | "carrier")) => {
+                (Some("inconclusive"), true, None)
+            }
             Self::Mosaic(class) => {
                 let flag = spec.and_then(|s| crate::clinical::mosaic_flag(s, class, 0));
                 (zyg.and(Some("inconclusive")), unresolved, flag.map(|f| f.0))
@@ -360,7 +370,12 @@ fn class_dosage<'a>(
             found.map(move |&(m, _)| (m, q)).collect::<Vec<_>>()
         })
         .collect();
-    let molecules = |m: &[u8]| hits.iter().filter(|h| h.0 == m).count();
+    let names: BTreeSet<&[u8]> = hits.iter().map(|h| h.1).collect();
+    // A molecule shows a class when it holds every motif of it (`maori_complex`: both).
+    let molecules = |ms: &[Vec<u8>]| {
+        let all = |q: &&&[u8]| ms.iter().all(|m| hits.contains(&(m.as_slice(), **q)));
+        names.iter().filter(all).count()
+    };
     let dose = (spec.classes.iter())
         .filter(|c| !c.motifs.is_empty())
         .map(|c| {
@@ -369,7 +384,7 @@ fn class_dosage<'a>(
             let worst = c.absence_geometry.unwrap_or(geom);
             Dose {
                 id: c.id.as_str(),
-                seen: c.motifs.iter().map(|m| molecules(m)).min().unwrap_or(0),
+                seen: molecules(&c.motifs),
                 het: expected_class(ev.depth, geom, k, p.min_units),
                 het_worst: expected_class(ev.depth, worst, k, p.min_units),
             }
@@ -429,6 +444,7 @@ pub(crate) fn assign_motif_classes(
         class.unwrap_or("default").clone_into(&mut a.branch_id);
         a.class_resolved = resolved;
     }
+    split_het_holders(alleles, &dose, p);
     if let Some(d) = seen().find(|d| !germline(d)).filter(|_| shown.is_empty()) {
         return MotifCall::Mosaic(d.id.to_owned());
     }
@@ -448,6 +464,28 @@ fn explained_dropped<'a>(spec: &ClinicalSpec, shown: &[&'a str]) -> Vec<&'a str>
     (shown.iter().copied())
         .filter(|&a| !shown.iter().any(|&b| within(a, b)))
         .collect()
+}
+
+/// A shown class two sequence-less alleles hold (their posterior branches) on less than a
+/// homozygote's dosage (`2 * het_fraction_min` of a het's expected molecules) stays only on the
+/// longer: the shorter is the default, unresolved (`AAGGG`/`AAAGGG x300` read as `AAGGG` twice).
+fn split_het_holders(alleles: &mut [CalledAllele], dose: &[Dose<'_>], p: &ClassMotifParams) {
+    for d in dose
+        .iter()
+        .filter(|d| usize_to_f64(d.seen) < 2.0 * p.het_fraction_min * d.het)
+    {
+        let holds = |a: &CalledAllele| a.alt_seq.is_none() && a.branch_id == d.id;
+        let longest = alleles.iter().filter(|a| holds(a)).map(|a| a.repcn).max();
+        let mut kept = false;
+        for a in alleles.iter_mut().filter(|a| holds(a)) {
+            if !kept && Some(a.repcn) == longest {
+                kept = true;
+                continue;
+            }
+            "default".clone_into(&mut a.branch_id);
+            a.class_resolved = false;
+        }
+    }
 }
 
 /// Gives each shown class no allele holds to the longest free sequence-less allele; flags an
@@ -475,3 +513,7 @@ fn place_shown(alleles: &mut [CalledAllele], shown: &[&str], default_max: u32) -
 #[cfg(test)]
 #[path = "class_motif_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "class_motif_rfc1_tests.rs"]
+mod rfc1_tests;
