@@ -467,9 +467,10 @@ fn xylt1_expanded_allele_at_30x_is_never_an_exact_undercount() -> TestResult {
     Ok(())
 }
 
-/// `OPDM_TBC1D7` normals at ~30x (every 8th pair): an 18 bp uncounted `prefix` literal sits
-/// between the 5' flank and the `(CCG)n` body; 3'-anchored reads through the body into it show
-/// the count (ws-16 review: judged against truth, not against the old call).
+/// `OPDM_TBC1D7` normals at ~30x (every 8th pair) on random flanks: an 18 bp uncounted `prefix`
+/// literal sits between the 5' flank and the `(CCG)n` body. A control only: these short alleles
+/// are enclosed, so it is exact with or without the literal closure, and it does not model the
+/// genome's longer `CCGCTG` run (`tail_anchor`'s recurring-window test covers that).
 #[test]
 fn tbc1d7_alleles_at_30x_are_exact() -> TestResult {
     let locus = pack("OPDM_TBC1D7")?;
@@ -485,7 +486,6 @@ fn tbc1d7_alleles_at_30x_are_exact() -> TestResult {
             );
             let mut n: Vec<u32> = got.iter().map(|t| t.0).collect();
             n.sort_unstable();
-            eprintln!("TBC {a}/{b} seed {seed}: {got:?}");
             assert_eq!(
                 n,
                 vec![u32::try_from(a)?, u32::try_from(b)?],

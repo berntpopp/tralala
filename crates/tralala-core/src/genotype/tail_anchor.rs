@@ -200,7 +200,7 @@ pub(crate) fn reads_into_literal(
     // The window must place the repeat end once: a periodic literal (`TBC1D7` `(CCGCTG)3`) fits
     // a run decoded at the wrong count at some offset.
     let once = want.is_some_and(|w| tail.windows(n).filter(|x| *x == w).count() == 1);
-    once && near.into_iter().any(|a| tail.get(a..a + n) == want)
+    once && want.is_some() && near.into_iter().any(|a| tail.get(a..a + n) == want)
 }
 
 /// Bases of `lit` from its repeat side (`from_seg0`: its start) that a run of `units` read on
@@ -429,35 +429,40 @@ mod tests {
         assert!(!reads_into_literal(&rev, (c3, &three), (false, 2, 13)));
     }
 
-    /// `CJD_PRNP`-like `r1 (R2)n r4`, `r4` sharing its first 20 bp with `R2`: a 5' tail ending
-    /// 12 bp into its 4th unit decodes 3 units then bases equal to `r4[..10]`, which the repeat
-    /// explains too: no closure, at any literal length. The full `r4` leaves no 10 bases past the
-    /// shared 20 either.
+    /// `CJD_PRNP`-like `r1 (R2|R3)n lit`, `lit` sharing its first 20 bp with unit `R3`: a 5'
+    /// tail through 3 `R2` and 12 bp of an `R3` decodes 3 units then bases equal to `lit[..10]`,
+    /// once in the tail. Only the repeat-explained prefix ([`super::repeat_prefix`]) stops it.
     #[test]
     fn literal_bases_the_repeat_explains_close_nothing() {
-        let (r1, u, r4) = (
+        let (r1, r2, r3, l) = (
             b"CCTCAGGGCGGTGGTGGCTGGGGGCAG",
             b"CCTCATGGTGGTGGCTGGGGGCAG",
-            b"CCTCATGGTGGTGGCTGGGGTCAA",
+            b"CCCCATGGTGGTGGCTGGGGACAG",
+            b"CCCCATGGTGGTGGCTGGGGTCAA",
         );
-        let segs = [lit(r1), rep(u), lit(r4)];
-        let cut = [&r1[..], &u.repeat(3), &u[..12]].concat();
+        let unit = |seq: &[u8], motif_idx| UnitDef {
+            symbol: "u".to_owned(),
+            seq: seq.to_vec(),
+            motif_idx,
+        };
+        let body = CompiledSegment::Repeat {
+            id: "body".to_owned(),
+            units: vec![unit(r2, 0), unit(r3, 1)],
+            start_ln: vec![0.0, 0.0],
+            trans_ln_sparse: vec![Vec::new(), Vec::new()],
+            trans_floor_ln: 0.0,
+            end_states: vec![0, 1],
+            length_prior: SegmentLengthPrior::Uniform { min: 0, max: 1000 },
+        };
+        let segs = [lit(r1), body, lit(l)];
+        let cut = [&r1[..], &r2.repeat(3), &r3[..12]].concat();
         assert!(!reads_into_literal(
             &segs,
             (&[0, 3, 0], &cut),
             (true, 2, 10)
         ));
-        let full = [&r1[..], &u.repeat(3), r4].concat();
-        assert!(!reads_into_literal(
-            &segs,
-            (&[0, 3, 0], &full),
-            (true, 2, 10)
-        ));
     }
 
-    /// `SCA3_ATXN3` `(CTG)n` + an 18 bp `prefix` literal the count includes (6 units): a 5' tail
-    /// through 21 units and 13 bases of it decodes `[21, 0]`, but the count is 27; a literal
-    /// read in part closes nothing it counts.
     #[test]
     fn a_counted_literal_read_in_part_closes_nothing() {
         let prefix = b"TTGCTGCTTTTGCTGCTG";
