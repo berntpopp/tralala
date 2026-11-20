@@ -203,6 +203,92 @@ pub(crate) fn reads_into_literal(
     once && want.is_some() && near.into_iter().any(|a| tail.get(a..a + n) == want)
 }
 
+/// The tail-end uncounted repeat `k` beside a tail's open repeat `j` (`OPDM_TBC1D7`'s prefix
+/// past a 3' tail's body) and, per unit of it the tail shows, whether `j`'s units spell it
+/// (`CCGCCG` after `(CCG)n`, not `CCGCTG`), from the `counts` and unit `chain` (pack order).
+fn tail_end_run(
+    segs: &[CompiledSegment],
+    counted: &[bool],
+    (counts, chain): (&[u32], &[u16]),
+    (from_seg0, min_run): (bool, u32),
+) -> Option<(usize, usize, Vec<Option<u32>>)> {
+    let (_, Some(j)) = closed_segments(counts, from_seg0, min_run) else {
+        return None;
+    };
+    let k = if from_seg0 {
+        j.checked_add(1)
+    } else {
+        j.checked_sub(1)
+    }
+    .filter(|&k| counted.get(k) == Some(&false) && segs.len() == counts.len())?;
+    let (CompiledSegment::Repeat { units, .. }, Some(open)) = (segs.get(k)?, unit_seqs(&segs[j]))
+    else {
+        return None;
+    };
+    // Only repeat and array segments put units on the chain.
+    let at: usize = (0..k)
+        .filter(|&i| !motifs(&segs[i]).is_empty())
+        .map(|i| counts[i] as usize)
+        .sum();
+    // Open-repeat units a run unit spells, `None` if it is its own.
+    let spelled = |s: &[u8]| {
+        open.iter().find_map(|u| {
+            let whole = !u.is_empty() && s.len().is_multiple_of(u.len());
+            (whole && s.chunks(u.len()).all(|c| c == *u)).then(|| s.chunks(u.len()).count())
+        })
+    };
+    let run = chain.get(at..at + counts[k] as usize)?;
+    let spelled = run
+        .iter()
+        .map(|&m| units.iter().find(|u| u.motif_idx == m))
+        .map(|u| {
+            u.and_then(|u| spelled(&u.seq))
+                .and_then(|n| u32::try_from(n).ok())
+        })
+        .collect();
+    Some((j, k, spelled))
+}
+
+/// Whether a tail runs on past its open repeat into an uncounted repeat beside it on a unit the
+/// open repeat's units cannot spell ([`tail_end_run`]): like a literal, that run closes the
+/// repeat with fewer than `min_run` of its units read (`TG` + one `CCGCTG` past a 30-unit body).
+pub(crate) fn reads_into_uncounted_run(
+    segs: &[CompiledSegment],
+    counted: &[bool],
+    (counts, chain, tail_bp): (&[u32], &[u16], usize),
+    (from_seg0, min_run, min_bp): (bool, u32, usize),
+) -> bool {
+    let Some((j, _, run)) = tail_end_run(segs, counted, (counts, chain), (from_seg0, min_run))
+    else {
+        return false;
+    };
+    // As for a literal, `min_bp` bases past the open repeat (`CG` + `CCGCTG` is too few).
+    let anchored = if from_seg0 { 0..j + 1 } else { j..segs.len() };
+    let open_bp: usize = anchored.map(|i| seg_bp(&segs[i], counts[i])).sum();
+    run.contains(&None) && tail_bp.saturating_sub(open_bp) >= min_bp
+}
+
+/// Folds a tail-end uncounted run the open repeat spells in full ([`tail_end_run`]) into that
+/// repeat, returning the units it adds: the prefix ends in `CCGCTG` on the body side, so a pure
+/// `CCG` 3' tail's `CCGCCG` "prefix" unit is two more open body units, not a prefix.
+pub(crate) fn fold_spelled_end_run(
+    segs: &[CompiledSegment],
+    counted: &[bool],
+    (counts, chain): (&mut [u32], &[u16]),
+    at: (bool, u32),
+) -> u32 {
+    let Some((j, k, run)) = tail_end_run(segs, counted, (counts, chain), at) else {
+        return 0;
+    };
+    let units: Option<u32> = run.iter().copied().sum();
+    let Some(n) = units.filter(|_| !run.is_empty() && counted.get(j) == Some(&true)) else {
+        return 0;
+    };
+    counts[j] += n;
+    counts[k] = 0;
+    n
+}
+
 /// Bases of `lit` from its repeat side (`from_seg0`: its start) that a run of `units` read on
 /// into it explains: whole units, then part of one (`CJD_PRNP` `r4` shares 20 bp with `R2`).
 fn repeat_prefix(lit: &[u8], units: &[&[u8]], from_seg0: bool) -> usize {
@@ -263,7 +349,8 @@ pub(crate) fn partial_state_factor(
 #[cfg(test)]
 mod tests {
     use super::{
-        anchor_tail_counts, fold_interrupted_open_run, literal_ambiguous, reads_into_literal,
+        anchor_tail_counts, fold_interrupted_open_run, fold_spelled_end_run, literal_ambiguous,
+        reads_into_literal, reads_into_uncounted_run,
     };
     use crate::catalog::types::{CompiledSegment, SegmentLengthPrior, UnitDef};
 
@@ -499,5 +586,63 @@ mod tests {
             (&[0, 4], &clean),
             (false, 2, 10)
         ));
+    }
+
+    /// `OPDM_TBC1D7` `(CCGCTG|CCGCCG)n (CCG)n`, the prefix uncounted: a 3' tail through the body
+    /// into one `CCGCTG` closes the body; a `CCGCCG` prefix unit is `CCG` the body spells.
+    #[test]
+    fn a_distinct_unit_of_an_uncounted_run_closes_the_count() {
+        let (segs, counted) = tbc1d7();
+        let chain = |p: u16| [&[p][..], &[0; 30]].concat();
+        let into = |counted: &[bool], p: u16, tail: usize, from_seg0: bool| {
+            let c = (&[1, 30][..], &chain(p)[..], tail);
+            reads_into_uncounted_run(&segs, counted, c, (from_seg0, 2, 10))
+        };
+        // `TG` + `CCGCTG` + 30 `CCG`: 11 bases past the body.
+        assert!(into(&counted, 1, 101, false));
+        assert!(!into(&counted, 2, 101, false));
+        // `CG` + `CCGCTG`: 8 bases past the body place nothing, as a literal's `min_bp`.
+        assert!(!into(&counted, 1, 98, false));
+        // From the 5' flank the prefix is read before the body: it closes nothing.
+        assert!(!into(&counted, 1, 101, true));
+        // A counted neighbour is no uncounted run.
+        assert!(!into(&[true, true], 1, 101, false));
+    }
+
+    /// A pure `CCG` 3' tail decoded `[1, 43]` with a `CCGCCG` prefix unit is 45 open body units.
+    #[test]
+    fn an_end_run_the_open_repeat_spells_folds_into_it() {
+        let (segs, counted) = tbc1d7();
+        let chain = |p: u16| [&[p][..], &[0; 43]].concat();
+        let mut c = [1, 43];
+        assert_eq!(
+            fold_spelled_end_run(&segs, &counted, (&mut c, &chain(2)), (false, 2)),
+            2
+        );
+        assert_eq!(c, [0, 45]);
+        let mut c = [1, 43];
+        assert_eq!(
+            fold_spelled_end_run(&segs, &counted, (&mut c, &chain(1)), (false, 2)),
+            0
+        );
+        assert_eq!(c, [1, 43]);
+    }
+
+    fn tbc1d7() -> ([CompiledSegment; 2], [bool; 2]) {
+        let unit = |seq: &[u8], motif_idx| UnitDef {
+            symbol: "u".to_owned(),
+            seq: seq.to_vec(),
+            motif_idx,
+        };
+        let prefix = CompiledSegment::Repeat {
+            id: "prefix".to_owned(),
+            units: vec![unit(b"CCGCTG", 1), unit(b"CCGCCG", 2)],
+            start_ln: vec![0.0, 0.0],
+            trans_ln_sparse: vec![Vec::new(), Vec::new()],
+            trans_floor_ln: 0.0,
+            end_states: vec![0],
+            length_prior: SegmentLengthPrior::Uniform { min: 1, max: 8 },
+        };
+        ([prefix, rep_m(b"CCG", 0)], [false, true])
     }
 }

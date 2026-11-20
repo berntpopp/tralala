@@ -28,6 +28,7 @@ mod motif_tally;
 pub mod no_reads;
 mod opt_in;
 pub mod params;
+mod partial_tail;
 pub mod pass_gq;
 pub mod pool_only;
 pub mod pool_shared;
