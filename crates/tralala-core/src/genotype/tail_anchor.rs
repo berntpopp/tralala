@@ -153,7 +153,8 @@ pub(crate) fn literal_ambiguous(
 /// explains ([`repeat_prefix`]), `tail` in pack orientation: the literal then closes the repeat
 /// like a flank. `DBQD2_XYLT1`'s 163 bp `tail` literal keeps its 3' flank out of short-read
 /// reach; reads through the body into it show the count (ws-16). An interior literal is closed
-/// by the segment after it, as before.
+/// by the segment after it, as before; a counted one (`SCA3_ATXN3` `prefix`) only when read whole.
+/// The window must occur once in the tail.
 pub(crate) fn reads_into_literal(
     segs: &[CompiledSegment],
     (counts, tail): (&[u32], &[u8]),
@@ -171,8 +172,15 @@ pub(crate) fn reads_into_literal(
         j.checked_sub(1)
     };
     let edge = next.filter(|&k| k == 0 || k + 1 == segs.len());
-    let (Some(CompiledSegment::Fixed { seq, .. }), Some(units)) =
-        (edge.and_then(|k| segs.get(k)), unit_seqs(&segs[j]))
+    // A literal the count includes, read in part, adds 0 of its units: it closes nothing.
+    let (
+        Some(CompiledSegment::Fixed {
+            seq,
+            counted_units: 0,
+            ..
+        }),
+        Some(units),
+    ) = (edge.and_then(|k| segs.get(k)), unit_seqs(&segs[j]))
     else {
         return false;
     };
@@ -189,7 +197,10 @@ pub(crate) fn reads_into_literal(
     };
     let slack = seg_bp(&segs[j], 1).saturating_sub(1);
     let near = at.map_or(0..0, |a| a.saturating_sub(slack)..a + slack + 1);
-    want.is_some() && near.into_iter().any(|a| tail.get(a..a + n) == want)
+    // The window must place the repeat end once: a periodic literal (`TBC1D7` `(CCGCTG)3`) fits
+    // a run decoded at the wrong count at some offset.
+    let once = want.is_some_and(|w| tail.windows(n).filter(|x| *x == w).count() == 1);
+    once && near.into_iter().any(|a| tail.get(a..a + n) == want)
 }
 
 /// Bases of `lit` from its repeat side (`from_seg0`: its start) that a run of `units` read on
@@ -441,6 +452,47 @@ mod tests {
             &segs,
             (&[0, 3, 0], &full),
             (true, 2, 10)
+        ));
+    }
+
+    /// `SCA3_ATXN3` `(CTG)n` + an 18 bp `prefix` literal the count includes (6 units): a 5' tail
+    /// through 21 units and 13 bases of it decodes `[21, 0]`, but the count is 27; a literal
+    /// read in part closes nothing it counts.
+    #[test]
+    fn a_counted_literal_read_in_part_closes_nothing() {
+        let prefix = b"TTGCTGCTTTTGCTGCTG";
+        let counted = CompiledSegment::Fixed {
+            id: "prefix".to_owned(),
+            seq: prefix.to_vec(),
+            counted_units: 6,
+        };
+        let segs = [rep(b"CTG"), counted];
+        let tail = [&b"CTG".repeat(21)[..], &prefix[..13]].concat();
+        assert!(!reads_into_literal(&segs, (&[21, 0], &tail), (true, 2, 10)));
+        let segs = [rep(b"CTG"), lit(prefix)];
+        assert!(reads_into_literal(&segs, (&[21, 0], &tail), (true, 2, 10)));
+    }
+
+    /// `OPDM_TBC1D7`-like `CCGCTG`x3 literal + `(CCG)n`, read from the 3' side on a genome whose
+    /// `CCGCTG` run is longer than the literal: `CCGCTG` decoded as mismatched `CCG` units puts
+    /// the body at 14, and the periodic literal matches at some offset near any count. A window
+    /// seen more than once in the tail places nothing (the XYLT1 tests keep a unique one).
+    #[test]
+    fn a_literal_window_that_recurs_in_the_tail_closes_nothing() {
+        let prefix = b"CCGCTGCCGCTGCCGCTG";
+        let segs = [lit(prefix), rep(b"CCG")];
+        let tail = [&b"CCGCTG".repeat(7)[..], &b"CCG".repeat(4)].concat();
+        assert!(!reads_into_literal(
+            &segs,
+            (&[0, 14], &tail),
+            (false, 2, 10)
+        ));
+        // The literal is periodic itself: even a clean read cannot place its window once.
+        let clean = [&b"GATTACAGTA"[..], &prefix[..], &b"CCG".repeat(4)].concat();
+        assert!(!reads_into_literal(
+            &segs,
+            (&[0, 4], &clean),
+            (false, 2, 10)
         ));
     }
 }
