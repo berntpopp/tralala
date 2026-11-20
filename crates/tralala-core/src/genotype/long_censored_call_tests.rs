@@ -7,6 +7,7 @@ use crate::catalog::LocusSpec;
 use crate::genotype::calibrate::SampleProfile;
 use crate::genotype::long_phase::SpanningLongObs;
 use crate::genotype::params::ShortModelParams;
+use crate::genotype::types::CalledAllele;
 use crate::genotype::types::{AssayMode, GenotypeConfig, LocusJob, LocusRefContext, TechMode};
 
 fn fixture() -> Result<(LocusSpec, LocusRefContext), String> {
@@ -66,6 +67,13 @@ fn censored(units: &[u32]) -> Vec<CensoredLongObs> {
 
 /// Sorted `REPCN`s of the diploid long-read call.
 fn call(span: &[u32], cens: &[u32]) -> Result<Vec<u32>, String> {
+    let mut u: Vec<u32> = alleles(span, cens)?.iter().map(|a| a.repcn).collect();
+    u.sort_unstable();
+    Ok(u)
+}
+
+/// Alleles of the diploid long-read call.
+fn alleles(span: &[u32], cens: &[u32]) -> Result<Vec<CalledAllele>, String> {
     let (locus, ctx) = fixture()?;
     let prof = profile(&locus, &ctx);
     let job = LocusJob {
@@ -79,9 +87,7 @@ fn call(span: &[u32], cens: &[u32]) -> Result<Vec<u32>, String> {
         class_motif: crate::genotype::class_motif::ClassMotifParams::DEFAULT,
     };
     let (alleles, _, _) = solve_polyploid_long(&job, &spanning(span), &censored(cens), &prof);
-    let mut u: Vec<u32> = alleles.iter().map(|a| a.repcn).collect();
-    u.sort_unstable();
-    Ok(u)
+    Ok(alleles)
 }
 
 /// dm1fold: a spanned 5/500 with censored reads past 512 (fold-backs) keeps its 5-unit allele:
@@ -123,5 +129,35 @@ fn censored_only_repcn_is_the_observed_lower_bound() -> Result<(), String> {
     assert_eq!((a.repcn, a.ci_lo), (1_489, 1_489));
     assert!(a.ci_hi > a.repcn, "{a:?}");
     assert!(a.allele_bp <= 1_489 * 3, "{a:?}");
+    Ok(())
+}
+
+/// ws-18 lone expanded spanner joining the censored expansion: the reads show 300 units, so the
+/// lower bound is at least 300 even when the censored tails stop at 250.
+#[test]
+fn censored_expansion_is_at_least_its_expanded_spanner() -> Result<(), String> {
+    let span = [[10; 15].as_slice(), &[300]].concat();
+    let all = alleles(&span, &[250, 240, 230, 220])?;
+    let exp = all.iter().max_by_key(|a| a.repcn).ok_or("no allele")?;
+    assert!(
+        exp.repcn >= 300 && exp.ci_lo >= 300 && exp.ci_hi >= 300,
+        "{exp:?}"
+    );
+    assert!(
+        exp.allele_bp >= 900 && exp.motif_counts.iter().all(|&u| u >= 300),
+        "{exp:?}"
+    );
+    Ok(())
+}
+
+/// The stutter boundary is inclusive: a minor cluster exactly `long_small_allele_min_sep_units`
+/// (5) below the major yields to overshooting censored reads (issue #20's 35 with stutter at 30
+/// is that geometry), so a real 25/30 with two such reads loses its 25; 6 below is an allele.
+#[test]
+fn stutter_boundary_is_the_min_separation_inclusive() -> Result<(), String> {
+    let at = [[25; 4].as_slice(), &[30; 6]].concat();
+    assert_eq!(call(&at, &[60, 55])?.first(), Some(&30));
+    let past = [[24; 4].as_slice(), &[30; 6]].concat();
+    assert_eq!(call(&past, &[60, 55])?, vec![24, 30]);
     Ok(())
 }
