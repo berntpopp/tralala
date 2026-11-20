@@ -4,7 +4,7 @@
 //! length rests on pooled pairs alone, which a stray anchored `IRR` or two can claim whole
 //! (sample-wide satellite pairs). Such a call is flagged and its `GQ` capped; the genotype stays.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -17,6 +17,7 @@ use crate::seq::canonical_motif;
 use crate::genotype::calibrate::SampleProfile;
 use crate::genotype::expansion_evidence::evidence;
 use crate::genotype::fragment::ClassifiedFragments;
+use crate::genotype::motif_tally::counted_repeat_units;
 use crate::genotype::short::AllocatedIrrEvidence;
 use crate::genotype::short_rates::expected_anchored_irrs;
 use crate::genotype::types::{LocusCall, LocusJob};
@@ -102,14 +103,14 @@ impl Default for PoolOnlyParams {
 /// expected anchored count sees the same depth as the counted (thinned) fragments.
 pub(crate) fn flag_call(
     call: &mut LocusCall,
-    alloc: &AllocatedIrrEvidence,
+    (locus, alloc): (&LocusSpec, &AllocatedIrrEvidence),
     cn_profile: &SampleProfile,
 ) {
     let po = cn_profile.short_model.sink_gate.pool_only;
     let pooled = alloc.extra_counts.values().any(|&c| c > 0);
     let longest = call.alleles.iter().map(|a| a.allele_bp).max().unwrap_or(0);
     let supra =
-        f64::from(longest) > cn_profile.insert_mean || capture_pairs(call, alloc, cn_profile);
+        f64::from(longest) > cn_profile.insert_mean || capture_pairs(locus, alloc, cn_profile);
     let expected = expected_anchored_irrs(longest, cn_profile);
     let anchored = f64::from(call.read_counts.anchored_irr);
     if po.enabled && pooled && supra && anchored < po.min_anchored_frac * expected {
@@ -129,19 +130,36 @@ pub(crate) fn capture_motif_floor(
         return;
     }
     let w = profile.short_model.sink_gate.pool_only.capture_motif_weight;
-    for m in &locus.motifs_ref_oriented {
-        weights.entry(canonical_motif(m)).or_insert(w);
+    for m in expansion_motifs(locus) {
+        weights.entry(m).or_insert(w);
+    }
+}
+
+/// Canonical motifs an expansion of `locus` is made of: the units of its classes' counted
+/// repeat segments (not `TBC1D7`'s uncounted `(CCGCTG)n` prefix), else its catalogue motifs.
+fn expansion_motifs(locus: &LocusSpec) -> BTreeSet<Vec<u8>> {
+    let counted: BTreeSet<Vec<u8>> = (locus.branches.iter())
+        .flat_map(counted_repeat_units)
+        .flatten()
+        .map(|u| canonical_motif(&u.seq))
+        .collect();
+    if counted.is_empty() {
+        locus
+            .motifs_ref_oriented
+            .iter()
+            .map(|m| canonical_motif(m))
+            .collect()
+    } else {
+        counted
     }
 }
 
 /// Capture: a long-motif locus took pooled pairs above `capture_background`, the pool-only
 /// signal even below the insert mean (expansion fragments there are short, ws-14 C9).
-fn capture_pairs(call: &LocusCall, alloc: &AllocatedIrrEvidence, profile: &SampleProfile) -> bool {
-    let po = profile.short_model.sink_gate.pool_only;
+fn capture_pairs(locus: &LocusSpec, alloc: &AllocatedIrrEvidence, profile: &SampleProfile) -> bool {
     let pairs: u32 = alloc.extra_counts.values().sum();
-    let long_motif =
-        (call.motifs_ref.iter().map(Vec::len).max()).is_some_and(|l| l >= po.capture_min_motif_len);
-    profile.assay == AssayMode::Capture && long_motif && f64::from(pairs) > po.capture_background
+    capture_background(locus, profile.assay, &profile.short_model)
+        .is_some_and(|b| f64::from(pairs) > b)
 }
 
 /// The capture background of `locus` (`capture_background`), or `None` off capture or when
@@ -152,7 +170,7 @@ pub(crate) fn capture_background(
     model: &ShortModelParams,
 ) -> Option<f64> {
     let po = model.sink_gate.pool_only;
-    let longest = locus.motifs_ref_oriented.iter().map(Vec::len).max();
+    let longest = expansion_motifs(locus).iter().map(Vec::len).max();
     (assay == AssayMode::Capture && longest.is_some_and(|l| l >= po.capture_min_motif_len))
         .then_some(po.capture_background)
 }
@@ -271,6 +289,37 @@ mod tests {
         assert_eq!(super::capture_background(&f, p.assay, &p.short_model), None);
     }
 
+    /// The floor and background follow the motifs an expansion is made of: `TBC1D7`'s 6-bp
+    /// units sit in its uncounted prefix (and its opt-in `pure_ccg` is `CCG`), so the CCG locus
+    /// claims no capture pool share (ws-20: 50 of 210 real exomes `POOL_ONLY` "affected"); `C9`
+    /// still does.
+    #[test]
+    fn capture_floor_counts_only_expansion_motifs() -> Result<(), String> {
+        let Some(mut p) = profile() else {
+            unreachable!("profile")
+        };
+        p.assay = crate::genotype::types::AssayMode::Capture;
+        let load = |id: &str| {
+            let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join(format!("../../packs/{id}/pack.json"));
+            let json = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+            crate::catalog::load_pack_json(&json, "hg38").map_err(|e| e.to_string())
+        };
+        let floor = |locus: &crate::catalog::LocusSpec| {
+            let mut w = BTreeMap::new();
+            capture_motif_floor(&mut w, locus, &p);
+            w.into_keys().collect::<Vec<_>>()
+        };
+        let tbc = load("OPDM_TBC1D7")?;
+        assert_eq!(floor(&tbc), Vec::<Vec<u8>>::new());
+        assert_eq!(
+            super::capture_background(&tbc, p.assay, &p.short_model),
+            None
+        );
+        assert_eq!(floor(&load("FTDALS1_C9orf72")?), vec![b"CCCCGG".to_vec()]);
+        Ok(())
+    }
+
     /// `no_reads.no_call` off: a locus short of own reads keeps its genotype.
     #[test]
     fn no_call_off_genotypes_from_pooled_pairs() -> Result<(), String> {
@@ -384,6 +433,13 @@ mod tests {
         };
         p.assay = crate::genotype::types::AssayMode::Capture;
         c.motifs_ref = vec![b"GGGGCC".to_vec()];
+        let bed = "chr1\t1000\t1040\tID=X;MOTIFS=GGGGCC;STRUC=(GGGGCC)n\n";
+        let Some(locus) = crate::catalog::parse_trgt_catalog(bed)
+            .ok()
+            .map(|mut v| v.remove(0))
+        else {
+            unreachable!("locus")
+        };
         c.alleles = vec![crate::genotype::types::CalledAllele {
             repcn: 26,
             ci_lo: 12,
@@ -402,7 +458,7 @@ mod tests {
             let mut alloc = crate::genotype::short::AllocatedIrrEvidence::default();
             alloc.extra_counts.insert(b"CCCCGG".to_vec(), pairs);
             let mut c = c.clone();
-            super::flag_call(&mut c, &alloc, &p);
+            super::flag_call(&mut c, (&locus, &alloc), &p);
             c.str_flags.iter().any(|f| f == super::POOL_ONLY_FLAG)
         };
         assert!(flagged(4));
