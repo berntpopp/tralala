@@ -26,6 +26,7 @@ mod mc_split;
 mod mosaic_gq;
 mod motif_tally;
 pub mod no_reads;
+mod opt_in;
 pub mod params;
 pub mod pass_gq;
 pub mod pool_only;

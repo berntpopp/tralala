@@ -529,6 +529,7 @@ fn deduplicate_branches(raw_branches: Vec<ClassBranch>) -> Vec<ClassBranch> {
         if let Some(existing) = found {
             existing.ln_prior = ln_add_exp(existing.ln_prior, br.ln_prior);
             existing.merged_ids.push(br.id);
+            existing.opt_in &= br.opt_in;
         } else {
             deduped.push(br);
         }
@@ -579,6 +580,7 @@ pub(crate) fn compile_all_branches(ctx: &PackBuildCtx<'_>) -> Result<Vec<ClassBr
         segments: base_segs,
         counted_mask: base_mask,
         merged_ids: Vec::new(),
+        opt_in: false,
     });
 
     for (idx, ac) in ctx.pack.allele_classes.iter().enumerate() {
@@ -595,6 +597,7 @@ pub(crate) fn compile_all_branches(ctx: &PackBuildCtx<'_>) -> Result<Vec<ClassBr
             segments: compiled,
             counted_mask: mask,
             merged_ids: Vec::new(),
+            opt_in: ac.weight <= 0.0,
         });
     }
     Ok(deduplicate_branches(branches))

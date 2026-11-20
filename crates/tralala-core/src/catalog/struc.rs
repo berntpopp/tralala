@@ -285,6 +285,7 @@ fn maybe_build_spacer_lost_branch(
         segments: modified,
         counted_mask: mask.to_vec(),
         merged_ids: Vec::new(),
+        opt_in: false,
     })
 }
 
@@ -353,6 +354,7 @@ fn build_flat_branches(segs: Vec<CompiledSegment>, mask: Vec<bool>) -> Vec<Class
                 segments: segs,
                 counted_mask: mask,
                 merged_ids: Vec::new(),
+                opt_in: false,
             },
             spacer_lost,
         ]
@@ -364,6 +366,7 @@ fn build_flat_branches(segs: Vec<CompiledSegment>, mask: Vec<bool>) -> Vec<Class
             segments: segs,
             counted_mask: mask,
             merged_ids: Vec::new(),
+            opt_in: false,
         }]
     }
 }
