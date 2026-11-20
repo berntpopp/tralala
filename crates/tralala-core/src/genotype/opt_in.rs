@@ -48,8 +48,17 @@ fn retain_shown(
 
 /// Reads and in-repeat pairs that show `b`.
 fn shown_by(b: &ActiveBranch, frags: &ClassifiedFragments, alloc: &AllocatedIrrEvidence) -> usize {
+    // A read shows every class that fits it as well as its best decode: same-motif classes that
+    // differ only in length or purity (SCA1 `pure`/`pure_mutable_normal`) tie on such reads.
+    let fits_best = |e: &crate::genotype::fragment::EnclosingFrag, i: usize| {
+        e.branch_decomps
+            .get(i)
+            .copied()
+            .flatten()
+            .is_some_and(|(_, ln)| ln >= e.best_decomp.ln_likelihood)
+    };
     let enclosing = (frags.enclosing.iter())
-        .filter(|e| Some(e.best_decomp.branch_idx) == b.branch_idx)
+        .filter(|e| b.branch_idx.is_some_and(|i| fits_best(e, i)))
         .count();
     let partials = (frags.flanking_partials.iter())
         .filter(|f| f.branch_id == b.branch_id)
