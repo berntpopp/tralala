@@ -141,6 +141,8 @@ fn flank_like_motifs_are_matched_exactly() {
         depth: long,
         default_max: 21,
         reference: &reference,
+        default_motifs: vec![b"AAAAG".to_vec()],
+        whole: &[],
     };
     let mut al = [
         allele(11, "default", Some(b"AAAAG".repeat(11)), true),
@@ -236,29 +238,105 @@ fn long_unresolved_is_never_carrier() {
     assert_eq!(out.0, Some("inconclusive"));
 }
 
-/// Round 5 #3: two sequence-less alleles keep one shown class only on a homozygote's dosage;
-/// at a het's the shorter is the default, unresolved.
+/// Round 5 #3 / round 7: two sequence-less alleles keep one shown class only on a
+/// homozygote's dosage (`hom_fraction_min` x a het's); a het's count (13 vs 12.6) splits them.
 #[test]
 fn two_alleles_share_a_class_only_on_hom_dosage() {
     let m = motif_read();
-    let names: Vec<Vec<u8>> = (0..13_u8).map(|i| vec![b'q', i]).collect();
+    let names: Vec<Vec<u8>> = (0..24_u8).map(|i| vec![b'q', i]).collect();
     let reads: Vec<(&[u8], &[u8])> = names.iter().map(|q| (q.as_slice(), m.as_slice())).collect();
-    let mut al = [
-        allele(300, "pathogenic", None, false),
-        allele(800, "pathogenic", None, false),
-    ];
-    run(&mut al, &fame(), &reads[..4], DEEP);
-    assert_eq!(
-        [al[0].branch_id.as_str(), al[1].branch_id.as_str()],
-        ["default", "pathogenic"]
-    );
-    assert!(!al[0].class_resolved);
+    for n in [4, 13] {
+        let mut al = [
+            allele(300, "pathogenic", None, false),
+            allele(800, "pathogenic", None, false),
+        ];
+        run(&mut al, &fame(), &reads[..n], DEEP);
+        assert_eq!(
+            [al[0].branch_id.as_str(), al[1].branch_id.as_str()],
+            ["default", "pathogenic"],
+            "{n}"
+        );
+        assert!(!al[0].class_resolved);
+    }
     let mut al = [
         allele(300, "pathogenic", None, false),
         allele(800, "pathogenic", None, false),
     ];
     run(&mut al, &fame(), &reads, DEEP);
     assert!(al.iter().all(|a| a.branch_id == "pathogenic"));
+}
+
+/// Round 7 (a): a het `AAGGG` at ~1x and a sequence-less 300 the posterior also put on
+/// `AAGGG_exp` (an `AAAAG` past `AAAAG_exp`, or an unlisted motif) is never affected.
+#[test]
+fn het_dosage_with_two_posterior_holders_is_not_affected() {
+    let g = b"AAGGG".repeat(30);
+    let names: Vec<Vec<u8>> = (0..13_u8).map(|i| vec![b'q', i]).collect();
+    let reads: Vec<(&[u8], &[u8])> = names.iter().map(|q| (q.as_slice(), g.as_slice())).collect();
+    let mut al = [
+        allele(300, "pathogenic", None, false),
+        allele(1_000, "pathogenic", None, false),
+    ];
+    run(&mut al, &rfc1(), &reads, DEEP);
+    assert_ne!(locus_fields(&rfc1(), &al, 2).1, Some("affected"));
+}
+
+/// Round 7 (b): past the default's range an allele is the default only on default-motif
+/// evidence: a long-read 400-unit repeat of no listed motif is not `normal`; pure `AAAAG` is.
+#[test]
+fn long_allele_of_no_listed_motif_is_not_the_default() {
+    let mut spec = rfc1();
+    spec.bands = vec![crate::clinical::Band {
+        label: "normal".to_owned(),
+        min: 1,
+        max: Some(11),
+    }];
+    let mut benign = spec.classes[0].clone();
+    benign.id = "aaaag_exp".to_owned();
+    benign.label = Some("benign".to_owned());
+    benign.motifs = Vec::new();
+    spec.classes.push(benign);
+    let long = MotifDepth {
+        read_len: 5_000.0,
+        insert_mean: f64::INFINITY,
+        ..DEEP
+    };
+    for (seq, normal) in [(b"AACCT".repeat(400), false), (b"AAAAG".repeat(400), true)] {
+        let mut al = [
+            allele(11, "default", Some(b"AAAAG".repeat(11)), true),
+            allele(400, "default", Some(seq), true),
+        ];
+        let out = run(&mut al, &spec, &[], long);
+        let (bands, zyg, _) = locus_fields(&spec, &al, 2);
+        let zyg = out.settle(Some(&spec), (zyg, false)).0;
+        assert_eq!(bands[1].as_deref() == Some("normal"), normal);
+        assert_eq!(zyg == Some("unaffected"), normal);
+    }
+}
+
+/// Round 7 #3: an `AAAAG` 60 beside a het `AAGGG` expansion is the default when the class
+/// reads are one haplotype's (het dosage, placed on the other allele) and in-repeat reads show
+/// the default motif: the carrier stays a carrier (not by class minimum lengths: placeholders).
+#[test]
+fn het_class_elsewhere_and_default_reads_resolve_the_other_allele() {
+    let spec = rfc1();
+    let (g, a) = (b"AAGGG".repeat(30), b"AAAAG".repeat(30));
+    let names: Vec<Vec<u8>> = (0..15_u8).map(|i| vec![b'q', i]).collect();
+    let reads: Vec<(&[u8], &[u8])> = (names.iter().enumerate())
+        .map(|(i, q)| {
+            (
+                q.as_slice(),
+                if i < 13 { g.as_slice() } else { a.as_slice() },
+            )
+        })
+        .collect();
+    let mut al = [
+        allele(60, "default", None, false),
+        allele(1_000, "default", None, false),
+    ];
+    let out = run(&mut al, &spec, &reads, DEEP);
+    assert_eq!(out, MotifCall::Clear);
+    assert_eq!(locus_fields(&spec, &al, 2).1, Some("carrier"));
 }
 
 /// Round 5 #4: a read aligned before the repeat counts only its trailing clip.
@@ -284,4 +362,26 @@ fn read_ending_before_the_repeat_counts_its_trailing_clip() {
     let reads = [rec];
     let kept = locus_reads(&reads, (1_000, 3_000), (1_500, 2_000));
     assert_eq!(kept[0].1, m.as_slice());
+}
+
+/// Round 7: default-motif evidence is read on the whole locus-tied read: an in-repeat read
+/// aligned with M over the short reference repeat keeps its 150 `AAAAG` bases.
+#[test]
+fn default_evidence_uses_whole_reads() {
+    let body = b"AAAAG".repeat(30);
+    let rec = |q: &[u8]| RawReadRecord {
+        qname: q.to_vec(),
+        seq: body.clone(),
+        pos0: 1_500,
+        end0: 1_650,
+        mapq: 60,
+        cigar_ops: vec![150 << 4],
+        next_pos0: 1_200,
+        ..RawReadRecord::default()
+    };
+    let reads = [rec(b"a"), rec(b"b")];
+    let parts = locus_reads(&reads, (1_000, 3_000), (1_500, 1_555));
+    assert!(parts.iter().all(|r| r.1.len() == 55));
+    let whole = super::whole_reads(&reads, (1_000, 3_000));
+    assert!(whole.iter().all(|r| r.1.len() == 150));
 }

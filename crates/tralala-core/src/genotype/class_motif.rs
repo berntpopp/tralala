@@ -37,6 +37,12 @@ pub struct ClassMotifParams {
     pub het_fraction_min: f64,
     /// Broken units (one base substituted, lost or added) a long-read run may hold (`1`).
     pub max_errors_long: usize,
+    /// Molecules, as a multiple of a het's expected, for two sequence-less alleles to keep one
+    /// shown class (`1.5`): a het's count never makes a homozygote.
+    pub hom_fraction_min: f64,
+    /// Share of an allele's (or read's) k-mers that are default-motif units for default-motif
+    /// evidence past the default's range (`0.7`).
+    pub default_share_min: f64,
 }
 
 impl ClassMotifParams {
@@ -47,11 +53,13 @@ impl ClassMotifParams {
         absent_min_expected: 5.0,
         het_fraction_min: 0.2,
         max_errors_long: 1,
+        hom_fraction_min: 1.5,
+        default_share_min: 0.7,
     };
 
     /// Validation rules.
     #[must_use]
-    pub(crate) fn rules(self) -> [(&'static str, bool); 5] {
+    pub(crate) fn rules(self) -> [(&'static str, bool); 7] {
         [
             ("class_motif.min_units >= 2", self.min_units >= 2),
             ("class_motif.min_reads >= 1", self.min_reads >= 1),
@@ -66,6 +74,14 @@ impl ClassMotifParams {
             (
                 "class_motif.max_errors_long < class_motif.min_units - 1",
                 self.max_errors_long + 1 < self.min_units,
+            ),
+            (
+                "class_motif.hom_fraction_min >= 1",
+                self.hom_fraction_min >= 1.0,
+            ),
+            (
+                "0 <= class_motif.default_share_min <= 1",
+                (0.0..=1.0).contains(&self.default_share_min),
             ),
         ]
     }
@@ -214,6 +230,15 @@ fn repeat_part(r: &RawReadRecord, win: (i64, i64), span: (u64, u64)) -> &[u8] {
     r.seq.get(b..e).unwrap_or(&r.seq)
 }
 
+/// `(qname, whole read)` of the non-duplicate locus-evidence reads of `win` (default-motif
+/// evidence: an in-repeat read is all default units however it was aligned).
+fn whole_reads(reads: &[RawReadRecord], win: (i64, i64)) -> Vec<NamedSeq<'_>> {
+    (reads.iter())
+        .filter(|r| !r.is_duplicate() && at_locus(r, win))
+        .map(|r| (r.qname.as_slice(), r.seq.as_slice()))
+        .collect()
+}
+
 /// `(qname, repeat bases)` ([`repeat_part`]) of the non-duplicate locus-evidence reads of `win`.
 fn locus_reads(reads: &[RawReadRecord], win: (i64, i64), span: (u64, u64)) -> Vec<NamedSeq<'_>> {
     (reads.iter())
@@ -288,6 +313,37 @@ pub(crate) fn expected_class(dp: MotifDepth, geometry: [u32; 3], k: usize, n: us
     dp.depth / len * starts.min((len + seg - 2.0 * run + 1.0).max(0.0))
 }
 
+/// Canonical repeat-unit motifs of `locus`'s default branch.
+fn default_motifs(locus: &crate::catalog::LocusSpec) -> Vec<Vec<u8>> {
+    let units = (locus.branches.first().into_iter())
+        .flat_map(|b| &b.segments)
+        .filter_map(|s| match s {
+            crate::catalog::CompiledSegment::Repeat { units, .. } => Some(units),
+            _ => None,
+        })
+        .flatten();
+    let set: BTreeSet<Vec<u8>> = units.map(|u| crate::seq::canonical_motif(&u.seq)).collect();
+    set.into_iter().collect()
+}
+
+/// Share of `seq`'s k-mer starts that begin a default-motif unit (any rotation, either strand).
+fn default_share(seq: &[u8], motifs: &[Vec<u8>]) -> f64 {
+    let units: Vec<Vec<u8>> = (motifs.iter())
+        .flat_map(|m| [m.clone(), revcomp_bytes(m)])
+        .flat_map(|m| (0..m.len()).map(move |r| [&m[r..], &m[..r]].concat()))
+        .collect();
+    let hit = |i: usize| {
+        units
+            .iter()
+            .any(|u| seq.get(i..i + u.len()) == Some(u.as_slice()))
+    };
+    let n = seq
+        .len()
+        .saturating_sub(motifs.iter().map(Vec::len).max().unwrap_or(0))
+        + 1;
+    usize_to_f64((0..n).filter(|&i| hit(i)).count()) / usize_to_f64(n.max(1))
+}
+
 /// What [`assign_motif_classes`] weighs: locus reads, depth and the default class's most units.
 pub(crate) struct Evidence<'a> {
     pub(crate) reads: &'a [NamedSeq<'a>],
@@ -296,9 +352,32 @@ pub(crate) struct Evidence<'a> {
     /// The locus reference window: a motif with a run there (at the long-read error
     /// allowance) is matched exactly only (RFC1's flank `AAGAG` tract).
     pub(crate) reference: &'a [u8],
+    /// Canonical repeat-unit motifs of the default class (positive default evidence).
+    pub(crate) default_motifs: Vec<Vec<u8>>,
+    /// The locus reads whole (default-motif evidence); empty: `reads`.
+    pub(crate) whole: &'a [NamedSeq<'a>],
 }
 
 impl Evidence<'_> {
+    /// Default-motif evidence past the default's range on short reads: `min_reads` molecules
+    /// with a default-motif stretch longer than any default-range allele.
+    fn default_reads(&self, p: &ClassMotifParams) -> bool {
+        let k = self.default_motifs.first().map_or(0, Vec::len);
+        let past = (self.default_max as usize)
+            .saturating_add(2)
+            .saturating_mul(k);
+        let long = |s: &&[u8]| {
+            s.len() > past && default_share(s, &self.default_motifs) >= p.default_share_min
+        };
+        let src = if self.whole.is_empty() {
+            self.reads
+        } else {
+            self.whole
+        };
+        let names: BTreeSet<&[u8]> = (src.iter()).filter(|r| long(&r.1)).map(|r| r.0).collect();
+        k > 0 && names.len() >= p.min_reads
+    }
+
     /// Broken units a run may hold: `max_errors_long` on long reads, none on short ones.
     fn errs(&self, p: &ClassMotifParams) -> usize {
         if self.depth.long_reads() {
@@ -327,6 +406,7 @@ pub(crate) fn apply(job: &LocusJob<'_>, alleles: &mut [CalledAllele]) -> MotifCa
     let [lo, hi] = [job.ref_ctx.win_start0, job.ref_ctx.win_end0]
         .map(|x| i64::try_from(x).unwrap_or(i64::MAX));
     let reads = locus_reads(job.reads, (lo, hi), (job.locus.start0, job.locus.end));
+    let whole = whole_reads(job.reads, (lo, hi));
     let default_max = job
         .locus
         .branches
@@ -337,6 +417,8 @@ pub(crate) fn apply(job: &LocusJob<'_>, alleles: &mut [CalledAllele]) -> MotifCa
         depth: job.depth,
         default_max,
         reference: &job.ref_ctx.ref_window,
+        default_motifs: default_motifs(job.locus),
+        whole: &whole,
     };
     assign_motif_classes(alleles, spec, &ev, &job.class_motif)
 }
@@ -425,7 +507,11 @@ pub(crate) fn assign_motif_classes(
         .fold(f64::INFINITY, f64::min);
     // ponytail: absence is judged over the whole locus, not per flank, so a carrier baited
     // from one flank only can still look absent; needs per-flank read counts.
-    let absent = !any_hit && reach.is_finite() && reach >= p.absent_min_expected;
+    // Class reads all one haplotype's (shown, het dosage) leave the other alleles as quiet as none.
+    let one_hap =
+        |d: &Dose<'_>| shown.contains(&d.id) && usize_to_f64(d.seen) < p.hom_fraction_min * d.het;
+    let explained = !shown.is_empty() && dose.iter().filter(|d| d.seen > 0).all(one_hap);
+    let absent = (!any_hit || explained) && reach.is_finite() && reach >= p.absent_min_expected;
     let floor = (spec.classes.iter())
         .filter(|c| !c.motifs.is_empty())
         .map(|c| c.min_units.unwrap_or(0))
@@ -433,13 +519,19 @@ pub(crate) fn assign_motif_classes(
         .unwrap_or(0);
     // Too short for every motif class, and within the default's range (ws-13 length bounds).
     let short = |a: &CalledAllele| a.ci_hi.max(a.repcn) < floor && a.repcn <= ev.default_max;
+    let default_reads = ev.default_reads(p);
     for a in alleles.iter_mut() {
         let own = (a.alt_seq.as_ref()).map(|s| classes_in(spec, s, p.min_units, ev.errs(p)));
         let held = |c: &&str| own.as_ref().map_or(*c == a.branch_id, |o| o.contains(c));
         let class = shown.iter().copied().find(|c| held(c));
-        let resolved = match &own {
-            Some(o) => class.is_some() || o.is_empty(),
-            None => class.is_some() || absent || short(a),
+        // Past the default's range the default needs default-motif evidence, not just no class.
+        let within = a.repcn <= ev.default_max;
+        let resolved = match (&own, &a.alt_seq) {
+            (Some(o), Some(seq)) => {
+                let default = default_share(seq, &ev.default_motifs) >= p.default_share_min;
+                class.is_some() || (o.is_empty() && (within || default))
+            }
+            _ => class.is_some() || short(a) || (absent && (within || default_reads)),
         };
         class.unwrap_or("default").clone_into(&mut a.branch_id);
         a.class_resolved = resolved;
@@ -467,12 +559,12 @@ fn explained_dropped<'a>(spec: &ClinicalSpec, shown: &[&'a str]) -> Vec<&'a str>
 }
 
 /// A shown class two sequence-less alleles hold (their posterior branches) on less than a
-/// homozygote's dosage (`2 * het_fraction_min` of a het's expected molecules) stays only on the
+/// homozygote's dosage (`hom_fraction_min` x a het's expected molecules) stays only on the
 /// longer: the shorter is the default, unresolved (`AAGGG`/`AAAGGG x300` read as `AAGGG` twice).
 fn split_het_holders(alleles: &mut [CalledAllele], dose: &[Dose<'_>], p: &ClassMotifParams) {
     for d in dose
         .iter()
-        .filter(|d| usize_to_f64(d.seen) < 2.0 * p.het_fraction_min * d.het)
+        .filter(|d| usize_to_f64(d.seen) < p.hom_fraction_min * d.het)
     {
         let holds = |a: &CalledAllele| a.alt_seq.is_none() && a.branch_id == d.id;
         let longest = alleles.iter().filter(|a| holds(a)).map(|a| a.repcn).max();
