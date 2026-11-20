@@ -467,6 +467,35 @@ fn xylt1_expanded_allele_at_30x_is_never_an_exact_undercount() -> TestResult {
     Ok(())
 }
 
+/// `OPDM_TBC1D7` normals at ~30x (every 8th pair): an 18 bp uncounted `prefix` literal sits
+/// between the 5' flank and the `(CCG)n` body; 3'-anchored reads through the body into it show
+/// the count (ws-16 review: judged against truth, not against the old call).
+#[test]
+fn tbc1d7_alleles_at_30x_are_exact() -> TestResult {
+    let locus = pack("OPDM_TBC1D7")?;
+    let hap = |n: usize| [&b"CCGCTGCCGCTGCCGCTG"[..], &b"CCG".repeat(n)].concat();
+    for (a, b) in [(4, 14), (4, 10), (6, 16), (8, 20)] {
+        for seed in 1..=3 {
+            let haps = [hap(a), hap(b)];
+            let got = call_on(
+                locus.clone(),
+                &haps[0],
+                &[(&haps[0], 37), (&haps[1], 37)],
+                (seed, 8),
+            );
+            let mut n: Vec<u32> = got.iter().map(|t| t.0).collect();
+            n.sort_unstable();
+            eprintln!("TBC {a}/{b} seed {seed}: {got:?}");
+            assert_eq!(
+                n,
+                vec![u32::try_from(a)?, u32::try_from(b)?],
+                "{a}/{b} seed {seed}"
+            );
+        }
+    }
+    Ok(())
+}
+
 /// ponytail: KNOWN FAIL, left ignored (WS-3Y). The long allele with the LONGER internal run is
 /// undercounted, more so the larger the difference: (7,16)/(12,25) calls 23-24 and
 /// (7,16)/(17,25) 21-23, while the control (7,16)/(7,25) is 25 and (12,16)/(7,25) is exact.
