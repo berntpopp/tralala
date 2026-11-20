@@ -179,7 +179,7 @@ fn build_single_grid_point(
     );
     let bit = if b_i < 63 { 1_u64 << b_i } else { 0 };
     let k_match = bucket_masks.iter().filter(|&&mk| (mk & bit) != 0).count();
-    let per_bucket = if profile.is_paired_end && k_match > 0 {
+    let per_bucket = if k_match > 0 {
         profile.gc_ratio
             * profile.rho
             * profile.dup_scale
