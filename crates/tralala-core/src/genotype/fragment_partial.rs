@@ -145,8 +145,7 @@ fn tail_into_literal(
     } else {
         Cow::Borrowed(tail)
     };
-    let bp = (env.p.min_anchor_bp, env.p.edge_literal_anchor_bp);
-    let at = (from_seg0, env.p.segment_min_run, bp);
+    let at = (from_seg0, env.p.segment_min_run, env.p.min_anchor_bp);
     reads_into_literal(&cb.segments, (counts, &pack), at)
 }
 
@@ -265,7 +264,7 @@ fn weak_end_demotion(
 ) -> Option<Demoted> {
     let (n, min_llr) = (hit.seq_plus.len(), env.p.short_anchor_min_llr);
     let short = |bp: usize| bp < env.p.min_anchor_bp;
-    let k = env.p.sink_gate.no_reads.min_unique_anchor_bp.min(n);
+    let k = (2 * env.p.min_anchor_bp).min(n);
     let fail_l = short(le)
         && (in_literal(&hit.seq_plus[..k], env)
             || !far_flank_explains(hit, (0, rs), (false, le, min_llr), env, scratch));
@@ -292,7 +291,7 @@ fn weak_end_demotion(
     }
 }
 
-/// Whether a read end's `min_unique_anchor_bp` bases (`+` strand) lie in a literal of the locus:
+/// Whether a read end's `2 * min_anchor_bp` bases (`+` strand) lie in a literal of the locus:
 /// its short flank piece is then the literal's (`DBQD2_XYLT1`'s `tail` holds the 5' flank's last
 /// 7 bp `CGCTCGG`, so reads starting there made 0-unit enclosing alleles; ws-16).
 fn in_literal(end: &[u8], env: &ClassifyEnv<'_>) -> bool {
@@ -427,6 +426,10 @@ fn recurring<K: Ord>(keys: &[(K, &[u8])], min: u32) -> Vec<bool> {
     let min = usize::try_from(min).unwrap_or(usize::MAX);
     keys.iter().map(|(k, _)| seen[k].len() >= min).collect()
 }
+
+#[cfg(test)]
+#[path = "fragment_flip_tests.rs"]
+mod flip_tests;
 
 #[cfg(test)]
 mod tests {

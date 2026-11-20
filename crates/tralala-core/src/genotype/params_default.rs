@@ -54,7 +54,6 @@ impl Default for ShortModelParams {
             triploid_top_k: 28,
             novel_branch_ln_prior: -6.0,
             split_literal_bp: 20,
-            edge_literal_anchor_bp: 100,
             purity_phase_window_bp: 150,
             partial_min_purity: 0.75,
             segment_contiguity_min: 0.80,
