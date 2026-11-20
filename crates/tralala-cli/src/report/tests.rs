@@ -570,7 +570,7 @@ fn provenance_section_lists_run_inputs_and_short_hashes_with_full_ones_folded() 
     let page = render_with(&CALL.replacen("{\n", &format!("{{\n{PROV}"), 1));
     let at = page.find("id=\"prov-h\"").expect("a Provenance section");
     assert!(
-        page[..at].contains("run 2026-11-20T16:05:12Z"),
+        page[..at].contains("2026-11-20T16:05:12Z (UTC)"),
         "header shows the run time"
     );
     let sec = &page[at..];

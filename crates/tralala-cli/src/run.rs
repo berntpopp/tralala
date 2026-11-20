@@ -24,6 +24,7 @@ use tralala_io::harvest::{
 
 use crate::catalog::{load_catalog_and_packs, load_combined_catalog};
 use crate::cli::{CallArgs, Command, ProfileArgs, SexArg, SinksArgs, ValidateCatalogArgs};
+use crate::provenance::for_call;
 use crate::sinks::{drop_unused_long_tracts, harvested_label, select_irr_sinks};
 
 const OUT_BUF_BYTES: usize = 64 * 1024;
@@ -308,7 +309,7 @@ fn run_call<W: Write>(args: &CallArgs, stdout_sink: &mut W) -> Result<(), String
         ds.irr_sinks_used,
         effective_tech.is_long_read(),
     );
-    let prov = crate::provenance::for_call(args, started, &pack_files, sample_name)?;
+    let prov = for_call(args, started, &pack_files, (sample_name, &ds.locus_reads))?;
     emit_call_outputs(
         args,
         (
