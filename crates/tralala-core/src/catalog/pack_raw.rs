@@ -152,7 +152,7 @@ pub(crate) struct RawChain {
 }
 
 #[derive(Debug, Clone, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum RawLength {
     Fixed {
         value: u32,
@@ -169,6 +169,10 @@ pub(crate) enum RawLength {
     },
     Empirical {
         pmf: BTreeMap<String, f64>,
+        below_band_mass: Option<f64>,
+        above_band_mass: Option<f64>,
+        dropped_mass: Option<f64>,
+        above_band_artefact: Option<bool>,
     },
 }
 
@@ -178,7 +182,7 @@ impl RawLength {
         match self {
             Self::Fixed { value } => Some(*value),
             Self::Uniform { min, .. } | Self::TruncatedNormal { min, .. } => Some(*min),
-            Self::Empirical { pmf } => pmf.keys().filter_map(|k| k.parse().ok()).min(),
+            Self::Empirical { pmf, .. } => pmf.keys().filter_map(|k| k.parse().ok()).min(),
         }
     }
 }

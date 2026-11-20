@@ -5,7 +5,7 @@
 
 use std::collections::BTreeSet;
 
-use crate::catalog::{CompiledSegment, LocusSpec, SegmentLengthPrior};
+use crate::catalog::{BandMasses, CompiledSegment, LocusSpec, SegmentLengthPrior};
 use crate::degenerate::{class_run, degenerate_family};
 use crate::genotype::fragment::AnchoredIrrFrag;
 use crate::genotype::motif_tally::counted_repeat_units;
@@ -84,19 +84,23 @@ pub(crate) fn lifts_gate(
     evidence(job, irrs, model) >= usize::try_from(need).unwrap_or(usize::MAX)
 }
 
-/// The one non-empty population pmf among `branch`'s counted repeat segments.
-fn counted_pmf(branch: &crate::catalog::ClassBranch) -> Option<&[(u32, f64)]> {
-    let pmfs: Vec<&[(u32, f64)]> = (branch.segments.iter().zip(&branch.counted_mask))
+/// A counted segment's population pmf and the mass the pack cut from it.
+type CountedPmf<'a> = (&'a [(u32, f64)], Option<BandMasses>);
+
+/// The one non-empty population pmf among `branch`'s counted repeat segments, with the mass
+/// the pack cut from it.
+fn counted_pmf(branch: &crate::catalog::ClassBranch) -> Option<CountedPmf<'_>> {
+    let pmfs: Vec<_> = (branch.segments.iter().zip(&branch.counted_mask))
         .filter_map(|(s, &counted)| match s {
             CompiledSegment::Repeat {
-                length_prior: SegmentLengthPrior::Empirical { pmf },
+                length_prior: SegmentLengthPrior::Empirical { pmf, masses },
                 ..
-            } if counted => Some(pmf.as_slice()),
+            } if counted => Some((pmf.as_slice(), *masses)),
             _ => None,
         })
         .collect();
     match pmfs.as_slice() {
-        [pmf] if pmf.iter().any(|e| e.1 > 0.0) => Some(pmf),
+        [(pmf, masses)] if pmf.iter().any(|e| e.1 > 0.0) => Some((pmf, *masses)),
         _ => None,
     }
 }
@@ -113,7 +117,8 @@ pub(crate) fn long_irrs(irrs: &[AnchoredIrrFrag], locus: &LocusSpec, tail_max: f
 
 /// In-repeat bases a normal allele reaches with probability under `tail_max`: the pack's
 /// population length pmf of its one counted repeat segment ([`pmf_tail_start`]) times its unit
-/// length, else the normal-band maximum; `None` with neither. Long normal alleles (`SCA3` 40
+/// length, else (no pmf, or curation marks its above-band mass an artefact) the normal-band
+/// maximum; `None` with neither. Long normal alleles (`SCA3` 40
 /// `CAG`) fill a read too, so their `IRR`s are not an expansion's. The uncounted repeat tracts'
 /// longest normal bases are added ([`uncounted_bp`]): a `CNBP` read runs on into its `TCTG`
 /// tract (ws-14: 9 % of real controls flagged without them).
@@ -122,8 +127,9 @@ fn irr_min_bp(locus: &LocusSpec, tail_max: f64) -> Option<u32> {
     let unit_bp = (counted_repeat_units(branch).flatten())
         .map(|u| u.seq.len())
         .max()?;
-    let units = match counted_pmf(branch) {
-        Some(pmf) => pmf_tail_start(pmf, tail_max, normal_max(locus)),
+    let pmf = counted_pmf(branch).filter(|(_, m)| !m.is_some_and(|m| m.above_artefact));
+    let units = match pmf {
+        Some((pmf, masses)) => pmf_tail_start(pmf, masses, tail_max, normal_max(locus)),
         None => normal_max(locus)?,
     };
     // ponytail: L follows the population tail, not the band maximum, so a rare long normal near
@@ -150,7 +156,9 @@ fn uncounted_bp(branch: &crate::catalog::ClassBranch) -> u32 {
                 SegmentLengthPrior::Fixed(n) => *n,
                 SegmentLengthPrior::Uniform { max, .. }
                 | SegmentLengthPrior::TruncatedNormal { max, .. } => *max,
-                SegmentLengthPrior::Empirical { pmf } => pmf.iter().map(|e| e.0).max().unwrap_or(0),
+                SegmentLengthPrior::Empirical { pmf, .. } => {
+                    pmf.iter().map(|e| e.0).max().unwrap_or(0)
+                }
                 SegmentLengthPrior::Unbounded => 0,
             };
             Some(max.saturating_mul(u32::try_from(unit).unwrap_or(u32::MAX)))
@@ -160,41 +168,62 @@ fn uncounted_bp(branch: &crate::catalog::ClassBranch) -> u32 {
     .fold(0, u32::saturating_add)
 }
 
-/// The smallest count whose upper tail (`P(len >= count)`) in the sorted `pmf` is under
-/// `tail_max`. The pack dropped bins under 5 alleles: each count missing up to the normal-band
-/// maximum `band_max` may hold 0.8 of the smallest kept bin, all placed at `band_max` (the
-/// worst case for the tail).
-// ponytail: the 0.8 x smallest-kept-bin bound stands in for the dropped mass; once the packs
-// sync to sim a991c97, use their exact `above_band_mass` / `dropped_mass` fields instead.
-fn pmf_tail_start(pmf: &[(u32, f64)], tail_max: f64, band_max: Option<u32>) -> u32 {
+/// The smallest count whose upper tail `P(len >= count)` in the sorted `pmf` is under
+/// `tail_max`, at least one past the pmf's mode (a trivial `{N: 1}` pmf, or one keeping little of
+/// the population, never puts the limit among its own alleles). With the pack's cut `masses`
+/// (sim `docs/locus-pack.md`): `P(len >= x) = above_band_mass + kept * pmf_tail(x)`, `kept = 1 -
+/// below - above - dropped`. Without them, the [`phantom`] bound stands in at `band_max`.
+fn pmf_tail_start(
+    pmf: &[(u32, f64)],
+    masses: Option<BandMasses>,
+    tail_max: f64,
+    band_max: Option<u32>,
+) -> u32 {
+    let total: f64 = pmf.iter().map(|e| e.1).sum();
+    let band = band_max.unwrap_or(0);
+    // (tail past every count, weight of a pmf unit, mass placed at `band`)
+    let (base, unit, at_band) = if let Some(m) = masses {
+        (m.above, m.kept() / total, 0.0)
+    } else {
+        let ph = phantom(pmf, band);
+        (0.0, 1.0 / (total + ph), ph / (total + ph))
+    };
     let (lo, hi) = (
         pmf.first().map_or(0, |e| e.0),
         pmf.last().map_or(0, |e| e.0),
     );
-    let floor = (pmf.iter().map(|e| e.1).filter(|&p| p > 0.0)).fold(f64::INFINITY, f64::min);
-    let band = band_max.unwrap_or(0);
-    let missing = (lo..=band)
-        .filter(|c| !pmf.iter().any(|e| e.0 == *c))
-        .count();
-    let phantom = 0.8 * floor * usize_to_f64(missing);
-    let limit = tail_max * (pmf.iter().map(|e| e.1).sum::<f64>() + phantom);
     let top = hi.max(band);
-    let (mut out, mut tail) = (top.saturating_add(1), 0.0);
+    let (mut out, mut tail) = (top.saturating_add(1), base);
     let mut bins = pmf.iter().rev().peekable();
     for count in (lo..=top).rev() {
-        while let Some(&&(c, p)) = bins.peek().filter(|e| e.0 >= count) {
-            tail += p;
-            let _ = (c, bins.next());
+        while let Some(&(_, p)) = bins.next_if(|e| e.0 >= count) {
+            tail += unit * p;
         }
         if count == band {
-            tail += phantom;
+            tail += at_band;
         }
-        if tail >= limit {
+        if tail >= tail_max {
             break;
         }
         out = count;
     }
-    out
+    let mode = pmf
+        .iter()
+        .max_by(|a, b| a.1.total_cmp(&b.1))
+        .map_or(0, |e| e.0);
+    out.max(mode.saturating_add(1))
+}
+
+/// Fallback for packs without cut masses (bins under 5 alleles dropped): each count missing from
+/// `pmf` up to `band` may hold 0.8 of the smallest kept bin, all placed at `band` (the worst case
+/// for the tail).
+fn phantom(pmf: &[(u32, f64)], band: u32) -> f64 {
+    let lo = pmf.first().map_or(0, |e| e.0);
+    let floor = (pmf.iter().map(|e| e.1).filter(|&p| p > 0.0)).fold(f64::INFINITY, f64::min);
+    let missing = (lo..=band)
+        .filter(|c| !pmf.iter().any(|e| e.0 == *c))
+        .count();
+    0.8 * floor * usize_to_f64(missing)
 }
 
 /// The normal band's maximum of `locus`'s clinical bands.
@@ -268,6 +297,7 @@ fn classes(locus: &LocusSpec) -> Vec<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::evidence;
+    use crate::catalog::BandMasses;
     use crate::catalog::{CompiledSegment, LocusSpec, SegmentLengthPrior};
     use crate::clinical::{Band, ClinicalSpec};
     use crate::genotype::GenotypeConfig;
@@ -469,7 +499,7 @@ mod tests {
                 for seg in &mut b.segments {
                     if let CompiledSegment::Repeat { length_prior, .. } = seg {
                         let pmf = vec![(10, 0.6), (30, 0.395), (40, 0.005)];
-                        *length_prior = SegmentLengthPrior::Empirical { pmf };
+                        *length_prior = SegmentLengthPrior::Empirical { pmf, masses: None };
                     }
                 }
             }
@@ -526,16 +556,116 @@ mod tests {
     #[test]
     fn pmf_tail_bounds_dropped_bins() {
         assert_eq!(
-            super::pmf_tail_start(&[(10, 0.6), (30, 0.395), (40, 0.005)], 0.01, Some(20)),
+            super::pmf_tail_start(&[(10, 0.6), (30, 0.395), (40, 0.005)], None, 0.01, Some(20)),
             31
         );
         let pmf = [(10, 0.5), (12, 0.48), (13, 0.02)];
-        assert_eq!(super::pmf_tail_start(&pmf, 0.01, None), 14);
+        assert_eq!(super::pmf_tail_start(&pmf, None, 0.01, None), 14);
         // 7 missing counts (11, 14..=19) * 0.8 * 0.02 = 0.112 at 19: the tail reaches 20.
-        assert_eq!(super::pmf_tail_start(&pmf, 0.01, Some(19)), 20);
+        assert_eq!(super::pmf_tail_start(&pmf, None, 0.01, Some(19)), 20);
         let thin = [(10, 0.9), (11, 0.099), (12, 0.001)];
         // No count is missing up to 12: no bound, and the tail at 12 is under 1 %.
-        assert_eq!(super::pmf_tail_start(&thin, 0.01, Some(12)), 12);
+        assert_eq!(super::pmf_tail_start(&thin, None, 0.01, Some(12)), 12);
+    }
+
+    fn masses(below: f64, above: f64, dropped: f64) -> BandMasses {
+        BandMasses {
+            below,
+            above,
+            dropped,
+            above_artefact: false,
+        }
+    }
+
+    /// With the pack's cut masses, `P(len >= x) = above + kept * pmf_tail(x)` replaces the
+    /// dropped-bin bound.
+    #[test]
+    fn pmf_tail_uses_the_packs_band_masses() {
+        let pmf = [(10, 0.5), (12, 0.48), (13, 0.02)];
+        // Bound: 20 (above). Masses: P(>= 14) = 0.001, P(>= 13) = 0.001 + 0.989 * 0.02.
+        assert_eq!(
+            super::pmf_tail_start(&pmf, Some(masses(0.01, 0.001, 0.0)), 0.01, Some(19)),
+            14
+        );
+        let wide = [(10, 0.6), (30, 0.395), (40, 0.005)];
+        // P(>= 40) = 0.003 + 0.897 * 0.005 = 0.0075 < 0.01; with 0.006 above it is 0.0105.
+        assert_eq!(
+            super::pmf_tail_start(&wide, Some(masses(0.1, 0.003, 0.0)), 0.01, Some(20)),
+            31
+        );
+        assert_eq!(
+            super::pmf_tail_start(&wide, Some(masses(0.1, 0.006, 0.0)), 0.01, Some(20)),
+            41
+        );
+        // Above-band mass alone past the tail: one past the band (and pmf) maximum.
+        assert_eq!(
+            super::pmf_tail_start(&pmf, Some(masses(0.0, 0.02, 0.0)), 0.01, Some(19)),
+            20
+        );
+    }
+
+    /// A trivial `{N: 1}` pmf, or one keeping almost none of the population, never puts the
+    /// limit at or below its mode.
+    #[test]
+    fn trivial_pmf_limit_stays_past_its_mode() {
+        let point = [(12, 1.0)];
+        for m in [
+            None,
+            Some(masses(0.001, 0.005, 0.0)),
+            Some(masses(0.0, 0.05, 0.0)),
+        ] {
+            assert_eq!(super::pmf_tail_start(&point, m, 0.01, Some(12)), 13);
+        }
+        let near = [(10, 0.9), (11, 0.1)];
+        // kept 0.005: P(>= 10) = 0.005 < 0.01 would put the limit at 10.
+        assert_eq!(
+            super::pmf_tail_start(&near, Some(masses(0.995, 0.0, 0.0)), 0.01, Some(11)),
+            11
+        );
+        assert_eq!(
+            super::pmf_tail_start(&near, Some(masses(1.0, 0.0, 0.0)), 0.01, Some(11)),
+            11
+        );
+    }
+
+    /// `above_band_artefact`: the IRR limit is the normal-band maximum (20 units, 60 bp), not
+    /// the pmf tail (31 units, 93 bp).
+    #[test]
+    fn artefact_above_band_mass_uses_the_normal_max() -> Result<(), String> {
+        let at = |artefact: bool, bp: u32| {
+            let tweak = move |l: &mut LocusSpec| {
+                for seg in l.branches.iter_mut().flat_map(|b| &mut b.segments) {
+                    if let CompiledSegment::Repeat { length_prior, .. } = seg {
+                        let pmf = vec![(10, 0.6), (30, 0.395), (40, 0.005)];
+                        let masses = Some(BandMasses {
+                            above_artefact: artefact,
+                            ..masses(0.0, 0.003, 0.0)
+                        });
+                        *length_prior = SegmentLengthPrior::Empirical { pmf, masses };
+                    }
+                }
+            };
+            let tract = gcn(20);
+            let locus = ("MOTIFS=GCN;STRUC=(GCN)n", tract.as_slice(), 20);
+            evidence_at(locus, (&tweak, &[irr(true, bp)]), &[])
+        };
+        assert_eq!((at(false, 90)?, at(false, 93)?), (0, 1));
+        assert_eq!((at(true, 59)?, at(true, 60)?), (0, 1));
+        Ok(())
+    }
+
+    /// Real artefact packs (`PRTS` polyAla 12, `HOXA13`-I 14 `GCN` units) use their band maximum.
+    #[test]
+    fn artefact_packs_use_the_normal_max() -> Result<(), String> {
+        for (pack, units) in [("PRTS_ARX", 12), ("HFG_HOXA13-I", 14)] {
+            let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join(format!("../../packs/{pack}/pack.json"));
+            let json = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+            let locus = crate::catalog::load_pack_json(&json, "hg38").map_err(|e| e.to_string())?;
+            assert_eq!(super::normal_max(&locus), Some(units), "{pack}");
+            assert_eq!(super::irr_min_bp(&locus, 0.01), Some(units * 3), "{pack}");
+        }
+        Ok(())
     }
 
     /// An all-zero pmf falls back to the normal maximum (20 units, 60 bp).
@@ -546,7 +676,7 @@ mod tests {
                 for seg in &mut b.segments {
                     if let CompiledSegment::Repeat { length_prior, .. } = seg {
                         let pmf = vec![(5, 0.0)];
-                        *length_prior = SegmentLengthPrior::Empirical { pmf };
+                        *length_prior = SegmentLengthPrior::Empirical { pmf, masses: None };
                     }
                 }
             }

@@ -1,5 +1,6 @@
 //! Unified locus catalog loaders for `tralala-locus-pack/1`, TRGT, `ExpansionHunter`, and BED.
 
+pub mod band_mass;
 pub mod bed;
 pub mod contig;
 pub mod eh;
@@ -11,6 +12,7 @@ pub(crate) mod struc;
 pub mod trgt;
 pub mod types;
 
+pub use band_mass::BandMasses;
 pub use bed::parse_bed_catalog;
 pub use contig::{SexInferenceParams, SexReport, canonical_human_contig_id};
 pub use eh::parse_eh_catalog;

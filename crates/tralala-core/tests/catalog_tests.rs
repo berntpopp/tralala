@@ -604,3 +604,39 @@ fn pack_clinical_spec_is_parsed_and_catalog_lines_have_none() -> TestResult {
     assert!(line[0].clinical.is_none());
     Ok(())
 }
+
+/// The cut band masses of an `empirical` length (sim 9b1ee7f) parse into the prior; unknown
+/// length fields, a partial mass set and an artefact flag without masses are rejected.
+#[test]
+fn empirical_band_masses_parse_strictly() -> TestResult {
+    let masses = |json: &str| -> Result<Vec<_>, Box<dyn Error>> {
+        let spec = load_pack_json(json, "hg38")?;
+        Ok((spec.branches[0].segments.iter())
+            .filter_map(|s| match s {
+                CompiledSegment::Repeat {
+                    length_prior: SegmentLengthPrior::Empirical { masses, .. },
+                    ..
+                } => *masses,
+                _ => None,
+            })
+            .collect())
+    };
+    let c9 = fs::read_to_string(packs_dir().join("FTDALS1_C9orf72/pack.json"))?;
+    let m = masses(&c9)?;
+    assert_eq!(m.len(), 1);
+    assert!((m[0].below - 0.000_827).abs() < 1e-12 && (m[0].above - 0.001_623).abs() < 1e-12);
+    assert!(m[0].dropped.abs() < 1e-12 && !m[0].above_artefact);
+    let prts = fs::read_to_string(packs_dir().join("PRTS_ARX/pack.json"))?;
+    assert!(masses(&prts)?.iter().all(|m| m.above_artefact));
+    let dropped = "\"dropped_mass\": 0.0,";
+    assert!(c9.contains(dropped));
+    for bad in [
+        "\"bogus\": 1, \"dropped_mass\": 0.0,",
+        "",
+        "\"above_band_artefact\": false, \"dropped_mass\": 0.0,",
+    ] {
+        let json = c9.replace(dropped, bad);
+        assert!(load_pack_json(&json, "hg38").is_err(), "{bad:?} loaded");
+    }
+    Ok(())
+}
