@@ -1531,3 +1531,12 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
 - **Not reproduced locally:** an end-to-end unit test of the capture phantom (artifact partials in the error-free harness never produce it). The sim thin cell is the guard.
 - **Deferred:** ws-23 (chain start/end as hard decoder limits), ws-24 (adapter read-through clip: +5 real no-calls, cause open).
 - **User decision:** merge approved.
+
+## R129 (2026-11-20): ws-22 `tralala report` + opt-in read evidence + run provenance merged to main
+
+- **What:** `call --read-evidence` (per-read kind, allele, units, flanks, strand, motif segments; pool_evidence for POOL_ONLY; capture expansion molecules), `call --json` provenance (UTC run times, command line, git commit, sha256 of reference .fai, reads index, each pack and the pack set, reads header hash; `--hash-inputs` for the full reads hash; SOURCE_DATE_EPOCH honoured), and `tralala report` (one offline HTML page for lab analysts: findings by severity and notes, classification wording, flag explanations, calls table, per-locus log-scale context chart with pack bands + gnomAD pmf + per-read dots, per-allele read pileups with zoom/show-all/linked highlight/keyboard, methods and limits, provenance; ~5 KB hand-written script, no network; A4 print).
+- **Default output:** VCF/TSV byte-identical; JSON gains only `provenance`. Sim (round on 4e4135c, release-identical to cc1a228): ACCEPT, 0 changes on every cell (~120k rows). rwspeed53 HG002/CHM 0 changed rows.
+- **Reviews:** two independent ponytail-reviews (export, renderer); all must-fixes resolved (compound/amplicon evidence, failed-decode labels, per-(allele,kind) cap, lower-bound/ridge display, path guard, empty-page error).
+- **Real data (private):** rendered for 7 ONT and 4 exome C9 cases locally; 4/4 ONT positives Pathogenic range, 3/3 negatives Normal, 4/4 exome positives Inconclusive POOL_ONLY with pooled-pair evidence shown. No patient data left the machine.
+- **Known limits:** spanning long-read allele assignment is rebuilt from the phase cluster or spread; paired IRRs are counts only (pool_evidence); assay unknown when auto-detected; HTML for a 47-locus exome ~1.2 MB.
+- **User decision:** merge approved.
