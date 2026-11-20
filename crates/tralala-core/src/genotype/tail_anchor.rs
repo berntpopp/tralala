@@ -147,16 +147,17 @@ pub(crate) fn literal_ambiguous(
     })
 }
 
-/// Whether a tail runs on past its open repeat into the flank-side literal beside it (at least
-/// `edge_bp` long) by at least `min_bp` bases where the counts put it, give or take less than one
-/// unit (a flank-side junction base read into the tail: a `SNP` at the flank's last base), `tail`
-/// in pack orientation: the literal then closes the repeat like a flank. `DBQD2_XYLT1`'s 163 bp
-/// `tail` literal keeps its 3' flank out of short-read reach; reads through the body into it
-/// show the count (ws-16). Interior and short edge literals (`HTT`, `PRNP`) are left as they were.
+/// Whether a tail runs on past its open repeat into the flank-side literal beside it where the
+/// counts put it, give or take less than one unit (a flank-side junction base read into the tail:
+/// a `SNP` at the flank's last base), by `min_bp` bases past the literal's start the repeat also
+/// explains ([`repeat_prefix`]), `tail` in pack orientation: the literal then closes the repeat
+/// like a flank. `DBQD2_XYLT1`'s 163 bp `tail` literal keeps its 3' flank out of short-read
+/// reach; reads through the body into it show the count (ws-16). An interior literal is closed
+/// by the segment after it, as before.
 pub(crate) fn reads_into_literal(
     segs: &[CompiledSegment],
     (counts, tail): (&[u32], &[u8]),
-    (from_seg0, min_run, (min_bp, edge_bp)): (bool, u32, (usize, usize)),
+    (from_seg0, min_run, min_bp): (bool, u32, usize),
 ) -> bool {
     let (true, (_, Some(j))) = (
         segs.len() == counts.len(),
@@ -170,13 +171,12 @@ pub(crate) fn reads_into_literal(
         j.checked_sub(1)
     };
     let edge = next.filter(|&k| k == 0 || k + 1 == segs.len());
-    let Some(CompiledSegment::Fixed { seq, .. }) = edge.and_then(|k| segs.get(k)) else {
+    let (Some(CompiledSegment::Fixed { seq, .. }), Some(units)) =
+        (edge.and_then(|k| segs.get(k)), unit_seqs(&segs[j]))
+    else {
         return false;
     };
-    if seq.len() < edge_bp {
-        return false;
-    }
-    let n = min_bp.max(1);
+    let n = min_bp.max(1) + repeat_prefix(seq, &units, from_seg0);
     let bp = |r: Range<usize>| -> usize { r.map(|i| seg_bp(&segs[i], counts[i])).sum() };
     let (at, want) = if from_seg0 {
         (Some(bp(0..j + 1)), seq.get(..n))
@@ -190,6 +190,36 @@ pub(crate) fn reads_into_literal(
     let slack = seg_bp(&segs[j], 1).saturating_sub(1);
     let near = at.map_or(0..0, |a| a.saturating_sub(slack)..a + slack + 1);
     want.is_some() && near.into_iter().any(|a| tail.get(a..a + n) == want)
+}
+
+/// Bases of `lit` from its repeat side (`from_seg0`: its start) that a run of `units` read on
+/// into it explains: whole units, then part of one (`CJD_PRNP` `r4` shares 20 bp with `R2`).
+fn repeat_prefix(lit: &[u8], units: &[&[u8]], from_seg0: bool) -> usize {
+    let flip = |x: &[u8]| -> Vec<u8> {
+        if from_seg0 {
+            x.to_vec()
+        } else {
+            x.iter().rev().copied().collect()
+        }
+    };
+    let (lit, units): (Vec<u8>, Vec<Vec<u8>>) =
+        (flip(lit), units.iter().map(|u| flip(u)).collect());
+    let mut reach = vec![false; lit.len() + 1];
+    reach[0] = true;
+    let mut best = 0;
+    for p in 0..=lit.len() {
+        if !reach[p] {
+            continue;
+        }
+        for u in &units {
+            let k = (lit[p..].iter().zip(u)).take_while(|(a, b)| a == b).count();
+            best = best.max(p + k);
+            if k == u.len() && k > 0 {
+                reach[p + k] = true;
+            }
+        }
+    }
+    best
 }
 
 /// Partial-read factor: stutter on each completed segment (tempered by `segment_cross_weight`
@@ -354,7 +384,7 @@ mod tests {
     }
 
     /// `XYLT1`-like `(GCC)n spacer (GCC)n tail`: a 5' tail through the body and 10 bases of the
-    /// tail literal closes the body; 9 bases, a wrong count, a mismatched or too short literal do
+    /// tail literal closes the body; 9 bases, a wrong count or a mismatched literal do
     /// not. A 3' tail into the interior spacer does not either; into an edge literal it does.
     #[test]
     fn a_tail_read_into_the_literal_past_its_open_repeat_closes_it() {
@@ -369,7 +399,7 @@ mod tests {
             ]
             .concat()
         };
-        let at = |c: [u32; 4], r: &[u8]| reads_into_literal(&segs, (&c, r), (true, 2, (10, 20)));
+        let at = |c: [u32; 4], r: &[u8]| reads_into_literal(&segs, (&c, r), (true, 2, 10));
         assert!(at([7, 0, 16, 0], &read(10)));
         assert!(!at([7, 0, 16, 0], &read(9)));
         assert!(!at([7, 0, 15, 0], &read(13)));
@@ -378,23 +408,39 @@ mod tests {
         let mut typo = read(12);
         typo[7 * 3 + spacer.len() + 48 + 4] = b'A';
         assert!(!at([7, 0, 16, 0], &typo));
-        let short = reads_into_literal(&segs, (&[7, 0, 16, 0], &read(12)), (true, 2, (10, 21)));
-        assert!(!short);
         // The spacer is interior: a 3' tail into it stays open; mirrored, an edge literal closes.
         let three = [&spacer[spacer.len() - 12..], &b"GCC".repeat(16)[..], tail].concat();
         let c4: &[u32] = &[0, 0, 16, 0];
-        assert!(!reads_into_literal(
-            &segs,
-            (c4, &three),
-            (false, 2, (10, 18))
-        ));
+        assert!(!reads_into_literal(&segs, (c4, &three), (false, 2, 10)));
         let rev = [lit(spacer), rep(b"GCC"), lit(tail)];
         let c3: &[u32] = &[0, 16, 0];
-        assert!(reads_into_literal(&rev, (c3, &three), (false, 2, (10, 18))));
+        assert!(reads_into_literal(&rev, (c3, &three), (false, 2, 10)));
+        assert!(!reads_into_literal(&rev, (c3, &three), (false, 2, 13)));
+    }
+
+    /// `CJD_PRNP`-like `r1 (R2)n r4`, `r4` sharing its first 20 bp with `R2`: a 5' tail ending
+    /// 12 bp into its 4th unit decodes 3 units then bases equal to `r4[..10]`, which the repeat
+    /// explains too: no closure, at any literal length. The full `r4` leaves no 10 bases past the
+    /// shared 20 either.
+    #[test]
+    fn literal_bases_the_repeat_explains_close_nothing() {
+        let (r1, u, r4) = (
+            b"CCTCAGGGCGGTGGTGGCTGGGGGCAG",
+            b"CCTCATGGTGGTGGCTGGGGGCAG",
+            b"CCTCATGGTGGTGGCTGGGGTCAA",
+        );
+        let segs = [lit(r1), rep(u), lit(r4)];
+        let cut = [&r1[..], &u.repeat(3), &u[..12]].concat();
         assert!(!reads_into_literal(
-            &rev,
-            (c3, &three),
-            (false, 2, (13, 18))
+            &segs,
+            (&[0, 3, 0], &cut),
+            (true, 2, 10)
+        ));
+        let full = [&r1[..], &u.repeat(3), r4].concat();
+        assert!(!reads_into_literal(
+            &segs,
+            (&[0, 3, 0], &full),
+            (true, 2, 10)
         ));
     }
 }
