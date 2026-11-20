@@ -6,6 +6,8 @@
 //! clipped `(CCGCTG)n` capture-artifact partials past the default's 8-unit prefix (real exomes:
 //! 4/24-4/39) and one reseq read with a deletion (8x sim: 4/7). It is entertained only when
 //! reads show it: enclosing reads or partials decoded on it, or in-repeat pairs of its motif.
+//! Motif-gated loci (FAME, RFC1) are left to `class_motif`, which already reads classes off
+//! motif reads.
 
 use crate::catalog::LocusSpec;
 use crate::genotype::calibrate::SampleProfile;
@@ -27,6 +29,14 @@ fn retain_shown(
     (locus, frags, alloc): (&LocusSpec, &ClassifiedFragments, &AllocatedIrrEvidence),
     min: usize,
 ) {
+    // ws-15 `class_motif` assigns a motif-gated locus's classes from motif reads after the call.
+    if locus
+        .clinical
+        .as_ref()
+        .is_some_and(crate::clinical::ClinicalSpec::motif_gated)
+    {
+        return;
+    }
     branches.retain(|b| {
         let opt_in = b
             .branch_idx
