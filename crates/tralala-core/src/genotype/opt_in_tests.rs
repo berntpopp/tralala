@@ -76,3 +76,29 @@ fn class_motif_irrs_keep_the_class() -> TestResult {
     assert_eq!(active(&frags, &[(b"CCG", 0)], 1)?, vec!["default"]);
     Ok(())
 }
+
+/// Motif-gated loci (ws-15 `class_motif`: FAME, RFC1) take their classes from motif reads
+/// after the call: their weight-0 branches stay in the posterior as before.
+#[test]
+fn motif_gated_classes_are_left_to_class_motif() -> TestResult {
+    let pack = include_str!("../../../../packs/FAME1_SAMD12/pack.json");
+    let locus = load_pack_json(pack, "hg38")?;
+    assert!(
+        locus
+            .clinical
+            .as_ref()
+            .is_some_and(crate::clinical::ClinicalSpec::motif_gated)
+    );
+    let frags = ClassifiedFragments::default();
+    let p = ShortModelParams::default();
+    let mut branches = select_active_branches(&locus, &frags, &p);
+    let n = branches.len();
+    let alloc = AllocatedIrrEvidence {
+        extra_counts: std::collections::BTreeMap::new(),
+        capture_efficiency: 1.0,
+    };
+    retain_shown(&mut branches, (&locus, &frags, &alloc), 1);
+    assert!(n > 1);
+    assert_eq!(branches.len(), n);
+    Ok(())
+}
