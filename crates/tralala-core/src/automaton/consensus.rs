@@ -3,11 +3,12 @@
 use std::collections::BTreeMap;
 
 use crate::automaton::decomposer::decompose_branch_with_spans;
+use crate::automaton::grammar_path::grammar_path;
 use crate::automaton::variant_scan::UnitSpanRecord;
 use crate::automaton::{
     DecompScratch, PackSliceView, assemble_pack_segments_to_ref_plus, orient_slice_to_pack,
 };
-use crate::catalog::{ClassBranch, CompiledSegment, LocusSpec, UnitDef};
+use crate::catalog::{ClassBranch, CompiledSegment, LocusSpec, SegmentLengthPrior, UnitDef};
 use crate::error::CoreError;
 use crate::num::usize_to_f64;
 use crate::seq::base_to_2bit;
@@ -172,6 +173,16 @@ fn allocate_segment_targets(
                 targets[s_i] = c;
                 if is_c {
                     fixed_counted_sum += c;
+                }
+            }
+            // A fixed-length repeat (`RCPS_EIF4A3` `B A` suffix) has one length, read or not.
+            CompiledSegment::Repeat {
+                length_prior: SegmentLengthPrior::Fixed(v),
+                ..
+            } => {
+                targets[s_i] = *v;
+                if is_c {
+                    fixed_counted_sum += *v;
                 }
             }
             CompiledSegment::Repeat { .. } => {
@@ -422,8 +433,7 @@ fn close_unit_gaps(segments: &[CompiledSegment], spans: &mut [UnitSpanRecord]) {
 
 fn assemble_repeat_consensus_pack(
     seg_idx: usize,
-    units: &[UnitDef],
-    start_ln: &[f64],
+    (units, start_ln, path): (&[UnitDef], &[f64], &[usize]),
     target_n: usize,
     decomps: &[ReadDecompOwned],
 ) -> (Vec<u8>, Vec<u8>, bool) {
@@ -477,8 +487,9 @@ fn assemble_repeat_consensus_pack(
     }
     let mut s_out = Vec::new();
     let mut q_out = Vec::new();
-    for slot in &slots {
-        let (us, uq) = slot.consensus(units, primary_u);
+    // An unvoted slot takes the grammar's unit there, not the start unit (ws-31 PRNP `R3`).
+    for (i, slot) in slots.iter().enumerate() {
+        let (us, uq) = slot.consensus(units, path.get(i).copied().unwrap_or(primary_u));
         s_out.extend_from_slice(&us);
         q_out.extend_from_slice(&uq);
     }
@@ -528,8 +539,17 @@ fn assemble_segment_consensus_pack(
 ) -> (Vec<u8>, Vec<u8>, bool) {
     match seg {
         CompiledSegment::Repeat {
-            units, start_ln, ..
-        } => assemble_repeat_consensus_pack(seg_idx, units, start_ln, target_n, decomps),
+            units,
+            start_ln,
+            trans_ln_sparse,
+            trans_floor_ln,
+            end_states,
+            ..
+        } => {
+            let trans = (trans_ln_sparse.as_slice(), *trans_floor_ln);
+            let path = grammar_path(start_ln, trans, end_states, target_n);
+            assemble_repeat_consensus_pack(seg_idx, (units, start_ln, &path), target_n, decomps)
+        }
         CompiledSegment::Array {
             unit_indices,
             units,

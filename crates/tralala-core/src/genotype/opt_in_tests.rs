@@ -20,8 +20,13 @@ fn active(
         extra_counts: pooled.iter().map(|(m, c)| (m.to_vec(), *c)).collect(),
         capture_efficiency: 1.0,
     };
-    retain_shown(&mut branches, (&locus, frags, &alloc), min_reads);
+    retain_shown(&mut branches, (&locus, frags, &alloc), (min_reads, tol()));
     Ok(branches.into_iter().map(|b| b.branch_id).collect())
+}
+
+/// The in-repeat mismatch share the default params tolerate.
+fn tol() -> f64 {
+    1.0 - ShortModelParams::default().anchored_irr_min_purity
 }
 
 fn partial(branch_id: &str) -> FlankingPartialFrag {
@@ -87,12 +92,43 @@ fn only_own_motif_irrs_keep_the_class() -> TestResult {
             extra_counts: [(motif.to_vec(), 2)].into_iter().collect(),
             capture_efficiency: 1.0,
         };
-        retain_shown(&mut branches, (&locus, &frags, &alloc), 2);
+        retain_shown(&mut branches, (&locus, &frags, &alloc), (2, tol()));
         branches.len()
     };
     assert_eq!(kept(b"AAGGG"), 2);
     assert_eq!(kept(b"CCG"), 1);
     assert_eq!(kept(b"AGG"), 1);
+    Ok(())
+}
+
+/// A class motif within in-repeat mismatch tolerance of a weighted class's unit is no own
+/// motif (ws-31: `RCPS_EIF4A3` `C` is `A` with one substitution, so `A`-allele pairs kept
+/// `c_expanded`): `CCGCAG` is one base off the default's `CCGCTG` (tolerance 0.2 x 6 bp).
+#[test]
+fn near_default_motif_irrs_do_not_keep_the_class() -> TestResult {
+    let frags = ClassifiedFragments::default();
+    let mut pack: serde_json::Value = serde_json::from_str(PACK)?;
+    pack["units"]["CCGCAG"] = "CCGCAG".into();
+    pack["allele_classes"][0]["segments"] = serde_json::json!([{
+        "id": "body", "kind": "repeat",
+        "chain": {"start": {"CCGCAG": 1.0}, "transitions": {"CCGCAG": {"CCGCAG": 1.0}},
+                  "end_states": ["CCGCAG"]},
+        "length": {"kind": "uniform", "min": 1, "max": 60}
+    }]);
+    let locus = load_pack_json(&pack.to_string(), "hg38")?;
+    let kept = |tol: f64| {
+        let mut branches = select_active_branches(&locus, &frags, &ShortModelParams::default());
+        let alloc = AllocatedIrrEvidence {
+            extra_counts: [(crate::seq::canonical_motif(b"CCGCAG"), 2)]
+                .into_iter()
+                .collect(),
+            capture_efficiency: 1.0,
+        };
+        retain_shown(&mut branches, (&locus, &frags, &alloc), (2, tol));
+        branches.len()
+    };
+    assert_eq!(kept(tol()), 1);
+    assert_eq!(kept(0.1), 2, "one mismatch in 6 bp exceeds a 0.1 share");
     Ok(())
 }
 
@@ -116,7 +152,7 @@ fn motif_gated_classes_are_left_to_class_motif() -> TestResult {
         extra_counts: std::collections::BTreeMap::new(),
         capture_efficiency: 1.0,
     };
-    retain_shown(&mut branches, (&locus, &frags, &alloc), 1);
+    retain_shown(&mut branches, (&locus, &frags, &alloc), (1, tol()));
     assert!(n > 1);
     assert_eq!(branches.len(), n);
     Ok(())
@@ -157,7 +193,7 @@ fn reads_the_class_fits_as_well_show_it() -> TestResult {
         extra_counts: std::collections::BTreeMap::new(),
         capture_efficiency: 1.0,
     };
-    retain_shown(&mut branches, (&locus, &frags, &alloc), 1);
+    retain_shown(&mut branches, (&locus, &frags, &alloc), (1, tol()));
     let ids: Vec<String> = branches.into_iter().map(|b| b.branch_id).collect();
     assert!(ids.iter().any(|i| i == "pure_mutable_normal"), "{ids:?}");
     Ok(())

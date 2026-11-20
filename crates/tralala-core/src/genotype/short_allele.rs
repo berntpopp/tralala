@@ -2,7 +2,7 @@
 
 use crate::automaton::{
     ConsensusRead, DecompScratch, DecompositionResult, build_motif_guided_consensus,
-    decompose_slice, decompose_slice_for_branch,
+    decompose_slice_for_branch,
 };
 use crate::catalog::LocusSpec;
 use crate::genotype::branch_calib::near_read_spans;
@@ -161,8 +161,9 @@ pub(crate) fn materialize_short_allele(
     if let Some(b_idx) = branch.branch_idx
         && let Ok(tmpl) = build_motif_guided_consensus(locus, b_idx, repcn, &[], scratch)
     {
-        let dec = decompose_slice(locus, &tmpl.seq_ref_plus, None, false, scratch);
-        if !dec.motif_counts.is_empty() {
+        // Decoded on its own class: `RCPS_EIF4A3` `C` units read as the default's `A` (ws-31).
+        let dec = decompose_slice_for_branch(locus, b_idx, &tmpl.seq_ref_plus, None, scratch);
+        if let Some(dec) = dec.filter(|d| !d.motif_counts.is_empty()) {
             motif_counts = dec.motif_counts;
         }
     }

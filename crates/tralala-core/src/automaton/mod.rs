@@ -6,6 +6,7 @@ mod base_dp_graph;
 pub mod consensus;
 pub mod decomposer;
 pub mod frameshift;
+mod grammar_path;
 mod motif_switch;
 pub mod unit_viterbi;
 mod unit_viterbi_ext;
