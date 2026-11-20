@@ -1403,3 +1403,28 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
 - **Next:**
   - ws-14: capture pool C9 detection and polyAla/FMR1 no_call.
   - ws-15: FAME1/3/8 motif-class detection; FAME1 benign long → affected is still wrong today.
+
+## R123 (2026-11-20): ws-16 XYLT1 edge-literal closure merged to main
+
+- **Root cause** (structural; the same on hg38 and T2T): DBQD2_XYLT1 ends in a 163 bp fixed `tail` literal.
+  - No 150 bp read can enclose the locus, so 5'-anchored reads through the body gave only lower bounds.
+  - A tail 7-mer equal to the 5' flank end created phantom short anchors, which gave 0-unit alleles.
+- **Fix:**
+  - A partial read that shows ≥ `min_anchor_bp` literal bases beyond what the repeat's units could explain closes the repeat and gives an exact count.
+  - Counted literals (ATXN3 prefix) close nothing unless fully covered.
+  - The matched literal window must occur once in the read tail (TBC1D7 periodic prefix).
+  - Short read-end flank pieces inside a locus literal are no anchors.
+  - The interim 100 bp floor was removed after the review exposed the PRNP-type undercount it hid.
+- **Results:**
+  - XYLT1 T2T normals: 3/4 unaffected (was 0/4); 16/400 → carrier; hg38 14/500 → carrier.
+  - Real 210-exome all-pack A/B: 1 XYLT1 call (inconclusive → unaffected) plus TBC1D7 GQ/CI-only rows. No other call changed.
+- **Sim verdict (11f57e1/cd46eed, it4P30m/a, it4P32m): ACCEPT.**
+  - WGS battery 0 changes; lr2zyg 0; exome cells and FAME identical.
+  - Multi PASS-wrong 95→97 comes only from TBC1D7 rows scored against the frozen pack's fixed CCGCTG prefix; the calls became exact.
+  - PRNP/ATXN3/HTT: no row changes.
+- **WGS identity:** HG002 and CHM, 0 changed rows vs 0895a98 (rwspeed39); timing unchanged.
+- **Reviews:** two independent ponytail-reviews; the final verdict was ship (tests/comments fixed in cd46eed).
+- **User decision:** merge approved.
+- **Next:**
+  - ws-17: TBC1D7 (CCGCTG)n is a common polymorphism (5-copy allele ~30% in 210 real exomes). The pack fix (sim 80fc629/dce060c) cuts real-data wrong sizes from 101/208 to 3/208; it ships with the next pack sync.
+  - ws-14, ws-15, ws-18 are in referee rounds.
