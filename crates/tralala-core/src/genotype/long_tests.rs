@@ -480,7 +480,7 @@ fn gross_outliers_do_not_make_a_germline_cluster_somatic() {
 }
 
 fn unit_obs(units: &[u32]) -> Vec<SpanningLongObs> {
-    let dec = |u: u32| crate::automaton::DecompositionResult {
+    let dec = |u: u32| DecompositionResult {
         branch_idx: 0,
         branch_id: "default".to_owned(),
         repcn: u,
