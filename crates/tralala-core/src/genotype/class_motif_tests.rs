@@ -73,7 +73,6 @@ pub(super) fn run(
         default_max: 21,
         reference: b"",
         default_motifs: vec![b"AAAAT".to_vec(), b"AAAAG".to_vec()],
-        whole: &[],
     };
     assign_motif_classes(al, spec, &ev, &ClassMotifParams::DEFAULT)
 }
@@ -264,16 +263,21 @@ fn absence_needs_an_expectation() {
         allele(21, "default", Some(b"TAAAA".repeat(21)), true),
         allele(400, "default", None, false),
     ];
-    // Round 7: no class read is not proof of the default past its range: default-motif reads are.
-    assert_eq!(run(&mut al, &fame(), &[], DEEP), MotifCall::LongUnresolved);
-    let plain = b"TAAAA".repeat(30);
-    let reads: [(&[u8], &[u8]); 2] = [(b"a", &plain), (b"b", &plain)];
+    // Round 7: past its range the default needs no foreign repeat: reads with a long stretch of
+    // no listed motif (an unlisted expansion) leave it unresolved; a normal the length model oversized shows none.
+    assert_eq!(run(&mut al, &fame(), &[], DEEP), MotifCall::Clear);
+    assert!(al[1].class_resolved);
+    let foreign = b"AACCT".repeat(30);
+    let reads: [(&[u8], &[u8]); 2] = [(b"a", &foreign), (b"b", &foreign)];
     let mut al = [
         allele(21, "default", Some(b"TAAAA".repeat(21)), true),
         allele(400, "default", None, false),
     ];
-    assert_eq!(run(&mut al, &fame(), &reads, DEEP), MotifCall::Clear);
-    assert!(al[1].class_resolved);
+    assert_eq!(
+        run(&mut al, &fame(), &reads, DEEP),
+        MotifCall::LongUnresolved
+    );
+    assert!(!al[1].class_resolved);
     // A short sequence-less allele within the default's range stays as it is.
     let mut al = [
         allele(20, "default", None, false),
