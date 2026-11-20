@@ -692,7 +692,6 @@ mod short_lower_bound;
 #[path = "short_two_stage.rs"]
 mod short_two_stage;
 use short_two_stage::solve_two_stage_posterior;
-
 #[path = "short_mosaic.rs"]
 mod short_mosaic;
 
