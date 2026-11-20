@@ -244,20 +244,12 @@ struct ClusterParams {
 }
 
 fn weighted_upper_median(obs: &[SpanningLongObs], weights: &[f64], w_sum: f64) -> f64 {
-    let mut pairs: Vec<(f64, f64)> = obs
-        .iter()
-        .zip(weights)
-        .map(|(o, &w)| (u32_to_f64(o.decomp.repcn), w))
-        .collect();
-    pairs.sort_by(|a, b| a.0.total_cmp(&b.0));
-    let mut acc = 0.0_f64;
-    for &(u, w) in &pairs {
-        acc += w;
-        if acc >= 0.58 * w_sum {
-            return u;
-        }
-    }
-    pairs.last().map_or(0.0, |x| x.0)
+    let pairs = obs.iter().zip(weights);
+    somatic::weighted_quantile(
+        pairs.map(|(o, &w)| (u32_to_f64(o.decomp.repcn), w)),
+        w_sum,
+        0.58,
+    )
 }
 
 const fn min_cluster_weight(assay: AssayMode) -> f64 {
@@ -372,17 +364,26 @@ fn run_single_em_start(
     obs: &[SpanningLongObs],
     mut resp: Vec<f64>,
     mode: (TechMode, AssayMode),
-    use_meth: bool,
+    (use_meth, fit_sd): (bool, bool),
 ) -> (f64, Vec<f64>, ClusterParams, ClusterParams) {
     let (tech, assay) = mode;
     let n = obs.len();
     let num_snvs = obs.first().map_or(0, |o| o.snv_calls.len());
     let mut r_comp = vec![0.0_f64; n];
-    let mut c0 = fit_cluster(obs, &resp, num_snvs, use_meth, assay);
+    // `fit_sd`: each cluster at its own robust spread (somatic refit), else the tech prior.
+    let fit = |w: &[f64]| {
+        let cl = fit_cluster(obs, w, num_snvs, use_meth, assay);
+        if fit_sd {
+            somatic::with_own_spread(obs, w, cl, tech)
+        } else {
+            cl
+        }
+    };
+    let mut c0 = fit(&resp);
     for (rc, &r) in r_comp.iter_mut().zip(&resp) {
         *rc = 1.0 - r;
     }
-    let mut c1 = fit_cluster(obs, &r_comp, num_snvs, use_meth, assay);
+    let mut c1 = fit(&r_comp);
     let mut total_ll = f64::NEG_INFINITY;
     let weight_prior = mixture_weight_prior(assay);
 
@@ -399,8 +400,8 @@ fn run_single_em_start(
             r_comp[i] = 1.0 - resp[i];
         }
         total_ll += weight_prior * (4.0 * c0.weight * (1.0 - c0.weight)).max(1e-4).ln();
-        c0 = fit_cluster(obs, &resp, num_snvs, use_meth, assay);
-        c1 = fit_cluster(obs, &r_comp, num_snvs, use_meth, assay);
+        c0 = fit(&resp);
+        c1 = fit(&r_comp);
     }
     (total_ll, resp, c0, c1)
 }
@@ -608,7 +609,7 @@ pub(crate) fn phase_diploid_spanning(
 
     let best_k2 = build_deterministic_em_starts(obs)
         .into_iter()
-        .map(|init| run_single_em_start(obs, init, (tech, assay), use_meth))
+        .map(|init| run_single_em_start(obs, init, (tech, assay), (use_meth, false)))
         .reduce(|best, cand| if cand.0 > best.0 { cand } else { best });
     let Some((ll_k2, resp, c0, c1)) = best_k2 else {
         return PhaseAssignment {
@@ -645,12 +646,17 @@ pub(crate) fn phase_diploid_spanning(
     let margin = (delta_ll - bic_threshold).abs().min(22.0);
     let gq = (20 + f64_to_u32_clamped(margin * 4.0)).min(99);
 
+    let ratio = p.long_phase_somatic_sd_ratio;
+    let resp_h0 = is_het.then(|| somatic::refit_wide_split(obs, resp, mode, (use_meth, ratio)));
     PhaseAssignment {
         is_heterozygous: is_het,
-        resp_h0: if is_het { resp } else { ones },
+        resp_h0: resp_h0.unwrap_or(ones),
         gq,
     }
 }
+
+#[path = "long_phase_somatic.rs"]
+mod somatic;
 
 #[cfg(test)]
 #[path = "long_phase_tests.rs"]
