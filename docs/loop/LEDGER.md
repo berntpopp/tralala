@@ -1546,3 +1546,21 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
 - Report opens with an "Analysis" card: sample, platform, reads at the loci (median/mean length, locus insert median; labelled not library-wide because repeat recruitment favours long reads and fragments), assay, scope ("targeted genotyping of N known repeat loci; not a genome-wide scan"), result coverage, reference build + .fai hash, caller version + commit, UTC run time. New collapsed "Loci analysed" table of all catalogue loci with thresholds and status.
 - Provenance gains a `reads` object from a read-only `ReadBag::shapes()` accessor (no second pass). VCF/TSV untouched; rwspeed54 HG002/CHM 0 changed rows; sim: no round needed (report text + additive JSON).
 - User request; merge under the R129 approval.
+
+## R131 (2026-11-20): ws-20 capture pool fix, band-mass IRR tail, own-motif IRR rule, pack sync merged to main
+
+- **What:** packs synced to tralala-sim e4633c6 (TBC1D7, SCA8, NOTCH2NLC length pmfs; OPDM_TBC1D7 CCG-pair rate 0.0007); capture IRR tail from the packs' band masses (artefact loci use the band max); capture pool floor and background follow the locus's counted expansion motifs (OUTPUT-CHANGING); in-repeat pairs show an opt-in class only in a motif no weighted class has.
+- **Effect:** about 50 false TBC1D7 POOL_ONLY calls on real exomes removed (private cohort; aggregates only). Neutral CI/flag changes at DM1, SCA27B, SCA1, FXS and DM2, because the pool floor and background now follow counted motifs instead of every pack motif; no genotype changed there.
+- **Checks:** sim ACCEPT (it4P51m); rwspeed58 on the rebased d55f312: HG002/CHM 0 changed rows; check.sh full green.
+- **User decision:** merge approved.
+
+## R132 (2026-11-20): ws-27 censored long-read expansion sized from spanners merged to main
+
+- An expanded long-read allele with >=2 spanning reads is sized from them, not flagged LOWER_BOUND_SIZE (`long_censored.spanners_to_size`, default 2). RFC1 1200-unit sim rows: correct size and no lower-bound flag; every C9 ONT row keeps its flag.
+- Sim ACCEPT (it4P52m); rwspeed56 0 changed rows; auto-merge approved by user on ACCEPT.
+
+## R133 (2026-11-20): ws-26 somatic het refit merged to main (partial)
+
+- Wide two-expanded long-read het splits are refit at each cluster's own spread (`long_phase_somatic_sd_ratio`, default 3.0). Sim somatic panel 8/12 pass (main 7/12; agreed bar 10/12); every changed row moves toward its read median; germline rows unchanged.
+- Sim accepted as a partial fix (it4P53m); rwspeed57 0 changed rows; auto-merge approved by user on ACCEPT.
+- **Open:** ws-26b for the remaining rows (HiFi a3, HiFi b0, ONT a0, ONT b3) and the sompanel2 spanontb-0000 shift.
