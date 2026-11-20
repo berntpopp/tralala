@@ -100,6 +100,34 @@ pub fn class_hits(seq: &[u8], class: &[u8]) -> usize {
         .unwrap_or(0)
 }
 
+/// Longest run of whole consecutive units of an IUPAC `class` in `seq` (any phase, either
+/// strand); a base outside the class (or an `N`) ends it.
+#[must_use]
+pub fn class_run(seq: &[u8], class: &[u8]) -> usize {
+    let masks: Vec<u8> = class.iter().map(|&b| iupac_mask(b)).collect();
+    let p = masks.len();
+    let fits = |pat: &[u8], unit: &[u8]| {
+        unit.iter().zip(pat).all(|(&b, &m)| {
+            let x = iupac_mask(b);
+            x.is_power_of_two() && x & m != 0
+        })
+    };
+    let mut best = 0;
+    // Every rotation: a tract's whole units depend on where the unit starts.
+    for pat in class_rotations(&masks) {
+        let mut run = vec![0_usize; seq.len()];
+        for (i, unit) in seq.windows(p.max(1)).enumerate().filter(|_| p > 0) {
+            if fits(&pat, unit) {
+                let prev = i.checked_sub(p).and_then(|j| run.get(j)).copied();
+                let here = prev.unwrap_or(0) + 1;
+                run[i] = here;
+                best = best.max(here);
+            }
+        }
+    }
+    best
+}
+
 /// Family label -> the canonical member motifs (`AGC`, `CCG`) of its units.
 pub type Families = BTreeMap<Vec<u8>, BTreeSet<Vec<u8>>>;
 
@@ -150,7 +178,9 @@ pub fn mix_family<'a>(
 mod tests {
     use std::collections::{BTreeMap, BTreeSet};
 
-    use super::{class_hits, degenerate_family, degenerate_motif, mix_family, unit_fits_class};
+    use super::{
+        class_hits, class_run, degenerate_family, degenerate_motif, mix_family, unit_fits_class,
+    };
 
     fn u(m: &[&str]) -> Vec<Vec<u8>> {
         m.iter().map(|x| x.as_bytes().to_vec()).collect()
@@ -212,5 +242,19 @@ mod tests {
         assert_eq!(mix_family(&mix, b"AGC", it(), 3), Some((&b"CNG"[..], 90)));
         assert_eq!(mix_family(&mix, b"AAG", it(), 3), None);
         assert_eq!(mix_family(&b"CAG".repeat(30), b"AGC", it(), 3), None);
+    }
+
+    /// A run counts whole in-phase units of the class on either strand; an error ends it.
+    #[test]
+    fn class_run_counts_whole_units() {
+        let mix = b"GCAGCCGCGGCTGCAGCC".repeat(4);
+        let read = [b"TTAT".as_slice(), &mix, b"ATTA"].concat();
+        assert_eq!(class_run(&read, b"CNG"), 24);
+        assert_eq!(class_run(&crate::seq::revcomp_bytes(&read), b"CNG"), 24);
+        let mut broken = read.clone();
+        broken[4 + 30] = b'A';
+        assert_eq!(class_run(&broken, b"CNG"), 13);
+        assert_eq!(class_run(&read, b"AGC"), 1);
+        assert_eq!(class_run(b"GC", b"CNG"), 0);
     }
 }

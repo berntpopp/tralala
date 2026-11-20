@@ -73,7 +73,7 @@ pub(crate) fn apply_partial_tallies(
     }
 }
 
-fn counted_repeat_units(cb: &ClassBranch) -> impl Iterator<Item = &[UnitDef]> {
+pub(crate) fn counted_repeat_units(cb: &ClassBranch) -> impl Iterator<Item = &[UnitDef]> {
     cb.segments
         .iter()
         .zip(&cb.counted_mask)

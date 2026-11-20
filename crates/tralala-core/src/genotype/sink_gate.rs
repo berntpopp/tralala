@@ -35,6 +35,9 @@ pub struct PureIrrParams {
     /// before the read counts under the family label as a codon mix (`3`): a pure `CAG` read
     /// with one sequencing error at the varying position keeps `AGC`.
     pub family_min_explained_bases: usize,
+    /// Purity both mates reach on a capture assay (`0.95`): native GC-rich tract reads at
+    /// 50-85 % leak into the pool of a capture library, expansion fragments are near pure.
+    pub capture_min_purity: f64,
 }
 
 impl PureIrrParams {
@@ -42,6 +45,7 @@ impl PureIrrParams {
     pub const DEFAULT: Self = Self {
         min_purity: 0.85,
         family_min_explained_bases: 3,
+        capture_min_purity: 0.95,
     };
 }
 
@@ -124,6 +128,16 @@ impl SinkGateParams {
         no_reads: super::no_reads::NoReadsParams::DEFAULT,
         pure_irr: PureIrrParams::DEFAULT,
     };
+
+    /// The gate a sweep of `assay` uses: capture counts pure reads at `capture_min_purity`.
+    #[must_use]
+    pub fn for_assay(mut self, assay: super::types::AssayMode) -> Self {
+        if assay == super::types::AssayMode::Capture {
+            let p = &mut self.pure_irr;
+            p.min_purity = p.min_purity.max(p.capture_min_purity);
+        }
+        self
+    }
 }
 
 #[cfg(test)]
@@ -150,6 +164,16 @@ mod tests {
         assert!((g.max_records_per_mate - 5_000.0).abs() < 1e-9);
         assert!((g.bam_bytes_per_record - 55.0).abs() < 1e-9);
         assert_eq!(g.keep_min_mates, 50);
+    }
+
+    /// Capture sweeps count pure reads at the stricter `capture_min_purity`; WGS keeps its gate.
+    #[test]
+    fn capture_gate_is_stricter_and_wgs_unchanged() {
+        use crate::genotype::types::AssayMode;
+        let g = super::SinkGateParams::DEFAULT;
+        assert_eq!(g.for_assay(AssayMode::Wgs), g);
+        let c = g.for_assay(AssayMode::Capture).pure_irr.min_purity;
+        assert!((c - 0.95).abs() < 1e-12, "{c}");
     }
 
     #[test]

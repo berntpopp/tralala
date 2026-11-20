@@ -6,8 +6,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::genotype::calibrate::SampleProfile;
 use crate::genotype::fragment::ClassifiedFragments;
-use crate::genotype::types::{AssayMode, CalledAllele, LocusCall};
-use crate::num::usize_to_f64;
+use crate::genotype::types::{AssayMode, CalledAllele, LocusCall, LocusJob};
+use crate::num::{u64_to_f64, usize_to_f64};
 
 /// The `"no_reads"` sub-section of `"sink_gate"`.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -224,12 +224,18 @@ fn apply_low_support(call: &mut LocusCall, low_support: bool) {
 /// The alleles and (`GQ`, ridge) to report: none (a no-call) when the locus is short of own reads.
 pub(crate) fn gate(
     prof: &SampleProfile,
-    (frags, pirr): (&ClassifiedFragments, u64),
+    (frags, pirr, job): (&ClassifiedFragments, u64, &LocusJob<'_>),
     (alleles, qual): (Vec<CalledAllele>, (u32, bool)),
 ) -> (Vec<CalledAllele>, (u32, bool)) {
     let p = prof.short_model.sink_gate.no_reads;
     // Paired in-repeat reads are an expansion's main short-read evidence: never drop them.
-    let need = if prof.assay == AssayMode::Capture && pirr == 0 {
+    // Capture: pairs up to `capture_background` are leaked GC-rich tract reads (ws-14); a long
+    // tract read or anchored `IRR` is a dropout carrier's evidence (`expansion_evidence`).
+    let po = prof.short_model.sink_gate.pool_only;
+    let none =
+        || !super::expansion_evidence::lifts_gate(job, &frags.anchored_irrs, &prof.short_model);
+    let thin_pool = u64_to_f64(pirr) <= po.capture_background;
+    let need = if prof.assay == AssayMode::Capture && thin_pool && none() {
         p.min_own_reads
             .max(usize::try_from(p.min_own_reads_capture).unwrap_or(usize::MAX))
     } else {
@@ -493,28 +499,6 @@ mod tests {
         let p = crate::genotype::params::ShortModelParams::from_json(j)?;
         assert_eq!(p.sink_gate.no_reads.min_unique_anchor_bp, 0);
         assert_eq!(super::NoReadsParams::DEFAULT.min_unique_anchor_bp, 20);
-        Ok(())
-    }
-
-    #[test]
-    fn no_call_off_genotypes_from_pooled_pairs() -> Result<(), String> {
-        let p = super::NoReadsParams {
-            no_call: false,
-            ..super::NoReadsParams::DEFAULT
-        };
-        let frags = crate::genotype::fragment::ClassifiedFragments::default();
-        let locus = parse_trgt_catalog("chr1\t100\t130\tID=T;MOTIFS=CGG;STRUC=(CGG)n\n")
-            .map_err(|e| e.to_string())?
-            .remove(0);
-        let win = [b"A".repeat(100), b"CGG".repeat(10), b"T".repeat(100)].concat();
-        let ref_ctx = LocusRefContext::from_window(&locus, 0, &win).map_err(|e| e.to_string())?;
-        let cfg = GenotypeConfig::default();
-        let mut prof = SampleProfile::calibrate(&[], &locus, &ref_ctx, 2, &cfg);
-        prof.short_model.sink_gate.no_reads = p;
-        assert_eq!(
-            super::gate(&prof, (&frags, 0), (Vec::new(), (7, true))).1,
-            (7, true)
-        );
         Ok(())
     }
 

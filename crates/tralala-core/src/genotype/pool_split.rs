@@ -144,11 +144,15 @@ pub(super) fn claim_orphan_families(
 pub(super) fn cap_allocs(
     mut allocs: Vec<BTreeMap<Vec<u8>, u32>>,
     caps: &[Option<f64>],
+    backgrounds: &[Option<f64>],
 ) -> Vec<BTreeMap<Vec<u8>, u32>> {
-    for (alloc, cap) in allocs.iter_mut().zip(caps) {
+    for ((alloc, cap), background) in allocs.iter_mut().zip(caps).zip(backgrounds) {
         let total: u32 = alloc.values().sum();
+        // Capture: a share above the background is the locus's even without anchored IRRs.
+        let t = u32_to_f64(total);
+        let above = background.filter(|&b| t > b).map_or(0.0, |_| t);
         let Some(cap) = cap
-            .map(|c| f64_to_u32_clamped(c.floor()))
+            .map(|c| f64_to_u32_clamped(c.max(above).floor()))
             .filter(|&c| c < total)
         else {
             continue;
@@ -260,6 +264,7 @@ mod tests {
         let out = cap_allocs(
             vec![a.clone(), a.clone(), a.clone()],
             &[Some(8.5), None, Some(99.0)],
+            &[None; 3],
         );
         assert_eq!(
             out[0],
@@ -267,6 +272,17 @@ mod tests {
         );
         assert_eq!(out[1], a);
         assert_eq!(out[2], a);
+    }
+
+    /// Capture: a share above the background stays whole however low its anchored cap; one at
+    /// the background is capped.
+    #[test]
+    fn capture_background_lifts_the_cap() {
+        let a = BTreeMap::from([(b"CCCCGG".to_vec(), 9)]);
+        let low = BTreeMap::from([(b"CCCCGG".to_vec(), 2)]);
+        let out = cap_allocs(vec![a, low], &[Some(0.2), Some(0.2)], &[Some(2.0); 2]);
+        assert_eq!(out[0], BTreeMap::from([(b"CCCCGG".to_vec(), 9)]));
+        assert_eq!(out[1].values().sum::<u32>(), 0);
     }
 
     /// An `ANC` pair no locus's reads claim goes to the `CAG` locus by its `AGC` weight; once a
