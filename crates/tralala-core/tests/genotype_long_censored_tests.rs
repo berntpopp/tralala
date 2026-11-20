@@ -268,3 +268,45 @@ fn censored_only_expansion_is_sized_past_the_longest_tail() -> TestResult {
     );
     Ok(())
 }
+
+/// ws-18 (ONT C9, somatic spread): 11 normal spanning reads, one spanning read of a 400-unit
+/// expansion and eight reads ending 600 units in. The lone expanded spanner is too few for a
+/// phase cluster; it must count for the censored expansion (its `ALLR`/`SD`), not widen the
+/// normal allele's spread to 400 units.
+#[test]
+fn lone_expanded_spanner_supports_the_censored_expansion_not_the_normal_allele() -> TestResult {
+    let specs = parse_trgt_catalog("chr9\t3000\t3060\tID=C9_LR;MOTIFS=GGGGCC;STRUC=(GGGGCC)n\n")?;
+    let win = build_long_window(specs[0].clone(), &b"GGGGCC".repeat(10), 3_333)?;
+    let mut reads: Vec<RawReadRecord> = (0..12)
+        .map(|i| {
+            let units = if i == 0 { 400 } else { 10 };
+            let rep = b"GGGGCC".repeat(units);
+            make_spanning_long_read(format!("sp_{i}").as_bytes(), &win, &rep, None, (0.995, 30))
+        })
+        .collect();
+    for i in 0..8 {
+        let tail = b"GGGGCC".repeat(600);
+        reads.push(censored_long_read(&win, &format!("cens_{i}"), &tail)?);
+    }
+    let cfg = GenotypeConfig {
+        tech: TechMode::Ont,
+        ..GenotypeConfig::default()
+    };
+    let call = genotype_locus(&win.locus, &win.ref_ctx, &reads, &cfg, None);
+    let spread = |i: usize| call.alleles[i].spread.map(|s| (s.min, s.max, s.support));
+    assert_eq!(call.alleles[0].repcn, 10);
+    assert_eq!(spread(0), Some((10, 10, 11)), "normal allele");
+    assert!(
+        call.alleles[1].repcn >= 600,
+        "got {}",
+        call.alleles[1].repcn
+    );
+    assert_eq!(spread(1), Some((400, 400, 1)), "expansion");
+    let flags = &call.str_flags;
+    assert!(flags.iter().any(|f| f == "LOWER_BOUND_SIZE"), "{flags:?}");
+    assert!(
+        !flags.iter().any(|f| f == "SINGLE_READ_ALLELE"),
+        "{flags:?}"
+    );
+    Ok(())
+}
