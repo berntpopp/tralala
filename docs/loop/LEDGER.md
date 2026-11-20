@@ -1493,3 +1493,30 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
   - the PRTS/polyAla packs lack a pmf until the next pack sync;
   - L uses the 0.8×smallest-bin bound until the packs carry above/dropped band mass.
 - **User decision:** merge approved. Squashed; history is on branch ws-14-capture-pool-history.
+
+## R127 (2026-11-20): ws-19 long-read censored sizing merged to main
+
+- **Problem:** censored long reads (reads that end inside the repeat) overstated expansions:
+  - real ONT C9 carrier 1 was ≥1584 although its one spanner was 1228;
+  - in the sim, 300u was called 505, 1500u 1537, and DM1 5/500 became 500/674 because the 5u normal was dropped as "stutter".
+- **Fix:**
+  - **Trimming:**
+    - cut at fold-back strand switches (motif-aware, so RFC1 AAGGG and FAME1 TGAAA are covered; DM1 CTG/CAG collapses);
+    - cut trailing junk (windows need repeat purity plus ≥8% motif 6-mers, or ≥0.9 tandem periodicity of a 1–12 bp unit, never a homopolymer);
+    - drop leftovers under 150 bp.
+  - **Stutter:** a smaller spanning cluster yields to a censored expansion only within max(5u, 5%) below the major.
+  - **Censored-only REPCN** = the observed lower bound (CI low); gap_scale only widens CI high. This reverses ws-12e's "near truth" goal by design.
+  - **Spanner floor:** expanded spanners raise the bound to the shortest spanner − 1 unit.
+  - **Wording:** VCF header LOWER_BOUND_SIZE now says "lower bound (≥)".
+- **Sim verdict (f79fdd8, it4P40m/a): ACCEPT.**
+  - WGS battery 0 changes.
+  - 117 ONT/HiFi samples: 0 censored REPCN above truth; LOWER_BOUND_SIZE kept.
+  - Normal alleles recovered: DM1 5/500, somatic C9 12/409, haploid FMR1 590 (was 865).
+- **Real ONT:** carrier 1 ≥1584 → ≥1374; all 4 carriers affected; controls unchanged.
+- **WGS identity:** rwspeed44 HG002 and CHM, 0 changed rows.
+- **Reviews:** two ponytail-reviews; every must-fix was resolved.
+- **Known limits:**
+  - the stutter boundary is inclusive (a real 25/30 can lose its 25 with ≥2 overshooting censored reads);
+  - censored sizes saturate at ~200–400u for long GC-rich expansions, so they are minimums only.
+- **User decision:** merge approved.
+- **Next:** ws-21. Somatic DM1 HiFi (sim dm1somhifi): the normal allele is lost and the somatic spread is split into two expanded alleles (5/605 → 463/664).
