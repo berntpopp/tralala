@@ -102,3 +102,43 @@ fn motif_gated_classes_are_left_to_class_motif() -> TestResult {
     assert_eq!(branches.len(), n);
     Ok(())
 }
+
+/// An enclosing read that a same-motif opt-in class fits at least as well as the default shows
+/// it, even when the read's best decode is credited to the default (SCA1 pure `(CTG)38`, sim
+/// v5.3/v5.4 tune `t2t-SCA1_ATXN1` sweep-0007: the class carried the uninterrupted 38 allele).
+#[test]
+fn reads_the_class_fits_as_well_show_it() -> TestResult {
+    use crate::automaton::{DecompScratch, decompose_slice_with_branches};
+    use crate::genotype::fragment::EnclosingFrag;
+    let pack = include_str!("../../../../packs/SCA1_ATXN1/pack.json");
+    let locus = load_pack_json(pack, "hg38")?;
+    let seq = b"CTG".repeat(38);
+    let mut scratch = DecompScratch::default();
+    let (best_decomp, branch_decomps) =
+        decompose_slice_with_branches(&locus, &seq, None, false, &mut scratch);
+    let read = EnclosingFrag {
+        repeat_seq: seq.clone(),
+        repeat_qual: vec![30; seq.len()],
+        eff_read_len: 150,
+        min_anchor_bp: 20,
+        mapq: 60,
+        outer_ref_span: None,
+        best_decomp,
+        branch_decomps,
+        fit_norm_ln: 0.0,
+    };
+    let frags = ClassifiedFragments {
+        enclosing: vec![read],
+        ..ClassifiedFragments::default()
+    };
+    let p = ShortModelParams::default();
+    let mut branches = select_active_branches(&locus, &frags, &p);
+    let alloc = AllocatedIrrEvidence {
+        extra_counts: std::collections::BTreeMap::new(),
+        capture_efficiency: 1.0,
+    };
+    retain_shown(&mut branches, (&locus, &frags, &alloc), 1);
+    let ids: Vec<String> = branches.into_iter().map(|b| b.branch_id).collect();
+    assert!(ids.iter().any(|i| i == "pure_mutable_normal"), "{ids:?}");
+    Ok(())
+}
