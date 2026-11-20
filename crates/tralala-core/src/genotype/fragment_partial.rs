@@ -1,26 +1,21 @@
 //! Flanking partials (`hit.seq_plus` tails anchored in one flank) and enclosing reads, both cut
 //! of chance-level read ends (WS-2K).
 
-use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::{ClassifiedFragments, ClassifyEnv, ClassifySink, EnclosingFrag, in_literal};
 use crate::automaton::{DecompScratch, decompose_slice, decompose_slice_with_branches};
 use crate::catalog::LocusSpec;
-use crate::catalog::types::ClassBranch;
 use crate::genotype::edge_chance::shift_far_llrs;
 use crate::genotype::fragment_anchor::ReadAnchorHit;
 use crate::genotype::motif_tally::counted_unit_chain;
+use crate::genotype::partial_tail::tail_counts;
 use crate::genotype::read_evidence::{EvidenceKind, ReadEvidence, of_tract};
 use crate::genotype::segment_states::{partial_closes_count, partial_crosses_literal};
 use crate::genotype::short_rates::feasible_fit_norm;
-use crate::genotype::tail_anchor::{
-    anchor_tail_counts, fold_interrupted_open_run, literal_ambiguous, reads_into_literal,
-};
 use crate::genotype::types::RawReadRecord;
 use crate::genotype::weak_anchor::partial_far_llrs;
 use crate::num::usize_to_f64;
-use crate::seq::revcomp_bytes;
 
 /// Single-flank anchored read extending `min_units` into the repeat tract.
 #[derive(Debug, Clone)]
@@ -137,22 +132,6 @@ fn partial_cut(
     partial_from_tail(hit, cut, (left, k, mapq), env, scratch)
 }
 
-/// [`reads_into_literal`] of a `+`-strand tail, oriented into pack space.
-fn tail_into_literal(
-    cb: &ClassBranch,
-    (counts, tail): (&[u32], &[u8]),
-    from_seg0: bool,
-    env: &ClassifyEnv<'_>,
-) -> bool {
-    let pack = if env.locus.orientation_flip {
-        Cow::Owned(revcomp_bytes(tail))
-    } else {
-        Cow::Borrowed(tail)
-    };
-    let at = (from_seg0, env.p.segment_min_run, env.p.min_anchor_bp);
-    reads_into_literal(&cb.segments, (counts, &pack), at)
-}
-
 /// Whether the far flank explains a tail's `k` far bases (to a unit) by `min_llr`: cut
 /// chance-level bases then stay for its placement model, a short end piece stays an anchor.
 fn far_flank_explains(
@@ -202,16 +181,12 @@ fn partial_from_tail(
     );
     let far = shift_far_llrs(partial_far_llrs(full, (left, dec.purity), env), k);
     let from_seg0 = left != locus.orientation_flip;
-    let mut counts = dec.segment_counts.clone();
     let cb = locus.branches.get(dec.branch_idx);
-    let ambiguous = cb.is_some_and(|cb| {
-        anchor_tail_counts(&cb.segments, &mut counts, from_seg0);
-        let at = (from_seg0, p.segment_min_run);
-        fold_interrupted_open_run(&cb.segments, (&mut counts, &dec.unit_chain), at);
-        !locus.orientation_flip && literal_ambiguous(&cb.segments, (&counts, tail_s), at)
-    });
+    let (mut counts, extra, ambiguous, into) = cb.map_or_else(
+        || (dec.segment_counts.clone(), 0, false, false),
+        |cb| tail_counts(cb, &dec, (tail_s, from_seg0), env),
+    );
     let segs = (dec.branch_id.as_str(), counts.as_slice());
-    let into = cb.is_some_and(|cb| tail_into_literal(cb, (&counts, tail_s), from_seg0, env));
     let closes_count = partial_closes_count(locus, segs, (from_seg0, into), p.segment_min_run);
     let crosses_literal = partial_crosses_literal(locus, segs, from_seg0, p.segment_min_run);
     if ambiguous {
@@ -227,7 +202,7 @@ fn partial_from_tail(
     let ev = of_tract(kind, tail, locus, &p.read_evidence, scratch);
     Some(FlankingPartialFrag {
         ev,
-        min_units: dec.repcn,
+        min_units: dec.repcn + extra,
         overhang_bp: u32::try_from(tail_s.len()).unwrap_or(0),
         mapq,
         branch_id: dec.branch_id,
