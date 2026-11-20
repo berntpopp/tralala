@@ -1455,3 +1455,20 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
 - **Reviews:** four independent ponytail-reviews; every must-fix was resolved (rounds 2–7b).
 - **User decision:** merge approved.
 - **Process note:** sim pack-mode verdicts are judged on the repo-main packs from now on, with the frozen set kept for continuity. The old frozen pack set differs from main in 55 of 70 packs.
+
+## R125 (2026-11-20): ws-18 long-read spanners past noisy repeat merged to main
+
+- **Found on real ONT C9 carriers:** carrier 1's single fully spanning read (~1228u) was censored. A 1 kb end-piece speed screen failed on one noisy kilobase, although the whole >5 kb gap passed purity.
+- **Fix:**
+  - The overflow-gap screen needs only one passing end piece; the full-gap purity test is unchanged.
+  - Spanning reads >12u past the normal call support the censored expansion (ALLR/ALIQR/SD) instead of being folded into the normal allele.
+  - REPCN/REPCI stay censored-sized, and LOWER_BOUND_SIZE stays.
+- **Real ONT (7 samples, aggregates):** carrier 1 gains ALLR 1228 for the expansion; carriers 2–4 and 3 controls are byte-identical; all 4 carriers are still affected.
+- **Sim verdict (b6980e4, it4P36m/a vs it4P34m/a): PASS.**
+  - WGS battery 0 changes; lr2zyg 0; FAME, tune and exome3 identical.
+  - c9ont×4: REPCN/REPCI/STR_ZYG/FILTER identical.
+  - The earlier HOLD (2 lr2o rows) was a referee harness bug: shipping and frozen rounds shared one output dir. It is fixed with pack-specific dirs.
+- **Notes:**
+  - The real-panel spanner rate is ~1–2 reads per ~2 kb carrier allele.
+  - Censored lower bounds can be inflated by junk tails and fold-backs; that is ws-19, in review.
+- **User decision:** merge approved.
