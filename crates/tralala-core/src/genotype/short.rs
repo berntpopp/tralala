@@ -633,7 +633,8 @@ pub(crate) fn genotype_short_locus_windowed(
         reconcile_and_classify_short_capped(reads, locus, ref_ctx, profile, &mut scratch)
     });
     let (cn_prof, cn_alloc) = scale_ultra_deep_cn_inputs(profile, alloc, thin_ratio);
-    let branches = select_active_branches(job.locus, &frags, &profile.short_model);
+    let mut branches = select_active_branches(job.locus, &frags, &profile.short_model);
+    super::opt_in::drop_unshown(&mut branches, (locus, &frags, &cn_alloc), profile);
     mark_kmer_branches(&mut frags, &branches, &profile.short_model);
     let (_, pirr_counts_all) = combine_paired_irrs(&cn_alloc);
     let total_pirr: u64 = pirr_counts_all.iter().sum();

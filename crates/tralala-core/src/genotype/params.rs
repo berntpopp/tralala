@@ -114,8 +114,8 @@ pub struct ShortModelParams {
     pub unphased_gq: u32,
     /// Candidates kept per slot in the exhaustive triploid enumeration (`28`).
     pub triploid_top_k: usize,
-    /// Log prior of a dynamic motif-switch branch (`-6.0`).
-    pub novel_branch_ln_prior: f64,
+    pub novel_branch_ln_prior: f64, // log prior of a dynamic motif-switch branch (`-6.0`)
+    pub opt_in_class_min_reads: usize, // reads or IRRs showing a weight-0 class to try it (`1`)
     /// Shortest interior literal that splits a locus into tracts (`20`: two 10 bp anchors).
     pub split_literal_bp: usize,
     /// Motif purity of sequences longer than twice this many bp is scored per chunk with its own
