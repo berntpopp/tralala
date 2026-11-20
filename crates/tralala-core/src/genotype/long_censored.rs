@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use super::{CensoredLongObs, MIN_CENSORED_TAIL_BP, hpd_from_candidates};
 use crate::catalog::LocusSpec;
 use crate::genotype::calibrate::SampleProfile;
+use crate::genotype::class_motif::periodicity;
 use crate::genotype::types::CalledAllele;
 use crate::num::{f64_to_u32_clamped, ln_poisson_pmf, u32_to_f64, usize_to_f64};
 use crate::seq::revcomp_bytes;
@@ -32,6 +33,14 @@ pub struct LongCensoredParams {
     /// ONT C9 GGGGCC miscalled with one substitution per unit passes the grammar purity window by
     /// window but holds ~1 % motif k-mers (noisy real repeat windows: >= 15 %).
     pub trim_min_motif_kmer_share: f64,
+    /// A window also counts as repeat when it is a near-pure tandem repeat of any unit of
+    /// 1-[`Self::trim_max_period_bp`] bp: this share of positions repeating at its best period
+    /// ([`crate::genotype::class_motif::periodicity`], `0.9` as ws-15's foreign repeat).
+    /// Interruption blocks and motif switches (SCA10 `ATCCT`, RFC1 `AAGGG`) hold no locus motif
+    /// k-mer; real ONT C9 junk measures <= 0.73 (noisy real repeat passes the share test).
+    pub trim_min_periodicity: f64,
+    /// Longest period [`Self::trim_min_periodicity`] tries.
+    pub trim_max_period_bp: usize,
     /// Motif k-mer length of the fold-back scan (motif repeated cyclically to this length).
     pub foldback_kmer_bp: usize,
     /// Reverse-complement motif k-mers past the forward/reverse change point that mark a
@@ -47,18 +56,24 @@ impl LongCensoredParams {
         trim_window_bp: 300,
         trim_refine_step_bp: 30,
         trim_min_motif_kmer_share: 0.08,
+        trim_min_periodicity: 0.9,
+        trim_max_period_bp: 12,
         foldback_kmer_bp: 6,
         foldback_min_rev_kmers: 100,
     };
 
     /// Validation rules.
     #[must_use]
-    pub(crate) fn rules(self) -> [(&'static str, bool); 3] {
+    pub(crate) fn rules(self) -> [(&'static str, bool); 4] {
         [
             ("long_censored.gap_scale >= 0", self.gap_scale >= 0.0),
             (
                 "long_censored.trim_min_motif_kmer_share in [0, 1]",
                 (0.0..=1.0).contains(&self.trim_min_motif_kmer_share),
+            ),
+            (
+                "long_censored.trim_min_periodicity in [0, 1]",
+                (0.0..=1.0).contains(&self.trim_min_periodicity),
             ),
             (
                 "long_censored.foldback_kmer_bp in 1..=32",
@@ -82,19 +97,20 @@ impl Default for LongCensoredParams {
 }
 
 /// Motif `k`-mer hit at each distance from the junction ([`LongCensoredParams::foldback_kmer_bp`]):
-/// forward only, reverse-complement only, either, or none.
+/// the primary motif on the forward or the reverse strand only, another motif k-mer of either
+/// strand, or none.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Hit {
     Fwd,
     Rev,
-    Both,
+    Motif,
     None,
 }
 
 /// Length of a censored `tail` (junction at its start if `at_start`, else at its end) that counts
 /// toward the size: up to a fold-back, then up to the end of the last
-/// [`LongCensoredParams::trim_window_bp`] window that holds motif `k`-mers and that `passes` (a
-/// range of `tail`, the repeat-purity test) accepts.
+/// [`LongCensoredParams::trim_window_bp`] repeat window: one holding motif `k`-mers that `passes`
+/// (a range of `tail`, the repeat-purity test) accepts, or a near-pure tandem repeat of any unit.
 pub(super) fn trimmed_tail_len(
     tail: &[u8],
     at_start: bool,
@@ -110,49 +126,64 @@ pub(super) fn trimmed_tail_len(
         return len;
     }
     let to_tail = |a: usize, b: usize| if at_start { a..b } else { n - b..n - a };
+    // ponytail: this share test does not trim MUC1 junk (60 bp GC-rich VNTR units); untested
+    // there, upgrade if a MUC1 censored read overstates.
     let share = |a: usize, b: usize| {
         let k = hits.get(a..b.min(hits.len())).unwrap_or_default();
         usize_to_f64(k.iter().filter(|&&h| h != Hit::None).count()) / usize_to_f64(b - a)
     };
-    let mut ok =
-        |a: usize, b: usize| share(a, b) >= p.trim_min_motif_kmer_share && passes(to_tail(a, b));
+    let periodic = |a: usize, b: usize| {
+        periodicity(&tail[to_tail(a, b)], p.trim_max_period_bp) >= p.trim_min_periodicity
+    };
+    let mut ok = |a: usize, b: usize| {
+        (share(a, b) >= p.trim_min_motif_kmer_share && passes(to_tail(a, b))) || periodic(a, b)
+    };
     // Windows in distance from the junction; the last one ends at `len`.
-    let starts = (0..len - w).step_by(w).chain([len - w]);
-    let Some(mut end) = starts.filter(|&a| ok(a, a + w)).last().map(|a| a + w) else {
+    let mut starts = (0..len - w).step_by(w).chain([len - w]).rev();
+    let Some(mut end) = starts.find(|&a| ok(a, a + w)).map(|a| a + w) else {
         return len;
     };
     let step = p.trim_refine_step_bp;
     while step > 0 && end + step <= len && ok(end + step - w, end + step) {
         end += step;
     }
-    // A passing window may hold junk past the repeat's last motif k-mer.
+    if periodic(end - w, end) {
+        return end;
+    }
+    // A window passing by motif share may hold junk past the repeat's last motif k-mer.
     let last_hit = hits
         .get(..end)
         .and_then(|h| h.iter().rposition(|&x| x != Hit::None));
     last_hit.map_or(end, |d| (d + p.foldback_kmer_bp).min(end))
 }
 
-/// Cyclic `k`-mers of the motifs and of their reverse complements.
-fn strand_kmers(motifs: &[Vec<u8>], k: usize) -> (BTreeSet<Vec<u8>>, BTreeSet<Vec<u8>>) {
-    let cyclic = |m: &[u8]| -> Vec<Vec<u8>> {
-        (0..m.len())
-            .map(|i| {
+/// Cyclic `k`-mers of `motifs`.
+fn cyclic_kmers<'a>(motifs: impl Iterator<Item = &'a [u8]>, k: usize) -> BTreeSet<Vec<u8>> {
+    motifs
+        .filter(|m| !m.is_empty())
+        .flat_map(|m| {
+            (0..m.len()).map(move |i| {
                 (0..k)
                     .map(|j| m[(i + j) % m.len()].to_ascii_uppercase())
                     .collect()
             })
-            .collect()
-    };
-    let ms = motifs.iter().filter(|m| !m.is_empty());
-    let fwd = ms.clone().flat_map(|m| cyclic(m)).collect();
-    let rev = ms.flat_map(|m| cyclic(&revcomp_bytes(m))).collect();
-    (fwd, rev)
+        })
+        .collect()
 }
 
-/// [`Hit`] of the `k`-mer starting at each distance `d` from the junction, read outward.
+/// [`Hit`] of the `k`-mer starting at each distance `d` from the junction, read outward. The
+/// strand sets come from the primary motif alone, minus k-mers both share: a pack listing both
+/// strands' units (DM1 `CTG`+`CAG`) would otherwise make them identical.
 fn motif_hits(tail: &[u8], at_start: bool, motifs: &[Vec<u8>], k: usize) -> Vec<Hit> {
     let n = tail.len();
-    let (fwd, rev) = strand_kmers(motifs, k);
+    let rcs: Vec<Vec<u8>> = motifs.iter().map(|m| revcomp_bytes(m)).collect();
+    let primary = motifs.first().map(Vec::as_slice).unwrap_or_default();
+    let primary_rc = rcs.first().map(Vec::as_slice).unwrap_or_default();
+    let (fwd, rev) = (
+        cyclic_kmers([primary].into_iter(), k),
+        cyclic_kmers([primary_rc].into_iter(), k),
+    );
+    let any = cyclic_kmers(motifs.iter().chain(&rcs).map(Vec::as_slice), k);
     (0..(n + 1).saturating_sub(k))
         .map(|d| {
             let km = if at_start {
@@ -163,8 +194,8 @@ fn motif_hits(tail: &[u8], at_start: bool, motifs: &[Vec<u8>], k: usize) -> Vec<
             match (fwd.contains(km), rev.contains(km)) {
                 (true, false) => Hit::Fwd,
                 (false, true) => Hit::Rev,
-                (true, true) => Hit::Both,
-                (false, false) => Hit::None,
+                _ if any.contains(km) => Hit::Motif,
+                _ => Hit::None,
             }
         })
         .collect()
@@ -181,7 +212,7 @@ fn foldback_cut(hits: &[Hit], p: LongCensoredParams) -> Option<usize> {
         match h {
             Hit::Fwd => sum += 1,
             Hit::Rev => (sum, rev_n) = (sum - 1, rev_n + 1),
-            Hit::Both | Hit::None => {}
+            Hit::Motif | Hit::None => {}
         }
         if sum > best {
             (best, cut, rev_at_cut) = (sum, Some(d + p.foldback_kmer_bp), rev_n);

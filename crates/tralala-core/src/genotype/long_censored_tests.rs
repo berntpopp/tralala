@@ -16,15 +16,32 @@ fn rand_bases(n: usize, label: &str) -> Vec<u8> {
 }
 
 fn locus(motif: &str) -> Result<LocusSpec, String> {
-    let bed = format!("chr9\t3000\t3024\tID=T;MOTIFS={motif};STRUC=({motif})n\n");
+    let first = motif.split(',').next().unwrap_or(motif);
+    let bed = format!("chr9\t3000\t3024\tID=T;MOTIFS={motif};STRUC=({first})n\n");
     let mut loci = crate::catalog::parse_trgt_catalog(&bed).map_err(|e| e.to_string())?;
     loci.pop().ok_or_else(|| "no locus".to_owned())
 }
 
-/// Real ONT C9 junk is periodic with a systematic miscall in every unit (`GGCCCC` read as
-/// `GACCCC`): the grammar passes it at one mismatch per unit, yet no exact motif k-mer is left.
-fn miscalled_repeat(units: usize) -> Vec<u8> {
-    b"GACCCC".repeat(units)
+/// Real ONT C9 junk: `GGCCCC` units each miscalled at one base (the substitution varies), 30 %
+/// also missing a base. The grammar passes it at about one mismatch per unit, yet it holds no
+/// exact motif k-mer (<= 2 %, as real junk) and is no near-pure tandem repeat (periodicity
+/// ~0.6-0.76; real junk <= 0.73).
+fn miscalled_repeat(n: usize) -> Vec<u8> {
+    const VARIANTS: [&[u8]; 4] = [b"GACCCC", b"GAGCCC", b"GTCCCC", b"GACCGC"];
+    let mut rng = crate::rng::RngStream::new(19, "MISCALL");
+    let mut out = Vec::with_capacity(n + 6);
+    while out.len() < n {
+        let unit = VARIANTS[usize::try_from(rng.below(4)).unwrap_or(0)];
+        let drop = (rng.below(10) < 3).then(|| usize::try_from(rng.below(6)).unwrap_or(0));
+        out.extend(
+            unit.iter()
+                .enumerate()
+                .filter(|&(i, _)| Some(i) != drop)
+                .map(|(_, &b)| b),
+        );
+    }
+    out.truncate(n);
+    out
 }
 
 /// The censored observation of a read holding 500 bp of flank, then `tail` (right-censored), or
@@ -34,13 +51,34 @@ fn censored_obs(tail: &[u8], right: bool) -> Result<CensoredLongObs, String> {
 }
 
 fn censored_obs_at(tail: &[u8], right: bool, motif: &str) -> Result<CensoredLongObs, String> {
+    let plus: Vec<u8> = if right {
+        tail.to_vec()
+    } else {
+        tail.iter().rev().copied().collect()
+    };
+    obs_plus(&plus, right, motif)
+}
+
+/// Parts of a tail listed junction-first, laid out on the `+` strand (far part first when
+/// left-censored), with the motifs of the locus.
+fn obs_parts(parts: &[Vec<u8>], right: bool, motif: &str) -> Result<CensoredLongObs, String> {
+    let plus = if right {
+        parts.concat()
+    } else {
+        parts.iter().rev().flatten().copied().collect()
+    };
+    obs_plus(&plus, right, motif)
+}
+
+/// `plus`: the tail in `+`-strand layout (junction at its start if `right`, else at its end).
+fn obs_plus(plus: &[u8], right: bool, motif: &str) -> Result<CensoredLongObs, String> {
     let locus = locus(motif)?;
+    let tail = plus;
     let flank = rand_bases(500, "F");
     let (seq_plus, left_end, right_start) = if right {
         ([flank.as_slice(), tail].concat(), Some(500), None)
     } else {
-        let t: Vec<u8> = tail.iter().rev().copied().collect();
-        ([t.as_slice(), &flank].concat(), None, Some(tail.len()))
+        ([tail, &flank].concat(), None, Some(tail.len()))
     };
     let hit = ReadAnchorHit {
         qual_plus: vec![30; seq_plus.len()],
@@ -101,11 +139,63 @@ fn foldback_counts_only_the_forward_repeat() -> Result<(), String> {
 /// window by window, but holds almost no motif k-mers.
 #[test]
 fn gc_rich_junk_past_a_c9_repeat_does_not_count() -> Result<(), String> {
-    let tail = [b"GGCCCC".repeat(1_000), miscalled_repeat(250)].concat();
+    let tail = [b"GGCCCC".repeat(1_000), miscalled_repeat(1_500)].concat();
     let got = censored_obs_at(&tail, true, "GGCCCC")?.tail_bp;
-    if (5_940..=6_200).contains(&got) {
+    // The junk's stray motif k-mers can hold the cut up to one window past the repeat.
+    if (5_940..=6_300).contains(&got) {
         Ok(())
     } else {
         Err(format!("tail_bp {got}, want ~6000 (untrimmed 7500)"))
     }
+}
+
+/// An interruption block of another unit (SCA10 `ATCCT` inside `ATTCT`) holds no locus motif
+/// k-mer, but it is a near-pure tandem repeat: it counts, on either side.
+#[test]
+fn interruption_block_of_another_unit_counts() -> Result<(), String> {
+    let parts = [b"ATTCT".repeat(600), b"ATCCT".repeat(400)];
+    for right in [true, false] {
+        let got = obs_parts(&parts, right, "ATTCT")?.tail_bp;
+        assert_eq!(got, 5_000, "right {right}");
+    }
+    Ok(())
+}
+
+/// RFC1-like motif switch (`AAAAG` then `AAGGG`): both stretches count.
+#[test]
+fn switch_to_another_motif_counts() -> Result<(), String> {
+    let parts = [b"AAAAG".repeat(200), b"AAGGG".repeat(400)];
+    for right in [true, false] {
+        let got = obs_parts(&parts, right, "AAAAG")?.tail_bp;
+        assert_eq!(got, 3_000, "right {right}");
+    }
+    Ok(())
+}
+
+/// DM1-like pack listing both strands' units (`CTG`, `CAG`): a `CTG` read folding back into
+/// `CAG` still counts only the forward part (fold-back sets from the primary motif).
+#[test]
+fn foldback_cut_with_both_strands_listed() -> Result<(), String> {
+    let parts = [b"CTG".repeat(1_500), b"CAG".repeat(700)];
+    for right in [true, false] {
+        let got = obs_parts(&parts, right, "CTG,CAG")?.tail_bp;
+        assert!(
+            got.abs_diff(4_500) <= 60,
+            "right {right}: tail_bp {got}, want ~4500"
+        );
+    }
+    Ok(())
+}
+
+/// Intended: a tail whose forward repeat is under `MIN_CENSORED_TAIL_BP` once trimmed is no
+/// censored observation (as an untrimmed tail that short), whatever its folded-back remainder.
+#[test]
+fn tail_trimmed_under_150_bp_is_dropped() -> Result<(), String> {
+    let parts = [b"GAA".repeat(40), revcomp_bytes(&b"GAA".repeat(1_000))];
+    let obs = obs_parts(&parts, true, "GAA");
+    assert!(obs.is_err(), "{obs:?}");
+    // The same remainder after 300 bp of forward repeat keeps those 300 bp.
+    let parts = [b"GAA".repeat(100), revcomp_bytes(&b"GAA".repeat(1_000))];
+    assert!(obs_parts(&parts, true, "GAA")?.tail_bp.abs_diff(300) <= 6);
+    Ok(())
 }

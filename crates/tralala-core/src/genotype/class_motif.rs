@@ -344,10 +344,10 @@ fn default_share(seq: &[u8], motifs: &[Vec<u8>]) -> f64 {
     usize_to_f64((0..n).filter(|&i| hit(i)).count()) / usize_to_f64(n.max(1))
 }
 
-/// Best share of positions repeating at one period of 1-6 bp: a tandem repeat is near 1,
-/// random flank near 0.25.
-fn periodicity(seq: &[u8]) -> f64 {
-    (1..=6_usize)
+/// Best share of positions repeating at one period of 1-`max_period` bp: a tandem repeat is
+/// near 1, random flank near 0.25.
+pub(crate) fn periodicity(seq: &[u8], max_period: usize) -> f64 {
+    (1..=max_period)
         .filter(|&k| seq.len() > k)
         .map(|k| {
             let same = (0..seq.len() - k).filter(|&i| seq[i] == seq[i + k]).count();
@@ -379,7 +379,7 @@ impl Evidence<'_> {
             .saturating_mul(k);
         let foreign = |s: &[u8]| {
             s.len() > past
-                && periodicity(s) >= p.foreign_periodicity_min
+                && periodicity(s, 6) >= p.foreign_periodicity_min
                 && default_share(s, &self.default_motifs) < p.default_share_min
                 && classes_in(spec, s, p.min_units, 0).is_empty()
         };
