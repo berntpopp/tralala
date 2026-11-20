@@ -1520,3 +1520,14 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
   - censored sizes saturate at ~200–400u for long GC-rich expansions, so they are minimums only.
 - **User decision:** merge approved.
 - **Next:** ws-21. Somatic DM1 HiFi (sim dm1somhifi): the normal allele is lost and the somatic spread is split into two expanded alleles (5/605 → 463/664).
+
+## R128 (2026-11-20): ws-17 opt-in (weight-0) class gate merged to main
+
+- **Problem:** a pack class with `"weight": 0` got only the 1e-4 branch-prior floor (−1.4 nats at weight 0.15) and competed on likelihood alone. TBC1D7 `pure_ccg` took the length of clipped `(CCGCTG)n` capture-artifact partials: real exomes 4/24–4/39 phantoms, sim thin 8× 4/7 and 4/14.
+- **Change (short-read capture/WGS only):** an opt-in class is entertained only when ≥ `opt_in_class_min_reads` (serde, 1) reads show it. Shown by: enclosing reads it fits as well as their best decode (ties count: SCA1 `pure`/`pure_mutable_normal`), partials decoded on it, anchored or pooled IRRs of its motif. Motif-gated loci (FAME, SCA37, RFC1) skip it (ws-15 class_motif). Amplicon ungated by design.
+- **Sim verdict (3023209, it4P44m vs it4P40m): ACCEPT.** v5.3/v5.4 tune 1 change in 609 rows each (FXS CLASS_UNRESOLVED drop; SCA1 sweep-0007 20/38 exact after r2). TBC1D7 thin 4/14 → 4/4; p/i byte-identical. Batteries, exome3, fame 1–7, lr2n/lr2o, panel: 0 changes. rwspeed48 HG002/CHM 0 changed rows.
+- **Real data (private, aggregates):** 210 exomes × 70 loci, 66/14,700 rows change, 0 status changes (TBC1D7/TBP mosaic flags, DM2/FMR1 CLASS_UNRESOLVED drops, EIF4A3 phantom c_expanded label at 6 removed).
+- **Rejected r3 (5696595):** counting partial ties too (review suggestion for a pure SCA1 partials-only case) changed nothing on the sca1pure100 cell but added a false MOSAIC_NORMAL (third allele 40, 0.235) on TBC1D7 4/30 sweep-0006. Deferred to ws-28 (partials-only purity evidence).
+- **Not reproduced locally:** an end-to-end unit test of the capture phantom (artifact partials in the error-free harness never produce it). The sim thin cell is the guard.
+- **Deferred:** ws-23 (chain start/end as hard decoder limits), ws-24 (adapter read-through clip: +5 real no-calls, cause open).
+- **User decision:** merge approved.
