@@ -488,7 +488,8 @@ fn censored_expansion_supported(
 
 /// `[normal, censored expansion]`, with spanning reads past the normal call (too few for a phase
 /// cluster: somatic spread, ws-18 ONT C9) moved from the normal allele's spread and methylation
-/// to the expansion's spread (`ALLR`/`SD`), its size raised to their floor (`join_spanners`).
+/// to the expansion's spread (`ALLR`/`SD`), its size raised to their floor (`join_spanners`), or
+/// sized by them from [`censored::LongCensoredParams::spanners_to_size`] spanners on.
 fn expanded_spanners_to_censored(
     refs: &[&SpanningLongObs],
     (a_norm, mut a_exp): (CalledAllele, CalledAllele),
@@ -502,6 +503,12 @@ fn expanded_spanners_to_censored(
         return vec![a_norm, a_exp];
     }
     let a_norm = call_spanning_cluster(&norm, locus, profile, &mut DecompScratch::new());
+    if exp.len() >= profile.short_model.long_censored.spanners_to_size {
+        // Spanned (ws-27): sized by its spanners; censored tails (fold-backs) only widen the CI.
+        let mut a = call_spanning_cluster(&exp, locus, profile, &mut DecompScratch::new());
+        a.ci_hi = a.ci_hi.max(a_exp.repcn);
+        return vec![a_norm, a];
+    }
     let mut units: Vec<u32> = exp.iter().map(|o| o.decomp.repcn).collect();
     units.sort_unstable();
     let unit = (locus.primary_motif_len, &profile.short_model);
