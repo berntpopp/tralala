@@ -35,7 +35,7 @@ fn the_analysis_card_says_what_was_analysed_before_the_findings() {
     for want in [
         ">Sample<",
         "Oxford Nanopore (long reads)",
-        "median 150 bp, mean 148.2 bp; insert size median 350 bp",
+        "median 150 bp, mean 148 bp; insert size median 350 bp",
         "Targeted capture (exome/panel)",
         "Targeted genotyping of 3 known disease-associated repeat loci (tralala locus packs, pack set cccccccccccc). Not a genome-wide repeat-expansion scan.",
         "2 assessed, 1 without reads (outside the sequenced regions)",

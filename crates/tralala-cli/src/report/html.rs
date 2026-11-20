@@ -62,6 +62,15 @@ pub(super) fn esc(s: &str) -> String {
 }
 
 /// `1234567` as `1,234,567`.
+/// Rounds a non-negative mean for display (negative or non-finite values show as 0).
+pub(super) fn round_u64(x: f64) -> u64 {
+    if x.is_finite() && x > 0.0 {
+        format!("{x:.0}").parse().unwrap_or(0)
+    } else {
+        0
+    }
+}
+
 pub(super) fn nice(n: u64) -> String {
     let d = n.to_string();
     let mut o = String::new();
