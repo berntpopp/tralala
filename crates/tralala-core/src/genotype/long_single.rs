@@ -106,8 +106,8 @@ pub(super) fn censored_confirms(
 }
 
 /// `STR_FLAGS` value of a call whose longest allele no read spans: its size comes from read ends
-/// inside the repeat, so `REPCN` is an estimate (sim ONT C9: up to half low where reads stall);
-/// `REPCI` holds the size.
+/// inside the repeat, so `REPCN` is a lower bound (>=, the longest observed in-repeat tail; sim
+/// ONT C9: up to half low where reads stall) and the upper end of `REPCI` an extrapolation.
 pub(crate) const LOWER_BOUND_SIZE_FLAG: &str = "LOWER_BOUND_SIZE";
 
 /// Flags [`LOWER_BOUND_SIZE_FLAG`] when the longest allele was sized from censored reads only

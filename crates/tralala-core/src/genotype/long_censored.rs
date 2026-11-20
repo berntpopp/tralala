@@ -10,7 +10,7 @@ use crate::catalog::LocusSpec;
 use crate::genotype::calibrate::SampleProfile;
 use crate::genotype::class_motif::periodicity;
 use crate::genotype::params::ShortModelParams;
-use crate::genotype::types::CalledAllele;
+use crate::genotype::types::{CalledAllele, UnitSpread};
 use crate::num::{f64_to_u32_clamped, ln_poisson_pmf, u32_to_f64, usize_to_f64};
 use crate::seq::revcomp_bytes;
 
@@ -47,8 +47,8 @@ pub struct LongCensoredParams {
     pub foldback_kmer_bp: usize,
     /// A minor spanning cluster yields to a supported censored expansion as stutter only within
     /// `max(long_small_allele_min_sep_units, this share of the major)` units below the major
-    /// (`0.05`; SCA27B 105 with stutter at 100); farther below it is an allele (dm1fold 5/500,
-    /// whose 5 units fold-back-overshooting censored reads erased).
+    /// (`0.05`; issue #20: 35 with stutter at 30, SCA27B 105 with stutter at 100); farther below
+    /// it is an allele (dm1fold 5/500, whose 5 units fold-back-overshooting censored reads erased).
     pub stutter_max_frac: f64,
     /// Reverse-complement motif k-mers past the forward/reverse change point that mark a
     /// fold-back (the read turning onto the other strand); the tail counts up to that point.
@@ -100,6 +100,18 @@ impl LongCensoredParams {
         let gap_bp = self.gap_scale * spread / usize_to_f64(n.max(1));
         f64_to_u32_clamped((gap_bp / u32_to_f64(unit_bp.max(1))).round())
     }
+}
+
+/// `exp` joined by expanded spanners of `units` (sorted, non-empty) (ws-18): their spread, and
+/// a size at least the longest of them, which the reads show.
+pub(super) fn join_spanners(exp: &mut CalledAllele, units: &[u32], unit_bp: u32) {
+    exp.spread = UnitSpread::from_sorted(units);
+    let top = units.last().copied().unwrap_or(0);
+    exp.repcn = exp.repcn.max(top);
+    exp.ci_lo = exp.ci_lo.max(top);
+    exp.ci_hi = exp.ci_hi.max(top);
+    exp.allele_bp = exp.allele_bp.max(top.saturating_mul(unit_bp));
+    exp.motif_counts.iter_mut().for_each(|u| *u = (*u).max(top));
 }
 
 /// `minor` is stutter of `major` ([`LongCensoredParams::stutter_max_frac`]).
@@ -158,8 +170,11 @@ pub(super) fn trimmed_tail_len(
         let k = hits.get(a..b.min(hits.len())).unwrap_or_default();
         usize_to_f64(k.iter().filter(|&&h| h != Hit::None).count()) / usize_to_f64(b - a)
     };
+    // A homopolymer stall (poly-G after GGGGCC) is periodic at 1 bp but no repeat window.
     let periodic = |a: usize, b: usize| {
-        periodicity(&tail[to_tail(a, b)], p.trim_max_period_bp) >= p.trim_min_periodicity
+        let w = &tail[to_tail(a, b)];
+        periodicity(w, p.trim_max_period_bp) >= p.trim_min_periodicity
+            && periodicity(w, 1) < p.trim_min_periodicity
     };
     let mut ok = |a: usize, b: usize| {
         (share(a, b) >= p.trim_min_motif_kmer_share && passes(to_tail(a, b))) || periodic(a, b)
@@ -198,17 +213,28 @@ fn cyclic_kmers<'a>(motifs: impl Iterator<Item = &'a [u8]>, k: usize) -> BTreeSe
 }
 
 /// [`Hit`] of the `k`-mer starting at each distance `d` from the junction, read outward. The
-/// strand sets come from the primary motif alone, minus k-mers both share: a pack listing both
-/// strands' units (DM1 `CTG`+`CAG`) would otherwise make them identical.
+/// strand sets come from every motif (RFC1 folds `AAGGG`, not its primary `AAAAG`) except one
+/// whose reverse complement is a rotation of a motif already kept (DM1 `CTG`+`CAG`: `CTG`);
+/// k-mers in both sets count for neither strand.
 fn motif_hits(tail: &[u8], at_start: bool, motifs: &[Vec<u8>], k: usize) -> Vec<Hit> {
     let n = tail.len();
     let rcs: Vec<Vec<u8>> = motifs.iter().map(|m| revcomp_bytes(m)).collect();
-    let primary = motifs.first().map(Vec::as_slice).unwrap_or_default();
-    let primary_rc = rcs.first().map(Vec::as_slice).unwrap_or_default();
-    let (fwd, rev) = (
-        cyclic_kmers([primary].into_iter(), k),
-        cyclic_kmers([primary_rc].into_iter(), k),
-    );
+    let is_rotation = |a: &[u8], b: &[u8]| {
+        a.len() == b.len()
+            && [b, b]
+                .concat()
+                .windows(a.len())
+                .any(|w| w.eq_ignore_ascii_case(a))
+    };
+    let mut kept: Vec<&[u8]> = Vec::new();
+    for (m, rc) in motifs.iter().zip(&rcs) {
+        if !kept.iter().any(|k| is_rotation(rc, k)) {
+            kept.push(m);
+        }
+    }
+    let kept_rc: Vec<Vec<u8>> = kept.iter().map(|m| revcomp_bytes(m)).collect();
+    let fwd = cyclic_kmers(kept.iter().copied(), k);
+    let rev = cyclic_kmers(kept_rc.iter().map(Vec::as_slice), k);
     let any = cyclic_kmers(motifs.iter().chain(&rcs).map(Vec::as_slice), k);
     (0..(n + 1).saturating_sub(k))
         .map(|d| {

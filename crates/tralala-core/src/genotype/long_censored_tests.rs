@@ -199,3 +199,42 @@ fn tail_trimmed_under_150_bp_is_dropped() -> Result<(), String> {
     assert!(obs_parts(&parts, true, "GAA")?.tail_bp.abs_diff(300) <= 6);
     Ok(())
 }
+
+/// RFC1-like: the primary motif (`AAAAG`) differs from the expanded one (`AAGGG`); a folded
+/// `AAGGG` read still counts only its forward part.
+#[test]
+fn foldback_of_a_non_primary_motif_is_cut() -> Result<(), String> {
+    let parts = [b"AAGGG".repeat(1_000), revcomp_bytes(&b"AAGGG".repeat(500))];
+    for right in [true, false] {
+        let got = obs_parts(&parts, right, "AAAAG,AAGGG")?.tail_bp;
+        assert!(
+            got.abs_diff(5_000) <= 60,
+            "right {right}: tail_bp {got}, want ~5000"
+        );
+    }
+    Ok(())
+}
+
+/// A clean homopolymer stall past the repeat (poly-G after `GGGGCC`) is no repeat window.
+#[test]
+fn homopolymer_stall_does_not_count() -> Result<(), String> {
+    let tail = [b"GGGGCC".repeat(300), b"G".repeat(500)].concat();
+    let got = censored_obs_at(&tail, true, "GGGGCC")?.tail_bp;
+    assert!(got.abs_diff(1_800) <= 60, "tail_bp {got}, want ~1800");
+    Ok(())
+}
+
+/// The homopolymer guard is narrow: a pure `GGGGCC` tract (period-1 share ~0.67) and a poly-A
+/// locus (its motif k-mers) keep their whole tails.
+#[test]
+fn low_period_repeats_are_not_homopolymer_stalls() -> Result<(), String> {
+    assert_eq!(
+        censored_obs_at(&b"GGGGCC".repeat(500), true, "GGGGCC")?.tail_bp,
+        3_000
+    );
+    assert_eq!(
+        censored_obs_at(&b"A".repeat(2_000), true, "A")?.tail_bp,
+        2_000
+    );
+    Ok(())
+}

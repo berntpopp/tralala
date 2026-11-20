@@ -488,7 +488,7 @@ fn censored_expansion_supported(
 
 /// `[normal, censored expansion]`, with spanning reads past the normal call (too few for a phase
 /// cluster: somatic spread, ws-18 ONT C9) moved from the normal allele's spread and methylation
-/// to the expansion's spread (`ALLR`/`SD`); the censored size (`REPCN`/`REPCI`) is kept.
+/// to the expansion's spread (`ALLR`/`SD`), its size raised to at least theirs (`join_spanners`).
 fn expanded_spanners_to_censored(
     refs: &[&SpanningLongObs],
     (a_norm, mut a_exp): (CalledAllele, CalledAllele),
@@ -504,7 +504,7 @@ fn expanded_spanners_to_censored(
     let a_norm = call_spanning_cluster(&norm, locus, profile, &mut DecompScratch::new());
     let mut units: Vec<u32> = exp.iter().map(|o| o.decomp.repcn).collect();
     units.sort_unstable();
-    a_exp.spread = UnitSpread::from_sorted(&units);
+    censored::join_spanners(&mut a_exp, &units, locus.primary_motif_len);
     vec![a_norm, a_exp]
 }
 
