@@ -26,6 +26,7 @@ fn active(
 
 fn partial(branch_id: &str) -> FlankingPartialFrag {
     FlankingPartialFrag {
+        ev: None,
         min_units: 10,
         overhang_bp: 30,
         mapq: 60,
@@ -126,6 +127,7 @@ fn reads_the_class_fits_as_well_show_it() -> TestResult {
         best_decomp,
         branch_decomps,
         fit_norm_ln: 0.0,
+        ev: None,
     };
     let frags = ClassifiedFragments {
         enclosing: vec![read],
