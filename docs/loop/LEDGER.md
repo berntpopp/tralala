@@ -1472,3 +1472,24 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
   - The real-panel spanner rate is ~1–2 reads per ~2 kb carrier allele.
   - Censored lower bounds can be inflated by junk tails and fold-backs; that is ws-19, in review.
 - **User decision:** merge approved.
+
+## R126 (2026-11-20): ws-14 capture (exome) specificity and expansion evidence merged to main
+
+- **Scope:** `--assay capture` only. WGS is byte-identical: rwspeed42 HG002 and CHM 0 changed rows, and the sim WGS battery is 0 changes.
+- **Changes:**
+  - Strict-purity pooled pairs credit C9-type dropout loci (POOL_ONLY).
+  - Thin inconclusive capture calls become no_call ("not assessable") unless expansion evidence exists. Evidence is tract molecules above min(normal+2, smallest pathogenic min), or anchored IRRs past the population tail.
+  - Evidence lifts the own-read bar; a single molecule does so only where a pmf exists.
+- **Sim verdict (42f18c5, it4P38m/a): ACCEPT.**
+  - exome3 controls: 0 wrong, 0 inconclusive (base 92–100% inconclusive at the polyAla/FMR1 loci).
+  - Every carrier with ≥2 independent over-normal molecules is flagged. Lost carriers have 0 qualifying molecules.
+  - exlongnorm: 0 wrong.
+- **Real data (private, aggregates):**
+  - C9 exome carriers 4/4 POOL_ONLY, controls 0/206.
+  - Control flags ≤2.4% at every locus except NIPA1 3.9% (real (GCG)10, uncertain band) and the pre-existing TBP 6.3% / TCF4 13.1%.
+- **Reviews:** four ponytail-reviews; every must-fix was resolved (rounds 2–7).
+- **Known limits:**
+  - margin 2 hides +1-unit carriers;
+  - the PRTS/polyAla packs lack a pmf until the next pack sync;
+  - L uses the 0.8×smallest-bin bound until the packs carry above/dropped band mass.
+- **User decision:** merge approved. Squashed; history is on branch ws-14-capture-pool-history.
