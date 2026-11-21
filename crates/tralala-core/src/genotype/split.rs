@@ -18,7 +18,7 @@ pub(crate) struct TractPart {
 }
 
 /// `(MOTIFS)n` groups and literals of a TRGT `STRUC`, or `None` if it does not parse.
-fn struc_tokens(struc: &str) -> Option<Vec<(bool, &str)>> {
+pub(crate) fn struc_tokens(struc: &str) -> Option<Vec<(bool, &str)>> {
     let mut out = Vec::new();
     let mut rest = struc;
     while !rest.is_empty() {

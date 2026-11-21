@@ -408,6 +408,8 @@ pub struct ShortModelParams {
     pub long_censored: super::long::censored::LongCensoredParams,
     pub mosaic_gq: super::mosaic_gq::MosaicGqParams,
     pub mc_split: super::mc_split::McSplitParams,
+    /// TRGT-catalogue `MC` / `REPCN` reporting convention.
+    pub catalog_mc: super::catalog_mc::CatalogMcParams,
     pub class_motif: super::class_motif::ClassMotifParams,
     /// Per-read `JSON` evidence (`--read-evidence`).
     pub read_evidence: super::read_evidence::ReadEvidenceParams,
@@ -527,6 +529,7 @@ impl ShortModelParams {
             .chain(&self.mosaic_gq.rules())
             .chain(&self.mc_split.rules())
             .chain(&self.class_motif.rules())
+            .chain(&self.compound.rules())
             .find(|(_, ok)| !ok)
         {
             Some((rule, _)) => Err(format!("model params violate {rule}")),
