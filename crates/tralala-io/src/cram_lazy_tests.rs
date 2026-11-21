@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use super::*;
-use crate::bam::BamRecord;
+use crate::bam::{BamRecord, CigarKind};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -183,12 +183,43 @@ fn light_view(f: &BamRecord) -> BamRecord {
     }
 }
 
+/// Edits of mapped `r` against `refseq`: mismatched aligned bases plus inserted and deleted bp.
+fn true_edits(r: &BamRecord, refseq: &[u8]) -> u32 {
+    let (mut rp, mut qp, mut edits) = (usize::try_from(r.pos0).unwrap_or(0), 0, 0);
+    for op in &r.cigar {
+        let n = op.len() as usize;
+        match op.kind() {
+            CigarKind::Match => {
+                // A non-`ACGT` reference base (`R`, `N`) decodes as the read's `N`.
+                let base = |b: u8| match b.to_ascii_uppercase() {
+                    c @ (b'A' | b'C' | b'G' | b'T') => c,
+                    _ => b'N',
+                };
+                let diff = |k: &usize| base(refseq[rp + k]) != r.seq[qp + k];
+                edits += (0..n).filter(diff).count();
+                (rp, qp) = (rp + n, qp + n);
+            }
+            CigarKind::Ins => (qp, edits) = (qp + n, edits + n),
+            CigarKind::Del => (rp, edits) = (rp + n, edits + n),
+            CigarKind::SoftClip => qp += n,
+            CigarKind::RefSkip => rp += n,
+            _ => {}
+        }
+    }
+    u32::try_from(edits).unwrap_or(u32::MAX)
+}
+
 /// Light fetch of the whole contig against the full one: records of a template `whole` keeps
 /// are full, the others light, or full (`light` false) where `noodles` decoded the container.
 /// Returns how many records not kept whole came back full.
 fn compare(cram: &Path, fa: &Path, light: bool) -> Result<usize, Box<dyn std::error::Error>> {
     let whole = |q: &[u8]| q.ends_with(b"0");
     let all = [(0, u64::try_from(LEN)?)];
+    let refseq: Vec<u8> = (std::fs::read(fa)?.split(|&b| b == b'\n'))
+        .skip(1)
+        .flatten()
+        .copied()
+        .collect();
     let mut full_rdr = CramIndexedReader::open(cram, fa)?;
     let full = full_rdr.fetch_intervals_by_id(0, &all)?;
     let mut rdr = CramIndexedReader::open(cram, fa)?;
@@ -198,7 +229,13 @@ fn compare(cram: &Path, fa: &Path, light: bool) -> Result<usize, Box<dyn std::er
     let mut fell_back = 0;
     for (l, f) in lite.iter().zip(&full) {
         let kept = whole(&f.qname);
-        let want = if kept { f.clone() } else { light_view(f) };
+        let mut want = if kept { f.clone() } else { light_view(f) };
+        if light && !kept && l.nm.is_some() {
+            // `NM` of a light record comes from its features, not the stored tag.
+            let q = String::from_utf8_lossy(&f.qname);
+            assert_eq!(l.nm, Some(true_edits(f, &refseq)), "{q}");
+            want.nm = l.nm;
+        }
         fell_back += usize::from(!kept && l == f);
         if light || *l != *f {
             assert_eq!(*l, want, "{}", String::from_utf8_lossy(&f.qname));

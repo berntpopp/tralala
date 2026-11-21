@@ -17,6 +17,7 @@ pub(crate) struct LiteRec {
     flag: u16,
     mapq: u8,
     dx: Option<i32>,
+    nm: Option<u32>,
     name: Range<usize>,
     cigar: Range<usize>,
     seq: Range<usize>,
@@ -55,6 +56,7 @@ impl LiteRecords {
             cigar: self.cigar.get(r.cigar.clone())?.to_vec(),
             seq: self.seq.get(r.seq.clone())?.to_vec(),
             dx: r.dx,
+            nm: r.nm,
             ..BamRecord::default()
         })
     }
@@ -75,6 +77,8 @@ pub(super) struct Pending {
     /// Records between this one and its mate further on in the slice.
     pub(super) nf: Option<usize>,
     pub(super) dx: Option<i32>,
+    /// Edits to the reference ([`feature_edits`]) of a reference-based mapped read.
+    nm: Option<u32>,
     pub(super) mapq: u8,
     /// An unmapped read's stored bases.
     pub(super) bases: Option<Vec<u8>>,
@@ -192,6 +196,17 @@ fn build_seq(
     Ok(())
 }
 
+/// `NM` of a reference-based read from its features: substitutions, inserted and deleted bp,
+/// and stored bases (`B`, `b`; they may match the reference, so `NM` is at most this).
+fn feature_edits(feats: &[Feat<'_>]) -> u32 {
+    let one = |f: &Feat<'_>| match f.code {
+        b'X' | b'B' | b'i' => 1,
+        b'b' | b'I' | b'D' => f.len,
+        _ => 0,
+    };
+    u32::try_from(feats.iter().map(one).sum::<usize>()).unwrap_or(u32::MAX)
+}
+
 impl Pending {
     /// Builds the record's `CIGAR` and bases into `out`'s arenas.
     pub(super) fn store(
@@ -218,6 +233,7 @@ impl Pending {
                 .sum();
             if self.cf & 0x8 == 0 {
                 // Without a reference every base is in the features; a gap is an error.
+                self.nm = reference.map(|_| feature_edits(feats));
                 let reference = reference.unwrap_or_default();
                 let start = (self.start.unwrap_or(0) + 1).checked_sub(first);
                 let start = start.and_then(|s| usize::try_from(s).ok());
@@ -274,6 +290,7 @@ pub(super) fn resolve_mates(
             flag: p.bf,
             mapq: p.mapq,
             dx: p.dx,
+            nm: p.nm,
             name: out.names.len() - name.len()..out.names.len(),
             cigar: p.cigar.clone(),
             seq: p.seq.clone(),

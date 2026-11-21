@@ -59,6 +59,16 @@ pub struct PureIrrParams {
     /// (`AATGG` `HSat`, `TC`/`GA` flanks), and the classifier's unique-flank test rejects the
     /// `C9` piece itself. Off until a genome-unique junction test exists.
     pub route_junctions: bool,
+    /// A pure read placed at `MAPQ` >= `placed_min_mapq` whose alignment costs fewer edits
+    /// (`NM` plus soft-clipped bp) than this times its edits to the pure repeat of its motif
+    /// (the nearest member for a family label) is a reference tract's own read, not in-repeat
+    /// evidence (`1.0`, the `irr_robust.flank_mate_err_ratio` rule; `0` disables). ws-42 gcreal
+    /// FRA2A 250: 3-4 MAPQ-60 GC-mix background pairs per sweep counted under `FMR1`'s `CCN`
+    /// label only when `FMR1` was in scope (+23u). A pure read never wins: shifts by one unit tie.
+    pub placed_edit_ratio: f64,
+    /// Placements below this `MAPQ` nearly tie elsewhere and never mark a read (`5`, as
+    /// `elsewhere_min_mapq`).
+    pub placed_min_mapq: u8,
 }
 
 impl PureIrrParams {
@@ -70,6 +80,8 @@ impl PureIrrParams {
         junction_max_piece_bp: 63,
         junction_key_bp: 20,
         route_junctions: false,
+        placed_edit_ratio: 1.0,
+        placed_min_mapq: 5,
     };
 
     /// Range rules of the section, each with its rule text.
@@ -251,6 +263,11 @@ mod tests {
         let p = ShortModelParams::from_json(j).unwrap().sink_gate.pure_irr;
         assert!((p.min_purity - 0.9).abs() < 1e-12);
         assert!(ShortModelParams::from_json(r#"{"sink_gate":{"pure_irr":{"x":1}}}"#).is_err());
+        assert!((d.placed_edit_ratio - 1.0).abs() < 1e-12);
+        assert_eq!(d.placed_min_mapq, 5);
+        let j = r#"{"sink_gate":{"pure_irr":{"placed_edit_ratio":0}}}"#;
+        let p = ShortModelParams::from_json(j).unwrap().sink_gate.pure_irr;
+        assert!(p.placed_edit_ratio.abs() < 1e-12);
     }
 
     /// The junction piece cap is a validated knob (the anchor length is `min_anchor_bp`).
