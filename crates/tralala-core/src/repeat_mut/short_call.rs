@@ -6,6 +6,7 @@ use crate::automaton::frameshift::{PCR_FREE_SLIP_FLOOR, PCR_SLIP_FLOOR};
 use crate::catalog::LocusSpec;
 use crate::genotype::adapters::AdapterParams;
 use crate::genotype::calibrate::SampleProfile;
+use crate::genotype::params::ShortModelParams;
 use crate::genotype::types::{AssayMode, CalledAllele, PcrMode, RawReadRecord};
 use crate::num::{
     exact_binomial_tail_ln, f64_to_u32_clamped, ln_neg_binomial_pmf, u32_to_f64, usize_to_f64,
@@ -40,7 +41,8 @@ pub struct ShortMutEvalEnv<'a> {
     pub assay: AssayMode,
     /// PCR stutter regime.
     pub pcr: PcrMode,
-    /// Estimated mean repeat units per haplotype (`>= 5.0`), used for capture WT depth cross-check.
+    /// Estimated mean repeat units per haplotype for the capture WT depth cross-check, which
+    /// clamps it to 6-120 units.
     pub est_units_per_hap: f64,
     /// Adapters trimmed off read-through reads before tallying.
     pub adapters: AdapterParams,
@@ -93,7 +95,7 @@ fn trim_adapters<'a>(
     quals: &'a [u8],
     (is_rev, adapters): (bool, &AdapterParams),
 ) -> (&'a [u8], &'a [u8]) {
-    let (start, end) = adapters.span(seq, is_rev);
+    let ((start, _), (end, _)) = adapters.span(seq, is_rev);
     let cs = &seq[start..end];
     let cq = if quals.len() >= end {
         &quals[start..end]
@@ -607,10 +609,10 @@ pub fn evaluate_short_repeat_mut(env: &ShortMutEvalEnv<'_>) -> RepeatMutReport {
     }
 }
 
-/// Mean called repeat units per allele (`30` with none): the per-haplotype size estimate.
-pub(crate) fn mean_units(alleles: &[CalledAllele]) -> f64 {
+/// Mean called repeat units per allele (`none_units` with none): the per-haplotype size estimate.
+pub(crate) fn mean_units(alleles: &[CalledAllele], none_units: f64) -> f64 {
     if alleles.is_empty() {
-        30.0
+        none_units
     } else {
         alleles.iter().map(|a| u32_to_f64(a.repcn)).sum::<f64>() / usize_to_f64(alleles.len())
     }
@@ -623,16 +625,17 @@ pub(crate) fn evaluate_short_locus_mut(
     reads: &[RawReadRecord],
     alleles: &[CalledAllele],
     ploidy: usize,
-    mode: (AssayMode, PcrMode, AdapterParams),
+    mode: (AssayMode, PcrMode, &ShortModelParams),
 ) -> RepeatMutReport {
-    let mean_u = mean_units(alleles);
+    let p = mode.2;
+    let mean_u = mean_units(alleles, p.mut_default_units_per_hap);
     evaluate_short_repeat_mut(&ShortMutEvalEnv {
         locus,
         reads,
         ploidy,
         assay: mode.0,
         pcr: mode.1,
-        est_units_per_hap: mean_u.max(8.0),
-        adapters: mode.2,
+        est_units_per_hap: mean_u.max(p.mut_short_min_units_per_hap),
+        adapters: p.adapters,
     })
 }

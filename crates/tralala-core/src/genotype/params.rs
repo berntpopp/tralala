@@ -415,6 +415,12 @@ pub struct ShortModelParams {
     pub read_evidence: super::read_evidence::ReadEvidenceParams,
     /// Library adapters cut from read-through reads (`"adapters"`).
     pub adapters: super::adapters::AdapterParams,
+    /// Repeat units per haplotype the repeat-mutation depth cross-check assumes when no allele
+    /// is called (`30.0`: the value hard-coded since the VNTR mutation engine, 27803d0).
+    pub mut_default_units_per_hap: f64,
+    /// Short-read floor on the called alleles' mean units for that cross-check (`8.0`, likewise
+    /// from 27803d0; the cross-check then clamps it to 6-120 units).
+    pub mut_short_min_units_per_hap: f64,
 }
 
 #[path = "params_default.rs"]

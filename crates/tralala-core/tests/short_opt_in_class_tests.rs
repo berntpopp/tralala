@@ -8,6 +8,7 @@ use std::error::Error;
 use std::path::PathBuf;
 
 use tralala_core::catalog::{LocusSpec, load_pack_json};
+use tralala_core::genotype::read_evidence::EvidenceKind;
 use tralala_core::genotype::{GenotypeConfig, LocusRefContext, RawReadRecord, genotype_locus};
 use tralala_core::rng::RngStream;
 
@@ -163,11 +164,13 @@ fn clipped_read_through_read_still_counts() -> TestResult {
     Ok(())
 }
 
-/// A forward read anchored by 105 bp of 5' flank whose insert ends 0-3 bp into the repeat, then
-/// reads on into a real Illumina adapter: its tail is too short to decode and the adapter tail
-/// decodes as no repeat, yet it stays the locus's own flank-anchored read (a bare lower bound).
-#[test]
-fn adapter_read_through_read_still_counts() -> TestResult {
+const ADAPTER: &[u8] = b"AGATCGGAAGAGCACACGTCTGAACTCCAGTCACATCACGATCTCGTATGCCGTCTTCTGCTTG";
+
+/// (locus, reference, left flank, reference window).
+type Window = (LocusSpec, LocusRefContext, Vec<u8>, Vec<u8>);
+
+/// The `TBC1D7` locus between random flanks.
+fn tbc1d7_window() -> Result<Window, Box<dyn Error>> {
     let mut locus = tbc1d7()?;
     let mut rng = RngStream::new(1, "OPT_IN_FLANK");
     let (left, right) = (random_seq(FLANK, &mut rng), random_seq(FLANK, &mut rng));
@@ -176,21 +179,91 @@ fn adapter_read_through_read_still_counts() -> TestResult {
     locus.end = (FLANK + tract.len()) as u64;
     let window = [left.as_slice(), &tract, &right].concat();
     let ref_ctx = LocusRefContext::from_window(&locus, 0, &window)?;
-    let adapter = b"AGATCGGAAGAGCACACGTCTGAACTCCAGTCACATCACGATCTCGTATG";
+    Ok((locus, ref_ctx, left, window))
+}
+
+/// A forward 151 bp read: 105 bp of 5' flank, `tail` aligned past it, then soft-clipped adapter.
+fn adapter_read(left: &[u8], tail: &[u8]) -> Result<RawReadRecord, Box<dyn Error>> {
+    let seq = [&left[FLANK - 105..], tail, &ADAPTER[..46 - tail.len()]].concat();
+    let pos0 = i64::try_from(FLANK - 105)?;
+    let aligned = u32::try_from(105 + tail.len())?;
+    let mut r = read(&seq, pos0, 0x63, (pos0, i32::try_from(aligned)?));
+    r.cigar_ops = vec![aligned << 4, (151 - aligned) << 4 | 4];
+    r.trail_soft_clip = 151 - aligned;
+    r.end0 = pos0 + i64::from(aligned);
+    Ok(r)
+}
+
+/// Insert ending 0-3 bp into the repeat, then a real Illumina adapter: a tail under
+/// `partial_min_tail_bp` counts no more than its adapter-free twin (none: no repeat base to
+/// pass `NoReads` on). A 20 bp undecodable tail stays the locus's own read, a bare lower bound.
+#[test]
+fn adapter_read_through_counts_like_its_twin() -> TestResult {
+    let (locus, ref_ctx, left, _) = tbc1d7_window()?;
+    let mut rng = RngStream::new(2, "OPT_IN_JUNK");
+    let tract = prefixed(3, 4);
+    let cfg = GenotypeConfig::default();
     for into in 0..=3 {
-        let seq = [&left[FLANK - 105..], &tract[..into], &adapter[..46 - into]].concat();
-        let pos0 = i64::try_from(FLANK - 105)?;
-        let aligned = u32::try_from(105 + into)?;
-        let mut r = read(&seq, pos0, 0x63, (pos0, 105 + i32::try_from(into)?));
-        r.cigar_ops = vec![aligned << 4, (151 - aligned) << 4 | 4];
-        r.trail_soft_clip = 151 - aligned;
-        r.end0 = pos0 + i64::from(aligned);
-        let c = genotype_locus(&locus, &ref_ctx, &[r], &GenotypeConfig::default(), None);
+        let r = adapter_read(&left, &tract[..into])?;
+        let c = genotype_locus(&locus, &ref_ctx, &[r], &cfg, None);
         assert_eq!(
-            c.read_counts.flanking_partial, 1,
+            c.read_counts.flanking_partial, 0,
             "{into}: {:?}",
             c.read_counts
         );
     }
+    let r = adapter_read(&left, &random_seq(20, &mut rng))?;
+    let c = genotype_locus(&locus, &ref_ctx, &[r], &cfg, None);
+    assert_eq!(c.read_counts.flanking_partial, 1, "{:?}", c.read_counts);
+    Ok(())
+}
+
+/// A bare partial (overhang 0) never beats its mate's decoded tail: the pair keeps the mate's
+/// units, though the bare read's undecodable tail is longer.
+#[test]
+fn bare_partial_yields_to_a_decoded_mate() -> TestResult {
+    let (locus, ref_ctx, left, window) = tbc1d7_window()?;
+    let mut rng = RngStream::new(2, "OPT_IN_JUNK");
+    let mut cfg = GenotypeConfig::default();
+    cfg.short_model.read_evidence.enabled = true;
+    let r1 = adapter_read(&left, &random_seq(30, &mut rng))?;
+    // Its 24 bp decoded tail is shorter than the bare read's 30 bp: overhang alone would pick R1.
+    let tail = &prefixed(3, 4)[..24];
+    let seq = [&left[FLANK - 127..], tail].concat();
+    let pos0 = i64::try_from(FLANK - 127)?;
+    let mut r2 = read(&seq, pos0, 0x93, (r1.pos0, -151));
+    r2.cigar_ops = vec![127 << 4, 24 << 4 | 4];
+    r2.trail_soft_clip = 24;
+    r2.end0 = pos0 + 127;
+    // Enclosing reads of the reference allele get the locus called, so its evidence is reported.
+    let enclosing: Vec<RawReadRecord> = (0..4)
+        .map(|i| {
+            let p0 = FLANK - 60 - 5 * i;
+            let mut r = read(
+                &window[p0..p0 + 151],
+                i64::try_from(p0).unwrap_or(0),
+                0x0,
+                (-1, 0),
+            );
+            r.qname = format!("enc{i}").into_bytes();
+            r
+        })
+        .collect();
+    let units = |pair: &[&RawReadRecord]| -> Vec<u32> {
+        let reads: Vec<RawReadRecord> = pair
+            .iter()
+            .map(|&r| r.clone())
+            .chain(enclosing.clone())
+            .collect();
+        let c = genotype_locus(&locus, &ref_ctx, &reads, &cfg, None);
+        let ev = c.read_evidence.unwrap_or_default();
+        ev.iter()
+            .filter(|e| e.kind == EvidenceKind::Flanking)
+            .map(|e| e.units)
+            .collect()
+    };
+    let alone = units(&[&r2]);
+    assert!(alone.first().is_some_and(|&u| u > 0), "{alone:?}");
+    assert_eq!(units(&[&r1, &r2]), alone);
     Ok(())
 }

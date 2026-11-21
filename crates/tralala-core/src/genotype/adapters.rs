@@ -40,7 +40,9 @@ impl TryFrom<String> for AdapterSeq {
     fn try_from(s: String) -> Result<Self, Self::Error> {
         let b = s.as_bytes();
         if b.len() > MAX_ADAPTER_BP || !b.iter().all(|c| b"ACGT".contains(c)) {
-            return Err(format!("adapter {s:?}: at most 32 bp of ACGT"));
+            return Err(format!(
+                "adapter {s:?}: at most {MAX_ADAPTER_BP} bp of ACGT"
+            ));
         }
         Ok(Self::new(b))
     }
@@ -80,11 +82,12 @@ impl AdapterParams {
         ],
     };
 
-    /// `[start, end)` of `seq` (`+` strand) between its adapter read-through ends.
+    /// `(start, start_len), (end, end_len)`: `seq[start..end]` (`+` strand) lies between its
+    /// adapter read-through ends, each with the length of the adapter match that set it (`0`:
+    /// none).
     #[must_use]
-    pub fn span(&self, seq: &[u8], is_rev: bool) -> (usize, usize) {
-        let mut start = 0_usize;
-        let mut end = seq.len();
+    pub fn span(&self, seq: &[u8], is_rev: bool) -> ((usize, usize), (usize, usize)) {
+        let (mut start, mut end) = ((0_usize, 0_usize), (seq.len(), 0_usize));
         let find = |s: &[u8], pat: &[u8]| s.windows(pat.len()).position(|w| w == pat);
         for pat in self
             .fwd
@@ -92,8 +95,8 @@ impl AdapterParams {
             .map(AdapterSeq::as_bytes)
             .filter(|p| !p.is_empty())
         {
-            if let Some(pos) = find(&seq[start..end], pat) {
-                end = start + pos;
+            if let Some(pos) = find(&seq[start.0..end.0], pat) {
+                end = (start.0 + pos, pat.len());
             }
         }
         for pat in self
@@ -102,11 +105,11 @@ impl AdapterParams {
             .map(AdapterSeq::as_bytes)
             .filter(|p| !p.is_empty())
         {
-            if let Some(pos) = find(&seq[start..end], pat) {
+            if let Some(pos) = find(&seq[start.0..end.0], pat) {
                 if is_rev {
-                    start += pos + pat.len();
+                    start = (start.0 + pos + pat.len(), pat.len());
                 } else {
-                    end = start + pos;
+                    end = (start.0 + pos, pat.len());
                 }
                 break;
             }
@@ -134,8 +137,8 @@ mod tests {
         assert_eq!(back, p);
         let j = r#"{"fwd":["AGATCGGAAGAGC",""],"rc":["","",""]}"#;
         let only: AdapterParams = serde_json::from_str(j)?;
-        assert_eq!(only.span(b"CCCCAGATCGGAAGAGCTT", false), (0, 4));
-        assert_eq!(only.span(b"CCCCCTGTCTCTTATACTT", false), (0, 19));
+        assert_eq!(only.span(b"CCCCAGATCGGAAGAGCTT", false), ((0, 0), (4, 13)));
+        assert_eq!(only.span(b"CCCCCTGTCTCTTATACTT", false), ((0, 0), (19, 0)));
         assert!(serde_json::from_str::<AdapterParams>(r#"{"fwd":["AGATN",""]}"#).is_err());
         Ok(())
     }
