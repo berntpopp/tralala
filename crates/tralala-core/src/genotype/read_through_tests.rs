@@ -1,33 +1,59 @@
 use super::RawReadRecord;
 
-fn pair(flag: u16, len: usize, tlen: i32, clips: (u32, u32)) -> RawReadRecord {
+/// A 151 bp read of `C`s, with `adapter` written ending at (reverse) or starting at (forward) `at`.
+fn read(flag: u16, clips: (u32, u32), adapter: Option<(&[u8], usize)>) -> RawReadRecord {
+    let mut seq = vec![b'C'; 151];
+    if let Some((a, at)) = adapter {
+        let beg = if flag & 0x10 != 0 { at - a.len() } else { at };
+        seq[beg..beg + a.len()].copy_from_slice(a);
+    }
     RawReadRecord {
-        seq: vec![b'C'; len],
+        seq,
         flag,
-        tlen,
         lead_soft_clip: clips.0,
         trail_soft_clip: clips.1,
         ..RawReadRecord::default()
     }
 }
 
-/// The real 30/500 cell read: reverse, `42S109M`, a 109 bp insert. Its first 42 bases are
-/// Illumina adapter read-through, not genome.
+const FWD: &[u8] = b"AGATCGGAAGAGCACACGT";
+const REV: &[u8] = b"CTACACGACGCTCTTCCGATCT";
+
+/// The real 30/500 cell read: reverse, `42S109M`; its first 42 bases are Illumina adapter read-through.
 #[test]
 fn reverse_read_through_drops_its_leading_adapter() {
-    assert_eq!(pair(0x93, 151, -109, (42, 0)).insert_span(), (42, 151));
+    assert_eq!(
+        read(0x93, (42, 0), Some((REV, 42))).insert_span(),
+        (42, 151)
+    );
 }
 
 #[test]
 fn forward_read_through_drops_its_trailing_adapter() {
-    assert_eq!(pair(0x63, 151, 109, (0, 42)).insert_span(), (0, 109));
+    assert_eq!(
+        read(0x63, (0, 42), Some((FWD, 109))).insert_span(),
+        (0, 109)
+    );
 }
 
-/// Inserts at least a read long, unpaired reads, and mates elsewhere keep every base.
+/// Real exome reads: a soft clip without adapter (a `47S90M` pair of trimmed 137 bp reads,
+/// `TLEN` 90; a `151M` read whose mate is `82S33M35S`, `TLEN` 132) is genome, never cut.
 #[test]
-fn reads_within_their_insert_keep_every_base() {
-    assert_eq!(pair(0x63, 151, 400, (0, 0)).insert_span(), (0, 151));
-    assert_eq!(pair(0x63, 151, 151, (0, 0)).insert_span(), (0, 151));
-    assert_eq!(pair(0x0, 151, 0, (0, 0)).insert_span(), (0, 151));
-    assert_eq!(pair(0x6b, 151, 109, (0, 0)).insert_span(), (0, 151));
+fn clips_without_adapter_keep_every_base() {
+    assert_eq!(read(0x93, (47, 0), None).insert_span(), (0, 151));
+    assert_eq!(read(0x63, (0, 42), None).insert_span(), (0, 151));
+    assert_eq!(read(0xa3, (0, 0), None).insert_span(), (0, 151));
+}
+
+/// Adapter never aligns: an adapter-like run in aligned bases stays.
+#[test]
+fn aligned_bases_are_never_adapter() {
+    assert_eq!(
+        read(0x63, (0, 20), Some((FWD, 109))).insert_span(),
+        (0, 131)
+    );
+    assert_eq!(
+        read(0x93, (20, 0), Some((REV, 42))).insert_span(),
+        (20, 151)
+    );
 }
