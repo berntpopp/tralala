@@ -211,7 +211,8 @@ impl CramIndexedReader {
                 if *id != Some(ref_id) || !span.is_some_and(|s| overlaps_any(s, &exact)) {
                     continue;
                 }
-                let bam = bam_from_body(container.bam.get(body.clone()).unwrap_or_default())?;
+                let bam =
+                    self.placed_record(container.bam.get(body.clone()).unwrap_or_default())?;
                 if seen.insert(bam.virtual_offset) {
                     out.push(&bam);
                 }
@@ -349,12 +350,29 @@ impl CramIndexedReader {
                 bam.write_alignment_record(&self.sam_header, rec)?;
                 out.insert(
                     k,
-                    bam_from_body(bam.get_ref().get(4..).unwrap_or_default())?,
+                    self.placed_record(bam.get_ref().get(4..).unwrap_or_default())?,
                 );
             }
             Ok(())
         })?;
         Ok(out)
+    }
+
+    /// [`bam_from_body`] with `NM` counted against the fetch's contig when the record has no
+    /// `NM:i` (samtools stores none in a `CRAM` by default), as the light decode counts it.
+    fn placed_record(&self, body: &[u8]) -> Result<BamRecord, IoError> {
+        let mut rec = bam_from_body(body)?;
+        let contig = usize::try_from(rec.ref_id).ok();
+        let contig = contig.and_then(|id| self.header.contigs().get(id));
+        if rec.nm.is_none()
+            && let Some((repo, name)) = &self.current
+            && contig.is_some_and(|c| c.name.as_bytes() == name.as_slice())
+            && let Some(Ok(seq)) = repo.get(name)
+        {
+            let bases: &[u8] = AsRef::<[u8]>::as_ref(seq.as_ref());
+            rec.nm = rec.reference_edits(bases);
+        }
+        Ok(rec)
     }
 
     /// Streams every unplaced record: the unmapped records of every container from the first

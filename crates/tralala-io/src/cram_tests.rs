@@ -113,7 +113,7 @@ fn direct_bam_encoding_matches_the_record_buf_path() -> TestResult {
     assert_eq!(cram_version(&cram)?, (3, 0));
     assert!(rdr.own_codecs);
     let whole = u64::try_from(CONTIG_LEN)?;
-    let ours = rdr.fetch_intervals_by_id(1, &[(0, whole)])?;
+    let mut ours = rdr.fetch_intervals_by_id(1, &[(0, whole)])?;
     let header = rdr.sam_header.clone();
     let region = Region::new("c2", ..);
     let theirs = rdr.inner.query(&header, &region)?.records();
@@ -121,6 +121,13 @@ fn direct_bam_encoding_matches_the_record_buf_path() -> TestResult {
         .map(|r| via_record_buf(&header, &r?))
         .collect::<Result<_, IoError>>()?;
     assert!(ours.len() > 3_000);
+    // An untagged record's `NM` is counted from the reference (checked in `cram_lazy_tests`).
+    for (o, t) in ours.iter_mut().zip(&theirs) {
+        if t.nm.is_none() && !o.is_unmapped() {
+            assert!(o.nm.is_some(), "{}", String::from_utf8_lossy(&o.qname));
+            o.nm = None;
+        }
+    }
     assert_eq!(ours, theirs);
     let mut unplaced = Vec::new();
     let n = rdr.for_each_unplaced(|r| {
