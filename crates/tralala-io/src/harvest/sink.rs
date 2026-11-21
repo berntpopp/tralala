@@ -579,11 +579,18 @@ pub(crate) fn rescue_mates_and_harvest_sinks<R: IndexedAlignments + Send>(
     let mut plan = build_rescue_plan(loci, locus_reads, (num_refs, max_rescue_windows));
     let motif_table = CatalogMotifTable {
         pure_irr: gate.pure_irr,
-        junctions: JunctionFlanks::new(
-            loci,
-            ref_contexts,
-            (anchor_bp, gate.pure_irr.junction_max_piece_bp),
-        ),
+        // Opt-in (`route_junctions`): off, no read is a junction read.
+        junctions: if gate.pure_irr.route_junctions {
+            // The key: `junction_key_bp`, never below the classifier's `min_anchor_bp`.
+            let key = anchor_bp.max(gate.pure_irr.junction_key_bp);
+            JunctionFlanks::new(
+                loci,
+                ref_contexts,
+                (key, gate.pure_irr.junction_max_piece_bp),
+            )
+        } else {
+            JunctionFlanks::default()
+        },
         ..compile_catalog_motif_table(loci)
     };
     let planned = |p: &RescuePlan| p.sink_intervals.values().map(Vec::len).sum::<usize>();
