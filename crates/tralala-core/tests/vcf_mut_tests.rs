@@ -3,7 +3,9 @@
 use tralala_core::automaton::FrameshiftCall;
 use tralala_core::catalog::{Karyotype, SexReport};
 use tralala_core::genotype::pass_gq::PassGqParams;
-use tralala_core::genotype::{CalledAllele, EvidenceCounts, LocusCall, TechMode, UnitSpread};
+use tralala_core::genotype::{
+    CalledAllele, EvidenceCounts, LocusCall, OPEN_CI_HI, TechMode, UnitSpread,
+};
 use tralala_core::repeat_mut::{
     RepeatMutReport, RepeatMutStatus, VntrMutFilter, VntrMutTier, VntrMutationCall,
 };
@@ -491,17 +493,17 @@ fn lower_bound_allele_keeps_its_hpd_repci_and_sets_lower_bound_filter() -> TestR
 
 #[test]
 fn open_hpd_upper_end_prints_a_dot() -> TestResult {
-    // An unsized allele's deciding interval has no upper end (`ci_hi = u32::MAX`): `lo-.`.
+    // An unsized allele's deciding interval has no upper end (`OPEN_CI_HI`): `lo-.`.
     let mut call = make_base_tr_call("DM2", 1_000);
     call.alleles = vec![make_called_allele(18, 72), make_called_allele(54, 216)];
-    (call.alleles[1].ci_lo, call.alleles[1].ci_hi) = (37, u32::MAX);
+    (call.alleles[1].ci_lo, call.alleles[1].ci_hi) = (37, OPEN_CI_HI);
     call.lower_bound_bp = Some(150);
     let (mut buf, mut json) = (Vec::new(), Vec::new());
     let contigs = [("chr1".to_owned(), 250_000_000)];
     write_vcf(&mut buf, "S1", &contigs, std::slice::from_ref(&call))?;
     write_json_report_with_contigs(&mut json, "S1", &contigs, &[call])?;
     let vcf = String::from_utf8(buf)?;
-    assert!(vcf.contains("an upper end '.' is open (FILTER=LowerBound marks"));
+    assert!(vcf.contains("an upper end '.' is open and its lower end is taken from the reads"));
     assert!(non_header_lines(&vcf)[0].contains(":18/54:18-18/37-.:"));
     let json_v: serde_json::Value = serde_json::from_slice(&json)?;
     assert!(json_v["loci"][0]["alleles"][1]["ci_hi"].is_null());

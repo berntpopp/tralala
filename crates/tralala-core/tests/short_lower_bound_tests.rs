@@ -257,9 +257,9 @@ fn thirty_x_spanned_allele_at_one_and_a_half_read_lengths_has_no_lower_bound() -
 }
 
 #[test]
-fn capture_like_dropout_lower_end_is_what_the_reads_show() -> TestResult {
-    // 13/40 and 13/45 at ~120x with one in 8 mostly-repeat templates kept: flagged, and the printed
-    // lower end (`ci_lo`) never exceeds the truth or the longest repeat a read shows.
+fn capture_like_dropout_hpd_lower_end_stays_in_range() -> TestResult {
+    // 13/40 and 13/45 at ~120x with one in 8 mostly-repeat templates kept: flagged, and the
+    // deciding HPD's lower end (`ci_lo`, ws-39) lies between the short allele and the truth.
     for (truth, step) in [(40, 10), (45, 10)] {
         let mut s = sim((13, truth), Drop::Templates(8), true);
         s.max_step = step;

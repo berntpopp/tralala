@@ -400,11 +400,14 @@ pub struct CalledAllele {
     pub spread: Option<UnitSpread>,
 }
 
+/// `ci_hi` of a deciding `HPD` with no upper end (`REPCI` `lo-.`; ws-39).
+pub const OPEN_CI_HI: u32 = u32::MAX;
+
 impl CalledAllele {
-    /// Whether the deciding `HPD` has no upper end (`ci_hi == u32::MAX`; `REPCI` `lo-.`).
+    /// Whether the deciding `HPD` has no upper end ([`OPEN_CI_HI`]; `REPCI` `lo-.`).
     #[must_use]
     pub fn ci_open(&self) -> bool {
-        self.ci_hi == u32::MAX
+        self.ci_hi == OPEN_CI_HI
     }
 }
 
@@ -513,8 +516,8 @@ pub struct LocusCall {
     pub both_alleles_ge: Option<u32>,
     /// `true` on `AssayMode::Capture` when an allele exceeds fragment span (`INFO/CAPTURE_LB`).
     pub capture_lower_bound: bool,
-    /// Alleles longer than this many bp (the read length) are lower bounds (`FILTER=LowerBound`,
-    /// open `REPCI` upper end): the sample cannot show it keeps in-repeat reads at the motif's
+    /// Alleles longer than this many bp (the read length) are lower bounds (`FILTER=LowerBound`;
+    /// their `REPCI` stays the deciding `HPD`, ws-39): the sample cannot show it keeps in-repeat reads at the motif's
     /// `GC` (`WS-3T`, the `"gc_dropout"` knobs).
     #[serde(default)]
     pub lower_bound_bp: Option<u32>,

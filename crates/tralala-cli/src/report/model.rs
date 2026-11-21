@@ -135,6 +135,17 @@ impl Locus {
             || (self.str_flags.iter().any(|f| f == "LOWER_BOUND_SIZE") && longest == Some(a.repcn))
     }
 
+    /// `lower_bound_bp` in units for a `FILTER=LowerBound` allele `i`: the longest repeat the
+    /// reads can show (ws-39). `None` off the bound, or when the motifs differ in length.
+    pub(crate) fn read_bound_units(&self, i: usize) -> Option<u32> {
+        let bp = self.lower_bound_bp?;
+        let unit = self.motifs.first().map(String::len)?;
+        let one_len = self.motifs.iter().all(|m| m.len() == unit);
+        let past = self.alleles.get(i).is_some_and(|a| a.allele_bp > bp);
+        let units = bp.checked_div(u32::try_from(unit).ok()?);
+        units.filter(|_| one_len && past)
+    }
+
     /// A short-read `VNTR` the reads cannot size: a motif of at least [`SHORT_READ_VNTR_BP`],
     /// every allele a lower bound, and no long-read (in-repeat censored) evidence.
     pub(crate) fn not_assessable(&self) -> bool {

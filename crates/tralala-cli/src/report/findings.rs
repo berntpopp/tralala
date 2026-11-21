@@ -143,7 +143,7 @@ const FLAGS: [(&str, &str, &str); 17] = [
     ),
     (
         "LowerBound",
-        "An allele longer than the reads is a lower bound (open upper CI): the motif's GC content lies outside the range the sample was fitted on, and too few in-repeat read pairs show such reads are kept.",
+        "An allele longer than the reads is a lower bound (its CI is the interval that set the band; the allele is longer than the reads): the motif's GC content lies outside the range the sample was fitted on, and too few in-repeat read pairs show such reads are kept.",
         "Size the allele by long reads or RP-PCR.",
     ),
     (
