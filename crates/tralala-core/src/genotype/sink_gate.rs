@@ -43,6 +43,22 @@ pub struct PureIrrParams {
     /// terminal piece `short_terminal_anchor` tests. The fragwide `C9` 2/60 sink pairs held
     /// 10-40 bp (`~/work/tmp/ws29/data/fragwide`, ws-29 trace).
     pub junction_max_piece_bp: usize,
+    /// Shortest junction flank piece that routes a pure-scoring sink read to a locus (`20`,
+    /// ws-29), never below `min_anchor_bp`. The piece must be unique genome-wide: hg38 holds
+    /// ~1e5 tracts each of `AC`, `AG`, `TC`, so ~2e5 flank ends per motif meet ~4e3 locus keys
+    /// of a 2k catalogue; a 10 bp key (4^10 ~ 1e6 values) matched hundreds of them by chance
+    /// (HG002 35x WGS, BIH rwspeed70 `5a04de7`: 38,745 pairs routed to 158 loci, 0/0 -> 0/1
+    /// 150-390 bp), 4^20 ~ 1e12 does not. Fragwide `C9` junction pieces were 10-40 bp.
+    pub junction_key_bp: usize,
+    /// Route a sink pair whose pure-scoring read holds a locus junction piece to that locus
+    /// as an anchored IRR (`false`, opt-in; ws-29). It recovers junction reads bwa parks on a
+    /// sink of the motif (sim fragwide `C9` 2/60: 1.6 pairs per sweep, long median +3 -> +1,
+    /// sinkbg bg 64 -> 60.5), but on real WGS same-motif and satellite tracts end with the
+    /// same pieces: HG002 35x on the rw2k catalogue (BIH rwspeed70, `5a04de7`) routed 38,745
+    /// pairs to 158 loci (0/0 -> 0/1, 150-390 bp alleles); a 20 bp key still routed 1,070
+    /// (`AATGG` `HSat`, `TC`/`GA` flanks), and the classifier's unique-flank test rejects the
+    /// `C9` piece itself. Off until a genome-unique junction test exists.
+    pub route_junctions: bool,
 }
 
 impl PureIrrParams {
@@ -52,15 +68,23 @@ impl PureIrrParams {
         family_min_explained_bases: 3,
         capture_min_purity: 0.95,
         junction_max_piece_bp: 63,
+        junction_key_bp: 20,
+        route_junctions: false,
     };
 
     /// Range rules of the section, each with its rule text.
     #[must_use]
-    pub(crate) fn rules(&self) -> [(&'static str, bool); 1] {
-        [(
-            "sink_gate.pure_irr.junction_max_piece_bp >= 1",
-            self.junction_max_piece_bp >= 1,
-        )]
+    pub(crate) fn rules(&self) -> [(&'static str, bool); 2] {
+        [
+            (
+                "sink_gate.pure_irr.junction_max_piece_bp >= 1",
+                self.junction_max_piece_bp >= 1,
+            ),
+            (
+                "1 <= sink_gate.pure_irr.junction_key_bp <= junction_max_piece_bp",
+                (1..=self.junction_max_piece_bp).contains(&self.junction_key_bp),
+            ),
+        ]
     }
 }
 
@@ -237,6 +261,18 @@ mod tests {
         let j = r#"{"sink_gate":{"pure_irr":{"junction_max_piece_bp":40}}}"#;
         let m = ShortModelParams::from_json(j).unwrap();
         assert_eq!(m.sink_gate.pure_irr.junction_max_piece_bp, 40);
+        assert_eq!(m.sink_gate.pure_irr.junction_key_bp, 20);
+        assert!(!m.sink_gate.pure_irr.route_junctions);
+        let on = r#"{"sink_gate":{"pure_irr":{"route_junctions":true}}}"#;
+        assert!(
+            ShortModelParams::from_json(on)
+                .unwrap()
+                .sink_gate
+                .pure_irr
+                .route_junctions
+        );
+        let long_key = r#"{"sink_gate":{"pure_irr":{"junction_key_bp":64}}}"#;
+        assert!(ShortModelParams::from_json(long_key).is_err());
         let bad = r#"{"sink_gate":{"pure_irr":{"junction_max_piece_bp":0}}}"#;
         assert!(ShortModelParams::from_json(bad).is_err());
     }

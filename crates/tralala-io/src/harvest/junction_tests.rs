@@ -7,7 +7,7 @@ use tralala_core::genotype::{
 };
 use tralala_core::rng::RngStream;
 
-use crate::bam::BamRecord;
+use crate::bam::{BamRecord, CigarKind, CigarOp};
 use crate::error::IoError;
 use crate::harvest::ref_sinks::SinkTract;
 use crate::harvest::sink::rescue_mates_and_harvest_sinks;
@@ -68,10 +68,15 @@ fn sink_reader(sink_recs: Vec<BamRecord>) -> ContigReader {
 }
 
 /// Sink pairs at `c1:50000` (both mates `MAPQ` 0, as bwa parks an expanded `C9` pair on the
-/// chrX `GGCCCC` sink): `jx` holds 20 exact bp of the left flank `lf` before the repeat, `pp`
-/// is pure.
-fn sink_pairs(lf: &[u8]) -> Vec<BamRecord> {
+/// chrX `GGCCCC` sink): `jx` holds `piece_bp` exact bp of the left flank `lf` before the repeat
+/// (soft-clipped), `pp` is pure.
+fn sink_pairs(lf: &[u8], piece_bp: usize) -> Vec<BamRecord> {
     let rep = b"GGCCCC".repeat(30);
+    let ops = |clip: u32| {
+        let m = CigarOp::new(CigarKind::Match, 150 - clip).unwrap();
+        let s = CigarOp::new(CigarKind::SoftClip, clip).unwrap();
+        if clip > 0 { vec![s, m] } else { vec![m] }
+    };
     let mk = |q: &str, flag: u16, seq: Vec<u8>| BamRecord {
         ref_id: 1,
         pos0: 50_000,
@@ -81,14 +86,18 @@ fn sink_pairs(lf: &[u8]) -> Vec<BamRecord> {
         qual: vec![35; seq.len()],
         seq,
         flag,
+        cigar: ops(0),
         ..BamRecord::default()
     };
-    let anchored = [&lf[lf.len() - 20..], &rep[..130]].concat();
+    let anchored = [&lf[lf.len() - piece_bp..], &rep[..150 - piece_bp]].concat();
     vec![
         mk("pp", 0x61, rep[..150].to_vec()),
         mk("jx", 0xA1, rep[6..156].to_vec()),
         mk("pp", 0x91, rep[..150].to_vec()),
-        mk("jx", 0x51, anchored),
+        BamRecord {
+            cigar: ops(u32::try_from(piece_bp).unwrap()),
+            ..mk("jx", 0x51, anchored)
+        },
     ]
 }
 
@@ -115,14 +124,16 @@ fn local_pairs(window: &[u8]) -> Vec<RawReadRecord> {
 
 /// The sink sweep of [`sink_pairs`] with the last `local` `jx` mates (the anchored one first)
 /// also in the locus's own fetch, placed at the locus: the pooled pairs and the locus's reads.
-fn sweep(local: usize) -> (u32, Vec<RawReadRecord>, (LocusSpec, LocusRefContext)) {
+fn sweep(
+    (local, piece_bp, route): (usize, usize, bool),
+) -> (u32, Vec<RawReadRecord>, (LocusSpec, LocusRefContext)) {
     let mut rng = RngStream::new(29, "WS29_JUNCTION");
     let (lf, rf) = (random_seq(300, &mut rng), random_seq(300, &mut rng));
     let cat = "c0\t300\t318\tID=C9;MOTIFS=GGCCCC;STRUC=(GGCCCC)n\n";
     let loci = tralala_core::catalog::parse_trgt_catalog(cat).unwrap();
     let window = [lf.as_slice(), &b"GGCCCC".repeat(3), &rf].concat();
     let ctxs = [LocusRefContext::from_window(&loci[0], 0, &window).unwrap()];
-    let pairs = sink_pairs(&lf);
+    let pairs = sink_pairs(&lf, piece_bp);
     let mut held = local_pairs(&window);
     for rec in pairs.iter().rev().filter(|r| r.qname == b"jx").take(local) {
         let mut raw = crate::harvest::bam_convert::bam_record_to_raw(rec);
@@ -137,10 +148,7 @@ fn sweep(local: usize) -> (u32, Vec<RawReadRecord>, (LocusSpec, LocusRefContext)
         motif: tralala_core::seq::canonical_motif(b"GGCCCC"),
         long_read: false,
     }];
-    let gate = SinkGateParams {
-        irr_from_rescue: false,
-        ..SinkGateParams::DEFAULT
-    };
+    let gate = routing_gate(route);
     let mut reads = vec![ReadBag::from(held)];
     let open = || -> Result<ContigReader, IoError> { Err(IoError::MissingContig(String::new())) };
     let pool = rayon::ThreadPoolBuilder::new()
@@ -173,7 +181,7 @@ fn sweep(local: usize) -> (u32, Vec<RawReadRecord>, (LocusSpec, LocusRefContext)
 /// sweep to the pool, all with an exact 10-40 bp flank piece the classifier anchors.
 #[test]
 fn a_sink_pair_with_an_exact_flank_piece_is_its_locus_anchored_irr() {
-    let (pooled, reads, (locus, ctx)) = sweep(0);
+    let (pooled, reads, (locus, ctx)) = sweep((0, 20, true));
     assert_eq!(pooled, 1, "only the pure pair pools");
     let jx = reads.iter().filter(|r| r.qname == b"jx").count();
     assert_eq!(jx, 2, "both jx mates go to the locus once");
@@ -186,7 +194,7 @@ fn a_sink_pair_with_an_exact_flank_piece_is_its_locus_anchored_irr() {
 #[test]
 fn a_locally_fetched_junction_pair_counts_once() {
     for local in [1, 2] {
-        let (pooled, reads, _) = sweep(local);
+        let (pooled, reads, _) = sweep((local, 20, true));
         let jx = reads.iter().filter(|r| r.qname == b"jx").count();
         assert_eq!((pooled, jx), (1, 2), "{local} local mates");
     }
@@ -218,7 +226,7 @@ fn a_pure_pair_never_routes_to_a_locus_of_another_motif() {
     let ctx = |i: usize| LocusRefContext::from_window(&loci[i], 0, &window).unwrap();
     let ctxs = [ctx(0), ctx(1)];
     // `sink_pairs`' `jx` read starts with 20 bp of this CCG locus's left flank.
-    let mut reader = sink_reader(sink_pairs(&lf));
+    let mut reader = sink_reader(sink_pairs(&lf, 20));
     let sinks = [SinkTract {
         chrom: "c1".to_owned(),
         start0: 49_990,
@@ -226,10 +234,7 @@ fn a_pure_pair_never_routes_to_a_locus_of_another_motif() {
         motif: tralala_core::seq::canonical_motif(b"GGCCCC"),
         long_read: false,
     }];
-    let gate = SinkGateParams {
-        irr_from_rescue: false,
-        ..SinkGateParams::DEFAULT
-    };
+    let gate = routing_gate(true);
     let mut reads = vec![ReadBag::default(), ReadBag::default()];
     let open = || -> Result<ContigReader, IoError> { Err(IoError::MissingContig(String::new())) };
     let pool = rayon::ThreadPoolBuilder::new()
@@ -255,4 +260,42 @@ fn a_pure_pair_never_routes_to_a_locus_of_another_motif() {
         irr.counts_by_motif
     );
     assert!(reads.iter().all(ReadBag::is_empty));
+}
+
+/// A junction piece shorter than `junction_key_bp` is not unique genome-wide: a pure read of a
+/// same-motif tract elsewhere ends with it by chance, so it stays a pure pair (ws-29: HG002
+/// 35x WGS with a 10 bp key routed 38,745 pairs to 158 `TC`/`AC`/`TGGA`.. loci and 0/0 calls
+/// became 0/1 with 150-390 bp alleles).
+#[test]
+fn a_junction_piece_below_the_key_length_is_not_routed() {
+    let key = tralala_core::genotype::ShortModelParams::default()
+        .sink_gate
+        .pure_irr
+        .junction_key_bp;
+    let (pooled, reads, _) = sweep((0, key - 1, true));
+    assert_eq!(pooled, 2, "both pairs pool");
+    assert!(reads.iter().all(|r| r.qname != b"jx"));
+    let (pooled, reads, _) = sweep((0, key, true));
+    assert_eq!(
+        (pooled, reads.iter().filter(|r| r.qname == b"jx").count()),
+        (1, 2)
+    );
+}
+
+/// The sweep gate of these tests: only reads in sink tracts pool, junction routing `on`.
+fn routing_gate(on: bool) -> SinkGateParams {
+    let mut gate = SinkGateParams {
+        irr_from_rescue: false,
+        ..SinkGateParams::DEFAULT
+    };
+    gate.pure_irr.route_junctions = on;
+    gate
+}
+
+/// Junction routing is opt-in (`route_junctions`, ws-29 HG002): by default the pair pools.
+#[test]
+fn junction_routing_is_off_by_default() {
+    let (pooled, reads, _) = sweep((0, 20, false));
+    assert_eq!(pooled, 2, "both pairs pool");
+    assert!(reads.iter().all(|r| r.qname != b"jx"));
 }
