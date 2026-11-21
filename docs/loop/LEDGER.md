@@ -1608,3 +1608,10 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
 - Evidence: htt30 32/120 and sca1pure 6/28 HTT rows change count fields only; count/evidence mismatches 30 -> 0 and 6 -> 0; summed HTT counts 7449 -> 7195 (the duplicates). VCFs byte-identical.
 - Sim ACCEPT on calls (it4P67t/e, 01cbdad; 78b5f5e is the identical patch rebased onto 9e4a5a0): htt30/sca1pure TRGT and EH mode 0 changed. rwspeed69bb BIH HG002 + CHM 0 changed rows (all rc=0; the first rwspeed69 run was invalidated by a shared output dir). Charité HG002 0. check.sh full green.
 - Auto-merge under the user's sim-ACCEPT + clean-rwspeed rule.
+
+## N140 (2026-11-21): ws-36 per-sample GC tract survival, PARKED (not merged)
+
+- User decision (2026-11-21): estimate in-repeat GC survival per sample instead of the fixed `gc_dropout.tract_efficiency` 0.70. Built on branch ws-36 at cd7e76e (opt-in `gc_dropout.sample_tract`): it fits survival from proper-pair fragments within 1000 bp of 827 GC >= 0.85 hg38 sink tracts, shrinks toward 0.70, and falls back below `min_information`. check.sh full green.
+- Real data: HG002 30x top knot 0.846 and CHM 0.799 (vs 0.70 constant), but 0 VCF lines change on rw2k or packs. Exomes: 0.16-0.24 from off-target windows (interval-only changes). Native sim cells ~1 raw, as expected.
+- The gate was not met: ReSeq2 C9 13/125 and FRA2A 20/250 are not recovered, and poolccg is unchanged. The sim's in-tract loss (yield 0.19-0.44) is tract-specific thinning that reference fragments can't see, and those cells have no sink reads.
+- Parked rather than merged: an off-by-default path that changes no gated output is maintenance cost with no effect. Revive it once a ReSeq2 cell with sink background or a real GC-rich expansion sample exists. Evidence and binaries: BIH ws36/ (simc, realc), bin2/tralala-caller-ws36c-cram sha256 7a675a7f...ab7ca4e.
