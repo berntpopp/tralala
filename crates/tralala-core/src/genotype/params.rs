@@ -365,10 +365,13 @@ pub struct ShortModelParams {
     /// without it, 35 with it).
     pub markdup_copy_min_base_q: u8,
     /// Most whole units by which a dup-flagged read's flank may be shifted against a counted
-    /// read on its `markdup` key and still be its PCR stutter copy (`3`: the short-read stutter
-    /// model's explicit window, `stutter_probs_7` `-3..=3`; slips past it are its `1e-5`
-    /// `stutter_tail_scale` tail, not products). A stutter copy reads the same 5' tract, then
-    /// the flank a unit nearer or farther; counted, it fakes a -1/+1 allele (ws-32 review).
+    /// read on its `markdup` key and still be its PCR stutter copy (`1`: +-1 unit is the dominant
+    /// stutter product; +-2/+-3 would collapse real molecules parked 2-3 units apart, about 1 in
+    /// 3 at deep loci, for little gain: coordinator decision, ws-32 r5). At most
+    /// `STUTTER_HALF_WIDTH_UNITS` (`short_rates`), the stutter model's explicit window.
+    /// A stutter copy reads the same 5' tract, then the flank a unit nearer or farther; counted,
+    /// it fakes a -1/+1 allele. A shift is compared only where its overlap reaches
+    /// `min_anchor_bp` bases past the read's tract (a VNTR unit can exceed the read).
     pub markdup_copy_max_stutter_units: u32,
     /// Far-flank log-likelihood ratio a flank piece shorter than `min_anchor_bp` at a read end
     /// needs to anchor an enclosing read (`6.9`, 1000:1 flank over repeat continuation). The
@@ -449,17 +452,6 @@ mod defaults;
 mod rules;
 
 impl ShortModelParams {
-    /// `(markdup_copy_max_mismatch, markdup_copy_min_base_q, markdup_copy_max_stutter_units)`:
-    /// what still makes a dup-flagged read at a repeat a PCR copy of a counted one (ws-32).
-    #[must_use]
-    pub const fn markdup_copy(&self) -> (u32, u8, u32) {
-        (
-            self.markdup_copy_max_mismatch,
-            self.markdup_copy_min_base_q,
-            self.markdup_copy_max_stutter_units,
-        )
-    }
-
     /// These params for a read technology: long reads keep [`Self::long_low_qual_mean_q`].
     #[must_use]
     pub const fn for_read_tech(self, long_read: bool) -> Self {

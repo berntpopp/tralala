@@ -6,33 +6,57 @@
 //! differs from a counted read only by base errors, while another molecule's flank comes in at
 //! another offset. A flag anywhere else stands. Mapped or unclipped spans cannot tell them apart:
 //! a copy's mapped 3' end moves with errors and clips, and a single-end read's unclipped span is
-//! fixed by its 5' end.
+//! fixed by its 5' end. A PCR stutter copy (a unit shorter or longer) reads the same 5' tract
+//! and then the flank a unit nearer or farther: it is a copy after a whole-unit shift.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::catalog::LocusSpec;
+use crate::genotype::params::ShortModelParams;
 use crate::genotype::types::RawReadRecord;
 
 /// Bases and qualities of a counted read.
 type Read = (Vec<u8>, Vec<u8>);
 
+/// What still makes a dup-flagged read at a repeat a PCR copy of a counted one.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct CopyRule {
+    /// `markdup_copy_max_mismatch`.
+    max_mismatch: u32,
+    /// `markdup_copy_min_base_q`.
+    min_base_q: u8,
+    /// `markdup_copy_max_stutter_units`.
+    stutter_units: u32,
+    /// `min_anchor_bp`: a shifted comparison must reach this far past the read's tract.
+    min_flank_bp: usize,
+}
+
+impl CopyRule {
+    /// The rule of `p`.
+    pub(super) const fn of(p: &ShortModelParams) -> Self {
+        Self {
+            max_mismatch: p.markdup_copy_max_mismatch,
+            min_base_q: p.markdup_copy_min_base_q,
+            stutter_units: p.markdup_copy_max_stutter_units,
+            min_flank_bp: p.min_anchor_bp,
+        }
+    }
+}
+
 /// Per `markdup` key (unclipped 5' end, strand) of a read whose 5' end lies in the tract, the
 /// reads of the templates counted there: the unflagged ones and those taken back.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub(super) struct DupJudge {
     kept: BTreeMap<(i64, bool), Vec<Read>>,
-    /// [`super::params::ShortModelParams::markdup_copy`].
-    copy: (u32, u8, u32),
+    rule: CopyRule,
 }
 
 impl DupJudge {
-    /// Seeds the judge with the unflagged templates the stride keeps; `copy`: the most bases at
-    /// or above the base quality that a PCR copy differs in, read from the 5' end, and the most
-    /// whole units a stutter copy is shifted by.
+    /// Seeds the judge with the unflagged templates the stride keeps.
     pub(super) fn new(
         (groups, stride): (&[Vec<&RawReadRecord>], &dyn Fn(usize) -> bool),
         locus: &LocusSpec,
-        copy: (u32, u8, u32),
+        rule: CopyRule,
     ) -> Self {
         let mut kept: BTreeMap<_, Vec<_>> = BTreeMap::new();
         let unflagged = (groups.iter().enumerate())
@@ -43,35 +67,53 @@ impl DupJudge {
                 .or_default()
                 .push((r.seq.clone(), r.qual.clone()));
         }
-        Self { kept, copy }
+        Self { kept, rule }
     }
 
     /// Whether a dup-flagged template is a false positive of the repeat: its read whose 5' end
     /// lies in the tract differs, from that end, from every template counted on its key by more
-    /// than a PCR copy's errors, also when shifted by up to `k` whole units (a stutter copy's
-    /// flank comes in a unit nearer or farther). Another molecule's flank reaches the read at
-    /// another offset. A different allele's molecule shifted by whole units is collapsed too:
-    /// losing one of its reads costs less than a stutter copy faking allele evidence.
+    /// than a PCR copy's errors, also when shifted by up to `stutter_units` whole units of any
+    /// of the locus's motif lengths (a stutter copy, CNBP's `CA` slips included). Another
+    /// molecule's flank reaches the read at another offset. A different allele's molecule
+    /// shifted by whole units is collapsed too: losing one of its reads costs less than a
+    /// stutter copy faking allele evidence.
     pub(super) fn takes_back(&mut self, grp: &[&RawReadRecord], locus: &LocusSpec) -> bool {
+        if !grp.iter().any(|r| r.is_duplicate()) {
+            return false;
+        }
         let Some(r) = grp.iter().find(|r| ends_in_repeat(r, locus)) else {
             return false;
         };
-        let (max, min_q, k) = self.copy;
-        let unit = isize::try_from(locus.primary_motif_len).unwrap_or(0);
-        let shifts: Vec<isize> = (-isize::try_from(k).unwrap_or(0)
-            ..=isize::try_from(k).unwrap_or(0))
-            .map(|u| u * unit)
-            .collect();
+        let (rule, units) = (self.rule, unit_lengths(locus));
         let seen = self.kept.entry(markdup_key(r)).or_default();
         let read = (r.seq.clone(), r.qual.clone());
-        let at = |s: &Read, d: isize| mismatches_from_5p((s, &read), (r.is_reverse(), d), min_q);
-        let copy = |s: &Read| shifts.iter().any(|&d| at(s, d) <= max);
-        if !grp.iter().any(|r| r.is_duplicate()) || seen.iter().any(copy) {
+        let reverse = r.is_reverse();
+        let copy = |one: &Read| {
+            (Pair {
+                one,
+                two: &read,
+                reverse,
+            })
+            .is_copy(rule, &units)
+        };
+        if seen.iter().any(copy) {
             return false;
         }
         seen.push(read);
         true
     }
+}
+
+/// The distinct unit lengths of a locus's motifs (`primary_motif_len` if it lists none).
+fn unit_lengths(locus: &LocusSpec) -> BTreeSet<usize> {
+    let mut units: BTreeSet<usize> = (locus.motifs_ref_oriented.iter())
+        .map(Vec::len)
+        .filter(|&n| n > 0)
+        .collect();
+    if units.is_empty() {
+        units.insert(usize::try_from(locus.primary_motif_len).unwrap_or(0));
+    }
+    units
 }
 
 /// `markdup`'s key of a read: its unclipped 5' end and strand.
@@ -84,116 +126,83 @@ fn markdup_key(r: &RawReadRecord) -> (i64, bool) {
     (five, r.is_reverse())
 }
 
-/// Mismatched bases, both called at `min_q` or better, of two reads read from the 5' end with
-/// the second shifted by `shift` bases (stored `+`-strand, so a reverse read's 5' end is its
-/// last base), over their overlap. A read without qualities counts every base.
-fn mismatches_from_5p(
-    (one, two): (&Read, &Read),
-    (reverse, shift): (bool, isize),
-    min_q: u8,
-) -> u32 {
-    let called = |read: &Read, at: usize| read.1.get(at).copied().unwrap_or(u8::MAX) >= min_q;
-    let index = |len: usize, k: usize| if reverse { len - 1 - k } else { k };
-    let differs = |k1: usize| {
-        let k2 = k1
-            .checked_add_signed(shift)
-            .filter(|&k2| k2 < two.0.len())?;
-        let (at1, at2) = (index(one.0.len(), k1), index(two.0.len(), k2));
-        Some(one.0[at1] != two.0[at2] && called(one, at1) && called(two, at2))
-    };
-    let n = (0..one.0.len())
-        .filter(|&k| differs(k) == Some(true))
-        .count();
-    u32::try_from(n).unwrap_or(u32::MAX)
+/// Two reads compared from their shared 5' end (stored `+`-strand, so a reverse read's 5' end
+/// is its last base): position `k` counts from that end.
+#[derive(Clone, Copy)]
+struct Pair<'a> {
+    one: &'a Read,
+    two: &'a Read,
+    reverse: bool,
 }
 
-/// A mapped read whose 5' alignment end (what `markdup` keys on, clipped or not) lies in the
-/// locus tract; a 5' end in a flank keys the template as reliably as anywhere else.
+impl Pair<'_> {
+    /// Base of `read` at 5'-end position `k`, if any.
+    fn base(&self, read: &Read, k: usize) -> Option<(u8, u8)> {
+        let at = if self.reverse {
+            read.0.len().checked_sub(k + 1)?
+        } else {
+            k
+        };
+        let q = read.1.get(at).copied().unwrap_or(u8::MAX);
+        read.0.get(at).map(|&b| (b, q))
+    }
+
+    /// Whether `two` is a PCR copy of `one`: unshifted, or shifted by up to `stutter_units`
+    /// whole units of some motif length where the overlap reaches `min_flank_bp` past `one`'s
+    /// tract (with no flank compared, a shift says nothing: a 60 bp VNTR unit shifted 3 units
+    /// overlaps a 150 bp read nowhere).
+    fn is_copy(self, rule: CopyRule, units: &BTreeSet<usize>) -> bool {
+        let k = isize::try_from(rule.stutter_units).unwrap_or(0);
+        let shifts = units.iter().filter_map(|&u| isize::try_from(u).ok());
+        let mut tried = shifts.flat_map(|u| (-k..=k).filter(|&n| n != 0).map(move |n| (u, n * u)));
+        self.mismatches(0, rule.min_base_q) <= rule.max_mismatch
+            || tried.any(|(u, d)| {
+                self.flank_overlap((u, d)) >= rule.min_flank_bp
+                    && self.mismatches(d, rule.min_base_q) <= rule.max_mismatch
+            })
+    }
+
+    /// Positions of `one` past its 5'-end tract run of period `unit` that `two`, shifted by
+    /// `shift`, also covers.
+    fn flank_overlap(self, (unit, shift): (isize, isize)) -> usize {
+        let period = usize::try_from(unit).unwrap_or(0);
+        let periodic = |k: usize| {
+            matches!((self.base(self.one, k), self.base(self.one, k + period)),
+                (Some(a), Some(b)) if a.0 == b.0)
+        };
+        let tract = (0..self.one.0.len()).take_while(|&k| periodic(k)).count() + period;
+        (tract..self.one.0.len())
+            .filter(|&k| {
+                k.checked_add_signed(shift)
+                    .is_some_and(|k2| k2 < self.two.0.len())
+            })
+            .count()
+    }
+
+    /// Mismatched bases, both called at `min_q` or better, with `two` shifted by `shift`.
+    fn mismatches(self, shift: isize, min_q: u8) -> u32 {
+        let differs = |k: usize| {
+            let k2 = k.checked_add_signed(shift)?;
+            let (a, b) = (self.base(self.one, k)?, self.base(self.two, k2)?);
+            Some(a.0 != b.0 && a.1 >= min_q && b.1 >= min_q)
+        };
+        let n = (0..self.one.0.len())
+            .filter(|&k| differs(k) == Some(true))
+            .count();
+        u32::try_from(n).unwrap_or(u32::MAX)
+    }
+}
+
+/// A mapped read whose 5' end (what `markdup` keys on, clipped or not) lies in the locus tract
+/// `start0..end`: a forward read's first aligned base, a reverse read's last (`end0 - 1`). A 5'
+/// end in a flank keys the template as reliably as anywhere else.
 fn ends_in_repeat(r: &RawReadRecord, locus: &LocusSpec) -> bool {
     let tract = i64::try_from(locus.start0).unwrap_or(i64::MAX)
-        ..=i64::try_from(locus.end).unwrap_or(i64::MIN);
-    let five_prime = if r.is_reverse() { r.end0 } else { r.pos0 };
+        ..i64::try_from(locus.end).unwrap_or(i64::MIN);
+    let five_prime = if r.is_reverse() { r.end0 - 1 } else { r.pos0 };
     !r.is_unmapped() && tract.contains(&five_prime)
 }
 
 #[cfg(test)]
-mod tests {
-    use super::DupJudge;
-    use crate::automaton::DecompScratch;
-    use crate::catalog::parse_trgt_catalog;
-    use crate::genotype::calibrate::SampleProfile;
-    use crate::genotype::fragment::reconcile_and_classify_short;
-    use crate::genotype::types::{GenotypeConfig, LocusRefContext, RawReadRecord};
-    use crate::rng::RngStream;
-
-    /// A reverse 150 bp read of an expanded `CAG` allele: `flank` bp of the left flank, then
-    /// repeat, its last 80 bases parked on the tract (`70S80M` at 170..250): every such read has
-    /// `markdup`'s unclipped 5' end 250 whatever its flank.
-    fn parked(name: &str, lf: &[u8], flank: usize, flag: u16) -> RawReadRecord {
-        let seq = [&lf[200 - flank..], &b"CAG".repeat(50)[..150 - flank]].concat();
-        RawReadRecord {
-            qname: name.as_bytes().to_vec(),
-            seq,
-            qual: vec![37; 150],
-            pos0: 170,
-            end0: 250,
-            mapq: 60,
-            flag: 0x10 | flag,
-            cigar_ops: vec![(70 << 4) | 4, 80 << 4],
-            lead_soft_clip: 70,
-            ..RawReadRecord::default()
-        }
-    }
-
-    /// Two molecules parked on one repeat 5' end count once each; flagged PCR copies of one,
-    /// exact or with a 3' base error, five low-quality 3' errors and a moved mapped end, do not
-    /// count, nor do its stutter copies one unit shorter or longer (flank 3 bp nearer or
-    /// farther: ws-32 review).
-    #[test]
-    fn parked_molecules_count_and_their_pcr_copies_do_not() {
-        let bed = "chr1\t200\t260\tID=T;MOTIFS=CAG;STRUC=(CAG)n\n";
-        let Some(locus) = parse_trgt_catalog(bed).ok().and_then(|mut v| v.pop()) else {
-            return;
-        };
-        let mut rng = RngStream::new(32, "WS32_PARKED");
-        let mut rnd = |n: usize| -> Vec<u8> {
-            (0..n)
-                .map(|_| b"ACGT"[usize::try_from(rng.below(4)).unwrap_or(0)])
-                .collect()
-        };
-        let (lf, rf) = (rnd(200), rnd(200));
-        let window = [&lf[..], &b"CAG".repeat(20), &rf].concat();
-        let Ok(ref_ctx) = LocusRefContext::from_window(&locus, 0, &window) else {
-            return;
-        };
-        let kept = parked("a", &lf, 30, 0);
-        let other = parked("b", &lf, 40, 0x400);
-        let copy = parked("c", &lf, 30, 0x400);
-        let mut err = parked("d", &lf, 30, 0x400);
-        err.seq[0] = if err.seq[0] == b'A' { b'C' } else { b'A' };
-        for i in 1..6 {
-            err.seq[i] = if err.seq[i] == b'A' { b'C' } else { b'A' };
-            err.qual[i] = 2;
-        }
-        (err.pos0, err.lead_soft_clip, err.cigar_ops) = (171, 71, vec![(71 << 4) | 4, 79 << 4]);
-        let shorter = parked("e", &lf, 33, 0x400);
-        let longer = parked("f", &lf, 27, 0x400);
-        let reads = [kept, other, copy, err, shorter, longer];
-        let cfg = GenotypeConfig::default();
-        let prof = SampleProfile::calibrate(&[], &locus, &ref_ctx, 2, &cfg);
-        let mut scratch = DecompScratch::default();
-        let frags = reconcile_and_classify_short(&reads, &locus, &ref_ctx, &prof, &mut scratch);
-        let units: Vec<u32> = frags
-            .flanking_partials
-            .iter()
-            .map(|f| f.min_units)
-            .collect();
-        assert_eq!(units.len(), 2, "{units:?}");
-        let seed = vec![vec![&reads[0]]];
-        let mut judge = DupJudge::new((&seed, &|_| true), &locus, (3, 20, 3));
-        let back: Vec<bool> = (1..6)
-            .map(|i| judge.takes_back(&[&reads[i]], &locus))
-            .collect();
-        assert_eq!(back, [true, false, false, false, false]);
-    }
-}
+#[path = "markdup_tests.rs"]
+mod tests;

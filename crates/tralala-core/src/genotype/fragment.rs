@@ -1,6 +1,6 @@
 //! Short-read fragment reconciliation, mate-overlap merging, and 5-class classification.
 
-use super::markdup::DupJudge;
+use super::markdup::{CopyRule, DupJudge};
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::automaton::{DecompScratch, DecompositionResult};
@@ -596,7 +596,7 @@ pub(crate) fn reconcile_and_classify_short_capped(
 
     let mut kept_grp = 0_usize;
     let kept = |i: usize| stride_keep(i, total_grp, p.max_short_templates);
-    let mut judge = DupJudge::new((&groups, &kept), locus, p.markdup_copy());
+    let mut judge = DupJudge::new((&groups, &kept), locus, CopyRule::of(&p));
     for (idx, mut grp) in groups.into_iter().enumerate() {
         if !kept(idx) {
             continue;
