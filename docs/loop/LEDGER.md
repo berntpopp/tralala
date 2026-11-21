@@ -1594,3 +1594,10 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
 - Sim ACCEPT (it4P63m): somhetv3 read-median gate 12/16 -> 14/16 alleles (hethifia/0003 249/637 -> 208/612; hetontb/0003 177/594 -> 188/597); sompanelv3 3 and sompanel2v3 4 rows move toward read medians (status unchanged); every other v3 cell, battery (1874/1876), tune, exome3, fame, newcls, lr2n/lr2o/panel: 0 changed. rwspeed67 HG002/CHM 0 changed rows. check.sh full green on the rebase.
 - Independent ponytail-review: ship. Open: HiFi b0 / ONT a0 (overlapping 300/450 sd 100, no haplotags; not tuned for); review risk "pool when one spread is ~10x the other" -> sim adds a 200 sd 12 + 400 sd 100 somhet arm as follow-up.
 - Auto-merge under the user's sim-ACCEPT + clean-rwspeed rule.
+
+## R138 (2026-11-21): ws-33 r2 TBC1D7 ONT MAD-cap tech-noise floor merged to main
+
+- In the long-read MAD cap, a read counts as "past" the robust spread only beyond max(robust_sd, `long_somatic_mad_cap` x tech unit sd), so tech-noise reads no longer inflate a tight cluster (tbciiont 7x4 + 5 + 10). Uses the existing `long_somatic_mad_cap`; no new params. The r1 long-read GQ lift was dropped (review found false-confidence cases; sim showed no PASS effect).
+- Sim ACCEPT (it4P66m, BASE 22f3d5e): only tbc1d7i ONT changed: tbciiont s0000 5/5 -> 4/4, s0001 4/5 -> 4/4 (truth), flags cleared, PASS 11 -> 13, wrong PASS 0. All 19 v3 cells, misshet 0/4620, lr2n/lr2o 0/498, panel 0/25 unchanged.
+- Charité rwspeed HG002 0 changed rows (long-read-only path; short-read HG002/CHM unaffected by construction). check.sh full green on 22f3d5e.
+- Auto-merge under the user's sim-ACCEPT + clean-rwspeed rule.
