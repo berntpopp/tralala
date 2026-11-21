@@ -138,7 +138,7 @@ pub(crate) fn drop_unenclosed(
             let longest = past_g.iter().copied().max().unwrap_or(b.repcn);
             let open_from = g.allele_bp;
             let a = &mut alleles[bad];
-            (a.ci_lo, a.ci_hi) = (a.repcn.min(longest), super::OPEN_CI_HI);
+            (a.ci_lo, a.ci_hi) = (a.repcn.min(longest), CalledAllele::OPEN_CI_HI);
             return Unenclosed::Open(open_from);
         }
         if contradicted {
