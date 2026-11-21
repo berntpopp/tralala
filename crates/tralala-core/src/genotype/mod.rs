@@ -1,5 +1,6 @@
 //! Unified short-read, long-read, and targeted `Amplicon`/`Cas9` repeat genotyping engine.
 
+pub mod adapters;
 pub mod amplicon;
 mod background;
 mod branch_calib;

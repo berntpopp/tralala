@@ -666,7 +666,7 @@ pub(crate) fn genotype_short_locus_windowed(
     let (gq, mosaic) = short_mosaic::apply_mosaic(&mut alleles, ctx, &fine_tbl);
     let lb = (open_bp, ridge.capture_lb);
     let (gq, open_bp) = no_reads::drop_unenclosed_call(&cn_prof, &frags, lb, (&mut alleles, gq));
-    let mode = (profile.assay, profile.pcr);
+    let mode = (profile.assay, profile.pcr, profile.short_model.adapters);
     let rmut = evaluate_short_locus_mut(job.locus, job.reads, &alleles, job.ploidy, mode);
     let qual = (gq, ridge.is_ridge);
     let (alleles, qual) = no_reads::gate(&cn_prof, (&frags, total_pirr, job), (alleles, qual));

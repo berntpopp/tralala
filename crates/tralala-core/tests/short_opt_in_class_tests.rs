@@ -162,3 +162,35 @@ fn clipped_read_through_read_still_counts() -> TestResult {
     assert_eq!(c.read_counts.flanking_partial, 1, "{:?}", c.read_counts);
     Ok(())
 }
+
+/// A forward read anchored by 105 bp of 5' flank whose insert ends 0-3 bp into the repeat, then
+/// reads on into a real Illumina adapter: its tail is too short to decode and the adapter tail
+/// decodes as no repeat, yet it stays the locus's own flank-anchored read (a bare lower bound).
+#[test]
+fn adapter_read_through_read_still_counts() -> TestResult {
+    let mut locus = tbc1d7()?;
+    let mut rng = RngStream::new(1, "OPT_IN_FLANK");
+    let (left, right) = (random_seq(FLANK, &mut rng), random_seq(FLANK, &mut rng));
+    let tract = prefixed(3, 4);
+    locus.start0 = FLANK as u64;
+    locus.end = (FLANK + tract.len()) as u64;
+    let window = [left.as_slice(), &tract, &right].concat();
+    let ref_ctx = LocusRefContext::from_window(&locus, 0, &window)?;
+    let adapter = b"AGATCGGAAGAGCACACGTCTGAACTCCAGTCACATCACGATCTCGTATG";
+    for into in 0..=3 {
+        let seq = [&left[FLANK - 105..], &tract[..into], &adapter[..46 - into]].concat();
+        let pos0 = i64::try_from(FLANK - 105)?;
+        let aligned = u32::try_from(105 + into)?;
+        let mut r = read(&seq, pos0, 0x63, (pos0, 105 + i32::try_from(into)?));
+        r.cigar_ops = vec![aligned << 4, (151 - aligned) << 4 | 4];
+        r.trail_soft_clip = 151 - aligned;
+        r.end0 = pos0 + i64::from(aligned);
+        let c = genotype_locus(&locus, &ref_ctx, &[r], &GenotypeConfig::default(), None);
+        assert_eq!(
+            c.read_counts.flanking_partial, 1,
+            "{into}: {:?}",
+            c.read_counts
+        );
+    }
+    Ok(())
+}
