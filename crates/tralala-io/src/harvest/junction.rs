@@ -11,7 +11,6 @@ use std::collections::BTreeMap;
 
 use rustc_hash::FxHashMap;
 use tralala_core::catalog::LocusSpec;
-use tralala_core::genotype::sink_gate::PureIrrParams;
 use tralala_core::genotype::{LocusRefContext, RawReadRecord, ReadBag};
 use tralala_core::seq::revcomp_bytes;
 
@@ -37,25 +36,26 @@ pub(crate) struct JunctionFlanks {
 }
 
 impl JunctionFlanks {
-    /// Pieces of `junction_anchor_bp..=junction_max_piece_bp` bp of each locus flank next to its
-    /// repeat; a piece the locus's
+    /// Pieces of `min_bp..=max_piece_bp` bp (`min_anchor_bp`, `junction_max_piece_bp`) of each
+    /// locus flank next to its repeat; a piece the locus's
     /// motifs repeat (either strand) marks no junction.
-    pub(crate) fn new(loci: &[LocusSpec], ctxs: &[LocusRefContext], p: &PureIrrParams) -> Self {
+    pub(crate) fn new(
+        loci: &[LocusSpec],
+        ctxs: &[LocusRefContext],
+        (min_bp, max_piece_bp): (usize, usize),
+    ) -> Self {
         let families = crate::harvest::family::compile_families(loci);
         let mut out = Self {
-            min_bp: p.junction_anchor_bp.max(1),
+            min_bp: min_bp.max(1),
             motifs: loci.iter().map(|l| pool_labels(l, &families)).collect(),
             ..Self::default()
         };
         for (idx, (loc, ctx)) in loci.iter().zip(ctxs).enumerate() {
             let (left, right) = ctx.flanks(loc);
-            let l = &left[left.len().saturating_sub(p.junction_max_piece_bp)..];
+            let l = &left[left.len().saturating_sub(max_piece_bp)..];
             out.sides.push((idx, true, l.to_vec()));
-            out.sides.push((
-                idx,
-                false,
-                right[..right.len().min(p.junction_max_piece_bp)].to_vec(),
-            ));
+            out.sides
+                .push((idx, false, right[..right.len().min(max_piece_bp)].to_vec()));
         }
         for s in 0..out.sides.len() {
             out.index_side(s, loci);
@@ -92,10 +92,15 @@ impl JunctionFlanks {
         if self.by_end.is_empty() || seq.len() <= self.min_bp {
             return None;
         }
-        let rc = revcomp_bytes(seq);
-        [seq, rc.as_slice()]
-            .into_iter()
-            .find_map(|s| self.locus_of_strand(s, motif))
+        // The reverse strand is built only when one of its end k-mers is indexed: most pure
+        // reads miss on both strands (satellite catalogs score millions).
+        self.locus_of_strand(seq, motif).or_else(|| {
+            let (k, n) = (self.min_bp, seq.len());
+            let indexed = |end: &[u8]| self.by_end.contains_key(&revcomp_bytes(end));
+            (indexed(&seq[n - k..]) || indexed(&seq[..k]))
+                .then(|| revcomp_bytes(seq))
+                .and_then(|rc| self.locus_of_strand(&rc, motif))
+        })
     }
 
     fn locus_of_strand(&self, seq: &[u8], motif: &[u8]) -> Option<usize> {

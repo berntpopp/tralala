@@ -210,6 +210,10 @@ pub(crate) fn harvest_bam_stream<R: Read>(
         .sample_name()
         .map_or_else(|| fallback_sample.to_owned(), str::to_owned);
     let spans_by_ref = build_contig_target_spans(stream.header(), &loci, effective_tech);
+    // ponytail: no junction routing on the stream path (unindexed `BAM`): its table keeps
+    // `JunctionFlanks::default()`, so a sink pair holding an exact locus junction still pools
+    // here (ws-29). Upgrade: build the index from the locus contexts as the indexed sweep does
+    // (queued as ws-29b).
     let motif_table = CatalogMotifTable {
         pure_irr,
         ..compile_catalog_motif_table(&loci)
