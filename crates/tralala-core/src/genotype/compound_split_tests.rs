@@ -135,3 +135,13 @@ fn pool_only_whole_call_is_not_split() -> TestResult {
     assert_eq!(kept, whole);
     Ok(())
 }
+
+/// ws-35: a read enclosing one segment is a partial of the other, so per-field maxima over
+/// segment calls counted it twice; the resized call reports the whole call's reads, once each.
+#[test]
+fn split_call_counts_each_read_once() -> TestResult {
+    let (whole, split) = resized(|_| {})?;
+    assert_ne!(split.alleles, whole.alleles, "fixture must split");
+    assert_eq!(split.read_counts, whole.read_counts);
+    Ok(())
+}
