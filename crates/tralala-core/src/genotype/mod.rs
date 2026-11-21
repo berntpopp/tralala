@@ -67,7 +67,7 @@ pub use params::ShortModelParams;
 pub use read_bag::{HeldLocusInput, HeldRead, LocusSource, ReadBag};
 pub use types::{
     AssayMode, CalledAllele, EvidenceCounts, GenotypeConfig, GlobalIrrPool, LocusCall,
-    LocusRefContext, PcrMode, RawReadRecord, TechMode, UnitSpread, sort_coupled_alleles,
+    LocusRefContext, MAX_PHRED, PcrMode, RawReadRecord, TechMode, UnitSpread, sort_coupled_alleles,
 };
 pub use unit_kmers::short_unit_tuple_kmers;
 
@@ -119,15 +119,17 @@ fn genotype_locus_internal(
     prep: Option<ShortPrep>,
 ) -> LocusCall {
     let on_target = on_target_reads(all.reads);
+    let rule = markdup::CopyRule::of(&cfg.short_model);
+    let judged = markdup::clear_false_dups(&on_target, all.locus, rule);
     let inp = LocusHarvestInput {
-        reads: &on_target,
+        reads: &judged,
         ..all
     };
     let ploidy = inp.locus.ploidy_for_sex(cfg.sex);
     let (profile, pre) = match prep {
         Some(p) => (p.profile, Some((p.frags, p.thin_ratio))),
         None => (
-            SampleProfile::calibrate(inp.reads, inp.locus, inp.ref_ctx, ploidy, cfg),
+            SampleProfile::calibrate(&on_target, inp.locus, inp.ref_ctx, ploidy, cfg),
             None,
         ),
     };

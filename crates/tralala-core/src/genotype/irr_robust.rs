@@ -1,6 +1,7 @@
 //! Robust anchored-`IRR` placement (`"irr_robust"` JSON section, WS-6F): no single in-repeat
 //! mate decides between adjacent alleles.
 
+use crate::genotype::short_rates::{STUTTER_HALF_WIDTH, STUTTER_WINDOW};
 use serde::{Deserialize, Serialize};
 
 /// The `"irr_robust"` JSON section.
@@ -50,14 +51,14 @@ impl IrrRobustParams {
         ((purity - center) / w + 0.5).clamp(0.0, 1.0)
     }
 
-    /// `stutter` (7 weights, `-3..=3` units) mixed with the unit outlier share: an `IRR`-only
-    /// minimum slip rate on the same channel as +-1 stutter. A side the stutter model zeroes
-    /// (below `min_counted_units`) gets none; the total is kept.
+    /// `stutter` (the [`STUTTER_WINDOW`] weights) mixed with the unit outlier share: an
+    /// `IRR`-only minimum slip rate on the same channel as +-1 stutter. A side the stutter model
+    /// zeroes (below `min_counted_units`) gets none; the total is kept.
     #[must_use]
-    pub(crate) fn mix(&self, stutter: [f64; 7]) -> [f64; 7] {
+    pub(crate) fn mix(&self, stutter: [f64; STUTTER_WINDOW]) -> [f64; STUTTER_WINDOW] {
         let e = self.unit_outlier_share.clamp(0.0, 1.0);
         let mut out = stutter.map(|v| v * (1.0 - e));
-        for i in [2, 4] {
+        for i in [STUTTER_HALF_WIDTH - 1, STUTTER_HALF_WIDTH + 1] {
             if stutter[i] > 0.0 {
                 out[i] += 0.5 * e;
             }

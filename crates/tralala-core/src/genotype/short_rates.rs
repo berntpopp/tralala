@@ -8,7 +8,7 @@ use crate::genotype::params::ShortModelParams;
 use crate::genotype::short_grid::ActiveBranch;
 use crate::genotype::types::PcrMode;
 use crate::genotype::weak_anchor::{end_weighted, partial_far_weight, weighted_irr_mass};
-use crate::num::{f64_to_u32_clamped, u32_to_f64, usize_to_f64};
+use crate::num::{f64_to_u32_clamped, usize_to_f64};
 
 pub(super) fn frd_background_rate(mapq: u8, profile: &SampleProfile) -> f64 {
     let pi_frd = 10.0_f64.powf(-f64::from(mapq) / 10.0).clamp(1e-5, 0.5);
@@ -24,11 +24,11 @@ pub(super) fn stutter_weight(
     p: &ShortModelParams,
 ) -> f64 {
     let delta = i64::from(obs) - i64::from(repcn);
-    if (-3..=3).contains(&delta) {
-        let probs = stutter_probs_7(repcn, min_c, pcr, p);
-        probs[usize::try_from(delta + 3).unwrap_or(3)]
+    if let Some(i) = stutter_index(delta) {
+        stutter_probs_7(repcn, min_c, pcr, p)[i]
     } else {
-        let excess = u32_to_f64(u32::try_from(delta.unsigned_abs()).unwrap_or(10) - 3);
+        let past = usize::try_from(delta.unsigned_abs()).unwrap_or(usize::MAX);
+        let excess = usize_to_f64(past.saturating_sub(STUTTER_HALF_WIDTH));
         p.stutter_tail_scale * (-p.stutter_tail_decay * excess).exp()
     }
 }
@@ -439,18 +439,30 @@ pub(super) fn expected_anchored_irrs(len_bp: u32, profile: &SampleProfile) -> f6
     profile.rho * anchored_irr_positions(profile.expected_spanning_positions(min_span), profile)
 }
 
-/// Half-width in units of [`stutter_probs_7`]'s explicit stutter window (`-3..=3`); slips past
-/// it are the `stutter_tail_*` tail. Bounds `markdup_copy_max_stutter_units` (ws-32).
-pub(crate) const STUTTER_HALF_WIDTH_UNITS: u32 = 3;
+/// Half-width in units of [`stutter_probs_7`]'s explicit stutter window (`3`: `-3..=3`, the
+/// HipSTR/GangSTR-style geometric step model of `Opus C1`); slips past it are the
+/// `stutter_tail_*` tail. Also bounds `markdup_copy_max_stutter_units` (ws-32).
+pub(crate) const STUTTER_HALF_WIDTH: usize = 3;
 
-/// Computes normalized stutter probabilities for `delta in -3..=3` at repeat count `c` (`Opus C1`).
+/// Weights in [`stutter_probs_7`]'s window, `-STUTTER_HALF_WIDTH..=STUTTER_HALF_WIDTH`.
+pub(crate) const STUTTER_WINDOW: usize = 2 * STUTTER_HALF_WIDTH + 1;
+
+/// Index of a stutter `delta` (units) in [`stutter_probs_7`]'s weights, `None` outside it.
+pub(crate) fn stutter_index(delta: i64) -> Option<usize> {
+    let half = i64::try_from(STUTTER_HALF_WIDTH).ok()?;
+    let i = usize::try_from(delta.checked_add(half)?).ok()?;
+    (i < STUTTER_WINDOW).then_some(i)
+}
+
+/// Computes normalized stutter probabilities for `delta` over [`STUTTER_WINDOW`] at repeat count
+/// `c` (`Opus C1`), indexed by [`stutter_index`].
 #[must_use]
 pub(crate) fn stutter_probs_7(
     repcn: u32,
     min_c: u32,
     pcr: PcrMode,
     p: &ShortModelParams,
-) -> [f64; 7] {
+) -> [f64; STUTTER_WINDOW] {
     let (theta_unit, (contract_w, expand_w)) = match pcr {
         PcrMode::PcrFree => {
             let share = p.stutter_expansion_share_pcr_free;
@@ -464,9 +476,10 @@ pub(crate) fn stutter_probs_7(
     let units_i = i32::try_from(repcn.saturating_sub(min_c).min(500)).unwrap_or(500);
     let p_slip =
         (1.0 - (1.0_f64 - theta_unit).powi(units_i)).clamp(p.stutter_min_slip, p.stutter_max_slip);
-    let mut raw = [0.0_f64; 7];
+    let mut raw = [0.0_f64; STUTTER_WINDOW];
+    let half = i32::try_from(STUTTER_HALF_WIDTH).unwrap_or(0);
 
-    for (idx, delta) in (-3_i32..=3_i32).enumerate() {
+    for (idx, delta) in (-half..=half).enumerate() {
         let target = i64::from(repcn) + i64::from(delta);
         if target < i64::from(min_c) {
             continue;
@@ -489,7 +502,7 @@ pub(crate) fn stutter_probs_7(
             *v /= sum;
         }
     } else {
-        raw[3] = 1.0;
+        raw[STUTTER_HALF_WIDTH] = 1.0;
     }
     raw
 }
