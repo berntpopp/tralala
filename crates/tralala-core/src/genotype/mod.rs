@@ -65,7 +65,8 @@ pub use params::ShortModelParams;
 pub use read_bag::{HeldLocusInput, HeldRead, LocusSource, ReadBag};
 pub use types::{
     AssayMode, CalledAllele, EvidenceCounts, GenotypeConfig, GlobalIrrPool, LocusCall,
-    LocusRefContext, PcrMode, RawReadRecord, TechMode, UnitSpread, sort_coupled_alleles,
+    LocusRefContext, OPEN_CI_HI, PcrMode, RawReadRecord, TechMode, UnitSpread,
+    sort_coupled_alleles,
 };
 pub use unit_kmers::short_unit_tuple_kmers;
 
