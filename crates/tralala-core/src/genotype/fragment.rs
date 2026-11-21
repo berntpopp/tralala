@@ -596,7 +596,7 @@ pub(crate) fn reconcile_and_classify_short_capped(
 
     let mut kept_grp = 0_usize;
     let kept = |i: usize| stride_keep(i, total_grp, p.max_short_templates);
-    let mut judge = DupJudge::new((&groups, &kept), locus, p.markdup_copy_max_mismatch);
+    let mut judge = DupJudge::new((&groups, &kept), locus, p.markdup_copy());
     for (idx, mut grp) in groups.into_iter().enumerate() {
         if !kept(idx) {
             continue;
