@@ -190,17 +190,18 @@ impl RawReadRecord {
     }
 
     /// `[start, end)` of `seq` inside its sequenced fragment: a read longer than its insert
-    /// reads on into the adapter, never genome (ws-17). Only an adapter seen in the read's own
-    /// soft clip is cut: `TLEN` omits soft-clipped mate bases and trimmed reads keep genomic
-    /// clips, so a `TLEN` shorter than the read is no read-through (real exomes, ws-24).
+    /// reads on into the adapter, never genome (ws-17). Only an adapter match that overlaps the
+    /// read's own adapter-side soft clip is cut: `TLEN` omits soft-clipped mate bases and
+    /// trimmed reads keep genomic clips, so a `TLEN` shorter than the read is no read-through
+    /// (real exomes, ws-24), while aligners often align an adapter base or two by chance.
     #[must_use]
     pub fn insert_span(&self, adapters: &super::adapters::AdapterParams) -> (usize, usize) {
         let len = self.seq.len();
         let clip = |c: u32| usize::try_from(c).unwrap_or(0);
         let (lead, trail) = (clip(self.lead_soft_clip), clip(self.trail_soft_clip));
-        let (s, e) = adapters.span(&self.seq, self.is_reverse());
-        let start = if s <= lead { s } else { 0 };
-        let end = if e >= len.saturating_sub(trail) {
+        let ((s, s_len), (e, e_len)) = adapters.span(&self.seq, self.is_reverse());
+        let start = if s_len > 0 && s - s_len < lead { s } else { 0 };
+        let end = if e_len > 0 && e + e_len > len.saturating_sub(trail) {
             e
         } else {
             len

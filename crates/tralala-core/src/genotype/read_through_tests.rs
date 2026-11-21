@@ -67,3 +67,17 @@ fn aligned_bases_are_never_adapter() {
         (0, 151)
     );
 }
+
+/// BWA often aligns a base or two of adapter by chance: an adapter that starts in the aligned
+/// bases but runs into the clip is still read-through (the ws-17 bug otherwise returns).
+#[test]
+fn adapter_overlapping_the_clip_is_cut() {
+    assert_eq!(
+        read(0x63, (0, 20), Some((FWD, 130))).insert_span(&AdapterParams::DEFAULT),
+        (0, 130)
+    );
+    assert_eq!(
+        read(0x93, (20, 0), Some((&REV[9..], 21))).insert_span(&AdapterParams::DEFAULT),
+        (21, 151)
+    );
+}
