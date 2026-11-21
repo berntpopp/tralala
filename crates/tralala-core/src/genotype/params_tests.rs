@@ -56,6 +56,7 @@ fn quality_knobs_out_of_range_are_rejected() {
     assert!(bad(r#"{"weak_anchor_max_base_err": 0.005}"#).contains("weak_anchor_max_base_err"));
     assert!(bad(r#"{"edge_insert_key_bp": 0}"#).contains("edge_insert_key_bp"));
     assert!(bad(r#"{"edge_insert_min_reads": 1}"#).contains("edge_insert_min_reads"));
+    assert!(bad(r#"{"markdup_copy_max_mismatch": 10}"#).contains("markdup_copy_max_mismatch"));
     assert!(bad(r#"{"edge_chance_phase_switch_llr": -1.0}"#).contains("phase_switch"));
     assert!(bad(r#"{"far_flank_indel_llr": -1.0}"#).contains("far_flank_indel_llr"));
 }

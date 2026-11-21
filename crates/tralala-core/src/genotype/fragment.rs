@@ -1,5 +1,6 @@
 //! Short-read fragment reconciliation, mate-overlap merging, and 5-class classification.
 
+use super::markdup::DupJudge;
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::automaton::{DecompScratch, DecompositionResult};
@@ -236,7 +237,7 @@ fn right_side_anchor(
 
 /// A template's identity for counting molecules: its mapped outer start, end and first read's
 /// strand (what PCR copies share), or its name when a read is unmapped.
-pub(super) fn molecule_key(reads: &[&RawReadRecord]) -> Vec<u8> {
+fn molecule_key(reads: &[&RawReadRecord]) -> Vec<u8> {
     let (Some(first), true) = (reads.first(), reads.iter().all(|r| !r.is_unmapped())) else {
         return reads.first().map(|r| r.qname.clone()).unwrap_or_default();
     };
@@ -594,9 +595,10 @@ pub(crate) fn reconcile_and_classify_short_capped(
     let mut sink = ClassifySink::default();
 
     let mut kept_grp = 0_usize;
-    let mut judge = super::markdup::DupJudge::new(groups.iter().map(Vec::as_slice));
+    let kept = |i: usize| stride_keep(i, total_grp, p.max_short_templates);
+    let mut judge = DupJudge::new((&groups, &kept), locus, p.markdup_copy_max_mismatch);
     for (idx, mut grp) in groups.into_iter().enumerate() {
-        if !stride_keep(idx, total_grp, p.max_short_templates) {
+        if !kept(idx) {
             continue;
         }
         kept_grp += 1;
