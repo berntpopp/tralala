@@ -146,13 +146,19 @@ fn misses(
 /// Crossed segments 18+10 (96 bp) / 40+7 (153 bp): short reads do not phase the segments
 /// across the literal, so the merged call may pair them wrongly (18+7 / 40+10). The call then
 /// says so: each `REPCI` covers both true lengths, `GQ` is at most the unphased cap and the
-/// call is low-support (`split::merge_tract_calls`).
+/// call is low-support (`split::merge_tract_calls`). `REPCN` is in the default
+/// `catalog_mc` convention: the literal's 4 units (`CAA CAG` -> CAG, `CCG CCA` -> CCG) count.
 #[test]
 fn crossed_segments_are_flagged_unphased() -> TestResult {
     let cfg = GenotypeConfig::default();
     let cap = cfg.short_model.unphased_gq;
+    let literal_units = 4;
+    let (short, long) = (18 + 10 + literal_units, 40 + 7 + literal_units);
     for c in calls((18, 10), (40, 7), &cfg)? {
-        let covered = c.alleles.iter().all(|a| a.ci_lo <= 28 && a.ci_hi >= 47);
+        let covered = c
+            .alleles
+            .iter()
+            .all(|a| a.ci_lo <= short && a.ci_hi >= long);
         assert!(covered && c.gq <= cap && c.low_support, "{c:?}");
     }
     Ok(())

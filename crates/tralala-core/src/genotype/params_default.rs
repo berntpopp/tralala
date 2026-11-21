@@ -174,6 +174,7 @@ impl Default for ShortModelParams {
             long_censored: super::super::long::censored::LongCensoredParams::DEFAULT,
             mosaic_gq: super::super::mosaic_gq::MosaicGqParams::DEFAULT,
             mc_split: super::super::mc_split::McSplitParams::DEFAULT,
+            catalog_mc: super::super::catalog_mc::CatalogMcParams::DEFAULT,
             class_motif: super::super::class_motif::ClassMotifParams::DEFAULT,
             read_evidence: super::super::read_evidence::ReadEvidenceParams::DEFAULT,
         }

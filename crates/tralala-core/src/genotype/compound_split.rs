@@ -22,11 +22,25 @@ pub struct CompoundSplitParams {
     /// what reads enclose (`12`, `HD_HTT`; `0` off). Literals of `split_literal_bp` always split.
     /// Shorter flanks anchor poorly: `SCA17` (9 bp) and `RUNX2` (3 bp) split lost 10-12 units.
     pub min_literal_bp: usize,
+    /// `no_reads.slid_anchor_max_tract_frac` within a segment (`1.0`: every read shorter than
+    /// the segment's reference tract is tested). A segment's flank holds its sibling segments,
+    /// so a read starting in one slid its flank by any share of a short tract (ws-38: HTT CCG
+    /// 7 -> 4 of 7, 57 %, past the locus-wide 0.5; sim htt30 se100 TRGT 20/22 called 24/29).
+    pub segment_slid_anchor_max_tract_frac: f64,
 }
 
 impl CompoundSplitParams {
     /// The defaults.
-    pub const DEFAULT: Self = Self { min_literal_bp: 12 };
+    pub const DEFAULT: Self = Self {
+        min_literal_bp: 12,
+        segment_slid_anchor_max_tract_frac: 1.0,
+    };
+
+    /// Validation rules.
+    pub(crate) fn rules(self) -> [(&'static str, bool); 1] {
+        let ok = (0.0..=1.0).contains(&self.segment_slid_anchor_max_tract_frac);
+        [("0 <= compound.segment_slid_anchor_max_tract_frac <= 1", ok)]
+    }
 }
 
 impl Default for CompoundSplitParams {
@@ -51,6 +65,10 @@ fn tract_calls(
     // gate only the inner sides if compound loci show short-anchor errors.
     let mut cfg = *cfg;
     cfg.short_model.flank_realign.mode = super::flank_realign::FlankRealignMode::Off;
+    cfg.short_model
+        .sink_gate
+        .no_reads
+        .slid_anchor_max_tract_frac = cfg.short_model.compound.segment_slid_anchor_max_tract_frac;
     let tracts = parts
         .iter()
         .enumerate()
