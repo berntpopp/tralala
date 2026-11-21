@@ -185,3 +185,62 @@ fn a_locally_fetched_junction_pair_counts_once() {
         assert_eq!((pooled, jx), (1, 2), "{local} local mates");
     }
 }
+
+/// A pure `GGCCCC` pair whose read end matches the junction of a locus of another motif stays
+/// a pure pair (ws-29, sinkbg bg 2/60: `C9` and background pure pairs went to `HOXA13-I`,
+/// `TCF4` and `ATXN7`, whose GC-rich flank pieces a `GGCCCC` read end can hold, 66 -> 47).
+#[test]
+fn a_pure_pair_never_routes_to_a_locus_of_another_motif() {
+    let mut rng = RngStream::new(29, "WS29_CROSS_MOTIF");
+    let (lf, mid, rf) = (
+        random_seq(300, &mut rng),
+        random_seq(570, &mut rng),
+        random_seq(300, &mut rng),
+    );
+    // A `CCG` locus, and a `C9` one that makes `GGCCCC` a pool motif.
+    let cat = "c0\t300\t330\tID=X;MOTIFS=CCG;STRUC=(CCG)n\n\
+               c0\t900\t918\tID=C9;MOTIFS=GGCCCC;STRUC=(GGCCCC)n\n";
+    let loci = tralala_core::catalog::parse_trgt_catalog(cat).unwrap();
+    let window = [
+        lf.as_slice(),
+        &b"CCG".repeat(10),
+        &mid,
+        &b"GGCCCC".repeat(3),
+        &rf,
+    ]
+    .concat();
+    let ctx = |i: usize| LocusRefContext::from_window(&loci[i], 0, &window).unwrap();
+    let ctxs = [ctx(0), ctx(1)];
+    // `sink_pairs`' `jx` read starts with 20 bp of this CCG locus's left flank.
+    let mut reader = sink_reader(sink_pairs(&lf));
+    let sinks = [SinkTract {
+        chrom: "c1".to_owned(),
+        start0: 49_990,
+        end: 50_100,
+        motif: tralala_core::seq::canonical_motif(b"GGCCCC"),
+        long_read: false,
+    }];
+    let gate = SinkGateParams {
+        irr_from_rescue: false,
+        ..SinkGateParams::DEFAULT
+    };
+    let mut reads = vec![ReadBag::default(), ReadBag::default()];
+    let open = || -> Result<ContigReader, IoError> { Err(IoError::MissingContig(String::new())) };
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(1)
+        .build()
+        .unwrap();
+    let irr = pool
+        .install(|| {
+            let fetch = (&sinks[..], usize::MAX, u64::MAX, gate);
+            rescue_mates_and_harvest_sinks((&mut reader, &open), (&loci, &ctxs), &mut reads, fetch)
+        })
+        .unwrap();
+    assert_eq!(
+        irr.counts_by_motif.values().sum::<u32>(),
+        2,
+        "{:?}",
+        irr.counts_by_motif
+    );
+    assert!(reads.iter().all(ReadBag::is_empty));
+}

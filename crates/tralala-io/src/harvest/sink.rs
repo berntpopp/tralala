@@ -378,14 +378,16 @@ fn sift<'a>(
     }
     let out_of_spans = irr_spans.is_some_and(|s| !rescue_guard::in_spans(s, rec));
     match pur.filter(|&(_, p)| p >= motif_table.pure_irr.min_purity) {
-        Some((motif, _)) if !out_of_spans => match motif_table.junctions.locus_of(&rec.seq) {
-            Some(loc) => item(SweepKind::Junction(Box::new(rec.clone()), loc)),
-            None => item(SweepKind::Pure {
-                qname: rec.qname.clone().into_boxed_slice(),
-                mate_bit: rec.flag & 0xC0,
-                motif,
-            }),
-        },
+        Some((motif, _)) if !out_of_spans => {
+            match motif_table.junctions.locus_of(&rec.seq, motif) {
+                Some(loc) => item(SweepKind::Junction(Box::new(rec.clone()), loc)),
+                None => item(SweepKind::Pure {
+                    qname: rec.qname.clone().into_boxed_slice(),
+                    mate_bit: rec.flag & 0xC0,
+                    motif,
+                }),
+            }
+        }
         _ => item(SweepKind::Skip),
     }
 }
@@ -577,7 +579,7 @@ pub(crate) fn rescue_mates_and_harvest_sinks<R: IndexedAlignments + Send>(
     let mut plan = build_rescue_plan(loci, locus_reads, (num_refs, max_rescue_windows));
     let motif_table = CatalogMotifTable {
         pure_irr: gate.pure_irr,
-        junctions: JunctionFlanks::new(loci, ref_contexts, gate.pure_irr.junction_anchor_bp),
+        junctions: JunctionFlanks::new(loci, ref_contexts, &gate.pure_irr),
         ..compile_catalog_motif_table(loci)
     };
     let planned = |p: &RescuePlan| p.sink_intervals.values().map(Vec::len).sum::<usize>();
