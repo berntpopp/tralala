@@ -530,6 +530,7 @@ impl ShortModelParams {
             .chain(&self.mc_split.rules())
             .chain(&self.class_motif.rules())
             .chain(&self.compound.rules())
+            .chain(&self.sink_gate.pure_irr.rules())
             .find(|(_, ok)| !ok)
         {
             Some((rule, _)) => Err(format!("model params violate {rule}")),

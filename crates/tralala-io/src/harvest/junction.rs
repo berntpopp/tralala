@@ -11,6 +11,7 @@ use std::collections::BTreeMap;
 
 use rustc_hash::FxHashMap;
 use tralala_core::catalog::LocusSpec;
+use tralala_core::genotype::sink_gate::PureIrrParams;
 use tralala_core::genotype::{LocusRefContext, RawReadRecord, ReadBag};
 use tralala_core::seq::revcomp_bytes;
 
@@ -20,11 +21,8 @@ use crate::error::IoError;
 use crate::harvest::bam_convert::bam_record_to_raw;
 use crate::harvest::source::IndexedAlignments;
 
-/// Flank bases next to the repeat a junction piece may span (the classifier's probe, 64 - 1).
-const MAX_PIECE_BP: usize = 63;
-
 /// One side's flank bases next to the repeat: `(locus, is_left, flank)`, the left flank's last
-/// [`MAX_PIECE_BP`] bases or the right flank's first.
+/// `junction_max_piece_bp` bases or the right flank's first.
 type Side = (usize, bool, Vec<u8>);
 
 /// Junction flank pieces of the loci, keyed by their `min_bp` bases at the read end.
@@ -34,22 +32,30 @@ pub(crate) struct JunctionFlanks {
     /// Read-end `min_bp`-mer -> `(side, piece bp)`.
     by_end: FxHashMap<Vec<u8>, Vec<(usize, usize)>>,
     min_bp: usize,
+    /// Each locus's canonical motifs: a read routes only to a locus of its own pure motif.
+    motifs: Vec<Vec<Vec<u8>>>,
 }
 
 impl JunctionFlanks {
-    /// Pieces of `min_bp..=63` bp of each locus flank next to its repeat; a piece the locus's
+    /// Pieces of `junction_anchor_bp..=junction_max_piece_bp` bp of each locus flank next to its
+    /// repeat; a piece the locus's
     /// motifs repeat (either strand) marks no junction.
-    pub(crate) fn new(loci: &[LocusSpec], ctxs: &[LocusRefContext], min_bp: usize) -> Self {
+    pub(crate) fn new(loci: &[LocusSpec], ctxs: &[LocusRefContext], p: &PureIrrParams) -> Self {
+        let families = crate::harvest::family::compile_families(loci);
         let mut out = Self {
-            min_bp: min_bp.max(1),
+            min_bp: p.junction_anchor_bp.max(1),
+            motifs: loci.iter().map(|l| pool_labels(l, &families)).collect(),
             ..Self::default()
         };
         for (idx, (loc, ctx)) in loci.iter().zip(ctxs).enumerate() {
             let (left, right) = ctx.flanks(loc);
-            let l = &left[left.len().saturating_sub(MAX_PIECE_BP)..];
+            let l = &left[left.len().saturating_sub(p.junction_max_piece_bp)..];
             out.sides.push((idx, true, l.to_vec()));
-            out.sides
-                .push((idx, false, right[..right.len().min(MAX_PIECE_BP)].to_vec()));
+            out.sides.push((
+                idx,
+                false,
+                right[..right.len().min(p.junction_max_piece_bp)].to_vec(),
+            ));
         }
         for s in 0..out.sides.len() {
             out.index_side(s, loci);
@@ -78,19 +84,21 @@ impl JunctionFlanks {
         }
     }
 
-    /// The locus whose junction `seq` (either strand) starts or ends with: its flank piece of
-    /// `>= min_bp` bp, the rest of the read past the repeat start.
-    pub(crate) fn locus_of(&self, seq: &[u8]) -> Option<usize> {
+    /// The locus of `motif` (the read's pure motif) whose junction `seq` (either strand) starts
+    /// or ends with: its flank piece of `>= min_bp` bp, the rest of the read past the repeat
+    /// start. Another motif's locus never takes it: GC-rich flank pieces (`HOXA13`, `TCF4`) end
+    /// `GGCCCC` sink reads too (ws-29 sinkbg bg 2/60).
+    pub(crate) fn locus_of(&self, seq: &[u8], motif: &[u8]) -> Option<usize> {
         if self.by_end.is_empty() || seq.len() <= self.min_bp {
             return None;
         }
         let rc = revcomp_bytes(seq);
         [seq, rc.as_slice()]
             .into_iter()
-            .find_map(|s| self.locus_of_strand(s))
+            .find_map(|s| self.locus_of_strand(s, motif))
     }
 
-    fn locus_of_strand(&self, seq: &[u8]) -> Option<usize> {
+    fn locus_of_strand(&self, seq: &[u8], motif: &[u8]) -> Option<usize> {
         let n = seq.len();
         let ends = [
             (true, &seq[..self.min_bp]),
@@ -102,6 +110,7 @@ impl JunctionFlanks {
                 let (idx, is_left, flank) = &self.sides[s];
                 let fits = *is_left == left
                     && k < n
+                    && self.motifs[*idx].iter().any(|m| m.as_slice() == motif)
                     && if left {
                         seq[..k] == flank[flank.len() - k..]
                     } else {
@@ -111,6 +120,20 @@ impl JunctionFlanks {
             })
         })
     }
+}
+
+/// The pool labels a read of `loc` can carry: its canonical motifs and the degenerate family
+/// labels over them (`FMR1` codon-mix reads count as `CCN`).
+fn pool_labels(
+    loc: &LocusSpec,
+    families: &[crate::harvest::family::DegenerateFamily],
+) -> Vec<Vec<u8>> {
+    let mut out = loc.canonical_motifs.clone();
+    let mine = |f: &&crate::harvest::family::DegenerateFamily| {
+        loc.canonical_motifs.iter().any(|m| f.members.contains(m))
+    };
+    out.extend(families.iter().filter(mine).map(|f| f.label.clone()));
+    out
 }
 
 /// `piece` lies in a run of one of `loc`'s motifs on either strand.
