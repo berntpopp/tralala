@@ -413,6 +413,8 @@ pub struct ShortModelParams {
     pub class_motif: super::class_motif::ClassMotifParams,
     /// Per-read `JSON` evidence (`--read-evidence`).
     pub read_evidence: super::read_evidence::ReadEvidenceParams,
+    /// Library adapters cut from read-through reads (`"adapters"`).
+    pub adapters: super::adapters::AdapterParams,
 }
 
 #[path = "params_default.rs"]

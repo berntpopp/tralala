@@ -98,7 +98,7 @@ pub(in crate::genotype) fn try_flanking_partial(
     let full = partial_repeat_bounds(read, hit, (env.locus, env.p.partial_trim_max_bp))?;
     // Adapter read-through past the insert end is neither repeat nor prefix: the tail stops there.
     let (lo, hi) = if hit.seq_plus == read.seq {
-        read.insert_span()
+        read.insert_span(&env.p.adapters)
     } else {
         (0, hit.seq_plus.len())
     };
@@ -115,15 +115,22 @@ pub(in crate::genotype) fn try_flanking_partial(
     {
         return Some(fp);
     }
-    let mut fp = cut(full)?;
-    fp.min_units = 0;
-    fp.overhang_bp = u32::try_from(kept.1.saturating_sub(kept.0)).unwrap_or(0);
-    fp.closes_count = false;
-    fp.crosses_literal = false;
-    fp.far_llrs.clear();
-    fp.segments.clear();
-    fp.units.clear();
-    Some(fp)
+    // Built bare: the adapter-containing full tail rarely decodes, and must not decide this.
+    let branch_id = env.locus.branches.first().map(|b| b.id.clone());
+    Some(FlankingPartialFrag {
+        min_units: 0,
+        overhang_bp: u32::try_from(kept.1.saturating_sub(kept.0)).unwrap_or(0),
+        mapq,
+        branch_id: branch_id.unwrap_or_default(),
+        segments: Vec::new(),
+        from_seg0: left != env.locus.orientation_flip,
+        far_llrs: Vec::new(),
+        closes_count: false,
+        crosses_literal: false,
+        units: Vec::new(),
+        unique_anchor: env.unique.is_unique(tail_flank(hit, kept, left)),
+        ev: None,
+    })
 }
 
 /// [`partial_from_tail`] of `seq_plus[beg..end]` after its chance-level far end is cut.

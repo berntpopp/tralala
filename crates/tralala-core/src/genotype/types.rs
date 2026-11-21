@@ -194,12 +194,18 @@ impl RawReadRecord {
     /// soft clip is cut: `TLEN` omits soft-clipped mate bases and trimmed reads keep genomic
     /// clips, so a `TLEN` shorter than the read is no read-through (real exomes, ws-24).
     #[must_use]
-    pub fn insert_span(&self) -> (usize, usize) {
+    pub fn insert_span(&self, adapters: &super::adapters::AdapterParams) -> (usize, usize) {
         let len = self.seq.len();
         let clip = |c: u32| usize::try_from(c).unwrap_or(0);
         let (lead, trail) = (clip(self.lead_soft_clip), clip(self.trail_soft_clip));
-        let (s, e) = crate::repeat_mut::short_call::adapter_span(&self.seq, self.is_reverse());
-        (s.min(lead), e.max(len.saturating_sub(trail)))
+        let (s, e) = adapters.span(&self.seq, self.is_reverse());
+        let start = if s <= lead { s } else { 0 };
+        let end = if e >= len.saturating_sub(trail) {
+            e
+        } else {
+            len
+        };
+        (start, end)
     }
 
     /// `0x40`: first segment in template (`R1`).

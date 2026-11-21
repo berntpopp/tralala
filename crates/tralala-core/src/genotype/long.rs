@@ -660,11 +660,7 @@ fn long_locus_call(job: &LocusJob<'_>, profile: &SampleProfile) -> LocusCall {
     let (gq_cap, gq_flags) = long_gq.call_cap(job.locus, &spanning, &alleles);
     let gq = gq.min(gq_cap);
 
-    let mean_u = if alleles.is_empty() {
-        30.0
-    } else {
-        alleles.iter().map(|a| u32_to_f64(a.repcn)).sum::<f64>() / usize_to_f64(alleles.len())
-    };
+    let mean_u = crate::repeat_mut::short_call::mean_units(&alleles);
     let repeat_mut = evaluate_long_repeat_mut(&LongMutEvalEnv {
         locus: job.locus,
         reads: job.reads,
@@ -676,6 +672,7 @@ fn long_locus_call(job: &LocusJob<'_>, profile: &SampleProfile) -> LocusCall {
         assay: profile.assay,
         pcr: profile.pcr,
         est_units_per_hap: mean_u,
+        adapters: profile.short_model.adapters,
     });
     let counts = EvidenceCounts {
         enclosing: u32::try_from(spanning.len()).unwrap_or(u32::MAX),

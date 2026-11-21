@@ -237,7 +237,7 @@ pub(crate) fn genotype_amplicon_locus(job: &LocusJob<'_>, profile: &SampleProfil
         job.reads,
         &alleles,
         job.ploidy,
-        (profile.assay, profile.pcr),
+        (profile.assay, profile.pcr, profile.short_model.adapters),
     );
     let counts = EvidenceCounts {
         enclosing: u32::try_from(frags.enclosing.len()).unwrap_or(u32::MAX),

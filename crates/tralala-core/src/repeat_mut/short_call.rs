@@ -4,6 +4,7 @@ use rustc_hash::FxHashMap;
 
 use crate::automaton::frameshift::{PCR_FREE_SLIP_FLOOR, PCR_SLIP_FLOOR};
 use crate::catalog::LocusSpec;
+use crate::genotype::adapters::AdapterParams;
 use crate::genotype::calibrate::SampleProfile;
 use crate::genotype::types::{AssayMode, CalledAllele, PcrMode, RawReadRecord};
 use crate::num::{
@@ -26,9 +27,6 @@ const MIN_MIN_BASE_QUAL: u8 = 20;
 const MIN_LN_BF: f64 = 6.0;
 const MIN_CLINICAL_DIPLOID_DEPTH: f64 = 6.0;
 
-const FWD_ADAPTERS: [&[u8]; 2] = [b"AGATCGGAAGAGC", b"CTGTCTCTTATAC"];
-const RC_ADAPTERS: [&[u8]; 3] = [b"AGATGTGTATAAGAGACAG", b"GCTCTTCCGATCT", b"GTATAAGAGACAG"];
-
 /// Evaluation context passed into [`evaluate_short_repeat_mut`].
 #[derive(Debug, Clone, Copy)]
 pub struct ShortMutEvalEnv<'a> {
@@ -44,6 +42,8 @@ pub struct ShortMutEvalEnv<'a> {
     pub pcr: PcrMode,
     /// Estimated mean repeat units per haplotype (`>= 5.0`), used for capture WT depth cross-check.
     pub est_units_per_hap: f64,
+    /// Adapters trimmed off read-through reads before tallying.
+    pub adapters: AdapterParams,
 }
 
 #[derive(Default)]
@@ -88,30 +88,12 @@ struct LocusTallySummary {
     locus_p_fwd: f64,
 }
 
-/// `[start, end)` of `seq` (`+` strand) between its adapter read-through ends.
-pub(crate) fn adapter_span(seq: &[u8], is_rev: bool) -> (usize, usize) {
-    let mut start = 0_usize;
-    let mut end = seq.len();
-    for pat in FWD_ADAPTERS {
-        if let Some(pos) = seq[start..end].windows(pat.len()).position(|w| w == pat) {
-            end = start + pos;
-        }
-    }
-    for pat in RC_ADAPTERS {
-        if let Some(pos) = seq[start..end].windows(pat.len()).position(|w| w == pat) {
-            if is_rev {
-                start += pos + pat.len();
-            } else {
-                end = start + pos;
-            }
-            break;
-        }
-    }
-    (start, end)
-}
-
-fn trim_adapters<'a>(seq: &'a [u8], quals: &'a [u8], is_rev: bool) -> (&'a [u8], &'a [u8]) {
-    let (start, end) = adapter_span(seq, is_rev);
+fn trim_adapters<'a>(
+    seq: &'a [u8],
+    quals: &'a [u8],
+    (is_rev, adapters): (bool, &AdapterParams),
+) -> (&'a [u8], &'a [u8]) {
+    let (start, end) = adapters.span(seq, is_rev);
     let cs = &seq[start..end];
     let cq = if quals.len() >= end {
         &quals[start..end]
@@ -203,7 +185,7 @@ fn accumulate_read_kmers(
 fn tally_fragments(
     idx: &ShortRepeatMutIndex,
     reads: &[RawReadRecord],
-    assay: AssayMode,
+    (assay, adapters): (AssayMode, &AdapterParams),
 ) -> LocusTallySummary {
     let n_bnd = idx.num_boundary_groups;
     let n_hyp = idx.hypotheses.len();
@@ -225,7 +207,7 @@ fn tally_fragments(
         } else {
             fwd_r += 1;
         }
-        let (clean_seq, clean_quals) = trim_adapters(&r.seq, &r.qual, r.is_reverse());
+        let (clean_seq, clean_quals) = trim_adapters(&r.seq, &r.qual, (r.is_reverse(), adapters));
         total_bp += clean_seq.len();
         let f_idx = *frag_map.entry(r.qname.as_slice()).or_insert_with(|| {
             let next_i = tallies.len();
@@ -576,7 +558,7 @@ pub fn evaluate_short_repeat_mut(env: &ShortMutEvalEnv<'_>) -> RepeatMutReport {
     let Some(idx) = env.locus.repeat_mut_index() else {
         return RepeatMutReport::default();
     };
-    let sum = tally_fragments(idx, env.reads, env.assay);
+    let sum = tally_fragments(idx, env.reads, (env.assay, &env.adapters));
     let (d_hat_u, max_wt) =
         estimate_cross_checked_hap_depth(&sum, env.ploidy, env.est_units_per_hap);
     let base_floor = if env.pcr == PcrMode::PcrFree {
@@ -625,6 +607,15 @@ pub fn evaluate_short_repeat_mut(env: &ShortMutEvalEnv<'_>) -> RepeatMutReport {
     }
 }
 
+/// Mean called repeat units per allele (`30` with none): the per-haplotype size estimate.
+pub(crate) fn mean_units(alleles: &[CalledAllele]) -> f64 {
+    if alleles.is_empty() {
+        30.0
+    } else {
+        alleles.iter().map(|a| u32_to_f64(a.repcn)).sum::<f64>() / usize_to_f64(alleles.len())
+    }
+}
+
 /// Evaluates `ShortRepeatMutIndex` (`catalog` + bounded `novel` tier) on retained short reads.
 #[must_use]
 pub(crate) fn evaluate_short_locus_mut(
@@ -632,13 +623,9 @@ pub(crate) fn evaluate_short_locus_mut(
     reads: &[RawReadRecord],
     alleles: &[CalledAllele],
     ploidy: usize,
-    mode: (AssayMode, PcrMode),
+    mode: (AssayMode, PcrMode, AdapterParams),
 ) -> RepeatMutReport {
-    let mean_u = if alleles.is_empty() {
-        30.0
-    } else {
-        alleles.iter().map(|a| u32_to_f64(a.repcn)).sum::<f64>() / usize_to_f64(alleles.len())
-    };
+    let mean_u = mean_units(alleles);
     evaluate_short_repeat_mut(&ShortMutEvalEnv {
         locus,
         reads,
@@ -646,5 +633,6 @@ pub(crate) fn evaluate_short_locus_mut(
         assay: mode.0,
         pcr: mode.1,
         est_units_per_hap: mean_u.max(8.0),
+        adapters: mode.2,
     })
 }
