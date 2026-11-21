@@ -157,7 +157,7 @@ fn load_irr_sinks(
 }
 
 /// The sink sweep settings of `m` for `assay`: `(sinks, rescue windows per locus, fetch window,
-/// merge gap, gate, min_anchor_bp)`, the last the routed junction reads' anchor length (ws-29).
+/// merge gap, gate, min_anchor_bp)`, the last the floor under `junction_key_bp` for routed reads (ws-29).
 fn sink_fetch<'a>(
     sinks: &'a [SinkTract],
     m: &ShortModelParams,
