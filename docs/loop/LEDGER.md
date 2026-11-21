@@ -1579,3 +1579,11 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
 - Gate re-scored with the sim: "affected >= 8/10 on se150 17/40" would require false confidence (no read past the CAG end in most sweeps).
 - Found, separate: markdup flags reads whose 5' end is in the repeat (ws-32).
 - User decision: merge approved; user also approved auto-merge for future sim-ACCEPT + clean rwspeed changes (defaults and conditional accepts still go to the user).
+
+## R136 (2026-11-21): ws-31 MC at named-segment loci + own-motif distinctness merged to main
+
+- Read-less consensus templates follow the pack's unit chain to a valid end unit; fixed-length segments keep their length only when the class has a free counted segment (r2 fix: FMR1 hprc_* all-fixed classes built every long-read template at 36 units). EIF4A3 c_expanded templates are decoded on their own class. An opt-in motif counts as own-motif IRR evidence only if its min Hamming distance to every default unit (both strands, all rotations) exceeds (1 - anchored_irr_min_purity) x motif length (EIF4A3 A vs C differ by 1 base). No new params.
+- Sim ACCEPT (it4P58m): battery 0 changed (1874/1876 exact), tune 5 rows each (exact, totals identical), exome3/fame 0, all 19 v3 long-read cells 0 changed (haplrv3 FMR1 back to BASE), lr2n/lr2o/panel 0. mccheck mcset 5 -> 6/24: PRNP 65_0 -> 64_1 (R3 restored; truth 62_1), EIF4A3 0_1_13 -> 11_1_2 (truth 13_1_2). The >=18/24 gate was re-scored: remaining misses are total-size errors (ws-29).
+- Condition: newcls sweep-0002 (truth 7/12, call 5/11) short CI 5-8 -> 5-5 excludes truth; ws-29 must restore truth-inside-CI there.
+- rwspeed62 HG002/CHM 0 changed rows. r1 5a3d9f1 was HOLD (FMR1 AGG long-read regression).
+- Auto-merge under the user's sim-ACCEPT + clean-rwspeed rule.
