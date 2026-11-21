@@ -13,30 +13,36 @@ use std::collections::BTreeMap;
 use crate::catalog::LocusSpec;
 use crate::genotype::types::RawReadRecord;
 
+/// Bases and qualities of a counted read.
+type Read = (Vec<u8>, Vec<u8>);
+
 /// Per `markdup` key (unclipped 5' end, strand) of a read whose 5' end lies in the tract, the
-/// sequences of the templates counted there: the unflagged ones and those taken back.
+/// reads of the templates counted there: the unflagged ones and those taken back.
 #[derive(Debug, Default)]
 pub(super) struct DupJudge {
-    kept: BTreeMap<(i64, bool), Vec<Vec<u8>>>,
-    max_mismatch: u32,
+    kept: BTreeMap<(i64, bool), Vec<Read>>,
+    /// `(markdup_copy_max_mismatch, markdup_copy_min_base_q)`.
+    copy: (u32, u8),
 }
 
 impl DupJudge {
-    /// Seeds the judge with the unflagged templates the stride keeps; `max_mismatch`: the most
-    /// bases a PCR copy differs in, read from the 5' end (`markdup_copy_max_mismatch`).
+    /// Seeds the judge with the unflagged templates the stride keeps; `copy`: the most bases at
+    /// or above the base quality that a PCR copy differs in, read from the 5' end.
     pub(super) fn new(
         (groups, stride): (&[Vec<&RawReadRecord>], &dyn Fn(usize) -> bool),
         locus: &LocusSpec,
-        max_mismatch: u32,
+        copy: (u32, u8),
     ) -> Self {
         let mut kept: BTreeMap<_, Vec<_>> = BTreeMap::new();
         let unflagged = (groups.iter().enumerate())
             .filter(|&(i, g)| stride(i) && !g.iter().any(|r| r.is_duplicate()))
             .map(|(_, g)| g);
         for r in unflagged.flatten().filter(|r| ends_in_repeat(r, locus)) {
-            kept.entry(markdup_key(r)).or_default().push(r.seq.clone());
+            kept.entry(markdup_key(r))
+                .or_default()
+                .push((r.seq.clone(), r.qual.clone()));
         }
-        Self { kept, max_mismatch }
+        Self { kept, copy }
     }
 
     /// Whether a dup-flagged template is a false positive of the repeat: its read whose 5' end
@@ -46,13 +52,14 @@ impl DupJudge {
         let Some(r) = grp.iter().find(|r| ends_in_repeat(r, locus)) else {
             return false;
         };
-        let max = self.max_mismatch;
+        let (max, min_q) = self.copy;
         let seen = self.kept.entry(markdup_key(r)).or_default();
-        let copy = |s: &Vec<u8>| mismatches_from_5p(s, &r.seq, r.is_reverse()) <= max;
+        let read = (r.seq.clone(), r.qual.clone());
+        let copy = |s: &Read| mismatches_from_5p((s, &read), r.is_reverse(), min_q) <= max;
         if !grp.iter().any(|r| r.is_duplicate()) || seen.iter().any(copy) {
             return false;
         }
-        seen.push(r.seq.clone());
+        seen.push(read);
         true
     }
 }
@@ -67,19 +74,21 @@ fn markdup_key(r: &RawReadRecord) -> (i64, bool) {
     (five, r.is_reverse())
 }
 
-/// Mismatched bases of two reads over their overlap read from the 5' end (stored `+`-strand,
-/// so a reverse read's 5' end is its last base).
-fn mismatches_from_5p(a: &[u8], b: &[u8], reverse: bool) -> u32 {
-    let n = if reverse {
-        a.iter()
-            .rev()
-            .zip(b.iter().rev())
-            .filter(|(x, y)| x != y)
-            .count()
-    } else {
-        a.iter().zip(b).filter(|(x, y)| x != y).count()
+/// Mismatched bases, both called at `min_q` or better, of two reads over their overlap read from
+/// the 5' end (stored `+`-strand, so a reverse read's 5' end is its last base). A read without
+/// qualities counts every base.
+fn mismatches_from_5p((one, two): (&Read, &Read), reverse: bool, min_q: u8) -> u32 {
+    let called = |read: &Read, at: usize| read.1.get(at).copied().unwrap_or(u8::MAX) >= min_q;
+    let overlap = one.0.len().min(two.0.len());
+    let differs = |k: usize| {
+        let (at1, at2) = if reverse {
+            (one.0.len() - 1 - k, two.0.len() - 1 - k)
+        } else {
+            (k, k)
+        };
+        one.0[at1] != two.0[at2] && called(one, at1) && called(two, at2)
     };
-    u32::try_from(n).unwrap_or(u32::MAX)
+    u32::try_from((0..overlap).filter(|&k| differs(k)).count()).unwrap_or(u32::MAX)
 }
 
 /// A mapped read whose 5' alignment end (what `markdup` keys on, clipped or not) lies in the
@@ -125,7 +134,8 @@ mod tests {
     }
 
     /// Two molecules parked on one repeat 5' end count once each; flagged PCR copies of one,
-    /// exact or with a 3' base error and a moved mapped end, do not count (ws-32 review).
+    /// exact or with a 3' base error, five low-quality 3' errors and a moved mapped end, do not
+    /// count (ws-32 review).
     #[test]
     fn parked_molecules_count_and_their_pcr_copies_do_not() {
         let bed = "chr1\t200\t260\tID=T;MOTIFS=CAG;STRUC=(CAG)n\n";
@@ -148,6 +158,10 @@ mod tests {
         let copy = parked("c", &lf, 30, 0x400);
         let mut err = parked("d", &lf, 30, 0x400);
         err.seq[0] = if err.seq[0] == b'A' { b'C' } else { b'A' };
+        for i in 1..6 {
+            err.seq[i] = if err.seq[i] == b'A' { b'C' } else { b'A' };
+            err.qual[i] = 2;
+        }
         (err.end0, err.trail_soft_clip) = (251, 69);
         let reads = [kept, other, copy, err];
         let cfg = GenotypeConfig::default();
@@ -161,7 +175,7 @@ mod tests {
             .collect();
         assert_eq!(units.len(), 2, "{units:?}");
         let seed = vec![vec![&reads[0]]];
-        let mut judge = DupJudge::new((&seed, &|_| true), &locus, 3);
+        let mut judge = DupJudge::new((&seed, &|_| true), &locus, (3, 20));
         let back: Vec<bool> = (1..4)
             .map(|i| judge.takes_back(&[&reads[i]], &locus))
             .collect();

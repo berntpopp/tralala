@@ -358,6 +358,12 @@ pub struct ShortModelParams {
     /// about 3/4 of its flank bases, at least `min_anchor_bp` of them, hence the bound
     /// `< min_anchor_bp`. Checked on sim HTT se150 17/40 (htt30) and 210 real exomes.
     pub markdup_copy_max_mismatch: u32,
+    /// Base quality from which a mismatch counts against [`Self::markdup_copy_max_mismatch`]
+    /// (`20`, Phred 1% error): a PCR copy's own errors sit at low-quality bases, mostly its 3'
+    /// tail, while another molecule's flank differs at well-called bases. Without it exome
+    /// copies with error-rich 3' tails came back (210 exomes vs main 392552f: 107 changed rows
+    /// without it, 35 with it).
+    pub markdup_copy_min_base_q: u8,
     /// Far-flank log-likelihood ratio a flank piece shorter than `min_anchor_bp` at a read end
     /// needs to anchor an enclosing read (`6.9`, 1000:1 flank over repeat continuation). The
     /// flank sequence decides as much as quality: a piece the repeat explains too (`GGGGC` after
@@ -437,6 +443,13 @@ mod defaults;
 mod rules;
 
 impl ShortModelParams {
+    /// `(markdup_copy_max_mismatch, markdup_copy_min_base_q)`: what still makes a dup-flagged
+    /// read at a repeat a PCR copy of a counted one (ws-32).
+    #[must_use]
+    pub const fn markdup_copy(&self) -> (u32, u8) {
+        (self.markdup_copy_max_mismatch, self.markdup_copy_min_base_q)
+    }
+
     /// These params for a read technology: long reads keep [`Self::long_low_qual_mean_q`].
     #[must_use]
     pub const fn for_read_tech(self, long_read: bool) -> Self {
