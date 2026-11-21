@@ -2,41 +2,84 @@
 //! ends, which an aligner parks on one spot of a tract it cannot place reads in: distinct
 //! molecules whose 5' end lies in the repeat share a key and all but one are
 //! flagged (HTT se150 17/40: the one read showing 40 CAG into the interruption was flagged).
-//! Such a template is judged by the caller's own molecule key instead (its mapped outer span and
-//! strand: PCR copies align alike, while molecules parked on one repeat end are clipped
-//! differently); a flag anywhere else stands. Unclipped ends would not do: a single-end read's
-//! unclipped span is fixed by its 5' end.
+//! Such a template is judged by its sequence instead: read from the shared 5' end, a PCR copy
+//! differs from a counted read only by base errors, while another molecule's flank comes in at
+//! another offset. A flag anywhere else stands. Mapped or unclipped spans cannot tell them apart:
+//! a copy's mapped 3' end moves with errors and clips, and a single-end read's unclipped span is
+//! fixed by its 5' end.
 
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 
-use super::fragment::molecule_key;
 use crate::catalog::LocusSpec;
 use crate::genotype::types::RawReadRecord;
 
-/// Molecule keys of the unflagged templates and of the flagged ones already taken back.
+/// Per `markdup` key (unclipped 5' end, strand) of a read whose 5' end lies in the tract, the
+/// sequences of the templates counted there: the unflagged ones and those taken back.
 #[derive(Debug, Default)]
 pub(super) struct DupJudge {
-    seen: BTreeSet<Vec<u8>>,
+    kept: BTreeMap<(i64, bool), Vec<Vec<u8>>>,
+    max_mismatch: u32,
 }
 
 impl DupJudge {
-    /// Seeds the judge with every unflagged template's molecule key.
-    pub(super) fn new<'r>(groups: impl IntoIterator<Item = &'r [&'r RawReadRecord]>) -> Self {
-        let seen = groups
-            .into_iter()
-            .filter(|g| !g.iter().any(|r| r.is_duplicate()))
-            .map(molecule_key)
-            .collect();
-        Self { seen }
+    /// Seeds the judge with the unflagged templates the stride keeps; `max_mismatch`: the most
+    /// bases a PCR copy differs in, read from the 5' end (`markdup_copy_max_mismatch`).
+    pub(super) fn new(
+        (groups, stride): (&[Vec<&RawReadRecord>], &dyn Fn(usize) -> bool),
+        locus: &LocusSpec,
+        max_mismatch: u32,
+    ) -> Self {
+        let mut kept: BTreeMap<_, Vec<_>> = BTreeMap::new();
+        let unflagged = (groups.iter().enumerate())
+            .filter(|&(i, g)| stride(i) && !g.iter().any(|r| r.is_duplicate()))
+            .map(|(_, g)| g);
+        for r in unflagged.flatten().filter(|r| ends_in_repeat(r, locus)) {
+            kept.entry(markdup_key(r)).or_default().push(r.seq.clone());
+        }
+        Self { kept, max_mismatch }
     }
 
-    /// Whether a dup-flagged template is a false positive of the repeat: a read's 5' end lies in
-    /// the tract and no other template has its molecule key.
+    /// Whether a dup-flagged template is a false positive of the repeat: its read whose 5' end
+    /// lies in the tract differs, from that end, from every template counted on its key by more
+    /// than a PCR copy's errors (another molecule's flank reaches the read at another offset).
     pub(super) fn takes_back(&mut self, grp: &[&RawReadRecord], locus: &LocusSpec) -> bool {
-        grp.iter().any(|r| r.is_duplicate())
-            && grp.iter().any(|r| ends_in_repeat(r, locus))
-            && self.seen.insert(molecule_key(grp))
+        let Some(r) = grp.iter().find(|r| ends_in_repeat(r, locus)) else {
+            return false;
+        };
+        let max = self.max_mismatch;
+        let seen = self.kept.entry(markdup_key(r)).or_default();
+        let copy = |s: &Vec<u8>| mismatches_from_5p(s, &r.seq, r.is_reverse()) <= max;
+        if !grp.iter().any(|r| r.is_duplicate()) || seen.iter().any(copy) {
+            return false;
+        }
+        seen.push(r.seq.clone());
+        true
     }
+}
+
+/// `markdup`'s key of a read: its unclipped 5' end and strand.
+fn markdup_key(r: &RawReadRecord) -> (i64, bool) {
+    let five = if r.is_reverse() {
+        r.end0 + i64::from(r.trail_soft_clip)
+    } else {
+        r.pos0 - i64::from(r.lead_soft_clip)
+    };
+    (five, r.is_reverse())
+}
+
+/// Mismatched bases of two reads over their overlap read from the 5' end (stored `+`-strand,
+/// so a reverse read's 5' end is its last base).
+fn mismatches_from_5p(a: &[u8], b: &[u8], reverse: bool) -> u32 {
+    let n = if reverse {
+        a.iter()
+            .rev()
+            .zip(b.iter().rev())
+            .filter(|(x, y)| x != y)
+            .count()
+    } else {
+        a.iter().zip(b).filter(|(x, y)| x != y).count()
+    };
+    u32::try_from(n).unwrap_or(u32::MAX)
 }
 
 /// A mapped read whose 5' alignment end (what `markdup` keys on, clipped or not) lies in the
@@ -51,42 +94,77 @@ fn ends_in_repeat(r: &RawReadRecord, locus: &LocusSpec) -> bool {
 #[cfg(test)]
 mod tests {
     use super::DupJudge;
+    use crate::automaton::DecompScratch;
     use crate::catalog::parse_trgt_catalog;
-    use crate::genotype::types::RawReadRecord;
+    use crate::genotype::calibrate::SampleProfile;
+    use crate::genotype::fragment::reconcile_and_classify_short;
+    use crate::genotype::types::{GenotypeConfig, LocusRefContext, RawReadRecord};
+    use crate::rng::RngStream;
 
-    fn read(name: &str, (pos0, end0, lead): (i64, i64, u32), flag: u16) -> RawReadRecord {
+    /// A reverse 150 bp read of an expanded `CAG` allele: `flank` bp of the left flank, then
+    /// repeat; aligned from `200 - flank` with its 5' end clipped at 250, so every such read
+    /// has `markdup`'s unclipped 5' end 320 whatever its flank.
+    fn parked(name: &str, lf: &[u8], flank: usize, flag: u16) -> RawReadRecord {
+        let seq = [&lf[200 - flank..], &b"CAG".repeat(50)[..150 - flank]].concat();
+        let m = 50 + flank;
         RawReadRecord {
             qname: name.as_bytes().to_vec(),
-            pos0,
-            end0,
-            lead_soft_clip: lead,
-            flag,
+            seq,
+            qual: vec![37; 150],
+            pos0: i64::try_from(200 - flank).unwrap_or(0),
+            end0: 250,
+            mapq: 60,
+            flag: 0x10 | flag,
+            cigar_ops: vec![
+                u32::try_from(m << 4).unwrap_or(0),
+                u32::try_from(((150 - m) << 4) | 4).unwrap_or(0),
+            ],
+            trail_soft_clip: u32::try_from(150 - m).unwrap_or(0),
             ..RawReadRecord::default()
         }
     }
 
-    /// Two molecules parked on one repeat end (same 5' end, different clips): the flagged one
-    /// comes back once. A PCR copy (same alignment) and a flagged forward read starting in the
-    /// flank (its 3' end in the tract) stay duplicates.
+    /// Two molecules parked on one repeat 5' end count once each; flagged PCR copies of one,
+    /// exact or with a 3' base error and a moved mapped end, do not count (ws-32 review).
     #[test]
-    fn only_flagged_reads_ending_in_the_repeat_with_a_new_molecule_come_back() {
-        let Ok(mut loci) = parse_trgt_catalog("chr1\t1000\t1090\tID=T;MOTIFS=CAG;STRUC=(CAG)n\n")
-        else {
+    fn parked_molecules_count_and_their_pcr_copies_do_not() {
+        let bed = "chr1\t200\t260\tID=T;MOTIFS=CAG;STRUC=(CAG)n\n";
+        let Some(locus) = parse_trgt_catalog(bed).ok().and_then(|mut v| v.pop()) else {
             return;
         };
-        let locus = loci.remove(0);
-        let rev = 0x400 | 0x10;
-        let kept = read("a", (1000, 1077, 73), 0x10);
-        let false_pos = read("b", (1010, 1077, 83), rev);
-        let copy = read("c", (1000, 1077, 73), rev);
-        let flank = read("d", (800, 1050, 0), 0x400);
-        let again = read("e", (1010, 1077, 83), rev);
-        let groups = [[&kept], [&false_pos], [&copy], [&flank], [&again]];
-        let mut judge = DupJudge::new(groups.iter().map(|g| &g[..]));
-        let back: Vec<bool> = groups
+        let mut rng = RngStream::new(32, "WS32_PARKED");
+        let mut rnd = |n: usize| -> Vec<u8> {
+            (0..n)
+                .map(|_| b"ACGT"[usize::try_from(rng.below(4)).unwrap_or(0)])
+                .collect()
+        };
+        let (lf, rf) = (rnd(200), rnd(200));
+        let window = [&lf[..], &b"CAG".repeat(20), &rf].concat();
+        let Ok(ref_ctx) = LocusRefContext::from_window(&locus, 0, &window) else {
+            return;
+        };
+        let kept = parked("a", &lf, 30, 0);
+        let other = parked("b", &lf, 40, 0x400);
+        let copy = parked("c", &lf, 30, 0x400);
+        let mut err = parked("d", &lf, 30, 0x400);
+        err.seq[0] = if err.seq[0] == b'A' { b'C' } else { b'A' };
+        (err.end0, err.trail_soft_clip) = (251, 69);
+        let reads = [kept, other, copy, err];
+        let cfg = GenotypeConfig::default();
+        let prof = SampleProfile::calibrate(&[], &locus, &ref_ctx, 2, &cfg);
+        let mut scratch = DecompScratch::default();
+        let frags = reconcile_and_classify_short(&reads, &locus, &ref_ctx, &prof, &mut scratch);
+        let units: Vec<u32> = frags
+            .flanking_partials
             .iter()
-            .map(|g| judge.takes_back(&g[..], &locus))
+            .map(|f| f.min_units)
             .collect();
-        assert_eq!(back, [false, true, false, false, false]);
+        assert_eq!(units.len(), 2, "{units:?}");
+        let seed = vec![vec![&reads[0]]];
+        let mut judge = DupJudge::new((&seed, &|_| true), &locus, 3);
+        let back: Vec<bool> = (1..4)
+            .map(|i| judge.takes_back(&[&reads[i]], &locus))
+            .collect();
+        assert_eq!(back, [true, false, false]);
     }
 }

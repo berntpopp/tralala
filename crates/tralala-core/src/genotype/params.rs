@@ -350,6 +350,14 @@ pub struct ShortModelParams {
     /// Flank-side bases of a cut compared across reads (`8`): an insertion's outer bases next to
     /// the flank are the same in every read, junk's are not.
     pub edge_insert_key_bp: usize,
+    /// Most bases, read from the 5' end, in which a dup-flagged read whose 5' end lies in the
+    /// tract may differ from a counted read on its `markdup` key and still be its PCR copy; one
+    /// differing more is another molecule parked there and counts (ws-32). `3`: a copy differs
+    /// only by base errors, about 0.75 per 150 bp read at an Illumina 0.5% error rate, so 3
+    /// keeps > 99% of copies (Poisson); another molecule's flank comes in shifted and differs in
+    /// about 3/4 of its flank bases, at least `min_anchor_bp` of them, hence the bound
+    /// `< min_anchor_bp`. Checked on sim HTT se150 17/40 (htt30) and 210 real exomes.
+    pub markdup_copy_max_mismatch: u32,
     /// Far-flank log-likelihood ratio a flank piece shorter than `min_anchor_bp` at a read end
     /// needs to anchor an enclosing read (`6.9`, 1000:1 flank over repeat continuation). The
     /// flank sequence decides as much as quality: a piece the repeat explains too (`GGGGC` after

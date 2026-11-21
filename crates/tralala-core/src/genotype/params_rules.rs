@@ -92,7 +92,7 @@ impl ShortModelParams {
     }
 
     /// WS-2K chance-edge knobs the cut cannot use.
-    pub(super) fn edge_chance_rules(&self) -> [(&'static str, bool); 8] {
+    pub(super) fn edge_chance_rules(&self) -> [(&'static str, bool); 9] {
         [
             ("edge_chance_min_llr >= 0", self.edge_chance_min_llr >= 0.0),
             (
@@ -113,6 +113,11 @@ impl ShortModelParams {
             (
                 "edge_chance_phase_switch_llr >= 0",
                 self.edge_chance_phase_switch_llr >= 0.0,
+            ),
+            (
+                "markdup_copy_max_mismatch < min_anchor_bp",
+                usize::try_from(self.markdup_copy_max_mismatch)
+                    .is_ok_and(|m| m < self.min_anchor_bp),
             ),
         ]
     }
