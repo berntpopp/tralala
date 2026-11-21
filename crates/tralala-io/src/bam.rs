@@ -337,6 +337,8 @@ pub struct BamRecord {
     pub rq: Option<f32>,
     /// `true` when split-alignment tag `SA:Z` is present.
     pub has_sa: bool,
+    /// Edit distance to the reference (`NM:i`, or counted from `CRAM` read features), if known.
+    pub nm: Option<u32>,
     /// Optional `dx:i` duplex code (`1` = duplex, `0` = simplex, `-1` = simplex parent of duplex).
     pub dx: Option<i32>,
     /// Mean `CpG` 5mC modification probability in `[0.0, 1.0]` parsed from `MM`/`ML`.

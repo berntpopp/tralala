@@ -6,6 +6,7 @@ pub mod fastq_bait;
 mod off_target;
 pub mod profile;
 mod purity;
+mod ref_placed;
 pub mod ref_sinks;
 pub mod sink;
 mod sink_profile;

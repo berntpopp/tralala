@@ -18,6 +18,7 @@ pub(super) fn decode_aux_block(aux: &[u8], rec: &mut BamRecord) -> Result<(), Io
     rec.rq = None;
     rec.dx = None;
     rec.has_sa = false;
+    rec.nm = None;
     rec.mean_cpg_methylation = None;
     rec.mm_raw.clear();
     rec.ml_raw.clear();
@@ -83,6 +84,8 @@ fn record_int_tag(tag: [u8; 2], int_val: i64, rec: &mut BamRecord, mod_tags: &mu
         rec.hp = u8::try_from(int_val).ok();
     } else if tag == *b"dx" {
         rec.dx = i32::try_from(int_val).ok();
+    } else if tag == *b"NM" {
+        rec.nm = u32::try_from(int_val).ok();
     } else if tag == *b"MN" {
         mod_tags.mn_len = Some(int_val);
     }
@@ -567,6 +570,15 @@ fn scan_pg_platform_hint(sam_text: &str) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn nm_tag_sets_the_edit_distance_and_resets_per_record() {
+        let mut rec = BamRecord::default();
+        decode_aux_block(b"NMC\x03", &mut rec).unwrap();
+        assert_eq!(rec.nm, Some(3));
+        decode_aux_block(b"", &mut rec).unwrap();
+        assert_eq!(rec.nm, None);
+    }
 
     #[test]
     fn mm_without_ml_is_accepted_for_zero_listed_sites_only() {
