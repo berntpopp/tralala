@@ -4,6 +4,7 @@ pub mod amplicon;
 mod background;
 mod branch_calib;
 pub mod calibrate;
+mod catalog_mc;
 pub mod class_motif;
 pub mod compound_split;
 pub mod depth_temper;
@@ -490,7 +491,8 @@ pub fn genotype_batch_with_irr_deconv<S: LocusSource>(
         .collect();
     crate::phase::mark("final calls");
     clock.report(inputs);
-    pool_shared::flag_shared(inputs, cfg, (&kept, &facts, eta), calls)
+    let calls = pool_shared::flag_shared(inputs, cfg, (&kept, &facts, eta), calls);
+    catalog_mc::report(calls, cfg.short_model.catalog_mc)
 }
 
 #[cfg(test)]
