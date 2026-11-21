@@ -364,13 +364,11 @@ fn call_spanning_cluster(
 
     let som_sd = estimate_somatic_sd(&units_sorted, tp);
     let (target_u, ci) = if som_sd >= 2.8 && cluster.len() >= 4 {
-        let lower_med = units_sorted[(units_sorted.len() - 1) >> 1];
+        let n = units_sorted.len();
+        let med = units_sorted[(n - 1) >> 1].midpoint(units_sorted[n >> 1]);
         let half_ci =
             f64_to_u32_clamped((2.0 * som_sd / usize_to_f64(cluster.len()).sqrt()).ceil()).max(1);
-        (
-            lower_med,
-            (lower_med.saturating_sub(half_ci), lower_med + half_ci),
-        )
+        (med, (med.saturating_sub(half_ci), med + half_ci))
     } else {
         debiased_germline_units_and_ci(&units_sorted, som_sd, tp)
     };

@@ -364,26 +364,24 @@ fn run_single_em_start(
     obs: &[SpanningLongObs],
     mut resp: Vec<f64>,
     mode: (TechMode, AssayMode),
-    (use_meth, fit_sd): (bool, bool),
+    (use_meth, spread): (bool, somatic::Spread),
 ) -> (f64, Vec<f64>, ClusterParams, ClusterParams) {
     let (tech, assay) = mode;
     let n = obs.len();
     let num_snvs = obs.first().map_or(0, |o| o.snv_calls.len());
     let mut r_comp = vec![0.0_f64; n];
-    // `fit_sd`: each cluster at its own robust spread (somatic refit), else the tech prior.
-    let fit = |w: &[f64]| {
-        let cl = fit_cluster(obs, w, num_snvs, use_meth, assay);
-        if fit_sd {
-            somatic::with_own_spread(obs, w, cl, tech)
-        } else {
-            cl
-        }
+    // `spread`: the tech prior, or the somatic refit's own or pooled robust spreads.
+    let fit = |r0: &[f64], r1: &[f64]| {
+        let cls = (
+            fit_cluster(obs, r0, num_snvs, use_meth, assay),
+            fit_cluster(obs, r1, num_snvs, use_meth, assay),
+        );
+        somatic::with_spread(obs, (r0, r1), cls, (tech, spread))
     };
-    let mut c0 = fit(&resp);
     for (rc, &r) in r_comp.iter_mut().zip(&resp) {
         *rc = 1.0 - r;
     }
-    let mut c1 = fit(&r_comp);
+    let (mut c0, mut c1) = fit(&resp, &r_comp);
     let mut total_ll = f64::NEG_INFINITY;
     let weight_prior = mixture_weight_prior(assay);
 
@@ -400,8 +398,7 @@ fn run_single_em_start(
             r_comp[i] = 1.0 - resp[i];
         }
         total_ll += weight_prior * (4.0 * c0.weight * (1.0 - c0.weight)).max(1e-4).ln();
-        c0 = fit(&resp);
-        c1 = fit(&r_comp);
+        (c0, c1) = fit(&resp, &r_comp);
     }
     (total_ll, resp, c0, c1)
 }
@@ -609,7 +606,7 @@ pub(crate) fn phase_diploid_spanning(
 
     let best_k2 = build_deterministic_em_starts(obs)
         .into_iter()
-        .map(|init| run_single_em_start(obs, init, (tech, assay), (use_meth, false)))
+        .map(|init| run_single_em_start(obs, init, mode, (use_meth, somatic::Spread::Tech)))
         .reduce(|best, cand| if cand.0 > best.0 { cand } else { best });
     let Some((ll_k2, resp, c0, c1)) = best_k2 else {
         return PhaseAssignment {

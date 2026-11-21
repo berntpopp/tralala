@@ -204,3 +204,21 @@ fn enough_expanded_spanners_size_the_expansion() -> Result<(), String> {
     assert!(one.alt_seq.is_none() && one.repcn == 1_399, "{one:?}");
     Ok(())
 }
+
+/// somhet v3 ONT b3 (200/600, sd 100): an even somatic cluster is sized at the midpoint of its
+/// two middle reads, not the lower one (22 reads 177|199 called 177, read median 199).
+#[test]
+fn even_somatic_cluster_is_sized_at_its_median() -> Result<(), String> {
+    let (locus, ctx) = fixture()?;
+    let prof = profile(&locus, &ctx);
+    let obs = spanning(&[100, 120, 140, 160, 200, 240, 260, 280]);
+    let refs: Vec<&SpanningLongObs> = obs.iter().collect();
+    let a = super::super::call_spanning_cluster(
+        &refs,
+        &locus,
+        &prof,
+        &mut crate::automaton::DecompScratch::new(),
+    );
+    assert_eq!(a.repcn, 180, "{a:?}");
+    Ok(())
+}

@@ -281,6 +281,15 @@ const SOMHET_B3: [&[u32]; 2] = [
         610, 650, 671, 678, 680, 698, 716, 720, 722, 737, 755, 761,
     ],
 ];
+/// somhet v3 HiFi a3 (200/600, both somatic sd 100): three long reads at 429-449 sit in the gap.
+const SOMHET_A3: [&[u32]; 2] = [
+    &[
+        20, 80, 87, 105, 134, 137, 165, 208, 212, 249, 266, 268, 323, 324, 353,
+    ],
+    &[
+        429, 430, 449, 558, 605, 606, 607, 612, 637, 638, 657, 678, 680, 695, 785,
+    ],
+];
 const SOMHET_ONT_B1: [&[u32]; 2] = [
     &[
         69, 188, 195, 200, 204, 211, 231, 238, 257, 268, 283, 289, 295, 327, 344, 355, 361, 370,
@@ -297,7 +306,11 @@ fn two_somatic_alleles_split_at_their_own_medians() {
         .map(|mut v| v.remove(0));
     let Ok(locus) = locus else { return };
     let p = ShortModelParams::default();
-    for (haps, tech) in [(SOMHET_B3, TechMode::HiFi), (SOMHET_ONT_B1, TechMode::Ont)] {
+    for (haps, tech) in [
+        (SOMHET_B3, TechMode::HiFi),
+        (SOMHET_A3, TechMode::HiFi),
+        (SOMHET_ONT_B1, TechMode::Ont),
+    ] {
         let all: Vec<u32> = haps.concat();
         let mut obs = Vec::new();
         for (i, &u) in all.iter().enumerate() {
