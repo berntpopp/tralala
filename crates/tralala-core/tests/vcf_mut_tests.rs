@@ -461,8 +461,9 @@ fn wide_allele_ci_sets_wide_ci_filter() -> TestResult {
 }
 
 #[test]
-fn lower_bound_allele_opens_repci_and_sets_lower_bound_filter() -> TestResult {
-    // WS-3T: C9orf72 13/50 under GC dropout was 13/33 PASS with REPCI 31-34.
+fn lower_bound_allele_keeps_its_hpd_repci_and_sets_lower_bound_filter() -> TestResult {
+    // WS-3T: C9orf72 13/50 under GC dropout was 13/33 PASS with REPCI 31-34. ws-39 (user
+    // decision 2026-11-21): REPCI stays the HPD that set the band; FILTER=LowerBound marks it.
     let mut call = make_base_tr_call("C9", 27_573_528);
     call.alleles = vec![make_called_allele(13, 78), make_called_allele(33, 198)];
     call.alleles[1].ci_lo = 31;
@@ -478,28 +479,32 @@ fn lower_bound_allele_opens_repci_and_sets_lower_bound_filter() -> TestResult {
     let row = non_header_lines(&vcf)[0].to_owned();
     assert_eq!(row.split('\t').nth(6), Some("LowGQ;LowerBound"));
     assert!(
-        row.ends_with(":13/33:13-13/31-.:5:1.000,1.000:.:.:.:.:.:."),
+        row.ends_with(":13/33:13-13/31-34:5:1.000,1.000:.:.:.:.:.:."),
         "{row}"
     );
     let json_v: serde_json::Value = serde_json::from_slice(&json)?;
     assert_eq!(json_v["loci"][0]["lower_bound_bp"], 197);
-    assert!(json_v["loci"][0]["alleles"][1]["ci_hi"].is_null());
+    assert_eq!(json_v["loci"][0]["alleles"][1]["ci_hi"], 34);
     assert_eq!(json_v["loci"][0]["alleles"][0]["ci_hi"], 13);
     Ok(())
 }
 
 #[test]
-fn lower_bound_repci_prints_its_ci_lo_open() -> TestResult {
-    // The caller lowers an open allele's ci_lo to what the reads show; VCF prints it as is.
+fn open_hpd_upper_end_prints_a_dot() -> TestResult {
+    // An unsized allele's deciding interval has no upper end (`ci_hi = u32::MAX`): `lo-.`.
     let mut call = make_base_tr_call("DM2", 1_000);
     call.alleles = vec![make_called_allele(18, 72), make_called_allele(54, 216)];
-    call.alleles[1].ci_lo = 37;
+    (call.alleles[1].ci_lo, call.alleles[1].ci_hi) = (37, u32::MAX);
     call.lower_bound_bp = Some(150);
-    let mut buf = Vec::new();
-    write_vcf(&mut buf, "S1", &[("chr1".to_owned(), 250_000_000)], &[call])?;
+    let (mut buf, mut json) = (Vec::new(), Vec::new());
+    let contigs = [("chr1".to_owned(), 250_000_000)];
+    write_vcf(&mut buf, "S1", &contigs, std::slice::from_ref(&call))?;
+    write_json_report_with_contigs(&mut json, "S1", &contigs, &[call])?;
     let vcf = String::from_utf8(buf)?;
-    assert!(vcf.contains("an upper end '.' is open (FILTER=LowerBound)"));
+    assert!(vcf.contains("an upper end '.' is open (FILTER=LowerBound marks"));
     assert!(non_header_lines(&vcf)[0].contains(":18/54:18-18/37-.:"));
+    let json_v: serde_json::Value = serde_json::from_slice(&json)?;
+    assert!(json_v["loci"][0]["alleles"][1]["ci_hi"].is_null());
     Ok(())
 }
 

@@ -121,7 +121,8 @@ impl Locus {
     }
 
     /// Whether allele `i` is a lower bound: a capture or both-alleles lower bound, an open CI,
-    /// or an allele at the longest size under `LOWER_BOUND_SIZE`.
+    /// past `lower_bound_bp` (`FILTER=LowerBound`; its CI stays the deciding `HPD`, ws-39), or an
+    /// allele at the longest size under `LOWER_BOUND_SIZE`.
     pub(crate) fn lower_bound(&self, i: usize) -> bool {
         let Some(a) = self.alleles.get(i) else {
             return false;
@@ -130,6 +131,7 @@ impl Locus {
         self.capture_lower_bound
             || self.both_alleles_ge.is_some()
             || a.ci_hi.is_none()
+            || self.lower_bound_bp.is_some_and(|bp| a.allele_bp > bp)
             || (self.str_flags.iter().any(|f| f == "LOWER_BOUND_SIZE") && longest == Some(a.repcn))
     }
 
