@@ -92,7 +92,7 @@ impl ShortModelParams {
     }
 
     /// WS-2K chance-edge knobs the cut cannot use.
-    pub(super) fn edge_chance_rules(&self) -> [(&'static str, bool); 10] {
+    pub(super) fn edge_chance_rules(&self) -> [(&'static str, bool); 11] {
         [
             ("edge_chance_min_llr >= 0", self.edge_chance_min_llr >= 0.0),
             (
@@ -123,6 +123,11 @@ impl ShortModelParams {
             (
                 "markdup_copy_min_base_q <= 93",
                 self.markdup_copy_min_base_q <= 93,
+            ),
+            // The stutter model's explicit window (`stutter_probs_7`, -3..=3 units).
+            (
+                "markdup_copy_max_stutter_units <= 3",
+                self.markdup_copy_max_stutter_units <= 3,
             ),
         ]
     }

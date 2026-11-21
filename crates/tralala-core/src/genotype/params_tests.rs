@@ -58,6 +58,8 @@ fn quality_knobs_out_of_range_are_rejected() {
     assert!(bad(r#"{"edge_insert_min_reads": 1}"#).contains("edge_insert_min_reads"));
     assert!(bad(r#"{"markdup_copy_max_mismatch": 10}"#).contains("markdup_copy_max_mismatch"));
     assert!(bad(r#"{"markdup_copy_min_base_q": 94}"#).contains("markdup_copy_min_base_q"));
+    let stutter = bad(r#"{"markdup_copy_max_stutter_units": 4}"#);
+    assert!(stutter.contains("markdup_copy_max_stutter_units"));
     assert!(bad(r#"{"edge_chance_phase_switch_llr": -1.0}"#).contains("phase_switch"));
     assert!(bad(r#"{"far_flank_indel_llr": -1.0}"#).contains("far_flank_indel_llr"));
 }
