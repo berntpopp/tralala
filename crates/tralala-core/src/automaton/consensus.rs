@@ -161,6 +161,12 @@ fn allocate_segment_targets(
     let mut targets = vec![0_u32; m];
     let mut fixed_counted_sum = 0_u32;
     let mut counted_rep_indices = Vec::new();
+    let free = |(s, &c): (&CompiledSegment, &bool)| {
+        c && matches!(s, CompiledSegment::Repeat { length_prior, .. }
+            if !matches!(length_prior, SegmentLengthPrior::Fixed(_)))
+    };
+    let pin = per_read_seg_counts.is_empty()
+        && branch.segments.iter().zip(&branch.counted_mask).any(free);
 
     for (s_i, seg) in branch.segments.iter().enumerate() {
         let is_c = branch.counted_mask.get(s_i).copied().unwrap_or(false);
@@ -175,11 +181,12 @@ fn allocate_segment_targets(
                     fixed_counted_sum += c;
                 }
             }
-            // A fixed-length repeat (`RCPS_EIF4A3` `B A` suffix) has one length, read or not.
+            // A read-less fixed-length repeat (`RCPS_EIF4A3` `B A` suffix) keeps its length
+            // when a free counted repeat takes the rest (all-fixed `FMR1` `hprc_*`: none does).
             CompiledSegment::Repeat {
                 length_prior: SegmentLengthPrior::Fixed(v),
                 ..
-            } => {
+            } if pin => {
                 targets[s_i] = *v;
                 if is_c {
                     fixed_counted_sum += *v;
@@ -547,7 +554,12 @@ fn assemble_segment_consensus_pack(
             ..
         } => {
             let trans = (trans_ln_sparse.as_slice(), *trans_floor_ln);
-            let path = grammar_path(start_ln, trans, end_states, target_n);
+            // Reads place their own units; only a read-less template walks the grammar.
+            let path = if decomps.is_empty() {
+                grammar_path(start_ln, trans, end_states, target_n)
+            } else {
+                Vec::new()
+            };
             assemble_repeat_consensus_pack(seg_idx, (units, start_ln, &path), target_n, decomps)
         }
         CompiledSegment::Array {
