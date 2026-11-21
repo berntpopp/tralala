@@ -88,7 +88,8 @@ struct LocusTallySummary {
     locus_p_fwd: f64,
 }
 
-fn trim_adapters<'a>(seq: &'a [u8], quals: &'a [u8], is_rev: bool) -> (&'a [u8], &'a [u8]) {
+/// `[start, end)` of `seq` (`+` strand) between its adapter read-through ends.
+pub(crate) fn adapter_span(seq: &[u8], is_rev: bool) -> (usize, usize) {
     let mut start = 0_usize;
     let mut end = seq.len();
     for pat in FWD_ADAPTERS {
@@ -106,6 +107,11 @@ fn trim_adapters<'a>(seq: &'a [u8], quals: &'a [u8], is_rev: bool) -> (&'a [u8],
             break;
         }
     }
+    (start, end)
+}
+
+fn trim_adapters<'a>(seq: &'a [u8], quals: &'a [u8], is_rev: bool) -> (&'a [u8], &'a [u8]) {
+    let (start, end) = adapter_span(seq, is_rev);
     let cs = &seq[start..end];
     let cq = if quals.len() >= end {
         &quals[start..end]
