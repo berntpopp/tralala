@@ -1623,3 +1623,10 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
 - r2 960538a: one-way sharing. Sim HOLD (it4P70): multi2-52 gives HD_HTT POOL_SHARED in 6/12 samples with polyAla (FOXL2/TBX1) pool-sized, REPCI upper bound about 265-395 -> 1000-1230; TBC1D7 ml12 44-65 -> 44-1238. NOTCH2NLC exp1 also lost its flag. Main battery 0 changed; point calls, GT and status unchanged everywhere.
 - r3 was not possible: every polyAla pack declares an AGC-canonical unit (GCA/AGC/TGC), so the catalogue can't separate "NOTCH2NLC may own CCG pairs" from "polyAla may own HTT's AGC pairs". Separating them needs per-unit weights in the packs (ws-34b).
 - Parked: every variant either adds false wide intervals on realistic multi-expansion samples or misses the target. The target call is already low-confidence (GQ 3, REPCI 46-. includes truth), so no confident wrong call is left on main.
+
+## R142 (2026-11-21): ws-26c pooled refit when the wide somatic cluster wraps the tight one, merged to main
+
+- In the long-read somatic refit, the own-spread fit could "wrap": the wide cluster took the tight allele's tails on both sides, the tight cluster shrank to the tech-sd floor, so ws-26b's "both wide" test failed and the sparse long allele was sized near its read minimum. A structural `wraps()` check (the wide cluster owns a read on the far side of the narrow cluster's 0.58-quantile centre) now also triggers the pooled refit. No new params.
+- Sim ACCEPT (it4P69m on 1cbd492; r2 75ed778 adds tests and comments only): 2 of 6,510 long-read rows change. misshet somspreadhifi sweep-0004 204/413 -> 202/564 (read median 202/563); sompanel2v3 spanontb-0000 5/514 -> 5/525 (within gate). hetgate misshet 23/24 -> 24/24. Strict misshet HiFi/ONT 27/27 exact and PASS each. lr2n/lr2o/panel 0 changed.
+- Independent review: two pinning tests added (stray far-side read: main 20/297, now 20/310 at the true median; mosaic nested on its parent: unchanged vs main). Charité rwspeed HG002 0 GT/REPCN/FILTER (long-read-only path). Tests 853/853 on the rebase.
+- Auto-merge under the user's sim-ACCEPT + clean-rwspeed rule.
