@@ -108,8 +108,9 @@ fn is_wide(cl: &ClusterParams, tech: TechMode, ratio: f64) -> bool {
     cl.unit_sd.unwrap_or(0.0) > ratio * tech_unit_sd(cl.mu_units, tech)
 }
 
-/// Whether the wider cluster holds a read past the narrower one's centre, on the far side
-/// from its own: in one dimension two alleles split the reads into two runs, not nested ones.
+/// Whether the wider cluster holds a read past the narrower one's centre (`mu_units`, its 0.58
+/// weighted quantile), on the far side from its own: in one dimension two alleles split the
+/// reads into two runs, not nested ones.
 fn wraps(
     obs: &[SpanningLongObs],
     resp: &[f64],
@@ -149,7 +150,7 @@ pub(super) fn refit_wide_split(
     // Whether a cluster is tight shows only after the refit: the tech split cuts anywhere.
     // A wide cluster wrapping round the tight one ran away instead: its own spread grew with
     // each tail it took, the tight one shrank to the tech sd (ws-26c, somspreadhifi 201/593
-    // sweep-0004: 8 long reads plus the short allele's tails called 413).
+    // sweep-0004: the 8 long reads plus the short allele's tails were sized near 413).
     let both_wide = is_wide(&c0, tech, ratio) && is_wide(&c1, tech, ratio);
     if both_wide || wraps(obs, &refit, (&c0, &c1)) {
         (_, refit, c0, c1) = em(Spread::Pooled);
