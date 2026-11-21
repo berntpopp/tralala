@@ -4,10 +4,12 @@
 //! spanning pairs: no pure pairs are expected there, so their absence must not flag it.
 
 use tralala_core::catalog::parse_trgt_catalog;
+use tralala_core::clinical::{Band, ClinicalSpec, locus_fields};
 use tralala_core::genotype::{
     GenotypeConfig, LocusCall, LocusRefContext, RawReadRecord, genotype_locus,
 };
 use tralala_core::rng::RngStream;
+use tralala_core::vcf::write_tsv_report;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -93,6 +95,7 @@ struct Sim {
     drop: Drop,
     max_step: u64,
     cfg: GenotypeConfig,
+    clinical: Option<ClinicalSpec>,
 }
 
 /// `Pure` keeps one in 10 pure in-repeat pairs; `Templates(k)` drops them all and keeps one in
@@ -112,6 +115,7 @@ fn sim(truth: (usize, usize), drop: Drop, enabled: bool) -> Sim {
         drop,
         max_step: 20,
         cfg,
+        clinical: None,
     }
 }
 
@@ -145,6 +149,7 @@ fn call(s: &Sim, seed: u64) -> Result<LocusCall, Box<dyn std::error::Error>> {
     let (left, right) = (random_seq(FLANK, &mut rng), random_seq(FLANK, &mut rng));
     locus.start0 = FLANK as u64;
     locus.end = end as u64;
+    locus.clinical.clone_from(&s.clinical);
     let window = [left.as_slice(), &UNIT.repeat(REF_UNITS), &right].concat();
     let ref_ctx = LocusRefContext::from_window(&locus, 0, &window)?;
     let mut rr = RngStream::new(seed, "LB_READS");
@@ -276,5 +281,47 @@ fn capture_like_dropout_lower_end_is_what_the_reads_show() -> TestResult {
             long.ci_lo
         );
     }
+    Ok(())
+}
+
+fn c9_bands() -> ClinicalSpec {
+    let band = |label: &str, min, max| Band {
+        label: label.to_owned(),
+        min,
+        max,
+    };
+    ClinicalSpec {
+        bands: vec![
+            band("normal", 0, Some(24)),
+            band("intermediate", 25, Some(30)),
+            band("pathogenic", 31, None),
+        ],
+        zygosity_rule: Some("monoallelic".to_owned()),
+        ..ClinicalSpec::default()
+    }
+}
+
+#[test]
+fn lower_bound_repci_is_the_interval_that_decided_the_band() -> TestResult {
+    // ws-39 (user decision 2026-11-21): a 13/150 lower bound printed `REPCI` `..-.` with its
+    // lower end lowered to the longest read, so the shown interval was not the one behind
+    // `STR_BAND`. The displayed alleles must give back the reported bands.
+    let mut s = sim((13, 150), Drop::None, true);
+    s.clinical = Some(c9_bands());
+    let c = call(&s, 3)?;
+    assert_eq!(c.lower_bound_bp, Some(150), "{:?}", repcns(&c));
+    let shown = locus_fields(&c9_bands(), &c.alleles, c.ploidy);
+    assert_eq!(shown.0, c.str_band, "{:?}", c.alleles);
+    assert_eq!(shown.1.map(str::to_owned), c.str_zyg, "{:?}", c.alleles);
+    let long = &c.alleles[1];
+    let repci = format!("13-13/{}-{}", long.ci_lo, long.ci_hi);
+    let mut tsv = Vec::new();
+    write_tsv_report(&mut tsv, "s", &[("chr9".to_owned(), 10_000)], &[c])?;
+    let row = String::from_utf8(tsv)?
+        .lines()
+        .nth(1)
+        .unwrap_or_default()
+        .to_owned();
+    assert_eq!(row.split('\t').nth(9), Some(repci.as_str()), "{row}");
     Ok(())
 }

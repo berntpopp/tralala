@@ -204,34 +204,21 @@ fn open_allele_bp(tbl: &ModelTables, map: &[usize], profile: &SampleProfile) -> 
         .then_some(read_bp)
 }
 
-/// Marks alleles longer than `open_bp` as lower bounds, sets their `ci_lo` to the longest repeat
-/// a single read shows ([`evidence_units`], never above the call), and caps the `GQ`.
+/// Marks alleles longer than `open_bp` as lower bounds (`FILTER=LowerBound`) and caps the `GQ`.
+/// Their `ci_lo`/`ci_hi` stay the `95%` `HPD` that set `STR_BAND`/`STR_ZYG`, so `REPCI` shows
+/// the deciding interval (ws-39, user decision 2026-11-21); the lower bound is `lower_bound_bp`.
 pub(super) fn mark_lower_bound(
     call: &mut LocusCall,
     open_bp: Option<u32>,
-    (branches, frags, profile): (&[ActiveBranch], &ClassifiedFragments, &SampleProfile),
+    profile: &SampleProfile,
 ) {
-    let p = &profile.short_model.gc_dropout;
     let Some(bp) = open_bp else {
         return;
     };
-    for a in call.alleles.iter_mut().filter(|a| a.allele_bp > bp) {
-        if let Some(b) = branches.iter().find(|b| b.branch_id == a.branch_id) {
-            a.ci_lo = a.repcn.min(evidence_units(b, frags));
-        }
-    }
-    call.lower_bound_bp = open_bp;
-    call.gq = call.gq.min(p.lower_bound_max_gq);
-}
-
-/// Units of the longest repeat one read shows on `branch`: the most units a flanking partial or
-/// a spanning pair's tail reaches, at least the branch's fewest (a true lower bound).
-fn evidence_units(branch: &ActiveBranch, frags: &ClassifiedFragments) -> u32 {
-    let tails = (frags.spanning_pairs.iter()).filter_map(|s| s.far_tail.as_ref().map(|t| &t.0));
-    (frags.flanking_partials.iter().chain(tails))
-        .filter(|t| t.branch_id == branch.branch_id)
-        .map(|t| t.min_units)
-        .fold(branch.units_within(0), u32::max)
+    call.lower_bound_bp = Some(bp);
+    call.gq = call
+        .gq
+        .min(profile.short_model.gc_dropout.lower_bound_max_gq);
 }
 
 #[cfg(test)]

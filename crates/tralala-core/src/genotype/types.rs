@@ -400,6 +400,14 @@ pub struct CalledAllele {
     pub spread: Option<UnitSpread>,
 }
 
+impl CalledAllele {
+    /// Whether the deciding `HPD` has no upper end (`ci_hi == u32::MAX`; `REPCI` `lo-.`).
+    #[must_use]
+    pub fn ci_open(&self) -> bool {
+        self.ci_hi == u32::MAX
+    }
+}
+
 /// Unit-count spread over the reads assigned to one allele (design §4.6.3, cf. `TRGT` `ALLR`/`SD`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UnitSpread {
