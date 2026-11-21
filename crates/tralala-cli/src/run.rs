@@ -284,7 +284,7 @@ fn run_call<W: Write>(args: &CallArgs, stdout_sink: &mut W) -> Result<(), String
     drop_unused_long_tracts(&mut sinks, args.assay, &short_model);
     let m = &short_model;
     let (rescue_cap, window_bp) = (m.max_rescue_windows_per_locus, m.sink_fetch_window_bp);
-    let (gap, gate) = (m.io_merge_gap_bytes, m.sink_gate.for_assay(args.assay));
+    let (gap, gate) = (m.io_merge_gap_bytes, m.sink_gate_for(args.assay));
     let pool = build_pool(args.threads)?;
     tralala_core::phase::mark("catalog+fasta+sinks load");
     let fetch = (&sinks[..], rescue_cap, window_bp, gap, gate);

@@ -48,6 +48,7 @@ fn fresh_state<'a>(
         recovered_irr_mates: 0,
         recovered_plain_mates: 0,
         rescued_mates: 0,
+        routes: Routes::default(),
         irr_spans: spans,
     }
 }
