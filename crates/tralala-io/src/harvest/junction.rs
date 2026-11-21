@@ -3,7 +3,7 @@
 //! bwa parks a pair whose mate reads 10-40 bp of flank and then an expanded repeat on a sink
 //! tract of the motif with `MAPQ` 0 (fragwide `C9` 2/60: chrX `GGCCCC`), next to its in-repeat
 //! mate. Both then score pure enough for the pool, so an anchored IRR the rates expect came as
-//! a pure pair. A read starting (or ending) with `>= min_anchor_bp` exact flank bases at the
+//! a pure pair. A read starting (or ending) with `>= max(min_anchor_bp, junction_key_bp)` exact flank bases at the
 //! repeat junction routes its pair, unplaced, to that locus, where the classifier anchors it
 //! by sequence as it would a locally fetched read.
 
@@ -36,7 +36,7 @@ pub(crate) struct JunctionFlanks {
 }
 
 impl JunctionFlanks {
-    /// Pieces of `min_bp..=max_piece_bp` bp (`min_anchor_bp`, `junction_max_piece_bp`) of each
+    /// Pieces of `min_bp..=max_piece_bp` bp (`max(min_anchor_bp, junction_key_bp)`, `junction_max_piece_bp`) of each
     /// locus flank next to its repeat; a piece the locus's
     /// motifs repeat (either strand) marks no junction.
     pub(crate) fn new(

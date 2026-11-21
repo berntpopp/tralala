@@ -411,7 +411,7 @@ fn harvest_locus_spans<R: IndexedAlignments + Send>(
 }
 
 /// The sink sweep's `(sinks, max rescue windows per locus, fetch window bp, gate,
-/// min_anchor_bp)`: the last is the junction anchor length of routed pure reads (ws-29).
+/// min_anchor_bp)`: the last is the floor under `junction_key_bp` for routed pure reads (ws-29).
 pub type SinkSweep<'a> = (&'a [SinkTract], usize, u64, SinkGateParams, usize);
 
 fn harvest_indexed_bam<R: IndexedAlignments + Send>(
