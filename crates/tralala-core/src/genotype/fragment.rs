@@ -236,7 +236,7 @@ fn right_side_anchor(
 
 /// A template's identity for counting molecules: its mapped outer start, end and first read's
 /// strand (what PCR copies share), or its name when a read is unmapped.
-fn molecule_key(reads: &[&RawReadRecord]) -> Vec<u8> {
+pub(super) fn molecule_key(reads: &[&RawReadRecord]) -> Vec<u8> {
     let (Some(first), true) = (reads.first(), reads.iter().all(|r| !r.is_unmapped())) else {
         return reads.first().map(|r| r.qname.clone()).unwrap_or_default();
     };
@@ -594,11 +594,13 @@ pub(crate) fn reconcile_and_classify_short_capped(
     let mut sink = ClassifySink::default();
 
     let mut kept_grp = 0_usize;
+    let mut judge = super::markdup::DupJudge::new(groups.iter().map(Vec::as_slice));
     for (idx, mut grp) in groups.into_iter().enumerate() {
         if !stride_keep(idx, total_grp, p.max_short_templates) {
             continue;
         }
         kept_grp += 1;
+        let taken_back = judge.takes_back(&grp, locus);
         grp.retain(|r| {
             !super::background::is_placed_elsewhere(
                 r,
@@ -607,9 +609,10 @@ pub(crate) fn reconcile_and_classify_short_capped(
                 &p,
             )
         });
-        let dup = !grp
-            .iter()
-            .all(|r| SampleProfile::should_retain_read(r, profile.assay));
+        let dup = !taken_back
+            && !grp
+                .iter()
+                .all(|r| SampleProfile::should_retain_read(r, profile.assay));
         classify_template(&grp, dup, (&env, scratch), &mut sink);
     }
     // No optical dedup: depth counts optical copies too; the qname set counts a template once.
