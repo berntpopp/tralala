@@ -160,4 +160,67 @@ mod tests {
         assert_eq!(weak_pair_fate(2, false)?, (false, true));
         Ok(())
     }
+
+    /// The classes of a pair whose in-repeat mate reads `k` flank bases and whose other mate
+    /// is placed elsewhere (`inner`: the in-repeat mate's far end, its mate anchored 20 bp in the
+    /// near flank; else the pair's only flank bases, at one mate's outer end). Returns (pooled,
+    /// anchored IRRs).
+    fn flank_piece_fate(k: usize, inner: bool) -> Result<(bool, usize), String> {
+        let lf = b"ACGTTGCATGACCTAGGTCA".repeat(30);
+        let rf = b"TTGACCGATCAGGTACCATG".repeat(30);
+        let locus = parse_trgt_catalog("chr1\t600\t660\tID=T;MOTIFS=CAG;STRUC=(CAG)n\n")
+            .map_err(|e| e.to_string())?
+            .remove(0);
+        let hap = [lf.as_slice(), &b"CAG".repeat(20), &rf].concat();
+        let ref_ctx = LocusRefContext::from_window(&locus, 0, &hap).map_err(|e| e.to_string())?;
+        let cag = b"CAG".repeat(60);
+        let (a, b) = if inner {
+            let a = [&lf[580..], &cag[..130]].concat();
+            (
+                rec("q", &a, (580, 0x41, 60)),
+                [&cag[..150 - k], &rf[..k]].concat(),
+            )
+        } else {
+            let a = [&lf[600 - k..], &cag[..150 - k]].concat();
+            let pos = i64::try_from(600 - k).unwrap_or(0);
+            (rec("q", &a, (pos, 0x41, 60)), cag[..150].to_vec())
+        };
+        let b = RawReadRecord {
+            ref_id: 1,
+            ..rec("q", &b, (9_000, 0x81, 7))
+        };
+        let reads = [
+            RawReadRecord {
+                next_ref_id: 1,
+                ..a
+            },
+            b,
+        ];
+        let inp = LocusHarvestInput {
+            locus: &locus,
+            ref_ctx: &ref_ctx,
+            reads: &reads,
+        };
+        let cfg = GenotypeConfig::default();
+        let (_, locals, _, prep) =
+            initial_locus_motif_weights(&inp, &cfg, &mut DecompScratch::new(), &Families::new());
+        let pooled = locals.values().any(|s| s.contains(b"q".as_slice()));
+        Ok((pooled, prep.map_or(0, |p| p.frags.anchored_irrs.len())))
+    }
+
+    /// A mate reading fewer than `min_anchor_bp` flank bases at a read end is unanchored, so the
+    /// rates must class it as in-repeat (ws-29): a pure pair at its outer end, an anchored IRR's
+    /// in-repeat mate at its far end.
+    #[test]
+    fn mates_reading_under_min_anchor_flank_bases_stay_in_repeat() -> Result<(), String> {
+        let a = GenotypeConfig::default().short_model.min_anchor_bp;
+        for k in 5..a {
+            assert_eq!(flank_piece_fate(k, false)?, (true, 0), "outer {k}");
+            assert_eq!(flank_piece_fate(k, true)?, (false, 1), "inner {k}");
+        }
+        // It then anchors the pair as an anchored IRR, or as a spanning pair at the far end.
+        assert_eq!(flank_piece_fate(a, false)?, (false, 1), "outer {a}");
+        assert_eq!(flank_piece_fate(a, true)?, (false, 0), "inner {a}");
+        Ok(())
+    }
 }

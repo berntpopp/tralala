@@ -1,10 +1,10 @@
 //! WS-4A: a pure-tract allele that no read encloses (1.2-2.5x the 150 bp read) is sized by
 //! spanning pairs, anchored `IRR`s and partials; the spanning-pair term is not biased low.
 //! Per-class log-likelihood at truth vs MAP (GAA 10/100, N(500,60), seed 3): the spanning
-//! class nets +0.40 with its own share of the expected count; the residual 1-3 unit shortfall
-//! of this fixture comes from its `gc_ratio` estimate (1.29: coverage-edge windows of the
-//! tiled window, empty motif `GC` bin), which inflates the expected anchored `IRR`s. Real
-//! flat-`GC` `ReSeq2` reads (flatspan FRDA/SCA10, `gc_ratio` 0.99-1.01) show no such shortfall.
+//! class nets +0.40 with its own share of the expected count. The flanks hold the motif's `GC`
+//! (1/3), so `gc_ratio` compares one decile with itself and is 1: with uniform flanks it read
+//! 1.14-1.29 (coverage-edge windows of the tiled window, empty motif `GC` bin), inflating every
+//! in-repeat expectation into a 1-4 unit shortfall that no flat-`GC` real sample shows (ws-29).
 
 use tralala_core::catalog::parse_trgt_catalog;
 use tralala_core::genotype::{GenotypeConfig, LocusRefContext, RawReadRecord, genotype_locus};
@@ -18,9 +18,10 @@ const READ_LEN: usize = 150;
 const REF_UNITS: usize = 10;
 const UNIT: &[u8] = b"GAA";
 
+/// Random bases at `GC` 1/3, the `GAA` motif's.
 fn random_seq(len: usize, rng: &mut RngStream) -> Vec<u8> {
     (0..len)
-        .map(|_| b"ACGT"[usize::try_from(rng.below(4)).unwrap_or(0)])
+        .map(|_| b"AACGTT"[usize::try_from(rng.below(6)).unwrap_or(0)])
         .collect()
 }
 
