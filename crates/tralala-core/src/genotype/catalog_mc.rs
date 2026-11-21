@@ -6,12 +6,16 @@
 //! to its nearest motif (`CAA`, `CAG` -> `CAG`; `CCG`, `CCA` -> `CCG`), so catalogue `MC` was
 //! 2 short per motif at HTT (48/56 tune alleles). `REPCN` of a multi-motif catalogue locus has no
 //! counted segment to follow: TRGT itself reports per-motif `MC` and a total length.
-//! Pack loci (their own segment chain and counted segments) and ExpansionHunter `STRUC`s
-//! (`(CAG)*`, per-variant pure counts) are left as called.
+//! It applies to every catalogue locus with a TRGT-syntax `STRUC`: TRGT BED and a BED whose 4th
+//! column is a `STRUC`. Pack loci (their own segment chain and counted segments) and
+//! ExpansionHunter `STRUC`s (`(CAG)*`, per-variant pure counts) are left as called. The call's
+//! other unit fields (`SUMCI`, `BOTH_GE`, `MOSAIC_REPCN`) and spanning reads' units move with
+//! `REPCN`.
 
 use serde::{Deserialize, Serialize};
 
-use crate::genotype::types::LocusCall;
+use crate::genotype::read_evidence::EvidenceKind;
+use crate::genotype::types::{CalledAllele, LocusCall};
 
 /// `MC` convention of a TRGT-catalogue call.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -35,7 +39,10 @@ pub enum CatalogRepcn {
     /// decision 2026-11-21, TRGT convention; ws-38.
     #[default]
     Total,
-    /// The first `MOTIFS` entry's `MC` (HTT: the CAG count); the `CI` moves with it.
+    /// The first `MOTIFS` entry's `MC` (HTT: the CAG count); the `CI` moves with it. Only for a
+    /// `STRUC` of two or more tracts with one `MOTIFS` entry each (not an IUPAC `(GCN)n`, whose
+    /// first expanded motif is no tract); otherwise, and for an allele whose `MC` is unknown
+    /// (empty), `REPCN` is the total.
     FirstMotif,
 }
 
@@ -48,7 +55,8 @@ pub struct CatalogMcParams {
     /// `REPCN` meaning (`total`).
     pub repcn: CatalogRepcn,
     /// Most mismatches a literal unit may have to its nearest motif for the literal to be an
-    /// interruption (`1`: HTT's `CAA` and `CCA` are one base off `CAG` and `CCG`). A literal with
+    /// interruption (`1`: HTT's `CAA` and `CCA` are one base off `CAG` and `CCG`); a unit also
+    /// needs fewer than half its bases off, so a 1-2 bp motif's literal is a spacer. A literal with
     /// any farther unit is a spacer and adds no unit (ARX's 84 bp literal is not 28 `GCC`).
     pub max_unit_mismatches: usize,
 }
@@ -71,43 +79,96 @@ impl CatalogMcParams {
 /// `calls` with every TRGT-catalogue call's `MC` and `REPCN` in the `p` convention.
 pub(crate) fn report(mut calls: Vec<LocusCall>, p: CatalogMcParams) -> Vec<LocusCall> {
     for c in calls.iter_mut().filter(|c| c.pack_gene.is_none()) {
-        let Some(extra) = literal_units(&c.struc, &c.motifs_ref, p.max_unit_mismatches) else {
-            continue;
-        };
-        let extra = match p.convention {
-            CatalogMcConvention::Pure => vec![0; extra.len()],
-            CatalogMcConvention::NearestMotif => extra,
-        };
-        // No literal unit to add: a `total` call stays exactly as called.
-        if p.repcn == CatalogRepcn::Total && extra.iter().all(|&e| e == 0) {
-            continue;
-        }
-        for a in &mut c.alleles {
-            let old = i64::from(a.repcn);
-            // An unknown split (empty `MC`) still gains the literal units in its total.
-            let new = if a.motif_counts.len() == extra.len() {
-                (a.motif_counts.iter_mut().zip(&extra)).for_each(|(m, e)| *m += e);
-                match p.repcn {
-                    CatalogRepcn::Total => a.motif_counts.iter().sum(),
-                    CatalogRepcn::FirstMotif => a.motif_counts.first().copied().unwrap_or(0),
-                }
-            } else {
-                match p.repcn {
-                    CatalogRepcn::Total => a.repcn + extra.iter().sum::<u32>(),
-                    CatalogRepcn::FirstMotif => a.repcn,
-                }
-            };
-            let shift = |x: u32| u32::try_from((i64::from(x) + i64::from(new) - old).max(0));
-            (a.ci_lo, a.ci_hi) = (shift(a.ci_lo).unwrap_or(0), shift(a.ci_hi).unwrap_or(0));
-            a.repcn = new;
+        if let Some(extra) = literal_units(&c.struc, &c.motifs_ref, p.max_unit_mismatches) {
+            convert(c, &extra, p);
         }
     }
     calls
 }
 
+/// `c` in the `p` convention, its interruption literals holding `extra` units per motif.
+fn convert(c: &mut LocusCall, extra: &[u32], p: CatalogMcParams) {
+    let extra = match p.convention {
+        CatalogMcConvention::Pure => vec![0; extra.len()],
+        CatalogMcConvention::NearestMotif => extra.to_vec(),
+    };
+    let first = p.repcn == CatalogRepcn::FirstMotif && one_motif_per_tract(c);
+    // No literal unit to add: a `total` call stays exactly as called.
+    if !first && extra.iter().all(|&e| e == 0) {
+        return;
+    }
+    let shifts: Vec<i64> = (c.alleles.iter_mut())
+        .map(|a| convert_allele(a, &extra, first))
+        .collect();
+    move_unit_fields(c, &shifts);
+}
+
+/// `a` in the convention, returning its `REPCN` shift. An unknown `MC` (empty) takes the
+/// total: its literal units are known even when its tract split is not.
+fn convert_allele(a: &mut CalledAllele, extra: &[u32], first: bool) -> i64 {
+    let old = a.repcn;
+    a.repcn = if a.motif_counts.len() == extra.len() {
+        (a.motif_counts.iter_mut().zip(extra)).for_each(|(m, e)| *m += e);
+        match a.motif_counts.first() {
+            Some(&m) if first => m,
+            _ => a.motif_counts.iter().sum(),
+        }
+    } else {
+        a.repcn + extra.iter().sum::<u32>()
+    };
+    let d = i64::from(a.repcn) - i64::from(old);
+    (a.ci_lo, a.ci_hi) = (moved(a.ci_lo, d), moved(a.ci_hi, d));
+    d
+}
+
+/// The call's other `REPCN`-scale fields moved with its alleles' `shifts`: `SUMCI` by their
+/// sum, `BOTH_GE` by the smallest, `MOSAIC_REPCN` (expanded components) by the longest
+/// allele's, a spanning read's units by its allele's (else the smallest). A partial's units stay:
+/// pure units are still a lower bound on the total.
+fn move_unit_fields(c: &mut LocusCall, shifts: &[i64]) {
+    let (sum, min) = (
+        shifts.iter().sum(),
+        shifts.iter().copied().min().unwrap_or(0),
+    );
+    let longest = (c.alleles.iter().zip(shifts)).max_by_key(|(a, _)| a.repcn);
+    let top = longest.map_or(min, |(_, &d)| d);
+    if let Some((s, lo, hi)) = c.sum_repcn_ci.as_mut() {
+        (*s, *lo, *hi) = (moved(*s, sum), moved(*lo, sum), moved(*hi, sum));
+    }
+    c.both_alleles_ge = c.both_alleles_ge.map(|g| moved(g, min));
+    c.mosaic_repcn.iter_mut().for_each(|m| *m = moved(*m, top));
+    for e in c.read_evidence.iter_mut().flatten() {
+        if e.kind == EvidenceKind::Spanning {
+            let i = e.allele.and_then(|i| usize::try_from(i).ok());
+            e.units = moved(
+                e.units,
+                i.and_then(|i| shifts.get(i)).copied().unwrap_or(min),
+            );
+        }
+    }
+}
+
+fn moved(x: u32, d: i64) -> u32 {
+    u32::try_from((i64::from(x) + d).max(0)).unwrap_or(u32::MAX)
+}
+
+/// Whether `c`'s `STRUC` has two or more repeat groups listing one motif each per
+/// `motifs_ref` entry: `first_motif` is then the first tract's count. An IUPAC `(GCN)n`
+/// expands to four motifs, of which the first (`GCA`) is no tract.
+fn one_motif_per_tract(c: &LocusCall) -> bool {
+    let Some(tokens) = super::split::struc_tokens(&c.struc) else {
+        return false;
+    };
+    let groups: Vec<&str> = (tokens.into_iter()).filter(|t| t.0).map(|t| t.1).collect();
+    let listed = (groups.iter())
+        .flat_map(|g| g.trim_start_matches('(').trim_end_matches(")n").split(','))
+        .count();
+    groups.len() >= 2 && listed == c.motifs_ref.len()
+}
+
 /// Per motif, the units of the TRGT `STRUC`'s interruption literals nearest to it (each literal
 /// cut into whole units from its start; a literal counts only when every unit is within
-/// `max_mm` mismatches of a motif); `None` for an ExpansionHunter or unparsed `STRUC` or motifs
+/// `max_mm` mismatches of a motif and under half its length off); `None` for an ExpansionHunter or unparsed `STRUC` or motifs
 /// of several lengths.
 // ponytail: motifs of one length only (every catalogued compound we have); a mixed-length
 // `STRUC` keeps pure counts until a TRGT-style alignment of its literals is needed.
@@ -127,7 +188,8 @@ fn literal_units(struc: &str, motifs: &[Vec<u8>], max_mm: usize) -> Option<Vec<u
                 (motifs.iter().enumerate()).map(|(k, m)| (dist(m), k)).min()
             })
             .collect();
-        if near.iter().any(|&(d, _)| d > max_mm) {
+        // A unit half its motif or more off is no interruption (1-2 bp motifs).
+        if near.iter().any(|&(d, _)| d > max_mm || 2 * d >= unit) {
             continue;
         }
         for (_, k) in near {
