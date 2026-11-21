@@ -324,20 +324,18 @@ pub fn repeat_edits(seq: &[u8], motif: &[u8]) -> usize {
     let one = |m: &[u8]| {
         let n = m.len();
         // `cost[j]`: best edits so far with motif base `j` next.
-        let mut cost = vec![0_usize; n];
+        let (mut cost, mut next) = (vec![0_usize; n], vec![0_usize; n]);
         for &b in seq {
-            let mut next: Vec<usize> = (0..n)
-                .map(|j| {
-                    let prev = (j + n - 1) % n;
-                    let sub = usize::from(!b.eq_ignore_ascii_case(&m[prev]));
-                    (cost[prev] + sub).min(cost[j] + 1)
-                })
-                .collect();
+            for (j, slot) in next.iter_mut().enumerate() {
+                let prev = (j + n - 1) % n;
+                let sub = usize::from(!b.eq_ignore_ascii_case(&m[prev]));
+                *slot = (cost[prev] + sub).min(cost[j] + 1);
+            }
             for k in 0..2 * n {
                 let (j, to) = (k % n, (k + 1) % n);
                 next[to] = next[to].min(next[j] + 1);
             }
-            cost = next;
+            std::mem::swap(&mut cost, &mut next);
         }
         cost.into_iter().min().unwrap_or(seq.len())
     };

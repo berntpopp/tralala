@@ -17,7 +17,11 @@ const MAPQ_UNAVAILABLE: u8 = 255;
 /// explains it: `MAPQ` >= `pure_irr.placed_min_mapq` and `NM` plus soft-clipped bp below
 /// `pure_irr.placed_edit_ratio` times its edits to the pure repeat of `motif` (the nearest
 /// member of a family label). Unknown `NM`, unmapped reads and `VNTR` entries never are.
-pub(crate) fn reference_placed(rec: &BamRecord, motif: &[u8], table: &CatalogMotifTable) -> bool {
+pub(crate) fn reference_placed(
+    rec: &BamRecord,
+    (motif, purity): (&[u8], f64),
+    table: &CatalogMotifTable,
+) -> bool {
     let p = table.pure_irr;
     let Some(nm) = rec.nm else {
         return false;
@@ -26,17 +30,24 @@ pub(crate) fn reference_placed(rec: &BamRecord, motif: &[u8], table: &CatalogMot
     if p.placed_edit_ratio <= 0.0 || rec.is_unmapped() || !mapq_ok {
         return false;
     }
-    let members: Vec<&[u8]> = match table.families.iter().find(|f| f.label == motif) {
-        Some(f) => f.members.iter().map(Vec::as_slice).collect(),
-        None if table.cyclic_motifs.iter().any(|c| c.0 == motif) => vec![motif],
-        None => return false,
-    };
     let clip: u32 = (rec.cigar.iter())
         .filter(|o| o.kind() == CigarKind::SoftClip)
         .map(|o| o.len())
         .sum();
-    let repeat = (members.iter()).map(|m| repeat_edits(&rec.seq, m)).min();
     let placed = f64::from(nm.saturating_add(clip));
+    let members: Vec<&[u8]> = match table.families.iter().find(|f| f.label == motif) {
+        Some(f) => f.members.iter().map(Vec::as_slice).collect(),
+        None if table.cyclic_motifs.iter().any(|c| c.0 == motif) => {
+            // A cyclic purity's misses in its best phase bound the repeat edits from above.
+            let misses = (1.0 - purity) * usize_to_f64(rec.seq.len());
+            if placed >= p.placed_edit_ratio * misses.round() {
+                return false;
+            }
+            vec![motif]
+        }
+        None => return false,
+    };
+    let repeat = (members.iter()).map(|m| repeat_edits(&rec.seq, m)).min();
     placed < p.placed_edit_ratio * usize_to_f64(repeat.unwrap_or(0))
 }
 
@@ -137,6 +148,20 @@ mod tests {
         table.pure_irr.placed_edit_ratio = 0.0;
         let recs = pair("bg", &mix, (60, Some(0)), &clean);
         assert!((recs.iter()).all(|r| irr_read_purity(r, &table).is_some()));
+    }
+
+    /// A single-motif read the reference explains (a `CCG` tract with `CCA` codons, `MAPQ` 60,
+    /// `NM` 0) leaves the pool; placed with more edits than its best-phase misses it stays.
+    #[test]
+    fn a_cyclic_motif_read_the_reference_explains_leaves_the_pool() {
+        let impure = b"CCGCCGCCGCCGCCGCCGCCA".repeat(8)[..151].to_vec();
+        let clean = [op(CigarKind::Match, 151)];
+        assert!(tally(&["FRA2A_AFF3"], &pair("bg", &impure, (60, Some(0)), &clean)).is_empty());
+        let edits = pair("bg", &impure, (60, Some(8)), &clean);
+        assert_eq!(
+            tally(&["FRA2A_AFF3"], &edits).get(b"CCG".as_slice()),
+            Some(&1)
+        );
     }
 
     /// A pure read placed cleanly in a longer pure tract ties its repeat edits: it counts.
