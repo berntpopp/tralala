@@ -146,8 +146,9 @@ impl CatalogMotifTable {
 }
 
 /// Best motif and purity of an `IRR`-eligible read: primary, paired, not `QC`-fail, not
-/// duplex-negative. No `0x400` skip: markdup cannot tell PCR copies of in-repeat pairs
-/// (degenerate placements).
+/// duplex-negative, and when pure not placed where the reference explains it
+/// ([`reference_placed`](super::ref_placed::reference_placed)). No `0x400` skip: markdup
+/// cannot tell PCR copies of in-repeat pairs (degenerate placements).
 pub(crate) fn irr_read_purity<'a>(
     rec: &BamRecord,
     motif_table: &'a CatalogMotifTable,
@@ -158,7 +159,9 @@ pub(crate) fn irr_read_purity<'a>(
     {
         return None;
     }
+    let min = motif_table.pure_irr.min_purity;
     best_catalog_motif_purity(&rec.seq, motif_table)
+        .filter(|&(m, p)| p < min || !super::ref_placed::reference_placed(rec, m, motif_table))
 }
 
 /// Byte class: `0..4` = exact `ACGT`, `4..8` = the other bytes [`base_to_2bit`] folds onto them.

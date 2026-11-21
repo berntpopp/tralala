@@ -9,6 +9,7 @@ use crate::genotype::params::ShortModelParams;
 use crate::genotype::types::{LocusRefContext, RawReadRecord};
 use crate::genotype::unit_kmers::UnitKmers;
 use crate::num::usize_to_f64;
+use crate::seq::repeat_edits;
 
 /// Most common contig id among mapped reads overlapping the locus (ties: smallest id), if any.
 /// A majority, not the first read: a rescued mate on another contig at these coordinates may lead.
@@ -141,36 +142,6 @@ pub(crate) fn is_flank_placed(
     let (edits, compared) = alignment_edits(r, &ref_ctx.ref_window, r.pos0 - win);
     let flank_err = usize_to_f64(edits + r.seq.len().saturating_sub(compared));
     flank_err < ratio * usize_to_f64(repeat_edits(&r.seq, motif))
-}
-
-/// Fewest substitutions plus inserted and deleted bases aligning all of `seq` to a pure tandem
-/// repeat of `motif` on either strand, starting at any phase. A phase-window purity charges a
-/// 1 bp indel the rest of its window (review of 1a1e125: ~15 bp for one indel 15 bp from the end).
-fn repeat_edits(seq: &[u8], motif: &[u8]) -> usize {
-    let one = |m: &[u8]| {
-        let n = m.len();
-        // `cost[j]`: best edits so far with motif base `j` next.
-        let mut cost = vec![0_usize; n];
-        for &b in seq {
-            let mut next: Vec<usize> = (0..n)
-                .map(|j| {
-                    let prev = (j + n - 1) % n;
-                    let sub = usize::from(!b.eq_ignore_ascii_case(&m[prev]));
-                    (cost[prev] + sub).min(cost[j] + 1)
-                })
-                .collect();
-            for k in 0..2 * n {
-                let (j, to) = (k % n, (k + 1) % n);
-                next[to] = next[to].min(next[j] + 1);
-            }
-            cost = next;
-        }
-        cost.into_iter().min().unwrap_or(seq.len())
-    };
-    if motif.is_empty() {
-        return seq.len();
-    }
-    one(motif).min(one(&crate::seq::revcomp_bytes(motif)))
 }
 
 /// `(mismatched aligned plus deleted bp, compared read bases)` of `r`'s alignment against
