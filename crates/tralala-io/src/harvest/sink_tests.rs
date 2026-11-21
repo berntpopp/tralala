@@ -38,6 +38,7 @@ fn sink_sweep_skips_locally_paired_irr_qnames() {
         recovered_irr_mates: 0,
         recovered_plain_mates: 0,
         rescued_mates: 0,
+        routes: Routes::default(),
         irr_spans: None,
     };
     for flag in [0x41_u16, 0x81] {
@@ -222,7 +223,7 @@ fn unplaced_sweep_is_thread_count_invariant() {
         let open =
             || -> Result<UnplacedReader, IoError> { Err(IoError::MissingContig(String::new())) };
         pool.install(|| {
-            rescue_mates_and_harvest_sinks((&mut reader, &open), &loci, &mut reads, sinks)
+            rescue_mates_and_harvest_sinks((&mut reader, &open), (&loci, &[]), &mut reads, sinks)
         })
         .unwrap()
     };
@@ -384,7 +385,12 @@ fn concurrent_sink_fetch_is_thread_count_invariant() {
         let sinks = (&[][..], usize::MAX, window_bp, SinkGateParams::DEFAULT);
         let irr = pool
             .install(|| {
-                rescue_mates_and_harvest_sinks((&mut reader, &open), &loci, &mut reads, sinks)
+                rescue_mates_and_harvest_sinks(
+                    (&mut reader, &open),
+                    (&loci, &[]),
+                    &mut reads,
+                    sinks,
+                )
             })
             .unwrap();
         // Each of the 11 mate contigs spans 2 kb: an 8 kb window holds 4, a 1 bp window 1.
@@ -537,7 +543,7 @@ fn rescue_guard_harvest_skips_mates_on_dense_contigs_only() {
         one_thread(|| {
             rescue_mates_and_harvest_sinks(
                 (&mut reader, &open),
-                &loci,
+                (&loci, &[]),
                 &mut reads,
                 (&[][..], usize::MAX, u64::MAX, gate(guard, true)),
             )
@@ -592,7 +598,7 @@ fn irr_from_rescue_off_counts_only_reads_in_sink_tracts() {
         let irr = one_thread(|| {
             rescue_mates_and_harvest_sinks(
                 (&mut reader, &open),
-                &loci,
+                (&loci, &[]),
                 &mut reads,
                 (sinks, usize::MAX, u64::MAX, g),
             )
@@ -642,7 +648,7 @@ fn capture_efficiency_with(pure_dense: bool, guard: RescueGuardParams) -> f64 {
     one_thread(|| {
         rescue_mates_and_harvest_sinks(
             (&mut reader, &open),
-            &loci,
+            (&loci, &[]),
             &mut reads,
             (&[][..], usize::MAX, u64::MAX, gate(guard, true)),
         )

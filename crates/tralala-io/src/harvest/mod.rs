@@ -448,7 +448,7 @@ fn harvest_indexed_bam<R: IndexedAlignments + Send>(
     tralala_core::phase::mark("off-target recruit");
     let global_irr_pool = sink::rescue_mates_and_harvest_sinks(
         (reader, open_sibling),
-        &loci,
+        (&loci, &ref_contexts),
         &mut locus_reads,
         (sinks, max_rescue, window_bp, gate),
     )?;
