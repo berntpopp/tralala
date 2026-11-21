@@ -627,6 +627,15 @@ fn mad_cap_stops_at_a_fifth_of_the_cluster() {
     let p = &ShortModelParams::default();
     let three = [[300, 367, 535].as_slice(), &[1666; 4], &[1668; 5]].concat();
     assert!(estimate_somatic_sd(&three, (TechMode::Ont, p)) > 2.8);
+    // Reads within the cap times the tech sd are not past it (tbciiont 7x4 + ONT-noise 5 + a
+    // CCGCCG prefix pair misread as body 10: the 5 kept sd 1.9 and the 10 pulled 4 to 5).
+    let tbc = [4, 4, 4, 4, 4, 4, 4, 5, 10];
+    let sd = estimate_somatic_sd(&tbc, (TechMode::Ont, p));
+    assert!(sd < 1.0, "{sd}");
+    assert_eq!(
+        debiased_germline_units_and_ci(&tbc, sd, (TechMode::Ont, p)).0,
+        4
+    );
 }
 
 /// The kept/total ratio scales `flank_depth`, which calibration took from on-target reads only.

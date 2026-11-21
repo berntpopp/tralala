@@ -229,8 +229,10 @@ fn estimate_somatic_sd(units_sorted: &[u32], (tech, p): (TechMode, &ShortModelPa
     dev.sort_unstable_by(f64::total_cmp);
     let robust_sd = 1.4826 * dev[dev.len() >> 1] * p.long_somatic_mad_cap;
     // Only when the reads past the cap are few: a majority on one count (MAD 0) under a real
-    // somatic tail keeps its spread.
-    let past = usize_to_f64(dev.iter().filter(|&&d| d > robust_sd).count());
+    // somatic tail keeps its spread. A read within the cap's multiple of the tech sd is noise,
+    // not past it (tbciiont 7x4 + 5 + 10: the 5 kept sd 1.9 and the 10 pulled 4 to 5).
+    let cut = robust_sd.max(p.long_somatic_mad_cap * tech_unit_sd(med, tech));
+    let past = usize_to_f64(dev.iter().filter(|&&d| d > cut).count());
     let capped = past <= p.long_somatic_mad_cap_max_outlier_share * usize_to_f64(dev.len());
     let var_obs = if capped {
         var_obs.min(robust_sd * robust_sd)
