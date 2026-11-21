@@ -1630,3 +1630,12 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
 - Sim ACCEPT (it4P69m on 1cbd492; r2 75ed778 adds tests and comments only): 2 of 6,510 long-read rows change. misshet somspreadhifi sweep-0004 204/413 -> 202/564 (read median 202/563); sompanel2v3 spanontb-0000 5/514 -> 5/525 (within gate). hetgate misshet 23/24 -> 24/24. Strict misshet HiFi/ONT 27/27 exact and PASS each. lr2n/lr2o/panel 0 changed.
 - Independent review: two pinning tests added (stray far-side read: main 20/297, now 20/310 at the true median; mosaic nested on its parent: unchanged vs main). Charité rwspeed HG002 0 GT/REPCN/FILTER (long-read-only path). Tests 853/853 on the rebase.
 - Auto-merge under the user's sim-ACCEPT + clean-rwspeed rule.
+
+## N143 (2026-11-21): ws-40 ONT length-noise flag, PARKED (not merged)
+
+- Sim misshet ontbias arm (opt-in long-read `length_bias`, ONT mean -0.002 / sd 0.004 per unit): 17/27 exact but 27/27 PASS. The PASS comes from `band_confident` (ws-12c), not GQ (already <= 3).
+- ws-40 (5835e8e) adds `LongGqLengthNoise` (>= `length_noise_min_off_share` 0.25 of reads >= 2u off the midhinge) plus the switch `length_noise_blocks_band_pass`. Sim A/B against it4P69m:
+  - Arm B (flag only): byte-identical calls, so cosmetic.
+  - Arm A (blocks band PASS): ontbias strict-wrong PASS 10 -> 8, but 8 near-correct PASS lost on realistic v3 long ONT expansions (RFC1, SAMD12, DM1 x4, ATXN10; all within 0.1-1 % of truth) plus 1 exact ontbias row. Unbiased misshet 54/54, lr2n/lr2o/panel and the somatic cells unchanged.
+- Parked: a spread cap can't tell ONT length noise on a correct 1000u+ allele from a hidden 1u het. Telling them apart needs a het-vs-hom likelihood test under a length-proportional noise model. That would also (correctly, for real ONT) stop PASSing 1u hets at 1000u, which the unbiased sim cell currently rewards. Clinically, 1-2u zygosity or size at 500-1000u expansions does not change the band, which is what the band PASS asserts (ws-12c).
+- Follow-up if wanted: ws-40b, a het-vs-hom LR with tech length-proportional noise, gated on ontbias plus an unbiased cell re-scored against real-ONT resolvability.
