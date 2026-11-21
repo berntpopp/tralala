@@ -439,6 +439,10 @@ pub(super) fn expected_anchored_irrs(len_bp: u32, profile: &SampleProfile) -> f6
     profile.rho * anchored_irr_positions(profile.expected_spanning_positions(min_span), profile)
 }
 
+/// Half-width in units of [`stutter_probs_7`]'s explicit stutter window (`-3..=3`); slips past
+/// it are the `stutter_tail_*` tail. Bounds `markdup_copy_max_stutter_units` (ws-32).
+pub(crate) const STUTTER_HALF_WIDTH_UNITS: u32 = 3;
+
 /// Computes normalized stutter probabilities for `delta in -3..=3` at repeat count `c` (`Opus C1`).
 #[must_use]
 pub(crate) fn stutter_probs_7(

@@ -124,10 +124,10 @@ impl ShortModelParams {
                 "markdup_copy_min_base_q <= 93",
                 self.markdup_copy_min_base_q <= 93,
             ),
-            // The stutter model's explicit window (`stutter_probs_7`, -3..=3 units).
             (
-                "markdup_copy_max_stutter_units <= 3",
-                self.markdup_copy_max_stutter_units <= 3,
+                "markdup_copy_max_stutter_units <= STUTTER_HALF_WIDTH_UNITS",
+                self.markdup_copy_max_stutter_units
+                    <= crate::genotype::short_rates::STUTTER_HALF_WIDTH_UNITS,
             ),
         ]
     }
