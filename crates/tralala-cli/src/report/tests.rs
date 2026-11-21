@@ -273,6 +273,20 @@ fn call_level_lower_bounds_and_flags_are_shown() {
 }
 
 #[test]
+fn a_lower_bound_allele_shows_its_deciding_hpd() {
+    // ws-39 (user decision 2026-11-21): `FILTER=LowerBound` marks the size, the CI stays the HPD.
+    let page = render_locus(
+        r#""alleles": [{"repcn": 13, "ci_lo": 13, "ci_hi": 13, "allele_bp": 78},
+                       {"repcn": 199, "ci_lo": 120, "ci_hi": 300, "allele_bp": 1194}],
+        "lower_bound_bp": 150"#,
+        16,
+    );
+    assert!(page.contains("13 / ≥199"), "{page}");
+    assert!(page.contains("120–300"), "{page}");
+    assert!(page.contains("LowerBound"), "{page}");
+}
+
+#[test]
 fn a_homozygous_lower_bound_marks_both_alleles() {
     let page = render_locus(
         r#""alleles": [{"repcn": 220, "ci_lo": 200, "ci_hi": 300}, {"repcn": 220, "ci_lo": 200, "ci_hi": 300}],

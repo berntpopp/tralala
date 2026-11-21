@@ -114,7 +114,7 @@ fn write_vcf_meta_definitions<W: Write>(writer: &mut W) -> Result<(), CoreError>
         "##FORMAT=<ID=AL,Number=.,Type=Integer,Description=\"Allele repeat lengths in bp\">",
         "##FORMAT=<ID=MC,Number=.,Type=String,Description=\"Per-motif unit counts per allele\">",
         "##FORMAT=<ID=REPCN,Number=1,Type=String,Description=\"Clinical repeat copy counts\">",
-        "##FORMAT=<ID=REPCI,Number=1,Type=String,Description=\"95% HPD repeat copy intervals; an upper end '.' is open (FILTER=LowerBound)\">",
+        "##FORMAT=<ID=REPCI,Number=1,Type=String,Description=\"95% HPD repeat copy intervals that set STR_BAND and STR_ZYG; an upper end '.' is open (FILTER=LowerBound marks alleles longer than the reads)\">",
         "##FORMAT=<ID=GQ,Number=1,Type=Integer,Description=\"Genotype quality\">",
         "##FORMAT=<ID=AP,Number=.,Type=Float,Description=\"Allele sequence purity\">",
         "##FORMAT=<ID=SOM_SD,Number=.,Type=Float,Description=\"Somatic mosaicism SD in units\">",
@@ -267,11 +267,9 @@ struct FormattedAlleleStrings {
     ci_str: String,
 }
 
-/// `lower_bound_bp`: alleles longer than it print an open `REPCI` upper end (`lo-.`).
-fn format_allele_strings(
-    alleles: &[CalledAllele],
-    lower_bound_bp: Option<u32>,
-) -> FormattedAlleleStrings {
+/// `REPCI` is each allele's deciding `95%` `HPD`, `lo-.` when its upper end is open
+/// ([`CalledAllele::ci_open`]; ws-39, user decision 2026-11-21).
+fn format_allele_strings(alleles: &[CalledAllele]) -> FormattedAlleleStrings {
     let al_bp = alleles
         .iter()
         .map(|a| a.allele_bp.to_string())
@@ -302,8 +300,7 @@ fn format_allele_strings(
         .iter()
         .map(|a| {
             let lo = a.ci_lo.min(a.repcn);
-            // `ci_lo` of a lower-bound allele is the longest repeat a read shows (`mark_lower_bound`).
-            if lower_bound_bp.is_some_and(|bp| a.allele_bp > bp) {
+            if a.ci_open() {
                 format!("{lo}-.")
             } else {
                 format!("{lo}-{}", a.ci_hi.max(a.repcn))
@@ -332,7 +329,7 @@ fn format_spread(alleles: &[CalledAllele], proj: fn(&UnitSpread) -> String) -> S
 }
 
 fn build_sample_field(call: &LocusCall, alleles: &[CalledAllele], gt: &str) -> String {
-    let fmt = format_allele_strings(alleles, call.lower_bound_bp);
+    let fmt = format_allele_strings(alleles);
     let gq = call.gq.min(99);
     let ap = format_optional_floats(alleles, 3, |a| a.purity);
     let som_sd = format_optional_floats(alleles, 2, |a| a.somatic_sd);
@@ -517,11 +514,10 @@ pub fn write_json_report_with_sinks<W: Write, P: Serialize>(
     let mut loci_views = Vec::with_capacity(calls.len());
     for idx in order {
         let c = &calls[idx];
-        // A lower-bound allele has no upper end (`null`), as its `REPCI` prints `.`.
-        let open = |a: &CalledAllele| c.lower_bound_bp.is_some_and(|bp| a.allele_bp > bp);
+        // An open upper end is `null`, as its `REPCI` prints `.`.
         let alleles = (c.alleles.iter())
             .map(|a| JsonAlleleView {
-                ci_hi: (!open(a)).then_some(a.ci_hi),
+                ci_hi: (!a.ci_open()).then_some(a.ci_hi),
                 ..JsonAlleleView::from(a)
             })
             .collect();
@@ -668,7 +664,7 @@ fn format_tsv_alleles(call: &LocusCall, alleles: &[CalledAllele]) -> TsvAlleleCo
         return (d(), missing_gt(call), d(), d(), d(), d(), d());
     }
     let (alt, gt) = build_alleles_and_gt(call, alleles);
-    let fmt = format_allele_strings(alleles, call.lower_bound_bp);
+    let fmt = format_allele_strings(alleles);
     let classes = alleles
         .iter()
         .map(|a| sanitize_vcf_token(&a.branch_id))
