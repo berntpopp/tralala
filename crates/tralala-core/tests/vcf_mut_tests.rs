@@ -3,9 +3,7 @@
 use tralala_core::automaton::FrameshiftCall;
 use tralala_core::catalog::{Karyotype, SexReport};
 use tralala_core::genotype::pass_gq::PassGqParams;
-use tralala_core::genotype::{
-    CalledAllele, EvidenceCounts, LocusCall, OPEN_CI_HI, TechMode, UnitSpread,
-};
+use tralala_core::genotype::{CalledAllele, EvidenceCounts, LocusCall, TechMode, UnitSpread};
 use tralala_core::repeat_mut::{
     RepeatMutReport, RepeatMutStatus, VntrMutFilter, VntrMutTier, VntrMutationCall,
 };
@@ -493,10 +491,10 @@ fn lower_bound_allele_keeps_its_hpd_repci_and_sets_lower_bound_filter() -> TestR
 
 #[test]
 fn open_hpd_upper_end_prints_a_dot() -> TestResult {
-    // An unsized allele's deciding interval has no upper end (`OPEN_CI_HI`): `lo-.`.
+    // An unsized allele's deciding interval has no upper end (`CalledAllele::OPEN_CI_HI`): `lo-.`.
     let mut call = make_base_tr_call("DM2", 1_000);
     call.alleles = vec![make_called_allele(18, 72), make_called_allele(54, 216)];
-    (call.alleles[1].ci_lo, call.alleles[1].ci_hi) = (37, OPEN_CI_HI);
+    (call.alleles[1].ci_lo, call.alleles[1].ci_hi) = (37, CalledAllele::OPEN_CI_HI);
     call.lower_bound_bp = Some(150);
     let (mut buf, mut json) = (Vec::new(), Vec::new());
     let contigs = [("chr1".to_owned(), 250_000_000)];
