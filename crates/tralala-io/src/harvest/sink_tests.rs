@@ -219,7 +219,7 @@ fn unplaced_sweep_is_thread_count_invariant() {
             .build()
             .unwrap();
         let g = gate(RescueGuardParams::DEFAULT, from_rescue);
-        let sinks = (&[][..], usize::MAX, u64::MAX, g);
+        let sinks = no_sinks(&g, u64::MAX);
         let open =
             || -> Result<UnplacedReader, IoError> { Err(IoError::MissingContig(String::new())) };
         pool.install(|| {
@@ -382,7 +382,7 @@ fn concurrent_sink_fetch_is_thread_count_invariant() {
             .num_threads(threads)
             .build()
             .unwrap();
-        let sinks = (&[][..], usize::MAX, window_bp, SinkGateParams::DEFAULT);
+        let sinks = no_sinks(&SinkGateParams::DEFAULT, window_bp);
         let irr = pool
             .install(|| {
                 rescue_mates_and_harvest_sinks(
@@ -545,7 +545,7 @@ fn rescue_guard_harvest_skips_mates_on_dense_contigs_only() {
                 (&mut reader, &open),
                 (&loci, &[]),
                 &mut reads,
-                (&[][..], usize::MAX, u64::MAX, gate(guard, true)),
+                no_sinks(&gate(guard, true), u64::MAX),
             )
         })
         .unwrap();
@@ -600,7 +600,7 @@ fn irr_from_rescue_off_counts_only_reads_in_sink_tracts() {
                 (&mut reader, &open),
                 (&loci, &[]),
                 &mut reads,
-                (sinks, usize::MAX, u64::MAX, g),
+                (sinks, usize::MAX, u64::MAX, g, anchor_bp()),
             )
         })
         .unwrap();
@@ -650,7 +650,7 @@ fn capture_efficiency_with(pure_dense: bool, guard: RescueGuardParams) -> f64 {
             (&mut reader, &open),
             (&loci, &[]),
             &mut reads,
-            (&[][..], usize::MAX, u64::MAX, gate(guard, true)),
+            no_sinks(&gate(guard, true), u64::MAX),
         )
     })
     .unwrap()
@@ -684,4 +684,14 @@ fn rescue_guard_drop_keeps_capture_efficiency_near_guard_off() {
 
 fn bags(reads: &[Vec<RawReadRecord>]) -> Vec<ReadBag> {
     reads.iter().cloned().map(ReadBag::from).collect()
+}
+
+/// The junction anchor length the sweep takes from `min_anchor_bp`.
+fn anchor_bp() -> usize {
+    tralala_core::genotype::ShortModelParams::default().min_anchor_bp
+}
+
+/// A sweep of no sink tracts under `gate`, fetching `window_bp` windows.
+fn no_sinks(gate: &SinkGateParams, window_bp: u64) -> super::super::SinkSweep<'static> {
+    (&[], usize::MAX, window_bp, *gate, anchor_bp())
 }

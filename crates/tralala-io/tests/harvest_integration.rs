@@ -23,8 +23,17 @@ use tralala_io::harvest::{
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 /// No reference sinks, no mate-rescue window cap.
-const NO_SINKS: (&[SinkTract], usize, u64, u64, SinkGateParams) =
-    (&[], usize::MAX, u64::MAX, 1 << 20, SinkGateParams::DEFAULT);
+fn no_sinks() -> (&'static [SinkTract], usize, u64, u64, SinkGateParams, usize) {
+    let anchor_bp = tralala_core::genotype::ShortModelParams::default().min_anchor_bp;
+    (
+        &[],
+        usize::MAX,
+        u64::MAX,
+        1 << 20,
+        SinkGateParams::DEFAULT,
+        anchor_bp,
+    )
+}
 use tralala_core::genotype::sink_gate::{PureIrrParams, SinkGateParams};
 
 /// Short-read `FASTQ` harvest with the default pure-`IRR` tests.
@@ -311,7 +320,7 @@ fn indexed_and_stream_bam_harvest_rescues_remote_sink_mates_and_unplaced_irrs() 
     let bam_path = dir.join("sample.bam");
     write_two_contig_indexed_bam(&bam_path, &contigs, &r0, &r1, &unp)?;
 
-    let ds = harvest_bam_loci(&bam_path, &fasta, &specs, TechMode::ShortRead, NO_SINKS)?;
+    let ds = harvest_bam_loci(&bam_path, &fasta, &specs, TechMode::ShortRead, no_sinks())?;
     assert_eq!(ds.sample_name, "TEST_SAMPLE");
     assert_eq!(ds.locus_reads[0].len(), 2);
     assert_eq!(ds.locus_reads[0].to_records()[0].lead_soft_clip, 5);
@@ -326,7 +335,7 @@ fn indexed_and_stream_bam_harvest_rescues_remote_sink_mates_and_unplaced_irrs() 
     assert!(prof_str.contains("AGC\t"));
 
     std::fs::remove_file(dir.join("sample.bam.bai"))?;
-    let ds_stream = harvest_bam_loci(&bam_path, &fasta, &specs, TechMode::ShortRead, NO_SINKS)?;
+    let ds_stream = harvest_bam_loci(&bam_path, &fasta, &specs, TechMode::ShortRead, no_sinks())?;
     assert_eq!(ds_stream.locus_reads[0].len(), 2);
     assert_eq!(
         ds_stream.global_irr_pool.counts_by_motif.get(&cag_canon),
@@ -365,10 +374,10 @@ fn bam_from_other_reference_build_is_rejected_in_indexed_and_stream_modes() -> T
     let bam_path = dir.join("sample.bam");
     write_two_contig_indexed_bam(&bam_path, &contigs, &r0, &r1, &unp)?;
 
-    let indexed = harvest_bam_loci(&bam_path, &fasta, &specs, TechMode::ShortRead, NO_SINKS);
+    let indexed = harvest_bam_loci(&bam_path, &fasta, &specs, TechMode::ShortRead, no_sinks());
     assert!(matches!(indexed, Err(IoError::ContigLengthMismatch { .. })));
     std::fs::remove_file(dir.join("sample.bam.bai"))?;
-    let stream = harvest_bam_loci(&bam_path, &fasta, &specs, TechMode::ShortRead, NO_SINKS);
+    let stream = harvest_bam_loci(&bam_path, &fasta, &specs, TechMode::ShortRead, no_sinks());
     assert!(matches!(stream, Err(IoError::ContigLengthMismatch { .. })));
     let _ = std::fs::remove_dir_all(&dir);
     Ok(())
@@ -435,9 +444,9 @@ fn stream_mode_rescues_mates_split_across_neighbouring_loci_like_indexed_mode() 
         &[],
     )?;
 
-    let indexed = harvest_bam_loci(&bam_path, &fasta, &specs, TechMode::ShortRead, NO_SINKS)?;
+    let indexed = harvest_bam_loci(&bam_path, &fasta, &specs, TechMode::ShortRead, no_sinks())?;
     std::fs::remove_file(dir.join("sample.bam.bai"))?;
-    let stream = harvest_bam_loci(&bam_path, &fasta, &specs, TechMode::ShortRead, NO_SINKS)?;
+    let stream = harvest_bam_loci(&bam_path, &fasta, &specs, TechMode::ShortRead, no_sinks())?;
     for ds in [&indexed, &stream] {
         assert_eq!(ds.locus_reads[0].len(), 2, "locus A");
         assert_eq!(ds.locus_reads[1].len(), 2, "locus B");
@@ -621,7 +630,7 @@ fn unplaced_pure_irr_pairs_reach_pool_without_anchor_and_keep_duplicates() -> Te
     bai[tail..].copy_from_slice(&700_000_u64.to_le_bytes());
     std::fs::write(&bai_path, bai)?;
 
-    let ds = harvest_bam_loci(&bam_path, &fasta, &specs, TechMode::ShortRead, NO_SINKS)?;
+    let ds = harvest_bam_loci(&bam_path, &fasta, &specs, TechMode::ShortRead, no_sinks())?;
     let cag_canon = canonical_motif(b"CAG");
     // markdup cannot tell in-repeat PCR copies (degenerate coordinates): the 0x400 pair counts.
     assert_eq!(ds.global_irr_pool.counts_by_motif.get(&cag_canon), Some(&2));

@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use tralala_core::catalog::{CompiledSegment, LocusSpec};
-use tralala_core::genotype::sink_gate::{PureIrrParams, SinkGateParams};
+use tralala_core::genotype::sink_gate::PureIrrParams;
 use tralala_core::genotype::{
     GlobalIrrPool, LocusRefContext, RawReadRecord, ReadBag, short_unit_tuple_kmers,
 };
@@ -572,14 +572,18 @@ pub(crate) fn rescue_mates_and_harvest_sinks<R: IndexedAlignments + Send>(
     readers: (&mut R, &(impl Fn() -> Result<R, IoError> + Sync)),
     (loci, ref_contexts): (&[LocusSpec], &[LocusRefContext]),
     locus_reads: &mut [ReadBag],
-    (sinks, max_rescue_windows, window_bp, gate): (&[SinkTract], usize, u64, SinkGateParams),
+    (sinks, max_rescue_windows, window_bp, gate, anchor_bp): super::SinkSweep<'_>,
 ) -> Result<GlobalIrrPool, IoError> {
     let (reader, open_sibling) = readers;
     let num_refs = reader.header().contigs().len();
     let mut plan = build_rescue_plan(loci, locus_reads, (num_refs, max_rescue_windows));
     let motif_table = CatalogMotifTable {
         pure_irr: gate.pure_irr,
-        junctions: JunctionFlanks::new(loci, ref_contexts, &gate.pure_irr),
+        junctions: JunctionFlanks::new(
+            loci,
+            ref_contexts,
+            (anchor_bp, gate.pure_irr.junction_max_piece_bp),
+        ),
         ..compile_catalog_motif_table(loci)
     };
     let planned = |p: &RescuePlan| p.sink_intervals.values().map(Vec::len).sum::<usize>();
