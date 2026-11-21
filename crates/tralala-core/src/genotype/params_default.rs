@@ -145,6 +145,7 @@ impl Default for ShortModelParams {
             edge_insert_key_bp: 8,
             markdup_copy_max_mismatch: 3,
             markdup_copy_min_base_q: 20,
+            markdup_copy_max_stutter_units: 3,
             short_anchor_min_llr: 6.9,
             far_flank_max_indel_bp: 15,
             far_flank_indel_llr: 30.0,
