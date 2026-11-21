@@ -119,15 +119,14 @@ impl ShortModelParams {
                 usize::try_from(self.markdup_copy_max_mismatch)
                     .is_ok_and(|m| m < self.min_anchor_bp),
             ),
-            // SAM spec: a base quality is a Phred score 0..=93 (`!`..`~`).
             (
-                "markdup_copy_min_base_q <= 93",
-                self.markdup_copy_min_base_q <= 93,
+                "markdup_copy_min_base_q <= MAX_PHRED",
+                self.markdup_copy_min_base_q <= crate::genotype::types::MAX_PHRED,
             ),
             (
-                "markdup_copy_max_stutter_units <= STUTTER_HALF_WIDTH_UNITS",
-                self.markdup_copy_max_stutter_units
-                    <= crate::genotype::short_rates::STUTTER_HALF_WIDTH_UNITS,
+                "markdup_copy_max_stutter_units <= STUTTER_HALF_WIDTH",
+                usize::try_from(self.markdup_copy_max_stutter_units)
+                    .is_ok_and(|k| k <= crate::genotype::short_rates::STUTTER_HALF_WIDTH),
             ),
         ]
     }

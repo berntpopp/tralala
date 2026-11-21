@@ -10,7 +10,7 @@ use crate::genotype::posterior::solve_tuples;
 use crate::genotype::short::{AllocatedIrrEvidence, genotype_short_locus};
 use crate::genotype::short_allele::materialize_short_allele;
 use crate::genotype::short_grid::{ActiveBranch, select_active_branches};
-use crate::genotype::short_rates::stutter_probs_7;
+use crate::genotype::short_rates::{stutter_index, stutter_probs_7};
 use crate::genotype::types::{
     AssayMode, EvidenceCounts, LocusCall, LocusJob, sort_coupled_alleles,
 };
@@ -52,14 +52,14 @@ fn enclosing_mol_prob(
         return 1e-5;
     }
     let delta = i64::from(obs_c) - i64::from(repcn);
-    let st = if (-3..=3).contains(&delta) {
+    let st = if let Some(i) = stutter_index(delta) {
         let probs = stutter_probs_7(
             repcn,
             branch.min_counted_units,
             profile.pcr,
             &profile.short_model,
         );
-        probs[usize::try_from(delta + 3).unwrap_or(3)]
+        probs[i]
     } else {
         1e-4
     };

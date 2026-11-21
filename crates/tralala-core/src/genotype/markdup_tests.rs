@@ -1,6 +1,6 @@
 //! `markdup` false positives at a repeat (ws-32).
 
-use super::{CopyRule, DupJudge};
+use super::{CopyRule, DupJudge, clear_false_dups};
 use crate::automaton::DecompScratch;
 use crate::catalog::{LocusSpec, parse_trgt_catalog};
 use crate::genotype::calibrate::SampleProfile;
@@ -185,4 +185,26 @@ fn forward_reads_with_a_mate_outside_the_repeat() {
     let mut judge = DupJudge::new((&seed, &|_| true), &locus, rule);
     assert!(!judge.takes_back(&[&copy.0, &copy.1], &locus));
     assert!(judge.takes_back(&[&other.0, &other.1], &locus));
+}
+
+/// The reads a judge takes back lose their `0x400` for every later filter (motif class call,
+/// capture gate); a PCR copy and a duplicate in the flank keep it (ws-32 r6).
+#[test]
+fn taken_back_templates_lose_the_duplicate_flag() {
+    let Some(locus) = locus("chr1\t200\t260\tID=T;MOTIFS=CAG;STRUC=(CAG)n\n") else {
+        return;
+    };
+    let lf = random_bases(32, 200);
+    let mut flank = parked("d", &lf, 30, 0x400);
+    (flank.pos0, flank.end0, flank.flag) = (20, 170, 0x400);
+    let reads = [
+        parked("a", &lf, 30, 0),
+        parked("b", &lf, 40, 0x400),
+        parked("c", &lf, 30, 0x400),
+        flank,
+    ];
+    let rule = CopyRule::of(&ShortModelParams::default());
+    let out = clear_false_dups(&reads, &locus, rule);
+    let dup: Vec<bool> = out.iter().map(RawReadRecord::is_duplicate).collect();
+    assert_eq!(dup, [false, false, true, true]);
 }

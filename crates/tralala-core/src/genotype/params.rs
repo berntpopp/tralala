@@ -353,9 +353,12 @@ pub struct ShortModelParams {
     /// Most bases, read from the 5' end, in which a dup-flagged read whose 5' end lies in the
     /// tract may differ from a counted read on its `markdup` key and still be its PCR copy; one
     /// differing more is another molecule parked there and counts (ws-32). `3`: a copy differs
-    /// only by base errors, about 0.75 per 150 bp read at an Illumina 0.5% error rate, so 3
-    /// keeps > 99% of copies (Poisson); another molecule's flank comes in shifted and differs in
-    /// about 3/4 of its flank bases, at least `min_anchor_bp` of them, hence the bound
+    /// only by base errors, and both reads carry them: about 1.5 differing bases per 150 bp pair
+    /// at an Illumina 0.5% error rate, so 3 keeps ~93% of copies (Poisson, `P(X <= 3)`) before
+    /// [`Self::markdup_copy_min_base_q`] drops the low-quality ones, most of them (210 exomes vs
+    /// main: 107 rows changed without that filter, 35 with it). Another molecule's flank comes
+    /// in shifted and differs in about 3/4 of its flank bases, at least `min_anchor_bp` of
+    /// them, hence the bound
     /// `< min_anchor_bp`. Checked on sim HTT se150 17/40 (htt30) and 210 real exomes.
     pub markdup_copy_max_mismatch: u32,
     /// Base quality from which a mismatch counts against [`Self::markdup_copy_max_mismatch`]
@@ -368,7 +371,7 @@ pub struct ShortModelParams {
     /// read on its `markdup` key and still be its PCR stutter copy (`1`: +-1 unit is the dominant
     /// stutter product; +-2/+-3 would collapse real molecules parked 2-3 units apart, about 1 in
     /// 3 at deep loci, for little gain: coordinator decision, ws-32 r5). At most
-    /// `STUTTER_HALF_WIDTH_UNITS` (`short_rates`), the stutter model's explicit window.
+    /// `STUTTER_HALF_WIDTH` (`short_rates`), the stutter model's explicit window.
     /// A stutter copy reads the same 5' tract, then the flank a unit nearer or farther; counted,
     /// it fakes a -1/+1 allele. A shift is compared only where its overlap reaches
     /// `min_anchor_bp` bases past the read's tract (a VNTR unit can exceed the read).
