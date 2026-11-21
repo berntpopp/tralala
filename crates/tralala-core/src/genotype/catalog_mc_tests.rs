@@ -109,3 +109,82 @@ fn a_spacer_literal_adds_no_unit() -> TestResult {
     );
     Ok(())
 }
+
+/// ws-38 r2: a one-mismatch 1 or 2 bp "unit" is half its motif or more, so it is no
+/// interruption: `GGGTCCC` between `A` and `T` and `GGTT` between `CA` and `TG` are spacers.
+#[test]
+fn short_motif_spacers_add_no_unit() -> TestResult {
+    for (struc, motifs) in [
+        ("(A)nGGGTCCC(T)n", [b"A".to_vec(), b"T".to_vec()]),
+        ("(CA)nGGTT(TG)n", [b"CA".to_vec(), b"TG".to_vec()]),
+    ] {
+        let mut c = htt(None)?;
+        c.struc = struc.to_owned();
+        c.motifs_ref = motifs.to_vec();
+        assert_eq!(
+            report(vec![c.clone()], CatalogMcParams::DEFAULT),
+            vec![c],
+            "{struc}"
+        );
+    }
+    Ok(())
+}
+
+/// ws-38 r2: the call's other unit fields move with `REPCN` (a long-read compound call is
+/// reported the same way): `SUMCI` by both alleles' shift, `BOTH_GE` and `MOSAIC_REPCN` by one;
+/// a spanning read's units by its allele's shift, a partial's lower bound stays.
+#[test]
+fn unit_fields_and_spanning_reads_move_with_repcn() -> TestResult {
+    use crate::genotype::read_evidence::{EvidenceKind, ReadEvidence, Strand};
+    let mut c = htt(None)?;
+    c.read_tech = crate::genotype::TechMode::HiFi;
+    (c.sum_repcn_ci, c.both_alleles_ge, c.mosaic_repcn) = (Some((67, 65, 72)), Some(20), vec![60]);
+    let read = |kind, units| ReadEvidence {
+        kind,
+        allele: Some(1),
+        units,
+        flank_l: 10,
+        flank_r: 10,
+        strand: Strand::Forward,
+        segs: Vec::new(),
+    };
+    c.read_evidence = Some(vec![
+        read(EvidenceKind::Spanning, 47),
+        read(EvidenceKind::InRepeat, 30),
+    ]);
+    let out = report(vec![c], CatalogMcParams::DEFAULT).remove(0);
+    assert_eq!(
+        (out.sum_repcn_ci, out.both_alleles_ge, out.mosaic_repcn),
+        (Some((75, 73, 80)), Some(24), vec![64])
+    );
+    let units: Vec<u32> = (out.read_evidence.iter().flatten())
+        .map(|e| e.units)
+        .collect();
+    assert_eq!(units, [51, 30]);
+    Ok(())
+}
+
+/// ws-38 r2: `first_motif` needs one listed motif per tract: an IUPAC `(GCN)n` (four expanded
+/// motifs) or a one-tract `STRUC` keeps the total, as does an allele with an unknown `MC`.
+#[test]
+fn first_motif_falls_back_to_the_total() -> TestResult {
+    let first = CatalogMcParams {
+        repcn: CatalogRepcn::FirstMotif,
+        ..CatalogMcParams::DEFAULT
+    };
+    let mut gcn = htt(None)?;
+    gcn.struc = "(GCN)n".to_owned();
+    gcn.motifs_ref = [b"GCA", b"GCC", b"GCG", b"GCT"]
+        .map(|m| m.to_vec())
+        .to_vec();
+    for a in &mut gcn.alleles {
+        a.motif_counts = vec![3, 4, 2, 1];
+        (a.repcn, a.ci_lo, a.ci_hi) = (10, 10, 10);
+    }
+    assert_eq!(report(vec![gcn.clone()], first), vec![gcn]);
+    let mut unknown = htt(None)?;
+    unknown.alleles[0].motif_counts.clear();
+    let out = report(vec![unknown], first).remove(0);
+    assert_eq!(shown(&out)[0], (24, 24, 24, vec![]));
+    Ok(())
+}
