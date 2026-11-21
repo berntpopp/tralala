@@ -22,8 +22,17 @@ use tralala_io::harvest::{
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 /// No reference sinks, no mate-rescue window cap.
-const NO_SINKS: (&[SinkTract], usize, u64, u64, SinkGateParams) =
-    (&[], usize::MAX, u64::MAX, 1 << 20, SinkGateParams::DEFAULT);
+fn no_sinks() -> (&'static [SinkTract], usize, u64, u64, SinkGateParams, usize) {
+    let anchor_bp = tralala_core::genotype::ShortModelParams::default().min_anchor_bp;
+    (
+        &[],
+        usize::MAX,
+        u64::MAX,
+        1 << 20,
+        SinkGateParams::DEFAULT,
+        anchor_bp,
+    )
+}
 use tralala_core::genotype::sink_gate::{PureIrrParams, SinkGateParams};
 type RecPairVec = Vec<(BamRecord, Vec<u8>)>;
 
@@ -236,7 +245,7 @@ fn capture_efficiency_ignores_rescued_plain_flank_mates() -> TestResult {
     let bam_path = dir.join("plain_mates.bam");
     write_indexed_bam_with_rg(&bam_path, "\tPL:ILLUMINA", &contigs, &[ref0, ref1], &[])?;
 
-    let ds = harvest_bam_loci(&bam_path, &fasta, &specs, TechMode::Auto, NO_SINKS)?;
+    let ds = harvest_bam_loci(&bam_path, &fasta, &specs, TechMode::Auto, no_sinks())?;
     assert_eq!(ds.platform_hint, Some(TechMode::ShortRead));
     assert_eq!(ds.locus_reads[0].len(), 20);
     assert!((ds.global_irr_pool.capture_efficiency - 1.0).abs() < 1e-12);
@@ -393,7 +402,7 @@ fn multi_unit_vntr_dimers_harvest_paired_irrs_in_bam_and_fastq() -> TestResult {
     let bam_path = dir.join("vntr.bam");
     write_indexed_bam_with_rg(&bam_path, "", &contigs, &[Vec::new()], &unplaced)?;
 
-    let ds_bam = harvest_bam_loci(&bam_path, &fasta, &specs, TechMode::ShortRead, NO_SINKS)?;
+    let ds_bam = harvest_bam_loci(&bam_path, &fasta, &specs, TechMode::ShortRead, no_sinks())?;
     assert_eq!(
         ds_bam.global_irr_pool.counts_by_motif.get(&matched_cm),
         Some(&1)
@@ -484,7 +493,7 @@ fn skips_duplex_parents_and_projects_locus_windowed_cpg_methylation() -> TestRes
     let bam_path = dir.join("ont.bam");
     write_indexed_bam_with_rg(&bam_path, "\tPL:ONT", &contigs, &[recs], &[])?;
 
-    let ds = harvest_bam_loci(&bam_path, &fasta, &specs, TechMode::Auto, NO_SINKS)?;
+    let ds = harvest_bam_loci(&bam_path, &fasta, &specs, TechMode::Auto, no_sinks())?;
     assert_eq!(ds.platform_hint, Some(TechMode::Ont));
     assert!(
         ds.infer_sex(&tralala_core::catalog::SexInferenceParams::default())
@@ -499,7 +508,7 @@ fn skips_duplex_parents_and_projects_locus_windowed_cpg_methylation() -> TestRes
     assert_eq!(ds.locus_reads[1].len(), 0);
 
     std::fs::remove_file(dir.join("ont.bam.bai"))?;
-    let ds_stream = harvest_bam_loci(&bam_path, &fasta, &specs, TechMode::Auto, NO_SINKS)?;
+    let ds_stream = harvest_bam_loci(&bam_path, &fasta, &specs, TechMode::Auto, no_sinks())?;
     assert_eq!(ds_stream.platform_hint, Some(TechMode::Ont));
     assert_eq!(ds_stream.locus_reads[0].len(), 1);
     assert!(ds_stream.locus_reads[0].to_records()[0].cpg_meth.unwrap() < 0.01);

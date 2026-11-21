@@ -302,12 +302,13 @@ pub fn harvest_bam_loci(
     fasta: &IndexedFasta,
     raw_loci: &[LocusSpec],
     tech_hint: TechMode,
-    (sinks, max_rescue, window_bp, merge_gap, gate): (
+    (sinks, max_rescue, window_bp, merge_gap, gate, anchor_bp): (
         &[SinkTract],
         usize,
         u64,
         u64,
         SinkGateParams,
+        usize,
     ),
 ) -> Result<HarvestedDataset, IoError> {
     if bam_path == Path::new("-") {
@@ -339,7 +340,7 @@ pub fn harvest_bam_loci(
                 (&mut reader, &open_sibling),
                 prep,
                 (effective_tech, platform_hint),
-                (sinks, max_rescue, window_bp, gate),
+                (sinks, max_rescue, window_bp, gate, anchor_bp),
             )
         }
         Err(IoError::InvalidIndex(_)) => {
@@ -409,12 +410,16 @@ fn harvest_locus_spans<R: IndexedAlignments + Send>(
     Ok(locus_reads)
 }
 
+/// The sink sweep's `(sinks, max rescue windows per locus, fetch window bp, gate,
+/// min_anchor_bp)`: the last is the junction anchor length of routed pure reads (ws-29).
+pub type SinkSweep<'a> = (&'a [SinkTract], usize, u64, SinkGateParams, usize);
+
 fn harvest_indexed_bam<R: IndexedAlignments + Send>(
     bam_path: &Path,
     (reader, open_sibling): (&mut R, &(impl Fn() -> Result<R, IoError> + Sync)),
     prep: PreparedCatalog,
     (effective_tech, platform_hint): (TechMode, Option<TechMode>),
-    (sinks, max_rescue, window_bp, gate): (&[SinkTract], usize, u64, SinkGateParams),
+    (sinks, max_rescue, window_bp, gate, anchor_bp): SinkSweep<'_>,
 ) -> Result<HarvestedDataset, IoError> {
     let PreparedCatalog {
         loci,
@@ -450,7 +455,7 @@ fn harvest_indexed_bam<R: IndexedAlignments + Send>(
         (reader, open_sibling),
         (&loci, &ref_contexts),
         &mut locus_reads,
-        (sinks, max_rescue, window_bp, gate),
+        (sinks, max_rescue, window_bp, gate, anchor_bp),
     )?;
 
     Ok(HarvestedDataset {
@@ -474,7 +479,7 @@ pub fn harvest_cram_loci(
     fasta: &IndexedFasta,
     raw_loci: &[LocusSpec],
     tech_hint: TechMode,
-    (sinks, max_rescue, window_bp, gate): (&[SinkTract], usize, u64, SinkGateParams),
+    (sinks, max_rescue, window_bp, gate, anchor_bp): SinkSweep<'_>,
 ) -> Result<HarvestedDataset, IoError> {
     let mut reader = crate::cram::CramIndexedReader::open(cram_path, fasta_path)?;
     // Siblings share the decoded reference and boundary containers.
@@ -489,7 +494,7 @@ pub fn harvest_cram_loci(
         (&mut reader, &open),
         prep,
         (effective_tech, platform_hint),
-        (sinks, max_rescue, window_bp, gate),
+        (sinks, max_rescue, window_bp, gate, anchor_bp),
     )
 }
 

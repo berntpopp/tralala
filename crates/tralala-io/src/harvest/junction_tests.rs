@@ -149,7 +149,13 @@ fn sweep(local: usize) -> (u32, Vec<RawReadRecord>, (LocusSpec, LocusRefContext)
         .unwrap();
     let irr = pool
         .install(|| {
-            let fetch = (&sinks[..], usize::MAX, u64::MAX, gate);
+            let fetch = (
+                &sinks[..],
+                usize::MAX,
+                u64::MAX,
+                gate,
+                tralala_core::genotype::ShortModelParams::default().min_anchor_bp,
+            );
             rescue_mates_and_harvest_sinks((&mut reader, &open), (&loci, &ctxs), &mut reads, fetch)
         })
         .unwrap();
@@ -232,7 +238,13 @@ fn a_pure_pair_never_routes_to_a_locus_of_another_motif() {
         .unwrap();
     let irr = pool
         .install(|| {
-            let fetch = (&sinks[..], usize::MAX, u64::MAX, gate);
+            let fetch = (
+                &sinks[..],
+                usize::MAX,
+                u64::MAX,
+                gate,
+                tralala_core::genotype::ShortModelParams::default().min_anchor_bp,
+            );
             rescue_mates_and_harvest_sinks((&mut reader, &open), (&loci, &ctxs), &mut reads, fetch)
         })
         .unwrap();

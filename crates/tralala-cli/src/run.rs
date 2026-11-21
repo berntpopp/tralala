@@ -120,7 +120,7 @@ fn harvest_alignments(
     args: &CallArgs,
     fasta: &IndexedFasta,
     raw_loci: &[LocusSpec],
-    sinks: &(&[SinkTract], usize, u64, u64, SinkGateParams),
+    sinks: &(&[SinkTract], usize, u64, u64, SinkGateParams, usize),
 ) -> Result<HarvestedDataset, String> {
     if is_cram(path) {
         #[cfg(feature = "cram")]
@@ -129,7 +129,7 @@ fn harvest_alignments(
             fasta,
             raw_loci,
             args.tech,
-            (sinks.0, sinks.1, sinks.2, sinks.4),
+            (sinks.0, sinks.1, sinks.2, sinks.4, sinks.5),
         )
         .map_err(|e| format!("CRAM harvest failed on '{}': {e}", path.display()));
         #[cfg(not(feature = "cram"))]
@@ -156,6 +156,25 @@ fn load_irr_sinks(
     select_irr_sinks(off, args.irr_sinks.as_deref(), chr1_len)
 }
 
+/// The sink sweep settings of `m` for `assay`: `(sinks, rescue windows per locus, fetch window,
+/// merge gap, gate, min_anchor_bp)`, the last the routed junction reads' anchor length (ws-29).
+fn sink_fetch<'a>(
+    sinks: &'a [SinkTract],
+    m: &ShortModelParams,
+    assay: tralala_core::genotype::AssayMode,
+) -> (&'a [SinkTract], usize, u64, u64, SinkGateParams, usize) {
+    let gate = m.sink_gate.for_assay(assay);
+    let windows = (m.max_rescue_windows_per_locus, m.sink_fetch_window_bp);
+    (
+        sinks,
+        windows.0,
+        windows.1,
+        m.io_merge_gap_bytes,
+        gate,
+        m.min_anchor_bp,
+    )
+}
+
 /// Catalogue size above which `call` warns (design §4.10).
 const SCALE_WARN_LOCI: usize = 50_000;
 
@@ -180,7 +199,7 @@ fn harvest_reads(
     args: &CallArgs,
     fasta: &IndexedFasta,
     raw_loci: &[LocusSpec],
-    sinks: &(&[SinkTract], usize, u64, u64, SinkGateParams),
+    sinks: &(&[SinkTract], usize, u64, u64, SinkGateParams, usize),
 ) -> Result<HarvestedDataset, String> {
     if let Some(ref bam_path) = args.bam {
         harvest_alignments(bam_path, args, fasta, raw_loci, sinks)
@@ -282,12 +301,9 @@ fn run_call<W: Write>(args: &CallArgs, stdout_sink: &mut W) -> Result<(), String
 
     let (mut sinks, sinks_label) = load_irr_sinks(args, &fasta)?;
     drop_unused_long_tracts(&mut sinks, args.assay, &short_model);
-    let m = &short_model;
-    let (rescue_cap, window_bp) = (m.max_rescue_windows_per_locus, m.sink_fetch_window_bp);
-    let (gap, gate) = (m.io_merge_gap_bytes, m.sink_gate_for(args.assay));
+    let fetch = sink_fetch(&sinks, &short_model, args.assay);
     let pool = build_pool(args.threads)?;
     tralala_core::phase::mark("catalog+fasta+sinks load");
-    let fetch = (&sinks[..], rescue_cap, window_bp, gap, gate);
     let ds = pool.install(|| harvest_reads(args, &fasta, &raw_loci, &fetch))?;
     debug_irr_pool(&ds);
 

@@ -38,11 +38,6 @@ pub struct PureIrrParams {
     /// Purity both mates reach on a capture assay (`0.95`): native GC-rich tract reads at
     /// 50-85 % leak into the pool of a capture library, expansion fragments are near pure.
     pub capture_min_purity: f64,
-    /// Exact flank bases at a read end that make a pure-scoring read its locus's junction read
-    /// (ws-29): `min_anchor_bp` (default 10), which [`ShortModelParams::sink_gate_for`](super::params::ShortModelParams::sink_gate_for) copies
-    /// in; not a knob of its own.
-    #[serde(skip)]
-    pub junction_anchor_bp: usize,
     /// Longest junction flank piece tested at a pure-scoring read's end (`63`, ws-29): the
     /// classifier's 64 bp flank probe (`fragment_anchor::FLANK_PROBE_BP`) less one, the longest
     /// terminal piece `short_terminal_anchor` tests. The fragwide `C9` 2/60 sink pairs held
@@ -56,7 +51,6 @@ impl PureIrrParams {
         min_purity: 0.85,
         family_min_explained_bases: 3,
         capture_min_purity: 0.95,
-        junction_anchor_bp: 10,
         junction_max_piece_bp: 63,
     };
 
@@ -73,17 +67,6 @@ impl PureIrrParams {
 impl Default for PureIrrParams {
     fn default() -> Self {
         Self::DEFAULT
-    }
-}
-
-impl super::params::ShortModelParams {
-    /// The sink gate of `assay` ([`SinkGateParams::for_assay`]), its junction reads anchored
-    /// at `min_anchor_bp` like the classifier's.
-    #[must_use]
-    pub fn sink_gate_for(&self, assay: super::types::AssayMode) -> SinkGateParams {
-        let mut gate = self.sink_gate.for_assay(assay);
-        gate.pure_irr.junction_anchor_bp = self.min_anchor_bp;
-        gate
     }
 }
 
@@ -246,17 +229,14 @@ mod tests {
         assert!(ShortModelParams::from_json(r#"{"sink_gate":{"pure_irr":{"x":1}}}"#).is_err());
     }
 
-    /// The junction piece cap is a validated knob; the anchor length is `min_anchor_bp`'s.
+    /// The junction piece cap is a validated knob (the anchor length is `min_anchor_bp`).
     #[test]
     fn junction_piece_knobs_follow_config() {
         let m = ShortModelParams::default();
         assert_eq!(m.sink_gate.pure_irr.junction_max_piece_bp, 63);
-        let j = r#"{"min_anchor_bp":12,"sink_gate":{"pure_irr":{"junction_max_piece_bp":40}}}"#;
+        let j = r#"{"sink_gate":{"pure_irr":{"junction_max_piece_bp":40}}}"#;
         let m = ShortModelParams::from_json(j).unwrap();
-        let g = m
-            .sink_gate_for(super::super::types::AssayMode::Wgs)
-            .pure_irr;
-        assert_eq!((g.junction_anchor_bp, g.junction_max_piece_bp), (12, 40));
+        assert_eq!(m.sink_gate.pure_irr.junction_max_piece_bp, 40);
         let bad = r#"{"sink_gate":{"pure_irr":{"junction_max_piece_bp":0}}}"#;
         assert!(ShortModelParams::from_json(bad).is_err());
     }
