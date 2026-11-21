@@ -138,10 +138,10 @@ fn pure_ccg_carriers_are_called() -> TestResult {
     Ok(())
 }
 
-/// A forward read anchored by 105 bp of 5' flank whose insert ends 4 bp into the repeat, then
-/// reads on (past the insert) through `(CCGCTG)n` read-through: the clip shortens its tail to
-/// 4 bp, but the read is still the locus's own flank-anchored read (the capture `NoReads` gate
-/// counts it: real `TBC1D7` 4/4 exomes lost their call when such reads vanished).
+/// A forward read anchored by 105 bp of 5' flank, 4 bp into the repeat, then a `42S` clip of
+/// `(CCGCTG)n` without adapter beside a `TLEN` of 109: `TLEN` omits soft-clipped mate bases, so
+/// this is no read-through and the read keeps its tail and counts (real exomes lost calls when
+/// a `TLEN`-only clip cut such reads, ws-24).
 #[test]
 fn clipped_read_through_read_still_counts() -> TestResult {
     let mut locus = tbc1d7()?;
