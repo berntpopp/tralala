@@ -1601,3 +1601,10 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
 - Sim ACCEPT (it4P66m, BASE 22f3d5e): only tbc1d7i ONT changed: tbciiont s0000 5/5 -> 4/4, s0001 4/5 -> 4/4 (truth), flags cleared, PASS 11 -> 13, wrong PASS 0. All 19 v3 cells, misshet 0/4620, lr2n/lr2o 0/498, panel 0/25 unchanged.
 - Charité rwspeed HG002 0 changed rows (long-read-only path; short-read HG002/CHM unaffected by construction). check.sh full green on 22f3d5e.
 - Auto-merge under the user's sim-ACCEPT + clean-rwspeed rule.
+
+## R139 (2026-11-21): ws-35 HTT TRGT-catalogue read counts counted once merged to main
+
+- Resized compound calls (TRGT-catalogue HTT split into CAG/CCG segments) count each read once in the per-class TSV count fields; previously reads were double counted across segments. VCF output unchanged. No new params.
+- Evidence: htt30 32/120 and sca1pure 6/28 HTT rows change count fields only; count/evidence mismatches 30 -> 0 and 6 -> 0; summed HTT counts 7449 -> 7195 (the duplicates). VCFs byte-identical.
+- Sim ACCEPT on calls (it4P67t/e, 01cbdad; 78b5f5e is the identical patch rebased onto 9e4a5a0): htt30/sca1pure TRGT and EH mode 0 changed. rwspeed69bb BIH HG002 + CHM 0 changed rows (all rc=0; the first rwspeed69 run was invalidated by a shared output dir). Charité HG002 0. check.sh full green.
+- Auto-merge under the user's sim-ACCEPT + clean-rwspeed rule.
