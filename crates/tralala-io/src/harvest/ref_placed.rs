@@ -1,8 +1,10 @@
 //! Pure reads the reference explains (ws-42): a GC-rich or same-motif reference tract's own
 //! reads reach the pure-read purity, and under a family label (`FMR1`'s `CCN`) codon mixes do
 //! too, so the pool's background depended on which loci were in scope. Such a read aligns where
-//! it came from with fewer edits than a pure repeat explains it; an in-repeat read of an
-//! expansion cannot: its one-unit shifts tie, so any clean placement is a near tie.
+//! it came from with fewer edits than a pure repeat explains it. An in-repeat read of an
+//! expansion is protected by the clip or indel cost past a reference tract shorter than the
+//! read; that weakens where a tract nearly holds the read (100 bp reads at `TBP` 114 bp,
+//! `RUNX2` 123 bp, `CNBP` 156 bp reference tracts).
 
 use tralala_core::num::usize_to_f64;
 use tralala_core::seq::repeat_edits;
@@ -162,6 +164,16 @@ mod tests {
             tally(&["FRA2A_AFF3"], &edits).get(b"CCG".as_slice()),
             Some(&1)
         );
+    }
+
+    /// ws-42 r2: an `FMR1` expansion read of `(CGG)9 AGG` blocks (family `CCN`) placed
+    /// `90M61S` at `MAPQ` 60, `NM` 2 counts: its 61 clipped bp outweigh its ~5 `AGG` edits.
+    #[test]
+    fn a_clipped_fmr1_interrupted_read_still_counts() {
+        let read = b"CGGCGGCGGCGGCGGCGGCGGCGGCGGAGG".repeat(6)[..151].to_vec();
+        let cigar = [op(CigarKind::Match, 90), op(CigarKind::SoftClip, 61)];
+        let got = tally(&["FXS_FMR1"], &pair("exp", &read, (60, Some(2)), &cigar));
+        assert_eq!(got.get(b"CCN".as_slice()), Some(&1), "{got:?}");
     }
 
     /// A pure read placed cleanly in a longer pure tract ties its repeat edits: it counts.

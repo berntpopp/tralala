@@ -10,8 +10,8 @@ use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::{
-    CramIndexedReader, DecodedContainer, RawContainer, bam_from_body, container_offsets,
-    overlaps_any, run_ends, synthetic_offset,
+    CramIndexedReader, DecodedContainer, RawContainer, container_offsets, overlaps_any, run_ends,
+    synthetic_offset,
 };
 use crate::IoError;
 use crate::bam::BamRecord;
@@ -129,9 +129,7 @@ impl CramIndexedReader {
             let full = once(&c.full, || self.decode_full(&c.raw))?;
             for (id, span, body) in &full.recs {
                 if hit(*id, *span) {
-                    out.push(bam_from_body(
-                        full.bam.get(body.clone()).unwrap_or_default(),
-                    )?);
+                    out.push(self.placed_record(full.bam.get(body.clone()).unwrap_or_default())?);
                 }
             }
             return Ok(out);

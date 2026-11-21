@@ -350,6 +350,37 @@ pub struct BamRecord {
 }
 
 impl BamRecord {
+    /// `NM` against `refseq` (its contig, 0-based): mismatched aligned bases plus inserted and
+    /// deleted bp. A non-`ACGT` reference base matches the read's `N`, as decoded bases do.
+    /// `None`: unmapped, or the alignment runs past `refseq`.
+    #[must_use]
+    pub fn reference_edits(&self, refseq: &[u8]) -> Option<u32> {
+        if self.is_unmapped() {
+            return None;
+        }
+        let base = |b: u8| match b.to_ascii_uppercase() {
+            c @ (b'A' | b'C' | b'G' | b'T') => c,
+            _ => b'N',
+        };
+        let (mut rp, mut qp, mut edits) = (usize::try_from(self.pos0).ok()?, 0, 0);
+        for op in &self.cigar {
+            let n = op.len() as usize;
+            match op.kind() {
+                CigarKind::Match | CigarKind::SeqMatch | CigarKind::SeqDiff => {
+                    let (r, q) = (refseq.get(rp..rp + n)?, self.seq.get(qp..qp + n)?);
+                    edits += r.iter().zip(q).filter(|(r, q)| base(**r) != **q).count();
+                    (rp, qp) = (rp + n, qp + n);
+                }
+                CigarKind::Ins => (qp, edits) = (qp + n, edits + n),
+                CigarKind::Del => (rp, edits) = (rp + n, edits + n),
+                CigarKind::SoftClip => qp += n,
+                CigarKind::RefSkip => rp += n,
+                CigarKind::HardClip | CigarKind::Pad => {}
+            }
+        }
+        u32::try_from(edits).ok()
+    }
+
     /// Reference bases consumed by `self.cigar` (`M`, `D`, `N`, `=`, `X`).
     #[must_use]
     pub fn cigar_ref_len(&self) -> u64 {
