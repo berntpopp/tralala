@@ -30,6 +30,7 @@ pub(crate) struct LongMutEvalEnv<'a> {
     pub(crate) assay: AssayMode,
     pub(crate) pcr: PcrMode,
     pub(crate) est_units_per_hap: f64,
+    pub(crate) adapters: crate::genotype::adapters::AdapterParams,
 }
 
 struct SpanHit {
@@ -497,6 +498,7 @@ pub(crate) fn evaluate_long_repeat_mut(env: &LongMutEvalEnv<'_>) -> RepeatMutRep
                 assay: env.assay,
                 pcr: env.pcr,
                 est_units_per_hap: env.est_units_per_hap,
+                adapters: env.adapters,
             });
         }
         return RepeatMutReport {

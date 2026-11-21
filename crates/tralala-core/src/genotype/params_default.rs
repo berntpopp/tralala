@@ -177,6 +177,7 @@ impl Default for ShortModelParams {
             catalog_mc: super::super::catalog_mc::CatalogMcParams::DEFAULT,
             class_motif: super::super::class_motif::ClassMotifParams::DEFAULT,
             read_evidence: super::super::read_evidence::ReadEvidenceParams::DEFAULT,
+            adapters: super::super::adapters::AdapterParams::DEFAULT,
         }
     }
 }

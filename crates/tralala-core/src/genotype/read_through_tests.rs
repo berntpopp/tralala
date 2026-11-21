@@ -1,4 +1,5 @@
 use super::RawReadRecord;
+use crate::genotype::adapters::AdapterParams;
 
 /// A 151 bp read of `C`s, with `adapter` written ending at (reverse) or starting at (forward) `at`.
 fn read(flag: u16, clips: (u32, u32), adapter: Option<(&[u8], usize)>) -> RawReadRecord {
@@ -19,11 +20,11 @@ fn read(flag: u16, clips: (u32, u32), adapter: Option<(&[u8], usize)>) -> RawRea
 const FWD: &[u8] = b"AGATCGGAAGAGCACACGT";
 const REV: &[u8] = b"CTACACGACGCTCTTCCGATCT";
 
-/// The real 30/500 cell read: reverse, `42S109M`; its first 42 bases are Illumina adapter read-through.
+/// The real 30/500 cell read: reverse, `42S109M`; its first 42 bases are Illumina `TruSeq` adapter read-through.
 #[test]
 fn reverse_read_through_drops_its_leading_adapter() {
     assert_eq!(
-        read(0x93, (42, 0), Some((REV, 42))).insert_span(),
+        read(0x93, (42, 0), Some((REV, 42))).insert_span(&AdapterParams::DEFAULT),
         (42, 151)
     );
 }
@@ -31,7 +32,7 @@ fn reverse_read_through_drops_its_leading_adapter() {
 #[test]
 fn forward_read_through_drops_its_trailing_adapter() {
     assert_eq!(
-        read(0x63, (0, 42), Some((FWD, 109))).insert_span(),
+        read(0x63, (0, 42), Some((FWD, 109))).insert_span(&AdapterParams::DEFAULT),
         (0, 109)
     );
 }
@@ -40,20 +41,29 @@ fn forward_read_through_drops_its_trailing_adapter() {
 /// `TLEN` 90; a `151M` read whose mate is `82S33M35S`, `TLEN` 132) is genome, never cut.
 #[test]
 fn clips_without_adapter_keep_every_base() {
-    assert_eq!(read(0x93, (47, 0), None).insert_span(), (0, 151));
-    assert_eq!(read(0x63, (0, 42), None).insert_span(), (0, 151));
-    assert_eq!(read(0xa3, (0, 0), None).insert_span(), (0, 151));
+    assert_eq!(
+        read(0x93, (47, 0), None).insert_span(&AdapterParams::DEFAULT),
+        (0, 151)
+    );
+    assert_eq!(
+        read(0x63, (0, 42), None).insert_span(&AdapterParams::DEFAULT),
+        (0, 151)
+    );
+    assert_eq!(
+        read(0xa3, (0, 0), None).insert_span(&AdapterParams::DEFAULT),
+        (0, 151)
+    );
 }
 
-/// Adapter never aligns: an adapter-like run in aligned bases stays.
+/// Adapter never aligns: an adapter-like run in aligned bases cuts nothing, clip included.
 #[test]
 fn aligned_bases_are_never_adapter() {
     assert_eq!(
-        read(0x63, (0, 20), Some((FWD, 109))).insert_span(),
-        (0, 131)
+        read(0x63, (0, 20), Some((FWD, 109))).insert_span(&AdapterParams::DEFAULT),
+        (0, 151)
     );
     assert_eq!(
-        read(0x93, (20, 0), Some((REV, 42))).insert_span(),
-        (20, 151)
+        read(0x93, (20, 0), Some((REV, 42))).insert_span(&AdapterParams::DEFAULT),
+        (0, 151)
     );
 }
