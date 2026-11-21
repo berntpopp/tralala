@@ -1662,3 +1662,11 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
 - rwspeed77 (e5973ca = same code): HG002 7 and CHM 9 changed rows, 0 GT/FILTER; REPCN -0.2 to -3.6 % on 5 LowGQ;WideCI calls, ruled quality-level. Independent reviews: 5a04de7 ship (follow-ups done); 13be5a3 ship with doc fixes (done in 59e15dd). check.sh full green (871 tests).
 - Still open on ws-29: the pure-pair pad (3748d85, held pending a CHM chr13 6/109 -> 6/422 trace) and its doc/sim-number mismatch. The 250u CCG overcall is mainly ws-42 (whole-pack vs single-pack, FRA2A +50-70u) and ws-36 (GC scope).
 - Auto-merge under the user's sim-ACCEPT + clean-rwspeed rule.
+
+## R147 (2026-11-21): ws-24 adapter clip on short-read partials merged to main
+
+- Short-read partials that read through into sequencing adapter are cut where the adapter match overlaps the adapter-side soft clip, including when the aligner extended 1+ bp into it; an adapter in aligned bases cuts nothing. If the kept tail does not decode, a bare lower-bound partial (overhang 0) is kept only for tails >= `partial_min_tail_bp` (the same rule as its adapter-free twin), in its own module `fragment_bare.rs`.
+- New serde `adapters` section (TruSeq `AGATCGGAAGAGC`/`GCTCTTCCGATCT`, Nextera `CTGTCTCTTATAC`/`AGATGTGTATAAGAGACAG`/`GTATAAGAGACAG`; these are the sequences repeat_mut trimmed before ws-24) shared by repeat_mut trimming and the partial clip. The literals 30 and 8.0 in `mean_units` are now `mut_default_units_per_hap` / `mut_short_min_units_per_hap`, defaults unchanged, origin commit 27803d0. Follow-up: the `clamp(6.0, 120.0)` bounds are still literals.
+- 210 real exomes vs ef8c401: 0 new no-calls; 1 GT/REPCN (SBMA 23/23 -> 22/23, GQ 4; 21 bp real TruSeq in one tail); 1 false MOSAIC_PATHOGENIC removed (TBP); 16 GQ/CI only.
+- Sim ACCEPT r2 it4P76, r3 it4P79 (vs it4P77), rebased ab07348 it4P81 (vs it4P78): 0 status changes, 0 new no-calls, rungref unchanged, catdense v1/v6 identical. rwspeed79 (7cf9c17): HG002 1 FILTER change, a correct reference call LowGQ -> PASS at a GIAB negative locus (GQ 13 -> 15); CHM 0 hard changes. Independent reviews: r1 and r2 findings all fixed in r3. check.sh full green (880 tests).
+- Auto-merge under the user's sim-ACCEPT + clean-rwspeed rule.
