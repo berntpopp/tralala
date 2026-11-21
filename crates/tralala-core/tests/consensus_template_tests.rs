@@ -47,3 +47,14 @@ fn eif4a3_c_expanded_template_is_c_units() -> TestResult {
     assert_eq!(template_mc(&locus, "default", 10)?, vec![0, 2, 8]);
     Ok(())
 }
+
+/// A class of fixed-length segments only (`FXS_FMR1` `hprc_9A9A6A9`, 36 units) still sizes its
+/// template to the asked count: pinning every segment made each long-read candidate 36 units
+/// (sim haplrv3 ONT T20 `17_3` called 36 `33_3`, ws-31 r1).
+#[test]
+fn all_fixed_class_template_keeps_the_asked_count() -> TestResult {
+    let locus = pack("FXS_FMR1")?;
+    let mc = template_mc(&locus, "hprc_9A9A6A9", 20)?;
+    assert_eq!(mc.iter().sum::<u32>(), 20, "{mc:?}");
+    Ok(())
+}
