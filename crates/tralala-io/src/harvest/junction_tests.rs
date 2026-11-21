@@ -113,15 +113,23 @@ fn local_pairs(window: &[u8]) -> Vec<RawReadRecord> {
     local
 }
 
-/// The sink sweep of [`sink_pairs`]: the pooled pairs and the locus's reads after it.
-fn sweep() -> (u32, Vec<RawReadRecord>, (LocusSpec, LocusRefContext)) {
+/// The sink sweep of [`sink_pairs`] with the last `local` `jx` mates (the anchored one first)
+/// also in the locus's own fetch, placed at the locus: the pooled pairs and the locus's reads.
+fn sweep(local: usize) -> (u32, Vec<RawReadRecord>, (LocusSpec, LocusRefContext)) {
     let mut rng = RngStream::new(29, "WS29_JUNCTION");
     let (lf, rf) = (random_seq(300, &mut rng), random_seq(300, &mut rng));
     let cat = "c0\t300\t318\tID=C9;MOTIFS=GGCCCC;STRUC=(GGCCCC)n\n";
     let loci = tralala_core::catalog::parse_trgt_catalog(cat).unwrap();
     let window = [lf.as_slice(), &b"GGCCCC".repeat(3), &rf].concat();
     let ctxs = [LocusRefContext::from_window(&loci[0], 0, &window).unwrap()];
-    let mut reader = sink_reader(sink_pairs(&lf));
+    let pairs = sink_pairs(&lf);
+    let mut held = local_pairs(&window);
+    for rec in pairs.iter().rev().filter(|r| r.qname == b"jx").take(local) {
+        let mut raw = crate::harvest::bam_convert::bam_record_to_raw(rec);
+        (raw.ref_id, raw.pos0, raw.end0, raw.mapq) = (0, 280, 430, 60);
+        held.push(raw);
+    }
+    let mut reader = sink_reader(pairs);
     let sinks = [SinkTract {
         chrom: "c1".to_owned(),
         start0: 49_990,
@@ -133,7 +141,7 @@ fn sweep() -> (u32, Vec<RawReadRecord>, (LocusSpec, LocusRefContext)) {
         irr_from_rescue: false,
         ..SinkGateParams::DEFAULT
     };
-    let mut reads = vec![ReadBag::from(local_pairs(&window))];
+    let mut reads = vec![ReadBag::from(held)];
     let open = || -> Result<ContigReader, IoError> { Err(IoError::MissingContig(String::new())) };
     let pool = rayon::ThreadPoolBuilder::new()
         .num_threads(1)
@@ -159,10 +167,21 @@ fn sweep() -> (u32, Vec<RawReadRecord>, (LocusSpec, LocusRefContext)) {
 /// sweep to the pool, all with an exact 10-40 bp flank piece the classifier anchors.
 #[test]
 fn a_sink_pair_with_an_exact_flank_piece_is_its_locus_anchored_irr() {
-    let (pooled, reads, (locus, ctx)) = sweep();
+    let (pooled, reads, (locus, ctx)) = sweep(0);
     assert_eq!(pooled, 1, "only the pure pair pools");
     let jx = reads.iter().filter(|r| r.qname == b"jx").count();
     assert_eq!(jx, 2, "both jx mates go to the locus once");
     let call = genotype_locus(&locus, &ctx, &reads, &GenotypeConfig::default(), None);
     assert_eq!(call.read_counts.anchored_irr, 1, "{:?}", call.read_counts);
+}
+
+/// A pair the locus fetch holds (both mates, or the anchored one whose mate sits on the sink)
+/// that also scores pure in the sink sweep counts once: never pooled, its mates held once.
+#[test]
+fn a_locally_fetched_junction_pair_counts_once() {
+    for local in [1, 2] {
+        let (pooled, reads, _) = sweep(local);
+        let jx = reads.iter().filter(|r| r.qname == b"jx").count();
+        assert_eq!((pooled, jx), (1, 2), "{local} local mates");
+    }
 }
