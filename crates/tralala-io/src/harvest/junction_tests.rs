@@ -1,0 +1,168 @@
+use std::collections::BTreeMap;
+
+use tralala_core::catalog::LocusSpec;
+use tralala_core::genotype::sink_gate::{RescueGuardParams, SinkGateParams};
+use tralala_core::genotype::{
+    GenotypeConfig, LocusRefContext, RawReadRecord, ReadBag, genotype_locus,
+};
+use tralala_core::rng::RngStream;
+
+use crate::bam::BamRecord;
+use crate::error::IoError;
+use crate::harvest::ref_sinks::SinkTract;
+use crate::harvest::sink::rescue_mates_and_harvest_sinks;
+use crate::harvest::source::IndexedAlignments;
+
+/// Every record of a contig, whatever the interval.
+#[derive(Clone)]
+struct ContigReader {
+    header: crate::bam::BamHeader,
+    by_ref: BTreeMap<usize, Vec<BamRecord>>,
+}
+
+impl IndexedAlignments for ContigReader {
+    fn header(&self) -> &crate::bam::BamHeader {
+        &self.header
+    }
+    fn fetch_intervals_by_id(
+        &mut self,
+        ref_id: usize,
+        _: &[(u64, u64)],
+    ) -> Result<Vec<BamRecord>, IoError> {
+        Ok(self.by_ref.get(&ref_id).cloned().unwrap_or_default())
+    }
+    fn for_each_unplaced<F>(&mut self, _: F) -> Result<u64, IoError>
+    where
+        F: FnMut(&BamRecord) -> Result<(), IoError>,
+    {
+        Ok(0)
+    }
+    fn index_sex_counts(&self) -> Option<crate::harvest::SexIndexCounts> {
+        None
+    }
+    fn estimate_records(&self, _: usize, _: (u64, u64), _: &RescueGuardParams) -> Option<f64> {
+        Some(100.0)
+    }
+}
+
+fn random_seq(len: usize, rng: &mut RngStream) -> Vec<u8> {
+    (0..len)
+        .map(|_| b"ACGT"[usize::try_from(rng.below(4)).unwrap()])
+        .collect()
+}
+
+/// Contigs `c0` (the locus) and `c1` (the sink) holding `sink_recs` on `c1`.
+fn sink_reader(sink_recs: Vec<BamRecord>) -> ContigReader {
+    let contigs: Vec<_> = (0..2)
+        .map(|i| crate::bam::BamContig {
+            name: format!("c{i}"),
+            len: 100_000,
+        })
+        .collect();
+    let mut hdr = Vec::new();
+    crate::bam::encode_bam_header(&mut hdr, "@HD\tVN:1.6\n", &contigs).unwrap();
+    ContigReader {
+        header: crate::bam::BamHeader::read_from(&mut hdr.as_slice()).unwrap(),
+        by_ref: BTreeMap::from([(1, sink_recs)]),
+    }
+}
+
+/// Sink pairs at `c1:50000` (both mates `MAPQ` 0, as bwa parks an expanded `C9` pair on the
+/// chrX `GGCCCC` sink): `jx` holds 20 exact bp of the left flank `lf` before the repeat, `pp`
+/// is pure.
+fn sink_pairs(lf: &[u8]) -> Vec<BamRecord> {
+    let rep = b"GGCCCC".repeat(30);
+    let mk = |q: &str, flag: u16, seq: Vec<u8>| BamRecord {
+        ref_id: 1,
+        pos0: 50_000,
+        next_ref_id: 1,
+        next_pos0: 50_000,
+        qname: q.as_bytes().to_vec(),
+        qual: vec![35; seq.len()],
+        seq,
+        flag,
+        ..BamRecord::default()
+    };
+    let anchored = [&lf[lf.len() - 20..], &rep[..130]].concat();
+    vec![
+        mk("pp", 0x61, rep[..150].to_vec()),
+        mk("jx", 0xA1, rep[6..156].to_vec()),
+        mk("pp", 0x91, rep[..150].to_vec()),
+        mk("jx", 0x51, anchored),
+    ]
+}
+
+/// Reference pairs tiled over `window`, as the locus's own fetch holds them.
+fn local_pairs(window: &[u8]) -> Vec<RawReadRecord> {
+    let mut local = Vec::new();
+    for (i, h) in (0..window.len() - 300).step_by(3).enumerate() {
+        let raw = |pos: usize, flag| RawReadRecord {
+            qname: format!("ref{i}").into_bytes(),
+            seq: window[pos..pos + 100].to_vec(),
+            qual: vec![35; 100],
+            pos0: i64::try_from(pos).unwrap(),
+            end0: i64::try_from(pos + 100).unwrap(),
+            mapq: 60,
+            flag,
+            tlen: 300,
+            cigar_ops: vec![100 << 4],
+            ..RawReadRecord::default()
+        };
+        local.extend([raw(h, 0x63), raw(h + 200, 0x93)]);
+    }
+    local
+}
+
+/// The sink sweep of [`sink_pairs`]: the pooled pairs and the locus's reads after it.
+fn sweep() -> (u32, Vec<RawReadRecord>, (LocusSpec, LocusRefContext)) {
+    let mut rng = RngStream::new(29, "WS29_JUNCTION");
+    let (lf, rf) = (random_seq(300, &mut rng), random_seq(300, &mut rng));
+    let cat = "c0\t300\t318\tID=C9;MOTIFS=GGCCCC;STRUC=(GGCCCC)n\n";
+    let loci = tralala_core::catalog::parse_trgt_catalog(cat).unwrap();
+    let window = [lf.as_slice(), &b"GGCCCC".repeat(3), &rf].concat();
+    let ctxs = [LocusRefContext::from_window(&loci[0], 0, &window).unwrap()];
+    let mut reader = sink_reader(sink_pairs(&lf));
+    let sinks = [SinkTract {
+        chrom: "c1".to_owned(),
+        start0: 49_990,
+        end: 50_100,
+        motif: tralala_core::seq::canonical_motif(b"GGCCCC"),
+        long_read: false,
+    }];
+    let gate = SinkGateParams {
+        irr_from_rescue: false,
+        ..SinkGateParams::DEFAULT
+    };
+    let mut reads = vec![ReadBag::from(local_pairs(&window))];
+    let open = || -> Result<ContigReader, IoError> { Err(IoError::MissingContig(String::new())) };
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(1)
+        .build()
+        .unwrap();
+    let irr = pool
+        .install(|| {
+            let fetch = (&sinks[..], usize::MAX, u64::MAX, gate);
+            rescue_mates_and_harvest_sinks((&mut reader, &open), (&loci, &ctxs), &mut reads, fetch)
+        })
+        .unwrap();
+    let locus = loci.into_iter().next().unwrap();
+    let [ctx] = ctxs;
+    (
+        irr.counts_by_motif.values().sum(),
+        reads[0].to_records(),
+        (locus, ctx),
+    )
+}
+
+/// A sink pair whose mate reads >= `min_anchor_bp` exact flank bases at the junction is the
+/// locus's anchored IRR, not a pure pair (ws-29): fragwide `C9` 2/60 lost 1.6 such pairs per
+/// sweep to the pool, all with an exact 10-40 bp flank piece the classifier anchors.
+#[test]
+fn a_sink_pair_with_an_exact_flank_piece_is_its_locus_anchored_irr() {
+    let (pooled, reads, (locus, ctx)) = sweep();
+    assert_eq!(pooled, 1, "only the pure pair pools");
+    let jx = reads.iter().filter(|r| r.qname == b"jx").count();
+    assert_eq!(jx, 2, "both jx mates go to the locus once");
+    let call = genotype_locus(&locus, &ctx, &reads, &GenotypeConfig::default(), None);
+    assert_eq!(call.read_counts.anchored_irr, 1, "{:?}", call.read_counts);
+}

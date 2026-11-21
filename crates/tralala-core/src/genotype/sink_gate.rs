@@ -38,6 +38,10 @@ pub struct PureIrrParams {
     /// Purity both mates reach on a capture assay (`0.95`): native GC-rich tract reads at
     /// 50-85 % leak into the pool of a capture library, expansion fragments are near pure.
     pub capture_min_purity: f64,
+    /// Exact flank bases at a read end that make a pure-scoring read its locus's junction read
+    /// (ws-29): `min_anchor_bp`, which the caller copies in; not a knob of its own.
+    #[serde(skip)]
+    pub junction_anchor_bp: usize,
 }
 
 impl PureIrrParams {
@@ -46,12 +50,24 @@ impl PureIrrParams {
         min_purity: 0.85,
         family_min_explained_bases: 3,
         capture_min_purity: 0.95,
+        junction_anchor_bp: 10,
     };
 }
 
 impl Default for PureIrrParams {
     fn default() -> Self {
         Self::DEFAULT
+    }
+}
+
+impl super::params::ShortModelParams {
+    /// The sink gate of `assay` ([`SinkGateParams::for_assay`]), its junction reads anchored
+    /// at `min_anchor_bp` like the classifier's.
+    #[must_use]
+    pub fn sink_gate_for(&self, assay: super::types::AssayMode) -> SinkGateParams {
+        let mut gate = self.sink_gate.for_assay(assay);
+        gate.pure_irr.junction_anchor_bp = self.min_anchor_bp;
+        gate
     }
 }
 

@@ -7,7 +7,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use rustc_hash::{FxHashMap, FxHashSet};
 use tralala_core::catalog::{CompiledSegment, LocusSpec};
 use tralala_core::genotype::sink_gate::{PureIrrParams, SinkGateParams};
-use tralala_core::genotype::{GlobalIrrPool, RawReadRecord, ReadBag, short_unit_tuple_kmers};
+use tralala_core::genotype::{
+    GlobalIrrPool, LocusRefContext, RawReadRecord, ReadBag, short_unit_tuple_kmers,
+};
 use tralala_core::seq::{for_each_canonical_kmer, revcomp_bytes};
 
 use crate::bam::BamRecord;
@@ -55,6 +57,8 @@ pub struct CatalogMotifTable {
     pub families: Vec<crate::harvest::family::DegenerateFamily>,
     /// Pure-read tests (`"sink_gate": {"pure_irr"}`); defaults until a caller sets its config.
     pub pure_irr: PureIrrParams,
+    /// Locus junction pieces: a pure-scoring read holding one routes its pair to the locus.
+    pub(crate) junctions: JunctionFlanks,
 }
 
 impl CatalogMotifTable {
@@ -247,6 +251,7 @@ pub fn compile_catalog_motif_table(loci: &[LocusSpec]) -> CatalogMotifTable {
         vntr_pair_canon,
         families: crate::harvest::family::compile_families(loci),
         pure_irr: PureIrrParams::DEFAULT,
+        junctions: JunctionFlanks::default(),
     }
 }
 
@@ -283,87 +288,6 @@ pub(crate) fn pair_pure_irr<'a>(
     motif_table.pair_motif(cm1, cm2)
 }
 
-/// A pending pure read keeps only its mate bit and best motif: a pair needs nothing else.
-struct BufferedIrrRead<'a> {
-    mate_bit: u16,
-    motif: &'a [u8],
-}
-
-/// Bounded streaming `IRR` mate reconciler shared by indexed sink sweeps and unindexed `BAM` streams.
-///
-/// Pure pairs are tallied per motif as they meet, so the indexed sweep's memory stays bounded
-/// by the pending map however many satellite pairs a sample holds (`HSat2/3`: tens of millions).
-/// A [`Self::keeping_qnames`] tracker (the stream path) still holds one qname per pure pair.
-#[derive(Default)]
-pub(crate) struct PendingIrrTracker<'a> {
-    pending: FxHashMap<Vec<u8>, BufferedIrrRead<'a>>,
-    counts: BTreeMap<&'a [u8], u32>,
-    /// `Some`: every pair's qname is kept instead of counted (the stream path drops pairs it
-    /// later sees at a locus).
-    pair_qnames: Option<Vec<(Vec<u8>, &'a [u8])>>,
-}
-
-impl<'a> PendingIrrTracker<'a> {
-    /// A tracker that keeps pair qnames for [`Self::into_counts`] to filter.
-    /// ponytail: one `(qname, motif)` per pure pair until EOF, so a satellite motif grows it
-    /// with every satellite pair; drop pairs as their qname shows up at a locus if this bites.
-    pub(crate) fn keeping_qnames() -> Self {
-        Self {
-            pair_qnames: Some(Vec::new()),
-            ..Self::default()
-        }
-    }
-
-    /// `pur` is the [`irr_read_purity`] of `rec`, precomputed so batches can score in parallel.
-    /// A pair counts when both mates reach `pure_irr.min_purity` on one `pair_motif`.
-    pub(crate) fn ingest_bam_record(
-        &mut self,
-        rec: &BamRecord,
-        pur: Option<(&'a [u8], f64)>,
-        table: &'a CatalogMotifTable,
-    ) {
-        if let Some((motif, _)) = pur.filter(|&(_, p)| p >= table.pure_irr.min_purity) {
-            self.ingest_pure(&rec.qname, rec.flag & 0xC0, motif, table);
-        }
-    }
-
-    /// A pure read (purity at least `pure_irr.min_purity` on `motif`).
-    fn ingest_pure(
-        &mut self,
-        qname: &[u8],
-        mate_bit: u16,
-        motif: &'a [u8],
-        table: &'a CatalogMotifTable,
-    ) {
-        if let Some(prev) = self.pending.remove(qname)
-            && prev.mate_bit != mate_bit
-            && let Some(motif) = table.pair_motif(prev.motif, motif)
-        {
-            match &mut self.pair_qnames {
-                Some(q) => q.push((qname.to_vec(), motif)),
-                None => *self.counts.entry(motif).or_insert(0) += 1,
-            }
-            return;
-        }
-        insert_bounded_pending(
-            &mut self.pending,
-            qname.to_vec(),
-            BufferedIrrRead { mate_bit, motif },
-        );
-    }
-
-    /// Pure-pair counts by motif, leaving out kept pairs whose qname `drop_qname` rejects.
-    pub(crate) fn into_counts(self, drop_qname: impl Fn(&[u8]) -> bool) -> BTreeMap<Vec<u8>, u32> {
-        let mut counts = self.counts;
-        for (qname, motif) in self.pair_qnames.into_iter().flatten() {
-            if !drop_qname(&qname) {
-                *counts.entry(motif).or_insert(0) += 1;
-            }
-        }
-        counts.into_iter().map(|(m, c)| (m.to_vec(), c)).collect()
-    }
-}
-
 /// Counts one pure pair of `motif`, allocating its key only the first time. No optical dedup:
 /// depth counts optical copies too.
 pub(crate) fn count_irr_pair(counts: &mut BTreeMap<Vec<u8>, u32>, motif: &[u8]) {
@@ -382,6 +306,7 @@ struct SinkSweepState<'a> {
     recovered_irr_mates: usize,
     recovered_plain_mates: usize,
     rescued_mates: usize,
+    routes: Routes,
     /// `Some`: only records starting in these per-contig spans feed `irr_tracker`.
     irr_spans: Option<&'a IrrSpans>,
 }
@@ -404,6 +329,8 @@ enum SweepKind<'a> {
         mate_bit: u16,
         motif: &'a [u8],
     },
+    /// A pure-scoring read holding a locus junction ([`JunctionFlanks::locus_of`]), whole.
+    Junction(Box<BamRecord>, usize),
     /// A record with a wanted qname, whole, with its purity.
     Wanted(Box<(BamRecord, Purity<'a>)>),
 }
@@ -451,11 +378,14 @@ fn sift<'a>(
     }
     let out_of_spans = irr_spans.is_some_and(|s| !rescue_guard::in_spans(s, rec));
     match pur.filter(|&(_, p)| p >= motif_table.pure_irr.min_purity) {
-        Some((motif, _)) if !out_of_spans => item(SweepKind::Pure {
-            qname: rec.qname.clone().into_boxed_slice(),
-            mate_bit: rec.flag & 0xC0,
-            motif,
-        }),
+        Some((motif, _)) if !out_of_spans => match motif_table.junctions.locus_of(&rec.seq) {
+            Some(loc) => item(SweepKind::Junction(Box::new(rec.clone()), loc)),
+            None => item(SweepKind::Pure {
+                qname: rec.qname.clone().into_boxed_slice(),
+                mate_bit: rec.flag & 0xC0,
+                motif,
+            }),
+        },
         _ => item(SweepKind::Skip),
     }
 }
@@ -478,8 +408,14 @@ impl<'a> SinkSweepState<'a> {
                     mate_bit,
                     motif,
                 } => {
-                    self.irr_tracker
-                        .ingest_pure(qname, *mate_bit, motif, self.motif_table);
+                    if !self.routes.claims(qname) {
+                        self.irr_tracker
+                            .ingest_pure(qname, *mate_bit, motif, self.motif_table);
+                    }
+                    true
+                }
+                SweepKind::Junction(rec, loc) => {
+                    self.routes.take(rec, *loc, &mut self.irr_tracker);
                     true
                 }
                 SweepKind::Wanted(w) => self.ingest_bam_record(&w.0, w.1, plan, locus_reads),
@@ -493,6 +429,31 @@ impl<'a> SinkSweepState<'a> {
         let ctx = (self.motif_table, self.irr_spans);
         let sifted: Vec<SweepRec<'a>> = recs.par_iter().map(|r| sift(r, plan, ctx)).collect();
         self.ingest_sifted(&sifted, plan, locus_reads, |_, _| ());
+        self.routes.add_mates(recs);
+    }
+
+    /// Ingests the unplaced tail in batches ([`Self::ingest_batch`]).
+    fn ingest_unplaced(
+        &mut self,
+        reader: &mut impl IndexedAlignments,
+        plan: &RescuePlan,
+        locus_reads: &mut [ReadBag],
+    ) -> Result<(), IoError> {
+        io_stats::set_source(IoSource::Unplaced);
+        let mut batch = Vec::with_capacity(UNPLACED_BATCH);
+        let mut bases = 0_usize;
+        reader.for_each_unplaced(|rec| {
+            bases += rec.seq.len();
+            batch.push(rec.clone());
+            if batch.len() == UNPLACED_BATCH || bases >= UNPLACED_BATCH_BASES {
+                self.ingest_batch(&batch, plan, locus_reads);
+                batch.clear();
+                bases = 0;
+            }
+            Ok(())
+        })?;
+        self.ingest_batch(&batch, plan, locus_reads);
+        Ok(())
     }
 
     fn ingest_bam_record(
@@ -607,7 +568,7 @@ fn sweep_sink_contigs<R: IndexedAlignments + Send>(
 /// (one being ingested, the next prefetched).
 pub(crate) fn rescue_mates_and_harvest_sinks<R: IndexedAlignments + Send>(
     readers: (&mut R, &(impl Fn() -> Result<R, IoError> + Sync)),
-    loci: &[LocusSpec],
+    (loci, ref_contexts): (&[LocusSpec], &[LocusRefContext]),
     locus_reads: &mut [ReadBag],
     (sinks, max_rescue_windows, window_bp, gate): (&[SinkTract], usize, u64, SinkGateParams),
 ) -> Result<GlobalIrrPool, IoError> {
@@ -616,6 +577,7 @@ pub(crate) fn rescue_mates_and_harvest_sinks<R: IndexedAlignments + Send>(
     let mut plan = build_rescue_plan(loci, locus_reads, (num_refs, max_rescue_windows));
     let motif_table = CatalogMotifTable {
         pure_irr: gate.pure_irr,
+        junctions: JunctionFlanks::new(loci, ref_contexts, gate.pure_irr.junction_anchor_bp),
         ..compile_catalog_motif_table(loci)
     };
     let planned = |p: &RescuePlan| p.sink_intervals.values().map(Vec::len).sum::<usize>();
@@ -631,9 +593,9 @@ pub(crate) fn rescue_mates_and_harvest_sinks<R: IndexedAlignments + Send>(
         recovered_irr_mates: 0,
         recovered_plain_mates: 0,
         rescued_mates: 0,
+        routes: Routes::default(),
         irr_spans: irr_spans.as_ref(),
     };
-
     sweep_sink_contigs(
         (&mut *reader, open_sibling),
         window_bp,
@@ -645,22 +607,9 @@ pub(crate) fn rescue_mates_and_harvest_sinks<R: IndexedAlignments + Send>(
 
     // Unconditional: aligners leave pure in-repeat pairs unmapped with no anchor pointing at them.
     if !motif_table.is_empty() {
-        io_stats::set_source(IoSource::Unplaced);
-        let mut batch = Vec::with_capacity(UNPLACED_BATCH);
-        let mut bases = 0_usize;
-        reader.for_each_unplaced(|rec| {
-            bases += rec.seq.len();
-            batch.push(rec.clone());
-            if batch.len() == UNPLACED_BATCH || bases >= UNPLACED_BATCH_BASES {
-                state.ingest_batch(&batch, &plan, locus_reads);
-                batch.clear();
-                bases = 0;
-            }
-            Ok(())
-        })?;
-        state.ingest_batch(&batch, &plan, locus_reads);
+        state.ingest_unplaced(&mut *reader, &plan, locus_reads)?;
     }
-
+    std::mem::take(&mut state.routes).finish(reader, locus_reads, &mut state.rescued_keys)?;
     tralala_core::phase::mark("unplaced tail");
     io_stats::add_records(Some(IoSource::MateRescue), state.rescued_mates);
     let counts_by_motif = state.irr_tracker.into_counts(|_| false);
@@ -677,6 +626,12 @@ pub(crate) fn rescue_mates_and_harvest_sinks<R: IndexedAlignments + Send>(
     })
 }
 
+#[path = "junction.rs"]
+mod junction;
+use junction::{JunctionFlanks, Routes};
+#[path = "irr_tracker.rs"]
+mod irr_tracker;
+pub(crate) use irr_tracker::PendingIrrTracker;
 #[path = "rescue_plan.rs"]
 mod rescue_plan;
 use rescue_plan::{RescuePlan, WantedTarget, add_reference_sinks, build_rescue_plan};
