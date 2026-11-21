@@ -109,6 +109,9 @@ impl Default for GenotypeConfig {
     }
 }
 
+/// Highest Phred base quality a read can carry (`93`: SAM spec, qualities `!`..`~`).
+pub const MAX_PHRED: u8 = 93;
+
 /// Pure OS-free alignment or `FASTQ` read record (`Opus I10` clean-room blind to simulator `tll:` names).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct RawReadRecord {
@@ -257,7 +260,7 @@ impl RawReadRecord {
         if self.qual.is_empty() {
             return 30.0;
         }
-        let sum: u32 = self.qual.iter().map(|&q| u32::from(q.min(93))).sum();
+        let sum: u32 = self.qual.iter().map(|&q| u32::from(q.min(MAX_PHRED))).sum();
         u32_to_f64(sum) / usize_to_f64(self.qual.len())
     }
 

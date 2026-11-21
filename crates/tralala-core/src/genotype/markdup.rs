@@ -9,6 +9,7 @@
 //! fixed by its 5' end. A PCR stutter copy (a unit shorter or longer) reads the same 5' tract
 //! and then the flank a unit nearer or farther: it is a copy after a whole-unit shift.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::catalog::LocusSpec;
@@ -20,7 +21,7 @@ type Read = (Vec<u8>, Vec<u8>);
 
 /// What still makes a dup-flagged read at a repeat a PCR copy of a counted one.
 #[derive(Debug, Clone, Copy)]
-pub(super) struct CopyRule {
+pub(crate) struct CopyRule {
     /// `markdup_copy_max_mismatch`.
     max_mismatch: u32,
     /// `markdup_copy_min_base_q`.
@@ -33,7 +34,7 @@ pub(super) struct CopyRule {
 
 impl CopyRule {
     /// The rule of `p`.
-    pub(super) const fn of(p: &ShortModelParams) -> Self {
+    pub(crate) const fn of(p: &ShortModelParams) -> Self {
         Self {
             max_mismatch: p.markdup_copy_max_mismatch,
             min_base_q: p.markdup_copy_min_base_q,
@@ -104,6 +105,39 @@ impl DupJudge {
     }
 }
 
+/// `reads` with `0x400` cleared on the templates a [`DupJudge`] takes back, so every filter of
+/// the locus counts them alike: fragments, the motif class call (`class_motif`) and the capture
+/// gate (`expansion_evidence`) all skip `is_duplicate()` reads.
+pub(crate) fn clear_false_dups<'a>(
+    reads: &'a [RawReadRecord],
+    locus: &LocusSpec,
+    rule: CopyRule,
+) -> Cow<'a, [RawReadRecord]> {
+    let mut by_name: BTreeMap<&[u8], Vec<&RawReadRecord>> = BTreeMap::new();
+    let primary =
+        |r: &&RawReadRecord| !r.is_secondary() && !r.is_supplementary() && !r.is_qc_fail();
+    for r in reads.iter().filter(primary) {
+        by_name.entry(r.qname.as_slice()).or_default().push(r);
+    }
+    let groups: Vec<Vec<&RawReadRecord>> = by_name.into_values().collect();
+    let mut judge = DupJudge::new((&groups, &|_| true), locus, rule);
+    let back: BTreeSet<&[u8]> = (groups.iter())
+        .filter(|g| judge.takes_back(g, locus))
+        .filter_map(|g| g.first().map(|r| r.qname.as_slice()))
+        .collect();
+    if back.is_empty() {
+        return Cow::Borrowed(reads);
+    }
+    let clear = |r: &RawReadRecord| {
+        let mut r = r.clone();
+        if back.contains(r.qname.as_slice()) {
+            r.flag &= !0x400;
+        }
+        r
+    };
+    Cow::Owned(reads.iter().map(clear).collect())
+}
+
 /// The distinct unit lengths of a locus's motifs (`primary_motif_len` if it lists none).
 fn unit_lengths(locus: &LocusSpec) -> BTreeSet<usize> {
     let mut units: BTreeSet<usize> = (locus.motifs_ref_oriented.iter())
@@ -164,6 +198,13 @@ impl Pair<'_> {
 
     /// Positions of `one` past its 5'-end tract run of period `unit` that `two`, shifted by
     /// `shift`, also covers.
+    ///
+    /// ponytail: the run assumes exact units. In a degenerate VNTR (unit copies differing at a
+    /// few bases) it stops at the first unit variant, so repeat bases past it count as flank:
+    /// with 60 bp units and a variant 5 bp from the 5' end, the run is 65 bp and a 1-unit shift
+    /// "reaches the flank" on 25 repeat bases, so another molecule offset by a whole unit can
+    /// pass as a copy on repeat bases alone (it is collapsed: one read lost, never one faked).
+    /// Upgrade to the decomposition's tract end if degenerate VNTRs show such losses.
     fn flank_overlap(self, (unit, shift): (isize, isize)) -> usize {
         let period = usize::try_from(unit).unwrap_or(0);
         let periodic = |k: usize| {

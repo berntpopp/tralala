@@ -4,7 +4,7 @@ pub use tralala_core::catalog::canonical_human_contig_id;
 use tralala_core::catalog::{
     CompiledSegment, GenomicInterval, Karyotype, LocusSpec, SexInferenceParams,
 };
-use tralala_core::genotype::{LocusRefContext, RawReadRecord, TechMode};
+use tralala_core::genotype::{LocusRefContext, MAX_PHRED, RawReadRecord, TechMode};
 use tralala_core::num::u64_to_f64;
 
 use crate::bai::BamIndex;
@@ -46,7 +46,13 @@ fn sanitize_qual_bytes(raw_qual: &[u8], seq_len: usize) -> Vec<u8> {
     }
     raw_qual
         .iter()
-        .map(|&q| if q > 93 { DEFAULT_MISSING_QUAL } else { q })
+        .map(|&q| {
+            if q > MAX_PHRED {
+                DEFAULT_MISSING_QUAL
+            } else {
+                q
+            }
+        })
         .collect()
 }
 
