@@ -1571,3 +1571,11 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
 - Sim ACCEPT (it4P55m vs it4P54m): 0 changes elsewhere (batteries, exome3, fame1-7, newcls, poolccg, all TBC1D7 cells, lr2n/lr2o/panel). rwspeed59 HG002/CHM 0 changed rows (fb9425f vs 01df4b8). check.sh full green.
 - Open: tbcii sweep-0004 4/60 CI [40-54] misses 60; tbciiont ONT 4/4 called 5/5.
 - User decision: merge approved.
+
+## R135 (2026-11-21): ws-30 single-end in-repeat expectation merged to main
+
+- Single-end in-repeat reads are now expected (positions = allele + pad - read length, `pure_pair_positions`) and scored for SE as for PE, so missing in-repeat reads bound a long allele. Before, SE likelihoods stayed flat to the grid end (~215 units).
+- Sim ACCEPT (it4P57m): htt30 se150 17/40 long CI upper median 216 -> 57, point calls unchanged, 1/10 now (correctly) affected; se100 20/22 205 -> 33; sca1pure 32 SE rows changed, 0 point-call changes, 0 new affected, 4 rows inconclusive -> unaffected (all truly unaffected, truth inside CI). se200/pe150 and every battery: 0 changes. rwspeed61 HG002/CHM 0 changed rows.
+- Gate re-scored with the sim: "affected >= 8/10 on se150 17/40" would require false confidence (no read past the CAG end in most sweeps).
+- Found, separate: markdup flags reads whose 5' end is in the repeat (ws-32).
+- User decision: merge approved; user also approved auto-merge for future sim-ACCEPT + clean rwspeed changes (defaults and conditional accepts still go to the user).
