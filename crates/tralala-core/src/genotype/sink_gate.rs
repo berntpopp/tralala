@@ -64,7 +64,9 @@ pub struct PureIrrParams {
     /// (the nearest member for a family label) is a reference tract's own read, not in-repeat
     /// evidence (`1.0`, the `irr_robust.flank_mate_err_ratio` rule; `0` disables). ws-42 gcreal
     /// FRA2A 250: 3-4 MAPQ-60 GC-mix background pairs per sweep counted under `FMR1`'s `CCN`
-    /// label only when `FMR1` was in scope (+23u). A pure read never wins: shifts by one unit tie.
+    /// label only when `FMR1` was in scope (+23u). Expansion reads are safe through the clip or
+    /// indel cost past a reference tract shorter than the read (weakest for 100 bp reads at the
+    /// 114-156 bp `TBP`, `RUNX2`, `CNBP` tracts).
     pub placed_edit_ratio: f64,
     /// Placements below this `MAPQ` nearly tie elsewhere and never mark a read (`5`, as
     /// `elsewhere_min_mapq`).
