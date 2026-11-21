@@ -108,6 +108,22 @@ fn is_wide(cl: &ClusterParams, tech: TechMode, ratio: f64) -> bool {
     cl.unit_sd.unwrap_or(0.0) > ratio * tech_unit_sd(cl.mu_units, tech)
 }
 
+/// Whether the wider cluster holds a read past the narrower one's centre, on the far side
+/// from its own: in one dimension two alleles split the reads into two runs, not nested ones.
+fn wraps(
+    obs: &[SpanningLongObs],
+    resp: &[f64],
+    (c0, c1): (&ClusterParams, &ClusterParams),
+) -> bool {
+    let wide_is_c0 = c0.unit_sd.unwrap_or(0.0) > c1.unit_sd.unwrap_or(0.0);
+    let (narrow, wide) = if wide_is_c0 { (c1, c0) } else { (c0, c1) };
+    let (above, mu) = (wide.mu_units > narrow.mu_units, narrow.mu_units);
+    obs.iter().zip(resp).any(|(o, &r)| {
+        let u = u32_to_f64(o.decomp.repcn);
+        (r >= 0.5) == wide_is_c0 && if above { u < mu } else { u > mu }
+    })
+}
+
 /// The het split's responsibilities, refitted from themselves when either cluster is wider than
 /// `ratio` times its tech sd: each at its own spread, or at a pooled one when both stay wide;
 /// otherwise (germline) unchanged.
@@ -131,7 +147,11 @@ pub(super) fn refit_wide_split(
     let em = |spread| run_single_em_start(obs, resp.clone(), mode, (use_meth, spread));
     let (_, mut refit, mut c0, mut c1) = em(Spread::Own);
     // Whether a cluster is tight shows only after the refit: the tech split cuts anywhere.
-    if is_wide(&c0, tech, ratio) && is_wide(&c1, tech, ratio) {
+    // A wide cluster wrapping round the tight one ran away instead: its own spread grew with
+    // each tail it took, the tight one shrank to the tech sd (ws-26c, somspreadhifi 201/593
+    // sweep-0004: 8 long reads plus the short allele's tails called 413).
+    let both_wide = is_wide(&c0, tech, ratio) && is_wide(&c1, tech, ratio);
+    if both_wide || wraps(obs, &refit, (&c0, &c1)) {
         (_, refit, c0, c1) = em(Spread::Pooled);
     }
     let narrow = c0.unit_sd.unwrap_or(0.0).min(c1.unit_sd.unwrap_or(0.0));

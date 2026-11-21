@@ -222,3 +222,19 @@ fn even_somatic_cluster_is_sized_at_its_median() -> Result<(), String> {
     assert_eq!(a.repcn, 180, "{a:?}");
     Ok(())
 }
+
+/// somspreadhifi sweep-0004 (201/593): 15 short reads (200 sd 12) and 8 sparse wide long reads
+/// (400-919, median 563). The long cluster's own spread took the short allele's tails and it
+/// was called 415 (sim 413), its lower tail; the gate is max(10u, 10 %) of the read median (ws-26c).
+#[test]
+fn sparse_wide_somatic_allele_is_sized_at_its_median() -> Result<(), String> {
+    let short = [
+        170, 182, 184, 185, 195, 197, 204, 205, 205, 206, 207, 208, 209, 210, 216,
+    ];
+    let long = [400, 431, 498, 550, 576, 652, 790, 919];
+    let got = call(&[short.as_slice(), &long].concat(), &[])?;
+    assert_eq!(got.len(), 2, "{got:?}");
+    assert!(got[0].abs_diff(202) <= 20, "{got:?}");
+    assert!(got[1].abs_diff(563) <= 56, "{got:?}");
+    Ok(())
+}
