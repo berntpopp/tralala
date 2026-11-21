@@ -167,8 +167,10 @@ pub(super) fn resize_compound(
     if pairing_from_whole {
         c.gq = c.gq.min(whole_gq);
     }
-    // The whole call saw every read of the interval: its evidence stands for the resized call.
+    // The whole call saw every read of the interval: its evidence and counts stand for the
+    // resized call (a read enclosing one segment is a partial of the other: counted twice).
     (c.read_evidence, c.pool_evidence) = (whole.read_evidence, whole.pool_evidence);
+    c.read_counts = whole.read_counts;
     c
 }
 
