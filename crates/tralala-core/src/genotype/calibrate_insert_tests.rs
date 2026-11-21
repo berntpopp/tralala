@@ -53,8 +53,8 @@ fn insert_pmf_reweights_locus_exclusion_and_ignores_stray_reads() {
     );
 }
 
-/// A pure in-repeat pair's mates may each read up to `min_rescue_anchor_bp - 1` bp into a
-/// flank before a rescue anchor places them: fragments inside the allele alone left DM1 100
+/// A pure in-repeat pair's mates may each read up to `min_anchor_bp - 1` bp into a flank
+/// unanchored (ws-29; `min_rescue_anchor_bp - 1` before): fragments inside the allele alone left DM1 100
 /// units expecting 6.0 pure pairs where 7-9 came, and the pure-pair count called it 2-13 units
 /// high once the insert histogram was right (ws-7j).
 #[test]
@@ -69,16 +69,16 @@ fn pure_pairs_count_mates_reaching_unanchored_into_the_flanks() {
         return;
     };
     let prof = SampleProfile::calibrate(&[], &locus, &ref_ctx, 2, &GenotypeConfig::default());
-    let pad = u32::try_from(prof.short_model.min_rescue_anchor_bp - 1).unwrap_or(0);
+    let pad = u32::try_from(prof.short_model.min_anchor_bp - 1).unwrap_or(0);
     for len in [0_u32, 150, 300, 900] {
-        let want = prof.expected_excess_span(len + 2 * pad);
+        let want = prof.expected_excess_span(len + 2 * pad + 1);
         let got = prof.pure_pair_positions(len);
         assert!((got - want).abs() < 1e-9, "{len}: {got} vs {want}");
     }
     assert!(prof.pure_pair_positions(300) > 1.2 * prof.expected_excess_span(300));
 }
 
-/// A single-end read is its own fragment: an allele holds `len + 2 pad - read` pure-read starts.
+/// A single-end read is its own fragment: an allele holds `len + 2 pad + 1 - read` pure-read starts.
 /// The paired insert span left HTT se150 17/40 with no in-repeat expectation, so no missing
 /// in-repeat read bounded the 40 from above (`REPCI` 40-216, ws-30).
 #[test]
@@ -93,8 +93,8 @@ fn single_end_pure_reads_start_inside_the_allele_less_a_read() {
     };
     let mut prof = SampleProfile::calibrate(&[], &locus, &ref_ctx, 2, &GenotypeConfig::default());
     (prof.is_paired_end, prof.mean_read_len) = (false, 150.0);
-    let pad = u32::try_from(prof.short_model.min_rescue_anchor_bp - 1).unwrap_or(0);
-    for (len, want) in [(100_u32, 0.0), (142, 0.0), (300, f64::from(150 + 2 * pad))] {
+    let pad = u32::try_from(prof.short_model.min_anchor_bp - 1).unwrap_or(0);
+    for (len, want) in [(100_u32, 0.0), (131, 0.0), (300, f64::from(151 + 2 * pad))] {
         let got = prof.pure_pair_positions(len);
         assert!((got - want).abs() < 1e-9, "{len}: {got} vs {want}");
     }
@@ -113,19 +113,82 @@ fn pure_pairs_of_a_gc_rich_tract_keep_their_fragment_gc_share() {
         return;
     };
     let mut prof = SampleProfile::calibrate(&[], &locus, &ref_ctx, 2, &GenotypeConfig::default());
-    let pad = u32::try_from(prof.short_model.min_rescue_anchor_bp - 1).unwrap_or(0);
+    let pad = u32::try_from(prof.short_model.min_anchor_bp - 1).unwrap_or(0);
     prof.tract_gc = Some(0.93);
     prof.short_model.gc_dropout.tract_efficiency_enabled = true;
-    let kept = |len: u32| prof.pure_pair_positions(len) / prof.expected_excess_span(len + 2 * pad);
+    let window = |len: u32| len + 2 * pad + 1;
+    let kept = |len: u32| prof.pure_pair_positions(len) / prof.expected_excess_span(window(len));
     assert!((kept(1_500) - 0.714).abs() < 1e-9, "{}", kept(1_500));
     assert!((kept(300) - 1.0).abs() < 1e-12, "{}", kept(300));
     let mut off = prof.clone();
     off.short_model.gc_dropout.tract_efficiency_enabled = false;
     for len in [300_u32, 1_500] {
-        let plain = off.expected_excess_span(len + 2 * pad);
+        let plain = off.expected_excess_span(window(len));
         assert!(
             off.pure_pair_positions(len).to_bits() == plain.to_bits(),
             "{len}"
         );
     }
+}
+
+/// A profile reading 150 bp mates on `pmf` (an unnormalised insert histogram), with no `GC`,
+/// duplicate or tract-efficiency scaling of the in-repeat classes.
+fn profile_on(pmf: Vec<f64>) -> Option<SampleProfile> {
+    let mut loci =
+        parse_trgt_catalog("chr1\t2000\t2030\tID=T;MOTIFS=GGGGCC;STRUC=(GGGGCC)n\n").ok()?;
+    let locus = loci.remove(0);
+    let ref_ctx = LocusRefContext::from_window(&locus, 0, &[b'A'; 5_000]).ok()?;
+    let mut prof = SampleProfile::calibrate(&[], &locus, &ref_ctx, 2, &GenotypeConfig::default());
+    let t = super::finalize_insert_tables(pmf, prof.max_insert);
+    (prof.pmf, prof.ln_pmf, prof.cdf, prof.first_moment) = (t.pmf, t.ln_pmf, t.cdf, t.first_moment);
+    (
+        prof.insert_mean,
+        prof.mean_read_len,
+        prof.gc_ratio,
+        prof.dup_scale,
+    ) = (t.mean, 150.0, 1.0, 1.0);
+    prof.tract_gc = None;
+    Some(prof)
+}
+
+/// Every fragment over an allele of `L` bp is expected in exactly one class, as the classifier
+/// puts it: a mate reading `< min_anchor_bp` flank bases is unanchored (`fragment_pair_irr`),
+/// so spanning (`>= A` flank at both fragment ends), partial, anchored IRR (both from the
+/// integrated rate) and pure pair (`< A` at both ends) tile the `x + L - 1` overlapping starts
+/// of an insert `x`, but for a partial reaching less than a unit into the repeat, which no
+/// class takes. Pure pairs widened by `min_rescue_anchor_bp - 1` left 5-9 bp in no class (ws-29).
+#[test]
+fn every_fragment_over_an_allele_is_expected_in_exactly_one_class() {
+    let lognormal = |x: f64| (-(x / 350.0).ln().powi(2) / (2.0 * 0.35 * 0.35)).exp() / x;
+    let normal = |x: f64| (-((x - 400.0) / 30.0).powi(2) / 2.0).exp();
+    let mut off = Vec::new();
+    for (arm, shape) in [
+        ("wide", &lognormal as &dyn Fn(f64) -> f64),
+        ("narrow", &normal),
+    ] {
+        // No mass below 2 anchors: such a fragment is all flank or all repeat.
+        let pmf: Vec<f64> = (0..=5_000_u32)
+            .map(|x| if x < 20 { 0.0 } else { shape(f64::from(x)) })
+            .collect();
+        let Some(prof) = profile_on(pmf) else {
+            return;
+        };
+        let (unit, anchor) = (6_usize, prof.short_model.min_anchor_bp);
+        for len in [60_u32, 140, 160, 240, 360, 480, 900] {
+            let (mut overlapping, mut untouched) = (0.0, 0.0);
+            for x in 1..=prof.max_insert {
+                let f = prof.insert_prob(i64::try_from(x).unwrap_or(0));
+                overlapping += f * crate::num::usize_to_f64(x + len as usize - 1);
+                untouched +=
+                    f * crate::num::usize_to_f64(2 * (unit - 1).min(x.saturating_sub(anchor)));
+            }
+            let rated = super::super::short_rates::integrated_local_rate(len, 6, &prof) / prof.rho;
+            let classes = rated + prof.pure_pair_positions(len);
+            let want = overlapping - untouched;
+            if (classes - want).abs() > 1e-6 * want {
+                off.push(format!("{arm} {len}: {classes:.2} vs {want:.2}"));
+            }
+        }
+    }
+    assert!(off.is_empty(), "{off:#?}");
 }

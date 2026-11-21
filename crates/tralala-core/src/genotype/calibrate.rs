@@ -485,13 +485,14 @@ impl SampleProfile {
     }
 
     /// Start positions of the pure in-repeat pairs of a `len_bp` allele: fragments inside it
-    /// widened by `min_rescue_anchor_bp - 1` bp each side, the flank a pure mate may read before
-    /// a rescue anchor places it. A single-end fragment is the read itself (ws-30).
+    /// widened by `min_anchor_bp - 1` bp each side, the flank a mate reads unanchored (ws-29),
+    /// so `len + 2 pad + 1 - x` starts of an `x` bp fragment. A single-end fragment is the read
+    /// itself (ws-30).
     #[must_use]
     pub fn pure_pair_positions(&self, len_bp: u32) -> f64 {
-        let pad = self.short_model.min_rescue_anchor_bp.saturating_sub(1);
-        let pad = u32::try_from(pad).unwrap_or(0);
-        let padded = len_bp.saturating_add(pad.saturating_mul(2));
+        let pad = self.short_model.min_anchor_bp.saturating_sub(1);
+        let window = u32::try_from(2 * pad + 1).unwrap_or(0);
+        let padded = len_bp.saturating_add(window);
         let span = if self.is_paired_end {
             self.expected_excess_span(padded)
         } else {
