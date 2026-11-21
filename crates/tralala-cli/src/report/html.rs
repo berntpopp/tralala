@@ -83,13 +83,17 @@ pub(super) fn nice(n: u64) -> String {
     o
 }
 
-/// Allele sizes, `≥` on lower bounds.
+/// Allele sizes, `≥` on lower bounds; a `LowerBound` allele shows what the reads show, then its
+/// `REPCN` (`CAG`, 150 bp reads: `≥50 (199)`; ws-39).
 pub(super) fn sizes(l: &Locus) -> Vec<String> {
     let lb = |i: usize| if l.lower_bound(i) { "≥" } else { "" };
     l.alleles
         .iter()
         .enumerate()
-        .map(|(i, a)| format!("{}{}", lb(i), nice(a.repcn.into())))
+        .map(|(i, a)| match l.read_bound_units(i) {
+            Some(n) => format!("≥{} ({})", nice(n.into()), nice(a.repcn.into())),
+            None => format!("{}{}", lb(i), nice(a.repcn.into())),
+        })
         .collect()
 }
 

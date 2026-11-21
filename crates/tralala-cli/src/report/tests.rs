@@ -281,7 +281,7 @@ fn a_lower_bound_allele_shows_its_deciding_hpd() {
         "lower_bound_bp": 150"#,
         16,
     );
-    assert!(page.contains("13 / ≥199"), "{page}");
+    assert!(page.contains("13 / ≥50 (199)"), "{page}");
     assert!(page.contains("120–300"), "{page}");
     assert!(page.contains("LowerBound"), "{page}");
 }
