@@ -1587,3 +1587,10 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
 - Condition: newcls sweep-0002 (truth 7/12, call 5/11) short CI 5-8 -> 5-5 excludes truth; ws-29 must restore truth-inside-CI there.
 - rwspeed62 HG002/CHM 0 changed rows. r1 5a3d9f1 was HOLD (FMR1 AGG long-read regression).
 - Auto-merge under the user's sim-ACCEPT + clean-rwspeed rule.
+
+## R137 (2026-11-21): ws-26b pooled somatic refit spread + median sizing merged to main
+
+- After ws-26's own-spread refit, if both long-read somatic clusters are still wider than `long_phase_somatic_sd_ratio` x tech sd, refit once with one pooled spread centred on each cluster's median (kept only if neither cluster comes out tight). Somatic clusters are sized at the true median (midpoint of the two middle reads). No new params.
+- Sim ACCEPT (it4P63m): somhetv3 read-median gate 12/16 -> 14/16 alleles (hethifia/0003 249/637 -> 208/612; hetontb/0003 177/594 -> 188/597); sompanelv3 3 and sompanel2v3 4 rows move toward read medians (status unchanged); every other v3 cell, battery (1874/1876), tune, exome3, fame, newcls, lr2n/lr2o/panel: 0 changed. rwspeed67 HG002/CHM 0 changed rows. check.sh full green on the rebase.
+- Independent ponytail-review: ship. Open: HiFi b0 / ONT a0 (overlapping 300/450 sd 100, no haplotags; not tuned for); review risk "pool when one spread is ~10x the other" -> sim adds a 200 sd 12 + 400 sd 100 somhet arm as follow-up.
+- Auto-merge under the user's sim-ACCEPT + clean-rwspeed rule.
