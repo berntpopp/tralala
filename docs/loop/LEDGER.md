@@ -1615,3 +1615,11 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
 - Real data: HG002 30x top knot 0.846 and CHM 0.799 (vs 0.70 constant), but 0 VCF lines change on rw2k or packs. Exomes: 0.16-0.24 from off-target windows (interval-only changes). Native sim cells ~1 raw, as expected.
 - The gate was not met: ReSeq2 C9 13/125 and FRA2A 20/250 are not recovered, and poolccg is unchanged. The sim's in-tract loss (yield 0.19-0.44) is tract-specific thinning that reference fragments can't see, and those cells have no sink reads.
 - Parked rather than merged: an off-by-default path that changes no gated output is maintenance cost with no effect. Revive it once a ReSeq2 cell with sink background or a real GC-rich expansion sample exists. Evidence and binaries: BIH ws36/ (simc, realc), bin2/tralala-caller-ws36c-cram sha256 7a675a7f...ab7ca4e.
+
+## N141 (2026-11-21): ws-34 POOL_SHARED family grouping, PARKED (not merged)
+
+- Goal: flag short-read loci whose in-repeat pairs share a pool with a degenerate family label (CCN with the CCG loci), e.g. NOTCH2NLC exp1 193 (truth 120) unflagged.
+- r1 c953693: two-way family sharing. The review found order dependence across overlapping families (ANC/CCN/CNG) and that polyAla would take HTT's AGC bulk.
+- r2 960538a: one-way sharing. Sim HOLD (it4P70): multi2-52 gives HD_HTT POOL_SHARED in 6/12 samples with polyAla (FOXL2/TBX1) pool-sized, REPCI upper bound about 265-395 -> 1000-1230; TBC1D7 ml12 44-65 -> 44-1238. NOTCH2NLC exp1 also lost its flag. Main battery 0 changed; point calls, GT and status unchanged everywhere.
+- r3 was not possible: every polyAla pack declares an AGC-canonical unit (GCA/AGC/TGC), so the catalogue can't separate "NOTCH2NLC may own CCG pairs" from "polyAla may own HTT's AGC pairs". Separating them needs per-unit weights in the packs (ws-34b).
+- Parked: every variant either adds false wide intervals on realistic multi-expansion samples or misses the target. The target call is already low-confidence (GQ 3, REPCI 46-. includes truth), so no confident wrong call is left on main.
