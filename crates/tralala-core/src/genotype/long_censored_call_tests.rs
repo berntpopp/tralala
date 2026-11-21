@@ -224,8 +224,9 @@ fn even_somatic_cluster_is_sized_at_its_median() -> Result<(), String> {
 }
 
 /// somspreadhifi sweep-0004 (201/593): 15 short reads (200 sd 12) and 8 sparse wide long reads
-/// (400-919, median 563). The long cluster's own spread took the short allele's tails and it
-/// was called 415 (sim 413), its lower tail; the gate is max(10u, 10 %) of the read median (ws-26c).
+/// (400-919, median 563). The long cluster's own spread took the short allele's tails, so it
+/// was sized near its lowest reads (main 9e4a5a0 calls this shape 415; the sim cell called 413).
+/// The gate is max(10u, 10 %) of the read median (ws-26c).
 #[test]
 fn sparse_wide_somatic_allele_is_sized_at_its_median() -> Result<(), String> {
     let short = [
@@ -236,5 +237,34 @@ fn sparse_wide_somatic_allele_is_sized_at_its_median() -> Result<(), String> {
     assert_eq!(got.len(), 2, "{got:?}");
     assert!(got[0].abs_diff(202) <= 20, "{got:?}");
     assert!(got[1].abs_diff(563) <= 56, "{got:?}");
+    Ok(())
+}
+
+/// ws-26c review probe: one stray read below a tight allele (30 at 19-21, one at 12) next to a
+/// wide expansion (12 reads around 300, sd 60, read median 310). On main the expansion's own
+/// spread took the 12 and was called 297; the pooled refit gives it back to the tight allele.
+#[test]
+fn stray_read_below_a_tight_allele_stays_with_it() -> Result<(), String> {
+    let tight: Vec<u32> = (0..30).map(|i| [19, 20, 20, 20, 21][i % 5]).collect();
+    let exp = [336, 324, 217, 373, 325, 234, 366, 192, 213, 297, 332, 256];
+    assert_eq!(
+        call(&[tight.as_slice(), &exp, &[12]].concat(), &[])?,
+        vec![20, 310]
+    );
+    Ok(())
+}
+
+/// ws-26c review probe: a mosaic nested on its parent (20 reads at 199-201, 10 around 205 with
+/// sd 20) keeps main's call: 200 (reads 183-204) and 214 (reads 210-240).
+#[test]
+fn mosaic_nested_on_its_parent_keeps_its_split() -> Result<(), String> {
+    let parent: Vec<u32> = (0..20).map(|i| [199, 200, 200, 201][i % 4]).collect();
+    let mosaic = [191, 214, 183, 213, 204, 217, 200, 210, 199, 240];
+    let a = alleles(&[parent.as_slice(), &mosaic].concat(), &[])?;
+    let got: Vec<(u32, u32, u32)> = a
+        .iter()
+        .filter_map(|x| x.spread.map(|sp| (x.repcn, sp.min, sp.max)))
+        .collect();
+    assert_eq!(got, vec![(200, 183, 204), (214, 210, 240)]);
     Ok(())
 }
