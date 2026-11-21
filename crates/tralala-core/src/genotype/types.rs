@@ -400,14 +400,14 @@ pub struct CalledAllele {
     pub spread: Option<UnitSpread>,
 }
 
-/// `ci_hi` of a deciding `HPD` with no upper end (`REPCI` `lo-.`; ws-39).
-pub const OPEN_CI_HI: u32 = u32::MAX;
-
 impl CalledAllele {
-    /// Whether the deciding `HPD` has no upper end ([`OPEN_CI_HI`]; `REPCI` `lo-.`).
+    /// `ci_hi` of a deciding `HPD` with no upper end (`REPCI` `lo-.`; ws-39).
+    pub const OPEN_CI_HI: u32 = u32::MAX;
+
+    /// Whether the deciding `HPD` has no upper end ([`Self::OPEN_CI_HI`]; `REPCI` `lo-.`).
     #[must_use]
     pub fn ci_open(&self) -> bool {
-        self.ci_hi == OPEN_CI_HI
+        self.ci_hi == Self::OPEN_CI_HI
     }
 }
 
