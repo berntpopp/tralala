@@ -660,7 +660,8 @@ fn long_locus_call(job: &LocusJob<'_>, profile: &SampleProfile) -> LocusCall {
     let (gq_cap, gq_flags) = long_gq.call_cap(job.locus, &spanning, &alleles);
     let gq = gq.min(gq_cap);
 
-    let mean_u = crate::repeat_mut::short_call::mean_units(&alleles);
+    let none_u = profile.short_model.mut_default_units_per_hap;
+    let mean_u = crate::repeat_mut::short_call::mean_units(&alleles, none_u);
     let repeat_mut = evaluate_long_repeat_mut(&LongMutEvalEnv {
         locus: job.locus,
         reads: job.reads,

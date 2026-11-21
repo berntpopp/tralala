@@ -108,30 +108,18 @@ pub(in crate::genotype) fn try_flanking_partial(
     if kept == full {
         return cut(full);
     }
-    // A clip shortens a read's evidence, never erases the read: a tail too short to decode
-    // keeps its anchored read as a bare lower bound (the capture `NoReads` gate counts it).
+    // A clip shortens a read's evidence, never erases the read: an undecoded clipped tail keeps
+    // its anchored read as a bare lower bound (the capture `NoReads` gate counts it).
     if kept.0 < kept.1
         && let Some(fp) = cut(kept)
     {
         return Some(fp);
     }
-    // Built bare: the adapter-containing full tail rarely decodes, and must not decide this.
-    let branch_id = env.locus.branches.first().map(|b| b.id.clone());
-    Some(FlankingPartialFrag {
-        min_units: 0,
-        overhang_bp: u32::try_from(kept.1.saturating_sub(kept.0)).unwrap_or(0),
-        mapq,
-        branch_id: branch_id.unwrap_or_default(),
-        segments: Vec::new(),
-        from_seg0: left != env.locus.orientation_flip,
-        far_llrs: Vec::new(),
-        closes_count: false,
-        crosses_literal: false,
-        units: Vec::new(),
-        unique_anchor: env.unique.is_unique(tail_flank(hit, kept, left)),
-        ev: None,
-    })
+    bare::bare_partial(hit, kept, (left, mapq), env)
 }
+
+#[path = "fragment_bare.rs"]
+mod bare;
 
 /// [`partial_from_tail`] of `seq_plus[beg..end]` after its chance-level far end is cut.
 fn partial_cut(
