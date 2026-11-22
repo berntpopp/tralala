@@ -55,6 +55,10 @@ pub struct CatalogMotifTable {
     pub vntr_pair_canon: BTreeMap<(Vec<u8>, Vec<u8>), Vec<u8>>,
     /// Degenerate unit families: a codon-mix read counts under the family label.
     pub families: Vec<crate::harvest::family::DegenerateFamily>,
+    /// Canonical motifs of single-motif loci (no `VNTR` entry) of the shipped packs plus the
+    /// loaded loci (a user catalogue), whatever `--packs` loads (ws-42b r2): a `VNTR` canon
+    /// among them is a label such a locus weighs under although another's 12-mers scored it.
+    pub single_motifs: BTreeSet<Vec<u8>>,
     /// Pure-read tests (`"sink_gate": {"pure_irr"}`); defaults until a caller sets its config.
     pub pure_irr: PureIrrParams,
     /// Locus junction pieces: a pure-scoring read holding one routes its pair to the locus.
@@ -250,9 +254,21 @@ pub fn compile_catalog_motif_table(loci: &[LocusSpec]) -> CatalogMotifTable {
         vntr_union,
         vntr_pair_canon,
         families: crate::harvest::family::compile_families(loci),
+        single_motifs: crate::harvest::ref_placed::shipped_single_motifs()
+            .chain(loaded_single_motifs(loci))
+            .collect(),
         pure_irr: PureIrrParams::DEFAULT,
         junctions: JunctionFlanks::default(),
     }
+}
+
+/// Canonical motifs of the single-motif loci (no `VNTR` entry) of `loci`.
+pub(crate) fn loaded_single_motifs(loci: &[LocusSpec]) -> impl Iterator<Item = Vec<u8>> + '_ {
+    loci.iter()
+        .filter_map(|l| match l.canonical_motifs.as_slice() {
+            [m] if build_locus_vntr_entry(l).is_none() => Some(m.clone()),
+            _ => None,
+        })
 }
 
 /// Direct-address bitset over all `4^12` canonical 12-mers (`2 MiB`); empty when `kmers` is.

@@ -47,26 +47,12 @@ pub(crate) fn family_relabel<'a>(
 
 #[cfg(test)]
 mod tests {
-    use tralala_core::catalog::{LocusSpec, load_pack_json};
+    use tralala_core::catalog::LocusSpec;
+
+    use crate::harvest::test_packs::full_packs;
     use tralala_core::seq::revcomp_bytes;
 
     use crate::harvest::sink::{compile_catalog_motif_table, pair_pure_irr};
-
-    fn full_packs() -> Vec<LocusSpec> {
-        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packs");
-        let mut paths: Vec<_> = std::fs::read_dir(dir)
-            .into_iter()
-            .flatten()
-            .flatten()
-            .map(|e| e.path().join("pack.json"))
-            .collect();
-        paths.sort();
-        paths
-            .iter()
-            .filter_map(|p| std::fs::read_to_string(p).ok())
-            .filter_map(|j| load_pack_json(&j, "hg38").ok())
-            .collect()
-    }
 
     fn locus<'a>(loci: &'a [LocusSpec], id: &str) -> &'a LocusSpec {
         loci.iter()
