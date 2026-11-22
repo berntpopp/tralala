@@ -21,6 +21,7 @@ pub use pack::{load_pack_json, load_pack_json_with_ref, load_packs_from_strs};
 pub use trgt::parse_trgt_catalog;
 pub use types::{
     BRANCH_WEIGHT_FLOOR, BuildPatch, ChromClass, ClassBranch, ClinicalClass, CompiledSegment,
-    DEFAULT_FLANK_BP, GenomicInterval, IntraUnitVariant, Karyotype, LocusCatalog, LocusSpec,
-    SegmentLengthPrior, TRANSITION_EPSILON, UnitDef, UnitEdit, VariantKind, VariantRule,
+    DEFAULT_BRANCH_ID, DEFAULT_FLANK_BP, GenomicInterval, IntraUnitVariant, Karyotype,
+    LocusCatalog, LocusSpec, SegmentLengthPrior, TRANSITION_EPSILON, UnitDef, UnitEdit,
+    VariantKind, VariantRule,
 };

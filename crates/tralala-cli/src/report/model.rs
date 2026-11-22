@@ -197,6 +197,8 @@ pub(crate) struct Pack {
     pub(crate) pmf: Vec<(u32, f64)>,
     /// Source of `pmf`, e.g. `gnomAD v3.1`.
     pub(crate) pop_label: String,
+    /// Allele class ids as the pack writes them (`default` first), e.g. `zero_AGG`.
+    pub(crate) classes: Vec<String>,
 }
 
 /// Short name of the `pmf` source from `provenance`, e.g. `gnomad_r3 STR (v3.1; ...)` as `gnomAD v3.1`.
@@ -262,6 +264,15 @@ impl Pack {
             bands,
             pmf,
             pop_label: population_label(v),
+            classes: std::iter::once(tralala_core::catalog::DEFAULT_BRANCH_ID.to_owned())
+                .chain(
+                    (v.pointer("/allele_classes")
+                        .and_then(Value::as_array)
+                        .into_iter()
+                        .flatten())
+                    .filter_map(|c| c.get("id")?.as_str().map(str::to_owned)),
+                )
+                .collect(),
         }
     }
 }

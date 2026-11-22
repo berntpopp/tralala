@@ -160,13 +160,27 @@ fn rfc1_benign_aaaag_expansion_is_class_resolved() -> TestResult {
     Ok(())
 }
 
-/// SCA1 pure vs interrupted: a 50-unit supra-read allele stays conservative when the reads
-/// cannot separate the classes.
+/// SCA1 pure vs interrupted: a 50-unit supra-read allele stays conservative (the call ignores
+/// partial class votes, ws-28 r4) while tails read past the default's interruption flag
+/// `PARTIAL_CLASS_PURE`; tails through its `CAT`s (reference `ATG`) flag nothing.
 #[test]
-fn sca1_supra_read_allele_without_class_evidence_stays_unresolved() -> TestResult {
+fn sca1_supra_read_allele_is_flagged_not_relabelled_by_partials() -> TestResult {
+    let flagged = |c: &LocusCall| c.str_flags.iter().any(|f| f == "PARTIAL_CLASS_PURE");
     let c = call_pack("SCA1_ATXN1", b"CTG", (30, 50))?;
     let s = summary(&c);
     assert!(c.str_flags.iter().any(|f| f == "CLASS_UNRESOLVED"), "{s}");
+    assert!(
+        flagged(&c) && c.alleles.iter().all(|a| a.branch_id != "pure"),
+        "{s}"
+    );
+    let cat = [b"CTG".repeat(14), b"ATG".to_vec(), b"CTG".repeat(20)].concat();
+    let long = [cat.clone(), b"ATG".to_vec(), b"CTG".repeat(14)].concat();
+    let c = call_pack_bodies("SCA1_ATXN1", b"CTG", (&b"CTG".repeat(30), &long))?;
+    let s = summary(&c);
+    assert!(
+        !flagged(&c) && c.alleles.iter().all(|a| a.branch_id != "pure"),
+        "{s}"
+    );
     Ok(())
 }
 

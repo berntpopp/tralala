@@ -197,7 +197,7 @@ pub(super) fn flag_shared<S: LocusSource>(
     calls
 }
 
-/// `meta` plus the `PoolShared` `FILTER` line (and the `THIN_PM1`, `EXPANSION_EVIDENCE` flag lines) when a call
+/// `meta` plus the `PoolShared` `FILTER` line (and the `THIN_PM1`, `EXPANSION_EVIDENCE`, `PARTIAL_CLASS_<CLASS>` flag lines) when a call
 /// carries the flag.
 pub(crate) fn header_meta(meta: &[String], calls: &[LocusCall]) -> Vec<String> {
     let used = |flag: &str| (calls.iter()).any(|c| c.str_flags.iter().any(|f| f == flag));
@@ -207,6 +207,12 @@ pub(crate) fn header_meta(meta: &[String], calls: &[LocusCall]) -> Vec<String> {
     out.extend(used(thin).then(|| super::pass_gq::THIN_PM1_META.to_owned()));
     let ev = super::expansion_evidence::EXPANSION_EVIDENCE_FLAG;
     out.extend(used(ev).then(|| super::expansion_evidence::EXPANSION_EVIDENCE_META.to_owned()));
+    let partial = super::short::PARTIAL_CLASS_FLAG;
+    let classes: BTreeSet<&str> = (calls.iter().flat_map(|c| &c.str_flags))
+        .filter(|f| f.starts_with(partial))
+        .map(String::as_str)
+        .collect();
+    out.extend(classes.into_iter().map(super::short::partial_class_meta));
     out
 }
 

@@ -40,6 +40,8 @@ fn partial(branch_id: &str) -> FlankingPartialFrag {
         far_llrs: Vec::new(),
         closes_count: false,
         crosses_literal: false,
+        branch_lns: Vec::new(),
+        class_fit: Vec::new(),
         units: Vec::new(),
         unique_anchor: true,
         from_seg0: true,
@@ -196,5 +198,63 @@ fn reads_the_class_fits_as_well_show_it() -> TestResult {
     retain_shown(&mut branches, (&locus, &frags, &alloc), (1, tol()));
     let ids: Vec<String> = branches.into_iter().map(|b| b.branch_id).collect();
     assert!(ids.iter().any(|i| i == "pure_mutable_normal"), "{ids:?}");
+    Ok(())
+}
+
+/// SCA1 tails of `(CTG)n` (`cat`: `(CTG)14 CAT (CTG)n`) on `locus`, decoded as
+/// `partial_from_tail` does.
+fn sca1_tails(locus: &LocusSpec, units: &[usize], cat: bool) -> Vec<FlankingPartialFrag> {
+    use crate::automaton::{DecompScratch, decompose_slice_with_branches};
+    let mut scratch = DecompScratch::default();
+    let mut tail = |n: usize| {
+        let head = if cat {
+            [b"CTG".repeat(14), b"ATG".to_vec()].concat()
+        } else {
+            Vec::new()
+        };
+        let seq = [head, b"CTG".repeat(n)].concat();
+        let (dec, fits) = decompose_slice_with_branches(locus, &seq, None, true, &mut scratch);
+        FlankingPartialFrag {
+            branch_lns: fits.iter().map(|d| d.map(|x| x.1)).collect(),
+            ..partial(&dec.branch_id)
+        }
+    };
+    units.iter().map(|&n| tail(n)).collect()
+}
+
+/// Partials past the default's `CAT` show SCA1 `pure` once `partial_class_min_reads` agree
+/// (ws-28: pure 44-50 in 150 bp reads had no enclosing read and fell to the default), and
+/// `CAT` tails show the default over `pure`; tails short of the interruption, or too few long
+/// ones, show nothing.
+#[test]
+fn long_class_partials_show_the_class() -> TestResult {
+    let locus = load_pack_json(
+        include_str!("../../../../packs/SCA1_ATXN1/pack.json"),
+        "hg38",
+    )?;
+    let p = ShortModelParams::default();
+    let shown = |pure: &[usize], cat: &[usize]| {
+        let mut tails = sca1_tails(&locus, pure, false);
+        tails.extend(sca1_tails(&locus, cat, true));
+        let mut frags = ClassifiedFragments {
+            flanking_partials: tails,
+            ..ClassifiedFragments::default()
+        };
+        let mut branches = select_active_branches(&locus, &frags, &p);
+        let alloc = AllocatedIrrEvidence {
+            extra_counts: std::collections::BTreeMap::new(),
+            capture_efficiency: 1.0,
+        };
+        retain_shown(&mut branches, (&locus, &frags, &alloc), (1, tol()));
+        mark_class_partials(&mut frags, &branches, &locus, &p);
+        (frags.flanking_partials.iter())
+            .map(|f| !f.class_fit.is_empty())
+            .collect::<Vec<_>>()
+    };
+    let five = [true, true, true, true, false];
+    assert_eq!(shown(&[30, 34, 40, 44, 8], &[]), five);
+    assert_eq!(shown(&[30, 40, 44, 8], &[]), [false; 4]);
+    assert_eq!(shown(&[8, 10, 12, 12], &[]), [false; 4]);
+    assert_eq!(shown(&[8], &[2, 5, 8, 12]), [false, true, true, true, true]);
     Ok(())
 }

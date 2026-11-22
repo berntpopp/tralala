@@ -125,6 +125,8 @@ fn branch_pruner_keeps_partial_supported_rare_class() {
             far_llrs: Vec::new(),
             closes_count: false,
             crosses_literal: false,
+            branch_lns: Vec::new(),
+            class_fit: Vec::new(),
             units: Vec::new(),
             unique_anchor: true,
             from_seg0: true,

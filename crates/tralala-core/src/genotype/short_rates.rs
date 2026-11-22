@@ -199,12 +199,15 @@ pub(super) fn flanking_partial_point_rate(
     profile: &SampleProfile,
 ) -> f64 {
     let p = &profile.short_model;
-    let branch_pen =
-        if f.branch_id != branch.branch_id && (branch.branch_idx.is_none() || f.crosses_literal) {
-            p.branch_mismatch_penalty
-        } else {
-            1.0
-        };
+    let shows = branch.branch_idx.is_none() || f.crosses_literal;
+    let mismatch = if f.branch_id != branch.branch_id && shows {
+        p.branch_mismatch_penalty
+    } else {
+        1.0
+    };
+    let class_fit = branch.branch_idx.and_then(|i| f.class_fit.get(i));
+    // A literal mismatch and a class vote are the same evidence: the stronger counts once.
+    let branch_pen = mismatch.min(class_fit.copied().unwrap_or(1.0));
     // A tail that crosses every variable segment shows the count itself, not a lower bound.
     if f.closes_count && f.branch_id == branch.branch_id {
         let min_c = branch.min_counted_units;
