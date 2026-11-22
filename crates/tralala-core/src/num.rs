@@ -267,9 +267,28 @@ pub(crate) const fn stride_keep(idx: usize, total: usize, cap: usize) -> bool {
     cap == 0 || total <= cap || (idx * cap) / total != ((idx + 1) * cap) / total
 }
 
+/// `bp / unit` (`unit > 0`) rounded to the nearest whole count, an exact half unit toward zero:
+/// a tract edge half a unit over (a hom `A>G` at a `TG` anchor base reads `G(TG)13`) keeps the
+/// whole units the motif decomposition counts, in the hard-junction and the grid count alike
+/// (WS-46: rounding the tie up read 14 in ungated reads, 13 in realigned ones, a false het).
+pub(crate) fn nearest_units(bp: i64, unit: i64) -> i64 {
+    let unit = unit.max(1);
+    let q = (2 * bp.abs() + unit - 1).div_euclid(2 * unit);
+    if bp < 0 { -q } else { q }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn nearest_units_rounds_half_toward_zero() {
+        let got: Vec<i64> = [-4, -3, -2, -1, 0, 1, 2, 3, 4]
+            .map(|b| nearest_units(b, 2))
+            .to_vec();
+        assert_eq!(got, [-2, -1, -1, 0, 0, 0, 1, 1, 2]);
+        assert_eq!([-2, -1, 1, 2].map(|b| nearest_units(b, 3)), [-1, 0, 0, 1]);
+    }
 
     fn approx_eq(a: f64, b: f64, tol: f64) -> bool {
         if a.to_bits() == b.to_bits() {
