@@ -4,8 +4,8 @@
 //! `GC`-rich fragments (sim poolccg: `0.70` oversizes `CCG` loci) and real libraries differ. The
 //! sample's own fragments near the `GC`-rich reference sink tracts measure it: in each
 //! window around a tract, its fragments whose reference `GC` reaches `high_gc` against those its
-//! other fragments predict at the ratio of high- to low-`GC` placements of the sample's fragment
-//! lengths over the part of the window its fragments cover. Comparing within a window cancels
+//! fragments below `low_gc` predict at the ratio of high- to low-`GC` placements of the sample's
+//! fragment lengths over the part of the window its fragments cover. Comparing within a window cancels
 //! its depth, so a capture library's off-target windows or a simulated cell without reads there
 //! add nothing rather than bias it.
 
@@ -38,6 +38,16 @@ pub struct SampleTractParams {
     /// fills near the hg38 `GC`-rich sinks, 264 (HG002) and 406 (CHM1/CHM13) fragments; the 0.90
     /// bin holds 32/62). Applied as the `GC` 1.0 knot: a tract's own fragments are `GC`-richer.
     pub high_gc: f64,
+    /// Fragment `GC` below which a fragment is the full-survival reference; fragments and
+    /// placements from it to `high_gc` are left out (`0.6`, ws-36c: where the sim's real-survival
+    /// curve `[0.6, 1], [0.85, 0.82]` (N140) starts to lose). With all of them as reference
+    /// (`low_gc = high_gc`, ws-36b) the fit read 0.82 / 0.894: in the sink windows 92 % of the
+    /// placements below 0.85 lie at 0.6-0.85, where that curve keeps 0.894, so sim gaarep (truth
+    /// 0.82) read 0.88 (260 `BAM` sweeps; 0.87 on 52 sweeps of the manifests' true fragments).
+    /// Fitting a linear loss ramp through 0.6-0.85 instead (0992109) let that band decide the
+    /// top: information 191 -> 732, sim gaaslope - gaarep -0.003 (truth ~-0.03), HG002 1.00,
+    /// CHM 0.68.
+    pub low_gc: f64,
     /// Pseudo-fragments of the prior (the top `tract_efficiency` knot):
     /// `(I * s_mle + a * prior) / (I + a)` with `I` the information of the fit (`0`, no
     /// shrinkage: user decision 2026-11-22; ws-36b gcreal219 realistic arm C9 +2 / FRA2A +6 /
@@ -60,6 +70,7 @@ impl Default for SampleTractParams {
             min_mapq: 20,
             max_fragment_bp: 1_000,
             high_gc: 0.85,
+            low_gc: 0.6,
             prior_fragments: 0.0,
             min_information: 20.0,
             max_survival: 4.0,
@@ -69,8 +80,12 @@ impl Default for SampleTractParams {
 
 impl SampleTractParams {
     /// Validation rules (`GcDropoutParams::rules`).
-    pub(super) fn rules(&self) -> [(&'static str, bool); 3] {
+    pub(super) fn rules(&self) -> [(&'static str, bool); 4] {
         [
+            (
+                "gc_dropout.sample_tract: low_gc in [0, high_gc]",
+                (0.0..=self.high_gc).contains(&self.low_gc),
+            ),
             (
                 "gc_dropout.sample_tract: min_tract_gc and high_gc in [0, 1]",
                 (0.0..=1.0).contains(&self.min_tract_gc) && (0.0..=1.0).contains(&self.high_gc),
@@ -84,6 +99,13 @@ impl SampleTractParams {
                 self.prior_fragments >= 0.0 && self.min_information >= 0.0,
             ),
         ]
+    }
+
+    /// `Some(is high GC)` of a fragment or placement of `gc`, `None` between `low_gc` and
+    /// `high_gc` (left out).
+    #[must_use]
+    pub fn gc_class(&self, gc: f64) -> Option<bool> {
+        (gc >= self.high_gc || gc < self.low_gc).then_some(gc >= self.high_gc)
     }
 }
 
@@ -177,26 +199,26 @@ fn prefixes(w: &FragWindow) -> (Vec<u32>, Vec<u32>) {
     (gc, bad)
 }
 
-/// `Some(is high GC)` of the placement `[i, i + len)` in window coordinates, `None` if unusable.
-fn placement(pre: &(Vec<u32>, Vec<u32>), i: usize, len: u32, high_gc: f64) -> Option<bool> {
+/// `Some(GC)` of the placement `[i, i + len)` in window coordinates, `None` if unusable.
+fn placement(pre: &(Vec<u32>, Vec<u32>), i: usize, len: u32) -> Option<f64> {
     let j = i.checked_add(usize::try_from(len).ok()?)?;
     let (gc, bad) = (pre.0.get(j)? - pre.0.get(i)?, pre.1.get(j)? - pre.1.get(i)?);
-    (bad == 0).then(|| u32_to_f64(gc) >= high_gc * u32_to_f64(len))
+    (bad == 0 && len > 0).then(|| u32_to_f64(gc) / u32_to_f64(len))
 }
 
-/// Placements of length `len` inside `[lo, hi)` (window coordinates): `(usable, high GC)`.
+/// Placements of length `len` inside `[lo, hi)` (window coordinates): `(counted, high GC)`.
 fn placement_counts(
     pre: &(Vec<u32>, Vec<u32>),
     len: u32,
     (lo, hi): (usize, usize),
-    high_gc: f64,
+    p: &SampleTractParams,
 ) -> (u64, u64) {
     let (mut all, mut high) = (0_u64, 0_u64);
     let Some(last) = usize::try_from(len).ok().and_then(|l| hi.checked_sub(l)) else {
         return (0, 0);
     };
     for i in lo..=last {
-        if let Some(h) = placement(pre, i, len, high_gc) {
+        if let Some(h) = placement(pre, i, len).and_then(|gc| p.gc_class(gc)) {
             all += 1;
             high += u64::from(h);
         }
@@ -204,18 +226,18 @@ fn placement_counts(
     (all, high)
 }
 
-/// Each usable fragment of `w` as `(window start, end, is high GC)`.
+/// Each usable fragment of `w` as `(window start, length, GC class)`.
 fn window_frags(
     w: &FragWindow,
     pre: &(Vec<u32>, Vec<u32>),
-    high_gc: f64,
-) -> Vec<(usize, u32, bool)> {
+    p: &SampleTractParams,
+) -> Vec<(usize, u32, Option<bool>)> {
     let rel = |s: u64| usize::try_from(s.checked_sub(w.start0)?).ok();
     w.frags
         .iter()
         .filter_map(|&(s, len)| {
             let i = rel(s)?;
-            Some((i, len, placement(pre, i, len, high_gc)?))
+            Some((i, len, p.gc_class(placement(pre, i, len)?)))
         })
         .collect()
 }
@@ -229,14 +251,16 @@ pub fn tally(windows: &[FragWindow], p: &SampleTractParams) -> FragGcTally {
     let mut t = FragGcTally::default();
     for w in windows {
         let pre = prefixes(w);
-        let obs = window_frags(w, &pre, p.high_gc);
+        let obs = window_frags(w, &pre, p);
         let lo = obs.iter().map(|o| o.0).min().unwrap_or(0);
         let hi = obs.iter().map(|o| o.0 + o.1 as usize).max().unwrap_or(0);
         let mut share = std::collections::BTreeMap::new();
         let before = t.fragments.len();
+        // The covered span counts every usable fragment; only classed ones are weighed.
         for &(_, len, high) in &obs {
+            let Some(high) = high else { continue };
             let q = *share.entry(len).or_insert_with(|| {
-                let (all, h) = placement_counts(&pre, len, (lo, hi), p.high_gc);
+                let (all, h) = placement_counts(&pre, len, (lo, hi), p);
                 if all == 0 {
                     0.0
                 } else {
