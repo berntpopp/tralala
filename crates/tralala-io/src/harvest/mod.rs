@@ -12,6 +12,8 @@ pub mod sink;
 mod sink_profile;
 mod source;
 mod stream_rescue;
+#[cfg(test)]
+mod test_packs;
 
 use std::collections::BTreeMap;
 use std::fs::File;

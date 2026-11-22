@@ -12,17 +12,38 @@ use tralala_core::seq::repeat_edits;
 use crate::bam::{BamRecord, CigarKind};
 use crate::harvest::sink::CatalogMotifTable;
 
+/// Canonical motifs of the shipped packs' single-motif loci, one per line
+/// (`resources/single_motifs.txt`, checked against `packs/` by a test).
+const SHIPPED_SINGLE_MOTIFS: &str = include_str!("../../resources/single_motifs.txt");
+
+/// [`SHIPPED_SINGLE_MOTIFS`]: the single-motif set does not depend on which packs a run
+/// loads, so a pack's pool does not change when an unrelated one joins it.
+pub(crate) fn shipped_single_motifs() -> impl Iterator<Item = Vec<u8>> {
+    (SHIPPED_SINGLE_MOTIFS.lines())
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .map(|l| l.as_bytes().to_vec())
+}
+
 /// `MAPQ` `255`: unavailable.
 const MAPQ_UNAVAILABLE: u8 = 255;
 
-/// Whether pure read `rec` (best motif or family label `motif`) is placed where the reference
-/// explains it: `MAPQ` >= `pure_irr.placed_min_mapq` and `NM` plus soft-clipped bp below
+/// Whether pure read `rec`, scored under `motif`, is placed where the reference explains it:
+/// `MAPQ` >= `pure_irr.placed_min_mapq` and `NM` plus soft-clipped bp below
 /// `pure_irr.placed_edit_ratio` times its edits to the pure repeat of `motif` (the nearest
-/// member of a family label). Unknown `NM`, unmapped reads and `VNTR` entries never are.
+/// member of a family label). Tested only where the label may hand the read to a locus that
+/// is not its source, the scores that depend on which other loci are in scope (ws-42b): a
+/// family label, or a single-motif locus's motif the read reaches only through another
+/// locus's `VNTR` 12-mers (`periodic` false; whole pack set: `CAG`/`TAG` and `ACC` reference
+/// reads scored as the `CCG` canon, gcreal219 FRA2A +18u). A multi-unit locus's own `VNTR`
+/// canon (fame3x `SAMD12` `AAAAT`) and a periodic single-motif read placed on another
+/// same-motif tract (`SAMD12` junction reads on a chr3 tract, `MAPQ` 60, `NM` 2-4) may be an
+/// expansion's own: never tested. Unknown `NM` and unmapped reads never are.
 pub(crate) fn reference_placed(
     rec: &BamRecord,
-    (motif, purity): (&[u8], f64),
+    motif: &[u8],
     table: &CatalogMotifTable,
+    periodic: impl FnOnce() -> bool,
 ) -> bool {
     let p = table.pure_irr;
     let Some(nm) = rec.nm else {
@@ -32,23 +53,16 @@ pub(crate) fn reference_placed(
     if p.placed_edit_ratio <= 0.0 || rec.is_unmapped() || !mapq_ok {
         return false;
     }
+    let members: Vec<&[u8]> = match table.families.iter().find(|f| f.label == motif) {
+        Some(f) => f.members.iter().map(Vec::as_slice).collect(),
+        None if table.single_motifs.contains(motif) && !periodic() => vec![motif],
+        None => return false,
+    };
     let clip: u32 = (rec.cigar.iter())
         .filter(|o| o.kind() == CigarKind::SoftClip)
         .map(|o| o.len())
         .sum();
     let placed = f64::from(nm.saturating_add(clip));
-    let members: Vec<&[u8]> = match table.families.iter().find(|f| f.label == motif) {
-        Some(f) => f.members.iter().map(Vec::as_slice).collect(),
-        None if table.cyclic_motifs.iter().any(|c| c.0 == motif) => {
-            // A cyclic purity's misses in its best phase bound the repeat edits from above.
-            let misses = (1.0 - purity) * usize_to_f64(rec.seq.len());
-            if placed >= p.placed_edit_ratio * misses.round() {
-                return false;
-            }
-            vec![motif]
-        }
-        None => return false,
-    };
     let repeat = (members.iter()).map(|m| repeat_edits(&rec.seq, m)).min();
     placed < p.placed_edit_ratio * usize_to_f64(repeat.unwrap_or(0))
 }
@@ -57,20 +71,11 @@ pub(crate) fn reference_placed(
 mod tests {
     use std::collections::BTreeMap;
 
-    use tralala_core::catalog::{LocusSpec, load_pack_json};
     use tralala_core::seq::revcomp_bytes;
 
     use crate::bam::{BamRecord, CigarKind, CigarOp};
     use crate::harvest::sink::{PendingIrrTracker, compile_catalog_motif_table, irr_read_purity};
-
-    fn packs(ids: &[&str]) -> Vec<LocusSpec> {
-        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packs");
-        let load = |id: &&str| {
-            let json = std::fs::read_to_string(dir.join(id).join("pack.json")).ok()?;
-            load_pack_json(&json, "hg38").ok()
-        };
-        ids.iter().filter_map(load).collect()
-    }
+    use crate::harvest::test_packs::{full_packs, packs};
 
     fn op(kind: CigarKind, len: u32) -> CigarOp {
         CigarOp::new(kind, len).unwrap_or_else(|_| unreachable!())
@@ -152,18 +157,77 @@ mod tests {
         assert!((recs.iter()).all(|r| irr_read_purity(r, &table).is_some()));
     }
 
-    /// A single-motif read the reference explains (a `CCG` tract with `CCA` codons, `MAPQ` 60,
-    /// `NM` 0) leaves the pool; placed with more edits than its best-phase misses it stays.
+    /// ws-42b: a single-motif read placed cleanly counts, whether a reference tract (a `CCG`
+    /// tract with `CCA` codons) or an expansion read parked on another same-motif tract (sim
+    /// fame3x `SAMD12` `TTTCA` reads at `MAPQ` >= 5 on AT-rich tracts, median -13u): the
+    /// placement cannot tell them apart. Only a family label's codon mix is tested.
     #[test]
-    fn a_cyclic_motif_read_the_reference_explains_leaves_the_pool() {
+    fn a_single_motif_read_placed_cleanly_still_counts() {
         let impure = b"CCGCCGCCGCCGCCGCCGCCA".repeat(8)[..151].to_vec();
         let clean = [op(CigarKind::Match, 151)];
-        assert!(tally(&["FRA2A_AFF3"], &pair("bg", &impure, (60, Some(0)), &clean)).is_empty());
-        let edits = pair("bg", &impure, (60, Some(8)), &clean);
+        let got = tally(&["FRA2A_AFF3"], &pair("bg", &impure, (60, Some(0)), &clean));
+        assert_eq!(got.get(b"CCG".as_slice()), Some(&1), "{got:?}");
+    }
+
+    /// ws-42b gcreal219 FRA2A, whole pack set: a `MAPQ` 60 `151M` `CAG`/`TAG` reference read
+    /// scores the `CCG` canon only through a multi-unit locus's `VNTR` 12-mers, not as a
+    /// periodic `CCG` read, so its placement is tested and it leaves the pool.
+    #[test]
+    fn a_vntr_scored_reference_read_leaves_the_pool() {
+        let loci = full_packs();
+        let ids: Vec<&str> = loci.iter().map(|l| l.id.as_str()).collect();
+        let read = b"AGCAGCAGCAGCAGCAGCAGCAGCAGTAGTAGTAGTAGTAGTGGTGGTGGTAGTAGTACTAGAAGATAGTAGTAGTAGTAGCAGTAGTAGTAGTAGTAGAAGATAGTAGTGGTAGTAGTAGTAGTAGTAGTAGT";
+        let clean = [op(CigarKind::Match, 151)];
+        let table = compile_catalog_motif_table(&loci);
+        let rec = &pair("bg", read, (60, None), &clean)[0];
+        let label = irr_read_purity(rec, &table).map(|(m, _)| m.to_vec());
         assert_eq!(
-            tally(&["FRA2A_AFF3"], &edits).get(b"CCG".as_slice()),
-            Some(&1)
+            label.as_deref(),
+            Some(b"CCG".as_slice()),
+            "the shape needs the canon"
         );
+        assert!(tally(&ids, &pair("bg", read, (60, Some(0)), &clean)).is_empty());
+    }
+
+    /// `resources/single_motifs.txt` is the shipped packs' single-motif set. After a pack
+    /// change, rewrite it with one canonical motif per line from this test's `want`.
+    #[test]
+    fn shipped_single_motifs_match_the_packs() {
+        let want: Vec<String> = crate::harvest::sink::loaded_single_motifs(&full_packs())
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .map(|m| String::from_utf8_lossy(&m).into_owned())
+            .collect();
+        let got: Vec<String> = (super::shipped_single_motifs())
+            .map(|m| String::from_utf8_lossy(&m).into_owned())
+            .collect();
+        assert_eq!(got, want, "{}", want.join("\n"));
+    }
+
+    /// ws-42b r2: the same `CAG`/`TAG` reference read pools alike whether `FRA2A_AFF3` (a
+    /// single-motif `CCG` locus) is loaded beside `SPD1_HOXD13` and `SCA4_ZFHX3` or not: the single-motif set
+    /// comes from the shipped packs, not the loaded scope.
+    #[test]
+    fn the_single_motif_set_does_not_depend_on_scope() {
+        let read = b"AGCAGCAGCAGCAGCAGCAGCAGCAGTAGTAGTAGTAGTAGTGGTGGTGGTAGTAGTACTAGAAGATAGTAGTAGTAGTAGCAGTAGTAGTAGTAGTAGAAGATAGTAGTGGTAGTAGTAGTAGTAGTAGTAGT";
+        let recs = pair("bg", read, (60, Some(0)), &[op(CigarKind::Match, 151)]);
+        // `SCA4_ZFHX3`'s `ACT` units give the read its `CCG`-canon 12-mer score.
+        let alone = tally(&["SPD1_HOXD13", "SCA4_ZFHX3"], &recs);
+        let with = tally(&["SPD1_HOXD13", "SCA4_ZFHX3", "FRA2A_AFF3"], &recs);
+        assert_eq!(alone, with);
+        assert!(alone.is_empty(), "{alone:?}");
+    }
+
+    /// ws-42b fame3x `SAMD12`: a noisy `TTTCA` expansion read scored as the `AAAAT` canon
+    /// through `SAMD12`'s own `VNTR` 12-mers, placed `151M` at `MAPQ` 57 with `NM` 9 on a chr3
+    /// tract, counts: no single-motif locus weighs under that canon.
+    #[test]
+    fn a_noisy_vntr_scored_expansion_read_still_counts() {
+        let read = b"TTCATTTCATTTCATTTCATTTCATTTCATTTCATTTCATTTCATTTCATTTCATTTCATTTCATTGCATTTCTTTCATTTCATTTCATTTCATTTCATTTCATTTCATTTCATTTCATTTCATTTCATTTCATTTCATTTCATTTCATTT";
+        let ids = ["FAME1_SAMD12", "FAME3_MARCHF6", "FAME8_RAI1", "SCA37_DAB1"];
+        let clean = [op(CigarKind::Match, 151)];
+        let got = tally(&ids, &pair("exp", read, (57, Some(9)), &clean));
+        assert_eq!(got.values().sum::<u32>(), 1, "{got:?}");
     }
 
     /// ws-42 r2: an `FMR1` expansion read of `(CGG)9 AGG` blocks (family `CCN`) placed
