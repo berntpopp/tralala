@@ -1721,3 +1721,10 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
 ## N155 (2026-11-22): ws-43 r3 superlinear pool evidence cap parked
 
 - 2d99186 (cap = min(1, 1.5 a/sat)^2 x longest allele's pairs) was byte-identical to its base on capedge20/tctpool and on the purpose-built straypool (FXN 20/20 beside FGF14 700: 0/400 wrong long calls already on BASE; 5/10 % mosaic arms identical) and lowdepth10/15 cells. No harm, no measured gain. The CHM chr13 ATCC knife-edge that motivated it stays open.
+
+## R156 (2026-11-22): ws-42c reference-placement test for periodic single-motif reads, merged to main
+
+- ws-42b's periodic exemption let interrupted GAA reference-tract reads (periodic AAG, NM 0) back into SCA27B_FGF14's pool on gcreal219 (truth = reference 50u; long median 311u, 163/180 > 100u, 16 filtered "affected"; missed by the referee's simulated-loci-only check, now caught by ghostaff every round). The exemption is gone, and labels a multi-unit locus pairs into a single-motif canon (FXN GAAGGA) are tested too; FAME canons stay untested.
+- Sim ACCEPT it4P101 (871813f vs it4P102 = 1110421 BASE confirm, clean): FGF14 50u, max 57, 0 affected; ghostaff 0 new on 13 cells; FAME cells 0 changed; battery rungref 95/3, passwrong 9/1203, 0 flips; sinkbg C9 66 -> 63 (truth 60). Cost: tune v5.3/v5.4 10 real-GAA rows median -6u (3 closer / 6 farther): the removed pool had inflated true GAA expansions; the underlying real-GAA 250-521u undercall is ws-44.
+- df5d635 (rebased on R153, review fixes: placement labels precomputed, exact early exit, scope-invariance test, doc) is byte-identical to 871813f on gcreal219 sweeps, HG002 and CHM. rwspeedws42cy vs 6292ed9: HG002 0, CHM 3 LowGQ long alleles (34/959 -> 34/775, 5/159 -> 5/154, 19/218 -> 19/207), 0 GT/FILTER. HG002 user time +7.6 % (clean same-node run); ws-42's purity pre-check (review item 3c) would recover most of it, open as a follow-up. Squashed from 2 commits; check.sh full green (921 tests).
+- Next BASE confirm runs on this SHA's code (df5d635) with the gcreal219 FGF14 gate plus C9/FRA2A/FMR1 = it4P100 within CI (ws-36b x ws-42c interaction).
