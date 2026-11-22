@@ -31,6 +31,71 @@ fn fill(w: &mut FragWindow, lens: &[u32], step: usize, keep: impl Fn(usize) -> b
     }
 }
 
+/// A library keeping `survival(GC)` of each placement's fragments: a placement adds its
+/// survival, a fragment is kept whenever the sum passes 1 (error diffusion, no RNG).
+fn fill_curve(w: &mut FragWindow, survival: impl Fn(f64) -> f64) {
+    let mut carry = 0.0;
+    for len in [200_usize, 300] {
+        for i in 0..w.seq.len().saturating_sub(len) {
+            let gc = w.seq[i..i + len]
+                .iter()
+                .filter(|&&b| b == b'G' || b == b'C')
+                .count();
+            carry += survival(crate::num::usize_to_f64(gc) / crate::num::usize_to_f64(len));
+            if carry >= 1.0 {
+                carry -= 1.0;
+                w.frags
+                    .push((w.start0 + i as u64, u32::try_from(len).unwrap_or(0)));
+            }
+        }
+    }
+}
+
+/// ws-36c: a library losing fragments from `GC` 0.6 on (the sim's real-survival curve
+/// `[0.6, 1], [0.85, top]`) measures `top`: fragments at `low_gc`-`high_gc` are left out. With
+/// them as the full-survival reference (`low_gc = high_gc`, ws-36b) the fit reads it high.
+#[test]
+fn survival_ignores_the_band_below_high_gc() {
+    // A `CpG` island: 150 bp blocks ramping `GC` 0.5 -> 1.0 -> 0.5 in tenths.
+    let island: Vec<u8> = [5_usize, 6, 7, 8, 9, 10, 10, 9, 8, 7, 6, 5]
+        .iter()
+        .flat_map(|&f| {
+            [&b"GCGCGCGCGC"[..f], &b"ATATATATAT"[..10 - f]]
+                .concat()
+                .repeat(15)
+        })
+        .collect();
+    let p = SampleTractParams::default();
+    let split = SampleTractParams {
+        low_gc: p.high_gc,
+        ..p
+    };
+    for top in [0.6, 0.82] {
+        let mut w = FragWindow {
+            start0: 0,
+            seq: island.clone(),
+            ..FragWindow::default()
+        };
+        fill_curve(&mut w, |gc| {
+            let ramp = ((gc - 0.6) / 0.25).clamp(0.0, 1.0);
+            ramp.mul_add(top - 1.0, 1.0)
+        });
+        let t = tally(std::slice::from_ref(&w), &p);
+        let s = t.mle(&p);
+        let seen = (t.observed(), t.expected(), t.information());
+        assert!((s - top).abs() < 0.02, "{top}: {s} {seen:?}");
+        let old = tally(&[w], &split).mle(&split);
+        assert!(old > top + 0.03, "{top}: the split reads it high: {old}");
+    }
+    assert_eq!(
+        (p.gc_class(0.59), p.gc_class(0.6), p.gc_class(0.85)),
+        (Some(false), None, Some(true))
+    );
+    assert!(split.rules().iter().all(|r| r.1));
+    let bad = SampleTractParams { low_gc: 0.9, ..p };
+    assert!(!bad.rules().iter().all(|r| r.1), "low_gc above high_gc");
+}
+
 /// A library keeping every fragment measures survival 1; one keeping every other high-`GC`
 /// fragment measures ~0.5, shrunk toward the prior by `prior_fragments`.
 #[test]
