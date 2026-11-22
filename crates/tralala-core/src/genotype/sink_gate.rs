@@ -60,9 +60,10 @@ pub struct PureIrrParams {
     /// `C9` piece itself. Off until a genome-unique junction test exists.
     pub route_junctions: bool,
     /// A pure read scored under a degenerate family label or a single-motif locus's motif,
-    /// placed at `MAPQ` >= `placed_min_mapq` whose alignment costs fewer edits (`NM` plus
-    /// soft-clipped bp) than this times its edits to the pure repeat of the motif (the label's
-    /// nearest member) is a reference tract's own read, not in-repeat evidence (`1.0`, the
+    /// placed (below `placed_min_mapq` only past `placed_tie_margin`), whose alignment costs
+    /// fewer edits (`NM` plus soft-clipped bp) than this times its edits to the pure repeat of
+    /// the motif (the label's nearest member) is a reference tract's own read, not in-repeat
+    /// evidence (`1.0`, the
     /// `irr_robust.flank_mate_err_ratio` rule; `0` disables). A multi-unit locus's canon that no
     /// single-motif locus weighs is not tested (ws-42b: fame3x `SAMD12` junction reads on another same-motif tract moved
     /// -13u); periodic single-motif reads are (ws-42c: gcreal219 `GAA` reference-tract reads
@@ -72,9 +73,19 @@ pub struct PureIrrParams {
     /// indel cost past a reference tract shorter than the read (weakest for 100 bp reads at the
     /// 114-156 bp `TBP`, `RUNX2`, `CNBP` tracts).
     pub placed_edit_ratio: f64,
-    /// Placements below this `MAPQ` nearly tie elsewhere and never mark a read (`5`, as
-    /// `elsewhere_min_mapq`).
+    /// Placements below this `MAPQ` nearly tie elsewhere (`5`, as `elsewhere_min_mapq`): they
+    /// mark a read only past `placed_tie_margin`.
     pub placed_min_mapq: u8,
+    /// Edits a placement below `placed_min_mapq` must save beyond the `placed_edit_ratio` rule
+    /// to mark a read (`19`, ws-42f; = `junction_key_bp` - 1). bwa puts a multi-mapped
+    /// expansion read on whichever reference tract's edge matches its flank piece by chance, and
+    /// a piece shorter than `junction_key_bp` is not unique genome-wide, so it saves at most
+    /// that many edits (gaarep FXN 19/150, FGF14 102/250, 6 sweeps: 7 reads of the simulated
+    /// `GAA` alleles at `MAPQ` 0-2 saved 1-3 edits; without a margin 3 pool pairs were lost). A
+    /// reference tract's own interrupted read saves its interruptions: ~1.2 `MAPQ` 0 `AS` =
+    /// `XS` pairs per sweep from the `(GAGAAGGAGAAGAGG)n` tract at chr4:48.66 Mb saved 27-31
+    /// edits and pooled under `AAG` untested (`FXN` +8u).
+    pub placed_tie_margin: usize,
 }
 
 impl PureIrrParams {
@@ -88,6 +99,7 @@ impl PureIrrParams {
         route_junctions: false,
         placed_edit_ratio: 1.0,
         placed_min_mapq: 5,
+        placed_tie_margin: 19,
     };
 
     /// Range rules of the section, each with its rule text.
@@ -271,6 +283,7 @@ mod tests {
         assert!(ShortModelParams::from_json(r#"{"sink_gate":{"pure_irr":{"x":1}}}"#).is_err());
         assert!((d.placed_edit_ratio - 1.0).abs() < 1e-12);
         assert_eq!(d.placed_min_mapq, 5);
+        assert_eq!(d.placed_tie_margin, 19);
         let j = r#"{"sink_gate":{"pure_irr":{"placed_edit_ratio":0}}}"#;
         let p = ShortModelParams::from_json(j).unwrap().sink_gate.pure_irr;
         assert!(p.placed_edit_ratio.abs() < 1e-12);

@@ -31,10 +31,12 @@ pub(crate) fn shipped_single_motifs() -> impl Iterator<Item = Vec<u8>> {
 const MAPQ_UNAVAILABLE: u8 = 255;
 
 /// Whether pure read `rec`, scored under `motif`, is placed where the reference explains it:
-/// `MAPQ` >= `pure_irr.placed_min_mapq` and `NM` plus soft-clipped bp below
-/// `pure_irr.placed_edit_ratio` times its edits to the pure repeat of `motif` (the nearest
-/// member of a family label). Tested only where the label may hand the read to a locus that
-/// is not its source (ws-42b): a family label, or a single-motif locus's motif, whether the
+/// `NM` plus soft-clipped bp below `pure_irr.placed_edit_ratio` times its edits to the pure
+/// repeat of `motif` (the nearest member of a family label), by `pure_irr.placed_tie_margin`
+/// more below `MAPQ` `pure_irr.placed_min_mapq` (ws-42f: a multi-mapped expansion read's edge
+/// can match some reference tract's flank by chance). Tested only where the label may hand
+/// the read to a locus that is not its source (ws-42b): a family label, or a single-motif
+/// locus's motif, whether the
 /// read is periodic in it (ws-42c gcreal219: `GAA` reference-tract reads pooled at
 /// `SCA27B_FGF14`, 50u -> ~310u) or reaches it only through another locus's `VNTR` 12-mers
 /// (whole pack set: `CAG`/`TAG` reference reads scored as the `CCG` canon, FRA2A +18u), or a
@@ -47,15 +49,19 @@ pub(crate) fn reference_placed(rec: &BamRecord, motif: &[u8], table: &CatalogMot
     let Some(nm) = rec.nm else {
         return false;
     };
-    let mapq_ok = rec.mapq >= p.placed_min_mapq && rec.mapq != MAPQ_UNAVAILABLE;
-    if p.placed_edit_ratio <= 0.0 || rec.is_unmapped() || !mapq_ok {
+    if p.placed_edit_ratio <= 0.0 || rec.is_unmapped() || rec.mapq == MAPQ_UNAVAILABLE {
         return false;
     }
     let clip: u32 = (rec.cigar.iter())
         .filter(|o| o.kind() == CigarKind::SoftClip)
         .map(|o| o.len())
         .sum();
-    let placed = f64::from(nm.saturating_add(clip));
+    let margin = if rec.mapq < p.placed_min_mapq {
+        p.placed_tie_margin
+    } else {
+        0
+    };
+    let placed = f64::from(nm.saturating_add(clip)) + usize_to_f64(margin);
     // Exact: a read's edits to any pure repeat never exceed its length.
     if placed >= p.placed_edit_ratio * usize_to_f64(rec.seq.len()) {
         return false;
@@ -202,14 +208,15 @@ mod tests {
         }
     }
 
-    /// Without placement evidence the mix pair still counts: unknown `NM`, `MAPQ` below the
-    /// floor, unmapped, or the rule switched off (`placed_edit_ratio` 0).
+    /// Without placement evidence the mix pair still counts: unknown `NM` or `MAPQ`, `MAPQ`
+    /// below the floor saving fewer edits than `placed_tie_margin`, unmapped, or the rule
+    /// switched off (`placed_edit_ratio` 0).
     #[test]
     fn mix_pairs_without_a_clean_placement_still_count() {
         let mix = b"CCGCCGCCTCCT".repeat(13)[..151].to_vec();
         let clean = [op(CigarKind::Match, 151)];
         let ids = ["FRA2A_AFF3", "FXS_FMR1"];
-        for (mapq, nm) in [(60, None), (4, Some(0))] {
+        for (mapq, nm) in [(60, None), (255, Some(0))] {
             assert_eq!(tally(&ids, &pair("bg", &mix, (mapq, nm), &clean)).len(), 1);
         }
         let mut unmapped = pair("bg", &mix, (60, Some(0)), &clean);
@@ -218,6 +225,9 @@ mod tests {
         }
         assert_eq!(tally(&ids, &unmapped).len(), 1);
         let mut table = compile_catalog_motif_table(&packs(&ids));
+        table.pure_irr.placed_tie_margin = mix.len();
+        let recs = pair("bg", &mix, (4, Some(0)), &clean);
+        assert!((recs.iter()).all(|r| irr_read_purity(r, &table).is_some()));
         table.pure_irr.placed_edit_ratio = 0.0;
         let recs = pair("bg", &mix, (60, Some(0)), &clean);
         assert!((recs.iter()).all(|r| irr_read_purity(r, &table).is_some()));
@@ -256,6 +266,45 @@ mod tests {
         let impure = b"GAAGGAGAAGGAGAAGGAGAAGGAGAAAGA".repeat(6)[..151].to_vec();
         let got = tally(&ids, &pair("bg", &impure, (60, Some(0)), &clean));
         assert!(got.is_empty(), "{got:?}");
+    }
+
+    /// ws-42f gaarep (FXN 19/150, FGF14 102/250): `MAPQ` 0 `151M` `NM` 0 reads (`AS` = `XS`) of
+    /// the `(GAGAAGGAGAAGAGG)n` reference tract at chr4:48.66 Mb (~30 edits to pure `AAG`)
+    /// pooled under `AAG`, ~1.2 pairs per sweep, `FXN` +8u: they leave the pool. Pure `GAA`
+    /// expansion reads at `MAPQ` 0 still count, also the FXN 19/150 sweep-0002 edge read
+    /// (12 flank `T`s; `MAPQ` 2 `149M2S` `NM` 1 on a reference `GAA` tract, 3 edits vs 4) that
+    /// a `MAPQ` 60 placement would remove.
+    #[test]
+    fn a_multi_mapped_reference_read_leaves_the_pool() {
+        let clean = [op(CigarKind::Match, 151)];
+        let ids = ["SCA27B_FGF14", "FRDA_FXN"];
+        let aag = |got: &BTreeMap<Vec<u8>, u32>| got.get(b"AAG".as_slice()).copied();
+        let bg = b"GAGAAGGAGAAGAGG".repeat(11)[..151].to_vec();
+        assert_eq!(
+            aag(&tally(&ids, &pair("bg", &bg, (0, None), &clean))),
+            Some(1)
+        );
+        assert_eq!(
+            aag(&tally(&ids, &pair("bg", &bg, (0, Some(0)), &clean))),
+            None
+        );
+        let mut pure = b"GAA".repeat(51)[..151].to_vec();
+        for nm in [0, 1] {
+            assert_eq!(
+                aag(&tally(&ids, &pair("exp", &pure, (0, Some(nm)), &clean))),
+                Some(1)
+            );
+            pure[70] = b'C';
+        }
+        let mut edge = b"CTT".repeat(47)[..139].to_vec();
+        edge.extend_from_slice(b"TTTTTTTTTTTT");
+        let cigar = [op(CigarKind::Match, 149), op(CigarKind::SoftClip, 2)];
+        for (mapq, want) in [(2, Some(1)), (60, None)] {
+            assert_eq!(
+                aag(&tally(&ids, &pair("exp", &edge, (mapq, Some(1)), &cigar))),
+                want
+            );
+        }
     }
 
     /// ws-42b gcreal219 FRA2A, whole pack set: a `MAPQ` 60 `151M` `CAG`/`TAG` reference read
@@ -423,26 +472,34 @@ mod tests {
             let label = &labels[trial % labels.len()];
             let pool = members(label);
             let source = &pool[trial % pool.len()];
-            let edits = rng.below(20);
+            let edits = rng.below(40);
             let read = edited_read(&mut rng, source, 151, edits);
             let nm = u32::try_from(rng.below(16)).unwrap_or(0);
-            let rec = &pair("r", &read, (60, Some(nm)), &[op(CigarKind::Match, 151)])[0];
+            // Half below `placed_min_mapq`, where the tie margin joins every comparison.
+            let mapq = if rng.below(2) == 0 { 0 } else { 60 };
+            let margin = if mapq < table.pure_irr.placed_min_mapq {
+                table.pure_irr.placed_tie_margin
+            } else {
+                0
+            };
+            let cost = f64::from(nm) + usize_to_f64(margin);
+            let rec = &pair("r", &read, (mapq, Some(nm)), &[op(CigarKind::Match, 151)])[0];
             let dp = pool
                 .iter()
                 .map(|m| repeat_edits(&read, m))
                 .min()
                 .unwrap_or(0);
-            let want = f64::from(nm) < table.pure_irr.placed_edit_ratio * usize_to_f64(dp);
+            let want = cost < table.pure_irr.placed_edit_ratio * usize_to_f64(dp);
             assert_eq!(
                 super::reference_placed(rec, label, &table),
                 want,
-                "{read:?} {nm}"
+                "{read:?} {nm} {mapq}"
             );
             let bounds = pool.iter().map(|m| super::repeat_edit_bounds(&read, m));
             let (lo, hi) = bounds.fold((usize::MAX, usize::MAX), |(a, b), (c, d)| {
                 (a.min(c), b.min(d))
             });
-            let below = |e| f64::from(nm) < table.pure_irr.placed_edit_ratio * usize_to_f64(e);
+            let below = |e| cost < table.pure_irr.placed_edit_ratio * usize_to_f64(e);
             branch[if !below(hi) {
                 0
             } else if below(lo) {
