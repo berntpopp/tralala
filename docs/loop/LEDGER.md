@@ -1693,3 +1693,9 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
 - Sim ACCEPT it4P89 (r4) and it4P90 (r5 identity) vs it4P84: every record byte-identical after stripping the token. Flag recall on non-default truth: sca1pure 10/39 (95 % CI 0.13-0.41), FXS zero_AGG 40/71 (0.45-0.68), tune 5/45; false flags on default truth 0/4,931, 0/9,869, 1/566. (An initial HOLD came from two bugs in the sim's scorer, fixed in tralala-sim #230.)
 - 210 exomes: only 2 EIF4A3 flags added. rwspeed84: 0 hard changes on HG002/CHM. Reviews: r3 and r4 findings all fixed. check.sh full green on the rebase onto R149 (897 tests).
 - Auto-merge under the user's sim-ACCEPT + clean-rwspeed rule.
+
+## R151 (2026-11-22): ws-42b reference-placement test only where a label could misroute a read, merged to main
+
+- ws-42 also removed real FAME pentanucleotide expansion reads (SAMD12/RAI1 TTTTA/TTTCA junction reads aligned cleanly elsewhere at MAPQ 60; noisy TTTCA reads scored through SAMD12's own multi-unit table), shrinking FAME alleles (fame3x SAMD12 31 closer / 50 farther). The placement test now runs only for degenerate family labels (CCN) and for multi-unit canons also used by a single-motif locus (CCG under FRA2A). The single-motif set comes from the shipped packs (resources/single_motifs.txt, synced to packs/ by a test) plus the loaded loci, so it is scope-invariant.
+- Sim ACCEPT it4P92 (a8c48c8) and it4P93s (a5f334e single-pack polyAla identical): fame3x FAME rows identical to pre-ws-42; tune 1 row farther (-21u); gcreal219 CCG gains kept, whole = single; PASS-wrong and catdense unchanged. rwspeedws42f: 0 GT/FILTER; CHM long alleles shrunk by ws-42 restored. Independent review: one scope leak, fixed in r2. check.sh full green on the rebase onto R150. Squashed from 5 commits.
+- Auto-merge under the user's sim-ACCEPT + clean-rwspeed rule; this resolves the ws-42 known cost noted in R148.
