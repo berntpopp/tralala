@@ -26,6 +26,7 @@ fn hit_at(
         left_anchor_bp,
         right_anchor_bp,
         reverse: false,
+        ambiguous_end: false,
     }
 }
 

@@ -133,6 +133,7 @@ fn flipped_two_segment_locus_reports_reference_order_and_minus_strand() -> Resul
         left_anchor_bp: le,
         right_anchor_bp: le,
         reverse: true,
+        ambiguous_end: false,
     };
     let mut scratch = DecompScratch::new();
     let dec = decompose_slice(&locus, &tract, None, false, &mut scratch);

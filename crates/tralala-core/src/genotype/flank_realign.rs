@@ -394,6 +394,7 @@ fn ref_read_moves(
         left_anchor_bp: a_l,
         right_anchor_bp: a_r,
         reverse: false,
+        ambiguous_end: false,
     };
     gated_profile(&hit, ctx, ref_ctx, probe_bp)
         .is_none_or(|sp| proposed_move(&sp, fr.min_llr).is_some())

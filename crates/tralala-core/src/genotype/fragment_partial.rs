@@ -7,7 +7,7 @@ use super::{ClassifiedFragments, ClassifyEnv, ClassifySink, EnclosingFrag, in_li
 use crate::automaton::{DecompScratch, decompose_slice, decompose_slice_with_branches};
 use crate::catalog::LocusSpec;
 use crate::genotype::edge_chance::shift_far_llrs;
-use crate::genotype::fragment_anchor::ReadAnchorHit;
+use crate::genotype::fragment_anchor::{ReadAnchorHit, far_llrs_outside_tract};
 use crate::genotype::motif_tally::counted_unit_chain;
 use crate::genotype::partial_tail::tail_counts;
 use crate::genotype::read_evidence::{EvidenceKind, ReadEvidence, of_tract};
@@ -100,6 +100,7 @@ pub(in crate::genotype) fn try_flanking_partial(
     env: &ClassifyEnv<'_>,
     scratch: &mut DecompScratch,
 ) -> Option<FlankingPartialFrag> {
+    (!hit.ambiguous_end).then_some(())?; // a dropped ambiguous anchor sizes nothing
     let full = partial_repeat_bounds(read, hit, (env.locus, env.p.partial_trim_max_bp))?;
     // Adapter read-through past the insert end is neither repeat nor prefix: the tail stops there.
     let (lo, hi) = if hit.seq_plus == read.seq {
@@ -201,7 +202,9 @@ fn partial_from_tail(
         &hit.seq_plus[fb..fe],
         hit.qual_plus.get(fb..fe).unwrap_or(&[]),
     );
-    let far = shift_far_llrs(partial_far_llrs(full, (left, dec.purity), env), k);
+    let raw = partial_far_llrs(full, (left, dec.purity), env);
+    let raw = far_llrs_outside_tract(&hit.seq_plus, (fb, fe, raw), left, (env.ref_ctx, locus, p));
+    let far = shift_far_llrs(raw, k);
     let from_seg0 = left != locus.orientation_flip;
     let cb = locus.branches.get(dec.branch_idx);
     let (mut counts, extra, ambiguous, into) = cb.map_or_else(

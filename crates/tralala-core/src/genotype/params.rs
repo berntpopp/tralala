@@ -30,6 +30,22 @@ pub struct ShortModelParams {
     pub seed_anchor_bp: usize,
     /// Units a placed short-read junction may move back into its anchor (`2`, `0` off; WS-3L).
     pub junction_refine_max_units: usize,
+    /// Check both placed junctions of a short read against the reference read shifted into the
+    /// tract (`true`; ws-41, `false` off): a flank piece it explains better moves there, one it
+    /// explains as well is no anchor (catdense `(TTCC)10` read as 0, `(AT)22ACAC` as 22). Off on
+    /// the amplicon assay, whose identical read starts would lose an allele whole
+    /// (`short_amplicon_ref_check_tests`: `(AT)22ACAC|(AC)6TT` 36,46 called 36,36).
+    pub junction_ref_check: bool,
+    /// Mismatches a gap-free read may have and still count as the reference where it is aligned
+    /// for the reference shift (`2`: a 150 bp Q30 read averages 0.15 errors, plus a sample SNP).
+    pub junction_ref_max_mismatch: usize,
+    /// ... for the tandem-copy check, which drops anchors (`1`: one read error; at `2` sample-variant
+    /// reads of `HG002` `chr8:1287883`/`chr8:38121333` counted as copies and lifted already-wrong
+    /// calls to `PASS`, at `0` a single read error hid catdense copy reads, chr20 28,40 again).
+    pub junction_coord_max_mismatch: usize,
+    /// Flank bases an anchor needs on a tandem copy before the copy check drops it (`20`, the
+    /// boundary probe and unique-anchor length): a shorter piece does not name the copy.
+    pub junction_coord_min_flank_bp: usize,
     /// Local flank realigner (#53, see [`crate::genotype::flank_realign`]).
     pub flank_realign: crate::genotype::flank_realign::FlankRealignParams,
     /// Short-read mean Phred below which a read gets the `*_low_qual` probe budgets (`12`: at a
