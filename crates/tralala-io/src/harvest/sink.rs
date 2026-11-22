@@ -55,10 +55,11 @@ pub struct CatalogMotifTable {
     pub vntr_pair_canon: BTreeMap<(Vec<u8>, Vec<u8>), Vec<u8>>,
     /// Degenerate unit families: a codon-mix read counts under the family label.
     pub families: Vec<crate::harvest::family::DegenerateFamily>,
-    /// Canonical motifs of single-motif loci (no `VNTR` entry) of the shipped packs plus the
-    /// loaded loci (a user catalogue), whatever `--packs` loads (ws-42b r2): a `VNTR` canon
-    /// among them is a label such a locus weighs under although another's 12-mers scored it.
-    pub single_motifs: BTreeSet<Vec<u8>>,
+    /// Labels whose reads can count under a single-motif locus's motif, the ones the
+    /// reference-placement test covers (`ref_placed::placement_labels`):
+    /// the single-motif loci's canonical motifs (shipped packs plus loaded loci, whatever
+    /// `--packs` loads, ws-42b r2) and the units a multi-unit locus pairs into one (ws-42c).
+    pub placement_labels: BTreeSet<Vec<u8>>,
     /// Pure-read tests (`"sink_gate": {"pure_irr"}`); defaults until a caller sets its config.
     pub pure_irr: PureIrrParams,
     /// Locus junction pieces: a pure-scoring read holding one routes its pair to the locus.
@@ -248,15 +249,16 @@ pub fn compile_catalog_motif_table(loci: &[LocusSpec]) -> CatalogMotifTable {
         })
         .collect::<Vec<_>>();
     let vntr_union = kmer12_bitset(vntr_entries.iter().flat_map(|e| e.kmers12.iter().copied()));
+    let single =
+        crate::harvest::ref_placed::shipped_single_motifs().chain(loaded_single_motifs(loci));
+    let placement_labels = crate::harvest::ref_placed::placement_labels(single, &vntr_pair_canon);
     CatalogMotifTable {
         cyclic_motifs,
         vntr_entries,
         vntr_union,
         vntr_pair_canon,
         families: crate::harvest::family::compile_families(loci),
-        single_motifs: crate::harvest::ref_placed::shipped_single_motifs()
-            .chain(loaded_single_motifs(loci))
-            .collect(),
+        placement_labels,
         pure_irr: PureIrrParams::DEFAULT,
         junctions: JunctionFlanks::default(),
     }

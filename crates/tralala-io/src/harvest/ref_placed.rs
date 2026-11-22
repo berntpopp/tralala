@@ -6,6 +6,8 @@
 //! read; that weakens where a tract nearly holds the read (100 bp reads at `TBP` 114 bp,
 //! `RUNX2` 123 bp, `CNBP` 156 bp reference tracts).
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use tralala_core::num::usize_to_f64;
 use tralala_core::seq::repeat_edits;
 
@@ -32,19 +34,15 @@ const MAPQ_UNAVAILABLE: u8 = 255;
 /// `MAPQ` >= `pure_irr.placed_min_mapq` and `NM` plus soft-clipped bp below
 /// `pure_irr.placed_edit_ratio` times its edits to the pure repeat of `motif` (the nearest
 /// member of a family label). Tested only where the label may hand the read to a locus that
-/// is not its source, the scores that depend on which other loci are in scope (ws-42b): a
-/// family label, or a single-motif locus's motif the read reaches only through another
-/// locus's `VNTR` 12-mers (`periodic` false; whole pack set: `CAG`/`TAG` and `ACC` reference
-/// reads scored as the `CCG` canon, gcreal219 FRA2A +18u). A multi-unit locus's own `VNTR`
-/// canon (fame3x `SAMD12` `AAAAT`) and a periodic single-motif read placed on another
-/// same-motif tract (`SAMD12` junction reads on a chr3 tract, `MAPQ` 60, `NM` 2-4) may be an
-/// expansion's own: never tested. Unknown `NM` and unmapped reads never are.
-pub(crate) fn reference_placed(
-    rec: &BamRecord,
-    motif: &[u8],
-    table: &CatalogMotifTable,
-    periodic: impl FnOnce() -> bool,
-) -> bool {
+/// is not its source (ws-42b): a family label, or a single-motif locus's motif, whether the
+/// read is periodic in it (ws-42c gcreal219: `GAA` reference-tract reads pooled at
+/// `SCA27B_FGF14`, 50u -> ~310u) or reaches it only through another locus's `VNTR` 12-mers
+/// (whole pack set: `CAG`/`TAG` reference reads scored as the `CCG` canon, FRA2A +18u), or a
+/// multi-unit locus's unit whose pair canon is such a motif ([`placement_labels`]). Other
+/// multi-unit labels (fame3x `SAMD12` `AAAAT`, junction reads on a chr3 tract at `MAPQ` 60,
+/// `NM` 2-4) may be an expansion's own: never tested. Unknown `NM` and unmapped reads never
+/// are.
+pub(crate) fn reference_placed(rec: &BamRecord, motif: &[u8], table: &CatalogMotifTable) -> bool {
     let p = table.pure_irr;
     let Some(nm) = rec.nm else {
         return false;
@@ -53,18 +51,39 @@ pub(crate) fn reference_placed(
     if p.placed_edit_ratio <= 0.0 || rec.is_unmapped() || !mapq_ok {
         return false;
     }
-    let members: Vec<&[u8]> = match table.families.iter().find(|f| f.label == motif) {
-        Some(f) => f.members.iter().map(Vec::as_slice).collect(),
-        None if table.single_motifs.contains(motif) && !periodic() => vec![motif],
-        None => return false,
-    };
     let clip: u32 = (rec.cigar.iter())
         .filter(|o| o.kind() == CigarKind::SoftClip)
         .map(|o| o.len())
         .sum();
     let placed = f64::from(nm.saturating_add(clip));
+    // Exact: a read's edits to any pure repeat never exceed its length.
+    if placed >= p.placed_edit_ratio * usize_to_f64(rec.seq.len()) {
+        return false;
+    }
+    let members: Vec<&[u8]> = match table.families.iter().find(|f| f.label == motif) {
+        Some(f) => f.members.iter().map(Vec::as_slice).collect(),
+        None if table.placement_labels.contains(motif) => vec![motif],
+        None => return false,
+    };
     let repeat = (members.iter()).map(|m| repeat_edits(&rec.seq, m)).min();
     placed < p.placed_edit_ratio * usize_to_f64(repeat.unwrap_or(0))
+}
+
+/// Labels whose reads can count under a single-motif locus's motif: the `single` motifs and
+/// every unit a multi-unit locus pairs into one (`pair_canon`; ws-42c: `FRDA_FXN`'s `AAGGAG`
+/// unit pairs into its canon `AAG`, which `SCA27B_FGF14` weighs; gcreal219 `FGF14` 191u with it
+/// untested).
+pub(crate) fn placement_labels(
+    single: impl Iterator<Item = Vec<u8>>,
+    pair_canon: &BTreeMap<(Vec<u8>, Vec<u8>), Vec<u8>>,
+) -> BTreeSet<Vec<u8>> {
+    let mut labels: BTreeSet<Vec<u8>> = single.collect();
+    let paired: Vec<Vec<u8>> = (pair_canon.iter())
+        .filter(|(_, canon)| labels.contains(*canon))
+        .flat_map(|((a, b), _)| [a.clone(), b.clone()])
+        .collect();
+    labels.extend(paired);
+    labels
 }
 
 #[cfg(test)]
@@ -157,16 +176,39 @@ mod tests {
         assert!((recs.iter()).all(|r| irr_read_purity(r, &table).is_some()));
     }
 
-    /// ws-42b: a single-motif read placed cleanly counts, whether a reference tract (a `CCG`
-    /// tract with `CCA` codons) or an expansion read parked on another same-motif tract (sim
-    /// fame3x `SAMD12` `TTTCA` reads at `MAPQ` >= 5 on AT-rich tracts, median -13u): the
-    /// placement cannot tell them apart. Only a family label's codon mix is tested.
+    /// ws-42c gcreal219 `SCA27B_FGF14` (not simulated, truth 50u): `MAPQ` 60 `151M` `NM` 0
+    /// reads of interrupted genome-wide `GAA` reference tracts (sinks up to 187 bp) are periodic
+    /// `AAG` reads; ws-42b never tested those, so they pooled and `FGF14`'s long allele read
+    /// ~310u. With `FRDA_FXN` (`GAA`) in scope too, they leave the pool, as do periodic `CCG`
+    /// reads of a `CCA`-codon reference tract; a pure expansion read still counts.
     #[test]
-    fn a_single_motif_read_placed_cleanly_still_counts() {
-        let impure = b"CCGCCGCCGCCGCCGCCGCCA".repeat(8)[..151].to_vec();
+    fn a_periodic_single_motif_reference_read_leaves_the_pool() {
         let clean = [op(CigarKind::Match, 151)];
-        let got = tally(&["FRA2A_AFF3"], &pair("bg", &impure, (60, Some(0)), &clean));
-        assert_eq!(got.get(b"CCG".as_slice()), Some(&1), "{got:?}");
+        let ids = ["SCA27B_FGF14", "FRDA_FXN", "FRA2A_AFF3"];
+        for unit in [
+            &b"GAAGAAGAAGAAGAAGAAGAAGAGGAA"[..],
+            b"CCGCCGCCGCCGCCGCCGCCA",
+        ] {
+            let impure = unit.repeat(8)[..151].to_vec();
+            let got = tally(&ids, &pair("bg", &impure, (60, Some(0)), &clean));
+            assert!(got.is_empty(), "{got:?}");
+        }
+        let pure = b"GAA".repeat(51)[..151].to_vec();
+        let got = tally(&ids, &pair("exp", &pure, (60, Some(0)), &clean));
+        assert_eq!(got.get(b"AAG".as_slice()), Some(&1), "{got:?}");
+    }
+
+    /// ws-42c gcreal219 FMR1 gcrealx sweep-0013: `FRDA_FXN`'s second unit `GAAGGA` (canon
+    /// `AAGGAG`) pairs with `AAG` into `FXN`'s canon `AAG`, which `SCA27B_FGF14` weighs too, so
+    /// a `MAPQ` 60 `151M` `NM` 0 `GAAGGA` reference read is tested and leaves the pool (with
+    /// `AAGGAG` untested 11 `AAG` pool pairs, `FGF14` 191u; tested 4, 50u).
+    #[test]
+    fn a_unit_pairing_into_a_single_motif_canon_is_tested() {
+        let clean = [op(CigarKind::Match, 151)];
+        let ids = ["SCA27B_FGF14", "FRDA_FXN"];
+        let impure = b"GAAGGAGAAGGAGAAGGAGAAGGAGAAAGA".repeat(6)[..151].to_vec();
+        let got = tally(&ids, &pair("bg", &impure, (60, Some(0)), &clean));
+        assert!(got.is_empty(), "{got:?}");
     }
 
     /// ws-42b gcreal219 FRA2A, whole pack set: a `MAPQ` 60 `151M` `CAG`/`TAG` reference read
@@ -202,6 +244,25 @@ mod tests {
             .map(|m| String::from_utf8_lossy(&m).into_owned())
             .collect();
         assert_eq!(got, want, "{}", want.join("\n"));
+    }
+
+    /// ws-42c review: every label the whole pack set tests is tested with only the loci that
+    /// carry it loaded, so a pack joining the scope never starts testing a label.
+    #[test]
+    fn placement_labels_do_not_depend_on_scope() {
+        let all = full_packs();
+        for label in compile_catalog_motif_table(&all).placement_labels {
+            let own: Vec<_> = (all.iter())
+                .filter(|l| l.canonical_motifs.contains(&label))
+                .cloned()
+                .collect();
+            let alone = compile_catalog_motif_table(&own).placement_labels;
+            assert!(
+                alone.contains(&label),
+                "{}",
+                String::from_utf8_lossy(&label)
+            );
+        }
     }
 
     /// ws-42b r2: the same `CAG`/`TAG` reference read pools alike whether `FRA2A_AFF3` (a
