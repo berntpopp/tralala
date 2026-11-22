@@ -9,7 +9,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use tralala_core::num::usize_to_f64;
-use tralala_core::seq::repeat_edits;
+use tralala_core::seq::{repeat_edits, revcomp_bytes};
 
 use crate::bam::{BamRecord, CigarKind};
 use crate::harvest::sink::CatalogMotifTable;
@@ -65,8 +65,53 @@ pub(crate) fn reference_placed(rec: &BamRecord, motif: &[u8], table: &CatalogMot
         None if table.placement_labels.contains(motif) => vec![motif],
         None => return false,
     };
+    let below = |edits: usize| placed < p.placed_edit_ratio * usize_to_f64(edits);
+    // ws-42d: the DP runs only where its bounds disagree on the answer.
+    let bounds = members.iter().map(|m| repeat_edit_bounds(&rec.seq, m));
+    let Some((lo, hi)) = bounds.reduce(|(a, b), (c, d)| (a.min(c), b.min(d))) else {
+        return false;
+    };
+    if !below(hi) {
+        return false;
+    }
+    if below(lo) {
+        return true;
+    }
     let repeat = (members.iter()).map(|m| repeat_edits(&rec.seq, m)).min();
-    placed < p.placed_edit_ratio * usize_to_f64(repeat.unwrap_or(0))
+    below(repeat.unwrap_or(0))
+}
+
+/// `(lower, upper)` bounds on [`repeat_edits`]`(seq, motif)`, any label source.
+///
+/// Upper: the fewest mismatches of `seq` against the repeat of `motif` (either strand, any
+/// phase), a substitution-only alignment. Lower: of the `L` lags `i` with `seq[i]` unequal to
+/// `seq[i + p]` (`p` = motif length), an alignment breaks at most `p + 1` per edit: a lag
+/// whose two bases align cost-free with only diagonal moves between them sits `p` apart on the
+/// repeat, so its bases are equal. A substitution breaks the 2 lags ending on it, an inserted
+/// base the `p + 1` spanning it, a deletion run the `p` spanning its gap. So edits >= `ceil(L /
+/// (p + 1))`, and >= 1 unless the read is exactly periodic in `motif` (upper 0).
+fn repeat_edit_bounds(seq: &[u8], motif: &[u8]) -> (usize, usize) {
+    let p = motif.len();
+    if p == 0 {
+        return (seq.len(), seq.len());
+    }
+    let mismatches = |unit: &[u8]| {
+        (0..p)
+            .map(|phase| {
+                let cycle = unit.iter().cycle().skip(phase);
+                (seq.iter().zip(cycle))
+                    .filter(|(a, b)| !a.eq_ignore_ascii_case(b))
+                    .count()
+            })
+            .min()
+            .unwrap_or(seq.len())
+    };
+    let (fwd, rev) = (mismatches(motif), mismatches(&revcomp_bytes(motif)));
+    let upper = fwd.min(rev);
+    let lags = (seq.iter().zip(seq.iter().skip(p)))
+        .filter(|(a, b)| !a.eq_ignore_ascii_case(b))
+        .count();
+    (lags.div_ceil(p + 1).max(usize::from(upper > 0)), upper)
 }
 
 /// Labels whose reads can count under a single-motif locus's motif: the `single` motifs and
@@ -90,7 +135,9 @@ pub(crate) fn placement_labels(
 mod tests {
     use std::collections::BTreeMap;
 
-    use tralala_core::seq::revcomp_bytes;
+    use tralala_core::num::usize_to_f64;
+    use tralala_core::rng::RngStream;
+    use tralala_core::seq::{repeat_edits, revcomp_bytes};
 
     use crate::bam::{BamRecord, CigarKind, CigarOp};
     use crate::harvest::sink::{PendingIrrTracker, compile_catalog_motif_table, irr_read_purity};
@@ -299,6 +346,112 @@ mod tests {
         let cigar = [op(CigarKind::Match, 90), op(CigarKind::SoftClip, 61)];
         let got = tally(&["FXS_FMR1"], &pair("exp", &read, (60, Some(2)), &cigar));
         assert_eq!(got.get(b"CCN".as_slice()), Some(&1), "{got:?}");
+    }
+
+    /// A read of `motif` repeats (random strand-free phase) with `edits` random substitutions,
+    /// insertions, deletions, `N`s or lowercase bytes.
+    fn edited_read(rng: &mut RngStream, motif: &[u8], n: usize, edits: u64) -> Vec<u8> {
+        let pick = |rng: &mut RngStream, k: usize| {
+            usize::try_from(rng.below(u64::try_from(k).unwrap_or(1))).unwrap_or(0)
+        };
+        let phase = pick(rng, motif.len());
+        let mut seq: Vec<u8> = motif.iter().cycle().skip(phase).take(n).copied().collect();
+        for _ in 0..edits {
+            let i = pick(rng, seq.len());
+            let b = b"ACGTNacgt"[pick(rng, 9)];
+            match rng.below(3) {
+                0 => seq[i] = b,
+                1 => seq.insert(i, b),
+                _ if seq.len() > 1 => drop(seq.remove(i)),
+                _ => {}
+            }
+        }
+        if rng.below(2) == 0 {
+            revcomp_bytes(&seq)
+        } else {
+            seq
+        }
+    }
+
+    fn random_motif(rng: &mut RngStream) -> Vec<u8> {
+        let len = usize::try_from(1 + rng.below(12)).unwrap_or(1);
+        (0..len)
+            .map(|_| b"ACGT"[usize::try_from(rng.below(4)).unwrap_or(0)])
+            .collect()
+    }
+
+    /// ws-42d: the cheap bounds bracket the DP on random edited reads of random motifs.
+    #[test]
+    fn repeat_edit_bounds_bracket_the_dp() {
+        // Reads empty or shorter than the motif: the DP and both bounds are 0.
+        for (read, motif) in [(&b""[..], &b"AGC"[..]), (&b"AG"[..], &b"AGCAG"[..])] {
+            assert_eq!(repeat_edits(read, motif), 0);
+            assert_eq!(super::repeat_edit_bounds(read, motif), (0, 0));
+        }
+        let mut rng = RngStream::new(42, "REF_PLACED_BOUNDS");
+        for _ in 0..4000 {
+            let motif = random_motif(&mut rng);
+            let edits = rng.below(25);
+            let read = edited_read(&mut rng, &motif, 151, edits);
+            let (lo, hi) = super::repeat_edit_bounds(&read, &motif);
+            let dp = repeat_edits(&read, &motif);
+            assert!(lo <= dp && dp <= hi, "{lo} {dp} {hi} {read:?} {motif:?}");
+        }
+        assert_eq!(super::repeat_edit_bounds(b"CAGCAGCA", b"AGC"), (0, 0));
+        assert_eq!(super::repeat_edit_bounds(b"CTGCTGCT", b"AGC"), (0, 0));
+        assert_eq!(super::repeat_edit_bounds(b"CCGCCGCCG", b"AGC"), (1, 3));
+        assert_eq!(super::repeat_edit_bounds(b"ACGT", b""), (4, 4));
+    }
+
+    /// ws-42d: with the bounds, every decision is the DP-only decision ws-42c shipped, across
+    /// labels (single motifs, a family) and placements near the edit ratio.
+    #[test]
+    fn bounded_decision_matches_the_dp() {
+        let table =
+            compile_catalog_motif_table(&packs(&["FRA2A_AFF3", "FXS_FMR1", "SCA27B_FGF14"]));
+        let mut rng = RngStream::new(42, "REF_PLACED_DECISION");
+        let labels: Vec<Vec<u8>> = [&b"CCG"[..], b"AAG", b"CCN"].map(<[u8]>::to_vec).into();
+        let members = |label: &[u8]| -> Vec<Vec<u8>> {
+            (table.families.iter().find(|f| f.label == label)).map_or_else(
+                || vec![label.to_vec()],
+                |f| f.members.iter().cloned().collect(),
+            )
+        };
+        // Reads each branch took: kept by the upper bound, placed by the lower, the DP.
+        let mut branch = [0_usize; 3];
+        for trial in 0..3000 {
+            let label = &labels[trial % labels.len()];
+            let pool = members(label);
+            let source = &pool[trial % pool.len()];
+            let edits = rng.below(20);
+            let read = edited_read(&mut rng, source, 151, edits);
+            let nm = u32::try_from(rng.below(16)).unwrap_or(0);
+            let rec = &pair("r", &read, (60, Some(nm)), &[op(CigarKind::Match, 151)])[0];
+            let dp = pool
+                .iter()
+                .map(|m| repeat_edits(&read, m))
+                .min()
+                .unwrap_or(0);
+            let want = f64::from(nm) < table.pure_irr.placed_edit_ratio * usize_to_f64(dp);
+            assert_eq!(
+                super::reference_placed(rec, label, &table),
+                want,
+                "{read:?} {nm}"
+            );
+            let bounds = pool.iter().map(|m| super::repeat_edit_bounds(&read, m));
+            let (lo, hi) = bounds.fold((usize::MAX, usize::MAX), |(a, b), (c, d)| {
+                (a.min(c), b.min(d))
+            });
+            let below = |e| f64::from(nm) < table.pure_irr.placed_edit_ratio * usize_to_f64(e);
+            branch[if !below(hi) {
+                0
+            } else if below(lo) {
+                1
+            } else {
+                2
+            }] += 1;
+        }
+        assert!(branch.iter().all(|&b| b > 0), "{branch:?}");
     }
 
     /// A pure read placed cleanly in a longer pure tract ties its repeat edits: it counts.
