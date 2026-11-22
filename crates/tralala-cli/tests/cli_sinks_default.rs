@@ -81,7 +81,11 @@ fn hg38_chr1_length_selects_bundled_sinks_and_flags_override() -> TestResult {
     let mp = mp.to_str().ok_or("non-UTF-8 temp dir")?;
     let (vcf, _) = call_vcf_and_json(bin, &dir, &fa, &["--model-params", mp])?;
     let line = r#"##tralala_model_params={"mosaic_min_reads":2,"sink_gate":{"rescue_guard":{"mode":"off"}}}"#;
-    assert!(vcf.contains(&format!("\n{line}\n##contig=")), "{vcf}");
+    assert!(vcf.contains(&format!("\n{line}\n")), "{vcf}");
+    // The per-sample tract GC survival runs by default (ws-36b): no reads at the GC-rich
+    // sinks here, so the constant stays and the header says so.
+    let tract = "\n##tralala_tract_survival=<Top=0.7000,Source=default,";
+    assert!(vcf.contains(tract), "{vcf}");
     let my = dir.join("my.bed");
     let my = my.to_str().ok_or("non-UTF-8 temp dir")?;
     let (vcf, _) = call_vcf_and_json(bin, &dir, &fa, &["--irr-sinks", my])?;

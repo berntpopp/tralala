@@ -63,6 +63,12 @@ pub struct GcDropoutParams {
     /// `FMR1`): flat above 0.90, as the sim is. Above `GC` 0.9 these values are ReSeq2's
     /// extrapolation, not real data: refit when real expanded `GC`-rich samples exist.
     pub tract_efficiency: [[f64; 2]; 3],
+    /// The sample's own estimate of the top `tract_efficiency` knot (ws-36).
+    pub sample_tract: super::tract_survival::SampleTractParams,
+    /// The sample's measured survival (set by `call`, not config): `WGS` loci use the knots
+    /// rescaled to it ([`Self::for_assay`]); capture/amplicon loci keep the constant.
+    #[serde(skip)]
+    pub sample_survival: Option<f64>,
 }
 
 impl Default for GcDropoutParams {
@@ -79,6 +85,8 @@ impl Default for GcDropoutParams {
             lower_bound_max_gq: 5,
             tract_efficiency_enabled: true,
             tract_efficiency: [[0.80, 1.0], [0.90, 0.72], [1.0, 0.70]],
+            sample_tract: super::tract_survival::SampleTractParams::default(),
+            sample_survival: None,
         }
     }
 }

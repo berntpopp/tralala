@@ -495,6 +495,16 @@ impl ShortModelParams {
         }
     }
 
+    /// These params at a locus of `assay`: the sample's tract survival applies at `WGS` loci only
+    /// (`gc_dropout.for_assay`, ws-36).
+    #[must_use]
+    pub fn for_gc_assay(self, assay: super::types::AssayMode) -> Self {
+        Self {
+            gc_dropout: self.gc_dropout.for_assay(assay),
+            ..self
+        }
+    }
+
     /// Parses a JSON object of overrides; missing fields keep their defaults.
     /// # Errors
     /// Returns the `serde_json` message for malformed JSON, wrong types or unknown keys.
@@ -583,6 +593,7 @@ impl ShortModelParams {
             .chain(&self.flank_realign.rules(self.flank_max_err))
             .chain(&self.edge_chance_rules())
             .chain(&self.gc_dropout.rules())
+            .chain(&self.gc_dropout.sample_tract.rules())
             .chain(&self.read_guard.rules())
             .chain(&self.irr_robust.rules())
             .chain(&self.long_gq.rules())
