@@ -24,6 +24,9 @@ use crate::genotype::types::{LocusCall, LocusJob};
 
 /// `STR_FLAGS` entry (and `PoolOnly` `FILTER`) of a flagged call.
 pub const POOL_ONLY_FLAG: &str = "POOL_ONLY";
+/// `STR_FLAGS` of a capture no-call whose locus has reads but no pooled pairs to assess an
+/// expansion with (`FILTER=NotAssessable`, ws-48).
+pub const CAPTURE_POOL_EMPTY_FLAG: &str = "CAPTURE_POOL_EMPTY";
 
 /// The `"pool_only"` sub-section of `"sink_gate"`.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -216,7 +219,7 @@ fn not_assessable(
     call.biallelic_ridge = false;
     call.str_band.clear();
     call.str_zyg = None;
-    call.str_flags.clear();
+    call.str_flags = vec![CAPTURE_POOL_EMPTY_FLAG.to_owned()];
     call.low_support = false;
     call.sum_repcn_ci = None;
     call.both_alleles_ge = None;
@@ -423,6 +426,29 @@ mod tests {
         super::not_assessable(&mut c, &p, (0, 2.0), || 1);
         assert_eq!(c.str_zyg.as_deref(), Some("inconclusive"));
         assert_eq!(c.str_flags, ["EXPANSION_EVIDENCE"]);
+    }
+
+    /// Case C (ws-48): a capture locus with reads but no pooled pairs is `NotAssessable` with
+    /// `CAPTURE_POOL_EMPTY`, not `NoReads`.
+    #[test]
+    fn capture_not_assessable_is_labelled_capture_pool_empty()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let (Some(mut p), Some(mut c)) = (profile(), bare_call()) else {
+            unreachable!("fixture")
+        };
+        p.assay = crate::genotype::types::AssayMode::Capture;
+        c.str_zyg = Some("inconclusive".to_owned());
+        c.str_flags = vec!["CLASS_UNRESOLVED".to_owned()];
+        c.read_counts.enclosing = 3;
+        c.ploidy = 2;
+        super::not_assessable(&mut c, &p, (0, 2.0), || 0);
+        assert_eq!(c.alleles, []);
+        assert_eq!(c.str_flags, [super::CAPTURE_POOL_EMPTY_FLAG]);
+        let (filter, info, reason) = crate::vcf_mut::no_call_tests::render(&c)?;
+        assert_eq!(filter, "NotAssessable");
+        assert!(info.contains("STR_FLAGS=CAPTURE_POOL_EMPTY"), "{info}");
+        assert_eq!(reason, "capture_pool_empty");
+        Ok(())
     }
 
     /// `POOL_ONLY`: capture pairs above the background at a 6 bp motif flag a sub-insert allele.

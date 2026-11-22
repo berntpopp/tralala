@@ -102,3 +102,27 @@ fn loci_analysed_lists_every_catalogue_locus_with_pack_ranges_and_status() {
     );
     assert!(section(&vntr, "loci-h").contains(">not assessable<"));
 }
+
+/// ws-48: a no-call with reads is not "no reads": capture (case C) and thin evidence (case B)
+/// each get a plain sentence with the locus's read count; only a locus without reads is listed
+/// as one.
+#[test]
+fn no_calls_with_reads_say_why_instead_of_no_reads() {
+    let vwa1 = r#""alleles": [], "read_counts": {}, "pack_gene": "VWA1",
+   "str_band": [], "str_zyg": null, "str_flags": [], "no_reads": true}"#;
+    let with = |reason: &str, flag: &str| {
+        let l = format!(
+            r#""alleles": [], "read_counts": {{"enclosing": 8, "flanking_partial": 4, "paired_irr": 1}}, "pack_gene": "VWA1",
+   "str_band": [], "str_zyg": null, "str_flags": ["{flag}"], "no_reads": true, "no_call_reason": "{reason}"}}"#
+        );
+        render_with(&CALL.replace(vwa1, &l))
+    };
+    let page = with("capture_pool_empty", "CAPTURE_POOL_EMPTY");
+    assert!(page.contains("Locus covered (12 reads), but an expansion cannot be assessed with this capture assay; confirm with RP-PCR or long-read sequencing."), "{page}");
+    assert!(!page.contains("not assessed (no reads)"));
+    assert!(card(&page).contains("2 assessed, 0 without reads (outside the sequenced regions), 1 with reads but not assessable"));
+    let page = with("thin_evidence", "THIN_EVIDENCE");
+    assert!(page.contains("Too few reads (12) to genotype the locus; insufficient evidence for a call. Repeat at higher depth or confirm by an orthogonal method."), "{page}");
+    assert!(!page.contains("not assessed (no reads)"));
+    assert!(render_fixture(16).contains("1 of 3 loci not assessed (no reads)"));
+}

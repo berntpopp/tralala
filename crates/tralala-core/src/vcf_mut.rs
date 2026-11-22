@@ -5,8 +5,9 @@ use std::io::Write;
 
 use crate::error::CoreError;
 use crate::genotype::LocusCall;
+use crate::genotype::no_reads::THIN_EVIDENCE_FLAG;
 use crate::genotype::pass_gq::PassGqParams;
-use crate::genotype::pool_only::POOL_ONLY_FLAG;
+use crate::genotype::pool_only::{CAPTURE_POOL_EMPTY_FLAG, POOL_ONLY_FLAG};
 use crate::genotype::pool_shared::POOL_SHARED_FLAG;
 use crate::genotype::satellite::SATELLITE_FLAG;
 use crate::num::f64_to_u32_clamped;
@@ -19,6 +20,7 @@ pub(crate) const VCF_MUT_META: &[&str] = &[
     "##FILTER=<ID=LowGQ,Description=\"GQ below the read type's floor (##tralala_low_gq_below; not on band-certain long-read calls, pass_gq.long_band_pass)\">",
     "##FILTER=<ID=LowSupport,Description=\"Second allele at GQ <= 5 with no enclosing/IRR support (short) or a single spanning long read\">",
     "##FILTER=<ID=NoReads,Description=\"No informative reads at the locus\">",
+    "##FILTER=<ID=NotAssessable,Description=\"Reads present but the locus cannot be assessed (see STR_FLAGS: THIN_EVIDENCE, CAPTURE_POOL_EMPTY)\">",
     "##FILTER=<ID=SumRidge,Description=\"Supra-fragment biallelic expansion ridge\">",
     "##FILTER=<ID=MosaicSwitch,Description=\"GT is a majority homozygote replacing a het whose longer allele fits as a minority share (MOSAIC_REPCN); allelic bias can mimic it\">",
     "##FILTER=<ID=LowerBound,Description=\"An allele longer than the reads is a lower bound (its REPCI stays the HPD that set STR_BAND): the motif GC lies outside the flank GC the sample was fitted on, and too few pure in-repeat pairs show it keeps such reads\">",
@@ -47,6 +49,49 @@ pub(crate) const VCF_MUT_META: &[&str] = &[
     "##FORMAT=<ID=DP,Number=1,Type=Integer,Description=\"Effective diagnostic read depth\">",
     "##FORMAT=<ID=AD,Number=R,Type=Integer,Description=\"Wild-type and mutant supporting read counts\">",
 ];
+
+/// Why a locus present in the sample has no alleles (`JSON` `no_call_reason`, ws-48): read
+/// from the `STR_FLAGS` the clearing site set, so the flag is the one record of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum NoCallReason {
+    /// No informative read at the locus (pooled pairs alone are not the locus's reads).
+    NoReads,
+    /// Reads at the locus, too few for a genotype (`sink_gate.no_reads`).
+    ThinEvidence,
+    /// Capture: reads at the locus, but no pooled pairs to assess an expansion.
+    CapturePoolEmpty,
+}
+
+impl NoCallReason {
+    /// The reason for `call`, `None` when it has alleles or is absent from the sample.
+    pub(crate) fn of(call: &LocusCall) -> Option<Self> {
+        if call.ploidy == 0 || !call.alleles.is_empty() {
+            return None;
+        }
+        let has = |flag: &str| call.str_flags.iter().any(|f| f == flag);
+        Some(if has(CAPTURE_POOL_EMPTY_FLAG) {
+            Self::CapturePoolEmpty
+        } else if has(THIN_EVIDENCE_FLAG) {
+            Self::ThinEvidence
+        } else {
+            Self::NoReads
+        })
+    }
+
+    /// The `FILTER`: `NoReads` only when the locus has no reads.
+    pub(crate) const fn filter(self) -> &'static str {
+        match self {
+            Self::NoReads => NO_READS_FILTER,
+            Self::ThinEvidence | Self::CapturePoolEmpty => NOT_ASSESSABLE_FILTER,
+        }
+    }
+}
+
+/// `FILTER` of a locus without reads.
+pub(crate) const NO_READS_FILTER: &str = "NoReads";
+/// `FILTER` of a no-call whose locus has reads (ws-48).
+pub(crate) const NOT_ASSESSABLE_FILTER: &str = "NotAssessable";
 
 /// [`sanitize_vcf_token`] plus `|`, which separates per-carrier `VMUT_*` values.
 fn sanitize_tok(raw: &str) -> String {
@@ -304,4 +349,29 @@ pub(crate) fn format_tsv_vmut(rm: &RepeatMutReport) -> (&'static str, String) {
             .join(",")
     };
     (rm.status.as_vcf_str(), summary)
+}
+
+#[cfg(test)]
+pub(crate) mod no_call_tests {
+    use crate::genotype::LocusCall;
+
+    /// `(FILTER, INFO, JSON no_call_reason)` of `call`'s `VCF` record and `JSON` locus.
+    pub(crate) fn render(
+        call: &LocusCall,
+    ) -> Result<(String, String, serde_json::Value), Box<dyn std::error::Error>> {
+        let calls = std::slice::from_ref(call);
+        let mut vcf = Vec::new();
+        crate::vcf::write_vcf(&mut vcf, "S", &[], calls)?;
+        let vcf = String::from_utf8(vcf)?;
+        let row = vcf
+            .lines()
+            .find(|l| !l.starts_with('#'))
+            .ok_or("no record")?;
+        let cols: Vec<&str> = row.split('\t').collect();
+        let mut json = Vec::new();
+        crate::vcf::write_json_report(&mut json, "S", calls)?;
+        let v: serde_json::Value = serde_json::from_slice(&json)?;
+        let reason = v["loci"][0]["no_call_reason"].clone();
+        Ok((cols[6].to_owned(), cols[7].to_owned(), reason))
+    }
 }

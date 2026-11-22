@@ -240,12 +240,36 @@ fn call_row(l: &Locus, gene: &str) -> String {
     )
 }
 
-/// The one `<details>` line listing the loci without reads, and the end of the calls section.
+/// Why a no-call with reads has no genotype (ws-48), `None` for a locus without reads.
+fn no_call_text(l: &Locus) -> Option<String> {
+    let n = l.n_local();
+    match l.no_call_reason.as_deref()? {
+        "capture_pool_empty" => Some(format!(
+            "Locus covered ({n} reads), but an expansion cannot be assessed with this capture assay; confirm with RP-PCR or long-read sequencing."
+        )),
+        "thin_evidence" => Some(format!(
+            "Too few reads ({n}) to genotype the locus; insufficient evidence for a call. Repeat at higher depth or confirm by an orthogonal method."
+        )),
+        _ => None,
+    }
+}
+
+/// One line per no-call with reads, the one `<details>` line listing the loci without reads,
+/// and the end of the calls section.
 fn not_assessed(o: &mut String, call: &CallJson, packs: &BTreeMap<String, Pack>) {
+    for l in call.loci.iter().filter(|l| l.no_reads == Some(true)) {
+        if let Some(t) = no_call_text(l) {
+            let g = esc(gene(l, packs.get(&l.locus_id)));
+            let _ = writeln!(
+                o,
+                "<p style=\"margin:0\"><i>{g}</i>: not assessable. {t}</p>"
+            );
+        }
+    }
     let missing: Vec<String> = call
         .loci
         .iter()
-        .filter(|l| l.no_reads == Some(true))
+        .filter(|l| l.reads_absent())
         .map(|l| esc(gene(l, packs.get(&l.locus_id))))
         .collect();
     if missing.is_empty() {

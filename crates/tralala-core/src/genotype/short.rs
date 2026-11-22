@@ -671,6 +671,7 @@ pub(crate) fn genotype_short_locus_windowed(
     call.both_alleles_ge = ridge.both_alleles_ge;
     call.capture_lower_bound = ridge.capture_lb;
     no_reads::flag_low_support(&mut call, (post.gq_exact, total_pirr), &frags);
+    no_reads::flag_thin_evidence(&mut call);
     super::pool_only::capture_not_assessable(&mut call, &cn_prof, (total_pirr, job, &frags));
     short_lower_bound::mark_lower_bound(&mut call, open_bp, &cn_prof);
     super::satellite::flag_call(&mut call, &frags, &cn_prof);
