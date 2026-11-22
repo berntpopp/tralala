@@ -79,6 +79,24 @@ pub(crate) fn is_distant_background(
     !pure(r1) && !pure(r2)
 }
 
+/// Inserted plus deleted bases of `r`'s `CIGAR`.
+pub(crate) fn indel_bp(r: &RawReadRecord) -> u32 {
+    (r.cigar_ops.iter())
+        .filter(|&&op| matches!(op & 0xF, 1 | 2))
+        .map(|&op| op >> 4)
+        .sum()
+}
+
+/// Whether `r`'s own alignment explains it: mapped at `elsewhere_min_mapq`, its clips and indels
+/// within `elsewhere_max_clip_bp` and `elsewhere_max_indel_bp` (the rule shared by
+/// [`is_placed_elsewhere`] and the tandem-copy junction checks).
+pub(crate) fn alignment_explains(r: &RawReadRecord, p: &ShortModelParams) -> bool {
+    !r.is_unmapped()
+        && r.mapq >= p.elsewhere_min_mapq
+        && r.lead_soft_clip + r.trail_soft_clip <= p.elsewhere_max_clip_bp
+        && indel_bp(r) <= p.elsewhere_max_indel_bp
+}
+
 /// A mapped read off the locus window whose own alignment explains it (`MAPQ`, clip and indel within
 /// the `elsewhere_*` limits) and that is not repeat-pure: its flank bases also exist at that site, a
 /// paralogous copy, so the tract it carries is that copy's (NOTCH2NL rescued mates, WS-2P). An
@@ -102,14 +120,7 @@ pub(crate) fn is_placed_elsewhere(
     if r.ref_id == contig && r.pos0 < end && r.end0 > beg {
         return false;
     }
-    let indel: u32 = r
-        .cigar_ops
-        .iter()
-        .filter(|&&op| matches!(op & 0xF, 1 | 2))
-        .map(|&op| op >> 4)
-        .sum();
-    r.lead_soft_clip + r.trail_soft_clip <= p.elsewhere_max_clip_bp
-        && indel <= p.elsewhere_max_indel_bp
+    alignment_explains(r, p)
         && !best_irr_motif_purity_with_kmers(&r.seq, locus, unit_kmers, p.purity_phase_window_bp)
             .is_some_and(|(_, pur)| pur >= p.anchored_irr_min_purity)
 }

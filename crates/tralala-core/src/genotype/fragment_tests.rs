@@ -341,3 +341,51 @@ fn an_irr_mate_aligned_in_a_flank_is_not_the_locus_irr() -> Result<(), String> {
     );
     Ok(())
 }
+
+/// catdense `chr20:36858311` `X(AC)20 X(AC)13 X` (hg38 1 kb from 36857811): mates of a 348 bp
+/// reference fragment over the copies overlapped by sequence one copy short and merged into a
+/// 266 bp read that enclosed 14 units (called 28,40). Mates aligned cleanly to the reference merge
+/// only as their alignments overlap; every enclosing read here counts 20.
+#[test]
+fn tandem_copy_mates_merge_only_as_aligned() -> Result<(), String> {
+    let win = concat!(
+        "TGCCTGGAGGAACGGATAAGGGATCGGCAATGACTGGGACACACTAACACTCACTGTGCACTCCATCTGCGTCCTCACAT",
+        "TGAAAAGGGTCCTCACGGCCCTGGGCGGGCGTGCTTGTCCCCCATGTTACAGAAGGAACAATCTCACACACATGCACACA",
+        "CAAACATCCTCCACTAACCCCCACCTCCCCCAGGCTCCGGGCCCCCAGCATGCCTTAGCCTAGAGCCTGGCCCATGACAG",
+        "GATTCCTCTCACCAAATGTGTCTCAGCCTAGACACGCTAGTTAACAACCAAAAGCTCACTGCTCTGGTCACACTGCAGAA",
+        "AGAACAGGCCCAGAGTTAGACAAACCTGGGTTGGAATCCTGGCTATGTAATTTAGAGCCTCCATTTACTGATCTGTAAAA",
+        "TGGCAAGTGGGGATGGATTAGGTGCTTCCTCCAGGCCCTTCTGAGCTGACATCTAGACTGGCTGCACTTCACTCACATCT",
+        "AGAATCACCAAGGAGGGAAAACACACACACACACACACACACACACACACACACACACACTGGCTGCACTTCACTCACAT",
+        "CTAGAATCACCAAGGAGGGAAAACACACACACACACACACACACACACACTGGCTGCACTTCACTCACATCTAGAATCAC",
+        "CAAGGAGGGAAAACACACACACACACACACACACACACACACACACACACACACACACACACACACACACACGGCAGGGA",
+        "AGGTGATCACACCTTTCCGTTCTCCCTGGGGCAGCTACTGATGTATTAACATTCTAAAACTAAGGAAATCCACCCTCCTG",
+        "CATTCTCCCAGTTCCTCCAAGAATGAAGACACAGACATCCTGTCTGCCTATTGGCTATGAATAATAACAATTCCTCAGGC",
+        "GACTTGGGTTCACTGCTTGCAAAATGTTTTCTTGTCTATTCACACTTCCCTGATTCCTGATGACCATCGTATGAGGTTGT",
+        "CCAGGCAGGTTCCATCACCTTTACTTATTTTTTTTTGAGA",
+    )
+    .as_bytes();
+    let bed = "chr20\t36858311\t36858351\tID=T;MOTIFS=AC;STRUC=(AC)n\n";
+    let locus = parse_trgt_catalog(bed)
+        .map_err(|e| e.to_string())?
+        .remove(0);
+    let start = 36_857_811_i64;
+    let ref_ctx =
+        LocusRefContext::from_window(&locus, 36_857_811, win).map_err(|e| e.to_string())?;
+    let prof = SampleProfile::calibrate(&[], &locus, &ref_ctx, 2, &GenotypeConfig::default());
+    let mut reads = Vec::new();
+    for (i, (h, ins)) in [(349_usize, 348_usize), (368, 341), (300, 360), (330, 350)]
+        .into_iter()
+        .enumerate()
+    {
+        let q = format!("t{i}");
+        let (p, m) = (start + i64::try_from(h).unwrap_or(0), h + ins - 151);
+        reads.push(rec(&q, &win[h..h + 151], (p, 0x63, 60, 0)));
+        let pm = start + i64::try_from(m).unwrap_or(0);
+        reads.push(rec(&q, &win[m..m + 151], (pm, 0x93, 60, 0)));
+    }
+    let mut scratch = DecompScratch::default();
+    let (f, _) = reconcile_and_classify_short_capped(&reads, &locus, &ref_ctx, &prof, &mut scratch);
+    let units: Vec<u32> = f.enclosing.iter().map(|e| e.best_decomp.repcn).collect();
+    assert!(units.iter().all(|&u| u == 20), "{units:?}");
+    Ok(())
+}

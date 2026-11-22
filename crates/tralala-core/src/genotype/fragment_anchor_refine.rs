@@ -5,8 +5,13 @@
 //! repeat units as flank with mismatches, which drops units from the count. A rescued mate off
 //! target has no coordinates to stop it.
 
-use super::{AnchorCtx, AnchorState, hamming_mismatches};
+use super::{AnchorCtx, AnchorState, ReadAnchorHit, hamming_mismatches};
+use crate::catalog::LocusSpec;
+use crate::genotype::background::alignment_explains;
 use crate::genotype::flank_realign::FlankRealignMode;
+use crate::genotype::params::ShortModelParams;
+use crate::genotype::types::{LocusRefContext, RawReadRecord};
+use crate::num::{f64_to_u32_clamped, usize_to_f64};
 
 /// Flank bases compared at a candidate junction (the boundary probe length).
 const WINDOW_BP: usize = 20;
@@ -77,13 +82,384 @@ pub(super) fn refine_right_junction(
     n - refine_left_junction(&rev, n - rs.min(n), &rev_flank, geom)
 }
 
-/// Both placed junctions of `state` refined; each anchor's length shrinks by its move.
-pub(super) fn refine_junctions(
+/// A read-end flank piece against the reference read shifted `d` bp into the tract.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RefShift {
+    Keep,
+    /// The reference read explains the piece best shifted by this many bp: the junction moves.
+    Move(usize),
+    /// ... as well as at the junction, or only past the reference tract: no anchor.
+    Ambiguous,
+}
+
+/// The right-end piece `seq[rs..]` (its first `WINDOW_BP` bases: a sample indel further out,
+/// `HG002` `chr12:838078` `TAG` 14 bp into the flank, misaligns the rest, and a compound
+/// segment's flank holds the other tract), led by the read's last tract unit, against the
+/// reference `near · tract · flank` at the tract end and `d` bp before it, `d` in `1..=tract.len()`; the
+/// leading unit keeps a shift in the tract's phase. A periodic or motif-like flank fits a 64 bp
+/// probe a tract early with errors the shifted reference does not make (catdense `(TTCC)10`
+/// before `TCCCTCCC..`: a read 24 bp into it counted 0): the junction moves by `d` while that
+/// leaves `min_anchor` piece bases and a tract no longer
+/// than the reference's. A piece the
+/// shifted reference reads as well (`(AT)22ACAC` before `(AC)6TT`: a read under 14 bp into it
+/// counted 22), or only past the reference tract (`HG002` `(GATA)5` beside a `GATA`-like
+/// flank, truth 24,40), does not say where the tract ends: no anchor, while the junction itself
+/// fits within the probe's `flank_max_err` share (rounded up): past it the anchor is misplaced,
+/// not ambiguous, and stays (catdense `chr9:33981103` lost a good left flank so).
+fn ref_shift_right(
+    seq: &[u8],
+    (le, rs): (usize, usize),
+    (near, tract, flank): (&[u8], &[u8], &[u8]),
+    (min_anchor, unit, max_err): (usize, usize, f64),
+) -> RefShift {
+    let full_bp = seq.len().saturating_sub(rs);
+    let piece_bp = full_bp.min(WINDOW_BP);
+    let lead = unit.min(rs.saturating_sub(le)).min(near.len());
+    if piece_bp == 0 || piece_bp > flank.len() || rs < le {
+        return RefShift::Keep;
+    }
+    let window = &seq[rs - lead..rs + piece_bp];
+    let reference = [near, tract, flank].concat();
+    let (t, junction) = (tract.len(), near.len() + tract.len());
+    let at = |d: usize| hamming_mismatches(window, &reference[junction - d - lead..]);
+    let at_junction = at(0);
+    let max_err = f64_to_u32_clamped((max_err * usize_to_f64(window.len())).ceil()) as usize;
+    match (1..=t).map(|d| (at(d), d)).min() {
+        Some((e, d)) if e < at_junction && full_bp >= d + min_anchor && rs - le + d <= t => {
+            RefShift::Move(d)
+        }
+        Some((e, _)) if e <= at_junction && at_junction <= max_err => RefShift::Ambiguous,
+        _ => RefShift::Keep,
+    }
+}
+
+/// [`ref_shift_right`] mirrored for the left-end piece `seq[..le]` (`flank`: the left flank).
+fn ref_shift_left(
+    seq: &[u8],
+    (le, rs): (usize, usize),
+    (flank, tract, near): (&[u8], &[u8], &[u8]),
+    geom: (usize, usize, f64),
+) -> RefShift {
+    let rev = |x: &[u8]| x.iter().rev().copied().collect::<Vec<u8>>();
+    let n = seq.len();
+    let mirrored = (n - rs.min(n), n - le.min(n));
+    let parts = (rev(near), rev(tract), rev(flank));
+    ref_shift_right(&rev(seq), mirrored, (&parts.0, &parts.1, &parts.2), geom)
+}
+
+/// [`ref_shift_right`]'s `(min_anchor, unit, max_err)`.
+fn shift_geom(locus: &LocusSpec, p: &ShortModelParams) -> (usize, usize, f64) {
+    (
+        p.min_short_anchor_bp,
+        locus.primary_motif_len as usize,
+        p.flank_max_err,
+    )
+}
+
+/// The reference as `(left flank, tract, right flank)`, each flank cut to the
+/// `WINDOW_BP.max(unit)` bases next to the tract that [`ref_shift_right`] compares (its window is
+/// one unit of tract plus at most `WINDOW_BP` of flank): no per-read copy of the kb flanks.
+fn ref_parts<'a>(
+    ref_ctx: &'a LocusRefContext,
+    locus: &LocusSpec,
+) -> (&'a [u8], &'a [u8], &'a [u8]) {
+    let (left, right) = ref_ctx.flanks(locus);
+    let tract = &ref_ctx.ref_window[left.len()..ref_ctx.ref_window.len() - right.len()];
+    let keep = WINDOW_BP.max(locus.primary_motif_len as usize);
+    let near = &left[left.len().saturating_sub(keep)..];
+    (near, tract, &right[..right.len().min(keep)])
+}
+
+/// Whether the far-flank piece of a flanking partial's tail `seq[beg..end]` (its last `b` bases
+/// when `left`-anchored, else its first `b`, `b` the peak of its far-flank ratios `far`) is one the shifted reference read explains as well
+/// or better ([`ref_shift_right`]): it does not place the repeat end (`(AT)22ACAC` before
+/// `(AC)6TT`: a tail ending `ACACA` put the end 4 bp early, 44,48 at `PASS`).
+fn far_end_in_tract(
+    seq: &[u8],
+    (beg, end, far): (usize, usize, &[f64]),
+    left: bool,
+    (ref_ctx, locus, p): (&LocusRefContext, &LocusSpec, &ShortModelParams),
+) -> bool {
+    let b = peak_bp(far);
+    if !p.junction_ref_check || b == 0 || beg + b > end || end > seq.len() {
+        return false;
+    }
+    let parts = ref_parts(ref_ctx, locus);
+    let geom = shift_geom(locus, p);
+    let shift = if left {
+        ref_shift_right(&seq[..end], (beg, end - b), parts, geom)
+    } else {
+        ref_shift_left(&seq[beg..], (b, end - beg), parts, geom)
+    };
+    shift != RefShift::Keep
+}
+
+/// A partial's far-flank ratios `far`, none when [`far_end_in_tract`].
+pub(crate) fn far_llrs_outside_tract(
+    seq: &[u8],
+    (beg, end, far): (usize, usize, Vec<f64>),
+    left: bool,
+    ctx: (&LocusRefContext, &LocusSpec, &ShortModelParams),
+) -> Vec<f64> {
+    if far_end_in_tract(seq, (beg, end, &far), left, ctx) {
+        Vec::new()
+    } else {
+        far
+    }
+}
+
+/// Anchor length marking a dropped ambiguous anchor in an [`AnchorState`]: the hit becomes
+/// [`ReadAnchorHit::ambiguous_end`](super::ReadAnchorHit) and sizes nothing as a partial (from
+/// its other end it would run on through the repeat-like flank: `HG002` `chr9:79169259`
+/// `(TCTT)n` called 36,120, `chr8:116752787` `(GGAA)n` 48,136).
+pub(super) const AMBIGUOUS_BP: usize = usize::MAX;
+
+/// The far-flank bases `b` of a tail's highest positive far-flank ratio (`0`: none).
+fn peak_bp(far: &[f64]) -> usize {
+    (far.iter().enumerate().skip(1))
+        .filter(|(_, x)| **x > 0.0)
+        .max_by(|a, b| a.1.total_cmp(b.1))
+        .map_or(0, |(b, _)| b)
+}
+
+/// The hit of an anchoring `AnchorState` ([`AMBIGUOUS_BP`] anchors become `ambiguous_end`).
+pub(super) fn anchor_hit_from_state(
+    seq_plus: Vec<u8>,
+    qual_plus: Vec<u8>,
+    s: AnchorState,
+) -> ReadAnchorHit {
+    ReadAnchorHit {
+        seq_plus,
+        qual_plus,
+        left_end: s.0,
+        right_start: s.1,
+        left_anchor_bp: if s.2 == AMBIGUOUS_BP { 0 } else { s.2 },
+        right_anchor_bp: if s.3 == AMBIGUOUS_BP { 0 } else { s.3 },
+        reverse: false,
+        ambiguous_end: s.2 == AMBIGUOUS_BP || s.3 == AMBIGUOUS_BP,
+    }
+}
+
+impl ReadAnchorHit {
+    /// No anchor placed and none dropped as ambiguous: a candidate in-repeat read (a dropped
+    /// tandem-copy read is none: catdense v1 `(TCT)n` 66 bp, 24 stray `IRR`s in r4).
+    pub(crate) const fn is_bare(&self) -> bool {
+        self.left_end.is_none() && self.right_start.is_none() && !self.ambiguous_end
+    }
+}
+
+/// Query positions where `read`'s gap-free alignment puts the tract start and end, each read
+/// from its own read end (callers take gap-free reads only, [`reads_reference_there`]).
+fn aligned_junctions(seq: &[u8], read: &RawReadRecord, locus: &LocusSpec) -> (i64, i64) {
+    let at = |x: u64| i64::try_from(x).unwrap_or(i64::MAX);
+    let n = i64::try_from(seq.len()).unwrap_or(i64::MAX);
+    let first = read.pos0 - i64::from(read.lead_soft_clip);
+    let past = read.end0 + i64::from(read.trail_soft_clip);
+    (at(locus.start0) - first, n - (past - at(locus.end)))
+}
+
+/// Both junctions of a both-anchored, cleanly aligned reference read (a `CIGAR`: a merged mate
+/// pair has no alignment to trust; [`cleanly_aligned`],
+/// [`reads_reference_there`]: a contraction beside a repeat-like flank aligned gap-free reads
+/// a few mismatches off, `HG002` `chr8:116752787` `(GGAA)n`) checked
+/// against the shifted reference ([`ref_shift_right`]), but only a junction the read's own
+/// alignment also disagrees with ([`aligned_junctions`]; the read is gap-free, so exactly): a
+/// reference-explained flank piece alone does not move a read of a real short allele
+/// (`HG002` `chr8:135946766` `(GA)n` 6,30 read 26,30). A move must land where the alignment
+/// puts the junction; an ambiguous anchor is dropped ([`AMBIGUOUS_BP`]). An exact gap-free
+/// reference read takes its alignment's junctions ([`snap_to_alignment`]).
+fn ref_check(
+    (seq, read): (&[u8], &RawReadRecord),
+    state: AnchorState,
+    ref_ctx: &LocusRefContext,
+    (locus, p, _, contig): AnchorCtx<'_>,
+) -> AnchorState {
+    let (mut le, mut rs, mut l_bp, mut r_bp) = state;
+    let (Some(l), Some(r)) = (le, rs) else {
+        return state;
+    };
+    if !p.junction_ref_check
+        || l > r
+        || r > seq.len()
+        || read.cigar_ops.is_empty()
+        || !cleanly_aligned(seq, read, (p, contig))
+        || !reads_reference_there((seq, read), ref_ctx, p.junction_ref_max_mismatch)
+    {
+        return state;
+    }
+    let (al, ar) = aligned_junctions(seq, read, locus);
+    if reads_reference_there((seq, read), ref_ctx, 0) {
+        return snap_to_alignment(seq, state, (al, ar), (ref_ctx, locus, p));
+    }
+    let off = |q: usize, want: i64| i64::try_from(q).unwrap_or(i64::MAX) != want;
+    let (parts, geom) = (ref_parts(ref_ctx, locus), shift_geom(locus, p));
+    if off(r, ar) {
+        match ref_shift_right(seq, (l, r), parts, geom) {
+            RefShift::Move(d) if !off(r + d, ar) => {
+                (rs, r_bp) = (Some(r + d), r_bp.saturating_sub(d));
+            }
+            RefShift::Ambiguous => (rs, r_bp) = (None, AMBIGUOUS_BP),
+            _ => {}
+        }
+    }
+    if off(l, al) {
+        match ref_shift_left(seq, (l, rs.unwrap_or(r)), parts, geom) {
+            RefShift::Move(d) if !off(l - d, al) => {
+                (le, l_bp) = (Some(l - d), l_bp.saturating_sub(d));
+            }
+            RefShift::Ambiguous => (le, l_bp) = (None, AMBIGUOUS_BP),
+            _ => {}
+        }
+    }
+    (le, rs, l_bp, r_bp)
+}
+
+/// The junctions of an exact gap-free reference read moved to where its alignment puts the
+/// tract (`(al, ar)`, [`aligned_junctions`]): the read is the reference there, so is its tract
+/// (catdense `chr9:33981103` `(AT)17` before `TTCTGG(AT)n`: both junctions placed at the same
+/// base, 5 bp into the left flank). A moved junction whose piece the shifted reference reads as well
+/// ([`ref_shift_right`]: under 14 bp of `(AC)6TT` after `(AT)22ACAC`), or that leaves under
+/// `min_anchor` flank bases, is dropped ([`AMBIGUOUS_BP`]). Junctions outside the read leave it
+/// (a tandem copy's: [`coord_check`]).
+fn snap_to_alignment(
     seq: &[u8],
     state: AnchorState,
-    (left, right): (&[u8], &[u8]),
-    (locus, p, _, _): AnchorCtx<'_>,
+    (al, ar): (i64, i64),
+    (ref_ctx, locus, p): (&LocusRefContext, &LocusSpec, &ShortModelParams),
 ) -> AnchorState {
+    let len = seq.len();
+    let (Ok(lj), Ok(rj)) = (usize::try_from(al), usize::try_from(ar)) else {
+        return state;
+    };
+    if lj > rj || rj > len {
+        return state;
+    }
+    let (parts, geom) = (ref_parts(ref_ctx, locus), shift_geom(locus, p));
+    let ambiguous = |shift: RefShift, flank_bp: usize| {
+        shift == RefShift::Ambiguous || flank_bp < p.min_short_anchor_bp
+    };
+    let right = ambiguous(ref_shift_right(seq, (lj, rj), parts, geom), len - rj);
+    let left = ambiguous(ref_shift_left(seq, (lj, rj), parts, geom), lj);
+    // A junction already where the alignment puts it keeps its anchor as placed.
+    let pick = |was: (Option<usize>, usize), drop: bool, j: usize, bp: usize| match was.0 {
+        Some(x) if x == j => was,
+        _ if drop => (None, AMBIGUOUS_BP),
+        _ => (Some(j), bp),
+    };
+    let (le, l_bp) = pick((state.0, state.2), left, lj, lj);
+    let (rs, r_bp) = pick((state.1, state.3), right, rj, len - rj);
+    (le, rs, l_bp, r_bp)
+}
+
+/// Whether `read`'s own alignment explains it ([`alignment_explains`]) on the locus contig (when
+/// known), `seq` being its bases as aligned.
+fn cleanly_aligned(
+    seq: &[u8],
+    read: &RawReadRecord,
+    (p, contig): (&ShortModelParams, Option<i32>),
+) -> bool {
+    alignment_explains(read, p)
+        && contig.is_none_or(|c| c == read.ref_id)
+        && seq == read.seq.as_slice()
+}
+
+/// Whether `read`'s gap-free alignment reads the reference where it lies, to within
+/// `max_mismatch`: a read of another allele does not, whatever its `CIGAR` claims
+/// (a contraction beside a repeat-like flank can align gap-free a few mismatches off).
+fn reads_reference_there(
+    (seq, read): (&[u8], &RawReadRecord),
+    ref_ctx: &LocusRefContext,
+    max_mismatch: usize,
+) -> bool {
+    if read.cigar_ops.iter().any(|&op| matches!(op & 0xF, 1 | 2)) {
+        return false;
+    }
+    let lead = read.lead_soft_clip as usize;
+    let aligned = seq
+        .get(lead..seq.len().saturating_sub(read.trail_soft_clip as usize))
+        .unwrap_or_default();
+    let off = usize::try_from(read.pos0 - i64::try_from(ref_ctx.win_start0).unwrap_or(0));
+    let Some(there) = off
+        .ok()
+        .and_then(|o| ref_ctx.ref_window.get(o..o + aligned.len()))
+    else {
+        return false;
+    };
+    !aligned.is_empty() && hamming_mismatches(aligned, there) <= max_mismatch
+}
+
+/// Whether mates whose sequences overlap by `seq_ov` bp may merge: unless both are cleanly
+/// aligned gap-free reference reads ([`cleanly_aligned`], [`reads_reference_there`]), whose
+/// alignments, clips included, must then overlap by exactly as much. A tandem copy aliases their ends
+/// (catdense `chr20:36858311` `X(AC)20 X(AC)13 X`: a 348 bp fragment merged to 266 bp, one copy
+/// short, enclosed 14 units).
+pub(crate) fn mates_overlap_as_aligned(
+    (r1, r2): (&RawReadRecord, &RawReadRecord),
+    seq_ov: usize,
+    (ref_ctx, p, contig): (&LocusRefContext, &ShortModelParams, Option<i32>),
+) -> bool {
+    let reference = |r: &RawReadRecord| {
+        cleanly_aligned(&r.seq, r, (p, contig))
+            && reads_reference_there((&r.seq, r), ref_ctx, p.junction_coord_max_mismatch)
+    };
+    if !p.junction_ref_check || r1.ref_id != r2.ref_id || !reference(r1) || !reference(r2) {
+        return true;
+    }
+    // The sequence overlap holds clipped bases too: so does the alignment span compared.
+    let first = |r: &RawReadRecord| r.pos0 - i64::from(r.lead_soft_clip);
+    let past = |r: &RawReadRecord| r.end0 + i64::from(r.trail_soft_clip);
+    let aligned_ov = past(r1).min(past(r2)) - first(r1).max(first(r2));
+    aligned_ov == i64::try_from(seq_ov).unwrap_or(i64::MAX)
+}
+
+/// A cleanly aligned read ([`cleanly_aligned`]) that reads the reference where it lies
+/// ([`reads_reference_there`], so gap-free) but puts a junction off the locus by more than the
+/// `junction_refine_max_units` units the refinement may move it keeps no anchor (both sides
+/// ambiguous, [`AMBIGUOUS_BP`]: one left would make a partial of the copy's run, a 25/12 bp copy
+/// read in review of 8a6559f): the read is a tandem copy of
+/// the locus and its flanks (catdense `chr20:36858311` `X(AC)20 X(AC)13 X`: reads over the
+/// second copy counted 13-14, called 28,40; `chr9:33981103` partials of the next `(AT)n` copy
+/// read its flank as this one's far flank, called 28,34). Each side is read from its own end;
+/// only a copy read to within `junction_coord_max_mismatch` and an anchor of
+/// `junction_coord_min_flank_bp` name the copy.
+fn coord_check(
+    (seq, read): (&[u8], &RawReadRecord),
+    state: AnchorState,
+    ref_ctx: &LocusRefContext,
+    (locus, p, _, contig): AnchorCtx<'_>,
+) -> AnchorState {
+    let (le, rs, l_bp, r_bp) = state;
+    if (le.is_none() && rs.is_none())
+        || !p.junction_ref_check
+        || !cleanly_aligned(seq, read, (p, contig))
+        || !reads_reference_there((seq, read), ref_ctx, p.junction_coord_max_mismatch)
+    {
+        return state;
+    }
+    let at = |x: u64| i64::try_from(x).unwrap_or(i64::MAX);
+    let bp = |x: usize| i64::try_from(x).unwrap_or(i64::MAX);
+    let slack = i64::from(locus.primary_motif_len) * bp(p.junction_refine_max_units);
+    let left_at = |l| read.pos0 - i64::from(read.lead_soft_clip) + bp(l);
+    let right_at = |r| read.end0 + i64::from(read.trail_soft_clip) - bp(seq.len()) + bp(r);
+    let named = |anchor_bp: usize| anchor_bp >= p.junction_coord_min_flank_bp;
+    let off_l = le.is_some_and(|l| (left_at(l) - at(locus.start0)).abs() > slack) && named(l_bp);
+    let off_r = rs.is_some_and(|r| (right_at(r) - at(locus.end)).abs() > slack) && named(r_bp);
+    if off_l || off_r {
+        return (None, None, AMBIGUOUS_BP, AMBIGUOUS_BP);
+    }
+    state
+}
+
+/// Both placed junctions of `state` refined, then checked against the reference ([`ref_check`])
+/// and the read's own alignment ([`coord_check`]); each anchor's length shrinks by its move.
+pub(crate) fn refine_junctions(
+    (seq, read): (&[u8], &RawReadRecord),
+    state: AnchorState,
+    ref_ctx: &LocusRefContext,
+    ctx: AnchorCtx<'_>,
+) -> AnchorState {
+    let (locus, p, _, _) = ctx;
+    let (left, right) = ref_ctx.flanks(locus);
     let unit = locus.primary_motif_len as usize;
     let geom = (unit, p.junction_refine_max_units, p.min_rescue_anchor_bp);
     let (mut le, mut rs, mut l_bp, mut r_bp) = state;
@@ -95,6 +471,8 @@ pub(super) fn refine_junctions(
         let j = refine_right_junction(seq, r, right, geom);
         (rs, r_bp) = (Some(j), r_bp.saturating_sub(j - r));
     }
+    let shifted = ref_check((seq, read), (le, rs, l_bp, r_bp), ref_ctx, ctx);
+    let (le, rs, l_bp, r_bp) = coord_check((seq, read), shifted, ref_ctx, ctx);
     if p.flank_realign.mode == FlankRealignMode::Shadow && (le, rs) != (state.0, state.1) {
         crate::phase::dbg(|| {
             let id = &locus.id;

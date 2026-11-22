@@ -24,7 +24,8 @@ pub(super) fn try_pure_paired_irr(
         (h.left_end.is_some() || h.right_start.is_some())
             && (r.is_unmapped() || r.mapq >= env.p.min_irr_anchor_mapq)
     };
-    if placed(r1, hits.0) || placed(r2, hits.1) {
+    // Dropped ambiguous anchors (a tandem copy's read) make no in-repeat read.
+    if placed(r1, hits.0) || placed(r2, hits.1) || hits.0.ambiguous_end || hits.1.ambiguous_end {
         return None;
     }
     let uk = env.unit_kmers();

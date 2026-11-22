@@ -335,7 +335,7 @@ fn tract_evidence(
     let unanchored = |r: &RawReadRecord| {
         let hit = locate_read_anchors_memo(r, job.ref_ctx, (job.locus, model, &memo, None));
         let mate = frags.anchored_irrs.iter().any(|a| a.irr_seq == r.seq);
-        hit.left_end.is_none() && hit.right_start.is_none() && !mate
+        hit.is_bare() && !mate
     };
     (mols.into_iter().filter(|m| unanchored(m.0)))
         .map(|(r, units, class)| {
