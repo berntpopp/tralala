@@ -59,13 +59,14 @@ pub struct PureIrrParams {
     /// (`AATGG` `HSat`, `TC`/`GA` flanks), and the classifier's unique-flank test rejects the
     /// `C9` piece itself. Off until a genome-unique junction test exists.
     pub route_junctions: bool,
-    /// A pure read scored under a degenerate family label, or under a single-motif locus's
-    /// motif it reaches only through another locus's `VNTR` 12-mers, placed at `MAPQ` >= `placed_min_mapq` whose alignment costs
-    /// fewer edits (`NM` plus soft-clipped bp) than this times its edits to the pure repeat of
-    /// the motif (the label's nearest member) is a reference tract's own read, not in-repeat
-    /// evidence (`1.0`, the `irr_robust.flank_mate_err_ratio` rule; `0` disables). Periodic
-    /// single-motif reads are not tested (ws-42b: fame3x `SAMD12` junction reads on another
-    /// same-motif tract moved -13u). ws-42 gcreal
+    /// A pure read scored under a degenerate family label or a single-motif locus's motif,
+    /// placed at `MAPQ` >= `placed_min_mapq` whose alignment costs fewer edits (`NM` plus
+    /// soft-clipped bp) than this times its edits to the pure repeat of the motif (the label's
+    /// nearest member) is a reference tract's own read, not in-repeat evidence (`1.0`, the
+    /// `irr_robust.flank_mate_err_ratio` rule; `0` disables). A multi-unit locus's canon that no
+    /// single-motif locus weighs is not tested (ws-42b: fame3x `SAMD12` junction reads on another same-motif tract moved
+    /// -13u); periodic single-motif reads are (ws-42c: gcreal219 `GAA` reference-tract reads
+    /// put `SCA27B_FGF14` at ~310u, truth 50u). ws-42 gcreal
     /// FRA2A 250: 3-4 MAPQ-60 GC-mix background pairs per sweep counted under `FMR1`'s `CCN`
     /// label only when `FMR1` was in scope (+23u). Expansion reads are safe through the clip or
     /// indel cost past a reference tract shorter than the read (weakest for 100 bp reads at the
