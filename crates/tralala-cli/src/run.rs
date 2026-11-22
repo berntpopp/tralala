@@ -25,7 +25,9 @@ use tralala_io::harvest::{
 use crate::catalog::{load_catalog_and_packs, load_combined_catalog};
 use crate::cli::{CallArgs, Command, ProfileArgs, SexArg, SinksArgs, ValidateCatalogArgs};
 use crate::provenance::for_call;
-use crate::sinks::{drop_unused_long_tracts, harvested_label, select_irr_sinks};
+use crate::sinks::{
+    drop_unused_long_tracts, harvested_label, sample_tract_survival, select_irr_sinks,
+};
 
 const OUT_BUF_BYTES: usize = 64 * 1024;
 
@@ -281,16 +283,16 @@ fn effective_tech(args: &CallArgs, platform_hint: Option<TechMode>) -> TechMode 
     }
 }
 
+fn open_reference(path: &Path) -> Result<IndexedFasta, String> {
+    IndexedFasta::open(path)
+        .map_err(|e| format!("failed opening reference '{}': {e}", path.display()))
+}
+
 fn run_call<W: Write>(args: &CallArgs, stdout_sink: &mut W) -> Result<(), String> {
     let (started, _) = crate::provenance::clock()?;
     let (mut short_model, overrides) = load_model_params(args.model_params.as_deref())?;
     short_model.read_evidence.enabled |= args.read_evidence;
-    let fasta = IndexedFasta::open(&args.reference).map_err(|e| {
-        format!(
-            "failed opening reference '{}': {e}",
-            args.reference.display()
-        )
-    })?;
+    let fasta = open_reference(&args.reference)?;
     let (raw_loci, pack_files) = load_catalog_and_packs(
         args.packs.as_deref(),
         args.catalog.as_deref(),
@@ -309,6 +311,9 @@ fn run_call<W: Write>(args: &CallArgs, stdout_sink: &mut W) -> Result<(), String
 
     let (sex, sex_report) = call_sex(args.sex, &ds, &short_model.sex);
     let effective_tech = effective_tech(args, ds.platform_hint);
+    let used = ds.irr_sinks_used && !effective_tech.is_long_read();
+    let survival = || sample_tract_survival(args, &fasta, (&sinks, used), &short_model);
+    let (short_model, tract_label) = pool.install(survival)?;
     let cfg = GenotypeConfig {
         tech: effective_tech,
         assay: args.assay,
@@ -332,7 +337,7 @@ fn run_call<W: Write>(args: &CallArgs, stdout_sink: &mut W) -> Result<(), String
             sample_name,
             &sinks_label,
             &sex_report,
-            overrides.as_deref(),
+            (overrides.as_deref(), tract_label.as_deref()),
             prov.as_ref(),
         ),
         (&ds.contigs, &cfg.short_model),
@@ -347,21 +352,24 @@ fn run_call<W: Write>(args: &CallArgs, stdout_sink: &mut W) -> Result<(), String
 /// the sex report (`##tralala_sex=`, `JSON` `sex`) and the `--model-params` overrides
 /// (`##tralala_model_params=`, only when given) and the `JSON` `provenance` object (built
 /// only with `--json`: no hashing otherwise).
+/// Sample, sinks label, sex report, (`--model-params` overrides, tract survival) and provenance.
+type OutputHead<'a> = (
+    &'a str,
+    &'a str,
+    &'a SexReport,
+    (Option<&'a str>, Option<&'a str>),
+    Option<&'a crate::provenance::Provenance>,
+);
+
 fn emit_call_outputs<W: Write>(
     args: &CallArgs,
-    head: (
-        &str,
-        &str,
-        &SexReport,
-        Option<&str>,
-        Option<&crate::provenance::Provenance>,
-    ),
+    head: OutputHead<'_>,
     (contigs, model): (&[(String, u64)], &ShortModelParams),
     calls: &[LocusCall],
     stdout_sink: &mut W,
 ) -> Result<(), String> {
     let mut bw = open_output(args.vcf_out.as_deref(), stdout_sink, "VCF")?;
-    let (sample_name, sinks_label, sex, overrides, prov) = head;
+    let (sample_name, sinks_label, sex, (overrides, tract), prov) = head;
     let pass_gq = model.pass_gq;
     let mut meta = vec![
         format!("##tralala_sinks={sinks_label}"),
@@ -372,6 +380,7 @@ fn emit_call_outputs<W: Write>(
         pass_gq.low_gq_below_short, pass_gq.low_gq_below_long
     ));
     meta.extend(overrides.map(|j| format!("##tralala_model_params={j}")));
+    meta.extend(tract.map(|t| format!("##tralala_tract_survival={t}")));
     write_vcf_filtered(&mut bw, (sample_name, &meta), contigs, calls, pass_gq)
         .map_err(|e| e.to_string())?;
     bw.flush().map_err(|e| e.to_string())?;

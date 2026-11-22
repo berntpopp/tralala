@@ -3,6 +3,7 @@
 pub mod bam_convert;
 pub mod family;
 pub mod fastq_bait;
+pub mod frag_gc;
 mod off_target;
 pub mod profile;
 mod purity;
