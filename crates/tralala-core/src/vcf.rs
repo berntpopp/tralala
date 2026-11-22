@@ -13,7 +13,8 @@ use crate::genotype::{CalledAllele, EvidenceCounts, LocusCall, UnitSpread, sort_
 use crate::repeat_mut::RepeatMutReport;
 use crate::vcf_json::JsonAlleleView;
 use crate::vcf_mut::{
-    VCF_MUT_META, append_ridge_info, build_tr_filter, format_tsv_vmut, write_sibling_vntrmut,
+    NoCallReason, VCF_MUT_META, append_ridge_info, build_tr_filter, format_tsv_vmut,
+    write_sibling_vntrmut,
 };
 
 const VCF_FORMAT_KEYS: &str = "GT:AL:MC:REPCN:REPCI:GQ:AP:SOM_SD:METH:FS:ALLR:ALIQR:SD";
@@ -105,7 +106,7 @@ fn write_vcf_meta_definitions<W: Write>(writer: &mut W) -> Result<(), CoreError>
         "##INFO=<ID=BIALLELIC_RIDGE,Number=0,Type=Flag,Description=\"Supra-fragment sum ridge\">",
         "##INFO=<ID=STR_BAND,Number=.,Type=String,Description=\"Clinical band per allele in CLASS order (pack loci only)\">",
         "##INFO=<ID=STR_ZYG,Number=1,Type=String,Description=\"Clinical status: affected, at_risk (rule met only with reduced-penetrance alleles), carrier, unaffected or inconclusive (pack loci only)\">",
-        "##INFO=<ID=STR_FLAGS,Number=.,Type=String,Description=\"Clinical flags (CLASS_UNRESOLVED: allele class not seen, worst plausible band reported; SINGLE_READ_ALLELE: an allele from one spanning long read, STR_ZYG inconclusive; LOWER_BOUND_SIZE: the longest allele is sized only from long-read ends inside the repeat, so its REPCN is a lower bound (>=, the longest observed in-repeat tail) and the upper end of its REPCI is an extrapolation; MOSAIC_<BAND>: a mosaic allele (MOSAIC_REPCN) in that band, STR_ZYG not unaffected at premutation or worse; LongGqHomLean, LongGqSomaticSe, LongGqMixedMotif: long-read GQ capped for one-sided +-1-unit reads, an imprecise somatic median, an impure mixed-motif allele)\">",
+        "##INFO=<ID=STR_FLAGS,Number=.,Type=String,Description=\"Clinical flags (CLASS_UNRESOLVED: allele class not seen, worst plausible band reported; SINGLE_READ_ALLELE: an allele from one spanning long read, STR_ZYG inconclusive; LOWER_BOUND_SIZE: the longest allele is sized only from long-read ends inside the repeat, so its REPCN is a lower bound (>=, the longest observed in-repeat tail) and the upper end of its REPCI is an extrapolation; MOSAIC_<BAND>: a mosaic allele (MOSAIC_REPCN) in that band, STR_ZYG not unaffected at premutation or worse; LongGqHomLean, LongGqSomaticSe, LongGqMixedMotif: long-read GQ capped for one-sided +-1-unit reads, an imprecise somatic median, an impure mixed-motif allele; THIN_EVIDENCE: reads at the locus, too few for a genotype, FILTER NotAssessable; CAPTURE_POOL_EMPTY: capture locus covered, but without in-repeat pairs an expansion cannot be assessed, FILTER NotAssessable)\">",
         "##INFO=<ID=SUMMED_MOTIFS,Number=0,Type=Flag,Description=\"Multi-motif catalog line without a pack; REPCN sums all motifs\">",
         "##INFO=<ID=MOSAIC_REPCN,Number=.,Type=Integer,Description=\"Counted repeat units (REPCN convention) of each minority (mosaic) component; on clinical loci GT is never rewritten, so it may also be a GT allele\">",
         "##INFO=<ID=MOSAIC_FRAC,Number=.,Type=Float,Description=\"Estimated share of the sample's molecules at the locus per MOSAIC_REPCN component\">",
@@ -344,9 +345,9 @@ fn build_sample_field(call: &LocusCall, alleles: &[CalledAllele], gt: &str) -> S
     )
 }
 
-/// `NoReads` for a locus present in the sample but without alleles: no informative read (#45).
+/// `NoReads` (#45) or `NotAssessable` (ws-48) for a locus present in the sample without alleles.
 fn no_reads_filter(call: &LocusCall) -> Option<&'static str> {
-    (call.ploidy > 0 && call.alleles.is_empty()).then_some("NoReads")
+    NoCallReason::of(call).map(NoCallReason::filter)
 }
 
 /// Missing `GT` with one `.` per allele (`.` for an absent locus).
@@ -458,9 +459,12 @@ struct JsonLocusView<'a> {
     /// True only for a `MosaicSwitch` call; omitted otherwise.
     #[serde(skip_serializing_if = "Option::is_none")]
     mosaic_switch: Option<bool>,
-    /// True only for a `NoReads` locus (#45); omitted otherwise, so other records are unchanged.
+    /// True for any no-call (#45: no alleles), whatever its [`NoCallReason`]; omitted otherwise.
     #[serde(skip_serializing_if = "Option::is_none")]
     no_reads: Option<bool>,
+    /// Why there are no alleles (`no_reads`, `thin_evidence`, `capture_pool_empty`; ws-48).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    no_call_reason: Option<NoCallReason>,
     /// Per-read evidence, only when enabled ([`crate::genotype::read_evidence`]).
     #[serde(skip_serializing_if = "Option::is_none")]
     read_evidence: Option<&'a [ReadEvidence]>,
@@ -553,6 +557,7 @@ pub fn write_json_report_with_sinks<W: Write, P: Serialize>(
             mosaic_frac: &c.mosaic_frac,
             mosaic_switch: c.mosaic_switch.then_some(true),
             no_reads: no_reads_filter(c).map(|_| true),
+            no_call_reason: NoCallReason::of(c),
             read_evidence: c.read_evidence.as_deref(),
             pool_evidence: c.pool_evidence.as_ref(),
         });
@@ -591,7 +596,7 @@ fn joined_bands(call: &LocusCall) -> String {
     bands.join(",")
 }
 
-/// Trailing `str_band`, `str_zyg`, `str_flags` `TSV` columns (`.` when absent; `NoReads` flagged).
+/// Trailing `str_band`, `str_zyg`, `str_flags` `TSV` columns (`.` when absent; a no-call's `FILTER` appended).
 fn format_tsv_clinical(call: &LocusCall) -> String {
     let or_dot = |s: String| if s.is_empty() { ".".to_owned() } else { s };
     let flags: Vec<&str> = call

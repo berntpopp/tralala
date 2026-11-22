@@ -221,6 +221,18 @@ fn apply_low_support(call: &mut LocusCall, low_support: bool) {
     }
 }
 
+/// `STR_FLAGS` of a `gate` no-call whose locus has reads, too few for a genotype (ws-48).
+pub const THIN_EVIDENCE_FLAG: &str = "THIN_EVIDENCE";
+
+/// Flags a [`gate`] no-call with reads of the locus's own (pooled pairs are not) [`THIN_EVIDENCE_FLAG`].
+pub(crate) fn flag_thin_evidence(call: &mut LocusCall) {
+    let rc = call.read_counts;
+    let own = rc.enclosing + rc.spanning_pairs + rc.flanking_partial + rc.anchored_irr;
+    if call.ploidy > 0 && call.alleles.is_empty() && own + rc.censored_long > 0 {
+        call.str_flags.push(THIN_EVIDENCE_FLAG.to_owned());
+    }
+}
+
 /// The alleles and (`GQ`, ridge) to report: none (a no-call) when the locus is short of own reads.
 pub(crate) fn gate(
     prof: &SampleProfile,
@@ -384,28 +396,46 @@ mod tests {
         Ok(String::from_utf8(out)?)
     }
 
+    /// A no-call: `NotAssessable` with `THIN_EVIDENCE` when the locus has reads (ws-48).
     fn assert_no_reads(call: LocusCall) -> TestResult {
         assert!(call.alleles.is_empty(), "{:?}", call.alleles);
         assert_eq!(call.gq, 0);
+        let rc = call.read_counts;
+        let thin = rc.enclosing + rc.spanning_pairs + rc.flanking_partial + rc.anchored_irr > 0;
+        let (filter, info, reason) = crate::vcf_mut::no_call_tests::render(&call)?;
+        let want = [
+            ("NoReads", "no_reads", "\tNoReads"),
+            (
+                "NotAssessable",
+                "thin_evidence",
+                "\tTHIN_EVIDENCE,NotAssessable",
+            ),
+        ][usize::from(thin)];
+        assert_eq!((filter.as_str(), reason.as_str()), (want.0, Some(want.1)));
+        assert_eq!(info.contains("STR_FLAGS=THIN_EVIDENCE"), thin, "{info}");
         let row = tsv(call)?;
         assert!(
-            row.lines().nth(1).is_some_and(|l| l.ends_with("\tNoReads")),
+            row.lines().nth(1).is_some_and(|l| l.ends_with(want.2)),
             "{row}"
         );
         Ok(())
     }
 
+    /// Case A (ws-48): pooled pairs are not the locus's reads, `FILTER=NoReads`.
     #[test]
     fn a_locus_with_only_pooled_pairs_is_a_no_reads_no_call() -> TestResult {
         let call = call_with(&[])?;
         assert_eq!(call.read_counts.paired_irr, 20, "{:?}", call.read_counts);
+        assert!(call.str_flags.is_empty(), "{:?}", call.str_flags);
         assert_no_reads(call)
     }
 
+    /// Case B (ws-48): one read of the locus's own is thin evidence, `FILTER=NotAssessable`.
     #[test]
-    fn one_own_anchored_read_and_the_pool_is_a_no_reads_no_call() -> TestResult {
+    fn one_own_anchored_read_and_the_pool_is_a_thin_evidence_no_call() -> TestResult {
         let call = call_with(&[None])?;
         assert_eq!(call.read_counts.anchored_irr, 1, "{:?}", call.read_counts);
+        assert_eq!(call.str_flags, [super::THIN_EVIDENCE_FLAG]);
         assert_no_reads(call)
     }
 

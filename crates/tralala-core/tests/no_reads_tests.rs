@@ -54,6 +54,8 @@ fn render(call: &LocusCall) -> TestResult<(String, serde_json::Value)> {
         vcf.contains("##FILTER=<ID=NoReads,Description=\"No informative reads at the locus\">"),
         "header"
     );
+    assert!(vcf.contains("##FILTER=<ID=NotAssessable,"), "header");
+    assert!(vcf.contains("THIN_EVIDENCE: ") && vcf.contains("CAPTURE_POOL_EMPTY: "));
     let row = vcf
         .lines()
         .find(|l| !l.starts_with('#'))
@@ -76,6 +78,9 @@ fn assert_no_reads(call: &LocusCall, gt: &str) -> TestResult {
     );
     assert_eq!(cols[9].split(':').next(), Some(gt), "GT {row}");
     assert_eq!(loc["no_reads"], true, "{loc}");
+    // Case A (ws-48): no read at all, no `STR_FLAGS` reason.
+    assert_eq!(loc["no_call_reason"], "no_reads", "{loc}");
+    assert!(!cols[7].contains("STR_FLAGS"), "{row}");
     assert_eq!(loc["alleles"].as_array().map(Vec::len), Some(0), "{loc}");
     assert!(loc["str_zyg"].is_null(), "{loc}");
     Ok(())
@@ -137,14 +142,19 @@ fn enclosing_read(win: &SynthLongWindow, lead: usize, qname: &str) -> RawReadRec
 }
 
 /// ws-7y: one own read sizes no locus (`no_reads.min_own_reads` 2); two enclosing reads call.
+/// The one-read no-call has reads: `NotAssessable`, `THIN_EVIDENCE` (ws-48 case B).
 #[test]
-fn one_enclosing_short_read_is_no_reads_two_call() -> TestResult {
+fn one_enclosing_short_read_is_thin_evidence_two_call() -> TestResult {
     let win = window("chr4")?;
     let one = [enclosing_read(&win, 60, "s1")];
     let c = call(&win, TechMode::ShortRead, Karyotype::Xx, &one);
-    let (row, _) = render(&c)?;
+    let (row, loc) = render(&c)?;
     assert_eq!(c.read_counts.enclosing, 1, "{row}");
-    assert!(c.alleles.is_empty() && row.contains("NoReads"), "{row}");
+    assert!(c.alleles.is_empty(), "{row}");
+    assert_eq!(row.split('\t').nth(6), Some("NotAssessable"), "{row}");
+    assert!(row.contains("STR_FLAGS=THIN_EVIDENCE"), "{row}");
+    assert_eq!(loc["no_reads"], true, "{loc}");
+    assert_eq!(loc["no_call_reason"], "thin_evidence", "{loc}");
     let two = [one[0].clone(), enclosing_read(&win, 63, "s2")];
     let c = call(&win, TechMode::ShortRead, Karyotype::Xx, &two);
     let (row, _) = render(&c)?;
