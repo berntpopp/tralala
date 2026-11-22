@@ -45,6 +45,8 @@ pub(crate) struct Locus {
     pub(crate) str_zyg: Option<String>,
     pub(crate) str_flags: Vec<String>,
     pub(crate) no_reads: Option<bool>,
+    /// Why a no-call has no alleles: `no_reads`, `thin_evidence` or `capture_pool_empty` (ws-48).
+    pub(crate) no_call_reason: Option<String>,
     pub(crate) biallelic_ridge: bool,
     pub(crate) both_alleles_ge: Option<u32>,
     pub(crate) capture_lower_bound: bool,
@@ -118,6 +120,20 @@ impl Locus {
     pub(crate) fn n_in_repeat(&self) -> u32 {
         let c = &self.read_counts;
         c.flanking_partial + c.anchored_irr + c.paired_irr + c.censored_long
+    }
+
+    /// A no-call without reads at the locus (a call `JSON` before ws-48 gives no reason).
+    pub(crate) fn reads_absent(&self) -> bool {
+        self.no_reads == Some(true)
+            && self
+                .no_call_reason
+                .as_deref()
+                .is_none_or(|r| r == "no_reads")
+    }
+
+    /// Reads of the locus's own: every class but the pooled in-repeat pairs.
+    pub(crate) fn n_local(&self) -> u32 {
+        self.n_spanning() + self.n_in_repeat() - self.read_counts.paired_irr
     }
 
     /// Whether allele `i` is a lower bound: a capture or both-alleles lower bound, an open CI,

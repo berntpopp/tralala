@@ -31,7 +31,11 @@ Pack loci carry the clinical annotation in every output. The VCF has `INFO/STR_B
 `INFO/STR_FLAGS` and `FILTER=LowSupport`. Each `--json` locus has `pack_gene`, `str_band` (one band or `null` per
 allele), `str_zyg`, `str_flags` and `low_support`. Each JSON allele has `spread`
 (`{min, q1, q3, max, support}`, the VCF `ALLR`/`ALIQR`/`SD`), or `null` when the allele has none. The `--tsv`
-table ends with the `str_band`, `str_zyg` and `str_flags` columns, which are `.` for catalogue loci. A
+table ends with the `str_band`, `str_zyg` and `str_flags` columns, which are `.` for catalogue loci. A locus
+without alleles is `./.`: `FILTER=NoReads` when it has no reads of its own, `FILTER=NotAssessable` when it has
+reads but no call (`STR_FLAGS=THIN_EVIDENCE`: too few for a genotype; `CAPTURE_POOL_EMPTY`: capture assay, an
+expansion cannot be assessed). Its JSON locus has `no_reads: true` in all three cases and `no_call_reason`
+(`no_reads`, `thin_evidence` or `capture_pool_empty`). A
 `<VNTRMUT>` `GT` has one slot per locus ploidy, for example `0/0/1` on a ploidy-3 locus.
 
 ### CRAM

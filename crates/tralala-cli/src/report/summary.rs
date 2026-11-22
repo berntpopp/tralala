@@ -119,11 +119,16 @@ pub(super) fn card(call: &CallJson, args: &ReportArgs) -> String {
     {
         let _ = write!(sample, " (read group SM {})", esc(sm));
     }
-    let missing = call
+    let missing = call.loci.iter().filter(|l| l.reads_absent()).count();
+    let no_call = call
         .loci
         .iter()
         .filter(|l| l.no_reads == Some(true))
         .count();
+    let unassessable = match no_call - missing {
+        0 => String::new(),
+        n => format!(", {n} with reads but not assessable"),
+    };
     let digest = p
         .and_then(|p| p.packs_sha256.as_deref())
         .map_or_else(String::new, |h| {
@@ -148,7 +153,7 @@ pub(super) fn card(call: &CallJson, args: &ReportArgs) -> String {
     rows.extend(run_rows(call));
     rows.extend([
         ("Scope", "Which repeats were analysed: the loci of the locus packs, not the whole genome.", format!("Targeted genotyping of {} known disease-associated repeat loci (tralala locus packs{digest}). Not a genome-wide repeat-expansion scan.", call.loci.len())),
-        ("Result coverage", "Loci with reads were assessed; loci without reads lie outside the sequenced regions.", format!("{} assessed, {missing} without reads (outside the sequenced regions)", call.loci.len() - missing)),
+        ("Result coverage", "Loci with reads were assessed; loci without reads lie outside the sequenced regions.", format!("{} assessed, {missing} without reads (outside the sequenced regions){unassessable}", call.loci.len() - no_call)),
         ("Reference", "Genome build of the calls and the reference index (.fai) used, with its SHA-256.", reference(call)),
         ("Caller", "The tralala version and git commit that made the calls.", caller),
         ("Run", "When the calls were made.", run),
@@ -184,9 +189,9 @@ fn locus_row(l: &Locus, pack: Option<&Pack>) -> String {
         .map_or(("—", "—"), |(d, i)| {
             (d.as_str(), if i.is_empty() { "—" } else { i.as_str() })
         });
-    let status = if l.no_reads == Some(true) {
+    let status = if l.reads_absent() {
         "no reads"
-    } else if l.not_assessable() {
+    } else if l.no_reads == Some(true) || l.not_assessable() {
         "not assessable"
     } else {
         "assessed"
