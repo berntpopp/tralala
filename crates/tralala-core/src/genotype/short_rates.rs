@@ -8,7 +8,7 @@ use crate::genotype::params::ShortModelParams;
 use crate::genotype::short_grid::ActiveBranch;
 use crate::genotype::types::PcrMode;
 use crate::genotype::weak_anchor::{end_weighted, partial_far_weight, weighted_irr_mass};
-use crate::num::{f64_to_u32_clamped, usize_to_f64};
+use crate::num::{f64_to_u32_clamped, nearest_units, usize_to_f64};
 
 pub(super) fn frd_background_rate(mapq: u8, profile: &SampleProfile) -> f64 {
     let pi_frd = 10.0_f64.powf(-f64::from(mapq) / 10.0).clamp(1e-5, 0.5);
@@ -105,7 +105,7 @@ pub(super) fn enclosing_point_rate(
 }
 
 /// An enclosing read's decomposed count `obs_c` in the grid's geometry: the count whose
-/// `len_bp` is nearest its repeat span. An interrupted tract (SCA3 `C(CTG)n..TTGCTGCTTTTG..`)
+/// `len_bp` is nearest its repeat span, a half-unit tie keeping `obs_c` ([`nearest_units`]). An interrupted tract (SCA3 `C(CTG)n..TTGCTGCTTTTG..`)
 /// decomposes a 102 bp span to 33 units where the geometry puts 34 units at 102 bp; scored in
 /// count space such reads voted for 99 bp while partial tails, scored in bp, read 102.
 /// Mixed-unit branches are calibrated to their reads, and a long-unit reference branch is
@@ -120,7 +120,7 @@ pub(super) fn grid_count(f: &EnclosingFrag, obs_c: u32, branch: &ActiveBranch) -
     };
     let unit = i64::from(branch.unit_bp.max(1));
     let span = i64::try_from(f.repeat_seq.len()).unwrap_or(i64::MAX);
-    let shift = (span - i64::from(proj) + (unit >> 1)).div_euclid(unit);
+    let shift = nearest_units(span - i64::from(proj), unit);
     u32::try_from(i64::from(obs_c) + shift).unwrap_or(obs_c)
 }
 

@@ -19,6 +19,7 @@ use super::params::ShortModelParams;
 use super::types::LocusRefContext;
 use crate::automaton::{LN_DEL, LN_INS, qual_emission_ln};
 use crate::catalog::LocusSpec;
+use crate::num::nearest_units;
 
 /// Whether the flank realigner runs (`Shadow`: computed and logged, calls unchanged).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -291,7 +292,10 @@ pub(crate) fn shadow_profile(
         .left_end
         .unwrap_or_else(|| m - hit.right_start.unwrap_or(m));
     let rs = hit.left_end.and(hit.right_start);
-    let cur = rs.map(|rs| (2 * rs.saturating_sub(le) + u).div_euclid(2 * u));
+    let to_i = |x: usize| i64::try_from(x).ok();
+    let cur = rs
+        .and_then(|rs| Some(nearest_units(to_i(rs.saturating_sub(le))?, to_i(u)?)))
+        .and_then(|c| usize::try_from(c).ok());
     let (lo_n, hi_n) = cur.map_or((0, (m - le).div_ceil(u) + 1), |c| {
         (c.saturating_sub(band_units), c + band_units)
     });
@@ -559,3 +563,7 @@ pub(crate) fn shadow_read(
 #[cfg(test)]
 #[path = "flank_realign_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "half_unit_tie_tests.rs"]
+mod half_unit_tie_tests;
