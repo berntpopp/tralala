@@ -326,14 +326,17 @@ pub fn repeat_edits(seq: &[u8], motif: &[u8]) -> usize {
         // `cost[j]`: best edits so far with motif base `j` next.
         let (mut cost, mut next) = (vec![0_usize; n], vec![0_usize; n]);
         for &b in seq {
+            // `j - 1` and `j + 1` wrap around the motif; spelled out, no `%` in the hot loop.
             for (j, slot) in next.iter_mut().enumerate() {
-                let prev = (j + n - 1) % n;
+                let prev = if j == 0 { n - 1 } else { j - 1 };
                 let sub = usize::from(!b.eq_ignore_ascii_case(&m[prev]));
                 *slot = (cost[prev] + sub).min(cost[j] + 1);
             }
-            for k in 0..2 * n {
-                let (j, to) = (k % n, (k + 1) % n);
-                next[to] = next[to].min(next[j] + 1);
+            for _ in 0..2 {
+                for j in 0..n {
+                    let to = if j + 1 == n { 0 } else { j + 1 };
+                    next[to] = next[to].min(next[j] + 1);
+                }
             }
             std::mem::swap(&mut cost, &mut next);
         }
