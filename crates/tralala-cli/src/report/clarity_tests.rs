@@ -137,6 +137,7 @@ fn every_known_flag_has_a_sentence_and_a_follow_up() {
         "LongGqHomLean",
         "LongGqSomaticSe",
         "LongGqMixedMotif",
+        "PARTIAL_CLASS_PURE",
     ] {
         let (what, next) = findings::flag_text(f).unwrap_or_else(|| panic!("{f}"));
         assert!(what.ends_with('.') && !next.is_empty(), "{f}");
@@ -321,4 +322,27 @@ fn read_markers_reference_shared_shapes_and_collapsed_loci_thin_their_dots() {
             .count(),
         16
     );
+}
+
+/// The advisory `PARTIAL_CLASS_<CLASS>` names the class as the pack writes it (`zero_AGG`), the
+/// flag token itself staying upper case (ws-28).
+#[test]
+fn partial_class_flag_names_the_pack_class() {
+    let locus: model::Locus = serde_json::from_value(serde_json::json!({
+        "locus_id": "FXS_FMR1",
+        "str_zyg": "inconclusive",
+        "str_flags": ["PARTIAL_CLASS_ZERO_AGG"]
+    }))
+    .unwrap();
+    let pack = model::Pack {
+        classes: vec!["default".to_owned(), "zero_AGG".to_owned()],
+        ..model::Pack::default()
+    };
+    let named = findings::locus_flags(&locus, Some(&pack));
+    assert!(
+        named.contains("PARTIAL_CLASS_ZERO_AGG") && named.contains("suggest zero_AGG"),
+        "{named}"
+    );
+    let bare = findings::locus_flags(&locus, None);
+    assert!(bare.contains("suggest ZERO_AGG"), "{bare}");
 }

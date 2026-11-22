@@ -12,7 +12,8 @@
 
 use crate::catalog::LocusSpec;
 use crate::genotype::calibrate::SampleProfile;
-use crate::genotype::fragment::ClassifiedFragments;
+use crate::genotype::fragment::{ClassifiedFragments, FlankingPartialFrag};
+use crate::genotype::params::ShortModelParams;
 use crate::genotype::short::AllocatedIrrEvidence;
 use crate::genotype::short_grid::ActiveBranch;
 use crate::num::usize_to_f64;
@@ -28,6 +29,65 @@ pub(crate) fn drop_unshown(
     retain_shown(branches, ctx, (p.opt_in_class_min_reads, tol));
 }
 
+/// Scores partials against the classes they tell apart (ws-28), at a locus with an active
+/// opt-in class: a tail decoded on branch `X` by `partial_class_min_llr` over an active branch
+/// `b` fits `b` by its decode ratio (floored at `branch_mismatch_penalty`), as an enclosing read
+/// would, once `partial_class_min_reads` tails of `X` do. A long allele no read encloses (SCA1
+/// pure `(CTG)44` in 150 bp reads) then reads its class from tails past where the default is
+/// interrupted, and `CAT` tails no longer fit `pure`; a tail short of the interruption fits
+/// both and is not scored. The scores only label (advisory `PARTIAL_CLASS_<CLASS>`, ws-28 r4):
+/// the call is solved without them. Motif-gated loci are left to `class_motif`.
+pub(crate) fn mark_class_partials(
+    frags: &mut ClassifiedFragments,
+    branches: &[ActiveBranch],
+    locus: &LocusSpec,
+    p: &ShortModelParams,
+) {
+    let gated = (locus.clinical.as_ref()).is_some_and(crate::clinical::ClinicalSpec::motif_gated);
+    if gated || !branches.iter().any(|b| is_opt_in(b, locus)) {
+        return;
+    }
+    let fits = |f: &FlankingPartialFrag| {
+        let ln = |b: &ActiveBranch| b.branch_idx.and_then(|i| f.branch_lns.get(i).copied()?);
+        let own = branches.iter().find(|b| b.branch_id == f.branch_id);
+        let x = own.and_then(ln)?;
+        let mut fit = vec![1.0; locus.branches.len()];
+        for b in branches {
+            let d = ln(b).map_or(f64::NEG_INFINITY, |l| l - x);
+            if let Some(i) = b.branch_idx.filter(|_| d <= -p.partial_class_min_llr) {
+                fit[i] = d.exp().max(p.branch_mismatch_penalty);
+            }
+        }
+        fit.iter().any(|&x| x < 1.0).then_some(fit)
+    };
+    let all: Vec<Option<Vec<f64>>> = frags.flanking_partials.iter().map(fits).collect();
+    // Scored tails per active branch (a scored tail's own branch is always active).
+    let own = |f: &FlankingPartialFrag| branches.iter().position(|b| b.branch_id == f.branch_id);
+    let mut votes = vec![0_usize; branches.len()];
+    for (f, _) in frags
+        .flanking_partials
+        .iter()
+        .zip(&all)
+        .filter(|(_, v)| v.is_some())
+    {
+        if let Some(n) = own(f).and_then(|i| votes.get_mut(i)) {
+            *n += 1;
+        }
+    }
+    let keep: Vec<bool> = (frags.flanking_partials.iter())
+        .map(|f| own(f).is_some_and(|i| votes[i] >= p.partial_class_min_reads))
+        .collect();
+    for ((f, v), k) in frags.flanking_partials.iter_mut().zip(all).zip(keep) {
+        f.class_fit = v.filter(|_| k).unwrap_or_default();
+    }
+}
+
+fn is_opt_in(b: &ActiveBranch, locus: &LocusSpec) -> bool {
+    b.branch_idx
+        .and_then(|i| locus.branches.get(i))
+        .is_some_and(|c| c.opt_in)
+}
+
 fn retain_shown(
     branches: &mut Vec<ActiveBranch>,
     (locus, frags, alloc): (&LocusSpec, &ClassifiedFragments, &AllocatedIrrEvidence),
@@ -41,11 +101,7 @@ fn retain_shown(
     {
         return;
     }
-    let opt_in = |b: &ActiveBranch| {
-        b.branch_idx
-            .and_then(|i| locus.branches.get(i))
-            .is_some_and(|c| c.opt_in)
-    };
+    let opt_in = |b: &ActiveBranch| is_opt_in(b, locus);
     let regular: Vec<ActiveBranch> = branches.iter().filter(|b| !opt_in(b)).cloned().collect();
     branches.retain(|b| !opt_in(b) || shown_by(b, (&regular, tol), frags, alloc) >= min);
 }

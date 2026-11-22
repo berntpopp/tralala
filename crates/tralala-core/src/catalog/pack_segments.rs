@@ -584,7 +584,7 @@ pub(crate) fn compile_all_branches(ctx: &PackBuildCtx<'_>) -> Result<Vec<ClassBr
     let base_mask = compute_counted_mask(&ctx.pack.segments, explicit_counted);
     let base_segs = compile_segment_list(&ctx.pack.segments, &base_mask, ctx)?;
     branches.push(ClassBranch {
-        id: "default".to_owned(),
+        id: super::types::DEFAULT_BRANCH_ID.to_owned(),
         label: None,
         ln_prior: (raw_weights[0] / norm_sum).ln(),
         segments: base_segs,

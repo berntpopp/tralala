@@ -6,6 +6,7 @@ use std::fmt::Write as _;
 
 use super::html::{MUTED, esc, sizes};
 use super::model::{CallJson, Locus, Pack};
+use tralala_core::genotype::short::PARTIAL_CLASS_FLAG as PARTIAL_CLASS;
 
 /// Motifs longer than this (bp) make a locus a `VNTR` in labels.
 const VNTR_MOTIF_BP: usize = 12;
@@ -188,6 +189,16 @@ const FLAGS: [(&str, &str, &str); 17] = [
     ),
 ];
 
+/// `(meaning, follow-up)` of `PARTIAL_CLASS_<class>`, naming `class` as given.
+fn partial_class_text(class: &str) -> (String, &'static str) {
+    (
+        format!(
+            "Partial reads suggest {class}: flank-anchored reads that do not span the allele fit that class better; the call (size, CI, classification) does not use them."
+        ),
+        "Confirm the allele's interruption pattern by sequencing across the repeat (long reads).",
+    )
+}
+
 /// `(meaning, follow-up)` of a flag, `None` for an unknown one.
 pub(super) fn flag_text(flag: &str) -> Option<(String, &'static str)> {
     if let Some(n) = flag.strip_prefix("BOTH_GE≥") {
@@ -197,6 +208,9 @@ pub(super) fn flag_text(flag: &str) -> Option<(String, &'static str)> {
             ),
             "Size the alleles by long reads, RP-PCR or Southern blot.",
         ));
+    }
+    if let Some(class) = flag.strip_prefix(PARTIAL_CLASS) {
+        return Some(partial_class_text(class));
     }
     if let Some(band) = flag.strip_prefix("MOSAIC_") {
         let (_, what, next) = FLAGS[FLAGS.len() - 1];
@@ -229,7 +243,7 @@ fn explained_line(flag: &str, what: &str, next: &str) -> String {
 /// The flags to explain for a locus, `(flag, meaning, follow-up)`: a flag implied by a more
 /// specific one folds into it (`LowerBound` into `POOL_ONLY` / `CAPTURE_LB`, `BOTH_GE` into
 /// `BIALLELIC_RIDGE`).
-fn explained(l: &Locus) -> Vec<(String, String, &'static str)> {
+fn explained(l: &Locus, pack: Option<&Pack>) -> Vec<(String, String, &'static str)> {
     let flags = l.flags();
     let has = |name: &str| flags.iter().any(|f| f == name);
     let implied = |f: &str| {
@@ -238,7 +252,9 @@ fn explained(l: &Locus) -> Vec<(String, String, &'static str)> {
     };
     let mut out = Vec::new();
     for f in flags.iter().filter(|f| !implied(f)) {
-        let (mut what, next) = flag_text(f).unwrap_or_default();
+        let (mut what, next) = class_named(f, pack)
+            .or_else(|| flag_text(f))
+            .unwrap_or_default();
         if f == "BIALLELIC_RIDGE"
             && let Some(n) = l.both_alleles_ge
         {
@@ -257,9 +273,17 @@ fn flag_items<'a>(flags: impl IntoIterator<Item = &'a String>) -> String {
     })
 }
 
+/// [`partial_class_text`] with the class id as `pack` writes it (the flag token is upper case).
+fn class_named(flag: &str, pack: Option<&Pack>) -> Option<(String, &'static str)> {
+    let token = flag.strip_prefix(PARTIAL_CLASS)?;
+    let ids = pack.map(|p| p.classes.as_slice()).unwrap_or_default();
+    let id = ids.iter().find(|c| c.eq_ignore_ascii_case(token));
+    Some(partial_class_text(id.map_or(token, String::as_str)))
+}
+
 /// The flags of a locus with their meanings, or "No flags.".
-pub(super) fn locus_flags(l: &Locus) -> String {
-    let flags = explained(l);
+pub(super) fn locus_flags(l: &Locus, pack: Option<&Pack>) -> String {
+    let flags = explained(l, pack);
     if flags.is_empty() {
         return format!("<p style=\"margin:0;font-size:13px;color:{MUTED}\">No flags.</p>\n");
     }
@@ -272,7 +296,11 @@ pub(super) fn locus_flags(l: &Locus) -> String {
 
 /// The findings block, by severity: every assessed locus classified other than normal; then
 /// "Notes": short-read `VNTR`s that are not assessable and normal loci that only carry a flag.
-pub(super) fn findings(o: &mut String, assessed: &[&Locus], gene: &dyn Fn(&Locus) -> String) {
+pub(super) fn findings(
+    o: &mut String,
+    (assessed, packs): (&[&Locus], &BTreeMap<String, Pack>),
+    gene: &dyn Fn(&Locus) -> String,
+) {
     let mut ranked: Vec<(u8, &Locus)> = (assessed.iter())
         .filter(|l| !plainly_normal(l))
         .map(|l| (severity(l), *l))
@@ -291,7 +319,7 @@ pub(super) fn findings(o: &mut String, assessed: &[&Locus], gene: &dyn Fn(&Locus
         };
         let _ = writeln!(o, "<p style=\"margin:0\">{none}</p>");
     } else {
-        finding_list(o, &found, gene);
+        finding_list(o, (&found, packs), gene);
     }
     o.push_str("</section>\n");
     if !notes.is_empty() {
@@ -300,7 +328,7 @@ pub(super) fn findings(o: &mut String, assessed: &[&Locus], gene: &dyn Fn(&Locus
             "Notes",
             "border-top:1px solid #D9DCE1;padding-top:20px;",
         ));
-        finding_list(o, &notes, gene);
+        finding_list(o, (&notes, packs), gene);
         o.push_str("</section>\n");
     }
 }
@@ -313,13 +341,17 @@ fn heading(id: &str, title: &str, style: &str) -> String {
 }
 
 /// One line per locus: gene, sizes, classification and the reason.
-fn finding_list(o: &mut String, loci: &[(u8, &Locus)], gene: &dyn Fn(&Locus) -> String) {
+fn finding_list(
+    o: &mut String,
+    (loci, packs): (&[(u8, &Locus)], &BTreeMap<String, Pack>),
+    gene: &dyn Fn(&Locus) -> String,
+) {
     o.push_str(
         "<ul style=\"margin:0;padding-left:18px;display:flex;flex-direction:column;gap:6px\">\n",
     );
     for &(_, l) in loci {
         let (class, colour) = classification(l);
-        let reasons = explained(l);
+        let reasons = explained(l, packs.get(&l.locus_id));
         let reason = if l.not_assessable() {
             NOT_ASSESSABLE.to_owned()
         } else if reasons.is_empty() {

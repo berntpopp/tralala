@@ -41,6 +41,11 @@ pub(crate) struct FlankingPartialFrag {
     /// [`partial_crosses_literal`]: the tail closes a non-empty literal of its branch, which a
     /// sibling branch without it cannot explain.
     pub(crate) crosses_literal: bool,
+    /// Decode ln-likelihood of the tail on each locus branch (`None`: no fit).
+    pub(crate) branch_lns: Vec<Option<f64>>,
+    /// Rate factor of the tail on each locus branch where it shows a class difference
+    /// ([`crate::genotype::opt_in`]); empty or missing: 1.
+    pub(crate) class_fit: Vec<f64>,
     /// Motif index of each decoded unit of the tail in pack order (the decomposition's
     /// `unit_chain`): the per-motif makeup an expanded allele's `MC` is read from.
     pub(crate) units: Vec<u16>,
@@ -186,7 +191,8 @@ fn partial_from_tail(
     let tail_s = &hit.seq_plus[beg..end];
     let tail_q = hit.qual_plus.get(beg..end).unwrap_or(&[]);
     let qs_opt = (tail_q.len() == tail_s.len()).then_some(tail_q);
-    let dec = decompose_slice(locus, tail_s, qs_opt, true, scratch);
+    let (dec, fits) = decompose_slice_with_branches(locus, tail_s, qs_opt, true, scratch);
+    let branch_lns = fits.iter().map(|d| d.map(|x| x.1)).collect();
     if dec.repcn == 0 || dec.purity < p.partial_min_purity {
         return None;
     }
@@ -227,6 +233,8 @@ fn partial_from_tail(
         far_llrs: far,
         closes_count,
         crosses_literal,
+        branch_lns,
+        class_fit: Vec::new(),
         units,
         unique_anchor: env.unique.is_unique(tail_flank(hit, (beg, end), left)),
     })

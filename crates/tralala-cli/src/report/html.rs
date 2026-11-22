@@ -147,7 +147,7 @@ pub(crate) fn render(
         "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<title>{title}</title>\n<style>\n{STYLE}\n</style>\n</head>\n<body>\n<svg width=\"0\" height=\"0\" style=\"position:absolute\" aria-hidden=\"true\"><defs><pattern id=\"hatch\" width=\"6\" height=\"6\" patternUnits=\"userSpaceOnUse\" patternTransform=\"rotate(45)\"><line x1=\"0\" y1=\"0\" x2=\"0\" y2=\"6\" stroke=\"#7A3E9D\" stroke-width=\"2\"/></pattern>{MARKER_DEFS}</defs></svg>\n<div class=\"wrap\" style=\"max-width:1180px;margin:0 auto;box-sizing:border-box;padding:40px 24px 64px;font-family:'IBM Plex Sans',system-ui,sans-serif;font-size:14px;line-height:1.5;color:{INK};font-variant-numeric:tabular-nums;display:flex;flex-direction:column;gap:40px\">\n<header style=\"display:flex;flex-direction:column;gap:8px;border-bottom:1px solid #D9DCE1;padding-bottom:16px\">\n<h1 style=\"margin:0;font-size:24px;line-height:1.25;font-weight:600\">{title}</h1>\n{card}<p style=\"margin:0;color:{MUTED}\">Research use only.</p>\n</header>\n"
     );
     let gene_of = |l: &Locus| gene(l, packs.get(&l.locus_id)).to_owned();
-    findings::findings(&mut o, &assessed, &gene_of);
+    findings::findings(&mut o, (&assessed, packs), &gene_of);
     calls_table(&mut o, call, &assessed, packs);
     let (normal, found): (Vec<&Locus>, Vec<&Locus>) =
         assessed.iter().partition(|l| plainly_normal(l));
@@ -378,7 +378,7 @@ fn locus_section(o: &mut String, l: &Locus, pack: Option<&Pack>, max_reads: usiz
         svg::pop_line(l, pack)
     );
     read_plots(o, l, (max_reads, !collapsed), &g);
-    o.push_str(&findings::locus_flags(l));
+    o.push_str(&findings::locus_flags(l, pack));
     o.push_str(if collapsed {
         "</section>\n</details>\n"
     } else {
