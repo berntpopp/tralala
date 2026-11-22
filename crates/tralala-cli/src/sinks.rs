@@ -104,6 +104,58 @@ pub(crate) fn harvested_label(
     label
 }
 
+/// `p` with its top `tract_efficiency` knot set from the sample's `GC`-rich fragments near the
+/// sinks (`gc_dropout.sample_tract`, ws-36) and the `##tralala_tract_survival=` header value;
+/// unchanged (`None`) when off, the harvest fetched no sinks, the input has no region index, or
+/// the assay is set to capture/amplicon. The estimate applies at `WGS` loci only (user decision
+/// 2026-11-22); with too little evidence the constant stays, and the header says so.
+pub(crate) fn sample_tract_survival(
+    args: &crate::cli::CallArgs,
+    fasta: &tralala_io::fasta::IndexedFasta,
+    (sinks, used): (&[SinkTract], bool),
+    p: &ShortModelParams,
+) -> Result<(ShortModelParams, Option<String>), String> {
+    let st = &p.gc_dropout.sample_tract;
+    // An explicit capture/amplicon assay keeps the constant: no fetch.
+    let wgs_possible = matches!(args.assay, AssayMode::Auto | AssayMode::Wgs);
+    let Some(path) = args
+        .bam
+        .as_deref()
+        .filter(|_| st.enabled && p.gc_dropout.tract_efficiency_enabled && used && wgs_possible)
+    else {
+        return Ok((*p, None));
+    };
+    let reference = args.reference.as_path();
+    let cfg = (st, p.sink_fetch_window_bp, p.io_merge_gap_bytes);
+    let tally =
+        tralala_io::harvest::frag_gc::sample_fragment_gc((path, reference), fasta, sinks, cfg)
+            .map_err(|e| format!("GC-rich fragment fetch failed on '{}': {e}", path.display()))?;
+    let Some(t) = tally else {
+        return Ok((*p, None));
+    };
+    let prior = p.gc_dropout.tract_efficiency.last().map_or(1.0, |k| k[1]);
+    let est = t.survival(prior, st);
+    let mut out = *p;
+    out.gc_dropout.sample_survival = est;
+    // The top knot `WGS` loci use; capture/amplicon loci keep the constant.
+    let wgs = out.gc_dropout.for_assay(AssayMode::Wgs);
+    let top = wgs.tract_efficiency.last().map_or(1.0, |k| k[1]);
+    let source = if est.is_some() { "sample" } else { "default" };
+    let label = format!(
+        "<Top={top:.4},Source={source},Observed={},Expected={:.1},Information={:.1},Fragments={},Windows={}>",
+        t.observed(),
+        t.expected().max(0.0),
+        t.information().max(0.0),
+        t.fragments.len(),
+        t.windows
+    );
+    let _ = writeln!(
+        io::stderr().lock(),
+        "tralala: note: tract GC survival {label}"
+    );
+    Ok((out, Some(label)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::{

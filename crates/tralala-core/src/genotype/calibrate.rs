@@ -421,7 +421,10 @@ impl SampleProfile {
             tract_gc,
             gc_profile_irr: false,
             depth_tempered: None,
-            short_model: cfg.short_model.for_read_tech(tech.is_long_read()),
+            short_model: cfg
+                .short_model
+                .for_read_tech(tech.is_long_read())
+                .for_gc_assay(assay),
             pmf: ins.pmf,
             ln_pmf: ins.ln_pmf,
             cdf: ins.cdf,

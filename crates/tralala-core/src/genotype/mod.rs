@@ -51,6 +51,7 @@ mod short_rates;
 pub mod sink_gate;
 mod split;
 mod tail_anchor;
+pub mod tract_survival;
 pub mod types;
 mod uncounted_states;
 mod unique_anchor;
