@@ -327,6 +327,8 @@ mod tests {
             far_llrs: Vec::new(),
             closes_count: false,
             crosses_literal: false,
+            branch_lns: Vec::new(),
+            class_fit: Vec::new(),
             units: Vec::new(),
             unique_anchor: true,
         };

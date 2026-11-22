@@ -102,18 +102,9 @@ fn mixed_unit_partial_bound_is_in_bp() {
     };
     // Flat far-flank ratios would let every allele fit: the mixed-unit guard keeps the bp bound.
     let part = FlankingPartialFrag {
-        ev: None,
         min_units: 43,
-        overhang_bp: 139,
-        mapq: 60,
-        branch_id: "b".to_owned(),
         segments: Vec::new(),
-        far_llrs: vec![0.0; 40],
-        closes_count: false,
-        crosses_literal: false,
-        units: Vec::new(),
-        unique_anchor: true,
-        from_seg0: true,
+        ..partial_tail(139, vec![0.0; 40])
     };
     let rate = |c: u32| {
         super::flanking_partial_point_rate(
@@ -159,6 +150,8 @@ fn partial_through_a_literal_mismatches_another_branch() {
         far_llrs: Vec::new(),
         closes_count: false,
         crosses_literal,
+        branch_lns: Vec::new(),
+        class_fit: Vec::new(),
         units: Vec::new(),
         unique_anchor: true,
         from_seg0: false,
@@ -181,6 +174,23 @@ fn partial_through_a_literal_mismatches_another_branch() {
         let r = rate(&tail(segs, false));
         assert!((r - inside).abs() < 1e-12 * inside, "{r} vs {inside}");
     }
+    // A tail scored against another class (ws-28 `class_fit`) fits that branch by its factor;
+    // through a literal as well, the same evidence is penalised once, not twice.
+    let voted = |segs, lit| {
+        rate(&FlankingPartialFrag {
+            class_fit: vec![pen],
+            ..tail(segs, lit)
+        })
+    };
+    let (shown, once) = (voted(vec![0, 0, 20], false), voted(vec![12, 0, 27], true));
+    assert!(
+        (shown - pen * inside).abs() < 1e-12 * inside,
+        "{shown} vs {inside}"
+    );
+    assert!(
+        (once - through).abs() < 1e-12 * inside,
+        "{once} vs {through}"
+    );
 }
 
 fn cgg_branch() -> crate::genotype::short_grid::ActiveBranch {
@@ -304,18 +314,9 @@ fn a_far_flank_tail_at_the_map_keeps_it_else_the_median_applies() {
         allele_cis: vec![(24, 24), (43, 43)],
     };
     let tail = |overhang_bp: u32, far_llrs: Vec<f64>| FlankingPartialFrag {
-        ev: None,
         min_units: 43,
-        overhang_bp,
-        mapq: 60,
-        branch_id: "b".to_owned(),
         segments: Vec::new(),
-        far_llrs,
-        closes_count: false,
-        crosses_literal: false,
-        units: Vec::new(),
-        unique_anchor: true,
-        from_seg0: true,
+        ..partial_tail(overhang_bp, far_llrs)
     };
     let call = |parts: &[FlankingPartialFrag]| {
         reported_repcn(
@@ -622,6 +623,8 @@ fn spanning_one_segment_tail_is_weighed_on_a_two_segment_branch() {
         far_llrs: far.clone(),
         closes_count: false,
         crosses_literal: false,
+        branch_lns: Vec::new(),
+        class_fit: Vec::new(),
         units: Vec::new(),
         unique_anchor: true,
     };
@@ -651,6 +654,8 @@ fn partial_tail(overhang_bp: u32, far: Vec<f64>) -> crate::genotype::fragment::F
         far_llrs: far,
         closes_count: false,
         crosses_literal: false,
+        branch_lns: Vec::new(),
+        class_fit: Vec::new(),
         units: Vec::new(),
         unique_anchor: true,
     }

@@ -54,6 +54,8 @@ impl Default for ShortModelParams {
             triploid_top_k: 28,
             novel_branch_ln_prior: -6.0,
             opt_in_class_min_reads: 1,
+            partial_class_min_llr: 1.5,
+            partial_class_min_reads: 4,
             split_literal_bp: 20,
             purity_phase_window_bp: 150,
             partial_min_purity: 0.75,

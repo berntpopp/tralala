@@ -635,24 +635,16 @@ pub(crate) fn genotype_short_locus_windowed(
     let (cn_prof, cn_alloc) = scale_ultra_deep_cn_inputs(profile, alloc, thin_ratio);
     let mut branches = select_active_branches(job.locus, &frags, &profile.short_model);
     super::opt_in::drop_unshown(&mut branches, (locus, &frags, &cn_alloc), profile);
+    super::opt_in::mark_class_partials(&mut frags, &branches, locus, &profile.short_model);
     mark_kmer_branches(&mut frags, &branches, &profile.short_model);
     let (_, pirr_counts_all) = combine_paired_irrs(&cn_alloc);
     let total_pirr: u64 = pirr_counts_all.iter().sum();
-    let (fine_tbl, post, open_bp) = short_lower_bound::solve_short_posterior(
+    let (fine_tbl, post, open_bp, ridge, voted) = short_class_guard::solve_guarded(
         (job.ploidy, job.locus),
         (&branches, &frags),
         &cn_prof,
         (&cn_alloc, job.locus.ref_len_bp(), total_pirr),
     );
-    let unbridged = frags.enclosing.is_empty() && frags.spanning_pairs.is_empty();
-    let ridge = compute_ridge_and_cis(
-        job.ploidy,
-        &post,
-        &fine_tbl,
-        &branches,
-        (&cn_prof, unbridged),
-    );
-
     let tbls = (&post, &fine_tbl);
     let mut alleles = map_alleles(
         locus,
@@ -671,6 +663,9 @@ pub(crate) fn genotype_short_locus_windowed(
     let qual = (gq, ridge.is_ridge);
     let (alleles, qual) = no_reads::gate(&cn_prof, (&frags, total_pirr, job), (alleles, qual));
     let mut call = job.finish_call(alleles, qual, rmut, frags.to_evidence_counts(total_pirr));
+    let advisory =
+        short_class_guard::partial_class_flags(&call.alleles, voted.as_deref(), (&branches, locus));
+    call.str_flags.extend(advisory);
     short_mosaic::write_mosaic(&mut call, mosaic, (locus, &branches));
     call.sum_repcn_ci = ridge.sum_repcn_ci;
     call.both_alleles_ge = ridge.both_alleles_ge;
@@ -689,6 +684,10 @@ pub(crate) fn genotype_short_locus_windowed(
 #[path = "short_lower_bound.rs"]
 mod short_lower_bound;
 
+#[path = "short_class_guard.rs"]
+mod short_class_guard;
+pub use short_class_guard::PARTIAL_CLASS_FLAG;
+pub(crate) use short_class_guard::partial_class_meta;
 #[path = "short_two_stage.rs"]
 mod short_two_stage;
 use short_two_stage::solve_two_stage_posterior;

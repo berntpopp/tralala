@@ -27,6 +27,9 @@ pub(super) fn bare_partial(
         far_llrs: Vec::new(),
         closes_count: false,
         crosses_literal: false,
+        // Undecoded: no branch fits, so it never votes on a class (ws-28).
+        branch_lns: Vec::new(),
+        class_fit: Vec::new(),
         units: Vec::new(),
         unique_anchor: env.unique.is_unique(tail_flank(hit, kept, left)),
         ev: None,

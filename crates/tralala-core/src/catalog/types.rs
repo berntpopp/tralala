@@ -285,6 +285,9 @@ impl CompiledSegment {
     }
 }
 
+/// Id of a locus's first branch, the class a pack describes in its top-level segments.
+pub const DEFAULT_BRANCH_ID: &str = "default";
+
 /// Structural allele-class hypothesis branch on a locus.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ClassBranch {

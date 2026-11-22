@@ -116,6 +116,17 @@ pub struct ShortModelParams {
     pub triploid_top_k: usize,
     pub novel_branch_ln_prior: f64, // log prior of a dynamic motif-switch branch (`-6.0`)
     pub opt_in_class_min_reads: usize, // reads or IRRs showing a weight-0 class to try it (`1`)
+    /// Decode ln-likelihood by which a partial's own branch must beat another active branch,
+    /// at a locus with an active opt-in class, for the partial to be scored against it
+    /// (`1.5`, ws-28). Origin: the `SCA1_ATXN1` pack chain (`CTG` -> `ATG` 0.065 per unit)
+    /// costs a pure tail 0.067 per unit, so 1.5 is a `(CTG)22` tail, past the ~unit-15 `CAT`
+    /// of a normal allele; a tail short of the interruption fits both and is not scored.
+    pub partial_class_min_llr: f64,
+    /// Scored partials of one branch needed before any of them is scored (`4`, ws-28). Origin:
+    /// sim tralala-sca1pure (pack packs-main-940f761, baseline it4P57m), where the pure 44-50
+    /// alleles of the pe150/se150 arms show >= 5 such tails and se100 sweep-0004 only 3 of
+    /// 24-27 units; one noisy or artefact read never moves a class.
+    pub partial_class_min_reads: usize,
     /// Shortest interior literal that splits a locus into tracts (`20`: two 10 bp anchors).
     pub split_literal_bp: usize,
     /// Motif purity of sequences longer than twice this many bp is scored per chunk with its own

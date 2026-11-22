@@ -228,7 +228,7 @@ pub(crate) fn decompose_spans_for_branch(
 fn empty_decomposition(locus: &LocusSpec, slice_len: usize) -> DecompositionResult {
     DecompositionResult {
         branch_idx: 0,
-        branch_id: "default".to_owned(),
+        branch_id: crate::catalog::DEFAULT_BRANCH_ID.to_owned(),
         repcn: 0,
         allele_bp: u32::try_from(slice_len).unwrap_or(u32::MAX),
         segment_counts: Vec::new(),
