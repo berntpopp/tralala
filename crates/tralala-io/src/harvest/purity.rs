@@ -160,11 +160,8 @@ pub(crate) fn irr_read_purity<'a>(
         return None;
     }
     let min = motif_table.pure_irr.min_purity;
-    best_catalog_motif_purity(&rec.seq, motif_table).filter(|&(m, p)| {
-        let periodic =
-            || best_cyclic_purity(&rec.seq, motif_table).is_some_and(|(c, q)| c == m && q >= min);
-        p < min || !super::ref_placed::reference_placed(rec, m, motif_table, periodic)
-    })
+    best_catalog_motif_purity(&rec.seq, motif_table)
+        .filter(|&(m, p)| p < min || !super::ref_placed::reference_placed(rec, m, motif_table))
 }
 
 /// Byte class: `0..4` = exact `ACGT`, `4..8` = the other bytes [`base_to_2bit`] folds onto them.
