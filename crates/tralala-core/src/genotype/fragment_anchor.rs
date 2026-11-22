@@ -14,7 +14,8 @@ pub(crate) use crate::genotype::unit_kmers::{
 use crate::seq::{PackedRead256, normalize_base, revcomp_bytes};
 use crate::simd::{FlankAnchors, MyersHit, locate_flank_anchors};
 use overflow::{RefEdgeShifts, rescue_overflow_flank};
-use refine::refine_junctions;
+use refine::anchor_hit_from_state;
+pub(crate) use refine::{far_llrs_outside_tract, mates_overlap_as_aligned, refine_junctions};
 
 pub(crate) const FLANK_PROBE_BP: usize = 64;
 const BOUNDARY_PROBE_BP: usize = 20;
@@ -87,6 +88,8 @@ pub(crate) struct ReadAnchorHit {
     pub(crate) left_anchor_bp: usize,
     pub(crate) right_anchor_bp: usize,
     pub(crate) reverse: bool,
+    /// An anchor was dropped as ambiguous (`refine::ref_check`): no partial sizes from it.
+    pub(crate) ambiguous_end: bool,
 }
 
 fn is_non_periodic_flank(slice: &[u8]) -> bool {
@@ -611,7 +614,7 @@ fn anchor_single_orientation(
             state.3 = r_len;
         }
         state = rescue_short_opposite_flank(seq, state, (left_flank, right_flank), ctx);
-        state = refine_junctions(seq, state, (left_flank, right_flank), ctx);
+        state = refine_junctions((seq, read), state, ref_ctx, ctx);
         if let (Some(le), Some(rs)) = (state.0, state.1)
             && le > rs
         {
@@ -625,20 +628,7 @@ fn anchor_single_orientation(
     state
 }
 
-fn anchor_hit_from_state(seq_plus: Vec<u8>, qual_plus: Vec<u8>, s: AnchorState) -> ReadAnchorHit {
-    ReadAnchorHit {
-        seq_plus,
-        qual_plus,
-        left_end: s.0,
-        right_start: s.1,
-        left_anchor_bp: s.2,
-        right_anchor_bp: s.3,
-        reverse: false,
-    }
-}
-
-/// Re-anchors `read` against `[locus.start0, locus.end)` flanks (`10..64 bp` short-read boundary safe,
-/// `±1500 bp` long-read projected window).
+/// Re-anchors `read` against `[locus.start0, locus.end)` flanks (`10..64 bp` boundary safe).
 #[cfg(test)]
 pub(crate) fn locate_read_anchors(
     read: &RawReadRecord,

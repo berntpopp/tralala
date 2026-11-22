@@ -217,6 +217,7 @@ mod tests {
             left_anchor_bp: 0,
             right_anchor_bp: 0,
             reverse: false,
+            ambiguous_end: false,
         };
         assert!(u.is_unique(&read.seq));
         assert!(u.tested_repeat_like(super::flank_piece(&read, &hit(&read), true)));

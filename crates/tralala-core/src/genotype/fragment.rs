@@ -10,6 +10,7 @@ use crate::genotype::calibrate::SampleProfile;
 use crate::genotype::edge_chance::EdgeChance;
 use crate::genotype::fragment_anchor::{
     FlankRepeatMemo, ReadAnchorHit, best_irr_motif_purity_with_kmers, locate_read_anchors_memo,
+    mates_overlap_as_aligned,
 };
 use crate::genotype::fragment_span::{outer_pair_ref_span, spanning_repeat_bound};
 use crate::genotype::mate_merge::{merge_overlapping_mates, template_mate_order};
@@ -265,7 +266,9 @@ impl<'a> ClassifyEnv<'a> {
         profile: &SampleProfile,
         contig: Option<i32>,
     ) -> Self {
-        let p = profile.short_model;
+        let mut p = profile.short_model;
+        // Amplicon reads share their starts: one ambiguous junction drops every copy of an allele.
+        p.junction_ref_check &= profile.assay != crate::genotype::types::AssayMode::Amplicon;
         let max_ins = (profile.max_insert as u64).max(p.default_max_insert_bp as u64);
         Self {
             locus,
@@ -328,8 +331,7 @@ fn classify_single_record(
         return;
     }
     if !read.is_paired()
-        && hit.left_end.is_none()
-        && hit.right_start.is_none()
+        && hit.is_bare()
         && let Some((cm, pur)) = env.irr_purity(&read.seq)
         && pur >= env.p.single_irr_min_purity
     {
@@ -352,6 +354,9 @@ fn try_merged_pair(
         return false;
     };
     let (ov_beg, ov_end) = merged.overlap_bounds;
+    if !mates_overlap_as_aligned((r1, r2), ov_end - ov_beg, (env.ref_ctx, &env.p, env.contig)) {
+        return false;
+    }
     let syn_len = merged.seq.len();
     let syn = RawReadRecord {
         qname: r1.qname.clone(),
@@ -406,7 +411,8 @@ fn try_anchored_irr_direction(
 ) -> Option<AnchoredIrrFrag> {
     let (anc_r, anc_h) = anc;
     let (irr_r, irr_h) = irr;
-    if irr_h.left_end.is_some() || irr_h.right_start.is_some() {
+    // A read whose anchors were dropped as ambiguous (a tandem copy's) is no evidence at all.
+    if !irr_h.is_bare() || anc_h.ambiguous_end {
         return None;
     }
     if anc_r.mapq < env.p.min_irr_anchor_mapq && !anc_r.is_unmapped() {
