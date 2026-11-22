@@ -1706,3 +1706,18 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
 - Sim ACCEPT it4P88 (r3 8a6559f) and it4P99 (r5 69f6f4f vs it4P95): catdense v1/v5/v6 wrong PASS 64/70/33 -> 8/12/5, stray IRR 0 (r4's 24 fixed in r5), 0 status flips, passwrong 10 -> 9, closer/farther balanced, ghostaff 0. r6 7d170f2 (review fixes: capture evidence via is_bare, guard tests) has HG002/CHM calls byte-identical to r5.
 - rwspeed vs ea27384: HG002 169 changed rows, wrong PASS 141 -> 141, false het 93 -> 93; CHM 183 changed rows, false het 40 -> 38, wrong PASS 115 -> 116. The one extra CHM wrong PASS is chr9_33981103 (truth 26,28, called 4,24 on main too; GQ 7 -> 15 crosses PASS), accepted as marginal by the referee in r4 and by the coordinator.
 - Independent ponytail review of r5: capture-report leak and guard-test gaps, both fixed in r6; anchor-side guard (anc_h.ambiguous_end) still has no dedicated test. check.sh full green. Squashed from 6 commits.
+
+## R153 (2026-11-22): ws-36b per-sample GC tract survival (WGS, no shrinkage), merged to main
+
+- The top `tract_efficiency` knot (0.70) is estimated per sample from fragments near GC-rich reference sinks and applied at WGS loci only; capture/amplicon/Cas9, long reads, unindexed input and samples below `min_information` keep 0.70 (user decision 2026-11-22, memory gc-tract-efficiency-per-sample). Real 30x: HG002 Top 0.86 (I 400), CHM 0.81 (I 565).
+- Sim ACCEPT it4P100 (e930168 = ws-36b alone vs it4P95): gcreal219 gcreal C9/FRA2A/FMR1 +23.5/+49/+44.5 -> +6.5/+13.5/+9.5, gcnone +39/+62.5/+56.5 -> +16/+18.5/+11 (residual over the limit, CIs include it), gcrealx report-only overcorrects (C9 -17.5, FMR1 -25.5); LB coverage 0.91 -> 0.96; capedge20 PASS (C9 N=180 +64 -> +17.5); battery/FAME 0 flips, passwrong 10/1202, no normal-GC long rows changed; c9wide219 = BASE. Low depth: the first lowdepth10/15 cells had too few sink windows (I 9-20) and no GC curve; lowdepthg10/15 with realistic background are being scored.
+- rwspeed: HG002/CHM 0 changed rows (e930168 vs ea27384, daad862 vs 1110421). Cost: CHM user time +4.6 %, peak RSS 2.5 -> 3.1 GB.
+- Independent review: 1-named contigs fell back silently, NaN at min_information 0, fetch with efficiency off, untested fit edges; all fixed in daad862. check.sh full green. Squashed from 3 commits.
+
+## N154 (2026-11-22): ws-29 pad r3 parked
+
+- Pad r3 (0c00880) plus ws-36b (it4P98) met gcreal219 but failed the battery closer >= farther gate (v5.3 95/163, fame3x 150/169): the pad pulls every long allele > 150u down by a median 5-7u, deepening existing undercalls (worst GLS/FGF14/NOP56/C9/FMR1, FAME RAI1/SAMD12/MARCHF6). ws-36b alone keeps most of the gain; the pad's extra 4-7u is not significant at n20. Follow-up ws-29c: a GC-conditioned pad applied only where pure-pair yield is GC-thinned (gate: gcnone C9/FRA2A within max(2u, 5 %), farband > 150u closer >= farther, LB not worse).
+
+## N155 (2026-11-22): ws-43 r3 superlinear pool evidence cap parked
+
+- 2d99186 (cap = min(1, 1.5 a/sat)^2 x longest allele's pairs) was byte-identical to its base on capedge20/tctpool and on the purpose-built straypool (FXN 20/20 beside FGF14 700: 0/400 wrong long calls already on BASE; 5/10 % mosaic arms identical) and lowdepth10/15 cells. No harm, no measured gain. The CHM chr13 ATCC knife-edge that motivated it stays open.
