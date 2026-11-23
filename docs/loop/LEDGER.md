@@ -1847,3 +1847,19 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
   - a standing C9 10x long-cap undercall (caps 140-180, -11 to -31), which predates this change;
   - the d700 mosaic flags gained with the ungated pad (r5) are back to BASE under the pad gate;
   - the sim's flat-0.82 cells (gcreal219, lowdepthg) are report-only.
+
+## N168 (2026-11-24): C9 10x long-cap undercall is the top-slope trade-off, not a bug
+
+- c9pow: C9 10x cap140/160/180, 60 paired sweeps per arm, main 1573e35 at the default ratio 1.0. Median error:
+
+| arm | median [95 % CI] |
+|---|---|
+| gcnone | -5.5 [-9, +0.5] |
+| gcchm2 (flat top) | -5 [-16, +4.5] |
+| gchg2 (sloped top, HG002 point estimate 0.865) | -16.5 [-24.5, -9.5] |
+
+  - The gchg2 - gcnone paired difference is -7.5 [-11, -3].
+  - At ratio 0.875, gchg2 goes to -4.5 while gcnone and gcchm2 go to +8 / +8.5. No constant ratio fits all three; this is the R167 decision.
+- Ruled out: depth tempering, the LB path, the length prior, ws-43 (never merged) and anchored-GC Jensen bias.
+- Leftover independent of GC: in-repeat fragments expected about 7 % high and about 4 % missed, about -5u total, inside the limit.
+- Referee asked to gate the low-depth and C9 long rows on the flat-top and no-GC arms, and report the sloped-top arms with their expected bias.
