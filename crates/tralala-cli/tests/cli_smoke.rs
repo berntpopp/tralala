@@ -8,7 +8,10 @@ fn tralala_binary_version_and_error_exit_codes() {
 
     let ok_out = Command::new(bin).arg("version").output().unwrap();
     assert!(ok_out.status.success());
-    assert_eq!(ok_out.stdout, b"tralala 0.3.0\n");
+    assert_eq!(
+        ok_out.stdout,
+        concat!("tralala ", env!("CARGO_PKG_VERSION"), "\n").as_bytes()
+    );
 
     let err_out = Command::new(bin).arg("bad-cmd").output().unwrap();
     assert!(!err_out.status.success());

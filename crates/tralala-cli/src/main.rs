@@ -51,11 +51,17 @@ mod tests {
     fn cli_version_subcommand_and_flag_emit_exact_version() {
         let mut buf = Vec::new();
         run_args([OsString::from("version")], &mut buf).unwrap();
-        assert_eq!(String::from_utf8(buf).unwrap(), "tralala 0.3.0\n");
+        assert_eq!(
+            String::from_utf8(buf).unwrap(),
+            concat!("tralala ", env!("CARGO_PKG_VERSION"), "\n")
+        );
 
         let mut buf_flag = Vec::new();
         run_args([OsString::from("--version")], &mut buf_flag).unwrap();
-        assert_eq!(String::from_utf8(buf_flag).unwrap(), "tralala 0.3.0\n");
+        assert_eq!(
+            String::from_utf8(buf_flag).unwrap(),
+            concat!("tralala ", env!("CARGO_PKG_VERSION"), "\n")
+        );
     }
 
     #[test]
