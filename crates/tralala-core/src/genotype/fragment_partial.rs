@@ -353,6 +353,7 @@ pub(super) fn build_enclosing_frag(
         fit_norm_ln: feasible_fit_norm(env.locus, &best_decomp, &branch_decomps),
         best_decomp,
         branch_decomps,
+        run_alt: crate::genotype::run_soft::run_alt(hit, bounds, env),
     }
 }
 

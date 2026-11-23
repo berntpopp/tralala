@@ -69,6 +69,10 @@ pub struct FlankRealignParams {
     pub edge_flank_rate: f64,
     /// Tract-end check: mismatches always allowed there (`1`, a sequencing error or SNP).
     pub edge_flank_slack: usize,
+    /// ws-46c: an enclosing read ending inside a periodic flank run beside the tract, where one
+    /// more or one fewer unit fits as well with the shared flank variant, weighs both counts
+    /// equally when an unambiguous read counts the other one (`true`; `genotype::run_soft`).
+    pub soft_run_count: bool,
 }
 
 impl Default for FlankRealignParams {
@@ -84,6 +88,7 @@ impl Default for FlankRealignParams {
             mismatch_floor_ln: -4.6,
             edge_flank_rate: 0.25,
             edge_flank_slack: 1,
+            soft_run_count: true,
         }
     }
 }

@@ -85,7 +85,12 @@ pub(super) fn enclosing_point_rate(
     };
 
     let obs_c = grid_count(f, obs_c, branch);
-    let stutter = stutter_weight(obs_c, repcn, branch.min_counted_units, profile.pcr, p);
+    let stutter_at = |o: u32| stutter_weight(o, repcn, branch.min_counted_units, profile.pcr, p);
+    // A soft read (`run_soft`) is equally likely at both counts: the mean of their stutter weights.
+    let stutter = (f.run_alt.and_then(|d| obs_c.checked_add_signed(d))).map_or_else(
+        || stutter_at(obs_c),
+        |alt| f64::midpoint(stutter_at(obs_c), stutter_at(alt)),
+    );
 
     let cand_bp = branch.len_bp(obs_c).unwrap_or(obs_c * branch.unit_bp);
     let max_encl_bp = f
