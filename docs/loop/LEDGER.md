@@ -1822,3 +1822,28 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
   - HG002 raw 1650 / 90 / 141 -> 1651 / 89 / 141; HiFi v2 1606 / 43 / 69 -> 1607 / 42 / 69.
   - CHM wrong PASS 112 -> 110; two GT moves to LowGQ.
   - Speed unchanged. check.sh full green (931).
+
+## R167 (2026-11-24): ws-36c per-sample GC survival curve + pure-pair pad + ws-49 anchored GC, merged to main
+
+- User decision 2026-11-24: merge with the default `sample_tract.top_slope_ratio` = 1.0 (flat above `top_slope_gc` 0.875). 0.875 is documented as the HG002 PCR-free point fit.
+  - Whole-genome capped ratio of survival at 0.90-0.95 over 0.85-0.90: HG002 0.810 [0.642, 1.105], CHM 1.016 [0.763, 1.368]. Both CIs contain 1.0.
+  - The ratio isn't identifiable per sample from the sinks (HG002 has 31 fragments at >= 0.9).
+- Estimator (tract_survival.rs):
+  - knee + ramp + free-top fit (knee grid 0.40-0.85, Newton), with span-edge fragments dropped;
+  - tract-overlapping fragments now counted. Skipping them was the 362 vs 1117 n gap and read survival high: HG002 0.85-0.9 0.943 -> 0.825.
+  - Top applied relative to the flank's own GC on the fitted curve.
+  - Parallel tally (per-window Rayon, ordered join).
+- Pad: the pure-pair expectation uses the pool's own admission reach per side. That reach is the purity budget at the tract-end phase, capped by the reference tract: C9 [41,30], FMR1 [32,43], FRA2A [49,43], FXN [43,35], FGF14 [9,9]. It applies only at WGS loci that use the sample curve (`sink_gate.pure_irr.flank_pad_needs_sample_curve`); fallback-knot loci keep the 9 bp band. This removes the c5d1fed tune-cell cost.
+- ws-49: anchored in-repeat reads get the sample curve's survival at their own fragment GC (`gc_dropout.anchored_tract_efficiency`). This fixes the FMR1 low-depth undercall; fmr1pow, 120 sweeps per arm, shows FMR1 15x unbiased.
+- Sim ACCEPT it4P117 (0352c15 vs it4P114) at the default ratio:
+  - battery and tune cells (v5.3/v5.4/fame3x) have 0 changed rows;
+  - gaarep FXN, all 6 configs move down by about 18u, mean +13.6 -> -3.4. g150/g250 +13.5/+27.5 -> +6.5/+9; g500 -7.5 -> -27.5 is not significant;
+  - gcfam 1/6 OVER, against 2/6 at BASE (FMR1 gcchm -18 -> -6);
+  - capstep: all PASS (C9 h10/h15 FAIL -> PASS);
+  - gcchm2, the flat-top CHM cell: 1.0 is near-balanced, while 0.875 over-corrects (16/17 configs positive);
+  - Charité c9wide219 identical to BASE, LB 13/14.
+- rwspeedws36cf: HG002 11 / CHM 13 changed rows, all GQ/CI with no GT or FILTER change; hg002strat2 and chmstrat identical; wall +2-4 %. check.sh full green (939).
+- Open:
+  - a standing C9 10x long-cap undercall (caps 140-180, -11 to -31), which predates this change;
+  - the d700 mosaic flags gained with the ungated pad (r5) are back to BASE under the pad gate;
+  - the sim's flat-0.82 cells (gcreal219, lowdepthg) are report-only.
