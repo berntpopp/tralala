@@ -319,3 +319,37 @@ fn survival_edges_are_bounded() {
     };
     assert!((all_high.fit(&p).top - p.max_survival).abs() < 1e-4);
 }
+
+/// ws-36c r5: past `top_slope_gc` a `WGS` locus's efficiency falls linearly from the top to
+/// `top_slope_ratio` of it at `GC` 1.0; the default ratio 1 leaves the knots exactly, and
+/// capture loci never slope.
+#[test]
+fn top_slope_tilts_the_efficiency_past_its_gc() {
+    use crate::genotype::types::AssayMode;
+    let base = GcDropoutParams {
+        sample_survival: Some(0.7),
+        ..GcDropoutParams::default()
+    };
+    let flat = base.for_assay(AssayMode::Wgs);
+    let at = |q: &GcDropoutParams, gc: f64| q.tract_efficiency_at(gc);
+    assert_eq!(
+        at(&flat, 1.0).to_bits(),
+        0.7_f64.to_bits(),
+        "ratio 1: unchanged"
+    );
+    let mut tilted = base;
+    tilted.sample_tract.top_slope_ratio = 0.8;
+    let wgs = tilted.for_assay(AssayMode::Wgs);
+    assert!((at(&wgs, 1.0) - 0.56).abs() < 1e-12, "{}", at(&wgs, 1.0));
+    let mid = at(&flat, 0.9375) * 0.9;
+    assert!((at(&wgs, 0.9375) - mid).abs() < 1e-12);
+    assert!(
+        (at(&wgs, 0.85) - at(&flat, 0.85)).abs() < 1e-12,
+        "below the slope's GC"
+    );
+    let capture = tilted.for_assay(AssayMode::Capture);
+    assert!(
+        (at(&capture, 1.0) - 0.70).abs() < 1e-12,
+        "capture keeps the constant"
+    );
+}

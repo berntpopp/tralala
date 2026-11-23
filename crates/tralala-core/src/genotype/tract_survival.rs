@@ -78,6 +78,14 @@ pub struct SampleTractParams {
     /// HG002 survival at `GC` 0.85-0.9 read 0.94 (n 362) with them left out, 0.83 (n 887)
     /// with them; CHM 0.63 / 0.60; gcreal219 gcnone stays 0.99. `true` is the former tally.
     pub skip_tract_fragments: bool,
+    /// Sample survival at tract `GC` 1.0 relative to the fitted top (`1.0`, ws-36c r5: flat, as
+    /// 7498e80; the sink windows hold too few fragments past `GC` ~0.9 to fit it). Past
+    /// `top_slope_gc` a `WGS` locus's efficiency falls linearly to this share of the top. sim
+    /// gcfam keeps 0.70 / 0.809 (gchg2) and 0.53 / 0.598 (gcchm); gcreal219 / lowdepthg 1.
+    pub top_slope_ratio: f64,
+    /// `GC` the top is fitted at, where the slope starts (`0.875`: the centre of the 0.85-0.9
+    /// bin that holds nearly all high-`GC` sink fragments).
+    pub top_slope_gc: f64,
     /// Leave out the fragments that define a window's covered span, and its first and last
     /// base (`true`). They lie at the span's ends by construction, not by chance: the sim's
     /// background pieces pile fragments at their ends (start 0 / end = piece length 7.6x the
@@ -115,6 +123,8 @@ impl Default for SampleTractParams {
             fit_tolerance: 1e-5,
             drop_span_edges: true,
             skip_tract_fragments: false,
+            top_slope_ratio: 1.0,
+            top_slope_gc: 0.875,
             prior_fragments: 0.0,
             min_information: 20.0,
             max_survival: 4.0,
@@ -124,7 +134,7 @@ impl Default for SampleTractParams {
 
 impl SampleTractParams {
     /// Validation rules (`GcDropoutParams::rules`).
-    pub(super) fn rules(&self) -> [(&'static str, bool); 4] {
+    pub(super) fn rules(&self) -> [(&'static str, bool); 5] {
         [
             (
                 "gc_dropout.sample_tract: knee_min_gc in [0, high_gc], knee_step_gc > 0, scan_points >= 2, fit_tolerance > 0",
@@ -136,6 +146,10 @@ impl SampleTractParams {
             (
                 "gc_dropout.sample_tract: min_tract_gc and high_gc in [0, 1]",
                 (0.0..=1.0).contains(&self.min_tract_gc) && (0.0..=1.0).contains(&self.high_gc),
+            ),
+            (
+                "gc_dropout.sample_tract: top_slope_ratio > 0, top_slope_gc in [0, 1]",
+                self.top_slope_ratio > 0.0 && (0.0..=1.0).contains(&self.top_slope_gc),
             ),
             (
                 "gc_dropout.sample_tract: max_fragment_bp >= 1 and max_survival > 0",
@@ -501,44 +515,53 @@ fn window_frags(w: &FragWindow, pre: &(Vec<u32>, Vec<u32>)) -> Vec<(usize, (u32,
 /// part of its window the counted fragments cover: reads near the tract alone (a simulated
 /// `background` +-300 bp, a capture bait) are not compared with the uncovered rest, and a
 /// window too short for most fragment lengths is not compared with lengths it cannot hold.
+/// Windows tallied in parallel (Rayon, one task per window) and joined in window order, so
+/// the tally is identical at any thread count.
 #[must_use]
 pub fn tally(windows: &[FragWindow], p: &SampleTractParams) -> FragGcTally {
+    use rayon::prelude::*;
     let knees = p.knees();
-    let mut t = FragGcTally {
-        knees: knees.clone(),
-        ..FragGcTally::default()
-    };
-    for w in windows {
-        let pre = prefixes(w, p.skip_tract_fragments);
-        let obs = window_frags(w, &pre);
-        let edge = usize::from(p.drop_span_edges);
-        let lo = obs.iter().map(|o| o.0).min().unwrap_or(0) + edge;
-        let hi = obs
-            .iter()
-            .map(|o| o.0 + o.1.1 as usize)
-            .max()
-            .unwrap_or(0)
-            .saturating_sub(edge);
-        let mut share = std::collections::BTreeMap::new();
-        let before = t.fragments.len();
-        for &(_, gc_len) in obs
-            .iter()
-            .filter(|o| o.0 >= lo && o.0 + o.1.1 as usize <= hi)
-        {
-            let at = share
-                .entry(gc_len.1)
-                .or_insert_with(|| placement_shares(&pre, gc_len.1, (lo, hi), (&knees, p)));
-            if let Some((high, at)) = at {
-                t.fragments.push(GcFragment {
-                    gc_len,
-                    high: *high,
-                    at: at.clone(),
-                });
-            }
-        }
-        t.windows += usize::from(t.fragments.len() > before);
+    let per_window: Vec<Vec<GcFragment>> = windows
+        .par_iter()
+        .map(|w| window_fragments(w, p, &knees))
+        .collect();
+    FragGcTally {
+        windows: per_window.iter().filter(|f| !f.is_empty()).count(),
+        fragments: per_window.into_iter().flatten().collect(),
+        knees,
     }
-    t
+}
+
+/// The counted fragments of one window (see [`tally`]).
+fn window_fragments(w: &FragWindow, p: &SampleTractParams, knees: &[f64]) -> Vec<GcFragment> {
+    let pre = prefixes(w, p.skip_tract_fragments);
+    let obs = window_frags(w, &pre);
+    let edge = usize::from(p.drop_span_edges);
+    let lo = obs.iter().map(|o| o.0).min().unwrap_or(0) + edge;
+    let hi = obs
+        .iter()
+        .map(|o| o.0 + o.1.1 as usize)
+        .max()
+        .unwrap_or(0)
+        .saturating_sub(edge);
+    let mut share = std::collections::BTreeMap::new();
+    let mut out = Vec::new();
+    for &(_, gc_len) in obs
+        .iter()
+        .filter(|o| o.0 >= lo && o.0 + o.1.1 as usize <= hi)
+    {
+        let at = share
+            .entry(gc_len.1)
+            .or_insert_with(|| placement_shares(&pre, gc_len.1, (lo, hi), (knees, p)));
+        if let Some((high, at)) = at {
+            out.push(GcFragment {
+                gc_len,
+                high: *high,
+                at: at.clone(),
+            });
+        }
+    }
+    out
 }
 
 impl GcDropoutParams {
@@ -570,7 +593,13 @@ impl GcDropoutParams {
     #[must_use]
     pub fn for_assay(&self, assay: crate::genotype::types::AssayMode) -> Self {
         match self.sample_survival {
-            Some(s) if assay == crate::genotype::types::AssayMode::Wgs => self.with_top_survival(s),
+            Some(s) if assay == crate::genotype::types::AssayMode::Wgs => Self {
+                top_slope: Some((
+                    self.sample_tract.top_slope_gc,
+                    self.sample_tract.top_slope_ratio,
+                )),
+                ..self.with_top_survival(s)
+            },
             _ => *self,
         }
     }
