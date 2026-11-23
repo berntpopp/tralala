@@ -5,7 +5,7 @@
 //! repeat units as flank with mismatches, which drops units from the count. A rescued mate off
 //! target has no coordinates to stop it.
 
-use super::{AnchorCtx, AnchorState, ReadAnchorHit, hamming_mismatches};
+use super::{AnchorCtx, AnchorState, FLANK_PROBE_BP, ReadAnchorHit, hamming_mismatches};
 use crate::catalog::LocusSpec;
 use crate::genotype::background::alignment_explains;
 use crate::genotype::flank_realign::FlankRealignMode;
@@ -25,6 +25,9 @@ const WINDOW_BP: usize = 20;
 /// off either way (review probe: `(GAA)20` called 21-22).
 /// Unchanged when `le`'s flank piece matches; never below `min_k` flank bases. Only near-exact
 /// fits move it: junk read ends by a degenerate `GCN` unit fit loosely (WS-2K HPE5 15/15).
+/// The move must also lower the errors over the read's flank bases up to a probe's length: a
+/// sample SNV that continues the unit beside a periodic flank (tgedge2 `(TG)14|(AG)13`, read
+/// `(TG)15(AG)12`) fits the window a unit late but not the flank past its run (counted 15).
 pub(super) fn refine_left_junction(
     seq: &[u8],
     le: usize,
@@ -33,6 +36,9 @@ pub(super) fn refine_left_junction(
 ) -> usize {
     if unit == 0 || le + unit > seq.len() {
         return le;
+    }
+    if let Some(j) = shrink_left_junction(seq, le, flank, (unit, max_units)) {
+        return j;
     }
     let flank_mism = |j: usize| {
         let m = j.min(WINDOW_BP).min(flank.len());
@@ -48,11 +54,18 @@ pub(super) fn refine_left_junction(
             .count()
     };
     let lo = le.saturating_sub(max_units * unit).max(min_k);
+    let probe_fit = |j: usize, rep: usize| {
+        let s = j - j
+            .min(FLANK_PROBE_BP)
+            .min(flank.len().saturating_sub(le - j));
+        let tail = |e: usize| &flank[flank.len() - (e - s)..];
+        rep + hamming_mismatches(&seq[s..j], tail(j)) < hamming_mismatches(&seq[s..le], tail(le))
+    };
     let fit = |j: usize| {
         let moved_flank =
             hamming_mismatches(&seq[j..le], &flank[flank.len().saturating_sub(le - j)..]);
         let (rep, fl) = (rep_mism(j), flank_mism(j));
-        (fl <= 1 && rep <= 1 && rep < moved_flank).then_some(fl + rep)
+        (fl <= 1 && rep <= 1 && rep < moved_flank && probe_fit(j, rep)).then_some(fl + rep)
     };
     (lo..le)
         .rev()
@@ -63,6 +76,42 @@ pub(super) fn refine_left_junction(
         .1
 }
 
+/// `le` moved forward by up to `max_units` whole units when its `WINDOW_BP` flank piece matches
+/// but its flank bases up to a probe's length do not, and the read's bases before the moved
+/// junction fit the flank within one error and no worse than `le`'s plus the moved bases against
+/// the read's unit after them (fewest errors, ties: the nearest). A 20 bp boundary probe inside a
+/// periodic flank run (tgedge2 `(TG)14|(AG)13`, read `(TG)15(AG)12` after a flank SNV) fits a
+/// unit early exactly; the flank past the run does not (counted 15). A read ending inside the
+/// run cannot tell the two apart and keeps its junction.
+fn shrink_left_junction(
+    seq: &[u8],
+    le: usize,
+    flank: &[u8],
+    (unit, max_units): (usize, usize),
+) -> Option<usize> {
+    let s = le.saturating_sub(FLANK_PROBE_BP);
+    let fl = |j: usize| {
+        (j - s <= flank.len())
+            .then(|| hamming_mismatches(&seq[s..j], &flank[flank.len() - (j - s)..]))
+    };
+    let m = le.min(WINDOW_BP).min(flank.len());
+    let exact = hamming_mismatches(&seq[le - m..le], &flank[flank.len() - m..]) == 0;
+    let at_le = fl(le).filter(|&e| exact && e > 0)?;
+    (1..=max_units)
+        .map(|k| le + k * unit)
+        .take_while(|&j| j + unit <= seq.len())
+        .filter_map(|j| {
+            let rep = (le..j)
+                .filter(|&i| seq[i] != seq[j + (i - le) % unit])
+                .count();
+            fl(j)
+                .filter(|&e| e <= 1 && e <= at_le + rep)
+                .map(|e| (e, j))
+        })
+        .min()
+        .map(|(_, j)| j)
+}
+
 /// [`refine_left_junction`] mirrored for the right junction `rs` (`flank`: the right flank).
 pub(super) fn refine_right_junction(
     seq: &[u8],
@@ -71,7 +120,7 @@ pub(super) fn refine_right_junction(
     geom: (usize, usize, usize),
 ) -> usize {
     let m = (seq.len().saturating_sub(rs))
-        .min(WINDOW_BP)
+        .min(FLANK_PROBE_BP)
         .min(flank.len());
     if rs > seq.len() || hamming_mismatches(&seq[rs..rs + m], &flank[..m]) == 0 {
         return rs;
@@ -451,7 +500,7 @@ fn coord_check(
 }
 
 /// Both placed junctions of `state` refined, then checked against the reference ([`ref_check`])
-/// and the read's own alignment ([`coord_check`]); each anchor's length shrinks by its move.
+/// and the read's own alignment ([`coord_check`]); each anchor's length changes by its move.
 pub(crate) fn refine_junctions(
     (seq, read): (&[u8], &RawReadRecord),
     state: AnchorState,
@@ -465,11 +514,11 @@ pub(crate) fn refine_junctions(
     let (mut le, mut rs, mut l_bp, mut r_bp) = state;
     if let Some(l) = le {
         let j = refine_left_junction(seq, l, left, geom);
-        (le, l_bp) = (Some(j), l_bp.saturating_sub(l - j));
+        (le, l_bp) = (Some(j), (l_bp + j).saturating_sub(l));
     }
     if let Some(r) = rs {
         let j = refine_right_junction(seq, r, right, geom);
-        (rs, r_bp) = (Some(j), r_bp.saturating_sub(j - r));
+        (rs, r_bp) = (Some(j), (r_bp + r).saturating_sub(j));
     }
     let shifted = ref_check((seq, read), (le, rs, l_bp, r_bp), ref_ctx, ctx);
     let (le, rs, l_bp, r_bp) = coord_check((seq, read), shifted, ref_ctx, ctx);
