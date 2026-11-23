@@ -142,10 +142,29 @@ fn survival_tracks_kept_high_gc_fragments() {
     assert!(s > raw && s < 0.7, "shrunk toward the prior: {s}");
 }
 
-/// Fragments over a tract are not counted; a window without fragments adds no evidence.
+/// Fragments over a tract count by default (ws-36c r4) and are left out with
+/// `skip_tract_fragments`; a window without fragments adds no evidence.
 #[test]
 fn tracts_and_empty_windows_add_nothing() {
-    let p = SampleTractParams::default();
+    let p = SampleTractParams {
+        skip_tract_fragments: true,
+        ..SampleTractParams::default()
+    };
+    let mut rich = FragWindow {
+        tracts: vec![(870, 930)],
+        ..island()
+    };
+    fill(&mut rich, &[200, 300], 1, |_| true);
+    let over = |f: &&(u64, u32)| f.0 < 930 && f.0 + u64::from(f.1) > 870;
+    let n_over = rich.frags.iter().filter(over).count();
+    let all = tally(std::slice::from_ref(&rich), &SampleTractParams::default());
+    let skipped = tally(std::slice::from_ref(&rich), &p);
+    let (all, skipped) = (all.fragments.len(), skipped.fragments.len());
+    // Only the span-defining edge fragments may drop besides the tract's.
+    assert!(
+        n_over > 0 && all + 4 >= skipped + n_over,
+        "{all} {skipped} {n_over}"
+    );
     let mut w = window();
     w.frags = vec![(11_450, 200), (11_520, 200)];
     let t = tally(&[w, window()], &p);

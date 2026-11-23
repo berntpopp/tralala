@@ -150,19 +150,22 @@ fn long_share(short_units: usize) -> Result<(f64, f64), String> {
         .iter()
         .map(|a| a.get(&key).copied().unwrap_or(0))
         .collect();
-    // The deconvolver also pools pairs the classifier finds pure inside each window.
-    let local: u32 = loci
+    // The deconvolver also pools pairs the classifier finds pure inside each window: since
+    // ws-42e they hold the junction reads anchored within the pooled flank band, each locus's
+    // own pure pairs.
+    let local: Vec<u32> = loci
         .iter()
         .map(|(l, c, r)| genotype_locus(l, c, r, &cfg, None).read_counts.paired_irr)
-        .sum();
-    let pooled = truth.iter().sum::<u32>() + local;
+        .collect();
+    let pooled = truth.iter().sum::<u32>() + local.iter().sum::<u32>();
     if got.iter().sum::<u32>() != pooled {
         return Err(format!(
             "alloc {got:?} does not sum to the pool total {pooled}"
         ));
     }
     let got: Vec<f64> = got.into_iter().map(f64::from).collect();
-    let want = f64::from(truth[0]) / f64::from(truth[0] + truth[1]);
+    let own = |i: usize| f64::from(truth[i] + local[i]);
+    let want = own(0) / (own(0) + own(1));
     Ok((got[0] / (got[0] + got[1]), want))
 }
 

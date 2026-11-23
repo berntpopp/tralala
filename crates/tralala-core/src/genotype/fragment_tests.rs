@@ -32,6 +32,7 @@ fn positional_side_anchor_requires_the_locus_contig() -> Result<(), String> {
         contig,
         sat: super::super::satellite::SatelliteGate::new((&locus, &ref_ctx), None, 1_000, &p),
         unique: super::super::unique_anchor::UniqueFlank::new(&locus, 20, 0.85),
+        pure_pad_bp: [9, 9],
     };
     let hit = env(None).anchor(&RawReadRecord::default());
     let mate = |ref_id, pos0, flag| RawReadRecord {
