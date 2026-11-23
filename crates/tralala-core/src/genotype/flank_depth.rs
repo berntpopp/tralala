@@ -147,17 +147,17 @@ pub(super) fn estimate_gc_ratio(
     locus: &LocusSpec,
     ref_ctx: &LocusRefContext,
     (flank_depth, gcp): (f64, &GcDropoutParams),
-) -> (f64, bool) {
+) -> (f64, bool, Option<f64>) {
     let Some(motif_gc) = locus
         .motifs_ref_oriented
         .first()
         .and_then(|m| gc_fraction(m))
     else {
-        return (1.0, false);
+        return (1.0, false, None);
     };
     // No flank depth to fit (FASTQ-baited input, short windows): nothing to call unfitted.
     if depth.len() < 200 || ref_ctx.ref_window.len() != depth.len() {
-        return (1.0, false);
+        return (1.0, false, None);
     }
     let excl_l = locus.start0.saturating_sub(150);
     let excl_r = locus.end + 150;
@@ -182,15 +182,20 @@ pub(super) fn estimate_gc_ratio(
         }
     }
     if flank_win_cnt < 2.0 {
-        return (1.0, false);
+        return (1.0, false, None);
     }
+    let flank_gc = flank_gc_sum / flank_win_cnt;
     let m_bin = gc_decile_bin(motif_gc);
-    let f_bin = gc_decile_bin(flank_gc_sum / flank_win_cnt);
+    let f_bin = gc_decile_bin(flank_gc);
     let gamma_motif = bin_sum[m_bin] / bin_cnt[m_bin];
     let gamma_flank = (bin_sum[f_bin] / bin_cnt[f_bin]).max(1e-6);
     let ratio = (gamma_motif / gamma_flank).clamp(0.05, 4.0);
     let bins = (gcp.min_bin_windows, gcp.max_extrapolation_bins);
-    (ratio, gc_extrapolated(&bin_cnt, m_bin, bins))
+    (
+        ratio,
+        gc_extrapolated(&bin_cnt, m_bin, bins),
+        Some(flank_gc),
+    )
 }
 
 /// Whether the motif's `GC` decile lies past the deciles the flank windows fitted by more than
@@ -280,12 +285,12 @@ mod tests {
         let p = crate::genotype::gc_dropout::GcDropoutParams::default();
         assert_eq!(
             super::estimate_gc_ratio(&[30; 100], &locus, &ctx, (30.0, &p)),
-            (1.0, false)
+            (1.0, false, None)
         );
         let flat = vec![0_u32; window.len()];
         assert_eq!(
             super::estimate_gc_ratio(&flat, &locus, &ctx, (30.0, &p)),
-            (1.0, false)
+            (1.0, false, None)
         );
         Ok(())
     }

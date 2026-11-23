@@ -69,6 +69,10 @@ pub struct GcDropoutParams {
     /// rescaled to it ([`Self::for_assay`]); capture/amplicon loci keep the constant.
     #[serde(skip)]
     pub sample_survival: Option<f64>,
+    /// The sample's fitted `(knee, ramp end)` below `sample_tract.high_gc` (set by `call`):
+    /// [`Self::for_locus`] takes the top relative to the locus flank's survival on it.
+    #[serde(skip)]
+    pub sample_curve: Option<(f64, f64)>,
 }
 
 impl Default for GcDropoutParams {
@@ -87,6 +91,7 @@ impl Default for GcDropoutParams {
             tract_efficiency: [[0.80, 1.0], [0.90, 0.72], [1.0, 0.70]],
             sample_tract: super::tract_survival::SampleTractParams::default(),
             sample_survival: None,
+            sample_curve: None,
         }
     }
 }

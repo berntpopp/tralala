@@ -132,6 +132,16 @@ impl SampleTractParams {
         ]
     }
 
+    /// The fitted survival of a template of `gc` below `high_gc` relative to the below-knee
+    /// baseline: 1 up to `knee`, linear to `ramp` at `high_gc` (and `ramp` above).
+    #[must_use]
+    pub fn curve_at(&self, gc: f64, (knee, ramp): (f64, f64)) -> f64 {
+        if gc <= knee || self.high_gc <= knee {
+            return 1.0;
+        }
+        (((gc - knee) / (self.high_gc - knee)).min(1.0)).mul_add(ramp - 1.0, 1.0)
+    }
+
     /// The knee grid, from `high_gc` (the step) down to `knee_min_gc`.
     #[must_use]
     pub fn knees(&self) -> Vec<f64> {
@@ -317,7 +327,12 @@ impl FragGcTally {
         let high = |f: &GcFragment| p.shares(f.gc_len, p.high_gc).1;
         SurvivalFit {
             knee: best.1,
-            ramp: best.2.0,
+            // At the step knee no fragment lies on the ramp: report it as the top.
+            ramp: if best.1 >= p.high_gc {
+                best.2.1
+            } else {
+                best.2.0
+            },
             top: best.2.1,
             observed: self.fragments.iter().map(high).sum(),
             expected: self.fragments.iter().map(|f| f.high.0).sum(),
@@ -467,6 +482,29 @@ pub fn tally(windows: &[FragWindow], p: &SampleTractParams) -> FragGcTally {
 }
 
 impl GcDropoutParams {
+    /// These params at a locus of `assay` whose flank windows average `flank_gc`: at `WGS`, the
+    /// sample's top over its fitted survival at the flank's `GC` ([`SampleTractParams::curve_at`]).
+    /// A locus's expected pure pairs scale with its own flank depth, not with the below-knee
+    /// baseline the top is fitted against (ws-36c r3: HG002 / CHM `C9`, `FMR1`, `FRA2A` flanks at
+    /// `GC` 0.52 / 0.57 / 0.68 sit at 1.07-1.12 / 0.84-0.94 of it). Without a curve or flank `GC`,
+    /// [`Self::for_assay`].
+    #[must_use]
+    pub fn for_locus(
+        &self,
+        assay: crate::genotype::types::AssayMode,
+        flank_gc: Option<f64>,
+    ) -> Self {
+        let rel = match (self.sample_survival, self.sample_curve, flank_gc) {
+            (Some(s), Some(curve), Some(gc)) => Some(s / self.sample_tract.curve_at(gc, curve)),
+            _ => self.sample_survival,
+        };
+        Self {
+            sample_survival: rel,
+            ..*self
+        }
+        .for_assay(assay)
+    }
+
     /// These params as a locus of `assay` uses them: the knots rescaled to
     /// [`Self::sample_survival`] at a `WGS` locus (user decision 2026-11-22), else unchanged.
     #[must_use]
