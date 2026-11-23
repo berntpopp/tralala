@@ -67,8 +67,12 @@ pub struct SampleTractParams {
     /// curve), which lets the far more numerous 0.6-0.85 fragments set the top: sim gaaslope
     /// (top sloped 0.82 -> 0.6 above 0.85) then reads as gaarep (paired -0.004, truth ~-0.03).
     pub free_top: bool,
-    /// Alternating ramp-end / top maximisations per knee when `free_top` (`8`).
+    /// Newton steps in (ramp end, top) per knee when `free_top` (`16`).
     pub fit_rounds: u32,
+    /// Survival resolution of the fit: a search stops when its bracket, a round when both
+    /// values, move less (`1e-5`, a tenth of the header's 4 decimals; `sqrt(EPSILON)` took
+    /// HG002's 137k fragments 3x the time).
+    pub fit_tolerance: f64,
     /// Leave out fragments (and placements) over a sink tract (`false`, ws-36c r4). They are the
     /// window's purest `GC`-rich templates and keep less than mixed sequence of their `GC`:
     /// HG002 survival at `GC` 0.85-0.9 read 0.94 (n 362) with them left out, 0.83 (n 887)
@@ -107,7 +111,8 @@ impl Default for SampleTractParams {
             knee_step_gc: 0.05,
             scan_points: 64,
             free_top: true,
-            fit_rounds: 8,
+            fit_rounds: 16,
+            fit_tolerance: 1e-5,
             drop_span_edges: true,
             skip_tract_fragments: false,
             prior_fragments: 0.0,
@@ -122,10 +127,11 @@ impl SampleTractParams {
     pub(super) fn rules(&self) -> [(&'static str, bool); 4] {
         [
             (
-                "gc_dropout.sample_tract: knee_min_gc in [0, high_gc], knee_step_gc > 0, scan_points >= 2",
+                "gc_dropout.sample_tract: knee_min_gc in [0, high_gc], knee_step_gc > 0, scan_points >= 2, fit_tolerance > 0",
                 (0.0..=self.high_gc).contains(&self.knee_min_gc)
                     && self.knee_step_gc > 0.0
-                    && self.scan_points >= 2,
+                    && self.scan_points >= 2
+                    && self.fit_tolerance > 0.0,
             ),
             (
                 "gc_dropout.sample_tract: min_tract_gc and high_gc in [0, 1]",
@@ -235,18 +241,20 @@ pub struct SurvivalFit {
 }
 
 /// The maximum of `f` over `(0, max]`: the best of `n` equal steps, refined by golden-section
-/// search between its neighbours until the bracket is `sqrt(EPSILON)` of `max` wide (a
-/// maximum's position is not resolvable more finely in floating point).
-fn argmax(f: impl Fn(f64) -> f64, max: f64, n: u32) -> f64 {
+/// search between its neighbours to `tol`.
+fn argmax(f: impl Fn(f64) -> f64, (max, n, tol): (f64, u32, f64)) -> f64 {
     let n = n.max(2);
     let at = |i: u32| f64::from(i) * max / f64::from(n);
     let best = (1..=n)
         .map(|i| (i, f(at(i))))
         .fold((n, f64::NEG_INFINITY), |b, c| if c.1 > b.1 { c } else { b })
         .0;
-    let (mut lo, mut hi) = (at(best - 1), at(best + 1).min(max));
+    golden(&f, (at(best - 1), at(best + 1).min(max)), tol)
+}
+
+/// Golden-section maximum of `f` in `(lo, hi)` to `tol`.
+fn golden(f: &impl Fn(f64) -> f64, (mut lo, mut hi): (f64, f64), tol: f64) -> f64 {
     let r = (5.0_f64.sqrt() - 1.0) / 2.0;
-    let tol = f64::EPSILON.sqrt() * max;
     while hi - lo > tol {
         let (x1, x2) = (r.mul_add(lo - hi, hi), r.mul_add(hi - lo, lo));
         if f(x1) < f(x2) {
@@ -280,22 +288,64 @@ impl KneeTerms {
         self.hits.mul_add(s.ln(), own) - place
     }
 
-    /// `(ramp end, top)` of greatest likelihood: the tied curve's, then, when `free_top`, up to
-    /// `fit_rounds` alternating maximisations of each until neither moves.
+    /// Gradient and Hessian of [`Self::loglik`]: `[d/dr, d/ds, d2/dr2, d2/ds2, d2/drds]`.
+    fn derivatives(&self, (ramp, top): (f64, f64)) -> [f64; 5] {
+        let mut der = [0.0, self.hits / top, 0.0, -self.hits / (top * top), 0.0];
+        for &share in &self.ramp {
+            let xa = share / share.mul_add(ramp - 1.0, 1.0);
+            der[0] += xa;
+            der[2] = xa.mul_add(-xa, der[2]);
+        }
+        for &(qa, qh) in &self.place {
+            let keep = qh.mul_add(top - 1.0, qa.mul_add(ramp - 1.0, 1.0));
+            let (xa, xh) = (qa / keep, qh / keep);
+            der[0] -= xa;
+            der[1] -= xh;
+            der[2] = xa.mul_add(xa, der[2]);
+            der[3] = xh.mul_add(xh, der[3]);
+            der[4] = xa.mul_add(xh, der[4]);
+        }
+        der
+    }
+
+    /// `(ramp end, top)` of greatest likelihood: the tied curve's (scan and golden section),
+    /// then, when `free_top`, up to `fit_rounds` damped Newton steps in both (a gradient step
+    /// where the Hessian is not negative definite), each halved until the likelihood rises,
+    /// until a step moves less than `fit_tolerance`.
     fn fit(&self, p: &SampleTractParams) -> ((f64, f64), f64) {
-        let (max, steps) = (p.max_survival, p.scan_points);
-        let tied = argmax(|x| self.loglik((x, x)), max, steps);
-        let (mut ramp, mut top) = (tied, tied);
+        let (max, tol) = (p.max_survival, p.fit_tolerance);
+        let tied = argmax(|x| self.loglik((x, x)), (max, p.scan_points, tol));
+        let (mut rs, mut ll) = ((tied, tied), self.loglik((tied, tied)));
         for _ in 0..if p.free_top { p.fit_rounds } else { 0 } {
-            let top2 = argmax(|x| self.loglik((ramp, x)), max, steps);
-            let ramp2 = argmax(|x| self.loglik((x, top2)), max, steps);
-            let moved = (top2 - top).abs().max((ramp2 - ramp).abs()) > f64::EPSILON.sqrt() * max;
-            (ramp, top) = (ramp2, top2);
+            let [gr, gs, hrr, hss, hrs] = self.derivatives(rs);
+            let det = hrr.mul_add(hss, -hrs * hrs);
+            let mut step = if hrr < 0.0 && det > 0.0 {
+                (
+                    hrs.mul_add(gs, -hss * gr) / det,
+                    hrs.mul_add(gr, -hrr * gs) / det,
+                )
+            } else {
+                (gr / hrr.abs().max(1.0), gs / hss.abs().max(1.0))
+            };
+            let mut moved = false;
+            while step.0.abs().max(step.1.abs()) > tol {
+                let next = (
+                    (rs.0 + step.0).clamp(tol, max),
+                    (rs.1 + step.1).clamp(tol, max),
+                );
+                let next_ll = self.loglik(next);
+                if next_ll > ll {
+                    moved = (next.0 - rs.0).abs().max((next.1 - rs.1).abs()) > tol;
+                    (rs, ll) = (next, next_ll);
+                    break;
+                }
+                step = (step.0 / 2.0, step.1 / 2.0);
+            }
             if !moved {
                 break;
             }
         }
-        ((ramp, top), self.loglik((ramp, top)))
+        (rs, ll)
     }
 }
 
