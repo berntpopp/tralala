@@ -86,6 +86,12 @@ pub struct PureIrrParams {
     /// `XS` pairs per sweep from the `(GAGAAGGAGAAGAGG)n` tract at chr4:48.66 Mb saved 27-31
     /// edits and pooled under `AAG` untested (`FXN` +8u).
     pub placed_tie_margin: usize,
+    /// Expect pooled pure mates to read as many flank bases as this gate's `min_purity` lets the
+    /// locus's own flank sequence carry, unless the reference tract holds the mate
+    /// (`SampleProfile::pure_pad_bp`; `true`, ws-42e; `false`: the classifier's
+    /// `min_anchor_bp - 1` band). sim gaarep `FRDA_FXN` 19/150 and 19/250 were called
+    /// +20.5u/+32.5u with 2.2-2.9 such pairs per sweep.
+    pub flank_pad: bool,
 }
 
 impl PureIrrParams {
@@ -100,6 +106,7 @@ impl PureIrrParams {
         placed_edit_ratio: 1.0,
         placed_min_mapq: 5,
         placed_tie_margin: 19,
+        flank_pad: true,
     };
 
     /// Range rules of the section, each with its rule text.

@@ -1,6 +1,6 @@
 //! Pure-repeat (`PairedIrr`) pairs found while classifying one locus, and where they end up.
 
-use super::{ClassifiedFragments, ClassifyEnv, FlankingPartialFrag};
+use super::{AnchoredIrrFrag, ClassifiedFragments, ClassifyEnv, FlankingPartialFrag};
 use crate::genotype::fragment_anchor::ReadAnchorHit;
 use crate::genotype::types::RawReadRecord;
 
@@ -43,6 +43,26 @@ pub(super) fn try_pure_paired_irr(
         qname: r1.qname.clone(),
         fallback: None,
     })
+}
+
+/// An anchored IRR whose anchor mate reads no more flank than the pool's pure band on its side
+/// (`SampleProfile::pure_pad_bp`) is a pure pair, as the rates class it, wherever the aligner
+/// put it (ws-42e); any other is the anchored IRR itself.
+pub(super) fn push_anchored_irr(
+    sink: &mut super::ClassifySink,
+    airr: AnchoredIrrFrag,
+    qname: &[u8],
+    pads: [usize; 2],
+) {
+    if airr.anchor_dist_bp as usize > pads[usize::from(!airr.anchored_left)] {
+        sink.frags.anchored_irrs.push(airr);
+        return;
+    }
+    sink.pending_irrs.push(PendingPairedIrr {
+        motif: airr.canonical_motif,
+        qname: qname.to_vec(),
+        fallback: None,
+    });
 }
 
 /// Whether either read of a [`try_pure_paired_irr`] pair hit a flank.
@@ -92,9 +112,14 @@ mod tests {
         }
     }
 
-    /// A pure-repeat pair whose only anchor is 12 flank bases on a MAPQ-2 read (GLS `.c2.1:338`
-    /// parked at the locus, its mate on another CAG tract). Returns (in the pool, as a partial).
-    fn weak_pair_fate(anchor_mapq: u8, with_anchored_irr: bool) -> Result<(bool, bool), String> {
+    /// A pure-repeat pair whose only anchor is `k` (12) flank bases on a MAPQ-2 read (GLS
+    /// `.c2.1:338` parked at the locus, its mate on another CAG tract), beside a confident pair
+    /// anchored 30 bp, past this flank's 27 bp pooled band (ws-42e). Returns (in the pool, as a
+    /// partial).
+    fn weak_pair_fate(
+        (anchor_mapq, k): (u8, usize),
+        with_anchored_irr: bool,
+    ) -> Result<(bool, bool), String> {
         let lf = b"ACGTTGCATGACCTAGGTCA".repeat(30);
         let rf = b"TTGACCGATCAGGTACCATG".repeat(30);
         let locus = parse_trgt_catalog("chr1\t600\t660\tID=T;MOTIFS=CAG;STRUC=(CAG)n\n")
@@ -112,12 +137,14 @@ mod tests {
             reads.push(rec(&q, &hap[h..h + 150], (p1, 0x63, 60)));
             reads.push(rec(&q, &hap[h + 250..h + 400], (p2, 0x93, 60)));
         }
-        let anchored = [&lf[588..], b"CAG".repeat(46).as_slice()].concat();
-        let pure = b"CAG".repeat(50);
-        let mut pair = |q: &str, mapq| {
+        let cag = b"CAG".repeat(50);
+        let pure = cag.clone();
+        let mut pair = |q: &str, (mapq, k): (u8, usize)| {
+            let anchored = [&lf[600 - k..], &cag[..150 - k]].concat();
+            let pos = i64::try_from(600 - k).unwrap_or(0);
             let a = RawReadRecord {
                 next_ref_id: 1,
-                ..rec(q, &anchored, (588, 0x41, mapq))
+                ..rec(q, &anchored, (pos, 0x41, mapq))
             };
             let b = RawReadRecord {
                 ref_id: 1,
@@ -125,9 +152,9 @@ mod tests {
             };
             reads.extend([a, b]);
         };
-        pair("weak", anchor_mapq);
+        pair("weak", (anchor_mapq, k));
         if with_anchored_irr {
-            pair("conf", 60);
+            pair("conf", (60, 30));
         }
         let inp = LocusHarvestInput {
             locus: &locus,
@@ -149,23 +176,25 @@ mod tests {
 
     #[test]
     fn a_weakly_anchored_pure_pair_is_pooled_beside_an_anchored_irr() -> Result<(), String> {
-        assert_eq!(weak_pair_fate(2, true)?, (true, false));
-        // MAPQ 60 places it: an anchored IRR, not a paired one.
-        assert!(!weak_pair_fate(60, true)?.0);
+        assert_eq!(weak_pair_fate((2, 12), true)?, (true, false));
+        // MAPQ 60 places it past the pooled band: an anchored IRR, not a paired one; within the
+        // band it is a pure pair either way (ws-42e).
+        assert!(!weak_pair_fate((60, 28), true)?.0);
+        assert!(weak_pair_fate((60, 12), true)?.0);
         Ok(())
     }
 
     #[test]
     fn without_an_anchored_irr_a_weakly_anchored_pair_stays_a_partial() -> Result<(), String> {
         // No pool share would come back (0 anchored IRRs): keep the long allele's deepest bound.
-        assert_eq!(weak_pair_fate(2, false)?, (false, true));
+        assert_eq!(weak_pair_fate((2, 12), false)?, (false, true));
         Ok(())
     }
 
     /// The classes of a pair whose in-repeat mate reads `k` flank bases and whose other mate
-    /// is placed elsewhere (`inner`: the in-repeat mate's far end, its mate anchored 20 bp in the
-    /// near flank; else the pair's only flank bases, at one mate's outer end). Returns (pooled,
-    /// anchored IRRs).
+    /// is placed elsewhere (`inner`: the in-repeat mate's far end, its mate anchored 30 bp in the
+    /// near flank, past its 27 bp pooled band; else the pair's only flank bases, at one mate's
+    /// outer end). Returns (pooled, anchored IRRs).
     fn flank_piece_fate(k: usize, inner: bool) -> Result<(bool, usize), String> {
         let lf = b"ACGTTGCATGACCTAGGTCA".repeat(30);
         let rf = b"TTGACCGATCAGGTACCATG".repeat(30);
@@ -176,9 +205,9 @@ mod tests {
         let ref_ctx = LocusRefContext::from_window(&locus, 0, &hap).map_err(|e| e.to_string())?;
         let cag = b"CAG".repeat(60);
         let (a, b) = if inner {
-            let a = [&lf[580..], &cag[..130]].concat();
+            let a = [&lf[570..], &cag[..120]].concat();
             (
-                rec("q", &a, (580, 0x41, 60)),
+                rec("q", &a, (570, 0x41, 60)),
                 [&cag[..150 - k], &rf[..k]].concat(),
             )
         } else {
@@ -211,7 +240,8 @@ mod tests {
 
     /// A mate reading fewer than `min_anchor_bp` flank bases at a read end is unanchored, so the
     /// rates must class it as in-repeat (ws-29): a pure pair at its outer end, an anchored IRR's
-    /// in-repeat mate at its far end.
+    /// in-repeat mate at its far end. At the outer end the pooled band (27 bp of this left flank,
+    /// ws-42e) stays a pure pair too.
     #[test]
     fn mates_reading_under_min_anchor_flank_bases_stay_in_repeat() -> Result<(), String> {
         let a = GenotypeConfig::default().short_model.min_anchor_bp;
@@ -219,8 +249,9 @@ mod tests {
             assert_eq!(flank_piece_fate(k, false)?, (true, 0), "outer {k}");
             assert_eq!(flank_piece_fate(k, true)?, (false, 1), "inner {k}");
         }
+        assert_eq!(flank_piece_fate(27, false)?, (true, 0), "outer 27");
         // It then anchors the pair as an anchored IRR, or as a spanning pair at the far end.
-        assert_eq!(flank_piece_fate(a, false)?, (false, 1), "outer {a}");
+        assert_eq!(flank_piece_fate(28, false)?, (false, 1), "outer 28");
         assert_eq!(flank_piece_fate(a, true)?, (false, 0), "inner {a}");
         Ok(())
     }

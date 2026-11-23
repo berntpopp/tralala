@@ -422,7 +422,14 @@ pub(super) fn integrated_local_rate(len_bp: u32, unit_bp: u32, profile: &SampleP
     } else {
         0.0
     };
-    profile.rho * (cross_both + lambda_part + anchored_irr_positions(cross_both, profile))
+    let airr = anchored_irr_positions(cross_both, profile);
+    profile.rho * (cross_both + lambda_part + airr - pooled_band(len_bp, profile)).max(0.0)
+}
+
+/// The pooled flank band's fragments at the anchored-`IRR` rate: pure pairs, not local (ws-42e).
+fn pooled_band(len_bp: u32, profile: &SampleProfile) -> f64 {
+    let gc = profile.gc_ratio.max(profile.short_model.airr_min_gc_ratio);
+    gc * profile.dup_scale * profile.pooled_band_positions(len_bp)
 }
 
 /// Anchored-`IRR` positions (per `rho`) of an allele whose spanning positions are `cross_both`:
@@ -444,7 +451,8 @@ fn anchored_irr_positions(cross_both: f64, profile: &SampleProfile) -> f64 {
 /// ([`integrated_local_rate`]); pass the thinned profile of a thinned locus.
 pub(super) fn expected_anchored_irrs(len_bp: u32, profile: &SampleProfile) -> f64 {
     let min_span = len_bp as usize + 2 * profile.short_model.min_anchor_bp;
-    profile.rho * anchored_irr_positions(profile.expected_spanning_positions(min_span), profile)
+    let airr = anchored_irr_positions(profile.expected_spanning_positions(min_span), profile);
+    profile.rho * (airr - pooled_band(len_bp, profile)).max(0.0)
 }
 
 /// Half-width in units of [`stutter_probs_7`]'s explicit stutter window (`3`: `-3..=3`, the

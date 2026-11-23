@@ -425,9 +425,8 @@ fn compute_ridge_and_cis(
     post: &PosteriorSummary,
     fine_tbl: &ModelTables,
     branches: &[ActiveBranch],
-    ctx: (&SampleProfile, bool),
+    (profile, unbridged): (&SampleProfile, bool),
 ) -> RidgeSummary {
-    let (profile, unbridged) = ctx;
     let span_lim = if unbridged {
         profile.insert_mean
     } else {
@@ -448,7 +447,8 @@ fn compute_ridge_and_cis(
         .map(|&idx| fine_tbl.points[idx].len_bp)
         .max()
         .unwrap_or(0);
-    let both_supra = f64::from(min_map_bp) > ridge_cut;
+    let both_supra = f64::from(min_map_bp) > ridge_cut
+        || short_lower_bound::shorter_median_past(post, fine_tbl, branches, ridge_cut);
     let capture_lb = profile.assay == AssayMode::Capture && f64::from(max_map_bp) > ridge_cut;
     let is_ridge = ploidy >= 2 && (both_supra || capture_lb);
     if both_supra

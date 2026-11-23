@@ -26,6 +26,10 @@ use crate::genotype::gc_dropout::GcDropoutParams;
 use crate::num::{u32_to_f64, u64_to_f64};
 
 /// The `"gc_dropout": {"sample_tract"}` JSON section.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent serde config switches, each documented with its provenance"
+)]
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct SampleTractParams {
@@ -65,6 +69,11 @@ pub struct SampleTractParams {
     pub free_top: bool,
     /// Alternating ramp-end / top maximisations per knee when `free_top` (`8`).
     pub fit_rounds: u32,
+    /// Leave out fragments (and placements) over a sink tract (`false`, ws-36c r4). They are the
+    /// window's purest `GC`-rich templates and keep less than mixed sequence of their `GC`:
+    /// HG002 survival at `GC` 0.85-0.9 read 0.94 (n 362) with them left out, 0.83 (n 887)
+    /// with them; CHM 0.63 / 0.60; gcreal219 gcnone stays 0.99. `true` is the former tally.
+    pub skip_tract_fragments: bool,
     /// Leave out the fragments that define a window's covered span, and its first and last
     /// base (`true`). They lie at the span's ends by construction, not by chance: the sim's
     /// background pieces pile fragments at their ends (start 0 / end = piece length 7.6x the
@@ -100,6 +109,7 @@ impl Default for SampleTractParams {
             free_top: true,
             fit_rounds: 8,
             drop_span_edges: true,
+            skip_tract_fragments: false,
             prior_fragments: 0.0,
             min_information: 20.0,
             max_survival: 4.0,
@@ -170,7 +180,7 @@ impl SampleTractParams {
 }
 
 /// One measured reference window: its sequence, the tracts inside it (fragments overlapping
-/// one are skipped: the sample's tract length is not the reference's) and its fragments.
+/// one are skipped with `skip_tract_fragments`) and its fragments.
 #[derive(Debug, Clone, Default)]
 pub struct FragWindow {
     /// 0-based start of `seq` on its contig.
@@ -351,12 +361,12 @@ impl FragGcTally {
 }
 
 /// Prefix sums of `GC` and of unusable (`N` or tract) positions of a window.
-fn prefixes(w: &FragWindow) -> (Vec<u32>, Vec<u32>) {
+fn prefixes(w: &FragWindow, skip_tracts: bool) -> (Vec<u32>, Vec<u32>) {
     let n = w.seq.len();
     let (mut gc, mut bad) = (vec![0_u32; n + 1], vec![0_u32; n + 1]);
     for (i, &b) in w.seq.iter().enumerate() {
         let pos = w.start0 + i as u64;
-        let in_tract = w.tracts.iter().any(|&(s, e)| pos >= s && pos < e);
+        let in_tract = skip_tracts && w.tracts.iter().any(|&(s, e)| pos >= s && pos < e);
         gc[i + 1] = gc[i] + u32::from(matches!(b, b'G' | b'C'));
         bad[i + 1] = bad[i] + u32::from(in_tract || !matches!(b, b'A' | b'C' | b'G' | b'T'));
     }
@@ -449,7 +459,7 @@ pub fn tally(windows: &[FragWindow], p: &SampleTractParams) -> FragGcTally {
         ..FragGcTally::default()
     };
     for w in windows {
-        let pre = prefixes(w);
+        let pre = prefixes(w, p.skip_tract_fragments);
         let obs = window_frags(w, &pre);
         let edge = usize::from(p.drop_span_edges);
         let lo = obs.iter().map(|o| o.0).min().unwrap_or(0) + edge;

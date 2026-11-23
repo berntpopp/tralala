@@ -260,6 +260,8 @@ pub(super) struct ClassifyEnv<'a> {
     contig: Option<i32>,
     sat: super::satellite::SatelliteGate,
     pub(super) unique: UniqueFlank,
+    /// [`SampleProfile::pure_pad_bp`]: an anchored IRR within it is a pure pair (ws-42e).
+    pure_pad_bp: [usize; 2],
 }
 
 impl<'a> ClassifyEnv<'a> {
@@ -286,6 +288,7 @@ impl<'a> ClassifyEnv<'a> {
                 p.sink_gate.no_reads.min_unique_anchor_bp,
                 p.sink_gate.pure_irr.min_purity,
             ),
+            pure_pad_bp: profile.pure_pad_bp,
         }
     }
 
@@ -514,8 +517,7 @@ fn classify_pair_records(
     if try_merged_pair(pair, env, scratch, sink) {
         return;
     }
-    let h1 = env.anchor(r1);
-    let h2 = env.anchor(r2);
+    let (h1, h2) = (env.anchor(r1), env.anchor(r2));
     let outer_span = outer_pair_ref_span(r1, r2);
     let mapq = if r1.is_unmapped() && r2.is_unmapped() {
         env.p.unmapped_mapq
@@ -538,7 +540,7 @@ fn classify_pair_records(
     if let Some(airr) = try_anchored_irr_direction((r1, &h1), (r2, &h2), env)
         .or_else(|| try_anchored_irr_direction((r2, &h2), (r1, &h1), env))
     {
-        sink.frags.anchored_irrs.push(airr);
+        pair_irr::push_anchored_irr(sink, airr, &r1.qname, env.pure_pad_bp);
         return;
     }
     let pirr = try_pure_paired_irr(pair, (&h1, &h2), env);

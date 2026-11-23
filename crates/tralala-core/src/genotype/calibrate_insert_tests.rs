@@ -68,8 +68,10 @@ fn pure_pairs_count_mates_reaching_unanchored_into_the_flanks() {
     let Ok(ref_ctx) = LocusRefContext::from_window(&locus, 0, &window) else {
         return;
     };
-    let prof = SampleProfile::calibrate(&[], &locus, &ref_ctx, 2, &GenotypeConfig::default());
+    let mut prof = SampleProfile::calibrate(&[], &locus, &ref_ctx, 2, &GenotypeConfig::default());
     let pad = u32::try_from(prof.short_model.min_anchor_bp - 1).unwrap_or(0);
+    // The unanchored band alone (the pooled flank band past it: `the_pooled_flank_band_..`).
+    prof.pure_pad_bp = [pad as usize; 2];
     for len in [0_u32, 150, 300, 900] {
         let want = prof.expected_excess_span(len + 2 * pad + 1);
         let got = prof.pure_pair_positions(len);
@@ -94,6 +96,7 @@ fn single_end_pure_reads_start_inside_the_allele_less_a_read() {
     let mut prof = SampleProfile::calibrate(&[], &locus, &ref_ctx, 2, &GenotypeConfig::default());
     (prof.is_paired_end, prof.mean_read_len) = (false, 150.0);
     let pad = u32::try_from(prof.short_model.min_anchor_bp - 1).unwrap_or(0);
+    prof.pure_pad_bp = [pad as usize; 2];
     for (len, want) in [(100_u32, 0.0), (131, 0.0), (300, f64::from(151 + 2 * pad))] {
         let got = prof.pure_pair_positions(len);
         assert!((got - want).abs() < 1e-9, "{len}: {got} vs {want}");
@@ -114,6 +117,7 @@ fn pure_pairs_of_a_gc_rich_tract_keep_their_fragment_gc_share() {
     };
     let mut prof = SampleProfile::calibrate(&[], &locus, &ref_ctx, 2, &GenotypeConfig::default());
     let pad = u32::try_from(prof.short_model.min_anchor_bp - 1).unwrap_or(0);
+    prof.pure_pad_bp = [pad as usize; 2];
     prof.tract_gc = Some(0.93);
     prof.short_model.gc_dropout.tract_efficiency_enabled = true;
     let window = |len: u32| len + 2 * pad + 1;
@@ -191,4 +195,43 @@ fn every_fragment_over_an_allele_is_expected_in_exactly_one_class() {
         }
     }
     assert!(off.is_empty(), "{off:#?}");
+}
+
+/// A pooled mate reads up to `SampleProfile::pure_pad_bp` flank bases (ws-42e; sim gaarep
+/// `FRDA_FXN` 19/150: 2.2 pooled pairs per sweep held 10-39 bp of its `A`-rich flank, called
+/// +20.5u): the pure class widens by that band at an allele the mates can be pure in, and the
+/// local classes lose exactly the fragments it gains, so the classes still tile every fragment.
+#[test]
+fn the_pooled_flank_band_moves_from_the_local_classes_to_pure_pairs() {
+    let cat = "chr1\t1000\t1018\tID=T;MOTIFS=GAA;STRUC=(GAA)n\n";
+    let Ok(mut loci) = parse_trgt_catalog(cat) else {
+        return;
+    };
+    let locus = loci.remove(0);
+    let window = [vec![b'A'; 1_000], b"GAA".repeat(6), vec![b'C'; 1_000]].concat();
+    let Ok(ref_ctx) = LocusRefContext::from_window(&locus, 0, &window) else {
+        return;
+    };
+    let mut prof = SampleProfile::calibrate(&[], &locus, &ref_ctx, 2, &GenotypeConfig::default());
+    (prof.gc_ratio, prof.dup_scale, prof.tract_gc) = (1.0, 1.0, None);
+    assert_eq!(prof.pure_pad_bp, [68, 22]);
+    let mut band = prof.clone();
+    band.pure_pad_bp = [9, 9];
+    let local = |p: &SampleProfile, len: u32| {
+        super::super::short_rates::integrated_local_rate(len, 3, p) / p.rho
+    };
+    for len in [60_u32, 140, 450, 1_500] {
+        let wide = prof.pure_pair_positions(len);
+        if len >= 450 {
+            let want = prof.expected_excess_span(len + 68 + 22 + 1);
+            assert!((wide - want).abs() < 1e-9, "{len}: {wide} vs {want}");
+        }
+        let total = wide + local(&prof, len);
+        let base = band.pure_pair_positions(len) + local(&band, len);
+        assert!(
+            (total - base).abs() < 1e-6 * base,
+            "{len}: {total} vs {base}"
+        );
+    }
+    assert!(prof.pure_pair_positions(450) > band.pure_pair_positions(450) + 1.0);
 }

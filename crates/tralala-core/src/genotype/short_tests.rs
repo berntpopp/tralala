@@ -57,10 +57,13 @@ fn low_gc_ratio_does_not_make_longer_alleles_cheaper() {
     };
     let mut prof = SampleProfile::calibrate(&[], &locus, &ref_ctx, 2, &GenotypeConfig::default());
     prof.gc_ratio = 0.3;
-    let (short, long) = (
-        super::integrated_local_rate(300, 3, &prof),
-        super::integrated_local_rate(600, 3, &prof),
-    );
+    // The expected fragments: the local rate plus the pure pairs (the pooled flank band moved
+    // from the local rate to them, ws-42e).
+    let total = |l: u32| {
+        let pure = prof.gc_ratio * prof.rho * prof.dup_scale * prof.pure_pair_positions(l);
+        super::integrated_local_rate(l, 3, &prof) + pure
+    };
+    let (short, long) = (total(300), total(600));
     assert!(long >= short, "Lambda(600) {long} < Lambda(300) {short}");
 }
 

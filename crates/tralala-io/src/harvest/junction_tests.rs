@@ -177,16 +177,19 @@ fn sweep(
 }
 
 /// A sink pair whose mate reads >= `min_anchor_bp` exact flank bases at the junction is the
-/// locus's anchored IRR, not a pure pair (ws-29): fragwide `C9` 2/60 lost 1.6 such pairs per
-/// sweep to the pool, all with an exact 10-40 bp flank piece the classifier anchors.
+/// locus's own evidence, not a pooled pair (ws-29): fragwide `C9` 2/60 lost 1.6 such pairs per
+/// sweep to the pool, all with an exact 10-40 bp flank piece. A piece the read still scores pure
+/// with lies within the locus's pooled flank band, so the rates class it a pure pair of the
+/// locus, not an anchored IRR (ws-42e).
 #[test]
-fn a_sink_pair_with_an_exact_flank_piece_is_its_locus_anchored_irr() {
+fn a_sink_pair_with_an_exact_flank_piece_is_its_locus_evidence() {
     let (pooled, reads, (locus, ctx)) = sweep((0, 20, true));
     assert_eq!(pooled, 1, "only the pure pair pools");
     let jx = reads.iter().filter(|r| r.qname == b"jx").count();
     assert_eq!(jx, 2, "both jx mates go to the locus once");
     let call = genotype_locus(&locus, &ctx, &reads, &GenotypeConfig::default(), None);
-    assert_eq!(call.read_counts.anchored_irr, 1, "{:?}", call.read_counts);
+    // Its pure pair joins the pool as the locus's local pair, not through the sink count.
+    assert_eq!(call.read_counts.anchored_irr, 0, "{:?}", call.read_counts);
 }
 
 /// A pair the locus fetch holds (both mates, or the anchored one whose mate sits on the sink)

@@ -9,10 +9,11 @@ use crate::genotype::flank_depth::{
 use crate::genotype::insert_kde::adaptive_kde;
 use crate::genotype::insert_window::ht_positions;
 use crate::genotype::params::ShortModelParams;
+use crate::genotype::pure_pad::pure_pad_bp;
 use crate::genotype::types::{
     AssayMode, GenotypeConfig, LocusRefContext, PcrMode, RawReadRecord, TechMode,
 };
-use crate::num::{i64_to_f64, u32_to_f64, u64_to_f64, usize_to_f64};
+use crate::num::{f64_to_u32_clamped, i64_to_f64, u32_to_f64, u64_to_f64, usize_to_f64};
 
 pub(crate) const HARD_MAX_INSERT: usize = 5_000;
 
@@ -50,6 +51,9 @@ pub struct SampleProfile {
     /// Reference tract `GC`: a long allele's pure-pair fragment `GC` for
     /// `gc_dropout.tract_efficiency` ([`Self::pure_pair_positions`]).
     pub tract_gc: Option<f64>,
+    /// `[left, right]` flank bases a pooled pure mate reads past the tract
+    /// (`pure_pad::pure_pad_bp`, ws-42e; `min_anchor_bp - 1` without a pooled band).
+    pub pure_pad_bp: [usize; 2],
     /// Short-read scores profile the in-repeat efficiency (`gc_dropout`); set only on the
     /// re-solve of a locus whose called alleles lack the pure pairs `gc_ratio` predicts.
     pub gc_profile_irr: bool,
@@ -419,10 +423,10 @@ impl SampleProfile {
             gc_ratio: gcr.0,
             gc_extrapolated: gcr.1,
             tract_gc,
+            pure_pad_bp: pure_pad_bp(locus, ref_ctx, (mean_read_len, assay, tech), cfg),
             gc_profile_irr: false,
             depth_tempered: None,
-            short_model: cfg
-                .short_model
+            short_model: (cfg.short_model)
                 .for_read_tech(tech.is_long_read())
                 .for_gc_locus(assay, gcr.2),
             pmf: ins.pmf,
@@ -489,19 +493,48 @@ impl SampleProfile {
 
     /// Start positions of the pure in-repeat pairs of a `len_bp` allele: fragments inside it
     /// widened by `min_anchor_bp - 1` bp each side, the flank a mate reads unanchored (ws-29),
-    /// so `len + 2 pad + 1 - x` starts of an `x` bp fragment. A single-end fragment is the read
+    /// plus the pooled flank band past it (`pure_pad_bp`, ws-42e), so
+    /// `len + pads + 1 - x` starts of an `x` bp fragment. A single-end fragment is the read
     /// itself (ws-30).
     #[must_use]
     pub fn pure_pair_positions(&self, len_bp: u32) -> f64 {
+        let extra = u32::try_from(self.pooled_band_bp(len_bp)).unwrap_or(0);
+        self.pure_pair_efficiency(len_bp) * self.pure_span(len_bp.saturating_add(extra))
+    }
+
+    /// Of the local classes' expected positions, the pooled band's fragments
+    /// ([`Self::pure_pair_positions`] takes them): they are not seen at the locus.
+    #[must_use]
+    pub fn pooled_band_positions(&self, len_bp: u32) -> f64 {
+        let extra = u32::try_from(self.pooled_band_bp(len_bp)).unwrap_or(0);
+        if extra == 0 {
+            return 0.0;
+        }
+        self.pure_span(len_bp.saturating_add(extra)) - self.pure_span(len_bp)
+    }
+
+    /// Positions of pure in-repeat fragments inside `len_bp` plus the unanchored band.
+    fn pure_span(&self, len_bp: u32) -> f64 {
         let pad = self.short_model.min_anchor_bp.saturating_sub(1);
         let window = u32::try_from(2 * pad + 1).unwrap_or(0);
         let padded = len_bp.saturating_add(window);
-        let span = if self.is_paired_end {
+        if self.is_paired_end {
             self.expected_excess_span(padded)
         } else {
             (f64::from(padded) - self.mean_read_len).max(0.0)
-        };
-        self.pure_pair_efficiency(len_bp) * span
+        }
+    }
+
+    /// Flank bases past the unanchored band a pooled mate of a `len_bp` allele reads, both sides:
+    /// side pad `k` counts where the mate's `read - k` repeat bases fit the allele (`k >= read -
+    /// len`), so an allele shorter than a read gains none until its mates can be pure.
+    fn pooled_band_bp(&self, len_bp: u32) -> usize {
+        let band = self.short_model.min_anchor_bp.saturating_sub(1);
+        let read = f64_to_u32_clamped(self.mean_read_len.round()) as usize;
+        let lo = (band + 1).max(read.saturating_sub(len_bp as usize));
+        (self.pure_pad_bp.iter())
+            .map(|&k| (k + 1).saturating_sub(lo))
+            .sum()
     }
 
     /// Kept share of a `len_bp` allele's pure pairs (`gc_dropout.tract_efficiency` at the tract

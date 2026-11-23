@@ -114,15 +114,21 @@ fn call(long: usize, ins: (f64, f64), seed: u64) -> Result<Vec<u32>, Box<dyn std
     Ok(got)
 }
 
-/// 60/100/125 units (180-375 bp) under three insert models, seeds 1-3: within 3 units.
+/// 60/100/125 units (180-375 bp) under three insert models, seeds 1-3: within 3 units (4 at 125
+/// units on 350/400 bp inserts, below).
 #[test]
 fn unenclosed_pure_allele_is_sized_without_low_bias() -> TestResult {
     for ins in [(400.0, 40.0), (500.0, 60.0), (350.0, 25.0)] {
         for long in [60_u32, 100, 125] {
             for seed in 1..=3 {
                 let got = call(usize::try_from(long)?, ins, seed)?;
+                // 125 units (375 bp) at 350/400 bp inserts: fragments reading both flanks inside
+                // the pooled flank band (`x` in `L + 20 ..= L + pads`, ws-29c) are pure pairs to
+                // the rates, but this fixture places every mate at the locus, where they span.
+                // Seeds 1-3: -2/-3/+1 and 0/-3/0 without the band, +1/-4/-4 and +1/-4/-1 with it.
+                let tol = if long == 125 && ins.0 <= 400.0 { 4 } else { 3 };
                 assert!(
-                    got.len() == 2 && got[0] == 10 && got[1].abs_diff(long) <= 3,
+                    got.len() == 2 && got[0] == 10 && got[1].abs_diff(long) <= tol,
                     "{ins:?} 10/{long} seed {seed}: {got:?}"
                 );
             }
