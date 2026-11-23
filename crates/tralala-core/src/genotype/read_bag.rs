@@ -1,34 +1,101 @@
 //! Compact held form of a locus's harvested reads (#56): every read waits for genotyping as one
-//! allocation with its sequence 4-bit packed, and is decoded back to a [`RawReadRecord`] per use.
+//! allocation with its sequence and qualities palette-packed, and is decoded back to a
+//! [`RawReadRecord`] per use.
 
 use super::LocusHarvestInput;
 use super::types::RawReadRecord;
 use crate::catalog::LocusSpec;
 use crate::genotype::LocusRefContext;
 
-/// `BAM` 4-bit base codes.
-const NT16: &[u8; 16] = b"=ACMGRSVTWYHKDBN";
+/// A palette of at most this many values packs at 4 bits a value (at most 4: at 2 bits).
+const MAX_PALETTE: usize = 16;
 
-/// `NT16` code of each byte, `16` for a byte outside it.
-const CODE: [u8; 256] = {
-    let mut t = [16_u8; 256];
-    let mut i: u8 = 0;
-    while i < 16 {
-        t[NT16[i as usize] as usize] = i;
-        i += 1;
+/// A palette: up to [`MAX_PALETTE`] distinct bytes, ascending, and how many (`0`: verbatim).
+type Palette = ([u8; MAX_PALETTE], u8);
+
+/// The distinct bytes of `v`, or none (verbatim) when there are more than [`MAX_PALETTE`].
+fn palette(v: &[u8]) -> Palette {
+    let mut seen = [false; 256];
+    for &b in v {
+        seen[usize::from(b)] = true;
     }
-    t
-};
+    let (mut pal, mut n) = ([0_u8; MAX_PALETTE], 0_u8);
+    for b in (0..=u8::MAX).filter(|&b| seen[usize::from(b)]) {
+        let Some(slot) = pal.get_mut(usize::from(n)) else {
+            return (pal, 0);
+        };
+        *slot = b;
+        n += 1;
+    }
+    (pal, n)
+}
 
-/// One held read: [`RawReadRecord`] scalars plus one blob of `qname | seq | qual | CIGAR`.
+/// `(bits a value, values a byte)` under a palette of `n` values.
+const fn width(n: usize) -> (usize, usize) {
+    if n <= 4 { (2, 4) } else { (4, 2) }
+}
+
+/// Held bytes of `len` values under a palette of `n` (`0`: verbatim).
+const fn held_len(len: usize, n: usize) -> usize {
+    if n == 0 {
+        len
+    } else {
+        n + len.div_ceil(width(n).1)
+    }
+}
+
+/// Appends `v`: its palette `pal`, then its palette indices packed low bits first; or `v`
+/// verbatim (an empty palette).
+fn pack(v: &[u8], (pal, n): Palette, blob: &mut Vec<u8>) {
+    let pal = &pal[..usize::from(n)];
+    if pal.is_empty() {
+        blob.extend_from_slice(v);
+        return;
+    }
+    let mut index = [0_u8; 256];
+    for (i, &b) in (0_u8..).zip(pal) {
+        index[usize::from(b)] = i;
+    }
+    blob.extend_from_slice(pal);
+    let (bits, per_byte) = width(pal.len());
+    for chunk in v.chunks(per_byte) {
+        let shifts = (0..).step_by(bits);
+        blob.push(
+            chunk
+                .iter()
+                .zip(shifts)
+                .fold(0, |acc, (&b, s)| acc | (index[usize::from(b)] << s)),
+        );
+    }
+}
+
+/// The `len` values [`pack`] held in `held` under a palette of `n`.
+fn unpack(held: &[u8], n: usize, len: usize) -> Vec<u8> {
+    if n == 0 {
+        return held.to_vec();
+    }
+    let (pal, packed) = held.split_at(n);
+    let (bits, per_byte) = width(n);
+    let mask = (1_u8 << bits) - 1;
+    packed
+        .iter()
+        .flat_map(|&b| (0..per_byte).map(move |k| (b >> (k * bits)) & mask))
+        .take(len)
+        .map(|i| pal[usize::from(i)])
+        .collect()
+}
+
+/// One held read: [`RawReadRecord`] scalars plus one blob of `qname | seq | qual | CIGAR`, with
+/// `seq` and `qual` each packed by its own palette.
 #[derive(Debug, Clone, PartialEq)]
 pub struct HeldRead {
     blob: Box<[u8]>,
     qname_len: usize,
     seq_len: usize,
     qual_len: usize,
-    /// `seq` is held as `NT16` nibbles (else verbatim: a byte outside the alphabet).
-    packed: bool,
+    /// Palette lengths of `seq` and `qual` (`0`: held verbatim).
+    seq_pal: u8,
+    qual_pal: u8,
     has_sa: bool,
     off_target: bool,
     flag: u16,
@@ -44,23 +111,6 @@ pub struct HeldRead {
     pos0: i64,
     end0: i64,
     next_pos0: i64,
-}
-
-fn pack_seq(seq: &[u8], blob: &mut Vec<u8>) {
-    for pair in seq.chunks(2) {
-        let code = |i: usize| pair.get(i).map_or(0, |&b| CODE[usize::from(b)]);
-        blob.push((code(0) << 4) | code(1));
-    }
-}
-
-fn unpack_seq(nibbles: &[u8], len: usize) -> Vec<u8> {
-    let base = |n: u8| NT16[usize::from(n & 0xF)];
-    let mut seq: Vec<u8> = nibbles
-        .iter()
-        .flat_map(|&b| [base(b >> 4), base(b)])
-        .collect();
-    seq.truncate(len);
-    seq
 }
 
 impl HeldRead {
@@ -88,28 +138,22 @@ impl HeldRead {
             cigar_ops,
             off_target,
         } = r;
-        let packed = seq.iter().all(|&b| CODE[usize::from(b)] < 16);
-        let seq_bytes = if packed {
-            seq.len().div_ceil(2)
-        } else {
-            seq.len()
-        };
-        let mut blob =
-            Vec::with_capacity(qname.len() + seq_bytes + qual.len() + 4 * cigar_ops.len());
+        let (seq_pal, qual_pal) = (palette(&seq), palette(&qual));
+        // Exact size: no regrowth or shrink copy per held read.
+        let held = held_len(seq.len(), usize::from(seq_pal.1))
+            + held_len(qual.len(), usize::from(qual_pal.1));
+        let mut blob = Vec::with_capacity(qname.len() + held + 4 * cigar_ops.len());
         blob.extend_from_slice(&qname);
-        if packed {
-            pack_seq(&seq, &mut blob);
-        } else {
-            blob.extend_from_slice(&seq);
-        }
-        blob.extend_from_slice(&qual);
+        pack(&seq, seq_pal, &mut blob);
+        pack(&qual, qual_pal, &mut blob);
         blob.extend(cigar_ops.iter().flat_map(|op| op.to_le_bytes()));
         Self {
             blob: blob.into_boxed_slice(),
             qname_len: qname.len(),
             seq_len: seq.len(),
             qual_len: qual.len(),
-            packed,
+            seq_pal: seq_pal.1,
+            qual_pal: qual_pal.1,
             has_sa,
             off_target,
             flag,
@@ -138,21 +182,13 @@ impl HeldRead {
     /// The read as pushed.
     #[must_use]
     pub fn decode(&self) -> RawReadRecord {
+        let (seq_pal, qual_pal) = (usize::from(self.seq_pal), usize::from(self.qual_pal));
         let rest = &self.blob[self.qname_len..];
-        let seq_bytes = if self.packed {
-            self.seq_len.div_ceil(2)
-        } else {
-            self.seq_len
-        };
-        let (seq, rest) = rest.split_at(seq_bytes);
-        let (qual, cigar) = rest.split_at(self.qual_len);
+        let (seq, rest) = rest.split_at(held_len(self.seq_len, seq_pal));
+        let (qual, cigar) = rest.split_at(held_len(self.qual_len, qual_pal));
         RawReadRecord {
-            seq: if self.packed {
-                unpack_seq(seq, self.seq_len)
-            } else {
-                seq.to_vec()
-            },
-            qual: qual.to_vec(),
+            seq: unpack(seq, seq_pal, self.seq_len),
+            qual: unpack(qual, qual_pal, self.qual_len),
             cigar_ops: cigar
                 .as_chunks::<4>()
                 .0

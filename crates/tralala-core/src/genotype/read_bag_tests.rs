@@ -74,3 +74,23 @@ fn held_read_takes_a_new_cpg_mean() {
         }]
     );
 }
+
+#[test]
+fn bases_and_qualities_pack_by_their_palette() {
+    // Up to 4 distinct values pack at 2 bits, up to 16 at 4 bits (each after its palette);
+    // more are held verbatim. NovaSeq-binned qualities and plain ACGT take the 2-bit form.
+    let cycle = |vals: &[u8]| -> Vec<u8> { (0..151).map(|i| vals[i % vals.len()]).collect() };
+    let q16: Vec<u8> = (2..18).collect();
+    let q17: Vec<u8> = (0..17).collect();
+    let wide = b"ACGTN=MRSVWYHKDBacgt";
+    for (seq, qual, held_seq, held_qual) in [
+        (cycle(b"ACGT"), cycle(&[2, 12, 23, 37]), 4 + 38, 4 + 38),
+        (cycle(b"ACGTN"), cycle(&q16), 5 + 76, 16 + 76),
+        (cycle(wide), cycle(&q17), 151, 151),
+    ] {
+        let r = read(b"q", &seq, &qual, &[0x974]);
+        let h = HeldRead::new(r.clone());
+        assert_eq!(h.decode(), r);
+        assert_eq!(h.blob.len(), 1 + held_seq + held_qual + 4);
+    }
+}
