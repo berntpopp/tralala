@@ -221,6 +221,32 @@ pub(super) fn mark_lower_bound(
         .min(profile.short_model.gc_dropout.lower_bound_max_gq);
 }
 
+/// The shorter allele's posterior median lies past `ridge_cut` bp: on a supra-fragment ridge the
+/// MAP split of the sum is arbitrary (ws-29c: a hom 300/300 `CAG` MAP moved 142 -> 132 units
+/// across a 133-unit cut when in-band anchored IRRs became pure pairs, its 95 % HPD 120-403).
+pub(super) fn shorter_median_past(
+    post: &PosteriorSummary,
+    tbl: &ModelTables,
+    branches: &[ActiveBranch],
+    ridge_cut: f64,
+) -> bool {
+    let (Some(&g0), Some(marg)) = (post.map_indices.first(), post.order_marginals.first()) else {
+        return false;
+    };
+    let b = &branches[tbl.points[g0].branch_idx];
+    let fixed =
+        f64::from(b.uncounted_bp.saturating_add(b.counted_fixed_bp)) + f64::from(b.bp_offset);
+    let cut_u = (ridge_cut - fixed).max(0.0) / f64::from(b.unit_bp.max(1));
+    let total: f64 = marg.values().sum();
+    let mut acc = 0.0;
+    marg.iter()
+        .find(|&(_, &p)| {
+            acc += p;
+            acc >= 0.5 * total
+        })
+        .is_some_and(|(&u, _)| f64::from(u.saturating_sub(b.min_counted_units)) > cut_u)
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::{GridPoint, ModelTables};

@@ -37,6 +37,7 @@ pub mod pool_only;
 pub mod pool_shared;
 mod pool_split;
 mod posterior;
+mod pure_pad;
 mod read_bag;
 pub mod read_evidence;
 pub mod read_guard;
