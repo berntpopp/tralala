@@ -1,11 +1,11 @@
 //! Long-read flank anchors past the projected window (overflow) or behind a flank indel (reprobe).
 
 use super::{
-    AnchorCtx, AnchorState, FLANK_PROBE_BP, LONG_READ_MIN_BP, hit_fits_repeat,
-    memo_irr_motif_purity,
+    AnchorCtx, AnchorState, BOUNDARY_PROBE_BP, FLANK_PROBE_BP, LONG_READ_MIN_BP, hit_fits_repeat,
+    is_non_periodic_flank, left_coord_agrees_30bp, memo_irr_motif_purity, right_coord_agrees_30bp,
 };
 use crate::automaton::{DecompScratch, decompose_slice};
-use crate::genotype::types::LocusRefContext;
+use crate::genotype::types::{LocusRefContext, RawReadRecord};
 use crate::seq::revcomp_bytes;
 use crate::simd::{FlankAnchors, MyersHit, locate_flank_anchors};
 
@@ -312,18 +312,62 @@ fn reprobe_far_flank(
 
 /// `anchors` less a 64 bp probe placed with edits on read bases the locus motif tiles as well:
 /// repeat, not a junction (an `AG` flank run with `AAAG` interruptions fits the tract start).
+/// A side so dropped takes the longest read end that is exactly the flank's
+/// junction-side piece (`BOUNDARY_PROBE_BP..64` bp): the read ends inside the flank.
 pub(super) fn off_repeat(
     mut anchors: FlankAnchors,
-    slice: &[u8],
+    (slice, sub_off, read): (&[u8], usize, &RawReadRecord),
+    probes: (&[u8], &[u8]),
     ctx: AnchorCtx<'_>,
 ) -> FlankAnchors {
     let on_repeat =
         |h: Option<MyersHit>| h.is_some_and(|h| h.cost > 0 && hit_fits_repeat(slice, h, ctx));
     if on_repeat(anchors.left) {
-        (anchors.left, anchors.left_end) = (None, None);
+        anchors.left = end_piece(slice, (sub_off, read), (probes.0, true), ctx);
+        anchors.left_end = anchors.left.map(|h| h.end_exclusive());
     }
     if on_repeat(anchors.right) {
-        (anchors.right, anchors.right_start) = (None, None);
+        anchors.right = end_piece(slice, (sub_off, read), (probes.1, false), ctx);
+        anchors.right_start = anchors.right.map(|h| h.start_pos);
     }
     anchors
+}
+
+/// The longest read end of `BOUNDARY_PROBE_BP..probe.len()` bp equal to the flank's
+/// junction-side piece (left: read start = probe suffix; right: read end = probe prefix), as an
+/// exact hit; a shorter match is the flank's self-similarity. Not on a motif-pure piece, and a
+/// periodic piece only where the read's mapping agrees within 30 bp (the 20 bp rescue's rule).
+fn end_piece(
+    seq: &[u8],
+    (sub_off, read): (usize, &RawReadRecord),
+    (probe, is_left): (&[u8], bool),
+    ctx: AnchorCtx<'_>,
+) -> Option<MyersHit> {
+    let top = probe.len().min(seq.len() + 1);
+    let k = (BOUNDARY_PROBE_BP..top).rev().find(|&k| {
+        if is_left {
+            seq[..k] == probe[probe.len() - k..]
+        } else {
+            seq[seq.len() - k..] == probe[..k]
+        }
+    })?;
+    let start_pos = if is_left { 0 } else { seq.len() - k };
+    let hit = MyersHit {
+        start_pos,
+        end_pos: start_pos + k - 1,
+        cost: 0,
+    };
+    let (locus, contig) = (ctx.0, ctx.3);
+    let placed = if is_left {
+        left_coord_agrees_30bp(sub_off + k, read, (locus.start0, contig))
+    } else {
+        right_coord_agrees_30bp(
+            sub_off + seq.len(),
+            sub_off + start_pos,
+            read,
+            (locus.end, contig),
+        )
+    };
+    let piece = &seq[start_pos..start_pos + k];
+    (!hit_fits_repeat(seq, hit, ctx) && (placed || is_non_periodic_flank(piece))).then_some(hit)
 }

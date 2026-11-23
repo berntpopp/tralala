@@ -583,11 +583,8 @@ fn anchor_single_orientation(
     };
 
     let (sub_off, search_slice) = select_anchor_search_slice(seq, read, locus);
-    let anchors = off_repeat(
-        locate_flank_anchors(search_slice, lp, rp, max_err),
-        search_slice,
-        ctx,
-    );
+    let found = locate_flank_anchors(search_slice, lp, rp, max_err);
+    let anchors = off_repeat(found, (search_slice, sub_off, read), (lp, rp), ctx);
     let mut state: AnchorState = (
         anchors.left_end.map(|x| x + sub_off),
         anchors.right_start.map(|x| x + sub_off),
