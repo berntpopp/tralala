@@ -161,7 +161,9 @@ mod tests {
             ref_ctx: &ref_ctx,
             reads: &reads,
         };
-        let cfg = GenotypeConfig::default();
+        let mut cfg = GenotypeConfig::default();
+        // A WGS sample with its own GC curve: the pooled band applies (ws-36c r6).
+        cfg.short_model.gc_dropout.sample_survival = Some(0.70);
         let (_, locals, _, prep) =
             initial_locus_motif_weights(&inp, &cfg, &mut DecompScratch::new(), &Families::new());
         let pooled = locals.values().any(|s| s.contains(b"weak".as_slice()));
@@ -231,7 +233,9 @@ mod tests {
             ref_ctx: &ref_ctx,
             reads: &reads,
         };
-        let cfg = GenotypeConfig::default();
+        let mut cfg = GenotypeConfig::default();
+        // A WGS sample with its own GC curve: the pooled band applies (ws-36c r6).
+        cfg.short_model.gc_dropout.sample_survival = Some(0.70);
         let (_, locals, _, prep) =
             initial_locus_motif_weights(&inp, &cfg, &mut DecompScratch::new(), &Families::new());
         let pooled = locals.values().any(|s| s.contains(b"q".as_slice()));
