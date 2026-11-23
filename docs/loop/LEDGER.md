@@ -1863,3 +1863,29 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
 - Ruled out: depth tempering, the LB path, the length prior, ws-43 (never merged) and anchored-GC Jensen bias.
 - Leftover independent of GC: in-repeat fragments expected about 7 % high and about 4 % missed, about -5u total, inside the limit.
 - Referee asked to gate the low-depth and C9 long rows on the flat-top and no-GC arms, and report the sloped-top arms with their expected bias.
+
+## R169 (2026-11-24): phantom short allele fix (hg2err r2) merged; version 0.5.0; FREEZE
+
+- HG002 error triage, 80 loci (42 false het / 69 wrong PASS on the HiFi v2 stratum):
+  - 27 look like truth or scorer artefacts: HiFi alignments agree with the call, EH makes the identical call, and 11 have the truth indel 6-30 bp past the 5 bp pad.
+  - The remainder are mostly off by 1-2 units, spread over several classes; 2-mers are 40/80.
+  - Top caller-only class: phantom short allele. A read ending about 50 bp into a lookalike periodic flank let the 64 bp probe fit at the tract start, so it counted 0 units (chr17_16258069 (AG)16 called 0,34 PASS).
+- Fix d79aa42 (`fragment_anchor_overflow.rs`, `fragment_anchor.rs`):
+  - A 64 bp probe hit that the motif tiles about as well is dropped (`hit_fits_repeat`, as the 20 bp rescue already did).
+  - That side then takes the longest read end of at least 20 bp that exactly matches the flank's first bases. Pure-motif pieces are refused, and periodic pieces need the read's mapping to agree within 30 bp.
+  - r1 (c036d41) left those reads partial, and their lower bounds opened a +1 allele (catdense +11 wrong PASS, it4P118 HOLD).
+- Sim ACCEPT it4P119 (d79aa42 vs it4P117):
+  - guard=0;
+  - gqdiff over 28 cells: 0 GT/GQ moves outside catdense;
+  - catgt: 3 changes, all wrong -> right, 0 right -> wrong.
+- Real data, exact / false het / wrong PASS:
+
+| | before | after |
+|---|---|---|
+| HG002 raw | 1651 / 89 / 141 | 1652 / 88 / 138 |
+| HG002 HiFi v2 | 1607 / 42 / 69 | 1608 / 41 / 66 |
+| CHM | 1847 / 35 / 110 | 1849 / 35 / 108 |
+
+  Speed unchanged.
+- Version 0.5.0. The version tests now read CARGO_PKG_VERSION, not a literal. check.sh full green (940).
+- FREEZE: it4P119 is the freeze BASE. The v0.5.0 tag waits on the user.
