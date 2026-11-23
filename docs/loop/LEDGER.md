@@ -1891,3 +1891,21 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
 - FREEZE: it4P119 is the freeze BASE. The v0.5.0 tag waits on the user.
 
 - 2026-11-24: tag v0.5.0 on 2e8232c (user decision), pushed. Cycle summary published as a private doc.
+
+## N170 (2026-11-24): HG002 scorer v3 (alignment-based HiFi check)
+
+- cluster_v3/hg002strat3.py:
+  - Each HiFi read's genotype input is its net CIGAR length change inside the tract padded by P = 30 bp (primary reads, MAPQ >= 20, window covered + 10 bp), genotyped with v2's stutter-tolerant rule.
+  - A locus is set aside only if the alignment genotype is confident and contradicts GIAB, and v2 either agrees (79 loci) or has fewer than 15 usable reads (43 loci). 122 set aside in total.
+  - P = 30 covers every truth indel up to 29 bp outside the interval. tralala's numbers are flat from P 30 to 50, and pads of 40 or more pick up unrelated flank indels.
+  - Concordance with v2: 1340 / 1424 genotypes where both are confident. selfcheck ok.
+- HG002, exact / false het / wrong PASS, main 2e8232c vs EH 5.0:
+
+| | tralala | EH 5.0 | tralala - EH |
+|---|---|---|---|
+| raw | 1652 / 88 / 138 | 1610 / 109 / 217 | +42 / -21 / -79 |
+| v2 | 1608 / 41 / 66 | 1570 / 62 / 132 | +38 / -21 / -66 |
+| v3 | 1640 / 23 / 44 | 1597 / 42 / 108 | +43 / -19 / -64 |
+
+- About a third of the v2-stratum error was truth or scorer error, and it hit both callers alike, so the gap between them is unchanged.
+- Real tralala error is about 15-20 false het and 30-40 wrong PASS (v3 is an upper bound). Report raw + v3 from now on; v2 stays for continuity.
