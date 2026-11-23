@@ -61,6 +61,7 @@ fn ungated_count(tract: &[u8]) -> Result<u32, String> {
         branch_decomps,
         fit_norm_ln: 0.0,
         ev: None,
+        run_alt: None,
     };
     Ok(grid_count(&frag, obs_c, &tg_branch()))
 }
