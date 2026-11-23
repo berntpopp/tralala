@@ -235,3 +235,47 @@ fn the_pooled_flank_band_moves_from_the_local_classes_to_pure_pairs() {
     }
     assert!(prof.pure_pair_positions(450) > band.pure_pair_positions(450) + 1.0);
 }
+
+/// An anchored in-repeat fragment holds near-flank and repeat bases, so a measured `WGS` sample
+/// curve thins it at its own `GC` (the near flank's plus the repeat share of a mean anchored
+/// fragment, at most the allele), as it thins pure pairs at the tract's. sim lowdepthh15/c15
+/// FMR1 200/220 (`GC` 1.0, near flank 0.70) kept 0.54-0.80 of the expected anchored `IRR`s
+/// (gcnone 0.90-1.08); unthinned, the deficit sized the long allele 22-44 units short.
+/// Unchanged: switched off, capture, and without a measured sample curve.
+#[test]
+fn anchored_irrs_of_a_gc_rich_tract_keep_their_fragment_gc_share() {
+    use super::super::short_rates::expected_anchored_irrs as airr;
+    use crate::genotype::types::AssayMode;
+    let normal = |x: f64| (-((x - 380.0) / 60.0).powi(2) / 2.0).exp();
+    let pmf = (0..=5_000_u32)
+        .map(|x| if x < 20 { 0.0 } else { normal(f64::from(x)) })
+        .collect();
+    let Some(mut plain) = profile_on(pmf) else {
+        return;
+    };
+    (plain.tract_gc, plain.airr_flank_gc, plain.assay) = (Some(1.0), Some(0.7), AssayMode::Wgs);
+    let mut prof = plain.clone();
+    let gcd = &mut prof.short_model.gc_dropout;
+    gcd.sample_survival = Some(0.6);
+    *gcd = gcd.for_assay(AssayMode::Wgs);
+    let anchor = crate::num::usize_to_f64(prof.short_model.min_anchor_bp);
+    let mean_repeat = (prof.insert_mean + 150.0 - anchor) / 2.0;
+    let kept =
+        |share: f64| (prof.short_model.gc_dropout).tract_efficiency_at(0.3f64.mul_add(share, 0.7));
+    let want = kept(mean_repeat / prof.insert_mean);
+    assert!(want > 0.55 && want < 0.7, "{want}");
+    for len in [600_u32, 900] {
+        let got = airr(len, &prof) / airr(len, &plain);
+        assert!((got - want).abs() < 1e-9, "{len}: {got} vs {want}");
+    }
+    // A 200 bp allele's anchored fragments hold at most its 200 repeat bases.
+    let short = airr(200, &prof) / airr(200, &plain);
+    assert!((short - kept(200.0 / prof.insert_mean)).abs() < 1e-9 && short > want);
+    let mut off = prof.clone();
+    off.short_model.gc_dropout.anchored_tract_efficiency = false;
+    let mut capture = prof.clone();
+    capture.assay = AssayMode::Capture;
+    for p in [&off, &capture] {
+        assert_eq!(airr(600, p).to_bits(), airr(600, &plain).to_bits());
+    }
+}

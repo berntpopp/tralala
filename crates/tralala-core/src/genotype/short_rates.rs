@@ -6,7 +6,7 @@ use crate::genotype::fragment::{
 };
 use crate::genotype::params::ShortModelParams;
 use crate::genotype::short_grid::ActiveBranch;
-use crate::genotype::types::PcrMode;
+use crate::genotype::types::{AssayMode, PcrMode};
 use crate::genotype::weak_anchor::{end_weighted, partial_far_weight, weighted_irr_mass};
 use crate::num::{f64_to_u32_clamped, nearest_units, usize_to_f64};
 
@@ -380,7 +380,8 @@ pub(super) fn anchored_irr_point_rate(
             Some(w * mass_at(len))
         })
         .sum();
-    2.0 * profile.rho * profile.dup_scale * profile.gc_ratio * mass
+    let kept = profile.gc_ratio * anchored_irr_efficiency(len_bp, profile);
+    2.0 * profile.rho * profile.dup_scale * kept * mass
 }
 
 /// Pre-WS-2B placement: insert mass from `anchor + purity × length` to the allele end plus
@@ -422,19 +423,46 @@ pub(super) fn integrated_local_rate(len_bp: u32, unit_bp: u32, profile: &SampleP
     } else {
         0.0
     };
-    let airr = anchored_irr_positions(cross_both, profile);
+    let airr = anchored_irr_positions((len_bp, cross_both), profile);
     profile.rho * (cross_both + lambda_part + airr - pooled_band(len_bp, profile)).max(0.0)
 }
 
 /// The pooled flank band's fragments at the anchored-`IRR` rate: pure pairs, not local (ws-42e).
 fn pooled_band(len_bp: u32, profile: &SampleProfile) -> f64 {
-    let gc = profile.gc_ratio.max(profile.short_model.airr_min_gc_ratio);
-    gc * profile.dup_scale * profile.pooled_band_positions(len_bp)
+    airr_gc(len_bp, profile) * profile.dup_scale * profile.pooled_band_positions(len_bp)
+}
+
+/// The anchored-`IRR` positions' `GC` factor: `gc_ratio` thinned by [`anchored_irr_efficiency`],
+/// floored at `airr_min_gc_ratio` (#21.2: below it a longer hidden allele would be cheaper).
+fn airr_gc(len_bp: u32, profile: &SampleProfile) -> f64 {
+    let kept = profile.gc_ratio * anchored_irr_efficiency(len_bp, profile);
+    kept.max(profile.short_model.airr_min_gc_ratio)
+}
+
+/// Kept share of a `len_bp` allele's anchored-`IRR` fragments under the sample's measured
+/// `GC` curve (`gc_dropout.anchored_tract_efficiency`, fmr1ld): the efficiency at their `GC`, the
+/// near flank's plus the repeat share of a mean anchored fragment, `(insert + read - anchor) / 2`
+/// repeat bases of a mean insert, at most the allele. `1` off, off `WGS`, without a sample
+/// estimate, or without the tract or flank `GC`.
+pub(super) fn anchored_irr_efficiency(len_bp: u32, profile: &SampleProfile) -> f64 {
+    let p = &profile.short_model.gc_dropout;
+    let measured = p.anchored_tract_efficiency
+        && profile.assay == AssayMode::Wgs
+        && p.sample_survival.is_some();
+    let (Some(tract), Some(flank), true) = (profile.tract_gc, profile.airr_flank_gc, measured)
+    else {
+        return 1.0;
+    };
+    let ins = profile.insert_mean.max(1.0);
+    let anchor = usize_to_f64(profile.short_model.min_anchor_bp);
+    let repeat = (0.5 * (ins + profile.mean_read_len - anchor)).min(f64::from(len_bp));
+    let share = (repeat / ins).clamp(0.0, 1.0);
+    p.tract_efficiency_at(share.mul_add(tract - flank, flank))
 }
 
 /// Anchored-`IRR` positions (per `rho`) of an allele whose spanning positions are `cross_both`:
 /// the in-repeat share of [`integrated_local_rate`].
-fn anchored_irr_positions(cross_both: f64, profile: &SampleProfile) -> f64 {
+fn anchored_irr_positions((len_bp, cross_both): (u32, f64), profile: &SampleProfile) -> f64 {
     let p = &profile.short_model;
     let r_bp = f64_to_u32_clamped(profile.mean_read_len).max(p.min_model_read_len_bp) as usize;
     // The inner mate has no anchor once it reaches past read - anchor into the repeat: IRR
@@ -442,8 +470,7 @@ fn anchored_irr_positions(cross_both: f64, profile: &SampleProfile) -> f64 {
     let all_x = profile.expected_spanning_positions(r_bp + 1);
     // Clamped: each bp of allele turns ~1 spanning into ~2 IRR positions; gc < 0.5 would
     // make a longer hidden allele cheaper (#21.2).
-    let gc = profile.gc_ratio.max(p.airr_min_gc_ratio);
-    let lambda_airr = 2.0 * gc * (all_x - cross_both).max(0.0);
+    let lambda_airr = 2.0 * airr_gc(len_bp, profile) * (all_x - cross_both).max(0.0);
     lambda_airr * profile.dup_scale
 }
 
@@ -451,7 +478,10 @@ fn anchored_irr_positions(cross_both: f64, profile: &SampleProfile) -> f64 {
 /// ([`integrated_local_rate`]); pass the thinned profile of a thinned locus.
 pub(super) fn expected_anchored_irrs(len_bp: u32, profile: &SampleProfile) -> f64 {
     let min_span = len_bp as usize + 2 * profile.short_model.min_anchor_bp;
-    let airr = anchored_irr_positions(profile.expected_spanning_positions(min_span), profile);
+    let airr = anchored_irr_positions(
+        (len_bp, profile.expected_spanning_positions(min_span)),
+        profile,
+    );
     profile.rho * (airr - pooled_band(len_bp, profile)).max(0.0)
 }
 
