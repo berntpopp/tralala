@@ -106,13 +106,13 @@ pub(crate) fn harvested_label(
 
 /// `p` with its top `tract_efficiency` knot set from the sample's `GC`-rich fragments near the
 /// sinks (`gc_dropout.sample_tract`, ws-36) and the `##tralala_tract_survival=` header value;
-/// unchanged (`None`) when off, the harvest fetched no sinks, the input has no region index, or
-/// the assay is set to capture/amplicon. The estimate applies at `WGS` loci only (user decision
-/// 2026-11-22); with too little evidence the constant stays, and the header says so.
+/// unchanged (`None`) when off, there are no sinks, the input is long reads or has no region
+/// index, or the assay is set to capture/amplicon. The estimate applies at `WGS` loci only (user
+/// decision 2026-11-22); with too little evidence the constant stays, and the header says so.
 pub(crate) fn sample_tract_survival(
     args: &crate::cli::CallArgs,
     fasta: &tralala_io::fasta::IndexedFasta,
-    (sinks, used): (&[SinkTract], bool),
+    sinks: &[SinkTract],
     p: &ShortModelParams,
 ) -> Result<(ShortModelParams, Option<String>), String> {
     let st = &p.gc_dropout.sample_tract;
@@ -121,15 +121,21 @@ pub(crate) fn sample_tract_survival(
     let Some(path) = args
         .bam
         .as_deref()
-        .filter(|_| st.enabled && p.gc_dropout.tract_efficiency_enabled && used && wgs_possible)
+        .filter(|_| st.enabled && p.gc_dropout.tract_efficiency_enabled && wgs_possible)
+        .filter(|_| !sinks.is_empty())
     else {
         return Ok((*p, None));
     };
     let reference = args.reference.as_path();
     let cfg = (st, p.sink_fetch_window_bp, p.io_merge_gap_bytes);
-    let tally =
-        tralala_io::harvest::frag_gc::sample_fragment_gc((path, reference), fasta, sinks, cfg)
-            .map_err(|e| format!("GC-rich fragment fetch failed on '{}': {e}", path.display()))?;
+    let tally = tralala_io::harvest::frag_gc::sample_fragment_gc(
+        (path, reference),
+        args.tech,
+        fasta,
+        sinks,
+        cfg,
+    )
+    .map_err(|e| format!("GC-rich fragment fetch failed on '{}': {e}", path.display()))?;
     let Some(t) = tally else {
         return Ok((*p, None));
     };

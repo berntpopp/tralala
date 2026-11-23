@@ -290,7 +290,10 @@ fn fallback_stem_name(path: &Path) -> String {
         .to_owned()
 }
 
-fn resolve_effective_tech(tech_hint: TechMode, platform_hint: Option<TechMode>) -> TechMode {
+pub(crate) fn resolve_effective_tech(
+    tech_hint: TechMode,
+    platform_hint: Option<TechMode>,
+) -> TechMode {
     if tech_hint == TechMode::Auto {
         platform_hint.unwrap_or(TechMode::Auto)
     } else {

@@ -6,15 +6,18 @@ use std::fs::File;
 use std::path::Path;
 use std::sync::Arc;
 
+use tralala_core::genotype::TechMode;
 use tralala_core::genotype::tract_survival::{FragGcTally, FragWindow, SampleTractParams, tally};
 
 use crate::bam::{BamIndexedReader, BamRecord};
 use crate::bgzf::VirtualOffset;
 use crate::error::IoError;
 use crate::fasta::IndexedFasta;
-use crate::harvest::SinkTract;
-use crate::harvest::bam_convert::{resolve_bam_contig_id, resolve_fasta_contig_name};
+use crate::harvest::bam_convert::{
+    platform_hint_from_header, resolve_bam_contig_id, resolve_fasta_contig_name,
+};
 use crate::harvest::source::{Fetched, IndexedAlignments, contig_runs, fetch_jobs_in_order};
+use crate::harvest::{SinkTract, resolve_effective_tech};
 
 /// `SAM` flags a counted fragment must not carry: unmapped, mate unmapped, secondary,
 /// `QC` fail, duplicate, supplementary (`0xF0C`, as `fraggc.py`'s `-F 3852`).
@@ -157,30 +160,37 @@ fn build_windows(
     Ok(out)
 }
 
+/// `None` for a long-read input (`tech_hint`, else its header's platform), as the harvest
+/// routes no pair to its sinks.
 fn tally_reader<R: IndexedAlignments + Send>(
     readers: (&mut R, &(impl Fn() -> Result<R, IoError> + Sync)),
-    (fasta, sinks): (&IndexedFasta, &[SinkTract]),
+    (fasta, sinks, tech_hint): (&IndexedFasta, &[SinkTract], TechMode),
     p: &SampleTractParams,
     window_bp: u64,
-) -> Result<FragGcTally, IoError> {
+) -> Result<Option<FragGcTally>, IoError> {
+    let platform = platform_hint_from_header(readers.0.header());
+    if resolve_effective_tech(tech_hint, platform).is_long_read() {
+        return Ok(None);
+    }
     let mut windows = build_windows(readers.0.header(), fasta, sinks, p)?;
     fetch_windows(readers, &mut windows, p, window_bp)?;
     let windows: Vec<FragWindow> = windows.into_iter().map(|w| w.1).collect();
-    Ok(tally(&windows, p))
+    Ok(Some(tally(&windows, p)))
 }
 
 /// The `GC`-rich fragment tally of an indexed `BAM`, or of a `CRAM` decoded against
-/// `reference`; `None` for `stdin` or an unindexed `BAM` (no region fetch).
+/// `reference`; `None` for `stdin`, an unindexed `BAM` (no region fetch) or long reads.
 ///
 /// # Errors
 /// Reader, index, `FASTA` or decode failures.
 pub fn sample_fragment_gc(
     (path, reference): (&Path, &Path),
+    tech_hint: TechMode,
     fasta: &IndexedFasta,
     sinks: &[SinkTract],
     (p, window_bp, merge_gap): (&SampleTractParams, u64, u64),
 ) -> Result<Option<FragGcTally>, IoError> {
-    let ctx = (fasta, sinks);
+    let ctx = (fasta, sinks, tech_hint);
     if path == Path::new("-") {
         return Ok(None);
     }
@@ -193,7 +203,7 @@ pub fn sample_fragment_gc(
             let mut reader = crate::cram::CramIndexedReader::open(path, reference)?;
             let siblings = reader.siblings();
             let open = || siblings.open();
-            return tally_reader((&mut reader, &open), ctx, p, window_bp).map(Some);
+            return tally_reader((&mut reader, &open), ctx, p, window_bp);
         }
         #[cfg(not(feature = "cram"))]
         return Ok(None);
@@ -210,5 +220,5 @@ pub fn sample_fragment_gc(
         BamIndexedReader::from_parts(File::open(path)?, Arc::clone(&index))
             .map(|r| r.with_merge_gap_bytes(merge_gap))
     };
-    tally_reader((&mut reader, &open), ctx, p, window_bp).map(Some)
+    tally_reader((&mut reader, &open), ctx, p, window_bp)
 }
