@@ -50,6 +50,8 @@ pub(crate) struct EnclosingFrag {
     pub(crate) fit_norm_ln: f64,
     /// Its read evidence when enabled ([`crate::genotype::read_evidence`]).
     pub(crate) ev: Option<ReadEvidence>,
+    /// Units to an equally likely other count ([`super::run_soft`]); `None`: a hard count.
+    pub(crate) run_alt: Option<i32>,
 }
 
 /// Non-enclosing mate pair with 5' flank start `u_L` and 3' flank end `u_R`.
@@ -627,11 +629,9 @@ pub(crate) fn reconcile_and_classify_short_capped(
     settle_pending_irrs(sink.pending_irrs, &mut sink.frags);
     env.sat.scrub(&mut sink.frags);
     settle_edge_cuts(sink.edge_cuts, &mut sink.frags, p.edge_insert_min_reads);
-    let ratio = if total_grp > p.max_short_templates {
-        usize_to_f64(kept_grp) / usize_to_f64(total_grp)
-    } else {
-        1.0
-    };
+    super::run_soft::settle(&mut sink.frags.enclosing, locus);
+    // Unthinned, every template is kept (1.0); no templates at all is NaN, which `min` drops.
+    let ratio = (usize_to_f64(kept_grp) / usize_to_f64(total_grp)).min(1.0);
     (sink.frags, ratio)
 }
 
