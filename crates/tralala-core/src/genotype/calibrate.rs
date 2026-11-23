@@ -400,7 +400,7 @@ impl SampleProfile {
         }
         let rho = flank_depth / (2.0 * mean_read_len * usize_to_f64(ploidy.max(1)));
         let gc_bins = (flank_depth, &cfg.short_model.gc_dropout);
-        let (gc_ratio, gc_extrapolated) = estimate_gc_ratio(&depth_vec, locus, ref_ctx, gc_bins);
+        let gcr = estimate_gc_ratio(&depth_vec, locus, ref_ctx, gc_bins);
         let tract_gc = tract_gc_of(ref_ctx);
 
         Self {
@@ -416,15 +416,15 @@ impl SampleProfile {
             insert_sd: ins.sd,
             f99_insert: ins.f99,
             max_insert: ins.max_ins,
-            gc_ratio,
-            gc_extrapolated,
+            gc_ratio: gcr.0,
+            gc_extrapolated: gcr.1,
             tract_gc,
             gc_profile_irr: false,
             depth_tempered: None,
             short_model: cfg
                 .short_model
                 .for_read_tech(tech.is_long_read())
-                .for_gc_assay(assay),
+                .for_gc_locus(assay, gcr.2),
             pmf: ins.pmf,
             ln_pmf: ins.ln_pmf,
             cdf: ins.cdf,

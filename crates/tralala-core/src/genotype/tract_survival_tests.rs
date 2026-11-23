@@ -236,6 +236,31 @@ fn sample_survival_applies_at_wgs_loci_only() {
     assert!(SampleTractParams::default().enabled);
 }
 
+/// ws-36c r3: a locus's expected pairs scale with its own flank depth, so the sample's top
+/// applies relative to the fitted survival at the flank's mean `GC` (CHM: knee 0.4, ramp 0.67,
+/// top 0.65; a `GC` 0.6 flank keeps 0.85 of the low-`GC` baseline). Capture loci, a sample
+/// without a curve or a locus without flank `GC` keep the former value.
+#[test]
+fn sample_top_is_relative_to_the_flank() {
+    use crate::genotype::types::AssayMode;
+    let base = GcDropoutParams {
+        sample_survival: Some(0.65),
+        ..GcDropoutParams::default()
+    };
+    let curved = GcDropoutParams {
+        sample_curve: Some((0.4, 0.67)),
+        ..base
+    };
+    let top = |q: GcDropoutParams| q.tract_efficiency[2][1];
+    let flank = 1.0 + (0.2 / 0.45) * (0.67 - 1.0);
+    let got = top(curved.for_locus(AssayMode::Wgs, Some(0.6)));
+    assert!((got - 0.65 / flank).abs() < 1e-12, "{got}");
+    assert!((top(curved.for_locus(AssayMode::Wgs, Some(0.35))) - 0.65).abs() < 1e-12);
+    assert!((top(curved.for_locus(AssayMode::Wgs, None)) - 0.65).abs() < 1e-12);
+    assert!((top(base.for_locus(AssayMode::Wgs, Some(0.6))) - 0.65).abs() < 1e-12);
+    assert!((top(curved.for_locus(AssayMode::Capture, Some(0.6))) - 0.70).abs() < 1e-12);
+}
+
 /// The fit's edges: no information gives no estimate even at `min_information` `0`; no kept
 /// high-`GC` fragment floors the top knot at `min_efficiency`; only high-`GC` ones hit
 /// `max_survival`.
