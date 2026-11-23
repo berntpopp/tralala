@@ -1769,3 +1769,27 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
 - Rejected: 0992109, a linear loss ramp from 0.6 to 0.85. The band then dominates, so the slope is lost (difference -0.003), and HG002/CHM Top swings to 1.00/0.68.
 - Candidate: 6d6c9e2, new `sample_tract.low_gc` = 0.6 with the 0.6-0.85 band left out. It overcorrects in the sim: gaarep 0.713 vs 0.82, gaaslope 0.678 vs ~0.78. It keeps the slope (-0.035, SE 0.002), but information per sweep falls from 191 to 33. HG002 Top goes 0.864 -> 0.907 and CHM 0.808 -> 0.796. rwspeed HG002/CHM: 0 changed rows. check.sh full green (929).
 - Suspected confound (unproven): the sim's background is only ~1 kb around each tract, so the covered-span edges set the comparison set. Asked the referee for a sinkbg variant with background over the full ±1000 bp windows; the leave-out will be re-scored there. Alternative: fit the sim-curve shape restricted to fragment lengths with high-GC placements (oracle 0.83), not implemented.
+
+## N164 (2026-11-23): HG002 HiFi-checked stratum audited; v1 numbers overstated, superseded by hg002strat2
+
+- Audit of the 353 loci v1 set aside (main 1d61206 VCFs vs EH 5.0):
+  - (a) 188: 171 HiFi anchor failures where the tract can't be measured (the 12 bp flank marker's first match lands in a repetitive flank, giving impossible lengths such as -6 bp or 4.6 kb); 11 where robust HiFi agrees with GIAB; 6 real 6 bp flank-convention cases.
+  - (b) 47 likely GIAB errors.
+  - (c) 49 ambiguous; 25 of these are stutter-split long hets that v1 called hom.
+  - (d) 69 one-unit differences, 36 of them GIAB hom vs a clean HiFi het.
+  - The 6 bp convention scores both callers the same (0 / 3 / 6). v1 wrongly set aside 231 loci (a1 + a2 + c) holding 53 tralala and 90 EH wrong PASS.
+- cluster_v3/hg002strat2.py is the new HiFi check:
+  - a read counts only if both flank markers occur exactly once in it;
+  - stutter-tolerant genotype: het if the second allele holds >= 30 % of reads, hom if <= 12 %, at least 15 reads;
+  - a locus is set aside only when HiFi is confident and contradicts GIAB.
+  - selfcheck ok. Raw scoring is unchanged.
+- Main e07f97a (= 1d61206 calls), exact / false het / wrong PASS:
+
+| | tralala | EH 5.0 | n |
+|---|---|---|---|
+| raw | 1650 / 90 / 141 | 1610 / 109 / 217 | |
+| HiFi-checked v2 | 1606 / 43 / 69 | 1570 / 62 / 132 | 1703; 125 set aside |
+| v1 (R158-R162 numbers) | 1452 / 15 / 16 | 1433 / 30 / 42 | |
+
+- v1 is superseded: its HiFi-checked figures understated both callers' errors and shrank the tralala-EH gap (wrong PASS -26 under v1 vs -63 under v2). Report raw + v2 from now on.
+- Limits: the strict unique-marker rule keeps 13 plausible loci with repeated markers in scoring against GIAB (errs toward raw). chmstrat was not audited.
