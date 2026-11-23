@@ -621,3 +621,53 @@ fn hamming_within_matches_full_count_under_cap() {
         }
     }
 }
+
+/// hg38 `chr17:16258069` `(AG)16` flanks (chr17:16257870-16258069 and 16258102-16258301): the right
+/// flank is `AAAG(AG)9AAAG(AG)6AAAG(AG)8`, an AG run with sparse `AAAG` interruptions.
+const AG17_LEFT: &[u8] = b"GCCTGGCCAACATGGTGAAACCCCATCTCTACTAAAAATACAAATTAACTGGGTGTTGTGGCGGGCACCTGTAATCCCAGCTACTTGGGAGGTTGAGGTG\
+GGAGAATCGCTTGAACCTGGGAGGCTGAGGTTGCAGTGAGTTGAGATAGCGCCACTGCACTCCAGCCTGGGCCACAGGAGCAAAACTTTGTCAGAAAGAA";
+const AG17_RIGHT: &[u8] = b"AAAGAGAGAGAGAGAGAGAGAGAAAGAGAGAGAGAGAAAGAGAGAGAGAGAGAGAGAAAACTCGGAAGTAGACTTTTTTTTTCTTTTTTTTTTTTTTAGA\
+TGGAGTCTTGCTCTGTCGCCCAGGCTGGAGTGCAGTGGCGTGATCTTGGCTCACTGCAACCTCTGCCTCCCAGGTTCAAGCAATTCTTCTGCCTCTGCCT";
+
+/// `HG002` `RW_pos_chr17_16258069` (GIAB and HiFi 17,17): a read ending ~50 bp into that right
+/// flank cannot hold the full 64 bp right probe at the junction, but the probe fits with a few
+/// edits at the tract start, so 5 of 14 enclosing reads counted 0 units and the call was 0/17
+/// at `PASS`. A probe placed with edits on read bases the motif tiles as well is not a junction.
+#[test]
+fn a_flank_probe_placed_on_lookalike_repeat_bases_is_no_junction() -> Result<(), String> {
+    let mut specs = parse_trgt_catalog("chr17\t200\t232\tID=AG;MOTIFS=AG;STRUC=(AG)n\n")
+        .map_err(|e| e.to_string())?;
+    let locus = specs.remove(0);
+    let window = [AG17_LEFT, &b"AG".repeat(16), AG17_RIGHT].concat();
+    let ctx = LocusRefContext::from_window(&locus, 0, &window).map_err(|e| e.to_string())?;
+    let mut scratch = DecompScratch::default();
+    let hap = [AG17_LEFT, &b"AG".repeat(17), AG17_RIGHT].concat();
+    let mut bad = Vec::new();
+    for h in 0..=hap.len() - 151 {
+        let pos0 = i64::try_from(h.min(200)).map_err(|e| e.to_string())?;
+        let rec = RawReadRecord {
+            seq: hap[h..h + 151].to_vec(),
+            qual: vec![37; 151],
+            pos0,
+            end0: pos0 + 151,
+            mapq: 60,
+            cigar_ops: vec![151 << 4],
+            ..RawReadRecord::default()
+        };
+        let hit = locate_read_anchors(&rec, &locus, &ctx, &ShortModelParams::default());
+        if let (Some(le), Some(rs)) = (hit.left_end, hit.right_start)
+            && le <= rs
+        {
+            let cn =
+                decompose_slice(&locus, &hit.seq_plus[le..rs], None, false, &mut scratch).repcn;
+            if cn != 17 {
+                bad.push((h, cn));
+            }
+        }
+    }
+    if bad.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("miscounted (offset, repcn): {bad:?}"))
+    }
+}
