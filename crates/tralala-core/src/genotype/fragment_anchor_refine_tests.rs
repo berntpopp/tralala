@@ -504,3 +504,45 @@ fn mate_read(hap: &[u8], h: usize, flag: u16, mate: usize) -> RawReadRecord {
         ..RawReadRecord::default()
     }
 }
+
+/// tgedge2 `chr2:121921177` `(TG)14` before `(AG)13`, a hom sample SNV `A>T` at the first flank
+/// base: the read is `(TG)15(AG)12`. The 20 bp window after a junction one unit late reads
+/// `(AG)10` exactly, but the flank past it does not (the read's `AG` run ends a unit early):
+/// the probe's junction keeps its one error, and the count stays 14 (it moved to 15, het 14/15);
+/// a junction placed a unit late moves back.
+#[test]
+fn periodic_flank_past_the_window_keeps_a_flank_snv_junction() {
+    let tail = b"GCTGACATCCCAATTGGATCACAATCTTCTGAAGCAAGGCCTTTG";
+    let left = b"GCAATTCGTGTTTTAGTATCAATT";
+    let flank = [b"AG".repeat(13), tail.to_vec()].concat();
+    let geom = (2, 2, 5);
+    for keep in [26, 45] {
+        let read = [
+            &left[..],
+            &b"TG".repeat(15),
+            &b"AG".repeat(12),
+            &tail[..keep],
+        ]
+        .concat();
+        let rs = left.len() + 28;
+        assert_eq!(
+            super::refine_right_junction(&read, rs, &flank, geom),
+            rs,
+            "tail {keep}"
+        );
+        // A boundary probe placed a unit late, on `(AG)10` exactly, moves back.
+        let late = super::refine_right_junction(&read, rs + 2, &flank, geom);
+        assert_eq!(late, rs, "late, tail {keep}");
+        // Mirrored: `(CT)13` before `(CA)n`, the SNV `T>A` on the flank's last base.
+        let rev = |s: &[u8]| s.iter().rev().copied().collect::<Vec<u8>>();
+        let (read_l, flank_l) = (rev(&read), rev(&flank));
+        let le = read_l.len() - rs;
+        assert_eq!(
+            super::refine_left_junction(&read_l, le, &flank_l, geom),
+            le,
+            "tail {keep}"
+        );
+        let early = super::refine_left_junction(&read_l, le - 2, &flank_l, geom);
+        assert_eq!(early, le, "early, tail {keep}");
+    }
+}
