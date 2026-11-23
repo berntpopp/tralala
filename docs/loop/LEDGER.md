@@ -1808,3 +1808,17 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
   - CHM: 7 changed rows; chr6_93359854 goes 6/15 -> 6/13 and is now exact; wrong PASS 113 -> 112; chr22_26240067 GQ 99 -> 15, still PASS.
   - Speed unchanged. check.sh full green (929).
 - Left open (ws-46c): about 10 rows where reads end inside the adjacent run and can't tell 14 from 15 (+SNV). They need a soft per-read count likelihood in the realigner, not a junction rule.
+
+## R166 (2026-11-23): ws-46c reads ending inside a periodic flank run count softly, merged to main
+
+- User decision 2026-11-23: merge with the new default on (`flank_realign.soft_run_count` = true).
+- What changed: an enclosing read that ends inside a periodic flank run cannot tell k units from k±1 plus a flank SNV. It now contributes the mean of both counts' stutter weights. The SNV is paid once per locus, not once per read, so the reads that see past the run decide.
+- Gate: the soft count applies only when at least one unambiguous enclosing read at the locus has the other count, which protects real compound repeats. Single-motif loci only. New module `run_soft.rs`.
+- Sim ACCEPT it4P114 (f68c1d4 vs it4P112):
+  - battery unchanged, PASS-wrong 95/3, flips {};
+  - tgedge2 SNV rows: false het 22 -> 7, wrong PASS 21 -> 8; 15 GT changes, all nonref -> ref;
+  - gqdiff over 50 cell x tag sets: 0 GT/GQ moves in every compound, interrupted and capture cell, including misshet's one-unit-apart hets.
+- rwspeedws46c vs 87c8dea:
+  - HG002 raw 1650 / 90 / 141 -> 1651 / 89 / 141; HiFi v2 1606 / 43 / 69 -> 1607 / 42 / 69.
+  - CHM wrong PASS 112 -> 110; two GT moves to LowGQ.
+  - Speed unchanged. check.sh full green (931).
