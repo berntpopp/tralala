@@ -4,7 +4,8 @@ use std::collections::BTreeMap;
 
 use crate::catalog::LocusSpec;
 use crate::genotype::flank_depth::{
-    compute_flank_depth_and_coverage, dup_scale_of, estimate_gc_ratio, tract_gc_of,
+    compute_flank_depth_and_coverage, dup_scale_of, estimate_gc_ratio, near_flank_gc_of,
+    tract_gc_of,
 };
 use crate::genotype::insert_kde::adaptive_kde;
 use crate::genotype::insert_window::ht_positions;
@@ -51,6 +52,9 @@ pub struct SampleProfile {
     /// Reference tract `GC`: a long allele's pure-pair fragment `GC` for
     /// `gc_dropout.tract_efficiency` ([`Self::pure_pair_positions`]).
     pub tract_gc: Option<f64>,
+    /// Reference `GC` within a mean insert of the tract: the flank part of an anchored-`IRR`
+    /// fragment (`short_rates::anchored_irr_efficiency`).
+    pub airr_flank_gc: Option<f64>,
     /// `[left, right]` flank bases a pooled pure mate reads past the tract
     /// (`pure_pad::pure_pad_bp`, ws-42e; `min_anchor_bp - 1` without a pooled band).
     pub pure_pad_bp: [usize; 2],
@@ -405,7 +409,6 @@ impl SampleProfile {
         let rho = flank_depth / (2.0 * mean_read_len * usize_to_f64(ploidy.max(1)));
         let gc_bins = (flank_depth, &cfg.short_model.gc_dropout);
         let gcr = estimate_gc_ratio(&depth_vec, locus, ref_ctx, gc_bins);
-        let tract_gc = tract_gc_of(ref_ctx);
 
         Self {
             tech,
@@ -422,7 +425,8 @@ impl SampleProfile {
             max_insert: ins.max_ins,
             gc_ratio: gcr.0,
             gc_extrapolated: gcr.1,
-            tract_gc,
+            tract_gc: tract_gc_of(ref_ctx),
+            airr_flank_gc: near_flank_gc_of(ref_ctx, locus, ins.mean),
             pure_pad_bp: pure_pad_bp(locus, ref_ctx, (mean_read_len, assay, tech), cfg),
             gc_profile_irr: false,
             depth_tempered: None,
