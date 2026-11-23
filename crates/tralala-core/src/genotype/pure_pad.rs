@@ -29,7 +29,9 @@ pub(super) fn pure_pad_bp(
         .ref_bases
         .get(usize::from(ref_ctx.has_pad_base)..)
         .unwrap_or(&[]);
-    if !gate.flank_pad || tech.is_long_read() || tract.is_empty() {
+    let own_curve = assay == AssayMode::Wgs && p.gc_dropout.sample_survival.is_some();
+    let constant_knots = gate.flank_pad_needs_sample_curve && !own_curve;
+    if !gate.flank_pad || constant_knots || tech.is_long_read() || tract.is_empty() {
         return [band; 2];
     }
     let read = f64_to_u32_clamped(read_len.round()) as usize;
@@ -106,24 +108,52 @@ mod tests {
         Some((locus, ctx))
     }
 
+    /// A `WGS` sample with its own `GC` curve.
+    fn curved() -> GenotypeConfig {
+        let mut p = GenotypeConfig::default();
+        p.short_model.gc_dropout.sample_survival = Some(0.8);
+        p
+    }
+
     #[test]
     fn a_motif_like_flank_widens_the_pooled_band_by_the_purity_budget() {
         let Some((locus, ctx)) = fxn_like(6) else {
             return;
         };
-        let p = GenotypeConfig::default();
+        let p = curved();
         let wgs = (150.0, AssayMode::Wgs, TechMode::ShortRead);
         assert_eq!(pure_pad_bp(&locus, &ctx, wgs, &p), [68, 22]);
-        // Capture's 0.95 gate leaves 7 misses: 23 bp left, the unanchored band right.
+        // Capture's 0.95 gate would leave 7 misses (23 bp left), but capture loci keep the
+        // constant knots and so the classifier's band; off the curve requirement it applies.
         let cap = (150.0, AssayMode::Capture, TechMode::ShortRead);
-        assert_eq!(pure_pad_bp(&locus, &ctx, cap, &p), [23, 9]);
+        assert_eq!(pure_pad_bp(&locus, &ctx, cap, &p), [9, 9]);
+        let mut any = p;
+        any.short_model
+            .sink_gate
+            .pure_irr
+            .flank_pad_needs_sample_curve = false;
+        assert_eq!(pure_pad_bp(&locus, &ctx, cap, &any), [23, 9]);
+    }
+
+    /// ws-36c r6: without the sample's own curve (no sinks: the tune cells) the constant knots
+    /// keep the band they were fitted with.
+    #[test]
+    fn constant_knots_keep_the_unanchored_band() {
+        let Some((locus, ctx)) = fxn_like(6) else {
+            return;
+        };
+        let wgs = (150.0, AssayMode::Wgs, TechMode::ShortRead);
+        assert_eq!(
+            pure_pad_bp(&locus, &ctx, wgs, &GenotypeConfig::default()),
+            [9, 9]
+        );
     }
 
     /// A reference tract holding the mate's repeat part keeps the mate at the locus, anchored
     /// (`SCA27B_FGF14` `(GAA)50`); long reads, and `flank_pad` off, keep the classifier's band.
     #[test]
     fn a_tract_holding_the_mate_or_flank_pad_off_keeps_the_unanchored_band() {
-        let p = GenotypeConfig::default();
+        let p = curved();
         let wgs = (150.0, AssayMode::Wgs, TechMode::ShortRead);
         if let Some((locus, ctx)) = fxn_like(50) {
             assert_eq!(pure_pad_bp(&locus, &ctx, wgs, &p), [9, 9]);

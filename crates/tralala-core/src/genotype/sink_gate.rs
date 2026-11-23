@@ -92,6 +92,13 @@ pub struct PureIrrParams {
     /// `min_anchor_bp - 1` band). sim gaarep `FRDA_FXN` 19/150 and 19/250 were called
     /// +20.5u/+32.5u with 2.2-2.9 such pairs per sweep.
     pub flank_pad: bool,
+    /// Widen the band only at a `WGS` locus that applies the sample's fitted `GC` curve (`true`,
+    /// ws-36c r6). The constant `tract_efficiency` knots of a sample without sinks (the ReSeq2
+    /// tune cells) and of capture loci were fitted to pure pairs counted with the classifier's
+    /// band, and their `GC`-rich loci are over-expected already: tune v5.3 E/observed 1.3-1.8 at
+    /// `NIPA1`/`FRA2A`/`FRAXE`/`C9` without the pad, which then cost >150u alleles 11u (v5.3), 12u
+    /// (v5.4) and 10u (fame3x) at it4P115.
+    pub flank_pad_needs_sample_curve: bool,
 }
 
 impl PureIrrParams {
@@ -107,6 +114,7 @@ impl PureIrrParams {
         placed_min_mapq: 5,
         placed_tie_margin: 19,
         flank_pad: true,
+        flank_pad_needs_sample_curve: true,
     };
 
     /// Range rules of the section, each with its rule text.
