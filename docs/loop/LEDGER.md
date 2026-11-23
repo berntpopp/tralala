@@ -1793,3 +1793,18 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
 
 - v1 is superseded: its HiFi-checked figures understated both callers' errors and shrank the tralala-EH gap (wrong PASS -26 under v1 vs -63 under v2). Report raw + v2 from now on.
 - Limits: the strict unique-marker rule keeps 13 plausible loci with repeated markers in scoring against GIAB (errs toward raw). chmstrat was not audited.
+
+## R165 (2026-11-23): ws-46b junction one unit inside a periodic flank run moves back, merged to main
+
+- The 12 remaining tgedge2 right-flank false hets sit at 5 loci where a dinucleotide flank run follows the tract (TG|AG, AC|TC). The flank SNV turns the run's first unit into the motif: `(TG)14(AG)13` becomes `(TG)15(AG)12`, a whole extra unit rather than half. The 20 bp refine window and boundary probe fit one unit late inside the run.
+- Fix in `fragment_anchor_refine.rs`: a junction move must also lower errors over the read's flank bases up to `FLANK_PROBE_BP`. A junction that matches exactly at 20 bp but not at the full length moves back by whole units. Both sides go through the shared function; no new knob.
+- Sim ACCEPT it4P112 (5efee8d vs it4P111):
+  - battery unchanged, PASS-wrong 95/3, exact 1876/1878, flips {};
+  - gaarep, gcreal219 and lowdepthg medians identical;
+  - tgedge2 false het 24 -> 22, wrong PASS 23 -> 21;
+  - gqdiff over 47 cell x tag sets: GT/REPCN changed in 2 tgedge2 rows, both fixes. GQ drops land only on wrong tgedge2 calls; the compound and interrupted cells show 0 GQ moves.
+- rwspeedws46b vs e07f97a:
+  - HG002: 7 changed rows, GQ only (raw 1650 / 90 / 141).
+  - CHM: 7 changed rows; chr6_93359854 goes 6/15 -> 6/13 and is now exact; wrong PASS 113 -> 112; chr22_26240067 GQ 99 -> 15, still PASS.
+  - Speed unchanged. check.sh full green (929).
+- Left open (ws-46c): about 10 rows where reads end inside the adjacent run and can't tell 14 from 15 (+SNV). They need a soft per-read count likelihood in the realigner, not a junction rule.
