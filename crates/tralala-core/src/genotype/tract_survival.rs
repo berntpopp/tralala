@@ -3,11 +3,22 @@
 //! `gc_dropout.tract_efficiency` is one constant for every sample, yet native libraries keep
 //! `GC`-rich fragments (sim poolccg: `0.70` oversizes `CCG` loci) and real libraries differ. The
 //! sample's own fragments near the `GC`-rich reference sink tracts measure it: in each
-//! window around a tract, its fragments whose reference `GC` reaches `high_gc` against those its
-//! fragments below `low_gc` predict at the ratio of high- to low-`GC` placements of the sample's
-//! fragment lengths over the part of the window its fragments cover. Comparing within a window cancels
-//! its depth, so a capture library's off-target windows or a simulated cell without reads there
-//! add nothing rather than bias it.
+//! window around a tract, where its fragments lie against the placements of their lengths over
+//! the part of the window its fragments cover (a conditional likelihood), under a survival of 1
+//! up to a knee `g0`, linear to a ramp end `r` just below `high_gc` and a top `s` from it; `g0`
+//! on a grid, `r` and `s` by maximum likelihood (ws-36c). Comparing within a window cancels its
+//! depth, so a capture library's off-target windows or a simulated cell without reads there add
+//! nothing rather than bias it.
+//!
+//! ws-36c: the former fit (a step at `high_gc`, `knee_min_gc = high_gc`, `drop_span_edges`
+//! off) read sim gaarep (truth 0.82) 0.88 from its `BAM`s, 0.87 from the manifests' own
+//! fragments (`MAPQ`/duplicate/flag filters <= 0.01). Two errors pulled apart: it took every
+//! fragment below `high_gc` as surviving in full, while 84-92 % of those placements lie at
+//! `GC` 0.6-0.85, which the sim's curve `[0.6, 1], [0.85, 0.82]` (N140) thins to 0.89-0.93 (up);
+//! and the fragments that define a window's covered span lie at its ends by construction (down:
+//! gcreal219 gcnone, no loss, read 0.96). Local 20-30 `BAM`s per cell: gaarep 0.89 -> 0.82,
+//! gaaslope 0.86 -> 0.80 (paired -0.027, the former -0.028), gcnone 0.96 -> 1.00, gcreal 0.88
+//! -> 0.83.
 
 use serde::{Deserialize, Serialize};
 
@@ -38,23 +49,36 @@ pub struct SampleTractParams {
     /// fills near the hg38 `GC`-rich sinks, 264 (HG002) and 406 (CHM1/CHM13) fragments; the 0.90
     /// bin holds 32/62). Applied as the `GC` 1.0 knot: a tract's own fragments are `GC`-richer.
     pub high_gc: f64,
-    /// Fragment `GC` below which a fragment is the full-survival reference; fragments and
-    /// placements from it to `high_gc` are left out (`0.6`, ws-36c: where the sim's real-survival
-    /// curve `[0.6, 1], [0.85, 0.82]` (N140) starts to lose). With all of them as reference
-    /// (`low_gc = high_gc`, ws-36b) the fit read 0.82 / 0.894: in the sink windows 92 % of the
-    /// placements below 0.85 lie at 0.6-0.85, where that curve keeps 0.894, so sim gaarep (truth
-    /// 0.82) read 0.88 (260 `BAM` sweeps; 0.87 on 52 sweeps of the manifests' true fragments).
-    /// Fitting a linear loss ramp through 0.6-0.85 instead (0992109) let that band decide the
-    /// top: information 191 -> 732, sim gaaslope - gaarep -0.003 (truth ~-0.03), HG002 1.00,
-    /// CHM 0.68.
-    pub low_gc: f64,
+    /// Lowest knee `g0` the fit tries (`0.4`: below the sinks' `CpG`-island band; the grid runs
+    /// from `high_gc` down in `knee_step_gc`, rounded to the step). `high_gc` keeps only the knee
+    /// at `high_gc`: exactly the former step fit (ws-36b).
+    pub knee_min_gc: f64,
+    /// Step of the knee grid (`0.05`, the `GC` bin width of `fraggc.py`'s curves).
+    pub knee_step_gc: f64,
+    /// Survivals the fit scans in `(0, max_survival]` before refining the best (`64`: a 0.0625
+    /// grid at `max_survival` 4; the likelihood need not be unimodal off the step knee).
+    pub scan_points: u32,
+    /// Fit the ramp's end `r` (just below `high_gc`) apart from the top `s` (`true`): survival
+    /// 1 to the knee, linear to `r`, `s` from `high_gc`. `false` ties `r = s` (a continuous
+    /// curve), which lets the far more numerous 0.6-0.85 fragments set the top: sim gaaslope
+    /// (top sloped 0.82 -> 0.6 above 0.85) then reads as gaarep (paired -0.004, truth ~-0.03).
+    pub free_top: bool,
+    /// Alternating ramp-end / top maximisations per knee when `free_top` (`8`).
+    pub fit_rounds: u32,
+    /// Leave out the fragments that define a window's covered span, and its first and last
+    /// base (`true`). They lie at the span's ends by construction, not by chance: the sim's
+    /// background pieces pile fragments at their ends (start 0 / end = piece length 7.6x the
+    /// mean), so without this a library keeping every fragment read 0.96 (step) / 0.86 (knee
+    /// fit) on gcreal219 gcnone; with it 1.00 / 1.01. `false` with `knee_min_gc = high_gc` is the
+    /// former fit (ws-36b).
+    pub drop_span_edges: bool,
     /// Pseudo-fragments of the prior (the top `tract_efficiency` knot):
     /// `(I * s_mle + a * prior) / (I + a)` with `I` the information of the fit (`0`, no
     /// shrinkage: user decision 2026-11-22; ws-36b gcreal219 realistic arm C9 +2 / FRA2A +6 /
     /// FMR1 +4.5 on 96c16e7, where `50` left C9 +5.5 / FRA2A +13.5 / FMR1 +12).
     pub prior_fragments: f64,
-    /// Least information `I = sum q (1 - q)` over the fragments (`q`: a fragment's high-`GC`
-    /// placement share at its length) for an estimate (`20`, a fifth of the 30x sim's, so the
+    /// Least information `I = sum var(a)` at the fitted knee (`a`: a placement's share of the
+    /// top's loss; at the step knee `q (1 - q)`, `q` the high-`GC` placement share) for an estimate (`20`, a fifth of the 30x sim's, so the
     /// ReSeq2 tune cells without reads at the sinks (`I` 0-5) keep the constant).
     pub min_information: f64,
     /// Largest survival the fit may return (`4`: the `tract_efficiency` validation cap).
@@ -70,7 +94,12 @@ impl Default for SampleTractParams {
             min_mapq: 20,
             max_fragment_bp: 1_000,
             high_gc: 0.85,
-            low_gc: 0.6,
+            knee_min_gc: 0.4,
+            knee_step_gc: 0.05,
+            scan_points: 64,
+            free_top: true,
+            fit_rounds: 8,
+            drop_span_edges: true,
             prior_fragments: 0.0,
             min_information: 20.0,
             max_survival: 4.0,
@@ -83,8 +112,10 @@ impl SampleTractParams {
     pub(super) fn rules(&self) -> [(&'static str, bool); 4] {
         [
             (
-                "gc_dropout.sample_tract: low_gc in [0, high_gc]",
-                (0.0..=self.high_gc).contains(&self.low_gc),
+                "gc_dropout.sample_tract: knee_min_gc in [0, high_gc], knee_step_gc > 0, scan_points >= 2",
+                (0.0..=self.high_gc).contains(&self.knee_min_gc)
+                    && self.knee_step_gc > 0.0
+                    && self.scan_points >= 2,
             ),
             (
                 "gc_dropout.sample_tract: min_tract_gc and high_gc in [0, 1]",
@@ -101,11 +132,30 @@ impl SampleTractParams {
         ]
     }
 
-    /// `Some(is high GC)` of a fragment or placement of `gc`, `None` between `low_gc` and
-    /// `high_gc` (left out).
+    /// The knee grid, from `high_gc` (the step) down to `knee_min_gc`.
     #[must_use]
-    pub fn gc_class(&self, gc: f64) -> Option<bool> {
-        (gc >= self.high_gc || gc < self.low_gc).then_some(gc >= self.high_gc)
+    pub fn knees(&self) -> Vec<f64> {
+        let n = crate::num::f64_to_u32_clamped(
+            ((self.high_gc - self.knee_min_gc) / self.knee_step_gc).round(),
+        );
+        (0..=n)
+            .map(|j| f64::from(j).mul_add(-self.knee_step_gc, self.high_gc))
+            .collect()
+    }
+
+    /// `(ramp share, high)` of a template with `gc` of `len` bases at knee `g0`: from `high_gc`
+    /// (compared as counts, as the step fit did) `(0, 1)`; else the share of the ramp's loss,
+    /// 0 up to `g0`, linear to 1 at `high_gc`. It keeps `1 - a (1 - r) - h (1 - s)`.
+    #[must_use]
+    pub fn shares(&self, (gc, len): (u32, u32), g0: f64) -> (f64, f64) {
+        let frac = u32_to_f64(gc) / u32_to_f64(len.max(1));
+        if u32_to_f64(gc) >= self.high_gc * u32_to_f64(len) {
+            (0.0, 1.0)
+        } else if frac <= g0 {
+            (0.0, 0.0)
+        } else {
+            ((frac - g0) / (self.high_gc - g0), 0.0)
+        }
     }
 }
 
@@ -123,66 +173,165 @@ pub struct FragWindow {
     pub frags: Vec<(u64, u32)>,
 }
 
-/// Fragments of the windows, each with its high-`GC` placement share at its own length.
+/// A counted fragment: its own `(GC, length)` and the mean and variance over the placements of
+/// its length in the covered span of its window of the high indicator `h` and, per knee, of the
+/// ramp share `a` ([`SampleTractParams::shares`]).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct GcFragment {
+    /// `GC` bases and length of the fragment.
+    pub gc_len: (u32, u32),
+    /// `(mean, variance)` of `h` over the placements.
+    pub high: (f64, f64),
+    /// `(mean, variance)` of `a` over the placements at each knee of [`FragGcTally::knees`].
+    pub at: Vec<(f64, f64)>,
+}
+
+/// Fragments of the windows, each against the placements of its own length.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct FragGcTally {
     /// Windows holding a counted fragment.
     pub windows: usize,
-    /// Counted fragments `(is high GC, q)`: `q` the high share of the placements of its
-    /// length over the covered span of its window, `0 < q < 1` (others carry no information).
-    pub fragments: Vec<(bool, f64)>,
+    /// The knee grid ([`SampleTractParams::knees`]).
+    pub knees: Vec<f64>,
+    /// Counted fragments whose placements differ in `h` or in `a` at some knee.
+    pub fragments: Vec<GcFragment>,
+}
+
+/// The fitted survival curve and its high-`GC` evidence.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct SurvivalFit {
+    /// Knee `g0`: survival 1 up to it.
+    pub knee: f64,
+    /// Survival at the ramp's end, just below `high_gc` (`top` when not `free_top`).
+    pub ramp: f64,
+    /// Maximum-likelihood top at and above `high_gc`.
+    pub top: f64,
+    /// Fragments at `GC >= high_gc`.
+    pub observed: f64,
+    /// Fragments at `GC >= high_gc` a library keeping every fragment would hold (`sum q`).
+    pub expected: f64,
+    /// Fisher information of the top at 1 (`sum q (1 - q)`, `q` the high placement share).
+    pub information: f64,
+}
+
+/// The maximum of `f` over `(0, max]`: the best of `n` equal steps, refined by golden-section
+/// search between its neighbours until the bracket is `sqrt(EPSILON)` of `max` wide (a
+/// maximum's position is not resolvable more finely in floating point).
+fn argmax(f: impl Fn(f64) -> f64, max: f64, n: u32) -> f64 {
+    let n = n.max(2);
+    let at = |i: u32| f64::from(i) * max / f64::from(n);
+    let best = (1..=n)
+        .map(|i| (i, f(at(i))))
+        .fold((n, f64::NEG_INFINITY), |b, c| if c.1 > b.1 { c } else { b })
+        .0;
+    let (mut lo, mut hi) = (at(best - 1), at(best + 1).min(max));
+    let r = (5.0_f64.sqrt() - 1.0) / 2.0;
+    let tol = f64::EPSILON.sqrt() * max;
+    while hi - lo > tol {
+        let (x1, x2) = (r.mul_add(lo - hi, hi), r.mul_add(hi - lo, lo));
+        if f(x1) < f(x2) {
+            lo = x1;
+        } else {
+            hi = x2;
+        }
+    }
+    f64::midpoint(lo, hi)
+}
+
+/// One knee's likelihood terms: fragments at `GC >= high_gc`, the ramp shares of the others
+/// on the ramp, and every fragment's placement means `(a, h)`.
+struct KneeTerms {
+    hits: f64,
+    ramp: Vec<f64>,
+    place: Vec<(f64, f64)>,
+}
+
+impl KneeTerms {
+    /// Conditional log-likelihood of the fragments' placements at ramp end `r` and top `s`: a
+    /// placement keeps `1 - a (1 - r) - h (1 - s)` of its fragments, so a fragment lies where it
+    /// does with that over its placements' mean, per placement.
+    fn loglik(&self, (r, s): (f64, f64)) -> f64 {
+        let own: f64 = self.ramp.iter().map(|a| a.mul_add(r - 1.0, 1.0).ln()).sum();
+        let place: f64 = self
+            .place
+            .iter()
+            .map(|&(a, h)| h.mul_add(s - 1.0, a.mul_add(r - 1.0, 1.0)).ln())
+            .sum();
+        self.hits.mul_add(s.ln(), own) - place
+    }
+
+    /// `(ramp end, top)` of greatest likelihood: the tied curve's, then, when `free_top`, up to
+    /// `fit_rounds` alternating maximisations of each until neither moves.
+    fn fit(&self, p: &SampleTractParams) -> ((f64, f64), f64) {
+        let (max, steps) = (p.max_survival, p.scan_points);
+        let tied = argmax(|x| self.loglik((x, x)), max, steps);
+        let (mut ramp, mut top) = (tied, tied);
+        for _ in 0..if p.free_top { p.fit_rounds } else { 0 } {
+            let top2 = argmax(|x| self.loglik((ramp, x)), max, steps);
+            let ramp2 = argmax(|x| self.loglik((x, top2)), max, steps);
+            let moved = (top2 - top).abs().max((ramp2 - ramp).abs()) > f64::EPSILON.sqrt() * max;
+            (ramp, top) = (ramp2, top2);
+            if !moved {
+                break;
+            }
+        }
+        ((ramp, top), self.loglik((ramp, top)))
+    }
 }
 
 impl FragGcTally {
-    /// Fragments at `GC >= high_gc`.
-    #[must_use]
-    pub fn observed(&self) -> usize {
-        self.fragments.iter().filter(|f| f.0).count()
-    }
-
-    /// Fragments at `GC >= high_gc` a library keeping every fragment would hold (`sum q`).
-    #[must_use]
-    pub fn expected(&self) -> f64 {
-        self.fragments.iter().map(|f| f.1).sum()
-    }
-
-    /// Fisher information of the survival at 1 (`sum q (1 - q)`).
-    #[must_use]
-    pub fn information(&self) -> f64 {
-        self.fragments.iter().map(|f| f.1 * (1.0 - f.1)).sum()
-    }
-
-    /// Maximum-likelihood survival `s` in `(0, max_survival]`: a fragment is high-`GC` with
-    /// odds `s q / (1 - q)`. The score `sum y / s - q / (s q + 1 - q)` falls in `s`, so
-    /// bisection to float resolution finds its root.
-    #[must_use]
-    pub fn mle(&self, p: &SampleTractParams) -> f64 {
-        let hits = crate::num::usize_to_f64(self.observed());
-        let score = |s: f64| -> f64 {
-            let expect: f64 = self
-                .fragments
-                .iter()
-                .map(|f| f.1 / s.mul_add(f.1, 1.0 - f.1))
-                .sum();
-            hits / s - expect
+    fn terms(&self, k: usize, p: &SampleTractParams) -> KneeTerms {
+        let g0 = self.knees.get(k).copied().unwrap_or(p.high_gc);
+        let mut terms = KneeTerms {
+            hits: 0.0,
+            ramp: Vec::new(),
+            place: Vec::with_capacity(self.fragments.len()),
         };
-        let (mut lo, mut hi) = (0.0_f64, p.max_survival);
-        loop {
-            let m = f64::midpoint(lo, hi);
-            if m <= lo || m >= hi {
-                return hi;
+        for frag in &self.fragments {
+            let (share, high) = p.shares(frag.gc_len, g0);
+            terms.hits += high;
+            if share > 0.0 {
+                terms.ramp.push(share);
             }
-            if score(m) > 0.0 { lo = m } else { hi = m }
+            let mean = frag.at.get(k).map_or(0.0, |m| m.0);
+            terms.place.push((mean, frag.high.0));
+        }
+        terms
+    }
+
+    /// The knee, ramp end and top of greatest likelihood (the earliest knee, nearest
+    /// `high_gc`, on ties; knees fitted in parallel, chosen in order) and the high-`GC` evidence.
+    #[must_use]
+    pub fn fit(&self, p: &SampleTractParams) -> SurvivalFit {
+        use rayon::prelude::*;
+        let fits: Vec<((f64, f64), f64)> = (0..self.knees.len())
+            .into_par_iter()
+            .map(|k| self.terms(k, p).fit(p))
+            .collect();
+        let mut best = (f64::NEG_INFINITY, p.high_gc, (1.0, 1.0));
+        for (&knee, &(rs, ll)) in self.knees.iter().zip(&fits) {
+            if ll > best.0 {
+                best = (ll, knee, rs);
+            }
+        }
+        let high = |f: &GcFragment| p.shares(f.gc_len, p.high_gc).1;
+        SurvivalFit {
+            knee: best.1,
+            ramp: best.2.0,
+            top: best.2.1,
+            observed: self.fragments.iter().map(high).sum(),
+            expected: self.fragments.iter().map(|f| f.high.0).sum(),
+            information: self.fragments.iter().map(|f| f.high.1).sum(),
         }
     }
 
-    /// Survival shrunk toward `prior`, `(I * s_mle + a * prior) / (I + a)`; `None` below
+    /// The fit's top shrunk toward `prior`, `(I * top + a * prior) / (I + a)`; `None` below
     /// `min_information` or without information (`0 / 0` at `min_information` `0`).
     #[must_use]
-    pub fn survival(&self, prior: f64, p: &SampleTractParams) -> Option<f64> {
-        let i = self.information();
+    pub fn survival(fit: &SurvivalFit, prior: f64, p: &SampleTractParams) -> Option<f64> {
+        let i = fit.information;
         (i > 0.0 && i >= p.min_information)
-            .then(|| p.prior_fragments.mul_add(prior, i * self.mle(p)) / (i + p.prior_fragments))
+            .then(|| p.prior_fragments.mul_add(prior, i * fit.top) / (i + p.prior_fragments))
     }
 }
 
@@ -199,45 +348,76 @@ fn prefixes(w: &FragWindow) -> (Vec<u32>, Vec<u32>) {
     (gc, bad)
 }
 
-/// `Some(GC)` of the placement `[i, i + len)` in window coordinates, `None` if unusable.
-fn placement(pre: &(Vec<u32>, Vec<u32>), i: usize, len: u32) -> Option<f64> {
+/// `Some((GC, length))` of the placement `[i, i + len)` in window coordinates, `None` if unusable.
+fn placement(pre: &(Vec<u32>, Vec<u32>), i: usize, len: u32) -> Option<(u32, u32)> {
     let j = i.checked_add(usize::try_from(len).ok()?)?;
     let (gc, bad) = (pre.0.get(j)? - pre.0.get(i)?, pre.1.get(j)? - pre.1.get(i)?);
-    (bad == 0 && len > 0).then(|| u32_to_f64(gc) / u32_to_f64(len))
+    (bad == 0).then_some((gc, len))
 }
 
-/// Placements of length `len` inside `[lo, hi)` (window coordinates): `(counted, high GC)`.
-fn placement_counts(
+/// Running sum, sum of squares, min and max of a share.
+#[derive(Clone, Copy)]
+struct Moments(f64, f64, f64, f64);
+
+impl Moments {
+    const EMPTY: Self = Self(0.0, 0.0, f64::INFINITY, f64::NEG_INFINITY);
+    fn add(self, x: f64) -> Self {
+        Self(
+            self.0 + x,
+            x.mul_add(x, self.1),
+            self.2.min(x),
+            self.3.max(x),
+        )
+    }
+    /// `(mean, variance)` over `n`, variance 0 where every value is one.
+    fn mean_var(self, n: f64) -> (f64, f64) {
+        let mean = self.0 / n;
+        let var = if self.2 < self.3 {
+            mean.mul_add(-mean, self.1 / n).max(0.0)
+        } else {
+            0.0
+        };
+        (mean, var)
+    }
+}
+
+/// `(mean, variance)` of `h`, and of `a` at each knee.
+type Shares = ((f64, f64), Vec<(f64, f64)>);
+
+/// `(h, per-knee a)` moments over the placements of length `len` inside `[lo, hi)` (window
+/// coordinates; `hi - lo - len + 1` starts); `None` where no share varies between placements.
+fn placement_shares(
     pre: &(Vec<u32>, Vec<u32>),
     len: u32,
     (lo, hi): (usize, usize),
-    p: &SampleTractParams,
-) -> (u64, u64) {
-    let (mut all, mut high) = (0_u64, 0_u64);
-    let Some(last) = usize::try_from(len).ok().and_then(|l| hi.checked_sub(l)) else {
-        return (0, 0);
-    };
-    for i in lo..=last {
-        if let Some(h) = placement(pre, i, len).and_then(|gc| p.gc_class(gc)) {
-            all += 1;
-            high += u64::from(h);
+    (knees, p): (&[f64], &SampleTractParams),
+) -> Option<Shares> {
+    let last = hi.checked_sub(usize::try_from(len).ok()?)?;
+    let (mut high, mut ramp) = (Moments::EMPTY, vec![Moments::EMPTY; knees.len()]);
+    let mut n = 0_u64;
+    for gl in (lo..=last).filter_map(|i| placement(pre, i, len)) {
+        n += 1;
+        high = high.add(p.shares(gl, p.high_gc).1);
+        for (m, &g0) in ramp.iter_mut().zip(knees) {
+            *m = m.add(p.shares(gl, g0).0);
         }
     }
-    (all, high)
+    let nf = u64_to_f64(n.max(1));
+    let (h, at) = (
+        high.mean_var(nf),
+        ramp.iter().map(|m| m.mean_var(nf)).collect::<Vec<_>>(),
+    );
+    (h.1 > 0.0 || at.iter().any(|m| m.1 > 0.0)).then_some((h, at))
 }
 
-/// Each usable fragment of `w` as `(window start, length, GC class)`.
-fn window_frags(
-    w: &FragWindow,
-    pre: &(Vec<u32>, Vec<u32>),
-    p: &SampleTractParams,
-) -> Vec<(usize, u32, Option<bool>)> {
+/// Each usable fragment of `w` as `(window start, (GC, length))`.
+fn window_frags(w: &FragWindow, pre: &(Vec<u32>, Vec<u32>)) -> Vec<(usize, (u32, u32))> {
     let rel = |s: u64| usize::try_from(s.checked_sub(w.start0)?).ok();
     w.frags
         .iter()
         .filter_map(|&(s, len)| {
             let i = rel(s)?;
-            Some((i, len, p.gc_class(placement(pre, i, len)?)))
+            Some((i, placement(pre, i, len)?))
         })
         .collect()
 }
@@ -248,27 +428,37 @@ fn window_frags(
 /// window too short for most fragment lengths is not compared with lengths it cannot hold.
 #[must_use]
 pub fn tally(windows: &[FragWindow], p: &SampleTractParams) -> FragGcTally {
-    let mut t = FragGcTally::default();
+    let knees = p.knees();
+    let mut t = FragGcTally {
+        knees: knees.clone(),
+        ..FragGcTally::default()
+    };
     for w in windows {
         let pre = prefixes(w);
-        let obs = window_frags(w, &pre, p);
-        let lo = obs.iter().map(|o| o.0).min().unwrap_or(0);
-        let hi = obs.iter().map(|o| o.0 + o.1 as usize).max().unwrap_or(0);
+        let obs = window_frags(w, &pre);
+        let edge = usize::from(p.drop_span_edges);
+        let lo = obs.iter().map(|o| o.0).min().unwrap_or(0) + edge;
+        let hi = obs
+            .iter()
+            .map(|o| o.0 + o.1.1 as usize)
+            .max()
+            .unwrap_or(0)
+            .saturating_sub(edge);
         let mut share = std::collections::BTreeMap::new();
         let before = t.fragments.len();
-        // The covered span counts every usable fragment; only classed ones are weighed.
-        for &(_, len, high) in &obs {
-            let Some(high) = high else { continue };
-            let q = *share.entry(len).or_insert_with(|| {
-                let (all, h) = placement_counts(&pre, len, (lo, hi), p);
-                if all == 0 {
-                    0.0
-                } else {
-                    u64_to_f64(h) / u64_to_f64(all)
-                }
-            });
-            if q > 0.0 && q < 1.0 {
-                t.fragments.push((high, q));
+        for &(_, gc_len) in obs
+            .iter()
+            .filter(|o| o.0 >= lo && o.0 + o.1.1 as usize <= hi)
+        {
+            let at = share
+                .entry(gc_len.1)
+                .or_insert_with(|| placement_shares(&pre, gc_len.1, (lo, hi), (&knees, p)));
+            if let Some((high, at)) = at {
+                t.fragments.push(GcFragment {
+                    gc_len,
+                    high: *high,
+                    at: at.clone(),
+                });
             }
         }
         t.windows += usize::from(t.fragments.len() > before);

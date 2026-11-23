@@ -134,7 +134,8 @@ pub(crate) fn sample_tract_survival(
         return Ok((*p, None));
     };
     let prior = p.gc_dropout.tract_efficiency.last().map_or(1.0, |k| k[1]);
-    let est = t.survival(prior, st);
+    let fit = t.fit(st);
+    let est = tralala_core::genotype::tract_survival::FragGcTally::survival(&fit, prior, st);
     let mut out = *p;
     out.gc_dropout.sample_survival = est;
     // The top knot `WGS` loci use; capture/amplicon loci keep the constant.
@@ -142,10 +143,12 @@ pub(crate) fn sample_tract_survival(
     let top = wgs.tract_efficiency.last().map_or(1.0, |k| k[1]);
     let source = if est.is_some() { "sample" } else { "default" };
     let label = format!(
-        "<Top={top:.4},Source={source},Observed={},Expected={:.1},Information={:.1},Fragments={},Windows={}>",
-        t.observed(),
-        t.expected().max(0.0),
-        t.information().max(0.0),
+        "<Top={top:.4},Source={source},Knee={:.2},Ramp={:.4},Observed={:.1},Expected={:.1},Information={:.1},Fragments={},Windows={}>",
+        fit.knee,
+        fit.ramp,
+        fit.observed.max(0.0),
+        fit.expected.max(0.0),
+        fit.information.max(0.0),
         t.fragments.len(),
         t.windows
     );

@@ -1,4 +1,4 @@
-use super::{FragGcTally, FragWindow, SampleTractParams, tally};
+use super::{FragGcTally, FragWindow, GcFragment, SampleTractParams, tally};
 use crate::genotype::gc_dropout::GcDropoutParams;
 
 /// 600 bp of `AT`-rich, 400 bp of `GC`, 600 bp of `AT`-rich sequence with a 30 bp tract at 1500.
@@ -16,6 +16,11 @@ fn window() -> FragWindow {
 
 /// A fragment at every `step`th start of each length, the high-`GC` ones kept by `keep(i)`.
 fn fill(w: &mut FragWindow, lens: &[u32], step: usize, keep: impl Fn(usize) -> bool) {
+    fill_gc(w, lens, step, |i, gc| gc < 0.85 || keep(i));
+}
+
+/// A fragment at every `step`th start of each length kept by `keep(start, GC)`.
+fn fill_gc(w: &mut FragWindow, lens: &[u32], step: usize, keep: impl Fn(usize, f64) -> bool) {
     let n = w.seq.len();
     for &len in lens {
         let l = usize::try_from(len).unwrap_or(n);
@@ -24,7 +29,7 @@ fn fill(w: &mut FragWindow, lens: &[u32], step: usize, keep: impl Fn(usize) -> b
                 .iter()
                 .filter(|&&b| b == b'G' || b == b'C')
                 .count();
-            if 100 * gc < 85 * l || keep(i) {
+            if keep(i, crate::num::usize_to_f64(gc) / f64::from(len)) {
                 w.frags.push((w.start0 + i as u64, len));
             }
         }
@@ -34,30 +39,17 @@ fn fill(w: &mut FragWindow, lens: &[u32], step: usize, keep: impl Fn(usize) -> b
 /// A library keeping `survival(GC)` of each placement's fragments: a placement adds its
 /// survival, a fragment is kept whenever the sum passes 1 (error diffusion, no RNG).
 fn fill_curve(w: &mut FragWindow, survival: impl Fn(f64) -> f64) {
-    let mut carry = 0.0;
-    for len in [200_usize, 300] {
-        for i in 0..w.seq.len().saturating_sub(len) {
-            let gc = w.seq[i..i + len]
-                .iter()
-                .filter(|&&b| b == b'G' || b == b'C')
-                .count();
-            carry += survival(crate::num::usize_to_f64(gc) / crate::num::usize_to_f64(len));
-            if carry >= 1.0 {
-                carry -= 1.0;
-                w.frags
-                    .push((w.start0 + i as u64, u32::try_from(len).unwrap_or(0)));
-            }
-        }
-    }
+    let carry = std::cell::Cell::new(0.0);
+    fill_gc(w, &[200, 300], 1, |_, gc| {
+        let c = carry.get() + survival(gc);
+        carry.set(c - f64::from(u8::from(c >= 1.0)));
+        c >= 1.0
+    });
 }
 
-/// ws-36c: a library losing fragments from `GC` 0.6 on (the sim's real-survival curve
-/// `[0.6, 1], [0.85, top]`) measures `top`: fragments at `low_gc`-`high_gc` are left out. With
-/// them as the full-survival reference (`low_gc = high_gc`, ws-36b) the fit reads it high.
-#[test]
-fn survival_ignores_the_band_below_high_gc() {
-    // A `CpG` island: 150 bp blocks ramping `GC` 0.5 -> 1.0 -> 0.5 in tenths.
-    let island: Vec<u8> = [5_usize, 6, 7, 8, 9, 10, 10, 9, 8, 7, 6, 5]
+/// A `CpG` island: 150 bp blocks ramping `GC` 0.5 -> 1.0 -> 0.5 in tenths.
+fn island() -> FragWindow {
+    let seq: Vec<u8> = [5_usize, 6, 7, 8, 9, 10, 10, 9, 8, 7, 6, 5]
         .iter()
         .flat_map(|&f| {
             [&b"GCGCGCGCGC"[..f], &b"ATATATATAT"[..10 - f]]
@@ -65,35 +57,60 @@ fn survival_ignores_the_band_below_high_gc() {
                 .repeat(15)
         })
         .collect();
+    FragWindow {
+        seq,
+        ..FragWindow::default()
+    }
+}
+
+/// Survival 1 below `knee`, linear to `ramp` just below 0.85, `top` from 0.85.
+fn curve(knee: f64, ramp: f64, top: f64) -> impl Fn(f64) -> f64 {
     let p = SampleTractParams::default();
-    let split = SampleTractParams {
-        low_gc: p.high_gc,
+    move |gc: f64| {
+        let len = 1_000_u32;
+        let gc_bases = crate::num::f64_to_u32_clamped((gc * f64::from(len)).round());
+        let (a, h) = p.shares((gc_bases, len), knee);
+        h.mul_add(top - 1.0, a.mul_add(ramp - 1.0, 1.0))
+    }
+}
+
+/// ws-36c: a library losing fragments from a knee on (the sim's real-survival curve
+/// `[0.6, 1], [0.85, 0.82]`, or a lower top above 0.85) gives back its knee, ramp end and top;
+/// the former step fit (`knee_min_gc = high_gc`) reads the top high. A step library gives back
+/// the step.
+#[test]
+fn fit_recovers_knee_and_top() {
+    let p = SampleTractParams::default();
+    let step = SampleTractParams {
+        knee_min_gc: p.high_gc,
         ..p
     };
-    for top in [0.6, 0.82] {
-        let mut w = FragWindow {
-            start0: 0,
-            seq: island.clone(),
-            ..FragWindow::default()
-        };
-        fill_curve(&mut w, |gc| {
-            let ramp = ((gc - 0.6) / 0.25).clamp(0.0, 1.0);
-            ramp.mul_add(top - 1.0, 1.0)
-        });
-        let t = tally(std::slice::from_ref(&w), &p);
-        let s = t.mle(&p);
-        let seen = (t.observed(), t.expected(), t.information());
-        assert!((s - top).abs() < 0.02, "{top}: {s} {seen:?}");
-        let old = tally(&[w], &split).mle(&split);
-        assert!(old > top + 0.03, "{top}: the split reads it high: {old}");
+    assert_eq!(step.knees(), vec![p.high_gc]);
+    assert_eq!(p.knees().len(), 10);
+    for (knee, ramp, top) in [
+        (0.6, 0.82, 0.82),
+        (0.7, 0.6, 0.6),
+        (0.6, 0.82, 0.6),
+        (0.85, 1.0, 0.7),
+    ] {
+        let mut w = island();
+        fill_curve(&mut w, curve(knee, ramp, top));
+        let fit = tally(std::slice::from_ref(&w), &p).fit(&p);
+        // A ramp ending at 1 is the step at any knee.
+        let step_like = (fit.ramp - 1.0).abs() < 0.03 && knee >= p.high_gc;
+        assert!(
+            (fit.knee - knee).abs() < 1e-9 || step_like,
+            "{knee} {top}: {fit:?}"
+        );
+        assert!((fit.top - top).abs() < 0.03, "{knee} {top}: {fit:?}");
+        if knee < p.high_gc {
+            assert!((fit.ramp - ramp).abs() < 0.03, "{knee} {ramp}: {fit:?}");
+        }
+        let old = tally(&[w], &step).fit(&step);
+        if knee < p.high_gc && (ramp - top).abs() < 1e-9 {
+            assert!(old.top > top + 0.03, "{knee} {top}: step {old:?}");
+        }
     }
-    assert_eq!(
-        (p.gc_class(0.59), p.gc_class(0.6), p.gc_class(0.85)),
-        (Some(false), None, Some(true))
-    );
-    assert!(split.rules().iter().all(|r| r.1));
-    let bad = SampleTractParams { low_gc: 0.9, ..p };
-    assert!(!bad.rules().iter().all(|r| r.1), "low_gc above high_gc");
 }
 
 /// A library keeping every fragment measures survival 1; one keeping every other high-`GC`
@@ -103,37 +120,25 @@ fn survival_tracks_kept_high_gc_fragments() {
     let p = SampleTractParams::default();
     let mut all = window();
     fill(&mut all, &[200, 300], 1, |_| true);
-    let t = tally(&[all], &p);
-    assert!(
-        t.information() > 50.0,
-        "{:?}",
-        (t.observed(), t.expected(), t.information())
-    );
-    let s = t.survival(0.7, &p).unwrap_or(0.0);
-    assert!(
-        (s - 1.0).abs() < 0.05,
-        "native: {s} {:?}",
-        (t.observed(), t.expected(), t.information())
-    );
+    let fit = tally(&[all], &p).fit(&p);
+    assert!(fit.information > 50.0, "{fit:?}");
+    let s = FragGcTally::survival(&fit, 0.7, &p).unwrap_or(0.0);
+    assert!((s - 1.0).abs() < 0.05, "native: {s} {fit:?}");
 
     let mut half = window();
     fill(&mut half, &[200, 300], 1, |i| i % 2 == 0);
-    let t = tally(&[half], &p);
-    let raw = t.mle(&p);
+    let fit = tally(&[half], &p).fit(&p);
+    let raw = fit.top;
+    assert!((raw - 0.5).abs() < 0.05, "raw {raw} {fit:?}");
     assert!(
-        (raw - 0.5).abs() < 0.05,
-        "raw {raw} {:?}",
-        (t.observed(), t.expected(), t.information())
-    );
-    assert!(
-        (t.survival(0.7, &p).unwrap_or(0.0) - raw).abs() < 1e-12,
+        (FragGcTally::survival(&fit, 0.7, &p).unwrap_or(0.0) - raw).abs() < 1e-12,
         "no shrinkage by default"
     );
     let shrunk = SampleTractParams {
         prior_fragments: 50.0,
         ..p
     };
-    let s = t.survival(0.7, &shrunk).unwrap_or(0.0);
+    let s = FragGcTally::survival(&fit, 0.7, &shrunk).unwrap_or(0.0);
     assert!(s > raw && s < 0.7, "shrunk toward the prior: {s}");
 }
 
@@ -144,13 +149,13 @@ fn tracts_and_empty_windows_add_nothing() {
     let mut w = window();
     w.frags = vec![(11_450, 200), (11_520, 200)];
     let t = tally(&[w, window()], &p);
+    assert_eq!((t.windows, t.fragments.len()), (0, 0));
+    let fit = t.fit(&p);
     assert_eq!(
-        (t.windows, t.fragments.len()),
-        (0, 0),
-        "{:?}",
-        (t.observed(), t.expected(), t.information())
+        FragGcTally::survival(&fit, 0.7, &p),
+        None,
+        "no evidence: the constant stays"
     );
-    assert_eq!(t.survival(0.7, &p), None, "no evidence: the constant stays");
 }
 
 /// Survival 1 makes every knot 1; the default knot's survival leaves them; lower survival
@@ -184,13 +189,8 @@ fn partial_coverage_does_not_bias_survival() {
     fill(&mut w, &[200, 300], 1, |_| true);
     w.frags
         .retain(|f| f.0 >= 10_450 && f.0 + u64::from(f.1) <= 11_150);
-    let t = tally(&[w], &p);
-    let raw = t.mle(&p);
-    assert!(
-        (raw - 1.0).abs() < 0.1,
-        "covered span only: {raw} {:?}",
-        (t.observed(), t.expected(), t.information())
-    );
+    let fit = tally(&[w], &p).fit(&p);
+    assert!((fit.top - 1.0).abs() < 0.1, "covered span only: {fit:?}");
 }
 
 /// A few short low-`GC` fragments in a mostly high-`GC` window (a `CpG` island whose longer
@@ -208,13 +208,8 @@ fn short_fragments_are_weighed_at_their_own_length() {
         frags: vec![(50_000, 110), (50_002, 112), (50_150, 200), (50_160, 220)],
     };
     island.seq.truncate(720);
-    let t = tally(&[gc, island], &p);
-    let s = t.mle(&p);
-    assert!(
-        (s - 1.0).abs() < 0.1,
-        "{s} {:?}",
-        (t.observed(), t.expected(), t.information())
-    );
+    let fit = tally(&[gc, island], &p).fit(&p);
+    assert!((fit.top - 1.0).abs() < 0.1, "{fit:?}");
 }
 
 /// The sample's survival rescales the knots at `WGS` loci only; capture and amplicon loci keep
@@ -250,13 +245,17 @@ fn survival_edges_are_bounded() {
         min_information: 0.0,
         ..SampleTractParams::default()
     };
-    assert_eq!(FragGcTally::default().survival(0.7, &zero), None);
+    let empty = FragGcTally::default().fit(&zero);
+    assert_eq!(FragGcTally::survival(&empty, 0.7, &zero), None);
 
     let p = SampleTractParams::default();
+    let step = SampleTractParams {
+        knee_min_gc: p.high_gc,
+        ..p
+    };
     let mut none = window();
     fill(&mut none, &[200, 300], 1, |_| false);
-    let t = tally(&[none], &p);
-    let s = t.survival(0.7, &p).unwrap_or(1.0);
+    let s = FragGcTally::survival(&tally(&[none], &step).fit(&step), 0.7, &step).unwrap_or(1.0);
     assert!(s < 1e-6, "no high-GC fragment kept: {s}");
     let g = GcDropoutParams::default();
     let top = g.with_top_survival(s).tract_efficiency[2][1];
@@ -264,7 +263,15 @@ fn survival_edges_are_bounded() {
 
     let all_high = FragGcTally {
         windows: 1,
-        fragments: vec![(true, 0.5); 100],
+        knees: vec![p.high_gc],
+        fragments: vec![
+            GcFragment {
+                gc_len: (90, 100),
+                high: (0.5, 0.25),
+                at: vec![(0.0, 0.0)],
+            };
+            100
+        ],
     };
-    assert!((all_high.mle(&p) - p.max_survival).abs() < 1e-9);
+    assert!((all_high.fit(&p).top - p.max_survival).abs() < 1e-6);
 }

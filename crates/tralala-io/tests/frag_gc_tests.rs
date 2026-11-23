@@ -138,10 +138,11 @@ fn unbiased_library_keeps_gc_rich_fragments() -> TestResult {
     let got = sample_fragment_gc((&bam, &fa), &fasta, &sinks, (&p, 1 << 20, 1 << 16));
     let _ = std::fs::remove_dir_all(&dir);
     let t = got?.ok_or("indexed BAM gives a tally")?;
-    let seen = (t.observed(), t.expected(), t.information());
-    assert_eq!(t.windows, 1, "{seen:?}");
-    assert!(t.information() > 20.0, "{seen:?}");
-    let s = t.mle(&p);
+    let fit = t.fit(&p);
+    assert_eq!(t.windows, 1, "{fit:?}");
+    assert!(fit.information > 20.0, "{fit:?}");
+    let s = fit.top;
+    let seen = fit;
     assert!((s - 1.0).abs() < 0.15, "unbiased library: {s} {seen:?}");
     Ok(())
 }
