@@ -73,6 +73,10 @@ pub struct GcDropoutParams {
     /// [`Self::for_locus`] takes the top relative to the locus flank's survival on it.
     #[serde(skip)]
     pub sample_curve: Option<(f64, f64)>,
+    /// `(from GC, ratio at GC 1.0)` of the sample top's slope at a `WGS` locus (set by
+    /// [`Self::for_assay`] from `sample_tract.top_slope_gc` / `top_slope_ratio`).
+    #[serde(skip)]
+    pub top_slope: Option<(f64, f64)>,
 }
 
 impl Default for GcDropoutParams {
@@ -92,6 +96,7 @@ impl Default for GcDropoutParams {
             sample_tract: super::tract_survival::SampleTractParams::default(),
             sample_survival: None,
             sample_curve: None,
+            top_slope: None,
         }
     }
 }
@@ -99,6 +104,17 @@ impl Default for GcDropoutParams {
 impl GcDropoutParams {
     /// In-repeat efficiency of a tract of `gc` ([`Self::tract_efficiency`]).
     pub(super) fn tract_efficiency_at(&self, gc: f64) -> f64 {
+        let tilt = self
+            .top_slope
+            .filter(|&(from, _)| gc > from && from < 1.0)
+            .map_or(1.0, |(from, r)| {
+                (((gc - from) / (1.0 - from)).min(1.0)).mul_add(r - 1.0, 1.0)
+            });
+        tilt * self.knot_efficiency_at(gc)
+    }
+
+    /// The knots' piecewise-linear efficiency at `gc`, flat past either end.
+    fn knot_efficiency_at(&self, gc: f64) -> f64 {
         let k = &self.tract_efficiency;
         let i = k.iter().position(|x| gc < x[0]).unwrap_or(k.len());
         match (i.checked_sub(1).and_then(|j| k.get(j)), k.get(i)) {
