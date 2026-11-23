@@ -1,10 +1,13 @@
 //! Long-read flank anchors past the projected window (overflow) or behind a flank indel (reprobe).
 
-use super::{AnchorCtx, AnchorState, FLANK_PROBE_BP, LONG_READ_MIN_BP, memo_irr_motif_purity};
+use super::{
+    AnchorCtx, AnchorState, FLANK_PROBE_BP, LONG_READ_MIN_BP, hit_fits_repeat,
+    memo_irr_motif_purity,
+};
 use crate::automaton::{DecompScratch, decompose_slice};
 use crate::genotype::types::LocusRefContext;
 use crate::seq::revcomp_bytes;
-use crate::simd::locate_flank_anchors;
+use crate::simd::{FlankAnchors, MyersHit, locate_flank_anchors};
 
 /// Shortest window `memo_irr_motif_purity` scores; also the repeat-edge scan window.
 const EDGE_WINDOW_BP: usize = 30;
@@ -305,4 +308,22 @@ fn reprobe_far_flank(
         }
     }
     st
+}
+
+/// `anchors` less a 64 bp probe placed with edits on read bases the locus motif tiles as well:
+/// repeat, not a junction (an `AG` flank run with `AAAG` interruptions fits the tract start).
+pub(super) fn off_repeat(
+    mut anchors: FlankAnchors,
+    slice: &[u8],
+    ctx: AnchorCtx<'_>,
+) -> FlankAnchors {
+    let on_repeat =
+        |h: Option<MyersHit>| h.is_some_and(|h| h.cost > 0 && hit_fits_repeat(slice, h, ctx));
+    if on_repeat(anchors.left) {
+        (anchors.left, anchors.left_end) = (None, None);
+    }
+    if on_repeat(anchors.right) {
+        (anchors.right, anchors.right_start) = (None, None);
+    }
+    anchors
 }

@@ -674,17 +674,19 @@ fn a_full_probe_slid_into_a_lookalike_tract_is_realigned() -> Result<(), String>
 }
 
 /// `HG002` `chr7:148253055` `(GATA)5` (truth 24,40) after a `GATA`-like left flank: read
-/// `2:2440:10203:12305` holds 6 units but its anchors leave 9 bp. A read gated only for its
-/// contraction moves back to the reference count at most: past it (6) the slide does not say
-/// where its tract ends (moved, 17 of 18 reads sat at 6-7 and the 10-unit allele turned mosaic).
+/// `2:2440:10203:12305` holds 6 units, but its left probe slid onto `GATA` bases and left 9 bp.
+/// A read gated only for its contraction moves back to the reference count at most: past it (6)
+/// the slide does not say where its tract ends (moved, 17 of 18 reads sat at 6-7 and the
+/// 10-unit allele turned mosaic). hg2err: a probe placed on bases the motif tiles as well is no
+/// junction, so this read no longer encloses (a right-anchored lower bound).
 #[test]
 fn a_contraction_gated_read_moves_no_further_than_the_reference() -> Result<(), String> {
     let fixture = include_str!("../../tests/fixtures/real/hg002_chr7_148253055_six_unit_read.tsv");
     let bed = "chr7\t148253055\t148253075\tID=RW_pos_chr7_148253055;MOTIFS=GATA;STRUC=(GATA)n\n";
     assert_eq!(
         fixture_tract(fixture, bed, None)?,
-        Some(9),
-        "left where its anchors put it"
+        None,
+        "its slid left anchor is dropped"
     );
     Ok(())
 }

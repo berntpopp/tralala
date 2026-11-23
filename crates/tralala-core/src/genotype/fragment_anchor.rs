@@ -12,8 +12,8 @@ pub(crate) use crate::genotype::unit_kmers::{
     best_irr_motif_purity, best_irr_motif_purity_with_kmers,
 };
 use crate::seq::{PackedRead256, normalize_base, revcomp_bytes};
-use crate::simd::{FlankAnchors, MyersHit, locate_flank_anchors};
-use overflow::{RefEdgeShifts, rescue_overflow_flank};
+use crate::simd::{MyersHit, locate_flank_anchors};
+use overflow::{RefEdgeShifts, off_repeat, rescue_overflow_flank};
 use refine::anchor_hit_from_state;
 pub(crate) use refine::{far_llrs_outside_tract, mates_overlap_as_aligned, refine_junctions};
 
@@ -490,17 +490,22 @@ fn short_exact_end(
 ) -> Option<usize> {
     let flank = if is_left { flanks.0 } else { flanks.1 };
     let max_k = max_k.min(flank.len()).min(seq.len());
+    let piece = |k: usize| {
+        if is_left {
+            (&seq[..k], &flank[flank.len() - k..])
+        } else {
+            (&seq[seq.len() - k..], &flank[..k])
+        }
+    };
+    // The longest exact piece decides: a repeat-like one (an AG flank run next to an AG tract)
+    // places the junction as well as a shorter piece further out, so the read cannot be placed.
     (ctx.1.min_rescue_anchor_bp..=max_k)
         .rev()
-        .find(|&k| {
-            let (q, f) = if is_left {
-                (&seq[..k], &flank[flank.len() - k..])
-            } else {
-                (&seq[seq.len() - k..], &flank[..k])
-            };
-            hamming_within(q, f, 0).is_some() && !repeat_flag(f, (usize::from(is_left), k), ctx)
+        .find(|&k| hamming_within(piece(k).0, piece(k).1, 0).is_some())
+        .filter(|&k| {
+            k < ctx.1.min_short_anchor_bp
+                && !repeat_flag(piece(k).1, (usize::from(is_left), k), ctx)
         })
-        .filter(|&k| k < ctx.1.min_short_anchor_bp)
 }
 
 fn rescue_short_opposite_flank(
@@ -578,7 +583,11 @@ fn anchor_single_orientation(
     };
 
     let (sub_off, search_slice) = select_anchor_search_slice(seq, read, locus);
-    let anchors: FlankAnchors = locate_flank_anchors(search_slice, lp, rp, max_err);
+    let anchors = off_repeat(
+        locate_flank_anchors(search_slice, lp, rp, max_err),
+        search_slice,
+        ctx,
+    );
     let mut state: AnchorState = (
         anchors.left_end.map(|x| x + sub_off),
         anchors.right_start.map(|x| x + sub_off),
