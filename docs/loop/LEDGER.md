@@ -1889,3 +1889,5 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
   Speed unchanged.
 - Version 0.5.0. The version tests now read CARGO_PKG_VERSION, not a literal. check.sh full green (940).
 - FREEZE: it4P119 is the freeze BASE. The v0.5.0 tag waits on the user.
+
+- 2026-11-24: tag v0.5.0 on 2e8232c (user decision), pushed. Cycle summary published as a private doc.
