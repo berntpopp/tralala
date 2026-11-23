@@ -132,6 +132,24 @@ pub(super) fn tract_gc_of(ref_ctx: &LocusRefContext) -> Option<f64> {
     gc_fraction((ref_ctx.ref_bases).get(usize::from(ref_ctx.has_pad_base)..)?)
 }
 
+/// Reference `GC` within `bp` of either end of the tract, the flank part of its anchored
+/// fragments (`None` without bases).
+pub(super) fn near_flank_gc_of(
+    ref_ctx: &LocusRefContext,
+    locus: &LocusSpec,
+    bp: f64,
+) -> Option<f64> {
+    let w = &ref_ctx.ref_window;
+    let at = |pos: u64| {
+        usize::try_from(pos.saturating_sub(ref_ctx.win_start0)).map_or(w.len(), |i| i.min(w.len()))
+    };
+    let reach = crate::num::f64_to_u32_clamped(bp.round()) as usize;
+    let (start, end) = (at(locus.start0), at(locus.end));
+    let left = w.get(start.saturating_sub(reach)..start)?;
+    let right = w.get(end..end.saturating_add(reach).min(w.len()))?;
+    gc_fraction(&[left, right].concat())
+}
+
 fn gc_decile_bin(gc: f64) -> usize {
     #[expect(
         clippy::cast_possible_truncation,
