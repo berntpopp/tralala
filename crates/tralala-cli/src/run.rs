@@ -306,14 +306,16 @@ fn run_call<W: Write>(args: &CallArgs, stdout_sink: &mut W) -> Result<(), String
     let fetch = sink_fetch(&sinks, &short_model, args.assay);
     let pool = build_pool(args.threads)?;
     tralala_core::phase::mark("catalog+fasta+sinks load");
+    // Before the harvest, so its reader (a CRAM's decoded contigs) is gone before reads are
+    // held; its error waits for the harvest's.
+    let survival = pool.install(|| sample_tract_survival(args, &fasta, &sinks, &short_model));
+    tralala_core::phase::mark("GC tract survival");
     let ds = pool.install(|| harvest_reads(args, &fasta, &raw_loci, &fetch))?;
     debug_irr_pool(&ds);
 
     let (sex, sex_report) = call_sex(args.sex, &ds, &short_model.sex);
     let effective_tech = effective_tech(args, ds.platform_hint);
-    let used = ds.irr_sinks_used && !effective_tech.is_long_read();
-    let survival = || sample_tract_survival(args, &fasta, (&sinks, used), &short_model);
-    let (short_model, tract_label) = pool.install(survival)?;
+    let (short_model, tract_label) = survival?;
     let cfg = GenotypeConfig {
         tech: effective_tech,
         assay: args.assay,
