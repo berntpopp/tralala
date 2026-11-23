@@ -187,7 +187,10 @@ fn a_sink_pair_with_an_exact_flank_piece_is_its_locus_evidence() {
     assert_eq!(pooled, 1, "only the pure pair pools");
     let jx = reads.iter().filter(|r| r.qname == b"jx").count();
     assert_eq!(jx, 2, "both jx mates go to the locus once");
-    let call = genotype_locus(&locus, &ctx, &reads, &GenotypeConfig::default(), None);
+    let mut cfg = GenotypeConfig::default();
+    // A WGS sample with its own GC curve: the pooled band applies (ws-36c r6).
+    cfg.short_model.gc_dropout.sample_survival = Some(0.70);
+    let call = genotype_locus(&locus, &ctx, &reads, &cfg, None);
     // Its pure pair joins the pool as the locus's local pair, not through the sink count.
     assert_eq!(call.read_counts.anchored_irr, 0, "{:?}", call.read_counts);
 }

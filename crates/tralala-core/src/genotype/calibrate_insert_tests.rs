@@ -212,7 +212,10 @@ fn the_pooled_flank_band_moves_from_the_local_classes_to_pure_pairs() {
     let Ok(ref_ctx) = LocusRefContext::from_window(&locus, 0, &window) else {
         return;
     };
-    let mut prof = SampleProfile::calibrate(&[], &locus, &ref_ctx, 2, &GenotypeConfig::default());
+    let mut cfg = GenotypeConfig::default();
+    // A WGS sample with its own GC curve: the pooled band applies (ws-36c r6).
+    cfg.short_model.gc_dropout.sample_survival = Some(0.70);
+    let mut prof = SampleProfile::calibrate(&[], &locus, &ref_ctx, 2, &cfg);
     (prof.gc_ratio, prof.dup_scale, prof.tract_gc) = (1.0, 1.0, None);
     assert_eq!(prof.pure_pad_bp, [68, 22]);
     let mut band = prof.clone();
