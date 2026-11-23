@@ -138,6 +138,7 @@ pub(crate) fn sample_tract_survival(
     let est = tralala_core::genotype::tract_survival::FragGcTally::survival(&fit, prior, st);
     let mut out = *p;
     out.gc_dropout.sample_survival = est;
+    out.gc_dropout.sample_curve = est.map(|_| (fit.knee, fit.ramp));
     // The top knot `WGS` loci use; capture/amplicon loci keep the constant.
     let wgs = out.gc_dropout.for_assay(AssayMode::Wgs);
     let top = wgs.tract_efficiency.last().map_or(1.0, |k| k[1]);

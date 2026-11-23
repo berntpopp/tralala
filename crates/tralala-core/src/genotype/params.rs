@@ -495,12 +495,13 @@ impl ShortModelParams {
         }
     }
 
-    /// These params at a locus of `assay`: the sample's tract survival applies at `WGS` loci only
-    /// (`gc_dropout.for_assay`, ws-36).
+    /// These params at a locus of `assay` whose flank windows average `flank_gc`: the sample's
+    /// tract survival applies at `WGS` loci only, relative to the flank (`gc_dropout.for_locus`,
+    /// ws-36).
     #[must_use]
-    pub fn for_gc_assay(self, assay: super::types::AssayMode) -> Self {
+    pub fn for_gc_locus(self, assay: super::types::AssayMode, flank_gc: Option<f64>) -> Self {
         Self {
-            gc_dropout: self.gc_dropout.for_assay(assay),
+            gc_dropout: self.gc_dropout.for_locus(assay, flank_gc),
             ..self
         }
     }
