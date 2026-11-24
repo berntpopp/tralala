@@ -10,7 +10,7 @@ use crate::genotype::fragment_anchor::ReadAnchorHit;
 use crate::genotype::params::ShortModelParams;
 use crate::genotype::types::{LocusRefContext, RawReadRecord};
 use crate::genotype::unit_kmers::is_exact_periodic_subrepeat;
-use crate::num::usize_to_f64;
+use crate::num::{ln_add_exp, usize_to_f64};
 use crate::seq::{normalize_base, revcomp_bytes};
 
 /// Flank-vs-repeat log-likelihood ratios of a read's ends: `.0[a]` reads its first `a` bases as
@@ -138,17 +138,57 @@ pub(crate) fn partial_far_llrs(
         .min(tail.len())
         .min(lf.len())
         .min(rf.len());
-    let sc = EndScorer::new((tail, qual), (locus.primary_motif_len as usize, purity), p);
-    let (flank, at_start) = if anchored_left {
-        (rf, false)
-    } else {
-        (lf, true)
-    };
-    let mut far = side_llrs(&sc, flank, (at_start, k_max));
+    let flank = if anchored_left { rf } else { lf };
+    let unit = locus.primary_motif_len as usize;
+    far_end_llrs(
+        (tail, qual),
+        (flank, !anchored_left, k_max),
+        (unit, purity),
+        p,
+    )
+}
+
+/// [`partial_far_llrs`] of `tail` against `flank` (`at_start`: the left flank, read at the
+/// tail's start) for `b <= k_max`, with the homolog hypothesis mixed in ([`homolog_mix`]).
+fn far_end_llrs(
+    (tail, qual): (&[u8], &[u8]),
+    (flank, at_start, k_max): (&[u8], bool, usize),
+    (unit, purity): (usize, f64),
+    p: &ShortModelParams,
+) -> Vec<f64> {
+    let sc = EndScorer::new((tail, qual), (unit, purity), p);
+    let end = (at_start, k_max);
+    let far = flank_llrs(&sc, flank, end, p);
+    let homolog = flank_llrs(&sc.diverged(p.flank_max_err), flank, end, p);
+    negligible_tail_cut(homolog_mix(far, &homolog, p.partial_far_homolog_prior))
+}
+
+/// [`side_llrs`] of one end, each overhang raised to its best one-indel placement ([`gap`]).
+fn flank_llrs(sc: &EndScorer, flank: &[u8], end: (bool, usize), p: &ShortModelParams) -> Vec<f64> {
+    let mut far = side_llrs(sc, flank, end);
     if p.far_flank_max_indel_bp > 0 {
-        gap::add_flank_indels(&sc, flank, (at_start, &mut far), p);
+        gap::add_flank_indels(sc, flank, (end.0, &mut far), p);
     }
-    negligible_tail_cut(far)
+    far
+}
+
+/// Mixes a third hypothesis into a partial's far-flank ratios `far` (the far flank follows
+/// `b` bases into the overhang, against the repeat continuing): the read comes from a homolog
+/// that shares the near flank, with prior `prior`. Its far side then reads the flank only up
+/// to the divergence the flank probes accept (`homolog`: `far` with `flank_max_err` of every
+/// base replaced by any base), and its repeat length says nothing about this allele: its
+/// likelihood is its best placement (`h = max(0, homolog)`) under every allele. So
+/// `far[b]` becomes `ln((far + prior * h) / (1 + prior * h))` in linear terms (`[0]` stays 0).
+/// A tail that fits the flank like this locus's reads (sequencing error only) keeps its
+/// ratios; one that fits only at a homolog's divergence (HG002 chr7:69088306, a paralog tail
+/// 80% like the far flank: +41 nats for a wrong allele) reads flat.
+fn homolog_mix(mut far: Vec<f64>, homolog: &[f64], prior: f64) -> Vec<f64> {
+    let h = prior.ln() + homolog.iter().copied().fold(0.0, f64::max);
+    let norm = ln_add_exp(0.0, h);
+    for x in far.iter_mut().skip(1) {
+        *x = ln_add_exp(*x, h) - norm;
+    }
+    far
 }
 
 /// Weight of a flanking partial's tail (`tail_bp` from the near junction) under an allele of
@@ -276,6 +316,26 @@ impl EndScorer {
     /// Read base `i` as a base inserted into the flank (any base, `1/4`) against repeat.
     fn ins(&self, i: usize) -> f64 {
         0.25_f64.ln() - self.repeat(i)
+    }
+
+    /// This read scored against a flank that diverged by `d` a base (any base, `1/4`, in its
+    /// place): a homolog's flank as the flank probes still accept it.
+    fn diverged(&self, d: f64) -> Self {
+        let any = d * 0.25;
+        let logs = self
+            .logs
+            .iter()
+            .map(|&(hit, miss, rh, rm)| {
+                let hit = ((1.0 - d) * hit.exp() + any).ln();
+                let miss = ((1.0 - d) * miss.exp() + any).ln();
+                (hit, miss, rh, rm)
+            })
+            .collect();
+        Self {
+            base: self.base.clone(),
+            cons: self.cons.clone(),
+            logs,
+        }
     }
 }
 
@@ -426,3 +486,7 @@ mod gap;
 #[cfg(test)]
 #[path = "weak_anchor_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "weak_anchor_homolog_tests.rs"]
+mod homolog_tests;
