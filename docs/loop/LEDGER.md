@@ -1927,3 +1927,22 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
 - c6a06d1, a probe end-tie rule, changes no score: chr15 40,48 -> 28,40, because partial-read far-flank scoring takes over. Parked, not merged.
 - Next lead: principled far-flank scoring of partial reads. The tail should match the flank within the probe's error budget, or be scored against random sequence as well as the repeat. `partial_far_flank_max_bp` = 64 fixes chr7 (HG002 v3 wrong PASS 44 -> 40) but costs CHM (-2 exact / +1 false het), so it is not usable as is.
 - Reporting: v3 errors overstate real error by about half; add a HiFi haplotype-run check before calling a v3 error real.
+
+## R172 (2026-11-24): memory, packed read hold + GC tally before the harvest, merged to main
+
+- 001d5b4:
+  - Held reads store sequence and qualities at 2 or 4 bits when a read uses at most 4 or 16 distinct values (lossless; exact-size storage avoids heap fragmentation).
+  - The GC tract-survival tally runs before the harvest, so its CRAM reader and reference are freed before any read is held. That was the +0.6 GB from ws-36b.
+- rwspeedmem, -t 8, same node:
+
+| | peak RSS | wall |
+|---|---|---|
+| HG002 BAM | 1.39 -> 1.17 GB (-16 %) | 54.5 -> 55.6 s |
+| CHM CRAM | 3.08 -> 2.38 GB (-23 %) | 218.9 -> 220.2 s |
+
+  EH is 0.40 GB on both.
+- Identity:
+  - Sim it4P120: 75 cells (including the long-read cells and the 5 restored c/n/w cells) with 0 GT/REPCN, FILTER and GQ changes; -t 2/16 identical to -t 4.
+  - HG002/CHM rwspeed: 0 changed rows.
+  - 13 private samples (7 ONT): byte-identical VCF and JSON.
+- check.sh full green.
