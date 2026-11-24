@@ -88,8 +88,9 @@ impl CramIndexedReader {
         let mut seen = FxHashSet::default();
         let mut out = crate::bam::MapBatch::new(map);
         let mut decoded = 0_usize;
-        let offsets = container_offsets(self.inner.index(), ref_id, &exact);
-        let ends = run_ends(&self.starts, &offsets);
+        let index = &self.shared.index;
+        let offsets = container_offsets(&index.crai, ref_id, &exact);
+        let ends = run_ends(&index.starts, &offsets);
         let n = offsets.len();
         let plan: Vec<Planned> = (offsets.into_iter().zip(ends).enumerate())
             .map(|(i, (offset, end))| (offset, end, i == 0 || i + 1 == n))
@@ -223,22 +224,31 @@ impl CramIndexedReader {
         }
     }
 
-    /// The light decode of a container (`None` when it cannot read it).
+    /// The light decode of a container (`None` when it cannot read it): against each slice's
+    /// own reference span read from the `FASTA`, else (`bgzip` or a read past that span) against
+    /// the whole contig, as before.
     fn decode_lite(&self, (container, body): &RawContainer) -> Option<LiteRecords> {
         let (repo, name) = self.current.as_ref()?;
-        self.shared.reference.load(repo, name);
-        let contig = |id: usize| {
-            let missing = || std::io::Error::other("missing reference sequence");
-            let name = self
-                .header
-                .contigs()
-                .get(id)
-                .ok_or_else(missing)?
-                .name
-                .as_bytes();
-            repo.get(name).ok_or_else(missing)?
-        };
         let landmarks = container.header().landmarks();
+        let missing = || std::io::Error::other("missing reference sequence");
+        let contig_name = |id: usize| {
+            let c = self.header.contigs().get(id).ok_or_else(missing)?;
+            Ok::<_, std::io::Error>(c.name.as_bytes())
+        };
+        let window = |id: usize, (start, span): (u64, u64)| {
+            let bases =
+                self.shared
+                    .reference
+                    .window(contig_name(id)?, start.saturating_sub(1), span);
+            let bases = bases.ok_or_else(missing)??;
+            Ok((Arc::new(bases.into()), start))
+        };
+        if let Ok(lite) = cram_lite::decode_container(body, landmarks, &window) {
+            return Some(lite);
+        }
+        self.shared.reference.load(repo, name);
+        let contig =
+            |id: usize, _: (u64, u64)| Ok((repo.get(contig_name(id)?).ok_or_else(missing)??, 1));
         cram_lite::decode_container(body, landmarks, &contig).ok()
     }
 }

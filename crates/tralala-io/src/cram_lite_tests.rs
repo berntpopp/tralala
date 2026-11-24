@@ -42,7 +42,7 @@ fn a_slice_claiming_i32_max_records_is_an_error_not_an_abort() -> TestResult {
     ]
     .concat();
     let src = [block(2, 0, &header), block(5, 0, &[])].concat();
-    let contig = |_: usize| Err(std::io::Error::other("no reference"));
+    let contig = |_: usize, _: (u64, u64)| Err(std::io::Error::other("no reference"));
     let mut out = LiteRecords::default();
     // BF reads a block the slice lacks: the decode fails on the first record.
     assert!(decode_slice(&plan, &src, &contig, &mut out).is_err());
