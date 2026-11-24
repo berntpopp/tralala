@@ -39,19 +39,15 @@ type RawContainer = (cram::io::reader::Container, Vec<u8>);
 
 /// Indexed `CRAM` reader yielding decoded [`BamRecord`]s.
 pub struct CramIndexedReader {
-    inner: cram::io::IndexedReader<SeekBuf>,
+    inner: cram::io::Reader<SeekBuf>,
     sam_header: sam::Header,
     header: BamHeader,
     shared: CramSiblings,
-    /// Placed `CRAI` slices as `(ref_id, start0, end, slice bytes)`, sorted, and the widest span.
-    slices: (Vec<(usize, u64, u64, u64)>, u64),
     /// The last container this reader used: its consecutive runs of one contig share their
     /// boundary container, which is then decoded once.
     last: Option<Decoded>,
     /// The last container a light fetch used ([`Self::fetch_intervals_lite`]).
     last_lazy: Option<Decoded<LazyContainer>>,
-    /// Distinct `CRAI` container offsets, sorted: where each container ends.
-    starts: Vec<u64>,
     /// The contig repository the current fetch decodes against ([`CramReference::enter`]).
     current: Option<(Arc<noodles_fasta::Repository>, Vec<u8>)>,
     /// CRAM 3.0 or later: our block decoders get the raw container bytes, and a slice with a
@@ -59,11 +55,37 @@ pub struct CramIndexedReader {
     own_codecs: bool,
 }
 
-/// Opens more readers of one `CRAM` file that share its decoded reference and boundary
+/// A `CRAM` file's `CRAI`, read once and shared by its readers.
+#[derive(Debug)]
+struct CramIndex {
+    crai: cram::crai::Index,
+    /// Placed `CRAI` slices as `(ref_id, start0, end, slice bytes)`, sorted, and the widest span.
+    slices: (Vec<(usize, u64, u64, u64)>, u64),
+    /// Distinct `CRAI` container offsets, sorted: where each container ends.
+    starts: Vec<u64>,
+}
+
+impl CramIndex {
+    fn read(cram_path: &Path) -> Result<Self, IoError> {
+        let crai = cram::fs::read_associated_index(cram_path)?;
+        let slices = placed_slices(&crai);
+        let mut starts: Vec<u64> = crai.iter().map(cram::crai::Record::offset).collect();
+        starts.sort_unstable();
+        starts.dedup();
+        Ok(Self {
+            crai,
+            slices,
+            starts,
+        })
+    }
+}
+
+/// Opens more readers of one `CRAM` file that share its index, decoded reference and boundary
 /// containers ([`CramIndexedReader::siblings`]).
 #[derive(Clone, Debug)]
 pub struct CramSiblings {
     path: PathBuf,
+    index: Arc<CramIndex>,
     reference: CramReference,
     containers: ContainerCache,
     lazy: ContainerCache<LazyContainer>,
@@ -89,6 +111,7 @@ impl CramIndexedReader {
     pub fn open(cram_path: &Path, fasta_path: &Path) -> Result<Self, IoError> {
         Self::open_shared(CramSiblings {
             path: cram_path.to_owned(),
+            index: Arc::new(CramIndex::read(cram_path)?),
             reference: CramReference::open(fasta_path)?,
             containers: ContainerCache::default(),
             lazy: ContainerCache::default(),
@@ -103,31 +126,20 @@ impl CramIndexedReader {
 
     fn open_shared(shared: CramSiblings) -> Result<Self, IoError> {
         let cram_path = shared.path.as_path();
-        let mut inner = cram::io::indexed_reader::Builder::default()
+        let mut inner = cram::io::reader::Builder::default()
             .set_reference_sequence_repository(shared.reference.repo.clone())
-            .set_index(cram::fs::read_associated_index(cram_path)?)
-            .build_from_reader(SeekBuf::open(cram_path)?)?;
+            .build_from_reader(SeekBuf::open(cram_path)?);
         let sam_header = inner.read_header()?;
         let header = bam_header_from_sam(&sam_header)?;
-        let slices = placed_slices(inner.index());
         let own_codecs = cram_version(cram_path)? >= (3, 0);
-        let mut starts: Vec<u64> = inner
-            .index()
-            .iter()
-            .map(cram::crai::Record::offset)
-            .collect();
-        starts.sort_unstable();
-        starts.dedup();
         Ok(Self {
             inner,
             sam_header,
             header,
             shared,
-            slices,
             last: None,
             last_lazy: None,
             current: None,
-            starts,
             own_codecs,
         })
     }
@@ -136,7 +148,7 @@ impl CramIndexedReader {
     /// share of its span the interval covers (a pileup slice is short, so it counts whole).
     #[must_use]
     pub fn estimate_bytes(&self, ref_id: usize, (start0, end): (u64, u64)) -> f64 {
-        let (slices, widest) = &self.slices;
+        let (slices, widest) = &self.shared.index.slices;
         let lo = slices.partition_point(|x| (x.0, x.1) < (ref_id, start0.saturating_sub(*widest)));
         let hi = slices.partition_point(|x| (x.0, x.1) < (ref_id, end));
         let share = |&(_, s, e, bytes): &(usize, u64, u64, u64)| {
@@ -197,8 +209,9 @@ impl CramIndexedReader {
         let mut seen = FxHashSet::default();
         let mut out = crate::bam::MapBatch::new(map);
         let mut decoded = 0_usize;
-        let offsets = container_offsets(self.inner.index(), ref_id, &exact);
-        let ends = run_ends(&self.starts, &offsets);
+        let index = &self.shared.index;
+        let offsets = container_offsets(&index.crai, ref_id, &exact);
+        let ends = run_ends(&index.starts, &offsets);
         for (i, (&offset, &end)) in offsets.iter().zip(&ends).enumerate() {
             // Only a fetch's first and last containers can be another reader's too.
             let edge = i == 0 || i + 1 == offsets.len();
@@ -383,8 +396,9 @@ impl CramIndexedReader {
         F: FnMut(&BamRecord) -> Result<(), IoError>,
     {
         let first = self
-            .inner
-            .index()
+            .shared
+            .index
+            .crai
             .iter()
             .find_map(|r| r.reference_sequence_id().is_none().then_some(r.offset()));
         let Some(first) = first else {

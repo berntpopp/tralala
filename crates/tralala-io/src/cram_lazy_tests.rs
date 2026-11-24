@@ -226,6 +226,12 @@ fn compare(cram: &Path, fa: &Path, light: bool) -> Result<usize, Box<dyn std::er
     let a = full_rdr.fetch_intervals_by_id(0, &win)?;
     let b = rdr.fetch_intervals_lite(0, &win, &BamRecord::clone, &|_| true)?;
     assert_eq!(a, b);
+    // Light records alone decode against slice spans read from the `FASTA`: no whole contig.
+    let mut fresh = CramIndexedReader::open(cram, fa)?;
+    let none = fresh.fetch_intervals_lite(0, &all, &BamRecord::clone, &|_| false)?;
+    assert_eq!(none.len(), full.len());
+    let loaded = fresh.shared.reference.loaded_ids();
+    assert_eq!(loaded.is_empty(), light, "{loaded:?}");
     Ok(fell_back)
 }
 
@@ -285,5 +291,14 @@ fn light_fetches_equal_the_full_decode_minus_qualities_tags_and_mates() -> TestR
         let fell_back = compare(&dir.join(format!("v{i}.cram")), &fa, *light)?;
         assert_eq!(fell_back > 0, !*light, "{fmt}");
     }
+    Ok(())
+}
+
+#[test]
+fn siblings_share_one_crai() -> TestResult {
+    let dir = fixture_dir();
+    let rdr = CramIndexedReader::open(&dir.join("v0.cram"), &dir.join("r.fa"))?;
+    let sib = rdr.siblings().open()?;
+    assert!(Arc::ptr_eq(&rdr.shared.index, &sib.shared.index));
     Ok(())
 }
