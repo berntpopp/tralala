@@ -1983,3 +1983,5 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
   - The phantom 0/14 left at chr1_27489453 after 10a5b89 is a catdense v1-v5 artefact. Reads exist only within +-500 bp, so the flank-pair insert estimate (+-1500 bp window) collapses past about 480 bp, and long bridging pairs then favour short alleles (+19.9 nats at 0 vs 14). catdense6 (+-2.5 kb) is clean.
   - bc6b1ae drops pairs anchored a tandem copy away. It is principled, but HG002 v3 wrong PASS goes 40 -> 41 (chr11_120328917 becomes PASS) with no sim gain. Parked.
   - A read-window-aware insert tail (prototype in ~/work/tmp/bridge/proto.diff) changes 94 % of catdense rows and creates phantom long alleles. A modelling decision; relevant to capture data with truncated windows.
+
+- 2026-11-24 (N174 follow-up): referee measured real repeats unbiased (HG002 ONT 60-150 bp interiors -0.007 % [-0.13, +0.20] against flank -0.26 %; real panel STRs +0.11 %). The real deletion excess sits in homopolymers; the sim spread it uniformly. The fix is sim-side (repeat_del_rate). ontbal f7abed8 is dropped, not merged; the caller needs nothing.
