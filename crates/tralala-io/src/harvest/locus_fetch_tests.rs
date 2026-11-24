@@ -196,6 +196,27 @@ fn run_split_fetch_hands_each_record_once_in_contig_order() {
     }
 }
 
+/// A sparse contig (far under the run budget) still splits into one run per reader, so the
+/// readers work on one contig at a time instead of holding one contig each.
+#[test]
+fn a_sparse_contig_spreads_over_every_reader() -> Result<(), Box<dyn std::error::Error>> {
+    let pool = rayon::ThreadPoolBuilder::new().num_threads(8).build()?;
+    let sparse: Vec<(u64, u64)> = (0..40)
+        .map(|i| (i * 1_000_000, i * 1_000_000 + 500))
+        .collect();
+    let jobs = pool.install(|| contig_runs(vec![(0, sparse.clone()), (1, sparse)], 500_000));
+    assert!(
+        jobs.iter().filter(|j| j.0 == 0).count() >= 8,
+        "{}",
+        jobs.len()
+    );
+    // A dense contig keeps the run budget: 400 kb in 62.5 kb runs.
+    let dense = vec![(0, 400_000)];
+    let jobs = pool.install(|| contig_runs(vec![(0, dense)], 500_000));
+    assert_eq!(jobs.len(), 7);
+    Ok(())
+}
+
 /// Fetches running now and the most seen at once, with a wake-up for each start.
 type Busy = Arc<(std::sync::Mutex<[usize; 2]>, std::sync::Condvar)>;
 
