@@ -507,7 +507,10 @@ fn unit_obs(units: &[u32]) -> Vec<SpanningLongObs> {
 }
 
 /// Phases HiFi reads of a `(CGG)n` locus on `assay`; `Some((short, long))` cluster sizes.
-fn split_sizes(units: &[u32], assay: AssayMode) -> Result<Option<(usize, usize)>, String> {
+pub(super) fn split_sizes(
+    units: &[u32],
+    assay: AssayMode,
+) -> Result<Option<(usize, usize)>, String> {
     let locus =
         crate::catalog::parse_trgt_catalog("chr1\t3000\t3018\tID=T;MOTIFS=CGG;STRUC=(CGG)n\n")
             .map_err(|e| e.to_string())?
