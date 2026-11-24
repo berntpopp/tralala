@@ -469,15 +469,15 @@ pub(crate) fn mates_overlap_as_aligned(
 /// the locus and its flanks (catdense `chr20:36858311` `X(AC)20 X(AC)13 X`: reads over the
 /// second copy counted 13-14, called 28,40; `chr9:33981103` partials of the next `(AT)n` copy
 /// read its flank as this one's far flank, called 28,34). Each side is read from its own end;
-/// only a copy read to within `junction_coord_max_mismatch` and an anchor of
-/// `junction_coord_min_flank_bp` name the copy.
+/// only a copy read to within `junction_coord_max_mismatch` and `junction_coord_min_flank_bp`
+/// read bases past the junction name the copy (not the anchor: `chr1:27489453`'s 18 bp ones).
 fn coord_check(
     (seq, read): (&[u8], &RawReadRecord),
     state: AnchorState,
     ref_ctx: &LocusRefContext,
     (locus, p, _, contig): AnchorCtx<'_>,
 ) -> AnchorState {
-    let (le, rs, l_bp, r_bp) = state;
+    let (le, rs, _, _) = state;
     if (le.is_none() && rs.is_none())
         || !p.junction_ref_check
         || !cleanly_aligned(seq, read, (p, contig))
@@ -490,9 +490,13 @@ fn coord_check(
     let slack = i64::from(locus.primary_motif_len) * bp(p.junction_refine_max_units);
     let left_at = |l| read.pos0 - i64::from(read.lead_soft_clip) + bp(l);
     let right_at = |r| read.end0 + i64::from(read.trail_soft_clip) - bp(seq.len()) + bp(r);
-    let named = |anchor_bp: usize| anchor_bp >= p.junction_coord_min_flank_bp;
-    let off_l = le.is_some_and(|l| (left_at(l) - at(locus.start0)).abs() > slack) && named(l_bp);
-    let off_r = rs.is_some_and(|r| (right_at(r) - at(locus.end)).abs() > slack) && named(r_bp);
+    // The read is the reference there, so every base past a junction is copy flank, however
+    // short the anchor (a boundary anchor refined 2 bp short of the copy's junction is 18 bp).
+    let named = |flank_bp: usize| flank_bp >= p.junction_coord_min_flank_bp;
+    let off_l = le.is_some_and(|l| (left_at(l) - at(locus.start0)).abs() > slack && named(l));
+    let off_r = rs.is_some_and(|r| {
+        (right_at(r) - at(locus.end)).abs() > slack && named(seq.len().saturating_sub(r))
+    });
     if off_l || off_r {
         return (None, None, AMBIGUOUS_BP, AMBIGUOUS_BP);
     }
