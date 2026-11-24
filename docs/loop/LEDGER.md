@@ -1970,3 +1970,16 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
   - CHM wrong PASS 108 -> 106.
   - Speed neutral. check.sh full green (944).
 - Follow-up: chr1_27489453, a genuine read beats the margin. Options: a larger margin, or require the homolog to sit on a different contig or region.
+
+## N174 (2026-11-24): ONT panel sizing (ontbal) and bridging pairs (bridge) parked with diagnoses
+
+- ontbal f7abed8 (not merged):
+  - The per-sample flank net ins-del estimator works. It is gated, so balanced samples stay bit-identical (HG002/CHM 0 rows; panelcens2 WGS arm identical).
+  - Scaling the unit count by (1+net) overshoots: panelcens2 panel arm goes from -1..-3 to +1..+2.
+  - In bases, the sim's in-repeat reads are short by about the full flank rate. In units only about 60 % survives, because the decomposition absorbs scattered 1-bp deletions.
+  - The decision in #16 (fdd3432) found real HG002 ONT repeats unbiased despite deletion-prone flanks. Real panel flanks (7 private samples, local aggregates) give net -0.13 to -0.47 %.
+  - Open question for the referee: is the in-repeat bias real on real panel reads? If yes, redo the correction in base space; if no, it is a sim fix.
+- bridge (not merged):
+  - The phantom 0/14 left at chr1_27489453 after 10a5b89 is a catdense v1-v5 artefact. Reads exist only within +-500 bp, so the flank-pair insert estimate (+-1500 bp window) collapses past about 480 bp, and long bridging pairs then favour short alleles (+19.9 nats at 0 vs 14). catdense6 (+-2.5 kb) is clean.
+  - bc6b1ae drops pairs anchored a tandem copy away. It is principled, but HG002 v3 wrong PASS goes 40 -> 41 (chr11_120328917 becomes PASS) with no sim gain. Parked.
+  - A read-window-aware insert tail (prototype in ~/work/tmp/bridge/proto.diff) changes 94 % of catdense rows and creates phantom long alleles. A modelling decision; relevant to capture data with truncated windows.
