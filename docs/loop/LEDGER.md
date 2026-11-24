@@ -2012,3 +2012,5 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
 - check.sh full green on the stacked main.
 
 - 2026-11-24: referee formal ACCEPT for it4P123 (10a5b89) and it4P124 (de3e605); no revert needed. BASE = it4P123 + it4P124 = main aab86e8. de3e605 real-data check: PureTarget 1380 rows, HG002 HiFi and ONT 63 rows each, 0 GT/FILTER changes.
+
+- 2026-11-24: wrap-up. Open caller items filed as #66 (ONT one-unit het stutter model), #67 (insert window from read positions) and #68 (remaining HG002 error classes); #56/#63 updated. Sim items left to the referee to file in the sim repo.
