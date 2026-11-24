@@ -1994,3 +1994,19 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
   - Every other long-read set and HG002/CHM short reads byte-identical.
 - Rejected on real HG002 ONT (R10.4.1, 43x, rw2k): 7 loci hom -> het at PASS, of which 3 are correct and 4 are false hets by GIAB TR v1.0.1. Real dinucleotide one-unit stutter at hom loci reaches a 27-38 % minor share, the same as true hets. The sim shows about 5 % (max 18 %), so it understates real ONT stutter.
 - Right design (not built): a per-sample, per-period +-1 stutter rate from a pre-pass over clearly hom loci, then a binomial test against it. Calibrate on real ONT and on a re-simulated lrp with realistic stutter.
+
+## R176 (2026-11-24): chr1 tandem-copy read check + long-read short minority allele, merged to main
+
+- User decision 2026-11-24: merge on the clean sim logs; the referee's formal verdicts for it4P123/it4P124 were still pending.
+- 10a5b89 -> 5bdd3e9 (tandem copy):
+  - Each read side names its copy by its own bases past the junction, not by anchor length, so 18-19 bp anchors on a nearby tandem copy no longer enclose at this locus (RW_neg_chr1_27489453, Y(AC)18 X(AC)21 XGT(AC)14 X).
+  - it4P123: guard=0.
+    - catdense: 5 wrong PASS -> LowGQ and 2 wrong -> right; 1 right -> wrong, LowGQ both times (catdense3).
+    - Long-read cells: 0 changes.
+  - HG002/CHM: one GQ/FILTER row each, scores identical.
+- de3e605 -> aab86e8 (short minority):
+  - `small_allele_is_distinct` now also accepts a minority of 2 reads or fewer at no more than half the major allele (the same ratio knob) as the short allele. Before, a real 2-read short allele was folded in, giving a false homozygous expansion.
+  - lrp exact 371 -> 373: EP400 30/106 and ATXN7 11/30 recovered, both LowSupport.
+  - it4P124: guard=0, 0 changes in catdense/tgedge and the long-read v3 cells.
+  - HG002/CHM: 0 rows.
+- check.sh full green on the stacked main.
