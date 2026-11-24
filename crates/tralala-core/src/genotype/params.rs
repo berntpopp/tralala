@@ -43,7 +43,7 @@ pub struct ShortModelParams {
     /// reads of `HG002` `chr8:1287883`/`chr8:38121333` counted as copies and lifted already-wrong
     /// calls to `PASS`, at `0` a single read error hid catdense copy reads, chr20 28,40 again).
     pub junction_coord_max_mismatch: usize,
-    /// Flank bases an anchor needs on a tandem copy before the copy check drops it (`20`, the
+    /// Read bases past a junction on a tandem copy before the copy check drops it (`20`, the
     /// boundary probe and unique-anchor length): a shorter piece does not name the copy.
     pub junction_coord_min_flank_bp: usize,
     /// Local flank realigner (#53, see [`crate::genotype::flank_realign`]).

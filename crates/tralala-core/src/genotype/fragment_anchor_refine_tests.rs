@@ -266,6 +266,60 @@ fn tandem_copy_read_placed_by_its_alignment_does_not_enclose() {
     assert!(bad.is_empty(), "(offset, repcn) off 20: {bad:?}");
 }
 
+/// hg38 600 bp from `chr1:27489100`: `Y(AC)18 X(AC)21 XGT(AC)14 X`, `X` a 60 bp flank copy whose
+/// last 2 bp read `AC` before the second tract and `GT` before the third.
+const CHR1_COPIES: &str = concat!(
+    "TAAAACTTTCCCTCTCAGAGGCTCTAGGATTCCTGGAGAACCAAGAGGACCCCAGCTCACCCCATCATGGTCTGGGTAGC",
+    "ACCCACGTCCTCCTTGGAACAGCCCCTTTAGACAACTCTCCTCCTTACTCTGCAGACTATCCTGTACGCGCGCACACACA",
+    "CACACACACACACACACACACACACACACAGTGTCCTCCTCAATTTAGCAGGCCGGGGCCTCAACGAGCACCTCAATTAC",
+    "TTCATGGTACACACACACACACACACACACACACACACACACACACACACAGTGTCCTCCTCAATTTAGCAGGCCGGGGC",
+    "CTCAACGAGCACCTCAATTACTTCATGGTACGTACACACACACACACACACACACACACACAGTGTCCTCCTCAATTTAG",
+    "CAGGCCGGGGCCTCAACGAGCACCTCAATTACTTCATGGTCCAGAGATGGAAACTGAGGCTCAGCCTGGGGAAGAACTTG",
+    "TCCAAGATCTCAGACAACAGCTGGGACCCAACTCCTGTACATACATCTGCCGACGAAACCCTCGTTTTACACAGGGGGTA",
+    "AACTAAGGCCTAGAGAGGAAAGTGACTTGCTCAAGATCAC",
+);
+
+/// catdense `chr1:27489453` `(AC)14` over [`CHR1_COPIES`], truth 14/14: a read over the
+/// `(AC)21` copy anchors this locus's flanks 2 bp short of the copy's junction (18 bp boundary
+/// anchors) and counted 19 (called 14/19). Its own alignment puts it on the copy by the 49-60
+/// reference bases past each junction, not by the 18 bp anchor: no anchor.
+#[test]
+fn tandem_copy_read_with_short_anchors_does_not_enclose() {
+    let hap = CHR1_COPIES.as_bytes();
+    let bed = "chr1\t27489453\t27489481\tID=T;MOTIFS=AC;STRUC=(AC)n\n";
+    let Ok(mut specs) = parse_trgt_catalog(bed) else {
+        panic!("catalog");
+    };
+    let locus = specs.remove(0);
+    let Ok(ctx) = LocusRefContext::from_window(&locus, 27_489_100, hap) else {
+        panic!("window");
+    };
+    let p = ShortModelParams::default();
+    let mut scratch = DecompScratch::default();
+    let mut bad = Vec::new();
+    for h in 0..=hap.len() - 151 {
+        let rec = mate_read(hap, h, 0, h);
+        let rec = RawReadRecord {
+            pos0: rec.pos0 + 27_489_100,
+            end0: rec.end0 + 27_489_101,
+            seq: hap[h..h + 151].to_vec(),
+            qual: vec![37; 151],
+            cigar_ops: vec![151 << 4],
+            ..rec
+        };
+        let hit = locate_read_anchors(&rec, &locus, &ctx, &p);
+        if let (Some(le), Some(rs)) = (hit.left_end, hit.right_start)
+            && le <= rs
+        {
+            let cn = decompose_slice(&locus, &hit.seq_plus[le..rs], None, false, &mut scratch);
+            if cn.repcn != 14 {
+                bad.push((h, cn.repcn));
+            }
+        }
+    }
+    assert!(bad.is_empty(), "(offset, repcn) off 14: {bad:?}");
+}
+
 /// The call at a real-data fixture locus (`window`, then `read` rows: flag, pos, `MAPQ`,
 /// `CIGAR`, seq, qual, qname, mate pos, `TLEN`), as allele bp.
 fn fixture_call(fixture: &str, bed: &str) -> Result<Vec<u32>, String> {
