@@ -1,6 +1,6 @@
-//! The homolog hypothesis of a partial's far-flank ratios ([`super::homolog_mix`]): a paralog
-//! tail that matches the far flank only at a homolog's divergence reads flat, while a tail that
-//! continues the repeat or reads the reference flank keeps its weights.
+//! The homolog gate of a partial's far-flank ratios ([`super::homolog_gate`]): a paralog tail
+//! that fits a diverged flank far better than the far flank reads flat, while a tail that
+//! continues the repeat or reads the far flank (with a few errors) keeps its weights exactly.
 
 use super::{far_end_llrs, partial_far_weight};
 use crate::genotype::params::ShortModelParams;
@@ -22,10 +22,10 @@ fn flanks(diverge: usize) -> (Vec<u8>, Vec<u8>) {
 }
 
 /// Log weights of a right-anchored partial's `tail` (its overhang first, `units` of `GATA` up to
-/// the near junction) for every allele of `0..=tail` bp, at `prior`.
-fn log_weights(tail: &[u8], flank: &[u8], prior: f64) -> Vec<f64> {
+/// the near junction) for every allele of `0..=tail` bp, at homolog margin `margin`.
+fn log_weights(tail: &[u8], flank: &[u8], margin: f64) -> Vec<f64> {
     let p = ShortModelParams {
-        partial_far_homolog_prior: prior,
+        partial_far_homolog_margin: margin,
         ..ShortModelParams::default()
     };
     let qual = vec![37; tail.len()];
@@ -40,68 +40,65 @@ fn tail(overhang: &[u8], units: usize) -> Vec<u8> {
     [overhang, &UNIT.repeat(units)].concat()
 }
 
+fn margin() -> f64 {
+    ShortModelParams::default().partial_far_homolog_margin
+}
+
+/// Weights equal to the old scoring (no homolog hypothesis), bit for bit.
+fn assert_unchanged(t: &[u8], flank: &[u8]) {
+    let (old, new) = (
+        log_weights(t, flank, f64::INFINITY),
+        log_weights(t, flank, margin()),
+    );
+    for (len, (a, b)) in old.iter().zip(&new).enumerate() {
+        assert_eq!(a.to_bits(), b.to_bits(), "len {len}: {a} vs {b}");
+    }
+}
+
 /// HG002 chr7:69088306: a paralog's tail reads 60 bp like the far flank at 80% identity after
 /// 9 units. It scored that allele 20+ nats over one a unit longer, more than 6 enclosing reads;
-/// as a homolog's it now reads flat.
+/// as a homolog's its far end now says nothing.
 #[test]
-fn a_paralog_tail_does_not_outweigh_enclosing_reads() {
+fn a_paralog_tail_is_flattened() {
     let (flank, paralog) = flanks(5);
     let t = tail(&paralog[60..], 9);
     let (fit, longer) = (9 * UNIT.len(), 10 * UNIT.len());
-    let old = log_weights(&t, &flank, 0.0);
+    let old = log_weights(&t, &flank, f64::INFINITY);
     assert!(
         old[fit] - old[longer] > 20.0,
         "old {} {}",
         old[fit],
         old[longer]
     );
-    let new = log_weights(
-        &t,
-        &flank,
-        ShortModelParams::default().partial_far_homolog_prior,
-    );
-    let spread = new.iter().fold(f64::NEG_INFINITY, |m, &x| m.max(x))
-        - new.iter().fold(f64::INFINITY, |m, &x| m.min(x));
-    assert!(spread < 1.0, "spread {spread}: {new:?}");
+    let new = log_weights(&t, &flank, margin());
+    assert!(new.iter().all(|&x| x == 0.0), "{new:?}");
 }
 
-/// A long allele's partial whose tail continues the repeat to the read end keeps every weight:
-/// alleles holding it 1, shorter ones the floor (the evidence long alleles rest on).
+/// A long allele's partial whose tail continues the repeat to the read end keeps every weight.
 #[test]
 fn a_tail_continuing_the_repeat_keeps_its_evidence() {
     let (flank, _) = flanks(5);
-    let t = UNIT.repeat(30);
-    let old = log_weights(&t, &flank, 0.0);
-    let new = log_weights(
-        &t,
-        &flank,
-        ShortModelParams::default().partial_far_homolog_prior,
-    );
-    for (len, (a, b)) in old.iter().zip(&new).enumerate() {
-        assert!((a - b).abs() < 1e-12, "len {len}: {a} vs {b}");
-    }
+    assert_unchanged(&UNIT.repeat(30), &flank);
 }
 
-/// A tail reading the reference far flank (one Q37 error in 40 bases) keeps its best allele and
-/// its ratios against alleles a unit or two off; only alleles it rejects by more than about
-/// `-ln(prior)` nats are capped there.
+/// A clean read of 80 reference far-flank bases supports its allele by 100+ nats, uncapped.
 #[test]
-fn a_reference_flank_tail_keeps_its_near_allele_ratios() {
+fn a_clean_flank_read_keeps_its_full_support() {
     let (flank, _) = flanks(5);
-    let mut overhang = flank[80..].to_vec();
-    overhang[10] = if overhang[10] == b'A' { b'C' } else { b'A' };
-    let t = tail(&overhang, 10);
-    let fit = 10 * UNIT.len();
-    let old = log_weights(&t, &flank, 0.0);
-    let new = log_weights(
-        &t,
-        &flank,
-        ShortModelParams::default().partial_far_homolog_prior,
-    );
-    let best = |w: &[f64]| (0..w.len()).fold(0, |m, i| if w[i] > w[m] { i } else { m });
-    assert_eq!((best(&old), best(&new)), (fit, fit));
-    for len in fit - 2 * UNIT.len()..=fit + 2 * UNIT.len() {
-        let (a, b) = (old[fit] - old[len], new[fit] - new[len]);
-        assert!((a - b).abs() < 0.05 || b > 20.0, "len {len}: {a} vs {b}");
+    let t = tail(&flank[40..], 10);
+    let w = log_weights(&t, &flank, margin());
+    assert!(w[10 * UNIT.len()] > 100.0, "{}", w[10 * UNIT.len()]);
+    assert_unchanged(&t, &flank);
+}
+
+/// CHM chr1:27489453 style: a read of a duplicated, locus-like flank with a few errors (4 in
+/// 70 bases) fits a homolog only slightly better than the locus; it keeps its weights.
+#[test]
+fn a_flank_read_with_a_few_errors_is_not_flattened() {
+    let (flank, _) = flanks(5);
+    let mut overhang = flank[50..].to_vec();
+    for i in [5, 22, 39, 56] {
+        overhang[i] = if overhang[i] == b'A' { b'C' } else { b'A' };
     }
+    assert_unchanged(&tail(&overhang, 11), &flank);
 }
