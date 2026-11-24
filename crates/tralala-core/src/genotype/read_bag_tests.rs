@@ -94,3 +94,18 @@ fn bases_and_qualities_pack_by_their_palette() {
         assert_eq!(h.blob.len(), 1 + held_seq + held_qual + 4);
     }
 }
+
+#[test]
+fn a_bag_grows_by_a_quarter_not_double() {
+    let mut bag = ReadBag::default();
+    let r = read(b"q", b"ACGT", &[30; 4], &[0x40]);
+    for n in 1..=5_000 {
+        bag.push(r.clone());
+        assert!(
+            bag.0.capacity() <= n + (n >> 2) + 8,
+            "{n} {}",
+            bag.0.capacity()
+        );
+    }
+    assert_eq!(bag.to_records().len(), 5_000);
+}
