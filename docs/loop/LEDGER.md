@@ -2010,3 +2010,5 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
   - it4P124: guard=0, 0 changes in catdense/tgedge and the long-read v3 cells.
   - HG002/CHM: 0 rows.
 - check.sh full green on the stacked main.
+
+- 2026-11-24: referee formal ACCEPT for it4P123 (10a5b89) and it4P124 (de3e605); no revert needed. BASE = it4P123 + it4P124 = main aab86e8. de3e605 real-data check: PureTarget 1380 rows, HG002 HiFi and ONT 63 rows each, 0 GT/FILTER changes.
