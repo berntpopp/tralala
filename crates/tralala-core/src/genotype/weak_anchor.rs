@@ -10,7 +10,7 @@ use crate::genotype::fragment_anchor::ReadAnchorHit;
 use crate::genotype::params::ShortModelParams;
 use crate::genotype::types::{LocusRefContext, RawReadRecord};
 use crate::genotype::unit_kmers::is_exact_periodic_subrepeat;
-use crate::num::{ln_add_exp, usize_to_f64};
+use crate::num::usize_to_f64;
 use crate::seq::{normalize_base, revcomp_bytes};
 
 /// Flank-vs-repeat log-likelihood ratios of a read's ends: `.0[a]` reads its first `a` bases as
@@ -149,7 +149,7 @@ pub(crate) fn partial_far_llrs(
 }
 
 /// [`partial_far_llrs`] of `tail` against `flank` (`at_start`: the left flank, read at the
-/// tail's start) for `b <= k_max`, with the homolog hypothesis mixed in ([`homolog_mix`]).
+/// tail's start) for `b <= k_max`, flat for a homolog's read ([`homolog_gate`]).
 fn far_end_llrs(
     (tail, qual): (&[u8], &[u8]),
     (flank, at_start, k_max): (&[u8], bool, usize),
@@ -160,7 +160,7 @@ fn far_end_llrs(
     let end = (at_start, k_max);
     let far = flank_llrs(&sc, flank, end, p);
     let homolog = flank_llrs(&sc.diverged(p.flank_max_err), flank, end, p);
-    negligible_tail_cut(homolog_mix(far, &homolog, p.partial_far_homolog_prior))
+    negligible_tail_cut(homolog_gate(far, &homolog, p.partial_far_homolog_margin))
 }
 
 /// [`side_llrs`] of one end, each overhang raised to its best one-indel placement ([`gap`]).
@@ -172,23 +172,22 @@ fn flank_llrs(sc: &EndScorer, flank: &[u8], end: (bool, usize), p: &ShortModelPa
     far
 }
 
-/// Mixes a third hypothesis into a partial's far-flank ratios `far` (the far flank follows
-/// `b` bases into the overhang, against the repeat continuing): the read comes from a homolog
-/// that shares the near flank, with prior `prior`. Its far side then reads the flank only up
-/// to the divergence the flank probes accept (`homolog`: `far` with `flank_max_err` of every
-/// base replaced by any base), and its repeat length says nothing about this allele: its
-/// likelihood is its best placement (`h = max(0, homolog)`) under every allele. So
-/// `far[b]` becomes `ln((far + prior * h) / (1 + prior * h))` in linear terms (`[0]` stays 0).
-/// A tail that fits the flank like this locus's reads (sequencing error only) keeps its
-/// ratios; one that fits only at a homolog's divergence (HG002 chr7:69088306, a paralog tail
-/// 80% like the far flank: +41 nats for a wrong allele) reads flat.
-fn homolog_mix(mut far: Vec<f64>, homolog: &[f64], prior: f64) -> Vec<f64> {
-    let h = prior.ln() + homolog.iter().copied().fold(0.0, f64::max);
-    let norm = ln_add_exp(0.0, h);
-    for x in far.iter_mut().skip(1) {
-        *x = ln_add_exp(*x, h) - norm;
+/// A third hypothesis beside "the far flank follows" and "the repeat continues": the read comes
+/// from a homolog sharing the near flank, whose far flank diverged to what the flank probes
+/// still accept (`homolog`: `far` with `flank_max_err` of every base replaced by any base).
+/// When the read's best homolog placement beats its best placement here by more than `margin`
+/// nats, its repeat length says nothing about this allele: every ratio becomes 0 (flat). Else
+/// `far` is kept as it is, so a read that fits this locus keeps its full support. HG002
+/// chr7:69088306's paralog tails (80% like the far flank, +41 nats for a wrong allele) beat it
+/// by 11-26 nats; reads of the locus, clean or with a few errors (CHM chr1:27489453's
+/// duplicated flank), by at most 9.5.
+fn homolog_gate(far: Vec<f64>, homolog: &[f64], margin: f64) -> Vec<f64> {
+    let best = |v: &[f64]| v.iter().copied().fold(0.0, f64::max);
+    if best(homolog) - best(&far) > margin {
+        vec![0.0; far.len()]
+    } else {
+        far
     }
-    far
 }
 
 /// Weight of a flanking partial's tail (`tail_bp` from the near junction) under an allele of

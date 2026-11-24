@@ -92,7 +92,7 @@ impl ShortModelParams {
     }
 
     /// WS-2K chance-edge knobs the cut cannot use.
-    pub(super) fn edge_chance_rules(&self) -> [(&'static str, bool); 13] {
+    pub(super) fn edge_chance_rules(&self) -> [(&'static str, bool); 14] {
         [
             (
                 "partial_class_min_llr >= 0",
@@ -108,6 +108,10 @@ impl ShortModelParams {
                 self.short_anchor_min_llr >= 0.0,
             ),
             ("far_flank_indel_llr >= 0", self.far_flank_indel_llr >= 0.0),
+            (
+                "partial_far_homolog_margin >= 0",
+                self.partial_far_homolog_margin >= 0.0,
+            ),
             (
                 "spanning_far_trim_min_llr >= 0",
                 self.spanning_far_trim_min_llr >= 0.0,

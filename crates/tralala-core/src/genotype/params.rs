@@ -352,12 +352,12 @@ pub struct ShortModelParams {
     /// low-complexity flank such as FRDA's poly-A) shows the repeat end; a shorter range scores
     /// the true placement as unexplained while a shifted one fits. `0` keeps the unit bound.
     pub partial_far_flank_max_bp: usize,
-    /// Prior that a flanking partial comes from a homolog sharing its near flank (`1e-9`): its
-    /// far side then matches the far flank only to the flank probes' divergence
-    /// (`flank_max_err`), and its repeat says nothing about this allele. Caps what one read
-    /// can say against an allele near `-ln(prior)` nats, plus what its overhang's fit to the
-    /// flank beyond that divergence adds (`weak_anchor::homolog_mix`).
-    pub partial_far_homolog_prior: f64,
+    /// Nats by which a flanking partial's tail must fit a homolog's far flank (diverged by
+    /// `flank_max_err`) better than this locus's before its far end counts as a homolog's and
+    /// reads flat (`10.0`, `weak_anchor::homolog_gate`). From read data: HG002 chr7:69088306's
+    /// paralog tails beat the locus by 11-26, CHM's locus reads (chr1:27489453's duplicated
+    /// flank, chr7:6700304's poly-A flank) by at most 9.5. `inf` scores every tail as the locus's.
+    pub partial_far_homolog_margin: f64,
     /// Far-flank log-likelihood ratio a partial's tail needs at the MAP to bound the allele from
     /// above and so skip the posterior-median report (`1.0`): a base that both the flank and the
     /// repeat explain scores just above 0 (DRPLA `CAR | caTC`), which bounds nothing.
@@ -521,7 +521,7 @@ impl ShortModelParams {
     }
 
     /// Fields that are probabilities or purities, by name.
-    fn probabilities(&self) -> [(&'static str, f64); 44] {
+    fn probabilities(&self) -> [(&'static str, f64); 43] {
         [
             ("boundary_probe_max_err", self.boundary_probe_max_err),
             (
@@ -575,7 +575,6 @@ impl ShortModelParams {
             ("pcr_dup_fraction_min", self.pcr_dup_fraction_min),
             ("weak_anchor_base_err", self.weak_anchor_base_err),
             ("weak_anchor_max_base_err", self.weak_anchor_max_base_err),
-            ("partial_far_homolog_prior", self.partial_far_homolog_prior),
             ("joint_bp_eps", self.joint_bp_eps),
             ("joint_retile_rate", self.joint_retile_rate),
             ("joint_state_min_frac", self.joint_state_min_frac),
