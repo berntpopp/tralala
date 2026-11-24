@@ -692,3 +692,7 @@ fn long_locus_call(job: &LocusJob<'_>, profile: &SampleProfile) -> LocusCall {
 #[cfg(test)]
 #[path = "long_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "long_short_minor_tests.rs"]
+mod short_minor_tests;

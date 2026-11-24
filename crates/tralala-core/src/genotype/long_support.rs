@@ -30,8 +30,9 @@ fn min_allele_support(n_spanning: usize, assay: AssayMode, p: &ShortModelParams)
 /// `long_small_allele_min_sep_units` from the major's and all of it on one side (not a stutter
 /// tail); a broad one-sided minority is a mosaic for the somatic path. A few-read minority must
 /// also pass the single-read length test (`single_read_allele_min_ratio` times the major allele,
-/// `single_read_allele_min_bp`). On an amplicon, up to `long_amplicon_dup_max_reads` reads of one
-/// exact length under `long_amplicon_dup_max_fraction` of the reads are duplicate PCR chimeras.
+/// `single_read_allele_min_bp`) or be at most the major allele over that ratio. On an amplicon,
+/// up to `long_amplicon_dup_max_reads` reads of one exact length under
+/// `long_amplicon_dup_max_fraction` of the reads are duplicate PCR chimeras.
 fn small_allele_is_distinct(
     minor: &[&SpanningLongObs],
     major: &[&SpanningLongObs],
@@ -57,10 +58,12 @@ fn small_allele_is_distinct(
     if m_minor.abs_diff(m_major) < p.long_small_allele_min_sep_units || !one_sided {
         return false;
     }
-    let b_minor = u32_to_f64(median(minor, bp));
-    let long_enough = b_minor >= u32_to_f64(median(major, bp)) * p.single_read_allele_min_ratio
+    let (b_minor, b_major) = (u32_to_f64(median(minor, bp)), u32_to_f64(median(major, bp)));
+    let long_enough = b_minor >= b_major * p.single_read_allele_min_ratio
         && b_minor >= u32_to_f64(p.single_read_allele_min_bp);
-    if few && !long_enough {
+    // The ratio both ways: a few reads that far below are the short allele (lrp 2 x 30 under 7 x 106).
+    let short_enough = b_minor * p.single_read_allele_min_ratio <= b_major;
+    if few && !long_enough && !short_enough {
         return false;
     }
     let one_length = minor
