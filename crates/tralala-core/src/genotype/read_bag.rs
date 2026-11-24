@@ -233,11 +233,16 @@ pub struct ReadBag(Vec<HeldRead>);
 impl ReadBag {
     /// Holds `r` after the reads already in the bag.
     pub fn push(&mut self, r: RawReadRecord) {
-        self.0.push(HeldRead::new(r));
+        self.push_held(HeldRead::new(r));
     }
 
     /// Holds an already packed read after the reads already in the bag.
     pub fn push_held(&mut self, r: HeldRead) {
+        // Grows by a quarter, not double: bags hold the harvest until genotyping, so the
+        // spare capacity is resident at the peak.
+        if self.0.len() == self.0.capacity() {
+            self.0.reserve_exact((self.0.len() >> 2).max(8));
+        }
         self.0.push(r);
     }
 
