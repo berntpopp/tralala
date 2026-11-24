@@ -223,7 +223,9 @@ pub(crate) fn interval_span(ivs: &[(u64, u64)]) -> u64 {
 }
 
 /// Each contig's sorted, disjoint `merged` intervals as position-ordered runs of at most
-/// `window_bp / threads` span, so one contig's fetch can spread over the reader pool.
+/// `window_bp / threads` span, and at most `1 / threads` of the contig's span, so one contig's
+/// fetch spreads over the reader pool: readers then work on one or two contigs at a time, and
+/// a `CRAM` holds that many decoded contigs, not one per reader.
 pub(crate) fn contig_runs(
     contigs: impl IntoIterator<Item = (usize, Vec<(u64, u64)>)>,
     window_bp: u64,
@@ -235,6 +237,7 @@ pub(crate) fn contig_runs(
         let widest = merged.iter().map(|&(s, e)| e.saturating_sub(s)).max();
         crate::io_stats::add_merged(merged.len(), widest.unwrap_or(0));
         let merged = split_long(&merged, run_bp.max(MIN_PIECE_BP));
+        let run_bp = run_bp.min(interval_span(&merged).div_ceil(threads.max(1)));
         let runs = budget_chunks(&merged, run_bp, |&(s, e)| e.saturating_sub(s));
         jobs.extend(runs.into_iter().map(|run| (ref_id, run.to_vec())));
     }
