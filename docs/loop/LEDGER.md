@@ -1946,3 +1946,27 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
   - HG002/CHM rwspeed: 0 changed rows.
   - 13 private samples (7 ONT): byte-identical VCF and JSON.
 - check.sh full green.
+
+## R173 (2026-11-24): memory round 2 + far-flank homolog gate, merged to main
+
+- mem2 (728a4c5, 4cd40e6, 5cfae1a = b0ee9db rebased):
+  - CRAM siblings share one .crai, and the light sink-sweep decode reads only each slice's reference span;
+  - sparse contigs are split into one fetch run per reader (GC tally peak 1.39 -> 0.7 GB);
+  - read bags grow by 1/4 instead of doubling.
+  - CHM CRAM peak RSS 2.29-2.41 -> 2.20 GB at -t 8, wall within 3 %. HG002 is flat.
+  - Identity: sim it4P122 is 0 changes over all standing cells; CHM CRAM output is identical at -t 2/8/16; HG002/CHM have 0 changed rows.
+  - What's left is about 740 MB of whole-contig reference at contig boundaries (noodles copies each contig while caching it). Getting below that means writing our own decoder for kept reads; not attempted.
+- far-flank (fc3e74b, 9b72f9b = 1f2fd0a rebased; user decision 2026-11-24, default on):
+  - A partial read's far-end tail is flattened (equal weight for every allele) only when it fits a diverged homolog flank better than this locus's far flank by more than `partial_far_homolog_margin` = 10 nats.
+  - In the read data, paralog reads beat the locus by 11-26 nats and genuine messy reads by at most 9.5.
+  - Every other read scores bit for bit as before.
+  - An earlier ungated prior capped clean reads at about 21-27 nats, which inflated GQ; no setting of it worked on both samples, so it was dropped.
+- Sim ACCEPT it4P121:
+  - every long-allele cell is identical (gaarep, gcfam/c2, lowdepthd/h with capstep, capedge20, the fame battery, misshet), MW z 0.00;
+  - changes are confined to catdense/tgedge plus one exome3 row: 1 wrong -> right, and 5 wrong -> wrong at RW_neg_chr1_27489453, all LowGQ;
+  - net on the sim: +1 wrong PASS and -1 right PASS in about 96k rows.
+- Real data vs d79aa42:
+  - HG002 raw 1652/138 -> 1654/134 (exact / wrong PASS); v3 wrong PASS 44 -> 40; chr7_69088306 fixed.
+  - CHM wrong PASS 108 -> 106.
+  - Speed neutral. check.sh full green (944).
+- Follow-up: chr1_27489453, a genuine read beats the margin. Options: a larger margin, or require the homolog to sit on a different contig or region.
