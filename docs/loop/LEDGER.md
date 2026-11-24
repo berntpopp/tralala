@@ -1985,3 +1985,12 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
   - A read-window-aware insert tail (prototype in ~/work/tmp/bridge/proto.diff) changes 94 % of catdense rows and creates phantom long alleles. A modelling decision; relevant to capture data with truncated windows.
 
 - 2026-11-24 (N174 follow-up): referee measured real repeats unbiased (HG002 ONT 60-150 bp interiors -0.007 % [-0.13, +0.20] against flank -0.26 %; real panel STRs +0.11 %). The real deletion excess sits in homopolymers; the sim spread it uniformly. The fix is sim-side (repeat_del_rate). ontbal f7abed8 is dropped, not merged; the caller needs nothing.
+
+## N175 (2026-11-24): ONT one-unit het class, fix 6b990bd rejected by real HG002 ONT
+
+- Mechanism: the long-read phase het test fits two clusters with ONT's fixed spread (0.6 units or more). Reads one unit apart then split about half and half, so the close-minor stutter veto (cutoff 0.30) runs on soft weights. The OPMD 10/11 case (11x10 + 20x11, 35 % minor) scored 0.23 and was vetoed.
+- 6b990bd: on ONT, the tight-cluster rescore uses a hard nearest-centre split, and the cutoff becomes `long_het_close_minor_share`.
+  - lrp exact 371 -> 375, with 0 new false hets in the sim.
+  - Every other long-read set and HG002/CHM short reads byte-identical.
+- Rejected on real HG002 ONT (R10.4.1, 43x, rw2k): 7 loci hom -> het at PASS, of which 3 are correct and 4 are false hets by GIAB TR v1.0.1. Real dinucleotide one-unit stutter at hom loci reaches a 27-38 % minor share, the same as true hets. The sim shows about 5 % (max 18 %), so it understates real ONT stutter.
+- Right design (not built): a per-sample, per-period +-1 stutter rate from a pre-pass over clearly hom loci, then a binomial test against it. Calibrate on real ONT and on a re-simulated lrp with realistic stutter.
