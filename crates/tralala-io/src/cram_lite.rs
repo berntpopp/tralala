@@ -314,11 +314,11 @@ fn normalized_md5(bases: &[u8]) -> [u8; 16] {
 }
 
 /// The reference bases a slice's reads are rebuilt against and the 1-based position of the
-/// first: the contig (`MD5` checked when the header has one), the embedded reference block, or
-/// none (reads then carry every base).
+/// first: the contig bases from `contig`'s first (`MD5` checked when the header has one), the
+/// embedded reference block, or none (reads then carry every base).
 fn slice_reference<'r>(
     h: &SliceHeader,
-    contig: Option<&'r [u8]>,
+    contig: Option<(&'r [u8], u64)>,
     ext: &'r ExtBlocks<'_>,
     required: bool,
 ) -> Result<SliceRef<'r>> {
@@ -332,16 +332,19 @@ fn slice_reference<'r>(
         let first = u64::try_from(h.start).map_err(|_| bad("slice start"))?;
         return Ok((embedded.map(|(_, b)| b.as_ref()), first));
     }
-    let bases = contig.ok_or_else(|| bad("no reference for the slice"))?;
+    let (bases, first) = contig.ok_or_else(|| bad("no reference for the slice"))?;
     if h.md5 != [0; 16] {
-        let start = to_usize(h.start)?.saturating_sub(1);
+        let first = usize::try_from(first).map_err(|_| bad("slice span"))?;
+        let start = to_usize(h.start)?
+            .checked_sub(first)
+            .ok_or_else(|| bad("slice span"))?;
         let end = start + to_usize(h.span)?;
         let span = bases.get(start..end).ok_or_else(|| bad("slice span"))?;
         if normalized_md5(span) != h.md5 {
             return Err(bad("reference sequence checksum mismatch"));
         }
     }
-    Ok((Some(bases), 1))
+    Ok((Some(bases), first))
 }
 
 /// Series encodings in [`SERIES`] order and tag encodings, by tag key.
@@ -372,8 +375,10 @@ fn resolve(plan: &Plan, ext: &ExtBlocks<'_>) -> Resolved {
     (ser, tags)
 }
 
-/// The bases of contig `ref_id` (the reference a slice is decoded against).
-pub(crate) type Contig<'a> = &'a dyn Fn(usize) -> Result<Arc<noodles_fasta::record::Sequence>>;
+/// Reference bases of contig `ref_id` covering the 1-based closed `(start, span)` of a slice
+/// (the reference it is decoded against) and the 1-based position of their first base.
+pub(crate) type Contig<'a> =
+    &'a dyn Fn(usize, (u64, u64)) -> Result<(Arc<noodles_fasta::record::Sequence>, u64)>;
 
 /// Light-decodes slice `src`, appending its records to `out`.
 fn decode_slice(plan: &Plan, src: &[u8], contig: Contig<'_>, out: &mut LiteRecords) -> Result<()> {
@@ -383,8 +388,11 @@ fn decode_slice(plan: &Plan, src: &[u8], contig: Contig<'_>, out: &mut LiteRecor
     }
     let ref_id = usize::try_from(header.ref_id).ok();
     let required = plan.map.ref_required;
-    let seq = ref_id.filter(|_| required).map(contig).transpose()?;
-    let contig_bases = seq.as_deref().map(AsRef::as_ref);
+    let window = (u64::try_from(header.start), u64::try_from(header.span));
+    let window = window.0.ok().zip(window.1.ok()).unwrap_or_default();
+    let seq = ref_id.filter(|_| required);
+    let seq = seq.map(|id| contig(id, window)).transpose()?;
+    let contig_bases = seq.as_ref().map(|(s, first)| (s.as_ref().as_ref(), *first));
     let reference = slice_reference(&header, contig_bases, &ext, required)?;
     let (ser, tags) = resolve(plan, &ext);
     let mut dec = Dec {

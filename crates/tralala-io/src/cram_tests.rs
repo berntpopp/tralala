@@ -116,7 +116,10 @@ fn direct_bam_encoding_matches_the_record_buf_path() -> TestResult {
     let mut ours = rdr.fetch_intervals_by_id(1, &[(0, whole)])?;
     let header = rdr.sam_header.clone();
     let region = Region::new("c2", ..);
-    let theirs = rdr.inner.query(&header, &region)?.records();
+    let theirs = rdr
+        .inner
+        .query(&header, &rdr.shared.index.crai, &region)?
+        .records();
     let theirs: Vec<BamRecord> = theirs
         .map(|r| via_record_buf(&header, &r?))
         .collect::<Result<_, IoError>>()?;
@@ -136,7 +139,7 @@ fn direct_bam_encoding_matches_the_record_buf_path() -> TestResult {
     })?;
     let theirs: Vec<BamRecord> = rdr
         .inner
-        .query_unmapped(&header)?
+        .query_unmapped(&header, &rdr.shared.index.crai)?
         .map(|r| via_record_buf(&header, &r?))
         .collect::<Result<_, IoError>>()?;
     assert_eq!((n, unplaced.len()), (u64::try_from(UNPLACED)?, UNPLACED));
@@ -151,6 +154,15 @@ fn to_position(one_based: u64) -> Option<Position> {
 
 fn names(recs: &[BamRecord]) -> Vec<Vec<u8>> {
     recs.iter().map(|r| r.qname.clone()).collect()
+}
+
+/// Names of the records of `noodles`' own query of `region`, in its order.
+fn queried_names(rdr: &mut CramIndexedReader, region: &Region) -> Result<Vec<Vec<u8>>, IoError> {
+    let index = Arc::clone(&rdr.shared.index);
+    let query = rdr.inner.query(&rdr.sam_header, &index.crai, region)?;
+    let recs = query.records();
+    recs.map(|r| Ok(via_record_buf(&rdr.sam_header, &r?)?.qname))
+        .collect()
 }
 
 #[test]
@@ -183,10 +195,9 @@ fn one_pass_fetch_matches_per_interval_queries_and_decodes_each_container_once()
             continue;
         };
         let region = Region::new("c1", lo..=hi);
-        for rec in rdr.inner.query(&rdr.sam_header, &region)?.records() {
-            let r = via_record_buf(&rdr.sam_header, &rec?)?;
-            if !separate.contains(&r.qname) {
-                separate.push(r.qname);
+        for qname in queried_names(&mut rdr, &region)? {
+            if !separate.contains(&qname) {
+                separate.push(qname);
             }
         }
     }
@@ -244,7 +255,7 @@ fn merged_fetch_gives_each_window_its_own_records_and_reads_only_its_containers(
     ];
     let mut rdr = CramIndexedReader::open(&cram, &fa)?;
     assert!(rdr.own_codecs, "3.1 decodes with our codecs");
-    let offsets = container_offsets(rdr.inner.index(), 0, &wins);
+    let offsets = container_offsets(&rdr.shared.index.crai, 0, &wins);
     assert!(
         offsets.len() >= 2 && offsets.len() < wins.len(),
         "{offsets:?}"
@@ -257,7 +268,7 @@ fn merged_fetch_gives_each_window_its_own_records_and_reads_only_its_containers(
         u64::try_from(offsets.len())?,
         "containers decoded"
     );
-    let size = |o: &u64| run_ends(&rdr.starts, &[*o])[0].map_or(u64::MAX, |e| e - o);
+    let size = |o: &u64| run_ends(&rdr.shared.index.starts, &[*o])[0].map_or(u64::MAX, |e| e - o);
     let needed: u64 = offsets.iter().map(size).sum();
     assert!(
         after[3] - before[3] <= needed,
