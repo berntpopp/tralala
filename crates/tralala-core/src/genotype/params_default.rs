@@ -142,6 +142,7 @@ impl Default for ShortModelParams {
             weak_anchor_base_err: 0.01,
             weak_anchor_max_base_err: 0.4,
             partial_far_flank_max_bp: 150,
+            partial_far_homolog_prior: 1e-9,
             far_flank_bound_min_llr: 1.0,
             spanning_far_trim_min_llr: 1.0,
             spanning_far_min_llr: 5.0,
