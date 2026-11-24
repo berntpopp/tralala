@@ -1909,3 +1909,21 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
 
 - About a third of the v2-stratum error was truth or scorer error, and it hit both callers alike, so the gap between them is unchanged.
 - Real tralala error is about 15-20 false het and 30-40 wrong PASS (v3 is an upper bound). Report raw + v3 from now on; v2 stays for continuity.
+
+## N171 (2026-11-24): HG002 confirmed errors read-checked; real caller error ~7-8 loci; c6a06d1 parked
+
+- v3 errors on d79aa42: 57 loci (23 false het / 44 wrong PASS). At 32 of them the HiFi alignment genotype agrees with GIAB; each was checked against the HiFi and Illumina read sequences.
+- Classes:
+  - 15 scorer convention: tralala's count equals the pure run in the HiFi reads, while GIAB/v3 count the net indel within 30 bp, so a flank SNV or indel 1-14 bp away shifts it. EH makes the same call at 11.
+  - 4 HiFi ambiguous.
+  - 5 already LowGQ.
+  - About 7-8 real caller errors over 5 mechanisms:
+    - lookalike-flank probe tie, 2-3 loci;
+    - far-flank scoring of partial reads (paralog tails), 1;
+    - tract-end SNV trim, 1;
+    - long-allele dropout, 1;
+    - data, 1.
+- chr17_16258069 is fixed by d79aa42 (34,34 PASS).
+- c6a06d1, a probe end-tie rule, changes no score: chr15 40,48 -> 28,40, because partial-read far-flank scoring takes over. Parked, not merged.
+- Next lead: principled far-flank scoring of partial reads. The tail should match the flank within the probe's error budget, or be scored against random sequence as well as the repeat. `partial_far_flank_max_bp` = 64 fixes chr7 (HG002 v3 wrong PASS 44 -> 40) but costs CHM (-2 exact / +1 false het), so it is not usable as is.
+- Reporting: v3 errors overstate real error by about half; add a HiFi haplotype-run check before calling a v3 error real.
