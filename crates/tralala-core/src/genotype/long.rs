@@ -674,6 +674,7 @@ fn long_locus_call(job: &LocusJob<'_>, profile: &SampleProfile) -> LocusCall {
         pcr: profile.pcr,
         est_units_per_hap: mean_u,
         adapters: profile.short_model.adapters,
+        hp_null: profile.short_model.long_hp_null(profile.tech),
     });
     let counts = EvidenceCounts {
         enclosing: u32::try_from(spanning.len()).unwrap_or(u32::MAX),
