@@ -10,7 +10,7 @@ use crate::repeat_mut::long_call::LongMutEvalEnv;
 /// A 1-bp slip in a homopolymer that crosses a unit boundary aligns to either unit; retry it
 /// on the neighbour, boundary moved one base, so it lands where the catalogue places it
 /// (CEL DEL4 in `...CCCCCC|CC...`, #71).
-/// ponytail: tried only after every in-unit match fails; a novel match on the wrong side wins.
+/// Also preferred over a novel in-unit match when it finds the catalogued edit.
 pub(super) fn boundary_shift_match(
     locus: &LocusSpec,
     seg_id: &str,

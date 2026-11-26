@@ -190,7 +190,7 @@ impl Default for ShortModelParams {
             adapters: super::super::adapters::AdapterParams::DEFAULT,
             mut_default_units_per_hap: 30.0,
             mut_short_min_units_per_hap: 8.0,
-            mut_long_hp_indel_err: 0.20,
+            mut_long_hp_indel_err: 0.25,
             mut_long_hp_min_run: 5,
         }
     }
