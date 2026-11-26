@@ -1,6 +1,7 @@
 //! Generalized pack-driven intra-repeat mutation engine (`<VNTRMUT>` across SR, HiFi, ONT, and Amplicon).
 
 pub mod edit_norm;
+mod hp_slip;
 pub mod long_call;
 pub mod short_call;
 pub mod short_index;
