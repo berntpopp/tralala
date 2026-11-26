@@ -650,7 +650,7 @@ fn ont_homopolymer_indel_at_error_rate_is_not_detected_but_het_is() -> TestResul
 /// CEL DEL4 deletes a C of the (C)8 that spans units 3|4 (`...CCCCCC|CC...`). Long reads may
 /// align the slip to unit 3's tail; it must still match the catalogue's unit-4 edit (#71).
 #[test]
-fn ont_cel_del4_across_the_unit_boundary_is_detected() -> TestResult {
+fn ont_cel_del1_del4_del5_are_detected_as_the_catalogued_edit() -> TestResult {
     let p = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/fixtures/MODY8_CEL.sim-76c3ec7.pack.json");
     let cel = load_pack_json(&fs::read_to_string(p)?, "hg38")?;
@@ -664,20 +664,30 @@ fn ont_cel_del4_across_the_unit_boundary_is_detected() -> TestResult {
         }
         out
     };
-    let (wt, del4) = (build(None), build(Some(4)));
+    let wt = build(None);
     let fx = make_locus_window(cel, &wt, 1_200, 0x000C_E14D)?;
-    let mut reads = Vec::new();
-    add_noisy_ont_spanning_reads(&mut reads, &fx.lf, &wt, &fx.rf, ("cwt", 25, 0x500));
-    add_noisy_ont_spanning_reads(&mut reads, &fx.lf, &del4, &fx.rf, ("cdel", 25, 0x600));
     let ont_cfg = GenotypeConfig {
         tech: TechMode::Ont,
         assay: AssayMode::Wgs,
         pcr: PcrMode::PcrFree,
         ..GenotypeConfig::default()
     };
-    let rm = genotype_locus(&fx.spec, &fx.ref_ctx, &reads, &ont_cfg, None).repeat_mut;
-    assert_eq!(rm.status, RepeatMutStatus::Detected, "{:?}", rm.calls);
-    let cat = rm.calls.first().and_then(|c| c.catalog_id.as_deref());
-    assert_eq!(cat, Some("del1_proximal"));
+    // DEL1 (v0 head), DEL4 and DEL5 (R head after an R tail: one (C)8 across the boundary).
+    for del_unit in [1, 4, 5] {
+        let del = build(Some(del_unit));
+        let mut reads = Vec::new();
+        add_noisy_ont_spanning_reads(&mut reads, &fx.lf, &wt, &fx.rf, ("cwt", 25, 0x500));
+        add_noisy_ont_spanning_reads(&mut reads, &fx.lf, &del, &fx.rf, ("cdel", 25, 0x600));
+        let rm = genotype_locus(&fx.spec, &fx.ref_ctx, &reads, &ont_cfg, None).repeat_mut;
+        assert_eq!(
+            rm.status,
+            RepeatMutStatus::Detected,
+            "DEL{del_unit}: {:?}",
+            rm.calls
+        );
+        let call = rm.calls.first();
+        let cat = call.and_then(|c| c.catalog_id.as_deref());
+        assert_eq!(cat, Some("del1_proximal"), "DEL{del_unit}: {call:?}");
+    }
     Ok(())
 }

@@ -149,40 +149,48 @@ fn match_span_or_dimer(
     let (sb, eb) = (sp.start_byte as usize, sp.end_byte as usize);
     let obs_seq = slice_pack.get(sb..eb)?;
     let u_idx = usize::from(sp.local_unit_idx);
-    extract_noisy_span_mutation(
+    let in_unit = extract_noisy_span_mutation(
         locus,
         seg_id,
         units,
         (u_idx, sp.unit_ord_1based, obs_seq),
         max_bg_subs,
-    )
-    .or_else(|| {
-        let prev = (sp.edits >= 2 && sp_i > 0).then(|| &spans[sp_i - 1])?;
-        (prev.seg_idx == sp.seg_idx && prev.end_byte == sp.start_byte).then_some(())?;
-        let obs_dimer = slice_pack.get(prev.start_byte as usize..eb)?;
-        let info = (
-            usize::from(prev.local_unit_idx),
-            u_idx,
-            sp.unit_ord_1based,
-            true,
-            obs_dimer,
-        );
-        match_catalog_on_dimer_span(locus, seg_id, units, info, max_bg_subs)
-    })
-    .or_else(|| {
-        let next = (sp.edits >= 2).then(|| spans.get(sp_i + 1)).flatten()?;
-        (next.seg_idx == sp.seg_idx && sp.end_byte == next.start_byte).then_some(())?;
-        let obs_dimer = slice_pack.get(sb..next.end_byte as usize)?;
-        let info = (
-            usize::from(next.local_unit_idx),
-            u_idx,
-            sp.unit_ord_1based,
-            false,
-            obs_dimer,
-        );
-        match_catalog_on_dimer_span(locus, seg_id, units, info, max_bg_subs)
-    })
-    .or_else(|| boundary_shift_match(locus, seg_id, units, span_ctx, max_bg_subs))
+    );
+    // A novel tail-form slip is the catalogued head-form edit of the next unit (CEL DEL5, #71).
+    if in_unit.as_ref().is_some_and(|m| m.catalog_id.is_none())
+        && let Some(cat) = boundary_shift_match(locus, seg_id, units, span_ctx, max_bg_subs)
+            .filter(|m| m.catalog_id.is_some())
+    {
+        return Some(cat);
+    }
+    in_unit
+        .or_else(|| {
+            let prev = (sp.edits >= 2 && sp_i > 0).then(|| &spans[sp_i - 1])?;
+            (prev.seg_idx == sp.seg_idx && prev.end_byte == sp.start_byte).then_some(())?;
+            let obs_dimer = slice_pack.get(prev.start_byte as usize..eb)?;
+            let info = (
+                usize::from(prev.local_unit_idx),
+                u_idx,
+                sp.unit_ord_1based,
+                true,
+                obs_dimer,
+            );
+            match_catalog_on_dimer_span(locus, seg_id, units, info, max_bg_subs)
+        })
+        .or_else(|| {
+            let next = (sp.edits >= 2).then(|| spans.get(sp_i + 1)).flatten()?;
+            (next.seg_idx == sp.seg_idx && sp.end_byte == next.start_byte).then_some(())?;
+            let obs_dimer = slice_pack.get(sb..next.end_byte as usize)?;
+            let info = (
+                usize::from(next.local_unit_idx),
+                u_idx,
+                sp.unit_ord_1based,
+                false,
+                obs_dimer,
+            );
+            match_catalog_on_dimer_span(locus, seg_id, units, info, max_bg_subs)
+        })
+        .or_else(|| boundary_shift_match(locus, seg_id, units, span_ctx, max_bg_subs))
 }
 
 fn scan_spanning_mutations(

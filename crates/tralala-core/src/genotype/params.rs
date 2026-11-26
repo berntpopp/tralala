@@ -482,8 +482,8 @@ pub struct ShortModelParams {
     /// Short-read floor on the called alleles' mean units for that cross-check (`8.0`, likewise
     /// from 27803d0; the cross-check then clamps it to 6-120 units).
     pub mut_short_min_units_per_hap: f64,
-    /// ONT/CLR null read share for a 1-bp indel inside a homopolymer run (`0.20`): real ONT
-    /// (C)8 runs lose a base in 18-25 % of reads (53-BAM CEL cohort), HG002 ONT 14.9 % (#258).
+    /// ONT/CLR null read share for a 1-bp indel inside a homopolymer run (`0.25`): real ONT
+    /// CEL (C)8 runs lose a base in 21-33 % of reads at >= 28x (53-BAM cohort, #71).
     pub mut_long_hp_indel_err: f64,
     /// Shortest homopolymer run (bp) that null applies to (`5`).
     pub mut_long_hp_min_run: u32,
