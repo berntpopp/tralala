@@ -640,3 +640,21 @@ fn empirical_band_masses_parse_strictly() -> TestResult {
     }
     Ok(())
 }
+
+#[test]
+fn trgt_symbolic_struc_id_is_a_motif_mixture_and_malformed_angle_errors() -> TestResult {
+    // TRGT writes `STRUC=<ID>` for "any mix of MOTIFS"; it must compile like `<TR>`, not loop.
+    let named = parse_trgt_catalog(
+        "chr3\t183712187\t183712226\tID=Y;MOTIFS=ATGTT,TTTCA,TTTTA,TTTTT;STRUC=<FAME4_YEATS2.2>\n",
+    )?;
+    let tr = parse_trgt_catalog(
+        "chr3\t183712187\t183712226\tID=Y;MOTIFS=ATGTT,TTTCA,TTTTA,TTTTT;STRUC=<TR>\n",
+    )?;
+    assert_eq!(named[0].motifs_ref_oriented, tr[0].motifs_ref_oriented);
+    assert_eq!(named[0].branches.len(), tr[0].branches.len());
+    for struc in ["<Y", "(CAG)n<", "<>", "CAG<X"] {
+        let line = format!("chr1\t100\t160\tID=L;MOTIFS=CAG;STRUC={struc}\n");
+        assert!(parse_trgt_catalog(&line).is_err(), "accepted {struc:?}");
+    }
+    Ok(())
+}
