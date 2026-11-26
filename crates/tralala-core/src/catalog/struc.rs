@@ -135,18 +135,27 @@ pub(crate) fn parse_struc_tokens(
     let mut out = Vec::new();
 
     while pos < bytes.len() {
-        if bytes[pos..].starts_with(b"<TR>") {
+        if bytes[pos] == b'<' {
+            // `<TR>` or TRGT's `<ID>`: any mix of the MOTIFS. Must advance past `>` or error.
+            let close = match trimmed[pos..].find('>') {
+                Some(c) if c > 1 => c,
+                _ => {
+                    return Err(CoreError::InvalidCatalog(format!(
+                        "unclosed or empty <...> in STRUC '{trimmed}'"
+                    )));
+                }
+            };
             // Guessing A/C/G/T would silently genotype e.g. a CAG locus as homopolymers.
             if motifs_hint.is_empty() {
                 return Err(CoreError::InvalidCatalog(format!(
-                    "STRUC '{trimmed}' uses <TR> but no motif was given (add a motif column or MOTIFS=)"
+                    "STRUC '{trimmed}' uses <...> but no motif was given (add a motif column or MOTIFS=)"
                 )));
             }
             out.push(StrucToken::Repeat {
                 patterns: motifs_hint.to_vec(),
                 length: SegmentLengthPrior::Unbounded,
             });
-            pos += 4;
+            pos += close + 1;
         } else if bytes[pos] == b'(' {
             let (next_pos, tok) = parse_paren_group(trimmed, bytes, pos)?;
             out.push(tok);
