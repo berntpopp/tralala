@@ -31,6 +31,8 @@ pub(crate) struct LongMutEvalEnv<'a> {
     pub(crate) pcr: PcrMode,
     pub(crate) est_units_per_hap: f64,
     pub(crate) adapters: crate::genotype::adapters::AdapterParams,
+    /// ONT/CLR `(min_run_bp, null_share)` for a 1-bp indel in a homopolymer; `None` elsewhere.
+    pub(crate) hp_null: Option<(u32, f64)>,
 }
 
 struct SpanHit {
@@ -382,6 +384,8 @@ fn evaluate_candidate_bucket(
     strand_bias_seen: &mut bool,
 ) -> Option<VntrMutationCall> {
     let (sens, p0, req_both_strands) = rates;
+    // Error slips are only counted when the rest of the unit reads cleanly, like a real hit.
+    let p0 = hp_indel_null(env, &cand.meta).map_or(p0, |e| p0.max(e * sens));
     let (raw_bf, copy_state, hap, k_sup, carrier_n) =
         score_window_bf(win, split, env.ploidy, env.spanning.len(), (sens, p0));
 
@@ -432,6 +436,45 @@ fn evaluate_candidate_bucket(
         phred_qual: phred,
         is_pathogenic: cand.meta.is_pathogenic,
     })
+}
+
+/// The long-read null share for a 1-bp `dup`/`del` of a base inside a homopolymer run of
+/// `>= min_run` bp in its wild-type unit: such slips are read errors far above the locus-wide
+/// background. The 3'-normalized position names the duplicated or deleted base.
+fn hp_indel_null(env: &LongMutEvalEnv<'_>, m: &SpanMutMatch) -> Option<f64> {
+    let (min_run, err) = env.hp_null?;
+    if m.net_len.unsigned_abs() != 1 || m.canonical_name.contains("ins") {
+        return None;
+    }
+    let seq = env
+        .locus
+        .branches
+        .iter()
+        .flat_map(|b| &b.segments)
+        .find_map(|seg| match seg {
+            CompiledSegment::Repeat { units, .. } | CompiledSegment::Array { units, .. } => units
+                .iter()
+                .find(|u| u.symbol == m.unit_symbol)
+                .map(|u| &u.seq),
+            _ => None,
+        })?;
+    let i = usize::try_from(m.pos_1based).ok()?.checked_sub(1)?;
+    let run = circular_run_len(seq, i)?;
+    (run >= usize::try_from(min_run).ok()?).then_some(err)
+}
+
+/// Homopolymer run through `seq[i]`, reading the unit as circular: in a tandem array a unit's
+/// tail sits before its head (CEL `...CCCCCC|CC...` is the (C)8 that DEL4 hits).
+/// ponytail: assumes the neighbouring unit has this unit's sequence; divergent edge units may
+/// count a base or two long or short.
+fn circular_run_len(seq: &[u8], i: usize) -> Option<usize> {
+    let b = *seq.get(i)?;
+    let n = seq.len();
+    let right = (1..n).take_while(|k| seq[(i + k) % n] == b).count();
+    let left = (1..n - right)
+        .take_while(|k| seq[(i + n - k) % n] == b)
+        .count();
+    Some(left + right + 1)
 }
 
 fn finalize_long_report(
@@ -539,7 +582,20 @@ pub(crate) fn evaluate_long_repeat_mut(env: &LongMutEvalEnv<'_>) -> RepeatMutRep
 
 #[cfg(test)]
 mod tests {
-    use super::{SpanHit, WindowSupport, best_window_for_hits};
+    use super::{SpanHit, WindowSupport, best_window_for_hits, circular_run_len};
+
+    #[test]
+    fn homopolymer_run_wraps_the_unit_boundary() {
+        let cel_r = b"CCGTGCCGCCCACGGGTGACTCCGGGGCCCCCC";
+        assert_eq!(circular_run_len(cel_r, 1), Some(8), "tail C6 + head C2");
+        assert_eq!(circular_run_len(cel_r, 3), Some(1));
+        assert_eq!(
+            circular_run_len(b"CCCC", 2),
+            Some(4),
+            "all-C unit counts once"
+        );
+        assert_eq!(circular_run_len(b"AC", 5), None);
+    }
     use crate::num::{f64_to_u32_clamped, u32_to_f64, u64_to_f64};
 
     /// The pre-#30 O(H^2) scan, kept as the parity reference.
