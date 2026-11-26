@@ -593,3 +593,56 @@ fn paralog_decoy_kmer_masking_suppresses_pseudogene_bleed() -> TestResult {
     assert_eq!(masked.repeat_mut.status, RepeatMutStatus::NotDetected);
     Ok(())
 }
+
+/// Real ONT drops or adds a base in a (C)n run in ~15-25 % of reads (53-BAM cohort at CEL
+/// (C)8; HG002 #258), on both haplotypes. A catalog 1-bp frameshift there in 20 % of each
+/// allele's reads is that error, not a carrier; a het carried by one allele must be detected.
+#[test]
+fn ont_homopolymer_indel_at_error_rate_is_not_detected_but_het_is() -> TestResult {
+    let muc1 = load_bundled_muc1()?;
+    let umap = muc1_unit_map(&muc1);
+    let arr = |n: usize, m: Option<&[u8]>| {
+        revcomp_bytes(&build_muc1_pack_array(&umap, n, m.map(|u| (9, "X", u))))
+    };
+    let (wt_a, wt_b) = (arr(22, None), arr(24, None));
+    let fx = make_locus_window(muc1.clone(), &wt_a, 1_200, 0x000A_1119)?;
+    let dup_c = fx
+        .spec
+        .variants
+        .iter()
+        .find(|v| v.id == "dupC")
+        .ok_or("no dupC")?;
+    let mut_u = dup_c.apply_to_unit(&umap["X"])?;
+    let (mut_a, mut_b) = (arr(22, Some(&mut_u)), arr(24, Some(&mut_u)));
+    let ont_cfg = GenotypeConfig {
+        tech: TechMode::Ont,
+        assay: AssayMode::Wgs,
+        pcr: PcrMode::PcrFree,
+        ..GenotypeConfig::default()
+    };
+    let status = |groups: [(&[u8], usize); 4]| {
+        let mut reads = Vec::new();
+        for (i, (rep, n)) in groups.into_iter().enumerate() {
+            let tag = format!("h{i}");
+            add_noisy_ont_spanning_reads(
+                &mut reads,
+                &fx.lf,
+                rep,
+                &fx.rf,
+                (&tag, n, 0x300 + i as u64),
+            );
+        }
+        genotype_locus(&fx.spec, &fx.ref_ctx, &reads, &ont_cfg, None)
+            .repeat_mut
+            .status
+    };
+    let err_20 = status([(&wt_a, 20), (&mut_a, 5), (&wt_b, 20), (&mut_b, 5)]);
+    assert_ne!(
+        err_20,
+        RepeatMutStatus::Detected,
+        "20 % hp error on both alleles called"
+    );
+    let het = status([(&wt_a, 25), (&mut_a, 0), (&wt_b, 0), (&mut_b, 25)]);
+    assert_eq!(het, RepeatMutStatus::Detected, "het on one allele missed");
+    Ok(())
+}
