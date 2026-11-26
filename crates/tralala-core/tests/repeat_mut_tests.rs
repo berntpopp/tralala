@@ -646,3 +646,38 @@ fn ont_homopolymer_indel_at_error_rate_is_not_detected_but_het_is() -> TestResul
     assert_eq!(het, RepeatMutStatus::Detected, "het on one allele missed");
     Ok(())
 }
+
+/// CEL DEL4 deletes a C of the (C)8 that spans units 3|4 (`...CCCCCC|CC...`). Long reads may
+/// align the slip to unit 3's tail; it must still match the catalogue's unit-4 edit (#71).
+#[test]
+fn ont_cel_del4_across_the_unit_boundary_is_detected() -> TestResult {
+    let p = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/MODY8_CEL.sim-76c3ec7.pack.json");
+    let cel = load_pack_json(&fs::read_to_string(p)?, "hg38")?;
+    let umap = muc1_unit_map(&cel);
+    let order = "v0 v1 R R R R R R R v2 v3 v2 R v4 R v5 v6";
+    let build = |del_unit: Option<usize>| {
+        let mut out = Vec::new();
+        for (i, s) in order.split(' ').enumerate() {
+            let u = &umap[s];
+            out.extend_from_slice(if del_unit == Some(i + 1) { &u[1..] } else { u });
+        }
+        out
+    };
+    let (wt, del4) = (build(None), build(Some(4)));
+    let fx = make_locus_window(cel, &wt, 1_200, 0x000C_E14D)?;
+    let mut reads = Vec::new();
+    add_noisy_ont_spanning_reads(&mut reads, &fx.lf, &wt, &fx.rf, ("cwt", 25, 0x500));
+    add_noisy_ont_spanning_reads(&mut reads, &fx.lf, &del4, &fx.rf, ("cdel", 25, 0x600));
+    let ont_cfg = GenotypeConfig {
+        tech: TechMode::Ont,
+        assay: AssayMode::Wgs,
+        pcr: PcrMode::PcrFree,
+        ..GenotypeConfig::default()
+    };
+    let rm = genotype_locus(&fx.spec, &fx.ref_ctx, &reads, &ont_cfg, None).repeat_mut;
+    assert_eq!(rm.status, RepeatMutStatus::Detected, "{:?}", rm.calls);
+    let cat = rm.calls.first().and_then(|c| c.catalog_id.as_deref());
+    assert_eq!(cat, Some("del1_proximal"));
+    Ok(())
+}
