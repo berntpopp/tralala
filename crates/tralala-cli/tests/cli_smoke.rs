@@ -49,8 +49,7 @@ fn call_max_long_reads_flag_parses_and_rejects_garbage() {
 fn repeated_path_flags_are_rejected_instead_of_last_wins() {
     let bin = env!("CARGO_BIN_EXE_tralala");
     for args in [
-        &["call", "-r", "a.bam", "--reads", "b.bam"][..],
-        &["call", "-f", "a.fa", "-f", "b.fa"],
+        &["call", "-f", "a.fa", "-f", "b.fa"][..],
         &["call", "-p", "a", "--packs", "b"],
         &["call", "-c", "a.bed", "-c", "b.bed"],
         &["call", "--fastq", "a.fq", "--fastq", "b.fq"],

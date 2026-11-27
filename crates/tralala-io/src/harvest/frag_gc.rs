@@ -3,7 +3,7 @@
 //! sink sweep, so the sweep's routing stays as it is.
 
 use std::fs::File;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use tralala_core::genotype::TechMode;
@@ -162,7 +162,7 @@ fn build_windows(
 
 /// `None` for a long-read input (`tech_hint`, else its header's platform), as the harvest
 /// routes no pair to its sinks.
-fn tally_reader<R: IndexedAlignments + Send>(
+pub(super) fn tally_reader<R: IndexedAlignments + Send>(
     readers: (&mut R, &(impl Fn() -> Result<R, IoError> + Sync)),
     (fasta, sinks, tech_hint): (&IndexedFasta, &[SinkTract], TechMode),
     p: &SampleTractParams,
@@ -178,19 +178,23 @@ fn tally_reader<R: IndexedAlignments + Send>(
     Ok(Some(tally(&windows, p)))
 }
 
-/// The `GC`-rich fragment tally of an indexed `BAM`, or of a `CRAM` decoded against
+/// The `GC`-rich fragment tally of an indexed `BAM` (or several, pooled), or of a `CRAM` decoded against
 /// `reference`; `None` for `stdin`, an unindexed `BAM` (no region fetch) or long reads.
 ///
 /// # Errors
 /// Reader, index, `FASTA` or decode failures.
 pub fn sample_fragment_gc(
-    (path, reference): (&Path, &Path),
+    (paths, reference): (&[PathBuf], &Path),
     tech_hint: TechMode,
     fasta: &IndexedFasta,
     sinks: &[SinkTract],
     (p, window_bp, merge_gap): (&SampleTractParams, u64, u64),
 ) -> Result<Option<FragGcTally>, IoError> {
     let ctx = (fasta, sinks, tech_hint);
+    let [path] = paths else {
+        let cfg = (p, window_bp, merge_gap);
+        return super::pooled::pooled_fragment_gc((paths, reference), ctx, cfg);
+    };
     if path == Path::new("-") {
         return Ok(None);
     }

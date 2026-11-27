@@ -130,6 +130,8 @@ pub struct BamIndexedReader {
     first_record_offset: VirtualOffset,
     raw_record_buf: Vec<u8>,
     merge_gap_bytes: u64,
+    /// Bitwise-or'd into every handed record's virtual offset: keeps records of pooled inputs distinct.
+    offset_tag: u64,
 }
 
 impl BamIndexedReader {
@@ -163,7 +165,16 @@ impl BamIndexedReader {
             first_record_offset,
             raw_record_buf: Vec::with_capacity(1024),
             merge_gap_bytes: DEFAULT_MERGE_GAP_BYTES,
+            offset_tag: 0,
         })
+    }
+
+    /// Tags the virtual offset of every record this reader hands with `tag` (high bits), so
+    /// records of several pooled files never share one (default `0`: the file's own offsets).
+    #[must_use]
+    pub(crate) const fn with_offset_tag(mut self, tag: u64) -> Self {
+        self.offset_tag = tag;
+        self
     }
 
     /// Reads a fetch's index chunks closer than `bytes` compressed bytes in one request
@@ -312,7 +323,10 @@ impl BamIndexedReader {
             if raw_reference_end0(&self.raw_record_buf, p0).is_some_and(|e| e <= s0) {
                 continue;
             }
-            scratch.decode_from_block(&self.raw_record_buf, rec_voff)?;
+            scratch.decode_from_block(
+                &self.raw_record_buf,
+                VirtualOffset(rec_voff.0 | self.offset_tag),
+            )?;
             if scratch.reference_end0() > s0 {
                 keep(scratch);
             }
@@ -344,6 +358,7 @@ impl BamIndexedReader {
         while let Some(voff) = read_next_raw_record(&mut self.bgzf, &mut self.raw_record_buf, true)?
         {
             if le_i32(&self.raw_record_buf, 0) == -1 {
+                let voff = VirtualOffset(voff.0 | self.offset_tag);
                 scratch.decode_from_block(&self.raw_record_buf, voff)?;
                 on_record(&scratch)?;
                 visited += 1;

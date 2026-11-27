@@ -128,8 +128,9 @@ pub(crate) fn sample_tract_survival(
     };
     let reference = args.reference.as_path();
     let cfg = (st, p.sink_fetch_window_bp, p.io_merge_gap_bytes);
+    let paths = crate::run::read_paths(args);
     let tally = tralala_io::harvest::frag_gc::sample_fragment_gc(
-        (path, reference),
+        (&paths, reference),
         args.tech,
         fasta,
         sinks,

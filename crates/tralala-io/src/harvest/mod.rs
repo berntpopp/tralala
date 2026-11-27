@@ -5,6 +5,7 @@ pub mod family;
 pub mod fastq_bait;
 pub mod frag_gc;
 mod off_target;
+mod pooled;
 pub mod profile;
 mod purity;
 mod ref_placed;
@@ -42,6 +43,7 @@ pub use bam_convert::{
     resolve_fasta_contig_name, resolve_locus_and_context, sex_index_counts,
 };
 pub use fastq_bait::harvest_fastq_files;
+pub use pooled::{InputReads, PooledSweep, harvest_pooled_loci};
 pub use profile::{BamIrrProfile, profile_bam_file, write_profile_tsv};
 pub use ref_sinks::SinkTract;
 pub use sink::{

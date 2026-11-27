@@ -138,7 +138,13 @@ fn unbiased_library_keeps_gc_rich_fragments() -> TestResult {
     let sinks = [tract(1_990), tract(574_175)];
     let p = SampleTractParams::default();
     let cfg = (&p, 1 << 20, 1 << 16);
-    let got = sample_fragment_gc((&bam, &fa), TechMode::Auto, &fasta, &sinks, cfg);
+    let got = sample_fragment_gc(
+        (std::slice::from_ref(&bam), &fa),
+        TechMode::Auto,
+        &fasta,
+        &sinks,
+        cfg,
+    );
     let _ = std::fs::remove_dir_all(&dir);
     let t = got?.ok_or("indexed BAM gives a tally")?;
     let fit = t.fit(&p);
@@ -174,8 +180,20 @@ fn long_read_input_has_no_tally() -> TestResult {
     }];
     let p = SampleTractParams::default();
     let cfg = (&p, 1 << 20, 1 << 16);
-    let auto = sample_fragment_gc((&bam, &fa), TechMode::Auto, &fasta, &sinks, cfg);
-    let forced = sample_fragment_gc((&bam, &fa), TechMode::ShortRead, &fasta, &sinks, cfg);
+    let auto = sample_fragment_gc(
+        (std::slice::from_ref(&bam), &fa),
+        TechMode::Auto,
+        &fasta,
+        &sinks,
+        cfg,
+    );
+    let forced = sample_fragment_gc(
+        (std::slice::from_ref(&bam), &fa),
+        TechMode::ShortRead,
+        &fasta,
+        &sinks,
+        cfg,
+    );
     let _ = std::fs::remove_dir_all(&dir);
     assert!(auto?.is_none());
     assert!(forced?.is_some_and(|t| t.windows == 1));
