@@ -1,9 +1,26 @@
-//! Short-read `<VNTRMUT>` length gate: a weak call on alleles of unresolved length is
-//! Inconclusive (#79).
+//! Short-read `<VNTRMUT>` gates: a weak call on alleles of unresolved length is Inconclusive
+//! (#79); a novel call on too few on-target reads is dropped (#86).
 
 use crate::genotype::params::ShortModelParams;
 use crate::genotype::types::CalledAllele;
-use crate::repeat_mut::{RepeatMutReport, RepeatMutStatus, VntrMutFilter};
+use crate::repeat_mut::{
+    RepeatMutReport, RepeatMutStatus, VntrMutFilter, VntrMutTier, VntrMutationCall,
+};
+
+/// Whether the diploid per-position wild-type `depth` is under `min_depth`, dropping the
+/// novel-tier `calls` if so: off-target or stray reads are too few for a novel edit or for a
+/// negative (#86). Catalogue calls stay.
+pub(crate) fn gate_novel_support(
+    calls: &mut Vec<VntrMutationCall>,
+    depth: f64,
+    min_depth: f64,
+) -> bool {
+    let thin = depth < min_depth;
+    if thin {
+        calls.retain(|c| c.tier != VntrMutTier::Novel);
+    }
+    thin
+}
 
 /// Turns a `Detected` report Inconclusive (`WideCI`) when an allele's 95% CI spans more than
 /// `mut_short_max_ci_units` and the top call's `ln` Bayes factor is under

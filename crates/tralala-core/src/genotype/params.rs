@@ -492,6 +492,11 @@ pub struct ShortModelParams {
     /// `ln` Bayes factor a short-read `<VNTRMUT>` call needs on wider alleles, else it is
     /// Inconclusive `WideCI` (`20.0`: sim celnp FP 7.2, true DEL1/4/5 hets >= 34; #79).
     pub mut_short_unresolved_min_ln_bf: f64,
+    /// Least diploid per-position wild-type depth (fragments over one unit position) for a
+    /// short-read novel-tier `<VNTRMUT>` or a `not_detected`; below it novel calls are dropped
+    /// and the status is Inconclusive `LowDepth` (`6.0`: off-target MUC1 in the sim 10x capture
+    /// cell sits near 3.3, on-target 30x CEL well above 6; #86).
+    pub mut_short_min_depth: f64,
     /// ONT/CLR null read share for a 1-bp indel inside a homopolymer run (`0.25`): real ONT
     /// CEL (C)8 runs lose a base in 21-33 % of reads at >= 28x (53-BAM cohort, #71).
     pub mut_long_hp_indel_err: f64,

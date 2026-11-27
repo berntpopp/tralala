@@ -514,3 +514,65 @@ fn ont_homopolymer_indel_at_error_rate_is_not_detected_but_het_is() -> TestResul
     assert_eq!(het, RepeatMutStatus::Detected, "het on one allele missed");
     Ok(())
 }
+
+/// MUC1 reference VNTR (plus strand) whose unit 12 is an X with an A after base 41: hg38
+/// carries such a unit, so reads copied from the reference show that "frameshift" (#86).
+fn muc1_ref_with_odd_unit(umap: &BTreeMap<String, Vec<u8>>) -> Vec<u8> {
+    let mut x_ins = umap["X"].clone();
+    x_ins.insert(41, b'A');
+    revcomp_bytes(&build_muc1_pack_array(umap, 26, Some((11, "X", &x_ins))))
+}
+
+/// Off-target short reads copied from a reference whose VNTR has a non-canonical unit carry no
+/// novel mutation: the reference has it on both haplotypes (#86, capture cells without MUC1).
+#[test]
+fn reference_carried_odd_unit_is_not_a_novel_short_read_call() -> TestResult {
+    let muc1 = load_bundled_muc1()?;
+    let umap = muc1_unit_map(&muc1);
+    let ref_plus = muc1_ref_with_odd_unit(&umap);
+    let fx = make_locus_window(muc1, &ref_plus, 1_200, 0x000A_1186)?;
+    let full_ref = [fx.lf.as_slice(), &ref_plus, fx.rf.as_slice()].concat();
+    for step in [24, 60] {
+        let mut reads = Vec::new();
+        tile_short_reads(&mut reads, &full_ref, "h1", step);
+        tile_short_reads(&mut reads, &full_ref, "h2", step);
+        let cfg = GenotypeConfig::default();
+        let rm = genotype_locus(&fx.spec, &fx.ref_ctx, &reads, &cfg, None).repeat_mut;
+        assert_ne!(
+            rm.status,
+            RepeatMutStatus::Detected,
+            "step {step}: {:?}",
+            rm.calls
+        );
+    }
+    Ok(())
+}
+
+/// A few stray short reads carrying a non-reference novel frameshift are too little on-target
+/// support for a novel call: Inconclusive `LowDepth`, never detected 1/1 (#86).
+#[test]
+fn novel_call_on_a_few_stray_short_reads_is_low_depth() -> TestResult {
+    let muc1 = load_bundled_muc1()?;
+    let umap = muc1_unit_map(&muc1);
+    let wt_plus = revcomp_bytes(&build_muc1_pack_array(&umap, 26, None));
+    let fx = make_locus_window(muc1, &wt_plus, 1_200, 0x000A_1187)?;
+    let mut x_ins = umap["X"].clone();
+    x_ins.insert(25, b'T');
+    let nov_plus = revcomp_bytes(&build_muc1_pack_array(&umap, 26, Some((11, "X", &x_ins))));
+    let full_nov = [fx.lf.as_slice(), &nov_plus, fx.rf.as_slice()].concat();
+    let mut reads = Vec::new();
+    tile_short_reads(&mut reads, &full_nov, "h1", 100);
+    tile_short_reads(&mut reads, &full_nov, "h2", 100);
+    let cfg = GenotypeConfig::default();
+    let rm = genotype_locus(&fx.spec, &fx.ref_ctx, &reads, &cfg, None).repeat_mut;
+    assert_eq!(
+        (rm.status, rm.filters.as_slice()),
+        (
+            RepeatMutStatus::Inconclusive,
+            &[VntrMutFilter::LowDepth][..]
+        ),
+        "{:?}",
+        rm.calls
+    );
+    Ok(())
+}
