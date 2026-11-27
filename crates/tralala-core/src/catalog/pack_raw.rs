@@ -185,6 +185,15 @@ impl RawLength {
             Self::Empirical { pmf, .. } => pmf.keys().filter_map(|k| k.parse().ok()).min(),
         }
     }
+
+    /// The most units this prior allows (`Empirical`: its largest key).
+    pub(crate) fn max_units(&self) -> Option<u32> {
+        match self {
+            Self::Fixed { value } => Some(*value),
+            Self::Uniform { max, .. } | Self::TruncatedNormal { max, .. } => Some(*max),
+            Self::Empirical { pmf, .. } => pmf.keys().filter_map(|k| k.parse().ok()).max(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]

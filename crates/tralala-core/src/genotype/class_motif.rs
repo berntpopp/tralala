@@ -49,6 +49,10 @@ pub struct ClassMotifParams {
     /// Periodicity (`periodicity`) a short-read stretch needs to count as a foreign repeat
     /// (`0.9`): a pure repeat is ~1, a padded flank-plus-repeat part well below.
     pub foreign_periodicity_min: f64,
+    /// Share of each class segment-range bound an allele's `MC` may overshoot and still fit it
+    /// (`0.1`), when several shown classes share its motifs (GOLGA8A `CCCTCT_exp` and
+    /// `CT_CCCTCT_mixed`: `CT` <= 115 against >= 300).
+    pub fit_tolerance: f64,
 }
 
 impl ClassMotifParams {
@@ -63,11 +67,12 @@ impl ClassMotifParams {
         default_share_min: 0.7,
         repeat_pad_bp: 30,
         foreign_periodicity_min: 0.9,
+        fit_tolerance: 0.1,
     };
 
     /// Validation rules.
     #[must_use]
-    pub(crate) fn rules(self) -> [(&'static str, bool); 7] {
+    pub(crate) fn rules(self) -> [(&'static str, bool); 8] {
         [
             ("class_motif.min_units >= 2", self.min_units >= 2),
             ("class_motif.min_reads >= 1", self.min_reads >= 1),
@@ -91,6 +96,10 @@ impl ClassMotifParams {
                 "0 <= class_motif.default_share_min, foreign_periodicity_min <= 1",
                 (0.0..=1.0).contains(&self.default_share_min)
                     && (0.0..=1.0).contains(&self.foreign_periodicity_min),
+            ),
+            (
+                "0 <= class_motif.fit_tolerance < 1",
+                (0.0..1.0).contains(&self.fit_tolerance),
             ),
         ]
     }
@@ -390,6 +399,8 @@ pub(crate) struct Evidence<'a> {
     pub(crate) reference: &'a [u8],
     /// Canonical repeat-unit motifs of the default class (positive default evidence).
     pub(crate) default_motifs: Vec<Vec<u8>>,
+    /// Canonical locus motifs, aligned to each allele's `motif_counts` (`MC`).
+    pub(crate) motifs: Vec<Vec<u8>>,
 }
 
 impl Evidence<'_> {
@@ -455,6 +466,9 @@ pub(crate) fn apply(job: &LocusJob<'_>, alleles: &mut [CalledAllele]) -> MotifCa
         default_max,
         reference: &job.ref_ctx.ref_window,
         default_motifs: default_motifs(job.locus),
+        motifs: (job.locus.motifs_ref_oriented.iter())
+            .map(|m| crate::seq::canonical_motif(m))
+            .collect(),
     };
     assign_motif_classes(alleles, spec, &ev, &job.class_motif)
 }
@@ -559,7 +573,17 @@ pub(crate) fn assign_motif_classes(
     for a in alleles.iter_mut() {
         let own = (a.alt_seq.as_ref()).map(|s| classes_in(spec, s, p.min_units, ev.errs(p)));
         let held = |c: &&str| own.as_ref().map_or(*c == a.branch_id, |o| o.contains(c));
-        let class = shown.iter().copied().find(|c| held(c));
+        let mc: Vec<(Vec<u8>, u32)> = ev
+            .motifs
+            .iter()
+            .cloned()
+            .zip(a.motif_counts.clone())
+            .collect();
+        let class = spec.best_fit(
+            shown.iter().copied().filter(|c| held(c)),
+            &mc,
+            p.fit_tolerance,
+        );
         // Past the default's range the default needs default-motif evidence, not just no class.
         let within = a.repcn <= ev.default_max;
         let resolved = match (&own, &a.alt_seq) {
@@ -576,7 +600,7 @@ pub(crate) fn assign_motif_classes(
     if let Some(d) = seen().find(|d| !germline(d)).filter(|_| shown.is_empty()) {
         return MotifCall::Mosaic(d.id.to_owned());
     }
-    place_shown(alleles, &shown, ev.default_max)
+    place_shown(alleles, spec, &shown, ev.default_max)
 }
 
 /// `shown` without the classes another shown class explains: its motifs a strict subset of
@@ -632,9 +656,15 @@ fn unresolve_duplicate(alleles: &mut [CalledAllele]) {
 
 /// Gives each shown class no allele holds to the longest free sequence-less allele; flags an
 /// unresolved sequence-less allele past `default_max`.
-fn place_shown(alleles: &mut [CalledAllele], shown: &[&str], default_max: u32) -> MotifCall {
+/// A class of the same motifs as an allele's is that allele's.
+fn place_shown(
+    alleles: &mut [CalledAllele],
+    spec: &ClinicalSpec,
+    shown: &[&str],
+    default_max: u32,
+) -> MotifCall {
     for &c in shown {
-        if alleles.iter().any(|a| a.branch_id == c) {
+        if (alleles.iter()).any(|a| a.branch_id == c || spec.same_motifs(&a.branch_id, c)) {
             continue;
         }
         let free = (alleles.iter_mut()).filter(|a| a.alt_seq.is_none() && a.branch_id == "default");
