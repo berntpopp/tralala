@@ -351,6 +351,7 @@ fn try_cluster_consensus(
         somatic_sd: None,
         cpg_meth: None,
         spread: None,
+        km_sized: false,
     })
 }
 
@@ -411,6 +412,7 @@ fn call_spanning_cluster(
         somatic_sd: som_opt,
         cpg_meth,
         spread: UnitSpread::from_sorted(&units_sorted),
+        km_sized: false,
     }
 }
 

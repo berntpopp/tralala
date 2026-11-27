@@ -22,6 +22,7 @@ fn allele(repcn: u32) -> CalledAllele {
         somatic_sd: None,
         cpg_meth: None,
         spread: None,
+        km_sized: false,
     }
 }
 

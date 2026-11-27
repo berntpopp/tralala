@@ -479,6 +479,7 @@ mod tests {
             somatic_sd: None,
             cpg_meth: None,
             spread: None,
+            km_sized: false,
         }];
         let flagged = |pairs: u32| {
             let mut alloc = crate::genotype::short::AllocatedIrrEvidence::default();

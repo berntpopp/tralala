@@ -88,18 +88,33 @@ fn alleles_with(
     let (locus, ctx) = fixture()?;
     let mut prof = profile(&locus, &ctx);
     edit(&mut prof.short_model);
-    let job = LocusJob {
-        locus: &locus,
-        ref_ctx: &ctx,
+    let job = diploid_job(&locus, &ctx);
+    let (alleles, _, _) = solve_polyploid_long(&job, &spanning(span), &censored(cens), &prof);
+    Ok(alleles)
+}
+
+/// The diploid job at the fixture locus.
+fn diploid_job<'a>(locus: &'a LocusSpec, ctx: &'a LocusRefContext) -> LocusJob<'a> {
+    LocusJob {
+        locus,
+        ref_ctx: ctx,
         reads: &[],
         ploidy: 2,
         sex: GenotypeConfig::default().sex,
         max_long_reads: 0,
         depth: crate::genotype::class_motif::MotifDepth::default(),
         class_motif: crate::genotype::class_motif::ClassMotifParams::DEFAULT,
-    };
-    let (alleles, _, _) = solve_polyploid_long(&job, &spanning(span), &censored(cens), &prof);
-    Ok(alleles)
+    }
+}
+
+/// Whether the diploid call flags `LOWER_BOUND_SIZE`.
+fn lower_bound_flagged(span: &[u32], cens: &[u32]) -> Result<bool, String> {
+    let (locus, ctx) = fixture()?;
+    let mut call = diploid_job(&locus, &ctx).empty_call();
+    call.alleles = alleles(span, cens)?;
+    call.read_counts.censored_long = u32::try_from(cens.len()).map_err(|e| e.to_string())?;
+    super::super::flag_censored_size(&mut call);
+    Ok(call.str_flags.iter().any(|f| f == "LOWER_BOUND_SIZE"))
 }
 
 /// dm1fold: a spanned 5/500 with censored reads past 512 (fold-backs) keeps its 5-unit allele:
@@ -344,6 +359,29 @@ fn somatic_expansion_is_sized_from_spanning_and_censored_reads() -> Result<(), S
     assert!(a.ci_lo <= 887 && a.ci_hi >= 887, "{a:?}");
     assert!(a.somatic_sd.is_some(), "{a:?}");
     assert!(a.alt_seq.is_none(), "resized: symbolic ALT, {a:?}");
+    assert!(
+        !lower_bound_flagged(&span, &cens)?,
+        "a defined median is an estimate"
+    );
+    Ok(())
+}
+
+/// #80 fallback: every read past the last spanner ends in the repeat, so the Kaplan-Meier curve
+/// never reaches one half; the size is the second-longest censored read, a lower bound
+/// (`LOWER_BOUND_SIZE`), as for a censored-only allele.
+#[test]
+fn censored_fallback_size_is_a_flagged_lower_bound() -> Result<(), String> {
+    let span = [[5; 30].as_slice(), &[500, 560, 620]].concat();
+    let cens = [880, 820, 760, 700];
+    let a = longest(&span, &cens, true)?;
+    assert!((a.repcn, a.alt_seq.is_none()) == (820, true), "{a:?}");
+    assert!(lower_bound_flagged(&span, &cens)?, "{a:?}");
+    // The censored rescue (ws-18 fixture: one expanded spanner is a floor) still flags.
+    let rescue = [[10; 15].as_slice(), &[301]].concat();
+    assert!(
+        lower_bound_flagged(&rescue, &[250, 240, 230, 220])?,
+        "censored rescue"
+    );
     Ok(())
 }
 

@@ -84,6 +84,7 @@ fn try_enclosing_consensus_allele(
         somatic_sd: None,
         cpg_meth: None,
         spread: None,
+        km_sized: false,
     })
 }
 
@@ -185,5 +186,6 @@ pub(crate) fn materialize_short_allele(
         somatic_sd: None,
         cpg_meth: None,
         spread: None,
+        km_sized: false,
     }
 }
