@@ -139,9 +139,10 @@ fn insample_hp_variants<'a>(
     })
 }
 
-/// In-sample slip null for `var`: the read share showing `var`'s edit in a window of `w`
-/// adjacent catalogue-free unit slots, `w` being how many allowed slots one `+/-1` window
-/// pools, plus `z` standard errors. `None` below `min_obs` read-windows (#71).
+/// In-sample slip null for `var`: its edit's rate at catalogue-free unit slots, by the length of
+/// the homopolymer run across that slot's boundary (slip rates climb with run length), turned
+/// into each read's chance of a slip at the allowed slots one `+/-1` window pools, averaged over
+/// reads, plus `z` standard errors. `None` when a needed run length has `< min_obs` slots (#71).
 fn insample_hp_null(
     env: &LongMutEvalEnv<'_>,
     var: &IntraUnitVariant,
@@ -149,54 +150,64 @@ fn insample_hp_null(
 ) -> Option<f64> {
     let hp = env.hp_null?;
     let allowed = var.allowed_indices.as_deref()?;
-    let w = allowed
-        .iter()
+    let pooled: Vec<u32> = (allowed.iter())
         .flat_map(|&a| [a.saturating_sub(1), a, a + 1])
-        .map(|c| allowed.iter().filter(|&&x| x.abs_diff(c) <= 1).count())
-        .max()?;
-    let w = u32::try_from(w).ok()?;
+        .map(|c| {
+            allowed
+                .iter()
+                .copied()
+                .filter(|x| x.abs_diff(c) <= 1)
+                .collect::<Vec<_>>()
+        })
+        .max_by_key(Vec::len)?;
     let mut open = env.locus.clone();
-    open.variants
-        .iter_mut()
+    (open.variants.iter_mut())
         .filter(|v| v.id == var.id)
         .for_each(|v| v.allowed_indices = None);
-    let (mut num, mut den, mut buf) = (0_u32, 0_u32, Vec::new());
+    let (mut by_run, mut at_allowed, mut buf) = (BTreeMap::new(), Vec::new(), Vec::new());
     for o in env.spanning {
         let (covered, slipped) = read_slip_slots(env, &open, var, (o, &mut buf), max_bg_subs);
-        let last = covered.last().copied().unwrap_or(0);
-        for start in (1..=last).step_by(usize::try_from(w).ok()?) {
-            let win = start..start + w;
-            if win
-                .clone()
-                .any(|x| allowed.contains(&x) || !covered.contains(&x))
-            {
-                continue;
-            }
-            den += 1;
-            num += u32::from(slipped.range(win).next().is_some());
+        for (x, &run) in covered.iter().filter(|(x, _)| !allowed.contains(x)) {
+            let e: &mut (u32, u32) = by_run.entry(run).or_default();
+            *e = (e.0 + u32::from(slipped.contains(x)), e.1 + 1);
         }
+        let runs: Option<Vec<usize>> = pooled.iter().map(|a| covered.get(a).copied()).collect();
+        at_allowed.extend(runs);
     }
-    (den >= hp.min_obs).then(|| {
-        let share = f64::from(num) / f64::from(den);
-        share + hp.z * (share * (1.0 - share) / f64::from(den)).sqrt()
+    let rate = |run: &usize| {
+        let &(k, n) = by_run.get(run)?;
+        (n >= hp.min_obs).then(|| (f64::from(k) / f64::from(n), f64::from(n)))
+    };
+    let (mut sum, mut n_min, mut reads) = (0.0, f64::INFINITY, 0.0);
+    for runs in &at_allowed {
+        let rates: Vec<(f64, f64)> = runs.iter().map(rate).collect::<Option<_>>()?;
+        sum += 1.0 - rates.iter().map(|(r, _)| 1.0 - r).product::<f64>();
+        n_min = rates.iter().map(|r| r.1).fold(n_min, f64::min);
+        reads += 1.0;
+    }
+    (reads > 0.0).then(|| {
+        let share = sum / reads;
+        share + hp.z * (share * (1.0 - share) / (n_min / usize_to_f64(pooled.len()))).sqrt()
     })
 }
 
-/// One read's unit slots that could carry `var` (`covered`) and those whose span matches it on
-/// the unrestricted `open` locus (`slipped`; a boundary-shifted match counts on its neighbour).
+/// One read's unit slots that could carry `var`, with the length of the homopolymer run across
+/// each slot's 5' boundary (`covered`), and the slots whose span matches it on the unrestricted
+/// `open` locus (`slipped`; a boundary-shifted match counts on its neighbour).
 fn read_slip_slots(
     env: &LongMutEvalEnv<'_>,
     open: &LocusSpec,
     var: &IntraUnitVariant,
     (o, buf): (&SpanningLongObs, &mut Vec<u8>),
     max_bg_subs: u8,
-) -> (BTreeSet<u32>, BTreeSet<u32>) {
-    let (mut covered, mut slipped) = (BTreeSet::new(), BTreeSet::new());
+) -> (BTreeMap<u32, usize>, BTreeSet<u32>) {
+    let (mut covered, mut slipped) = (BTreeMap::new(), BTreeSet::new());
     let Some(branch) = env.locus.branches.get(o.decomp.branch_idx) else {
         return (covered, slipped);
     };
     let slice = orient_slice_to_pack(&o.repeat_seq, env.locus.orientation_flip, buf);
     let is_var = |m: &SpanMutMatch| m.catalog_id.as_deref() == Some(var.id.as_str());
+    let mut prev: Option<(&UnitSpanRecord, &[u8])> = None;
     for (sp_i, sp) in o.unit_spans.iter().enumerate() {
         let Some(CompiledSegment::Repeat { id, units, .. }) =
             branch.segments.get(usize::from(sp.seg_idx))
@@ -206,10 +217,12 @@ fn read_slip_slots(
         let Some(u) = units.get(usize::from(sp.local_unit_idx)) else {
             continue;
         };
+        let tail = prev.filter(|(p, _)| p.end_byte == sp.start_byte && p.seg_idx == sp.seg_idx);
+        prev = Some((sp, u.seq.as_slice()));
         if *id != var.segment || !var.allowed_units.contains(&u.symbol) {
             continue;
         }
-        covered.insert(sp.unit_ord_1based);
+        covered.insert(sp.unit_ord_1based, boundary_run(tail.map(|t| t.1), &u.seq));
         if sp.edits == 0 {
             continue;
         }
@@ -229,6 +242,16 @@ fn read_slip_slots(
         slipped.extend(slot);
     }
     (covered, slipped)
+}
+
+/// Homopolymer run across a unit's 5' boundary: its leading run plus the same base trailing the
+/// previous wild-type unit (`0` past the array's first unit).
+fn boundary_run(prev: Option<&[u8]>, cur: &[u8]) -> usize {
+    let Some(&b) = cur.first() else {
+        return 0;
+    };
+    let head = cur.iter().take_while(|&&c| c == b).count();
+    head + prev.map_or(0, |p| p.iter().rev().take_while(|&&c| c == b).count())
 }
 
 /// Whether a het carrier (its reads at `sens / ploidy` on top of the slips) could clear `min_ln_bf`
@@ -258,7 +281,29 @@ fn circular_run_len(seq: &[u8], i: usize) -> Option<usize> {
 
 #[cfg(test)]
 mod tests {
-    use super::circular_run_len;
+    use super::{boundary_run, circular_run_len};
+
+    #[test]
+    fn boundary_run_joins_the_previous_units_tail() {
+        let cel_r = b"CCGTGCCGCCCACGGGTGACTCCGGGGCCCCCC";
+        assert_eq!(
+            boundary_run(Some(cel_r), cel_r),
+            8,
+            "R|R: C6 tail + C2 head"
+        );
+        assert_eq!(
+            boundary_run(Some(b"CCGAGACCGCCC"), cel_r),
+            5,
+            "v1|R: C3 + C2"
+        );
+        assert_eq!(boundary_run(None, cel_r), 2, "first unit: head only");
+        assert_eq!(
+            boundary_run(Some(cel_r), b"TGT"),
+            1,
+            "no shared base: head only"
+        );
+        assert_eq!(boundary_run(Some(cel_r), b""), 0);
+    }
 
     #[test]
     fn homopolymer_run_wraps_the_unit_boundary() {
