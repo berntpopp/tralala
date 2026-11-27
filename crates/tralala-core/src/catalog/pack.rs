@@ -439,6 +439,38 @@ fn class_motif_geometry(branches: &[ClassBranch], id: &str, longest: bool) -> Op
     Some([sum(before), length_prior.bounds().0, sum(&after[1..])])
 }
 
+/// `(canonical motif, fewest, most units)` summed over `segments`' repeats: a one-unit segment
+/// adds its length range, each unit of a several-unit chain `0..=max`.
+fn motif_ranges(
+    segments: &[RawSegment],
+    units: &BTreeMap<String, String>,
+) -> Vec<(Vec<u8>, u32, u32)> {
+    let mut out: BTreeMap<Vec<u8>, (u32, u32)> = BTreeMap::new();
+    for s in segments {
+        let RawSegment::Repeat { chain, length, .. } = s else {
+            continue;
+        };
+        let names: BTreeSet<&String> = (chain.start.keys())
+            .chain(
+                chain
+                    .transitions
+                    .iter()
+                    .flat_map(|(k, v)| std::iter::once(k).chain(v.keys())),
+            )
+            .collect();
+        let (lo, hi) = (
+            length.min_units().unwrap_or(0),
+            length.max_units().unwrap_or(0),
+        );
+        let lo = if names.len() == 1 { lo } else { 0 };
+        for seq in names.iter().filter_map(|n| units.get(*n)) {
+            let r = out.entry(canonical_motif(seq.as_bytes())).or_default();
+            *r = (r.0.saturating_add(lo), r.1.saturating_add(hi));
+        }
+    }
+    out.into_iter().map(|(m, (lo, hi))| (m, lo, hi)).collect()
+}
+
 fn clinical_spec(pack: &RawPack, branches: &[ClassBranch]) -> ClinicalSpec {
     let ranges = pack.ranges.as_ref();
     let counted = ranges.and_then(|r| r.counted_segments.as_deref());
@@ -455,6 +487,7 @@ fn clinical_spec(pack: &RawPack, branches: &[ClassBranch]) -> ClinicalSpec {
                 motifs: class_motifs(branches, &c.id),
                 motif_geometry: class_motif_geometry(branches, &c.id, false),
                 absence_geometry: class_motif_geometry(branches, &c.id, true),
+                motif_ranges: motif_ranges(&c.segments, &pack.units),
             })
             .collect(),
         zygosity_rule: ranges.and_then(|r| r.zygosity_rule.clone()),

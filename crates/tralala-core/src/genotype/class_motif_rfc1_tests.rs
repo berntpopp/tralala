@@ -142,6 +142,7 @@ fn flank_like_motifs_are_matched_exactly() {
         default_max: 21,
         reference: &reference,
         default_motifs: vec![b"AAAAG".to_vec()],
+        motifs: Vec::new(),
     };
     let mut al = [
         allele(11, "default", Some(b"AAAAG".repeat(11)), true),
