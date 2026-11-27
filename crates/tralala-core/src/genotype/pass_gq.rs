@@ -2,8 +2,9 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::LocusCall;
+use super::calibrate::SampleProfile;
 use super::long::gq::SOMATIC_SE_FLAG;
+use super::{CalledAllele, LocusCall};
 
 /// `STR_FLAGS` value of a short-read het one unit apart whose minor allele has few enclosing
 /// fragments (ws-9d): its `GQ` is capped at the `PASS` floor.
@@ -27,6 +28,11 @@ pub struct PassGqParams {
     /// ws-12c): see [`Self::band_confident`]. `GQ` is an exact-length probability; past read
     /// length the band, not the unit, is what a report needs (sim ONT C9 7/400: `GQ` 1).
     pub long_band_pass: bool,
+    /// `GQ` cap (`14`, under the short-read floor: `LowGQ`) of a short-read call no read encloses
+    /// with an allele longer than a read can enclose ([`Self::cap_unenclosable`]); `99` turns it
+    /// off. Partials and pairs alone set its exact size (#84 sim exome: 2 of 12 such `PASS`
+    /// calls wrong, `RCPS_EIF4A3` 10/10 as 8/8 `GQ` 16, against 1.1 % of enclosed ones).
+    pub unenclosable_max_gq: u32,
 }
 
 impl PassGqParams {
@@ -36,6 +42,7 @@ impl PassGqParams {
         low_gq_below_long: 10,
         thin_pm1_max_minor_fragments: 3,
         long_band_pass: true,
+        unenclosable_max_gq: 14,
     };
 
     /// The `LowGQ` floor for a call of this read technology (`Auto` counts as short).
@@ -81,6 +88,17 @@ impl PassGqParams {
         if u32::try_from(minor).is_ok_and(|m| m <= self.thin_pm1_max_minor_fragments) {
             call.gq = call.gq.min(self.for_tech(call.read_tech));
             call.str_flags.push(THIN_PM1_FLAG.to_owned());
+        }
+    }
+
+    /// Caps `call`'s `GQ` at `unenclosable_max_gq` when it has no enclosing read and an allele
+    /// whose bp plus both `enclosing_min_anchor_bp` anchors exceed the read length: no read
+    /// could enclose it.
+    pub fn cap_unenclosable(&self, call: &mut LocusCall, prof: &SampleProfile) {
+        let anchors = 2.0 * crate::num::usize_to_f64(prof.short_model.enclosing_min_anchor_bp);
+        let long = |a: &CalledAllele| f64::from(a.allele_bp) + anchors > prof.mean_read_len;
+        if call.read_counts.enclosing == 0 && call.alleles.iter().any(long) {
+            call.gq = call.gq.min(self.unenclosable_max_gq);
         }
     }
 }
