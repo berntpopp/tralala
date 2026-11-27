@@ -32,6 +32,17 @@ impl DecompScratch {
     pub fn new() -> Self {
         Self::default()
     }
+
+    /// A workspace for long-read slices: a template deletion is priced no cheaper than a
+    /// mismatch at that base, so a pure decoy run of one-substitution units (`TTTTT` in a
+    /// `TTTTA` run) keeps its unit count instead of decoding as more units that each drop a base
+    /// (#81). Short reads keep the flat deletion price their mixed-unit parses are tuned on.
+    #[must_use]
+    pub fn for_long_reads() -> Self {
+        let mut s = Self::default();
+        s.base_dp.del_at_mismatch = true;
+        s
+    }
 }
 
 fn max_branch_unit_len(branch: &ClassBranch) -> usize {
@@ -129,7 +140,7 @@ pub(crate) fn decompose_branch_with_spans(
     }
     let mut raw = run_raw_branch_dp(locus, branch, view, is_partial, scratch)?;
     let (mc, chain) = (&mut raw.motif_counts, &mut raw.unit_chain);
-    retally_motif_counts(branch, (view.seq, &raw.unit_spans), mc, chain);
+    retally_motif_counts((locus, branch), (view.seq, &raw.unit_spans), mc, chain);
     let (detected_variants, rescued_edits) =
         scan_unit_variants(locus, branch, view.seq, &raw.unit_spans);
     let adj_edits = raw.total_edits.saturating_sub(rescued_edits);
