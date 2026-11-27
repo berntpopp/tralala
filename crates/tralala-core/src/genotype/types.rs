@@ -641,8 +641,9 @@ impl LocusJob<'_> {
             || (Vec::new(), None, false),
             |c| crate::clinical::locus_fields(c, &alleles, self.ploidy),
         );
-        let (str_band, str_zyg, unresolved) = fields;
+        let (mut str_band, str_zyg, unresolved) = fields;
         let clinical = self.locus.clinical.as_ref();
+        motif.mark_unplaced(clinical, &alleles, &mut str_band);
         let (str_zyg, unresolved, mosaic) = motif.settle(clinical, (str_zyg, unresolved));
         let mut str_flags = if unresolved {
             vec!["CLASS_UNRESOLVED".to_owned()]
