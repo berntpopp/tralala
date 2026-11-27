@@ -274,6 +274,25 @@ mod tests {
 
     const FLANK: usize = 2_000;
 
+    /// A sequence-less pure allele of `repcn` units and `allele_bp` bp.
+    fn al_bp(repcn: u32, allele_bp: u32) -> crate::genotype::types::CalledAllele {
+        crate::genotype::types::CalledAllele {
+            repcn,
+            ci_lo: repcn,
+            ci_hi: repcn,
+            allele_bp,
+            motif_counts: vec![repcn],
+            branch_id: "default".to_owned(),
+            alt_seq: None,
+            class_resolved: true,
+            purity: Some(1.0),
+            somatic_sd: None,
+            cpg_meth: None,
+            spread: None,
+            km_sized: false,
+        }
+    }
+
     fn read(seq: &[u8], pos0: usize, flag: u16, (qname, mate): (&str, usize)) -> RawReadRecord {
         let p = |x: usize| i64::try_from(x).unwrap_or(0);
         RawReadRecord {
@@ -536,20 +555,7 @@ mod tests {
     /// 20,72 with 15 at 5 units. A 132 bp allele no 151 bp read encloses stays.
     #[test]
     fn an_allele_every_enclosing_read_contradicts_is_dropped() {
-        let al = |repcn: u32, allele_bp: u32| crate::genotype::types::CalledAllele {
-            repcn,
-            ci_lo: repcn,
-            ci_hi: repcn,
-            allele_bp,
-            motif_counts: vec![repcn],
-            branch_id: "default".to_owned(),
-            alt_seq: None,
-            class_resolved: true,
-            purity: Some(1.0),
-            somatic_sd: None,
-            cpg_meth: None,
-            spread: None,
-        };
+        let al = al_bp;
         let p = super::NoReadsParams::DEFAULT;
         let mut a = vec![al(15, 45), al(16, 48)];
         super::drop_unenclosed(p, (&[15; 22], &[], 151.0), (&mut a, None));
@@ -576,20 +582,7 @@ mod tests {
     /// unit of the kept allele (stutter), do not.
     #[test]
     fn partials_past_the_kept_allele_keep_an_unenclosed_allele() {
-        let al = |repcn: u32| crate::genotype::types::CalledAllele {
-            repcn,
-            ci_lo: repcn,
-            ci_hi: repcn,
-            allele_bp: 6 * repcn,
-            motif_counts: vec![repcn],
-            branch_id: "default".to_owned(),
-            alt_seq: None,
-            class_resolved: true,
-            purity: Some(1.0),
-            somatic_sd: None,
-            cpg_meth: None,
-            spread: None,
-        };
+        let al = |repcn: u32| al_bp(repcn, 6 * repcn);
         let p = super::NoReadsParams::DEFAULT;
         let partials = [11, 12, 12, 12, 13, 3, 5, 8];
         let mut a = vec![al(8), al(14)];
@@ -625,20 +618,7 @@ mod tests {
     /// other allele miss one allele by chance (2^-n). A swap caps the `GQ`.
     #[test]
     fn lower_bound_mosaic_and_thin_alleles_stay_and_a_swap_caps_gq() {
-        let al = |repcn: u32, allele_bp: u32| crate::genotype::types::CalledAllele {
-            repcn,
-            ci_lo: repcn,
-            ci_hi: repcn,
-            allele_bp,
-            motif_counts: vec![repcn],
-            branch_id: "default".to_owned(),
-            alt_seq: None,
-            class_resolved: true,
-            purity: Some(1.0),
-            somatic_sd: None,
-            cpg_meth: None,
-            spread: None,
-        };
+        let al = al_bp;
         let p = super::NoReadsParams::DEFAULT;
         let mut a = vec![al(2, 12), al(8, 48)];
         assert_ne!(
@@ -674,20 +654,7 @@ mod tests {
     /// says nothing while reads stutter; `SPD1` (22 reads, all exactly 15) shows none.
     #[test]
     fn adjacent_alleles_with_stutter_stay() {
-        let al = |repcn: u32| crate::genotype::types::CalledAllele {
-            repcn,
-            ci_lo: repcn,
-            ci_hi: repcn,
-            allele_bp: repcn * 3,
-            motif_counts: vec![repcn],
-            branch_id: "default".to_owned(),
-            alt_seq: None,
-            class_resolved: true,
-            purity: Some(1.0),
-            somatic_sd: None,
-            cpg_meth: None,
-            spread: None,
-        };
+        let al = |repcn: u32| al_bp(repcn, repcn * 3);
         let p = super::NoReadsParams::DEFAULT;
         let enc = [[19; 5].as_slice(), &[20; 9]].concat();
         let mut a = vec![al(20), al(21)];

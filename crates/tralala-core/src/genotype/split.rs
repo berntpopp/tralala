@@ -226,6 +226,7 @@ fn empty_allele(allele_bp: u32, n_motifs: usize) -> CalledAllele {
         somatic_sd: None,
         cpg_meth: None,
         spread: None,
+        km_sized: false,
     }
 }
 

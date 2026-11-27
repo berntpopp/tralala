@@ -421,6 +421,10 @@ pub struct CalledAllele {
     /// Per-read unit-count spread of the reads behind a long-read allele (`ALLR`/`ALIQR`/`SD`).
     #[serde(default)]
     pub spread: Option<UnitSpread>,
+    /// Sized by the Kaplan-Meier median of its spanning and censored reads (#80): an estimate
+    /// without a sequence, not a `LOWER_BOUND_SIZE`. Internal, not serialized.
+    #[serde(skip)]
+    pub km_sized: bool,
 }
 
 impl CalledAllele {
