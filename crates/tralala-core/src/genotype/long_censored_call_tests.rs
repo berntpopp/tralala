@@ -343,6 +343,7 @@ fn somatic_expansion_is_sized_from_spanning_and_censored_reads() -> Result<(), S
     assert!(a.repcn.abs_diff(887) <= 60, "{a:?}");
     assert!(a.ci_lo <= 887 && a.ci_hi >= 887, "{a:?}");
     assert!(a.somatic_sd.is_some(), "{a:?}");
+    assert!(a.alt_seq.is_none(), "resized: symbolic ALT, {a:?}");
     Ok(())
 }
 
