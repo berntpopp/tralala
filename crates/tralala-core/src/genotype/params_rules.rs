@@ -143,8 +143,13 @@ impl ShortModelParams {
         ]
     }
 
-    pub(super) fn ordering_rules(&self) -> [(&'static str, bool); 20] {
+    pub(super) fn ordering_rules(&self) -> [(&'static str, bool); 21] {
         [
+            // A 1-error piece under 8 bp fits ~1 in 300 random read ends: no anchor.
+            (
+                "rescue_anchor_mism_min_bp >= 8",
+                self.rescue_anchor_mism_min_bp >= 8,
+            ),
             (
                 "stutter_min_slip <= stutter_max_slip",
                 self.stutter_min_slip <= self.stutter_max_slip,
