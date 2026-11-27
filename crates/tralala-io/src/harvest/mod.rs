@@ -24,7 +24,7 @@ use std::sync::Arc;
 
 use rayon::prelude::*;
 use rustc_hash::FxHashSet;
-use tralala_core::catalog::{Karyotype, LocusSpec, SexInferenceParams};
+use tralala_core::catalog::{ChromClass, Karyotype, LocusSpec, SexInferenceParams};
 use tralala_core::genotype::sink_gate::{PureIrrParams, SinkGateParams};
 use tralala_core::genotype::{
     GlobalIrrPool, HeldRead, LocusRefContext, RawReadRecord, ReadBag, TechMode,
@@ -86,6 +86,47 @@ impl HarvestedDataset {
         self.sex_counts
             .map_or((Karyotype::Xx, true), |c| c.infer(p))
     }
+
+    /// Panel fallback for [`Self::infer_sex`]: see [`infer_sex_from_locus_depth`].
+    #[must_use]
+    pub fn infer_sex_from_loci(&self, p: &SexInferenceParams) -> Option<(Karyotype, f64)> {
+        infer_sex_from_locus_depth(&self.loci, &self.locus_reads, p)
+    }
+}
+
+/// `XX`/`XY` and the `chrX`/autosome ratio from the median primary-read depth over each
+/// harvested locus and its flanks, non-PAR `chrX` against autosomes (#76: panels, where the
+/// whole-genome index counts fail); `None` with too few loci carrying reads.
+#[must_use]
+pub fn infer_sex_from_locus_depth(
+    loci: &[LocusSpec],
+    bags: &[ReadBag],
+    p: &SexInferenceParams,
+) -> Option<(Karyotype, f64)> {
+    let (mut x, mut auto) = (Vec::new(), Vec::new());
+    for (l, bag) in loci.iter().zip(bags) {
+        match l.chrom_class {
+            ChromClass::Autosome => auto.push(flank_depth(l, bag)),
+            ChromClass::X if l.start0 >= p.x_par1_end && l.end <= p.x_par2_start => {
+                x.push(flank_depth(l, bag));
+            }
+            _ => {}
+        }
+    }
+    p.karyotype_from_locus_depth(&mut x, &mut auto)
+}
+
+/// Mapped primary non-duplicate reads overlapping `[start0 - flank, end + flank)`: paralog
+/// and rescued reads placed elsewhere do not count.
+fn flank_depth(l: &LocusSpec, bag: &ReadBag) -> u32 {
+    let lo = i64::try_from(l.start0.saturating_sub(l.flank_bp)).unwrap_or(i64::MAX);
+    let hi = i64::try_from(l.end.saturating_add(l.flank_bp)).unwrap_or(i64::MAX);
+    let n = bag
+        .heads()
+        .iter()
+        .filter(|r| r.flag & 0xD04 == 0 && !r.off_target && r.pos0 < hi && r.end0 > lo)
+        .count();
+    u32::try_from(n).unwrap_or(u32::MAX)
 }
 
 #[derive(Clone, Copy)]
