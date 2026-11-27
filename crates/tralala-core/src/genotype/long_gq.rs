@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use crate::catalog::LocusSpec;
 use crate::genotype::long_phase::SpanningLongObs;
 use crate::genotype::types::CalledAllele;
-use crate::num::{u32_to_f64, usize_to_f64};
+use crate::num::{f64_to_u32_clamped, u32_to_f64, usize_to_f64};
 
 /// `STR_FLAGS` value of a hom call capped for one-sided +-1-unit reads.
 pub(crate) const HOM_LEAN_FLAG: &str = "LongGqHomLean";
@@ -34,6 +34,11 @@ pub struct LongGqParams {
     /// `0` (default) turns the cap off: on the sim's long sets it capped 21 exact DM2 calls for
     /// 3 wrong ones, because `AP` counts the locus' own `CA`/`CAGA` units as unexplained.
     pub mixed_period_impure_units: f64,
+    /// `GQ` of an allele counts its size within `max(1, floor(frac * REPCN))` units of the
+    /// call (`0.05`, #83): the 95% CI width enters [`size_gq`] in units of that tolerance. At
+    /// 1000 units no read pins the exact unit, the size to 5 % is what `GQ` can say; under 40
+    /// units the tolerance is 1, the exact-unit `GQ` (like `gq_size_tolerance_frac`, short).
+    pub size_tolerance_frac: f64,
 }
 
 impl LongGqParams {
@@ -43,11 +48,12 @@ impl LongGqParams {
         hom_one_sided_share: 0.2,
         somatic_max_median_se: 0.3,
         mixed_period_impure_units: 0.0,
+        size_tolerance_frac: 0.05,
     };
 
     /// Validation rules.
     #[must_use]
-    pub(crate) fn rules(&self) -> [(&'static str, bool); 3] {
+    pub(crate) fn rules(&self) -> [(&'static str, bool); 4] {
         [
             (
                 "long_gq.hom_one_sided_share in [0, 1]",
@@ -60,6 +66,10 @@ impl LongGqParams {
             (
                 "long_gq.mixed_period_impure_units >= 0",
                 self.mixed_period_impure_units >= 0.0,
+            ),
+            (
+                "long_gq.size_tolerance_frac in [0, 1]",
+                (0.0..=1.0).contains(&self.size_tolerance_frac),
             ),
         ]
     }
@@ -106,6 +116,16 @@ impl LongGqParams {
         (cap, flags)
     }
 
+    /// [`size_gq`] of `alleles`, each 95% CI width counted in its size tolerance
+    /// ([`Self::size_tolerance_frac`]).
+    #[must_use]
+    pub(crate) fn tolerant_size_gq(&self, alleles: &[CalledAllele]) -> u32 {
+        size_gq(alleles.iter().map(|a| {
+            let tol = f64_to_u32_clamped((self.size_tolerance_frac * u32_to_f64(a.repcn)).floor());
+            a.ci_hi.saturating_sub(a.ci_lo).div_euclid(tol.max(1))
+        }))
+    }
+
     fn one_sided_hom(&self, alleles: &[CalledAllele], span_units: &[u32]) -> bool {
         let Some(c) = alleles.first().map(|a| a.repcn) else {
             return false;
@@ -149,7 +169,7 @@ impl Default for LongGqParams {
 /// Genotype quality from size uncertainty: phred of the wrong-genotype share for the widest
 /// allele 95% CI, fit on iter-003 ONT wgs (n=500; sim HiFi is biased, ONT matches real):
 /// width 0 → .03, 1–5 → ~.07, 6 → .53, ≥7 → ~.85 (arm L6). Caps the BIC phasing margin.
-pub(super) fn size_gq(ci_widths: impl IntoIterator<Item = u32>) -> u32 {
+fn size_gq(ci_widths: impl IntoIterator<Item = u32>) -> u32 {
     match ci_widths.into_iter().max().unwrap_or(0) {
         0 => 15,
         1..=5 => 11,

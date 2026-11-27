@@ -18,6 +18,9 @@ pub const UNENCLOSABLE_FLAG: &str = "UNENCLOSABLE";
 /// `VCF` header line for [`THIN_PM1_FLAG`] (written when a call carries it).
 pub const THIN_PM1_META: &str = "##tralala_str_flag=<ID=THIN_PM1,Description=\"Het one repeat unit apart whose minor allele has at most pass_gq.thin_pm1_max_minor_fragments enclosing fragments: GQ capped at the PASS floor (sim: such hets are ~10 % wrong at GQ < 40)\">";
 
+/// `STR_FLAGS` value of a band-certain long-read `PASS` whose `GQ` is under the floor (#83).
+pub const SIZE_UNCERTAIN_FLAG: &str = "SizeUncertain";
+
 /// The `"pass_gq"` JSON section.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -76,6 +79,16 @@ impl PassGqParams {
             && !call.alleles.iter().any(|a| a.somatic_sd.is_some())
             && !call.str_flags.iter().any(|f| f == SOMATIC_SE_FLAG)
             && call.str_zyg.as_deref() != Some("inconclusive")
+    }
+
+    /// Flags [`SIZE_UNCERTAIN_FLAG`] on a [`Self::band_confident`] call whose `GQ` is under its
+    /// floor: it stays `PASS` on its bands, but not even its size to the tolerance is confident.
+    pub fn flag_size_uncertain(&self, call: &mut LocusCall) {
+        let low = call.gq < self.for_tech(call.read_tech);
+        let has = call.str_flags.iter().any(|f| f == SIZE_UNCERTAIN_FLAG);
+        if low && !has && self.band_confident(call) {
+            call.str_flags.push(SIZE_UNCERTAIN_FLAG.to_owned());
+        }
     }
 
     /// Caps `call`'s `GQ` at its floor and flags it [`THIN_PM1_FLAG`] when it is a het one
