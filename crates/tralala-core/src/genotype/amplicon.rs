@@ -233,10 +233,8 @@ pub(crate) fn genotype_amplicon_locus(job: &LocusJob<'_>, profile: &SampleProfil
     }
     sort_coupled_alleles(&mut alleles);
     let rmut = evaluate_short_locus_mut(
-        job.locus,
-        job.reads,
+        job,
         &alleles,
-        job.ploidy,
         (profile.assay, profile.pcr, &profile.short_model),
     );
     let counts = EvidenceCounts {

@@ -1,5 +1,7 @@
 //! Markov-chain dimer `k`-mer index compiler (`catalog` + bounded `novel` frame-rule tier).
 
+use std::borrow::Cow;
+
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::catalog::{CompiledSegment, IntraUnitVariant, LocusSpec, UnitDef};
@@ -9,7 +11,7 @@ use crate::repeat_mut::edit_norm::canonicalize_unit_mutation;
 use crate::repeat_mut::short_kmer_scan::{
     BuildEnv, add_bucketed_control_homopolymers, build_boundary_groups, build_minus_one_seq,
     collect_unit_mut_kmers, collect_wt_and_decoy_filter, compute_chain_topology, dedup_unit_slices,
-    push_mut_template, register_wt_and_minus_for_unit,
+    push_mut_template, push_role, register_wt_and_minus_for_unit,
 };
 use crate::repeat_mut::short_tpl::{MutantUnitTemplate, UnitFlankBank};
 use crate::seq::for_each_canonical_kmer;
@@ -42,6 +44,16 @@ pub(crate) struct CompiledMutHypothesis {
     pub(crate) avg_mut_windows: f64,
 }
 
+/// A catalogued edit in a unit no other unit precedes: reads join it to the reference 5' flank,
+/// which the index does not hold, so its junction `k`-mers are built per call (#79).
+#[derive(Debug, Clone)]
+pub(crate) struct HeadEdit {
+    pub(crate) hyp_idx: u16,
+    pub(crate) wt_seq: Vec<u8>,
+    pub(crate) mut_seq: Vec<u8>,
+    pub(crate) heads: Vec<Vec<u8>>,
+}
+
 /// Precompiled short-read diagnostic `k`-mer index for `LocusSpec`.
 #[derive(Debug, Clone)]
 pub struct ShortRepeatMutIndex {
@@ -53,6 +65,8 @@ pub struct ShortRepeatMutIndex {
     pub(crate) avg_boundary_windows: f64,
     pub(crate) hypotheses: Vec<CompiledMutHypothesis>,
     pub(crate) num_novel_hypotheses: usize,
+    pub(crate) head_edits: Vec<HeadEdit>,
+    pub(crate) filter_set: FxHashSet<u64>,
 }
 
 fn find_primary_repeat(locus: &LocusSpec) -> Option<&CompiledSegment> {
@@ -77,7 +91,7 @@ fn register_catalog_unit_hit(
     if !seen_mut_seqs.insert((u_i, u_mut.clone())) {
         return None;
     }
-    let canon = canonicalize_unit_mutation(&u_sym, &u_seq, u_mut)?;
+    let canon = canonicalize_unit_mutation(&u_sym, &u_seq, u_mut.clone())?;
     let first_only = var.allowed_indices.as_deref() == Some(&[1][..]);
     let has_prev = !first_only && env.topo.has_prev[u_i];
     let has_next = env.topo.has_next[u_i];
@@ -106,6 +120,14 @@ fn register_catalog_unit_hit(
         u_minus.as_deref(),
         (&tails, &heads, env),
     );
+    if !has_prev {
+        env.head_edits.push(HeadEdit {
+            hyp_idx,
+            wt_seq: u_seq.clone(),
+            mut_seq: u_mut,
+            heads: heads.clone(),
+        });
+    }
     if kmers.is_empty() {
         return None;
     }
@@ -358,6 +380,7 @@ fn init_build_env<'a>(
         filter_set: collect_wt_and_decoy_filter(locus, units, k),
         roles: FxHashMap::default(),
         templates: Vec::new(),
+        head_edits: Vec::new(),
     }
 }
 
@@ -404,6 +427,48 @@ impl ShortRepeatMutIndex {
             avg_boundary_windows,
             hypotheses,
             num_novel_hypotheses,
+            head_edits: env.head_edits,
+            filter_set: env.filter_set,
         })
+    }
+
+    /// The `k`-mer roles plus the mutant `k`-mers of each [`HeadEdit`] joined to the last
+    /// `k - 1` bases of `left_flank`; borrowed when there is nothing to join.
+    pub(crate) fn roles_with_left_flank(
+        &self,
+        left_flank: &[u8],
+    ) -> Cow<'_, FxHashMap<u64, Vec<ShortKmerRole>>> {
+        let tail = &left_flank[left_flank.len().saturating_sub(self.k - 1)..];
+        if self.head_edits.is_empty() || tail.len() < self.k - 1 {
+            return Cow::Borrowed(&self.kmer_roles);
+        }
+        let mut roles = self.kmer_roles.clone();
+        let no_head: [Vec<u8>; 1] = [Vec::new()];
+        for e in &self.head_edits {
+            let heads = if e.heads.is_empty() {
+                &no_head[..]
+            } else {
+                &e.heads[..]
+            };
+            for head in heads {
+                let mut wt = FxHashSet::default();
+                let wt_tri = [tail, &e.wt_seq, head].concat();
+                for_each_canonical_kmer(&wt_tri, self.k, |_, km, _| {
+                    wt.insert(km);
+                });
+                let mut_tri = [tail, &e.mut_seq, head].concat();
+                // Only flank-touching windows: the in-unit ones keep their template check.
+                for_each_canonical_kmer(&mut_tri, self.k, |pos, km, _| {
+                    if pos < tail.len() && !wt.contains(&km) && !self.filter_set.contains(&km) {
+                        let role = ShortKmerRole::Mutant {
+                            hyp_idx: e.hyp_idx,
+                            ctx_idx: u16::MAX,
+                        };
+                        push_role(&mut roles, km, role);
+                    }
+                });
+            }
+        }
+        Cow::Owned(roles)
     }
 }
