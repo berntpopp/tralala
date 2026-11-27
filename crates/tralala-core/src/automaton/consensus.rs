@@ -384,7 +384,9 @@ fn align_chain_to_guide(read_chain: &[u16], guide: &[u16]) -> Vec<Option<usize>>
     mapping
 }
 
-type ReadDecompOwned = (Vec<u8>, Vec<u8>, Vec<u32>, Vec<UnitSpanRecord>);
+/// `(seq, quals, segment_counts, spans, unit_chain)`: `unit_chain[k]` is span `k`'s retallied
+/// motif, so an embedded class motif (`FAME7` `TTTCA` in `TTTTA`) anchors the slot alignment.
+type ReadDecompOwned = (Vec<u8>, Vec<u8>, Vec<u32>, Vec<UnitSpanRecord>, Vec<u16>);
 
 fn decompose_cluster_reads(
     locus: &LocusSpec,
@@ -412,7 +414,7 @@ fn decompose_cluster_reads(
             if let Some(b) = locus.branches.get(branch_idx) {
                 close_unit_gaps(&b.segments, &mut spans);
             }
-            out.push((sp, qp, res.segment_counts, spans));
+            out.push((sp, qp, res.segment_counts, spans, res.unit_chain));
         }
     }
     out
@@ -438,6 +440,21 @@ fn close_unit_gaps(segments: &[CompiledSegment], spans: &mut [UnitSpanRecord]) {
     }
 }
 
+/// Each read's retallied motif chain over segment `seg_idx`.
+fn segment_chains(seg_idx: usize, decomps: &[ReadDecompOwned]) -> Vec<Vec<u16>> {
+    decomps
+        .iter()
+        .map(|(_, _, _, spans, mc)| {
+            spans
+                .iter()
+                .zip(mc)
+                .filter(|s| usize::from(s.0.seg_idx) == seg_idx)
+                .map(|(_, &m)| m)
+                .collect()
+        })
+        .collect()
+}
+
 fn assemble_repeat_consensus_pack(
     seg_idx: usize,
     (units, start_ln, path): (&[UnitDef], &[f64], &[usize]),
@@ -446,20 +463,14 @@ fn assemble_repeat_consensus_pack(
 ) -> (Vec<u8>, Vec<u8>, bool) {
     let primary_u = pick_primary_start_unit(units.len(), start_ln);
     let mut slots = vec![UnitPileupSlot::new(units.len()); target_n];
-    if units.len() > 1 && target_n > 0 && !decomps.is_empty() {
-        let primary_u16 = u16::try_from(primary_u).unwrap_or(0);
-        let chains: Vec<Vec<u16>> = decomps
-            .iter()
-            .map(|(_, _, _, spans)| {
-                spans
-                    .iter()
-                    .filter(|s| usize::from(s.seg_idx) == seg_idx)
-                    .map(|s| s.local_unit_idx)
-                    .collect()
-            })
-            .collect();
+    let primary_u16 = units.get(primary_u).map_or(0, |u| u.motif_idx);
+    let chains = segment_chains(seg_idx, decomps);
+    // A one-unit segment aligns too once reads carry another motif (a `FAME7` `TTTCA` block in
+    // a `TTTTA` run): ordinal mapping smears the block across jittered reads (#75).
+    let labelled = chains.iter().flatten().any(|&m| m != primary_u16);
+    if (units.len() > 1 || labelled) && target_n > 0 && !decomps.is_empty() {
         let guide = select_guide_unit_chain(&chains, target_n, primary_u16);
-        for ((sp, qp, _, spans), chain) in decomps.iter().zip(&chains) {
+        for ((sp, qp, _, spans, _), chain) in decomps.iter().zip(&chains) {
             let map = align_chain_to_guide(chain, &guide);
             let seg_spans = spans.iter().filter(|s| usize::from(s.seg_idx) == seg_idx);
             for (span, &slot_opt) in seg_spans.zip(&map) {
@@ -474,7 +485,7 @@ fn assemble_repeat_consensus_pack(
             }
         }
     } else {
-        for (sp, qp, seg_cnts, spans) in decomps {
+        for (sp, qp, seg_cnts, spans, _) in decomps {
             let read_n = seg_cnts.get(seg_idx).copied().unwrap_or(0) as usize;
             for span in spans {
                 if usize::from(span.seg_idx) != seg_idx {
@@ -511,7 +522,7 @@ fn assemble_array_consensus_pack(
 ) -> (Vec<u8>, Vec<u8>, bool) {
     let n_slots = unit_indices.len();
     let mut slots = vec![UnitPileupSlot::new(units.len()); n_slots];
-    for (sp, qp, seg_cnts, spans) in decomps {
+    for (sp, qp, seg_cnts, spans, _) in decomps {
         let read_n = seg_cnts.get(seg_idx).copied().unwrap_or(0) as usize;
         for span in spans {
             if usize::from(span.seg_idx) != seg_idx {
@@ -635,66 +646,5 @@ pub fn build_motif_guided_consensus(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::{map_read_unit_to_target, select_guide_unit_chain, unit_chain_distance};
-
-    /// The pre-#35 full O(R^2) scan, kept as the parity reference.
-    fn select_guide_reference(chains: &[Vec<u16>], target_n: usize, primary_u: u16) -> Vec<u16> {
-        let exact: Vec<&Vec<u16>> = chains.iter().filter(|c| c.len() == target_n).collect();
-        let pool: Vec<&Vec<u16>> = if exact.is_empty() {
-            chains.iter().filter(|c| !c.is_empty()).collect()
-        } else {
-            exact
-        };
-        let Some(&best) = pool.iter().min_by_key(|cand| {
-            chains
-                .iter()
-                .filter(|c| !c.is_empty())
-                .map(|c| unit_chain_distance(cand, c))
-                .sum::<u32>()
-        }) else {
-            return vec![primary_u; target_n];
-        };
-        if best.len() == target_n {
-            return best.clone();
-        }
-        let mut guide = vec![primary_u; target_n];
-        for (i, &u) in best.iter().enumerate() {
-            if let Some(t) = map_read_unit_to_target(i, best.len(), target_n) {
-                guide[t] = u;
-            }
-        }
-        guide
-    }
-
-    /// #35: the deduplicated medoid equals the full scan on random clusters with heavy
-    /// duplication, empty chains, ties and no exact-length chain.
-    #[test]
-    fn deduplicated_guide_matches_full_scan() {
-        let mut state = 0x1234_5678_u32;
-        let mut next = |m: u32| {
-            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-            (state >> 8) % m
-        };
-        for case in 0..400 {
-            let n_units = 1 + next(3);
-            let base: Vec<Vec<u16>> = (0..=next(4))
-                .map(|_| {
-                    (0..next(9))
-                        .map(|_| u16::try_from(next(n_units)).unwrap_or(0))
-                        .collect()
-                })
-                .collect();
-            let chains: Vec<Vec<u16>> = (0..=next(40))
-                .map(|_| base[usize::try_from(next(4)).unwrap_or(0) % base.len()].clone())
-                .collect();
-            let target_n = usize::try_from(next(9)).unwrap_or(0);
-            let primary = u16::try_from(next(n_units)).unwrap_or(0);
-            assert_eq!(
-                select_guide_unit_chain(&chains, target_n, primary),
-                select_guide_reference(&chains, target_n, primary),
-                "case {case}: {chains:?} target {target_n}"
-            );
-        }
-    }
-}
+#[path = "consensus_tests.rs"]
+mod tests;

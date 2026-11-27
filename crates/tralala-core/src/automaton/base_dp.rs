@@ -36,6 +36,8 @@ pub(crate) struct RawDpPath {
 /// Reusable heap buffers for `base_dp`.
 #[derive(Debug, Default)]
 pub(crate) struct BaseDpScratch {
+    /// Long-read slices: a template deletion costs at least this column's mismatch (#81).
+    pub(crate) del_at_mismatch: bool,
     graph: StateGraphBuffers,
     bnd_scores: Vec<f64>,
     bnd_origins: Vec<u16>,
@@ -165,7 +167,14 @@ fn apply_repeat_wraparound(
     }
 }
 
-fn relax_template_deletions(branch: &ClassBranch, col_offset: usize, sc: &mut BaseDpScratch) {
+/// `ln_del` prices a template deletion; on long reads it is never cheaper than the column's
+/// mismatch, else a run of one-substitution units (a pure `TTTTT` decoy in a `TTTTA` run)
+/// decodes as more units that each drop a base (#81).
+fn relax_template_deletions(
+    branch: &ClassBranch,
+    (col_offset, ln_del): (usize, f64),
+    sc: &mut BaseDpScratch,
+) {
     let n_st = sc.graph.states.len();
     let mut snap = std::mem::take(&mut sc.snap);
     snap.clear();
@@ -183,7 +192,7 @@ fn relax_template_deletions(branch: &ClassBranch, col_offset: usize, sc: &mut Ba
         } else {
             u16::try_from(st_i - 1).unwrap_or(0)
         };
-        let cand = prev_val + LN_DEL;
+        let cand = prev_val + ln_del;
         if cand > sc.dp_cur[st_i] {
             sc.dp_cur[st_i] = cand;
             sc.bp_grid[col_offset + st_i] = BpCell {
@@ -221,7 +230,12 @@ fn step_dp_column(branch: &ClassBranch, col: usize, base: u8, qual: u8, sc: &mut
             };
         }
     }
-    relax_template_deletions(branch, col_offset, sc);
+    let ln_del = if sc.del_at_mismatch {
+        LN_DEL.min(ln_mm)
+    } else {
+        LN_DEL
+    };
+    relax_template_deletions(branch, (col_offset, ln_del), sc);
 }
 
 fn advance_dp_columns(
