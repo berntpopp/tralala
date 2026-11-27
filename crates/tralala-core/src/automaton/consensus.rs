@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::automaton::decomposer::decompose_branch_with_spans;
+use crate::automaton::decomposer::{LongConsensusParams, decompose_branch_with_spans};
 use crate::automaton::grammar_path::grammar_path;
 use crate::automaton::variant_scan::UnitSpanRecord;
 use crate::automaton::{
@@ -455,19 +455,44 @@ fn segment_chains(seg_idx: usize, decomps: &[ReadDecompOwned]) -> Vec<Vec<u16>> 
         .collect()
 }
 
+/// Whether a one-unit segment's reads carry another motif as a block: a run of
+/// [`LongConsensusParams::block_min_run`] equal non-`primary` units in at least
+/// [`LongConsensusParams::block_min_read_share`] of the reads (and two). Lone relabelled units
+/// are read noise on a long pure tract (`CAG` -> `CTG`, `AAGGG` -> `AAAGG`): aligning their
+/// chains spilled 1000-1500-unit alleles into interruption slots (#81 revision).
+fn carries_motif_block(
+    chains: &[Vec<u16>],
+    primary: u16,
+    gate: Option<LongConsensusParams>,
+) -> bool {
+    let Some(g) = gate else {
+        return false;
+    };
+    let run = g.block_min_run.max(1);
+    let with_block = chains
+        .iter()
+        .filter(|c| {
+            c.windows(run)
+                .any(|w| w[0] != primary && w.iter().all(|&m| m == w[0]))
+        })
+        .count();
+    let need = (g.block_min_read_share * usize_to_f64(chains.len())).ceil();
+    with_block >= 2 && usize_to_f64(with_block) >= need
+}
+
 fn assemble_repeat_consensus_pack(
     seg_idx: usize,
     (units, start_ln, path): (&[UnitDef], &[f64], &[usize]),
     target_n: usize,
-    decomps: &[ReadDecompOwned],
+    (decomps, gate): (&[ReadDecompOwned], Option<LongConsensusParams>),
 ) -> (Vec<u8>, Vec<u8>, bool) {
     let primary_u = pick_primary_start_unit(units.len(), start_ln);
     let mut slots = vec![UnitPileupSlot::new(units.len()); target_n];
     let primary_u16 = units.get(primary_u).map_or(0, |u| u.motif_idx);
     let chains = segment_chains(seg_idx, decomps);
-    // A one-unit segment aligns too once reads carry another motif (a `FAME7` `TTTCA` block in
-    // a `TTTTA` run): ordinal mapping smears the block across jittered reads (#75).
-    let labelled = chains.iter().flatten().any(|&m| m != primary_u16);
+    // A one-unit segment aligns too once long reads carry another motif block (a `FAME7`
+    // `TTTCA` block in a `TTTTA` run): ordinal mapping smears it across jittered reads (#75).
+    let labelled = carries_motif_block(&chains, primary_u16, gate);
     if (units.len() > 1 || labelled) && target_n > 0 && !decomps.is_empty() {
         let guide = select_guide_unit_chain(&chains, target_n, primary_u16);
         for ((sp, qp, _, spans, _), chain) in decomps.iter().zip(&chains) {
@@ -553,7 +578,7 @@ fn assemble_segment_consensus_pack(
     seg_idx: usize,
     seg: &CompiledSegment,
     target_n: usize,
-    decomps: &[ReadDecompOwned],
+    (decomps, gate): (&[ReadDecompOwned], Option<LongConsensusParams>),
 ) -> (Vec<u8>, Vec<u8>, bool) {
     match seg {
         CompiledSegment::Repeat {
@@ -571,7 +596,8 @@ fn assemble_segment_consensus_pack(
             } else {
                 Vec::new()
             };
-            assemble_repeat_consensus_pack(seg_idx, (units, start_ln, &path), target_n, decomps)
+            let reads = (decomps, gate);
+            assemble_repeat_consensus_pack(seg_idx, (units, start_ln, &path), target_n, reads)
         }
         CompiledSegment::Array {
             unit_indices,
@@ -608,6 +634,7 @@ pub fn build_motif_guided_consensus(
         ))
     })?;
     let decomps = decompose_cluster_reads(locus, branch_idx, reads, scratch);
+    let cluster = (decomps.as_slice(), scratch.long_consensus);
     let seg_counts_vec: Vec<Vec<u32>> = decomps.iter().map(|d| d.2.clone()).collect();
     let seg_targets = allocate_segment_targets(branch, target_units, &seg_counts_vec);
 
@@ -616,7 +643,7 @@ pub fn build_motif_guided_consensus(
 
     for (s_i, seg) in branch.segments.iter().enumerate() {
         let (s_bytes, q_bytes, is_gap) =
-            assemble_segment_consensus_pack(s_i, seg, seg_targets[s_i] as usize, &decomps);
+            assemble_segment_consensus_pack(s_i, seg, seg_targets[s_i] as usize, cluster);
         pack_segs.push((s_bytes, is_gap));
         pack_quals.push(q_bytes);
     }

@@ -24,7 +24,20 @@ pub(crate) struct BaseState {
     pub(crate) seg_idx: u16,
     pub(crate) is_first: bool,
     pub(crate) unit_start: bool,
+    /// The lone odd base of a homopolymer-plus-one repeat unit (the `A` of `TTTTA`, #81).
+    pub(crate) odd_base: bool,
     pub(crate) completed: Option<CompletedTag>,
+}
+
+/// Index of the one base unlike the rest in a unit of `>= 4` bases (`TTTTA` -> 4).
+fn odd_base_index(seq: &[u8]) -> Option<usize> {
+    let (&a, &b, &c) = (seq.first()?, seq.get(1)?, seq.get(2)?);
+    let major = if a == b || a == c { a } else { b };
+    let mut odd = seq.iter().enumerate().filter(|t| *t.1 != major);
+    match (odd.next(), odd.next()) {
+        (Some((i, _)), None) if seq.len() >= 4 => Some(i),
+        _ => None,
+    }
 }
 
 /// Cyclic unit-wraparound index slices for a `Repeat` segment.
@@ -56,6 +69,7 @@ struct GraphBuilder<'a> {
 impl GraphBuilder<'_> {
     fn push_block(&mut self, seg_idx: u16, seq: &[u8], tag: Option<CompletedTag>) -> (u16, u16) {
         let first = u16::try_from(self.states.len()).unwrap_or(0);
+        let odd = odd_base_index(seq).filter(|_| tag.is_some_and(|t| t.is_unit));
         for (i, &b) in seq.iter().enumerate() {
             let is_last = i + 1 == seq.len();
             self.states.push(BaseState {
@@ -63,6 +77,7 @@ impl GraphBuilder<'_> {
                 seg_idx,
                 is_first: i == 0,
                 unit_start: i == 0,
+                odd_base: odd == Some(i),
                 completed: if is_last { tag } else { None },
             });
         }
