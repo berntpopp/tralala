@@ -14,7 +14,7 @@ use crate::num::{
 use crate::repeat_mut::short_index::{
     CompiledMutHypothesis, NUM_RUN_BUCKETS, ShortKmerRole, ShortRepeatMutIndex,
 };
-use crate::repeat_mut::short_len_gate::gate_unresolved_length;
+use crate::repeat_mut::short_len_gate::{gate_novel_support, gate_unresolved_length};
 use crate::repeat_mut::short_tpl::{filter_competing_mutants, score_template_on_read};
 use crate::repeat_mut::{
     RepeatMutReport, RepeatMutStatus, VntrMutFilter, VntrMutTier, VntrMutationCall,
@@ -49,6 +49,12 @@ pub struct ShortMutEvalEnv<'a> {
     pub adapters: AdapterParams,
     /// Reference 5' flank (`&[]` when unknown): joins edits in a unit no unit precedes (#79).
     pub left_flank: &'a [u8],
+    /// Reference repeat bases (`&[]` when unknown): a novel-tier mutant `k`-mer found there is
+    /// reference sequence (hg38 MUC1 has a 61-bp X unit), not an edit (#86).
+    pub ref_repeat: &'a [u8],
+    /// Least diploid per-position wild-type depth for a novel-tier call or a negative, else
+    /// Inconclusive `LowDepth` (#86; `0.0` disables).
+    pub min_depth: f64,
 }
 
 type RoleMap = FxHashMap<u64, Vec<ShortKmerRole>>;
@@ -289,18 +295,38 @@ fn reduce_fragment_tallies(tallies: &[FragTally], out: &mut LocusTallySummary) {
     }
 }
 
+/// Fragments holding a unit context present in every one of `units` units, per fragment over
+/// one position: a read window reaches `1 + (units - 1) * unit_len / (read_len - k + 1)` of
+/// them, at most `units` (#85: dividing by `units` made short units look 3-5x shallower).
+fn wt_frags_per_position(units: f64, unit_len: f64, read_len: f64, k: f64) -> f64 {
+    let windows = (read_len - k + 1.0).max(1.0);
+    (units - 1.0)
+        .max(0.0)
+        .mul_add(unit_len / windows, 1.0)
+        .min(units.max(1.0))
+}
+
+/// `(hap depth, max WT count, per-position WT depth per hap)`; `shape` is (mean units per
+/// haplotype, unit length, `k`).
 fn estimate_cross_checked_hap_depth(
     sum: &LocusTallySummary,
     ploidy: usize,
-    est_units_per_hap: f64,
-) -> (f64, u32) {
+    shape: (f64, f64, usize),
+) -> (f64, u32, f64) {
     let p_f = usize_to_f64(ploidy.max(1));
     let max_wt = sum.wt_counts.iter().copied().max().unwrap_or(0);
-    let wt_per_hap = u32_to_f64(max_wt) / (p_f * est_units_per_hap.clamp(6.0, 120.0));
+    let (units, unit_len, k) = shape;
+    let per_pos = wt_frags_per_position(
+        units.clamp(6.0, 120.0),
+        unit_len,
+        sum.mean_read_len,
+        usize_to_f64(k),
+    );
+    let wt_per_hap = u32_to_f64(max_wt) / (p_f * per_pos);
 
     let mut nz: Vec<u32> = sum.bnd_counts.iter().copied().filter(|&c| c > 0).collect();
     if nz.is_empty() {
-        return (wt_per_hap.max(0.2), max_wt);
+        return (wt_per_hap.max(0.2), max_wt, wt_per_hap);
     }
     nz.sort_unstable();
     let mid = nz.len() >> 1;
@@ -316,7 +342,7 @@ fn estimate_cross_checked_hap_depth(
     } else {
         d_bnd
     };
-    (d_checked.max(0.2), max_wt)
+    (d_checked.max(0.2), max_wt, wt_per_hap)
 }
 
 #[expect(clippy::integer_division, reason = "exact 75th-percentile index")]
@@ -532,12 +558,27 @@ fn score_hypothesis(
     ))
 }
 
+/// Catalogue calls first (dropping novel ones beside them), then by `ln` BF; the top two.
+fn rank_short_calls(calls: &mut Vec<VntrMutationCall>) {
+    calls.sort_by(|a, b| {
+        (a.tier != VntrMutTier::Catalog)
+            .cmp(&(b.tier != VntrMutTier::Catalog))
+            .then_with(|| b.ln_bayes_factor.total_cmp(&a.ln_bayes_factor))
+    });
+    if calls.iter().any(|c| c.tier == VntrMutTier::Catalog) {
+        calls.retain(|c| c.tier == VntrMutTier::Catalog);
+    }
+    calls.truncate(2);
+}
+
+/// `flags` = (strand bias seen, per-position depth under the support floor).
 fn classify_short_mut_status(
     calls: &[VntrMutationCall],
-    strand_bias_seen: bool,
+    flags: (bool, bool),
     diploid_depth: f64,
     max_wt: u32,
 ) -> (RepeatMutStatus, Vec<VntrMutFilter>) {
+    let (strand_bias_seen, thin) = flags;
     let mut filters = Vec::new();
     let status = if !calls.is_empty() {
         if calls.iter().any(|c| c.tier == VntrMutTier::Novel) {
@@ -547,7 +588,7 @@ fn classify_short_mut_status(
     } else if strand_bias_seen {
         filters.push(VntrMutFilter::StrandBias);
         RepeatMutStatus::Inconclusive
-    } else if diploid_depth < MIN_CLINICAL_DIPLOID_DEPTH && max_wt < 60 {
+    } else if thin || (diploid_depth < MIN_CLINICAL_DIPLOID_DEPTH && max_wt < 60) {
         filters.push(VntrMutFilter::LowDepth);
         RepeatMutStatus::Inconclusive
     } else {
@@ -565,10 +606,12 @@ pub fn evaluate_short_repeat_mut(env: &ShortMutEvalEnv<'_>) -> RepeatMutReport {
     let Some(idx) = env.locus.repeat_mut_index() else {
         return RepeatMutReport::default();
     };
-    let roles = idx.roles_with_left_flank(env.left_flank);
+    let mut roles = idx.roles_with_left_flank(env.left_flank);
+    idx.mask_reference_novel(&mut roles, env.ref_repeat);
     let sum = tally_fragments((idx, &roles), env.reads, (env.assay, &env.adapters));
-    let (d_hat_u, max_wt) =
-        estimate_cross_checked_hap_depth(&sum, env.ploidy, env.est_units_per_hap);
+    let unit_len = f64::from(env.locus.primary_motif_len);
+    let shape = (env.est_units_per_hap, unit_len, idx.k);
+    let (d_hat_u, max_wt, wt_per_hap) = estimate_cross_checked_hap_depth(&sum, env.ploidy, shape);
     let base_floor = if env.pcr == PcrMode::PcrFree {
         PCR_FREE_SLIP_FLOOR
     } else {
@@ -589,21 +632,11 @@ pub fn evaluate_short_repeat_mut(env: &ShortMutEvalEnv<'_>) -> RepeatMutReport {
             raw_calls.push(c);
         }
     }
-    raw_calls.sort_by(|a, b| {
-        (a.tier != VntrMutTier::Catalog)
-            .cmp(&(b.tier != VntrMutTier::Catalog))
-            .then_with(|| b.ln_bayes_factor.total_cmp(&a.ln_bayes_factor))
-    });
-    if raw_calls.iter().any(|c| c.tier == VntrMutTier::Catalog) {
-        raw_calls.retain(|c| c.tier == VntrMutTier::Catalog);
-    }
-    raw_calls.truncate(2);
-    let (status, filters) = classify_short_mut_status(
-        &raw_calls,
-        strand_bias_seen,
-        d_hat_u * usize_to_f64(env.ploidy),
-        max_wt,
-    );
+    rank_short_calls(&mut raw_calls);
+    let p_f = usize_to_f64(env.ploidy);
+    let thin = gate_novel_support(&mut raw_calls, wt_per_hap * p_f, env.min_depth);
+    let (status, filters) =
+        classify_short_mut_status(&raw_calls, (strand_bias_seen, thin), d_hat_u * p_f, max_wt);
     RepeatMutReport {
         status,
         filters,
@@ -642,6 +675,8 @@ pub(crate) fn evaluate_short_locus_mut(
         est_units_per_hap: mean_u.max(p.mut_short_min_units_per_hap),
         adapters: p.adapters,
         left_flank: job.ref_ctx.flanks(job.locus).0,
+        ref_repeat: &job.ref_ctx.ref_bases,
+        min_depth: p.mut_short_min_depth,
     });
     gate_unresolved_length(&mut rep, alleles, p);
     rep

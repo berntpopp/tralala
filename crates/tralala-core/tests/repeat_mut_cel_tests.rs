@@ -193,3 +193,33 @@ fn short_cel_del1_at_the_flank_junction_and_del4_del5_are_detected() -> TestResu
     }
     Ok(())
 }
+
+/// Short-read het/hom follows the reads covering the edited unit (#85): a DEL1/DEL4/DEL5 het at
+/// ~15x per haplotype (half the informative reads) is one copy; on both haplotypes it is two.
+#[test]
+fn short_cel_het_del_is_one_copy_and_hom_del_two() -> TestResult {
+    let cel = load_cel()?;
+    let umap = muc1_unit_map(&cel);
+    let mut rng = RngStream::new(0, "cel-sr-gt");
+    let wt = cel_molecule(&umap, None, (0, &mut rng));
+    let fx = make_locus_window(cel, &wt, 1_200, 0x000C_E15C)?;
+    let full_wt = [fx.lf.as_slice(), &wt, fx.rf.as_slice()].concat();
+    let cfg = GenotypeConfig::default();
+    for del_unit in [1, 4, 5] {
+        let del = cel_molecule(&umap, Some(del_unit), (0, &mut rng));
+        let full_del = [fx.lf.as_slice(), &del, fx.rf.as_slice()].concat();
+        for (other, want) in [(&full_wt, 1_u8), (&full_del, 2)] {
+            let mut reads = Vec::new();
+            tile_short_reads(&mut reads, other, "h1", 20);
+            tile_short_reads(&mut reads, &full_del, "h2", 20);
+            let rm = genotype_locus(&fx.spec, &fx.ref_ctx, &reads, &cfg, None).repeat_mut;
+            let cs = rm
+                .calls
+                .first()
+                .map(|c| (c.copy_state, c.mut_count, c.wt_count));
+            assert_eq!(rm.status, RepeatMutStatus::Detected, "DEL{del_unit}");
+            assert_eq!(cs.map(|c| c.0), Some(want), "DEL{del_unit}: {cs:?}");
+        }
+    }
+    Ok(())
+}
