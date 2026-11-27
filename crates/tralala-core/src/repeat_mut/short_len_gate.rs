@@ -7,17 +7,22 @@ use crate::repeat_mut::{
     RepeatMutReport, RepeatMutStatus, VntrMutFilter, VntrMutTier, VntrMutationCall,
 };
 
-/// Whether the diploid per-position wild-type `depth` is under `min_depth`, dropping the
-/// novel-tier `calls` if so: off-target or stray reads are too few for a novel edit or for a
-/// negative (#86). Catalogue calls stay.
+/// Whether the diploid per-position wild-type `depth` is under the floor's depth; if so it
+/// drops the novel-tier `calls` with fewer ALT fragments or a lower `ln` BF than the floor's
+/// bars: a few stray reads are no novel edit, a well-supported one at 10-15x is (#86).
+/// Catalogue calls stay.
 pub(crate) fn gate_novel_support(
     calls: &mut Vec<VntrMutationCall>,
     depth: f64,
-    min_depth: f64,
+    floor: (f64, u32, f64),
 ) -> bool {
+    let (min_depth, min_alt, min_ln_bf) = floor;
     let thin = depth < min_depth;
     if thin {
-        calls.retain(|c| c.tier != VntrMutTier::Novel);
+        calls.retain(|c| {
+            c.tier != VntrMutTier::Novel
+                || (c.mut_count >= min_alt && c.ln_bayes_factor >= min_ln_bf)
+        });
     }
     thin
 }

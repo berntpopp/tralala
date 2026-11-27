@@ -493,10 +493,16 @@ pub struct ShortModelParams {
     /// Inconclusive `WideCI` (`20.0`: sim celnp FP 7.2, true DEL1/4/5 hets >= 34; #79).
     pub mut_short_unresolved_min_ln_bf: f64,
     /// Least diploid per-position wild-type depth (fragments over one unit position) for a
-    /// short-read novel-tier `<VNTRMUT>` or a `not_detected`; below it novel calls are dropped
-    /// and the status is Inconclusive `LowDepth` (`6.0`: off-target MUC1 in the sim 10x capture
-    /// cell sits near 3.3, on-target 30x CEL well above 6; #86).
+    /// short-read `not_detected` or a weakly supported novel-tier `<VNTRMUT>`; below it the
+    /// negative is Inconclusive `LowDepth` (`6.0`: sim 10x capture off-target MUC1 ~3.3, sim
+    /// MUC1 15x 5-7, 30x 9-14; #86).
     pub mut_short_min_depth: f64,
+    /// Below that depth, ALT fragments a novel-tier call needs (`5`: sim stray reads give 3-4;
+    /// true MUC1 novel frameshifts at 10-15x that clear the `ln` BF bar have 6-12; #86).
+    pub mut_short_thin_min_alt: u32,
+    /// Below that depth, `ln` Bayes factor a novel-tier call needs (`20.0`, the `WideCI` bar;
+    /// #86).
+    pub mut_short_thin_min_ln_bf: f64,
     /// ONT/CLR null read share for a 1-bp indel inside a homopolymer run (`0.25`): real ONT
     /// CEL (C)8 runs lose a base in 21-33 % of reads at >= 28x (53-BAM cohort, #71).
     pub mut_long_hp_indel_err: f64,
