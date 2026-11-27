@@ -30,6 +30,7 @@ pub(crate) const VCF_MUT_META: &[&str] = &[
     "##FILTER=<ID=AlleleDropout,Description=\"Suspected long-allele dropout in heterozygous amplicon\">",
     "##FILTER=<ID=StrandBias,Description=\"Mutant support confined to a single sequencing strand\">",
     "##FILTER=<ID=NovelReview,Description=\"Uncataloged frame-rule mutation candidate requiring review\">",
+    "##FILTER=<ID=HpNoise,Description=\"Long-read homopolymer slips in this sample too frequent to rule out a het frameshift in that run\">",
     "##ALT=<ID=VNTRMUT,Description=\"Intra-repeat mutation evaluation\">",
     "##INFO=<ID=SUMCN,Number=1,Type=Integer,Description=\"Sum of diploid repeat copy numbers on ridge\">",
     "##INFO=<ID=SUMCI,Number=1,Type=String,Description=\"95% HPD interval of diploid repeat copy sum\">",

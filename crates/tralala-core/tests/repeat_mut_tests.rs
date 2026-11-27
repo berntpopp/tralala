@@ -5,49 +5,21 @@ use std::error::Error;
 use std::fs;
 use std::path::Path;
 
-use tralala_core::catalog::{CompiledSegment, IntraUnitVariant, LocusSpec, load_pack_json};
+use tralala_core::catalog::{IntraUnitVariant, LocusSpec, load_pack_json};
 use tralala_core::genotype::{
-    AssayMode, GenotypeConfig, LocusRefContext, PcrMode, RawReadRecord, TechMode, genotype_locus,
+    AssayMode, GenotypeConfig, PcrMode, RawReadRecord, TechMode, genotype_locus,
 };
 use tralala_core::repeat_mut::{RepeatMutStatus, VntrMutFilter, VntrMutTier};
-use tralala_core::rng::RngStream;
 use tralala_core::seq::revcomp_bytes;
 
-type TestResult = Result<(), Box<dyn Error>>;
+mod repeat_mut_common;
+use repeat_mut_common::*;
 
-struct LocusFixture {
-    spec: LocusSpec,
-    ref_ctx: LocusRefContext,
-    lf: Vec<u8>,
-    rf: Vec<u8>,
-}
+type TestResult = Result<(), Box<dyn Error>>;
 
 fn load_bundled_muc1() -> Result<LocusSpec, Box<dyn Error>> {
     let p = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packs/ADTKD_MUC1/pack.json");
     Ok(load_pack_json(&fs::read_to_string(p)?, "hg38")?)
-}
-
-fn muc1_unit_map(locus: &LocusSpec) -> BTreeMap<String, Vec<u8>> {
-    let mut map = BTreeMap::new();
-    for seg in &locus.branches[0].segments {
-        if let CompiledSegment::Repeat { units, .. } = seg {
-            for u in units {
-                map.insert(u.symbol.clone(), u.seq.clone());
-            }
-        }
-    }
-    map
-}
-
-fn synth_flanks(seed: u64, flank_len: usize) -> (Vec<u8>, Vec<u8>) {
-    let mut rng = RngStream::new(seed, "flanks");
-    let bases = b"ACGT";
-    let mut mk = || {
-        (0..flank_len)
-            .map(|_| bases[(rng.next_u64() & 3) as usize])
-            .collect::<Vec<u8>>()
-    };
-    (mk(), mk())
 }
 
 fn build_muc1_pack_array(
@@ -77,25 +49,6 @@ fn build_muc1_pack_array(
         }
     }
     out
-}
-
-fn make_locus_window(
-    mut spec: LocusSpec,
-    ref_repeat_plus: &[u8],
-    flank_len: usize,
-    seed: u64,
-) -> Result<LocusFixture, Box<dyn Error>> {
-    let (lf, rf) = synth_flanks(seed, flank_len);
-    spec.start0 = flank_len as u64;
-    spec.end = (flank_len + ref_repeat_plus.len()) as u64;
-    let win = [lf.as_slice(), ref_repeat_plus, rf.as_slice()].concat();
-    let ref_ctx = LocusRefContext::from_window(&spec, 0, &win)?;
-    Ok(LocusFixture {
-        spec,
-        ref_ctx,
-        lf,
-        rf,
-    })
 }
 
 fn tile_short_reads(out: &mut Vec<RawReadRecord>, full_mol_plus: &[u8], tag: &str, step_bp: usize) {
@@ -136,48 +89,6 @@ fn tile_short_reads(out: &mut Vec<RawReadRecord>, full_mol_plus: &[u8], tag: &st
         });
         pos += step_bp;
         idx += 1;
-    }
-}
-
-fn add_noisy_ont_spanning_reads(
-    out: &mut Vec<RawReadRecord>,
-    lf: &[u8],
-    rep_plus: &[u8],
-    rf: &[u8],
-    params: (&str, usize, u64),
-) {
-    let (tag, count, seed) = params;
-    let mut rng = RngStream::new(seed, tag);
-    let fl = lf.len().min(600);
-    let lf_tail = &lf[lf.len() - fl..];
-    let rf_head = &rf[..rf.len().min(600)];
-    let pos0 = i64::try_from(lf.len() - fl).unwrap_or(0);
-
-    for i in 0..count {
-        let mut seq = [lf_tail, rep_plus, rf_head].concat();
-        for b in &mut seq[lf_tail.len()..lf_tail.len() + rep_plus.len()] {
-            if (rng.next_u64() % 1000) < 18 {
-                *b = match *b {
-                    b'A' => b'G',
-                    b'G' => b'A',
-                    b'C' => b'T',
-                    _ => b'C',
-                };
-            }
-        }
-        let len = seq.len();
-        out.push(RawReadRecord {
-            qname: format!("{tag}_{i}").into_bytes(),
-            seq,
-            qual: vec![18; len],
-            ref_id: 0,
-            pos0,
-            end0: pos0 + i64::try_from(len).unwrap_or(0),
-            mapq: 60,
-            flag: if (i & 1) == 1 { 0x10 } else { 0 },
-            cigar_ops: vec![u32::try_from(len).unwrap_or(0) << 4],
-            ..RawReadRecord::default()
-        });
     }
 }
 
@@ -644,50 +555,5 @@ fn ont_homopolymer_indel_at_error_rate_is_not_detected_but_het_is() -> TestResul
     );
     let het = status([(&wt_a, 25), (&mut_a, 0), (&wt_b, 0), (&mut_b, 25)]);
     assert_eq!(het, RepeatMutStatus::Detected, "het on one allele missed");
-    Ok(())
-}
-
-/// CEL DEL4 deletes a C of the (C)8 that spans units 3|4 (`...CCCCCC|CC...`). Long reads may
-/// align the slip to unit 3's tail; it must still match the catalogue's unit-4 edit (#71).
-#[test]
-fn ont_cel_del1_del4_del5_are_detected_as_the_catalogued_edit() -> TestResult {
-    let p = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/MODY8_CEL.sim-76c3ec7.pack.json");
-    let cel = load_pack_json(&fs::read_to_string(p)?, "hg38")?;
-    let umap = muc1_unit_map(&cel);
-    let order = "v0 v1 R R R R R R R v2 v3 v2 R v4 R v5 v6";
-    let build = |del_unit: Option<usize>| {
-        let mut out = Vec::new();
-        for (i, s) in order.split(' ').enumerate() {
-            let u = &umap[s];
-            out.extend_from_slice(if del_unit == Some(i + 1) { &u[1..] } else { u });
-        }
-        out
-    };
-    let wt = build(None);
-    let fx = make_locus_window(cel, &wt, 1_200, 0x000C_E14D)?;
-    let ont_cfg = GenotypeConfig {
-        tech: TechMode::Ont,
-        assay: AssayMode::Wgs,
-        pcr: PcrMode::PcrFree,
-        ..GenotypeConfig::default()
-    };
-    // DEL1 (v0 head), DEL4 and DEL5 (R head after an R tail: one (C)8 across the boundary).
-    for del_unit in [1, 4, 5] {
-        let del = build(Some(del_unit));
-        let mut reads = Vec::new();
-        add_noisy_ont_spanning_reads(&mut reads, &fx.lf, &wt, &fx.rf, ("cwt", 25, 0x500));
-        add_noisy_ont_spanning_reads(&mut reads, &fx.lf, &del, &fx.rf, ("cdel", 25, 0x600));
-        let rm = genotype_locus(&fx.spec, &fx.ref_ctx, &reads, &ont_cfg, None).repeat_mut;
-        assert_eq!(
-            rm.status,
-            RepeatMutStatus::Detected,
-            "DEL{del_unit}: {:?}",
-            rm.calls
-        );
-        let call = rm.calls.first();
-        let cat = call.and_then(|c| c.catalog_id.as_deref());
-        assert_eq!(cat, Some("del1_proximal"), "DEL{del_unit}: {call:?}");
-    }
     Ok(())
 }

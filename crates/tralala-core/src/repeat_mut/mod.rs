@@ -77,6 +77,9 @@ pub enum VntrMutFilter {
     StrandBias,
     /// Uncataloged frame-rule call requiring manual clinical review.
     NovelReview,
+    /// Long-read homopolymer slips at this sample's catalogue-free boundaries are too frequent
+    /// for a het frameshift in that run to clear the threshold: absence is not evidence.
+    HpNoise,
 }
 
 impl VntrMutFilter {
@@ -88,6 +91,7 @@ impl VntrMutFilter {
             Self::AlleleDropout => "AlleleDropout",
             Self::StrandBias => "StrandBias",
             Self::NovelReview => "NovelReview",
+            Self::HpNoise => "HpNoise",
         }
     }
 }

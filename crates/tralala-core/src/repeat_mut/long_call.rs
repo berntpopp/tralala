@@ -10,7 +10,9 @@ use crate::num::{f64_to_u32_clamped, ln_binomial_pmf, u32_to_f64, u64_to_f64, us
 use crate::repeat_mut::edit_norm::{
     SpanMutMatch, extract_noisy_span_mutation, match_catalog_on_dimer_span,
 };
-use crate::repeat_mut::hp_slip::{boundary_shift_match, hp_indel_null};
+use crate::repeat_mut::hp_slip::{
+    boundary_shift_match, bucket_hp_p0, hp_underpowered, insample_hp_nulls,
+};
 use crate::repeat_mut::short_call::{ShortMutEvalEnv, evaluate_short_repeat_mut};
 use crate::repeat_mut::{
     RepeatMutReport, RepeatMutStatus, VntrMutFilter, VntrMutTier, VntrMutationCall,
@@ -32,8 +34,8 @@ pub(crate) struct LongMutEvalEnv<'a> {
     pub(crate) pcr: PcrMode,
     pub(crate) est_units_per_hap: f64,
     pub(crate) adapters: crate::genotype::adapters::AdapterParams,
-    /// ONT/CLR `(min_run_bp, null_share)` for a 1-bp indel in a homopolymer; `None` elsewhere.
-    pub(crate) hp_null: Option<(u32, f64)>,
+    /// ONT/CLR homopolymer-slip null settings; `None` elsewhere.
+    pub(crate) hp_null: Option<crate::genotype::params::HpNull>,
 }
 
 struct SpanHit {
@@ -158,8 +160,8 @@ fn match_span_or_dimer(
     );
     // A novel tail-form slip is the catalogued head-form edit of the next unit (CEL DEL5, #71).
     if in_unit.as_ref().is_some_and(|m| m.catalog_id.is_none())
-        && let Some(cat) = boundary_shift_match(locus, seg_id, units, span_ctx, max_bg_subs)
-            .filter(|m| m.catalog_id.is_some())
+        && let Some((cat, _)) = boundary_shift_match(locus, seg_id, units, span_ctx, max_bg_subs)
+            .filter(|(m, _)| m.catalog_id.is_some())
     {
         return Some(cat);
     }
@@ -190,16 +192,23 @@ fn match_span_or_dimer(
             );
             match_catalog_on_dimer_span(locus, seg_id, units, info, max_bg_subs)
         })
-        .or_else(|| boundary_shift_match(locus, seg_id, units, span_ctx, max_bg_subs))
+        .or_else(|| {
+            boundary_shift_match(locus, seg_id, units, span_ctx, max_bg_subs).map(|(m, _)| m)
+        })
+}
+
+/// Background substitutions a long-read unit span may carry besides the edit.
+const fn long_max_bg_subs(tech: TechMode) -> u8 {
+    match tech {
+        TechMode::HiFi | TechMode::ShortRead | TechMode::Auto => 1,
+        TechMode::Ont | TechMode::Clr => 2,
+    }
 }
 
 fn scan_spanning_mutations(
     env: &LongMutEvalEnv<'_>,
 ) -> (BTreeMap<String, CandidateBucket>, usize, usize) {
-    let max_bg_subs = match env.tech {
-        TechMode::HiFi | TechMode::ShortRead | TechMode::Auto => 1,
-        TechMode::Ont | TechMode::Clr => 2,
-    };
+    let max_bg_subs = long_max_bg_subs(env.tech);
     let mut map: BTreeMap<String, CandidateBucket> = BTreeMap::new();
     let (mut total_units, mut clean_units, mut orient_buf) = (0_usize, 0_usize, Vec::new());
 
@@ -336,7 +345,9 @@ fn score_window_bf(
     let (sens, p0) = rates;
     let n_u = n_span as u64;
     let k_u = u64::from(win.k_tot);
-    let p1 = (sens / usize_to_f64(ploidy.max(1))).clamp(p0 + 0.02, 0.98);
+    // Non-carrier reads still show the null share, so a carrier's share adds to it.
+    let mix = |c: f64| c + p0 * (1.0 - c);
+    let p1 = mix(sens / usize_to_f64(ploidy.max(1))).clamp(p0 + 0.02, 0.98);
     let ln_0 = ln_binomial_pmf(k_u, n_u, p0);
     let mut best_bf = ln_binomial_pmf(k_u, n_u, p1) - ln_0;
     let mut best_cs = 1_u8;
@@ -345,7 +356,7 @@ fn score_window_bf(
     let mut carrier_n = n_span;
 
     if ploidy >= 2 {
-        let p2 = (2.0 * sens / usize_to_f64(ploidy)).clamp(p1, 0.99);
+        let p2 = mix(2.0 * sens / usize_to_f64(ploidy)).clamp(p1, 0.99);
         let bf2 = ln_binomial_pmf(k_u, n_u, p2) - ln_0;
         if bf2 > best_bf {
             best_bf = bf2;
@@ -353,7 +364,7 @@ fn score_window_bf(
         }
     }
     if split.is_het {
-        let p_h = (0.88 * sens).clamp(p0 + 0.05, 0.99);
+        let p_h = mix(0.88 * sens).clamp(p0 + 0.05, 0.99);
         let bf_h0 = if split.n_h0 >= 2 && win.k_h0 >= 2 {
             ln_binomial_pmf(u64::from(win.k_h0), split.n_h0 as u64, p_h)
                 - ln_binomial_pmf(u64::from(win.k_h0), split.n_h0 as u64, p0)
@@ -394,8 +405,6 @@ fn evaluate_candidate_bucket(
     strand_bias_seen: &mut bool,
 ) -> Option<VntrMutationCall> {
     let (sens, p0, req_both_strands) = rates;
-    // Error slips are only counted when the rest of the unit reads cleanly, like a real hit.
-    let p0 = hp_indel_null(env, &cand.meta).map_or(p0, |e| p0.max(e * sens));
     let (raw_bf, copy_state, hap, k_sup, carrier_n) =
         score_window_bf(win, split, env.ploidy, env.spanning.len(), (sens, p0));
 
@@ -452,7 +461,7 @@ fn finalize_long_report(
     mut calls: Vec<VntrMutationCall>,
     env: &LongMutEvalEnv<'_>,
     minor_reads: Option<u32>,
-    strand_bias_seen: bool,
+    (strand_bias_seen, hp_noise): (bool, bool),
 ) -> RepeatMutReport {
     calls.sort_by(|a, b| {
         (a.tier != VntrMutTier::Catalog)
@@ -481,6 +490,9 @@ fn finalize_long_report(
         && minor_reads.is_some_and(|m| m < 5)
     {
         filters.push(VntrMutFilter::AlleleDropout);
+        RepeatMutStatus::Inconclusive
+    } else if hp_noise {
+        filters.push(VntrMutFilter::HpNoise);
         RepeatMutStatus::Inconclusive
     } else {
         RepeatMutStatus::NotDetected
@@ -540,15 +552,22 @@ pub(crate) fn evaluate_long_repeat_mut(env: &LongMutEvalEnv<'_>) -> RepeatMutRep
         .count();
     let req_both = env.spanning.len() - rev_n >= 2 && rev_n >= 2;
 
+    let hp_nulls = insample_hp_nulls(env, long_max_bg_subs(env.tech));
     let mut strand_bias_seen = false;
     let calls: Vec<VntrMutationCall> = by_key
         .values()
         .zip(&wins)
         .filter_map(|cw| {
-            evaluate_candidate_bucket(cw, &split, env, (sens, p0, req_both), &mut strand_bias_seen)
+            let rates = (
+                sens,
+                bucket_hp_p0(env, &hp_nulls, &cw.0.meta, (sens, p0)),
+                req_both,
+            );
+            evaluate_candidate_bucket(cw, &split, env, rates, &mut strand_bias_seen)
         })
         .collect();
-    finalize_long_report(calls, env, split.minor_reads, strand_bias_seen)
+    let hp_noise = hp_underpowered(env, &hp_nulls, (sens, p0), MIN_LONG_LN_BF);
+    finalize_long_report(calls, env, split.minor_reads, (strand_bias_seen, hp_noise))
 }
 
 #[cfg(test)]
