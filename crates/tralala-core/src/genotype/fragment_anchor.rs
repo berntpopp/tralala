@@ -16,6 +16,7 @@ use crate::simd::{MyersHit, locate_flank_anchors};
 use overflow::{RefEdgeShifts, off_repeat, rescue_overflow_flank};
 use refine::anchor_hit_from_state;
 pub(crate) use refine::{far_llrs_outside_tract, mates_overlap_as_aligned, refine_junctions};
+use short_end::short_exact_end;
 
 pub(crate) const FLANK_PROBE_BP: usize = 64;
 const BOUNDARY_PROBE_BP: usize = 20;
@@ -481,33 +482,6 @@ fn rescue_straddling_terminal(
     (l_end, r_start, l_bp, r_bp)
 }
 
-/// Longest exact non-repeat flank piece of `min_rescue..=max_k` bp at a read end, if < `min_short`.
-fn short_exact_end(
-    seq: &[u8],
-    flanks: (&[u8], &[u8]),
-    (max_k, is_left): (usize, bool),
-    ctx: AnchorCtx<'_>,
-) -> Option<usize> {
-    let flank = if is_left { flanks.0 } else { flanks.1 };
-    let max_k = max_k.min(flank.len()).min(seq.len());
-    let piece = |k: usize| {
-        if is_left {
-            (&seq[..k], &flank[flank.len() - k..])
-        } else {
-            (&seq[seq.len() - k..], &flank[..k])
-        }
-    };
-    // The longest exact piece decides: a repeat-like one (an AG flank run next to an AG tract)
-    // places the junction as well as a shorter piece further out, so the read cannot be placed.
-    (ctx.1.min_rescue_anchor_bp..=max_k)
-        .rev()
-        .find(|&k| hamming_within(piece(k).0, piece(k).1, 0).is_some())
-        .filter(|&k| {
-            k < ctx.1.min_short_anchor_bp
-                && !repeat_flag(piece(k).1, (usize::from(is_left), k), ctx)
-        })
-}
-
 fn rescue_short_opposite_flank(
     seq: &[u8],
     st: AnchorState,
@@ -519,17 +493,22 @@ fn rescue_short_opposite_flank(
     // GGA next to GCA), a 9 bp match fits a period early, so any longer exact match (which the
     // terminal anchor refused as ambiguous) means "cannot place".
     let top = FLANK_PROBE_BP - 1;
-    let end = |max_k: usize, is_left| short_exact_end(seq, flanks, (max_k, is_left), ctx);
+    // One base error only opposite a placed anchor: two loose ends place nothing.
+    let end = |max_k: usize, is_left, one_err| {
+        short_exact_end(seq, flanks, (max_k, is_left, one_err), ctx)
+    };
     match (st.0, st.1) {
-        (Some(le), None) if st.2 >= min_k => end(top.min(seq.len().saturating_sub(le)), false)
-            .map_or(st, |k| (st.0, Some(seq.len() - k), st.2, k)),
+        (Some(le), None) if st.2 >= min_k => {
+            end(top.min(seq.len().saturating_sub(le)), false, true)
+                .map_or(st, |k| (st.0, Some(seq.len() - k), st.2, k))
+        }
         (None, Some(rs)) if st.3 >= min_k => {
-            end(top.min(rs), true).map_or(st, |k| (Some(k), st.1, k, st.3))
+            end(top.min(rs), true, true).map_or(st, |k| (Some(k), st.1, k, st.3))
         }
         // A read enclosing a near-read-length allele may hold < 10 bp of each flank.
         (None, None) => match (
-            end(top.min(seq.len() >> 1), true),
-            end(top.min(seq.len() >> 1), false),
+            end(top.min(seq.len() >> 1), true, false),
+            end(top.min(seq.len() >> 1), false, false),
         ) {
             // A piece that recurs inside the read (FMR1 AGG, CAG/CAA) marks no unique junction.
             (Some(kl), Some(kr))
@@ -690,6 +669,8 @@ fn locate_oriented(
 mod overflow;
 #[path = "fragment_anchor_refine.rs"]
 mod refine;
+#[path = "fragment_anchor_short_end.rs"]
+mod short_end;
 
 #[cfg(test)]
 #[path = "fragment_anchor_tests.rs"]

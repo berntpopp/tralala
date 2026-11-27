@@ -28,6 +28,9 @@ pub struct ShortModelParams {
     pub min_short_anchor_bp: usize,
     /// Shortest exact flank piece tried when rescuing a read-end anchor (`5`).
     pub min_rescue_anchor_bp: usize,
+    /// Shortest rescued read-end flank piece (below `min_short_anchor_bp`) that may hold one
+    /// base error (`8`; `>= min_short_anchor_bp` off; #82).
+    pub rescue_anchor_mism_min_bp: usize,
     /// Exact unique flank seed that alone places a read-end junction (`12`).
     pub seed_anchor_bp: usize,
     /// Units a placed short-read junction may move back into its anchor (`2`, `0` off; WS-3L).
