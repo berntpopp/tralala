@@ -1,6 +1,6 @@
 //! The lrgap wrong-`PASS` cases (WS-LR-8), as reads and alleles, and their correct neighbours.
 
-use super::{HOM_LEAN_FLAG, LongGqParams, MIXED_MOTIF_FLAG, SOMATIC_SE_FLAG};
+use super::{HOM_LEAN_FLAG, LongGqParams, MIXED_MOTIF_FLAG, SOMATIC_SE_FLAG, size_gq};
 use crate::genotype::types::{CalledAllele, UnitSpread};
 
 fn allele(repcn: u32) -> CalledAllele {
@@ -137,4 +137,46 @@ fn rules_reject_out_of_range_knobs() {
         mixed_period_impure_units: -1.0,
         ..LongGqParams::DEFAULT
     }));
+    assert!(!ok(LongGqParams {
+        size_tolerance_frac: 1.5,
+        ..LongGqParams::DEFAULT
+    }));
+}
+
+#[test]
+fn size_gq_caps_long_read_gq_by_allele_ci_width() {
+    // L6, fit on iter-003 ONT wgs rows (n=500): wrong share by widest allele 95% CI (units)
+    // 0: .03, 1-5: ~.07, 6: .53, >=7: ~.85. GQ = phred(wrong share), not the BIC margin (99).
+    assert_eq!(size_gq([0, 0]), 15);
+    assert_eq!(size_gq([0, 3]), 11);
+    assert_eq!(size_gq([6]), 3);
+    assert_eq!(size_gq([0, 40]), 1);
+    assert_eq!(size_gq([]), 15);
+}
+
+/// #83: a CI width counts in tolerances of `max(1, floor(0.05 * REPCN))` units, so a 1000-unit
+/// allele +-4 is sized (`GQ` 15) and a 13-unit one keeps the exact-unit `GQ`.
+#[test]
+fn size_gq_counts_ci_width_in_size_tolerances() {
+    let p = LongGqParams::DEFAULT;
+    let ci = |repcn, lo, hi| CalledAllele {
+        ci_lo: lo,
+        ci_hi: hi,
+        ..allele(repcn)
+    };
+    assert_eq!(
+        p.tolerant_size_gq(&[ci(13, 13, 13), ci(1000, 996, 1005)]),
+        15
+    );
+    assert_eq!(p.tolerant_size_gq(&[ci(1000, 900, 1150)]), 11);
+    assert_eq!(p.tolerant_size_gq(&[ci(1000, 700, 1300)]), 1);
+    assert_eq!(p.tolerant_size_gq(&[ci(500, 495, 524)]), 11);
+    // Under 40 units the tolerance is one unit: unchanged.
+    assert_eq!(p.tolerant_size_gq(&[ci(39, 36, 43)]), 1);
+    assert_eq!(p.tolerant_size_gq(&[ci(39, 38, 40)]), 11);
+    let off = LongGqParams {
+        size_tolerance_frac: 0.0,
+        ..p
+    };
+    assert_eq!(off.tolerant_size_gq(&[ci(1000, 996, 1005)]), 1);
 }

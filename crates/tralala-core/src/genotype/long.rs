@@ -29,7 +29,6 @@ pub(crate) mod censored;
 use censored::rescue_censored_allele;
 #[path = "long_gq.rs"]
 pub(crate) mod gq;
-use gq::size_gq;
 #[path = "long_single.rs"]
 mod single;
 use single::{
@@ -622,6 +621,7 @@ fn genotype_reduced_long_reads(job: &LocusJob<'_>, profile: &SampleProfile) -> O
 pub(crate) fn genotype_long_locus(job: &LocusJob<'_>, profile: &SampleProfile) -> LocusCall {
     let mut call = long_locus_call(job, profile);
     call.read_tech = profile.tech;
+    profile.short_model.pass_gq.flag_size_uncertain(&mut call);
     call
 }
 
@@ -653,10 +653,8 @@ fn long_locus_call(job: &LocusJob<'_>, profile: &SampleProfile) -> LocusCall {
         }
     }
     sort_coupled_alleles(&mut alleles);
-    let gq = gq.min(size_gq(
-        alleles.iter().map(|a| a.ci_hi.saturating_sub(a.ci_lo)),
-    ));
     let long_gq = &profile.short_model.long_gq;
+    let gq = gq.min(long_gq.tolerant_size_gq(&alleles));
     let (gq_cap, gq_flags) = long_gq.call_cap(job.locus, &spanning, &alleles);
     let gq = gq.min(gq_cap);
 
