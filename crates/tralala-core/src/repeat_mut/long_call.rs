@@ -528,7 +528,7 @@ pub(crate) fn evaluate_long_repeat_mut(env: &LongMutEvalEnv<'_>) -> RepeatMutRep
                 left_flank: &[],
                 // The long-read fallback keeps its pre-#86 novel tier: no reference, no floor.
                 ref_repeat: &[],
-                min_depth: 0.0,
+                novel_floor: (0.0, 0, 0.0),
             });
         }
         return RepeatMutReport {
