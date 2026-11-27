@@ -14,6 +14,7 @@ impl Default for ShortModelParams {
             min_anchor_bp: 10,
             min_short_anchor_bp: 10,
             min_rescue_anchor_bp: 5,
+            rescue_anchor_mism_min_bp: 8,
             seed_anchor_bp: 12,
             junction_refine_max_units: 2,
             junction_ref_check: true,
