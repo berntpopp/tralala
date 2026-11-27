@@ -487,6 +487,20 @@ pub struct ShortModelParams {
     pub mut_long_hp_indel_err: f64,
     /// Shortest homopolymer run (bp) that null applies to (`5`).
     pub mut_long_hp_min_run: u32,
+    /// Fewest read-windows at catalogue-free boundaries for an in-sample slip null (`30`);
+    /// fewer keep the fixed [`Self::mut_long_hp_indel_err`].
+    pub mut_long_hp_insample_min_obs: u32,
+    /// Standard errors added to the in-sample slip share before it is the null (`1.0`).
+    pub mut_long_hp_insample_z: f64,
+}
+
+/// Long-read homopolymer-slip null settings (ONT/CLR), from [`ShortModelParams`].
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct HpNull {
+    pub(crate) min_run: u32,
+    pub(crate) err: f64,
+    pub(crate) min_obs: u32,
+    pub(crate) z: f64,
 }
 
 #[path = "params_default.rs"]
@@ -495,10 +509,14 @@ mod defaults;
 mod rules;
 
 impl ShortModelParams {
-    /// `(min_run_bp, null_share)` for long-read homopolymer slips; ONT/CLR only.
-    pub(crate) fn long_hp_null(&self, tech: TechMode) -> Option<(u32, f64)> {
-        matches!(tech, TechMode::Ont | TechMode::Clr)
-            .then_some((self.mut_long_hp_min_run, self.mut_long_hp_indel_err))
+    /// Homopolymer-slip null settings for long reads; ONT/CLR only.
+    pub(crate) fn long_hp_null(&self, tech: TechMode) -> Option<HpNull> {
+        matches!(tech, TechMode::Ont | TechMode::Clr).then_some(HpNull {
+            min_run: self.mut_long_hp_min_run,
+            err: self.mut_long_hp_indel_err,
+            min_obs: self.mut_long_hp_insample_min_obs,
+            z: self.mut_long_hp_insample_z,
+        })
     }
 
     /// These params for a read technology: long reads keep [`Self::long_low_qual_mean_q`].

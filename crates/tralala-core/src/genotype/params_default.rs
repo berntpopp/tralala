@@ -191,6 +191,8 @@ impl Default for ShortModelParams {
             mut_default_units_per_hap: 30.0,
             mut_short_min_units_per_hap: 8.0,
             mut_long_hp_indel_err: 0.25,
+            mut_long_hp_insample_min_obs: 30,
+            mut_long_hp_insample_z: 1.0,
             mut_long_hp_min_run: 5,
         }
     }
