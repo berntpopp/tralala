@@ -268,3 +268,32 @@ fn mosaic_nested_on_its_parent_keeps_its_split() -> Result<(), String> {
     assert_eq!(got, vec![(200, 183, 204), (214, 210, 240)]);
     Ok(())
 }
+
+/// #78 real ONT C9orf72, two runs pooled: 61 normal spanners, 3 expanded spanners (595, 607,
+/// 1020) and censored reads reaching 1158 units. The spanners size the expansion, but its CI must
+/// reach the second-longest censored read (1085): molecules that long exist (somatic spread),
+/// and one stray read alone does not widen it.
+#[test]
+fn spanned_expansion_ci_reaches_longer_censored_reads() -> Result<(), String> {
+    let span = [[8; 61].as_slice(), &[595, 607, 1_020]].concat();
+    let cens = [1_158, 1_085, 976, 902, 876, 796, 764, 601, 577];
+    let exp = alleles(&span, &cens)?
+        .into_iter()
+        .max_by_key(|a| a.repcn)
+        .ok_or("no allele")?;
+    assert!(exp.repcn >= 595, "{exp:?}");
+    assert!(
+        exp.ci_hi >= 1_085,
+        "CI must reach the censored reads: {exp:?}"
+    );
+    let lone = [[8; 61].as_slice(), &[595, 607, 600]].concat();
+    let one = alleles(&lone, &[1_158, 590])?
+        .into_iter()
+        .max_by_key(|a| a.repcn)
+        .ok_or("no allele")?;
+    assert!(
+        one.ci_hi < 700,
+        "one long censored read alone must not widen it: {one:?}"
+    );
+    Ok(())
+}
