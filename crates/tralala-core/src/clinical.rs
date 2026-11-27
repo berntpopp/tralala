@@ -40,6 +40,33 @@ pub struct ClassClinical {
     /// least favourable to seeing it, for proving it absent (SCA37 `GAAAT`: `[450, 31, 395]`).
     #[serde(default)]
     pub absence_geometry: Option<[u32; 3]>,
+    /// `(canonical motif, fewest, most units)` over the class's repeat segments of that one
+    /// unit (a several-unit segment gives each unit `0..=max`): how well an allele's `MC` fits.
+    #[serde(default)]
+    pub motif_ranges: Vec<(Vec<u8>, u32, u32)>,
+}
+
+impl ClassClinical {
+    /// Units by which `counts` (`(canonical motif, units)`) fall outside this class's ranges,
+    /// each widened by `tol` of its bounds; a motif the class lacks has range `0..=0`.
+    #[must_use]
+    pub fn range_misfit(&self, counts: &[(Vec<u8>, u32)], tol: f64) -> f64 {
+        let n =
+            |m: &[u8]| (counts.iter().filter(|c| c.0 == m)).fold(0.0, |s, c| s + f64::from(c.1));
+        let off = |m: &[u8], lo: u32, hi: u32| {
+            let x = n(m);
+            (f64::from(lo) * (1.0 - tol) - x).max(0.0) + (x - f64::from(hi) * (1.0 + tol)).max(0.0)
+        };
+        let inside: f64 = (self.motif_ranges.iter())
+            .map(|r| off(&r.0, r.1, r.2))
+            .sum();
+        let ranged = |m: &[u8]| self.motif_ranges.iter().any(|r| r.0 == m);
+        let outside: f64 = (counts.iter())
+            .filter(|c| !ranged(&c.0))
+            .map(|c| f64::from(c.1))
+            .sum();
+        inside + outside
+    }
 }
 
 /// Pack clinical metadata: `ranges.bands`, per-class bands/labels and `zygosity_rule`.
@@ -193,6 +220,35 @@ impl ClinicalSpec {
 }
 
 impl ClinicalSpec {
+    /// The candidate class whose segment ranges `mc` fits best ([`ClassClinical::range_misfit`]);
+    /// the first on a tie, so a lone candidate is kept as is.
+    pub(crate) fn best_fit<'a>(
+        &self,
+        candidates: impl Iterator<Item = &'a str>,
+        mc: &[(Vec<u8>, u32)],
+        tol: f64,
+    ) -> Option<&'a str> {
+        let misfit = |id: &str| {
+            (self.classes.iter().find(|c| c.id == id)).map_or(0.0, |c| c.range_misfit(mc, tol))
+        };
+        let mut best: Option<(&str, f64)> = None;
+        for c in candidates {
+            let m = misfit(c);
+            if best.is_none_or(|b| m < b.1) {
+                best = Some((c, m));
+            }
+        }
+        best.map(|b| b.0)
+    }
+
+    /// Whether classes `a` and `b` have the same motifs: reads showing one show the other.
+    pub(crate) fn same_motifs(&self, a: &str, b: &str) -> bool {
+        let motifs = |id: &str| self.classes.iter().find(|c| c.id == id).map(|c| &c.motifs);
+        motifs(a).is_some_and(|x| {
+            motifs(b).is_some_and(|y| x.len() == y.len() && x.iter().all(|m| y.contains(m)))
+        })
+    }
+
     /// Whether any band applies: `ranges.bands` or a class's own bands.
     #[must_use]
     pub fn has_bands(&self) -> bool {

@@ -16,6 +16,7 @@ pub(super) fn fame() -> ClinicalSpec {
             motifs: vec![b"AAATG".to_vec()],
             motif_geometry: Some([0, 5, 0]),
             absence_geometry: Some([0, 5, 0]),
+            motif_ranges: Vec::new(),
         }],
         zygosity_rule: Some("monoallelic".to_owned()),
         risk_zygosity_rule: None,
@@ -74,6 +75,7 @@ pub(super) fn run(
         default_max: 21,
         reference: b"",
         default_motifs: vec![b"AAAAT".to_vec(), b"AAAAG".to_vec()],
+        motifs: Vec::new(),
     };
     assign_motif_classes(al, spec, &ev, &ClassMotifParams::DEFAULT)
 }
