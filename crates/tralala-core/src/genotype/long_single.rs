@@ -129,7 +129,7 @@ pub(super) fn flag_censored_size(call: &mut LocusCall) {
 
 /// A censored-sized allele has no sequence, even with a few short spanners in its spread; a
 /// Kaplan-Meier-sized one (#80) is an estimate from spanning reads.
-fn spanned(a: &CalledAllele) -> bool {
+pub(super) fn spanned(a: &CalledAllele) -> bool {
     a.km_sized || (a.alt_seq.is_some() && a.spread.is_some_and(|sp| sp.support > 0))
 }
 

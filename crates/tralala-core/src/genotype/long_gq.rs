@@ -117,11 +117,15 @@ impl LongGqParams {
     }
 
     /// [`size_gq`] of `alleles`, each 95% CI width counted in its size tolerance
-    /// ([`Self::size_tolerance_frac`]).
+    /// ([`Self::size_tolerance_frac`]). Only a spanned, non-somatic allele has a size to be
+    /// within a tolerance of: a censored-read size is a bound, a somatic one a spread's median
+    /// (sim it4P149m: such calls at `GQ` 9 were 48 % within tolerance); they keep one unit.
     #[must_use]
     pub(crate) fn tolerant_size_gq(&self, alleles: &[CalledAllele]) -> u32 {
         size_gq(alleles.iter().map(|a| {
-            let tol = f64_to_u32_clamped((self.size_tolerance_frac * u32_to_f64(a.repcn)).floor());
+            let sized = super::single::spanned(a) && !a.somatic_sd.is_some_and(|sd| sd > 0.0);
+            let frac = if sized { self.size_tolerance_frac } else { 0.0 };
+            let tol = f64_to_u32_clamped((frac * u32_to_f64(a.repcn)).floor());
             a.ci_hi.saturating_sub(a.ci_lo).div_euclid(tol.max(1))
         }))
     }
