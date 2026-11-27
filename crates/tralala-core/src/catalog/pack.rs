@@ -368,11 +368,15 @@ fn class_min_units(segments: &[RawSegment], counted: Option<&[String]>) -> Optio
     (!mins.is_empty()).then(|| mins.iter().fold(0_u32, |a, &m| a.saturating_add(m)))
 }
 
-/// Canonical repeat-unit motifs of a branch.
-fn branch_motifs(b: &ClassBranch) -> BTreeSet<Vec<u8>> {
+/// Canonical repeat-unit motifs of a branch's repeat segments that can hold `min_units` units.
+fn branch_motifs(b: &ClassBranch, min_units: u32) -> BTreeSet<Vec<u8>> {
     (b.segments.iter())
         .filter_map(|s| match s {
-            CompiledSegment::Repeat { units, .. } => Some(units),
+            CompiledSegment::Repeat {
+                units,
+                length_prior,
+                ..
+            } if length_prior.bounds().1 >= min_units => Some(units),
             _ => None,
         })
         .flatten()
@@ -380,17 +384,26 @@ fn branch_motifs(b: &ClassBranch) -> BTreeSet<Vec<u8>> {
         .collect()
 }
 
-/// Canonical motifs of class `id`'s repeat units that the default branch lacks.
+/// Canonical motifs of class `id`'s repeat units that the default branch lacks, from segments
+/// long enough to show a class-motif run (`class_motif.min_units`); all of them when none is.
+/// SCA31's pathogenic `(AATAG)1-4` before `(AATGG)110-760` is no run: requiring it left every
+/// carrier `CLASS_UNRESOLVED` (sim #270).
+/// ponytail: the pack is compiled before `--model-params`, so this uses the default run length.
 fn class_motifs(branches: &[ClassBranch], id: &str) -> Vec<Vec<u8>> {
-    let base = branches.first().map(branch_motifs).unwrap_or_default();
+    let base = branches
+        .first()
+        .map(|b| branch_motifs(b, 0))
+        .unwrap_or_default();
     let own = branches
         .iter()
         .find(|b| b.id == id || b.merged_ids.iter().any(|m| m == id));
-    own.map(branch_motifs)
-        .unwrap_or_default()
-        .difference(&base)
-        .cloned()
-        .collect()
+    let run = crate::genotype::class_motif::ClassMotifParams::DEFAULT.min_units;
+    let foreign = |n: u32| -> Vec<Vec<u8>> {
+        let motifs = own.map(|b| branch_motifs(b, n)).unwrap_or_default();
+        motifs.difference(&base).cloned().collect()
+    };
+    let runs = foreign(u32::try_from(run).unwrap_or(u32::MAX));
+    if runs.is_empty() { foreign(0) } else { runs }
 }
 
 /// `[bp before, units, bp after]` of the first class-`id` repeat segment holding a motif the
