@@ -35,7 +35,7 @@ pub(super) fn homozygous_or_single_read(
     let (Some(one), None) = (long.next(), long.next()) else {
         return (vec![a_norm; job.ploidy], phase.gq, phase);
     };
-    let mut scratch = DecompScratch::new();
+    let mut scratch = DecompScratch::for_long_reads();
     let a_exp = call_spanning_cluster(&[one], job.locus, profile, &mut scratch);
     if !is_pathogenic_if_banded(job, &a_exp) {
         return (vec![a_norm; job.ploidy], phase.gq, phase);
