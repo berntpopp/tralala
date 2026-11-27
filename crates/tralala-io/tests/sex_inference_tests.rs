@@ -1,10 +1,13 @@
 //! `--sex auto` index-count karyotype inference on WGS-like vs targeted (panel/WES) coverage (#39).
 
-use tralala_core::catalog::{Karyotype, SexInferenceParams};
+use tralala_core::catalog::{Karyotype, LocusSpec, SexInferenceParams, parse_trgt_catalog};
+use tralala_core::genotype::{RawReadRecord, ReadBag};
 use tralala_io::IoError;
 use tralala_io::bai::{BAI_PSEUDO_BIN, BamIndex};
 use tralala_io::bam::{BamContig, BamHeader, encode_bam_header};
-use tralala_io::harvest::{infer_sex_from_index_with_status, sex_index_counts};
+use tralala_io::harvest::{
+    infer_sex_from_index_with_status, infer_sex_from_locus_depth, sex_index_counts,
+};
 
 /// `GRCh38` primary autosome lengths, `chr1..chr22`.
 const HG38_AUTOSOMES: [u64; 22] = [
@@ -180,4 +183,78 @@ fn index_counts_report_x_and_y_density_over_autosomes() -> Result<(), IoError> {
     let (hdr, idx) = index_of(&empty)?;
     assert_eq!(sex_index_counts(&hdr, &idx).auto_ratios(), None);
     Ok(())
+}
+
+/// Panel-like loci (#76): `n_auto` on `chr1..` and `n_x` on non-PAR `chrX`, each with
+/// `depth(is_x)` primary reads over its flanks.
+fn panel_loci(
+    n_auto: usize,
+    n_x: usize,
+    depth: impl Fn(bool) -> usize,
+) -> Result<(Vec<LocusSpec>, Vec<ReadBag>), String> {
+    let auto = (0..n_auto).map(|i| {
+        let c = i + 1;
+        format!("chr{c}\t1000000\t1000030\tID=A{i};MOTIFS=CAG;STRUC=(CAG)n\n")
+    });
+    let x = (0..n_x).map(|i| {
+        let (s, e) = (20_000_000 + i * 1_000_000, 20_000_030 + i * 1_000_000);
+        format!("chrX\t{s}\t{e}\tID=X{i};MOTIFS=CGG;STRUC=(CGG)n\n")
+    });
+    let cat: String = auto.chain(x).collect();
+    let loci = parse_trgt_catalog(&cat).map_err(|e| e.to_string())?;
+    let bags = loci
+        .iter()
+        .map(|l| {
+            let reads: Vec<RawReadRecord> = (0..depth(l.chrom == "chrX"))
+                .map(|k| RawReadRecord {
+                    qname: format!("r{k}").into_bytes(),
+                    pos0: i64::try_from(l.start0).unwrap_or(0) - 500,
+                    end0: i64::try_from(l.end).unwrap_or(0) + 500,
+                    ..RawReadRecord::default()
+                })
+                .collect();
+            ReadBag::from(reads)
+        })
+        .collect();
+    Ok((loci, bags))
+}
+
+#[test]
+fn panel_locus_depth_infers_xy_at_half_x_depth_and_xx_at_equal_depth() -> Result<(), String> {
+    let p = SexInferenceParams::default();
+    let (loci, bags) = panel_loci(12, 4, |x| if x { 20 } else { 40 })?;
+    let (k, ratio) = infer_sex_from_locus_depth(&loci, &bags, &p).ok_or("no inference")?;
+    assert_eq!(k, Karyotype::Xy);
+    assert!((ratio - 0.5).abs() < 1e-9, "{ratio}");
+    let (loci, bags) = panel_loci(12, 4, |_| 40)?;
+    let (k, ratio) = infer_sex_from_locus_depth(&loci, &bags, &p).ok_or("no inference")?;
+    assert_eq!(k, Karyotype::Xx);
+    assert!((ratio - 1.0).abs() < 1e-9, "{ratio}");
+    Ok(())
+}
+
+#[test]
+fn too_few_panel_loci_keep_the_xx_fallback() -> Result<(), String> {
+    let p = SexInferenceParams::default();
+    let half_x = |x| if x { 20 } else { 40 };
+    let (loci, bags) = panel_loci(12, 2, half_x)?;
+    assert_eq!(infer_sex_from_locus_depth(&loci, &bags, &p), None);
+    let (loci, bags) = panel_loci(9, 4, half_x)?;
+    assert_eq!(infer_sex_from_locus_depth(&loci, &bags, &p), None);
+    // Loci without reads do not count towards the minimum.
+    let (loci, bags) = panel_loci(12, 4, |x| if x { 0 } else { 40 })?;
+    assert_eq!(infer_sex_from_locus_depth(&loci, &bags, &p), None);
+    Ok(())
+}
+
+#[test]
+fn locus_depth_ratio_threshold_is_a_checked_param() {
+    let p = SexInferenceParams::default();
+    assert!((p.max_xy_locus_depth_ratio - 0.75).abs() < 1e-12);
+    assert!(p.rules().iter().all(|r| r.1));
+    let bad = SexInferenceParams {
+        max_xy_locus_depth_ratio: 1.5,
+        ..p
+    };
+    assert!(!bad.rules().iter().all(|r| r.1));
 }

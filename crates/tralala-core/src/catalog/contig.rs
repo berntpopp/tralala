@@ -2,6 +2,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use super::Karyotype;
+
 /// Maps human contig aliases (`chr1..22,X,Y,M/MT`, `1..22,X,Y,MT`, `NC_000001..24,NC_012920`)
 /// onto canonical IDs (`1..=22` autosomes, `23` `X`, `24` `Y`, `25` `MT`).
 #[must_use]
@@ -65,14 +67,26 @@ pub struct SexInferenceParams {
     pub x_loss_copies: f64,
     /// `X` copy estimate calling `XXX` (`2.55`).
     pub x_gain_copies: f64,
+    /// Panel fallback (#76): median non-PAR `chrX` over median autosomal locus flank depth
+    /// below which the sample is `XY` (`0.75`); `X0` reads as `XY` here.
+    pub max_xy_locus_depth_ratio: f64,
+    /// Fewest non-PAR `chrX` loci with reads for the locus-depth fallback (`3`).
+    pub min_x_depth_loci: usize,
+    /// Fewest autosomal loci with reads for the locus-depth fallback (`10`).
+    pub min_autosome_depth_loci: usize,
+    /// `chrX` PAR1 end, 0-based exclusive (`2_781_479`: the largest of `GRCh37`/`GRCh38`/`CHM13`).
+    pub x_par1_end: u64,
+    /// `chrX` PAR2 start, 0-based (`153_925_834`: the smallest of `GRCh37`/`GRCh38`/`CHM13`).
+    pub x_par2_start: u64,
 }
 
 impl SexInferenceParams {
     /// Ordering rules, each with its rule text: a swapped or zero threshold would call every
     /// sample one karyotype with full confidence.
     #[must_use]
-    pub fn rules(&self) -> [(&'static str, bool); 5] {
+    pub fn rules(&self) -> [(&'static str, bool); 6] {
         let f = [
+            self.max_xy_locus_depth_ratio,
             self.min_autosome_read_density,
             self.max_autosome_density_ratio,
             self.y_present_copies,
@@ -98,7 +112,47 @@ impl SexInferenceParams {
                 "sex.max_autosome_density_ratio >= 1",
                 self.max_autosome_density_ratio >= 1.0,
             ),
+            (
+                "0 < sex.max_xy_locus_depth_ratio <= 1",
+                self.max_xy_locus_depth_ratio > 0.0 && self.max_xy_locus_depth_ratio <= 1.0,
+            ),
         ]
+    }
+
+    /// `XX`/`XY` and the `chrX`/autosome ratio from per-locus flank read depths (zeros are
+    /// dropped), or `None` with too few loci: the panel fallback when index counts fail.
+    #[must_use]
+    pub fn karyotype_from_locus_depth(
+        &self,
+        x: &mut Vec<u32>,
+        auto: &mut Vec<u32>,
+    ) -> Option<(Karyotype, f64)> {
+        x.retain(|d| *d > 0);
+        auto.retain(|d| *d > 0);
+        if x.len() < self.min_x_depth_loci.max(1)
+            || auto.len() < self.min_autosome_depth_loci.max(1)
+        {
+            return None;
+        }
+        let ratio = median(x) / median(auto);
+        let k = if ratio < self.max_xy_locus_depth_ratio {
+            Karyotype::Xy
+        } else {
+            Karyotype::Xx
+        };
+        Some((k, ratio))
+    }
+}
+
+/// Median of a non-empty slice (mean of the middle two on even length).
+fn median(v: &mut [u32]) -> f64 {
+    v.sort_unstable();
+    let mid = v.len().div_euclid(2);
+    let hi = f64::from(v[mid]);
+    if v.len().is_multiple_of(2) {
+        f64::midpoint(f64::from(v[mid - 1]), hi)
+    } else {
+        hi
     }
 }
 
@@ -113,6 +167,11 @@ impl Default for SexInferenceParams {
             x_gain_with_y_copies: 1.45,
             x_loss_copies: 1.35,
             x_gain_copies: 2.55,
+            max_xy_locus_depth_ratio: 0.75,
+            min_x_depth_loci: 3,
+            min_autosome_depth_loci: 10,
+            x_par1_end: 2_781_479,
+            x_par2_start: 153_925_834,
         }
     }
 }
@@ -124,7 +183,11 @@ pub struct SexReport {
     pub value: &'static str,
     /// `"auto"` (inferred), `"fallback"` (`--sex auto` defaulted to `XX`) or `"user"` (`--sex`).
     pub source: &'static str,
-    /// `chrX` over pooled `chr1..22` index reads per bp (`None` unless counts look whole-genome).
+    /// How `"auto"` inferred it: `"index_counts"` or `"locus_depth"` (panel fallback, #76).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub method: Option<&'static str>,
+    /// `chrX` over autosome depth: pooled `chr1..22` index reads per bp, or the median locus
+    /// flank depth ratio under `"locus_depth"` (`None` when neither applies).
     pub x_auto_ratio: Option<f64>,
     /// `chrY` over pooled `chr1..22` index reads per bp (`None` unless counts look whole-genome).
     pub y_auto_ratio: Option<f64>,

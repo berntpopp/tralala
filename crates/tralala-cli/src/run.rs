@@ -271,7 +271,8 @@ fn harvest_reads(
 }
 
 /// `--sex`, or the harvest's inferred karyotype, with its [`SexReport`]; `--sex auto` notes the
-/// inferred karyotype on `stderr`, or a fallback that matters for sex chromosomes.
+/// inferred karyotype on `stderr`, or a fallback that matters for sex chromosomes. When the
+/// whole-genome index counts fall back (panels), the harvested loci's flank depth decides.
 fn call_sex(sex: SexArg, ds: &HarvestedDataset, p: &SexInferenceParams) -> (Karyotype, SexReport) {
     let (inferred, fallback) = ds.infer_sex(p);
     // Ratios only from whole-genome-like counts: on a panel or window they mean nothing.
@@ -279,16 +280,25 @@ fn call_sex(sex: SexArg, ds: &HarvestedDataset, p: &SexInferenceParams) -> (Kary
         .sex_counts
         .filter(|_| !fallback)
         .and_then(|c| c.auto_ratios());
-    let (karyotype, source) = match sex {
-        SexArg::Fixed(k) => (k, "user"),
-        SexArg::Auto if fallback => (inferred, "fallback"),
-        SexArg::Auto => (inferred, "auto"),
+    let by_depth = (fallback && sex == SexArg::Auto)
+        .then(|| ds.infer_sex_from_loci(p))
+        .flatten();
+    let (karyotype, source, method) = match (sex, by_depth) {
+        (SexArg::Fixed(k), _) => (k, "user", None),
+        (SexArg::Auto, Some((k, _))) => (k, "auto", Some("locus_depth")),
+        (SexArg::Auto, None) if fallback => (inferred, "fallback", None),
+        (SexArg::Auto, None) => (inferred, "auto", Some("index_counts")),
     };
+    let label = karyotype.label();
     let mut err = io::stderr().lock();
-    if source == "auto"
+    if let Some((_, r)) = by_depth {
+        let _ = writeln!(
+            err,
+            "tralala: note: --sex auto: {label} from locus depth (X/auto {r:.2}; X0 reads as XY)"
+        );
+    } else if source == "auto"
         && let Some((x, y)) = ratios
     {
-        let label = karyotype.label();
         let _ = writeln!(
             err,
             "tralala: note: --sex auto: {label} (X/auto {x:.2}, Y/auto {y:.2})"
@@ -302,13 +312,14 @@ fn call_sex(sex: SexArg, ds: &HarvestedDataset, p: &SexInferenceParams) -> (Kary
     {
         let _ = writeln!(
             err,
-            "tralala: note: --sex auto fell back to XX (insufficient whole-genome index counts); pass --sex XY if male"
+            "tralala: note: --sex auto fell back to XX (insufficient whole-genome index counts and locus depth); pass --sex XY if male"
         );
     }
     let report = SexReport {
-        value: karyotype.label(),
+        value: label,
         source,
-        x_auto_ratio: ratios.map(|r| r.0),
+        method,
+        x_auto_ratio: by_depth.map(|d| d.1).or(ratios.map(|r| r.0)),
         y_auto_ratio: ratios.map(|r| r.1),
     };
     (karyotype, report)
