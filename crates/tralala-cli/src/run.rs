@@ -124,6 +124,9 @@ fn harvest_alignments(
     raw_loci: &[LocusSpec],
     sinks: &(&[SinkTract], usize, u64, u64, SinkGateParams, usize),
 ) -> Result<HarvestedDataset, String> {
+    if !args.more_reads.is_empty() {
+        return harvest_pooled(args, fasta, raw_loci, sinks);
+    }
     if is_cram(path) {
         #[cfg(feature = "cram")]
         return tralala_io::harvest::harvest_cram_loci(
@@ -142,6 +145,54 @@ fn harvest_alignments(
     }
     harvest_bam_loci(path, fasta, raw_loci, args.tech, *sinks)
         .map_err(|e| format!("BAM harvest failed on '{}': {e}", path.display()))
+}
+
+/// Every `-r` input, as given.
+pub(crate) fn read_paths(args: &CallArgs) -> Vec<std::path::PathBuf> {
+    args.bam.iter().chain(&args.more_reads).cloned().collect()
+}
+
+/// Several `-r` inputs of one sample, pooled; warns of an input mostly duplicating another.
+fn harvest_pooled(
+    args: &CallArgs,
+    fasta: &IndexedFasta,
+    raw_loci: &[LocusSpec],
+    sinks: &(&[SinkTract], usize, u64, u64, SinkGateParams, usize),
+) -> Result<HarvestedDataset, String> {
+    let paths = read_paths(args);
+    let inputs = (paths.as_slice(), args.reference.as_path());
+    let (ds, counts) =
+        tralala_io::harvest::harvest_pooled_loci(inputs, fasta, raw_loci, args.tech, *sinks)
+            .map_err(|e| format!("harvest failed: {e}"))?;
+    let mut err = io::stderr().lock();
+    for c in counts.iter().filter(|c| 2 * c.duplicates > c.fetched) {
+        let _ = writeln!(
+            err,
+            "tralala: warning: {} of {} reads fetched from '{}' duplicate another --reads input (the same run twice?); each counts once",
+            c.duplicates,
+            c.fetched,
+            c.path.display()
+        );
+    }
+    Ok(ds)
+}
+
+/// `##tralala_inputs=<a.bam,b.bam>`, the sorted basenames of pooled inputs (`None` for one).
+fn inputs_line(args: &CallArgs) -> Option<String> {
+    if args.more_reads.is_empty() {
+        return None;
+    }
+    let mut names: Vec<String> = read_paths(args)
+        .iter()
+        .map(|p| {
+            p.file_name()
+                .unwrap_or(p.as_os_str())
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect();
+    names.sort();
+    Some(format!("##tralala_inputs=<{}>", names.join(",")))
 }
 
 /// Sink tracts for `call` (FASTQ input harvests none) and their pre-harvest label.
@@ -383,6 +434,7 @@ fn emit_call_outputs<W: Write>(
     ));
     meta.extend(overrides.map(|j| format!("##tralala_model_params={j}")));
     meta.extend(tract.map(|t| format!("##tralala_tract_survival={t}")));
+    meta.extend(inputs_line(args));
     write_vcf_filtered(&mut bw, (sample_name, &meta), contigs, calls, pass_gq)
         .map_err(|e| e.to_string())?;
     bw.flush().map_err(|e| e.to_string())?;
