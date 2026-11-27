@@ -283,6 +283,30 @@ impl MotifCall {
     }
 }
 
+impl MotifCall {
+    /// A shown class no allele holds leaves its carrier unknown: on a motif-gated pack the
+    /// longest allele's `normal` (or missing) band becomes `uncertain`, flagged for review and
+    /// never `pathogenic` (FAME7 TTTCA off the TATTA structure, #73).
+    /// ponytail: assumes the longest allele carries the class; with two long alleles it may
+    /// mark the wrong one, which the `CLASS_UNRESOLVED` flag already says.
+    pub(crate) fn mark_unplaced(
+        &self,
+        spec: Option<&ClinicalSpec>,
+        alleles: &[CalledAllele],
+        bands: &mut [Option<String>],
+    ) {
+        if *self != Self::Unplaced || !spec.is_some_and(ClinicalSpec::motif_gated) {
+            return;
+        }
+        let longest = (alleles.iter().enumerate()).max_by_key(|(_, a)| a.repcn);
+        if let Some(b) = longest.and_then(|(i, _)| bands.get_mut(i))
+            && b.as_deref().is_none_or(|l| l == "normal")
+        {
+            *b = Some("uncertain".to_owned());
+        }
+    }
+}
+
 /// Locus-tied molecules of one carrier haplotype expected to show `n` consecutive units of a
 /// `k`-bp class motif. `geometry` is the class's `[bp before, motif segment units, bp after]`
 /// (pack minima). A read starting `x` bp past a flank edge holds `n` units of the segment for

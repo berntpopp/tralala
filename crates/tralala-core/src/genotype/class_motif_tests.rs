@@ -223,6 +223,35 @@ fn shown_but_unplaced_is_flagged() {
     assert!(call(&mut al, &[(b"a", &m), (b"b", &m)], NONE).2);
 }
 
+/// #73: the class motif is in the reads but on no allele (FAME7 TTTCA inside TTTTA, off the
+/// TATTA structure). Its carrier is unknown, so the longer allele is `uncertain` for review,
+/// never `normal` and never `pathogenic`.
+#[test]
+fn unplaced_class_makes_the_longer_allele_uncertain() {
+    let mut al = [
+        allele(18, "default", Some(b"TTTAT".repeat(18)), true),
+        allele(312, "default", Some(b"TTTAT".repeat(312)), true),
+    ];
+    let m = motif_read();
+    let out = run(&mut al, &fame(), &[(b"a", &m), (b"b", &m)], NONE);
+    let (mut bands, _, _) = locus_fields(&fame(), &al, 2);
+    assert_eq!(
+        bands,
+        [Some("normal".to_owned()), Some("normal".to_owned())]
+    );
+    out.mark_unplaced(Some(&fame()), &al, &mut bands);
+    assert_eq!(
+        bands,
+        [Some("normal".to_owned()), Some("uncertain".to_owned())]
+    );
+    MotifCall::Clear.mark_unplaced(Some(&fame()), &al, &mut bands);
+    assert_eq!(
+        bands[1].as_deref(),
+        Some("uncertain"),
+        "Clear leaves bands alone"
+    );
+}
+
 /// Round 3: attributable molecules. A class segment next to a flank (FAME3 `TTCAT` 5 units)
 /// is read by every start reaching it, `R + S - 2nk + 1` per `R` bp (~12.6 at 15x); one
 /// deep in the repeat (SCA37 `GAAAT` behind >= 290 bp) only by pairs whose insert reaches it.
