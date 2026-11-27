@@ -65,6 +65,10 @@ pub enum IoError {
         /// `BAM` `@SQ LN` length in bp.
         bam_len: u64,
     },
+
+    /// Several `--reads` inputs of one sample that cannot be pooled.
+    #[error("cannot pool the --reads inputs: {0}")]
+    PooledInputs(String),
 }
 
 #[cfg(test)]

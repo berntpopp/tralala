@@ -300,16 +300,22 @@ fn reads_inputs(args: &CallArgs) -> Result<(Vec<InputFile>, Option<String>), Str
     if bam.as_os_str() == "-" {
         return Ok((inputs, None));
     }
-    let (text, sm) = alignment_header(bam, &args.reference)
-        .map_err(|e| format!("failed reading header of '{}': {e}", bam.display()))?;
-    inputs.push(InputFile {
-        header_sha256: Some(sha256_hex(text.as_bytes())),
-        ..input_file("reads", bam, full, true)?
-    });
-    if let Some(idx) = alignment_index(bam) {
-        inputs.push(input_file("reads_index", &idx, true, false)?);
+    let mut first_sm = None;
+    for (i, bam) in crate::run::read_paths(args).iter().enumerate() {
+        let (text, sm) = alignment_header(bam, &args.reference)
+            .map_err(|e| format!("failed reading header of '{}': {e}", bam.display()))?;
+        inputs.push(InputFile {
+            header_sha256: Some(sha256_hex(text.as_bytes())),
+            ..input_file("reads", bam, full, true)?
+        });
+        if let Some(idx) = alignment_index(bam) {
+            inputs.push(input_file("reads_index", &idx, true, false)?);
+        }
+        if i == 0 {
+            first_sm = sm;
+        }
     }
-    Ok((inputs, sm))
+    Ok((inputs, first_sm))
 }
 
 /// `(SAM header text, @RG SM)` of a `BAM`, or of a `CRAM` decoded against `reference`.

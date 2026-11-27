@@ -37,8 +37,10 @@ pub enum SexArg {
 /// Parsed arguments for `tralala call`.
 #[derive(Debug, Clone)]
 pub struct CallArgs {
-    /// Input `BAM` path (`-r` / `--reads`).
+    /// Input `BAM` path (`-r` / `--reads`; the first one given).
     pub bam: Option<PathBuf>,
+    /// Further indexed `BAM`/`CRAM` inputs of the same sample (repeated `-r`), pooled.
+    pub more_reads: Vec<PathBuf>,
     /// Input `FASTQ` `R1` or single/long-read path (`--fastq`).
     pub fastq: Option<PathBuf>,
     /// Optional paired `FASTQ` `R2` path (`--fastq2`).
@@ -186,7 +188,7 @@ USAGE:
     tralala call (-r <BAM> | --fastq <FQ> [--fastq2 <FQ2>]) -f <FASTA> (-p <PACKS> | -c <CATALOG>) [OPTIONS]
 
 OPTIONS:
-    -r, --reads <BAM>             Input BAM file (indexed, stream, or '-' for stdin)
+    -r, --reads <BAM>             Input BAM/CRAM (indexed, stream, or '-' for stdin); repeat to pool one sample's runs
         --fastq <FQ>              Input single-end / long-read or R1 FASTQ (.fq / .fq.gz)
         --fastq2 <FQ2>            Optional paired-end R2 FASTQ (.fq / .fq.gz)
     -f, --reference <FASTA>       Indexed reference FASTA (.fa + .fai)
@@ -255,7 +257,7 @@ where
 
 #[derive(Default)]
 struct RawCallBuilder {
-    bam: Option<PathBuf>,
+    bam: Vec<PathBuf>,
     fastq: Option<PathBuf>,
     fastq2: Option<PathBuf>,
     reference: Option<PathBuf>,
@@ -287,7 +289,7 @@ fn parse_call_subcommand(parser: &mut lexopt::Parser) -> Result<Command, String>
     while let Some(arg) = parser.next().map_err(|e| e.to_string())? {
         match arg {
             Short('h') | Long("help") => return Ok(Command::Help(CALL_HELP)),
-            Short('r') | Long("reads") => set_once(&mut b.bam, next_path(parser)?, "--reads")?,
+            Short('r') | Long("reads") => b.bam.push(next_path(parser)?),
             Long("fastq") => set_once(&mut b.fastq, next_path(parser)?, "--fastq")?,
             Long("fastq2") => set_once(&mut b.fastq2, next_path(parser)?, "--fastq2")?,
             Short('f') | Long("reference") => {
@@ -341,10 +343,13 @@ fn check_one_stdout_stream(b: &RawCallBuilder) -> Result<(), String> {
 }
 
 fn finalize_call_args(b: RawCallBuilder) -> Result<CallArgs, String> {
-    if b.bam.is_some() && b.fastq.is_some() {
+    if !b.bam.is_empty() && b.fastq.is_some() {
         return Err("cannot specify both --reads (<BAM>) and --fastq (<FASTQ>)".to_owned());
     }
-    if b.bam.is_none() && b.fastq.is_none() {
+    if b.bam.len() > 1 && b.bam.iter().any(|p| p.as_os_str() == "-") {
+        return Err("stdin ('-') cannot be pooled with other --reads inputs".to_owned());
+    }
+    if b.bam.is_empty() && b.fastq.is_none() {
         return Err("missing input reads: provide --reads <BAM> or --fastq <FASTQ>".to_owned());
     }
     if b.irr_sinks.is_some() && b.no_irr_sinks {
@@ -367,8 +372,10 @@ fn finalize_call_args(b: RawCallBuilder) -> Result<CallArgs, String> {
             "missing locus definitions: provide --packs <PATH> or --catalog <FILE>".to_owned(),
         );
     }
+    let mut reads = b.bam.into_iter();
     Ok(CallArgs {
-        bam: b.bam,
+        bam: reads.next(),
+        more_reads: reads.collect(),
         fastq: b.fastq,
         fastq2: b.fastq2,
         reference,
