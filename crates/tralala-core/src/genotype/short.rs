@@ -613,7 +613,7 @@ fn final_gq(
         .collect();
     let pg = prof.short_model.pass_gq;
     pg.cap_thin_pm1(call, &units);
-    pg.cap_unenclosable(call, prof);
+    pg.cap_unenclosable(call, prof, frags);
 }
 
 /// [`genotype_short_locus`] and the call's #18 size-window `GQ` (before [`segment_supra_gq`]),
