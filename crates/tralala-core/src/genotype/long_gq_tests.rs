@@ -162,6 +162,8 @@ fn size_gq_counts_ci_width_in_size_tolerances() {
     let ci = |repcn, lo, hi| CalledAllele {
         ci_lo: lo,
         ci_hi: hi,
+        alt_seq: Some(b"CTG".to_vec()),
+        spread: UnitSpread::from_sorted(&[lo, repcn, hi]),
         ..allele(repcn)
     };
     assert_eq!(
@@ -179,4 +181,20 @@ fn size_gq_counts_ci_width_in_size_tolerances() {
         ..p
     };
     assert_eq!(off.tolerant_size_gq(&[ci(1000, 996, 1005)]), 1);
+    // A censored-read size is a bound, a somatic one a spread's median: one unit.
+    let bound = CalledAllele {
+        spread: None,
+        ..ci(1000, 996, 1005)
+    };
+    let somatic = CalledAllele {
+        somatic_sd: Some(40.0),
+        ..ci(1000, 996, 1005)
+    };
+    assert_eq!(p.tolerant_size_gq(&[bound]), 1);
+    assert_eq!(p.tolerant_size_gq(&[somatic]), 1);
+    let germline = CalledAllele {
+        somatic_sd: Some(0.0),
+        ..ci(1000, 996, 1005)
+    };
+    assert_eq!(p.tolerant_size_gq(&[germline]), 15);
 }
