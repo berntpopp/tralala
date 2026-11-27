@@ -61,3 +61,28 @@ fn deduplicated_guide_matches_full_scan() {
         );
     }
 }
+
+/// Short reads align a segment by the decoded local unit, never by the retallied motif: a
+/// mismatched `GCC` relabelled `GCG` must not move the slot alignment, else bystander
+/// polyalanine ALTs (`CCHS_PHOX2B`) pick up noise substitutions. Long reads use the motif.
+#[test]
+fn short_read_chains_keep_local_units() {
+    use crate::automaton::variant_scan::UnitSpanRecord;
+    let span = |local_unit_idx| UnitSpanRecord {
+        seg_idx: 0,
+        local_unit_idx,
+        unit_ord_1based: 1,
+        start_byte: 0,
+        end_byte: 3,
+        edits: 0,
+    };
+    let decomps = vec![(
+        Vec::new(),
+        Vec::new(),
+        vec![2],
+        vec![span(0), span(1)],
+        vec![7, 9],
+    )];
+    assert_eq!(super::segment_chains(0, &decomps, false), vec![vec![0, 1]]);
+    assert_eq!(super::segment_chains(0, &decomps, true), vec![vec![7, 9]]);
+}
