@@ -485,6 +485,12 @@ pub struct ShortModelParams {
     /// Short-read floor on the called alleles' mean units for that cross-check (`8.0`, likewise
     /// from 27803d0; the cross-check then clamps it to 6-120 units).
     pub mut_short_min_units_per_hap: f64,
+    /// Widest short-read allele 95% CI (units) a `<VNTRMUT>` call may sit on without the
+    /// strong-evidence bar below (`10`, #79).
+    pub mut_short_max_ci_units: u32,
+    /// `ln` Bayes factor a short-read `<VNTRMUT>` call needs on wider alleles, else it is
+    /// Inconclusive `WideCI` (`20.0`: sim celnp FP 7.2, true DEL1/4/5 hets >= 34; #79).
+    pub mut_short_unresolved_min_ln_bf: f64,
     /// ONT/CLR null read share for a 1-bp indel inside a homopolymer run (`0.25`): real ONT
     /// CEL (C)8 runs lose a base in 21-33 % of reads at >= 28x (53-BAM cohort, #71).
     pub mut_long_hp_indel_err: f64,

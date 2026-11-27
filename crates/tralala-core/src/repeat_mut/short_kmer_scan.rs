@@ -4,7 +4,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::catalog::{LocusSpec, UnitDef};
 use crate::num::usize_to_f64;
-use crate::repeat_mut::short_index::ShortKmerRole;
+use crate::repeat_mut::short_index::{HeadEdit, ShortKmerRole};
 use crate::repeat_mut::short_tpl::MutantUnitTemplate;
 use crate::seq::for_each_canonical_kmer;
 
@@ -27,6 +27,7 @@ pub(crate) struct BuildEnv<'a> {
     pub(crate) filter_set: FxHashSet<u64>,
     pub(crate) roles: FxHashMap<u64, Vec<ShortKmerRole>>,
     pub(crate) templates: Vec<MutantUnitTemplate>,
+    pub(crate) head_edits: Vec<HeadEdit>,
 }
 
 pub(crate) fn push_role(

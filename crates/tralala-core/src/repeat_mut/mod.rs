@@ -6,6 +6,7 @@ pub mod long_call;
 pub mod short_call;
 pub mod short_index;
 mod short_kmer_scan;
+mod short_len_gate;
 mod short_tpl;
 
 use serde::{Deserialize, Serialize};
@@ -80,6 +81,8 @@ pub enum VntrMutFilter {
     /// Long-read homopolymer slips at this sample's catalogue-free boundaries are too frequent
     /// for a het frameshift in that run to clear the threshold: absence is not evidence.
     HpNoise,
+    /// Short reads: a weak call on an allele whose 95% CI is too wide to place it (#79).
+    WideCi,
 }
 
 impl VntrMutFilter {
@@ -92,6 +95,7 @@ impl VntrMutFilter {
             Self::StrandBias => "StrandBias",
             Self::NovelReview => "NovelReview",
             Self::HpNoise => "HpNoise",
+            Self::WideCi => "WideCI",
         }
     }
 }

@@ -160,3 +160,36 @@ fn ont_cel_high_slip_noise_is_inconclusive_not_negative() -> TestResult {
     assert_eq!(f, vec![VntrMutFilter::HpNoise]);
     Ok(())
 }
+
+/// Short reads: DEL1 deletes v0's head base, so its only mutant k-mers span the 5' flank
+/// junction (#79); DEL4 and DEL5 stay detected.
+#[test]
+fn short_cel_del1_at_the_flank_junction_and_del4_del5_are_detected() -> TestResult {
+    let cel = load_cel()?;
+    let umap = muc1_unit_map(&cel);
+    let mut rng = RngStream::new(0, "cel-sr");
+    let wt = cel_molecule(&umap, None, (0, &mut rng));
+    let fx = make_locus_window(cel, &wt, 1_200, 0x000C_E15B)?;
+    let full_wt = [fx.lf.as_slice(), &wt, fx.rf.as_slice()].concat();
+    let mut wt_reads = Vec::new();
+    tile_short_reads(&mut wt_reads, &full_wt, "wt", 6);
+    let cfg = GenotypeConfig::default();
+    let rm = genotype_locus(&fx.spec, &fx.ref_ctx, &wt_reads, &cfg, None).repeat_mut;
+    assert_eq!(rm.status, RepeatMutStatus::NotDetected, "{:?}", rm.calls);
+    for del_unit in [1, 4, 5] {
+        let del = cel_molecule(&umap, Some(del_unit), (0, &mut rng));
+        let full_del = [fx.lf.as_slice(), &del, fx.rf.as_slice()].concat();
+        let mut reads = Vec::new();
+        tile_short_reads(&mut reads, &full_wt, "wt", 12);
+        tile_short_reads(&mut reads, &full_del, "del", 12);
+        let rm = genotype_locus(&fx.spec, &fx.ref_ctx, &reads, &cfg, None).repeat_mut;
+        let cat = rm.calls.first().and_then(|c| c.catalog_id.as_deref());
+        assert_eq!(
+            (rm.status, cat),
+            (RepeatMutStatus::Detected, Some("del1_proximal")),
+            "DEL{del_unit}: {:?}",
+            rm.filters
+        );
+    }
+    Ok(())
+}
