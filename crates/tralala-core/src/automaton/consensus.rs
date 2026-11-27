@@ -440,8 +440,9 @@ fn close_unit_gaps(segments: &[CompiledSegment], spans: &mut [UnitSpanRecord]) {
     }
 }
 
-/// Each read's retallied motif chain over segment `seg_idx`.
-fn segment_chains(seg_idx: usize, decomps: &[ReadDecompOwned]) -> Vec<Vec<u16>> {
+/// Each read's unit chain over segment `seg_idx`: the retallied motif on long reads, the decoded
+/// local unit on short reads (the motif moved bystander polyalanine ALTs there).
+fn segment_chains(seg_idx: usize, decomps: &[ReadDecompOwned], long: bool) -> Vec<Vec<u16>> {
     decomps
         .iter()
         .map(|(_, _, _, spans, mc)| {
@@ -449,7 +450,7 @@ fn segment_chains(seg_idx: usize, decomps: &[ReadDecompOwned]) -> Vec<Vec<u16>> 
                 .iter()
                 .zip(mc)
                 .filter(|s| usize::from(s.0.seg_idx) == seg_idx)
-                .map(|(_, &m)| m)
+                .map(|(s, &m)| if long { m } else { s.local_unit_idx })
                 .collect()
         })
         .collect()
@@ -488,8 +489,11 @@ fn assemble_repeat_consensus_pack(
 ) -> (Vec<u8>, Vec<u8>, bool) {
     let primary_u = pick_primary_start_unit(units.len(), start_ln);
     let mut slots = vec![UnitPileupSlot::new(units.len()); target_n];
-    let primary_u16 = units.get(primary_u).map_or(0, |u| u.motif_idx);
-    let chains = segment_chains(seg_idx, decomps);
+    let primary_u16 = match gate {
+        Some(_) => units.get(primary_u).map_or(0, |u| u.motif_idx),
+        None => u16::try_from(primary_u).unwrap_or(0),
+    };
+    let chains = segment_chains(seg_idx, decomps, gate.is_some());
     // A one-unit segment aligns too once long reads carry another motif block (a `FAME7`
     // `TTTCA` block in a `TTTTA` run): ordinal mapping smears it across jittered reads (#75).
     let labelled = carries_motif_block(&chains, primary_u16, gate);
