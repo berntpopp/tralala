@@ -76,8 +76,18 @@ fn call(span: &[u32], cens: &[u32]) -> Result<Vec<u32>, String> {
 
 /// Alleles of the diploid long-read call.
 fn alleles(span: &[u32], cens: &[u32]) -> Result<Vec<CalledAllele>, String> {
+    alleles_with(span, cens, |_| {})
+}
+
+/// [`alleles`] with the model parameters edited by `edit`.
+fn alleles_with(
+    span: &[u32],
+    cens: &[u32],
+    edit: impl FnOnce(&mut ShortModelParams),
+) -> Result<Vec<CalledAllele>, String> {
     let (locus, ctx) = fixture()?;
-    let prof = profile(&locus, &ctx);
+    let mut prof = profile(&locus, &ctx);
+    edit(&mut prof.short_model);
     let job = LocusJob {
         locus: &locus,
         ref_ctx: &ctx,
@@ -295,5 +305,58 @@ fn spanned_expansion_ci_reaches_longer_censored_reads() -> Result<(), String> {
         one.ci_hi < 700,
         "one long censored read alone must not widen it: {one:?}"
     );
+    Ok(())
+}
+
+/// Longest allele of the diploid call, default parameters or `somatic_km_min_censored_past` 0.
+fn longest(span: &[u32], cens: &[u32], km: bool) -> Result<CalledAllele, String> {
+    let off = |p: &mut ShortModelParams| p.long_censored.somatic_km_min_censored_past = 0;
+    let all = if km {
+        alleles(span, cens)?
+    } else {
+        alleles_with(span, cens, off)?
+    };
+    all.into_iter()
+        .max_by_key(|a| a.repcn)
+        .ok_or_else(|| "no allele".to_owned())
+}
+
+/// #80 sim c9som78c (one somatic mode 900 +- 200 u, ONT): a read spans only molecules shorter
+/// than itself, so the spanning reads favour the short end. 24 molecules 600-1175 (median 887)
+/// read by reads reaching 300-1220 units: those shorter than the molecule end in the repeat
+/// (right-censored). The Kaplan-Meier median sizes the expansion near 887, its CI covers it,
+/// and the allele is somatic; the spanning reads alone call it far lower.
+#[test]
+fn somatic_expansion_is_sized_from_spanning_and_censored_reads() -> Result<(), String> {
+    let (mut span, mut cens) = (vec![5; 30], Vec::new());
+    for i in 0..24_u32 {
+        let (mol, read) = (600 + 25 * i, 300 + 40 * ((7 * i) % 24));
+        if read > mol {
+            span.push(mol);
+        } else {
+            cens.push(read);
+        }
+    }
+    let before = longest(&span, &cens, false)?;
+    assert!(before.repcn < 800, "spanning-only call: {before:?}");
+    let a = longest(&span, &cens, true)?;
+    assert!(a.repcn.abs_diff(887) <= 60, "{a:?}");
+    assert!(a.ci_lo <= 887 && a.ci_hi >= 887, "{a:?}");
+    assert!(a.somatic_sd.is_some(), "{a:?}");
+    Ok(())
+}
+
+/// A germline expansion (600, +-1-unit noise) with censored reads ending below it, and one with
+/// two overshooting censored reads (fold-back, trimming), are called as without the estimator.
+#[test]
+fn germline_expansion_ignores_the_censored_size_estimate() -> Result<(), String> {
+    let span = [
+        [5; 20].as_slice(),
+        &[599, 600, 600, 600, 601, 600, 599, 601],
+    ]
+    .concat();
+    for cens in [&[580, 540, 420, 300][..], &[612, 640, 580, 300]] {
+        assert_eq!(longest(&span, cens, true)?, longest(&span, cens, false)?);
+    }
     Ok(())
 }

@@ -429,6 +429,7 @@ fn solve_polyploid_long(
         &profile.short_model,
     );
     let mode = (profile.assay, &profile.short_model);
+    let widen = (job.ploidy, job.locus, &profile.short_model);
     if let Some((c0, c1)) = supported_split(spanning, &phase, mode) {
         let a0 = call_spanning_cluster(&c0, job.locus, profile, &mut scratch);
         let a1 = call_spanning_cluster(&c1, job.locus, profile, &mut scratch);
@@ -450,7 +451,7 @@ fn solve_polyploid_long(
             } else {
                 (vec![major, minor], phase.gq)
             };
-        censored::widen_to_censored(&mut out, censored, job.ploidy);
+        censored::widen_to_censored(&mut out, (spanning, censored), widen);
         return (out, gq, phase);
     }
 
@@ -459,7 +460,7 @@ fn solve_polyploid_long(
     if job.ploidy >= 2 && censored_expansion_supported(censored, &a_norm, spanning.len()) {
         let a_exp = rescue_censored_allele(censored, job.locus, profile, job.ploidy);
         let mut out = expanded_spanners_to_censored(&refs, (a_norm, a_exp), profile, job.locus);
-        censored::widen_to_censored(&mut out, censored, job.ploidy);
+        censored::widen_to_censored(&mut out, (spanning, censored), widen);
         (out, 55, phase)
     } else {
         homozygous_or_single_read(job, spanning, a_norm, profile, phase)
