@@ -531,6 +531,7 @@ fn json_report_carries_the_sex_object_only_when_given() -> TestResult {
     let sex = SexReport {
         value: Karyotype::Xy.label(),
         source: "auto",
+        method: Some("index_counts"),
         x_auto_ratio: Some(0.5),
         y_auto_ratio: Some(0.25),
     };
@@ -540,7 +541,8 @@ fn json_report_carries_the_sex_object_only_when_given() -> TestResult {
     let v: serde_json::Value = serde_json::from_slice(&buf)?;
     assert_eq!(v["provenance"], prov);
     let want = serde_json::json!({
-        "value": "XY", "source": "auto", "x_auto_ratio": 0.5, "y_auto_ratio": 0.25
+        "value": "XY", "source": "auto", "method": "index_counts",
+        "x_auto_ratio": 0.5, "y_auto_ratio": 0.25
     });
     assert_eq!(v["sex"], want);
     Ok(())

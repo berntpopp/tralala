@@ -47,10 +47,13 @@ Indexed CRAM (`.cram` + `.crai`) is read natively when built with the optional `
 tralala call -r sample.cram -f ref.fa -c catalog.bed --sex XY -o out.vcf
 ```
 
-`--sex auto` infers karyotype only from whole-genome-like BAM index counts; targeted panels and exomes fall back to
-XX with a note, so pass `--sex` for them. The karyotype used is reported on stderr (`--sex auto` only), as
-`##tralala_sex=<Value=XY,Source=auto|fallback|user>` in the VCF, and as a top-level `"sex"` object in `--json`.
-`CRAI` has no per-contig read counts, so pass `--sex` with CRAM (`auto` falls back to XX with a note). Without the
+`--sex auto` infers karyotype from whole-genome-like BAM index counts. Where those fail (targeted panels, exomes,
+CRAM), it compares the median read depth over the called loci and their flanks on non-PAR chrX with that on
+autosomes: below `max_xy_locus_depth_ratio` (0.75) is XY, else XX (X0 reads as XY). It needs at least 3 chrX and
+10 autosomal loci with reads, otherwise it falls back to XX with a note, so pass `--sex` for small panels. The
+karyotype used is reported on stderr (`--sex auto` only), as `##tralala_sex=<Value=XY,Source=auto|fallback|user>` in
+the VCF, and as a top-level `"sex"` object in `--json` (with `"method": "index_counts"|"locus_depth"`).
+`CRAI` has no per-contig read counts, so CRAM uses the locus-depth path only. Without the
 feature, a `.cram` input is rejected with a hint; the stop-gap is to stream it as BAM:
 `samtools view -u -T ref.fa sample.cram | tralala call -r - -f ref.fa ...`.
 

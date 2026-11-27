@@ -216,7 +216,7 @@ fn cli_pack_override_duplicates_and_sex_auto_fallback_for_chr_x() -> TestResult 
     assert!(auto_out.status.success());
     let auto_stderr = String::from_utf8_lossy(&auto_out.stderr);
     assert!(auto_stderr.contains(
-        "tralala: note: --sex auto fell back to XX (insufficient whole-genome index counts); pass --sex XY if male"
+        "tralala: note: --sex auto fell back to XX (insufficient whole-genome index counts and locus depth); pass --sex XY if male"
     ));
     let auto_vcf = String::from_utf8_lossy(&auto_out.stdout);
     assert!(auto_vcf.contains("\n##tralala_sex=<Value=XX,Source=fallback>\n"));
