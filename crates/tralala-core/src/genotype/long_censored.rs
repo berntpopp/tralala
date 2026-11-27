@@ -137,6 +137,28 @@ pub(super) fn join_spanners(
         .for_each(|u| *u = (*u).max(floor));
 }
 
+/// Raises the longest allele's CI to the second-longest censored read (#78): a read ending in the
+/// repeat past the call shows a molecule at least that long (somatic spread, C9orf72); the
+/// second-longest, so one stray or fold-back read alone does not widen it. A triploid call
+/// then repeats its first allele.
+pub(super) fn widen_to_censored(
+    alleles: &mut Vec<CalledAllele>,
+    censored: &[CensoredLongObs],
+    ploidy: usize,
+) {
+    let mut units: Vec<u32> = censored.iter().map(|c| c.min_units).collect();
+    units.sort_unstable_by(|a, b| b.cmp(a));
+    if let (Some(&bound), Some(a)) = (units.get(1), alleles.iter_mut().max_by_key(|a| a.repcn)) {
+        a.ci_hi = a.ci_hi.max(bound);
+    }
+
+    if ploidy == 3
+        && let Some(first) = alleles.first().cloned()
+    {
+        alleles.push(first);
+    }
+}
+
 /// `minor` is stutter of `major` ([`LongCensoredParams::stutter_max_frac`]).
 pub(super) fn is_stutter_of(
     minor: &CalledAllele,
