@@ -11,6 +11,7 @@ use crate::catalog::LocusSpec;
 use crate::genotype::calibrate::SampleProfile;
 use crate::genotype::class_motif::periodicity;
 use crate::genotype::fragment_anchor::ReadAnchorHit;
+use crate::genotype::long_phase::SpanningLongObs;
 use crate::genotype::params::ShortModelParams;
 use crate::genotype::read_evidence::{EvidenceKind, ReadEvidence, of_tract};
 use crate::genotype::types::{CalledAllele, UnitSpread};
@@ -67,6 +68,15 @@ pub struct LongCensoredParams {
     /// fold-back (the read turning onto the other strand); the tail counts up to that point.
     /// `0` disables the scan.
     pub foldback_min_rev_kmers: usize,
+    /// Censored reads past a somatic expansion's spanning median that size it by Kaplan-Meier
+    /// from spanning (exact) and censored (lower-bound) reads together (`3`, #80: spanning reads
+    /// favour short molecules; sim c9som78c 900 +- 200 called 618). `0` disables.
+    pub somatic_km_min_censored_past: usize,
+    /// Spanning spread (max - min) as a share of its median that makes an expansion somatic for
+    /// the Kaplan-Meier size when its somatic sd is unset (too few reads to estimate it).
+    pub somatic_km_min_spread_frac: f64,
+    /// Greenwood standard errors of the Kaplan-Meier median's Brookmeyer-Crowley CI (`1.96`).
+    pub somatic_km_ci_z: f64,
 }
 
 impl LongCensoredParams {
@@ -83,11 +93,14 @@ impl LongCensoredParams {
         stutter_max_frac: 0.05,
         spanner_floor_slack_units: 1,
         spanners_to_size: 2,
+        somatic_km_min_censored_past: 3,
+        somatic_km_min_spread_frac: 0.2,
+        somatic_km_ci_z: 1.96,
     };
 
     /// Validation rules.
     #[must_use]
-    pub(crate) fn rules(self) -> [(&'static str, bool); 5] {
+    pub(crate) fn rules(self) -> [(&'static str, bool); 7] {
         [
             ("long_censored.gap_scale >= 0", self.gap_scale >= 0.0),
             (
@@ -105,6 +118,14 @@ impl LongCensoredParams {
             (
                 "long_censored.foldback_kmer_bp in 1..=32",
                 (1..=32).contains(&self.foldback_kmer_bp),
+            ),
+            (
+                "long_censored.somatic_km_min_spread_frac >= 0",
+                self.somatic_km_min_spread_frac >= 0.0,
+            ),
+            (
+                "long_censored.somatic_km_ci_z > 0",
+                self.somatic_km_ci_z > 0.0,
             ),
         ]
     }
@@ -137,16 +158,23 @@ pub(super) fn join_spanners(
         .for_each(|u| *u = (*u).max(floor));
 }
 
-/// Raises the longest allele's CI to the second-longest censored read (#78): a read ending in the
-/// repeat past the call shows a molecule at least that long (somatic spread, C9orf72); the
-/// second-longest, so one stray or fold-back read alone does not widen it. A triploid call
-/// then repeats its first allele.
+/// Sizes a somatic longest allele from its `spanning` and censored
+/// reads ([`km::somatic_km_size`], #80), then raises its CI to the second-longest censored read
+/// (#78): a read ending in the repeat past the call shows a molecule at least that long (somatic
+/// spread, C9orf72); the second-longest, so one stray or fold-back read alone does not widen it.
+/// A triploid call then repeats its first allele.
 pub(super) fn widen_to_censored(
     alleles: &mut Vec<CalledAllele>,
-    censored: &[CensoredLongObs],
-    ploidy: usize,
+    (spanning, censored): (&[SpanningLongObs], &[CensoredLongObs]),
+    (ploidy, locus, p): (usize, &LocusSpec, &ShortModelParams),
 ) {
     let mut units: Vec<u32> = censored.iter().map(|c| c.min_units).collect();
+    let mut span: Vec<u32> = spanning.iter().map(|o| o.decomp.repcn).collect();
+    span.sort_unstable();
+    if let Some(a) = alleles.iter_mut().max_by_key(|a| a.repcn) {
+        let unit_bp = locus.primary_motif_len;
+        km::somatic_km_size(a, (&span, &units), unit_bp, p.long_censored);
+    }
     units.sort_unstable_by(|a, b| b.cmp(a));
     if let (Some(&bound), Some(a)) = (units.get(1), alleles.iter_mut().max_by_key(|a| a.repcn)) {
         a.ci_hi = a.ci_hi.max(bound);
@@ -434,6 +462,9 @@ pub(super) fn rescue_censored_allele(
         spread: None,
     }
 }
+
+#[path = "long_censored_km.rs"]
+mod km;
 
 #[cfg(test)]
 #[path = "long_censored_tests.rs"]
