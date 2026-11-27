@@ -87,6 +87,7 @@ fn allele(repcn: u32, class: &str) -> crate::genotype::types::CalledAllele {
         somatic_sd: None,
         cpg_meth: None,
         spread: None,
+        km_sized: false,
     }
 }
 

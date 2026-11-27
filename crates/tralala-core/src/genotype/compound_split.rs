@@ -213,6 +213,7 @@ mod tests {
                 somatic_sd: None,
                 cpg_meth: None,
                 spread: None,
+                km_sized: false,
             })
             .collect()
     }

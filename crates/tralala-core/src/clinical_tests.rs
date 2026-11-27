@@ -282,6 +282,7 @@ fn class_ambiguous_worst_band_is_inconclusive_not_affected() {
         somatic_sd: None,
         cpg_meth: None,
         spread: None,
+        km_sized: false,
     };
     let (bands, zyg, unres) = super::locus_fields(&spec, &[al(2, 87, false), al(2, 87, false)], 2);
     assert!(unres);
@@ -318,6 +319,7 @@ fn ambiguous_allele_that_decides_nothing_keeps_the_status() {
         somatic_sd: None,
         cpg_meth: None,
         spread: None,
+        km_sized: false,
     };
     let alleles = [
         al(2, 87, false, "default"),

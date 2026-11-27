@@ -460,6 +460,7 @@ pub(super) fn rescue_censored_allele(
         somatic_sd: None,
         cpg_meth,
         spread: None,
+        km_sized: false,
     }
 }
 
