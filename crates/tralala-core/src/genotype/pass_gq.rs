@@ -3,12 +3,17 @@
 use serde::{Deserialize, Serialize};
 
 use super::calibrate::SampleProfile;
+use super::fragment::ClassifiedFragments;
 use super::long::gq::SOMATIC_SE_FLAG;
 use super::{CalledAllele, LocusCall};
 
 /// `STR_FLAGS` value of a short-read het one unit apart whose minor allele has few enclosing
 /// fragments (ws-9d): its `GQ` is capped at the `PASS` floor.
 pub const THIN_PM1_FLAG: &str = "THIN_PM1";
+
+/// `STR_FLAGS` value of a short-read call no read encloses whose allele no read could enclose
+/// and no partial pins (#84): its `GQ` is capped under the `PASS` floor (`LowGQ`).
+pub const UNENCLOSABLE_FLAG: &str = "UNENCLOSABLE";
 
 /// `VCF` header line for [`THIN_PM1_FLAG`] (written when a call carries it).
 pub const THIN_PM1_META: &str = "##tralala_str_flag=<ID=THIN_PM1,Description=\"Het one repeat unit apart whose minor allele has at most pass_gq.thin_pm1_max_minor_fragments enclosing fragments: GQ capped at the PASS floor (sim: such hets are ~10 % wrong at GQ < 40)\">";
@@ -29,7 +34,7 @@ pub struct PassGqParams {
     /// length the band, not the unit, is what a report needs (sim ONT C9 7/400: `GQ` 1).
     pub long_band_pass: bool,
     /// `GQ` cap (`14`, under the short-read floor: `LowGQ`) of a short-read call no read encloses
-    /// with an allele longer than a read can enclose ([`Self::cap_unenclosable`]); `99` turns it
+    /// with an allele longer than a read can enclose and no partial pins (`cap_unenclosable`); `99` turns it
     /// off. Partials and pairs alone set its exact size (#84 sim exome: 2 of 12 such `PASS`
     /// calls wrong, `RCPS_EIF4A3` 10/10 as 8/8 `GQ` 16, against 1.1 % of enclosed ones).
     pub unenclosable_max_gq: u32,
@@ -91,14 +96,28 @@ impl PassGqParams {
         }
     }
 
-    /// Caps `call`'s `GQ` at `unenclosable_max_gq` when it has no enclosing read and an allele
-    /// whose bp plus both `enclosing_min_anchor_bp` anchors exceed the read length: no read
-    /// could enclose it.
-    pub fn cap_unenclosable(&self, call: &mut LocusCall, prof: &SampleProfile) {
+    /// Lowers `call`'s `GQ` to `unenclosable_max_gq` and flags it [`UNENCLOSABLE_FLAG`] when it has
+    /// no enclosing read and an unpinned allele whose bp plus both `enclosing_min_anchor_bp`
+    /// anchors exceed the read length. A flanking partial that reads through every variable
+    /// counted repeat into the next segment (`closes_count`) at the allele's count pins it:
+    /// `DM2_CNBP` CCTG beside its TCTG/TG runs, never the all-counted `RCPS_EIF4A3` (#84).
+    pub(crate) fn cap_unenclosable(
+        &self,
+        call: &mut LocusCall,
+        prof: &SampleProfile,
+        frags: &ClassifiedFragments,
+    ) {
         let anchors = 2.0 * crate::num::usize_to_f64(prof.short_model.enclosing_min_anchor_bp);
-        let long = |a: &CalledAllele| f64::from(a.allele_bp) + anchors > prof.mean_read_len;
-        if call.read_counts.enclosing == 0 && call.alleles.iter().any(long) {
-            call.gq = call.gq.min(self.unenclosable_max_gq);
+        let pinned =
+            |n: u32| (frags.flanking_partials.iter()).any(|f| f.closes_count && f.min_units == n);
+        let open = |a: &CalledAllele| {
+            f64::from(a.allele_bp) + anchors > prof.mean_read_len && !pinned(a.repcn)
+        };
+        // Flagged only where the cap lowers `GQ`: a call already under it says nothing new.
+        let cap = self.unenclosable_max_gq;
+        if call.gq > cap && call.read_counts.enclosing == 0 && call.alleles.iter().any(open) {
+            call.gq = cap;
+            call.str_flags.push(UNENCLOSABLE_FLAG.to_owned());
         }
     }
 }
