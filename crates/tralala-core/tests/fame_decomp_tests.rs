@@ -7,8 +7,8 @@ use std::fs;
 use std::path::PathBuf;
 
 use tralala_core::automaton::{
-    ConsensusRead, DecompScratch, build_motif_guided_consensus, decompose_slice,
-    decompose_slice_for_branch,
+    ConsensusRead, DecompScratch, LongConsensusParams, build_motif_guided_consensus,
+    decompose_slice, decompose_slice_for_branch,
 };
 use tralala_core::catalog::{LocusSpec, load_pack_json};
 use tralala_core::rng::RngStream;
@@ -38,7 +38,7 @@ fn decomp(name: &str, seq: &[u8]) -> Result<(u32, Vec<u32>), Box<dyn Error>> {
         seq,
         None,
         false,
-        &mut DecompScratch::for_long_reads(),
+        &mut DecompScratch::for_long_reads(LongConsensusParams::DEFAULT),
     );
     Ok((d.repcn, d.motif_counts))
 }
@@ -85,7 +85,7 @@ fn fame7_consensus_keeps_embedded_tttca() -> TestResult {
             quals_ref_plus: None,
         })
         .collect();
-    let mut sc = DecompScratch::for_long_reads();
+    let mut sc = DecompScratch::for_long_reads(LongConsensusParams::DEFAULT);
     // The cluster builds on the pathogenic class (one-unit segments), as the sim call did.
     let b = (locus.branches.iter().position(|b| b.id == "pathogenic")).ok_or("no branch")?;
     let cons = build_motif_guided_consensus(&locus, b, 312, &cons_reads, &mut sc)?;

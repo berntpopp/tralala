@@ -15,7 +15,8 @@ mod variant_scan;
 pub use consensus::{ConsensusAllele, ConsensusRead, build_motif_guided_consensus};
 pub(crate) use decomposer::decompose_slice_with_spans;
 pub use decomposer::{
-    DecompScratch, decompose_slice, decompose_slice_for_branch, decompose_slice_with_branches,
+    DecompScratch, LongConsensusParams, decompose_slice, decompose_slice_for_branch,
+    decompose_slice_with_branches,
 };
 pub use frameshift::FrameshiftCall;
 pub(crate) use variant_scan::UnitSpanRecord;

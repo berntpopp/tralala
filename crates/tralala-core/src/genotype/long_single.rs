@@ -20,6 +20,11 @@ const SINGLE_READ_FLAG: &str = "SINGLE_READ_ALLELE";
 /// already clean repeat (`is_repeat_like`, enforced for >= 30 bp; the bp floor validates >= 30).
 /// That read then calls the second allele, the others recall the normal one, at GQ
 /// `single_read_allele_gq` (see [`flag_single_read_allele`]).
+/// The long-read decomposition workspace under `profile`'s `long_consensus` gate.
+pub(super) fn long_scratch(profile: &SampleProfile) -> DecompScratch {
+    DecompScratch::for_long_reads(profile.short_model.long_consensus)
+}
+
 pub(super) fn homozygous_or_single_read(
     job: &LocusJob<'_>,
     spanning: &[SpanningLongObs],
@@ -35,7 +40,7 @@ pub(super) fn homozygous_or_single_read(
     let (Some(one), None) = (long.next(), long.next()) else {
         return (vec![a_norm; job.ploidy], phase.gq, phase);
     };
-    let mut scratch = DecompScratch::for_long_reads();
+    let mut scratch = long_scratch(profile);
     let a_exp = call_spanning_cluster(&[one], job.locus, profile, &mut scratch);
     if !is_pathogenic_if_banded(job, &a_exp) {
         return (vec![a_norm; job.ploidy], phase.gq, phase);

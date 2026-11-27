@@ -36,7 +36,8 @@ pub(crate) struct RawDpPath {
 /// Reusable heap buffers for `base_dp`.
 #[derive(Debug, Default)]
 pub(crate) struct BaseDpScratch {
-    /// Long-read slices: a template deletion costs at least this column's mismatch (#81).
+    /// Long-read slices: deleting a homopolymer-plus-one unit's odd base costs at least this
+    /// column's mismatch (#81).
     pub(crate) del_at_mismatch: bool,
     graph: StateGraphBuffers,
     bnd_scores: Vec<f64>,
@@ -167,9 +168,11 @@ fn apply_repeat_wraparound(
     }
 }
 
-/// `ln_del` prices a template deletion; on long reads it is never cheaper than the column's
-/// mismatch, else a run of one-substitution units (a pure `TTTTT` decoy in a `TTTTA` run)
-/// decodes as more units that each drop a base (#81).
+/// `ln_del` prices deleting a homopolymer-plus-one unit's odd base; on long reads it is never
+/// cheaper than the column's mismatch, else a run of one-substitution units (a pure `TTTTT`
+/// decoy in a `TTTTA` run) decodes as more units that each drop their `A` (#81). Every other
+/// deletion keeps the flat price: pricing them all so shifted 1000-1500-unit pure tracts
+/// (`CAG`, `ATTCT`, `AAGGG`) 1-2 units down.
 fn relax_template_deletions(
     branch: &ClassBranch,
     (col_offset, ln_del): (usize, f64),
@@ -192,7 +195,12 @@ fn relax_template_deletions(
         } else {
             u16::try_from(st_i - 1).unwrap_or(0)
         };
-        let cand = prev_val + ln_del;
+        let cand = prev_val
+            + if sc.graph.states[st_i].odd_base {
+                ln_del
+            } else {
+                LN_DEL
+            };
         if cand > sc.dp_cur[st_i] {
             sc.dp_cur[st_i] = cand;
             sc.bp_grid[col_offset + st_i] = BpCell {

@@ -183,6 +183,7 @@ impl Default for ShortModelParams {
             insert_window: super::super::insert_window::InsertWindowParams::DEFAULT,
             long_gq: super::super::long::gq::LongGqParams::DEFAULT,
             long_censored: super::super::long::censored::LongCensoredParams::DEFAULT,
+            long_consensus: crate::automaton::LongConsensusParams::DEFAULT,
             mosaic_gq: super::super::mosaic_gq::MosaicGqParams::DEFAULT,
             mc_split: super::super::mc_split::McSplitParams::DEFAULT,
             catalog_mc: super::super::catalog_mc::CatalogMcParams::DEFAULT,

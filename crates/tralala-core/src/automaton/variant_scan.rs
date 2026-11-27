@@ -113,11 +113,11 @@ fn match_variant_on_span(
 /// of the branch (same length) with fewer mismatches counts as that unit's motif. Catalogue
 /// `FMR1 (CGG)n(AGG)n`: an `AGG` inside the `CGG` run decodes as a mismatched `CGG` unit,
 /// yet it is one of the allele's `AGG`s.
-/// `unit_chain[k]` (the motif of span `k`) is relabelled alike. The candidates span every class
-/// branch of the locus: a class motif embedded off-structure in the default run (`FAME7` `TTTCA`
-/// inside `TTTTA`, no `TATTA`) is still that class motif (#75).
+/// `unit_chain[k]` (the motif of span `k`) is relabelled alike. The candidates span the units
+/// of `classes` (long reads: every class branch of the locus, so a class motif embedded
+/// off-structure in the default run, `FAME7` `TTTCA` inside `TTTTA`, is that motif, #75).
 pub(crate) fn retally_motif_counts(
-    (locus, branch): (&LocusSpec, &ClassBranch),
+    (classes, branch): (&[ClassBranch], &ClassBranch),
     (slice_pack, spans): (&[u8], &[UnitSpanRecord]),
     motif_counts: &mut [u32],
     unit_chain: &mut [u16],
@@ -128,8 +128,7 @@ pub(crate) fn retally_motif_counts(
             _ => None,
         }
     }
-    let all: Vec<&UnitDef> = locus
-        .branches
+    let all: Vec<&UnitDef> = classes
         .iter()
         .flat_map(|b| &b.segments)
         .filter_map(repeat_units)

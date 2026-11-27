@@ -1,5 +1,7 @@
 //! Scratch-reusing repeat slice decomposer (`decompose_slice`, `Opus I8` & `Opus M4`).
 
+use serde::{Deserialize, Serialize};
+
 use crate::automaton::base_dp::{BaseDpScratch, RawDpPath, run_base_dp};
 use crate::automaton::motif_switch::try_dynamic_motif_switch;
 use crate::automaton::unit_viterbi::{UnitViterbiScratch, run_unit_viterbi};
@@ -17,6 +19,44 @@ const DYNAMIC_MOTIF_PURITY_TRIGGER: f64 = 0.70;
 /// Small tie-breaking scale on `ClassBranch::ln_prior` for per-slice branch selection.
 const PRIOR_TIE_BREAK_SCALE: f64 = 0.05;
 
+/// The `"long_consensus"` JSON section: when a long-read cluster's one-unit segment is aligned
+/// by its reads' motif chains instead of by unit ordinal (#75, #81 revision).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct LongConsensusParams {
+    /// Equal consecutive other-motif units a read needs to carry a block (`3`): ONT noise
+    /// relabels lone units of a long pure tract, never three in a row (`FAME7` ins12: 12).
+    pub block_min_run: usize,
+    /// Share of the cluster's reads that must carry such a block (`0.25`; at least two).
+    pub block_min_read_share: f64,
+}
+
+impl LongConsensusParams {
+    /// The defaults.
+    pub const DEFAULT: Self = Self {
+        block_min_run: 3,
+        block_min_read_share: 0.25,
+    };
+
+    /// Validation rules.
+    #[must_use]
+    pub(crate) fn rules(self) -> [(&'static str, bool); 2] {
+        [
+            ("long_consensus.block_min_run >= 2", self.block_min_run >= 2),
+            (
+                "long_consensus.block_min_read_share in [0, 1]",
+                (0.0..=1.0).contains(&self.block_min_read_share),
+            ),
+        ]
+    }
+}
+
+impl Default for LongConsensusParams {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
 /// Reusable scratch workspace eliminating per-read heap allocations across `decompose_slice` calls.
 #[derive(Debug, Default)]
 pub struct DecompScratch {
@@ -24,6 +64,8 @@ pub struct DecompScratch {
     qual_rev_buf: Vec<u8>,
     base_dp: BaseDpScratch,
     unit_vit: UnitViterbiScratch,
+    /// Long-read workspace only: the motif-block gate of the consensus alignment.
+    pub(crate) long_consensus: Option<LongConsensusParams>,
 }
 
 impl DecompScratch {
@@ -33,14 +75,17 @@ impl DecompScratch {
         Self::default()
     }
 
-    /// A workspace for long-read slices: a template deletion is priced no cheaper than a
-    /// mismatch at that base, so a pure decoy run of one-substitution units (`TTTTT` in a
-    /// `TTTTA` run) keeps its unit count instead of decoding as more units that each drop a base
-    /// (#81). Short reads keep the flat deletion price their mixed-unit parses are tuned on.
+    /// A workspace for long-read slices: deleting a homopolymer-plus-one unit's odd base is
+    /// priced no cheaper than a mismatch there, so a pure decoy run of one-substitution units
+    /// (`TTTTT` in a `TTTTA` run) keeps its unit count instead of decoding as more units that
+    /// each drop their `A` (#81); a unit relabels to another class's motif (#75); and a cluster
+    /// aligns by motif chain when its reads carry a block of another motif (`p`). Short reads
+    /// keep the flat deletion price and branch-own relabelling their parses are tuned on.
     #[must_use]
-    pub fn for_long_reads() -> Self {
+    pub fn for_long_reads(p: LongConsensusParams) -> Self {
         let mut s = Self::default();
         s.base_dp.del_at_mismatch = true;
+        s.long_consensus = Some(p);
         s
     }
 }
@@ -140,7 +185,12 @@ pub(crate) fn decompose_branch_with_spans(
     }
     let mut raw = run_raw_branch_dp(locus, branch, view, is_partial, scratch)?;
     let (mc, chain) = (&mut raw.motif_counts, &mut raw.unit_chain);
-    retally_motif_counts((locus, branch), (view.seq, &raw.unit_spans), mc, chain);
+    let classes = if scratch.long_consensus.is_some() {
+        &locus.branches[..]
+    } else {
+        std::slice::from_ref(branch)
+    };
+    retally_motif_counts((classes, branch), (view.seq, &raw.unit_spans), mc, chain);
     let (detected_variants, rescued_edits) =
         scan_unit_variants(locus, branch, view.seq, &raw.unit_spans);
     let adj_edits = raw.total_edits.saturating_sub(rescued_edits);
