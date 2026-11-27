@@ -52,9 +52,10 @@ pub struct ShortMutEvalEnv<'a> {
     /// Reference repeat bases (`&[]` when unknown): a novel-tier mutant `k`-mer found there is
     /// reference sequence (hg38 MUC1 has a 61-bp X unit), not an edit (#86).
     pub ref_repeat: &'a [u8],
-    /// Least diploid per-position wild-type depth for a novel-tier call or a negative, else
-    /// Inconclusive `LowDepth` (#86; `0.0` disables).
-    pub min_depth: f64,
+    /// Thin-support floor `(min depth, min ALT fragments, min ln BF)`: under the diploid
+    /// per-position wild-type depth, a negative is Inconclusive `LowDepth` and a novel call
+    /// needs both evidence bars (#86; depth `0.0` disables).
+    pub novel_floor: (f64, u32, f64),
 }
 
 type RoleMap = FxHashMap<u64, Vec<ShortKmerRole>>;
@@ -634,7 +635,7 @@ pub fn evaluate_short_repeat_mut(env: &ShortMutEvalEnv<'_>) -> RepeatMutReport {
     }
     rank_short_calls(&mut raw_calls);
     let p_f = usize_to_f64(env.ploidy);
-    let thin = gate_novel_support(&mut raw_calls, wt_per_hap * p_f, env.min_depth);
+    let thin = gate_novel_support(&mut raw_calls, wt_per_hap * p_f, env.novel_floor);
     let (status, filters) =
         classify_short_mut_status(&raw_calls, (strand_bias_seen, thin), d_hat_u * p_f, max_wt);
     RepeatMutReport {
@@ -676,7 +677,11 @@ pub(crate) fn evaluate_short_locus_mut(
         adapters: p.adapters,
         left_flank: job.ref_ctx.flanks(job.locus).0,
         ref_repeat: &job.ref_ctx.ref_bases,
-        min_depth: p.mut_short_min_depth,
+        novel_floor: (
+            p.mut_short_min_depth,
+            p.mut_short_thin_min_alt,
+            p.mut_short_thin_min_ln_bf,
+        ),
     });
     gate_unresolved_length(&mut rep, alleles, p);
     rep

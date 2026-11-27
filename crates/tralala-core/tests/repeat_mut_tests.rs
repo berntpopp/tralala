@@ -7,7 +7,7 @@ use std::path::Path;
 
 use tralala_core::catalog::{IntraUnitVariant, LocusSpec, load_pack_json};
 use tralala_core::genotype::{AssayMode, GenotypeConfig, PcrMode, TechMode, genotype_locus};
-use tralala_core::repeat_mut::{RepeatMutStatus, VntrMutFilter, VntrMutTier};
+use tralala_core::repeat_mut::{RepeatMutReport, RepeatMutStatus, VntrMutFilter, VntrMutTier};
 use tralala_core::seq::revcomp_bytes;
 
 mod repeat_mut_common;
@@ -548,10 +548,9 @@ fn reference_carried_odd_unit_is_not_a_novel_short_read_call() -> TestResult {
     Ok(())
 }
 
-/// A few stray short reads carrying a non-reference novel frameshift are too little on-target
-/// support for a novel call: Inconclusive `LowDepth`, never detected 1/1 (#86).
-#[test]
-fn novel_call_on_a_few_stray_short_reads_is_low_depth() -> TestResult {
+/// Short-read MUC1 call on a WT reference: haplotype 1 is `X:25_26insT` when `hom`, else wild
+/// type; haplotype 2 always carries it. Pairs tile every `step` bp per haplotype.
+fn muc1_novel_ins_t(hom: bool, step: usize) -> Result<RepeatMutReport, Box<dyn Error>> {
     let muc1 = load_bundled_muc1()?;
     let umap = muc1_unit_map(&muc1);
     let wt_plus = revcomp_bytes(&build_muc1_pack_array(&umap, 26, None));
@@ -560,19 +559,50 @@ fn novel_call_on_a_few_stray_short_reads_is_low_depth() -> TestResult {
     x_ins.insert(25, b'T');
     let nov_plus = revcomp_bytes(&build_muc1_pack_array(&umap, 26, Some((11, "X", &x_ins))));
     let full_nov = [fx.lf.as_slice(), &nov_plus, fx.rf.as_slice()].concat();
+    let full_wt = [fx.lf.as_slice(), &wt_plus, fx.rf.as_slice()].concat();
     let mut reads = Vec::new();
-    tile_short_reads(&mut reads, &full_nov, "h1", 100);
-    tile_short_reads(&mut reads, &full_nov, "h2", 100);
-    let cfg = GenotypeConfig::default();
-    let rm = genotype_locus(&fx.spec, &fx.ref_ctx, &reads, &cfg, None).repeat_mut;
-    assert_eq!(
-        (rm.status, rm.filters.as_slice()),
-        (
-            RepeatMutStatus::Inconclusive,
-            &[VntrMutFilter::LowDepth][..]
-        ),
-        "{:?}",
-        rm.calls
+    tile_short_reads(
+        &mut reads,
+        if hom { &full_nov } else { &full_wt },
+        "h1",
+        step,
     );
+    tile_short_reads(&mut reads, &full_nov, "h2", step);
+    let cfg = GenotypeConfig::default();
+    Ok(genotype_locus(&fx.spec, &fx.ref_ctx, &reads, &cfg, None).repeat_mut)
+}
+
+/// A few stray short reads carrying a non-reference novel frameshift are too little on-target
+/// support for a novel call: Inconclusive `LowDepth`, never detected 1/1 (#86).
+#[test]
+fn novel_call_on_a_few_stray_short_reads_is_low_depth() -> TestResult {
+    let rm = muc1_novel_ins_t(true, 140)?;
+    let got = (rm.status, rm.filters.as_slice());
+    let want = (
+        RepeatMutStatus::Inconclusive,
+        &[VntrMutFilter::LowDepth][..],
+    );
+    assert_eq!(got, want, "{:?}", rm.calls);
+    Ok(())
+}
+
+/// Under the depth floor a well-supported novel frameshift (>= 5 ALT fragments, ln BF >= 20)
+/// stays detected: the floor is for weak evidence only (#86, sim MUC1 10-15x).
+#[test]
+fn well_supported_novel_call_at_thin_depth_stays_detected() -> TestResult {
+    let rm = muc1_novel_ins_t(true, 100)?;
+    assert_eq!(rm.status, RepeatMutStatus::Detected, "{:?}", rm.filters);
+    assert_eq!(rm.calls[0].canonical_name, "X:25_26insT");
+    Ok(())
+}
+
+/// Short-read MUC1 novel het/hom at ~10x per haplotype: one copy vs two (#85).
+#[test]
+fn short_muc1_novel_het_is_one_copy_and_hom_two() -> TestResult {
+    for (hom, want) in [(false, 1_u8), (true, 2)] {
+        let rm = muc1_novel_ins_t(hom, 30)?;
+        let cs = rm.calls.first().map(|c| (c.copy_state, c.mut_count));
+        assert_eq!(cs.map(|c| c.0), Some(want), "hom={hom}: {cs:?}");
+    }
     Ok(())
 }
