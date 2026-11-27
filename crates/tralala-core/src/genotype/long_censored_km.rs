@@ -107,6 +107,8 @@ pub(super) fn somatic_km_size(
     a.ci_lo = km.lo.unwrap_or(median).min(median);
     a.ci_hi = a.ci_hi.max(km.hi.unwrap_or(median)).max(median);
     a.allele_bp = median.saturating_mul(unit_bp);
+    // The spanning consensus is shorter than the new size: emit the symbolic allele.
+    a.alt_seq = None;
     if let [only] = a.motif_counts.as_mut_slice() {
         *only = median;
     }
