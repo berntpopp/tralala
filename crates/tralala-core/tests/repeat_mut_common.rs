@@ -101,3 +101,50 @@ pub(crate) fn add_noisy_ont_spanning_reads(
         });
     }
 }
+
+/// Tiles 2x150 bp pairs (420 bp inserts) every `step_bp` across one plus-strand molecule.
+pub(crate) fn tile_short_reads(
+    out: &mut Vec<RawReadRecord>,
+    full_mol_plus: &[u8],
+    tag: &str,
+    step_bp: usize,
+) {
+    let (rlen, ins_len) = (150_usize, 420_usize);
+    let (mut pos, mut idx) = (0_usize, 0_usize);
+    while pos + ins_len <= full_mol_plus.len() {
+        let qn = format!("{tag}_{idx}").into_bytes();
+        let r2_start = pos + ins_len - rlen;
+        out.push(RawReadRecord {
+            qname: qn.clone(),
+            seq: full_mol_plus[pos..pos + rlen].to_vec(),
+            qual: vec![35; rlen],
+            ref_id: 0,
+            pos0: i64::try_from(pos).unwrap_or(0),
+            end0: i64::try_from(pos + rlen).unwrap_or(0),
+            mapq: 60,
+            flag: 0x1 | 0x2 | 0x20 | 0x40,
+            next_ref_id: 0,
+            next_pos0: i64::try_from(r2_start).unwrap_or(0),
+            tlen: 420,
+            cigar_ops: vec![150_u32 << 4],
+            ..RawReadRecord::default()
+        });
+        out.push(RawReadRecord {
+            qname: qn,
+            seq: full_mol_plus[r2_start..pos + ins_len].to_vec(),
+            qual: vec![35; rlen],
+            ref_id: 0,
+            pos0: i64::try_from(r2_start).unwrap_or(0),
+            end0: i64::try_from(pos + ins_len).unwrap_or(0),
+            mapq: 60,
+            flag: 0x1 | 0x2 | 0x10 | 0x80,
+            next_ref_id: 0,
+            next_pos0: i64::try_from(pos).unwrap_or(0),
+            tlen: -420,
+            cigar_ops: vec![150_u32 << 4],
+            ..RawReadRecord::default()
+        });
+        pos += step_bp;
+        idx += 1;
+    }
+}

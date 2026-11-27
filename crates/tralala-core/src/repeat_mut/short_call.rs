@@ -7,13 +7,14 @@ use crate::catalog::LocusSpec;
 use crate::genotype::adapters::AdapterParams;
 use crate::genotype::calibrate::SampleProfile;
 use crate::genotype::params::ShortModelParams;
-use crate::genotype::types::{AssayMode, CalledAllele, PcrMode, RawReadRecord};
+use crate::genotype::types::{AssayMode, CalledAllele, LocusJob, PcrMode, RawReadRecord};
 use crate::num::{
     exact_binomial_tail_ln, f64_to_u32_clamped, ln_neg_binomial_pmf, u32_to_f64, usize_to_f64,
 };
 use crate::repeat_mut::short_index::{
     CompiledMutHypothesis, NUM_RUN_BUCKETS, ShortKmerRole, ShortRepeatMutIndex,
 };
+use crate::repeat_mut::short_len_gate::gate_unresolved_length;
 use crate::repeat_mut::short_tpl::{filter_competing_mutants, score_template_on_read};
 use crate::repeat_mut::{
     RepeatMutReport, RepeatMutStatus, VntrMutFilter, VntrMutTier, VntrMutationCall,
@@ -46,7 +47,11 @@ pub struct ShortMutEvalEnv<'a> {
     pub est_units_per_hap: f64,
     /// Adapters trimmed off read-through reads before tallying.
     pub adapters: AdapterParams,
+    /// Reference 5' flank (`&[]` when unknown): joins edits in a unit no unit precedes (#79).
+    pub left_flank: &'a [u8],
 }
+
+type RoleMap = FxHashMap<u64, Vec<ShortKmerRole>>;
 
 #[derive(Default)]
 struct FragTally {
@@ -121,14 +126,14 @@ fn fill_window_min_quals(quals: &[u8], seq_len: usize, k: usize, out: &mut Vec<u
 }
 
 fn accumulate_read_kmers(
-    idx: &ShortRepeatMutIndex,
+    (idx, kmer_roles): (&ShortRepeatMutIndex, &RoleMap),
     read_ctx: (&[u8], bool),
     win_quals: &[u8],
     tally: &mut FragTally,
 ) {
     let (clean_seq, is_rev) = read_ctx;
     for_each_canonical_kmer(clean_seq, idx.k, |pos, km, read_is_rc| {
-        let Some(roles) = idx.kmer_roles.get(&km) else {
+        let Some(roles) = kmer_roles.get(&km) else {
             return;
         };
         let q_win = win_quals.get(pos).copied().unwrap_or(0);
@@ -185,7 +190,7 @@ fn accumulate_read_kmers(
 }
 
 fn tally_fragments(
-    idx: &ShortRepeatMutIndex,
+    (idx, kmer_roles): (&ShortRepeatMutIndex, &RoleMap),
     reads: &[RawReadRecord],
     (assay, adapters): (AssayMode, &AdapterParams),
 ) -> LocusTallySummary {
@@ -218,7 +223,7 @@ fn tally_fragments(
         });
         fill_window_min_quals(clean_quals, clean_seq.len(), idx.k, &mut win_quals);
         accumulate_read_kmers(
-            idx,
+            (idx, kmer_roles),
             (clean_seq, r.is_reverse()),
             &win_quals,
             &mut tallies[f_idx],
@@ -560,7 +565,8 @@ pub fn evaluate_short_repeat_mut(env: &ShortMutEvalEnv<'_>) -> RepeatMutReport {
     let Some(idx) = env.locus.repeat_mut_index() else {
         return RepeatMutReport::default();
     };
-    let sum = tally_fragments(idx, env.reads, (env.assay, &env.adapters));
+    let roles = idx.roles_with_left_flank(env.left_flank);
+    let sum = tally_fragments((idx, &roles), env.reads, (env.assay, &env.adapters));
     let (d_hat_u, max_wt) =
         estimate_cross_checked_hap_depth(&sum, env.ploidy, env.est_units_per_hap);
     let base_floor = if env.pcr == PcrMode::PcrFree {
@@ -621,21 +627,22 @@ pub(crate) fn mean_units(alleles: &[CalledAllele], none_units: f64) -> f64 {
 /// Evaluates `ShortRepeatMutIndex` (`catalog` + bounded `novel` tier) on retained short reads.
 #[must_use]
 pub(crate) fn evaluate_short_locus_mut(
-    locus: &LocusSpec,
-    reads: &[RawReadRecord],
+    job: &LocusJob<'_>,
     alleles: &[CalledAllele],
-    ploidy: usize,
     mode: (AssayMode, PcrMode, &ShortModelParams),
 ) -> RepeatMutReport {
     let p = mode.2;
     let mean_u = mean_units(alleles, p.mut_default_units_per_hap);
-    evaluate_short_repeat_mut(&ShortMutEvalEnv {
-        locus,
-        reads,
-        ploidy,
+    let mut rep = evaluate_short_repeat_mut(&ShortMutEvalEnv {
+        locus: job.locus,
+        reads: job.reads,
+        ploidy: job.ploidy,
         assay: mode.0,
         pcr: mode.1,
         est_units_per_hap: mean_u.max(p.mut_short_min_units_per_hap),
         adapters: p.adapters,
-    })
+        left_flank: job.ref_ctx.flanks(job.locus).0,
+    });
+    gate_unresolved_length(&mut rep, alleles, p);
+    rep
 }
