@@ -471,4 +471,33 @@ impl ShortRepeatMutIndex {
         }
         Cow::Owned(roles)
     }
+
+    /// Drops the novel-tier mutant roles of `k`-mers in the reference repeat `ref_repeat`: a
+    /// reference unit is no edit, however unlike the pack's units it is (#86).
+    pub(crate) fn mask_reference_novel(
+        &self,
+        roles: &mut Cow<'_, FxHashMap<u64, Vec<ShortKmerRole>>>,
+        ref_repeat: &[u8],
+    ) {
+        let novel_mut = |r: &ShortKmerRole| {
+            matches!(r, ShortKmerRole::Mutant { hyp_idx, .. }
+                if self.hypotheses.get(usize::from(*hyp_idx))
+                    .is_some_and(|h| h.tier == VntrMutTier::Novel))
+        };
+        let mut hits = Vec::new();
+        for_each_canonical_kmer(ref_repeat, self.k, |_, km, _| {
+            if roles.get(&km).is_some_and(|v| v.iter().any(novel_mut)) {
+                hits.push(km);
+            }
+        });
+        if hits.is_empty() {
+            return;
+        }
+        let map = roles.to_mut();
+        for km in hits {
+            if let Some(v) = map.get_mut(&km) {
+                v.retain(|r| !novel_mut(r));
+            }
+        }
+    }
 }

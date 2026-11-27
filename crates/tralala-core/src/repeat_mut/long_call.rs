@@ -526,6 +526,9 @@ pub(crate) fn evaluate_long_repeat_mut(env: &LongMutEvalEnv<'_>) -> RepeatMutRep
                 est_units_per_hap: env.est_units_per_hap,
                 adapters: env.adapters,
                 left_flank: &[],
+                // The long-read fallback keeps its pre-#86 novel tier: no reference, no floor.
+                ref_repeat: &[],
+                min_depth: 0.0,
             });
         }
         return RepeatMutReport {
