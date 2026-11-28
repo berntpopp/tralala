@@ -590,6 +590,9 @@ pub struct LocusCall {
     /// Pooled pure pairs the call took, with read evidence enabled ([`crate::genotype::read_evidence`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pool_evidence: Option<crate::genotype::read_evidence::PoolEvidence>,
+    /// `(HEMI_RATIO, HEMI_P)` of a long-read hom the hemizygous depth test evaluated (#89).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hemi_test: Option<(f64, f64)>,
 }
 
 /// Internal per-locus calling context bundling slice references (`<= 5` fn argument hygiene).
@@ -687,6 +690,7 @@ impl LocusJob<'_> {
             mosaic_switch: false,
             read_evidence: None,
             pool_evidence: None,
+            hemi_test: None,
         }
     }
 }

@@ -67,6 +67,7 @@ fn call(units: (u32, u32), reads: u32, pos: u64) -> LocusCall {
         mosaic_switch: false,
         read_evidence: None,
         pool_evidence: None,
+        hemi_test: None,
     }
 }
 
@@ -77,6 +78,14 @@ fn sample(probe: LocusCall) -> Vec<LocusCall> {
         .collect();
     calls.push(probe);
     calls
+}
+
+/// `c` without its depth test (`INFO/HEMI_RATIO`, `HEMI_P`): the call itself.
+fn untested(c: &LocusCall) -> LocusCall {
+    LocusCall {
+        hemi_test: None,
+        ..c.clone()
+    }
 }
 
 fn marked(calls: &mut [LocusCall]) -> &LocusCall {
@@ -95,7 +104,16 @@ fn half_depth_single_allele_hom_becomes_one_allele() -> TestResult {
     assert_eq!(c.str_band, vec![Some("risk".to_owned())]);
     assert_eq!(c.str_zyg.as_deref(), Some("at_risk"));
     assert!(c.str_flags.iter().any(|f| f == HEMIZYGOUS_FLAG));
-    assert_eq!(calls[..6], before[..], "normal-depth calls changed");
+    let after: Vec<LocusCall> = calls[..6].iter().map(untested).collect();
+    assert_eq!(after, before, "normal-depth calls changed");
+    let (ratio, p) = c.hemi_test.ok_or("no depth test")?;
+    // 12 reads against the other six loci's median of 31.
+    assert!(
+        (ratio - 12.0 / 31.0).abs() < 1e-9 && p < 1e-3,
+        "{ratio} {p}"
+    );
+    assert!(calls[0].hemi_test.is_some_and(|(r, p)| r > 0.9 && p > 0.1));
+    assert!(calls[1].hemi_test.is_none(), "a het is not tested");
     let mut buf = Vec::new();
     write_vcf(&mut buf, "S", &[("chr1".to_owned(), 1_000_000)], &[c])?;
     let out = String::from_utf8(buf)?;
@@ -115,7 +133,7 @@ fn normal_depth_hom_and_half_depth_het_are_unchanged() {
     let noise = call((6, 6), 16, 90_000);
     for probe in [call((6, 6), 29, 90_000), call((6, 300), 12, 90_000), noise] {
         let mut calls = sample(probe.clone());
-        assert_eq!(marked(&mut calls), &probe);
+        assert_eq!(untested(marked(&mut calls)), probe);
     }
 }
 
@@ -127,22 +145,22 @@ fn thin_sample_few_loci_short_reads_and_sex_chromosomes_are_unchanged() {
         c.read_counts.enclosing = 16;
     }
     let probe = thin[6].clone();
-    assert_eq!(marked(&mut thin), &probe);
+    assert_eq!(untested(marked(&mut thin)), probe);
     let mut few = sample(call((6, 6), 12, 90_000)).split_off(3);
     let probe = few[3].clone();
-    assert_eq!(marked(&mut few), &probe);
+    assert_eq!(untested(marked(&mut few)), probe);
     let mut short = sample(call((6, 6), 12, 90_000));
     for c in &mut short {
         c.read_tech = TechMode::ShortRead;
     }
     let probe = short[6].clone();
-    assert_eq!(marked(&mut short), &probe);
+    assert_eq!(untested(marked(&mut short)), probe);
     let mut x = sample(call((6, 6), 12, 90_000));
     let mut auto = vec![true; x.len()];
     auto[6] = false;
     let probe = x[6].clone();
     mark_hemizygous(&mut x, &auto, &HemizygousParams::DEFAULT);
-    assert_eq!(x[6], probe);
+    assert_eq!(untested(&x[6]), probe);
 }
 
 #[test]
