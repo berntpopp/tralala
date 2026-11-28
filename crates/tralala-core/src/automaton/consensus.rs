@@ -90,16 +90,15 @@ fn allocate_segment_targets(
                     fixed_counted_sum += *v;
                 }
             }
-            CompiledSegment::Repeat { .. } => {
+            CompiledSegment::Repeat { length_prior, .. } => {
                 let mut col: Vec<u32> = per_read_seg_counts
                     .iter()
                     .filter_map(|v| v.get(s_i).copied())
                     .collect();
                 col.sort_unstable();
-                let med = col.get(col.len() >> 1).copied().unwrap_or(1);
-                targets[s_i] = med;
+                targets[s_i] = col.get(col.len() >> 1).copied().unwrap_or(1);
                 if is_c {
-                    counted_rep_indices.push(s_i);
+                    counted_rep_indices.push((s_i, length_prior.bounds().0));
                 }
             }
             _ => {}
@@ -116,34 +115,35 @@ fn allocate_segment_targets(
 
 fn reconcile_counted_repeats(
     targets: &mut [u32],
-    counted_reps: &[usize],
+    counted_reps: &[(usize, u32)],
     target_units: u32,
     fixed_sum: u32,
 ) {
-    if counted_reps.is_empty() {
+    let Some(&(first, _)) = counted_reps.first() else {
         return;
-    }
+    };
     let desired_rep_sum = target_units.saturating_sub(fixed_sum);
-    let cur_sum: u32 = counted_reps.iter().map(|&i| targets[i]).sum();
+    let cur_sum: u32 = counted_reps.iter().map(|&(i, _)| targets[i]).sum();
     if cur_sum == desired_rep_sum {
         return;
     }
     if cur_sum == 0 {
-        targets[counted_reps[0]] = desired_rep_sum;
+        targets[first] = desired_rep_sum;
         return;
     }
     // Adjust largest repeat segment to hit `desired_rep_sum` exactly without phase-slipping.
-    let largest_seg = counted_reps
-        .iter()
-        .copied()
+    let largest_seg = (counted_reps.iter().map(|&(i, _)| i))
         .max_by_key(|&i| targets[i])
-        .unwrap_or(counted_reps[0]);
+        .unwrap_or(first);
     if desired_rep_sum > cur_sum {
         targets[largest_seg] += desired_rep_sum - cur_sum;
-    } else {
-        let mut deficit = cur_sum - desired_rep_sum;
-        for &idx in counted_reps.iter().rev() {
-            let take = targets[idx].min(deficit);
+        return;
+    }
+    // A surplus first spares each segment's class minimum (`FAME3` 5 `TTCAT`, #90), last first.
+    let mut deficit = cur_sum - desired_rep_sum;
+    for keep in [true, false] {
+        for &(idx, floor) in counted_reps.iter().rev() {
+            let take = (targets[idx] - floor.min(targets[idx]) * u32::from(keep)).min(deficit);
             targets[idx] -= take;
             deficit -= take;
         }
