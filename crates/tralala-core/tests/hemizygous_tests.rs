@@ -129,8 +129,8 @@ fn half_depth_single_allele_hom_becomes_one_allele() -> TestResult {
 
 #[test]
 fn normal_depth_hom_and_half_depth_het_are_unchanged() {
-    // 16 of a 31-read median: ratio 0.52, but P(X <= 16 | Poisson(31)) = 0.4 % > 0.1 %.
-    let noise = call((6, 6), 16, 90_000);
+    // 18 of a 31-read median: ratio 0.58, but P(X <= 18 | Poisson(31)) = 0.8 % > 0.5 %.
+    let noise = call((6, 6), 18, 90_000);
     for probe in [call((6, 6), 29, 90_000), call((6, 300), 12, 90_000), noise] {
         let mut calls = sample(probe.clone());
         assert_eq!(untested(marked(&mut calls)), probe);
