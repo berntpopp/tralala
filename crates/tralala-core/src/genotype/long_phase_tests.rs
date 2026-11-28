@@ -338,3 +338,74 @@ fn two_somatic_alleles_split_at_their_own_medians() {
         }
     }
 }
+
+/// Haplotagged reads (two flank `SNV`s each) with each haplotype's own length: `haps[h]` are
+/// haplotype `h + 1`'s reads.
+fn haplotype_obs(haps: [&[u32]; 2], period: u32) -> Vec<SpanningLongObs> {
+    let reads = haps
+        .iter()
+        .enumerate()
+        .flat_map(|(h, us)| us.iter().map(move |&u| (h, u)));
+    reads
+        .enumerate()
+        .map(|(i, (h, u))| {
+            let mut o = empty_obs(i);
+            o.decomp.repcn = u;
+            o.decomp.allele_bp = u * period;
+            let hap = u8::try_from(h).unwrap_or(0);
+            o.hp = Some(hap + 1);
+            o.snv_calls = vec![Some(hap), Some(hap)];
+            o
+        })
+        .collect()
+}
+
+fn phased_het(obs: &[SpanningLongObs], tech: TechMode) -> bool {
+    let locus = parse_trgt_catalog("chr1\t3000\t3020\tID=T;MOTIFS=CA;STRUC=(CA)n\n")
+        .map(|mut v| v.remove(0));
+    let Ok(locus) = locus else { return true };
+    let p = ShortModelParams::default();
+    phase_diploid_spanning(obs, &locus, Karyotype::Xx, (tech, AssayMode::Wgs), &p).is_heterozygous
+}
+
+/// Real HG002 ONT p2 hom-ref false hets (#95): 19 haplotagged reads, 13 at n and 3 each at
+/// n - 1 and n + 1. The haplotag-`SNV` correlation alone won the two-cluster fit, then each
+/// haplotype's few slipped reads moved its own median a unit. Both hold most reads at n: hom.
+#[test]
+fn haplotagged_hom_with_symmetric_slips_stays_homozygous() {
+    let h1: &[u32] = &[10, 10, 10, 10, 10, 10, 10, 9, 9, 11];
+    let h2: &[u32] = &[10, 10, 10, 10, 10, 10, 9, 11, 11];
+    for period in 2..=4 {
+        for tech in [TechMode::Ont, TechMode::HiFi] {
+            let obs = haplotype_obs([h1, h2], period);
+            assert!(!phased_het(&obs, tech), "p{period} {tech:?}");
+            let swapped = haplotype_obs([h2, h1], period);
+            assert!(!phased_het(&swapped, tech), "p{period} {tech:?} swapped");
+        }
+    }
+}
+
+/// A true one-unit het (10/9 reads at 10 and 9 units) with ONT slips stays het, at p2-p4 and on
+/// HiFi: each haplotype's mode is its own length.
+#[test]
+fn haplotagged_one_unit_het_stays_heterozygous() {
+    let h1: &[u32] = &[10, 10, 10, 10, 10, 10, 10, 10, 9, 11];
+    let h2: &[u32] = &[9, 9, 9, 9, 9, 9, 9, 10, 8];
+    for period in 2..=4 {
+        for tech in [TechMode::Ont, TechMode::HiFi] {
+            assert!(
+                phased_het(&haplotype_obs([h1, h2], period), tech),
+                "p{period} {tech:?}"
+            );
+        }
+    }
+}
+
+/// A noisy long haplotagged het (40/41 units, per-read spread ~1 unit) whose haplotypes' modes
+/// fall on the same length without a majority there keeps the two-cluster call.
+#[test]
+fn haplotagged_noisy_het_without_shared_majority_mode_stays_heterozygous() {
+    let h1: &[u32] = &[39, 39, 40, 40, 40, 40, 41, 41, 41, 42];
+    let h2: &[u32] = &[40, 40, 40, 40, 41, 41, 41, 42, 42, 43];
+    assert!(phased_het(&haplotype_obs([h1, h2], 2), TechMode::Ont));
+}

@@ -74,9 +74,13 @@ impl ShortModelParams {
     }
 
     /// Long-read ordering rules, each with its rule text.
-    pub(super) fn long_read_ordering_rules(&self) -> [(&'static str, bool); 5] {
+    pub(super) fn long_read_ordering_rules(&self) -> [(&'static str, bool); 6] {
         [
             ("long_het_min_unit_sd > 0", self.long_het_min_unit_sd > 0.0),
+            (
+                "long_het_shared_mode_share in (0, 1]",
+                self.long_het_shared_mode_share > 0.0 && self.long_het_shared_mode_share <= 1.0,
+            ),
             (
                 "long_phase_somatic_sd_ratio >= 1",
                 self.long_phase_somatic_sd_ratio >= 1.0,
