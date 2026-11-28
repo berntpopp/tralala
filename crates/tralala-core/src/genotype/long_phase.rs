@@ -336,12 +336,12 @@ fn obs_cluster_ln_prob(
     if o.decomp.branch_idx != cl.modal_branch {
         ll -= 4.0;
     }
-    ll + phase_ln_prob(o, cl, use_meth)
+    add_phase_ln_prob(ll, o, cl, use_meth)
 }
 
-/// The haplotag, flank-`SNV` and methylation part of [`obs_cluster_ln_prob`]: blind to length.
-fn phase_ln_prob(o: &SpanningLongObs, cl: &ClusterParams, use_meth: bool) -> f64 {
-    let mut ll = 0.0;
+/// `ll` plus the haplotag, flank-`SNV` and methylation part of [`obs_cluster_ln_prob`] (blind to
+/// length), added in that order.
+fn add_phase_ln_prob(mut ll: f64, o: &SpanningLongObs, cl: &ClusterParams, use_meth: bool) -> f64 {
     if let Some(hp) = o.hp {
         if hp == 1 {
             ll += cl.hp1_prob.ln();
