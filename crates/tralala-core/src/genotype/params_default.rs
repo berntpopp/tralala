@@ -90,6 +90,7 @@ impl Default for ShortModelParams {
             long_stutter_per_unit: 0.002,
             long_stutter_expansion_share: 0.65,
             long_half_unit_tie_credit: 0.5,
+            long_half_unit_max_motif_len: 2,
             long_somatic_mad_cap_max_outlier_share: 0.2,
             long_min_allele_reads: 2,
             long_min_allele_reads_cap: 10,

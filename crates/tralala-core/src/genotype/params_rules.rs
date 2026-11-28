@@ -74,7 +74,7 @@ impl ShortModelParams {
     }
 
     /// Long-read ordering rules, each with its rule text.
-    pub(super) fn long_read_ordering_rules(&self) -> [(&'static str, bool); 4] {
+    pub(super) fn long_read_ordering_rules(&self) -> [(&'static str, bool); 5] {
         [
             ("long_het_min_unit_sd > 0", self.long_het_min_unit_sd > 0.0),
             (
@@ -88,6 +88,11 @@ impl ShortModelParams {
             (
                 "1 <= long_min_allele_reads <= long_min_allele_reads_cap",
                 (1..=self.long_min_allele_reads_cap).contains(&self.long_min_allele_reads),
+            ),
+            (
+                "long_half_unit_max_motif_len >= 2 and even",
+                self.long_half_unit_max_motif_len >= 2
+                    && self.long_half_unit_max_motif_len.is_multiple_of(2),
             ),
         ]
     }

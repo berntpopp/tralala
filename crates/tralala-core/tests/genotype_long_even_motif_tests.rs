@@ -41,8 +41,31 @@ fn gc_ins_noisy(truth: &[u8], rng: &mut RngStream) -> Vec<u8> {
     out
 }
 
+/// `seq` with `n` 3 bp homopolymer extensions at random `G` / `C` bases (ONT `GC`-run indels).
+fn with_triplets(mut seq: Vec<u8>, n: usize, rng: &mut RngStream) -> Vec<u8> {
+    for _ in 0..n {
+        let len = u64::try_from(seq.len()).unwrap_or(1);
+        let at = usize::try_from(rng.below(len)).unwrap_or(0);
+        let b = seq[at];
+        if matches!(b, b'G' | b'C') {
+            seq.splice(at..at, [b; 3]);
+        }
+    }
+    seq
+}
+
 /// Longest allele's `REPCN` from 8 reference and 8 `units`-unit ONT-like reads of `motif`.
 fn ont_call(name: &str, motif: &[u8], (ref_units, units): (usize, u32)) -> TestResult<u32> {
+    ont_call_triplets(name, motif, (ref_units, units), 0)
+}
+
+/// [`ont_call`] with `triplets` [`with_triplets`] insertions in each expanded read.
+fn ont_call_triplets(
+    name: &str,
+    motif: &[u8],
+    (ref_units, units): (usize, u32),
+    triplets: usize,
+) -> TestResult<u32> {
     let reference = motif.repeat(ref_units);
     let win = build_long_window(pack(name)?, &reference, 92)?;
     let alt = motif.repeat(usize::try_from(units)?);
@@ -50,6 +73,7 @@ fn ont_call(name: &str, motif: &[u8], (ref_units, units): (usize, u32)) -> TestR
     let reads: Vec<_> = (0..16)
         .map(|i| {
             let seq = gc_ins_noisy(if i % 2 == 0 { &reference } else { &alt }, &mut rng);
+            let seq = with_triplets(seq, if i % 2 == 0 { 0 } else { triplets }, &mut rng);
             make_spanning_long_read(format!("r{i}").as_bytes(), &win, &seq, None, (0.99, 20))
         })
         .collect();
@@ -83,5 +107,14 @@ fn epm1_gc_insertions_add_no_units() -> TestResult {
 fn rfc1_aaaggg_call_is_unchanged() -> TestResult {
     let got = ont_call("CANVAS_RFC1", b"AAAGGG", (2, 400))?;
     assert_eq!(got, 400, "RFC1 AAAGGG 400 (v0.6.6: 400)");
+    Ok(())
+}
+
+/// Sim `lrp2` C9orf72 `very_long` 833 -> 836: a 3 bp `GC`-run insertion in a `GGCCCC` unit is
+/// a real insertion, not a half-unit tie; only dinucleotides take the tie credit.
+#[test]
+fn c9orf72_three_bp_gc_insertions_add_no_units() -> TestResult {
+    let got = ont_call_triplets("FTDALS1_C9orf72", b"GGCCCC", (3, 830), 3)?;
+    assert_eq!(got, 830);
     Ok(())
 }

@@ -222,6 +222,9 @@ pub struct ShortModelParams {
     /// (`0.5`): `k` units plus an inserted half against `k + 1` with a deleted half cost the
     /// same, the parse takes `k`, and either is as likely (#92 `GOLGA8A` `CT` one short).
     pub long_half_unit_tie_credit: f64,
+    /// Longest dominant motif that takes that credit (`2`, even): a 3 bp `GC`-run insertion
+    /// in an ONT `GGGGCC` unit is real, not a tie (sim `lrp2` C9orf72 833 -> 836).
+    pub long_half_unit_max_motif_len: u32,
     /// ... applied only while the reads past that cap are at most this share (`0.2`).
     pub long_somatic_mad_cap_max_outlier_share: f64,
     /// Long-read allele support floor in reads (`2`) ...
