@@ -29,6 +29,8 @@ pub(crate) mod censored;
 use censored::rescue_censored_allele;
 #[path = "long_gq.rs"]
 pub(crate) mod gq;
+#[path = "long_half_unit.rs"]
+mod half_unit;
 #[path = "long_single.rs"]
 mod single;
 use single::{
@@ -265,8 +267,8 @@ fn hpd_from_candidates(cands: &[u32], lls: &[f64], best_c: u32) -> (u32, u32) {
     (ci_lo, ci_hi)
 }
 
-fn debiased_germline_units_and_ci(
-    units_sorted: &[u32],
+fn debiased_germline_units_and_ci<T: Copy + Into<f64>>(
+    units_sorted: &[T],
     som_sd: f64,
     (tech, p): (TechMode, &ShortModelParams),
 ) -> (u32, (u32, u32)) {
@@ -277,14 +279,14 @@ fn debiased_germline_units_and_ci(
     } else {
         units_sorted
     };
-    let lo_cand = slice[0].saturating_sub(2);
-    let hi_cand = slice[slice.len() - 1].saturating_add(4);
+    let lo_cand = f64_to_u32_clamped(slice[0].into().floor()).saturating_sub(2);
+    let hi_cand = f64_to_u32_clamped(slice[slice.len() - 1].into().ceil()).saturating_add(4);
     let mut cands = Vec::with_capacity((hi_cand - lo_cand + 1) as usize);
     let mut lls = Vec::with_capacity(cands.capacity());
     let mut best_i = 0_usize;
     // One sd at the data's median: a per-candidate sd(c) adds a -ln sd(c) pull of ~kappa^2 * c
     // units toward shorter counts (ONT -1 unit at ~1667 units, lr2o very_long).
-    let sd = tech_unit_sd(u32_to_f64(slice[slice.len() >> 1]), tech).hypot(som_sd);
+    let sd = tech_unit_sd(slice[slice.len() >> 1].into(), tech).hypot(som_sd);
 
     // Reads of a c-unit allele average c + slip * (2 * share - 1), at most one slip per read.
     let skew = 2.0_f64.mul_add(p.long_stutter_expansion_share, -1.0);
@@ -296,7 +298,7 @@ fn debiased_germline_units_and_ci(
         // longer mean absorb shorter reads (+1 bias, 1-unit hets collapsed; arm L1a).
         let mut ll = 0.0_f64;
         for &obs_u in slice {
-            let z = ((u32_to_f64(obs_u) - exp_u) / sd).abs().min(6.0);
+            let z = ((obs_u.into() - exp_u) / sd).abs().min(6.0);
             ll -= 0.5 * z * z;
         }
         if lls.is_empty() || ll > lls[best_i] {
@@ -373,7 +375,7 @@ fn call_spanning_cluster(
             f64_to_u32_clamped((2.0 * som_sd / usize_to_f64(cluster.len()).sqrt()).ceil()).max(1);
         (med, (med.saturating_sub(half_ci), med + half_ci))
     } else {
-        debiased_germline_units_and_ci(&units_sorted, som_sd, tp)
+        debiased_germline_units_and_ci(&half_unit::sorted_credited(cluster, locus), som_sd, tp)
     };
 
     let (win_b_idx, win_b_id) = cluster_modal_branch(cluster);
