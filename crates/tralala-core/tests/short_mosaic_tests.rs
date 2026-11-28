@@ -292,7 +292,7 @@ fn clinical_hom_with_mosaic_expansion_flags_its_band() -> TestResult {
 fn mosaic_knobs_are_validated() {
     let d = ShortModelParams::default();
     assert!(d.validate().is_ok());
-    let bad = [
+    let bad = vec![
         ShortModelParams {
             mosaic_min_llr: -1.0,
             ..d

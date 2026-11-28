@@ -244,6 +244,11 @@ pub struct ShortModelParams {
     /// (`0.3`, HiFi's real HG002 base sd): reads tighter than the tech prior (two clean modes one
     /// unit apart) are scored at their own spread, capped at the tech sd.
     pub long_het_min_unit_sd: f64,
+    /// A phase-evidenced (haplotag / flank `SNV`) split at most `ceil(tech sd)` units apart is a
+    /// hom when both haplotypes hold at least this share (`0.5`) of their reads at one and the
+    /// same allele length (#95): phase evidence proves two haplotypes, not two lengths, and a
+    /// het's haplotype cannot put a majority one unit off its own length.
+    pub long_het_shared_mode_share: f64,
     /// A het split with a cluster whose robust unit spread (`1.4826 * MAD`) is past this many
     /// tech sds (`3.0`) is somatic: it is refitted with each cluster at its own spread, so a
     /// long allele's length-scaled tech sd cannot take a short allele's upper tail (somhet).
