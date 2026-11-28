@@ -29,6 +29,9 @@ pub struct LongConsensusParams {
     pub block_min_run: usize,
     /// Share of the cluster's reads that must carry such a block (`0.25`; at least two).
     pub block_min_read_share: f64,
+    /// Units each side of a lone other-class unit (one, or a pair) that must be the run's own
+    /// motif before the consensus treats it as noise in a pure run (`3`, #88).
+    pub pure_run_flank: usize,
 }
 
 impl LongConsensusParams {
@@ -36,12 +39,17 @@ impl LongConsensusParams {
     pub const DEFAULT: Self = Self {
         block_min_run: 3,
         block_min_read_share: 0.25,
+        pure_run_flank: 3,
     };
 
     /// Validation rules.
     #[must_use]
-    pub(crate) fn rules(self) -> [(&'static str, bool); 2] {
+    pub(crate) fn rules(self) -> [(&'static str, bool); 3] {
         [
+            (
+                "long_consensus.pure_run_flank >= 1",
+                self.pure_run_flank >= 1,
+            ),
             ("long_consensus.block_min_run >= 2", self.block_min_run >= 2),
             (
                 "long_consensus.block_min_read_share in [0, 1]",
