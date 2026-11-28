@@ -170,7 +170,15 @@ fn build_alleles_and_gt(call: &LocusCall, alleles: &[CalledAllele]) -> (String, 
     } else {
         alts.join(",")
     };
-    (alt_col, gt_parts.join("/"))
+    (
+        alt_col,
+        unresolved_prefix(call, alleles) + &gt_parts.join("/"),
+    )
+}
+
+/// `./` per allele slot the call leaves unresolved (#89: a paralog-tied short allele).
+fn unresolved_prefix(call: &LocusCall, alleles: &[CalledAllele]) -> String {
+    "./".repeat(call.ploidy.saturating_sub(alleles.len()))
 }
 
 fn format_optional_floats<F>(alleles: &[CalledAllele], decimals: usize, proj: F) -> String
@@ -270,7 +278,8 @@ struct FormattedAlleleStrings {
 
 /// `REPCI` is each allele's deciding `95%` `HPD`, `lo-.` when its upper end is open
 /// ([`CalledAllele::ci_open`]; ws-39, user decision 2026-11-21).
-fn format_allele_strings(alleles: &[CalledAllele]) -> FormattedAlleleStrings {
+fn format_allele_strings(call: &LocusCall, alleles: &[CalledAllele]) -> FormattedAlleleStrings {
+    let pad = unresolved_prefix(call, alleles);
     let al_bp = alleles
         .iter()
         .map(|a| a.allele_bp.to_string())
@@ -292,11 +301,12 @@ fn format_allele_strings(alleles: &[CalledAllele]) -> FormattedAlleleStrings {
         })
         .collect::<Vec<_>>()
         .join(",");
-    let copy_str = alleles
-        .iter()
-        .map(|a| a.repcn.to_string())
-        .collect::<Vec<_>>()
-        .join("/");
+    let copy_str = pad.clone()
+        + &alleles
+            .iter()
+            .map(|a| a.repcn.to_string())
+            .collect::<Vec<_>>()
+            .join("/");
     let ci_str = alleles
         .iter()
         .map(|a| {
@@ -309,6 +319,7 @@ fn format_allele_strings(alleles: &[CalledAllele]) -> FormattedAlleleStrings {
         })
         .collect::<Vec<_>>()
         .join("/");
+    let ci_str = pad + &ci_str;
     FormattedAlleleStrings {
         al_bp,
         mc,
@@ -330,7 +341,7 @@ fn format_spread(alleles: &[CalledAllele], proj: fn(&UnitSpread) -> String) -> S
 }
 
 fn build_sample_field(call: &LocusCall, alleles: &[CalledAllele], gt: &str) -> String {
-    let fmt = format_allele_strings(alleles);
+    let fmt = format_allele_strings(call, alleles);
     let gq = call.gq.min(99);
     let ap = format_optional_floats(alleles, 3, |a| a.purity);
     let som_sd = format_optional_floats(alleles, 2, |a| a.somatic_sd);
@@ -669,7 +680,7 @@ fn format_tsv_alleles(call: &LocusCall, alleles: &[CalledAllele]) -> TsvAlleleCo
         return (d(), missing_gt(call), d(), d(), d(), d(), d());
     }
     let (alt, gt) = build_alleles_and_gt(call, alleles);
-    let fmt = format_allele_strings(alleles);
+    let fmt = format_allele_strings(call, alleles);
     let classes = alleles
         .iter()
         .map(|a| sanitize_vcf_token(&a.branch_id))

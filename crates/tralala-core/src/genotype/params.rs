@@ -472,6 +472,8 @@ pub struct ShortModelParams {
     pub long_censored: super::long::censored::LongCensoredParams,
     pub long_consensus: crate::automaton::LongConsensusParams,
     pub mosaic_gq: super::mosaic_gq::MosaicGqParams,
+    pub hemizygous: super::hemizygous::HemizygousParams,
+    pub paralog_tie: super::paralog_tie::ParalogTieParams,
     pub mc_split: super::mc_split::McSplitParams,
     /// TRGT-catalogue `MC` / `REPCN` reporting convention.
     pub catalog_mc: super::catalog_mc::CatalogMcParams,
@@ -659,6 +661,7 @@ impl ShortModelParams {
             .chain(&self.long_censored.rules())
             .chain(&self.long_consensus.rules())
             .chain(&self.mosaic_gq.rules())
+            .chain(&self.hemizygous.rules())
             .chain(&self.mc_split.rules())
             .chain(&self.class_motif.rules())
             .chain(&self.compound.rules())

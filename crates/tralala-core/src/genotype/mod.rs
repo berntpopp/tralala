@@ -17,6 +17,7 @@ pub mod fragment;
 mod fragment_anchor;
 mod fragment_span;
 mod gc_dropout;
+pub mod hemizygous;
 mod insert_kde;
 mod insert_window;
 mod irr_robust;
@@ -30,6 +31,7 @@ mod mosaic_gq;
 mod motif_tally;
 pub mod no_reads;
 mod opt_in;
+pub mod paralog_tie;
 pub mod params;
 mod partial_tail;
 pub mod pass_gq;
@@ -498,7 +500,11 @@ pub fn genotype_batch_with_irr_deconv<S: LocusSource>(
         .collect();
     crate::phase::mark("final calls");
     clock.report(inputs);
-    let calls = pool_shared::flag_shared(inputs, cfg, (&kept, &facts, eta), calls);
+    let mut calls = pool_shared::flag_shared(inputs, cfg, (&kept, &facts, eta), calls);
+    let autosomal: Vec<bool> = (inputs.iter())
+        .map(|s| s.locus().chrom_class == crate::catalog::ChromClass::Autosome)
+        .collect();
+    hemizygous::mark_hemizygous(&mut calls, &autosomal, &cfg.short_model.hemizygous);
     catalog_mc::report(calls, cfg.short_model.catalog_mc)
 }
 

@@ -347,10 +347,16 @@ pub fn locus_fields(
             }
         })
         .collect();
+    // An unresolved allele slot (#89) is a band unknown: `uncertain`.
+    let slots = |b: &[Option<String>]| {
+        let mut v = b.to_vec();
+        v.resize(ploidy.max(b.len()), None);
+        v
+    };
     let zyg = (!alleles.is_empty())
         .then(|| {
-            let worst = zygosity(rules, &bands, ploidy);
-            if worst == zygosity(rules, &best, ploidy) {
+            let worst = zygosity(rules, &slots(&bands), ploidy);
+            if worst == zygosity(rules, &slots(&best), ploidy) {
                 worst
             } else {
                 Some("inconclusive")

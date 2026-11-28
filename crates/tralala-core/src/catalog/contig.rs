@@ -145,7 +145,7 @@ impl SexInferenceParams {
 }
 
 /// Median of a non-empty slice (mean of the middle two on even length).
-fn median(v: &mut [u32]) -> f64 {
+pub(crate) fn median(v: &mut [u32]) -> f64 {
     v.sort_unstable();
     let mid = v.len().div_euclid(2);
     let hi = f64::from(v[mid]);
