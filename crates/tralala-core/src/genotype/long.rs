@@ -375,7 +375,8 @@ fn call_spanning_cluster(
             f64_to_u32_clamped((2.0 * som_sd / usize_to_f64(cluster.len()).sqrt()).ceil()).max(1);
         (med, (med.saturating_sub(half_ci), med + half_ci))
     } else {
-        debiased_germline_units_and_ci(&half_unit::sorted_credited(cluster, locus), som_sd, tp)
+        let units = half_unit::sorted_credited(cluster, (locus, tp.1), scratch);
+        debiased_germline_units_and_ci(&units, som_sd, tp)
     };
 
     let (win_b_idx, win_b_id) = cluster_modal_branch(cluster);
