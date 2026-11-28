@@ -645,14 +645,8 @@ pub(crate) fn genotype_short_locus_windowed(
         &cn_prof,
         (&cn_alloc, job.locus.ref_len_bp(), total_pirr),
     );
-    let tbls = (&post, &fine_tbl);
-    let mut alleles = map_alleles(
-        locus,
-        tbls,
-        (&branches, &frags, &ridge),
-        &cn_prof,
-        &mut scratch,
-    );
+    let evidence = (branches.as_slice(), &frags, &ridge);
+    let mut alleles = map_alleles(locus, (&post, &fine_tbl), evidence, &cn_prof, &mut scratch);
     sort_coupled_alleles(&mut alleles);
     let ctx = (post.map_indices.as_slice(), post.gq, ridge.is_ridge, locus);
     let (gq, mosaic) = short_mosaic::apply_mosaic(&mut alleles, ctx, &fine_tbl);
@@ -661,8 +655,11 @@ pub(crate) fn genotype_short_locus_windowed(
     let mode = (profile.assay, profile.pcr, &profile.short_model);
     let rmut = evaluate_short_locus_mut(job, &alleles, mode);
     let qual = (gq, ridge.is_ridge);
-    let (alleles, qual) = no_reads::gate(&cn_prof, (&frags, total_pirr, job), (alleles, qual));
+    let (mut alleles, qual) = no_reads::gate(&cn_prof, (&frags, total_pirr, job), (alleles, qual));
+    let tied = (cn_prof.short_model.paralog_tie).unresolve(&mut alleles, locus, &frags);
     let mut call = job.finish_call(alleles, qual, rmut, frags.to_evidence_counts(total_pirr));
+    call.str_flags
+        .extend(tied.then(|| super::paralog_tie::PARALOG_UNRESOLVED_FLAG.to_owned()));
     let advisory =
         short_class_guard::partial_class_flags(&call.alleles, voted.as_deref(), (&branches, locus));
     call.str_flags.extend(advisory);

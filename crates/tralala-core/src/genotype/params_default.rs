@@ -185,6 +185,8 @@ impl Default for ShortModelParams {
             long_censored: super::super::long::censored::LongCensoredParams::DEFAULT,
             long_consensus: crate::automaton::LongConsensusParams::DEFAULT,
             mosaic_gq: super::super::mosaic_gq::MosaicGqParams::DEFAULT,
+            hemizygous: super::super::hemizygous::HemizygousParams::DEFAULT,
+            paralog_tie: super::super::paralog_tie::ParalogTieParams::DEFAULT,
             mc_split: super::super::mc_split::McSplitParams::DEFAULT,
             catalog_mc: super::super::catalog_mc::CatalogMcParams::DEFAULT,
             class_motif: super::super::class_motif::ClassMotifParams::DEFAULT,
