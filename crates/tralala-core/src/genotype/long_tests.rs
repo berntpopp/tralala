@@ -4,6 +4,7 @@ use super::*;
 use crate::genotype::fragment_anchor::locate_read_anchors;
 use crate::genotype::params::ShortModelParams;
 use crate::genotype::types::AssayMode;
+use crate::num::stride_keep;
 
 /// Model params as a long-read sample sees them (long-read low-quality gate).
 fn long_params() -> ShortModelParams {

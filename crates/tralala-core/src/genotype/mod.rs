@@ -504,8 +504,8 @@ pub fn genotype_batch_with_irr_deconv<S: LocusSource>(
     // Panels and adaptive sampling (`Auto` included): depth is not copy number there (#89).
     if cfg.assay == AssayMode::Wgs {
         let hp = &cfg.short_model.hemizygous;
-        let ok: Vec<bool> = (inputs.iter())
-            .map(|s| hemizygous::eligible(s.locus()))
+        let ok: Vec<_> = (inputs.iter())
+            .map(|s| hemizygous::eligible(s.locus(), hp))
             .collect();
         hemizygous::mark_hemizygous(&mut calls, &ok, hp);
     }

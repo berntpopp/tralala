@@ -63,6 +63,7 @@ fn censored(units: &[u32]) -> Vec<CensoredLongObs> {
         min_units: u,
         branch_id: "default".to_owned(),
         cpg_meth: None,
+        mapq: 60,
     };
     units.iter().map(obs).collect()
 }
