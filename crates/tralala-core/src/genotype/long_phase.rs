@@ -336,6 +336,12 @@ fn obs_cluster_ln_prob(
     if o.decomp.branch_idx != cl.modal_branch {
         ll -= 4.0;
     }
+    ll + phase_ln_prob(o, cl, use_meth)
+}
+
+/// The haplotag, flank-`SNV` and methylation part of [`obs_cluster_ln_prob`]: blind to length.
+fn phase_ln_prob(o: &SpanningLongObs, cl: &ClusterParams, use_meth: bool) -> f64 {
+    let mut ll = 0.0;
     if let Some(hp) = o.hp {
         if hp == 1 {
             ll += cl.hp1_prob.ln();
@@ -633,13 +639,14 @@ pub(crate) fn phase_diploid_spanning(
     let min_unit_diff = tech_unit_sd(mean_u, tech).ceil().max(1.0);
     // A close unphased minority is stutter-like noise; a balanced split is a het (gate4-clean:
     // error-free 1-unit HiFi hets were all vetoed). ponytail: 0.30 is a guess; tune on cluster.
-    let minor = c0.weight.min(c1.weight);
-    let close_unphased_noise = !has_phase_evidence
-        && c0.modal_branch == c1.modal_branch
-        && (c0.mu_units - c1.mu_units).abs() <= min_unit_diff
-        && minor < 0.30;
-
-    let is_het = !close_unphased_noise && delta_ll > bic_threshold;
+    let close =
+        c0.modal_branch == c1.modal_branch && (c0.mu_units - c1.mu_units).abs() <= min_unit_diff;
+    let close_unphased_noise = !has_phase_evidence && close && c0.weight.min(c1.weight) < 0.30;
+    // Haplotags and flank SNVs prove two haplotypes, not two lengths (#95).
+    let modes_of = (use_meth, p.long_het_shared_mode_share);
+    let same_length =
+        has_phase_evidence && close && modes::shared_majority_mode(obs, (&c0, &c1), modes_of);
+    let is_het = !close_unphased_noise && !same_length && delta_ll > bic_threshold;
     let margin = (delta_ll - bic_threshold).abs().min(22.0);
     let gq = (20 + f64_to_u32_clamped(margin * 4.0)).min(99);
 
@@ -651,6 +658,9 @@ pub(crate) fn phase_diploid_spanning(
         gq,
     }
 }
+
+#[path = "long_phase_modes.rs"]
+mod modes;
 
 #[path = "long_phase_somatic.rs"]
 mod somatic;
