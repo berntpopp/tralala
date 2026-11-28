@@ -207,6 +207,9 @@ pub(crate) fn header_meta(meta: &[String], calls: &[LocusCall]) -> Vec<String> {
     out.extend(used(thin).then(|| super::pass_gq::THIN_PM1_META.to_owned()));
     let hemi = super::hemizygous::HEMIZYGOUS_FLAG;
     out.extend(used(hemi).then(|| super::hemizygous::HEMIZYGOUS_META.to_owned()));
+    if calls.iter().any(|c| c.hemi_test.is_some()) {
+        out.extend(super::hemizygous::HEMI_TEST_META.map(str::to_owned));
+    }
     let tie = super::paralog_tie::PARALOG_UNRESOLVED_FLAG;
     out.extend(used(tie).then(|| super::paralog_tie::PARALOG_UNRESOLVED_META.to_owned()));
     let ev = super::expansion_evidence::EXPANSION_EVIDENCE_FLAG;

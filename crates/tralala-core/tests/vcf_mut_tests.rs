@@ -67,6 +67,7 @@ fn make_base_tr_call(id: &str, pos_1based: u64) -> LocusCall {
         mosaic_switch: false,
         read_evidence: None,
         pool_evidence: None,
+        hemi_test: None,
     }
 }
 

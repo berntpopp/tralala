@@ -167,6 +167,9 @@ pub(crate) fn append_ridge_info(call: &LocusCall, info: &mut String) {
     if call.capture_lower_bound {
         info.push_str(";CAPTURE_LB");
     }
+    if let Some((ratio, p)) = call.hemi_test {
+        let _ = write!(info, ";HEMI_RATIO={ratio:.3};HEMI_P={p:.3e}");
+    }
     if !call.mosaic_repcn.is_empty() {
         let join = |v: Vec<String>| v.join(",");
         let reps = join(call.mosaic_repcn.iter().map(u32::to_string).collect());
