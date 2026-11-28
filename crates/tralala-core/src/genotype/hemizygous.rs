@@ -38,7 +38,8 @@ pub struct HemizygousParams {
     /// one copy is `0.5`, two `1.0`).
     pub max_depth_ratio: f64,
     /// ... and only when two copies would give that few reads with at most this probability
-    /// (`0.001`: Poisson lower tail at the median; at a 20-read median that is <= 7 reads).
+    /// (`0.005`: Poisson lower tail at the median; <= 9 reads at a 20-read median, <= 16 at 30.
+    /// Sim htdel one copy 18/18, 0/102 non-paralog diploids flagged; HG002 diploid min 0.022).
     pub max_diploid_p: f64,
     /// ... and at or over this share (`0.25`: fewer reads are a mapping or capture dropout).
     pub min_depth_ratio: f64,
@@ -53,7 +54,7 @@ impl HemizygousParams {
     /// The defaults.
     pub const DEFAULT: Self = Self {
         max_depth_ratio: 0.6,
-        max_diploid_p: 0.001,
+        max_diploid_p: 0.005,
         min_depth_ratio: 0.25,
         min_sample_depth: 20.0,
         min_loci: 5,
