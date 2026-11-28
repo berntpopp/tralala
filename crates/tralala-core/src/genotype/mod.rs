@@ -507,7 +507,14 @@ pub fn genotype_batch_with_irr_deconv<S: LocusSource>(
         let ok: Vec<_> = (inputs.iter())
             .map(|s| hemizygous::eligible(s.locus(), hp))
             .collect();
-        hemizygous::mark_hemizygous(&mut calls, &ok, hp);
+        let bp = f64::from(hp.gc_flank_bp);
+        let gc: Vec<_> = (inputs.iter().zip(&ok))
+            .map(|(s, &e)| {
+                let on = e != hemizygous::Eligible::No;
+                on.then(|| flank_depth::near_flank_gc_of(s.ref_ctx(), s.locus(), bp))?
+            })
+            .collect();
+        hemizygous::mark_hemizygous(&mut calls, &ok, &gc, hp);
     }
     catalog_mc::report(calls, cfg.short_model.catalog_mc)
 }

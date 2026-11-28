@@ -286,6 +286,8 @@ impl From<Vec<RawReadRecord>> for ReadBag {
 pub trait LocusSource: Sync {
     /// The locus genotyped.
     fn locus(&self) -> &LocusSpec;
+    /// The locus's reference window.
+    fn ref_ctx(&self) -> &LocusRefContext;
     /// Runs `f` on the locus's [`LocusHarvestInput`].
     fn with_input<R>(&self, f: impl FnOnce(LocusHarvestInput<'_>) -> R) -> R;
 }
@@ -293,6 +295,10 @@ pub trait LocusSource: Sync {
 impl LocusSource for LocusHarvestInput<'_> {
     fn locus(&self) -> &LocusSpec {
         self.locus
+    }
+
+    fn ref_ctx(&self) -> &LocusRefContext {
+        self.ref_ctx
     }
 
     fn with_input<R>(&self, f: impl FnOnce(LocusHarvestInput<'_>) -> R) -> R {
@@ -314,6 +320,10 @@ pub struct HeldLocusInput<'a> {
 impl LocusSource for HeldLocusInput<'_> {
     fn locus(&self) -> &LocusSpec {
         self.locus
+    }
+
+    fn ref_ctx(&self) -> &LocusRefContext {
+        self.ref_ctx
     }
 
     fn with_input<R>(&self, f: impl FnOnce(LocusHarvestInput<'_>) -> R) -> R {

@@ -96,7 +96,7 @@ fn untested(c: &LocusCall) -> LocusCall {
 
 fn marked(calls: &mut [LocusCall]) -> &LocusCall {
     let auto = vec![Eligible::Pack; calls.len()];
-    mark_hemizygous(calls, &auto, &HemizygousParams::DEFAULT);
+    mark_hemizygous(calls, &auto, &[], &HemizygousParams::DEFAULT);
     &calls[calls.len() - 1]
 }
 
@@ -165,7 +165,7 @@ fn thin_sample_few_loci_short_reads_and_sex_chromosomes_are_unchanged() {
     let mut auto = vec![Eligible::Pack; x.len()];
     auto[6] = Eligible::No;
     let probe = x[6].clone();
-    mark_hemizygous(&mut x, &auto, &HemizygousParams::DEFAULT);
+    mark_hemizygous(&mut x, &auto, &[], &HemizygousParams::DEFAULT);
     assert_eq!(untested(&x[6]), probe);
 }
 
@@ -214,7 +214,7 @@ fn paralog_sample(reads: u32, placed: u32) -> (Vec<LocusCall>, Vec<Eligible>) {
 #[test]
 fn paralog_locus_with_half_its_placed_reads_is_one_allele() -> TestResult {
     let (mut calls, ok) = paralog_sample(30, 14);
-    mark_hemizygous(&mut calls, &ok, &HemizygousParams::DEFAULT);
+    mark_hemizygous(&mut calls, &ok, &[], &HemizygousParams::DEFAULT);
     let c = &calls[6];
     assert_eq!((c.ploidy, c.alleles.len()), (1, 1));
     assert!(c.str_flags.iter().any(|f| f == HEMIZYGOUS_FLAG));
@@ -232,7 +232,7 @@ fn paralog_locus_with_half_its_placed_reads_is_one_allele() -> TestResult {
 fn diploid_paralog_locus_with_many_tied_reads_keeps_its_call() -> TestResult {
     let (mut calls, ok) = paralog_sample(70, 30);
     let probe = calls[6].clone();
-    mark_hemizygous(&mut calls, &ok, &HemizygousParams::DEFAULT);
+    mark_hemizygous(&mut calls, &ok, &[], &HemizygousParams::DEFAULT);
     assert_eq!(untested(&calls[6]), probe);
     let (ratio, _) = calls[6].hemi_test.ok_or("no depth test")?;
     assert!((ratio - 30.0 / 31.0).abs() < 1e-9, "{ratio}");
@@ -258,7 +258,7 @@ fn paralog_extension_off_leaves_paralog_loci_untested() -> TestResult {
     let (mut calls, mut ok) = paralog_sample(30, 14);
     (ok[6], ok[7]) = (eligible(&locus, &off), eligible(&locus, &off));
     let probe = calls[6].clone();
-    mark_hemizygous(&mut calls, &ok, &off);
+    mark_hemizygous(&mut calls, &ok, &[], &off);
     assert_eq!(calls[6], probe);
     Ok(())
 }
@@ -304,9 +304,95 @@ fn catalog_mode_locus_never_gets_hemizygous_suspect() -> TestResult {
     let locus = parse_trgt_catalog("chr1\t1000\t1024\tID=N;MOTIFS=GGC;STRUC=(GGC)n\n")?.remove(0);
     let mut calls = sample(call((20, 20), 12, 90_000));
     let ok = vec![eligible(&locus, &HemizygousParams::DEFAULT); calls.len()];
-    mark_hemizygous(&mut calls, &ok, &HemizygousParams::DEFAULT);
+    mark_hemizygous(&mut calls, &ok, &[], &HemizygousParams::DEFAULT);
     let c = &calls[6];
     assert_eq!((c.ploidy, c.alleles.len(), c.hemi_test), (2, 2, None));
     assert_eq!(c.str_flags, Vec::<String>::new());
+    Ok(())
+}
+
+/// #94: 40 pack loci whose depth falls with flank `GC` as `base * exp(slope * (gc - 0.45))`
+/// (HG002 `HiFi`: about -2.6 at +-5 kb), each times `jitter[i % 3]`, hom and het in turn,
+/// with their `GC`s; `probe` (at `probe_gc`) last.
+fn gc_sample(
+    (base, slope, jitter): (f64, f64, [f64; 3]),
+    probe: LocusCall,
+    probe_gc: f64,
+) -> (Vec<LocusCall>, Vec<Option<f64>>) {
+    let (mut calls, mut gc): (Vec<_>, Vec<_>) = (0..40_u32)
+        .map(|i| {
+            let g = 0.35 + 0.35 * f64::from(i) / 39.0;
+            let d = base * (slope * (g - 0.45)).exp() * jitter[(i % 3) as usize];
+            let reads = format!("{d:.0}").parse().unwrap_or(0);
+            (
+                call((10, 10 + i % 2), reads, 1_000 * u64::from(i + 1)),
+                Some(g),
+            )
+        })
+        .unzip();
+    calls.push(probe);
+    gc.push(Some(probe_gc));
+    (calls, gc)
+}
+
+/// [`gc_sample`]'s probe after [`mark_hemizygous`], all loci pack loci.
+fn gc_marked(sample: (Vec<LocusCall>, Vec<Option<f64>>)) -> LocusCall {
+    let (mut calls, gc) = sample;
+    let ok = vec![Eligible::Pack; calls.len()];
+    mark_hemizygous(&mut calls, &ok, &gc, &HemizygousParams::DEFAULT);
+    calls.pop().unwrap_or_else(|| call((0, 0), 0, 0))
+}
+
+const FLAT: [f64; 3] = [0.96, 1.0, 1.04];
+
+/// HG002 `HiFi` `VWA1`-like: a two-copy locus in a `GC`-rich flank at the sample's `GC`
+/// dropout, about half the median, is at its `GC`-expected depth: no flag.
+#[test]
+fn gc_rich_diploid_at_sample_gc_dropout_keeps_its_call() -> TestResult {
+    let expected = 90.0 * (-4.0_f64 * 0.23).exp();
+    let probe = call((6, 6), format!("{expected:.0}").parse()?, 90_000);
+    let c = gc_marked(gc_sample((90.0, -4.0, FLAT), probe.clone(), 0.68));
+    assert_eq!(untested(&c), probe);
+    let (ratio, p) = c.hemi_test.ok_or("no depth test")?;
+    assert!((ratio - 1.0).abs() < 0.1 && p > 0.1, "{ratio} {p}");
+    Ok(())
+}
+
+/// One copy in that `GC`-rich flank: half its `GC`-expected depth is still one allele.
+#[test]
+fn gc_rich_one_copy_at_half_its_gc_expected_depth_is_one_allele() -> TestResult {
+    let half = 0.5 * 90.0 * (-4.0_f64 * 0.23).exp();
+    let probe = call((6, 6), format!("{half:.0}").parse()?, 90_000);
+    let c = gc_marked(gc_sample((90.0, -4.0, FLAT), probe, 0.68));
+    assert!(c.str_flags.iter().any(|f| f == HEMIZYGOUS_FLAG), "{c:?}");
+    let (ratio, _) = c.hemi_test.ok_or("no depth test")?;
+    assert!((ratio - 0.5).abs() < 0.06, "{ratio}");
+    Ok(())
+}
+
+/// `NOTCH2NLC`-like: one copy at neutral `GC` in a sample with `GC` dropout is one allele.
+#[test]
+fn neutral_gc_one_copy_in_a_gc_dropout_sample_is_one_allele() {
+    let c = gc_marked(gc_sample(
+        (90.0, -4.0, FLAT),
+        call((6, 6), 45, 90_000),
+        0.45,
+    ));
+    assert!(c.str_flags.iter().any(|f| f == HEMIZYGOUS_FLAG), "{c:?}");
+}
+
+/// HG002 `HiFi` `RILPL1`-like: in a sample whose depth spreads well past Poisson (sd about a
+/// third), 28 of 50 reads (`P` 0.07 % under Poisson) is within that spread: no flag.
+#[test]
+fn overdispersed_sample_widens_the_two_copy_test() -> TestResult {
+    let probe = call((6, 6), 28, 90_000);
+    let c = gc_marked(gc_sample(
+        (50.0, 0.0, [0.8, 1.0, 1.25]),
+        probe.clone(),
+        0.45,
+    ));
+    assert_eq!(untested(&c), probe);
+    let (ratio, p) = c.hemi_test.ok_or("no depth test")?;
+    assert!(ratio < 0.6 && p > 0.005, "{ratio} {p}");
     Ok(())
 }
