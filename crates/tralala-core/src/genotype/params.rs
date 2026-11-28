@@ -218,6 +218,10 @@ pub struct ShortModelParams {
     /// `slip * (2 * share - 1)` units over the allele. Both fitted to real HG002 Revio one-unit
     /// errors (tralala-sim #65, JSD 0.0007; ONT JSD 0.006 with the same pair).
     pub long_stutter_expansion_share: f64,
+    /// Units a spanning long read gains per half-unit tie of its dominant even-length motif
+    /// (`0.5`): `k` units plus an inserted half against `k + 1` with a deleted half cost the
+    /// same, the parse takes `k`, and either is as likely (#92 `GOLGA8A` `CT` one short).
+    pub long_half_unit_tie_credit: f64,
     /// ... applied only while the reads past that cap are at most this share (`0.2`).
     pub long_somatic_mad_cap_max_outlier_share: f64,
     /// Long-read allele support floor in reads (`2`) ...
