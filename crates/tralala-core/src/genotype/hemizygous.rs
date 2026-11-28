@@ -111,36 +111,56 @@ fn diploid_long(c: &LocusCall, eligible: bool) -> bool {
     eligible && c.ploidy == 2 && c.read_tech.is_long_read()
 }
 
-/// Median [`depth`] of the diploid long-read autosomal calls with reads, if `min_loci` have them.
-fn sample_depth(calls: &[LocusCall], eligible: &[bool], min_loci: usize) -> Option<f64> {
+/// [`depth`] of every diploid long-read call at an eligible locus with reads, sorted.
+fn sample_depths(calls: &[LocusCall], eligible: &[bool]) -> Vec<u32> {
     let mut d: Vec<u32> = (calls.iter().zip(eligible))
         .filter(|&(c, &a)| diploid_long(c, a))
         .map(|(c, _)| depth(c))
         .filter(|&n| n > 0)
         .collect();
+    d.sort_unstable();
+    d
+}
+
+/// Median of the sorted `depths` without one entry of `own` (the locus's own depth), if at
+/// least `min_loci` other loci remain.
+fn others_median(depths: &[u32], own: u32, min_loci: usize) -> Option<f64> {
+    let mut d = depths.to_vec();
+    if let Ok(i) = d.binary_search(&own) {
+        d.remove(i);
+    }
     (min_loci > 0 && d.len() >= min_loci).then(|| crate::catalog::contig::median(&mut d))
 }
 
-/// Rewrites each diploid long-read autosomal hom (one allele, no low-support second allele)
-/// whose depth is `min_depth_ratio..=max_depth_ratio` of the sample median, and at most
-/// `max_diploid_p` likely for two copies, as one allele. `eligible[i]`: [`eligible`] of
-/// `calls[i]`'s locus. The caller runs it on `--assay wgs` only.
-pub fn mark_hemizygous(calls: &mut [LocusCall], eligible: &[bool], p: &HemizygousParams) {
-    let Some(median) = sample_depth(calls, eligible, p.min_loci) else {
-        return;
+/// `(observed / median, P(X <= observed | Poisson(median)))` of a diploid long-read hom at an
+/// eligible locus (`INFO/HEMI_RATIO`, `HEMI_P`), against the median of the other loci.
+fn hom_depth_test(c: &LocusCall, depths: &[u32], p: &HemizygousParams) -> Option<(f64, f64)> {
+    let hom = match c.alleles.as_slice() {
+        [a, b] => a.repcn == b.repcn && a.branch_id == b.branch_id && !c.low_support,
+        _ => false,
     };
-    if median < p.min_sample_depth {
-        return;
-    }
+    let n = depth(c);
+    let median = others_median(depths, n, p.min_loci).filter(|&m| m >= p.min_sample_depth)?;
+    hom.then(|| (u32_to_f64(n) / median, poisson_cdf(n, median)))
+}
+
+/// Rewrites each diploid long-read hom at an eligible locus (one allele, no low-support second
+/// allele) whose depth is `min_depth_ratio..=max_depth_ratio` of the median of the other loci,
+/// and at most `max_diploid_p` likely for two copies, as one allele; every tested hom keeps its
+/// `(ratio, P)` in `hemi_test`. `eligible[i]`: [`eligible`] of `calls[i]`'s locus. The caller
+/// runs it on `--assay wgs` only.
+pub fn mark_hemizygous(calls: &mut [LocusCall], eligible: &[bool], p: &HemizygousParams) {
+    let depths = sample_depths(calls, eligible);
     for (c, &ok) in calls.iter_mut().zip(eligible) {
-        let ratio = u32_to_f64(depth(c)) / median;
-        let one_allele = match c.alleles.as_slice() {
-            [a, b] => a.repcn == b.repcn && a.branch_id == b.branch_id,
-            _ => false,
+        if !diploid_long(c, ok) {
+            continue;
+        }
+        let Some((ratio, pv)) = hom_depth_test(c, &depths, p) else {
+            continue;
         };
-        let low = (p.min_depth_ratio..=p.max_depth_ratio).contains(&ratio)
-            && poisson_cdf(depth(c), median) <= p.max_diploid_p;
-        if diploid_long(c, ok) && one_allele && !c.low_support && low {
+        c.hemi_test = Some((ratio, pv));
+        let ratio_ok = (p.min_depth_ratio..=p.max_depth_ratio).contains(&ratio);
+        if ratio_ok && pv <= p.max_diploid_p {
             c.ploidy = 1;
             c.alleles.truncate(1);
             c.str_band.truncate(1);
@@ -148,3 +168,9 @@ pub fn mark_hemizygous(calls: &mut [LocusCall], eligible: &[bool], p: &Hemizygou
         }
     }
 }
+
+/// `VCF` header lines for `INFO/HEMI_RATIO` and `INFO/HEMI_P` (written when a call has them).
+pub const HEMI_TEST_META: [&str; 2] = [
+    "##INFO=<ID=HEMI_RATIO,Number=1,Type=Float,Description=\"Long-read diploid hom, --assay wgs, autosome without a pack paralog: spanning plus censored reads over the median of the sample's other such loci (hemizygous section; one copy 0.5)\">",
+    "##INFO=<ID=HEMI_P,Number=1,Type=Float,Description=\"Poisson P(reads <= observed) for two copies at that median (HEMIZYGOUS_SUSPECT at <= hemizygous.max_diploid_p and HEMI_RATIO in min_depth_ratio..max_depth_ratio)\">",
+];

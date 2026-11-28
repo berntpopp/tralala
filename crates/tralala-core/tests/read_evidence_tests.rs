@@ -134,6 +134,7 @@ fn long_het_assigns_spanning_to_both_alleles_and_censored_as_in_repeat() -> Test
         LocusCall {
             read_evidence: None,
             pool_evidence: None,
+            hemi_test: None,
             ..call.clone()
         },
         off
@@ -184,6 +185,7 @@ fn short_het_yields_spanning_flanking_and_irr() -> TestResult {
         LocusCall {
             read_evidence: None,
             pool_evidence: None,
+            hemi_test: None,
             ..call.clone()
         },
         short_het(false, 1_000)?

@@ -73,6 +73,7 @@ fn pooled_pairs_are_locus_level_pool_evidence() -> TestResult {
         LocusCall {
             read_evidence: None,
             pool_evidence: None,
+            hemi_test: None,
             ..on.clone()
         },
         off
