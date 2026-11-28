@@ -152,6 +152,7 @@ impl ClassifiedFragments {
             anchored_irr: u32::try_from(self.anchored_irrs.len()).unwrap_or(u32::MAX),
             paired_irr: u32::try_from(total_pirr).unwrap_or(u32::MAX),
             censored_long: 0,
+            placed_long: 0,
         }
     }
 }

@@ -495,6 +495,8 @@ pub struct EvidenceCounts {
     pub paired_irr: u32,
     /// Right-censored soft-clipped long reads (`>= 150 bp` repeat tail).
     pub censored_long: u32,
+    /// Long reads (`enclosing + censored_long`) at `MAPQ >= hemizygous.paralog_min_mapq` (#91).
+    pub placed_long: u32,
 }
 
 impl EvidenceCounts {
@@ -632,7 +634,7 @@ impl LocusJob<'_> {
         read_counts: EvidenceCounts,
     ) -> LocusCall {
         // #45: without reads the alleles come from the prior or the reference: no call.
-        let (alleles, qual_flags) = if self.ploidy > 0 && read_counts.is_empty() {
+        let (mut alleles, qual_flags) = if self.ploidy > 0 && read_counts.is_empty() {
             (Vec::new(), (0, false))
         } else {
             (alleles, qual_flags)
@@ -642,7 +644,6 @@ impl LocusJob<'_> {
         } else {
             1
         };
-        let mut alleles = alleles;
         let motif = crate::genotype::class_motif::apply(self, &mut alleles);
         let fields = self.locus.clinical.as_ref().map_or_else(
             || (Vec::new(), None, false),
@@ -652,11 +653,8 @@ impl LocusJob<'_> {
         let clinical = self.locus.clinical.as_ref();
         motif.mark_unplaced(clinical, &alleles, &mut str_band);
         let (str_zyg, unresolved, mosaic) = motif.settle(clinical, (str_zyg, unresolved));
-        let mut str_flags = if unresolved {
-            vec!["CLASS_UNRESOLVED".to_owned()]
-        } else {
-            Vec::new()
-        };
+        let mut str_flags: Vec<String> = Vec::new();
+        str_flags.extend(unresolved.then(|| "CLASS_UNRESOLVED".to_owned()));
         str_flags.extend(mosaic);
         let frameshift = repeat_mut.top_legacy_frameshift();
         LocusCall {

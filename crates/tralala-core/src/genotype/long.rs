@@ -1,7 +1,5 @@
 //! Long-read `EM`-phased, indel-debiased, right-censored-rescued, and somatic genotyper (`Opus I4`).
 
-use std::collections::BTreeSet;
-
 use crate::automaton::{
     ConsensusRead, DecompScratch, DecompositionResult, build_motif_guided_consensus,
     decompose_slice, decompose_slice_for_branch, decompose_slice_with_spans,
@@ -21,7 +19,7 @@ use crate::genotype::types::{
     CalledAllele, EvidenceCounts, LocusCall, LocusJob, RawReadRecord, TechMode, UnitSpread,
     sort_coupled_alleles,
 };
-use crate::num::{f64_to_u32_clamped, logsumexp, stride_keep, u32_to_f64, usize_to_f64};
+use crate::num::{f64_to_u32_clamped, logsumexp, u32_to_f64, usize_to_f64};
 use crate::repeat_mut::{LongMutEvalEnv, evaluate_long_repeat_mut};
 
 #[path = "long_censored.rs"]
@@ -37,6 +35,9 @@ use single::{
     censored_confirms, flag_censored_size, flag_single_read_allele, homozygous_or_single_read,
     long_scratch,
 };
+#[path = "long_reduce.rs"]
+mod reduce;
+use reduce::{distinct_long_records, thin_long_reads};
 #[path = "long_support.rs"]
 mod support;
 use support::{cluster_modal_branch, supported_split};
@@ -49,6 +50,7 @@ struct CensoredLongObs {
     min_units: u32,
     branch_id: String,
     cpg_meth: Option<f32>,
+    mapq: u8,
     ev: Option<crate::genotype::read_evidence::ReadEvidence>,
 }
 
@@ -91,6 +93,7 @@ fn try_extract_censored_obs(
         min_units: dec.repcn.max(raw_u),
         branch_id: dec.branch_id,
         cpg_meth: read.cpg_meth,
+        mapq: read.mapq,
     })
 }
 
@@ -551,54 +554,20 @@ fn no_spanning_fallback(
     (Vec::new(), 0)
 }
 
-/// Keeps every record of an evenly strided `cap` subset of sorted distinct `qname`s.
-/// Returns `None` when `cap == 0` or the locus is within the cap, else `(reads, kept / total)`.
-fn thin_long_reads(reads: &[RawReadRecord], cap: usize) -> Option<(Vec<RawReadRecord>, f64)> {
-    let qnames: BTreeSet<&[u8]> = reads.iter().map(|r| r.qname.as_slice()).collect();
-    let total = qnames.len();
-    if cap == 0 || total <= cap {
-        return None;
+/// Spanning and censored reads of a long-read call, and those uniquely placed (#91).
+fn long_counts(
+    job: &LocusJob<'_>,
+    (spanning, censored): (&[SpanningLongObs], &[CensoredLongObs]),
+    profile: &SampleProfile,
+) -> EvidenceCounts {
+    let mapq = |s: &SpanningLongObs| job.reads.get(s.read_idx).map_or(0, |r| r.mapq);
+    let mapqs = (spanning.iter().map(mapq)).chain(censored.iter().map(|c| c.mapq));
+    EvidenceCounts {
+        enclosing: u32::try_from(spanning.len()).unwrap_or(u32::MAX),
+        censored_long: u32::try_from(censored.len()).unwrap_or(u32::MAX),
+        placed_long: super::hemizygous::placed(mapqs, &profile.short_model.hemizygous),
+        ..EvidenceCounts::default()
     }
-    let kept: BTreeSet<&[u8]> = qnames
-        .into_iter()
-        .enumerate()
-        .filter_map(|(idx, q)| stride_keep(idx, total, cap).then_some(q))
-        .collect();
-    let thinned = reads
-        .iter()
-        .filter(|r| kept.contains(r.qname.as_slice()))
-        .cloned()
-        .collect();
-    Some((thinned, usize_to_f64(kept.len()) / usize_to_f64(total)))
-}
-
-/// Drops repeats of one alignment record (same `qname`, flag and start; e.g. a BAM cut with
-/// overlapping regions writes a read once per region) so one molecule is one read. Returns
-/// `None` when every record is distinct, else `(reads, kept / total)`.
-fn distinct_long_records(reads: &[RawReadRecord]) -> Option<(Vec<RawReadRecord>, f64)> {
-    let mut seen = BTreeSet::new();
-    let keep: Vec<bool> = reads
-        .iter()
-        .map(|r| seen.insert((r.qname.as_slice(), r.flag, r.pos0)))
-        .collect();
-    if seen.len() == reads.len() {
-        return None;
-    }
-    let kept: Vec<RawReadRecord> = reads
-        .iter()
-        .zip(&keep)
-        .filter(|&(_, &k)| k)
-        .map(|(r, _)| r.clone())
-        .collect();
-    // Over on-target records: the ratio scales `flank_depth`, calibrated on those alone.
-    let on_target = |rs: &[RawReadRecord]| rs.iter().filter(|r| !r.off_target).count();
-    let (k_on, n_on) = (on_target(&kept), on_target(reads));
-    let ratio = if n_on == 0 {
-        1.0
-    } else {
-        usize_to_f64(k_on) / usize_to_f64(n_on)
-    };
-    Some((kept, ratio))
 }
 
 /// The call on [`distinct_long_records`], else on loci deeper than `job.max_long_reads`
@@ -677,11 +646,7 @@ fn long_locus_call(job: &LocusJob<'_>, profile: &SampleProfile) -> LocusCall {
         adapters: profile.short_model.adapters,
         hp_null: profile.short_model.long_hp_null(profile.tech),
     });
-    let counts = EvidenceCounts {
-        enclosing: u32::try_from(spanning.len()).unwrap_or(u32::MAX),
-        censored_long: u32::try_from(censored.len()).unwrap_or(u32::MAX),
-        ..EvidenceCounts::default()
-    };
+    let counts = long_counts(job, (&spanning, &censored), profile);
     let mut call = job.finish_call(alleles, (gq, false), repeat_mut, counts);
     call.str_flags
         .extend(gq_flags.into_iter().map(str::to_owned));
