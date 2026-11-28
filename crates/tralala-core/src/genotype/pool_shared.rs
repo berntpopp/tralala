@@ -205,6 +205,10 @@ pub(crate) fn header_meta(meta: &[String], calls: &[LocusCall]) -> Vec<String> {
     out.extend(used(POOL_SHARED_FLAG).then(|| POOL_SHARED_META.to_owned()));
     let thin = super::pass_gq::THIN_PM1_FLAG;
     out.extend(used(thin).then(|| super::pass_gq::THIN_PM1_META.to_owned()));
+    let hemi = super::hemizygous::HEMIZYGOUS_FLAG;
+    out.extend(used(hemi).then(|| super::hemizygous::HEMIZYGOUS_META.to_owned()));
+    let tie = super::paralog_tie::PARALOG_UNRESOLVED_FLAG;
+    out.extend(used(tie).then(|| super::paralog_tie::PARALOG_UNRESOLVED_META.to_owned()));
     let ev = super::expansion_evidence::EXPANSION_EVIDENCE_FLAG;
     out.extend(used(ev).then(|| super::expansion_evidence::EXPANSION_EVIDENCE_META.to_owned()));
     let partial = super::short::PARTIAL_CLASS_FLAG;
