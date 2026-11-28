@@ -54,7 +54,19 @@ fn consensus_call(
     target: u32,
     reads: &[Vec<u8>],
 ) -> Result<(u32, Vec<u32>), Box<dyn Error>> {
-    let quals: Vec<Vec<u8>> = reads.iter().map(|r| vec![20; r.len()]).collect();
+    consensus_call_q(locus, (branch_id, target), reads, &[20])
+}
+
+/// [`consensus_call`] with read `i` at Phred `q[i % q.len()]`.
+fn consensus_call_q(
+    locus: &LocusSpec,
+    (branch_id, target): (&str, u32),
+    reads: &[Vec<u8>],
+    q: &[u8],
+) -> Result<(u32, Vec<u32>), Box<dyn Error>> {
+    let quals: Vec<Vec<u8>> = (reads.iter().enumerate())
+        .map(|(i, r)| vec![q[i % q.len()]; r.len()])
+        .collect();
     let cons_reads: Vec<ConsensusRead<'_>> = reads
         .iter()
         .zip(&quals)
@@ -125,5 +137,86 @@ fn pure_tract_read_counts_match_flat_pricing() -> TestResult {
         let (long, flat) = read_counts(&locus, &reads(&truth, 24, 11));
         assert_eq!(long, flat, "{name}");
     }
+    Ok(())
+}
+
+/// Sim `FAME1` copy 2 shape: `TAAAA` runs split by lone `TAA`, `n` units in all.
+fn fame1_tract(n: usize) -> Vec<Vec<u8>> {
+    (0..n)
+        .map(|i| {
+            if i % 20 == 19 {
+                b"TAA".to_vec()
+            } else {
+                b"TAAAA".to_vec()
+            }
+        })
+        .collect()
+}
+
+/// `units` joined, with each `(ordinal, unit)` of `swap` put in place.
+fn with_units(units: &[Vec<u8>], swap: &[(usize, &[u8])]) -> Vec<u8> {
+    let mut u = units.to_vec();
+    for &(at, s) in swap {
+        u[at] = s.to_vec();
+    }
+    u.concat()
+}
+
+/// Sim `FAME1` fameont s11: each of 7 reads carries its own lone `TAAAA` -> `TGAAA` errors.
+/// The medoid read's two led the guide, the other reads gapped around them, and the
+/// consensus kept both (`MC 2_665_33` for truth `0_667_33`, #88).
+#[test]
+fn fame1_long_tract_lone_tgaaa_errors_do_not_spill() -> TestResult {
+    let locus = pack("FAME1_SAMD12")?;
+    let tract = fame1_tract(700);
+    let reads: Vec<Vec<u8>> = (0..7_usize)
+        .map(|r| with_units(&tract, &[(41 + 97 * r, b"TGAAA"), (330 + 53 * r, b"TGAAA")]))
+        .collect();
+    let (repcn, mc) = consensus_call(&locus, "default", 700, &reads)?;
+    let at = locus.motifs_ref_oriented.iter().position(|m| m == b"TGAAA");
+    assert_eq!((repcn, mc[at.ok_or("no TGAAA")?]), (700, 0), "MC {mc:?}");
+    Ok(())
+}
+
+/// Guard: a real 12-unit `TGAAA` block in every read of that tract, at jittered ordinals
+/// (a read drops or gains a unit before it), stays a block in the consensus.
+#[test]
+fn fame1_long_tract_real_tgaaa_block_is_kept() -> TestResult {
+    let locus = pack("FAME1_SAMD12")?;
+    let block: Vec<(usize, &[u8])> = (300..312).map(|i| (i, b"TGAAA".as_slice())).collect();
+    let truth = fame1_tract(700);
+    let reads: Vec<Vec<u8>> = (0..7_usize)
+        .map(|r| {
+            let mut t = truth.clone();
+            match r % 3 {
+                0 => drop(t.remove(100)),
+                1 => t.insert(100, b"TAAAA".to_vec()),
+                _ => {}
+            }
+            with_units(&t, &block)
+        })
+        .collect();
+    let (_, mc) = consensus_call(&locus, "default", 700, &reads)?;
+    let at = locus.motifs_ref_oriented.iter().position(|m| m == b"TGAAA");
+    assert!(mc[at.ok_or("no TGAAA")?] >= 11, "MC {mc:?}");
+    Ok(())
+}
+
+/// Sim `CANVAS_RFC1` mfoldc s1: a two-read cluster splits 1:1 on each noisy unit, and one
+/// read's error won (`AAGGG` -> `AAAGG`, the `AAAGG_exp` motif, #88): the higher-quality
+/// read's, or the only same-length read's beside the other read's `AACGGG`.
+#[test]
+fn rfc1_two_read_cluster_ties_keep_the_pure_unit() -> TestResult {
+    let locus = pack("CANVAS_RFC1")?;
+    let truth = b"AAGGG".repeat(1000);
+    let mut rs = vec![truth.clone(), truth];
+    rs[0][5 * 400 + 2] = b'A';
+    rs[1][5 * 700 + 2] = b'A';
+    rs[1][5 * 500 + 2] = b'A';
+    rs[0].insert(5 * 500 + 2, b'C');
+    let (repcn, mc) = consensus_call_q(&locus, ("AAGGG_exp", 1000), &rs, &[20, 30])?;
+    assert_eq!((repcn, mc.iter().sum::<u32>()), (1000, 1000), "MC {mc:?}");
+    let at = locus.motifs_ref_oriented.iter().position(|m| m == b"AAGGG");
+    assert_eq!(mc[at.ok_or("no AAGGG")?], 1000, "MC spill {mc:?}");
     Ok(())
 }
