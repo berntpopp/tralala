@@ -10,7 +10,7 @@ use crate::automaton::{
 };
 use crate::catalog::{ClassBranch, CompiledSegment, LocusSpec, SegmentLengthPrior, UnitDef};
 use crate::error::CoreError;
-use crate::num::usize_to_f64;
+use crate::num::{f64_to_u32_clamped, usize_to_f64};
 use crate::seq::base_to_2bit;
 
 /// Single spanning repeat slice observation for a phased haplotype cluster.
@@ -68,7 +68,15 @@ impl UnitPileupSlot {
         self.observations.push((seq.to_vec(), quals.to_vec()));
     }
 
-    fn consensus(&self, units: &[UnitDef], fallback_u: usize) -> (Vec<u8>, Vec<u8>) {
+    /// The slot's unit by quality-weighted base votes. The template base adds `1`; on long reads
+    /// (`tie_to_template`) also the reads of another length and just under the best vote, so a
+    /// noise unit needs a read majority (two-read `CANVAS_RFC1` `AAGGG` -> `AAAGG`, #88).
+    fn consensus(
+        &self,
+        units: &[UnitDef],
+        fallback_u: usize,
+        tie_to_template: bool,
+    ) -> (Vec<u8>, Vec<u8>) {
         let mut best_u = fallback_u.min(units.len().saturating_sub(1));
         let mut best_votes = self.unit_votes.get(best_u).copied().unwrap_or(0);
         for (idx, &votes) in self.unit_votes.iter().enumerate() {
@@ -93,30 +101,42 @@ impl UnitPileupSlot {
             }
         }
 
-        let mut seq_out = Vec::with_capacity(modal_len);
-        let mut qual_out = Vec::with_capacity(modal_len);
+        let off_len = self.len_weights.iter().map(|lw| lw.1).sum::<f64>() - best_lw.0.max(0.0);
+        let tie = tie_to_template.then(|| f64_to_u32_clamped(off_len));
+        (0..modal_len)
+            .map(|pos| self.vote_base(pos, (modal_len, tmpl), tie))
+            .unzip()
+    }
 
-        for pos in 0..modal_len {
-            let mut base_w = [0_u32; 4];
-            if let Some(&tb) = tmpl.get(pos)
-                && let Some(bi) = base_to_2bit(tb)
-            {
-                base_w[usize::from(bi)] += 1;
-            }
-            for (obs_s, obs_q) in &self.observations {
-                if obs_s.len() != modal_len {
-                    continue;
-                }
-                if let Some(bi) = base_to_2bit(obs_s[pos]) {
-                    let q = obs_q.get(pos).copied().unwrap_or(30).max(5);
-                    base_w[usize::from(bi)] += u32::from(q);
-                }
-            }
-            let (win_b, win_q) = pick_weighted_base(base_w);
-            seq_out.push(win_b);
-            qual_out.push(win_q);
+    /// Base and Phred at `pos` of the `modal_len` votes; `tie`: the long-read off-length weight.
+    fn vote_base(
+        &self,
+        pos: usize,
+        (modal_len, tmpl): (usize, &[u8]),
+        tie: Option<u32>,
+    ) -> (u8, u8) {
+        let mut base_w = [0_u32; 4];
+        let tmpl_bi = tmpl
+            .get(pos)
+            .and_then(|&b| base_to_2bit(b))
+            .map(usize::from);
+        if let Some(bi) = tmpl_bi {
+            base_w[bi] += 1;
         }
-        (seq_out, qual_out)
+        let mut top_q = 0_u32;
+        for (obs_s, obs_q) in self.observations.iter().filter(|o| o.0.len() == modal_len) {
+            if let Some(bi) = base_to_2bit(obs_s[pos]) {
+                let q = u32::from(obs_q.get(pos).copied().unwrap_or(30).max(5));
+                base_w[usize::from(bi)] += q;
+                top_q = top_q.max(q);
+            }
+        }
+        let mut pick_w = base_w;
+        if let (Some(bi), Some(off)) = (tmpl_bi, tie) {
+            pick_w[bi] += top_q.saturating_sub(2) + off;
+        }
+        let win_i = argmax_base(pick_w);
+        (b"ACGT"[win_i], vote_quality(base_w, win_i))
     }
 }
 
@@ -132,24 +152,16 @@ fn pick_primary_start_unit(num_units: usize, start_ln: &[f64]) -> usize {
     best_u
 }
 
-fn pick_weighted_base(weights: [u32; 4]) -> (u8, u8) {
-    let total: u32 = weights.iter().sum();
-    let mut best_i = 0_usize;
-    for i in 1..4 {
-        if weights[i] > weights[best_i] {
-            best_i = i;
-        }
-    }
-    let b = match best_i {
-        0 => b'A',
-        1 => b'C',
-        2 => b'G',
-        _ => b'T',
-    };
-    let runner_up = total.saturating_sub(weights[best_i]);
-    let net_q = weights[best_i].saturating_sub(runner_up).clamp(10, 93);
-    let q = u8::try_from(net_q).unwrap_or(93);
-    (b, q)
+/// Index of the heaviest base (`A`, `C`, `G`, `T`; the first on a tie).
+fn argmax_base(w: [u32; 4]) -> usize {
+    (1..4).fold(0, |best, i| if w[i] > w[best] { i } else { best })
+}
+
+/// Phred of base `i`'s vote margin over the other bases (`10..=93`).
+fn vote_quality(weights: [u32; 4], i: usize) -> u8 {
+    let runner_up = weights.iter().sum::<u32>().saturating_sub(weights[i]);
+    let net_q = weights[i].saturating_sub(runner_up).clamp(10, 93);
+    u8::try_from(net_q).unwrap_or(93)
 }
 
 fn allocate_segment_targets(
@@ -337,7 +349,10 @@ fn select_guide_unit_chain(chains: &[Vec<u16>], target_n: usize, primary_u: u16)
     guide
 }
 
-fn align_chain_to_guide(read_chain: &[u16], guide: &[u16]) -> Vec<Option<usize>> {
+/// Maps read units to guide slots; a substitution costs `sub`. Long reads pass `2`, a gap pair:
+/// at `3` all reads gapped around the medoid guide's lone noise unit, leaving its own error the
+/// slot's only vote (`FAME1` `TGAAA` in a `TAAAA` tract, #88).
+fn align_chain_to_guide(read_chain: &[u16], guide: &[u16], sub: u32) -> Vec<Option<usize>> {
     let m = read_chain.len();
     let n = guide.len();
     if m == 0 || n == 0 {
@@ -352,7 +367,7 @@ fn align_chain_to_guide(read_chain: &[u16], guide: &[u16]) -> Vec<Option<usize>>
         ops[(i + 1) * stride] = 1;
         cur[0] = u32::try_from(i + 1).unwrap_or(u32::MAX);
         for (j, &gu) in guide.iter().enumerate() {
-            let diag = prev[j] + if ru == gu { 0 } else { 3 };
+            let diag = prev[j] + if ru == gu { 0 } else { sub };
             let up = prev[j + 1] + 1;
             let left = cur[j] + 1;
             if diag <= up && diag <= left {
@@ -500,7 +515,7 @@ fn assemble_repeat_consensus_pack(
     if (units.len() > 1 || labelled) && target_n > 0 && !decomps.is_empty() {
         let guide = select_guide_unit_chain(&chains, target_n, primary_u16);
         for ((sp, qp, _, spans, _), chain) in decomps.iter().zip(&chains) {
-            let map = align_chain_to_guide(chain, &guide);
+            let map = align_chain_to_guide(chain, &guide, if gate.is_some() { 2 } else { 3 });
             let seg_spans = spans.iter().filter(|s| usize::from(s.seg_idx) == seg_idx);
             for (span, &slot_opt) in seg_spans.zip(&map) {
                 let s = span.start_byte as usize;
@@ -536,7 +551,8 @@ fn assemble_repeat_consensus_pack(
     let mut q_out = Vec::new();
     // An unvoted slot takes the grammar's unit there, not the start unit (ws-31 PRNP `R3`).
     for (i, slot) in slots.iter().enumerate() {
-        let (us, uq) = slot.consensus(units, path.get(i).copied().unwrap_or(primary_u));
+        let fallback = path.get(i).copied().unwrap_or(primary_u);
+        let (us, uq) = slot.consensus(units, fallback, gate.is_some());
         s_out.extend_from_slice(&us);
         q_out.extend_from_slice(&uq);
     }
@@ -571,7 +587,7 @@ fn assemble_array_consensus_pack(
     let mut s_out = Vec::new();
     let mut q_out = Vec::new();
     for (slot_i, slot) in slots.iter().enumerate() {
-        let (us, uq) = slot.consensus(units, usize::from(unit_indices[slot_i]));
+        let (us, uq) = slot.consensus(units, usize::from(unit_indices[slot_i]), false);
         s_out.extend_from_slice(&us);
         q_out.extend_from_slice(&uq);
     }
