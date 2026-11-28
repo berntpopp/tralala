@@ -242,6 +242,7 @@ fn max_counts(tracts: &[LocusCall]) -> EvidenceCounts {
         c.anchored_irr = c.anchored_irr.max(r.anchored_irr);
         c.paired_irr = c.paired_irr.max(r.paired_irr);
         c.censored_long = c.censored_long.max(r.censored_long);
+        c.placed_long = c.placed_long.max(r.placed_long);
     }
     c
 }

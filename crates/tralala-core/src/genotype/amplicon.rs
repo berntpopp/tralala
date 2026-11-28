@@ -244,6 +244,7 @@ pub(crate) fn genotype_amplicon_locus(job: &LocusJob<'_>, profile: &SampleProfil
         anchored_irr: u32::try_from(frags.anchored_irrs.len()).unwrap_or(u32::MAX),
         paired_irr: u32::try_from(pirr_cnt).unwrap_or(u32::MAX),
         censored_long: 0,
+        placed_long: 0,
     };
     let mut call = job.finish_call(alleles, (gq, false), rmut, counts);
     let none = AllocatedIrrEvidence::default();
