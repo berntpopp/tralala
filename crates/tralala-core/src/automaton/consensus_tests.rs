@@ -1,6 +1,9 @@
 //! Guide-chain selection tests for the consensus builder.
 
-use super::{map_read_unit_to_target, select_guide_unit_chain, unit_chain_distance};
+use super::{
+    lone_foreign_slots, map_read_unit_to_target, select_guide_unit_chain, unit_chain_distance,
+};
+use crate::catalog::UnitDef;
 
 /// The pre-#35 full O(R^2) scan, kept as the parity reference.
 fn select_guide_reference(chains: &[Vec<u16>], target_n: usize, primary_u: u16) -> Vec<u16> {
@@ -85,4 +88,22 @@ fn short_read_chains_keep_local_units() {
     )];
     assert_eq!(super::segment_chains(0, &decomps, false), vec![vec![0, 1]]);
     assert_eq!(super::segment_chains(0, &decomps, true), vec![vec![7, 9]]);
+}
+
+/// #88 revision: only a lone (or paired) unit of a motif foreign to the segment, inside a pure
+/// run, counts as likely noise; the segment's own interruption units (`PHOX2B` codons, `DM2`
+/// `TCTG`) and foreign units among dense other units never do (sim lrp2 `MC` shrinks).
+#[test]
+fn lone_foreign_slots_flag_only_foreign_units_in_a_pure_run() {
+    let unit = |m: u16| UnitDef {
+        symbol: String::new(),
+        seq: Vec::new(),
+        motif_idx: m,
+    };
+    // Segment units: motif 0 (run) and 1 (own interruption); motif 2 is another class's.
+    let units = [unit(0), unit(1)];
+    let chain = [0, 0, 0, 2, 0, 0, 0, 1, 0, 0, 0, 0, 2, 1, 2, 1, 0, 0, 0];
+    let lone = lone_foreign_slots(&chain, &units, 0, 3);
+    let flagged: Vec<usize> = (0..chain.len()).filter(|&j| lone[j]).collect();
+    assert_eq!(flagged, vec![3]);
 }

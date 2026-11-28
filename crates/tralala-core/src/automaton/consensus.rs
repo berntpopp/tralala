@@ -10,8 +10,11 @@ use crate::automaton::{
 };
 use crate::catalog::{ClassBranch, CompiledSegment, LocusSpec, SegmentLengthPrior, UnitDef};
 use crate::error::CoreError;
-use crate::num::{f64_to_u32_clamped, usize_to_f64};
-use crate::seq::base_to_2bit;
+use crate::num::usize_to_f64;
+
+#[path = "consensus_slot.rs"]
+mod slot;
+use slot::UnitPileupSlot;
 
 /// Single spanning repeat slice observation for a phased haplotype cluster.
 #[derive(Debug, Clone, Copy)]
@@ -35,111 +38,6 @@ pub struct ConsensusAllele {
     pub supporting_reads: usize,
 }
 
-#[derive(Debug, Default, Clone)]
-struct UnitPileupSlot {
-    /// Per-(candidate_seq_len) mean-quality weight to pick the modal unit length cleanly.
-    len_weights: Vec<(usize, f64)>,
-    /// Observed `(subseq, quals)` slices mapped to this unit slot.
-    observations: Vec<(Vec<u8>, Vec<u8>)>,
-    /// Votes per local `UnitDef` index for template tie-breaking.
-    unit_votes: Vec<u32>,
-}
-
-impl UnitPileupSlot {
-    fn new(num_units: usize) -> Self {
-        Self {
-            len_weights: Vec::new(),
-            observations: Vec::new(),
-            unit_votes: vec![0; num_units],
-        }
-    }
-
-    fn record(&mut self, u_idx: usize, seq: &[u8], quals: &[u8]) {
-        if let Some(v) = self.unit_votes.get_mut(u_idx) {
-            *v += 1;
-        }
-        let w_sum: u32 = quals.iter().map(|&q| u32::from(q.max(5))).sum();
-        let mean_w = f64::from(w_sum) / usize_to_f64(seq.len().max(1));
-        if let Some(entry) = self.len_weights.iter_mut().find(|(l, _)| *l == seq.len()) {
-            entry.1 += mean_w;
-        } else {
-            self.len_weights.push((seq.len(), mean_w));
-        }
-        self.observations.push((seq.to_vec(), quals.to_vec()));
-    }
-
-    /// The slot's unit by quality-weighted base votes. The template base adds `1`; on long reads
-    /// (`tie_to_template`) also the reads of another length and just under the best vote, so a
-    /// noise unit needs a read majority (two-read `CANVAS_RFC1` `AAGGG` -> `AAAGG`, #88).
-    fn consensus(
-        &self,
-        units: &[UnitDef],
-        fallback_u: usize,
-        tie_to_template: bool,
-    ) -> (Vec<u8>, Vec<u8>) {
-        let mut best_u = fallback_u.min(units.len().saturating_sub(1));
-        let mut best_votes = self.unit_votes.get(best_u).copied().unwrap_or(0);
-        for (idx, &votes) in self.unit_votes.iter().enumerate() {
-            if votes > best_votes {
-                best_votes = votes;
-                best_u = idx;
-            }
-        }
-        let tmpl = &units[best_u].seq;
-        let mut modal_len = tmpl.len();
-        let mut best_lw = (-1.0_f64, 0_usize);
-        for &(len, w) in &self.len_weights {
-            let key = (w, usize::from(len == tmpl.len()));
-            if key
-                .0
-                .total_cmp(&best_lw.0)
-                .then_with(|| key.1.cmp(&best_lw.1))
-                .is_gt()
-            {
-                best_lw = key;
-                modal_len = len;
-            }
-        }
-
-        let off_len = self.len_weights.iter().map(|lw| lw.1).sum::<f64>() - best_lw.0.max(0.0);
-        let tie = tie_to_template.then(|| f64_to_u32_clamped(off_len));
-        (0..modal_len)
-            .map(|pos| self.vote_base(pos, (modal_len, tmpl), tie))
-            .unzip()
-    }
-
-    /// Base and Phred at `pos` of the `modal_len` votes; `tie`: the long-read off-length weight.
-    fn vote_base(
-        &self,
-        pos: usize,
-        (modal_len, tmpl): (usize, &[u8]),
-        tie: Option<u32>,
-    ) -> (u8, u8) {
-        let mut base_w = [0_u32; 4];
-        let tmpl_bi = tmpl
-            .get(pos)
-            .and_then(|&b| base_to_2bit(b))
-            .map(usize::from);
-        if let Some(bi) = tmpl_bi {
-            base_w[bi] += 1;
-        }
-        let mut top_q = 0_u32;
-        for (obs_s, obs_q) in self.observations.iter().filter(|o| o.0.len() == modal_len) {
-            if let Some(bi) = base_to_2bit(obs_s[pos]) {
-                let q = u32::from(obs_q.get(pos).copied().unwrap_or(30).max(5));
-                base_w[usize::from(bi)] += q;
-                top_q = top_q.max(q);
-            }
-        }
-        let mut pick_w = base_w;
-        if let (Some(bi), Some(off)) = (tmpl_bi, tie) {
-            pick_w[bi] += top_q.saturating_sub(2) + off;
-        }
-        let win_i = argmax_base(pick_w);
-        (b"ACGT"[win_i], vote_quality(base_w, win_i))
-    }
-}
-
 fn pick_primary_start_unit(num_units: usize, start_ln: &[f64]) -> usize {
     let mut best_u = 0_usize;
     let mut best_val = start_ln.first().copied().unwrap_or(f64::NEG_INFINITY);
@@ -150,18 +48,6 @@ fn pick_primary_start_unit(num_units: usize, start_ln: &[f64]) -> usize {
         }
     }
     best_u
-}
-
-/// Index of the heaviest base (`A`, `C`, `G`, `T`; the first on a tie).
-fn argmax_base(w: [u32; 4]) -> usize {
-    (1..4).fold(0, |best, i| if w[i] > w[best] { i } else { best })
-}
-
-/// Phred of base `i`'s vote margin over the other bases (`10..=93`).
-fn vote_quality(weights: [u32; 4], i: usize) -> u8 {
-    let runner_up = weights.iter().sum::<u32>().saturating_sub(weights[i]);
-    let net_q = weights[i].saturating_sub(runner_up).clamp(10, 93);
-    u8::try_from(net_q).unwrap_or(93)
 }
 
 fn allocate_segment_targets(
@@ -349,10 +235,10 @@ fn select_guide_unit_chain(chains: &[Vec<u16>], target_n: usize, primary_u: u16)
     guide
 }
 
-/// Maps read units to guide slots; a substitution costs `sub`. Long reads pass `2`, a gap pair:
-/// at `3` all reads gapped around the medoid guide's lone noise unit, leaving its own error the
-/// slot's only vote (`FAME1` `TGAAA` in a `TAAAA` tract, #88).
-fn align_chain_to_guide(read_chain: &[u16], guide: &[u16], sub: u32) -> Vec<Option<usize>> {
+/// Maps read units to guide slots; a substitution costs `3`, or `2` (a gap pair) at a `lone`
+/// slot: at `3` all reads gapped around the medoid guide's lone noise unit, leaving its own
+/// error the slot's only vote (`FAME1` `TGAAA` in a `TAAAA` tract, #88).
+fn align_chain_to_guide(read_chain: &[u16], guide: &[u16], lone: &[bool]) -> Vec<Option<usize>> {
     let m = read_chain.len();
     let n = guide.len();
     if m == 0 || n == 0 {
@@ -367,6 +253,7 @@ fn align_chain_to_guide(read_chain: &[u16], guide: &[u16], sub: u32) -> Vec<Opti
         ops[(i + 1) * stride] = 1;
         cur[0] = u32::try_from(i + 1).unwrap_or(u32::MAX);
         for (j, &gu) in guide.iter().enumerate() {
+            let sub = if lone.get(j) == Some(&true) { 2 } else { 3 };
             let diag = prev[j] + if ru == gu { 0 } else { sub };
             let up = prev[j + 1] + 1;
             let left = cur[j] + 1;
@@ -496,6 +383,75 @@ fn carries_motif_block(
     with_block >= 2 && usize_to_f64(with_block) >= need
 }
 
+/// Whether slot `j` sits in a pure run: at most one of its `k` neighbours each side is
+/// `other` (another motif), so a lone unit or a pair is surrounded by the run's motif.
+fn in_pure_run(other: &[bool], j: usize, k: usize) -> bool {
+    let (lo, hi) = (j.saturating_sub(k), (j + k + 1).min(other.len()));
+    (lo..hi).filter(|&i| i != j && other[i]).count() <= 1
+}
+
+/// Long-read slots holding a lone unit of a motif foreign to the segment (another class's
+/// motif, never one of the segment's own units) inside a pure run: only these are priced and
+/// voted as likely noise (#88; interrupted `PHOX2B` / `XYLT1` / `DM2` units are the segment's).
+fn lone_foreign_slots(chain: &[u16], units: &[UnitDef], primary: u16, k: usize) -> Vec<bool> {
+    let other: Vec<bool> = chain.iter().map(|&m| m != primary).collect();
+    let foreign = |m: u16| units.iter().all(|u| u.motif_idx != m);
+    (0..chain.len())
+        .map(|j| foreign(chain[j]) && in_pure_run(&other, j, k))
+        .collect()
+}
+
+/// Piles each read's segment units onto the guide slots its motif chain aligns to.
+fn pile_by_guide(
+    seg_idx: usize,
+    (decomps, chains): (&[ReadDecompOwned], &[Vec<u16>]),
+    (guide, lone): (&[u16], &[bool]),
+    slots: &mut [UnitPileupSlot],
+) {
+    for ((sp, qp, _, spans, _), chain) in decomps.iter().zip(chains) {
+        let map = align_chain_to_guide(chain, guide, lone);
+        let seg_spans = spans.iter().filter(|s| usize::from(s.seg_idx) == seg_idx);
+        for (span, &slot_opt) in seg_spans.zip(&map) {
+            let (s, e) = (span.start_byte as usize, span.end_byte as usize);
+            if let Some(t_slot) = slot_opt
+                && e <= sp.len()
+                && e <= qp.len()
+            {
+                slots[t_slot].record(usize::from(span.local_unit_idx), &sp[s..e], &qp[s..e]);
+            }
+        }
+    }
+}
+
+/// Piles each read's segment units onto slots by ordinal; returns, per slot, whether a read
+/// put a unit of a motif other than `primary` there (long reads' retallied motif).
+fn pile_by_ordinal(
+    seg_idx: usize,
+    (decomps, primary): (&[ReadDecompOwned], u16),
+    slots: &mut [UnitPileupSlot],
+) -> Vec<bool> {
+    let target_n = slots.len();
+    let mut other = vec![false; target_n];
+    for (sp, qp, seg_cnts, spans, mc) in decomps {
+        let read_n = seg_cnts.get(seg_idx).copied().unwrap_or(0) as usize;
+        for (span, &m) in spans.iter().zip(mc) {
+            if usize::from(span.seg_idx) != seg_idx {
+                continue;
+            }
+            let ord0 = (span.unit_ord_1based.saturating_sub(1)) as usize;
+            let (s, e) = (span.start_byte as usize, span.end_byte as usize);
+            if let Some(t_slot) = map_read_unit_to_target(ord0, read_n, target_n)
+                && e <= sp.len()
+                && e <= qp.len()
+            {
+                slots[t_slot].record(usize::from(span.local_unit_idx), &sp[s..e], &qp[s..e]);
+                other[t_slot] |= m != primary;
+            }
+        }
+    }
+    other
+}
+
 fn assemble_repeat_consensus_pack(
     seg_idx: usize,
     (units, start_ln, path): (&[UnitDef], &[f64], &[usize]),
@@ -509,50 +465,34 @@ fn assemble_repeat_consensus_pack(
         None => u16::try_from(primary_u).unwrap_or(0),
     };
     let chains = segment_chains(seg_idx, decomps, gate.is_some());
+    let k = gate.map_or(0, |g| g.pure_run_flank);
     // A one-unit segment aligns too once long reads carry another motif block (a `FAME7`
     // `TTTCA` block in a `TTTTA` run): ordinal mapping smears it across jittered reads (#75).
     let labelled = carries_motif_block(&chains, primary_u16, gate);
-    if (units.len() > 1 || labelled) && target_n > 0 && !decomps.is_empty() {
+    let lone = if (units.len() > 1 || labelled) && target_n > 0 && !decomps.is_empty() {
         let guide = select_guide_unit_chain(&chains, target_n, primary_u16);
-        for ((sp, qp, _, spans, _), chain) in decomps.iter().zip(&chains) {
-            let map = align_chain_to_guide(chain, &guide, if gate.is_some() { 2 } else { 3 });
-            let seg_spans = spans.iter().filter(|s| usize::from(s.seg_idx) == seg_idx);
-            for (span, &slot_opt) in seg_spans.zip(&map) {
-                let s = span.start_byte as usize;
-                let e = span.end_byte as usize;
-                if let Some(t_slot) = slot_opt
-                    && e <= sp.len()
-                    && e <= qp.len()
-                {
-                    slots[t_slot].record(usize::from(span.local_unit_idx), &sp[s..e], &qp[s..e]);
-                }
-            }
-        }
+        let lone = match gate {
+            Some(_) => lone_foreign_slots(&guide, units, primary_u16, k),
+            None => Vec::new(),
+        };
+        pile_by_guide(seg_idx, (decomps, &chains), (&guide, &lone), &mut slots);
+        lone
     } else {
-        for (sp, qp, seg_cnts, spans, _) in decomps {
-            let read_n = seg_cnts.get(seg_idx).copied().unwrap_or(0) as usize;
-            for span in spans {
-                if usize::from(span.seg_idx) != seg_idx {
-                    continue;
-                }
-                let ord0 = (span.unit_ord_1based.saturating_sub(1)) as usize;
-                let s = span.start_byte as usize;
-                let e = span.end_byte as usize;
-                if let Some(t_slot) = map_read_unit_to_target(ord0, read_n, target_n)
-                    && e <= sp.len()
-                    && e <= qp.len()
-                {
-                    slots[t_slot].record(usize::from(span.local_unit_idx), &sp[s..e], &qp[s..e]);
-                }
-            }
+        let other = pile_by_ordinal(seg_idx, (decomps, primary_u16), &mut slots);
+        // A one-unit segment: every other motif is foreign to it.
+        match gate {
+            Some(_) => (0..target_n)
+                .map(|j| other[j] && in_pure_run(&other, j, k))
+                .collect(),
+            None => Vec::new(),
         }
-    }
+    };
     let mut s_out = Vec::new();
     let mut q_out = Vec::new();
     // An unvoted slot takes the grammar's unit there, not the start unit (ws-31 PRNP `R3`).
     for (i, slot) in slots.iter().enumerate() {
         let fallback = path.get(i).copied().unwrap_or(primary_u);
-        let (us, uq) = slot.consensus(units, fallback, gate.is_some());
+        let (us, uq) = slot.consensus(units, fallback, lone.get(i) == Some(&true));
         s_out.extend_from_slice(&us);
         q_out.extend_from_slice(&uq);
     }
