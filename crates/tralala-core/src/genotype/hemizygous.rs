@@ -11,7 +11,8 @@
 //! depth follows target efficiency, `GC` and paralogs, not copy number (29 real ONT
 //! adaptive-sampling panels: 28 false flags at 0.65 with no test). Its depth must also be
 //! improbable for two copies ([`HemizygousParams::max_diploid_p`], Poisson against the median).
-//! A locus whose pack declares a paralog never takes part ([`eligible`]): its uniquely placed
+//! Only pack loci take part ([`eligible`]): a catalog locus (`--catalog`) carries no paralog
+//! record. A locus whose pack declares a paralog never takes part either: its uniquely placed
 //! depth is not its copy number. HG002 ONT `NIID_NOTCH2NLC` (a 4-5-copy family) sits under the
 //! sample median as a diploid. GOLGA8A's deletion is therefore not detected on long reads either;
 //! no depth normalisation across a paralog family is sound without its copy number. No
@@ -85,10 +86,14 @@ impl Default for HemizygousParams {
     }
 }
 
-/// Whether `locus` takes part: an autosome whose pack declares no paralog.
+/// Whether `locus` takes part: a pack locus on an autosome whose pack declares no paralog.
+/// A catalog locus (`--catalog`, or no matching pack) never does: nothing says whether it has
+/// paralogs (HG002 TRGT BED: `NIID_NOTCH2NLC` flagged at ratio 0.45).
 #[must_use]
 pub fn eligible(locus: &LocusSpec) -> bool {
-    locus.chrom_class == ChromClass::Autosome && locus.paralogs.is_empty()
+    locus.pack_gene.is_some()
+        && locus.chrom_class == ChromClass::Autosome
+        && locus.paralogs.is_empty()
 }
 
 /// `P(X <= n)` for `X ~ Poisson(mean)`.
@@ -171,6 +176,6 @@ pub fn mark_hemizygous(calls: &mut [LocusCall], eligible: &[bool], p: &Hemizygou
 
 /// `VCF` header lines for `INFO/HEMI_RATIO` and `INFO/HEMI_P` (written when a call has them).
 pub const HEMI_TEST_META: [&str; 2] = [
-    "##INFO=<ID=HEMI_RATIO,Number=1,Type=Float,Description=\"Long-read diploid hom, --assay wgs, autosome without a pack paralog: spanning plus censored reads over the median of the sample's other such loci (hemizygous section; one copy 0.5)\">",
+    "##INFO=<ID=HEMI_RATIO,Number=1,Type=Float,Description=\"Long-read diploid hom, --assay wgs, autosomal pack locus without a paralog (never --catalog loci): spanning plus censored reads over the median of the sample's other such loci (hemizygous section; one copy 0.5)\">",
     "##INFO=<ID=HEMI_P,Number=1,Type=Float,Description=\"Poisson P(reads <= observed) for two copies at that median (HEMIZYGOUS_SUSPECT at <= hemizygous.max_diploid_p and HEMI_RATIO in min_depth_ratio..max_depth_ratio)\">",
 ];
