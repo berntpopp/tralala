@@ -13,23 +13,22 @@ pub(super) fn sorted_credited(
     (locus, p): (&LocusSpec, &ShortModelParams),
     scratch: &mut DecompScratch,
 ) -> Vec<f64> {
-    let credit = p.long_half_unit_tie_credit;
     let mut units: Vec<f64> = (cluster.iter())
-        .map(|o| tie_credited_units(o, (locus, credit), scratch))
+        .map(|o| tie_credited_units(o, (locus, p), scratch))
         .collect();
     units.sort_by(f64::total_cmp);
     units
 }
 
-/// The read's unit count plus `credit` per half-unit tie in its dominant motif's run: a unit
-/// of that motif half a unit long, or half a unit unparsed between two of them. There `k`
-/// units plus an inserted half cost the same as `k + 1` with a deleted half, and the parse
-/// always took `k` (`GOLGA8A` `(CT)190` one short). Only an even-length motif ties (`1` bp in
-/// `CT`, `3` in `GGGGCC`): any other leftover already parses as the cheaper, right count, so
-/// a real insertion (ONT `GC` runs, sim `lrp2`) never becomes a unit.
+/// The read's unit count plus `long_half_unit_tie_credit` per half-unit tie in its dominant
+/// motif's run: a unit of that motif half a unit long, or half a unit unparsed between two of
+/// them. There `k` units plus an inserted half cost the same as `k + 1` with a deleted half,
+/// and the parse always took `k` (`GOLGA8A` `(CT)190` one short). Only an even motif up to
+/// `long_half_unit_max_motif_len` takes it: other leftovers already parse as the right count,
+/// and a 3 bp ONT `GC`-run insertion in `GGGGCC` is real (sim `lrp2` C9orf72 833 -> 836).
 fn tie_credited_units(
     o: &SpanningLongObs,
-    (locus, credit): (&LocusSpec, f64),
+    (locus, p): (&LocusSpec, &ShortModelParams),
     scratch: &mut DecompScratch,
 ) -> f64 {
     let d = &o.decomp;
@@ -40,9 +39,13 @@ fn tie_credited_units(
         return count;
     };
     let (unit_len, half) = (len(dom), len(dom) >> 1);
-    let parsed: usize = (0..d.motif_counts.len()).map(bp).sum();
+    let max_len = p.long_half_unit_max_motif_len as usize;
+    if half == 0 || !unit_len.is_multiple_of(2) || unit_len > max_len {
+        return count;
+    }
     // A tie leaves half a unit unparsed; skip the re-parse when no read base is left over.
-    if half == 0 || !unit_len.is_multiple_of(2) || (d.allele_bp as usize) < parsed + half {
+    let parsed: usize = (0..d.motif_counts.len()).map(bp).sum();
+    if (d.allele_bp as usize) < parsed + half {
         return count;
     }
     let slice = (o.repeat_seq.as_slice(), Some(o.repeat_qual.as_slice()));
@@ -64,5 +67,5 @@ fn tie_credited_units(
         }
         prev_end = Some(s.end_byte);
     }
-    u32_to_f64(res.repcn) + credit * usize_to_f64(ties)
+    u32_to_f64(res.repcn) + p.long_half_unit_tie_credit * usize_to_f64(ties)
 }
