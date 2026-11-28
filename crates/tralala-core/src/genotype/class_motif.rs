@@ -360,6 +360,8 @@ fn default_motifs(locus: &crate::catalog::LocusSpec) -> Vec<Vec<u8>> {
 }
 
 /// Share of `seq`'s k-mer starts that begin a default-motif unit (any rotation, either strand).
+/// Homopolymer k-mers that are no default unit count neither way: a poly-T tail beside a
+/// `TTTTA` expansion (FAME7, #93) is no foreign motif.
 fn default_share(seq: &[u8], motifs: &[Vec<u8>]) -> f64 {
     let units: Vec<Vec<u8>> = (motifs.iter())
         .flat_map(|m| [m.clone(), revcomp_bytes(m)])
@@ -370,11 +372,16 @@ fn default_share(seq: &[u8], motifs: &[Vec<u8>]) -> f64 {
             .iter()
             .any(|u| seq.get(i..i + u.len()) == Some(u.as_slice()))
     };
-    let n = seq
-        .len()
-        .saturating_sub(motifs.iter().map(Vec::len).max().unwrap_or(0))
-        + 1;
-    usize_to_f64((0..n).filter(|&i| hit(i)).count()) / usize_to_f64(n.max(1))
+    let k = motifs.iter().map(Vec::len).max().unwrap_or(0);
+    let n = seq.len().saturating_sub(k) + 1;
+    let homopolymer =
+        |i: usize| (seq.get(i..i + k)).is_some_and(|w| k > 1 && w.iter().all(|&b| b == w[0]));
+    let (hits, skipped) = (0..n).fold((0, 0), |(h, s), i| match (hit(i), homopolymer(i)) {
+        (true, _) => (h + 1, s),
+        (false, true) => (h, s + 1),
+        (false, false) => (h, s),
+    });
+    usize_to_f64(hits) / usize_to_f64((n - skipped).max(1))
 }
 
 /// Best share of positions repeating at one period of 1-`max_period` bp: a tandem repeat is
