@@ -340,24 +340,45 @@ fn two_somatic_alleles_split_at_their_own_medians() {
 }
 
 /// Haplotagged reads (two flank `SNV`s each) with each haplotype's own length: `haps[h]` are
-/// haplotype `h + 1`'s reads.
+/// haplotype `h + 1`'s reads, each a pure `period`-bp repeat.
 fn haplotype_obs(haps: [&[u32]; 2], period: u32) -> Vec<SpanningLongObs> {
+    haplotype_reads(haps, period, (false, 0.0), 1)
+}
+
+/// [`haplotype_obs`] with, when `snv`, a `C>A` at repeat base 6 on every haplotype-2 read, and
+/// each base miscalled with chance `err` (a deterministic stream).
+fn haplotype_reads(
+    haps: [&[u32]; 2],
+    period: u32,
+    (snv, err): (bool, f64),
+    seed: u64,
+) -> Vec<SpanningLongObs> {
+    let mut rng = RngStream::new(seed, "tralala-caller/1\0");
+    let motif = &b"CAGT"[..usize::try_from(period).unwrap_or(2)];
     let reads = haps
         .iter()
         .enumerate()
         .flat_map(|(h, us)| us.iter().map(move |&u| (h, u)));
-    reads
-        .enumerate()
-        .map(|(i, (h, u))| {
-            let mut o = empty_obs(i);
-            o.decomp.repcn = u;
-            o.decomp.allele_bp = u * period;
-            let hap = u8::try_from(h).unwrap_or(0);
-            o.hp = Some(hap + 1);
-            o.snv_calls = vec![Some(hap), Some(hap)];
-            o
-        })
-        .collect()
+    let mut out = Vec::new();
+    for (i, (h, u)) in reads.enumerate() {
+        let mut o = empty_obs(i);
+        o.decomp.repcn = u;
+        o.decomp.allele_bp = u * period;
+        let hap = u8::try_from(h).unwrap_or(0);
+        o.hp = Some(hap + 1);
+        o.snv_calls = vec![Some(hap), Some(hap)];
+        o.repeat_seq = motif.repeat(usize::try_from(u).unwrap_or(0));
+        if snv && h == 1 {
+            o.repeat_seq[6] = b'A';
+        }
+        for b in &mut o.repeat_seq {
+            if rng.unit_f64() < err {
+                *b = BASES[usize::try_from(rng.below(4)).unwrap_or(0)];
+            }
+        }
+        out.push(o);
+    }
+    out
 }
 
 fn phased_het(obs: &[SpanningLongObs], tech: TechMode) -> bool {
@@ -398,6 +419,26 @@ fn haplotagged_one_unit_het_stays_heterozygous() {
                 "p{period} {tech:?}"
             );
         }
+    }
+}
+
+/// rw2k HiFi sequence hets (#95 rework): both haplotypes 13 units, one with a `C>A` inside
+/// the repeat, stay het on HiFi and on ONT with 4 % base errors; the ONT p2 slip hom with the
+/// same base errors still collapses.
+#[test]
+fn equal_length_sequence_het_stays_heterozygous() {
+    let same: &[u32] = &[13, 13, 13, 13, 13, 13, 13, 13, 13];
+    for (tech, err) in [(TechMode::HiFi, 0.0), (TechMode::Ont, 0.04)] {
+        for seed in 1..=4 {
+            let obs = haplotype_reads([same, same], 2, (true, err), seed);
+            assert!(phased_het(&obs, tech), "{tech:?} seed {seed}");
+        }
+    }
+    let h1: &[u32] = &[10, 10, 10, 10, 10, 10, 10, 9, 9, 11];
+    let h2: &[u32] = &[10, 10, 10, 10, 10, 10, 9, 11, 11];
+    for seed in 1..=4 {
+        let obs = haplotype_reads([h1, h2], 2, (false, 0.04), seed);
+        assert!(!phased_het(&obs, TechMode::Ont), "slip hom seed {seed}");
     }
 }
 
