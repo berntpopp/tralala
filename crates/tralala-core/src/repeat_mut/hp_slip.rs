@@ -13,7 +13,8 @@ use crate::repeat_mut::long_call::LongMutEvalEnv;
 /// A 1-bp slip in a homopolymer that crosses a unit boundary aligns to either unit; retry it
 /// on the neighbour, boundary moved one base, so it lands where the catalogue places it
 /// (CEL DEL4 in `...CCCCCC|CC...`, #71).
-/// Also preferred over a novel in-unit match when it finds the catalogued edit.
+/// Also preferred over a novel in-unit match when it finds the catalogued edit. Only a slip in
+/// the boundary run moves; a unit's own indel elsewhere stays that unit's (#87).
 pub(super) fn boundary_shift_match(
     locus: &LocusSpec,
     seg_id: &str,
@@ -24,7 +25,8 @@ pub(super) fn boundary_shift_match(
     let (sp_i, spans, slice) = span_ctx;
     let sp = &spans[sp_i];
     let (sb, eb) = (sp.start_byte as usize, sp.end_byte as usize);
-    let unit_len = units.get(usize::from(sp.local_unit_idx))?.seq.len();
+    let wt = &units.get(usize::from(sp.local_unit_idx))?.seq;
+    let unit_len = wt.len();
     let d = isize::try_from(eb.checked_sub(sb)?).ok()? - isize::try_from(unit_len).ok()?;
     if d.abs() != 1 {
         return None;
@@ -40,14 +42,34 @@ pub(super) fn boundary_shift_match(
             .map(|m| (m, nb.unit_ord_1based))
     };
     let same_run = |i: usize| i > 0 && slice.get(i).is_some() && slice.get(i) == slice.get(i - 1);
+    // An edit inside the unit, not in the boundary run, leaves a mismatch at the run's edge
+    // `e - 1` or `e` once the base moves: then it stays this unit's own indel (#87). Other
+    // mismatches are read noise.
+    let head = wt.iter().take_while(|&&b| Some(&b) == wt.first()).count();
+    let tail = wt
+        .iter()
+        .rev()
+        .take_while(|&&b| Some(&b) == wt.last())
+        .count();
+    let wt_after = |lo: Option<usize>, hi: Option<usize>, e: usize| {
+        let s = slice.get(lo?..hi?).filter(|s| s.len() == unit_len)?;
+        let edge = e.saturating_sub(1)..(e + 1).min(unit_len);
+        edge.into_iter().all(|i| s[i] == wt[i]).then_some(())
+    };
     spans
         .get(sp_i + 1)
         .filter(|n| n.start_byte == sp.end_byte && same_run(eb))
-        .and_then(|n| try_on(n, (eb.checked_add_signed(-d)?, n.end_byte as usize)))
+        .and_then(|n| {
+            let cut = eb.checked_add_signed(-d);
+            wt_after(Some(sb), cut, unit_len - tail)?;
+            try_on(n, (cut?, n.end_byte as usize))
+        })
         .or_else(|| {
             let p = spans.get(sp_i.checked_sub(1)?)?;
             (p.end_byte == sp.start_byte && same_run(sb)).then_some(())?;
-            try_on(p, (p.start_byte as usize, sb.checked_add_signed(d)?))
+            let cut = sb.checked_add_signed(d);
+            wt_after(cut, Some(eb), head)?;
+            try_on(p, (p.start_byte as usize, cut?))
         })
 }
 
