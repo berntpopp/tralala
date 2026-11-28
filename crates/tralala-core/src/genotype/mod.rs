@@ -501,10 +501,14 @@ pub fn genotype_batch_with_irr_deconv<S: LocusSource>(
     crate::phase::mark("final calls");
     clock.report(inputs);
     let mut calls = pool_shared::flag_shared(inputs, cfg, (&kept, &facts, eta), calls);
-    let autosomal: Vec<bool> = (inputs.iter())
-        .map(|s| s.locus().chrom_class == crate::catalog::ChromClass::Autosome)
-        .collect();
-    hemizygous::mark_hemizygous(&mut calls, &autosomal, &cfg.short_model.hemizygous);
+    // Panels and adaptive sampling (`Auto` included): depth is not copy number there (#89).
+    if cfg.assay == AssayMode::Wgs {
+        let hp = &cfg.short_model.hemizygous;
+        let ok: Vec<bool> = (inputs.iter())
+            .map(|s| hemizygous::eligible(s.locus()))
+            .collect();
+        hemizygous::mark_hemizygous(&mut calls, &ok, hp);
+    }
     catalog_mc::report(calls, cfg.short_model.catalog_mc)
 }
 
