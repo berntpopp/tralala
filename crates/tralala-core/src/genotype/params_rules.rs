@@ -45,7 +45,7 @@ impl ShortModelParams {
     }
 
     /// Long-read knobs that are probabilities or shares, by name.
-    pub(super) fn long_read_probabilities(&self) -> [(&'static str, f64); 7] {
+    pub(super) fn long_read_probabilities(&self) -> [(&'static str, f64); 8] {
         [
             ("long_stutter_per_unit", self.long_stutter_per_unit),
             (
@@ -69,6 +69,7 @@ impl ShortModelParams {
                 "long_somatic_mad_cap_max_outlier_share",
                 self.long_somatic_mad_cap_max_outlier_share,
             ),
+            ("long_half_unit_tie_credit", self.long_half_unit_tie_credit),
         ]
     }
 
