@@ -206,8 +206,13 @@ pub(crate) fn flag_low_support(
     (gq_exact, pirr): (u32, u64),
     frags: &ClassifiedFragments,
 ) {
-    let a = &call.alleles;
-    let second = (a.len() == 2 && a[0].repcn != a[1].repcn).then(|| a[1].repcn);
+    // A paralog-unresolved call (#89) keeps only its long allele: that is the second allele.
+    let tied = (call.str_flags.iter()).any(|f| f == super::paralog_tie::PARALOG_UNRESOLVED_FLAG);
+    let second = match call.alleles.as_slice() {
+        [a, b] if a.repcn != b.repcn => Some(b.repcn),
+        [b] if tied => Some(b.repcn),
+        _ => None,
+    };
     let low = gq_exact <= 5 && pirr == 0 && second.is_some_and(|c| !frags.supports_units(c));
     apply_low_support(call, low);
 }
@@ -476,6 +481,21 @@ mod tests {
             call.str_zyg = Some("affected".to_owned());
             super::apply_low_support(&mut call, low);
             assert_eq!(call.str_zyg.as_deref(), Some(want));
+        }
+        Ok(())
+    }
+
+    /// #89: the expansion left beside a paralog-unresolved short allele keeps `LowSupport`.
+    #[test]
+    fn paralog_unresolved_expansion_keeps_low_support() -> TestResult {
+        let frags = crate::genotype::fragment::ClassifiedFragments::default();
+        for (tied, want) in [(true, true), (false, false)] {
+            let mut call = call_with(&[None, Some(50)])?;
+            call.alleles = vec![al_bp(40, 120)];
+            let flag = crate::genotype::paralog_tie::PARALOG_UNRESOLVED_FLAG.to_owned();
+            call.str_flags = if tied { vec![flag] } else { Vec::new() };
+            super::flag_low_support(&mut call, (0, 0), &frags);
+            assert_eq!(call.low_support, want, "tied {tied}");
         }
         Ok(())
     }
