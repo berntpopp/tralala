@@ -164,9 +164,11 @@ fn thin_sample_few_loci_short_reads_and_sex_chromosomes_are_unchanged() {
 }
 
 #[test]
-fn only_autosomal_loci_without_a_pack_paralog_are_eligible() -> TestResult {
+fn only_pack_loci_on_autosomes_without_a_paralog_are_eligible() -> TestResult {
     let mut locus =
         parse_trgt_catalog("chr15\t1000\t1024\tID=G;MOTIFS=CTTT;STRUC=(CTTT)n\n")?.remove(0);
+    assert!(!eligible(&locus), "catalog locus: its paralogs are unknown");
+    locus.pack_gene = Some("G".to_owned());
     assert!(eligible(&locus));
     locus.paralogs.push(GenomicInterval {
         chrom: "chr15".to_owned(),
@@ -181,5 +183,18 @@ fn only_autosomal_loci_without_a_pack_paralog_are_eligible() -> TestResult {
     locus.paralogs.clear();
     locus.chrom_class = tralala_core::catalog::ChromClass::X;
     assert!(!eligible(&locus), "not an autosome");
+    Ok(())
+}
+
+/// HG002 `--catalog` (TRGT BED): `NIID_NOTCH2NLC` at ratio 0.45 among catalog loci is no flag.
+#[test]
+fn catalog_mode_locus_never_gets_hemizygous_suspect() -> TestResult {
+    let locus = parse_trgt_catalog("chr1\t1000\t1024\tID=N;MOTIFS=GGC;STRUC=(GGC)n\n")?.remove(0);
+    let mut calls = sample(call((20, 20), 12, 90_000));
+    let ok = vec![eligible(&locus); calls.len()];
+    mark_hemizygous(&mut calls, &ok, &HemizygousParams::DEFAULT);
+    let c = &calls[6];
+    assert_eq!((c.ploidy, c.alleles.len(), c.hemi_test), (2, 2, None));
+    assert_eq!(c.str_flags, Vec::<String>::new());
     Ok(())
 }
