@@ -218,21 +218,30 @@ fn register_catalog_variants(
     }
 }
 
+/// Whether some pathogenic rule takes `net_len` at one of its own unit indices: `k`-mers do not
+/// place a unit, so an index-restricted rule (CEL units 1, 4, 5) still enumerates (#87).
+fn rule_takes(locus: &LocusSpec, seg_id: &str, net_len: i32) -> bool {
+    locus.variant_rules.iter().any(|r| {
+        let idx = r.allowed_indices.as_ref().and_then(|a| a.first().copied());
+        r.clinical_class.is_pathogenic() && r.matches(seg_id, idx.unwrap_or(2), net_len)
+    })
+}
+
 fn enumerate_novel_unit_edits(locus: &LocusSpec, seg_id: &str, u_seq: &[u8]) -> Vec<Vec<u8>> {
     let mut out = Vec::new();
-    if locus.matches_pathogenic_rule(seg_id, 2, 1) {
+    if rule_takes(locus, seg_id, 1) {
         for pos in 0..=u_seq.len() {
             for b in *b"ACGT" {
                 out.push([&u_seq[..pos], &[b], &u_seq[pos..]].concat());
             }
         }
     }
-    if locus.matches_pathogenic_rule(seg_id, 2, -1) && u_seq.len() > 2 {
+    if rule_takes(locus, seg_id, -1) && u_seq.len() > 2 {
         for pos in 0..u_seq.len() {
             out.push([&u_seq[..pos], &u_seq[pos + 1..]].concat());
         }
     }
-    if locus.matches_pathogenic_rule(seg_id, 2, -2) && u_seq.len() > 3 {
+    if rule_takes(locus, seg_id, -2) && u_seq.len() > 3 {
         for pos in 0..=(u_seq.len() - 2) {
             out.push([&u_seq[..pos], &u_seq[pos + 2..]].concat());
         }
@@ -325,7 +334,10 @@ fn register_novel_candidates(
                 .then_some(km)
         })
         .collect();
-    let any_cyclic = env.topo.cyclic.iter().any(|&c| c);
+    // An index-restricted rule can name a unit no cycle reaches (CEL unit 1 is v0): enumerate
+    // every unit then, or an edit there reads as a confident negative (#87).
+    let restricted = (locus.variant_rules.iter()).any(|r| r.allowed_indices.is_some());
+    let any_cyclic = !restricted && env.topo.cyclic.iter().any(|&c| c);
     let (mut sig_dedup, start_len) = (FxHashSet::default(), hyps.len());
     let mut unit_order: Vec<usize> = (0..env.units.len())
         .filter(|&i| !any_cyclic || env.topo.cyclic[i])

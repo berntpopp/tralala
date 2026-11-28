@@ -6,7 +6,7 @@ use std::path::Path;
 
 use tralala_core::catalog::{LocusSpec, load_pack_json};
 use tralala_core::genotype::{AssayMode, GenotypeConfig, PcrMode, TechMode, genotype_locus};
-use tralala_core::repeat_mut::{RepeatMutStatus, VntrMutFilter};
+use tralala_core::repeat_mut::{RepeatMutStatus, VntrMutFilter, VntrMutTier};
 use tralala_core::rng::RngStream;
 
 mod repeat_mut_common;
@@ -219,6 +219,73 @@ fn short_cel_het_del_is_one_copy_and_hom_del_two() -> TestResult {
                 .map(|c| (c.copy_state, c.mut_count, c.wt_count));
             assert_eq!(rm.status, RepeatMutStatus::Detected, "DEL{del_unit}");
             assert_eq!(cs.map(|c| c.0), Some(want), "DEL{del_unit}: {cs:?}");
+        }
+    }
+    Ok(())
+}
+
+/// CEL with one base deleted at 0-based `off` of 1-based unit `unit` (sim `nov_del1_23`: a C of
+/// R's `CC` at 22-23, unit 4, 3'-normalized `R:23del`).
+fn cel_with_del_at(cel: &LocusSpec, unit: usize, off: usize) -> Vec<u8> {
+    let umap = muc1_unit_map(cel);
+    let mut out = Vec::new();
+    for (i, s) in CEL_ORDER.split(' ').enumerate() {
+        let mut u = umap[s].clone();
+        if i + 1 == unit {
+            u.remove(off);
+        }
+        out.extend_from_slice(&u);
+    }
+    out
+}
+
+/// A -1 at offset 23 of a proximal R is not the catalogued DEL1 (base 1): long reads call it in
+/// the novel tier at its own position, never as `del1_proximal` (#87).
+#[test]
+fn ont_cel_novel_del_in_a_proximal_unit_is_not_the_catalogue_del1() -> TestResult {
+    let cel = load_cel()?;
+    let wt = cel_with_del_at(&cel, 0, 0);
+    let nov = cel_with_del_at(&cel, 4, 22);
+    let fx = make_locus_window(cel, &wt, 1_200, 0x000C_E14D)?;
+    let mut reads = Vec::new();
+    add_noisy_ont_spanning_reads(&mut reads, &fx.lf, &wt, &fx.rf, ("cwt", 25, 0x500));
+    add_noisy_ont_spanning_reads(&mut reads, &fx.lf, &nov, &fx.rf, ("cnov", 25, 0x600));
+    let rm = genotype_locus(&fx.spec, &fx.ref_ctx, &reads, &ont_cfg(), None).repeat_mut;
+    assert_eq!(rm.status, RepeatMutStatus::Detected, "{:?}", rm.calls);
+    let c = rm.calls.first().ok_or("no call")?;
+    assert_eq!(c.catalog_id, None, "{c:?}");
+    assert_eq!(c.tier, VntrMutTier::Novel, "{c:?}");
+    assert_eq!((c.unit_symbol.as_str(), c.pos_1based), ("R", 23), "{c:?}");
+    assert_eq!(c.unit_idx5, Some(4), "{c:?}");
+    Ok(())
+}
+
+/// Short reads: the same non-catalogue -1, and one in v0 (unit 1, no tandem neighbour), is
+/// detected or inconclusive, never a confident `not_detected` PASS (#87).
+#[test]
+fn short_cel_novel_del_in_a_proximal_unit_is_never_a_confident_negative() -> TestResult {
+    for (unit, off, want) in [(4, 22, "R:23del"), (1, 13, "v0:14del")] {
+        let cel = load_cel()?;
+        let wt = cel_with_del_at(&cel, 0, 0);
+        let nov = cel_with_del_at(&cel, unit, off);
+        let fx = make_locus_window(cel, &wt, 1_200, 0x000C_E15B)?;
+        let full_wt = [fx.lf.as_slice(), &wt, fx.rf.as_slice()].concat();
+        let full_nov = [fx.lf.as_slice(), &nov, fx.rf.as_slice()].concat();
+        let cfg = GenotypeConfig::default();
+        for (other, tag) in [(&full_wt, "het"), (&full_nov, "hom")] {
+            let mut reads = Vec::new();
+            tile_short_reads(&mut reads, other, "h1", 12);
+            tile_short_reads(&mut reads, &full_nov, "h2", 12);
+            let rm = genotype_locus(&fx.spec, &fx.ref_ctx, &reads, &cfg, None).repeat_mut;
+            let c = rm
+                .calls
+                .first()
+                .map(|c| (c.catalog_id.as_deref(), &c.canonical_name));
+            assert_ne!(rm.status, RepeatMutStatus::NotDetected, "{want} {tag}");
+            assert!(
+                c.is_none_or(|c| c == (None, &want.to_owned())),
+                "{want} {tag}: {c:?}"
+            );
         }
     }
     Ok(())
