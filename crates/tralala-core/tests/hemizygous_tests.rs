@@ -1,8 +1,12 @@
 //! #89: a long-read autosomal hom at about half the sample's depth (a heterozygous deletion of
-//! the locus, GOLGA8A) is one allele: `GT` `1` (as on male `chrX`), flagged `HEMIZYGOUS_SUSPECT`.
-//! A hom at normal depth, a het, a thin sample or too few loci keep their diploid call.
+//! the locus) is one allele: `GT` `1` (as on male `chrX`), flagged `HEMIZYGOUS_SUSPECT`.
+//! A hom at normal depth, one within Poisson noise of the median, a het, a thin sample, too few
+//! loci or a locus whose pack declares a paralog keep their diploid call.
 
-use tralala_core::genotype::hemizygous::{HEMIZYGOUS_FLAG, HemizygousParams, mark_hemizygous};
+use tralala_core::catalog::{GenomicInterval, parse_trgt_catalog};
+use tralala_core::genotype::hemizygous::{
+    HEMIZYGOUS_FLAG, HemizygousParams, eligible, mark_hemizygous,
+};
 use tralala_core::genotype::{CalledAllele, EvidenceCounts, LocusCall, TechMode};
 use tralala_core::repeat_mut::RepeatMutReport;
 use tralala_core::vcf::write_vcf;
@@ -83,7 +87,7 @@ fn marked(calls: &mut [LocusCall]) -> &LocusCall {
 
 #[test]
 fn half_depth_single_allele_hom_becomes_one_allele() -> TestResult {
-    let mut calls = sample(call((308, 308), 16, 90_000));
+    let mut calls = sample(call((308, 308), 12, 90_000));
     let before: Vec<LocusCall> = calls[..6].to_vec();
     let c = marked(&mut calls).clone();
     assert_eq!((c.ploidy, c.alleles.len()), (1, 1));
@@ -107,7 +111,9 @@ fn half_depth_single_allele_hom_becomes_one_allele() -> TestResult {
 
 #[test]
 fn normal_depth_hom_and_half_depth_het_are_unchanged() {
-    for probe in [call((6, 6), 29, 90_000), call((6, 300), 15, 90_000)] {
+    // 16 of a 31-read median: ratio 0.52, but P(X <= 16 | Poisson(31)) = 0.4 % > 0.1 %.
+    let noise = call((6, 6), 16, 90_000);
+    for probe in [call((6, 6), 29, 90_000), call((6, 300), 12, 90_000), noise] {
         let mut calls = sample(probe.clone());
         assert_eq!(marked(&mut calls), &probe);
     }
@@ -122,19 +128,40 @@ fn thin_sample_few_loci_short_reads_and_sex_chromosomes_are_unchanged() {
     }
     let probe = thin[6].clone();
     assert_eq!(marked(&mut thin), &probe);
-    let mut few = sample(call((6, 6), 15, 90_000)).split_off(3);
+    let mut few = sample(call((6, 6), 12, 90_000)).split_off(3);
     let probe = few[3].clone();
     assert_eq!(marked(&mut few), &probe);
-    let mut short = sample(call((6, 6), 15, 90_000));
+    let mut short = sample(call((6, 6), 12, 90_000));
     for c in &mut short {
         c.read_tech = TechMode::ShortRead;
     }
     let probe = short[6].clone();
     assert_eq!(marked(&mut short), &probe);
-    let mut x = sample(call((6, 6), 15, 90_000));
+    let mut x = sample(call((6, 6), 12, 90_000));
     let mut auto = vec![true; x.len()];
     auto[6] = false;
     let probe = x[6].clone();
     mark_hemizygous(&mut x, &auto, &HemizygousParams::DEFAULT);
     assert_eq!(x[6], probe);
+}
+
+#[test]
+fn only_autosomal_loci_without_a_pack_paralog_are_eligible() -> TestResult {
+    let mut locus =
+        parse_trgt_catalog("chr15\t1000\t1024\tID=G;MOTIFS=CTTT;STRUC=(CTTT)n\n")?.remove(0);
+    assert!(eligible(&locus));
+    locus.paralogs.push(GenomicInterval {
+        chrom: "chr15".to_owned(),
+        start0: 150_000,
+        end: 150_024,
+        note: None,
+    });
+    assert!(
+        !eligible(&locus),
+        "NOTCH2NLC, GOLGA8A: depth is not copy number"
+    );
+    locus.paralogs.clear();
+    locus.chrom_class = tralala_core::catalog::ChromClass::X;
+    assert!(!eligible(&locus), "not an autosome");
+    Ok(())
 }
