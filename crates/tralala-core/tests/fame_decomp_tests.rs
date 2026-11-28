@@ -95,6 +95,37 @@ fn fame7_consensus_keeps_embedded_tttca() -> TestResult {
     Ok(())
 }
 
+/// Sim `FAME3` fame4ontpanel s1 (#90): 9 of 16 reads carry a stutter `TTTAT`, so the segment
+/// medians (401 + 5) exceed the 405-unit size. The surplus must come off the `TTTAT` body, not the
+/// 5 `TTCAT` the pathogenic class needs (min 5): `MC 401_4` lost the class.
+#[test]
+fn fame3_surplus_unit_spares_the_ttcat_block() -> TestResult {
+    let locus = pack("FAME3_MARCHF6")?;
+    let mut rng = RngStream::new(90, "tralala-caller/1\0");
+    let reads: Vec<Vec<u8>> = (0..16)
+        .map(|i| {
+            noisy(
+                &run(&[("TTTAT", 400 + usize::from(i < 9)), ("TTCAT", 5)]),
+                &mut rng,
+            )
+        })
+        .collect();
+    let cons_reads: Vec<ConsensusRead<'_>> = reads
+        .iter()
+        .map(|r| ConsensusRead {
+            seq_ref_plus: r,
+            quals_ref_plus: None,
+        })
+        .collect();
+    let mut sc = DecompScratch::for_long_reads(LongConsensusParams::DEFAULT);
+    let b = (locus.branches.iter()).position(|b| b.id == "pathogenic_small_insertion");
+    let b = b.ok_or("no branch")?;
+    let cons = build_motif_guided_consensus(&locus, b, 405, &cons_reads, &mut sc)?;
+    let d = decompose_slice_for_branch(&locus, b, &cons.seq_ref_plus, None, &mut sc);
+    assert_eq!(d.ok_or("no decode")?.motif_counts, vec![400, 5]);
+    Ok(())
+}
+
 /// Drops or doubles a `T` about once per 100 `T`s.
 fn noisy(seq: &[u8], rng: &mut RngStream) -> Vec<u8> {
     let mut out = Vec::with_capacity(seq.len() + 16);
