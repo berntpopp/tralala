@@ -1,0 +1,67 @@
+# Filters and flags
+
+`FILTER` says whether a call can be used as it stands. `STR_FLAGS` (`INFO/STR_FLAGS`, TSV `str_flags`, JSON
+`str_flags`) says why a call needs a closer look. A call can carry several of each. The exact header text of
+each value is in [output fields](output-fields.md#filter); this page explains when each is set, from the code
+that sets it.
+
+## FILTER on the repeat record
+
+| FILTER | Set when |
+| --- | --- |
+| `PASS` | None of the below apply. A locus with ploidy 0 (for example chrY in an `XX` sample) is also `PASS` with a missing `GT` |
+| `NoReads` | The locus has no alleles and no informative reads of its own (pooled pairs do not count) |
+| `NotAssessable` | The locus has no alleles but does have reads: too few for a genotype (`STR_FLAGS=THIN_EVIDENCE`), or a capture locus without in-repeat pairs, where an expansion cannot be assessed (`STR_FLAGS=CAPTURE_POOL_EMPTY`) |
+| `LowGQ` | `GQ` is below the floor of the read type: 15 for short reads, 10 for long reads (`pass_gq.low_gq_below_short` / `low_gq_below_long`, written in `##tralala_low_gq_below`). Not set on a band-certain long-read call (see below) |
+| `WideCI` | An allele's 95% interval spans 6 or more repeat units. Not set on a band-certain long-read call |
+| `LowSupport` | A second allele at `GQ` 5 or less with no enclosing or in-repeat support (short reads), or an allele from a single spanning long read |
+| `LowDepth` | Fewer than 4 reads or pairs of any kind, and no paired in-repeat pairs |
+| `SumRidge` | A biallelic expansion longer than the fragments: only the sum of the two alleles is well defined (`INFO/BIALLELIC_RIDGE`, `SUMCN`, `SUMCI`, `BOTH_GE`) |
+| `LowerBound` | An allele is longer than the reads can show (`lower_bound_bp` in the JSON). The motif GC lies outside the flank GC the sample was fitted on, and too few pure in-repeat pairs show that such reads survive, so the size is a lower bound. `REPCI` stays the interval that set `STR_BAND` |
+| `PoolOnly` | An allele longer than a fragment is sized only by pooled in-repeat pairs, with too few anchored in-repeat pairs at the locus itself (`STR_FLAGS=POOL_ONLY`); `GQ` is capped |
+| `PoolShared` | The long allele is sized by pooled in-repeat pairs that another locus of the same motif pool also claims, and neither has enclosing or spanning reads: the split between them cannot be told. `REPCI` then runs from the locus's own reads to the whole shared pool (`STR_FLAGS=POOL_SHARED`) |
+| `SatelliteFlank` | The locus flank is itself a satellite of the motif, so in-repeat pairs are unusable and an allele longer than a read is a lower bound (`STR_FLAGS=SATELLITE_FLANK`) |
+| `MosaicSwitch` | `GT` is a majority homozygote that replaced a het, because the longer allele fits better as a minority (mosaic) share (`INFO/MOSAIC_REPCN`). Allelic bias can look the same |
+
+**Band-certain long-read calls.** On a long-read pack-locus call, `LowGQ` and `WideCI` are skipped when an
+allele is past `normal`, every allele's 95% interval sits inside one clinical band (none `uncertain` or
+missing), no allele is low-support or somatic, and `STR_ZYG` is not `inconclusive`
+(`pass_gq.long_band_pass`, default on). If such a call's `GQ` is under the floor it carries
+`STR_FLAGS=SizeUncertain`.
+
+## FILTER on the `<VNTRMUT>` record
+
+| FILTER | Set when |
+| --- | --- |
+| `LowDepth` | Single-copy or spanning read depth at the locus is below the floor needed to rule a mutation out |
+| `AlleleDropout` | Suspected loss of the long allele in a heterozygous amplicon |
+| `StrandBias` | All mutant support is on one sequencing strand |
+| `NovelReview` | A mutation not in the catalogue, found by the frame rule; needs review |
+| `HpNoise` | Long-read homopolymer slips in this sample are too frequent to rule out a het frameshift in that run: absence is not evidence |
+| `WideCI` | Short reads: a weak call on an allele whose 95% interval is too wide to place it |
+
+## STR_FLAGS
+
+| Flag | Meaning |
+| --- | --- |
+| `CLASS_UNRESOLVED` | The allele class was not seen in the reads; the worst plausible band is reported |
+| `SINGLE_READ_ALLELE` | An allele comes from one spanning long read; `STR_ZYG` is `inconclusive` (also `FILTER=LowSupport`) |
+| `LOWER_BOUND_SIZE` | The longest allele is sized only from long-read ends inside the repeat. Its `REPCN` is a lower bound (the longest in-repeat tail seen) and the upper end of its `REPCI` is an extrapolation |
+| `MOSAIC_<BAND>` | A mosaic allele (`INFO/MOSAIC_REPCN`) falls in that band, for example `MOSAIC_PATHOGENIC`. At premutation or worse, `STR_ZYG` is not `unaffected` |
+| `LongGqHomLean` | Long-read `GQ` capped: one-sided reads one unit off |
+| `LongGqSomaticSe` | Long-read `GQ` capped: the somatic median is imprecise |
+| `LongGqMixedMotif` | Long-read `GQ` capped: an impure mixed-motif allele |
+| `SizeUncertain` | A band-certain long-read call that passes on its bands but whose `GQ` is under the floor: its size is not confident even to `long_gq.size_tolerance_frac` |
+| `THIN_EVIDENCE` | Reads at the locus, but too few for a genotype (`FILTER=NotAssessable`) |
+| `CAPTURE_POOL_EMPTY` | Capture locus covered, but without in-repeat pairs an expansion cannot be assessed (`FILTER=NotAssessable`) |
+| `UNENCLOSABLE` | Short reads: no read encloses the locus and an allele is longer than a read can enclose, with no partial read through its counted repeat. Its exact size rests on partial reads and pairs, so `GQ` is capped under the floor (`pass_gq.unenclosable_max_gq`, 14) and `FILTER=LowGQ` |
+| `THIN_PM1` | A het one unit apart whose minor allele has at most 3 enclosing fragments (`pass_gq.thin_pm1_max_minor_fragments`): `GQ` is capped at the floor |
+| `POOL_ONLY` | See `FILTER=PoolOnly` |
+| `POOL_SHARED` | See `FILTER=PoolShared` |
+| `SATELLITE_FLANK` | See `FILTER=SatelliteFlank` |
+| `EXPANSION_EVIDENCE` | Capture: a thin, inconclusive call is kept rather than made a no-call, because enough distinct molecules carry a pure repeat tract past the normal band (`sink_gate.pool_only.capture_min_expansion_molecules`) |
+| `HEMIZYGOUS_SUSPECT` | Long reads, `--assay wgs`, autosomal pack locus: all reads show one allele at a depth that is unlikely for two copies (`INFO/HEMI_RATIO`, `INFO/HEMI_P`). Reported as one allele (`GT` `1`), not a hom. Points to a heterozygous deletion of the locus |
+| `PARALOG_UNRESOLVED` | Short reads at a locus whose pack names a paralog: every read of the short allele maps equally well to the paralog (MAPQ at most `paralog_tie.max_tied_mapq`). Next to an expansion no read encloses, that allele is unresolved (`GT` `./1`) |
+| `PARTIAL_CLASS_<CLASS>` | Advisory only: partial reads suggest a different class for an allele. The call itself (`GT`, `REPCN`, `REPCI`, `GQ`, `STR_BAND`, `STR_ZYG`) ignores them |
+
+The parameter names in this table are keys of [`--model-params`](model-parameters.md).

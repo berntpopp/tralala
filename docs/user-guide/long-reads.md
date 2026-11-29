@@ -1,0 +1,58 @@
+# Calling long reads
+
+This page covers PacBio HiFi, PacBio CLR and Oxford Nanopore (ONT) data, whole-genome or targeted (PCR amplicon,
+Cas9 / PureTarget). The command is the same as for short reads:
+
+```bash
+tralala call -r sample.hifi.bam -f ref.fa -p packs/ -o out.vcf --json out.json --tsv out.tsv
+```
+
+Long-read FASTQ works too: `--fastq reads.fq.gz` without `--fastq2`.
+
+## Read technology and assay
+
+| Setting | Auto rule | Set by hand when |
+| --- | --- | --- |
+| `--tech` | Long reads if the median read is over 350 bp and most reads are unpaired. Then `hifi` if any read has `rq >= 0.98` or the median base quality is at least 25, `ont` if it is at least 12, else `clr` | The BAM lacks `rq` tags and base qualities are unusual |
+| `--assay` | `cas9` when most anchored reads share fixed ends and the run is PCR-free or carries methylation tags; `amplicon` with fixed ends otherwise; else `wgs` | You know the assay. One-copy detection (below) runs only with `--assay wgs` |
+| `--pcr` | `pcr_free` for Cas9, `pcr` for amplicon | You know the library prep |
+
+`--max-long-reads N` caps the long reads used per locus, picked evenly by read name. The default is 500 for WGS
+and 10,000 for amplicon and Cas9; `0` means no cap.
+
+## What long reads add
+
+- **Sequence-resolved alleles.** Reads that span the repeat give the allele sequence, its per-motif counts
+  (`MC`) and its purity (`AP`).
+- **Phasing.** Reads are split into two haplotypes using `HP` tags and flanking heterozygous SNVs.
+- **Read spread per allele.** `ALLR` (min-max), `ALIQR` (interquartile range) and `SD` (supporting reads) in the
+  VCF, and `spread` (`{min, q1, q3, max, support}`) per allele in the JSON. `spread` is `null` when an allele
+  has none.
+- **Methylation.** With `MM` / `ML` tags, `METH` reports the mean CpG methylation per haplotype.
+- **Somatic spread.** `SOM_SD` is the somatic spread of an allele in repeat units, when the reads vary more than
+  sequencing error explains.
+- **Alleles longer than the reads.** Reads that enter the repeat but are soft-clipped inside it still count.
+  When the longest allele is sized only from such read ends, its `REPCN` is a lower bound and `STR_FLAGS` has
+  `LOWER_BOUND_SIZE`.
+- **One-copy loci.** On `--assay wgs`, an autosomal pack locus whose reads all show one allele at about half the
+  expected depth, and are unlikely under two copies, is reported as one allele (`GT` `1`, as on male chrX) and
+  flagged `HEMIZYGOUS_SUSPECT`, with `INFO/HEMI_RATIO` and `INFO/HEMI_P`. At a locus whose pack names a paralog,
+  only reads placed uniquely (MAPQ at least 1) count. Catalogue loci never take part. See
+  [filters and flags](../reference/filters-and-flags.md).
+
+## Quality and filters
+
+A long-read call below `GQ` 10 gets `FILTER=LowGQ`, and an allele with a 95% interval of 6 or more units gets
+`WideCI`. Both are skipped on a pack-locus call with an allele past `normal` when every allele's interval sits
+inside one clinical band, no allele is low-support or somatic, and the status is not `inconclusive`: past read
+length, the band is what a report needs. Such a call that is still below the `GQ` floor carries `STR_FLAGS=SizeUncertain`.
+
+An allele seen in a single spanning read gets `STR_FLAGS=SINGLE_READ_ALLELE` and `STR_ZYG=inconclusive`.
+
+## Sink tracts on long reads
+
+Long-read aligners can park a short-flank read of an expanded allele on a long, degenerate tract dominated by
+the same motif. `tralala sinks` lists those tracts with a fifth column `long`; only long-read runs use them. See
+[short reads](short-reads.md#in-repeat-pairs-parked-elsewhere-sink-tracts) for how sink lists are chosen.
+
+Cases that are still hard on long reads, mostly ONT dinucleotide hets, are in [known limits](known-limits.md).

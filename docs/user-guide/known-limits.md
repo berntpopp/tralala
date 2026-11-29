@@ -1,0 +1,30 @@
+# Known limits
+
+These are the known limits of the current release (v0.6.11), taken from its
+[release notes](https://github.com/berntpopp/tralala/releases/tag/v0.6.11). Each one links to its issue where
+there is one. Check the release notes of the version you run; this page is updated with each release.
+
+## Long reads
+
+- At `(TA)12 T` before a poly-T run (chr1:188849976), ONT can call one allele two bases long, which gives a false
+  het ([#98](https://github.com/berntpopp/tralala/issues/98)).
+- On ONT at 15–20x, one-unit hets in dinucleotide repeats of 20–40 units are uncertain in both directions: about
+  5–17% are called hom, and a similar share of homs are called het
+  ([#66](https://github.com/berntpopp/tralala/issues/66)).
+- ONT dinucleotide false hets at low depth remain above the tri- and tetranucleotide level
+  ([#95](https://github.com/berntpopp/tralala/issues/95)).
+- Hets whose alleles have the same length and that have no flanking SNVs can still be called homozygous at the
+  repeat edge on HiFi.
+
+## Short reads
+
+- A homozygous VNTR frameshift with about one haplotype's worth of reads can be called heterozygous.
+
+## Run-level limits
+
+- `call` holds every locus's reads in memory at once and warns above 50,000 loci. Sharding a catalogue changes
+  the sample-wide in-repeat pair pool; see [large catalogues](catalogues-and-packs.md#large-catalogues).
+- `--sex auto` falls back to `XX` on small panels; pass `--sex` there
+  ([sex and karyotype](sex-inference.md)).
+- Exome and capture data are not detected automatically; pass `--assay capture`
+  ([short reads](short-reads.md#read-technology-assay-and-pcr)).

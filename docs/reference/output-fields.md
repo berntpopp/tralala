@@ -1,0 +1,234 @@
+# Output fields
+
+This page lists every field `tralala call` writes. The `INFO`, `FORMAT`, `FILTER`, `ALT` and
+`##tralala_str_flag` tables are generated from the header strings in the code (the **Source** column names the
+file), so their descriptions are the exact header text. For what each `FILTER` and `STR_FLAGS` value means in
+practice, see [filters and flags](filters-and-flags.md).
+
+## VCF
+
+The VCF is VCFv4.2, one record per locus, sorted by the reference contig order.
+
+| Column | Value |
+| --- | --- |
+| `CHROM`, `POS` | Contig and the 1-based position of the padding base just before the repeat |
+| `ID` | The locus ID (`TRID`) |
+| `REF` | The padding base plus the reference repeat |
+| `ALT` | The allele sequence when it is resolved, else a symbolic `<STRn>` (a repeat of `n` units, declared in the header) |
+| `QUAL` | `.` |
+| `FILTER` | `PASS` or a `;`-joined list; see [filters and flags](filters-and-flags.md) |
+| `FORMAT` | Always `GT:AL:MC:REPCN:REPCI:GQ:AP:SOM_SD:METH:FS:ALLR:ALIQR:SD` |
+
+Per-allele values in `AL`, `MC`, `REPCN`, `REPCI` and the rest are in the same order. `GT` has one slot per
+allele the karyotype gives the locus (one on male chrX). A locus with no alleles is written with a missing `GT`
+(`./.` on a diploid locus) and `FILTER=NoReads` or `NotAssessable`.
+
+`REPCN` is the clinical repeat count: units of the pack's counted segments only (for *HTT*, the CAG units, not
+the CCG units). `AL` is the whole allele length in bp. `REPCI` is the 95% HPD interval per allele, `lo-hi`
+joined by `/`. An upper end `.` is open: the allele is longer than the reads can show.
+
+### INFO
+
+| ID | Number | Type | Description (header text) | Source |
+| --- | --- | --- | --- | --- |
+| `HEMI_RATIO` | 1 | Float | Long-read diploid hom, --assay wgs, autosomal pack locus (never --catalog loci): spanning plus censored reads (at a pack-paralog locus only those at MAPQ >= hemizygous.paralog_min_mapq) over the locus's expected depth (one copy 0.5): with >= hemizygous.fit_min_loci pack loci without a paralog, a Theil-Sen line of their log depth on reference GC within hemizygous.gc_flank_bp of the tract, taken at the locus's GC; else the median of those loci | `crates/tralala-core/src/genotype/hemizygous.rs` |
+| `HEMI_P` | 1 | Float | P(reads <= observed) for two copies at that expected depth: negative binomial with the loci's spread around the GC line past Poisson, Poisson at the median (HEMIZYGOUS_SUSPECT at <= hemizygous.max_diploid_p and HEMI_RATIO in min_depth_ratio..max_depth_ratio) | `crates/tralala-core/src/genotype/hemizygous.rs` |
+| `TRID` | 1 | String | Tandem repeat locus identifier | `crates/tralala-core/src/vcf.rs` |
+| `END` | 1 | Integer | End position of reference repeat | `crates/tralala-core/src/vcf.rs` |
+| `MOTIFS` | . | String | Reference-oriented repeat motifs | `crates/tralala-core/src/vcf.rs` |
+| `STRUC` | 1 | String | Repeat structure summary | `crates/tralala-core/src/vcf.rs` |
+| `CLASS` | . | String | Structural branch ID per allele | `crates/tralala-core/src/vcf.rs` |
+| `BIALLELIC_RIDGE` | 0 | Flag | Supra-fragment sum ridge | `crates/tralala-core/src/vcf.rs` |
+| `STR_BAND` | . | String | Clinical band per allele in CLASS order (pack loci only) | `crates/tralala-core/src/vcf.rs` |
+| `STR_ZYG` | 1 | String | Clinical status: affected, at_risk (rule met only with reduced-penetrance alleles), carrier, unaffected or inconclusive (pack loci only) | `crates/tralala-core/src/vcf.rs` |
+| `STR_FLAGS` | . | String | Clinical flags (CLASS_UNRESOLVED: allele class not seen, worst plausible band reported; SINGLE_READ_ALLELE: an allele from one spanning long read, STR_ZYG inconclusive; LOWER_BOUND_SIZE: the longest allele is sized only from long-read ends inside the repeat, so its REPCN is a lower bound (>=, the longest observed in-repeat tail) and the upper end of its REPCI is an extrapolation; MOSAIC_<BAND>: a mosaic allele (MOSAIC_REPCN) in that band, STR_ZYG not unaffected at premutation or worse; LongGqHomLean, LongGqSomaticSe, LongGqMixedMotif: long-read GQ capped for one-sided +-1-unit reads, an imprecise somatic median, an impure mixed-motif allele; SizeUncertain: a long-read call PASSing on certain clinical bands (pass_gq.long_band_pass) whose GQ is under the floor, its size not confident even to long_gq.size_tolerance_frac; THIN_EVIDENCE: reads at the locus, too few for a genotype, FILTER NotAssessable; CAPTURE_POOL_EMPTY: capture locus covered, but without in-repeat pairs an expansion cannot be assessed, FILTER NotAssessable; UNENCLOSABLE: short reads, no read encloses the locus and an allele is longer than a read can enclose with no partial read through its counted repeat, so its exact size rests on partial and paired reads: GQ capped under the PASS floor, FILTER LowGQ) | `crates/tralala-core/src/vcf.rs` |
+| `SUMMED_MOTIFS` | 0 | Flag | Multi-motif catalog line without a pack; REPCN sums all motifs | `crates/tralala-core/src/vcf.rs` |
+| `MOSAIC_REPCN` | . | Integer | Counted repeat units (REPCN convention) of each minority (mosaic) component; on clinical loci GT is never rewritten, so it may also be a GT allele | `crates/tralala-core/src/vcf.rs` |
+| `MOSAIC_FRAC` | . | Float | Estimated share of the sample's molecules at the locus per MOSAIC_REPCN component | `crates/tralala-core/src/vcf.rs` |
+| `FS_VAR` | 1 | String | Detected VNTR frameshift variant | `crates/tralala-core/src/vcf.rs` |
+| `SUMCN` | 1 | Integer | Sum of diploid repeat copy numbers on ridge | `crates/tralala-core/src/vcf_mut.rs` |
+| `SUMCI` | 1 | String | 95% HPD interval of diploid repeat copy sum | `crates/tralala-core/src/vcf_mut.rs` |
+| `BOTH_GE` | 1 | Integer | 95% credible lower bound on both alleles | `crates/tralala-core/src/vcf_mut.rs` |
+| `CAPTURE_LB` | 0 | Flag | Supra-fragment capture lower-bound estimate | `crates/tralala-core/src/vcf_mut.rs` |
+| `VMUT_TRID` | 1 | String | Parent tandem repeat locus ID for VNTRMUT | `crates/tralala-core/src/vcf_mut.rs` |
+| `VMUT_STATUS` | 1 | String | Intra-repeat mutation evaluation status | `crates/tralala-core/src/vcf_mut.rs` |
+| `VMUT` | . | String | Canonical 3'-normalized intra-unit mutation | `crates/tralala-core/src/vcf_mut.rs` |
+| `VMUT_ID` | . | String | Matched catalog variant ID or . for novel | `crates/tralala-core/src/vcf_mut.rs` |
+| `VMUT_TIER` | . | String | Mutation discovery tier (catalog\|novel) | `crates/tralala-core/src/vcf_mut.rs` |
+| `VMUT_UNIT` | . | String | Wild-type repeat unit symbol | `crates/tralala-core/src/vcf_mut.rs` |
+| `VMUT_POS` | . | Integer | 1-based canonical edit offset in unit | `crates/tralala-core/src/vcf_mut.rs` |
+| `VMUT_FRAME` | . | Integer | Net base-pair length delta in unit | `crates/tralala-core/src/vcf_mut.rs` |
+| `VMUT_HAP` | . | String | Phased carrier haplotype (1, 2, or .) | `crates/tralala-core/src/vcf_mut.rs` |
+| `VMUT_IDX5` | . | String | 1-based 5'-to-3' mutant unit index or . | `crates/tralala-core/src/vcf_mut.rs` |
+| `VMUT_IDX3` | . | String | 0-based 3'-distance unit index or . | `crates/tralala-core/src/vcf_mut.rs` |
+
+`HEMI_RATIO` and `HEMI_P` are declared only when a run tests a locus for one copy
+([long reads](../user-guide/long-reads.md#what-long-reads-add)).
+
+### FORMAT
+
+| ID | Number | Type | Description (header text) | Source |
+| --- | --- | --- | --- | --- |
+| `GT` | 1 | String | Genotype | `crates/tralala-core/src/vcf.rs` |
+| `AL` | . | Integer | Allele repeat lengths in bp | `crates/tralala-core/src/vcf.rs` |
+| `MC` | . | String | Per-motif unit counts per allele | `crates/tralala-core/src/vcf.rs` |
+| `REPCN` | 1 | String | Clinical repeat copy counts | `crates/tralala-core/src/vcf.rs` |
+| `REPCI` | 1 | String | 95% HPD repeat copy intervals that set STR_BAND and STR_ZYG (FILTER=PoolShared: widened after the band was set); an upper end '.' is open and its lower end is taken from the reads (FILTER=LowerBound marks alleles longer than the reads) | `crates/tralala-core/src/vcf.rs` |
+| `GQ` | 1 | Integer | Genotype quality | `crates/tralala-core/src/vcf.rs` |
+| `AP` | . | Float | Allele sequence purity | `crates/tralala-core/src/vcf.rs` |
+| `SOM_SD` | . | Float | Somatic mosaicism SD in units | `crates/tralala-core/src/vcf.rs` |
+| `METH` | . | Float | Mean haplotype CpG methylation | `crates/tralala-core/src/vcf.rs` |
+| `FS` | 1 | String | Frameshift variant\|mut\|wt counts | `crates/tralala-core/src/vcf.rs` |
+| `ALLR` | . | String | Per-allele min-max unit count over supporting long reads | `crates/tralala-core/src/vcf.rs` |
+| `ALIQR` | . | String | Per-allele interquartile unit-count range over supporting long reads | `crates/tralala-core/src/vcf.rs` |
+| `SD` | . | Integer | Per-allele supporting long-read count | `crates/tralala-core/src/vcf.rs` |
+| `DP` | 1 | Integer | Effective diagnostic read depth | `crates/tralala-core/src/vcf_mut.rs` |
+| `AD` | R | Integer | Wild-type and mutant supporting read counts | `crates/tralala-core/src/vcf_mut.rs` |
+
+`DP` and `AD` are used by the `<VNTRMUT>` record only.
+
+### ALT
+
+| ID | Description (header text) | Source |
+| --- | --- | --- |
+| `STR{n}` | Tandem repeat of {n} units | `crates/tralala-core/src/vcf.rs` |
+| `VNTRMUT` | Intra-repeat mutation evaluation | `crates/tralala-core/src/vcf_mut.rs` |
+
+### FILTER
+
+| ID | Description (header text) | Source |
+| --- | --- | --- |
+| `PoolShared` | The long allele is sized by pooled in-repeat pairs that another locus of the same pool label also claims with no enclosing or spanning reads of its own: the split is not identifiable, REPCI runs from the locus's own reads to the whole shared pool (STR_FLAGS=POOL_SHARED) | `crates/tralala-core/src/genotype/pool_shared.rs` |
+| `LowDepth` | Insufficient repeat or haplotype read depth | `crates/tralala-core/src/vcf_mut.rs` |
+| `LowGQ` | GQ below the read type's floor (##tralala_low_gq_below; not on band-certain long-read calls, pass_gq.long_band_pass) | `crates/tralala-core/src/vcf_mut.rs` |
+| `LowSupport` | Second allele at GQ <= 5 with no enclosing/IRR support (short) or a single spanning long read | `crates/tralala-core/src/vcf_mut.rs` |
+| `NoReads` | No informative reads at the locus | `crates/tralala-core/src/vcf_mut.rs` |
+| `NotAssessable` | Reads present but the locus cannot be assessed (see STR_FLAGS: THIN_EVIDENCE, CAPTURE_POOL_EMPTY) | `crates/tralala-core/src/vcf_mut.rs` |
+| `SumRidge` | Supra-fragment biallelic expansion ridge | `crates/tralala-core/src/vcf_mut.rs` |
+| `MosaicSwitch` | GT is a majority homozygote replacing a het whose longer allele fits as a minority share (MOSAIC_REPCN); allelic bias can mimic it | `crates/tralala-core/src/vcf_mut.rs` |
+| `LowerBound` | An allele longer than the reads is a lower bound (its REPCI stays the HPD that set STR_BAND): the motif GC lies outside the flank GC the sample was fitted on, and too few pure in-repeat pairs show it keeps such reads | `crates/tralala-core/src/vcf_mut.rs` |
+| `PoolOnly` | A supra-fragment allele sized by pooled in-repeat pairs with too few locus-anchored IRRs (STR_FLAGS=POOL_ONLY) | `crates/tralala-core/src/vcf_mut.rs` |
+| `SatelliteFlank` | Locus flank is a satellite of its motif: in-repeat pairs unusable, an allele longer than a read is a flanking lower bound (STR_FLAGS=SATELLITE_FLANK) | `crates/tralala-core/src/vcf_mut.rs` |
+| `WideCI` | An allele 95% CI spans >= 6 repeat units (imprecise length; not on band-certain long-read calls, pass_gq.long_band_pass) | `crates/tralala-core/src/vcf_mut.rs` |
+| `AlleleDropout` | Suspected long-allele dropout in heterozygous amplicon | `crates/tralala-core/src/vcf_mut.rs` |
+| `StrandBias` | Mutant support confined to a single sequencing strand | `crates/tralala-core/src/vcf_mut.rs` |
+| `NovelReview` | Uncataloged frame-rule mutation candidate requiring review | `crates/tralala-core/src/vcf_mut.rs` |
+| `HpNoise` | Long-read homopolymer slips in this sample too frequent to rule out a het frameshift in that run | `crates/tralala-core/src/vcf_mut.rs` |
+
+`PoolShared` is declared only when a call carries it.
+
+### STR_FLAGS header lines (`##tralala_str_flag`)
+
+Some `STR_FLAGS` values get their own header line, written only when a call in the file carries the flag:
+
+| ID | Description (header text) | Source |
+| --- | --- | --- |
+| `EXPANSION_EVIDENCE` | Capture: a thin inconclusive call kept (not a no-call) because at least sink_gate.pool_only.capture_min_expansion_molecules distinct molecules carry a pure repeat tract past the normal band (or are anchored in-repeat reads longer than it) | `crates/tralala-core/src/genotype/expansion_evidence.rs` |
+| `HEMIZYGOUS_SUSPECT` | Long reads: an autosomal locus whose reads all show one allele at hemizygous.min_depth_ratio..max_depth_ratio of its expected read depth (HEMI_RATIO) and at most hemizygous.max_diploid_p likely for two copies (HEMI_P), --assay wgs only, at a pack-paralog locus on its reads at MAPQ >= hemizygous.paralog_min_mapq only (a heterozygous deletion of the locus): reported as one allele (GT 1, as on male chrX), not a hom | `crates/tralala-core/src/genotype/hemizygous.rs` |
+| `PARALOG_UNRESOLVED` | Short reads at a locus whose pack declares a paralog: every read of the short allele maps equally well to the paralog (MAPQ <= paralog_tie.max_tied_mapq), so it may be the paralog's; beside an expansion no read encloses, that allele is unresolved (GT ./1) | `crates/tralala-core/src/genotype/paralog_tie.rs` |
+| `THIN_PM1` | Het one repeat unit apart whose minor allele has at most pass_gq.thin_pm1_max_minor_fragments enclosing fragments: GQ capped at the PASS floor (sim: such hets are ~10 % wrong at GQ < 40) | `crates/tralala-core/src/genotype/pass_gq.rs` |
+| `{flag}` | Advisory: flanking partial reads (reads that do not span the repeat) suggest class {} for an allele the call labels otherwise; the call itself (GT, REPCN, REPCI, GQ, STR_BAND, STR_ZYG) ignores them | `crates/tralala-core/src/genotype/short_class_guard.rs` |
+
+`{flag}` is `PARTIAL_CLASS_<CLASS>`, one line per class that occurs (for example `PARTIAL_CLASS_PURE`).
+
+### Other header lines
+
+| Line | Meaning |
+| --- | --- |
+| `##source=tralala-v<version>` | The caller version |
+| `##tralala_sex=<Value=XY,Source=auto\|fallback\|user>` | The karyotype used and where it came from ([sex and karyotype](../user-guide/sex-inference.md)) |
+| `##tralala_sinks=<label>` | Which reference sink tract list was used, or why none was |
+| `##tralala_low_gq_below=<ShortRead=15,LongRead=10>` | The `GQ` floors for `FILTER=LowGQ` (`pass_gq` parameters) |
+| `##tralala_model_params=<JSON>` | The `--model-params` overrides as compact JSON with sorted keys; absent without `--model-params` |
+| `##tralala_tract_survival=<value>` | The per-sample survival of GC-rich in-repeat fragments, estimated near the sink tracts. Written on short-read WGS runs with sinks and an indexed input; it says so when too little evidence kept the default |
+| `##tralala_inputs=<a.bam,b.bam>` | Sorted basenames of pooled `-r` inputs (only with more than one) |
+
+### The `<VNTRMUT>` record
+
+A locus whose pack defines `variant_rules` or pathogenic intra-unit `variants` (such as
+`packs/ADTKD_MUC1/pack.json`) gets a second record right after its repeat record:
+
+- `ID=<TRID>:VNTRMUT`, `ALT=<VNTRMUT>`, `FORMAT=GT:GQ:DP:AD`.
+- `INFO/VMUT_TRID=<TRID>` links it to the parent record (it has no `INFO/TRID`, so each `TRID` stays unique).
+- `INFO/VMUT_STATUS` is one of `detected`, `not_detected`, `inconclusive` or `not_evaluated`. The `VMUT_*`
+  fields describe each mutation found.
+- `GT` has one slot per locus ploidy, for example `0/0/1` on a ploidy-3 locus.
+- Its `FILTER` values are `LowDepth`, `AlleleDropout`, `StrandBias`, `NovelReview`, `HpNoise` and `WideCI`.
+
+## TSV (`--tsv`)
+
+One header line, then one row per locus, in VCF order.
+
+| Column | Meaning |
+| --- | --- |
+| `sample` | Sample name |
+| `locus` | Locus ID |
+| `chrom`, `pos`, `end` | Contig, 1-based position (as in the VCF) and repeat end |
+| `motifs` | Reference-oriented motifs, `,`-joined (`N` when none) |
+| `ploidy` | Alleles the karyotype gives the locus |
+| `gt` | Genotype, as in the VCF |
+| `repcn`, `repci` | Clinical repeat counts and 95% intervals, as in the VCF |
+| `al_bp`, `mc` | Allele lengths in bp and per-motif counts, as in the VCF |
+| `class` | Allele class per allele (`INFO/CLASS`) |
+| `gq` | Genotype quality, capped at 99 |
+| `ridge` | `1` when the call is on a biallelic sum ridge (`INFO/BIALLELIC_RIDGE`), else `0` |
+| `fs` | The frameshift field, as `FORMAT/FS` |
+| `enclosing`, `spanning`, `anchored_irr`, `paired_irr`, `censored_long` | Reads or pairs used, by kind ([short reads](../user-guide/short-reads.md#which-reads-count)); `censored_long` counts long reads soft-clipped inside the repeat |
+| `vmut_status`, `vmut` | `<VNTRMUT>` status and mutations |
+| `str_band`, `str_zyg`, `str_flags` | Clinical band per allele, status and flags. `str_band` and `str_zyg` are `.` for catalogue loci. On a no-call, `str_flags` also ends with its `FILTER` (`NoReads` or `NotAssessable`) |
+
+A missing value is `.`.
+
+## JSON (`--json`)
+
+A pretty-printed object. Keys are written in this order; keys marked *optional* are left out when empty.
+
+### Top level
+
+| Key | Meaning |
+| --- | --- |
+| `version` | Caller version |
+| `sample` | Sample name |
+| `irr_sinks` | Sink tract label, as `##tralala_sinks` (*optional*) |
+| `sex` | `value`, `source`, `method` (*optional*), `x_auto_ratio`, `y_auto_ratio` ([sex and karyotype](../user-guide/sex-inference.md)) |
+| `provenance` | The run record: `tralala_version`, `git_commit` (*optional*), `command_line`, `run_start`, `run_end`, `time_source` (*optional*, `SOURCE_DATE_EPOCH` when the times came from it), `sample`, `read_group_sm` (*optional*), `reads` (`read_length_median`, `read_length_mean`, `insert_size_median`), `inputs` (one entry per file: `role`, `path`, `id`, `size_bytes`, `mtime`, `header_sha256`, `sha256`) and `packs_sha256` |
+| `loci` | One object per locus, below |
+
+Input `role` is one of `reads`, `reads_index`, `reference_fai`, `pack`, `model_params` or `catalog`. The read
+file's `sha256` is there only with `call --hash-inputs`.
+
+### Per locus
+
+| Key | Meaning |
+| --- | --- |
+| `locus_id`, `chrom`, `pos_1based`, `end_1based` | Locus and position (as in the VCF) |
+| `ref_bases` | `REF` bases |
+| `motifs`, `struc` | Motifs and structure (`INFO/MOTIFS`, `INFO/STRUC`) |
+| `ploidy`, `gq` | Alleles at the locus and genotype quality |
+| `biallelic_ridge`, `sum_repcn_ci`, `both_alleles_ge`, `capture_lower_bound` | Ridge and lower-bound fields (`INFO/BIALLELIC_RIDGE`, `SUMCN`/`SUMCI`, `BOTH_GE`, `CAPTURE_LB`) |
+| `lower_bound_bp` | Longest allele the reads can show, bp (*optional*; `FILTER=LowerBound` when an allele exceeds it) |
+| `alleles` | One object per allele, below |
+| `frameshift` | The top frameshift call or `null`: `variant_name`, `copy_state`, `mut_count`, `wt_count`, `d_hat_per_hap`, `eps_plus`, `ln_bayes_factor`, `phred_qual`, `is_frameshift_pathogenic` |
+| `repeat_mut` | The `<VNTRMUT>` evaluation: `status` (`not_evaluated`, `detected`, `not_detected`, `inconclusive`), `filters` (`LowDepth`, `AlleleDropout`, `StrandBias`, `NovelReview`, `HpNoise`, `WideCi`; the VCF writes the last as `WideCI`), `hap_depth`, `wt_depth`, `spanning_reads`, `minor_hap_reads`, `calls` |
+| `read_counts` | `enclosing`, `spanning_pairs`, `flanking_partial`, `anchored_irr`, `paired_irr`, `censored_long`, `placed_long` |
+| `pack_gene` | Gene of the pack, `null` for catalogue loci |
+| `str_band`, `str_zyg`, `str_flags` | Band per allele (`null` where none), status and flags |
+| `low_support` | `true` when `FILTER=LowSupport` |
+| `mosaic_repcn`, `mosaic_frac` | Minority (mosaic) components (*optional*; `INFO/MOSAIC_REPCN`, `MOSAIC_FRAC`) |
+| `mosaic_switch` | `true` on a `MosaicSwitch` call (*optional*) |
+| `no_reads` | `true` on any no-call (*optional*) |
+| `no_call_reason` | `no_reads`, `thin_evidence` or `capture_pool_empty` (*optional*) |
+| `read_evidence`, `pool_evidence` | Per-read evidence and pooled pure pairs (*optional*; only with `call --read-evidence`) |
+
+### Per allele
+
+| Key | Meaning |
+| --- | --- |
+| `repcn` | Clinical repeat count |
+| `ci_lo`, `ci_hi` | 95% interval; `ci_hi` is `null` when the upper end is open |
+| `allele_bp` | Allele length in bp |
+| `motif_counts` | Units per motif |
+| `branch_id` | Allele class (`INFO/CLASS`) |
+| `alt_seq` | Allele sequence, or `null` when not resolved |
+| `purity`, `somatic_sd`, `cpg_meth` | `AP`, `SOM_SD`, `METH` (or `null`) |
+| `spread` | `{min, q1, q3, max, support}` over supporting long reads (the VCF `ALLR` / `ALIQR` / `SD`), or `null` when the allele has none |
