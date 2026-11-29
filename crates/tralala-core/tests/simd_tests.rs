@@ -214,3 +214,24 @@ fn locate_flank_anchors_flank_edge_snv_keeps_the_tract_length() {
     let c = locate_flank_anchors_phased(&read3, (lp_c, rp), 0.1, Some((cag.len(), 3)));
     assert_eq!(c.repeat_slice(&read3), Some(&cag[..]));
 }
+
+/// A 2 bp flank deletion inside a periodic flank stretch (`chr20:23073559` `AGT>A`, 12 bp before
+/// `(GT)15`) also fits as two substitutions a unit into the tract: both haplotypes of the
+/// `CGT>C` junction het keep their length (30 and 28, not 28 and 26).
+#[test]
+fn locate_flank_anchors_periodic_flank_deletion_keeps_the_tract_length() {
+    let lp = b"CTCAGGATGCACAATCTTTCTGATCAGAGGGCTTTTGAGTAGTTCTACCCCAGTGTGTGTGTGC";
+    let rp = b"TTGGGGGGTACATACACAAGCCCAAGTAAGTTTGTTTGAACATATTATTAAAAATACCCATATT";
+    let pre = b"GGATCTGCCCTCAGAGCAGGCAAGGCAGGT";
+    let t30 = b"GTGTGTGTGTGTGTGTGTGTGTGTGTGTGT";
+    let lp_del = [&lp[..52], &lp[54..]].concat();
+    for (left, tract) in [
+        (&lp[..], &t30[..]),
+        (&lp_del, &t30[..]),
+        (&lp_del, &t30[2..]),
+    ] {
+        let read = [&pre[..], left, tract, &rp[..]].concat();
+        let a = locate_flank_anchors_phased(&read, (lp, rp), 0.1, Some((t30.len(), 2)));
+        assert_eq!(a.repeat_slice(&read), Some(tract));
+    }
+}
