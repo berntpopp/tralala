@@ -1,0 +1,62 @@
+name: CI
+
+# One Linux x86_64 job runs `scripts/check.sh full`, the gate every commit passes locally,
+# so CI and a local run check the same things. The repository is private: every minute is
+# billed, so there is one job, one cache, and a newer push cancels the run it replaces.
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  check:
+    name: Check
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # The toolchain rust-toolchain.toml pins, so CI builds with the compiler a local run uses.
+      - name: Read the pinned toolchain
+        id: toolchain
+        run: echo "channel=$(sed -nE 's/^channel = "([^"]+)"$/\1/p' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de # master
+        with:
+          toolchain: ${{ steps.toolchain.outputs.channel }}
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
+        with:
+          tool: cargo-nextest@0.9.149,cargo-deny@0.20.2,cargo-shear@1.14.0,typos@1.51.1
+
+      # The CRAM tests compare against samtools-written files and skip without samtools.
+      - name: Install samtools
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends samtools
+
+      # check.sh does not pass --locked; a stale Cargo.lock fails here instead.
+      - name: Cargo.lock is current
+        run: cargo fetch --locked
+
+      # Packs, fmt, clippy -D warnings, the 700-line budget, nextest, doc tests, rustdoc,
+      # cargo-shear, typos and cargo-deny, all with --all-features (so `cram` too).
+      - name: scripts/check.sh full
+        run: ./scripts/check.sh full
+
+      # check.sh builds with every feature on; the release binary is `cram` alone and the
+      # default build has none, so both are compiled as they ship.
+      - name: Build the default and the CRAM binary
+        run: |
+          cargo check --locked --bin tralala
+          cargo check --locked --features tralala-cli/cram --bin tralala
