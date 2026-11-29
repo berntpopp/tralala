@@ -576,6 +576,7 @@ fn map_alleles(
     }
     let p = &cn_prof.short_model;
     motif_tally::apply_partial_tallies(&mut alleles, &keys, locus, frags, p);
+    mc_split::split_equal_length_seq(&mut alleles, locus, frags, &p.mc_split, scratch);
     mc_split::split_equal_length_mc(&mut alleles, locus, frags, &p.mc_split, scratch);
     alleles
 }
