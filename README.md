@@ -57,6 +57,13 @@ the VCF, and as a top-level `"sex"` object in `--json` (with `"method": "index_c
 feature, a `.cram` input is rejected with a hint; the stop-gap is to stream it as BAM:
 `samtools view -u -T ref.fa sample.cram | tralala call -r - -f ref.fa ...`.
 
+### CPU compatibility
+
+A plain `cargo build --release` targets the baseline `x86-64` (or `aarch64`) CPU, so the binary runs on any
+64-bit machine, including older cluster nodes. The repository sets no `target-cpu`. Building for AVX2/FMA CPUs
+(`RUSTFLAGS="-C target-cpu=x86-64-v3" cargo build --release`, or `native` for the build machine) cut CPU time by
+4–24% on HG002 inputs, with the same output, but that binary stops with an illegal-instruction error on an older CPU.
+
 ### Large catalogues
 
 `call` holds every locus's reads in memory at once, so above 50,000 loci it warns. Shard the catalogue
