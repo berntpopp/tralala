@@ -294,6 +294,22 @@ fn single_motif_purity(seq: &[u8], motif: &[u8], window: usize) -> f64 {
     }
 }
 
+/// The class of every byte after `normalize_base`: `A/C/G/T` -> `0..=3`, anything else -> `4`.
+const BASE_CLASS: [u8; 256] = {
+    let mut t = [4_u8; 256];
+    let mut b = 0_u8;
+    loop {
+        if let Some(code) = base_to_2bit(b) {
+            t[b as usize] = code;
+        }
+        if b == u8::MAX {
+            break;
+        }
+        b += 1;
+    }
+    t
+};
+
 fn single_phase_purity(seq: &[u8], motif: &[u8]) -> f64 {
     let p = motif.len();
     if p == 0 || seq.len() < p * 2 {
@@ -318,14 +334,14 @@ fn single_phase_purity(seq: &[u8], motif: &[u8]) -> f64 {
         heap.resize(p, [0_u32; 5]);
         &mut heap
     };
-    let mut valid_cnt = 0_u32;
-    let mut r = 0;
-    for &b in seq {
-        let nb = normalize_base(b);
-        valid_cnt += u32::from(nb != b'N');
-        cnt[r][class(nb)] += 1;
-        r = if r + 1 == p { 0 } else { r + 1 };
+    // One table lookup per base, a period at a time: no per-base residue bookkeeping.
+    for chunk in seq.chunks(p) {
+        for (slot, &b) in cnt.iter_mut().zip(chunk) {
+            slot[usize::from(BASE_CLASS[usize::from(b)])] += 1;
+        }
     }
+    let n_count: u32 = cnt.iter().map(|c| c[4]).sum();
+    let valid_cnt = u32::try_from(seq.len()).unwrap_or(u32::MAX) - n_count;
     if valid_cnt < 24 {
         return 0.0;
     }
