@@ -301,6 +301,56 @@ fn best_ordered_pair(
     best_pair
 }
 
+/// Substitutions between `probe` and the equally long `text`, IUPAC-aware like the Myers kernels.
+fn gapless_cost(probe: &[u8], text: &[u8]) -> usize {
+    probe
+        .iter()
+        .zip(text)
+        .filter(|&(&p, &t)| base_to_2bit(t).is_none_or(|c| iupac_mask(p) & (1_u8 << c) == 0))
+        .count()
+}
+
+/// The positions from `from` on whose end cost stays `c`.
+fn tied_run(costs: &[u8], from: usize, c: u32) -> impl Iterator<Item = usize> + '_ {
+    (from..costs.len()).take_while(move |&k| u32::from(costs[k]) == c)
+}
+
+/// Among the junction pairs tied with `(j, c_l, i, c_r)`, the one whose tract keeps the reference
+/// tract's `(length, period)` phase, then the one both probes fit gapless, else `(j, i)`. A flank
+/// SNV that makes the first flank base the next motif base (#105, `(AT)8|T>A`) ties the
+/// substitution with a junction indel moving a tract base into the flank: the leftmost tie
+/// sized one haplotype a base short.
+fn tied_pair_in_phase(
+    (lp, rp, read): (&[u8], &[u8], &[u8]),
+    (lc, rc): (&[u8], &[u8]),
+    (j, c_l, i, c_r): (usize, u32, usize, u32),
+    (ref_len, period): (usize, usize),
+) -> (usize, usize) {
+    let gapless_l = |k: usize| {
+        (k + 1)
+            .checked_sub(lp.len())
+            .is_some_and(|s| gapless_cost(lp, &read[s..=k]) == c_l as usize)
+    };
+    let gapless_r = |k: usize| {
+        read.get(k..k + rp.len())
+            .is_some_and(|t| gapless_cost(rp, t) == c_r as usize)
+    };
+    tied_run(rc, i, c_r)
+        .flat_map(|ri| {
+            tied_run(lc, j, c_l)
+                .take_while(move |&lj| lj < ri)
+                .map(move |lj| (lj, ri))
+        })
+        .min_by_key(|&(lj, ri)| {
+            let off_phase = (ri - lj - 1).abs_diff(ref_len) % period.max(1) != 0;
+            (
+                off_phase,
+                usize::from(!gapless_l(lj)) + usize::from(!gapless_r(ri)),
+            )
+        })
+        .unwrap_or((j, i))
+}
+
 /// Locates `left_probe` (5' flank suffix, `1..=64 bp`) and `right_probe` (3' flank prefix, `1..=64 bp`) on `read`.
 #[must_use]
 pub fn locate_flank_anchors(
@@ -308,6 +358,18 @@ pub fn locate_flank_anchors(
     left_probe: &[u8],
     right_probe: &[u8],
     max_err_rate: f64,
+) -> FlankAnchors {
+    locate_flank_anchors_phased(read, (left_probe, right_probe), max_err_rate, None)
+}
+
+/// [`locate_flank_anchors`] that breaks an edit-cost tie between junction pairs by the reference
+/// `tract` `(length, period)`: see `tied_pair_in_phase`.
+#[must_use]
+pub fn locate_flank_anchors_phased(
+    read: &[u8],
+    (left_probe, right_probe): (&[u8], &[u8]),
+    max_err_rate: f64,
+    tract: Option<(usize, usize)>,
 ) -> FlankAnchors {
     if read.is_empty() || !max_err_rate.is_finite() || max_err_rate < 0.0 {
         return FlankAnchors::EMPTY;
@@ -321,6 +383,14 @@ pub fn locate_flank_anchors(
     if let (Some(lc), Some(rc)) = (&left_costs, &right_start_costs)
         && let Some((j, c_l, i, c_r)) = best_ordered_pair(lc, rc, max_left, max_right)
     {
+        let (j, i) = tract.map_or((j, i), |t| {
+            tied_pair_in_phase(
+                (left_probe, right_probe, read),
+                (lc, rc),
+                (j, c_l, i, c_r),
+                t,
+            )
+        });
         let left_hit = traceback_hit_ending_at(left_probe, read, j, c_l);
         let right_hit = traceback_hit_starting_at(right_probe, read, i, c_r);
         return FlankAnchors {
