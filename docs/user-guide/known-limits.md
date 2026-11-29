@@ -1,7 +1,7 @@
 # Known limits
 
-These are the known limits of the current release (v0.6.12), taken from its
-[release notes](https://github.com/berntpopp/tralala/releases/tag/v0.6.12). Each one links to its issue where
+These are the known limits of the current release (v0.6.13), taken from its
+[release notes](https://github.com/berntpopp/tralala/releases/tag/v0.6.13). Each one links to its issue where
 there is one. Check the release notes of the version you run; this page is updated with each release.
 
 ## Long reads
@@ -18,8 +18,12 @@ there is one. Check the release notes of the version you run; this page is updat
 
 ## Short reads
 
-- A heterozygous SNV inside a repeat, mostly on its edge base, is often genotyped homozygous (about 42% of such
-  loci in HG002) ([#101](https://github.com/berntpopp/tralala/issues/101)).
+- A heterozygous SNV inside a repeat is called heterozygous only where its bases reach Q20; at lower base
+  quality it is still genotyped homozygous ([#101](https://github.com/berntpopp/tralala/issues/101)).
+- At polyalanine (GCN) loci, the two sequences of a same-length het can be wrong by 1–7 bp, and some same-length
+  hets are still called homozygous ([#103](https://github.com/berntpopp/tralala/issues/103)).
+- At catalogue loci whose span ends in a partial unit, a same-length allele can be phased the wrong way
+  ([#102](https://github.com/berntpopp/tralala/issues/102)).
 - Catalogue loci whose reference span ends in a partial repeat unit still have about 4× the length-error rate of
   whole-unit loci (0.88% vs 0.23% in HG002) ([#100](https://github.com/berntpopp/tralala/issues/100)).
 - A homozygous VNTR frameshift with about one haplotype's worth of reads can be called heterozygous.
