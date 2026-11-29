@@ -14,11 +14,12 @@ use tralala_core::genotype::{LocusRefContext, RawReadRecord, ReadBag};
 use tralala_core::seq::for_each_canonical_kmer;
 
 use crate::bam::BamRecord;
+use crate::bgzf::VirtualOffset;
 use crate::error::IoError;
 use crate::harvest::bam_convert::{bam_record_to_raw, resolve_bam_contig_id};
 use crate::harvest::ref_sinks::SinkTract;
 use crate::harvest::sink::coalesce_genomic_intervals;
-use crate::harvest::source::IndexedAlignments;
+use crate::harvest::source::{Fetched, IndexedAlignments, contig_runs, fetch_jobs_in_order};
 
 /// Fetch pad around a tract: a parked read's alignment may start upstream of it.
 const TRACT_PAD_BP: u64 = 1_000;
@@ -105,11 +106,13 @@ fn to_off_target_raw(rec: &BamRecord) -> RawReadRecord {
 
 /// Fetches the `long_read` tracts of the loci's motifs and appends each primary read there that
 /// carries both flanks of a locus (and is not already one of its primaries) to that locus.
-pub(crate) fn recruit_off_target_reads(
-    reader: &mut impl IndexedAlignments,
+/// The tracts are fetched over the reader pool and handed in contig order
+/// ([`fetch_jobs_in_order`]): equal to one serial fetch per contig at any thread count.
+pub(crate) fn recruit_off_target_reads<R: IndexedAlignments + Send>(
+    readers: (&mut R, &(impl Fn() -> Result<R, IoError> + Sync)),
     (loci, ref_contexts): (&[LocusSpec], &[LocusRefContext]),
     locus_reads: &mut [ReadBag],
-    tracts: &[SinkTract],
+    (tracts, window_bp): (&[SinkTract], u64),
 ) -> Result<(), IoError> {
     let mut intervals: BTreeMap<usize, Vec<(u64, u64)>> = BTreeMap::new();
     let mut wanting = BTreeSet::new();
@@ -117,7 +120,7 @@ pub(crate) fn recruit_off_target_reads(
         let motif_loci: Vec<usize> = (0..loci.len())
             .filter(|&i| loci[i].canonical_motifs.contains(&t.motif))
             .collect();
-        if let Some(id) = resolve_bam_contig_id(reader.header(), &t.chrom)
+        if let Some(id) = resolve_bam_contig_id(readers.0.header(), &t.chrom)
             && !motif_loci.is_empty()
         {
             let iv = (t.start0.saturating_sub(TRACT_PAD_BP), t.end + TRACT_PAD_BP);
@@ -129,19 +132,14 @@ pub(crate) fn recruit_off_target_reads(
     for &i in &wanting {
         add_locus_flank_kmers(i, &loci[i], &ref_contexts[i], &mut kmers);
     }
+    let merged = (intervals.into_iter())
+        .map(|(id, ivs)| (id, coalesce_genomic_intervals(&ivs, TRACT_PAD_BP)));
+    let jobs = contig_runs(merged, window_bp);
+    let park = |rec: &BamRecord| Parked::new(rec, &kmers);
     let mut seen: Vec<Option<FxHashSet<Vec<u8>>>> = vec![None; loci.len()];
-    for (id, ivs) in intervals {
-        let merged = coalesce_genomic_intervals(&ivs, TRACT_PAD_BP);
-        for rec in reader.fetch_intervals_by_id(id, &merged)? {
-            if rec.is_secondary()
-                || rec.is_supplementary()
-                || rec.is_unmapped()
-                || rec.seq.is_empty()
-                || rec.duplex_code() == Some(-1)
-            {
-                continue;
-            }
-            for idx in loci_with_both_flanks(&rec.seq, &kmers) {
+    fetch_jobs_in_order(readers, (&jobs, &park), None, window_bp, |_, records| {
+        for (idxs, raw) in records.iter().filter_map(|p| p.hit.as_ref()) {
+            for &idx in idxs {
                 // Only a primary holds the sequence the genotyper uses; a supplementary does not.
                 let names = seen[idx].get_or_insert_with(|| {
                     let primary = |r: &&RawReadRecord| !r.is_secondary() && !r.is_supplementary();
@@ -152,13 +150,49 @@ pub(crate) fn recruit_off_target_reads(
                         .map(|r| r.qname.clone())
                         .collect()
                 });
-                if names.insert(rec.qname.clone()) {
-                    locus_reads[idx].push(to_off_target_raw(&rec));
+                if names.insert(raw.qname.clone()) {
+                    locus_reads[idx].push(raw.clone());
                 }
             }
         }
+    })
+}
+
+/// What the recruit keeps of one fetched record, decided as it is decoded: its place, and the
+/// read itself only when it carries both flanks of a locus. A tract's pileup is never held.
+struct Parked {
+    virtual_offset: VirtualOffset,
+    end0: u64,
+    hit: Option<(Vec<usize>, RawReadRecord)>,
+}
+
+impl Parked {
+    fn new(rec: &BamRecord, kmers: &FlankKmers) -> Self {
+        let skip = rec.is_secondary()
+            || rec.is_supplementary()
+            || rec.is_unmapped()
+            || rec.seq.is_empty()
+            || rec.duplex_code() == Some(-1);
+        let idxs = if skip {
+            Vec::new()
+        } else {
+            loci_with_both_flanks(&rec.seq, kmers)
+        };
+        Self {
+            virtual_offset: rec.virtual_offset,
+            end0: rec.reference_end0(),
+            hit: (!idxs.is_empty()).then(|| (idxs, to_off_target_raw(rec))),
+        }
     }
-    Ok(())
+}
+
+impl Fetched for Parked {
+    fn virtual_offset(&self) -> VirtualOffset {
+        self.virtual_offset
+    }
+    fn reference_end0(&self) -> u64 {
+        self.end0
+    }
 }
 
 #[cfg(test)]
