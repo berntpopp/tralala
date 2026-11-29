@@ -1,7 +1,7 @@
 # Agent Engineering Guidelines (`tralala`)
 
 ## Mission & Architecture
-`tralala` is a clean-room, pure-Rust (`MIT OR Apache-2.0`, Rust 1.99.1, Edition 2024) generalized high-performance tandem repeat caller unifying STRs, interrupted repeats, motif switches, degenerate coding repeats, and coding VNTR intra-unit frameshifts across short-read and long-read sequencing assays.
+`tralala` is a clean-room, pure-Rust (`MIT`, Rust 1.99.1, Edition 2024) generalized high-performance tandem repeat caller unifying STRs, interrupted repeats, motif switches, degenerate coding repeats, and coding VNTR intra-unit frameshifts across short-read and long-read sequencing assays.
 
 ## Workspace Layout
 - `crates/tralala-core`: Pure, deterministic, OS-free domain core (log-space statistics, deterministic `SplitMix64` `RngStream` fixtures, dual-bitplane DNA & scalar 64-bit bit-parallel Myers alignment in `src/simd/` (no SIMD intrinsics, no runtime dispatch), catalog/pack compilation, wraparound grammar decomposition, Bayesian genotyping, VCFv4.2 formatting).

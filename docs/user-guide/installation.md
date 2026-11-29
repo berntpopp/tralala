@@ -66,6 +66,14 @@ checksums still apply. Once an attestation exists:
 gh attestation verify "tralala-$v-x86_64-unknown-linux-gnu.tar.gz" --repo berntpopp/tralala
 ```
 
+## CPU compatibility
+
+- The default x86_64 archive (`x86-64-v2`) and a plain `cargo build --release` (baseline `x86-64`) run on
+  older CPUs, including older cluster nodes.
+- The `-v3` archive, or a source build with `RUSTFLAGS="-C target-cpu=x86-64-v3"` (or `native`), gives the
+  same output and used 4-24% less CPU time on HG002 inputs, but stops with an illegal-instruction error
+  on a CPU without AVX2/FMA.
+
 ## Build from source
 
 Building needs the Rust toolchain that `rust-toolchain.toml` pins (`rustup toolchain install` in the
