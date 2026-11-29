@@ -185,6 +185,7 @@ fn reads_the_class_fits_as_well_show_it() -> TestResult {
         fit_norm_ln: 0.0,
         ev: None,
         run_alt: None,
+        read_reverse: false,
     };
     let frags = ClassifiedFragments {
         enclosing: vec![read],
