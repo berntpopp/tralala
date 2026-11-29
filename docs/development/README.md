@@ -7,11 +7,11 @@ Related pages:
 - [Adding a locus pack](locus-packs.md)
 - [Releasing](releasing.md)
 - [Contributing](../../CONTRIBUTING.md)
-- [Architecture](../../ARCHITECTURE.md), the design specification
+- [Architecture](../design/architecture.md), the design specification
 
 ## Workspace layout
 
-tralala is a Cargo workspace of three crates (Rust 1.99.1, Edition 2024, `MIT OR Apache-2.0`).
+tralala is a Cargo workspace of three crates (Rust 1.99.1, Edition 2024, `MIT`).
 
 | Crate | Role |
 |---|---|
@@ -22,8 +22,8 @@ tralala is a Cargo workspace of three crates (Rust 1.99.1, Edition 2024, `MIT OR
 Other top-level directories:
 
 - `packs/`: the vendored locus packs (data, CC BY 4.0, see `LICENSE-DATA`).
-- `scripts/`: the quality gate (`check.sh`), pack vendoring (`sync-packs.sh`) and reference sink generation (`gen-sinks.sh`).
-- `docs/adr/`: architecture decision records.
+- `scripts/`: the quality gate (`check.sh`), pack vendoring (`sync-packs.sh`), reference sink generation (`gen-sinks.sh`) and release packaging (`release/`).
+- `docs/`: the [docs index](../README.md): user guide, reference, design records (`docs/design/adr/`, `docs/design/specs/`) and this guide.
 
 `tralala-core` does no I/O of its own. File formats live in `tralala-io`; threads, flags and file paths live in `tralala-cli`.
 
@@ -40,7 +40,7 @@ The default build targets the baseline CPU of the platform. See the README's CPU
 
 These rules come from [AGENTS.md](../../AGENTS.md). They are not negotiable, and the gate enforces most of them.
 
-- **Clean-room, zero C.** Only approved permissive pure-Rust dependencies, declared once in the workspace `Cargo.toml` ([ADR 0001](../adr/0001-workspace-dependencies.md)). `cargo deny` checks licences, advisories and bans; `cargo shear` rejects unused dependencies.
+- **Clean-room, zero C.** Only approved permissive pure-Rust dependencies, declared once in the workspace `Cargo.toml` ([ADR 0001](../design/adr/0001-workspace-dependencies.md)). `cargo deny` checks licences, advisories and bans; `cargo shear` rejects unused dependencies.
 - **No `unsafe`.** `unsafe_code = "deny"` workspace-wide, and `#![forbid(unsafe_code)]` in `tralala-core` and `tralala-cli`. SIMD intrinsics would first need a design decision to relax this.
 - **No panics in library or CLI code.** No `unwrap`, `expect`, `panic!`, `todo!`, `println!`/`eprintln!` or float `==` outside tests. Return errors with `thiserror` types.
 - **Size and complexity.** At most 60 lines per function, 700 lines per `.rs` file, and cognitive complexity 15. Split a module before it reaches the limit.

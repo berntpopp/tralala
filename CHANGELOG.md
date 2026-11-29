@@ -8,6 +8,13 @@ Releases ship as [GitHub releases](https://github.com/berntpopp/tralala/releases
 
 ## [Unreleased]
 
+### Changed
+- The code is now licensed under MIT only (`LICENSE`). Releases up to 0.6.11 stay under MIT OR Apache-2.0. The locus packs stay under CC BY 4.0 (`LICENSE-DATA`).
+
+### Added
+- Prebuilt release archives for Linux x86_64 (`x86-64-v2` default, opt-in `-v3`), Linux aarch64 and macOS arm64, with `SHA256SUMS`, built by a release workflow; CI on pull requests and pushes to `main`.
+- User guide, reference pages, developer guide, code of conduct, contributing and security notes, and this changelog.
+
 ## [0.6.11] - 2026-11-29
 
 ### Fixed
