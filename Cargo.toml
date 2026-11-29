@@ -8,6 +8,10 @@ edition = "2024"
 rust-version = "1.99"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/berntpopp/tralala"
+homepage = "https://github.com/berntpopp/tralala"
+description = "Tandem repeat caller for STRs, interrupted repeats, motif switches and coding VNTRs from short and long reads"
+keywords = ["bioinformatics", "genomics", "tandem-repeats", "str", "vntr"]
+categories = ["science", "command-line-utilities"]
 publish = false
 
 [workspace.dependencies]
@@ -78,3 +82,9 @@ opt-level = 2
 lto = "fat"
 codegen-units = 1
 strip = "debuginfo"
+
+# `cargo build --profile profiling` for perf/flamegraph: the release build with line tables.
+[profile.profiling]
+inherits = "release"
+debug = "line-tables-only"
+strip = "none"
