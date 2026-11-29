@@ -3,3 +3,4 @@
 /bench_work
 *.profraw
 lcov.info
+/dist

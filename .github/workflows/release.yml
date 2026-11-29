@@ -1,0 +1,197 @@
+name: Release
+
+# A `v*` tag builds every archive, smoke-tests each on its own architecture, writes
+# SHA256SUMS, attests the archives' build provenance and uploads them to the tag's GitHub
+# release. The maintainer creates that release with `gh release create` right after pushing
+# the tag; this workflow only adds assets to it and never touches its notes. If no release
+# exists when the build finishes, it creates one with a short body. `workflow_dispatch`
+# rebuilds the assets of a tag that already exists (replacing assets of the same name).
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing tag to rebuild, e.g. v0.6.11"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  TAG: ${{ inputs.tag || github.ref_name }}
+  # The oldest glibc the Linux archives run on. cargo-zigbuild links against zig's glibc
+  # stubs of this version, smoke.sh refuses a binary that needs a newer symbol version,
+  # and every Linux binary is also run in a glibc 2.17 container (manylinux2014, CentOS 7).
+  GLIBC_FLOOR: "2.17"
+  ZIG_VERSION: 0.17.0
+  ZIG_SHA256_X86_64_LINUX: 1cbe9df9f27e6b78d14ccbca43b6703a404ef79ef1c463de901d7f088d4e2026
+  ZIG_SHA256_AARCH64_LINUX: 9e8d11661d4ae3bd57702a3832781e23ad151dde5798e16a5ccd503f65234ff8
+  CARGO_ZIGBUILD_VERSION: 0.23.4
+
+jobs:
+  build:
+    name: Build ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      # One row per archive; `name` is the archive's suffix after `tralala-X.Y.Z-` and `cpu`
+      # its `-C target-cpu` (none: the target's baseline). Every row builds on a runner of
+      # its own architecture, so every binary is smoke-tested where it was built. This
+      # workflow runs only for tags, never in CI, so the macOS row (billed at 10x on a
+      # private repository) runs only for releases.
+      matrix:
+        include:
+          - name: x86_64-unknown-linux-gnu
+            target: x86_64-unknown-linux-gnu
+            cpu: x86-64-v2
+            os: ubuntu-latest
+            zig: x86_64-linux
+            glibc_image: quay.io/pypa/manylinux2014_x86_64@sha256:2bd80fa8fca6b775a913b7e42fa410c5f2246fb6f7f8f3280b5d562e5ca5d63f
+          - name: x86_64-unknown-linux-gnu-v3
+            target: x86_64-unknown-linux-gnu
+            cpu: x86-64-v3
+            os: ubuntu-latest
+            zig: x86_64-linux
+            glibc_image: quay.io/pypa/manylinux2014_x86_64@sha256:2bd80fa8fca6b775a913b7e42fa410c5f2246fb6f7f8f3280b5d562e5ca5d63f
+          - name: aarch64-unknown-linux-gnu
+            target: aarch64-unknown-linux-gnu
+            os: ubuntu-24.04-arm
+            zig: aarch64-linux
+            glibc_image: quay.io/pypa/manylinux2014_aarch64@sha256:01984696ca71627d9f61991da836e5d542aa21695e8337ab0dc1f27a4559502f
+          - name: aarch64-apple-darwin
+            target: aarch64-apple-darwin
+            os: macos-latest
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/${{ env.TAG }}
+
+      # A rebuild of an older tag packages and smoke-tests with this workflow's own scripts,
+      # which that tag may predate. On a tag push the two commits are the same.
+      - name: Take scripts/release from the workflow's commit
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          git fetch --depth=1 origin "$GITHUB_SHA"
+          git checkout "$GITHUB_SHA" -- scripts/release
+
+      - name: Resolve the version
+        id: version
+        run: |
+          version="${TAG#v}"
+          workspace="$(sed -nE 's/^version = "([^"]+)"$/\1/p' Cargo.toml | head -1)"
+          [ "$version" = "$workspace" ] ||
+            { echo "ERROR: [release] tag $TAG but Cargo.toml says $workspace" >&2; exit 1; }
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "toolchain=$(sed -nE 's/^channel = "([^"]+)"$/\1/p' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
+
+      - uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de # master
+        with:
+          toolchain: ${{ steps.version.outputs.toolchain }}
+          targets: ${{ matrix.target }}
+
+      # zig links the Linux binaries against glibc stubs of GLIBC_FLOOR, so a binary built
+      # on a runner with a newer glibc still runs on the floor. The tarball is checked
+      # against the checksum ziglang.org publishes for the release.
+      - name: Install zig and cargo-zigbuild
+        if: matrix.zig
+        env:
+          ZIG_ARCH: ${{ matrix.zig }}
+        run: |
+          case "$ZIG_ARCH" in
+            x86_64-linux) sha="$ZIG_SHA256_X86_64_LINUX" ;;
+            aarch64-linux) sha="$ZIG_SHA256_AARCH64_LINUX" ;;
+            *) echo "ERROR: [release] no zig checksum for $ZIG_ARCH" >&2; exit 1 ;;
+          esac
+          curl -fsSLo "$RUNNER_TEMP/zig.tar.xz" "https://ziglang.org/download/$ZIG_VERSION/zig-$ZIG_ARCH-$ZIG_VERSION.tar.xz"
+          echo "$sha  $RUNNER_TEMP/zig.tar.xz" | sha256sum --check --strict -
+          mkdir -p "$RUNNER_TEMP/zig"
+          tar -xJf "$RUNNER_TEMP/zig.tar.xz" -C "$RUNNER_TEMP/zig" --strip-components=1
+          echo "$RUNNER_TEMP/zig" >> "$GITHUB_PATH"
+          cargo install cargo-zigbuild --locked --version "$CARGO_ZIGBUILD_VERSION"
+
+      # `--locked` (in package.sh): the release is built from the versions Cargo.lock records.
+      - name: Build and package
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: scripts/release/package.sh "${{ matrix.target }}" "${{ matrix.name }}" "${{ matrix.cpu }}"
+
+      - name: Smoke-test on the runner
+        run: >-
+          scripts/release/smoke.sh "dist/tralala-${{ steps.version.outputs.version }}-${{ matrix.name }}"
+          "${{ steps.version.outputs.version }}" ${{ matrix.zig && env.GLIBC_FLOOR || '' }}
+
+      - name: Smoke-test on the glibc floor
+        if: matrix.glibc_image
+        run: >-
+          docker run --rm -v "$PWD:/src:ro" "${{ matrix.glibc_image }}"
+          /src/scripts/release/smoke.sh "/src/dist/tralala-${{ steps.version.outputs.version }}-${{ matrix.name }}"
+          "${{ steps.version.outputs.version }}"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tralala-${{ steps.version.outputs.version }}-${{ matrix.name }}
+          path: dist/tralala-${{ steps.version.outputs.version }}-${{ matrix.name }}.tar.gz
+          if-no-files-found: error
+
+  release:
+    name: Checksums, attestation and upload
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          merge-multiple: true
+
+      # One checksum file over every archive, in the format `sha256sum -c` and
+      # `shasum -a 256 -c` read.
+      - name: Write checksums
+        run: |
+          sha256sum -- tralala-*.tar.gz > SHA256SUMS
+          cat SHA256SUMS
+
+      # GitHub offers attestations on private repositories only under Enterprise Cloud; on a
+      # user-owned private repository this step fails and the upload goes ahead without one.
+      # It takes effect once the repository is public.
+      - name: Attest every file in SHA256SUMS
+        continue-on-error: true
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-checksums: SHA256SUMS
+
+      # Upload to the release the maintainer created; create it only when it is missing.
+      # `--clobber` replaces assets of the same name (a rebuild); the notes are never edited.
+      - name: Upload to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            {
+              echo "Prebuilt \`tralala\` binaries; see docs/user-guide/installation.md for the CPU and glibc floors."
+              echo
+              echo "| Archive | Runs on |"
+              echo "| --- | --- |"
+              echo "| \`x86_64-unknown-linux-gnu\` | x86-64-v2 (SSE4.2/POPCNT), glibc $GLIBC_FLOOR+ |"
+              echo "| \`x86_64-unknown-linux-gnu-v3\` | x86-64-v3 (AVX2/FMA), glibc $GLIBC_FLOOR+ |"
+              echo "| \`aarch64-unknown-linux-gnu\` | any 64-bit Arm, glibc $GLIBC_FLOOR+ |"
+              echo "| \`aarch64-apple-darwin\` | Apple silicon Macs |"
+              echo
+              echo "Verify: \`sha256sum -c SHA256SUMS --ignore-missing\` and \`gh attestation verify <archive> --repo $GH_REPO\`."
+            } > body.md
+            gh release create "$TAG" --verify-tag --title "tralala ${TAG#v}" --notes-file body.md
+          fi
+          gh release upload "$TAG" --clobber tralala-*.tar.gz SHA256SUMS
