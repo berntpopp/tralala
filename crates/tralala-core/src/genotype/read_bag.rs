@@ -57,15 +57,26 @@ fn pack(v: &[u8], (pal, n): Palette, blob: &mut Vec<u8>) {
         index[usize::from(b)] = i;
     }
     blob.extend_from_slice(pal);
-    let (bits, per_byte) = width(pal.len());
-    for chunk in v.chunks(per_byte) {
-        let shifts = (0..).step_by(bits);
-        blob.push(
-            chunk
-                .iter()
-                .zip(shifts)
-                .fold(0, |acc, (&b, s)| acc | (index[usize::from(b)] << s)),
+    // Whole packed bytes are packed as fixed arrays (no per-value shift bookkeeping); the
+    // partial last byte, if any, packs the same way.
+    let byte = |chunk: &[u8]| {
+        let shifts = (0..).step_by(width(pal.len()).0);
+        (chunk.iter().zip(shifts)).fold(0, |acc, (&b, s)| acc | (index[usize::from(b)] << s))
+    };
+    let at = |b: u8| index[usize::from(b)];
+    let tail = if pal.len() <= 4 {
+        let whole = v.as_chunks::<4>();
+        blob.extend(
+            (whole.0.iter()).map(|c| at(c[0]) | at(c[1]) << 2 | at(c[2]) << 4 | at(c[3]) << 6),
         );
+        whole.1
+    } else {
+        let whole = v.as_chunks::<2>();
+        blob.extend(whole.0.iter().map(|c| at(c[0]) | at(c[1]) << 4));
+        whole.1
+    };
+    if !tail.is_empty() {
+        blob.push(byte(tail));
     }
 }
 
@@ -75,14 +86,24 @@ fn unpack(held: &[u8], n: usize, len: usize) -> Vec<u8> {
         return held.to_vec();
     }
     let (pal, packed) = held.split_at(n);
-    let (bits, per_byte) = width(n);
-    let mask = (1_u8 << bits) - 1;
-    packed
-        .iter()
-        .flat_map(|&b| (0..per_byte).map(move |k| (b >> (k * bits)) & mask))
-        .take(len)
-        .map(|i| pal[usize::from(i)])
-        .collect()
+    // The palette padded to 16: a masked index is in bounds, so the loops below are branch-free.
+    let mut p = [0_u8; MAX_PALETTE];
+    for (slot, &b) in p.iter_mut().zip(pal) {
+        *slot = b;
+    }
+    let at = |i: u8| p[usize::from(i & 15)];
+    let mut out = vec![0_u8; packed.len() * width(n).1];
+    if n <= 4 {
+        for (quad, &b) in out.as_chunks_mut::<4>().0.iter_mut().zip(packed) {
+            *quad = [at(b & 3), at((b >> 2) & 3), at((b >> 4) & 3), at(b >> 6)];
+        }
+    } else {
+        for (pair, &b) in out.as_chunks_mut::<2>().0.iter_mut().zip(packed) {
+            *pair = [at(b & 15), at(b >> 4)];
+        }
+    }
+    out.truncate(len);
+    out
 }
 
 /// One held read: [`RawReadRecord`] scalars plus one blob of `qname | seq | qual | CIGAR`, with
