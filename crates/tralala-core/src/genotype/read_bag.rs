@@ -106,14 +106,45 @@ fn unpack(held: &[u8], n: usize, len: usize) -> Vec<u8> {
     out
 }
 
+/// A held read's bytes: its own allocation, or one shared by the copies of a read held at
+/// several loci. Only those pay the reference counts: a short read is held once, and 16 bytes
+/// a read on a WGS harvest is 4-5 % of its peak memory.
+#[derive(Debug, Clone)]
+enum Blob {
+    Own(Box<[u8]>),
+    Shared(std::sync::Arc<[u8]>),
+}
+
+impl std::ops::Deref for Blob {
+    type Target = [u8];
+    fn deref(&self) -> &[u8] {
+        match self {
+            Self::Own(b) => b,
+            Self::Shared(b) => b,
+        }
+    }
+}
+
+impl PartialEq for Blob {
+    fn eq(&self, other: &Self) -> bool {
+        **self == **other
+    }
+}
+
+/// A length as held: `BAM` and `CRAM` cap a read at `i32::MAX` bases and a name far below.
+fn len32(n: usize) -> u32 {
+    debug_assert!(u32::try_from(n).is_ok(), "read or name of {n} bytes");
+    u32::try_from(n).unwrap_or(u32::MAX)
+}
+
 /// One held read: [`RawReadRecord`] scalars plus one blob of `qname | seq | qual | CIGAR`, with
 /// `seq` and `qual` each packed by its own palette.
 #[derive(Debug, Clone, PartialEq)]
 pub struct HeldRead {
-    /// Shared by the copies of a read held at several loci.
-    blob: std::sync::Arc<[u8]>,
-    qname_len: usize,
-    seq_len: usize,
+    blob: Blob,
+    /// `u32` (with the `Blob` tag the struct stays at its 112 bytes).
+    qname_len: u32,
+    seq_len: u32,
     qual_len: usize,
     /// Palette lengths of `seq` and `qual` (`0`: held verbatim).
     seq_pal: u8,
@@ -161,7 +192,7 @@ impl HeldRead {
             off_target,
         } = r;
         let (seq_pal, qual_pal) = (palette(&seq), palette(&qual));
-        // Exact size: no regrowth; the one copy left is into the shared allocation.
+        // Exact size: no regrowth or shrink copy per held read.
         let held = held_len(seq.len(), usize::from(seq_pal.1))
             + held_len(qual.len(), usize::from(qual_pal.1));
         let mut blob = Vec::with_capacity(qname.len() + held + 4 * cigar_ops.len());
@@ -170,9 +201,9 @@ impl HeldRead {
         pack(&qual, qual_pal, &mut blob);
         blob.extend(cigar_ops.iter().flat_map(|op| op.to_le_bytes()));
         Self {
-            blob: blob.into(),
-            qname_len: qname.len(),
-            seq_len: seq.len(),
+            blob: Blob::Own(blob.into_boxed_slice()),
+            qname_len: len32(qname.len()),
+            seq_len: len32(seq.len()),
             qual_len: qual.len(),
             seq_pal: seq_pal.1,
             qual_pal: qual_pal.1,
@@ -201,21 +232,31 @@ impl HeldRead {
         self
     }
 
+    /// `self` with its bytes shared by its clones: for a read held at several loci.
+    #[must_use]
+    pub fn shared(mut self) -> Self {
+        if let Blob::Own(b) = self.blob {
+            self.blob = Blob::Shared(b.into());
+        }
+        self
+    }
+
     /// The read's name.
     #[must_use]
     pub fn qname(&self) -> &[u8] {
-        &self.blob[..self.qname_len]
+        &self.blob[..self.qname_len as usize]
     }
 
     /// The read as pushed.
     #[must_use]
     pub fn decode(&self) -> RawReadRecord {
         let (seq_pal, qual_pal) = (usize::from(self.seq_pal), usize::from(self.qual_pal));
-        let rest = &self.blob[self.qname_len..];
-        let (seq, rest) = rest.split_at(held_len(self.seq_len, seq_pal));
+        let seq_len = self.seq_len as usize;
+        let rest = &self.blob[self.qname_len as usize..];
+        let (seq, rest) = rest.split_at(held_len(seq_len, seq_pal));
         let (qual, cigar) = rest.split_at(held_len(self.qual_len, qual_pal));
         RawReadRecord {
-            seq: unpack(seq, seq_pal, self.seq_len),
+            seq: unpack(seq, seq_pal, seq_len),
             qual: unpack(qual, qual_pal, self.qual_len),
             cigar_ops: cigar
                 .as_chunks::<4>()
@@ -231,7 +272,7 @@ impl HeldRead {
     #[must_use]
     pub fn head(&self) -> RawReadRecord {
         RawReadRecord {
-            qname: self.blob[..self.qname_len].to_vec(),
+            qname: self.qname().to_vec(),
             seq: Vec::new(),
             qual: Vec::new(),
             ref_id: self.ref_id,
@@ -294,7 +335,7 @@ impl ReadBag {
 
     /// `(SAM flag, sequence length, TLEN)` of every held read, in push order: nothing is unpacked.
     pub fn shapes(&self) -> impl Iterator<Item = (u16, usize, i32)> + '_ {
-        self.0.iter().map(|r| (r.flag, r.seq_len, r.tlen))
+        self.0.iter().map(|r| (r.flag, r.seq_len as usize, r.tlen))
     }
 
     /// Every held read's [`HeldRead::head`], in push order: no sequence is unpacked.

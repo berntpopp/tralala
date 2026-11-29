@@ -126,9 +126,15 @@ fn a_bag_grows_by_a_quarter_not_double() {
 #[test]
 fn copies_of_a_held_read_share_its_bytes() {
     // A read held at several loci (overlapping spans, off-target recruits) is one allocation.
-    let h = HeldRead::new(read(b"name", b"ACGT", &[30; 4], &[0x40]));
+    let own = HeldRead::new(read(b"name", b"ACGT", &[30; 4], &[0x40]));
+    let h = own.clone().shared();
     let c = h.clone().with_cpg_meth(Some(0.5));
-    assert!(std::sync::Arc::ptr_eq(&h.blob, &c.blob));
+    let bytes = |r: &HeldRead| r.blob.as_ptr();
+    assert_eq!(bytes(&h), bytes(&c));
+    // A read held once owns its bytes (no reference counts), and equals its shared form.
+    assert_ne!(bytes(&own), bytes(&own.clone()));
+    assert_eq!(own, h);
+    assert_eq!(size_of::<HeldRead>(), 112);
     assert_eq!(h.qname(), b"name");
     assert_eq!(c.decode().seq, b"ACGT");
 }
