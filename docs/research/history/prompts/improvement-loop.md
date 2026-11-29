@@ -35,7 +35,7 @@ Accuracy always comes first. Speed and memory only break ties, and only count on
 
 ## State
 
-Keep one ledger at `docs/loop/LEDGER.md` (append-only), plus one folder per iteration `docs/loop/iter-NNN/`:
+Keep one ledger at `docs/research/history/loop/LEDGER.md` (append-only), plus one folder per iteration `docs/research/history/loop/iter-NNN/`:
 - `plan.md`: the hypotheses and their predicted effect, written **before** the run.
 - `commands.sh`: exactly what was submitted.
 - `results.tsv`: the scored table, with provenance columns.
@@ -50,7 +50,7 @@ Read the ledger first on every pass. Never repeat a reverted idea unless you wri
 - Read `LEDGER.md`, the latest `analysis.md`, and the open issues:
   - `gh issue list -R berntpopp/tralala`
   - `gh issue list -R berntpopp/tralala-sim`
-- Read `docs/specs/2026-11-15-v0.2.0-design.md` for the decided scope and tag gates.
+- Read `docs/design/specs/2026-11-15-v0.2.0-design.md` for the decided scope and tag gates.
 - Pick the 1–3 highest-value hypotheses from the backlog (seeded below). Rank them by expected gain on a failing gate, divided by effort.
 
 ### 1. Plan (pre-register)

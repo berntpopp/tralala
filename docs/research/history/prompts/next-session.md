@@ -6,16 +6,16 @@ Two prompts: one for a fresh session in `tralala` (orchestrator), one for the `t
 
 ## A. Caller session (`~/development/tralala`)
 
-**Goal.** Ship tralala v0.2.0 as the most accurate tandem-repeat caller in the sim benchmark on clinically relevant loci, then keep it ahead. Most accurate means it passes every tag gate in `docs/specs/2026-11-15-v0.2.0-design.md` §1 on the tuning set, the held-out set, and real data (Twin60, HG002 spike-in). Resource use per locus must not rise; cut it where a change is output-identical.
+**Goal.** Ship tralala v0.2.0 as the most accurate tandem-repeat caller in the sim benchmark on clinically relevant loci, then keep it ahead. Most accurate means it passes every tag gate in `docs/design/specs/2026-11-15-v0.2.0-design.md` §1 on the tuning set, the held-out set, and real data (Twin60, HG002 spike-in). Resource use per locus must not rise; cut it where a change is output-identical.
 
 **Done when:**
 - All four gates pass on the tuning set, the held-out set and real data, each with bootstrap CIs and full provenance.
 - Every design decision (§4.1–4.11) is merged, one PR per area. `./scripts/check.sh full` is green.
-- `docs/loop/LEDGER.md` explains every kept and reverted change.
+- `docs/research/history/loop/LEDGER.md` explains every kept and reverted change.
 - You have proposed the v0.2.0 release and are waiting for my approval. Do not tag, release or publish yourself.
 
 **How.** Read these first and follow them:
-- `docs/prompts/improvement-loop.md`: the method, invariants, iteration steps, report format and seed backlog.
+- `docs/research/history/prompts/improvement-loop.md`: the method, invariants, iteration steps, report format and seed backlog.
 - The design doc: scope and decisions, which are settled; don't reopen them.
 - `AGENTS.md`.
 

@@ -1,6 +1,6 @@
 # Improvement-loop ledger (append-only)
 
-Method: `docs/prompts/improvement-loop.md`. Scope and gates: `docs/specs/2026-11-15-v0.2.0-design.md` §1.
+Method: `docs/research/history/prompts/improvement-loop.md`. Scope and gates: `docs/design/specs/2026-11-15-v0.2.0-design.md` §1.
 Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are recorded per row.
 
 | id | date | change | predicted | observed (CI) | decision | commits / jobs |
@@ -14,7 +14,7 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
 - 2026-11-15: Held-out scores come back only as one sealed line per gate, so tuning never sees per-stratum held-out detail.
 - 2026-11-15: PR 3 (branch `pr3-pack-override`, on PR 2): pack-over-catalog precedence (`8835452`), `SUMMED_MOTIFS` (`df4c9f1`), label-aware branch dedup (`c9b04e8`, SCA1 `pure_mutable_normal` was merged into pathogenic `pure`). The dedup fix changes pack-mode class choice: score it in the gate-4 arm. Primary-motif order waits for the sim's `emit::motifs` fixture (Request 4); STR_BAND/ZYG wait for the sim bands schema.
 - 2026-11-15: gate 3 verdict = AND over tralala_caller (al-space) and tralala_pack (REPCN vs truth REPCN).
-| iter-000 result | 2026-11-15 | baseline scored | – | G1 FAIL 0.614/0.642; G3 FAIL 0.074 vs 0.026 (pack 0.065 vs 0.022); G4 FAIL 118/132 | baseline frozen | harness 3551b45; docs/loop/iter-000/ |
+| iter-000 result | 2026-11-15 | baseline scored | – | G1 FAIL 0.614/0.642; G3 FAIL 0.074 vs 0.026 (pack 0.065 vs 0.022); G4 FAIL 118/132 | baseline frozen | harness 3551b45; docs/research/history/loop/iter-000/ |
 - 2026-11-15: new hypotheses from iter-000: L5 (1-unit long-read hets collapse to hom: 11/14 gate-4 failures), L6 (long-read GQ calibration: GQ≥99 wrong 35% HiFi / 25% ONT).
 - 2026-11-15: PR 4 3′-error fixture (`crates/tralala-core/tests/short_3prime_tests.rs`) rebuilt from scratch; the research-pass 8/34 set was not saved in either repo. On it v0.1.0 scores 22/26 exact (all misses homozygotes with a spurious longer allele, GQ 4–7); arm A alone fixes all four; the partial floor (B) alone fixes none.
 - 2026-11-15: D1's quality-aware far-flank anchor deferred to a follow-up arm: `N` is a mismatch in both `hamming_mismatches` and the SIMD Myers kernels, so it needs kernel + parity-test work, and the soft floor already saturates the local fixture. Run it only if iter-001 shows residual 3′-error misses.
@@ -47,7 +47,7 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
 - 2026-11-15: ISSUE SWEEP (parallel worktree agents, re-verified by me): fix-issues-short 697c1e3 (#25 IRR pool by anchored IRRs, #1.2, #18.1, #13.3, #13.4, #21.1, #21.2; others fixed-before or deferred), fix-issues-long 778c374 (#17, #20, #13 amplicon triploid; #16/#19 β question NEEDS-DATA), fix-issues-io cc77de4 (#6, #12, #14, #15; #5/#8/#9/#10/#11 deferred with designs). Main session: #4, #7 done (PR 3), #23 done (PR 6), #24 partial (L3b) → v0.3. L6 8ed4d47 (long GQ cap by CI width, FILTER WideCI; ONT-fit). Integration branch v0.2-integration 73fe267: all PRs + fixes, check.sh full green --all-features 187/187. Merge note: arm F's no-ordering-factor amplicon rule (design §4.5 #13) kept over the long agent's ln_orderings. iter-004 = R0–R5 ladder on the merges.
 - 2026-11-15: #90 (sim) maintainer decision: GLS keep bands + Hujoel 2026 note, second dominant-risk disease → v0.3; TCF4 keep bands + plateau note.
 - 2026-11-15: iter-004 queued by the sim (harness 2bcb4d1): build 31213214 (R0 ac7061f … R5 73fe267 + R5 with --features cram); rungs R0 31213229–32, R1 33–36, R2 37–40, R3 41–44, R4 45–48, R5 49–52; R5 extras prime3 31213253, twin-sim 54, twin-real cut 55, twin-real direct CRAM 56, real HG002 58; scoring 31213261 → ~/work/tmp/iter004/. Packs: integration synced to 89086cd (provenance-only vs d641ef5).
-- 2026-11-15: iter-004 scored (docs/loop/iter-004/analysis.md). Gate 4 131/131, gate 3 PASS, gate 1 FAIL .740. R4/R5 0 changed; CRAM identity end to end. Kept all rungs. LowGQ threshold 20 → 10 (L6 capped long GQ at 15 so no long call was PASS; GQ is phred-calibrated). Gate 2 rule: cells count only with n ≥ 20 and it0 outside the new CI; sim-HiFi cells re-judged on native-HiFi v2. Merged fix-boundary b3bf2a7 (FRDA mismatch-tolerant terminal anchor swallowed a GAA; 20 bp probe clipped at window edge) → 06def36; R6 queued 31219176–79.
+- 2026-11-15: iter-004 scored (docs/research/history/loop/iter-004/analysis.md). Gate 4 131/131, gate 3 PASS, gate 1 FAIL .740. R4/R5 0 changed; CRAM identity end to end. Kept all rungs. LowGQ threshold 20 → 10 (L6 capped long GQ at 15 so no long call was PASS; GQ is phred-calibrated). Gate 2 rule: cells count only with n ≥ 20 and it0 outside the new CI; sim-HiFi cells re-judged on native-HiFi v2. Merged fix-boundary b3bf2a7 (FRDA mismatch-tolerant terminal anchor swallowed a GAA; 20 bp probe clipped at window edge) → 06def36; R6 queued 31219176–79.
 - 2026-11-15: R6 06def36 (boundary fix) kept: sr normal .740→.750, prime3 harsh normal .457→.543, gate4 131/131; FECD3 moved −1 in every stratum (1 fixed, 2 broke). R7 65b608b kept: normal .770 [.69–.85], twin-real .800→.850, real HG002 unchanged; traded FRDA exp_in_read 30x 19/40→19/44.
 - 2026-11-15: EH-vs-tralala join (R5, sr-reseq2 normal+intermediate, 182 genotypes): both 132, EH-only 24, tralala-only 0. Truth convention is consistent (catalogue mode scored on AL bp / first-motif length), so no rows are lost to convention. Remaining gap = specific anchoring/geometry bugs, fixed one by one against mate-complete slices (TDD with real hg38 flanks):
   - 25034c1 seeded terminal anchor (FMR1 junction errors made partials into IRRs; 24/50→24/43).
@@ -122,7 +122,7 @@ Cluster runs are submitted by the `tralala-sim-2d` session; job IDs and SHAs are
 - 2026-11-15: Phase 1 (new protocol). Triage of #1–#51 (3 read-only agents) and maintainer decisions:
   - #32 premutation → at_risk; #33 pack overlap match; #37 remove --seed.
   - Closed as fixed: #1, #2, #4, #6, #7, #16, #23.
-  - Wave 1 pre-registration: docs/loop/iter-006/plan.md.
+  - Wave 1 pre-registration: docs/research/history/loop/iter-006/plan.md.
 - 2026-11-15: Wave 0, output-neutral (VCF/JSON/TSV byte-identical on 52 short slices; WS-0C also on 19 long/twin slices); each branch had an independent ponytail review before merge.
   - 28cd375: purity counting table, all-slice CPU −45 %. Cluster R19 cost .070 s/call vs EH .088 (R17 .127).
   - WS-0A 9d45f09 + 373cc86: −1,060 lines, −3 deps, --seed removed.
