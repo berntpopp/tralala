@@ -112,6 +112,7 @@ fn branch_pruner_keeps_partial_supported_rare_class() {
             unit_kmers: UnitKmers::from_unit_sequences(&[b"AAAAG".as_slice()]),
             edge_units: Default::default(),
             runs: crate::genotype::uncounted_states::UncountedRuns::default(),
+            far_weighed: std::sync::OnceLock::new(),
         })
         .collect();
     let frags = ClassifiedFragments {

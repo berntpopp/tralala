@@ -263,14 +263,16 @@ pub(super) fn partial_total_bound(
 /// to rotation and strand: a TRGT `(CAG)n(CTG)n` lists one tract's two strands (DM1), whose
 /// unit-bound tails read flank bases as extra units; `(CAR)nGAG(GCD)n` stays unweighed.
 fn far_tails_weighed(branch: &ActiveBranch) -> bool {
-    let [edge, far] = &branch.edge_units;
-    edge.iter().all(|u| end_weighted(far, u))
-        && far.iter().all(|u| end_weighted(edge, u))
-        && !branch.has_mixed_unit_lengths()
-        && branch
-            .canonical_motifs
-            .iter()
-            .any(|cm| end_weighted(edge, cm))
+    *branch.far_weighed.get_or_init(|| {
+        let [edge, far] = &branch.edge_units;
+        edge.iter().all(|u| end_weighted(far, u))
+            && far.iter().all(|u| end_weighted(edge, u))
+            && !branch.has_mixed_unit_lengths()
+            && branch
+                .canonical_motifs
+                .iter()
+                .any(|cm| end_weighted(edge, cm))
+    })
 }
 
 /// Whether `f`'s tail is weighed at the far flank: on a weighed branch, or a tail decomposed to a

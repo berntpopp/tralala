@@ -32,6 +32,7 @@ fn tg_branch() -> ActiveBranch {
         unit_kmers: UnitKmers::from_unit_sequences(&[UNIT]),
         edge_units: Default::default(),
         runs: crate::genotype::uncounted_states::UncountedRuns::default(),
+        far_weighed: std::sync::OnceLock::new(),
     }
 }
 
