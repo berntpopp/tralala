@@ -110,10 +110,15 @@ struct ShortPrep {
 
 /// `reads` without the off-target ones, which only the amplicon/Cas9 long-read model may use.
 fn on_target_reads(reads: &[RawReadRecord]) -> Cow<'_, [RawReadRecord]> {
-    if reads.iter().any(|r| r.off_target) {
-        Cow::Owned(reads.iter().filter(|r| !r.off_target).cloned().collect())
+    // Recruits are appended after the locus fetch: as a suffix they are cut off, not copied around.
+    let n_on = reads
+        .iter()
+        .position(|r| r.off_target)
+        .unwrap_or(reads.len());
+    if reads[n_on..].iter().all(|r| r.off_target) {
+        Cow::Borrowed(&reads[..n_on])
     } else {
-        Cow::Borrowed(reads)
+        Cow::Owned(reads.iter().filter(|r| !r.off_target).cloned().collect())
     }
 }
 

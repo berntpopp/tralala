@@ -200,3 +200,24 @@ fn refine_with_pass1_prep_matches_recomputed_refine() -> Result<(), String> {
         )),
     }
 }
+
+#[test]
+fn on_target_reads_drop_recruits_wherever_they_sit() {
+    let r = |name: &[u8], off_target| RawReadRecord {
+        qname: name.to_vec(),
+        off_target,
+        ..RawReadRecord::default()
+    };
+    let names = |reads: &[RawReadRecord]| -> Vec<Vec<u8>> {
+        (super::on_target_reads(reads).iter())
+            .map(|r| r.qname.clone())
+            .collect()
+    };
+    // Recruits as a suffix (the harvest order), none at all, and interleaved.
+    let suffix = [r(b"a", false), r(b"b", false), r(b"x", true), r(b"y", true)];
+    assert_eq!(names(&suffix), [b"a".to_vec(), b"b".to_vec()]);
+    assert_eq!(names(&suffix[..2]), [b"a".to_vec(), b"b".to_vec()]);
+    let mixed = [r(b"x", true), r(b"a", false), r(b"y", true), r(b"b", false)];
+    assert_eq!(names(&mixed), [b"a".to_vec(), b"b".to_vec()]);
+    assert_eq!(names(&suffix[2..]).len(), 0);
+}
