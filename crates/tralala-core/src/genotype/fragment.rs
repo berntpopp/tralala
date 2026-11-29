@@ -52,6 +52,8 @@ pub(crate) struct EnclosingFrag {
     pub(crate) ev: Option<ReadEvidence>,
     /// Units to an equally likely other count ([`super::run_soft`]); `None`: a hard count.
     pub(crate) run_alt: Option<i32>,
+    /// Its sequence was read on the reverse strand (one read; a merged mate pair is `false`).
+    pub(crate) read_reverse: bool,
 }
 
 /// Non-enclosing mate pair with 5' flank start `u_L` and 3' flank end `u_R`.
@@ -411,12 +413,10 @@ fn try_merged_pair(
 }
 
 fn try_anchored_irr_direction(
-    anc: (&RawReadRecord, &ReadAnchorHit),
-    irr: (&RawReadRecord, &ReadAnchorHit),
+    (anc_r, anc_h): (&RawReadRecord, &ReadAnchorHit),
+    (irr_r, irr_h): (&RawReadRecord, &ReadAnchorHit),
     env: &ClassifyEnv<'_>,
 ) -> Option<AnchoredIrrFrag> {
-    let (anc_r, anc_h) = anc;
-    let (irr_r, irr_h) = irr;
     // A read whose anchors were dropped as ambiguous (a tandem copy's) is no evidence at all.
     if !irr_h.is_bare() || anc_h.ambiguous_end {
         return None;
