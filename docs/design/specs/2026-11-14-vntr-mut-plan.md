@@ -8,7 +8,7 @@
 
 **Tech Stack:** Rust `1.99.1` (Edition `2024`), `#![forbid(unsafe_code)]`, `rustc-hash`, `serde` / `serde_json`, `rayon`, `lexopt`, `cargo nextest`, `./scripts/check.sh full`.
 
-**Spec:** `docs/specs/2026-11-14-vntr-mut-design.md`
+**Spec:** `docs/design/specs/2026-11-14-vntr-mut-design.md`
 
 ## Global Constraints
 
