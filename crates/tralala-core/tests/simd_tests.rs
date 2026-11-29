@@ -3,7 +3,8 @@
 use tralala_core::rng::RngStream;
 use tralala_core::seq::{base_to_2bit, iupac_mask};
 use tralala_core::simd::{
-    build_peq64, locate_flank_anchors, myers64_end_costs, myers64_end_costs_with_peq,
+    build_peq64, locate_flank_anchors, locate_flank_anchors_phased, myers64_end_costs,
+    myers64_end_costs_with_peq,
 };
 
 fn matches_iupac(pat_byte: u8, text_byte: u8) -> bool {
@@ -183,4 +184,33 @@ fn locate_flank_anchors_isolates_repeat_slice_single_flank_and_probe_bounds() {
         locate_flank_anchors(&left_only, left_probe, right_probe, -0.1).repeat_range(),
         None
     );
+}
+
+/// #105: a flank SNV that turns the first flank base into the next motif base ties a
+/// substitution with a junction indel; the gapless placement must win on both sides.
+#[test]
+fn locate_flank_anchors_flank_edge_snv_keeps_the_tract_length() {
+    let lp = b"GCTTAGCATGCCAGTTGACAGTCAGGTTAAAAA";
+    let rp = b"TTTTTTTTGCAGTCATGGACTTAGCCATGAGTC";
+    let tract = b"ATATATATATATATAT";
+    // T>A at +1: the read's right flank starts with the motif base `A`.
+    let mut right_alt = rp.to_vec();
+    right_alt[0] = b'A';
+    let read = [&lp[..], tract, &right_alt].concat();
+    let a = locate_flank_anchors_phased(&read, (lp, rp), 0.1, Some((tract.len(), 2)));
+    assert_eq!(a.left_end, Some(lp.len()));
+    assert_eq!(a.right_start, Some(lp.len() + tract.len()));
+    // C>A at -1 before a `TA` tract: the left flank now ends in the motif base `A`.
+    let tract_t = b"TATATATATATATATA";
+    let lp_ref = [&lp[..lp.len() - 1], b"C"].concat();
+    let read2 = [&lp[..], tract_t, &rp[..]].concat();
+    let b = locate_flank_anchors_phased(&read2, (&lp_ref, rp), 0.1, Some((tract_t.len(), 2)));
+    assert_eq!(b.left_end, Some(lp_ref.len()));
+    assert_eq!(b.right_start, Some(lp_ref.len() + tract_t.len()));
+    // A flank deletion beside a `CAG` tract keeps the tract in phase, not a partial unit.
+    let cag = b"CAGCAGCAGCAGCAGCAGCAGCAG";
+    let lp_c = b"GCTTAGCATGCCAGTTGACAGTCAGGTTGATGC";
+    let read3 = [&lp_c[..lp_c.len() - 2], b"C", cag, &rp[..]].concat();
+    let c = locate_flank_anchors_phased(&read3, (lp_c, rp), 0.1, Some((cag.len(), 3)));
+    assert_eq!(c.repeat_slice(&read3), Some(&cag[..]));
 }

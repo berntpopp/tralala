@@ -12,7 +12,7 @@ pub(crate) use crate::genotype::unit_kmers::{
     best_irr_motif_purity, best_irr_motif_purity_with_kmers,
 };
 use crate::seq::{PackedRead256, normalize_base, revcomp_bytes};
-use crate::simd::{MyersHit, locate_flank_anchors};
+use crate::simd::{MyersHit, locate_flank_anchors, locate_flank_anchors_phased};
 use overflow::{RefEdgeShifts, off_repeat, rescue_overflow_flank};
 use refine::anchor_hit_from_state;
 pub(crate) use refine::{far_llrs_outside_tract, mates_overlap_as_aligned, refine_junctions};
@@ -562,7 +562,9 @@ fn anchor_single_orientation(
     };
 
     let (sub_off, search_slice) = select_anchor_search_slice(seq, read, locus);
-    let found = locate_flank_anchors(search_slice, lp, rp, max_err);
+    let tract = usize::try_from(locus.end.saturating_sub(locus.start0)).unwrap_or(usize::MAX);
+    let phase = Some((tract, locus.primary_motif_len as usize));
+    let found = locate_flank_anchors_phased(search_slice, (lp, rp), max_err, phase);
     let anchors = off_repeat(found, (search_slice, sub_off, read), (lp, rp), ctx);
     let mut state: AnchorState = (
         anchors.left_end.map(|x| x + sub_off),
