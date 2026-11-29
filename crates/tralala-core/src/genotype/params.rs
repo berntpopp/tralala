@@ -269,8 +269,10 @@ pub struct ShortModelParams {
     /// Spanning-pair overhang slack in bp for mixed unit lengths / undecomposable tails (`6`).
     pub spanning_mixed_unit_slack_bp: u32,
     /// Smallest unit (bp) of a uniform single-repeat branch whose grid is shifted by the
-    /// reference's part unit, so `L(c)` hits the reference allele (PRNP's 27 bp R1). `12` is
-    /// measured, not derived: 3 bp moved only two rows, none across an allele-distance class.
+    /// reference's part unit, so `L(c)` hits the reference allele (PRNP's 27 bp R1, a 71 bp
+    /// `AAAG` span). `2` (#99; was `12`): at `(AAAG)17 AAA` the grid's 72 bp point took one
+    /// read with a flank base over the 71 bp consensus; HG002 Tier1 hom-ref partial-unit
+    /// false calls 369 -> 114 of 654 with the edge partial unit, whole-unit 71 unchanged.
     pub ref_offset_min_unit_bp: u32,
     /// Largest unit (bp) that takes the reference's part unit (`30`, measured): a VNTR-length
     /// reference part unit (`MUC1`'s 60 bp) is not a short first unit, and shifting moved it +1.

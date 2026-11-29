@@ -1,9 +1,9 @@
-//! Edge bases of a long-read consensus (#96): the partial unit a branch's decomposition leaves
-//! before its first unit or after its last (`(CA)12 C`). Unit slots dropped it, so an `SNV`
-//! there was two equal-length alleles' only difference and both wrote one `ALT`. The reference
-//! tract sets the piece's length, the same for every cluster at the locus; its bases are the
-//! cluster reads' vote, or the tract's when no read holds it. So read noise at the junction (a
-//! poly-T flank) cannot give two clusters of a hom different lengths.
+//! Edge bases of a consensus (long reads #96, short reads #99): the partial unit a branch's
+//! decomposition leaves before its first unit or after its last (`(CA)12 C`). Unit slots
+//! dropped it, so an `SNV` there was two equal-length alleles' only difference and both wrote
+//! one `ALT`. The reference tract sets the piece's length, the same for every cluster at the
+//! locus; its bases are the cluster reads' vote, or the tract's when no read holds it. So read
+//! noise at the junction (a poly-T flank) cannot give two clusters of a hom different lengths.
 
 use super::{ReadDecompOwned, UnitSpanRecord, decompose_cluster_reads};
 use crate::automaton::{ConsensusRead, DecompScratch};
