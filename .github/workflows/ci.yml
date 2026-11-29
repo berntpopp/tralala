@@ -1,11 +1,13 @@
 name: CI
 
-# One Linux x86_64 job runs `scripts/check.sh full`, the gate every commit passes locally,
-# so CI and a local run check the same things. The repository is private: every minute is
-# billed, so there is one job, one cache, and a newer push cancels the run it replaces.
+# One Linux x86_64 job runs `scripts/check.sh`, the gate every commit passes locally: `full`
+# on pull requests and release tags, `fast` on pushes to main (every commit there already
+# passed `full` locally). The repository is private: every minute is billed, so there is one
+# job, one cache, and a newer push cancels the run it replaces.
 on:
   push:
     branches: [main]
+    tags: ['v*']
   pull_request:
     branches: [main]
 
@@ -49,10 +51,10 @@ jobs:
       - name: Cargo.lock is current
         run: cargo fetch --locked
 
-      # Packs, fmt, clippy -D warnings, the 700-line budget, nextest, doc tests, rustdoc,
-      # cargo-shear, typos and cargo-deny, all with --all-features (so `cram` too).
-      - name: scripts/check.sh full
-        run: ./scripts/check.sh full
+      # fast: packs, fmt, clippy -D warnings, the 700-line budget, nextest and doc tests, all
+      # with --all-features (so `cram` too); full adds rustdoc, cargo-shear, typos and cargo-deny.
+      - name: scripts/check.sh
+        run: ./scripts/check.sh ${{ (github.event_name == 'push' && github.ref_type == 'branch') && 'fast' || 'full' }}
 
       # check.sh builds with every feature on; the release binary is `cram` alone and the
       # default build has none, so both are compiled as they ship.
