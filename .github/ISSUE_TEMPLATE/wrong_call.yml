@@ -1,0 +1,79 @@
+name: Wrong call
+description: A locus where tralala's genotype differs from the expected one
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Use this form when tralala runs cleanly but a genotype, size, band or flag looks wrong.
+
+        **Do not attach patient data** or any other identifiable sequencing data. Use public data (for example GIAB samples) or synthetic data only. For a call from a private sample, describe the locus and the evidence in words and numbers.
+  - type: input
+    id: version
+    attributes:
+      label: tralala version
+      description: Output of `tralala --version`, or the commit you built from.
+      placeholder: tralala 0.6.11
+    validations:
+      required: true
+  - type: input
+    id: locus
+    attributes:
+      label: Locus
+      description: The pack ID or catalogue locus ID, the coordinates and the genome build.
+      placeholder: HD_HTT, chr4:3074877-3074966, hg38
+    validations:
+      required: true
+  - type: dropdown
+    id: read-type
+    attributes:
+      label: Read type
+      options:
+        - Short reads (Illumina, Element, Ultima)
+        - PacBio HiFi
+        - ONT
+        - Other long reads
+    validations:
+      required: true
+  - type: input
+    id: assay
+    attributes:
+      label: Assay and depth
+      description: WGS, exome, panel, amplicon or Cas9, and the approximate depth at the locus.
+      placeholder: 30x WGS
+    validations:
+      required: true
+  - type: textarea
+    id: command
+    attributes:
+      label: Command
+      description: The full command line you ran.
+      render: shell
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected genotype
+      description: The genotype or allele sizes you expected, and where the expectation comes from (a truth set, an orthogonal assay, a known sample).
+      placeholder: "17/42 CAG units, from a GIAB truth set"
+    validations:
+      required: true
+  - type: textarea
+    id: called
+    attributes:
+      label: Called genotype
+      description: The VCF record (or the `--json` locus entry) tralala wrote, including FILTER, GQ, CI and flags.
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Evidence
+      description: What the reads show, for example read counts per allele length, spanning versus partial reads, or a screenshot of public data. No patient data.
+  - type: textarea
+    id: repro
+    attributes:
+      label: Input that reproduces it
+      description: A public or synthetic BAM region or FASTQ that reproduces the call, if you have one.
