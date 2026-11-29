@@ -214,7 +214,9 @@ fn enough_expanded_spanners_size_the_expansion() -> Result<(), String> {
             &mut crate::automaton::DecompScratch::new(),
         );
         let exp = rescue_censored_allele(&censored(cens), &locus, &prof, 2);
-        let out = super::super::expanded_spanners_to_censored(&refs, (norm, exp), &prof, &locus);
+        let sc = &mut crate::automaton::DecompScratch::new();
+        let out =
+            super::super::expanded_spanners_to_censored(&refs, (norm, exp), &prof, (&locus, sc));
         out.into_iter().max_by_key(|a| a.repcn).ok_or("no allele")
     };
     let two = exp_of(

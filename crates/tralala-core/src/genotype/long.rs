@@ -428,7 +428,7 @@ fn solve_polyploid_long(
     censored: &[CensoredLongObs],
     profile: &SampleProfile,
 ) -> (Vec<CalledAllele>, u32, PhaseAssignment) {
-    let mut scratch = long_scratch(profile);
+    let mut scratch = long_scratch(profile, job);
     let phase = phase_diploid_spanning(
         spanning,
         job.locus,
@@ -467,7 +467,8 @@ fn solve_polyploid_long(
     let a_norm = call_spanning_cluster(&refs, job.locus, profile, &mut scratch);
     if job.ploidy >= 2 && censored_expansion_supported(censored, &a_norm, spanning.len()) {
         let a_exp = rescue_censored_allele(censored, job.locus, profile, job.ploidy);
-        let mut out = expanded_spanners_to_censored(&refs, (a_norm, a_exp), profile, job.locus);
+        let at = (job.locus, &mut scratch);
+        let mut out = expanded_spanners_to_censored(&refs, (a_norm, a_exp), profile, at);
         censored::widen_to_censored(&mut out, (spanning, censored), widen);
         (out, 55, phase)
     } else {
@@ -499,7 +500,7 @@ fn expanded_spanners_to_censored(
     refs: &[&SpanningLongObs],
     (a_norm, mut a_exp): (CalledAllele, CalledAllele),
     profile: &SampleProfile,
-    locus: &LocusSpec,
+    (locus, scratch): (&LocusSpec, &mut DecompScratch),
 ) -> Vec<CalledAllele> {
     let (exp, norm): (Vec<&SpanningLongObs>, Vec<&SpanningLongObs>) = refs
         .iter()
@@ -507,10 +508,10 @@ fn expanded_spanners_to_censored(
     if exp.is_empty() || norm.is_empty() {
         return vec![a_norm, a_exp];
     }
-    let a_norm = call_spanning_cluster(&norm, locus, profile, &mut long_scratch(profile));
+    let a_norm = call_spanning_cluster(&norm, locus, profile, scratch);
     if exp.len() >= profile.short_model.long_censored.spanners_to_size {
         // Spanned (ws-27): sized by its spanners; censored tails (fold-backs) only widen the CI.
-        let mut a = call_spanning_cluster(&exp, locus, profile, &mut long_scratch(profile));
+        let mut a = call_spanning_cluster(&exp, locus, profile, scratch);
         a.ci_hi = a.ci_hi.max(a_exp.repcn);
         return vec![a_norm, a];
     }
@@ -528,7 +529,7 @@ fn solve_haploid_long(
     censored: &[CensoredLongObs],
     profile: &SampleProfile,
 ) -> (Vec<CalledAllele>, u32) {
-    let mut scratch = long_scratch(profile);
+    let mut scratch = long_scratch(profile, job);
     let refs: Vec<&SpanningLongObs> = spanning.iter().collect();
     let a = call_spanning_cluster(&refs, job.locus, profile, &mut scratch);
     if censored_expansion_supported(censored, &a, spanning.len()) {
@@ -604,7 +605,7 @@ fn long_locus_call(job: &LocusJob<'_>, profile: &SampleProfile) -> LocusCall {
     if let Some(call) = genotype_reduced_long_reads(job, profile) {
         return call;
     }
-    let mut scratch = long_scratch(profile);
+    let mut scratch = long_scratch(profile, job);
     let (mut spanning, censored) = extract_long_observations(job, profile, &mut scratch);
     populate_flank_snv_calls(job.reads, &mut spanning, job.locus, job.ref_ctx);
 
