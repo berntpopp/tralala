@@ -12,6 +12,8 @@ use crate::catalog::{ClassBranch, CompiledSegment, LocusSpec, SegmentLengthPrior
 use crate::error::CoreError;
 use crate::num::usize_to_f64;
 
+#[path = "consensus_edge.rs"]
+mod edge;
 #[path = "consensus_slot.rs"]
 mod slot;
 use slot::UnitPileupSlot;
@@ -593,7 +595,9 @@ pub fn build_motif_guided_consensus(
             locus.id
         ))
     })?;
-    let decomps = decompose_cluster_reads(locus, branch_idx, reads, scratch);
+    let tract = edge::tract_edges(locus, branch_idx, scratch);
+    let mut decomps = decompose_cluster_reads(locus, branch_idx, reads, scratch);
+    edge::trim_outer_units(&branch.segments, &mut decomps, &tract);
     let cluster = (decomps.as_slice(), scratch.long_consensus);
     let seg_counts_vec: Vec<Vec<u32>> = decomps.iter().map(|d| d.2.clone()).collect();
     let seg_targets = allocate_segment_targets(branch, target_units, &seg_counts_vec);
@@ -606,6 +610,20 @@ pub fn build_motif_guided_consensus(
             assemble_segment_consensus_pack(s_i, seg, seg_targets[s_i] as usize, cluster);
         pack_segs.push((s_bytes, is_gap));
         pack_quals.push(q_bytes);
+    }
+    let share = scratch
+        .long_consensus
+        .unwrap_or_default()
+        .edge_min_read_share;
+    let [(lead, lead_q), (trail, trail_q)] =
+        edge::edge_consensus(&branch.segments, &decomps, (&tract, share));
+    if let (Some(s), Some(q)) = (pack_segs.first_mut(), pack_quals.first_mut()) {
+        s.0.splice(0..0, lead);
+        q.splice(0..0, lead_q);
+    }
+    if let (Some(s), Some(q)) = (pack_segs.last_mut(), pack_quals.last_mut()) {
+        s.0.extend(trail);
+        q.extend(trail_q);
     }
 
     let seq_ref_plus = assemble_pack_segments_to_ref_plus(&pack_segs, locus.orientation_flip);
