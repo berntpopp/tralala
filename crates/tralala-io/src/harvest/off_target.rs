@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use tralala_core::catalog::LocusSpec;
-use tralala_core::genotype::{LocusRefContext, RawReadRecord, ReadBag};
+use tralala_core::genotype::{HeldRead, LocusRefContext, RawReadRecord, ReadBag};
 use tralala_core::seq::for_each_canonical_kmer;
 
 use crate::bam::BamRecord;
@@ -138,7 +138,8 @@ pub(crate) fn recruit_off_target_reads<R: IndexedAlignments + Send>(
     let park = |rec: &BamRecord| Parked::new(rec, &kmers);
     let mut seen: Vec<Option<FxHashSet<Vec<u8>>>> = vec![None; loci.len()];
     fetch_jobs_in_order(readers, (&jobs, &park), None, window_bp, |_, records| {
-        for (idxs, raw) in records.iter().filter_map(|p| p.hit.as_ref()) {
+        // Packed once: the copies of a read recruited by several loci share its bytes.
+        for (idxs, held) in records.iter().filter_map(|p| p.hit.as_ref()) {
             for &idx in idxs {
                 // Only a primary holds the sequence the genotyper uses; a supplementary does not.
                 let names = seen[idx].get_or_insert_with(|| {
@@ -150,8 +151,8 @@ pub(crate) fn recruit_off_target_reads<R: IndexedAlignments + Send>(
                         .map(|r| r.qname.clone())
                         .collect()
                 });
-                if names.insert(raw.qname.clone()) {
-                    locus_reads[idx].push(raw.clone());
+                if names.insert(held.qname().to_vec()) {
+                    locus_reads[idx].push_held(held.clone());
                 }
             }
         }
@@ -163,7 +164,7 @@ pub(crate) fn recruit_off_target_reads<R: IndexedAlignments + Send>(
 struct Parked {
     virtual_offset: VirtualOffset,
     end0: u64,
-    hit: Option<(Vec<usize>, RawReadRecord)>,
+    hit: Option<(Vec<usize>, HeldRead)>,
 }
 
 impl Parked {
@@ -181,7 +182,7 @@ impl Parked {
         Self {
             virtual_offset: rec.virtual_offset,
             end0: rec.reference_end0(),
-            hit: (!idxs.is_empty()).then(|| (idxs, to_off_target_raw(rec))),
+            hit: (!idxs.is_empty()).then(|| (idxs, HeldRead::new(to_off_target_raw(rec)))),
         }
     }
 }
