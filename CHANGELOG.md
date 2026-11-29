@@ -8,7 +8,14 @@ Releases ship as [GitHub releases](https://github.com/berntpopp/tralala/releases
 
 ## [Unreleased]
 
+## [0.6.12] - 2026-11-29
+
+### Fixed
+- Short reads: at a catalogue locus whose reference span ends in a partial repeat unit, a sample that matches the reference is called 0/0 instead of the reference rounded to whole units. In HG002, PASS length errors at such loci fell from 10,841 to 119 of 13,466. (#99)
+
 ### Changed
+- **Default:** `ref_offset_min_unit_bp` is now 2, down from 12, so the reference's partial unit is a possible allele length for every motif. (#99)
+- Faster long-read and pack-mode runs with byte-identical VCF and TSV output: short-read packs −61%, HiFi −25% and ONT −19% wall time on 2,000 loci.
 - The code is now licensed under MIT only (`LICENSE`). Releases up to 0.6.11 stay under MIT OR Apache-2.0. The locus packs stay under CC BY 4.0 (`LICENSE-DATA`).
 
 ### Added
