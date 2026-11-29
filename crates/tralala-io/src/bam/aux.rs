@@ -20,8 +20,7 @@ pub(super) fn decode_aux_block(aux: &[u8], rec: &mut BamRecord) -> Result<(), Io
     rec.has_sa = false;
     rec.nm = None;
     rec.mean_cpg_methylation = None;
-    rec.mm_raw.clear();
-    rec.ml_raw.clear();
+    rec.cpg_sites.clear();
 
     let mut mod_tags = RawModTags::default();
     let mut cursor = 0_usize;
@@ -41,12 +40,17 @@ pub(super) fn decode_aux_block(aux: &[u8], rec: &mut BamRecord) -> Result<(), Io
     let ml = mod_tags.ml_probs.unwrap_or(&[]);
     if let Some(mm) = mod_tags.mm_text
         && mn_and_cigar_allow_mm(mod_tags.mn_len, rec.seq.len(), &rec.cigar)
-        && let Some((mean, _)) =
-            compute_cpg_methylation_in_range(&rec.seq, rec.is_reverse(), mm, ml, (0, rec.seq.len()))
     {
-        rec.mean_cpg_methylation = Some(mean);
-        rec.mm_raw.extend_from_slice(mm.as_bytes());
-        rec.ml_raw.extend_from_slice(ml);
+        // One walk per record: later windowed queries filter its sites instead of walking again.
+        let mut sites = std::mem::take(&mut rec.cpg_sites);
+        let (read, whole) = ((rec.seq.as_slice(), rec.is_reverse()), (0, rec.seq.len()));
+        let mean = walk_cpg_sites(read, (mm, ml), whole, &mut sites)
+            .and_then(|()| cpg_stats(&sites, whole));
+        if mean.is_none() {
+            sites.clear();
+        }
+        rec.mean_cpg_methylation = mean.map(|(m, _)| m);
+        rec.cpg_sites = sites;
     }
     Ok(())
 }
@@ -341,14 +345,20 @@ impl ReadView<'_> {
         }
     }
 
+    /// The query index of 5'->3' index `r_idx`, as a [`CpgSite`] holds it.
     #[inline]
-    const fn in_window(&self, r_idx: usize) -> bool {
-        let q_idx = if self.is_reverse {
+    fn q_idx(&self, r_idx: usize) -> u32 {
+        let q = if self.is_reverse {
             self.seq.len() - 1 - r_idx
         } else {
             r_idx
         };
-        q_idx >= self.q_start && q_idx < self.q_end
+        u32::try_from(q).unwrap_or(u32::MAX)
+    }
+
+    #[inline]
+    fn in_window(&self, r_idx: usize) -> bool {
+        (self.q_start..self.q_end).contains(&(self.q_idx(r_idx) as usize))
     }
 
     #[inline]
@@ -407,7 +417,7 @@ fn step_to_called_base(
     hdr: MmSeriesHeader,
     mut rem_skip: usize,
     r_idx: &mut usize,
-    acc: &mut CpgStatsAccum,
+    acc: &mut Vec<CpgSite>,
 ) -> Option<usize> {
     while let Some(cur) = view.next_target(*r_idx, hdr.target_base) {
         *r_idx = cur + 1;
@@ -418,7 +428,7 @@ fn step_to_called_base(
             && hdr.implicit_unmodified
             && view.is_cpg_in_window(cur, hdr.target_base)
         {
-            acc.push_raw_byte(0);
+            acc.push((view.q_idx(cur), 0));
         }
         rem_skip -= 1;
     }
@@ -431,7 +441,7 @@ fn walk_mm_series(
     series: &str,
     ml_probs: &[u8],
     ml_cursor: &mut usize,
-    acc: &mut CpgStatsAccum,
+    acc: &mut Vec<CpgSite>,
 ) -> Option<()> {
     let mut parts = series.split(',');
     let hdr = parse_mm_header(parts.next()?)?;
@@ -445,27 +455,32 @@ fn walk_mm_series(
         if let Some(m_slot) = hdr.five_mc_slot
             && view.is_cpg_in_window(called_r, hdr.target_base)
         {
-            acc.push_raw_byte(mod_slice[m_slot]);
+            acc.push((view.q_idx(called_r), mod_slice[m_slot]));
         }
     }
     if hdr.five_mc_slot.is_some() && hdr.implicit_unmodified {
         while let Some(cur) = view.next_target(r_idx, hdr.target_base) {
             r_idx = cur + 1;
             if view.is_cpg_in_window(cur, hdr.target_base) {
-                acc.push_raw_byte(0);
+                acc.push((view.q_idx(cur), 0));
             }
         }
     }
     Some(())
 }
 
-pub(super) fn compute_cpg_methylation_in_range(
-    seq: &[u8],
-    is_reverse: bool,
-    mm_text: &str,
-    ml_probs: &[u8],
+/// One `CpG` 5mC call in `MM` walk order: its query index and `ML` byte (`0`: implicit).
+pub(super) type CpgSite = (u32, u8);
+
+/// Fills `out` with the `CpG` 5mC calls of `mm_text` / `ml_probs` inside `q_range`, in walk
+/// order; `None` (and `out` unspecified) when the tags do not fit the read.
+pub(super) fn walk_cpg_sites(
+    (seq, is_reverse): (&[u8], bool),
+    (mm_text, ml_probs): (&str, &[u8]),
     q_range: (usize, usize),
-) -> Option<(f32, f32)> {
+    out: &mut Vec<CpgSite>,
+) -> Option<()> {
+    out.clear();
     let view = ReadView {
         seq,
         is_reverse,
@@ -473,18 +488,39 @@ pub(super) fn compute_cpg_methylation_in_range(
         q_end: q_range.1,
     };
     let mut ml_cursor = 0_usize;
-    let mut acc = CpgStatsAccum::default();
     for series in mm_text.split(';') {
         let trimmed = series.trim();
         if trimmed.is_empty() {
             continue;
         }
-        walk_mm_series(&view, trimmed, ml_probs, &mut ml_cursor, &mut acc)?;
+        walk_mm_series(&view, trimmed, ml_probs, &mut ml_cursor, out)?;
     }
-    if ml_cursor != ml_probs.len() {
-        return None;
+    (ml_cursor == ml_probs.len()).then_some(())
+}
+
+/// `(mean 5mC probability, fraction > 0.5)` of the `sites` in `[q_start, q_end)`, summed in
+/// walk order: equal to walking the tags again with that window.
+pub(super) fn cpg_stats(sites: &[CpgSite], (q_start, q_end): (usize, usize)) -> Option<(f32, f32)> {
+    let mut acc = CpgStatsAccum::default();
+    for &(q, ml) in sites {
+        if (q_start..q_end).contains(&(q as usize)) {
+            acc.push_raw_byte(ml);
+        }
     }
     acc.finish()
+}
+
+#[cfg(test)]
+pub(super) fn compute_cpg_methylation_in_range(
+    seq: &[u8],
+    is_reverse: bool,
+    mm_text: &str,
+    ml_probs: &[u8],
+    q_range: (usize, usize),
+) -> Option<(f32, f32)> {
+    let mut sites = Vec::new();
+    walk_cpg_sites((seq, is_reverse), (mm_text, ml_probs), q_range, &mut sites)?;
+    cpg_stats(&sites, (0, usize::MAX))
 }
 
 #[cfg(test)]

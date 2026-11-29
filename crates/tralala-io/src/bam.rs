@@ -343,10 +343,9 @@ pub struct BamRecord {
     pub dx: Option<i32>,
     /// Mean `CpG` 5mC modification probability in `[0.0, 1.0]` parsed from `MM`/`ML`.
     pub mean_cpg_methylation: Option<f32>,
-    /// Reusable validated `MM` auxiliary string bytes for windowed `CpG` methylation queries.
-    pub mm_raw: Vec<u8>,
-    /// Reusable validated `ML` auxiliary probability bytes (`0..=255`) for windowed `CpG` queries.
-    pub ml_raw: Vec<u8>,
+    /// The validated `MM`/`ML` `CpG` 5mC calls behind `mean_cpg_methylation`, in walk order, for
+    /// windowed `CpG` queries (empty without a mean): `(query index, ML byte)`.
+    pub cpg_sites: Vec<(u32, u8)>,
 }
 
 impl BamRecord {
@@ -487,18 +486,11 @@ impl BamRecord {
         q_end: usize,
     ) -> Option<(f32, f32)> {
         let clamped_end = q_end.min(self.seq.len());
-        if !self.mm_raw.is_empty() {
+        if !self.cpg_sites.is_empty() {
             if q_start >= clamped_end {
                 return None;
             }
-            let mm_str = std::str::from_utf8(&self.mm_raw).ok()?;
-            return aux::compute_cpg_methylation_in_range(
-                &self.seq,
-                self.is_reverse(),
-                mm_str,
-                &self.ml_raw,
-                (q_start, clamped_end),
-            );
+            return aux::cpg_stats(&self.cpg_sites, (q_start, clamped_end));
         }
         if q_start == 0
             && q_end >= self.seq.len()
