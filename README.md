@@ -6,7 +6,7 @@ Generalized high-performance tandem repeat caller in pure Rust (`MIT OR Apache-2
 
 ## Workspace Crates
 
-- `tralala-core`: Pure, deterministic statistical, sequence, SIMD alignment, automaton, and genotyping core.
+- `tralala-core`: Pure, deterministic statistical, sequence, bit-parallel (scalar) alignment, automaton, and genotyping core.
 - `tralala-io`: Pure-Rust indexed BGZF/BAM, FASTA, and FASTQ streaming I/O.
 - `tralala-cli`: Command-line interface (`tralala`).
 
