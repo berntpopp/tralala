@@ -35,6 +35,9 @@ pub(crate) struct ActiveBranch {
     pub(crate) edge_units: [Vec<Vec<u8>>; 2],
     /// Uncounted repeat runs, whose per-allele length is latent (`uncounted_states`).
     pub(crate) runs: UncountedRuns,
+    /// `short_rates::far_tails_weighed`, computed on first use: it depends on the branch alone
+    /// but is asked per partial and grid point (36 x 36 unit pairs on MUC1).
+    pub(crate) far_weighed: std::sync::OnceLock<bool>,
 }
 
 impl ActiveBranch {
@@ -296,6 +299,7 @@ fn compile_catalog_branch(
         unit_kmers,
         edge_units: edge_units(&branch.segments),
         runs: uncounted_runs(locus, b_idx, frags, p),
+        far_weighed: std::sync::OnceLock::new(),
     };
     calibrate_branch_offset(&mut active, (b_idx, mixed), (locus, frags, p));
     active
@@ -382,6 +386,7 @@ pub(crate) fn select_active_branches(
                 unit_seqs: vec![nm],
                 unit_kmers,
                 runs: UncountedRuns::default(),
+                far_weighed: std::sync::OnceLock::new(),
             });
         }
     }
