@@ -35,8 +35,8 @@ Licensed under [MIT](LICENSE). The locus packs are data under CC BY 4.0 ([`LICEN
   `HEMIZYGOUS_SUSPECT`.
 - **Mosaicism and expansions longer than a read:** somatic spread, minority (mosaic) alleles, and lower bounds
   for alleles longer than the reads.
-- **Deterministic output:** the same input gives byte-identical output at any thread count. The caller uses no
-  random numbers.
+- **Deterministic output:** the same input gives byte-identical VCF and TSV output at any thread count. The JSON
+  run record also holds run times, which `SOURCE_DATE_EPOCH` fixes. The caller uses no random numbers.
 
 ## Quick start
 
