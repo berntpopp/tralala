@@ -182,7 +182,7 @@ impl Parked {
         Self {
             virtual_offset: rec.virtual_offset,
             end0: rec.reference_end0(),
-            hit: (!idxs.is_empty()).then(|| (idxs, HeldRead::new(to_off_target_raw(rec)))),
+            hit: (!idxs.is_empty()).then(|| (idxs, HeldRead::new(to_off_target_raw(rec)).shared())),
         }
     }
 }

@@ -255,6 +255,7 @@ fn assign_record_to_overlapping_spans(
     let cpg = |sp: &TargetSpan| {
         resolve_locus_cpg_meth(rec, raw.as_ref()?, &loci[sp.locus_idx], sp.is_paralog)
     };
+    let held = if rest.is_empty() { held } else { held.shared() };
     for sp in rest {
         locus_reads[sp.locus_idx].push_held(held.clone().with_cpg_meth(cpg(sp)));
     }
