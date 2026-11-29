@@ -8,6 +8,12 @@ Releases ship as [GitHub releases](https://github.com/berntpopp/tralala/releases
 
 ## [Unreleased]
 
+## [0.6.14] - 2026-11-30
+
+### Fixed
+- Long reads: a heterozygous SNV just outside a repeat no longer shifts one allele by a unit. On HG002 HiFi, PASS length hets at loci with a het SNV 1-3 bp outside the repeat fell from 32 to 3. (#105)
+- ONT: slipped reads at short dinucleotide repeats are no longer called a second allele when both haplotypes share the modal length, its consensus and their median length. On HG002 ONT, PASS non-reference calls at 1,640 SNV-free loci fell from 53 to 21. (#95)
+
 ## [0.6.13] - 2026-11-29
 
 ### Fixed
