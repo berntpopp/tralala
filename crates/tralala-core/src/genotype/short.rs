@@ -627,8 +627,10 @@ pub(crate) fn genotype_short_locus_windowed(
     if job.ploidy == 0 {
         return (job.empty_call(), 0);
     }
-    let mut scratch = DecompScratch::new();
     let (reads, locus, ref_ctx) = (job.reads, job.locus, job.ref_ctx);
+    // A consensus keeps the reference tract's edge partial unit (`(GT)21 G`, #99 as #96).
+    let tract = (ref_ctx.ref_bases.get(usize::from(ref_ctx.has_pad_base)..)).unwrap_or(&[]);
+    let mut scratch = DecompScratch::new().with_edge_template(tract);
     let (mut frags, thin_ratio) = pre.unwrap_or_else(|| {
         reconcile_and_classify_short_capped(reads, locus, ref_ctx, profile, &mut scratch)
     });

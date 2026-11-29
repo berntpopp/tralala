@@ -59,11 +59,16 @@ fn long_unit_grid_represents_the_reference_allele() {
     assert_eq!(calibrated(branch(OCTA), 0, 141).len_bp(6), Some(141));
 }
 
-/// Below `ref_offset_min_unit_bp`, and on mixed-unit branches, the grid is left alone.
+/// A short unit takes the part unit by default (#99: `(CGG)20 C`, 61 bp, at 20 units); below
+/// `ref_offset_min_unit_bp`, and on mixed-unit branches, the grid is left alone.
 #[test]
 fn ref_offset_respects_the_unit_knob_and_mixed_branches() {
-    let p = ShortModelParams::default();
+    let mut p = ShortModelParams::default();
     let frags = ClassifiedFragments::default();
+    let mut cgg = branch(b"CGG");
+    calibrate_branch_offset(&mut cgg, (0, false), (&locus(61, "CGG"), &frags, &p));
+    assert_eq!(cgg.len_bp(20), Some(61));
+    p.ref_offset_min_unit_bp = 4;
     let mut cgg = branch(b"CGG");
     calibrate_branch_offset(&mut cgg, (0, false), (&locus(61, "CGG"), &frags, &p));
     assert_eq!(cgg.bp_offset, 0);
