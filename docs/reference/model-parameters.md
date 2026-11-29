@@ -51,7 +51,7 @@ Each nested section is a struct in its own module, with its defaults next to it:
 | `mosaic_gq` | How sure a kept het is against a mosaic minority | [`genotype/mosaic_gq.rs`](../../crates/tralala-core/src/genotype/mosaic_gq.rs) |
 | `hemizygous` | One-copy detection on long reads (`HEMIZYGOUS_SUSPECT`) | [`genotype/hemizygous.rs`](../../crates/tralala-core/src/genotype/hemizygous.rs) |
 | `paralog_tie` | Paralog-tied short alleles (`PARALOG_UNRESOLVED`) | [`genotype/paralog_tie.rs`](../../crates/tralala-core/src/genotype/paralog_tie.rs) |
-| `mc_split` | Per-allele `MC` of two alleles of one length | [`genotype/mc_split.rs`](../../crates/tralala-core/src/genotype/mc_split.rs) |
+| `mc_split` | Per-allele `MC` and sequence of two alleles of one length | [`genotype/mc_split.rs`](../../crates/tralala-core/src/genotype/mc_split.rs) |
 | `catalog_mc` | How TRGT-format catalogue calls report `MC` and `REPCN` | [`genotype/catalog_mc.rs`](../../crates/tralala-core/src/genotype/catalog_mc.rs) |
 | `class_motif` | Motif-gated allele classes | [`genotype/class_motif.rs`](../../crates/tralala-core/src/genotype/class_motif.rs) |
 | `read_evidence` | What `--read-evidence` exports per read | [`genotype/read_evidence.rs`](../../crates/tralala-core/src/genotype/read_evidence.rs) |
