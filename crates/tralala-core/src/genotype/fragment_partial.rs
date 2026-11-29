@@ -315,8 +315,7 @@ pub(super) fn build_enclosing_frag(
     env: &ClassifyEnv<'_>,
     scratch: &mut DecompScratch,
 ) -> EnclosingFrag {
-    let (le, rs) = bounds;
-    let (mapq, outer_ref_span) = meta;
+    let ((le, rs), (mapq, outer_ref_span)) = (bounds, meta);
     let rep_seq = hit.seq_plus[le..rs].to_vec();
     let rep_qual = if rs <= hit.qual_plus.len() {
         hit.qual_plus[le..rs].to_vec()
@@ -354,6 +353,7 @@ pub(super) fn build_enclosing_frag(
         best_decomp,
         branch_decomps,
         run_alt: crate::genotype::run_soft::run_alt(hit, bounds, env),
+        read_reverse: hit.reverse,
     }
 }
 

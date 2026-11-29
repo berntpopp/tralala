@@ -62,13 +62,21 @@ fn window(case: &Case) -> Result<SynthShortWindow, Box<dyn std::error::Error>> {
     })
 }
 
-/// The called alleles' sequences, sorted, for two haplotypes at even read support.
-fn call(case: &Case, haps: [&[u8]; 2]) -> Result<Vec<Option<Vec<u8>>>, Box<dyn std::error::Error>> {
+/// The called alleles' sequences, sorted, for two haplotypes at even read support, the second
+/// read at base quality `q2`.
+fn call(
+    case: &Case,
+    haps: [&[u8]; 2],
+    q2: u8,
+) -> Result<Vec<Option<Vec<u8>>>, Box<dyn std::error::Error>> {
     let win = window(case)?;
     let mut reads = Vec::new();
     add_flank_background_pairs(&mut reads, &win, 100, 420);
     for (i, hap) in haps.iter().enumerate() {
         tile_haplotype_short_pairs(&mut reads, &win, hap, &format!("h{i}"), (20, 420));
+    }
+    for r in reads.iter_mut().filter(|r| r.qname.starts_with(b"h1")) {
+        r.qual.fill(q2);
     }
     let cfg = GenotypeConfig::default();
     let c = genotype_locus(&win.locus, &win.ref_ctx, &reads, &cfg, None);
@@ -88,7 +96,7 @@ fn het_snv_keeps_both_sequences() -> TestResult {
     for case in &CASES {
         let snv = case.snv_allele();
         let want = sorted(vec![Some(case.tract.to_vec()), Some(snv.clone())]);
-        assert_eq!(call(case, [case.tract, &snv])?, want, "{}", case.motif);
+        assert_eq!(call(case, [case.tract, &snv], 35)?, want, "{}", case.motif);
     }
     Ok(())
 }
@@ -99,9 +107,24 @@ fn hom_snv_and_reference_stay_homozygous() -> TestResult {
     for case in &CASES {
         let snv = case.snv_allele();
         let m = case.motif;
-        assert_eq!(call(case, [&snv, &snv])?, vec![Some(snv.clone()); 2], "{m}");
+        assert_eq!(
+            call(case, [&snv, &snv], 35)?,
+            vec![Some(snv.clone()); 2],
+            "{m}"
+        );
         let tract = Some(case.tract.to_vec());
-        assert_eq!(call(case, [case.tract; 2])?, vec![tract; 2], "{m}");
+        assert_eq!(call(case, [case.tract; 2], 35)?, vec![tract; 2], "{m}");
+    }
+    Ok(())
+}
+
+/// An `SNV` read only at `Q11`, the bin real HG002 strand-specific errors fell in, is no het.
+#[test]
+fn low_quality_snv_reads_stay_reference() -> TestResult {
+    for case in &CASES {
+        let tract = Some(case.tract.to_vec());
+        let got = call(case, [case.tract, &case.snv_allele()], 11)?;
+        assert_eq!(got, vec![tract; 2], "{}", case.motif);
     }
     Ok(())
 }
