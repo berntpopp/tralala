@@ -43,6 +43,35 @@ fn next_target_matches_the_per_base_scan_on_both_strands() {
 }
 
 #[test]
+fn filtering_the_whole_read_sites_equals_walking_each_window() {
+    // Forward and reverse, explicit and implicit (`.`) calls, two 5mC series and a skipped one.
+    let seq = b"ACGTCGCGAACGNCGTTCGCCGA";
+    let ml = [200, 10, 128, 77, 255, 3];
+    for (rev, mm) in [
+        (false, "C+m.,1,0,2;C+h?,0;"),
+        (true, "C+m?,0,1;C+m.,2,0;"),
+        (true, "G-m.,0,1,1,0,0,0"),
+    ] {
+        let mut sites = Vec::new();
+        let whole = (0, seq.len());
+        let ml = &ml[..mm.matches(',').count()];
+        walk_cpg_sites((seq, rev), (mm, ml), whole, &mut sites).unwrap();
+        assert!(!sites.is_empty(), "{mm}");
+        for q0 in 0..=seq.len() {
+            for q1 in q0..=seq.len() {
+                let want = compute_cpg_methylation_in_range(seq, rev, mm, ml, (q0, q1));
+                let got = cpg_stats(&sites, (q0, q1));
+                assert_eq!(
+                    got.map(|(m, f)| (m.to_bits(), f.to_bits())),
+                    want.map(|(m, f)| (m.to_bits(), f.to_bits())),
+                    "{rev} {mm} {q0} {q1}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn omitted_mode_defaults_to_dot_and_post_delta_cpgs_count_as_zero() {
     // Fix #2a: omitted mode ('C+m,1,0') defaults to '.' -> 2/3 on "ACGTCGCG"
     let (m1, f1) =
