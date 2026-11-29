@@ -110,7 +110,7 @@ Output changes are validated before they merge:
 
 ## Determinism
 
-The same inputs and parameters give byte-identical output on any thread count.
+The same inputs and parameters give byte-identical VCF and TSV output on any thread count. The JSON `provenance` block also records run times and input file dates; set `SOURCE_DATE_EPOCH` to fix the times.
 
 - The caller uses no random numbers. `RngStream` is for test fixtures only.
 - Parallel results are collected in input order (Rayon's indexed `collect`), never in completion order.
