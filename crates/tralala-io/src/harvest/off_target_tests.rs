@@ -111,7 +111,9 @@ fn recruit(
         long_read,
     };
     let mut reads = vec![ReadBag::from(locus_reads)];
-    recruit_off_target_reads(&mut reader, (&[locus], &[ctx]), &mut reads, &[tract])?;
+    let no_sibling = || Err(IoError::InvalidBam("the mock has no sibling".to_owned()));
+    let readers = (&mut reader, &no_sibling);
+    recruit_off_target_reads(readers, (&[locus], &[ctx]), &mut reads, (&[tract], 1 << 20))?;
     Ok(reads.remove(0).to_records())
 }
 

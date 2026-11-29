@@ -495,7 +495,8 @@ fn harvest_indexed_bam<R: IndexedAlignments + Send>(
     let sinks = if effective_tech.is_long_read() {
         let ctx = (loci.as_slice(), ref_contexts.as_slice());
         io_stats::set_source(IoSource::OffTarget);
-        off_target::recruit_off_target_reads(reader, ctx, &mut locus_reads, sinks)?;
+        let readers = (&mut *reader, open_sibling);
+        off_target::recruit_off_target_reads(readers, ctx, &mut locus_reads, (sinks, window_bp))?;
         &[]
     } else {
         sinks
