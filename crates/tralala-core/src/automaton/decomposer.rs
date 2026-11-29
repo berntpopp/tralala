@@ -32,6 +32,10 @@ pub struct LongConsensusParams {
     /// Units each side of a lone other-class unit (one, or a pair) that must be the run's own
     /// motif before the consensus treats it as noise in a pure run (`3`, #88).
     pub pure_run_flank: usize,
+    /// Share of the cluster's reads that must hold exactly the reference tract's edge partial
+    /// unit before they vote its bases; fewer and the tract's bases stand (`0.5`, a strict
+    /// majority; #96: one noisy read decided an `(AGAA)19 AG` edge next to a flank `SNV`).
+    pub edge_min_read_share: f64,
 }
 
 impl LongConsensusParams {
@@ -40,11 +44,12 @@ impl LongConsensusParams {
         block_min_run: 3,
         block_min_read_share: 0.25,
         pure_run_flank: 3,
+        edge_min_read_share: 0.5,
     };
 
     /// Validation rules.
     #[must_use]
-    pub(crate) fn rules(self) -> [(&'static str, bool); 3] {
+    pub(crate) fn rules(self) -> [(&'static str, bool); 4] {
         [
             (
                 "long_consensus.pure_run_flank >= 1",
@@ -54,6 +59,10 @@ impl LongConsensusParams {
             (
                 "long_consensus.block_min_read_share in [0, 1]",
                 (0.0..=1.0).contains(&self.block_min_read_share),
+            ),
+            (
+                "long_consensus.edge_min_read_share in [0, 1]",
+                (0.0..=1.0).contains(&self.edge_min_read_share),
             ),
         ]
     }
@@ -74,6 +83,8 @@ pub struct DecompScratch {
     unit_vit: UnitViterbiScratch,
     /// Long-read workspace only: the motif-block gate of the consensus alignment.
     pub(crate) long_consensus: Option<LongConsensusParams>,
+    /// The locus's reference tract (`+` strand): a consensus takes its edge partial units' length.
+    pub(crate) edge_template: Option<Vec<u8>>,
 }
 
 impl DecompScratch {
@@ -95,6 +106,15 @@ impl DecompScratch {
         s.base_dp.del_at_mismatch = true;
         s.long_consensus = Some(p);
         s
+    }
+
+    /// This workspace with `tract` (the locus's `+`-strand reference repeat) as the template of
+    /// a consensus's edge partial units: the bases its decomposition leaves before the first unit
+    /// and after the last are kept at that length, voted by the reads (#96).
+    #[must_use]
+    pub fn with_edge_template(mut self, tract: &[u8]) -> Self {
+        self.edge_template = Some(tract.to_vec());
+        self
     }
 }
 
