@@ -15,6 +15,9 @@ number tandem repeats (VNTRs) from short reads (Illumina, Element, Ultima) and l
 it finds mutations inside repeat units, such as the *MUC1* frameshift. Output is VCF, TSV and JSON, plus an
 offline HTML review page.
 
+tralala is research software. It is not a medical device and is not certified for clinical diagnostic use; see
+[intended use](SECURITY.md#intended-use).
+
 Licensed under [MIT](LICENSE). The locus packs are data under CC BY 4.0 ([`LICENSE-DATA`](LICENSE-DATA)).
 
 ## What it does
