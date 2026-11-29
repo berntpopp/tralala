@@ -33,6 +33,16 @@ fn unique_mode(weights: &BTreeMap<u32, f64>) -> Option<(u32, f64)> {
     (total > 0.0 && w > runner_up * (1.0 + 1e-9)).then_some((bp, w / total))
 }
 
+/// A side's phase-weighted lower median allele length (bp); `None` for an empty side.
+fn weighted_median(weights: &BTreeMap<u32, f64>) -> Option<u32> {
+    let half = 0.5 * weights.values().sum::<f64>();
+    let mut acc = 0.0;
+    weights.iter().find_map(|(&bp, &w)| {
+        acc += w;
+        (half > 0.0 && acc >= half).then_some(bp)
+    })
+}
+
 /// A side's phase-weighted per-position majority base over its reads of `bp` bases (ties: the
 /// lower base code; `4` is any non-`ACGT`): read errors scatter, a real `SNV` holds its column.
 fn side_consensus(
@@ -60,9 +70,10 @@ fn side_consensus(
     votes.iter().map(|col| pick(col).unwrap_or(4)).collect()
 }
 
-/// Both haplotypes hold at least `min_share` of their phase-weighted reads at one and the same
-/// allele length, with the same consensus sequence there: a hom whose `+-1` slips fall on both
-/// alike. A het's haplotype cannot put a majority one unit off its own length; an equal-length
+/// Both haplotypes have one and the same modal allele length, with the same consensus sequence
+/// there, and either each holds at least `min_share` of its phase-weighted reads at it or both
+/// also share their median length (short noisy `ONT` repeats rarely reach `min_share`): a hom
+/// whose `+-1` slips fall on both alike. A het's haplotype cannot put a majority one unit off its own length; an equal-length
 /// sequence het (an `SNV` or interruption inside the interval) differs in its consensus; noisy
 /// long alleles without such a mode keep the split.
 pub(super) fn shared_majority_mode(
@@ -79,7 +90,8 @@ pub(super) fn shared_majority_mode(
     else {
         return false;
     };
+    let shared_median = || weighted_median(&weights[0]) == weighted_median(&weights[1]);
     bp0 == bp1
-        && s0.min(s1) >= min_share
+        && (s0.min(s1) >= min_share || shared_median())
         && side_consensus(obs, &sides, 0, bp0) == side_consensus(obs, &sides, 1, bp0)
 }

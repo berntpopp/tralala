@@ -450,3 +450,19 @@ fn haplotagged_noisy_het_without_shared_majority_mode_stays_heterozygous() {
     let h2: &[u32] = &[40, 40, 40, 40, 41, 41, 41, 42, 42, 43];
     assert!(phased_het(&haplotype_obs([h1, h2], 2), TechMode::Ont));
 }
+
+/// Real HG002 ONT short p2 hom-ref false hets (#95, holdout): reads so noisy that neither
+/// haplotype holds half its reads at the shared mode, but both haplotypes share the mode and
+/// the median: hom.
+#[test]
+fn noisy_haplotagged_hom_with_shared_mode_and_median_stays_homozygous() {
+    let h1: &[u32] = &[8, 8, 9, 9, 9, 10, 10, 10, 10, 10, 11, 11, 12];
+    let h2: &[u32] = &[8, 9, 9, 10, 10, 10, 10, 11, 11, 12, 13];
+    for swap in [false, true] {
+        let haps = if swap { [h2, h1] } else { [h1, h2] };
+        assert!(
+            !phased_het(&haplotype_obs(haps, 2), TechMode::Ont),
+            "swap {swap}"
+        );
+    }
+}
