@@ -1,0 +1,200 @@
+# Changelog
+
+All notable changes to tralala, a pure-Rust tandem repeat caller, are recorded in this file, one section per release.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+Releases ship as [GitHub releases](https://github.com/berntpopp/tralala/releases); each release page carries the full notes, with the validation figures behind every change.
+
+## [Unreleased]
+
+## [0.6.11] - 2026-11-29
+
+### Fixed
+
+- Long reads: an edge base parsed inside the repeat units is no longer counted twice, so an allele is no longer called 1–3 bp too long, for example at `(GT)14 GG` followed by a partial `G`. (#97)
+
+### Known limits
+
+- At `(TA)12 T` before a poly-T run, ONT can call one allele two bases long, which gives a false het. (#98)
+- On ONT at 15–20x, one-unit hets in dinucleotide repeats of 20–40 units are uncertain in both directions. (#66)
+
+## [0.6.10] - 2026-11-29
+
+### Fixed
+
+- Long reads: the allele consensus keeps a partial repeat unit at the locus edge, so a het SNV on that base is no longer called homozygous; the edge bases come from the reads when `long_consensus.edge_min_read_share` (0.5) of the cluster carries them. (#96)
+- Long reads: allele lengths at intervals that end in a partial unit now count that unit. (#96)
+
+## [0.6.9] - 2026-11-28
+
+### Fixed
+
+- Long reads: a phased homozygous locus is no longer split into a false one-unit het by slipped reads when both haplotypes share a majority length and consensus sequence (`long_het_shared_mode_share`, 0.5). (#95)
+
+## [0.6.8] - 2026-11-28
+
+### Added
+
+- Long reads: the hemizygous depth rule also runs at loci whose pack declares a paralog, counting only uniquely placed reads (`hemizygous.paralog_min_mapq`, 1). (#91)
+
+### Fixed
+
+- Long reads: HiFi GC dropout no longer gives false one-copy calls; each locus is compared with its GC-expected depth, and `HEMI_RATIO` now means reads over that depth. (#94)
+
+## [0.6.7] - 2026-11-28
+
+### Fixed
+
+- Long reads: dinucleotide repeats are no longer sized one unit short; a tied parse of a 1 bp indel counts half a unit (`long_half_unit_max_motif_len`, `long_half_unit_tie_credit`). (#92)
+- Class assignment: a benign FAME expansion with a poly-T tail is called benign; a single-base run counts neither for nor against the default repeat. (#93)
+
+## [0.6.6] - 2026-11-28
+
+### Added
+
+- Long reads: with `--assay wgs`, a homozygous call at an autosomal pack locus with far too low depth is reported as one allele (`GT 1`) and flagged `HEMIZYGOUS_SUSPECT`, with `INFO/HEMI_RATIO` and `HEMI_P`. (#89)
+- Short reads: at a paralog locus, a short allele whose reads all map equally well to the paralog is left unresolved (`GT ./1`, `PARALOG_UNRESOLVED`). (#89)
+
+### Fixed
+
+- Motif composition: a lone unit of another motif inside a pure run is no longer split out as a separate motif. (#88)
+- FAME3: a pathogenic allele one unit off is no longer `CLASS_UNRESOLVED`. (#90)
+- CEL: a novel -1 frameshift in a proximal unit is no longer reported as the catalogued DEL1 on long reads, and is evaluated on short reads. (#87)
+
+## [0.6.5] - 2026-11-28
+
+### Added
+
+- Locus packs `SCA31_BEAN1`, `FAME6_TNRC6A` and `aFTLD-U_GOLGA8A` (risk locus, GOLGA8B paralog declared); bundled reference sinks regenerated for hg38, hg19 and T2T.
+- Long reads: GQ on large alleles means "size within `long_gq.size_tolerance_frac` (5 %)", and a band-certain PASS under the GQ floor carries the flag `SizeUncertain`. (#83)
+- Short reads: an allele no read can enclose is not an exact-size PASS (`UNENCLOSABLE`, FILTER `LowGQ`). (#84)
+
+### Changed
+
+- Long reads: somatic expansions are sized by a Kaplan-Meier median over spanning and in-repeat reads. (#80)
+- Class assignment: when several classes share a motif set, the allele takes the class its motif counts fit best (`class_motif.fit_tolerance`).
+
+### Fixed
+
+- Long reads: 140-unit FAME TTTTA/TTTTT decoys are no longer over-counted, and FAME7 embedded TTTCA blocks are kept. (#81, #75)
+- Short reads: an 8–9 bp read-end anchor with one base error counts as an anchor. (#82)
+- Short-read VNTR frameshifts: weak calls on unresolved alleles become Inconclusive, CEL DEL1 next to the flank is detected, and reference-carried units are no longer reported as novel. (#79, #85, #86)
+
+## [0.6.4] - 2026-11-27
+
+### Added
+
+- `-r` is repeatable: several BAM/CRAM files of one sample are pooled, and a read seen in more than one file counts once. (#77)
+
+### Fixed
+
+- `--sex auto` on targeted panels falls back to the depth over the harvested chrX/chrY loci instead of defaulting to XX. (#76)
+- Long reads: an expansion CI reaches the second-longest read that ends inside the repeat, so censored longer molecules are not excluded. (#78)
+
+## [0.6.3] - 2026-11-27
+
+### Added
+
+- Locus packs `FAME2_STARD7`, `FAME4_YEATS2`, `FAME7_RAPGEF2`, `MODY8_CEL` and `CPUM_TYMS`; bundled reference sinks regenerated.
+- ONT/CLR VNTR frameshifts: the homopolymer-slip null is measured in each sample, and the new FILTER `HpNoise` makes an unclear het Inconclusive, not NotDetected (`mut_long_hp_insample_min_obs`, `mut_long_hp_insample_z`). (#71)
+- FAME: a class motif seen in the reads but placed on no allele bands the longest allele `uncertain`. (#73)
+
+## [0.6.2] - 2026-11-27
+
+### Fixed
+
+- ONT/CLR homopolymer slips are no longer called as VNTR frameshifts, with a new null for 1 bp indels in runs of 5 bp or more (`mut_long_hp_indel_err` 0.25, `mut_long_hp_min_run` 5). (#71)
+- CEL DEL4/DEL5: a 1 bp deletion in a `(C)8` run that crosses a unit boundary matches the catalogued edit on the right unit. (#71)
+
+## [0.6.1] - 2026-11-26
+
+### Fixed
+
+- `--catalog-format trgt`: `STRUC=<ID>` and any other symbolic `<...>` name no longer loop and run out of memory; an unclosed or empty `<...>` is an error. (#70)
+
+## [0.6.0] - 2026-11-24
+
+### Changed
+
+- Peak memory drops (HG002 at `-t 8`: 1.39 to 1.21 GB; CRAM: 3.08 to 2.20 GB), with byte-identical, thread-count-invariant calls.
+- A partial read's tail is ignored as a diverged homolog only when it fits that homolog by more than 10 nats.
+
+### Fixed
+
+- Reads from a nearby repeated block no longer count at the locus.
+- Long reads: a 2-read short allele is no longer folded into a false homozygous expansion.
+
+## [0.5.0] - 2026-11-24
+
+### Changed
+
+- Per-sample GC survival curve, a pool-consistent pure-pair pad and anchored-read GC, with a flat default above GC 0.875; FXN sizing error drops.
+
+### Fixed
+
+- Fewer false hets at TG/AC repeats next to periodic flank runs.
+- Phantom short alleles at lookalike flanks are removed.
+
+## [0.4.0] - 2026-11-24
+
+### Added
+
+- FILTER `NotAssessable` (`STR_FLAGS` `THIN_EVIDENCE` or `CAPTURE_POOL_EMPTY`) replaces `NoReads` for no-calls that have reads, and the JSON gains `no_call_reason`.
+- Reference-checked junctions, a per-sample GC tract-survival estimator (WGS), a placement test for periodic reads, half-unit edge rounding and pool placement for multi-mapped reads.
+
+## [0.3.0] - 2026-11-19
+
+### Added
+
+- FILTER `PoolShared` (on by default): loci with the same repeat unit that short reads cannot tell apart fail the filter, with a widened CI.
+- Flag `THIN_PM1`: a ±1-unit het whose minor allele rests on at most 3 fragments has its GQ capped.
+- Per-allele motif counts (`mc_split`) for alleles of the same length but different composition.
+- Opt-in `short_model.gc_dropout.tract_efficiency_enabled` (default `false`) corrects undersizing of GC-rich expansions.
+
+### Changed
+
+- CRAM reading decodes only the needed fields and decodes containers in parallel, about 1.8x faster with byte-identical output.
+
+### Fixed
+
+- Phantom alleles: a read whose flank sits at the wrong edge of a repeat-like flank no longer counts as covering the repeat.
+- The shared pure-repeat read pool uses one labelling rule, so polyalanine reads no longer leak into CAG loci such as HTT.
+- Better lower bounds and placement, and fixes for compound and mixed-unit loci (DM2, FXS, RAI1).
+
+## [0.1.0] - 2026-11-15
+
+First tagged release: a clean-room pure-Rust tandem repeat caller for STRs, interrupted repeats, motif switches, degenerate coding repeats and coding VNTR frameshifts, on short- and long-read data.
+
+### Added
+
+- `call --max-long-reads <N>` (default 500, 0 disables it) gives a deterministic long-read depth cap.
+
+### Changed
+
+- Breaking: catalogue lines without a motif now fail to load.
+- Breaking: a BAM aligned to a different build than the FASTA stops with an error.
+- Breaking: single-end FASTQ results change, because pure-repeat reads feed the global IRR pool.
+
+### Fixed
+
+- Haploid long-read loci rescue expansions too long to span, stream mode rescues mates split across loci, and methylation phasing is disabled for karyotypes with two or more X copies.
+- Counts in BAM/BAI/CSI headers are capped, so hostile files cannot trigger multi-GB allocations.
+
+[Unreleased]: https://github.com/berntpopp/tralala/compare/v0.6.11...HEAD
+[0.6.11]: https://github.com/berntpopp/tralala/releases/tag/v0.6.11
+[0.6.10]: https://github.com/berntpopp/tralala/releases/tag/v0.6.10
+[0.6.9]: https://github.com/berntpopp/tralala/releases/tag/v0.6.9
+[0.6.8]: https://github.com/berntpopp/tralala/releases/tag/v0.6.8
+[0.6.7]: https://github.com/berntpopp/tralala/releases/tag/v0.6.7
+[0.6.6]: https://github.com/berntpopp/tralala/releases/tag/v0.6.6
+[0.6.5]: https://github.com/berntpopp/tralala/releases/tag/v0.6.5
+[0.6.4]: https://github.com/berntpopp/tralala/releases/tag/v0.6.4
+[0.6.3]: https://github.com/berntpopp/tralala/releases/tag/v0.6.3
+[0.6.2]: https://github.com/berntpopp/tralala/releases/tag/v0.6.2
+[0.6.1]: https://github.com/berntpopp/tralala/releases/tag/v0.6.1
+[0.6.0]: https://github.com/berntpopp/tralala/releases/tag/v0.6.0
+[0.5.0]: https://github.com/berntpopp/tralala/releases/tag/v0.5.0
+[0.4.0]: https://github.com/berntpopp/tralala/releases/tag/v0.4.0
+[0.3.0]: https://github.com/berntpopp/tralala/releases/tag/v0.3.0
+[0.1.0]: https://github.com/berntpopp/tralala/releases/tag/v0.1.0

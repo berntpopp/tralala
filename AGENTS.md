@@ -18,3 +18,6 @@
    - `<= 60` lines per function, `<= 700` lines per `.rs` file, cognitive complexity `<= 15`.
 4. **Verification**:
    - Follow strict TDD: write failing tests first, implement minimal clean code, and verify `./scripts/check.sh full` passes with zero warnings before committing.
+
+## Developer Guide
+Workflow details (quality gate, tests and fixtures, model parameters, output validation, locus packs) are in [docs/development/](docs/development/README.md).

@@ -1,0 +1,120 @@
+# Developer guide
+
+How tralala is built, tested and changed: the workspace, the quality budgets, tests and fixtures, model parameters, output validation and determinism.
+
+Related pages:
+
+- [Adding a locus pack](locus-packs.md)
+- [Releasing](releasing.md)
+- [Contributing](../../CONTRIBUTING.md)
+- [Architecture](../../ARCHITECTURE.md), the design specification
+
+## Workspace layout
+
+tralala is a Cargo workspace of three crates (Rust 1.99.1, Edition 2024, `MIT OR Apache-2.0`).
+
+| Crate | Role |
+|---|---|
+| `crates/tralala-core` | Pure, deterministic, OS-free domain core: statistics, `RngStream` fixtures, 2-bit DNA and bit-parallel Myers alignment (`src/simd/`, scalar), catalogue and pack compilation, grammar decomposition, genotyping, VCF/JSON output. |
+| `crates/tralala-io` | Indexed BGZF/BAM/BAI/CSI reading (`zlib-rs`), optional CRAM, cached FASTA, streaming FASTQ baiting. |
+| `crates/tralala-cli` | The `tralala` binary: a thin `lexopt` CLI and Rayon worker orchestration. |
+
+Other top-level directories:
+
+- `packs/`: the vendored locus packs (data, CC BY 4.0, see `LICENSE-DATA`).
+- `scripts/`: the quality gate (`check.sh`), pack vendoring (`sync-packs.sh`) and reference sink generation (`gen-sinks.sh`).
+- `docs/adr/`: architecture decision records.
+
+`tralala-core` does no I/O of its own. File formats live in `tralala-io`; threads, flags and file paths live in `tralala-cli`.
+
+## Building
+
+```bash
+cargo build --release                               # target/release/tralala
+cargo build --release --features tralala-cli/cram   # with native CRAM reading
+```
+
+The default build targets the baseline CPU of the platform. See the README's CPU compatibility section for the opt-in `x86-64-v3` build.
+
+## Quality budgets
+
+These rules come from [AGENTS.md](../../AGENTS.md). They are not negotiable, and the gate enforces most of them.
+
+- **Clean-room, zero C.** Only approved permissive pure-Rust dependencies, declared once in the workspace `Cargo.toml` ([ADR 0001](../adr/0001-workspace-dependencies.md)). `cargo deny` checks licences, advisories and bans; `cargo shear` rejects unused dependencies.
+- **No `unsafe`.** `unsafe_code = "deny"` workspace-wide, and `#![forbid(unsafe_code)]` in `tralala-core` and `tralala-cli`. SIMD intrinsics would first need a design decision to relax this.
+- **No panics in library or CLI code.** No `unwrap`, `expect`, `panic!`, `todo!`, `println!`/`eprintln!` or float `==` outside tests. Return errors with `thiserror` types.
+- **Size and complexity.** At most 60 lines per function, 700 lines per `.rs` file, and cognitive complexity 15. Split a module before it reaches the limit.
+- **Determinism.** Output does not depend on the thread count. The caller uses no RNG. See [Determinism](#determinism).
+
+## The quality gate
+
+`scripts/check.sh` runs the gate. `make check` and `make check-full` are shortcuts.
+
+| Step | `fast` | `full` |
+|---|---|---|
+| Vendored packs match `packs/SHA256SUMS` (`sync-packs.sh --check`) | yes | yes |
+| `cargo fmt --check` | yes | yes |
+| `cargo clippy --all-targets --all-features -D warnings` | yes | yes |
+| No `.rs` file over 700 lines | yes | yes |
+| `cargo nextest run` | yes | yes |
+| Doc tests | yes | yes |
+| `cargo doc` with `-D warnings` | | yes |
+| `cargo shear` | | yes |
+| `typos` | | yes |
+| `cargo deny check` | | yes |
+
+Run `fast` while you work. `full` must pass with zero warnings before every commit. `make cov` writes a coverage report with `cargo llvm-cov`.
+
+## Test-driven development
+
+Work test first:
+
+1. Write a test that fails for the reason you expect.
+2. Write the smallest clean change that makes it pass.
+3. Refactor, then run `./scripts/check.sh full`.
+
+A bug fix starts with a test that reproduces the bug. A changed call starts with a test that pins the new call.
+
+## Tests and fixtures
+
+- Unit tests sit next to the code, often in a sibling `*_tests.rs` module, to keep files under 700 lines.
+- Integration tests live in `crates/*/tests/`. `crates/tralala-cli/tests/` runs the binary end to end.
+- Pack tests read `packs/` directly, and every pack must load for each build it declares.
+- Synthetic reads and fixtures come from `RngStream` (`crates/tralala-core/src/rng.rs`), a seeded `SplitMix64` stream with the domain prefix `"tralala-caller/1\0"`. Create one with `RngStream::new(seed, "label")` and derive independent streams with `fork("sublabel")`. The same seed and label always give the same bytes.
+- Never commit real patient data. Fixtures are synthetic or derived from public reference data.
+
+## Model parameters
+
+Model parameters are configuration, not constants. Every tunable value lives in a serde config struct with its default and the reason for it, for example `ShortModelParams` in `crates/tralala-core/src/genotype/params.rs`.
+
+- Add a new parameter as a field with `#[serde(default)]` behaviour and a doc comment that states the default and why it was chosen.
+- Do not write model values as `const` literals in the code. Numeric-safety clamps (log floors, exp clamps) and fixed geometry may stay in code.
+- Structs use `deny_unknown_fields`, so a misspelt key in `--model-params` is an error.
+- A run with `--model-params <file.json>` records the override in the VCF header (`##tralala_model_params=`).
+
+A new default is an output change: flag it and validate it as below.
+
+## Output changes
+
+tralala's outputs are the VCF, the `--json` report and the `--tsv` table. Any change that can alter a byte of them is an output change:
+
+- End the commit subject with `(OUTPUT-CHANGING)`, for example `fix(long): consensus keeps the tract's edge partial unit (#96) (OUTPUT-CHANGING)`.
+- In the commit body, state what changed, which loci or cases moved, and the validation result.
+- A change that should not alter output (a refactor, a speed-up) must show byte-identical output before and after.
+
+Output changes are validated before they merge:
+
+- **Simulation with known truth.** A simulation benchmark covers short- and long-read assays, single and multiple loci, low depth, GC bias, long expansions and the pack loci. Every changed call is judged against the simulated truth.
+- **Real truth sets.** Runs on public GIAB HG002 data are scored against the GIAB tandem repeat truth sets, on short reads and on HiFi and ONT long reads, at full depth and downsampled.
+- **No regressions.** A change is accepted when its target cases improve and the standing benchmark shows no new errors. Remaining problems are listed as known limits in the release notes.
+
+## Determinism
+
+The same inputs and parameters give byte-identical output on any thread count.
+
+- The caller uses no random numbers. `RngStream` is for test fixtures only.
+- Parallel results are collected in input order (Rayon's indexed `collect`), never in completion order.
+- `FxHashMap` and other hash maps are for internal lookups only. Never iterate a hash map into output; sort first or use a `BTreeMap`.
+- Keep floating-point sums in a fixed order, so a result does not depend on how work was split.
+
+`crates/tralala-cli/tests/cli_call_integration.rs` checks that `-t 1` and `-t 4` give the same output. Keep that test passing, and add a check like it when you add a new output.
