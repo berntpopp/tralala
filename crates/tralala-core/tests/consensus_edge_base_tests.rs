@@ -157,3 +157,21 @@ fn gt_trailing_partial_unit_het_and_interval_without_it() -> TestResult {
     assert_eq!(consensus(at, 10, &reads(&alth, 12, (0.0, 7)))?, whole);
     Ok(())
 }
+
+/// Sim referee `lastT_copyflank_G` (#97): a copy `(GT)(n-1) GGG` at the `(GT)34 G` interval
+/// whose reads parse `GTG GG` (the edge `G` inside the units) is not given the tract's `G` on
+/// top: each consensus is its reads' `2n + 1` bases.
+#[test]
+fn edge_base_held_inside_the_units_is_not_added_again() -> TestResult {
+    let gt = parse_trgt_catalog("chr1\t3000\t3069\tID=T;MOTIFS=GT;STRUC=(GT)n\n")?.remove(0);
+    let tract = [b"GT".repeat(34), b"G".to_vec()].concat();
+    for n in [10, 15, 24] {
+        let hap = [b"GT".repeat(n - 1), b"GGG".to_vec()].concat();
+        let target = u32::try_from(n)?;
+        for (err, seed) in [(0.0, 1), (0.03, 2)] {
+            let cons = consensus((&gt, &tract), target, &reads(&hap, 15, (err, seed)))?;
+            assert_eq!(cons, hap, "n{n} err {err}");
+        }
+    }
+    Ok(())
+}

@@ -79,8 +79,13 @@ pub(super) fn trim_outer_units(
     tract: &TractEdges,
 ) {
     let grow = |k: usize| u32::try_from(k).unwrap_or(u32::MAX);
-    for (_, _, _, spans, _) in decomps.iter_mut() {
+    for (sp, _, _, spans, _) in decomps.iter_mut() {
         let [first, last] = outer_spans(segments, spans);
+        for (end, outer) in [first, last].into_iter().enumerate() {
+            if let Some(i) = outer {
+                release_inner_piece(sp, spans, (end, i), tract);
+            }
+        }
         if let Some(s) = first.map(|i| &mut spans[i])
             && !tract.pieces[0].is_empty()
         {
@@ -96,6 +101,73 @@ pub(super) fn trim_outer_units(
                 .min(s.start_byte.saturating_add(grow(tract.unit_lens[1])));
         }
     }
+}
+
+/// Where a read's units reach its slice edge at end `end` (0 leading, 1 trailing) although the
+/// tract has a piece there, moves the piece out of the nearest inner unit holding it as an
+/// insertion (`GTG GG` -> `GT GG` + `G`, #97) when the units between read the same shifted:
+/// else the unit slots keep that base and the piece adds it again.
+fn release_inner_piece(
+    sp: &[u8],
+    spans: &mut [UnitSpanRecord],
+    (end, outer): (usize, usize),
+    tract: &TractEdges,
+) {
+    let p = tract.pieces[end].len();
+    let edge = if end == 0 { 0 } else { sp.len() };
+    let outer_edge = [spans[outer].start_byte, spans[outer].end_byte][end] as usize;
+    if p == 0 || outer_edge != edge {
+        return;
+    }
+    let Some(j) = inner_holder(sp, spans, (end, outer), (p, tract.unit_lens[end])) else {
+        return;
+    };
+    let p = u32::try_from(p).unwrap_or(0);
+    if end == 0 {
+        spans[j].start_byte += p;
+        for s in &mut spans[outer..j] {
+            (s.start_byte, s.end_byte) = (s.start_byte + p, s.end_byte + p);
+        }
+    } else {
+        spans[j].end_byte -= p;
+        for s in &mut spans[j + 1..=outer] {
+            (s.start_byte, s.end_byte) = (s.start_byte - p, s.end_byte - p);
+        }
+    }
+}
+
+/// From the outer span inward, the first unit `p` bases over `unit` long, when every unit
+/// before it is `unit` long, in the outer one's segment and reads the same `p` bases toward
+/// the edge.
+fn inner_holder(
+    sp: &[u8],
+    spans: &[UnitSpanRecord],
+    (end, outer): (usize, usize),
+    (p, unit): (usize, usize),
+) -> Option<usize> {
+    let order: Vec<usize> = if end == 0 {
+        (outer..spans.len()).collect()
+    } else {
+        (0..=outer).rev().collect()
+    };
+    for j in order {
+        let s = &spans[j];
+        let (a, b) = (s.start_byte as usize, s.end_byte as usize);
+        if s.seg_idx != spans[outer].seg_idx {
+            return None;
+        }
+        if b - a == unit + p {
+            return Some(j);
+        }
+        let moved = match end {
+            0 => sp.get(a + p..b + p),
+            _ => a.checked_sub(p).and_then(|lo| sp.get(lo..b - p)),
+        };
+        if b - a != unit || moved != sp.get(a..b) {
+            return None;
+        }
+    }
+    None
 }
 
 /// Per end, the tract-length piece next to the outer unit by a quality-weighted base vote of
