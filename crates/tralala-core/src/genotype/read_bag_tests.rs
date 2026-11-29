@@ -122,3 +122,13 @@ fn a_bag_grows_by_a_quarter_not_double() {
     }
     assert_eq!(bag.to_records().len(), 5_000);
 }
+
+#[test]
+fn copies_of_a_held_read_share_its_bytes() {
+    // A read held at several loci (overlapping spans, off-target recruits) is one allocation.
+    let h = HeldRead::new(read(b"name", b"ACGT", &[30; 4], &[0x40]));
+    let c = h.clone().with_cpg_meth(Some(0.5));
+    assert!(std::sync::Arc::ptr_eq(&h.blob, &c.blob));
+    assert_eq!(h.qname(), b"name");
+    assert_eq!(c.decode().seq, b"ACGT");
+}

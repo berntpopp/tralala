@@ -110,7 +110,8 @@ fn unpack(held: &[u8], n: usize, len: usize) -> Vec<u8> {
 /// `seq` and `qual` each packed by its own palette.
 #[derive(Debug, Clone, PartialEq)]
 pub struct HeldRead {
-    blob: Box<[u8]>,
+    /// Shared by the copies of a read held at several loci.
+    blob: std::sync::Arc<[u8]>,
     qname_len: usize,
     seq_len: usize,
     qual_len: usize,
@@ -160,7 +161,7 @@ impl HeldRead {
             off_target,
         } = r;
         let (seq_pal, qual_pal) = (palette(&seq), palette(&qual));
-        // Exact size: no regrowth or shrink copy per held read.
+        // Exact size: no regrowth; the one copy left is into the shared allocation.
         let held = held_len(seq.len(), usize::from(seq_pal.1))
             + held_len(qual.len(), usize::from(qual_pal.1));
         let mut blob = Vec::with_capacity(qname.len() + held + 4 * cigar_ops.len());
@@ -169,7 +170,7 @@ impl HeldRead {
         pack(&qual, qual_pal, &mut blob);
         blob.extend(cigar_ops.iter().flat_map(|op| op.to_le_bytes()));
         Self {
-            blob: blob.into_boxed_slice(),
+            blob: blob.into(),
             qname_len: qname.len(),
             seq_len: seq.len(),
             qual_len: qual.len(),
@@ -198,6 +199,12 @@ impl HeldRead {
     pub const fn with_cpg_meth(mut self, cpg_meth: Option<f32>) -> Self {
         self.cpg_meth = cpg_meth;
         self
+    }
+
+    /// The read's name.
+    #[must_use]
+    pub fn qname(&self) -> &[u8] {
+        &self.blob[..self.qname_len]
     }
 
     /// The read as pushed.
