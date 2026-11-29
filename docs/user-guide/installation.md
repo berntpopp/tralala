@@ -38,11 +38,11 @@ tralala-X.Y.Z-<platform>/
   tralala          the binary
   packs/           the curated locus packs (`call -p packs/<PACK>/pack.json` or `-p packs/`)
   README.md
-  LICENSE-APACHE  LICENSE-MIT  LICENSE-DATA
+  LICENSE  LICENSE-DATA
 ```
 
 The binary does not embed the packs: `call -p` reads them from disk, so keep `packs/` next to it or
-point `-p` at it. The packs are licensed under `LICENSE-DATA`; the code under MIT or Apache-2.0.
+point `-p` at it. The packs are licensed under `LICENSE-DATA`; the code under MIT (`LICENSE`).
 
 ### Download, verify, install
 
