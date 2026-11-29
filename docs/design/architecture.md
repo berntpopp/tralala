@@ -1,38 +1,50 @@
 # `tralala`: Generalized High-Performance Tandem Repeat Caller in Rust
 ## Master Architecture Specification & TDD Implementation Plan
 
-> **145-IQ Multidisciplinary Design Synthesis**
+> **Status: original design record.** This is the plan the code was first built from. Where it and the code
+> differ, the code and the [user guide](../user-guide/) are current. Known differences:
+> - There are no `AVX-512` / `AVX2` / `NEON` kernels and no runtime dispatch. `src/simd/` holds scalar 64-bit
+>   bit-parallel Myers code, and `tralala-core` and `tralala-cli` use `#![forbid(unsafe_code)]`.
+> - `--threads` defaults to 1, not 4. `--sex` also takes `X0`, `XXY`, `XYY` and `XXX`.
+> - The CLI also has `sinks` and `report`; `profile` takes only `-r` and `-o`; `--tsv`, `--model-params`,
+>   `--irr-sinks`, `--read-evidence` and `--max-long-reads` were added. See the [CLI reference](../reference/cli.md).
+> - `FORMAT` is `GT:AL:MC:REPCN:REPCI:GQ:AP:SOM_SD:METH:FS:ALLR:ALIQR:SD`; see [output fields](../reference/output-fields.md).
+> - The workspace also depends on `noodles-*` (optional CRAM, [ADR 0001](adr/0001-workspace-dependencies.md)
+>   item 8), `md-5` (CRAM reference checks) and `sha2` (input and pack hashes in the provenance).
+> - The repository ships 78 locus packs, not 71.
+
+> **Design summary**
 > - **Bioinformatics Lead**: Unified support for STRs, interrupted repeats, motif switches (*RFC1*, *DAB1*, *BEAN1*), degenerate coding repeats (`GCN` polyalanine), multi-tract gaps (`ARX`), build patches (`XYLT1`), and complex coding VNTRs + intra-unit frameshifts (*MUC1* `dupC`) across Illumina/Element/Ultima short reads, PacBio HiFi/CLR, ONT R10.4, PCR amplicons, hybrid capture, and Cas9 PureTarget/nCATS.
 > - **Statistical Genetics / Data Science Lead**: Pure log-space generative inverse solver unifying wraparound grammar DP, length-scaled PCR stutter, asymmetric HiFi/ONT indel debiasing, continuous 4-class Poisson-process expansion sizing (with GC-efficiency calibration, multi-locus IRR deconvolution, and biallelic supra-fragment ridge HPD intervals), joint flanking-SNV + CpG-methylation EM phasing, right-censored clipped-read survival likelihoods, and hierarchical somatic mosaicism deconvolution.
-> - **Systems Software Engineering Lead**: Clean-room `MIT OR Apache-2.0` Rust 1.99.1 (Edition 2024) zero-C-dependency architecture (`flate2` `zlib-rs` SIMD BGZF, indexed `.bai`/`.csi` coalesced seeking + EOF unmapped jump, dual-bitplane 2-bit DNA ALU periodicity baiting, runtime `AVX-512` $\to$ `AVX2` $\to$ `NEON` $\to$ `Scalar` kernels, zero-allocation per-worker scratch arenas, and thread-count-invariant determinism).
+> - **Systems Software Engineering Lead**: Clean-room `MIT` Rust 1.99.1 (Edition 2024) zero-C-dependency architecture (`flate2` `zlib-rs` SIMD BGZF, indexed `.bai`/`.csi` coalesced seeking + EOF unmapped jump, dual-bitplane 2-bit DNA periodicity checks, scalar 64-bit bit-parallel Myers alignment in `src/simd/` (no SIMD intrinsics, no runtime dispatch), reusable per-worker decomposition scratch buffers, and thread-count-invariant determinism).
 
 ---
 
-## 1. Problem Statement & Competitive Landscape Gap
+## 1. Problem Statement
 
-Across our survey of **17 published repeat callers** (8 short-read: `ExpansionHunter 5`, `EHdn`, `GangSTR`, `HipSTR`, `STRling`, `ScatTR`, `adVNTR`, `danbing-tk`; 9 long-read: `TRGT`, `LongTR`, `straglr`, `STRkit`, `vamos`, `TREAT/otter`, `NanoRepeat`, `tandem-genotypes`, `STRdust`) benchmarked against `tralala-sim`, **zero existing callers** handle the full clinical & genomic repeat spectrum:
+The design targets the repeat cases that are hard to call with one tool across assays:
 
-1. **Multi-Segment Clinical `REPCN` vs Interval Length (`AL`)**: Long-read interval callers (`LongTR`, `STRkit`, `straglr`, `STRdust`, `NanoRepeat`) score **0% exact** on clinical `REPCN` for compound loci like *HTT* (`(CAG)n + CAACAGCCGCCA + (CCG)7`) because they divide total interval bp by primary motif length (`+11` unit error). Conversely, rigid regex graphs (`ExpansionHunter 5`) mispartition reads when an allele class deletes an internal spacer (*TBP* `mid_lost`).
-2. **Intra-VNTR Frameshifts (*MUC1* `27dupC`)**: `TRGT`, `LongTR` (hard cap `MAX_MOTIF_LEN=15`), and `HipSTR` (`<= 9 bp`) are clinically blind to *ADTKD-MUC1*, where disease is caused by a `+1 mod 3` cytosine insertion (`8C` vs `7C`) inside one of 36 degenerate 60-bp repeat units without changing macro copy number.
-3. **Short-Read Regimes & Cliffs**:
-   - At $95\text{–}145\text{ bp}$ ($L \approx R$), `HipSTR` filters loci (`FLANK_INDEL_FRAC`) and `GangSTR` truncates its search `GRID` when enclosing reads hit zero.
-   - Beyond fragment length ($> 400\text{ bp}$), `GangSTR` loses `MAPQ=0` paired IRRs to genomic reference sinks (`chr18` *TCF4*), `EHdn` saturates because anchored IRRs plateau, `ScatTR` hallucinates expansions on 86% (`51/59`) of normal genotypes and over-calls male `XY` chrX by `+15..+52` units due to a hardcoded diploid `{ref, alt}` prior, and `ExpansionHunter 5` under-calls 100%-GC loci (*FMR1*, *C9orf72*) by 30–60% on realistic GC-biased libraries and scores `0.00` exact on `hom_expanded` biallelic supra-fragment ridges.
-4. **Long-Read Systematic Contraction Bias & Ultra-Long Clipping**:
-   - On HiFi alleles $> 300\text{ bp}$, `TRGT` (`142` under vs `2` over) and `STRkit` (`105` under vs `7` over) systematically underestimate repeat counts because medoid/majority-vote and symmetric GMMs ignore asymmetric CCS/ONT homopolymer & triplet deletion bias.
-   - On expansions $> 15\text{–}30\text{ kb}$, spanning-only LR callers discard soft-clipped/split reads, causing false-negative normal homozygote calls.
-5. **Panel / Window / Cas9 / Somatic Fragility**: `EHdn`, `ScatTR`, and `GangSTR` crash or emit $6.9 \times 10^8$-unit calls on window/panel BAMs; all 17 tools force $K \le 2$ discrete germline alleles, breaking on somatic instability (*HTT*, *DMPK*, *FMR1*).
+1. **Multi-segment clinical `REPCN` vs interval length (`AL`)**: compound loci such as *HTT* (`(CAG)n + CAACAGCCGCCA + (CCG)7`) need the clinical count of the counted segment, not total interval bp divided by the primary motif length (a `+11` unit error). A fixed structure must also cope with an allele class that deletes an internal spacer (*TBP* `mid_lost`).
+2. **Intra-VNTR frameshifts (*MUC1* `27dupC`)**: in *ADTKD-MUC1*, disease is caused by a `+1 mod 3` cytosine insertion (`8C` vs `7C`) inside one of 36 degenerate 60-bp repeat units, without a change in macro copy number. Motif-length caps of 9 or 15 bp cannot see it.
+3. **Short-read regimes and cliffs**:
+   - At $95\text{–}145\text{ bp}$ ($L \approx R$), loci must not be filtered and the search grid must not truncate when enclosing reads hit zero.
+   - Beyond fragment length ($> 400\text{ bp}$), `MAPQ=0` paired IRRs land in genomic reference sinks (`chr18` *TCF4*), anchored IRRs plateau, a hardcoded diploid `{ref, alt}` prior over-calls male `XY` chrX, 100%-GC loci (*FMR1*, *C9orf72*) are under-called on GC-biased libraries, and `hom_expanded` biallelic supra-fragment ridges are not identifiable.
+4. **Long-read contraction bias and ultra-long clipping**:
+   - On HiFi alleles $> 300\text{ bp}$, medoid/majority-vote and symmetric mixture models underestimate repeat counts because they ignore asymmetric CCS/ONT homopolymer and triplet deletion bias.
+   - On expansions $> 15\text{–}30\text{ kb}$, spanning-only calling discards soft-clipped and split reads, which gives false-negative normal homozygote calls.
+5. **Panel / window / Cas9 / somatic fragility**: window and panel BAMs must not crash the caller or yield absurd calls, and a fixed $K \le 2$ germline allele model breaks on somatic instability (*HTT*, *DMPK*, *FMR1*).
 
 ---
 
 ## 2. Clean-Room Workspace & Systems Architecture
 
 ### 2.1 Crate DAG & Strict Budgets
-Repository: `tralala` (`MIT OR Apache-2.0`, Rust `1.99.1`, Edition `2024`, `resolver = "3"`).
+Repository: `tralala` (`MIT`, Rust `1.99.1`, Edition `2024`, `resolver = "3"`).
 
 ```mermaid
 flowchart LR
     CLI["tralala-cli\n(lexopt CLI, Rayon pool, orchestration)"] --> IO["tralala-io\n(Indexed BGZF/BAM/.bai/.csi,\nCachedFai FASTA, streaming FASTQ)"]
-    CLI --> CORE["tralala-core\n(Pure, deterministic, OS-free:\npack/catalog, 2-bit SIMD, automaton,\nharvest model, Bayesian genotyper, VCF)"]
+    CLI --> CORE["tralala-core\n(Pure, deterministic, OS-free:\npack/catalog, 2-bit DNA, Myers, automaton,\nharvest model, Bayesian genotyper, VCF)"]
     IO --> CORE
 ```
 
@@ -44,21 +56,20 @@ flowchart LR
   - `thiserror = "2.0"`
   - `lexopt = "0.3"` (`cli` only)
 - **Code & Safety Gates (`Makefile` + `scripts/check.sh` + `clippy.toml`)**:
-  - `unsafe_code = "deny"` workspace-wide; allowed **only** inside `crates/tralala-core/src/simd/` with `#![allow(unsafe_code, reason = "...")]`, per-intrinsic `// SAFETY:` proofs, and mandatory unit tests verifying exact bit-identical outputs across `AVX-512`, `AVX2`, `NEON`, and `Scalar` reference kernels.
+  - No `unsafe` code: `unsafe_code = "deny"` workspace-wide, and `#![forbid(unsafe_code)]` in `tralala-core` and `tralala-cli`, which no module can override. Adding SIMD intrinsics would first need a design decision to relax this, plus per-intrinsic `// SAFETY:` invariants and bit-exact parity tests against the scalar kernels.
   - Zero `unwrap_used`, `expect_used`, `panic`, `todo`, `float_cmp` on non-test code; `<= 60` LOC per function, `<= 700` LOC per file, cognitive complexity `<= 15`.
   - **Lowercase Hygiene**: Every reference FASTA slice and read base is uppercase-normalized (`b & !0x20` for ASCII letters) at the `tralala-io` boundary so RepeatMasker soft-masked reference intervals never turn into `'N'`.
 
-### 2.2 Dual-Bitplane DNA & Multi-Tier SIMD Acceleration (`tralala-core::seq` & `simd`)
+### 2.2 Dual-Bitplane DNA & Bit-Parallel Alignment (`tralala-core::seq` & `simd`)
 1. **Dual-Bitplane Encoding (`PackedRead256`)**:
-   - Encodes `A=00, C=01, G=10, T=11` into stack `lo: [u64; 4]` (reads $\le 256\text{ bp}$, `Copy`, zero heap alloc), `hi: [u64; 4]`, `hq_mask: [u64; 4]` (`Phred >= 20` and valid `ACGT`).
-   - **O(1) Reverse Complement**: Word-reversal + `.reverse_bits()` + bitwise NOT (`!lo`, `!hi`).
-   - **Sub-Nanosecond Period-$p$ IRR Filter**: For any period $p \in 1..=20$, matching bases at offset $p$ across 64 bp simultaneously takes 4 ALU instructions:
-     $$\text{match}_p = \neg\big((\text{lo} \oplus (\text{lo} \gg p)) \;\lor\; (\text{hi} \oplus (\text{hi} \gg p))\big) \;\land\; \text{hq\_mask} \;\land\; (\text{hq\_mask} \gg p)$$
-     Popcount over read words instantly identifies candidate In-Repeat Reads (IRRs) at $> 5\times 10^8$ reads/sec/core!
+   - Encodes `A=00, C=01, G=10, T=11` into stack `lo: [u64; 4]` (reads $\le 256\text{ bp}$, `Copy`, zero heap alloc), `hi: [u64; 4]`, `valid_mask: [u64; 4]` (valid `ACGT` bases).
+   - **Period-$p$ purity** (`period_purity`): the fraction of valid `(i, i + p)` base pairs that match, computed word-wise on the bitplanes:
+     $$\text{match}_p = \neg\big((\text{lo} \oplus (\text{lo} \gg p)) \;\lor\; (\text{hi} \oplus (\text{hi} \gg p))\big) \;\land\; \text{valid} \;\land\; (\text{valid} \gg p)$$
+     Popcount over the read words gives the purity used to spot candidate In-Repeat Reads (IRRs). Reverse complements are taken on byte sequences (`revcomp_bytes`).
 2. **Canonical Motif Algebra**:
    - Every repeat motif $m$ ($|m| \le 64$) is mapped to its canonical representative $\text{canon}(m) = \min_{s \in \{m, \overline{m}\}, \, 0 \le r < |m|} \text{rot}_r(s)$ (handling cyclic phase shifts and strand inversions, plus primitive-root reduction so `CGGCGG` reduces to `CGG`).
-3. **SIMD Flank & Motif Alignment Hierarchy (`AVX-512` $\to$ `AVX2` $\to$ `NEON` $\to$ `Scalar`)**:
-   - **Flank Anchor Finder**: Myers bit-parallel semi-global matcher (`64-bp` / `128-bp` / `192-bp` flank probes) locates 5' left-flank end $i_L$ and 3' right-flank start $i_R$ on any read in $O(|r|)$ bit-ops, immune to linear aligner (`bwa`/`minimap2`) CIGAR fragmentation, soft-clipping, or 1-bp padding-base microhomology shifts!
+3. **Scalar Bit-Parallel Flank Alignment (`myers64`)**:
+   - **Flank Anchor Finder**: Myers bit-parallel semi-global matcher (flank probes of up to 64 bp, one `u64` word) locates 5' left-flank end $i_L$ and 3' right-flank start $i_R$ on any read in $O(|r|)$ bit-ops, immune to linear aligner (`bwa`/`minimap2`) CIGAR fragmentation, soft-clipping, or 1-bp padding-base microhomology shifts!
    - **Known Flank-SNP Masking**: Flank probes support IUPAC / dual-allele bitmasks so heterozygous germline SNPs in flanks cost `0` edit penalties during anchor localization.
 
 ### 2.3 Pure-Rust Coalesced Indexed BAM/BGZF & Streaming FASTQ Engine (`tralala-io`)
@@ -66,16 +77,16 @@ flowchart LR
    - Reuses a worker-scoped `flate2::Decompress` (`zlib-rs` SIMD backend) via `.reset(false)` for raw deflate blocks inside 18-byte BGZF headers (`BSIZE`), avoiding 16,000 `malloc`/`free` calls per GB.
 2. **`.bai` & `.csi` Coalesced Virtual-Offset Scheduler**:
    - Collects all target intervals `[start0 - ext, end + ext)` **plus** `pack.paralogs[]` and catalog `OfftargetRegions`, converts them to virtual-offset chunks via `.bai`/`.csi` bin + 16-kb linear index pruning, **coalesces adjacent/overlapping chunks within 64 KiB**, and dispatches chunks across Rayon workers.
-   - **O(1) Unmapped IRR Depot Jump**: Uses `.bai` pseudo-bin `37450` metadata (`unmapped_beg` virtual offset) to seek directly to unmapped read pairs at the BAM tail without scanning 80 GB of aligned autosome blocks when only catalog loci + unmapped IRRs are needed; also supports parallel byte-range BGZF magic scanning (`1f 8b 08 04 ... 42 43 02 00`) for full-BAM de novo `profile` mode!
+   - **O(1) Unmapped IRR Depot Jump**: Uses `.bai` pseudo-bin `37450` metadata (`unmapped_beg` virtual offset) to seek directly to unmapped read pairs at the BAM tail without scanning 80 GB of aligned autosome blocks when only catalog loci + unmapped IRRs are needed.
 3. **Alignment-Free FASTQ Baiting Mode (`--fastq r1.fq.gz [--fastq2 r2.fq.gz]`)**:
-   - Indexes 21-bp flanking syncmers + unit/motif k-mers across all catalog loci; streams single/paired/long FASTQ files directly into locus read bags at $> 2\text{ GB/s}$, enabling ultra-fast BAM-free calling on targeted panels and amplicons.
+   - Indexes flank and unit/motif k-mers across all catalog loci and streams single/paired/long FASTQ files directly into locus read bags, so targeted panels and amplicons can be called without a BAM.
 
 ---
 
 ## 3. Unified Mathematical & Statistical Formulation
 
 ### 3.1 Generalized Locus Automaton (`LocusSpec` & `ClassBranch`)
-Every input catalog format (`tralala-locus-pack/1`, `TRGT` BED, `ExpansionHunter` JSON, standard BED) compiles into one canonical `LocusSpec`:
+Every input catalog format (`tralala-locus-pack/1`, TRGT-format BED, ExpansionHunter-format JSON, standard BED) compiles into one canonical `LocusSpec`:
 - **Coordinates & Build**: `chrom`, `start0`, `end`, `flank_left` (default 1,000 bp), `flank_right`, optional in-memory `patches` (grafted onto `reference` flanks/body when calling on unpatched `hg19`/`hg38` for loci like `DBQD2_XYLT1`!), `orientation_flip = ((unit_orientation == "gene" && strand == "-") != build.reverse)`, `chrom_class`, `counted_segments`.
 - **Structural Hypothesis Branches (`branches: Vec<ClassBranch>`)**:
   - Branch 0 is `default` (log-prior $\log w_0$); each `AlleleClass` $c$ in a pack generates a `ClassBranch` with its overridden `segments`, `counted_segments` mask, prior weight $w_c$ (with floor $\epsilon_{\text{class}} = 10^{-4}$ when `pack.weight == 0` so zero-weight clinical classes like `HD_HTT` `loss_of_interruption` are still testable when data strongly favors them via Bayes Factor!), and optional `duplicate` rule.
@@ -136,7 +147,7 @@ For candidate allele repeat unit counts $(c_1, \dots, c_P)$ under branch $b$ wit
 1. **Local Flanking-SNV + `HP` + Methylation EM Read Phaser**:
    - Scans $\pm 25\text{ kb}$ flanks of spanning/anchored long reads for pileup candidate heterozygous SNVs ($\ge 20\%$ minor allele frequency, $\ge 3$ alt reads, non-homopolymer context, strand-balanced).
    - Runs deterministic 2-component EM over per-read feature vectors `(HP_tag, flank_SNV_alleles, CpG_meth_frac, log_repeat_bp, branch_id)`.
-   - Model selection ($K=1$ homozygous vs $K=2$ heterozygous) checks whether the two haplotypes are supported by phased flanking SNVs / `HP` tags OR by statistically significant bimodal repeat likelihood ($\Delta \text{BIC} > \tau_{\text{het}}$ above single-allele technical indel variance), **eliminating both `TRGT`'s false 36/37 split of true 37/37 homozygotes and `straglr`'s 10-bp merge of true 36/37 heterozygotes**!
+   - Model selection ($K=1$ homozygous vs $K=2$ heterozygous) checks whether the two haplotypes are supported by phased flanking SNVs / `HP` tags OR by statistically significant bimodal repeat likelihood ($\Delta \text{BIC} > \tau_{\text{het}}$ above single-allele technical indel variance), which avoids both a false 36/37 split of a true 37/37 homozygote and a 10-bp merge of a true 36/37 heterozygote.
 2. **Chemistry-Debiased Consensus & Motif Decomposition**:
    - Within each haplotype cluster $h$, selects the medoid backbone read whose length matches the **asymmetric-indel-debiased MAP length**:
      $$\hat{L}_h = \arg\max_L \sum_{r \in \mathcal{R}_h} \log P_{\text{asym-Laplace}}\!\big(L_r - (1 + \beta_{\text{chem}}(\text{rq}_r, \text{GC})) L \;\big|\; \sigma(\text{rq}_r, L)\big)$$
@@ -199,13 +210,13 @@ CALL OPTIONS:
    - *Risk*: Reversing unit sequences without reversing segment order (or reverse-complementing `reference` gap segments like `REGION_ARX`) scrambles haplotypes and `MC` counts.
    - *Pinning Test*: Round-trip unit test constructing synthetic haplotypes for `ADTKD_MUC1`, `ALS_NIPA1` (`hg19`), and `REGION_ARX` and verifying `tralala` recovers exact `REPCN`, `AL`, unit chains, and `dupC` variant coordinates.
 2. **Left-Aligned BAM Indels on the VCF Padding Base (`start0 - 1`) & Soft-Masked Lowercase Reference**:
-   - *Risk*: `bwa mem` and `minimap2` left-shift pure repeat insertions onto `start0 - 1` when flank microhomology exists (the bug that broke `STRkit` and `HipSTR`), and RepeatMasker lowercase reference bases (`acgt`) can fail exact matching.
+   - *Risk*: `bwa mem` and `minimap2` left-shift pure repeat insertions onto `start0 - 1` when flank microhomology exists , and RepeatMasker lowercase reference bases (`acgt`) can fail exact matching.
    - *Pinning Test*: Feed lowercase reference FASTA + reads with indels anchored at `start0 - 5 .. start0` and verify exact `REPCN` recovery.
 3. **Overlapping Paired-End Mates & Optical Duplicates Inflating Expansion Depth**:
    - *Risk*: Short fragments ($F = 220\text{ bp}$ with $2 \times 150\text{ bp}$ reads) overlap by 80 bp; counting R1 and R2 independently doubles log-likelihood sharpness and IRR copy estimates, while NovaSeq optical duplicates (`< 2,500 px`) create phantom expansions.
    - *Pinning Test*: Inject overlapping mate pairs and proximate `:1:1101:1000:1000` / `:1:1101:1050:1020` optical duplicate IRRs; verify fragment reconciliation merges mates to 1 observation and drops optical duplicates.
 4. **High-Depth Log-Space Underflow & Zero-Bin Insert/Depth Panics (`> 2,000x` Amplicon / Cas9 Panels & Window BAMs)**:
-   - *Risk*: At $2{,}000\times$ amplicon coverage, linear likelihood products underflow `f64` (`< 10^{-308}`), and window-only BAMs have empty autosomes and sparse depth bins (crashing `EHdn` and `ScatTR`).
+   - *Risk*: At $2{,}000\times$ amplicon coverage, linear likelihood products underflow `f64` (`< 10^{-308}`), and window-only BAMs have empty autosomes and sparse depth bins .
    - *Pinning Test*: Simulate a $5{,}000\times$ single-locus window BAM with unobserved insert sizes and verify finite log-posteriors, calibrated `GQ`, and zero panics.
 5. **Close Heterozygotes (`36/37`) vs Stutter/CCS-Biased Homozygotes (`37/37`) & Biallelic Supra-Fragment Ridges (`300/300` units)**:
    - *Risk*: Splitting `37/37` into `36/37` on HiFi deletion noise, merging `36/37` into `37/37` when flanking SNPs exist, or reporting overconfident `1-unit` CIs on unidentifiable biallelic `300/300` SR expansions.
@@ -215,21 +226,21 @@ CALL OPTIONS:
 
 ## 6. Bite-Sized Clean-Room TDD Implementation Plan
 
-### Task 1: Workspace Scaffold, Quality Gates, Deterministic RNG & Dual-Bitplane SIMD Core
+### Task 1: Workspace Scaffold, Quality Gates, Deterministic RNG & Dual-Bitplane Core
 - **Create**:
   - `{Cargo.toml, rust-toolchain.toml, rustfmt.toml, clippy.toml, deny.toml, _typos.toml, Makefile, AGENTS.md, CLAUDE.md, README.md}`
   - `scripts/check.sh` (`fmt`, `lint`, `loc`, `test`, `doctest`, `docs`, `shear`, `typos`, `deny`)
-  - `crates/tralala-core/src/{lib.rs, error.rs, rng.rs, seq.rs, simd/mod.rs, simd/scalar.rs, simd/x86.rs, simd/neon.rs}`
+  - `crates/tralala-core/src/{lib.rs, error.rs, rng.rs, seq.rs, simd/mod.rs}` (as built: `simd/mod.rs` is the scalar Myers code; no `scalar.rs` / `x86.rs` / `neon.rs`)
 - **Deliverables & Tests**:
   - Deterministic domain-separated `SplitMix64` `RngStream` (`"tralala-caller/1\0"`) for test fixtures.
-  - Uppercase-normalizing `PackedRead256` dual-bitplane encoder, `O(1)` `revcomp`, `O(1)` bit-planar periodicity scanner (`period_match_score`), canonical motif reducer (`canonical_motif`), rolling syncmers/k-mers, and Myers bit-parallel flank anchor matcher with parity tests across `AVX-512` / `AVX2` / `Scalar`.
+  - Uppercase-normalizing `PackedRead256` dual-bitplane encoder, bit-planar period purity (`period_purity`), canonical motif reducer (`canonical_motif`), canonical k-mers (`for_each_canonical_kmer`), and the scalar 64-bit Myers bit-parallel flank anchor matcher.
 
 ### Task 2: Multi-Ecosystem Catalog & `tralala-locus-pack/1` Compiler (`tralala-core::catalog`)
 - **Create**:
   - `crates/tralala-core/src/catalog/{mod.rs, pack.rs, trgt.rs, eh.rs, bed.rs}`
 - **Deliverables & Tests**:
   - Complete `tralala-locus-pack/1` loader supporting all 5 segment kinds (`repeat`, `fixed`, `choice`, `array`, `reference`), `allele_classes`, `ranges.counted_segments`, `variants` & `variant_rules`, `paralogs`, `builds` (`patches`, `reverse`), and orientation algebra `flip = (gene_minus != build.reverse)`.
-  - Lossless parsers for `TRGT` BED, `ExpansionHunter` JSON (IUPAC motif expansion, multi-region compounds, `OfftargetRegions`), and 3/4/5/6-col BED catalogs, compiling into unified `LocusSpec` + `ClassBranch` structs (with automatic spacer-loss fallback branch).
+  - Lossless parsers for TRGT-format BED, ExpansionHunter-format JSON (IUPAC motif expansion, multi-region compounds, `OfftargetRegions`), and 3/4/5/6-col BED catalogs, compiling into unified `LocusSpec` + `ClassBranch` structs (with automatic spacer-loss fallback branch).
   - Test loading all 71 real locus packs in `tralala-sim/packs/`!
 
 ### Task 3: Wraparound Grammar Automaton, Decomposer & Virtual Frameshift K-mer Index (`tralala-core::automaton`)
@@ -246,7 +257,7 @@ CALL OPTIONS:
 - **Deliverables & Tests**:
   - `CachedFai` concurrent `pread` FASTA reader with uppercase normalization and in-memory `Build.patches` grafting.
   - Thread-local `zlib-rs` BGZF block reader, `.bai`/`.csi` virtual-offset interval coalescer + `.bai` bin `37450` EOF unmapped-read jump, full binary BAM decoder (`SEQ`, `QUAL`, `CIGAR` + `CG:B,I` long-read overflow, `HP`, `rq`, `MM`/`ML`, `SA`, `MAPQ`, `TLEN`, mate pointer chasing), and global canonical-motif unplaced IRR depot scanner.
-  - Streaming paired/single FASTQ syncmer/k-mer baiting reader for alignment-free calling.
+  - Streaming paired/single FASTQ k-mer baiting reader for alignment-free calling.
 
 ### Task 5: Unified Bayesian Genotyper — Short-Read 4-Class Solver, Long-Read Phaser/Somatic & VCF/JSON Emitter (`tralala-core::genotype`, `vcf`, `tralala-cli`)
 - **Create**:
@@ -259,16 +270,16 @@ CALL OPTIONS:
   - Pure log-space Long-Read genotyper (local flank-SNV + `HP` + `MM`/`ML` 5mC EM phaser, asymmetric CCS/ONT indel debiasing, right-censored soft-clipped survival rescue, hierarchical somatic instability `SOM_SD`).
   - Deterministic VCFv4.2 (`truth.vcf` / `bench.py` drop-in compatible) + JSON emitter and `tralala` CLI (`call`, `profile`, `validate-catalog`, `version`).
 
-### Task 6: Closed-Loop `tralala-sim` Benchmark Iteration, Competitor Head-to-Head & Final Opus Audit
+### Task 6: Closed-Loop `tralala-sim` Benchmark Iteration & Final Audit
 - **Execute**:
   - Run `tralala-sim` across short-read (`native_basic` + `reseq2`), long-read (`pbsim3_hifi` + `pbsim3_ont`), amplicon, Cas9, X-linked `XY`, `hom_expanded`, somatic mosaicism, `SCA17_TBP` `mid_lost`, `CANVAS_RFC1` motif replacement, `HD_HTT` multi-segment, and `ADTKD_MUC1` `dupC` frameshift!
-  - Compare accuracy (`exact`, `within1`, `within10pct`, `ci_contains`), wall-clock speed, and peak RSS directly against `ExpansionHunter v5.0.0` and `adVNTR` locally (and against the 16-caller `benchmark.md` / `benchmark-short.md` reference tables), iteratively tuning calibration/priors on simulated failure cases, followed by adversarial Claude Opus code review and `make check-full`.
+  - Measure accuracy (`exact`, `within1`, `within10pct`, `ci_contains`), wall-clock speed, and peak RSS against simulator truth, iteratively tuning calibration/priors on simulated failure cases, followed by an adversarial code review and `make check-full`.
 
 ---
 
-## 7. Incorporated Adversarial Review Upgrades (Claude Opus Review `opus_adversarial_plan_review.md`)
+## 7. Incorporated Adversarial Review Upgrades
 
-All 6 Critical (`C1`–`C6`), 10 Important (`I1`–`I10`), and 9 Minor (`M1`–`M9`) findings from the Opus review are binding architectural amendments:
+All 6 Critical (`C1`–`C6`), 10 Important (`I1`–`I10`), and 9 Minor (`M1`–`M9`) findings from the adversarial plan review are binding architectural amendments:
 
 1. **`C1` + `I1` + `M2` + `M3` — Exact Gamma-Poisson Marked Point-Process Short-Read Likelihood**:
    - Replaces heuristic `W_norm(L)` and `1/P` mixture weights with the exact Negative-Binomial marginalized Poisson process (`ρ = d̂_flank / (2 R P_locus)`, GC ratio `γ(GC_motif) / γ(GC_flank)`):
