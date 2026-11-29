@@ -96,6 +96,19 @@ fn bases_and_qualities_pack_by_their_palette() {
 }
 
 #[test]
+fn every_palette_size_and_tail_length_round_trips() {
+    // 1..=17 distinct values (2-bit, 4-bit, verbatim) at every length around the packed-byte
+    // boundaries: the last packed byte may hold 1..=4 (or 1..=2) values.
+    for distinct in 1..=17_u8 {
+        for len in 0..=19 {
+            let vals: Vec<u8> = (0..distinct).cycle().take(len).map(|i| 7 * i).collect();
+            let r = read(b"t", &vals, &vals, &[]);
+            assert_eq!(HeldRead::new(r.clone()).decode(), r, "{distinct} {len}");
+        }
+    }
+}
+
+#[test]
 fn a_bag_grows_by_a_quarter_not_double() {
     let mut bag = ReadBag::default();
     let r = read(b"q", b"ACGT", &[30; 4], &[0x40]);
