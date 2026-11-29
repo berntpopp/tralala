@@ -8,6 +8,14 @@ Releases ship as [GitHub releases](https://github.com/berntpopp/tralala/releases
 
 ## [Unreleased]
 
+## [0.6.13] - 2026-11-29
+
+### Fixed
+- Short reads: a heterozygous SNV inside a repeat keeps both allele sequences, so a same-length het is called 0/1 instead of 1/1 or 0/0. In HG002, PASS het calls at loci with one GIAB het SNV rose from 10 to 550, with no new non-reference calls at SNV-free loci. At polyalanine pack loci, same-length alleles that differ in codons are now 0/1, so `STR_ZYG` can change there. (#101)
+
+### Changed
+- **Default:** `mc_split.base_qual` is 20; bases below it do not count when same-length alleles are split. (#101)
+
 ## [0.6.12] - 2026-11-29
 
 ### Fixed
