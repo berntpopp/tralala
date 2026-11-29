@@ -1,7 +1,7 @@
 # Known limits
 
-These are the known limits of the current release (v0.6.13), taken from its
-[release notes](https://github.com/berntpopp/tralala/releases/tag/v0.6.13). Each one links to its issue where
+These are the known limits of the current release (v0.6.14), taken from its
+[release notes](https://github.com/berntpopp/tralala/releases/tag/v0.6.14). Each one links to its issue where
 there is one. Check the release notes of the version you run; this page is updated with each release.
 
 ## Long reads
@@ -11,8 +11,10 @@ there is one. Check the release notes of the version you run; this page is updat
 - On ONT at 15–20x, one-unit hets in dinucleotide repeats of 20–40 units are uncertain in both directions: about
   5–17% are called hom, and a similar share of homs are called het
   ([#66](https://github.com/berntpopp/tralala/issues/66)).
-- ONT dinucleotide false hets at low depth remain above the tri- and tetranucleotide level
-  ([#95](https://github.com/berntpopp/tralala/issues/95)).
+- On ONT, about 1.3% of short dinucleotide repeats without a variant are still called non-reference, against
+  0.2% on HiFi ([#95](https://github.com/berntpopp/tralala/issues/95)).
+- Two adjacent SNVs just outside a repeat can still shift one allele by a unit
+  ([#105](https://github.com/berntpopp/tralala/issues/105)).
 - Hets whose alleles have the same length and that have no flanking SNVs can still be called homozygous at the
   repeat edge on HiFi.
 
