@@ -1,0 +1,41 @@
+# Security Policy
+
+Thank you for helping us keep this project secure.
+
+## Reporting Security Issues
+
+Please report security vulnerabilities through GitHub's private vulnerability
+reporting: open a report at
+https://github.com/berntpopp/tralala/security/advisories/new. Only the
+maintainers can read it. Please do **not** report vulnerabilities by filing a
+public issue.
+
+A useful report names the tralala version (`tralala --version` or the commit),
+the command, and an input that triggers the problem. Use synthetic or public
+data only. Never attach patient data or other identifiable sequencing data.
+
+We will acknowledge your report, investigate, and keep you informed of the
+resolution. Please give us a reasonable opportunity to address the issue before
+any public disclosure.
+
+## Supported Versions
+
+Security fixes go into the latest 0.6.x release. Older releases are not
+patched; upgrade to the latest release.
+
+| Version | Supported |
+|---------|-----------|
+| latest 0.6.x | yes |
+| older | no |
+
+## Scope
+
+tralala reads BAM, CRAM, FASTQ, FASTA, catalogue and locus pack files that may
+come from untrusted sources. A crash, hang, unbounded memory use or wrong output
+on a crafted input file is in scope.
+
+## Intended Use
+
+tralala is research software. It is not a medical device and is not certified
+for clinical diagnostic use. Its calls must not be used for patient care without
+independent validation in an accredited setting.

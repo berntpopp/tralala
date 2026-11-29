@@ -1,0 +1,33 @@
+# Citation metadata in Citation File Format 1.2.0
+# (https://citation-file-format.github.io). GitHub renders this file as the
+# repository's "Cite this repository" entry.
+cff-version: 1.2.0
+message: >-
+  If you use tralala in your work, please cite the software (this file).
+type: software
+title: tralala
+abstract: >-
+  tralala is a clean-room, pure-Rust tandem repeat caller. It genotypes short
+  tandem repeats (STRs), interrupted repeats, motif switches, degenerate coding
+  repeats and intra-unit frameshifts in coding variable number tandem repeats
+  (VNTRs) from short-read and long-read sequencing data, and writes VCF, JSON
+  and TSV output.
+authors:
+  - family-names: Popp
+    given-names: Bernt
+# MIT OR Apache-2.0, at the user's option (CFF lists dual licences as an array).
+license:
+  - MIT
+  - Apache-2.0
+repository-code: https://github.com/berntpopp/tralala
+version: 0.6.11
+date-released: 2026-11-29
+keywords:
+  - tandem repeats
+  - short tandem repeats
+  - VNTR
+  - genotyping
+  - repeat expansion
+  - Rust
+  - genomics
+  - bioinformatics

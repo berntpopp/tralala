@@ -1,0 +1,74 @@
+name: Bug report
+description: A crash, a wrong error, a hang or excessive memory use
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        If tralala runs cleanly but a genotype looks wrong, use the **Wrong call** form instead. Report security vulnerabilities privately per [SECURITY.md](https://github.com/berntpopp/tralala/blob/main/SECURITY.md), not here.
+
+        **Do not attach patient data** or any other identifiable sequencing data, not even a small slice. Use public data (for example GIAB samples) or synthetic data only.
+  - type: input
+    id: version
+    attributes:
+      label: tralala version
+      description: Output of `tralala --version`, or the commit you built from.
+      placeholder: tralala 0.6.11
+    validations:
+      required: true
+  - type: input
+    id: platform
+    attributes:
+      label: Platform
+      description: OS and CPU, and whether you built with extra features or `RUSTFLAGS` (for example `--features tralala-cli/cram` or `target-cpu=x86-64-v3`).
+      placeholder: Ubuntu 24.04, x86_64, release build
+    validations:
+      required: true
+  - type: dropdown
+    id: read-type
+    attributes:
+      label: Read type
+      options:
+        - Short reads (Illumina, Element, Ultima)
+        - PacBio HiFi
+        - ONT
+        - Other long reads
+    validations:
+      required: true
+  - type: input
+    id: assay
+    attributes:
+      label: Assay and input
+      description: WGS, exome, panel, amplicon or Cas9; BAM, CRAM, FASTQ or stdin.
+      placeholder: 30x WGS, indexed BAM
+    validations:
+      required: true
+  - type: textarea
+    id: command
+    attributes:
+      label: Command
+      description: The full command line you ran.
+      render: shell
+    validations:
+      required: true
+  - type: textarea
+    id: catalogue
+    attributes:
+      label: Catalogue or pack
+      description: The locus pack(s) you used, or the catalogue file and its `--catalog-format`, and the genome build (`-b`).
+      placeholder: packs/HD_HTT/pack.json, hg38
+    validations:
+      required: true
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: What you expected, and what you got instead. Paste errors and log output as text.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Input that reproduces it
+      description: The smallest public or synthetic input you can share, such as a few catalogue lines or a small public BAM region. No patient data.
+      render: text
