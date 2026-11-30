@@ -8,6 +8,8 @@ Releases ship as [GitHub releases](https://github.com/berntpopp/tralala/releases
 
 ## [Unreleased]
 
+## [0.6.15] - 2026-11-30
+
 ### Fixed
 - Long reads: without haplotags or flank SNVs, a one-unit het is decided by slip rates measured on real HG002 reads instead of a symmetric length model. On real HG002 ONT with tags stripped, one-unit het recall rose 0.21% and false hets fell 0.28%; PASS non-reference calls at 1,640 SNV-free holdout loci fell from 53 to 16. With tags, a hom whose two haplotypes show the same slips stays hom. (#106)
 - VNTR frameshifts: short-read strand counts follow the template strand (#27), phased long-read hets get the allele-dropout check (#28), and an insertion at a unit junction is one call (#29).
@@ -222,7 +224,11 @@ First tagged release: a clean-room pure-Rust tandem repeat caller for STRs, inte
 - Haploid long-read loci rescue expansions too long to span, stream mode rescues mates split across loci, and methylation phasing is disabled for karyotypes with two or more X copies.
 - Counts in BAM/BAI/CSI headers are capped, so hostile files cannot trigger multi-GB allocations.
 
-[Unreleased]: https://github.com/berntpopp/tralala/compare/v0.6.11...HEAD
+[Unreleased]: https://github.com/berntpopp/tralala/compare/v0.6.15...HEAD
+[0.6.15]: https://github.com/berntpopp/tralala/releases/tag/v0.6.15
+[0.6.14]: https://github.com/berntpopp/tralala/releases/tag/v0.6.14
+[0.6.13]: https://github.com/berntpopp/tralala/releases/tag/v0.6.13
+[0.6.12]: https://github.com/berntpopp/tralala/releases/tag/v0.6.12
 [0.6.11]: https://github.com/berntpopp/tralala/releases/tag/v0.6.11
 [0.6.10]: https://github.com/berntpopp/tralala/releases/tag/v0.6.10
 [0.6.9]: https://github.com/berntpopp/tralala/releases/tag/v0.6.9
