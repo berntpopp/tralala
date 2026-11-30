@@ -27,7 +27,7 @@ pub(crate) const VCF_MUT_META: &[&str] = &[
     "##FILTER=<ID=PoolOnly,Description=\"A supra-fragment allele sized by pooled in-repeat pairs with too few locus-anchored IRRs (STR_FLAGS=POOL_ONLY)\">",
     "##FILTER=<ID=SatelliteFlank,Description=\"Locus flank is a satellite of its motif: in-repeat pairs unusable, an allele longer than a read is a flanking lower bound (STR_FLAGS=SATELLITE_FLANK)\">",
     "##FILTER=<ID=WideCI,Description=\"An allele 95% CI spans >= 6 repeat units (imprecise length; not on band-certain long-read calls, pass_gq.long_band_pass)\">",
-    "##FILTER=<ID=AlleleDropout,Description=\"Suspected long-allele dropout in heterozygous amplicon\">",
+    "##FILTER=<ID=AlleleDropout,Description=\"Suspected allele dropout: under 5 reads on one allele of a heterozygous amplicon or phased long-read het\">",
     "##FILTER=<ID=StrandBias,Description=\"Mutant support confined to a single sequencing strand\">",
     "##FILTER=<ID=NovelReview,Description=\"Uncataloged frame-rule mutation candidate requiring review\">",
     "##FILTER=<ID=HpNoise,Description=\"Long-read homopolymer slips in this sample too frequent to rule out a het frameshift in that run\">",

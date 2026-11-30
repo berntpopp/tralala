@@ -110,7 +110,7 @@ joined by `/`. An upper end `.` is open: the allele is longer than the reads can
 | `PoolOnly` | A supra-fragment allele sized by pooled in-repeat pairs with too few locus-anchored IRRs (STR_FLAGS=POOL_ONLY) | `crates/tralala-core/src/vcf_mut.rs` |
 | `SatelliteFlank` | Locus flank is a satellite of its motif: in-repeat pairs unusable, an allele longer than a read is a flanking lower bound (STR_FLAGS=SATELLITE_FLANK) | `crates/tralala-core/src/vcf_mut.rs` |
 | `WideCI` | An allele 95% CI spans >= 6 repeat units (imprecise length; not on band-certain long-read calls, pass_gq.long_band_pass) | `crates/tralala-core/src/vcf_mut.rs` |
-| `AlleleDropout` | Suspected long-allele dropout in heterozygous amplicon | `crates/tralala-core/src/vcf_mut.rs` |
+| `AlleleDropout` | Suspected allele dropout: under 5 reads on one allele of a heterozygous amplicon or phased long-read het | `crates/tralala-core/src/vcf_mut.rs` |
 | `StrandBias` | Mutant support confined to a single sequencing strand | `crates/tralala-core/src/vcf_mut.rs` |
 | `NovelReview` | Uncataloged frame-rule mutation candidate requiring review | `crates/tralala-core/src/vcf_mut.rs` |
 | `HpNoise` | Long-read homopolymer slips in this sample too frequent to rule out a het frameshift in that run | `crates/tralala-core/src/vcf_mut.rs` |
