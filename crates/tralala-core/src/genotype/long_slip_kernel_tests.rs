@@ -1,0 +1,198 @@
+//! The slip-kernel length test on reads drawn from the fitted real HG002 kernels (#106).
+
+use super::*;
+use crate::automaton::DecompositionResult;
+use crate::catalog::{Karyotype, parse_trgt_catalog};
+use crate::genotype::long_phase::phase_diploid_spanning;
+use crate::genotype::params::ShortModelParams;
+use crate::genotype::types::AssayMode;
+use crate::rng::RngStream;
+
+fn obs(read_idx: usize, units: u32, period: u32) -> SpanningLongObs {
+    SpanningLongObs {
+        ev: None,
+        read_idx,
+        repeat_seq: Vec::new(),
+        repeat_qual: Vec::new(),
+        decomp: DecompositionResult {
+            branch_idx: 0,
+            branch_id: String::new(),
+            repcn: units,
+            allele_bp: units * period,
+            segment_counts: Vec::new(),
+            motif_counts: Vec::new(),
+            unit_chain: Vec::new(),
+            purity: 1.0,
+            ln_likelihood: 0.0,
+            detected_variants: Vec::new(),
+        },
+        unit_spans: Vec::new(),
+        hp: None,
+        cpg_meth: None,
+        snv_calls: Vec::new(),
+    }
+}
+
+fn locus(motif: &str, units: u32) -> Option<LocusSpec> {
+    let end = 3000 + units * u32::try_from(motif.len()).ok()?;
+    let line = format!("chr1\t3000\t{end}\tID=T;MOTIFS={motif};STRUC=({motif})n\n");
+    parse_trgt_catalog(&line).ok()?.into_iter().next()
+}
+
+/// `n` reads, each from one of `alleles` with chance 1/2, slipped by the default kernel row of
+/// its allele (`<= -4` / `>= 4` buckets draw exactly -4 / +4).
+fn kernel_reads(
+    tech: TechMode,
+    motif: &str,
+    alleles: [u32; 2],
+    n: usize,
+    seed: u64,
+) -> Vec<SpanningLongObs> {
+    let p = LongSlipParams::DEFAULT;
+    let period = u32::try_from(motif.len()).unwrap_or(2);
+    let mut rng = RngStream::new(seed, "tralala-caller/1\0");
+    let mut out = Vec::new();
+    for i in 0..n {
+        let a = alleles[usize::from(rng.unit_f64() < 0.5)];
+        let Some(row) = p.row_for(tech, motif.as_bytes(), a) else {
+            return Vec::new();
+        };
+        let x = rng.unit_f64();
+        let mut acc = 0.0;
+        let bucket = row.probs.iter().position(|&q| {
+            acc += q;
+            x < acc
+        });
+        let slip = i64::try_from(bucket.unwrap_or(4)).unwrap_or(4) - 4;
+        let units = u32::try_from((i64::from(a) + slip).max(0)).unwrap_or(0);
+        out.push(obs(i, units, period));
+    }
+    out
+}
+
+fn is_het(obs: &[SpanningLongObs], motif: &str, tech: TechMode, p: &ShortModelParams) -> bool {
+    let Some(locus) = locus(motif, 14) else {
+        return true;
+    };
+    let mode = (tech, AssayMode::Wgs);
+    phase_diploid_spanning(obs, &locus, Karyotype::Xx, mode, p).is_heterozygous
+}
+
+fn het_count(tech: TechMode, motif: &str, alleles: [u32; 2], n: usize) -> usize {
+    let p = ShortModelParams::default();
+    (0..40)
+        .filter(|&seed| {
+            is_het(
+                &kernel_reads(tech, motif, alleles, n, seed),
+                motif,
+                tech,
+                &p,
+            )
+        })
+        .count()
+}
+
+/// (i) An ONT p2 hom with real HG002 slip noise stays hom: offline (2-fold CV on the train loci)
+/// the kernel test calls ~1-2 % of such homs het, the former BIC rule 15-21 % at 20-45 reads.
+#[test]
+fn ont_p2_hom_with_fitted_slips_stays_homozygous() {
+    for n in [20, 30, 45] {
+        let false_hets = het_count(TechMode::Ont, "AC", [14, 14], n);
+        assert!(false_hets <= 2, "n={n}: {false_hets}/40 false hets");
+    }
+}
+
+/// (ii) An ONT p2 one-unit het with the same noise is het at 20 and 30 reads (offline recall
+/// .85 / .93; the former rule .46 / .62).
+#[test]
+fn ont_p2_one_unit_het_is_heterozygous() {
+    for (n, min) in [(20, 30), (30, 34)] {
+        let hets = het_count(TechMode::Ont, "AC", [14, 15], n);
+        assert!(hets >= min, "n={n}: {hets}/40 hets");
+    }
+}
+
+/// (iii) A long HiFi p2 hom, deletion-biased (-1 at 18 %, +1 at 6 %), stays hom.
+#[test]
+fn hifi_long_p2_deletion_biased_hom_stays_homozygous() {
+    for n in [20, 30, 45] {
+        let false_hets = het_count(TechMode::HiFi, "AC", [23, 23], n);
+        assert!(false_hets <= 1, "n={n}: {false_hets}/40 false hets");
+    }
+}
+
+/// (iv) Haplotagged reads (phase evidence) never consult the kernel: the same phase whatever
+/// the kernel threshold, for a hom with slips and for a one-unit het.
+#[test]
+fn phased_split_ignores_the_slip_kernel() {
+    let mut off = ShortModelParams::default();
+    off.long_slip.ont_tau = 1e9;
+    off.long_slip.hifi_tau = -1e9;
+    let haps: [[&[u32]; 2]; 2] = [
+        [
+            &[10, 10, 10, 10, 10, 10, 10, 9, 9, 11],
+            &[10, 10, 10, 10, 10, 10, 9, 11, 11],
+        ],
+        [
+            &[10, 10, 10, 10, 10, 10, 10, 10, 9, 11],
+            &[9, 9, 9, 9, 9, 9, 9, 10, 8],
+        ],
+    ];
+    let Some(locus) = locus("AC", 10) else { return };
+    for [h1, h2] in haps {
+        let mut reads = Vec::new();
+        for (h, us) in [h1, h2].into_iter().enumerate() {
+            for &u in us {
+                let mut o = obs(reads.len(), u, 2);
+                let hap = u8::try_from(h).unwrap_or(0);
+                o.hp = Some(hap + 1);
+                o.snv_calls = vec![Some(hap), Some(hap)];
+                reads.push(o);
+            }
+        }
+        for tech in [TechMode::Ont, TechMode::HiFi] {
+            let mode = (tech, AssayMode::Wgs);
+            let a = phase_diploid_spanning(
+                &reads,
+                &locus,
+                Karyotype::Xx,
+                mode,
+                &ShortModelParams::default(),
+            );
+            let b = phase_diploid_spanning(&reads, &locus, Karyotype::Xx, mode, &off);
+            assert_eq!(
+                (a.is_heterozygous, a.gq, &a.resp_h0),
+                (b.is_heterozygous, b.gq, &b.resp_h0),
+                "{tech:?}"
+            );
+        }
+    }
+}
+
+/// A one-motif `AC` locus maps to its `AC` rows, `GA` to `AG`, a triplet to its period's rows;
+/// two motifs, an untrained period and units past the table have no kernel.
+#[test]
+fn row_lookup_covers_the_trained_domain_only() {
+    let p = LongSlipParams::DEFAULT;
+    let row = |m: &str, u| {
+        p.row_for(TechMode::Ont, m.as_bytes(), u)
+            .map(|r| (r.motif, r.min_units))
+    };
+    assert_eq!(row("TG", 14), Some((SlipMotif::Ac, 14)));
+    assert_eq!(row("GA", 8), Some((SlipMotif::Ag, 1)));
+    assert_eq!(row("CAG", 30), Some((SlipMotif::Any, 13)));
+    assert_eq!(row("CAGCC", 10), None);
+    assert!(p.row_for(TechMode::Clr, b"AC", 10).is_none());
+    assert!(p.in_domain(TechMode::Ont, b"AC", 25));
+    assert!(!p.in_domain(TechMode::Ont, b"AC", 26));
+    assert!(!p.in_domain(TechMode::Ont, b"CAG", 18));
+}
+
+#[test]
+fn default_kernel_rows_are_valid() {
+    let p = LongSlipParams::DEFAULT;
+    assert!(p.rules().iter().all(|r| r.1), "{:?}", p.rules());
+    let mut bad = p;
+    bad.ont[0].probs[4] = 2.0;
+    assert!(bad.rules().iter().any(|r| !r.1));
+}

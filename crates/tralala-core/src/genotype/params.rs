@@ -485,6 +485,8 @@ pub struct ShortModelParams {
     pub long_gq: super::long::gq::LongGqParams,
     pub long_censored: super::long::censored::LongCensoredParams,
     pub long_consensus: crate::automaton::LongConsensusParams,
+    /// Slip-kernel het test of an unphased close long-read split (#106).
+    pub long_slip: super::long_slip_kernel::LongSlipParams,
     pub mosaic_gq: super::mosaic_gq::MosaicGqParams,
     pub hemizygous: super::hemizygous::HemizygousParams,
     pub paralog_tie: super::paralog_tie::ParalogTieParams,
@@ -674,6 +676,7 @@ impl ShortModelParams {
             .chain(&self.long_gq.rules())
             .chain(&self.long_censored.rules())
             .chain(&self.long_consensus.rules())
+            .chain(&self.long_slip.rules())
             .chain(&self.mosaic_gq.rules())
             .chain(&self.hemizygous.rules())
             .chain(&self.mc_split.rules())

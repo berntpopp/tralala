@@ -48,6 +48,7 @@ Each nested section is a struct in its own module, with its defaults next to it:
 | `long_gq` | Long-read `GQ` caps (`LongGq*`, `SizeUncertain`) | [`genotype/long_gq.rs`](../../crates/tralala-core/src/genotype/long_gq.rs) |
 | `long_censored` | Sizing an expansion from long reads that end inside it | [`genotype/long_censored.rs`](../../crates/tralala-core/src/genotype/long_censored.rs) |
 | `long_consensus` | Long-read consensus alignment of one-unit segments | [`automaton/decomposer.rs`](../../crates/tralala-core/src/automaton/decomposer.rs) |
+| `long_slip` | Het-vs-hom test on read lengths when no haplotag or flank `SNV` phases the reads: real-read slip kernels per tech, motif and length, and the threshold `tau` | [`genotype/long_slip_kernel.rs`](../../crates/tralala-core/src/genotype/long_slip_kernel.rs) (tables in `long_slip_kernel_table.rs`) |
 | `mosaic_gq` | How sure a kept het is against a mosaic minority | [`genotype/mosaic_gq.rs`](../../crates/tralala-core/src/genotype/mosaic_gq.rs) |
 | `hemizygous` | One-copy detection on long reads (`HEMIZYGOUS_SUSPECT`) | [`genotype/hemizygous.rs`](../../crates/tralala-core/src/genotype/hemizygous.rs) |
 | `paralog_tie` | Paralog-tied short alleles (`PARALOG_UNRESOLVED`) | [`genotype/paralog_tie.rs`](../../crates/tralala-core/src/genotype/paralog_tie.rs) |
