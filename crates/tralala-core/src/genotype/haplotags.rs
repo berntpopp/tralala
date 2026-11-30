@@ -84,9 +84,9 @@ pub fn untagged_note(
     }
     let pct = share * 100.0;
     let advice = if tech == TechMode::HiFi {
-        "one-unit heterozygous calls are less reliable; for best results haplotag the reads (HP tags) with a read-backed phasing tool before calling"
+        "one-unit heterozygous calls can be slightly less reliable; for best results haplotag the reads (HP tags) with a read-backed phasing tool before calling"
     } else {
-        "one-unit heterozygous calls are often missed, most on dinucleotide repeats at low depth; haplotag the reads (HP tags) with a read-backed phasing tool before calling"
+        "one-unit heterozygous calls are missed somewhat more often, most on dinucleotide repeats at low depth; for best results haplotag the reads (HP tags) with a read-backed phasing tool before calling"
     };
     let message = format!(
         "input reads are mostly not haplotagged ({pct:.1}% of {reads} spanning reads carry HP 1 or 2); tralala phases reads from nearby SNVs, but at loci with few nearby SNVs {advice}"
