@@ -335,6 +335,8 @@ pub(super) struct SweepRec<'a> {
     virtual_offset: VirtualOffset,
     pos0: i32,
     end0: u64,
+    /// Held even when unused (the `TRL_DBG` window profile counts every record).
+    profiled: bool,
     kind: SweepKind<'a>,
 }
 
@@ -360,6 +362,9 @@ impl Fetched for SweepRec<'_> {
     fn reference_end0(&self) -> u64 {
         self.end0
     }
+    fn kept(&self) -> bool {
+        self.profiled || !matches!(self.kind, SweepKind::Skip)
+    }
 }
 
 /// The per-contig spans whose records alone feed the `IRR` tracker (`None`: all of them).
@@ -379,6 +384,7 @@ fn sift<'a>(
         virtual_offset: rec.virtual_offset,
         pos0: rec.pos0,
         end0: rec.reference_end0(),
+        profiled: false,
         kind,
     };
     if (rec.flag & (0x100 | 0x200 | 0x800)) != 0 || rec.duplex_code() == Some(-1) {
@@ -559,7 +565,11 @@ fn sweep_sink_contigs<R: IndexedAlignments + Send>(
     let (ivs, why) = (&plan.sink_intervals, &plan.sink_origins);
     let mut wins = WindowTally::new(ivs, why, COALESCE_GAP_BP, readers.0.header());
     let ctx = (state.motif_table, state.irr_spans);
-    let sifter = |rec: &BamRecord| sift(rec, plan, ctx);
+    let profiled = wins.is_some();
+    let sifter = |rec: &BamRecord| SweepRec {
+        profiled,
+        ..sift(rec, plan, ctx)
+    };
     // `sift` keeps only wanted mates whole; of the rest it reads no quality or tag but `dx`.
     let wanted = |qname: &[u8]| plan.wanted_by_qname.contains_key(qname);
     let lite = Some(&wanted as &(dyn Fn(&[u8]) -> bool + Sync));

@@ -36,15 +36,17 @@ pub(crate) trait IndexedAlignments {
     }
     /// [`Self::fetch_intervals_map`] for a `map` that reads only the contig, position, flags,
     /// mapping quality, name, `CIGAR`, bases and `dx` tag of a record whose name `whole`
-    /// rejects (`CRAM` then leaves qualities, mate fields and other tags out).
+    /// rejects (`CRAM` then leaves qualities, mate fields and other tags out); records `map`
+    /// takes to `None` are dropped.
     fn fetch_intervals_lite<T: Send>(
         &mut self,
         ref_id: usize,
         intervals: &[(u64, u64)],
-        map: &(impl Fn(&BamRecord) -> T + Sync),
+        map: &(impl Fn(&BamRecord) -> Option<T> + Sync),
         _whole: &(dyn Fn(&[u8]) -> bool + Sync),
     ) -> Result<Vec<T>, IoError> {
-        self.fetch_intervals_map(ref_id, intervals, map)
+        let mapped = self.fetch_intervals_map(ref_id, intervals, map)?;
+        Ok(mapped.into_iter().flatten().collect())
     }
     fn for_each_unplaced<F>(&mut self, on_record: F) -> Result<u64, IoError>
     where
@@ -86,6 +88,15 @@ impl IndexedAlignments for BamIndexedReader {
         map: &(impl Fn(&BamRecord) -> T + Sync),
     ) -> Result<Vec<T>, IoError> {
         Self::fetch_intervals_map(self, ref_id, intervals, map)
+    }
+    fn fetch_intervals_lite<T: Send>(
+        &mut self,
+        ref_id: usize,
+        intervals: &[(u64, u64)],
+        map: &(impl Fn(&BamRecord) -> Option<T> + Sync),
+        _whole: &(dyn Fn(&[u8]) -> bool + Sync),
+    ) -> Result<Vec<T>, IoError> {
+        self.fetch_intervals_filter_map(ref_id, intervals, map)
     }
     fn for_each_unplaced<F>(&mut self, on_record: F) -> Result<u64, IoError>
     where
@@ -170,7 +181,7 @@ impl IndexedAlignments for crate::cram::CramIndexedReader {
         &mut self,
         ref_id: usize,
         intervals: &[(u64, u64)],
-        map: &(impl Fn(&BamRecord) -> T + Sync),
+        map: &(impl Fn(&BamRecord) -> Option<T> + Sync),
         whole: &(dyn Fn(&[u8]) -> bool + Sync),
     ) -> Result<Vec<T>, IoError> {
         Self::fetch_intervals_lite(self, ref_id, intervals, map, &whole)
@@ -313,7 +324,7 @@ type Straddling = (Option<usize>, FxHashSet<VirtualOffset>);
 
 /// Fetches `window`'s jobs, in job order. Each reader pulls the next unclaimed job, so no
 /// reader idles while jobs remain; which reader fetches a job never changes its records.
-fn fetch_window<R: IndexedAlignments + Send, T: Send>(
+fn fetch_window<R: IndexedAlignments + Send, T: Fetched + Send>(
     pool: &mut [&mut R],
     window: &[FetchJob],
     (map, whole): (&(impl Fn(&BamRecord) -> T + Sync), WholeFilter<'_>),
@@ -330,7 +341,10 @@ fn fetch_window<R: IndexedAlignments + Send, T: Send>(
                 Some((
                     i,
                     match whole {
-                        Some(w) => r.fetch_intervals_lite(*id, ivs, map, w),
+                        Some(w) => {
+                            let kept = |rec: &BamRecord| Some(map(rec)).filter(Fetched::kept);
+                            r.fetch_intervals_lite(*id, ivs, &kept, w)
+                        }
                         None => r.fetch_intervals_map(*id, ivs, map),
                     },
                 ))
@@ -373,6 +387,12 @@ fn straddlers<T: Fetched>(records: &[T], run_end: u64) -> FxHashSet<VirtualOffse
 pub(crate) trait Fetched {
     fn virtual_offset(&self) -> VirtualOffset;
     fn reference_end0(&self) -> u64;
+    /// `false`: the consumer ignores this item, so a light fetch drops it as decoded and a
+    /// dense pileup is never held (#56); every run of a contig drops it alike, so the
+    /// straddler dedup stays exact.
+    fn kept(&self) -> bool {
+        true
+    }
 }
 
 impl Fetched for BamRecord {
