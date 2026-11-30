@@ -24,6 +24,7 @@ mod irr_robust;
 mod locus_timing;
 pub mod long;
 pub(crate) mod long_phase;
+pub(crate) mod long_slip_kernel;
 mod markdup;
 mod mate_merge;
 mod mc_split;

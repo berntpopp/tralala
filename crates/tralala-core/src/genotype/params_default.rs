@@ -187,6 +187,7 @@ impl Default for ShortModelParams {
             long_gq: super::super::long::gq::LongGqParams::DEFAULT,
             long_censored: super::super::long::censored::LongCensoredParams::DEFAULT,
             long_consensus: crate::automaton::LongConsensusParams::DEFAULT,
+            long_slip: super::super::long_slip_kernel::LongSlipParams::DEFAULT,
             mosaic_gq: super::super::mosaic_gq::MosaicGqParams::DEFAULT,
             hemizygous: super::super::hemizygous::HemizygousParams::DEFAULT,
             paralog_tie: super::super::paralog_tie::ParalogTieParams::DEFAULT,

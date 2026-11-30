@@ -257,16 +257,19 @@ fn ont_homozygous_stutter_stays_homozygous() {
     }
 }
 
-/// One-way +1 stutter at 25 % of the reads: a sample that lands near 50/50 is a balanced 1-unit
-/// het by the reads alone, so a few false hets are expected (measured 2, 1, 1 of 50 at 20, 30
-/// and 40 reads; 30 % stutter gives 7/4/3, 35 % 15/13/15). Bound: at most 3 of 50 per depth.
+/// One-way +1 stutter on a hom: a sample near 50/50 is a balanced 1-unit het by the reads alone.
+/// The slip kernel (#106) judges lengths by real HG002 ONT p3 slips (about 2-3 % each way, little
+/// per-locus skew), so at 10 % one-way, past the real p3 q95, a few samples read as hets
+/// (measured 4, 4, 2 of 50 at 20, 30 and 40 reads). At 15-25 % one-way it calls most samples
+/// het, as such reads would be at a real locus; the former BIC rule held 25 % at 2, 1, 1 of 50
+/// but missed 40-60 % of real one-unit hets. Bound: at most 5 of 50 per depth at 10 %.
 #[test]
 fn ont_one_way_stutter_false_het_rate_is_bounded() {
     for n in [20, 30, 40] {
         let false_hets = (0..50)
-            .filter(|&seed| ont_split_medians(&slip_obs(n, [17, 17], (0.0, 0.25), seed)).is_some())
+            .filter(|&seed| ont_split_medians(&slip_obs(n, [17, 17], (0.0, 0.10), seed)).is_some())
             .count();
-        assert!(false_hets <= 3, "n={n}: {false_hets}/50 false hets");
+        assert!(false_hets <= 5, "n={n}: {false_hets}/50 false hets");
     }
 }
 

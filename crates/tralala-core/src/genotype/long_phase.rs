@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 
 use crate::automaton::{DecompositionResult, UnitSpanRecord};
 use crate::catalog::{ChromClass, Karyotype, LocusSpec};
+use crate::genotype::long_slip_kernel;
 use crate::genotype::params::ShortModelParams;
 use crate::genotype::types::{AssayMode, LocusRefContext, RawReadRecord, TechMode};
 use crate::num::{f64_to_u32_clamped, ln_add_exp, u32_to_f64, usize_to_f64};
@@ -580,6 +581,34 @@ fn clusters_differ_in_phase(c0: &ClusterParams, c1: &ClusterParams, use_meth: bo
             .any(|(&p0, &p1)| (p0 - p1).abs() >= 0.55)
 }
 
+/// `K=2` over `K=1` log-likelihood gain a het needs: `BIC` for the extra cluster and `SNV`
+/// parameters, plus 5.5 without phase evidence.
+fn bic_threshold(n: usize, num_snvs: usize, has_phase_evidence: bool) -> f64 {
+    let extra_df = 2.0 + usize_to_f64(num_snvs) * 0.6;
+    0.5 * extra_df * usize_to_f64(n).ln() + if has_phase_evidence { 0.0 } else { 5.5 }
+}
+
+/// `GQ` of a het-vs-hom decision `margin` nats from its threshold: 20 plus 4 per nat, the
+/// margin capped at 22.
+pub(crate) fn margin_gq(margin: f64) -> u32 {
+    (20 + f64_to_u32_clamped(margin.abs().min(22.0) * 4.0)).min(99)
+}
+
+/// An unphased split judged by read lengths alone with the real-read slip kernel (#106); `None`
+/// leaves it to the `BIC` rule (two branches, or outside the kernel's domain).
+fn length_only_phase(
+    obs: &[SpanningLongObs],
+    locus: &LocusSpec,
+    (c0, c1): (&ClusterParams, &ClusterParams),
+    mode: (TechMode, AssayMode),
+    p: &ShortModelParams,
+) -> Option<PhaseAssignment> {
+    let mus = (c0.mu_units, c1.mu_units);
+    (c0.modal_branch == c1.modal_branch)
+        .then(|| long_slip_kernel::kernel_phase(obs, locus, (mode, mus), &p.long_slip))
+        .flatten()
+}
+
 /// Runs deterministic multi-start `EM` phasing and `BIC` `K=2` vs `K=1` selection (`Opus I4`).
 pub(crate) fn phase_diploid_spanning(
     obs: &[SpanningLongObs],
@@ -623,10 +652,11 @@ pub(crate) fn phase_diploid_spanning(
     };
 
     let has_phase_evidence = clusters_differ_in_phase(&c0, &c1, use_meth);
+    if !has_phase_evidence && let Some(phase) = length_only_phase(obs, locus, (&c0, &c1), mode, p) {
+        return phase;
+    }
 
-    let extra_df = 2.0 + usize_to_f64(num_snvs) * 0.6;
-    let bic_threshold =
-        0.5 * extra_df * usize_to_f64(n).ln() + if has_phase_evidence { 0.0 } else { 5.5 };
+    let bic_threshold = bic_threshold(n, num_snvs, has_phase_evidence);
     let (ll_k1, ll_k2) = tight_cluster_rescore(
         obs,
         (&c_k1, &c0, &c1, &resp),
@@ -647,8 +677,7 @@ pub(crate) fn phase_diploid_spanning(
     let same_length =
         has_phase_evidence && close && modes::shared_majority_mode(obs, (&c0, &c1), modes_of);
     let is_het = !close_unphased_noise && !same_length && delta_ll > bic_threshold;
-    let margin = (delta_ll - bic_threshold).abs().min(22.0);
-    let gq = (20 + f64_to_u32_clamped(margin * 4.0)).min(99);
+    let gq = margin_gq(delta_ll - bic_threshold);
 
     let ratio = p.long_phase_somatic_sd_ratio;
     let resp_h0 = is_het.then(|| somatic::refit_wide_split(obs, resp, mode, (use_meth, ratio)));
