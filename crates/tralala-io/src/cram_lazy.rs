@@ -55,12 +55,13 @@ impl CramIndexedReader {
     /// [`Self::fetch_intervals_map`] for a caller that needs only the contig, position, flags,
     /// mapping quality, name, `CIGAR`, bases and `dx` tag of a record unless `whole(qname)`:
     /// such records come with no qualities, mate fields or other tags, and a container's
-    /// quality and tag blocks are decompressed only for a record kept whole.
+    /// quality and tag blocks are decompressed only for a record kept whole. Records `map`
+    /// takes to `None` are dropped.
     pub fn fetch_intervals_lite<T: Send>(
         &mut self,
         ref_id: usize,
         intervals: &[(u64, u64)],
-        map: &(impl Fn(&BamRecord) -> T + Sync),
+        map: &(impl Fn(&BamRecord) -> Option<T> + Sync),
         whole: &(impl Fn(&[u8]) -> bool + Sync),
     ) -> Result<Vec<T>, IoError> {
         let contig = self
@@ -81,7 +82,7 @@ impl CramIndexedReader {
         &mut self,
         ref_id: usize,
         intervals: &[(u64, u64)],
-        map: &(impl Fn(&BamRecord) -> T + Sync),
+        map: &(impl Fn(&BamRecord) -> Option<T> + Sync),
         whole: &(impl Fn(&[u8]) -> bool + Sync),
     ) -> Result<Vec<T>, IoError> {
         let exact = crate::harvest::coalesce_genomic_intervals(intervals, 0);

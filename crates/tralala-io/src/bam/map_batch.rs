@@ -8,14 +8,15 @@ use super::BamRecord;
 /// dense pileup still spreads over the `rayon` pool.
 const MAP_BATCH_RECORDS: usize = 4_096;
 
-/// Collects `map` of each pushed record, in push order, whatever the thread count.
+/// Collects `map` of each pushed record, in push order, whatever the thread count; a record
+/// `map` takes to `None` is dropped.
 pub(crate) struct MapBatch<'m, T, F> {
     buf: Vec<BamRecord>,
     out: Vec<T>,
     map: &'m F,
 }
 
-impl<'m, T: Send, F: Fn(&BamRecord) -> T + Sync> MapBatch<'m, T, F> {
+impl<'m, T: Send, F: Fn(&BamRecord) -> Option<T> + Sync> MapBatch<'m, T, F> {
     pub(crate) const fn new(map: &'m F) -> Self {
         Self {
             buf: Vec::new(),
@@ -33,7 +34,7 @@ impl<'m, T: Send, F: Fn(&BamRecord) -> T + Sync> MapBatch<'m, T, F> {
 
     fn flush(&mut self) {
         let map = self.map;
-        self.out.par_extend(self.buf.par_iter().map(map));
+        self.out.par_extend(self.buf.par_iter().filter_map(map));
         self.buf.clear();
     }
 
@@ -48,7 +49,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn mapped_batches_keep_push_order_at_any_thread_count() {
+    fn mapped_batches_keep_push_order_and_drop_none_at_any_thread_count() {
         let recs: Vec<BamRecord> = (0..10_000)
             .map(|pos0| BamRecord {
                 pos0,
@@ -61,7 +62,7 @@ mod tests {
                 .build()
                 .unwrap();
             pool.install(|| {
-                let pos = |r: &BamRecord| r.pos0;
+                let pos = |r: &BamRecord| Some(r.pos0).filter(|p| p % 7 != 0);
                 let mut b = MapBatch::new(&pos);
                 for r in &recs {
                     b.push(r);
@@ -69,7 +70,7 @@ mod tests {
                 b.finish()
             })
         };
-        let want: Vec<i32> = (0..10_000).collect();
+        let want: Vec<i32> = (0..10_000).filter(|p| p % 7 != 0).collect();
         assert_eq!(run(1), want);
         assert_eq!(run(8), want);
     }

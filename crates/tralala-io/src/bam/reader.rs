@@ -240,6 +240,17 @@ impl BamIndexedReader {
         intervals: &[(u64, u64)],
         map: &(impl Fn(&BamRecord) -> T + Sync),
     ) -> Result<Vec<T>, IoError> {
+        self.fetch_intervals_filter_map(ref_id, intervals, &|r| Some(map(r)))
+    }
+
+    /// [`Self::fetch_intervals_map`] dropping the records `map` takes to `None` as they are
+    /// decoded: a dense pileup is never held whole.
+    pub(crate) fn fetch_intervals_filter_map<T: Send>(
+        &mut self,
+        ref_id: usize,
+        intervals: &[(u64, u64)],
+        map: &(impl Fn(&BamRecord) -> Option<T> + Sync),
+    ) -> Result<Vec<T>, IoError> {
         if ref_id >= self.header.contigs().len() {
             return Err(IoError::MissingContig(format!("ref_id={ref_id}")));
         }

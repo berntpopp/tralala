@@ -177,11 +177,13 @@ impl<R: IndexedAlignments> IndexedAlignments for Pooled<R> {
         &mut self,
         ref_id: usize,
         intervals: &[(u64, u64)],
-        map: &(impl Fn(&BamRecord) -> T + Sync),
+        map: &(impl Fn(&BamRecord) -> Option<T> + Sync),
         whole: &(dyn Fn(&[u8]) -> bool + Sync),
     ) -> Result<Vec<T>, IoError> {
-        let keyed = |rec: &BamRecord| (rec.pos0, read_key(rec), map(rec));
-        self.fetch_each(|r| r.fetch_intervals_lite(ref_id, intervals, &keyed, whole))
+        // Dropped only after the merge: a read's first record decides, kept or not.
+        let keyed = |rec: &BamRecord| Some((rec.pos0, read_key(rec), map(rec)));
+        let merged = self.fetch_each(|r| r.fetch_intervals_lite(ref_id, intervals, &keyed, whole));
+        Ok(merged?.into_iter().flatten().collect())
     }
     fn for_each_unplaced<F>(&mut self, mut on_record: F) -> Result<u64, IoError>
     where

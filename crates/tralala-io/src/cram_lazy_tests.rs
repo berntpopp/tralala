@@ -188,6 +188,7 @@ fn light_view(f: &BamRecord) -> BamRecord {
 /// Returns how many records not kept whole came back full.
 fn compare(cram: &Path, fa: &Path, light: bool) -> Result<usize, Box<dyn std::error::Error>> {
     let whole = |q: &[u8]| q.ends_with(b"0");
+    let some = |r: &BamRecord| Some(r.clone());
     let all = [(0, u64::try_from(LEN)?)];
     let refseq: Vec<u8> = (std::fs::read(fa)?.split(|&b| b == b'\n'))
         .skip(1)
@@ -197,7 +198,7 @@ fn compare(cram: &Path, fa: &Path, light: bool) -> Result<usize, Box<dyn std::er
     let mut full_rdr = CramIndexedReader::open(cram, fa)?;
     let full = full_rdr.fetch_intervals_by_id(0, &all)?;
     let mut rdr = CramIndexedReader::open(cram, fa)?;
-    let lite = rdr.fetch_intervals_lite(0, &all, &BamRecord::clone, &whole)?;
+    let lite = rdr.fetch_intervals_lite(0, &all, &some, &whole)?;
     assert!(full.len() > 600, "{}", full.len());
     // A full decode carries `NM` even untagged (samtools stores none by default; ws-42 r2): the
     // fixture tags some first reads `NM:i:1`, every other mapped record gets its true edits.
@@ -224,11 +225,11 @@ fn compare(cram: &Path, fa: &Path, light: bool) -> Result<usize, Box<dyn std::er
     // A window: the records overlapping it, in the same order.
     let win = [(5_000, 5_400), (12_000, 12_050)];
     let a = full_rdr.fetch_intervals_by_id(0, &win)?;
-    let b = rdr.fetch_intervals_lite(0, &win, &BamRecord::clone, &|_| true)?;
+    let b = rdr.fetch_intervals_lite(0, &win, &some, &|_| true)?;
     assert_eq!(a, b);
     // Light records alone decode against slice spans read from the `FASTA`: no whole contig.
     let mut fresh = CramIndexedReader::open(cram, fa)?;
-    let none = fresh.fetch_intervals_lite(0, &all, &BamRecord::clone, &|_| false)?;
+    let none = fresh.fetch_intervals_lite(0, &all, &some, &|_| false)?;
     assert_eq!(none.len(), full.len());
     let loaded = fresh.shared.reference.loaded_ids();
     assert_eq!(loaded.is_empty(), light, "{loaded:?}");
