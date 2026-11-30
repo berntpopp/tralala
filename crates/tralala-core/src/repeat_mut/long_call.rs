@@ -9,6 +9,7 @@ use crate::genotype::types::{AssayMode, PcrMode, RawReadRecord, TechMode};
 use crate::num::{f64_to_u32_clamped, ln_binomial_pmf, u32_to_f64, u64_to_f64, usize_to_f64};
 use crate::repeat_mut::edit_norm::{
     SpanMutMatch, extract_noisy_span_mutation, match_catalog_on_dimer_span,
+    roll_end_insertion_to_next, roll_head_insertion_to_prev,
 };
 use crate::repeat_mut::hp_slip::{
     boundary_shift_match, bucket_hp_p0, hp_underpowered, insample_hp_nulls,
@@ -157,7 +158,8 @@ fn match_span_or_dimer(
         units,
         (u_idx, sp.unit_ord_1based, obs_seq),
         max_bg_subs,
-    );
+    )
+    .map(|m| roll_junction_insertion(m, locus, (seg_id, units), (sp_i, spans), obs_seq));
     // A novel tail-form slip is the catalogued head-form edit of the next unit (CEL DEL5, #71).
     if in_unit.as_ref().is_some_and(|m| m.catalog_id.is_none())
         && let Some((cat, _)) = boundary_shift_match(locus, seg_id, units, span_ctx, max_bg_subs)
@@ -195,6 +197,43 @@ fn match_span_or_dimer(
         .or_else(|| {
             boundary_shift_match(locus, seg_id, units, span_ctx, max_bg_subs).map(|(m, _)| m)
         })
+}
+
+/// Names a novel insertion at a unit junction as the short-read index does (#29): in the next
+/// unit when the novel tier searches it, else in the unit before a unit it does not search.
+fn roll_junction_insertion(
+    m: SpanMutMatch,
+    locus: &LocusSpec,
+    (seg_id, units): (&str, &[UnitDef]),
+    (sp_i, spans): (usize, &[UnitSpanRecord]),
+    obs_seq: &[u8],
+) -> SpanMutMatch {
+    let searched = |i: u16| {
+        locus
+            .repeat_mut_index()
+            .is_some_and(|ix| ix.searches_unit(seg_id, usize::from(i)))
+    };
+    let sp = &spans[sp_i];
+    let Some(wt) = units.get(usize::from(sp.local_unit_idx)) else {
+        return m;
+    };
+    let joined = |o: &&UnitSpanRecord| o.seg_idx == sp.seg_idx;
+    let next = (spans.get(sp_i + 1).filter(joined))
+        .filter(|n| n.start_byte == sp.end_byte && searched(n.local_unit_idx))
+        .and_then(|n| units.get(usize::from(n.local_unit_idx)));
+    if let Some(next) = next {
+        return roll_end_insertion_to_next(m, (wt, obs_seq), next);
+    }
+    let prev = (sp_i
+        .checked_sub(1)
+        .and_then(|i| spans.get(i))
+        .filter(joined))
+    .filter(|p| p.end_byte == sp.start_byte && !searched(sp.local_unit_idx))
+    .and_then(|p| units.get(usize::from(p.local_unit_idx)));
+    match prev {
+        Some(p) => roll_head_insertion_to_prev(m, (wt, obs_seq), p),
+        None => m,
+    }
 }
 
 /// Background substitutions a long-read unit span may carry besides the edit.

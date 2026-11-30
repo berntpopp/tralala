@@ -357,6 +357,67 @@ pub fn extract_noisy_span_mutation(
     })
 }
 
+/// Renames a novel insertion after the last base of unit `wt` (span `obs`) as the same DNA
+/// inserted at the head of the `next` unit: 3' normalization across the junction, as the
+/// short-read index enumerates it, so both read alignments share one bucket (#29). Callers
+/// roll only into a unit the short-read novel tier searches.
+#[must_use]
+pub fn roll_end_insertion_to_next(
+    m: SpanMutMatch,
+    (wt, obs): (&UnitDef, &[u8]),
+    next: &UnitDef,
+) -> SpanMutMatch {
+    if m.catalog_id.is_some() || obs.len() <= wt.seq.len() {
+        return m;
+    }
+    let ins = &obs[wt.seq.len()..];
+    let end_name = canonicalize_unit_mutation(&wt.symbol, &wt.seq, [&wt.seq, ins].concat())
+        .map(|c| c.canonical_name);
+    if end_name.as_deref() != Some(m.canonical_name.as_str()) {
+        return m;
+    }
+    let Some(c) = canonicalize_unit_mutation(&next.symbol, &next.seq, [ins, &next.seq].concat())
+    else {
+        return m;
+    };
+    SpanMutMatch {
+        canonical_name: c.canonical_name,
+        unit_symbol: next.symbol.clone(),
+        pos_1based: c.pos_1based,
+        ..m
+    }
+}
+
+/// The mirror of [`roll_end_insertion_to_next`]: renames a novel insertion before the first
+/// base of unit `wt` as the same DNA after the last base of `prev`, for a unit the short-read
+/// novel tier does not search (MUC1 `6p` after the last variable unit, #29).
+#[must_use]
+pub fn roll_head_insertion_to_prev(
+    m: SpanMutMatch,
+    (wt, obs): (&UnitDef, &[u8]),
+    prev: &UnitDef,
+) -> SpanMutMatch {
+    let Some(n) = obs.len().checked_sub(wt.seq.len()).filter(|&n| n > 0) else {
+        return m;
+    };
+    let ins = &obs[..n];
+    let head_name = canonicalize_unit_mutation(&wt.symbol, &wt.seq, [ins, &wt.seq].concat())
+        .map(|c| c.canonical_name);
+    if m.catalog_id.is_some() || head_name.as_deref() != Some(m.canonical_name.as_str()) {
+        return m;
+    }
+    let Some(c) = canonicalize_unit_mutation(&prev.symbol, &prev.seq, [&prev.seq, ins].concat())
+    else {
+        return m;
+    };
+    SpanMutMatch {
+        canonical_name: c.canonical_name,
+        unit_symbol: prev.symbol.clone(),
+        pos_1based: c.pos_1based,
+        ..m
+    }
+}
+
 fn eval_dimer_variant_hit(
     locus: &LocusSpec,
     var: &IntraUnitVariant,
