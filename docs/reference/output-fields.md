@@ -142,6 +142,7 @@ Some `STR_FLAGS` values get their own header line, written only when a call in t
 | `##tralala_model_params=<JSON>` | The `--model-params` overrides as compact JSON with sorted keys; absent without `--model-params` |
 | `##tralala_tract_survival=<value>` | The per-sample survival of GC-rich in-repeat fragments, estimated near the sink tracts. Written on short-read WGS runs with sinks and an indexed input; it says so when too little evidence kept the default |
 | `##tralala_inputs=<a.bam,b.bam>` | Sorted basenames of pooled `-r` inputs (only with more than one) |
+| `##tralala_haplotags=<TaggedShare=0.012,SpanningReads=4210,Description="...">` | Long reads only: written when under `haplotags.warn_below_share` (0.5) of the primary reads spanning the loci carry `HP` 1 or 2, with the advice also logged ([haplotags](../user-guide/long-reads.md#haplotags)). Calls are unchanged |
 
 ### The `<VNTRMUT>` record
 
@@ -191,7 +192,7 @@ A pretty-printed object. Keys are written in this order; keys marked *optional* 
 | `sample` | Sample name |
 | `irr_sinks` | Sink tract label, as `##tralala_sinks` (*optional*) |
 | `sex` | `value`, `source`, `method` (*optional*), `x_auto_ratio`, `y_auto_ratio` ([sex and karyotype](../user-guide/sex-inference.md)) |
-| `provenance` | The run record: `tralala_version`, `git_commit` (*optional*), `command_line`, `run_start`, `run_end`, `time_source` (*optional*, `SOURCE_DATE_EPOCH` when the times came from it), `sample`, `read_group_sm` (*optional*), `reads` (`read_length_median`, `read_length_mean`, `insert_size_median`), `inputs` (one entry per file: `role`, `path`, `id`, `size_bytes`, `mtime`, `header_sha256`, `sha256`) and `packs_sha256` |
+| `provenance` | The run record: `tralala_version`, `git_commit` (*optional*), `command_line`, `run_start`, `run_end`, `time_source` (*optional*, `SOURCE_DATE_EPOCH` when the times came from it), `sample`, `read_group_sm` (*optional*), `reads` (`read_length_median`, `read_length_mean`, `insert_size_median`), `inputs` (one entry per file: `role`, `path`, `id`, `size_bytes`, `mtime`, `header_sha256`, `sha256`) `packs_sha256` and `haplotags` (*optional*, the `##tralala_haplotags` advice) |
 | `loci` | One object per locus, below |
 
 Input `role` is one of `reads`, `reads_index`, `reference_fai`, `pack`, `model_params` or `catalog`. The read

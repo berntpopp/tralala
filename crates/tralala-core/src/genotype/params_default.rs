@@ -190,6 +190,7 @@ impl Default for ShortModelParams {
             long_slip: super::super::long_slip_kernel::LongSlipParams::DEFAULT,
             mosaic_gq: super::super::mosaic_gq::MosaicGqParams::DEFAULT,
             hemizygous: super::super::hemizygous::HemizygousParams::DEFAULT,
+            haplotags: super::super::haplotags::HaplotagParams::DEFAULT,
             paralog_tie: super::super::paralog_tie::ParalogTieParams::DEFAULT,
             mc_split: super::super::mc_split::McSplitParams::DEFAULT,
             catalog_mc: super::super::catalog_mc::CatalogMcParams::DEFAULT,
