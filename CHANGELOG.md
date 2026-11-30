@@ -8,8 +8,18 @@ Releases ship as [GitHub releases](https://github.com/berntpopp/tralala/releases
 
 ## [Unreleased]
 
+### Fixed
+- Long reads: without haplotags or flank SNVs, a one-unit het is decided by slip rates measured on real HG002 reads instead of a symmetric length model. On real HG002 ONT with tags stripped, one-unit het recall rose 0.21% and false hets fell 0.28%; PASS non-reference calls at 1,640 SNV-free holdout loci fell from 53 to 16. With tags, a hom whose two haplotypes show the same slips stays hom. (#106)
+- VNTR frameshifts: short-read strand counts follow the template strand (#27), phased long-read hets get the allele-dropout check (#28), and an insertion at a unit junction is one call (#29).
+
+### Changed
+- **Default:** new `long_slip` section (real-read slip kernels, `tau` 2.5, `hp_mismatch` 0.1). (#106)
+
 ### Added
-- Long reads: a run whose reads mostly carry no `HP` haplotags logs a warning and writes `##tralala_haplotags=` (the tagged share) to the VCF header and a note to the JSON `provenance`. Without tags, one-unit hets at loci with few nearby SNVs are less reliable, most on ONT dinucleotides at low depth; haplotagging the reads first helps. Calls are unchanged. (#106)
+- Long reads: a run whose reads mostly carry no `HP` haplotags logs a warning and writes `##tralala_haplotags=` (the tagged share) to the VCF header and a note to the JSON `provenance`. Without tags, one-unit hets at loci with few nearby SNVs are missed somewhat more often, most on ONT dinucleotides at low depth; haplotagging the reads first helps. Calls are unchanged. (#106)
+
+### Performance
+- Short-read whole-genome runs: peak memory down 11% (HG002 BAM) and 5% (CHM CRAM), output identical. (#56)
 
 ## [0.6.14] - 2026-11-30
 
