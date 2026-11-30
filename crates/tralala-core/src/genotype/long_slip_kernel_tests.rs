@@ -169,6 +169,37 @@ fn phased_split_ignores_the_slip_kernel() {
     }
 }
 
+/// A 15x ONT p2 hom with contraction-heavy slips (sim ld250 round 199): 9 reads at 14, 6 at 13.
+/// Untagged, the lengths alone read as a 13/14 het. Haplotagged with both haplotypes holding the
+/// same mix, no haplotype holds its own length, so the reads are hom.
+#[test]
+fn haplotagged_hom_with_alike_slips_on_both_haplotypes_stays_homozygous() {
+    let Some(locus) = locus("AC", 14) else { return };
+    let haps: [&[u32]; 2] = [
+        &[14, 14, 14, 14, 14, 13, 13, 13],
+        &[14, 14, 14, 14, 13, 13, 13],
+    ];
+    let reads = |tagged: bool| -> Vec<SpanningLongObs> {
+        let all = haps
+            .iter()
+            .enumerate()
+            .flat_map(|(h, us)| us.iter().map(move |&u| (h, u)));
+        all.enumerate()
+            .map(|(i, (h, u))| {
+                let mut o = obs(i, u, 2);
+                o.hp = tagged.then(|| u8::try_from(h + 1).unwrap_or(1));
+                o
+            })
+            .collect()
+    };
+    let p = ShortModelParams::default();
+    let mode = (TechMode::Ont, AssayMode::Wgs);
+    let untagged = phase_diploid_spanning(&reads(false), &locus, Karyotype::Xx, mode, &p);
+    let tagged = phase_diploid_spanning(&reads(true), &locus, Karyotype::Xx, mode, &p);
+    assert!(untagged.is_heterozygous, "lengths alone: het");
+    assert!(!tagged.is_heterozygous, "alike haplotypes: hom");
+}
+
 /// A one-motif `AC` locus maps to its `AC` rows, `GA` to `AG`, a triplet to its period's rows;
 /// two motifs, an untrained period and units past the table have no kernel.
 #[test]
