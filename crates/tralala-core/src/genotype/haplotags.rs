@@ -1,8 +1,9 @@
 //! Untagged long-read input (`"haplotags"` JSON section, #106).
 //!
 //! Without `HP` tags the long-read caller sorts reads into the two copies itself from flank
-//! het SNVs. Where a locus has few of them, one-unit hets are lost more often (HG002 ONT: up
-//! to 20 points at ~20 reads, most on dinucleotides). The run then says so: one log line, a
+//! het SNVs and the real-read slip kernel (`long_slip`). Where a locus has few SNVs, one-unit
+//! hets are still lost somewhat more often (real HG002 ONT at ~14x: 1-2.5 points at
+//! dinucleotides). The run then says so: one log line, a
 //! `##tralala_haplotags=` header line and a `JSON` provenance note. Calls are not changed.
 
 use serde::{Deserialize, Serialize};
