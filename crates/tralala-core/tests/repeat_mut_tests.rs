@@ -2,10 +2,8 @@
 
 use std::collections::BTreeMap;
 use std::error::Error;
-use std::fs;
-use std::path::Path;
 
-use tralala_core::catalog::{IntraUnitVariant, LocusSpec, load_pack_json};
+use tralala_core::catalog::IntraUnitVariant;
 use tralala_core::genotype::{AssayMode, GenotypeConfig, PcrMode, TechMode, genotype_locus};
 use tralala_core::repeat_mut::{RepeatMutReport, RepeatMutStatus, VntrMutFilter, VntrMutTier};
 use tralala_core::seq::revcomp_bytes;
@@ -14,40 +12,6 @@ mod repeat_mut_common;
 use repeat_mut_common::*;
 
 type TestResult = Result<(), Box<dyn Error>>;
-
-fn load_bundled_muc1() -> Result<LocusSpec, Box<dyn Error>> {
-    let p = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packs/ADTKD_MUC1/pack.json");
-    Ok(load_pack_json(&fs::read_to_string(p)?, "hg38")?)
-}
-
-fn build_muc1_pack_array(
-    umap: &BTreeMap<String, Vec<u8>>,
-    total_units: usize,
-    mut_inject: Option<(usize, &str, &[u8])>,
-) -> Vec<u8> {
-    let prefix = ["1", "2", "3", "4", "5", "C"];
-    let suffix = ["6p", "7", "8", "9"];
-    let mid_len = total_units.saturating_sub(prefix.len() + suffix.len());
-    let cycle = ["X", "A", "B", "X", "D", "E", "C", "X"];
-    let mut syms: Vec<&str> = Vec::with_capacity(total_units);
-    syms.extend_from_slice(&prefix);
-    for i in 0..mid_len {
-        syms.push(cycle[i % cycle.len()]);
-    }
-    syms.extend_from_slice(&suffix);
-
-    let mut out = Vec::with_capacity(total_units * 60 + 32);
-    for (idx0, &default_sym) in syms.iter().enumerate() {
-        if let Some((target_idx0, _unit_sym, mut_bytes)) = mut_inject
-            && idx0 == target_idx0
-        {
-            out.extend_from_slice(mut_bytes);
-        } else {
-            out.extend_from_slice(&umap[default_sym]);
-        }
-    }
-    out
-}
 
 fn select_target_unit_for_var(var: &IntraUnitVariant) -> &str {
     if var.id == "insG_pos58" {

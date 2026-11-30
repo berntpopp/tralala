@@ -216,7 +216,10 @@ fn tally_fragments(
             continue;
         }
         kept_reads += 1;
-        if r.is_reverse() {
+        // Template (fragment) strand: R2 reads the opposite strand, so overlapping mates of one
+        // fragment count once on its strand (#27).
+        let tpl_rev = r.is_reverse() ^ r.is_second_in_pair();
+        if tpl_rev {
             rev_r += 1;
         } else {
             fwd_r += 1;
@@ -231,7 +234,7 @@ fn tally_fragments(
         fill_window_min_quals(clean_quals, clean_seq.len(), idx.k, &mut win_quals);
         accumulate_read_kmers(
             (idx, kmer_roles),
-            (clean_seq, r.is_reverse()),
+            (clean_seq, tpl_rev),
             &win_quals,
             &mut tallies[f_idx],
         );
