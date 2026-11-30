@@ -81,6 +81,11 @@ pub struct LongSlipParams {
     pub ont_theta_prior: [f64; SLIP_THETAS],
     /// `HiFi` prior weight of each multiplier (45 % at 1, 2.3 % at 3+).
     pub hifi_theta_prior: [f64; SLIP_THETAS],
+    /// Chance a haplotagged read's `HP` names the other allele's haplotype (`0.1`). The kernel
+    /// sees tagged reads only when the two length clusters do not differ in `HP`; a het then
+    /// needs each haplotype to hold its own length, so a tagged hom's slips, alike on both
+    /// haplotypes, cannot pass for one (sim ld250 ONT 15x tagged homs, #106 round 199).
+    pub hp_mismatch: f64,
     /// `ONT` rows (real HG002 `PAW71238` sup, 1.47 M spanning reads).
     pub ont: [SlipRow; SLIP_ROWS],
     /// `HiFi` rows (real HG002 Revio, 1.64 M spanning reads).
@@ -176,7 +181,7 @@ impl LongSlipParams {
 
     /// Validation rules.
     #[must_use]
-    pub(crate) fn rules(&self) -> [(&'static str, bool); 5] {
+    pub(crate) fn rules(&self) -> [(&'static str, bool); 6] {
         let rows_ok = self.ont.iter().chain(&self.hifi).all(|r| {
             let sum: f64 = r.probs.iter().sum();
             r.min_units <= r.max_units
@@ -203,6 +208,10 @@ impl LongSlipParams {
             (
                 "long_slip thetas > 0, priors >= 0 summing > 0",
                 self.thetas_ok(),
+            ),
+            (
+                "long_slip.hp_mismatch in (0, 0.5]",
+                self.hp_mismatch > 0.0 && self.hp_mismatch <= 0.5,
             ),
         ]
     }
@@ -249,16 +258,66 @@ fn genotype_ll(per_theta: &PerTheta, f: impl Fn(&[f64]) -> f64) -> f64 {
     logsumexp(&terms)
 }
 
+/// Haplotags of the reads, for the het term: each read's side (`Some(true)` for `HP` 1), and
+/// `ln(1 - e)`, `ln e` of a tag naming the other allele's haplotype.
+struct HpTerms {
+    sides: Vec<Option<bool>>,
+    ln_keep: f64,
+    ln_other: f64,
+}
+
+impl HpTerms {
+    fn new(obs: &[SpanningLongObs], mismatch: f64) -> Self {
+        let side = |o: &SpanningLongObs| match o.hp {
+            Some(1) => Some(true),
+            Some(2) => Some(false),
+            _ => None,
+        };
+        Self {
+            sides: obs.iter().map(side).collect(),
+            ln_keep: (1.0 - mismatch).ln(),
+            ln_other: mismatch.ln(),
+        }
+    }
+
+    /// One read's het log-likelihood: an untagged read is from either allele with chance 1/2;
+    /// a tagged one from its haplotype's allele (`swap` says which haplotype carries `a`).
+    fn read_ll(&self, r: &[f64], (a, b): (usize, usize), side: Option<bool>, swap: bool) -> f64 {
+        match side {
+            None => ln_add_exp(r[a], r[b]) - std::f64::consts::LN_2,
+            Some(h1) => {
+                let (own, other) = if h1 == swap { (b, a) } else { (a, b) };
+                ln_add_exp(self.ln_keep + r[own], self.ln_other + r[other])
+            }
+        }
+    }
+
+    /// Het `(a, b)` log-likelihood over the multipliers and, with tagged reads, both ways the
+    /// haplotypes can carry the alleles (1/2 each).
+    fn het_ll(&self, per_theta: &PerTheta, ab: (usize, usize)) -> f64 {
+        let tagged = self.sides.iter().any(Option::is_some);
+        let swaps: &[bool] = if tagged { &[false, true] } else { &[false] };
+        let ln_half = if tagged { -std::f64::consts::LN_2 } else { 0.0 };
+        let mut terms = Vec::with_capacity(per_theta.len() * swaps.len());
+        for (ln_pi, lnk) in per_theta {
+            for &swap in swaps {
+                let reads = lnk.iter().zip(&self.sides);
+                let ll: f64 = reads.map(|(r, &s)| self.read_ll(r, ab, s, swap)).sum();
+                terms.push(ln_pi + ln_half + ll);
+            }
+        }
+        logsumexp(&terms)
+    }
+}
+
 /// Best hom log-likelihood and best het `(ll, a, b)` over `c` candidates (first best on ties).
-fn best_genotypes(per_theta: &PerTheta, c: usize) -> (f64, (f64, usize, usize)) {
+fn best_genotypes(per_theta: &PerTheta, c: usize, hp: &HpTerms) -> (f64, (f64, usize, usize)) {
     let mut hom = f64::NEG_INFINITY;
     let mut het = (f64::NEG_INFINITY, 0, 0);
     for a in 0..c {
         hom = hom.max(genotype_ll(per_theta, |r| r[a]));
         for b in a + 1..c {
-            let ll = genotype_ll(per_theta, |r| {
-                ln_add_exp(r[a], r[b]) - std::f64::consts::LN_2
-            });
+            let ll = hp.het_ll(per_theta, (a, b));
             if ll > het.0 {
                 het = (ll, a, b);
             }
@@ -303,7 +362,8 @@ pub(crate) fn kernel_phase(
         .filter(|&(_, &w)| w > 0.0)
         .map(|(&t, &w)| (w.ln(), read_lnk(obs, grid, t, p)))
         .collect();
-    let (ll_hom, (ll_het, a, b)) = best_genotypes(&per_theta, cands.len());
+    let hp = HpTerms::new(obs, p.hp_mismatch);
+    let (ll_hom, (ll_het, a, b)) = best_genotypes(&per_theta, cands.len(), &hp);
     let lbf = ll_het - ll_hom;
     let is_het = lbf >= tau;
     // Read responsibilities from the row kernel itself (multiplier 1).
