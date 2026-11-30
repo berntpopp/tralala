@@ -485,7 +485,7 @@ fn finalize_long_report(
     } else if env.spanning.len() < 4 * env.ploidy {
         filters.push(VntrMutFilter::LowDepth);
         RepeatMutStatus::Inconclusive
-    } else if env.assay == AssayMode::Amplicon
+    } else if (env.assay == AssayMode::Amplicon || env.phase.is_some_and(|p| p.is_heterozygous))
         && env.ploidy >= 2
         && minor_reads.is_some_and(|m| m < 5)
     {
