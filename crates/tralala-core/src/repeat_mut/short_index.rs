@@ -6,7 +6,6 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::catalog::{CompiledSegment, IntraUnitVariant, LocusSpec, UnitDef};
 use crate::num::usize_to_f64;
-use crate::repeat_mut::VntrMutTier;
 use crate::repeat_mut::edit_norm::canonicalize_unit_mutation;
 use crate::repeat_mut::short_kmer_scan::{
     BuildEnv, add_bucketed_control_homopolymers, build_boundary_groups, build_minus_one_seq,
@@ -14,6 +13,7 @@ use crate::repeat_mut::short_kmer_scan::{
     push_mut_template, push_role, register_wt_and_minus_for_unit,
 };
 use crate::repeat_mut::short_tpl::{MutantUnitTemplate, UnitFlankBank};
+use crate::repeat_mut::{VntrMutTier, VntrMutationCall};
 use crate::seq::for_each_canonical_kmer;
 
 /// Number of homopolymer run-length buckets (`0..=8`, clamping `>= 8` to `8`).
@@ -42,6 +42,34 @@ pub(crate) struct CompiledMutHypothesis {
     pub(crate) run_bucket: u8,
     pub(crate) is_pathogenic: bool,
     pub(crate) avg_mut_windows: f64,
+    /// Novel insertion at a unit edge: the same DNA as its twin in the adjacent unit (#29).
+    pub(crate) junction: Option<JunctionIns>,
+}
+
+/// Bases inserted after a unit's last base (`end`) or before its first (`head`, `!end`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct JunctionIns {
+    pub(crate) unit: usize,
+    pub(crate) end: bool,
+    pub(crate) ins: Vec<u8>,
+}
+
+impl JunctionIns {
+    fn of(unit: usize, wt: &[u8], m_seq: &[u8]) -> Option<Self> {
+        let n = m_seq.len().checked_sub(wt.len()).filter(|&n| n > 0)?;
+        let (end, ins) = if m_seq.starts_with(wt) {
+            (true, &m_seq[wt.len()..])
+        } else if m_seq.ends_with(wt) {
+            (false, &m_seq[..n])
+        } else {
+            return None;
+        };
+        Some(Self {
+            unit,
+            end,
+            ins: ins.to_vec(),
+        })
+    }
 }
 
 /// A catalogued edit in a unit no other unit precedes: reads join it to the reference 5' flank,
@@ -67,6 +95,9 @@ pub struct ShortRepeatMutIndex {
     pub(crate) num_novel_hypotheses: usize,
     pub(crate) head_edits: Vec<HeadEdit>,
     pub(crate) filter_set: FxHashSet<u64>,
+    /// The primary repeat's id and the units its novel tier searches.
+    novel_seg: (String, Vec<bool>),
+    valid_next: Vec<Vec<usize>>,
 }
 
 fn find_primary_repeat(locus: &LocusSpec) -> Option<&CompiledSegment> {
@@ -213,6 +244,7 @@ fn register_catalog_variants(
                 run_bucket: rbuck,
                 is_pathogenic: locus.is_pathogenic_variant(var, 1),
                 avg_mut_windows: win_acc / usize_to_f64(win_n.max(1)),
+                junction: None,
             });
         }
     }
@@ -266,6 +298,7 @@ fn try_register_novel_edit(
         return true;
     }
     let u_seq = st.env.units[u_i].seq.clone();
+    let junction = JunctionIns::of(u_i, &u_seq, &m_seq);
     let u_sym = st.env.units[u_i].symbol.clone();
     let Some(canon) = canonicalize_unit_mutation(&u_sym, &u_seq, m_seq) else {
         return true;
@@ -307,22 +340,33 @@ fn try_register_novel_edit(
         run_bucket: canon.homopolymer_run_len.min(8),
         is_pathogenic: true,
         avg_mut_windows: avg_w,
+        junction,
     });
     true
 }
 
+/// The units of `seg_id` the novel tier searches for new edits (none without a pathogenic rule).
+fn novel_search_units(locus: &LocusSpec, seg_id: &str, cyclic: &[bool]) -> Vec<bool> {
+    if !(locus.variant_rules.iter())
+        .any(|r| r.segment == seg_id && r.clinical_class.is_pathogenic())
+    {
+        return vec![false; cyclic.len()];
+    }
+    // An index-restricted rule can name a unit no cycle reaches (CEL unit 1 is v0): enumerate
+    // every unit then, or an edit there reads as a confident negative (#87).
+    let restricted = (locus.variant_rules.iter()).any(|r| r.allowed_indices.is_some());
+    let any_cyclic = !restricted && cyclic.iter().any(|&c| c);
+    cyclic.iter().map(|&c| !any_cyclic || c).collect()
+}
+
 fn register_novel_candidates(
     locus: &LocusSpec,
-    seg_id: &str,
+    (seg_id, searched): (&str, &[bool]),
     env: &mut BuildEnv<'_>,
     seen_mut_seqs: &mut FxHashSet<(usize, Vec<u8>)>,
     hyps: &mut Vec<CompiledMutHypothesis>,
 ) -> usize {
-    if !locus
-        .variant_rules
-        .iter()
-        .any(|r| r.segment == seg_id && r.clinical_class.is_pathogenic())
-    {
+    if !searched.iter().any(|&s| s) {
         return 0;
     }
     let catalog_kmers: FxHashSet<u64> = env
@@ -334,14 +378,8 @@ fn register_novel_candidates(
                 .then_some(km)
         })
         .collect();
-    // An index-restricted rule can name a unit no cycle reaches (CEL unit 1 is v0): enumerate
-    // every unit then, or an edit there reads as a confident negative (#87).
-    let restricted = (locus.variant_rules.iter()).any(|r| r.allowed_indices.is_some());
-    let any_cyclic = !restricted && env.topo.cyclic.iter().any(|&c| c);
     let (mut sig_dedup, start_len) = (FxHashSet::default(), hyps.len());
-    let mut unit_order: Vec<usize> = (0..env.units.len())
-        .filter(|&i| !any_cyclic || env.topo.cyclic[i])
-        .collect();
+    let mut unit_order: Vec<usize> = (0..env.units.len()).filter(|&i| searched[i]).collect();
     unit_order.sort_by_key(|&i| (env.units[i].symbol != "X", env.units[i].symbol.as_str()));
 
     let mut st = NovelRegState {
@@ -424,8 +462,14 @@ impl ShortRepeatMutIndex {
             build_boundary_groups(units, trans_ln_sparse, end_states, &mut env);
         let (mut seen_mut_seqs, mut hypotheses) = (FxHashSet::default(), Vec::new());
         register_catalog_variants(locus, &mut env, &mut seen_mut_seqs, &mut hypotheses);
-        let num_novel_hypotheses =
-            register_novel_candidates(locus, seg_id, &mut env, &mut seen_mut_seqs, &mut hypotheses);
+        let searched = novel_search_units(locus, seg_id, &env.topo.cyclic);
+        let num_novel_hypotheses = register_novel_candidates(
+            locus,
+            (seg_id, &searched),
+            &mut env,
+            &mut seen_mut_seqs,
+            &mut hypotheses,
+        );
         if hypotheses.is_empty() {
             return None;
         }
@@ -441,7 +485,38 @@ impl ShortRepeatMutIndex {
             num_novel_hypotheses,
             head_edits: env.head_edits,
             filter_set: env.filter_set,
+            novel_seg: (seg_id.clone(), searched),
+            valid_next: env.topo.valid_next,
         })
+    }
+
+    /// Whether the novel tier searches unit `unit_idx` of segment `seg_id` for new edits.
+    #[must_use]
+    pub fn searches_unit(&self, seg_id: &str, unit_idx: usize) -> bool {
+        self.novel_seg.0 == seg_id && self.novel_seg.1.get(unit_idx).copied().unwrap_or(false)
+    }
+
+    /// Drops a called end-of-unit insertion whose twin at the head of a next unit is also
+    /// called: the same DNA, named in the next unit by the 3' rule. Without that twin (the next
+    /// unit is not searched, or its form lost the template check) the end form stays (#29).
+    pub(crate) fn drop_junction_twins(
+        &self,
+        calls: Vec<(usize, VntrMutationCall)>,
+    ) -> Vec<VntrMutationCall> {
+        let jn = |h: usize| self.hypotheses.get(h).and_then(|x| x.junction.as_ref());
+        let has_twin = |e: &JunctionIns| {
+            calls
+                .iter()
+                .filter_map(|&(j, _)| jn(j))
+                .any(|t| !t.end && t.ins == e.ins && self.valid_next[e.unit].contains(&t.unit))
+        };
+        let keep = |h: usize| jn(h).is_none_or(|e| !e.end || !has_twin(e));
+        let kept: Vec<bool> = calls.iter().map(|&(h, _)| keep(h)).collect();
+        calls
+            .into_iter()
+            .zip(kept)
+            .filter_map(|((_, c), k)| k.then_some(c))
+            .collect()
     }
 
     /// The `k`-mer roles plus the mutant `k`-mers of each [`HeadEdit`] joined to the last

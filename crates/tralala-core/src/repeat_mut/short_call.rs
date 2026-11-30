@@ -630,12 +630,13 @@ pub fn evaluate_short_repeat_mut(env: &ShortMutEvalEnv<'_>) -> RepeatMutReport {
         novel_pen,
     };
     let mut strand_bias_seen = false;
-    let mut raw_calls = Vec::new();
+    let mut scored = Vec::new();
     for h_i in 0..idx.hypotheses.len() {
         if let Some(c) = score_hypothesis(idx, h_i, &sum, sp, &mut strand_bias_seen) {
-            raw_calls.push(c);
+            scored.push((h_i, c));
         }
     }
+    let mut raw_calls = idx.drop_junction_twins(scored);
     rank_short_calls(&mut raw_calls);
     let p_f = usize_to_f64(env.ploidy);
     let thin = gate_novel_support(&mut raw_calls, wt_per_hap * p_f, env.novel_floor);
