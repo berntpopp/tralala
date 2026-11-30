@@ -43,9 +43,10 @@ and 10,000 for amplicon and Cas9; `0` means no cap.
 ## Haplotags
 
 With `HP` tags (1 and 2) on the reads, tralala uses them to split reads into the two copies. Without them it
-splits reads itself, using heterozygous SNVs in the flanks. That works where the flanks carry such SNVs. At
-loci with few of them, a heterozygous call whose alleles differ by one repeat unit is missed more often. This
-is worst on ONT dinucleotide repeats at low depth (on HG002 ONT at about 20 reads, up to 20 points of recall).
+splits reads itself, using heterozygous SNVs in the flanks, and where there are none it compares read lengths
+with the slip rates measured on real reads (`long_slip`). A heterozygous call whose alleles differ by one repeat
+unit is then still missed somewhat more often than with tags, most on ONT dinucleotide repeats at low depth (on
+real HG002 ONT at about 14x, 1 to 2.5 points of one-unit het recall at dinucleotides; HiFi shows no difference).
 
 When fewer than half of the primary reads spanning the loci carry `HP` 1 or 2 (`haplotags.warn_below_share`,
 `0.5`), a long-read run logs one warning, writes `##tralala_haplotags=` to the VCF header with the tagged share,

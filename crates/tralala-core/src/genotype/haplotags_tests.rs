@@ -70,9 +70,9 @@ fn untagged_ont_gets_the_share_and_the_stronger_advice() -> Result<(), String> {
         ont.meta
     );
     assert!(ont.meta.ends_with("before calling\">"));
-    assert!(ont.message.contains("often missed"));
+    assert!(ont.message.contains("missed somewhat more often"));
     let hifi = untagged_note(TechMode::HiFi, (3, 200), &p).ok_or("no HiFi note")?;
     assert!(hifi.message.contains("less reliable"));
-    assert!(!hifi.message.contains("often missed"));
+    assert!(!hifi.message.contains("more often"));
     Ok(())
 }
