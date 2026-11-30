@@ -37,6 +37,9 @@ pub(crate) struct Provenance {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) reads: Option<ReadStats>,
     pub(crate) inputs: Vec<InputFile>,
+    /// Long reads mostly without `HP` tags: the advice also logged (`haplotags`, #106).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) haplotags: Option<String>,
     /// Digest over the sorted `<pack id>\t<sha256>\n` lines of every pack used.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) packs_sha256: Option<String>,
@@ -279,6 +282,7 @@ pub(crate) fn for_call(
         reads: read_stats(bags),
         inputs,
         packs_sha256: (!digests.is_empty()).then(|| packs_digest(&digests)),
+        haplotags: None,
     };
     Ok(Some(prov))
 }

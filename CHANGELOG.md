@@ -8,6 +8,9 @@ Releases ship as [GitHub releases](https://github.com/berntpopp/tralala/releases
 
 ## [Unreleased]
 
+### Added
+- Long reads: a run whose reads mostly carry no `HP` haplotags logs a warning and writes `##tralala_haplotags=` (the tagged share) to the VCF header and a note to the JSON `provenance`. Without tags, one-unit hets at loci with few nearby SNVs are less reliable, most on ONT dinucleotides at low depth; haplotagging the reads first helps. Calls are unchanged. (#106)
+
 ## [0.6.14] - 2026-11-30
 
 ### Fixed

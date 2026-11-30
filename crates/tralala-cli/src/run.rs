@@ -6,6 +6,7 @@ use std::io::{self, BufWriter, Write};
 use std::path::Path;
 
 use tralala_core::catalog::{ChromClass, Karyotype, LocusSpec, SexInferenceParams, SexReport};
+use tralala_core::genotype::haplotags::{hp_tagged_counts, untagged_note};
 use tralala_core::genotype::sink_gate::SinkGateParams;
 use tralala_core::genotype::{
     GenotypeConfig, HeldLocusInput, LocusCall, ShortModelParams, TechMode,
@@ -394,14 +395,19 @@ fn run_call<W: Write>(args: &CallArgs, stdout_sink: &mut W) -> Result<(), String
         ds.irr_sinks_used,
         effective_tech.is_long_read(),
     );
-    let prov = for_call(args, started, &pack_files, (sample_name, &ds.locus_reads))?;
+    let mut prov = for_call(args, started, &pack_files, (sample_name, &ds.locus_reads))?;
+    let hp_meta = note_untagged(&ds, effective_tech, &cfg.short_model, prov.as_mut());
     emit_call_outputs(
         args,
         (
             sample_name,
             &sinks_label,
             &sex_report,
-            (overrides.as_deref(), tract_label.as_deref()),
+            (
+                overrides.as_deref(),
+                tract_label.as_deref(),
+                hp_meta.as_deref(),
+            ),
             prov.as_ref(),
         ),
         (&ds.contigs, &cfg.short_model),
@@ -412,16 +418,34 @@ fn run_call<W: Write>(args: &CallArgs, stdout_sink: &mut W) -> Result<(), String
     Ok(())
 }
 
+/// Long reads mostly without `HP` tags (`haplotags`, #106): logs the advice, notes it in the
+/// `JSON` provenance and returns the `##tralala_haplotags=` line. Calls are unchanged.
+fn note_untagged(
+    ds: &HarvestedDataset,
+    tech: TechMode,
+    model: &ShortModelParams,
+    prov: Option<&mut crate::provenance::Provenance>,
+) -> Option<String> {
+    let counts = hp_tagged_counts(&ds.loci, &ds.locus_reads);
+    let note = untagged_note(tech, counts, &model.haplotags)?;
+    let _ = writeln!(io::stderr().lock(), "tralala: warning: {}", note.message);
+    if let Some(p) = prov {
+        p.haplotags = Some(note.message);
+    }
+    Some(note.meta)
+}
+
 /// `head` is the sample name, the reference sinks label (`##tralala_sinks=`, `JSON` `irr_sinks`),
 /// the sex report (`##tralala_sex=`, `JSON` `sex`) and the `--model-params` overrides
 /// (`##tralala_model_params=`, only when given) and the `JSON` `provenance` object (built
 /// only with `--json`: no hashing otherwise).
-/// Sample, sinks label, sex report, (`--model-params` overrides, tract survival) and provenance.
+/// Sample, sinks label, sex report, (`--model-params` overrides, tract survival, haplotags
+/// line) and provenance.
 type OutputHead<'a> = (
     &'a str,
     &'a str,
     &'a SexReport,
-    (Option<&'a str>, Option<&'a str>),
+    (Option<&'a str>, Option<&'a str>, Option<&'a str>),
     Option<&'a crate::provenance::Provenance>,
 );
 
@@ -433,7 +457,7 @@ fn emit_call_outputs<W: Write>(
     stdout_sink: &mut W,
 ) -> Result<(), String> {
     let mut bw = open_output(args.vcf_out.as_deref(), stdout_sink, "VCF")?;
-    let (sample_name, sinks_label, sex, (overrides, tract), prov) = head;
+    let (sample_name, sinks_label, sex, (overrides, tract, haplotags), prov) = head;
     let pass_gq = model.pass_gq;
     let mut meta = vec![
         format!("##tralala_sinks={sinks_label}"),
@@ -445,6 +469,7 @@ fn emit_call_outputs<W: Write>(
     ));
     meta.extend(overrides.map(|j| format!("##tralala_model_params={j}")));
     meta.extend(tract.map(|t| format!("##tralala_tract_survival={t}")));
+    meta.extend(haplotags.map(str::to_owned));
     meta.extend(inputs_line(args));
     write_vcf_filtered(&mut bw, (sample_name, &meta), contigs, calls, pass_gq)
         .map_err(|e| e.to_string())?;

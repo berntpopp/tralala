@@ -40,6 +40,18 @@ and 10,000 for amplicon and Cas9; `0` means no cap.
   only reads placed uniquely (MAPQ at least 1) count. Catalogue loci never take part. See
   [filters and flags](../reference/filters-and-flags.md).
 
+## Haplotags
+
+With `HP` tags (1 and 2) on the reads, tralala uses them to split reads into the two copies. Without them it
+splits reads itself, using heterozygous SNVs in the flanks. That works where the flanks carry such SNVs. At
+loci with few of them, a heterozygous call whose alleles differ by one repeat unit is missed more often. This
+is worst on ONT dinucleotide repeats at low depth (on HG002 ONT at about 20 reads, up to 20 points of recall).
+
+When fewer than half of the primary reads spanning the loci carry `HP` 1 or 2 (`haplotags.warn_below_share`,
+`0.5`), a long-read run logs one warning, writes `##tralala_haplotags=` to the VCF header with the tagged share,
+and adds the same advice to the JSON `provenance`. The calls themselves do not change. For best results,
+haplotag the reads with a read-backed phasing tool before calling.
+
 ## Quality and filters
 
 A long-read call below `GQ` 10 gets `FILTER=LowGQ`, and an allele with a 95% interval of 6 or more units gets
