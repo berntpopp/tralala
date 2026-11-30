@@ -338,6 +338,21 @@ impl ReadBag {
         self.0.iter().map(|r| (r.flag, r.seq_len as usize, r.tlen))
     }
 
+    /// `(reads with HP 1 or 2, reads)` over the primary, mapped, on-target reads that span
+    /// `[start0, end)`: nothing is unpacked.
+    #[must_use]
+    pub fn hp_spanning(&self, (start0, end): (i64, i64)) -> (u64, u64) {
+        // Unmapped, secondary, QC-fail, supplementary.
+        const SKIP: u16 = 0x4 | 0x100 | 0x200 | 0x800;
+        let spanning = self
+            .0
+            .iter()
+            .filter(|r| r.flag & SKIP == 0 && !r.off_target && r.pos0 <= start0 && r.end0 >= end);
+        spanning.fold((0, 0), |(t, n), r| {
+            (t + u64::from(matches!(r.hp, Some(1 | 2))), n + 1)
+        })
+    }
+
     /// Every held read's [`HeldRead::head`], in push order: no sequence is unpacked.
     #[must_use]
     pub fn heads(&self) -> Vec<RawReadRecord> {

@@ -489,6 +489,7 @@ pub struct ShortModelParams {
     pub long_slip: super::long_slip_kernel::LongSlipParams,
     pub mosaic_gq: super::mosaic_gq::MosaicGqParams,
     pub hemizygous: super::hemizygous::HemizygousParams,
+    pub haplotags: super::haplotags::HaplotagParams,
     pub paralog_tie: super::paralog_tie::ParalogTieParams,
     pub mc_split: super::mc_split::McSplitParams,
     /// TRGT-catalogue `MC` / `REPCN` reporting convention.
@@ -679,6 +680,7 @@ impl ShortModelParams {
             .chain(&self.long_slip.rules())
             .chain(&self.mosaic_gq.rules())
             .chain(&self.hemizygous.rules())
+            .chain(&self.haplotags.rules())
             .chain(&self.mc_split.rules())
             .chain(&self.class_motif.rules())
             .chain(&self.compound.rules())

@@ -17,6 +17,7 @@ pub mod fragment;
 mod fragment_anchor;
 mod fragment_span;
 mod gc_dropout;
+pub mod haplotags;
 pub mod hemizygous;
 mod insert_kde;
 mod insert_window;

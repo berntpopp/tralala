@@ -63,7 +63,9 @@ pub(crate) fn write_single_contig_indexed_bam(
     sorted.sort_by_key(|r| r.pos0);
     let mut rec_bytes = Vec::new();
     for r in &sorted {
-        encode_bam_record(&mut rec_bytes, r, &[])?;
+        // `HP:C` from the record's `hp`, as a haplotagging tool writes it.
+        let aux = r.hp.map(|h| vec![b'H', b'P', b'C', h]).unwrap_or_default();
+        encode_bam_record(&mut rec_bytes, r, &aux)?;
     }
 
     let mut raw = Vec::new();
