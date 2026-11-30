@@ -1,6 +1,6 @@
 use super::*;
 use crate::bam::{BamContig, CigarKind, CigarOp, encode_bam_header, encode_bam_record};
-use crate::harvest::source::{contig_runs, fetch_jobs_in_order};
+use crate::harvest::source::{Fetched, contig_runs, fetch_jobs_in_order};
 use tralala_core::rng::RngStream;
 
 /// Coordinate-sorted records per contig; a fetch returns, like the `BAM` reader, every record
@@ -188,6 +188,76 @@ fn run_split_fetch_hands_each_record_once_in_contig_order() {
         .collect();
     assert!(serial.len() > 1_000, "{}", serial.len());
     assert!(contig_runs(vec![(5, vec![(5_000, 395_000)])], 1).len() >= 6);
+    for (threads, window_bp) in [(1, u64::MAX), (4, 30_000), (7, 6_000), (7, 1)] {
+        assert!(
+            handed(threads, window_bp) == serial,
+            "{threads} {window_bp}"
+        );
+    }
+}
+
+/// A light-fetched record the consumer drops ([`Fetched::kept`]): every other one here.
+struct Odd(BamRecord);
+
+impl Fetched for Odd {
+    fn virtual_offset(&self) -> VirtualOffset {
+        self.0.virtual_offset
+    }
+    fn reference_end0(&self) -> u64 {
+        self.0.reference_end0()
+    }
+    fn kept(&self) -> bool {
+        self.0.virtual_offset.0 % 2 == 1
+    }
+}
+
+#[test]
+fn light_fetch_hands_only_kept_records_once_in_contig_order() {
+    let base = sorted_fixture();
+    // Runs a 20 kb read straddles: a dropped straddler must not unbalance the dedup.
+    let contigs: Vec<(usize, Vec<(u64, u64)>)> = (0..6)
+        .map(|id| {
+            (
+                id,
+                (0..40).map(|i| (i * 8_000, i * 8_000 + 2_000)).collect(),
+            )
+        })
+        .collect();
+    let handed = |threads: usize, window_bp: u64| {
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .unwrap();
+        let (open, mut reader) = (|| Ok(base.clone()), base.clone());
+        let (mut out, whole) = (Vec::new(), |_: &[u8]| true);
+        let lite = Some(&whole as &(dyn Fn(&[u8]) -> bool + Sync));
+        pool.install(|| {
+            let jobs = contig_runs(contigs.clone(), window_bp);
+            let map = |r: &BamRecord| Odd(r.clone());
+            fetch_jobs_in_order(
+                (&mut reader, &open),
+                (&jobs, &map),
+                lite,
+                window_bp,
+                |id, recs| {
+                    out.extend(recs.iter().map(|r| (id, r.0.virtual_offset)));
+                },
+            )
+        })
+        .unwrap();
+        out
+    };
+    let mut serial_reader = base.clone();
+    let serial: Vec<_> = (contigs.iter())
+        .flat_map(|(id, ivs)| {
+            let recs = serial_reader.fetch_intervals_by_id(*id, ivs).unwrap();
+            recs.into_iter()
+                .filter(|r| r.virtual_offset.0 % 2 == 1)
+                .map(|r| (*id, r.virtual_offset))
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    assert!(serial.len() > 500, "{}", serial.len());
     for (threads, window_bp) in [(1, u64::MAX), (4, 30_000), (7, 6_000), (7, 1)] {
         assert!(
             handed(threads, window_bp) == serial,

@@ -207,7 +207,8 @@ impl CramIndexedReader {
     ) -> Result<Vec<T>, IoError> {
         let exact = crate::harvest::coalesce_genomic_intervals(intervals, 0);
         let mut seen = FxHashSet::default();
-        let mut out = crate::bam::MapBatch::new(map);
+        let some = |r: &BamRecord| Some(map(r));
+        let mut out = crate::bam::MapBatch::new(&some);
         let mut decoded = 0_usize;
         let index = &self.shared.index;
         let offsets = container_offsets(&index.crai, ref_id, &exact);
