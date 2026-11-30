@@ -2,7 +2,7 @@
 
 use std::error::Error;
 
-use tralala_core::genotype::{GenotypeConfig, genotype_locus};
+use tralala_core::genotype::{AssayMode, GenotypeConfig, PcrMode, TechMode, genotype_locus};
 use tralala_core::repeat_mut::{RepeatMutReport, RepeatMutStatus, VntrMutFilter};
 use tralala_core::seq::revcomp_bytes;
 
@@ -42,5 +42,29 @@ fn f1r2_only_overlapping_mates_are_strand_biased() -> TestResult {
         &[VntrMutFilter::StrandBias][..],
     );
     assert_eq!(got, want, "{:?}", rm.calls);
+    Ok(())
+}
+
+/// #28: a phased WGS het whose long haplotype has 2 of 40 spanning reads is dropout, not a
+/// confident negative, outside amplicon mode too.
+#[test]
+fn phased_wgs_het_with_a_starved_haplotype_is_allele_dropout() -> TestResult {
+    let muc1 = load_bundled_muc1()?;
+    let umap = muc1_unit_map(&muc1);
+    let wt25_plus = revcomp_bytes(&build_muc1_pack_array(&umap, 25, None));
+    let wt85_plus = revcomp_bytes(&build_muc1_pack_array(&umap, 85, None));
+    let fx = make_locus_window(muc1, &wt25_plus, 1_200, 0x000C_3399)?;
+    let mut reads = Vec::new();
+    add_noisy_ont_spanning_reads(&mut reads, &fx.lf, &wt25_plus, &fx.rf, ("s", 38, 0x601));
+    add_noisy_ont_spanning_reads(&mut reads, &fx.lf, &wt85_plus, &fx.rf, ("l", 2, 0x602));
+    let cfg = GenotypeConfig {
+        tech: TechMode::Ont,
+        assay: AssayMode::Wgs,
+        pcr: PcrMode::PcrFree,
+        ..GenotypeConfig::default()
+    };
+    let rm = genotype_locus(&fx.spec, &fx.ref_ctx, &reads, &cfg, None).repeat_mut;
+    assert_eq!(rm.status, RepeatMutStatus::Inconclusive, "{rm:?}");
+    assert_eq!(rm.filters, vec![VntrMutFilter::AlleleDropout], "{rm:?}");
     Ok(())
 }
