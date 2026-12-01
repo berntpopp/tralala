@@ -457,7 +457,7 @@ fn a_tandem_copy_read_loses_both_anchors() -> Result<(), String> {
 /// overlap the mate in sequence, so the aligned overlap counts them too (review of 8a6559f).
 #[test]
 fn a_soft_clipped_reference_pair_merges() -> Result<(), String> {
-    let (_, ctx, mut r1) = chr20_read(100, 151).ok_or("fixture")?;
+    let (locus, ctx, mut r1) = chr20_read(100, 151).ok_or("fixture")?;
     let (_, _, mut r2) = chr20_read(199, 151).ok_or("fixture")?;
     r1.cigar_ops = vec![147 << 4, (4 << 4) | 4];
     (r1.end0, r1.trail_soft_clip, r1.flag) = (r1.end0 - 4, 4, 0x63);
@@ -466,7 +466,7 @@ fn a_soft_clipped_reference_pair_merges() -> Result<(), String> {
     assert!(super::mates_overlap_as_aligned(
         (&r1, &r2),
         52,
-        (&ctx, &p, None)
+        (&ctx, &locus, &p, None)
     ));
     Ok(())
 }

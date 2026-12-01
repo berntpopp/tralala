@@ -154,12 +154,15 @@ enum RefShift {
 /// counted 22), or only past the reference tract (`HG002` `(GATA)5` beside a `GATA`-like
 /// flank, truth 24,40), does not say where the tract ends: no anchor, while the junction itself
 /// fits within the probe's `flank_max_err` share (rounded up): past it the anchor is misplaced,
-/// not ambiguous, and stays (catdense `chr9:33981103` lost a good left flank so).
+/// not ambiguous, and stays (catdense `chr9:33981103` lost a good left flank so). Among shifts
+/// tied at the fewest errors, `prefer` (the read's own alignment's) wins, then the shortest: a
+/// tract-long window inside a `TA`-rich flank reads `d` 20 and 22 alike (#111 `chr10:29833662`).
 fn ref_shift_right(
     seq: &[u8],
     (le, rs): (usize, usize),
     (near, tract, flank): (&[u8], &[u8], &[u8]),
     (min_anchor, unit, max_err): (usize, usize, f64),
+    prefer: Option<usize>,
 ) -> RefShift {
     let full_bp = seq.len().saturating_sub(rs);
     let piece_bp = full_bp.min(WINDOW_BP);
@@ -173,11 +176,11 @@ fn ref_shift_right(
     let at = |d: usize| hamming_mismatches(window, &reference[junction - d - lead..]);
     let at_junction = at(0);
     let max_err = f64_to_u32_clamped((max_err * usize_to_f64(window.len())).ceil()) as usize;
-    match (1..=t).map(|d| (at(d), d)).min() {
-        Some((e, d)) if e < at_junction && full_bp >= d + min_anchor && rs - le + d <= t => {
+    match (1..=t).map(|d| (at(d), Some(d) != prefer, d)).min() {
+        Some((e, _, d)) if e < at_junction && full_bp >= d + min_anchor && rs - le + d <= t => {
             RefShift::Move(d)
         }
-        Some((e, _)) if e <= at_junction && at_junction <= max_err => RefShift::Ambiguous,
+        Some((e, _, _)) if e <= at_junction && at_junction <= max_err => RefShift::Ambiguous,
         _ => RefShift::Keep,
     }
 }
@@ -188,12 +191,19 @@ fn ref_shift_left(
     (le, rs): (usize, usize),
     (flank, tract, near): (&[u8], &[u8], &[u8]),
     geom: (usize, usize, f64),
+    prefer: Option<usize>,
 ) -> RefShift {
     let rev = |x: &[u8]| x.iter().rev().copied().collect::<Vec<u8>>();
     let n = seq.len();
     let mirrored = (n - rs.min(n), n - le.min(n));
     let parts = (rev(near), rev(tract), rev(flank));
-    ref_shift_right(&rev(seq), mirrored, (&parts.0, &parts.1, &parts.2), geom)
+    ref_shift_right(
+        &rev(seq),
+        mirrored,
+        (&parts.0, &parts.1, &parts.2),
+        geom,
+        prefer,
+    )
 }
 
 /// [`ref_shift_right`]'s `(min_anchor, unit, max_err)`.
@@ -236,9 +246,9 @@ fn far_end_in_tract(
     let parts = ref_parts(ref_ctx, locus);
     let geom = shift_geom(locus, p);
     let shift = if left {
-        ref_shift_right(&seq[..end], (beg, end - b), parts, geom)
+        ref_shift_right(&seq[..end], (beg, end - b), parts, geom, None)
     } else {
-        ref_shift_left(&seq[beg..], (b, end - beg), parts, geom)
+        ref_shift_left(&seq[beg..], (b, end - beg), parts, geom, None)
     };
     shift != RefShift::Keep
 }
@@ -323,44 +333,94 @@ fn ref_check(
     ref_ctx: &LocusRefContext,
     (locus, p, _, contig): AnchorCtx<'_>,
 ) -> AnchorState {
+    let (Some(l), Some(r)) = (state.0, state.1) else {
+        return state;
+    };
+    if !p.junction_ref_check || l > r || r > seq.len() {
+        return state;
+    }
+    let (al, ar) = aligned_junctions(seq, read, locus);
+    if !trusted((seq, read), ref_ctx, (p, contig)) {
+        let near = near_tract((al, ar), seq.len());
+        let near_ok = !read.cigar_ops.is_empty()
+            && cleanly_aligned(seq, read, (p, contig))
+            && reference_mismatches((seq, read), ref_ctx, near)
+                .is_some_and(|m| m <= p.junction_ref_max_mismatch);
+        return if near_ok {
+            shift_to_alignment(seq, state, (al, ar), ((ref_ctx, locus, p), false))
+        } else {
+            state
+        };
+    }
+    if reads_reference_there((seq, read), ref_ctx, 0) {
+        return snap_to_alignment(seq, state, (al, ar), (ref_ctx, locus, p));
+    }
+    shift_to_alignment(seq, state, (al, ar), ((ref_ctx, locus, p), true))
+}
+
+/// Read positions of the tract at `(al, ar)` and [`WINDOW_BP`] of flank on each side, within a
+/// read of `n` bp.
+fn near_tract((al, ar): (i64, i64), n: usize) -> Option<(usize, usize)> {
+    let w = i64::try_from(WINDOW_BP).unwrap_or(0);
+    let at = |x: i64| usize::try_from(x.clamp(0, i64::try_from(n).unwrap_or(i64::MAX))).ok();
+    at(al - w).zip(at(ar + w))
+}
+
+/// Whether `read`'s own alignment can place its junctions: it has a `CIGAR`, explains the read
+/// cleanly ([`cleanly_aligned`]) and reads the reference there gap-free to within
+/// `junction_ref_max_mismatch` ([`reads_reference_there`]).
+fn trusted(
+    (seq, read): (&[u8], &RawReadRecord),
+    ref_ctx: &LocusRefContext,
+    (p, contig): (&ShortModelParams, Option<i32>),
+) -> bool {
+    !read.cigar_ops.is_empty()
+        && cleanly_aligned(seq, read, (p, contig))
+        && reads_reference_there((seq, read), ref_ctx, p.junction_ref_max_mismatch)
+}
+
+/// [`ref_check`]'s move of each junction off the read's alignment `(al, ar)` to it, when the
+/// shifted reference reads the junction's piece better there ([`RefShift::Move`]); an
+/// ambiguous junction is dropped when `drop`. A read whose alignment reads the reference
+/// near the tract ([`near_tract`]) but not over its whole length (sequencing errors further
+/// out) moves too, but drops nothing: its alignment agrees with the move (#111
+/// `chr10:29833662` `(TA)13`: reads with 3-7 errors far from it counted 2, called 2/13).
+fn shift_to_alignment(
+    seq: &[u8],
+    state: AnchorState,
+    (al, ar): (i64, i64),
+    ((ref_ctx, locus, p), drop): ((&LocusRefContext, &LocusSpec, &ShortModelParams), bool),
+) -> AnchorState {
     let (mut le, mut rs, mut l_bp, mut r_bp) = state;
     let (Some(l), Some(r)) = (le, rs) else {
         return state;
     };
-    if !p.junction_ref_check
-        || l > r
-        || r > seq.len()
-        || read.cigar_ops.is_empty()
-        || !cleanly_aligned(seq, read, (p, contig))
-        || !reads_reference_there((seq, read), ref_ctx, p.junction_ref_max_mismatch)
-    {
-        return state;
-    }
-    let (al, ar) = aligned_junctions(seq, read, locus);
-    if reads_reference_there((seq, read), ref_ctx, 0) {
-        return snap_to_alignment(seq, state, (al, ar), (ref_ctx, locus, p));
-    }
     let off = |q: usize, want: i64| i64::try_from(q).unwrap_or(i64::MAX) != want;
+    let gap = |a: i64, b: i64| usize::try_from(a - b).ok();
     let (parts, geom) = (ref_parts(ref_ctx, locus), shift_geom(locus, p));
     if off(r, ar) {
-        match ref_shift_right(seq, (l, r), parts, geom) {
+        match ref_shift_right(seq, (l, r), parts, geom, gap(ar, bp(r))) {
             RefShift::Move(d) if !off(r + d, ar) => {
                 (rs, r_bp) = (Some(r + d), r_bp.saturating_sub(d));
             }
-            RefShift::Ambiguous => (rs, r_bp) = (None, AMBIGUOUS_BP),
+            RefShift::Ambiguous if drop => (rs, r_bp) = (None, AMBIGUOUS_BP),
             _ => {}
         }
     }
     if off(l, al) {
-        match ref_shift_left(seq, (l, rs.unwrap_or(r)), parts, geom) {
+        match ref_shift_left(seq, (l, rs.unwrap_or(r)), parts, geom, gap(bp(l), al)) {
             RefShift::Move(d) if !off(l - d, al) => {
                 (le, l_bp) = (Some(l - d), l_bp.saturating_sub(d));
             }
-            RefShift::Ambiguous => (le, l_bp) = (None, AMBIGUOUS_BP),
+            RefShift::Ambiguous if drop => (le, l_bp) = (None, AMBIGUOUS_BP),
             _ => {}
         }
     }
     (le, rs, l_bp, r_bp)
+}
+
+fn bp(x: usize) -> i64 {
+    i64::try_from(x).unwrap_or(i64::MAX)
 }
 
 /// The junctions of an exact gap-free reference read moved to where its alignment puts the
@@ -387,8 +447,8 @@ fn snap_to_alignment(
     let ambiguous = |shift: RefShift, flank_bp: usize| {
         shift == RefShift::Ambiguous || flank_bp < p.min_short_anchor_bp
     };
-    let right = ambiguous(ref_shift_right(seq, (lj, rj), parts, geom), len - rj);
-    let left = ambiguous(ref_shift_left(seq, (lj, rj), parts, geom), lj);
+    let right = ambiguous(ref_shift_right(seq, (lj, rj), parts, geom, None), len - rj);
+    let left = ambiguous(ref_shift_left(seq, (lj, rj), parts, geom, None), lj);
     // A junction already where the alignment puts it keeps its anchor as placed.
     let pick = |was: (Option<usize>, usize), drop: bool, j: usize, bp: usize| match was.0 {
         Some(x) if x == j => was,
@@ -420,45 +480,96 @@ fn reads_reference_there(
     ref_ctx: &LocusRefContext,
     max_mismatch: usize,
 ) -> bool {
+    reference_mismatches((seq, read), ref_ctx, Some((0, seq.len())))
+        .is_some_and(|m| m <= max_mismatch)
+}
+
+/// Mismatches of `read`'s gap-free alignment against the reference where it lies, at read
+/// positions `near`; `None` when it is gapped, empty or off the reference window.
+fn reference_mismatches(
+    (seq, read): (&[u8], &RawReadRecord),
+    ref_ctx: &LocusRefContext,
+    near: Option<(usize, usize)>,
+) -> Option<usize> {
     if read.cigar_ops.iter().any(|&op| matches!(op & 0xF, 1 | 2)) {
-        return false;
+        return None;
     }
     let lead = read.lead_soft_clip as usize;
     let aligned = seq
         .get(lead..seq.len().saturating_sub(read.trail_soft_clip as usize))
-        .unwrap_or_default();
-    let off = usize::try_from(read.pos0 - i64::try_from(ref_ctx.win_start0).unwrap_or(0));
-    let Some(there) = off
-        .ok()
-        .and_then(|o| ref_ctx.ref_window.get(o..o + aligned.len()))
-    else {
-        return false;
-    };
-    !aligned.is_empty() && hamming_mismatches(aligned, there) <= max_mismatch
+        .filter(|a| !a.is_empty())?;
+    let off = usize::try_from(read.pos0 - i64::try_from(ref_ctx.win_start0).ok()?).ok()?;
+    let there = ref_ctx.ref_window.get(off..off + aligned.len())?;
+    let (lo, hi) = near?;
+    let (lo, hi) = (
+        lo.saturating_sub(lead),
+        hi.saturating_sub(lead).min(aligned.len()),
+    );
+    Some(hamming_mismatches(aligned.get(lo..hi)?, &there[lo..hi]))
 }
 
 /// Whether mates whose sequences overlap by `seq_ov` bp may merge: unless both are cleanly
 /// aligned gap-free reference reads ([`cleanly_aligned`], [`reads_reference_there`]), whose
 /// alignments, clips included, must then overlap by exactly as much. A tandem copy aliases their ends
 /// (catdense `chr20:36858311` `X(AC)20 X(AC)13 X`: a 348 bp fragment merged to 266 bp, one copy
-/// short, enclosed 14 units).
+/// short, enclosed 14 units). Other mates the aligner placed ([`placed`]) neither merge when
+/// both lie on one side of the tract ([`placed_clear_of_tract`]) nor when their alignments
+/// overlap by less than `seq_ov` minus the tract and `elsewhere_max_indel_bp`, more than any
+/// allele of the locus can hide (#111 `chr4:181403849`: a mate on a 95% copy 450 bp upstream
+/// merged with a locus mate 470 bp away through the copy's flank, enclosing 5 units of 9).
 pub(crate) fn mates_overlap_as_aligned(
     (r1, r2): (&RawReadRecord, &RawReadRecord),
     seq_ov: usize,
-    (ref_ctx, p, contig): (&LocusRefContext, &ShortModelParams, Option<i32>),
+    (ref_ctx, locus, p, contig): (&LocusRefContext, &LocusSpec, &ShortModelParams, Option<i32>),
 ) -> bool {
     let reference = |r: &RawReadRecord| {
         cleanly_aligned(&r.seq, r, (p, contig))
             && reads_reference_there((&r.seq, r), ref_ctx, p.junction_coord_max_mismatch)
     };
-    if !p.junction_ref_check || r1.ref_id != r2.ref_id || !reference(r1) || !reference(r2) {
+    if !p.junction_ref_check || r1.ref_id != r2.ref_id {
         return true;
     }
     // The sequence overlap holds clipped bases too: so does the alignment span compared.
-    let first = |r: &RawReadRecord| r.pos0 - i64::from(r.lead_soft_clip);
-    let past = |r: &RawReadRecord| r.end0 + i64::from(r.trail_soft_clip);
-    let aligned_ov = past(r1).min(past(r2)) - first(r1).max(first(r2));
-    aligned_ov == i64::try_from(seq_ov).unwrap_or(i64::MAX)
+    let ((f1, p1), (f2, p2)) = (clipped_span(r1), clipped_span(r2));
+    let aligned_ov = p1.min(p2) - f1.max(f2);
+    let seq_ov = i64::try_from(seq_ov).unwrap_or(i64::MAX);
+    if reference(r1) && reference(r2) {
+        return aligned_ov == seq_ov;
+    }
+    if !placed(r1, (p, contig)) || !placed(r2, (p, contig)) {
+        return true;
+    }
+    let tract = i64::try_from(locus.end.saturating_sub(locus.start0)).unwrap_or(i64::MAX);
+    let hidden = tract.saturating_add(i64::from(p.elsewhere_max_indel_bp));
+    !placed_clear_of_tract(&[r1, r2], locus, (p, contig))
+        && aligned_ov.saturating_add(hidden) >= seq_ov
+}
+
+/// `r`'s aligned reference span, its soft clips included.
+fn clipped_span(r: &RawReadRecord) -> (i64, i64) {
+    (
+        r.pos0 - i64::from(r.lead_soft_clip),
+        r.end0 + i64::from(r.trail_soft_clip),
+    )
+}
+
+/// Whether the aligner placed `r` ([`alignment_explains`]) on the locus contig (when known).
+fn placed(r: &RawReadRecord, (p, contig): (&ShortModelParams, Option<i32>)) -> bool {
+    alignment_explains(r, p) && contig.is_none_or(|c| c == r.ref_id)
+}
+
+/// Whether the aligner placed all of `reads` ([`placed`]), clips included, on one side of the
+/// tract: they hold none of it, so flank anchors on both sides are a nearby copy's (#111
+/// `chr4:181403849` `(AG)9`: mates on a 95% copy `(AG)5` 450 bp upstream enclosed 5 units).
+fn placed_clear_of_tract(
+    reads: &[&RawReadRecord],
+    locus: &LocusSpec,
+    geo: (&ShortModelParams, Option<i32>),
+) -> bool {
+    let at = |x: u64| i64::try_from(x).unwrap_or(i64::MAX);
+    let spans = || reads.iter().map(|r| clipped_span(r));
+    reads.iter().all(|r| placed(r, geo))
+        && (spans().all(|(_, e)| e <= at(locus.start0)) || spans().all(|(b, _)| b >= at(locus.end)))
 }
 
 /// A cleanly aligned read ([`cleanly_aligned`]) that reads the reference where it lies
@@ -478,6 +589,14 @@ fn coord_check(
     (locus, p, _, contig): AnchorCtx<'_>,
 ) -> AnchorState {
     let (le, rs, _, _) = state;
+    if p.junction_ref_check
+        && le.is_some()
+        && rs.is_some()
+        && seq == read.seq.as_slice()
+        && placed_clear_of_tract(&[read], locus, (p, contig))
+    {
+        return (None, None, AMBIGUOUS_BP, AMBIGUOUS_BP);
+    }
     if (le.is_none() && rs.is_none())
         || !p.junction_ref_check
         || !cleanly_aligned(seq, read, (p, contig))
