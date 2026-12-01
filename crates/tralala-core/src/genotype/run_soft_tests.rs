@@ -158,6 +158,64 @@ fn a_flank_snv_two_units_into_a_periodic_flank_keeps_the_count() -> TestResult {
     Ok(())
 }
 
+/// The called counts of a `(TC)14` locus at `FLANK` before a `TTTC`-periodic right flank, het
+/// haplotypes `(TC)n`, each read by forward 150 bp reads ending the given bp past the tract.
+fn call_tc_het(haps: &[(usize, &[usize])]) -> Result<Vec<u32>, Box<dyn std::error::Error>> {
+    let mut rng = RngStream::new(111, "SR111B_TC");
+    let near = b"GATCTTTCTTTCCTT";
+    let left = [random(&mut rng, FLANK - near.len()), near.to_vec()].concat();
+    let right = [b"TTTC".repeat(7), random(&mut rng, FLANK)].concat();
+    let hap = |n: usize| [&left[..], &b"TC".repeat(n), &right[..]].concat();
+    let window = hap(14);
+    let bed = format!(
+        "chr1\t{FLANK}\t{}\tID=T;MOTIFS=TC;STRUC=(TC)n\n",
+        FLANK + 28
+    );
+    let locus = parse_trgt_catalog(&bed)?.remove(0);
+    let ref_ctx = LocusRefContext::from_window(&locus, 0, &window)?;
+    let mut all = Vec::new();
+    for (i, &(n, past)) in haps.iter().enumerate() {
+        let ends: Vec<usize> = past.iter().map(|k| FLANK + 2 * n + k).collect();
+        all.extend(reads(&hap(n), &ends).into_iter().map(|mut r| {
+            r.qname.push(b'a' + u8::try_from(i).unwrap_or(0));
+            r
+        }));
+    }
+    let cfg = GenotypeConfig::default();
+    let profile = SampleProfile::calibrate(&[], &locus, &ref_ctx, 2, &cfg);
+    let job = LocusJob {
+        locus: &locus,
+        ref_ctx: &ref_ctx,
+        reads: &all,
+        ploidy: 2,
+        sex: cfg.sex,
+        max_long_reads: 0,
+        depth: crate::genotype::class_motif::MotifDepth::default(),
+        class_motif: crate::genotype::class_motif::ClassMotifParams::DEFAULT,
+    };
+    let alloc = AllocatedIrrEvidence {
+        extra_counts: BTreeMap::new(),
+        capture_efficiency: 1.0,
+    };
+    let c = genotype_short_locus(&job, &profile, &alloc, None);
+    Ok(c.alleles.iter().map(|a| a.repcn).collect())
+}
+
+/// #111 regression (HG002 `chr18:32601851` `(TC)14`, truth 18/20, before `TTTC`-periodic flank):
+/// every read ending in that flank fit 2 units fewer as well, with no flank SNV, and the call
+/// drifted to 16/20 (4 stutter reads count 16). A 2-unit alternative only stands for the
+/// reference length.
+#[test]
+fn a_het_beside_a_two_unit_periodic_flank_does_not_drift() -> TestResult {
+    let (h18, h20, h16): (&[usize], &[usize], &[usize]) = (
+        &[6, 10, 14, 18, 22, 60],
+        &[5, 9, 13, 21, 70],
+        &[8, 12, 16, 50],
+    );
+    assert_eq!(call_tc_het(&[(18, h18), (20, h20), (16, h16)])?, [18, 20]);
+    Ok(())
+}
+
 /// A real one-unit expansion beside the run keeps its evidence: `(TG)15(AG)13` reads in the run
 /// fit 15, and the reads past the run agree.
 #[test]
