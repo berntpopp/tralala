@@ -1,7 +1,7 @@
 # Known limits
 
-These are the known limits of the current release (v0.6.15), taken from its
-[release notes](https://github.com/berntpopp/tralala/releases/tag/v0.6.15). Each one links to its issue where
+These are the known limits of the current release (v0.6.16), taken from its
+[release notes](https://github.com/berntpopp/tralala/releases/tag/v0.6.16). Each one links to its issue where
 there is one. Check the release notes of the version you run; this page is updated with each release.
 
 ## Long reads
@@ -35,6 +35,14 @@ there is one. Check the release notes of the version you run; this page is updat
 - Catalogue loci whose reference span ends in a partial repeat unit still have about 4× the length-error rate of
   whole-unit loci (0.88% vs 0.23% in HG002) ([#100](https://github.com/berntpopp/tralala/issues/100)).
 - A homozygous VNTR frameshift with about one haplotype's worth of reads can be called heterozygous.
+- On real HG002 Illumina at 30x, about 0.25% of repeats without a variant are still called non-reference, and
+  0.1% pass with a length at least one unit off (24 of 25,491 SNV-free loci). Most are a second allele backed by
+  only 1–2 reads, mainly at dinucleotide repeats of 40–80 bp ([#111](https://github.com/berntpopp/tralala/issues/111)).
+- Reads from a paralogous copy that map with low `MAPQ` can still make a second allele. A rule on `MAPQ` alone
+  would also drop real alleles whose haplotype matches the paralog, so none is applied
+  ([#111](https://github.com/berntpopp/tralala/issues/111)).
+- At about 10x, a het expansion with only 1–3 reads spanning the normal allele can be called homozygous at one
+  in-between length; these calls are filtered (`LowGQ;WideCI`) ([#110](https://github.com/berntpopp/tralala/issues/110)).
 
 ## Run-level limits
 
