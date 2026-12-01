@@ -582,6 +582,10 @@ fn placed_clear_of_tract(
 /// read its flank as this one's far flank, called 28,34). Each side is read from its own end;
 /// only a copy read to within `junction_coord_max_mismatch` and `junction_coord_min_flank_bp`
 /// read bases past the junction name the copy (not the anchor: `chr1:27489453`'s 18 bp ones).
+/// A both-anchored read placed clear of the tract ([`placed_clear_of_tract`]) that reads the
+/// reference there to within `junction_ref_max_mismatch` loses both anchors too (#111
+/// `chr4:181403849`'s 95% copy); one that does not may be an allele the aligner parked on a
+/// tandem copy, and keeps them (`chr20:36858311`, `chr16:10652451`: dropped, 26,42 -> 28,42).
 fn coord_check(
     (seq, read): (&[u8], &RawReadRecord),
     state: AnchorState,
@@ -594,6 +598,7 @@ fn coord_check(
         && rs.is_some()
         && seq == read.seq.as_slice()
         && placed_clear_of_tract(&[read], locus, (p, contig))
+        && reads_reference_there((seq, read), ref_ctx, p.junction_ref_max_mismatch)
     {
         return (None, None, AMBIGUOUS_BP, AMBIGUOUS_BP);
     }
