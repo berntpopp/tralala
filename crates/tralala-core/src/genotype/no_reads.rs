@@ -218,7 +218,7 @@ pub(crate) fn flag_low_support(
 }
 
 /// Sets `low_support` and caps a clinical claim at `inconclusive` when it is set.
-fn apply_low_support(call: &mut LocusCall, low_support: bool) {
+pub(crate) fn apply_low_support(call: &mut LocusCall, low_support: bool) {
     call.low_support = low_support;
     let claims = |z: &str| matches!(z, "affected" | "at_risk" | "carrier");
     if low_support && call.str_zyg.as_deref().is_some_and(claims) {

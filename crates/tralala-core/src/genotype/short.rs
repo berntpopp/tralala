@@ -601,7 +601,7 @@ fn segment_supra_gq(post: &PosteriorSummary, tbl: &ModelTables) -> Option<u32> {
     post.map_indices.iter().any(supra).then_some(post.gq_exact)
 }
 
-/// Caps the call's `GQ` by [`segment_supra_gq`], the thin +-1-unit het cap (ws-9d) and #84's.
+/// Caps the call's `GQ` by [`segment_supra_gq`], then the `pass_gq` short-read caps and flags.
 fn final_gq(
     call: &mut LocusCall,
     (post, tbl): (&PosteriorSummary, &ModelTables),
@@ -609,12 +609,7 @@ fn final_gq(
     prof: &SampleProfile,
 ) {
     call.gq = call.gq.min(segment_supra_gq(post, tbl).unwrap_or(u32::MAX));
-    let units: Vec<u32> = (frags.enclosing.iter())
-        .map(|e| e.best_decomp.repcn)
-        .collect();
-    let pg = prof.short_model.pass_gq;
-    pg.cap_thin_pm1(call, &units);
-    pg.cap_unenclosable(call, prof, frags);
+    prof.short_model.pass_gq.short_caps(call, prof, frags);
 }
 
 /// [`genotype_short_locus`] and the call's #18 size-window `GQ` (before [`segment_supra_gq`]),

@@ -134,3 +134,58 @@ fn low_gq_thin_het_keeps_its_gq() {
     pg.cap_thin_pm1(&mut call, &units(11, 1));
     assert_eq!(call.gq, 7);
 }
+
+/// Enclosing reads: `n_a` at `a`, `n_b` at `b` (#111).
+fn reads(a: u32, n_a: usize, b: u32, n_b: usize) -> Vec<u32> {
+    let mut v = vec![a; n_a];
+    v.extend(std::iter::repeat_n(b, n_b));
+    v
+}
+
+fn thin_het(call: (u32, u32), enclosing: &[u32], partials: &[u32]) -> bool {
+    let mut c = het(call.0, call.1);
+    PassGqParams::DEFAULT.flag_thin_het(&mut c, enclosing, partials);
+    c.low_support
+}
+
+/// #111 B: HG002 `chr1:229925051` 12/14 from 12:14, 14:2 (`GQ` 22) and `chr18:24819909` 9/28
+/// from 9:9, 28:1 plus one partial past 9 units were `PASS`.
+#[test]
+fn two_read_second_allele_is_low_support() {
+    assert!(thin_het((12, 14), &reads(12, 14, 14, 2), &[3, 9, 12]));
+    assert!(thin_het((9, 28), &reads(9, 9, 28, 1), &[3, 6, 6, 12]));
+}
+
+#[test]
+fn true_hets_are_not_thin() {
+    // Balanced (14:12), a three-read minor, two reads plus a partial past the other allele,
+    // a two-read minor above the share limit (2 of 8), and a hom.
+    assert!(!thin_het((11, 12), &reads(11, 14, 12, 12), &[]));
+    assert!(!thin_het((12, 14), &reads(12, 14, 14, 3), &[]));
+    assert!(!thin_het((14, 16), &reads(14, 12, 16, 2), &[17]));
+    assert!(!thin_het((24, 25), &reads(25, 6, 24, 2), &[]));
+    assert!(!thin_het((9, 9), &reads(9, 27, 11, 2), &[]));
+}
+
+#[test]
+fn thin_depth_or_zero_share_is_not_thin() {
+    assert!(!thin_het((12, 14), &reads(12, 8, 14, 1), &[]));
+    let off = PassGqParams {
+        thin_het_max_minor_share: 0.0,
+        ..PassGqParams::DEFAULT
+    };
+    let mut c = het(12, 14);
+    off.flag_thin_het(&mut c, &reads(12, 14, 14, 2), &[]);
+    assert!(!c.low_support);
+}
+
+#[test]
+fn thin_het_is_low_support_and_keeps_its_genotype() -> TestResult {
+    let mut c = het(12, 14);
+    c.gq = 22;
+    PassGqParams::DEFAULT.flag_thin_het(&mut c, &reads(12, 14, 14, 2), &[]);
+    let r = row(&vcf(&[c], PassGqParams::DEFAULT)?);
+    assert_eq!(r[6], "LowSupport");
+    assert!(r[9].contains(":22:"), "GQ and GT unchanged: {}", r[9]);
+    Ok(())
+}

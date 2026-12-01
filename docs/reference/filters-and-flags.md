@@ -14,7 +14,7 @@ that sets it.
 | `NotAssessable` | The locus has no alleles but does have reads: too few for a genotype (`STR_FLAGS=THIN_EVIDENCE`), or a capture locus without in-repeat pairs, where an expansion cannot be assessed (`STR_FLAGS=CAPTURE_POOL_EMPTY`) |
 | `LowGQ` | `GQ` is below the floor of the read type: 15 for short reads, 10 for long reads (`pass_gq.low_gq_below_short` / `low_gq_below_long`, written in `##tralala_low_gq_below`). Not set on a band-certain long-read call (see below) |
 | `WideCI` | An allele's 95% interval spans 6 or more repeat units. Not set on a band-certain long-read call |
-| `LowSupport` | A second allele at `GQ` 5 or less with no enclosing or in-repeat support (short reads), or an allele from a single spanning long read |
+| `LowSupport` | A second allele at `GQ` 5 or less with no enclosing or in-repeat support (short reads), a short-read het whose minor allele has at most 2 reads at under 15% of 10 or more enclosing reads (`pass_gq.thin_het_max_minor_reads`, `thin_het_max_minor_share`, `thin_het_min_enclosing`; partial reads past the other allele count for a longer minor allele), or an allele from a single spanning long read |
 | `LowDepth` | Fewer than 4 reads or pairs of any kind, and no paired in-repeat pairs |
 | `SumRidge` | A biallelic expansion longer than the fragments: only the sum of the two alleles is well defined (`INFO/BIALLELIC_RIDGE`, `SUMCN`, `SUMCI`, `BOTH_GE`) |
 | `LowerBound` | An allele is longer than the reads can show (`lower_bound_bp` in the JSON). The motif GC lies outside the flank GC the sample was fitted on, and too few pure in-repeat pairs show that such reads survive, so the size is a lower bound. `REPCI` stays the interval that set `STR_BAND` |
