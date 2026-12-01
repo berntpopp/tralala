@@ -135,17 +135,28 @@ fn low_gq_thin_het_keeps_its_gq() {
     assert_eq!(call.gq, 7);
 }
 
-/// Enclosing reads: `n_a` at `a`, `n_b` at `b` (#111).
+/// Enclosing reads' tract bp: `n_a` at `a` units, `n_b` at `b` (`het`'s 3 bp unit, #111).
 fn reads(a: u32, n_a: usize, b: u32, n_b: usize) -> Vec<u32> {
-    let mut v = vec![a; n_a];
-    v.extend(std::iter::repeat_n(b, n_b));
+    let mut v = vec![3 * a; n_a];
+    v.extend(std::iter::repeat_n(3 * b, n_b));
     v
 }
 
+/// `partials` in units, as overhang bp.
 fn thin_het(call: (u32, u32), enclosing: &[u32], partials: &[u32]) -> bool {
     let mut c = het(call.0, call.1);
-    PassGqParams::DEFAULT.flag_thin_het(&mut c, enclosing, partials);
+    let bp: Vec<u32> = partials.iter().map(|u| 3 * u).collect();
+    PassGqParams::DEFAULT.flag_thin_het(&mut c, enclosing, &bp);
     c.low_support
+}
+
+/// #111: a read is the allele nearer in bp, not the one of its unit count. HG002
+/// `chr12:55768112` 14,18 bp (`GQ` 99): its 18 bp allele reads as 8 units, not 9.
+#[test]
+fn reads_count_for_the_allele_nearer_in_bp() {
+    let mut enclosing = vec![21; 14];
+    enclosing.extend([26; 10]);
+    assert!(!thin_het((7, 9), &enclosing, &[]));
 }
 
 /// #111 B: HG002 `chr1:229925051` 12/14 from 12:14, 14:2 (`GQ` 22) and `chr18:24819909` 9/28
