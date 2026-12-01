@@ -6,6 +6,9 @@
 //! is the same under both counts: it weighs them equally and the reads past the run decide.
 //! A flank periodic in a few units ties a few units: `AGAC|(AC)8` with the flank SNV `G>C`
 //! reads, within a few bp of that flank, as `(AC)10` exactly (#111 `chr11:130407484`, 8/10).
+//! Such a tie stands only when its other count is the reference length (the SNV's haplotype,
+//! as #105 keeps it on long reads): beside a `TTTC` flank every `(TC)n` read ties `n - 2` with
+//! no SNV at all, and a real 18/20 het drifted to 16/20 (`chr18:32601851`).
 
 use crate::catalog::LocusSpec;
 use crate::genotype::fragment::{ClassifyEnv, EnclosingFrag};
@@ -25,7 +28,15 @@ pub(super) fn run_alt(
     if !fr.soft_run_count {
         return None;
     }
-    let geom = |u: usize| (u, fr.edge_flank_slack, env.p.junction_refine_max_units);
+    let ref_bp = usize::try_from(locus.ref_len_bp()).unwrap_or(usize::MAX);
+    let geom = |u: usize| {
+        (
+            u,
+            fr.edge_flank_slack,
+            env.p.junction_refine_max_units,
+            ref_bp,
+        )
+    };
     let [unit] = &locus.motifs_ref_oriented[..] else {
         return None;
     };
@@ -42,7 +53,8 @@ pub(super) fn run_alt(
 }
 
 /// The right junction `j` of the tract `seq[t0..j]` (`flank`: the right flank) moved by `d` units,
-/// `|d| <= max_units`, fits as well: the `|d|` units between the two junctions repeat the
+/// `|d| <= max_units` (`|d| > 1` only onto the reference's `ref_bp`), fits as well: the `|d|`
+/// units between the two junctions repeat the
 /// tract's previous `|d|`, differ from the flank's first `|d|` units in `1..=slack` bases, and
 /// the read ends where the flank is still periodic with their length, so its bases past them
 /// compare alike either way.
@@ -50,10 +62,18 @@ fn side_alt(
     seq: &[u8],
     (t0, j): (usize, usize),
     flank: &[u8],
-    (u, slack, max_units): (usize, usize, usize),
+    (u, slack, max_units, ref_bp): (usize, usize, usize, usize),
 ) -> Option<i32> {
     let fits = |d: i32| {
         let width = u * usize::try_from(d.unsigned_abs()).unwrap_or(usize::MAX);
+        let other_bp = if d < 0 {
+            (j - t0).checked_sub(width)
+        } else {
+            Some(j - t0 + width)
+        };
+        if d.unsigned_abs() > 1 && other_bp != Some(ref_bp) {
+            return false;
+        }
         let at = if d < 0 { j.checked_sub(width) } else { Some(j) };
         let Some(at) = at.filter(|&x| x >= t0 + width && x + width <= seq.len()) else {
             return false;
