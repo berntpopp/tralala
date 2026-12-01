@@ -8,6 +8,8 @@ Releases ship as [GitHub releases](https://github.com/berntpopp/tralala/releases
 
 ## [Unreleased]
 
+## [0.6.16] - 2026-12-01
+
 ### Fixed
 - Short reads: reads from a nearby copy of a repeat no longer enclose it. Mates the aligner placed on one side of the repeat do not merge, and neither do mates whose alignments lie further apart than any allele allows; a read placed clear of the repeat, reading the reference where it lies, that still finds both flanks loses its anchors. At a 95%-identical copy 450 bp upstream of HG002 `chr4:181403849` `(AG)9`, this removes a false 5/9 het. (#111)
 - Short reads: a read ending inside a periodic flank next to the repeat no longer counts the repeat short when a sequencing error or two make several flank positions fit equally well. HG002 `chr10:29833662` `(TA)13` is no longer called 2/13. (#111)
@@ -229,7 +231,8 @@ First tagged release: a clean-room pure-Rust tandem repeat caller for STRs, inte
 - Haploid long-read loci rescue expansions too long to span, stream mode rescues mates split across loci, and methylation phasing is disabled for karyotypes with two or more X copies.
 - Counts in BAM/BAI/CSI headers are capped, so hostile files cannot trigger multi-GB allocations.
 
-[Unreleased]: https://github.com/berntpopp/tralala/compare/v0.6.15...HEAD
+[Unreleased]: https://github.com/berntpopp/tralala/compare/v0.6.16...HEAD
+[0.6.16]: https://github.com/berntpopp/tralala/releases/tag/v0.6.16
 [0.6.15]: https://github.com/berntpopp/tralala/releases/tag/v0.6.15
 [0.6.14]: https://github.com/berntpopp/tralala/releases/tag/v0.6.14
 [0.6.13]: https://github.com/berntpopp/tralala/releases/tag/v0.6.13
