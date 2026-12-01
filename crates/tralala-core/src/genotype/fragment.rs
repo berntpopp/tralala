@@ -362,7 +362,8 @@ fn try_merged_pair(
         return false;
     };
     let (ov_beg, ov_end) = merged.overlap_bounds;
-    if !mates_overlap_as_aligned((r1, r2), ov_end - ov_beg, (env.ref_ctx, &env.p, env.contig)) {
+    let geo = (env.ref_ctx, env.locus, &env.p, env.contig);
+    if !mates_overlap_as_aligned((r1, r2), ov_end - ov_beg, geo) {
         return false;
     }
     let syn_len = merged.seq.len();
@@ -370,11 +371,7 @@ fn try_merged_pair(
         qname: r1.qname.clone(),
         seq: merged.seq,
         qual: merged.qual,
-        ref_id: if r1.is_unmapped() {
-            r2.ref_id
-        } else {
-            r1.ref_id
-        },
+        ref_id: if r1.is_unmapped() { r2 } else { r1 }.ref_id,
         pos0: if !r1.is_unmapped() && !r2.is_unmapped() {
             r1.pos0.min(r2.pos0)
         } else {
