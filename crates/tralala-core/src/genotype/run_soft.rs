@@ -4,14 +4,17 @@
 //! read fits `c` exactly and `c - 1` with the moved unit's substitution. That substitution is the
 //! sample's, shared by every read and paid once per locus, not per read, so the read's likelihood
 //! is the same under both counts: it weighs them equally and the reads past the run decide.
+//! A flank periodic in a few units ties a few units: `AGAC|(AC)8` with the flank SNV `G>C`
+//! reads, within a few bp of that flank, as `(AC)10` exactly (#111 `chr11:130407484`, 8/10).
 
 use crate::catalog::LocusSpec;
 use crate::genotype::fragment::{ClassifyEnv, EnclosingFrag};
 use crate::genotype::fragment_anchor::{ReadAnchorHit, hamming_mismatches};
 use crate::num::nearest_units;
 
-/// Units from the read's hard-junction count to its other count (`-1` or `+1`) when one junction
-/// is ambiguous ([`side_alt`]; the right junction first), else `None`. Single-motif loci only.
+/// Units from the read's hard-junction count to its other count (`±1` up to
+/// `±junction_refine_max_units`, the fewest first) when one junction is ambiguous ([`side_alt`];
+/// the right junction first), else `None`. Single-motif loci only.
 /// ponytail: one side; a read ambiguous at both junctions keeps only its right side's other count.
 pub(super) fn run_alt(
     hit: &ReadAnchorHit,
@@ -22,7 +25,7 @@ pub(super) fn run_alt(
     if !fr.soft_run_count {
         return None;
     }
-    let slack = fr.edge_flank_slack;
+    let geom = |u: usize| (u, fr.edge_flank_slack, env.p.junction_refine_max_units);
     let [unit] = &locus.motifs_ref_oriented[..] else {
         return None;
     };
@@ -32,34 +35,39 @@ pub(super) fn run_alt(
         return None;
     }
     let rev = |s: &[u8]| s.iter().rev().copied().collect::<Vec<u8>>();
-    side_alt(seq, (le, rs), right, (u, slack)).or_else(|| {
+    side_alt(seq, (le, rs), right, geom(u)).or_else(|| {
         let m = seq.len();
-        side_alt(&rev(seq), (m - rs, m - le), &rev(left), (u, slack))
+        side_alt(&rev(seq), (m - rs, m - le), &rev(left), geom(u))
     })
 }
 
-/// The right junction `j` of the tract `seq[t0..j]` (`flank`: the right flank) moved by `d` units
-/// fits as well: the unit between the two junctions repeats the tract's previous unit, differs
-/// from the flank's first unit in `1..=slack` bases, and the read ends where the flank is still
-/// periodic with the unit's length, so its bases past the moved unit compare alike either way.
+/// The right junction `j` of the tract `seq[t0..j]` (`flank`: the right flank) moved by `d` units,
+/// `|d| <= max_units`, fits as well: the `|d|` units between the two junctions repeat the
+/// tract's previous `|d|`, differ from the flank's first `|d|` units in `1..=slack` bases, and
+/// the read ends where the flank is still periodic with their length, so its bases past them
+/// compare alike either way.
 fn side_alt(
     seq: &[u8],
     (t0, j): (usize, usize),
     flank: &[u8],
-    (u, slack): (usize, usize),
+    (u, slack, max_units): (usize, usize, usize),
 ) -> Option<i32> {
-    [-1_i32, 1].into_iter().find(|&d| {
-        let a = if d < 0 { j.checked_sub(u) } else { Some(j) };
-        let Some(a) = a.filter(|&a| a >= t0 + u && a + u <= seq.len()) else {
+    let fits = |d: i32| {
+        let width = u * usize::try_from(d.unsigned_abs()).unwrap_or(usize::MAX);
+        let at = if d < 0 { j.checked_sub(width) } else { Some(j) };
+        let Some(at) = at.filter(|&x| x >= t0 + width && x + width <= seq.len()) else {
             return false;
         };
-        let (unit, n) = (&seq[a..a + u], seq.len() - a - u);
-        let mm = hamming_mismatches(unit, flank.get(..u).unwrap_or_default());
-        unit == &seq[a - u..a]
+        let (moved, rest) = (&seq[at..at + width], seq.len() - at - width);
+        let mm = hamming_mismatches(moved, flank.get(..width).unwrap_or_default());
+        moved == &seq[at - width..at]
             && (1..=slack).contains(&mm)
-            && flank.len() >= u + n
-            && flank[..n] == flank[u..u + n]
-    })
+            && flank.len() >= width + rest
+            && flank[..rest] == flank[width..width + rest]
+    };
+    (1..=i32::try_from(max_units.max(1)).unwrap_or(1))
+        .flat_map(|m| [-m, m])
+        .find(|&d| fits(d))
 }
 
 /// Keeps an ambiguous read's other count only when some unambiguous enclosing read counts it:
