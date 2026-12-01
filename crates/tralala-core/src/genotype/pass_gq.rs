@@ -41,9 +41,9 @@ pub struct PassGqParams {
     /// off. Partials and pairs alone set its exact size (#84 sim exome: 2 of 12 such `PASS`
     /// calls wrong, `RCPS_EIF4A3` 10/10 as 8/8 `GQ` 16, against 1.1 % of enclosed ones).
     pub unenclosable_max_gq: u32,
-    /// A short-read het whose minor allele has at most this many reads (its enclosing reads,
-    /// plus partials past the other allele when it is the longer one) is `LowSupport` (`2`, #111
-    /// HG002: 12/14 from 12:14, 14:2 `GQ` 22 on a hom-ref locus).
+    /// A short-read het whose minor allele has at most this many reads (enclosing reads nearer
+    /// it in bp, plus partials past the other allele when it is the longer one) is `LowSupport`
+    /// (`2`, #111 HG002: 12/14 from 12:14, 14:2 `GQ` 22 on a hom-ref locus).
     pub thin_het_max_minor_reads: u32,
     /// ...with at least this many enclosing reads at the locus (`10`: 9/28 from 9:9, 28:1).
     pub thin_het_min_enclosing: u32,
@@ -78,39 +78,47 @@ impl PassGqParams {
             .collect();
         self.cap_thin_pm1(call, &units);
         self.cap_unenclosable(call, prof, frags);
-        let partials: Vec<u32> = (frags.flanking_partials.iter())
-            .map(|f| f.min_units)
+        let bp = |e: &super::fragment::EnclosingFrag| {
+            u32::try_from(e.repeat_seq.len()).unwrap_or(u32::MAX)
+        };
+        let enclosing_bp: Vec<u32> = frags.enclosing.iter().map(bp).collect();
+        let partial_bp: Vec<u32> = (frags.flanking_partials.iter())
+            .map(|f| f.overhang_bp)
             .collect();
-        self.flag_thin_het(call, &units, &partials);
+        self.flag_thin_het(call, &enclosing_bp, &partial_bp);
     }
 
     /// Sets `LowSupport` on a short-read het whose minor allele is thin (`thin_het_*`):
-    /// `enclosing_units` are the enclosing reads' unit counts, `partial_units` the flanking
-    /// partials' minimum counts. The genotype and `GQ` stay; only `FILTER` changes (#111).
-    pub fn flag_thin_het(
-        &self,
-        call: &mut LocusCall,
-        enclosing_units: &[u32],
-        partial_units: &[u32],
-    ) {
+    /// `enclosing_bp` are the enclosing reads' tract lengths, each a read of the allele nearer
+    /// in bp (both on a tie), as the length model sees it: a unit count can differ from the
+    /// allele's at an impure edge (#111 HG002 14,18 bp `CT` from 7 and 8 units). `partial_bp`
+    /// are the flanking partials' overhangs. The genotype and `GQ` stay; only `FILTER` changes.
+    pub fn flag_thin_het(&self, call: &mut LocusCall, enclosing_bp: &[u32], partial_bp: &[u32]) {
         let [a, b] = call.alleles.as_slice() else {
             return;
         };
-        let n = |u: u32| enclosing_units.iter().filter(|&&x| x == u).count();
-        let (minor, other) = if n(a.repcn) <= n(b.repcn) {
-            (a.repcn, b.repcn)
-        } else {
-            (b.repcn, a.repcn)
+        let (a, b) = (a.allele_bp, b.allele_bp);
+        let near = |x: u32, y: u32| {
+            enclosing_bp
+                .iter()
+                .filter(|&&l| l.abs_diff(x) <= l.abs_diff(y))
+                .count()
         };
+        let (minor, other) = if near(a, b) <= near(b, a) {
+            (a, b)
+        } else {
+            (b, a)
+        };
+        let reads = near(minor, other);
         // A partial past the other allele can only be a read of the longer minor allele.
-        let past = (partial_units.iter())
+        let past = (partial_bp.iter())
             .filter(|&&p| minor > other && p > other)
             .count();
-        let depth = enclosing_units.len();
-        let share = crate::num::usize_to_f64(n(minor)) / crate::num::usize_to_f64(depth.max(1));
+        let depth = enclosing_bp.len();
+        let share = crate::num::usize_to_f64(reads) / crate::num::usize_to_f64(depth.max(1));
         let thin = minor != other
             && u32::try_from(depth).is_ok_and(|d| d >= self.thin_het_min_enclosing)
-            && u32::try_from(n(minor) + past).is_ok_and(|r| r <= self.thin_het_max_minor_reads)
+            && u32::try_from(reads + past).is_ok_and(|r| r <= self.thin_het_max_minor_reads)
             && share < self.thin_het_max_minor_share;
         if thin && !call.low_support {
             super::no_reads::apply_low_support(call, true);
