@@ -677,3 +677,7 @@ mod short_end;
 #[cfg(test)]
 #[path = "fragment_anchor_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "fragment_anchor_flank_tests.rs"]
+mod flank_tests;
