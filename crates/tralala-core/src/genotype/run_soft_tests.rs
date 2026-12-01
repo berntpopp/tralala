@@ -103,6 +103,61 @@ fn reads_ending_in_the_run_leave_the_count_to_reads_past_it() -> TestResult {
     Ok(())
 }
 
+/// The called counts of a het sample with haplotypes `haps` over `window` (the `(AC)8` locus at
+/// `FLANK`), read by 12 forward 150 bp reads of each haplotype: 4 holding 10-22 bp of the left
+/// flank (inside its `AGAC` run), 8 holding 40-110 bp.
+fn call_haps(window: &[u8], haps: [&[u8]; 2]) -> Result<Vec<u32>, Box<dyn std::error::Error>> {
+    let bed = format!(
+        "chr1\t{FLANK}\t{}\tID=T;MOTIFS=AC;STRUC=(AC)n\n",
+        FLANK + 16
+    );
+    let locus = parse_trgt_catalog(&bed)?.remove(0);
+    let ref_ctx = LocusRefContext::from_window(&locus, 0, window)?;
+    let ends = [10, 14, 18, 22, 40, 50, 60, 70, 80, 90, 100, 110].map(|k| FLANK - k + READ);
+    let mut all = reads(haps[0], &ends);
+    all.extend(reads(haps[1], &ends).into_iter().map(|mut r| {
+        r.qname.push(b'b');
+        r
+    }));
+    let cfg = GenotypeConfig::default();
+    let profile = SampleProfile::calibrate(&[], &locus, &ref_ctx, 2, &cfg);
+    let job = LocusJob {
+        locus: &locus,
+        ref_ctx: &ref_ctx,
+        reads: &all,
+        ploidy: 2,
+        sex: cfg.sex,
+        max_long_reads: 0,
+        depth: crate::genotype::class_motif::MotifDepth::default(),
+        class_motif: crate::genotype::class_motif::ClassMotifParams::DEFAULT,
+    };
+    let alloc = AllocatedIrrEvidence {
+        extra_counts: BTreeMap::new(),
+        capture_efficiency: 1.0,
+    };
+    let c = genotype_short_locus(&job, &profile, &alloc, None);
+    Ok(c.alleles.iter().map(|a| a.repcn).collect())
+}
+
+/// #111 `chr11:130407484` `(AC)8` after an `AGAC`-periodic flank: a het SNV `G>C` on the last
+/// flank base reads as 2 more units to a read holding under ~20 bp of that flank (it fits them
+/// a flank period early exactly), called 8/10. Such reads weigh 8 and 10 alike and the reads
+/// past the flank run decide: 8/8. A real `(AC)10` allele keeps its call.
+#[test]
+fn a_flank_snv_two_units_into_a_periodic_flank_keeps_the_count() -> TestResult {
+    let mut rng = RngStream::new(111, "SR111_FLANK_SNV");
+    let near = b"TCGATGTAGAGACAGACAGACAGACAGACAG";
+    let left = [random(&mut rng, FLANK - near.len()), near.to_vec()].concat();
+    let right = [b"AGAATGGGGCAGGGTTTGC".to_vec(), random(&mut rng, FLANK)].concat();
+    let window = [&left[..], &b"AC".repeat(8), &right[..]].concat();
+    let mut snv = window.clone();
+    snv[FLANK - 1] = b'C';
+    assert_eq!(call_haps(&window, [&window, &snv])?, [8, 8]);
+    let ten = [&left[..], &b"AC".repeat(10), &right[..]].concat();
+    assert_eq!(call_haps(&window, [&window, &ten])?, [8, 10]);
+    Ok(())
+}
+
 /// A real one-unit expansion beside the run keeps its evidence: `(TG)15(AG)13` reads in the run
 /// fit 15, and the reads past the run agree.
 #[test]
