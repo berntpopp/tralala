@@ -8,6 +8,12 @@ Releases ship as [GitHub releases](https://github.com/berntpopp/tralala/releases
 
 ## [Unreleased]
 
+### Fixed
+- Short reads: a het whose second allele rests on one or two reads no longer passes. When the minor allele has at most 2 reads (its enclosing reads, plus partial reads longer than the other allele) and under 15% of 10 or more enclosing reads, the call keeps its genotype and `GQ` and gets `FILTER=LowSupport`. On HG002 Illumina, `chr1:229925051` 12/14 (14:2 of 16 reads) and `chr18:24819909` 9/28 (28:1 of 10) no longer pass; a 2-of-8 minor allele still passes, because real hets show that split. (#111)
+
+### Changed
+- **Default:** new `pass_gq` keys `thin_het_max_minor_reads` (2), `thin_het_min_enclosing` (10) and `thin_het_max_minor_share` (0.15; 0 turns the rule off). (#111)
+
 ## [0.6.16] - 2026-12-01
 
 ### Fixed

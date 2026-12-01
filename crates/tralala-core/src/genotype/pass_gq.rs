@@ -41,6 +41,15 @@ pub struct PassGqParams {
     /// off. Partials and pairs alone set its exact size (#84 sim exome: 2 of 12 such `PASS`
     /// calls wrong, `RCPS_EIF4A3` 10/10 as 8/8 `GQ` 16, against 1.1 % of enclosed ones).
     pub unenclosable_max_gq: u32,
+    /// A short-read het whose minor allele has at most this many reads (its enclosing reads,
+    /// plus partials past the other allele when it is the longer one) is `LowSupport` (`2`, #111
+    /// HG002: 12/14 from 12:14, 14:2 `GQ` 22 on a hom-ref locus).
+    pub thin_het_max_minor_reads: u32,
+    /// ...with at least this many enclosing reads at the locus (`10`: 9/28 from 9:9, 28:1).
+    pub thin_het_min_enclosing: u32,
+    /// ...and the minor allele under this share of them (`0.15`; `0` turns it off). A 2-of-8
+    /// minor (25%) stays: HG002 real hets show that split (14/16 from 14:6, 16:2).
+    pub thin_het_max_minor_share: f64,
 }
 
 impl PassGqParams {
@@ -51,7 +60,62 @@ impl PassGqParams {
         thin_pm1_max_minor_fragments: 3,
         long_band_pass: true,
         unenclosable_max_gq: 14,
+        thin_het_max_minor_reads: 2,
+        thin_het_min_enclosing: 10,
+        thin_het_max_minor_share: 0.15,
     };
+
+    /// The short-read caps and flags of a finished call: [`Self::cap_thin_pm1`] (ws-9d),
+    /// [`Self::cap_unenclosable`] (#84) and [`Self::flag_thin_het`] (#111).
+    pub(crate) fn short_caps(
+        &self,
+        call: &mut LocusCall,
+        prof: &SampleProfile,
+        frags: &ClassifiedFragments,
+    ) {
+        let units: Vec<u32> = (frags.enclosing.iter())
+            .map(|e| e.best_decomp.repcn)
+            .collect();
+        self.cap_thin_pm1(call, &units);
+        self.cap_unenclosable(call, prof, frags);
+        let partials: Vec<u32> = (frags.flanking_partials.iter())
+            .map(|f| f.min_units)
+            .collect();
+        self.flag_thin_het(call, &units, &partials);
+    }
+
+    /// Sets `LowSupport` on a short-read het whose minor allele is thin (`thin_het_*`):
+    /// `enclosing_units` are the enclosing reads' unit counts, `partial_units` the flanking
+    /// partials' minimum counts. The genotype and `GQ` stay; only `FILTER` changes (#111).
+    pub fn flag_thin_het(
+        &self,
+        call: &mut LocusCall,
+        enclosing_units: &[u32],
+        partial_units: &[u32],
+    ) {
+        let [a, b] = call.alleles.as_slice() else {
+            return;
+        };
+        let n = |u: u32| enclosing_units.iter().filter(|&&x| x == u).count();
+        let (minor, other) = if n(a.repcn) <= n(b.repcn) {
+            (a.repcn, b.repcn)
+        } else {
+            (b.repcn, a.repcn)
+        };
+        // A partial past the other allele can only be a read of the longer minor allele.
+        let past = (partial_units.iter())
+            .filter(|&&p| minor > other && p > other)
+            .count();
+        let depth = enclosing_units.len();
+        let share = crate::num::usize_to_f64(n(minor)) / crate::num::usize_to_f64(depth.max(1));
+        let thin = minor != other
+            && u32::try_from(depth).is_ok_and(|d| d >= self.thin_het_min_enclosing)
+            && u32::try_from(n(minor) + past).is_ok_and(|r| r <= self.thin_het_max_minor_reads)
+            && share < self.thin_het_max_minor_share;
+        if thin && !call.low_support {
+            super::no_reads::apply_low_support(call, true);
+        }
+    }
 
     /// The `LowGQ` floor for a call of this read technology (`Auto` counts as short).
     #[must_use]
