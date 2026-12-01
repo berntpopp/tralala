@@ -1,7 +1,7 @@
 # Known limits
 
-These are the known limits of the current release (v0.6.16), taken from its
-[release notes](https://github.com/berntpopp/tralala/releases/tag/v0.6.16). Each one links to its issue where
+These are the known limits of the current release (v0.6.17), taken from its
+[release notes](https://github.com/berntpopp/tralala/releases/tag/v0.6.17). Each one links to its issue where
 there is one. Check the release notes of the version you run; this page is updated with each release.
 
 ## Long reads
@@ -10,7 +10,7 @@ there is one. Check the release notes of the version you run; this page is updat
   het ([#98](https://github.com/berntpopp/tralala/issues/98)).
 - On ONT at 15–20x, one-unit hets in dinucleotide repeats of 20–40 units are uncertain in both directions: about
   5–17% are called hom, and a similar share of homs are called het
-  ([#66](https://github.com/berntpopp/tralala/issues/66)).
+  ([#106](https://github.com/berntpopp/tralala/issues/106)).
 - On ONT, about 1% of repeats without a variant are still called non-reference (16 of 1,640 SNV-free HG002
   holdout loci) ([#95](https://github.com/berntpopp/tralala/issues/95)).
 - Without haplotags, ONT one-unit hets at dinucleotide repeats at about 14x are found 1–2.5 points less often
@@ -36,8 +36,11 @@ there is one. Check the release notes of the version you run; this page is updat
   whole-unit loci (0.88% vs 0.23% in HG002) ([#100](https://github.com/berntpopp/tralala/issues/100)).
 - A homozygous VNTR frameshift with about one haplotype's worth of reads can be called heterozygous.
 - On real HG002 Illumina at 30x, about 0.25% of repeats without a variant are still called non-reference, and
-  0.1% pass with a length at least one unit off (24 of 25,491 SNV-free loci). Most are a second allele backed by
-  only 1–2 reads, mainly at dinucleotide repeats of 40–80 bp ([#111](https://github.com/berntpopp/tralala/issues/111)).
+  0.08% pass with a length at least one unit off (21 of 25,491 SNV-free loci). A second allele
+  with 1–2 reads at a locus with fewer than 10 enclosing reads (e.g. 2 of 8) still passes, because real hets show
+  the same split. The other way round, 12 of 7,443 real hets (0.16%) with only 1–2 reads on one allele are now
+  `LowSupport` instead of PASS
+  ([#111](https://github.com/berntpopp/tralala/issues/111)).
 - Reads from a paralogous copy that map with low `MAPQ` can still make a second allele. A rule on `MAPQ` alone
   would also drop real alleles whose haplotype matches the paralog, so none is applied
   ([#111](https://github.com/berntpopp/tralala/issues/111)).

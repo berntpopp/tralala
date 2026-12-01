@@ -7,7 +7,7 @@
   <a href="rust-toolchain.toml"><img src="https://img.shields.io/badge/rust-1.99.1-dea584?logo=rust&logoColor=white" alt="Rust 1.99.1"></a>
   <a href="Cargo.toml"><img src="https://img.shields.io/badge/edition-2024-dea584?logo=rust&logoColor=white" alt="Edition 2024"></a>
   <a href="Cargo.toml"><img src="https://img.shields.io/badge/unsafe-forbidden-brightgreen" alt="unsafe forbidden"></a>
-  <a href="https://github.com/berntpopp/tralala/releases/tag/v0.6.16"><img src="https://img.shields.io/badge/version-v0.6.16-informational" alt="Version v0.6.16"></a>
+  <a href="https://github.com/berntpopp/tralala/releases/tag/v0.6.17"><img src="https://img.shields.io/badge/version-v0.6.17-informational" alt="Version v0.6.17"></a>
 </p>
 
 **tralala** is a tandem repeat caller written in pure Rust. It sizes short tandem repeats (STRs) and variable

@@ -8,6 +8,8 @@ Releases ship as [GitHub releases](https://github.com/berntpopp/tralala/releases
 
 ## [Unreleased]
 
+## [0.6.17] - 2026-12-01
+
 ### Fixed
 - Short reads: a het whose second allele rests on one or two reads no longer passes. When the minor allele has at most 2 reads (enclosing reads nearer it in length than the other allele, plus partial reads longer than the other allele) and under 15% of 10 or more enclosing reads, the call keeps its genotype and `GQ` and gets `FILTER=LowSupport`. On HG002 Illumina, `chr1:229925051` 12/14 (14:2 of 16 reads) and `chr18:24819909` 9/28 (28:1 of 10) no longer pass; a 2-of-8 minor allele still passes, because real hets show that split. (#111)
 
@@ -237,7 +239,8 @@ First tagged release: a clean-room pure-Rust tandem repeat caller for STRs, inte
 - Haploid long-read loci rescue expansions too long to span, stream mode rescues mates split across loci, and methylation phasing is disabled for karyotypes with two or more X copies.
 - Counts in BAM/BAI/CSI headers are capped, so hostile files cannot trigger multi-GB allocations.
 
-[Unreleased]: https://github.com/berntpopp/tralala/compare/v0.6.16...HEAD
+[Unreleased]: https://github.com/berntpopp/tralala/compare/v0.6.17...HEAD
+[0.6.17]: https://github.com/berntpopp/tralala/releases/tag/v0.6.17
 [0.6.16]: https://github.com/berntpopp/tralala/releases/tag/v0.6.16
 [0.6.15]: https://github.com/berntpopp/tralala/releases/tag/v0.6.15
 [0.6.14]: https://github.com/berntpopp/tralala/releases/tag/v0.6.14
