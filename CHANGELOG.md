@@ -8,6 +8,16 @@ Releases ship as [GitHub releases](https://github.com/berntpopp/tralala/releases
 
 ## [Unreleased]
 
+## [0.6.18] - 2026-12-03
+
+### Performance
+- Direct full-mode CRAM decoding (`cram_lite`), zero-allocation mate resolution, 8-bit canonical Huffman LUT, faster rANS decoding, and exact batch-level shared-container tracking cut wall time and peak memory on whole-genome runs with byte-identical VCF and TSV calls: HG002 ONT CRAM `2:09 → 0:17` (**7.7×** faster, peak RAM `1,376 → 310 MB`, **−77%**), CHM Illumina CRAM `2:43 → 0:48` (**3.4×** faster, peak RAM `1,036 → 295 MB`, **−72%**), HG002 Revio HiFi BAM `0:50 → 0:07` (**6.9×** faster, peak RAM `475 → 310 MB`, **−35%**), HG002 Illumina BAM `0:49 → 0:27` (**1.8×** faster), and Cas9 HiFi `puretarget` `final calls` **2.1×** faster.
+- Faster short-read `GC` tract survival calibration (5.3×–6.9× via integer GC histogram and grouped `KneeTerms`), header-only BAM/CRAM sink-sweep body skipping, rewritten purity scanning, bounded Myers64 & partial-unit Viterbi pruning, pre-decomposed long-read consensus reuse, coarse parallel VNTR classification, pass-2 WGS read skip, and an exact zero-read shortcut for short-read repeat-mutation evaluation.
+
+### Fixed
+- CRAM decoder: reject duplicate order-1 rANS contexts (preventing ~335 MB allocations per block on malformed files) and reject malformed or over-subscribed canonical Huffman tables; fix 3-read linked mate-chain `TLEN` and unify `headers_fallback` virtual offsets across straddling `frag_gc` windows.
+- Harvest & core: fix worker-thread starvation under sliding-window backpressure, preserve BAM qualities and CRAM mate coordinates under `--route-junctions`, and guard consensus pre-decomposed reuse against empty `ReferenceGap` fallback slices.
+
 ## [0.6.17] - 2026-12-01
 
 ### Fixed
@@ -239,7 +249,8 @@ First tagged release: a clean-room pure-Rust tandem repeat caller for STRs, inte
 - Haploid long-read loci rescue expansions too long to span, stream mode rescues mates split across loci, and methylation phasing is disabled for karyotypes with two or more X copies.
 - Counts in BAM/BAI/CSI headers are capped, so hostile files cannot trigger multi-GB allocations.
 
-[Unreleased]: https://github.com/berntpopp/tralala/compare/v0.6.17...HEAD
+[Unreleased]: https://github.com/berntpopp/tralala/compare/v0.6.18...HEAD
+[0.6.18]: https://github.com/berntpopp/tralala/releases/tag/v0.6.18
 [0.6.17]: https://github.com/berntpopp/tralala/releases/tag/v0.6.17
 [0.6.16]: https://github.com/berntpopp/tralala/releases/tag/v0.6.16
 [0.6.15]: https://github.com/berntpopp/tralala/releases/tag/v0.6.15
