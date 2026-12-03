@@ -23,9 +23,11 @@ pub(crate) enum Enc<I> {
     Unknown,
 }
 
-/// Canonical Huffman code: symbols ordered by (code length, symbol), each with its code.
+/// Canonical Huffman code: 0-bit constant fast path, 8-bit MSB peek LUT, and canonical fallback.
 #[derive(Clone, Debug)]
 pub(crate) struct Huffman {
+    const_sym: Option<i32>,
+    lut8: Option<Box<[(i32, u8); 256]>>,
     /// `(length, symbol, code)`.
     codes: Vec<(u32, i32, u32)>,
 }
@@ -42,16 +44,43 @@ impl Huffman {
             .collect::<std::result::Result<_, _>>()
             .map_err(|_| bad("Huffman length"))?;
         codes.sort_unstable();
-        let (mut code, mut prev) = (0_u32, codes[0].0);
+        if codes[0].0 == 0 && codes.len() > 1 {
+            return Err(bad("Huffman length"));
+        }
+        let (mut code, mut prev) = (0_u64, codes[0].0);
         for c in &mut codes {
             if c.0 > 31 {
                 return Err(bad("Huffman length"));
             }
             code <<= c.0 - prev;
-            (c.2, prev) = (code, c.0);
+            if code >= (1_u64 << c.0) {
+                return Err(bad("Huffman code overflow"));
+            }
+            (c.2, prev) = (u32::try_from(code).map_err(|_| bad("Huffman code"))?, c.0);
             code += 1;
         }
-        Ok(Self { codes })
+        let const_sym = (codes.len() == 1 && codes[0].0 == 0).then_some(codes[0].1);
+        let lut8 = if const_sym.is_some() || !codes.iter().any(|c| (1..=8).contains(&c.0)) {
+            None
+        } else {
+            let mut tbl = Box::new([(0_i32, 0_u8); 256]);
+            for &(len, sym, cw) in &codes {
+                if (1..=8).contains(&len) {
+                    let shift = 8 - len;
+                    let base = usize::try_from(cw << shift).unwrap_or(256);
+                    let span = 1_usize << shift;
+                    if let Some(sl) = tbl.get_mut(base..base + span) {
+                        sl.fill((sym, u8::try_from(len).unwrap_or(0)));
+                    }
+                }
+            }
+            Some(tbl)
+        };
+        Ok(Self {
+            const_sym,
+            lut8,
+            codes,
+        })
     }
 }
 
@@ -315,6 +344,7 @@ impl<'b> Streams<'b> {
         }
     }
 
+    #[inline]
     fn take(&mut self, i: usize, n: usize) -> Result<&'b [u8]> {
         let s = self.ext.get_mut(i).ok_or_else(|| bad("external block"))?;
         let (head, tail) = s
@@ -324,7 +354,32 @@ impl<'b> Streams<'b> {
         Ok(head)
     }
 
+    #[inline]
     fn huffman(&mut self, h: &Huffman) -> Result<i32> {
+        if let Some(sym) = h.const_sym {
+            return Ok(sym);
+        }
+        if let Some(lut) = &h.lut8
+            && self.core.at + 8 <= self.core.src.len() << 3
+        {
+            let byte_idx = self.core.at >> 3;
+            let bit_off = self.core.at & 7;
+            let peek8 = if bit_off == 0 {
+                self.core.src[byte_idx]
+            } else {
+                (self.core.src[byte_idx] << bit_off)
+                    | (self.core.src[byte_idx + 1] >> (8 - bit_off))
+            };
+            let (sym, len) = lut[usize::from(peek8)];
+            if len != 0 {
+                self.core.at += usize::from(len);
+                return Ok(sym);
+            }
+        }
+        self.huffman_slow(h)
+    }
+
+    fn huffman_slow(&mut self, h: &Huffman) -> Result<i32> {
         let (mut code, mut len, mut at) = (0_u32, 0_u32, 0_usize);
         loop {
             while let Some(&(l, sym, c)) = h.codes.get(at)
@@ -344,6 +399,7 @@ impl<'b> Streams<'b> {
     }
 
     /// An integer value.
+    #[inline]
     pub(crate) fn int(&mut self, e: &Enc<usize>) -> Result<i32> {
         match e {
             Enc::External(i) => {
@@ -363,6 +419,7 @@ impl<'b> Streams<'b> {
     }
 
     /// A byte value.
+    #[inline]
     pub(crate) fn byte(&mut self, e: &Enc<usize>) -> Result<u8> {
         match e {
             Enc::External(i) => Ok(self.take(*i, 1)?[0]),

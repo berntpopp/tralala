@@ -6,6 +6,13 @@ use tralala_core::seq::complement_base;
 use super::{BamRecord, CigarKind, CigarOp};
 use crate::error::IoError;
 
+/// Every 2-byte `BAM` auxiliary tag name [`decode_aux_block`] consumes (single source of truth
+/// shared with `cram_lite` full-mode tag filtering).
+#[cfg(feature = "cram")]
+pub(crate) const USED_AUX_TAGS: &[[u8; 2]] = &[
+    *b"HP", *b"rq", *b"dx", *b"SA", *b"NM", *b"MN", *b"MM", *b"Mm", *b"ML", *b"Ml", *b"CG",
+];
+
 #[derive(Default)]
 struct RawModTags<'a> {
     mm_text: Option<&'a str>,
@@ -13,7 +20,7 @@ struct RawModTags<'a> {
     mn_len: Option<i64>,
 }
 
-pub(super) fn decode_aux_block(aux: &[u8], rec: &mut BamRecord) -> Result<(), IoError> {
+pub(super) fn decode_aux_block(aux: &[u8], rec: &mut BamRecord, lite: bool) -> Result<(), IoError> {
     rec.hp = None;
     rec.rq = None;
     rec.dx = None;
@@ -32,10 +39,13 @@ pub(super) fn decode_aux_block(aux: &[u8], rec: &mut BamRecord) -> Result<(), Io
         }
         let tag = [aux[cursor], aux[cursor + 1]];
         let val_type = aux[cursor + 2];
-        cursor = inspect_aux_entry(aux, cursor + 3, tag, val_type, (rec, &mut mod_tags))?;
+        cursor = inspect_aux_entry(aux, cursor + 3, tag, val_type, (rec, &mut mod_tags, lite))?;
     }
 
     check_cigar_query_len(rec)?;
+    if lite {
+        return Ok(());
+    }
     // SAMtags allows omitting ML; reads listing sites without it still fail the ML bounds walk.
     let ml = mod_tags.ml_probs.unwrap_or(&[]);
     if let Some(mm) = mod_tags.mm_text
@@ -83,14 +93,20 @@ fn mn_and_cigar_allow_mm(mn_len: Option<i64>, seq_len: usize, cigar: &[CigarOp])
     }
 }
 
-fn record_int_tag(tag: [u8; 2], int_val: i64, rec: &mut BamRecord, mod_tags: &mut RawModTags<'_>) {
-    if tag == *b"HP" {
-        rec.hp = u8::try_from(int_val).ok();
-    } else if tag == *b"dx" {
+fn record_int_tag(
+    tag: [u8; 2],
+    int_val: i64,
+    rec: &mut BamRecord,
+    mod_tags: &mut RawModTags<'_>,
+    lite: bool,
+) {
+    if tag == *b"dx" {
         rec.dx = i32::try_from(int_val).ok();
     } else if tag == *b"NM" {
         rec.nm = u32::try_from(int_val).ok();
-    } else if tag == *b"MN" {
+    } else if !lite && tag == *b"HP" {
+        rec.hp = u8::try_from(int_val).ok();
+    } else if !lite && tag == *b"MN" {
         mod_tags.mn_len = Some(int_val);
     }
 }
@@ -100,20 +116,22 @@ fn inspect_aux_entry<'a>(
     pos: usize,
     tag: [u8; 2],
     val_type: u8,
-    state: (&mut BamRecord, &mut RawModTags<'a>),
+    state: (&mut BamRecord, &mut RawModTags<'a>, bool),
 ) -> Result<usize, IoError> {
-    let (rec, mod_tags) = state;
+    let (rec, mod_tags, lite) = state;
     match val_type {
         b'c' | b'C' | b's' | b'S' | b'i' | b'I' => {
             let (int_val, next) = read_aux_int(aux, pos, val_type)?;
-            record_int_tag(tag, int_val, rec, mod_tags);
+            record_int_tag(tag, int_val, rec, mod_tags, lite);
             Ok(next)
         }
         b'f' => {
             let bytes = slice_exact(aux, pos, 4)?;
-            let val = f32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
-            if tag == *b"rq" && val.is_finite() {
-                rec.rq = Some(val);
+            if !lite && tag == *b"rq" {
+                let val = f32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+                if val.is_finite() {
+                    rec.rq = Some(val);
+                }
             }
             Ok(pos + 4)
         }
@@ -121,7 +139,7 @@ fn inspect_aux_entry<'a>(
         b'd' => Ok(slice_exact(aux, pos, 8).map(|_| pos + 8)?),
         b'Z' | b'H' => {
             let (str_bytes, next) = read_nul_terminated(aux, pos)?;
-            if val_type == b'Z' {
+            if !lite && val_type == b'Z' {
                 if tag == *b"SA" {
                     rec.has_sa = true;
                 } else if (tag == *b"MM" || tag == *b"Mm")

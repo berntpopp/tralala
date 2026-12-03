@@ -12,7 +12,7 @@
 use std::hash::{Hash, Hasher};
 use std::io::{Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use noodles_cram as cram;
 use noodles_sam as sam;
@@ -89,6 +89,7 @@ pub struct CramSiblings {
     reference: CramReference,
     containers: ContainerCache,
     lazy: ContainerCache<LazyContainer>,
+    shared_edges: Arc<Mutex<Option<FxHashSet<u64>>>>,
 }
 
 impl CramSiblings {
@@ -115,6 +116,7 @@ impl CramIndexedReader {
             reference: CramReference::open(fasta_path)?,
             containers: ContainerCache::default(),
             lazy: ContainerCache::default(),
+            shared_edges: Arc::new(Mutex::new(None)),
         })
     }
 
@@ -163,6 +165,40 @@ impl CramIndexedReader {
             .sum()
     }
 
+    /// Marks which container offsets are shared by `>= 2` jobs in a batch so single-job
+    /// containers can filter slices/records on decode and skip container-cache pinning.
+    pub(crate) fn prepare_jobs(&self, jobs: &[crate::harvest::source::FetchJob]) {
+        let mut seen = FxHashSet::default();
+        let mut shared = FxHashSet::default();
+        for (ref_id, ivs) in jobs {
+            let exact = crate::harvest::coalesce_genomic_intervals(ivs, 0);
+            for off in container_offsets(&self.shared.index.crai, *ref_id, &exact) {
+                if !seen.insert(off) {
+                    shared.insert(off);
+                }
+            }
+        }
+        if let Ok(mut slot) = self.shared.shared_edges.lock() {
+            *slot = Some(shared);
+        }
+    }
+
+    /// Clears the batch shared-container set installed by [`Self::prepare_jobs`].
+    pub(crate) fn clear_jobs(&self) {
+        if let Ok(mut slot) = self.shared.shared_edges.lock() {
+            *slot = None;
+        }
+    }
+
+    pub(super) fn is_edge_container(&self, offset: u64, fallback: bool) -> bool {
+        self.shared
+            .shared_edges
+            .lock()
+            .ok()
+            .and_then(|g| g.as_ref().map(|s| s.contains(&offset)))
+            .unwrap_or(fallback)
+    }
+
     /// Parsed header in the [`BamHeader`] shape every harvest path uses.
     #[must_use]
     pub fn header(&self) -> &BamHeader {
@@ -207,68 +243,82 @@ impl CramIndexedReader {
     ) -> Result<Vec<T>, IoError> {
         let exact = crate::harvest::coalesce_genomic_intervals(intervals, 0);
         let mut seen = FxHashSet::default();
-        let some = |r: &BamRecord| Some(map(r));
-        let mut out = crate::bam::MapBatch::new(&some);
+        let mut out = Vec::new();
         let mut decoded = 0_usize;
         let index = &self.shared.index;
         let offsets = container_offsets(&index.crai, ref_id, &exact);
         let ends = run_ends(&index.starts, &offsets);
         for (i, (&offset, &end)) in offsets.iter().zip(&ends).enumerate() {
-            // Only a fetch's first and last containers can be another reader's too.
-            let edge = i == 0 || i + 1 == offsets.len();
-            decoded += usize::from(self.use_container((offset, end), edge)?);
-            let Some((_, container)) = &self.last else {
-                continue;
-            };
+            // Only containers shared across jobs need an unfiltered cached decode.
+            let edge = self.is_edge_container(offset, i == 0 || i + 1 == offsets.len());
+            let want = (!edge).then_some((ref_id, exact.as_slice(), None));
+            let (container, fresh) = self.use_container((offset, end), edge, want)?;
+            decoded += usize::from(fresh);
             // Records of a sorted file in file order: equal to per-interval queries merged.
-            for (id, span, body) in &container.recs {
-                if *id != Some(ref_id) || !span.is_some_and(|s| overlaps_any(s, &exact)) {
-                    continue;
+            match container.as_ref() {
+                DecodedContainer::Bam { bam, recs } => {
+                    for (id, span, body) in recs {
+                        if *id != Some(ref_id) || !span.is_some_and(|s| overlaps_any(s, &exact)) {
+                            continue;
+                        }
+                        let rec = self.placed_record(bam.get(body.clone()).unwrap_or_default())?;
+                        if seen.insert(rec.virtual_offset) {
+                            out.push(map(&rec));
+                        }
+                    }
                 }
-                let bam =
-                    self.placed_record(container.bam.get(body.clone()).unwrap_or_default())?;
-                if seen.insert(bam.virtual_offset) {
-                    out.push(&bam);
+                DecodedContainer::Direct(direct) => {
+                    for (k, r) in direct.recs.iter().enumerate() {
+                        if r.ref_id != Some(ref_id)
+                            || !r.span.is_some_and(|s| overlaps_any(s, &exact))
+                        {
+                            continue;
+                        }
+                        let rec = self.direct_full_record(direct, k)?;
+                        if seen.insert(rec.virtual_offset) {
+                            out.push(map(&rec));
+                        }
+                    }
                 }
             }
         }
         // The containers decoded stand in for the `BAM` path's index chunks.
         crate::io_stats::add_fetch(decoded);
-        let out = out.finish();
         crate::io_stats::add_records(None, out.len());
         Ok(out)
     }
 
-    /// Makes the container at `offset` this reader's last one, decoding it unless this reader
-    /// or a sibling just did (`true` when decoded); a decode reads at most up to `end`. An
-    /// `edge` container is offered to siblings.
+    /// Returns the container at `offset` and whether it was decoded now (`false` when reused);
+    /// a decode reads at most up to `end`. An `edge` container is decoded whole and cached.
     fn use_container(
         &mut self,
         (offset, end): (u64, Option<u64>),
         edge: bool,
-    ) -> Result<bool, IoError> {
-        if self.last.as_ref().is_some_and(|l| l.0 == offset) {
-            return Ok(false);
+        want: Option<crate::cram_lite::WantFilter<'_>>,
+    ) -> Result<(Arc<DecodedContainer>, bool), IoError> {
+        if let Some((o, c)) = &self.last
+            && *o == offset
+        {
+            return Ok((Arc::clone(c), false));
         }
         self.last = None;
         if let Some(records) = self.shared.containers.get(offset) {
-            self.last = Some((offset, records));
-            return Ok(false);
+            self.last = Some((offset, Arc::clone(&records)));
+            return Ok((records, false));
         }
         self.inner.get_mut().set_fill_end(end);
-        let decoded = (offset, Arc::from(self.decode_container(offset)?));
-        if edge {
-            self.shared.containers.put(&decoded);
-        }
-        self.last = Some(decoded);
-        Ok(true)
-    }
-
-    /// Reads the container at `offset` and decodes every slice of it, each record straight to
-    /// raw `BAM` (no owned `RecordBuf` in between).
-    fn decode_container(&mut self, offset: u64) -> Result<DecodedContainer, IoError> {
         self.inner.get_mut().seek(SeekFrom::Start(offset))?;
-        Ok(self.decode_next_container()?.unwrap_or_default())
+        let raw = self.read_next_container()?;
+        let decoded = match raw {
+            Some(r) => Arc::from(self.decode_full_filtered(&r, want)?),
+            None => Arc::from(DecodedContainer::default()),
+        };
+        if edge {
+            let entry = (offset, Arc::clone(&decoded));
+            self.shared.containers.put(&entry);
+            self.last = Some(entry);
+        }
+        Ok((decoded, true))
     }
 
     /// Reads and decodes the container at the file position (`None` at the end of the file).
@@ -295,10 +345,24 @@ impl CramIndexedReader {
         Ok(Some((container, raw)))
     }
 
-    /// Decodes every slice of a container read by [`Self::read_next_container`], each record
-    /// straight to raw `BAM`.
+    /// Decodes every slice of a container read by [`Self::read_next_container`], preferring our
+    /// windowed `CRAM` 3.0/3.1 decoder and falling back to `noodles` straight to raw `BAM`.
     fn decode_full(&self, raw: &RawContainer) -> Result<DecodedContainer, IoError> {
-        let mut out = DecodedContainer::default();
+        self.decode_full_filtered(raw, None)
+    }
+
+    fn decode_full_filtered(
+        &self,
+        raw: &RawContainer,
+        want: Option<crate::cram_lite::WantFilter<'_>>,
+    ) -> Result<DecodedContainer, IoError> {
+        if self.own_codecs
+            && let Some(direct) =
+                self.decode_cram_lite(raw, crate::cram_lite::DecodeLevel::Full, want)
+        {
+            return Ok(DecodedContainer::Direct(direct));
+        }
+        let mut recs = Vec::new();
         let header = &self.sam_header;
         let mut bam = noodles_bam::io::Writer::from(Vec::new());
         self.each_record(raw, |_, rec| {
@@ -306,12 +370,13 @@ impl CramIndexedReader {
             bam.write_alignment_record(header, rec)?;
             let ref_id = sam::alignment::Record::reference_sequence_id(rec, header);
             let span = closed_span(rec)?;
-            out.recs
-                .push((ref_id.transpose()?, span, body..bam.get_ref().len()));
+            recs.push((ref_id.transpose()?, span, body..bam.get_ref().len()));
             Ok(())
         })?;
-        out.bam = std::mem::take(bam.get_mut());
-        Ok(out)
+        Ok(DecodedContainer::Bam {
+            bam: std::mem::take(bam.get_mut()),
+            recs,
+        })
     }
 
     /// Calls `f` with each record's index in the container and its `noodles` decode.
@@ -372,6 +437,54 @@ impl CramIndexedReader {
         Ok(out)
     }
 
+    /// Full record `k` from a `Direct` container, computing untagged `NM` from a windowed `FASTA`
+    /// read (or loaded contig for `bgzip`) when a reference-free slice lacked `NM:i`.
+    pub(super) fn direct_full_record(
+        &self,
+        direct: &crate::cram_lite::LiteRecords,
+        k: usize,
+    ) -> Result<BamRecord, IoError> {
+        let mut rec = direct.full_record(k)?;
+        rec.virtual_offset = synthetic_offset(&rec);
+        if rec.nm.is_none() && !rec.is_unmapped() {
+            self.fill_missing_nm(&mut rec);
+        }
+        Ok(rec)
+    }
+
+    fn fill_missing_nm(&self, rec: &mut BamRecord) {
+        let Ok(rid) = usize::try_from(rec.ref_id) else {
+            return;
+        };
+        let Some(contig) = self.header.contigs().get(rid) else {
+            return;
+        };
+        let Ok(pos0) = u64::try_from(rec.pos0) else {
+            return;
+        };
+        let rlen = rec.cigar_ref_len();
+        if let Some(Ok(bases)) = self
+            .shared
+            .reference
+            .window(contig.name.as_bytes(), pos0, rlen)
+        {
+            let saved = rec.pos0;
+            rec.pos0 = 0;
+            rec.nm = rec.reference_edits(&bases);
+            rec.pos0 = saved;
+            return;
+        }
+        if let Some((repo, name)) = &self.current
+            && contig.name.as_bytes() == name.as_slice()
+        {
+            self.shared.reference.load(repo, name);
+            if let Some(Ok(seq)) = repo.get(name) {
+                let bases: &[u8] = AsRef::<[u8]>::as_ref(seq.as_ref());
+                rec.nm = rec.reference_edits(bases);
+            }
+        }
+    }
+
     /// [`bam_from_body`] with `NM` counted against the fetch's contig when the record has no
     /// `NM:i` (samtools stores none in a `CRAM` by default), as the light decode counts it.
     fn placed_record(&self, body: &[u8]) -> Result<BamRecord, IoError> {
@@ -414,11 +527,24 @@ impl CramIndexedReader {
         self.inner.get_mut().seek(SeekFrom::Start(first))?;
         let mut n = 0_u64;
         while let Some(container) = self.decode_next_container()? {
-            for (_, _, body) in &container.recs {
-                let bam = bam_from_body(container.bam.get(body.clone()).unwrap_or_default())?;
-                if bam.is_unmapped() {
-                    on_record(&bam)?;
-                    n += 1;
+            match container {
+                DecodedContainer::Bam { bam, recs } => {
+                    for (_, _, body) in &recs {
+                        let rec = bam_from_body(bam.get(body.clone()).unwrap_or_default())?;
+                        if rec.is_unmapped() {
+                            on_record(&rec)?;
+                            n += 1;
+                        }
+                    }
+                }
+                DecodedContainer::Direct(direct) => {
+                    for (k, r) in direct.recs.iter().enumerate() {
+                        if r.is_unmapped() {
+                            let rec = self.direct_full_record(&direct, k)?;
+                            on_record(&rec)?;
+                            n += 1;
+                        }
+                    }
                 }
             }
         }
@@ -482,7 +608,7 @@ fn closed_span(rec: &dyn sam::alignment::Record) -> std::io::Result<Option<(u64,
 
 /// `noodles` query semantics against sorted disjoint 0-based half-open `ivs`: the closed 1-based
 /// alignment span `[start, end]` intersects some `[s0 + 1, e]`.
-fn overlaps_any((start, end): (u64, u64), ivs: &[(u64, u64)]) -> bool {
+pub(crate) fn overlaps_any((start, end): (u64, u64), ivs: &[(u64, u64)]) -> bool {
     let i = ivs.partition_point(|&(_, e)| e < start);
     ivs.get(i).is_some_and(|&(s0, _)| s0 < end)
 }

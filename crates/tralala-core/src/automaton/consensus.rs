@@ -292,56 +292,55 @@ fn align_chain_to_guide(read_chain: &[u16], guide: &[u16], lone: &[bool]) -> Vec
 /// motif, so an embedded class motif (`FAME7` `TTTCA` in `TTTTA`) anchors the slot alignment.
 type ReadDecompOwned = (Vec<u8>, Vec<u8>, Vec<u32>, Vec<UnitSpanRecord>, Vec<u16>);
 
-fn decompose_cluster_reads(
+/// A read entering consensus: pre-decomposed `(segment_counts, spans, unit_chain)` when known.
+pub(crate) type PreDecomp<'a> = (&'a [u32], &'a [UnitSpanRecord], &'a [u16]);
+
+fn prepare_cluster_reads<'a>(
     locus: &LocusSpec,
     branch_idx: usize,
-    reads: &[ConsensusRead<'_>],
+    reads: impl IntoIterator<Item = (&'a [u8], Option<&'a [u8]>, Option<PreDecomp<'a>>)>,
     scratch: &mut DecompScratch,
 ) -> Vec<ReadDecompOwned> {
-    let mut out = Vec::with_capacity(reads.len());
+    let mut out = Vec::new();
     let mut obuf = Vec::new();
-    for r in reads {
-        let sp = orient_slice_to_pack(r.seq_ref_plus, locus.orientation_flip, &mut obuf).to_vec();
-        let qp: Vec<u8> = match r.quals_ref_plus {
+    let segs = locus
+        .branches
+        .get(branch_idx)
+        .map(|b| b.segments.as_slice());
+    for (seq, quals, pre) in reads {
+        let sp = orient_slice_to_pack(seq, locus.orientation_flip, &mut obuf).to_vec();
+        let qp: Vec<u8> = match quals {
             Some(qs) if locus.orientation_flip => qs.iter().rev().copied().collect(),
             Some(qs) => qs.to_vec(),
             None => vec![30_u8; sp.len()],
         };
-        let view = PackSliceView {
-            seq: &sp,
-            quals: Some(&qp),
-            min_ln_likelihood: f64::NEG_INFINITY,
-        };
-        if let Some((res, mut spans)) =
-            decompose_branch_with_spans(locus, branch_idx, view, false, scratch)
-        {
-            if let Some(b) = locus.branches.get(branch_idx) {
-                close_unit_gaps(&b.segments, &mut spans);
+        let (seg_counts, mut spans, chain) = match pre {
+            Some((sc, sp_rec, uc))
+                if !sp_rec.is_empty()
+                    || (sp.is_empty() && segs.is_some_and(|s| sc.len() == s.len())) =>
+            {
+                (sc.to_vec(), sp_rec.to_vec(), uc.to_vec())
             }
-            out.push((sp, qp, res.segment_counts, spans, res.unit_chain));
+            _ => {
+                let view = PackSliceView {
+                    seq: &sp,
+                    quals: Some(&qp),
+                    min_ln_likelihood: f64::NEG_INFINITY,
+                };
+                let Some((res, spans)) =
+                    decompose_branch_with_spans(locus, branch_idx, view, false, scratch)
+                else {
+                    continue;
+                };
+                (res.segment_counts, spans, res.unit_chain)
+            }
+        };
+        if let Some(s) = segs {
+            edge::close_unit_gaps(s, &mut spans);
         }
+        out.push((sp, qp, seg_counts, spans, chain));
     }
     out
-}
-
-/// Gives bases the decomposition left between two units to the unit before it (an inserted `T`
-/// in `TTTTA TA` read as `T` + `TTTATA`), so the consensus keeps the read's length (sim
-/// `FAME8_RAI1` 88 bp reads called 87 bp). Only across repeat segments: a fixed segment
-/// between them is the template's, not the unit's.
-fn close_unit_gaps(segments: &[CompiledSegment], spans: &mut [UnitSpanRecord]) {
-    let repeat = |s: u16| {
-        matches!(
-            segments.get(usize::from(s)),
-            Some(CompiledSegment::Repeat { .. })
-        )
-    };
-    for i in 1..spans.len() {
-        let (seg, start) = (spans[i].seg_idx, spans[i].start_byte);
-        let prev = &mut spans[i - 1];
-        if prev.end_byte < start && prev.seg_idx <= seg && (prev.seg_idx..=seg).all(repeat) {
-            prev.end_byte = start;
-        }
-    }
 }
 
 /// Each read's unit chain over segment `seg_idx`: the retallied motif on long reads, the decoded
@@ -589,6 +588,33 @@ pub fn build_motif_guided_consensus(
     reads: &[ConsensusRead<'_>],
     scratch: &mut DecompScratch,
 ) -> Result<ConsensusAllele, CoreError> {
+    let iter = reads
+        .iter()
+        .map(|r| (r.seq_ref_plus, r.quals_ref_plus, None));
+    let decomps = prepare_cluster_reads(locus, branch_idx, iter, scratch);
+    assemble_consensus(locus, branch_idx, target_units, decomps, scratch)
+}
+
+/// [`build_motif_guided_consensus`] reusing already-computed per-read decompositions.
+pub(crate) fn build_motif_guided_consensus_predecomposed<'a>(
+    locus: &LocusSpec,
+    branch_idx: usize,
+    target_units: u32,
+    reads: impl IntoIterator<Item = (&'a [u8], &'a [u8], PreDecomp<'a>)>,
+    scratch: &mut DecompScratch,
+) -> Result<ConsensusAllele, CoreError> {
+    let iter = reads.into_iter().map(|(s, q, p)| (s, Some(q), Some(p)));
+    let decomps = prepare_cluster_reads(locus, branch_idx, iter, scratch);
+    assemble_consensus(locus, branch_idx, target_units, decomps, scratch)
+}
+
+fn assemble_consensus(
+    locus: &LocusSpec,
+    branch_idx: usize,
+    target_units: u32,
+    mut decomps: Vec<ReadDecompOwned>,
+    scratch: &mut DecompScratch,
+) -> Result<ConsensusAllele, CoreError> {
     let branch = locus.branches.get(branch_idx).ok_or_else(|| {
         CoreError::InvalidCatalog(format!(
             "branch_idx {branch_idx} out of bounds for locus '{}'",
@@ -596,7 +622,6 @@ pub fn build_motif_guided_consensus(
         ))
     })?;
     let tract = edge::tract_edges(locus, branch_idx, scratch);
-    let mut decomps = decompose_cluster_reads(locus, branch_idx, reads, scratch);
     edge::trim_outer_units(&branch.segments, &mut decomps, &tract);
     let cluster = (decomps.as_slice(), scratch.long_consensus);
     let seg_counts_vec: Vec<Vec<u32>> = decomps.iter().map(|d| d.2.clone()).collect();

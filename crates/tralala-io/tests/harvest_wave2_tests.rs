@@ -4,7 +4,7 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 use tralala_core::catalog::{Karyotype, load_pack_json, parse_trgt_catalog};
-use tralala_core::genotype::TechMode;
+use tralala_core::genotype::{AssayMode, TechMode};
 use tralala_core::rng::RngStream;
 use tralala_io::IoError;
 use tralala_io::bai::{BAI_DEPTH, BAI_MIN_SHIFT, BAI_PSEUDO_BIN, BamIndex, reg2bin};
@@ -245,7 +245,13 @@ fn capture_efficiency_ignores_rescued_plain_flank_mates() -> TestResult {
     let bam_path = dir.join("plain_mates.bam");
     write_indexed_bam_with_rg(&bam_path, "\tPL:ILLUMINA", &contigs, &[ref0, ref1], &[])?;
 
-    let ds = harvest_bam_loci(&bam_path, &fasta, &specs, TechMode::Auto, no_sinks())?;
+    let ds = harvest_bam_loci(
+        &bam_path,
+        &fasta,
+        &specs,
+        (TechMode::Auto, AssayMode::Auto),
+        no_sinks(),
+    )?;
     assert_eq!(ds.platform_hint, Some(TechMode::ShortRead));
     assert_eq!(ds.locus_reads[0].len(), 20);
     assert!((ds.global_irr_pool.capture_efficiency - 1.0).abs() < 1e-12);
@@ -402,30 +408,26 @@ fn multi_unit_vntr_dimers_harvest_paired_irrs_in_bam_and_fastq() -> TestResult {
     let bam_path = dir.join("vntr.bam");
     write_indexed_bam_with_rg(&bam_path, "", &contigs, &[Vec::new()], &unplaced)?;
 
-    let ds_bam = harvest_bam_loci(&bam_path, &fasta, &specs, TechMode::ShortRead, no_sinks())?;
+    let mode = (TechMode::ShortRead, AssayMode::Auto);
+    let ds_bam = harvest_bam_loci(&bam_path, &fasta, &specs, mode, no_sinks())?;
     assert_eq!(
         ds_bam.global_irr_pool.counts_by_motif.get(&matched_cm),
         Some(&1)
     );
 
-    let fq1 = dir.join("v1.fq");
-    let fq2 = dir.join("v2.fq");
-    std::fs::write(
-        &fq1,
-        format!(
-            "@pair1/1\n{}\n+\n{}\n",
-            String::from_utf8_lossy(&mixed_r1),
-            "I".repeat(mixed_r1.len())
-        ),
-    )?;
-    std::fs::write(
-        &fq2,
-        format!(
-            "@pair1/2\n{}\n+\n{}\n",
-            String::from_utf8_lossy(&mixed_r2),
-            "I".repeat(mixed_r2.len())
-        ),
-    )?;
+    let (fq1, fq2) = (dir.join("v1.fq"), dir.join("v2.fq"));
+    let write_fq = |p: &Path, name: &str, s: &[u8]| {
+        std::fs::write(
+            p,
+            format!(
+                "@{name}\n{}\n+\n{}\n",
+                String::from_utf8_lossy(s),
+                "I".repeat(s.len())
+            ),
+        )
+    };
+    write_fq(&fq1, "pair1/1", &mixed_r1)?;
+    write_fq(&fq2, "pair1/2", &mixed_r2)?;
     let ds_fq = harvest_fastq_loci(&fq1, Some(&fq2), &fasta, &specs, SHORT_READ)?;
     assert_eq!(
         ds_fq.global_irr_pool.counts_by_motif.get(&matched_cm),
@@ -493,7 +495,13 @@ fn skips_duplex_parents_and_projects_locus_windowed_cpg_methylation() -> TestRes
     let bam_path = dir.join("ont.bam");
     write_indexed_bam_with_rg(&bam_path, "\tPL:ONT", &contigs, &[recs], &[])?;
 
-    let ds = harvest_bam_loci(&bam_path, &fasta, &specs, TechMode::Auto, no_sinks())?;
+    let ds = harvest_bam_loci(
+        &bam_path,
+        &fasta,
+        &specs,
+        (TechMode::Auto, AssayMode::Auto),
+        no_sinks(),
+    )?;
     assert_eq!(ds.platform_hint, Some(TechMode::Ont));
     assert!(
         ds.infer_sex(&tralala_core::catalog::SexInferenceParams::default())
@@ -508,7 +516,13 @@ fn skips_duplex_parents_and_projects_locus_windowed_cpg_methylation() -> TestRes
     assert_eq!(ds.locus_reads[1].len(), 0);
 
     std::fs::remove_file(dir.join("ont.bam.bai"))?;
-    let ds_stream = harvest_bam_loci(&bam_path, &fasta, &specs, TechMode::Auto, no_sinks())?;
+    let ds_stream = harvest_bam_loci(
+        &bam_path,
+        &fasta,
+        &specs,
+        (TechMode::Auto, AssayMode::Auto),
+        no_sinks(),
+    )?;
     assert_eq!(ds_stream.platform_hint, Some(TechMode::Ont));
     assert_eq!(ds_stream.locus_reads[0].len(), 1);
     assert!(ds_stream.locus_reads[0].to_records()[0].cpg_meth.unwrap() < 0.01);

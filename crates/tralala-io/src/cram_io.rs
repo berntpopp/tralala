@@ -307,13 +307,25 @@ fn read_contig<R: Read + Seek>(
 /// Decoded containers kept for the sibling readers, oldest dropped first.
 const SHARED_CONTAINERS: usize = 8;
 
-/// One decoded container: its records re-encoded as raw `BAM` records back to back, each with
-/// its contig, its closed 1-based reference span (`None` without a position) and the range of
-/// its record body (after the length word) in `bam`.
-#[derive(Debug, Default)]
-pub(super) struct DecodedContainer {
-    pub(super) bam: Vec<u8>,
-    pub(super) recs: Vec<DecodedRecord>,
+/// One decoded container: either our own windowed `CRAM` 3.0/3.1 decode (`Direct`) or
+/// `noodles`' fallback re-encoded as raw `BAM` records (`Bam`), each with its contig, its closed
+/// 1-based reference span (`None` without a position) and the range of its record body in `bam`.
+#[derive(Debug)]
+pub(super) enum DecodedContainer {
+    Bam {
+        bam: Vec<u8>,
+        recs: Vec<DecodedRecord>,
+    },
+    Direct(crate::cram_lite::LiteRecords),
+}
+
+impl Default for DecodedContainer {
+    fn default() -> Self {
+        Self::Bam {
+            bam: Vec::new(),
+            recs: Vec::new(),
+        }
+    }
 }
 
 /// A record of a [`DecodedContainer`]: contig, closed 1-based span, body range in `bam`.

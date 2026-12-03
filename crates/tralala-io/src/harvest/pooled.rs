@@ -13,11 +13,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use rustc_hash::FxHashSet;
 use tralala_core::catalog::LocusSpec;
-use tralala_core::genotype::TechMode;
 use tralala_core::genotype::sink_gate::{RescueGuardParams, SinkGateParams};
+use tralala_core::genotype::{AssayMode, TechMode};
 
 use super::bam_convert::{SexIndexCounts, platform_hint_from_header};
-use super::source::IndexedAlignments;
+use super::source::{FetchJob, IndexedAlignments, LiteFilter};
 use super::{
     HarvestedDataset, SinkSweep, SinkTract, check_bam_contig_lengths, harvest_indexed_bam,
     prepare_loci_and_contigs, resolve_effective_tech,
@@ -178,12 +178,32 @@ impl<R: IndexedAlignments> IndexedAlignments for Pooled<R> {
         ref_id: usize,
         intervals: &[(u64, u64)],
         map: &(impl Fn(&BamRecord) -> Option<T> + Sync),
-        whole: &(dyn Fn(&[u8]) -> bool + Sync),
+        filter: LiteFilter<'_>,
     ) -> Result<Vec<T>, IoError> {
         // Dropped only after the merge: a read's first record decides, kept or not.
         let keyed = |rec: &BamRecord| Some((rec.pos0, read_key(rec), map(rec)));
-        let merged = self.fetch_each(|r| r.fetch_intervals_lite(ref_id, intervals, &keyed, whole));
+        let safe = LiteFilter {
+            skip: None,
+            drop_skipped: false,
+            ..filter
+        };
+        let merged = self.fetch_each(|r| r.fetch_intervals_lite(ref_id, intervals, &keyed, safe));
         Ok(merged?.into_iter().flatten().collect())
+    }
+    fn prefers_two_pass_probe(&self) -> bool {
+        self.inputs
+            .iter()
+            .any(IndexedAlignments::prefers_two_pass_probe)
+    }
+    fn prepare_jobs(&self, jobs: &[FetchJob]) {
+        for r in &self.inputs {
+            r.prepare_jobs(jobs);
+        }
+    }
+    fn clear_jobs(&self) {
+        for r in &self.inputs {
+            r.clear_jobs();
+        }
     }
     fn for_each_unplaced<F>(&mut self, mut on_record: F) -> Result<u64, IoError>
     where
@@ -379,7 +399,7 @@ pub fn harvest_pooled_loci(
     (paths, fasta_path): (&[PathBuf], &Path),
     fasta: &IndexedFasta,
     raw_loci: &[LocusSpec],
-    tech_hint: TechMode,
+    hints: (TechMode, AssayMode),
     (sinks, max_rescue, window_bp, merge_gap, gate, anchor_bp): PooledSweep<'_>,
 ) -> Result<(HarvestedDataset, Vec<InputReads>), IoError> {
     let sweep = (sinks, max_rescue, window_bp, gate, anchor_bp);
@@ -387,14 +407,14 @@ pub fn harvest_pooled_loci(
         #[cfg(feature = "cram")]
         {
             let (mut pool, open) = open_cram_pool(paths, fasta_path)?;
-            return harvest_pool((&mut pool, &open), (fasta, raw_loci, tech_hint), &sweep);
+            return harvest_pool((&mut pool, &open), (fasta, raw_loci, hints), &sweep);
         }
         #[cfg(not(feature = "cram"))]
         return Err(cram_unsupported());
     }
     let _ = fasta_path;
     let (mut pool, open) = open_bam_pool(paths, merge_gap)?;
-    harvest_pool((&mut pool, &open), (fasta, raw_loci, tech_hint), &sweep)
+    harvest_pool((&mut pool, &open), (fasta, raw_loci, hints), &sweep)
 }
 
 fn harvest_pool<R: IndexedAlignments + Send>(
@@ -402,7 +422,7 @@ fn harvest_pool<R: IndexedAlignments + Send>(
         &mut Pooled<R>,
         &(impl Fn() -> Result<Pooled<R>, IoError> + Sync),
     ),
-    (fasta, raw_loci, tech_hint): (&IndexedFasta, &[LocusSpec], TechMode),
+    (fasta, raw_loci, (tech_hint, assay)): (&IndexedFasta, &[LocusSpec], (TechMode, AssayMode)),
     sweep: &SinkSweep<'_>,
 ) -> Result<(HarvestedDataset, Vec<InputReads>), IoError> {
     let platform_hint = platform_hint_from_header(pool.header());
@@ -410,7 +430,7 @@ fn harvest_pool<R: IndexedAlignments + Send>(
     let prep = prepare_loci_and_contigs(raw_loci, fasta, effective_tech)?;
     check_bam_contig_lengths(pool.header(), &prep.loci, &prep.contigs)?;
     let primary = pool.primary_path();
-    let tech = (effective_tech, platform_hint);
+    let tech = (effective_tech, platform_hint, assay);
     let ds = harvest_indexed_bam(&primary, (&mut *pool, open), prep, tech, *sweep)?;
     Ok((ds, pool.input_reads()))
 }

@@ -1,8 +1,11 @@
 //! Long-read `EM`-phased, indel-debiased, right-censored-rescued, and somatic genotyper (`Opus I4`).
 
+use rayon::prelude::*;
+
+use crate::automaton::consensus::build_motif_guided_consensus_predecomposed;
 use crate::automaton::{
-    ConsensusRead, DecompScratch, DecompositionResult, build_motif_guided_consensus,
-    decompose_slice, decompose_slice_for_branch, decompose_slice_with_spans,
+    DecompScratch, DecompositionResult, decompose_slice, decompose_slice_for_branch,
+    decompose_slice_with_spans,
 };
 use crate::catalog::LocusSpec;
 use crate::genotype::calibrate::SampleProfile;
@@ -139,52 +142,41 @@ fn is_repeat_like(
             .is_some_and(|(_, q)| q >= 0.78)
 }
 
-fn extract_long_observations(
+fn classify_one_long_read(
+    (r_idx, r): (usize, &RawReadRecord),
     job: &LocusJob<'_>,
-    profile: &SampleProfile,
-    scratch: &mut DecompScratch,
-) -> (Vec<SpanningLongObs>, Vec<CensoredLongObs>) {
-    let mut spanning = Vec::new();
-    let mut censored = Vec::new();
-    let memo = FlankRepeatMemo::default();
-    // Flank realigner `on` is short-read only (#53): long reads keep their hard junctions.
-    let mut short_model = profile.short_model;
-    if short_model.flank_realign.mode == FlankRealignMode::On {
-        short_model.flank_realign.mode = FlankRealignMode::Off;
+    (profile, short_model, contig): (&SampleProfile, &ShortModelParams, Option<i32>),
+    (scratch, memo): (&mut DecompScratch, &FlankRepeatMemo),
+) -> (Option<SpanningLongObs>, Option<CensoredLongObs>) {
+    if !SampleProfile::should_retain_read(r, profile.assay) || r.is_supplementary() {
+        return (None, None);
     }
-    let contig = super::background::locus_contig(job.reads, job.locus);
-
-    for (r_idx, r) in job.reads.iter().enumerate() {
-        if !SampleProfile::should_retain_read(r, profile.assay) || r.is_supplementary() {
-            continue;
+    let hit = locate_read_anchors_memo(r, job.ref_ctx, (job.locus, short_model, memo, contig));
+    if let (Some(le), Some(rs)) = (hit.left_end, hit.right_start)
+        && le <= rs
+    {
+        let rep_seq = hit.seq_plus[le..rs].to_vec();
+        let rep_qual = if rs <= hit.qual_plus.len() {
+            hit.qual_plus[le..rs].to_vec()
+        } else {
+            vec![30; rep_seq.len()]
+        };
+        let (decomp, unit_spans) =
+            decompose_slice_with_spans(job.locus, &rep_seq, Some(&rep_qual), scratch);
+        // Short slices (contractions) carry too few units to judge purity.
+        let p = &profile.short_model;
+        if rep_seq.len() >= 30 && !is_repeat_like(decomp.purity, &rep_seq, (job.locus, p)) {
+            return (None, None);
         }
-
-        let hit =
-            locate_read_anchors_memo(r, job.ref_ctx, (job.locus, &short_model, &memo, contig));
-        if let (Some(le), Some(rs)) = (hit.left_end, hit.right_start)
-            && le <= rs
-        {
-            let rep_seq = hit.seq_plus[le..rs].to_vec();
-            let rep_qual = if rs <= hit.qual_plus.len() {
-                hit.qual_plus[le..rs].to_vec()
-            } else {
-                vec![30; rep_seq.len()]
-            };
-            let (decomp, unit_spans) =
-                decompose_slice_with_spans(job.locus, &rep_seq, Some(&rep_qual), scratch);
-            // Short slices (contractions) carry too few units to judge purity.
-            let p = &profile.short_model;
-            if rep_seq.len() >= 30 && !is_repeat_like(decomp.purity, &rep_seq, (job.locus, p)) {
-                continue;
-            }
-            let ev = censored::span_evidence(
-                &hit,
-                (le, rs),
-                (&decomp, &unit_spans),
-                (job.locus, p),
-                scratch,
-            );
-            spanning.push(SpanningLongObs {
+        let ev = censored::span_evidence(
+            &hit,
+            (le, rs),
+            (&decomp, &unit_spans),
+            (job.locus, p),
+            scratch,
+        );
+        return (
+            Some(SpanningLongObs {
                 ev,
                 read_idx: r_idx,
                 repeat_seq: rep_seq,
@@ -194,16 +186,48 @@ fn extract_long_observations(
                 hp: r.hp,
                 cpg_meth: r.cpg_meth,
                 snv_calls: Vec::new(),
-            });
-        } else if !r.off_target
-            && let Some(c_obs) =
-                try_extract_censored_obs(&hit, r, (job.locus, &profile.short_model), scratch)
-        {
-            censored.push(c_obs);
-        }
+            }),
+            None,
+        );
     }
+    let c = (!r.off_target)
+        .then(|| try_extract_censored_obs(&hit, r, (job.locus, &profile.short_model), scratch))
+        .flatten();
+    (None, c)
+}
 
-    (spanning, censored)
+fn extract_long_observations(
+    job: &LocusJob<'_>,
+    profile: &SampleProfile,
+) -> (Vec<SpanningLongObs>, Vec<CensoredLongObs>) {
+    // Flank realigner `on` is short-read only (#53): long reads keep their hard junctions.
+    let mut sm = profile.short_model;
+    if sm.flank_realign.mode == FlankRealignMode::On {
+        sm.flank_realign.mode = FlankRealignMode::Off;
+    }
+    let contig = super::background::locus_contig(job.reads, job.locus);
+    let ctx = (profile, &sm, contig);
+    let memo = FlankRepeatMemo::default();
+    let par = job.locus.primary_motif_len > 12 && job.reads.len() >= 8;
+    let items: Vec<_> = if par && rayon::current_num_threads() > 1 {
+        let init = || long_scratch(profile, job);
+        (job.reads.par_iter().enumerate())
+            .map_init(init, |sc, pair| {
+                classify_one_long_read(pair, job, ctx, (sc, &memo))
+            })
+            .collect()
+    } else {
+        let mut sc = long_scratch(profile, job);
+        (job.reads.iter().enumerate())
+            .map(|pair| classify_one_long_read(pair, job, ctx, (&mut sc, &memo)))
+            .collect()
+    };
+    let (mut sp, mut ce) = (Vec::new(), Vec::new());
+    for (s, c) in items {
+        sp.extend(s);
+        ce.extend(c);
+    }
+    (sp, ce)
 }
 
 fn estimate_somatic_sd(units_sorted: &[u32], (tech, p): (TechMode, &ShortModelParams)) -> f64 {
@@ -326,16 +350,23 @@ fn try_cluster_consensus(
         return None;
     }
     let (target_u, ci) = target_with_ci;
-    let cons_reads: Vec<ConsensusRead<'_>> = cluster
+    let cons_reads = cluster
         .iter()
         .filter(|o| o.decomp.branch_idx == win_b_idx)
-        .map(|o| ConsensusRead {
-            seq_ref_plus: &o.repeat_seq,
-            quals_ref_plus: Some(&o.repeat_qual),
-        })
-        .collect();
+        .map(|o| {
+            (
+                o.repeat_seq.as_slice(),
+                o.repeat_qual.as_slice(),
+                (
+                    o.decomp.segment_counts.as_slice(),
+                    o.unit_spans.as_slice(),
+                    o.decomp.unit_chain.as_slice(),
+                ),
+            )
+        });
     let cons =
-        build_motif_guided_consensus(locus, win_b_idx, target_u, &cons_reads, scratch).ok()?;
+        build_motif_guided_consensus_predecomposed(locus, win_b_idx, target_u, cons_reads, scratch)
+            .ok()?;
     let dec = decompose_slice_for_branch(
         locus,
         win_b_idx,
@@ -605,8 +636,7 @@ fn long_locus_call(job: &LocusJob<'_>, profile: &SampleProfile) -> LocusCall {
     if let Some(call) = genotype_reduced_long_reads(job, profile) {
         return call;
     }
-    let mut scratch = long_scratch(profile, job);
-    let (mut spanning, censored) = extract_long_observations(job, profile, &mut scratch);
+    let (mut spanning, censored) = extract_long_observations(job, profile);
     populate_flank_snv_calls(job.reads, &mut spanning, job.locus, job.ref_ctx);
 
     let (mut alleles, gq, phase_opt) = if spanning.is_empty() {

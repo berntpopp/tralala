@@ -181,7 +181,10 @@ mod tests {
     use super::*;
 
     fn temp_file(bytes: &[u8]) -> (std::path::PathBuf, File) {
-        let path = std::env::temp_dir().join(format!("tralala_span_{}", std::process::id()));
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!("tralala_span_{}_{id}", std::process::id()));
         std::fs::write(&path, bytes).unwrap();
         let file = File::open(&path).unwrap();
         (path, file)

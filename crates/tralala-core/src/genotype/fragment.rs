@@ -599,31 +599,33 @@ pub(crate) fn reconcile_and_classify_short_capped(
                 )
         })
         .collect();
-    let total_grp = groups.len();
+    let (total_grp, mut kept_grp) = (groups.len(), 0_usize);
     let mut sink = ClassifySink::default();
-
-    let mut kept_grp = 0_usize;
     let kept = |i: usize| stride_keep(i, total_grp, p.max_short_templates);
-    let mut judge = DupJudge::new((&groups, &kept), locus, CopyRule::of(&p));
+    let mut judge = DupJudge::for_groups((&groups, &kept), locus, CopyRule::of(&p));
+    let mut kept_jobs = pair_irr::should_parallelize(locus, total_grp).then(Vec::new);
     for (idx, mut grp) in groups.into_iter().enumerate() {
         if !kept(idx) {
             continue;
         }
         kept_grp += 1;
-        let taken_back = judge.takes_back(&grp, locus);
+        let taken_back = judge.as_mut().is_some_and(|j| j.takes_back(&grp, locus));
+        let ukm = env.unit_kmers();
         grp.retain(|r| {
-            !super::background::is_placed_elsewhere(
-                r,
-                (locus, ref_ctx),
-                (contig, env.unit_kmers()),
-                &p,
-            )
+            !super::background::is_placed_elsewhere(r, (locus, ref_ctx), (contig, ukm), &p)
         });
         let dup = !taken_back
             && !grp
                 .iter()
                 .all(|r| SampleProfile::should_retain_read(r, profile.assay));
-        classify_template(&grp, dup, (&env, scratch), &mut sink);
+        if let Some(jobs) = kept_jobs.as_mut() {
+            jobs.push((grp, dup));
+        } else {
+            classify_template(&grp, dup, (&env, scratch), &mut sink);
+        }
+    }
+    if let Some(jobs) = kept_jobs.as_deref() {
+        pair_irr::run_template_classifications(jobs, &env, scratch, &mut sink);
     }
     // No optical dedup: depth counts optical copies too; the qname set counts a template once.
     settle_pending_irrs(sink.pending_irrs, &mut sink.frags);

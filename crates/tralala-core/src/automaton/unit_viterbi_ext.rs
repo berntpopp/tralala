@@ -2,10 +2,11 @@
 
 use crate::automaton::base_dp::RawDpPath;
 use crate::automaton::unit_viterbi::{
-    BndStep, FIRST_UNIT_SENTINEL, LN_ZERO_REPEAT, UnitBp, UnitViterbiScratch, span_emission_ln,
+    BndStep, FIRST_UNIT_SENTINEL, LN_ZERO_REPEAT, MIN_EDIT_SLOPE, UnitBp, UnitViterbiScratch,
+    scalar_global_dist_buf, span_emission_ln,
 };
 use crate::automaton::variant_scan::UnitSpanRecord;
-use crate::catalog::{ClassBranch, CompiledSegment};
+use crate::catalog::{ClassBranch, CompiledSegment, UnitDef};
 use crate::seq::{base_to_2bit, revcomp_bytes};
 use crate::simd::{build_peq64, step_myers64};
 
@@ -100,6 +101,188 @@ fn relax_literal_block(
     }
 }
 
+/// Global `Myers64` edit distance with exact early exit once `score > cap + rem` (`cap + 1`).
+#[inline]
+pub(crate) fn myers64_2bit_dist_bounded(
+    peq: &[u64; 5],
+    pat_len: usize,
+    text_2bit: &[u8],
+    cap: u32,
+) -> u32 {
+    if pat_len == 0 {
+        return u32::try_from(text_2bit.len()).unwrap_or(u32::MAX);
+    }
+    let mut pv = u64::MAX;
+    let mut mv = 0_u64;
+    let mut score = u32::try_from(pat_len).unwrap_or(64);
+    let shift = u32::try_from(pat_len - 1).unwrap_or(0);
+    let len = text_2bit.len();
+    for (i, &c) in text_2bit.iter().enumerate() {
+        let eq = peq[usize::from(c)];
+        score = score.wrapping_add_signed(step_myers64(eq, &mut pv, &mut mv, shift, 1));
+        let rem = u32::try_from(len - 1 - i).unwrap_or(u32::MAX);
+        if score > cap.saturating_add(rem) {
+            return cap.saturating_add(1);
+        }
+    }
+    score
+}
+
+/// Exact edit-distance cap above which `base_match - d * MIN_EDIT_SLOPE <= cur_best`.
+#[inline]
+fn partial_edit_cap(max_match: f64, cur_best: f64, span_len: usize) -> u32 {
+    let max_span = u32::try_from(span_len).unwrap_or(u32::MAX);
+    if !cur_best.is_finite() {
+        return max_span;
+    }
+    let cap_f = ((max_match - cur_best) / MIN_EDIT_SLOPE).ceil();
+    if cap_f.is_finite() && cap_f >= 0.0 && cap_f < f64::from(max_span) {
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "non-negative and strictly below u32 max_span"
+        )]
+        return cap_f as u32;
+    }
+    max_span
+}
+
+fn bounded_partial_dist(
+    pat: &[u8],
+    peq: &[u64; 5],
+    (slice_pack, start, end): (&[u8], usize, usize),
+    (fast, max_match, cur): (bool, f64, f64),
+    sc: &mut UnitViterbiScratch,
+) -> Option<u32> {
+    let text = &slice_pack[start..end];
+    if fast && pat == text {
+        return Some(0);
+    }
+    if fast {
+        let cap = partial_edit_cap(max_match, cur, pat.len());
+        let d = myers64_2bit_dist_bounded(peq, pat.len(), &sc.slice_2bit[start..end], cap);
+        (d <= cap).then_some(d)
+    } else {
+        Some(scalar_global_dist_buf(
+            pat,
+            text,
+            &mut sc.dp_prev,
+            &mut sc.dp_cur,
+        ))
+    }
+}
+
+pub(crate) fn relax_partial_tail(
+    (seg_idx, pos, u_i, pre_u): (usize, usize, usize, u16),
+    pre_ln: f64,
+    (units, slice_pack): (&[UnitDef], &[u8]),
+    sc: &mut UnitViterbiScratch,
+) {
+    let n = slice_pack.len();
+    let tail_len = n - pos;
+    let max_match = pre_ln + (sc.qual_prefix_match[n] - sc.qual_prefix_match[pos]);
+    let cur = sc.bnd_next[n];
+    if cur >= max_match {
+        return;
+    }
+    let u = &units[u_i];
+    let prefix = &u.seq[..tail_len];
+    let fast = sc.peq_exact[u_i];
+    let dup = units[..u_i].iter().enumerate().any(|(j, p)| {
+        sc.peq_exact[j] == fast
+            && sc.prefix_ln[j] >= pre_ln
+            && p.seq.len() > tail_len
+            && &p.seq[..tail_len] == prefix
+    });
+    if dup {
+        return;
+    }
+    let peq = sc.peqs[u_i];
+    let Some(d) = bounded_partial_dist(
+        prefix,
+        &peq,
+        (slice_pack, pos, n),
+        (fast, max_match, cur),
+        sc,
+    ) else {
+        return;
+    };
+    let cand = pre_ln + span_emission_ln(pos, n, d, sc);
+    sc.relax_bnd(
+        (seg_idx, n, n),
+        cand,
+        BndStep {
+            prev_pos: u32::try_from(pos).unwrap_or(0),
+            edits: u16::try_from(d.min(65535)).unwrap_or(0),
+            fixed_units: 0,
+            last_unit: pre_u,
+        },
+    );
+}
+
+pub(crate) fn seed_partial_prefix_units(
+    seg_idx: usize,
+    units: &[UnitDef],
+    slice_pack: &[u8],
+    is_partial: bool,
+    sc: &mut UnitViterbiScratch,
+) {
+    if !is_partial || slice_pack.is_empty() || !sc.bnd_cur[0].is_finite() {
+        return;
+    }
+    let base_bnd = sc.bnd_cur[0];
+    let n = slice_pack.len();
+    // A seeded boundary at `end_pos` really leaves the previous segment at pos 0: reuse that
+    // step (without re-counting its fixed units) so traceback doesn't follow a stale literal.
+    let prev_trace = seg_idx.checked_sub(1).map(|p| {
+        let base = p * (n + 1);
+        (
+            base,
+            BndStep {
+                fixed_units: 0,
+                ..sc.bnd_trace[base]
+            },
+        )
+    });
+    for (u_i, u) in units.iter().enumerate() {
+        let max_pre = (u.seq.len() - 1).min(n);
+        let fast = sc.peq_exact[u_i];
+        for end_pos in 1..=max_pre {
+            let max_match = base_bnd - 0.25 + sc.qual_prefix_match[end_pos];
+            let cur = sc.bnd_cur[end_pos];
+            if cur >= max_match {
+                continue;
+            }
+            let suffix = &u.seq[(u.seq.len() - end_pos)..];
+            let dup = units[..u_i].iter().enumerate().any(|(j, p)| {
+                sc.peq_exact[j] == fast
+                    && p.seq.len() > end_pos
+                    && &p.seq[(p.seq.len() - end_pos)..] == suffix
+            });
+            if dup {
+                continue;
+            }
+            let peq = sc.peqs[u_i].map(|w| w >> (u.seq.len() - end_pos));
+            let Some(d) = bounded_partial_dist(
+                suffix,
+                &peq,
+                (slice_pack, 0, end_pos),
+                (fast, max_match, cur),
+                sc,
+            ) else {
+                continue;
+            };
+            let cand = base_bnd - 0.25 + span_emission_ln(0, end_pos, d, sc);
+            if cand > sc.bnd_cur[end_pos] {
+                sc.bnd_cur[end_pos] = cand;
+                if let Some((base, step)) = prev_trace {
+                    sc.bnd_trace[base + end_pos] = step;
+                }
+            }
+        }
+    }
+}
+
 pub(crate) fn step_non_repeat_segment(
     seg_idx: usize,
     seg: &CompiledSegment,
@@ -159,7 +342,7 @@ pub(crate) fn reconstruct_viterbi_path(
     branch: &ClassBranch,
     dims: (usize, usize),
     best_ln: f64,
-    saved_rep_bps: &[Option<(usize, Vec<UnitBp>)>],
+    saved_rep_bps: &[Option<Vec<UnitBp>>],
     sc: &UnitViterbiScratch,
 ) -> RawDpPath {
     let (n, motif_slots) = dims;
@@ -173,16 +356,16 @@ pub(crate) fn reconstruct_viterbi_path(
     for s_i in (0..m).rev() {
         let bstep = sc.bnd_trace[s_i * (n + 1) + cur_pos];
         if let CompiledSegment::Repeat { units, .. } = &branch.segments[s_i] {
+            let u_cnt = units.len();
             total_edits += u32::from(bstep.edits);
             let mut p_cur = bstep.prev_pos as usize;
             let mut u_cur = bstep.last_unit;
             if u_cur != FIRST_UNIT_SENTINEL {
-                let (u_cnt, bp_slice): (usize, &[UnitBp]) =
-                    if let Some((uc, vec_bp)) = &saved_rep_bps[s_i] {
-                        (*uc, vec_bp.as_slice())
-                    } else {
-                        (units.len(), sc.rep_bp.as_slice())
-                    };
+                let bp_slice: &[UnitBp] = if let Some(vec_bp) = &saved_rep_bps[s_i] {
+                    vec_bp.as_slice()
+                } else {
+                    sc.rep_bp.as_slice()
+                };
                 while u_cur != FIRST_UNIT_SENTINEL {
                     let cell = bp_slice[p_cur * u_cnt + usize::from(u_cur)];
                     total_edits += u32::from(cell.edits);

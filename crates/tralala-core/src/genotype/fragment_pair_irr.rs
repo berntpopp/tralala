@@ -90,6 +90,61 @@ pub(super) fn settle_pending_irrs(pending: Vec<PendingPairedIrr>, frags: &mut Cl
     }
 }
 
+/// Whether `locus` with `n_jobs` templates should parallelize classification across `rayon`.
+/// Kept to genuinely large long-unit VNTRs so outer locus parallelism does not thrash.
+pub(super) fn should_parallelize(locus: &crate::catalog::LocusSpec, n_jobs: usize) -> bool {
+    locus.primary_motif_len >= 20 && n_jobs >= 512 && rayon::current_num_threads() > 1
+}
+
+/// Classifies prepared `(group, dup)` templates into `sink`, parallelizing large VNTR loci
+/// ([`should_parallelize`]) in coarse `rayon` chunks while merging in order.
+pub(super) fn run_template_classifications(
+    jobs: &[(Vec<&RawReadRecord>, bool)],
+    env: &ClassifyEnv<'_>,
+    scratch: &mut crate::automaton::DecompScratch,
+    sink: &mut super::ClassifySink,
+) {
+    use rayon::prelude::*;
+    let threads = rayon::current_num_threads();
+    if should_parallelize(env.locus, jobs.len()) {
+        let chunk_len = jobs.len().div_ceil(threads).max(128);
+        let parts: Vec<super::ClassifySink> = jobs
+            .par_chunks(chunk_len)
+            .map_init(
+                || scratch.spawn_config(),
+                |sc, chunk| {
+                    let mut local = super::ClassifySink::default();
+                    for (grp, dup) in chunk {
+                        super::classify_template(grp, *dup, (env, sc), &mut local);
+                    }
+                    local
+                },
+            )
+            .collect();
+        for p in parts {
+            sink.frags.enclosing.extend(p.frags.enclosing);
+            sink.frags.spanning_pairs.extend(p.frags.spanning_pairs);
+            sink.frags
+                .flanking_partials
+                .extend(p.frags.flanking_partials);
+            sink.frags.anchored_irrs.extend(p.frags.anchored_irrs);
+            for (m, qs) in p.frags.local_paired_irrs {
+                sink.frags
+                    .local_paired_irrs
+                    .entry(m)
+                    .or_default()
+                    .extend(qs);
+            }
+            sink.pending_irrs.extend(p.pending_irrs);
+            sink.edge_cuts.extend(p.edge_cuts);
+        }
+    } else {
+        for (grp, dup) in jobs {
+            super::classify_template(grp, *dup, (env, scratch), sink);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use crate::automaton::DecompScratch;
@@ -257,6 +312,241 @@ mod tests {
         // It then anchors the pair as an anchored IRR, or as a spanning pair at the far end.
         assert_eq!(flank_piece_fate(28, false)?, (false, 1), "outer 28");
         assert_eq!(flank_piece_fate(a, true)?, (false, 0), "inner {a}");
+        Ok(())
+    }
+
+    fn push_pair(reads: &mut Vec<RawReadRecord>, q: &str, a: RawReadRecord, b: RawReadRecord) {
+        let qn = q.as_bytes();
+        reads.push(RawReadRecord {
+            qname: qn.to_vec(),
+            ..a
+        });
+        reads.push(RawReadRecord {
+            qname: qn.to_vec(),
+            ..b
+        });
+    }
+
+    fn vntr_fixture_reads(unit: &[u8], lf: &[u8], rf: &[u8]) -> Vec<RawReadRecord> {
+        let mut reads = Vec::new();
+        for i in 0..420_usize {
+            let off = i % 30;
+            let p0 = i64::try_from(540 + off).unwrap_or(540);
+            let seq = [&lf[540 + off..], &unit.repeat(2 + (i % 2)), &rf[..40 + off]].concat();
+            reads.push(rec(&format!("enc{i:04}"), &seq, (p0, 0x41, 60)));
+        }
+        let pure = unit.repeat(8)[..150].to_vec();
+        for i in 0..30_usize {
+            let off = i % 20;
+            let p = |x| i64::try_from(x).unwrap_or(0);
+            push_pair(
+                &mut reads,
+                &format!("spn{i:03}"),
+                rec("", &lf[420 + off..540 + off], (p(420 + off), 0x63, 60)),
+                rec("", &rf[20 + off..140 + off], (p(683 + off), 0x93, 60)),
+            );
+            let prt = [&lf[530 + off..], &unit.repeat(4)[..70]].concat();
+            reads.push(rec(&format!("prt{i:03}"), &prt, (p(530 + off), 0x41, 60)));
+            let anc = [&lf[540 + off..], &pure[..90]].concat();
+            let a = RawReadRecord {
+                next_ref_id: 1,
+                ..rec("", &anc, (p(540 + off), 0x41, 60))
+            };
+            let b = RawReadRecord {
+                ref_id: 1,
+                ..rec("", &pure, (9_000, 0x81, 7))
+            };
+            push_pair(&mut reads, &format!("air{i:03}"), a, b.clone());
+            push_pair(
+                &mut reads,
+                &format!("pir{i:03}"),
+                rec("", &pure, (605, 0x41, 7)),
+                b,
+            );
+        }
+        for i in 0..12_usize {
+            let off = i % 10;
+            let p0 = i64::try_from(550 + off).unwrap_or(550);
+            let seq = [
+                &lf[550 + off..],
+                &unit.repeat(2),
+                b"GGGGGGGGGGGGGGGGGGGGG",
+                &rf[..45 + off],
+            ]
+            .concat();
+            reads.push(rec(&format!("cut{i:03}"), &seq, (p0, 0x41, 60)));
+        }
+        reads
+    }
+
+    fn assert_sink_eq(s1: &super::super::ClassifySink, s4: &super::super::ClassifySink) {
+        let cuts1: Vec<_> = s1
+            .edge_cuts
+            .iter()
+            .map(|c| (&c.key, &c.molecule, c.trimmed.repeat_seq.len()))
+            .collect();
+        let cuts4: Vec<_> = s4
+            .edge_cuts
+            .iter()
+            .map(|c| (&c.key, &c.molecule, c.trimmed.repeat_seq.len()))
+            .collect();
+        let pend1: Vec<_> = s1
+            .pending_irrs
+            .iter()
+            .map(|p| (&p.motif, &p.qname))
+            .collect();
+        let pend4: Vec<_> = s4
+            .pending_irrs
+            .iter()
+            .map(|p| (&p.motif, &p.qname))
+            .collect();
+        assert_eq!(cuts1, cuts4);
+        assert_eq!(pend1, pend4);
+    }
+
+    fn assert_classified_eq(f1: &super::ClassifiedFragments, f4: &super::ClassifiedFragments) {
+        let e1: Vec<_> = f1
+            .enclosing
+            .iter()
+            .map(|e| (&e.repeat_seq, e.eff_read_len, e.best_decomp.repcn))
+            .collect();
+        let e4: Vec<_> = f4
+            .enclosing
+            .iter()
+            .map(|e| (&e.repeat_seq, e.eff_read_len, e.best_decomp.repcn))
+            .collect();
+        let s1: Vec<_> = f1
+            .spanning_pairs
+            .iter()
+            .map(|s| (s.obs_ref_span, s.min_repeat_bp, s.mapq))
+            .collect();
+        let s4: Vec<_> = f4
+            .spanning_pairs
+            .iter()
+            .map(|s| (s.obs_ref_span, s.min_repeat_bp, s.mapq))
+            .collect();
+        let p1: Vec<_> = f1
+            .flanking_partials
+            .iter()
+            .map(|p| (p.min_units, p.overhang_bp, p.mapq, p.from_seg0))
+            .collect();
+        let p4: Vec<_> = f4
+            .flanking_partials
+            .iter()
+            .map(|p| (p.min_units, p.overhang_bp, p.mapq, p.from_seg0))
+            .collect();
+        let a1: Vec<_> = f1
+            .anchored_irrs
+            .iter()
+            .map(|a| {
+                (
+                    a.anchor_dist_bp,
+                    a.irr_repeat_bp,
+                    a.anchored_left,
+                    &a.canonical_motif,
+                )
+            })
+            .collect();
+        let a4: Vec<_> = f4
+            .anchored_irrs
+            .iter()
+            .map(|a| {
+                (
+                    a.anchor_dist_bp,
+                    a.irr_repeat_bp,
+                    a.anchored_left,
+                    &a.canonical_motif,
+                )
+            })
+            .collect();
+        assert_eq!(e1, e4);
+        assert_eq!(s1, s4);
+        assert_eq!(p1, p4);
+        assert_eq!(a1, a4);
+        assert_eq!(f1.local_paired_irrs, f4.local_paired_irrs);
+    }
+
+    fn vntr_fixture() -> Result<
+        (
+            crate::catalog::LocusSpec,
+            LocusRefContext,
+            Vec<RawReadRecord>,
+        ),
+        String,
+    > {
+        let unit = b"ACGTTGCATGACCTAGGTCAG";
+        let mut rng = crate::rng::RngStream::new(42, "PAR_VNTR_FLANKS");
+        let mut rnd = |n: usize| -> Vec<u8> {
+            (0..n)
+                .map(|_| b"ACGT"[usize::try_from(rng.below(4)).unwrap_or(0)])
+                .collect()
+        };
+        let (lf, rf) = (rnd(600), rnd(600));
+        let line = format!(
+            "chr1\t600\t663\tID=V;MOTIFS={u};STRUC=({u})n\n",
+            u = std::str::from_utf8(unit).map_err(|e| e.to_string())?
+        );
+        let locus = parse_trgt_catalog(&line)
+            .map_err(|e| e.to_string())?
+            .remove(0);
+        let hap = [lf.as_slice(), &unit.repeat(3), &rf].concat();
+        let ref_ctx = LocusRefContext::from_window(&locus, 0, &hap).map_err(|e| e.to_string())?;
+        let reads = vntr_fixture_reads(unit, &lf, &rf);
+        Ok((locus, ref_ctx, reads))
+    }
+
+    #[test]
+    fn parallel_vntr_classification_matches_sequential() -> Result<(), String> {
+        let (locus, ref_ctx, reads) = vntr_fixture()?;
+        let inp = LocusHarvestInput {
+            locus: &locus,
+            ref_ctx: &ref_ctx,
+            reads: &reads,
+        };
+        let cfg = GenotypeConfig {
+            assay: crate::genotype::AssayMode::Wgs,
+            ..GenotypeConfig::default()
+        };
+        let prof =
+            crate::genotype::calibrate::SampleProfile::calibrate(&reads, &locus, &ref_ctx, 2, &cfg);
+        let env = super::ClassifyEnv::new((&locus, &ref_ctx), &prof, Some(0));
+        let mut by_q: std::collections::BTreeMap<&[u8], Vec<&RawReadRecord>> =
+            std::collections::BTreeMap::new();
+        for r in &reads {
+            by_q.entry(r.qname.as_slice()).or_default().push(r);
+        }
+        let jobs: Vec<_> = by_q.into_values().map(|g| (g, false)).collect();
+        assert!(jobs.len() >= 512, "jobs={}", jobs.len());
+        let run_raw = |threads: usize| -> Result<_, String> {
+            let pool = rayon::ThreadPoolBuilder::new()
+                .num_threads(threads)
+                .build()
+                .map_err(|e| e.to_string())?;
+            Ok(pool.install(|| {
+                let mut sink = super::super::ClassifySink::default();
+                super::run_template_classifications(
+                    &jobs,
+                    &env,
+                    &mut DecompScratch::new(),
+                    &mut sink,
+                );
+                let (_, locals, _, prep) = initial_locus_motif_weights(
+                    &inp,
+                    &cfg,
+                    &mut DecompScratch::new(),
+                    &Families::new(),
+                );
+                (sink, locals, prep.map(|p| p.frags))
+            }))
+        };
+        let ((s1, l1, f1), (s4, l4, f4)) = (run_raw(1)?, run_raw(4)?);
+        let (f1, f4) = (f1.ok_or("missing prep 1")?, f4.ok_or("missing prep 4")?);
+        assert_eq!(l1, l4);
+        assert!(f1.enclosing.len() >= 200 && !f1.spanning_pairs.is_empty());
+        assert!(!f1.flanking_partials.is_empty() && !f1.anchored_irrs.is_empty());
+        assert!(!l1.is_empty() && !s1.edge_cuts.is_empty());
+        assert_classified_eq(&f1, &f4);
+        assert_sink_eq(&s1, &s4);
         Ok(())
     }
 }

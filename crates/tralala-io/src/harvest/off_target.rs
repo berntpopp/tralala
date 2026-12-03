@@ -10,7 +10,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use tralala_core::catalog::LocusSpec;
-use tralala_core::genotype::{HeldRead, LocusRefContext, RawReadRecord, ReadBag};
+use tralala_core::genotype::calibrate::is_targeted_long_assay;
+use tralala_core::genotype::{AssayMode, HeldRead, LocusRefContext, RawReadRecord, ReadBag};
 use tralala_core::seq::for_each_canonical_kmer;
 
 use crate::bam::BamRecord;
@@ -19,7 +20,9 @@ use crate::error::IoError;
 use crate::harvest::bam_convert::{bam_record_to_raw, resolve_bam_contig_id};
 use crate::harvest::ref_sinks::SinkTract;
 use crate::harvest::sink::coalesce_genomic_intervals;
-use crate::harvest::source::{Fetched, IndexedAlignments, contig_runs, fetch_jobs_in_order};
+use crate::harvest::source::{
+    FetchMode, Fetched, IndexedAlignments, LiteFilter, contig_runs, fetch_jobs_in_order,
+};
 
 /// Fetch pad around a tract: a parked read's alignment may start upstream of it.
 const TRACT_PAD_BP: u64 = 1_000;
@@ -104,6 +107,39 @@ fn to_off_target_raw(rec: &BamRecord) -> RawReadRecord {
     raw
 }
 
+fn eligible_loci(
+    loci: &[LocusSpec],
+    locus_reads: &[ReadBag],
+    tracts: &[SinkTract],
+    assay: AssayMode,
+    anchor_bp: usize,
+) -> Option<Vec<bool>> {
+    if matches!(assay, AssayMode::Wgs | AssayMode::Capture) {
+        return None;
+    }
+    let tract_motifs: FxHashSet<&[u8]> = tracts
+        .iter()
+        .filter(|t| t.long_read)
+        .map(|t| t.motif.as_slice())
+        .collect();
+    if tract_motifs.is_empty() {
+        return None;
+    }
+    let auto = assay == AssayMode::Auto;
+    let eligible: Vec<bool> = (0..loci.len())
+        .map(|i| {
+            loci[i]
+                .canonical_motifs
+                .iter()
+                .any(|m| tract_motifs.contains(m.as_slice()))
+                && (!auto
+                    || locus_reads[i].shapes().any(|(f, _, _)| f & 0x1 != 0)
+                    || is_targeted_long_assay(&locus_reads[i].heads(), &loci[i], anchor_bp))
+        })
+        .collect();
+    eligible.iter().any(|&ok| ok).then_some(eligible)
+}
+
 /// Fetches the `long_read` tracts of the loci's motifs and appends each primary read there that
 /// carries both flanks of a locus (and is not already one of its primaries) to that locus.
 /// The tracts are fetched over the reader pool and handed in contig order
@@ -112,13 +148,16 @@ pub(crate) fn recruit_off_target_reads<R: IndexedAlignments + Send>(
     readers: (&mut R, &(impl Fn() -> Result<R, IoError> + Sync)),
     (loci, ref_contexts): (&[LocusSpec], &[LocusRefContext]),
     locus_reads: &mut [ReadBag],
-    (tracts, window_bp): (&[SinkTract], u64),
+    (tracts, window_bp, assay, anchor_bp): (&[SinkTract], u64, AssayMode, usize),
 ) -> Result<(), IoError> {
+    let Some(eligible) = eligible_loci(loci, locus_reads, tracts, assay, anchor_bp) else {
+        return Ok(());
+    };
     let mut intervals: BTreeMap<usize, Vec<(u64, u64)>> = BTreeMap::new();
     let mut wanting = BTreeSet::new();
     for t in tracts.iter().filter(|t| t.long_read) {
         let motif_loci: Vec<usize> = (0..loci.len())
-            .filter(|&i| loci[i].canonical_motifs.contains(&t.motif))
+            .filter(|&i| eligible[i] && loci[i].canonical_motifs.contains(&t.motif))
             .collect();
         if let Some(id) = resolve_bam_contig_id(readers.0.header(), &t.chrom)
             && !motif_loci.is_empty()
@@ -135,28 +174,146 @@ pub(crate) fn recruit_off_target_reads<R: IndexedAlignments + Send>(
     let merged = (intervals.into_iter())
         .map(|(id, ivs)| (id, coalesce_genomic_intervals(&ivs, TRACT_PAD_BP)));
     let jobs = contig_runs(merged, window_bp);
-    let park = |rec: &BamRecord| Parked::new(rec, &kmers);
-    let mut seen: Vec<Option<FxHashSet<Vec<u8>>>> = vec![None; loci.len()];
-    fetch_jobs_in_order(readers, (&jobs, &park), None, window_bp, |_, records| {
-        // Packed once: the copies of a read recruited by several loci share its bytes.
-        for (idxs, held) in records.iter().filter_map(|p| p.hit.as_ref()) {
-            for &idx in idxs {
-                // Only a primary holds the sequence the genotyper uses; a supplementary does not.
-                let names = seen[idx].get_or_insert_with(|| {
-                    let primary = |r: &&RawReadRecord| !r.is_secondary() && !r.is_supplementary();
-                    locus_reads[idx]
-                        .heads()
-                        .iter()
-                        .filter(primary)
-                        .map(|r| r.qname.clone())
-                        .collect()
-                });
-                if names.insert(held.qname().to_vec()) {
-                    locus_reads[idx].push_held(held.clone());
-                }
+    let mut seen: Vec<SeenNames> = vec![None; loci.len()];
+    if !readers.0.prefers_two_pass_probe() {
+        let park = |rec: &BamRecord| Parked::new(rec, &kmers, None);
+        return fetch_jobs_in_order(
+            readers,
+            (&jobs, &park),
+            FetchMode::Full,
+            window_bp,
+            |_, records| push_recruits(records, locus_reads, &mut seen),
+        );
+    }
+    let (hit_qnames, hit_intervals) = probe_off_target(
+        (&mut *readers.0, readers.1),
+        &jobs,
+        &kmers,
+        (locus_reads, &mut seen),
+        window_bp,
+    )?;
+    if hit_qnames.is_empty() {
+        return Ok(());
+    }
+    let merged_hits =
+        (hit_intervals.into_iter()).map(|(id, ivs)| (id, coalesce_genomic_intervals(&ivs, 0)));
+    let hit_jobs = contig_runs(merged_hits, window_bp);
+    let whole = |q: &[u8]| hit_qnames.contains(q);
+    let park = |rec: &BamRecord| Parked::new(rec, &kmers, Some(&hit_qnames));
+    fetch_jobs_in_order(
+        readers,
+        (&hit_jobs, &park),
+        FetchMode::Lite(LiteFilter::whole_only(&whole)),
+        window_bp,
+        |_, records| push_recruits(records, locus_reads, &mut seen),
+    )
+}
+
+fn push_recruits(records: &[Parked], locus_reads: &mut [ReadBag], seen: &mut [SeenNames]) {
+    // Packed once: the copies of a read recruited by several loci share its bytes.
+    for (idxs, held) in records.iter().filter_map(|p| p.hit.as_ref()) {
+        for &idx in idxs {
+            let names = locus_primary_names(&mut seen[idx], &locus_reads[idx]);
+            if names.insert(held.qname().to_vec()) {
+                locus_reads[idx].push_held(held.clone());
             }
         }
+    }
+}
+
+type SeenNames = Option<FxHashSet<Vec<u8>>>;
+
+/// Primary qnames already held for a locus (lazily populated only when an off-target hit arrives).
+fn locus_primary_names<'a>(slot: &'a mut SeenNames, bag: &ReadBag) -> &'a mut FxHashSet<Vec<u8>> {
+    slot.get_or_insert_with(|| {
+        let primary = |r: &&RawReadRecord| !r.is_secondary() && !r.is_supplementary();
+        bag.heads()
+            .iter()
+            .filter(primary)
+            .map(|r| r.qname.clone())
+            .collect()
     })
+}
+
+type ProbeHits = (FxHashSet<Vec<u8>>, BTreeMap<usize, Vec<(u64, u64)>>);
+
+/// Pass 1 (light): scans read ends without decoding qualities, `MM`/`ML` tags or whole `CRAM`
+/// contigs. Hits already present at every matched locus are skipped so `WGS` avoids Pass 2; any
+/// new hit records only its exact alignment interval for Pass 2.
+fn probe_off_target<R: IndexedAlignments + Send>(
+    readers: (&mut R, &(impl Fn() -> Result<R, IoError> + Sync)),
+    jobs: &[crate::harvest::source::FetchJob],
+    kmers: &FlankKmers,
+    (locus_reads, seen): (&[ReadBag], &mut [SeenNames]),
+    window_bp: u64,
+) -> Result<ProbeHits, IoError> {
+    let probe = |rec: &BamRecord| ParkedProbe::new(rec, kmers);
+    let mut hit_qnames: FxHashSet<Vec<u8>> = FxHashSet::default();
+    let mut hit_intervals: BTreeMap<usize, Vec<(u64, u64)>> = BTreeMap::new();
+    fetch_jobs_in_order(
+        readers,
+        (jobs, &probe),
+        FetchMode::Lite(LiteFilter::whole_only(&|_| false)),
+        window_bp,
+        |ref_id, probes| {
+            for p in probes {
+                let Some((q, idxs, pos0)) = &p.hit else {
+                    continue;
+                };
+                let needed = idxs.iter().any(|&idx| {
+                    !locus_primary_names(&mut seen[idx], &locus_reads[idx]).contains(q.as_slice())
+                });
+                if needed {
+                    hit_qnames.insert(q.clone());
+                    hit_intervals
+                        .entry(ref_id)
+                        .or_default()
+                        .push((*pos0, p.end0.max(pos0.saturating_add(1))));
+                }
+            }
+        },
+    )?;
+    Ok((hit_qnames, hit_intervals))
+}
+
+/// Pass-1 probe of a fetched record: keeps `(qname, matched loci, pos0)` only on flank hits.
+struct ParkedProbe {
+    virtual_offset: VirtualOffset,
+    end0: u64,
+    hit: Option<(Vec<u8>, Vec<usize>, u64)>,
+}
+
+impl ParkedProbe {
+    fn new(rec: &BamRecord, kmers: &FlankKmers) -> Self {
+        let skip = rec.is_secondary()
+            || rec.is_supplementary()
+            || rec.is_unmapped()
+            || rec.seq.is_empty()
+            || rec.duplex_code() == Some(-1);
+        let idxs = if skip {
+            Vec::new()
+        } else {
+            loci_with_both_flanks(&rec.seq, kmers)
+        };
+        let pos0 = u64::try_from(rec.pos0).unwrap_or(0);
+        Self {
+            virtual_offset: rec.virtual_offset,
+            end0: rec.reference_end0(),
+            hit: (!idxs.is_empty()).then(|| (rec.qname.clone(), idxs, pos0)),
+        }
+    }
+}
+
+impl Fetched for ParkedProbe {
+    fn virtual_offset(&self) -> VirtualOffset {
+        self.virtual_offset
+    }
+    fn reference_end0(&self) -> u64 {
+        self.end0
+    }
+    fn kept(&self) -> bool {
+        self.hit.is_some()
+    }
 }
 
 /// What the recruit keeps of one fetched record, decided as it is decoded: its place, and the
@@ -168,8 +325,9 @@ struct Parked {
 }
 
 impl Parked {
-    fn new(rec: &BamRecord, kmers: &FlankKmers) -> Self {
-        let skip = rec.is_secondary()
+    fn new(rec: &BamRecord, kmers: &FlankKmers, wanted: Option<&FxHashSet<Vec<u8>>>) -> Self {
+        let skip = wanted.is_some_and(|w| !w.contains(rec.qname.as_slice()))
+            || rec.is_secondary()
             || rec.is_supplementary()
             || rec.is_unmapped()
             || rec.seq.is_empty()
@@ -193,6 +351,9 @@ impl Fetched for Parked {
     }
     fn reference_end0(&self) -> u64 {
         self.end0
+    }
+    fn kept(&self) -> bool {
+        self.hit.is_some()
     }
 }
 

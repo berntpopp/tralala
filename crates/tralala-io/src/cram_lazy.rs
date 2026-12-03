@@ -15,7 +15,8 @@ use super::{
 };
 use crate::IoError;
 use crate::bam::BamRecord;
-use crate::cram_lite::{self, LiteRecords};
+use crate::cram_lite::{self, DecodeLevel, LiteRecords, WantFilter};
+use crate::harvest::source::LiteFilter;
 
 /// A container read for light fetches: its light records (`None` when only `noodles` decodes
 /// it) and, once a fetch needs them, its full decode (no light records) or its records kept
@@ -51,7 +52,141 @@ fn once<T>(
     Ok(d)
 }
 
+/// Collision-free stable offset for a header-only CRAM record (unique per `(container, index)`,
+/// invariant across overlapping window fetches even when two fragments share exact coordinates).
+fn header_virtual_offset(container_offset: u64, rec_idx: usize) -> crate::bgzf::VirtualOffset {
+    use std::hash::{Hash as _, Hasher as _};
+    let mut h = rustc_hash::FxHasher::default();
+    (container_offset, rec_idx).hash(&mut h);
+    crate::bgzf::VirtualOffset(h.finish())
+}
+
 impl CramIndexedReader {
+    /// Header-only fetch (`frag_gc`): decodes container headers + spans without reading the
+    /// `FASTA` reference, rebuilding bases, or decompressing quality/name/tag blocks.
+    pub fn fetch_intervals_headers<T: Send>(
+        &mut self,
+        ref_id: usize,
+        intervals: &[(u64, u64)],
+        map: &(impl Fn(&BamRecord) -> Option<T> + Sync),
+    ) -> Result<Vec<T>, IoError> {
+        if !self.own_codecs {
+            return self.fetch_intervals_lite(ref_id, intervals, map, &|_| false);
+        }
+        let exact = crate::harvest::coalesce_genomic_intervals(intervals, 0);
+        let mut seen = FxHashSet::default();
+        let mut out = Vec::new();
+        let index = &self.shared.index;
+        let offsets = container_offsets(&index.crai, ref_id, &exact);
+        let ends = run_ends(&index.starts, &offsets);
+        let plan: Vec<(u64, Option<u64>)> = offsets.into_iter().zip(ends).collect();
+        let hit = |id: Option<usize>, span: Option<(u64, u64)>| {
+            id == Some(ref_id) && span.is_some_and(|s| overlaps_any(s, &exact))
+        };
+        let mut decoded = 0_usize;
+        for batch in plan.chunks(DECODE_BATCH) {
+            let raws = self.read_raw_batch(batch)?;
+            decoded += raws.len();
+            let mapped: Result<Vec<_>, IoError> = raws
+                .par_iter()
+                .zip(batch)
+                .map(|(raw, &(offset, _))| {
+                    self.headers_mapped((offset, raw), (ref_id, &exact, None), hit, map)
+                })
+                .collect();
+            for (voff, item) in mapped?.into_iter().flatten() {
+                if seen.insert(voff) {
+                    out.push(item);
+                }
+            }
+        }
+        crate::io_stats::add_fetch(decoded);
+        crate::io_stats::add_records(None, out.len());
+        Ok(out)
+    }
+
+    fn read_raw_batch(
+        &mut self,
+        batch: &[(u64, Option<u64>)],
+    ) -> Result<Vec<RawContainer>, IoError> {
+        let mut raws = Vec::with_capacity(batch.len());
+        for &(offset, end) in batch {
+            self.inner.get_mut().set_fill_end(end);
+            self.inner
+                .get_mut()
+                .seek(std::io::SeekFrom::Start(offset))?;
+            raws.push(
+                self.read_next_container()?.ok_or_else(|| {
+                    IoError::InvalidBam("no container at a CRAI offset".to_owned())
+                })?,
+            );
+        }
+        Ok(raws)
+    }
+
+    fn headers_mapped<T>(
+        &self,
+        (offset, raw): (u64, &RawContainer),
+        filter: WantFilter<'_>,
+        hit: impl Fn(Option<usize>, Option<(u64, u64)>) -> bool,
+        map: &(impl Fn(&BamRecord) -> Option<T> + Sync),
+    ) -> Result<Vec<(crate::bgzf::VirtualOffset, T)>, IoError> {
+        if let Some(hdrs) = self.decode_cram_lite(raw, DecodeLevel::Headers, Some(filter)) {
+            let mut items = Vec::new();
+            let mut scratch = BamRecord::default();
+            for (k, r) in hdrs.recs.iter().enumerate() {
+                if !hit(r.ref_id, r.span) {
+                    continue;
+                }
+                let Some(()) = hdrs.fill_record(k, &mut scratch) else {
+                    return self.headers_fallback(offset, raw, hit, map);
+                };
+                scratch.virtual_offset = header_virtual_offset(offset, k);
+                if let Some(item) = map(&scratch) {
+                    items.push((scratch.virtual_offset, item));
+                }
+            }
+            return Ok(items);
+        }
+        self.headers_fallback(offset, raw, hit, map)
+    }
+
+    fn headers_fallback<T>(
+        &self,
+        offset: u64,
+        raw: &RawContainer,
+        hit: impl Fn(Option<usize>, Option<(u64, u64)>) -> bool,
+        map: &(impl Fn(&BamRecord) -> Option<T> + Sync),
+    ) -> Result<Vec<(crate::bgzf::VirtualOffset, T)>, IoError> {
+        let mut items = Vec::new();
+        let mut push = |k: usize, mut rec: BamRecord| {
+            rec.virtual_offset = header_virtual_offset(offset, k);
+            if let Some(item) = map(&rec) {
+                items.push((rec.virtual_offset, item));
+            }
+        };
+        match self.decode_full(raw)? {
+            DecodedContainer::Bam { bam, recs } => {
+                for (k, (id, span, body)) in recs.iter().enumerate() {
+                    if hit(*id, *span) {
+                        push(
+                            k,
+                            self.placed_record(bam.get(body.clone()).unwrap_or_default())?,
+                        );
+                    }
+                }
+            }
+            DecodedContainer::Direct(direct) => {
+                for (k, r) in direct.recs.iter().enumerate() {
+                    if hit(r.ref_id, r.span) {
+                        push(k, self.direct_full_record(&direct, k)?);
+                    }
+                }
+            }
+        }
+        Ok(items)
+    }
+
     /// [`Self::fetch_intervals_map`] for a caller that needs only the contig, position, flags,
     /// mapping quality, name, `CIGAR`, bases and `dx` tag of a record unless `whole(qname)`:
     /// such records come with no qualities, mate fields or other tags, and a container's
@@ -64,6 +199,16 @@ impl CramIndexedReader {
         map: &(impl Fn(&BamRecord) -> Option<T> + Sync),
         whole: &(impl Fn(&[u8]) -> bool + Sync),
     ) -> Result<Vec<T>, IoError> {
+        self.fetch_intervals_lite_filtered(ref_id, intervals, map, LiteFilter::whole_only(whole))
+    }
+
+    pub(crate) fn fetch_intervals_lite_filtered<T: Send>(
+        &mut self,
+        ref_id: usize,
+        intervals: &[(u64, u64)],
+        map: &(impl Fn(&BamRecord) -> Option<T> + Sync),
+        filter: LiteFilter<'_>,
+    ) -> Result<Vec<T>, IoError> {
         let contig = self
             .header
             .contigs()
@@ -71,7 +216,7 @@ impl CramIndexedReader {
             .ok_or_else(|| IoError::MissingContig(format!("ref_id={ref_id}")))?;
         let repo = self.shared.reference.enter(ref_id, contig.len);
         self.current = Some((repo, contig.name.clone().into_bytes()));
-        let out = self.fetch_lite_entered(ref_id, intervals, map, whole);
+        let out = self.fetch_lite_entered(ref_id, intervals, map, filter);
         // Released on every exit, a failed fetch included: only then is the contig idle.
         self.current = None;
         self.shared.reference.release();
@@ -83,70 +228,102 @@ impl CramIndexedReader {
         ref_id: usize,
         intervals: &[(u64, u64)],
         map: &(impl Fn(&BamRecord) -> Option<T> + Sync),
-        whole: &(impl Fn(&[u8]) -> bool + Sync),
+        filter: LiteFilter<'_>,
     ) -> Result<Vec<T>, IoError> {
         let exact = crate::harvest::coalesce_genomic_intervals(intervals, 0);
         let mut seen = FxHashSet::default();
-        let mut out = crate::bam::MapBatch::new(map);
+        let mut out = Vec::new();
         let mut decoded = 0_usize;
         let index = &self.shared.index;
         let offsets = container_offsets(&index.crai, ref_id, &exact);
         let ends = run_ends(&index.starts, &offsets);
         let n = offsets.len();
         let plan: Vec<Planned> = (offsets.into_iter().zip(ends).enumerate())
-            .map(|(i, (offset, end))| (offset, end, i == 0 || i + 1 == n))
+            .map(|(i, (offset, end))| {
+                (
+                    offset,
+                    end,
+                    self.is_edge_container(offset, i == 0 || i + 1 == n),
+                )
+            })
             .collect();
         let hit = |id: Option<usize>, span: Option<(u64, u64)>| {
             id == Some(ref_id) && span.is_some_and(|s| overlaps_any(s, &exact))
         };
+        let want: WantFilter<'_> = (ref_id, &exact, filter.skip);
         for batch in plan.chunks(DECODE_BATCH) {
-            let (containers, new) = self.load_lazy(batch)?;
+            let (containers, new) = self.load_lazy(batch, want)?;
             decoded += new;
-            // Containers decode in parallel; their records are handed in file order.
-            let recs: Vec<Vec<BamRecord>> = containers
+            // Containers decode and map in parallel; kept items are handed in file order.
+            let mapped: Vec<Vec<(crate::bgzf::VirtualOffset, T)>> = containers
                 .par_iter()
-                .map(|c| self.container_records(c, hit, whole))
+                .map(|c| self.container_mapped(c, (ref_id, hit), map, filter))
                 .collect::<Result<_, IoError>>()?;
-            for rec in recs.iter().flatten() {
-                if seen.insert(rec.virtual_offset) {
-                    out.push(rec);
+            for (voff, item) in mapped.into_iter().flatten() {
+                if seen.insert(voff) {
+                    out.push(item);
                 }
             }
         }
         crate::io_stats::add_fetch(decoded);
-        let out = out.finish();
         crate::io_stats::add_records(None, out.len());
         Ok(out)
     }
 
-    /// The records of `c` that `hit` accepts, light unless `whole` keeps them whole.
-    fn container_records(
+    /// Maps the records of `c` that `hit` accepts, keeping only `Some(item)` without buffering
+    /// unkept [`BamRecord`]s.
+    fn container_mapped<T>(
         &self,
         c: &LazyContainer,
-        hit: impl Fn(Option<usize>, Option<(u64, u64)>) -> bool,
-        whole: &impl Fn(&[u8]) -> bool,
-    ) -> Result<Vec<BamRecord>, IoError> {
+        (ref_id, hit): (usize, impl Fn(Option<usize>, Option<(u64, u64)>) -> bool),
+        map: &(impl Fn(&BamRecord) -> Option<T> + Sync),
+        filter: LiteFilter<'_>,
+    ) -> Result<Vec<(crate::bgzf::VirtualOffset, T)>, IoError> {
         let mut out = Vec::new();
+        let mut push = |rec: &BamRecord| {
+            if let Some(item) = map(rec) {
+                out.push((rec.virtual_offset, item));
+            }
+        };
         let Some(lite) = &c.lite else {
             let full = once(&c.full, || self.decode_full(&c.raw))?;
-            for (id, span, body) in &full.recs {
-                if hit(*id, *span) {
-                    out.push(self.placed_record(full.bam.get(body.clone()).unwrap_or_default())?);
+            match full.as_ref() {
+                DecodedContainer::Bam { bam, recs } => {
+                    for (id, span, body) in recs {
+                        if hit(*id, *span) {
+                            push(&self.placed_record(bam.get(body.clone()).unwrap_or_default())?);
+                        }
+                    }
+                }
+                DecodedContainer::Direct(direct) => {
+                    for (k, r) in direct.recs.iter().enumerate() {
+                        if hit(r.ref_id, r.span) {
+                            push(&self.direct_full_record(direct, k)?);
+                        }
+                    }
                 }
             }
             return Ok(out);
         };
         let missing = || IoError::InvalidBam("light record out of range".to_owned());
+        let mut scratch = BamRecord::default();
         for (k, r) in lite.recs.iter().enumerate() {
             if !hit(r.ref_id, r.span) {
                 continue;
             }
-            if whole(lite.name(k)) {
-                out.push(self.kept_record(c, lite, k, whole)?);
+            if (filter.whole)(lite.name(k)) {
+                push(&self.kept_record(c, lite, k, &filter.whole)?);
             } else {
-                let mut rec = lite.record(k).ok_or_else(missing)?;
-                rec.virtual_offset = synthetic_offset(&rec);
-                out.push(rec);
+                let skip = filter.drop_skipped
+                    && filter.skip.is_some_and(|skip_fn| {
+                        r.span
+                            .is_some_and(|(s, _)| skip_fn(ref_id, s - 1, r.flag(), lite.name(k)))
+                    });
+                if !skip {
+                    lite.fill_record(k, &mut scratch).ok_or_else(missing)?;
+                    scratch.virtual_offset = synthetic_offset(&scratch);
+                    push(&scratch);
+                }
             }
         }
         Ok(out)
@@ -166,8 +343,16 @@ impl CramIndexedReader {
             .lock()
             .map_err(|_| IoError::InvalidBam("container lock poisoned".to_owned()))?;
         if !kept.contains_key(&k) {
-            let keep = (0..lite.recs.len()).filter(|&i| i == k || whole(lite.name(i)));
-            kept.extend(self.decode_records(&c.raw, &keep.collect())?);
+            let keep: FxHashSet<usize> = (0..lite.recs.len())
+                .filter(|&i| i == k || whole(lite.name(i)))
+                .collect();
+            if let Some(direct) = self.decode_cram_lite(&c.raw, DecodeLevel::Full, None) {
+                for i in keep {
+                    kept.insert(i, self.direct_full_record(&direct, i)?);
+                }
+            } else {
+                kept.extend(self.decode_records(&c.raw, &keep)?);
+            }
         }
         kept.get(&k)
             .cloned()
@@ -181,9 +366,10 @@ impl CramIndexedReader {
     fn load_lazy(
         &mut self,
         batch: &[Planned],
+        filter: WantFilter<'_>,
     ) -> Result<(Vec<Arc<LazyContainer>>, usize), IoError> {
         let mut slots = Vec::with_capacity(batch.len());
-        for &(offset, end, _) in batch {
+        for &(offset, end, edge) in batch {
             let reused = match &self.last_lazy {
                 Some((o, c)) if *o == offset => Some(Arc::clone(c)),
                 _ => self.shared.lazy.get(offset),
@@ -197,60 +383,79 @@ impl CramIndexedReader {
                 .get_mut()
                 .seek(std::io::SeekFrom::Start(offset))?;
             let raw = self.read_next_container()?;
-            slots.push(Err(raw.ok_or_else(|| {
-                IoError::InvalidBam("no container at a CRAI offset".to_owned())
-            })?));
+            slots.push(Err((
+                edge,
+                raw.ok_or_else(|| IoError::InvalidBam("no container at a CRAI offset".to_owned()))?,
+            )));
         }
         let new = slots.iter().filter(|s| s.is_err()).count();
         let this = &*self;
         let containers: Vec<Arc<LazyContainer>> = slots
             .into_par_iter()
-            .map(|s| s.unwrap_or_else(|raw| Arc::new(this.lazy_container(raw))))
+            .map(|s| {
+                s.unwrap_or_else(|(edge, raw)| {
+                    Arc::new(this.lazy_container(raw, (!edge).then_some(filter)))
+                })
+            })
             .collect();
         for (&(offset, _, edge), c) in batch.iter().zip(&containers) {
             if edge {
                 self.shared.lazy.put(&(offset, Arc::clone(c)));
             }
         }
-        self.last_lazy = batch.last().map(|p| p.0).zip(containers.last().cloned());
+        self.last_lazy = batch
+            .last()
+            .filter(|p| p.2)
+            .map(|p| p.0)
+            .zip(containers.last().cloned());
         Ok((containers, new))
     }
 
-    fn lazy_container(&self, raw: RawContainer) -> LazyContainer {
+    fn lazy_container(&self, raw: RawContainer, want: Option<WantFilter<'_>>) -> LazyContainer {
         LazyContainer {
-            lite: self.own_codecs.then(|| self.decode_lite(&raw)).flatten(),
+            lite: self
+                .own_codecs
+                .then(|| self.decode_cram_lite(&raw, DecodeLevel::Light, want))
+                .flatten(),
             raw,
             full: Mutex::new(None),
             kept: Mutex::default(),
         }
     }
 
-    /// The light decode of a container (`None` when it cannot read it): against each slice's
-    /// own reference span read from the `FASTA`, else (`bgzip` or a read past that span) against
-    /// the whole contig, as before.
-    fn decode_lite(&self, (container, body): &RawContainer) -> Option<LiteRecords> {
-        let (repo, name) = self.current.as_ref()?;
+    /// Direct `CRAM` 3.0/3.1 decode of a container (`None` when it cannot read it): against each
+    /// slice's own reference span read from the `FASTA`, else (`bgzip` or a read past that span)
+    /// against the whole contig, as before.
+    pub(super) fn decode_cram_lite(
+        &self,
+        (container, body): &RawContainer,
+        level: DecodeLevel,
+        want: Option<WantFilter<'_>>,
+    ) -> Option<LiteRecords> {
         let landmarks = container.header().landmarks();
-        let missing = || std::io::Error::other("missing reference sequence");
+        let missing = || std::io::Error::new(std::io::ErrorKind::NotFound, "missing reference");
         let contig_name = |id: usize| {
             let c = self.header.contigs().get(id).ok_or_else(missing)?;
             Ok::<_, std::io::Error>(c.name.as_bytes())
         };
         let window = |id: usize, (start, span): (u64, u64)| {
-            let bases =
-                self.shared
-                    .reference
-                    .window(contig_name(id)?, start.saturating_sub(1), span);
+            let c = self.header.contigs().get(id).ok_or_else(missing)?;
+            let start0 = start.saturating_sub(1);
+            let len = span.min(c.len.saturating_sub(start0));
+            let bases = self.shared.reference.window(c.name.as_bytes(), start0, len);
             let bases = bases.ok_or_else(missing)??;
             Ok((Arc::new(bases.into()), start))
         };
-        if let Ok(lite) = cram_lite::decode_container(body, landmarks, &window) {
-            return Some(lite);
+        match cram_lite::decode_container(body, landmarks, &window, level, want) {
+            Ok(lite) => return Some(lite),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => return None,
         }
+        let (repo, name) = self.current.as_ref()?;
         self.shared.reference.load(repo, name);
         let contig =
             |id: usize, _: (u64, u64)| Ok((repo.get(contig_name(id)?).ok_or_else(missing)??, 1));
-        cram_lite::decode_container(body, landmarks, &contig).ok()
+        cram_lite::decode_container(body, landmarks, &contig, level, want).ok()
     }
 }
 

@@ -8,15 +8,16 @@ use std::sync::Arc;
 use super::span_file::{DEFAULT_MERGE_GAP_BYTES, SpanFile, clamp_end};
 use super::{
     BamContig, BamHeader, BamRecord, CigarKind, CigarOp, FIXED_RECORD_HEADER_BYTES,
-    MAX_BAM_BLOCK_SIZE, le_i32,
+    MAX_BAM_BLOCK_SIZE, le_i32, raw_qname,
 };
 use crate::bai::{BAI_DEPTH, BAI_MIN_SHIFT, BamIndex, reg2bin};
 use crate::bgzf::{BgzfReader, VirtualOffset};
 use crate::error::IoError;
+use crate::harvest::source::LiteFilter;
 
 /// [`BamRecord::reference_end0`] straight from a raw record block's `CIGAR` words. `None` for
 /// truncated/invalid blocks and the `CG:B,I` `<l_seq>S<span>N` placeholder (needs a full decode).
-fn raw_reference_end0(raw: &[u8], pos0: u64) -> Option<u64> {
+pub(super) fn raw_reference_end0(raw: &[u8], pos0: u64) -> Option<u64> {
     let l_read_name = usize::from(*raw.get(8)?);
     let n_cigar = usize::from(u16::from_le_bytes([*raw.get(12)?, *raw.get(13)?]));
     let l_seq = u32::try_from(le_i32(raw.get(..FIXED_RECORD_HEADER_BYTES)?, 16)).ok()?;
@@ -119,6 +120,68 @@ struct RegionScanSpec<'a> {
     chunk_end: VirtualOffset,
     /// Block offset past which neither the read plan nor `BGZF` read-ahead go.
     stop_block: u64,
+}
+
+struct FetchPlan {
+    intervals: Vec<(u64, u64)>,
+    max_end: u64,
+    chunks: Vec<(VirtualOffset, VirtualOffset)>,
+    stop_block: u64,
+}
+
+#[derive(Clone, Copy)]
+enum DecodeMode<'a> {
+    Full,
+    Lite(LiteFilter<'a>),
+    Headers,
+}
+
+fn decode_header_or_full(
+    raw: &[u8],
+    voff: VirtualOffset,
+    (p0, raw_end): (u64, Option<u64>),
+    scratch: &mut BamRecord,
+) -> Result<(), IoError> {
+    if let Some(span) = raw_end
+        .and_then(|e| u32::try_from(e.saturating_sub(p0)).ok())
+        .filter(|&s| s > 0 && s < (1_u32 << 28))
+    {
+        scratch.decode_header_from_block(raw, voff, span)
+    } else {
+        scratch.decode_from_block(raw, voff)
+    }
+}
+
+fn decode_for_mode(
+    raw: &[u8],
+    voff: VirtualOffset,
+    (rid, p0, raw_end): (usize, u64, Option<u64>),
+    mode: DecodeMode<'_>,
+    scratch: &mut BamRecord,
+) -> Result<bool, IoError> {
+    match mode {
+        DecodeMode::Full => scratch.decode_from_block(raw, voff).map(|()| true),
+        DecodeMode::Headers => {
+            decode_header_or_full(raw, voff, (p0, raw_end), scratch).map(|()| true)
+        }
+        DecodeMode::Lite(f) => {
+            if let Some(qn) = raw_qname(raw) {
+                if (f.whole)(qn) {
+                    return scratch.decode_from_block(raw, voff).map(|()| true);
+                }
+                if let Some(skip) = f.skip
+                    && raw.len() >= FIXED_RECORD_HEADER_BYTES
+                    && skip(rid, p0, u16::from_le_bytes([raw[14], raw[15]]), qn)
+                {
+                    if f.drop_skipped {
+                        return Ok(false);
+                    }
+                    return decode_header_or_full(raw, voff, (p0, raw_end), scratch).map(|()| true);
+                }
+            }
+            scratch.decode_lite_from_block(raw, voff).map(|()| true)
+        }
+    }
 }
 
 /// Indexed `BAM` reader supporting coalesced region queries and `O(1)` unplaced `EOF` tail jumps.
@@ -254,14 +317,86 @@ impl BamIndexedReader {
         if ref_id >= self.header.contigs().len() {
             return Err(IoError::MissingContig(format!("ref_id={ref_id}")));
         }
-        // Sorted + disjoint lets `scan_chunk` binary-search instead of scanning every interval.
-        let intervals = &crate::harvest::coalesce_genomic_intervals(intervals, 0);
+        let plan = self.plan_fetch(ref_id, intervals);
+        let mut results = super::MapBatch::new(map);
+        let mut scratch = BamRecord::default();
+
+        for (chunk_beg, chunk_end) in plan.chunks {
+            let spec = RegionScanSpec {
+                ref_id,
+                intervals: &plan.intervals,
+                max_end: plan.max_end,
+                chunk_beg,
+                chunk_end,
+                stop_block: plan.stop_block,
+            };
+            self.scan_chunk(&spec, DecodeMode::Full, &mut scratch, &mut |r| {
+                results.push(r);
+            })?;
+        }
+        let results = results.finish();
+        crate::io_stats::add_records(None, results.len());
+        Ok(results)
+    }
+
+    /// Inline light fetch (`sink sweep`): decodes into one reusable `BamRecord` scratch without
+    /// `MapBatch` cloning, skipping base qualities and non-`dx`/`NM` aux work unless `whole(qname)`.
+    pub(crate) fn fetch_intervals_lite<T: Send>(
+        &mut self,
+        ref_id: usize,
+        intervals: &[(u64, u64)],
+        map: &(impl Fn(&BamRecord) -> Option<T> + Sync),
+        filter: LiteFilter<'_>,
+    ) -> Result<Vec<T>, IoError> {
+        self.fetch_intervals_inline(ref_id, intervals, DecodeMode::Lite(filter), map)
+    }
+
+    /// Inline header-only fetch without `MapBatch` cloning: decodes into one reusable
+    /// `BamRecord` scratch and keeps only `Some(item)` results (`frag_gc` headers).
+    pub(crate) fn fetch_intervals_headers<T: Send>(
+        &mut self,
+        ref_id: usize,
+        intervals: &[(u64, u64)],
+        map: &(impl Fn(&BamRecord) -> Option<T> + Sync),
+    ) -> Result<Vec<T>, IoError> {
+        self.fetch_intervals_inline(ref_id, intervals, DecodeMode::Headers, map)
+    }
+
+    fn fetch_intervals_inline<T: Send>(
+        &mut self,
+        ref_id: usize,
+        intervals: &[(u64, u64)],
+        mode: DecodeMode<'_>,
+        map: &(impl Fn(&BamRecord) -> Option<T> + Sync),
+    ) -> Result<Vec<T>, IoError> {
+        if ref_id >= self.header.contigs().len() {
+            return Err(IoError::MissingContig(format!("ref_id={ref_id}")));
+        }
+        let plan = self.plan_fetch(ref_id, intervals);
+        let mut results = Vec::new();
+        let mut scratch = BamRecord::default();
+        for (chunk_beg, chunk_end) in plan.chunks {
+            let spec = RegionScanSpec {
+                ref_id,
+                intervals: &plan.intervals,
+                max_end: plan.max_end,
+                chunk_beg,
+                chunk_end,
+                stop_block: plan.stop_block,
+            };
+            self.scan_chunk(&spec, mode, &mut scratch, &mut |r| {
+                results.extend(map(r));
+            })?;
+        }
+        crate::io_stats::add_records(None, results.len());
+        Ok(results)
+    }
+
+    fn plan_fetch(&mut self, ref_id: usize, intervals: &[(u64, u64)]) -> FetchPlan {
+        let intervals = crate::harvest::coalesce_genomic_intervals(intervals, 0);
         let max_end = intervals.last().map_or(0, |&(_, e)| e);
-        let chunks = self.index.query_intervals(ref_id, intervals);
+        let chunks = self.index.query_intervals(ref_id, &intervals);
         crate::io_stats::add_fetch(chunks.len());
-        // The scan stops at the first record starting at or past `max_end`; with reads shorter
-        // than a 16 kb tile it lies before the linear-index offset of the tile after the next,
-        // so reads (and BGZF read-ahead) stop there. A longer read past it is read on demand.
         let stop_block = self
             .index
             .tile_offset(ref_id, max_end.saturating_add(1 << BAI_MIN_SHIFT))
@@ -269,28 +404,18 @@ impl BamIndexedReader {
         self.bgzf
             .get_mut()
             .plan_chunks(&chunks, self.merge_gap_bytes, stop_block);
-        let mut results = super::MapBatch::new(map);
-        let mut scratch = BamRecord::default();
-
-        for (chunk_beg, chunk_end) in chunks {
-            let spec = RegionScanSpec {
-                ref_id,
-                intervals,
-                max_end,
-                chunk_beg,
-                chunk_end,
-                stop_block,
-            };
-            self.scan_chunk(&spec, &mut scratch, &mut |r| results.push(r))?;
+        FetchPlan {
+            intervals,
+            max_end,
+            chunks,
+            stop_block,
         }
-        let results = results.finish();
-        crate::io_stats::add_records(None, results.len());
-        Ok(results)
     }
 
     fn scan_chunk(
         &mut self,
         spec: &RegionScanSpec<'_>,
+        mode: DecodeMode<'_>,
         scratch: &mut BamRecord,
         keep: &mut impl FnMut(&BamRecord),
     ) -> Result<(), IoError> {
@@ -331,14 +456,19 @@ impl BamIndexedReader {
                 continue;
             };
             // Cheap raw-CIGAR end first: skip non-overlapping records without a full decode.
-            if raw_reference_end0(&self.raw_record_buf, p0).is_some_and(|e| e <= s0) {
+            let raw_end = raw_reference_end0(&self.raw_record_buf, p0);
+            if raw_end.is_some_and(|e| e <= s0) {
                 continue;
             }
-            scratch.decode_from_block(
+            let voff = VirtualOffset(rec_voff.0 | self.offset_tag);
+            if decode_for_mode(
                 &self.raw_record_buf,
-                VirtualOffset(rec_voff.0 | self.offset_tag),
-            )?;
-            if scratch.reference_end0() > s0 {
+                voff,
+                (rid, p0, raw_end),
+                mode,
+                scratch,
+            )? && scratch.reference_end0() > s0
+            {
                 keep(scratch);
             }
         }
@@ -531,56 +661,4 @@ fn pack_bam_seq(seq: &[u8]) -> Vec<u8> {
         }
     }
     out
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn raw_block(rec: &BamRecord) -> Vec<u8> {
-        let mut out = Vec::new();
-        encode_bam_record(&mut out, rec, &[]).unwrap();
-        out.split_off(4)
-    }
-
-    #[test]
-    fn raw_reference_end0_matches_full_decode_and_defers_cg_placeholder() {
-        let op = |k, n| CigarOp::new(k, n).unwrap();
-        let mapped = BamRecord {
-            pos0: 100,
-            qname: b"m".to_vec(),
-            seq: b"ACGTACGTAC".to_vec(),
-            cigar: vec![
-                op(CigarKind::SoftClip, 2),
-                op(CigarKind::Match, 5),
-                op(CigarKind::Del, 7),
-                op(CigarKind::Ins, 1),
-                op(CigarKind::SeqMatch, 2),
-            ],
-            ..BamRecord::default()
-        };
-        let unmapped = BamRecord {
-            pos0: 100,
-            flag: 0x4,
-            qname: b"u".to_vec(),
-            seq: b"ACGT".to_vec(),
-            ..BamRecord::default()
-        };
-        for rec in [&mapped, &unmapped] {
-            let raw = raw_block(rec);
-            let mut dec = BamRecord::default();
-            dec.decode_from_block(&raw, VirtualOffset::new(0, 0))
-                .unwrap();
-            assert_eq!(raw_reference_end0(&raw, 100), Some(dec.reference_end0()));
-        }
-        let long = BamRecord {
-            pos0: 100,
-            qname: b"l".to_vec(),
-            seq: vec![b'A'; 70_000],
-            cigar: (0..70_000).map(|_| op(CigarKind::Match, 1)).collect(),
-            ..BamRecord::default()
-        };
-        assert_eq!(raw_reference_end0(&raw_block(&long), 100), None);
-        assert_eq!(raw_reference_end0(&[0_u8; 8], 100), None);
-    }
 }

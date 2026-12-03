@@ -134,7 +134,7 @@ fn harvest_alignments(
             (path, &args.reference),
             fasta,
             raw_loci,
-            args.tech,
+            (args.tech, args.assay),
             (sinks.0, sinks.1, sinks.2, sinks.4, sinks.5),
         )
         .map_err(|e| format!("CRAM harvest failed on '{}': {e}", path.display()));
@@ -144,7 +144,7 @@ fn harvest_alignments(
             path.display()
         ));
     }
-    harvest_bam_loci(path, fasta, raw_loci, args.tech, *sinks)
+    harvest_bam_loci(path, fasta, raw_loci, (args.tech, args.assay), *sinks)
         .map_err(|e| format!("BAM harvest failed on '{}': {e}", path.display()))
 }
 
@@ -162,9 +162,14 @@ fn harvest_pooled(
 ) -> Result<HarvestedDataset, String> {
     let paths = read_paths(args);
     let inputs = (paths.as_slice(), args.reference.as_path());
-    let (ds, counts) =
-        tralala_io::harvest::harvest_pooled_loci(inputs, fasta, raw_loci, args.tech, *sinks)
-            .map_err(|e| format!("harvest failed: {e}"))?;
+    let (ds, counts) = tralala_io::harvest::harvest_pooled_loci(
+        inputs,
+        fasta,
+        raw_loci,
+        (args.tech, args.assay),
+        *sinks,
+    )
+    .map_err(|e| format!("harvest failed: {e}"))?;
     let mut err = io::stderr().lock();
     for c in counts.iter().filter(|c| 2 * c.duplicates > c.fetched) {
         let _ = writeln!(

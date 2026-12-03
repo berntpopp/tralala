@@ -90,15 +90,36 @@ pub(super) fn sink_spans(plan: &RescuePlan) -> BTreeMap<usize, Vec<(u64, u64)>> 
 }
 
 /// Whether `rec` starts inside one of `spans` (merged, sorted); an unplaced record always does.
+pub(super) fn in_spans_pos(
+    spans: &BTreeMap<usize, Vec<(u64, u64)>>,
+    ref_id: usize,
+    pos0: u64,
+) -> bool {
+    let v = spans.get(&ref_id).map_or(&[][..], Vec::as_slice);
+    let at = v.partition_point(|iv| iv.0 <= pos0);
+    at.checked_sub(1)
+        .and_then(|i| v.get(i))
+        .is_some_and(|iv| pos0 < iv.1)
+}
+
 pub(super) fn in_spans(spans: &BTreeMap<usize, Vec<(u64, u64)>>, rec: &BamRecord) -> bool {
     let (Ok(id), Ok(pos)) = (usize::try_from(rec.ref_id), u64::try_from(rec.pos0)) else {
         return true;
     };
-    let v = spans.get(&id).map_or(&[][..], Vec::as_slice);
-    let at = v.partition_point(|iv| iv.0 <= pos);
-    at.checked_sub(1)
-        .and_then(|i| v.get(i))
-        .is_some_and(|iv| pos < iv.1)
+    in_spans_pos(spans, id, pos)
+}
+
+/// Whether `sift` drops a record at `(ref_id, pos0, flag, qname)` without reading its bases,
+/// `CIGAR`, or aux tags (secondary/QC-fail/supplementary, or non-wanted local/out-of-spans).
+pub(super) fn skip_sweep_body(
+    plan: &RescuePlan,
+    irr_spans: Option<&BTreeMap<usize, Vec<(u64, u64)>>>,
+    (ref_id, pos0, flag, qname): (usize, u64, u16, &[u8]),
+) -> bool {
+    (flag & (0x100 | 0x200 | 0x800)) != 0
+        || (!plan.wanted_by_qname.contains_key(qname)
+            && (plan.local_paired_qnames.contains(qname)
+                || irr_spans.is_some_and(|s| !in_spans_pos(s, ref_id, pos0))))
 }
 
 /// One merged sweep window the guard dropped.
@@ -235,4 +256,55 @@ fn log(dropped: &[DroppedWindow], header: &BamHeader) -> usize {
         top.join(",")
     );
     mates
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::harvest::sink::{SweepKind, compile_catalog_motif_table, sift};
+
+    #[test]
+    fn skip_sweep_body_implies_sift_skips_record() {
+        let loci = tralala_core::catalog::parse_trgt_catalog(
+            "chr1\t100\t160\tID=L;MOTIFS=CAG;STRUC=(CAG)n\n",
+        )
+        .unwrap_or_default();
+        let table = compile_catalog_motif_table(&loci);
+        let mut plan = RescuePlan::default();
+        plan.wanted_by_qname.insert(b"wanted".to_vec(), Vec::new());
+        plan.local_paired_qnames.insert(b"local".to_vec());
+        let mut spans = BTreeMap::new();
+        spans.insert(0_usize, vec![(100_u64, 200_u64)]);
+        let cases: &[(&[u8], i32, u16, bool)] = &[
+            (b"wanted", 50, 0x41, false),
+            (b"wanted", 50, 0x141, true),
+            (b"wanted", 150, 0x241, true),
+            (b"wanted", 150, 0x841, true),
+            (b"local", 150, 0x41, true),
+            (b"other", 50, 0x41, true),
+            (b"other", 150, 0x41, false),
+        ];
+        for &(qn, pos0, flag, expect_skip) in cases {
+            let p = u64::try_from(pos0).unwrap_or(0);
+            assert_eq!(
+                skip_sweep_body(&plan, Some(&spans), (0, p, flag, qn)),
+                expect_skip,
+                "{qn:?} pos={pos0} flag={flag:#x}"
+            );
+            let rec = BamRecord {
+                qname: qn.to_vec(),
+                flag,
+                ref_id: 0,
+                pos0,
+                seq: b"CAG".repeat(50),
+                ..BamRecord::default()
+            };
+            if expect_skip {
+                assert!(matches!(
+                    sift(&rec, &plan, (&table, Some(&spans))).kind,
+                    SweepKind::Skip
+                ));
+            }
+        }
+    }
 }

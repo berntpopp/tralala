@@ -16,7 +16,9 @@ use crate::bam::BamRecord;
 use crate::bgzf::VirtualOffset;
 use crate::error::IoError;
 use crate::harvest::bam_convert::bam_record_to_raw;
-use crate::harvest::source::{Fetched, IndexedAlignments, contig_runs, fetch_jobs_in_order};
+use crate::harvest::source::{
+    FetchMode, Fetched, IndexedAlignments, LiteFilter, contig_runs, fetch_jobs_in_order,
+};
 use crate::io_stats::{self, IoSource};
 use rayon::prelude::*;
 
@@ -45,20 +47,24 @@ pub struct VntrKmerEntry {
 #[derive(Debug, Clone, Default)]
 pub struct CatalogMotifTable {
     /// Deduplicated `(canonical, forward, revcomp)` cyclic motif lookup triples.
-    pub cyclic_motifs: Vec<(Vec<u8>, Vec<u8>, Vec<u8>)>,
+    pub(crate) cyclic_motifs: Vec<(Vec<u8>, Vec<u8>, Vec<u8>)>,
+    /// Bit `p` (`1..=12`) set iff some cyclic motif has length `p` (`0`: unchecked/all).
+    pub(crate) cyclic_period_mask: u16,
+    /// Precompiled cyclic motifs grouped by period `p` (`0`: fallback `len > 12`).
+    pub(crate) cyclic_by_period: [Vec<crate::harvest::purity::CompiledCyclic>; VNTR_KMER_LEN + 1],
     /// Multi-unit or `> 12 bp` `VNTR` 12-mer base-coverage entries.
     pub vntr_entries: Vec<VntrKmerEntry>,
     /// Direct-address 12-mer bitset (`kmer12_bitset`) of every `vntr_entries[].kmers12`.
     pub vntr_union: Vec<u64>,
+    /// 32 KiB word-blocked 2-bit L1 pre-filter over `vntr_union` (empty when unbuilt; exact superset).
+    pub(crate) vntr_l1: Vec<u64>,
     /// Sorted motif pair `(a < b)` of one locus with a `VNTR` entry (`(GCN)n`: `AGC`, `CCG`) ->
     /// that entry's canon (first such locus): mates scored by either motif still make one pair.
     pub vntr_pair_canon: BTreeMap<(Vec<u8>, Vec<u8>), Vec<u8>>,
     /// Degenerate unit families: a codon-mix read counts under the family label.
     pub families: Vec<crate::harvest::family::DegenerateFamily>,
-    /// Labels whose reads can count under a single-motif locus's motif, the ones the
-    /// reference-placement test covers (`ref_placed::placement_labels`):
-    /// the single-motif loci's canonical motifs (shipped packs plus loaded loci, whatever
-    /// `--packs` loads, ws-42b r2) and the units a multi-unit locus pairs into one (ws-42c).
+    /// Labels whose reads can count under a single-motif locus's motif (`ref_placed::placement_labels`):
+    /// single-motif canonical motifs (shipped + loaded, ws-42b r2) and paired multi-unit units (ws-42c).
     pub placement_labels: BTreeSet<Vec<u8>>,
     /// Pure-read tests (`"sink_gate": {"pure_irr"}`); defaults until a caller sets its config.
     pub pure_irr: PureIrrParams,
@@ -230,14 +236,11 @@ pub fn compile_catalog_motif_table(loci: &[LocusSpec]) -> CatalogMotifTable {
                 .extend_from_slice(&entry.kmers12);
         }
     }
-    let cyclic_motifs = canons
+    let cyclic_motifs: Vec<_> = canons
         .into_iter()
-        .map(|cm| {
-            let rc = revcomp_bytes(&cm);
-            (cm.clone(), cm, rc)
-        })
+        .map(|cm| (cm.clone(), cm.clone(), revcomp_bytes(&cm)))
         .collect();
-    let vntr_entries = vntr_by_canon
+    let vntr_entries: Vec<_> = vntr_by_canon
         .into_iter()
         .map(|(canon_motif, mut kmers12)| {
             kmers12.sort_unstable();
@@ -247,15 +250,18 @@ pub fn compile_catalog_motif_table(loci: &[LocusSpec]) -> CatalogMotifTable {
                 kmers12,
             }
         })
-        .collect::<Vec<_>>();
-    let vntr_union = kmer12_bitset(vntr_entries.iter().flat_map(|e| e.kmers12.iter().copied()));
+        .collect();
+    let all_kmers = || vntr_entries.iter().flat_map(|e| e.kmers12.iter().copied());
     let single =
         crate::harvest::ref_placed::shipped_single_motifs().chain(loaded_single_motifs(loci));
     let placement_labels = crate::harvest::ref_placed::placement_labels(single, &vntr_pair_canon);
     CatalogMotifTable {
+        cyclic_period_mask: crate::harvest::purity::cyclic_period_mask(&cyclic_motifs),
+        cyclic_by_period: crate::harvest::purity::compile_cyclic_by_period(&cyclic_motifs),
         cyclic_motifs,
+        vntr_union: kmer12_bitset(all_kmers()),
+        vntr_l1: crate::harvest::purity::kmer12_l1_filter(all_kmers()),
         vntr_entries,
-        vntr_union,
         vntr_pair_canon,
         families: crate::harvest::family::compile_families(loci),
         placement_labels,
@@ -309,11 +315,10 @@ pub(crate) fn pair_pure_irr<'a>(
 /// Counts one pure pair of `motif`, allocating its key only the first time. No optical dedup:
 /// depth counts optical copies too.
 pub(crate) fn count_irr_pair(counts: &mut BTreeMap<Vec<u8>, u32>, motif: &[u8]) {
-    match counts.get_mut(motif) {
-        Some(c) => *c += 1,
-        None => {
-            counts.insert(motif.to_vec(), 1);
-        }
+    if let Some(c) = counts.get_mut(motif) {
+        *c += 1;
+    } else {
+        counts.insert(motif.to_vec(), 1);
     }
 }
 
@@ -331,7 +336,7 @@ struct SinkSweepState<'a> {
 
 /// What the sweep keeps of one record, decided as it is decoded ([`sift`]): a
 /// pileup's records are never held whole, only wanted mates are.
-pub(super) struct SweepRec<'a> {
+struct SweepRec<'a> {
     virtual_offset: VirtualOffset,
     pos0: i32,
     end0: u64,
@@ -349,7 +354,9 @@ enum SweepKind<'a> {
         mate_bit: u16,
         motif: &'a [u8],
     },
-    /// A pure-scoring read holding a locus junction ([`JunctionFlanks::locus_of`]), whole.
+    /// A pure-scoring read holding a locus junction ([`JunctionFlanks::locus_of`]), whole
+    /// (fetched via `FetchMode::Full` when `route_junctions` is enabled so qualities and mate
+    /// coordinates are preserved on both `BAM` and `CRAM`).
     Junction(Box<BamRecord>, usize),
     /// A record with a wanted qname, whole, with its purity.
     Wanted(Box<(BamRecord, Purity<'a>)>),
@@ -390,29 +397,31 @@ fn sift<'a>(
     if (rec.flag & (0x100 | 0x200 | 0x800)) != 0 || rec.duplex_code() == Some(-1) {
         return item(SweepKind::Skip);
     }
-    // A locally paired qname never reaches the tracker, so its purity would go unused.
+    // Cheap membership + span checks first: skip purity on rescue-only windows and local pairs.
+    let wanted = plan.wanted_by_qname.contains_key(rec.qname.as_slice());
     let local = plan.local_paired_qnames.contains(rec.qname.as_slice());
-    let pur = if local {
+    let out_of_spans = irr_spans.is_some_and(|s| !rescue_guard::in_spans(s, rec));
+    if !wanted && (local || out_of_spans) {
+        return item(SweepKind::Skip);
+    }
+    let pur = if local || out_of_spans {
         None
     } else {
         irr_read_purity(rec, motif_table)
     };
-    if plan.wanted_by_qname.contains_key(rec.qname.as_slice()) {
+    if wanted {
         return item(SweepKind::Wanted(Box::new((rec.clone(), pur))));
     }
-    let out_of_spans = irr_spans.is_some_and(|s| !rescue_guard::in_spans(s, rec));
     match pur.filter(|&(_, p)| p >= motif_table.pure_irr.min_purity) {
-        Some((motif, _)) if !out_of_spans => {
-            match motif_table.junctions.locus_of(&rec.seq, motif) {
-                Some(loc) => item(SweepKind::Junction(Box::new(rec.clone()), loc)),
-                None => item(SweepKind::Pure {
-                    qname: rec.qname.clone().into_boxed_slice(),
-                    mate_bit: rec.flag & 0xC0,
-                    motif,
-                }),
-            }
-        }
-        _ => item(SweepKind::Skip),
+        Some((motif, _)) => match motif_table.junctions.locus_of(&rec.seq, motif) {
+            Some(loc) => item(SweepKind::Junction(Box::new(rec.clone()), loc)),
+            None => item(SweepKind::Pure {
+                qname: rec.qname.clone().into_boxed_slice(),
+                mate_bit: rec.flag & 0xC0,
+                motif,
+            }),
+        },
+        None => item(SweepKind::Skip),
     }
 }
 
@@ -570,13 +579,25 @@ fn sweep_sink_contigs<R: IndexedAlignments + Send>(
         profiled,
         ..sift(rec, plan, ctx)
     };
-    // `sift` keeps only wanted mates whole; of the rest it reads no quality or tag but `dx`.
+    // `sift` keeps only wanted mates whole; skip body decode for records `sift` drops early.
+    // Opt-in `route_junctions` fetches full records so routed reads keep qualities & mate coords.
     let wanted = |qname: &[u8]| plan.wanted_by_qname.contains_key(qname);
-    let lite = Some(&wanted as &(dyn Fn(&[u8]) -> bool + Sync));
+    let skip_rec = |rid: usize, pos0: u64, flag: u16, qname: &[u8]| {
+        rescue_guard::skip_sweep_body(plan, ctx.1, (rid, pos0, flag, qname))
+    };
+    let mode = if state.motif_table.pure_irr.route_junctions {
+        FetchMode::Full
+    } else {
+        FetchMode::Lite(LiteFilter {
+            whole: &wanted,
+            skip: Some(&skip_rec),
+            drop_skipped: !profiled,
+        })
+    };
     let done = fetch_jobs_in_order(
         readers,
         (&jobs, &sifter),
-        lite,
+        mode,
         window_bp,
         |ref_id, records| {
             state.ingest_sifted(records, plan, locus_reads, |pos0, used| {
@@ -605,24 +626,22 @@ pub(crate) fn rescue_mates_and_harvest_sinks<R: IndexedAlignments + Send>(
     let (reader, open_sibling) = readers;
     let num_refs = reader.header().contigs().len();
     let mut plan = build_rescue_plan(loci, locus_reads, (num_refs, max_rescue_windows));
+    let junctions = if gate.pure_irr.route_junctions {
+        let key = anchor_bp.max(gate.pure_irr.junction_key_bp);
+        JunctionFlanks::new(
+            loci,
+            ref_contexts,
+            (key, gate.pure_irr.junction_max_piece_bp),
+        )
+    } else {
+        JunctionFlanks::default()
+    };
     let motif_table = CatalogMotifTable {
         pure_irr: gate.pure_irr,
-        // Opt-in (`route_junctions`): off, no read is a junction read.
-        junctions: if gate.pure_irr.route_junctions {
-            // The key: `junction_key_bp`, never below the classifier's `min_anchor_bp`.
-            let key = anchor_bp.max(gate.pure_irr.junction_key_bp);
-            JunctionFlanks::new(
-                loci,
-                ref_contexts,
-                (key, gate.pure_irr.junction_max_piece_bp),
-            )
-        } else {
-            JunctionFlanks::default()
-        },
+        junctions,
         ..compile_catalog_motif_table(loci)
     };
-    let planned = |p: &RescuePlan| p.sink_intervals.values().map(Vec::len).sum::<usize>();
-    let rescue_windows = planned(&plan);
+    let rescue_windows = plan.sink_intervals.values().map(Vec::len).sum();
     add_reference_sinks(&mut plan, sinks, &motif_table, reader.header());
     rescue_guard::guard_plan(&mut plan, &gate.rescue_guard, &*reader, rescue_windows);
     tralala_core::phase::mark("rescue plan");
@@ -637,33 +656,25 @@ pub(crate) fn rescue_mates_and_harvest_sinks<R: IndexedAlignments + Send>(
         routes: Routes::default(),
         irr_spans: irr_spans.as_ref(),
     };
+    let ctx = (loci, &mut *locus_reads, sinks);
     sweep_sink_contigs(
         (&mut *reader, open_sibling),
         window_bp,
         &plan,
         &mut state,
-        (loci, &mut *locus_reads, sinks),
+        ctx,
     )?;
     tralala_core::phase::mark("sink sweep");
-
-    // Unconditional: aligners leave pure in-repeat pairs unmapped with no anchor pointing at them.
     if !motif_table.is_empty() {
         state.ingest_unplaced(&mut *reader, &plan, locus_reads)?;
     }
     std::mem::take(&mut state.routes).finish(reader, locus_reads, &mut state.rescued_keys)?;
     tralala_core::phase::mark("unplaced tail");
     io_stats::add_records(Some(IoSource::MateRescue), state.rescued_mates);
-    let counts_by_motif = state.irr_tracker.into_counts(|_| false);
-
-    let capture_efficiency = rescue_plan::capture_efficiency(
-        &plan,
-        state.recovered_irr_mates,
-        state.recovered_plain_mates,
-    );
-
+    let (rec_irr, rec_plain) = (state.recovered_irr_mates, state.recovered_plain_mates);
     Ok(GlobalIrrPool {
-        counts_by_motif,
-        capture_efficiency,
+        counts_by_motif: state.irr_tracker.into_counts(|_| false),
+        capture_efficiency: rescue_plan::capture_efficiency(&plan, rec_irr, rec_plain),
     })
 }
 

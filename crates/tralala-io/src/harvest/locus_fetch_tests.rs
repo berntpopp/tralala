@@ -1,6 +1,6 @@
 use super::*;
 use crate::bam::{BamContig, CigarKind, CigarOp, encode_bam_header, encode_bam_record};
-use crate::harvest::source::{Fetched, contig_runs, fetch_jobs_in_order};
+use crate::harvest::source::{FetchMode, Fetched, contig_runs, fetch_jobs_in_order};
 use tralala_core::rng::RngStream;
 
 /// Coordinate-sorted records per contig; a fetch returns, like the `BAM` reader, every record
@@ -166,7 +166,7 @@ fn run_split_fetch_hands_each_record_once_in_contig_order() {
             fetch_jobs_in_order(
                 readers,
                 (&jobs, &BamRecord::clone),
-                None,
+                FetchMode::Full,
                 window_bp,
                 |id, recs| {
                     out.extend(recs.iter().map(|r| (id, r.virtual_offset)));
@@ -230,14 +230,13 @@ fn light_fetch_hands_only_kept_records_once_in_contig_order() {
             .unwrap();
         let (open, mut reader) = (|| Ok(base.clone()), base.clone());
         let (mut out, whole) = (Vec::new(), |_: &[u8]| true);
-        let lite = Some(&whole as &(dyn Fn(&[u8]) -> bool + Sync));
         pool.install(|| {
             let jobs = contig_runs(contigs.clone(), window_bp);
             let map = |r: &BamRecord| Odd(r.clone());
             fetch_jobs_in_order(
                 (&mut reader, &open),
                 (&jobs, &map),
-                lite,
+                FetchMode::Lite(source::LiteFilter::whole_only(&whole)),
                 window_bp,
                 |id, recs| {
                     out.extend(recs.iter().map(|r| (id, r.0.virtual_offset)));
@@ -360,7 +359,7 @@ fn fetch_nine(base: &BusyReader, threads: usize) -> Result<(), IoError> {
         fetch_jobs_in_order(
             readers,
             (&jobs, &BamRecord::clone),
-            None,
+            FetchMode::Full,
             u64::MAX,
             |_, _| {},
         )
@@ -620,4 +619,73 @@ fn bam_estimate_records_tracks_density_and_counts_same_block_chunks() {
         (0.5 * truth..2.0 * truth).contains(&dense),
         "{dense} vs {truth}"
     );
+}
+
+#[derive(Clone)]
+struct BackpressureReader {
+    inner: SortedReader,
+    phase2: Busy,
+}
+
+impl IndexedAlignments for BackpressureReader {
+    fn header(&self) -> &BamHeader {
+        self.inner.header()
+    }
+    fn fetch_intervals_by_id(
+        &mut self,
+        ref_id: usize,
+        intervals: &[(u64, u64)],
+    ) -> Result<Vec<BamRecord>, IoError> {
+        let start = intervals.first().map_or(0, |iv| iv.0);
+        if start == 0 {
+            std::thread::sleep(std::time::Duration::from_millis(60));
+        } else if start >= 8_000 {
+            let (lock, wake) = &*self.phase2;
+            let mut s = lock.lock().unwrap();
+            s[0] += 1;
+            s[1] = s[1].max(s[0]);
+            wake.notify_all();
+            let lim = std::time::Duration::from_millis(300);
+            let (mut s, _) = wake.wait_timeout_while(s, lim, |s| s[1] < 4).unwrap();
+            s[0] -= 1;
+        }
+        self.inner.fetch_intervals_by_id(ref_id, intervals)
+    }
+    fn for_each_unplaced<F>(&mut self, f: F) -> Result<u64, IoError>
+    where
+        F: FnMut(&BamRecord) -> Result<(), IoError>,
+    {
+        self.inner.for_each_unplaced(f)
+    }
+    fn index_sex_counts(&self) -> Option<SexIndexCounts> {
+        None
+    }
+}
+
+#[test]
+fn sliding_window_resumes_all_readers_after_budget_backpressure() {
+    let jobs: Vec<_> = (0..16_u64)
+        .map(|i| (0, vec![(i * 1_000, i * 1_000 + 1_000)]))
+        .collect();
+    let phase2 = Busy::default();
+    let base = BackpressureReader {
+        inner: sorted_fixture(),
+        phase2: Arc::clone(&phase2),
+    };
+    let (open, mut reader) = (|| Ok(base.clone()), base.clone());
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(4)
+        .build()
+        .unwrap();
+    pool.install(|| {
+        fetch_jobs_in_order(
+            (&mut reader, &open),
+            (&jobs, &BamRecord::clone),
+            FetchMode::Full,
+            4_000,
+            |_, _| {},
+        )
+    })
+    .unwrap();
+    assert_eq!(phase2.0.lock().unwrap()[1], 4);
 }

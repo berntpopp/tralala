@@ -199,3 +199,93 @@ fn long_read_input_has_no_tally() -> TestResult {
     assert!(forced?.is_some_and(|t| t.windows == 1));
     Ok(())
 }
+
+#[cfg(feature = "cram")]
+fn write_long_cigar_sam(path: &Path, seq: &[u8]) -> std::io::Result<()> {
+    let mut sam = format!(
+        "@HD\tVN:1.6\tSO:coordinate\n@SQ\tSN:chr1\tLN:{}\n",
+        seq.len()
+    );
+    let long_cig = format!("{}20M", "1I1P".repeat(32_800));
+    let long_seq = "A".repeat(32_820);
+    for pos0 in (900_usize..3_000).step_by(9) {
+        let p = pos0 + 1;
+        let _ = writeln!(
+            sam,
+            "f{pos0}\t99\tchr1\t{p}\t60\t20M\t=\t{}\t300\t{}\t{}",
+            p + 280,
+            String::from_utf8_lossy(&seq[pos0..pos0 + 20]),
+            "I".repeat(20)
+        );
+        if pos0 == 1_800 {
+            let _ = writeln!(
+                sam,
+                "long_cg\t99\tchr1\t{p}\t60\t{long_cig}\t=\t{}\t300\t{long_seq}\t*",
+                p + 280
+            );
+        }
+    }
+    std::fs::write(path, sam)
+}
+
+/// CRAM `HeadersOnly` `frag_gc` matches BAM bit-for-bit, including a `>65535`-op CIGAR read
+/// (`CG:B,I` placeholder in BAM, native features in CRAM) overlapping the window.
+#[cfg(feature = "cram")]
+#[test]
+fn cram_frag_gc_matches_bam_including_long_cigar() -> TestResult {
+    use std::process::Command;
+    let samtools = |args: &[&str]| {
+        Command::new("samtools")
+            .args(args)
+            .output()
+            .is_ok_and(|o| o.status.success())
+    };
+    if !samtools(&["--version"]) {
+        return Ok(());
+    }
+    let dir = std::env::temp_dir().join(format!("tralala_frag_gc_cram_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir)?;
+    let seq = contig();
+    let fa = write_fasta(&dir, &seq)?;
+    let (sam_p, bam_p, cram_p) = (dir.join("g.sam"), dir.join("g.bam"), dir.join("g.cram"));
+    write_long_cigar_sam(&sam_p, &seq)?;
+    let (fa_s, sam_s, bam_s, cram_s) = (
+        fa.to_str().ok_or("fa")?,
+        sam_p.to_str().ok_or("sam")?,
+        bam_p.to_str().ok_or("bam")?,
+        cram_p.to_str().ok_or("cram")?,
+    );
+    assert!(samtools(&["view", "-b", "-o", bam_s, sam_s]) && samtools(&["index", bam_s]));
+    assert!(
+        samtools(&["view", "-C", "-T", fa_s, "-o", cram_s, sam_s]) && samtools(&["index", cram_s])
+    );
+    let fasta = IndexedFasta::open(&fa)?;
+    let sinks = [SinkTract {
+        chrom: "chr1".to_owned(),
+        start0: 1_990,
+        end: 2_020,
+        motif: b"CCG".to_vec(),
+        long_read: false,
+    }];
+    let p = SampleTractParams::default();
+    let cfg = (&p, 1 << 20, 1 << 16);
+    let bam_t = sample_fragment_gc((&[bam_p], &fa), TechMode::ShortRead, &fasta, &sinks, cfg)?;
+    let cram_t = sample_fragment_gc((&[cram_p], &fa), TechMode::ShortRead, &fasta, &sinks, cfg)?;
+    let _ = std::fs::remove_dir_all(&dir);
+    let (bt, ct) = (bam_t.ok_or("bam tally")?, cram_t.ok_or("cram tally")?);
+    assert_eq!(
+        (
+            bt.windows,
+            bt.fit(&p).top.to_bits(),
+            bt.fit(&p).information.to_bits()
+        ),
+        (
+            ct.windows,
+            ct.fit(&p).top.to_bits(),
+            ct.fit(&p).information.to_bits()
+        )
+    );
+    assert_eq!(bt.windows, 1);
+    Ok(())
+}

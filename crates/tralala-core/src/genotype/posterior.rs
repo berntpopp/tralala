@@ -20,30 +20,46 @@ pub(crate) struct Posterior {
     pub(crate) class_mass: Vec<f64>,
 }
 
+/// Ranks up to 3 state indices by `(repcn, branch)` on the stack (ploidies are 1..=3).
+fn rank_small(
+    t: &[usize],
+    repcn: &impl Fn(usize) -> u32,
+    branch: &impl Fn(usize) -> usize,
+) -> ([(u32, usize); 3], usize) {
+    let mut buf = [(0_u32, 0_usize); 3];
+    let n = t.len().min(3);
+    for (slot, &i) in buf.iter_mut().zip(&t[..n]) {
+        *slot = (repcn(i), branch(i));
+    }
+    match n {
+        2 if buf[0] > buf[1] => buf.swap(0, 1),
+        3 => buf[..3].sort_unstable(),
+        _ => {}
+    }
+    (buf, n)
+}
+
 /// [`Posterior::class_mass`] over `(tuple, probability)` pairs.
 fn class_mass<'a>(
     map: &[usize],
     tuples: impl Iterator<Item = (&'a [usize], f64)>,
     (repcn, branch): (&impl Fn(usize) -> u32, &impl Fn(usize) -> usize),
 ) -> Vec<f64> {
-    let ranked = |t: &[usize]| {
-        let mut v: Vec<(u32, usize)> = t.iter().map(|&i| (repcn(i), branch(i))).collect();
-        v.sort_unstable();
-        v
-    };
-    let map_r = ranked(map);
-    let mut rank_mass = vec![0.0; map.len()];
+    debug_assert!(map.len() <= 3);
+    let (map_r, n) = rank_small(map, repcn, branch);
+    let mut rank_mass = [0.0; 3];
     for (t, p) in tuples {
-        for ((o, m), r) in rank_mass.iter_mut().zip(&map_r).zip(ranked(t)) {
-            if m.1 == r.1 {
-                *o += p;
+        let (r, _) = rank_small(t, repcn, branch);
+        for k in 0..n {
+            if map_r[k].1 == r[k].1 {
+                rank_mass[k] += p;
             }
         }
     }
     // Back from rank to MAP slot order.
     map.iter()
         .map(|&i| {
-            let k = map_r.partition_point(|&x| x < (repcn(i), branch(i)));
+            let k = map_r[..n].partition_point(|&x| x < (repcn(i), branch(i)));
             rank_mass.get(k).copied().unwrap_or(0.0)
         })
         .collect()
@@ -159,22 +175,26 @@ fn solve_diploid(
         &impl Fn(usize) -> (u32, u32),
     ),
 ) -> Posterior {
-    let mut pairs: Vec<(usize, usize, f64)> = Vec::with_capacity((m * (m + 1)) >> 1);
+    let cap = (m * (m + 1)) >> 1;
+    let mut pairs: Vec<[usize; 2]> = Vec::with_capacity(cap);
+    let mut scores: Vec<f64> = Vec::with_capacity(cap);
     let mut best_idx = 0_usize;
+    let gap = |a: usize, b: usize| repcn(b).abs_diff(repcn(a));
     for i in 0..m {
         for j in i..m {
             let s = score(&[i, j]);
-            let gap = |a: usize, b: usize| repcn(b).abs_diff(repcn(a));
             let is_better = pairs
                 .get(best_idx)
-                .is_none_or(|&(bi, bj, bs)| better_pair((gap(i, j), s), (gap(bi, bj), bs)));
+                .zip(scores.get(best_idx))
+                .is_none_or(|(&[bi, bj], &bs)| better_pair((gap(i, j), s), (gap(bi, bj), bs)));
             if is_better {
                 best_idx = pairs.len();
             }
-            pairs.push((i, j, s));
+            pairs.push([i, j]);
+            scores.push(s);
         }
     }
-    let Some(&(bi, bj, _)) = pairs.get(best_idx) else {
+    let Some(&map) = pairs.get(best_idx) else {
         return Posterior {
             map_indices: Vec::new(),
             order_marginals: vec![BTreeMap::new(); 2],
@@ -184,29 +204,21 @@ fn solve_diploid(
             class_mass: Vec::new(),
         };
     };
-    let lse = logsumexp(&pairs.iter().map(|x| x.2).collect::<Vec<_>>());
+    let lse = logsumexp(&scores);
     let (mut marg1, mut marg2, mut sum_marg) = (BTreeMap::new(), BTreeMap::new(), BTreeMap::new());
-    for &(i, j, s) in &pairs {
-        let p = (s - lse).exp();
+    for (&[i, j], s) in pairs.iter().zip(&mut scores) {
+        let p = (*s - lse).exp();
+        *s = p;
         let (c1, c2) = (repcn(i), repcn(j));
         *marg1.entry(c1).or_insert(0.0) += p;
         *marg2.entry(c2).or_insert(0.0) += p;
         *sum_marg.entry(c1.saturating_add(c2)).or_insert(0.0) += p;
     }
-    let tuples: Vec<([usize; 2], f64)> = pairs
-        .iter()
-        .map(|&(i, j, s)| ([i, j], (s - lse).exp()))
-        .collect();
-    let map = [bi, bj];
-    let pairs_iter = || tuples.iter().map(|(t, p)| (t.as_slice(), *p));
+    let pairs_iter = || pairs.iter().zip(&scores).map(|(t, &p)| (t.as_slice(), p));
     let map_p = map_mass(&map, pairs_iter(), (repcn, tol));
     let exact_p = map_mass(&map, pairs_iter(), (repcn, &|i| (0, tol(i).1)));
     Posterior {
-        class_mass: class_mass(
-            &map,
-            tuples.iter().map(|(t, p)| (t.as_slice(), *p)),
-            (repcn, branch),
-        ),
+        class_mass: class_mass(&map, pairs_iter(), (repcn, branch)),
         map_indices: map.to_vec(),
         order_marginals: vec![marg1, marg2],
         sum_marginal: Some(sum_marg),
@@ -237,20 +249,22 @@ fn solve_triploid(
     ranked.sort_by(|&a, &b| p1(b).total_cmp(&p1(a)));
     ranked.truncate(top_k);
     ranked.sort_unstable();
-    let mut triples: Vec<([usize; 3], f64)> = Vec::new();
+    let mut triples: Vec<[usize; 3]> = Vec::new();
+    let mut scores: Vec<f64> = Vec::new();
     let mut best_t = 0_usize;
     for (ai, &i) in ranked.iter().enumerate() {
         for (aj, &j) in ranked.iter().enumerate().skip(ai) {
             for &k in ranked.iter().skip(aj) {
                 let s = score(&[i, j, k]);
-                if triples.get(best_t).is_none_or(|t| s > t.1) {
+                if scores.get(best_t).is_none_or(|&bs| s > bs) {
                     best_t = triples.len();
                 }
-                triples.push(([i, j, k], s));
+                triples.push([i, j, k]);
+                scores.push(s);
             }
         }
     }
-    let Some(&(best, _)) = triples.get(best_t) else {
+    let Some(&best) = triples.get(best_t) else {
         return Posterior {
             map_indices: Vec::new(),
             order_marginals: vec![BTreeMap::new(); 3],
@@ -260,19 +274,20 @@ fn solve_triploid(
             class_mass: Vec::new(),
         };
     };
-    let lse = logsumexp(&triples.iter().map(|t| t.1).collect::<Vec<_>>());
+    let lse = logsumexp(&scores);
     let mut margs = vec![BTreeMap::new(); 3];
-    for &(t, s) in &triples {
-        let p = (s - lse).exp();
+    for (&t, s) in triples.iter().zip(&mut scores) {
+        let p = (*s - lse).exp();
+        *s = p;
         for (marg, &i) in margs.iter_mut().zip(&t) {
             *marg.entry(repcn(i)).or_insert(0.0) += p;
         }
     }
-    let probs = triples.iter().map(|(t, s)| (t.as_slice(), (s - lse).exp()));
-    let map_p = map_mass(&best, probs.clone(), (repcn, tol));
-    let exact_p = map_mass(&best, probs.clone(), (repcn, &|i| (0, tol(i).1)));
+    let probs = || triples.iter().zip(&scores).map(|(t, &p)| (t.as_slice(), p));
+    let map_p = map_mass(&best, probs(), (repcn, tol));
+    let exact_p = map_mass(&best, probs(), (repcn, &|i| (0, tol(i).1)));
     Posterior {
-        class_mass: class_mass(&best, probs, (repcn, branch)),
+        class_mass: class_mass(&best, probs(), (repcn, branch)),
         map_indices: best.to_vec(),
         order_marginals: margs,
         sum_marginal: None,
