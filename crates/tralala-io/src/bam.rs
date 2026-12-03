@@ -12,6 +12,8 @@ use rustc_hash::FxHashMap;
 use crate::bgzf::VirtualOffset;
 use crate::error::IoError;
 
+#[cfg(feature = "cram")]
+pub(crate) use aux::USED_AUX_TAGS;
 pub(crate) use map_batch::MapBatch;
 pub use reader::{BamIndexedReader, BamStreamReader, encode_bam_header, encode_bam_record};
 
@@ -505,7 +507,7 @@ impl BamRecord {
     /// Sets the tag-derived fields from the `BAM` auxiliary block `aux` alone.
     #[cfg(feature = "cram")]
     pub(crate) fn decode_aux(&mut self, aux: &[u8]) -> Result<(), IoError> {
-        aux::decode_aux_block(aux, self)
+        aux::decode_aux_block(aux, self, false)
     }
 
     pub(crate) fn decode_from_block(
@@ -513,6 +515,55 @@ impl BamRecord {
         raw: &[u8],
         voff: VirtualOffset,
     ) -> Result<(), IoError> {
+        let (l_read_name, n_cigar_op, l_seq) = self.decode_fixed_header(raw, voff)?;
+        let aux_start = decode_variable_fields(self, raw, (l_read_name, n_cigar_op, l_seq), true)?;
+        aux::decode_aux_block(&raw[aux_start..], self, false)
+    }
+
+    /// Light decode for sink/probe sweeps: skips base qualities and non-`dx`/`NM` tag work
+    /// (still promotes `CG:B,I` placeholders and validates `CIGAR` query length).
+    pub(crate) fn decode_lite_from_block(
+        &mut self,
+        raw: &[u8],
+        voff: VirtualOffset,
+    ) -> Result<(), IoError> {
+        let (l_read_name, n_cigar_op, l_seq) = self.decode_fixed_header(raw, voff)?;
+        let aux_start = decode_variable_fields(self, raw, (l_read_name, n_cigar_op, l_seq), false)?;
+        aux::decode_aux_block(&raw[aux_start..], self, true)
+    }
+
+    /// Header-only decode for fragment-geometry sweeps (`frag_gc`): fixed header fields plus a
+    /// synthetic `CIGAR` span giving the exact `reference_end0()`, clearing name, bases, qualities
+    /// and tag-derived fields so no stale state leaks from an earlier full decode.
+    pub(crate) fn decode_header_from_block(
+        &mut self,
+        raw: &[u8],
+        voff: VirtualOffset,
+        ref_span: u32,
+    ) -> Result<(), IoError> {
+        let _ = self.decode_fixed_header(raw, voff)?;
+        self.qname.clear();
+        self.seq.clear();
+        self.qual.clear();
+        self.cigar.clear();
+        self.hp = None;
+        self.rq = None;
+        self.dx = None;
+        self.has_sa = false;
+        self.nm = None;
+        self.mean_cpg_methylation = None;
+        self.cpg_sites.clear();
+        if ref_span > 0 {
+            self.cigar.push(CigarOp::new(CigarKind::Match, ref_span)?);
+        }
+        Ok(())
+    }
+
+    fn decode_fixed_header(
+        &mut self,
+        raw: &[u8],
+        voff: VirtualOffset,
+    ) -> Result<(usize, usize, usize), IoError> {
         if raw.len() < FIXED_RECORD_HEADER_BYTES {
             return Err(IoError::InvalidBam(format!(
                 "BAM record block ({}) shorter than 32 bytes",
@@ -535,18 +586,25 @@ impl BamRecord {
         self.next_ref_id = le_i32(raw, 20);
         self.next_pos0 = le_i32(raw, 24);
         self.tlen = le_i32(raw, 28);
-
-        let aux_start = decode_variable_fields(self, raw, l_read_name, n_cigar_op, l_seq)?;
-        aux::decode_aux_block(&raw[aux_start..], self)
+        Ok((l_read_name, n_cigar_op, l_seq))
     }
+}
+
+/// Raw `qname` slice (trailing NULs trimmed) straight from a raw `BAM` record block.
+pub(super) fn raw_qname(raw: &[u8]) -> Option<&[u8]> {
+    let len = usize::from(*raw.get(8)?);
+    let mut name = raw.get(FIXED_RECORD_HEADER_BYTES..FIXED_RECORD_HEADER_BYTES + len)?;
+    while let Some(rest) = name.strip_suffix(&[0]) {
+        name = rest;
+    }
+    Some(name)
 }
 
 fn decode_variable_fields(
     rec: &mut BamRecord,
     raw: &[u8],
-    l_read_name: usize,
-    n_cigar_op: usize,
-    l_seq: usize,
+    (l_read_name, n_cigar_op, l_seq): (usize, usize, usize),
+    with_qual: bool,
 ) -> Result<usize, IoError> {
     let qname_end = FIXED_RECORD_HEADER_BYTES + l_read_name;
     let cigar_bytes = n_cigar_op * 4;
@@ -576,21 +634,24 @@ fn decode_variable_fields(
 
     decode_bam_seq(&raw[cigar_end..seq_end], l_seq, &mut rec.seq);
     rec.qual.clear();
-    rec.qual.extend_from_slice(&raw[seq_end..qual_end]);
+    if with_qual {
+        rec.qual.extend_from_slice(&raw[seq_end..qual_end]);
+    }
     Ok(qual_end)
 }
 
 fn decode_bam_seq(packed: &[u8], l_seq: usize, out: &mut Vec<u8>) {
     out.clear();
     out.reserve(l_seq);
-    for (byte_idx, &byte) in packed.iter().enumerate() {
-        let pos = byte_idx * 2;
-        if pos < l_seq {
-            out.push(BAM_NIBBLE_TO_ACGTN[usize::from(byte >> 4)]);
-        }
-        if pos + 1 < l_seq {
-            out.push(BAM_NIBBLE_TO_ACGTN[usize::from(byte & 0xF)]);
-        }
+    let pairs = l_seq >> 1;
+    for &byte in &packed[..pairs] {
+        out.push(BAM_NIBBLE_TO_ACGTN[usize::from(byte >> 4)]);
+        out.push(BAM_NIBBLE_TO_ACGTN[usize::from(byte & 0xF)]);
+    }
+    if (l_seq & 1) != 0
+        && let Some(&last) = packed.get(pairs)
+    {
+        out.push(BAM_NIBBLE_TO_ACGTN[usize::from(last >> 4)]);
     }
 }
 

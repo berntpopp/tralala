@@ -305,3 +305,250 @@ fn junction_routing_is_off_by_default() {
     assert_eq!(pooled, 2, "both pairs pool");
     assert!(reads.iter().all(|r| r.qname != b"jx"));
 }
+
+fn run_samtools(args: &[&str]) -> bool {
+    std::process::Command::new("samtools")
+        .args(args)
+        .output()
+        .is_ok_and(|o| o.status.success())
+}
+
+fn write_junction_sam(sam: &std::path::Path, c0_len: usize, c1_len: usize, pairs: &[BamRecord]) {
+    use std::fmt::Write as _;
+    let mut txt =
+        format!("@HD\tVN:1.6\tSO:coordinate\n@SQ\tSN:c0\tLN:{c0_len}\n@SQ\tSN:c1\tLN:{c1_len}\n");
+    for p in pairs {
+        let mut cig = String::new();
+        for op in &p.cigar {
+            let c = match op.kind() {
+                CigarKind::SoftClip => 'S',
+                _ => 'M',
+            };
+            let _ = write!(cig, "{}{c}", op.len());
+        }
+        let q: String = p.qual.iter().map(|&b| char::from(b + 33)).collect();
+        let _ = writeln!(
+            txt,
+            "{}\t{}\tc1\t{}\t0\t{cig}\t=\t{}\t0\t{}\t{q}",
+            String::from_utf8_lossy(&p.qname),
+            p.flag,
+            p.pos0 + 1,
+            p.next_pos0 + 1,
+            String::from_utf8_lossy(&p.seq),
+        );
+    }
+    std::fs::write(sam, txt).unwrap();
+}
+
+fn setup_junction_bam_dir(
+    dir: &std::path::Path,
+) -> (std::path::PathBuf, std::path::PathBuf, Vec<u8>) {
+    let mut rng = RngStream::new(29, "WS29_BAM_CRAM_JUNCTION");
+    let (lf, rf) = (random_seq(300, &mut rng), random_seq(300, &mut rng));
+    let mut c1 = random_seq(100_000, &mut rng);
+    let rep = b"GGCCCC".repeat(30);
+    c1[50_000..50_000 + rep.len()].copy_from_slice(&rep);
+    let c0 = [&lf[..], b"GGCCCCGGCCCC", &rf[..], &vec![b'A'; 99_000]].concat();
+    let _ = std::fs::remove_dir_all(dir);
+    std::fs::create_dir_all(dir).unwrap();
+    let (fa, sam, bam) = (dir.join("r.fa"), dir.join("in.sam"), dir.join("in.bam"));
+    std::fs::write(
+        &fa,
+        format!(
+            ">c0\n{}\n>c1\n{}\n",
+            String::from_utf8_lossy(&c0),
+            String::from_utf8_lossy(&c1)
+        ),
+    )
+    .unwrap();
+    let mut pairs = sink_pairs(&lf, 20);
+    for p in pairs.iter_mut().filter(|p| p.qname == b"jx") {
+        p.qual = vec![12; p.seq.len()];
+    }
+    (pairs[1].pos0, pairs[1].next_pos0, pairs[3].next_pos0) = (70_000, 50_000, 70_000);
+    pairs.sort_by_key(|p| p.pos0);
+    write_junction_sam(&sam, c0.len(), c1.len(), &pairs);
+    let (fa_s, sam_s, bam_s) = (
+        fa.to_str().unwrap(),
+        sam.to_str().unwrap(),
+        bam.to_str().unwrap(),
+    );
+    assert!(
+        run_samtools(&["faidx", fa_s])
+            && run_samtools(&["view", "-b", "-o", bam_s, sam_s])
+            && run_samtools(&["index", bam_s])
+    );
+    (fa, bam, c0)
+}
+
+fn jx_reads_of(bags: &[ReadBag]) -> Vec<RawReadRecord> {
+    bags[0]
+        .to_records()
+        .into_iter()
+        .filter(|r| r.qname == b"jx")
+        .collect()
+}
+
+fn route_cram_and_check(
+    (dir, fa, bam): (&std::path::Path, &std::path::Path, &std::path::Path),
+    (loci, ctxs, fetch): (
+        &[LocusSpec],
+        &[LocusRefContext],
+        crate::harvest::SinkSweep<'_>,
+    ),
+    want: (&BTreeMap<Vec<u8>, u32>, &[RawReadRecord]),
+) {
+    #[cfg(feature = "cram")]
+    {
+        let cram = dir.join("in.cram");
+        let (fa_s, bam_s, cram_s) = (
+            fa.to_str().unwrap(),
+            bam.to_str().unwrap(),
+            cram.to_str().unwrap(),
+        );
+        assert!(
+            run_samtools(&["view", "-C", "-T", fa_s, "-o", cram_s, bam_s])
+                && run_samtools(&["index", cram_s])
+        );
+        let mut cr = crate::cram::CramIndexedReader::open(&cram, fa).unwrap();
+        let sib = cr.siblings();
+        let (mut c_reads, c_open) = (vec![ReadBag::default()], || sib.open());
+        let c_irr =
+            rescue_mates_and_harvest_sinks((&mut cr, &c_open), (loci, ctxs), &mut c_reads, fetch)
+                .unwrap();
+        assert_eq!(&c_irr.counts_by_motif, want.0);
+        assert_eq!(jx_reads_of(&c_reads), want.1, "CRAM routed must match BAM");
+    }
+    let _ = (dir, fa, bam, loci, ctxs, fetch, want);
+}
+
+/// Real indexed `BAM` (and `CRAM` when `samtools` is present) with `route_junctions = true`:
+/// routed junction reads keep real base qualities (not synthesized Q30 from a light decode) and
+/// `CRAM` preserves `next_ref_id`/`next_pos0` so mapped mates are fetched identically to `BAM`.
+#[test]
+fn route_junctions_preserves_bam_qualities_and_cram_mate_parity() {
+    if !run_samtools(&["--version"]) {
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("tralala_jx_bc_{}", std::process::id()));
+    let (fa, bam, c0) = setup_junction_bam_dir(&dir);
+    let loci = tralala_core::catalog::parse_trgt_catalog(
+        "c0\t300\t312\tID=J;MOTIFS=GGCCCC;STRUC=(GGCCCC)n\n",
+    )
+    .unwrap();
+    let ctxs = [LocusRefContext {
+        win_start0: 0,
+        win_end0: 612,
+        ref_window: c0[..612].to_vec(),
+        ref_bases: b"GGCCCCGGCCCC".to_vec(),
+        has_pad_base: false,
+    }];
+    let sinks = [SinkTract {
+        chrom: "c1".to_owned(),
+        start0: 49_990,
+        end: 50_100,
+        motif: tralala_core::seq::canonical_motif(b"GGCCCC"),
+        long_read: false,
+    }];
+    let fetch = (
+        &sinks[..],
+        usize::MAX,
+        u64::MAX,
+        routing_gate(true),
+        tralala_core::genotype::ShortModelParams::default().min_anchor_bp,
+    );
+    let mut br = crate::bam::BamIndexedReader::open(&bam).unwrap();
+    let (mut b_reads, b_open) = (vec![ReadBag::default()], || {
+        crate::bam::BamIndexedReader::open(&bam)
+    });
+    let b_irr =
+        rescue_mates_and_harvest_sinks((&mut br, &b_open), (&loci, &ctxs), &mut b_reads, fetch)
+            .unwrap();
+    let b_jx = jx_reads_of(&b_reads);
+    assert_eq!(b_irr.counts_by_motif.values().sum::<u32>(), 1);
+    assert_eq!(b_jx.len(), 2, "BAM must route both jx mates");
+    assert!(b_jx.iter().all(|r| r.qual.iter().all(|&q| q == 12)));
+    route_cram_and_check(
+        (&dir, &fa, &bam),
+        (&loci, &ctxs, fetch),
+        (&b_irr.counts_by_motif, &b_jx),
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn check_lite_filter_parity<R: IndexedAlignments>(rdr: &mut R, iv: &[(u64, u64)]) {
+    use crate::harvest::source::LiteFilter;
+    let full = rdr.fetch_intervals_by_id(1, iv).unwrap();
+    assert!(full.len() >= 2);
+    let whole = |q: &[u8]| q == b"jx";
+    let skip = |_: usize, _: u64, _: u16, q: &[u8]| q != b"jx";
+    let dropped: Vec<_> = rdr
+        .fetch_intervals_lite(
+            1,
+            iv,
+            &|r| Some(r.qname.clone()),
+            LiteFilter {
+                whole: &whole,
+                skip: Some(&skip),
+                drop_skipped: true,
+            },
+        )
+        .unwrap();
+    let kept_hdr: Vec<_> = rdr
+        .fetch_intervals_lite(
+            1,
+            iv,
+            &|r| Some((r.qname.clone(), r.pos0, r.flag, r.seq.is_empty())),
+            LiteFilter {
+                whole: &whole,
+                skip: Some(&skip),
+                drop_skipped: false,
+            },
+        )
+        .unwrap();
+    let want_dropped: Vec<_> = full
+        .iter()
+        .filter(|r| r.qname == b"jx")
+        .map(|r| r.qname.clone())
+        .collect();
+    assert_eq!(dropped, want_dropped);
+    assert_eq!(kept_hdr.len(), full.len());
+    for ((q, pos0, flag, empty), f) in kept_hdr.iter().zip(&full) {
+        assert_eq!((*pos0, *flag), (f.pos0, f.flag));
+        if f.qname == b"jx" {
+            assert_eq!(q, &f.qname);
+            assert!(!empty);
+        }
+    }
+}
+
+#[test]
+fn lite_filter_skip_and_drop_match_full_decode_on_bam_and_cram() {
+    if !run_samtools(&["--version"]) {
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("tralala_lite_filt_{}", std::process::id()));
+    let (fa, bam, _) = setup_junction_bam_dir(&dir);
+    let _ = &fa;
+    let iv = [(49_990, 50_100)];
+    let mut br = crate::bam::BamIndexedReader::open(&bam).unwrap();
+    check_lite_filter_parity(&mut br, &iv);
+    #[cfg(feature = "cram")]
+    {
+        let cram = dir.join("in.cram");
+        assert!(
+            run_samtools(&[
+                "view",
+                "-C",
+                "-T",
+                fa.to_str().unwrap(),
+                "-o",
+                cram.to_str().unwrap(),
+                bam.to_str().unwrap()
+            ]) && run_samtools(&["index", cram.to_str().unwrap()])
+        );
+        let mut cr = crate::cram::CramIndexedReader::open(&cram, &fa).unwrap();
+        check_lite_filter_parity(&mut cr, &iv);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

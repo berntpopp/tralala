@@ -192,6 +192,16 @@ fn refine_with_pass1_prep_matches_recomputed_refine() -> Result<(), String> {
     let ctx = (&alloc, 0.8);
     let reused = refine_shared_locus_weight(inp, &cfg, ctx, wmap.clone(), prep.as_ref());
     let fresh = refine_shared_locus_weight(inp, &cfg, ctx, wmap, None);
+    // Plain WGS single-segment locus skips ReadBag unpack in pass 2: empty reads must match full.
+    assert!(!super::prep_needs_reads(inp.locus, prep.as_ref()));
+    let alloc_ev = super::AllocatedIrrEvidence {
+        extra_counts: alloc,
+        capture_efficiency: 0.8,
+    };
+    let empty_inp = LocusHarvestInput { reads: &[], ..inp };
+    let call_full = super::genotype_locus_internal(inp, &cfg, &alloc_ev, prep.clone());
+    let call_empty = super::genotype_locus_internal(empty_inp, &cfg, &alloc_ev, prep.clone());
+    assert_eq!(call_full, call_empty);
     match (prep, reused == fresh) {
         (Some(_), true) if reused.values().all(|&w| w > 0.25) => Ok(()),
         (p, _) => Err(format!(
@@ -220,4 +230,175 @@ fn on_target_reads_drop_recruits_wherever_they_sit() {
     let mixed = [r(b"x", true), r(b"a", false), r(b"y", true), r(b"b", false)];
     assert_eq!(names(&mixed), [b"a".to_vec(), b"b".to_vec()]);
     assert_eq!(names(&suffix[2..]).len(), 0);
+}
+
+fn lcg_flanks() -> (Vec<u8>, Vec<u8>) {
+    let mut state = 0x2545_f491_u32;
+    let mut flank = || -> Vec<u8> {
+        (0..600)
+            .map(|_| {
+                state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                b"ACGT"[usize::try_from(state >> 30).unwrap_or(0)]
+            })
+            .collect()
+    };
+    (flank(), flank())
+}
+
+#[test]
+fn prep_needs_reads_covers_capture_rmut_motif_gated_compound_and_read_evidence()
+-> Result<(), String> {
+    use crate::catalog::load_pack_json;
+    use crate::genotype::types::AssayMode;
+
+    let (lf, rf) = lcg_flanks();
+    let plain = parse_trgt_catalog("chr1\t600\t660\tID=T;MOTIFS=CAG;STRUC=(CAG)n\n")
+        .map_err(|e| e.to_string())?
+        .remove(0);
+    let window = [lf.as_slice(), &b"CAG".repeat(20), &rf].concat();
+    let ref_ctx = LocusRefContext::from_window(&plain, 0, &window).map_err(|e| e.to_string())?;
+    let hap = [lf.as_slice(), &b"CAG".repeat(60), &rf].concat();
+    let reads: Vec<RawReadRecord> = (0..hap.len() - 400)
+        .step_by(6)
+        .flat_map(|h| fr_pair(&hap, (h, 400, 120)))
+        .collect();
+    let inp = LocusHarvestInput {
+        locus: &plain,
+        ref_ctx: &ref_ctx,
+        reads: &reads,
+    };
+    let mut cfg = GenotypeConfig::default();
+    cfg.short_model.read_evidence.enabled = true;
+    let fams = crate::degenerate::Families::new();
+    let prep = initial_locus_motif_weights(&inp, &cfg, &mut DecompScratch::new(), &fams).3;
+    assert!(!super::prep_needs_reads(&plain, prep.as_ref()));
+    let alloc = super::AllocatedIrrEvidence {
+        extra_counts: BTreeMap::from([(canonical_motif(b"CAG"), 3)]),
+        capture_efficiency: 1.0,
+    };
+    let full = super::genotype_locus_internal(inp, &cfg, &alloc, prep.clone());
+    let empty = super::genotype_locus_internal(
+        LocusHarvestInput { reads: &[], ..inp },
+        &cfg,
+        &alloc,
+        prep.clone(),
+    );
+    assert_eq!(full, empty);
+    assert!(full.read_evidence.is_some());
+
+    let mut cap_prep = prep.clone().ok_or("missing prep")?;
+    cap_prep.profile.assay = AssayMode::Capture;
+    assert!(super::prep_needs_reads(&plain, Some(&cap_prep)));
+    assert!(super::prep_needs_reads(&plain, None));
+    for (name, json) in [
+        (
+            "MUC1",
+            include_str!("../../../../packs/ADTKD_MUC1/pack.json"),
+        ),
+        (
+            "RFC1",
+            include_str!("../../../../packs/CANVAS_RFC1/pack.json"),
+        ),
+        ("HTT", include_str!("../../../../packs/HD_HTT/pack.json")),
+    ] {
+        let loc = load_pack_json(json, "hg38").map_err(|e| e.to_string())?;
+        assert!(super::prep_needs_reads(&loc, prep.as_ref()), "{name}");
+    }
+    Ok(())
+}
+
+fn vntr_test_locus(
+    unit: &[u8],
+) -> Result<(crate::catalog::LocusSpec, LocusRefContext, Vec<u8>, Vec<u8>), String> {
+    let (lf, rf) = lcg_flanks();
+    let line = format!(
+        "chr1\t600\t663\tID=LV;MOTIFS={u};STRUC=({u})n\n",
+        u = std::str::from_utf8(unit).map_err(|e| e.to_string())?
+    );
+    let locus = parse_trgt_catalog(&line)
+        .map_err(|e| e.to_string())?
+        .remove(0);
+    let window = [lf.as_slice(), &unit.repeat(3), &rf].concat();
+    let ref_ctx = LocusRefContext::from_window(&locus, 0, &window).map_err(|e| e.to_string())?;
+    Ok((locus, ref_ctx, lf, rf))
+}
+
+#[test]
+fn long_vntr_parallel_classification_is_thread_invariant() -> Result<(), String> {
+    use crate::genotype::types::TechMode;
+
+    let unit = b"ACGTTGCATGACCTAGGTCAG";
+    let (locus, ref_ctx, lf, rf) = vntr_test_locus(unit)?;
+    let reads: Vec<RawReadRecord> = (0..12_usize)
+        .map(|i| {
+            let reps = if i < 6 { 5 } else { 8 };
+            let seq = [&lf[200..], &unit.repeat(reps), &rf[..400]].concat();
+            let qlen = seq.len();
+            RawReadRecord {
+                qname: format!("lr{i:02}").into_bytes(),
+                pos0: 200,
+                end0: 1_063,
+                mapq: 60,
+                qual: vec![35; qlen],
+                cigar_ops: vec![u32::try_from(qlen).unwrap_or(0) << 4],
+                seq,
+                ..RawReadRecord::default()
+            }
+        })
+        .collect();
+    let cfg = GenotypeConfig {
+        tech: TechMode::HiFi,
+        ..GenotypeConfig::default()
+    };
+    let run_in = |threads: usize| -> Result<_, String> {
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .map_err(|e| e.to_string())?;
+        Ok(pool.install(|| super::genotype_locus(&locus, &ref_ctx, &reads, &cfg, None)))
+    };
+    let (c1, c4) = (run_in(1)?, run_in(4)?);
+    assert_eq!(c1, c4);
+    assert_eq!(c1.alleles.len(), 2);
+    Ok(())
+}
+
+#[test]
+fn predecomposed_vntr_consensus_matches_fresh_consensus() -> Result<(), String> {
+    use crate::automaton::consensus::build_motif_guided_consensus_predecomposed;
+    use crate::automaton::{
+        ConsensusRead, build_motif_guided_consensus, decompose_slice_with_spans,
+    };
+
+    let unit = b"ACGTTGCATGACCTAGGTCAG";
+    let (locus, _, _, _) = vntr_test_locus(unit)?;
+    let rep_slice = unit.repeat(5);
+    let quals = vec![35_u8; rep_slice.len()];
+    let mut sc = DecompScratch::new();
+    let (dec, spans) = decompose_slice_with_spans(&locus, &rep_slice, Some(&quals), &mut sc);
+    let fresh_reads = vec![
+        ConsensusRead {
+            seq_ref_plus: &rep_slice,
+            quals_ref_plus: Some(&quals),
+        };
+        6
+    ];
+    let pre_reads = (0..6).map(|_| {
+        (
+            rep_slice.as_slice(),
+            quals.as_slice(),
+            (
+                dec.segment_counts.as_slice(),
+                spans.as_slice(),
+                dec.unit_chain.as_slice(),
+            ),
+        )
+    });
+    let fresh = build_motif_guided_consensus(&locus, dec.branch_idx, 5, &fresh_reads, &mut sc)
+        .map_err(|e| e.to_string())?;
+    let pre =
+        build_motif_guided_consensus_predecomposed(&locus, dec.branch_idx, 5, pre_reads, &mut sc)
+            .map_err(|e| e.to_string())?;
+    assert_eq!(fresh, pre);
+    Ok(())
 }

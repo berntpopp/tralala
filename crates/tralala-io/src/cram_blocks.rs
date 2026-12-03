@@ -19,8 +19,25 @@ pub(crate) struct Block<'c> {
     pub(crate) data: &'c [u8],
 }
 
-/// `ITF8` integer.
+/// `ITF8` integer (inlined 1- and 2-byte fast paths cover ~98% of CRAM fields).
+#[inline]
 pub(crate) fn itf8(src: &mut Src<'_>) -> Result<i32> {
+    let b = src.0;
+    let first = *b.first().ok_or_else(|| bad("unexpected end of data"))?;
+    if first < 0x80 {
+        src.0 = &b[1..];
+        return Ok(i32::from(first));
+    }
+    if first < 0xc0 {
+        let b1 = *b.get(1).ok_or_else(|| bad("unexpected end of data"))?;
+        src.0 = &b[2..];
+        return Ok(((i32::from(first) & 0x3f) << 8) | i32::from(b1));
+    }
+    itf8_slow(src)
+}
+
+#[cold]
+fn itf8_slow(src: &mut Src<'_>) -> Result<i32> {
     let first = src.u8()?;
     let extra = first.leading_ones() as usize;
     let b0 = u32::from(first);

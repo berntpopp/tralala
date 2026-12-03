@@ -511,7 +511,7 @@ impl VariantRule {
 /// Lazily compiled `ShortRepeatMutIndex` cache preserving `Clone` and `PartialEq`.
 #[derive(Default)]
 pub(crate) struct CachedRepeatMutIndex(
-    std::sync::OnceLock<Option<crate::repeat_mut::ShortRepeatMutIndex>>,
+    pub(crate) std::sync::OnceLock<Option<crate::repeat_mut::ShortRepeatMutIndex>>,
 );
 
 impl std::fmt::Debug for CachedRepeatMutIndex {

@@ -108,6 +108,18 @@ impl DecompScratch {
         s
     }
 
+    /// Creates an empty scratch workspace preserving only the caller's consensus/edge settings.
+    #[must_use]
+    pub(crate) fn spawn_config(&self) -> Self {
+        let mut s = Self {
+            long_consensus: self.long_consensus,
+            edge_template: self.edge_template.clone(),
+            ..Self::default()
+        };
+        s.base_dp.del_at_mismatch = self.base_dp.del_at_mismatch;
+        s
+    }
+
     /// This workspace with `tract` (the locus's `+`-strand reference repeat) as the template of
     /// a consensus's edge partial units: the bases its decomposition leaves before the first unit
     /// and after the last are kept at that length, voted by the reads (#96).
@@ -329,14 +341,19 @@ fn empty_decomposition(locus: &LocusSpec, slice_len: usize) -> DecompositionResu
     }
 }
 
-/// Evaluates all `ClassBranch`es on `locus`, returning the winning result plus per-branch `(repcn, ln_likelihood)`.
-pub fn decompose_slice_with_branches(
+type SliceDecomp = (
+    DecompositionResult,
+    Vec<UnitSpanRecord>,
+    Vec<Option<(u32, f64)>>,
+);
+
+fn decompose_slice_core(
     locus: &LocusSpec,
     repeat_slice_ref_plus: &[u8],
     quals: Option<&[u8]>,
-    is_partial_flank_read: bool,
+    (is_partial_flank_read, allow_rule_switch): (bool, bool),
     scratch: &mut DecompScratch,
-) -> (DecompositionResult, Vec<Option<(u32, f64)>>) {
+) -> SliceDecomp {
     let mut local_orient = std::mem::take(&mut scratch.orient_buf);
     let mut local_qrev = std::mem::take(&mut scratch.qual_rev_buf);
     let (slice_pack, quals_pack) = prepare_pack_inputs(
@@ -346,38 +363,41 @@ pub fn decompose_slice_with_branches(
         &mut local_orient,
         &mut local_qrev,
     );
-
     let view = PackSliceView {
         seq: slice_pack,
         quals: quals_pack,
         min_ln_likelihood: f64::NEG_INFINITY,
     };
-    let mut best: Option<(f64, DecompositionResult)> = None;
+    let mut best: Option<(f64, DecompositionResult, Vec<UnitSpanRecord>)> = None;
     let mut branch_scores = Vec::with_capacity(locus.branches.len());
     for b_idx in 0..locus.branches.len() {
-        if let Some((cand, _)) =
+        if let Some((cand, spans)) =
             decompose_branch_with_spans(locus, b_idx, view, is_partial_flank_read, scratch)
         {
             branch_scores.push(Some((cand.repcn, cand.ln_likelihood)));
             let rank_score =
                 PRIOR_TIE_BREAK_SCALE.mul_add(locus.branches[b_idx].ln_prior, cand.ln_likelihood);
-            if best.as_ref().is_none_or(|(b_sc, _)| rank_score > *b_sc) {
-                best = Some((rank_score, cand));
+            if best.as_ref().is_none_or(|b| rank_score > b.0) {
+                best = Some((rank_score, cand, spans));
             }
         } else {
             branch_scores.push(None);
         }
     }
-
     scratch.orient_buf = local_orient;
     scratch.qual_rev_buf = local_qrev;
 
-    let mut winner = best.map_or_else(
-        || empty_decomposition(locus, repeat_slice_ref_plus.len()),
-        |(_, res)| res,
+    let (mut winner, mut spans) = best.map_or_else(
+        || {
+            (
+                empty_decomposition(locus, repeat_slice_ref_plus.len()),
+                Vec::new(),
+            )
+        },
+        |(_, res, spans)| (res, spans),
     );
-
-    if winner.purity < DYNAMIC_MOTIF_PURITY_TRIGGER
+    if (allow_rule_switch || !locus.has_repeat_mut_rules())
+        && winner.purity < DYNAMIC_MOTIF_PURITY_TRIGGER
         && let Some(dyn_res) = try_dynamic_motif_switch(
             repeat_slice_ref_plus,
             quals,
@@ -386,7 +406,26 @@ pub fn decompose_slice_with_branches(
         )
     {
         winner = dyn_res;
+        spans.clear();
     }
+    (winner, spans, branch_scores)
+}
+
+/// Evaluates all `ClassBranch`es on `locus`, returning the winning result plus per-branch `(repcn, ln_likelihood)`.
+pub fn decompose_slice_with_branches(
+    locus: &LocusSpec,
+    repeat_slice_ref_plus: &[u8],
+    quals: Option<&[u8]>,
+    is_partial_flank_read: bool,
+    scratch: &mut DecompScratch,
+) -> (DecompositionResult, Vec<Option<(u32, f64)>>) {
+    let (winner, _, branch_scores) = decompose_slice_core(
+        locus,
+        repeat_slice_ref_plus,
+        quals,
+        (is_partial_flank_read, true),
+        scratch,
+    );
     (winner, branch_scores)
 }
 
@@ -408,53 +447,14 @@ pub fn decompose_slice(
     .0
 }
 
-/// Evaluates all `ClassBranch`es on `locus`, also returning `UnitSpanRecord`s when `has_repeat_mut_rules()`.
+/// Evaluates all `ClassBranch`es on `locus`, returning the winning result and its `UnitSpanRecord`s.
 pub(crate) fn decompose_slice_with_spans(
     locus: &LocusSpec,
     repeat_slice_ref_plus: &[u8],
     quals: Option<&[u8]>,
     scratch: &mut DecompScratch,
 ) -> (DecompositionResult, Vec<UnitSpanRecord>) {
-    if !locus.has_repeat_mut_rules() {
-        return (
-            decompose_slice(locus, repeat_slice_ref_plus, quals, false, scratch),
-            Vec::new(),
-        );
-    }
-    let mut local_orient = std::mem::take(&mut scratch.orient_buf);
-    let mut local_qrev = std::mem::take(&mut scratch.qual_rev_buf);
-    let (slice_pack, quals_pack) = prepare_pack_inputs(
-        locus,
-        repeat_slice_ref_plus,
-        quals,
-        &mut local_orient,
-        &mut local_qrev,
-    );
-    let view = PackSliceView {
-        seq: slice_pack,
-        quals: quals_pack,
-        min_ln_likelihood: f64::NEG_INFINITY,
-    };
-    let mut best: Option<(f64, DecompositionResult, Vec<UnitSpanRecord>)> = None;
-    for b_idx in 0..locus.branches.len() {
-        if let Some((cand, spans)) = decompose_branch_with_spans(locus, b_idx, view, false, scratch)
-        {
-            let sc =
-                PRIOR_TIE_BREAK_SCALE.mul_add(locus.branches[b_idx].ln_prior, cand.ln_likelihood);
-            if best.as_ref().is_none_or(|b| sc > b.0) {
-                best = Some((sc, cand, spans));
-            }
-        }
-    }
-    scratch.orient_buf = local_orient;
-    scratch.qual_rev_buf = local_qrev;
-    best.map_or_else(
-        || {
-            (
-                empty_decomposition(locus, repeat_slice_ref_plus.len()),
-                Vec::new(),
-            )
-        },
-        |(_, res, spans)| (res, spans),
-    )
+    let (winner, spans, _) =
+        decompose_slice_core(locus, repeat_slice_ref_plus, quals, (false, false), scratch);
+    (winner, spans)
 }

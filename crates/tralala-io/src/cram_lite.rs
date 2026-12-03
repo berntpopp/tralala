@@ -1,10 +1,8 @@
-//! Light decode of a `CRAM` container for the sink sweep (`CRAM` 3.0/3.1 specification §10):
-//! each record's contig, position, flags, mapping quality, name, `CIGAR`, bases and `dx` tag,
-//! without its quality scores or other tags, whose blocks are never decompressed. Every field
-//! equals what the `noodles` decode gives once re-encoded as `BAM` and parsed
-//! ([`crate::bam::BamRecord`]). What it does not handle (a multi-reference slice, no external
-//! reference, an unknown encoding or block codec) is an error, and the caller decodes that
-//! container with `noodles` instead.
+//! Direct `CRAM` 3.0/3.1 container decoder (`CRAM` specification §10): supports header-only,
+//! light (`dx` + bases/CIGAR, skipping quality/other tag blocks), and full modes, including
+//! multi-reference slices (`ref_id == -2`). Every decoded field matches `noodles` re-encoded as
+//! `BAM` ([`crate::bam::BamRecord`]); unsupported codecs or corrupt streams return an error so
+//! the caller falls back to `noodles`.
 
 use std::borrow::Cow;
 use std::io::Result;
@@ -14,7 +12,7 @@ use md5::{Digest, Md5};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::cram_blocks::{decode_block, read_block, slice_parts};
-use crate::cram_map::{CompressionMap, Enc, SliceHeader, Streams, skippable};
+use crate::cram_map::{CompressionMap, Enc, SliceHeader, Streams, TagKey, skippable};
 use crate::rans_nx16::{Src, bad};
 
 #[path = "cram_lite_out.rs"]
@@ -23,13 +21,13 @@ mod out;
 #[path = "cram_lite_tests.rs"]
 mod tests;
 pub(crate) use out::LiteRecords;
-use out::{Pending, SliceRef, resolve_mates};
+use out::{Pending, RefCache, SliceRef, bad_ref, resolve_mates};
 
 /// The data series the light decode reads, in [`SERIES`] order.
-const SERIES: [&[u8; 2]; 27] = [
+const SERIES: [&[u8; 2]; 28] = [
     b"BF", b"CF", b"RL", b"AP", b"RG", b"RN", b"MF", b"NS", b"NP", b"TS", b"NF", b"TL", b"FN",
     b"FC", b"FP", b"BA", b"QS", b"BS", b"IN", b"DL", b"RS", b"SC", b"PD", b"HC", b"BB", b"QQ",
-    b"MQ",
+    b"MQ", b"RI",
 ];
 const BF: usize = 0;
 const CF: usize = 1;
@@ -58,6 +56,7 @@ const HC: usize = 23;
 const BB: usize = 24;
 const QQ: usize = 25;
 const MQ: usize = 26;
+const RI: usize = 27;
 
 /// `dx` tag keys (`dx` with any `BAM` type) start with these two bytes.
 const DX: [u8; 2] = *b"dx";
@@ -74,26 +73,63 @@ fn tag_key(k: [u8; 3]) -> i32 {
     (i32::from(k[0]) << 16) | (i32::from(k[1]) << 8) | i32::from(k[2])
 }
 
-/// The compression header and which series and tags a light decode can leave unread.
+/// Which fields [`decode_container`] populates: `Headers` skips bases, `CIGAR` arrays,
+/// qualities, tags and all `FASTA` reads; `Light` adds bases, `CIGAR` and `dx`; `Full` adds
+/// qualities, mate fields and all `tralala`-used aux tags.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DecodeLevel {
+    Headers,
+    Light,
+    Full,
+}
+
+/// Tag names (`2` bytes) [`crate::bam::BamRecord::decode_aux`] reads in full mode.
+fn keep_tag(k: i32, level: DecodeLevel) -> bool {
+    let b0 = u8::try_from((k >> 16) & 0xff).unwrap_or(0);
+    let b1 = u8::try_from((k >> 8) & 0xff).unwrap_or(0);
+    let name = [b0, b1];
+    match level {
+        DecodeLevel::Headers => false,
+        DecodeLevel::Light => name == DX,
+        DecodeLevel::Full => crate::bam::USED_AUX_TAGS.contains(&name),
+    }
+}
+
+/// Series left unread in light mode (qualities, read group, mate coordinates).
+const LIGHT_SKIP: &[[u8; 2]] = &[*b"QS", *b"QQ", *b"RG", *b"NS", *b"NP"];
+/// Series left unread in header-only mode (also read names, bases, substitutions, pads, hard clips).
+const HEADERS_SKIP: &[[u8; 2]] = &[
+    *b"QS", *b"QQ", *b"RN", *b"BA", *b"BS", *b"BB", *b"PD", *b"HC", *b"RG", *b"NS", *b"NP",
+];
+
+/// The compression header and which series and tags the decoder can leave unread.
 pub(crate) struct Plan {
     map: CompressionMap,
-    skip_scores: bool,
-    skip_score_runs: bool,
+    level: DecodeLevel,
+    skip_mask: u32,
     tags: FxHashMap<i32, TagUse>,
 }
 
 impl Plan {
-    fn new(map: CompressionMap) -> Self {
-        let is_dx = |k: i32| (k >> 8) == tag_key([DX[0], DX[1], 0]) >> 8;
-        let used = map.used_blocks(&[*b"QS", *b"QQ"], is_dx);
-        let skip = |key: &[u8; 2]| map.series.get(key).is_none_or(|e| skippable(e, &used));
-        let skip_scores = skip(b"QS");
-        let skip_score_runs = skip(b"QQ");
+    fn new(map: CompressionMap, level: DecodeLevel) -> Self {
+        let skip_series: &[[u8; 2]] = match level {
+            DecodeLevel::Full => &[],
+            DecodeLevel::Light => LIGHT_SKIP,
+            DecodeLevel::Headers => HEADERS_SKIP,
+        };
+        let used = map.used_blocks(skip_series, |k| keep_tag(k, level));
+        let mut skip_mask = 0_u32;
+        for (idx, &key) in SERIES.iter().enumerate() {
+            if skip_series.contains(key) && map.series.get(key).is_none_or(|e| skippable(e, &used))
+            {
+                skip_mask |= 1_u32 << idx;
+            }
+        }
         let tags = map
             .tags
             .iter()
             .map(|(&k, e)| {
-                let u = if is_dx(k) {
+                let u = if keep_tag(k, level) {
                     TagUse::Keep
                 } else if skippable(e, &used) {
                     TagUse::Skip
@@ -105,28 +141,37 @@ impl Plan {
             .collect();
         Self {
             map,
-            skip_scores,
-            skip_score_runs,
+            level,
+            skip_mask,
             tags,
         }
     }
+
+    #[inline]
+    fn skips(&self, series: usize) -> bool {
+        (self.skip_mask >> series) & 1 != 0
+    }
 }
 
-/// One read feature (§10.6) as the sequence and `CIGAR` builders need it.
+/// One read feature (§10.6) as the sequence, quality and `CIGAR` builders need it.
 struct Feat<'b> {
     code: u8,
     /// 1-based read position.
     pos: usize,
     len: usize,
     base: u8,
+    qual: u8,
     bases: Cow<'b, [u8]>,
 }
+
+/// Pre-resolved non-`Skip` tag lines (`None` = line contains an unknown tag encoding).
+type ResolvedTagLines = Vec<Option<Vec<(TagKey, Enc<usize>, TagUse)>>>;
 
 /// Decoder state of one slice.
 struct Dec<'p, 'b> {
     plan: &'p Plan,
     ser: Vec<Enc<usize>>,
-    tags: FxHashMap<i32, (Enc<usize>, TagUse)>,
+    tag_lines: ResolvedTagLines,
     st: Streams<'b>,
     feats: Vec<Feat<'b>>,
 }
@@ -141,8 +186,24 @@ impl<'b> Dec<'_, 'b> {
     }
 
     fn quals(&mut self, n: usize) -> Result<()> {
-        if !self.plan.skip_scores {
+        if !self.plan.skips(QS) {
             self.st.bytes_n(&self.ser[QS], n)?;
+        }
+        Ok(())
+    }
+
+    fn read_name(&mut self, pending: &mut Pending, names_out: &mut Vec<u8>) -> Result<()> {
+        if self.plan.level == DecodeLevel::Headers {
+            if !self.plan.skips(RN) {
+                drop(self.st.array(&self.ser[RN])?);
+            }
+        } else {
+            let rn = self.st.array(&self.ser[RN])?;
+            if rn.as_ref() != b"*" {
+                let s = names_out.len();
+                names_out.extend_from_slice(&rn);
+                pending.name = Some(s..names_out.len());
+            }
         }
         Ok(())
     }
@@ -155,59 +216,91 @@ impl<'b> Dec<'_, 'b> {
             pos,
             len: 0,
             base: 0,
+            qual: 0xff,
             bases: Cow::Borrowed(&[]),
         };
+        let full = self.plan.level == DecodeLevel::Full;
         match code {
             b'B' => {
-                f.base = self.st.byte(&self.ser[BA])?;
-                self.quals(1)?;
+                if !self.plan.skips(BA) {
+                    f.base = self.st.byte(&self.ser[BA])?;
+                }
+                if full {
+                    f.qual = self.st.byte(&self.ser[QS])?;
+                } else {
+                    self.quals(1)?;
+                }
             }
-            b'X' => f.base = self.st.byte(&self.ser[BS])?,
-            b'i' => f.base = self.st.byte(&self.ser[BA])?,
+            b'X' if !self.plan.skips(BS) => f.base = self.st.byte(&self.ser[BS])?,
+            b'i' if !self.plan.skips(BA) => f.base = self.st.byte(&self.ser[BA])?,
+            b'Q' if full => f.qual = self.st.byte(&self.ser[QS])?,
             b'Q' => self.quals(1)?,
             b'D' => f.len = to_usize(self.int(DL)?)?,
             b'N' => f.len = to_usize(self.int(RS)?)?,
-            b'P' => f.len = to_usize(self.int(PD)?)?,
-            b'H' => f.len = to_usize(self.int(HC)?)?,
+            b'P' if !self.plan.skips(PD) => f.len = to_usize(self.int(PD)?)?,
+            b'H' if !self.plan.skips(HC) => f.len = to_usize(self.int(HC)?)?,
             b'I' => f.bases = self.st.array(&self.ser[IN])?,
             b'S' => f.bases = self.st.array(&self.ser[SC])?,
-            b'b' => f.bases = self.st.array(&self.ser[BB])?,
-            b'q' if !self.plan.skip_score_runs => drop(self.st.array(&self.ser[QQ])?),
-            b'q' => {}
+            b'b' if self.plan.level != DecodeLevel::Headers => {
+                f.bases = self.st.array(&self.ser[BB])?;
+            }
+            b'b' if !self.plan.skips(BB) => drop(self.st.array(&self.ser[BB])?),
+            b'q' if full => f.bases = self.st.array(&self.ser[QQ])?,
+            b'q' if !self.plan.skips(QQ) => drop(self.st.array(&self.ser[QQ])?),
+            b'X' | b'i' | b'P' | b'H' | b'b' | b'q' => {}
             _ => return Err(bad("read feature code")),
         }
         f.len = f.len.max(f.bases.len());
         Ok(f)
     }
 
-    /// The `dx` value of the record's tag line, reading or leaving out the other tags.
-    fn tags(&mut self) -> Result<Option<i32>> {
-        let line = to_usize(self.int(TL)?)?;
-        let keys = self
-            .plan
-            .map
+    /// Reads the record's tag line, keeping `dx` (light) or all `tralala` aux tags (full).
+    fn tags(&mut self, pending: &mut Pending, aux_out: &mut Vec<u8>) -> Result<()> {
+        let line_idx = to_usize(self.int(TL)?)?;
+        let line = self
             .tag_lines
-            .get(line)
-            .ok_or_else(|| bad("tag line"))?;
+            .get(line_idx)
+            .ok_or_else(|| bad("tag line"))?
+            .as_ref()
+            .ok_or_else(|| bad("tag encoding"))?;
+        let aux_start = aux_out.len();
         let mut dx = None;
-        for &k in keys {
-            let (enc, u) = self
-                .tags
-                .get(&tag_key(k))
-                .ok_or_else(|| bad("tag encoding"))?;
+        for &(k, ref enc, u) in line {
             match u {
                 TagUse::Skip => {}
                 TagUse::Drop => drop(self.st.array(enc)?),
+                TagUse::Keep if self.plan.level == DecodeLevel::Full => {
+                    let v = self.st.array(enc)?;
+                    aux_out.extend_from_slice(&k);
+                    aux_out.extend_from_slice(&v);
+                    if matches!(k[2], b'Z' | b'H') && v.last() != Some(&0) {
+                        aux_out.push(0);
+                    }
+                }
                 TagUse::Keep => dx = out::dx_value(k, &self.st.array(enc)?)?,
             }
         }
-        Ok(dx)
+        pending.dx = dx;
+        pending.aux = aux_start..aux_out.len();
+        Ok(())
     }
 
     /// One record's fields up to its read data (§10.2-10.5).
-    fn head(&mut self, pending: &mut Pending, prev_start: &mut i64) -> Result<()> {
+    fn head(
+        &mut self,
+        pending: &mut Pending,
+        slice_ref_id: i32,
+        prev_start: &mut i64,
+        out: &mut LiteRecords,
+    ) -> Result<()> {
         pending.bf = u16::try_from(self.int(BF)?).map_err(|_| bad("BAM flags"))?;
         pending.cf = self.int(CF)?;
+        let multi_ref = slice_ref_id == -2;
+        pending.ref_id = if multi_ref {
+            usize::try_from(self.int(RI)?).ok()
+        } else {
+            usize::try_from(slice_ref_id).ok()
+        };
         pending.rl = to_usize(self.int(RL)?)?;
         let ap = i64::from(self.int(AP)?);
         let start = if self.plan.map.ap_delta {
@@ -218,33 +311,40 @@ impl<'b> Dec<'_, 'b> {
         *prev_start = start;
         let start = u64::try_from(start).map_err(|_| bad("alignment start"))?;
         pending.start = Some(start).filter(|&s| s > 0);
-        self.int(RG)?;
+        if !self.plan.skips(RG) {
+            self.int(RG)?;
+        }
         pending.name = None;
         if self.plan.map.names_stored {
-            pending.name = Some(self.st.array(&self.ser[RN])?.into_owned());
+            self.read_name(pending, &mut out.names)?;
         }
         pending.nf = None;
+        pending.next_ref_id = -1;
+        pending.next_pos0 = -1;
         if pending.cf & 0x2 != 0 {
             let mf = self.int(MF)?;
             let reverse = if mf & 0x1 != 0 { 0x20 } else { 0 };
             let unmapped = if mf & 0x2 != 0 { 0x8 } else { 0 };
             pending.bf |= reverse | unmapped;
             if !self.plan.map.names_stored {
-                pending.name = Some(self.st.array(&self.ser[RN])?.into_owned());
+                self.read_name(pending, &mut out.names)?;
             }
-            for s in [NS, NP, TS] {
-                self.int(s)?;
+            if !self.plan.skips(NS) {
+                pending.next_ref_id = self.int(NS)?;
             }
+            if !self.plan.skips(NP) {
+                let np = self.int(NP)?;
+                pending.next_pos0 = if np > 0 { np - 1 } else { -1 };
+            }
+            pending.tlen = self.int(TS)?;
         } else if pending.cf & 0x4 != 0 {
             pending.nf = Some(to_usize(self.int(NF)?)?);
         }
-        pending.name = pending.name.take().filter(|n| n.as_slice() != b"*");
-        pending.dx = self.tags()?;
-        Ok(())
+        self.tags(pending, &mut out.aux)
     }
 
-    /// The record's read data: features, mapping quality, bases of an unmapped read.
-    fn body(&mut self, pending: &mut Pending) -> Result<()> {
+    /// The record's read data: features, mapping quality, bases of an unmapped read, qualities.
+    fn body(&mut self, pending: &mut Pending, qual_out: &mut Vec<u8>) -> Result<()> {
         self.feats.clear();
         if pending.bf & 0x4 == 0 {
             let mut prev = 0;
@@ -257,33 +357,45 @@ impl<'b> Dec<'_, 'b> {
             pending.bases = None;
         } else {
             pending.mapq = 255;
-            pending.bases = Some(self.st.bytes_n(&self.ser[BA], pending.rl)?.into_owned());
+            if self.plan.level == DecodeLevel::Headers {
+                if !self.plan.skips(BA) {
+                    self.st.bytes_n(&self.ser[BA], pending.rl)?;
+                }
+                pending.bases = None;
+            } else {
+                pending.bases = Some(self.st.bytes_n(&self.ser[BA], pending.rl)?.into_owned());
+            }
         }
         if pending.cf & 0x1 != 0 {
-            self.quals(pending.rl)?;
+            if self.plan.level == DecodeLevel::Full {
+                let qs = self.st.bytes_n(&self.ser[QS], pending.rl)?;
+                let q0 = qual_out.len();
+                qual_out.extend_from_slice(&qs);
+                pending.qual = q0..qual_out.len();
+            } else {
+                self.quals(pending.rl)?;
+            }
         }
         Ok(())
     }
 }
 
-/// The block ids a light decode never reads (left compressed).
+/// The block ids a light/header decode never reads (left compressed).
 fn unread_blocks(plan: &Plan) -> FxHashSet<i32> {
     let mut ids = Vec::new();
-    let qs = plan
-        .skip_scores
-        .then(|| plan.map.series.get(b"QS"))
-        .flatten();
-    let qq = plan
-        .skip_score_runs
-        .then(|| plan.map.series.get(b"QQ"))
-        .flatten();
-    let tags = plan.tags.iter().filter(|(_, u)| **u == TagUse::Skip);
-    for e in qs
-        .into_iter()
-        .chain(qq)
-        .chain(tags.filter_map(|(k, _)| plan.map.tags.get(k)))
-    {
-        e.blocks(&mut ids);
+    for (idx, &key) in SERIES.iter().enumerate() {
+        if plan.skips(idx)
+            && let Some(e) = plan.map.series.get(key)
+        {
+            e.blocks(&mut ids);
+        }
+    }
+    for (k, u) in &plan.tags {
+        if *u == TagUse::Skip
+            && let Some(e) = plan.map.tags.get(k)
+        {
+            e.blocks(&mut ids);
+        }
     }
     ids.into_iter().copied().collect()
 }
@@ -332,14 +444,14 @@ fn slice_reference<'r>(
         let first = u64::try_from(h.start).map_err(|_| bad("slice start"))?;
         return Ok((embedded.map(|(_, b)| b.as_ref()), first));
     }
-    let (bases, first) = contig.ok_or_else(|| bad("no reference for the slice"))?;
+    let (bases, first) = contig.ok_or_else(|| bad_ref("no reference for the slice"))?;
     if h.md5 != [0; 16] {
-        let first = usize::try_from(first).map_err(|_| bad("slice span"))?;
+        let first = usize::try_from(first).map_err(|_| bad_ref("slice span"))?;
         let start = to_usize(h.start)?
             .checked_sub(first)
-            .ok_or_else(|| bad("slice span"))?;
+            .ok_or_else(|| bad_ref("slice span"))?;
         let end = start + to_usize(h.span)?;
-        let span = bases.get(start..end).ok_or_else(|| bad("slice span"))?;
+        let span = bases.get(start..end).ok_or_else(|| bad_ref("slice span"))?;
         if normalized_md5(span) != h.md5 {
             return Err(bad("reference sequence checksum mismatch"));
         }
@@ -347,10 +459,10 @@ fn slice_reference<'r>(
     Ok((Some(bases), first))
 }
 
-/// Series encodings in [`SERIES`] order and tag encodings, by tag key.
-type Resolved = (Vec<Enc<usize>>, FxHashMap<i32, (Enc<usize>, TagUse)>);
+/// Series encodings in [`SERIES`] order and pre-resolved non-`Skip` tag lines.
+type Resolved = (Vec<Enc<usize>>, ResolvedTagLines);
 
-/// Resolves every series and tag encoding to the slice's block indices.
+/// Resolves every series and tag line to the slice's block indices (omitting `TagUse::Skip`).
 fn resolve(plan: &Plan, ext: &ExtBlocks<'_>) -> Resolved {
     let at: FxHashMap<i32, usize> = ext
         .iter()
@@ -367,12 +479,27 @@ fn resolve(plan: &Plan, ext: &ExtBlocks<'_>) -> Resolved {
                 .map_or(Enc::Unknown, |e| e.map_ids(&f))
         })
         .collect();
-    let tags = plan
+    let tags: FxHashMap<i32, (Enc<usize>, TagUse)> = plan
         .tags
         .iter()
         .filter_map(|(k, u)| Some((*k, (plan.map.tags.get(k)?.map_ids(&f), *u))))
         .collect();
-    (ser, tags)
+    let tag_lines = plan
+        .map
+        .tag_lines
+        .iter()
+        .map(|keys| {
+            let mut line = Vec::new();
+            for &k in keys {
+                let (enc, u) = tags.get(&tag_key(k))?;
+                if *u != TagUse::Skip {
+                    line.push((k, enc.clone(), *u));
+                }
+            }
+            Some(line)
+        })
+        .collect();
+    (ser, tag_lines)
 }
 
 /// Reference bases of contig `ref_id` covering the 1-based closed `(start, span)` of a slice
@@ -380,64 +507,126 @@ fn resolve(plan: &Plan, ext: &ExtBlocks<'_>) -> Resolved {
 pub(crate) type Contig<'a> =
     &'a dyn Fn(usize, (u64, u64)) -> Result<(Arc<noodles_fasta::record::Sequence>, u64)>;
 
-/// Light-decodes slice `src`, appending its records to `out`.
-fn decode_slice(plan: &Plan, src: &[u8], contig: Contig<'_>, out: &mut LiteRecords) -> Result<()> {
-    let (header, core, ext) = slice_blocks(plan, src)?;
-    if header.ref_id < -1 {
-        return Err(bad("multi-reference slice"));
+/// Optional per-record body-skip predicate (`(ref_id, pos0, flag, qname) -> skip_body`).
+pub(crate) type RecordSkip<'a> = &'a (dyn Fn(usize, u64, u16, &[u8]) -> bool + Sync);
+/// Non-edge interval filter: `(want_ref_id, sorted_disjoint_0based_intervals, optional skip)`.
+pub(crate) type WantFilter<'a> = (usize, &'a [(u64, u64)], Option<RecordSkip<'a>>);
+
+/// Checks only the raw slice header block; returns `Some(records)` when a single-ref slice's
+/// span lies wholly outside `want` (and its record count is sane), skipping all block decoding.
+// ponytail: skipped slices bypass `normalized_md5` validation; a mismatched FASTA on an
+// unvisited slice would only error if another job makes this container an edge container.
+fn try_skip_slice(src: &[u8], want: Option<WantFilter<'_>>) -> Result<Option<usize>> {
+    let Some((want_rid, exact, _)) = want else {
+        return Ok(None);
+    };
+    let mut s = Src(src);
+    let blk = read_block(&mut s)?;
+    let Some(raw_hdr) = decode_block(&blk)? else {
+        return Ok(None);
+    };
+    let h = SliceHeader::parse(&raw_hdr)?;
+    if h.ref_id >= 0 && h.start > 0 && h.span > 0 && h.records <= 262_144 {
+        let start = u64::try_from(h.start).unwrap_or(0);
+        let end = start + u64::try_from(h.span).unwrap_or(0).saturating_sub(1);
+        let hit = usize::try_from(h.ref_id) == Ok(want_rid)
+            && crate::cram::overlaps_any((start, end), exact);
+        if !hit {
+            return Ok(Some(h.records));
+        }
     }
+    Ok(None)
+}
+
+/// Decodes slice `src`, appending its records to `out`.
+fn decode_slice(
+    plan: &Plan,
+    src: &[u8],
+    contig: Contig<'_>,
+    want: Option<WantFilter<'_>>,
+    out: &mut LiteRecords,
+) -> Result<()> {
+    if let Some(skipped) = try_skip_slice(src, want)? {
+        out.push_skipped(skipped);
+        return Ok(());
+    }
+    let (header, core, ext) = slice_blocks(plan, src)?;
+    if header.ref_id < -2 {
+        return Err(bad("invalid slice reference id"));
+    }
+    let headers_only = plan.level == DecodeLevel::Headers;
     let ref_id = usize::try_from(header.ref_id).ok();
-    let required = plan.map.ref_required;
-    let window = (u64::try_from(header.start), u64::try_from(header.span));
-    let window = window.0.ok().zip(window.1.ok()).unwrap_or_default();
-    let seq = ref_id.filter(|_| required);
-    let seq = seq.map(|id| contig(id, window)).transpose()?;
-    let contig_bases = seq.as_ref().map(|(s, first)| (s.as_ref().as_ref(), *first));
-    let reference = slice_reference(&header, contig_bases, &ext, required)?;
-    let (ser, tags) = resolve(plan, &ext);
+    let required = plan.map.ref_required && !headers_only;
+    let window = u64::try_from(header.start)
+        .ok()
+        .zip(u64::try_from(header.span).ok())
+        .unwrap_or_default();
+    let sparse = header.ref_id != -2
+        && header.embedded_ref < 0
+        && header.md5 == [0; 16]
+        && window.1 > 262_144;
+    let on_demand = !headers_only && (header.ref_id == -2 || sparse);
+    let seq = (!headers_only && !on_demand && required)
+        .then(|| ref_id.map(|id| contig(id, window)))
+        .flatten()
+        .transpose()?;
+    let mut refs = if headers_only {
+        RefCache::Fixed((None, 1))
+    } else if on_demand {
+        RefCache::Multi {
+            contig,
+            required,
+            cached: None,
+        }
+    } else {
+        let cb = seq.as_ref().map(|(s, first)| (s.as_ref().as_ref(), *first));
+        RefCache::Fixed(slice_reference(&header, cb, &ext, required)?)
+    };
+    let (ser, tag_lines) = resolve(plan, &ext);
     let mut dec = Dec {
         plan,
         ser,
-        tags,
+        tag_lines,
         st: Streams::new(&core, ext.iter().map(|(_, c)| c.as_ref()).collect()),
         feats: Vec::new(),
     };
-    // The count is untrusted: a huge one fails on its first missing record, not in `alloc`.
     let mut pending = Vec::with_capacity(header.records.min(1 << 12));
-    let ap0 = if plan.map.ap_delta && ref_id.is_some() {
+    let mut prev_start = i64::from(if plan.map.ap_delta && ref_id.is_some() {
         header.start
     } else {
         0
-    };
-    let mut prev_start = i64::from(ap0);
+    });
+    let store_ctx = (&plan.map.subst, plan.level);
     for _ in 0..header.records {
         let mut p = Pending::default();
-        dec.head(&mut p, &mut prev_start)?;
-        dec.body(&mut p)?;
-        p.store(&dec.feats, (reference, &plan.map.subst), out)?;
+        dec.head(&mut p, header.ref_id, &mut prev_start, out)?;
+        dec.body(&mut p, &mut out.qual)?;
+        p.store(&dec.feats, (&mut refs, store_ctx.0, store_ctx.1), want, out)?;
         pending.push(p);
     }
     dec.st.core_consumed()?;
-    resolve_mates(&mut pending, header.counter, ref_id, out)
+    resolve_mates(&mut pending, header.counter, headers_only, out)
 }
 
-/// Light-decodes every slice of a container (`body`: its bytes after the container header).
+/// Decodes every slice of a container (`body`: its bytes after the container header) at `level`.
 pub(crate) fn decode_container(
     body: &[u8],
     landmarks: &[usize],
     contig: Contig<'_>,
+    level: DecodeLevel,
+    want: Option<WantFilter<'_>>,
 ) -> Result<LiteRecords> {
     let first = landmarks.first().copied().unwrap_or(body.len());
     let mut src = Src(body.get(..first).ok_or_else(|| bad("landmark"))?);
     let block = read_block(&mut src)?;
     let data = decode_block(&block)?.ok_or_else(|| bad("compression header codec"))?;
 
-    let plan = Plan::new(CompressionMap::parse(&data)?);
+    let plan = Plan::new(CompressionMap::parse(&data)?, level);
     let mut out = LiteRecords::default();
     for (i, &start) in landmarks.iter().enumerate() {
         let end = landmarks.get(i + 1).copied().unwrap_or(body.len());
         let src = body.get(start..end).ok_or_else(|| bad("landmark"))?;
-        decode_slice(&plan, src, contig, &mut out)?;
+        decode_slice(&plan, src, contig, want, &mut out)?;
     }
     Ok(out)
 }

@@ -16,7 +16,9 @@ use crate::fasta::IndexedFasta;
 use crate::harvest::bam_convert::{
     platform_hint_from_header, resolve_bam_contig_id, resolve_fasta_contig_name,
 };
-use crate::harvest::source::{Fetched, IndexedAlignments, contig_runs, fetch_jobs_in_order};
+use crate::harvest::source::{
+    FetchMode, Fetched, IndexedAlignments, contig_runs, fetch_jobs_in_order,
+};
 use crate::harvest::{SinkTract, resolve_effective_tech};
 
 /// `SAM` flags a counted fragment must not carry: unmapped, mate unmapped, secondary,
@@ -43,6 +45,9 @@ impl Fetched for Frag {
     }
     fn reference_end0(&self) -> u64 {
         self.end0
+    }
+    fn kept(&self) -> bool {
+        self.start_len.is_some()
     }
 }
 
@@ -105,19 +110,25 @@ fn fetch_windows<R: IndexedAlignments + Send>(
     }
     let jobs = contig_runs(by_ref, window_bp);
     let map = |rec: &BamRecord| to_frag(rec, p);
-    fetch_jobs_in_order(readers, (&jobs, &map), None, window_bp, |ref_id, recs| {
-        let own = |r: &&Frag| usize::try_from(r.ref_id) == Ok(ref_id);
-        for f in recs.iter().filter(own).filter_map(|r| r.start_len) {
-            // Windows are sorted and disjoint per contig: the one starting at or before it.
-            let i = windows.partition_point(|(r, w)| (*r, w.start0) <= (ref_id, f.0));
-            if let Some((r, w)) = i.checked_sub(1).and_then(|i| windows.get_mut(i))
-                && *r == ref_id
-                && f.0 + u64::from(f.1) <= w.start0 + w.seq.len() as u64
-            {
-                w.frags.push(f);
+    fetch_jobs_in_order(
+        readers,
+        (&jobs, &map),
+        FetchMode::HeadersOnly,
+        window_bp,
+        |ref_id, recs| {
+            let own = |r: &&Frag| usize::try_from(r.ref_id) == Ok(ref_id);
+            for f in recs.iter().filter(own).filter_map(|r| r.start_len) {
+                // Windows are sorted and disjoint per contig: the one starting at or before it.
+                let i = windows.partition_point(|(r, w)| (*r, w.start0) <= (ref_id, f.0));
+                if let Some((r, w)) = i.checked_sub(1).and_then(|i| windows.get_mut(i))
+                    && *r == ref_id
+                    && f.0 + u64::from(f.1) <= w.start0 + w.seq.len() as u64
+                {
+                    w.frags.push(f);
+                }
             }
-        }
-    })
+        },
+    )
 }
 
 /// Reference windows of the `GC`-rich sinks on the reader's contigs.

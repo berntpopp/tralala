@@ -53,6 +53,17 @@ pub(super) struct DupJudge {
 }
 
 impl DupJudge {
+    /// `Some(DupJudge)` when any kept group carries a `0x400` duplicate flag, else `None`.
+    pub(super) fn for_groups(
+        (groups, stride): (&[Vec<&RawReadRecord>], &dyn Fn(usize) -> bool),
+        locus: &LocusSpec,
+        rule: CopyRule,
+    ) -> Option<Self> {
+        let has_dup = (groups.iter().enumerate())
+            .any(|(i, g)| stride(i) && g.iter().any(|r| r.is_duplicate()));
+        has_dup.then(|| Self::new((groups, stride), locus, rule))
+    }
+
     /// Seeds the judge with the unflagged templates the stride keeps.
     pub(super) fn new(
         (groups, stride): (&[Vec<&RawReadRecord>], &dyn Fn(usize) -> bool),
@@ -113,9 +124,16 @@ pub(crate) fn clear_false_dups<'a>(
     locus: &LocusSpec,
     rule: CopyRule,
 ) -> Cow<'a, [RawReadRecord]> {
-    let mut by_name: BTreeMap<&[u8], Vec<&RawReadRecord>> = BTreeMap::new();
     let primary =
         |r: &&RawReadRecord| !r.is_secondary() && !r.is_supplementary() && !r.is_qc_fail();
+    if !reads
+        .iter()
+        .filter(primary)
+        .any(RawReadRecord::is_duplicate)
+    {
+        return Cow::Borrowed(reads);
+    }
+    let mut by_name: BTreeMap<&[u8], Vec<&RawReadRecord>> = BTreeMap::new();
     for r in reads.iter().filter(primary) {
         by_name.entry(r.qname.as_slice()).or_default().push(r);
     }

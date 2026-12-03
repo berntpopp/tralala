@@ -25,6 +25,49 @@ pub(super) fn tuple_irr_scale(indices: &[usize], tbl: &ModelTables) -> (f64, usi
     (d.scale(expected), d.first_airr)
 }
 
+/// Adds the per-fragment log-likelihood terms onto `ln_prob`. Splitting at `first_airr` drops
+/// the per-fragment branch and replaces `1.0_f64.mul_add` (software `fma` on baseline `x86_64`)
+/// with plain `+` (bit-exact for finite rates).
+pub(super) fn add_frag_log_prob(
+    mut ln_prob: f64,
+    indices: &[usize],
+    tbl: &ModelTables,
+    (s, first_airr, inv_p): (f64, usize, f64),
+) -> f64 {
+    let frd = tbl.frd_rates.as_slice();
+    let n = frd.len();
+    let split = first_airr.min(n);
+    if let &[g0, g1] = indices
+        && let (Some(r0), Some(r1)) = (
+            tbl.points[g0].frag_rates.get(..n),
+            tbl.points[g1].frag_rates.get(..n),
+        )
+    {
+        for ((&bg, &a), &b) in frd[..split].iter().zip(&r0[..split]).zip(&r1[..split]) {
+            ln_prob += (((bg + a) + b) * inv_p).max(1e-300).ln();
+        }
+        for ((&bg, &a), &b) in frd[split..].iter().zip(&r0[split..]).zip(&r1[split..]) {
+            let sum_rate = s.mul_add(b, s.mul_add(a, bg));
+            ln_prob += (sum_rate * inv_p).max(1e-300).ln();
+        }
+        return ln_prob;
+    }
+    for (f_i, &bg) in frd.iter().enumerate() {
+        let mut sum_rate = bg;
+        if f_i < split {
+            for &g_i in indices {
+                sum_rate += tbl.points[g_i].frag_rates[f_i];
+            }
+        } else {
+            for &g_i in indices {
+                sum_rate = s.mul_add(tbl.points[g_i].frag_rates[f_i], sum_rate);
+            }
+        }
+        ln_prob += (sum_rate * inv_p).max(1e-300).ln();
+    }
+    ln_prob
+}
+
 /// Solves the locus. At an unfitted motif `GC` with a called allele longer than the reads, it
 /// re-solves with the in-repeat efficiency profiled (missing in-repeat reads uninformative);
 /// when nothing bounds the called alleles from above ([`bound_missing`]), the plain call's

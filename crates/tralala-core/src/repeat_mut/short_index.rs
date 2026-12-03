@@ -434,6 +434,33 @@ fn init_build_env<'a>(
     }
 }
 
+/// Cheap check that [`ShortRepeatMutIndex::compile`] will return `Some` (without building novel
+/// hypotheses or boundary/control tables): used by `evaluate_short_repeat_mut` for zero-read loci.
+pub(crate) fn has_empty_read_index(locus: &LocusSpec) -> bool {
+    if let Some(cached) = locus.repeat_mut_cache.0.get() {
+        return cached.is_some();
+    }
+    if !locus.has_repeat_mut_rules() {
+        return false;
+    }
+    let Some(CompiledSegment::Repeat {
+        units,
+        trans_ln_sparse,
+        ..
+    }) = find_primary_repeat(locus)
+    else {
+        return false;
+    };
+    let Some(min_u) = units.iter().map(|u| u.seq.len()).min().filter(|&m| m >= 14) else {
+        return false;
+    };
+    let k = (2 * min_u - 2).clamp(24, 31);
+    let mut env = init_build_env(locus, units, trans_ln_sparse, k);
+    let (mut seen_mut_seqs, mut hyps) = (FxHashSet::default(), Vec::new());
+    register_catalog_variants(locus, &mut env, &mut seen_mut_seqs, &mut hyps);
+    !hyps.is_empty()
+}
+
 impl ShortRepeatMutIndex {
     /// Compiles a `ShortRepeatMutIndex` if `locus` defines repeat mutation rules and `|u| >= 14`.
     #[must_use]
@@ -586,5 +613,72 @@ impl ShortRepeatMutIndex {
                 v.retain(|r| !novel_mut(r));
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::catalog::load_pack_json;
+    use crate::genotype::{AssayMode, PcrMode, RawReadRecord};
+    use crate::repeat_mut::{ShortMutEvalEnv, evaluate_short_repeat_mut};
+
+    #[test]
+    fn zero_read_shortcut_matches_full_index_evaluation() -> Result<(), String> {
+        let muc1 = load_pack_json(
+            include_str!("../../../../packs/ADTKD_MUC1/pack.json"),
+            "hg38",
+        )
+        .map_err(|e| e.to_string())?;
+        let mk_env = |reads| ShortMutEvalEnv {
+            locus: &muc1,
+            reads,
+            ploidy: 2,
+            assay: AssayMode::Wgs,
+            pcr: PcrMode::PcrFree,
+            est_units_per_hap: 20.0,
+            adapters: crate::genotype::ShortModelParams::default().adapters,
+            left_flank: b"ACGTTGCATGACCTAGGTCAGACGTTGCATG",
+            ref_repeat: b"",
+            novel_floor: (8.0, 4, 8.0),
+        };
+        let empty = evaluate_short_repeat_mut(&mk_env(&[]));
+        // One zero-length read skips the empty-read shortcut and exercises the full slow path.
+        let one_blank = [RawReadRecord::default()];
+        let slow = evaluate_short_repeat_mut(&mk_env(&one_blank));
+        assert_eq!(format!("{empty:?}"), format!("{slow:?}"));
+        assert_eq!(empty.hap_depth.to_bits(), slow.hap_depth.to_bits());
+        // Cached `repeat_mut_cache` short-circuits `has_empty_read_index` without rebuilding.
+        assert!(muc1.repeat_mut_index().is_some());
+        assert!(has_empty_read_index(&muc1));
+        // Non-frameshift-only locus must not trigger the zero-read shortcut.
+        let mut non_fs = muc1.clone();
+        non_fs.variant_rules.clear();
+        for v in &mut non_fs.variants {
+            v.is_frameshift = false;
+        }
+        assert!(!has_empty_read_index(&non_fs));
+        assert!(ShortRepeatMutIndex::compile(&non_fs).is_none());
+        // Malformed frameshift variant (out-of-range edit) must not diverge from `compile()`.
+        let mut bad_edit = muc1.clone();
+        bad_edit.variant_rules.clear();
+        bad_edit.variants.retain(|v| v.is_frameshift);
+        for v in &mut bad_edit.variants {
+            for e in &mut v.edits {
+                e.start_1based = 9_999;
+            }
+        }
+        assert!(!has_empty_read_index(&bad_edit));
+        assert!(ShortRepeatMutIndex::compile(&bad_edit).is_none());
+        let bad_rep = evaluate_short_repeat_mut(&ShortMutEvalEnv {
+            locus: &bad_edit,
+            ..mk_env(&[])
+        });
+        assert_eq!(
+            bad_rep.status,
+            crate::repeat_mut::RepeatMutStatus::default()
+        );
+        assert_eq!(bad_rep.hap_depth.to_bits(), 0.0_f64.to_bits());
+        Ok(())
     }
 }

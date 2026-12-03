@@ -148,18 +148,17 @@ fn best_cluster_center(coords: &[i64]) -> i64 {
     best_bin * 10 + 5
 }
 
-fn detect_assay_mode(
+/// Whether `reads`' anchored start/end coordinates cluster like an `Amplicon` or `Cas9` target
+/// (`>= 8` anchored reads, `>= 60%` within `12 bp` of modal ends, `<= 5%` outside by `> 25 bp`).
+#[must_use]
+pub fn is_targeted_long_assay(
     reads: &[RawReadRecord],
     locus: &LocusSpec,
-    tech: TechMode,
-    cfg: &GenotypeConfig,
-) -> AssayMode {
-    if cfg.assay != AssayMode::Auto {
-        return cfg.assay;
-    }
+    min_anchor_bp: usize,
+) -> bool {
     // Amplicon ends are primers in the flanks; reads parked on the repeat tract without an
     // anchor of flank (pure in-repeat reads of another locus) all start alike but prove nothing.
-    let anchor = i64::try_from(cfg.short_model.min_anchor_bp).unwrap_or(i64::MAX);
+    let anchor = i64::try_from(min_anchor_bp).unwrap_or(i64::MAX);
     let lo = i64::try_from(locus.start0)
         .unwrap_or(i64::MAX)
         .saturating_sub(anchor);
@@ -177,12 +176,12 @@ fn detect_assay_mode(
         }
     }
     if starts.len() < 8 {
-        return AssayMode::Wgs;
+        return false;
     }
     let s_center = best_cluster_center(&starts);
     let e_center = best_cluster_center(&ends);
     if e_center <= s_center || e_center - s_center > 20_000 {
-        return AssayMode::Wgs;
+        return false;
     }
     let mut clustered = 0_usize;
     let mut outside = 0_usize;
@@ -195,7 +194,19 @@ fn detect_assay_mode(
         }
     }
     let n = usize_to_f64(starts.len());
-    if usize_to_f64(clustered) / n >= 0.60 && usize_to_f64(outside) / n <= 0.05 {
+    usize_to_f64(clustered) / n >= 0.60 && usize_to_f64(outside) / n <= 0.05
+}
+
+fn detect_assay_mode(
+    reads: &[RawReadRecord],
+    locus: &LocusSpec,
+    tech: TechMode,
+    cfg: &GenotypeConfig,
+) -> AssayMode {
+    if cfg.assay != AssayMode::Auto {
+        return cfg.assay;
+    }
+    if is_targeted_long_assay(reads, locus, cfg.short_model.min_anchor_bp) {
         let has_meth = reads.iter().any(|r| r.cpg_meth.is_some());
         if tech.is_long_read() && (cfg.pcr == PcrMode::PcrFree || has_meth) {
             AssayMode::Cas9
