@@ -7,11 +7,14 @@ use super::BamRecord;
 /// Records held before a batch is mapped: bounds a reader's decoded records while the map of a
 /// dense pileup still spreads over the `rayon` pool.
 const MAP_BATCH_RECORDS: usize = 4_096;
+/// Sequence-base budget per batch so long reads (`HiFi`/`ONT`) stay bounded in memory.
+const MAP_BATCH_BASES: usize = 4 << 20;
 
 /// Collects `map` of each pushed record, in push order, whatever the thread count; a record
 /// `map` takes to `None` is dropped.
 pub(crate) struct MapBatch<'m, T, F> {
     buf: Vec<BamRecord>,
+    bases: usize,
     out: Vec<T>,
     map: &'m F,
 }
@@ -20,14 +23,16 @@ impl<'m, T: Send, F: Fn(&BamRecord) -> Option<T> + Sync> MapBatch<'m, T, F> {
     pub(crate) const fn new(map: &'m F) -> Self {
         Self {
             buf: Vec::new(),
+            bases: 0,
             out: Vec::new(),
             map,
         }
     }
 
     pub(crate) fn push(&mut self, rec: &BamRecord) {
+        self.bases += rec.seq.len();
         self.buf.push(rec.clone());
-        if self.buf.len() == MAP_BATCH_RECORDS {
+        if self.buf.len() == MAP_BATCH_RECORDS || self.bases >= MAP_BATCH_BASES {
             self.flush();
         }
     }
@@ -36,6 +41,7 @@ impl<'m, T: Send, F: Fn(&BamRecord) -> Option<T> + Sync> MapBatch<'m, T, F> {
         let map = self.map;
         self.out.par_extend(self.buf.par_iter().filter_map(map));
         self.buf.clear();
+        self.bases = 0;
     }
 
     pub(crate) fn finish(mut self) -> Vec<T> {

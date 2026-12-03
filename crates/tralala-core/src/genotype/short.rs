@@ -310,21 +310,18 @@ fn score_genotype_tuple(indices: &[usize], tbl: &ModelTables) -> f64 {
     for idx in indices {
         ln_prior += p.branch_prior_weight * tbl.points[*idx].ln_prior;
     }
-    let mut ln_prob = ln_prior;
     let (s, first_airr) = short_lower_bound::tuple_irr_scale(indices, tbl);
-    for (f_i, &frd) in tbl.frd_rates.iter().enumerate() {
-        let k = if f_i >= first_airr { s } else { 1.0 };
-        let mut sum_rate = frd;
-        for &g_i in indices {
-            sum_rate = k.mul_add(tbl.points[g_i].frag_rates[f_i], sum_rate);
-        }
-        ln_prob += (sum_rate * inv_p).max(1e-300).ln();
-    }
+    let mut ln_prob =
+        short_lower_bound::add_frag_log_prob(ln_prior, indices, tbl, (s, first_airr, inv_p));
 
-    let total_lambda: f64 = indices
-        .iter()
-        .map(|&g_i| (s - 1.0).mul_add(tbl.points[g_i].irr_lambda, tbl.points[g_i].big_lambda))
-        .sum();
+    let total_lambda: f64 = if first_airr == usize::MAX {
+        indices.iter().map(|&g_i| tbl.points[g_i].big_lambda).sum()
+    } else {
+        indices
+            .iter()
+            .map(|&g_i| (s - 1.0).mul_add(tbl.points[g_i].irr_lambda, tbl.points[g_i].big_lambda))
+            .sum()
+    };
     let phi = p.gamma_poisson_phi;
     let inv_phi = 1.0 / phi;
     let n_loc_f = usize_to_f64(tbl.n_local);

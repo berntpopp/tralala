@@ -8,8 +8,8 @@ use crate::seq::{
 };
 
 const UNIT_KMER_K: usize = 12;
-/// Motif periods up to this count residues on the stack in `single_phase_purity`.
-const STACK_PERIOD: usize = 16;
+/// Motif periods up to this count residues on the stack in `single_phase_purity` (covers 60 bp MUC1).
+const STACK_PERIOD: usize = 64;
 const MAX_SHORT_TUPLE_EXPANSIONS: usize = 2_048;
 const NOVEL_SWITCH_CANDIDATES: &[&[u8]] =
     &[b"AAGGG", b"ACAGG", b"AAAGG", b"AAAAG", b"TTTCA", b"CCCTCT"];
@@ -310,68 +310,120 @@ const BASE_CLASS: [u8; 256] = {
     t
 };
 
+/// Motif byte class: `A/C/G/T/N` -> `0..=4`, any other byte -> `5` (always 0 in count rows).
+const MOTIF_CLASS: [u8; 256] = {
+    let mut t = [5_u8; 256];
+    t[b'A' as usize] = 0;
+    t[b'C' as usize] = 1;
+    t[b'G' as usize] = 2;
+    t[b'T' as usize] = 3;
+    t[b'N' as usize] = 4;
+    t
+};
+
+/// Reusable per-period residue counts `[A, C, G, T, N, dummy=0]` and exact purity upper bound.
+struct PeriodCounts {
+    p: usize,
+    valid: u32,
+    ub: f64,
+    stack: [[u32; 6]; STACK_PERIOD],
+    heap: Vec<[u32; 6]>,
+}
+
+impl PeriodCounts {
+    fn new() -> Self {
+        Self {
+            p: 0,
+            valid: 0,
+            ub: 0.0,
+            stack: [[0; 6]; STACK_PERIOD],
+            heap: Vec::new(),
+        }
+    }
+
+    fn load(&mut self, seq: &[u8], p: usize) -> bool {
+        if p == 0 || seq.len() < p * 2 {
+            return false;
+        }
+        if self.p == p {
+            return self.valid >= 24;
+        }
+        let cnt: &mut [[u32; 6]] = if p <= STACK_PERIOD {
+            self.stack[..p].fill([0; 6]);
+            &mut self.stack[..p]
+        } else {
+            self.heap.clear();
+            self.heap.resize(p, [0; 6]);
+            &mut self.heap
+        };
+        for chunk in seq.chunks(p) {
+            for (slot, &b) in cnt.iter_mut().zip(chunk) {
+                slot[usize::from(BASE_CLASS[usize::from(b)])] += 1;
+            }
+        }
+        let n_count: u32 = cnt.iter().map(|c| c[4]).sum();
+        let valid = u32::try_from(seq.len()).unwrap_or(u32::MAX) - n_count;
+        let max_any: u32 = cnt
+            .iter()
+            .map(|c| c[0].max(c[1]).max(c[2]).max(c[3]).max(c[4]))
+            .sum();
+        self.p = p;
+        self.valid = valid;
+        self.ub = if valid >= 24 {
+            u32_to_f64(max_any) / u32_to_f64(valid)
+        } else {
+            0.0
+        };
+        valid >= 24
+    }
+
+    fn counts(&self) -> &[[u32; 6]] {
+        if self.p <= STACK_PERIOD {
+            &self.stack[..self.p]
+        } else {
+            &self.heap[..self.p]
+        }
+    }
+
+    fn score_motif(&self, motif: &[u8]) -> f64 {
+        let p = motif.len();
+        let cnt = self.counts();
+        let (mut cls_stack, mut cls_heap) = ([5_u8; STACK_PERIOD * 2], Vec::new());
+        let cls: &mut [u8] = if p <= STACK_PERIOD {
+            &mut cls_stack[..p * 2]
+        } else {
+            cls_heap.resize(p * 2, 5);
+            &mut cls_heap
+        };
+        let mut best = 0_u32;
+        for is_rev in [false, true] {
+            for (j, slot) in cls[..p].iter_mut().enumerate() {
+                let b = if is_rev {
+                    complement_base(motif[p - 1 - j])
+                } else {
+                    motif[j]
+                };
+                *slot = MOTIF_CLASS[usize::from(b)];
+            }
+            cls.copy_within(0..p, p);
+            for phase in 0..p {
+                let mut m = 0_u32;
+                for (row, &c) in cnt.iter().zip(&cls[phase..phase + p]) {
+                    m += row[usize::from(c)];
+                }
+                best = best.max(m);
+            }
+        }
+        u32_to_f64(best) / u32_to_f64(self.valid)
+    }
+}
+
 fn single_phase_purity(seq: &[u8], motif: &[u8]) -> f64 {
-    let p = motif.len();
-    if p == 0 || seq.len() < p * 2 {
+    let mut pc = PeriodCounts::new();
+    if !pc.load(seq, motif.len()) {
         return 0.0;
     }
-    // normalize_base yields A/C/G/T/N: count each class per residue i mod p once, then score
-    // every phase from the table in O(p^2), instead of rescanning the read per phase, O(p·L).
-    // Exact: same matches as comparing normalize_base(seq[i]) with cand[(i + phase) % p].
-    let class = |b: u8| match b {
-        b'A' => 0,
-        b'C' => 1,
-        b'G' => 2,
-        b'T' => 3,
-        _ => 4,
-    };
-    // Hot (every read x motif): short motifs count on the stack, no per-call allocation.
-    let mut stack = [[0_u32; 5]; STACK_PERIOD];
-    let mut heap = Vec::new();
-    let cnt: &mut [[u32; 5]] = if p <= STACK_PERIOD {
-        &mut stack[..p]
-    } else {
-        heap.resize(p, [0_u32; 5]);
-        &mut heap
-    };
-    // One table lookup per base, a period at a time: no per-base residue bookkeeping.
-    for chunk in seq.chunks(p) {
-        for (slot, &b) in cnt.iter_mut().zip(chunk) {
-            slot[usize::from(BASE_CLASS[usize::from(b)])] += 1;
-        }
-    }
-    let n_count: u32 = cnt.iter().map(|c| c[4]).sum();
-    let valid_cnt = u32::try_from(seq.len()).unwrap_or(u32::MAX) - n_count;
-    if valid_cnt < 24 {
-        return 0.0;
-    }
-    // A motif byte outside A/C/G/T/N never equals a normalized base; the reverse complement
-    // (`revcomp_bytes`) only holds A/C/G/T/N.
-    let fwd = |j: usize| {
-        let c = motif[j];
-        matches!(c, b'A' | b'C' | b'G' | b'T' | b'N').then(|| class(c))
-    };
-    let rev = |j: usize| Some(class(complement_base(motif[p - 1 - j])));
-    let (mut cls_stack, mut cls_heap) = ([None; STACK_PERIOD], Vec::new());
-    let cls: &mut [Option<usize>] = if p <= STACK_PERIOD {
-        &mut cls_stack[..p]
-    } else {
-        cls_heap.resize(p, None);
-        &mut cls_heap
-    };
-    let mut best_matches = 0_u32;
-    for is_rev in [false, true] {
-        for (j, slot) in cls.iter_mut().enumerate() {
-            *slot = if is_rev { rev(j) } else { fwd(j) };
-        }
-        for phase in 0..p {
-            let m: u32 = (0..p)
-                .filter_map(|r| cls[(r + phase) % p].map(|c| cnt[r][c]))
-                .sum();
-            best_matches = best_matches.max(m);
-        }
-    }
-    u32_to_f64(best_matches) / u32_to_f64(valid_cnt)
+    pc.score_motif(motif)
 }
 
 /// Evaluates `IRR` purity using an optional precomputed `UnitKmers` table for multi/degenerate VNTRs.
@@ -385,15 +437,37 @@ pub(crate) fn best_irr_motif_purity_with_kmers(
     if seq.len() < 30 {
         return None;
     }
+    let single_win = window == 0 || seq.len() <= 2 * window;
+    let mut pc = PeriodCounts::new();
     let mut best: Option<(Vec<u8>, f64)> = None;
     for cm in &locus.canonical_motifs {
-        let pur = single_motif_purity(seq, cm, window);
+        let pur = if single_win {
+            if !pc.load(seq, cm.len())
+                || pc.ub < 0.75
+                || best.as_ref().is_some_and(|(_, bp)| pc.ub <= *bp)
+            {
+                continue;
+            }
+            pc.score_motif(cm)
+        } else {
+            single_motif_purity(seq, cm, window)
+        };
         if pur >= 0.75 && best.as_ref().is_none_or(|(_, bp)| pur > *bp) {
             best = Some((cm.clone(), pur));
         }
     }
     for &sw in NOVEL_SWITCH_CANDIDATES {
-        let pur = single_motif_purity(seq, sw, window);
+        let pur = if single_win {
+            if !pc.load(seq, sw.len())
+                || pc.ub < 0.85
+                || best.as_ref().is_some_and(|(_, bp)| pc.ub <= *bp + 0.05)
+            {
+                continue;
+            }
+            pc.score_motif(sw)
+        } else {
+            single_motif_purity(seq, sw, window)
+        };
         if pur >= 0.85 && best.as_ref().is_none_or(|(_, bp)| pur > *bp + 0.05) {
             best = Some((canonical_motif(sw), pur));
         }
@@ -532,5 +606,68 @@ mod tests {
             });
         }
         assert_eq!(missing, 0);
+    }
+
+    #[test]
+    fn cached_best_irr_purity_matches_uncached_scan_on_muc1_and_switch_motifs() -> Result<(), String>
+    {
+        use crate::catalog::load_pack_json;
+        let muc1 = load_pack_json(
+            include_str!("../../../../packs/ADTKD_MUC1/pack.json"),
+            "hg38",
+        )
+        .map_err(|e| e.to_string())?;
+        let uk = super::UnitKmers::from_locus(&muc1);
+        let mut rng = RngStream::new(99, "MUC1_IRR_PARITY");
+        let unit = &muc1.canonical_motifs[0];
+        let mut samples = vec![
+            unit.repeat(3),
+            b"AAGGG".repeat(30),
+            b"CCCTCT".repeat(25),
+            [&unit[..40], b"ACGTACGTACGT", &unit[..60], &unit[..40]].concat(),
+        ];
+        for _ in 0..80 {
+            let s: Vec<u8> = (0..150)
+                .map(|i| {
+                    if rng.below(10) == 0 {
+                        b"ACGTN"[usize::try_from(rng.below(5)).unwrap_or(0)]
+                    } else if rng.below(3) == 0 {
+                        unit[i % unit.len()]
+                    } else {
+                        b"ACGT"[usize::try_from(rng.below(4)).unwrap_or(0)]
+                    }
+                })
+                .collect();
+            samples.push(s);
+        }
+        for seq in &samples {
+            let got = super::best_irr_motif_purity_with_kmers(seq, &muc1, Some(&uk), 150);
+            let mut want: Option<(Vec<u8>, f64)> = None;
+            for cm in &muc1.canonical_motifs {
+                let pur = single_phase_purity(seq, cm);
+                if pur >= 0.75 && want.as_ref().is_none_or(|(_, bp)| pur > *bp) {
+                    want = Some((cm.clone(), pur));
+                }
+            }
+            for &sw in super::NOVEL_SWITCH_CANDIDATES {
+                let pur = single_phase_purity(seq, sw);
+                if pur >= 0.85 && want.as_ref().is_none_or(|(_, bp)| pur > *bp + 0.05) {
+                    want = Some((crate::seq::canonical_motif(sw), pur));
+                }
+            }
+            if want.as_ref().is_none_or(|(_, bp)| *bp < 0.88)
+                && let Some(cm0) = muc1.canonical_motifs.first()
+            {
+                let cov = uk.base_coverage(seq);
+                if cov >= 0.78 && want.as_ref().is_none_or(|(_, bp)| cov > *bp) {
+                    want = Some((cm0.clone(), cov));
+                }
+            }
+            assert_eq!(
+                got.as_ref().map(|(m, p)| (m.as_slice(), p.to_bits())),
+                want.as_ref().map(|(m, p)| (m.as_slice(), p.to_bits()))
+            );
+        }
+        Ok(())
     }
 }

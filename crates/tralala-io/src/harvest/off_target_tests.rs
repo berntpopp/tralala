@@ -9,6 +9,8 @@ type R<T> = Result<T, Box<dyn std::error::Error>>;
 struct MockReader {
     header: BamHeader,
     records: Vec<BamRecord>,
+    two_pass: bool,
+    fetches: usize,
 }
 
 impl IndexedAlignments for MockReader {
@@ -20,12 +22,40 @@ impl IndexedAlignments for MockReader {
         ref_id: usize,
         intervals: &[(u64, u64)],
     ) -> Result<Vec<BamRecord>, IoError> {
+        self.fetches += 1;
         Ok(self
             .records
             .iter()
             .filter(|r| intervals.iter().any(|&(s, e)| r.overlaps(ref_id, s, e)))
             .cloned()
             .collect())
+    }
+    fn fetch_intervals_lite<T: Send>(
+        &mut self,
+        ref_id: usize,
+        intervals: &[(u64, u64)],
+        map: &(impl Fn(&BamRecord) -> Option<T> + Sync),
+        filter: LiteFilter<'_>,
+    ) -> Result<Vec<T>, IoError> {
+        self.fetches += 1;
+        Ok(self
+            .records
+            .iter()
+            .filter(|r| intervals.iter().any(|&(s, e)| r.overlaps(ref_id, s, e)))
+            .filter_map(|r| {
+                if (filter.whole)(&r.qname) {
+                    map(r)
+                } else {
+                    let mut lite = r.clone();
+                    lite.qual.clear();
+                    lite.rq = None;
+                    map(&lite)
+                }
+            })
+            .collect())
+    }
+    fn prefers_two_pass_probe(&self) -> bool {
+        self.two_pass
     }
     fn for_each_unplaced<F>(&mut self, _on_record: F) -> Result<u64, IoError>
     where
@@ -85,6 +115,21 @@ fn recruit(
     locus_reads: Vec<RawReadRecord>,
     long_read: bool,
 ) -> R<Vec<RawReadRecord>> {
+    Ok(recruit_mode(
+        (left, right),
+        records,
+        locus_reads,
+        (long_read, false, AssayMode::Amplicon),
+    )?
+    .0)
+}
+
+fn recruit_mode(
+    (left, right): (&[u8], &[u8]),
+    records: Vec<BamRecord>,
+    locus_reads: Vec<RawReadRecord>,
+    (long_read, two_pass, assay): (bool, bool, AssayMode),
+) -> R<(Vec<RawReadRecord>, usize)> {
     let window = [left, &b"CAGG".repeat(23), right].concat();
     let start = left.len();
     let bed = format!(
@@ -102,6 +147,8 @@ fn recruit(
     let mut reader = MockReader {
         header: BamHeader::read_from(&mut hdr.as_slice())?,
         records,
+        two_pass,
+        fetches: 0,
     };
     let tract = SinkTract {
         chrom: "c2".to_owned(),
@@ -113,8 +160,9 @@ fn recruit(
     let mut reads = vec![ReadBag::from(locus_reads)];
     let no_sibling = || Err(IoError::InvalidBam("the mock has no sibling".to_owned()));
     let readers = (&mut reader, &no_sibling);
-    recruit_off_target_reads(readers, (&[locus], &[ctx]), &mut reads, (&[tract], 1 << 20))?;
-    Ok(reads.remove(0).to_records())
+    let cfg = (&[tract][..], 1 << 20, assay, 15);
+    recruit_off_target_reads(readers, (&[locus], &[ctx]), &mut reads, cfg)?;
+    Ok((reads.remove(0).to_records(), reader.fetches))
 }
 
 fn names(reads: &[RawReadRecord]) -> Vec<&str> {
@@ -181,5 +229,80 @@ fn flank_kmers_shared_with_the_repeat_do_not_count() -> R<()> {
     ];
     let got = recruit((&left, &right), records, Vec::new(), true)?;
     assert_eq!(names(&got), ["hit"]);
+    Ok(())
+}
+
+/// Two-pass CRAM probe matches single-pass output (preserving qualities) and skips pass 2 when
+/// every flank-matching read is already held at the locus.
+#[test]
+fn two_pass_probe_matches_full_and_skips_pass2_when_already_seen() -> R<()> {
+    let mut rng = RngStream::new(7, "OFF_TARGET_TWO_PASS");
+    let (left, right) = (random_seq(3_000, &mut rng), random_seq(3_000, &mut rng));
+    let hit = amplicon(&left, &right);
+    let mut rec = parked("hit_cram", hit.clone(), 0)?;
+    rec.rq = Some(0.999);
+    let (single, s_fetches) = recruit_mode(
+        (&left, &right),
+        vec![rec.clone()],
+        Vec::new(),
+        (true, false, AssayMode::Amplicon),
+    )?;
+    let (two, t_fetches) = recruit_mode(
+        (&left, &right),
+        vec![rec.clone()],
+        Vec::new(),
+        (true, true, AssayMode::Amplicon),
+    )?;
+    assert_eq!(single, two);
+    assert_eq!(single[0].qual, vec![30; hit.len()]);
+    assert_eq!((s_fetches, t_fetches), (1, 2));
+    // Already present as primary on locus -> probe skips pass 2 completely.
+    let (_, skip_fetches) = recruit_mode(
+        (&left, &right),
+        vec![rec],
+        vec![on_locus("hit_cram", 0)],
+        (true, true, AssayMode::Amplicon),
+    )?;
+    assert_eq!(skip_fetches, 1);
+    Ok(())
+}
+
+#[test]
+fn auto_assay_skips_wgs_and_recruits_for_clustered_amplicon() -> R<()> {
+    let mut rng = RngStream::new(9, "OFF_TARGET_AUTO_WGS");
+    let (left, right) = (random_seq(3_000, &mut rng), random_seq(3_000, &mut rng));
+    let hit = amplicon(&left, &right);
+    let rec = parked("hit_auto", hit, 0)?;
+    let mk = |name: String, pos0: i64, end0: i64| RawReadRecord {
+        qname: name.into_bytes(),
+        pos0,
+        end0,
+        mapq: 60,
+        ..RawReadRecord::default()
+    };
+    // Dispersed WGS starts/ends -> Auto skips off-target fetch entirely (0 fetches).
+    let wgs: Vec<_> = (0..12)
+        .map(|i| mk(format!("w{i}"), 1_000 + i * 170, 3_500 + i * 190))
+        .collect();
+    let (out_wgs, f_wgs) = recruit_mode(
+        (&left, &right),
+        vec![rec.clone()],
+        wgs,
+        (true, false, AssayMode::Auto),
+    )?;
+    assert_eq!(f_wgs, 0);
+    assert!(!names(&out_wgs).contains(&"hit_auto"));
+    // Clustered amplicon/Cas9 cut sites -> Auto still recruits off-target hits.
+    let amp: Vec<_> = (0..12)
+        .map(|i| mk(format!("a{i}"), 2_500 + (i % 3), 3_600 + (i % 3)))
+        .collect();
+    let (out_amp, f_amp) = recruit_mode(
+        (&left, &right),
+        vec![rec],
+        amp,
+        (true, false, AssayMode::Auto),
+    )?;
+    assert_eq!(f_amp, 1);
+    assert!(names(&out_amp).contains(&"hit_auto"));
     Ok(())
 }

@@ -256,10 +256,10 @@ fn tail_flank(hit: &ReadAnchorHit, (beg, end): (usize, usize), left: bool) -> &[
 /// non-motif insertion next to that flank; untrimmed-as-partial, a read with junk there.
 pub(super) struct EdgeCut {
     /// Cut side and the repeat piece's `edge_insert_key_bp` bases next to that flank.
-    key: (bool, Vec<u8>),
+    pub(super) key: (bool, Vec<u8>),
     /// The template ([`super::molecule_key`]): PCR copies of one junk read are one molecule.
-    molecule: Vec<u8>,
-    trimmed: EnclosingFrag,
+    pub(super) molecule: Vec<u8>,
+    pub(super) trimmed: EnclosingFrag,
     partial: Option<FlankingPartialFrag>,
 }
 

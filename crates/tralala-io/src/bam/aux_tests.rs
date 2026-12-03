@@ -3,9 +3,9 @@ use super::*;
 #[test]
 fn nm_tag_sets_the_edit_distance_and_resets_per_record() {
     let mut rec = BamRecord::default();
-    decode_aux_block(b"NMC\x03", &mut rec).unwrap();
+    decode_aux_block(b"NMC\x03", &mut rec, false).unwrap();
     assert_eq!(rec.nm, Some(3));
-    decode_aux_block(b"", &mut rec).unwrap();
+    decode_aux_block(b"", &mut rec, false).unwrap();
     assert_eq!(rec.nm, None);
 }
 
@@ -16,11 +16,11 @@ fn mm_without_ml_is_accepted_for_zero_listed_sites_only() {
         seq: b"ACGTCGCG".to_vec(),
         ..BamRecord::default()
     };
-    decode_aux_block(b"MMZC+m.\0", &mut rec).unwrap();
+    decode_aux_block(b"MMZC+m.\0", &mut rec, false).unwrap();
     assert_eq!(rec.mean_cpg_methylation, Some(0.0));
     assert_eq!(rec.cpg_methylation_in_query_range(0, 8), Some((0.0, 0.0)));
     // Listed sites still need ML probabilities.
-    decode_aux_block(b"MMZC+m.,0\0", &mut rec).unwrap();
+    decode_aux_block(b"MMZC+m.,0\0", &mut rec, false).unwrap();
     assert_eq!(rec.mean_cpg_methylation, None);
 }
 
@@ -152,4 +152,134 @@ fn parses_implicit_dot_multimod_multiseries_and_reverse_strand_5mc() {
     // Original 5'->3' = revcomp("ACGCGTAA") = "TTACGCGT" (C#0 at idx 3 is CG, C#1 at idx 5 is CG).
     let rev = compute_mean_cpg_methylation(b"ACGCGTAA", true, "C+m?,0,0;", &[255, 255]).unwrap();
     assert!((rev - 1.0).abs() < 1e-6);
+}
+
+fn encode_lite_fixture() -> Vec<u8> {
+    use crate::bam::{CigarKind, CigarOp, encode_bam_record};
+    let base_rec = BamRecord {
+        ref_id: 0,
+        pos0: 100,
+        mapq: 60,
+        flag: 0x63,
+        next_ref_id: 0,
+        next_pos0: 200,
+        tlen: 108,
+        qname: b"read_lite".to_vec(),
+        cigar: vec![
+            CigarOp::new(CigarKind::SoftClip, 8).unwrap(),
+            CigarOp::new(CigarKind::RefSkip, 8).unwrap(),
+        ],
+        seq: b"ACGTCGCG".to_vec(),
+        qual: vec![30; 8],
+        ..BamRecord::default()
+    };
+    let mut aux = b"NMC\x02dxc\xffHPC\x01SAZchr1,1,+,8M,60,0;\0MMZC+m?,0,0;\0MLBC".to_vec();
+    aux.extend_from_slice(&2_u32.to_le_bytes());
+    aux.extend_from_slice(&[255, 255]);
+    aux.extend_from_slice(b"CGBI");
+    aux.extend_from_slice(&2_u32.to_le_bytes());
+    for len in [5, 3] {
+        aux.extend_from_slice(
+            &CigarOp::new(CigarKind::Match, len)
+                .unwrap()
+                .raw()
+                .to_le_bytes(),
+        );
+    }
+    let mut raw = Vec::new();
+    encode_bam_record(&mut raw, &base_rec, &aux).unwrap();
+    raw
+}
+
+#[test]
+fn decode_lite_matches_full_except_qual_and_cpg_and_promotes_cg_tag() {
+    use crate::bam::CigarKind;
+    use crate::bgzf::VirtualOffset;
+    let raw = encode_lite_fixture();
+    let voff = VirtualOffset::new(12, 34);
+    let (mut full, mut lite) = (BamRecord::default(), BamRecord::default());
+    full.decode_from_block(&raw[4..], voff).unwrap();
+    lite.decode_lite_from_block(&raw[4..], voff).unwrap();
+    let hdr = |r: &BamRecord| {
+        (
+            r.virtual_offset,
+            r.ref_id,
+            r.pos0,
+            r.mapq,
+            r.flag,
+            r.next_ref_id,
+            r.next_pos0,
+            r.tlen,
+            r.dx,
+            r.nm,
+        )
+    };
+    assert_eq!(hdr(&lite), hdr(&full));
+    assert_eq!(
+        (&lite.qname, &lite.cigar, &lite.seq),
+        (&full.qname, &full.cigar, &full.seq)
+    );
+    assert_eq!(lite.cigar[0].kind(), CigarKind::Match);
+    assert_eq!(
+        (
+            lite.qual.len(),
+            lite.cpg_sites.len(),
+            lite.mean_cpg_methylation,
+            lite.hp,
+            lite.has_sa
+        ),
+        (0, 0, None, None, false)
+    );
+    assert_eq!(
+        (full.mean_cpg_methylation.is_some(), full.hp, full.has_sa),
+        (true, Some(1), true)
+    );
+}
+
+#[test]
+fn raw_reference_end0_matches_full_decode_and_defers_cg_placeholder() {
+    use super::super::reader::{encode_bam_record, raw_reference_end0};
+    use crate::bgzf::VirtualOffset;
+    let raw_block = |rec: &BamRecord| {
+        let mut out = Vec::new();
+        encode_bam_record(&mut out, rec, &[]).unwrap();
+        out.split_off(4)
+    };
+    let op = |k, n| CigarOp::new(k, n).unwrap();
+    let mapped = BamRecord {
+        pos0: 100,
+        qname: b"m".to_vec(),
+        seq: b"ACGTACGTAC".to_vec(),
+        cigar: vec![
+            op(CigarKind::SoftClip, 2),
+            op(CigarKind::Match, 5),
+            op(CigarKind::Del, 7),
+            op(CigarKind::Ins, 1),
+            op(CigarKind::SeqMatch, 2),
+        ],
+        ..BamRecord::default()
+    };
+    let unmapped = BamRecord {
+        pos0: 100,
+        flag: 0x4,
+        qname: b"u".to_vec(),
+        seq: b"ACGT".to_vec(),
+        ..BamRecord::default()
+    };
+    for rec in [&mapped, &unmapped] {
+        let raw = raw_block(rec);
+        let mut dec = BamRecord::default();
+        dec.decode_from_block(&raw, VirtualOffset::new(0, 0))
+            .unwrap();
+        assert_eq!(raw_reference_end0(&raw, 100), Some(dec.reference_end0()));
+    }
+    let long = BamRecord {
+        pos0: 100,
+        qname: b"l".to_vec(),
+        seq: vec![b'A'; 70_000],
+        cigar: (0..70_000).map(|_| op(CigarKind::Match, 1)).collect(),
+        ..BamRecord::default()
+    };
+    assert_eq!(raw_reference_end0(&raw_block(&long), 100), None);
+    assert_eq!(raw_reference_end0(&[0_u8; 8], 100), None);
 }

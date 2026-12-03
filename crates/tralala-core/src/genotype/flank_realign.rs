@@ -10,7 +10,7 @@
 //! ponytail: single-motif loci only; multi-unit grammars need a unit-level count layer in
 //! `run_unit_viterbi` (stage 2 if the census holds there too).
 
-use std::cell::OnceCell;
+use std::sync::OnceLock;
 
 use serde::{Deserialize, Serialize};
 
@@ -470,7 +470,7 @@ pub(crate) fn realign_hit(
     ctx: (&LocusSpec, &ShortModelParams),
     ref_ctx: &LocusRefContext,
     probe_bp: usize,
-    guard: &[OnceCell<bool>; 2],
+    guard: &[OnceLock<bool>; 2],
 ) {
     let (Some(le), Some(rs)) = (hit.left_end, hit.right_start) else {
         return;

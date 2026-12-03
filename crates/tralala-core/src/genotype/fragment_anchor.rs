@@ -1,6 +1,6 @@
 //! Flank re-anchoring and `IRR` motif purity.
 
-use std::cell::OnceCell;
+use std::sync::OnceLock;
 
 use crate::catalog::LocusSpec;
 use crate::genotype::flank_realign::{FlankRealignMode, realign_hit, shadow_read};
@@ -37,20 +37,20 @@ type AnchorCtx<'a> = (
 /// plus the reference repeat-edge shifts of the far flank probes and the locus [`UnitKmers`]
 /// (`None` unless multi/long-unit), built once per locus instead of per gap window.
 pub(crate) struct FlankRepeatMemo(
-    [[OnceCell<bool>; FLANK_PROBE_BP + 1]; 3],
-    OnceCell<RefEdgeShifts>,
-    OnceCell<Option<UnitKmers>>,
-    [OnceCell<bool>; 2],
+    [[OnceLock<bool>; FLANK_PROBE_BP + 1]; 3],
+    OnceLock<RefEdgeShifts>,
+    OnceLock<Option<UnitKmers>>,
+    [OnceLock<bool>; 2],
 );
 
 impl Default for FlankRepeatMemo {
     fn default() -> Self {
-        let row = || std::array::from_fn(|_| OnceCell::new());
+        let row = || std::array::from_fn(|_| OnceLock::new());
         Self(
             std::array::from_fn(|_| row()),
-            OnceCell::new(),
-            OnceCell::new(),
-            [OnceCell::new(), OnceCell::new()],
+            OnceLock::new(),
+            OnceLock::new(),
+            [OnceLock::new(), OnceLock::new()],
         )
     }
 }

@@ -1,7 +1,10 @@
 //! `Myers64` single-pass unit-boundary DAG Viterbi (`|u| > 12 bp`, `Opus I8`).
 
 use crate::automaton::base_dp::RawDpPath;
-use crate::automaton::unit_viterbi_ext::{reconstruct_viterbi_path, step_non_repeat_segment};
+use crate::automaton::unit_viterbi_ext::{
+    reconstruct_viterbi_path, relax_partial_tail, seed_partial_prefix_units,
+    step_non_repeat_segment,
+};
 use crate::automaton::{PackSliceView, qual_emission_ln};
 use crate::catalog::{ClassBranch, CompiledSegment, UnitDef};
 use crate::seq::base_to_2bit;
@@ -42,6 +45,7 @@ impl BndStep {
 #[derive(Debug, Default)]
 pub(crate) struct UnitViterbiScratch {
     pub(crate) peqs: Vec<[u64; 5]>,
+    pub(crate) peq_exact: Vec<bool>,
     pub(crate) slice_2bit: Vec<u8>,
     pub(crate) dp_prev: Vec<u32>,
     pub(crate) dp_cur: Vec<u32>,
@@ -152,15 +156,22 @@ pub(crate) fn span_emission_ln(
 
 fn precompute_unit_myers(units: &[UnitDef], sc: &mut UnitViterbiScratch) {
     sc.peqs.clear();
-    sc.peqs.extend(units.iter().map(|u| {
+    sc.peq_exact.clear();
+    for u in units {
         if u.seq.len() <= 64
             && let Ok(p) = build_peq64(&u.seq)
         {
-            [p[0], p[1], p[2], p[3], 0]
+            sc.peq_exact.push(
+                u.seq
+                    .iter()
+                    .all(|&b| matches!(b, b'A' | b'C' | b'G' | b'T')),
+            );
+            sc.peqs.push([p[0], p[1], p[2], p[3], 0]);
         } else {
-            [0_u64; 5]
+            sc.peq_exact.push(false);
+            sc.peqs.push([0_u64; 5]);
         }
-    }));
+    }
 }
 
 fn compute_unit_prefixes(pos: usize, seg: &CompiledSegment, sc: &mut UnitViterbiScratch) -> bool {
@@ -237,6 +248,11 @@ struct RepeatStepCtx<'a> {
     is_partial: bool,
 }
 
+/// Per-unit edit open penalty shared between `record_unit_hit` and `effective_edit_cap`.
+const EDIT_OPEN_PEN: f64 = -1.5;
+/// Exact lower bound on per-edit log-likelihood cost (`eps <= 0.25 => ln_m - ln_mm >= ln(9)`).
+pub(crate) const MIN_EDIT_SLOPE: f64 = 2.197_224_577_336_219_6;
+
 #[inline]
 fn record_unit_hit(
     meta: (usize, usize, usize, u16),
@@ -247,12 +263,11 @@ fn record_unit_hit(
 ) {
     let (pos, u_i, u_cnt, pre_u) = meta;
     let slot = end_pos * u_cnt + u_i;
-    let open_pen = if d > 0 { -1.5 } else { 0.0 };
-    // Exact upper bound: eps <= 0.25 => ln_m <= 0 and (ln_mm - ln_m) <= -ln(9) = -2.1972245773362196.
+    let open_pen = if d > 0 { EDIT_OPEN_PEN } else { 0.0 };
     let ub = if d == 0 {
         pre_ln
     } else {
-        f64::from(d).mul_add(-2.197_224_577_336_219_6, pre_ln + open_pen)
+        f64::from(d).mul_add(-MIN_EDIT_SLOPE, pre_ln + open_pen)
     };
     if ub <= sc.rep_scores[slot] {
         return;
@@ -269,24 +284,87 @@ fn record_unit_hit(
     }
 }
 
+fn effective_edit_cap(pre_ln: f64, min_target: f64, edit_cap: u32) -> u32 {
+    if !min_target.is_finite() {
+        return edit_cap;
+    }
+    let budget = pre_ln + EDIT_OPEN_PEN - min_target;
+    if budget <= 0.0 {
+        return 0;
+    }
+    let max_d = (budget / MIN_EDIT_SLOPE).ceil();
+    if max_d.is_finite() && max_d < f64::from(edit_cap) {
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "non-negative and strictly below u32 edit_cap"
+        )]
+        let cap_d = max_d as u32;
+        edit_cap.min(cap_d)
+    } else {
+        edit_cap
+    }
+}
+
 fn sweep_unit_myers64(
     meta: (usize, usize, usize, u16),
     bounds: (usize, usize, usize, u32),
     pre_ln: f64,
+    u_seq: &[u8],
     sc: &mut UnitViterbiScratch,
 ) {
-    let (pos, u_i, _, _) = meta;
+    let (pos, u_i, u_cnt, _) = meta;
     let (u_len, lower_pos, upper_pos, edit_cap) = bounds;
+    let min_score = if sc.rep_scores[upper_pos * u_cnt + u_i].is_finite() {
+        let mut m = f64::INFINITY;
+        for end_pos in lower_pos..=upper_pos {
+            m = m.min(sc.rep_scores[end_pos * u_cnt + u_i]);
+        }
+        m
+    } else {
+        f64::NEG_INFINITY
+    };
+    if pre_ln <= min_score {
+        return;
+    }
+    let eff_cap = effective_edit_cap(pre_ln, min_score, edit_cap);
+    if eff_cap == 0 && sc.peq_exact[u_i] {
+        let exact_end = pos + u_len;
+        if (lower_pos..=upper_pos).contains(&exact_end)
+            && sc.slice_2bit[pos..exact_end]
+                .iter()
+                .zip(u_seq)
+                .all(|(&c, &b)| base_to_2bit(b) == Some(c))
+        {
+            record_unit_hit(meta, exact_end, 0, pre_ln, sc);
+        }
+        return;
+    }
     let peq = sc.peqs[u_i];
     let mut pv = u64::MAX;
     let mut mv = 0_u64;
     let mut score = u32::try_from(u_len).unwrap_or(64);
     let shift = u32::try_from(u_len - 1).unwrap_or(0);
-    for end_pos in (pos + 1)..=upper_pos {
+    // Phase 1: branchless warmup before `lower_pos` (cannot record a hit or fail `rem`).
+    for &c in &sc.slice_2bit[pos..lower_pos - 1] {
+        score = score.wrapping_add_signed(step_myers64(
+            peq[usize::from(c)],
+            &mut pv,
+            &mut mv,
+            shift,
+            1,
+        ));
+    }
+    // Phase 2: record hits in `lower_pos..=upper_pos` with early exit.
+    for end_pos in lower_pos..=upper_pos {
         let eq = peq[usize::from(sc.slice_2bit[end_pos - 1])];
         score = score.wrapping_add_signed(step_myers64(eq, &mut pv, &mut mv, shift, 1));
-        if end_pos >= lower_pos && score <= edit_cap {
+        if score <= eff_cap {
             record_unit_hit(meta, end_pos, score, pre_ln, sc);
+        }
+        let rem = u32::try_from(upper_pos - end_pos).unwrap_or(u32::MAX);
+        if score > eff_cap.saturating_add(rem) {
+            break;
         }
     }
 }
@@ -346,7 +424,13 @@ fn relax_unit_transitions_from_pos(
 
         if lower_pos <= upper_pos {
             if u_len <= 64 {
-                sweep_unit_myers64(meta, (u_len, lower_pos, upper_pos, edit_cap), pre_ln, sc);
+                sweep_unit_myers64(
+                    meta,
+                    (u_len, lower_pos, upper_pos, edit_cap),
+                    pre_ln,
+                    &u.seq,
+                    sc,
+                );
             } else {
                 sweep_unit_scalar(
                     meta,
@@ -358,22 +442,11 @@ fn relax_unit_transitions_from_pos(
             }
         }
         if rctx.is_partial && pos < n && n - pos < u_len {
-            let d = scalar_global_dist_buf(
-                &u.seq[..(n - pos)],
-                &slice_pack[pos..n],
-                &mut sc.dp_prev,
-                &mut sc.dp_cur,
-            );
-            let cand = pre_ln + span_emission_ln(pos, n, d, sc);
-            sc.relax_bnd(
-                (rctx.seg_idx, n, n),
-                cand,
-                BndStep {
-                    prev_pos: u32::try_from(pos).unwrap_or(0),
-                    edits: u16::try_from(d.min(65535)).unwrap_or(0),
-                    fixed_units: 0,
-                    last_unit: pre_u,
-                },
+            relax_partial_tail(
+                (rctx.seg_idx, pos, u_i, pre_u),
+                pre_ln,
+                (rctx.units, slice_pack),
+                sc,
             );
         }
     }
@@ -466,51 +539,6 @@ fn run_repeat_segment_dag(
     true
 }
 
-fn seed_partial_prefix_units(
-    seg_idx: usize,
-    units: &[UnitDef],
-    slice_pack: &[u8],
-    is_partial: bool,
-    sc: &mut UnitViterbiScratch,
-) {
-    if !is_partial || slice_pack.is_empty() || !sc.bnd_cur[0].is_finite() {
-        return;
-    }
-    let base_bnd = sc.bnd_cur[0];
-    let n = slice_pack.len();
-    // A seeded boundary at `end_pos` really leaves the previous segment at pos 0: reuse that
-    // step (without re-counting its fixed units) so traceback doesn't follow a stale literal.
-    let prev_trace = seg_idx.checked_sub(1).map(|p| {
-        let base = p * (n + 1);
-        (
-            base,
-            BndStep {
-                fixed_units: 0,
-                ..sc.bnd_trace[base]
-            },
-        )
-    });
-    for u in units {
-        let max_pre = (u.seq.len() - 1).min(n);
-        for end_pos in 1..=max_pre {
-            let suffix = &u.seq[(u.seq.len() - end_pos)..];
-            let d = scalar_global_dist_buf(
-                suffix,
-                &slice_pack[..end_pos],
-                &mut sc.dp_prev,
-                &mut sc.dp_cur,
-            );
-            let cand = base_bnd - 0.25 + span_emission_ln(0, end_pos, d, sc);
-            if cand > sc.bnd_cur[end_pos] {
-                sc.bnd_cur[end_pos] = cand;
-                if let Some((base, step)) = prev_trace {
-                    sc.bnd_trace[base + end_pos] = step;
-                }
-            }
-        }
-    }
-}
-
 fn collect_repeat_exits_at_pos(
     pos: usize,
     n: usize,
@@ -518,8 +546,9 @@ fn collect_repeat_exits_at_pos(
     sc: &mut UnitViterbiScratch,
 ) {
     let u_cnt = rctx.units.len();
+    let row_base = pos * u_cnt;
     for u_i in 0..u_cnt {
-        let val = sc.rep_scores[pos * u_cnt + u_i];
+        let val = sc.rep_scores[row_base + u_i];
         if !val.is_finite() {
             continue;
         }
@@ -578,9 +607,9 @@ pub(crate) fn run_unit_viterbi(
     }
 
     init_viterbi_boundaries(n, m, view.quals, sc);
-    let mut saved_rep_bps: Vec<Option<(usize, Vec<UnitBp>)>> = Vec::with_capacity(m);
+    let mut saved_rep_bps: Vec<Option<Vec<UnitBp>>> = Vec::with_capacity(m);
     for (s_i, seg) in branch.segments.iter().enumerate() {
-        if let CompiledSegment::Repeat { units, .. } = seg {
+        if matches!(seg, CompiledSegment::Repeat { .. }) {
             if !run_repeat_segment_dag(
                 s_i,
                 seg,
@@ -590,7 +619,7 @@ pub(crate) fn run_unit_viterbi(
             ) {
                 return None;
             }
-            saved_rep_bps.push((m > 1).then(|| (units.len(), std::mem::take(&mut sc.rep_bp))));
+            saved_rep_bps.push((m > 1).then(|| std::mem::take(&mut sc.rep_bp)));
         } else {
             step_non_repeat_segment(s_i, seg, (flip, is_partial), slice_pack, sc);
             saved_rep_bps.push(None);
@@ -608,3 +637,7 @@ pub(crate) fn run_unit_viterbi(
         .is_finite()
         .then(|| reconstruct_viterbi_path(branch, (n, motif_slots), best_ln, &saved_rep_bps, sc))
 }
+
+#[cfg(test)]
+#[path = "unit_viterbi_tests.rs"]
+mod tests;

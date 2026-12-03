@@ -28,7 +28,7 @@ const MAX_NOVEL_TAIL_LN: f64 = -11.512_925_464_970_229; // ln(1e-5)
 const MIN_MIN_BASE_QUAL: u8 = 20;
 const MIN_LN_BF: f64 = 6.0;
 const MIN_CLINICAL_DIPLOID_DEPTH: f64 = 6.0;
-
+const MIN_SHORT_HAP_DEPTH: f64 = 0.2;
 /// Evaluation context passed into [`evaluate_short_repeat_mut`].
 #[derive(Debug, Clone, Copy)]
 pub struct ShortMutEvalEnv<'a> {
@@ -330,7 +330,7 @@ fn estimate_cross_checked_hap_depth(
 
     let mut nz: Vec<u32> = sum.bnd_counts.iter().copied().filter(|&c| c > 0).collect();
     if nz.is_empty() {
-        return (wt_per_hap.max(0.2), max_wt, wt_per_hap);
+        return (wt_per_hap.max(MIN_SHORT_HAP_DEPTH), max_wt, wt_per_hap);
     }
     nz.sort_unstable();
     let mid = nz.len() >> 1;
@@ -346,7 +346,7 @@ fn estimate_cross_checked_hap_depth(
     } else {
         d_bnd
     };
-    (d_checked.max(0.2), max_wt, wt_per_hap)
+    (d_checked.max(MIN_SHORT_HAP_DEPTH), max_wt, wt_per_hap)
 }
 
 #[expect(clippy::integer_division, reason = "exact 75th-percentile index")]
@@ -606,6 +606,14 @@ fn classify_short_mut_status(
 pub fn evaluate_short_repeat_mut(env: &ShortMutEvalEnv<'_>) -> RepeatMutReport {
     if env.ploidy == 0 || !env.locus.has_repeat_mut_rules() {
         return RepeatMutReport::default();
+    }
+    if env.reads.is_empty() && crate::repeat_mut::short_index::has_empty_read_index(env.locus) {
+        return RepeatMutReport {
+            status: RepeatMutStatus::Inconclusive,
+            filters: vec![VntrMutFilter::LowDepth],
+            hap_depth: MIN_SHORT_HAP_DEPTH,
+            ..RepeatMutReport::default()
+        };
     }
     let Some(idx) = env.locus.repeat_mut_index() else {
         return RepeatMutReport::default();

@@ -266,26 +266,36 @@ fn argmax(f: impl Fn(f64) -> f64, (max, n, tol): (f64, u32, f64)) -> f64 {
     golden(&f, (at(best - 1), at(best + 1).min(max)), tol)
 }
 
-/// Golden-section maximum of `f` in `(lo, hi)` to `tol`.
+/// Golden-section maximum of `f` in `(lo, hi)` to `tol` (one evaluation per step).
 fn golden(f: &impl Fn(f64) -> f64, (mut lo, mut hi): (f64, f64), tol: f64) -> f64 {
     let r = (5.0_f64.sqrt() - 1.0) / 2.0;
+    let mut x1 = r.mul_add(lo - hi, hi);
+    let mut x2 = r.mul_add(hi - lo, lo);
+    let (mut f1, mut f2) = (f(x1), f(x2));
     while hi - lo > tol {
-        let (x1, x2) = (r.mul_add(lo - hi, hi), r.mul_add(hi - lo, lo));
-        if f(x1) < f(x2) {
+        if f1 < f2 {
             lo = x1;
+            x1 = x2;
+            f1 = f2;
+            x2 = r.mul_add(hi - lo, lo);
+            f2 = f(x2);
         } else {
             hi = x2;
+            x2 = x1;
+            f2 = f1;
+            x1 = r.mul_add(lo - hi, hi);
+            f1 = f(x1);
         }
     }
     f64::midpoint(lo, hi)
 }
 
-/// One knee's likelihood terms: fragments at `GC >= high_gc`, the ramp shares of the others
-/// on the ramp, and every fragment's placement means `(a, h)`.
+/// One knee's weighted likelihood terms: fragments at `GC >= high_gc`, grouped ramp shares
+/// `(a, weight)`, and grouped non-zero placement means `(a, h, weight)`.
 struct KneeTerms {
     hits: f64,
-    ramp: Vec<f64>,
-    place: Vec<(f64, f64)>,
+    ramp: Vec<(f64, f64)>,
+    place: Vec<(f64, f64, f64)>,
 }
 
 impl KneeTerms {
@@ -293,31 +303,38 @@ impl KneeTerms {
     /// placement keeps `1 - a (1 - r) - h (1 - s)` of its fragments, so a fragment lies where it
     /// does with that over its placements' mean, per placement.
     fn loglik(&self, (r, s): (f64, f64)) -> f64 {
-        let own: f64 = self.ramp.iter().map(|a| a.mul_add(r - 1.0, 1.0).ln()).sum();
+        let (dr, ds) = (r - 1.0, s - 1.0);
+        let own: f64 = self
+            .ramp
+            .iter()
+            .map(|&(a, w)| w * a.mul_add(dr, 1.0).ln())
+            .sum();
         let place: f64 = self
             .place
             .iter()
-            .map(|&(a, h)| h.mul_add(s - 1.0, a.mul_add(r - 1.0, 1.0)).ln())
+            .map(|&(a, h, w)| w * h.mul_add(ds, a.mul_add(dr, 1.0)).ln())
             .sum();
         self.hits.mul_add(s.ln(), own) - place
     }
 
     /// Gradient and Hessian of [`Self::loglik`]: `[d/dr, d/ds, d2/dr2, d2/ds2, d2/drds]`.
     fn derivatives(&self, (ramp, top): (f64, f64)) -> [f64; 5] {
+        let (dr, ds) = (ramp - 1.0, top - 1.0);
         let mut der = [0.0, self.hits / top, 0.0, -self.hits / (top * top), 0.0];
-        for &share in &self.ramp {
-            let xa = share / share.mul_add(ramp - 1.0, 1.0);
-            der[0] += xa;
-            der[2] = xa.mul_add(-xa, der[2]);
+        for &(share, w) in &self.ramp {
+            let xa = share / share.mul_add(dr, 1.0);
+            der[0] = w.mul_add(xa, der[0]);
+            der[2] = (w * xa).mul_add(-xa, der[2]);
         }
-        for &(qa, qh) in &self.place {
-            let keep = qh.mul_add(top - 1.0, qa.mul_add(ramp - 1.0, 1.0));
+        for &(qa, qh, w) in &self.place {
+            let keep = qh.mul_add(ds, qa.mul_add(dr, 1.0));
             let (xa, xh) = (qa / keep, qh / keep);
-            der[0] -= xa;
-            der[1] -= xh;
-            der[2] = xa.mul_add(xa, der[2]);
-            der[3] = xh.mul_add(xh, der[3]);
-            der[4] = xa.mul_add(xh, der[4]);
+            let (wxa, wxh) = (w * xa, w * xh);
+            der[0] -= wxa;
+            der[1] -= wxh;
+            der[2] = wxa.mul_add(xa, der[2]);
+            der[3] = wxh.mul_add(xh, der[3]);
+            der[4] = wxa.mul_add(xh, der[4]);
         }
         der
     }
@@ -366,21 +383,34 @@ impl KneeTerms {
 impl FragGcTally {
     fn terms(&self, k: usize, p: &SampleTractParams) -> KneeTerms {
         let g0 = self.knees.get(k).copied().unwrap_or(p.high_gc);
-        let mut terms = KneeTerms {
-            hits: 0.0,
-            ramp: Vec::new(),
-            place: Vec::with_capacity(self.fragments.len()),
-        };
+        let mut hits = 0.0;
+        let mut ramp_w: std::collections::BTreeMap<u64, (f64, f64)> =
+            std::collections::BTreeMap::new();
+        let mut place_w: std::collections::BTreeMap<(u64, u64), (f64, f64, f64)> =
+            std::collections::BTreeMap::new();
         for frag in &self.fragments {
             let (share, high) = p.shares(frag.gc_len, g0);
-            terms.hits += high;
+            hits += high;
             if share > 0.0 {
-                terms.ramp.push(share);
+                ramp_w
+                    .entry(share.to_bits())
+                    .and_modify(|e| e.1 += 1.0)
+                    .or_insert((share, 1.0));
             }
             let mean = frag.at.get(k).map_or(0.0, |m| m.0);
-            terms.place.push((mean, frag.high.0));
+            let h = frag.high.0;
+            if mean > 0.0 || h > 0.0 {
+                place_w
+                    .entry((mean.to_bits(), h.to_bits()))
+                    .and_modify(|e| e.2 += 1.0)
+                    .or_insert((mean, h, 1.0));
+            }
         }
-        terms
+        KneeTerms {
+            hits,
+            ramp: ramp_w.into_values().collect(),
+            place: place_w.into_values().collect(),
+        }
     }
 
     /// The knee, ramp end and top of greatest likelihood (the earliest knee, nearest
@@ -450,10 +480,11 @@ struct Moments(f64, f64, f64, f64);
 
 impl Moments {
     const EMPTY: Self = Self(0.0, 0.0, f64::INFINITY, f64::NEG_INFINITY);
-    fn add(self, x: f64) -> Self {
+    fn add_weighted(self, x: f64, w: f64) -> Self {
+        let wx = w * x;
         Self(
-            self.0 + x,
-            x.mul_add(x, self.1),
+            self.0 + wx,
+            wx.mul_add(x, self.1),
             self.2.min(x),
             self.3.max(x),
         )
@@ -479,19 +510,38 @@ fn placement_shares(
     pre: &(Vec<u32>, Vec<u32>),
     len: u32,
     (lo, hi): (usize, usize),
-    (knees, p): (&[f64], &SampleTractParams),
+    (knees, params): (&[f64], &SampleTractParams),
 ) -> Option<Shares> {
-    let last = hi.checked_sub(usize::try_from(len).ok()?)?;
-    let (mut high, mut ramp) = (Moments::EMPTY, vec![Moments::EMPTY; knees.len()]);
-    let mut n = 0_u64;
-    for gl in (lo..=last).filter_map(|i| placement(pre, i, len)) {
-        n += 1;
-        high = high.add(p.shares(gl, p.high_gc).1);
-        for (m, &g0) in ramp.iter_mut().zip(knees) {
-            *m = m.add(p.shares(gl, g0).0);
+    let win_len = usize::try_from(len).ok()?;
+    let last = hi.checked_sub(win_len)?;
+    let (gc_pre, bad_pre) = (pre.0.get(..=hi)?, pre.1.get(..=hi)?);
+    let mut hist = vec![0_u32; win_len + 1];
+    let mut total = 0_u64;
+    for i in lo..=last {
+        if bad_pre[i + win_len] == bad_pre[i] {
+            let gc = (gc_pre[i + win_len] - gc_pre[i]) as usize;
+            if let Some(slot) = hist.get_mut(gc) {
+                *slot += 1;
+                total += 1;
+            }
         }
     }
-    let nf = u64_to_f64(n.max(1));
+    let (mut high, mut ramp) = (Moments::EMPTY, vec![Moments::EMPTY; knees.len()]);
+    let first_knee = knees.first().copied().unwrap_or(0.0);
+    for (gc_i, &cnt) in hist.iter().enumerate() {
+        if cnt == 0 {
+            continue;
+        }
+        let gc = u32::try_from(gc_i).unwrap_or(len);
+        let weight = u32_to_f64(cnt);
+        let (_, is_high) = params.shares((gc, len), first_knee);
+        high = high.add_weighted(is_high, weight);
+        for (mom, &g0) in ramp.iter_mut().zip(knees) {
+            let (share, _) = params.shares((gc, len), g0);
+            *mom = mom.add_weighted(share, weight);
+        }
+    }
+    let nf = u64_to_f64(total.max(1));
     let (h, at) = (
         high.mean_var(nf),
         ramp.iter().map(|m| m.mean_var(nf)).collect::<Vec<_>>(),

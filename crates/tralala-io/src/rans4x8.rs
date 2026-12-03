@@ -14,9 +14,9 @@ const MAX_LEN: usize = 1 << 30;
 
 /// One context's frequencies with its cumulative-frequency-to-symbol table.
 struct Table {
-    freq: [u32; 256],
-    cum: [u32; 256],
-    sym: Box<[u8; TOTAL]>,
+    /// Packed `(freq << 16) | cum` per symbol (`freq, cum <= TOTAL = 4096`).
+    fc: [u32; 256],
+    sym: [u8; TOTAL],
 }
 
 /// Decodes one rANS 4x8 stream whose header length must equal the block's `ulen`.
@@ -68,12 +68,7 @@ fn freq(src: &mut Src<'_>) -> Result<usize> {
     Ok(((b & 0x7f) << 8) | usize::from(src.u8()?))
 }
 
-fn read_table(src: &mut Src<'_>) -> Result<Table> {
-    let mut t = Table {
-        freq: [0; 256],
-        cum: [0; 256],
-        sym: Box::new([0; TOTAL]),
-    };
+fn read_table_into(src: &mut Src<'_>, t: &mut Table) -> Result<()> {
     let mut seen = [false; 256];
     let (mut c, mut last) = (0, None);
     runs(src, |src, s| {
@@ -82,65 +77,125 @@ fn read_table(src: &mut Src<'_>) -> Result<Table> {
         if std::mem::replace(&mut seen[i], true) || c + f > TOTAL {
             return Err(bad("rANS 4x8 frequency table"));
         }
-        // Both are at most `TOTAL` (checked above).
-        t.freq[i] = u32::try_from(f).map_err(|_| bad("frequency"))?;
-        t.cum[i] = u32::try_from(c).map_err(|_| bad("frequency"))?;
+        let f32 = u32::try_from(f).map_err(|_| bad("frequency"))?;
+        let c32 = u32::try_from(c).map_err(|_| bad("frequency"))?;
+        t.fc[i] = (f32 << 16) | c32;
         t.sym[c..c + f].fill(s);
         c += f;
         last = if f > 0 { Some(s) } else { last };
         Ok(())
     })?;
     match (c, last) {
-        (TOTAL, _) => Ok(t),
+        (TOTAL, _) => Ok(()),
         // Older encoders sum to one less: the last slot repeats the last symbol.
         (n, Some(s)) if n == TOTAL - 1 => {
             t.sym[n] = s;
-            Ok(t)
+            Ok(())
         }
         _ => Err(bad("rANS 4x8 frequency total")),
     }
 }
 
-impl Table {
-    fn step(&self, r: &mut u32, src: &mut Src<'_>) -> Result<u8> {
-        let f = *r & 0xfff;
-        let s = self.sym[f as usize];
-        let i = usize::from(s);
-        // `cum <= f` and `freq * (r >> 12) + f - cum < 2^32` for any table `read_table` built.
-        *r = self.freq[i] * (*r >> 12) + (f - self.cum[i]);
+#[inline]
+fn renorm(r: &mut u32, src: &mut Src<'_>) -> Result<()> {
+    if *r < LOWER {
+        let b = src.0;
+        if b.len() >= 2 && *r >= (LOWER >> 16) {
+            let mut v = (*r << 8) | u32::from(b[0]);
+            let mut take = 1_usize;
+            if v < LOWER {
+                v = (v << 8) | u32::from(b[1]);
+                take = 2;
+            }
+            *r = v;
+            src.0 = &b[take..];
+            return Ok(());
+        }
         while *r < LOWER {
             *r = (*r << 8) | u32::from(src.u8()?);
         }
+    }
+    Ok(())
+}
+
+impl Table {
+    #[inline]
+    fn advance(&self, r: u32) -> (u8, u32) {
+        let f = r & 0xfff;
+        let s = self.sym[f as usize];
+        let fc = self.fc[usize::from(s)];
+        // `cum <= f` and `freq * (r >> 12) + f - cum < 2^32` for any valid table.
+        let next = (fc >> 16) * (r >> 12) + (f - (fc & 0xffff));
+        (s, next)
+    }
+
+    #[inline]
+    fn step(&self, r: &mut u32, src: &mut Src<'_>) -> Result<u8> {
+        let (s, next) = self.advance(*r);
+        *r = next;
+        renorm(r, src)?;
         Ok(s)
     }
 }
 
 fn states(src: &mut Src<'_>) -> Result<[u32; 4]> {
-    Ok([src.u32()?, src.u32()?, src.u32()?, src.u32()?])
+    let s = [src.u32()?, src.u32()?, src.u32()?, src.u32()?];
+    if !s.iter().all(|&r| (LOWER..(1 << 31)).contains(&r)) {
+        return Err(bad("rANS 4x8 state out of range"));
+    }
+    Ok(s)
 }
 
 fn decode_o0(src: &mut Src<'_>, len: usize) -> Result<Vec<u8>> {
-    let t = read_table(src)?;
-    let mut r = states(src)?;
+    let mut t = Box::new(Table {
+        fc: [0; 256],
+        sym: [0; TOTAL],
+    });
+    read_table_into(src, &mut t)?;
+    let [mut r0, mut r1, mut r2, mut r3] = states(src)?;
     let mut out = vec![0_u8; len];
-    for (o, j) in out.iter_mut().zip((0..4).cycle()) {
-        *o = t.step(&mut r[j], src)?;
+    let (chunks, rem) = out.as_chunks_mut::<4>();
+    for dst in chunks {
+        let (s0, n0) = t.advance(r0);
+        let (s1, n1) = t.advance(r1);
+        let (s2, n2) = t.advance(r2);
+        let (s3, n3) = t.advance(r3);
+        (r0, r1, r2, r3) = (n0, n1, n2, n3);
+        renorm(&mut r0, src)?;
+        renorm(&mut r1, src)?;
+        renorm(&mut r2, src)?;
+        renorm(&mut r3, src)?;
+        *dst = [s0, s1, s2, s3];
+    }
+    let mut rem_r = [r0, r1, r2, r3];
+    for (o, r) in rem.iter_mut().zip(&mut rem_r) {
+        *o = t.step(r, src)?;
     }
     Ok(out)
 }
 
 fn decode_o1(src: &mut Src<'_>, len: usize) -> Result<Vec<u8>> {
-    let mut tables: [Option<Box<Table>>; 256] = std::array::from_fn(|_| None);
+    let mut ctx_map = [u16::MAX; 256];
+    let mut tables: Vec<Table> = Vec::with_capacity(32);
     runs(src, |src, ctx| {
-        tables[usize::from(ctx)] = Some(Box::new(read_table(src)?));
-        Ok(())
+        if ctx_map[usize::from(ctx)] != u16::MAX {
+            return Err(bad("duplicate rANS context"));
+        }
+        let idx = u16::try_from(tables.len()).map_err(|_| bad("rANS 4x8 contexts"))?;
+        ctx_map[usize::from(ctx)] = idx;
+        tables.push(Table {
+            fc: [0; 256],
+            sym: [0; TOTAL],
+        });
+        let slot = tables.last_mut().ok_or_else(|| bad("rANS 4x8 table"))?;
+        read_table_into(src, slot)
     })?;
     let [mut r0, mut r1, mut r2, mut r3] = states(src)?;
     let mut out = vec![0_u8; len];
     let quarter = len >> 2;
-    let table = |c: u8| {
-        tables[usize::from(c)]
-            .as_deref()
+    let get_tbl = |c: u8| {
+        tables
+            .get(usize::from(ctx_map[usize::from(c)]))
             .ok_or_else(|| bad("rANS 4x8 order-1 context"))
     };
     // Four states, one per quarter of the output, each in its own variable (registers).
@@ -154,15 +209,60 @@ fn decode_o1(src: &mut Src<'_>, len: usize) -> Result<Vec<u8>> {
         .zip(q2.iter_mut())
         .zip(&mut *q3)
     {
-        c0 = table(c0)?.step(&mut r0, src)?;
-        c1 = table(c1)?.step(&mut r1, src)?;
-        c2 = table(c2)?.step(&mut r2, src)?;
-        c3 = table(c3)?.step(&mut r3, src)?;
+        let (t0, t1, t2, t3) = (get_tbl(c0)?, get_tbl(c1)?, get_tbl(c2)?, get_tbl(c3)?);
+        let (s0, n0) = t0.advance(r0);
+        let (s1, n1) = t1.advance(r1);
+        let (s2, n2) = t2.advance(r2);
+        let (s3, n3) = t3.advance(r3);
+        (c0, c1, c2, c3) = (s0, s1, s2, s3);
+        (r0, r1, r2, r3) = (n0, n1, n2, n3);
+        renorm(&mut r0, src)?;
+        renorm(&mut r1, src)?;
+        renorm(&mut r2, src)?;
+        renorm(&mut r3, src)?;
         (*o0, *o1, *o2, *o3) = (c0, c1, c2, c3);
     }
     for o in q3.iter_mut().skip(quarter) {
-        c3 = table(c3)?.step(&mut r3, src)?;
+        c3 = get_tbl(c3)?.step(&mut r3, src)?;
         *o = c3;
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn corrupt_rans_start_state_is_rejected_without_overflow() {
+        // Order-0 single-symbol table (sym 0, freq 4096 = 0x8000 | 0x1000? ITF-8 4096 = 0x90, 0x00)
+        // followed by 4 start states; state >= 1<<31 or < LOWER must fail cleanly.
+        for bad_state in [0_u32, LOWER - 1, 1 << 31, u32::MAX] {
+            let mut buf = vec![0_u8]; // order 0
+            buf.extend_from_slice(&20_u32.to_le_bytes()); // compressed size (unused by decode)
+            buf.extend_from_slice(&4_u32.to_le_bytes()); // raw len = 4
+            buf.extend_from_slice(&[b'A', 0x90, 0x00, 0x00]); // sym 'A' freq 4096, end
+            for r in [bad_state, LOWER, LOWER, LOWER] {
+                buf.extend_from_slice(&r.to_le_bytes());
+            }
+            assert!(decode(&buf, 4).is_err(), "state {bad_state:#x} must fail");
+        }
+    }
+
+    #[test]
+    fn duplicate_order1_rans_context_is_rejected() {
+        let mut buf = vec![1_u8]; // order 1
+        buf.extend_from_slice(&32_u32.to_le_bytes()); // compressed size (unused by decode)
+        buf.extend_from_slice(&4_u32.to_le_bytes()); // raw len = 4
+        // Context 0, then context 1, then duplicate context 0 (cannot be run-length encoded).
+        for ctx in [0_u8, 1, 0] {
+            buf.push(ctx);
+            buf.extend_from_slice(&[b'A', 0x90, 0x00, 0x00]); // sym 'A' freq 4096, end
+        }
+        buf.push(0x00); // end of contexts
+        for _ in 0..4 {
+            buf.extend_from_slice(&LOWER.to_le_bytes());
+        }
+        assert!(decode(&buf, 4).is_err());
+    }
 }

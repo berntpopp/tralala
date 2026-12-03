@@ -340,6 +340,40 @@ pub fn deconvolve_global_irr_pool(
 
 type Allocs = Vec<BTreeMap<Vec<u8>, u32>>;
 
+/// Whether a pass-2 call with a pass-1 `ShortPrep` still inspects the locus's raw reads.
+/// Without `prep`, or on Capture (`expansion_evidence`), repeat-mutation rules, motif-gated
+/// loci (`class_motif`), or multi-segment grammars (`compound_split`), raw reads must be loaded;
+/// plain WGS single-segment loci reuse `prep.frags` and never touch `reads`.
+fn prep_needs_reads(locus: &LocusSpec, prep: Option<&ShortPrep>) -> bool {
+    let Some(p) = prep else {
+        return true;
+    };
+    p.profile.assay == AssayMode::Capture
+        || locus.has_repeat_mut_rules()
+        || locus
+            .clinical
+            .as_ref()
+            .is_some_and(crate::clinical::ClinicalSpec::motif_gated)
+        || locus.branches.iter().any(|b| b.segments.len() > 1)
+}
+
+/// Calls `f` with the locus's reads only when `need_reads`, skipping `ReadBag` unpack otherwise.
+fn with_locus_input<S: LocusSource, R>(
+    src: &S,
+    need_reads: bool,
+    f: impl FnOnce(LocusHarvestInput<'_>) -> R,
+) -> R {
+    if need_reads {
+        src.with_input(f)
+    } else {
+        f(LocusHarvestInput {
+            locus: src.locus(),
+            ref_ctx: src.ref_ctx(),
+            reads: &[],
+        })
+    }
+}
+
 /// One refine pass over every locus holding a shared motif; the others keep their whole share
 /// whatever their weight, so they are skipped. `last` is the allocation behind `weights`
 /// (`None` for pass-1 weights): a locus whose share did not change keeps its weight.
@@ -360,7 +394,7 @@ fn refine_shared_weights<S: LocusSource>(
             let same = last.is_some_and(|l| l[i] == *alloc);
             if !same && wmap.keys().any(|m| shared.contains(m)) {
                 let w = wmap.clone();
-                src.with_input(|inp| {
+                with_locus_input(src, prep_needs_reads(src.locus(), prep.as_ref()), |inp| {
                     refine_shared_locus_weight(inp, cfg, (alloc, eta), w, prep.as_ref())
                 })
             } else {
@@ -404,8 +438,9 @@ fn deconvolve_with_preps<S: LocusSource>(
     (pool, clock): (&GlobalIrrPool, &locus_timing::LocusClock),
 ) -> (Allocs, Vec<Option<ShortPrep>>) {
     let n = inputs.len();
-    if n == 0 {
-        return (Vec::new(), Vec::new());
+    if n == 0 || cfg.tech.is_long_read() {
+        crate::phase::mark("genotype pass 1");
+        return (vec![BTreeMap::new(); n], vec![None; n]);
     }
     let fams = &catalogue_families(inputs.iter().map(LocusSource::locus));
     let (mut weights, (locals, preps)): Pass1 = inputs
@@ -501,8 +536,9 @@ pub fn genotype_batch_with_irr_deconv<S: LocusSource>(
                 extra_counts,
                 capture_efficiency: eta,
             };
+            let need_reads = prep_needs_reads(src.locus(), prep.as_ref());
             let call = |inp: LocusHarvestInput<'_>| genotype_locus_internal(inp, cfg, &alloc, prep);
-            clock.time(i, || src.with_input(call))
+            clock.time(i, || with_locus_input(src, need_reads, call))
         })
         .collect();
     crate::phase::mark("final calls");

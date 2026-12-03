@@ -82,3 +82,51 @@ fn core_bits_left_over_are_an_error() -> TestResult {
     st.core_consumed()?;
     Ok(())
 }
+
+#[test]
+fn huffman_lut8_matches_slow_across_byte_boundaries_and_long_codes() -> TestResult {
+    // Complete canonical tree with code lengths 1, 3, 5, 8, 9, 10 (Kraft sum = 1).
+    let syms = [
+        10, 20, 21, 22, 30, 31, 32, 40, 41, 42, 43, 44, 45, 46, 50, 60, 61,
+    ];
+    let lens = [1, 3, 3, 3, 5, 5, 5, 8, 8, 8, 8, 8, 8, 8, 9, 10, 10];
+    let h = Huffman::new(&syms, &lens)?;
+    let seq = [10, 21, 32, 44, 50, 61, 60, 40, 20, 30, 10, 22];
+    let mut bits = vec![true, false, true]; // 3-bit prefix -> odd starting bit offset
+    for &want in &seq {
+        let &(len, _, code) = h.codes.iter().find(|&&(_, s, _)| s == want).ok_or("sym")?;
+        for shift in (0..len).rev() {
+            bits.push((code >> shift) & 1 != 0);
+        }
+    }
+    let mut buf = vec![0_u8; bits.len().div_ceil(8)];
+    for (i, &b) in bits.iter().enumerate() {
+        if b {
+            buf[i >> 3] |= 1_u8 << (7 - (i & 7));
+        }
+    }
+    let (mut fast, mut slow) = (
+        Streams::new(&buf, Vec::new()),
+        Streams::new(&buf, Vec::new()),
+    );
+    let prefix = Enc::Beta { offset: 0, bits: 3 };
+    assert_eq!(fast.int(&prefix)?, 0b101);
+    assert_eq!(slow.int(&prefix)?, 0b101);
+    let enc = Enc::Huffman(h.clone());
+    for &want in &seq {
+        assert_eq!(fast.int(&enc)?, want);
+        assert_eq!(slow.huffman_slow(&h)?, want);
+        assert_eq!(fast.core.at, slow.core.at);
+    }
+    fast.core_consumed()?;
+    Ok(())
+}
+
+#[test]
+fn malformed_huffman_alphabets_are_rejected_without_overflow() {
+    // 0-length code in a multi-symbol alphabet is invalid.
+    assert!(Huffman::new(&[0, 1], &[0, 1]).is_err());
+    // Over-subscribed lengths (`1, 1, 31`: Kraft sum > 1) must error, not overflow `u32` shift.
+    assert!(Huffman::new(&[0, 1, 2], &[1, 1, 31]).is_err());
+    assert!(Huffman::new(&[0, 1, 2], &[1, 1, 1]).is_err());
+}

@@ -5,8 +5,8 @@
 //! locus; its bases are the cluster reads' vote, or the tract's when no read holds it. So read
 //! noise at the junction (a poly-T flank) cannot give two clusters of a hom different lengths.
 
-use super::{ReadDecompOwned, UnitSpanRecord, decompose_cluster_reads};
-use crate::automaton::{ConsensusRead, DecompScratch};
+use super::{ReadDecompOwned, UnitSpanRecord, prepare_cluster_reads};
+use crate::automaton::DecompScratch;
 use crate::catalog::{CompiledSegment, LocusSpec};
 use crate::num::usize_to_f64;
 use crate::seq::base_to_2bit;
@@ -44,11 +44,8 @@ pub(super) fn tract_edges(
     let Some(tmpl) = scratch.edge_template.take() else {
         return TractEdges::default();
     };
-    let read = ConsensusRead {
-        seq_ref_plus: &tmpl,
-        quals_ref_plus: None,
-    };
-    let decomps = decompose_cluster_reads(locus, branch_idx, &[read], scratch);
+    let decomps =
+        prepare_cluster_reads(locus, branch_idx, [(tmpl.as_slice(), None, None)], scratch);
     scratch.edge_template = Some(tmpl);
     let segments = locus
         .branches
@@ -226,4 +223,24 @@ fn vote(w: [u32; 4], t: u8) -> (u8, u8) {
     let rest = w.iter().sum::<u32>() - w[i];
     let q = w[i].saturating_sub(rest).clamp(10, 93);
     (b"ACGT"[i], u8::try_from(q).unwrap_or(93))
+}
+
+/// Gives bases the decomposition left between two units to the unit before it (an inserted `T`
+/// in `TTTTA TA` read as `T` + `TTTATA`), so the consensus keeps the read's length (sim
+/// `FAME8_RAI1` 88 bp reads called 87 bp). Only across repeat segments: a fixed segment
+/// between them is the template's, not the unit's.
+pub(super) fn close_unit_gaps(segments: &[CompiledSegment], spans: &mut [UnitSpanRecord]) {
+    let repeat = |s: u16| {
+        matches!(
+            segments.get(usize::from(s)),
+            Some(CompiledSegment::Repeat { .. })
+        )
+    };
+    for i in 1..spans.len() {
+        let (seg, start) = (spans[i].seg_idx, spans[i].start_byte);
+        let prev = &mut spans[i - 1];
+        if prev.end_byte < start && prev.seg_idx <= seg && (prev.seg_idx..=seg).all(repeat) {
+            prev.end_byte = start;
+        }
+    }
 }
