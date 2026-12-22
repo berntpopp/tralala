@@ -6,7 +6,7 @@ The [developer guide](docs/development/README.md) has the details: workspace lay
 
 ## Building and Testing
 
-The toolchain is pinned in `rust-toolchain.toml` (Rust 1.99.1). The gate also needs `cargo-nextest`, `cargo-shear`, `cargo-deny` and `typos`.
+The toolchain is pinned in `rust-toolchain.toml` (Rust 1.99.1). The gate also needs `cargo-nextest`, `cargo-shear`, `cargo-deny`, `typos` and Python 3.
 
 ```bash
 # Build a release binary (target/release/tralala)
