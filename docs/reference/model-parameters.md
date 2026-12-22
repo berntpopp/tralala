@@ -45,7 +45,7 @@ Each nested section is a struct in its own module, with its defaults next to it:
 | `gc_dropout` | GC dropout of in-repeat reads, including the per-sample tract survival estimate | [`genotype/gc_dropout.rs`](../../crates/tralala-core/src/genotype/gc_dropout.rs) |
 | `irr_robust` | Robust placement of anchored in-repeat pairs | [`genotype/irr_robust.rs`](../../crates/tralala-core/src/genotype/irr_robust.rs) |
 | `insert_window` | Which flank pairs build the insert-size histogram | [`genotype/insert_window.rs`](../../crates/tralala-core/src/genotype/insert_window.rs) |
-| `long_gq` | Long-read `GQ` caps (`LongGq*`, `SizeUncertain`) | [`genotype/long_gq.rs`](../../crates/tralala-core/src/genotype/long_gq.rs) |
+| `long_gq` | Long-read `GQ` caps (`LongGq*`, `SizeUncertain`), and the cap by how clear the het-or-hom decision is (`margin_phred_scale`) | [`genotype/long_gq.rs`](../../crates/tralala-core/src/genotype/long_gq.rs) |
 | `long_censored` | Sizing an expansion from long reads that end inside it | [`genotype/long_censored.rs`](../../crates/tralala-core/src/genotype/long_censored.rs) |
 | `long_consensus` | Long-read consensus alignment of one-unit segments | [`automaton/decomposer.rs`](../../crates/tralala-core/src/automaton/decomposer.rs) |
 | `long_slip` | Het-vs-hom test on read lengths when no flank `SNV` phases the reads: real-read slip kernels per tech, motif and length, the thresholds `ont_tau` / `hifi_tau`, and `hp_mismatch` (chance a haplotag names the wrong haplotype) | [`genotype/long_slip_kernel.rs`](../../crates/tralala-core/src/genotype/long_slip_kernel.rs) (tables in `long_slip_kernel_table.rs`) |
