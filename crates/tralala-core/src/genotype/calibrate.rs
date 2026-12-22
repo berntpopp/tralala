@@ -131,6 +131,11 @@ fn collect_ht_insert_weights(
         if r.is_reverse() == r.is_mate_reverse() || r.next_ref_id != r.ref_id {
             continue;
         }
+        // Another placement of a read already counted, or a failed one, is no further fragment.
+        // Duplicates count: PCR copies follow the library's insert sizes.
+        if r.is_secondary() || r.is_supplementary() || r.is_qc_fail() {
+            continue;
+        }
         let x_u = usize::try_from(r.tlen).unwrap_or(0);
         if x_u == 0 || x_u > HARD_MAX_INSERT {
             continue;

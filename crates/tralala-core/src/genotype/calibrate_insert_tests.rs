@@ -53,6 +53,38 @@ fn insert_pmf_reweights_locus_exclusion_and_ignores_stray_reads() {
     );
 }
 
+/// Review short#8: a secondary, supplementary or QC-fail record repeats a template already
+/// counted, or a failed one: 60 of them at 900 bp beside 200 pairs of 300 bp moved the insert mean.
+#[test]
+fn other_records_of_a_template_are_no_inserts() -> Result<(), Box<dyn std::error::Error>> {
+    let locus = parse_trgt_catalog("chr1\t27000\t27030\tID=T;MOTIFS=CAG;STRUC=(CAG)n\n")?.remove(0);
+    let window: Vec<u8> = (0..40_000_usize)
+        .map(|i| b"ACGT"[(i * 7 + (i >> 2)) % 4])
+        .collect();
+    let ref_ctx = LocusRefContext::from_window(&locus, 0, &window)?;
+    let left_mate = |k: i64, tlen: i32, other: u16| RawReadRecord {
+        seq: vec![b'A'; 100],
+        pos0: 25_500 + 5 * k,
+        end0: 25_600 + 5 * k,
+        flag: 0x1 | 0x2 | 0x20 | 0x40 | other,
+        tlen,
+        ..RawReadRecord::default()
+    };
+    let mut reads: Vec<RawReadRecord> = (0..200).map(|k| left_mate(k, 300, 0)).collect();
+    let mean = |reads: &[RawReadRecord]| {
+        SampleProfile::calibrate(reads, &locus, &ref_ctx, 2, &GenotypeConfig::default()).insert_mean
+    };
+    let clean = mean(&reads);
+    for other in [0x100, 0x200, 0x800] {
+        reads.extend((0..20).map(|k| left_mate(k, 900, other)));
+    }
+    let got = mean(&reads);
+    assert!((got - clean).abs() < 1e-9, "{got} vs {clean}");
+    reads.extend((0..20).map(|k| left_mate(k, 900, 0)));
+    assert!(mean(&reads) > clean + 10.0, "a primary 900 bp pair counts");
+    Ok(())
+}
+
 /// A pure in-repeat pair's mates may each read up to `min_anchor_bp - 1` bp into a flank
 /// unanchored (ws-29; `min_rescue_anchor_bp - 1` before): fragments inside the allele alone left DM1 100
 /// units expecting 6.0 pure pairs where 7-9 came, and the pure-pair count called it 2-13 units
