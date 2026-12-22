@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct DepthTemperParams {
-    /// Effective reads an unenclosed call's locus may count for (`n0`, `80`; `0`: off).
+    /// Effective reads an unenclosed call's locus may count for (`n0`, `80`; `0` or less: off).
     pub n0: f64,
 }
 

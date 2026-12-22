@@ -15,6 +15,7 @@ pub struct InsertWindowParams {
     /// wholly inside has both mates harvested whatever its length, so its start positions are
     /// known exactly. The covered span of all reads was not: one stray read megabases away
     /// flattened the weights and thinned the upper insert tail (spanning sizes one unit low).
+    /// `0`: no fragment fits, so the insert sizes are not learned but the read length's default.
     pub flank_bp: u64,
 }
 
