@@ -29,13 +29,6 @@ pub(crate) fn calibrate_branch_offset(
     }
 }
 
-/// Re-fits `unit_bp` and `bp_offset` from clean enclosing reads on branch `b_idx`.
-///
-/// The mean of a mixed unit alphabet (`TGAAA`, `TAAAA`, `TAA` → 4) is not the bp a unit
-/// occupies in the sample, and every spanning pair's implied insert inherits the error. The
-/// reads' own (repcn, bp) pairs give the slope (median bp per variable unit) and the intercept
-/// (median residual), so `len_bp` matches the observed alleles. No-op on uniform-length
-/// branches and below `MIN_CALIB_READS` reads.
 /// The reference's part unit in bp, folded to `(-unit/2, unit/2]`: a TRGT span of PRNP's
 /// 27 bp R1 + 4 x 24 bp is 123 bp, which a pure `24 c` grid never reaches (+3).
 fn ref_part_unit_bp(ref_len: u64, unit_bp: u32) -> i32 {
@@ -70,6 +63,13 @@ pub(crate) fn mixed_unit_calibrated(branch: &ActiveBranch, frags: &ClassifiedFra
     })
 }
 
+/// Re-fits `unit_bp` and `bp_offset` from clean enclosing reads on branch `b_idx`.
+///
+/// The mean of a mixed unit alphabet (`TGAAA`, `TAAAA`, `TAA` → 4) is not the bp a unit
+/// occupies in the sample, and every spanning pair's implied insert inherits the error. The
+/// reads' own (repcn, bp) pairs give the slope (median bp per variable unit) and the intercept
+/// (median residual), so `len_bp` matches the observed alleles. No-op on uniform-length
+/// branches and below `MIN_CALIB_READS` reads.
 fn calibrate_mixed_unit_branch(
     branch: &mut ActiveBranch,
     b_idx: usize,
