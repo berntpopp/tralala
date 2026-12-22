@@ -3,17 +3,21 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::automaton::DecompScratch;
+use crate::catalog::LocusSpec;
+use crate::genotype::amplicon_bound::{
+    Bounds, Rests, Slot, flag_longer, judge_slots, open_allele, reaches_longer,
+};
+use crate::genotype::assay_detect::fixed_ends;
 use crate::genotype::calibrate::SampleProfile;
 use crate::genotype::fragment::{ClassifiedFragments, EnclosingFrag, reconcile_and_classify_short};
 use crate::genotype::long::genotype_long_locus;
+use crate::genotype::params::ShortModelParams;
 use crate::genotype::posterior::solve_tuples;
 use crate::genotype::short::{AllocatedIrrEvidence, genotype_short_locus};
 use crate::genotype::short_allele::materialize_short_allele;
 use crate::genotype::short_grid::{ActiveBranch, select_active_branches};
 use crate::genotype::short_rates::{stutter_index, stutter_probs_7};
-use crate::genotype::types::{
-    AssayMode, EvidenceCounts, LocusCall, LocusJob, sort_coupled_alleles,
-};
+use crate::genotype::types::{AssayMode, CalledAllele, LocusCall, LocusJob, sort_coupled_alleles};
 use crate::num::{f64_to_u32_clamped, u32_to_f64, usize_to_f64};
 use crate::repeat_mut::evaluate_short_locus_mut;
 
@@ -28,6 +32,8 @@ struct AmpliconState {
     ln_prior: f64,
     amp_weight: f64,
     encl_probs: Vec<f64>,
+    /// Weights of the partials and spanning pairs ([`Bounds::weights`]).
+    bound_weights: Vec<f64>,
     non_encl_prob: f64,
 }
 
@@ -66,41 +72,61 @@ fn enclosing_mol_prob(
     rel_fit * st
 }
 
+/// Longest tract (bp) an anchored in-repeat read is not evidence against.
+fn enclosable_bp(profile: &SampleProfile) -> u32 {
+    f64_to_u32_clamped(profile.mean_read_len).saturating_sub(18)
+}
+
+/// Candidate counts of branch `b`: around the enclosing reads, at the lower bounds of the
+/// templates that enclose nothing (`bounds`), and past the read length for in-repeat reads.
+fn candidate_units(
+    b: &ActiveBranch,
+    (frags, bounds): (&ClassifiedFragments, &[u32]),
+    r_cap: u32,
+) -> BTreeSet<u32> {
+    let mut units: BTreeSet<u32> = BTreeSet::new();
+    // The grid's floor: a class offers no count below its segment minima.
+    let floor = b.min_counted_units.max(b.grid_floor_units);
+    for e in &frags.enclosing {
+        let c0 = e.best_decomp.repcn.max(floor);
+        for c in c0.saturating_sub(3).max(floor)..=(c0 + 3) {
+            units.insert(c);
+        }
+    }
+    let enclosed = units.last().copied();
+    for fp in &frags.flanking_partials {
+        let c0 = fp.min_units.max(floor);
+        units.insert(c0);
+        units.insert(c0 + 10);
+    }
+    // A bound past every enclosed count is a longer allele's; its tail may show where it ends.
+    for &c0 in bounds.iter().filter(|&&c| Some(c) > enclosed) {
+        for c in c0.saturating_sub(2).max(floor)..=c0.max(floor) + 1 {
+            units.insert(c);
+        }
+    }
+    if !frags.anchored_irrs.is_empty() || !frags.local_paired_irrs.is_empty() {
+        let exp_c = f64_to_u32_clamped(u32_to_f64(r_cap) / u32_to_f64(b.unit_bp.max(1))) + 30;
+        for step in 0..8 {
+            units.insert(exp_c + step * 25);
+        }
+    }
+    if units.is_empty() {
+        units.insert(floor + 10);
+    }
+    units
+}
+
 fn build_amplicon_states(
     branches: &[ActiveBranch],
-    frags: &ClassifiedFragments,
+    (frags, bounds): (&ClassifiedFragments, &Bounds<'_>),
     profile: &SampleProfile,
     alpha: f64,
 ) -> Vec<AmpliconState> {
     let mut states = Vec::new();
-    let r_cap = f64_to_u32_clamped(profile.mean_read_len).saturating_sub(18);
-
+    let r_cap = enclosable_bp(profile);
     for (b_i, b) in branches.iter().enumerate() {
-        let mut units: BTreeSet<u32> = BTreeSet::new();
-        // The grid's floor: a class offers no count below its segment minima.
-        let floor = b.min_counted_units.max(b.grid_floor_units);
-        for e in &frags.enclosing {
-            let c0 = e.best_decomp.repcn.max(floor);
-            for c in c0.saturating_sub(3).max(floor)..=(c0 + 3) {
-                units.insert(c);
-            }
-        }
-        for fp in &frags.flanking_partials {
-            let c0 = fp.min_units.max(floor);
-            units.insert(c0);
-            units.insert(c0 + 10);
-        }
-        if !frags.anchored_irrs.is_empty() || !frags.local_paired_irrs.is_empty() {
-            let exp_c = f64_to_u32_clamped(u32_to_f64(r_cap) / u32_to_f64(b.unit_bp.max(1))) + 30;
-            for step in 0..8 {
-                units.insert(exp_c + step * 25);
-            }
-        }
-        if units.is_empty() {
-            units.insert(floor + 10);
-        }
-
-        for c in units {
+        for c in candidate_units(b, (frags, &bounds.units(b)), r_cap) {
             if let Some(len_bp) = b.len_bp(c) {
                 let encl_probs = frags
                     .enclosing
@@ -115,6 +141,7 @@ fn build_amplicon_states(
                     ln_prior: b.ln_prior,
                     amp_weight: (-alpha * u32_to_f64(len_bp)).exp(),
                     encl_probs,
+                    bound_weights: bounds.weights((c, len_bp), b),
                     non_encl_prob,
                 });
             }
@@ -134,15 +161,18 @@ fn score_amplicon_tuple(indices: &[usize], states: &[AmpliconState], n_non_encl:
     for &i in indices {
         ll += 0.15 * states[i].ln_prior;
     }
-    let n_encl = states.first().map_or(0, |s| s.encl_probs.len());
-    for r_i in 0..n_encl {
-        let mut sig = 0.0_f64;
-        for &g_i in indices {
-            sig += (states[g_i].amp_weight / w_sum) * states[g_i].encl_probs[r_i];
+    let mut add = |probs: fn(&AmpliconState) -> &[f64]| {
+        for r_i in 0..states.first().map_or(0, |s| probs(s).len()) {
+            let mut sig = 0.0_f64;
+            for &g_i in indices {
+                sig += (states[g_i].amp_weight / w_sum) * probs(&states[g_i])[r_i];
+            }
+            let mix = (1.0 - CHIMERA_PI).mul_add(sig, CHIMERA_PI * CHIMERA_UNIFORM_PROB);
+            ll += mix.max(1e-300).ln();
         }
-        let mix = (1.0 - CHIMERA_PI).mul_add(sig, CHIMERA_PI * CHIMERA_UNIFORM_PROB);
-        ll += mix.max(1e-300).ln();
-    }
+    };
+    add(|s| &s.encl_probs);
+    add(|s| &s.bound_weights);
     if n_non_encl > 0 {
         let mut sig_ne = 0.0_f64;
         for &g_i in indices {
@@ -185,6 +215,74 @@ fn solve_amplicon_posterior(
     (post.map_indices, post.order_marginals, post.gq)
 }
 
+/// The called slots' alleles: each sized one as its state, a long one no read encloses as the
+/// lower bound its templates set ([`judge_slots`]), with the bp past which alleles are bounds, and
+/// whether templates reach past the longest allele of a call without such a bound.
+fn call_alleles(
+    locus: &LocusSpec,
+    (states, map, margs): (&[AmpliconState], &[usize], &[BTreeMap<u32, f64>]),
+    (branches, frags, bounds): (&[ActiveBranch], &ClassifiedFragments, &Bounds<'_>),
+    (p, n_pairs): (&ShortModelParams, usize),
+    scratch: &mut DecompScratch,
+) -> (Vec<CalledAllele>, Option<u32>, bool) {
+    let slots: Vec<Slot<'_>> = (map.iter().map(|&i| &states[i]))
+        .map(|s| Slot {
+            repcn: s.repcn,
+            len_bp: s.len_bp,
+            branch: &branches[s.branch_idx],
+            weights: &s.bound_weights,
+        })
+        .collect();
+    let unit = slots.iter().map(|s| s.branch.unit_bp).max().unwrap_or(1);
+    let irr_units: Vec<u32> = (frags.anchored_irrs.iter())
+        .filter_map(|a| a.irr_repeat_bp.checked_div(unit))
+        .collect();
+    let (rests, n_past) = judge_slots(&slots, (&frags.enclosing, bounds), &irr_units);
+    let longest_sized = (map.iter().zip(margs).zip(&rests))
+        .filter(|(_, r)| **r == Rests::Sized)
+        .map(|(m, _)| m)
+        .max_by_key(|(i, _)| states[**i].repcn);
+    let mut open_bp = None;
+    let mut alleles = Vec::with_capacity(map.len());
+    for (kept, rest) in map.iter().zip(margs).zip(&rests) {
+        let ((&si, marg), at_least) = match *rest {
+            Rests::Sized => (kept, None),
+            Rests::Unbacked => (longest_sized.unwrap_or(kept), None),
+            Rests::AtLeast(n) => (kept, Some(n)),
+        };
+        let (st, fp) = (&states[si], (frags, p));
+        let branch = &branches[st.branch_idx];
+        let n = at_least.map_or(st.repcn, |n| n.max(branch.min_counted_units));
+        let ci = at_least.map_or_else(|| hpd_from_map(marg, st.repcn), |_| (n, n));
+        let mut a = materialize_short_allele(locus, branch, (n, ci, None), fp, scratch);
+        if at_least.is_some() {
+            open_allele(&mut a);
+            a.allele_bp = branch.len_bp(n).unwrap_or(a.allele_bp);
+            let below = a.allele_bp.saturating_sub(1);
+            open_bp = Some(open_bp.map_or(below, |o: u32| o.min(below)));
+        }
+        alleles.push(a);
+    }
+    let n = frags.local_count() + n_pairs;
+    let longer = open_bp.is_none()
+        && (rests.contains(&Rests::Unbacked) || reaches_longer(&p.amplicon, n_past, n));
+    (alleles, open_bp, longer)
+}
+
+/// Whether the amplicon model can call the locus: some read encloses the tract, or templates with
+/// the library's fixed ends bound it (#38). The general model reads those ends as an insert size
+/// and called 45/45 the reference length at `GQ` 99; it keeps reads whose ends vary.
+fn fixed_end_evidence(
+    job: &LocusJob<'_>,
+    frags: &ClassifiedFragments,
+    p: &ShortModelParams,
+) -> bool {
+    let bounds = frags.flanking_partials.len() + frags.spanning_pairs.len();
+    !frags.enclosing.is_empty()
+        || (bounds >= p.sink_gate.no_reads.min_own_reads
+            && fixed_ends(job.reads, job.locus, p.min_anchor_bp) != Some(false))
+}
+
 pub(crate) fn genotype_amplicon_locus(job: &LocusJob<'_>, profile: &SampleProfile) -> LocusCall {
     if profile.tech.is_long_read() {
         return genotype_long_locus(job, profile);
@@ -194,59 +292,46 @@ pub(crate) fn genotype_amplicon_locus(job: &LocusJob<'_>, profile: &SampleProfil
     }
 
     let mut scratch = DecompScratch::new();
+    let p = &profile.short_model;
     let frags =
         reconcile_and_classify_short(job.reads, job.locus, job.ref_ctx, profile, &mut scratch);
     // ponytail: this fallback drops the locus's own local paired IRRs (an amplicon or Cas9 locus with
     // only pure-repeat pairs reports NoReads); count frags.local_paired_irrs here if that case shows up.
-    if frags.enclosing.is_empty() {
+    if !fixed_end_evidence(job, &frags, p) {
         return genotype_short_locus(job, profile, &AllocatedIrrEvidence::default(), None);
     }
 
     // ponytail: the ws-17 opt-in gate is short-read capture/WGS only (it targets capture-artifact
-    // partials); amplicon reads span the whole tract, so weight-0 classes stay entertained here.
-    let branches = select_active_branches(job.locus, &frags, &profile.short_model);
+    // partials), so weight-0 classes stay entertained here.
+    let branches = select_active_branches(job.locus, &frags, p);
     let alpha = if profile.assay == AssayMode::Amplicon {
         AMPLICON_LENGTH_ALPHA
     } else {
         0.0
     };
-    let states = build_amplicon_states(&branches, &frags, profile, alpha);
+    let bounds = Bounds::new(&frags, profile);
+    let states = build_amplicon_states(&branches, (&frags, &bounds), profile, alpha);
     let pirr_cnt: usize = frags.local_paired_irrs.values().map(BTreeSet::len).sum();
     let n_non_encl = frags.anchored_irrs.len() + pirr_cnt;
-    let (win_indices, margs, gq) = solve_amplicon_posterior(
-        (job.ploidy, profile.short_model.triploid_top_k),
-        &states,
-        n_non_encl,
+    let (map, margs, gq) =
+        solve_amplicon_posterior((job.ploidy, p.triploid_top_k), &states, n_non_encl);
+    let (mut alleles, open_bp, longer) = call_alleles(
+        job.locus,
+        (&states, &map, &margs),
+        (&branches, &frags, &bounds),
+        (p, pirr_cnt),
+        &mut scratch,
     );
-
-    let mut alleles = Vec::with_capacity(job.ploidy);
-    for (slot, &si) in win_indices.iter().enumerate() {
-        let st = &states[si];
-        let ci = hpd_from_map(&margs[slot], st.repcn);
-        alleles.push(materialize_short_allele(
-            job.locus,
-            &branches[st.branch_idx],
-            (st.repcn, ci, None),
-            (&frags, &profile.short_model),
-            &mut scratch,
-        ));
-    }
     sort_coupled_alleles(&mut alleles);
-    let rmut = evaluate_short_locus_mut(
-        job,
-        &alleles,
-        (profile.assay, profile.pcr, &profile.short_model),
-    );
-    let counts = EvidenceCounts {
-        enclosing: u32::try_from(frags.enclosing.len()).unwrap_or(u32::MAX),
-        spanning_pairs: u32::try_from(frags.spanning_pairs.len()).unwrap_or(u32::MAX),
-        flanking_partial: u32::try_from(frags.flanking_partials.len()).unwrap_or(u32::MAX),
-        anchored_irr: u32::try_from(frags.anchored_irrs.len()).unwrap_or(u32::MAX),
-        paired_irr: u32::try_from(pirr_cnt).unwrap_or(u32::MAX),
-        censored_long: 0,
-        placed_long: 0,
-    };
+    let rmut = evaluate_short_locus_mut(job, &alleles, (profile.assay, profile.pcr, p));
+    let counts = frags.to_evidence_counts(pirr_cnt as u64);
     let mut call = job.finish_call(alleles, (gq, false), rmut, counts);
+    if open_bp.is_some() {
+        call.lower_bound_bp = open_bp;
+        call.gq = call.gq.min(p.gc_dropout.lower_bound_max_gq);
+    } else if longer {
+        flag_longer(&mut call, &p.amplicon);
+    }
     let none = AllocatedIrrEvidence::default();
     super::read_evidence::short(&mut call, (&frags, &none, job), profile);
     call
@@ -266,6 +351,7 @@ mod tests {
             ln_prior: -1.0,
             amp_weight: 1.0,
             encl_probs: vec![0.4, 0.3],
+            bound_weights: vec![1.0],
             non_encl_prob: 0.1,
         };
         let states = [state(20), state(21)];
@@ -290,6 +376,7 @@ mod tests {
                     .iter()
                     .map(|&u| if u == c { 0.9 } else { 1e-4 })
                     .collect(),
+                bound_weights: Vec::new(),
                 non_encl_prob: 1e-3,
             })
             .collect();
@@ -343,7 +430,9 @@ mod tests {
         let cfg = crate::genotype::types::GenotypeConfig::default();
         let profile = SampleProfile::calibrate(&[], &locus, &ref_ctx, 2, &cfg);
         let branches = select_active_branches(&locus, &frags, &profile.short_model);
-        let states = build_amplicon_states(&branches, &frags, &profile, AMPLICON_LENGTH_ALPHA);
+        let bounds = Bounds::new(&frags, &profile);
+        let (evidence, alpha) = ((&frags, &bounds), AMPLICON_LENGTH_ALPHA);
+        let states = build_amplicon_states(&branches, evidence, &profile, alpha);
         let below: Vec<u32> = states
             .iter()
             .filter(|s| branches[s.branch_idx].branch_idx == Some(two))

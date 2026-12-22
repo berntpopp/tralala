@@ -146,7 +146,7 @@ pub(super) fn spanning_point_rate(
 
 /// Factor of an allele `len_bp` below a spanning pair's whole-unit bound: a few missing units
 /// cost a step factor, then the floor.
-fn spanning_unit_floor(
+pub(super) fn spanning_unit_floor(
     f: &SpanningPairFrag,
     len_bp: u32,
     unit_bp: u32,

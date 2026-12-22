@@ -39,6 +39,7 @@ Each nested section is a struct in its own module, with its defaults next to it:
 | `sex` | `--sex auto` thresholds (see below) | [`catalog/contig.rs`](../../crates/tralala-core/src/catalog/contig.rs) |
 | `sink_gate` | Sink-tract fetching, mate-rescue density guard, pool-only and capture gates | [`genotype/sink_gate.rs`](../../crates/tralala-core/src/genotype/sink_gate.rs) |
 | `pass_gq` | `LowGQ` floors (15 short, 10 long), `THIN_PM1`, band-certain long-read pass, `UNENCLOSABLE` cap | [`genotype/pass_gq.rs`](../../crates/tralala-core/src/genotype/pass_gq.rs) |
+| `amplicon` | Amplicon and Cas9 short reads: how partial reads and pairs that enclose nothing count, `LONGER_READS` | [`genotype/amplicon_bound.rs`](../../crates/tralala-core/src/genotype/amplicon_bound.rs) |
 | `read_guard` | Single-read guards on a short-read call | [`genotype/read_guard.rs`](../../crates/tralala-core/src/genotype/read_guard.rs) |
 | `depth_temper` | Tempering of a call no read encloses | [`genotype/depth_temper.rs`](../../crates/tralala-core/src/genotype/depth_temper.rs) |
 | `compound` | Compound catalogue loci sized per counted segment | [`genotype/compound_split.rs`](../../crates/tralala-core/src/genotype/compound_split.rs) |
