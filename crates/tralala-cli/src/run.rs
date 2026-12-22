@@ -398,13 +398,22 @@ pub(crate) fn open_reference(path: &Path) -> Result<IndexedFasta, String> {
         .map_err(|e| format!("failed opening reference '{}': {e}", path.display()))
 }
 
+/// What a `call` works on, from [`load_loci`].
+struct RunLoci {
+    loci: Vec<LocusSpec>,
+    /// The run record so far, with `--json`.
+    prov: Option<crate::provenance::Provenance>,
+    /// IDs of the pack loci whose repeat the reference does not hold.
+    mismatch: Vec<String>,
+}
+
 /// The locus set, the reference checked against its build, and the run record so far.
 fn load_loci(
     args: &CallArgs,
     fasta: &IndexedFasta,
     started: u64,
     model_file: Option<InputFile>,
-) -> Result<(Vec<LocusSpec>, Option<crate::provenance::Provenance>), String> {
+) -> Result<RunLoci, String> {
     let catalog = load_combined_catalog(
         args.packs.as_deref(),
         args.catalog.as_deref(),
@@ -420,14 +429,19 @@ fn load_loci(
         fasta,
         headers: &headers,
     };
-    check.run(&catalog)?;
+    let mismatch = check.run(&catalog)?;
     let sources = RunSources {
         catalog: &catalog.sources,
         reads: &reads,
         reference_build: reference_build(fasta),
+        reference_mismatch: &mismatch,
     };
     let prov = crate::provenance::begin(args, started, &sources, model_file)?;
-    Ok((catalog.loci, prov))
+    Ok(RunLoci {
+        loci: catalog.loci,
+        prov,
+        mismatch,
+    })
 }
 
 fn run_call<W: Write>(args: &CallArgs, stdout_sink: &mut W) -> Result<(), String> {
@@ -437,7 +451,8 @@ fn run_call<W: Write>(args: &CallArgs, stdout_sink: &mut W) -> Result<(), String
     let mut short_model = model.params;
     short_model.read_evidence.enabled |= args.read_evidence;
     let fasta = open_reference(&args.reference)?;
-    let (raw_loci, mut prov) = load_loci(args, &fasta, started, model.file)?;
+    let run = load_loci(args, &fasta, started, model.file)?;
+    let mut prov = run.prov;
 
     let (mut sinks, sinks_label) = load_irr_sinks(args, &fasta)?;
     drop_unused_long_tracts(&mut sinks, args.assay, &short_model);
@@ -448,7 +463,7 @@ fn run_call<W: Write>(args: &CallArgs, stdout_sink: &mut W) -> Result<(), String
     // held; its error waits for the harvest's.
     let survival = pool.install(|| sample_tract_survival(args, &fasta, &sinks, &short_model));
     tralala_core::phase::mark("GC tract survival");
-    let ds = pool.install(|| harvest_reads(args, &fasta, &raw_loci, &fetch))?;
+    let ds = pool.install(|| harvest_reads(args, &fasta, &run.loci, &fetch))?;
     note_harvest(&ds);
 
     let (sex, sex_report) = call_sex(args.sex, &ds, &short_model.sex);
@@ -478,6 +493,7 @@ fn run_call<W: Write>(args: &CallArgs, stdout_sink: &mut W) -> Result<(), String
         overrides: model.overrides.as_deref(),
         tract: tract_label.as_deref(),
         haplotags: haplotags.as_deref(),
+        mismatch: &run.mismatch,
         provenance: prov.as_ref(),
     };
     let meta = vcf_meta(&head, &cfg.short_model, inputs_line(args));

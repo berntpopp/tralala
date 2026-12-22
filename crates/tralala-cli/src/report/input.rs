@@ -56,7 +56,7 @@ struct CompleteAllele {
 /// Parses a `call --json` document. One without `schema` (before it was written) is read as far
 /// as it goes; one with another schema, or with this one but incomplete, is an error.
 pub(crate) fn parse_call(text: &str) -> Result<CallJson, String> {
-    let call: CallJson = serde_json::from_str(text).map_err(|e| e.to_string())?;
+    let mut call: CallJson = serde_json::from_str(text).map_err(|e| e.to_string())?;
     match call.schema.as_deref() {
         None => {}
         Some(CALL_JSON_SCHEMA) => {
@@ -68,8 +68,16 @@ pub(crate) fn parse_call(text: &str) -> Result<CallJson, String> {
             ));
         }
     }
+    // Shown with the locus like the caller's own flags, so that it is never plainly normal.
+    let odd = (call.provenance.as_ref()).map_or(&[][..], |p| p.reference_mismatch.as_slice());
+    for l in call.loci.iter_mut().filter(|l| odd.contains(&l.locus_id)) {
+        l.str_flags.push(REFERENCE_MISMATCH.to_owned());
+    }
     Ok(call)
 }
+
+/// The page's flag for a locus of [`Provenance::reference_mismatch`].
+pub(crate) const REFERENCE_MISMATCH: &str = "REFERENCE_MISMATCH";
 
 /// What the run recorded about its settings, from the provenance fields; from the command line
 /// for a run before they were written.
@@ -141,6 +149,15 @@ pub(crate) fn notes(call: &CallJson, packs: &BTreeMap<String, Pack>) -> Vec<Stri
     let mut out = Vec::new();
     if !call.filters_recorded() {
         out.push(FILTERS_NOT_RECORDED.to_owned());
+    }
+    let odd = (call.provenance.as_ref()).map_or(&[][..], |p| p.reference_mismatch.as_slice());
+    if !odd.is_empty() {
+        out.push(format!(
+            "The reference does not hold the pack's repeat at {} of the {} loci ({}): calls there are not reliable. Check that the reference, the reads and the packs' coordinates belong together.",
+            odd.len(),
+            call.loci.len(),
+            odd.join(", ")
+        ));
     }
     let run: Vec<(&str, &str)> = (call.provenance.iter().flat_map(|p| &p.inputs))
         .filter(|f| f.role == "pack")
