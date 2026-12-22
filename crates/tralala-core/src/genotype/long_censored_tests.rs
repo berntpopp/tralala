@@ -240,3 +240,31 @@ fn low_period_repeats_are_not_homopolymer_stalls() -> Result<(), String> {
     );
     Ok(())
 }
+
+/// More junk than repeat: the tail as a whole is no repeat, but the read does end in a repeat of
+/// 1.2 kb, which counts.
+#[test]
+fn repeat_before_a_longer_stretch_of_junk_counts() -> Result<(), String> {
+    let tail = [b"GAA".repeat(400), rand_bases(4_000, "J")].concat();
+    assert_tail_near(&tail, true, 1_200)?;
+    assert_tail_near(&tail, false, 1_200)
+}
+
+/// A short repeat whose far flank found no anchor is no censored read; a longer one is, at no
+/// more than its own length (the flank past it never makes it an expansion).
+#[test]
+fn an_unanchored_flank_adds_no_units() -> Result<(), String> {
+    for units in [10_u32, 40, 60, 80, 100] {
+        let rep = b"GAA".repeat(usize::try_from(units).map_err(|e| e.to_string())?);
+        let tail = [rep, rand_bases(4_000, "J")].concat();
+        for right in [true, false] {
+            let got = censored_obs(&tail, right).map_or(0, |o| o.min_units);
+            assert!(got <= units + 10, "{units} units, right {right}: {got}");
+            assert!(
+                units > 40 || got == 0,
+                "{units} units, right {right}: {got}"
+            );
+        }
+    }
+    Ok(())
+}

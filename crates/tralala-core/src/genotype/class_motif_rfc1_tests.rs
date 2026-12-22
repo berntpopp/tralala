@@ -6,7 +6,7 @@ use super::{
     ClassMotifParams, Evidence, MotifCall, MotifDepth, assign_motif_classes, has_run, locus_reads,
 };
 use crate::clinical::{ClinicalSpec, locus_fields};
-use crate::genotype::types::RawReadRecord;
+use crate::genotype::types::{AssayMode, RawReadRecord};
 
 /// Round 4 (RFC1 HiFi): a placed read counts only over its alignment to the repeat itself; a
 /// flank tract (RFC1's imperfect `AAGAG` run, a 1-error match on long reads) is no class.
@@ -32,7 +32,7 @@ fn placed_reads_are_read_over_the_repeat_only() {
         ..RawReadRecord::default()
     };
     let reads = [rec];
-    let kept = locus_reads(&reads, (0, 1_000), (500, 600));
+    let kept = locus_reads((&reads, AssayMode::Wgs), (0, 1_000), (500, 600));
     assert_eq!(kept.len(), 1);
     assert_eq!(kept[0].1, b"AAAAG".repeat(20).as_slice());
     assert!(has_run(&reads[0].seq, b"AAGAG", 5, 1));
@@ -109,7 +109,7 @@ fn mates_elsewhere_and_clipped_repeat_bases_are_kept() {
         ..RawReadRecord::default()
     };
     let reads = [elsewhere, clipped];
-    let kept = locus_reads(&reads, (1_000, 3_000), (1_500, 2_000));
+    let kept = locus_reads((&reads, AssayMode::Wgs), (1_000, 3_000), (1_500, 2_000));
     assert_eq!(kept.len(), 2);
     assert!(
         kept.iter().all(|r| has_run(r.1, b"AAATG", 5, 0)),
@@ -360,7 +360,7 @@ fn read_ending_before_the_repeat_counts_its_trailing_clip() {
         ..RawReadRecord::default()
     };
     let reads = [rec];
-    let kept = locus_reads(&reads, (1_000, 3_000), (1_500, 2_000));
+    let kept = locus_reads((&reads, AssayMode::Wgs), (1_000, 3_000), (1_500, 2_000));
     assert_eq!(kept[0].1, m.as_slice());
 }
 
@@ -382,7 +382,11 @@ fn insertions_shifted_just_before_the_repeat_are_kept() {
     };
     let reads = [rec];
     let pad = ClassMotifParams::DEFAULT.repeat_pad_bp;
-    let kept = locus_reads(&reads, (1_000, 3_000), (1_500 - pad, 1_550 + pad));
+    let kept = locus_reads(
+        (&reads, AssayMode::Wgs),
+        (1_000, 3_000),
+        (1_500 - pad, 1_550 + pad),
+    );
     assert!(has_run(kept[0].1, b"AAATG", 5, 0));
 }
 
