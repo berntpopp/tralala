@@ -3,15 +3,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 
-use serde::Serialize;
-
 use crate::automaton::FrameshiftCall;
-use crate::catalog::SexReport;
 use crate::error::CoreError;
-use crate::genotype::read_evidence::{PoolEvidence, ReadEvidence};
-use crate::genotype::{CalledAllele, EvidenceCounts, LocusCall, UnitSpread, sort_coupled_alleles};
-use crate::repeat_mut::RepeatMutReport;
-use crate::vcf_json::JsonAlleleView;
+use crate::genotype::pass_gq::PassGqParams;
+use crate::genotype::{CalledAllele, LocusCall, UnitSpread, sort_coupled_alleles};
+pub use crate::vcf_json::{
+    CALL_JSON_SCHEMA, JsonHead, write_json_report, write_json_report_filtered,
+    write_json_report_with_contigs, write_json_report_with_sinks,
+};
 use crate::vcf_mut::{
     NoCallReason, VCF_MUT_META, append_ridge_info, build_tr_filter, format_tsv_vmut,
     write_sibling_vntrmut,
@@ -19,11 +18,11 @@ use crate::vcf_mut::{
 
 const VCF_FORMAT_KEYS: &str = "GT:AL:MC:REPCN:REPCI:GQ:AP:SOM_SD:METH:FS:ALLR:ALIQR:SD";
 
-fn io_to_core(err: &std::io::Error) -> CoreError {
+pub(crate) fn io_to_core(err: &std::io::Error) -> CoreError {
     CoreError::Serialization(err.to_string())
 }
 
-fn sorted_call_indices(calls: &[LocusCall], contigs: &[(String, u64)]) -> Vec<usize> {
+pub(crate) fn sorted_call_indices(calls: &[LocusCall], contigs: &[(String, u64)]) -> Vec<usize> {
     let mut contig_rank: BTreeMap<&str, usize> = BTreeMap::new();
     for (idx, (name, _)) in contigs.iter().enumerate() {
         contig_rank.entry(name.as_str()).or_insert(idx);
@@ -357,8 +356,13 @@ fn build_sample_field(call: &LocusCall, alleles: &[CalledAllele], gt: &str) -> S
 }
 
 /// `NoReads` (#45) or `NotAssessable` (ws-48) for a locus present in the sample without alleles.
-fn no_reads_filter(call: &LocusCall) -> Option<&'static str> {
+pub(crate) fn no_reads_filter(call: &LocusCall) -> Option<&'static str> {
     NoCallReason::of(call).map(NoCallReason::filter)
+}
+
+/// The `FILTER` column of a call's `TR` record, also the `JSON` `filter` field.
+pub(crate) fn record_filter(call: &LocusCall, pass_gq: PassGqParams) -> String {
+    no_reads_filter(call).map_or_else(|| build_tr_filter(call, pass_gq), str::to_owned)
 }
 
 /// Missing `GT` with one `.` per allele (`.` for an absent locus).
@@ -383,8 +387,7 @@ pub fn write_vcf_with_meta<W: Write>(
     contigs: &[(String, u64)],
     calls: &[LocusCall],
 ) -> Result<(), CoreError> {
-    let pg = crate::genotype::pass_gq::PassGqParams::DEFAULT;
-    write_vcf_filtered(writer, head, contigs, calls, pg)
+    write_vcf_filtered(writer, head, contigs, calls, PassGqParams::DEFAULT)
 }
 
 /// [`write_vcf_with_meta`] with `FILTER=LowGQ` below each call's `pass_gq` floor (by `read_tech`).
@@ -393,7 +396,7 @@ pub fn write_vcf_filtered<W: Write>(
     head: (&str, &[String]),
     contigs: &[(String, u64)],
     calls: &[LocusCall],
-    pass_gq: crate::genotype::pass_gq::PassGqParams,
+    pass_gq: PassGqParams,
 ) -> Result<(), CoreError> {
     let sym_counts = collect_symbolic_str_counts(calls);
     let meta = crate::genotype::pool_shared::header_meta(head.1, calls);
@@ -410,7 +413,7 @@ pub fn write_vcf_filtered<W: Write>(
         };
         if call.ploidy == 0 || call.alleles.is_empty() {
             let info = build_info_field(call, &[]);
-            let (gt, flt) = (missing_gt(call), no_reads_filter(call).unwrap_or("PASS"));
+            let (gt, flt) = (missing_gt(call), record_filter(call, pass_gq));
             writeln!(
                 writer,
                 "{}\t{}\t{id_col}\t{ref_col}\t.\t.\t{flt}\t{info}\t{VCF_FORMAT_KEYS}\t{gt}:.:.:.:.:.:.:.:.:.",
@@ -423,7 +426,7 @@ pub fn write_vcf_filtered<W: Write>(
         let mut sorted_alleles = call.alleles.clone();
         sort_coupled_alleles(&mut sorted_alleles);
         let (alt_col, gt) = build_alleles_and_gt(call, &sorted_alleles);
-        let flt_col = build_tr_filter(call, pass_gq);
+        let flt_col = record_filter(call, pass_gq);
         let info = build_info_field(call, &sorted_alleles);
         let sample = build_sample_field(call, &sorted_alleles, &gt);
         writeln!(
@@ -435,164 +438,6 @@ pub fn write_vcf_filtered<W: Write>(
         write_sibling_vntrmut(writer, call, &id_col)?;
     }
     Ok(())
-}
-
-#[derive(Serialize)]
-struct JsonLocusView<'a> {
-    locus_id: &'a str,
-    chrom: &'a str,
-    pos_1based: u64,
-    end_1based: u64,
-    ref_bases: String,
-    motifs: Vec<String>,
-    struc: &'a str,
-    ploidy: usize,
-    gq: u32,
-    biallelic_ridge: bool,
-    sum_repcn_ci: Option<(u32, u32, u32)>,
-    both_alleles_ge: Option<u32>,
-    capture_lower_bound: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    lower_bound_bp: Option<u32>,
-    alleles: Vec<JsonAlleleView<'a>>,
-    frameshift: &'a Option<FrameshiftCall>,
-    repeat_mut: &'a RepeatMutReport,
-    read_counts: EvidenceCounts,
-    pack_gene: Option<&'a str>,
-    str_band: &'a [Option<String>],
-    str_zyg: Option<&'a str>,
-    str_flags: &'a [String],
-    low_support: bool,
-    #[serde(skip_serializing_if = "<[u32]>::is_empty")]
-    mosaic_repcn: &'a [u32],
-    #[serde(skip_serializing_if = "<[f64]>::is_empty")]
-    mosaic_frac: &'a [f64],
-    /// True only for a `MosaicSwitch` call; omitted otherwise.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    mosaic_switch: Option<bool>,
-    /// True for any no-call (#45: no alleles), whatever its [`NoCallReason`]; omitted otherwise.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    no_reads: Option<bool>,
-    /// Why there are no alleles (`no_reads`, `thin_evidence`, `capture_pool_empty`; ws-48).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    no_call_reason: Option<NoCallReason>,
-    /// Per-read evidence, only when enabled ([`crate::genotype::read_evidence`]).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    read_evidence: Option<&'a [ReadEvidence]>,
-    /// Pooled pure pairs, only with read evidence enabled.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pool_evidence: Option<&'a PoolEvidence>,
-}
-
-/// `(sample, irr_sinks, sex, provenance)` of [`write_json_report_with_sinks`]; the provenance
-/// is any serializable object, written in its own field order.
-pub type JsonHead<'a, P> = (
-    &'a str,
-    Option<&'a str>,
-    Option<&'a SexReport>,
-    Option<&'a P>,
-);
-
-#[derive(Serialize)]
-struct JsonSampleReport<'a, P: Serialize> {
-    version: &'static str,
-    sample: &'a str,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    irr_sinks: Option<&'a str>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    sex: Option<&'a SexReport>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    provenance: Option<&'a P>,
-    loci: Vec<JsonLocusView<'a>>,
-}
-
-/// Writes a human-readable structured `JSON` diagnostic report sorted by `contigs` into `writer`.
-pub fn write_json_report_with_contigs<W: Write>(
-    writer: &mut W,
-    sample_name: &str,
-    contigs: &[(String, u64)],
-    calls: &[LocusCall],
-) -> Result<(), CoreError> {
-    let head: JsonHead<'_, ()> = (sample_name, None, None, None);
-    write_json_report_with_sinks(writer, head, contigs, calls)
-}
-
-/// [`write_json_report_with_contigs`] with top-level `irr_sinks` label, `sex` report and
-/// run `provenance` object (`head.1`, `head.2`, `head.3`, if any).
-pub fn write_json_report_with_sinks<W: Write, P: Serialize>(
-    writer: &mut W,
-    (sample_name, irr_sinks, sex, provenance): JsonHead<'_, P>,
-    contigs: &[(String, u64)],
-    calls: &[LocusCall],
-) -> Result<(), CoreError> {
-    let order = sorted_call_indices(calls, contigs);
-    let mut loci_views = Vec::with_capacity(calls.len());
-    for idx in order {
-        let c = &calls[idx];
-        // An open upper end is `null`, as its `REPCI` prints `.`.
-        let alleles = (c.alleles.iter())
-            .map(|a| JsonAlleleView {
-                ci_hi: (!a.ci_open()).then_some(a.ci_hi),
-                ..JsonAlleleView::from(a)
-            })
-            .collect();
-        loci_views.push(JsonLocusView {
-            locus_id: &c.locus_id,
-            chrom: &c.chrom,
-            pos_1based: c.pos_1based,
-            end_1based: c.end_1based,
-            ref_bases: String::from_utf8_lossy(&c.ref_bases).into_owned(),
-            motifs: c
-                .motifs_ref
-                .iter()
-                .map(|m| String::from_utf8_lossy(m).into_owned())
-                .collect(),
-            struc: &c.struc,
-            ploidy: c.ploidy,
-            gq: c.gq,
-            biallelic_ridge: c.biallelic_ridge,
-            sum_repcn_ci: c.sum_repcn_ci,
-            both_alleles_ge: c.both_alleles_ge,
-            capture_lower_bound: c.capture_lower_bound,
-            lower_bound_bp: c.lower_bound_bp,
-            alleles,
-            frameshift: &c.frameshift,
-            repeat_mut: &c.repeat_mut,
-            read_counts: c.read_counts,
-            pack_gene: c.pack_gene.as_deref(),
-            str_band: &c.str_band,
-            str_zyg: c.str_zyg.as_deref(),
-            str_flags: &c.str_flags,
-            low_support: c.low_support,
-            mosaic_repcn: &c.mosaic_repcn,
-            mosaic_frac: &c.mosaic_frac,
-            mosaic_switch: c.mosaic_switch.then_some(true),
-            no_reads: no_reads_filter(c).map(|_| true),
-            no_call_reason: NoCallReason::of(c),
-            read_evidence: c.read_evidence.as_deref(),
-            pool_evidence: c.pool_evidence.as_ref(),
-        });
-    }
-    let report = JsonSampleReport {
-        version: crate::VERSION,
-        sample: sample_name,
-        irr_sinks,
-        sex,
-        provenance,
-        loci: loci_views,
-    };
-    serde_json::to_writer_pretty(&mut *writer, &report)
-        .map_err(|e| CoreError::Serialization(e.to_string()))?;
-    writeln!(writer).map_err(|e| io_to_core(&e))
-}
-
-/// Writes a human-readable structured `JSON` diagnostic report for `calls` into `writer`.
-pub fn write_json_report<W: Write>(
-    writer: &mut W,
-    sample_name: &str,
-    calls: &[LocusCall],
-) -> Result<(), CoreError> {
-    write_json_report_with_contigs(writer, sample_name, &[], calls)
 }
 
 const TSV_HEADER: &str = "sample\tlocus\tchrom\tpos\tend\tmotifs\tploidy\tgt\trepcn\trepci\tal_bp\tmc\tclass\tgq\tridge\tfs\tenclosing\tspanning\tanchored_irr\tpaired_irr\tcensored_long\tvmut_status\tvmut\tstr_band\tstr_zyg\tstr_flags";

@@ -27,6 +27,7 @@ pub mod catalog;
 pub mod clinical;
 pub mod degenerate;
 pub mod error;
+pub mod flags;
 pub mod genotype;
 pub mod num;
 pub mod phase;

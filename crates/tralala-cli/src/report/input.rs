@@ -1,0 +1,198 @@
+//! Reading the `call --json` document: its schema, what the run recorded about itself, and
+//! whether the packs of the report are the packs of the run.
+
+use std::collections::BTreeMap;
+
+use serde::Deserialize;
+use serde::de::IgnoredAny;
+use tralala_core::vcf::CALL_JSON_SCHEMA;
+
+use super::model::{CallJson, Pack};
+use crate::provenance::Provenance;
+
+/// The fields every `JSON` with a `schema` has. [`CallJson`] takes a default for an absent
+/// field, as older versions wrote fewer; with a schema an absent one means that the two sides
+/// disagree, which must not pass as an empty flag list or a missing band.
+#[derive(Debug, Deserialize)]
+#[expect(dead_code, reason = "only the presence of the fields is checked")]
+struct Complete {
+    version: IgnoredAny,
+    sample: IgnoredAny,
+    loci: Vec<CompleteLocus>,
+}
+
+#[derive(Debug, Deserialize)]
+#[expect(dead_code, reason = "only the presence of the fields is checked")]
+struct CompleteLocus {
+    locus_id: IgnoredAny,
+    chrom: IgnoredAny,
+    pos_1based: IgnoredAny,
+    end_1based: IgnoredAny,
+    motifs: IgnoredAny,
+    gq: IgnoredAny,
+    filter: IgnoredAny,
+    alleles: Vec<CompleteAllele>,
+    read_counts: IgnoredAny,
+    pack_gene: IgnoredAny,
+    str_band: IgnoredAny,
+    str_zyg: IgnoredAny,
+    str_flags: IgnoredAny,
+    biallelic_ridge: IgnoredAny,
+    both_alleles_ge: IgnoredAny,
+    capture_lower_bound: IgnoredAny,
+    low_support: IgnoredAny,
+}
+
+#[derive(Debug, Deserialize)]
+#[expect(dead_code, reason = "only the presence of the fields is checked")]
+struct CompleteAllele {
+    repcn: IgnoredAny,
+    ci_lo: IgnoredAny,
+    ci_hi: IgnoredAny,
+    allele_bp: IgnoredAny,
+    branch_id: IgnoredAny,
+}
+
+/// Parses a `call --json` document. One without `schema` (before it was written) is read as far
+/// as it goes; one with another schema, or with this one but incomplete, is an error.
+pub(crate) fn parse_call(text: &str) -> Result<CallJson, String> {
+    let call: CallJson = serde_json::from_str(text).map_err(|e| e.to_string())?;
+    match call.schema.as_deref() {
+        None => {}
+        Some(CALL_JSON_SCHEMA) => {
+            serde_json::from_str::<Complete>(text).map_err(|e| e.to_string())?;
+        }
+        Some(other) => {
+            return Err(format!(
+                "its schema is '{other}', this version reads '{CALL_JSON_SCHEMA}': use the report of the version that made the calls"
+            ));
+        }
+    }
+    Ok(call)
+}
+
+/// What the run recorded about its settings, from the provenance fields; from the command line
+/// for a run before they were written.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct RunInfo {
+    /// `sr`, `hifi`, `ont` or `clr`, when known.
+    pub(crate) tech: Option<String>,
+    /// How `tech` was decided when not by `--tech`: `header` or `reads`.
+    pub(crate) tech_from: Option<String>,
+    /// The `--assay` given, `None` for `auto`.
+    pub(crate) assay: Option<String>,
+    /// The build key, when known.
+    pub(crate) build: Option<String>,
+}
+
+impl RunInfo {
+    pub(crate) fn of(p: Option<&Provenance>) -> Self {
+        let Some(p) = p else { return Self::default() };
+        // `assay` is always written by the versions that record the settings.
+        if p.assay.is_none() {
+            let cmd = p.command_line.as_str();
+            let given = |name| run_option(cmd, name).map(str::to_owned);
+            return Self {
+                tech: given("--tech"),
+                tech_from: None,
+                assay: given("--assay"),
+                build: Some(command_build(cmd).to_owned()),
+            };
+        }
+        Self {
+            tech: p.tech.clone(),
+            tech_from: p.tech_source.clone().filter(|s| s != "user"),
+            assay: p.assay.clone().filter(|a| a != "auto"),
+            build: p.build.clone().or_else(|| p.reference_build.clone()),
+        }
+    }
+}
+
+/// The `-b` / `--build` of a recorded command line, default `hg38`.
+pub(crate) fn command_build(command_line: &str) -> &str {
+    run_option(command_line, "-b")
+        .or_else(|| run_option(command_line, "--build"))
+        .unwrap_or("hg38")
+}
+
+/// The value of option `name` in a command line recorded as plain words: `--tech ont`,
+/// `--tech=ont`, `-b hg19`, `-bhg19` or `-b=hg19`. `None` for `auto`.
+pub(crate) fn run_option<'a>(command_line: &'a str, name: &str) -> Option<&'a str> {
+    let mut words = command_line.split_whitespace();
+    let long = name.starts_with("--");
+    while let Some(w) = words.next() {
+        let Some(rest) = w.strip_prefix(name) else {
+            continue;
+        };
+        let value = match rest.strip_prefix('=') {
+            Some(v) => Some(v),
+            None if rest.is_empty() => words.next(),
+            None if long => continue,
+            None => Some(rest),
+        };
+        return value.filter(|v| *v != "auto");
+    }
+    None
+}
+
+/// Notes for the reader of the page: a `JSON` without `FILTER`s, and packs of the report that
+/// are not those of the run (its bands come from the run, its ranges from the report's packs).
+pub(crate) fn notes(call: &CallJson, packs: &BTreeMap<String, Pack>) -> Vec<String> {
+    let mut out = Vec::new();
+    if !call.filters_recorded() {
+        out.push(FILTERS_NOT_RECORDED.to_owned());
+    }
+    let run: Vec<(&str, &str)> = (call.provenance.iter().flat_map(|p| &p.inputs))
+        .filter(|f| f.role == "pack")
+        .filter_map(|f| Some((f.id.as_deref()?, f.sha256.as_deref()?)))
+        .filter(|(id, _)| call.loci.iter().any(|l| l.locus_id == *id))
+        .collect();
+    let list = |ids: &[&str]| {
+        let shown = ids.iter().take(5).copied().collect::<Vec<_>>().join(", ");
+        let more = if ids.len() > 5 { ", ..." } else { "" };
+        format!("{shown}{more}")
+    };
+    let changed: Vec<&str> = (run.iter())
+        .filter(|(id, sha)| packs.get(*id).is_some_and(|p| p.sha256 != *sha))
+        .map(|r| r.0)
+        .collect();
+    if !changed.is_empty() {
+        out.push(format!(
+            "{} of the locus packs given to the report differ from those the calls were made with ({}): the size ranges shown for them may not be the ones that set the classification.",
+            changed.len(),
+            list(&changed)
+        ));
+    }
+    let missing: Vec<&str> = (run.iter())
+        .filter(|(id, _)| !packs.contains_key(*id))
+        .map(|r| r.0)
+        .collect();
+    if !missing.is_empty() {
+        out.push(format!(
+            "{} of the {} locus packs the calls were made with were not given to the report ({}): no disease, size ranges or population sizes are shown for them.",
+            missing.len(),
+            run.len(),
+            list(&missing)
+        ));
+    }
+    out
+}
+
+/// Shown when any locus of the `JSON` has no `filter`.
+pub(crate) const FILTERS_NOT_RECORDED: &str = "Filters not recorded: this call JSON was written before it carried the VCF FILTER values, so a locus shown here as normal may be filtered (e.g. LowGQ) in the VCF. Check its FILTER column, or call again.";
+
+/// Removes what can name a person or a place from the run record: the reads' sample tag, the
+/// command line, and every directory; reads are named by role only.
+pub(crate) fn redact(p: &mut Provenance) {
+    const REDACTED: &str = "(redacted)";
+    p.read_group_sm = None;
+    REDACTED.clone_into(&mut p.command_line);
+    for f in &mut p.inputs {
+        let name = f.path.rsplit(['/', '\\']).next().unwrap_or_default();
+        f.path = if f.role.starts_with("reads") {
+            REDACTED.to_owned()
+        } else {
+            name.to_owned()
+        };
+    }
+}
