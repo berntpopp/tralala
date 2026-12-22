@@ -15,7 +15,7 @@ use crate::genotype::fragment_anchor::{
 use crate::genotype::fragment_span::{
     outer_pair_ref_span, spanning_repeat_bound, try_pair_spanning,
 };
-use crate::genotype::mate_merge::{merge_overlapping_mates, template_mate_order};
+use crate::genotype::mate_merge::{chance_overlap, merge_overlapping_mates, template_mate_order};
 use crate::genotype::params::ShortModelParams;
 use crate::genotype::read_evidence::ReadEvidence;
 use pair_irr::{PendingPairedIrr, has_flank_hit, settle_pending_irrs, try_pure_paired_irr};
@@ -393,7 +393,7 @@ fn try_merged_pair(
         ..RawReadRecord::default()
     };
     let hit = env.anchor(&syn);
-    let (ov_in_plus_beg, ov_in_plus_end) = if hit.seq_plus == syn.seq {
+    let ov = if hit.seq_plus == syn.seq {
         (ov_beg, ov_end)
     } else {
         (
@@ -403,7 +403,8 @@ fn try_merged_pair(
     };
     if let (Some(le), Some(rs)) = (hit.left_end, hit.right_start)
         && le <= rs
-        && !(le <= ov_in_plus_beg && ov_in_plus_end <= rs)
+        && !(le <= ov.0 && ov.1 <= rs)
+        && !(env.fixed_ends && chance_overlap(merged.mismatches, ov, (le, rs), env.p.min_anchor_bp))
     {
         let mol = molecule_key(&[r1, r2]);
         let demoted = push_enclosing(sink, (&hit, (le, rs)), (syn.mapq, None, mol), env, scratch);

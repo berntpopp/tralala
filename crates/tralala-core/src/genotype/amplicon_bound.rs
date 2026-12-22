@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use super::amplicon_tail::{TailEnd, nearest_count};
 use super::calibrate::SampleProfile;
 use super::fragment::{ClassifiedFragments, EnclosingFrag, FlankingPartialFrag, SpanningPairFrag};
-use super::fragment_span::partial_bound_bp;
+use super::fragment_span::{far_flank_bp, partial_bound_bp};
 use super::pass_gq::TailLengths;
 use super::short_grid::ActiveBranch;
 use super::short_rates::{
@@ -52,7 +52,8 @@ pub struct AmpliconParams {
     /// Enclosing reads an allele needs to count as sized, as a share of the templates that reach
     /// past the other alleles (`0.2`): a stray enclosing read sizes no expansion.
     pub sized_min_share: f64,
-    /// Shortest piece of an adapter at a read end that is cut (`5` bp).
+    /// Shortest piece of an adapter at a read end that is cut (`9` bp). Shorter ones match flanks
+    /// by chance, and in a tail they change no call.
     pub adapter_min_bp: usize,
     /// Share of a matched adapter piece that may be misread (`0.16`: 2 of 13 bases).
     pub adapter_max_mismatch: f64,
@@ -68,7 +69,7 @@ impl AmpliconParams {
         longer_max_gq: 14,
         bound_min_share: 0.1,
         sized_min_share: 0.2,
-        adapter_min_bp: 5,
+        adapter_min_bp: 9,
         adapter_max_mismatch: 0.16,
     };
 
@@ -160,6 +161,9 @@ impl<'a> Bounds<'a> {
                 let floor = (p.read_guard).partial_floor(p.short_floor_eps, f.min_units, at.0);
                 partial_branch_factor(f, branch, p) * end.weight(at, branch, (&self.model, floor))
             }
+            None if branch.has_mixed_unit_lengths() && !f.closes_count => {
+                partial_branch_factor(f, branch, p) * self.mixed_bound(f, at, branch)
+            }
             None => {
                 flanking_partial_point_rate(f, at, branch, &self.model) / (2.0 * self.model.rho)
             }
@@ -168,6 +172,26 @@ impl<'a> Bounds<'a> {
         (self.tails.iter().map(|f| tail(f)))
             .chain(self.bare_pairs.iter().map(bare))
             .collect()
+    }
+
+    /// Factor of a tail in units of unequal length at an allele of `(repcn, len_bp)`: its bases,
+    /// less those its far flank explains, bound the allele. Every read of a `FAME8_RAI1` allele
+    /// of 24 units ends in the same 4 bp of flank, which counted as repeat made it 25.
+    fn mixed_bound(
+        &self,
+        f: &FlankingPartialFrag,
+        (repcn, len_bp): (u32, u32),
+        branch: &ActiveBranch,
+    ) -> f64 {
+        let p = &self.model.short_model;
+        let need = (f.overhang_bp).saturating_sub(far_flank_bp(f, p.spanning_far_trim_min_llr));
+        if len_bp >= need {
+            1.0
+        } else if len_bp.saturating_add(branch.unit_bp) >= need {
+            p.partial_step_factor
+        } else {
+            (p.read_guard).partial_floor(p.short_floor_eps, f.min_units, repcn)
+        }
     }
 
     /// Template `i`: its far end on `branch`, if it is weighed there.
@@ -254,6 +278,19 @@ impl<'a> Bounds<'a> {
         )
     }
 
+    /// Whether the tail of template `i`, in units of unequal length, is repeat to within a unit of
+    /// the allele of `slot`. [`Self::units`] takes the slack off such a tail.
+    fn fills(&self, i: usize, slot: &Slot<'_>) -> bool {
+        let min_llr = self.model.short_model.spanning_far_trim_min_llr;
+        let branch = slot.branch;
+        branch.has_mixed_unit_lengths()
+            && (self.tails.get(i)).is_some_and(|f| {
+                !f.closes_count
+                    && far_flank_bp(f, min_llr) == 0
+                    && f.overhang_bp.saturating_add(branch.unit_bp) > slot.len_bp
+            })
+    }
+
     /// Whether template `i` shows the repeat to end at `slot`: a tail that reads on past it, or
     /// passes every counted repeat.
     fn sizes(&self, i: usize, slot: &Slot<'_>) -> bool {
@@ -335,7 +372,7 @@ fn is_sized(
     let others: Vec<&Slot<'_>> = slots.iter().filter(|o| o.repcn != slot.repcn).collect();
     let units = bounds.units(slot.branch);
     let filled = (unexplained(bounds, &others).into_iter())
-        .filter(|&i| units.get(i).is_some_and(|&u| u >= slot.repcn))
+        .filter(|&i| units.get(i).is_some_and(|&u| u >= slot.repcn) || bounds.fills(i, slot))
         .count();
     let longest = slots.iter().all(|o| o.repcn <= slot.repcn);
     let irrs = irr_units.iter().filter(|&&u| longest && u > slot.repcn);
