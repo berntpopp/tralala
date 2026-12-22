@@ -42,7 +42,7 @@ pub(super) fn decode_aux_block(aux: &[u8], rec: &mut BamRecord, lite: bool) -> R
         cursor = inspect_aux_entry(aux, cursor + 3, tag, val_type, (rec, &mut mod_tags, lite))?;
     }
 
-    check_cigar_query_len(rec)?;
+    settle_cigar(rec)?;
     if lite {
         return Ok(());
     }
@@ -65,8 +65,10 @@ pub(super) fn decode_aux_block(aux: &[u8], rec: &mut BamRecord, lite: bool) -> R
     Ok(())
 }
 
-/// Like htslib: after `CG` promotion, query-consuming `CIGAR` length must equal `l_seq`.
-fn check_cigar_query_len(rec: &BamRecord) -> Result<(), IoError> {
+/// Like htslib: after `CG` promotion, the query-consuming `CIGAR` length of a mapped read must
+/// equal `l_seq`. An unmapped read's `CIGAR` means nothing (`SAM` specification §1.4): htslib
+/// accepts any, and one that does not fit the read is dropped here.
+fn settle_cigar(rec: &mut BamRecord) -> Result<(), IoError> {
     if rec.seq.is_empty() || rec.cigar.is_empty() {
         return Ok(());
     }
@@ -76,14 +78,18 @@ fn check_cigar_query_len(rec: &BamRecord) -> Result<(), IoError> {
         .filter(|op| op.consumes_query())
         .map(|op| u64::from(op.len()))
         .sum();
-    if usize::try_from(query_len).ok() != Some(rec.seq.len()) {
-        return Err(IoError::InvalidBam(format!(
-            "CIGAR query length {query_len} != l_seq {} for read '{}'",
-            rec.seq.len(),
-            String::from_utf8_lossy(&rec.qname)
-        )));
+    if usize::try_from(query_len).ok() == Some(rec.seq.len()) {
+        return Ok(());
     }
-    Ok(())
+    if rec.is_unmapped() {
+        rec.cigar.clear();
+        return Ok(());
+    }
+    Err(IoError::InvalidBam(format!(
+        "CIGAR query length {query_len} != l_seq {} for read '{}'",
+        rec.seq.len(),
+        String::from_utf8_lossy(&rec.qname)
+    )))
 }
 
 fn mn_and_cigar_allow_mm(mn_len: Option<i64>, seq_len: usize, cigar: &[CigarOp]) -> bool {

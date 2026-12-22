@@ -256,3 +256,28 @@ fn raw_reference_end0_matches_full_decode_and_defers_cg_placeholder() {
     assert_eq!(raw_reference_end0(&raw_block(&long), 100), None);
     assert_eq!(raw_reference_end0(&[0_u8; 8], 100), None);
 }
+
+#[test]
+fn an_unmapped_read_may_carry_any_cigar_and_a_mapped_one_may_not() {
+    // As htslib: samtools 1.19 views and indexes an unmapped read of 50 bp with `100M`, and stops
+    // at a mapped one ("CIGAR and query sequence lengths differ").
+    let read = |flag, len| BamRecord {
+        flag,
+        cigar: vec![CigarOp::new(CigarKind::Match, len).unwrap()],
+        seq: vec![b'A'; 50],
+        pos0: 110,
+        ..BamRecord::default()
+    };
+    let mut bad = read(0x4, 100);
+    decode_aux_block(b"", &mut bad, false).unwrap();
+    assert_eq!((bad.cigar.len(), bad.reference_end0()), (0, 111));
+    // One that fits the read stays as it is in the file.
+    let mut fits = read(0x4, 50);
+    decode_aux_block(b"", &mut fits, false).unwrap();
+    assert_eq!(fits.cigar.len(), 1);
+    let err = decode_aux_block(b"", &mut read(0, 100), true).unwrap_err();
+    assert!(
+        err.to_string()
+            .contains("CIGAR query length 100 != l_seq 50")
+    );
+}
