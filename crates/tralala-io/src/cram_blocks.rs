@@ -1,6 +1,7 @@
 //! Decodes a `CRAM` slice's core and external blocks from the raw container body: rANS 4x8,
-//! rANS Nx16 and name-tokeniser blocks with our own decoders, gzip with `flate2`, raw blocks as they are. A slice with any other
-//! codec returns `None`, and the caller falls back to `noodles`' own slice decode.
+//! rANS Nx16 and name-tokeniser blocks with our own decoders, gzip with `flate2`, raw blocks as
+//! they are. A slice with another codec of the specification returns `None`, and the caller falls
+//! back to `noodles`' own slice decode; corrupt data is an error.
 
 use std::borrow::Cow;
 use std::io::Result;
@@ -73,13 +74,19 @@ pub(crate) fn ltf8(src: &mut Src<'_>) -> Result<u64> {
     Ok(v)
 }
 
+/// Largest decompressed block accepted: the size drives an allocation before any data is read.
+const MAX_BLOCK_BYTES: usize = 1 << 30;
+
 pub(crate) fn read_block<'c>(src: &mut Src<'c>) -> Result<Block<'c>> {
     let start = src.0;
     let method = src.u8()?;
     let content_type = src.u8()?;
     let content_id = itf8(src)?;
     let comp_len = usize::try_from(itf8(src)?).map_err(|_| bad("block size"))?;
-    let ulen = usize::try_from(itf8(src)?).map_err(|_| bad("block size"))?;
+    let ulen = usize::try_from(itf8(src)?)
+        .ok()
+        .filter(|&n| n <= MAX_BLOCK_BYTES)
+        .ok_or_else(|| bad("block size"))?;
     let data = src.take(comp_len)?;
     let mut crc = flate2::Crc::new();
     crc.update(&start[..start.len() - src.0.len()]);
@@ -103,8 +110,13 @@ pub(crate) fn decode_block<'c>(b: &Block<'c>) -> Result<Option<Cow<'c, [u8]>>> {
         1 => gunzip(b.data, b.ulen)?,
         4 => crate::rans4x8::decode(b.data, b.ulen)?,
         5 => crate::rans_nx16::decode(b.data, b.ulen)?,
-        8 => crate::tok3::decode(b.data, b.ulen)?,
-        _ => return Ok(None),
+        8 => match crate::tok3::decode(b.data, b.ulen) {
+            Err(e) if e.kind() == std::io::ErrorKind::Unsupported => return Ok(None),
+            names => names?,
+        },
+        // bzip2, lzma, the arithmetic coder (also inside a name block) and fqzcomp.
+        2 | 3 | 6 | 7 => return Ok(None),
+        _ => return Err(bad("block compression method")),
     };
     if out.len() != b.ulen {
         return Err(bad("decoded block length"));
@@ -114,7 +126,9 @@ pub(crate) fn decode_block<'c>(b: &Block<'c>) -> Result<Option<Cow<'c, [u8]>>> {
 
 fn gunzip(src: &[u8], ulen: usize) -> Result<Vec<u8>> {
     let mut out = Vec::with_capacity(ulen);
-    std::io::Read::read_to_end(&mut flate2::read::MultiGzDecoder::new(src), &mut out)?;
+    let limit = u64::try_from(ulen).unwrap_or(u64::MAX).saturating_add(1);
+    let mut gz = std::io::Read::take(flate2::read::MultiGzDecoder::new(src), limit);
+    std::io::Read::read_to_end(&mut gz, &mut out)?;
     if out.len() != ulen {
         return Err(bad("gzip block length"));
     }
@@ -134,7 +148,10 @@ pub(crate) fn slice_parts(
 ) -> Result<Option<(&[u8], SliceBlocks<'_>)>> {
     let mut src = Src(src);
     let header = read_block(&mut src)?;
-    if header.method != 0 || header.content_type != 2 {
+    if header.content_type != 2 {
+        return Err(bad("expected a slice header block"));
+    }
+    if header.method != 0 {
         return Ok(None);
     }
     let mut h = Src(header.data);
@@ -166,6 +183,35 @@ pub(crate) fn slice_parts(
         external.push((b.content_id, out));
     }
     Ok(Some((header.data, (core_out, external))))
+}
+
+/// The bytes of slice `i` of a container `body`.
+pub(crate) fn slice_bytes<'c>(body: &'c [u8], landmarks: &[usize], i: usize) -> Result<&'c [u8]> {
+    let end = landmarks.get(i + 1).copied().unwrap_or(body.len());
+    landmarks
+        .get(i)
+        .and_then(|&start| body.get(start..end))
+        .ok_or_else(|| bad("landmark"))
+}
+
+/// Checks what `noodles` does not before it decodes a container: every slice lies in `body`, its
+/// blocks have their checksum and a plausible size, and its header a plausible record count.
+pub(crate) fn check_container(body: &[u8], landmarks: &[usize]) -> Result<()> {
+    let first = landmarks.first().copied().unwrap_or(body.len());
+    read_block(&mut Src(body
+        .get(..first)
+        .ok_or_else(|| bad("landmark"))?))?;
+    for i in 0..landmarks.len() {
+        let mut src = Src(slice_bytes(body, landmarks, i)?);
+        let header = read_block(&mut src)?;
+        if let Some(raw) = decode_block(&header)? {
+            crate::cram_map::SliceHeader::parse(&raw)?;
+        }
+        while !src.0.is_empty() {
+            read_block(&mut src)?;
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]

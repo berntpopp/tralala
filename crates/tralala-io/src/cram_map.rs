@@ -1,7 +1,7 @@
 //! `CRAM` compression header, slice header and data-series encodings (`CRAM` 3.0/3.1
-//! specification §8.4-8.5 and §13), read for the light slice decoder (`cram_lite`). Written
-//! from the specification. An encoding it does not know is kept as [`Enc::Unknown`]: reading it
-//! fails, and the caller then decodes the slice with `noodles`.
+//! specification §8.4-8.5 and §13), read for the slice decoder (`cram_lite`). Written from the
+//! specification. Reading an encoding it lacks fails: with [`Enc::Unknown`] the caller then
+//! decodes the slice with `noodles`, with [`Enc::Unreadable`] the file cannot be read.
 
 use std::borrow::Cow;
 use std::io::Result;
@@ -9,7 +9,7 @@ use std::io::Result;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::cram_blocks::{itf8, ltf8};
-use crate::rans_nx16::{Src, bad};
+use crate::rans_nx16::{Src, bad, unsupported};
 
 /// One data-series or tag encoding; `I` names an external block (content id, then its index).
 #[derive(Clone, Debug)]
@@ -19,8 +19,14 @@ pub(crate) enum Enc<I> {
     Huffman(Huffman),
     ByteArrayLen(Box<(Self, Self)>),
     ByteArrayStop(u8, I),
-    Beta { offset: i32, bits: u32 },
+    Beta {
+        offset: i32,
+        bits: u32,
+    },
     Unknown,
+    /// Codec number `GOLOMB` (2), `SUBEXP` (7) or `GOLOMB_RICE` (8), which `noodles` panics on, or
+    /// one the specification does not have.
+    Unreadable(i32),
 }
 
 /// Canonical Huffman code: 0-bit constant fast path, 8-bit MSB peek LUT, and canonical fallback.
@@ -84,6 +90,17 @@ impl Huffman {
     }
 }
 
+/// The error of reading a value of the kind `what` with `enc`.
+fn cannot_read<I>(enc: &Enc<I>, what: &str) -> std::io::Error {
+    match enc {
+        Enc::Unknown => unsupported("GAMMA encoding"),
+        Enc::Unreadable(codec) => std::io::Error::other(format!(
+            "CRAM encoding {codec} is not supported; rewrite the file with samtools view -C"
+        )),
+        _ => bad(what),
+    }
+}
+
 impl<I> Enc<I> {
     /// The same encoding with every block id mapped by `f`.
     pub(crate) fn map_ids<J>(&self, f: &impl Fn(&I) -> J) -> Enc<J> {
@@ -98,6 +115,7 @@ impl<I> Enc<I> {
                 bits: *bits,
             },
             Self::Unknown => Enc::Unknown,
+            Self::Unreadable(codec) => Enc::Unreadable(*codec),
         }
     }
 
@@ -106,7 +124,7 @@ impl<I> Enc<I> {
     pub(crate) fn blocks<'e>(&'e self, out: &mut Vec<&'e I>) -> bool {
         match self {
             Self::Null => false,
-            Self::Unknown => true,
+            Self::Unknown | Self::Unreadable(_) => true,
             Self::External(i) | Self::ByteArrayStop(_, i) => {
                 out.push(i);
                 false
@@ -141,7 +159,8 @@ fn read_enc(src: &mut Src<'_>) -> Result<Enc<i32>> {
             offset: itf8(&mut p)?,
             bits: u32::try_from(itf8(&mut p)?).map_err(|_| bad("beta bits"))?,
         },
-        _ => Enc::Unknown,
+        9 => Enc::Unknown,
+        other => Enc::Unreadable(other),
     })
 }
 
@@ -275,11 +294,18 @@ pub(crate) struct SliceHeader {
     pub(crate) md5: [u8; 16],
 }
 
+/// Most records accepted in a slice, whose count drives allocations before any record is read
+/// (`samtools` writes 10,000, and 100,000 with its `archive` profile).
+const MAX_SLICE_RECORDS: usize = 1 << 22;
+
 impl SliceHeader {
     pub(crate) fn parse(data: &[u8]) -> Result<Self> {
         let mut src = Src(data);
         let (ref_id, start, span) = (itf8(&mut src)?, itf8(&mut src)?, itf8(&mut src)?);
-        let records = usize::try_from(itf8(&mut src)?).map_err(|_| bad("record count"))?;
+        let records = usize::try_from(itf8(&mut src)?)
+            .ok()
+            .filter(|&n| n <= MAX_SLICE_RECORDS)
+            .ok_or_else(|| bad("record count"))?;
         let counter = ltf8(&mut src)?;
         itf8(&mut src)?;
         itf8_array(&mut src)?;
@@ -335,12 +361,12 @@ impl<'b> Streams<'b> {
     }
 
     /// `Ok` when every core byte was read (the last one's spare bits are padding): a slice
-    /// decoded with a misread core stream is an error, not shifted records.
+    /// whose core stream we may have misread is left to `noodles`, not given as shifted records.
     pub(crate) fn core_consumed(&self) -> Result<()> {
         if self.core.at.div_ceil(8) == self.core.src.len() {
             Ok(())
         } else {
-            Err(bad("core block not consumed exactly"))
+            Err(unsupported("core block not consumed exactly"))
         }
     }
 
@@ -414,7 +440,7 @@ impl<'b> Streams<'b> {
                 let v = self.core.bits(*bits)?;
                 Ok(v.cast_signed().wrapping_sub(*offset))
             }
-            _ => Err(bad("integer encoding")),
+            _ => Err(cannot_read(e, "integer encoding")),
         }
     }
 
@@ -453,7 +479,7 @@ impl<'b> Streams<'b> {
                 let value = self.take(*block, len + 1)?;
                 Ok(Cow::from(&value[..len]))
             }
-            _ => Err(bad("byte array encoding")),
+            _ => Err(cannot_read(enc, "byte array encoding")),
         }
     }
 }
