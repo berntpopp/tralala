@@ -441,9 +441,20 @@ fn bic_threshold(n: usize, num_snvs: usize, has_phase_evidence: bool) -> f64 {
 }
 
 /// `GQ` of a het-vs-hom decision `margin` nats from its threshold: 20 plus 4 per nat, the
-/// margin capped at 22.
-pub(crate) fn margin_gq(margin: f64) -> u32 {
-    (20 + f64_to_u32_clamped(margin.abs().min(22.0) * 4.0)).min(99)
+/// margin capped at 22, and at most the phred chance that the other genotype is right. The
+/// thresholds are the prior odds of a hom, so `margin` is the log posterior odds, scaled by
+/// `phred_scale` ([`LongGqParams::margin_phred_scale`]; `0`: no such cap): 3 at 0, 9 at 2, 15 at
+/// 3.5 nats.
+///
+/// [`LongGqParams::margin_phred_scale`]: crate::genotype::long::gq::LongGqParams
+pub(crate) fn margin_gq(margin: f64, phred_scale: f64) -> u32 {
+    let nats = margin.abs().min(22.0);
+    let gq = (20 + f64_to_u32_clamped(nats * 4.0)).min(99);
+    if phred_scale <= 0.0 {
+        return gq;
+    }
+    let phred = 10.0 * (nats * phred_scale).exp().ln_1p() / std::f64::consts::LN_10;
+    gq.min(f64_to_u32_clamped(phred.round()))
 }
 
 /// An unphased split judged by read lengths alone with the real-read slip kernel (#106); `None`
@@ -457,7 +468,7 @@ fn length_only_phase(
 ) -> Option<PhaseAssignment> {
     let mus = (c0.mu_units, c1.mu_units);
     (c0.modal_branch == c1.modal_branch)
-        .then(|| long_slip_kernel::kernel_phase(obs, locus, (mode, mus), &p.long_slip))
+        .then(|| long_slip_kernel::kernel_phase(obs, locus, (mode, mus), p))
         .flatten()
 }
 
@@ -549,7 +560,7 @@ pub(crate) fn phase_diploid_spanning(
     let same_length =
         has_phase_evidence && close && modes::shared_majority_mode(obs, (&c0, &c1), modes_of);
     let is_het = !close_unphased_noise && !same_length && delta_ll > bic_threshold;
-    let gq = margin_gq(delta_ll - bic_threshold);
+    let gq = margin_gq(delta_ll - bic_threshold, p.long_gq.margin_phred_scale);
 
     let ratio = p.long_phase_somatic_sd_ratio;
     let resp_h0 = is_het.then(|| somatic::refit_wide_split(so, resp, mode, (use_meth, ratio)));

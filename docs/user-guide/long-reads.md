@@ -60,7 +60,11 @@ A long-read call below `GQ` 10 gets `FILTER=LowGQ`, and an allele with a 95% int
 inside one clinical band, no allele is low-support or somatic, and the status is not `inconclusive`: past read
 length, the band is what a report needs. Such a call that is still below the `GQ` floor carries `STR_FLAGS=SizeUncertain`.
 
-An allele seen in a single spanning read gets `STR_FLAGS=SINGLE_READ_ALLELE` and `STR_ZYG=inconclusive`.
+`GQ` is also at most the phred chance that the other het-or-hom reading of the reads is the right one: a call at
+the edge between a het and a hom gets 3 and is filtered, a clear one keeps its `GQ`
+(`long_gq.margin_phred_scale`).
+
+An allele seen in one or two spanning reads gets `STR_FLAGS=SINGLE_READ_ALLELE` and `STR_ZYG=inconclusive`.
 
 ## Sink tracts on long reads
 
