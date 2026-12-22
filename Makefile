@@ -10,7 +10,7 @@ check-full: ## Run full quality gate suite including docs, shear, typos, and den
 	./scripts/check.sh full
 
 test: ## Run workspace tests with cargo-nextest
-	cargo nextest run --workspace --all-targets
+	cargo nextest run --workspace --all-targets --all-features
 
 lint: ## Run clippy across all workspace targets and features
 	cargo clippy --workspace --all-targets --all-features -- -D warnings
@@ -19,10 +19,10 @@ fmt: ## Format all Rust code in workspace
 	cargo fmt --all
 
 deny: ## Run cargo-deny audit
-	cargo deny check
+	cargo deny --all-features check
 
 cov: ## Run test coverage report with cargo-llvm-cov
-	cargo llvm-cov nextest --workspace
+	cargo llvm-cov nextest --workspace --all-features
 
 dist: ## Build the default x86_64 release archive into dist/ (needs cargo-zigbuild + zig)
 	./scripts/release/package.sh x86_64-unknown-linux-gnu x86_64-unknown-linux-gnu x86-64-v2
