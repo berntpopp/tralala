@@ -46,3 +46,24 @@ fn only_a_motif_the_reference_reads_backwards_is_noted() -> Result<(), crate::er
     assert_eq!(note(&compound, &tract)?, None);
     Ok(())
 }
+
+/// Long units differ from copy to copy, and are too long to compare base by base in every
+/// rotation: their pieces tell the strand.
+#[test]
+fn a_long_unit_with_changed_copies_is_noted() -> Result<(), crate::error::CoreError> {
+    let mut rng = crate::rng::RngStream::new(3, "STRAND");
+    let unit: Vec<u8> = (0..2_000)
+        .map(|_| b"ACGT"[usize::try_from(rng.next_u64() % 4).unwrap_or(0)])
+        .collect();
+    let mut tract = unit.repeat(3);
+    for at in (500..tract.len()).step_by(1_000) {
+        tract[at] = crate::seq::complement_base(tract[at]);
+    }
+    for (motif, noted) in [(unit.clone(), false), (revcomp_bytes(&unit), true)] {
+        let motif = String::from_utf8_lossy(&motif).into_owned();
+        let line = format!("chr1\t100\t6100\tL\t{motif}\n");
+        let locus = parse_bed_catalog(&line)?.remove(0);
+        assert_eq!(note(&locus, &tract)?.is_some(), noted);
+    }
+    Ok(())
+}

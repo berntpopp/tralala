@@ -1,21 +1,28 @@
 //! Catalogue lines whose motif is written on the other strand than the reference reads it.
 
+use std::collections::HashSet;
+
 use super::types::LocusSpec;
 use crate::genotype::LocusRefContext;
 use crate::seq::revcomp_bytes;
 
-/// Bases of `tract` at which a whole unit of one of `motifs`, in any rotation, starts.
+/// Bases of a unit compared at once: a whole unit up to this length, pieces of a longer one,
+/// which are cheap to look up and survive the differences between long copies.
+const WORD_BP: usize = 16;
+
+/// Bases of `tract` at which a whole unit of one of `motifs` starts, in any rotation; of a unit
+/// past [`WORD_BP`], a piece that long. Time grows with the lengths, not with their product.
 fn unit_starts(tract: &[u8], motifs: &[Vec<u8>]) -> usize {
-    let rotated = |unit: &[u8], m: &[u8]| {
-        (0..m.len()).any(|r| unit[..m.len() - r] == m[r..] && unit[m.len() - r..] == m[..r])
-    };
-    (0..tract.len())
-        .filter(|&i| {
-            motifs
-                .iter()
-                .any(|m| (tract.get(i..i + m.len())).is_some_and(|u| rotated(u, m)))
-        })
-        .count()
+    let mut hit = vec![false; tract.len()];
+    for m in motifs.iter().filter(|m| !m.is_empty()) {
+        let k = m.len().min(WORD_BP);
+        let round: Vec<u8> = m.iter().chain(&m[..k - 1]).copied().collect();
+        let words: HashSet<&[u8]> = round.windows(k).collect();
+        for (h, w) in hit.iter_mut().zip(tract.windows(k)) {
+            *h |= words.contains(w);
+        }
+    }
+    hit.iter().filter(|&&h| h).count()
 }
 
 /// Advice for a catalogue line (not a pack) whose reference tract is mostly the reverse
