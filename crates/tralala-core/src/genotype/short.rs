@@ -11,6 +11,7 @@ use crate::genotype::fragment::{
     scale_ultra_deep_cn_inputs,
 };
 use crate::genotype::gc_dropout::{IrrDropout, irr_dropout};
+use crate::genotype::ln_product::ln_irr_count;
 use crate::genotype::params::ShortModelParams;
 use crate::genotype::posterior::{Posterior as PosteriorSummary, solve_tuples};
 use crate::genotype::segment_states::{enclosing_factor, write_state_allele};
@@ -28,7 +29,7 @@ use crate::genotype::tail_anchor::partial_state_factor;
 use crate::genotype::types::{AssayMode, CalledAllele, LocusCall, LocusJob, sort_coupled_alleles};
 use crate::genotype::uncounted_states::run_factors;
 use crate::genotype::{mc_split, motif_tally, no_reads};
-use crate::num::{f64_to_u32_clamped, ln_neg_binomial_pmf, u32_to_f64, usize_to_f64};
+use crate::num::{f64_to_u32_clamped, u32_to_f64, usize_to_f64};
 use crate::repeat_mut::evaluate_short_locus_mut;
 
 /// Allocated external `PairedIrr` counts and capture efficiency for one locus (`Opus C5, M3`).
@@ -338,7 +339,7 @@ fn score_genotype_tuple(indices: &[usize], tbl: &ModelTables) -> f64 {
             mu_m = s.mul_add(tbl.points[g_i].motif_mu_irr[m_i], mu_m);
         }
         if k_irr > 0 || mu_m > p.irr_background_mean + 1e-6 {
-            ln_prob += ln_neg_binomial_pmf(k_irr, mu_m, phi);
+            ln_prob += ln_irr_count(k_irr, mu_m, phi);
         }
     }
     // A power likelihood: the prior stays, the reads count for `n0` (`depth_temper`).
