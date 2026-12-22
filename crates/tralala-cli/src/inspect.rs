@@ -10,13 +10,14 @@ use crate::build_check::BuildCheck;
 use crate::catalog::{load_combined_catalog, warn_opposite_strands};
 use crate::cli::{ProfileArgs, ValidateCatalogArgs};
 use crate::output::{prepare_single, write_single};
-use crate::run::open_reference;
+use crate::run::{open_reference, print_notes};
 
 /// `profile`: the in-repeat read counts of one `BAM`.
 pub(crate) fn run_profile<W: Write>(args: &ProfileArgs, stdout_sink: &mut W) -> Result<(), String> {
     let out = prepare_single(("--reads", &[Some(&args.bam)]), args.out.as_deref(), "TSV")?;
     let prof = profile_bam_file(&args.bam)
         .map_err(|e| format!("BAM profiling failed on '{}': {e}", args.bam.display()))?;
+    print_notes(&prof.notes);
     write_single(out, stdout_sink, |mut w| {
         write_profile_tsv(&mut w, &prof).map_err(|e| e.to_string())
     })

@@ -2,6 +2,7 @@
 
 use super::{AnchoredIrrFrag, ClassifiedFragments, ClassifyEnv, FlankingPartialFrag};
 use crate::genotype::fragment_anchor::ReadAnchorHit;
+use crate::genotype::local_pairs::own_pair_motif;
 use crate::genotype::types::RawReadRecord;
 
 #[derive(Clone)]
@@ -28,18 +29,9 @@ pub(super) fn try_pure_paired_irr(
     if placed(r1, hits.0) || placed(r2, hits.1) || hits.0.ambiguous_end || hits.1.ambiguous_end {
         return None;
     }
-    let uk = env.unit_kmers();
-    let min_pur = if uk.is_some() {
-        env.p.pair_irr_min_purity_kmers
-    } else {
-        env.p.pair_irr_min_purity
-    };
-    let (cm1, p1) = env.irr_purity(&r1.seq)?;
-    let (cm2, p2) = env.irr_purity(&r2.seq)?;
-    let same_vntr = cm1 == cm2
-        || (env.locus.canonical_motifs.contains(&cm1) && env.locus.canonical_motifs.contains(&cm2));
-    (p1 >= min_pur && p2 >= min_pur && same_vntr).then(|| PendingPairedIrr {
-        motif: cm1,
+    let own = (env.locus, env.unit_kmers());
+    own_pair_motif((&r1.seq, &r2.seq), own, &env.p).map(|motif| PendingPairedIrr {
+        motif,
         qname: r1.qname.clone(),
         fallback: None,
     })

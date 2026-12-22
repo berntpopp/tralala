@@ -4,7 +4,9 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 use tralala_core::catalog::{Karyotype, parse_trgt_catalog};
-use tralala_core::genotype::{AssayMode, GenotypeConfig, TechMode, genotype_locus};
+use tralala_core::genotype::{
+    AssayMode, GenotypeConfig, ShortModelParams, TechMode, genotype_locus,
+};
 use tralala_core::rng::RngStream;
 use tralala_core::seq::canonical_motif;
 use tralala_io::IoError;
@@ -14,7 +16,7 @@ use tralala_io::bam::{
 };
 use tralala_io::bgzf::{BGZF_EOF_BLOCK, VirtualOffset, write_bgzf_block};
 use tralala_io::fasta::IndexedFasta;
-use tralala_io::harvest::SinkTract;
+use tralala_io::harvest::SinkSweep;
 use tralala_io::harvest::{
     bam_record_to_raw, harvest_bam_loci, harvest_fastq_loci, infer_sex_from_index,
     profile_bam_file, write_profile_tsv,
@@ -23,18 +25,17 @@ use tralala_io::harvest::{
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 /// No reference sinks, no mate-rescue window cap.
-fn no_sinks() -> (&'static [SinkTract], usize, u64, u64, SinkGateParams, usize) {
-    let anchor_bp = tralala_core::genotype::ShortModelParams::default().min_anchor_bp;
-    (
-        &[],
-        usize::MAX,
-        u64::MAX,
-        1 << 20,
-        SinkGateParams::DEFAULT,
-        anchor_bp,
-    )
+fn no_sinks() -> SinkSweep<'static> {
+    SinkSweep {
+        sinks: &[],
+        model: ShortModelParams {
+            max_rescue_windows_per_locus: usize::MAX,
+            sink_fetch_window_bp: u64::MAX,
+            ..ShortModelParams::default()
+        },
+    }
 }
-use tralala_core::genotype::sink_gate::{PureIrrParams, SinkGateParams};
+use tralala_core::genotype::sink_gate::PureIrrParams;
 
 /// Short-read `FASTQ` harvest with the default pure-`IRR` tests.
 const SHORT_READ: (TechMode, PureIrrParams) = (TechMode::ShortRead, PureIrrParams::DEFAULT);

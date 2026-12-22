@@ -137,32 +137,53 @@ fn len32(n: usize) -> u32 {
     u32::try_from(n).unwrap_or(u32::MAX)
 }
 
+/// A reference span as held: `BAM` and `CRAM` coordinates are `i32`, so `end0 - pos0` fits
+/// (negative only for a read without a contig, whose `end0` is `-1`).
+fn span32(pos0: i64, end0: i64) -> i32 {
+    let span = end0.saturating_sub(pos0);
+    debug_assert!(i32::try_from(span).is_ok(), "read spanning {span} bp");
+    i32::try_from(span).unwrap_or(i32::MAX)
+}
+
+/// [`HeldRead::bits`]: split alignment (`SA:Z`).
+const HAS_SA: u8 = 1;
+/// [`HeldRead::bits`]: harvested off target.
+const OFF_TARGET: u8 = 1 << 1;
+/// [`HeldRead::bits`]: `hp`, `rq` or `cpg_meth` is present (else the field is a filler zero).
+const HAS_HP: u8 = 1 << 2;
+const HAS_RQ: u8 = 1 << 3;
+const HAS_CPG: u8 = 1 << 4;
+
+const fn bit(on: bool, mask: u8) -> u8 {
+    if on { mask } else { 0 }
+}
+
 /// One held read: [`RawReadRecord`] scalars plus one blob of `qname | seq | qual | CIGAR`, with
-/// `seq` and `qual` each packed by its own palette.
+/// `seq` and `qual` each packed by its own palette. 96 bytes: a short-read harvest holds
+/// millions, so optional fields share one presence byte instead of an `Option` tag each.
 #[derive(Debug, Clone, PartialEq)]
 pub struct HeldRead {
     blob: Blob,
-    /// `u32` (with the `Blob` tag the struct stays at its 112 bytes).
     qname_len: u32,
     seq_len: u32,
-    qual_len: usize,
+    qual_len: u32,
+    /// `end0 - pos0` ([`span32`]).
+    ref_span: i32,
     /// Palette lengths of `seq` and `qual` (`0`: held verbatim).
     seq_pal: u8,
     qual_pal: u8,
-    has_sa: bool,
-    off_target: bool,
-    flag: u16,
+    bits: u8,
     mapq: u8,
-    hp: Option<u8>,
+    hp: u8,
+    flag: u16,
     ref_id: i32,
     next_ref_id: i32,
     tlen: i32,
     lead_soft_clip: u32,
     trail_soft_clip: u32,
-    rq: Option<f32>,
-    cpg_meth: Option<f32>,
+    rq: f32,
+    cpg_meth: f32,
     pos0: i64,
-    end0: i64,
     next_pos0: i64,
 }
 
@@ -204,31 +225,39 @@ impl HeldRead {
             blob: Blob::Own(blob.into_boxed_slice()),
             qname_len: len32(qname.len()),
             seq_len: len32(seq.len()),
-            qual_len: qual.len(),
+            qual_len: len32(qual.len()),
+            ref_span: span32(pos0, end0),
             seq_pal: seq_pal.1,
             qual_pal: qual_pal.1,
-            has_sa,
-            off_target,
+            bits: bit(has_sa, HAS_SA)
+                | bit(off_target, OFF_TARGET)
+                | bit(hp.is_some(), HAS_HP)
+                | bit(rq.is_some(), HAS_RQ)
+                | bit(cpg_meth.is_some(), HAS_CPG),
             flag,
             mapq,
-            hp,
+            hp: hp.unwrap_or(0),
             ref_id,
             next_ref_id,
             tlen,
             lead_soft_clip,
             trail_soft_clip,
-            rq,
-            cpg_meth,
+            rq: rq.unwrap_or(0.0),
+            cpg_meth: cpg_meth.unwrap_or(0.0),
             pos0,
-            end0,
             next_pos0,
         }
     }
 
+    const fn has(&self, mask: u8) -> bool {
+        self.bits & mask != 0
+    }
+
     /// `self` with its `cpg_meth` replaced.
     #[must_use]
-    pub const fn with_cpg_meth(mut self, cpg_meth: Option<f32>) -> Self {
-        self.cpg_meth = cpg_meth;
+    pub fn with_cpg_meth(mut self, cpg_meth: Option<f32>) -> Self {
+        self.cpg_meth = cpg_meth.unwrap_or(0.0);
+        self.bits = (self.bits & !HAS_CPG) | bit(cpg_meth.is_some(), HAS_CPG);
         self
     }
 
@@ -247,6 +276,50 @@ impl HeldRead {
         &self.blob[..self.qname_len as usize]
     }
 
+    /// `SAM` flags.
+    #[must_use]
+    pub const fn flag(&self) -> u16 {
+        self.flag
+    }
+
+    /// Reference contig id (`-1` if unplaced).
+    #[must_use]
+    pub const fn ref_id(&self) -> i32 {
+        self.ref_id
+    }
+
+    /// Mapping quality.
+    #[must_use]
+    pub const fn mapq(&self) -> u8 {
+        self.mapq
+    }
+
+    /// Where the mate is placed: reference id and `0`-based start (`-1` without a place).
+    #[must_use]
+    pub const fn mate_place(&self) -> (i32, i64) {
+        (self.next_ref_id, self.next_pos0)
+    }
+
+    /// `[pos0, end0)` on that contig (`(-1, -1)` if unplaced).
+    #[must_use]
+    pub fn ref_span(&self) -> (i64, i64) {
+        (self.pos0, self.pos0 + i64::from(self.ref_span))
+    }
+
+    /// Whether the read was recruited off target ([`RawReadRecord::off_target`]).
+    #[must_use]
+    pub const fn is_off_target(&self) -> bool {
+        self.has(OFF_TARGET)
+    }
+
+    /// The read's bases alone: qualities and `CIGAR` stay packed.
+    #[must_use]
+    pub fn seq(&self) -> Vec<u8> {
+        let (pal, len) = (usize::from(self.seq_pal), self.seq_len as usize);
+        let rest = &self.blob[self.qname_len as usize..];
+        unpack(&rest[..held_len(len, pal)], pal, len)
+    }
+
     /// The read as pushed.
     #[must_use]
     pub fn decode(&self) -> RawReadRecord {
@@ -254,10 +327,11 @@ impl HeldRead {
         let seq_len = self.seq_len as usize;
         let rest = &self.blob[self.qname_len as usize..];
         let (seq, rest) = rest.split_at(held_len(seq_len, seq_pal));
-        let (qual, cigar) = rest.split_at(held_len(self.qual_len, qual_pal));
+        let qual_len = self.qual_len as usize;
+        let (qual, cigar) = rest.split_at(held_len(qual_len, qual_pal));
         RawReadRecord {
             seq: unpack(seq, seq_pal, seq_len),
-            qual: unpack(qual, qual_pal, self.qual_len),
+            qual: unpack(qual, qual_pal, qual_len),
             cigar_ops: cigar
                 .as_chunks::<4>()
                 .0
@@ -277,20 +351,20 @@ impl HeldRead {
             qual: Vec::new(),
             ref_id: self.ref_id,
             pos0: self.pos0,
-            end0: self.end0,
+            end0: self.ref_span().1,
             mapq: self.mapq,
             flag: self.flag,
             next_ref_id: self.next_ref_id,
             next_pos0: self.next_pos0,
             tlen: self.tlen,
-            hp: self.hp,
-            rq: self.rq,
-            cpg_meth: self.cpg_meth,
-            has_sa: self.has_sa,
+            hp: self.has(HAS_HP).then_some(self.hp),
+            rq: self.has(HAS_RQ).then_some(self.rq),
+            cpg_meth: self.has(HAS_CPG).then_some(self.cpg_meth),
+            has_sa: self.has(HAS_SA),
             lead_soft_clip: self.lead_soft_clip,
             trail_soft_clip: self.trail_soft_clip,
             cigar_ops: Vec::new(),
-            off_target: self.off_target,
+            off_target: self.is_off_target(),
         }
     }
 }
@@ -344,19 +418,33 @@ impl ReadBag {
     pub fn hp_spanning(&self, (start0, end): (i64, i64)) -> (u64, u64) {
         // Unmapped, secondary, QC-fail, supplementary.
         const SKIP: u16 = 0x4 | 0x100 | 0x200 | 0x800;
-        let spanning = self
-            .0
-            .iter()
-            .filter(|r| r.flag & SKIP == 0 && !r.off_target && r.pos0 <= start0 && r.end0 >= end);
+        let spanning = self.0.iter().filter(|r| {
+            let (pos0, end0) = r.ref_span();
+            r.flag & SKIP == 0 && !r.is_off_target() && pos0 <= start0 && end0 >= end
+        });
+        // An untagged read holds `hp` 0.
         spanning.fold((0, 0), |(t, n), r| {
-            (t + u64::from(matches!(r.hp, Some(1 | 2))), n + 1)
+            (t + u64::from(matches!(r.hp, 1 | 2)), n + 1)
         })
+    }
+
+    /// The held reads, in push order.
+    pub fn iter(&self) -> std::slice::Iter<'_, HeldRead> {
+        self.0.iter()
     }
 
     /// Every held read's [`HeldRead::head`], in push order: no sequence is unpacked.
     #[must_use]
     pub fn heads(&self) -> Vec<RawReadRecord> {
         self.0.iter().map(HeldRead::head).collect()
+    }
+}
+
+impl<'a> IntoIterator for &'a ReadBag {
+    type Item = &'a HeldRead;
+    type IntoIter = std::slice::Iter<'a, HeldRead>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter()
     }
 }
 

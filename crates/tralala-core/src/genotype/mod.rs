@@ -22,6 +22,7 @@ pub mod hemizygous;
 mod insert_kde;
 mod insert_window;
 mod irr_robust;
+mod local_pairs;
 mod locus_timing;
 pub mod long;
 pub(crate) mod long_phase;
@@ -70,6 +71,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use rayon::prelude::*;
 
 pub use calibrate::SampleProfile;
+pub use local_pairs::LocusPairRule;
 pub use params::ShortModelParams;
 pub use read_bag::{HeldLocusInput, HeldRead, LocusSource, ReadBag};
 pub use types::{
