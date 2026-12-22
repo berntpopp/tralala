@@ -36,6 +36,21 @@ fn a_read_aligned_past_the_span_projects_it_onto_its_leading_clip() {
     }
 }
 
+/// The mirror: a read whose alignment ends before the span holds it in its trailing clip. It
+/// projected to nothing. Without a clip there, or with one at the far end only, it still does.
+#[test]
+fn a_read_aligned_before_the_span_projects_it_onto_its_trailing_clip() {
+    for pos0 in [0, 20, 49] {
+        assert_eq!(project(pos0, &[(50, M), (3_000, S)]), Some((50, 3_050)));
+        assert_eq!(
+            project(pos0, &[(9, S), (50, M), (3_000, S), (7, H)]),
+            Some((59, 3_059))
+        );
+        assert_eq!(project(pos0, &[(50, M)]), None);
+        assert_eq!(project(pos0, &[(3_000, S), (50, M)]), None);
+    }
+}
+
 /// Reads aligned to a base of the span, or ending at its start, project as before.
 #[test]
 fn a_read_aligned_to_the_span_projects_its_aligned_bases() {
