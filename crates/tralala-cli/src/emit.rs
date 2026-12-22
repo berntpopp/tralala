@@ -26,6 +26,8 @@ pub(crate) struct OutputHead<'a> {
     pub(crate) tract: Option<&'a str>,
     /// The whole `##tralala_haplotags=` line.
     pub(crate) haplotags: Option<&'a str>,
+    /// The pack loci whose repeat the reference does not hold (`##tralala_reference_mismatch=`).
+    pub(crate) mismatch: &'a [String],
     /// The `JSON` `provenance` object (built only with `--json`: no hashing otherwise).
     pub(crate) provenance: Option<&'a Provenance>,
 }
@@ -152,6 +154,10 @@ pub(crate) fn vcf_meta(
     );
     meta.extend(head.tract.map(|t| format!("##tralala_tract_survival={t}")));
     meta.extend(head.haplotags.map(str::to_owned));
+    if !head.mismatch.is_empty() {
+        let loci = head.mismatch.join(",");
+        meta.push(format!("##tralala_reference_mismatch=<Loci=\"{loci}\">"));
+    }
     meta.extend(inputs_line);
     meta
 }
