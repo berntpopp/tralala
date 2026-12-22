@@ -52,6 +52,27 @@ pub struct PassGqParams {
     pub thin_het_max_minor_share: f64,
 }
 
+/// What the reads that do not enclose the tract show of an allele's length.
+#[derive(Debug, Default)]
+pub(crate) struct TailLengths {
+    /// `(units, bp)` of an allele whose far end the tail shows too (fixed-end libraries).
+    pub(crate) shown: Vec<(u32, u32)>,
+    /// Length of every other tail: the allele is at least as long.
+    pub(crate) open_bp: Vec<u32>,
+}
+
+impl TailLengths {
+    /// Every flanking partial an open tail.
+    pub(crate) fn open(frags: &ClassifiedFragments) -> Self {
+        Self {
+            shown: Vec::new(),
+            open_bp: (frags.flanking_partials.iter())
+                .map(|f| f.overhang_bp)
+                .collect(),
+        }
+    }
+}
+
 impl PassGqParams {
     /// The defaults.
     pub const DEFAULT: Self = Self {
@@ -66,26 +87,26 @@ impl PassGqParams {
     };
 
     /// The short-read caps and flags of a finished call: [`Self::cap_thin_pm1`] (ws-9d),
-    /// [`Self::cap_unenclosable`] (#84) and [`Self::flag_thin_het`] (#111).
+    /// [`Self::cap_unenclosable`] (#84) and [`Self::flag_thin_het`] (#111). `tails`: what the
+    /// reads that do not enclose the tract show of it.
     pub(crate) fn short_caps(
         &self,
         call: &mut LocusCall,
         prof: &SampleProfile,
-        frags: &ClassifiedFragments,
+        (frags, tails): (&ClassifiedFragments, &TailLengths),
     ) {
-        let bp = |e: &super::fragment::EnclosingFrag| {
-            u32::try_from(e.repeat_seq.len()).unwrap_or(u32::MAX)
+        let enclosed = |e: &super::fragment::EnclosingFrag| {
+            let bp = u32::try_from(e.repeat_seq.len()).unwrap_or(u32::MAX);
+            (e.best_decomp.repcn, bp)
         };
         let reads: Vec<(u32, u32)> = (frags.enclosing.iter())
-            .map(|e| (e.best_decomp.repcn, bp(e)))
+            .map(enclosed)
+            .chain(tails.shown.iter().copied())
             .collect();
         self.cap_thin_pm1(call, &units_by_bp(&call.alleles, &reads));
         self.cap_unenclosable(call, prof, frags);
-        let enclosing_bp: Vec<u32> = frags.enclosing.iter().map(bp).collect();
-        let partial_bp: Vec<u32> = (frags.flanking_partials.iter())
-            .map(|f| f.overhang_bp)
-            .collect();
-        self.flag_thin_het(call, &enclosing_bp, &partial_bp);
+        let reads_bp: Vec<u32> = reads.iter().map(|r| r.1).collect();
+        self.flag_thin_het(call, &reads_bp, &tails.open_bp);
     }
 
     /// Sets `LowSupport` on a short-read het whose minor allele is thin (`thin_het_*`):

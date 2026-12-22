@@ -13,6 +13,7 @@ use crate::genotype::fragment::{
 use crate::genotype::gc_dropout::{IrrDropout, irr_dropout};
 use crate::genotype::ln_product::ln_irr_count;
 use crate::genotype::params::ShortModelParams;
+use crate::genotype::pass_gq::TailLengths;
 use crate::genotype::posterior::{Posterior as PosteriorSummary, solve_tuples};
 use crate::genotype::segment_states::{enclosing_factor, write_state_allele};
 use crate::genotype::short_allele::materialize_short_allele;
@@ -611,7 +612,9 @@ fn final_gq(
     prof: &SampleProfile,
 ) {
     call.gq = call.gq.min(segment_supra_gq(post, tbl).unwrap_or(u32::MAX));
-    prof.short_model.pass_gq.short_caps(call, prof, frags);
+    prof.short_model
+        .pass_gq
+        .short_caps(call, prof, (frags, &TailLengths::open(frags)));
 }
 
 /// [`genotype_short_locus`] and the call's #18 size-window `GQ` (before [`segment_supra_gq`]),
