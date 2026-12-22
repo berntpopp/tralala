@@ -1,8 +1,8 @@
-//! Subcommand execution engine (`call`, `profile`, `validate-catalog`) with deterministic `Rayon` reduction.
+//! Subcommand execution engine (`call`, `sinks`) with deterministic `Rayon` reduction.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs::{self, File};
-use std::io::{self, BufWriter, Write};
+use std::fs;
+use std::io::{self, Write};
 use std::path::Path;
 
 use tralala_core::catalog::{ChromClass, Karyotype, LocusSpec, SexInferenceParams, SexReport};
@@ -12,25 +12,25 @@ use tralala_core::genotype::{
     GenotypeConfig, HeldLocusInput, LocusCall, ShortModelParams, TechMode,
     genotype_batch_with_irr_deconv,
 };
-use tralala_core::vcf::{write_json_report_with_sinks, write_tsv_report, write_vcf_filtered};
 use tralala_io::fasta::IndexedFasta;
 use tralala_io::harvest::{
-    HarvestedDataset, SinkTract, harvest_bam_loci, harvest_fastq_loci, profile_bam_file,
+    HarvestedDataset, SinkTract, harvest_bam_loci, harvest_fastq_loci,
     ref_sinks::{
         all_canonical_motifs, degenerate_motif, find_degenerate_tracts, find_period_tracts,
         find_pure_tracts, keep_longest_per_motif, write_sink_bed,
     },
-    resolve_locus_and_context, write_profile_tsv,
 };
 
-use crate::catalog::{load_catalog_and_packs, load_combined_catalog};
-use crate::cli::{CallArgs, Command, ProfileArgs, SexArg, SinksArgs, ValidateCatalogArgs};
-use crate::provenance::for_call;
+use crate::catalog::load_combined_catalog;
+use crate::cli::{CallArgs, Command, SexArg, SinksArgs};
+use crate::emit::{CallOutputs, OutputHead, vcf_meta};
+use crate::inspect::{run_profile, run_validate_catalog};
+use crate::output::{prepare_single, write_single};
+use crate::provenance::{InputFile, RunSources, text_input};
 use crate::sinks::{
-    drop_unused_long_tracts, harvested_label, sample_tract_survival, select_irr_sinks,
+    drop_unused_long_tracts, harvested_label, reference_build, sample_tract_survival,
+    select_irr_sinks,
 };
-
-const OUT_BUF_BYTES: usize = 64 * 1024;
 
 /// Executes a parsed [`Command`], streaming default output into `stdout_sink`.
 pub fn execute_command<W: Write>(cmd: Command, stdout_sink: &mut W) -> Result<(), String> {
@@ -55,9 +55,26 @@ pub fn execute_command<W: Write>(cmd: Command, stdout_sink: &mut W) -> Result<()
 /// pages are never committed, so the cost is address space only.
 const WORKER_STACK_BYTES: usize = 4 << 20;
 
+/// Worker threads allowed on a machine with fewer cores: some runs oversubscribe on purpose, but
+/// thousands of threads only compete for the scheduler (1,000 took 44 s for a 0.25 s run).
+const MAX_OVERSUBSCRIBED_THREADS: usize = 64;
+
+/// `threads` cut to the larger of `cores` and [`MAX_OVERSUBSCRIBED_THREADS`].
+fn usable_threads(threads: usize, cores: usize) -> usize {
+    threads.clamp(1, cores.max(MAX_OVERSUBSCRIBED_THREADS))
+}
+
 fn build_pool(threads: usize) -> Result<rayon::ThreadPool, String> {
+    let cores = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
+    let used = usable_threads(threads, cores);
+    if used < threads {
+        let _ = writeln!(
+            io::stderr().lock(),
+            "tralala: warning: --threads {threads} on {cores} cores: using {used} (the output does not depend on it)"
+        );
+    }
     rayon::ThreadPoolBuilder::new()
-        .num_threads(threads.max(1))
+        .num_threads(used)
         .stack_size(WORKER_STACK_BYTES)
         .build()
         .map_err(|e| format!("failed building Rayon thread pool: {e}"))
@@ -112,7 +129,7 @@ fn debug_irr_pool(ds: &HarvestedDataset) {
     }
 }
 
-fn is_cram(path: &Path) -> bool {
+pub(crate) fn is_cram(path: &Path) -> bool {
     path.extension()
         .is_some_and(|e| e.eq_ignore_ascii_case("cram"))
 }
@@ -237,20 +254,38 @@ fn sink_fetch<'a>(
 /// Catalogue size above which `call` warns (design §4.10).
 const SCALE_WARN_LOCI: usize = 50_000;
 
-/// Short-read model parameters: defaults, overridden by the `--model-params` JSON object.
-/// `--model-params` (defaults without it) and, for the `##tralala_model_params=` provenance
-/// line, the override file re-serialized compactly with sorted keys.
-fn load_model_params(path: Option<&Path>) -> Result<(ShortModelParams, Option<String>), String> {
+/// The short-read model parameters of a run.
+struct ModelParams {
+    params: ShortModelParams,
+    /// The override file re-serialized compactly with sorted keys (`##tralala_model_params=`).
+    overrides: Option<String>,
+    /// The override file as read, for the provenance.
+    file: Option<InputFile>,
+}
+
+/// The defaults, overridden by the `--model-params` `JSON` object if one is given.
+fn load_model_params(path: Option<&Path>) -> Result<ModelParams, String> {
     let Some(path) = path else {
-        return Ok((ShortModelParams::default(), None));
+        return Ok(ModelParams {
+            params: ShortModelParams::default(),
+            overrides: None,
+            file: None,
+        });
     };
     let text = fs::read_to_string(path)
         .map_err(|e| format!("failed reading --model-params '{}': {e}", path.display()))?;
     let invalid =
         |e: &dyn std::fmt::Display| format!("invalid --model-params '{}': {e}", path.display());
-    let params = ShortModelParams::from_json(&text).map_err(|e| invalid(&e))?;
     let value: serde_json::Value = serde_json::from_str(&text).map_err(|e| invalid(&e))?;
-    Ok((params, Some(value.to_string())))
+    // serde would fill the parameters from an array by position.
+    if !value.is_object() {
+        return Err(invalid(&"want a JSON object of parameter names"));
+    }
+    Ok(ModelParams {
+        params: ShortModelParams::from_json(&text).map_err(|e| invalid(&e))?,
+        overrides: Some(value.to_string()),
+        file: Some(text_input("model_params", path, &text)),
+    })
 }
 
 /// Harvests locus reads from the `BAM` or `FASTQ` input of `args`.
@@ -351,23 +386,55 @@ fn effective_tech(args: &CallArgs, platform_hint: Option<TechMode>) -> TechMode 
     }
 }
 
-fn open_reference(path: &Path) -> Result<IndexedFasta, String> {
+/// Opens the indexed reference, with a hint when only its index is missing.
+pub(crate) fn open_reference(path: &Path) -> Result<IndexedFasta, String> {
+    let mut fai = path.as_os_str().to_os_string();
+    fai.push(".fai");
+    if path.is_file() && !Path::new(&fai).exists() {
+        return Err(format!(
+            "reference '{}' has no index '{}': make it with samtools faidx",
+            path.display(),
+            Path::new(&fai).display()
+        ));
+    }
     IndexedFasta::open(path)
         .map_err(|e| format!("failed opening reference '{}': {e}", path.display()))
 }
 
-fn run_call<W: Write>(args: &CallArgs, stdout_sink: &mut W) -> Result<(), String> {
-    let (started, _) = crate::provenance::clock()?;
-    let (mut short_model, overrides) = load_model_params(args.model_params.as_deref())?;
-    short_model.read_evidence.enabled |= args.read_evidence;
-    let fasta = open_reference(&args.reference)?;
-    let (raw_loci, pack_files) = load_catalog_and_packs(
+/// The locus set, the reference checked against its build, and the run record so far.
+fn load_loci(
+    args: &CallArgs,
+    fasta: &IndexedFasta,
+    started: u64,
+    model_file: Option<InputFile>,
+) -> Result<(Vec<LocusSpec>, Option<crate::provenance::Provenance>), String> {
+    let catalog = load_combined_catalog(
         args.packs.as_deref(),
         args.catalog.as_deref(),
         args.catalog_format,
         &args.build,
     )?;
-    warn_scale(raw_loci.len());
+    warn_scale(catalog.loci.len());
+    let reads = crate::headers::read_all(args);
+    let headers: Vec<_> = reads.iter().filter_map(|r| r.header.as_ref()).collect();
+    crate::headers::note_missing_contigs(&headers, &catalog.loci);
+    let sources = RunSources {
+        catalog: &catalog.sources,
+        reads: &reads,
+        reference_build: reference_build(fasta),
+    };
+    let prov = crate::provenance::begin(args, started, &sources, model_file)?;
+    Ok((catalog.loci, prov))
+}
+
+fn run_call<W: Write>(args: &CallArgs, stdout_sink: &mut W) -> Result<(), String> {
+    let (started, _) = crate::provenance::clock()?;
+    let outputs = CallOutputs::prepare(args)?;
+    let model = load_model_params(args.model_params.as_deref())?;
+    let mut short_model = model.params;
+    short_model.read_evidence.enabled |= args.read_evidence;
+    let fasta = open_reference(&args.reference)?;
+    let (raw_loci, mut prov) = load_loci(args, &fasta, started, model.file)?;
 
     let (mut sinks, sinks_label) = load_irr_sinks(args, &fasta)?;
     drop_unused_long_tracts(&mut sinks, args.assay, &short_model);
@@ -392,33 +459,27 @@ fn run_call<W: Write>(args: &CallArgs, stdout_sink: &mut W) -> Result<(), String
         max_long_reads: args.max_long_reads,
         short_model,
     };
-    let sample_name = args.sample.as_deref().unwrap_or(&ds.sample_name);
+    let sample = args.sample.as_deref().unwrap_or(&ds.sample_name);
     let calls = genotype_dataset_parallel(&ds, &cfg, &pool);
-    let sinks_label = harvested_label(
-        sinks_label,
-        sinks.iter().filter(|t| !t.long_read).count(),
-        ds.irr_sinks_used,
-        effective_tech.is_long_read(),
-    );
-    let mut prov = for_call(args, started, &pack_files, (sample_name, &ds.locus_reads))?;
-    let hp_meta = note_untagged(&ds, effective_tech, &cfg.short_model, prov.as_mut());
-    emit_call_outputs(
-        args,
-        (
-            sample_name,
-            &sinks_label,
-            &sex_report,
-            (
-                overrides.as_deref(),
-                tract_label.as_deref(),
-                hp_meta.as_deref(),
-            ),
-            prov.as_ref(),
-        ),
-        (&ds.contigs, &cfg.short_model),
-        &calls,
-        stdout_sink,
-    )?;
+    let n_sinks = sinks.iter().filter(|t| !t.long_read).count();
+    let long_read = effective_tech.is_long_read();
+    let sinks_label = harvested_label(sinks_label, n_sinks, ds.irr_sinks_used, long_read);
+    if let Some(p) = &mut prov {
+        p.finish(sample, &ds.locus_reads, (args.tech, effective_tech), &calls)?;
+    }
+    let haplotags = note_untagged(&ds, effective_tech, &cfg.short_model, prov.as_mut());
+    let head = OutputHead {
+        sample,
+        sinks_label: &sinks_label,
+        sex: &sex_report,
+        overrides: model.overrides.as_deref(),
+        tract: tract_label.as_deref(),
+        haplotags: haplotags.as_deref(),
+        provenance: prov.as_ref(),
+    };
+    let meta = vcf_meta(&head, &cfg.short_model, inputs_line(args));
+    let context = (ds.contigs.as_slice(), &cfg.short_model);
+    outputs.write((&head, &meta), context, &calls, stdout_sink)?;
     tralala_core::phase::mark("output write");
     Ok(())
 }
@@ -440,83 +501,6 @@ fn note_untagged(
     Some(note.meta)
 }
 
-/// `head` is the sample name, the reference sinks label (`##tralala_sinks=`, `JSON` `irr_sinks`),
-/// the sex report (`##tralala_sex=`, `JSON` `sex`) and the `--model-params` overrides
-/// (`##tralala_model_params=`, only when given) and the `JSON` `provenance` object (built
-/// only with `--json`: no hashing otherwise).
-/// Sample, sinks label, sex report, (`--model-params` overrides, tract survival, haplotags
-/// line) and provenance.
-type OutputHead<'a> = (
-    &'a str,
-    &'a str,
-    &'a SexReport,
-    (Option<&'a str>, Option<&'a str>, Option<&'a str>),
-    Option<&'a crate::provenance::Provenance>,
-);
-
-fn emit_call_outputs<W: Write>(
-    args: &CallArgs,
-    head: OutputHead<'_>,
-    (contigs, model): (&[(String, u64)], &ShortModelParams),
-    calls: &[LocusCall],
-    stdout_sink: &mut W,
-) -> Result<(), String> {
-    let mut bw = open_output(args.vcf_out.as_deref(), stdout_sink, "VCF")?;
-    let (sample_name, sinks_label, sex, (overrides, tract, haplotags), prov) = head;
-    let pass_gq = model.pass_gq;
-    let mut meta = vec![
-        format!("##tralala_sinks={sinks_label}"),
-        format!("##tralala_sex=<Value={},Source={}>", sex.value, sex.source),
-    ];
-    meta.push(format!(
-        "##tralala_low_gq_below=<ShortRead={},LongRead={}>",
-        pass_gq.low_gq_below_short, pass_gq.low_gq_below_long
-    ));
-    meta.extend(overrides.map(|j| format!("##tralala_model_params={j}")));
-    meta.extend(tract.map(|t| format!("##tralala_tract_survival={t}")));
-    meta.extend(haplotags.map(str::to_owned));
-    meta.extend(inputs_line(args));
-    write_vcf_filtered(&mut bw, (sample_name, &meta), contigs, calls, pass_gq)
-        .map_err(|e| e.to_string())?;
-    bw.flush().map_err(|e| e.to_string())?;
-    drop(bw);
-
-    if let Some(ref json_path) = args.json_out {
-        let mut bw = open_output(file_or_stdout(json_path), stdout_sink, "JSON")?;
-        let head = (sample_name, Some(sinks_label), Some(sex), prov);
-        write_json_report_with_sinks(&mut bw, head, contigs, calls).map_err(|e| e.to_string())?;
-        bw.flush().map_err(|e| e.to_string())?;
-    }
-
-    if let Some(ref tsv_path) = args.tsv_out {
-        let mut bw = open_output(file_or_stdout(tsv_path), stdout_sink, "TSV")?;
-        write_tsv_report(&mut bw, sample_name, contigs, calls).map_err(|e| e.to_string())?;
-        bw.flush().map_err(|e| e.to_string())?;
-    }
-    Ok(())
-}
-
-/// `-` selects `stdout` (`None`).
-fn file_or_stdout(path: &Path) -> Option<&Path> {
-    (path.as_os_str() != "-").then_some(path)
-}
-
-/// Buffered writer on `path`, or on `stdout_sink` when `path` is `None`.
-fn open_output<'a, W: Write>(
-    path: Option<&Path>,
-    stdout_sink: &'a mut W,
-    what: &str,
-) -> Result<BufWriter<Box<dyn Write + 'a>>, String> {
-    let sink: Box<dyn Write + 'a> = match path {
-        Some(p) => Box::new(
-            File::create(p)
-                .map_err(|e| format!("failed creating {what} '{}': {e}", p.display()))?,
-        ),
-        None => Box::new(stdout_sink),
-    };
-    Ok(BufWriter::with_capacity(OUT_BUF_BYTES, sink))
-}
-
 /// The catalogue's canonical motifs, sorted (what `tralala sinks` scans for).
 pub(crate) fn catalogue_motifs(loci: &[LocusSpec]) -> BTreeSet<Vec<u8>> {
     loci.iter()
@@ -531,20 +515,37 @@ pub(crate) fn catalogue_degenerate_motifs(loci: &[LocusSpec]) -> BTreeSet<Vec<u8
         .collect()
 }
 
+/// `sinks`: writes [`sinks_bed`].
+fn run_sinks<W: Write>(args: &SinksArgs, stdout_sink: &mut W) -> Result<(), String> {
+    let inputs = [
+        Some(&args.reference),
+        args.packs.as_ref(),
+        args.catalog.as_ref(),
+    ];
+    let out = prepare_single(
+        ("--reference, --packs or --catalog", &inputs),
+        args.out.as_deref(),
+        "BED",
+    )?;
+    let bed = sinks_bed(args)?;
+    write_single(out, stdout_sink, |w| {
+        w.write_all(bed.as_bytes()).map_err(|e| e.to_string())
+    })
+}
+
 /// Scans every reference contig for pure tracts of the catalogue's motifs (and with
 /// `--all-motifs-up-to`, of every short motif), and for mixed-unit tracts of its degenerate
 /// classes.
-fn run_sinks<W: Write>(args: &SinksArgs, stdout_sink: &mut W) -> Result<(), String> {
+fn sinks_bed(args: &SinksArgs) -> Result<String, String> {
     let mut wanted = all_canonical_motifs(args.all_motifs_up_to.unwrap_or(0));
     let mut classes = BTreeSet::new();
     if args.packs.is_some() || args.catalog.is_some() {
         let (p, c) = (args.packs.as_deref(), args.catalog.as_deref());
-        let loci = load_combined_catalog(p, c, args.catalog_format, &args.build)?;
+        let loci = load_combined_catalog(p, c, args.catalog_format, &args.build)?.loci;
         wanted.extend(catalogue_motifs(&loci));
         classes = catalogue_degenerate_motifs(&loci);
     }
-    let fasta = IndexedFasta::open(&args.reference)
-        .map_err(|e| format!("failed opening FASTA '{}': {e}", args.reference.display()))?;
+    let fasta = open_reference(&args.reference)?;
     let (mut tracts, mut long_tracts, mut mixed) = (Vec::new(), Vec::new(), Vec::new());
     for chrom in fasta.contig_names() {
         let len = fasta.contig_len(chrom).unwrap_or(0);
@@ -589,90 +590,43 @@ fn run_sinks<W: Write>(args: &SinksArgs, stdout_sink: &mut W) -> Result<(), Stri
     ] {
         bed.push_str(&write_sink_bed(&keep_longest_per_motif(t, n, per)));
     }
-    match &args.out {
-        Some(p) => fs::write(p, bed).map_err(|e| format!("failed writing '{}': {e}", p.display())),
-        None => stdout_sink
-            .write_all(bed.as_bytes())
-            .map_err(|e| e.to_string()),
-    }
+    Ok(bed)
 }
 
-fn run_profile<W: Write>(args: &ProfileArgs, stdout_sink: &mut W) -> Result<(), String> {
-    let prof = profile_bam_file(&args.bam)
-        .map_err(|e| format!("BAM profiling failed on '{}': {e}", args.bam.display()))?;
-    if let Some(ref out_path) = args.out {
-        let file = File::create(out_path)
-            .map_err(|e| format!("failed creating '{}': {e}", out_path.display()))?;
-        let mut bw = BufWriter::with_capacity(OUT_BUF_BYTES, file);
-        write_profile_tsv(&mut bw, &prof).map_err(|e| e.to_string())?;
-        bw.flush().map_err(|e| e.to_string())
-    } else {
-        let mut bw = BufWriter::with_capacity(OUT_BUF_BYTES, stdout_sink);
-        write_profile_tsv(&mut bw, &prof).map_err(|e| e.to_string())?;
-        bw.flush().map_err(|e| e.to_string())
-    }
-}
+#[cfg(test)]
+mod tests {
+    use super::{load_model_params, usable_threads};
 
-fn run_validate_catalog<W: Write>(
-    args: &ValidateCatalogArgs,
-    stdout_sink: &mut W,
-) -> Result<(), String> {
-    let loci = load_combined_catalog(
-        args.packs.as_deref(),
-        args.catalog.as_deref(),
-        args.catalog_format,
-        &args.build,
-    )?;
-    let fasta = match &args.reference {
-        Some(p) => Some(
-            IndexedFasta::open(p)
-                .map_err(|e| format!("failed opening reference '{}': {e}", p.display()))?,
-        ),
-        None => None,
-    };
-    if let Some(ref fa) = fasta {
-        for loc in &loci {
-            resolve_locus_and_context(loc, fa, TechMode::ShortRead)
-                .map_err(|e| format!("reference validation failed for locus '{}': {e}", loc.id))?;
+    #[test]
+    fn threads_are_cut_only_far_above_the_cores() {
+        assert_eq!(usable_threads(1, 4), 1);
+        assert_eq!(
+            usable_threads(64, 4),
+            64,
+            "moderate oversubscription is kept"
+        );
+        assert_eq!(usable_threads(1_000, 4), 64);
+        assert_eq!(usable_threads(128, 128), 128);
+        assert_eq!(usable_threads(100_000, 128), 128);
+        assert_eq!(usable_threads(0, 4), 1);
+    }
+
+    #[test]
+    fn model_params_must_be_a_json_object() {
+        let f = std::env::temp_dir().join(format!("tralala_mp_{}.json", std::process::id()));
+        let load = |text: &str| {
+            std::fs::write(&f, text).unwrap();
+            load_model_params(Some(&f)).map(|m| m.overrides.unwrap())
+        };
+        assert_eq!(
+            load(r#"{ "mosaic_min_reads": 2 }"#).unwrap(),
+            r#"{"mosaic_min_reads":2}"#
+        );
+        for bad in ["[0.9]", "3", "null", "[]"] {
+            let err = load(bad).unwrap_err();
+            assert!(err.contains("JSON object"), "{bad}: {err}");
         }
+        assert!(load(r#"{"no_such_key": 1}"#).is_err());
+        let _ = std::fs::remove_file(&f);
     }
-
-    if let Some(ref out_path) = args.out {
-        let file = File::create(out_path)
-            .map_err(|e| format!("failed creating '{}': {e}", out_path.display()))?;
-        let mut bw = BufWriter::with_capacity(OUT_BUF_BYTES, file);
-        write_catalog_summary(&mut bw, &loci)
-    } else {
-        let mut bw = BufWriter::with_capacity(OUT_BUF_BYTES, stdout_sink);
-        write_catalog_summary(&mut bw, &loci)
-    }
-}
-
-fn write_catalog_summary<W: Write>(writer: &mut W, loci: &[LocusSpec]) -> Result<(), String> {
-    writeln!(
-        writer,
-        "locus_id\tchrom\tstart0\tend\tbranches\tvariants\tmotifs\tstruc"
-    )
-    .map_err(|e| e.to_string())?;
-    for loc in loci {
-        let motifs = loc
-            .motifs_ref_oriented
-            .iter()
-            .map(|m| String::from_utf8_lossy(m).into_owned())
-            .collect::<Vec<_>>()
-            .join(",");
-        writeln!(
-            writer,
-            "{}\t{}\t{}\t{}\t{}\t{}\t{motifs}\t{}",
-            loc.id,
-            loc.chrom,
-            loc.start0,
-            loc.end,
-            loc.branches.len(),
-            loc.variants.len(),
-            loc.struc_summary,
-        )
-        .map_err(|e| e.to_string())?;
-    }
-    writer.flush().map_err(|e| e.to_string())
 }

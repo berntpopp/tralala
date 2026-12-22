@@ -5,7 +5,8 @@ use std::io::{self, Write as _};
 use std::path::Path;
 
 use tralala_core::genotype::{AssayMode, ShortModelParams};
-use tralala_io::harvest::{SinkTract, ref_sinks::parse_sink_bed};
+use tralala_io::fasta::IndexedFasta;
+use tralala_io::harvest::{SinkTract, ref_sinks::parse_sink_bed, resolve_fasta_contig_name};
 
 /// `(build, chr1 length, sink BED from scripts/gen-sinks.sh)`; a header-only BED means no sinks.
 const BUNDLED: [(&str, u64, &str); 3] = [
@@ -111,7 +112,7 @@ pub(crate) fn harvested_label(
 /// decision 2026-11-22); with too little evidence the constant stays, and the header says so.
 pub(crate) fn sample_tract_survival(
     args: &crate::cli::CallArgs,
-    fasta: &tralala_io::fasta::IndexedFasta,
+    fasta: &IndexedFasta,
     sinks: &[SinkTract],
     p: &ShortModelParams,
 ) -> Result<(ShortModelParams, Option<String>), String> {
@@ -165,6 +166,11 @@ pub(crate) fn sample_tract_survival(
         "tralala: note: tract GC survival {label}"
     );
     Ok((out, Some(label)))
+}
+
+/// The build of the reference, from its chromosome 1 length under any usual contig name.
+pub(crate) fn reference_build(fasta: &IndexedFasta) -> Option<&'static str> {
+    detect_build(resolve_fasta_contig_name(fasta, "chr1").and_then(|c| fasta.contig_len(c)))
 }
 
 #[cfg(test)]
@@ -277,7 +283,8 @@ mod tests {
                 None,
                 CatalogFormat::Auto,
                 build,
-            )?;
+            )?
+            .loci;
             let header = bed.lines().next().unwrap_or_default();
             let all_k = header
                 .split_once(" --all-motifs-up-to ")
