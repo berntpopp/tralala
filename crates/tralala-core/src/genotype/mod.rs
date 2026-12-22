@@ -24,6 +24,7 @@ pub mod hemizygous;
 mod insert_kde;
 mod insert_window;
 mod irr_robust;
+mod ln_product;
 mod locus_timing;
 pub mod long;
 pub(crate) mod long_phase;
