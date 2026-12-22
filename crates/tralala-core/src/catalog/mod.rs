@@ -6,6 +6,7 @@ pub mod contig;
 pub mod eh;
 mod merge;
 pub mod pack;
+mod pack_check;
 mod pack_raw;
 mod pack_segments;
 mod ploidy;

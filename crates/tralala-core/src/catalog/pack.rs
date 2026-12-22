@@ -2,8 +2,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::catalog::pack_check::{check_pack, in_pack, parse_raw_pack};
 use crate::catalog::pack_raw::{
-    RawPack, RawSegment, parse_chrom_class, parse_clinical_class, parse_variant_kind,
+    RawPack, RawSegment, clinical_bands, parse_chrom_class, parse_clinical_class,
+    parse_variant_kind,
 };
 use crate::catalog::pack_segments::{PackBuildCtx, compile_all_branches, validate_acgt};
 use crate::catalog::types::{
@@ -329,13 +331,13 @@ fn validate_raw_pack_header<'a>(
             pack.identity.strand
         )));
     }
-    let b = pack.builds.get(build).ok_or_else(|| {
-        CoreError::InvalidCatalog(format!("pack '{}' lacks build '{build}'", pack.id))
+    let b = (pack.builds.get(build)).ok_or_else(|| CoreError::MissingBuild {
+        pack: pack.id.clone(),
+        build: build.to_owned(),
     })?;
     if b.start0 >= b.end {
         return Err(CoreError::InvalidCatalog(format!(
-            "pack '{}' build '{build}' has start0 >= end",
-            pack.id
+            "builds.{build} has start0 >= end"
         )));
     }
     Ok(b)
@@ -475,14 +477,14 @@ fn clinical_spec(pack: &RawPack, branches: &[ClassBranch]) -> ClinicalSpec {
     let ranges = pack.ranges.as_ref();
     let counted = ranges.and_then(|r| r.counted_segments.as_deref());
     ClinicalSpec {
-        bands: ranges.map(|r| r.bands.clone()).unwrap_or_default(),
+        bands: ranges.map(|r| clinical_bands(&r.bands)).unwrap_or_default(),
         classes: pack
             .allele_classes
             .iter()
             .map(|c| ClassClinical {
                 id: c.id.clone(),
                 label: c.label.clone(),
-                bands: c.bands.clone(),
+                bands: clinical_bands(&c.bands),
                 min_units: class_min_units(&c.segments, counted),
                 motifs: class_motifs(branches, &c.id),
                 motif_geometry: class_motif_geometry(branches, &c.id, false),
@@ -541,22 +543,33 @@ fn collect_canonical_motifs(motifs_ref_oriented: &[Vec<u8>]) -> Vec<Vec<u8>> {
 }
 
 /// Compiles a `tralala-locus-pack/1` JSON string for genome `build`, optionally resolving `ReferenceGap`s.
+///
+/// An unknown key, label or rule, or an inconsistent band or segment name, is an error naming
+/// the pack and the field ([`check_pack`]).
 pub fn load_pack_json_with_ref(
     json_str: &str,
     build: &str,
     chrom_fasta: Option<&[u8]>,
 ) -> Result<LocusSpec, CoreError> {
-    let pack: RawPack = serde_json::from_str(json_str)
-        .map_err(|e| CoreError::InvalidCatalog(format!("pack JSON parse error: {e}")))?;
-    let b = validate_raw_pack_header(&pack, build)?;
+    let pack = parse_raw_pack(json_str)?;
+    compile_pack(&pack, build, chrom_fasta).map_err(|e| in_pack(&pack.id, e))
+}
+
+fn compile_pack(
+    pack: &RawPack,
+    build: &str,
+    chrom_fasta: Option<&[u8]>,
+) -> Result<LocusSpec, CoreError> {
+    let b = validate_raw_pack_header(pack, build)?;
+    check_pack(pack)?;
     let gene_minus = pack.unit_orientation == "gene" && pack.identity.strand == "-";
     let orientation_flip = gene_minus != b.reverse;
     let (unit_seqs, unit_motif_idx, motifs_ref_oriented) =
-        build_motifs_and_unit_map(&pack, orientation_flip)?;
+        build_motifs_and_unit_map(pack, orientation_flip)?;
 
-    let orphan_units = orphan_unit_symbols(&pack);
+    let orphan_units = orphan_unit_symbols(pack);
     let ctx = PackBuildCtx {
-        pack: &pack,
+        pack,
         build,
         unit_seqs,
         unit_motif_idx,
@@ -564,9 +577,9 @@ pub fn load_pack_json_with_ref(
         chrom_fasta,
     };
     let branches = compile_all_branches(&ctx)?;
-    let (variants, variant_rules) = compile_variants(&pack)?;
+    let (variants, variant_rules) = compile_variants(pack)?;
     validate_variant_targets(&variants, &branches, &ctx.unit_seqs)?;
-    let (patches, paralogs) = build_patches_and_paralogs(&pack, build)?;
+    let (patches, paralogs) = build_patches_and_paralogs(pack, build)?;
     let decoy_sequences = pack
         .decoy_sequences
         .iter()
@@ -577,7 +590,7 @@ pub fn load_pack_json_with_ref(
     let primary_motif_len = infer_primary_motif_len(&motifs_ref_oriented);
     let struc_summary = build_struc_summary(&branches[0], orientation_flip);
 
-    let clinical = clinical_spec(&pack, &branches);
+    let clinical = clinical_spec(pack, &branches);
     Ok(LocusSpec {
         id: pack.id.clone(),
         chrom: b.chrom.clone(),
