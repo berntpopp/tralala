@@ -107,3 +107,35 @@ fn read_evidence_without_json_is_rejected() {
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(err.contains("--read-evidence needs --json"), "{err}");
 }
+
+#[test]
+fn errors_name_what_to_do() {
+    let failing = |args: &[&str]| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_tralala"));
+        let out = cmd.args(args).output().unwrap();
+        assert!(!out.status.success(), "accepted {args:?}");
+        String::from_utf8_lossy(&out.stderr).into_owned()
+    };
+    let packs = concat!(env!("CARGO_MANIFEST_DIR"), "/../../packs");
+    let err = failing(&["validate-catalog", "-p", packs, "-b", "hg20"]);
+    assert!(
+        err.contains("build 'hg20'") && err.contains("hg19, hg38, t2t"),
+        "{err}"
+    );
+    assert!(!err.contains("skipping pack"), "one error, not 78 notes");
+    let one = format!("{packs}/HD_HTT/pack.json");
+    let err = failing(&["validate-catalog", "-p", &one, "-b", "hg20"]);
+    assert!(err.contains("its builds: hg19, hg38, t2t"), "{err}");
+
+    let dir = std::env::temp_dir().join(format!("tralala_smoke_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (gz, fa) = (dir.join("a.bed.gz"), dir.join("a.fa"));
+    std::fs::write(&gz, [0x1f, 0x8b, 8, 0]).unwrap();
+    std::fs::write(&fa, ">c\nACGT\n").unwrap();
+    let (gz, fa) = (gz.to_str().unwrap(), fa.to_str().unwrap());
+    let err = failing(&["validate-catalog", "-c", gz]);
+    assert!(err.contains("gzip-compressed"), "{err}");
+    let err = failing(&["validate-catalog", "-p", packs, "-f", fa]);
+    assert!(err.contains("samtools faidx"), "{err}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
