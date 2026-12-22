@@ -4,7 +4,7 @@ use crate::harvest::ref_sinks::SinkTract;
 use crate::harvest::sink_profile::WindowTally;
 use std::collections::BTreeMap;
 
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashSet;
 use tralala_core::catalog::LocusSpec;
 use tralala_core::genotype::{GlobalIrrPool, LocusRefContext, RawReadRecord, ReadBag};
 
@@ -21,22 +21,10 @@ use rayon::prelude::*;
 const SINK_WINDOW_PAD_BP: u64 = 1_000;
 const COALESCE_GAP_BP: u64 = 2_048;
 pub(crate) const ANCHOR_IRR_MIN_PURITY: f64 = 0.80;
-pub(crate) const MAX_PENDING_MATES: usize = 262_144;
 /// Unplaced reads scored per parallel batch (memory bound only; output does not depend on it).
 const UNPLACED_BATCH: usize = 16_384;
 /// Base budget per unplaced batch, so long unaligned reads (HiFi/ONT tails) stay bounded in memory.
 const UNPLACED_BATCH_BASES: usize = 32 << 20;
-
-/// Inserts `(key, val)` into `map` while capping `map.len()` at `MAX_PENDING_MATES` (`262_144`).
-pub(crate) fn insert_bounded_pending<V>(map: &mut FxHashMap<Vec<u8>, V>, key: Vec<u8>, val: V) {
-    if map.len() >= MAX_PENDING_MATES
-        && !map.contains_key(key.as_slice())
-        && let Some(victim) = map.keys().next().cloned()
-    {
-        map.remove(&victim);
-    }
-    map.insert(key, val);
-}
 
 /// Sorts and merges overlapping or nearby (`<= gap_bp`) half-open intervals `[start0, end)`.
 #[must_use]
@@ -287,7 +275,7 @@ impl<'a> SinkSweepState<'a> {
             return rescued;
         }
         self.irr_tracker
-            .ingest_bam_record(rec, pur, self.motif_table, targets.is_some());
+            .ingest_bam_record(rec, pur, self.motif_table, (targets.is_some(), None));
         rescued || pur.is_some_and(|(_, p)| p >= self.motif_table.pure_irr.min_purity)
     }
 
@@ -385,16 +373,27 @@ fn sweep_sink_contigs<R: IndexedAlignments + Send>(
     done
 }
 
+/// [`harvest_sinks`]' pool alone.
+#[cfg(test)]
+pub(crate) fn rescue_mates_and_harvest_sinks<R: IndexedAlignments + Send>(
+    readers: (&mut R, &(impl Fn() -> Result<R, IoError> + Sync)),
+    loci: (&[LocusSpec], &[LocusRefContext]),
+    locus_reads: &mut [ReadBag],
+    sweep: super::SinkSweep<'_>,
+) -> Result<GlobalIrrPool, IoError> {
+    harvest_sinks(readers, loci, locus_reads, sweep).map(|(pool, _)| pool)
+}
+
 /// Executes dynamic mate-guided sink chasing and `EOF` unplaced `IRR` sweep on an indexed `BAM`;
 /// `open_sibling` opens another reader of the same file (up to one per `rayon` worker) for the
 /// concurrent sink fetch, which holds at most two windows of `window_bp` merged sink span at once
-/// (one being ingested, the next prefetched).
-pub(crate) fn rescue_mates_and_harvest_sinks<R: IndexedAlignments + Send>(
+/// (one being ingested, the next prefetched). Also returns the reads given up at the pending bound.
+pub(crate) fn harvest_sinks<R: IndexedAlignments + Send>(
     readers: (&mut R, &(impl Fn() -> Result<R, IoError> + Sync)),
     (loci, ref_contexts): (&[LocusSpec], &[LocusRefContext]),
     locus_reads: &mut [ReadBag],
     super::SinkSweep { sinks, model }: super::SinkSweep<'_>,
-) -> Result<GlobalIrrPool, IoError> {
+) -> Result<(GlobalIrrPool, u64), IoError> {
     let gate = &model.sink_gate;
     let (reader, open_sibling) = readers;
     let num_refs = reader.header().contigs().len();
@@ -454,13 +453,15 @@ pub(crate) fn rescue_mates_and_harvest_sinks<R: IndexedAlignments + Send>(
     tralala_core::phase::mark("unplaced tail");
     io_stats::add_records(Some(IoSource::MateRescue), state.rescued_mates);
     let (rec_irr, rec_plain) = (state.recovered_irr_mates, state.recovered_plain_mates);
-    Ok(GlobalIrrPool {
+    let evicted = state.irr_tracker.evicted();
+    let pool = GlobalIrrPool {
         counts_by_motif: pooled_counts(state.irr_tracker, (loci, &*locus_reads, &model), |q| {
             let targets = plan.wanted_by_qname.get(q).into_iter().flatten();
             targets.map(|t| t.loc_idx).collect()
         }),
         capture_efficiency: rescue_plan::capture_efficiency(&plan, rec_irr, rec_plain),
-    })
+    };
+    Ok((pool, evicted))
 }
 
 /// The tracker's pure-pair counts without the pairs a locus holding both mates keeps as its

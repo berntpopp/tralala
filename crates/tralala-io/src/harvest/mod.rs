@@ -6,6 +6,7 @@ pub mod fastq_bait;
 pub mod frag_gc;
 mod motif_table;
 mod off_target;
+mod pending;
 mod pooled;
 pub mod profile;
 mod purity;
@@ -79,6 +80,8 @@ pub struct HarvestedDataset {
     pub global_irr_pool: GlobalIrrPool,
     /// Whether the reference sink tracts were fetched: only indexed short-read harvests do.
     pub irr_sinks_used: bool,
+    /// What the user should know of this harvest, one line each.
+    pub notes: Vec<String>,
 }
 
 impl HarvestedDataset {
@@ -531,13 +534,13 @@ fn harvest_indexed_bam<R: IndexedAlignments + Send>(
         && locus_reads
             .iter()
             .all(|b| b.shapes().all(|(flag, _, _)| flag & 0x1 == 0));
-    let global_irr_pool = if unpaired_long {
+    let (global_irr_pool, evicted) = if unpaired_long {
         tralala_core::phase::mark("rescue plan");
         tralala_core::phase::mark("sink sweep");
         tralala_core::phase::mark("unplaced tail");
-        GlobalIrrPool::default()
+        (GlobalIrrPool::default(), 0)
     } else {
-        sink::rescue_mates_and_harvest_sinks(
+        sink::harvest_sinks(
             (reader, open_sibling),
             (&loci, &ref_contexts),
             &mut locus_reads,
@@ -555,6 +558,7 @@ fn harvest_indexed_bam<R: IndexedAlignments + Send>(
         locus_reads,
         global_irr_pool,
         irr_sinks_used: !sinks.is_empty(),
+        notes: pending::eviction_note(evicted).into_iter().collect(),
     })
 }
 
@@ -606,6 +610,7 @@ pub fn harvest_fastq_loci(
         locus_reads,
         global_irr_pool,
         irr_sinks_used: false,
+        notes: Vec::new(),
     })
 }
 
