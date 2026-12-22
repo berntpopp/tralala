@@ -134,7 +134,44 @@ fn copies_of_a_held_read_share_its_bytes() {
     // A read held once owns its bytes (no reference counts), and equals its shared form.
     assert_ne!(bytes(&own), bytes(&own.clone()));
     assert_eq!(own, h);
-    assert_eq!(size_of::<HeldRead>(), 112);
+    assert_eq!(size_of::<HeldRead>(), 96);
     assert_eq!(h.qname(), b"name");
     assert_eq!(c.decode().seq, b"ACGT");
+}
+
+#[test]
+fn a_held_read_shows_its_placement_and_bases() {
+    let r = read(b"q", b"ACGTNACG", &[30; 8], &[0x80]);
+    let h = HeldRead::new(r.clone());
+    assert_eq!((h.flag(), h.ref_id()), (r.flag, r.ref_id));
+    assert_eq!(h.ref_span(), (r.pos0, r.end0));
+    assert_eq!((h.seq(), h.is_off_target()), (r.seq, r.off_target));
+    // A placed position without a contig (`end0` -1) and an unplaced read keep their ends.
+    for (pos0, end0) in [(i64::from(i32::MAX), -1), (-1, -1), (7, 7)] {
+        let r = RawReadRecord {
+            pos0,
+            end0,
+            ..RawReadRecord::default()
+        };
+        assert_eq!(HeldRead::new(r.clone()).decode(), r);
+    }
+}
+
+#[test]
+fn absent_optional_fields_stay_absent() {
+    for (hp, rq, cpg_meth) in [
+        (None, Some(0.0), None),
+        (Some(0), None, Some(0.0)),
+        (None, None, None),
+    ] {
+        let r = RawReadRecord {
+            hp,
+            rq,
+            cpg_meth,
+            ..read(b"o", b"ACGT", &[30; 4], &[0x40])
+        };
+        assert_eq!(HeldRead::new(r.clone()).decode(), r);
+        let cleared = HeldRead::new(r).with_cpg_meth(None).decode();
+        assert_eq!(cleared.cpg_meth, None);
+    }
 }
