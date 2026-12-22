@@ -9,7 +9,7 @@ use std::error::Error;
 
 use tralala_core::catalog::{LocusSpec, load_pack_json, parse_trgt_catalog};
 use tralala_core::genotype::{
-    CalledAllele, GenotypeConfig, LocusCall, RawReadRecord, genotype_locus,
+    CalledAllele, GenotypeConfig, LocusCall, LocusRefContext, RawReadRecord, genotype_locus,
 };
 
 #[path = "short_common.rs"]
@@ -248,6 +248,101 @@ fn a_pair_past_the_counted_repeat_shows_its_count() -> TestResult {
         assert_eq!(units(&c), pair, "{c:?}");
         assert!(c.gq >= 60 && c.lower_bound_bp.is_none(), "{c:?}");
         assert!(!c.low_support, "{c:?}");
+    }
+    Ok(())
+}
+
+/// One wrong base, the fifth of the adapter, in every fifth read.
+fn misread_adapters(reads: &mut [RawReadRecord]) {
+    for r in reads.iter_mut().step_by(5) {
+        let (lead, trail) = (r.lead_soft_clip as usize, r.trail_soft_clip as usize);
+        let i = match (lead, trail) {
+            (5.., _) => lead - 5,
+            (_, 5..) => r.seq.len() - trail + 4,
+            _ => continue,
+        };
+        r.seq[i] = if r.seq[i] == b'A' { b'C' } else { b'A' };
+    }
+}
+
+/// Reads of templates shorter than the read run on into the adapter: cut there, they enclose the
+/// tract like the reads of a trimmed library. A sequencing error in the adapter changes nothing,
+/// nor does an adapter that only just begins.
+#[test]
+fn reads_that_run_into_the_adapter_enclose_the_tract() -> TestResult {
+    let win = window(20)?;
+    for flags in [&[0_u16][..], &[FORWARD, REVERSE]] {
+        for flanks in [(25, 30), (40, 40), (43, 43)] {
+            for pair in [[18_u32, 18], [20, 20], [18, 20], [20, 21]] {
+                let mut all = Vec::new();
+                for (a, &u) in pair.iter().enumerate() {
+                    for i in 0..50 {
+                        let name = format!("a{a}_{i}");
+                        all.extend(reads(
+                            &win,
+                            (&name, &b"CAG".repeat(u as usize), flanks),
+                            flags,
+                        ));
+                    }
+                }
+                misread_adapters(&mut all);
+                let c = genotype(&win, &all);
+                let what = format!("{flags:?} {flanks:?}");
+                assert_eq!(units(&c), pair, "{what}: {c:?}");
+                assert!(c.gq >= 60 && c.str_flags.is_empty(), "{what}: {c:?}");
+            }
+        }
+    }
+    Ok(())
+}
+
+/// `OPMD_PABPN1` between its own flanks (hg38): the right one starts like the repeat, so 30 bp of
+/// it before the adapter anchored nothing: no read enclosed the tract.
+fn opmd() -> Result<SynthShortWindow, Box<dyn Error>> {
+    const LEFT: &[u8] = b"AGCTCTCCAATCGCCGGGCGGCGGGCCCCAGTCTGAGCGGCGATG";
+    const RIGHT: &[u8] = b"GGGGCTGCGGGCGGTCGGGGCTCCGGGCCGGGGCGGCGGC";
+    let random = window(20)?;
+    let left_flank = [random.left_flank.as_slice(), LEFT].concat();
+    let right_flank = [RIGHT, random.right_flank.as_slice()].concat();
+    let tract = opmd_allele(10);
+    let mut locus = pack("OPMD_PABPN1")?;
+    locus.start0 = left_flank.len() as u64;
+    locus.end = locus.start0 + tract.len() as u64;
+    let genome = [&left_flank[..], &tract, &right_flank].concat();
+    let ref_ctx = LocusRefContext::from_window(&locus, 0, &genome)?;
+    Ok(SynthShortWindow {
+        locus,
+        ref_ctx,
+        left_flank,
+        right_flank,
+    })
+}
+
+fn opmd_allele(units: usize) -> Vec<u8> {
+    [&b"GCG".repeat(units - 4)[..], b"GCAGCAGCAGCG"].concat()
+}
+
+#[test]
+fn a_repeat_like_flank_before_the_adapter_still_anchors() -> TestResult {
+    let win = opmd()?;
+    for flags in [&[0_u16][..], &[FORWARD, REVERSE]] {
+        for flanks in [(25, 30), (40, 40)] {
+            for pair in [[10_u32, 10], [10, 11], [10, 13]] {
+                let mut all = Vec::new();
+                for (a, &u) in pair.iter().enumerate() {
+                    let allele = opmd_allele(u as usize);
+                    for i in 0..50 {
+                        all.extend(reads(&win, (&format!("a{a}_{i}"), &allele, flanks), flags));
+                    }
+                }
+                misread_adapters(&mut all);
+                let c = genotype(&win, &all);
+                let what = format!("{flags:?} {flanks:?}: GQ {} {:?}", c.gq, c.str_flags);
+                assert_eq!(units(&c), pair, "{what}");
+                assert_eq!(c.read_counts.enclosing, 100, "{what}");
+                assert!(c.gq >= 60 && c.lower_bound_bp.is_none(), "{what}");
+            }
+        }
     }
     Ok(())
 }
