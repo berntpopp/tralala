@@ -10,6 +10,7 @@ use crate::genotype::par_split::PAR_UNRESOLVED_FLAG;
 use crate::genotype::pass_gq::PassGqParams;
 use crate::genotype::pool_only::{CAPTURE_POOL_EMPTY_FLAG, POOL_ONLY_FLAG};
 use crate::genotype::pool_shared::POOL_SHARED_FLAG;
+use crate::genotype::reference_mismatch::REFERENCE_MISMATCH_FLAG;
 use crate::genotype::satellite::SATELLITE_FLAG;
 use crate::num::f64_to_u32_clamped;
 use crate::repeat_mut::{RepeatMutReport, RepeatMutStatus, VntrMutFilter, VntrMutationCall};
@@ -100,11 +101,33 @@ fn sanitize_tok(raw: &str) -> String {
     sanitize_vcf_token(raw).replace('|', "_")
 }
 
+/// The filters about the place rather than the alleles: they hold for a locus without any too.
+fn site_filters(call: &LocusCall) -> Vec<&'static str> {
+    let has = |flag: &str| call.str_flags.iter().any(|f| f == flag);
+    let mut filters = Vec::new();
+    if has(PAR_UNRESOLVED_FLAG) {
+        filters.push("ParUnresolved");
+    }
+    if has(REFERENCE_MISMATCH_FLAG) {
+        filters.push("ReferenceMismatch");
+    }
+    filters
+}
+
+/// The `FILTER` column of `filters`, `PASS` for none.
+fn joined(filters: &[&str]) -> String {
+    if filters.is_empty() {
+        "PASS".to_owned()
+    } else {
+        filters.join(";")
+    }
+}
+
 /// Computes the clinical `FILTER` string for a parent tandem-repeat `VCF` row.
 #[must_use]
 pub(crate) fn build_tr_filter(call: &LocusCall, pass_gq: PassGqParams) -> String {
     if call.ploidy == 0 || call.alleles.is_empty() {
-        return "PASS".to_owned();
+        return joined(&site_filters(call));
     }
     let rc = &call.read_counts;
     let total_ev = rc.enclosing
@@ -139,9 +162,7 @@ pub(crate) fn build_tr_filter(call: &LocusCall, pass_gq: PassGqParams) -> String
     if call.str_flags.iter().any(|f| f == POOL_SHARED_FLAG) {
         filters.push("PoolShared");
     }
-    if call.str_flags.iter().any(|f| f == PAR_UNRESOLVED_FLAG) {
-        filters.push("ParUnresolved");
-    }
+    filters.extend(site_filters(call));
     if total_ev < 4 && rc.paired_irr == 0 {
         filters.push("LowDepth");
     }
@@ -153,11 +174,7 @@ pub(crate) fn build_tr_filter(call: &LocusCall, pass_gq: PassGqParams) -> String
     {
         filters.push("WideCI");
     }
-    if filters.is_empty() {
-        "PASS".to_owned()
-    } else {
-        filters.join(";")
-    }
+    joined(&filters)
 }
 
 /// Appends supra-fragment ridge and capture lower-bound tags onto a parent `TR` `INFO` field.

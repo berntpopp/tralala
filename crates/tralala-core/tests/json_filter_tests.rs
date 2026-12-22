@@ -1,8 +1,10 @@
 //! The `JSON` report's `schema` and per-locus `filter`: the `FILTER` of the locus's `VCF` record.
 
 use tralala_core::genotype::pass_gq::PassGqParams;
-use tralala_core::genotype::{CalledAllele, EvidenceCounts, LocusCall, TechMode};
-use tralala_core::repeat_mut::RepeatMutReport;
+use tralala_core::genotype::{
+    CalledAllele, EvidenceCounts, LocusCall, TechMode, reference_mismatch,
+};
+use tralala_core::repeat_mut::{RepeatMutReport, RepeatMutStatus};
 use tralala_core::vcf::{CALL_JSON_SCHEMA, write_json_report_filtered, write_vcf_filtered};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -134,5 +136,36 @@ fn json_filter_is_the_vcf_filter_of_every_locus() -> TestResult {
         assert!(in_json[1..6].iter().all(|f| f.1 != "PASS"), "{in_json:?}");
         assert!(in_json[2].1.contains(';'), "{in_json:?}");
     }
+    Ok(())
+}
+
+/// At a locus the reference does not hold, no record of the call says more than that, with or
+/// without alleles.
+#[test]
+fn a_call_at_a_locus_the_reference_does_not_hold_has_no_status() -> TestResult {
+    let mut odd = call("ODD", 1_000);
+    odd.str_zyg = Some("affected".to_owned());
+    odd.repeat_mut.status = RepeatMutStatus::NotDetected;
+    let mut absent = call("ABSENT", 2_000);
+    absent.ploidy = 0;
+    absent.alleles.clear();
+    let mut calls = [odd, absent];
+    calls.iter_mut().for_each(reference_mismatch::mark);
+    let once = calls.clone();
+    calls.iter_mut().for_each(reference_mismatch::mark);
+    assert_eq!(calls, once);
+
+    let mut vcf = Vec::new();
+    write_vcf_filtered(&mut vcf, ("S", &[]), &[], &calls, PassGqParams::default())?;
+    let vcf = String::from_utf8(vcf)?;
+    let rows: Vec<&str> = vcf.lines().filter(|l| !l.starts_with('#')).collect();
+    assert_eq!(rows.len(), 3, "{rows:?}");
+    for row in &rows {
+        assert_eq!(row.split('\t').nth(6), Some("ReferenceMismatch"), "{row}");
+    }
+    assert!(rows[0].contains("STR_ZYG=inconclusive"), "{}", rows[0]);
+    assert!(rows[1].contains("VMUT_STATUS=inconclusive"), "{}", rows[1]);
+    let declared = vcf.matches("##FILTER=<ID=ReferenceMismatch,").count();
+    assert_eq!(declared, 1);
     Ok(())
 }
