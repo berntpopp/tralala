@@ -74,7 +74,7 @@ mod tests {
         let p = ShortModelParams::default();
         let rules: Vec<_> = loci.iter().map(|l| LocusPairRule::new(l, &p)).collect();
         let keeps = |motif: &[u8]| {
-            let r1 = motif.repeat(150 / motif.len());
+            let r1 = motif.repeat(150_usize.div_ceil(motif.len()));
             let r2 = revcomp_bytes(&r1);
             [rules[0].keeps(&r1, &r2), rules[1].keeps(&r1, &r2)]
         };

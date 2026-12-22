@@ -104,7 +104,7 @@ impl<V> PendingMates<V> {
         if let Some(at) = now {
             self.waiting.retain(|_, w| w.mate_at >= at);
         }
-        let excess = (self.waiting.len() + (self.cap / 8).max(1)).saturating_sub(self.cap);
+        let excess = (self.waiting.len() + (self.cap >> 3).max(1)).saturating_sub(self.cap);
         if excess == 0 {
             return;
         }
@@ -147,8 +147,8 @@ pub(crate) fn eviction_note(evicted: u64) -> Option<String> {
 mod tests {
     use super::*;
 
-    const fn at(now: u64, mate: u64) -> Option<PassAt> {
-        Some(PassAt { now, mate })
+    const fn at(now: u64, mate: u64) -> PassAt {
+        PassAt { now, mate }
     }
 
     #[test]
@@ -192,7 +192,7 @@ mod tests {
             // An old read whose mate comes at 9,000, then many whose mate already passed.
             for i in 0..500_u32 {
                 let mate = if i == 0 { 9_000 } else { 20 };
-                let at = at(100 + u64::from(i), mate).filter(|_| sorted);
+                let at = sorted.then(|| at(100 + u64::from(i), mate));
                 p.insert(&i.to_le_bytes(), at, i);
                 assert!(p.len() <= 80);
             }
@@ -218,9 +218,9 @@ mod tests {
             ..BamRecord::default()
         };
         let mut pass = SortedPass::new(&header("@HD\tVN:1.6\tSO:coordinate\n"));
-        assert_eq!(pass.advance(&read(0, 50)), at(50, 55));
-        assert_eq!(pass.advance(&read(0, 60)), at(60, 55));
-        assert_eq!(pass.advance(&read(-1, -1)), at(u64::MAX, 55));
+        assert_eq!(pass.advance(&read(0, 50)), Some(at(50, 55)));
+        assert_eq!(pass.advance(&read(0, 60)), Some(at(60, 55)));
+        assert_eq!(pass.advance(&read(-1, -1)), Some(at(u64::MAX, 55)));
         // Out of order: the header is wrong, for the rest of the file.
         assert_eq!(pass.advance(&read(0, 40)), None);
         assert_eq!(pass.advance(&read(0, 70)), None);

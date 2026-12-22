@@ -6,7 +6,9 @@ use std::collections::BTreeMap;
 
 use rustc_hash::FxHashSet;
 use tralala_core::catalog::LocusSpec;
-use tralala_core::genotype::{GlobalIrrPool, LocusRefContext, RawReadRecord, ReadBag};
+use tralala_core::genotype::{
+    GlobalIrrPool, LocusRefContext, RawReadRecord, ReadBag, ShortModelParams,
+};
 
 use crate::bam::BamRecord;
 use crate::bgzf::VirtualOffset;
@@ -360,7 +362,7 @@ fn sweep_sink_contigs<R: IndexedAlignments + Send>(
         mode,
         window_bp,
         |ref_id, records| {
-            state.ingest_sifted(records, plan, locus_reads, |pos0, used| {
+            state.ingest_sifted(&records, plan, locus_reads, |pos0, used| {
                 if let Some(w) = wins.as_mut() {
                     w.add(ref_id, pos0, used);
                 }
@@ -379,9 +381,29 @@ pub(crate) fn rescue_mates_and_harvest_sinks<R: IndexedAlignments + Send>(
     readers: (&mut R, &(impl Fn() -> Result<R, IoError> + Sync)),
     loci: (&[LocusSpec], &[LocusRefContext]),
     locus_reads: &mut [ReadBag],
-    sweep: super::SinkSweep<'_>,
+    sweep: &super::SinkSweep<'_>,
 ) -> Result<GlobalIrrPool, IoError> {
     harvest_sinks(readers, loci, locus_reads, sweep).map(|(pool, _)| pool)
+}
+
+/// The motifs a sweep looks for, with the locus junctions if pairs are routed by them.
+fn sweep_motif_table(
+    loci: &[LocusSpec],
+    ref_contexts: &[LocusRefContext],
+    model: &ShortModelParams,
+) -> CatalogMotifTable {
+    let pure_irr = model.sink_gate.pure_irr;
+    let junctions = if pure_irr.route_junctions {
+        let key = model.min_anchor_bp.max(pure_irr.junction_key_bp);
+        JunctionFlanks::new(loci, ref_contexts, (key, pure_irr.junction_max_piece_bp))
+    } else {
+        JunctionFlanks::default()
+    };
+    CatalogMotifTable {
+        pure_irr,
+        junctions,
+        ..compile_catalog_motif_table(loci)
+    }
 }
 
 /// Executes dynamic mate-guided sink chasing and `EOF` unplaced `IRR` sweep on an indexed `BAM`;
@@ -392,7 +414,7 @@ pub(crate) fn harvest_sinks<R: IndexedAlignments + Send>(
     readers: (&mut R, &(impl Fn() -> Result<R, IoError> + Sync)),
     (loci, ref_contexts): (&[LocusSpec], &[LocusRefContext]),
     locus_reads: &mut [ReadBag],
-    super::SinkSweep { sinks, model }: super::SinkSweep<'_>,
+    &super::SinkSweep { sinks, ref model }: &super::SinkSweep<'_>,
 ) -> Result<(GlobalIrrPool, u64), IoError> {
     let gate = &model.sink_gate;
     let (reader, open_sibling) = readers;
@@ -402,21 +424,7 @@ pub(crate) fn harvest_sinks<R: IndexedAlignments + Send>(
         locus_reads,
         (num_refs, model.max_rescue_windows_per_locus),
     );
-    let junctions = if gate.pure_irr.route_junctions {
-        let key = model.min_anchor_bp.max(gate.pure_irr.junction_key_bp);
-        JunctionFlanks::new(
-            loci,
-            ref_contexts,
-            (key, gate.pure_irr.junction_max_piece_bp),
-        )
-    } else {
-        JunctionFlanks::default()
-    };
-    let motif_table = CatalogMotifTable {
-        pure_irr: gate.pure_irr,
-        junctions,
-        ..compile_catalog_motif_table(loci)
-    };
+    let motif_table = sweep_motif_table(loci, ref_contexts, model);
     let rescue_windows = plan.sink_intervals.values().map(Vec::len).sum();
     add_reference_sinks(&mut plan, sinks, &motif_table, reader.header());
     rescue_guard::guard_plan(&mut plan, &gate.rescue_guard, &*reader, rescue_windows);
@@ -424,7 +432,7 @@ pub(crate) fn harvest_sinks<R: IndexedAlignments + Send>(
         (&plan.sink_intervals, COALESCE_GAP_BP),
         gate.pure_irr.route_junctions || reader.pools_alignments(),
     );
-    plan.local_paired_qnames = withheld_pairs((loci, &*locus_reads, &model), &swept);
+    plan.local_paired_qnames = withheld_pairs((loci, &*locus_reads, model), &swept);
     tralala_core::phase::mark("rescue plan");
     let irr_spans = (!gate.irr_from_rescue).then(|| rescue_guard::sink_spans(&plan));
     let mut state = SinkSweepState {
@@ -455,7 +463,7 @@ pub(crate) fn harvest_sinks<R: IndexedAlignments + Send>(
     let (rec_irr, rec_plain) = (state.recovered_irr_mates, state.recovered_plain_mates);
     let evicted = state.irr_tracker.evicted();
     let pool = GlobalIrrPool {
-        counts_by_motif: pooled_counts(state.irr_tracker, (loci, &*locus_reads, &model), |q| {
+        counts_by_motif: pooled_counts(state.irr_tracker, (loci, &*locus_reads, model), |q| {
             let targets = plan.wanted_by_qname.get(q).into_iter().flatten();
             targets.map(|t| t.loc_idx).collect()
         }),

@@ -122,7 +122,7 @@ fn harvest_alignments(
     args: &CallArgs,
     fasta: &IndexedFasta,
     raw_loci: &[LocusSpec],
-    sweep: SinkSweep<'_>,
+    sweep: &SinkSweep<'_>,
 ) -> Result<HarvestedDataset, String> {
     if !args.more_reads.is_empty() {
         return harvest_pooled(args, fasta, raw_loci, sweep);
@@ -134,7 +134,7 @@ fn harvest_alignments(
             fasta,
             raw_loci,
             (args.tech, args.assay),
-            sweep,
+            *sweep,
         )
         .map_err(|e| format!("CRAM harvest failed on '{}': {e}", path.display()));
         #[cfg(not(feature = "cram"))]
@@ -143,7 +143,7 @@ fn harvest_alignments(
             path.display()
         ));
     }
-    harvest_bam_loci(path, fasta, raw_loci, (args.tech, args.assay), sweep)
+    harvest_bam_loci(path, fasta, raw_loci, (args.tech, args.assay), *sweep)
         .map_err(|e| format!("BAM harvest failed on '{}': {e}", path.display()))
 }
 
@@ -157,7 +157,7 @@ fn harvest_pooled(
     args: &CallArgs,
     fasta: &IndexedFasta,
     raw_loci: &[LocusSpec],
-    sweep: SinkSweep<'_>,
+    sweep: &SinkSweep<'_>,
 ) -> Result<HarvestedDataset, String> {
     let paths = read_paths(args);
     let inputs = (paths.as_slice(), args.reference.as_path());
@@ -166,7 +166,7 @@ fn harvest_pooled(
         fasta,
         raw_loci,
         (args.tech, args.assay),
-        sweep,
+        *sweep,
     )
     .map_err(|e| format!("harvest failed: {e}"))?;
     let mut err = io::stderr().lock();
@@ -238,10 +238,12 @@ fn harvest_reads(
     args: &CallArgs,
     fasta: &IndexedFasta,
     raw_loci: &[LocusSpec],
-    sweep: SinkSweep<'_>,
+    sweep: &SinkSweep<'_>,
 ) -> Result<HarvestedDataset, String> {
     if let Some(ref bam_path) = args.bam {
-        harvest_alignments(bam_path, args, fasta, raw_loci, sweep)
+        let ds = harvest_alignments(bam_path, args, fasta, raw_loci, sweep)?;
+        print_notes(&ds.notes);
+        Ok(ds)
     } else if let Some(ref fq1) = args.fastq {
         harvest_fastq_loci(
             fq1,
@@ -358,8 +360,7 @@ fn run_call<W: Write>(args: &CallArgs, stdout_sink: &mut W) -> Result<(), String
     // held; its error waits for the harvest's.
     let survival = pool.install(|| sample_tract_survival(args, &fasta, &sinks, &short_model));
     tralala_core::phase::mark("GC tract survival");
-    let ds = pool.install(|| harvest_reads(args, &fasta, &raw_loci, fetch))?;
-    print_notes(&ds.notes);
+    let ds = pool.install(|| harvest_reads(args, &fasta, &raw_loci, &fetch))?;
     debug_irr_pool(&ds);
 
     let (sex, sex_report) = call_sex(args.sex, &ds, &short_model.sex);

@@ -1,15 +1,15 @@
 //! Pure pairs held at a neighbouring locus: counted exactly once, by the locus whose repeat they
 //! are or by the sample pool, on the indexed and on the stream path.
 
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
 
 use super::*;
-use crate::bam::{BamContig, CigarKind, CigarOp, encode_bam_header, encode_bam_record};
+use crate::bam::{BamContig, BamRecord, CigarKind, CigarOp, encode_bam_header, encode_bam_record};
 use crate::bgzf::{BGZF_EOF_BLOCK, VirtualOffset, write_bgzf_block};
 use tralala_core::catalog::parse_trgt_catalog;
-use tralala_core::genotype::LocusPairRule;
+use tralala_core::genotype::{LocusPairRule, RawReadRecord};
 use tralala_core::rng::RngStream;
 use tralala_core::seq::{canonical_motif, revcomp_bytes};
 
@@ -68,11 +68,9 @@ impl Fixture {
         let (mut fa, mut fai) = (Vec::new(), String::new());
         for c in ["c0", "c1"] {
             fa.extend_from_slice(format!(">{c}\n").as_bytes());
-            fai.push_str(&format!(
-                "{c}\t{CONTIG_LEN}\t{}\t{CONTIG_LEN}\t{}\n",
-                fa.len(),
-                CONTIG_LEN + 1
-            ));
+            let entry = [CONTIG_LEN, fa.len(), CONTIG_LEN, CONTIG_LEN + 1].map(|n| n.to_string());
+            fai += &[c, &entry.join("\t")].join("\t");
+            fai += "\n";
             fa.extend((0..CONTIG_LEN).map(|_| b"ACGT"[(rng.next_u64() % 4) as usize]));
             fa.push(b'\n');
         }
@@ -118,7 +116,7 @@ impl Fixture {
             (&mut reader, &open),
             prep,
             (TechMode::ShortRead, None, AssayMode::Wgs),
-            SinkSweep::new(&sinks, &model, AssayMode::Wgs),
+            &SinkSweep::new(&sinks, &model, AssayMode::Wgs),
         )
         .unwrap()
     }
@@ -182,12 +180,13 @@ pub(super) fn pure_pairs(motif: &[u8], n: usize, at: (i32, i32)) -> Vec<BamRecor
 }
 
 pub(super) fn locus(chrom: &str, start: u64, units: &[&str]) -> String {
-    let struc: String = units.iter().map(|u| format!("({u})n")).collect();
+    let struc: Vec<String> = units.iter().map(|u| format!("({u})n")).collect();
     format!(
-        "{chrom}\t{start}\t{}\tID={}{start};MOTIFS={};STRUC={struc}\n",
+        "{chrom}\t{start}\t{}\tID={}{start};MOTIFS={};STRUC={}\n",
         start + 30,
         units[0],
-        units.join(",")
+        units.join(","),
+        struc.concat()
     )
 }
 
