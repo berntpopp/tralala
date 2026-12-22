@@ -2,8 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use serde::{Deserialize, Serialize};
-
+pub use super::ploidy::{ChromClass, Karyotype};
 use crate::error::CoreError;
 use crate::num::{f64_to_u32_clamped, u32_to_f64};
 use crate::seq::{canonical_motif, normalize_base};
@@ -19,83 +18,6 @@ pub const DEFAULT_FLANK_BP: u64 = 1_000;
 
 /// Unified locus catalog slice/vector type.
 pub type LocusCatalog = Vec<LocusSpec>;
-
-/// Sex-chromosome / mitochondrial ploidy class of a locus.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum ChromClass {
-    /// Autosomal chromosome (`P = 2` for all karyotypes).
-    Autosome,
-    /// X chromosome (`P` equals X copy count).
-    X,
-    /// Y chromosome (`P` equals Y copy count).
-    Y,
-    /// Mitochondrial genome (`P = 1` effective germline copy class).
-    Mt,
-}
-
-/// Sample sex-chromosome karyotype supporting euploid and sex-chromosomal aneuploidies.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Karyotype {
-    /// `46,XX` (`X=2, Y=0`).
-    Xx,
-    /// `46,XY` (`X=1, Y=1`).
-    Xy,
-    /// `45,X` Turner (`X=1, Y=0`).
-    X0,
-    /// `47,XXY` Klinefelter (`X=2, Y=1`).
-    Xxy,
-    /// `47,XYY` (`X=1, Y=2`).
-    Xyy,
-    /// `47,XXX` (`X=3, Y=0`).
-    Xxx,
-}
-
-impl Karyotype {
-    /// Upper-case label (`"XX"`, `"XY"`, `"X0"`, `"XXY"`, `"XYY"`, `"XXX"`).
-    #[must_use]
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::Xx => "XX",
-            Self::Xy => "XY",
-            Self::X0 => "X0",
-            Self::Xxy => "XXY",
-            Self::Xyy => "XYY",
-            Self::Xxx => "XXX",
-        }
-    }
-}
-
-impl ChromClass {
-    /// Infers `ChromClass` from a chromosome/contig name (e.g. `"chrX"`, `"Y"`, `"chrM"`, `"NC_000023.11"`).
-    #[must_use]
-    pub fn from_chrom_name(chrom: &str) -> Self {
-        match super::contig::canonical_human_contig_id(chrom) {
-            Some(23) => Self::X,
-            Some(24) => Self::Y,
-            Some(25) => Self::Mt,
-            _ => Self::Autosome,
-        }
-    }
-
-    /// Expected locus copy number `P` (`0..=3`) for a given sample `sex` karyotype.
-    #[must_use]
-    pub const fn ploidy_for_sex(self, sex: Karyotype) -> usize {
-        match self {
-            Self::Autosome => 2,
-            Self::Mt => 1,
-            Self::X => match sex {
-                Karyotype::Xy | Karyotype::X0 | Karyotype::Xyy => 1,
-                Karyotype::Xx | Karyotype::Xxy => 2,
-                Karyotype::Xxx => 3,
-            },
-            Self::Y => match sex {
-                Karyotype::Xx | Karyotype::X0 | Karyotype::Xxx => 0,
-                Karyotype::Xy | Karyotype::Xxy => 1,
-                Karyotype::Xyy => 2,
-            },
-        }
-    }
-}
 
 /// In-memory reference assembly patch for truncated/missing reference intervals (`DBQD2_XYLT1`).
 #[derive(Debug, Clone, PartialEq, Eq)]
