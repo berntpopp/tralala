@@ -1,2 +1,2 @@
 sample	locus	chrom	pos	end	motifs	ploidy	gt	repcn	repci	al_bp	mc	class	gq	ridge	fs	enclosing	spanning	anchored_irr	paired_irr	censored_long	vmut_status	vmut	str_band	str_zyg	str_flags
-GOLDEN	XXX_150X_TRUE_20_21_30	chrX	3000	3054	CAG	3	1/2/3	20/21/27	20-20/21-21/27-27	60,63,81	20,21,27	default,default,default	99	0	.	244	304	0	0	0	not_evaluated	.	.	.	.
+GOLDEN	XXX_150X_TRUE_20_21_30	chrX	3000	3054	CAG	3	1/2/3	20/21/30	20-20/21-21/30-30	60,63,90	20,21,30	default,default,default	99	0	.	244	304	0	0	0	not_evaluated	.	.	.	.
