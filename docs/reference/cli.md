@@ -108,8 +108,8 @@ OPTIONS:
         --title <TEXT>                Page title [default: the sample name]
         --date <TEXT>                 Date shown in the header [default: none]
         --max-reads-per-allele <N>    Pileup rows per allele [default: 16]
-        --redact                      Leave out the reads' sample tag (SM), the command line and all directories;
-                                      the sample name stays (set it with `call -s`)
+        --redact                      Leave out the reads' names (file and SM tag), the command line and all directories;
+                                      the sample name stays only if `call -s` set it
     -h, --help                        Print help
 ```
 

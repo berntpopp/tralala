@@ -60,8 +60,8 @@ OPTIONS:
         --title <TEXT>                Page title [default: the sample name]
         --date <TEXT>                 Date shown in the header [default: none]
         --max-reads-per-allele <N>    Pileup rows per allele [default: 16]
-        --redact                      Leave out the reads' sample tag (SM), the command line and all directories;
-                                      the sample name stays (set it with `call -s`)
+        --redact                      Leave out the reads' names (file and SM tag), the command line and all directories;
+                                      the sample name stays only if `call -s` set it
     -h, --help                        Print help";
 
 pub(crate) fn parse_report_subcommand(parser: &mut lexopt::Parser) -> Result<Command, String> {
@@ -101,20 +101,6 @@ pub(crate) fn parse_report_subcommand(parser: &mut lexopt::Parser) -> Result<Com
     }))
 }
 
-/// Applies `--redact`; says so when the sample name, which stays, is the reads' own tag.
-fn redact(call: &mut model::CallJson) {
-    let Some(p) = &mut call.provenance else {
-        return;
-    };
-    if p.read_group_sm.as_ref() == Some(&call.sample) {
-        let _ = writeln!(
-            io::stderr().lock(),
-            "tralala: warning: --redact keeps the sample name, and it is the reads' own sample tag (SM): call with -s <ALIAS> to change it"
-        );
-    }
-    input::redact(p);
-}
-
 /// Reads the call `JSON` and packs, renders the page and writes it to `args.out`.
 pub(crate) fn run_report<W: Write>(args: &ReportArgs, stdout_sink: &mut W) -> Result<(), String> {
     let out = (args.out.as_os_str() != "-").then_some(args.out.as_path());
@@ -127,8 +113,11 @@ pub(crate) fn run_report<W: Write>(args: &ReportArgs, stdout_sink: &mut W) -> Re
         .map_err(|e| format!("failed reading '{}': {e}", args.json.display()))?;
     let mut call = input::parse_call(&text)
         .map_err(|e| format!("invalid call JSON '{}': {e}", args.json.display()))?;
-    if args.redact {
-        redact(&mut call);
+    if args.redact && input::redact_call(&mut call) {
+        let _ = writeln!(
+            io::stderr().lock(),
+            "tralala: note: --redact left out the sample name, as `call -s <ALIAS>` did not set it"
+        );
     }
     let packs = model::load_packs(&args.packs, &call.loci)?;
     for note in input::notes(&call, &packs) {
