@@ -27,7 +27,7 @@ impl Drop for Run {
 
 impl Run {
     fn new(tag: &str) -> R<Self> {
-        let dir = std::env::temp_dir().join(format!("tralala_mis_{tag}_{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("tralala_refseq_{tag}_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let (chr4, recs) = build_synthetic_chr4_and_reads("read_alpha")?;
         let chr1 = b"ACGT".repeat(250);
