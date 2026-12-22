@@ -7,10 +7,13 @@ use crate::simd::locate_flank_anchors;
 
 /// Bases each side of a long read's projected locus still searched for its flanks.
 const LONG_READ_PROJ_MARGIN_BP: usize = 1_500;
+/// Bases of a clip beside the locus always searched: a variant next to the repeat may have moved
+/// or removed the flank the read left off, and the other flank then places it.
+const CLIP_SEARCH_BP: usize = 20_000;
 
 /// `(offset, slice)` of `seq` to search: all of a short read; the projected locus and a margin of
-/// a long one. A clip beside the locus is searched whole only if the flank it left off shows
-/// next to the alignment ([`near_part`]): else it holds something else, however long it is.
+/// a long one. A clip beside the locus of more than [`CLIP_SEARCH_BP`] is searched whole only if
+/// the flank it left off shows in that many bases next to the alignment ([`near_part`]).
 pub(super) fn select_anchor_search_slice<'a>(
     seq: &'a [u8],
     read: &RawReadRecord,
@@ -47,7 +50,7 @@ pub(super) fn select_anchor_search_slice<'a>(
 }
 
 /// `(from, to, left)` of the bases around the end of an alignment beside the locus that hold the
-/// rest of its flank (the `left` one): as many past it as the locus is away, and the margin.
+/// rest of its flank (the `left` one): the margin before it and [`CLIP_SEARCH_BP`] past it.
 /// `None` for a read aligned to the locus, or when they are all of the slice `ws..we` of the
 /// projection `qb..qe`.
 fn near_part(
@@ -60,18 +63,10 @@ fn near_part(
     if !left && read.pos0 < end {
         return None;
     }
-    let away = if left {
-        start - read.end0
-    } else {
-        read.pos0 - end
-    };
-    let reach = usize::try_from(away)
-        .ok()?
-        .saturating_add(LONG_READ_PROJ_MARGIN_BP);
     let (from, to) = if left {
-        (ws, qb.saturating_add(reach).min(we))
+        (ws, qb.saturating_add(CLIP_SEARCH_BP).min(we))
     } else {
-        (qe.saturating_sub(reach).max(ws), we)
+        (qe.saturating_sub(CLIP_SEARCH_BP).max(ws), we)
     };
     (from > ws || to < we).then_some((from, to, left))
 }
