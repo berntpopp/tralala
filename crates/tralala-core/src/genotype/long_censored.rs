@@ -498,6 +498,8 @@ pub(super) fn rescue_censored_allele(
 
 #[path = "long_censored_end.rs"]
 mod end;
+#[path = "long_censored_foreign.rs"]
+pub(super) mod foreign;
 #[path = "long_censored_km.rs"]
 mod km;
 
