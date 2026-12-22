@@ -140,11 +140,58 @@ impl FastqReader {
         let mut fields = header.splitn(2, |b| matches!(b, b' ' | b'\t'));
         let (name, comment) = (fields.next()?, fields.next().unwrap_or(&[]));
         let digit = match (name, comment) {
-            ([_, .., b'/', d @ (b'1' | b'2')], _) => d,
-            (_, [d @ (b'1' | b'2'), b':', b'Y' | b'N', b':', ..]) => d,
+            ([_, .., b'/', d @ (b'1' | b'2')], _)
+            | (_, [d @ (b'1' | b'2'), b':', b'Y' | b'N', b':', ..]) => *d,
             _ => return None,
         };
-        Some(char::from(*digit))
+        Some(char::from(digit))
+    }
+}
+
+/// Reads copied out of a reader into one reusable buffer.
+#[derive(Debug, Default)]
+pub(crate) struct FastqBatch {
+    bytes: Vec<u8>,
+    /// Start of each read's name, bases and qualities in `bytes`.
+    starts: Vec<[usize; 3]>,
+    bases: usize,
+}
+
+impl FastqBatch {
+    pub(crate) fn clear(&mut self) {
+        self.bytes.clear();
+        self.starts.clear();
+        self.bases = 0;
+    }
+
+    pub(crate) fn push(&mut self, read: FastqRecordView<'_>) {
+        let name = self.bytes.len();
+        let seq = name + read.qname.len();
+        self.starts.push([name, seq, seq + read.seq.len()]);
+        for part in [read.qname, read.seq, read.qual] {
+            self.bytes.extend_from_slice(part);
+        }
+        self.bases += read.seq.len();
+    }
+
+    pub(crate) const fn len(&self) -> usize {
+        self.starts.len()
+    }
+
+    pub(crate) const fn bases(&self) -> usize {
+        self.bases
+    }
+
+    /// Read `i`, in push order.
+    pub(crate) fn get(&self, i: usize) -> FastqRecordView<'_> {
+        let [name, seq, qual] = self.starts[i];
+        // Qualities are as long as the bases.
+        let end = qual + (qual - seq);
+        FastqRecordView {
+            qname: &self.bytes[name..seq],
+            seq: &self.bytes[seq..qual],
+            qual: &self.bytes[qual..end],
+        }
     }
 }
 

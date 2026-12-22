@@ -1,5 +1,6 @@
 //! Unified `BAM` (indexed + stream fallback) and `FASTQ` locus read harvester (`Opus C5, I9, I10`).
 
+mod bait_index;
 pub mod bam_convert;
 pub mod family;
 pub mod fastq_bait;
