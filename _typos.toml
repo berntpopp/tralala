@@ -28,6 +28,8 @@ tcf = "tcf"
 stard = "stard"
 pcr = "pcr"
 cigar = "cigar"
+# The PN tag of a SAM @PG header line.
+pn = "pn"
 indel = "indel"
 tru = "tru"
 indels = "indels"

@@ -16,9 +16,16 @@ there is one. Check the release notes of the version you run; this page is updat
 - Without haplotags, ONT one-unit hets at dinucleotide repeats at about 14x are found 1–2.5 points less often
   than with tags. The real-read slip kernels cover periods 2–4 in their trained length range; hets at period 5–6
   or at long alleles use the older length test ([#106](https://github.com/berntpopp/tralala/issues/106)).
-- At *MUC1* on unphased ONT at about 15x, a wild-type sample can be reported as allele dropout (inconclusive)
-  instead of not detected; with no reads at all from the mutant copy it is still reported not detected
-  ([#108](https://github.com/berntpopp/tralala/issues/108)).
+- At *MUC1* and *CEL* on ONT, a wild-type sample is reported `inconclusive` (`LowDepth` or `HpNoise`), not
+  `not_detected`, unless its reads rule out a het carrier. In simulated *MUC1* reads that is most samples at 15x with 1.5%
+  base errors, few at 30x, and every sample at 4.5%. The setting is `mut_long.max_carrier_miss`
+  ([#28](https://github.com/berntpopp/tralala/issues/28)).
+- `GQ` is lower where a het and a hom of nearly equal length explain the reads about equally well. In simulated untagged
+  reads, 24–44% of correct one-unit hets at 10 reads fall below `GQ` 10 for most motifs, 5–8% at 20 reads and 0–3% at
+  30; ONT `AC` repeats lose more (88%, 41% and 17%). `long_gq.margin_phred_scale: 0` turns this off
+  ([#44](https://github.com/berntpopp/tralala/issues/44)).
+- At 10 reads or fewer, a single chimeric read past a pathogenic threshold makes a locus `inconclusive`
+  (`SECOND_ALLELE_SUSPECT`).
 - Two adjacent SNVs just outside a repeat can still shift one allele by a unit
   ([#105](https://github.com/berntpopp/tralala/issues/105)).
 - Hets whose alleles have the same length and that have no flanking SNVs can still be called homozygous at the
@@ -41,6 +48,9 @@ there is one. Check the release notes of the version you run; this page is updat
   the same split. The other way round, 12 of 7,443 real hets (0.16%) with only 1–2 reads on one allele are now
   `LowSupport` instead of PASS
   ([#111](https://github.com/berntpopp/tralala/issues/111)).
+- In amplicon and Cas9 data, an allele longer than the reads is only a lower bound. Homozygous alleles close to the read
+  length, or with many templates cut into the adapter, can also get `LONGER_READS` and a low `GQ`
+  ([#38](https://github.com/berntpopp/tralala/issues/38)).
 - Reads from a paralogous copy that map with low `MAPQ` can still make a second allele. A rule on `MAPQ` alone
   would also drop real alleles whose haplotype matches the paralog, so none is applied
   ([#111](https://github.com/berntpopp/tralala/issues/111)).
