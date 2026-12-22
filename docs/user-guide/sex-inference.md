@@ -7,6 +7,18 @@ chrY for `XX`). Set it with `--sex`, or let `--sex auto` (the default) infer it.
 
 `--sex` takes `auto`, `XX`, `XY`, `X0`, `XXY`, `XYY`, `XXX`, `female` (= `XX`) or `male` (= `XY`).
 
+## Pseudoautosomal regions
+
+A locus inside PAR1 or PAR2 of chrX has as many alleles as the sample has X and Y chromosomes together: two for
+`XX` and `XY`, one for `X0`, three for `XXY`, `XYY` and `XXX`. The same locus on chrY gets none (a missing `GT`),
+so that no copy is counted twice: call the chrX coordinates. Alignment references usually mask the chrY copy, and
+all reads map to chrX. If yours does not, the reads are split between the two copies and the chrX call has less
+depth.
+
+The regions are known for GRCh37, GRCh38 and T2T-CHM13v2.0, told apart by the length of the sex chromosome in the
+reference. On any other reference, a locus there is treated as the rest of chrX or chrY. A locus across the
+boundary of a region is not pseudoautosomal.
+
 ## How `--sex auto` works
 
 1. **Index counts.** On whole-genome-like BAM input, it compares the reads per bp on chrX and chrY, from the BAM
