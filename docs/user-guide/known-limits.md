@@ -63,5 +63,8 @@ there is one. Check the release notes of the version you run; this page is updat
   the sample-wide in-repeat pair pool; see [large catalogues](catalogues-and-packs.md#large-catalogues).
 - `--sex auto` falls back to `XX` on small panels; pass `--sex` there
   ([sex and karyotype](sex-inference.md)).
+- chrX and chrY loci in the pseudoautosomal regions: pass the FASTA the reads were aligned to. Reads aligned to a
+  reference with an unmasked chrY, called with one whose chrY copy is masked, lose the chrY copy's reads without a
+  warning ([sex and karyotype](sex-inference.md)).
 - Exome and capture data are not detected automatically; pass `--assay capture`
   ([short reads](short-reads.md#read-technology-assay-and-pcr)).

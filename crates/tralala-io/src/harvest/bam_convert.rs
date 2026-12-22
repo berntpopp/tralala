@@ -11,6 +11,7 @@ use crate::bai::BamIndex;
 use crate::bam::{BamHeader, BamRecord, CigarKind, CigarOp};
 use crate::error::IoError;
 use crate::fasta::IndexedFasta;
+use crate::harvest::par_copy;
 
 const DEFAULT_MISSING_QUAL: u8 = 30;
 const SHORT_FLANK_MAX_BP: u64 = 3_000;
@@ -305,9 +306,8 @@ pub fn resolve_locus_and_context(
 
     let mut resolved = locus.clone();
     resolved.chrom = fa_chrom;
-    // #13: a male has two copies of a pseudoautosomal chrX locus.
     let span = (locus.start0, locus.end);
-    resolved.chrom_class = locus.chrom_class.in_contig(span, contig_len);
+    resolved.chrom_class = par_copy::chrom_class(fasta, locus.chrom_class, span, contig_len)?;
     resolve_paralogs(fasta, &mut resolved.paralogs)?;
     for branch in &mut resolved.branches {
         for seg in &mut branch.segments {
