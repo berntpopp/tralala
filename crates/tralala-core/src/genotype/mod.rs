@@ -37,6 +37,7 @@ mod mosaic_gq;
 mod motif_tally;
 pub mod no_reads;
 mod opt_in;
+pub mod par_split;
 pub mod paralog_tie;
 pub mod params;
 mod partial_tail;
@@ -131,6 +132,17 @@ fn on_target_reads(reads: &[RawReadRecord]) -> Cow<'_, [RawReadRecord]> {
 }
 
 fn genotype_locus_internal(
+    inp: LocusHarvestInput<'_>,
+    cfg: &GenotypeConfig,
+    alloc: &AllocatedIrrEvidence,
+    prep: Option<ShortPrep>,
+) -> LocusCall {
+    let mut call = genotype_by_tech(inp, cfg, alloc, prep);
+    par_split::mark(&mut call, inp.locus);
+    call
+}
+
+fn genotype_by_tech(
     all: LocusHarvestInput<'_>,
     cfg: &GenotypeConfig,
     alloc: &AllocatedIrrEvidence,

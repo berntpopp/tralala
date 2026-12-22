@@ -8,6 +8,7 @@ pub mod frag_gc;
 mod locus_spans;
 mod motif_table;
 mod off_target;
+mod par_copy;
 mod pending;
 mod pooled;
 pub mod profile;

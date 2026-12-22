@@ -4,6 +4,7 @@ use std::fs::File;
 use std::io::{BufRead, BufReader};
 use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 use rustc_hash::FxHashMap;
 use tralala_core::seq::normalize_base;
@@ -183,6 +184,8 @@ fn parse_fai_line(line: &str, line_no: usize) -> Result<FaiRecord, IoError> {
 pub struct IndexedFasta {
     file: File,
     fai: CachedFai,
+    /// `harvest/par_copy.rs`: whether chrY has its `PAR1` and `PAR2`, looked up once each.
+    pub(crate) y_par_copy: [OnceLock<bool>; 2],
 }
 
 impl IndexedFasta {
@@ -211,7 +214,11 @@ impl IndexedFasta {
         for rec in fai.records() {
             check_offset_follows_header(&file, rec)?;
         }
-        Ok(Self { file, fai })
+        Ok(Self {
+            file,
+            fai,
+            y_par_copy: Default::default(),
+        })
     }
 
     /// Borrows the cached `.fai` index.
