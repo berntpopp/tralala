@@ -101,7 +101,15 @@ fn catalog_of(ids: &[&str], build: &str) -> LoadedCatalog {
     all
 }
 
-fn check(Reference(fa): &Reference, catalog: &LoadedCatalog, build: &str) -> Result<(), String> {
+fn check(fa: &Reference, catalog: &LoadedCatalog, build: &str) -> Result<(), String> {
+    mismatched(fa, catalog, build).map(|_| ())
+}
+
+fn mismatched(
+    Reference(fa): &Reference,
+    catalog: &LoadedCatalog,
+    build: &str,
+) -> Result<Vec<String>, String> {
     let fasta = IndexedFasta::open(fa).unwrap();
     let check = BuildCheck {
         build,
@@ -176,9 +184,13 @@ fn another_build_by_chr1_length_stops_the_run_and_names_the_flag() {
         "{err}"
     );
     check(&fa, &catalog_of(&IDS, "hg19"), "hg19").unwrap();
-    // The build is confirmed: odd sequence at the loci is a warning, not a stop.
+    // The build is confirmed: odd sequence is a warning at one or two loci, and an error when
+    // none of several loci holds its repeat.
     let fa = sparse_reference("chr1b", &contigs(HG38_CHR1), &spots);
-    check(&fa, &catalog_of(&IDS, "hg38"), "hg38").unwrap();
+    let odd = mismatched(&fa, &catalog_of(&IDS[..2], "hg38"), "hg38").unwrap();
+    assert_eq!(odd, IDS[..2]);
+    let err = check(&fa, &catalog_of(&IDS, "hg38"), "hg38").unwrap_err();
+    assert!(err.contains("none of the 3 pack loci"), "{err}");
 }
 
 #[test]
