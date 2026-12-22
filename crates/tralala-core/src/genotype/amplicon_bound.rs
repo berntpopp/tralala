@@ -9,11 +9,14 @@
 
 use serde::{Deserialize, Serialize};
 
+use super::amplicon_tail::{TailEnd, nearest_count};
 use super::calibrate::SampleProfile;
 use super::fragment::{ClassifiedFragments, EnclosingFrag, FlankingPartialFrag, SpanningPairFrag};
 use super::fragment_span::partial_bound_bp;
 use super::short_grid::ActiveBranch;
-use super::short_rates::{flanking_partial_point_rate, spanning_far_weight, spanning_unit_floor};
+use super::short_rates::{
+    STUTTER_HALF_WIDTH, flanking_partial_point_rate, partial_branch_factor, spanning_unit_floor,
+};
 use super::types::{CalledAllele, LocusCall};
 use crate::num::{f64_to_u32_clamped, usize_to_f64};
 
@@ -98,10 +101,11 @@ impl Default for AmpliconParams {
 /// An allele at which a template weighs at most this does not explain it (`1`: it holds the tail).
 const MAX_UNEXPLAINED_WEIGHT: f64 = 0.5;
 
-/// The templates that do not enclose the tract, in scoring order: partials, then spanning pairs.
+/// The templates that do not enclose the tract, in scoring order: those with a repeat-side tail
+/// (partials, and the longer tail of a pair anchored in both flanks), then pairs without one.
 pub(super) struct Bounds<'a> {
-    partials: &'a [FlankingPartialFrag],
-    pairs: &'a [SpanningPairFrag],
+    tails: Vec<&'a FlankingPartialFrag>,
+    bare_pairs: Vec<&'a SpanningPairFrag>,
     /// The sample's model with the `amplicon` weights for a too-short allele.
     model: SampleProfile,
 }
@@ -114,40 +118,79 @@ impl<'a> Bounds<'a> {
         p.partial_step_factor = p.amplicon.one_unit_short_factor;
         p.spanning_step_factor = p.amplicon.one_unit_short_factor;
         p.spanning_step_units = 1;
+        let of_pairs = frags
+            .spanning_pairs
+            .iter()
+            .filter_map(|s| s.far_tail.as_ref());
         Self {
-            partials: &frags.flanking_partials,
-            pairs: &frags.spanning_pairs,
+            tails: (frags.flanking_partials.iter())
+                .chain(of_pairs.map(|(tail, _)| tail))
+                .collect(),
+            bare_pairs: (frags.spanning_pairs.iter())
+                .filter(|s| s.far_tail.is_none())
+                .collect(),
             model,
         }
     }
 
     pub(super) const fn len(&self) -> usize {
-        self.partials.len() + self.pairs.len()
+        self.tails.len() + self.bare_pairs.len()
     }
 
     /// Each template's weight under an allele of `(repcn, len_bp)`: `1` when the allele holds its
-    /// whole tail, more when the tail reads the far flank right there. The point rates less their
-    /// `2 rho` start density, which fixed ends do not have.
+    /// whole tail; a tail that shows where the repeat ends is scored there with stutter, like an
+    /// enclosing read. The point rates less their `2 rho` start density, which fixed ends do not
+    /// have.
     pub(super) fn weights(&self, at: (u32, u32), branch: &ActiveBranch) -> Vec<f64> {
-        let starts = 2.0 * self.model.rho;
-        let partial = |f: &FlankingPartialFrag| {
-            flanking_partial_point_rate(f, at, branch, &self.model) / starts
-        };
         let p = &self.model.short_model;
-        let pair = |f: &SpanningPairFrag| {
-            spanning_far_weight(f, at.1, branch, p)
-                .unwrap_or_else(|| spanning_unit_floor(f, at.1, branch.unit_bp, p))
+        let tail = |f: &FlankingPartialFrag| match TailEnd::of(f, branch) {
+            Some(end) => {
+                let floor = (p.read_guard).partial_floor(p.short_floor_eps, f.min_units, at.0);
+                partial_branch_factor(f, branch, p) * end.weight(at, branch, (&self.model, floor))
+            }
+            None => {
+                flanking_partial_point_rate(f, at, branch, &self.model) / (2.0 * self.model.rho)
+            }
         };
-        (self.partials.iter().map(partial))
-            .chain(self.pairs.iter().map(pair))
+        let bare = |f: &&SpanningPairFrag| spanning_unit_floor(f, at.1, branch.unit_bp, p);
+        (self.tails.iter().map(|f| tail(f)))
+            .chain(self.bare_pairs.iter().map(bare))
             .collect()
+    }
+
+    /// Template `i`: its far end on `branch`, if it is weighed there.
+    fn end_of(&self, i: usize, branch: &ActiveBranch) -> Option<TailEnd<'_>> {
+        self.tails.get(i).and_then(|f| TailEnd::of(f, branch))
+    }
+
+    /// The count template `i` shows whole on `branch`: it passes every counted repeat, or reads
+    /// on past the end of the allele.
+    fn shown(&self, i: usize, branch: &ActiveBranch) -> Option<u32> {
+        let min_llr = self.model.short_model.spanning_far_min_llr;
+        let closed = (self.tails.get(i))
+            .filter(|f| f.closes_count && f.branch_id == branch.branch_id)
+            .filter(|f| {
+                let len_bp = branch.len_bp(f.min_units).unwrap_or(0);
+                TailEnd::closes_at(f, (len_bp, branch.unit_bp), min_llr)
+            })
+            .map(|f| f.min_units);
+        closed.or_else(|| {
+            let bp = self.end_of(i, branch)?.shown_bp(min_llr)?;
+            Some(nearest_count(branch, bp))
+        })
     }
 
     /// Each template's lower bound in counted units of `branch`.
     pub(super) fn units(&self, branch: &ActiveBranch) -> Vec<u32> {
         let p = &self.model.short_model;
         let mixed = branch.has_mixed_unit_lengths();
-        let partial = |f: &FlankingPartialFrag| {
+        let owed = |end: Option<TailEnd<'_>>| {
+            let bp = end
+                .filter(TailEnd::owes_units)?
+                .least_bp(p.spanning_far_min_llr);
+            Some(branch.units_within(bp.saturating_add(branch.unit_bp.saturating_sub(1))))
+        };
+        let tail = |f: &FlankingPartialFrag| {
             let bp = partial_bound_bp(f, branch.unit_bp, p.spanning_far_trim_min_llr);
             if f.closes_count {
                 f.min_units
@@ -158,26 +201,37 @@ impl<'a> Bounds<'a> {
                 f.min_units.min(bp.div_ceil(branch.unit_bp.max(1)))
             }
         };
-        (self.partials.iter().map(partial))
-            .chain((self.pairs.iter()).map(|s| branch.units_within(s.min_repeat_bp)))
+        let bare = |s: &&SpanningPairFrag| branch.units_within(s.min_repeat_bp);
+        (self.tails.iter())
+            .map(|f| owed(TailEnd::of(f, branch)).unwrap_or_else(|| tail(f)))
+            .chain(self.bare_pairs.iter().map(bare))
             .collect()
     }
 
-    /// Whether template `i` shows where the repeat ends, at an allele it weighs `w` under: a tail
-    /// that reads the far flank, or passes every counted repeat.
-    fn sizes(&self, i: usize, w: f64, (at, branch): ((u32, u32), &ActiveBranch)) -> bool {
-        let p = &self.model.short_model;
-        self.partials.get(i).map_or_else(
+    /// Whether the allele of `slot` explains template `i`: it holds the whole tail, or the tail
+    /// ends within a stutter window of it.
+    fn explains(&self, i: usize, slot: &Slot<'_>) -> bool {
+        let reach = u32::try_from(STUTTER_HALF_WIDTH).unwrap_or(0);
+        if (self.shown(i, slot.branch)).is_some_and(|u| u.abs_diff(slot.repcn) <= reach) {
+            return true;
+        }
+        self.end_of(i, slot.branch).map_or_else(
             || {
-                let pair = i.checked_sub(self.partials.len());
-                (pair.and_then(|k| self.pairs.get(k)))
-                    .and_then(|s| spanning_far_weight(s, at.1, branch, p))
-                    .is_some_and(|x| x > MAX_UNEXPLAINED_WEIGHT)
+                slot.weights
+                    .get(i)
+                    .is_some_and(|&w| w >= MAX_UNEXPLAINED_WEIGHT)
             },
-            |f| {
-                let closed = f.closes_count && f.branch_id == branch.branch_id;
-                (closed && f.min_units == at.0) || w >= p.spanning_far_min_llr.exp()
-            },
+            |end| end.holds(slot.len_bp),
+        )
+    }
+
+    /// Whether template `i` shows the repeat to end at `slot`: a tail that reads on past it, or
+    /// passes every counted repeat.
+    fn sizes(&self, i: usize, slot: &Slot<'_>) -> bool {
+        let min_llr = self.model.short_model.spanning_far_min_llr;
+        self.end_of(i, slot.branch).map_or_else(
+            || self.shown(i, slot.branch) == Some(slot.repcn),
+            |end| end.ends_at(slot.len_bp, min_llr),
         )
     }
 }
@@ -217,15 +271,11 @@ fn sizing_reads(
 ) -> usize {
     let slot = &slots[s];
     let off = |x: &Slot<'_>, e: &EnclosingFrag| enclosed_units(e, x.branch).abs_diff(x.repcn);
-    let reach = u32::try_from(super::short_rates::STUTTER_HALF_WIDTH).unwrap_or(0);
+    let reach = u32::try_from(STUTTER_HALF_WIDTH).unwrap_or(0);
     let enclosed = (enclosing.iter())
         .filter(|e| off(slot, e) <= reach && slots.iter().all(|o| off(slot, e) <= off(o, e)))
         .count();
-    let at = ((slot.repcn, slot.len_bp), slot.branch);
-    let tails = (slot.weights.iter().enumerate())
-        .filter(|&(i, &w)| b.sizes(i, w, at))
-        .count();
-    enclosed + tails
+    enclosed + (0..b.len()).filter(|&i| b.sizes(i, slot)).count()
 }
 
 /// The largest bound that `share` of the `units` (at least one) reach.
@@ -237,11 +287,9 @@ fn shared_bound(mut units: Vec<u32>, share: f64) -> u32 {
 }
 
 /// The templates no slot of `others` explains.
-fn unexplained(n: usize, others: &[&Slot<'_>]) -> Vec<usize> {
-    let explains =
-        |o: &Slot<'_>, i: usize| (o.weights.get(i)).is_some_and(|&w| w >= MAX_UNEXPLAINED_WEIGHT);
-    (0..n)
-        .filter(|&i| !others.iter().any(|o| explains(o, i)))
+fn unexplained(b: &Bounds<'_>, others: &[&Slot<'_>]) -> Vec<usize> {
+    (0..b.len())
+        .filter(|&i| !others.iter().any(|o| b.explains(i, o)))
         .collect()
 }
 
@@ -257,7 +305,7 @@ fn is_sized(
     let slot = &slots[s];
     let others: Vec<&Slot<'_>> = slots.iter().filter(|o| o.repcn != slot.repcn).collect();
     let units = bounds.units(slot.branch);
-    let filled = (unexplained(bounds.len(), &others).into_iter())
+    let filled = (unexplained(bounds, &others).into_iter())
         .filter(|&i| units.get(i).is_some_and(|&u| u >= slot.repcn))
         .count();
     let longest = slots.iter().all(|o| o.repcn <= slot.repcn);
@@ -282,7 +330,7 @@ pub(super) fn judge_slots(
         .filter_map(|(s, &ok)| ok.then_some(s))
         .collect();
     let longest = known.iter().map(|s| s.repcn).max();
-    let past = unexplained(bounds.len(), &known);
+    let past = unexplained(bounds, &known);
     let irrs = || irr_units.iter().copied().filter(|&u| Some(u) > longest);
     let n_past = past.len() + irrs().count();
     let rests = (slots.iter().zip(&sized))
