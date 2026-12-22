@@ -1,19 +1,22 @@
 //! Phasing-free + haplotype-conditional spanning long-read / amplicon intra-repeat mutation caller.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use crate::automaton::{UnitSpanRecord, orient_slice_to_pack};
 use crate::catalog::{CompiledSegment, LocusSpec, UnitDef};
 use crate::genotype::long_phase::{PhaseAssignment, SpanningLongObs};
 use crate::genotype::types::{AssayMode, PcrMode, RawReadRecord, TechMode};
-use crate::num::{f64_to_u32_clamped, ln_binomial_pmf, u32_to_f64, u64_to_f64, usize_to_f64};
+use crate::num::{f64_to_u32_clamped, ln_binomial_pmf, usize_to_f64};
 use crate::repeat_mut::edit_norm::{
     SpanMutMatch, extract_noisy_span_mutation, match_catalog_on_dimer_span,
     roll_end_insertion_to_next, roll_head_insertion_to_prev,
 };
+use crate::repeat_mut::hap_split::HapSplit;
 use crate::repeat_mut::hp_slip::{
-    boundary_shift_match, bucket_hp_p0, hp_underpowered, insample_hp_nulls,
+    HpNull, boundary_shift_match, bucket_hp_p0, hp_underpowered, insample_hp_nulls,
 };
+use crate::repeat_mut::long_absence::{Absence, HAP_CARRIER_SHARE, LongMutParams};
+use crate::repeat_mut::long_window::{SpanHit, WindowSupport, best_window_for_hits};
 use crate::repeat_mut::short_call::{ShortMutEvalEnv, evaluate_short_repeat_mut};
 use crate::repeat_mut::{
     RepeatMutReport, RepeatMutStatus, VntrMutFilter, VntrMutTier, VntrMutationCall,
@@ -36,105 +39,13 @@ pub(crate) struct LongMutEvalEnv<'a> {
     pub(crate) est_units_per_hap: f64,
     pub(crate) adapters: crate::genotype::adapters::AdapterParams,
     /// ONT/CLR homopolymer-slip null settings; `None` elsewhere.
-    pub(crate) hp_null: Option<crate::genotype::params::HpNull>,
-}
-
-struct SpanHit {
-    read_ord: usize,
-    is_rev: bool,
-    in_h0: bool,
-    pos5: u32,
-    dist3: u32,
+    pub(crate) hp_null: Option<HpNull>,
+    pub(crate) mut_long: LongMutParams,
 }
 
 struct CandidateBucket {
     meta: SpanMutMatch,
     hits: Vec<SpanHit>,
-}
-
-struct WindowSupport {
-    k_tot: u32,
-    fwd: u32,
-    rev: u32,
-    k_h0: u32,
-    k_h1: u32,
-    idx5: u32,
-    idx3: u32,
-}
-
-struct HapSplit {
-    is_het: bool,
-    n_h0: usize,
-    n_h1: usize,
-    h0_hap_num: u8,
-    h1_hap_num: u8,
-    minor_reads: Option<u32>,
-}
-
-fn summarize_hap_split(
-    spanning: &[SpanningLongObs],
-    phase: Option<&PhaseAssignment>,
-    censored_count: usize,
-    ploidy: usize,
-) -> HapSplit {
-    if ploidy >= 2
-        && let Some(p) = phase
-        && p.is_heterozygous
-    {
-        let (mut n0, mut n1, mut sum0, mut sum1) = (0_usize, 0_usize, 0_u64, 0_u64);
-        for (o, &r0) in spanning.iter().zip(&p.resp_h0) {
-            if r0 >= 0.5 {
-                n0 += 1;
-                sum0 += u64::from(o.decomp.repcn);
-            } else {
-                n1 += 1;
-                sum1 += u64::from(o.decomp.repcn);
-            }
-        }
-        let mu0 = if n0 > 0 {
-            u64_to_f64(sum0) / usize_to_f64(n0)
-        } else {
-            0.0
-        };
-        let mu1 = if n1 > 0 {
-            u64_to_f64(sum1) / usize_to_f64(n1)
-        } else {
-            0.0
-        };
-        let (h0_hap_num, h1_hap_num) = if mu0 <= mu1 { (1, 2) } else { (2, 1) };
-        let minor = u32::try_from(n0.min(n1)).unwrap_or(0);
-        return HapSplit {
-            is_het: n0 > 0 && n1 > 0,
-            n_h0: n0,
-            n_h1: n1,
-            h0_hap_num,
-            h1_hap_num,
-            minor_reads: Some(minor),
-        };
-    }
-    let minor_reads = if ploidy >= 2 && !spanning.is_empty() {
-        let mut units: Vec<u32> = spanning.iter().map(|o| o.decomp.repcn).collect();
-        units.sort_unstable();
-        let med = units[units.len() >> 1];
-        let outliers = units.iter().filter(|&&u| u.abs_diff(med) >= 5).count();
-        if outliers > 0 {
-            Some(u32::try_from(outliers).unwrap_or(0))
-        } else if censored_count >= 2 {
-            Some(0)
-        } else {
-            None
-        }
-    } else {
-        None
-    };
-    HapSplit {
-        is_het: false,
-        n_h0: spanning.len(),
-        n_h1: 0,
-        h0_hap_num: 1,
-        h1_hap_num: 2,
-        minor_reads,
-    }
 }
 
 fn match_span_or_dimer(
@@ -246,6 +157,7 @@ const fn long_max_bg_subs(tech: TechMode) -> u8 {
 
 fn scan_spanning_mutations(
     env: &LongMutEvalEnv<'_>,
+    split: &HapSplit,
 ) -> (BTreeMap<String, CandidateBucket>, usize, usize) {
     let max_bg_subs = long_max_bg_subs(env.tech);
     let mut map: BTreeMap<String, CandidateBucket> = BTreeMap::new();
@@ -258,9 +170,7 @@ fn scan_spanning_mutations(
         let slice_pack =
             orient_slice_to_pack(&o.repeat_seq, env.locus.orientation_flip, &mut orient_buf);
         let is_rev = env.reads[o.read_idx].is_reverse();
-        let in_h0 = env.phase.is_none_or(|p| {
-            !p.is_heterozygous || p.resp_h0.get(ord).copied().unwrap_or(1.0) >= 0.5
-        });
+        let in_h0 = split.side(ord);
         for (sp_i, sp) in o.unit_spans.iter().enumerate() {
             let Some(CompiledSegment::Repeat {
                 id: seg_id, units, ..
@@ -307,66 +217,6 @@ fn scan_spanning_mutations(
     (map, total_units, clean_units)
 }
 
-/// Best `+/-1` unit window over `hits`: each center value in first-seen order, strictly more
-/// reads wins. A window counts each read's first in-window hit; that matches a per-center scan
-/// skipping repeats of the last kept read because `scan_spanning_mutations` pushes a read's
-/// hits contiguously. Sweeping `(pos, read) -> first hit` makes this O(H log H), not O(H^2).
-fn best_window_for_hits(hits: &[SpanHit], use_dist3: bool) -> WindowSupport {
-    let key = |h: &SpanHit| if use_dist3 { h.dist3 } else { h.pos5 };
-    let mut first: BTreeMap<(u32, usize), usize> = BTreeMap::new();
-    for (i, h) in hits.iter().enumerate() {
-        first.entry((key(h), h.read_ord)).or_insert(i);
-    }
-    let mut best = WindowSupport {
-        k_tot: 0,
-        fwd: 0,
-        rev: 0,
-        k_h0: 0,
-        k_h1: 0,
-        idx5: 1,
-        idx3: 0,
-    };
-    let mut seen = BTreeSet::new();
-    let mut chosen: BTreeMap<usize, usize> = BTreeMap::new();
-    for center in hits.iter().map(key).filter(|&c| seen.insert(c)) {
-        chosen.clear();
-        let lo = (center.saturating_sub(1), 0);
-        for (&(_, read), &i) in first.range(lo..=(center.saturating_add(1), usize::MAX)) {
-            chosen
-                .entry(read)
-                .and_modify(|j| *j = (*j).min(i))
-                .or_insert(i);
-        }
-        let tot = u32::try_from(chosen.len()).unwrap_or(u32::MAX);
-        if tot > best.k_tot {
-            best = window_support(chosen.values().map(|&i| &hits[i]), tot);
-        }
-    }
-    best
-}
-
-fn window_support<'a>(kept: impl Iterator<Item = &'a SpanHit>, tot: u32) -> WindowSupport {
-    let (mut fwd, mut rev, mut h0, mut h1) = (0_u32, 0_u32, 0_u32, 0_u32);
-    let (mut sum5, mut sum3) = (0_u64, 0_u64);
-    for h in kept {
-        fwd += u32::from(!h.is_rev);
-        rev += u32::from(h.is_rev);
-        h0 += u32::from(h.in_h0);
-        h1 += u32::from(!h.in_h0);
-        sum5 += u64::from(h.pos5);
-        sum3 += u64::from(h.dist3);
-    }
-    WindowSupport {
-        k_tot: tot,
-        fwd,
-        rev,
-        k_h0: h0,
-        k_h1: h1,
-        idx5: f64_to_u32_clamped(u64_to_f64(sum5) / u32_to_f64(tot.max(1))),
-        idx3: f64_to_u32_clamped(u64_to_f64(sum3) / u32_to_f64(tot.max(1))),
-    }
-}
-
 /// The bucket's window: dist-3' when it holds strictly more reads than pos-5'.
 fn bucket_window(cand: &CandidateBucket) -> WindowSupport {
     let w5 = best_window_for_hits(&cand.hits, false);
@@ -402,8 +252,8 @@ fn score_window_bf(
             best_cs = 2;
         }
     }
-    if split.is_het {
-        let p_h = mix(0.88 * sens).clamp(p0 + 0.05, 0.99);
+    if split.is_split() {
+        let p_h = mix(HAP_CARRIER_SHARE * sens).clamp(p0 + 0.05, 0.99);
         let bf_h0 = if split.n_h0 >= 2 && win.k_h0 >= 2 {
             ln_binomial_pmf(u64::from(win.k_h0), split.n_h0 as u64, p_h)
                 - ln_binomial_pmf(u64::from(win.k_h0), split.n_h0 as u64, p0)
@@ -422,13 +272,13 @@ fn score_window_bf(
         if bf_h0 > best_bf && bf_h0 >= bf_h1 {
             best_bf = bf_h0;
             best_cs = 1;
-            best_hap = Some(split.h0_hap_num);
+            best_hap = Some(split.hap_nums.0);
             k_sup = win.k_h0;
             carrier_n = split.n_h0;
         } else if bf_h1 > best_bf {
             best_bf = bf_h1;
             best_cs = 1;
-            best_hap = Some(split.h1_hap_num);
+            best_hap = Some(split.hap_nums.1);
             k_sup = win.k_h1;
             carrier_n = split.n_h1;
         }
@@ -499,8 +349,8 @@ fn evaluate_candidate_bucket(
 fn finalize_long_report(
     mut calls: Vec<VntrMutationCall>,
     env: &LongMutEvalEnv<'_>,
-    minor_reads: Option<u32>,
-    (strand_bias_seen, hp_noise): (bool, bool),
+    split: &HapSplit,
+    (strand_bias_seen, absence): (bool, Option<VntrMutFilter>),
 ) -> RepeatMutReport {
     calls.sort_by(|a, b| {
         (a.tier != VntrMutTier::Catalog)
@@ -524,14 +374,15 @@ fn finalize_long_report(
     } else if env.spanning.len() < 4 * env.ploidy {
         filters.push(VntrMutFilter::LowDepth);
         RepeatMutStatus::Inconclusive
-    } else if (env.assay == AssayMode::Amplicon || env.phase.is_some_and(|p| p.is_heterozygous))
-        && env.ploidy >= 2
-        && minor_reads.is_some_and(|m| m < 5)
+    } else if split.tag_dropout
+        || ((env.assay == AssayMode::Amplicon || env.phase.is_some_and(|p| p.is_heterozygous))
+            && env.ploidy >= 2
+            && split.minor_reads.is_some_and(|m| m < 5))
     {
         filters.push(VntrMutFilter::AlleleDropout);
         RepeatMutStatus::Inconclusive
-    } else if hp_noise {
-        filters.push(VntrMutFilter::HpNoise);
+    } else if let Some(why) = absence {
+        filters.push(why);
         RepeatMutStatus::Inconclusive
     } else {
         RepeatMutStatus::NotDetected
@@ -543,9 +394,45 @@ fn finalize_long_report(
         hap_depth: usize_to_f64(env.spanning.len()) / usize_to_f64(env.ploidy.max(1)),
         wt_depth: wt_top,
         spanning_reads: n_span_u,
-        minor_hap_reads: minor_reads,
+        minor_hap_reads: split.minor_reads,
         calls,
     }
+}
+
+/// The short-read evaluation of a sample with too few spanning reads. It can find a mutation, not
+/// rule one out: reads that end inside the array leave units no read covers, however deep its
+/// ends.
+fn evaluate_without_spanning(env: &LongMutEvalEnv<'_>) -> RepeatMutReport {
+    let low_depth = RepeatMutReport {
+        status: RepeatMutStatus::Inconclusive,
+        filters: vec![VntrMutFilter::LowDepth],
+        spanning_reads: u32::try_from(env.spanning.len()).unwrap_or(0),
+        ..RepeatMutReport::default()
+    };
+    if env.reads.len() < 6 {
+        return low_depth;
+    }
+    let report = evaluate_short_repeat_mut(&ShortMutEvalEnv {
+        locus: env.locus,
+        reads: env.reads,
+        ploidy: env.ploidy,
+        assay: env.assay,
+        pcr: env.pcr,
+        est_units_per_hap: env.est_units_per_hap,
+        adapters: env.adapters,
+        left_flank: &[],
+        // The long-read fallback keeps its pre-#86 novel tier: no reference, no floor.
+        ref_repeat: &[],
+        novel_floor: (0.0, 0, 0.0),
+    });
+    if report.status == RepeatMutStatus::NotDetected {
+        return RepeatMutReport {
+            status: low_depth.status,
+            filters: low_depth.filters,
+            ..report
+        };
+    }
+    report
 }
 
 /// Evaluates catalog and bounded novel intra-repeat mutations across spanning long reads / amplicons.
@@ -555,32 +442,13 @@ pub(crate) fn evaluate_long_repeat_mut(env: &LongMutEvalEnv<'_>) -> RepeatMutRep
         return RepeatMutReport::default();
     }
     if env.spanning.len() < 3 {
-        if env.reads.len() >= 6 {
-            return evaluate_short_repeat_mut(&ShortMutEvalEnv {
-                locus: env.locus,
-                reads: env.reads,
-                ploidy: env.ploidy,
-                assay: env.assay,
-                pcr: env.pcr,
-                est_units_per_hap: env.est_units_per_hap,
-                adapters: env.adapters,
-                left_flank: &[],
-                // The long-read fallback keeps its pre-#86 novel tier: no reference, no floor.
-                ref_repeat: &[],
-                novel_floor: (0.0, 0, 0.0),
-            });
-        }
-        return RepeatMutReport {
-            status: RepeatMutStatus::Inconclusive,
-            filters: vec![VntrMutFilter::LowDepth],
-            spanning_reads: u32::try_from(env.spanning.len()).unwrap_or(0),
-            ..RepeatMutReport::default()
-        };
+        return evaluate_without_spanning(env);
     }
 
-    let split = summarize_hap_split(env.spanning, env.phase, env.censored_count, env.ploidy);
-    let (by_key, total_units, clean_units) = scan_spanning_mutations(env);
-    let sens = (usize_to_f64(clean_units) / usize_to_f64(total_units.max(1))).clamp(0.30, 0.99);
+    let split = HapSplit::new(env);
+    let (by_key, total_units, clean_units) = scan_spanning_mutations(env, &split);
+    let clean_share = usize_to_f64(clean_units) / usize_to_f64(total_units.max(1));
+    let sens = clean_share.clamp(0.30, 0.99);
     let total_hits: usize = by_key.values().map(|c| c.hits.len()).sum();
     let wins: Vec<WindowSupport> = by_key.values().map(bucket_window).collect();
     let max_win = wins.iter().map(|w| w.k_tot as usize).max().unwrap_or(0);
@@ -610,81 +478,13 @@ pub(crate) fn evaluate_long_repeat_mut(env: &LongMutEvalEnv<'_>) -> RepeatMutRep
         })
         .collect();
     let hp_noise = hp_underpowered(env, &hp_nulls, (sens, p0), MIN_LONG_LN_BF);
-    finalize_long_report(calls, env, split.minor_reads, (strand_bias_seen, hp_noise))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{SpanHit, WindowSupport, best_window_for_hits};
-
-    use crate::num::{f64_to_u32_clamped, u32_to_f64, u64_to_f64};
-
-    /// The pre-#30 O(H^2) scan, kept as the parity reference.
-    fn best_window_reference(hits: &[SpanHit], use_dist3: bool) -> [u32; 7] {
-        let mut best = [0, 0, 0, 0, 0, 1, 0];
-        for c_hit in hits {
-            let center = if use_dist3 { c_hit.dist3 } else { c_hit.pos5 };
-            let (mut tot, mut fwd, mut rev, mut h0, mut h1) = (0_u32, 0_u32, 0_u32, 0_u32, 0_u32);
-            let (mut sum5, mut sum3) = (0_u64, 0_u64);
-            let mut last_ord: Option<usize> = None;
-            for h in hits {
-                let pos = if use_dist3 { h.dist3 } else { h.pos5 };
-                if pos.abs_diff(center) > 1 || last_ord == Some(h.read_ord) {
-                    continue;
-                }
-                last_ord = Some(h.read_ord);
-                tot += 1;
-                fwd += u32::from(!h.is_rev);
-                rev += u32::from(h.is_rev);
-                h0 += u32::from(h.in_h0);
-                h1 += u32::from(!h.in_h0);
-                sum5 += u64::from(h.pos5);
-                sum3 += u64::from(h.dist3);
-            }
-            if tot > best[0] {
-                let mean = |s: u64| f64_to_u32_clamped(u64_to_f64(s) / u32_to_f64(tot.max(1)));
-                best = [tot, fwd, rev, h0, h1, mean(sum5), mean(sum3)];
-            }
-        }
-        best
-    }
-
-    const fn fields(w: &WindowSupport) -> [u32; 7] {
-        [w.k_tot, w.fwd, w.rev, w.k_h0, w.k_h1, w.idx5, w.idx3]
-    }
-
-    /// #30: the sweep equals the quadratic scan on random buckets whose reads push their hits
-    /// contiguously (as `scan_spanning_mutations` does), with repeated and boundary positions.
-    #[test]
-    fn window_sweep_matches_quadratic_scan() {
-        let mut state = 0x0bad_5eed_u32;
-        let mut next = |m: u32| {
-            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-            (state >> 8) % m
-        };
-        for case in 0..500 {
-            let (span, mut hits) = (1 + next(12), Vec::new());
-            for read_ord in 0..usize::try_from(next(25)).unwrap_or(0) {
-                let (is_rev, in_h0) = (next(2) == 0, next(3) != 0);
-                for _ in 0..next(4) {
-                    let pos5 = next(span);
-                    let dist3 = (span - pos5).saturating_sub(next(2));
-                    hits.push(SpanHit {
-                        read_ord,
-                        is_rev,
-                        in_h0,
-                        pos5,
-                        dist3,
-                    });
-                }
-            }
-            for use_dist3 in [false, true] {
-                assert_eq!(
-                    fields(&best_window_for_hits(&hits, use_dist3)),
-                    best_window_reference(&hits, use_dist3),
-                    "case {case}, dist3 {use_dist3}"
-                );
-            }
-        }
-    }
+    let absence = Absence {
+        env,
+        split: &split,
+        nulls: &hp_nulls,
+        clean_share,
+    };
+    let not_shown = (hp_noise.then_some(VntrMutFilter::HpNoise))
+        .or_else(|| absence.not_ruled_out(by_key.values().map(|c| &c.meta).zip(&wins)));
+    finalize_long_report(calls, env, &split, (strand_bias_seen, not_shown))
 }
