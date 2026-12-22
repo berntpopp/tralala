@@ -195,15 +195,20 @@ pub struct BamIndexedReader {
     merge_gap_bytes: u64,
     /// Bitwise-or'd into every handed record's virtual offset: keeps records of pooled inputs distinct.
     offset_tag: u64,
+    index_note: Option<String>,
 }
 
 impl BamIndexedReader {
-    /// Opens `<bam_path>` and auto-discovers its `.bai` or `.csi` index.
+    /// Opens `<bam_path>` and auto-discovers its `.bai` or `.csi` index
+    /// ([`BamIndex::open_for_bam`]).
     pub fn open(bam_path: impl AsRef<Path>) -> Result<Self, IoError> {
         let path = bam_path.as_ref();
-        let index = BamIndex::open_for_bam(path)?;
+        let found = crate::bai::usable_index(path)?;
         let file = File::open(path)?;
-        Self::from_parts(file, index)
+        Ok(Self {
+            index_note: found.note,
+            ..Self::from_parts(file, found.index)?
+        })
     }
 
     /// Opens `<bam_path>` using an explicit `.bai` or `.csi` `index_path`.
@@ -229,6 +234,7 @@ impl BamIndexedReader {
             raw_record_buf: Vec::with_capacity(1024),
             merge_gap_bytes: DEFAULT_MERGE_GAP_BYTES,
             offset_tag: 0,
+            index_note: None,
         })
     }
 
@@ -247,6 +253,12 @@ impl BamIndexedReader {
     pub const fn with_merge_gap_bytes(mut self, bytes: u64) -> Self {
         self.merge_gap_bytes = bytes;
         self
+    }
+
+    /// Names the damaged index files [`Self::open`] passed over, if it did.
+    #[must_use]
+    pub fn index_note(&self) -> Option<&str> {
+        self.index_note.as_deref()
     }
 
     /// Parsed `BAM` header.

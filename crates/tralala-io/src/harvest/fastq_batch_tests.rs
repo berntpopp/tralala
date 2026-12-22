@@ -103,9 +103,10 @@ fn batched_scoring_equals_one_read_at_a_time_at_any_thread_count() {
                 .unwrap();
             let fq2 = paired.then_some(paths[1].as_path());
             let gate = PureIrrParams::DEFAULT;
-            let (bags, irr) = pool
+            let (bags, irr, note) = pool
                 .install(|| harvest_fastq_files(&paths[0], fq2, &loci, &ctxs, gate))
                 .unwrap();
+            assert_eq!(note, None);
             assert!((bags, irr.counts_by_motif) == want, "{paired} {threads}");
         }
     }

@@ -411,7 +411,11 @@ pub fn harvest_pooled_loci(
     }
     let _ = fasta_path;
     let (mut pool, open) = open_bam_pool(paths, sweep.model.io_merge_gap_bytes)?;
-    harvest_pool((&mut pool, &open), (fasta, raw_loci, hints), &sweep)
+    let index_notes = pool.inputs.iter().filter_map(BamIndexedReader::index_note);
+    let index_notes: Vec<String> = index_notes.map(str::to_owned).collect();
+    let (mut ds, counts) = harvest_pool((&mut pool, &open), (fasta, raw_loci, hints), &sweep)?;
+    ds.notes.splice(0..0, index_notes);
+    Ok((ds, counts))
 }
 
 fn harvest_pool<R: IndexedAlignments + Send>(

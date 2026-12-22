@@ -20,6 +20,7 @@ use pair_irr::{PendingPairedIrr, has_flank_hit, settle_pending_irrs, try_pure_pa
 
 #[path = "fragment_pair_irr.rs"]
 mod pair_irr;
+pub(crate) use pair_irr::AnchoredIrrRule;
 #[path = "fragment_partial.rs"]
 mod partial;
 use crate::genotype::short::AllocatedIrrEvidence;

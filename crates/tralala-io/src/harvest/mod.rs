@@ -250,7 +250,7 @@ pub(crate) fn absent_contigs_note(header: &BamHeader, loci: &[LocusSpec]) -> Opt
 }
 
 /// Harvests reads for `raw_loci` from `bam_path` (supporting `-` for `stdin`, `.bai`/`.csi`
-/// coalesced seeks when indexed (a damaged index is an error), reading index chunks closer than `merge_gap` compressed bytes
+/// coalesced seeks when indexed (an error if every index file is damaged), reading index chunks closer than `merge_gap` compressed bytes
 /// in one request, or single-pass bidirectional-rescue streaming on unindexed `BAM`s).
 pub fn harvest_bam_loci(
     bam_path: &Path,
@@ -283,13 +283,16 @@ pub fn harvest_bam_loci(
                 BamIndexedReader::from_parts(File::open(bam_path)?, Arc::clone(&index))
                     .map(|r| r.with_merge_gap_bytes(merge_gap))
             };
-            harvest_indexed_bam(
+            let note = reader.index_note().map(str::to_owned);
+            let mut ds = harvest_indexed_bam(
                 bam_path,
                 (&mut reader, &open_sibling),
                 prep,
                 (effective_tech, platform_hint, assay),
                 &sweep,
-            )
+            )?;
+            ds.notes.splice(0..0, note);
+            Ok(ds)
         }
         Err(IoError::MissingIndex(_)) => {
             let stream = BamStreamReader::open(bam_path)?;
@@ -449,7 +452,7 @@ pub fn harvest_fastq_loci(
     (tech_hint, pure_irr): (TechMode, PureIrrParams),
 ) -> Result<HarvestedDataset, IoError> {
     let prep = prepare_loci_and_contigs(raw_loci, fasta, tech_hint)?;
-    let (locus_reads, global_irr_pool) =
+    let (locus_reads, global_irr_pool, note) =
         harvest_fastq_files(fastq1, fastq2, &prep.loci, &prep.ref_contexts, pure_irr)?;
     Ok(HarvestedDataset {
         sample_name: fallback_stem_name(fastq1),
@@ -462,7 +465,7 @@ pub fn harvest_fastq_loci(
         locus_reads,
         global_irr_pool,
         irr_sinks_used: false,
-        notes: Vec::new(),
+        notes: note.into_iter().collect(),
     })
 }
 

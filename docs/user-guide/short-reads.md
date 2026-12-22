@@ -12,7 +12,8 @@ tralala call -r sample.bam -f ref.fa -p packs/ -o out.vcf --json out.json --tsv 
 - `-r` takes a BAM or CRAM, indexed (`.bai` / `.csi`) or not. Repeat `-r` to pool several runs of one sample;
   the VCF then records their names in `##tralala_inputs=<a.bam,b.bam>`. A BAM without an index is read in one pass,
   without reference sink tracts, GC tract survival and index-based sex, and a note on stderr says so. A damaged
-  index stops the run: make it again with `samtools index`.
+  index is passed over with a note if a good one (`.bai` or `.csi`) lies beside it, else the run stops: make it again
+  with `samtools index`.
   Check the warnings on stderr: an index older than its file (re-index it), a file without its end-of-file marker
   (probably truncated), and read groups that name several samples (their reads are called as one).
 - `-f` is the reference FASTA with its `.fai` index. Use the same reference the reads were aligned to.
@@ -40,8 +41,8 @@ tralala call --fastq sample_R1.fq.gz --fastq2 sample_R2.fq.gz -f ref.fa -p packs
 
 Reads are baited by the flanks and motifs of the catalogue loci; no aligner is needed. `--fastq2` is optional
 (single-end and long-read FASTQ work with `--fastq` alone). `--fastq` and `-r` cannot be combined. The two files must
-be the R1 and R2 of one run in the same read order: one file given twice, reads marked as the same mate (`/1` in both)
-and differing read names are errors.
+be the R1 and R2 of one run in the same read order. Differing read names, one file given twice and a copy of it are
+errors. Files that both mark their reads as the same mate (`/1` in both) are used if the reads differ, with a note.
 
 ## Read technology, assay and PCR
 
