@@ -499,6 +499,8 @@ pub struct ShortModelParams {
     pub read_evidence: super::read_evidence::ReadEvidenceParams,
     /// Library adapters cut from read-through reads (`"adapters"`).
     pub adapters: super::adapters::AdapterParams,
+    /// Fixed-end short reads that do not enclose the tract (`"amplicon"`, #38).
+    pub amplicon: super::amplicon_bound::AmpliconParams,
     /// Repeat units per haplotype the repeat-mutation depth cross-check assumes when no allele
     /// is called (`30.0`: the value hard-coded since the VNTR mutation engine, 27803d0).
     pub mut_default_units_per_hap: f64,
