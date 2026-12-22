@@ -12,7 +12,8 @@ tralala call -r sample.bam -f ref.fa -p packs/ -o out.vcf --json out.json --tsv 
 - `-r` takes a BAM or CRAM, indexed (`.bai` / `.csi`) or not. Repeat `-r` to pool several runs of one sample;
   the VCF then records their names in `##tralala_inputs=<a.bam,b.bam>`. A BAM without an index is read in one pass,
   without reference sink tracts, GC tract survival and index-based sex, and a note on stderr says so. A damaged
-  index stops the run: make it again with `samtools index`.
+  index is passed over with a note if a good one (`.bai` or `.csi`) lies beside it, else the run stops: make it again
+  with `samtools index`.
   Check the warnings on stderr: an index older than its file (re-index it), a file without its end-of-file marker
   (probably truncated), and read groups that name several samples (their reads are called as one).
 - `-f` is the reference FASTA with its `.fai` index. Use the same reference the reads were aligned to.
