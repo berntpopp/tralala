@@ -1,7 +1,7 @@
 //! Differential tests: our rANS 4x8, rANS Nx16 and `tok3` decoders against `noodles`.
 
 use std::io::Result;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use crate::cram::cram_io::SeekBuf;
 
@@ -18,20 +18,6 @@ fn codec_flags(src: &[u8], seen: &mut std::collections::BTreeSet<u16>) -> Result
         }
     }
     Ok(())
-}
-
-/// Local `CRAM` sets (absent on other machines: the test then checks nothing).
-fn local_crams() -> Vec<PathBuf> {
-    let dir = std::env::var_os("HOME").map(|h| PathBuf::from(h).join("work/tmp/ws-5z/real"));
-    let mut v: Vec<PathBuf> = dir
-        .and_then(|d| std::fs::read_dir(d).ok())
-        .into_iter()
-        .flatten()
-        .filter_map(|e| e.ok().map(|e| e.path()))
-        .filter(|p| p.extension().is_some_and(|e| e == "cram"))
-        .collect();
-    v.sort();
-    v
 }
 
 /// Every slice we decode equals `noodles`' decode; returns `(ours, fallback)` slice counts.
@@ -65,21 +51,16 @@ fn compare_file(path: &Path, seen: &mut std::collections::BTreeSet<u16>) -> Resu
     }
 }
 
+/// The light-fetch fixtures: many slices and containers, embedded and no reference, and files
+/// whose bzip2 (`v6`) or arithmetic-coded (`v7`) blocks only `noodles` decodes.
 #[test]
-fn slice_blocks_are_byte_identical_to_noodles_on_local_crams() -> Result<()> {
-    for path in local_crams() {
+fn slice_blocks_are_byte_identical_to_noodles_on_the_lazy_fixtures() -> Result<()> {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/lazy");
+    for i in 0..8 {
         let mut seen = std::collections::BTreeSet::new();
-        let (ours, fallback) = compare_file(&path, &mut seen)?;
-        // Seen with `--nocapture`: every 3.0 and 3.1 slice is ours.
-        std::io::Write::write_all(
-            &mut std::io::stderr(),
-            format!(
-                "{}: {ours} ours, {fallback} fallback, codecs {seen:x?}\n",
-                path.display()
-            )
-            .as_bytes(),
-        )?;
-        assert!(ours > 0 && fallback == 0, "{}", path.display());
+        let (ours, fallback) = compare_file(&dir.join(format!("v{i}.cram")), &mut seen)?;
+        assert_eq!(fallback > 0, i >= 6, "v{i}: {ours} ours, {seen:x?}");
+        assert!(ours > 0 || i >= 6, "v{i}: {seen:x?}");
     }
     Ok(())
 }

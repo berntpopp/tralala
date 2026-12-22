@@ -26,6 +26,7 @@ use crate::build_check::BuildCheck;
 use crate::catalog::{load_combined_catalog, warn_opposite_strands};
 use crate::cli::{CallArgs, Command, SexArg, SinksArgs};
 use crate::emit::{CallOutputs, OutputHead, vcf_meta};
+use crate::input_notes::{warn_inputs, warn_samples};
 use crate::inspect::{run_profile, run_validate_catalog};
 use crate::output::{prepare_single, write_single};
 use crate::provenance::{InputFile, RunSources, text_input};
@@ -287,7 +288,10 @@ fn harvest_reads(
     sweep: &SinkSweep<'_>,
 ) -> Result<HarvestedDataset, String> {
     if let Some(ref bam_path) = args.bam {
+        warn_inputs(&read_paths(args));
         let ds = harvest_alignments(bam_path, args, fasta, raw_loci, sweep)?;
+        let used = args.sample.as_deref().unwrap_or(&ds.sample_name);
+        warn_samples(&ds.header_samples, used);
         print_notes(&ds.notes);
         Ok(ds)
     } else if let Some(ref fq1) = args.fastq {
