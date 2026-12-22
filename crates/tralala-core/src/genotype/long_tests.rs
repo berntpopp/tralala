@@ -510,7 +510,7 @@ pub(super) fn split_sizes(
     let mode = (TechMode::HiFi, assay);
     let p = ShortModelParams::default();
     let phase = phase_diploid_spanning(&obs, &locus, crate::catalog::Karyotype::Xx, mode, &p);
-    Ok(supported_split(&obs, &phase, (mode.1, &p)).map(|(a, b)| {
+    Ok(supported_split(&obs, &phase, (mode, &p)).map(|(a, b)| {
         let (lo, hi) = if a[0].decomp.repcn < b[0].decomp.repcn {
             (a, b)
         } else {

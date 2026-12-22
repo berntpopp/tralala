@@ -28,6 +28,7 @@ pub(super) struct CensoredLongObs {
     pub(super) branch_id: String,
     pub(super) cpg_meth: Option<f32>,
     pub(super) mapq: u8,
+    pub(super) hp: Option<u8>,
     pub(super) ev: Option<crate::genotype::read_evidence::ReadEvidence>,
 }
 
@@ -74,6 +75,7 @@ pub(super) fn try_extract_censored_obs(
         branch_id: dec.branch_id,
         cpg_meth: read.cpg_meth,
         mapq: read.mapq,
+        hp: read.hp,
     })
 }
 
