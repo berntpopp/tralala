@@ -49,7 +49,8 @@ pub struct LongCensoredParams {
     pub trim_max_period_bp: usize,
     /// Chance (`0.35`) that a base past the repeat equals the one a unit before it: what is left
     /// after the window trim ends where the bases stop repeating at the repeat's own rate and
-    /// match at this one. `0` keeps the window trim's end.
+    /// match at this one, unless another near-pure repeat ([`Self::trim_min_periodicity`]) follows.
+    /// `0` keeps the window trim's end.
     pub trim_end_junk_match: f64,
     /// That end is the earliest one within this many nats of the most likely (`3`), so that junk
     /// which happens to continue the repeat is not counted.
@@ -117,8 +118,9 @@ impl LongCensoredParams {
                 (0.0..=1.0).contains(&self.trim_min_motif_kmer_share),
             ),
             (
-                "long_censored.trim_end_junk_match in [0, 1), trim_end_margin_nats >= 0",
-                (0.0..1.0).contains(&self.trim_end_junk_match) && self.trim_end_margin_nats >= 0.0,
+                "long_censored.trim_end_junk_match in [0, 0.98), trim_end_margin_nats >= 0",
+                (0.0..end::MAX_REPEAT_MATCH).contains(&self.trim_end_junk_match)
+                    && self.trim_end_margin_nats >= 0.0,
             ),
             (
                 "long_censored.trim_min_periodicity in [0, 1]",
