@@ -21,6 +21,7 @@ use tralala_io::harvest::{
     },
 };
 
+use crate::build_check::BuildCheck;
 use crate::catalog::load_combined_catalog;
 use crate::cli::{CallArgs, Command, SexArg, SinksArgs};
 use crate::emit::{CallOutputs, OutputHead, vcf_meta};
@@ -417,6 +418,13 @@ fn load_loci(
     warn_scale(catalog.loci.len());
     let reads = crate::headers::read_all(args);
     let headers: Vec<_> = reads.iter().filter_map(|r| r.header.as_ref()).collect();
+    let check = BuildCheck {
+        build: &args.build,
+        reference: &args.reference,
+        fasta,
+        headers: &headers,
+    };
+    check.run(&catalog)?;
     crate::headers::note_missing_contigs(&headers, &catalog.loci);
     let sources = RunSources {
         catalog: &catalog.sources,
