@@ -5,7 +5,9 @@ use std::fs;
 use std::io::{self, Write};
 use std::path::Path;
 
-use tralala_core::catalog::{ChromClass, Karyotype, LocusSpec, SexInferenceParams, SexReport};
+use tralala_core::catalog::{
+    ChromClass, Karyotype, LocusSpec, SexInferenceParams, SexReport, opposite_strand_note,
+};
 use tralala_core::genotype::haplotags::{hp_tagged_counts, untagged_note};
 use tralala_core::genotype::sink_gate::SinkGateParams;
 use tralala_core::genotype::{
@@ -22,7 +24,7 @@ use tralala_io::harvest::{
 };
 
 use crate::build_check::BuildCheck;
-use crate::catalog::load_combined_catalog;
+use crate::catalog::{load_combined_catalog, warn_opposite_strands};
 use crate::cli::{CallArgs, Command, SexArg, SinksArgs};
 use crate::emit::{CallOutputs, OutputHead, vcf_meta};
 use crate::inspect::{run_profile, run_validate_catalog};
@@ -128,6 +130,14 @@ fn debug_irr_pool(ds: &HarvestedDataset) {
             c.records
         );
     }
+}
+
+/// What the harvest shows on `stderr`: catalogue motifs on the other strand, and with `TRL_DBG`
+/// the pool and I/O counters.
+fn note_harvest(ds: &HarvestedDataset) {
+    let loci = ds.loci.iter().zip(&ds.ref_contexts);
+    warn_opposite_strands(loci.filter_map(|(l, ctx)| opposite_strand_note(l, ctx)));
+    debug_irr_pool(ds);
 }
 
 pub(crate) fn is_cram(path: &Path) -> bool {
@@ -454,7 +464,7 @@ fn run_call<W: Write>(args: &CallArgs, stdout_sink: &mut W) -> Result<(), String
     let survival = pool.install(|| sample_tract_survival(args, &fasta, &sinks, &short_model));
     tralala_core::phase::mark("GC tract survival");
     let ds = pool.install(|| harvest_reads(args, &fasta, &raw_loci, &fetch))?;
-    debug_irr_pool(&ds);
+    note_harvest(&ds);
 
     let (sex, sex_report) = call_sex(args.sex, &ds, &short_model.sex);
     let effective_tech = effective_tech(args, ds.platform_hint);

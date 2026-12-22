@@ -53,6 +53,16 @@ catalogue (`-c`) is not checked: its coordinates carry no build.
 
 Loci on contigs that the alignment header does not have get no reads. A note on stderr counts them.
 
+A pack is refused, with its ID and the field, when it has:
+
+- an unknown key (descriptive keys of the schema, such as `diseases`, `provenance` or a band's `phenotype`, are
+  accepted and not read);
+- a band label or `zygosity_rule` other than those above, or a class label other than `benign`, `pathogenic`,
+  `uncertain` and `risk`;
+- overlapping, inverted or unordered bands (a gap between bands is allowed; a count in it is `uncertain`);
+- a counted segment or rule segment that does not exist, or a segment or class ID used twice;
+- a `chrom_class` that contradicts its contig.
+
 ### What pack loci add to the output
 
 Pack loci carry the clinical annotation in every output:
@@ -81,8 +91,25 @@ Loci with `variants` or `variant_rules` also get a `<VNTRMUT>` record; see
 | `bed` | Plain BED with 3 to 6 columns | Anything else |
 
 Plain BED columns are `chrom`, `start0`, `end`, then optionally a name, motif(s) or a structure such as
-`(CAG)n`, and a strand (`+`, `-` or `.`) in column 6. With only three columns, the locus ID is
+`(CAG)n`, and a strand (`+`, `-` or `.`) in column 6. Without a name, the locus ID is
 `<chrom>_<start0>_<end>`. Locus IDs must be unique.
+
+Many gene symbols are also IUPAC motifs (*HTT*, *AR*, *DMD*, *CAT*), so columns 4 and 5 are read by this rule:
+
+| Column 4 | Column 5 | Read as |
+| --- | --- | --- |
+| Any name | A structure such as `(GCN)n` | Name, structure |
+| Any name, also one like `CAT` | A motif list of `A`, `C`, `G`, `T` only | Name, motif: `HTT CAG`, `CAT CAG` |
+| A name with other letters | An IUPAC motif list | Name, motif: `PHOX2B GCN` |
+| A motif list of `A`, `C`, `G`, `T` only | A name, whether or not its letters are IUPAC codes | Motif, name: `CAG HTT`, `GAA FXN` |
+| A motif list of `A`, `C`, `G`, `T` only | Only `A`, `C`, `G`, `T` and `N`, such as `TTN` or `GCN` | An error: either column could be the motif. Write the motif as a structure in column 5 |
+
+A comma makes column 5 a motif list, never a name.
+
+**Strand.** Motifs are the bases of the reference's `+` strand, in every catalogue format. The strand column does
+not change them: some catalogues write the motif of the gene's strand on a `-` line, others that of the
+reference. When the reference repeat reads the reverse complement of a catalogue motif, `call` and
+`validate-catalog -f` warn and name the motif to write.
 
 Catalogue loci get repeat calls but no clinical bands. A multi-motif catalogue line without a matching pack is
 counted over all its motifs and flagged `INFO/SUMMED_MOTIFS`.

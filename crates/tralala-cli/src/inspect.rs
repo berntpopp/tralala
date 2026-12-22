@@ -2,12 +2,12 @@
 
 use std::io::Write;
 
-use tralala_core::catalog::LocusSpec;
+use tralala_core::catalog::{LocusSpec, opposite_strand_note};
 use tralala_core::genotype::TechMode;
 use tralala_io::harvest::{profile_bam_file, resolve_locus_and_context, write_profile_tsv};
 
 use crate::build_check::BuildCheck;
-use crate::catalog::load_combined_catalog;
+use crate::catalog::{load_combined_catalog, warn_opposite_strands};
 use crate::cli::{ProfileArgs, ValidateCatalogArgs};
 use crate::output::{prepare_single, write_single};
 use crate::run::open_reference;
@@ -52,10 +52,13 @@ pub(crate) fn run_validate_catalog<W: Write>(
             headers: &[],
         };
         check.run(&catalog)?;
+        let mut strands = Vec::new();
         for loc in &catalog.loci {
-            resolve_locus_and_context(loc, &fasta, TechMode::ShortRead)
+            let (loc, ctx) = resolve_locus_and_context(loc, &fasta, TechMode::ShortRead)
                 .map_err(|e| format!("reference validation failed for locus '{}': {e}", loc.id))?;
+            strands.extend(opposite_strand_note(&loc, &ctx));
         }
+        warn_opposite_strands(strands.into_iter());
     }
     write_single(out, stdout_sink, |w| {
         write_catalog_summary(w, &catalog.loci)

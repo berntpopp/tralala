@@ -83,16 +83,24 @@ pub struct ClinicalSpec {
     pub risk_zygosity_rule: Option<String>,
 }
 
-/// Higher is worse; drives "worst plausible class" and boundary checks.
+/// Every clinical band label of the pack schema with its severity: higher is worse; drives
+/// "worst plausible class" and boundary checks.
+pub(crate) const BAND_SEVERITY: [(&str, u8); 8] = [
+    ("normal", 0),
+    ("intermediate", 1),
+    ("premutation", 2),
+    ("reduced_penetrance", 3),
+    ("risk", 3),
+    ("uncertain", UNCERTAIN),
+    ("pathogenic", 5),
+    ("contraction_pathogenic", 5),
+];
+const UNCERTAIN: u8 = 4;
+
+/// [`BAND_SEVERITY`] of `label`. The pack loader lets no other label through
+/// (`catalog/pack_check.rs`); one from elsewhere counts as `uncertain`.
 fn severity(label: &str) -> u8 {
-    match label {
-        "normal" => 0,
-        "intermediate" => 1,
-        "premutation" => 2,
-        "reduced_penetrance" | "risk" => 3,
-        "pathogenic" | "contraction_pathogenic" => 5,
-        _ => 4, // uncertain, and any label outside the vocabulary
-    }
+    (BAND_SEVERITY.iter().find(|l| l.0 == label)).map_or(UNCERTAIN, |l| l.1)
 }
 
 fn lookup(bands: &[Band], n: u32) -> Option<&str> {
@@ -292,7 +300,7 @@ pub fn zygosity(
 ) -> Option<&'static str> {
     let rule = rule?;
     let sev = |b: &Option<String>| severity(b.as_deref().unwrap_or("uncertain"));
-    let unsure = |b: &Option<String>| b.as_deref().is_none_or(|l| l == "uncertain");
+    let unsure = |b: &Option<String>| sev(b) == UNCERTAIN;
     let need = |r: &str| {
         if r == "biallelic" && ploidy >= 2 {
             2

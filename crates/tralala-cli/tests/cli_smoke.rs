@@ -139,3 +139,35 @@ fn errors_name_what_to_do() {
     assert!(err.contains("samtools faidx"), "{err}");
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// A motif of the reference's other strand is called on nothing: `validate-catalog` says so,
+/// and leaves a `-` line alone whose motif is the reference's.
+#[test]
+fn a_motif_on_the_other_strand_is_warned_of() {
+    let bin = env!("CARGO_BIN_EXE_tralala");
+    let dir = std::env::temp_dir().join(format!("tralala_strand_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let seq = [b"T".repeat(1500), b"CAG".repeat(20), b"G".repeat(1500)].concat();
+    let fa = dir.join("s.fa");
+    std::fs::write(&fa, [b">chr1\n".as_slice(), &seq, b"\n"].concat()).unwrap();
+    std::fs::write(dir.join("s.fa.fai"), "chr1\t3060\t6\t3060\t3061\n").unwrap();
+    for (motif, warned) in [("CTG", true), ("CAG", false)] {
+        let bed = dir.join(format!("{motif}.bed"));
+        std::fs::write(&bed, format!("chr1\t1500\t1560\tHTT\t{motif}\t-\n")).unwrap();
+        let out = Command::new(bin)
+            .args(["validate-catalog", "-c"])
+            .arg(&bed)
+            .arg("-f")
+            .arg(&fa)
+            .output()
+            .unwrap();
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{err}");
+        assert_eq!(
+            err.contains("warning: locus 'HTT'"),
+            warned,
+            "{motif}: {err}"
+        );
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
