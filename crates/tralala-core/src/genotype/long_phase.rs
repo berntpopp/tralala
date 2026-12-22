@@ -564,7 +564,8 @@ pub(crate) fn phase_diploid_spanning(
     let same_length =
         has_phase_evidence && close && modes::shared_majority_mode(obs, (&c0, &c1), modes_of);
     let is_het = !close_unphased_noise && !same_length && delta_ll > bic_threshold;
-    let gq = margin_gq(delta_ll - bic_threshold, p.long_gq.margin_phred_scale);
+    let one_length = same_length || (has_phase_evidence && equal_units(&c0, &c1));
+    let gq = decision_gq(delta_ll - bic_threshold, one_length, p);
 
     let ratio = p.long_phase_somatic_sd_ratio;
     let resp_h0 = is_het.then(|| somatic::refit_wide_split(so, resp, mode, (use_meth, ratio)));
@@ -573,6 +574,23 @@ pub(crate) fn phase_diploid_spanning(
         resp_h0: resp_h0.unwrap_or(ones),
         gq,
     }
+}
+
+/// Whether the two clusters are of one branch and centre on the same number of units.
+fn equal_units(c0: &ClusterParams, c1: &ClusterParams) -> bool {
+    c0.modal_branch == c1.modal_branch && (c0.mu_units - c1.mu_units).abs() < 0.5
+}
+
+/// [`margin_gq`] of a two-cluster fit. The margin caps a decision between lengths only: where two
+/// proven haplotypes share `one_length`, the gain comes from the flank `SNV`s or haplotags, and
+/// that it is near the threshold says nothing against the sizes.
+fn decision_gq(margin: f64, one_length: bool, p: &ShortModelParams) -> u32 {
+    let phred_scale = if one_length {
+        0.0
+    } else {
+        p.long_gq.margin_phred_scale
+    };
+    margin_gq(margin, phred_scale)
 }
 
 #[path = "long_phase_modes.rs"]
