@@ -9,14 +9,13 @@ use tralala_core::catalog::{
     ChromClass, Karyotype, LocusSpec, SexInferenceParams, SexReport, opposite_strand_note,
 };
 use tralala_core::genotype::haplotags::{hp_tagged_counts, untagged_note};
-use tralala_core::genotype::sink_gate::SinkGateParams;
 use tralala_core::genotype::{
     GenotypeConfig, HeldLocusInput, LocusCall, ShortModelParams, TechMode,
     genotype_batch_with_irr_deconv,
 };
 use tralala_io::fasta::IndexedFasta;
 use tralala_io::harvest::{
-    HarvestedDataset, SinkTract, harvest_bam_loci, harvest_fastq_loci,
+    HarvestedDataset, SinkSweep, SinkTract, harvest_bam_loci, harvest_fastq_loci,
     ref_sinks::{
         all_canonical_motifs, degenerate_motif, find_degenerate_tracts, find_period_tracts,
         find_pure_tracts, keep_longest_per_motif, write_sink_bed,
@@ -151,10 +150,10 @@ fn harvest_alignments(
     args: &CallArgs,
     fasta: &IndexedFasta,
     raw_loci: &[LocusSpec],
-    sinks: &(&[SinkTract], usize, u64, u64, SinkGateParams, usize),
+    sweep: &SinkSweep<'_>,
 ) -> Result<HarvestedDataset, String> {
     if !args.more_reads.is_empty() {
-        return harvest_pooled(args, fasta, raw_loci, sinks);
+        return harvest_pooled(args, fasta, raw_loci, sweep);
     }
     if is_cram(path) {
         #[cfg(feature = "cram")]
@@ -163,7 +162,7 @@ fn harvest_alignments(
             fasta,
             raw_loci,
             (args.tech, args.assay),
-            (sinks.0, sinks.1, sinks.2, sinks.4, sinks.5),
+            *sweep,
         )
         .map_err(|e| format!("CRAM harvest failed on '{}': {e}", path.display()));
         #[cfg(not(feature = "cram"))]
@@ -172,7 +171,7 @@ fn harvest_alignments(
             path.display()
         ));
     }
-    harvest_bam_loci(path, fasta, raw_loci, (args.tech, args.assay), *sinks)
+    harvest_bam_loci(path, fasta, raw_loci, (args.tech, args.assay), *sweep)
         .map_err(|e| format!("BAM harvest failed on '{}': {e}", path.display()))
 }
 
@@ -186,7 +185,7 @@ fn harvest_pooled(
     args: &CallArgs,
     fasta: &IndexedFasta,
     raw_loci: &[LocusSpec],
-    sinks: &(&[SinkTract], usize, u64, u64, SinkGateParams, usize),
+    sweep: &SinkSweep<'_>,
 ) -> Result<HarvestedDataset, String> {
     let paths = read_paths(args);
     let inputs = (paths.as_slice(), args.reference.as_path());
@@ -195,7 +194,7 @@ fn harvest_pooled(
         fasta,
         raw_loci,
         (args.tech, args.assay),
-        *sinks,
+        *sweep,
     )
     .map_err(|e| format!("harvest failed: {e}"))?;
     let mut err = io::stderr().lock();
@@ -243,25 +242,6 @@ fn load_irr_sinks(
     select_irr_sinks(off, args.irr_sinks.as_deref(), chr1_len)
 }
 
-/// The sink sweep settings of `m` for `assay`: `(sinks, rescue windows per locus, fetch window,
-/// merge gap, gate, min_anchor_bp)`, the last the floor under `junction_key_bp` for routed reads (ws-29).
-fn sink_fetch<'a>(
-    sinks: &'a [SinkTract],
-    m: &ShortModelParams,
-    assay: tralala_core::genotype::AssayMode,
-) -> (&'a [SinkTract], usize, u64, u64, SinkGateParams, usize) {
-    let gate = m.sink_gate.for_assay(assay);
-    let windows = (m.max_rescue_windows_per_locus, m.sink_fetch_window_bp);
-    (
-        sinks,
-        windows.0,
-        windows.1,
-        m.io_merge_gap_bytes,
-        gate,
-        m.min_anchor_bp,
-    )
-}
-
 /// Catalogue size above which `call` warns (design §4.10).
 const SCALE_WARN_LOCI: usize = 50_000;
 
@@ -304,17 +284,19 @@ fn harvest_reads(
     args: &CallArgs,
     fasta: &IndexedFasta,
     raw_loci: &[LocusSpec],
-    sinks: &(&[SinkTract], usize, u64, u64, SinkGateParams, usize),
+    sweep: &SinkSweep<'_>,
 ) -> Result<HarvestedDataset, String> {
     if let Some(ref bam_path) = args.bam {
-        harvest_alignments(bam_path, args, fasta, raw_loci, sinks)
+        let ds = harvest_alignments(bam_path, args, fasta, raw_loci, sweep)?;
+        print_notes(&ds.notes);
+        Ok(ds)
     } else if let Some(ref fq1) = args.fastq {
         harvest_fastq_loci(
             fq1,
             args.fastq2.as_deref(),
             fasta,
             raw_loci,
-            (args.tech, sinks.4.pure_irr),
+            (args.tech, sweep.model.sink_gate.pure_irr),
         )
         .map_err(|e| format!("FASTQ harvest failed on '{}': {e}", fq1.display()))
     } else {
@@ -456,7 +438,7 @@ fn run_call<W: Write>(args: &CallArgs, stdout_sink: &mut W) -> Result<(), String
 
     let (mut sinks, sinks_label) = load_irr_sinks(args, &fasta)?;
     drop_unused_long_tracts(&mut sinks, args.assay, &short_model);
-    let fetch = sink_fetch(&sinks, &short_model, args.assay);
+    let fetch = SinkSweep::new(&sinks, &short_model, args.assay);
     let pool = build_pool(args.threads)?;
     tralala_core::phase::mark("catalog+fasta+sinks load");
     // Before the harvest, so its reader (a CRAM's decoded contigs) is gone before reads are
@@ -609,6 +591,14 @@ fn sinks_bed(args: &SinksArgs) -> Result<String, String> {
         bed.push_str(&write_sink_bed(&keep_longest_per_motif(t, n, per)));
     }
     Ok(bed)
+}
+
+/// One `tralala: note:` line on `stderr` each.
+pub(crate) fn print_notes(notes: &[String]) {
+    let mut err = io::stderr().lock();
+    for note in notes {
+        let _ = writeln!(err, "tralala: note: {note}");
+    }
 }
 
 #[cfg(test)]

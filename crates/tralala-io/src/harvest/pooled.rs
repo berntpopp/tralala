@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use rustc_hash::FxHashSet;
 use tralala_core::catalog::LocusSpec;
-use tralala_core::genotype::sink_gate::{RescueGuardParams, SinkGateParams};
+use tralala_core::genotype::sink_gate::RescueGuardParams;
 use tralala_core::genotype::{AssayMode, TechMode};
 
 use super::bam_convert::{SexIndexCounts, platform_hint_from_header};
@@ -244,6 +244,9 @@ impl<R: IndexedAlignments> IndexedAlignments for Pooled<R> {
             .map(|r| r.estimate_records(ref_id, iv, p))
             .sum()
     }
+    fn pools_alignments(&self) -> bool {
+        true
+    }
     fn calibrated_guard(&self, p: &RescueGuardParams) -> RescueGuardParams {
         self.inputs.first().map_or(*p, |r| r.calibrated_guard(p))
     }
@@ -294,9 +297,8 @@ fn open_bam_pool(
     let mut inputs = Vec::with_capacity(paths.len());
     for (i, p) in paths.iter().enumerate() {
         let r = BamIndexedReader::open(p).map_err(|e| match e {
-            IoError::InvalidIndex(m) => IoError::PooledInputs(format!(
-                "'{}': {m}; every one of several --reads inputs must be indexed",
-                p.display()
+            IoError::MissingIndex(_) => IoError::PooledInputs(format!(
+                "{e}; every one of several --reads inputs must be indexed"
             )),
             e => e,
         })?;
@@ -385,10 +387,6 @@ fn cram_unsupported() -> IoError {
     IoError::PooledInputs("CRAM input, but this build has no `cram` feature".to_owned())
 }
 
-/// The sink sweep settings with the `BAM` merge gap: `(sinks, max rescue windows per locus,
-/// fetch window bp, merge gap bytes, gate, min_anchor_bp)`.
-pub type PooledSweep<'a> = (&'a [SinkTract], usize, u64, u64, SinkGateParams, usize);
-
 /// [`super::harvest_bam_loci`] / [`super::harvest_cram_loci`] over several indexed inputs of
 /// one sample (`paths`, all `BAM` or all `CRAM`), with each input's read counts.
 ///
@@ -400,9 +398,8 @@ pub fn harvest_pooled_loci(
     fasta: &IndexedFasta,
     raw_loci: &[LocusSpec],
     hints: (TechMode, AssayMode),
-    (sinks, max_rescue, window_bp, merge_gap, gate, anchor_bp): PooledSweep<'_>,
+    sweep: SinkSweep<'_>,
 ) -> Result<(HarvestedDataset, Vec<InputReads>), IoError> {
-    let sweep = (sinks, max_rescue, window_bp, gate, anchor_bp);
     if all_cram(paths)? {
         #[cfg(feature = "cram")]
         {
@@ -413,7 +410,7 @@ pub fn harvest_pooled_loci(
         return Err(cram_unsupported());
     }
     let _ = fasta_path;
-    let (mut pool, open) = open_bam_pool(paths, merge_gap)?;
+    let (mut pool, open) = open_bam_pool(paths, sweep.model.io_merge_gap_bytes)?;
     harvest_pool((&mut pool, &open), (fasta, raw_loci, hints), &sweep)
 }
 
@@ -431,7 +428,7 @@ fn harvest_pool<R: IndexedAlignments + Send>(
     check_bam_contig_lengths(pool.header(), &prep.loci, &prep.contigs)?;
     let primary = pool.primary_path();
     let tech = (effective_tech, platform_hint, assay);
-    let ds = harvest_indexed_bam(&primary, (&mut *pool, open), prep, tech, *sweep)?;
+    let ds = harvest_indexed_bam(&primary, (&mut *pool, open), prep, tech, sweep)?;
     Ok((ds, pool.input_reads()))
 }
 
