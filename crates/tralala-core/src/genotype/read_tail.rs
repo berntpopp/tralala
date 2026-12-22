@@ -3,7 +3,8 @@
 use std::borrow::Cow;
 
 use super::adapters::AdapterSeq;
-use super::fragment_anchor::{ReadAnchorHit, hamming_within};
+use super::fragment::ClassifyEnv;
+use super::fragment_anchor::{ReadAnchorHit, hamming_mismatches, hamming_within};
 use super::params::ShortModelParams;
 use super::types::{LocusRefContext, RawReadRecord};
 use crate::catalog::LocusSpec;
@@ -48,6 +49,37 @@ pub(super) fn partial_repeat_bounds(
         }
         _ => None,
     }
+}
+
+/// Whether the flank piece `[beg, end)` at an end of a fixed-end read, `min_anchor_bp` to twice
+/// that long, differs from the flank in more bases than from the read one unit further in.
+/// Every read of an allele ends at the same base there, so one repeat piece that passes for flank
+/// makes a false allele (`EPM1_CSTB`, 14 bp with 5 wrong: 5/67 called 5/9, `GQ` 99).
+pub(super) fn copies_the_repeat(
+    seq: &[u8],
+    (beg, end): (usize, usize),
+    env: &ClassifyEnv<'_>,
+) -> bool {
+    let (bp, unit) = (end - beg, env.locus.primary_motif_len as usize);
+    let (lf, rf) = env.ref_ctx.flanks(env.locus);
+    let min_bp = env.p.min_anchor_bp;
+    if !env.fixed_ends || !(min_bp..2 * min_bp).contains(&bp) {
+        return false;
+    }
+    let (inner, flank) = if beg == 0 {
+        (
+            seq.get(unit..end + unit),
+            lf.get(lf.len().saturating_sub(bp)..),
+        )
+    } else {
+        (
+            beg.checked_sub(unit).and_then(|b| seq.get(b..b + bp)),
+            rf.get(..bp),
+        )
+    };
+    let piece = &seq[beg..end];
+    (inner.zip(flank))
+        .is_some_and(|(i, f)| hamming_mismatches(piece, f) > hamming_mismatches(piece, i))
 }
 
 /// First base of the adapter at the end of `seq` (read direction), whose last `clip` bases the
