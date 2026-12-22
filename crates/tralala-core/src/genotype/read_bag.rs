@@ -288,6 +288,18 @@ impl HeldRead {
         self.ref_id
     }
 
+    /// Mapping quality.
+    #[must_use]
+    pub const fn mapq(&self) -> u8 {
+        self.mapq
+    }
+
+    /// Where the mate is placed: reference id and `0`-based start (`-1` without a place).
+    #[must_use]
+    pub const fn mate_place(&self) -> (i32, i64) {
+        (self.next_ref_id, self.next_pos0)
+    }
+
     /// `[pos0, end0)` on that contig (`(-1, -1)` if unplaced).
     #[must_use]
     pub fn ref_span(&self) -> (i64, i64) {

@@ -428,7 +428,7 @@ fn harvest_pool<R: IndexedAlignments + Send>(
     check_bam_contig_lengths(pool.header(), &prep.loci, &prep.contigs)?;
     let primary = pool.primary_path();
     let tech = (effective_tech, platform_hint, assay);
-    let ds = harvest_indexed_bam(&primary, (&mut *pool, open), prep, tech, *sweep)?;
+    let ds = harvest_indexed_bam(&primary, (&mut *pool, open), prep, tech, sweep)?;
     Ok((ds, pool.input_reads()))
 }
 

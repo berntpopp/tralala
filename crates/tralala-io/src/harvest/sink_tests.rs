@@ -213,7 +213,7 @@ fn unplaced_sweep_is_thread_count_invariant() {
         let open =
             || -> Result<UnplacedReader, IoError> { Err(IoError::MissingContig(String::new())) };
         pool.install(|| {
-            rescue_mates_and_harvest_sinks((&mut reader, &open), (&loci, &[]), &mut reads, sinks)
+            rescue_mates_and_harvest_sinks((&mut reader, &open), (&loci, &[]), &mut reads, &sinks)
         })
         .unwrap()
     };
@@ -379,7 +379,7 @@ fn concurrent_sink_fetch_is_thread_count_invariant() {
                     (&mut reader, &open),
                     (&loci, &[]),
                     &mut reads,
-                    sinks,
+                    &sinks,
                 )
             })
             .unwrap();
@@ -535,7 +535,7 @@ fn rescue_guard_harvest_skips_mates_on_dense_contigs_only() {
                 (&mut reader, &open),
                 (&loci, &[]),
                 &mut reads,
-                no_sinks(&gate(guard, true), u64::MAX),
+                &no_sinks(&gate(guard, true), u64::MAX),
             )
         })
         .unwrap();
@@ -590,7 +590,7 @@ fn irr_from_rescue_off_counts_only_reads_in_sink_tracts() {
                 (&mut reader, &open),
                 (&loci, &[]),
                 &mut reads,
-                super::super::SinkSweep {
+                &super::super::SinkSweep {
                     sinks,
                     ..no_sinks(&g, u64::MAX)
                 },
@@ -643,7 +643,7 @@ fn capture_efficiency_with(pure_dense: bool, guard: RescueGuardParams) -> f64 {
             (&mut reader, &open),
             (&loci, &[]),
             &mut reads,
-            no_sinks(&gate(guard, true), u64::MAX),
+            &no_sinks(&gate(guard, true), u64::MAX),
         )
     })
     .unwrap()

@@ -3,26 +3,27 @@
 use std::collections::BTreeMap;
 use std::io::Read;
 
-use rustc_hash::{FxHashMap, FxHashSet};
+use rayon::prelude::*;
+use rustc_hash::FxHashMap;
 use tralala_core::catalog::LocusSpec;
-use tralala_core::genotype::{
-    GlobalIrrPool, HeldRead, RawReadRecord, ReadBag, ShortModelParams, TechMode,
-};
+use tralala_core::genotype::{GlobalIrrPool, HeldRead, ReadBag, ShortModelParams, TechMode};
 
 use crate::bam::{BamRecord, BamStreamReader};
-use crate::bgzf::VirtualOffset;
 use crate::error::IoError;
 use crate::fasta::IndexedFasta;
 use crate::harvest::bam_convert::{bam_record_to_raw, platform_hint_from_header};
+use crate::harvest::locus_spans::{
+    TargetSpan, build_contig_target_spans, candidate_span_slice, place_at_loci,
+};
 use crate::harvest::pending::{PassAt, PendingMates, SortedPass, eviction_note};
+use crate::harvest::read_ahead::{BATCH_BASES, BATCH_READS, for_each_batch};
 use crate::harvest::sink::{
     CatalogMotifTable, PendingIrrTracker, compile_catalog_motif_table, irr_read_purity,
     pooled_counts,
 };
 use crate::harvest::{
-    HarvestedDataset, PreparedCatalog, TargetSpan, absent_contigs_note, build_contig_target_spans,
-    candidate_span_slice, check_bam_contig_lengths, prepare_loci_and_contigs,
-    resolve_effective_tech, resolve_locus_cpg_meth,
+    HarvestedDataset, absent_contigs_note, check_bam_contig_lengths, prepare_loci_and_contigs,
+    resolve_effective_tech,
 };
 
 const MATE_LOOKAHEAD_PAD_BP: u64 = 500;
@@ -165,44 +166,127 @@ impl StreamMateState {
     }
 }
 
-fn assign_stream_record(
-    rec: &BamRecord,
-    spans: &[TargetSpan],
-    loci: &[LocusSpec],
-    seen_per_locus: &mut [FxHashSet<VirtualOffset>],
-    out: (&mut [ReadBag], &mut Vec<usize>),
-) -> bool {
-    let (locus_reads, matched_buf) = out;
-    matched_buf.clear();
-    let Ok(rec_beg) = u64::try_from(rec.pos0) else {
-        return false;
-    };
-    let rec_end = rec.reference_end0();
-    let cands = candidate_span_slice(spans, rec_beg, rec_end);
-    if cands.is_empty() {
-        return false;
-    }
-    let mut raw_opt: Option<RawReadRecord> = None;
-    for sp in cands {
-        if sp.end > rec_beg {
-            if !matched_buf.contains(&sp.locus_idx) {
-                matched_buf.push(sp.locus_idx);
-            }
-            if seen_per_locus[sp.locus_idx].insert(rec.virtual_offset) {
-                let mut loc_raw = raw_opt
-                    .get_or_insert_with(|| bam_record_to_raw(rec))
-                    .clone();
-                loc_raw.cpg_meth =
-                    resolve_locus_cpg_meth(rec, &loc_raw, &loci[sp.locus_idx], sp.is_paralog);
-                locus_reads[sp.locus_idx].push(loc_raw);
-            }
-        }
-    }
-    !matched_buf.is_empty()
+/// Sequence capacity above which a batch slot is not reused: a long read's buffers would
+/// otherwise stay allocated in every slot it ever sat in.
+const MAX_REUSED_SEQ: usize = 4_096;
+
+/// Records of one batch, their buffers reused between batches.
+#[derive(Default)]
+struct RecordBatch {
+    slots: Vec<BamRecord>,
+    len: usize,
 }
 
-/// Streams a `BamStreamReader<R>` in a single pass, rescuing bidirectional locus mates and `IRR`s.
-pub(crate) fn harvest_bam_stream<R: Read>(
+impl RecordBatch {
+    /// Refills the batch; `false` at the end of the file.
+    fn fill<R: Read>(&mut self, stream: &mut BamStreamReader<R>) -> Result<bool, IoError> {
+        for slot in &mut self.slots {
+            if slot.seq.capacity() > MAX_REUSED_SEQ {
+                *slot = BamRecord::default();
+            }
+        }
+        let mut bases = 0;
+        self.len = 0;
+        while self.len < BATCH_READS && bases < BATCH_BASES {
+            if self.len == self.slots.len() {
+                self.slots.push(BamRecord::default());
+            }
+            let rec = &mut self.slots[self.len];
+            if !stream.read_record(rec)? {
+                return Ok(false);
+            }
+            bases += rec.seq.len();
+            self.len += 1;
+        }
+        Ok(true)
+    }
+
+    fn records(&self) -> &[BamRecord] {
+        &self.slots[..self.len]
+    }
+}
+
+/// What a record is by itself, found on any thread: its copies at the loci it overlaps, and its
+/// purity as an in-repeat mate.
+struct StreamRead<'a> {
+    copies: Vec<(usize, HeldRead)>,
+    pur: Option<(&'a [u8], f64)>,
+}
+
+struct StreamEnv<'a> {
+    loci: &'a [LocusSpec],
+    spans_by_ref: &'a BTreeMap<usize, Vec<TargetSpan>>,
+    motif_table: &'a CatalogMotifTable,
+}
+
+impl<'a> StreamEnv<'a> {
+    /// `None` for the unused half of a duplex read.
+    fn score(&self, rec: &BamRecord) -> Option<StreamRead<'a>> {
+        if rec.duplex_code() == Some(-1) {
+            return None;
+        }
+        let ref_id = usize::try_from(rec.ref_id).ok();
+        let spans = ref_id.and_then(|id| self.spans_by_ref.get(&id));
+        let copies = spans.map_or_else(Vec::new, |s| place_at_loci(rec, s, self.loci));
+        // Only primary mates can make a pair: long reads need no purity scan.
+        let mate = rec.flag & (0x100 | 0x200 | 0x800) == 0 && rec.flag & 0xC0 != 0;
+        let pur = if mate {
+            irr_read_purity(rec, self.motif_table)
+        } else {
+            None
+        };
+        Some(StreamRead { copies, pur })
+    }
+}
+
+/// The evidence gathered so far, record by record in file order.
+struct StreamHarvest<'a> {
+    env: &'a StreamEnv<'a>,
+    pass: SortedPass,
+    locus_reads: Vec<ReadBag>,
+    mates: StreamMateState,
+    tracker: PendingIrrTracker<'a>,
+}
+
+impl<'a> StreamHarvest<'a> {
+    fn take(&mut self, rec: &BamRecord, read: Option<StreamRead<'a>>) {
+        let at = self.pass.advance(rec);
+        let Some(StreamRead { copies, pur }) = read else {
+            return;
+        };
+        let (spans, bags) = (self.env.spans_by_ref, &mut self.locus_reads);
+        self.mates.matched_buf.clear();
+        for (idx, held) in copies {
+            self.mates.matched_buf.push(idx);
+            bags[idx].push_held(held);
+        }
+        let matched = !self.mates.matched_buf.is_empty();
+        if matched {
+            self.mates.on_locus_record((rec, at), spans, bags);
+        } else {
+            self.mates.on_off_target_record((rec, at), spans, bags);
+        }
+        self.tracker
+            .ingest_bam_record(rec, pur, self.env.motif_table, (matched, at));
+    }
+
+    /// The pool, the bags and the number of reads given up at the pending bound.
+    fn finish(self, model: &ShortModelParams) -> (GlobalIrrPool, Vec<ReadBag>, u64) {
+        let evicted = self.tracker.evicted() + self.mates.pre_locus_mates.evicted();
+        let held = (self.env.loci, &self.locus_reads[..], model);
+        let holding = |q: &[u8]| self.mates.loci_holding_pair(q);
+        let pool = GlobalIrrPool {
+            counts_by_motif: pooled_counts(self.tracker, held, holding),
+            ..GlobalIrrPool::default()
+        };
+        (pool, self.locus_reads, evicted)
+    }
+}
+
+/// Streams a `BamStreamReader<R>` in a single pass, rescuing bidirectional locus mates and
+/// `IRR`s. Records are placed and scored in batches on every thread and taken in file order
+/// ([`for_each_batch`]): the thread count changes no output.
+pub(crate) fn harvest_bam_stream<R: Read + Send>(
     mut stream: BamStreamReader<R>,
     fallback_sample: &str,
     fasta: &IndexedFasta,
@@ -211,78 +295,48 @@ pub(crate) fn harvest_bam_stream<R: Read>(
 ) -> Result<HarvestedDataset, IoError> {
     let platform_hint = platform_hint_from_header(stream.header());
     let effective_tech = resolve_effective_tech(tech_hint, platform_hint);
-    let PreparedCatalog {
-        loci,
-        ref_contexts,
-        contigs,
-    } = prepare_loci_and_contigs(raw_loci, fasta, effective_tech)?;
-    check_bam_contig_lengths(stream.header(), &loci, &contigs)?;
-    let absent = absent_contigs_note(stream.header(), &loci);
-    let sample_name = stream
-        .header()
-        .sample_name()
-        .map_or_else(|| fallback_sample.to_owned(), str::to_owned);
-    let spans_by_ref = build_contig_target_spans(stream.header(), &loci, effective_tech);
+    let prep = prepare_loci_and_contigs(raw_loci, fasta, effective_tech)?;
+    check_bam_contig_lengths(stream.header(), &prep.loci, &prep.contigs)?;
+    let absent = absent_contigs_note(stream.header(), &prep.loci);
+    let sample_name = stream.header().sample_name();
+    let sample_name = sample_name.unwrap_or(fallback_sample).to_owned();
     // ponytail: no junction routing on the stream path (unindexed `BAM`): its table keeps
     // `JunctionFlanks::default()`, so a sink pair holding an exact locus junction still pools
     // here (ws-29). Upgrade: build the index from the locus contexts as the indexed sweep does
     // (queued as ws-29b).
     let motif_table = CatalogMotifTable {
         pure_irr: model.sink_gate.pure_irr,
-        ..compile_catalog_motif_table(&loci)
+        ..compile_catalog_motif_table(&prep.loci)
     };
-
-    let mut locus_reads = vec![ReadBag::default(); loci.len()];
-    let mut seen_per_locus: Vec<FxHashSet<VirtualOffset>> = vec![FxHashSet::default(); loci.len()];
-    let mut mate_state = StreamMateState::default();
-    let mut irr_tracker = PendingIrrTracker::default();
-    let mut rec = BamRecord::default();
-
-    let mut pass = SortedPass::new(stream.header());
-
-    while stream.read_record(&mut rec)? {
-        let at = pass.advance(&rec);
-        if rec.duplex_code() == Some(-1) {
-            continue;
-        }
-        let matched = usize::try_from(rec.ref_id)
-            .ok()
-            .and_then(|rid| spans_by_ref.get(&rid))
-            .is_some_and(|spans| {
-                assign_stream_record(
-                    &rec,
-                    spans,
-                    &loci,
-                    &mut seen_per_locus,
-                    (&mut locus_reads, &mut mate_state.matched_buf),
-                )
-            });
-        if matched {
-            mate_state.on_locus_record((&rec, at), &spans_by_ref, &mut locus_reads);
-        } else {
-            mate_state.on_off_target_record((&rec, at), &spans_by_ref, &mut locus_reads);
-        }
-        if (rec.flag & (0x100 | 0x200 | 0x800)) == 0 {
-            let pur = irr_read_purity(&rec, &motif_table);
-            irr_tracker.ingest_bam_record(&rec, pur, &motif_table, (matched, at));
-        }
-    }
-
-    let evicted = irr_tracker.evicted() + mate_state.pre_locus_mates.evicted();
-    let global_irr_pool = GlobalIrrPool {
-        counts_by_motif: pooled_counts(irr_tracker, (&loci, &locus_reads, &model), |q| {
-            mate_state.loci_holding_pair(q)
-        }),
-        ..GlobalIrrPool::default()
+    let env = StreamEnv {
+        loci: &prep.loci,
+        spans_by_ref: &build_contig_target_spans(stream.header(), &prep.loci, effective_tech),
+        motif_table: &motif_table,
     };
-
+    let mut harvest = StreamHarvest {
+        env: &env,
+        pass: SortedPass::new(stream.header()),
+        locus_reads: vec![ReadBag::default(); prep.loci.len()],
+        mates: StreamMateState::default(),
+        tracker: PendingIrrTracker::default(),
+    };
+    for_each_batch(
+        |batch: &mut RecordBatch| batch.fill(&mut stream),
+        |batch| -> Vec<_> { batch.records().par_iter().map(|r| env.score(r)).collect() },
+        |batch, reads| {
+            for (rec, read) in batch.records().iter().zip(reads) {
+                harvest.take(rec, read);
+            }
+        },
+    )?;
+    let (global_irr_pool, locus_reads, evicted) = harvest.finish(&model);
     Ok(HarvestedDataset {
         sample_name,
         sex_counts: None,
         platform_hint,
-        contigs,
-        loci,
-        ref_contexts,
+        contigs: prep.contigs,
+        loci: prep.loci,
+        ref_contexts: prep.ref_contexts,
         locus_reads,
         global_irr_pool,
         irr_sinks_used: false,

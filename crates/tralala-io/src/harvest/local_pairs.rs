@@ -18,19 +18,19 @@ use crate::harvest::sink::coalesce_genomic_intervals;
 /// The loci, their read bags, and the model whose pair rule applies.
 pub(crate) type HeldLoci<'a> = (&'a [LocusSpec], &'a [ReadBag], &'a ShortModelParams);
 
+/// `[start, end)` intervals per contig id.
+type Intervals = BTreeMap<usize, Vec<(u64, u64)>>;
+
 /// Per contig, the merged windows a sweep fetches.
 pub(super) struct SweptWindows {
-    merged: BTreeMap<usize, Vec<(u64, u64)>>,
+    merged: Intervals,
     /// The sweep may meet a held read at another place than the held one: pooled inputs
     /// aligned apart, or a junction pair a locus took from a sink.
     moved_reads: bool,
 }
 
 impl SweptWindows {
-    pub(super) fn new(
-        (intervals, gap_bp): (&BTreeMap<usize, Vec<(u64, u64)>>, u64),
-        moved_reads: bool,
-    ) -> Self {
+    pub(super) fn new((intervals, gap_bp): (&Intervals, u64), moved_reads: bool) -> Self {
         let merged = intervals
             .iter()
             .map(|(&id, ivs)| (id, coalesce_genomic_intervals(ivs, gap_bp)));
@@ -147,7 +147,7 @@ mod tests {
         .unwrap();
         let read = |name: &str, unit: &[u8], flag, pos0| RawReadRecord {
             qname: name.as_bytes().to_vec(),
-            seq: unit.repeat(150 / unit.len()),
+            seq: unit.iter().copied().cycle().take(150).collect(),
             flag,
             ref_id: 0,
             pos0,
