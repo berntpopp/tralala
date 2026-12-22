@@ -130,6 +130,7 @@ fn branch_pruner_keeps_partial_supported_rare_class() {
             class_fit: Vec::new(),
             units: Vec::new(),
             unique_anchor: true,
+            open_end: None,
             from_seg0: true,
         }],
         ..ClassifiedFragments::default()

@@ -55,14 +55,9 @@ fn rates_and_scales_the_model_cannot_use_are_rejected() {
         (r#"{"irr_background_mean": -1.0}"#, "irr_background_mean"),
         (r#"{"branch_prior_weight": -5.0}"#, "branch_prior_weight"),
         (r#"{"insert_pmf_floor": 0.0}"#, "insert_pmf_floor"),
-        (r#"{"depth_temper": {"n0": -10.0}}"#, "depth_temper.n0"),
         (
             r#"{"pass_gq": {"thin_het_max_minor_share": 7.0}}"#,
             "thin_het_max_minor_share",
-        ),
-        (
-            r#"{"insert_window": {"flank_bp": 0}}"#,
-            "insert_window.flank_bp",
         ),
         (r#"{"grid_irr_len_factor": -1.0}"#, "grid_irr_len_factor"),
         (r#"{"mismap_rate_scale": -1.0}"#, "mismap_rate_scale"),
@@ -80,9 +75,14 @@ fn rates_and_scales_the_model_cannot_use_are_rejected() {
         let err = ShortModelParams::from_json(json).err().unwrap_or_default();
         assert!(err.contains(rule), "{json}: {err}");
     }
-    // Documented settings stay: 0 switches these off.
+    // Defined settings stay: 0 (or less, for `n0`) switches these off.
     for json in [
         r#"{"depth_temper": {"n0": 0.0}}"#,
+        r#"{"depth_temper": {"n0": -1.0}}"#,
+        r#"{"mismap_rate_scale": 0.0}"#,
+        r#"{"enclosing_mismap_scale": 0.0}"#,
+        r#"{"irr_background_mean": 0.0}"#,
+        r#"{"insert_window": {"flank_bp": 0}}"#,
         r#"{"pass_gq": {"thin_het_max_minor_share": 0.0}}"#,
         r#"{"short_floor_eps": 0.1, "stutter_theta_pcr": 0.005}"#,
         r#"{"sex": {"max_autosome_density_ratio": 2.5}}"#,

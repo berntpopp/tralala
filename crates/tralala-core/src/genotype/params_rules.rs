@@ -31,16 +31,18 @@ impl ShortModelParams {
     }
 
     /// Rates, weights and scales the likelihood and the grid multiply by or take the `ln` of: a
-    /// negative or zero one turns into `NaN`, `-inf` or an empty grid, not into a setting.
+    /// negative one, or a zero one where `> 0`, turns into `NaN`, `-inf` or an empty grid, not into
+    /// a setting. The backgrounds and mismap scales may be `0` (off): a factor of the likelihood
+    /// has a floor of its own (`LnProduct`, `ln_irr_count`).
     pub(super) fn rate_rules(&self) -> [(&'static str, bool); 11] {
         [
-            ("irr_background_mean > 0", self.irr_background_mean > 0.0),
+            ("irr_background_mean >= 0", self.irr_background_mean >= 0.0),
             ("branch_prior_weight >= 0", self.branch_prior_weight >= 0.0),
             (
-                "enclosing_mismap_scale > 0",
-                self.enclosing_mismap_scale > 0.0,
+                "enclosing_mismap_scale >= 0",
+                self.enclosing_mismap_scale >= 0.0,
             ),
-            ("mismap_rate_scale > 0", self.mismap_rate_scale > 0.0),
+            ("mismap_rate_scale >= 0", self.mismap_rate_scale >= 0.0),
             ("airr_min_gc_ratio >= 0", self.airr_min_gc_ratio >= 0.0),
             ("stutter_tail_scale >= 0", self.stutter_tail_scale >= 0.0),
             ("stutter_tail_decay >= 0", self.stutter_tail_decay >= 0.0),
@@ -83,20 +85,15 @@ impl ShortModelParams {
     }
 
     /// Small nested sections without a `rules` list of their own, and the over-read weight.
-    pub(super) fn section_rules(&self) -> [(&'static str, bool); 4] {
+    pub(super) fn section_rules(&self) -> [(&'static str, bool); 2] {
         [
             (
                 "over_read_enclosing_weight in [0, 1]",
                 (0.0..=1.0).contains(&self.over_read_enclosing_weight),
             ),
-            ("depth_temper.n0 >= 0 (0: off)", self.depth_temper.n0 >= 0.0),
             (
                 "pass_gq.thin_het_max_minor_share in [0, 1]",
                 (0.0..=1.0).contains(&self.pass_gq.thin_het_max_minor_share),
-            ),
-            (
-                "insert_window.flank_bp > 0",
-                self.insert_window.flank_bp > 0,
             ),
         ]
     }
