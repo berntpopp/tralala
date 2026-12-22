@@ -39,18 +39,19 @@ fn searched(clip: &[u8], away: i64, left: bool) -> Result<(usize, usize), String
     Ok((off, part.len()))
 }
 
-/// A 60 kb clip without the flank costs the search a few kilobases, not all of it.
+/// A 60 kb clip without the flank costs the search a bounded part, not all of it.
 #[test]
 fn a_long_clip_without_the_flank_is_searched_near_its_alignment_only() -> Result<(), String> {
     let junk = rand_bases(60_000, "J");
     for away in [0, 300, 1_400] {
-        let n =
-            3_000 + usize::try_from(away).map_err(|e: std::num::TryFromIntError| e.to_string())?;
-        assert_eq!(searched(&junk, away, true)?, (500, n));
-        assert_eq!(searched(&junk, away, false)?, (62_000 - n - 500, n));
-        // A short clip is searched whole, as before.
-        assert_eq!(searched(&junk[..900], away, true)?, (500, 2_400));
-        assert_eq!(searched(&junk[..900], away, false)?, (0, 2_400));
+        assert_eq!(searched(&junk, away, true)?, (500, 21_500));
+        assert_eq!(searched(&junk, away, false)?, (40_000, 21_500));
+        // A usual clip is searched whole: a variant beside the repeat may have moved the flank it
+        // left off, and the other one still places the read.
+        for clip in [900, 9_000, 20_000] {
+            assert_eq!(searched(&junk[..clip], away, true)?, (500, clip + 1_500));
+            assert_eq!(searched(&junk[..clip], away, false)?, (0, clip + 1_500));
+        }
     }
     Ok(())
 }
