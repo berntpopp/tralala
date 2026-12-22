@@ -31,10 +31,11 @@ input file. Any of these can identify a person. To leave them out:
 
 - call with an alias: `tralala call -s CASE_17 ...` sets the sample name in every output. Without `-s` the sample
   name is the `SM` tag itself or, for reads without one, their file name;
-- make the page with `--redact`: it drops the `SM` tag, the command line, and the names of the reads, catalogue
+- make the page with `--redact`: it drops the `SM` tags, the command line, and the names of the reads, catalogue
   and model-parameter files. Packs and the reference index keep their file name, unless it contains a name of the
-  reads. The sample name stays only when `call -s` set it to something else than the `SM` tag or the reads' file
-  name; otherwise, and for JSON of older versions, the page shows `(redacted)`. `--title` is shown as given.
+  reads (upper and lower case count as the same). So do not name these files after a person. The sample name stays
+  only when `call -s` set it to something else than an `SM` tag or a file name of the reads; otherwise, and for
+  JSON of older versions, the page shows `(redacted)`. `--title` is shown as given.
 
 `--redact` does not change the JSON, so do not send the JSON along. The repeat sizes themselves are genetic data.
 

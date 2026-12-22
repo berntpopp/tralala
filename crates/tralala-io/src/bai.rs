@@ -513,7 +513,7 @@ pub(crate) fn index_path(bam: &Path) -> Option<PathBuf> {
     usable_index(bam).ok().map(|u| u.path)
 }
 
-fn existing_indexes(bam: &Path) -> Vec<PathBuf> {
+pub(crate) fn existing_indexes(bam: &Path) -> Vec<PathBuf> {
     let mut found: Vec<PathBuf> = candidate_index_paths(bam).into();
     found.retain(|p| p.is_file());
     found.dedup();

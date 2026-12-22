@@ -13,12 +13,13 @@ use crate::genotype::paralog_tie::PARALOG_UNRESOLVED_FLAG;
 use crate::genotype::pass_gq::{SIZE_UNCERTAIN_FLAG, THIN_PM1_FLAG, UNENCLOSABLE_FLAG};
 use crate::genotype::pool_only::{CAPTURE_POOL_EMPTY_FLAG, POOL_ONLY_FLAG};
 use crate::genotype::pool_shared::POOL_SHARED_FLAG;
+use crate::genotype::reference_mismatch::REFERENCE_MISMATCH_FLAG;
 use crate::genotype::satellite::SATELLITE_FLAG;
 use crate::genotype::short::PARTIAL_CLASS_FLAG;
 
 /// Every `STR_FLAGS` name. One ending in `_` is a prefix, completed by a band
 /// (`MOSAIC_PATHOGENIC`) or a class (`PARTIAL_CLASS_PURE`).
-pub const STR_FLAGS: [&str; 24] = [
+pub const STR_FLAGS: [&str; 25] = [
     "CLASS_UNRESOLVED",
     "SINGLE_READ_ALLELE",
     "LOWER_BOUND_SIZE",
@@ -34,6 +35,7 @@ pub const STR_FLAGS: [&str; 24] = [
     POOL_ONLY_FLAG,
     POOL_SHARED_FLAG,
     PAR_UNRESOLVED_FLAG,
+    REFERENCE_MISMATCH_FLAG,
     SATELLITE_FLAG,
     EXPANSION_EVIDENCE_FLAG,
     HEMIZYGOUS_FLAG,
@@ -46,7 +48,7 @@ pub const STR_FLAGS: [&str; 24] = [
 ];
 
 /// Every `FILTER` name of a repeat (`TR`) record other than `PASS`.
-pub const TR_FILTERS: [&str; 13] = [
+pub const TR_FILTERS: [&str; 14] = [
     "NoReads",
     "NotAssessable",
     "LowGQ",
@@ -59,6 +61,7 @@ pub const TR_FILTERS: [&str; 13] = [
     "PoolOnly",
     "PoolShared",
     "ParUnresolved",
+    "ReferenceMismatch",
     "SatelliteFlank",
 ];
 
