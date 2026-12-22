@@ -1,9 +1,11 @@
 //! Output files: refused when they would overwrite an input or each other, checked before the
-//! work starts, and put in place whole (a temporary file beside the target, then a rename).
+//! work starts, and put in place whole (a temporary file beside the target, then a rename). A
+//! target that a rename would detach from its other hard links or its owner is written in place.
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufWriter, Write};
-use std::os::unix::fs::MetadataExt as _;
+use std::os::unix::ffi::OsStrExt as _;
+use std::os::unix::fs::{MetadataExt as _, fchown};
 use std::path::{Path, PathBuf};
 
 const OUT_BUF_BYTES: usize = 64 * 1024;
@@ -17,7 +19,8 @@ pub(crate) type Named<'a> = (&'a str, &'a Path);
 #[derive(Debug)]
 enum Sink {
     Stdout,
-    /// Opened only when written: a device or pipe, or a file whose directory takes no new file.
+    /// Opened only when written: a device or pipe, or a file that a new one cannot stand in for:
+    /// one with several hard links, of another owner, or in a directory that takes no new file.
     Direct(PathBuf),
     /// Written to `temp` (once opened), renamed onto `dest` by [`Output::commit`].
     Renamed {
@@ -120,7 +123,12 @@ fn sink_for(path: &Path) -> io::Result<Sink> {
         // Opened at the write: opening a pipe here could wait for its reader for ever.
         Ok(m) if !m.is_file() => return Ok(direct()),
         // A read-only file stays an error, though a rename could replace it.
-        Ok(_) => drop(OpenOptions::new().write(true).open(&dest)?),
+        Ok(m) => {
+            drop(OpenOptions::new().write(true).open(&dest)?);
+            if m.nlink() > 1 {
+                return Ok(direct());
+            }
+        }
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
         Err(e) => return Err(e),
     }
@@ -130,13 +138,24 @@ fn sink_for(path: &Path) -> io::Result<Sink> {
             fs::remove_file(temp)?;
             Ok(Sink::Renamed { dest, temp: None })
         }
-        // An existing writable file in a directory that takes no new one.
+        // An existing writable file beside which no file like it can be made.
         Err(_) if dest.is_file() => Ok(direct()),
         Err(e) => Err(e),
     }
 }
 
-/// A new hidden file beside `dest`, with the permissions of the file it will replace.
+/// Gives the new `file` the owner, group and permissions of the target it will replace.
+fn like_target(file: &File, target: &fs::Metadata) -> io::Result<()> {
+    let own = file.metadata()?;
+    if (own.uid(), own.gid()) != (target.uid(), target.gid()) {
+        fchown(file, Some(target.uid()), Some(target.gid()))?;
+    }
+    // Best effort: a file system without permissions keeps its default.
+    let _ = file.set_permissions(target.permissions());
+    Ok(())
+}
+
+/// A new hidden file beside `dest`, [like](like_target) the file it will replace.
 fn create_temp(dest: &Path) -> io::Result<(PathBuf, File)> {
     let name = dest.file_name().unwrap_or_default().to_string_lossy();
     // Cut so that a long target name still leaves a valid one (255 bytes on common systems).
@@ -146,9 +165,11 @@ fn create_temp(dest: &Path) -> io::Result<(PathBuf, File)> {
         let temp = dest.with_file_name(format!(".{name}.{}-{n}.tmp", std::process::id()));
         match OpenOptions::new().write(true).create_new(true).open(&temp) {
             Ok(file) => {
-                if let Ok(m) = fs::metadata(dest) {
-                    // Best effort: a file system without permissions keeps its default.
-                    let _ = fs::set_permissions(&temp, m.permissions());
+                if let Ok(m) = fs::metadata(dest)
+                    && let Err(e) = like_target(&file, &m)
+                {
+                    let _ = fs::remove_file(&temp);
+                    return Err(e);
                 }
                 return Ok((temp, file));
             }
@@ -162,8 +183,14 @@ fn create_temp(dest: &Path) -> io::Result<(PathBuf, File)> {
 /// The file `path` names after following symbolic links, whether or not it exists yet; `None`
 /// for a device or descriptor path (`/dev/stdout`, `/dev/fd/63`), which must be opened as given.
 fn resolve(path: &Path) -> io::Result<Option<PathBuf>> {
-    let mut p = std::path::absolute(path)?;
+    let mut p = path.to_path_buf();
     for _ in 0..MAX_LINKS {
+        // `file_name` would drop the end that says "directory".
+        let text = p.as_os_str().as_bytes();
+        if text.ends_with(b"/") || text.ends_with(b"/.") {
+            return Err(io::Error::from(io::ErrorKind::IsADirectory));
+        }
+        p = std::path::absolute(&p)?;
         let device = p.starts_with("/dev") && !p.starts_with("/dev/shm");
         if device || p.starts_with("/proc") {
             return Ok(None);

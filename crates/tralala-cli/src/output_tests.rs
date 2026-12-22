@@ -146,3 +146,45 @@ fn a_long_file_name_still_gets_a_temporary_one() {
     put(&long, "x").unwrap();
     assert_eq!(fs::read_to_string(&long).unwrap(), "x");
 }
+
+#[test]
+fn a_path_that_names_a_directory_is_never_written_as_a_file() {
+    let d = Dir::new();
+    let link = d.0.join("link");
+    symlink("results/", &link).unwrap();
+    for name in ["results/", "results/.", "link"] {
+        // Joined as text: `Path` treats `results` and `results/` as equal.
+        let given = PathBuf::from(format!("{}/{name}", d.0.display()));
+        let err = Output::prepare("VCF", Some(&given)).unwrap_err();
+        assert!(err.contains("directory"), "{name}: {err}");
+    }
+    assert_eq!(d.names(), ["link"]);
+}
+
+#[test]
+fn every_name_of_a_hard_linked_target_shows_the_new_text() {
+    let d = Dir::new();
+    let old = d.file("out.vcf", "an older, longer text");
+    let other = d.0.join("published.vcf");
+    fs::hard_link(&old, &other).unwrap();
+    put(&old, "new").unwrap();
+    for p in [&old, &other] {
+        assert_eq!(fs::read_to_string(p).unwrap(), "new");
+    }
+    assert_eq!(fs::metadata(&old).unwrap().nlink(), 2);
+}
+
+/// Only root can give a file away, so elsewhere there is nothing to check.
+#[test]
+fn an_overwritten_file_keeps_its_owner() {
+    let d = Dir::new();
+    let old = d.file("out.vcf", "old");
+    fs::set_permissions(&old, fs::Permissions::from_mode(0o640)).unwrap();
+    if std::os::unix::fs::chown(&old, Some(1234), Some(4321)).is_err() {
+        return;
+    }
+    put(&old, "new").unwrap();
+    let m = fs::metadata(&old).unwrap();
+    assert_eq!((m.uid(), m.gid(), m.mode() & 0o777), (1234, 4321, 0o640));
+    assert_eq!(fs::read_to_string(&old).unwrap(), "new");
+}
