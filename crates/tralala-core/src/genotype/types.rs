@@ -265,6 +265,7 @@ impl RawReadRecord {
     }
 
     /// Projects a 0-based reference span `[ref_start0, ref_end0)` onto query indices `(q_start, q_end)`.
+    /// A read aligned beside the span holds it in the soft clip on that side: the whole clip.
     #[must_use]
     pub fn project_ref_span_to_query(
         &self,
@@ -291,15 +292,16 @@ impl RawReadRecord {
             };
             let q_next = if consumes_q { q_cur + len } else { q_cur };
 
-            if q_beg.is_none() && r_next >= ref_start0 {
+            let trailing_clip = op == 4 && q_cur > 0;
+            if q_beg.is_none() && (r_next >= ref_start0 || trailing_clip) {
                 let delta = usize::try_from(ref_start0.saturating_sub(r_cur)).unwrap_or(0);
-                q_beg = Some(if consumes_q {
+                q_beg = Some(if consumes_q && consumes_r {
                     q_cur + delta.min(len)
                 } else {
                     q_cur
                 });
             }
-            if q_end.is_none() && r_next >= ref_end0 {
+            if q_end.is_none() && consumes_r && r_next >= ref_end0 {
                 let delta = usize::try_from(ref_end0.saturating_sub(r_cur)).unwrap_or(0);
                 q_end = Some(if consumes_q {
                     q_cur + delta.min(len)
@@ -689,3 +691,7 @@ impl LocusJob<'_> {
 #[cfg(test)]
 #[path = "read_through_tests.rs"]
 mod read_through_tests;
+
+#[cfg(test)]
+#[path = "project_span_tests.rs"]
+mod project_span_tests;
