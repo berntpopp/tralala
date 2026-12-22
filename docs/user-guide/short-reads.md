@@ -41,8 +41,8 @@ tralala call --fastq sample_R1.fq.gz --fastq2 sample_R2.fq.gz -f ref.fa -p packs
 
 Reads are baited by the flanks and motifs of the catalogue loci; no aligner is needed. `--fastq2` is optional
 (single-end and long-read FASTQ work with `--fastq` alone). `--fastq` and `-r` cannot be combined. The two files must
-be the R1 and R2 of one run in the same read order: one file given twice, reads marked as the same mate (`/1` in both)
-and differing read names are errors.
+be the R1 and R2 of one run in the same read order. Differing read names, one file given twice and a copy of it are
+errors. Files that both mark their reads as the same mate (`/1` in both) are used if the reads differ, with a note.
 
 ## Read technology, assay and PCR
 
