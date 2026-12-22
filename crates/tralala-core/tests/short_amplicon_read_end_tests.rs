@@ -497,3 +497,38 @@ fn repeat_ends_that_look_alike_are_no_mate_overlap() -> TestResult {
     assert!(c.gq >= 60, "{c:?}");
     Ok(())
 }
+
+/// `EPM1_CSTB` (12 bp units) 5/67: mates of 120 bp of repeat. The repeat's first 14 bases have 9
+/// in common with the left flank and anchored there: 5/9, `GQ` 99, `PASS`.
+#[test]
+fn a_read_that_starts_in_the_repeat_has_no_flank_there() -> TestResult {
+    let win = between_its_flanks("EPM1_CSTB")?;
+    let allele = |n: u32| b"CGCGGGGCGGGG".repeat(n as usize);
+    let c = pairs(&win, [&allele(5), &allele(67)], 30);
+    assert_eq!(c.read_counts.enclosing, 30, "{c:?}");
+    assert!(c.lower_bound_bp.is_some() && c.gq < 15, "{c:?}");
+    for (pair, flank) in [([5_u32, 5], 30), ([3, 9], 28), ([3, 9], 40)] {
+        let c = pairs(&win, [&allele(pair[0]), &allele(pair[1])], flank);
+        assert_eq!(units(&c), pair, "{flank}: {c:?}");
+        assert!(c.gq >= 60, "{flank}: {c:?}");
+    }
+    Ok(())
+}
+
+/// `SCA36_NOP56` 4/5: 13 or 19 bp of the right flank at the read end look like the repeat, but are
+/// the flank to the base: they anchor, and both alleles are enclosed.
+#[test]
+fn a_repeat_like_flank_read_to_the_base_anchors() -> TestResult {
+    let win = between_its_flanks("SCA36_NOP56")?;
+    let mut all = Vec::new();
+    for units in [4_usize, 5] {
+        for i in 0..50 {
+            let (name, allele) = (format!("s{units}_{i}"), b"GGCCTG".repeat(units));
+            all.extend(reads(&win, (&name, &allele, (107, 60)), &[0]));
+        }
+    }
+    let c = genotype(&win, &all);
+    assert_eq!((units(&c), c.read_counts.enclosing), (vec![4, 5], 100));
+    assert!(c.gq >= 60, "{c:?}");
+    Ok(())
+}

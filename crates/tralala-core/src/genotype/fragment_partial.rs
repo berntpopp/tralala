@@ -11,7 +11,7 @@ use crate::genotype::motif_tally::counted_unit_chain;
 use crate::genotype::open_end::{OpenEnd, open_end};
 use crate::genotype::partial_tail::tail_counts;
 use crate::genotype::read_evidence::{EvidenceKind, ReadEvidence, of_tract};
-use crate::genotype::read_tail::partial_repeat_bounds;
+use crate::genotype::read_tail::{copies_the_repeat, partial_repeat_bounds};
 use crate::genotype::segment_states::{partial_closes_count, partial_crosses_literal};
 use crate::genotype::short_rates::feasible_fit_norm;
 use crate::genotype::types::RawReadRecord;
@@ -244,6 +244,7 @@ pub(super) struct Demoted(pub(super) Option<FlankingPartialFrag>);
 /// model reads its bases as that flank rather than as repeat continuation by
 /// `short_anchor_min_llr`. That is decided by the flank sequence as much as by quality: a 5 bp
 /// `GGGGC` after a `GCG` tract scores 4.7 even at Q37, which the repeat explains too.
+/// In a fixed-end library, one up to twice as long fails too if it [`copies_the_repeat`].
 /// `None`: both ends anchor. `Some(fp)`: one fails, a partial from the other end; both fail,
 /// nothing (`Some(Demoted(None))`).
 fn weak_end_demotion(
@@ -258,10 +259,12 @@ fn weak_end_demotion(
     let k = (2 * env.p.min_anchor_bp).min(n);
     let fail_l = short(le)
         && (in_literal(&hit.seq_plus[..k], env)
-            || !far_flank_explains(hit, (0, rs), (false, le, min_llr), env, scratch));
+            || !far_flank_explains(hit, (0, rs), (false, le, min_llr), env, scratch))
+        || copies_the_repeat(&hit.seq_plus, (0, le), env);
     let fail_r = short(n - rs)
         && (in_literal(&hit.seq_plus[n - k..], env)
-            || !far_flank_explains(hit, (le, n), (true, n - rs, min_llr), env, scratch));
+            || !far_flank_explains(hit, (le, n), (true, n - rs, min_llr), env, scratch))
+        || copies_the_repeat(&hit.seq_plus, (rs, n), env);
     match (fail_l, fail_r) {
         (false, false) => None,
         (true, true) => Some(Demoted(None)),
