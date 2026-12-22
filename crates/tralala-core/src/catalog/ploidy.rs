@@ -12,11 +12,17 @@ pub enum ChromClass {
     X,
     /// Y chromosome (`P` equals Y copy count).
     Y,
-    /// Pseudoautosomal region of the X chromosome, whose record stands for both copies (`P`
-    /// equals the X plus Y copy count; [`Self::in_contig`]).
+    /// Pseudoautosomal region of the X chromosome in a reference without the chrY copy: every
+    /// read is there, and the record stands for both (`P` equals the X plus Y copy count;
+    /// [`Self::with_par_copy`]).
     Par,
-    /// Pseudoautosomal region of the Y chromosome (`P = 0`): its copies are called on X.
+    /// Masked pseudoautosomal region of the Y chromosome (`P = 0`): its copies are called on X.
     ParY,
+    /// Pseudoautosomal region of the X chromosome beside a chrY copy in the reference (`P` as
+    /// [`Self::X`]): reads of either copy can lie on both, so its call is never certain.
+    SplitParX,
+    /// As [`Self::SplitParX`], on the Y chromosome (`P` as [`Self::Y`]).
+    SplitParY,
     /// Mitochondrial genome (`P = 1` effective germline copy class).
     Mt,
 }
@@ -84,8 +90,8 @@ impl ChromClass {
         match self {
             Self::Autosome => 2,
             Self::Mt => 1,
-            Self::X => sex.copies().0,
-            Self::Y => sex.copies().1,
+            Self::X | Self::SplitParX => sex.copies().0,
+            Self::Y | Self::SplitParY => sex.copies().1,
             Self::Par => sex.copies().0 + sex.copies().1,
             Self::ParY => 0,
         }
@@ -120,25 +126,45 @@ const CHR_Y: [SexContig; 3] = [
 ];
 
 impl ChromClass {
-    /// The class of a locus at `[start0, end)` of a contig `contig_len` long: [`Self::Par`] or
-    /// [`Self::ParY`] for a chrX or chrY locus inside a pseudoautosomal region of the assembly
-    /// with that contig length, else `self` (also on any other assembly).
-    ///
-    /// The two copies are one record on chrX. Reference sets for alignment mask the chrY copy,
-    /// so every read is there; where it is not masked, aligners split the reads between both.
+    /// Whether a locus at `[start0, end)` of a contig `contig_len` long lies in a
+    /// pseudoautosomal region: `Some(0)` in `PAR1`, `Some(1)` in `PAR2`. `None` outside, off the
+    /// sex chromosomes and on an assembly these tables do not know.
     #[must_use]
-    pub fn in_contig(self, (start0, end): (u64, u64), contig_len: u64) -> Self {
-        let (table, in_par) = match self {
-            Self::X => (&CHR_X, Self::Par),
-            Self::Y => (&CHR_Y, Self::ParY),
-            _ => return self,
+    pub fn par_index(self, (start0, end): (u64, u64), contig_len: u64) -> Option<usize> {
+        let regions = self.par_regions(contig_len)?;
+        regions.iter().position(|&(s, e)| s <= start0 && end <= e)
+    }
+
+    /// `PAR1` and `PAR2` (0-based half-open) of this sex chromosome, `contig_len` long.
+    #[must_use]
+    pub fn par_regions(self, contig_len: u64) -> Option<[(u64, u64); 2]> {
+        let table = match self {
+            Self::X => &CHR_X,
+            Self::Y => &CHR_Y,
+            _ => return None,
         };
-        let inside = |b: &SexContig| b.1.iter().any(|&(s, e)| s <= start0 && end <= e);
-        if table.iter().any(|b| b.0 == contig_len && inside(b)) {
-            in_par
-        } else {
-            self
+        table.iter().find(|b| b.0 == contig_len).map(|b| b.1)
+    }
+
+    /// The class of an [`Self::X`] or [`Self::Y`] locus in a pseudoautosomal region.
+    ///
+    /// Only without the chrY copy in the reference (`y_copy` false: masked, or no chrY) do all
+    /// reads lie on chrX, which then stands for both. With it, aligners place a read on either.
+    #[must_use]
+    pub const fn with_par_copy(self, y_copy: bool) -> Self {
+        match (self, y_copy) {
+            (Self::X, false) => Self::Par,
+            (Self::Y, false) => Self::ParY,
+            (Self::X, true) => Self::SplitParX,
+            (Self::Y, true) => Self::SplitParY,
+            _ => self,
         }
+    }
+
+    /// Whether the reads of this locus can also lie on the other sex chromosome.
+    #[must_use]
+    pub const fn is_split_par(self) -> bool {
+        matches!(self, Self::SplitParX | Self::SplitParY)
     }
 }
 
@@ -150,8 +176,10 @@ mod tests {
     const X: [u64; 3] = [155_270_560, 156_040_895, 154_259_566];
     const Y: [u64; 3] = [59_373_566, 57_227_415, 62_460_029];
 
+    /// The class in a reference with a masked chrY copy.
     fn class(chrom: &str, at: (u64, u64), len: u64) -> ChromClass {
-        ChromClass::from_chrom_name(chrom).in_contig(at, len)
+        let class = ChromClass::from_chrom_name(chrom);
+        (class.par_index(at, len)).map_or(class, |_| class.with_par_copy(false))
     }
 
     #[test]
@@ -170,6 +198,23 @@ mod tests {
             let par = class("Y", (1_000_000, 1_000_060), len);
             assert_eq!(copies.map(|(sex, _)| par.ploidy_for_sex(sex)), [0; 6]);
         }
+    }
+
+    /// Beside a chrY copy each record has the copies of its own chromosome.
+    #[test]
+    fn an_unmasked_copy_keeps_one_record_per_chromosome() {
+        use Karyotype::{X0, Xx, Xxx, Xxy, Xy, Xyy};
+        for class in [ChromClass::X, ChromClass::Y] {
+            let split = class.with_par_copy(true);
+            assert!(split.is_split_par() && !class.is_split_par());
+            for sex in [Xx, Xy, X0, Xxy, Xyy, Xxx] {
+                assert_eq!(split.ploidy_for_sex(sex), class.ploidy_for_sex(sex));
+            }
+        }
+        assert_eq!(
+            ChromClass::Autosome.with_par_copy(true),
+            ChromClass::Autosome
+        );
     }
 
     #[test]

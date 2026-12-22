@@ -516,8 +516,11 @@ pub(crate) fn phase_diploid_spanning(
     }
     // Any karyotype with two or more X copies carries an inactive, methylated X (which part of
     // its pseudoautosomal genes escape).
-    let use_meth = !(matches!(locus.chrom_class, ChromClass::X | ChromClass::Par)
-        && matches!(sex, Karyotype::Xx | Karyotype::Xxy | Karyotype::Xxx));
+    let on_x = matches!(
+        locus.chrom_class,
+        ChromClass::X | ChromClass::Par | ChromClass::SplitParX
+    );
+    let use_meth = !(on_x && matches!(sex, Karyotype::Xx | Karyotype::Xxy | Karyotype::Xxx));
     let num_snvs = obs[0].snv_calls.len();
 
     let by_units = order_by_units(obs);

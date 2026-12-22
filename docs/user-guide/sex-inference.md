@@ -9,11 +9,23 @@ chrY for `XX`). Set it with `--sex`, or let `--sex auto` (the default) infer it.
 
 ## Pseudoautosomal regions
 
-A locus inside PAR1 or PAR2 of chrX has as many alleles as the sample has X and Y chromosomes together: two for
-`XX` and `XY`, one for `X0`, three for `XXY`, `XYY` and `XXX`. The same locus on chrY gets none (a missing `GT`),
-so that no copy is counted twice: call the chrX coordinates. Alignment references usually mask the chrY copy, and
-all reads map to chrX. If yours does not, the reads are split between the two copies and the chrX call has less
-depth.
+The X and Y chromosomes share these regions, so how a locus in PAR1 or PAR2 is called depends on whether the
+reference holds the chrY copy too. `tralala` looks at the bases of the FASTA in use:
+
+| chrY regions in the reference | chrX locus | chrY locus |
+| --- | --- | --- |
+| Masked with `N`, or no chrY | As many alleles as the sample has X and Y chromosomes together: two for `XX` and `XY`, one for `X0`, three for `XXY`, `XYY` and `XXX` | No alleles (a missing `GT`), so that no copy is counted twice |
+| Present, or a chrY of no known assembly | The copies of the X chromosome only, with `FILTER=ParUnresolved` | The copies of the Y chromosome only, with `FILTER=ParUnresolved` |
+
+**Use a reference with masked chrY regions** for these loci: `N` in PAR1 and PAR2 of chrY, as in the common
+alignment sets of GRCh37 and GRCh38. Many plain downloads are not masked. There, the aligner puts a read on
+whichever copy fits better, or on either, whatever chromosome it comes from. Both alleles of a male can lie on one
+record, which has room for one, and an allele of a female can lie on chrY, where she has no copy. No call can tell,
+so none passes: `STR_ZYG` is `inconclusive` instead of `unaffected`, and `STR_FLAGS` has `PAR_UNRESOLVED`. Read the
+chrX and the chrY record together. Mask the reference, align again and call the chrX coordinates to resolve it.
+
+Pass the FASTA the reads were aligned to. With reads from an unmasked reference and a masked FASTA, the reads on chrY
+are not seen, and `tralala` does not notice.
 
 The regions are known for GRCh37, GRCh38 and T2T-CHM13v2.0, told apart by the length of the sex chromosome in the
 reference. On any other reference, a locus there is treated as the rest of chrX or chrY. A locus across the

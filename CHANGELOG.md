@@ -11,7 +11,7 @@ Releases ship as [GitHub releases](https://github.com/berntpopp/tralala/releases
 Checked on synthetic reads only; not yet run on real samples.
 
 ### Fixed
-- Wrong genome build: `call` and `validate-catalog -f` stop when the reference or the alignment header is on another build than the packs. An HTT 17/45 sample called with the wrong `-b` was reported `PASS`, unaffected.
+- Wrong genome build: `call` and `validate-catalog -f` stop when the reference or the alignment header is on another build than the packs, or when none of three or more pack loci holds its repeat in the reference; single such loci are recorded in the outputs. An HTT 17/45 sample called with the wrong `-b` was reported `PASS`, unaffected.
 - Short-read amplicon and Cas9 calls: reads and pairs that do not enclose the repeat count as evidence of a longer allele. An expansion no read encloses is a lower bound (`FILTER=LowerBound`) or flagged `LONGER_READS`, no longer a homozygous normal call with `GQ` 99; `--assay auto` recognises paired-end amplicons. (#38)
 - Short reads: three-copy loci keep every allele at high depth and beside a very long one (#41); `THIN_PM1` compares tract lengths, so hets at interrupted repeats keep their `GQ`; the size grid allows for the pool's capture efficiency (#40); insert sizes ignore secondary, supplementary and QC-fail records.
 - Long reads: a one-allele call that leaves out reads of a possible second allele is flagged `SECOND_ALLELE_SUSPECT`, and is `inconclusive` when that allele would change `STR_ZYG`; two or more reads alone on their haplotype are called; a biallelic status from reads that may all be of one copy is `inconclusive` (`SECOND_COPY_UNSEEN`); an empty haplotype is flagged `HAPLOTYPE_MISSING`.
@@ -21,16 +21,16 @@ Checked on synthetic reads only; not yet run on real samples.
 - Short reads: in-repeat pairs beside a catalogue locus of another motif count again in the sample pool; adding such a locus no longer shortens expansions elsewhere.
 - CRAM and BAM of the same reads give the same records: unmapped reads have `MAPQ` 0, pairs with an unmapped read `TLEN` 0, and `NM` is counted against the `-f` FASTA.
 - `PL:IONTORRENT` is no longer read as Oxford Nanopore; the platform comes from the SAM specification's names.
-- chrX loci in the pseudoautosomal regions of GRCh37, GRCh38 and T2T-CHM13 get as many alleles as X and Y copies together, two in males; the chrY copy gets none. (#13)
+- chrX loci in the pseudoautosomal regions of GRCh37, GRCh38 and T2T-CHM13 get as many alleles as X and Y copies together, two in males, when the reference masks the chrY copy or has no chrY. With an unmasked chrY each record keeps its own chromosome's copies and gets `FILTER=ParUnresolved`. (#13)
 - `STR_BAND` always follows its allele, in VCF, TSV and JSON alike. Two alleles of equal units but different length or class are two `ALT`s (`<STR14>,<STR14:265bp>`), and `./1` records have a `.` for the unresolved allele in every list.
 - BED catalogues: `CAG<TAB>HTT` is read as motif and name (it gave the motifs `ATT`, `CTT` and `TTT`); a line where both columns could be the motif is an error. A line on an `NC_` contig name no longer duplicates the pack of its locus.
-- `report` shows filtered normal loci as notes, never as plainly normal, and explains every flag and filter.
+- `report` shows filtered normal loci as notes, never as plainly normal, does not count unassessed loci as normal, and explains every flag and filter.
 - Unindexed BAM, stdin and `profile`: past 262,144 reads waiting for a mate the oldest are given up, not arbitrary ones, and a note says how many. (#46)
 - `--sex auto` on panels: QC-fail reads no longer count as locus depth.
 
 ### Added
 - Call JSON: `schema` (`tralala-call/1`), a `filter` per locus, and `build`, `reference_build`, `tech`, `tech_source` and `assay` in `provenance`; `git_commit` ends in `-dirty` when the binary was built from modified sources.
-- `report --redact` leaves out names and paths.
+- `report --redact` leaves out paths, file names and sample names taken from the reads.
 - Warnings and notes on stderr: an index older than its file, a missing index or end-of-file marker, read groups that name several samples, catalogue contigs the header lacks, and catalogue motifs that are the reverse complement of the reference repeat.
 - Release archives carry the licences of the linked crates (`THIRD-PARTY-LICENSES.txt`) and of the Rust standard library.
 

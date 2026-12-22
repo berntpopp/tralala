@@ -110,6 +110,10 @@ Many gene symbols are also IUPAC motifs (*HTT*, *AR*, *DMD*, *CAT*), so columns 
 
 A comma makes column 5 a motif list, never a name.
 
+When both columns hold only `A`, `C`, `G` and `T`, column 5 is the motif and there is no message. In a file with the
+motif first, a gene such as *CAT* or *GAA* is then taken for the motif: `CAG CAT` is a `CAT` repeat named `CAG`. The
+line does not tell which was meant. Write the name first, or the motif as a structure in column 5: `CAT (CAG)n`.
+
 **Strand.** Motifs are the bases of the reference's `+` strand, in every catalogue format. The strand column does
 not change them: some catalogues write the motif of the gene's strand on a `-` line, others that of the
 reference. When the reference repeat reads the reverse complement of a catalogue motif, `call` and

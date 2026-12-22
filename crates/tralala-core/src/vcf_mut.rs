@@ -6,6 +6,7 @@ use std::io::Write;
 use crate::error::CoreError;
 use crate::genotype::LocusCall;
 use crate::genotype::no_reads::THIN_EVIDENCE_FLAG;
+use crate::genotype::par_split::PAR_UNRESOLVED_FLAG;
 use crate::genotype::pass_gq::PassGqParams;
 use crate::genotype::pool_only::{CAPTURE_POOL_EMPTY_FLAG, POOL_ONLY_FLAG};
 use crate::genotype::pool_shared::POOL_SHARED_FLAG;
@@ -137,6 +138,9 @@ pub(crate) fn build_tr_filter(call: &LocusCall, pass_gq: PassGqParams) -> String
     }
     if call.str_flags.iter().any(|f| f == POOL_SHARED_FLAG) {
         filters.push("PoolShared");
+    }
+    if call.str_flags.iter().any(|f| f == PAR_UNRESOLVED_FLAG) {
+        filters.push("ParUnresolved");
     }
     if total_ev < 4 && rc.paired_irr == 0 {
         filters.push("LowDepth");

@@ -103,6 +103,7 @@ joined by `/`. An upper end `.` is open: the allele is longer than the reads can
 | ID | Description (header text) | Source |
 | --- | --- | --- |
 | `PoolShared` | The long allele is sized by pooled in-repeat pairs that another locus of the same pool label also claims with no enclosing or spanning reads of its own: the split is not identifiable, REPCI runs from the locus's own reads to the whole shared pool (STR_FLAGS=POOL_SHARED) | `crates/tralala-core/src/genotype/pool_shared.rs` |
+| `ParUnresolved` | Pseudoautosomal locus, and the reference has its chrY copy unmasked: reads of one copy can be aligned to the other, so an allele may be missing here or lie on the other record; GT has the copies of this chromosome only. Align to a reference with the chrY pseudoautosomal regions masked | `crates/tralala-core/src/genotype/par_split.rs` |
 | `LowDepth` | Insufficient repeat or haplotype read depth | `crates/tralala-core/src/vcf_mut.rs` |
 | `LowGQ` | GQ below the read type's floor (##tralala_low_gq_below; not on band-certain long-read calls, pass_gq.long_band_pass) | `crates/tralala-core/src/vcf_mut.rs` |
 | `LowSupport` | Second allele at GQ <= 5 with no enclosing/IRR support or a het minor allele from at most pass_gq.thin_het_max_minor_reads reads (short), or a single spanning long read, or reads of a possible second allele that would change STR_ZYG (long) | `crates/tralala-core/src/vcf_mut.rs` |
@@ -119,7 +120,7 @@ joined by `/`. An upper end `.` is open: the allele is longer than the reads can
 | `NovelReview` | Uncataloged frame-rule mutation candidate requiring review | `crates/tralala-core/src/vcf_mut.rs` |
 | `HpNoise` | Long-read homopolymer slips in this sample too frequent to rule out a het frameshift in that run | `crates/tralala-core/src/vcf_mut.rs` |
 
-`PoolShared` is declared only when a call carries it.
+`PoolShared` and `ParUnresolved` are declared only when a call carries them.
 
 ### STR_FLAGS header lines (`##tralala_str_flag`)
 
