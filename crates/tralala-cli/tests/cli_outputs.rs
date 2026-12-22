@@ -178,6 +178,7 @@ fn loci_on_contigs_the_reads_do_not_have_are_noted() -> TestResult {
         err.contains("1 of 2 loci lie on contigs") && err.contains("chr9"),
         "{err}"
     );
+    assert_eq!(err.matches("lie on contigs").count(), 1, "{err}");
     Ok(())
 }
 
