@@ -11,13 +11,14 @@ pub struct ShortModelParams {
     // --- Likelihood -------------------------------------------------------------------------
     /// Gamma-Poisson overdispersion `phi` of local and `IRR` counts (`0.04`: WGS ~4 % > Poisson).
     pub gamma_poisson_phi: f64,
-    /// Background mean of paired-`IRR` counts per motif bucket under no expansion (`0.05`).
+    /// Background mean of paired-`IRR` counts per motif bucket under no expansion (`0.05`; `0`: none).
     pub irr_background_mean: f64,
     /// Weight of a branch's log prior in the genotype score (`0.15`: priors nudge, reads decide).
     pub branch_prior_weight: f64,
-    /// Enclosing reads' mismap background relative to other fragments (`0.01`: two anchors).
+    /// Enclosing reads' mismap background relative to other fragments (`0.01`: two anchors;
+    /// `0`: none).
     pub enclosing_mismap_scale: f64,
-    /// Mismap background per fragment, times `2 rho` and the `MAPQ` error (`1e-2`).
+    /// Mismap background per fragment, times `2 rho` and the `MAPQ` error (`1e-2`; `0`: none).
     pub mismap_rate_scale: f64,
     // --- Anchors ----------------------------------------------------------------------------
     /// Flank bases a read needs on each side to count as anchored in the model (`10`).

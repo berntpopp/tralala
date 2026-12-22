@@ -54,8 +54,10 @@ there is one. Check the release notes of the version you run; this page is updat
   the same split. The other way round, 12 of 7,443 real hets (0.16%) with only 1–2 reads on one allele are now
   `LowSupport` instead of PASS
   ([#111](https://github.com/berntpopp/tralala/issues/111)).
-- In amplicon and Cas9 data, an allele longer than the reads is only a lower bound. Homozygous alleles close to the read
-  length, or with many templates cut into the adapter, can also get `LONGER_READS` and a low `GQ`
+- In amplicon and Cas9 data, an allele longer than the reads is only a lower bound. An expansion in about 2% of the
+  reads can still be missed with `PASS`. Trim adapters first: with one that tralala does not know, a het can be
+  missed or a size be off with `PASS`. `--assay auto` can take a single-end amplicon whose alleles differ much in
+  length for WGS (*DM1* 5/34 is then called 34/34); pass `--assay amplicon`
   ([#38](https://github.com/berntpopp/tralala/issues/38)).
 - Reads from a paralogous copy that map with low `MAPQ` can still make a second allele. A rule on `MAPQ` alone
   would also drop real alleles whose haplotype matches the paralog, so none is applied

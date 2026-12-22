@@ -150,7 +150,7 @@ pub(crate) fn partial_far_llrs(
 
 /// [`partial_far_llrs`] of `tail` against `flank` (`at_start`: the left flank, read at the
 /// tail's start) for `b <= k_max`, flat for a homolog's read ([`homolog_gate`]).
-fn far_end_llrs(
+pub(super) fn far_end_llrs(
     (tail, qual): (&[u8], &[u8]),
     (flank, at_start, k_max): (&[u8], bool, usize),
     (unit, purity): (usize, f64),
