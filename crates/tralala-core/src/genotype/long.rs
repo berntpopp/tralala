@@ -319,9 +319,12 @@ fn solve_polyploid_long(
     }
 }
 
-/// More than 12 units past the spanning call: a read of an expansion, not of that allele.
+/// Most units past the spanning call a read of that allele shows.
+const PAST_CALL_UNITS: u32 = 12;
+
+/// More than [`PAST_CALL_UNITS`] past the spanning call: a read of an expansion.
 fn past_call(units: u32, a_norm: &CalledAllele) -> bool {
-    units > a_norm.repcn.saturating_add(12)
+    units > a_norm.repcn.saturating_add(PAST_CALL_UNITS)
 }
 
 /// At least two censored reads reaching past the spanning call ([`past_call`]), and >=20% as many
@@ -498,6 +501,8 @@ fn long_locus_call(job: &LocusJob<'_>, profile: &SampleProfile) -> LocusCall {
     let floor = min_allele_support(spanning.len(), profile.assay, &profile.short_model);
     flag_single_read_allele(&mut call, (confirmed, floor), &profile.short_model);
     flag_censored_size(&mut call);
+    let ends = (&censored[..], spanning.len());
+    censored::foreign::flag_foreign(&mut call, job, ends, &profile.short_model);
     second_allele::review(&mut call, job, (&spanning, &censored), profile);
     single::with_evidence(call, (&spanning, &censored, phase_opt.as_ref()), profile)
 }
