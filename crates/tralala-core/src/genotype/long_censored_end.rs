@@ -3,12 +3,17 @@
 //! kept would count toward a size that is reported as a lower bound.
 
 use super::{Hit, LongCensoredParams};
+use crate::genotype::class_motif::periodicity;
 use crate::num::usize_to_f64;
 
 /// A unit length whose tract repeats at less than this share is too noisy to tell from junk.
 const MIN_REPEAT_MATCH: f64 = 0.5;
 /// Highest repeat match share assumed: one miscalled base must not end the repeat.
-const MAX_REPEAT_MATCH: f64 = 0.98;
+pub(super) const MAX_REPEAT_MATCH: f64 = 0.98;
+
+/// Longest periods ([`LongCensoredParams::trim_max_period_bp`]) a repeat behind the first must fill:
+/// a shorter stretch of junk may look near-pure by chance.
+const MIN_NEXT_PERIODS: usize = 3;
 
 /// A tail read outward from its junction, and the [`Hit`] of the k-mer at each base.
 pub(super) struct Outward<'a> {
@@ -25,6 +30,13 @@ impl Outward<'_> {
             self.tail.len() - 1 - d
         };
         self.tail[at].to_ascii_uppercase()
+    }
+
+    /// Whether `from..to` is a near-pure repeat of some unit, and no homopolymer.
+    fn near_pure(&self, from: usize, to: usize, p: LongCensoredParams) -> bool {
+        let seq: Vec<u8> = (from..to).map(|d| self.base(d)).collect();
+        periodicity(&seq, p.trim_max_period_bp) >= p.trim_min_periodicity
+            && periodicity(&seq, 1) < p.trim_min_periodicity
     }
 
     /// Whether the base at `d` repeats the one `period` before it and is neither in a
@@ -78,9 +90,10 @@ fn change_point(
     Some((best, from + at + 1))
 }
 
-/// The end of the repeat in the first `end` bases of the tail, at the period (1 to
-/// `trim_max_period_bp` or a motif's length) that explains its last window best; `end` when the
-/// tract is too noisy at every period or `trim_end_junk_match` is `0`.
+/// The end of the repeat in the first `end` bases of the tail: where its last window stops
+/// repeating ([`best_change`]), or, where another near-pure repeat follows (`AAAAG` to `AAAGGG`,
+/// a unit no one period spans), where that one stops. `end` when the tract is too noisy at every
+/// period or `trim_end_junk_match` is `0`.
 pub(super) fn repeat_end(
     t: &Outward<'_>,
     end: usize,
@@ -91,12 +104,31 @@ pub(super) fn repeat_end(
         return end;
     }
     let long = motif_lens.filter(|&m| m > p.trim_max_period_bp);
-    let periods = (1..=p.trim_max_period_bp).chain(long);
-    let found = periods.filter_map(|k| {
-        let from = end.saturating_sub(p.trim_window_bp.max(6 * k));
-        change_point(t, (from, end), k, p)
+    let periods: Vec<usize> = (1..=p.trim_max_period_bp).chain(long).collect();
+    let Some(mut at) = best_change(t, (0, end), &periods, p) else {
+        return end;
+    };
+    while let Some(next) = best_change(t, (at, end), &periods, p)
+        && next >= at + MIN_NEXT_PERIODS * p.trim_max_period_bp
+        && t.near_pure(at, next, p)
+    {
+        at = next;
+    }
+    at
+}
+
+/// The [`change_point`] in the last window of `from..end`, at the period that explains it best.
+fn best_change(
+    t: &Outward<'_>,
+    (from, end): (usize, usize),
+    periods: &[usize],
+    p: LongCensoredParams,
+) -> Option<usize> {
+    let found = periods.iter().filter_map(|&k| {
+        let window = end.saturating_sub(p.trim_window_bp.max(6 * k));
+        change_point(t, (window.max(from), end), k, p)
     });
     found
         .reduce(|a, b| if b.0 > a.0 { b } else { a })
-        .map_or(end, |(_, at)| at)
+        .map(|(_, at)| at)
 }

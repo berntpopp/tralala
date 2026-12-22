@@ -360,3 +360,50 @@ fn noisy_reads_are_not_oversized_by_junk() -> Result<(), String> {
     assert!(n > 1_900 && short * 100 < n, "{short} of {n}");
     Ok(())
 }
+
+/// A short tail that switches to a unit of another length counts whole: the cut at the switch
+/// left under 150 bp, dropped the reads, and an expansion was called normal with `PASS`.
+#[test]
+fn a_short_tail_that_switches_unit_length_counts() -> Result<(), String> {
+    for (a, b) in [("AAAAG", "AAAGGG"), ("GAA", "GAAAG"), ("GGCCCC", "GGCCCCC")] {
+        for half in [120_usize, 140, 200] {
+            let parts = [a, b].map(|m| m.as_bytes().repeat(half.div_euclid(m.len())));
+            let bp = u32::try_from(parts.concat().len()).map_err(|e| e.to_string())?;
+            for right in [true, false] {
+                let what = |e| format!("{a}/{b} {half}, right {right}: {e}");
+                let both = format!("{a},{b}");
+                let got = obs_parts(&parts, right, &both).map_err(what)?.tail_bp;
+                assert!(
+                    bp - got <= 12,
+                    "{a}/{b} {half}, right {right}: {got} of {bp}"
+                );
+                // Junk after the second repeat still counts nothing.
+                let junk = [parts[0].clone(), parts[1].clone(), rand_bases(60, "S")];
+                let got = obs_parts(&junk, right, &both).map_err(what)?.tail_bp;
+                assert!(
+                    got <= bp + 6 && bp - got.min(bp) <= 12,
+                    "{a}/{b} {half} and junk, right {right}: {got} of {bp}"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Above the highest repeat rate assumed (0.98), junk would look more repetitive than the repeat.
+#[test]
+fn the_junk_match_stays_below_the_repeat_rate() {
+    let broken = |junk: f64| {
+        let p = super::LongCensoredParams {
+            trim_end_junk_match: junk,
+            ..super::LongCensoredParams::DEFAULT
+        };
+        p.rules().iter().filter(|r| !r.1).count()
+    };
+    for ok in [0.0, 0.35, 0.97] {
+        assert_eq!(broken(ok), 0, "{ok}");
+    }
+    for bad in [-0.1, 0.98, 0.99, 1.0, f64::NAN] {
+        assert_eq!(broken(bad), 1, "{bad}");
+    }
+}

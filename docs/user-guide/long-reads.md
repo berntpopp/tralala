@@ -33,7 +33,8 @@ and 10,000 for amplicon and Cas9; `0` means no cap.
   sequencing error explains.
 - **Alleles longer than the reads.** Reads that enter the repeat but are soft-clipped inside it still count.
   When the longest allele is sized only from such read ends, its `REPCN` is a lower bound and `STR_FLAGS` has
-  `LOWER_BOUND_SIZE`.
+  `LOWER_BOUND_SIZE`. If those read ends hold a repeat of no motif the pack counts, the call is `inconclusive`
+  with `CLASS_UNRESOLVED` and `LowSupport`: a breakpoint into a telomere or satellite looks the same.
 - **One-copy loci.** On `--assay wgs`, an autosomal pack locus whose reads all show one allele at about half the
   expected depth, and are unlikely under two copies, is reported as one allele (`GT` `1`, as on male chrX) and
   flagged `HEMIZYGOUS_SUSPECT`, with `INFO/HEMI_RATIO` and `INFO/HEMI_P`. At a locus whose pack names a paralog,
