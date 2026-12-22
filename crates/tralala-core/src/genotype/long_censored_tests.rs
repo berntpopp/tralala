@@ -406,4 +406,9 @@ fn the_junk_match_stays_below_the_repeat_rate() {
     for bad in [-0.1, 0.98, 0.99, 1.0, f64::NAN] {
         assert_eq!(broken(bad), 1, "{bad}");
     }
+    let certain = super::LongCensoredParams {
+        trim_end_max_repeat_match: 1.0,
+        ..super::LongCensoredParams::DEFAULT
+    };
+    assert_eq!(certain.rules().iter().filter(|r| !r.1).count(), 1);
 }

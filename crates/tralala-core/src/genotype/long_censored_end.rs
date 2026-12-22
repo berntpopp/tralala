@@ -6,15 +6,6 @@ use super::{Hit, LongCensoredParams};
 use crate::genotype::class_motif::periodicity;
 use crate::num::usize_to_f64;
 
-/// A unit length whose tract repeats at less than this share is too noisy to tell from junk.
-const MIN_REPEAT_MATCH: f64 = 0.5;
-/// Highest repeat match share assumed: one miscalled base must not end the repeat.
-pub(super) const MAX_REPEAT_MATCH: f64 = 0.98;
-
-/// Longest periods ([`LongCensoredParams::trim_max_period_bp`]) a repeat behind the first must fill:
-/// a shorter stretch of junk may look near-pure by chance.
-const MIN_NEXT_PERIODS: usize = 3;
-
 /// A tail read outward from its junction, and the [`Hit`] of the k-mer at each base.
 pub(super) struct Outward<'a> {
     pub(super) tail: &'a [u8],
@@ -72,10 +63,10 @@ fn change_point(
         .collect();
     let head = &same[..len.div_ceil(3)];
     let rate = usize_to_f64(head.iter().filter(|&&m| m).count()) / usize_to_f64(head.len());
-    if rate < MIN_REPEAT_MATCH.max(p.trim_end_junk_match) {
+    if rate < p.trim_end_min_repeat_match.max(p.trim_end_junk_match) {
         return None;
     }
-    let (rate, junk) = (rate.min(MAX_REPEAT_MATCH), p.trim_end_junk_match);
+    let (rate, junk) = (rate.min(p.trim_end_max_repeat_match), p.trim_end_junk_match);
     let (hit, miss) = ((rate / junk).ln(), ((1.0 - rate) / (1.0 - junk)).ln());
     let gains = (same.iter()).scan(0.0_f64, |sum, &m| {
         *sum += if m { hit } else { miss };
@@ -109,7 +100,7 @@ pub(super) fn repeat_end(
         return end;
     };
     while let Some(next) = best_change(t, (at, end), &periods, p)
-        && next >= at + MIN_NEXT_PERIODS * p.trim_max_period_bp
+        && next >= at + p.trim_next_min_periods * p.trim_max_period_bp
         && t.near_pure(at, next, p)
     {
         at = next;

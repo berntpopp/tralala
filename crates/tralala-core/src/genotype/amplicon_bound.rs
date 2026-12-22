@@ -57,6 +57,9 @@ pub struct AmpliconParams {
     pub adapter_min_bp: usize,
     /// Share of a matched adapter piece that may be misread (`0.16`: 2 of 13 bases).
     pub adapter_max_mismatch: f64,
+    /// Lowest weight of a template under an allele that explains it (`0.5`; `1`: the allele holds
+    /// the whole tail).
+    pub explains_min_weight: f64,
 }
 
 impl AmpliconParams {
@@ -71,6 +74,7 @@ impl AmpliconParams {
         sized_min_share: 0.2,
         adapter_min_bp: 9,
         adapter_max_mismatch: 0.16,
+        explains_min_weight: 0.5,
     };
 
     /// Validation rules.
@@ -78,10 +82,11 @@ impl AmpliconParams {
     pub(crate) fn rules(&self) -> [(&'static str, bool); 7] {
         [
             (
-                "0 < amplicon.too_short_floor <= amplicon.one_unit_short_factor <= 0.5",
+                "0 < amplicon.too_short_floor <= amplicon.one_unit_short_factor <= amplicon.explains_min_weight <= 1",
                 self.too_short_floor > 0.0
                     && self.too_short_floor <= self.one_unit_short_factor
-                    && self.one_unit_short_factor <= MAX_UNEXPLAINED_WEIGHT,
+                    && self.one_unit_short_factor <= self.explains_min_weight
+                    && self.explains_min_weight <= 1.0,
             ),
             (
                 "amplicon.longer_min_share in [0, 1]",
@@ -110,9 +115,6 @@ impl Default for AmpliconParams {
         Self::DEFAULT
     }
 }
-
-/// An allele at which a template weighs at most this does not explain it (`1`: it holds the tail).
-const MAX_UNEXPLAINED_WEIGHT: f64 = 0.5;
 
 /// The templates that do not enclose the tract, in scoring order: those with a repeat-side tail
 /// (partials, and the longer tail of a pair anchored in both flanks), then pairs without one.
@@ -272,7 +274,7 @@ impl<'a> Bounds<'a> {
             || {
                 slot.weights
                     .get(i)
-                    .is_some_and(|&w| w >= MAX_UNEXPLAINED_WEIGHT)
+                    .is_some_and(|&w| w >= self.model.short_model.amplicon.explains_min_weight)
             },
             |end| end.holds(slot.len_bp),
         )
