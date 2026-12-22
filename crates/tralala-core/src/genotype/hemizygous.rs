@@ -33,7 +33,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::LocusCall;
+use super::{CalledAllele, LocusCall};
 use crate::catalog::{ChromClass, LocusSpec};
 use crate::num::{ln_neg_binomial_pmf, logsumexp, u32_to_f64};
 
@@ -248,6 +248,15 @@ fn depth_fit(
     Some(DepthFit { a, b, phi })
 }
 
+/// Whether `a` and `b` are one allele called twice, not two haplotypes of one length: a het whose
+/// alleles share their unit count but differ in class, bp or sequence has both its copies.
+fn one_allele(a: &CalledAllele, b: &CalledAllele) -> bool {
+    a.repcn == b.repcn
+        && a.branch_id == b.branch_id
+        && a.allele_bp == b.allele_bp
+        && a.alt_seq == b.alt_seq
+}
+
 /// `(observed / expected, P(X <= observed))` of a diploid long-read hom at an eligible locus
 /// (`INFO/HEMI_RATIO`, `HEMI_P`): with a [`DepthFit`] and the locus's flank `GC`, against its
 /// `GC`-expected depth under the fit's negative binomial; else against the median of the other
@@ -258,7 +267,7 @@ fn hom_depth_test(
     p: &HemizygousParams,
 ) -> Option<(f64, f64)> {
     let hom = match c.alleles.as_slice() {
-        [a, b] => a.repcn == b.repcn && a.branch_id == b.branch_id && !c.low_support,
+        [a, b] => one_allele(a, b) && !c.low_support,
         _ => false,
     };
     let n = depth(c, role);
