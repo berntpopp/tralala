@@ -298,8 +298,7 @@ pub(crate) fn harvest_bam_stream<R: Read + Send>(
     let prep = prepare_loci_and_contigs(raw_loci, fasta, effective_tech)?;
     check_bam_contig_lengths(stream.header(), &prep.loci, &prep.contigs)?;
     let absent = absent_contigs_note(stream.header(), &prep.loci);
-    let sample_name = stream.header().sample_name();
-    let sample_name = sample_name.unwrap_or(fallback_sample).to_owned();
+    let (sample_name, header_samples) = stream.header().samples_or(fallback_sample);
     // ponytail: no junction routing on the stream path (unindexed `BAM`): its table keeps
     // `JunctionFlanks::default()`, so a sink pair holding an exact locus junction still pools
     // here (ws-29). Upgrade: build the index from the locus contexts as the indexed sweep does
@@ -332,6 +331,7 @@ pub(crate) fn harvest_bam_stream<R: Read + Send>(
     let (global_irr_pool, locus_reads, evicted) = harvest.finish(&model);
     Ok(HarvestedDataset {
         sample_name,
+        header_samples,
         sex_counts: None,
         platform_hint,
         contigs: prep.contigs,

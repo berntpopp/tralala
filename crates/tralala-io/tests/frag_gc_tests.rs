@@ -233,14 +233,8 @@ fn write_long_cigar_sam(path: &Path, seq: &[u8]) -> std::io::Result<()> {
 #[cfg(feature = "cram")]
 #[test]
 fn cram_frag_gc_matches_bam_including_long_cigar() -> TestResult {
-    use std::process::Command;
-    let samtools = |args: &[&str]| {
-        Command::new("samtools")
-            .args(args)
-            .output()
-            .is_ok_and(|o| o.status.success())
-    };
-    if !samtools(&["--version"]) {
+    use tralala_io::test_support::{samtools, samtools_ready};
+    if !samtools_ready("cram_frag_gc_matches_bam_including_long_cigar")? {
         return Ok(());
     }
     let dir = std::env::temp_dir().join(format!("tralala_frag_gc_cram_{}", std::process::id()));
@@ -256,10 +250,10 @@ fn cram_frag_gc_matches_bam_including_long_cigar() -> TestResult {
         bam_p.to_str().ok_or("bam")?,
         cram_p.to_str().ok_or("cram")?,
     );
-    assert!(samtools(&["view", "-b", "-o", bam_s, sam_s]) && samtools(&["index", bam_s]));
-    assert!(
-        samtools(&["view", "-C", "-T", fa_s, "-o", cram_s, sam_s]) && samtools(&["index", cram_s])
-    );
+    samtools(&["view", "-b", "-o", bam_s, sam_s])?;
+    samtools(&["index", bam_s])?;
+    samtools(&["view", "-C", "-T", fa_s, "-o", cram_s, sam_s])?;
+    samtools(&["index", cram_s])?;
     let fasta = IndexedFasta::open(&fa)?;
     let sinks = [SinkTract {
         chrom: "chr1".to_owned(),

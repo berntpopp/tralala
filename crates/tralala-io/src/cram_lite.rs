@@ -1,8 +1,9 @@
 //! Direct `CRAM` 3.0/3.1 container decoder (`CRAM` specification §10): supports header-only,
 //! light (`dx` + bases/CIGAR, skipping quality/other tag blocks), and full modes, including
 //! multi-reference slices (`ref_id == -2`). Every decoded field matches `noodles` re-encoded as
-//! `BAM` ([`crate::bam::BamRecord`]); unsupported codecs or corrupt streams return an error so
-//! the caller falls back to `noodles`.
+//! `BAM` ([`crate::bam::BamRecord`]). The error says what the caller does next: `Unsupported` (a
+//! codec or encoding we lack) decodes with `noodles`, `NotFound` (bases past the reference
+//! window) retries with the whole contig, any other (corrupt data, wrong reference) is final.
 
 use std::borrow::Cow;
 use std::io::Result;
@@ -11,9 +12,9 @@ use std::sync::Arc;
 use md5::{Digest, Md5};
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use crate::cram_blocks::{decode_block, read_block, slice_parts};
+use crate::cram_blocks::{decode_block, read_block, slice_bytes, slice_parts};
 use crate::cram_map::{CompressionMap, Enc, SliceHeader, Streams, TagKey, skippable};
-use crate::rans_nx16::{Src, bad};
+use crate::rans_nx16::{Src, bad, unsupported};
 
 #[path = "cram_lite_out.rs"]
 mod out;
@@ -302,6 +303,9 @@ impl<'b> Dec<'_, 'b> {
             usize::try_from(slice_ref_id).ok()
         };
         pending.rl = to_usize(self.int(RL)?)?;
+        if pending.rl > crate::bam::MAX_BAM_BLOCK_SIZE as usize {
+            return Err(bad("read length"));
+        }
         let ap = i64::from(self.int(AP)?);
         let start = if self.plan.map.ap_delta {
             *prev_start + ap
@@ -356,7 +360,9 @@ impl<'b> Dec<'_, 'b> {
             pending.mapq = u8::try_from(self.int(MQ)?).map_err(|_| bad("mapping quality"))?;
             pending.bases = None;
         } else {
-            pending.mapq = 255;
+            // `CRAM` stores none; 0 as `samtools` decodes it and aligners write it, not 255
+            // (unavailable).
+            pending.mapq = 0;
             if self.plan.level == DecodeLevel::Headers {
                 if !self.plan.skips(BA) {
                     self.st.bytes_n(&self.ser[BA], pending.rl)?;
@@ -410,7 +416,7 @@ fn slice_blocks<'c>(
 ) -> Result<(SliceHeader, Cow<'c, [u8]>, ExtBlocks<'c>)> {
     let unread = unread_blocks(plan);
     let parts = slice_parts(src, |id| !unread.contains(&id))?;
-    let (header, (core, ext)) = parts.ok_or_else(|| bad("block codec"))?;
+    let (header, (core, ext)) = parts.ok_or_else(|| unsupported("block codec"))?;
     Ok((SliceHeader::parse(header)?, core, ext))
 }
 
@@ -450,10 +456,14 @@ fn slice_reference<'r>(
         let start = to_usize(h.start)?
             .checked_sub(first)
             .ok_or_else(|| bad_ref("slice span"))?;
-        let end = start + to_usize(h.span)?;
+        // A slice's span may run past the contig with its last reads: `MD5` of what there is.
+        let end = (start + to_usize(h.span)?).min(bases.len());
         let span = bases.get(start..end).ok_or_else(|| bad_ref("slice span"))?;
         if normalized_md5(span) != h.md5 {
-            return Err(bad("reference sequence checksum mismatch"));
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "reference sequence checksum mismatch: the -f FASTA is not the reference the CRAM was written with",
+            ));
         }
     }
     Ok((Some(bases), first))
@@ -472,12 +482,7 @@ fn resolve(plan: &Plan, ext: &ExtBlocks<'_>) -> Resolved {
     let f = |id: &i32| at.get(id).copied().unwrap_or(usize::MAX);
     let ser = SERIES
         .iter()
-        .map(|k| {
-            plan.map
-                .series
-                .get(*k)
-                .map_or(Enc::Unknown, |e| e.map_ids(&f))
-        })
+        .map(|k| plan.map.series.get(*k).map_or(Enc::Null, |e| e.map_ids(&f)))
         .collect();
     let tags: FxHashMap<i32, (Enc<usize>, TagUse)> = plan
         .tags
@@ -571,7 +576,7 @@ fn decode_slice(
         .flatten()
         .transpose()?;
     let mut refs = if headers_only {
-        RefCache::Fixed((None, 1))
+        RefCache::Fixed((None, 1), false)
     } else if on_demand {
         RefCache::Multi {
             contig,
@@ -580,7 +585,7 @@ fn decode_slice(
         }
     } else {
         let cb = seq.as_ref().map(|(s, first)| (s.as_ref().as_ref(), *first));
-        RefCache::Fixed(slice_reference(&header, cb, &ext, required)?)
+        RefCache::Fixed(slice_reference(&header, cb, &ext, required)?, required)
     };
     let (ser, tag_lines) = resolve(plan, &ext);
     let mut dec = Dec {
@@ -619,13 +624,12 @@ pub(crate) fn decode_container(
     let first = landmarks.first().copied().unwrap_or(body.len());
     let mut src = Src(body.get(..first).ok_or_else(|| bad("landmark"))?);
     let block = read_block(&mut src)?;
-    let data = decode_block(&block)?.ok_or_else(|| bad("compression header codec"))?;
+    let data = decode_block(&block)?.ok_or_else(|| unsupported("compression header codec"))?;
 
     let plan = Plan::new(CompressionMap::parse(&data)?, level);
     let mut out = LiteRecords::default();
-    for (i, &start) in landmarks.iter().enumerate() {
-        let end = landmarks.get(i + 1).copied().unwrap_or(body.len());
-        let src = body.get(start..end).ok_or_else(|| bad("landmark"))?;
+    for i in 0..landmarks.len() {
+        let src = slice_bytes(body, landmarks, i)?;
         decode_slice(&plan, src, contig, want, &mut out)?;
     }
     Ok(out)

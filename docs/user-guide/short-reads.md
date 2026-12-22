@@ -13,6 +13,8 @@ tralala call -r sample.bam -f ref.fa -p packs/ -o out.vcf --json out.json --tsv 
   the VCF then records their names in `##tralala_inputs=<a.bam,b.bam>`. A BAM without an index is read in one pass,
   without reference sink tracts, GC tract survival and index-based sex, and a note on stderr says so. A damaged
   index stops the run: make it again with `samtools index`.
+  Check the warnings on stderr: an index older than its file (re-index it), a file without its end-of-file marker
+  (probably truncated), and read groups that name several samples (their reads are called as one).
 - `-f` is the reference FASTA with its `.fai` index. Use the same reference the reads were aligned to.
 - `-p` is a pack file or a pack directory; `-c` is an external catalogue. See
   [catalogues and packs](catalogues-and-packs.md).
