@@ -1,5 +1,5 @@
 //! Outputs of `call` and what stops a run before it starts: nothing is overwritten, nothing half
-//! written is left.
+//! written is left, and `report` reads what `call` writes.
 
 use std::ffi::{OsStr, OsString};
 use std::os::unix::fs::symlink;
@@ -214,5 +214,39 @@ fn json_records_the_settings_the_schema_and_the_vcf_filter() -> TestResult {
     assert!(prov.get("build").is_none(), "no pack, no build: {prov}");
     let cmd = prov["command_line"].as_str().ok_or("no command line")?;
     assert!(cmd.contains("-s 'Sample 7'"), "{cmd}");
+    Ok(())
+}
+
+/// The whole path a user takes: `call --json`, then `report` on it.
+#[test]
+fn report_reads_what_call_writes() -> TestResult {
+    let run = Run::new("report")?;
+    let json = call_with_json(&run)?;
+    let packs = concat!(env!("CARGO_MANIFEST_DIR"), "/../../packs");
+    let report = |out: &Path, extra: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_tralala"))
+            .args(["report", "-p", packs, "--json"])
+            .args([json.as_path(), Path::new("-o"), out])
+            .args(extra)
+            .output()
+    };
+    let html = run.path("a.html");
+    let (_, err) = texts(report(&html, &[])?)?;
+    assert_eq!(err, "");
+    let page = std::fs::read_to_string(&html)?;
+    for want in ["HTT_SYN", "Illumina-type short reads", "build not recorded"] {
+        assert!(page.contains(want), "{want}");
+    }
+    for wrong in ["Filters not recorded", "disease-associated"] {
+        assert!(!page.contains(wrong), "{wrong}");
+    }
+
+    let (page, _) = texts(report(Path::new("-"), &["--redact"])?)?;
+    let dir = run.dir.to_string_lossy();
+    assert!(!page.contains("BENCH_SAMPLE") && !page.contains(&*dir));
+    // The page may not replace its own input.
+    let out = report(&json, &[])?;
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("overwritten"));
     Ok(())
 }
