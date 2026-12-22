@@ -325,7 +325,6 @@ fn prepare_cluster_reads<'a>(
                 let view = PackSliceView {
                     seq: &sp,
                     quals: Some(&qp),
-                    min_ln_likelihood: f64::NEG_INFINITY,
                 };
                 let Some((res, spans)) =
                     decompose_branch_with_spans(locus, branch_idx, view, false, scratch)
