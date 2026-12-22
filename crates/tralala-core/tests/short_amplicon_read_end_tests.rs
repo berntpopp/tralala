@@ -166,6 +166,28 @@ fn a_het_a_unit_apart_is_found_at_the_read_edge() -> TestResult {
     Ok(())
 }
 
+/// The general model holds the `GQ` of a het a unit apart on three reads at the `PASS` floor, and
+/// the amplicon model called it at `GQ` 99. Tails that show their end are reads of it as well.
+#[test]
+fn a_thin_het_a_unit_apart_keeps_the_short_read_cap() -> TestResult {
+    let win = window(19)?;
+    let thin = |c: &LocusCall| c.str_flags.iter().any(|f| f == "THIN_PM1");
+    let c = read_edge(&win, (19, 40), &[(19, 7), (20, 3)]);
+    assert_eq!(units(&c), [19, 20]);
+    assert!(thin(&c) && c.gq <= 15, "GQ {} {:?}", c.gq, c.str_flags);
+    for past in [10, 40] {
+        let c = read_edge(&win, (19, past), &[(19, 50), (20, 50)]);
+        assert_eq!(units(&c), [19, 20]);
+        assert!(
+            !thin(&c) && c.gq > 60,
+            "+{past}: GQ {} {:?}",
+            c.gq,
+            c.str_flags
+        );
+    }
+    Ok(())
+}
+
 fn pack(id: &str) -> Result<LocusSpec, Box<dyn Error>> {
     let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../../packs");
     let json = std::fs::read_to_string(format!("{root}/{id}/pack.json"))?;
@@ -225,6 +247,7 @@ fn a_pair_past_the_counted_repeat_shows_its_count() -> TestResult {
         let c = genotype(&win, &all);
         assert_eq!(units(&c), pair, "{c:?}");
         assert!(c.gq >= 60 && c.lower_bound_bp.is_none(), "{c:?}");
+        assert!(!c.low_support, "{c:?}");
     }
     Ok(())
 }

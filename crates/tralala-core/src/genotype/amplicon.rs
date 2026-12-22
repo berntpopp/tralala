@@ -13,6 +13,7 @@ use crate::genotype::fragment::{ClassifiedFragments, EnclosingFrag, reconcile_an
 use crate::genotype::ln_product::LnProduct;
 use crate::genotype::long::genotype_long_locus;
 use crate::genotype::params::ShortModelParams;
+use crate::genotype::pass_gq::TailLengths;
 use crate::genotype::posterior::solve_tuples;
 use crate::genotype::short::{AllocatedIrrEvidence, genotype_short_locus};
 use crate::genotype::short_allele::materialize_short_allele;
@@ -335,6 +336,11 @@ pub(crate) fn genotype_amplicon_locus(job: &LocusJob<'_>, profile: &SampleProfil
     } else if longer {
         flag_longer(&mut call, &p.amplicon);
     }
+    let longest = (map.iter().map(|&i| &states[i])).max_by_key(|s| s.len_bp);
+    let tails = longest.map_or_else(TailLengths::default, |s| {
+        bounds.tail_lengths(&branches[s.branch_idx])
+    });
+    (p.pass_gq).short_caps(&mut call, profile, (&frags, &tails));
     let none = AllocatedIrrEvidence::default();
     super::read_evidence::short(&mut call, (&frags, &none, job), profile);
     call
