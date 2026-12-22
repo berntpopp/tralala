@@ -76,6 +76,14 @@ In an amplicon or Cas9 library every template starts and ends at the same place,
 in-repeat pairs can size a long allele. One that no read (or merged pair) encloses is reported as the longest
 repeat its reads show, with `FILTER=LowerBound`. Size it with another assay.
 
+Trim the adapters before mapping when you can. A template shorter than the read runs on into the adapter; reads
+of an amplicon or Cas9 library are cut there when the adapter is a known one (`adapters` in the
+[model parameters](../reference/model-parameters.md)), also with a sequencing error or two or only its first
+5 bases. An unknown adapter stays in the read and can pass for repeat: such calls are often filtered or a lower
+bound, but the shorter allele of a heterozygote can also be missed, and the longer one called homozygous with
+`PASS`. In a single-end library whose reads reach the end of only one allele, pass `--assay amplicon`:
+the read ends differ by allele, and `auto` may take the library for `wgs`.
+
 ## In-repeat pairs parked elsewhere (sink tracts)
 
 The aligner often places pairs from inside an expanded repeat on another long, pure tract of the same motif, at

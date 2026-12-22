@@ -52,6 +52,10 @@ pub struct AmpliconParams {
     /// Enclosing reads an allele needs to count as sized, as a share of the templates that reach
     /// past the other alleles (`0.2`): a stray enclosing read sizes no expansion.
     pub sized_min_share: f64,
+    /// Shortest piece of an adapter at a read end that is cut (`5` bp).
+    pub adapter_min_bp: usize,
+    /// Share of a matched adapter piece that may be misread (`0.16`: 2 of 13 bases).
+    pub adapter_max_mismatch: f64,
 }
 
 impl AmpliconParams {
@@ -64,11 +68,13 @@ impl AmpliconParams {
         longer_max_gq: 14,
         bound_min_share: 0.1,
         sized_min_share: 0.2,
+        adapter_min_bp: 5,
+        adapter_max_mismatch: 0.16,
     };
 
     /// Validation rules.
     #[must_use]
-    pub(crate) fn rules(&self) -> [(&'static str, bool); 5] {
+    pub(crate) fn rules(&self) -> [(&'static str, bool); 7] {
         [
             (
                 "0 < amplicon.too_short_floor <= amplicon.one_unit_short_factor <= 0.5",
@@ -88,6 +94,11 @@ impl AmpliconParams {
             (
                 "amplicon.sized_min_share in [0, 1]",
                 (0.0..=1.0).contains(&self.sized_min_share),
+            ),
+            ("amplicon.adapter_min_bp >= 1", self.adapter_min_bp >= 1),
+            (
+                "amplicon.adapter_max_mismatch in [0, 0.5]",
+                (0.0..=0.5).contains(&self.adapter_max_mismatch),
             ),
         ]
     }
