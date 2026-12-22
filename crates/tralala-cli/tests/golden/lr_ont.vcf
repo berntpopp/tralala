@@ -4,7 +4,7 @@
 ##tralala_low_gq_below=<ShortRead=15,LongRead=10>
 ##tralala_haplotags=<TaggedShare=0.246,SpanningReads=224,Description="input reads are mostly not haplotagged (24.6% of 224 spanning reads carry HP 1 or 2); tralala phases reads from nearby SNVs, but at loci with few nearby SNVs one-unit heterozygous calls are missed somewhat more often, most on dinucleotide repeats at low depth; for best results haplotag the reads (HP tags) with a read-backed phasing tool before calling">
 ##tralala_str_flag=<ID=SECOND_ALLELE_SUSPECT,Description="Long reads: one allele is called, but as many reads as an undersampled heterozygote could give (long_second_allele.min_het_p) span a clearly different length or end inside a clearly longer repeat; when that allele would change STR_ZYG, STR_ZYG is inconclusive and FILTER is LowSupport">
-##tralala_str_flag=<ID=SECOND_COPY_UNSEEN,Description="Long reads: the clinical status needs both copies, and all reads could come from one of them (chance above long_second_allele.max_one_copy_p, no haplotags showing both): STR_ZYG inconclusive">
+##tralala_str_flag=<ID=SECOND_COPY_UNSEEN,Description="Long reads: the clinical status needs both copies, and all reads could come from one of them (chance above long_second_allele.max_one_copy_p, no haplotags or flank SNVs showing both) or are haplotagged to one haplotype: STR_ZYG inconclusive">
 ##tralala_str_flag=<ID=HAPLOTYPE_MISSING,Description="Long reads: one allele is called and the haplotagged (HP) reads are almost all of one haplotype, less often than chance (long_second_allele.missing_hap_max_p) for two sampled copies: possible allele dropout or a deletion">
 ##contig=<ID=chr1,length=6054>
 ##contig=<ID=chr2,length=6054>
