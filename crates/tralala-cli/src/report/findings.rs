@@ -149,12 +149,12 @@ const FLAGS: [(&str, &str, &str); 34] = [
     ),
     (
         "LowSupport",
-        "An allele has little direct read support (short reads: the second allele has GQ ≤ 5 and no spanning or in-repeat read; long reads: at most two spanning reads beside a better-supported allele, or a possible second allele left out of the call); such a call is never classified Pathogenic, Risk or Carrier.",
+        "An allele has little direct read support (short reads: the second allele has GQ ≤ 5 and no spanning or in-repeat read; long reads: at most two spanning reads, or under 1 % of them, beside a better-supported allele, or a possible second allele left out of the call); such a call is never classified Pathogenic, Risk or Carrier.",
         "Repeat at higher depth or confirm by an orthogonal method.",
     ),
     (
         "SINGLE_READ_ALLELE",
-        "An allele rests on at most two spanning long reads beside a better-supported allele; its size stands, but the locus is not classified on so few reads (a single chimeric or somatic read must not classify a sample).",
+        "An allele rests on at most two spanning long reads, or on under 1 % of them, beside a better-supported allele; its size stands, but the locus is not classified on so few reads (a single chimeric or somatic read must not classify a sample).",
         "Confirm with more long-read depth or an orthogonal method.",
     ),
     (
@@ -169,7 +169,7 @@ const FLAGS: [(&str, &str, &str); 34] = [
     ),
     (
         "SECOND_COPY_UNSEEN",
-        "The clinical status needs both copies, but there are so few long reads that all of them may come from one copy: the locus is not classified.",
+        "The clinical status needs both copies, but all long reads may come from one copy (there are few of them, or haplotags place them all on one haplotype): the locus is not classified.",
         "Confirm with more long-read depth, haplotagged reads or an orthogonal method.",
     ),
     (
@@ -269,7 +269,7 @@ const FLAGS: [(&str, &str, &str); 34] = [
     ),
     (
         "SizeUncertain",
-        "Long reads: the range of each allele is certain, but GQ is below the floor, so the exact sizes are not.",
+        "Long reads: the range of each allele is certain, but GQ is below the floor: the exact sizes, or whether there are one or two alleles of close lengths, are not.",
         "Read the range and the CI rather than the point size.",
     ),
     (

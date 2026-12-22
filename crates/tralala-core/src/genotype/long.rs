@@ -40,7 +40,7 @@ mod reduce;
 use reduce::{distinct_long_records, thin_long_reads};
 #[path = "long_support.rs"]
 mod support;
-use support::{cluster_modal_branch, supported_split};
+use support::{cluster_modal_branch, min_allele_support, supported_split};
 
 fn estimate_somatic_sd(units_sorted: &[u32], (tech, p): (TechMode, &ShortModelParams)) -> f64 {
     if units_sorted.len() < 4 {
@@ -495,7 +495,8 @@ fn long_locus_call(job: &LocusJob<'_>, profile: &SampleProfile) -> LocusCall {
     call.str_flags
         .extend(gq_flags.into_iter().map(str::to_owned));
     let confirmed = censored_confirms(&call.alleles, &censored, spanning.len());
-    flag_single_read_allele(&mut call, confirmed, &profile.short_model);
+    let floor = min_allele_support(spanning.len(), profile.assay, &profile.short_model);
+    flag_single_read_allele(&mut call, (confirmed, floor), &profile.short_model);
     flag_censored_size(&mut call);
     second_allele::review(&mut call, job, (&spanning, &censored), profile);
     single::with_evidence(call, (&spanning, &censored, phase_opt.as_ref()), profile)

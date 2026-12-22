@@ -54,16 +54,16 @@ length, `VMUT_HAP` is the `HP` tag.
 | Flag | Meaning |
 | --- | --- |
 | `CLASS_UNRESOLVED` | The allele class was not seen in the reads; the worst plausible band is reported |
-| `SINGLE_READ_ALLELE` | An allele comes from one or two spanning long reads beside a better-supported one; `STR_ZYG` is `inconclusive` (also `FILTER=LowSupport`) |
+| `SINGLE_READ_ALLELE` | An allele comes from one or two spanning long reads beside a better-supported one, or haplotags alone show it on fewer reads than the support floor (`long_min_allele_fraction`, 1 % of the spanning reads); `STR_ZYG` is `inconclusive` (also `FILTER=LowSupport`) |
 | `SECOND_ALLELE_SUSPECT` | Long reads: one allele is called, but some reads left out of it span a clearly different length, or end inside a clearly longer repeat, and at this depth a real second allele could have given that few (`long_second_allele.min_het_p`: 1 read of up to 10, 2 of up to 38, 5 of 60, 80 of 500), or haplotags put them alone on the other haplotype. The call stands. When that allele would change `STR_ZYG`, `STR_ZYG` is `inconclusive`, `FILTER=LowSupport` and `GQ` is at most 3, as for `SINGLE_READ_ALLELE` |
-| `SECOND_COPY_UNSEEN` | Long reads: the clinical status needs both copies (a biallelic rule), but there are so few reads that all may come from one copy (chance above `long_second_allele.max_one_copy_p`, 0.01: 6 reads or fewer) and no haplotags show both: `STR_ZYG` is `inconclusive` |
+| `SECOND_COPY_UNSEEN` | Long reads: the clinical status needs both copies (a biallelic rule), but there are so few reads that all may come from one copy (chance above `long_second_allele.max_one_copy_p`, 0.01: 6 reads or fewer) and neither haplotags nor flank SNVs show both, or the reads, however many, are haplotagged to one haplotype only: `STR_ZYG` is `inconclusive` |
 | `HAPLOTYPE_MISSING` | Long reads: one allele is called, at least 80% of the reads carry `HP` tags and almost all name one haplotype (`long_second_allele.missing_hap_max_p`: none of 10 reads on the other, 1 of 14, 2 of 20). Points to allele dropout or a deletion. Advisory: no other field changes |
 | `LOWER_BOUND_SIZE` | The longest allele is sized only from long-read ends inside the repeat. Its `REPCN` is a lower bound (the longest in-repeat tail seen) and the upper end of its `REPCI` is an extrapolation |
 | `MOSAIC_<BAND>` | A mosaic allele (`INFO/MOSAIC_REPCN`) falls in that band, for example `MOSAIC_PATHOGENIC`. At premutation or worse, `STR_ZYG` is not `unaffected` |
 | `LongGqHomLean` | Long-read `GQ` capped: one-sided reads one unit off |
 | `LongGqSomaticSe` | Long-read `GQ` capped: the somatic median is imprecise |
 | `LongGqMixedMotif` | Long-read `GQ` capped: an impure mixed-motif allele |
-| `SizeUncertain` | A band-certain long-read call that passes on its bands but whose `GQ` is under the floor: its size is not confident even to `long_gq.size_tolerance_frac` |
+| `SizeUncertain` | A band-certain long-read call that passes on its bands but whose `GQ` is under the floor: either its size is not confident even to `long_gq.size_tolerance_frac`, or the reads hardly tell one allele from two of close lengths (`long_gq.margin_phred_scale`). The bands hold in both cases |
 | `THIN_EVIDENCE` | Reads at the locus, but too few for a genotype (`FILTER=NotAssessable`) |
 | `CAPTURE_POOL_EMPTY` | Capture locus covered, but without in-repeat pairs an expansion cannot be assessed (`FILTER=NotAssessable`) |
 | `UNENCLOSABLE` | Short reads: no read encloses the locus and an allele is longer than a read can enclose, with no partial read through its counted repeat. Its exact size rests on partial reads and pairs, so `GQ` is capped under the floor (`pass_gq.unenclosable_max_gq`, 14) and `FILTER=LowGQ` |
