@@ -1,6 +1,8 @@
 //! Log-likelihood of many independent factors with few `ln` calls.
 
-/// Smallest factor a likelihood takes: an impossible fragment costs `ln(1e-300)`, not `-inf`.
+use crate::num::ln_neg_binomial_pmf;
+
+/// Smallest factor a likelihood takes: an impossible fragment or pair costs `ln(1e-300)`, not `-inf`.
 const MIN_FACTOR: f64 = 1e-300;
 
 /// `sum(ln(max(x, 1e-300)))` over the pushed factors `x`: they multiply up and `ln` is taken
@@ -39,9 +41,26 @@ impl LnProduct {
     }
 }
 
+/// Log-probability of `k` in-repeat pairs where the genotype and the background predict `mu`.
+pub(super) fn ln_irr_count(k: u64, mu: f64, phi: f64) -> f64 {
+    ln_neg_binomial_pmf(k, mu.max(MIN_FACTOR), phi)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::LnProduct;
+    use super::{LnProduct, ln_irr_count};
+
+    /// Without a background (`irr_background_mean` 0) a pair no allele explains scored `-inf`
+    /// under every genotype, and the posterior was `NaN`.
+    #[test]
+    fn an_unexplained_pair_without_background_stays_finite() {
+        let unexplained = ln_irr_count(1, 0.0, 0.04);
+        assert!(
+            unexplained.is_finite() && unexplained < -600.0,
+            "{unexplained}"
+        );
+        assert!(ln_irr_count(1, 0.05, 0.04) > -5.0);
+    }
 
     fn both(xs: &[f64]) -> (f64, f64) {
         let mut acc = LnProduct::from_ln(-2.5);
