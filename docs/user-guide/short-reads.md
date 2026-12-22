@@ -73,6 +73,9 @@ An allele longer than the reads can only be sized from spanning pairs, anchored 
 pairs. Such sizes have wider intervals (`REPCI`) and may carry `FILTER` values such as `PoolOnly`, `PoolShared`
 or `LowerBound`; see [filters and flags](../reference/filters-and-flags.md).
 
+Use `--assay cas9` only for libraries enriched without PCR. It assumes little stutter, so in PCR-amplified data a
+homozygote can be called a one-unit het with `PASS`; such data belong in `--assay amplicon`.
+
 In an amplicon or Cas9 library every template starts and ends at the same place, so neither the insert size nor
 in-repeat pairs can size a long allele. One that no read (or merged pair) encloses is reported as the longest
 repeat its reads show, with `FILTER=LowerBound`. Size it with another assay.
