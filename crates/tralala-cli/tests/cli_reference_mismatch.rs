@@ -63,6 +63,7 @@ impl Run {
         let fa = self.fa.to_string_lossy();
         self.command(&[
             "call", "-r", "r.bam", "-f", &fa, "-p", "packs", "-o", "c.vcf", "--json", "c.json",
+            "--tsv", "c.tsv",
         ])
     }
 }
@@ -119,5 +120,39 @@ fn a_run_in_which_no_checked_locus_fits_stops() -> TestResult {
         assert!(err.contains("none of the 3 pack loci"), "{err}");
     }
     assert!(!run.dir.join("c.vcf").exists());
+    Ok(())
+}
+
+/// The line of locus `id` in a `VCF` or `TSV`.
+fn row_of(text: &str, id: &str) -> Result<String, String> {
+    let row = text.lines().find(|l| !l.starts_with('#') && l.contains(id));
+    row.map(str::to_owned).ok_or_else(|| format!("no {id}"))
+}
+
+#[test]
+fn the_record_at_an_odd_locus_has_a_filter_and_no_status() -> TestResult {
+    let run = Run::new("record")?;
+    run.pack("GOOD", TRACT0)?;
+    assert!(run.call()?.status.success());
+    let read = |name: &str| text_of(&run.dir.join(name));
+    let alone = row_of(&read("c.vcf")?, "GOOD")?;
+    assert!(!read("c.vcf")?.contains("ReferenceMismatch"));
+    assert!(!read("c.tsv")?.contains("REFERENCE_MISMATCH"));
+
+    run.pack("ODD", ELSEWHERE0)?;
+    assert!(run.call()?.status.success());
+    let vcf = read("c.vcf")?;
+    assert_eq!(row_of(&vcf, "GOOD")?, alone);
+    let odd = row_of(&vcf, "ODD")?;
+    let filter = odd.split('\t').nth(6).ok_or("no FILTER")?;
+    assert!(filter.split(';').any(|f| f == "ReferenceMismatch"), "{odd}");
+    assert!(odd.contains("STR_ZYG=inconclusive"), "{odd}");
+    let odd = row_of(&read("c.tsv")?, "ODD")?;
+    assert!(odd.contains("REFERENCE_MISMATCH"), "{odd}");
+    let doc: serde_json::Value = serde_json::from_str(&read("c.json")?)?;
+    let loci = doc["loci"].as_array().ok_or("no loci")?;
+    let odd = (loci.iter().find(|l| l["locus_id"] == "ODD")).ok_or("no ODD")?;
+    assert_eq!(odd["filter"].as_str(), Some(filter));
+    assert_eq!(odd["str_zyg"], "inconclusive");
     Ok(())
 }

@@ -11,7 +11,7 @@ use tralala_core::catalog::{
 use tralala_core::genotype::haplotags::{hp_tagged_counts, untagged_note};
 use tralala_core::genotype::{
     GenotypeConfig, HeldLocusInput, LocusCall, ShortModelParams, TechMode,
-    genotype_batch_with_irr_deconv,
+    genotype_batch_with_irr_deconv, reference_mismatch,
 };
 use tralala_io::fasta::IndexedFasta;
 use tralala_io::harvest::{
@@ -87,6 +87,7 @@ fn genotype_dataset_parallel(
     ds: &HarvestedDataset,
     cfg: &GenotypeConfig,
     pool: &rayon::ThreadPool,
+    mismatch: &[String],
 ) -> Vec<LocusCall> {
     let inputs: Vec<HeldLocusInput<'_>> = (0..ds.loci.len())
         .map(|i| HeldLocusInput {
@@ -96,7 +97,12 @@ fn genotype_dataset_parallel(
         })
         .collect();
 
-    pool.install(|| genotype_batch_with_irr_deconv(&inputs, cfg, &ds.global_irr_pool))
+    let mut calls =
+        pool.install(|| genotype_batch_with_irr_deconv(&inputs, cfg, &ds.global_irr_pool));
+    for call in (calls.iter_mut()).filter(|c| mismatch.contains(&c.locus_id)) {
+        reference_mismatch::mark(call);
+    }
+    calls
 }
 
 /// With `TRL_DBG` set: the capture efficiency, one stderr line per pooled motif with its pure-pair count, then one per
@@ -480,7 +486,7 @@ fn run_call<W: Write>(args: &CallArgs, stdout_sink: &mut W) -> Result<(), String
         short_model,
     };
     let sample = args.sample.as_deref().unwrap_or(&ds.sample_name);
-    let calls = genotype_dataset_parallel(&ds, &cfg, &pool);
+    let calls = genotype_dataset_parallel(&ds, &cfg, &pool, &run.mismatch);
     let n_sinks = sinks.iter().filter(|t| !t.long_read).count();
     let long_read = effective_tech.is_long_read();
     let sinks_label = harvested_label(sinks_label, n_sinks, ds.irr_sinks_used, long_read);

@@ -50,6 +50,7 @@ mod pure_pad;
 mod read_bag;
 pub mod read_evidence;
 pub mod read_guard;
+pub mod reference_mismatch;
 mod repeat_piece;
 mod run_soft;
 pub mod satellite;

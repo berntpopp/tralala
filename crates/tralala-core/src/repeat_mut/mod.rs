@@ -88,6 +88,8 @@ pub enum VntrMutFilter {
     HpNoise,
     /// Short reads: a weak call on an allele whose 95% CI is too wide to place it (#79).
     WideCi,
+    /// The reference does not hold the pack's repeat at the locus.
+    ReferenceMismatch,
 }
 
 impl VntrMutFilter {
@@ -101,6 +103,7 @@ impl VntrMutFilter {
             Self::NovelReview => "NovelReview",
             Self::HpNoise => "HpNoise",
             Self::WideCi => "WideCI",
+            Self::ReferenceMismatch => "ReferenceMismatch",
         }
     }
 }

@@ -236,6 +236,8 @@ pub(crate) fn header_meta(meta: &[String], calls: &[LocusCall]) -> Vec<String> {
     out.extend(used(tie).then(|| super::paralog_tie::PARALOG_UNRESOLVED_META.to_owned()));
     let par = super::par_split::PAR_UNRESOLVED_FLAG;
     out.extend(used(par).then(|| super::par_split::PAR_UNRESOLVED_META.to_owned()));
+    let odd = super::reference_mismatch::REFERENCE_MISMATCH_FLAG;
+    out.extend(used(odd).then(|| super::reference_mismatch::REFERENCE_MISMATCH_META.to_owned()));
     let ev = super::expansion_evidence::EXPANSION_EVIDENCE_FLAG;
     out.extend(used(ev).then(|| super::expansion_evidence::EXPANSION_EVIDENCE_META.to_owned()));
     out.extend(super::long::second_allele::header_lines(calls));
