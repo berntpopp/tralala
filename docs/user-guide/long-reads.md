@@ -58,7 +58,8 @@ haplotag the reads with a read-backed phasing tool before calling.
 A long-read call below `GQ` 10 gets `FILTER=LowGQ`, and an allele with a 95% interval of 6 or more units gets
 `WideCI`. Both are skipped on a pack-locus call with an allele past `normal` when every allele's interval sits
 inside one clinical band, no allele is low-support or somatic, and the status is not `inconclusive`: past read
-length, the band is what a report needs. Such a call that is still below the `GQ` floor carries `STR_FLAGS=SizeUncertain`.
+length, the band is what a report needs. Such a call that is still below the `GQ` floor carries
+`STR_FLAGS=SizeUncertain`: an exact size, or one allele against two of close lengths, is uncertain, the bands are not.
 
 `GQ` is also at most the phred chance that the other het-or-hom reading of the reads is the right one: a call at
 the edge between a het and a hom gets 3 and is filtered, a clear one keeps its `GQ`
