@@ -26,9 +26,10 @@ use std::sync::Arc;
 use rayon::prelude::*;
 use rustc_hash::FxHashSet;
 use tralala_core::catalog::{ChromClass, Karyotype, LocusSpec, SexInferenceParams};
-use tralala_core::genotype::sink_gate::{PureIrrParams, SinkGateParams};
+use tralala_core::genotype::sink_gate::PureIrrParams;
 use tralala_core::genotype::{
-    AssayMode, GlobalIrrPool, HeldRead, LocusRefContext, RawReadRecord, ReadBag, TechMode,
+    AssayMode, GlobalIrrPool, HeldRead, LocusRefContext, RawReadRecord, ReadBag, ShortModelParams,
+    TechMode,
 };
 
 use crate::bam::{BamHeader, BamIndexedReader, BamRecord, BamStreamReader};
@@ -44,7 +45,7 @@ pub use bam_convert::{
     resolve_fasta_contig_name, resolve_locus_and_context, sex_index_counts,
 };
 pub use fastq_bait::harvest_fastq_files;
-pub use pooled::{InputReads, PooledSweep, harvest_pooled_loci};
+pub use pooled::{InputReads, harvest_pooled_loci};
 pub use profile::{BamIrrProfile, profile_bam_file, write_profile_tsv};
 pub use ref_sinks::SinkTract;
 pub use sink::{
@@ -354,15 +355,9 @@ pub fn harvest_bam_loci(
     fasta: &IndexedFasta,
     raw_loci: &[LocusSpec],
     (tech_hint, assay): (TechMode, AssayMode),
-    (sinks, max_rescue, window_bp, merge_gap, gate, anchor_bp): (
-        &[SinkTract],
-        usize,
-        u64,
-        u64,
-        SinkGateParams,
-        usize,
-    ),
+    sweep: SinkSweep<'_>,
 ) -> Result<HarvestedDataset, IoError> {
+    let merge_gap = sweep.model.io_merge_gap_bytes;
     if bam_path == Path::new("-") {
         let stdin = std::io::stdin();
         let stream = BamStreamReader::new(stdin.lock())?;
@@ -371,7 +366,7 @@ pub fn harvest_bam_loci(
             "stdin",
             fasta,
             raw_loci,
-            (tech_hint, gate.pure_irr),
+            (tech_hint, sweep.model),
         );
     }
     match BamIndexedReader::open(bam_path) {
@@ -392,7 +387,7 @@ pub fn harvest_bam_loci(
                 (&mut reader, &open_sibling),
                 prep,
                 (effective_tech, platform_hint, assay),
-                (sinks, max_rescue, window_bp, gate, anchor_bp),
+                sweep,
             )
         }
         Err(IoError::InvalidIndex(_)) => {
@@ -403,7 +398,7 @@ pub fn harvest_bam_loci(
                 &fallback,
                 fasta,
                 raw_loci,
-                (tech_hint, gate.pure_irr),
+                (tech_hint, sweep.model),
             )
         }
         Err(other) => Err(other),
@@ -462,17 +457,41 @@ fn harvest_locus_spans<R: IndexedAlignments + Send>(
     Ok(locus_reads)
 }
 
-/// The sink sweep's `(sinks, max rescue windows per locus, fetch window bp, gate,
-/// min_anchor_bp)`: the last is the floor under `junction_key_bp` for routed pure reads (ws-29).
-pub type SinkSweep<'a> = (&'a [SinkTract], usize, u64, SinkGateParams, usize);
+/// What an alignment harvest fetches beyond the loci, and the model settings it does so by.
+#[derive(Debug, Clone, Copy)]
+pub struct SinkSweep<'a> {
+    /// Reference sink tracts to fetch.
+    pub sinks: &'a [SinkTract],
+    /// The run's model. The harvest reads `max_rescue_windows_per_locus`,
+    /// `sink_fetch_window_bp`, `io_merge_gap_bytes`, `min_anchor_bp` (the floor under
+    /// `junction_key_bp`), the pure-pair purities, and `sink_gate` as given: for an assay's
+    /// gate, build with [`Self::new`].
+    pub model: ShortModelParams,
+}
+
+impl<'a> SinkSweep<'a> {
+    /// The sweep of `sinks` under `model`, its gate set for `assay`.
+    #[must_use]
+    pub fn new(sinks: &'a [SinkTract], model: &ShortModelParams, assay: AssayMode) -> Self {
+        let sink_gate = model.sink_gate.for_assay(assay);
+        Self {
+            sinks,
+            model: ShortModelParams {
+                sink_gate,
+                ..*model
+            },
+        }
+    }
+}
 
 fn harvest_indexed_bam<R: IndexedAlignments + Send>(
     bam_path: &Path,
     (reader, open_sibling): (&mut R, &(impl Fn() -> Result<R, IoError> + Sync)),
     prep: PreparedCatalog,
     (effective_tech, platform_hint, assay): (TechMode, Option<TechMode>, AssayMode),
-    (sinks, max_rescue, window_bp, gate, anchor_bp): SinkSweep<'_>,
+    sweep: SinkSweep<'_>,
 ) -> Result<HarvestedDataset, IoError> {
+    let window_bp = sweep.model.sink_fetch_window_bp;
     let PreparedCatalog {
         loci,
         ref_contexts,
@@ -498,17 +517,17 @@ fn harvest_indexed_bam<R: IndexedAlignments + Send>(
         let ctx = (loci.as_slice(), ref_contexts.as_slice());
         io_stats::set_source(IoSource::OffTarget);
         let readers = (&mut *reader, open_sibling);
-        let cfg = (sinks, window_bp, assay, anchor_bp);
+        let cfg = (sweep.sinks, window_bp, assay, sweep.model.min_anchor_bp);
         off_target::recruit_off_target_reads(readers, ctx, &mut locus_reads, cfg)?;
         &[]
     } else {
-        sinks
+        sweep.sinks
     };
     tralala_core::phase::mark("off-target recruit");
     // Unpaired long reads have no mates to rescue and long-read genotyping ignores `GlobalIrrPool`,
     // unless junction routing is explicitly enabled.
     let unpaired_long = effective_tech.is_long_read()
-        && !gate.pure_irr.route_junctions
+        && !sweep.model.sink_gate.pure_irr.route_junctions
         && locus_reads
             .iter()
             .all(|b| b.shapes().all(|(flag, _, _)| flag & 0x1 == 0));
@@ -522,7 +541,7 @@ fn harvest_indexed_bam<R: IndexedAlignments + Send>(
             (reader, open_sibling),
             (&loci, &ref_contexts),
             &mut locus_reads,
-            (sinks, max_rescue, window_bp, gate, anchor_bp),
+            SinkSweep { sinks, ..sweep },
         )?
     };
 
@@ -547,7 +566,7 @@ pub fn harvest_cram_loci(
     fasta: &IndexedFasta,
     raw_loci: &[LocusSpec],
     (tech_hint, assay): (TechMode, AssayMode),
-    (sinks, max_rescue, window_bp, gate, anchor_bp): SinkSweep<'_>,
+    sweep: SinkSweep<'_>,
 ) -> Result<HarvestedDataset, IoError> {
     let mut reader = crate::cram::CramIndexedReader::open(cram_path, fasta_path)?;
     // Siblings share the decoded reference and boundary containers.
@@ -562,7 +581,7 @@ pub fn harvest_cram_loci(
         (&mut reader, &open),
         prep,
         (effective_tech, platform_hint, assay),
-        (sinks, max_rescue, window_bp, gate, anchor_bp),
+        sweep,
     )
 }
 
@@ -593,3 +612,5 @@ pub fn harvest_fastq_loci(
 #[cfg(test)]
 #[path = "locus_fetch_tests.rs"]
 mod locus_fetch_tests;
+#[cfg(test)]
+mod neighbour_tests;

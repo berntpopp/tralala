@@ -83,7 +83,8 @@ fn sifted_ingest_equals_whole_record_ingest() {
         anchor("local".to_owned(), 0x41),
         anchor("local".to_owned(), 0x81),
     ]);
-    let plan = build_rescue_plan(&loci, &[ReadBag::from(bag.clone())], (2, usize::MAX));
+    let mut plan = build_rescue_plan(&loci, &[ReadBag::from(bag.clone())], (2, usize::MAX));
+    plan.local_paired_qnames.insert(b"local".to_vec());
     let table = compile_catalog_motif_table(&loci);
     let recs = mixed_records();
     let spans: IrrSpans = BTreeMap::from([(1, vec![(0, 8_000)])]);

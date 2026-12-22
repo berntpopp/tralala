@@ -1,4 +1,5 @@
 use super::*;
+use tralala_core::genotype::ShortModelParams;
 use tralala_core::genotype::sink_gate::{RescueGuardMode, RescueGuardParams, SinkGateParams};
 use tralala_core::rng::RngStream;
 
@@ -28,7 +29,10 @@ fn sink_sweep_skips_locally_paired_irr_qnames() {
         ..RawReadRecord::default()
     };
     let mut locus_reads = vec![ReadBag::from(vec![mk_raw(0x41), mk_raw(0x91)])];
-    let plan = build_rescue_plan(&loci, &locus_reads, (1, usize::MAX));
+    let mut plan = build_rescue_plan(&loci, &locus_reads, (1, usize::MAX));
+    let swept = SweptWindows::new((&BTreeMap::from([(0, vec![(0, 1_000)])]), 0), false);
+    let model = ShortModelParams::default();
+    plan.local_paired_qnames = withheld_pairs((&loci, &locus_reads, &model), &swept);
     assert!(plan.local_paired_qnames.contains(b"pair_local".as_slice()));
     let motif_table = compile_catalog_motif_table(&loci);
     let mut state = SinkSweepState {
@@ -251,7 +255,7 @@ fn unplaced_tracker_counts_equal_per_pair_scoring() {
     let tail = unplaced_tail();
     let mut tracker = PendingIrrTracker::default();
     for rec in &tail {
-        tracker.ingest_bam_record(rec, irr_read_purity(rec, &table), &table);
+        tracker.ingest_bam_record(rec, irr_read_purity(rec, &table), &table, false);
     }
     let got = tracker.into_counts(|_| false);
     let mut by_qname: BTreeMap<&[u8], Vec<&BamRecord>> = BTreeMap::new();
@@ -600,7 +604,10 @@ fn irr_from_rescue_off_counts_only_reads_in_sink_tracts() {
                 (&mut reader, &open),
                 (&loci, &[]),
                 &mut reads,
-                (sinks, usize::MAX, u64::MAX, g, anchor_bp()),
+                super::super::SinkSweep {
+                    sinks,
+                    ..no_sinks(&g, u64::MAX)
+                },
             )
         })
         .unwrap();
@@ -686,12 +693,15 @@ fn bags(reads: &[Vec<RawReadRecord>]) -> Vec<ReadBag> {
     reads.iter().cloned().map(ReadBag::from).collect()
 }
 
-/// The junction anchor length the sweep takes from `min_anchor_bp`.
-fn anchor_bp() -> usize {
-    tralala_core::genotype::ShortModelParams::default().min_anchor_bp
-}
-
 /// A sweep of no sink tracts under `gate`, fetching `window_bp` windows.
 fn no_sinks(gate: &SinkGateParams, window_bp: u64) -> super::super::SinkSweep<'static> {
-    (&[], usize::MAX, window_bp, *gate, anchor_bp())
+    super::super::SinkSweep {
+        sinks: &[],
+        model: ShortModelParams {
+            max_rescue_windows_per_locus: usize::MAX,
+            sink_fetch_window_bp: window_bp,
+            sink_gate: *gate,
+            ..ShortModelParams::default()
+        },
+    }
 }

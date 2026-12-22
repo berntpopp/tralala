@@ -11,47 +11,45 @@ use crate::bam::BamRecord;
 struct BufferedIrrRead<'a> {
     mate_bit: u16,
     motif: &'a [u8],
+    at_locus: bool,
 }
 
 /// Bounded streaming `IRR` mate reconciler shared by indexed sink sweeps and unindexed `BAM` streams.
 ///
 /// Pure pairs are tallied per motif as they meet, so the indexed sweep's memory stays bounded
 /// by the pending map however many satellite pairs a sample holds (`HSat2/3`: tens of millions).
-/// A [`Self::keeping_qnames`] tracker (the stream path) still holds one qname per pure pair.
+/// Only a pair with a mate at a locus keeps its qname: whether it counts here is settled once
+/// the locus bags are complete ([`super::local_pairs::kept_pairs`]).
 #[derive(Default)]
 pub(crate) struct PendingIrrTracker<'a> {
     pending: FxHashMap<Vec<u8>, BufferedIrrRead<'a>>,
     counts: BTreeMap<&'a [u8], u32>,
-    /// `Some`: every pair's qname is kept instead of counted (the stream path drops pairs it
-    /// later sees at a locus).
-    pair_qnames: Option<Vec<(Vec<u8>, &'a [u8])>>,
+    /// Pairs with a mate `at_locus`, uncounted until [`Self::into_counts`].
+    locus_pairs: Vec<(Vec<u8>, &'a [u8])>,
 }
 
 impl<'a> PendingIrrTracker<'a> {
-    /// A tracker that keeps pair qnames for [`Self::into_counts`] to filter.
-    /// ponytail: one `(qname, motif)` per pure pair until EOF, so a satellite motif grows it
-    /// with every satellite pair; drop pairs as their qname shows up at a locus if this bites.
-    pub(crate) fn keeping_qnames() -> Self {
-        Self {
-            pair_qnames: Some(Vec::new()),
-            ..Self::default()
-        }
-    }
-
     /// `pur` is the [`irr_read_purity`](super::irr_read_purity) of `rec`, precomputed so batches can score in parallel.
-    /// A pair counts when both mates reach `pure_irr.min_purity` on one `pair_motif`.
+    /// A pair counts when both mates reach `pure_irr.min_purity` on one `pair_motif`; `at_locus`:
+    /// some locus holds or wants `rec`.
     pub(crate) fn ingest_bam_record(
         &mut self,
         rec: &BamRecord,
         pur: Option<(&'a [u8], f64)>,
         table: &'a CatalogMotifTable,
+        at_locus: bool,
     ) {
         if let Some((motif, _)) = pur.filter(|&(_, p)| p >= table.pure_irr.min_purity) {
-            self.ingest_pure(&rec.qname, rec.flag & 0xC0, motif, table);
+            let read = BufferedIrrRead {
+                mate_bit: rec.flag & 0xC0,
+                motif,
+                at_locus,
+            };
+            self.ingest(&rec.qname, read, table);
         }
     }
 
-    /// A pure read (purity at least `pure_irr.min_purity` on `motif`).
+    /// A pure read (purity at least `pure_irr.min_purity` on `motif`) of no locus.
     pub(crate) fn ingest_pure(
         &mut self,
         qname: &[u8],
@@ -59,21 +57,27 @@ impl<'a> PendingIrrTracker<'a> {
         motif: &'a [u8],
         table: &'a CatalogMotifTable,
     ) {
+        let read = BufferedIrrRead {
+            mate_bit,
+            motif,
+            at_locus: false,
+        };
+        self.ingest(qname, read, table);
+    }
+
+    fn ingest(&mut self, qname: &[u8], read: BufferedIrrRead<'a>, table: &'a CatalogMotifTable) {
         if let Some(prev) = self.pending.remove(qname)
-            && prev.mate_bit != mate_bit
-            && let Some(motif) = table.pair_motif(prev.motif, motif)
+            && prev.mate_bit != read.mate_bit
+            && let Some(motif) = table.pair_motif(prev.motif, read.motif)
         {
-            match &mut self.pair_qnames {
-                Some(q) => q.push((qname.to_vec(), motif)),
-                None => *self.counts.entry(motif).or_insert(0) += 1,
+            if prev.at_locus || read.at_locus {
+                self.locus_pairs.push((qname.to_vec(), motif));
+            } else {
+                *self.counts.entry(motif).or_insert(0) += 1;
             }
             return;
         }
-        insert_bounded_pending(
-            &mut self.pending,
-            qname.to_vec(),
-            BufferedIrrRead { mate_bit, motif },
-        );
+        insert_bounded_pending(&mut self.pending, qname.to_vec(), read);
     }
 
     /// Drops `qname`'s pending pure mate: its pair is routed to a locus ([`super::junction`]).
@@ -81,10 +85,15 @@ impl<'a> PendingIrrTracker<'a> {
         self.pending.remove(qname);
     }
 
-    /// Pure-pair counts by motif, leaving out kept pairs whose qname `drop_qname` rejects.
+    /// The names of the pairs with a mate at a locus.
+    pub(crate) fn locus_pair_names(&self) -> impl Iterator<Item = &[u8]> {
+        self.locus_pairs.iter().map(|(q, _)| q.as_slice())
+    }
+
+    /// Pure-pair counts by motif, leaving out pairs at a locus whose qname `drop_qname` takes.
     pub(crate) fn into_counts(self, drop_qname: impl Fn(&[u8]) -> bool) -> BTreeMap<Vec<u8>, u32> {
         let mut counts = self.counts;
-        for (qname, motif) in self.pair_qnames.into_iter().flatten() {
+        for (qname, motif) in self.locus_pairs {
             if !drop_qname(&qname) {
                 *counts.entry(motif).or_insert(0) += 1;
             }
