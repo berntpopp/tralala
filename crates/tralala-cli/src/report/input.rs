@@ -198,18 +198,54 @@ pub(crate) fn notes(call: &CallJson, packs: &BTreeMap<String, Pack>) -> Vec<Stri
 /// Shown when any locus of the `JSON` has no `filter`.
 pub(crate) const FILTERS_NOT_RECORDED: &str = "Filters not recorded: this call JSON was written before it carried the VCF FILTER values, so a locus shown here as normal may be filtered (e.g. LowGQ) in the VCF. Check its FILTER column, or call again.";
 
-/// Removes what can name a person or a place from the run record: the reads' sample tag, the
-/// command line, and every directory; reads are named by role only.
+/// Stands for whatever [`redact_call`] removed.
+const REDACTED: &str = "(redacted)";
+
+fn file_name(path: &str) -> &str {
+    path.rsplit(['/', '\\']).next().unwrap_or_default()
+}
+
+/// Whether `sample` is an alias set with `-s`: recorded as such, and neither the reads' `SM` tag
+/// nor the name of a reads file. An older run record does not say, so it is taken as the reads'.
+fn is_alias(p: &Provenance, sample: &str) -> bool {
+    let named_like = |f: &str| f == sample || f.starts_with(&format!("{sample}."));
+    p.sample_source.as_deref() == Some("user")
+        && p.read_group_sm.as_deref() != Some(sample)
+        && !(p.inputs.iter()).any(|f| f.role.starts_with("reads") && named_like(file_name(&f.path)))
+}
+
+/// Removes what can name a person or a place from the call: [`redact`] on the run record, and the
+/// sample name unless it [is an alias](is_alias). Returns whether the sample name was removed.
+pub(crate) fn redact_call(call: &mut CallJson) -> bool {
+    let alias = (call.provenance.as_ref()).is_some_and(|p| is_alias(p, &call.sample));
+    if !alias {
+        REDACTED.clone_into(&mut call.sample);
+    }
+    if let Some(p) = &mut call.provenance {
+        redact(p);
+    }
+    !alias
+}
+
+/// Removes from the run record the reads' sample tag, a sample name that is not an alias, the
+/// command line, every directory, and the file names that are the user's own: all but those of
+/// packs and the reference index, and of these the ones that repeat a name of the reads.
 pub(crate) fn redact(p: &mut Provenance) {
-    const REDACTED: &str = "(redacted)";
-    p.read_group_sm = None;
+    let mut names = Vec::new();
+    if !is_alias(p, &p.sample) {
+        names.push(std::mem::replace(&mut p.sample, REDACTED.to_owned()));
+    }
+    names.extend(p.read_group_sm.take());
+    for f in p.inputs.iter().filter(|f| f.role.starts_with("reads")) {
+        let stem = file_name(&f.path).split('.').next().unwrap_or_default();
+        names.push(stem.to_owned());
+    }
+    names.retain(|n| !n.is_empty());
     REDACTED.clone_into(&mut p.command_line);
     for f in &mut p.inputs {
-        let name = f.path.rsplit(['/', '\\']).next().unwrap_or_default();
-        f.path = if f.role.starts_with("reads") {
-            REDACTED.to_owned()
-        } else {
-            name.to_owned()
-        };
+        let name = file_name(&f.path);
+        let shown = matches!(f.role.as_str(), "pack" | "reference_fai")
+            && !names.iter().any(|n| name.contains(n.as_str()));
+        f.path = if shown { name } else { REDACTED }.to_owned();
     }
 }
