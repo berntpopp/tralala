@@ -344,3 +344,34 @@ fn flank_snvs_leave_a_noisy_long_hom_its_gq() -> TestResult {
     }
     Ok(())
 }
+
+/// Reads tagged to one haplotype only show one copy, however many they are.
+#[test]
+fn a_biallelic_status_does_not_rest_on_one_haplotype() -> TestResult {
+    let fxn = |reads: &[Reads]| plain("FRDA_FXN", 6, (reads, &[]), &hifi());
+    for n in [5, 7, 8, 10, 12, 20, 40] {
+        let call = fxn(&[(300, n, Some(2))])?;
+        assert_eq!(sizes(&call), [300, 300]);
+        assert_eq!(call.str_zyg.as_deref(), Some("inconclusive"), "{n}");
+        assert!(has(&call, UNSEEN), "{n}: {:?}", call.str_flags);
+    }
+    // One stray tag among many is no second copy; two haplotypes and no tags are as before.
+    let stray = fxn(&[(300, 24, Some(2)), (300, 1, Some(1))])?;
+    assert_eq!(stray.str_zyg.as_deref(), Some("inconclusive"));
+    assert_plain(&fxn(&[(300, 5, Some(2)), (300, 5, Some(1))])?, "affected");
+    assert_plain(&fxn(&[(300, 10, None)])?, "affected");
+    Ok(())
+}
+
+/// Six reads that flank `SNV`s part three to three come from both copies.
+#[test]
+fn flank_snvs_show_both_copies() -> TestResult {
+    let fxn = |n: usize, snvs: &[usize]| {
+        let locus = (pack("FRDA_FXN")?, 6);
+        let reads: (&[Reads], &[Reads]) = (&[(300, n, None)], &[]);
+        call_with_snvs(locus, |n, _| b"GAA".repeat(n), reads, snvs, &hifi())
+    };
+    assert_plain(&fxn(6, &[111, 233, 377])?, "affected");
+    assert!(has(&fxn(6, &[])?, UNSEEN));
+    Ok(())
+}
