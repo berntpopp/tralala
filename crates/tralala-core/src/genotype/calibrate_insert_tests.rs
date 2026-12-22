@@ -144,7 +144,7 @@ fn profile_on(pmf: Vec<f64>) -> Option<SampleProfile> {
     let ref_ctx = LocusRefContext::from_window(&locus, 0, &[b'A'; 5_000]).ok()?;
     let mut prof = SampleProfile::calibrate(&[], &locus, &ref_ctx, 2, &GenotypeConfig::default());
     let t = super::finalize_insert_tables(pmf, prof.max_insert);
-    (prof.pmf, prof.ln_pmf, prof.cdf, prof.first_moment) = (t.pmf, t.ln_pmf, t.cdf, t.first_moment);
+    prof.insert = std::sync::Arc::new(t.tables);
     (
         prof.insert_mean,
         prof.mean_read_len,
