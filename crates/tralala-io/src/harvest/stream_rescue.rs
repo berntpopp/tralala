@@ -5,16 +5,19 @@ use std::io::Read;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use tralala_core::catalog::LocusSpec;
-use tralala_core::genotype::{GlobalIrrPool, RawReadRecord, ReadBag, ShortModelParams, TechMode};
+use tralala_core::genotype::{
+    GlobalIrrPool, HeldRead, RawReadRecord, ReadBag, ShortModelParams, TechMode,
+};
 
 use crate::bam::{BamRecord, BamStreamReader};
 use crate::bgzf::VirtualOffset;
 use crate::error::IoError;
 use crate::fasta::IndexedFasta;
 use crate::harvest::bam_convert::{bam_record_to_raw, platform_hint_from_header};
+use crate::harvest::pending::{PassAt, PendingMates, SortedPass, eviction_note};
 use crate::harvest::sink::{
-    CatalogMotifTable, PendingIrrTracker, compile_catalog_motif_table, insert_bounded_pending,
-    irr_read_purity, pooled_counts,
+    CatalogMotifTable, PendingIrrTracker, compile_catalog_motif_table, irr_read_purity,
+    pooled_counts,
 };
 use crate::harvest::{
     HarvestedDataset, PreparedCatalog, TargetSpan, build_contig_target_spans, candidate_span_slice,
@@ -51,17 +54,23 @@ fn mate_points_near_target(
         .any(|sp| sp.end > q_beg && !exclude.contains(&sp.locus_idx))
 }
 
+/// `rec` for several holders sharing its bytes.
+fn hold(rec: &BamRecord) -> HeldRead {
+    HeldRead::new(bam_record_to_raw(rec)).shared()
+}
+
 #[derive(Default)]
 struct StreamMateState {
     locus_qnames: FxHashMap<Vec<u8>, Vec<(usize, u8)>>,
-    pre_locus_mates: FxHashMap<Vec<u8>, RawReadRecord>,
+    /// Off-locus reads whose mate points at a target span.
+    pre_locus_mates: PendingMates<HeldRead>,
     matched_buf: Vec<usize>,
 }
 
 impl StreamMateState {
     fn on_locus_record(
         &mut self,
-        rec: &BamRecord,
+        (rec, pass): (&BamRecord, Option<PassAt>),
         spans_by_ref: &BTreeMap<usize, Vec<TargetSpan>>,
         locus_reads: &mut [ReadBag],
     ) {
@@ -81,22 +90,22 @@ impl StreamMateState {
             };
             slot.1 |= bit;
             if let Some(ref pm) = pre_mate {
-                let pm_bit = pair_mate_bit(pm.flag);
+                let pm_bit = pair_mate_bit(pm.flag());
                 if (slot.1 & pm_bit) == 0 {
-                    locus_reads[loc_idx].push(pm.clone());
+                    locus_reads[loc_idx].push_held(pm.clone());
                     slot.1 |= pm_bit;
                 }
             }
         }
         // Mates in neighbouring loci: hand this read to loci its mate already reached, and buffer it
         // for a target its mate has yet to reach, mirroring the indexed `next_pos0` rescue.
-        let mut raw_opt: Option<RawReadRecord> = None;
+        let mut held: Option<HeldRead> = None;
         for e in entries
             .iter_mut()
             .filter(|e| (e.1 & bit) == 0 && !self.matched_buf.contains(&e.0))
         {
-            let raw = raw_opt.get_or_insert_with(|| bam_record_to_raw(rec));
-            locus_reads[e.0].push(raw.clone());
+            let read = held.get_or_insert_with(|| hold(rec));
+            locus_reads[e.0].push_held(read.clone());
             e.1 |= bit;
         }
         if pre_mate.is_some() && entries.iter().all(|e| e.1 == 3) {
@@ -110,14 +119,14 @@ impl StreamMateState {
                 &self.matched_buf,
             )
         {
-            let raw = raw_opt.unwrap_or_else(|| bam_record_to_raw(rec));
-            insert_bounded_pending(&mut self.pre_locus_mates, rec.qname.clone(), raw);
+            let read = held.unwrap_or_else(|| hold(rec));
+            self.pre_locus_mates.insert(&rec.qname, pass, read);
         }
     }
 
     fn on_off_target_record(
         &mut self,
-        rec: &BamRecord,
+        (rec, pass): (&BamRecord, Option<PassAt>),
         spans_by_ref: &BTreeMap<usize, Vec<TargetSpan>>,
         locus_reads: &mut [ReadBag],
     ) {
@@ -126,24 +135,26 @@ impl StreamMateState {
         }
         let bit = pair_mate_bit(rec.flag);
         if let Some(entries) = self.locus_qnames.get_mut(rec.qname.as_slice()) {
-            let mut raw_opt: Option<RawReadRecord> = None;
+            let mut held: Option<HeldRead> = None;
             for (loc_idx, mask) in entries.iter_mut() {
                 if (*mask & bit) == 0 {
-                    let raw = raw_opt.get_or_insert_with(|| bam_record_to_raw(rec));
-                    locus_reads[*loc_idx].push(raw.clone());
+                    let read = held.get_or_insert_with(|| hold(rec));
+                    locus_reads[*loc_idx].push_held(read.clone());
                     *mask |= bit;
                 }
             }
             return;
         }
+        let waiting = self.pre_locus_mates.get(&rec.qname);
+        if waiting.is_some_and(|mate| pair_mate_bit(mate.flag()) != bit) {
+            // Both mates lie off every locus: neither can reach one any more (#46).
+            self.pre_locus_mates.remove(&rec.qname);
+            return;
+        }
         if (rec.flag & 0x8) == 0
             && mate_points_near_target(spans_by_ref, rec.next_ref_id, rec.next_pos0, &[])
         {
-            insert_bounded_pending(
-                &mut self.pre_locus_mates,
-                rec.qname.clone(),
-                bam_record_to_raw(rec),
-            );
+            self.pre_locus_mates.insert(&rec.qname, pass, hold(rec));
         }
     }
 
@@ -226,7 +237,10 @@ pub(crate) fn harvest_bam_stream<R: Read>(
     let mut irr_tracker = PendingIrrTracker::default();
     let mut rec = BamRecord::default();
 
+    let mut pass = SortedPass::new(stream.header());
+
     while stream.read_record(&mut rec)? {
+        let at = pass.advance(&rec);
         if rec.duplex_code() == Some(-1) {
             continue;
         }
@@ -243,16 +257,17 @@ pub(crate) fn harvest_bam_stream<R: Read>(
                 )
             });
         if matched {
-            mate_state.on_locus_record(&rec, &spans_by_ref, &mut locus_reads);
+            mate_state.on_locus_record((&rec, at), &spans_by_ref, &mut locus_reads);
         } else {
-            mate_state.on_off_target_record(&rec, &spans_by_ref, &mut locus_reads);
+            mate_state.on_off_target_record((&rec, at), &spans_by_ref, &mut locus_reads);
         }
         if (rec.flag & (0x100 | 0x200 | 0x800)) == 0 {
             let pur = irr_read_purity(&rec, &motif_table);
-            irr_tracker.ingest_bam_record(&rec, pur, &motif_table, matched);
+            irr_tracker.ingest_bam_record(&rec, pur, &motif_table, (matched, at));
         }
     }
 
+    let evicted = irr_tracker.evicted() + mate_state.pre_locus_mates.evicted();
     let global_irr_pool = GlobalIrrPool {
         counts_by_motif: pooled_counts(irr_tracker, (&loci, &locus_reads, &model), |q| {
             mate_state.loci_holding_pair(q)
@@ -270,5 +285,44 @@ pub(crate) fn harvest_bam_stream<R: Read>(
         locus_reads,
         global_irr_pool,
         irr_sinks_used: false,
+        notes: eviction_note(evicted).into_iter().collect(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_pair_beside_a_locus_stops_waiting_once_both_mates_passed() {
+        let span = TargetSpan {
+            locus_idx: 0,
+            start0: 1_000,
+            end: 2_000,
+            prefix_max_end: 2_000,
+            is_paralog: false,
+        };
+        let spans = BTreeMap::from([(0, vec![span])]);
+        let read = |name: &str, flag, pos0, next_pos0| BamRecord {
+            qname: name.as_bytes().to_vec(),
+            flag,
+            ref_id: 0,
+            pos0,
+            next_ref_id: 0,
+            next_pos0,
+            ..BamRecord::default()
+        };
+        let (mut state, mut bags) = (StreamMateState::default(), [ReadBag::default()]);
+        // Both start within 500 bp of the span without overlapping it.
+        for r in [read("p", 0x41, 600, 700), read("p", 0x81, 700, 600)] {
+            state.on_off_target_record((&r, None), &spans, &mut bags);
+        }
+        assert_eq!(state.pre_locus_mates.len(), 0);
+        // A mate still to come keeps its read waiting, and gets it at the locus.
+        state.on_off_target_record((&read("q", 0x41, 600, 1_100), None), &spans, &mut bags);
+        assert_eq!(state.pre_locus_mates.len(), 1);
+        state.matched_buf.push(0);
+        state.on_locus_record((&read("q", 0x81, 1_100, 600), None), &spans, &mut bags);
+        assert_eq!((state.pre_locus_mates.len(), bags[0].len()), (0, 1));
+    }
 }

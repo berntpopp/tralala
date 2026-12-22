@@ -12,7 +12,7 @@ use tralala_core::seq::canonical_motif;
 use crate::bam::{BamIndexedReader, BamRecord, BamStreamReader};
 use crate::error::IoError;
 use crate::harvest::bam_convert::infer_sex_from_index;
-use crate::harvest::sink::insert_bounded_pending;
+use crate::harvest::pending::{PassAt, PendingMates, SortedPass, eviction_note};
 
 const DENOVO_IRR_MIN_LEN: usize = 50;
 const DENOVO_IRR_MIN_PURITY: f64 = 0.88;
@@ -38,6 +38,8 @@ pub struct BamIrrProfile {
     pub insert_sd: f64,
     /// Per-canonical-motif `(single_irr_reads, paired_irr_fragments, anchored_irr_fragments)`.
     pub motif_counts: BTreeMap<String, (u64, u64, u64)>,
+    /// What the user should know of the run (`stderr`, not the `TSV`).
+    pub notes: Vec<String>,
 }
 
 fn detect_denovo_canonical_motif(seq: &[u8]) -> Option<Vec<u8>> {
@@ -113,12 +115,12 @@ struct ProfileAccum {
     duplicate_reads: u64,
     total_read_bp: u64,
     ins_stats: InsertRunningStats,
-    pending: FxHashMap<Vec<u8>, PendingMateInfo>,
+    pending: PendingMates<PendingMateInfo>,
     raw_motifs: BTreeMap<Vec<u8>, (u64, u64, u64)>,
 }
 
 impl ProfileAccum {
-    fn observe_record(&mut self, rec: &BamRecord) {
+    fn observe_record(&mut self, rec: &BamRecord, pass: Option<PassAt>) {
         if (rec.flag & (0x100 | 0x200 | 0x800)) != 0 || rec.duplex_code() == Some(-1) {
             return;
         }
@@ -148,7 +150,12 @@ impl ProfileAccum {
                 is_mapped_hq: !is_unmapped && rec.mapq >= 20,
                 motif,
             };
-            reconcile_profile_mate(&rec.qname, cur, &mut self.pending, &mut self.raw_motifs);
+            reconcile_profile_mate(
+                (&rec.qname, pass),
+                cur,
+                &mut self.pending,
+                &mut self.raw_motifs,
+            );
         }
     }
 }
@@ -165,8 +172,10 @@ fn profile_bam_stream<R: Read>(
 
     let mut acc = ProfileAccum::default();
     let mut rec = BamRecord::default();
+    let mut pass = SortedPass::new(stream.header());
     while stream.read_record(&mut rec)? {
-        acc.observe_record(&rec);
+        let at = pass.advance(&rec);
+        acc.observe_record(&rec, at);
     }
 
     let mean_read_len = if acc.primary_reads > 0 {
@@ -195,6 +204,7 @@ fn profile_bam_stream<R: Read>(
         insert_mean,
         insert_sd: acc.ins_stats.sd(),
         motif_counts,
+        notes: eviction_note(acc.pending.evicted()).into_iter().collect(),
     })
 }
 
@@ -217,14 +227,14 @@ pub fn profile_bam_file(bam_path: &Path) -> Result<BamIrrProfile, IoError> {
 }
 
 fn reconcile_profile_mate(
-    qname: &[u8],
+    (qname, pass): (&[u8], Option<PassAt>),
     cur: PendingMateInfo,
-    pending: &mut FxHashMap<Vec<u8>, PendingMateInfo>,
+    pending: &mut PendingMates<PendingMateInfo>,
     raw_motifs: &mut BTreeMap<Vec<u8>, (u64, u64, u64)>,
 ) {
     let Some(prev) = pending.remove(qname) else {
         if cur.motif.is_some() || cur.is_mapped_hq {
-            insert_bounded_pending(pending, qname.to_vec(), cur);
+            pending.insert(qname, pass, cur);
         }
         return;
     };
