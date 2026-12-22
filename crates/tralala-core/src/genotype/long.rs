@@ -27,6 +27,8 @@ use censored::rescue_censored_allele;
 pub(crate) mod gq;
 #[path = "long_half_unit.rs"]
 mod half_unit;
+#[path = "long_second_allele.rs"]
+pub(crate) mod second_allele;
 #[path = "long_single.rs"]
 mod single;
 use single::{
@@ -277,7 +279,7 @@ fn solve_polyploid_long(
         (profile.tech, profile.assay),
         &profile.short_model,
     );
-    let mode = (profile.assay, &profile.short_model);
+    let mode = ((profile.tech, profile.assay), &profile.short_model);
     let widen = (job.ploidy, job.locus, &profile.short_model);
     if let Some((c0, c1)) = supported_split(spanning, &phase, mode) {
         let a0 = call_spanning_cluster(&c0, job.locus, profile, &mut scratch);
@@ -494,6 +496,7 @@ fn long_locus_call(job: &LocusJob<'_>, profile: &SampleProfile) -> LocusCall {
     let confirmed = censored_confirms(&call.alleles, &censored, spanning.len());
     flag_single_read_allele(&mut call, confirmed, &profile.short_model);
     flag_censored_size(&mut call);
+    second_allele::review(&mut call, job, (&spanning, &censored), profile);
     single::with_evidence(call, (&spanning, &censored, phase_opt.as_ref()), profile)
 }
 
