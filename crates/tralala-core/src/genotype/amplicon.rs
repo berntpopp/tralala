@@ -15,6 +15,7 @@ use crate::genotype::long::genotype_long_locus;
 use crate::genotype::params::ShortModelParams;
 use crate::genotype::pass_gq::TailLengths;
 use crate::genotype::posterior::solve_tuples;
+use crate::genotype::read_tail::without_adapters;
 use crate::genotype::short::{AllocatedIrrEvidence, genotype_short_locus};
 use crate::genotype::short_allele::materialize_short_allele;
 use crate::genotype::short_grid::{ActiveBranch, select_active_branches};
@@ -297,8 +298,8 @@ pub(crate) fn genotype_amplicon_locus(job: &LocusJob<'_>, profile: &SampleProfil
 
     let mut scratch = DecompScratch::new();
     let p = &profile.short_model;
-    let frags =
-        reconcile_and_classify_short(job.reads, job.locus, job.ref_ctx, profile, &mut scratch);
+    let reads = &*without_adapters(job.reads, p);
+    let frags = reconcile_and_classify_short(reads, job.locus, job.ref_ctx, profile, &mut scratch);
     // ponytail: this fallback drops the locus's own local paired IRRs (an amplicon or Cas9 locus with
     // only pure-repeat pairs reports NoReads); count frags.local_paired_irrs here if that case shows up.
     if !fixed_end_evidence(job, &frags, p) {
