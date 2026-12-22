@@ -9,7 +9,7 @@ that sets it.
 
 | FILTER | Set when |
 | --- | --- |
-| `PASS` | None of the below apply. A locus with ploidy 0 (for example chrY in an `XX` sample) is also `PASS` with a missing `GT` |
+| `PASS` | None of the below apply. A locus with ploidy 0 (for example chrY in an `XX` sample, or a pseudoautosomal chrY locus, which is called on chrX) is also `PASS` with a missing `GT` |
 | `NoReads` | The locus has no alleles and no informative reads of its own (pooled pairs do not count) |
 | `NotAssessable` | The locus has no alleles but does have reads: too few for a genotype (`STR_FLAGS=THIN_EVIDENCE`), or a capture locus without in-repeat pairs, where an expansion cannot be assessed (`STR_FLAGS=CAPTURE_POOL_EMPTY`) |
 | `LowGQ` | `GQ` is below the floor of the read type: 15 for short reads, 10 for long reads (`pass_gq.low_gq_below_short` / `low_gq_below_long`, written in `##tralala_low_gq_below`). Not set on a band-certain long-read call (see below) |

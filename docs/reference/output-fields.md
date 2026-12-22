@@ -14,13 +14,16 @@ The VCF is VCFv4.2, one record per locus, sorted by the reference contig order.
 | `CHROM`, `POS` | Contig and the 1-based position of the padding base just before the repeat |
 | `ID` | The locus ID (`TRID`) |
 | `REF` | The padding base plus the reference repeat |
-| `ALT` | The allele sequence when it is resolved, else a symbolic `<STRn>` (a repeat of `n` units, declared in the header) |
+| `ALT` | The allele sequence when it is resolved, else a symbolic `<STRn>` (a repeat of `n` units, declared in the header). A second allele of `n` units that differs in length or class is `<STRn:265bp>` or `<STRn:CLASS>`, so `GT` is homozygous only for alleles that `AL` and `CLASS` do not tell apart |
 | `QUAL` | `.` |
 | `FILTER` | `PASS` or a `;`-joined list; see [filters and flags](filters-and-flags.md) |
 | `FORMAT` | Always `GT:AL:MC:REPCN:REPCI:GQ:AP:SOM_SD:METH:FS:ALLR:ALIQR:SD` |
 
-Per-allele values in `AL`, `MC`, `REPCN`, `REPCI` and the rest are in the same order. `GT` has one slot per
-allele the karyotype gives the locus (one on male chrX). A locus with no alleles is written with a missing `GT`
+Per-allele values in `CLASS`, `STR_BAND`, `AL`, `MC`, `REPCN`, `REPCI` and the rest are in the same order, with
+one entry per `GT` slot: a `GT` of `./1` has a leading `.` in each. An optional list (`AP`, `SOM_SD`,
+`METH`, `ALLR`, `ALIQR`, `SD`) is one `.` when no allele has a value.
+`GT` has one slot per allele the karyotype gives the locus (one on male chrX,
+[two in its pseudoautosomal regions](../user-guide/sex-inference.md#pseudoautosomal-regions)). A locus with no alleles is written with a missing `GT`
 (`./.` on a diploid locus) and `FILTER=NoReads` or `NotAssessable`.
 
 `REPCN` is the clinical repeat count: units of the pack's counted segments only (for *HTT*, the CAG units, not
@@ -91,7 +94,8 @@ joined by `/`. An upper end `.` is open: the allele is longer than the reads can
 
 | ID | Description (header text) | Source |
 | --- | --- | --- |
-| `STR{n}` | Tandem repeat of {n} units | `crates/tralala-core/src/vcf.rs` |
+| `STR{n}` | Tandem repeat of {n} units | `crates/tralala-core/src/vcf_alleles.rs` |
+| `STR{n}:{bp}bp`, `STR{n}:{class}` | Tandem repeat of {n} units, {bp} bp; Tandem repeat of {n} units, class {class} (beside another allele of {n} units) | `crates/tralala-core/src/vcf_alleles.rs` |
 | `VNTRMUT` | Intra-repeat mutation evaluation | `crates/tralala-core/src/vcf_mut.rs` |
 
 ### FILTER
@@ -212,7 +216,7 @@ without digests, as it can be read only once.
 | `filter` | The `FILTER` value of the locus's repeat record: `PASS`, or the names joined by `;` ([filters](filters-and-flags.md)) |
 | `biallelic_ridge`, `sum_repcn_ci`, `both_alleles_ge`, `capture_lower_bound` | Ridge and lower-bound fields (`INFO/BIALLELIC_RIDGE`, `SUMCN`/`SUMCI`, `BOTH_GE`, `CAPTURE_LB`) |
 | `lower_bound_bp` | Longest allele the reads can show, bp (*optional*; `FILTER=LowerBound` when an allele exceeds it) |
-| `alleles` | One object per allele, below |
+| `alleles` | One object per resolved allele, below, in VCF order (`str_band` and the `read_evidence` allele index follow it) |
 | `frameshift` | The top frameshift call or `null`: `variant_name`, `copy_state`, `mut_count`, `wt_count`, `d_hat_per_hap`, `eps_plus`, `ln_bayes_factor`, `phred_qual`, `is_frameshift_pathogenic` |
 | `repeat_mut` | The `<VNTRMUT>` evaluation: `status` (`not_evaluated`, `detected`, `not_detected`, `inconclusive`), `filters` (`LowDepth`, `AlleleDropout`, `StrandBias`, `NovelReview`, `HpNoise`, `WideCi`; the VCF writes the last as `WideCI`), `hap_depth`, `wt_depth`, `spanning_reads`, `minor_hap_reads`, `calls` |
 | `read_counts` | `enclosing`, `spanning_pairs`, `flanking_partial`, `anchored_irr`, `paired_irr`, `censored_long`, `placed_long` |
@@ -230,7 +234,7 @@ without digests, as it can be read only once.
 | Key | Meaning |
 | --- | --- |
 | `repcn` | Clinical repeat count |
-| `ci_lo`, `ci_hi` | 95% interval; `ci_hi` is `null` when the upper end is open |
+| `ci_lo`, `ci_hi` | 95% interval, as in `REPCI`; `ci_hi` is `null` when the upper end is open |
 | `allele_bp` | Allele length in bp |
 | `motif_counts` | Units per motif |
 | `branch_id` | Allele class (`INFO/CLASS`) |

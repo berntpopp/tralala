@@ -297,8 +297,7 @@ pub fn mark_hemizygous(
         let ratio_ok = (p.min_depth_ratio..=p.max_depth_ratio).contains(&ratio);
         if ratio_ok && pv <= p.max_diploid_p {
             c.ploidy = 1;
-            c.alleles.truncate(1);
-            c.str_band.truncate(1);
+            c.keep_first_alleles(1);
             c.str_flags.push(HEMIZYGOUS_FLAG.to_owned());
         }
     }

@@ -214,10 +214,9 @@ fn not_assessable(
         call.str_flags.push(flag.to_owned());
         return;
     }
-    call.alleles.clear();
+    call.keep_first_alleles(0);
     call.gq = 0;
     call.biallelic_ridge = false;
-    call.str_band.clear();
     call.str_zyg = None;
     call.str_flags = vec![CAPTURE_POOL_EMPTY_FLAG.to_owned()];
     call.low_support = false;

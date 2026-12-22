@@ -161,13 +161,18 @@ pub fn write_json_report_filtered<W: Write, P: Serialize>(
 ) -> Result<(), CoreError> {
     let order = sorted_call_indices(calls, contigs);
     let mut loci_views = Vec::with_capacity(calls.len());
+    let calls_out: Vec<_> = calls.iter().map(LocusCall::in_output_order).collect();
     for idx in order {
-        let c = &calls[idx];
-        // An open upper end is `null`, as its `REPCI` prints `.`.
+        let c = &*calls_out[idx];
+        // The interval `REPCI` prints; an open upper end (`.` there) is `null`.
         let alleles = (c.alleles.iter())
-            .map(|a| JsonAlleleView {
-                ci_hi: (!a.ci_open()).then_some(a.ci_hi),
-                ..JsonAlleleView::from(a)
+            .map(|a| {
+                let (ci_lo, ci_hi) = a.reported_ci();
+                JsonAlleleView {
+                    ci_lo,
+                    ci_hi,
+                    ..JsonAlleleView::from(a)
+                }
             })
             .collect();
         loci_views.push(JsonLocusView {
