@@ -1,0 +1,14 @@
+sample	locus	chrom	pos	end	motifs	ploidy	gt	repcn	repci	al_bp	mc	class	gq	ridge	fs	enclosing	spanning	anchored_irr	paired_irr	censored_long	vmut_status	vmut	str_band	str_zyg	str_flags
+GOLDEN	HOM_TRUE_20_20	chr1	3000	3054	CAG	2	1/1	20/20	20-20/20-20	60,60	20,20	default,default	15	0	.	20	0	0	0	0	not_evaluated	.	.	.	.
+GOLDEN	HET_TRUE_17_25	chr2	3000	3054	CAG	2	1/2	17/25	17-17/25-25	51,75	17,25	default,default	15	0	.	20	0	0	0	0	not_evaluated	.	.	.	.
+GOLDEN	HET_ONE_UNIT_TRUE_20_21	chr3	3000	3054	CAG	2	1/2	20/21	20-20/21-21	60,63	20,21	default,default	15	0	.	20	0	0	0	0	not_evaluated	.	.	.	.
+GOLDEN	HET_ONE_UNIT_HP_TRUE_20_21	chr4	3000	3054	CAG	2	1/2	20/21	20-20/21-21	60,63	20,21	default,default	15	0	.	20	0	0	0	0	not_evaluated	.	.	.	.
+GOLDEN	EXPANSION_SPANNED_TRUE_20_400	chr5	3000	3054	CAG	2	1/2	20/400	20-20/398-404	60,1200	20,400	default,default	15	0	.	16	0	0	0	0	not_evaluated	.	.	.	.
+GOLDEN	HTT_CATALOGUE_ALL_UNITS_TRUE_39_39	chr6	3000	3090	CAG,CCG	2	1/1	39/39	39-39/39-39	117,117	30_9,30_9	default,default	15	0	.	20	0	0	0	0	not_evaluated	.	.	.	.
+GOLDEN	HTT_TRUE_17_45	chr7	3000	3090	CAG,CCG	2	1/2	17/45	17-17/44-46	84,168	17_7,45_7	default,default	11	0	.	20	0	0	0	0	not_evaluated	.	normal,pathogenic	affected	.
+GOLDEN	HTT_8_AND_2_READS_TRUE_17_45	chr8	3000	3090	CAG,CCG	2	1/1	17/17	17-17/17-17	84,84	17_7,17_7	default,default	15	0	.	10	0	0	0	0	not_evaluated	.	normal,normal	unaffected	.
+GOLDEN	HTT_8_AND_2_READS_HP_TRUE_17_45	chr9	3000	3090	CAG,CCG	2	1/1	17/17	17-17/17-17	84,84	17_7,17_7	default,default	15	0	.	10	0	0	0	0	not_evaluated	.	normal,normal	unaffected	.
+GOLDEN	HTT_ONLY_HP1_READS_TRUE_17_UNSEEN	chr10	3000	3090	CAG,CCG	2	1/1	17/17	17-17/17-17	84,84	17_7,17_7	default,default	15	0	.	25	0	0	0	0	not_evaluated	.	normal,normal	unaffected	.
+GOLDEN	C9ORF72_15_AND_5_CENSORED_TRUE_2_900	chr11	3000	3018	GGCCCC	2	1/2	2/601	2-2/601-2311	12,3606	2,601	default,default	1	0	.	15	0	0	0	5	not_evaluated	.	normal,pathogenic	affected	LOWER_BOUND_SIZE,SizeUncertain
+GOLDEN	C9ORF72_16_AND_3_CENSORED_TRUE_2_900	chr12	3000	3018	GGCCCC	2	1/1	2/2	2-2/2-2	12,12	2,2	default,default	15	0	.	16	0	0	0	3	not_evaluated	.	normal,normal	unaffected	.
+GOLDEN	CSTB_ONLY_4_CENSORED_TRUE_UNSEEN_200	chr13	3000	3036	CGCGGGGCGGGG	2	1/1	100/100	100-380/100-380	1200,1200	100,100	default,default	1	0	.	0	0	0	0	4	not_evaluated	.	pathogenic,pathogenic	affected	LOWER_BOUND_SIZE,SizeUncertain
