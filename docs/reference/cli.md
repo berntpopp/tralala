@@ -45,7 +45,7 @@ OPTIONS:
         --tech <MODE>             auto | sr | hifi | ont | clr [default: auto]
         --assay <MODE>            auto | wgs | amplicon | capture | cas9 [default: auto]
         --pcr <MODE>              auto | pcr_free | pcr [default: auto]
-    -s, --sample <NAME>           Sample name in every output [default: the reads' SM, 'SAMPLE' without one]
+    -s, --sample <NAME>           Sample name in every output [default: the reads' SM, else the file's name]
     -o, --vcf <FILE>              Output VCFv4.2 file ('-' or omit for stdout)
         --json <FILE>             Write structured JSON diagnostic report ('-' for stdout)
         --tsv <FILE>              Write per-locus summary TSV table ('-' for stdout)
