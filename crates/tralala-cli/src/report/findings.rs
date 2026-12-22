@@ -26,6 +26,9 @@ pub(super) fn classification(l: &Locus) -> (String, &'static str) {
         Some("inconclusive") => ("Inconclusive", "#3D4450"),
         _ => ("Not classified", "#3D4450"),
     };
+    if l.str_zyg.as_deref() == Some("unaffected") && l.failing_filters().next().is_some() {
+        return ("Normal (filtered)".to_owned(), "#3D4450");
+    }
     if l.str_zyg.as_deref() != Some("affected") || l.alleles.len() < 2 {
         return (text.to_owned(), colour);
     }
@@ -43,9 +46,15 @@ pub(super) fn classification(l: &Locus) -> (String, &'static str) {
     (format!("{text} ({zyg})"), colour)
 }
 
-/// Whether a locus needs no attention: classified normal and without flags.
+/// Whether a locus needs no attention: classified normal, without flags and, where the `JSON`
+/// records it, with `FILTER=PASS`.
 pub(super) fn plainly_normal(l: &Locus) -> bool {
     l.str_zyg.as_deref() == Some("unaffected") && l.flags().is_empty() && !l.not_assessable()
+}
+
+/// A genotyped catalogue line without a pack: not a finding, as nothing could classify it.
+fn unclassified_line(l: &Locus) -> bool {
+    l.unclassifiable() && !l.not_assessable()
 }
 
 /// Rank of a locus that is not plainly normal: findings `0..=4` (pathogenic, risk, carrier,
@@ -101,7 +110,7 @@ pub(super) fn motif_html(motifs: &[String]) -> String {
 }
 
 /// `(flag, what it means, suggested follow-up)`; meanings follow the caller's code and `VCF` headers.
-const FLAGS: [(&str, &str, &str); 17] = [
+const FLAGS: [(&str, &str, &str); 28] = [
     (
         "POOL_ONLY",
         "Expansion beyond read length suggested only by in-repeat read pairs pooled from the genome; the size cannot be determined from short reads.",
@@ -183,6 +192,61 @@ const FLAGS: [(&str, &str, &str); 17] = [
         "Check the motif composition in the read pileup.",
     ),
     (
+        "LowGQ",
+        "The genotype quality is below the floor of the read type: another genotype explains the reads nearly as well.",
+        "Repeat at higher depth or confirm by an orthogonal method before using the exact sizes.",
+    ),
+    (
+        "LowDepth",
+        "Fewer than 4 reads or read pairs of any kind inform the call.",
+        "Repeat at higher depth.",
+    ),
+    (
+        "MosaicSwitch",
+        "The called homozygote replaced a heterozygous call because the longer allele fits better as a minority (mosaic) share; allelic bias can look the same.",
+        "Confirm by an orthogonal method whether the longer allele is present.",
+    ),
+    (
+        "NoReads",
+        "No informative read covers the locus.",
+        "Check that the assay targets the locus and that the reads were aligned to this reference.",
+    ),
+    (
+        "NotAssessable",
+        "The locus has reads, but they do not support a genotype.",
+        "Repeat at higher depth or confirm by an orthogonal method.",
+    ),
+    (
+        "THIN_EVIDENCE",
+        "Reads cover the locus, but too few to genotype it.",
+        "Repeat at higher depth or confirm by an orthogonal method.",
+    ),
+    (
+        "CAPTURE_POOL_EMPTY",
+        "Capture assay: the locus is covered, but without in-repeat read pairs an expansion cannot be assessed.",
+        "Test for an expansion by RP-PCR or long-read sequencing.",
+    ),
+    (
+        "UNENCLOSABLE",
+        "No read encloses the repeat, and an allele is longer than a read can enclose: its exact size rests on partial reads and pairs, so GQ is capped below the floor.",
+        "Size the allele by long reads or RP-PCR.",
+    ),
+    (
+        "SizeUncertain",
+        "Long reads: the range of each allele is certain, but GQ is below the floor, so the exact sizes are not.",
+        "Read the range and the CI rather than the point size.",
+    ),
+    (
+        "HEMIZYGOUS_SUSPECT",
+        "Long reads: all reads show one allele at a depth unlikely for two copies, so the locus is reported with one allele, not as homozygous. This points to a heterozygous deletion of the locus.",
+        "Check for a deletion by copy-number analysis or an orthogonal method.",
+    ),
+    (
+        "PARALOG_UNRESOLVED",
+        "Short reads: every read of the short allele maps equally well to a paralogous locus, so that allele is unresolved beside the expansion.",
+        "Confirm the short allele with a locus-specific assay or long reads.",
+    ),
+    (
         "MOSAIC_",
         "A minority (mosaic) allele in the {} range is reported beside the called genotype; its share is not assessed here, and at premutation or worse the locus is not called Normal.",
         "Confirm a relevant mosaic allele by an orthogonal method.",
@@ -217,7 +281,8 @@ pub(super) fn flag_text(flag: &str) -> Option<(String, &'static str)> {
         let band = band.to_lowercase().replace('_', " ");
         return Some((what.replace("{}", &band), next));
     }
-    let (_, what, next) = FLAGS.iter().find(|f| f.0 == flag)?;
+    let name = super::model::flag_of_filter(flag);
+    let (_, what, next) = FLAGS.iter().find(|f| f.0 == name)?;
     Some(((*what).to_owned(), next))
 }
 
@@ -302,24 +367,30 @@ pub(super) fn findings(
     gene: &dyn Fn(&Locus) -> String,
 ) {
     let mut ranked: Vec<(u8, &Locus)> = (assessed.iter())
-        .filter(|l| !plainly_normal(l))
+        .filter(|l| !plainly_normal(l) && !unclassified_line(l))
         .map(|l| (severity(l), *l))
         .collect();
     ranked.sort_by_key(|r| r.0);
     let (found, notes): (Vec<_>, Vec<_>) = ranked.into_iter().partition(|r| r.0 < FIRST_NOTE);
     o.push_str(&heading("findings-h", "Findings", ""));
-    if found.is_empty() {
-        let none = if notes.is_empty() {
-            format!(
-                "No findings: all {} assessed loci are in the normal range.",
-                assessed.len()
-            )
-        } else {
-            "No findings; see the notes below.".to_owned()
-        };
-        let _ = writeln!(o, "<p style=\"margin:0\">{none}</p>");
-    } else {
+    let plain = assessed.iter().filter(|l| unclassified_line(l)).count();
+    if !found.is_empty() {
         finding_list(o, (&found, packs), gene);
+    } else if !notes.is_empty() {
+        o.push_str("<p style=\"margin:0\">No findings; see the notes below.</p>\n");
+    } else if plain < assessed.len() || plain == 0 {
+        let _ = writeln!(
+            o,
+            "<p style=\"margin:0\">No findings: all {} assessed loci {}are in the normal range.</p>",
+            assessed.len() - plain,
+            if plain == 0 { "" } else { "with a locus pack " }
+        );
+    }
+    if plain > 0 {
+        let _ = writeln!(
+            o,
+            "<p style=\"margin:0\">Not classified: {plain} catalogue loci without a locus pack, so without size ranges. Their genotypes are in the table below.</p>"
+        );
     }
     o.push_str("</section>\n");
     if !notes.is_empty() {
@@ -361,7 +432,14 @@ fn finding_list(
                 .iter()
                 .map(|(f, what, _)| if what.is_empty() { esc(f) } else { esc(what) })
                 .collect();
-            text.join(" ")
+            // A filter says how sure the call is, not what was found.
+            let found = l.failing_filters().next().is_some() && severity(l) < FIRST_NOTE;
+            let band = if found {
+                band_reason(l) + ". "
+            } else {
+                String::new()
+            };
+            format!("{band}{}", text.join(" "))
         };
         let _ = writeln!(
             o,
@@ -410,13 +488,6 @@ pub(super) fn glossary(o: &mut String, assessed: &[&Locus]) {
     );
 }
 
-/// `--tech` / `--assay` values of a recorded command line.
-pub(super) fn run_option<'a>(command_line: &'a str, name: &str) -> Option<&'a str> {
-    let mut words = command_line.split_whitespace();
-    words.find(|w| *w == name)?;
-    words.next().filter(|v| *v != "auto")
-}
-
 /// Read type of a `--tech` value.
 pub(super) fn read_type(tech: &str) -> String {
     match tech {
@@ -435,13 +506,9 @@ pub(super) fn methods(
     assessed: &[&Locus],
     packs: &BTreeMap<String, Pack>,
 ) {
-    let cmd = call
-        .provenance
-        .as_ref()
-        .map_or("", |p| p.command_line.as_str());
-    let tech =
-        run_option(cmd, "--tech").map_or_else(|| "read type not recorded".to_owned(), read_type);
-    let assay = run_option(cmd, "--assay").unwrap_or("auto-detected");
+    let run = super::input::RunInfo::of(call.provenance.as_ref());
+    let tech = (run.tech.as_deref()).map_or_else(|| "read type not recorded".to_owned(), read_type);
+    let assay = run.assay.as_deref().unwrap_or("auto-detected");
     let pops: BTreeSet<&str> = assessed
         .iter()
         .filter_map(|l| packs.get(&l.locus_id))
@@ -463,11 +530,17 @@ pub(super) fn methods(
                 esc(&h.chars().take(12).collect::<String>())
             )
         });
+    let size_ranges = if call.loci.iter().all(Locus::unclassifiable) {
+        "None: the loci come from a catalogue without locus packs, so no allele is classified."
+            .to_owned()
+    } else {
+        format!("From the tralala locus packs{digest}.")
+    };
     let rows = [
         ("Assay", format!("{}; assay {}", esc(&tech), esc(assay))),
         ("Read counts", "<b>Spanning</b>: reads (or read pairs) that enclose the whole repeat with flank on both sides; they size an allele directly. <b>In repeat</b>: reads ending inside the repeat, or pairs with a mate in it; they show an allele is at least that long. <b>Pooled</b>: in-repeat read pairs with no locus of their own, pooled genome-wide by motif and shared among loci; a count only, with no per-read size.".to_owned()),
         ("Not assessed", "DNA methylation; the interruption type, unless an allele class names it; mosaic fraction; VNTRs (e.g. MUC1) on short reads.".to_owned()),
-        ("Size ranges", format!("From the tralala locus packs{digest}.")),
+        ("Size ranges", size_ranges),
         ("Population", format!("{} size distributions from the packs.", esc(&pops))),
         ("Use", "Research use only; not for clinical decisions without confirmation.".to_owned()),
     ];
