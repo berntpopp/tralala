@@ -157,8 +157,8 @@ fn sweep(
         .unwrap();
     let irr = pool
         .install(|| {
-            let fetch = sweep_of(&sinks, gate);
-            rescue_mates_and_harvest_sinks((&mut reader, &open), (&loci, &ctxs), &mut reads, fetch)
+            let fetch = sweep_of(&sinks, &gate);
+            rescue_mates_and_harvest_sinks((&mut reader, &open), (&loci, &ctxs), &mut reads, &fetch)
         })
         .unwrap();
     let locus = loci.into_iter().next().unwrap();
@@ -243,8 +243,8 @@ fn a_pure_pair_never_routes_to_a_locus_of_another_motif() {
         .unwrap();
     let irr = pool
         .install(|| {
-            let fetch = sweep_of(&sinks, gate);
-            rescue_mates_and_harvest_sinks((&mut reader, &open), (&loci, &ctxs), &mut reads, fetch)
+            let fetch = sweep_of(&sinks, &gate);
+            rescue_mates_and_harvest_sinks((&mut reader, &open), (&loci, &ctxs), &mut reads, &fetch)
         })
         .unwrap();
     assert_eq!(
@@ -277,13 +277,16 @@ fn a_junction_piece_below_the_key_length_is_not_routed() {
 }
 
 /// A sweep of `sinks` under `gate`, without rescue window or fetch window limits.
-fn sweep_of(sinks: &[SinkTract], sink_gate: SinkGateParams) -> crate::harvest::SinkSweep<'_> {
+fn sweep_of<'a>(
+    sinks: &'a [SinkTract],
+    sink_gate: &SinkGateParams,
+) -> crate::harvest::SinkSweep<'a> {
     crate::harvest::SinkSweep {
         sinks,
         model: tralala_core::genotype::ShortModelParams {
             max_rescue_windows_per_locus: usize::MAX,
             sink_fetch_window_bp: u64::MAX,
-            sink_gate,
+            sink_gate: *sink_gate,
             ..tralala_core::genotype::ShortModelParams::default()
         },
     }
@@ -415,7 +418,7 @@ fn route_cram_and_check(
         let sib = cr.siblings();
         let (mut c_reads, c_open) = (vec![ReadBag::default()], || sib.open());
         let c_irr =
-            rescue_mates_and_harvest_sinks((&mut cr, &c_open), (loci, ctxs), &mut c_reads, fetch)
+            rescue_mates_and_harvest_sinks((&mut cr, &c_open), (loci, ctxs), &mut c_reads, &fetch)
                 .unwrap();
         assert_eq!(&c_irr.counts_by_motif, want.0);
         assert_eq!(jx_reads_of(&c_reads), want.1, "CRAM routed must match BAM");
@@ -451,13 +454,13 @@ fn route_junctions_preserves_bam_qualities_and_cram_mate_parity() {
         motif: tralala_core::seq::canonical_motif(b"GGCCCC"),
         long_read: false,
     }];
-    let fetch = sweep_of(&sinks, routing_gate(true));
+    let fetch = sweep_of(&sinks, &routing_gate(true));
     let mut br = crate::bam::BamIndexedReader::open(&bam).unwrap();
     let (mut b_reads, b_open) = (vec![ReadBag::default()], || {
         crate::bam::BamIndexedReader::open(&bam)
     });
     let b_irr =
-        rescue_mates_and_harvest_sinks((&mut br, &b_open), (&loci, &ctxs), &mut b_reads, fetch)
+        rescue_mates_and_harvest_sinks((&mut br, &b_open), (&loci, &ctxs), &mut b_reads, &fetch)
             .unwrap();
     let b_jx = jx_reads_of(&b_reads);
     assert_eq!(b_irr.counts_by_motif.values().sum::<u32>(), 1);

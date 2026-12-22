@@ -390,7 +390,7 @@ pub(crate) fn fetch_jobs_in_order<R: IndexedAlignments + Send, T: Fetched + Send
     (jobs, map): (&[FetchJob], &(impl Fn(&BamRecord) -> T + Sync)),
     mode: FetchMode<'_>,
     window_bp: u64,
-    on_records: impl FnMut(usize, &[T]) + Send,
+    on_records: impl FnMut(usize, Vec<T>) + Send,
 ) -> Result<(), IoError> {
     reader.prepare_jobs(jobs);
     let res = fetch_windows_in_order(
@@ -431,7 +431,7 @@ fn hand_one<T: Fetched>(
     (id, ivs): &FetchJob,
     mut records: Vec<T>,
     straddling: &mut Straddling,
-    on_records: &mut impl FnMut(usize, &[T]),
+    on_records: &mut impl FnMut(usize, Vec<T>),
 ) {
     let run_end = ivs.last().map_or(0, |iv| iv.1);
     let next = (Some(*id), straddlers(&records, run_end));
@@ -439,7 +439,7 @@ fn hand_one<T: Fetched>(
         records.retain(|r| !straddling.1.contains(&r.virtual_offset()));
     }
     *straddling = next;
-    on_records(*id, &records);
+    on_records(*id, records);
 }
 
 /// Sliding-window fetch: keeps up to `2 * window_bp` of span in flight across all readers while
@@ -450,7 +450,7 @@ fn fetch_windows_in_order<R: IndexedAlignments + Send, T: Fetched + Send>(
     (jobs, map): (&[FetchJob], &(impl Fn(&BamRecord) -> T + Sync)),
     mode: FetchMode<'_>,
     window_bp: u64,
-    mut on_records: impl FnMut(usize, &[T]) + Send,
+    mut on_records: impl FnMut(usize, Vec<T>) + Send,
 ) -> Result<(), IoError> {
     if jobs.is_empty() {
         return Ok(());
@@ -509,7 +509,7 @@ fn run_fetch_worker<R: IndexedAlignments, T: Fetched + Send>(
     ctx: (&(impl Fn(&BamRecord) -> T + Sync), FetchMode<'_>),
     (state, consumer): (
         &Mutex<PipeState<T>>,
-        &Mutex<(&mut Straddling, &mut (impl FnMut(usize, &[T]) + Send))>,
+        &Mutex<(&mut Straddling, &mut (impl FnMut(usize, Vec<T>) + Send))>,
     ),
 ) {
     loop {
@@ -545,7 +545,7 @@ fn drain_ready<T: Fetched>(
     (jobs, spans): (&[FetchJob], &[u64]),
     (state, consumer): (
         &Mutex<PipeState<T>>,
-        &Mutex<(&mut Straddling, &mut (impl FnMut(usize, &[T]) + Send))>,
+        &Mutex<(&mut Straddling, &mut (impl FnMut(usize, Vec<T>) + Send))>,
     ),
 ) {
     let Ok(mut st) = state.lock() else {

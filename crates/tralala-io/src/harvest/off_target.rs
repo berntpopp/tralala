@@ -182,7 +182,7 @@ pub(crate) fn recruit_off_target_reads<R: IndexedAlignments + Send>(
             (&jobs, &park),
             FetchMode::Full,
             window_bp,
-            |_, records| push_recruits(records, locus_reads, &mut seen),
+            |_, records| push_recruits(&records, locus_reads, &mut seen),
         );
     }
     let (hit_qnames, hit_intervals) = probe_off_target(
@@ -205,7 +205,7 @@ pub(crate) fn recruit_off_target_reads<R: IndexedAlignments + Send>(
         (&hit_jobs, &park),
         FetchMode::Lite(LiteFilter::whole_only(&whole)),
         window_bp,
-        |_, records| push_recruits(records, locus_reads, &mut seen),
+        |_, records| push_recruits(&records, locus_reads, &mut seen),
     )
 }
 
@@ -256,7 +256,7 @@ fn probe_off_target<R: IndexedAlignments + Send>(
         FetchMode::Lite(LiteFilter::whole_only(&|_| false)),
         window_bp,
         |ref_id, probes| {
-            for p in probes {
+            for p in &probes {
                 let Some((q, idxs, pos0)) = &p.hit else {
                     continue;
                 };

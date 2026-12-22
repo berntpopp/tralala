@@ -4,7 +4,7 @@
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::BTreeMap;
 use tralala_core::catalog::LocusSpec;
-use tralala_core::genotype::{RawReadRecord, ReadBag};
+use tralala_core::genotype::{HeldRead, ReadBag};
 use tralala_core::num::usize_to_f64;
 
 use super::rescue_guard::WindowOrigin;
@@ -44,12 +44,11 @@ pub(super) fn build_rescue_plan(
     let mut plan = RescuePlan::default();
 
     for (loc_idx, (loc, bag)) in loci.iter().zip(locus_reads).enumerate() {
-        let bag = &bag.heads()[..];
         let mut mask_by_qname: FxHashMap<&[u8], u8> = FxHashMap::default();
         for r in bag {
-            if r.is_paired() && !r.is_secondary() && !r.is_supplementary() && !r.is_qc_fail() {
-                let bit = if r.is_second_in_pair() { 2 } else { 1 };
-                *mask_by_qname.entry(r.qname.as_slice()).or_insert(0) |= bit;
+            if is_primary_mate(r) {
+                let bit = if r.flag() & 0x80 != 0 { 2 } else { 1 };
+                *mask_by_qname.entry(r.qname()).or_insert(0) |= bit;
             }
         }
         collect_locus_missing_mates((loc_idx, loc, bag), &mask_by_qname, limits, &mut plan);
@@ -58,8 +57,13 @@ pub(super) fn build_rescue_plan(
     plan
 }
 
+/// Paired, and neither secondary, QC-fail nor supplementary.
+fn is_primary_mate(r: &HeldRead) -> bool {
+    r.flag() & (0x1 | 0x100 | 0x200 | 0x800) == 0x1
+}
+
 fn collect_locus_missing_mates(
-    locus_bundle: (usize, &LocusSpec, &[RawReadRecord]),
+    locus_bundle: (usize, &LocusSpec, &ReadBag),
     mask_by_qname: &FxHashMap<&[u8], u8>,
     (num_refs, max_windows): (usize, usize),
     plan: &mut RescuePlan,
@@ -71,31 +75,28 @@ fn collect_locus_missing_mates(
     let mut seen_qname: FxHashSet<&[u8]> = FxHashSet::default();
 
     for r in bag {
-        if !r.is_paired()
-            || r.is_unmapped()
-            || r.is_secondary()
-            || r.is_supplementary()
-            || r.is_qc_fail()
+        if !is_primary_mate(r) || r.flag() & 0x4 != 0 {
+            continue;
+        }
+        if mask_by_qname.get(r.qname()).copied().unwrap_or(0) == 3
+            || (r.mapq() < 10 && windows >= max_windows)
+            || !seen_qname.insert(r.qname())
         {
             continue;
         }
-        if mask_by_qname.get(r.qname.as_slice()).copied().unwrap_or(0) == 3
-            || (r.mapq < 10 && windows >= max_windows)
-            || !seen_qname.insert(r.qname.as_slice())
-        {
-            continue;
-        }
-        let want_bit = if r.is_first_in_pair() { 0x80 } else { 0x40 };
+        let want_bit = if r.flag() & 0x40 != 0 { 0x80 } else { 0x40 };
         // Every mate is rescued (as the streaming path does): a paralogous flank leaves the anchor
         // MAPQ 0 while its mate, carrying the long allele, is parked off-locus. Only confident
         // anchors feed the IRR capture-efficiency estimate; the classifier gates IRR anchors itself.
-        let near_boundary = r.mapq >= 10 && r.end0 >= near_beg && r.pos0 <= near_end;
-        let window = usize::try_from(r.next_ref_id)
+        let (pos0, end0) = r.ref_span();
+        let near_boundary = r.mapq() >= 10 && end0 >= near_beg && pos0 <= near_end;
+        let (mate_ref, mate_pos0) = r.mate_place();
+        let window = usize::try_from(mate_ref)
             .ok()
             .filter(|&m_ref| m_ref < num_refs)
-            .zip(u64::try_from(r.next_pos0).ok());
+            .zip(u64::try_from(mate_pos0).ok());
         plan.wanted_by_qname
-            .entry(r.qname.clone())
+            .entry(r.qname().to_vec())
             .or_default()
             .push(WantedTarget {
                 loc_idx,
