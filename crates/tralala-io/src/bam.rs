@@ -3,6 +3,7 @@
 mod aux;
 #[cfg(any(test, feature = "test-support"))]
 mod encode;
+mod header_text;
 mod map_batch;
 mod reader;
 mod span_file;
@@ -40,7 +41,7 @@ pub struct BamContig {
 #[derive(Debug, Clone)]
 pub struct BamHeader {
     sam_text: String,
-    sample_name: Option<String>,
+    sample_names: Vec<String>,
     platform_hint: Option<&'static str>,
     contigs: Vec<BamContig>,
     by_name: FxHashMap<String, usize>,
@@ -75,8 +76,8 @@ impl BamHeader {
             raw_text.pop();
         }
         let sam_text = String::from_utf8_lossy(&raw_text).into_owned();
-        let sample_name = aux::parse_rg_sample_name(&sam_text);
-        let platform_hint = aux::parse_platform_hint(&sam_text);
+        let sample_names = header_text::sample_names(&sam_text);
+        let platform_hint = header_text::parse_platform_hint(&sam_text);
 
         let n_ref = read_nonneg_len(reader, "BAM n_ref")?;
         if n_ref > crate::MAX_INDEX_COUNT {
@@ -91,7 +92,7 @@ impl BamHeader {
         }
         Ok(Self {
             sam_text,
-            sample_name,
+            sample_names,
             platform_hint,
             contigs,
             by_name,
@@ -105,11 +106,18 @@ impl BamHeader {
         &self.sam_text
     }
 
-    /// Sample name extracted from `@RG\t...\tSM:<sample>`, if present.
+    /// Sample name extracted from the first `@RG\t...\tSM:<sample>`, if present.
     #[inline]
     #[must_use]
     pub fn sample_name(&self) -> Option<&str> {
-        self.sample_name.as_deref()
+        self.sample_names.first().map(String::as_str)
+    }
+
+    /// Every distinct `@RG SM` sample name, in header order.
+    #[inline]
+    #[must_use]
+    pub fn sample_names(&self) -> &[String] {
+        &self.sample_names
     }
 
     /// Sequencing platform hint (`"ont"`, `"hifi"`, `"pacbio"`, or `"sr"`) inferred from `@RG`/`@PG`.

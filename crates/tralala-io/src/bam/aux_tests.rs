@@ -91,33 +91,6 @@ fn omitted_mode_defaults_to_dot_and_post_delta_cpgs_count_as_zero() {
 }
 
 #[test]
-fn platform_hints_detect_ont_hifi_pacbio_and_short_read_headers() {
-    assert_eq!(
-        parse_platform_hint("@RG\tID:1\tPL:ONT\tSM:S1\n"),
-        Some("ont")
-    );
-    assert_eq!(
-        parse_platform_hint("@PG\tID:d\tPN:dorado\tCL:dorado basecaller\n"),
-        Some("ont")
-    );
-    assert_eq!(
-        parse_platform_hint("@RG\tID:1\tPL:PACBIO\tDS:READTYPE=CCS\n"),
-        Some("hifi")
-    );
-    assert_eq!(
-        parse_platform_hint("@RG\tID:1\tPL:PACBIO\n@PG\tID:p\tPN:pbmm2\n"),
-        Some("hifi")
-    );
-    assert_eq!(
-        parse_platform_hint("@RG\tID:1\tPL:PACBIO\n@PG\tID:m\tPN:minimap2\n"),
-        Some("pacbio")
-    );
-    assert_eq!(parse_platform_hint("@RG\tID:1\tPL:ILLUMINA\n"), Some("sr"));
-    assert_eq!(parse_platform_hint("@RG\tID:1\tPL:ELEMENT\n"), Some("sr"));
-    assert_eq!(parse_platform_hint("@HD\tVN:1.6\n"), None);
-}
-
-#[test]
 fn parses_implicit_dot_multimod_multiseries_and_reverse_strand_5mc() {
     // 1) Explicit '.' mode: "ACGTCGCG" has 3 CpGs at indices 1, 4, 6.
     // Skipping delta=1 CpG (0.0) then calling 255 and 255 -> (0 + 1 + 1) / 3 = 2/3!
