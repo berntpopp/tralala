@@ -452,7 +452,7 @@ pub fn harvest_fastq_loci(
     (tech_hint, pure_irr): (TechMode, PureIrrParams),
 ) -> Result<HarvestedDataset, IoError> {
     let prep = prepare_loci_and_contigs(raw_loci, fasta, tech_hint)?;
-    let (locus_reads, global_irr_pool) =
+    let (locus_reads, global_irr_pool, note) =
         harvest_fastq_files(fastq1, fastq2, &prep.loci, &prep.ref_contexts, pure_irr)?;
     Ok(HarvestedDataset {
         sample_name: fallback_stem_name(fastq1),
@@ -465,7 +465,7 @@ pub fn harvest_fastq_loci(
         locus_reads,
         global_irr_pool,
         irr_sinks_used: false,
-        notes: Vec::new(),
+        notes: note.into_iter().collect(),
     })
 }
 
