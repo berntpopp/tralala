@@ -9,13 +9,13 @@
 //! It applies to every catalogue locus with a TRGT-syntax `STRUC`: TRGT BED and a BED whose 4th
 //! column is a `STRUC`. Pack loci (their own segment chain and counted segments) and
 //! ExpansionHunter `STRUC`s (`(CAG)*`, per-variant pure counts) are left as called. The call's
-//! other unit fields (`SUMCI`, `BOTH_GE`, `MOSAIC_REPCN`) and spanning reads' units move with
-//! `REPCN`.
+//! other unit fields (`ALLR`, `ALIQR`, `SUMCI`, `BOTH_GE`, `MOSAIC_REPCN`) and spanning reads'
+//! units move with `REPCN`.
 
 use serde::{Deserialize, Serialize};
 
 use crate::genotype::read_evidence::EvidenceKind;
-use crate::genotype::types::{CalledAllele, LocusCall};
+use crate::genotype::types::{CalledAllele, LocusCall, UnitSpread};
 
 /// `MC` convention of a TRGT-catalogue call.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -103,7 +103,8 @@ fn convert(c: &mut LocusCall, extra: &[u32], p: CatalogMcParams) {
     move_unit_fields(c, &shifts);
 }
 
-/// `a` in the convention, returning its `REPCN` shift. An unknown `MC` (empty) takes the
+/// `a` in the convention (its reads' `spread`, `ALLR` and `ALIQR`, moved with it), returning its
+/// `REPCN` shift. An unknown `MC` (empty) takes the
 /// total: its literal units are known even when its tract split is not.
 fn convert_allele(a: &mut CalledAllele, extra: &[u32], first: bool) -> i64 {
     let old = a.repcn;
@@ -118,6 +119,13 @@ fn convert_allele(a: &mut CalledAllele, extra: &[u32], first: bool) -> i64 {
     };
     let d = i64::from(a.repcn) - i64::from(old);
     (a.ci_lo, a.ci_hi) = (moved(a.ci_lo, d), moved(a.ci_hi, d));
+    a.spread = a.spread.map(|s| UnitSpread {
+        min: moved(s.min, d),
+        q1: moved(s.q1, d),
+        q3: moved(s.q3, d),
+        max: moved(s.max, d),
+        support: s.support,
+    });
     d
 }
 
