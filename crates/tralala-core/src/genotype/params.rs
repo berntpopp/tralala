@@ -4,8 +4,6 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::types::TechMode;
-
 /// Short-read genotyper model parameters (defaults: the tuned values).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -532,15 +530,8 @@ pub struct ShortModelParams {
     pub mut_long_hp_insample_min_obs: u32,
     /// Standard errors added to the in-sample slip share before it is the null (`1.0`).
     pub mut_long_hp_insample_z: f64,
-}
-
-/// Long-read homopolymer-slip null settings (ONT/CLR), from [`ShortModelParams`].
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct HpNull {
-    pub(crate) min_run: u32,
-    pub(crate) err: f64,
-    pub(crate) min_obs: u32,
-    pub(crate) z: f64,
+    /// Haplotypes and negatives of the long-read `<VNTRMUT>` call.
+    pub mut_long: crate::repeat_mut::LongMutParams,
 }
 
 #[path = "params_default.rs"]
@@ -549,16 +540,6 @@ mod defaults;
 mod rules;
 
 impl ShortModelParams {
-    /// Homopolymer-slip null settings for long reads; ONT/CLR only.
-    pub(crate) fn long_hp_null(&self, tech: TechMode) -> Option<HpNull> {
-        matches!(tech, TechMode::Ont | TechMode::Clr).then_some(HpNull {
-            min_run: self.mut_long_hp_min_run,
-            err: self.mut_long_hp_indel_err,
-            min_obs: self.mut_long_hp_insample_min_obs,
-            z: self.mut_long_hp_insample_z,
-        })
-    }
-
     /// These params for a read technology: long reads keep [`Self::long_low_qual_mean_q`].
     #[must_use]
     pub const fn for_read_tech(self, long_read: bool) -> Self {
@@ -678,6 +659,7 @@ impl ShortModelParams {
             .chain(&self.long_censored.rules())
             .chain(&self.long_consensus.rules())
             .chain(&self.long_slip.rules())
+            .chain(&self.mut_long.rules())
             .chain(&self.mosaic_gq.rules())
             .chain(&self.hemizygous.rules())
             .chain(&self.haplotags.rules())
