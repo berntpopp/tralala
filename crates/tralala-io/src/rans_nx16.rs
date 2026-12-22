@@ -15,8 +15,14 @@ const LOWER: u32 = 1 << 15;
 /// Largest output accepted for one stream (guards a corrupt length against a huge allocation).
 const MAX_LEN: usize = 1 << 30;
 
+/// Corrupt (or crafted) `CRAM` data: no decoder is to be tried on it.
 pub(crate) fn bad(what: &str) -> Error {
-    Error::new(ErrorKind::InvalidData, format!("rANS Nx16: {what}"))
+    Error::new(ErrorKind::InvalidData, format!("corrupt CRAM data: {what}"))
+}
+
+/// A valid codec or encoding that only `noodles` reads: the caller falls back to it.
+pub(crate) fn unsupported(what: &str) -> Error {
+    Error::new(ErrorKind::Unsupported, format!("CRAM {what}"))
 }
 
 /// Byte cursor over a compressed stream.

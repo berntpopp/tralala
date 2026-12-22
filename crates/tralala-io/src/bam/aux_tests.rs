@@ -91,33 +91,6 @@ fn omitted_mode_defaults_to_dot_and_post_delta_cpgs_count_as_zero() {
 }
 
 #[test]
-fn platform_hints_detect_ont_hifi_pacbio_and_short_read_headers() {
-    assert_eq!(
-        parse_platform_hint("@RG\tID:1\tPL:ONT\tSM:S1\n"),
-        Some("ont")
-    );
-    assert_eq!(
-        parse_platform_hint("@PG\tID:d\tPN:dorado\tCL:dorado basecaller\n"),
-        Some("ont")
-    );
-    assert_eq!(
-        parse_platform_hint("@RG\tID:1\tPL:PACBIO\tDS:READTYPE=CCS\n"),
-        Some("hifi")
-    );
-    assert_eq!(
-        parse_platform_hint("@RG\tID:1\tPL:PACBIO\n@PG\tID:p\tPN:pbmm2\n"),
-        Some("hifi")
-    );
-    assert_eq!(
-        parse_platform_hint("@RG\tID:1\tPL:PACBIO\n@PG\tID:m\tPN:minimap2\n"),
-        Some("pacbio")
-    );
-    assert_eq!(parse_platform_hint("@RG\tID:1\tPL:ILLUMINA\n"), Some("sr"));
-    assert_eq!(parse_platform_hint("@RG\tID:1\tPL:ELEMENT\n"), Some("sr"));
-    assert_eq!(parse_platform_hint("@HD\tVN:1.6\n"), None);
-}
-
-#[test]
 fn parses_implicit_dot_multimod_multiseries_and_reverse_strand_5mc() {
     // 1) Explicit '.' mode: "ACGTCGCG" has 3 CpGs at indices 1, 4, 6.
     // Skipping delta=1 CpG (0.0) then calling 255 and 255 -> (0 + 1 + 1) / 3 = 2/3!
@@ -238,7 +211,7 @@ fn decode_lite_matches_full_except_qual_and_cpg_and_promotes_cg_tag() {
 
 #[test]
 fn raw_reference_end0_matches_full_decode_and_defers_cg_placeholder() {
-    use super::super::reader::{encode_bam_record, raw_reference_end0};
+    use super::super::{encode::encode_bam_record, reader::raw_reference_end0};
     use crate::bgzf::VirtualOffset;
     let raw_block = |rec: &BamRecord| {
         let mut out = Vec::new();
@@ -282,4 +255,29 @@ fn raw_reference_end0_matches_full_decode_and_defers_cg_placeholder() {
     };
     assert_eq!(raw_reference_end0(&raw_block(&long), 100), None);
     assert_eq!(raw_reference_end0(&[0_u8; 8], 100), None);
+}
+
+#[test]
+fn an_unmapped_read_may_carry_any_cigar_and_a_mapped_one_may_not() {
+    // As htslib: samtools 1.19 views and indexes an unmapped read of 50 bp with `100M`, and stops
+    // at a mapped one ("CIGAR and query sequence lengths differ").
+    let read = |flag, len| BamRecord {
+        flag,
+        cigar: vec![CigarOp::new(CigarKind::Match, len).unwrap()],
+        seq: vec![b'A'; 50],
+        pos0: 110,
+        ..BamRecord::default()
+    };
+    let mut bad = read(0x4, 100);
+    decode_aux_block(b"", &mut bad, false).unwrap();
+    assert_eq!((bad.cigar.len(), bad.reference_end0()), (0, 111));
+    // One that fits the read stays as it is in the file.
+    let mut fits = read(0x4, 50);
+    decode_aux_block(b"", &mut fits, false).unwrap();
+    assert_eq!(fits.cigar.len(), 1);
+    let err = decode_aux_block(b"", &mut read(0, 100), true).unwrap_err();
+    assert!(
+        err.to_string()
+            .contains("CIGAR query length 100 != l_seq 50")
+    );
 }

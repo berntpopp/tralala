@@ -157,14 +157,8 @@ fn sweep(
         .unwrap();
     let irr = pool
         .install(|| {
-            let fetch = (
-                &sinks[..],
-                usize::MAX,
-                u64::MAX,
-                gate,
-                tralala_core::genotype::ShortModelParams::default().min_anchor_bp,
-            );
-            rescue_mates_and_harvest_sinks((&mut reader, &open), (&loci, &ctxs), &mut reads, fetch)
+            let fetch = sweep_of(&sinks, &gate);
+            rescue_mates_and_harvest_sinks((&mut reader, &open), (&loci, &ctxs), &mut reads, &fetch)
         })
         .unwrap();
     let locus = loci.into_iter().next().unwrap();
@@ -249,14 +243,8 @@ fn a_pure_pair_never_routes_to_a_locus_of_another_motif() {
         .unwrap();
     let irr = pool
         .install(|| {
-            let fetch = (
-                &sinks[..],
-                usize::MAX,
-                u64::MAX,
-                gate,
-                tralala_core::genotype::ShortModelParams::default().min_anchor_bp,
-            );
-            rescue_mates_and_harvest_sinks((&mut reader, &open), (&loci, &ctxs), &mut reads, fetch)
+            let fetch = sweep_of(&sinks, &gate);
+            rescue_mates_and_harvest_sinks((&mut reader, &open), (&loci, &ctxs), &mut reads, &fetch)
         })
         .unwrap();
     assert_eq!(
@@ -288,6 +276,22 @@ fn a_junction_piece_below_the_key_length_is_not_routed() {
     );
 }
 
+/// A sweep of `sinks` under `gate`, without rescue window or fetch window limits.
+fn sweep_of<'a>(
+    sinks: &'a [SinkTract],
+    sink_gate: &SinkGateParams,
+) -> crate::harvest::SinkSweep<'a> {
+    crate::harvest::SinkSweep {
+        sinks,
+        model: tralala_core::genotype::ShortModelParams {
+            max_rescue_windows_per_locus: usize::MAX,
+            sink_fetch_window_bp: u64::MAX,
+            sink_gate: *sink_gate,
+            ..tralala_core::genotype::ShortModelParams::default()
+        },
+    }
+}
+
 /// The sweep gate of these tests: only reads in sink tracts pool, junction routing `on`.
 fn routing_gate(on: bool) -> SinkGateParams {
     let mut gate = SinkGateParams {
@@ -307,10 +311,8 @@ fn junction_routing_is_off_by_default() {
 }
 
 fn run_samtools(args: &[&str]) -> bool {
-    std::process::Command::new("samtools")
-        .args(args)
-        .output()
-        .is_ok_and(|o| o.status.success())
+    crate::test_support::samtools(args).unwrap();
+    true
 }
 
 fn write_junction_sam(sam: &std::path::Path, c0_len: usize, c1_len: usize, pairs: &[BamRecord]) {
@@ -414,7 +416,7 @@ fn route_cram_and_check(
         let sib = cr.siblings();
         let (mut c_reads, c_open) = (vec![ReadBag::default()], || sib.open());
         let c_irr =
-            rescue_mates_and_harvest_sinks((&mut cr, &c_open), (loci, ctxs), &mut c_reads, fetch)
+            rescue_mates_and_harvest_sinks((&mut cr, &c_open), (loci, ctxs), &mut c_reads, &fetch)
                 .unwrap();
         assert_eq!(&c_irr.counts_by_motif, want.0);
         assert_eq!(jx_reads_of(&c_reads), want.1, "CRAM routed must match BAM");
@@ -427,7 +429,11 @@ fn route_cram_and_check(
 /// `CRAM` preserves `next_ref_id`/`next_pos0` so mapped mates are fetched identically to `BAM`.
 #[test]
 fn route_junctions_preserves_bam_qualities_and_cram_mate_parity() {
-    if !run_samtools(&["--version"]) {
+    if !crate::test_support::samtools_ready(
+        "route_junctions_preserves_bam_qualities_and_cram_mate_parity",
+    )
+    .unwrap()
+    {
         return;
     }
     let dir = std::env::temp_dir().join(format!("tralala_jx_bc_{}", std::process::id()));
@@ -450,19 +456,13 @@ fn route_junctions_preserves_bam_qualities_and_cram_mate_parity() {
         motif: tralala_core::seq::canonical_motif(b"GGCCCC"),
         long_read: false,
     }];
-    let fetch = (
-        &sinks[..],
-        usize::MAX,
-        u64::MAX,
-        routing_gate(true),
-        tralala_core::genotype::ShortModelParams::default().min_anchor_bp,
-    );
+    let fetch = sweep_of(&sinks, &routing_gate(true));
     let mut br = crate::bam::BamIndexedReader::open(&bam).unwrap();
     let (mut b_reads, b_open) = (vec![ReadBag::default()], || {
         crate::bam::BamIndexedReader::open(&bam)
     });
     let b_irr =
-        rescue_mates_and_harvest_sinks((&mut br, &b_open), (&loci, &ctxs), &mut b_reads, fetch)
+        rescue_mates_and_harvest_sinks((&mut br, &b_open), (&loci, &ctxs), &mut b_reads, &fetch)
             .unwrap();
     let b_jx = jx_reads_of(&b_reads);
     assert_eq!(b_irr.counts_by_motif.values().sum::<u32>(), 1);
@@ -524,7 +524,11 @@ fn check_lite_filter_parity<R: IndexedAlignments>(rdr: &mut R, iv: &[(u64, u64)]
 
 #[test]
 fn lite_filter_skip_and_drop_match_full_decode_on_bam_and_cram() {
-    if !run_samtools(&["--version"]) {
+    if !crate::test_support::samtools_ready(
+        "lite_filter_skip_and_drop_match_full_decode_on_bam_and_cram",
+    )
+    .unwrap()
+    {
         return;
     }
     let dir = std::env::temp_dir().join(format!("tralala_lite_filt_{}", std::process::id()));

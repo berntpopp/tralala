@@ -101,8 +101,8 @@ thread_local! {
         const { [const { std::cell::Cell::new(0) }; FIELDS] };
 }
 
-/// This thread's `(fetches, chunks, reads, bytes, records)` so far (tests only).
-#[cfg(test)]
+/// This thread's `(fetches, chunks, reads, bytes, records)` so far (CRAM tests only).
+#[cfg(all(test, feature = "cram"))]
 pub(crate) fn thread_counts() -> [u64; 5] {
     THREAD.with(|t| [FETCHES, CHUNKS, READS, BYTES, RECORDS].map(|f| t[f].get()))
 }

@@ -35,11 +35,14 @@ pub mod error;
 pub mod fasta;
 pub mod fastq;
 pub mod harvest;
+pub mod input_check;
 pub mod io_stats;
 #[cfg(feature = "cram")]
 mod rans4x8;
 #[cfg(feature = "cram")]
 mod rans_nx16;
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_support;
 #[cfg(feature = "cram")]
 mod tok3;
 

@@ -8,6 +8,7 @@ mod cli_help;
 mod cli_values;
 mod emit;
 mod headers;
+mod input_notes;
 mod inspect;
 mod output;
 mod provenance;

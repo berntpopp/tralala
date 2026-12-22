@@ -97,7 +97,7 @@ impl CachedFai {
     }
 
     /// Returns the 0-based `.fai` contig index of `name`, if present.
-    #[inline]
+    #[cfg(any(test, feature = "test-support"))]
     #[must_use]
     pub fn contig_index(&self, name: &str) -> Option<usize> {
         self.by_name.get(name).copied()
