@@ -60,21 +60,21 @@ pub(super) fn spanning_repeat_bound(
         bound.map_or((0, None), |(b, tail)| (raw_bp.min(b), Some(tail)));
 }
 
+/// Far bases of partial `p` that its far flank explains best, by more than `min_llr`.
+pub(super) fn far_flank_bp(p: &FlankingPartialFrag, min_llr: f64) -> u32 {
+    let better =
+        |best: (usize, f64), (b, &x): (usize, &f64)| if x > best.1 { (b, x) } else { best };
+    let (bp, _) = p.far_llrs.iter().enumerate().fold((0, min_llr), better);
+    u32::try_from(bp).unwrap_or(u32::MAX)
+}
+
 /// A partial's whole units in bp, less the far bases its far flank explains best, by more than
 /// `min_llr`: a near-motif flank piece in a clip (TCF4 `GGA` beside `(GCA)n`) decomposes as
 /// mismatched units, while a sub-mismatch score is noise and keeps the bound on whole units.
 pub(super) fn partial_bound_bp(p: &FlankingPartialFrag, unit: u32, min_llr: f64) -> u32 {
-    let (far_bp, _) =
-        p.far_llrs.iter().enumerate().fold(
-            (0, min_llr),
-            |best, (b, &x)| {
-                if x > best.1 { (b, x) } else { best }
-            },
-        );
-    let far_bp = u32::try_from(far_bp).unwrap_or(u32::MAX);
     p.min_units
         .saturating_mul(unit)
-        .min(p.overhang_bp.saturating_sub(far_bp))
+        .min(p.overhang_bp.saturating_sub(far_flank_bp(p, min_llr)))
 }
 
 #[cfg(test)]
