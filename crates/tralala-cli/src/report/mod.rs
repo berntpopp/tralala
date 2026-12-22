@@ -61,7 +61,8 @@ OPTIONS:
         --date <TEXT>                 Date shown in the header [default: none]
         --max-reads-per-allele <N>    Pileup rows per allele [default: 16]
         --redact                      Leave out the reads' names (file and SM tag), the command line and all directories;
-                                      the sample name stays only if `call -s` set it
+                                      the sample name stays only if `call -s` set it; packs and the reference
+                                      index keep their file names, unless these repeat a name of the reads
     -h, --help                        Print help";
 
 pub(crate) fn parse_report_subcommand(parser: &mut lexopt::Parser) -> Result<Command, String> {
