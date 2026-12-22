@@ -217,14 +217,15 @@ struct PairedFastqEnv<'a> {
 }
 
 /// Harvests single-end or long-read `FASTQ` (`--fastq`) or paired-end `FASTQ` (`--fastq` + `--fastq2`)
-/// across `loci` using an inverted `21`-mer bait index (`O(read_len)` per read).
+/// across `loci` using an inverted `21`-mer bait index (`O(read_len)` per read). Also returns a
+/// note if both files state the same mate number ([`PairedFastqReader::same_mate_note`]).
 pub fn harvest_fastq_files(
     fastq1: &Path,
     fastq2: Option<&Path>,
     loci: &[LocusSpec],
     ref_contexts: &[LocusRefContext],
     pure_irr: PureIrrParams,
-) -> Result<(Vec<ReadBag>, GlobalIrrPool), IoError> {
+) -> Result<(Vec<ReadBag>, GlobalIrrPool, Option<String>), IoError> {
     let index = build_global_fastq_index(loci, ref_contexts)?;
     let motif_table = CatalogMotifTable {
         pure_irr,
@@ -239,18 +240,16 @@ pub fn harvest_fastq_files(
         motif_table: &motif_table,
     };
     let out = (&mut locus_reads[..], &mut counts_by_motif);
-    match fastq2 {
+    let note = match fastq2 {
         Some(fq2) => harvest_paired_stream((fastq1, fq2), &env, out)?,
-        None => harvest_single_stream(fastq1, &env, out)?,
-    }
+        None => harvest_single_stream(fastq1, &env, out).map(|()| None)?,
+    };
 
-    Ok((
-        locus_reads,
-        GlobalIrrPool {
-            counts_by_motif,
-            capture_efficiency: 1.0,
-        },
-    ))
+    let pool = GlobalIrrPool {
+        counts_by_motif,
+        capture_efficiency: 1.0,
+    };
+    Ok((locus_reads, pool, note))
 }
 
 /// What a read (or read pair) is evidence for.
@@ -353,7 +352,7 @@ fn harvest_paired_stream(
     (fq1, fq2): (&Path, &Path),
     env: &PairedFastqEnv<'_>,
     out: (&mut [ReadBag], &mut BTreeMap<Vec<u8>, u32>),
-) -> Result<(), IoError> {
+) -> Result<Option<String>, IoError> {
     let mut reader = PairedFastqReader::open(fq1, fq2)?;
     let fill = |batch: &mut FastqBatch| {
         let Some((v1, v2)) = reader.next_pair()? else {
@@ -366,7 +365,8 @@ fn harvest_paired_stream(
     let score = |b: &FastqBatch, i: usize, scratch: &mut CandidateScratch| {
         score_pair((b.get(i), b.get(i + 1)), env, scratch)
     };
-    harvest_batches(env, 2, fill, score, out)
+    harvest_batches(env, 2, fill, score, out)?;
+    Ok(reader.same_mate_note())
 }
 
 fn score_pair<'a>(

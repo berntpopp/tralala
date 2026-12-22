@@ -295,14 +295,16 @@ fn harvest_reads(
         print_notes(&ds.notes);
         Ok(ds)
     } else if let Some(ref fq1) = args.fastq {
-        harvest_fastq_loci(
+        let ds = harvest_fastq_loci(
             fq1,
             args.fastq2.as_deref(),
             fasta,
             raw_loci,
             (args.tech, sweep.model.sink_gate.pure_irr),
         )
-        .map_err(|e| format!("FASTQ harvest failed on '{}': {e}", fq1.display()))
+        .map_err(|e| format!("FASTQ harvest failed on '{}': {e}", fq1.display()))?;
+        print_notes(&ds.notes);
+        Ok(ds)
     } else {
         Err("missing input reads".to_owned())
     }
