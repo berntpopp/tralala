@@ -2,7 +2,8 @@
 
 use crate::automaton::DecompScratch;
 use crate::genotype::fragment::{
-    ClassifyEnv, FlankingPartialFrag, SpanningPairFrag, try_flanking_partial,
+    ClassifyEnv, FlankingPartialFrag, SpanningPairFrag, left_side_anchor, right_side_anchor,
+    try_flanking_partial,
 };
 use crate::genotype::fragment_anchor::ReadAnchorHit;
 use crate::genotype::types::RawReadRecord;
@@ -80,4 +81,24 @@ pub(super) fn outer_pair_ref_span(r1: &RawReadRecord, r2: &RawReadRecord) -> Opt
     let u_l = r1.pos0.min(r2.pos0);
     let u_r = r1.end0.max(r2.end0);
     (u_r > u_l && u_r - u_l <= 5_000).then_some(u_r - u_l)
+}
+
+/// A pair anchored in both flanks, neither mate enclosing the repeat.
+pub(super) fn try_pair_spanning(
+    pair: (&RawReadRecord, &RawReadRecord),
+    anchors: (&ReadAnchorHit, &ReadAnchorHit),
+    mapq: u8,
+    env: &ClassifyEnv<'_>,
+) -> Option<SpanningPairFrag> {
+    let (r1, r2) = pair;
+    let (h1, h2) = anchors;
+    let span_12 = left_side_anchor(r1, h1, env).zip(right_side_anchor(r2, h2, env));
+    let span_21 = left_side_anchor(r2, h2, env).zip(right_side_anchor(r1, h1, env));
+    let ((u_l, ov_l), (u_r, ov_r)) = span_12.or(span_21)?;
+    (u_r > u_l).then_some(SpanningPairFrag {
+        obs_ref_span: u_r - u_l,
+        min_repeat_bp: ov_l.max(ov_r),
+        mapq,
+        far_tail: None,
+    })
 }

@@ -197,13 +197,12 @@ pub(super) fn spanning_far_weight(
     Some((x - peak).exp().max(p.short_floor_eps))
 }
 
-pub(super) fn flanking_partial_point_rate(
+/// Factor of a partial on another class than its own.
+pub(super) fn partial_branch_factor(
     f: &FlankingPartialFrag,
-    (repcn, len_bp): (u32, u32),
     branch: &ActiveBranch,
-    profile: &SampleProfile,
+    p: &ShortModelParams,
 ) -> f64 {
-    let p = &profile.short_model;
     let shows = branch.branch_idx.is_none() || f.crosses_literal;
     let mismatch = if f.branch_id != branch.branch_id && shows {
         p.branch_mismatch_penalty
@@ -212,7 +211,17 @@ pub(super) fn flanking_partial_point_rate(
     };
     let class_fit = branch.branch_idx.and_then(|i| f.class_fit.get(i));
     // A literal mismatch and a class vote are the same evidence: the stronger counts once.
-    let branch_pen = mismatch.min(class_fit.copied().unwrap_or(1.0));
+    mismatch.min(class_fit.copied().unwrap_or(1.0))
+}
+
+pub(super) fn flanking_partial_point_rate(
+    f: &FlankingPartialFrag,
+    (repcn, len_bp): (u32, u32),
+    branch: &ActiveBranch,
+    profile: &SampleProfile,
+) -> f64 {
+    let p = &profile.short_model;
+    let branch_pen = partial_branch_factor(f, branch, p);
     // A tail that crosses every variable segment shows the count itself, not a lower bound.
     if f.closes_count && f.branch_id == branch.branch_id {
         let min_c = branch.min_counted_units;
@@ -286,7 +295,7 @@ fn far_tails_weighed(branch: &ActiveBranch) -> bool {
 /// catalog source. A segment of several units (pack chain, TRGT IUPAC `(GCN)n`) is still one
 /// tract when the units share a length (`len_bp` is then the tail's bp); interleaved lengths
 /// within one segment (pack `TTTTA`/`TA`/`TTA`) fail `single_unit_geometry`, as on TRGT.
-fn tail_weighed(f: &FlankingPartialFrag, branch: &ActiveBranch) -> bool {
+pub(super) fn tail_weighed(f: &FlankingPartialFrag, branch: &ActiveBranch) -> bool {
     far_tails_weighed(branch)
         || (f.branch_id == branch.branch_id
             && one_tract_geometry(branch)
