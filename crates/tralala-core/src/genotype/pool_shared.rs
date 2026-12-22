@@ -217,7 +217,7 @@ pub(super) fn flag_shared<S: LocusSource>(
     calls
 }
 
-/// `meta` plus the `PoolShared` `FILTER` line (and the `THIN_PM1`, `LONGER_READS`, `EXPANSION_EVIDENCE`, `PARTIAL_CLASS_<CLASS>` flag lines) when a call
+/// `meta` plus the `PoolShared` and `ParUnresolved` `FILTER` lines (and the `THIN_PM1`, `LONGER_READS`, `EXPANSION_EVIDENCE`, `PARTIAL_CLASS_<CLASS>` flag lines) when a call
 /// carries the flag.
 pub(crate) fn header_meta(meta: &[String], calls: &[LocusCall]) -> Vec<String> {
     let used = |flag: &str| (calls.iter()).any(|c| c.str_flags.iter().any(|f| f == flag));
@@ -234,6 +234,8 @@ pub(crate) fn header_meta(meta: &[String], calls: &[LocusCall]) -> Vec<String> {
     }
     let tie = super::paralog_tie::PARALOG_UNRESOLVED_FLAG;
     out.extend(used(tie).then(|| super::paralog_tie::PARALOG_UNRESOLVED_META.to_owned()));
+    let par = super::par_split::PAR_UNRESOLVED_FLAG;
+    out.extend(used(par).then(|| super::par_split::PAR_UNRESOLVED_META.to_owned()));
     let ev = super::expansion_evidence::EXPANSION_EVIDENCE_FLAG;
     out.extend(used(ev).then(|| super::expansion_evidence::EXPANSION_EVIDENCE_META.to_owned()));
     out.extend(super::long::second_allele::header_lines(calls));
