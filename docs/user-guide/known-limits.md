@@ -32,6 +32,8 @@ there is one. Check the release notes of the version you run; this page is updat
   that at this depth. Read the depth together with the status.
 - At 10 reads or fewer, a single chimeric read past a pathogenic threshold makes a locus `inconclusive`
   (`SECOND_ALLELE_SUSPECT`).
+- Two or more reads that break off beside a locus and go on in a foreign repeat of a motif its pack counts cannot be
+  told from an expansion (for example an `AC` repeat beside *TYMS*).
 - Two adjacent SNVs just outside a repeat can still shift one allele by a unit
   ([#105](https://github.com/berntpopp/tralala/issues/105)).
 - Hets whose alleles have the same length and that have no flanking SNVs can still be called homozygous at the
