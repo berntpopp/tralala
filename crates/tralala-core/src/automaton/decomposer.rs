@@ -178,24 +178,10 @@ fn run_raw_branch_dp(
     scratch: &mut DecompScratch,
 ) -> Option<RawDpPath> {
     let motif_slots = locus.motifs_ref_oriented.len();
-    let slack = if locus.has_repeat_mut_rules() {
-        18.0
-    } else {
-        0.0
-    };
-    let raw_view = PackSliceView {
-        seq: view.seq,
-        quals: view.quals,
-        min_ln_likelihood: if view.min_ln_likelihood.is_finite() {
-            view.min_ln_likelihood - slack
-        } else {
-            f64::NEG_INFINITY
-        },
-    };
     if max_branch_unit_len(branch) <= BASE_DP_MAX_UNIT_LEN {
         run_base_dp(
             branch,
-            raw_view,
+            view,
             motif_slots,
             (locus.orientation_flip, is_partial),
             &mut scratch.base_dp,
@@ -204,7 +190,7 @@ fn run_raw_branch_dp(
         let var_band = max_locus_variant_band(locus);
         run_unit_viterbi(
             branch,
-            raw_view,
+            view,
             motif_slots,
             (locus.orientation_flip, is_partial, var_band),
             &mut scratch.unit_vit,
@@ -235,9 +221,6 @@ pub(crate) fn decompose_branch_with_spans(
         scan_unit_variants(locus, branch, view.seq, &raw.unit_spans);
     let adj_edits = raw.total_edits.saturating_sub(rescued_edits);
     let final_ln = 4.5_f64.mul_add(f64::from(rescued_edits), raw.ln_likelihood);
-    if final_ln < view.min_ln_likelihood {
-        return None;
-    }
     let denom = usize_to_f64(view.seq.len().max(1));
     let purity = if view.seq.is_empty() {
         1.0
@@ -318,7 +301,6 @@ pub(crate) fn decompose_spans_for_branch(
     let view = PackSliceView {
         seq: slice_pack,
         quals: quals_pack,
-        min_ln_likelihood: f64::NEG_INFINITY,
     };
     let out = decompose_branch_with_spans(locus, branch_idx, view, is_partial, scratch);
     scratch.orient_buf = local_orient;
@@ -366,7 +348,6 @@ fn decompose_slice_core(
     let view = PackSliceView {
         seq: slice_pack,
         quals: quals_pack,
-        min_ln_likelihood: f64::NEG_INFINITY,
     };
     let mut best: Option<(f64, DecompositionResult, Vec<UnitSpanRecord>)> = None;
     let mut branch_scores = Vec::with_capacity(locus.branches.len());

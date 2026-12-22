@@ -246,8 +246,24 @@ fn register_catalog_variants(
                 avg_mut_windows: win_acc / usize_to_f64(win_n.max(1)),
                 junction: None,
             });
+        } else {
+            forget_hypothesis(hyp_idx, env);
         }
     }
+}
+
+/// Drops what an unregistered hypothesis left under its index: the next one takes that index and
+/// would count this one's wild-type and minus-slip `k`-mers as its own.
+fn forget_hypothesis(idx: u16, env: &mut BuildEnv<'_>) {
+    for roles in env.roles.values_mut() {
+        roles.retain(|r| {
+            !matches!(r, ShortKmerRole::Mutant { hyp_idx, .. }
+                | ShortKmerRole::WildType { hyp_idx, .. }
+                | ShortKmerRole::MinusSlip(hyp_idx) if *hyp_idx == idx)
+        });
+    }
+    env.roles.retain(|_, roles| !roles.is_empty());
+    env.head_edits.retain(|e| e.hyp_idx != idx);
 }
 
 /// Whether some pathogenic rule takes `net_len` at one of its own unit indices: `k`-mers do not
@@ -617,68 +633,5 @@ impl ShortRepeatMutIndex {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::catalog::load_pack_json;
-    use crate::genotype::{AssayMode, PcrMode, RawReadRecord};
-    use crate::repeat_mut::{ShortMutEvalEnv, evaluate_short_repeat_mut};
-
-    #[test]
-    fn zero_read_shortcut_matches_full_index_evaluation() -> Result<(), String> {
-        let muc1 = load_pack_json(
-            include_str!("../../../../packs/ADTKD_MUC1/pack.json"),
-            "hg38",
-        )
-        .map_err(|e| e.to_string())?;
-        let mk_env = |reads| ShortMutEvalEnv {
-            locus: &muc1,
-            reads,
-            ploidy: 2,
-            assay: AssayMode::Wgs,
-            pcr: PcrMode::PcrFree,
-            est_units_per_hap: 20.0,
-            adapters: crate::genotype::ShortModelParams::default().adapters,
-            left_flank: b"ACGTTGCATGACCTAGGTCAGACGTTGCATG",
-            ref_repeat: b"",
-            novel_floor: (8.0, 4, 8.0),
-        };
-        let empty = evaluate_short_repeat_mut(&mk_env(&[]));
-        // One zero-length read skips the empty-read shortcut and exercises the full slow path.
-        let one_blank = [RawReadRecord::default()];
-        let slow = evaluate_short_repeat_mut(&mk_env(&one_blank));
-        assert_eq!(format!("{empty:?}"), format!("{slow:?}"));
-        assert_eq!(empty.hap_depth.to_bits(), slow.hap_depth.to_bits());
-        // Cached `repeat_mut_cache` short-circuits `has_empty_read_index` without rebuilding.
-        assert!(muc1.repeat_mut_index().is_some());
-        assert!(has_empty_read_index(&muc1));
-        // Non-frameshift-only locus must not trigger the zero-read shortcut.
-        let mut non_fs = muc1.clone();
-        non_fs.variant_rules.clear();
-        for v in &mut non_fs.variants {
-            v.is_frameshift = false;
-        }
-        assert!(!has_empty_read_index(&non_fs));
-        assert!(ShortRepeatMutIndex::compile(&non_fs).is_none());
-        // Malformed frameshift variant (out-of-range edit) must not diverge from `compile()`.
-        let mut bad_edit = muc1.clone();
-        bad_edit.variant_rules.clear();
-        bad_edit.variants.retain(|v| v.is_frameshift);
-        for v in &mut bad_edit.variants {
-            for e in &mut v.edits {
-                e.start_1based = 9_999;
-            }
-        }
-        assert!(!has_empty_read_index(&bad_edit));
-        assert!(ShortRepeatMutIndex::compile(&bad_edit).is_none());
-        let bad_rep = evaluate_short_repeat_mut(&ShortMutEvalEnv {
-            locus: &bad_edit,
-            ..mk_env(&[])
-        });
-        assert_eq!(
-            bad_rep.status,
-            crate::repeat_mut::RepeatMutStatus::default()
-        );
-        assert_eq!(bad_rep.hap_depth.to_bits(), 0.0_f64.to_bits());
-        Ok(())
-    }
-}
+#[path = "short_index_tests.rs"]
+mod tests;

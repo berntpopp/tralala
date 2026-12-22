@@ -33,12 +33,20 @@ missing), no allele is low-support or somatic, and `STR_ZYG` is not `inconclusiv
 
 | FILTER | Set when |
 | --- | --- |
-| `LowDepth` | Single-copy or spanning read depth at the locus is below the floor needed to rule a mutation out |
-| `AlleleDropout` | Suspected loss of the long allele in a heterozygous amplicon |
+| `LowDepth` | The reads cannot rule a mutation out. Short reads: single-copy depth below the floor. Long reads: fewer than 4 spanning reads per copy (without 3 spanning reads a mutation can be found but never ruled out), or a het carrier could show as few mutant reads as were seen with a chance above `mut_long.max_carrier_miss` (1 %), given how many units these reads read cleanly |
+| `AlleleDropout` | Suspected loss of one allele: under 5 spanning reads of the rarer haplotype in an amplicon or in a sample phased as het, or haplotagged long reads (at least 8, and half of the spanning reads) of which under 10 % come from one of the two copies (`mut_long.dropout_*`, `mut_long.hap_min_tagged_frac`) |
 | `StrandBias` | All mutant support is on one sequencing strand |
 | `NovelReview` | A mutation not in the catalogue, found by the frame rule; needs review |
-| `HpNoise` | Long-read homopolymer slips in this sample are too frequent to rule out a het frameshift in that run: absence is not evidence |
+| `HpNoise` | Long-read homopolymer slips in this sample are too frequent to rule out a het frameshift in that run: some reads show the edit, too few to call it and too many to exclude a carrier. Absence is not evidence |
 | `WideCI` | Short reads: a weak call on an allele whose 95% interval is too wide to place it |
+
+**When long reads say `not_detected`.** A sample without a call is `not_detected` only when, for a mutation no
+read shows and for every catalogued one that some reads show, a het carrier would show that few mutant reads
+with a chance of at most `mut_long.max_carrier_miss`. The carrier's expected share is the share of units read
+without an indel, halved for two copies. Reads split by haplotype (two allele lengths, or haplotags) are
+tested per haplotype, which needs fewer reads. Error-free reads need 8 spanning reads;
+reads with many indels need more, and very noisy ones never reach it. When haplotags split alleles of one
+length, `VMUT_HAP` is the `HP` tag.
 
 ## STR_FLAGS
 
