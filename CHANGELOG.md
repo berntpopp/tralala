@@ -18,7 +18,7 @@ Checked on synthetic reads only; not yet run on real samples.
 - Long reads: duplicate-flagged amplicon and Cas9 reads count for the repeat class, as they do for the size.
 - VNTR mutations, long reads: `not_detected` is reported only when a het carrier would have shown, otherwise the call is `inconclusive` with `LowDepth` or `HpNoise` (#28); haplotags split alleles of one length, and a tagged copy without reads gives `AlleleDropout` (#108).
 - Alignment: a deletion across a repeat-unit boundary no longer costs a unit (#34), and errors in the partial unit a read starts in count toward purity.
-- Short reads: in-repeat pairs beside a catalogue locus of another motif count again in the sample pool; adding such a locus no longer shortens expansions elsewhere.
+- Short reads: in-repeat pairs beside a catalogue locus of another motif count again in the sample pool; adding such a locus no longer shortens expansions elsewhere. A false pool share such a neighbour hid by chance shows again too, as a filtered call.
 - CRAM and BAM of the same reads give the same records: unmapped reads have `MAPQ` 0, pairs with an unmapped read `TLEN` 0, and `NM` is counted against the `-f` FASTA.
 - `PL:IONTORRENT` is no longer read as Oxford Nanopore; the platform comes from the SAM specification's names.
 - chrX loci in the pseudoautosomal regions of GRCh37, GRCh38 and T2T-CHM13 get as many alleles as X and Y copies together, two in males, when the reference masks the chrY copy or has no chrY. With an unmasked chrY each record keeps its own chromosome's copies and gets `FILTER=ParUnresolved`. (#13)
@@ -37,7 +37,7 @@ Checked on synthetic reads only; not yet run on real samples.
 ### Changed
 - **Breaking:** repeated options, options without effect, unusable sample names, and outputs that name an input or each other are errors. Outputs are checked before the run and put in place only when complete.
 - **Breaking:** locus packs with unknown keys, labels or rules, overlapping bands or missing segments are refused, naming the pack and the field; `--model-params` rejects values the model cannot use.
-- **Breaking:** a damaged index or CRAM, a CRAM before 3.0, a locus beyond the reach of a `.bai`, and `--fastq` and `--fastq2` naming one file are errors.
+- **Breaking:** a damaged index without a usable one beside it, a damaged CRAM, a CRAM before 3.0, a locus beyond the reach of a `.bai`, and `--fastq` and `--fastq2` with the same reads or with read names that do not match are errors.
 - Long reads: `GQ` also reflects how clear the het-or-hom decision is, so fewer uncertain one-unit calls `PASS`, right ones included, mostly at 10 to 20 reads. `long_gq.margin_phred_scale: 0` restores the former `GQ`. (#44)
 - `--threads` above 64 and above the core count is lowered with a warning.
 - **Default:** new `amplicon`, `long_second_allele` and `mut_long` model-parameter sections.
