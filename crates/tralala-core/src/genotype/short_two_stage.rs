@@ -32,6 +32,12 @@ fn covered_segment_states(
         .collect()
 }
 
+/// Pure pairs an allele must emit for `seen` of them to reach the locus at the pool's capture
+/// efficiency `eta`: the grid's length cap reads them at the full rate (#40).
+fn emitted_pairs(seen: u64, eta: f64) -> f64 {
+    f64::from(u32::try_from(seen).unwrap_or(u32::MAX)) / eta
+}
+
 pub(super) fn solve_two_stage_posterior(
     (ploidy, locus): (usize, &LocusSpec),
     branches: &[ActiveBranch],
@@ -40,7 +46,7 @@ pub(super) fn solve_two_stage_posterior(
     ctx: (&AllocatedIrrEvidence, u64, u64),
 ) -> (ModelTables, PosteriorSummary) {
     let (alloc, ref_bp, total_pirr) = ctx;
-    let pirr_f = f64::from(u32::try_from(total_pirr).unwrap_or(u32::MAX));
+    let pirr_f = emitted_pairs(total_pirr, alloc.eta());
     let coarse_sets: Vec<Vec<u32>> = branches
         .iter()
         .map(|b| build_unit_grid(b, frags, profile, pirr_f, ref_bp))
@@ -96,4 +102,38 @@ pub(super) fn solve_two_stage_posterior(
     let fine_tbl = build_model_tables(branches, sets, frags, profile, (alloc, ref_bp));
     let post = solve_by_ploidy(ploidy, &fine_tbl, &groups);
     (fine_tbl, post)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{build_unit_grid, emitted_pairs};
+    use crate::catalog::parse_trgt_catalog;
+    use crate::genotype::SampleProfile;
+    use crate::genotype::fragment::ClassifiedFragments;
+    use crate::genotype::short_grid::select_active_branches;
+    use crate::genotype::types::{GenotypeConfig, LocusRefContext};
+
+    /// #40 item 2: 32 pure pairs at `rho` 0.05 and a capture efficiency of 0.25 are a 1,000-unit
+    /// allele's; read at the full rate they capped the grid at 762 units.
+    #[test]
+    fn a_low_capture_efficiency_does_not_cap_the_grid() -> Result<(), Box<dyn std::error::Error>> {
+        let locus =
+            parse_trgt_catalog("chr1\t2000\t2060\tID=T;MOTIFS=CAG;STRUC=(CAG)n\n")?.remove(0);
+        let window: Vec<u8> = (0..5_000_usize)
+            .map(|i| b"ACGT"[(i * 7 + (i >> 2)) % 4])
+            .collect();
+        let ref_ctx = LocusRefContext::from_window(&locus, 0, &window)?;
+        let cfg = GenotypeConfig::default();
+        let mut prof = SampleProfile::calibrate(&[], &locus, &ref_ctx, 2, &cfg);
+        (prof.rho, prof.gc_ratio, prof.dup_scale) = (0.05, 1.0, 1.0);
+        let frags = ClassifiedFragments::default();
+        let branches = select_active_branches(&locus, &frags, &prof.short_model);
+        let top = |eta: f64| {
+            let grid = build_unit_grid(&branches[0], &frags, &prof, emitted_pairs(32, eta), 60);
+            grid.last().copied().unwrap_or(0)
+        };
+        assert!(top(1.0) < 900, "{}", top(1.0));
+        assert!(top(0.25) >= 1_000, "{}", top(0.25));
+        Ok(())
+    }
 }

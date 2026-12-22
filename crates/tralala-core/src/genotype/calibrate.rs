@@ -1,8 +1,10 @@
 //! Window-safe sample auto-calibration (`SampleProfile` — `Opus C1, C6, I1, I2`).
 
-use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use crate::catalog::LocusSpec;
+pub use crate::genotype::assay_detect::is_targeted_long_assay;
+use crate::genotype::assay_detect::{detect_assay_mode, detect_pcr_mode, detect_tech_mode};
 use crate::genotype::flank_depth::{
     compute_flank_depth_and_coverage, dup_scale_of, estimate_gc_ratio, near_flank_gc_of,
     tract_gc_of,
@@ -17,6 +19,13 @@ use crate::genotype::types::{
 use crate::num::{f64_to_u32_clamped, i64_to_f64, u32_to_f64, u64_to_f64, usize_to_f64};
 
 pub(crate) const HARD_MAX_INSERT: usize = 5_000;
+
+/// Longest tract (bp) a read of `read_len` encloses with `anchor_bp` of flank on each side. The
+/// rules differ in the anchor they ask for: `min_anchor_bp` for a certain anchor, the shorter
+/// `enclosing_min_anchor_bp` for the least a read can still enclose with.
+pub(super) fn enclosable_bp(read_len: f64, anchor_bp: usize) -> f64 {
+    read_len - 2.0 * usize_to_f64(anchor_bp)
+}
 
 /// Calibrated library depth, `Horvitz`-`Thompson` insert `PMF`, and `GC` efficiency profile.
 #[derive(Debug, Clone, PartialEq)]
@@ -67,11 +76,21 @@ pub struct SampleProfile {
     /// [`GenotypeConfig::short_model`] as this sample's read technology sees it
     /// ([`ShortModelParams::for_read_tech`]: long reads keep their own low-quality gate).
     pub short_model: ShortModelParams,
+    /// Shared: a re-solve clones the profile.
+    insert: Arc<InsertTables>,
+}
+
+/// The normalized insert distribution `pmf[x]` and its prefix sums ([`cumulative_tables`]).
+#[derive(Debug, PartialEq)]
+struct InsertTables {
     pmf: Vec<f64>,
-    ln_pmf: Vec<f64>,
     cdf: Vec<f64>,
     first_moment: Vec<f64>,
 }
+
+#[path = "packed_profile.rs"]
+mod packed;
+pub(crate) use packed::{PackedProfile, ParamPool};
 
 /// Insert histogram and largest insert of the flank pairs, else of all pairs when fewer than 5
 /// flank pairs exist and all pairs give more.
@@ -91,168 +110,13 @@ fn flank_insert_hist(
     (hist, max_obs)
 }
 
-fn detect_tech_mode(reads: &[RawReadRecord], requested: TechMode) -> TechMode {
-    if requested != TechMode::Auto {
-        return requested;
-    }
-    let mut lengths: Vec<usize> = Vec::new();
-    let mut quals: Vec<f64> = Vec::new();
-    let mut paired_cnt = 0_usize;
-    let mut has_high_rq = false;
-    for r in reads {
-        if r.is_secondary() || r.is_supplementary() || r.is_qc_fail() || r.seq.is_empty() {
-            continue;
-        }
-        lengths.push(r.seq.len());
-        quals.push(r.mean_qual());
-        if r.is_paired() {
-            paired_cnt += 1;
-        }
-        if r.rq.is_some_and(|rq| rq >= 0.98) {
-            has_high_rq = true;
-        }
-    }
-    if lengths.is_empty() {
-        return TechMode::ShortRead;
-    }
-    lengths.sort_unstable();
-    let med_len = lengths[lengths.len() >> 1];
-    if med_len <= 350 || paired_cnt * 2 >= lengths.len() {
-        return TechMode::ShortRead;
-    }
-    quals.sort_by(f64::total_cmp);
-    let med_q = quals[quals.len() >> 1];
-    if has_high_rq || med_q >= 25.0 {
-        TechMode::HiFi
-    } else if med_q >= 12.0 {
-        TechMode::Ont
-    } else {
-        TechMode::Clr
-    }
-}
-
-fn best_cluster_center(coords: &[i64]) -> i64 {
-    let mut bins: BTreeMap<i64, usize> = BTreeMap::new();
-    for &c in coords {
-        #[expect(clippy::integer_division, reason = "10-bp coordinate quantization bin")]
-        let b = c / 10;
-        *bins.entry(b).or_insert(0) += 1;
-    }
-    let best_bin = bins
-        .iter()
-        .max_by_key(|&(b, cnt)| {
-            let neighbor = bins.get(&(*b + 1)).copied().unwrap_or(0);
-            (*cnt + neighbor, -*b)
-        })
-        .map_or(0, |(&b, _)| b);
-    best_bin * 10 + 5
-}
-
-/// Whether `reads`' anchored start/end coordinates cluster like an `Amplicon` or `Cas9` target
-/// (`>= 8` anchored reads, `>= 60%` within `12 bp` of modal ends, `<= 5%` outside by `> 25 bp`).
-#[must_use]
-pub fn is_targeted_long_assay(
-    reads: &[RawReadRecord],
-    locus: &LocusSpec,
-    min_anchor_bp: usize,
-) -> bool {
-    // Amplicon ends are primers in the flanks; reads parked on the repeat tract without an
-    // anchor of flank (pure in-repeat reads of another locus) all start alike but prove nothing.
-    let anchor = i64::try_from(min_anchor_bp).unwrap_or(i64::MAX);
-    let lo = i64::try_from(locus.start0)
-        .unwrap_or(i64::MAX)
-        .saturating_sub(anchor);
-    let hi = i64::try_from(locus.end)
-        .unwrap_or(i64::MAX)
-        .saturating_add(anchor);
-    let mut starts = Vec::new();
-    let mut ends = Vec::new();
-    for r in reads {
-        let anchored = r.pos0 <= lo || r.end0 >= hi;
-        if !r.is_unmapped() && !r.is_secondary() && !r.is_supplementary() && r.pos0 >= 0 && anchored
-        {
-            starts.push(r.pos0);
-            ends.push(r.end0);
-        }
-    }
-    if starts.len() < 8 {
-        return false;
-    }
-    let s_center = best_cluster_center(&starts);
-    let e_center = best_cluster_center(&ends);
-    if e_center <= s_center || e_center - s_center > 20_000 {
-        return false;
-    }
-    let mut clustered = 0_usize;
-    let mut outside = 0_usize;
-    for (&s, &e) in starts.iter().zip(&ends) {
-        if (s - s_center).abs() <= 12 || (e - e_center).abs() <= 12 {
-            clustered += 1;
-        }
-        if s < s_center - 25 || e > e_center + 25 {
-            outside += 1;
-        }
-    }
-    let n = usize_to_f64(starts.len());
-    usize_to_f64(clustered) / n >= 0.60 && usize_to_f64(outside) / n <= 0.05
-}
-
-fn detect_assay_mode(
-    reads: &[RawReadRecord],
-    locus: &LocusSpec,
-    tech: TechMode,
-    cfg: &GenotypeConfig,
-) -> AssayMode {
-    if cfg.assay != AssayMode::Auto {
-        return cfg.assay;
-    }
-    if is_targeted_long_assay(reads, locus, cfg.short_model.min_anchor_bp) {
-        let has_meth = reads.iter().any(|r| r.cpg_meth.is_some());
-        if tech.is_long_read() && (cfg.pcr == PcrMode::PcrFree || has_meth) {
-            AssayMode::Cas9
-        } else {
-            AssayMode::Amplicon
-        }
-    } else {
-        AssayMode::Wgs
-    }
-}
-
-fn detect_pcr_mode(reads: &[RawReadRecord], assay: AssayMode, cfg: &GenotypeConfig) -> PcrMode {
-    let requested = cfg.pcr;
-    if requested != PcrMode::Auto {
-        return requested;
-    }
-    match assay {
-        AssayMode::Amplicon | AssayMode::Capture => PcrMode::Pcr,
-        AssayMode::Cas9 => PcrMode::PcrFree,
-        AssayMode::Wgs | AssayMode::Auto => {
-            let primary: Vec<&RawReadRecord> = reads
-                .iter()
-                .filter(|r| !r.is_secondary() && !r.is_supplementary() && !r.is_qc_fail())
-                .collect();
-            let dup = primary.iter().filter(|r| r.is_duplicate()).count();
-            if !primary.is_empty()
-                && usize_to_f64(dup) / usize_to_f64(primary.len())
-                    > cfg.short_model.pcr_dup_fraction_min
-            {
-                PcrMode::Pcr
-            } else {
-                PcrMode::PcrFree
-            }
-        }
-    }
-}
-
-struct InsertTables {
+/// A smoothed insert-size distribution and its summary.
+struct InsertFit {
     mean: f64,
     sd: f64,
     f99: u64,
     max_ins: usize,
-    pmf: Vec<f64>,
-    ln_pmf: Vec<f64>,
-    cdf: Vec<f64>,
-    first_moment: Vec<f64>,
+    tables: InsertTables,
 }
 
 fn collect_ht_insert_weights(
@@ -272,6 +136,11 @@ fn collect_ht_insert_weights(
             continue;
         }
         if r.is_reverse() == r.is_mate_reverse() || r.next_ref_id != r.ref_id {
+            continue;
+        }
+        // Another placement of a read already counted, or a failed one, is no further fragment.
+        // Duplicates count: PCR copies follow the library's insert sizes.
+        if r.is_secondary() || r.is_supplementary() || r.is_qc_fail() {
             continue;
         }
         let x_u = usize::try_from(r.tlen).unwrap_or(0);
@@ -300,7 +169,7 @@ fn smooth_and_index_insert_pmf(
     max_ins: usize,
     fallback_mean: f64,
     pmf_floor: f64,
-) -> InsertTables {
+) -> InsertFit {
     let mut pmf = vec![0.0_f64; max_ins + 1];
     let raw_sum: f64 = raw_hist[1..=max_ins].iter().sum();
 
@@ -319,42 +188,40 @@ fn smooth_and_index_insert_pmf(
     finalize_insert_tables(pmf, max_ins)
 }
 
-fn finalize_insert_tables(mut pmf: Vec<f64>, max_ins: usize) -> InsertTables {
+/// Prefix sums of `f(x)` and of `x f(x)` over the insert `pmf` (index `0` holds no mass).
+fn cumulative_tables(pmf: &[f64]) -> (Vec<f64>, Vec<f64>) {
+    let (mut cdf, mut first_moment) = (vec![0.0_f64; pmf.len()], vec![0.0_f64; pmf.len()]);
+    for x in 1..pmf.len() {
+        cdf[x] = cdf[x - 1] + pmf[x];
+        first_moment[x] = first_moment[x - 1] + usize_to_f64(x) * pmf[x];
+    }
+    (cdf, first_moment)
+}
+
+fn finalize_insert_tables(mut pmf: Vec<f64>, max_ins: usize) -> InsertFit {
     let total: f64 = pmf[1..=max_ins].iter().sum();
     let inv = if total > 0.0 { 1.0 / total } else { 1.0 };
-    let mut ln_pmf = vec![f64::NEG_INFINITY; max_ins + 1];
-    let mut cdf = vec![0.0_f64; max_ins + 1];
-    let mut first_moment = vec![0.0_f64; max_ins + 1];
-    let mut mean = 0.0_f64;
-    let mut f99 = max_ins as u64;
-    let mut found_f99 = false;
-
-    for x in 1..=max_ins {
-        pmf[x] *= inv;
-        ln_pmf[x] = pmf[x].ln();
-        let xf = usize_to_f64(x);
-        cdf[x] = cdf[x - 1] + pmf[x];
-        first_moment[x] = first_moment[x - 1] + xf * pmf[x];
-        mean += xf * pmf[x];
-        if !found_f99 && cdf[x] >= 0.99 {
-            f99 = x as u64;
-            found_f99 = true;
-        }
+    for p in pmf.iter_mut().skip(1) {
+        *p *= inv;
     }
+    let (cdf, first_moment) = cumulative_tables(&pmf);
+    let mean = first_moment[max_ins];
+    let f99 = (1..=max_ins).find(|&x| cdf[x] >= 0.99).unwrap_or(max_ins) as u64;
     let mut var = 0.0_f64;
     for (x, &p) in pmf.iter().enumerate().skip(1) {
         let diff = usize_to_f64(x) - mean;
         var += p * diff * diff;
     }
-    InsertTables {
+    InsertFit {
         mean,
         sd: var.max(25.0).sqrt(),
         f99,
         max_ins,
-        pmf,
-        ln_pmf,
-        cdf,
-        first_moment,
+        tables: InsertTables {
+            pmf,
+            cdf,
+            first_moment,
+        },
     }
 }
 
@@ -444,10 +311,7 @@ impl SampleProfile {
             short_model: (cfg.short_model)
                 .for_read_tech(tech.is_long_read())
                 .for_gc_locus(assay, gcr.2),
-            pmf: ins.pmf,
-            ln_pmf: ins.ln_pmf,
-            cdf: ins.cdf,
-            first_moment: ins.first_moment,
+            insert: Arc::new(ins.tables),
         }
     }
 
@@ -461,10 +325,10 @@ impl SampleProfile {
         if let Ok(xu) = usize::try_from(x)
             && xu <= self.max_insert
         {
-            return self.ln_pmf[xu];
+            return self.insert.pmf[xu].ln();
         }
         let excess = i64_to_f64(x) - usize_to_f64(self.max_insert);
-        self.ln_pmf[self.max_insert] - 0.05 * excess
+        self.insert.pmf[self.max_insert].ln() - 0.05 * excess
     }
 
     /// Linear smoothed insert probability `f_F(x)` (`0.0` when `x <= 0`).
@@ -477,7 +341,7 @@ impl SampleProfile {
         if let Ok(xu) = usize::try_from(x)
             && xu <= self.max_insert
         {
-            return self.pmf[xu];
+            return self.insert.pmf[xu];
         }
         self.ln_insert_prob(x).exp()
     }
@@ -491,7 +355,7 @@ impl SampleProfile {
         if lo_c > hi_c {
             0.0
         } else {
-            (self.cdf[hi_c] - self.cdf[lo_c - 1]).max(0.0)
+            (self.insert.cdf[hi_c] - self.insert.cdf[lo_c - 1]).max(0.0)
         }
     }
 
@@ -503,7 +367,7 @@ impl SampleProfile {
             return 0.0;
         }
         let k = (len_bp as usize - 1).min(self.max_insert);
-        (u32_to_f64(len_bp) * self.cdf[k] - self.first_moment[k]).max(0.0)
+        (u32_to_f64(len_bp) * self.insert.cdf[k] - self.insert.first_moment[k]).max(0.0)
     }
 
     /// Start positions of the pure in-repeat pairs of a `len_bp` allele: fragments inside it
@@ -580,8 +444,9 @@ impl SampleProfile {
             return 0.0;
         }
         let m1 = min_span - 1;
-        let tail_prob = (self.cdf[self.max_insert] - self.cdf[m1]).max(0.0);
-        let tail_mom = (self.first_moment[self.max_insert] - self.first_moment[m1]).max(0.0);
+        let tail_prob = (self.insert.cdf[self.max_insert] - self.insert.cdf[m1]).max(0.0);
+        let tail_mom =
+            (self.insert.first_moment[self.max_insert] - self.insert.first_moment[m1]).max(0.0);
         (tail_mom - usize_to_f64(m1) * tail_prob).max(0.0)
     }
 }
@@ -603,7 +468,7 @@ mod tests {
             hist[x] += 1.0;
         }
         let t = smooth_and_index_insert_pmf(&hist, 1_200, 400.0, 1e-7);
-        let ratio = t.pmf[1_009] / t.pmf[967];
+        let ratio = t.tables.pmf[1_009] / t.tables.pmf[967];
         assert!(ratio > 0.1, "pmf(1009)/pmf(967) = {ratio:e}");
     }
 
