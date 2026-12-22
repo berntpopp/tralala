@@ -105,12 +105,12 @@ joined by `/`. An upper end `.` is open: the allele is longer than the reads can
 | `PoolShared` | The long allele is sized by pooled in-repeat pairs that another locus of the same pool label also claims with no enclosing or spanning reads of its own: the split is not identifiable, REPCI runs from the locus's own reads to the whole shared pool (STR_FLAGS=POOL_SHARED) | `crates/tralala-core/src/genotype/pool_shared.rs` |
 | `LowDepth` | Insufficient repeat or haplotype read depth | `crates/tralala-core/src/vcf_mut.rs` |
 | `LowGQ` | GQ below the read type's floor (##tralala_low_gq_below; not on band-certain long-read calls, pass_gq.long_band_pass) | `crates/tralala-core/src/vcf_mut.rs` |
-| `LowSupport` | Second allele at GQ <= 5 with no enclosing/IRR support or a het minor allele from at most pass_gq.thin_het_max_minor_reads reads (short), or a single spanning long read | `crates/tralala-core/src/vcf_mut.rs` |
+| `LowSupport` | Second allele at GQ <= 5 with no enclosing/IRR support or a het minor allele from at most pass_gq.thin_het_max_minor_reads reads (short), or a single spanning long read, or reads of a possible second allele that would change STR_ZYG (long) | `crates/tralala-core/src/vcf_mut.rs` |
 | `NoReads` | No informative reads at the locus | `crates/tralala-core/src/vcf_mut.rs` |
 | `NotAssessable` | Reads present but the locus cannot be assessed (see STR_FLAGS: THIN_EVIDENCE, CAPTURE_POOL_EMPTY) | `crates/tralala-core/src/vcf_mut.rs` |
 | `SumRidge` | Supra-fragment biallelic expansion ridge | `crates/tralala-core/src/vcf_mut.rs` |
 | `MosaicSwitch` | GT is a majority homozygote replacing a het whose longer allele fits as a minority share (MOSAIC_REPCN); allelic bias can mimic it | `crates/tralala-core/src/vcf_mut.rs` |
-| `LowerBound` | An allele longer than the reads is a lower bound (its REPCI stays the HPD that set STR_BAND): the motif GC lies outside the flank GC the sample was fitted on, and too few pure in-repeat pairs show it keeps such reads | `crates/tralala-core/src/vcf_mut.rs` |
+| `LowerBound` | An allele longer than the reads is a lower bound (its REPCI stays the HPD that set STR_BAND): the motif GC lies outside the flank GC the sample was fitted on, and too few pure in-repeat pairs show it keeps such reads; or, in amplicon and Cas9 data, no read encloses it | `crates/tralala-core/src/vcf_mut.rs` |
 | `PoolOnly` | A supra-fragment allele sized by pooled in-repeat pairs with too few locus-anchored IRRs (STR_FLAGS=POOL_ONLY) | `crates/tralala-core/src/vcf_mut.rs` |
 | `SatelliteFlank` | Locus flank is a satellite of its motif: in-repeat pairs unusable, an allele longer than a read is a flanking lower bound (STR_FLAGS=SATELLITE_FLANK) | `crates/tralala-core/src/vcf_mut.rs` |
 | `WideCI` | An allele 95% CI spans >= 6 repeat units (imprecise length; not on band-certain long-read calls, pass_gq.long_band_pass) | `crates/tralala-core/src/vcf_mut.rs` |

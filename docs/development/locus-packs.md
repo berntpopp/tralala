@@ -11,7 +11,7 @@ A locus pack is one directory under `packs/` with a `pack.json` in the `tralala-
 - `allele_classes`: alternative structures (for example a lost interruption), each with a clinical `label` and a prior `weight`.
 - `ranges`: the clinical length bands (normal, intermediate, pathogenic, ...) and the counted segments; `count_convention` says how units are counted. A motif-gated or frameshift locus has no length bands.
 - Optional intra-unit `variants` or `variant_rules` for VNTR frameshifts, and `paralogs`.
-- `licence`, `attribution` and `provenance`: tralala copies these into every run that uses the pack.
+- `licence`, `attribution` and `provenance`: kept in the pack file. A run records the pack's path and SHA-256 in the JSON `provenance`, not these texts.
 
 Packs are data, not code. They are licensed under CC BY 4.0 (see `LICENSE-DATA`).
 
