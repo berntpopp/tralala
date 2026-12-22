@@ -19,8 +19,7 @@ them in [`packs/`](../../packs/), one folder per locus (`packs/<locus_id>/pack.j
 - **Intra-unit variants** (`variants`, `variant_rules`) for coding VNTRs. `ADTKD_MUC1` and `MODY8_CEL` have them.
 - **Paralogs** (`paralogs`), when another place in the genome has a near copy of the locus.
 - **Licence and attribution.** Pack data is CC BY 4.0 and partly derived from STRchive; see
-  [`LICENSE-DATA`](../../LICENSE-DATA). Every run copies each pack's licence and attribution lines into its
-  provenance.
+  [`LICENSE-DATA`](../../LICENSE-DATA). The JSON provenance names each pack used with its SHA-256.
 
 The packs are a byte-identical copy of the simulator repository's packs, pinned to the commit in
 [`packs/SOURCE`](../../packs/SOURCE) and checked against [`packs/SHA256SUMS`](../../packs/SHA256SUMS) by
@@ -34,7 +33,25 @@ tralala call -r sample.bam -f ref.fa -p packs/ -b hg38 -o out.vcf
 
 - `-p` takes one pack file or a directory. In a directory, a pack without coordinates on the chosen build is
   skipped with a note.
-- `-b` picks the build key: `hg38` (default), `hg19` or `t2t`.
+- `-b` picks the build key: `hg38` (default), `hg19` or `t2t`. It must be the build of the reference and the
+  reads.
+
+### The genome build
+
+A pack has coordinates per build. Read on another build they point at unrelated sequence, where an expansion is
+missed and the locus looks normal. `call` and `validate-catalog -f` therefore stop, naming the build to pass:
+
+- when the length of chromosome 1 in the reference index or the alignment header is that of another known build
+  (hg38, hg19, T2T-CHM13);
+- when there is no such chromosome 1 and more than half of the pack loci do not hold their repeat in the
+  reference.
+
+If only some loci lack their repeat, the run goes on with a warning that names them. Loci whose pack patches the
+reference, or takes sequence from it, are not checked this way. `hg38` also matches `GRCh38`, and `hg19`
+`GRCh37`, `b37` and `hs37d5`, in this check; the key must still be the one the packs use. A run with only a
+catalogue (`-c`) is not checked: its coordinates carry no build.
+
+Loci on contigs that the alignment header does not have get no reads. A note on stderr counts them.
 
 ### What pack loci add to the output
 
@@ -43,7 +60,7 @@ Pack loci carry the clinical annotation in every output:
 | Output | Fields |
 | --- | --- |
 | VCF | `INFO/STR_BAND` (band per allele, in `CLASS` order), `INFO/STR_ZYG` (status), `INFO/STR_FLAGS`, and `FILTER=LowSupport` |
-| JSON | per locus `pack_gene`, `str_band` (one band or `null` per allele), `str_zyg`, `str_flags` and `low_support` |
+| JSON | per locus `filter`, `pack_gene`, `str_band` (one band or `null` per allele), `str_zyg`, `str_flags` and `low_support` |
 | TSV | the last three columns `str_band`, `str_zyg` and `str_flags` |
 
 `STR_ZYG` is one of `affected`, `at_risk` (the rule is met only with reduced-penetrance or risk alleles),

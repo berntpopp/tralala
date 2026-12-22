@@ -6,6 +6,7 @@ use tralala_core::catalog::LocusSpec;
 use tralala_core::genotype::TechMode;
 use tralala_io::harvest::{profile_bam_file, resolve_locus_and_context, write_profile_tsv};
 
+use crate::build_check::BuildCheck;
 use crate::catalog::load_combined_catalog;
 use crate::cli::{ProfileArgs, ValidateCatalogArgs};
 use crate::output::{prepare_single, write_single};
@@ -44,6 +45,13 @@ pub(crate) fn run_validate_catalog<W: Write>(
     )?;
     if let Some(path) = &args.reference {
         let fasta = open_reference(path)?;
+        let check = BuildCheck {
+            build: &args.build,
+            reference: path,
+            fasta: &fasta,
+            headers: &[],
+        };
+        check.run(&catalog)?;
         for loc in &catalog.loci {
             resolve_locus_and_context(loc, &fasta, TechMode::ShortRead)
                 .map_err(|e| format!("reference validation failed for locus '{}': {e}", loc.id))?;

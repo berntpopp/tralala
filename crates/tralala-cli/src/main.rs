@@ -1,6 +1,7 @@
 //! Command-line entry point for `tralala`.
 #![forbid(unsafe_code)]
 
+mod build_check;
 mod catalog;
 pub mod cli;
 mod cli_help;
