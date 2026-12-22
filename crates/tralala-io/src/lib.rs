@@ -40,6 +40,8 @@ pub mod io_stats;
 mod rans4x8;
 #[cfg(feature = "cram")]
 mod rans_nx16;
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_support;
 #[cfg(feature = "cram")]
 mod tok3;
 

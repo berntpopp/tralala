@@ -232,6 +232,7 @@ impl BamIndex {
 
     /// Plans sorted, coalesced `(chunk_begin, chunk_end)` virtual-offset spans overlapping
     /// 0-based half-open `[start0, end)` on `ref_id`.
+    #[cfg(any(test, feature = "test-support"))]
     #[must_use]
     pub fn query_chunks(
         &self,
