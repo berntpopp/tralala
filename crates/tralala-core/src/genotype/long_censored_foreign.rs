@@ -4,12 +4,14 @@
 
 use std::collections::BTreeSet;
 
+use super::super::single::spanned;
 use super::super::{CensoredLongObs, censored_expansion_supported};
 use super::{LongCensoredParams, cyclic_kmers};
+use crate::automaton::{DecompScratch, decompose_slice};
 use crate::catalog::{CompiledSegment, LocusSpec};
 use crate::genotype::params::ShortModelParams;
 use crate::genotype::types::{CalledAllele, LocusCall, LocusJob};
-use crate::num::{f64_to_u32_clamped, u32_to_f64};
+use crate::repeat_mut::RepeatMutReport;
 use crate::seq::revcomp_bytes;
 
 /// Units of every repeat the pack counts, in any of its classes, on either strand. A microsatellite
@@ -27,15 +29,30 @@ fn counted_motifs(locus: &LocusSpec) -> BTreeSet<Vec<u8>> {
         .collect()
 }
 
+/// Units of the locus's own repeat in a censored `tail` that goes on past it ([`own_bp`]) by more
+/// than its last units: what the pack counts there, not the bases beside it (`HTT`'s `CCG`).
+/// `None` when the tail is the locus's own repeat.
+pub(in super::super) fn own_units(
+    tail: &[u8],
+    at_start: bool,
+    (locus, p): (&LocusSpec, LongCensoredParams),
+    scratch: &mut DecompScratch,
+) -> Option<u32> {
+    let own = own_bp(tail, at_start, (locus, p));
+    let past = tail.len().saturating_sub(own);
+    (past > 3 * p.trim_max_period_bp).then(|| {
+        let kept = if at_start { 0..own } else { past..tail.len() };
+        let counted = decompose_slice(locus, &tail[kept], None, true, scratch).repcn;
+        let bp = u32::try_from(own).unwrap_or(u32::MAX);
+        counted.min(bp.div_euclid(locus.primary_motif_len.max(1)))
+    })
+}
+
 /// Bases of a censored `tail` (junction at its start if `at_start`, else at its end) that are the
 /// locus's own repeat: up to where k-mers of the units its pack counts fall under
 /// `trim_min_motif_kmer_share` (the prefix-sum maximum of hits less that share). All of it at a
 /// locus without a pack.
-pub(in super::super) fn own_bp(
-    tail: &[u8],
-    at_start: bool,
-    (locus, p): (&LocusSpec, LongCensoredParams),
-) -> u32 {
+fn own_bp(tail: &[u8], at_start: bool, (locus, p): (&LocusSpec, LongCensoredParams)) -> usize {
     let (share, k) = (p.trim_min_motif_kmer_share, p.foldback_kmer_bp);
     let motifs = counted_motifs(locus);
     let mut own = tail.len();
@@ -52,56 +69,56 @@ pub(in super::super) fn own_bp(
             }
         }
     }
-    u32::try_from(own).unwrap_or(u32::MAX)
-}
-
-/// Whether the tail `c` goes on past the locus's own repeat by more than its last units.
-fn leaves_own_repeat(c: &CensoredLongObs, p: LongCensoredParams) -> bool {
-    let slack = u32::try_from(3 * p.trim_max_period_bp).unwrap_or(u32::MAX);
-    c.own_bp.saturating_add(slack) < c.tail_bp
-}
-
-/// `c` with the units of its own repeat only.
-fn own_part(c: &CensoredLongObs, p: LongCensoredParams) -> CensoredLongObs {
-    let mut c = c.clone();
-    if leaves_own_repeat(&c, p) {
-        let share = u32_to_f64(c.own_bp) / u32_to_f64(c.tail_bp.max(1));
-        c.min_units = f64_to_u32_clamped((u32_to_f64(c.min_units) * share).round());
-        c.tail_bp = c.own_bp;
-    }
-    c
+    own
 }
 
 /// Whether the longest allele, sized from `censored` reads only, is one the locus's own motifs do
 /// not show: without the reads that leave the own repeat before passing the best-supported allele
-/// (without one, the reference length), too few are left to call it.
+/// (without one, the reference length), too few are left to call it, or their own repeat is too
+/// short for the status ([`status_at`]).
 fn is_foreign(
     call: &LocusCall,
     job: &LocusJob<'_>,
     (censored, n_span): (&[CensoredLongObs], usize),
-    p: LongCensoredParams,
 ) -> bool {
     let longest = call.alleles.iter().max_by_key(|a| a.repcn);
-    if longest.is_none_or(super::super::single::spanned)
-        || !censored.iter().any(|c| leaves_own_repeat(c, p))
-    {
+    if longest.is_none_or(spanned) || censored.iter().all(|c| c.own_units.is_none()) {
         return false;
     }
     let support = |a: &&CalledAllele| a.spread.map_or(0, |s| s.support);
     let norm = (call.alleles.iter().filter(|a| support(a) > 0)).max_by_key(support);
-    let ref_units =
-        (job.locus.ref_len_bp()).div_euclid(u64::from(job.locus.primary_motif_len.max(1)));
-    let normal = norm.map_or_else(|| u32::try_from(ref_units).unwrap_or(u32::MAX), |a| a.repcn);
-    let past = normal.saturating_add(super::super::PAST_CALL_UNITS);
-    let own: Vec<CensoredLongObs> = (censored.iter())
-        .map(|c| own_part(c, p))
-        .zip(censored)
-        .filter(|(o, c)| !leaves_own_repeat(c, p) || o.min_units > past)
-        .map(|(o, _)| o)
+    let ref_bp = u32::try_from(job.locus.ref_len_bp()).unwrap_or(u32::MAX);
+    let ref_units = ref_bp.div_euclid(job.locus.primary_motif_len.max(1));
+    let past = norm.map_or(ref_units, |a| a.repcn);
+    let past = past.saturating_add(super::super::PAST_CALL_UNITS);
+    let own_reads = (censored.iter()).filter(|c| c.own_units.is_none_or(|u| u > past));
+    let own: Vec<CensoredLongObs> = own_reads
+        .map(|c| CensoredLongObs {
+            min_units: c.own_units.map_or(c.min_units, |u| u.min(c.min_units)),
+            ..c.clone()
+        })
         .collect();
-    norm.map_or(own.is_empty(), |a| {
-        !censored_expansion_supported(&own, a, n_span)
-    })
+    let Some(units) = own.iter().map(|o| o.min_units).max() else {
+        return true;
+    };
+    norm.is_some_and(|a| !censored_expansion_supported(&own, a, n_span))
+        || status_at(call, job, units) != call.str_zyg
+}
+
+/// `STR_ZYG` were the alleles no read spans of only `units`: a normal allele with a foreign
+/// repeat behind it is as long as an expansion.
+fn status_at(call: &LocusCall, job: &LocusJob<'_>, units: u32) -> Option<String> {
+    let mut alleles = call.alleles.clone();
+    for a in alleles
+        .iter_mut()
+        .filter(|a| !spanned(a) && a.repcn > units)
+    {
+        a.allele_bp = units.saturating_mul(job.locus.primary_motif_len);
+        (a.repcn, a.ci_lo, a.ci_hi) = (units, units, units);
+    }
+    let none = RepeatMutReport::default();
+    job.finish_call(alleles, (0, false), none, call.read_counts)
+        .str_zyg
 }
 
 /// Leaves a pack locus whose longest allele [`is_foreign`] without a status: `inconclusive`,
@@ -114,7 +131,7 @@ pub(in super::super) fn flag_foreign(
     reads: (&[CensoredLongObs], usize),
     p: &ShortModelParams,
 ) {
-    if job.locus.clinical.is_none() || !is_foreign(call, job, reads, p.long_censored) {
+    if job.locus.clinical.is_none() || !is_foreign(call, job, reads) {
         return;
     }
     if !call.str_flags.iter().any(|f| f == CLASS_UNRESOLVED_FLAG) {
