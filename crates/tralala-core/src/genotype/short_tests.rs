@@ -158,6 +158,7 @@ fn partial_through_a_literal_mismatches_another_branch() {
         class_fit: Vec::new(),
         units: Vec::new(),
         unique_anchor: true,
+        open_end: None,
         from_seg0: false,
     };
     let mut spacer_lost = cgg_branch();
@@ -165,13 +166,11 @@ fn partial_through_a_literal_mismatches_another_branch() {
     let rate = |f: &FlankingPartialFrag| {
         super::flanking_partial_point_rate(f, (60, 180), &spacer_lost, &prof)
     };
-    let through = rate(&tail(vec![12, 0, 27], true));
-    let inside = rate(&tail(vec![0, 0, 20], false));
+    let (through, inside) = (vec![12, 0, 27], vec![0, 0, 20]);
+    let (through, inside) = (rate(&tail(through, true)), rate(&tail(inside, false)));
     let pen = prof.short_model.branch_mismatch_penalty;
-    assert!(
-        (through - pen * inside).abs() < 1e-12 * inside,
-        "{through} vs {inside}"
-    );
+    let want = pen * inside;
+    assert!((through - want).abs() < 1e-12, "{through} vs {want}");
     // DM2 CAGG -> CAGA and FAME1 TAAAA | zero-length `body2` tails close a segment but cross
     // no literal: they fit a sibling branch unpenalised.
     for segs in [vec![20, 8, 0], vec![0, 21, 0]] {
@@ -635,6 +634,7 @@ fn spanning_one_segment_tail_is_weighed_on_a_two_segment_branch() {
         class_fit: Vec::new(),
         units: Vec::new(),
         unique_anchor: true,
+        open_end: None,
     };
     let pair = |segments| SpanningPairFrag {
         obs_ref_span: 400,
@@ -666,6 +666,7 @@ fn partial_tail(overhang_bp: u32, far: Vec<f64>) -> crate::genotype::fragment::F
         class_fit: Vec::new(),
         units: Vec::new(),
         unique_anchor: true,
+        open_end: None,
     }
 }
 

@@ -12,7 +12,9 @@ use crate::genotype::fragment_anchor::{
     FlankRepeatMemo, ReadAnchorHit, best_irr_motif_purity_with_kmers, locate_read_anchors_memo,
     mates_overlap_as_aligned,
 };
-use crate::genotype::fragment_span::{outer_pair_ref_span, spanning_repeat_bound};
+use crate::genotype::fragment_span::{
+    outer_pair_ref_span, spanning_repeat_bound, try_pair_spanning,
+};
 use crate::genotype::mate_merge::{merge_overlapping_mates, template_mate_order};
 use crate::genotype::params::ShortModelParams;
 use crate::genotype::read_evidence::ReadEvidence;
@@ -23,7 +25,7 @@ mod pair_irr;
 #[path = "fragment_partial.rs"]
 mod partial;
 use crate::genotype::short::AllocatedIrrEvidence;
-use crate::genotype::types::{EvidenceCounts, LocusRefContext, RawReadRecord};
+use crate::genotype::types::{AssayMode, EvidenceCounts, LocusRefContext, RawReadRecord};
 use crate::genotype::unique_anchor::{UniqueFlank, flank_piece};
 use crate::genotype::unit_kmers::UnitKmers;
 use crate::genotype::weak_anchor::{irr_mate_bam_plus, irr_mate_end_llrs};
@@ -182,7 +184,7 @@ fn in_literal(end: &[u8], env: &ClassifyEnv<'_>) -> bool {
         )
 }
 
-fn left_side_anchor(
+pub(super) fn left_side_anchor(
     read: &RawReadRecord,
     hit: &ReadAnchorHit,
     env: &ClassifyEnv<'_>,
@@ -212,7 +214,7 @@ fn left_side_anchor(
     None
 }
 
-fn right_side_anchor(
+pub(super) fn right_side_anchor(
     read: &RawReadRecord,
     hit: &ReadAnchorHit,
     env: &ClassifyEnv<'_>,
@@ -263,6 +265,8 @@ pub(super) struct ClassifyEnv<'a> {
     contig: Option<i32>,
     sat: super::satellite::SatelliteGate,
     pub(super) unique: UniqueFlank,
+    /// An `Amplicon` or `Cas9` library: every template has the same two ends.
+    pub(super) fixed_ends: bool,
     /// [`SampleProfile::pure_pad_bp`]: an anchored IRR within it is a pure pair (ws-42e).
     pure_pad_bp: [usize; 2],
 }
@@ -275,7 +279,7 @@ impl<'a> ClassifyEnv<'a> {
     ) -> Self {
         let mut p = profile.short_model;
         // Amplicon reads share their starts: one ambiguous junction drops every copy of an allele.
-        p.junction_ref_check &= profile.assay != crate::genotype::types::AssayMode::Amplicon;
+        p.junction_ref_check &= profile.assay != AssayMode::Amplicon;
         let max_ins = (profile.max_insert as u64).max(p.default_max_insert_bp as u64);
         Self {
             locus,
@@ -291,6 +295,7 @@ impl<'a> ClassifyEnv<'a> {
                 p.sink_gate.no_reads.min_unique_anchor_bp,
                 p.sink_gate.pure_irr.min_purity,
             ),
+            fixed_ends: matches!(profile.assay, AssayMode::Amplicon | AssayMode::Cas9),
             pure_pad_bp: profile.pure_pad_bp,
         }
     }
@@ -460,25 +465,6 @@ fn try_anchored_irr_direction(
         unique_anchor: env.unique.is_unique(flank_piece(anc_r, anc_h, left)),
         irr_seq: irr_r.seq.clone(),
         kmer_branches: Vec::new(),
-    })
-}
-
-fn try_pair_spanning(
-    pair: (&RawReadRecord, &RawReadRecord),
-    anchors: (&ReadAnchorHit, &ReadAnchorHit),
-    mapq: u8,
-    env: &ClassifyEnv<'_>,
-) -> Option<SpanningPairFrag> {
-    let (r1, r2) = pair;
-    let (h1, h2) = anchors;
-    let span_12 = left_side_anchor(r1, h1, env).zip(right_side_anchor(r2, h2, env));
-    let span_21 = left_side_anchor(r2, h2, env).zip(right_side_anchor(r1, h1, env));
-    let ((u_l, ov_l), (u_r, ov_r)) = span_12.or(span_21)?;
-    (u_r > u_l).then_some(SpanningPairFrag {
-        obs_ref_span: u_r - u_l,
-        min_repeat_bp: ov_l.max(ov_r),
-        mapq,
-        far_tail: None,
     })
 }
 

@@ -1,0 +1,230 @@
+//! Fixed-end short reads whose end falls near the far junction (#38): which lengths a tail can
+//! still show there. A read a few bases past the tract encloses the shorter stutter products and
+//! only partly the longer ones; a read that ends inside the fixed units after an interruption has
+//! not seen all of its allele; a read that runs into the adapter saw all of it.
+//!
+//! Every template is synthetic: single-end or paired 150 bp reads from a primer in random flank.
+
+use std::error::Error;
+
+use tralala_core::catalog::{LocusSpec, load_pack_json, parse_trgt_catalog};
+use tralala_core::genotype::{
+    CalledAllele, GenotypeConfig, LocusCall, RawReadRecord, genotype_locus,
+};
+
+#[path = "short_common.rs"]
+mod short_common;
+use short_common::{SynthShortWindow, build_synth_window};
+
+type TestResult = Result<(), Box<dyn Error>>;
+
+const READ: usize = 150;
+const ADAPTER: &[u8] =
+    b"AGATCGGAAGAGCACACGTCTGAACTCCAGTCACATCACGATCTCGTATGCCGTCTTCTGCTTGAAAAAAAAAA";
+const FORWARD: u16 = 0x1 | 0x2 | 0x20 | 0x40;
+const REVERSE: u16 = 0x1 | 0x2 | 0x10 | 0x80;
+
+fn window(units: usize) -> Result<SynthShortWindow, Box<dyn Error>> {
+    let locus = parse_trgt_catalog("chr4\t2000\t2060\tID=AMP;MOTIFS=CAG;STRUC=(CAG)n\n")?;
+    build_synth_window(locus[0].clone(), &b"CAG".repeat(units), 909)
+}
+
+/// Reads of the template `left[-flanks.0..] + allele + right[..flanks.1]`, one per flag (forward
+/// from its start, reverse from its end), running on into the adapter past a short template.
+fn reads(
+    win: &SynthShortWindow,
+    (name, allele, flanks): (&str, &[u8], (usize, usize)),
+    flags: &[u16],
+) -> Vec<RawReadRecord> {
+    let from = win.left_flank.len() - flanks.0;
+    let template = [
+        &win.left_flank[from..],
+        allele,
+        &win.right_flank[..flanks.1],
+    ]
+    .concat();
+    let n = template.len().min(READ);
+    let ref_bp = usize::try_from(win.locus.end - win.locus.start0).unwrap_or(0);
+    let span = flanks.0 + ref_bp + flanks.1;
+    let m = n.min(span);
+    let clip = u32::try_from(READ.min(ADAPTER.len() + n) - m).unwrap_or(0);
+    let ops = |x: usize| u32::try_from(x << 4).unwrap_or(0);
+    let read = |&flag: &u16| {
+        let rev = flag & 0x10 != 0;
+        let mut seq = if rev {
+            revcomp(&template[template.len() - n..])
+        } else {
+            template[..n].to_vec()
+        };
+        seq.extend_from_slice(&ADAPTER[..ADAPTER.len().min(READ - n)]);
+        let (seq, start) = if rev {
+            (revcomp(&seq), from + span - m)
+        } else {
+            (seq, from)
+        };
+        let mut cigar_ops = vec![ops(m)];
+        if clip > 0 {
+            cigar_ops.insert(usize::from(!rev), (clip << 4) | 4);
+        }
+        let pos0 = i64::try_from(start).unwrap_or(0);
+        let tlen = i32::try_from(span).unwrap_or(0);
+        RawReadRecord {
+            qname: name.as_bytes().to_vec(),
+            qual: vec![36; seq.len()],
+            seq,
+            ref_id: 0,
+            pos0,
+            end0: pos0 + i64::try_from(m).unwrap_or(0),
+            mapq: 60,
+            flag,
+            next_ref_id: if flag & 1 == 1 { 0 } else { -1 },
+            tlen: if flag & 1 == 0 {
+                0
+            } else if rev {
+                -tlen
+            } else {
+                tlen
+            },
+            lead_soft_clip: if rev { clip } else { 0 },
+            trail_soft_clip: if rev { 0 } else { clip },
+            cigar_ops,
+            ..RawReadRecord::default()
+        }
+    };
+    flags.iter().map(read).collect()
+}
+
+fn revcomp(s: &[u8]) -> Vec<u8> {
+    (s.iter().rev())
+        .map(|b| match b {
+            b'A' => b'T',
+            b'C' => b'G',
+            b'G' => b'C',
+            _ => b'A',
+        })
+        .collect()
+}
+
+fn genotype(win: &SynthShortWindow, reads: &[RawReadRecord]) -> LocusCall {
+    genotype_locus(
+        &win.locus,
+        &win.ref_ctx,
+        reads,
+        &GenotypeConfig::default(),
+        None,
+    )
+}
+
+/// Single-end reads that end `past` bp after a tract of `long` units, `(units, reads)` each.
+fn read_edge(
+    win: &SynthShortWindow,
+    (long, past): (usize, usize),
+    products: &[(usize, usize)],
+) -> LocusCall {
+    let flanks = (READ - 3 * long - past, 60);
+    let one = |(units, i): (usize, usize)| {
+        let allele = b"CAG".repeat(units);
+        reads(win, (&format!("r{units}_{i}"), &allele, flanks), &[0])
+    };
+    let all: Vec<RawReadRecord> = (products.iter())
+        .flat_map(|&(units, n)| (0..n).map(move |i| (units, i)))
+        .flat_map(one)
+        .collect();
+    genotype(win, &all)
+}
+
+fn units(c: &LocusCall) -> Vec<u32> {
+    c.alleles.iter().map(|a| a.repcn).collect()
+}
+
+/// `PCR` stutter of a homozygote: the products a unit shorter are enclosed, those a unit longer
+/// end inside the far flank. The tails were scored without stutter, so 3 to 5 % of them made
+/// 19/19 a 19/20 at `GQ` 99.
+#[test]
+fn a_few_percent_of_longer_stutter_tails_make_no_het() -> TestResult {
+    let win = window(19)?;
+    for past in 0..=12 {
+        for (n, plus) in [(100, 2), (100, 3), (100, 5), (1_000, 40), (1_000, 50)] {
+            let products = [(19, n - 4 * plus), (18, 3 * plus), (20, plus)];
+            let c = read_edge(&win, (19, past), &products);
+            assert_eq!(units(&c), [19, 19], "{plus}/{n} at +{past}: {c:?}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_het_a_unit_apart_is_found_at_the_read_edge() -> TestResult {
+    let win = window(19)?;
+    for past in 6..=12 {
+        for (short, long) in [(50, 50), (70, 30), (500, 500)] {
+            let c = read_edge(&win, (19, past), &[(19, short), (20, long)]);
+            assert_eq!(units(&c), [19, 20], "{short}+{long} at +{past}");
+            assert!(c.gq >= 15, "{short}+{long} at +{past}: GQ {}", c.gq);
+        }
+    }
+    Ok(())
+}
+
+fn pack(id: &str) -> Result<LocusSpec, Box<dyn Error>> {
+    let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../../packs");
+    let json = std::fs::read_to_string(format!("{root}/{id}/pack.json"))?;
+    Ok(load_pack_json(&json, "hg38")?)
+}
+
+/// `SCA3`: 8 variable `CTG`, then 6 fixed units after an interruption. A read that ends with the
+/// tract of a 14-unit allele shows 14 pure units of a 74-unit one, with the 6 fixed ones still
+/// to come: at least 20, not a second copy of 14.
+#[test]
+fn a_pure_tail_is_owed_the_fixed_units_past_the_interruption() -> TestResult {
+    let after = b"TTGCTGCTTTTGCTGCTG";
+    let allele = |pure: usize| [b"CTG".repeat(pure).as_slice(), after].concat();
+    let win = build_synth_window(pack("SCA3_ATXN3")?, &allele(8), 77)?;
+    let made = |alleles: &[usize], past: usize| {
+        let flanks = (READ - 42 - past, 60);
+        let mut all = Vec::new();
+        for (a, &pure) in alleles.iter().enumerate() {
+            for i in 0..50 {
+                let name = format!("a{a}_{i}");
+                all.extend(reads(&win, (&name, &allele(pure), flanks), &[0]));
+            }
+        }
+        genotype(&win, &all)
+    };
+    for past in 0..=6 {
+        let c = made(&[8, 68], past);
+        assert_eq!(c.alleles[0].repcn, 14, "+{past}: {c:?}");
+        assert!(c.alleles[1].repcn >= 20, "+{past}: {:?}", units(&c));
+        assert_eq!(c.alleles[1].ci_hi, CalledAllele::OPEN_CI_HI, "+{past}");
+        assert!(c.lower_bound_bp.is_some() && c.gq < 15, "+{past}");
+        let c = made(&[8, 8], past);
+        assert_eq!(units(&c), [14, 14], "+{past}");
+        assert_eq!(c.lower_bound_bp, None, "+{past}");
+        assert!(!c.str_flags.iter().any(|f| f == "LONGER_READS"), "+{past}");
+    }
+    Ok(())
+}
+
+/// `HD_HTT` counts only its `CAG` run: a mate through 26 of them that ends inside the `CCG` run
+/// behind shows 26, not the 78 bp that a 17-unit allele (84 bp) would hold.
+#[test]
+fn a_pair_past_the_counted_repeat_shows_its_count() -> TestResult {
+    let allele = |n: usize| {
+        let after = b"CAACAGCCGCCACCGCCGCCGCCGCCGCCGCCG";
+        [b"CAG".repeat(n).as_slice(), after].concat()
+    };
+    let win = build_synth_window(pack("HD_HTT")?, &allele(19), 79)?;
+    for pair in [[17_u32, 17], [17, 26], [17, 27]] {
+        let mut all = Vec::new();
+        for (a, &u) in pair.iter().enumerate() {
+            for i in 0..50 {
+                let (name, seq) = (format!("a{a}_{i}"), allele(u as usize));
+                all.extend(reads(&win, (&name, &seq, (40, 40)), &[FORWARD, REVERSE]));
+            }
+        }
+        let c = genotype(&win, &all);
+        assert_eq!(units(&c), pair, "{c:?}");
+        assert!(c.gq >= 60 && c.lower_bound_bp.is_none(), "{c:?}");
+    }
+    Ok(())
+}

@@ -33,5 +33,6 @@ pub(super) fn bare_partial(
         units: Vec::new(),
         unique_anchor: env.unique.is_unique(tail_flank(hit, kept, left)),
         ev: None,
+        open_end: None,
     })
 }

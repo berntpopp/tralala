@@ -420,6 +420,7 @@ mod tests {
             class_fit: Vec::new(),
             units: Vec::new(),
             unique_anchor: true,
+            open_end: None,
         };
         let frags = ClassifiedFragments {
             flanking_partials: vec![tail],
