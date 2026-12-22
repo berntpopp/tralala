@@ -73,14 +73,14 @@ impl PassGqParams {
         prof: &SampleProfile,
         frags: &ClassifiedFragments,
     ) {
-        let units: Vec<u32> = (frags.enclosing.iter())
-            .map(|e| e.best_decomp.repcn)
-            .collect();
-        self.cap_thin_pm1(call, &units);
-        self.cap_unenclosable(call, prof, frags);
         let bp = |e: &super::fragment::EnclosingFrag| {
             u32::try_from(e.repeat_seq.len()).unwrap_or(u32::MAX)
         };
+        let reads: Vec<(u32, u32)> = (frags.enclosing.iter())
+            .map(|e| (e.best_decomp.repcn, bp(e)))
+            .collect();
+        self.cap_thin_pm1(call, &units_by_bp(&call.alleles, &reads));
+        self.cap_unenclosable(call, prof, frags);
         let enclosing_bp: Vec<u32> = frags.enclosing.iter().map(bp).collect();
         let partial_bp: Vec<u32> = (frags.flanking_partials.iter())
             .map(|f| f.overhang_bp)
@@ -205,6 +205,26 @@ impl PassGqParams {
             call.str_flags.push(UNENCLOSABLE_FLAG.to_owned());
         }
     }
+}
+
+/// The enclosing `reads` (`(units, bp)`) as the unit counts of a het's `alleles`: a read within
+/// half the alleles' bp gap of one is a read of it (of both on a tie), any other keeps to neither.
+/// A read's decomposed count can be a unit off the call's at an impure tract edge or an
+/// interruption (#111), so equal counts are no test; alleles of one length have only the counts.
+fn units_by_bp(alleles: &[CalledAllele], reads: &[(u32, u32)]) -> Vec<u32> {
+    let [a, b] = alleles else {
+        return Vec::new();
+    };
+    let gap = a.allele_bp.abs_diff(b.allele_bp);
+    if gap == 0 {
+        return reads.iter().map(|r| r.0).collect();
+    }
+    let of = |x: &CalledAllele, bp: u32| {
+        (bp.abs_diff(x.allele_bp).saturating_mul(2) <= gap).then_some(x.repcn)
+    };
+    (reads.iter())
+        .flat_map(|&(_, bp)| [of(a, bp), of(b, bp)].into_iter().flatten())
+        .collect()
 }
 
 impl Default for PassGqParams {
