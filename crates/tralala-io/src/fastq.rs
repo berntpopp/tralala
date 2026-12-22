@@ -195,11 +195,57 @@ impl FastqBatch {
     }
 }
 
+/// Pairs of identical mates, from the start on, that prove one file was given twice.
+const COPIED_PAIRS: u32 = 100;
+
+/// Whether the two files of a pair hold the same reads, or only the same mate number.
+#[derive(Debug)]
+struct MateCheck {
+    /// Pairs of identical mates (not all `N`) so far.
+    identical: u32,
+    /// A pair of different mates was seen: these are two files.
+    distinct: bool,
+    /// The mate number both reads of some pair state.
+    same_mate: Option<char>,
+}
+
+impl MateCheck {
+    fn see(&mut self, r1: &FastqReader, r2: &FastqReader) -> Result<(), IoError> {
+        if self.distinct && self.same_mate.is_some() {
+            return Ok(());
+        }
+        let mates = (r1.stated_mate(), r2.stated_mate());
+        if mates.0 == mates.1 {
+            self.same_mate = self.same_mate.or(mates.0);
+        }
+        if self.distinct {
+            return Ok(());
+        }
+        let marked_apart = mates.0.is_some() && mates.1.is_some() && mates.0 != mates.1;
+        self.distinct = marked_apart || r1.seq_buf != r2.seq_buf || r1.qual_buf != r2.qual_buf;
+        self.identical += u32::from(!self.distinct && r1.seq_buf.iter().any(|&b| b != b'N'));
+        self.refuse_copy(COPIED_PAIRS)
+    }
+
+    /// An error once `enough` pairs, and no other, had identical mates.
+    fn refuse_copy(&self, enough: u32) -> Result<(), IoError> {
+        if self.distinct || self.identical < enough {
+            return Ok(());
+        }
+        Err(IoError::InvalidFastq(format!(
+            "both files hold the same reads (mates identical in all of the first {} pairs): give \
+             the R1 and the R2 reads",
+            self.identical
+        )))
+    }
+}
+
 /// Synchronized paired-end (`R1` + `R2`) `FASTQ` baiting reader.
 #[derive(Debug)]
 pub struct PairedFastqReader {
     r1: FastqReader,
     r2: FastqReader,
+    mates: MateCheck,
 }
 
 impl PairedFastqReader {
@@ -225,49 +271,65 @@ impl PairedFastqReader {
     /// Pairs two already-constructed [`FastqReader`] instances.
     #[must_use]
     pub const fn new(r1: FastqReader, r2: FastqReader) -> Self {
-        Self { r1, r2 }
+        let mates = MateCheck {
+            identical: 0,
+            distinct: false,
+            same_mate: None,
+        };
+        Self { r1, r2, mates }
     }
 
-    /// Reads the next synchronized `(R1, R2)` pair, validating matching normalized `QNAME`s and
-    /// that the two do not state the same mate number (`/1` twice).
+    /// Says that both files state the same mate number, if any pair did: headers a tool rewrote,
+    /// or two versions of one file.
+    #[must_use]
+    pub fn same_mate_note(&self) -> Option<String> {
+        self.mates.same_mate.map(|mate| {
+            format!(
+                "both FASTQ files mark their reads as mate {mate}; the reads differ, so they are \
+                 taken as R1 and R2"
+            )
+        })
+    }
+
+    /// Reads the next synchronized `(R1, R2)` pair, validating matching normalized `QNAME`s.
+    ///
+    /// # Errors
+    /// Also if the mates are identical in every pair: one file copied, given as both.
     pub fn next_pair(
         &mut self,
     ) -> Result<Option<(FastqRecordView<'_>, FastqRecordView<'_>)>, IoError> {
         let pair_idx = self.r1.records_read() + 1;
-        let (more1, more2) = (
+        let more = (
             self.r1.next_record()?.is_some(),
             self.r2.next_record()?.is_some(),
         );
-        if more1
-            && more2
-            && let Some(mate) = self.r1.stated_mate()
-            && self.r2.stated_mate() == Some(mate)
-        {
-            return Err(IoError::InvalidFastq(format!(
-                "both reads of pair {pair_idx} are marked as mate {mate}: give the R1 and the \
-                 R2 file of one run"
-            )));
-        }
-        let (v1, v2) = (self.r1.current(), self.r2.current());
-        match (more1.then_some(v1), more2.then_some(v2)) {
-            (None, None) => Ok(None),
-            (Some(_), None) => Err(IoError::InvalidFastq(
-                "R2 FASTQ ended prematurely before R1".to_owned(),
-            )),
-            (None, Some(_)) => Err(IoError::InvalidFastq(
-                "R1 FASTQ ended prematurely before R2".to_owned(),
-            )),
-            (Some(v1), Some(v2)) => {
-                if v1.qname != v2.qname {
-                    return Err(IoError::InvalidFastq(format!(
-                        "paired FASTQ QNAME mismatch at pair {pair_idx}: {:?} vs {:?}",
-                        String::from_utf8_lossy(v1.qname),
-                        String::from_utf8_lossy(v2.qname),
-                    )));
-                }
-                Ok(Some((v1, v2)))
+        match more {
+            (true, true) => {}
+            (false, false) => {
+                self.mates.refuse_copy(1)?;
+                return Ok(None);
+            }
+            (true, false) => {
+                return Err(IoError::InvalidFastq(
+                    "R2 FASTQ ended prematurely before R1".to_owned(),
+                ));
+            }
+            (false, true) => {
+                return Err(IoError::InvalidFastq(
+                    "R1 FASTQ ended prematurely before R2".to_owned(),
+                ));
             }
         }
+        let (q1, q2) = (self.r1.current().qname, self.r2.current().qname);
+        if q1 != q2 {
+            return Err(IoError::InvalidFastq(format!(
+                "paired FASTQ QNAME mismatch at pair {pair_idx}: {:?} vs {:?}",
+                String::from_utf8_lossy(q1),
+                String::from_utf8_lossy(q2),
+            )));
+        }
+        self.mates.see(&self.r1, &self.r2)?;
+        Ok(Some((self.r1.current(), self.r2.current())))
     }
 }
 
@@ -383,35 +445,81 @@ mod tests {
         assert!(paired.next_pair().unwrap().is_none());
     }
 
-    fn pair_up(r1: &'static str, r2: &'static str) -> Result<usize, String> {
-        let read = |s: &'static str| FastqReader::from_buf_read(Cursor::new(s.as_bytes())).unwrap();
+    /// The pairs read and the note on the mate numbers.
+    fn pair_up(r1: &str, r2: &str) -> Result<(usize, Option<String>), String> {
+        let read = |s: &str| {
+            let bytes = Cursor::new(s.as_bytes().to_vec());
+            FastqReader::from_buf_read(bytes).unwrap()
+        };
         let mut paired = PairedFastqReader::new(read(r1), read(r2));
         let mut n = 0;
         while paired.next_pair().map_err(|e| e.to_string())?.is_some() {
             n += 1;
         }
-        Ok(n)
+        Ok((n, paired.same_mate_note()))
+    }
+
+    /// `n` reads named by number, `suffix` after the name, bases from `seed`; the first `n_only`
+    /// are all `N`.
+    fn reads(n: usize, suffix: &str, seed: u64, n_only: usize) -> String {
+        let mut rng = tralala_core::rng::RngStream::new(seed, "FASTQ_MATES");
+        let mut out = String::new();
+        for i in 0..n {
+            let base = |_| char::from(b"ACGT"[usize::try_from(rng.below(4)).unwrap()]);
+            let seq: String = (0..30).map(base).collect();
+            let seq = if i < n_only { "N".repeat(30) } else { seq };
+            out += &["@r", &i.to_string(), suffix, "\n", &seq, "\n+\n"].concat();
+            out += &["I".repeat(30), "\n".to_owned()].concat();
+        }
+        out
     }
 
     #[test]
-    fn two_reads_marked_as_the_same_mate_are_refused() {
-        for (r1, r2) in [
-            ("@a/1\nAC\n+\nII\n", "@a/1\nAC\n+\nII\n"),
-            ("@a 2:N:0:ACGT\nAC\n+\nII\n", "@a 2:Y:0:ACGT\nAC\n+\nII\n"),
-        ] {
-            let err = pair_up(r1, r2).unwrap_err();
-            assert!(err.contains("pair 1 are marked as mate"), "{err}");
+    fn mates_marked_alike_pair_by_their_names_with_a_note() {
+        for suffix in ["/1", " 1:N:0:AC", "/2"] {
+            // The first mates may be all N, or alike by chance.
+            for n_only in [0, 150] {
+                let (r1, r2) = (reads(200, suffix, 1, n_only), reads(200, suffix, 2, n_only));
+                let (n, note) = pair_up(&r1, &r2).unwrap();
+                assert_eq!(n, 200, "{suffix} {n_only}");
+                assert!(note.unwrap().contains("as mate"), "{suffix}");
+            }
+            let same = reads(1, suffix, 7, 0);
+            let (r1, r2) = (reads(5, suffix, 1, 0), reads(5, suffix, 2, 0));
+            let late = |r: &str| same.clone() + r;
+            assert!(pair_up(&late(&r1), &late(&r2)).is_ok(), "{suffix}");
         }
-        // Proper mates in either order, and headers that state no mate, still pair.
-        for (r1, r2) in [
-            ("@a/1\nAC\n+\nII\n", "@a/2\nAC\n+\nII\n"),
-            ("@a/2\nAC\n+\nII\n", "@a/1\nAC\n+\nII\n"),
-            ("@a 1:N:0\nAC\n+\nII\n", "@a 2:N:0\nAC\n+\nII\n"),
-            ("@a/1\nAC\n+\nII\n", "@a\nAC\n+\nII\n"),
-            ("@a 1 length=2\nAC\n+\nII\n", "@a 1 length=2\nAC\n+\nII\n"),
+        // Proper mates in either order, and headers that state no mate, need no note.
+        for (s1, s2) in [
+            ("/1", "/2"),
+            ("/2", "/1"),
+            (" 1:N:0", " 2:N:0"),
+            ("/1", ""),
+            ("", ""),
         ] {
-            assert_eq!(pair_up(r1, r2), Ok(1), "{r1} {r2}");
+            let (r1, r2) = (reads(3, s1, 1, 0), reads(3, s2, 2, 0));
+            assert_eq!(pair_up(&r1, &r2), Ok((3, None)), "{s1} {s2}");
         }
+    }
+
+    #[test]
+    fn a_copy_of_the_first_file_is_refused() {
+        for suffix in ["/1", " 1:N:0:AC", ""] {
+            // Refused early, or at the end of a short file.
+            for (n, seen) in [(3, 3), (5_000, COPIED_PAIRS)] {
+                let r1 = reads(n, suffix, 1, 0);
+                let err = pair_up(&r1, &r1).unwrap_err();
+                assert!(err.contains(&format!("first {seen} pairs")), "{err}");
+            }
+        }
+        // Other names: not one run, whatever the mate numbers.
+        let (r1, r2) = (reads(3, "/1", 1, 0), reads(4, "/1", 2, 0));
+        let shifted = r2.splitn(5, '\n').nth(4).unwrap();
+        assert!(
+            pair_up(&r1, shifted)
+                .unwrap_err()
+                .contains("QNAME mismatch")
+        );
     }
 
     #[test]
