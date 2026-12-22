@@ -305,3 +305,62 @@ fn lone_expanded_spanner_supports_the_censored_expansion_not_the_normal_allele()
     );
     Ok(())
 }
+
+/// `tail` (nearest the repeat's far end last), then 1,600 bp of right flank, aligned from the
+/// locus end on: the mirror of [`censored_long_read`].
+fn left_clipped_read(win: &SynthLongWindow, name: &str, tail: &[u8]) -> TestResult<RawReadRecord> {
+    let seq = [tail, &win.right_flank[..1_600]].concat();
+    let clip = u32::try_from(tail.len())?;
+    let pos0 = i64::try_from(win.locus.end)?;
+    Ok(RawReadRecord {
+        qname: name.as_bytes().to_vec(),
+        qual: vec![28; seq.len()],
+        seq,
+        ref_id: 0,
+        pos0,
+        end0: pos0 + 1_600,
+        mapq: 60,
+        next_ref_id: -1,
+        next_pos0: -1,
+        rq: Some(0.99),
+        lead_soft_clip: clip,
+        cigar_ops: vec![(clip << 4) | 4, 1_600 << 4],
+        ..RawReadRecord::default()
+    })
+}
+
+/// Reads that end in the repeat count from either flank, however long their clip is. Those from
+/// the right flank were dropped once it held over 1,500 bases.
+#[test]
+fn left_clipped_reads_of_an_expansion_count_at_any_clip_length() -> TestResult {
+    let specs = parse_trgt_catalog("chr9\t3000\t3018\tID=C9;MOTIFS=GGCCCC;STRUC=(GGCCCC)n\n")?;
+    let win = build_long_window(specs[0].clone(), &b"GGCCCC".repeat(3), 7_273)?;
+    let cfg = GenotypeConfig {
+        tech: TechMode::HiFi,
+        ..GenotypeConfig::default()
+    };
+    for (junk, units) in [(0, 100), (0, 300), (0, 900), (300, 100), (3_000, 100)] {
+        let tail = [make_flank(junk, 77), b"GGCCCC".repeat(units)].concat();
+        let mut reads: Vec<RawReadRecord> = (0..10)
+            .map(|i| {
+                let (name, normal) = (format!("n{i}"), b"GGCCCC".repeat(8));
+                make_spanning_long_read(name.as_bytes(), &win, &normal, None, (0.999, 35))
+            })
+            .collect();
+        for i in 0..4 {
+            reads.push(left_clipped_read(&win, &format!("c{i}"), &tail)?);
+        }
+        let call = genotype_locus(&win.locus, &win.ref_ctx, &reads, &cfg, None);
+        let got: Vec<u32> = call.alleles.iter().map(|a| a.repcn).collect();
+        let units = u32::try_from(units)?;
+        assert_eq!(
+            call.read_counts.censored_long, 4,
+            "{units} units, {junk} bp of junk"
+        );
+        assert!(
+            got[0] == 8 && (units - 1..=units).contains(&got[1]),
+            "{units}: {got:?}"
+        );
+    }
+    Ok(())
+}
