@@ -52,11 +52,8 @@ mod pure_pad;
 mod read_bag;
 pub mod read_evidence;
 pub mod read_guard;
-<<<<<<< HEAD
-pub mod reference_mismatch;
-=======
 mod read_tail;
->>>>>>> adv/short
+pub mod reference_mismatch;
 mod repeat_piece;
 mod run_soft;
 pub mod satellite;
