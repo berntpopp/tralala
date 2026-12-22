@@ -10,6 +10,7 @@ use crate::genotype::amplicon_bound::{
 use crate::genotype::assay_detect::fixed_ends;
 use crate::genotype::calibrate::SampleProfile;
 use crate::genotype::fragment::{ClassifiedFragments, EnclosingFrag, reconcile_and_classify_short};
+use crate::genotype::ln_product::LnProduct;
 use crate::genotype::long::genotype_long_locus;
 use crate::genotype::params::ShortModelParams;
 use crate::genotype::posterior::solve_tuples;
@@ -161,6 +162,7 @@ fn score_amplicon_tuple(indices: &[usize], states: &[AmpliconState], n_non_encl:
     for &i in indices {
         ll += 0.15 * states[i].ln_prior;
     }
+    let mut acc = LnProduct::from_ln(ll);
     let mut add = |probs: fn(&AmpliconState) -> &[f64]| {
         for r_i in 0..states.first().map_or(0, |s| probs(s).len()) {
             let mut sig = 0.0_f64;
@@ -168,11 +170,12 @@ fn score_amplicon_tuple(indices: &[usize], states: &[AmpliconState], n_non_encl:
                 sig += (states[g_i].amp_weight / w_sum) * probs(&states[g_i])[r_i];
             }
             let mix = (1.0 - CHIMERA_PI).mul_add(sig, CHIMERA_PI * CHIMERA_UNIFORM_PROB);
-            ll += mix.max(1e-300).ln();
+            acc.push(mix);
         }
     };
     add(|s| &s.encl_probs);
     add(|s| &s.bound_weights);
+    ll = acc.ln();
     if n_non_encl > 0 {
         let mut sig_ne = 0.0_f64;
         for &g_i in indices {

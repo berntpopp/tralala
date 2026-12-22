@@ -5,6 +5,7 @@ use crate::catalog::LocusSpec;
 use crate::genotype::calibrate::SampleProfile;
 use crate::genotype::fragment::ClassifiedFragments;
 use crate::genotype::gc_dropout::PureTest;
+use crate::genotype::ln_product::LnProduct;
 use crate::genotype::short_grid::ActiveBranch;
 use crate::genotype::types::LocusCall;
 use crate::num::{f64_to_u32_clamped, u64_to_f64, usize_to_f64};
@@ -29,7 +30,7 @@ pub(super) fn tuple_irr_scale(indices: &[usize], tbl: &ModelTables) -> (f64, usi
 /// the per-fragment branch and replaces `1.0_f64.mul_add` (software `fma` on baseline `x86_64`)
 /// with plain `+` (bit-exact for finite rates).
 pub(super) fn add_frag_log_prob(
-    mut ln_prob: f64,
+    ln_prob: f64,
     indices: &[usize],
     tbl: &ModelTables,
     (s, first_airr, inv_p): (f64, usize, f64),
@@ -37,6 +38,7 @@ pub(super) fn add_frag_log_prob(
     let frd = tbl.frd_rates.as_slice();
     let n = frd.len();
     let split = first_airr.min(n);
+    let mut acc = LnProduct::from_ln(ln_prob);
     if let &[g0, g1] = indices
         && let (Some(r0), Some(r1)) = (
             tbl.points[g0].frag_rates.get(..n),
@@ -44,13 +46,13 @@ pub(super) fn add_frag_log_prob(
         )
     {
         for ((&bg, &a), &b) in frd[..split].iter().zip(&r0[..split]).zip(&r1[..split]) {
-            ln_prob += (((bg + a) + b) * inv_p).max(1e-300).ln();
+            acc.push(((bg + a) + b) * inv_p);
         }
         for ((&bg, &a), &b) in frd[split..].iter().zip(&r0[split..]).zip(&r1[split..]) {
             let sum_rate = s.mul_add(b, s.mul_add(a, bg));
-            ln_prob += (sum_rate * inv_p).max(1e-300).ln();
+            acc.push(sum_rate * inv_p);
         }
-        return ln_prob;
+        return acc.ln();
     }
     for (f_i, &bg) in frd.iter().enumerate() {
         let mut sum_rate = bg;
@@ -63,9 +65,9 @@ pub(super) fn add_frag_log_prob(
                 sum_rate = s.mul_add(tbl.points[g_i].frag_rates[f_i], sum_rate);
             }
         }
-        ln_prob += (sum_rate * inv_p).max(1e-300).ln();
+        acc.push(sum_rate * inv_p);
     }
-    ln_prob
+    acc.ln()
 }
 
 /// Solves the locus. At an unfitted motif `GC` with a called allele longer than the reads, it

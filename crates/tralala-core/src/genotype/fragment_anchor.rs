@@ -103,7 +103,7 @@ fn is_non_periodic_flank(slice: &[u8]) -> bool {
 pub(super) fn hamming_mismatches(a: &[u8], b: &[u8]) -> usize {
     a.iter()
         .zip(b)
-        .filter(|&(&x, &y)| normalize_base(x) != normalize_base(y))
+        .filter(|&(&x, &y)| x != y && normalize_base(x) != normalize_base(y))
         .count()
 }
 
@@ -112,7 +112,8 @@ pub(super) fn hamming_mismatches(a: &[u8], b: &[u8]) -> usize {
 pub(super) fn hamming_within(a: &[u8], b: &[u8], max: usize) -> Option<usize> {
     let mut mism = 0;
     for (&x, &y) in a.iter().zip(b) {
-        if normalize_base(x) != normalize_base(y) {
+        // Equal bytes are equal bases: only a differing pair is normalized.
+        if x != y && normalize_base(x) != normalize_base(y) {
             mism += 1;
             if mism > max {
                 return None;
