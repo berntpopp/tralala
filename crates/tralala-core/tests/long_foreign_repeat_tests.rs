@@ -20,6 +20,7 @@ fn normal(id: &str, n: usize) -> Vec<u8> {
         "FXS_FMR1" => [b"CGG".repeat(10), b"AGG".to_vec(), b"CGG".repeat(n - 11)].concat(),
         "FTDALS1_C9orf72" => b"GGCCCC".repeat(n),
         "CANVAS_RFC1" => b"AAAAG".repeat(n),
+        "DM1_DMPK" => b"CAG".repeat(n),
         "FRDA_FXN" => b"GAA".repeat(n),
         "DM2_CNBP" => [b"CAGG".repeat(n), b"CAGA".repeat(9), b"CA".repeat(20)].concat(),
         _ => b"TAAAA".repeat(n),
@@ -196,6 +197,70 @@ fn a_foreign_repeat_past_the_normal_allele_is_no_finding() -> TestResult {
             assert_eq!(call.str_zyg.as_deref(), Some(want), "{what}");
             assert!(call.low_support == counted, "{what}");
         }
+    }
+    Ok(())
+}
+
+/// Nor does a normal allele longer than the spanned one, whatever unit the repeat behind it has:
+/// the size came from the whole tail, or from units of the foreign repeat.
+#[test]
+fn a_foreign_repeat_past_a_longer_normal_allele_is_no_finding() -> TestResult {
+    for (id, n, long) in [
+        ("FTDALS1_C9orf72", 8, 8),
+        ("FTDALS1_C9orf72", 2, 15),
+        ("DM1_DMPK", 5, 20),
+        ("DM1_DMPK", 13, 30),
+        ("HD_HTT", 17, 17),
+        ("HD_HTT", 17, 26),
+        ("HD_HTT", 17, 30),
+        ("FXS_FMR1", 30, 30),
+        ("FXS_FMR1", 20, 40),
+    ] {
+        for motif in [&b"AC"[..], b"AT", b"TTAGGG", b"CATTC"] {
+            for (bp, left) in [(300, true), (900, true), (300, false), (900, false)] {
+                let tails: Vec<Vec<u8>> = (three(motif, bp).into_iter())
+                    .map(|t| {
+                        if left {
+                            [normal(id, long), t]
+                        } else {
+                            [t, normal(id, long)]
+                        }
+                    })
+                    .map(|t| t.concat())
+                    .collect();
+                let call = call((id, n), &tails, (left, 0), &cfg())?;
+                let what = format!("{id} {n}/{long} {motif:?} {bp} bp {left}: {}", show(&call));
+                if call.read_counts.censored_long < 2 {
+                    assert_eq!(call.str_zyg.as_deref(), Some("unaffected"), "{what}");
+                    continue;
+                }
+                assert_eq!(call.str_zyg.as_deref(), Some("inconclusive"), "{what}");
+                let flags = ["CLASS_UNRESOLVED", "SECOND_ALLELE_SUSPECT"];
+                let flagged = flags.iter().any(|f| has(&call, f));
+                assert!(call.low_support && flagged, "{what}");
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Enough of the pack's repeat for the status stands, whatever follows it.
+#[test]
+fn an_expansion_with_a_foreign_repeat_behind_it_keeps_its_status() -> TestResult {
+    for (id, n, long) in [
+        ("DM1_DMPK", 5, 90),
+        ("HD_HTT", 17, 60),
+        ("FTDALS1_C9orf72", 8, 90),
+        ("FXS_FMR1", 30, 260),
+    ] {
+        let motif = pack(id)?.motifs_ref_oriented[0].clone();
+        let tails: Vec<Vec<u8>> = (0..3)
+            .map(|i| [motif.repeat(long + i), b"TTAGGG".repeat(20)].concat())
+            .collect();
+        let call = call((id, n), &tails, (true, 0), &cfg())?;
+        let what = format!("{id}: {}", show(&call));
+        assert_eq!(call.str_zyg.as_deref(), Some("affected"), "{what}");
+        assert!(!call.low_support, "{what}");
     }
     Ok(())
 }
