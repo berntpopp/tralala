@@ -305,6 +305,9 @@ pub fn resolve_locus_and_context(
 
     let mut resolved = locus.clone();
     resolved.chrom = fa_chrom;
+    // #13: a male has two copies of a pseudoautosomal chrX locus.
+    let span = (locus.start0, locus.end);
+    resolved.chrom_class = locus.chrom_class.in_contig(span, contig_len);
     resolve_paralogs(fasta, &mut resolved.paralogs)?;
     for branch in &mut resolved.branches {
         for seg in &mut branch.segments {
@@ -374,5 +377,28 @@ mod tests {
             "{res:?}"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// #13: only the contig length tells the assembly, so only here can a chrX locus be known
+    /// to be pseudoautosomal. The index claims `CHM13`'s chrX over the file's first 40 kb.
+    #[test]
+    fn pseudoautosomal_loci_are_told_by_the_contig_length() {
+        use tralala_core::catalog::Karyotype;
+        let dir = std::env::temp_dir().join(format!("tralala_psx_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for (len, copies) in [(154_259_566_u64, 2), (40_000, 1)] {
+            let fa = dir.join(format!("{len}.fa"));
+            let seq = b"CAGT".repeat(10_000);
+            std::fs::write(&fa, [b">chrX\n".as_slice(), &seq, b"\n"].concat()).unwrap();
+            let fai = format!("chrX\t{len}\t6\t{len}\t{}\n", len + 1);
+            std::fs::write(dir.join(format!("{len}.fa.fai")), fai).unwrap();
+            let fasta = IndexedFasta::open(&fa).unwrap();
+            let locus = parse_trgt_catalog("X\t12000\t12060\tID=L;MOTIFS=CAG;STRUC=(CAG)n\n")
+                .unwrap()
+                .remove(0);
+            let (locus, _) = resolve_locus_and_context(&locus, &fasta, TechMode::Auto).unwrap();
+            assert_eq!(locus.ploidy_for_sex(Karyotype::Xy), copies, "{len}");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

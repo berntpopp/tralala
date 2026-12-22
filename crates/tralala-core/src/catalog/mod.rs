@@ -8,6 +8,7 @@ mod merge;
 pub mod pack;
 mod pack_raw;
 mod pack_segments;
+mod ploidy;
 pub(crate) mod struc;
 pub mod trgt;
 pub mod types;
