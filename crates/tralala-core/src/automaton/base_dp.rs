@@ -44,7 +44,6 @@ pub(crate) struct BaseDpScratch {
     bnd_origins: Vec<u16>,
     dp_prev: Vec<f64>,
     dp_cur: Vec<f64>,
-    snap: Vec<f64>,
     in_scores: Vec<f64>,
     in_origins: Vec<u16>,
     bp_grid: Vec<BpCell>,
@@ -173,42 +172,52 @@ fn apply_repeat_wraparound(
 /// decoy in a `TTTTA` run) decodes as more units that each drop their `A` (#81). Every other
 /// deletion keeps the flat price: pricing them all so shifted 1000-1500-unit pure tracts
 /// (`CAG`, `ATTCT`, `AAGGG`) 1-2 units down.
+///
+/// A deletion run may cross a unit or segment boundary, so passes repeat until none can (#34).
+/// `lead_bnd0`: the score of entering the first segment at this column.
 fn relax_template_deletions(
     branch: &ClassBranch,
-    (col_offset, ln_del): (usize, f64),
+    (col_offset, ln_del, lead_bnd0): (usize, f64, f64),
     sc: &mut BaseDpScratch,
 ) {
-    let n_st = sc.graph.states.len();
-    let mut snap = std::mem::take(&mut sc.snap);
-    snap.clear();
-    snap.extend_from_slice(&sc.dp_cur);
-    compute_boundaries_and_entries(branch, &snap, f64::NEG_INFINITY, sc);
-    sc.snap = snap;
-    for st_i in 0..n_st {
-        let prev_val = if sc.graph.states[st_i].is_first {
-            sc.in_scores[st_i]
+    loop {
+        let scores = std::mem::take(&mut sc.dp_cur);
+        compute_boundaries_and_entries(branch, &scores, lead_bnd0, sc);
+        sc.dp_cur = scores;
+        if !deletion_pass((col_offset, ln_del), sc) {
+            return;
+        }
+    }
+}
+
+/// One in-order pass of template deletions over the column; returns whether a segment or unit end
+/// it raised could still raise a first state. Every entry weight is a log-probability, so an end
+/// raised to `v` offers a first state at most `v + LN_DEL`.
+fn deletion_pass((col_offset, ln_del): (usize, f64), sc: &mut BaseDpScratch) -> bool {
+    let (mut raised_end, mut lowest_first) = (f64::NEG_INFINITY, f64::INFINITY);
+    for (st_i, st) in sc.graph.states.iter().enumerate() {
+        let (prev_val, prev_id) = if st.is_first {
+            (sc.in_scores[st_i], sc.in_origins[st_i])
         } else {
-            sc.dp_cur[st_i - 1]
+            (sc.dp_cur[st_i - 1], u16::try_from(st_i - 1).unwrap_or(0))
         };
-        let prev_id = if sc.graph.states[st_i].is_first {
-            sc.in_origins[st_i]
-        } else {
-            u16::try_from(st_i - 1).unwrap_or(0)
-        };
-        let cand = prev_val
-            + if sc.graph.states[st_i].odd_base {
-                ln_del
-            } else {
-                LN_DEL
-            };
+        let cand = prev_val + if st.odd_base { ln_del } else { LN_DEL };
         if cand > sc.dp_cur[st_i] {
             sc.dp_cur[st_i] = cand;
             sc.bp_grid[col_offset + st_i] = BpCell {
                 prev_st: prev_id,
                 op: BpOp::TmplDel,
             };
+            // The last state of a unit or block: a segment exit or a repeat wrap leaves it.
+            if (sc.graph.states.get(st_i + 1)).is_none_or(|next| next.is_first) {
+                raised_end = raised_end.max(cand);
+            }
+        }
+        if st.is_first {
+            lowest_first = lowest_first.min(sc.dp_cur[st_i]);
         }
     }
+    raised_end + LN_DEL > lowest_first
 }
 
 fn step_dp_column(branch: &ClassBranch, col: usize, base: u8, qual: u8, sc: &mut BaseDpScratch) {
@@ -243,7 +252,7 @@ fn step_dp_column(branch: &ClassBranch, col: usize, base: u8, qual: u8, sc: &mut
     } else {
         LN_DEL
     };
-    relax_template_deletions(branch, (col_offset, ln_del), sc);
+    relax_template_deletions(branch, (col_offset, ln_del, f64::NEG_INFINITY), sc);
 }
 
 fn advance_dp_columns(
@@ -251,18 +260,16 @@ fn advance_dp_columns(
     view: PackSliceView<'_>,
     is_partial: bool,
     sc: &mut BaseDpScratch,
-) -> bool {
+) {
     for (col, &b) in view.seq.iter().enumerate() {
         let lead_bnd0 = if col == 0 {
             0.0
         } else {
             LN_INS * f64::from(u32::try_from(col).unwrap_or(0))
         };
-        let mut snap = std::mem::take(&mut sc.snap);
-        snap.clear();
-        snap.extend_from_slice(&sc.dp_prev);
-        compute_boundaries_and_entries(branch, &snap, lead_bnd0, sc);
-        sc.snap = snap;
+        let scores = std::mem::take(&mut sc.dp_prev);
+        compute_boundaries_and_entries(branch, &scores, lead_bnd0, sc);
+        sc.dp_prev = scores;
         if col == 0 && is_partial {
             // Reset origin to `BND_SENTINEL` so mid-locus partial reads never trace phantom col-0 deletions.
             for (ent, orig) in sc.in_scores.iter_mut().zip(&mut sc.in_origins) {
@@ -275,15 +282,7 @@ fn advance_dp_columns(
         let q = view.quals.and_then(|qs| qs.get(col).copied()).unwrap_or(30);
         step_dp_column(branch, col, b, q, sc);
         std::mem::swap(&mut sc.dp_prev, &mut sc.dp_cur);
-        if view.min_ln_likelihood.is_finite() {
-            let all_ins = LN_INS * f64::from(u32::try_from(col + 1).unwrap_or(0));
-            let col_max = sc.dp_prev.iter().copied().fold(all_ins, f64::max);
-            if col_max < view.min_ln_likelihood {
-                return false;
-            }
-        }
     }
-    true
 }
 
 /// Runs cyclic wraparound base-level Viterbi DP on `view` (`|u| <= 12`).
@@ -304,9 +303,6 @@ pub(crate) fn run_base_dp(
         } else {
             LN_INS * f64::from(u32::try_from(slice_pack.len()).unwrap_or(u32::MAX))
         };
-        if ln_likelihood < view.min_ln_likelihood {
-            return None;
-        }
         return Some(RawDpPath {
             ln_likelihood,
             total_edits: u32::try_from(slice_pack.len()).unwrap_or(u32::MAX),
@@ -327,40 +323,10 @@ pub(crate) fn run_base_dp(
     );
     sc.dp_prev.assign_or_init(n_st, f64::NEG_INFINITY);
     sc.dp_cur.assign_or_init(n_st, f64::NEG_INFINITY);
-    relax_col0_deletions(branch, sc);
-    if !advance_dp_columns(branch, view, is_partial, sc) {
-        return None;
-    }
-
+    relax_template_deletions(branch, (0, LN_DEL, 0.0), sc);
+    std::mem::swap(&mut sc.dp_prev, &mut sc.dp_cur);
+    advance_dp_columns(branch, view, is_partial, sc);
     extract_best_path(branch, slice_pack.len(), motif_slots, is_partial, sc)
-}
-
-fn relax_col0_deletions(branch: &ClassBranch, sc: &mut BaseDpScratch) {
-    let n_st = sc.graph.states.len();
-    let mut snap = std::mem::take(&mut sc.snap);
-    snap.assign_or_init(n_st, f64::NEG_INFINITY);
-    compute_boundaries_and_entries(branch, &snap, 0.0, sc);
-    sc.snap = snap;
-    for st_i in 0..n_st {
-        let prev_val = if sc.graph.states[st_i].is_first {
-            sc.in_scores[st_i]
-        } else {
-            sc.dp_prev[st_i - 1]
-        };
-        let prev_id = if sc.graph.states[st_i].is_first {
-            sc.in_origins[st_i]
-        } else {
-            u16::try_from(st_i - 1).unwrap_or(0)
-        };
-        let cand = prev_val + LN_DEL;
-        if cand > sc.dp_prev[st_i] {
-            sc.dp_prev[st_i] = cand;
-            sc.bp_grid[st_i] = BpCell {
-                prev_st: prev_id,
-                op: BpOp::TmplDel,
-            };
-        }
-    }
 }
 
 fn extract_best_path(
@@ -370,12 +336,10 @@ fn extract_best_path(
     is_partial: bool,
     sc: &mut BaseDpScratch,
 ) -> Option<RawDpPath> {
-    let mut snap = std::mem::take(&mut sc.snap);
-    snap.clear();
-    snap.extend_from_slice(&sc.dp_prev);
     let lead_all_ins = LN_INS * f64::from(u32::try_from(slice_len).unwrap_or(0));
-    compute_boundaries_and_entries(branch, &snap, lead_all_ins, sc);
-    sc.snap = snap;
+    let scores = std::mem::take(&mut sc.dp_prev);
+    compute_boundaries_and_entries(branch, &scores, lead_all_ins, sc);
+    sc.dp_prev = scores;
     let m = sc.graph.seg_meta.len();
     let mut best_ln = sc.bnd_scores[m];
     let mut end_st = sc.bnd_origins[m];
@@ -481,6 +445,10 @@ fn finalize_trace_events(
             continue;
         };
         let s_idx = usize::from(st.seg_idx);
+        // A block or unit deleted from end to end is not in the read (#34).
+        if end_byte <= start_byte {
+            continue;
+        }
         if tag.is_unit {
             segment_counts[s_idx] += 1;
             if let Some(mc) = motif_counts.get_mut(usize::from(tag.motif_idx)) {
@@ -495,7 +463,7 @@ fn finalize_trace_events(
                 end_byte,
                 edits,
             });
-        } else if end_byte > start_byte {
+        } else {
             segment_counts[s_idx] += tag.fixed_counted_units;
         }
     }
@@ -516,3 +484,7 @@ fn finalize_trace_events(
         unit_spans,
     }
 }
+
+#[cfg(test)]
+#[path = "base_dp_tests.rs"]
+mod tests;

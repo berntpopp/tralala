@@ -262,7 +262,9 @@ pub(crate) fn seed_partial_prefix_units(
             if dup {
                 continue;
             }
-            let peq = sc.peqs[u_i].map(|w| w >> (u.seq.len() - end_pos));
+            // Units over 64 bp have no bit masks (`fast` is false): nothing to shift.
+            let shift = if fast { u.seq.len() - end_pos } else { 0 };
+            let peq = sc.peqs[u_i].map(|w| w >> shift);
             let Some(d) = bounded_partial_dist(
                 suffix,
                 &peq,
@@ -275,6 +277,7 @@ pub(crate) fn seed_partial_prefix_units(
             let cand = base_bnd - 0.25 + span_emission_ln(0, end_pos, d, sc);
             if cand > sc.bnd_cur[end_pos] {
                 sc.bnd_cur[end_pos] = cand;
+                sc.seed_edits.push((seg_idx, end_pos, d));
                 if let Some((base, step)) = prev_trace {
                     sc.bnd_trace[base + end_pos] = step;
                 }
@@ -380,6 +383,9 @@ pub(crate) fn reconstruct_viterbi_path(
                 }
             }
             cur_pos = p_cur;
+            // The path starts inside a unit here: that partial unit's edits.
+            let seed = (sc.seed_edits.iter().rev()).find(|s| (s.0, s.1) == (s_i, cur_pos));
+            total_edits += seed.map_or(0, |s| s.2);
         } else {
             total_edits += u32::from(bstep.edits);
             if cur_pos > bstep.prev_pos as usize {
