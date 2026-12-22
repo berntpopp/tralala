@@ -194,13 +194,17 @@ impl<'a> Bounds<'a> {
 
     /// What the tails show of their allele's length on `branch`.
     pub(super) fn tail_lengths(&self, branch: &ActiveBranch) -> TailLengths {
+        let min_llr = self.model.short_model.spanning_far_min_llr;
         let mut out = TailLengths::default();
         for (i, f) in self.tails.iter().enumerate() {
             let bp = |u: u32| Some((u, branch.len_bp(u)?));
-            match self.shown(i, branch).and_then(bp) {
-                Some(shown) => out.shown.push(shown),
-                None => out.open_bp.push(f.overhang_bp),
+            if let Some(shown) = self.shown(i, branch).and_then(bp) {
+                out.shown.push(shown);
+                continue;
             }
+            let end = self.end_of(i, branch).filter(TailEnd::owes_units);
+            let at_least = end.map_or(f.overhang_bp, |e| e.least_bp(min_llr));
+            out.open_bp.push(at_least);
         }
         out
     }
