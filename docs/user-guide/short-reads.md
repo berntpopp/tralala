@@ -44,7 +44,7 @@ Reads are baited by the flanks and motifs of the catalogue loci; no aligner is n
 | Setting | Auto rule | Set by hand when |
 | --- | --- | --- |
 | `--tech` | Short reads if the median read is at most 350 bp or at least half the reads are paired | Rarely needed for short reads |
-| `--assay` | `amplicon` when most anchored reads start or end at the same place (fixed primer ends), else `wgs` | **Always pass `--assay capture` for exomes and hybrid-capture panels** (`wes` is an alias); capture is never detected automatically |
+| `--assay` | `amplicon` when most anchored templates (a read pair, or a single read) start or end at the same place (fixed primer ends), else `wgs` | **Always pass `--assay capture` for exomes and hybrid-capture panels** (`wes` is an alias); capture is never detected automatically |
 | `--pcr` | `pcr` for amplicon and capture; for WGS, `pcr` when the duplicate share of reads is high, else `pcr_free` | You know the library prep |
 
 The PCR mode sets the stutter model (`stutter_theta_pcr` or `stutter_theta_pcr_free` in the
