@@ -225,6 +225,29 @@ fn redaction_also_covers_shared_file_names_and_older_run_records() {
     assert!(p.inputs.iter().all(|f| f.path == "(redacted)"));
 }
 
+/// Names are compared in any letter case, and with the tags of every pooled input.
+#[test]
+fn redaction_finds_names_in_any_letter_case() {
+    let json = call_with_pack("ab").replace("/home/someone/p.json", "/data/HTT_mueller.json");
+    let mut call = input::parse_call(&json).unwrap();
+    let p = call.provenance.as_mut().unwrap();
+    p.sample_source = Some("user".to_owned());
+    p.read_group_samples = ["OTHER", "Mueller"].map(str::to_owned).to_vec();
+    for (sample, redacted) in [("CASE_17", false), ("other", true), ("MUELLER", true)] {
+        let mut call = input::parse_call(
+            &serde_json::json!({
+                "sample": sample, "loci": [], "provenance": call.provenance,
+            })
+            .to_string(),
+        )
+        .unwrap();
+        assert_eq!(input::redact_call(&mut call), redacted, "{sample}");
+        let p = call.provenance.unwrap();
+        assert_eq!(p.read_group_samples, [""; 0]);
+        assert!(p.inputs.iter().all(|f| f.path == "(redacted)"), "{sample}");
+    }
+}
+
 /// A page of `n` loci like the fixture's first, the first `called` of them assessed.
 fn page_of(called: usize, n: usize) -> String {
     let loci: Vec<String> = (0..n)

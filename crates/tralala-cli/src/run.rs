@@ -485,7 +485,7 @@ fn run_call<W: Write>(args: &CallArgs, stdout_sink: &mut W) -> Result<(), String
     let long_read = effective_tech.is_long_read();
     let sinks_label = harvested_label(sinks_label, n_sinks, ds.irr_sinks_used, long_read);
     if let Some(p) = &mut prov {
-        p.finish(sample, &ds.locus_reads, (args.tech, effective_tech), &calls)?;
+        p.finish(sample, &ds, (args.tech, effective_tech), &calls)?;
     }
     let haplotags = note_untagged(&ds, effective_tech, &cfg.short_model, prov.as_mut());
     let head = OutputHead {

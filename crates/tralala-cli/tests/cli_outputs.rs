@@ -308,7 +308,7 @@ fn a_redacted_page_has_no_name_that_comes_from_the_reads() -> TestResult {
     assert!(html.contains("<title>(redacted)</title>"));
     assert!(page(&["--title", "Case 17"])?.contains("<title>Case 17</title>"));
 
-    // The tag of reads from a pipe is not in the provenance.
+    // Reads from a pipe, whose header is not read before the harvest.
     let bam = std::fs::File::open(&run.bam)?;
     texts(run.call_reads(Path::new("-"), &args, Stdio::from(bam))?)?;
     assert_eq!(json_of(&json)?["sample"], "BENCH_SAMPLE");
@@ -319,6 +319,65 @@ fn a_redacted_page_has_no_name_that_comes_from_the_reads() -> TestResult {
     texts(run.call_reads(&named, &args, Stdio::null())?)?;
     let html = page(&[])?;
     assert!(html.contains("<title>CASE_17</title>") && !html.contains("Mueller"));
+    Ok(())
+}
+
+/// Every `SM` tag of pooled inputs is a name of the reads, in any letter case.
+#[test]
+fn a_redacted_page_has_no_tag_of_any_pooled_input() -> TestResult {
+    let run = Run::new("pooled")?;
+    let (chr4, recs) = build_synthetic_chr4_and_reads("read_beta")?;
+    let second = run.path("run2.bam");
+    write_sample_bam(&second, "Anna_Mueller", ("chr4", chr4.len() as u64), &recs)?;
+    let json = run.path("p.json");
+    let packs = concat!(env!("CARGO_MANIFEST_DIR"), "/../../packs");
+    for (alias, shown) in [("ANNA_mueller", "(redacted)"), ("CASE_17", "CASE_17")] {
+        let args: [&dyn AsRef<OsStr>; 8] = [
+            &"-r",
+            &second,
+            &"-o",
+            &"/dev/null",
+            &"--json",
+            &json,
+            &"-s",
+            &alias,
+        ];
+        run.succeeds(&args)?;
+        let out = Command::new(env!("CARGO_BIN_EXE_tralala"))
+            .args(["report", "--redact", "-o", "-", "-p", packs, "--json"])
+            .arg(&json)
+            .output()?;
+        let page = texts(out)?.0;
+        assert!(page.contains(&format!("<title>{shown}</title>")), "{alias}");
+        assert!(!page.to_lowercase().contains("mueller"), "{alias}");
+    }
+    Ok(())
+}
+
+/// The tags of a pipe's header are known only after the harvest.
+#[test]
+fn a_redacted_page_has_no_tag_of_reads_from_a_pipe() -> TestResult {
+    let run = Run::new("pipe_tag")?;
+    let json = run.path("p.json");
+    let args: [&dyn AsRef<OsStr>; 6] = [
+        &"-o",
+        &"/dev/null",
+        &"--json",
+        &json,
+        &"-s",
+        &"bench_Sample",
+    ];
+    let bam = std::fs::File::open(&run.bam)?;
+    texts(run.call_reads(Path::new("-"), &args, Stdio::from(bam))?)?;
+    let names = &json_of(&json)?["provenance"]["read_group_samples"];
+    assert_eq!(*names, serde_json::json!(["BENCH_SAMPLE"]));
+    let packs = concat!(env!("CARGO_MANIFEST_DIR"), "/../../packs");
+    let out = Command::new(env!("CARGO_BIN_EXE_tralala"))
+        .args(["report", "--redact", "-o", "-", "-p", packs, "--json"])
+        .arg(&json)
+        .output()?;
+    let page = texts(out)?.0.to_lowercase();
+    assert!(!page.contains("bench_sample"));
     Ok(())
 }
 
