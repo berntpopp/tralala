@@ -321,3 +321,27 @@ fn a_redacted_page_has_no_name_that_comes_from_the_reads() -> TestResult {
     assert!(html.contains("<title>CASE_17</title>") && !html.contains("Mueller"));
     Ok(())
 }
+
+/// Of two index files, the provenance names the one the reads were read with.
+#[test]
+fn the_index_in_the_provenance_is_the_one_used() -> TestResult {
+    let run = Run::new("index")?;
+    let (first, other) = (run.path("s.bam.bai"), run.path("s.bai"));
+    let good = std::fs::read(&first)?;
+    std::fs::write(&other, &good)?;
+    let json = run.path("i.json");
+    for (cut, used) in [(good.len(), &first), (6, &other)] {
+        std::fs::write(&first, &good[..cut])?;
+        run.succeeds(&[&"-o", &"/dev/null", &"--json", &json])?;
+        let doc = json_of(&json)?;
+        let index = &doc["provenance"]["inputs"][1];
+        assert_eq!(index["role"], "reads_index");
+        assert_eq!(index["path"].as_str(), used.to_str(), "{cut}");
+    }
+    // Neither may be overwritten.
+    for index in [&first, &other] {
+        let err = run.fails(&[&"-o", index])?;
+        assert!(err.contains("--reads index input"), "{err}");
+    }
+    Ok(())
+}

@@ -4,7 +4,7 @@
 use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::io::{self, Read};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -12,6 +12,7 @@ use sha2::{Digest, Sha256};
 
 use tralala_core::genotype::{AssayMode, LocusCall, ReadBag, TechMode};
 use tralala_core::num::usize_to_f64;
+use tralala_io::input_check::index_of;
 
 use crate::catalog::SourceFile;
 use crate::cli::CallArgs;
@@ -254,24 +255,6 @@ pub(crate) fn input_file(
     })
 }
 
-/// The first existing index of an alignment file, in the order the readers look for it.
-pub(crate) fn alignment_index(reads: &Path) -> Option<PathBuf> {
-    let with = |ext: &str| {
-        let mut s = reads.as_os_str().to_os_string();
-        s.push(ext);
-        PathBuf::from(s)
-    };
-    [
-        with(".crai"),
-        with(".bai"),
-        reads.with_extension("bai"),
-        with(".csi"),
-        reads.with_extension("csi"),
-    ]
-    .into_iter()
-    .find(|p| p.is_file())
-}
-
 /// What a run reads, known before the harvest.
 #[derive(Debug)]
 pub(crate) struct RunSources<'a> {
@@ -413,7 +396,7 @@ fn reads_inputs(args: &CallArgs, reads: &[ReadsFile]) -> Result<Vec<InputFile>, 
             header_sha256: (r.header.as_ref()).map(|h| sha256_hex(h.sam_text().as_bytes())),
             ..rec
         });
-        if let Some(idx) = alignment_index(&r.path) {
+        if let Some(idx) = index_of(&r.path) {
             inputs.push(input_file("reads_index", &idx, true, false)?);
         }
     }
