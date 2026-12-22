@@ -45,7 +45,7 @@ pub fn execute_command<W: Write>(cmd: Command, stdout_sink: &mut W) -> Result<()
         Command::Profile(args) => run_profile(&args, stdout_sink),
         Command::ValidateCatalog(args) => run_validate_catalog(&args, stdout_sink),
         Command::Sinks(args) => run_sinks(&args, stdout_sink),
-        Command::Report(args) => crate::report::run_report(&args),
+        Command::Report(args) => crate::report::run_report(&args, stdout_sink),
     }
 }
 
