@@ -94,7 +94,8 @@ amplicon, HiFi, ONT, shipped packs, MUC1) and compares the VCF and TSV with the 
 - The simulator is `tests/golden_sim/`: fixed seeds, random flanks, ideal alignments. It shows that output is
   unchanged, not that calls are accurate; the [simulation benchmark](#output-changes) does that.
 - Every locus is named after its truth, for example `HET_TRUE_17_25`. The files record what the caller does
-  today, so some rows are wrong on purpose: `AMPLICON_ALLELE_LONGER_THAN_READ_TRUE_20_60` called `20/20`.
+  today, so a row can differ from its name:
+  `AMPLICON_ALLELE_LONGER_THAN_READ_TRUE_20_60` is `20/36`, a lower bound, as no read encloses 60 units.
 - The version line is left out, and the `##INFO`/`##FORMAT`/`##FILTER` definitions have one file of their own
   (`vcf_definitions.txt`).
 - After a deliberate output change, rewrite the files and review their diff like code. The commit is

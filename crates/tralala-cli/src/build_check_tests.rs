@@ -233,3 +233,40 @@ fn build_names_have_aliases_and_custom_keys_are_not_judged_by_length() {
         assert_eq!(known_build(key), build, "{key}");
     }
 }
+
+/// An unaligned `BAM` header with one contig.
+fn header_of(contig: &str, len: u64) -> BamHeader {
+    let mut raw = b"BAM\x01".to_vec();
+    let (name_len, len) = (contig.len() + 1, u32::try_from(len).unwrap());
+    for n in [0, 1, u32::try_from(name_len).unwrap()] {
+        raw.extend(n.to_le_bytes());
+    }
+    raw.extend(contig.bytes().chain([0]));
+    raw.extend(len.to_le_bytes());
+    BamHeader::read_from(&mut raw.as_slice()).unwrap()
+}
+
+/// The reads' own build counts where the reference has no chr1 and no sequence to judge by.
+#[test]
+fn reads_on_another_build_stop_the_run() {
+    let Reference(fa) = &sparse_reference("header", &CONTIGS, &[]);
+    let fasta = IndexedFasta::open(fa).unwrap();
+    let catalog = catalog_of(&IDS, "hg38");
+    let run = |header: &BamHeader| {
+        BuildCheck {
+            build: "hg38",
+            reference: fa,
+            fasta: &fasta,
+            headers: &[header],
+        }
+        .run(&catalog)
+    };
+    for contig in ["chr1", "1"] {
+        let err = run(&header_of(contig, HG19_CHR1)).unwrap_err();
+        assert!(
+            err.contains("the alignment header is hg19") && err.contains("pass -b hg19"),
+            "{err}"
+        );
+        run(&header_of(contig, HG38_CHR1)).unwrap();
+    }
+}
