@@ -2,7 +2,7 @@ use tralala_core::rng::RngStream;
 use tralala_core::seq::{canonical_motif, for_each_canonical_kmer, revcomp_bytes};
 
 use super::*;
-use crate::harvest::sink::kmer12_bitset;
+use crate::harvest::motif_table::kmer12_bitset;
 
 /// Pre-`ResidueCounts` reference kernels (`14a97f6`), kept verbatim for equivalence tests.
 fn period_hit_bounds(seq: &[u8]) -> [usize; VNTR_KMER_LEN + 1] {
