@@ -198,8 +198,8 @@ impl SatelliteGate {
 /// no read can enclose (its length is a flanking lower bound), or any call at an `IRR`-blind one.
 pub(crate) fn flag_call(call: &mut LocusCall, f: &ClassifiedFragments, profile: &SampleProfile) {
     let p = &profile.short_model;
-    let anchors = f64::from(u32::try_from(p.enclosing_min_anchor_bp).unwrap_or(0));
-    let enclosable = profile.mean_read_len - 2.0 * anchors;
+    let anchor = p.enclosing_min_anchor_bp;
+    let enclosable = super::calibrate::enclosable_bp(profile.mean_read_len, anchor);
     let unenclosed = call
         .alleles
         .iter()

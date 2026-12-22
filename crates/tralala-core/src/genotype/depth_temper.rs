@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct DepthTemperParams {
-    /// Effective reads an unenclosed call's locus may count for (`n0`, `80`; `<= 0`: off).
+    /// Effective reads an unenclosed call's locus may count for (`n0`, `80`; `0`: off).
     pub n0: f64,
 }
 
@@ -39,7 +39,7 @@ impl DepthTemperParams {
     /// both sides can enclose, with the temper on.
     #[must_use]
     pub fn applies(&self, len_bp: u32, read_len: f64, min_anchor_bp: usize) -> bool {
-        let enclosable = read_len - 2.0 * crate::num::usize_to_f64(min_anchor_bp);
+        let enclosable = super::calibrate::enclosable_bp(read_len, min_anchor_bp);
         self.n0 > 0.0 && f64::from(len_bp) > enclosable
     }
 }

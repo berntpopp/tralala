@@ -198,6 +198,7 @@ impl Default for ShortModelParams {
             class_motif: super::super::class_motif::ClassMotifParams::DEFAULT,
             read_evidence: super::super::read_evidence::ReadEvidenceParams::DEFAULT,
             adapters: super::super::adapters::AdapterParams::DEFAULT,
+            amplicon: super::super::amplicon_bound::AmpliconParams::DEFAULT,
             mut_default_units_per_hap: 30.0,
             mut_short_min_units_per_hap: 8.0,
             mut_short_max_ci_units: 10,

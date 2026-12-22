@@ -34,7 +34,7 @@ pub(super) fn spanning_repeat_bound(
         .into_iter()
         .filter_map(|(r, h)| try_flanking_partial(r, h, 0, env, scratch))
         .map(|p| {
-            let bp = partial_repeat_bp(&p, unit, env.p.spanning_far_trim_min_llr);
+            let bp = partial_bound_bp(&p, unit, env.p.spanning_far_trim_min_llr);
             let peak = p
                 .far_llrs
                 .iter()
@@ -51,7 +51,7 @@ pub(super) fn spanning_repeat_bound(
 /// A partial's whole units in bp, less the far bases its far flank explains best, by more than
 /// `min_llr`: a near-motif flank piece in a clip (TCF4 `GGA` beside `(GCA)n`) decomposes as
 /// mismatched units, while a sub-mismatch score is noise and keeps the bound on whole units.
-fn partial_repeat_bp(p: &FlankingPartialFrag, unit: u32, min_llr: f64) -> u32 {
+pub(super) fn partial_bound_bp(p: &FlankingPartialFrag, unit: u32, min_llr: f64) -> u32 {
     let (far_bp, _) =
         p.far_llrs.iter().enumerate().fold(
             (0, min_llr),
