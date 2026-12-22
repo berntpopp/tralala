@@ -3,9 +3,9 @@
 use std::borrow::Cow;
 
 use super::adapters::AdapterSeq;
-use super::fragment_anchor::ReadAnchorHit;
+use super::fragment_anchor::{ReadAnchorHit, hamming_within};
 use super::params::ShortModelParams;
-use super::types::RawReadRecord;
+use super::types::{LocusRefContext, RawReadRecord};
 use crate::catalog::LocusSpec;
 use crate::num::{f64_to_u32_clamped, usize_to_f64};
 use crate::seq::revcomp_bytes;
@@ -53,22 +53,35 @@ pub(super) fn partial_repeat_bounds(
 /// First base of the adapter at the end of `seq` (read direction), whose last `clip` bases the
 /// aligner left out: the match must reach into them, as in [`RawReadRecord::insert_span`], but may
 /// be cut off by the read end (`adapter_min_bp`) and hold a share of errors
-/// (`adapter_max_mismatch`), which the exact 13-mer there does not allow.
-fn adapter_start(seq: &[u8], clip: usize, p: &ShortModelParams) -> Option<usize> {
+/// (`adapter_max_mismatch`), which the exact 13-mer there does not allow. A piece that `genome`
+/// (the reference window, read direction) reads as well is no adapter: `SCA3`'s flank
+/// `CTG|TCTGAAAC` starts like `CTGTCTCTTATAC`.
+fn adapter_start(
+    seq: &[u8],
+    clip: usize,
+    (genome, p): (&[u8], &ShortModelParams),
+) -> Option<usize> {
     let n = seq.len();
     let min_bp = p.amplicon.adapter_min_bp.max(1);
     let starts = |a: &[u8], s: usize| {
-        let k = a.len().min(n - s);
-        let allowed = f64_to_u32_clamped(p.amplicon.adapter_max_mismatch * usize_to_f64(k));
-        let off = seq[s..s + k].iter().zip(a).filter(|(x, y)| x != y).count();
-        k >= min_bp
-            && s + k > n.saturating_sub(clip)
-            && u32::try_from(off).is_ok_and(|x| x <= allowed)
+        let end = s + a.len().min(n - s);
+        if end - s < min_bp || end <= n.saturating_sub(clip) {
+            return false;
+        }
+        let allowed = p.amplicon.adapter_max_mismatch * usize_to_f64(end - s);
+        let allowed = usize::try_from(f64_to_u32_clamped(allowed)).unwrap_or(0);
+        hamming_within(&seq[s..end], a, allowed)
+            .is_some_and(|off| !reads_on(genome, &seq[s.saturating_sub(p.min_anchor_bp)..end], off))
     };
     let known: Vec<&[u8]> = (p.adapters.fwd.iter().map(AdapterSeq::as_bytes))
         .filter(|a| !a.is_empty())
         .collect();
     (0..n).find(|&s| known.iter().any(|a| starts(a, s)))
+}
+
+/// Whether `genome` holds `piece` with at most `off` mismatches.
+fn reads_on(genome: &[u8], piece: &[u8], off: usize) -> bool {
+    (genome.windows(piece.len().max(1))).any(|w| hamming_within(w, piece, off).is_some())
 }
 
 /// `read` without the last `cut` bases it was sequenced in: its clip, then its alignment, shrink.
@@ -119,8 +132,11 @@ fn cut_cigar(ops: &mut Vec<u32>, mut cut: u32, at_start: bool) -> u32 {
 /// repeat (`OPMD_PABPN1`), and its bases decode as units of a longer allele.
 pub(super) fn without_adapters<'a>(
     reads: &'a [RawReadRecord],
+    ref_ctx: &LocusRefContext,
     p: &ShortModelParams,
 ) -> Cow<'a, [RawReadRecord]> {
+    let plus = ref_ctx.ref_window.as_slice();
+    let minus = revcomp_bytes(plus);
     let end = |r: &RawReadRecord| {
         let clip = match (r.is_unmapped(), r.is_reverse()) {
             (true, _) => r.seq.len(),
@@ -130,9 +146,9 @@ pub(super) fn without_adapters<'a>(
         let at = if clip == 0 {
             None
         } else if r.is_reverse() {
-            adapter_start(&revcomp_bytes(&r.seq), clip, p)
+            adapter_start(&revcomp_bytes(&r.seq), clip, (&minus, p))
         } else {
-            adapter_start(&r.seq, clip, p)
+            adapter_start(&r.seq, clip, (plus, p))
         };
         at.map(|s| r.seq.len() - s)
     };
@@ -146,10 +162,14 @@ pub(super) fn without_adapters<'a>(
 }
 
 #[cfg(test)]
+#[path = "read_tail_pack_tests.rs"]
+mod pack_tests;
+
+#[cfg(test)]
 mod tests {
     use super::{cut_cigar, without_adapters};
     use crate::genotype::params::ShortModelParams;
-    use crate::genotype::types::RawReadRecord;
+    use crate::genotype::types::{LocusRefContext, RawReadRecord};
 
     const FLANK: &[u8] = b"TTGACCTGATTACCATGGTC";
 
@@ -169,13 +189,25 @@ mod tests {
     }
 
     fn kept(r: &RawReadRecord) -> RawReadRecord {
-        without_adapters(std::slice::from_ref(r), &ShortModelParams::default())[0].clone()
+        let ref_ctx = LocusRefContext {
+            win_start0: 100,
+            win_end0: 120,
+            ref_window: FLANK.to_vec(),
+            ref_bases: Vec::new(),
+            has_pad_base: false,
+        };
+        without_adapters(
+            std::slice::from_ref(r),
+            &ref_ctx,
+            &ShortModelParams::default(),
+        )[0]
+        .clone()
     }
 
     #[test]
     fn a_read_is_cut_where_its_clipped_end_starts_an_adapter() {
         // Whole, with two wrong bases, and cut off by the read end.
-        for tail in [&b"AGATCGGAAGAGCACACG"[..], b"AGCTCGGTAGAGC", b"AGATC"] {
+        for tail in [&b"AGATCGGAAGAGCACACG"[..], b"AGCTCGGTAGAGC", b"AGATCGGAA"] {
             let clip = u32::try_from(tail.len()).unwrap_or(0);
             let r = kept(&read(tail, clip));
             assert_eq!((r.seq.as_slice(), r.qual.len()), (FLANK, FLANK.len()));
@@ -183,7 +215,11 @@ mod tests {
             assert_eq!(r.cigar_ops, [20 << 4]);
         }
         // Too short a piece, too many errors, and genome the aligner placed.
-        for (tail, clip) in [(&b"AGAT"[..], 4), (b"AGCTCGGTAGTGC", 13), (b"AGATC", 0)] {
+        for (tail, clip) in [
+            (&b"AGATCGGA"[..], 8),
+            (b"AGCTCGGTAGTGC", 13),
+            (b"AGATCGGAA", 0),
+        ] {
             assert_eq!(kept(&read(tail, clip)).seq.len(), 20 + tail.len());
         }
     }
