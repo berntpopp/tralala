@@ -141,10 +141,16 @@ fn copies_of_a_held_read_share_its_bytes() {
 
 #[test]
 fn a_held_read_shows_its_placement_and_bases() {
-    let r = read(b"q", b"ACGTNACG", &[30; 8], &[0x80]);
+    let r = RawReadRecord {
+        mapq: 37,
+        next_ref_id: 3,
+        next_pos0: 1_234,
+        ..read(b"q", b"ACGTNACG", &[30; 8], &[0x80])
+    };
     let h = HeldRead::new(r.clone());
     assert_eq!((h.flag(), h.ref_id()), (r.flag, r.ref_id));
     assert_eq!(h.ref_span(), (r.pos0, r.end0));
+    assert_eq!((h.mapq(), h.mate_place()), (37, (3, 1_234)));
     assert_eq!((h.seq(), h.is_off_target()), (r.seq, r.off_target));
     // A placed position without a contig (`end0` -1) and an unplaced read keep their ends.
     for (pos0, end0) in [(i64::from(i32::MAX), -1), (-1, -1), (7, 7)] {
