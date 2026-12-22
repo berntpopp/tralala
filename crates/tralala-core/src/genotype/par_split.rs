@@ -14,12 +14,18 @@ pub const PAR_UNRESOLVED_FLAG: &str = "PAR_UNRESOLVED";
 /// `VCF` header line of the `ParUnresolved` `FILTER` (written when a call carries the flag).
 pub const PAR_UNRESOLVED_META: &str = "##FILTER=<ID=ParUnresolved,Description=\"Pseudoautosomal locus, and the reference has its chrY copy unmasked: reads of one copy can be aligned to the other, so an allele may be missing here or lie on the other record; GT has the copies of this chromosome only. Align to a reference with the chrY pseudoautosomal regions masked\">";
 
-/// Flags a call with alleles at a split copy. It is not evidence of a normal sample, so
-/// `unaffected` becomes `inconclusive`; an allele that was seen keeps its status.
+/// Flags a call at a split copy, with alleles or on a chromosome the sample does not have (reads
+/// of the other copy can lie there, unseen, so the absence is not certain either). It is not
+/// evidence of a normal sample, so `unaffected` becomes `inconclusive`; an allele that was seen
+/// keeps its status.
 pub(crate) fn mark(call: &mut LocusCall, locus: &LocusSpec) {
     let known = call.str_flags.iter().any(|f| f == PAR_UNRESOLVED_FLAG);
-    if !locus.chrom_class.is_split_par() || call.alleles.is_empty() || known {
+    let no_call = call.alleles.is_empty() && call.ploidy > 0;
+    if !locus.chrom_class.is_split_par() || no_call || known {
         return;
+    }
+    if call.ploidy == 0 {
+        call.gq = 0;
     }
     call.str_flags.push(PAR_UNRESOLVED_FLAG.to_owned());
     if call.str_zyg.as_deref() == Some("unaffected") {

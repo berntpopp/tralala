@@ -55,14 +55,25 @@ fn is_cram(path: &Path) -> bool {
         .is_some_and(|e| e.eq_ignore_ascii_case("cram"))
 }
 
-/// The index file the readers open for `path`.
-fn index_of(path: &Path) -> Option<PathBuf> {
+/// The index file the readers open for `path`: of several, the first that is not damaged.
+#[must_use]
+pub fn index_of(path: &Path) -> Option<PathBuf> {
+    if is_cram(path) {
+        return index_files(path).pop();
+    }
+    crate::bai::index_path(path)
+}
+
+/// Every index file beside the `BAM` or `CRAM` at `path` that the readers would look at.
+#[must_use]
+pub fn index_files(path: &Path) -> Vec<PathBuf> {
     if is_cram(path) {
         let mut crai = path.as_os_str().to_owned();
         crai.push(".crai");
-        return Some(PathBuf::from(crai)).filter(|p| p.is_file());
+        let crai = PathBuf::from(crai);
+        return crai.is_file().then_some(crai).into_iter().collect();
     }
-    crate::bai::index_path(path)
+    crate::bai::existing_indexes(path)
 }
 
 /// Modification time in whole seconds, as `htslib` compares it: a copy that keeps times may

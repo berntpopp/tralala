@@ -61,13 +61,14 @@ fn called(
     let filter = (text.lines().last().and_then(|l| l.split('\t').nth(6))).ok_or("row")?;
     let declared = text.contains("##FILTER=<ID=ParUnresolved,");
     assert_eq!(declared, filter.contains("ParUnresolved"), "{filter}");
+    assert!(!declared || call.ploidy > 0 || call.gq == 0, "{}", call.gq);
     let units = call.alleles.iter().map(|a| a.repcn).collect();
     Ok((filter.to_owned(), call.str_zyg, units))
 }
 
 #[test]
 fn a_call_on_a_split_copy_never_passes_as_normal() -> TestResult {
-    use ChromClass::{Par, SplitParX, SplitParY, X};
+    use ChromClass::{Par, ParY, SplitParX, SplitParY, X, Y};
     use Karyotype::{Xx, Xy};
     let some = |z: &str| Some(z.to_owned());
     // The male's two alleles, one read group per chromosome: each record shows its own.
@@ -89,7 +90,12 @@ fn a_call_on_a_split_copy_never_passes_as_normal() -> TestResult {
     let pass = |z, n: &[u32]| ("PASS".to_owned(), some(z), n.to_vec());
     assert_eq!(called(Par, Xy, &[12, 30])?, pass("affected", &[12, 30]));
     assert_eq!(called(X, Xy, &[12])?, pass("unaffected", &[12]));
+    // No copy of chrY expected, but reads can lie there: `PASS` would read as "nothing here".
     let (filter, _, units) = called(SplitParY, Xx, &[12])?;
-    assert_eq!((filter.as_str(), units), ("PASS", Vec::new()));
+    assert_eq!((filter.as_str(), units), ("ParUnresolved", Vec::new()));
+    for class in [ParY, Y] {
+        let (filter, _, units) = called(class, Xx, &[12])?;
+        assert_eq!((filter.as_str(), units), ("PASS", Vec::new()));
+    }
     Ok(())
 }

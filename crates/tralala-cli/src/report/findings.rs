@@ -5,7 +5,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 use super::html::{MUTED, esc, sizes};
-use super::input::REFERENCE_MISMATCH;
 use super::model::{CallJson, Locus, Pack};
 use tralala_core::genotype::short::PARTIAL_CLASS_FLAG as PARTIAL_CLASS;
 
@@ -29,11 +28,6 @@ pub(super) fn classification(l: &Locus) -> (String, &'static str) {
     };
     if l.str_zyg.as_deref() == Some("unaffected") && l.failing_filters().next().is_some() {
         return ("Normal (filtered)".to_owned(), "#3D4450");
-    }
-    if l.str_zyg.as_deref() == Some("unaffected")
-        && l.str_flags.iter().any(|f| f == REFERENCE_MISMATCH)
-    {
-        return ("Normal (not reliable)".to_owned(), "#3D4450");
     }
     if l.str_zyg.as_deref() != Some("affected") || l.alleles.len() < 2 {
         return (text.to_owned(), colour);
@@ -118,8 +112,8 @@ pub(super) fn motif_html(motifs: &[String]) -> String {
 /// `(flag, what it means, suggested follow-up)`; meanings follow the caller's code and `VCF` headers.
 const FLAGS: [(&str, &str, &str); 34] = [
     (
-        REFERENCE_MISMATCH,
-        "The reference does not hold the pack's repeat at this locus, so the reads collected there may come from unrelated sequence: the call is not reliable.",
+        "REFERENCE_MISMATCH",
+        "The reference does not hold the pack's repeat at this locus, so the reads collected there may come from unrelated sequence: the call is not reliable and has no clinical status.",
         "Check that the reference, the reads and the pack's coordinates belong together, then call again.",
     ),
     (

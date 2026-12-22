@@ -56,7 +56,7 @@ struct CompleteAllele {
 /// Parses a `call --json` document. One without `schema` (before it was written) is read as far
 /// as it goes; one with another schema, or with this one but incomplete, is an error.
 pub(crate) fn parse_call(text: &str) -> Result<CallJson, String> {
-    let mut call: CallJson = serde_json::from_str(text).map_err(|e| e.to_string())?;
+    let call: CallJson = serde_json::from_str(text).map_err(|e| e.to_string())?;
     match call.schema.as_deref() {
         None => {}
         Some(CALL_JSON_SCHEMA) => {
@@ -68,16 +68,8 @@ pub(crate) fn parse_call(text: &str) -> Result<CallJson, String> {
             ));
         }
     }
-    // Shown with the locus like the caller's own flags, so that it is never plainly normal.
-    let odd = (call.provenance.as_ref()).map_or(&[][..], |p| p.reference_mismatch.as_slice());
-    for l in call.loci.iter_mut().filter(|l| odd.contains(&l.locus_id)) {
-        l.str_flags.push(REFERENCE_MISMATCH.to_owned());
-    }
     Ok(call)
 }
-
-/// The page's flag for a locus of [`Provenance::reference_mismatch`].
-pub(crate) const REFERENCE_MISMATCH: &str = "REFERENCE_MISMATCH";
 
 /// What the run recorded about its settings, from the provenance fields; from the command line
 /// for a run before they were written.
@@ -205,12 +197,18 @@ fn file_name(path: &str) -> &str {
     path.rsplit(['/', '\\']).next().unwrap_or_default()
 }
 
-/// Whether `sample` is an alias set with `-s`: recorded as such, and neither the reads' `SM` tag
-/// nor the name of a reads file. An older run record does not say, so it is taken as the reads'.
+/// Whether `sample` is an alias set with `-s`: recorded as such, and in any letter case neither
+/// an `SM` tag of the reads nor the name of a reads file. An older run record does not say, so it
+/// is taken as the reads'.
 fn is_alias(p: &Provenance, sample: &str) -> bool {
-    let named_like = |f: &str| f == sample || f.starts_with(&format!("{sample}."));
+    let sample = sample.to_lowercase();
+    let named_like = |f: &str| {
+        let f = f.to_lowercase();
+        f == sample || f.starts_with(&format!("{sample}."))
+    };
+    let mut tags = p.read_group_sm.iter().chain(&p.read_group_samples);
     p.sample_source.as_deref() == Some("user")
-        && p.read_group_sm.as_deref() != Some(sample)
+        && tags.all(|t| t.to_lowercase() != sample)
         && !(p.inputs.iter()).any(|f| f.role.starts_with("reads") && named_like(file_name(&f.path)))
 }
 
@@ -227,7 +225,7 @@ pub(crate) fn redact_call(call: &mut CallJson) -> bool {
     !alias
 }
 
-/// Removes from the run record the reads' sample tag, a sample name that is not an alias, the
+/// Removes from the run record the reads' sample tags, a sample name that is not an alias, the
 /// command line, every directory, and the file names that are the user's own: all but those of
 /// packs and the reference index, and of these the ones that repeat a name of the reads.
 pub(crate) fn redact(p: &mut Provenance) {
@@ -236,16 +234,18 @@ pub(crate) fn redact(p: &mut Provenance) {
         names.push(std::mem::replace(&mut p.sample, REDACTED.to_owned()));
     }
     names.extend(p.read_group_sm.take());
+    names.append(&mut p.read_group_samples);
     for f in p.inputs.iter().filter(|f| f.role.starts_with("reads")) {
         let stem = file_name(&f.path).split('.').next().unwrap_or_default();
         names.push(stem.to_owned());
     }
     names.retain(|n| !n.is_empty());
+    let names: Vec<String> = names.iter().map(|n| n.to_lowercase()).collect();
     REDACTED.clone_into(&mut p.command_line);
     for f in &mut p.inputs {
         let name = file_name(&f.path);
         let shown = matches!(f.role.as_str(), "pack" | "reference_fai")
-            && !names.iter().any(|n| name.contains(n.as_str()));
+            && !names.iter().any(|n| name.to_lowercase().contains(n));
         f.path = if shown { name } else { REDACTED }.to_owned();
     }
 }

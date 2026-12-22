@@ -201,12 +201,23 @@ const COPIED_PAIRS: u32 = 100;
 /// Whether the two files of a pair hold the same reads, or only the same mate number.
 #[derive(Debug)]
 struct MateCheck {
-    /// Pairs of identical mates (not all `N`) so far.
+    /// Pairs of identical mates so far, but those [alike by nature](low_complexity).
     identical: u32,
     /// A pair of different mates was seen: these are two files.
     distinct: bool,
     /// The mate number both reads of some pair state.
     same_mate: Option<char>,
+}
+
+/// Whether nearly all of `seq` repeats one unit of at most 6 bases (all `N` or all `G` too), or
+/// it has no two bases to compare. The two mates of a fragment can be alike there.
+fn low_complexity(seq: &[u8]) -> bool {
+    let repeats = |unit: usize| {
+        let pairs = seq.iter().zip(&seq[unit..]);
+        let same = pairs.filter(|(a, b)| a == b).count();
+        same * 10 >= (seq.len() - unit) * 9
+    };
+    seq.len() < 2 || (1..seq.len().min(7)).any(repeats)
 }
 
 impl MateCheck {
@@ -223,7 +234,7 @@ impl MateCheck {
         }
         let marked_apart = mates.0.is_some() && mates.1.is_some() && mates.0 != mates.1;
         self.distinct = marked_apart || r1.seq_buf != r2.seq_buf || r1.qual_buf != r2.qual_buf;
-        self.identical += u32::from(!self.distinct && r1.seq_buf.iter().any(|&b| b != b'N'));
+        self.identical += u32::from(!self.distinct && !low_complexity(&r1.seq_buf));
         self.refuse_copy(COPIED_PAIRS)
     }
 
@@ -520,6 +531,26 @@ mod tests {
                 .unwrap_err()
                 .contains("QNAME mismatch")
         );
+    }
+
+    /// Pairs of the same short repeat are alike by nature: they prove nothing, and hide nothing.
+    #[test]
+    fn identical_low_complexity_mates_are_no_proof_of_a_copy() {
+        let start = |unit: &str| {
+            (0..150).fold(String::new(), |out, i| {
+                let seq: String = unit.chars().cycle().take(30).collect();
+                out + &format!("@low{i}\n{seq}\n+\n{}\n", "I".repeat(30))
+            })
+        };
+        let (r1, r2) = (reads(200, "", 1, 0), reads(200, "", 2, 0));
+        for unit in ["G", "AT", "ACGT", "GAATTC"] {
+            let low = start(unit);
+            let n = pair_up(&(low.clone() + &r1), &(low.clone() + &r2));
+            assert_eq!(n, Ok((350, None)), "{unit}");
+            assert_eq!(pair_up(&low, &low), Ok((150, None)), "{unit}");
+            let err = pair_up(&(low.clone() + &r1), &(low + &r1)).unwrap_err();
+            assert!(err.contains("the same reads"), "{unit}: {err}");
+        }
     }
 
     #[test]
