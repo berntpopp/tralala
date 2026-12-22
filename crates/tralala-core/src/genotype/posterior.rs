@@ -227,7 +227,7 @@ fn solve_diploid(
     }
 }
 
-/// Every sorted triple over the `top_k` states with the highest haploid posterior.
+/// Every sorted triple over the [`triploid_candidates`].
 fn solve_triploid(
     m: usize,
     top_k: usize,
@@ -238,17 +238,7 @@ fn solve_triploid(
         &impl Fn(usize) -> (u32, u32),
     ),
 ) -> Posterior {
-    let single = solve_haploid(m, score, (repcn, branch, &|_| (0, 0)));
-    let p1 = |i: usize| {
-        single.order_marginals[0]
-            .get(&repcn(i))
-            .copied()
-            .unwrap_or(0.0)
-    };
-    let mut ranked: Vec<usize> = (0..m).collect();
-    ranked.sort_by(|&a, &b| p1(b).total_cmp(&p1(a)));
-    ranked.truncate(top_k);
-    ranked.sort_unstable();
+    let ranked = triploid_candidates(m, top_k, score);
     let mut triples: Vec<[usize; 3]> = Vec::new();
     let mut scores: Vec<f64> = Vec::new();
     let mut best_t = 0_usize;
@@ -295,6 +285,10 @@ fn solve_triploid(
         gq_exact: phred_gq(exact_p),
     }
 }
+
+#[path = "posterior_triploid.rs"]
+mod triploid;
+use triploid::triploid_candidates;
 
 #[cfg(test)]
 mod tests {
