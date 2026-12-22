@@ -1,6 +1,7 @@
 //! The names a call can carry in `INFO/STR_FLAGS` and in a repeat record's `FILTER`: one list,
 //! so that a reader of the outputs (`tralala report`) can be tested against all of them.
 
+use crate::genotype::amplicon_bound::LONGER_READS_FLAG;
 use crate::genotype::expansion_evidence::EXPANSION_EVIDENCE_FLAG;
 use crate::genotype::hemizygous::HEMIZYGOUS_FLAG;
 use crate::genotype::long::second_allele::{
@@ -16,7 +17,7 @@ use crate::genotype::short::PARTIAL_CLASS_FLAG;
 
 /// Every `STR_FLAGS` name. One ending in `_` is a prefix, completed by a band
 /// (`MOSAIC_PATHOGENIC`) or a class (`PARTIAL_CLASS_PURE`).
-pub const STR_FLAGS: [&str; 22] = [
+pub const STR_FLAGS: [&str; 23] = [
     "CLASS_UNRESOLVED",
     "SINGLE_READ_ALLELE",
     "LOWER_BOUND_SIZE",
@@ -39,6 +40,7 @@ pub const STR_FLAGS: [&str; 22] = [
     SECOND_ALLELE_FLAG,
     SECOND_COPY_FLAG,
     MISSING_HAPLOTYPE_FLAG,
+    LONGER_READS_FLAG,
 ];
 
 /// Every `FILTER` name of a repeat (`TR`) record other than `PASS`.
