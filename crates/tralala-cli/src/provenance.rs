@@ -271,7 +271,7 @@ pub(crate) fn for_call(
     }
     let prov = Provenance {
         tralala_version: tralala_core::VERSION.to_owned(),
-        // ponytail: set only when the builder exports TRALALA_GIT_COMMIT; no build.rs runs git.
+        // Set by build.rs inside a git checkout; ends in `-dirty` when the sources differ from it.
         git_commit: option_env!("TRALALA_GIT_COMMIT").map(str::to_owned),
         command_line: args.command_line.clone(),
         run_start: utc_iso(start),
