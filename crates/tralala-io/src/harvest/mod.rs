@@ -4,6 +4,7 @@ pub mod bam_convert;
 pub mod family;
 pub mod fastq_bait;
 pub mod frag_gc;
+mod motif_table;
 mod off_target;
 mod pooled;
 pub mod profile;
