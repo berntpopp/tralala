@@ -133,12 +133,12 @@ const FLAGS: [(&str, &str, &str); 31] = [
     ),
     (
         "LowSupport",
-        "An allele has little direct read support (short reads: the second allele has GQ ≤ 5 and no spanning or in-repeat read; long reads: at most two spanning reads beside a better-supported allele); such a call is never classified Pathogenic, Risk or Carrier.",
+        "An allele has little direct read support (short reads: the second allele has GQ ≤ 5 and no spanning or in-repeat read; long reads: at most two spanning reads, or under 1 % of them, beside a better-supported allele); such a call is never classified Pathogenic, Risk or Carrier.",
         "Repeat at higher depth or confirm by an orthogonal method.",
     ),
     (
         "SINGLE_READ_ALLELE",
-        "An allele rests on at most two spanning long reads beside a better-supported allele; its size stands, but the locus is not classified on so few reads (a single chimeric or somatic read must not classify a sample).",
+        "An allele rests on at most two spanning long reads, or on under 1 % of them, beside a better-supported allele; its size stands, but the locus is not classified on so few reads (a single chimeric or somatic read must not classify a sample).",
         "Confirm with more long-read depth or an orthogonal method.",
     ),
     (
