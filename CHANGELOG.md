@@ -8,10 +8,10 @@ Releases ship as [GitHub releases](https://github.com/berntpopp/tralala/releases
 
 ## [Unreleased]
 
-Checked on synthetic reads only; not yet run on real samples.
+Checked on synthetic reads only; not yet run on real samples. The build check was also run on the real hg38, hg19 and T2T-CHM13 sequence at every pack locus.
 
 ### Fixed
-- Wrong genome build: `call` and `validate-catalog -f` stop when the reference or the alignment header is on another build than the packs, or when none of three or more pack loci holds its repeat in the reference; single such loci are recorded in the outputs. An HTT 17/45 sample called with the wrong `-b` was reported `PASS`, unaffected.
+- Wrong genome build: `call` and `validate-catalog -f` stop when the reference or the alignment header is on another build than the packs, or when none of three or more pack loci holds its repeat in the reference; a single such locus gets `FILTER=ReferenceMismatch` and an `inconclusive` status. An HTT 17/45 sample called with the wrong `-b` was reported `PASS`, unaffected.
 - Short-read amplicon and Cas9 calls: reads and pairs that do not enclose the repeat count as evidence of a longer allele. An expansion no read encloses is a lower bound (`FILTER=LowerBound`) or flagged `LONGER_READS`, no longer a homozygous normal call with `GQ` 99; `--assay auto` recognises paired-end amplicons. (#38)
 - Short reads: three-copy loci keep every allele at high depth and beside a very long one (#41); `THIN_PM1` compares tract lengths, so hets at interrupted repeats keep their `GQ`; the size grid allows for the pool's capture efficiency (#40); insert sizes ignore secondary, supplementary and QC-fail records.
 - Long reads: a one-allele call that leaves out reads of a possible second allele is flagged `SECOND_ALLELE_SUSPECT`, and is `inconclusive` when that allele would change `STR_ZYG`; two or more reads alone on their haplotype are called; a biallelic status from reads that may all be of one copy, by their number or their haplotags, is `inconclusive` (`SECOND_COPY_UNSEEN`); an empty haplotype is flagged `HAPLOTYPE_MISSING`.
