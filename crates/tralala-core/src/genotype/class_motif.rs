@@ -16,7 +16,7 @@ use std::collections::BTreeSet;
 use serde::{Deserialize, Serialize};
 
 use crate::clinical::ClinicalSpec;
-use crate::genotype::types::{CalledAllele, LocusJob, RawReadRecord};
+use crate::genotype::types::{AssayMode, CalledAllele, LocusJob};
 use crate::num::usize_to_f64;
 use crate::seq::revcomp_bytes;
 
@@ -119,6 +119,8 @@ pub(crate) struct MotifDepth {
     pub(crate) read_len: f64,
     pub(crate) insert_mean: f64,
     pub(crate) insert_sd: f64,
+    /// The assay, for its duplicate rule ([`locus_reads`]).
+    pub(crate) assay: AssayMode,
 }
 
 impl MotifDepth {
@@ -134,6 +136,7 @@ impl MotifDepth {
                 profile.insert_mean
             },
             insert_sd: profile.insert_sd,
+            assay: profile.assay,
         }
     }
 
@@ -164,6 +167,10 @@ impl MotifDepth {
         0.5 * if z >= 0.0 { erfc } else { 2.0 - erfc }
     }
 }
+
+#[path = "class_motif_reads.rs"]
+mod evidence_reads;
+use evidence_reads::locus_reads;
 
 /// A read's `(qname, seq)`.
 type NamedSeq<'a> = (&'a [u8], &'a [u8]);
@@ -206,53 +213,6 @@ fn classes_in<'a>(spec: &'a ClinicalSpec, seq: &[u8], n: usize, errs: usize) -> 
     (spec.classes.iter())
         .filter(|c| !c.motifs.is_empty() && c.motifs.iter().all(|m| has_run(seq, m, n, errs)))
         .map(|c| c.id.as_str())
-        .collect()
-}
-
-/// Whether `r` is locus evidence: placed in the window (uniquely, or with its mate there), or
-/// an in-repeat read whose mate is there; unplaced pairs (FASTQ baiting) count too. Sink-tract
-/// pairs placed elsewhere and `MAPQ` 0 reads of another `AAATG` locus do not.
-fn at_locus(r: &RawReadRecord, (lo, hi): (i64, i64)) -> bool {
-    let inside = |p: i64| p >= lo && p < hi;
-    let placed_here = r.pos0 >= 0 && r.end0 > lo && r.pos0 < hi;
-    (r.pos0 < 0 && r.next_pos0 < 0) || (placed_here && r.mapq > 0) || inside(r.next_pos0)
-}
-
-/// The bases of `r` over the repeat `span`: a read aligned over the window, over its alignment
-/// to the repeat plus the soft clips beside it (the expansion's bases); any other (an in-repeat
-/// mate placed elsewhere, an unplaced read) whole. Flank tracts are no class: RFC1's flank holds
-/// an imperfect `AAGAG` run, and a long read's far bases other loci's.
-fn repeat_part(r: &RawReadRecord, win: (i64, i64), span: (u64, u64)) -> &[u8] {
-    let here = r.pos0 >= 0 && r.end0 > win.0 && r.pos0 < win.1;
-    let len = r.seq.len();
-    let [lead, trail] = [r.lead_soft_clip, r.trail_soft_clip].map(|c| (c as usize).min(len));
-    // Aligned wholly beside the repeat: only the clip that reaches into it.
-    if here && u64::try_from(r.end0).is_ok_and(|x| x <= span.0) {
-        return r.seq.get(len - trail..).unwrap_or(&r.seq);
-    }
-    if here && u64::try_from(r.pos0).is_ok_and(|x| x >= span.1) {
-        return r.seq.get(..lead).unwrap_or(&r.seq);
-    }
-    let Some((mut b, mut e)) = here
-        .then(|| r.project_ref_span_to_query(span.0, span.1))
-        .flatten()
-    else {
-        return &r.seq;
-    };
-    if u64::try_from(r.pos0).is_ok_and(|p| p >= span.0) {
-        (b, e) = (0, e.max(lead));
-    }
-    if u64::try_from(r.end0).is_ok_and(|x| x <= span.1) {
-        (b, e) = (b.min(len.saturating_sub(trail)), len);
-    }
-    r.seq.get(b..e).unwrap_or(&r.seq)
-}
-
-/// `(qname, repeat bases)` ([`repeat_part`]) of the non-duplicate locus-evidence reads of `win`.
-fn locus_reads(reads: &[RawReadRecord], win: (i64, i64), span: (u64, u64)) -> Vec<NamedSeq<'_>> {
-    (reads.iter())
-        .filter(|r| !r.is_duplicate() && at_locus(r, win))
-        .map(|r| (r.qname.as_slice(), repeat_part(r, win, span)))
         .collect()
 }
 
@@ -461,7 +421,7 @@ pub(crate) fn apply(job: &LocusJob<'_>, alleles: &mut [CalledAllele]) -> MotifCa
         .map(|x| i64::try_from(x).unwrap_or(i64::MAX));
     let pad = job.class_motif.repeat_pad_bp;
     let span = (job.locus.start0.saturating_sub(pad), job.locus.end + pad);
-    let reads = locus_reads(job.reads, (lo, hi), span);
+    let reads = locus_reads((job.reads, job.depth.assay), (lo, hi), span);
     let default_max = job
         .locus
         .branches
