@@ -3,6 +3,7 @@
 
 mod catalog;
 pub mod cli;
+mod input_notes;
 mod provenance;
 pub mod report;
 pub mod run;

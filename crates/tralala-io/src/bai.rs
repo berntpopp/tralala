@@ -177,15 +177,13 @@ impl BamIndex {
     /// Discovers and opens `<bam>.bai`, `<stem>.bai`, `<bam>.csi`, or `<stem>.csi`.
     pub fn open_for_bam(bam_path: impl AsRef<Path>) -> Result<Self, IoError> {
         let bam = bam_path.as_ref();
-        for candidate in candidate_index_paths(bam) {
-            if candidate.is_file() {
-                return Self::open(&candidate);
-            }
-        }
-        Err(IoError::InvalidIndex(format!(
-            "no .bai or .csi index found for '{}'",
-            bam.display()
-        )))
+        let Some(index) = index_path(bam) else {
+            return Err(IoError::InvalidIndex(format!(
+                "no .bai or .csi index found for '{}'",
+                bam.display()
+            )));
+        };
+        Self::open(index)
     }
 
     /// Number of indexed reference contigs.
@@ -450,6 +448,11 @@ fn coalesce_chunks(
         merged.push((beg, end));
     }
     merged
+}
+
+/// The index file of `bam`: the first of [`BamIndex::open_for_bam`]'s names that exists.
+pub(crate) fn index_path(bam: &Path) -> Option<PathBuf> {
+    candidate_index_paths(bam).into_iter().find(|p| p.is_file())
 }
 
 fn candidate_index_paths(bam: &Path) -> [PathBuf; 4] {

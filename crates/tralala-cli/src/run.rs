@@ -25,6 +25,7 @@ use tralala_io::harvest::{
 
 use crate::catalog::{load_catalog_and_packs, load_combined_catalog};
 use crate::cli::{CallArgs, Command, ProfileArgs, SexArg, SinksArgs, ValidateCatalogArgs};
+use crate::input_notes::{warn_inputs, warn_samples};
 use crate::provenance::for_call;
 use crate::sinks::{
     drop_unused_long_tracts, harvested_label, sample_tract_survival, select_irr_sinks,
@@ -261,7 +262,11 @@ fn harvest_reads(
     sinks: &(&[SinkTract], usize, u64, u64, SinkGateParams, usize),
 ) -> Result<HarvestedDataset, String> {
     if let Some(ref bam_path) = args.bam {
-        harvest_alignments(bam_path, args, fasta, raw_loci, sinks)
+        warn_inputs(&read_paths(args));
+        let ds = harvest_alignments(bam_path, args, fasta, raw_loci, sinks)?;
+        let used = args.sample.as_deref().unwrap_or(&ds.sample_name);
+        warn_samples(&ds.header_samples, used);
+        Ok(ds)
     } else if let Some(ref fq1) = args.fastq {
         harvest_fastq_loci(
             fq1,
