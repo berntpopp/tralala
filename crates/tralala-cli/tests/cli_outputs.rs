@@ -8,6 +8,8 @@ use std::process::{Command, Output, Stdio};
 
 mod common;
 use common::*;
+use tralala_io::bam::{BamContig, encode_bam_header, encode_bam_record};
+use tralala_io::bgzf::{BGZF_EOF_BLOCK, write_bgzf_block};
 
 type R<T> = Result<T, Box<dyn std::error::Error>>;
 
@@ -178,6 +180,7 @@ fn loci_on_contigs_the_reads_do_not_have_are_noted() -> TestResult {
         err.contains("1 of 2 loci lie on contigs") && err.contains("chr9"),
         "{err}"
     );
+    assert_eq!(err.matches("lie on contigs").count(), 1, "{err}");
     Ok(())
 }
 
@@ -248,5 +251,73 @@ fn report_reads_what_call_writes() -> TestResult {
     let out = report(&json, &[])?;
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("overwritten"));
+    Ok(())
+}
+
+/// The fixture's reads as an unindexed `BAM` at `path` whose header has no `@RG` line.
+fn bam_without_read_group(path: &Path) -> TestResult {
+    let (chr4, recs) = build_synthetic_chr4_and_reads("read_alpha")?;
+    let contig = BamContig {
+        name: "chr4".to_owned(),
+        len: chr4.len() as u64,
+    };
+    let text = format!(
+        "@HD\tVN:1.6\tSO:coordinate\n@SQ\tSN:chr4\tLN:{}\n",
+        chr4.len()
+    );
+    let (mut raw, mut out) = (Vec::new(), Vec::new());
+    encode_bam_header(&mut raw, &text, &[contig])?;
+    write_bgzf_block(&mut out, &raw)?;
+    raw.clear();
+    let mut sorted = recs;
+    sorted.sort_by_key(|r| r.pos0);
+    for r in &sorted {
+        encode_bam_record(&mut raw, r, &[])?;
+    }
+    write_bgzf_block(&mut out, &raw)?;
+    out.extend_from_slice(&BGZF_EOF_BLOCK);
+    std::fs::write(path, out)?;
+    Ok(())
+}
+
+/// The sample name is the reads' file name or their `SM` tag unless `-s` set it: a redacted page
+/// has neither, whatever other file carries the name too.
+#[test]
+fn a_redacted_page_has_no_name_that_comes_from_the_reads() -> TestResult {
+    let mut run = Run::new("redact")?;
+    let cat = run.path("Anna_Mueller_1987.bed");
+    std::fs::rename(&run.cat, &cat)?;
+    run.cat = cat;
+    let named = run.path("Anna_Mueller_1987.bam");
+    bam_without_read_group(&named)?;
+    let json = run.path("n.json");
+    let page = |extra: &[&str]| -> R<String> {
+        let packs = concat!(env!("CARGO_MANIFEST_DIR"), "/../../packs");
+        let out = Command::new(env!("CARGO_BIN_EXE_tralala"))
+            .args(["report", "--redact", "-o", "-", "-p", packs, "--json"])
+            .arg(&json)
+            .args(extra)
+            .output()?;
+        Ok(texts(out)?.0)
+    };
+    let args: [&dyn AsRef<OsStr>; 4] = [&"-o", &"/dev/null", &"--json", &json];
+    texts(run.call_reads(&named, &args, Stdio::null())?)?;
+    assert_eq!(json_of(&json)?["sample"], "Anna_Mueller_1987");
+    let html = page(&[])?;
+    assert!(!html.contains("Mueller"), "{html}");
+    assert!(html.contains("<title>(redacted)</title>"));
+    assert!(page(&["--title", "Case 17"])?.contains("<title>Case 17</title>"));
+
+    // The tag of reads from a pipe is not in the provenance.
+    let bam = std::fs::File::open(&run.bam)?;
+    texts(run.call_reads(Path::new("-"), &args, Stdio::from(bam))?)?;
+    assert_eq!(json_of(&json)?["sample"], "BENCH_SAMPLE");
+    assert!(!page(&[])?.contains("BENCH_SAMPLE"));
+
+    // An alias is what the user wants shown.
+    let args: [&dyn AsRef<OsStr>; 6] = [&"-o", &"/dev/null", &"--json", &json, &"-s", &"CASE_17"];
+    texts(run.call_reads(&named, &args, Stdio::null())?)?;
+    let html = page(&[])?;
+    assert!(html.contains("<title>CASE_17</title>") && !html.contains("Mueller"));
     Ok(())
 }

@@ -56,7 +56,7 @@ struct CompleteAllele {
 /// Parses a `call --json` document. One without `schema` (before it was written) is read as far
 /// as it goes; one with another schema, or with this one but incomplete, is an error.
 pub(crate) fn parse_call(text: &str) -> Result<CallJson, String> {
-    let call: CallJson = serde_json::from_str(text).map_err(|e| e.to_string())?;
+    let mut call: CallJson = serde_json::from_str(text).map_err(|e| e.to_string())?;
     match call.schema.as_deref() {
         None => {}
         Some(CALL_JSON_SCHEMA) => {
@@ -68,8 +68,16 @@ pub(crate) fn parse_call(text: &str) -> Result<CallJson, String> {
             ));
         }
     }
+    // Shown with the locus like the caller's own flags, so that it is never plainly normal.
+    let odd = (call.provenance.as_ref()).map_or(&[][..], |p| p.reference_mismatch.as_slice());
+    for l in call.loci.iter_mut().filter(|l| odd.contains(&l.locus_id)) {
+        l.str_flags.push(REFERENCE_MISMATCH.to_owned());
+    }
     Ok(call)
 }
+
+/// The page's flag for a locus of [`Provenance::reference_mismatch`].
+pub(crate) const REFERENCE_MISMATCH: &str = "REFERENCE_MISMATCH";
 
 /// What the run recorded about its settings, from the provenance fields; from the command line
 /// for a run before they were written.
@@ -142,6 +150,15 @@ pub(crate) fn notes(call: &CallJson, packs: &BTreeMap<String, Pack>) -> Vec<Stri
     if !call.filters_recorded() {
         out.push(FILTERS_NOT_RECORDED.to_owned());
     }
+    let odd = (call.provenance.as_ref()).map_or(&[][..], |p| p.reference_mismatch.as_slice());
+    if !odd.is_empty() {
+        out.push(format!(
+            "The reference does not hold the pack's repeat at {} of the {} loci ({}): calls there are not reliable. Check that the reference, the reads and the packs' coordinates belong together.",
+            odd.len(),
+            call.loci.len(),
+            odd.join(", ")
+        ));
+    }
     let run: Vec<(&str, &str)> = (call.provenance.iter().flat_map(|p| &p.inputs))
         .filter(|f| f.role == "pack")
         .filter_map(|f| Some((f.id.as_deref()?, f.sha256.as_deref()?)))
@@ -181,18 +198,54 @@ pub(crate) fn notes(call: &CallJson, packs: &BTreeMap<String, Pack>) -> Vec<Stri
 /// Shown when any locus of the `JSON` has no `filter`.
 pub(crate) const FILTERS_NOT_RECORDED: &str = "Filters not recorded: this call JSON was written before it carried the VCF FILTER values, so a locus shown here as normal may be filtered (e.g. LowGQ) in the VCF. Check its FILTER column, or call again.";
 
-/// Removes what can name a person or a place from the run record: the reads' sample tag, the
-/// command line, and every directory; reads are named by role only.
+/// Stands for whatever [`redact_call`] removed.
+const REDACTED: &str = "(redacted)";
+
+fn file_name(path: &str) -> &str {
+    path.rsplit(['/', '\\']).next().unwrap_or_default()
+}
+
+/// Whether `sample` is an alias set with `-s`: recorded as such, and neither the reads' `SM` tag
+/// nor the name of a reads file. An older run record does not say, so it is taken as the reads'.
+fn is_alias(p: &Provenance, sample: &str) -> bool {
+    let named_like = |f: &str| f == sample || f.starts_with(&format!("{sample}."));
+    p.sample_source.as_deref() == Some("user")
+        && p.read_group_sm.as_deref() != Some(sample)
+        && !(p.inputs.iter()).any(|f| f.role.starts_with("reads") && named_like(file_name(&f.path)))
+}
+
+/// Removes what can name a person or a place from the call: [`redact`] on the run record, and the
+/// sample name unless it [is an alias](is_alias). Returns whether the sample name was removed.
+pub(crate) fn redact_call(call: &mut CallJson) -> bool {
+    let alias = (call.provenance.as_ref()).is_some_and(|p| is_alias(p, &call.sample));
+    if !alias {
+        REDACTED.clone_into(&mut call.sample);
+    }
+    if let Some(p) = &mut call.provenance {
+        redact(p);
+    }
+    !alias
+}
+
+/// Removes from the run record the reads' sample tag, a sample name that is not an alias, the
+/// command line, every directory, and the file names that are the user's own: all but those of
+/// packs and the reference index, and of these the ones that repeat a name of the reads.
 pub(crate) fn redact(p: &mut Provenance) {
-    const REDACTED: &str = "(redacted)";
-    p.read_group_sm = None;
+    let mut names = Vec::new();
+    if !is_alias(p, &p.sample) {
+        names.push(std::mem::replace(&mut p.sample, REDACTED.to_owned()));
+    }
+    names.extend(p.read_group_sm.take());
+    for f in p.inputs.iter().filter(|f| f.role.starts_with("reads")) {
+        let stem = file_name(&f.path).split('.').next().unwrap_or_default();
+        names.push(stem.to_owned());
+    }
+    names.retain(|n| !n.is_empty());
     REDACTED.clone_into(&mut p.command_line);
     for f in &mut p.inputs {
-        let name = f.path.rsplit(['/', '\\']).next().unwrap_or_default();
-        f.path = if f.role.starts_with("reads") {
-            REDACTED.to_owned()
-        } else {
-            name.to_owned()
-        };
+        let name = file_name(&f.path);
+        let shown = matches!(f.role.as_str(), "pack" | "reference_fai")
+            && !names.iter().any(|n| name.contains(n.as_str()));
+        f.path = if shown { name } else { REDACTED }.to_owned();
     }
 }

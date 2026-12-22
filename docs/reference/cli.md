@@ -67,8 +67,11 @@ Notes:
   give the VCF a file with `-o`.
 - The outputs are checked before the run starts: a path that cannot be written, that is also an input (through
   a link too), or that two outputs share is an error. Files are written beside their target and renamed when all
-  of them are complete, so a run that fails leaves earlier files as they were. Devices and pipes
-  (`/dev/stdout`, `/dev/null`, a FIFO) are written directly.
+  of them are complete, so a run that fails leaves earlier files as they were. An overwritten file keeps its
+  owner and permissions. Written directly instead, and so not kept by a run that fails while writing, are devices
+  and pipes (`/dev/stdout`, `/dev/null`, a FIFO), a file with several hard links (all its names show the new
+  content), and a file whose owner or directory does not allow a replacement.
+- An output path that ends in `/` is an error, also when that directory does not exist.
 - Except for `-r`, an option given twice is an error, not the last value.
 - With packs, a reference or alignment on another build than `-b` is an error
   ([catalogues and packs](../user-guide/catalogues-and-packs.md#the-genome-build)).
@@ -105,8 +108,8 @@ OPTIONS:
         --title <TEXT>                Page title [default: the sample name]
         --date <TEXT>                 Date shown in the header [default: none]
         --max-reads-per-allele <N>    Pileup rows per allele [default: 16]
-        --redact                      Leave out the reads' sample tag (SM), the command line and all directories;
-                                      the sample name stays (set it with `call -s`)
+        --redact                      Leave out the reads' names (file and SM tag), the command line and all directories;
+                                      the sample name stays only if `call -s` set it
     -h, --help                        Print help
 ```
 

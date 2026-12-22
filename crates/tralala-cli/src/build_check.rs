@@ -23,6 +23,9 @@ const WORD_BP: usize = 12;
 /// The shipped packs' reference alleles are at 0.84 and above on every build; unrelated sequence
 /// is mostly under 0.3 (a (GCN)n pack in GC-rich sequence: 0.55).
 const MIN_TRACT_SHARE: f64 = 0.5;
+/// Checked pack loci from which "none holds its repeat" stops a run on a confirmed build. With
+/// fewer, the odd ones may be packs whose reference allele differs much from their motifs.
+const MIN_ALL_WRONG: usize = 3;
 
 /// Other names of the builds [`detect_build`] knows, lower case.
 const BUILD_ALIASES: [(&str, &[&str]); 3] = [
@@ -58,11 +61,12 @@ pub(crate) struct BuildCheck<'a> {
 impl BuildCheck<'_> {
     /// Fails when the reference or the reads are on another build than the packs of `catalog`:
     /// by the length of chromosome 1, else by the sequence at the pack loci. Loci whose sequence
-    /// alone looks wrong are named on stderr. A run without packs has no build to check.
-    pub(crate) fn run(&self, catalog: &LoadedCatalog) -> Result<(), String> {
+    /// alone looks wrong are named on stderr, and their IDs returned for the outputs. A run
+    /// without packs has no build to check.
+    pub(crate) fn run(&self, catalog: &LoadedCatalog) -> Result<Vec<String>, String> {
         let packs: Vec<&LocusSpec> = pack_loci(&catalog.loci).collect();
         if packs.is_empty() {
-            return Ok(());
+            return Ok(Vec::new());
         }
         let detected = reference_build(self.fasta);
         let by_header = self.headers.iter().find_map(|h| header_build(h));
@@ -85,18 +89,20 @@ impl BuildCheck<'_> {
     }
 
     /// The sequence half of [`Self::run`]. With the build confirmed by a contig length, or with
-    /// most loci in order, a mismatch is about single loci: a warning.
+    /// most loci in order, a mismatch is about single loci: a warning, unless no locus fits.
     fn check_sequence(
         &self,
         packs: &[&LocusSpec],
         confirmed: bool,
         catalog: &LoadedCatalog,
-    ) -> Result<(), String> {
+    ) -> Result<Vec<String>, String> {
         let (checked, wrong) = mismatches(self.fasta, packs.iter().copied());
         if wrong.is_empty() {
-            return Ok(());
+            return Ok(Vec::new());
         }
-        let shown: Vec<&str> = wrong.iter().take(3).map(String::as_str).collect();
+        let shown: Vec<String> = (wrong.iter().take(3))
+            .map(|l| format!("{} {}:{}-{}", l.id, l.chrom, l.start0 + 1, l.end))
+            .collect();
         let more = if wrong.len() > 3 { ", ..." } else { "" };
         let list = format!("{}{more}", shown.join(", "));
         if !confirmed && 2 * wrong.len() > checked {
@@ -112,12 +118,19 @@ impl BuildCheck<'_> {
                 wrong.len(),
             ));
         }
+        if wrong.len() == checked && checked >= MIN_ALL_WRONG {
+            return Err(format!(
+                "none of the {checked} pack loci holds its repeat in the reference '{}' ({list}), though chromosome 1 has the length of build {}: check the packs' coordinates and the reference",
+                self.reference.display(),
+                self.build
+            ));
+        }
         let _ = writeln!(
             io::stderr().lock(),
             "tralala: warning: the reference does not hold the pack's repeat at {} of {checked} pack loci ({list}): calls there are not reliable",
             wrong.len()
         );
-        Ok(())
+        Ok(wrong.iter().map(|l| l.id.clone()).collect())
     }
 
     /// Another build of the same packs whose coordinates do hold their repeats here.
@@ -141,11 +154,11 @@ pub(crate) fn pack_loci(loci: &[LocusSpec]) -> impl Iterator<Item = &LocusSpec> 
     loci.iter().filter(|l| l.pack_gene.is_some())
 }
 
-/// How many loci could be checked, and the ones without their repeat: `HD_HTT chr4:3074877-3074966`.
+/// How many loci could be checked, and the ones without their repeat.
 fn mismatches<'a>(
     fasta: &IndexedFasta,
     loci: impl Iterator<Item = &'a LocusSpec>,
-) -> (usize, Vec<String>) {
+) -> (usize, Vec<&'a LocusSpec>) {
     let (mut checked, mut wrong) = (0, Vec::new());
     for l in loci {
         let Some(share) = locus_share(fasta, l) else {
@@ -153,7 +166,7 @@ fn mismatches<'a>(
         };
         checked += 1;
         if share < MIN_TRACT_SHARE {
-            wrong.push(format!("{} {}:{}-{}", l.id, l.chrom, l.start0 + 1, l.end));
+            wrong.push(l);
         }
     }
     (checked, wrong)

@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 use super::html::{MUTED, esc, sizes};
+use super::input::REFERENCE_MISMATCH;
 use super::model::{CallJson, Locus, Pack};
 use tralala_core::genotype::short::PARTIAL_CLASS_FLAG as PARTIAL_CLASS;
 
@@ -28,6 +29,11 @@ pub(super) fn classification(l: &Locus) -> (String, &'static str) {
     };
     if l.str_zyg.as_deref() == Some("unaffected") && l.failing_filters().next().is_some() {
         return ("Normal (filtered)".to_owned(), "#3D4450");
+    }
+    if l.str_zyg.as_deref() == Some("unaffected")
+        && l.str_flags.iter().any(|f| f == REFERENCE_MISMATCH)
+    {
+        return ("Normal (not reliable)".to_owned(), "#3D4450");
     }
     if l.str_zyg.as_deref() != Some("affected") || l.alleles.len() < 2 {
         return (text.to_owned(), colour);
@@ -110,7 +116,12 @@ pub(super) fn motif_html(motifs: &[String]) -> String {
 }
 
 /// `(flag, what it means, suggested follow-up)`; meanings follow the caller's code and `VCF` headers.
-const FLAGS: [(&str, &str, &str); 32] = [
+const FLAGS: [(&str, &str, &str); 33] = [
+    (
+        REFERENCE_MISMATCH,
+        "The reference does not hold the pack's repeat at this locus, so the reads collected there may come from unrelated sequence: the call is not reliable.",
+        "Check that the reference, the reads and the pack's coordinates belong together, then call again.",
+    ),
     (
         "POOL_ONLY",
         "Expansion beyond read length suggested only by in-repeat read pairs pooled from the genome; the size cannot be determined from short reads.",
@@ -383,7 +394,7 @@ pub(super) fn locus_flags(l: &Locus, pack: Option<&Pack>) -> String {
 /// "Notes": short-read `VNTR`s that are not assessable and normal loci that only carry a flag.
 pub(super) fn findings(
     o: &mut String,
-    (assessed, packs): (&[&Locus], &BTreeMap<String, Pack>),
+    (n_loci, assessed, packs): (usize, &[&Locus], &BTreeMap<String, Pack>),
     gene: &dyn Fn(&Locus) -> String,
 ) {
     let mut ranked: Vec<(u8, &Locus)> = (assessed.iter())
@@ -394,17 +405,10 @@ pub(super) fn findings(
     let (found, notes): (Vec<_>, Vec<_>) = ranked.into_iter().partition(|r| r.0 < FIRST_NOTE);
     o.push_str(&heading("findings-h", "Findings", ""));
     let plain = assessed.iter().filter(|l| unclassified_line(l)).count();
-    if !found.is_empty() {
+    if found.is_empty() {
+        no_findings(o, (n_loci, assessed.len(), plain), !notes.is_empty());
+    } else {
         finding_list(o, (&found, packs), gene);
-    } else if !notes.is_empty() {
-        o.push_str("<p style=\"margin:0\">No findings; see the notes below.</p>\n");
-    } else if plain < assessed.len() || plain == 0 {
-        let _ = writeln!(
-            o,
-            "<p style=\"margin:0\">No findings: all {} assessed loci {}are in the normal range.</p>",
-            assessed.len() - plain,
-            if plain == 0 { "" } else { "with a locus pack " }
-        );
     }
     if plain > 0 {
         let _ = writeln!(
@@ -421,6 +425,30 @@ pub(super) fn findings(
         ));
         finding_list(o, (&notes, packs), gene);
         o.push_str("</section>\n");
+    }
+}
+
+/// What an empty list of findings means, of `n_loci` loci with `assessed` calls, `plain` of them
+/// catalogue lines: a locus without a call is never counted as normal.
+fn no_findings(o: &mut String, (n_loci, assessed, plain): (usize, usize, usize), has_notes: bool) {
+    let missing = n_loci - assessed;
+    let judged = assessed - plain;
+    let mut text = match (has_notes, judged) {
+        (true, _) => "No findings; see the notes below.".to_owned(),
+        (false, 0) if assessed == 0 => {
+            "No locus could be assessed, so there is no result.".to_owned()
+        }
+        (false, 0) => String::new(),
+        (false, n) => {
+            let which = if plain == 0 { "" } else { "with a locus pack " };
+            format!("No findings: all {n} assessed loci {which}are in the normal range.")
+        }
+    };
+    if missing > 0 && assessed > 0 {
+        let _ = write!(text, " {missing} of {n_loci} loci could not be assessed.");
+    }
+    if !text.is_empty() {
+        let _ = writeln!(o, "<p style=\"margin:0\">{}</p>", text.trim_start());
     }
 }
 

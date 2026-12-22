@@ -209,3 +209,54 @@ fn redaction_leaves_no_path_command_or_read_group_name() {
     }
     assert!(page.contains("p.json") && page.contains("(redacted)"));
 }
+
+/// Pack and reference index names stay, unless they repeat a name of the reads; a run record that
+/// does not say where the sample name came from keeps none.
+#[test]
+fn redaction_also_covers_shared_file_names_and_older_run_records() {
+    let json = call_with_pack("ab")
+        .replace("<x>.bam", "/data/Mueller.sorted.bam")
+        .replace("/home/someone/p.json", "/data/Mueller_pack.json");
+    let mut call = input::parse_call(&json).unwrap();
+    assert!(input::redact_call(&mut call), "no sample_source");
+    assert_eq!(call.sample, "(redacted)");
+    let p = call.provenance.unwrap();
+    assert_eq!(p.sample, "(redacted)");
+    assert!(p.inputs.iter().all(|f| f.path == "(redacted)"));
+}
+
+/// A page of `n` loci like the fixture's first, the first `called` of them assessed.
+fn page_of(called: usize, n: usize) -> String {
+    let loci: Vec<String> = (0..n)
+        .map(|i| {
+            let state = if i < called {
+                r#""str_zyg": "unaffected", "str_band": ["normal"], "filter": "PASS",
+                "alleles": [{"repcn": 5, "ci_lo": 5, "ci_hi": 5}]"#
+            } else {
+                r#""no_reads": true, "filter": "NoReads", "alleles": []"#
+            };
+            format!(r#"{{"locus_id": "L{i}", "pack_gene": "G{i}", "motifs": ["CAG"], {state}}}"#)
+        })
+        .collect();
+    let json = format!(r#"{{"sample": "S", "loci": [{}]}}"#, loci.join(","));
+    render_packs(&json, &BTreeMap::new())
+}
+
+#[test]
+fn loci_that_could_not_be_assessed_are_never_part_of_a_normal_result() {
+    let none = page_of(0, 3);
+    let none = section(&none, "findings-h");
+    assert!(
+        none.contains("No locus could be assessed") && !none.contains("normal range"),
+        "{none}"
+    );
+    let some = page_of(1, 3);
+    let some = section(&some, "findings-h");
+    assert!(
+        some.contains("all 1 assessed loci are in the normal range.")
+            && some.contains("2 of 3 loci could not be assessed."),
+        "{some}"
+    );
+    let all = page_of(3, 3);
+    assert!(!section(&all, "findings-h").contains("could not"));
+}

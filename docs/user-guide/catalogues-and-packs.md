@@ -44,9 +44,13 @@ missed and the locus looks normal. `call` and `validate-catalog -f` therefore st
 - when the length of chromosome 1 in the reference index or the alignment header is that of another known build
   (hg38, hg19, T2T-CHM13);
 - when there is no such chromosome 1 and more than half of the pack loci do not hold their repeat in the
-  reference.
+  reference;
+- when chromosome 1 confirms the build, at least three pack loci can be checked, and none of them holds its
+  repeat.
 
-If only some loci lack their repeat, the run goes on with a warning that names them. Loci whose pack patches the
+If only some loci lack their repeat, the run goes on with a warning. The loci are named in the VCF header
+(`##tralala_reference_mismatch`), in the JSON (`provenance.reference_mismatch`) and on the review page: do not rely
+on calls there. Loci whose pack patches the
 reference, or takes sequence from it, are not checked this way. `hg38` also matches `GRCh38`, and `hg19`
 `GRCh37`, `b37` and `hs37d5`, in this check; the key must still be the one the packs use. A run with only a
 catalogue (`-c`) is not checked: its coordinates carry no build.
