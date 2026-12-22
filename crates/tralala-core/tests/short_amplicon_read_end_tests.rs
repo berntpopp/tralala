@@ -9,7 +9,8 @@ use std::error::Error;
 
 use tralala_core::catalog::{LocusSpec, load_pack_json, parse_trgt_catalog};
 use tralala_core::genotype::{
-    CalledAllele, GenotypeConfig, LocusCall, LocusRefContext, RawReadRecord, genotype_locus,
+    AssayMode, CalledAllele, GenotypeConfig, LocusCall, LocusRefContext, RawReadRecord,
+    genotype_locus,
 };
 
 #[path = "short_common.rs"]
@@ -442,13 +443,7 @@ fn pairs(win: &SynthShortWindow, alleles: [&[u8]; 2], flank: usize) -> LocusCall
 /// and it was called twice, `PASS`, `unaffected`.
 #[test]
 fn a_pair_a_few_bases_past_the_short_allele_shows_a_longer_one() -> TestResult {
-    let fame8 = |n: usize| {
-        [
-            &b"TTTTATTTTATTTTATATTTTATTTTATTATTTTATTTTATTTTATTTTATTTTATTA"[..],
-            &b"TTTTA".repeat(n),
-        ]
-        .concat()
-    };
+    let fame8 = |n: usize| fame8_allele(n + 13);
     let cases = [
         ("FRDA_FXN", 121, b"GAA".repeat(8), b"GAA".repeat(75), 8),
         (
@@ -530,5 +525,43 @@ fn a_repeat_like_flank_read_to_the_base_anchors() -> TestResult {
     let c = genotype(&win, &all);
     assert_eq!((units(&c), c.read_counts.enclosing), (vec![4, 5], 100));
     assert!(c.gq >= 60, "{c:?}");
+    Ok(())
+}
+
+/// `FAME8_RAI1`: 13 units with two short ones among them, then pure `TTTTA`.
+fn fame8_allele(units: usize) -> Vec<u8> {
+    let before = b"TTTTATTTTATTTTATATTTTATTTTATTATTTTATTTTATTTTATTTTATTTTATTA";
+    [&before[..], &b"TTTTA".repeat(units - 13)].concat()
+}
+
+/// Mates of `FAME8_RAI1` 24/24 end in `TTTC` of the flank, which decodes as a 25th unit; those of
+/// an expansion end in `TTTT`. The one keeps its count, the other is not the same allele. Ten
+/// reads of a shorter product enclose the 24 units.
+#[test]
+fn a_flank_that_decodes_as_a_unit_adds_none_to_a_mate() -> TestResult {
+    let win = between_its_flanks("FAME8_RAI1")?;
+    let short = fame8_allele(24);
+    let config = GenotypeConfig {
+        assay: AssayMode::Amplicon,
+        ..GenotypeConfig::default()
+    };
+    let call = |second: &[u8]| {
+        let mut all = Vec::new();
+        for i in 0..20 {
+            let both = &[FORWARD, REVERSE];
+            all.extend(reads(&win, (&format!("a{i}"), &short, (33, 33)), both));
+            all.extend(reads(&win, (&format!("b{i}"), second, (33, 33)), both));
+        }
+        for i in 0..10 {
+            all.extend(reads(&win, (&format!("e{i}"), &short, (18, 18)), &[0]));
+        }
+        genotype_locus(&win.locus, &win.ref_ctx, &all, &config, None)
+    };
+    let c = call(&short);
+    assert_eq!((units(&c), c.lower_bound_bp), (vec![24, 24], None), "{c:?}");
+    assert!(c.gq >= 15 && c.str_flags.is_empty(), "{c:?}");
+    let c = call(&fame8_allele(81));
+    assert_eq!(c.alleles[0].repcn, 24, "{c:?}");
+    assert!(c.lower_bound_bp.is_some() && c.gq < 15, "{c:?}");
     Ok(())
 }
