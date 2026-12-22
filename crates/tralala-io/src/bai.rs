@@ -175,17 +175,18 @@ impl BamIndex {
     }
 
     /// Discovers and opens `<bam>.bai`, `<stem>.bai`, `<bam>.csi`, or `<stem>.csi`.
+    ///
+    /// # Errors
+    /// [`IoError::MissingIndex`] without any; [`IoError::InvalidIndex`] naming the file for a
+    /// damaged or cut-off one.
     pub fn open_for_bam(bam_path: impl AsRef<Path>) -> Result<Self, IoError> {
         let bam = bam_path.as_ref();
         for candidate in candidate_index_paths(bam) {
             if candidate.is_file() {
-                return Self::open(&candidate);
+                return Self::open(&candidate).map_err(|e| damaged_index(&candidate, e));
             }
         }
-        Err(IoError::InvalidIndex(format!(
-            "no .bai or .csi index found for '{}'",
-            bam.display()
-        )))
+        Err(IoError::MissingIndex(bam.display().to_string()))
     }
 
     /// Number of indexed reference contigs.
@@ -449,6 +450,23 @@ fn coalesce_chunks(
         merged.push((beg, end));
     }
     merged
+}
+
+/// `e` from reading the index at `path`, saying how to mend it if its content is at fault.
+fn damaged_index(path: &Path, e: IoError) -> IoError {
+    use std::io::ErrorKind::{InvalidData, InvalidInput, UnexpectedEof};
+    let why = match e {
+        IoError::InvalidIndex(why) => why,
+        IoError::Io(io) if matches!(io.kind(), InvalidData | InvalidInput | UnexpectedEof) => {
+            io.to_string()
+        }
+        IoError::InvalidBgzf(_) => e.to_string(),
+        e => return e,
+    };
+    IoError::InvalidIndex(format!(
+        "'{}' is damaged or incomplete ({why}); index the BAM again (samtools index)",
+        path.display()
+    ))
 }
 
 fn candidate_index_paths(bam: &Path) -> [PathBuf; 4] {
