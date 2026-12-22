@@ -7,6 +7,7 @@ pub mod short_call;
 pub mod short_index;
 mod short_kmer_scan;
 mod short_len_gate;
+mod short_tally;
 mod short_tpl;
 
 use serde::{Deserialize, Serialize};
