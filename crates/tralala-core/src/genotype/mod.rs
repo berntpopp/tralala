@@ -3,6 +3,7 @@
 pub mod adapters;
 pub mod amplicon;
 pub mod amplicon_bound;
+mod amplicon_tail;
 mod assay_detect;
 mod background;
 mod branch_calib;
@@ -36,6 +37,7 @@ mod mc_split;
 mod mosaic_gq;
 mod motif_tally;
 pub mod no_reads;
+mod open_end;
 mod opt_in;
 pub mod par_split;
 pub mod paralog_tie;
@@ -50,7 +52,11 @@ mod pure_pad;
 mod read_bag;
 pub mod read_evidence;
 pub mod read_guard;
+<<<<<<< HEAD
 pub mod reference_mismatch;
+=======
+mod read_tail;
+>>>>>>> adv/short
 mod repeat_piece;
 mod run_soft;
 pub mod satellite;

@@ -44,6 +44,7 @@ fn partial(branch_id: &str) -> FlankingPartialFrag {
         class_fit: Vec::new(),
         units: Vec::new(),
         unique_anchor: true,
+        open_end: None,
         from_seg0: true,
     }
 }

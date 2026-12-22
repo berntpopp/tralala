@@ -13,7 +13,9 @@ use crate::genotype::fragment::{ClassifiedFragments, EnclosingFrag, reconcile_an
 use crate::genotype::ln_product::LnProduct;
 use crate::genotype::long::genotype_long_locus;
 use crate::genotype::params::ShortModelParams;
+use crate::genotype::pass_gq::TailLengths;
 use crate::genotype::posterior::solve_tuples;
+use crate::genotype::read_tail::without_adapters;
 use crate::genotype::short::{AllocatedIrrEvidence, genotype_short_locus};
 use crate::genotype::short_allele::materialize_short_allele;
 use crate::genotype::short_grid::{ActiveBranch, select_active_branches};
@@ -296,8 +298,8 @@ pub(crate) fn genotype_amplicon_locus(job: &LocusJob<'_>, profile: &SampleProfil
 
     let mut scratch = DecompScratch::new();
     let p = &profile.short_model;
-    let frags =
-        reconcile_and_classify_short(job.reads, job.locus, job.ref_ctx, profile, &mut scratch);
+    let reads = &*without_adapters(job.reads, p);
+    let frags = reconcile_and_classify_short(reads, job.locus, job.ref_ctx, profile, &mut scratch);
     // ponytail: this fallback drops the locus's own local paired IRRs (an amplicon or Cas9 locus with
     // only pure-repeat pairs reports NoReads); count frags.local_paired_irrs here if that case shows up.
     if !fixed_end_evidence(job, &frags, p) {
@@ -335,6 +337,11 @@ pub(crate) fn genotype_amplicon_locus(job: &LocusJob<'_>, profile: &SampleProfil
     } else if longer {
         flag_longer(&mut call, &p.amplicon);
     }
+    let longest = (map.iter().map(|&i| &states[i])).max_by_key(|s| s.len_bp);
+    let tails = longest.map_or_else(TailLengths::default, |s| {
+        bounds.tail_lengths(&branches[s.branch_idx])
+    });
+    (p.pass_gq).short_caps(&mut call, profile, (&frags, &tails));
     let none = AllocatedIrrEvidence::default();
     super::read_evidence::short(&mut call, (&frags, &none, job), profile);
     call
@@ -420,6 +427,7 @@ mod tests {
             class_fit: Vec::new(),
             units: Vec::new(),
             unique_anchor: true,
+            open_end: None,
         };
         let frags = ClassifiedFragments {
             flanking_partials: vec![tail],
