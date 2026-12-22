@@ -38,8 +38,8 @@ pub(super) struct CramReference {
     resident: Arc<Mutex<VecDeque<ResidentContig>>>,
     loading: Arc<Mutex<()>>,
     pub(super) budget_bp: u64,
-    /// Region reads of a plain `FASTA` ([`Self::window`]); `None` for `bgzip`.
-    windows: Option<Arc<Mutex<ContigReader>>>,
+    /// Region reads ([`Self::window`]).
+    windows: Arc<Mutex<ContigReader>>,
 }
 
 impl std::fmt::Debug for CramReference {
@@ -50,7 +50,7 @@ impl std::fmt::Debug for CramReference {
 
 /// One `FASTA` reader behind every repository of a [`CramReference`].
 #[derive(Clone)]
-struct SharedFasta(Arc<Mutex<Box<dyn fasta::repository::Adapter>>>);
+struct SharedFasta(Arc<Mutex<ContigReader>>);
 
 impl fasta::repository::Adapter for SharedFasta {
     fn get(&mut self, name: &[u8]) -> Option<std::io::Result<fasta::Record>> {
@@ -62,35 +62,27 @@ impl fasta::repository::Adapter for SharedFasta {
 }
 
 impl CramReference {
-    /// Opens the indexed `fasta_path` (plain or `bgzip`), plain files with a large read buffer.
+    /// Opens the plain (not `bgzip`) indexed `fasta_path`.
     pub(super) fn open(fasta_path: &Path) -> Result<Self, IoError> {
-        let gz = fasta_path
+        if fasta_path
             .extension()
-            .is_some_and(|e| e == "gz" || e == "bgz");
-        let (adapter, windows): (Box<dyn fasta::repository::Adapter>, _) = if gz {
-            let fa = fasta::io::indexed_reader::Builder::default().build_from_path(fasta_path)?;
-            (
-                Box::new(fasta::repository::adapters::IndexedReader::new(fa)),
-                None,
-            )
-        } else {
-            let mut fai = fasta_path.as_os_str().to_owned();
-            fai.push(".fai");
-            let index = fasta::fai::fs::read(fai)?;
-            let windows = ContigReader {
-                file: File::open(fasta_path)?,
-                index: index.clone(),
-            };
-            let contigs = ContigReader {
-                file: File::open(fasta_path)?,
-                index,
-            };
-            (
-                Box::new(contigs) as Box<_>,
-                Some(Arc::new(Mutex::new(windows))),
-            )
+            .is_some_and(|e| e == "gz" || e == "bgz")
+        {
+            return Err(IoError::InvalidFasta(format!(
+                "'{}': a compressed reference is not supported; pass the uncompressed .fa",
+                fasta_path.display()
+            )));
+        }
+        let mut fai = fasta_path.as_os_str().to_owned();
+        fai.push(".fai");
+        let index = fasta::fai::fs::read(fai)?;
+        // Two handles: a window never waits for a whole contig's load.
+        let reader = |index| {
+            let file = File::open(fasta_path)?;
+            Ok::<_, IoError>(Arc::new(Mutex::new(ContigReader { file, index })))
         };
-        let fasta = SharedFasta(Arc::new(Mutex::new(adapter)));
+        let windows = reader(index.clone())?;
+        let fasta = SharedFasta(reader(index)?);
         Ok(Self {
             repo: fasta::Repository::new(fasta.clone()),
             fasta,
@@ -101,19 +93,13 @@ impl CramReference {
         })
     }
 
-    /// The `len` bases of contig `name` from 0-based `start0`, read from the `FASTA` alone
-    /// (`None` for a `bgzip` one): a slice decoded against them holds no whole contig.
-    pub(super) fn window(
-        &self,
-        name: &[u8],
-        start0: u64,
-        len: u64,
-    ) -> Option<std::io::Result<Vec<u8>>> {
-        let windows = self.windows.as_ref()?;
-        Some(match windows.lock() {
+    /// The `len` bases of contig `name` from 0-based `start0`, read from the `FASTA` alone: a
+    /// slice decoded against them holds no whole contig.
+    pub(super) fn window(&self, name: &[u8], start0: u64, len: u64) -> std::io::Result<Vec<u8>> {
+        match self.windows.lock() {
             Ok(mut r) => r.region(name, start0, len),
             Err(_) => Err(std::io::Error::other("reference reader poisoned")),
-        })
+        }
     }
 
     /// Loads contig `name` into `repo` unless it is there, one load at a time: `noodles` copies a
@@ -304,7 +290,43 @@ fn read_contig<R: Read + Seek>(
     Ok(raw)
 }
 
-/// Decoded containers kept for the sibling readers, oldest dropped first.
+/// A container's bytes as read. `noodles`' own copy of them is made again only for a container
+/// it decodes ([`Self::parse`]).
+#[derive(Debug)]
+pub(super) struct RawContainer {
+    bytes: Vec<u8>,
+    body_at: usize,
+    /// Where the slices start in [`Self::body`].
+    pub(super) landmarks: Vec<usize>,
+}
+
+impl RawContainer {
+    /// The container of `bytes`, whose last `body_len` follow its header.
+    pub(super) fn new(mut bytes: Vec<u8>, body_len: usize, landmarks: Vec<usize>) -> Self {
+        bytes.shrink_to_fit();
+        let body_at = bytes.len().saturating_sub(body_len);
+        Self {
+            bytes,
+            body_at,
+            landmarks,
+        }
+    }
+
+    pub(super) fn body(&self) -> &[u8] {
+        self.bytes.get(self.body_at..).unwrap_or_default()
+    }
+
+    /// The container as `noodles` reads it.
+    pub(super) fn parse(&self) -> std::io::Result<cram::io::reader::Container> {
+        let mut container = cram::io::reader::Container::default();
+        cram::io::Reader::new(self.bytes.as_slice()).read_container(&mut container)?;
+        Ok(container)
+    }
+}
+
+/// Decoded containers kept for the sibling readers, oldest dropped first. More do not help: at 32
+/// threads, 64 saved no decode of the sink sweep (two siblings decoding a boundary container at
+/// the same moment is what repeats one, and a wait could deadlock stolen tasks) and held 0.3 GB.
 const SHARED_CONTAINERS: usize = 8;
 
 /// One decoded container: either our own windowed `CRAM` 3.0/3.1 decode (`Direct`) or
@@ -317,15 +339,6 @@ pub(super) enum DecodedContainer {
         recs: Vec<DecodedRecord>,
     },
     Direct(crate::cram_lite::LiteRecords),
-}
-
-impl Default for DecodedContainer {
-    fn default() -> Self {
-        Self::Bam {
-            bam: Vec::new(),
-            recs: Vec::new(),
-        }
-    }
 }
 
 /// A record of a [`DecodedContainer`]: contig, closed 1-based span, body range in `bam`.

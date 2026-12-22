@@ -121,11 +121,77 @@ impl FastqReader {
 
         normalize_seq_and_phred33(&mut self.seq_buf, &mut self.qual_buf, rec_no)?;
         self.records_read = rec_no;
-        Ok(Some(FastqRecordView {
-            qname: &self.hdr_buf[1..=self.qname_len],
+        Ok(Some(self.current()))
+    }
+
+    /// The record read last (empty before the first).
+    fn current(&self) -> FastqRecordView<'_> {
+        FastqRecordView {
+            qname: self.hdr_buf.get(1..=self.qname_len).unwrap_or(&[]),
             seq: &self.seq_buf,
             qual: &self.qual_buf,
-        }))
+        }
+    }
+
+    /// The mate number (`1` or `2`) the current header states: a `/1` name suffix or an
+    /// Illumina `1:N:0` comment. Other headers state none.
+    fn stated_mate(&self) -> Option<char> {
+        let header = self.hdr_buf.get(1..)?;
+        let mut fields = header.splitn(2, |b| matches!(b, b' ' | b'\t'));
+        let (name, comment) = (fields.next()?, fields.next().unwrap_or(&[]));
+        let digit = match (name, comment) {
+            ([_, .., b'/', d @ (b'1' | b'2')], _)
+            | (_, [d @ (b'1' | b'2'), b':', b'Y' | b'N', b':', ..]) => *d,
+            _ => return None,
+        };
+        Some(char::from(digit))
+    }
+}
+
+/// Reads copied out of a reader into one reusable buffer.
+#[derive(Debug, Default)]
+pub(crate) struct FastqBatch {
+    bytes: Vec<u8>,
+    /// Start of each read's name, bases and qualities in `bytes`.
+    starts: Vec<[usize; 3]>,
+    bases: usize,
+}
+
+impl FastqBatch {
+    pub(crate) fn clear(&mut self) {
+        self.bytes.clear();
+        self.starts.clear();
+        self.bases = 0;
+    }
+
+    pub(crate) fn push(&mut self, read: FastqRecordView<'_>) {
+        let name = self.bytes.len();
+        let seq = name + read.qname.len();
+        self.starts.push([name, seq, seq + read.seq.len()]);
+        for part in [read.qname, read.seq, read.qual] {
+            self.bytes.extend_from_slice(part);
+        }
+        self.bases += read.seq.len();
+    }
+
+    pub(crate) const fn len(&self) -> usize {
+        self.starts.len()
+    }
+
+    pub(crate) const fn bases(&self) -> usize {
+        self.bases
+    }
+
+    /// Read `i`, in push order.
+    pub(crate) fn get(&self, i: usize) -> FastqRecordView<'_> {
+        let [name, seq, qual] = self.starts[i];
+        // Qualities are as long as the bases.
+        let end = qual + (qual - seq);
+        FastqRecordView {
+            qname: &self.bytes[name..seq],
+            seq: &self.bytes[seq..qual],
+            qual: &self.bytes[qual..end],
+        }
     }
 }
 
@@ -138,11 +204,22 @@ pub struct PairedFastqReader {
 
 impl PairedFastqReader {
     /// Opens `R1` and `R2` `FASTQ` files (plain or `.gz`).
+    ///
+    /// # Errors
+    /// One file given as both, or either not readable.
     pub fn open(r1_path: impl AsRef<Path>, r2_path: impl AsRef<Path>) -> Result<Self, IoError> {
-        Ok(Self::new(
-            FastqReader::open(r1_path)?,
-            FastqReader::open(r2_path)?,
-        ))
+        let (p1, p2) = (r1_path.as_ref(), r2_path.as_ref());
+        // Pipes have no canonical path: only their read headers can tell (`next_pair`).
+        if let (Ok(a), Ok(b)) = (p1.canonicalize(), p2.canonicalize())
+            && a == b
+        {
+            return Err(IoError::InvalidFastq(format!(
+                "'{}' and '{}' are the same file: give the R1 and the R2 reads",
+                p1.display(),
+                p2.display()
+            )));
+        }
+        Ok(Self::new(FastqReader::open(p1)?, FastqReader::open(p2)?))
     }
 
     /// Pairs two already-constructed [`FastqReader`] instances.
@@ -151,12 +228,28 @@ impl PairedFastqReader {
         Self { r1, r2 }
     }
 
-    /// Reads the next synchronized `(R1, R2)` pair, validating matching normalized `QNAME`s.
+    /// Reads the next synchronized `(R1, R2)` pair, validating matching normalized `QNAME`s and
+    /// that the two do not state the same mate number (`/1` twice).
     pub fn next_pair(
         &mut self,
     ) -> Result<Option<(FastqRecordView<'_>, FastqRecordView<'_>)>, IoError> {
         let pair_idx = self.r1.records_read() + 1;
-        match (self.r1.next_record()?, self.r2.next_record()?) {
+        let (more1, more2) = (
+            self.r1.next_record()?.is_some(),
+            self.r2.next_record()?.is_some(),
+        );
+        if more1
+            && more2
+            && let Some(mate) = self.r1.stated_mate()
+            && self.r2.stated_mate() == Some(mate)
+        {
+            return Err(IoError::InvalidFastq(format!(
+                "both reads of pair {pair_idx} are marked as mate {mate}: give the R1 and the \
+                 R2 file of one run"
+            )));
+        }
+        let (v1, v2) = (self.r1.current(), self.r2.current());
+        match (more1.then_some(v1), more2.then_some(v2)) {
             (None, None) => Ok(None),
             (Some(_), None) => Err(IoError::InvalidFastq(
                 "R2 FASTQ ended prematurely before R1".to_owned(),
@@ -288,5 +381,50 @@ mod tests {
         assert_eq!(v1.qname, b"r1");
         assert_eq!(v2.seq, b"TGCA");
         assert!(paired.next_pair().unwrap().is_none());
+    }
+
+    fn pair_up(r1: &'static str, r2: &'static str) -> Result<usize, String> {
+        let read = |s: &'static str| FastqReader::from_buf_read(Cursor::new(s.as_bytes())).unwrap();
+        let mut paired = PairedFastqReader::new(read(r1), read(r2));
+        let mut n = 0;
+        while paired.next_pair().map_err(|e| e.to_string())?.is_some() {
+            n += 1;
+        }
+        Ok(n)
+    }
+
+    #[test]
+    fn two_reads_marked_as_the_same_mate_are_refused() {
+        for (r1, r2) in [
+            ("@a/1\nAC\n+\nII\n", "@a/1\nAC\n+\nII\n"),
+            ("@a 2:N:0:ACGT\nAC\n+\nII\n", "@a 2:Y:0:ACGT\nAC\n+\nII\n"),
+        ] {
+            let err = pair_up(r1, r2).unwrap_err();
+            assert!(err.contains("pair 1 are marked as mate"), "{err}");
+        }
+        // Proper mates in either order, and headers that state no mate, still pair.
+        for (r1, r2) in [
+            ("@a/1\nAC\n+\nII\n", "@a/2\nAC\n+\nII\n"),
+            ("@a/2\nAC\n+\nII\n", "@a/1\nAC\n+\nII\n"),
+            ("@a 1:N:0\nAC\n+\nII\n", "@a 2:N:0\nAC\n+\nII\n"),
+            ("@a/1\nAC\n+\nII\n", "@a\nAC\n+\nII\n"),
+            ("@a 1 length=2\nAC\n+\nII\n", "@a 1 length=2\nAC\n+\nII\n"),
+        ] {
+            assert_eq!(pair_up(r1, r2), Ok(1), "{r1} {r2}");
+        }
+    }
+
+    #[test]
+    fn one_file_given_as_both_mates_is_refused() {
+        let dir = std::env::temp_dir().join(format!("tralala_fq_same_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (a, b) = (dir.join("a.fq"), dir.join("b.fq"));
+        for p in [&a, &b] {
+            std::fs::write(p, "@r\nAC\n+\nII\n").unwrap();
+        }
+        let err = PairedFastqReader::open(&a, dir.join("./a.fq")).unwrap_err();
+        assert!(err.to_string().contains("the same file"), "{err}");
+        assert!(PairedFastqReader::open(&a, &b).is_ok());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

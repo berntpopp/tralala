@@ -14,6 +14,9 @@ Records are decoded against the `-f` reference, so `-f` must be the reference th
 tralala call -r sample.cram -f ref.fa -c catalog.bed --sex XY -o out.vcf
 ```
 
+CRAM 3.0 and 3.1 are supported (`samtools view -C` rewrites an older file). A FASTA with other bases, and a damaged
+CRAM, stop the run with an error. The FASTA must be uncompressed.
+
 See [installation](installation.md) for build details.
 
 ## Without the feature

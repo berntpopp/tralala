@@ -175,17 +175,16 @@ impl BamIndex {
     }
 
     /// Discovers and opens `<bam>.bai`, `<stem>.bai`, `<bam>.csi`, or `<stem>.csi`.
+    ///
+    /// # Errors
+    /// [`IoError::MissingIndex`] without any; [`IoError::InvalidIndex`] naming the file for a
+    /// damaged or cut-off one.
     pub fn open_for_bam(bam_path: impl AsRef<Path>) -> Result<Self, IoError> {
         let bam = bam_path.as_ref();
-        for candidate in candidate_index_paths(bam) {
-            if candidate.is_file() {
-                return Self::open(&candidate);
-            }
-        }
-        Err(IoError::InvalidIndex(format!(
-            "no .bai or .csi index found for '{}'",
-            bam.display()
-        )))
+        let Some(index) = index_path(bam) else {
+            return Err(IoError::MissingIndex(bam.display().to_string()));
+        };
+        Self::open(&index).map_err(|e| damaged_index(&index, e))
     }
 
     /// Number of indexed reference contigs.
@@ -207,6 +206,13 @@ impl BamIndex {
     #[must_use]
     pub const fn depth(&self) -> u8 {
         self.depth
+    }
+
+    /// End of the coordinates the index can hold (`512 Mbp` for `.bai`).
+    #[inline]
+    #[must_use]
+    pub const fn max_end(&self) -> u64 {
+        1 << (self.min_shift as u32 + 3 * self.depth as u32)
     }
 
     /// Optional `.csi` auxiliary header bytes (empty for `.bai`).
@@ -232,6 +238,7 @@ impl BamIndex {
 
     /// Plans sorted, coalesced `(chunk_begin, chunk_end)` virtual-offset spans overlapping
     /// 0-based half-open `[start0, end)` on `ref_id`.
+    #[cfg(any(test, feature = "test-support"))]
     #[must_use]
     pub fn query_chunks(
         &self,
@@ -449,6 +456,28 @@ fn coalesce_chunks(
         merged.push((beg, end));
     }
     merged
+}
+
+/// `e` from reading the index at `path`, saying how to mend it if its content is at fault.
+fn damaged_index(path: &Path, e: IoError) -> IoError {
+    use std::io::ErrorKind::{InvalidData, InvalidInput, UnexpectedEof};
+    let why = match e {
+        IoError::InvalidIndex(why) => why,
+        IoError::Io(io) if matches!(io.kind(), InvalidData | InvalidInput | UnexpectedEof) => {
+            io.to_string()
+        }
+        IoError::InvalidBgzf(_) => e.to_string(),
+        e => return e,
+    };
+    IoError::InvalidIndex(format!(
+        "'{}' is damaged or incomplete ({why}); index the BAM again (samtools index)",
+        path.display()
+    ))
+}
+
+/// The index file of `bam`: the first of [`BamIndex::open_for_bam`]'s names that exists.
+pub(crate) fn index_path(bam: &Path) -> Option<PathBuf> {
+    candidate_index_paths(bam).into_iter().find(|p| p.is_file())
 }
 
 fn candidate_index_paths(bam: &Path) -> [PathBuf; 4] {

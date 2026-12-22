@@ -629,6 +629,7 @@ dependencies = [
  "rustc-hash",
  "thiserror",
  "tralala-core",
+ "tralala-io",
 ]
 
 [[package]]
