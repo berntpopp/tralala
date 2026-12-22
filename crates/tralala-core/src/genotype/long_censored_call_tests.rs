@@ -60,7 +60,7 @@ fn censored(units: &[u32]) -> Vec<CensoredLongObs> {
     let obs = |&u: &u32| CensoredLongObs {
         ev: None,
         tail_bp: u * 3,
-        own_bp: u * 3,
+        own_units: None,
         min_units: u,
         branch_id: "default".to_owned(),
         cpg_meth: None,
