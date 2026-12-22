@@ -74,21 +74,23 @@ fn is_pathogenic_if_banded(job: &LocusJob<'_>, a: &CalledAllele) -> bool {
     band.as_deref() == Some("pathogenic")
 }
 
-/// Flags a call holding an allele of at most `long_min_allele_reads` spanning reads next to a
-/// better-supported one (from [`homozygous_or_single_read`] or a few-read phase cluster):
+/// Flags a call holding an allele of at most `long_min_allele_reads` spanning reads, or of fewer
+/// than the support `floor`, next to a better-supported one (from [`homozygous_or_single_read`],
+/// a few-read phase cluster or [`super::second_allele::haplotagged_split`]):
 /// `LowSupport`, `SINGLE_READ_ALLELE` (also for two or more reads), GQ capped at
 /// `single_read_allele_gq`, and a pack `STR_ZYG` of `inconclusive` (the size stands, the status
 /// does not rest on so few reads). Not when `censored_confirmed` and
 /// `single_read_censored_confirms`: reads ending inside the expansion prove it exists.
 pub(super) fn flag_single_read_allele(
     call: &mut LocusCall,
-    censored_confirmed: bool,
+    (censored_confirmed, floor): (bool, usize),
     p: &ShortModelParams,
 ) {
     if censored_confirmed && p.single_read_censored_confirms {
         return;
     }
-    let k = p.long_min_allele_reads;
+    let floor = u32::try_from(floor).unwrap_or(u32::MAX);
+    let k = p.long_min_allele_reads.max(floor.saturating_sub(1));
     let support = |a: &CalledAllele| a.spread.map_or(0, |s| s.support);
     let low = call.alleles.iter().any(|a| (1..=k).contains(&support(a)));
     if !low || !call.alleles.iter().any(|a| support(a) > k) {

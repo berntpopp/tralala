@@ -65,7 +65,8 @@ the edge between a het and a hom gets 3 and is filtered, a clear one keeps its `
 (`long_gq.margin_phred_scale`). A hom whose two haplotypes are told apart by haplotags or flank SNVs and share one
 length is not at that edge and keeps its `GQ`.
 
-An allele seen in one or two spanning reads gets `STR_FLAGS=SINGLE_READ_ALLELE` and `STR_ZYG=inconclusive`.
+An allele seen in one or two spanning reads, or shown by haplotags alone on under 1 % of the reads, gets
+`STR_FLAGS=SINGLE_READ_ALLELE` and `STR_ZYG=inconclusive`.
 
 A call of one allele says when it may have missed a second one:
 

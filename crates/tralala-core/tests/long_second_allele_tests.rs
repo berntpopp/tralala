@@ -375,3 +375,18 @@ fn flank_snvs_show_both_copies() -> TestResult {
     assert!(has(&fxn(6, &[])?, UNSEEN));
     Ok(())
 }
+
+/// Three of 503 reads, alone on their haplotype, are under the 1 % support floor: the allele
+/// stands, the status does not.
+#[test]
+fn a_haplotagged_allele_under_the_support_floor_is_low_support() -> TestResult {
+    for (n, k) in [(500, 3), (300, 3)] {
+        let call = htt(&[(17, n, Some(2)), (45, k, Some(1))], &hifi())?;
+        assert_unclassified(&call, &[17, 45], "SINGLE_READ_ALLELE");
+    }
+    // At the floor (3 of 60, at least 2 reads) it is an allele like any other.
+    let call = htt(&[(17, 57, Some(2)), (45, 3, Some(1))], &hifi())?;
+    assert_eq!(sizes(&call), [17, 45]);
+    assert_plain(&call, "affected");
+    Ok(())
+}

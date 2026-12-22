@@ -225,8 +225,8 @@ type ReadCluster<'a> = Vec<&'a SpanningLongObs>;
 /// Two alleles of a phase split refused for its few-read minority, when the haplotags show both:
 /// the minority (at least `long_min_allele_reads` reads) holds every read of one haplotype and
 /// the others none, a clear gap apart. Its length is then one haplotype's, not stutter or a
-/// chimera of the other; the few-read flags of the call still apply. Not on amplicons, whose
-/// duplicate chimeras share their tags.
+/// chimera of the other; under the support floor the call is still flagged as low support. Not on
+/// amplicons, whose duplicate chimeras share their tags.
 pub(super) fn haplotagged_split<'a>(
     spanning: &'a [SpanningLongObs],
     (tech, assay): (TechMode, AssayMode),
