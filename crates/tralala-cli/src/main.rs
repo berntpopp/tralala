@@ -5,6 +5,10 @@ mod catalog;
 pub mod cli;
 mod cli_help;
 mod cli_values;
+mod emit;
+mod headers;
+mod inspect;
+mod output;
 mod provenance;
 pub mod report;
 pub mod run;
@@ -25,10 +29,7 @@ where
     let mut cmd = cli::parse_cli(given.iter().cloned())?;
     if let cli::Command::Call(c) = &mut cmd {
         let words = given.iter().map(|a| a.to_string_lossy());
-        c.command_line = std::iter::once("tralala".into())
-            .chain(words)
-            .collect::<Vec<_>>()
-            .join(" ");
+        c.command_line = provenance::shell_line(std::iter::once("tralala".into()).chain(words));
     }
     run::execute_command(cmd, out)
 }
