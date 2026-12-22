@@ -214,6 +214,7 @@ pub(crate) fn header_meta(meta: &[String], calls: &[LocusCall]) -> Vec<String> {
     out.extend(used(tie).then(|| super::paralog_tie::PARALOG_UNRESOLVED_META.to_owned()));
     let ev = super::expansion_evidence::EXPANSION_EVIDENCE_FLAG;
     out.extend(used(ev).then(|| super::expansion_evidence::EXPANSION_EVIDENCE_META.to_owned()));
+    out.extend(super::long::second_allele::header_lines(calls));
     let partial = super::short::PARTIAL_CLASS_FLAG;
     let classes: BTreeSet<&str> = (calls.iter().flat_map(|c| &c.str_flags))
         .filter(|f| f.starts_with(partial))

@@ -3,6 +3,9 @@
 
 use crate::genotype::expansion_evidence::EXPANSION_EVIDENCE_FLAG;
 use crate::genotype::hemizygous::HEMIZYGOUS_FLAG;
+use crate::genotype::long::second_allele::{
+    MISSING_HAPLOTYPE_FLAG, SECOND_ALLELE_FLAG, SECOND_COPY_FLAG,
+};
 use crate::genotype::no_reads::THIN_EVIDENCE_FLAG;
 use crate::genotype::paralog_tie::PARALOG_UNRESOLVED_FLAG;
 use crate::genotype::pass_gq::{SIZE_UNCERTAIN_FLAG, THIN_PM1_FLAG, UNENCLOSABLE_FLAG};
@@ -13,7 +16,7 @@ use crate::genotype::short::PARTIAL_CLASS_FLAG;
 
 /// Every `STR_FLAGS` name. One ending in `_` is a prefix, completed by a band
 /// (`MOSAIC_PATHOGENIC`) or a class (`PARTIAL_CLASS_PURE`).
-pub const STR_FLAGS: [&str; 19] = [
+pub const STR_FLAGS: [&str; 22] = [
     "CLASS_UNRESOLVED",
     "SINGLE_READ_ALLELE",
     "LOWER_BOUND_SIZE",
@@ -33,6 +36,9 @@ pub const STR_FLAGS: [&str; 19] = [
     HEMIZYGOUS_FLAG,
     PARALOG_UNRESOLVED_FLAG,
     PARTIAL_CLASS_FLAG,
+    SECOND_ALLELE_FLAG,
+    SECOND_COPY_FLAG,
+    MISSING_HAPLOTYPE_FLAG,
 ];
 
 /// Every `FILTER` name of a repeat (`TR`) record other than `PASS`.

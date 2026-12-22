@@ -3,7 +3,7 @@ use super::{
     has_run, locus_reads,
 };
 use crate::clinical::{ClassClinical, ClinicalSpec, locus_fields};
-use crate::genotype::types::{CalledAllele, RawReadRecord};
+use crate::genotype::types::{AssayMode, CalledAllele, RawReadRecord};
 
 pub(super) fn fame() -> ClinicalSpec {
     ClinicalSpec {
@@ -54,6 +54,7 @@ pub(super) const DEEP: MotifDepth = MotifDepth {
     read_len: 150.0,
     insert_mean: 450.0,
     insert_sd: 100.0,
+    assay: AssayMode::Wgs,
 };
 /// No depth estimate: no dosage gate, no absence.
 pub(super) const NONE: MotifDepth = MotifDepth {
@@ -61,6 +62,7 @@ pub(super) const NONE: MotifDepth = MotifDepth {
     read_len: 0.0,
     insert_mean: 0.0,
     insert_sd: 0.0,
+    assay: AssayMode::Wgs,
 };
 
 pub(super) fn run(
@@ -187,7 +189,7 @@ fn locus_reads_drop_duplicates_and_unanchored_mapq0() {
         rec(b"c", 0, 0, 900_000),
         rec(b"d", 0, 0, 1_400),
     ];
-    let kept: Vec<&[u8]> = locus_reads(&reads, (1_000, 3_000), (1_000, 3_000))
+    let kept: Vec<&[u8]> = locus_reads((&reads, AssayMode::Wgs), (1_000, 3_000), (1_000, 3_000))
         .iter()
         .map(|r| r.0)
         .collect();

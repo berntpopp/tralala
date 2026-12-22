@@ -14,12 +14,6 @@ use crate::num::{u32_to_f64, usize_to_f64};
 /// `STR_FLAGS` value of a call with a single-read allele.
 const SINGLE_READ_FLAG: &str = "SINGLE_READ_ALLELE";
 
-/// Homozygous `a_norm`, unless exactly one spanning read is at least
-/// `single_read_allele_min_ratio` times `a_norm` and `single_read_allele_min_bp` long (always
-/// required) and, at a locus with clinical bands, also `pathogenic` by them. Spanning reads are
-/// already clean repeat (`is_repeat_like`, enforced for >= 30 bp; the bp floor validates >= 30).
-/// That read then calls the second allele, the others recall the normal one, at GQ
-/// `single_read_allele_gq` (see [`flag_single_read_allele`]).
 /// The long-read decomposition workspace under `profile`'s `long_consensus` gate, with the
 /// locus's reference tract as the template of a consensus's edge partial units (#96).
 pub(super) fn long_scratch(profile: &SampleProfile, job: &LocusJob<'_>) -> DecompScratch {
@@ -31,6 +25,12 @@ pub(super) fn long_scratch(profile: &SampleProfile, job: &LocusJob<'_>) -> Decom
     DecompScratch::for_long_reads(profile.short_model.long_consensus).with_edge_template(tract)
 }
 
+/// Homozygous `a_norm`, unless exactly one spanning read is at least
+/// `single_read_allele_min_ratio` times `a_norm` and `single_read_allele_min_bp` long (always
+/// required) and, at a locus with clinical bands, also `pathogenic` by them. Spanning reads are
+/// already clean repeat (`is_repeat_like`, enforced for >= 30 bp; the bp floor validates >= 30).
+/// That read then calls the second allele, the others recall the normal one, at GQ
+/// `single_read_allele_gq` (see [`flag_single_read_allele`]).
 pub(super) fn homozygous_or_single_read(
     job: &LocusJob<'_>,
     spanning: &[SpanningLongObs],
@@ -185,16 +185,21 @@ fn phase_alleles(
 ) -> Option<(Vec<bool>, [Option<u32>; 2])> {
     let ph = phase.filter(|ph| ph.is_heterozygous && ph.resp_h0.len() == spanning.len())?;
     let in_c0: Vec<bool> = ph.resp_h0.iter().map(|&r| r >= 0.5).collect();
-    let cluster = |want: bool| {
+    let spread_of = |want: bool| {
         let mut u: Vec<u32> = (spanning.iter().zip(&in_c0))
             .filter(|&(_, &c)| c == want)
             .map(|(o, _)| o.decomp.repcn)
             .collect();
         u.sort_unstable();
-        let spread = UnitSpread::from_sorted(&u)?;
-        let i = alleles.iter().position(|a| a.spread == Some(spread))?;
-        u32::try_from(i).ok()
+        UnitSpread::from_sorted(&u)
     };
-    let map = [cluster(true), cluster(false)];
+    let mut free: Vec<Option<UnitSpread>> = alleles.iter().map(|a| a.spread).collect();
+    // Each allele is one cluster's: two clusters of one spread (a het in sequence only) are two.
+    let map = [true, false].map(|want| {
+        let spread = spread_of(want)?;
+        let i = free.iter().position(|s| *s == Some(spread))?;
+        free[i] = None;
+        u32::try_from(i).ok()
+    });
     Some((in_c0, map))
 }

@@ -1,4 +1,5 @@
-//! Flanking heterozygous `SNV` pileup and deterministic multi-start `EM` long-read phaser (`Opus I4`).
+//! Deterministic multi-start `EM` long-read phaser on lengths, haplotags, methylation and
+//! flanking heterozygous `SNV`s (`Opus I4`).
 
 use std::collections::BTreeMap;
 
@@ -6,17 +7,15 @@ use crate::automaton::{DecompositionResult, UnitSpanRecord};
 use crate::catalog::{ChromClass, Karyotype, LocusSpec};
 use crate::genotype::long_slip_kernel;
 use crate::genotype::params::ShortModelParams;
-use crate::genotype::types::{AssayMode, LocusRefContext, RawReadRecord, TechMode};
+use crate::genotype::types::{AssayMode, TechMode};
 use crate::num::{f64_to_u32_clamped, ln_add_exp, u32_to_f64, usize_to_f64};
-use crate::seq::base_to_2bit;
 
-const MAX_PHASE_SNVS: usize = 8;
+#[path = "long_phase_snv.rs"]
+mod snv;
+pub(crate) use snv::populate_flank_snv_calls;
+
 const MAX_SNV_EM_STARTS: usize = 5;
 const EM_ITERATIONS: usize = 24;
-const FLANK_PILEUP_RADIUS_BP: u64 = 20_000;
-
-/// Per-site `(forward, reverse)` read counts indexed by 2-bit base.
-type StrandCounts = ([u32; 4], [u32; 4]);
 
 /// Extracted spanning long-read repeat slice and phasing features.
 #[derive(Debug, Clone)]
@@ -40,174 +39,6 @@ pub(crate) struct PhaseAssignment {
     /// Probability `r_i in [0.0, 1.0]` that spanning read `i` belongs to Haplotype 0.
     pub(crate) resp_h0: Vec<f64>,
     pub(crate) gq: u32,
-}
-
-fn is_homopolymer_in_window(gpos: u64, ref_ctx: &LocusRefContext) -> bool {
-    if gpos < ref_ctx.win_start0 + 3 || gpos + 4 > ref_ctx.win_end0 {
-        return false;
-    }
-    let idx = usize::try_from(gpos - ref_ctx.win_start0).unwrap_or(0);
-    let win = &ref_ctx.ref_window[idx - 3..=idx + 3];
-    let center = win[3];
-    let left_same = win[..3].iter().rev().take_while(|&&b| b == center).count();
-    let right_same = win[4..].iter().take_while(|&&b| b == center).count();
-    left_same + 1 + right_same >= 4
-}
-
-fn walk_read_flank_bases(
-    read: &RawReadRecord,
-    excl_bounds: (u64, u64),
-    win_bounds: (u64, u64),
-) -> Vec<(u64, u8)> {
-    let (excl_l, excl_r) = excl_bounds;
-    let (min_g, max_g) = win_bounds;
-    let mut out = Vec::new();
-    if read.is_unmapped() || read.pos0 < 0 || read.cigar_ops.is_empty() {
-        return out;
-    }
-    let mut r_cur = u64::try_from(read.pos0).unwrap_or(0);
-    let mut q_cur = 0_usize;
-
-    for &raw in &read.cigar_ops {
-        let len = (raw >> 4) as usize;
-        let op = raw & 0xF;
-        match op {
-            0 | 7 | 8 => {
-                for off in 0..len {
-                    let gp = r_cur + (off as u64);
-                    let qp = q_cur + off;
-                    let in_flank = gp >= min_g && gp <= max_g && (gp < excl_l || gp >= excl_r);
-                    if in_flank
-                        && qp < read.seq.len()
-                        && read.qual.get(qp).copied().unwrap_or(30) >= 15
-                        && let Some(b2) = base_to_2bit(read.seq[qp])
-                    {
-                        out.push((gp, b2));
-                    }
-                }
-                r_cur += len as u64;
-                q_cur += len;
-            }
-            1 | 4 => q_cur += len,
-            2 | 3 => r_cur += len as u64,
-            _ => {}
-        }
-    }
-    out
-}
-
-fn select_phase_snv_candidates(
-    pileup: impl IntoIterator<Item = (u64, StrandCounts)>,
-    ref_ctx: &LocusRefContext,
-) -> Vec<(u64, u8, u8, u32)> {
-    let mut candidates = Vec::new();
-    for (gp, (fwd, rev)) in pileup {
-        if is_homopolymer_in_window(gp, ref_ctx) {
-            continue;
-        }
-        let cnts = [
-            fwd[0] + rev[0],
-            fwd[1] + rev[1],
-            fwd[2] + rev[2],
-            fwd[3] + rev[3],
-        ];
-        let mut order = [0_u8, 1, 2, 3];
-        order.sort_by_key(|&b| std::cmp::Reverse(cnts[usize::from(b)]));
-        let (maj_b, min_b) = (order[0], order[1]);
-        let (i_maj, i_min) = (usize::from(maj_b), usize::from(min_b));
-        let (c_maj, c_min) = (cnts[i_maj], cnts[i_min]);
-        let tot = c_maj + c_min;
-        let fwd_tot = fwd[i_maj] + fwd[i_min];
-        let rev_tot = rev[i_maj] + rev[i_min];
-        let strand_ok = !(fwd_tot >= 2 && rev_tot >= 2) || (fwd[i_min] >= 1 && rev[i_min] >= 1);
-        if tot >= 6 && c_min >= 3 && strand_ok {
-            let maf = u32_to_f64(c_min) / u32_to_f64(tot);
-            if (0.20..=0.80).contains(&maf) {
-                candidates.push((gp, maj_b, min_b, c_min));
-            }
-        }
-    }
-    candidates.sort_by(|a, b| b.3.cmp(&a.3).then_with(|| a.0.cmp(&b.0)));
-    candidates.truncate(MAX_PHASE_SNVS);
-    candidates
-}
-
-/// Dense per-position `(fwd, rev)` base counts starting at genomic `lo`. The span is bounded by
-/// the observed (ascending) bases, which `walk_read_flank_bases` already clips to the flank window.
-fn dense_strand_pileup(
-    reads: &[RawReadRecord],
-    obs: &[SpanningLongObs],
-    per_obs_bases: &[Vec<(u64, u8)>],
-) -> (u64, Vec<StrandCounts>) {
-    let first = per_obs_bases.iter().filter_map(|b| b.first());
-    let lo = first.map(|p| p.0).min().unwrap_or(0);
-    let last = per_obs_bases.iter().filter_map(|b| b.last());
-    let hi = last.map(|p| p.0).max().unwrap_or(0);
-    let span = usize::try_from(hi.saturating_sub(lo) + 1).unwrap_or(0);
-    let mut pileup = vec![([0_u32; 4], [0_u32; 4]); span];
-    for (o, bases) in obs.iter().zip(per_obs_bases) {
-        let is_rev = reads[o.read_idx].is_reverse();
-        for &(gp, b2) in bases {
-            let slot = usize::try_from(gp - lo).ok();
-            let Some(strands) = slot.and_then(|i| pileup.get_mut(i)) else {
-                continue;
-            };
-            if is_rev {
-                strands.1[usize::from(b2)] += 1;
-            } else {
-                strands.0[usize::from(b2)] += 1;
-            }
-        }
-    }
-    (lo, pileup)
-}
-
-/// Identifies up to `8` informative heterozygous flank `SNV`s (`minor >= 3`, `MAF in 0.20..=0.80`,
-/// and both-strand minor support when both strands cover the site) and populates `obs[i].snv_calls`.
-pub(crate) fn populate_flank_snv_calls(
-    reads: &[RawReadRecord],
-    obs: &mut [SpanningLongObs],
-    locus: &LocusSpec,
-    ref_ctx: &LocusRefContext,
-) {
-    if obs.len() < 6 {
-        return;
-    }
-    let excl = (locus.start0.saturating_sub(30), locus.end + 30);
-    let win = (
-        locus.start0.saturating_sub(FLANK_PILEUP_RADIUS_BP),
-        locus.end + FLANK_PILEUP_RADIUS_BP,
-    );
-
-    // Each read's bases come out strictly ascending in `gp` (CIGAR walk), so `binary_search`
-    // replaces the former per-read `BTreeMap`.
-    let per_obs_bases: Vec<Vec<(u64, u8)>> = obs
-        .iter()
-        .map(|o| walk_read_flank_bases(&reads[o.read_idx], excl, win))
-        .collect();
-    let (lo, pileup) = dense_strand_pileup(reads, obs, &per_obs_bases);
-    // Ascending `gp`, covered sites only: the exact key order of the former `BTreeMap`.
-    let covered = (lo..)
-        .zip(pileup)
-        .filter(|(_, (f, r))| f.iter().chain(r).any(|&c| c > 0));
-    let candidates = select_phase_snv_candidates(covered, ref_ctx);
-
-    for (o, bases) in obs.iter_mut().zip(&per_obs_bases) {
-        o.snv_calls = candidates
-            .iter()
-            .map(|&(gp, maj_b, min_b, _)| {
-                match bases
-                    .binary_search_by_key(&gp, |p| p.0)
-                    .ok()
-                    .map(|i| bases[i].1)
-                {
-                    Some(b) if b == maj_b => Some(0),
-                    Some(b) if b == min_b => Some(1),
-                    _ => None,
-                }
-            })
-            .collect();
-    }
 }
 
 pub(crate) fn tech_unit_sd(units: f64, tech: TechMode) -> f64 {
@@ -244,13 +75,24 @@ struct ClusterParams {
     unit_sd: Option<f64>,
 }
 
-fn weighted_upper_median(obs: &[SpanningLongObs], weights: &[f64], w_sum: f64) -> f64 {
-    let pairs = obs.iter().zip(weights);
-    somatic::weighted_quantile(
-        pairs.map(|(o, &w)| (u32_to_f64(o.decomp.repcn), w)),
-        w_sum,
-        0.58,
-    )
+/// The spanning reads and their indices by ascending unit count (ties in read order): sorted
+/// once per locus, not once per cluster and `EM` iteration.
+#[derive(Clone, Copy)]
+struct SortedObs<'a> {
+    obs: &'a [SpanningLongObs],
+    by_units: &'a [usize],
+}
+
+fn order_by_units(obs: &[SpanningLongObs]) -> Vec<usize> {
+    let mut by_units: Vec<usize> = (0..obs.len()).collect();
+    by_units.sort_by_key(|&i| obs[i].decomp.repcn);
+    by_units
+}
+
+/// A cluster's centre: the `0.58` weighted quantile of its unit counts, a little above their median.
+fn cluster_center(so: SortedObs<'_>, weights: &[f64], w_sum: f64) -> f64 {
+    let sorted = (so.by_units.iter()).map(|&i| (u32_to_f64(so.obs[i].decomp.repcn), weights[i]));
+    somatic::sorted_weighted_quantile(sorted, w_sum, 0.58)
 }
 
 const fn min_cluster_weight(assay: AssayMode) -> f64 {
@@ -262,14 +104,15 @@ const fn min_cluster_weight(assay: AssayMode) -> f64 {
 }
 
 fn fit_cluster(
-    obs: &[SpanningLongObs],
+    so: SortedObs<'_>,
     weights: &[f64],
     num_snvs: usize,
     use_meth: bool,
     assay: AssayMode,
 ) -> ClusterParams {
+    let obs = so.obs;
     let w_sum: f64 = weights.iter().sum::<f64>().max(1e-6);
-    let mu_units = weighted_upper_median(obs, weights, w_sum);
+    let mu_units = cluster_center(so, weights, w_sum);
 
     let mut branch_w: BTreeMap<usize, f64> = BTreeMap::new();
     let mut hp_1 = 0.5_f64;
@@ -367,21 +210,24 @@ fn add_phase_ln_prob(mut ll: f64, o: &SpanningLongObs, cl: &ClusterParams, use_m
     ll
 }
 
+/// One `EM` run from the responsibilities `resp`. It stops early only at an exact fixed point,
+/// where every further iteration would repeat the last.
 fn run_single_em_start(
-    obs: &[SpanningLongObs],
+    so: SortedObs<'_>,
     mut resp: Vec<f64>,
     mode: (TechMode, AssayMode),
     (use_meth, spread): (bool, somatic::Spread),
-) -> (f64, Vec<f64>, ClusterParams, ClusterParams) {
+) -> TwoClusters {
     let (tech, assay) = mode;
+    let obs = so.obs;
     let n = obs.len();
     let num_snvs = obs.first().map_or(0, |o| o.snv_calls.len());
     let mut r_comp = vec![0.0_f64; n];
     // `spread`: the tech prior, or the somatic refit's own or pooled robust spreads.
     let fit = |r0: &[f64], r1: &[f64]| {
         let cls = (
-            fit_cluster(obs, r0, num_snvs, use_meth, assay),
-            fit_cluster(obs, r1, num_snvs, use_meth, assay),
+            fit_cluster(so, r0, num_snvs, use_meth, assay),
+            fit_cluster(so, r1, num_snvs, use_meth, assay),
         );
         somatic::with_spread(obs, (r0, r1), cls, (tech, spread))
     };
@@ -396,15 +242,21 @@ fn run_single_em_start(
         total_ll = 0.0;
         let ln_w0 = c0.weight.ln();
         let ln_w1 = (1.0 - c0.weight).ln();
+        let mut moved = false;
         for (i, o) in obs.iter().enumerate() {
             let l0 = ln_w0 + obs_cluster_ln_prob(o, &c0, tech, use_meth);
             let l1 = ln_w1 + obs_cluster_ln_prob(o, &c1, tech, use_meth);
             let denom = ln_add_exp(l0, l1);
             total_ll += denom;
-            resp[i] = (l0 - denom).exp().clamp(1e-4, 1.0 - 1e-4);
-            r_comp[i] = 1.0 - resp[i];
+            let r = (l0 - denom).exp().clamp(1e-4, 1.0 - 1e-4);
+            moved |= r.to_bits() != resp[i].to_bits();
+            resp[i] = r;
+            r_comp[i] = 1.0 - r;
         }
         total_ll += weight_prior * (4.0 * c0.weight * (1.0 - c0.weight)).max(1e-4).ln();
+        if !moved {
+            break;
+        }
         (c0, c1) = fit(&resp, &r_comp);
     }
     (total_ll, resp, c0, c1)
@@ -589,9 +441,20 @@ fn bic_threshold(n: usize, num_snvs: usize, has_phase_evidence: bool) -> f64 {
 }
 
 /// `GQ` of a het-vs-hom decision `margin` nats from its threshold: 20 plus 4 per nat, the
-/// margin capped at 22.
-pub(crate) fn margin_gq(margin: f64) -> u32 {
-    (20 + f64_to_u32_clamped(margin.abs().min(22.0) * 4.0)).min(99)
+/// margin capped at 22, and at most the phred chance that the other genotype is right. The
+/// thresholds are the prior odds of a hom, so `margin` is the log posterior odds, scaled by
+/// `phred_scale` ([`LongGqParams::margin_phred_scale`]; `0`: no such cap): 3 at 0, 9 at 2, 15 at
+/// 3.5 nats.
+///
+/// [`LongGqParams::margin_phred_scale`]: crate::genotype::long::gq::LongGqParams
+pub(crate) fn margin_gq(margin: f64, phred_scale: f64) -> u32 {
+    let nats = margin.abs().min(22.0);
+    let gq = (20 + f64_to_u32_clamped(nats * 4.0)).min(99);
+    if phred_scale <= 0.0 {
+        return gq;
+    }
+    let phred = 10.0 * (nats * phred_scale).exp().ln_1p() / std::f64::consts::LN_10;
+    gq.min(f64_to_u32_clamped(phred.round()))
 }
 
 /// An unphased split judged by read lengths alone with the real-read slip kernel (#106); `None`
@@ -605,8 +468,33 @@ fn length_only_phase(
 ) -> Option<PhaseAssignment> {
     let mus = (c0.mu_units, c1.mu_units);
     (c0.modal_branch == c1.modal_branch)
-        .then(|| long_slip_kernel::kernel_phase(obs, locus, (mode, mus), &p.long_slip))
+        .then(|| long_slip_kernel::kernel_phase(obs, locus, (mode, mus), p))
         .flatten()
+}
+
+/// `(log-likelihood, responsibilities, cluster 0, cluster 1)` of an `EM` run.
+type TwoClusters = (f64, Vec<f64>, ClusterParams, ClusterParams);
+
+/// The one-cluster fit with its log-likelihood, and the best two-cluster `EM` run over the
+/// deterministic starts.
+fn fit_one_and_two(
+    (so, ones): (SortedObs<'_>, &[f64]),
+    num_snvs: usize,
+    mode: (TechMode, AssayMode),
+    use_meth: bool,
+) -> (ClusterParams, f64, Option<TwoClusters>) {
+    let ((tech, assay), obs) = (mode, so.obs);
+    let mut c_k1 = fit_cluster(so, ones, num_snvs, use_meth, assay);
+    c_k1.weight = 1.0;
+    let ll_k1: f64 = obs
+        .iter()
+        .map(|o| obs_cluster_ln_prob(o, &c_k1, tech, use_meth))
+        .sum();
+    let best_k2 = build_deterministic_em_starts(obs)
+        .into_iter()
+        .map(|init| run_single_em_start(so, init, mode, (use_meth, somatic::Spread::Tech)))
+        .reduce(|best, cand| if cand.0 > best.0 { cand } else { best });
+    (c_k1, ll_k1, best_k2)
 }
 
 /// Runs deterministic multi-start `EM` phasing and `BIC` `K=2` vs `K=1` selection (`Opus I4`).
@@ -617,7 +505,7 @@ pub(crate) fn phase_diploid_spanning(
     mode: (TechMode, AssayMode),
     p: &ShortModelParams,
 ) -> PhaseAssignment {
-    let (tech, assay) = mode;
+    let tech = mode.0;
     let n = obs.len();
     if n < 2 {
         return PhaseAssignment {
@@ -632,18 +520,13 @@ pub(crate) fn phase_diploid_spanning(
         && matches!(sex, Karyotype::Xx | Karyotype::Xxy | Karyotype::Xxx));
     let num_snvs = obs[0].snv_calls.len();
 
+    let by_units = order_by_units(obs);
+    let so = SortedObs {
+        obs,
+        by_units: &by_units,
+    };
     let ones = vec![1.0_f64; n];
-    let mut c_k1 = fit_cluster(obs, &ones, num_snvs, use_meth, assay);
-    c_k1.weight = 1.0;
-    let ll_k1: f64 = obs
-        .iter()
-        .map(|o| obs_cluster_ln_prob(o, &c_k1, tech, use_meth))
-        .sum();
-
-    let best_k2 = build_deterministic_em_starts(obs)
-        .into_iter()
-        .map(|init| run_single_em_start(obs, init, mode, (use_meth, somatic::Spread::Tech)))
-        .reduce(|best, cand| if cand.0 > best.0 { cand } else { best });
+    let (c_k1, ll_k1, best_k2) = fit_one_and_two((so, &ones), num_snvs, mode, use_meth);
     let Some((ll_k2, resp, c0, c1)) = best_k2 else {
         return PhaseAssignment {
             is_heterozygous: false,
@@ -678,10 +561,10 @@ pub(crate) fn phase_diploid_spanning(
     let same_length =
         has_phase_evidence && close && modes::shared_majority_mode(obs, (&c0, &c1), modes_of);
     let is_het = !close_unphased_noise && !same_length && delta_ll > bic_threshold;
-    let gq = margin_gq(delta_ll - bic_threshold);
+    let gq = margin_gq(delta_ll - bic_threshold, p.long_gq.margin_phred_scale);
 
     let ratio = p.long_phase_somatic_sd_ratio;
-    let resp_h0 = is_het.then(|| somatic::refit_wide_split(obs, resp, mode, (use_meth, ratio)));
+    let resp_h0 = is_het.then(|| somatic::refit_wide_split(so, resp, mode, (use_meth, ratio)));
     PhaseAssignment {
         is_heterozygous: is_het,
         resp_h0: resp_h0.unwrap_or(ones),

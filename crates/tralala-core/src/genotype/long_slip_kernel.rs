@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::catalog::LocusSpec;
 use crate::genotype::long_phase::{PhaseAssignment, SpanningLongObs, margin_gq};
+use crate::genotype::params::ShortModelParams;
 use crate::genotype::types::{AssayMode, TechMode};
 use crate::num::{ln_add_exp, logsumexp, usize_to_f64};
 
@@ -333,8 +334,9 @@ pub(crate) fn kernel_phase(
     obs: &[SpanningLongObs],
     locus: &LocusSpec,
     ((tech, assay), mus): ((TechMode, AssayMode), (f64, f64)),
-    p: &LongSlipParams,
+    params: &ShortModelParams,
 ) -> Option<PhaseAssignment> {
+    let p = &params.long_slip;
     let [motif] = locus.motifs_ref_oriented.as_slice() else {
         return None;
     };
@@ -380,7 +382,7 @@ pub(crate) fn kernel_phase(
     Some(PhaseAssignment {
         is_heterozygous: is_het,
         resp_h0,
-        gq: margin_gq(lbf - tau),
+        gq: margin_gq(lbf - tau, params.long_gq.margin_phred_scale),
     })
 }
 

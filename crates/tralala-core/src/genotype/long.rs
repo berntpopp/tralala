@@ -1,30 +1,25 @@
 //! Long-read `EM`-phased, indel-debiased, right-censored-rescued, and somatic genotyper (`Opus I4`).
 
-use rayon::prelude::*;
-
 use crate::automaton::consensus::build_motif_guided_consensus_predecomposed;
-use crate::automaton::{
-    DecompScratch, DecompositionResult, decompose_slice, decompose_slice_for_branch,
-    decompose_slice_with_spans,
-};
+use crate::automaton::{DecompScratch, decompose_slice_for_branch};
 use crate::catalog::LocusSpec;
 use crate::genotype::calibrate::SampleProfile;
-use crate::genotype::flank_realign::FlankRealignMode;
-use crate::genotype::fragment_anchor::{
-    FlankRepeatMemo, ReadAnchorHit, best_irr_motif_purity, locate_read_anchors_memo,
-};
 use crate::genotype::long_phase::{
     PhaseAssignment, SpanningLongObs, phase_diploid_spanning, populate_flank_snv_calls,
     tech_unit_sd,
 };
 use crate::genotype::params::ShortModelParams;
 use crate::genotype::types::{
-    CalledAllele, EvidenceCounts, LocusCall, LocusJob, RawReadRecord, TechMode, UnitSpread,
-    sort_coupled_alleles,
+    CalledAllele, EvidenceCounts, LocusCall, LocusJob, TechMode, UnitSpread, sort_coupled_alleles,
 };
 use crate::num::{f64_to_u32_clamped, logsumexp, u32_to_f64, usize_to_f64};
 use crate::repeat_mut::{LongMutEvalEnv, evaluate_long_repeat_mut};
 
+#[path = "long_extract.rs"]
+mod extract;
+#[cfg(test)]
+use extract::try_extract_censored_obs;
+use extract::{CensoredLongObs, MIN_CENSORED_TAIL_BP, extract_long_observations};
 #[path = "long_censored.rs"]
 pub(crate) mod censored;
 use censored::rescue_censored_allele;
@@ -32,6 +27,8 @@ use censored::rescue_censored_allele;
 pub(crate) mod gq;
 #[path = "long_half_unit.rs"]
 mod half_unit;
+#[path = "long_second_allele.rs"]
+pub(crate) mod second_allele;
 #[path = "long_single.rs"]
 mod single;
 use single::{
@@ -44,191 +41,6 @@ use reduce::{distinct_long_records, thin_long_reads};
 #[path = "long_support.rs"]
 mod support;
 use support::{cluster_modal_branch, supported_split};
-
-const MIN_CENSORED_TAIL_BP: usize = 150;
-
-#[derive(Debug, Clone)]
-struct CensoredLongObs {
-    tail_bp: u32,
-    min_units: u32,
-    branch_id: String,
-    cpg_meth: Option<f32>,
-    mapq: u8,
-    ev: Option<crate::genotype::read_evidence::ReadEvidence>,
-}
-
-fn try_extract_censored_obs(
-    hit: &ReadAnchorHit,
-    read: &RawReadRecord,
-    (locus, p): (&LocusSpec, &ShortModelParams),
-    scratch: &mut DecompScratch,
-) -> Option<CensoredLongObs> {
-    let (t_seq, t_qual) = match (hit.left_end, hit.right_start) {
-        (Some(le), None) if hit.seq_plus.len().saturating_sub(le) >= MIN_CENSORED_TAIL_BP => {
-            (&hit.seq_plus[le..], hit.qual_plus.get(le..))
-        }
-        (None, Some(rs)) if rs >= MIN_CENSORED_TAIL_BP => {
-            (&hit.seq_plus[..rs], hit.qual_plus.get(..rs))
-        }
-        _ => return None,
-    };
-    let qs = t_qual.filter(|q| q.len() == t_seq.len());
-    let dec = decompose_slice(locus, t_seq, qs, true, scratch);
-    if !is_repeat_like(dec.purity, t_seq, (locus, p)) {
-        return None;
-    }
-    let (t_seq, dec) = trim_censored_tail(
-        (t_seq, qs, dec),
-        hit.left_end.is_some(),
-        (locus, p),
-        scratch,
-    )?;
-    let raw_u =
-        f64_to_u32_clamped(usize_to_f64(t_seq.len()) / u32_to_f64(locus.primary_motif_len.max(1)));
-    Some(CensoredLongObs {
-        ev: censored::evidence(
-            hit,
-            (t_seq, dec.repcn.max(raw_u), &dec),
-            (locus, p),
-            scratch,
-        ),
-        tail_bp: u32::try_from(t_seq.len()).unwrap_or(0),
-        min_units: dec.repcn.max(raw_u),
-        branch_id: dec.branch_id,
-        cpg_meth: read.cpg_meth,
-        mapq: read.mapq,
-    })
-}
-
-/// `(tail, decomposition)` cut by [`censored::trimmed_tail_len`] (re-decomposed when cut);
-/// `None` when under [`MIN_CENSORED_TAIL_BP`] remains.
-fn trim_censored_tail<'a>(
-    (t_seq, qs, dec): (&'a [u8], Option<&[u8]>, DecompositionResult),
-    at_start: bool,
-    (locus, p): (&LocusSpec, &ShortModelParams),
-    scratch: &mut DecompScratch,
-) -> Option<(&'a [u8], DecompositionResult)> {
-    let n = t_seq.len();
-    let keep = censored::trimmed_tail_len(
-        t_seq,
-        at_start,
-        &locus.motifs_ref_oriented,
-        p.long_censored,
-        |r| {
-            let (w, q) = (&t_seq[r.clone()], qs.and_then(|q| q.get(r)));
-            let purity = decompose_slice(locus, w, q, true, scratch).purity;
-            is_repeat_like(purity, w, (locus, p))
-        },
-    );
-    if keep >= n {
-        return Some((t_seq, dec));
-    }
-    if keep < MIN_CENSORED_TAIL_BP {
-        return None;
-    }
-    let kept = if at_start { 0..keep } else { n - keep..n };
-    let (seq, quals) = (&t_seq[kept.clone()], qs.and_then(|q| q.get(kept)));
-    Some((seq, decompose_slice(locus, seq, quals, true, scratch)))
-}
-
-/// Grammar purity >= `overflow_gap_min_decomp_purity` or an `IRR`-like motif purity >= 0.78.
-fn is_repeat_like(
-    decomp_purity: f64,
-    slice: &[u8],
-    (locus, p): (&LocusSpec, &ShortModelParams),
-) -> bool {
-    decomp_purity >= p.overflow_gap_min_decomp_purity
-        || best_irr_motif_purity(slice, locus, p.purity_phase_window_bp)
-            .is_some_and(|(_, q)| q >= 0.78)
-}
-
-fn classify_one_long_read(
-    (r_idx, r): (usize, &RawReadRecord),
-    job: &LocusJob<'_>,
-    (profile, short_model, contig): (&SampleProfile, &ShortModelParams, Option<i32>),
-    (scratch, memo): (&mut DecompScratch, &FlankRepeatMemo),
-) -> (Option<SpanningLongObs>, Option<CensoredLongObs>) {
-    if !SampleProfile::should_retain_read(r, profile.assay) || r.is_supplementary() {
-        return (None, None);
-    }
-    let hit = locate_read_anchors_memo(r, job.ref_ctx, (job.locus, short_model, memo, contig));
-    if let (Some(le), Some(rs)) = (hit.left_end, hit.right_start)
-        && le <= rs
-    {
-        let rep_seq = hit.seq_plus[le..rs].to_vec();
-        let rep_qual = if rs <= hit.qual_plus.len() {
-            hit.qual_plus[le..rs].to_vec()
-        } else {
-            vec![30; rep_seq.len()]
-        };
-        let (decomp, unit_spans) =
-            decompose_slice_with_spans(job.locus, &rep_seq, Some(&rep_qual), scratch);
-        // Short slices (contractions) carry too few units to judge purity.
-        let p = &profile.short_model;
-        if rep_seq.len() >= 30 && !is_repeat_like(decomp.purity, &rep_seq, (job.locus, p)) {
-            return (None, None);
-        }
-        let ev = censored::span_evidence(
-            &hit,
-            (le, rs),
-            (&decomp, &unit_spans),
-            (job.locus, p),
-            scratch,
-        );
-        return (
-            Some(SpanningLongObs {
-                ev,
-                read_idx: r_idx,
-                repeat_seq: rep_seq,
-                repeat_qual: rep_qual,
-                decomp,
-                unit_spans,
-                hp: r.hp,
-                cpg_meth: r.cpg_meth,
-                snv_calls: Vec::new(),
-            }),
-            None,
-        );
-    }
-    let c = (!r.off_target)
-        .then(|| try_extract_censored_obs(&hit, r, (job.locus, &profile.short_model), scratch))
-        .flatten();
-    (None, c)
-}
-
-fn extract_long_observations(
-    job: &LocusJob<'_>,
-    profile: &SampleProfile,
-) -> (Vec<SpanningLongObs>, Vec<CensoredLongObs>) {
-    // Flank realigner `on` is short-read only (#53): long reads keep their hard junctions.
-    let mut sm = profile.short_model;
-    if sm.flank_realign.mode == FlankRealignMode::On {
-        sm.flank_realign.mode = FlankRealignMode::Off;
-    }
-    let contig = super::background::locus_contig(job.reads, job.locus);
-    let ctx = (profile, &sm, contig);
-    let memo = FlankRepeatMemo::default();
-    let par = job.locus.primary_motif_len > 12 && job.reads.len() >= 8;
-    let items: Vec<_> = if par && rayon::current_num_threads() > 1 {
-        let init = || long_scratch(profile, job);
-        (job.reads.par_iter().enumerate())
-            .map_init(init, |sc, pair| {
-                classify_one_long_read(pair, job, ctx, (sc, &memo))
-            })
-            .collect()
-    } else {
-        let mut sc = long_scratch(profile, job);
-        (job.reads.iter().enumerate())
-            .map(|pair| classify_one_long_read(pair, job, ctx, (&mut sc, &memo)))
-            .collect()
-    };
-    let (mut sp, mut ce) = (Vec::new(), Vec::new());
-    for (s, c) in items {
-        sp.extend(s);
-        ce.extend(c);
-    }
-    (sp, ce)
-}
 
 fn estimate_somatic_sd(units_sorted: &[u32], (tech, p): (TechMode, &ShortModelParams)) -> f64 {
     if units_sorted.len() < 4 {
@@ -467,7 +279,7 @@ fn solve_polyploid_long(
         (profile.tech, profile.assay),
         &profile.short_model,
     );
-    let mode = (profile.assay, &profile.short_model);
+    let mode = ((profile.tech, profile.assay), &profile.short_model);
     let widen = (job.ploidy, job.locus, &profile.short_model);
     if let Some((c0, c1)) = supported_split(spanning, &phase, mode) {
         let a0 = call_spanning_cluster(&c0, job.locus, profile, &mut scratch);
@@ -684,6 +496,7 @@ fn long_locus_call(job: &LocusJob<'_>, profile: &SampleProfile) -> LocusCall {
     let confirmed = censored_confirms(&call.alleles, &censored, spanning.len());
     flag_single_read_allele(&mut call, confirmed, &profile.short_model);
     flag_censored_size(&mut call);
+    second_allele::review(&mut call, job, (&spanning, &censored), profile);
     single::with_evidence(call, (&spanning, &censored, phase_opt.as_ref()), profile)
 }
 

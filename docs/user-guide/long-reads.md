@@ -60,7 +60,19 @@ A long-read call below `GQ` 10 gets `FILTER=LowGQ`, and an allele with a 95% int
 inside one clinical band, no allele is low-support or somatic, and the status is not `inconclusive`: past read
 length, the band is what a report needs. Such a call that is still below the `GQ` floor carries `STR_FLAGS=SizeUncertain`.
 
-An allele seen in a single spanning read gets `STR_FLAGS=SINGLE_READ_ALLELE` and `STR_ZYG=inconclusive`.
+`GQ` is also at most the phred chance that the other het-or-hom reading of the reads is the right one: a call at
+the edge between a het and a hom gets 3 and is filtered, a clear one keeps its `GQ`
+(`long_gq.margin_phred_scale`).
+
+An allele seen in one or two spanning reads gets `STR_FLAGS=SINGLE_READ_ALLELE` and `STR_ZYG=inconclusive`.
+
+A call of one allele says when it may have missed a second one:
+
+- `SECOND_ALLELE_SUSPECT`: a few reads show a clearly different length, or end inside a clearly longer repeat,
+  but are too few to call. `STR_ZYG` is `inconclusive` when that allele would change it. How many reads count
+  grows with depth, so a chimeric read in a deep sample does not.
+- `SECOND_COPY_UNSEEN`: a disease that needs two expanded copies, and reads that may all come from one.
+- `HAPLOTYPE_MISSING`: the haplotagged reads are almost all of one haplotype. Check for allele dropout.
 
 ## Sink tracts on long reads
 

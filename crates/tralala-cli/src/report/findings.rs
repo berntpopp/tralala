@@ -110,7 +110,7 @@ pub(super) fn motif_html(motifs: &[String]) -> String {
 }
 
 /// `(flag, what it means, suggested follow-up)`; meanings follow the caller's code and `VCF` headers.
-const FLAGS: [(&str, &str, &str); 28] = [
+const FLAGS: [(&str, &str, &str); 31] = [
     (
         "POOL_ONLY",
         "Expansion beyond read length suggested only by in-repeat read pairs pooled from the genome; the size cannot be determined from short reads.",
@@ -140,6 +140,21 @@ const FLAGS: [(&str, &str, &str); 28] = [
         "SINGLE_READ_ALLELE",
         "An allele rests on at most two spanning long reads beside a better-supported allele; its size stands, but the locus is not classified on so few reads (a single chimeric or somatic read must not classify a sample).",
         "Confirm with more long-read depth or an orthogonal method.",
+    ),
+    (
+        "SECOND_ALLELE_SUSPECT",
+        "One allele is called, but a few long reads show a clearly different length, or end inside a clearly longer repeat, and at this depth a second allele could have given that few. When that allele would change the clinical status, the locus is not classified.",
+        "Look at the read lengths; confirm with more long-read depth or an orthogonal method.",
+    ),
+    (
+        "SECOND_COPY_UNSEEN",
+        "The clinical status needs both copies, but there are so few long reads that all of them may come from one copy: the locus is not classified.",
+        "Confirm with more long-read depth, haplotagged reads or an orthogonal method.",
+    ),
+    (
+        "HAPLOTYPE_MISSING",
+        "One allele is called and nearly all haplotagged reads come from one haplotype: the other allele may have dropped out (capture, amplification or read length) or be deleted.",
+        "Check the locus for allele dropout or a deletion before reading the call as homozygous.",
     ),
     (
         "BIALLELIC_RIDGE",
