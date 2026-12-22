@@ -1,14 +1,17 @@
 //! Light fetches against the full `noodles` decode on `samtools`-written `CRAM`s (skipped
 //! without `samtools`): attached and detached mates, mates in other slices, unmapped placed
 //! mates, clips, indels, skips, padding, reads without stored qualities, `dx` tags, names left
-//! out, embedded and no reference, `CRAM` 3.0 and 3.1 codecs, and the `noodles` fallback (2.1).
+//! out, embedded and no reference, `CRAM` 3.0 and 3.1 codecs, and the `noodles` fallback.
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use super::*;
 use crate::bam::BamRecord;
+use crate::test_support::{samtools, samtools_ready};
+
+#[path = "cram_parity_tests.rs"]
+mod parity;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -129,6 +132,18 @@ fn pair(refseq: &[u8], i: usize, pos: usize, x: &mut u64) -> Vec<(usize, String)
     out
 }
 
+/// The `@SQ` line of a contig with its `M5`: `samtools` adds one, and the reference's local path
+/// (`UR`), to a `CRAM` whose header has none.
+fn sq_line(name: &str, seq: &[u8]) -> String {
+    use md5::{Digest as _, Md5};
+    let hex = Md5::digest(seq.to_ascii_uppercase());
+    let hex = hex.iter().fold(String::new(), |mut s, b| {
+        let _ = write!(s, "{b:02x}");
+        s
+    });
+    format!("@SQ\tSN:{name}\tLN:{}\tM5:{hex}\n", seq.len())
+}
+
 /// A one-contig `FASTA` (with a lowercase stretch, an `N` run and an `R`) and its `SAM`.
 fn write_inputs(dir: &Path) -> std::io::Result<(PathBuf, PathBuf)> {
     std::fs::create_dir_all(dir)?;
@@ -142,7 +157,7 @@ fn write_inputs(dir: &Path) -> std::io::Result<(PathBuf, PathBuf)> {
         recs.extend(pair(&refseq, i, pos, &mut x));
     }
     recs.sort_by_key(|r| r.0);
-    let mut sam = format!("@HD\tVN:1.6\tSO:coordinate\n@SQ\tSN:c1\tLN:{LEN}\n");
+    let mut sam = format!("@HD\tVN:1.6\tSO:coordinate\n{}", sq_line("c1", &refseq));
     for (_, l) in &recs {
         let _ = writeln!(sam, "{l}");
     }
@@ -155,13 +170,6 @@ fn write_inputs(dir: &Path) -> std::io::Result<(PathBuf, PathBuf)> {
     std::fs::write(&fa, format!(">c1\n{}\n", String::from_utf8_lossy(&refseq)))?;
     std::fs::write(&sam_path, sam)?;
     Ok((fa, sam_path))
-}
-
-fn samtools(args: &[&str]) -> bool {
-    Command::new("samtools")
-        .args(args)
-        .output()
-        .is_ok_and(|o| o.status.success())
 }
 
 /// What a light fetch keeps of a record.
@@ -254,8 +262,8 @@ fn compare(cram: &Path, fa: &Path, light: bool) -> Result<usize, Box<dyn std::er
 }
 
 /// `samtools view --output-fmt` options of the committed fixtures `v{i}.cram`, and whether the
-/// light decode reads every container (the bzip2 one sends containers to `noodles`).
-const VARIANTS: [(&str, bool); 7] = [
+/// light decode reads every container (bzip2 and arithmetic-coded ones go to `noodles`).
+const VARIANTS: [(&str, bool); 8] = [
     ("cram,version=3.0,seqs_per_slice=40", true),
     (
         "cram,version=3.1,seqs_per_slice=40,slices_per_container=3",
@@ -266,6 +274,7 @@ const VARIANTS: [(&str, bool); 7] = [
     ("cram,version=3.0,embed_ref=1,seqs_per_slice=200", true),
     ("cram,version=3.0,no_ref=1,seqs_per_slice=200", true),
     ("cram,version=3.0,use_bzip2=1,use_rans=0,use_lzma=0", false),
+    ("cram,version=3.1,archive", false),
 ];
 
 fn fixture_dir() -> PathBuf {
@@ -280,13 +289,14 @@ fn regenerate_lazy_cram_fixtures() -> TestResult {
     let dir = fixture_dir();
     let (fa, sam) = write_inputs(&dir)?;
     let (fa_s, sam_s) = (fa.to_str().ok_or("path")?, sam.to_str().ok_or("path")?);
-    assert!(samtools(&["faidx", fa_s]), "samtools faidx");
+    samtools(&["faidx", fa_s])?;
     for (i, (fmt, _)) in VARIANTS.iter().enumerate() {
         let cram = dir.join(format!("v{i}.cram"));
         let cram_s = cram.to_str().ok_or("path")?;
         let view = [
             "view",
             "-C",
+            "--no-PG",
             "-T",
             fa_s,
             "--output-fmt",
@@ -295,9 +305,12 @@ fn regenerate_lazy_cram_fixtures() -> TestResult {
             cram_s,
             sam_s,
         ];
-        assert!(samtools(&view) && samtools(&["index", cram_s]), "{fmt}");
+        samtools(&view)?;
+        parity::strip_local_paths(&cram, &sam)?;
     }
+    parity::write_bam(&sam, &dir.join("reads.bam"))?;
     std::fs::remove_file(&sam)?;
+    parity::write_multi_fixture(&dir)?;
     Ok(())
 }
 
@@ -356,8 +369,8 @@ fn write_multi_ref_cram(dir: &Path) -> Result<(PathBuf, PathBuf), Box<dyn std::e
         cram_p.to_str().ok_or("cram")?,
     );
     let fmt = "cram,version=3.1,seqs_per_slice=100,multi_seq_per_slice=1";
-    assert!(samtools(&["faidx", fa_s]));
-    assert!(samtools(&[
+    samtools(&["faidx", fa_s])?;
+    let args = [
         "view",
         "-C",
         "-T",
@@ -366,9 +379,10 @@ fn write_multi_ref_cram(dir: &Path) -> Result<(PathBuf, PathBuf), Box<dyn std::e
         fmt,
         "-o",
         cram_s,
-        sam_s
-    ]));
-    assert!(samtools(&["index", cram_s]));
+        sam_s,
+    ];
+    samtools(&args)?;
+    samtools(&["index", cram_s])?;
     Ok((fa, cram_p))
 }
 
@@ -384,7 +398,7 @@ fn multi_ref_slice_light_fetch_matches_full_without_whole_contig_load() -> TestR
             let _ = std::fs::remove_dir_all(&self.0);
         }
     }
-    if !samtools(&["--version"]) {
+    if !samtools_ready("multi_ref_slice_light_fetch_matches_full_without_whole_contig_load")? {
         return Ok(());
     }
     let id = NEXT.fetch_add(1, Ordering::Relaxed);
@@ -498,8 +512,11 @@ const ADV_ROWS: &[AdvRow] = &[
 ];
 
 fn write_adv_sam(r1: &[u8], r2: &[u8]) -> String {
-    let mut sam =
-        "@HD\tVN:1.6\tSO:coordinate\n@SQ\tSN:c1\tLN:3000\n@SQ\tSN:c2\tLN:3000\n".to_owned();
+    let mut sam = format!(
+        "@HD\tVN:1.6\tSO:coordinate\n{}{}",
+        sq_line("c1", r1),
+        sq_line("c2", r2)
+    );
     for &(q, f, rid, p, c, (rnext, pnext, tlen), len, aux) in ADV_ROWS {
         let (rn, seq) = if rid == 0 {
             ("c1", &r1[p - 1..p - 1 + len])
@@ -508,7 +525,8 @@ fn write_adv_sam(r1: &[u8], r2: &[u8]) -> String {
         };
         let _ = writeln!(
             sam,
-            "{q}\t{f}\t{rn}\t{p}\t60\t{c}\t{rnext}\t{pnext}\t{tlen}\t{}\t{}{aux}",
+            "{q}\t{f}\t{rn}\t{p}\t{}\t{c}\t{rnext}\t{pnext}\t{tlen}\t{}\t{}{aux}",
+            if f & 0x4 == 0 { 60 } else { 0 },
             String::from_utf8_lossy(seq),
             "I".repeat(len)
         );
@@ -539,7 +557,7 @@ fn verify_adv_headers(
     Ok(())
 }
 
-fn verify_adv_cram(cram_p: &Path, fa: &Path, check_windowed: bool, tag: &str) -> TestResult {
+fn verify_adv_cram(cram_p: &Path, fa: &Path, tag: &str) -> TestResult {
     let mut full_rdr = CramIndexedReader::open(cram_p, fa)?;
     let mut noodles_rdr = CramIndexedReader::open(cram_p, fa)?;
     noodles_rdr.own_codecs = false;
@@ -564,14 +582,9 @@ fn verify_adv_cram(cram_p: &Path, fa: &Path, check_windowed: bool, tag: &str) ->
         }
         verify_adv_headers(&mut hdr_rdr, rid, &full, tag)?;
     }
-    if check_windowed {
-        for rdr in [&full_rdr, &lite_rdr, &hdr_rdr] {
-            assert_eq!(
-                rdr.shared.reference.loaded_ids(),
-                Vec::<usize>::new(),
-                "{tag}"
-            );
-        }
+    for rdr in [&full_rdr, &lite_rdr, &hdr_rdr] {
+        let loaded = rdr.shared.reference.loaded_ids();
+        assert_eq!(loaded, Vec::<usize>::new(), "{tag}");
     }
     Ok(())
 }
@@ -584,10 +597,10 @@ impl Drop for TempDir {
 }
 
 #[test]
-fn adversarial_tlen_multiref_tags_and_bgzip_parity() -> TestResult {
+fn adversarial_tlen_multiref_and_tags_parity() -> TestResult {
     use std::sync::atomic::{AtomicU64, Ordering};
     static NEXT: AtomicU64 = AtomicU64::new(0);
-    if !samtools(&["--version"]) {
+    if !samtools_ready("adversarial_tlen_multiref_and_tags_parity")? {
         return Ok(());
     }
     let id = NEXT.fetch_add(1, Ordering::Relaxed);
@@ -601,7 +614,7 @@ fn adversarial_tlen_multiref_tags_and_bgzip_parity() -> TestResult {
     std::fs::write(&fa, format!(">c1\n{s1}\n>c2\n{s2}\n"))?;
     std::fs::write(&sam_p, write_adv_sam(&r1, &r2))?;
     let (fa_s, sam_s) = (fa.to_str().ok_or("fa")?, sam_p.to_str().ok_or("sam")?);
-    assert!(samtools(&["faidx", fa_s]));
+    samtools(&["faidx", fa_s])?;
     let cases = [
         (
             "m31",
@@ -627,18 +640,9 @@ fn adversarial_tlen_multiref_tags_and_bgzip_parity() -> TestResult {
             cram_s,
             sam_s,
         ];
-        assert!(samtools(&args));
-        assert!(samtools(&["index", cram_s]));
-        verify_adv_cram(&cram_p, &fa, true, tag)?;
-    }
-    let fa_gz = dir.join("a.fa.gz");
-    let fa_gz_s = fa_gz.to_str().ok_or("fa_gz")?;
-    if let Ok(out) = Command::new("bgzip").args(["-c", fa_s]).output()
-        && out.status.success()
-    {
-        std::fs::write(&fa_gz, &out.stdout)?;
-        assert!(samtools(&["faidx", fa_gz_s]));
-        verify_adv_cram(&dir.join("m31.cram"), &fa_gz, false, "bgzip")?;
+        samtools(&args)?;
+        samtools(&["index", cram_s])?;
+        verify_adv_cram(&cram_p, &fa, tag)?;
     }
     Ok(())
 }
