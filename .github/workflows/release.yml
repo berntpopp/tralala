@@ -1,7 +1,7 @@
 name: Release
 
-# A `v*` tag builds every archive, smoke-tests each on its own architecture, writes
-# SHA256SUMS, attests the archives' build provenance and uploads them to the tag's GitHub
+# A `v*` tag runs the full gate (ci.yml) on the tag, and only if that passes builds every
+# archive, smoke-tests each on its own architecture, writes SHA256SUMS, attests the archives' build provenance and uploads them to the tag's GitHub
 # release. The maintainer creates that release with `gh release create` right after pushing
 # the tag; this workflow only adds assets to it and never touches its notes. If no release
 # exists when the build finishes, it creates one with a short body. `workflow_dispatch`
@@ -15,6 +15,10 @@ on:
         description: "Existing tag to rebuild, e.g. v0.6.11"
         required: true
         type: string
+      skip_check:
+        description: "Skip the full gate, for a tag that passed it before"
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -36,8 +40,18 @@ env:
   CARGO_ZIGBUILD_VERSION: 0.23.4
 
 jobs:
+  # Before the builds, not beside them: a tag that fails the gate then costs no build minutes.
+  check:
+    name: Gate
+    if: ${{ !inputs.skip_check }}
+    uses: ./.github/workflows/ci.yml
+    with:
+      ref: refs/tags/${{ inputs.tag || github.ref_name }}
+
   build:
     name: Build ${{ matrix.name }}
+    needs: check
+    if: ${{ !cancelled() && (needs.check.result == 'success' || inputs.skip_check) }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     strategy:
@@ -52,6 +66,7 @@ jobs:
           - name: x86_64-unknown-linux-gnu
             target: x86_64-unknown-linux-gnu
             cpu: x86-64-v2
+            golden: true
             os: ubuntu-latest
             zig: x86_64-linux
             glibc_image: quay.io/pypa/manylinux2014_x86_64@sha256:2bd80fa8fca6b775a913b7e42fa410c5f2246fb6f7f8f3280b5d562e5ca5d63f
@@ -136,6 +151,14 @@ jobs:
           /src/scripts/release/smoke.sh "/src/dist/tralala-${{ steps.version.outputs.version }}-${{ matrix.name }}"
           "${{ steps.version.outputs.version }}"
 
+      # The one run of the calling tests against a release-profile (fat LTO) binary; ci.yml
+      # builds the dev profile only. Skipped for tags older than the test.
+      - name: Golden calls with the shipped binary
+        if: matrix.golden && hashFiles('crates/tralala-cli/tests/cli_golden.rs') != ''
+        env:
+          TRALALA_GOLDEN_BIN: ${{ github.workspace }}/dist/tralala-${{ steps.version.outputs.version }}-${{ matrix.name }}/tralala
+        run: cargo test --locked -p tralala-cli --test cli_golden
+
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: tralala-${{ steps.version.outputs.version }}-${{ matrix.name }}
@@ -145,6 +168,8 @@ jobs:
   release:
     name: Checksums, attestation and upload
     needs: build
+    # A skipped gate would skip this job too without a condition of its own.
+    if: ${{ !cancelled() && needs.build.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:

@@ -1,4 +1,4 @@
 [alias]
 lint = "clippy --workspace --all-targets --all-features -- -D warnings"
-t = "nextest run --workspace --all-targets"
+t = "nextest run --workspace --all-targets --all-features"
 docs = "doc --workspace --no-deps --document-private-items"
