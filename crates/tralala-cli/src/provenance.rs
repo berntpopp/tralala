@@ -4,7 +4,7 @@
 use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::io::{self, Read};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -12,6 +12,8 @@ use sha2::{Digest, Sha256};
 
 use tralala_core::genotype::{AssayMode, LocusCall, ReadBag, TechMode};
 use tralala_core::num::usize_to_f64;
+use tralala_io::harvest::HarvestedDataset;
+use tralala_io::input_check::index_of;
 
 use crate::catalog::SourceFile;
 use crate::cli::CallArgs;
@@ -57,6 +59,9 @@ pub(crate) struct Provenance {
     pub(crate) sample_source: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) read_group_sm: Option<String>,
+    /// Every `@RG SM` of the inputs, when that is not `read_group_sm` alone.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) read_group_samples: Vec<String>,
     /// Read lengths and insert size of the harvested reads ([`read_stats`]).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) reads: Option<ReadStats>,
@@ -254,24 +259,6 @@ pub(crate) fn input_file(
     })
 }
 
-/// The first existing index of an alignment file, in the order the readers look for it.
-pub(crate) fn alignment_index(reads: &Path) -> Option<PathBuf> {
-    let with = |ext: &str| {
-        let mut s = reads.as_os_str().to_os_string();
-        s.push(ext);
-        PathBuf::from(s)
-    };
-    [
-        with(".crai"),
-        with(".bai"),
-        reads.with_extension("bai"),
-        with(".csi"),
-        reads.with_extension("csi"),
-    ]
-    .into_iter()
-    .find(|p| p.is_file())
-}
-
 /// What a run reads, known before the harvest.
 #[derive(Debug)]
 pub(crate) struct RunSources<'a> {
@@ -334,6 +321,10 @@ pub(crate) fn begin(
         run_start: utc_iso(start),
         read_group_sm: (src.reads.first())
             .and_then(|r| r.header.as_ref()?.sample_name().map(str::to_owned)),
+        read_group_samples: (src.reads.iter())
+            .filter_map(|r| r.header.as_ref())
+            .flat_map(|h| h.sample_names().to_vec())
+            .collect(),
         inputs,
         packs_sha256: (!digests.is_empty()).then(|| packs_digest(&digests)),
         ..Provenance::default()
@@ -345,7 +336,7 @@ impl Provenance {
     pub(crate) fn finish(
         &mut self,
         sample: &str,
-        bags: &[ReadBag],
+        ds: &HarvestedDataset,
         (given, effective): (TechMode, TechMode),
         calls: &[LocusCall],
     ) -> Result<(), String> {
@@ -353,7 +344,8 @@ impl Provenance {
         self.run_end = utc_iso(end);
         self.time_source = from_sde.then(|| "SOURCE_DATE_EPOCH".to_owned());
         sample.clone_into(&mut self.sample);
-        self.reads = read_stats(bags);
+        self.reads = read_stats(&ds.locus_reads);
+        self.set_samples(&ds.header_samples);
         let (tech, source) = if given != TechMode::Auto {
             (Some(given), "user")
         } else if effective != TechMode::Auto {
@@ -364,6 +356,20 @@ impl Provenance {
         self.tech = tech.and_then(tech_label).map(str::to_owned);
         self.tech_source = self.tech.is_some().then(|| source.to_owned());
         Ok(())
+    }
+}
+
+impl Provenance {
+    /// Adds the names of the `harvested` header (a pipe's is not read before) to those of the
+    /// files: each once, and none when `read_group_sm` says it all.
+    fn set_samples(&mut self, harvested: &[String]) {
+        let names = &mut self.read_group_samples;
+        names.extend_from_slice(harvested);
+        names.sort_unstable();
+        names.dedup();
+        if names.as_slice() == self.read_group_sm.as_slice() {
+            names.clear();
+        }
     }
 }
 
@@ -413,7 +419,7 @@ fn reads_inputs(args: &CallArgs, reads: &[ReadsFile]) -> Result<Vec<InputFile>, 
             header_sha256: (r.header.as_ref()).map(|h| sha256_hex(h.sam_text().as_bytes())),
             ..rec
         });
-        if let Some(idx) = alignment_index(&r.path) {
+        if let Some(idx) = index_of(&r.path) {
             inputs.push(input_file("reads_index", &idx, true, false)?);
         }
     }

@@ -227,10 +227,11 @@ impl Locus {
 }
 
 /// `FILTER` names whose reason a flag of another name already gives.
-const FILTER_FLAGS: [(&str, &str); 5] = [
+const FILTER_FLAGS: [(&str, &str); 6] = [
     ("ParUnresolved", "PAR_UNRESOLVED"),
     ("PoolOnly", "POOL_ONLY"),
     ("PoolShared", "POOL_SHARED"),
+    ("ReferenceMismatch", "REFERENCE_MISMATCH"),
     ("SatelliteFlank", "SATELLITE_FLANK"),
     ("SumRidge", "BIALLELIC_RIDGE"),
 ];

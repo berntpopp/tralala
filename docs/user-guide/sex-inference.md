@@ -21,7 +21,7 @@ reference holds the chrY copy too. `tralala` looks at the bases of the FASTA in 
 alignment sets of GRCh37 and GRCh38. Many plain downloads are not masked. There, the aligner puts a read on
 whichever copy fits better, or on either, whatever chromosome it comes from. Both alleles of a male can lie on one
 record, which has room for one, and an allele of a female can lie on chrY, where she has no copy. No call can tell,
-so none passes: `STR_ZYG` is `inconclusive` instead of `unaffected`, and `STR_FLAGS` has `PAR_UNRESOLVED`. Read the
+so none passes, not even the chrY record without alleles of a female. `STR_ZYG` is `inconclusive` instead of `unaffected`, and `STR_FLAGS` has `PAR_UNRESOLVED`. Read the
 chrX and the chrY record together. Mask the reference, align again and call the chrX coordinates to resolve it.
 
 Pass the FASTA the reads were aligned to. With reads from an unmasked reference and a masked FASTA, the reads on chrY
