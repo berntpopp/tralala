@@ -1,8 +1,7 @@
 //! Guide-chain selection tests for the consensus builder.
 
-use super::{
-    lone_foreign_slots, map_read_unit_to_target, select_guide_unit_chain, unit_chain_distance,
-};
+use super::chain_align::reference::unit_chain_distance;
+use super::{lone_foreign_slots, map_read_unit_to_target, select_guide_unit_chain};
 use crate::catalog::UnitDef;
 
 /// The pre-#35 full O(R^2) scan, kept as the parity reference.
