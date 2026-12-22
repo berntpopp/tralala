@@ -10,7 +10,9 @@ tralala call -r sample.bam -f ref.fa -p packs/ -o out.vcf --json out.json --tsv 
 ```
 
 - `-r` takes a BAM or CRAM, indexed (`.bai` / `.csi`) or not. Repeat `-r` to pool several runs of one sample;
-  the VCF then records their names in `##tralala_inputs=<a.bam,b.bam>`.
+  the VCF then records their names in `##tralala_inputs=<a.bam,b.bam>`. A BAM without an index is read in one pass,
+  without reference sink tracts, GC tract survival and index-based sex, and a note on stderr says so. A damaged
+  index stops the run: make it again with `samtools index`.
 - `-f` is the reference FASTA with its `.fai` index. Use the same reference the reads were aligned to.
 - `-p` is a pack file or a pack directory; `-c` is an external catalogue. See
   [catalogues and packs](catalogues-and-packs.md).
@@ -26,7 +28,7 @@ mates sit far apart is still used:
 samtools view -u -T ref.fa sample.cram | tralala call -r - -f ref.fa -p packs/ -o out.vcf
 ```
 
-Stdin cannot be pooled with other `-r` inputs.
+Stdin cannot be pooled with other `-r` inputs. As for any unindexed BAM, no sink tracts are fetched.
 
 ## FASTQ without alignment
 
@@ -35,7 +37,9 @@ tralala call --fastq sample_R1.fq.gz --fastq2 sample_R2.fq.gz -f ref.fa -p packs
 ```
 
 Reads are baited by the flanks and motifs of the catalogue loci; no aligner is needed. `--fastq2` is optional
-(single-end and long-read FASTQ work with `--fastq` alone). `--fastq` and `-r` cannot be combined.
+(single-end and long-read FASTQ work with `--fastq` alone). `--fastq` and `-r` cannot be combined. The two files must
+be the R1 and R2 of one run in the same read order: one file given twice, reads marked as the same mate (`/1` in both)
+and differing read names are errors.
 
 ## Read technology, assay and PCR
 
