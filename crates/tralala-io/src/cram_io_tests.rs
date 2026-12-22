@@ -195,22 +195,12 @@ fn windows_read_every_span_of_a_contig_and_nothing_past_it() -> TestResult {
     for start in 0..=seq.len() {
         for len in 0..=seq.len() - start {
             let got = reference.window(b"a", u64::try_from(start)?, u64::try_from(len)?);
-            assert_eq!(
-                got.ok_or("plain")??,
-                &seq[start..start + len],
-                "{start} {len}"
-            );
+            assert_eq!(got?, &seq[start..start + len], "{start} {len}");
         }
     }
-    assert!(
-        reference.window(b"a", 10, 4).ok_or("plain")?.is_err(),
-        "past the end"
-    );
-    assert!(
-        reference.window(b"z", 0, 1).ok_or("plain")?.is_err(),
-        "no such contig"
-    );
-    assert_eq!(reference.window(b"b", 0, 2).ok_or("plain")??, b"GG");
+    assert!(reference.window(b"a", 10, 4).is_err(), "past the end");
+    assert!(reference.window(b"z", 0, 1).is_err(), "no such contig");
+    assert_eq!(reference.window(b"b", 0, 2)?, b"GG");
     let _ = std::fs::remove_dir_all(&dir);
     Ok(())
 }
@@ -218,7 +208,10 @@ fn windows_read_every_span_of_a_contig_and_nothing_past_it() -> TestResult {
 #[test]
 fn container_cache_keeps_the_newest_once_each() {
     let cache = ContainerCache::default();
-    let recs = Arc::new(DecodedContainer::default());
+    let recs = Arc::new(DecodedContainer::Bam {
+        bam: Vec::new(),
+        recs: Vec::new(),
+    });
     for off in 0..u64::try_from(SHARED_CONTAINERS).unwrap_or(0) + 2 {
         cache.put(&(off, Arc::clone(&recs)));
         cache.put(&(off, Arc::clone(&recs)));

@@ -60,6 +60,8 @@ pub use sink::{
 pub struct HarvestedDataset {
     /// Sample identifier (`@RG SM:` or file stem).
     pub sample_name: String,
+    /// Distinct `@RG SM` names of the (first) input's header: more than one is a mixed file.
+    pub header_samples: Vec<String>,
     /// Index read counts for `--sex auto` (`None` for `FASTQ`, `CRAM` and unindexed `BAM`).
     pub sex_counts: Option<SexIndexCounts>,
     /// Sequencing chemistry hint inferred from `BAM` `@RG`/`@PG` headers, if present.
@@ -352,8 +354,8 @@ fn harvest_indexed_bam<R: IndexedAlignments + Send>(
         ref_contexts,
         contigs,
     } = prep;
-    let sample_name = reader.header().sample_name();
-    let sample_name = sample_name.map_or_else(|| fallback_stem_name(bam_path), str::to_owned);
+    let fallback = fallback_stem_name(bam_path);
+    let (sample_name, header_samples) = reader.header().samples_or(&fallback);
     let sex_counts = reader.index_sex_counts();
     let absent = absent_contigs_note(reader.header(), &loci);
     tralala_core::phase::mark("index+header+locus prep");
@@ -397,6 +399,7 @@ fn harvest_indexed_bam<R: IndexedAlignments + Send>(
 
     Ok(HarvestedDataset {
         sample_name,
+        header_samples,
         sex_counts,
         platform_hint,
         contigs,
@@ -449,6 +452,7 @@ pub fn harvest_fastq_loci(
         harvest_fastq_files(fastq1, fastq2, &prep.loci, &prep.ref_contexts, pure_irr)?;
     Ok(HarvestedDataset {
         sample_name: fallback_stem_name(fastq1),
+        header_samples: Vec::new(),
         sex_counts: None,
         platform_hint: None,
         contigs: prep.contigs,
