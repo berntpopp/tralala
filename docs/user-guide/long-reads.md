@@ -58,20 +58,24 @@ haplotag the reads with a read-backed phasing tool before calling.
 A long-read call below `GQ` 10 gets `FILTER=LowGQ`, and an allele with a 95% interval of 6 or more units gets
 `WideCI`. Both are skipped on a pack-locus call with an allele past `normal` when every allele's interval sits
 inside one clinical band, no allele is low-support or somatic, and the status is not `inconclusive`: past read
-length, the band is what a report needs. Such a call that is still below the `GQ` floor carries `STR_FLAGS=SizeUncertain`.
+length, the band is what a report needs. Such a call that is still below the `GQ` floor carries
+`STR_FLAGS=SizeUncertain`: an exact size, or one allele against two of close lengths, is uncertain, the bands are not.
 
 `GQ` is also at most the phred chance that the other het-or-hom reading of the reads is the right one: a call at
 the edge between a het and a hom gets 3 and is filtered, a clear one keeps its `GQ`
-(`long_gq.margin_phred_scale`).
+(`long_gq.margin_phred_scale`). A hom whose two haplotypes are told apart by haplotags or flank SNVs and share one
+length is not at that edge and keeps its `GQ`.
 
-An allele seen in one or two spanning reads gets `STR_FLAGS=SINGLE_READ_ALLELE` and `STR_ZYG=inconclusive`.
+An allele seen in one or two spanning reads, or shown by haplotags alone on under 1 % of the reads, gets
+`STR_FLAGS=SINGLE_READ_ALLELE` and `STR_ZYG=inconclusive`.
 
 A call of one allele says when it may have missed a second one:
 
 - `SECOND_ALLELE_SUSPECT`: a few reads show a clearly different length, or end inside a clearly longer repeat,
   but are too few to call. `STR_ZYG` is `inconclusive` when that allele would change it. How many reads count
   grows with depth, so a chimeric read in a deep sample does not.
-- `SECOND_COPY_UNSEEN`: a disease that needs two expanded copies, and reads that may all come from one.
+- `SECOND_COPY_UNSEEN`: a disease that needs two expanded copies, and reads that may all come from one: 6 or fewer with
+  neither haplotags nor flank SNVs showing both copies, or any number haplotagged to one haplotype.
 - `HAPLOTYPE_MISSING`: the haplotagged reads are almost all of one haplotype. Check for allele dropout.
 
 ## Sink tracts on long reads

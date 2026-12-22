@@ -13,7 +13,11 @@ use crate::num::{f64_to_u32_clamped, u32_to_f64, usize_to_f64};
 /// Germline allele support floor: `long_min_allele_fraction` (amplicon:
 /// `long_min_allele_fraction_amplicon`) of spanning reads, at least `long_min_allele_reads` and at
 /// most `long_min_allele_reads_cap` so deep targeted data keeps small clusters (design §4.6.2).
-fn min_allele_support(n_spanning: usize, assay: AssayMode, p: &ShortModelParams) -> usize {
+pub(super) fn min_allele_support(
+    n_spanning: usize,
+    assay: AssayMode,
+    p: &ShortModelParams,
+) -> usize {
     let frac = if matches!(assay, AssayMode::Amplicon) {
         p.long_min_allele_fraction_amplicon
     } else {

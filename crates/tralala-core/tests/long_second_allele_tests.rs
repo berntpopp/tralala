@@ -27,18 +27,35 @@ fn pack(id: &str) -> TestResult<LocusSpec> {
 fn call_with(
     (locus, ref_units): (LocusSpec, usize),
     allele: impl Fn(usize) -> Vec<u8>,
+    reads: (&[Reads], &[Reads]),
+    cfg: &GenotypeConfig,
+) -> TestResult<LocusCall> {
+    call_with_snvs((locus, ref_units), |n, _| allele(n), reads, &[], cfg)
+}
+
+/// As [`call_with`], with the read's index as `allele`'s second argument; every second spanning
+/// read carries an `SNV` at each of `snvs` bp before the repeat (they are on one haplotype).
+fn call_with_snvs(
+    (locus, ref_units): (LocusSpec, usize),
+    allele: impl Fn(usize, usize) -> Vec<u8>,
     (spanning, censored): (&[Reads], &[Reads]),
+    snvs: &[usize],
     cfg: &GenotypeConfig,
 ) -> TestResult<LocusCall> {
     let motif = locus.motifs_ref_oriented[0].clone();
-    let win = build_long_window(locus, &allele(ref_units), 5)?;
+    let win = build_long_window(locus, &allele(ref_units, 0), 5)?;
     let mut reads: Vec<RawReadRecord> = Vec::new();
     for &(units, n, hp) in spanning {
         for _ in 0..n {
             let name = format!("s{}", reads.len());
-            let bases = allele(units);
+            let bases = allele(units, reads.len());
             let mut r = make_spanning_long_read(name.as_bytes(), &win, &bases, None, (0.999, 35));
             r.hp = hp;
+            for &d in snvs.iter().filter(|_| reads.len() % 2 == 1) {
+                // 1,200 bases of flank before the repeat.
+                let base = &mut r.seq[1_200 - d];
+                *base = if *base == b'A' { b'C' } else { b'A' };
+            }
             reads.push(r);
         }
     }
@@ -276,5 +293,100 @@ fn an_empty_haplotype_is_flagged() -> TestResult {
         assert!(!call.low_support);
         assert_plain(&htt(&[(17, n, None)], &c)?, "unaffected");
     }
+    Ok(())
+}
+
+/// Flank `SNV`s that phase a clean hom say nothing against its one length: it keeps the `GQ` of
+/// the same reads without them. Exactly two linked `SNV`s put the two-cluster gain at the
+/// threshold (17/17 at 8 reads was `GQ` 3).
+#[test]
+fn flank_snvs_leave_a_clean_hom_its_gq() -> TestResult {
+    let hom = |n: usize, snvs: &[usize], c: &GenotypeConfig| {
+        let reads: (&[Reads], &[Reads]) = (&[(17, n, None)], &[]);
+        call_with_snvs((pack("HD_HTT")?, 19), |u, _| htt_allele(u), reads, snvs, c)
+    };
+    for c in [hifi(), ont()] {
+        for n in [8, 9, 10, 12, 16] {
+            let plain = hom(n, &[], &c)?;
+            assert!(plain.gq >= 10, "{n} reads: GQ {}", plain.gq);
+            for snvs in [&[111_usize][..], &[111, 233], &[111, 233, 377]] {
+                let call = hom(n, snvs, &c)?;
+                assert_eq!(sizes(&call), [17, 17]);
+                assert_eq!(call.gq, plain.gq, "{n} reads, {} SNVs", snvs.len());
+                assert_plain(&call, "unaffected");
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Nor do a few read errors in a long tract: 300 units each, one base lost in some reads.
+#[test]
+fn flank_snvs_leave_a_noisy_long_hom_its_gq() -> TestResult {
+    let tract = |units: usize, i: usize| {
+        let mut t = b"GAA".repeat(units);
+        if units > 9 && i.is_multiple_of(3) {
+            t.remove(100 + 37 * i);
+        }
+        t
+    };
+    for n in [6, 8, 10, 12] {
+        let gq = |snvs: &[usize]| -> TestResult<u32> {
+            let reads: (&[Reads], &[Reads]) = (&[(300, n, None)], &[]);
+            let call = call_with_snvs((pack("FRDA_FXN")?, 6), tract, reads, snvs, &hifi())?;
+            assert_eq!(sizes(&call), [300, 300]);
+            Ok(call.gq)
+        };
+        let plain = gq(&[])?;
+        for snvs in [&[111_usize, 233][..], &[111, 233, 377]] {
+            assert_eq!(gq(snvs)?, plain, "{n} reads, {} SNVs", snvs.len());
+        }
+    }
+    Ok(())
+}
+
+/// Reads tagged to one haplotype only show one copy, however many they are.
+#[test]
+fn a_biallelic_status_does_not_rest_on_one_haplotype() -> TestResult {
+    let fxn = |reads: &[Reads]| plain("FRDA_FXN", 6, (reads, &[]), &hifi());
+    for n in [5, 7, 8, 10, 12, 20, 40] {
+        let call = fxn(&[(300, n, Some(2))])?;
+        assert_eq!(sizes(&call), [300, 300]);
+        assert_eq!(call.str_zyg.as_deref(), Some("inconclusive"), "{n}");
+        assert!(has(&call, UNSEEN), "{n}: {:?}", call.str_flags);
+    }
+    // One stray tag among many is no second copy; two haplotypes and no tags are as before.
+    let stray = fxn(&[(300, 24, Some(2)), (300, 1, Some(1))])?;
+    assert_eq!(stray.str_zyg.as_deref(), Some("inconclusive"));
+    assert_plain(&fxn(&[(300, 5, Some(2)), (300, 5, Some(1))])?, "affected");
+    assert_plain(&fxn(&[(300, 10, None)])?, "affected");
+    Ok(())
+}
+
+/// Six reads that flank `SNV`s part three to three come from both copies.
+#[test]
+fn flank_snvs_show_both_copies() -> TestResult {
+    let fxn = |n: usize, snvs: &[usize]| {
+        let locus = (pack("FRDA_FXN")?, 6);
+        let reads: (&[Reads], &[Reads]) = (&[(300, n, None)], &[]);
+        call_with_snvs(locus, |n, _| b"GAA".repeat(n), reads, snvs, &hifi())
+    };
+    assert_plain(&fxn(6, &[111, 233, 377])?, "affected");
+    assert!(has(&fxn(6, &[])?, UNSEEN));
+    Ok(())
+}
+
+/// Three of 503 reads, alone on their haplotype, are under the 1 % support floor: the allele
+/// stands, the status does not.
+#[test]
+fn a_haplotagged_allele_under_the_support_floor_is_low_support() -> TestResult {
+    for (n, k) in [(500, 3), (300, 3)] {
+        let call = htt(&[(17, n, Some(2)), (45, k, Some(1))], &hifi())?;
+        assert_unclassified(&call, &[17, 45], "SINGLE_READ_ALLELE");
+    }
+    // At the floor (3 of 60, at least 2 reads) it is an allele like any other.
+    let call = htt(&[(17, 57, Some(2)), (45, 3, Some(1))], &hifi())?;
+    assert_eq!(sizes(&call), [17, 45]);
+    assert_plain(&call, "affected");
     Ok(())
 }

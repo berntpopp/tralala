@@ -15,7 +15,6 @@ use crate::genotype::fragment_anchor::{
 use crate::genotype::long_phase::SpanningLongObs;
 use crate::genotype::params::ShortModelParams;
 use crate::genotype::types::{LocusJob, RawReadRecord};
-use crate::num::{f64_to_u32_clamped, u32_to_f64, usize_to_f64};
 
 /// Fewest repeat bases a read must end in to be a censored observation.
 pub(super) const MIN_CENSORED_TAIL_BP: usize = 150;
@@ -61,8 +60,9 @@ pub(super) fn try_extract_censored_obs(
     if !whole && !is_repeat_like(dec.purity, t_seq, (locus, p)) {
         return None;
     }
-    let raw_u =
-        f64_to_u32_clamped(usize_to_f64(t_seq.len()) / u32_to_f64(locus.primary_motif_len.max(1)));
+    // Whole units only: the size is a lower bound.
+    let tail_bp = u32::try_from(t_seq.len()).unwrap_or(0);
+    let raw_u = tail_bp.div_euclid(locus.primary_motif_len.max(1));
     Some(CensoredLongObs {
         ev: censored::evidence(
             hit,
@@ -70,7 +70,7 @@ pub(super) fn try_extract_censored_obs(
             (locus, p),
             scratch,
         ),
-        tail_bp: u32::try_from(t_seq.len()).unwrap_or(0),
+        tail_bp,
         min_units: dec.repcn.max(raw_u),
         branch_id: dec.branch_id,
         cpg_meth: read.cpg_meth,
