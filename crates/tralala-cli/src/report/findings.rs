@@ -148,7 +148,7 @@ const FLAGS: [(&str, &str, &str); 31] = [
     ),
     (
         "SECOND_COPY_UNSEEN",
-        "The clinical status needs both copies, but there are so few long reads that all of them may come from one copy: the locus is not classified.",
+        "The clinical status needs both copies, but all long reads may come from one copy (there are few of them, or haplotags place them all on one haplotype): the locus is not classified.",
         "Confirm with more long-read depth, haplotagged reads or an orthogonal method.",
     ),
     (

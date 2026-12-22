@@ -7,7 +7,7 @@
 //! allele in 5 % of 10-read loci. Such a call stays as it is, but it says so
 //! ([`SECOND_ALLELE_FLAG`]), and its status is `inconclusive` when that allele would change it.
 //! Two more one-allele calls say what they rest on: a status that needs both copies, from too few
-//! reads to have seen both ([`SECOND_COPY_FLAG`]), and a haplotagged locus whose reads are
+//! reads to have seen both or from one haplotype's only ([`SECOND_COPY_FLAG`]), and a haplotagged locus whose reads are
 //! (almost) all of one haplotype ([`MISSING_HAPLOTYPE_FLAG`]).
 
 use serde::{Deserialize, Serialize};
@@ -37,7 +37,7 @@ const FLAG_META: [(&str, &str); 3] = [
     ),
     (
         SECOND_COPY_FLAG,
-        "##tralala_str_flag=<ID=SECOND_COPY_UNSEEN,Description=\"Long reads: the clinical status needs both copies, and all reads could come from one of them (chance above long_second_allele.max_one_copy_p, no haplotags showing both): STR_ZYG inconclusive\">",
+        "##tralala_str_flag=<ID=SECOND_COPY_UNSEEN,Description=\"Long reads: the clinical status needs both copies, and all reads could come from one of them (chance above long_second_allele.max_one_copy_p, no haplotags or flank SNVs showing both) or are haplotagged to one haplotype: STR_ZYG inconclusive\">",
     ),
     (
         MISSING_HAPLOTYPE_FLAG,
@@ -73,7 +73,8 @@ pub struct LongSecondAlleleParams {
     /// and in mapping, and two reads do not agree on a chimera by chance).
     pub few_reads_share: f64,
     /// A status needing both copies stands when `n` one-allele reads all come from one copy with
-    /// at most this chance, `0.5^n` (`0.01`: 7 reads).
+    /// at most this chance, `0.5^n` (`0.01`: 7 reads), or when haplotags or a flank `SNV` show
+    /// both copies on `long_min_allele_reads` reads each; not when the tags show only one.
     pub max_one_copy_p: f64,
     /// Chance, for two evenly sampled copies, of at most the minor haplotype's tagged reads under
     /// which that haplotype is missing (`0.001`: none of 10, one of 14, two of 20) ...
@@ -335,12 +336,31 @@ fn flag_left_out(
     call.str_zyg = Some("inconclusive".to_owned());
 }
 
+/// Whether the haplotags `hp` show one haplotype only: most reads are tagged, all to the same one,
+/// or almost all of many ([`haplotype_missing`]).
+fn one_haplotype_read(hp: &[Option<u8>], q: &LongSecondAlleleParams) -> bool {
+    let of = |h: u8| hp.iter().filter(|&&x| x == Some(h)).count();
+    let tagged = usize_to_f64(of(1) + of(2));
+    let mostly = tagged > 0.0 && tagged >= q.missing_hap_min_tagged * usize_to_f64(hp.len());
+    (mostly && of(1).min(of(2)) == 0) || haplotype_missing(hp, q)
+}
+
+/// Whether a heterozygous flank `SNV` shows two haplotypes, each on at least `min_reads` reads.
+fn snvs_show_both(spanning: &[SpanningLongObs], min_reads: usize) -> bool {
+    let sites = spanning.first().map_or(0, |o| o.snv_calls.len());
+    (0..sites).any(|i| {
+        let calls = || spanning.iter().filter_map(|o| *o.snv_calls.get(i)?);
+        [0, 1].map(|b| calls().filter(|&c| c == b).count() >= min_reads) == [true; 2]
+    })
+}
+
 /// [`SECOND_COPY_FLAG`] on a homozygous call whose status needs both copies (a biallelic rule)
-/// when `n` reads may all come from one: `inconclusive`, unless the haplotags show both.
+/// when all reads may come from one: `inconclusive`. So few reads may, unless haplotags or flank
+/// `SNV`s show both copies; any number does when they are tagged to one haplotype.
 fn flag_second_copy(
     call: &mut LocusCall,
     job: &LocusJob<'_>,
-    hp: &[Option<u8>],
+    (hp, spanning): (&[Option<u8>], &[SpanningLongObs]),
     p: &ShortModelParams,
 ) {
     let Some(spec) = job.locus.clinical.as_ref().filter(|_| job.ploidy >= 2) else {
@@ -359,9 +379,11 @@ fn flag_second_copy(
     let needs_both =
         crate::clinical::zygosity(rules, &one_copy, job.ploidy) != call.str_zyg.as_deref();
     let of = |h: u8| hp.iter().filter(|&&x| x == Some(h)).count();
-    let both_seen = u32::try_from(of(1).min(of(2))).is_ok_and(|n| n >= p.long_min_allele_reads);
-    let one_copy_p = 0.5_f64.powf(usize_to_f64(hp.len()));
-    if needs_both && !both_seen && one_copy_p > p.long_second_allele.max_one_copy_p {
+    let min_reads = usize::try_from(p.long_min_allele_reads).unwrap_or(usize::MAX);
+    let both_seen = of(1).min(of(2)) >= min_reads || snvs_show_both(spanning, min_reads);
+    let q = &p.long_second_allele;
+    let too_few = !both_seen && 0.5_f64.powf(usize_to_f64(hp.len())) > q.max_one_copy_p;
+    if needs_both && (too_few || one_haplotype_read(hp, q)) {
         call.str_flags.push(SECOND_COPY_FLAG.to_owned());
         call.str_zyg = Some("inconclusive".to_owned());
     }
@@ -395,7 +417,7 @@ pub(super) fn review(
     let hp: Vec<Option<u8>> = (spanning.iter().map(|o| o.hp))
         .chain(censored.iter().map(|c| c.hp))
         .collect();
-    flag_second_copy(call, job, &hp, &profile.short_model);
+    flag_second_copy(call, job, (&hp, spanning), &profile.short_model);
     if job.ploidy >= 2 && haplotype_missing(&hp, q) {
         call.str_flags.push(MISSING_HAPLOTYPE_FLAG.to_owned());
     }
