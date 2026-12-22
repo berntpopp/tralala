@@ -29,7 +29,7 @@ Numeric-safety clamps (log floors, `exp` clamps, the `GQ` cap) and geometry stay
 | --- | --- |
 | Top-level keys and their meaning (likelihood, anchors, stutter, purity, candidate grid, long-read clustering, mosaic) | [`crates/tralala-core/src/genotype/params.rs`](../../crates/tralala-core/src/genotype/params.rs): each field's doc comment gives its default and why |
 | Top-level default values | [`crates/tralala-core/src/genotype/params_default.rs`](../../crates/tralala-core/src/genotype/params_default.rs) |
-| Validation rules | [`crates/tralala-core/src/genotype/params_rules.rs`](../../crates/tralala-core/src/genotype/params_rules.rs) |
+| Validation rules | [`crates/tralala-core/src/genotype/params_rules.rs`](../../crates/tralala-core/src/genotype/params_rules.rs), applied by [`params_validate.rs`](../../crates/tralala-core/src/genotype/params_validate.rs) |
 
 Each nested section is a struct in its own module, with its defaults next to it:
 
