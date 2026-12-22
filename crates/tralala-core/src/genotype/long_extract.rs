@@ -23,6 +23,8 @@ pub(super) const MIN_CENSORED_TAIL_BP: usize = 150;
 #[derive(Debug, Clone)]
 pub(super) struct CensoredLongObs {
     pub(super) tail_bp: u32,
+    /// Bases of the tail up to where the repeat the pack counts stops ([`censored::foreign`]).
+    pub(super) own_bp: u32,
     pub(super) min_units: u32,
     pub(super) branch_id: String,
     pub(super) cpg_meth: Option<f32>,
@@ -71,6 +73,7 @@ pub(super) fn try_extract_censored_obs(
             scratch,
         ),
         tail_bp,
+        own_bp: censored::foreign::own_bp(t_seq, at_start, (locus, p.long_censored)),
         min_units: dec.repcn.max(raw_u),
         branch_id: dec.branch_id,
         cpg_meth: read.cpg_meth,
