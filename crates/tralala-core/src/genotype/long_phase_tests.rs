@@ -2,7 +2,9 @@
 
 use super::*;
 use crate::catalog::parse_trgt_catalog;
+use crate::genotype::types::{LocusRefContext, RawReadRecord};
 use crate::rng::RngStream;
+use crate::seq::base_to_2bit;
 
 const BASES: [u8; 4] = *b"ACGT";
 
