@@ -49,6 +49,7 @@ Each nested section is a struct in its own module, with its defaults next to it:
 | `long_censored` | Sizing an expansion from long reads that end inside it | [`genotype/long_censored.rs`](../../crates/tralala-core/src/genotype/long_censored.rs) |
 | `long_consensus` | Long-read consensus alignment of one-unit segments | [`automaton/decomposer.rs`](../../crates/tralala-core/src/automaton/decomposer.rs) |
 | `long_slip` | Het-vs-hom test on read lengths when no flank `SNV` phases the reads: real-read slip kernels per tech, motif and length, the thresholds `ont_tau` / `hifi_tau`, and `hp_mismatch` (chance a haplotag names the wrong haplotype) | [`genotype/long_slip_kernel.rs`](../../crates/tralala-core/src/genotype/long_slip_kernel.rs) (tables in `long_slip_kernel_table.rs`) |
+| `mut_long` | Long-read `<VNTRMUT>`: when no call means `not_detected`, haplotype split of equal-length alleles by haplotags, haplotag dropout | [`repeat_mut/long_absence.rs`](../../crates/tralala-core/src/repeat_mut/long_absence.rs) |
 | `mosaic_gq` | How sure a kept het is against a mosaic minority | [`genotype/mosaic_gq.rs`](../../crates/tralala-core/src/genotype/mosaic_gq.rs) |
 | `hemizygous` | One-copy detection on long reads (`HEMIZYGOUS_SUSPECT`) | [`genotype/hemizygous.rs`](../../crates/tralala-core/src/genotype/hemizygous.rs) |
 | `haplotags` | When long-read input counts as not haplotagged (`##tralala_haplotags`) | [`genotype/haplotags.rs`](../../crates/tralala-core/src/genotype/haplotags.rs) |
