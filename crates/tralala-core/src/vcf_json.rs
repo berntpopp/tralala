@@ -104,6 +104,58 @@ struct JsonLocusView<'a> {
     pool_evidence: Option<&'a PoolEvidence>,
 }
 
+/// The view of `c`, a call in output order ([`LocusCall::in_output_order`]).
+fn locus_view(c: &LocusCall, pass_gq: PassGqParams) -> JsonLocusView<'_> {
+    // The interval `REPCI` prints; an open upper end (`.` there) is `null`.
+    let alleles = (c.alleles.iter())
+        .map(|a| {
+            let (ci_lo, ci_hi) = a.reported_ci();
+            JsonAlleleView {
+                ci_lo,
+                ci_hi,
+                ..JsonAlleleView::from(a)
+            }
+        })
+        .collect();
+    JsonLocusView {
+        locus_id: &c.locus_id,
+        chrom: &c.chrom,
+        pos_1based: c.pos_1based,
+        end_1based: c.end_1based,
+        ref_bases: String::from_utf8_lossy(&c.ref_bases).into_owned(),
+        motifs: c
+            .motifs_ref
+            .iter()
+            .map(|m| String::from_utf8_lossy(m).into_owned())
+            .collect(),
+        struc: &c.struc,
+        ploidy: c.ploidy,
+        gq: c.gq,
+        filter: record_filter(c, pass_gq),
+        biallelic_ridge: c.biallelic_ridge,
+        sum_repcn_ci: c.sum_repcn_ci,
+        both_alleles_ge: c.both_alleles_ge,
+        capture_lower_bound: c.capture_lower_bound,
+        lower_bound_bp: c.lower_bound_bp,
+        alleles,
+        frameshift: &c.frameshift,
+        repeat_mut: &c.repeat_mut,
+        read_counts: c.read_counts,
+        pack_gene: c.pack_gene.as_deref(),
+        str_band: &c.str_band,
+        str_zyg: c.str_zyg.as_deref(),
+        str_flags: &c.str_flags,
+        low_support: c.low_support,
+        mosaic_repcn: &c.mosaic_repcn,
+        mosaic_frac: &c.mosaic_frac,
+        mosaic_switch: c.mosaic_switch.then_some(true),
+        no_reads: no_reads_filter(c).map(|_| true),
+        no_call_reason: NoCallReason::of(c),
+        read_evidence: c.read_evidence.as_deref(),
+        pool_evidence: c.pool_evidence.as_ref(),
+    }
+}
+
 /// `(sample, irr_sinks, sex, provenance)` of [`write_json_report_with_sinks`]; the provenance
 /// is any serializable object, written in its own field order.
 pub type JsonHead<'a, P> = (
@@ -159,60 +211,10 @@ pub fn write_json_report_filtered<W: Write, P: Serialize>(
     calls: &[LocusCall],
     pass_gq: PassGqParams,
 ) -> Result<(), CoreError> {
-    let order = sorted_call_indices(calls, contigs);
-    let mut loci_views = Vec::with_capacity(calls.len());
     let calls_out: Vec<_> = calls.iter().map(LocusCall::in_output_order).collect();
-    for idx in order {
-        let c = &*calls_out[idx];
-        // The interval `REPCI` prints; an open upper end (`.` there) is `null`.
-        let alleles = (c.alleles.iter())
-            .map(|a| {
-                let (ci_lo, ci_hi) = a.reported_ci();
-                JsonAlleleView {
-                    ci_lo,
-                    ci_hi,
-                    ..JsonAlleleView::from(a)
-                }
-            })
-            .collect();
-        loci_views.push(JsonLocusView {
-            locus_id: &c.locus_id,
-            chrom: &c.chrom,
-            pos_1based: c.pos_1based,
-            end_1based: c.end_1based,
-            ref_bases: String::from_utf8_lossy(&c.ref_bases).into_owned(),
-            motifs: c
-                .motifs_ref
-                .iter()
-                .map(|m| String::from_utf8_lossy(m).into_owned())
-                .collect(),
-            struc: &c.struc,
-            ploidy: c.ploidy,
-            gq: c.gq,
-            filter: record_filter(c, pass_gq),
-            biallelic_ridge: c.biallelic_ridge,
-            sum_repcn_ci: c.sum_repcn_ci,
-            both_alleles_ge: c.both_alleles_ge,
-            capture_lower_bound: c.capture_lower_bound,
-            lower_bound_bp: c.lower_bound_bp,
-            alleles,
-            frameshift: &c.frameshift,
-            repeat_mut: &c.repeat_mut,
-            read_counts: c.read_counts,
-            pack_gene: c.pack_gene.as_deref(),
-            str_band: &c.str_band,
-            str_zyg: c.str_zyg.as_deref(),
-            str_flags: &c.str_flags,
-            low_support: c.low_support,
-            mosaic_repcn: &c.mosaic_repcn,
-            mosaic_frac: &c.mosaic_frac,
-            mosaic_switch: c.mosaic_switch.then_some(true),
-            no_reads: no_reads_filter(c).map(|_| true),
-            no_call_reason: NoCallReason::of(c),
-            read_evidence: c.read_evidence.as_deref(),
-            pool_evidence: c.pool_evidence.as_ref(),
-        });
-    }
+    let loci = (sorted_call_indices(calls, contigs).into_iter())
+        .map(|idx| locus_view(&calls_out[idx], pass_gq))
+        .collect();
     let report = JsonSampleReport {
         schema: CALL_JSON_SCHEMA,
         version: crate::VERSION,
@@ -220,7 +222,7 @@ pub fn write_json_report_filtered<W: Write, P: Serialize>(
         irr_sinks,
         sex,
         provenance,
-        loci: loci_views,
+        loci,
     };
     serde_json::to_writer_pretty(&mut *writer, &report)
         .map_err(|e| CoreError::Serialization(e.to_string()))?;
