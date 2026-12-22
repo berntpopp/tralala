@@ -60,6 +60,7 @@ pub fn coalesce_genomic_intervals(raw: &[(u64, u64)], gap_bp: u64) -> Vec<(u64, 
     merged
 }
 
+pub(crate) use crate::harvest::motif_table::VNTR_KMER_LEN;
 pub use crate::harvest::motif_table::{
     CatalogMotifTable, VntrKmerEntry, compile_catalog_motif_table,
 };
@@ -275,21 +276,19 @@ impl<'a> SinkSweepState<'a> {
             return false;
         }
         let mate_bit = rec.flag & 0xC0;
-        if let Some(targets) = plan.wanted_by_qname.get(rec.qname.as_slice())
-            && self.try_rescue_wanted_mate(rec, mate_bit, targets, locus_reads)
-        {
-            return true;
-        }
+        let targets = plan.wanted_by_qname.get(rec.qname.as_slice());
+        let rescued =
+            targets.is_some_and(|t| self.try_rescue_wanted_mate(rec, mate_bit, t, locus_reads));
         if plan.local_paired_qnames.contains(rec.qname.as_slice())
             || self
                 .irr_spans
                 .is_some_and(|s| !rescue_guard::in_spans(s, rec))
         {
-            return false;
+            return rescued;
         }
         self.irr_tracker
-            .ingest_bam_record(rec, pur, self.motif_table);
-        pur.is_some_and(|(_, p)| p >= self.motif_table.pure_irr.min_purity)
+            .ingest_bam_record(rec, pur, self.motif_table, targets.is_some());
+        rescued || pur.is_some_and(|(_, p)| p >= self.motif_table.pure_irr.min_purity)
     }
 
     fn try_rescue_wanted_mate(
@@ -394,13 +393,18 @@ pub(crate) fn rescue_mates_and_harvest_sinks<R: IndexedAlignments + Send>(
     readers: (&mut R, &(impl Fn() -> Result<R, IoError> + Sync)),
     (loci, ref_contexts): (&[LocusSpec], &[LocusRefContext]),
     locus_reads: &mut [ReadBag],
-    (sinks, max_rescue_windows, window_bp, gate, anchor_bp): super::SinkSweep<'_>,
+    super::SinkSweep { sinks, model }: super::SinkSweep<'_>,
 ) -> Result<GlobalIrrPool, IoError> {
+    let gate = &model.sink_gate;
     let (reader, open_sibling) = readers;
     let num_refs = reader.header().contigs().len();
-    let mut plan = build_rescue_plan(loci, locus_reads, (num_refs, max_rescue_windows));
+    let mut plan = build_rescue_plan(
+        loci,
+        locus_reads,
+        (num_refs, model.max_rescue_windows_per_locus),
+    );
     let junctions = if gate.pure_irr.route_junctions {
-        let key = anchor_bp.max(gate.pure_irr.junction_key_bp);
+        let key = model.min_anchor_bp.max(gate.pure_irr.junction_key_bp);
         JunctionFlanks::new(
             loci,
             ref_contexts,
@@ -417,6 +421,11 @@ pub(crate) fn rescue_mates_and_harvest_sinks<R: IndexedAlignments + Send>(
     let rescue_windows = plan.sink_intervals.values().map(Vec::len).sum();
     add_reference_sinks(&mut plan, sinks, &motif_table, reader.header());
     rescue_guard::guard_plan(&mut plan, &gate.rescue_guard, &*reader, rescue_windows);
+    let swept = SweptWindows::new(
+        (&plan.sink_intervals, COALESCE_GAP_BP),
+        gate.pure_irr.route_junctions || reader.pools_alignments(),
+    );
+    plan.local_paired_qnames = withheld_pairs((loci, &*locus_reads, &model), &swept);
     tralala_core::phase::mark("rescue plan");
     let irr_spans = (!gate.irr_from_rescue).then(|| rescue_guard::sink_spans(&plan));
     let mut state = SinkSweepState {
@@ -432,7 +441,7 @@ pub(crate) fn rescue_mates_and_harvest_sinks<R: IndexedAlignments + Send>(
     let ctx = (loci, &mut *locus_reads, sinks);
     sweep_sink_contigs(
         (&mut *reader, open_sibling),
-        window_bp,
+        model.sink_fetch_window_bp,
         &plan,
         &mut state,
         ctx,
@@ -446,9 +455,32 @@ pub(crate) fn rescue_mates_and_harvest_sinks<R: IndexedAlignments + Send>(
     io_stats::add_records(Some(IoSource::MateRescue), state.rescued_mates);
     let (rec_irr, rec_plain) = (state.recovered_irr_mates, state.recovered_plain_mates);
     Ok(GlobalIrrPool {
-        counts_by_motif: state.irr_tracker.into_counts(|_| false),
+        counts_by_motif: pooled_counts(state.irr_tracker, (loci, &*locus_reads, &model), |q| {
+            let targets = plan.wanted_by_qname.get(q).into_iter().flatten();
+            targets.map(|t| t.loc_idx).collect()
+        }),
         capture_efficiency: rescue_plan::capture_efficiency(&plan, rec_irr, rec_plain),
     })
+}
+
+/// The tracker's pure-pair counts without the pairs a locus holding both mates keeps as its
+/// own; `loci_of` lists the loci that may hold a name.
+pub(crate) fn pooled_counts(
+    tracker: PendingIrrTracker<'_>,
+    held: HeldLoci<'_>,
+    loci_of: impl Fn(&[u8]) -> Vec<usize>,
+) -> BTreeMap<Vec<u8>, u32> {
+    let mut at: BTreeMap<usize, FxHashSet<&[u8]>> = BTreeMap::new();
+    for name in tracker.locus_pair_names() {
+        for loc_idx in loci_of(name) {
+            at.entry(loc_idx).or_default().insert(name);
+        }
+    }
+    let kept: FxHashSet<Vec<u8>> = kept_pairs(held, &at)
+        .into_iter()
+        .map(<[u8]>::to_vec)
+        .collect();
+    tracker.into_counts(|q| kept.contains(q))
 }
 
 #[path = "junction.rs"]
@@ -458,6 +490,10 @@ use junction::Routes;
 #[path = "irr_tracker.rs"]
 mod irr_tracker;
 pub(crate) use irr_tracker::PendingIrrTracker;
+#[path = "local_pairs.rs"]
+mod local_pairs;
+pub(crate) use local_pairs::HeldLoci;
+use local_pairs::{SweptWindows, kept_pairs, withheld_pairs};
 #[path = "rescue_plan.rs"]
 mod rescue_plan;
 use rescue_plan::{RescuePlan, WantedTarget, add_reference_sinks, build_rescue_plan};

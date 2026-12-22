@@ -23,6 +23,7 @@ pub(super) struct WantedTarget {
 #[derive(Default)]
 pub(super) struct RescuePlan {
     pub(super) wanted_by_qname: FxHashMap<Vec<u8>, Vec<WantedTarget>>,
+    /// Locally held pairs the sweep passes over ([`super::local_pairs::withheld_pairs`]).
     pub(super) local_paired_qnames: FxHashSet<Vec<u8>>,
     pub(super) sink_intervals: BTreeMap<usize, Vec<(u64, u64)>>,
     /// Why each `sink_intervals` entry was planned (same order): the rescue guard and the
@@ -48,11 +49,7 @@ pub(super) fn build_rescue_plan(
         for r in bag {
             if r.is_paired() && !r.is_secondary() && !r.is_supplementary() && !r.is_qc_fail() {
                 let bit = if r.is_second_in_pair() { 2 } else { 1 };
-                let entry = mask_by_qname.entry(r.qname.as_slice()).or_insert(0);
-                *entry |= bit;
-                if *entry == 3 {
-                    plan.local_paired_qnames.insert(r.qname.clone());
-                }
+                *mask_by_qname.entry(r.qname.as_slice()).or_insert(0) |= bit;
             }
         }
         collect_locus_missing_mates((loc_idx, loc, bag), &mask_by_qname, limits, &mut plan);
