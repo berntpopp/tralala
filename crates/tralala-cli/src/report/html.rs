@@ -154,7 +154,7 @@ pub(crate) fn render(
         );
     }
     let gene_of = |l: &Locus| gene(l, packs.get(&l.locus_id)).to_owned();
-    findings::findings(&mut o, (&assessed, packs), &gene_of);
+    findings::findings(&mut o, (call.loci.len(), &assessed, packs), &gene_of);
     calls_table(&mut o, call, &assessed, packs);
     let (normal, found): (Vec<&Locus>, Vec<&Locus>) =
         assessed.iter().partition(|l| plainly_normal(l));
