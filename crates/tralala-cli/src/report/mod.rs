@@ -19,7 +19,8 @@ mod tests;
 use std::fs;
 use std::path::PathBuf;
 
-use crate::cli::{Command, next_path, next_str, set_once};
+use crate::cli::Command;
+use crate::cli_values::{next_path, next_str, set_once};
 
 /// Parsed arguments for `tralala report`.
 #[derive(Debug, Clone)]

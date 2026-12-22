@@ -3,6 +3,8 @@
 
 mod catalog;
 pub mod cli;
+mod cli_help;
+mod cli_values;
 mod provenance;
 pub mod report;
 pub mod run;
