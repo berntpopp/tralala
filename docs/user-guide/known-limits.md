@@ -20,10 +20,16 @@ there is one. Check the release notes of the version you run; this page is updat
   `not_detected`, unless its reads rule out a het carrier. In simulated *MUC1* reads that is most samples at 15x with 1.5%
   base errors, few at 30x, and every sample at 4.5%. The setting is `mut_long.max_carrier_miss`
   ([#28](https://github.com/berntpopp/tralala/issues/28)).
-- `GQ` is lower where a het and a hom of nearly equal length explain the reads about equally well. In simulated untagged
-  reads, 24–44% of correct one-unit hets at 10 reads fall below `GQ` 10 for most motifs, 5–8% at 20 reads and 0–3% at
-  30; ONT `AC` repeats lose more (88%, 41% and 17%). `long_gq.margin_phred_scale: 0` turns this off
+- `GQ` is lower where a het and a hom of nearly equal length explain the reads about equally well, so fewer one-unit
+  hets `PASS`, right ones included. In simulated reads without haplotags or flank SNVs (8 motifs, 320 loci per cell),
+  correct `PASS` calls went from 254 to 204 at 15x HiFi, 308 to 299 at 30x HiFi, 143 to 95 at 15x ONT and 221 to 192
+  at 30x ONT; wrong `PASS` calls went from 28 to 16, 1 to 1, 55 to 29 and 42 to 28. Dinucleotide repeats lose most.
+  With haplotags or two flank SNVs the loss is at most 10% at 15x. `long_gq.margin_phred_scale: 0` turns this off
   ([#44](https://github.com/berntpopp/tralala/issues/44)).
+- A recessive status (for example `affected` at *FXN*) is `inconclusive` where the reads do not show both copies. In
+  simulated 8x HiFi data, 7 of 25 homozygous *FXN* 300/300 samples lose `affected` this way; they have 2–6 reads.
+- Four to six reads that all show a normal length are still `unaffected` with `PASS`, although 3–12% of hets look like
+  that at this depth. Read the depth together with the status.
 - At 10 reads or fewer, a single chimeric read past a pathogenic threshold makes a locus `inconclusive`
   (`SECOND_ALLELE_SUSPECT`).
 - Two adjacent SNVs just outside a repeat can still shift one allele by a unit
