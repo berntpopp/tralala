@@ -7,6 +7,7 @@ use crate::genotype::long::second_allele::{
     MISSING_HAPLOTYPE_FLAG, SECOND_ALLELE_FLAG, SECOND_COPY_FLAG,
 };
 use crate::genotype::no_reads::THIN_EVIDENCE_FLAG;
+use crate::genotype::par_split::PAR_UNRESOLVED_FLAG;
 use crate::genotype::paralog_tie::PARALOG_UNRESOLVED_FLAG;
 use crate::genotype::pass_gq::{SIZE_UNCERTAIN_FLAG, THIN_PM1_FLAG, UNENCLOSABLE_FLAG};
 use crate::genotype::pool_only::{CAPTURE_POOL_EMPTY_FLAG, POOL_ONLY_FLAG};
@@ -16,7 +17,7 @@ use crate::genotype::short::PARTIAL_CLASS_FLAG;
 
 /// Every `STR_FLAGS` name. One ending in `_` is a prefix, completed by a band
 /// (`MOSAIC_PATHOGENIC`) or a class (`PARTIAL_CLASS_PURE`).
-pub const STR_FLAGS: [&str; 22] = [
+pub const STR_FLAGS: [&str; 23] = [
     "CLASS_UNRESOLVED",
     "SINGLE_READ_ALLELE",
     "LOWER_BOUND_SIZE",
@@ -31,6 +32,7 @@ pub const STR_FLAGS: [&str; 22] = [
     THIN_PM1_FLAG,
     POOL_ONLY_FLAG,
     POOL_SHARED_FLAG,
+    PAR_UNRESOLVED_FLAG,
     SATELLITE_FLAG,
     EXPANSION_EVIDENCE_FLAG,
     HEMIZYGOUS_FLAG,
@@ -42,7 +44,7 @@ pub const STR_FLAGS: [&str; 22] = [
 ];
 
 /// Every `FILTER` name of a repeat (`TR`) record other than `PASS`.
-pub const TR_FILTERS: [&str; 12] = [
+pub const TR_FILTERS: [&str; 13] = [
     "NoReads",
     "NotAssessable",
     "LowGQ",
@@ -54,6 +56,7 @@ pub const TR_FILTERS: [&str; 12] = [
     "MosaicSwitch",
     "PoolOnly",
     "PoolShared",
+    "ParUnresolved",
     "SatelliteFlank",
 ];
 

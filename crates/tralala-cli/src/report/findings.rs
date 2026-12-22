@@ -110,7 +110,7 @@ pub(super) fn motif_html(motifs: &[String]) -> String {
 }
 
 /// `(flag, what it means, suggested follow-up)`; meanings follow the caller's code and `VCF` headers.
-const FLAGS: [(&str, &str, &str); 31] = [
+const FLAGS: [(&str, &str, &str); 32] = [
     (
         "POOL_ONLY",
         "Expansion beyond read length suggested only by in-repeat read pairs pooled from the genome; the size cannot be determined from short reads.",
@@ -120,6 +120,11 @@ const FLAGS: [(&str, &str, &str); 31] = [
         "POOL_SHARED",
         "The long allele is sized by pooled in-repeat pairs that another locus with the same motif also claims, with no spanning reads of its own; how the pool splits between the loci is not identifiable.",
         "Confirm by RP-PCR or long-read sequencing.",
+    ),
+    (
+        "PAR_UNRESOLVED",
+        "The locus lies in a pseudoautosomal region, and the reference has its copy on the Y chromosome unmasked: reads can be aligned to either copy, so an allele may be missing here or lie on the other record.",
+        "Align to a reference whose chrY pseudoautosomal regions are masked, and call again.",
     ),
     (
         "LOWER_BOUND_SIZE",

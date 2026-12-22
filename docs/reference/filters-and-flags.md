@@ -9,7 +9,7 @@ that sets it.
 
 | FILTER | Set when |
 | --- | --- |
-| `PASS` | None of the below apply. A locus with ploidy 0 (for example chrY in an `XX` sample, or a pseudoautosomal chrY locus, which is called on chrX) is also `PASS` with a missing `GT` |
+| `PASS` | None of the below apply. A locus with ploidy 0 (for example chrY in an `XX` sample, or a pseudoautosomal chrY locus that the reference masks, which is called on chrX) is also `PASS` with a missing `GT` |
 | `NoReads` | The locus has no alleles and no informative reads of its own (pooled pairs do not count) |
 | `NotAssessable` | The locus has no alleles but does have reads: too few for a genotype (`STR_FLAGS=THIN_EVIDENCE`), or a capture locus without in-repeat pairs, where an expansion cannot be assessed (`STR_FLAGS=CAPTURE_POOL_EMPTY`) |
 | `LowGQ` | `GQ` is below the floor of the read type: 15 for short reads, 10 for long reads (`pass_gq.low_gq_below_short` / `low_gq_below_long`, written in `##tralala_low_gq_below`). Not set on a band-certain long-read call (see below) |
@@ -20,6 +20,7 @@ that sets it.
 | `LowerBound` | An allele is longer than the reads can show (`lower_bound_bp` in the JSON). The motif GC lies outside the flank GC the sample was fitted on, and too few pure in-repeat pairs show that such reads survive, so the size is a lower bound. `REPCI` stays the interval that set `STR_BAND`. In amplicon and Cas9 short reads: no read encloses the allele, only partial reads and pairs that reach past every enclosed one; `REPCN` is what they show and the upper end of `REPCI` is open |
 | `PoolOnly` | An allele longer than a fragment is sized only by pooled in-repeat pairs, with too few anchored in-repeat pairs at the locus itself (`STR_FLAGS=POOL_ONLY`); `GQ` is capped |
 | `PoolShared` | The long allele is sized by pooled in-repeat pairs that another locus of the same motif pool also claims, and neither has enclosing or spanning reads: the split between them cannot be told. `REPCI` then runs from the locus's own reads to the whole shared pool (`STR_FLAGS=POOL_SHARED`) |
+| `ParUnresolved` | Pseudoautosomal locus, and the reference has its chrY copy unmasked: reads of either copy can lie on both, so an allele may be missing here or lie on the other record (`STR_FLAGS=PAR_UNRESOLVED`). `STR_ZYG` is not `unaffected`. See [pseudoautosomal regions](../user-guide/sex-inference.md#pseudoautosomal-regions) |
 | `SatelliteFlank` | The locus flank is itself a satellite of the motif, so in-repeat pairs are unusable and an allele longer than a read is a lower bound (`STR_FLAGS=SATELLITE_FLANK`) |
 | `MosaicSwitch` | `GT` is a majority homozygote that replaced a het, because the longer allele fits better as a minority (mosaic) share (`INFO/MOSAIC_REPCN`). Allelic bias can look the same |
 
@@ -70,6 +71,7 @@ length, `VMUT_HAP` is the `HP` tag.
 | `LONGER_READS` | Amplicon or Cas9 short reads: at least 5 % of the templates (`amplicon.longer_min_share`, and two of them) do not enclose the repeat and reach past the longest called allele, but are too few to call a longer one. A poorly amplified expansion or chimeric templates: `GQ` is capped at 14 (`LowGQ`) and `STR_ZYG` is not `unaffected` |
 | `POOL_ONLY` | See `FILTER=PoolOnly` |
 | `POOL_SHARED` | See `FILTER=PoolShared` |
+| `PAR_UNRESOLVED` | See `FILTER=ParUnresolved` |
 | `SATELLITE_FLANK` | See `FILTER=SatelliteFlank` |
 | `EXPANSION_EVIDENCE` | Capture: a thin, inconclusive call is kept rather than made a no-call, because enough distinct molecules carry a pure repeat tract past the normal band (`sink_gate.pool_only.capture_min_expansion_molecules`) |
 | `HEMIZYGOUS_SUSPECT` | Long reads, `--assay wgs`, autosomal pack locus: all reads show one allele at a depth that is unlikely for two copies (`INFO/HEMI_RATIO`, `INFO/HEMI_P`). Reported as one allele (`GT` `1`), not a hom. Points to a heterozygous deletion of the locus |
