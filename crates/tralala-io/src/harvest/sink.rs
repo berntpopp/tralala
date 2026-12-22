@@ -432,7 +432,13 @@ pub(crate) fn harvest_sinks<R: IndexedAlignments + Send>(
         (&plan.sink_intervals, COALESCE_GAP_BP),
         gate.pure_irr.route_junctions || reader.pools_alignments(),
     );
-    plan.local_paired_qnames = withheld_pairs((loci, &*locus_reads, model), &swept);
+    let held = HeldLoci {
+        loci,
+        ref_contexts,
+        bags: &[],
+        model,
+    };
+    plan.local_paired_qnames = withheld_pairs(held.with_bags(locus_reads), &swept);
     tralala_core::phase::mark("rescue plan");
     let irr_spans = (!gate.irr_from_rescue).then(|| rescue_guard::sink_spans(&plan));
     let mut state = SinkSweepState {
@@ -463,7 +469,7 @@ pub(crate) fn harvest_sinks<R: IndexedAlignments + Send>(
     let (rec_irr, rec_plain) = (state.recovered_irr_mates, state.recovered_plain_mates);
     let evicted = state.irr_tracker.evicted();
     let pool = GlobalIrrPool {
-        counts_by_motif: pooled_counts(state.irr_tracker, (loci, &*locus_reads, model), |q| {
+        counts_by_motif: pooled_counts(state.irr_tracker, held.with_bags(locus_reads), |q| {
             let targets = plan.wanted_by_qname.get(q).into_iter().flatten();
             targets.map(|t| t.loc_idx).collect()
         }),

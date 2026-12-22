@@ -9,7 +9,7 @@ use super::*;
 use crate::bam::{BamContig, BamRecord, CigarKind, CigarOp, encode_bam_header, encode_bam_record};
 use crate::bgzf::{BGZF_EOF_BLOCK, VirtualOffset, write_bgzf_block};
 use tralala_core::catalog::parse_trgt_catalog;
-use tralala_core::genotype::{LocusPairRule, RawReadRecord};
+use tralala_core::genotype::{HeldRead, LocusPairRule, RawReadRecord};
 use tralala_core::rng::RngStream;
 use tralala_core::seq::{canonical_motif, revcomp_bytes};
 
@@ -62,6 +62,11 @@ impl Drop for Fixture {
 
 impl Fixture {
     pub(super) fn new(name: &str) -> Self {
+        Self::with_c0(name, |_| ())
+    }
+
+    /// [`Self::new`] with `edit` applied to the sequence of `c0`.
+    fn with_c0(name: &str, edit: impl Fn(&mut [u8])) -> Self {
         let dir = std::env::temp_dir().join(format!("tralala_{name}_{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let mut rng = RngStream::new(5, "NEIGHBOUR_REF");
@@ -71,7 +76,12 @@ impl Fixture {
             let entry = [CONTIG_LEN, fa.len(), CONTIG_LEN, CONTIG_LEN + 1].map(|n| n.to_string());
             fai += &[c, &entry.join("\t")].join("\t");
             fai += "\n";
-            fa.extend((0..CONTIG_LEN).map(|_| b"ACGT"[(rng.next_u64() % 4) as usize]));
+            let base = |_| b"ACGT"[(rng.next_u64() % 4) as usize];
+            let mut seq: Vec<u8> = (0..CONTIG_LEN).map(base).collect();
+            if c == "c0" {
+                edit(&mut seq);
+            }
+            fa.extend(seq);
             fa.push(b'\n');
         }
         let path = dir.join("ref.fa");
@@ -194,14 +204,20 @@ pub(super) fn locus(chrom: &str, start: u64, units: &[&str]) -> String {
 fn kept(ds: &HarvestedDataset) -> usize {
     let model = ShortModelParams::default();
     let mut names = BTreeSet::new();
-    for (l, bag) in ds.loci.iter().zip(&ds.locus_reads) {
-        let (rule, recs) = (LocusPairRule::new(l, &model), bag.to_records());
+    for (l, (ctx, bag)) in ds
+        .loci
+        .iter()
+        .zip(ds.ref_contexts.iter().zip(&ds.locus_reads))
+    {
+        let rule = LocusPairRule::new((l, Some(ctx)), bag, &model);
+        let recs = bag.to_records();
+        let held = |r: &RawReadRecord| HeldRead::new(r.clone());
         for a in recs.iter().filter(|r| r.is_first_in_pair()) {
             let mate = |b: &&RawReadRecord| b.is_second_in_pair() && b.qname == a.qname;
             if recs
                 .iter()
                 .find(mate)
-                .is_some_and(|b| rule.keeps(&a.seq, &b.seq))
+                .is_some_and(|b| rule.keeps(&held(a), &held(b)))
             {
                 names.insert(a.qname.clone());
             }
@@ -269,4 +285,42 @@ fn a_pair_between_two_loci_counts_where_its_motif_is() {
     // Both loci hold both mates; only the second reads GAA.
     let bed = locus("c0", 20_000, &["CAG"]) + &locus("c0", 21_500, &["GAA"]);
     assert_eq!(harvest(&fx, &bed, &recs, b"GAA"), (Pool::new(), 3));
+}
+
+/// The left flank of `FRA2A_AFF3`, whose last 40 bases read as the degenerate family `CNG`.
+const CNG_FLANK: &[u8] =
+    b"TGCGTAGACCGCATCAAGGTTGGCATTTGGCCCTCGGCCGTCGCCGCCGCTCCCGCCGCAGGCGCCGCCGCCGACG";
+
+/// Three pairs of one mate at the flank of a `CCG` expansion and one inside it, both read as
+/// `CNG`: the locus uses each as an anchored in-repeat read, so the pool must not count it too.
+#[test]
+fn a_pair_anchored_at_its_locus_stays_out_of_the_pool_of_a_family() {
+    let start = 20_000 - CNG_FLANK.len();
+    let fx = Fixture::with_c0("nb_anchored", |c0| {
+        let tract = [CNG_FLANK, &b"CCG".repeat(10)].concat();
+        c0[start..start + tract.len()].copy_from_slice(&tract);
+    });
+    let family = locus("c1", 30_000, &["GCN"]);
+    let bed = locus("c0", 20_000, &["CCG"]) + &family;
+    let mut recs = pure_pairs(b"CCG", 3, (i32::try_from(start).unwrap(), 21_000));
+    let anchor = [CNG_FLANK, &b"CCG".repeat(30)].concat();
+    let anchor = |i: i32| anchor[usize::try_from(i).unwrap()..][..150].to_vec();
+    for r in recs.iter_mut().filter(|r| r.flag & 0x40 != 0) {
+        r.seq = anchor(r.pos0 - i32::try_from(start).unwrap());
+        r.mapq = 60;
+    }
+    // Without the locus the pool takes them, under the family's label.
+    let alone = harvest(&fx, &family, &recs, b"GCC");
+    assert_eq!((alone.0.values().sum::<u32>(), alone.1), (3, 0));
+    assert_eq!(harvest(&fx, &bed, &recs, b"GCC"), (Pool::new(), 3));
+
+    // A family pair parked at the same places holds no repeat of the locus: still pooled.
+    let foreign = pure_pairs(
+        b"GCAGCTGCGGCTGCA",
+        3,
+        (i32::try_from(start).unwrap(), 21_000),
+    );
+    let alone = harvest(&fx, &family, &foreign, b"GCC");
+    assert_eq!(alone.0.values().sum::<u32>(), 3);
+    assert_eq!(harvest(&fx, &bed, &foreign, b"GCC"), alone);
 }
