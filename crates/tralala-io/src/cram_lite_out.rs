@@ -29,12 +29,6 @@ pub(crate) struct LiteRec {
 }
 
 impl LiteRec {
-    /// Returns `true` if the `SAM` unmapped flag (`0x4`) is set.
-    #[inline]
-    pub(crate) const fn is_unmapped(&self) -> bool {
-        self.flag & 0x4 != 0
-    }
-
     /// Raw `SAM` flags.
     #[inline]
     pub(crate) const fn flag(&self) -> u16 {
@@ -153,7 +147,8 @@ const MULTI_REF_WINDOW_BP: u64 = 65_536;
 /// Reference provider for one slice: either the slice-wide bases of a single-reference slice or
 /// an on-demand windowed cache for a multi-reference slice (`ref_id == -2`).
 pub(super) enum RefCache<'a> {
-    Fixed(SliceRef<'a>),
+    /// The slice's bases, and whether they come from the `FASTA` (not an embedded block).
+    Fixed(SliceRef<'a>, bool),
     Multi {
         contig: super::Contig<'a>,
         required: bool,
@@ -162,6 +157,13 @@ pub(super) enum RefCache<'a> {
 }
 
 impl RefCache<'_> {
+    const fn is_fasta(&self) -> bool {
+        match self {
+            Self::Fixed(_, fasta) => *fasta,
+            Self::Multi { required, .. } => *required,
+        }
+    }
+
     fn bases_for(
         &mut self,
         ref_id: Option<usize>,
@@ -169,7 +171,7 @@ impl RefCache<'_> {
         ref_len: u64,
     ) -> Result<SliceRef<'_>> {
         match self {
-            Self::Fixed(r) => Ok(*r),
+            Self::Fixed(r, _) => Ok(*r),
             Self::Multi {
                 contig,
                 required,
@@ -549,7 +551,9 @@ impl Pending {
                 let start = start.and_then(|s| usize::try_from(s).ok());
                 let start = start.ok_or_else(|| bad_ref("read before the reference"))?;
                 let edits = build_seq((feats, self.rl, start), reference, subst, &mut out.seq)?;
-                self.nm = has_ref.then_some(edits);
+                // An embedded reference may be a consensus of the reads (`embed_ref=2`): edits to
+                // the `FASTA` are counted by the caller, as for a reference-free slice.
+                self.nm = (has_ref && refs.is_fasta()).then_some(edits);
                 // The `BAM` encoder refuses bases that disagree with the `CIGAR`.
                 if read_len > 0 && usize::try_from(read_len).ok() != Some(out.seq.len() - s0) {
                     return Err(bad("read length-sequence length mismatch"));
@@ -634,7 +638,7 @@ pub(super) fn resolve_mates(
 
 /// Template length (`TLEN`, `CRAM` spec §10.4.2) of an attached mate chain inside one slice:
 /// measured across the first and last record in chain order (`+size` on the first, `-size` on
-/// every subsequent record), matching `noodles-cram`'s `resolve_mates`.
+/// every subsequent record), 0 where the record or its mate is unmapped, as `samtools` gives it.
 fn set_chain_tlen(pending: &mut [Pending], chain: &[usize]) {
     let (Some(&first), Some(&last)) = (chain.first(), chain.last()) else {
         return;
@@ -650,9 +654,10 @@ fn set_chain_tlen(pending: &mut [Pending], chain: &[usize]) {
     let min_start = s0.min(s1);
     let max_end = end0.max(end1);
     let size = i32::try_from(max_end.saturating_sub(min_start) + 1).unwrap_or(0);
-    pending[first].tlen = size;
-    for &idx in &chain[1..] {
-        pending[idx].tlen = -size;
+    for &idx in chain {
+        let unmapped = pending[idx].bf & (0x4 | 0x8) != 0;
+        let signed = if idx == first { size } else { -size };
+        pending[idx].tlen = if unmapped { 0 } else { signed };
     }
 }
 

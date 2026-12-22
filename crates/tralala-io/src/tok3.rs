@@ -3,7 +3,7 @@
 
 use std::io::Result;
 
-use crate::rans_nx16::{Src, bad, decode as rans_decode};
+use crate::rans_nx16::{Src, bad, decode as rans_decode, unsupported};
 
 const TYPE: usize = 0;
 const ALPHA: usize = 1;
@@ -93,9 +93,9 @@ fn read_streams(src: &mut Src<'_>, n_names: usize, arith: bool) -> Result<Stream
         } else {
             let comp_len = usize::try_from(src.uint7()?).map_err(|_| bad("tok3 length"))?;
             let comp = src.take(comp_len)?;
-            // Arithmetic-coded streams are left to `noodles` (the caller falls back on error).
+            // Left to `noodles` (`samtools`' `archive` profile writes them).
             if arith {
-                return Err(bad("tok3 arithmetic streams"));
+                return Err(unsupported("tok3 arithmetic streams"));
             }
             rans_decode(comp, 0)?
         };
