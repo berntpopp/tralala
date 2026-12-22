@@ -17,10 +17,10 @@ use overflow::{RefEdgeShifts, off_repeat, rescue_overflow_flank};
 use refine::anchor_hit_from_state;
 pub(crate) use refine::{far_llrs_outside_tract, mates_overlap_as_aligned, refine_junctions};
 use short_end::short_exact_end;
+use slice::select_anchor_search_slice;
 
 pub(crate) const FLANK_PROBE_BP: usize = 64;
 const BOUNDARY_PROBE_BP: usize = 20;
-const LONG_READ_PROJ_MARGIN_BP: usize = 1_500;
 /// Reads longer than this are searched in a projected window and may be reprobed far in a flank.
 const LONG_READ_MIN_BP: usize = 1_000;
 
@@ -526,26 +526,6 @@ fn rescue_short_opposite_flank(
     }
 }
 
-fn select_anchor_search_slice<'a>(
-    seq: &'a [u8],
-    read: &RawReadRecord,
-    locus: &LocusSpec,
-) -> (usize, &'a [u8]) {
-    if seq.len() <= LONG_READ_MIN_BP {
-        return (0, seq);
-    }
-    if let Some((qb, qe)) = read.project_ref_span_to_query(locus.start0, locus.end) {
-        let ws = qb.saturating_sub(LONG_READ_PROJ_MARGIN_BP);
-        let we = (qe + LONG_READ_PROJ_MARGIN_BP).min(seq.len());
-        return (ws, &seq[ws..we]);
-    }
-    if read.is_unmapped() || (read.cigar_ops.is_empty() && seq.len() <= 25_000) {
-        (0, seq)
-    } else {
-        (0, &[])
-    }
-}
-
 fn anchor_single_orientation(
     seq: &[u8],
     read: &RawReadRecord,
@@ -562,7 +542,7 @@ fn anchor_single_orientation(
         p.flank_max_err_low_qual
     };
 
-    let (sub_off, search_slice) = select_anchor_search_slice(seq, read, locus);
+    let (sub_off, search_slice) = select_anchor_search_slice(seq, read, (locus, (lp, rp), max_err));
     let tract = usize::try_from(locus.end.saturating_sub(locus.start0)).unwrap_or(usize::MAX);
     let phase = Some((tract, locus.primary_motif_len as usize));
     let found = locate_flank_anchors_phased(search_slice, (lp, rp), max_err, phase);
@@ -674,6 +654,8 @@ mod overflow;
 mod refine;
 #[path = "fragment_anchor_short_end.rs"]
 mod short_end;
+#[path = "fragment_anchor_slice.rs"]
+mod slice;
 
 #[cfg(test)]
 #[path = "fragment_anchor_tests.rs"]
