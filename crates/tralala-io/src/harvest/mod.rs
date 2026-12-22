@@ -19,7 +19,7 @@ mod stream_rescue;
 #[cfg(test)]
 mod test_packs;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::path::Path;
 use std::sync::Arc;
@@ -350,8 +350,40 @@ pub(crate) fn resolve_effective_tech(
     }
 }
 
+/// What a run on a file without an index goes without.
+fn unindexed_note(bam_path: &Path) -> String {
+    format!(
+        "'{}' has no .bai or .csi index: read in one pass, without reference sink tracts, \
+         GC tract survival and index-based sex; 'samtools index' enables them",
+        bam_path.display()
+    )
+}
+
+/// The loci no read can come from: their contig is not in the alignment header.
+pub(crate) fn absent_contigs_note(header: &BamHeader, loci: &[LocusSpec]) -> Option<String> {
+    let absent = |l: &&LocusSpec| resolve_bam_contig_id(header, &l.chrom).is_none();
+    let n = loci.iter().filter(absent).count();
+    let contigs: BTreeSet<&str> = loci
+        .iter()
+        .filter(absent)
+        .map(|l| l.chrom.as_str())
+        .collect();
+    let mut names: Vec<&str> = contigs.iter().copied().take(5).collect();
+    if contigs.len() > names.len() {
+        names.push("...");
+    }
+    (n > 0).then(|| {
+        format!(
+            "{n} of {} loci lie on contigs the alignment header does not list ({}): no reads \
+             for them",
+            loci.len(),
+            names.join(", ")
+        )
+    })
+}
+
 /// Harvests reads for `raw_loci` from `bam_path` (supporting `-` for `stdin`, `.bai`/`.csi`
-/// coalesced seeks when indexed, reading index chunks closer than `merge_gap` compressed bytes
+/// coalesced seeks when indexed (a damaged index is an error), reading index chunks closer than `merge_gap` compressed bytes
 /// in one request, or single-pass bidirectional-rescue streaming on unindexed `BAM`s).
 pub fn harvest_bam_loci(
     bam_path: &Path,
@@ -393,16 +425,18 @@ pub fn harvest_bam_loci(
                 sweep,
             )
         }
-        Err(IoError::InvalidIndex(_)) => {
+        Err(IoError::MissingIndex(_)) => {
             let stream = BamStreamReader::open(bam_path)?;
             let fallback = fallback_stem_name(bam_path);
-            stream_rescue::harvest_bam_stream(
+            let mut ds = stream_rescue::harvest_bam_stream(
                 stream,
                 &fallback,
                 fasta,
                 raw_loci,
                 (tech_hint, sweep.model),
-            )
+            )?;
+            ds.notes.insert(0, unindexed_note(bam_path));
+            Ok(ds)
         }
         Err(other) => Err(other),
     }
@@ -505,6 +539,7 @@ fn harvest_indexed_bam<R: IndexedAlignments + Send>(
         .sample_name()
         .map_or_else(|| fallback_stem_name(bam_path), str::to_owned);
     let sex_counts = reader.index_sex_counts();
+    let absent = absent_contigs_note(reader.header(), &loci);
     tralala_core::phase::mark("index+header+locus prep");
     let mut locus_reads = harvest_locus_spans(
         (&mut *reader, open_sibling),
@@ -558,7 +593,10 @@ fn harvest_indexed_bam<R: IndexedAlignments + Send>(
         locus_reads,
         global_irr_pool,
         irr_sinks_used: !sinks.is_empty(),
-        notes: pending::eviction_note(evicted).into_iter().collect(),
+        notes: absent
+            .into_iter()
+            .chain(pending::eviction_note(evicted))
+            .collect(),
     })
 }
 
@@ -614,6 +652,8 @@ pub fn harvest_fastq_loci(
     })
 }
 
+#[cfg(test)]
+mod index_state_tests;
 #[cfg(test)]
 #[path = "locus_fetch_tests.rs"]
 mod locus_fetch_tests;

@@ -20,9 +20,9 @@ use crate::harvest::sink::{
     pooled_counts,
 };
 use crate::harvest::{
-    HarvestedDataset, PreparedCatalog, TargetSpan, build_contig_target_spans, candidate_span_slice,
-    check_bam_contig_lengths, prepare_loci_and_contigs, resolve_effective_tech,
-    resolve_locus_cpg_meth,
+    HarvestedDataset, PreparedCatalog, TargetSpan, absent_contigs_note, build_contig_target_spans,
+    candidate_span_slice, check_bam_contig_lengths, prepare_loci_and_contigs,
+    resolve_effective_tech, resolve_locus_cpg_meth,
 };
 
 const MATE_LOOKAHEAD_PAD_BP: u64 = 500;
@@ -217,6 +217,7 @@ pub(crate) fn harvest_bam_stream<R: Read>(
         contigs,
     } = prepare_loci_and_contigs(raw_loci, fasta, effective_tech)?;
     check_bam_contig_lengths(stream.header(), &loci, &contigs)?;
+    let absent = absent_contigs_note(stream.header(), &loci);
     let sample_name = stream
         .header()
         .sample_name()
@@ -285,7 +286,7 @@ pub(crate) fn harvest_bam_stream<R: Read>(
         locus_reads,
         global_irr_pool,
         irr_sinks_used: false,
-        notes: eviction_note(evicted).into_iter().collect(),
+        notes: absent.into_iter().chain(eviction_note(evicted)).collect(),
     })
 }
 

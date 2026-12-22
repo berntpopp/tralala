@@ -297,9 +297,8 @@ fn open_bam_pool(
     let mut inputs = Vec::with_capacity(paths.len());
     for (i, p) in paths.iter().enumerate() {
         let r = BamIndexedReader::open(p).map_err(|e| match e {
-            IoError::InvalidIndex(m) => IoError::PooledInputs(format!(
-                "'{}': {m}; every one of several --reads inputs must be indexed",
-                p.display()
+            IoError::MissingIndex(_) => IoError::PooledInputs(format!(
+                "{e}; every one of several --reads inputs must be indexed"
             )),
             e => e,
         })?;

@@ -209,21 +209,35 @@ fn profile_bam_stream<R: Read>(
 }
 
 /// Scans `bam_path` sequentially (`'-'` for `stdin`) to compute library insert/read metrics and catalog-free `IRR` counts.
+///
+/// # Errors
+/// A damaged index (sex would be wrong) or an unreadable `BAM`.
 pub fn profile_bam_file(bam_path: &Path) -> Result<BamIrrProfile, IoError> {
     if bam_path == Path::new("-") {
         let stdin = std::io::stdin();
         let stream = BamStreamReader::new(stdin.lock())?;
         return profile_bam_stream(stream, "stdin", Karyotype::Xx);
     }
-    let inferred_sex = BamIndexedReader::open(bam_path).map_or(Karyotype::Xx, |r| {
-        infer_sex_from_index(r.header(), r.index())
-    });
+    let (inferred_sex, note) = match BamIndexedReader::open(bam_path) {
+        Ok(r) => (infer_sex_from_index(r.header(), r.index()), None),
+        Err(IoError::MissingIndex(_)) => (Karyotype::Xx, Some(unindexed_note(bam_path))),
+        Err(e) => return Err(e),
+    };
     let stream = BamStreamReader::open(bam_path)?;
     let fallback_name = bam_path
         .file_stem()
         .and_then(|s| s.to_str())
         .unwrap_or("sample");
-    profile_bam_stream(stream, fallback_name, inferred_sex)
+    let mut profile = profile_bam_stream(stream, fallback_name, inferred_sex)?;
+    profile.notes.extend(note);
+    Ok(profile)
+}
+
+fn unindexed_note(bam_path: &Path) -> String {
+    format!(
+        "'{}' has no .bai or .csi index: inferred_sex is the XX default, not an inference",
+        bam_path.display()
+    )
 }
 
 fn reconcile_profile_mate(

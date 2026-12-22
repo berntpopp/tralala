@@ -359,6 +359,7 @@ fn run_call<W: Write>(args: &CallArgs, stdout_sink: &mut W) -> Result<(), String
     let survival = pool.install(|| sample_tract_survival(args, &fasta, &sinks, &short_model));
     tralala_core::phase::mark("GC tract survival");
     let ds = pool.install(|| harvest_reads(args, &fasta, &raw_loci, fetch))?;
+    print_notes(&ds.notes);
     debug_irr_pool(&ds);
 
     let (sex, sex_report) = call_sex(args.sex, &ds, &short_model.sex);
@@ -577,9 +578,18 @@ fn run_sinks<W: Write>(args: &SinksArgs, stdout_sink: &mut W) -> Result<(), Stri
     }
 }
 
+/// One `tralala: note:` line on `stderr` each.
+fn print_notes(notes: &[String]) {
+    let mut err = io::stderr().lock();
+    for note in notes {
+        let _ = writeln!(err, "tralala: note: {note}");
+    }
+}
+
 fn run_profile<W: Write>(args: &ProfileArgs, stdout_sink: &mut W) -> Result<(), String> {
     let prof = profile_bam_file(&args.bam)
         .map_err(|e| format!("BAM profiling failed on '{}': {e}", args.bam.display()))?;
+    print_notes(&prof.notes);
     if let Some(ref out_path) = args.out {
         let file = File::create(out_path)
             .map_err(|e| format!("failed creating '{}': {e}", out_path.display()))?;

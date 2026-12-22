@@ -48,10 +48,10 @@ impl IndexedAlignments for Reads {
 }
 
 /// Two 60 kb contigs, `CAG` at `c0:20000` and the test motifs' own loci on `c1`.
-struct Fixture {
-    dir: PathBuf,
-    fasta: IndexedFasta,
-    header_bytes: Vec<u8>,
+pub(super) struct Fixture {
+    pub(super) dir: PathBuf,
+    pub(super) fasta: IndexedFasta,
+    pub(super) header_bytes: Vec<u8>,
 }
 
 impl Drop for Fixture {
@@ -61,7 +61,7 @@ impl Drop for Fixture {
 }
 
 impl Fixture {
-    fn new(name: &str) -> Self {
+    pub(super) fn new(name: &str) -> Self {
         let dir = std::env::temp_dir().join(format!("tralala_{name}_{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let mut rng = RngStream::new(5, "NEIGHBOUR_REF");
@@ -123,8 +123,7 @@ impl Fixture {
         .unwrap()
     }
 
-    /// The single-pass harvest of the same records.
-    fn stream(&self, bed: &str, recs: &[BamRecord]) -> HarvestedDataset {
+    pub(super) fn bam_bytes(&self, recs: &[BamRecord]) -> Vec<u8> {
         let mut raw = Vec::new();
         write_bgzf_block(&mut raw, &self.header_bytes).unwrap();
         for r in recs {
@@ -133,6 +132,12 @@ impl Fixture {
             write_bgzf_block(&mut raw, &block).unwrap();
         }
         raw.extend_from_slice(&BGZF_EOF_BLOCK);
+        raw
+    }
+
+    /// The single-pass harvest of the same records.
+    fn stream(&self, bed: &str, recs: &[BamRecord]) -> HarvestedDataset {
+        let raw = self.bam_bytes(recs);
         stream_rescue::harvest_bam_stream(
             BamStreamReader::new(Cursor::new(raw)).unwrap(),
             "t",
@@ -145,7 +150,7 @@ impl Fixture {
 }
 
 /// `n` pairs of `motif` repeat reads on `c0`: R1 from `at.0`, R2 from `at.1`.
-fn pure_pairs(motif: &[u8], n: usize, at: (i32, i32)) -> Vec<BamRecord> {
+pub(super) fn pure_pairs(motif: &[u8], n: usize, at: (i32, i32)) -> Vec<BamRecord> {
     let seq = motif.repeat(150_usize.div_ceil(motif.len()))[..150].to_vec();
     let mut recs = Vec::new();
     for i in 0..n {
@@ -176,7 +181,7 @@ fn pure_pairs(motif: &[u8], n: usize, at: (i32, i32)) -> Vec<BamRecord> {
     recs
 }
 
-fn locus(chrom: &str, start: u64, units: &[&str]) -> String {
+pub(super) fn locus(chrom: &str, start: u64, units: &[&str]) -> String {
     let struc: String = units.iter().map(|u| format!("({u})n")).collect();
     format!(
         "{chrom}\t{start}\t{}\tID={}{start};MOTIFS={};STRUC={struc}\n",
