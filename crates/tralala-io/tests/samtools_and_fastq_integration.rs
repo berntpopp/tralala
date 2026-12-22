@@ -15,13 +15,7 @@ use tralala_io::bam::{
 use tralala_io::bgzf::{DEFAULT_BGZF_WRITE_CHUNK, write_bgzf_stream};
 use tralala_io::fasta::IndexedFasta;
 use tralala_io::fastq::{FastqReader, PairedFastqReader};
-
-fn has_samtools() -> bool {
-    Command::new("samtools")
-        .arg("--version")
-        .output()
-        .is_ok_and(|o| o.status.success())
-}
+use tralala_io::test_support::samtools_ready;
 
 fn append_chr4_anchor_and_mate(raw_bam: &mut Vec<u8>) -> Result<(), IoError> {
     let anchor = BamRecord {
@@ -157,7 +151,7 @@ fn assert_indexed_queries(bam_path: &Path, idx_path: &Path) -> Result<(), IoErro
 
 #[test]
 fn samtools_bai_csi_and_faidx_interoperate_with_tralala_io() -> Result<(), IoError> {
-    if !has_samtools() {
+    if !samtools_ready("samtools_bai_csi_and_faidx_interoperate_with_tralala_io")? {
         return Ok(());
     }
     let dir = std::env::temp_dir().join(format!("tralala_samtools_it_{}", std::process::id()));

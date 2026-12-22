@@ -238,7 +238,7 @@ fn decode_lite_matches_full_except_qual_and_cpg_and_promotes_cg_tag() {
 
 #[test]
 fn raw_reference_end0_matches_full_decode_and_defers_cg_placeholder() {
-    use super::super::reader::{encode_bam_record, raw_reference_end0};
+    use super::super::{encode::encode_bam_record, reader::raw_reference_end0};
     use crate::bgzf::VirtualOffset;
     let raw_block = |rec: &BamRecord| {
         let mut out = Vec::new();
