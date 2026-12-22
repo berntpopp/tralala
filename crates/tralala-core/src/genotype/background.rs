@@ -14,16 +14,22 @@ use crate::seq::repeat_edits;
 /// Most common contig id among mapped reads overlapping the locus (ties: smallest id), if any.
 /// A majority, not the first read: a rescued mate on another contig at these coordinates may lead.
 pub(crate) fn locus_contig(reads: &[RawReadRecord], locus: &LocusSpec) -> Option<i32> {
+    let mapped = reads.iter().filter(|r| !r.is_unmapped());
+    majority_contig(mapped.map(|r| (r.ref_id, (r.pos0, r.end0))), locus)
+}
+
+/// [`locus_contig`] from the `(contig id, [pos0, end0))` of the mapped reads.
+pub(crate) fn majority_contig(
+    placed: impl Iterator<Item = (i32, (i64, i64))>,
+    locus: &LocusSpec,
+) -> Option<i32> {
     let (start, end) = (
         i64::try_from(locus.start0).ok()?,
         i64::try_from(locus.end).ok()?,
     );
     let mut counts: BTreeMap<i32, usize> = BTreeMap::new();
-    for r in reads
-        .iter()
-        .filter(|r| !r.is_unmapped() && r.pos0 < end && r.end0 > start)
-    {
-        *counts.entry(r.ref_id).or_default() += 1;
+    for (id, _) in placed.filter(|&(_, (pos0, end0))| pos0 < end && end0 > start) {
+        *counts.entry(id).or_default() += 1;
     }
     counts
         .into_iter()

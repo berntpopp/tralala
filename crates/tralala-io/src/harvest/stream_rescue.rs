@@ -6,7 +6,9 @@ use std::io::Read;
 use rayon::prelude::*;
 use rustc_hash::FxHashMap;
 use tralala_core::catalog::LocusSpec;
-use tralala_core::genotype::{GlobalIrrPool, HeldRead, ReadBag, ShortModelParams, TechMode};
+use tralala_core::genotype::{
+    GlobalIrrPool, HeldRead, LocusRefContext, ReadBag, ShortModelParams, TechMode,
+};
 
 use crate::bam::{BamRecord, BamStreamReader};
 use crate::error::IoError;
@@ -18,7 +20,7 @@ use crate::harvest::locus_spans::{
 use crate::harvest::pending::{PassAt, PendingMates, SortedPass, eviction_note};
 use crate::harvest::read_ahead::{BATCH_BASES, BATCH_READS, for_each_batch};
 use crate::harvest::sink::{
-    CatalogMotifTable, PendingIrrTracker, compile_catalog_motif_table, irr_read_purity,
+    CatalogMotifTable, HeldLoci, PendingIrrTracker, compile_catalog_motif_table, irr_read_purity,
     pooled_counts,
 };
 use crate::harvest::{
@@ -271,9 +273,18 @@ impl<'a> StreamHarvest<'a> {
     }
 
     /// The pool, the bags and the number of reads given up at the pending bound.
-    fn finish(self, model: &ShortModelParams) -> (GlobalIrrPool, Vec<ReadBag>, u64) {
+    fn finish(
+        self,
+        ref_contexts: &[LocusRefContext],
+        model: &ShortModelParams,
+    ) -> (GlobalIrrPool, Vec<ReadBag>, u64) {
         let evicted = self.tracker.evicted() + self.mates.pre_locus_mates.evicted();
-        let held = (self.env.loci, &self.locus_reads[..], model);
+        let held = HeldLoci {
+            loci: self.env.loci,
+            ref_contexts,
+            bags: &self.locus_reads,
+            model,
+        };
         let holding = |q: &[u8]| self.mates.loci_holding_pair(q);
         let pool = GlobalIrrPool {
             counts_by_motif: pooled_counts(self.tracker, held, holding),
@@ -328,7 +339,7 @@ pub(crate) fn harvest_bam_stream<R: Read + Send>(
             }
         },
     )?;
-    let (global_irr_pool, locus_reads, evicted) = harvest.finish(&model);
+    let (global_irr_pool, locus_reads, evicted) = harvest.finish(&prep.ref_contexts, &model);
     Ok(HarvestedDataset {
         sample_name,
         header_samples,

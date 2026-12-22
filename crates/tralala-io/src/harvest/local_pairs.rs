@@ -2,21 +2,40 @@
 //!
 //! The genotyper hands a locus's own pure pairs back to the pool; any other pair it holds (a
 //! neighbour's `GAA` pair next to a `CAG` locus) it never does. So a held pair counts here
-//! unless a locus holding both mates keeps it by [`LocusPairRule`], the genotyper's own rule:
-//! exactly once either way. The indexed sweep, its body skip and the stream path all ask here.
+//! unless a locus holding both mates keeps it by [`LocusPairRule`], the genotyper's own rule: as
+//! such a pure pair, or as an anchored in-repeat read. Either way it is in-repeat evidence once.
+//! The indexed sweep, its body skip and the stream path all ask here.
 
-use std::cell::OnceCell;
 use std::collections::BTreeMap;
 
 use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 use tralala_core::catalog::LocusSpec;
-use tralala_core::genotype::{HeldRead, LocusPairRule, ReadBag, ShortModelParams};
+use tralala_core::genotype::{HeldRead, LocusPairRule, LocusRefContext, ReadBag, ShortModelParams};
 
 use crate::harvest::sink::coalesce_genomic_intervals;
 
-/// The loci, their read bags, and the model whose pair rule applies.
-pub(crate) type HeldLoci<'a> = (&'a [LocusSpec], &'a [ReadBag], &'a ShortModelParams);
+/// The loci, their reference contexts and read bags, and the model whose pair rule applies.
+#[derive(Clone, Copy)]
+pub(crate) struct HeldLoci<'a> {
+    pub(crate) loci: &'a [LocusSpec],
+    pub(crate) ref_contexts: &'a [LocusRefContext],
+    pub(crate) bags: &'a [ReadBag],
+    pub(crate) model: &'a ShortModelParams,
+}
+
+impl<'a> HeldLoci<'a> {
+    pub(crate) const fn with_bags(self, bags: &'a [ReadBag]) -> Self {
+        Self { bags, ..self }
+    }
+
+    /// The pair rule of locus `i`, with its reads.
+    fn rule(self, i: usize) -> Option<(&'a ReadBag, LocusPairRule<'a>)> {
+        let (locus, bag) = (self.loci.get(i)?, self.bags.get(i)?);
+        let at = (locus, self.ref_contexts.get(i));
+        Some((bag, LocusPairRule::new(at, bag, self.model)))
+    }
+}
 
 /// `[start, end)` intervals per contig id.
 type Intervals = BTreeMap<usize, Vec<(u64, u64)>>;
@@ -76,24 +95,21 @@ fn for_each_pair<'b>(
 /// The names a sweep of `windows` must pass over: complete pairs a locus keeps, and pairs with
 /// one mate outside the windows, which cannot complete there. Pairs entirely outside need no
 /// name, as the sweep never meets them, unless reads may have moved.
-pub(super) fn withheld_pairs(
-    (loci, bags, model): HeldLoci<'_>,
-    windows: &SweptWindows,
-) -> FxHashSet<Vec<u8>> {
-    let per_locus: Vec<Vec<Vec<u8>>> = loci
-        .par_iter()
-        .zip(bags)
-        .map(|(locus, bag)| {
-            let (rule, mut out) = (OnceCell::new(), Vec::new());
+pub(super) fn withheld_pairs(held: HeldLoci<'_>, windows: &SweptWindows) -> FxHashSet<Vec<u8>> {
+    let per_locus: Vec<Vec<Vec<u8>>> = (0..held.loci.len())
+        .into_par_iter()
+        .map(|i| {
+            let mut out = Vec::new();
+            let Some((bag, rule)) = held.rule(i) else {
+                return out;
+            };
             for_each_pair(
                 bag,
                 |_| true,
                 |a, b| {
                     let withheld = match (windows.hold(a), windows.hold(b)) {
                         (false, false) => windows.moved_reads,
-                        (true, true) => rule
-                            .get_or_init(|| LocusPairRule::new(locus, model))
-                            .keeps(&a.seq(), &b.seq()),
+                        (true, true) => rule.keeps(a, b),
                         _ => true,
                     };
                     if withheld {
@@ -109,21 +125,21 @@ pub(super) fn withheld_pairs(
 
 /// Of the names listed per locus index in `at`, those whose pair that locus holds and keeps.
 pub(crate) fn kept_pairs<'n>(
-    (loci, bags, model): HeldLoci<'_>,
+    held: HeldLoci<'_>,
     at: &BTreeMap<usize, FxHashSet<&'n [u8]>>,
 ) -> FxHashSet<&'n [u8]> {
     let kept: Vec<Vec<&'n [u8]>> = at
         .par_iter()
         .map(|(&i, names)| {
-            let (Some(locus), Some(bag)) = (loci.get(i), bags.get(i)) else {
-                return Vec::new();
+            let mut out = Vec::new();
+            let Some((bag, rule)) = held.rule(i) else {
+                return out;
             };
-            let (rule, mut out) = (LocusPairRule::new(locus, model), Vec::new());
             for_each_pair(
                 bag,
                 |q| names.contains(q),
                 |a, b| {
-                    if rule.keeps(&a.seq(), &b.seq()) {
+                    if rule.keeps(a, b) {
                         out.extend(names.get(a.qname()).copied());
                     }
                 },
@@ -171,9 +187,15 @@ mod tests {
         ]);
         let (bags, model) = ([ReadBag::from(bag)], ShortModelParams::default());
         let windows = BTreeMap::from([(0, vec![(500, 900)])]);
+        let held = HeldLoci {
+            loci: &loci,
+            ref_contexts: &[],
+            bags: &bags,
+            model: &model,
+        };
         let names = |moved: bool| {
             let swept = SweptWindows::new((&windows, 0), moved);
-            let mut v: Vec<_> = withheld_pairs((&loci, &bags, &model), &swept)
+            let mut v: Vec<_> = withheld_pairs(held, &swept)
                 .into_iter()
                 .map(|n| String::from_utf8(n).unwrap())
                 .collect();
