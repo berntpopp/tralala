@@ -23,6 +23,12 @@ md-5 = { workspace = true, optional = true }
 [features]
 # CRAM input (design §4.7): pure-Rust noodles; adds the bzip2-1.0.6 licence (ADR 0001).
 cram = ["dep:noodles-bam", "dep:noodles-core", "dep:noodles-cram", "dep:noodles-fasta", "dep:noodles-sam", "dep:md-5"]
+# Fixture writers, whole-region conveniences and the `samtools` helper that only tests call. The
+# workspace's test targets turn it on (dev-dependencies below and in `tralala-cli`).
+test-support = []
+
+[dev-dependencies]
+tralala-io = { path = ".", features = ["test-support"] }
 
 [lints]
 workspace = true

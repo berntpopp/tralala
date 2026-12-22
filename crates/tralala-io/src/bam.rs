@@ -1,6 +1,8 @@
 //! Binary `BAM\x01` header & record decoder and indexed/stream readers.
 
 mod aux;
+#[cfg(any(test, feature = "test-support"))]
+mod encode;
 mod map_batch;
 mod reader;
 mod span_file;
@@ -14,8 +16,10 @@ use crate::error::IoError;
 
 #[cfg(feature = "cram")]
 pub(crate) use aux::USED_AUX_TAGS;
+#[cfg(any(test, feature = "test-support"))]
+pub use encode::encode_bam_record;
 pub(crate) use map_batch::MapBatch;
-pub use reader::{BamIndexedReader, BamStreamReader, encode_bam_header, encode_bam_record};
+pub use reader::{BamIndexedReader, BamStreamReader, encode_bam_header};
 
 const BAM_NIBBLE_TO_ACGTN: [u8; 16] = *b"NACNGNNNTNNNNNNN";
 pub(crate) const FIXED_RECORD_HEADER_BYTES: usize = 32;
@@ -404,7 +408,7 @@ impl BamRecord {
     }
 
     /// Returns `true` if this record is placed on `ref_id` and overlaps `[start0, end)`.
-    #[inline]
+    #[cfg(any(test, feature = "test-support"))]
     #[must_use]
     pub fn overlaps(&self, ref_id: usize, start0: u64, end: u64) -> bool {
         let Ok(rid) = usize::try_from(self.ref_id) else {
@@ -473,7 +477,7 @@ impl BamRecord {
     }
 
     /// Mean `CpG` 5mC modification probability in `[0.0, 1.0]` across `[0, seq.len())`.
-    #[inline]
+    #[cfg(any(test, feature = "test-support"))]
     #[must_use]
     pub fn cpg_methylation_mean(&self) -> Option<f32> {
         self.cpg_methylation_in_query_range(0, self.seq.len())

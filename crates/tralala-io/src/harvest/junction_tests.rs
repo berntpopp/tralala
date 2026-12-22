@@ -307,10 +307,8 @@ fn junction_routing_is_off_by_default() {
 }
 
 fn run_samtools(args: &[&str]) -> bool {
-    std::process::Command::new("samtools")
-        .args(args)
-        .output()
-        .is_ok_and(|o| o.status.success())
+    crate::test_support::samtools(args).unwrap();
+    true
 }
 
 fn write_junction_sam(sam: &std::path::Path, c0_len: usize, c1_len: usize, pairs: &[BamRecord]) {
@@ -427,7 +425,11 @@ fn route_cram_and_check(
 /// `CRAM` preserves `next_ref_id`/`next_pos0` so mapped mates are fetched identically to `BAM`.
 #[test]
 fn route_junctions_preserves_bam_qualities_and_cram_mate_parity() {
-    if !run_samtools(&["--version"]) {
+    if !crate::test_support::samtools_ready(
+        "route_junctions_preserves_bam_qualities_and_cram_mate_parity",
+    )
+    .unwrap()
+    {
         return;
     }
     let dir = std::env::temp_dir().join(format!("tralala_jx_bc_{}", std::process::id()));
@@ -524,7 +526,11 @@ fn check_lite_filter_parity<R: IndexedAlignments>(rdr: &mut R, iv: &[(u64, u64)]
 
 #[test]
 fn lite_filter_skip_and_drop_match_full_decode_on_bam_and_cram() {
-    if !run_samtools(&["--version"]) {
+    if !crate::test_support::samtools_ready(
+        "lite_filter_skip_and_drop_match_full_decode_on_bam_and_cram",
+    )
+    .unwrap()
+    {
         return;
     }
     let dir = std::env::temp_dir().join(format!("tralala_lite_filt_{}", std::process::id()));
