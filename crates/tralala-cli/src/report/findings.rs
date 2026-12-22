@@ -110,7 +110,7 @@ pub(super) fn motif_html(motifs: &[String]) -> String {
 }
 
 /// `(flag, what it means, suggested follow-up)`; meanings follow the caller's code and `VCF` headers.
-const FLAGS: [(&str, &str, &str); 31] = [
+const FLAGS: [(&str, &str, &str); 32] = [
     (
         "POOL_ONLY",
         "Expansion beyond read length suggested only by in-repeat read pairs pooled from the genome; the size cannot be determined from short reads.",
@@ -142,6 +142,11 @@ const FLAGS: [(&str, &str, &str); 31] = [
         "Confirm with more long-read depth or an orthogonal method.",
     ),
     (
+        "LONGER_READS",
+        "Amplicon or Cas9 short reads: some templates reach past the longest called allele, but too few or too inconsistent to call a longer one. A poorly amplified expansion looks like this.",
+        "Do not read the call as normal: confirm with repeat-primed PCR, Southern blot or long reads.",
+    ),
+    (
         "SECOND_ALLELE_SUSPECT",
         "One allele is called, but a few long reads show a clearly different length, or end inside a clearly longer repeat, and at this depth a second allele could have given that few. When that allele would change the clinical status, the locus is not classified.",
         "Look at the read lengths; confirm with more long-read depth or an orthogonal method.",
@@ -168,7 +173,7 @@ const FLAGS: [(&str, &str, &str); 31] = [
     ),
     (
         "LowerBound",
-        "An allele longer than the reads is a lower bound (its CI is the interval that set the band; the allele is longer than the reads): the motif's GC content lies outside the range the sample was fitted on, and too few in-repeat read pairs show such reads are kept.",
+        "An allele longer than the reads is a lower bound: the real size can be larger. Either the motif's GC content lies outside the range the sample was fitted on and too few in-repeat read pairs show such reads are kept, or, in amplicon and Cas9 data, no read encloses the allele.",
         "Size the allele by long reads or RP-PCR.",
     ),
     (

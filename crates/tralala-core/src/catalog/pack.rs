@@ -545,7 +545,7 @@ fn collect_canonical_motifs(motifs_ref_oriented: &[Vec<u8>]) -> Vec<Vec<u8>> {
 /// Compiles a `tralala-locus-pack/1` JSON string for genome `build`, optionally resolving `ReferenceGap`s.
 ///
 /// An unknown key, label or rule, or an inconsistent band or segment name, is an error naming
-/// the pack and the field ([`check_pack`]).
+/// the pack and the field (`check_pack`).
 pub fn load_pack_json_with_ref(
     json_str: &str,
     build: &str,
