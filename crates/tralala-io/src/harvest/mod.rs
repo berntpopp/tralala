@@ -121,16 +121,17 @@ pub fn infer_sex_from_locus_depth(
     p.karyotype_from_locus_depth(&mut x, &mut auto)
 }
 
-/// Mapped primary non-duplicate reads overlapping `[start0 - flank, end + flank)`: paralog
+/// Mapped primary reads, neither QC-fail nor duplicate, overlapping `[start0 - flank, end + flank)`: paralog
 /// and rescued reads placed elsewhere do not count.
 fn flank_depth(l: &LocusSpec, bag: &ReadBag) -> u32 {
+    const SKIP: u16 = 0x4 | 0x100 | 0x200 | 0x400 | 0x800;
     let lo = i64::try_from(l.start0.saturating_sub(l.flank_bp)).unwrap_or(i64::MAX);
     let hi = i64::try_from(l.end.saturating_add(l.flank_bp)).unwrap_or(i64::MAX);
-    let n = bag
-        .heads()
-        .iter()
-        .filter(|r| r.flag & 0xD04 == 0 && !r.off_target && r.pos0 < hi && r.end0 > lo)
-        .count();
+    let counts = |r: &&HeldRead| {
+        let (pos0, end0) = r.ref_span();
+        r.flag() & SKIP == 0 && !r.is_off_target() && pos0 < hi && end0 > lo
+    };
+    let n = bag.iter().filter(counts).count();
     u32::try_from(n).unwrap_or(u32::MAX)
 }
 
