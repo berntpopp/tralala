@@ -15,7 +15,8 @@ use crate::genotype::types::RawReadRecord;
 /// partial decomposes bounds nothing: it is no repeat (`HG002` `chr14` `CCTT` 20,20: a junk read
 /// end after a look-alike flank piece kept 120 bp and called 20,132).
 /// Sets `sp.min_repeat_bp` to it, and `sp.far_tail` to the bounding tail with the peak of its
-/// far-flank ratios past its end (index 0 is the tail itself).
+/// far-flank ratios past its end (index 0 is the tail itself); at mixed unit lengths only in a
+/// fixed-end library, without a peak.
 pub(super) fn spanning_repeat_bound(
     sp: &mut SpanningPairFrag,
     (r1, r2): (&RawReadRecord, &RawReadRecord),
@@ -29,6 +30,16 @@ pub(super) fn spanning_repeat_bound(
     let loose = raw_bp.saturating_sub(env.p.spanning_mixed_unit_slack_bp);
     if motifs.iter().any(|m| m.len() != unit as usize) {
         sp.min_repeat_bp = loose;
+        // One end of a fixed-end library is every template's: a few flank bases past the slack
+        // passed for the short allele in all of them. Weighed like a single read's tail; without a
+        // peak the general model, which this locus may fall back to, keeps the unit bound.
+        if env.fixed_ends {
+            sp.far_tail = [(r1, h1), (r2, h2)]
+                .into_iter()
+                .filter_map(|(r, h)| try_flanking_partial(r, h, 0, env, scratch))
+                .max_by_key(|p| p.overhang_bp)
+                .map(|p| (p, f64::NEG_INFINITY));
+        }
         return;
     }
     let bound = [(r1, h1), (r2, h2)]

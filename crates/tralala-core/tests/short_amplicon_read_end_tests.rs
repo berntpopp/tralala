@@ -397,3 +397,103 @@ fn a_repeat_like_flank_before_the_adapter_still_anchors() -> TestResult {
     }
     Ok(())
 }
+
+/// Pack `id` between its own flanks (hg38) in random genome.
+fn between_its_flanks(id: &str) -> Result<SynthShortWindow, Box<dyn Error>> {
+    let all = include_str!("fixtures/pack_flanks_hg38.tsv");
+    let line = (all.lines()).find(|l| l.split('\t').next() == Some(id));
+    let parts: Vec<&[u8]> = (line.ok_or("no such pack")?.split('\t').skip(1))
+        .map(str::as_bytes)
+        .collect();
+    let random = window(20)?;
+    let left_flank = [random.left_flank.as_slice(), parts[0]].concat();
+    let right_flank = [parts[2], random.right_flank.as_slice()].concat();
+    let mut locus = pack(id)?;
+    locus.start0 = left_flank.len() as u64;
+    locus.end = locus.start0 + parts[1].len() as u64;
+    let genome = [&left_flank[..], parts[1], &right_flank].concat();
+    let ref_ctx = LocusRefContext::from_window(&locus, 0, &genome)?;
+    Ok(SynthShortWindow {
+        locus,
+        ref_ctx,
+        left_flank,
+        right_flank,
+    })
+}
+
+/// 30 pairs of each of two `alleles` with `flank` bp on both sides.
+fn pairs(win: &SynthShortWindow, alleles: [&[u8]; 2], flank: usize) -> LocusCall {
+    let mut all = Vec::new();
+    for (a, allele) in alleles.iter().enumerate() {
+        for i in 0..30 {
+            let name = format!("a{a}_{i}");
+            all.extend(reads(
+                win,
+                (&name, allele, (flank, flank)),
+                &[FORWARD, REVERSE],
+            ));
+        }
+    }
+    genotype(win, &all)
+}
+
+/// Pairs of an expansion whose mates end 5 or 6 bp past the length of the short allele: within
+/// the slack of a locus with units of unequal length, all of them passed for the short allele,
+/// and it was called twice, `PASS`, `unaffected`.
+#[test]
+fn a_pair_a_few_bases_past_the_short_allele_shows_a_longer_one() -> TestResult {
+    let fame8 = |n: usize| {
+        [
+            &b"TTTTATTTTATTTTATATTTTATTTTATTATTTTATTTTATTTTATTTTATTTTATTA"[..],
+            &b"TTTTA".repeat(n),
+        ]
+        .concat()
+    };
+    let cases = [
+        ("FRDA_FXN", 121, b"GAA".repeat(8), b"GAA".repeat(75), 8),
+        (
+            "CANVAS_RFC1",
+            104,
+            b"AAAAG".repeat(8),
+            b"AAAAG".repeat(61),
+            8,
+        ),
+        ("FAME8_RAI1", 36, fame8(10), fame8(68), 23),
+    ];
+    for (id, flank, short, long, units_short) in cases {
+        let win = between_its_flanks(id)?;
+        let c = pairs(&win, [&short, &long], flank);
+        assert_eq!(c.alleles[0].repcn, units_short, "{id}: {c:?}");
+        assert!(c.lower_bound_bp.is_some() && c.gq < 15, "{id}: {c:?}");
+        // The homozygote keeps its clean call.
+        let c = pairs(&win, [&short, &short], flank);
+        assert_eq!(units(&c), [units_short; 2], "{id}: {c:?}");
+        assert!(c.gq >= 60 && c.str_flags.is_empty(), "{id}: {c:?}");
+        assert_eq!(c.str_zyg.as_deref(), Some("unaffected"), "{id}");
+    }
+    Ok(())
+}
+
+/// `HFG_HOXA13-I` 25/95: each mate holds 16 bp of the repeat, and its two ends look alike but for
+/// one base. Merged there, the pairs of both alleles enclosed 5 units: 5/5, `GQ` 99, `PASS`.
+#[test]
+fn repeat_ends_that_look_alike_are_no_mate_overlap() -> TestResult {
+    let win = between_its_flanks("HFG_HOXA13-I")?;
+    let allele = |n: usize| {
+        let parts = [
+            &b"GGCAGC"[..],
+            &b"CGC".repeat(n - 11),
+            b"TGCAGCCGCTGCTGCAGCCGCCGCCGC",
+        ];
+        parts.concat()
+    };
+    let c = pairs(&win, [&allele(25), &allele(95)], 134);
+    assert_eq!(c.read_counts.enclosing, 0, "{c:?}");
+    assert!(c.lower_bound_bp.is_some() && c.gq < 15, "{c:?}");
+    assert_ne!(c.str_zyg.as_deref(), Some("unaffected"));
+    // Mates that do overlap, by 20 bp of flank and more, still enclose the tract.
+    let c = pairs(&win, [&allele(14), &allele(16)], 90);
+    assert_eq!((units(&c), c.read_counts.enclosing), (vec![14, 16], 60));
+    assert!(c.gq >= 60, "{c:?}");
+    Ok(())
+}
