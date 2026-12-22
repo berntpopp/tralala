@@ -12,10 +12,13 @@ use crate::catalog::{ClassBranch, CompiledSegment, LocusSpec, SegmentLengthPrior
 use crate::error::CoreError;
 use crate::num::usize_to_f64;
 
+#[path = "chain_align.rs"]
+mod chain_align;
 #[path = "consensus_edge.rs"]
 mod edge;
 #[path = "consensus_slot.rs"]
 mod slot;
+use chain_align::{ChainPattern, align_chain_to_guide};
 use slot::UnitPileupSlot;
 
 /// Single spanning repeat slice observation for a phased haplotype cluster.
@@ -173,23 +176,6 @@ fn map_read_unit_to_target(ord0: usize, read_n: usize, target_n: usize) -> Optio
     }
 }
 
-fn unit_chain_distance(a: &[u16], b: &[u16]) -> u32 {
-    let m = b.len();
-    let mut prev: Vec<u32> = (0..=u32::try_from(m).unwrap_or(0)).collect();
-    let mut cur = vec![0_u32; m + 1];
-    for (i, &ua) in a.iter().enumerate() {
-        cur[0] = u32::try_from(i + 1).unwrap_or(u32::MAX);
-        for (j, &ub) in b.iter().enumerate() {
-            let diag = prev[j] + if ua == ub { 0 } else { 3 };
-            let up = prev[j + 1] + 1;
-            let left = cur[j] + 1;
-            cur[j + 1] = diag.min(up).min(left);
-        }
-        std::mem::swap(&mut prev, &mut cur);
-    }
-    prev[m]
-}
-
 /// Distinct non-empty chains in first-seen order, with multiplicities (#35).
 fn unique_chains(chains: &[Vec<u16>]) -> Vec<(&[u16], u32)> {
     let mut slot: BTreeMap<&[u16], usize> = BTreeMap::new();
@@ -205,24 +191,26 @@ fn unique_chains(chains: &[Vec<u16>]) -> Vec<(&[u16], u32)> {
 }
 
 /// Medoid unit chain, scored over distinct chains weighted by multiplicity: deep clusters
-/// repeat a few chains, and the first-seen order keeps the first minimum of the full scan.
+/// repeat a few chains, and the first-seen order keeps the first minimum of the full scan. The
+/// distance is symmetric, so each pair is aligned once.
 fn select_guide_unit_chain(chains: &[Vec<u16>], target_n: usize, primary_u: u16) -> Vec<u16> {
     let uniq = unique_chains(chains);
-    let exact: Vec<&[u16]> = uniq
-        .iter()
-        .map(|u| u.0)
-        .filter(|c| c.len() == target_n)
-        .collect();
-    let pool: Vec<&[u16]> = if exact.is_empty() {
-        uniq.iter().map(|u| u.0).collect()
-    } else {
-        exact
-    };
-    let Some(&best) = pool.iter().min_by_key(|cand| {
-        uniq.iter()
-            .map(|&(c, n)| n * unit_chain_distance(cand, c))
-            .sum::<u32>()
-    }) else {
+    let any_exact = uniq.iter().any(|u| u.0.len() == target_n);
+    let in_pool = |c: &[u16]| !any_exact || c.len() == target_n;
+    let mut sums = vec![0_u32; uniq.len()];
+    let mut scratch = Vec::new();
+    for (i, &(a, n_a)) in uniq.iter().enumerate() {
+        let pattern = ChainPattern::new(a);
+        for (j, &(b, n_b)) in uniq.iter().enumerate().skip(i + 1) {
+            if in_pool(a) || in_pool(b) {
+                let d = pattern.distance(b, &mut scratch);
+                sums[i] += n_b * d;
+                sums[j] += n_a * d;
+            }
+        }
+    }
+    let pool = uniq.iter().zip(&sums).filter(|(u, _)| in_pool(u.0));
+    let Some((&(best, _), _)) = pool.min_by_key(|(_, sum)| **sum) else {
         return vec![primary_u; target_n];
     };
     if best.len() == target_n {
@@ -235,57 +223,6 @@ fn select_guide_unit_chain(chains: &[Vec<u16>], target_n: usize, primary_u: u16)
         }
     }
     guide
-}
-
-/// Maps read units to guide slots; a substitution costs `3`, or `2` (a gap pair) at a `lone`
-/// slot: at `3` all reads gapped around the medoid guide's lone noise unit, leaving its own
-/// error the slot's only vote (`FAME1` `TGAAA` in a `TAAAA` tract, #88).
-fn align_chain_to_guide(read_chain: &[u16], guide: &[u16], lone: &[bool]) -> Vec<Option<usize>> {
-    let m = read_chain.len();
-    let n = guide.len();
-    if m == 0 || n == 0 {
-        return vec![None; m];
-    }
-    let stride = n + 1;
-    let mut ops = vec![0_u8; (m + 1) * stride];
-    ops[1..=n].fill(2);
-    let mut prev: Vec<u32> = (0..=u32::try_from(n).unwrap_or(0)).collect();
-    let mut cur = vec![0_u32; stride];
-    for (i, &ru) in read_chain.iter().enumerate() {
-        ops[(i + 1) * stride] = 1;
-        cur[0] = u32::try_from(i + 1).unwrap_or(u32::MAX);
-        for (j, &gu) in guide.iter().enumerate() {
-            let sub = if lone.get(j) == Some(&true) { 2 } else { 3 };
-            let diag = prev[j] + if ru == gu { 0 } else { sub };
-            let up = prev[j + 1] + 1;
-            let left = cur[j] + 1;
-            if diag <= up && diag <= left {
-                cur[j + 1] = diag;
-                ops[(i + 1) * stride + j + 1] = 0;
-            } else if up <= left {
-                cur[j + 1] = up;
-                ops[(i + 1) * stride + j + 1] = 1;
-            } else {
-                cur[j + 1] = left;
-                ops[(i + 1) * stride + j + 1] = 2;
-            }
-        }
-        std::mem::swap(&mut prev, &mut cur);
-    }
-    let mut mapping = vec![None; m];
-    let (mut i, mut j) = (m, n);
-    while i > 0 || j > 0 {
-        match ops[i * stride + j] {
-            0 => {
-                mapping[i - 1] = Some(j - 1);
-                i -= 1;
-                j -= 1;
-            }
-            1 => i -= 1,
-            _ => j -= 1,
-        }
-    }
-    mapping
 }
 
 /// `(seq, quals, segment_counts, spans, unit_chain)`: `unit_chain[k]` is span `k`'s retallied
@@ -408,8 +345,9 @@ fn pile_by_guide(
     (guide, lone): (&[u16], &[bool]),
     slots: &mut [UnitPileupSlot],
 ) {
+    let pattern = ChainPattern::new(guide);
     for ((sp, qp, _, spans, _), chain) in decomps.iter().zip(chains) {
-        let map = align_chain_to_guide(chain, guide, lone);
+        let map = align_chain_to_guide(chain, (guide, &pattern), lone);
         let seg_spans = spans.iter().filter(|s| usize::from(s.seg_idx) == seg_idx);
         for (span, &slot_opt) in seg_spans.zip(&map) {
             let (s, e) = (span.start_byte as usize, span.end_byte as usize);
