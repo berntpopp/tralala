@@ -38,6 +38,14 @@ pub(crate) struct AllocatedIrrEvidence {
     pub(crate) capture_efficiency: f64,
 }
 
+impl AllocatedIrrEvidence {
+    /// The capture efficiency; unset (`0`) counts every pair.
+    fn eta(&self) -> f64 {
+        let set = self.capture_efficiency > 0.0;
+        if set { self.capture_efficiency } else { 1.0 }
+    }
+}
+
 #[derive(Debug, Clone)]
 struct GridPoint {
     repcn: u32,
@@ -250,11 +258,7 @@ fn build_model_tables(
     let (bucket_masks, pirr_counts) = group_irr_buckets(branches, &obs_motifs, &obs_counts);
     let frd_rates = build_frd_vector(frags, profile);
     let l_ref_i = i64::try_from(locus_ref_bp).unwrap_or(0);
-    let eta = if alloc.capture_efficiency > 0.0 {
-        alloc.capture_efficiency
-    } else {
-        1.0
-    };
+    let eta = alloc.eta();
     let mut points = Vec::new();
     for (b_i, branch) in branches.iter().enumerate() {
         let seg = seg_states

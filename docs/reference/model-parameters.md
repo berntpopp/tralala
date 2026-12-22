@@ -29,7 +29,7 @@ Numeric-safety clamps (log floors, `exp` clamps, the `GQ` cap) and geometry stay
 | --- | --- |
 | Top-level keys and their meaning (likelihood, anchors, stutter, purity, candidate grid, long-read clustering, mosaic) | [`crates/tralala-core/src/genotype/params.rs`](../../crates/tralala-core/src/genotype/params.rs): each field's doc comment gives its default and why |
 | Top-level default values | [`crates/tralala-core/src/genotype/params_default.rs`](../../crates/tralala-core/src/genotype/params_default.rs) |
-| Validation rules | [`crates/tralala-core/src/genotype/params_rules.rs`](../../crates/tralala-core/src/genotype/params_rules.rs) |
+| Validation rules | [`crates/tralala-core/src/genotype/params_rules.rs`](../../crates/tralala-core/src/genotype/params_rules.rs), applied by [`params_validate.rs`](../../crates/tralala-core/src/genotype/params_validate.rs) |
 
 Each nested section is a struct in its own module, with its defaults next to it:
 
@@ -39,6 +39,7 @@ Each nested section is a struct in its own module, with its defaults next to it:
 | `sex` | `--sex auto` thresholds (see below) | [`catalog/contig.rs`](../../crates/tralala-core/src/catalog/contig.rs) |
 | `sink_gate` | Sink-tract fetching, mate-rescue density guard, pool-only and capture gates | [`genotype/sink_gate.rs`](../../crates/tralala-core/src/genotype/sink_gate.rs) |
 | `pass_gq` | `LowGQ` floors (15 short, 10 long), `THIN_PM1`, band-certain long-read pass, `UNENCLOSABLE` cap | [`genotype/pass_gq.rs`](../../crates/tralala-core/src/genotype/pass_gq.rs) |
+| `amplicon` | Amplicon and Cas9 short reads: how partial reads and pairs that enclose nothing count, `LONGER_READS` | [`genotype/amplicon_bound.rs`](../../crates/tralala-core/src/genotype/amplicon_bound.rs) |
 | `read_guard` | Single-read guards on a short-read call | [`genotype/read_guard.rs`](../../crates/tralala-core/src/genotype/read_guard.rs) |
 | `depth_temper` | Tempering of a call no read encloses | [`genotype/depth_temper.rs`](../../crates/tralala-core/src/genotype/depth_temper.rs) |
 | `compound` | Compound catalogue loci sized per counted segment | [`genotype/compound_split.rs`](../../crates/tralala-core/src/genotype/compound_split.rs) |

@@ -17,7 +17,7 @@ that sets it.
 | `LowSupport` | A second allele at `GQ` 5 or less with no enclosing or in-repeat support (short reads), a short-read het whose minor allele has at most 2 reads at under 15% of 10 or more enclosing reads (`pass_gq.thin_het_max_minor_reads`, `thin_het_max_minor_share`, `thin_het_min_enclosing`; an enclosing read counts for the allele nearer its length in bp, and partial reads past the other allele count for a longer minor allele), or an allele from a single spanning long read |
 | `LowDepth` | Fewer than 4 reads or pairs of any kind, and no paired in-repeat pairs |
 | `SumRidge` | A biallelic expansion longer than the fragments: only the sum of the two alleles is well defined (`INFO/BIALLELIC_RIDGE`, `SUMCN`, `SUMCI`, `BOTH_GE`) |
-| `LowerBound` | An allele is longer than the reads can show (`lower_bound_bp` in the JSON). The motif GC lies outside the flank GC the sample was fitted on, and too few pure in-repeat pairs show that such reads survive, so the size is a lower bound. `REPCI` stays the interval that set `STR_BAND` |
+| `LowerBound` | An allele is longer than the reads can show (`lower_bound_bp` in the JSON). The motif GC lies outside the flank GC the sample was fitted on, and too few pure in-repeat pairs show that such reads survive, so the size is a lower bound. `REPCI` stays the interval that set `STR_BAND`. In amplicon and Cas9 short reads: no read encloses the allele, only partial reads and pairs that reach past every enclosed one; `REPCN` is what they show and the upper end of `REPCI` is open |
 | `PoolOnly` | An allele longer than a fragment is sized only by pooled in-repeat pairs, with too few anchored in-repeat pairs at the locus itself (`STR_FLAGS=POOL_ONLY`); `GQ` is capped |
 | `PoolShared` | The long allele is sized by pooled in-repeat pairs that another locus of the same motif pool also claims, and neither has enclosing or spanning reads: the split between them cannot be told. `REPCI` then runs from the locus's own reads to the whole shared pool (`STR_FLAGS=POOL_SHARED`) |
 | `SatelliteFlank` | The locus flank is itself a satellite of the motif, so in-repeat pairs are unusable and an allele longer than a read is a lower bound (`STR_FLAGS=SATELLITE_FLANK`) |
@@ -67,6 +67,7 @@ length, `VMUT_HAP` is the `HP` tag.
 | `CAPTURE_POOL_EMPTY` | Capture locus covered, but without in-repeat pairs an expansion cannot be assessed (`FILTER=NotAssessable`) |
 | `UNENCLOSABLE` | Short reads: no read encloses the locus and an allele is longer than a read can enclose, with no partial read through its counted repeat. Its exact size rests on partial reads and pairs, so `GQ` is capped under the floor (`pass_gq.unenclosable_max_gq`, 14) and `FILTER=LowGQ` |
 | `THIN_PM1` | A het one unit apart whose minor allele has at most 3 enclosing fragments (`pass_gq.thin_pm1_max_minor_fragments`): `GQ` is capped at the floor |
+| `LONGER_READS` | Amplicon or Cas9 short reads: at least 5 % of the templates (`amplicon.longer_min_share`, and two of them) do not enclose the repeat and reach past the longest called allele, but are too few to call a longer one. A poorly amplified expansion or chimeric templates: `GQ` is capped at 14 (`LowGQ`) and `STR_ZYG` is not `unaffected` |
 | `POOL_ONLY` | See `FILTER=PoolOnly` |
 | `POOL_SHARED` | See `FILTER=PoolShared` |
 | `SATELLITE_FLANK` | See `FILTER=SatelliteFlank` |

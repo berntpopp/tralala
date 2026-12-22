@@ -50,7 +50,7 @@ and differing read names are errors.
 | Setting | Auto rule | Set by hand when |
 | --- | --- | --- |
 | `--tech` | Short reads if the median read is at most 350 bp or at least half the reads are paired | Rarely needed for short reads |
-| `--assay` | `amplicon` when most anchored reads start or end at the same place (fixed primer ends), else `wgs` | **Always pass `--assay capture` for exomes and hybrid-capture panels** (`wes` is an alias); capture is never detected automatically |
+| `--assay` | `amplicon` when most anchored templates (a read pair, or a single read) start or end at the same place (fixed primer ends), else `wgs` | **Always pass `--assay capture` for exomes and hybrid-capture panels** (`wes` is an alias); capture is never detected automatically |
 | `--pcr` | `pcr` for amplicon and capture; for WGS, `pcr` when the duplicate share of reads is high, else `pcr_free` | You know the library prep |
 
 The PCR mode sets the stutter model (`stutter_theta_pcr` or `stutter_theta_pcr_free` in the
@@ -71,6 +71,10 @@ Each read or read pair at a locus is sorted into one kind. The TSV and JSON repo
 An allele longer than the reads can only be sized from spanning pairs, anchored pairs and paired in-repeat
 pairs. Such sizes have wider intervals (`REPCI`) and may carry `FILTER` values such as `PoolOnly`, `PoolShared`
 or `LowerBound`; see [filters and flags](../reference/filters-and-flags.md).
+
+In an amplicon or Cas9 library every template starts and ends at the same place, so neither the insert size nor
+in-repeat pairs can size a long allele. One that no read (or merged pair) encloses is reported as the longest
+repeat its reads show, with `FILTER=LowerBound`. Size it with another assay.
 
 ## In-repeat pairs parked elsewhere (sink tracts)
 

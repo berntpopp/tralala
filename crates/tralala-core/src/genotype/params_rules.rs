@@ -30,6 +30,77 @@ impl ShortModelParams {
         ]
     }
 
+    /// Rates, weights and scales the likelihood and the grid multiply by or take the `ln` of: a
+    /// negative or zero one turns into `NaN`, `-inf` or an empty grid, not into a setting.
+    pub(super) fn rate_rules(&self) -> [(&'static str, bool); 11] {
+        [
+            ("irr_background_mean > 0", self.irr_background_mean > 0.0),
+            ("branch_prior_weight >= 0", self.branch_prior_weight >= 0.0),
+            (
+                "enclosing_mismap_scale > 0",
+                self.enclosing_mismap_scale > 0.0,
+            ),
+            ("mismap_rate_scale > 0", self.mismap_rate_scale > 0.0),
+            ("airr_min_gc_ratio >= 0", self.airr_min_gc_ratio >= 0.0),
+            ("stutter_tail_scale >= 0", self.stutter_tail_scale >= 0.0),
+            ("stutter_tail_decay >= 0", self.stutter_tail_decay >= 0.0),
+            ("insert_pmf_floor > 0", self.insert_pmf_floor > 0.0),
+            ("grid_cap_insert_sds >= 0", self.grid_cap_insert_sds >= 0.0),
+            ("grid_irr_len_factor > 0", self.grid_irr_len_factor > 0.0),
+            ("grid_max_units > 0", self.grid_max_units > 0),
+        ]
+    }
+
+    /// Repeat-mutation depths, bars and shares.
+    pub(super) fn mutation_rules(&self) -> [(&'static str, bool); 7] {
+        [
+            (
+                "mut_long_hp_indel_err in [0, 1]",
+                (0.0..=1.0).contains(&self.mut_long_hp_indel_err),
+            ),
+            (
+                "mut_default_units_per_hap > 0",
+                self.mut_default_units_per_hap > 0.0,
+            ),
+            (
+                "mut_short_min_units_per_hap >= 0",
+                self.mut_short_min_units_per_hap >= 0.0,
+            ),
+            (
+                "mut_short_unresolved_min_ln_bf >= 0",
+                self.mut_short_unresolved_min_ln_bf >= 0.0,
+            ),
+            ("mut_short_min_depth >= 0", self.mut_short_min_depth >= 0.0),
+            (
+                "mut_short_thin_min_ln_bf >= 0",
+                self.mut_short_thin_min_ln_bf >= 0.0,
+            ),
+            (
+                "mut_long_hp_insample_z >= 0",
+                self.mut_long_hp_insample_z >= 0.0,
+            ),
+        ]
+    }
+
+    /// Small nested sections without a `rules` list of their own, and the over-read weight.
+    pub(super) fn section_rules(&self) -> [(&'static str, bool); 4] {
+        [
+            (
+                "over_read_enclosing_weight in [0, 1]",
+                (0.0..=1.0).contains(&self.over_read_enclosing_weight),
+            ),
+            ("depth_temper.n0 >= 0 (0: off)", self.depth_temper.n0 >= 0.0),
+            (
+                "pass_gq.thin_het_max_minor_share in [0, 1]",
+                (0.0..=1.0).contains(&self.pass_gq.thin_het_max_minor_share),
+            ),
+            (
+                "insert_window.flank_bp > 0",
+                self.insert_window.flank_bp > 0,
+            ),
+        ]
+    }
+
     /// Mean-Phred low-quality gates within the Phred range reads report.
     pub(super) fn quality_gate_rules(&self) -> [(&'static str, bool); 2] {
         [

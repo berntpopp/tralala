@@ -166,6 +166,69 @@ fn better_pair(cand: (u32, f64), best: (u32, f64)) -> bool {
     }
 }
 
+/// Marginals of a diploid's two order slots and of its count sum, by the rank of the count (or
+/// sum) among the distinct ones: the additions, in their order, that one map entry per pair would
+/// see, without the map lookups.
+struct DenseMarginals {
+    /// Distinct counts, ascending, and each state's rank among them.
+    counts: Vec<u32>,
+    rank: Vec<usize>,
+    slots: [Vec<Option<f64>>; 2],
+    /// Distinct sums, ascending, and the rank of `counts[a] + counts[b]` at `a * counts.len() + b`.
+    sums: Vec<u32>,
+    sum_rank: Vec<usize>,
+    sum_slots: Vec<Option<f64>>,
+}
+
+impl DenseMarginals {
+    /// Of states with these repeat `counts`.
+    fn new(of_state: &[u32]) -> Self {
+        let distinct = |mut v: Vec<u32>| {
+            v.sort_unstable();
+            v.dedup();
+            v
+        };
+        let counts = distinct(of_state.to_vec());
+        let rank = (of_state.iter())
+            .map(|c| counts.partition_point(|u| u < c))
+            .collect();
+        let pair_sums =
+            || (counts.iter()).flat_map(|a| counts.iter().map(|b| a.saturating_add(*b)));
+        let sums = distinct(pair_sums().collect());
+        let sum_rank = pair_sums()
+            .map(|c| sums.partition_point(|&u| u < c))
+            .collect();
+        Self {
+            rank,
+            slots: [vec![None; counts.len()], vec![None; counts.len()]],
+            sum_rank,
+            sum_slots: vec![None; sums.len()],
+            counts,
+            sums,
+        }
+    }
+
+    /// Adds the `mass` of the state pair `[i, j]`.
+    fn add(&mut self, pair: [usize; 2], mass: f64) {
+        let put = |slot: &mut Option<f64>| *slot = Some(slot.unwrap_or(0.0) + mass);
+        let [a, b] = pair.map(|i| self.rank[i]);
+        put(&mut self.slots[0][a]);
+        put(&mut self.slots[1][b]);
+        put(&mut self.sum_slots[self.sum_rank[a * self.counts.len() + b]]);
+    }
+
+    /// The two slots' marginals and the sum's, each over the counts some pair had.
+    fn into_maps(self) -> (Vec<BTreeMap<u32, f64>>, BTreeMap<u32, f64>) {
+        let map = |keys: &[u32], v: Vec<Option<f64>>| -> BTreeMap<u32, f64> {
+            (keys.iter().zip(v))
+                .filter_map(|(&c, p)| Some((c, p?)))
+                .collect()
+        };
+        let orders = self.slots.into_iter().map(|v| map(&self.counts, v));
+        (orders.collect(), map(&self.sums, self.sum_slots))
+    }
+}
+
 fn solve_diploid(
     m: usize,
     score: &impl Fn(&[usize]) -> f64,
@@ -205,29 +268,26 @@ fn solve_diploid(
         };
     };
     let lse = logsumexp(&scores);
-    let (mut marg1, mut marg2, mut sum_marg) = (BTreeMap::new(), BTreeMap::new(), BTreeMap::new());
-    for (&[i, j], s) in pairs.iter().zip(&mut scores) {
-        let p = (*s - lse).exp();
-        *s = p;
-        let (c1, c2) = (repcn(i), repcn(j));
-        *marg1.entry(c1).or_insert(0.0) += p;
-        *marg2.entry(c2).or_insert(0.0) += p;
-        *sum_marg.entry(c1.saturating_add(c2)).or_insert(0.0) += p;
+    let mut margs = DenseMarginals::new(&(0..m).map(repcn).collect::<Vec<u32>>());
+    for (&t, s) in pairs.iter().zip(&mut scores) {
+        *s = (*s - lse).exp();
+        margs.add(t, *s);
     }
+    let (order_marginals, sum_marg) = margs.into_maps();
     let pairs_iter = || pairs.iter().zip(&scores).map(|(t, &p)| (t.as_slice(), p));
     let map_p = map_mass(&map, pairs_iter(), (repcn, tol));
     let exact_p = map_mass(&map, pairs_iter(), (repcn, &|i| (0, tol(i).1)));
     Posterior {
         class_mass: class_mass(&map, pairs_iter(), (repcn, branch)),
         map_indices: map.to_vec(),
-        order_marginals: vec![marg1, marg2],
+        order_marginals,
         sum_marginal: Some(sum_marg),
         gq: phred_gq(map_p),
         gq_exact: phred_gq(exact_p),
     }
 }
 
-/// Every sorted triple over the `top_k` states with the highest haploid posterior.
+/// Every sorted triple over the [`triploid_candidates`].
 fn solve_triploid(
     m: usize,
     top_k: usize,
@@ -238,17 +298,7 @@ fn solve_triploid(
         &impl Fn(usize) -> (u32, u32),
     ),
 ) -> Posterior {
-    let single = solve_haploid(m, score, (repcn, branch, &|_| (0, 0)));
-    let p1 = |i: usize| {
-        single.order_marginals[0]
-            .get(&repcn(i))
-            .copied()
-            .unwrap_or(0.0)
-    };
-    let mut ranked: Vec<usize> = (0..m).collect();
-    ranked.sort_by(|&a, &b| p1(b).total_cmp(&p1(a)));
-    ranked.truncate(top_k);
-    ranked.sort_unstable();
+    let ranked = triploid_candidates(m, top_k, score);
     let mut triples: Vec<[usize; 3]> = Vec::new();
     let mut scores: Vec<f64> = Vec::new();
     let mut best_t = 0_usize;
@@ -295,6 +345,10 @@ fn solve_triploid(
         gq_exact: phred_gq(exact_p),
     }
 }
+
+#[path = "posterior_triploid.rs"]
+mod triploid;
+use triploid::triploid_candidates;
 
 #[cfg(test)]
 mod tests {
