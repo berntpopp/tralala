@@ -188,15 +188,18 @@ A pretty-printed object. Keys are written in this order; keys marked *optional* 
 
 | Key | Meaning |
 | --- | --- |
+| `schema` | `tralala-call/1`. The number rises when a field is renamed, removed or changes its meaning; new fields keep it |
 | `version` | Caller version |
 | `sample` | Sample name |
 | `irr_sinks` | Sink tract label, as `##tralala_sinks` (*optional*) |
 | `sex` | `value`, `source`, `method` (*optional*), `x_auto_ratio`, `y_auto_ratio` ([sex and karyotype](../user-guide/sex-inference.md)) |
-| `provenance` | The run record: `tralala_version`, `git_commit` (*optional*; ends in `-dirty` when the build's sources differed from that commit), `command_line`, `run_start`, `run_end`, `time_source` (*optional*, `SOURCE_DATE_EPOCH` when the times came from it), `sample`, `read_group_sm` (*optional*), `reads` (`read_length_median`, `read_length_mean`, `insert_size_median`), `inputs` (one entry per file: `role`, `path`, `id`, `size_bytes`, `mtime`, `header_sha256`, `sha256`) `packs_sha256` and `haplotags` (*optional*, the `##tralala_haplotags` advice) |
+| `provenance` | The run record: `tralala_version`, `git_commit` (*optional*; ends in `-dirty` when the build's sources differed from that commit), `command_line` (words quoted for a shell where needed), `build` (*optional*, the `-b` key, only with packs), `reference_build` (*optional*, `hg38`, `hg19` or `t2t` by the length of chromosome 1), `tech` (*optional*, `sr`, `hifi`, `ont` or `clr`; absent when the called loci differ) and `tech_source` (`user`, `header` or `reads`), `assay` (as given, `auto` when detected per locus), `run_start`, `run_end`, `time_source` (*optional*, `SOURCE_DATE_EPOCH` when the times came from it), `sample`, `read_group_sm` (*optional*), `reads` (`read_length_median`, `read_length_mean`, `insert_size_median`), `inputs` (one entry per file: `role`, `path`, `id`, `size_bytes`, `mtime`, `header_sha256`, `sha256`) `packs_sha256` and `haplotags` (*optional*, the `##tralala_haplotags` advice) |
 | `loci` | One object per locus, below |
 
 Input `role` is one of `reads`, `reads_index`, `reference_fai`, `pack`, `model_params` or `catalog`. The read
-file's `sha256` is there only with `call --hash-inputs`.
+file's `sha256` is there only with `call --hash-inputs`. Files are recorded before the reads are harvested, packs
+and catalogues from the text that was read. Reads from stdin have no entry; a pipe or `/dev/stdin` has one
+without digests, as it can be read only once.
 
 ### Per locus
 
@@ -206,6 +209,7 @@ file's `sha256` is there only with `call --hash-inputs`.
 | `ref_bases` | `REF` bases |
 | `motifs`, `struc` | Motifs and structure (`INFO/MOTIFS`, `INFO/STRUC`) |
 | `ploidy`, `gq` | Alleles at the locus and genotype quality |
+| `filter` | The `FILTER` value of the locus's repeat record: `PASS`, or the names joined by `;` ([filters](filters-and-flags.md)) |
 | `biallelic_ridge`, `sum_repcn_ci`, `both_alleles_ge`, `capture_lower_bound` | Ridge and lower-bound fields (`INFO/BIALLELIC_RIDGE`, `SUMCN`/`SUMCI`, `BOTH_GE`, `CAPTURE_LB`) |
 | `lower_bound_bp` | Longest allele the reads can show, bp (*optional*; `FILTER=LowerBound` when an allele exceeds it) |
 | `alleles` | One object per allele, below |

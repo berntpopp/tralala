@@ -10,10 +10,12 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use tralala_core::genotype::ReadBag;
+use tralala_core::genotype::{AssayMode, LocusCall, ReadBag, TechMode};
 use tralala_core::num::usize_to_f64;
 
+use crate::catalog::SourceFile;
 use crate::cli::CallArgs;
+use crate::headers::ReadsFile;
 
 /// Read size of the streamed file digest.
 const HASH_CHUNK_BYTES: usize = 1 << 20;
@@ -25,7 +27,23 @@ pub(crate) struct Provenance {
     pub(crate) tralala_version: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) git_commit: Option<String>,
+    /// The invocation, each word quoted for a `POSIX` shell where it needs it.
     pub(crate) command_line: String,
+    /// The `--build` key the packs were read on, given or default (`None`: a run without packs).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) build: Option<String>,
+    /// The reference's build by its chromosome 1 length (`hg38`, `hg19`, `t2t`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) reference_build: Option<String>,
+    /// Read type the calls used (`sr`, `hifi`, `ont`, `clr`); `None` when not one for all loci.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) tech: Option<String>,
+    /// How `tech` was decided: `user` (`--tech`), `header` or `reads`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) tech_source: Option<String>,
+    /// `--assay` as used; `auto` is detected per locus.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) assay: Option<String>,
     pub(crate) run_start: String,
     pub(crate) run_end: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -195,6 +213,17 @@ pub(crate) fn packs_digest(packs: &[(String, String)]) -> String {
     sha256_hex(lines.concat().as_bytes())
 }
 
+/// A small text input recorded from the `text` that was read.
+pub(crate) fn text_input(role: &str, path: &Path, text: &str) -> InputFile {
+    InputFile {
+        role: role.to_owned(),
+        path: path.display().to_string(),
+        size_bytes: text.len() as u64,
+        sha256: Some(sha256_hex(text.as_bytes())),
+        ..InputFile::default()
+    }
+}
+
 /// Size, and with `full` the `SHA-256`, of an input file; `mtime` only with `with_mtime`.
 pub(crate) fn input_file(
     role: &str,
@@ -237,110 +266,154 @@ pub(crate) fn alignment_index(reads: &Path) -> Option<PathBuf> {
     .find(|p| p.is_file())
 }
 
-/// The `provenance` object of a `call` that started at `start` (seconds since the epoch):
-/// `packs` are the `(pack id, pack file)` pairs used, `sample` the output sample name. `None`
+/// What a run reads, known before the harvest.
+#[derive(Debug)]
+pub(crate) struct RunSources<'a> {
+    pub(crate) catalog: &'a [SourceFile],
+    pub(crate) reads: &'a [ReadsFile],
+    pub(crate) reference_build: Option<&'static str>,
+}
+
+/// The `provenance` object of a `call` that started at `start` (seconds since the epoch), with
+/// every input recorded before the harvest: an input edited during a long run keeps the digest of
+/// what was read, and a pipe is never opened twice. [`Provenance::finish`] adds the rest. `None`
 /// without `--json`, the only output that carries it (and so nothing is hashed).
-pub(crate) fn for_call(
+pub(crate) fn begin(
     args: &CallArgs,
     start: u64,
-    packs: &[(String, PathBuf)],
-    (sample, bags): (&str, &[ReadBag]),
+    src: &RunSources<'_>,
+    model_params: Option<InputFile>,
 ) -> Result<Option<Provenance>, String> {
     if args.json_out.is_none() {
         return Ok(None);
     }
-    let (end, from_sde) = clock()?;
-    let (mut inputs, read_group_sm) = reads_inputs(args)?;
+    let mut inputs = reads_inputs(args, src.reads)?;
     let mut fai = args.reference.as_os_str().to_os_string();
     fai.push(".fai");
     inputs.push(input_file("reference_fai", Path::new(&fai), true, false)?);
-    let mut digests = Vec::with_capacity(packs.len());
-    for (id, path) in packs {
-        let rec = InputFile {
-            id: Some(id.clone()),
-            ..input_file("pack", path, true, false)?
-        };
-        digests.push((id.clone(), rec.sha256.clone().unwrap_or_default()));
-        inputs.push(rec);
-    }
-    for (role, path) in [
-        ("model_params", args.model_params.as_deref()),
-        ("catalog", args.catalog.as_deref()),
-    ] {
-        inputs.extend(path.map(|p| input_file(role, p, true, false)).transpose()?);
-    }
-    let prov = Provenance {
+    let record = |f: &SourceFile| InputFile {
+        role: f.role.to_owned(),
+        path: f.path.display().to_string(),
+        id: f.id.clone(),
+        size_bytes: f.size_bytes,
+        sha256: Some(f.sha256.clone()),
+        ..InputFile::default()
+    };
+    let (packs, catalogs): (Vec<_>, Vec<_>) = src.catalog.iter().partition(|f| f.role == "pack");
+    let digests: Vec<(String, String)> = (packs.iter())
+        .map(|f| (f.id.clone().unwrap_or_default(), f.sha256.clone()))
+        .collect();
+    inputs.extend(packs.into_iter().map(record));
+    inputs.extend(model_params);
+    inputs.extend(catalogs.into_iter().map(record));
+    Ok(Some(Provenance {
         tralala_version: tralala_core::VERSION.to_owned(),
         // Set by build.rs inside a git checkout; ends in `-dirty` when the sources differ from it.
         git_commit: option_env!("TRALALA_GIT_COMMIT").map(str::to_owned),
         command_line: args.command_line.clone(),
+        build: (!digests.is_empty()).then(|| args.build.clone()),
+        reference_build: src.reference_build.map(str::to_owned),
+        assay: Some(assay_label(args.assay).to_owned()),
         run_start: utc_iso(start),
-        run_end: utc_iso(end),
-        time_source: from_sde.then(|| "SOURCE_DATE_EPOCH".to_owned()),
-        sample: sample.to_owned(),
-        read_group_sm,
-        reads: read_stats(bags),
+        read_group_sm: (src.reads.first())
+            .and_then(|r| r.header.as_ref()?.sample_name().map(str::to_owned)),
         inputs,
         packs_sha256: (!digests.is_empty()).then(|| packs_digest(&digests)),
-        haplotags: None,
-    };
-    Ok(Some(prov))
+        ..Provenance::default()
+    }))
 }
 
-/// The reads (`BAM`/`CRAM` with header digest and index, or `FASTQ`; stdin has no file) and
-/// the `@RG SM` of the alignment header.
-fn reads_inputs(args: &CallArgs) -> Result<(Vec<InputFile>, Option<String>), String> {
-    let full = args.hash_inputs;
-    let mut inputs = Vec::new();
-    let Some(bam) = args.bam.as_deref() else {
-        for fq in [args.fastq.as_deref(), args.fastq2.as_deref()]
-            .into_iter()
-            .flatten()
-        {
-            inputs.push(input_file("reads", fq, full, true)?);
-        }
-        return Ok((inputs, None));
-    };
-    if bam.as_os_str() == "-" {
-        return Ok((inputs, None));
+impl Provenance {
+    /// Adds what only the finished run knows: the sample, read statistics, read type and end.
+    pub(crate) fn finish(
+        &mut self,
+        sample: &str,
+        bags: &[ReadBag],
+        (given, effective): (TechMode, TechMode),
+        calls: &[LocusCall],
+    ) -> Result<(), String> {
+        let (end, from_sde) = clock()?;
+        self.run_end = utc_iso(end);
+        self.time_source = from_sde.then(|| "SOURCE_DATE_EPOCH".to_owned());
+        sample.clone_into(&mut self.sample);
+        self.reads = read_stats(bags);
+        let (tech, source) = if given != TechMode::Auto {
+            (Some(given), "user")
+        } else if effective != TechMode::Auto {
+            (Some(effective), "header")
+        } else {
+            (common_tech(calls), "reads")
+        };
+        self.tech = tech.and_then(tech_label).map(str::to_owned);
+        self.tech_source = self.tech.is_some().then(|| source.to_owned());
+        Ok(())
     }
-    let mut first_sm = None;
-    for (i, bam) in crate::run::read_paths(args).iter().enumerate() {
-        let (text, sm) = alignment_header(bam, &args.reference)
-            .map_err(|e| format!("failed reading header of '{}': {e}", bam.display()))?;
+}
+
+/// The read type of every call with alleles, when they agree.
+fn common_tech(calls: &[LocusCall]) -> Option<TechMode> {
+    let mut called = calls.iter().filter(|c| !c.alleles.is_empty());
+    let first = called.next()?.read_tech;
+    called.all(|c| c.read_tech == first).then_some(first)
+}
+
+/// The `--tech` value of a resolved read type.
+const fn tech_label(tech: TechMode) -> Option<&'static str> {
+    match tech {
+        TechMode::Auto => None,
+        TechMode::ShortRead => Some("sr"),
+        TechMode::HiFi => Some("hifi"),
+        TechMode::Ont => Some("ont"),
+        TechMode::Clr => Some("clr"),
+    }
+}
+
+const fn assay_label(assay: AssayMode) -> &'static str {
+    match assay {
+        AssayMode::Auto => "auto",
+        AssayMode::Wgs => "wgs",
+        AssayMode::Amplicon => "amplicon",
+        AssayMode::Capture => "capture",
+        AssayMode::Cas9 => "cas9",
+    }
+}
+
+/// The reads (`BAM`/`CRAM` with header digest and index, or `FASTQ`; stdin has no file). A pipe
+/// has neither header digest nor `--hash-inputs` digest: both would read it a second time.
+fn reads_inputs(args: &CallArgs, reads: &[ReadsFile]) -> Result<Vec<InputFile>, String> {
+    let file = |path: &Path| {
+        let full = args.hash_inputs && path.is_file();
+        input_file("reads", path, full, true)
+    };
+    let mut inputs = Vec::new();
+    for fq in [&args.fastq, &args.fastq2].into_iter().flatten() {
+        inputs.push(file(fq)?);
+    }
+    for r in reads.iter().filter(|r| r.path.as_os_str() != "-") {
+        // A file that is missing or unreadable is the harvest's error to report.
+        let Ok(rec) = file(&r.path) else { continue };
         inputs.push(InputFile {
-            header_sha256: Some(sha256_hex(text.as_bytes())),
-            ..input_file("reads", bam, full, true)?
+            header_sha256: (r.header.as_ref()).map(|h| sha256_hex(h.sam_text().as_bytes())),
+            ..rec
         });
-        if let Some(idx) = alignment_index(bam) {
+        if let Some(idx) = alignment_index(&r.path) {
             inputs.push(input_file("reads_index", &idx, true, false)?);
         }
-        if i == 0 {
-            first_sm = sm;
-        }
     }
-    Ok((inputs, first_sm))
+    Ok(inputs)
 }
 
-/// `(SAM header text, @RG SM)` of a `BAM`, or of a `CRAM` decoded against `reference`.
-fn alignment_header(
-    path: &Path,
-    reference: &Path,
-) -> Result<(String, Option<String>), tralala_io::IoError> {
-    #[cfg(feature = "cram")]
-    if path
-        .extension()
-        .is_some_and(|e| e.eq_ignore_ascii_case("cram"))
-    {
-        let r = tralala_io::cram::CramIndexedReader::open(path, reference)?;
-        let h = r.header();
-        return Ok((h.sam_text().to_owned(), h.sample_name().map(str::to_owned)));
-    }
-    #[cfg(not(feature = "cram"))]
-    let _ = reference;
-    let r = tralala_io::bam::BamStreamReader::open(path)?;
-    let h = r.header();
-    Ok((h.sam_text().to_owned(), h.sample_name().map(str::to_owned)))
+/// `words` as one line a `POSIX` shell reads back as the same words.
+pub(crate) fn shell_line<'a>(words: impl IntoIterator<Item = std::borrow::Cow<'a, str>>) -> String {
+    let safe = |c: char| c.is_ascii_alphanumeric() || "-_./=:,+@%".contains(c);
+    let quoted = words.into_iter().map(|w| {
+        if !w.is_empty() && w.chars().all(safe) {
+            w.into_owned()
+        } else {
+            format!("'{}'", w.replace('\'', "'\\''"))
+        }
+    });
+    quoted.collect::<Vec<_>>().join(" ")
 }
 
 #[cfg(test)]

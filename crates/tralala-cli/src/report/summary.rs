@@ -4,8 +4,11 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
 use super::ReportArgs;
-use super::findings::{motif_html, run_option};
+use super::findings::motif_html;
 use super::html::{MUTED, esc, nice};
+use super::input::RunInfo;
+#[cfg(test)]
+use super::input::command_build;
 use super::model::{Band, CallJson, Locus, Pack};
 
 /// Words for a `--tech` value.
@@ -31,10 +34,13 @@ pub(super) fn assay(assay: &str) -> String {
 }
 
 /// The genome build of a recorded `call` command line (`-b` / `--build`, default `hg38`).
+#[cfg(test)]
 pub(super) fn build_name(command_line: &str) -> String {
-    let build = run_option(command_line, "-b")
-        .or_else(|| run_option(command_line, "--build"))
-        .unwrap_or("hg38");
+    build_words(command_build(command_line))
+}
+
+/// Words for a build key.
+fn build_words(build: &str) -> String {
     let alias = match build {
         "hg38" => " (GRCh38)",
         "hg19" => " (GRCh37)",
@@ -49,7 +55,15 @@ const NOT_RECORDED: &str = "not recorded";
 /// `(label, tooltip, value HTML)` of the card rows that come from the run's provenance.
 fn run_rows(call: &CallJson) -> Vec<(&'static str, &'static str, String)> {
     let p = call.provenance.as_ref();
-    let cmd = p.map_or("", |p| p.command_line.as_str());
+    let run = RunInfo::of(p);
+    let platform_words = run.tech.as_deref().map(|t| {
+        let how = match run.tech_from.as_deref() {
+            Some("header") => " (from the alignment header)",
+            Some(_) => " (detected from the reads)",
+            None => "",
+        };
+        format!("{}{how}", esc(&platform(t)))
+    });
     let or_not = |v: Option<String>, fallback: &str| v.unwrap_or_else(|| fallback.to_owned());
     let reads = p.and_then(|p| p.reads.as_ref()).map(|r| {
         let mut s = format!(
@@ -65,11 +79,8 @@ fn run_rows(call: &CallJson) -> Vec<(&'static str, &'static str, String)> {
     vec![
         (
             "Platform",
-            "Sequencing technology given to the caller (--tech).",
-            or_not(
-                run_option(cmd, "--tech").map(|t| esc(&platform(t))),
-                "not recorded (detected from the reads)",
-            ),
+            "Sequencing technology the calls used: given to the caller (--tech), else from the alignment header or the reads.",
+            or_not(platform_words, "not recorded (detected from the reads)"),
         ),
         (
             "Reads at the loci",
@@ -80,8 +91,12 @@ fn run_rows(call: &CallJson) -> Vec<(&'static str, &'static str, String)> {
             "Assay",
             "Library type given to the caller (--assay); without it the caller detects it per locus.",
             or_not(
-                run_option(cmd, "--assay").map(|a| esc(&assay(a))),
-                "not recorded (detected per locus)",
+                run.assay.as_deref().map(|a| esc(&assay(a))),
+                if p.is_some_and(|p| p.assay.is_some()) {
+                    "Detected per locus"
+                } else {
+                    "not recorded (detected per locus)"
+                },
             ),
         ),
     ]
@@ -90,12 +105,12 @@ fn run_rows(call: &CallJson) -> Vec<(&'static str, &'static str, String)> {
 /// The genome build and reference index of the run.
 fn reference(call: &CallJson) -> String {
     let p = call.provenance.as_ref();
-    let cmd = p.map_or("", |p| p.command_line.as_str());
     p.map_or_else(
         || NOT_RECORDED.to_owned(),
         |p| {
             let fai = p.inputs.iter().find(|f| f.role == "reference_fai");
-            let mut s = build_name(cmd);
+            let mut s = (RunInfo::of(Some(p)).build)
+                .map_or_else(|| "build not recorded".to_owned(), |b| build_words(&b));
             if let Some(f) = fai {
                 let name = f.path.rsplit(['/', '\\']).next().unwrap_or(&f.path);
                 let _ = write!(s, " · {}", esc(name));
@@ -106,6 +121,33 @@ fn reference(call: &CallJson) -> String {
             }
             s
         },
+    )
+}
+
+/// Which loci were analysed: those of packs, which classify, and plain catalogue lines.
+fn scope(loci: &[Locus], digest: &str) -> String {
+    let plain = loci.iter().filter(|l| l.unclassifiable()).count();
+    let known = format!(
+        "{} known disease-associated repeat loci (tralala locus packs{digest})",
+        loci.len() - plain
+    );
+    let lines =
+        format!("{plain} repeat loci of the catalogue given, not classified (no locus pack)");
+    let what = match (loci.len() - plain, plain) {
+        (_, 0) => known,
+        (0, _) => lines,
+        _ => format!("{known} and {lines}"),
+    };
+    format!("Targeted genotyping of {what}. Not a genome-wide repeat-expansion scan.")
+}
+
+/// The version and commit of the caller.
+fn caller(call: &CallJson) -> String {
+    let version = format!("tralala {}", esc(&call.version));
+    let commit = (call.provenance.as_ref()).and_then(|p| p.git_commit.as_deref());
+    commit.map_or_else(
+        || version.clone(),
+        |c| format!("{version} · commit {}", esc(c)),
     )
 }
 
@@ -137,10 +179,6 @@ pub(super) fn card(call: &CallJson, args: &ReportArgs) -> String {
                 esc(&h.chars().take(12).collect::<String>())
             )
         });
-    let caller = p.and_then(|p| p.git_commit.as_deref()).map_or_else(
-        || format!("tralala {}", esc(&call.version)),
-        |c| format!("tralala {} · commit {}", esc(&call.version), esc(c)),
-    );
     let run = p.map_or_else(
         || NOT_RECORDED.to_owned(),
         |p| format!("{} (UTC)", esc(&p.run_start)),
@@ -152,10 +190,10 @@ pub(super) fn card(call: &CallJson, args: &ReportArgs) -> String {
     )];
     rows.extend(run_rows(call));
     rows.extend([
-        ("Scope", "Which repeats were analysed: the loci of the locus packs, not the whole genome.", format!("Targeted genotyping of {} known disease-associated repeat loci (tralala locus packs{digest}). Not a genome-wide repeat-expansion scan.", call.loci.len())),
+        ("Scope", "Which repeats were analysed: the loci of the locus packs and catalogue given, not the whole genome.", scope(&call.loci, &digest)),
         ("Result coverage", "Loci with reads were assessed; loci without reads lie outside the sequenced regions.", format!("{} assessed, {missing} without reads (outside the sequenced regions){unassessable}", call.loci.len() - no_call)),
         ("Reference", "Genome build of the calls and the reference index (.fai) used, with its SHA-256.", reference(call)),
-        ("Caller", "The tralala version and git commit that made the calls.", caller),
+        ("Caller", "The tralala version and git commit that made the calls.", caller(call)),
         ("Run", "When the calls were made.", run),
     ]);
     if let Some(d) = &args.date {
