@@ -149,9 +149,9 @@ impl Default for SinkGateParams {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum RescueGuardMode {
-    /// Every planned mate window is decoded (the default).
+    /// Every planned mate window is decoded.
     Off,
-    /// Rescue-only windows estimated too dense per wanted mate are not decoded.
+    /// Rescue-only windows estimated too dense per wanted mate are not decoded (the default).
     On,
 }
 
@@ -162,7 +162,7 @@ pub enum RescueGuardMode {
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct RescueGuardParams {
-    /// `off` (default: output-changing, pending a sim A/B) or `on`.
+    /// `on` (default) or `off`.
     pub mode: RescueGuardMode,
     /// Estimated records per wanted mate past which a window is dropped (`20000`; a 2 kb
     /// window at 30x holds ~400, and the estimate counts only the window's share of its index
