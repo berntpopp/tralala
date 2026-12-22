@@ -421,7 +421,6 @@ fn load_loci(
         headers: &headers,
     };
     check.run(&catalog)?;
-    crate::headers::note_missing_contigs(&headers, &catalog.loci);
     let sources = RunSources {
         catalog: &catalog.sources,
         reads: &reads,
