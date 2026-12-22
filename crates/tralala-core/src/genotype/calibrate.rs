@@ -1,5 +1,7 @@
 //! Window-safe sample auto-calibration (`SampleProfile` — `Opus C1, C6, I1, I2`).
 
+use std::sync::Arc;
+
 use crate::catalog::LocusSpec;
 pub use crate::genotype::assay_detect::is_targeted_long_assay;
 use crate::genotype::assay_detect::{detect_assay_mode, detect_pcr_mode, detect_tech_mode};
@@ -67,11 +69,21 @@ pub struct SampleProfile {
     /// [`GenotypeConfig::short_model`] as this sample's read technology sees it
     /// ([`ShortModelParams::for_read_tech`]: long reads keep their own low-quality gate).
     pub short_model: ShortModelParams,
+    /// Shared: a re-solve clones the profile.
+    insert: Arc<InsertTables>,
+}
+
+/// The normalized insert distribution `pmf[x]` and its prefix sums ([`cumulative_tables`]).
+#[derive(Debug, PartialEq)]
+struct InsertTables {
     pmf: Vec<f64>,
-    ln_pmf: Vec<f64>,
     cdf: Vec<f64>,
     first_moment: Vec<f64>,
 }
+
+#[path = "packed_profile.rs"]
+mod packed;
+pub(crate) use packed::{PackedProfile, ParamPool};
 
 /// Insert histogram and largest insert of the flank pairs, else of all pairs when fewer than 5
 /// flank pairs exist and all pairs give more.
@@ -91,15 +103,13 @@ fn flank_insert_hist(
     (hist, max_obs)
 }
 
-struct InsertTables {
+/// A smoothed insert-size distribution and its summary.
+struct InsertFit {
     mean: f64,
     sd: f64,
     f99: u64,
     max_ins: usize,
-    pmf: Vec<f64>,
-    ln_pmf: Vec<f64>,
-    cdf: Vec<f64>,
-    first_moment: Vec<f64>,
+    tables: InsertTables,
 }
 
 fn collect_ht_insert_weights(
@@ -147,7 +157,7 @@ fn smooth_and_index_insert_pmf(
     max_ins: usize,
     fallback_mean: f64,
     pmf_floor: f64,
-) -> InsertTables {
+) -> InsertFit {
     let mut pmf = vec![0.0_f64; max_ins + 1];
     let raw_sum: f64 = raw_hist[1..=max_ins].iter().sum();
 
@@ -166,42 +176,40 @@ fn smooth_and_index_insert_pmf(
     finalize_insert_tables(pmf, max_ins)
 }
 
-fn finalize_insert_tables(mut pmf: Vec<f64>, max_ins: usize) -> InsertTables {
+/// Prefix sums of `f(x)` and of `x f(x)` over the insert `pmf` (index `0` holds no mass).
+fn cumulative_tables(pmf: &[f64]) -> (Vec<f64>, Vec<f64>) {
+    let (mut cdf, mut first_moment) = (vec![0.0_f64; pmf.len()], vec![0.0_f64; pmf.len()]);
+    for x in 1..pmf.len() {
+        cdf[x] = cdf[x - 1] + pmf[x];
+        first_moment[x] = first_moment[x - 1] + usize_to_f64(x) * pmf[x];
+    }
+    (cdf, first_moment)
+}
+
+fn finalize_insert_tables(mut pmf: Vec<f64>, max_ins: usize) -> InsertFit {
     let total: f64 = pmf[1..=max_ins].iter().sum();
     let inv = if total > 0.0 { 1.0 / total } else { 1.0 };
-    let mut ln_pmf = vec![f64::NEG_INFINITY; max_ins + 1];
-    let mut cdf = vec![0.0_f64; max_ins + 1];
-    let mut first_moment = vec![0.0_f64; max_ins + 1];
-    let mut mean = 0.0_f64;
-    let mut f99 = max_ins as u64;
-    let mut found_f99 = false;
-
-    for x in 1..=max_ins {
-        pmf[x] *= inv;
-        ln_pmf[x] = pmf[x].ln();
-        let xf = usize_to_f64(x);
-        cdf[x] = cdf[x - 1] + pmf[x];
-        first_moment[x] = first_moment[x - 1] + xf * pmf[x];
-        mean += xf * pmf[x];
-        if !found_f99 && cdf[x] >= 0.99 {
-            f99 = x as u64;
-            found_f99 = true;
-        }
+    for p in pmf.iter_mut().skip(1) {
+        *p *= inv;
     }
+    let (cdf, first_moment) = cumulative_tables(&pmf);
+    let mean = first_moment[max_ins];
+    let f99 = (1..=max_ins).find(|&x| cdf[x] >= 0.99).unwrap_or(max_ins) as u64;
     let mut var = 0.0_f64;
     for (x, &p) in pmf.iter().enumerate().skip(1) {
         let diff = usize_to_f64(x) - mean;
         var += p * diff * diff;
     }
-    InsertTables {
+    InsertFit {
         mean,
         sd: var.max(25.0).sqrt(),
         f99,
         max_ins,
-        pmf,
-        ln_pmf,
-        cdf,
-        first_moment,
+        tables: InsertTables {
+            pmf,
+            cdf,
+            first_moment,
+        },
     }
 }
 
@@ -291,10 +299,7 @@ impl SampleProfile {
             short_model: (cfg.short_model)
                 .for_read_tech(tech.is_long_read())
                 .for_gc_locus(assay, gcr.2),
-            pmf: ins.pmf,
-            ln_pmf: ins.ln_pmf,
-            cdf: ins.cdf,
-            first_moment: ins.first_moment,
+            insert: Arc::new(ins.tables),
         }
     }
 
@@ -308,10 +313,10 @@ impl SampleProfile {
         if let Ok(xu) = usize::try_from(x)
             && xu <= self.max_insert
         {
-            return self.ln_pmf[xu];
+            return self.insert.pmf[xu].ln();
         }
         let excess = i64_to_f64(x) - usize_to_f64(self.max_insert);
-        self.ln_pmf[self.max_insert] - 0.05 * excess
+        self.insert.pmf[self.max_insert].ln() - 0.05 * excess
     }
 
     /// Linear smoothed insert probability `f_F(x)` (`0.0` when `x <= 0`).
@@ -324,7 +329,7 @@ impl SampleProfile {
         if let Ok(xu) = usize::try_from(x)
             && xu <= self.max_insert
         {
-            return self.pmf[xu];
+            return self.insert.pmf[xu];
         }
         self.ln_insert_prob(x).exp()
     }
@@ -338,7 +343,7 @@ impl SampleProfile {
         if lo_c > hi_c {
             0.0
         } else {
-            (self.cdf[hi_c] - self.cdf[lo_c - 1]).max(0.0)
+            (self.insert.cdf[hi_c] - self.insert.cdf[lo_c - 1]).max(0.0)
         }
     }
 
@@ -350,7 +355,7 @@ impl SampleProfile {
             return 0.0;
         }
         let k = (len_bp as usize - 1).min(self.max_insert);
-        (u32_to_f64(len_bp) * self.cdf[k] - self.first_moment[k]).max(0.0)
+        (u32_to_f64(len_bp) * self.insert.cdf[k] - self.insert.first_moment[k]).max(0.0)
     }
 
     /// Start positions of the pure in-repeat pairs of a `len_bp` allele: fragments inside it
@@ -427,8 +432,9 @@ impl SampleProfile {
             return 0.0;
         }
         let m1 = min_span - 1;
-        let tail_prob = (self.cdf[self.max_insert] - self.cdf[m1]).max(0.0);
-        let tail_mom = (self.first_moment[self.max_insert] - self.first_moment[m1]).max(0.0);
+        let tail_prob = (self.insert.cdf[self.max_insert] - self.insert.cdf[m1]).max(0.0);
+        let tail_mom =
+            (self.insert.first_moment[self.max_insert] - self.insert.first_moment[m1]).max(0.0);
         (tail_mom - usize_to_f64(m1) * tail_prob).max(0.0)
     }
 }
@@ -450,7 +456,7 @@ mod tests {
             hist[x] += 1.0;
         }
         let t = smooth_and_index_insert_pmf(&hist, 1_200, 400.0, 1e-7);
-        let ratio = t.pmf[1_009] / t.pmf[967];
+        let ratio = t.tables.pmf[1_009] / t.tables.pmf[967];
         assert!(ratio > 0.1, "pmf(1009)/pmf(967) = {ratio:e}");
     }
 

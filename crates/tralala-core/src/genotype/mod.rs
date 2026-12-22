@@ -73,6 +73,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use rayon::prelude::*;
 
 pub use calibrate::SampleProfile;
+use calibrate::{PackedProfile, ParamPool};
 pub use params::ShortModelParams;
 pub use read_bag::{HeldLocusInput, HeldRead, LocusSource, ReadBag};
 pub use types::{
@@ -106,7 +107,7 @@ pub struct LocusHarvestInput<'a> {
 /// the #25 pool needs every locus's anchored IRRs first, which used to classify reads twice.
 #[derive(Clone)]
 struct ShortPrep {
-    profile: SampleProfile,
+    profile: PackedProfile,
     frags: ClassifiedFragments,
     thin_ratio: f64,
     /// [`pool_shared::own_pairs`] (ws-8b): the own-read bound of a shared-pool locus.
@@ -142,7 +143,7 @@ fn genotype_locus_internal(
     };
     let ploidy = inp.locus.ploidy_for_sex(cfg.sex);
     let (profile, pre) = match prep {
-        Some(p) => (p.profile, Some((p.frags, p.thin_ratio))),
+        Some(p) => (p.profile.unpack(), Some((p.frags, p.thin_ratio))),
         None => (
             SampleProfile::calibrate(&on_target, inp.locus, inp.ref_ctx, ploidy, cfg),
             None,
@@ -262,7 +263,7 @@ fn initial_locus_motif_weights(
     }
     pool_only::capture_motif_floor(&mut weights, inp.locus, &profile);
     let prep = ShortPrep {
-        profile,
+        profile: PackedProfile::new(&profile),
         frags,
         thin_ratio,
         own_pairs: pool_shared::own_pairs(&locals, thin_ratio),
@@ -308,7 +309,7 @@ fn refine_shared_locus_weight(
             capture_efficiency: eta.clamp(0.05, 1.0),
         };
         let call = genotype_locus_internal(inp, cfg, &alloc, Some(prep.clone()));
-        (call, prep.profile.clone())
+        (call, prep.profile.unpack())
     } else {
         let ploidy = inp.locus.ploidy_for_sex(cfg.sex);
         (
@@ -435,6 +436,30 @@ type Pass1 = (
     (Vec<(LocalPairs, f64)>, Vec<Option<ShortPrep>>),
 );
 
+/// Every locus's pass-1 weights, local pairs and [`ShortPrep`].
+fn genotype_pass1<S: LocusSource>(
+    inputs: &[S],
+    cfg: &GenotypeConfig,
+    fams: &Families,
+    clock: &locus_timing::LocusClock,
+) -> Pass1 {
+    let params = ParamPool::default();
+    inputs
+        .par_iter()
+        .enumerate()
+        .map_init(DecompScratch::new, |scratch, (i, src)| {
+            let w =
+                |inp: LocusHarvestInput<'_>| initial_locus_motif_weights(&inp, cfg, scratch, fams);
+            let one = || src.with_input(w);
+            let (w, pairs, ratio, mut prep) = clock.time(i, one);
+            if let Some(p) = &mut prep {
+                params.share(&mut p.profile);
+            }
+            (w, ((pairs, ratio), prep))
+        })
+        .unzip()
+}
+
 fn deconvolve_with_preps<S: LocusSource>(
     inputs: &[S],
     cfg: &GenotypeConfig,
@@ -446,17 +471,7 @@ fn deconvolve_with_preps<S: LocusSource>(
         return (vec![BTreeMap::new(); n], vec![None; n]);
     }
     let fams = &catalogue_families(inputs.iter().map(LocusSource::locus));
-    let (mut weights, (locals, preps)): Pass1 = inputs
-        .par_iter()
-        .enumerate()
-        .map_init(DecompScratch::new, |scratch, (i, src)| {
-            let w =
-                |inp: LocusHarvestInput<'_>| initial_locus_motif_weights(&inp, cfg, scratch, fams);
-            let one = || src.with_input(w);
-            let (w, pairs, ratio, prep) = clock.time(i, one);
-            (w, ((pairs, ratio), prep))
-        })
-        .unzip();
+    let (mut weights, (locals, preps)) = genotype_pass1(inputs, cfg, fams, clock);
     crate::phase::mark("genotype pass 1");
     let pool = &pool_with_local_pairs(pool, &locals);
     if pool.counts_by_motif.is_empty() {
@@ -513,7 +528,7 @@ fn source_cap(prep: &ShortPrep, eta: f64) -> Option<f64> {
         .filter(|a| a.unique_anchor)
         .count();
     let anchored = usize_to_f64(own) / prep.thin_ratio.max(1e-6);
-    pool_only::pool_cap(&prep.profile, anchored, eta)
+    pool_only::pool_cap(&prep.profile.unpack(), anchored, eta)
 }
 
 /// Genotypes a batch of loci with automatic `GlobalIrrPool` deconvolution.
@@ -529,6 +544,7 @@ pub fn genotype_batch_with_irr_deconv<S: LocusSource>(
     crate::phase::mark("IRR alloc+refine");
     let eta = pool.capture_efficiency.clamp(0.05, 1.0);
     let (kept, facts) = (allocs.clone(), pool_shared::prep_facts(&preps));
+    let rerun = pool_shared::rerun_preps(&kept, &preps, cfg);
     let calls = inputs
         .par_iter()
         .enumerate()
@@ -546,7 +562,8 @@ pub fn genotype_batch_with_irr_deconv<S: LocusSource>(
         .collect();
     crate::phase::mark("final calls");
     clock.report(inputs);
-    let mut calls = pool_shared::flag_shared(inputs, cfg, (&kept, &facts, eta), calls);
+    let mut calls = pool_shared::flag_shared(inputs, cfg, (&kept, &facts, eta), (calls, rerun));
+    crate::phase::mark("shared-pool bounds");
     // Panels and adaptive sampling (`Auto` included): depth is not copy number there (#89).
     if cfg.assay == AssayMode::Wgs {
         let hp = &cfg.short_model.hemizygous;
