@@ -1,0 +1,10 @@
+sample	locus	chrom	pos	end	motifs	ploidy	gt	repcn	repci	al_bp	mc	class	gq	ridge	fs	enclosing	spanning	anchored_irr	paired_irr	censored_long	vmut_status	vmut	str_band	str_zyg	str_flags
+GOLDEN	HOM_TRUE_20_20	chr1	3000	3054	CAG	2	1/1	20/20	20-20/20-20	60,60	20,20	default,default	34	0	.	13	16	0	0	0	not_evaluated	.	.	.	.
+GOLDEN	HET_TRUE_17_25	chr2	3000	3054	CAG	2	1/2	17/25	17-17/25-25	51,75	17,25	default,default	42	0	.	21	24	0	0	0	not_evaluated	.	.	.	.
+GOLDEN	HET_ONE_UNIT_TRUE_20_21	chr3	3000	3054	CAG	2	1/2	20/21	20-20/21-21	60,63	20,21	default,default	99	0	.	20	18	0	0	0	not_evaluated	.	.	.	.
+GOLDEN	INTERRUPTED_CAA_TRUE_18_24	chr4	3000	3051	CAG	2	1/2	18/24	18-18/24-24	54,72	18,24	default,default	35	0	.	21	16	0	0	0	not_evaluated	.	.	.	.
+GOLDEN	INTERRUPTED_CAA_ONE_UNIT_TRUE_20_21	chr5	3000	3051	CAG	2	1/2	20/21	20-20/21-21	60,63	20,21	default,default	99	0	.	13	21	0	0	0	not_evaluated	.	.	.	.
+GOLDEN	INTERRUPTED_6BP_ONE_UNIT_45X_TRUE_20_21	chr6	3000	3054	CAG	2	1/2	20/21	20-20/21-21	60,63	20,21	default,default	15	0	.	43	63	0	0	0	not_evaluated	.	.	.	THIN_PM1
+GOLDEN	EXPANSION_ANCHORED_IRR_TRUE_20_70	chr7	3000	3054	CAG	2	1/2	20/68	20-20/64-72	60,204	20,68	default,default	24	0	.	6	23	9	0	0	not_evaluated	.	.	.	.
+GOLDEN	EXPANSION_PAIRED_IRR_TRUE_20_250	chr8	3000	3054	CAG	2	1/2	20/288	20-20/225-385	60,864	20,288	default,default	3	0	.	4	10	27	20	0	not_evaluated	.	.	.	.
+GOLDEN	ONE_COPY_X_TRUE_23	chrX	3000	3054	CAG	1	1	23	23-23	69	23	default	99	0	.	6	9	0	0	0	not_evaluated	.	.	.	.
