@@ -5,8 +5,7 @@ use std::io::Read;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use tralala_core::catalog::LocusSpec;
-use tralala_core::genotype::sink_gate::PureIrrParams;
-use tralala_core::genotype::{GlobalIrrPool, RawReadRecord, ReadBag, TechMode};
+use tralala_core::genotype::{GlobalIrrPool, RawReadRecord, ReadBag, ShortModelParams, TechMode};
 
 use crate::bam::{BamRecord, BamStreamReader};
 use crate::bgzf::VirtualOffset;
@@ -15,7 +14,7 @@ use crate::fasta::IndexedFasta;
 use crate::harvest::bam_convert::{bam_record_to_raw, platform_hint_from_header};
 use crate::harvest::sink::{
     CatalogMotifTable, PendingIrrTracker, compile_catalog_motif_table, insert_bounded_pending,
-    irr_read_purity,
+    irr_read_purity, pooled_counts,
 };
 use crate::harvest::{
     HarvestedDataset, PreparedCatalog, TargetSpan, build_contig_target_spans, candidate_span_slice,
@@ -121,12 +120,9 @@ impl StreamMateState {
         rec: &BamRecord,
         spans_by_ref: &BTreeMap<usize, Vec<TargetSpan>>,
         locus_reads: &mut [ReadBag],
-    ) -> bool {
-        if (rec.flag & (0x100 | 0x200 | 0x800)) != 0 {
-            return true;
-        }
-        if (rec.flag & 0x1) == 0 {
-            return false;
+    ) {
+        if (rec.flag & 0x1) == 0 || (rec.flag & (0x100 | 0x200 | 0x800)) != 0 {
+            return;
         }
         let bit = pair_mate_bit(rec.flag);
         if let Some(entries) = self.locus_qnames.get_mut(rec.qname.as_slice()) {
@@ -138,7 +134,7 @@ impl StreamMateState {
                     *mask |= bit;
                 }
             }
-            return true;
+            return;
         }
         if (rec.flag & 0x8) == 0
             && mate_points_near_target(spans_by_ref, rec.next_ref_id, rec.next_pos0, &[])
@@ -149,7 +145,12 @@ impl StreamMateState {
                 bam_record_to_raw(rec),
             );
         }
-        false
+    }
+
+    /// The loci holding both mates of `qname`.
+    fn loci_holding_pair(&self, qname: &[u8]) -> Vec<usize> {
+        let entries = self.locus_qnames.get(qname).into_iter().flatten();
+        entries.filter(|e| e.1 == 3).map(|e| e.0).collect()
     }
 }
 
@@ -195,7 +196,7 @@ pub(crate) fn harvest_bam_stream<R: Read>(
     fallback_sample: &str,
     fasta: &IndexedFasta,
     raw_loci: &[LocusSpec],
-    (tech_hint, pure_irr): (TechMode, PureIrrParams),
+    (tech_hint, model): (TechMode, ShortModelParams),
 ) -> Result<HarvestedDataset, IoError> {
     let platform_hint = platform_hint_from_header(stream.header());
     let effective_tech = resolve_effective_tech(tech_hint, platform_hint);
@@ -215,14 +216,14 @@ pub(crate) fn harvest_bam_stream<R: Read>(
     // here (ws-29). Upgrade: build the index from the locus contexts as the indexed sweep does
     // (queued as ws-29b).
     let motif_table = CatalogMotifTable {
-        pure_irr,
+        pure_irr: model.sink_gate.pure_irr,
         ..compile_catalog_motif_table(&loci)
     };
 
     let mut locus_reads = vec![ReadBag::default(); loci.len()];
     let mut seen_per_locus: Vec<FxHashSet<VirtualOffset>> = vec![FxHashSet::default(); loci.len()];
     let mut mate_state = StreamMateState::default();
-    let mut irr_tracker = PendingIrrTracker::keeping_qnames();
+    let mut irr_tracker = PendingIrrTracker::default();
     let mut rec = BamRecord::default();
 
     while stream.read_record(&mut rec)? {
@@ -243,14 +244,19 @@ pub(crate) fn harvest_bam_stream<R: Read>(
             });
         if matched {
             mate_state.on_locus_record(&rec, &spans_by_ref, &mut locus_reads);
-        } else if !mate_state.on_off_target_record(&rec, &spans_by_ref, &mut locus_reads) {
+        } else {
+            mate_state.on_off_target_record(&rec, &spans_by_ref, &mut locus_reads);
+        }
+        if (rec.flag & (0x100 | 0x200 | 0x800)) == 0 {
             let pur = irr_read_purity(&rec, &motif_table);
-            irr_tracker.ingest_bam_record(&rec, pur, &motif_table);
+            irr_tracker.ingest_bam_record(&rec, pur, &motif_table, matched);
         }
     }
 
     let global_irr_pool = GlobalIrrPool {
-        counts_by_motif: irr_tracker.into_counts(|q| mate_state.locus_qnames.contains_key(q)),
+        counts_by_motif: pooled_counts(irr_tracker, (&loci, &locus_reads, &model), |q| {
+            mate_state.loci_holding_pair(q)
+        }),
         ..GlobalIrrPool::default()
     };
 

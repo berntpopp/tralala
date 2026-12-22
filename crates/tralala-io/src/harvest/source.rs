@@ -113,6 +113,10 @@ pub(crate) trait IndexedAlignments {
     fn calibrated_guard(&self, p: &RescueGuardParams) -> RescueGuardParams {
         *p
     }
+    /// Whether this reads several alignments of one sample, which may place a read apart.
+    fn pools_alignments(&self) -> bool {
+        false
+    }
     /// Whether off-target recruitment should probe with [`Self::fetch_intervals_lite`] first to
     /// avoid expensive full-container decodes and whole-contig reference loads (`CRAM`).
     fn prefers_two_pass_probe(&self) -> bool {

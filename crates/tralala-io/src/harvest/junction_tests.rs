@@ -157,13 +157,7 @@ fn sweep(
         .unwrap();
     let irr = pool
         .install(|| {
-            let fetch = (
-                &sinks[..],
-                usize::MAX,
-                u64::MAX,
-                gate,
-                tralala_core::genotype::ShortModelParams::default().min_anchor_bp,
-            );
+            let fetch = sweep_of(&sinks, gate);
             rescue_mates_and_harvest_sinks((&mut reader, &open), (&loci, &ctxs), &mut reads, fetch)
         })
         .unwrap();
@@ -249,13 +243,7 @@ fn a_pure_pair_never_routes_to_a_locus_of_another_motif() {
         .unwrap();
     let irr = pool
         .install(|| {
-            let fetch = (
-                &sinks[..],
-                usize::MAX,
-                u64::MAX,
-                gate,
-                tralala_core::genotype::ShortModelParams::default().min_anchor_bp,
-            );
+            let fetch = sweep_of(&sinks, gate);
             rescue_mates_and_harvest_sinks((&mut reader, &open), (&loci, &ctxs), &mut reads, fetch)
         })
         .unwrap();
@@ -286,6 +274,19 @@ fn a_junction_piece_below_the_key_length_is_not_routed() {
         (pooled, reads.iter().filter(|r| r.qname == b"jx").count()),
         (1, 2)
     );
+}
+
+/// A sweep of `sinks` under `gate`, without rescue window or fetch window limits.
+fn sweep_of(sinks: &[SinkTract], sink_gate: SinkGateParams) -> crate::harvest::SinkSweep<'_> {
+    crate::harvest::SinkSweep {
+        sinks,
+        model: tralala_core::genotype::ShortModelParams {
+            max_rescue_windows_per_locus: usize::MAX,
+            sink_fetch_window_bp: u64::MAX,
+            sink_gate,
+            ..tralala_core::genotype::ShortModelParams::default()
+        },
+    }
 }
 
 /// The sweep gate of these tests: only reads in sink tracts pool, junction routing `on`.
@@ -450,13 +451,7 @@ fn route_junctions_preserves_bam_qualities_and_cram_mate_parity() {
         motif: tralala_core::seq::canonical_motif(b"GGCCCC"),
         long_read: false,
     }];
-    let fetch = (
-        &sinks[..],
-        usize::MAX,
-        u64::MAX,
-        routing_gate(true),
-        tralala_core::genotype::ShortModelParams::default().min_anchor_bp,
-    );
+    let fetch = sweep_of(&sinks, routing_gate(true));
     let mut br = crate::bam::BamIndexedReader::open(&bam).unwrap();
     let (mut b_reads, b_open) = (vec![ReadBag::default()], || {
         crate::bam::BamIndexedReader::open(&bam)
