@@ -207,6 +207,13 @@ impl BamIndex {
         self.depth
     }
 
+    /// End of the coordinates the index can hold (`512 Mbp` for `.bai`).
+    #[inline]
+    #[must_use]
+    pub const fn max_end(&self) -> u64 {
+        1 << (self.min_shift as u32 + 3 * self.depth as u32)
+    }
+
     /// Optional `.csi` auxiliary header bytes (empty for `.bai`).
     #[inline]
     #[must_use]

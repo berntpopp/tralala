@@ -318,7 +318,7 @@ impl BamIndexedReader {
         if ref_id >= self.header.contigs().len() {
             return Err(IoError::MissingContig(format!("ref_id={ref_id}")));
         }
-        let plan = self.plan_fetch(ref_id, intervals);
+        let plan = self.plan_fetch(ref_id, intervals)?;
         let mut results = super::MapBatch::new(map);
         let mut scratch = BamRecord::default();
 
@@ -373,7 +373,7 @@ impl BamIndexedReader {
         if ref_id >= self.header.contigs().len() {
             return Err(IoError::MissingContig(format!("ref_id={ref_id}")));
         }
-        let plan = self.plan_fetch(ref_id, intervals);
+        let plan = self.plan_fetch(ref_id, intervals)?;
         let mut results = Vec::new();
         let mut scratch = BamRecord::default();
         for (chunk_beg, chunk_end) in plan.chunks {
@@ -393,9 +393,14 @@ impl BamIndexedReader {
         Ok(results)
     }
 
-    fn plan_fetch(&mut self, ref_id: usize, intervals: &[(u64, u64)]) -> FetchPlan {
+    fn plan_fetch(
+        &mut self,
+        ref_id: usize,
+        intervals: &[(u64, u64)],
+    ) -> Result<FetchPlan, IoError> {
         let intervals = crate::harvest::coalesce_genomic_intervals(intervals, 0);
         let max_end = intervals.last().map_or(0, |&(_, e)| e);
+        self.check_index_reach(ref_id, max_end)?;
         let chunks = self.index.query_intervals(ref_id, &intervals);
         crate::io_stats::add_fetch(chunks.len());
         let stop_block = self
@@ -405,12 +410,28 @@ impl BamIndexedReader {
         self.bgzf
             .get_mut()
             .plan_chunks(&chunks, self.merge_gap_bytes, stop_block);
-        FetchPlan {
+        Ok(FetchPlan {
             intervals,
             max_end,
             chunks,
             stop_block,
+        })
+    }
+
+    /// An error for a fetch reaching contig positions the index cannot hold (a `.bai` ends at
+    /// 512 Mbp): it would silently find no reads there.
+    fn check_index_reach(&self, ref_id: usize, max_end: u64) -> Result<(), IoError> {
+        let reach = self.index.max_end();
+        let Some(contig) = self.header.contigs().get(ref_id) else {
+            return Ok(());
+        };
+        if max_end.min(contig.len) <= reach {
+            return Ok(());
         }
+        Err(IoError::InvalidIndex(format!(
+            "it ends at {reach} bp, but reads up to {max_end} on '{}' ({} bp) are needed; replace it by a .csi index (samtools index -c)",
+            contig.name, contig.len
+        )))
     }
 
     fn scan_chunk(
