@@ -192,12 +192,11 @@ impl PassGqParams {
         prof: &SampleProfile,
         frags: &ClassifiedFragments,
     ) {
-        let anchors = 2.0 * crate::num::usize_to_f64(prof.short_model.enclosing_min_anchor_bp);
+        let anchor = prof.short_model.enclosing_min_anchor_bp;
+        let longest = super::calibrate::enclosable_bp(prof.mean_read_len, anchor);
         let pinned =
             |n: u32| (frags.flanking_partials.iter()).any(|f| f.closes_count && f.min_units == n);
-        let open = |a: &CalledAllele| {
-            f64::from(a.allele_bp) + anchors > prof.mean_read_len && !pinned(a.repcn)
-        };
+        let open = |a: &CalledAllele| f64::from(a.allele_bp) > longest && !pinned(a.repcn);
         // Flagged only where the cap lowers `GQ`: a call already under it says nothing new.
         let cap = self.unenclosable_max_gq;
         if call.gq > cap && call.read_counts.enclosing == 0 && call.alleles.iter().any(open) {

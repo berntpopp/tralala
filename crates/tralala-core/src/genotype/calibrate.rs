@@ -20,6 +20,13 @@ use crate::num::{f64_to_u32_clamped, i64_to_f64, u32_to_f64, u64_to_f64, usize_t
 
 pub(crate) const HARD_MAX_INSERT: usize = 5_000;
 
+/// Longest tract (bp) a read of `read_len` encloses with `anchor_bp` of flank on each side. The
+/// rules differ in the anchor they ask for: `min_anchor_bp` for a certain anchor, the shorter
+/// `enclosing_min_anchor_bp` for the least a read can still enclose with.
+pub(super) fn enclosable_bp(read_len: f64, anchor_bp: usize) -> f64 {
+    read_len - 2.0 * usize_to_f64(anchor_bp)
+}
+
 /// Calibrated library depth, `Horvitz`-`Thompson` insert `PMF`, and `GC` efficiency profile.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SampleProfile {
