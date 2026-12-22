@@ -30,9 +30,11 @@ The page and the JSON name the sample, the reads' sample tag (`SM`), the command
 input file. Any of these can identify a person. To leave them out:
 
 - call with an alias: `tralala call -s CASE_17 ...` sets the sample name in every output. Without `-s` the sample
-  name is the `SM` tag itself;
-- make the page with `--redact`: it drops the `SM` tag, the command line and the reads' file names, and keeps
-  only the file name of the other inputs. The sample name and `--title` stay as given.
+  name is the `SM` tag itself or, for reads without one, their file name;
+- make the page with `--redact`: it drops the `SM` tag, the command line, and the names of the reads, catalogue
+  and model-parameter files. Packs and the reference index keep their file name, unless it contains a name of the
+  reads. The sample name stays only when `call -s` set it to something else than the `SM` tag or the reads' file
+  name; otherwise, and for JSON of older versions, the page shows `(redacted)`. `--title` is shown as given.
 
 `--redact` does not change the JSON, so do not send the JSON along. The repeat sizes themselves are genetic data.
 
@@ -41,7 +43,7 @@ input file. Any of these can identify a person. To leave them out:
 | Section | Contents |
 | --- | --- |
 | Analysis | What was analysed: sample, scope, how many loci were assessed, reference and its SHA-256, caller version, run time, technology and assay |
-| Findings, Notes | Findings: loci classified other than normal. Notes: normal loci that carry a flag or fail a VCF `FILTER` (`Normal (filtered)`), and loci that cannot be assessed. Catalogue loci without a pack are counted, not listed |
+| Findings, Notes | Findings: loci classified other than normal. Without any, how many loci are normal and how many could not be assessed. Notes: normal loci that carry a flag or fail a VCF `FILTER` (`Normal (filtered)`), and loci that cannot be assessed. Catalogue loci without a pack are counted, not listed |
 | Calls | Each assessed locus that is not plainly normal: genotype, repeat counts with intervals, band and status, flags, a context chart, and the read pileups per allele |
 | Normal loci | Loci classified normal, without flags and with `FILTER=PASS`, one closed line each |
 | Loci analysed | Every locus of the run, with its pack's disease and ranges |

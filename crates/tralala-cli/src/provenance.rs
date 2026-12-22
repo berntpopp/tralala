@@ -35,6 +35,9 @@ pub(crate) struct Provenance {
     /// The reference's build by its chromosome 1 length (`hg38`, `hg19`, `t2t`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) reference_build: Option<String>,
+    /// IDs of the pack loci whose repeat the reference does not hold: calls there are not reliable.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) reference_mismatch: Vec<String>,
     /// Read type the calls used (`sr`, `hifi`, `ont`, `clr`); `None` when not one for all loci.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) tech: Option<String>,
@@ -49,6 +52,9 @@ pub(crate) struct Provenance {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) time_source: Option<String>,
     pub(crate) sample: String,
+    /// Where `sample` comes from: `user` (`-s`) or `reads` (`@RG SM`, else the file name).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) sample_source: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) read_group_sm: Option<String>,
     /// Read lengths and insert size of the harvested reads ([`read_stats`]).
@@ -272,6 +278,8 @@ pub(crate) struct RunSources<'a> {
     pub(crate) catalog: &'a [SourceFile],
     pub(crate) reads: &'a [ReadsFile],
     pub(crate) reference_build: Option<&'static str>,
+    /// [`Provenance::reference_mismatch`].
+    pub(crate) reference_mismatch: &'a [String],
 }
 
 /// The `provenance` object of a `call` that started at `start` (seconds since the epoch), with
@@ -313,7 +321,16 @@ pub(crate) fn begin(
         command_line: args.command_line.clone(),
         build: (!digests.is_empty()).then(|| args.build.clone()),
         reference_build: src.reference_build.map(str::to_owned),
+        reference_mismatch: src.reference_mismatch.to_vec(),
         assay: Some(assay_label(args.assay).to_owned()),
+        sample_source: Some(
+            if args.sample.is_some() {
+                "user"
+            } else {
+                "reads"
+            }
+            .to_owned(),
+        ),
         run_start: utc_iso(start),
         read_group_sm: (src.reads.first())
             .and_then(|r| r.header.as_ref()?.sample_name().map(str::to_owned)),
