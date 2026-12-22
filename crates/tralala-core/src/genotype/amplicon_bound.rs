@@ -13,6 +13,7 @@ use super::amplicon_tail::{TailEnd, nearest_count};
 use super::calibrate::SampleProfile;
 use super::fragment::{ClassifiedFragments, EnclosingFrag, FlankingPartialFrag, SpanningPairFrag};
 use super::fragment_span::partial_bound_bp;
+use super::pass_gq::TailLengths;
 use super::short_grid::ActiveBranch;
 use super::short_rates::{
     STUTTER_HALF_WIDTH, flanking_partial_point_rate, partial_branch_factor, spanning_unit_floor,
@@ -178,6 +179,19 @@ impl<'a> Bounds<'a> {
             let bp = self.end_of(i, branch)?.shown_bp(min_llr)?;
             Some(nearest_count(branch, bp))
         })
+    }
+
+    /// What the tails show of their allele's length on `branch`.
+    pub(super) fn tail_lengths(&self, branch: &ActiveBranch) -> TailLengths {
+        let mut out = TailLengths::default();
+        for (i, f) in self.tails.iter().enumerate() {
+            let bp = |u: u32| Some((u, branch.len_bp(u)?));
+            match self.shown(i, branch).and_then(bp) {
+                Some(shown) => out.shown.push(shown),
+                None => out.open_bp.push(f.overhang_bp),
+            }
+        }
+        out
     }
 
     /// Each template's lower bound in counted units of `branch`.
