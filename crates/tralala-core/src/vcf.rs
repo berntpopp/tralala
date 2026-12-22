@@ -1,6 +1,6 @@
 //! Deterministic `VCFv4.2` and structured `JSON` serializers (`Opus I6` & `Opus M7`).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::io::Write;
 
 use serde::Serialize;
@@ -9,8 +9,9 @@ use crate::automaton::FrameshiftCall;
 use crate::catalog::SexReport;
 use crate::error::CoreError;
 use crate::genotype::read_evidence::{PoolEvidence, ReadEvidence};
-use crate::genotype::{CalledAllele, EvidenceCounts, LocusCall, UnitSpread, sort_coupled_alleles};
+use crate::genotype::{EvidenceCounts, LocusCall};
 use crate::repeat_mut::RepeatMutReport;
+use crate::vcf_alleles::{AlleleText, SymbolicAlts, joined_bands, optional_formats, symbolic_alts};
 use crate::vcf_json::JsonAlleleView;
 use crate::vcf_mut::{
     NoCallReason, VCF_MUT_META, append_ridge_info, build_tr_filter, format_tsv_vmut,
@@ -48,30 +49,11 @@ fn sorted_call_indices(calls: &[LocusCall], contigs: &[(String, u64)]) -> Vec<us
     order
 }
 
-fn collect_symbolic_str_counts(calls: &[LocusCall]) -> BTreeSet<u32> {
-    let mut counts = BTreeSet::new();
-    for call in calls {
-        if call.ploidy == 0 {
-            continue;
-        }
-        for allele in &call.alleles {
-            let needs_symbolic = match &allele.alt_seq {
-                None => true,
-                Some(body) => !call.has_pad_base && body.is_empty(),
-            };
-            if needs_symbolic {
-                counts.insert(allele.repcn);
-            }
-        }
-    }
-    counts
-}
-
 fn write_vcf_header<W: Write>(
     writer: &mut W,
     (sample_name, meta): (&str, &[String]),
     contigs: &[(String, u64)],
-    sym_counts: &BTreeSet<u32>,
+    symbolic: &SymbolicAlts,
 ) -> Result<(), CoreError> {
     writeln!(writer, "##fileformat=VCFv4.2").map_err(|e| io_to_core(&e))?;
     writeln!(writer, "##source=tralala-v{}", crate::VERSION).map_err(|e| io_to_core(&e))?;
@@ -81,10 +63,10 @@ fn write_vcf_header<W: Write>(
     for (name, len) in contigs {
         writeln!(writer, "##contig=<ID={name},length={len}>").map_err(|e| io_to_core(&e))?;
     }
-    for &n in sym_counts {
+    for ((n, suffix), description) in symbolic {
         writeln!(
             writer,
-            "##ALT=<ID=STR{n},Description=\"Tandem repeat of {n} units\">"
+            "##ALT=<ID=STR{n}{suffix},Description=\"{description}\">"
         )
         .map_err(|e| io_to_core(&e))?;
     }
@@ -140,62 +122,8 @@ pub(crate) fn sanitize_vcf_token(raw: &str) -> String {
         .collect()
 }
 
-fn build_alleles_and_gt(call: &LocusCall, alleles: &[CalledAllele]) -> (String, String) {
-    let ref_str = String::from_utf8_lossy(&call.ref_bases);
-    let mut alts: Vec<String> = Vec::new();
-    let mut gt_parts: Vec<String> = Vec::with_capacity(alleles.len());
-
-    for a in alleles {
-        let candidate = match &a.alt_seq {
-            Some(body) if call.has_pad_base && !call.ref_bases.is_empty() => {
-                let mut full = Vec::with_capacity(1 + body.len());
-                full.push(call.ref_bases[0]);
-                full.extend_from_slice(body);
-                String::from_utf8_lossy(&full).into_owned()
-            }
-            Some(body) if !body.is_empty() => String::from_utf8_lossy(body).into_owned(),
-            _ => format!("<STR{}>", a.repcn),
-        };
-        if candidate == ref_str.as_ref() {
-            gt_parts.push("0".to_owned());
-        } else if let Some(pos) = alts.iter().position(|x| x == &candidate) {
-            gt_parts.push((pos + 1).to_string());
-        } else {
-            alts.push(candidate);
-            gt_parts.push(alts.len().to_string());
-        }
-    }
-    let alt_col = if alts.is_empty() {
-        ".".to_owned()
-    } else {
-        alts.join(",")
-    };
-    (
-        alt_col,
-        unresolved_prefix(call, alleles) + &gt_parts.join("/"),
-    )
-}
-
-/// `./` per allele slot the call leaves unresolved (#89: a paralog-tied short allele).
-fn unresolved_prefix(call: &LocusCall, alleles: &[CalledAllele]) -> String {
-    "./".repeat(call.ploidy.saturating_sub(alleles.len()))
-}
-
-fn format_optional_floats<F>(alleles: &[CalledAllele], decimals: usize, proj: F) -> String
-where
-    F: Fn(&CalledAllele) -> Option<f64>,
-{
-    if alleles.iter().all(|a| proj(a).is_none()) {
-        return ".".to_owned();
-    }
-    alleles
-        .iter()
-        .map(|a| proj(a).map_or_else(|| ".".to_owned(), |v| format!("{v:.decimals$}")))
-        .collect::<Vec<_>>()
-        .join(",")
-}
-
-fn build_info_field(call: &LocusCall, alleles: &[CalledAllele]) -> String {
+/// `INFO`; `classes`: `CLASS`, `None` without alleles.
+fn build_info_field(call: &LocusCall, classes: Option<&str>) -> String {
     let motifs = if call.motifs_ref.is_empty() {
         "N".to_owned()
     } else {
@@ -211,14 +139,9 @@ fn build_info_field(call: &LocusCall, alleles: &[CalledAllele]) -> String {
         sanitize_vcf_token(&call.locus_id),
         call.end_1based
     );
-    if !alleles.is_empty() {
-        let classes = alleles
-            .iter()
-            .map(|a| sanitize_vcf_token(&a.branch_id))
-            .collect::<Vec<_>>()
-            .join(",");
+    if let Some(classes) = classes {
         info.push_str(";CLASS=");
-        info.push_str(&classes);
+        info.push_str(classes);
     }
     if call.biallelic_ridge {
         info.push_str(";BIALLELIC_RIDGE");
@@ -246,13 +169,9 @@ fn build_info_field(call: &LocusCall, alleles: &[CalledAllele]) -> String {
     info
 }
 
+/// [`sanitize_vcf_token`] plus `:` and `|`, which separate `FORMAT` keys and `FS` parts.
 fn sanitize_fs_token(raw: &str) -> String {
-    raw.chars()
-        .map(|ch| match ch {
-            ';' | ':' | '|' | '\t' | '\n' | '\r' | ' ' => '_',
-            other => other,
-        })
-        .collect()
+    sanitize_vcf_token(raw).replace([':', '|'], "_")
 }
 
 fn format_sanitized_fs(fs: Option<&FrameshiftCall>) -> String {
@@ -269,90 +188,13 @@ fn format_sanitized_fs(fs: Option<&FrameshiftCall>) -> String {
     )
 }
 
-struct FormattedAlleleStrings {
-    al_bp: String,
-    mc: String,
-    copy_str: String,
-    ci_str: String,
-}
-
-/// `REPCI` is each allele's deciding `95%` `HPD`, `lo-.` when its upper end is open
-/// ([`CalledAllele::ci_open`]; ws-39, user decision 2026-11-21).
-fn format_allele_strings(call: &LocusCall, alleles: &[CalledAllele]) -> FormattedAlleleStrings {
-    let pad = unresolved_prefix(call, alleles);
-    let al_bp = alleles
-        .iter()
-        .map(|a| a.allele_bp.to_string())
-        .collect::<Vec<_>>()
-        .join(",");
-    let mc = alleles
-        .iter()
-        .map(|a| {
-            // Empty: the reads could not split the allele's total between its motifs.
-            if a.motif_counts.is_empty() {
-                ".".to_owned()
-            } else {
-                a.motif_counts
-                    .iter()
-                    .map(u32::to_string)
-                    .collect::<Vec<_>>()
-                    .join("_")
-            }
-        })
-        .collect::<Vec<_>>()
-        .join(",");
-    let copy_str = pad.clone()
-        + &alleles
-            .iter()
-            .map(|a| a.repcn.to_string())
-            .collect::<Vec<_>>()
-            .join("/");
-    let ci_str = alleles
-        .iter()
-        .map(|a| {
-            let lo = a.ci_lo.min(a.repcn);
-            if a.ci_open() {
-                format!("{lo}-.")
-            } else {
-                format!("{lo}-{}", a.ci_hi.max(a.repcn))
-            }
-        })
-        .collect::<Vec<_>>()
-        .join("/");
-    let ci_str = pad + &ci_str;
-    FormattedAlleleStrings {
-        al_bp,
-        mc,
-        copy_str,
-        ci_str,
-    }
-}
-
-/// Per-allele spread values joined by `,`, or `.` when no allele has a spread.
-fn format_spread(alleles: &[CalledAllele], proj: fn(&UnitSpread) -> String) -> String {
-    if alleles.iter().all(|a| a.spread.is_none()) {
-        return ".".to_owned();
-    }
-    let vals: Vec<String> = alleles
-        .iter()
-        .map(|a| a.spread.as_ref().map_or_else(|| ".".to_owned(), proj))
-        .collect();
-    vals.join(",")
-}
-
-fn build_sample_field(call: &LocusCall, alleles: &[CalledAllele], gt: &str) -> String {
-    let fmt = format_allele_strings(call, alleles);
+fn build_sample_field(call: &LocusCall, text: &AlleleText) -> String {
     let gq = call.gq.min(99);
-    let ap = format_optional_floats(alleles, 3, |a| a.purity);
-    let som_sd = format_optional_floats(alleles, 2, |a| a.somatic_sd);
-    let meth = format_optional_floats(alleles, 3, |a| a.cpg_meth);
     let fs = format_sanitized_fs(call.frameshift.as_ref());
-    let allr = format_spread(alleles, |s| format!("{}-{}", s.min, s.max));
-    let aliqr = format_spread(alleles, |s| format!("{}-{}", s.q1, s.q3));
-    let sd = format_spread(alleles, |s| s.support.to_string());
+    let (quality, reads) = optional_formats(call);
     format!(
-        "{gt}:{}:{}:{}:{}:{gq}:{ap}:{som_sd}:{meth}:{fs}:{allr}:{aliqr}:{sd}",
-        fmt.al_bp, fmt.mc, fmt.copy_str, fmt.ci_str
+        "{}:{}:{}:{}:{}:{gq}:{quality}:{fs}:{reads}",
+        text.gt, text.al_bp, text.mc, text.copies, text.ci
     )
 }
 
@@ -395,13 +237,14 @@ pub fn write_vcf_filtered<W: Write>(
     calls: &[LocusCall],
     pass_gq: crate::genotype::pass_gq::PassGqParams,
 ) -> Result<(), CoreError> {
-    let sym_counts = collect_symbolic_str_counts(calls);
+    let calls_out: Vec<_> = calls.iter().map(LocusCall::in_output_order).collect();
+    let symbolic = symbolic_alts(calls_out.iter().map(AsRef::as_ref));
     let meta = crate::genotype::pool_shared::header_meta(head.1, calls);
-    write_vcf_header(writer, (head.0, &meta), contigs, &sym_counts)?;
+    write_vcf_header(writer, (head.0, &meta), contigs, &symbolic)?;
     let order = sorted_call_indices(calls, contigs);
 
     for idx in order {
-        let call = &calls[idx];
+        let call: &LocusCall = &calls_out[idx];
         let id_col = sanitize_vcf_token(&call.locus_id);
         let ref_col = if call.ref_bases.is_empty() {
             "N".to_owned()
@@ -409,7 +252,7 @@ pub fn write_vcf_filtered<W: Write>(
             String::from_utf8_lossy(&call.ref_bases).into_owned()
         };
         if call.ploidy == 0 || call.alleles.is_empty() {
-            let info = build_info_field(call, &[]);
+            let info = build_info_field(call, None);
             let (gt, flt) = (missing_gt(call), no_reads_filter(call).unwrap_or("PASS"));
             writeln!(
                 writer,
@@ -420,16 +263,14 @@ pub fn write_vcf_filtered<W: Write>(
             write_sibling_vntrmut(writer, call, &id_col)?;
             continue;
         }
-        let mut sorted_alleles = call.alleles.clone();
-        sort_coupled_alleles(&mut sorted_alleles);
-        let (alt_col, gt) = build_alleles_and_gt(call, &sorted_alleles);
+        let text = AlleleText::of(call);
         let flt_col = build_tr_filter(call, pass_gq);
-        let info = build_info_field(call, &sorted_alleles);
-        let sample = build_sample_field(call, &sorted_alleles, &gt);
+        let info = build_info_field(call, Some(&text.class));
+        let sample = build_sample_field(call, &text);
         writeln!(
             writer,
-            "{}\t{}\t{id_col}\t{ref_col}\t{alt_col}\t.\t{flt_col}\t{info}\t{VCF_FORMAT_KEYS}\t{sample}",
-            call.chrom, call.pos_1based
+            "{}\t{}\t{id_col}\t{ref_col}\t{}\t.\t{flt_col}\t{info}\t{VCF_FORMAT_KEYS}\t{sample}",
+            call.chrom, call.pos_1based, text.alt
         )
         .map_err(|e| io_to_core(&e))?;
         write_sibling_vntrmut(writer, call, &id_col)?;
@@ -484,6 +325,59 @@ struct JsonLocusView<'a> {
     pool_evidence: Option<&'a PoolEvidence>,
 }
 
+impl<'a> From<&'a LocusCall> for JsonLocusView<'a> {
+    /// `c` in output order ([`LocusCall::in_output_order`]).
+    fn from(c: &'a LocusCall) -> Self {
+        // The interval `REPCI` prints; an open upper end (`.` there) is `null`.
+        let alleles = (c.alleles.iter())
+            .map(|a| {
+                let (ci_lo, ci_hi) = a.reported_ci();
+                JsonAlleleView {
+                    ci_lo,
+                    ci_hi,
+                    ..JsonAlleleView::from(a)
+                }
+            })
+            .collect();
+        Self {
+            locus_id: &c.locus_id,
+            chrom: &c.chrom,
+            pos_1based: c.pos_1based,
+            end_1based: c.end_1based,
+            ref_bases: String::from_utf8_lossy(&c.ref_bases).into_owned(),
+            motifs: c
+                .motifs_ref
+                .iter()
+                .map(|m| String::from_utf8_lossy(m).into_owned())
+                .collect(),
+            struc: &c.struc,
+            ploidy: c.ploidy,
+            gq: c.gq,
+            biallelic_ridge: c.biallelic_ridge,
+            sum_repcn_ci: c.sum_repcn_ci,
+            both_alleles_ge: c.both_alleles_ge,
+            capture_lower_bound: c.capture_lower_bound,
+            lower_bound_bp: c.lower_bound_bp,
+            alleles,
+            frameshift: &c.frameshift,
+            repeat_mut: &c.repeat_mut,
+            read_counts: c.read_counts,
+            pack_gene: c.pack_gene.as_deref(),
+            str_band: &c.str_band,
+            str_zyg: c.str_zyg.as_deref(),
+            str_flags: &c.str_flags,
+            low_support: c.low_support,
+            mosaic_repcn: &c.mosaic_repcn,
+            mosaic_frac: &c.mosaic_frac,
+            mosaic_switch: c.mosaic_switch.then_some(true),
+            no_reads: no_reads_filter(c).map(|_| true),
+            no_call_reason: NoCallReason::of(c),
+            read_evidence: c.read_evidence.as_deref(),
+            pool_evidence: c.pool_evidence.as_ref(),
+        }
+    }
+}
+
 /// `(sample, irr_sinks, sex, provenance)` of [`write_json_report_with_sinks`]; the provenance
 /// is any serializable object, written in its own field order.
 pub type JsonHead<'a, P> = (
@@ -526,60 +420,17 @@ pub fn write_json_report_with_sinks<W: Write, P: Serialize>(
     calls: &[LocusCall],
 ) -> Result<(), CoreError> {
     let order = sorted_call_indices(calls, contigs);
-    let mut loci_views = Vec::with_capacity(calls.len());
-    for idx in order {
-        let c = &calls[idx];
-        // An open upper end is `null`, as its `REPCI` prints `.`.
-        let alleles = (c.alleles.iter())
-            .map(|a| JsonAlleleView {
-                ci_hi: (!a.ci_open()).then_some(a.ci_hi),
-                ..JsonAlleleView::from(a)
-            })
-            .collect();
-        loci_views.push(JsonLocusView {
-            locus_id: &c.locus_id,
-            chrom: &c.chrom,
-            pos_1based: c.pos_1based,
-            end_1based: c.end_1based,
-            ref_bases: String::from_utf8_lossy(&c.ref_bases).into_owned(),
-            motifs: c
-                .motifs_ref
-                .iter()
-                .map(|m| String::from_utf8_lossy(m).into_owned())
-                .collect(),
-            struc: &c.struc,
-            ploidy: c.ploidy,
-            gq: c.gq,
-            biallelic_ridge: c.biallelic_ridge,
-            sum_repcn_ci: c.sum_repcn_ci,
-            both_alleles_ge: c.both_alleles_ge,
-            capture_lower_bound: c.capture_lower_bound,
-            lower_bound_bp: c.lower_bound_bp,
-            alleles,
-            frameshift: &c.frameshift,
-            repeat_mut: &c.repeat_mut,
-            read_counts: c.read_counts,
-            pack_gene: c.pack_gene.as_deref(),
-            str_band: &c.str_band,
-            str_zyg: c.str_zyg.as_deref(),
-            str_flags: &c.str_flags,
-            low_support: c.low_support,
-            mosaic_repcn: &c.mosaic_repcn,
-            mosaic_frac: &c.mosaic_frac,
-            mosaic_switch: c.mosaic_switch.then_some(true),
-            no_reads: no_reads_filter(c).map(|_| true),
-            no_call_reason: NoCallReason::of(c),
-            read_evidence: c.read_evidence.as_deref(),
-            pool_evidence: c.pool_evidence.as_ref(),
-        });
-    }
+    let calls_out: Vec<_> = calls.iter().map(LocusCall::in_output_order).collect();
+    let loci = (order.into_iter())
+        .map(|idx| JsonLocusView::from(&*calls_out[idx]))
+        .collect();
     let report = JsonSampleReport {
         version: crate::VERSION,
         sample: sample_name,
         irr_sinks,
         sex,
         provenance,
-        loci: loci_views,
+        loci,
     };
     serde_json::to_writer_pretty(&mut *writer, &report)
         .map_err(|e| CoreError::Serialization(e.to_string()))?;
@@ -596,16 +447,6 @@ pub fn write_json_report<W: Write>(
 }
 
 const TSV_HEADER: &str = "sample\tlocus\tchrom\tpos\tend\tmotifs\tploidy\tgt\trepcn\trepci\tal_bp\tmc\tclass\tgq\tridge\tfs\tenclosing\tspanning\tanchored_irr\tpaired_irr\tcensored_long\tvmut_status\tvmut\tstr_band\tstr_zyg\tstr_flags";
-
-/// `INFO/STR_BAND` value: per-allele bands joined by `,` (`.` for an allele without a band).
-fn joined_bands(call: &LocusCall) -> String {
-    let bands: Vec<&str> = call
-        .str_band
-        .iter()
-        .map(|b| b.as_deref().unwrap_or("."))
-        .collect();
-    bands.join(",")
-}
 
 /// Trailing `str_band`, `str_zyg`, `str_flags` `TSV` columns (`.` when absent; a no-call's `FILTER` appended).
 fn format_tsv_clinical(call: &LocusCall) -> String {
@@ -634,7 +475,7 @@ pub fn write_tsv_report<W: Write>(
     writeln!(writer, "{TSV_HEADER}").map_err(|e| io_to_core(&e))?;
     let order = sorted_call_indices(calls, contigs);
     for idx in order {
-        let call = &calls[idx];
+        let call: &LocusCall = &calls[idx].in_output_order();
         let motifs = if call.motifs_ref.is_empty() {
             "N".to_owned()
         } else {
@@ -644,9 +485,7 @@ pub fn write_tsv_report<W: Write>(
                 .collect::<Vec<_>>()
                 .join(",")
         };
-        let mut alleles = call.alleles.clone();
-        sort_coupled_alleles(&mut alleles);
-        let (_, gt, copy_str, ci_str, al_bp, mc, classes) = format_tsv_alleles(call, &alleles);
+        let (gt, repeats) = format_tsv_alleles(call);
         let fs = format_sanitized_fs(call.frameshift.as_ref());
         let (vmut_st, vmut_str) = format_tsv_vmut(&call.repeat_mut);
         let rc = &call.read_counts;
@@ -654,7 +493,7 @@ pub fn write_tsv_report<W: Write>(
         let clinical = format_tsv_clinical(call);
         writeln!(
             writer,
-            "{sample_name}\t{id_col}\t{}\t{}\t{}\t{motifs}\t{}\t{gt}\t{copy_str}\t{ci_str}\t{al_bp}\t{mc}\t{classes}\t{}\t{}\t{fs}\t{}\t{}\t{}\t{}\t{}\t{vmut_st}\t{vmut_str}\t{clinical}",
+            "{sample_name}\t{id_col}\t{}\t{}\t{}\t{motifs}\t{}\t{gt}\t{repeats}\t{}\t{}\t{fs}\t{}\t{}\t{}\t{}\t{}\t{vmut_st}\t{vmut_str}\t{clinical}",
             call.chrom,
             call.pos_1based,
             call.end_1based,
@@ -672,27 +511,11 @@ pub fn write_tsv_report<W: Write>(
     Ok(())
 }
 
-type TsvAlleleCols = (String, String, String, String, String, String, String);
-
-fn format_tsv_alleles(call: &LocusCall, alleles: &[CalledAllele]) -> TsvAlleleCols {
-    if call.ploidy == 0 || alleles.is_empty() {
-        let d = || ".".to_owned();
-        return (d(), missing_gt(call), d(), d(), d(), d(), d());
+/// `gt`, and the `repcn` to `class` columns.
+fn format_tsv_alleles(call: &LocusCall) -> (String, String) {
+    if call.ploidy == 0 || call.alleles.is_empty() {
+        return (missing_gt(call), ["."; 5].join("\t"));
     }
-    let (alt, gt) = build_alleles_and_gt(call, alleles);
-    let fmt = format_allele_strings(call, alleles);
-    let classes = alleles
-        .iter()
-        .map(|a| sanitize_vcf_token(&a.branch_id))
-        .collect::<Vec<_>>()
-        .join(",");
-    (
-        alt,
-        gt,
-        fmt.copy_str,
-        fmt.ci_str,
-        fmt.al_bp,
-        fmt.mc,
-        classes,
-    )
+    let t = AlleleText::of(call);
+    (t.gt, [t.copies, t.ci, t.al_bp, t.mc, t.class].join("\t"))
 }
