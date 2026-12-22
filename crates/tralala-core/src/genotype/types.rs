@@ -468,17 +468,9 @@ impl UnitSpread {
     }
 }
 
-/// Sorts `alleles` in-place as coupled whole structs by `(repcn, allele_bp, branch_id)`.
-pub fn sort_coupled_alleles(alleles: &mut [CalledAllele]) {
-    alleles.sort_by(|a, b| {
-        a.repcn
-            .cmp(&b.repcn)
-            .then_with(|| a.allele_bp.cmp(&b.allele_bp))
-            .then_with(|| a.branch_id.cmp(&b.branch_id))
-            .then_with(|| a.ci_lo.cmp(&b.ci_lo))
-            .then_with(|| a.ci_hi.cmp(&b.ci_hi))
-    });
-}
+#[path = "allele_order.rs"]
+mod allele_order;
+pub use allele_order::sort_coupled_alleles;
 
 /// Per-class fragment/read evidence summary recorded on [`LocusCall`].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -559,7 +551,8 @@ pub struct LocusCall {
     /// Pack gene symbol; `Some` exactly for pack-compiled loci (see `LocusSpec::pack_gene`).
     #[serde(default)]
     pub pack_gene: Option<String>,
-    /// Clinical band per allele (`INFO/STR_BAND`); empty for catalog loci (design §4.9).
+    /// Clinical band per allele (`INFO/STR_BAND`), in `alleles` order; empty for catalog loci
+    /// (design §4.9). Reorder or drop alleles only through `allele_order.rs`.
     #[serde(default)]
     pub str_band: Vec<Option<String>>,
     /// Clinical zygosity status (`INFO/STR_ZYG`).

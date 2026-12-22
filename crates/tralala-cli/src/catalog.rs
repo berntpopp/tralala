@@ -10,6 +10,7 @@ use tralala_core::catalog::{
     LocusSpec, load_pack_json, merge_pack_overrides, parse_bed_catalog, parse_eh_catalog,
     parse_trgt_catalog,
 };
+use tralala_core::error::CoreError;
 
 use crate::cli::CatalogFormat;
 use crate::provenance::sha256_hex;
@@ -133,7 +134,7 @@ fn load_packs_path(path: &Path, build: &str) -> Result<Vec<LoadedPack>, String> 
         match load_pack_json(&text, build) {
             Ok(spec) => packs.push((SourceFile::new("pack", Some(&spec.id), &file, &text), spec)),
             // A directory is a pack set: a pack without this build is skipped, not fatal.
-            Err(e) if !builds.is_empty() && !builds.contains(build) => {
+            Err(e @ CoreError::MissingBuild { .. }) => {
                 known.extend(builds);
                 skipped.push(format!("skipping pack '{}': {e}", file.display()));
             }
@@ -227,4 +228,24 @@ pub(crate) fn load_combined_catalog(
         }
     }
     Ok(LoadedCatalog { loci, sources })
+}
+
+/// Most strand warnings written in full.
+const MAX_STRAND_NOTES: usize = 10;
+
+/// Writes the strand `notes` of the loci as warnings, the first
+/// [`MAX_STRAND_NOTES`] in full.
+pub(crate) fn warn_opposite_strands(notes: impl Iterator<Item = String>) {
+    let mut err = io::stderr().lock();
+    let mut n = 0_usize;
+    for note in notes {
+        n += 1;
+        if n <= MAX_STRAND_NOTES {
+            let _ = writeln!(err, "tralala: warning: {note}");
+        }
+    }
+    if n > MAX_STRAND_NOTES {
+        let more = n - MAX_STRAND_NOTES;
+        let _ = writeln!(err, "tralala: warning: {more} more loci like these");
+    }
 }

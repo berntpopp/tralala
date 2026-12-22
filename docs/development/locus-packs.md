@@ -31,7 +31,7 @@ Packs are data, not code. They are licensed under CC BY 4.0 (see `LICENSE-DATA`)
    ```
 
    This replaces `packs/` and `LICENSE-DATA`, writes `packs/SOURCE` and regenerates `packs/SHA256SUMS`.
-3. Check that the pack loads and compiles for every build it declares:
+3. Check that the pack loads and compiles for every build it declares (the loader also checks its keys, labels, bands and segment names):
 
    ```bash
    tralala validate-catalog -p packs/<PACK_ID>/pack.json -b hg38
