@@ -1,6 +1,8 @@
 use super::*;
-use crate::bam::{BamContig, CigarKind, CigarOp, encode_bam_header, encode_bam_record};
+use crate::bam::{BamContig, BamRecord, CigarKind, CigarOp, encode_bam_header, encode_bam_record};
+use crate::bgzf::VirtualOffset;
 use crate::harvest::source::{FetchMode, Fetched, contig_runs, fetch_jobs_in_order};
+use std::collections::BTreeMap;
 use tralala_core::rng::RngStream;
 
 /// Coordinate-sorted records per contig; a fetch returns, like the `BAM` reader, every record

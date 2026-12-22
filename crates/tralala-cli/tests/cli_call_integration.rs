@@ -316,3 +316,54 @@ fn cli_stdin_stream_mate_rescue_and_contig_alias_resolution() -> TestResult {
     let _ = std::fs::remove_dir_all(&dir);
     Ok(())
 }
+
+/// Without an index `call` runs the single pass and says what it leaves out; a damaged index
+/// stops it; stdin, which can have none, says nothing.
+#[test]
+fn cli_notes_a_missing_index_and_refuses_a_damaged_one() -> TestResult {
+    let bin = env!("CARGO_BIN_EXE_tralala");
+    let dir = std::env::temp_dir().join(format!("tralala_cli_index_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let chr4 = [
+        make_flank(6_545, 41),
+        b"CAG".repeat(12),
+        make_flank(2_500, 42),
+    ]
+    .concat();
+    let fa_path = write_ref_fasta(&dir, &[("chr4", &chr4)])?;
+    let (cat_path, bam_path) = (dir.join("cat.trgt.bed"), dir.join("reads.bam"));
+    std::fs::write(
+        &cat_path,
+        "chr4\t6545\t6581\tID=A;MOTIFS=CAG;STRUC=(CAG)n\n",
+    )?;
+    let recs = build_expansion_stream_records(&chr4)?;
+    let bam_bytes = encode_unindexed_bam_bytes("chr4", chr4.len() as u64, &recs)?;
+    std::fs::write(&bam_path, &bam_bytes)?;
+    let text = |p: &Path| p.to_str().unwrap_or("").to_owned();
+    let (bam_s, fa_s, cat_s) = (text(&bam_path), text(&fa_path), text(&cat_path));
+    let call = ["call", "-r", &bam_s, "-f", &fa_s, "-c", &cat_s];
+    let profile = ["profile", "-r", &bam_s];
+
+    for args in [&call[..], &profile] {
+        let out = Command::new(bin).args(args).output()?;
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{stderr}");
+        assert_eq!(stderr.matches("has no .bai or .csi index").count(), 1);
+        assert!(stderr.starts_with("tralala: note: "), "{stderr}");
+    }
+    let piped = ["call", "-r", "-", "-f", &fa_s, "-c", &cat_s, "--sex", "XX"];
+    let out = pipe_bam_to_cli(bin, &piped, &bam_bytes)?;
+    assert!(out.status.success());
+    assert_eq!(String::from_utf8_lossy(&out.stderr), "");
+
+    std::fs::write(dir.join("reads.bam.bai"), b"BAI\x01\x05")?;
+    for args in [&call[..], &profile] {
+        let out = Command::new(bin).args(args).output()?;
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success());
+        assert!(stderr.contains("reads.bam.bai' is damaged"), "{stderr}");
+        assert!(stderr.contains("samtools index"), "{stderr}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}

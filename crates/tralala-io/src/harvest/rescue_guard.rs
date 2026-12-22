@@ -186,10 +186,12 @@ pub(super) fn apply_rescue_guard(
     dropped
 }
 
+/// Whether `start` lies in one of the `dropped` windows, which are sorted and disjoint
+/// ([`plan_windows`] order).
 fn in_dropped(dropped: &[DroppedWindow], ref_id: usize, start: u64) -> bool {
-    dropped
-        .iter()
-        .any(|w| w.ref_id == ref_id && (w.start..w.end).contains(&start))
+    let at = dropped.partition_point(|w| (w.ref_id, w.start) <= (ref_id, start));
+    let before = at.checked_sub(1).and_then(|i| dropped.get(i));
+    before.is_some_and(|w| w.ref_id == ref_id && start < w.end)
 }
 
 /// Removes the dropped windows' intervals and their wanted targets, and counts their
@@ -262,6 +264,35 @@ fn log(dropped: &[DroppedWindow], header: &BamHeader) -> usize {
 mod tests {
     use super::*;
     use crate::harvest::sink::{SweepKind, compile_catalog_motif_table, sift};
+
+    #[test]
+    fn a_start_is_dropped_only_inside_a_dropped_window() {
+        let window = |ref_id, start, end| DroppedWindow {
+            ref_id,
+            start,
+            end,
+            mates: 1,
+            est_records: 1.0,
+        };
+        let dropped = [
+            window(0, 100, 200),
+            window(0, 500, 600),
+            window(2, 100, 200),
+        ];
+        for ref_id in 0..4 {
+            for start in [0, 99, 100, 199, 200, 499, 500, 599, 600, 9_000] {
+                let hit =
+                    |w: &DroppedWindow| w.ref_id == ref_id && (w.start..w.end).contains(&start);
+                let want = dropped.iter().any(hit);
+                assert_eq!(
+                    in_dropped(&dropped, ref_id, start),
+                    want,
+                    "{ref_id} {start}"
+                );
+            }
+        }
+        assert!(!in_dropped(&[], 0, 100));
+    }
 
     #[test]
     fn skip_sweep_body_implies_sift_skips_record() {
