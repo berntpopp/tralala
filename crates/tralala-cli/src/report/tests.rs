@@ -63,6 +63,7 @@ pub(super) fn args(dir: &std::path::Path, max_reads: usize) -> ReportArgs {
         title: None,
         date: None,
         max_reads,
+        redact: false,
     }
 }
 

@@ -45,11 +45,11 @@ OPTIONS:
         --tech <MODE>             auto | sr | hifi | ont | clr [default: auto]
         --assay <MODE>            auto | wgs | amplicon | capture | cas9 [default: auto]
         --pcr <MODE>              auto | pcr_free | pcr [default: auto]
-    -s, --sample <NAME>           Override VCF sample column name
+    -s, --sample <NAME>           Sample name in every output [default: the reads' SM, 'SAMPLE' without one]
     -o, --vcf <FILE>              Output VCFv4.2 file ('-' or omit for stdout)
         --json <FILE>             Write structured JSON diagnostic report ('-' for stdout)
         --tsv <FILE>              Write per-locus summary TSV table ('-' for stdout)
-    -t, --threads <N>             Worker threads [default: 1]
+    -t, --threads <N>             Worker threads [default: 1; at most 64 or the number of cores]
         --max-long-reads <N>      Per-locus long-read cap, strided by read name; 0 = no cap [default: 500 WGS, 10000 amplicon/Cas9]
         --model-params <JSON>     Short-read model parameter overrides (JSON object; omitted keys keep defaults)
         --irr-sinks <BED>         Reference sink tracts from `tralala sinks`: fetch in-repeat pairs aligned there
@@ -65,6 +65,15 @@ Notes:
 
 - At most one of the VCF, `--json` and `--tsv` outputs can go to stdout (`-`). With `--json -` or `--tsv -`,
   give the VCF a file with `-o`.
+- The outputs are checked before the run starts: a path that cannot be written, that is also an input (through
+  a link too), or that two outputs share is an error. Files are written beside their target and renamed when all
+  of them are complete, so a run that fails leaves earlier files as they were. Devices and pipes
+  (`/dev/stdout`, `/dev/null`, a FIFO) are written directly.
+- Except for `-r`, an option given twice is an error, not the last value.
+- With packs, a reference or alignment on another build than `-b` is an error
+  ([catalogues and packs](../user-guide/catalogues-and-packs.md#the-genome-build)).
+- `--sample` cannot be empty or contain tabs, line breaks or control characters.
+- `--catalog-format` needs `-c`; `--read-evidence` and `--hash-inputs` need `--json`.
 - `-r` and `--fastq` cannot be combined. Stdin (`-r -`) cannot be pooled with other `-r` inputs.
 - `-p` and `-c` can be combined; a pack replaces the catalogue lines for its locus
   ([catalogues and packs](../user-guide/catalogues-and-packs.md#packs-and-a-catalogue-together)).
@@ -74,7 +83,8 @@ Notes:
   case-sensitive.
 - `--assay capture` is never chosen by `auto`; set it for exomes and capture panels
   ([short reads](../user-guide/short-reads.md#read-technology-assay-and-pcr)).
-- `--threads` must be at least 1. Output does not depend on it.
+- `--threads` must be at least 1. Above 64 and above the number of cores it is lowered, with a warning. Output
+  does not depend on it.
 - `--model-params` takes a JSON file; see [model parameters](model-parameters.md).
 
 ## `tralala report`
@@ -83,22 +93,24 @@ Notes:
 tralala 0.6.18
 
 USAGE:
-    tralala report --json <CALL_JSON> --packs <DIR> -o <HTML> [OPTIONS]
+    tralala report --json <CALL_JSON> --packs <PATH> -o <HTML> [OPTIONS]
 
 Renders one self-contained offline HTML review page from `tralala call --json` output.
 Read plots need `call --read-evidence`.
 
 OPTIONS:
         --json <FILE>                 `tralala call --json` output
-    -p, --packs <DIR>                 Pack directory holding <locus_id>/pack.json
+    -p, --packs <PATH>                Locus packs of the call run: a directory or one pack file
     -o, --out <FILE>                  Output HTML file
         --title <TEXT>                Page title [default: the sample name]
         --date <TEXT>                 Date shown in the header [default: none]
         --max-reads-per-allele <N>    Pileup rows per allele [default: 16]
+        --redact                      Leave out the reads' sample tag (SM), the command line and all directories;
+                                      the sample name stays (set it with `call -s`)
     -h, --help                        Print help
 ```
 
-See [the review page](../user-guide/review-page.md).
+`-o -` writes the page to stdout. See [the review page](../user-guide/review-page.md).
 
 ## `tralala sinks`
 
@@ -108,7 +120,7 @@ tralala 0.6.18
 USAGE:
     tralala sinks -f <FASTA> (-p <PACKS> | -c <CATALOG> | --all-motifs-up-to <K>) [--min-bp <N>]
                   [--max-per-motif <N>]... [--long-min-bp <N>] [--long-max-per-motif <N>]
-                  [--mixed-max-per-motif <N>] [-o <BED>]
+                  [--mixed-max-per-motif <N>] [--catalog-format <FMT>] [-b <BUILD>] [-o <BED>]
 
 Lists the --max-per-motif longest pure reference tracts of each catalogue motif (default 32, each at
 least --min-bp, default 30). bwa parks in-repeat read pairs of an expanded allele on the longest tracts of
@@ -128,6 +140,9 @@ mixed-codon (GCN)n allele over such tracts (hg38 FOXL2: chr17:28043078-28043122)
 
 --all-motifs-up-to <K> adds every canonical motif of 1 to K bp (K <= 8; rotations and reverse
 complements are one motif) to the catalogue's, so motifs outside the packs get sink tracts too.
+
+-b, --build <BUILD> is the genome build key the packs are read on (default hg38); --catalog-format is
+auto | pack | trgt | eh | bed (default auto).
 ```
 
 `-o` writes the BED (stdout when omitted). Pass it to `call --irr-sinks`. See
@@ -140,11 +155,19 @@ tralala 0.6.18
 
 USAGE:
     tralala validate-catalog (-p <PACKS> | -c <CATALOG>) [-f <FASTA>] [-b <BUILD>] [-o <TSV>]
+
+OPTIONS:
+    -p, --packs <PATH>          Locus pack JSON file or directory of packs
+    -c, --catalog <FILE>        External repeat catalog (TRGT, ExpansionHunter JSON, or BED)
+        --catalog-format <FMT>  auto | pack | trgt | eh | bed [default: auto]
+    -b, --build <BUILD>         Genome build key for packs [default: hg38]
+    -f, --reference <FASTA>     Indexed reference FASTA: also check the build and every locus against it
+    -o, --out <TSV>             Output TSV file ('-' or omit for stdout)
+    -h, --help                  Print help
 ```
 
-Options: `-p` / `--packs`, `-c` / `--catalog`, `--catalog-format` (as for `call`), `-b` / `--build` (default
-`hg38`), `-f` / `--reference` (also checks each locus against the reference) and `-o` / `--out` (TSV;
-stdout when omitted or `-`). The TSV has one row per locus: `locus_id`, `chrom`, `start0`, `end`, `branches`,
+With `-f` it also checks that the reference is on build `-b`, as `call` does, and that each locus can be read
+from it. The TSV has one row per locus: `locus_id`, `chrom`, `start0`, `end`, `branches`,
 `variants`, `motifs`, `struc`.
 
 ## `tralala profile` (alias `calibrate`)
