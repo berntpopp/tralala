@@ -266,6 +266,10 @@ fn a_pure_tail_is_owed_the_fixed_units_past_the_interruption() -> TestResult {
         assert!(c.alleles[1].repcn >= 20, "+{past}: {:?}", units(&c));
         assert_eq!(c.alleles[1].ci_hi, CalledAllele::OPEN_CI_HI, "+{past}");
         assert!(c.lower_bound_bp.is_some() && c.gq < 15, "+{past}");
+        assert!(
+            !c.low_support,
+            "+{past}: 50 of 100 reads are the long allele's"
+        );
         let c = made(&[8, 8], past);
         assert_eq!(units(&c), [14, 14], "+{past}");
         assert_eq!(c.lower_bound_bp, None, "+{past}");
