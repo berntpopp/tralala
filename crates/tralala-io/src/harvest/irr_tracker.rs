@@ -2,10 +2,9 @@
 
 use std::collections::BTreeMap;
 
-use rustc_hash::FxHashMap;
-
-use super::{CatalogMotifTable, insert_bounded_pending};
+use super::CatalogMotifTable;
 use crate::bam::BamRecord;
+use crate::harvest::pending::{PassAt, PendingMates};
 
 /// A pending pure read keeps only its mate bit and best motif: a pair needs nothing else.
 struct BufferedIrrRead<'a> {
@@ -22,7 +21,7 @@ struct BufferedIrrRead<'a> {
 /// the locus bags are complete ([`super::local_pairs::kept_pairs`]).
 #[derive(Default)]
 pub(crate) struct PendingIrrTracker<'a> {
-    pending: FxHashMap<Vec<u8>, BufferedIrrRead<'a>>,
+    pending: PendingMates<BufferedIrrRead<'a>>,
     counts: BTreeMap<&'a [u8], u32>,
     /// Pairs with a mate `at_locus`, uncounted until [`Self::into_counts`].
     locus_pairs: Vec<(Vec<u8>, &'a [u8])>,
@@ -31,13 +30,13 @@ pub(crate) struct PendingIrrTracker<'a> {
 impl<'a> PendingIrrTracker<'a> {
     /// `pur` is the [`irr_read_purity`](super::irr_read_purity) of `rec`, precomputed so batches can score in parallel.
     /// A pair counts when both mates reach `pure_irr.min_purity` on one `pair_motif`; `at_locus`:
-    /// some locus holds or wants `rec`.
+    /// some locus holds or wants `rec`; `pass` is where a sorted pass over the file meets it.
     pub(crate) fn ingest_bam_record(
         &mut self,
         rec: &BamRecord,
         pur: Option<(&'a [u8], f64)>,
         table: &'a CatalogMotifTable,
-        at_locus: bool,
+        (at_locus, pass): (bool, Option<PassAt>),
     ) {
         if let Some((motif, _)) = pur.filter(|&(_, p)| p >= table.pure_irr.min_purity) {
             let read = BufferedIrrRead {
@@ -45,7 +44,7 @@ impl<'a> PendingIrrTracker<'a> {
                 motif,
                 at_locus,
             };
-            self.ingest(&rec.qname, read, table);
+            self.ingest(&rec.qname, read, table, pass);
         }
     }
 
@@ -62,10 +61,16 @@ impl<'a> PendingIrrTracker<'a> {
             motif,
             at_locus: false,
         };
-        self.ingest(qname, read, table);
+        self.ingest(qname, read, table, None);
     }
 
-    fn ingest(&mut self, qname: &[u8], read: BufferedIrrRead<'a>, table: &'a CatalogMotifTable) {
+    fn ingest(
+        &mut self,
+        qname: &[u8],
+        read: BufferedIrrRead<'a>,
+        table: &'a CatalogMotifTable,
+        pass: Option<PassAt>,
+    ) {
         if let Some(prev) = self.pending.remove(qname)
             && prev.mate_bit != read.mate_bit
             && let Some(motif) = table.pair_motif(prev.motif, read.motif)
@@ -77,12 +82,17 @@ impl<'a> PendingIrrTracker<'a> {
             }
             return;
         }
-        insert_bounded_pending(&mut self.pending, qname.to_vec(), read);
+        self.pending.insert(qname, pass, read);
     }
 
     /// Drops `qname`'s pending pure mate: its pair is routed to a locus ([`super::junction`]).
     pub(crate) fn forget(&mut self, qname: &[u8]) {
         self.pending.remove(qname);
+    }
+
+    /// Reads given up at the pending bound.
+    pub(crate) const fn evicted(&self) -> u64 {
+        self.pending.evicted()
     }
 
     /// The names of the pairs with a mate at a locus.

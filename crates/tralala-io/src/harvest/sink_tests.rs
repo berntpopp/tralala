@@ -4,20 +4,6 @@ use tralala_core::genotype::sink_gate::{RescueGuardMode, RescueGuardParams, Sink
 use tralala_core::rng::RngStream;
 
 #[test]
-fn bounded_pending_map_never_exceeds_max_capacity() {
-    let mut map: FxHashMap<Vec<u8>, u32> = FxHashMap::default();
-    let total = u32::try_from(MAX_PENDING_MATES + 4_096).unwrap();
-    for i in 0..total {
-        insert_bounded_pending(&mut map, i.to_le_bytes().to_vec(), i);
-    }
-    assert_eq!(map.len(), MAX_PENDING_MATES);
-    let probe_key = (total - 1).to_le_bytes().to_vec();
-    insert_bounded_pending(&mut map, probe_key.clone(), 999);
-    assert_eq!(map.len(), MAX_PENDING_MATES);
-    assert_eq!(map.get(&probe_key), Some(&999));
-}
-
-#[test]
 fn sink_sweep_skips_locally_paired_irr_qnames() {
     let cat = "chr1\t1000\t1030\tID=T;MOTIFS=CAG;STRUC=(CAG)n\n";
     let loci = tralala_core::catalog::parse_trgt_catalog(cat).unwrap();
@@ -255,7 +241,7 @@ fn unplaced_tracker_counts_equal_per_pair_scoring() {
     let tail = unplaced_tail();
     let mut tracker = PendingIrrTracker::default();
     for rec in &tail {
-        tracker.ingest_bam_record(rec, irr_read_purity(rec, &table), &table, false);
+        tracker.ingest_bam_record(rec, irr_read_purity(rec, &table), &table, (false, None));
     }
     let got = tracker.into_counts(|_| false);
     let mut by_qname: BTreeMap<&[u8], Vec<&BamRecord>> = BTreeMap::new();

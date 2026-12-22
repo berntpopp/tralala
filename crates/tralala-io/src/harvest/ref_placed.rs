@@ -179,7 +179,7 @@ mod tests {
         let table = compile_catalog_motif_table(&packs(ids));
         let mut tracker = PendingIrrTracker::default();
         for r in recs {
-            tracker.ingest_bam_record(r, irr_read_purity(r, &table), &table, false);
+            tracker.ingest_bam_record(r, irr_read_purity(r, &table), &table, (false, None));
         }
         tracker.into_counts(|_| false)
     }
