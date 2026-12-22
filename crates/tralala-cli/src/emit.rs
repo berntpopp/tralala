@@ -49,7 +49,8 @@ fn file_or_stdout(path: &Path) -> Option<&Path> {
 fn inputs(args: &CallArgs) -> Vec<(&'static str, std::path::PathBuf)> {
     let mut v = Vec::new();
     for p in crate::run::read_paths(args) {
-        v.extend(crate::provenance::alignment_index(&p).map(|i| ("--reads index", i)));
+        let indexes = tralala_io::input_check::index_files(&p);
+        v.extend(indexes.into_iter().map(|i| ("--reads index", i)));
         v.push(("--reads", p));
     }
     let mut fai = args.reference.as_os_str().to_os_string();
