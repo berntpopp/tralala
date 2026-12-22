@@ -89,6 +89,11 @@ Many gene symbols are also IUPAC motifs (*HTT*, *AR*, *DMD*, *CAT*), so columns 
 
 A comma makes column 5 a motif list, never a name.
 
+**Strand.** Motifs are the bases of the reference's `+` strand, in every catalogue format. The strand column does
+not change them: some catalogues write the motif of the gene's strand on a `-` line, others that of the
+reference. When the reference repeat reads the reverse complement of a catalogue motif, `call` and
+`validate-catalog -f` warn and name the motif to write.
+
 Catalogue loci get repeat calls but no clinical bands. A multi-motif catalogue line without a matching pack is
 counted over all its motifs and flagged `INFO/SUMMED_MOTIFS`.
 

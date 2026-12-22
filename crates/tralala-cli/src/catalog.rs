@@ -154,3 +154,23 @@ pub(crate) fn load_catalog_and_packs(
     }
     Ok((all, files))
 }
+
+/// Most strand warnings written in full.
+const MAX_STRAND_NOTES: usize = 10;
+
+/// Writes the strand `notes` of the loci as warnings, the first
+/// [`MAX_STRAND_NOTES`] in full.
+pub(crate) fn warn_opposite_strands(notes: impl Iterator<Item = String>) {
+    let mut err = io::stderr().lock();
+    let mut n = 0_usize;
+    for note in notes {
+        n += 1;
+        if n <= MAX_STRAND_NOTES {
+            let _ = writeln!(err, "tralala: warning: {note}");
+        }
+    }
+    if n > MAX_STRAND_NOTES {
+        let more = n - MAX_STRAND_NOTES;
+        let _ = writeln!(err, "tralala: warning: {more} more loci like these");
+    }
+}
