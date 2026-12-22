@@ -211,7 +211,7 @@ fn profile_bam_stream<R: Read>(
 /// Scans `bam_path` sequentially (`'-'` for `stdin`) to compute library insert/read metrics and catalog-free `IRR` counts.
 ///
 /// # Errors
-/// A damaged index (sex would be wrong) or an unreadable `BAM`.
+/// No usable index among damaged ones (sex would be wrong), or an unreadable `BAM`.
 pub fn profile_bam_file(bam_path: &Path) -> Result<BamIrrProfile, IoError> {
     if bam_path == Path::new("-") {
         let stdin = std::io::stdin();
@@ -219,7 +219,10 @@ pub fn profile_bam_file(bam_path: &Path) -> Result<BamIrrProfile, IoError> {
         return profile_bam_stream(stream, "stdin", Karyotype::Xx);
     }
     let (inferred_sex, note) = match BamIndexedReader::open(bam_path) {
-        Ok(r) => (infer_sex_from_index(r.header(), r.index()), None),
+        Ok(r) => {
+            let note = r.index_note().map(str::to_owned);
+            (infer_sex_from_index(r.header(), r.index()), note)
+        }
         Err(IoError::MissingIndex(_)) => (Karyotype::Xx, Some(unindexed_note(bam_path))),
         Err(e) => return Err(e),
     };

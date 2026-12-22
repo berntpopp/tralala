@@ -174,17 +174,14 @@ impl BamIndex {
         }
     }
 
-    /// Discovers and opens `<bam>.bai`, `<stem>.bai`, `<bam>.csi`, or `<stem>.csi`.
+    /// Discovers and opens the first usable of `<bam>.bai`, `<stem>.bai`, `<bam>.csi`, and
+    /// `<stem>.csi`.
     ///
     /// # Errors
-    /// [`IoError::MissingIndex`] without any; [`IoError::InvalidIndex`] naming the file for a
-    /// damaged or cut-off one.
+    /// [`IoError::MissingIndex`] without any; [`IoError::InvalidIndex`] naming every file if all
+    /// are damaged or cut off.
     pub fn open_for_bam(bam_path: impl AsRef<Path>) -> Result<Self, IoError> {
-        let bam = bam_path.as_ref();
-        let Some(index) = index_path(bam) else {
-            return Err(IoError::MissingIndex(bam.display().to_string()));
-        };
-        Self::open(&index).map_err(|e| damaged_index(&index, e))
+        usable_index(bam_path.as_ref()).map(|u| u.index)
     }
 
     /// Number of indexed reference contigs.
@@ -458,8 +455,42 @@ fn coalesce_chunks(
     merged
 }
 
-/// `e` from reading the index at `path`, saying how to mend it if its content is at fault.
-fn damaged_index(path: &Path, e: IoError) -> IoError {
+/// The index a `BAM` is read with.
+pub(crate) struct UsableIndex {
+    pub(crate) index: BamIndex,
+    path: PathBuf,
+    /// Names the damaged files passed over, and the one used.
+    pub(crate) note: Option<String>,
+}
+
+/// The first of [`BamIndex::open_for_bam`]'s files that can be read.
+pub(crate) fn usable_index(bam: &Path) -> Result<UsableIndex, IoError> {
+    let mut damaged: Vec<String> = Vec::new();
+    for path in existing_indexes(bam) {
+        match BamIndex::open(&path) {
+            Ok(index) => {
+                let used = path.display();
+                let note = (!damaged.is_empty()).then(|| {
+                    let bad = damaged.join("; ");
+                    format!("{bad}; used '{used}' instead. {REINDEX}")
+                });
+                return Ok(UsableIndex { index, path, note });
+            }
+            Err(e) => damaged.push(damage(&path, e)?),
+        }
+    }
+    if damaged.is_empty() {
+        return Err(IoError::MissingIndex(bam.display().to_string()));
+    }
+    let bad = damaged.join("; ");
+    Err(IoError::InvalidIndex(format!("{bad}. {REINDEX}")))
+}
+
+const REINDEX: &str = "Index the BAM again (samtools index)";
+
+/// What is wrong with the content of the index at `path`, by the error `e` of reading it; any
+/// other error is handed back.
+fn damage(path: &Path, e: IoError) -> Result<String, IoError> {
     use std::io::ErrorKind::{InvalidData, InvalidInput, UnexpectedEof};
     let why = match e {
         IoError::InvalidIndex(why) => why,
@@ -467,17 +498,26 @@ fn damaged_index(path: &Path, e: IoError) -> IoError {
             io.to_string()
         }
         IoError::InvalidBgzf(_) => e.to_string(),
-        e => return e,
+        e => return Err(e),
     };
-    IoError::InvalidIndex(format!(
-        "'{}' is damaged or incomplete ({why}); index the BAM again (samtools index)",
-        path.display()
-    ))
+    let path = path.display();
+    Ok(format!("'{path}' is damaged or incomplete ({why})"))
 }
 
-/// The index file of `bam`: the first of [`BamIndex::open_for_bam`]'s names that exists.
+/// The index file `bam` is read with, if any can be.
 pub(crate) fn index_path(bam: &Path) -> Option<PathBuf> {
-    candidate_index_paths(bam).into_iter().find(|p| p.is_file())
+    let mut found = existing_indexes(bam);
+    if found.len() < 2 {
+        return found.pop();
+    }
+    usable_index(bam).ok().map(|u| u.path)
+}
+
+fn existing_indexes(bam: &Path) -> Vec<PathBuf> {
+    let mut found: Vec<PathBuf> = candidate_index_paths(bam).into();
+    found.retain(|p| p.is_file());
+    found.dedup();
+    found
 }
 
 fn candidate_index_paths(bam: &Path) -> [PathBuf; 4] {

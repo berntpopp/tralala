@@ -5,6 +5,10 @@ use crate::genotype::fragment_anchor::ReadAnchorHit;
 use crate::genotype::local_pairs::own_pair_motif;
 use crate::genotype::types::RawReadRecord;
 
+#[path = "anchored_pair.rs"]
+mod anchored_pair;
+pub(crate) use anchored_pair::AnchoredIrrRule;
+
 #[derive(Clone)]
 pub(super) struct PendingPairedIrr {
     pub(super) motif: Vec<u8>,

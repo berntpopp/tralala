@@ -16,9 +16,15 @@ fn sink_sweep_skips_locally_paired_irr_qnames() {
     };
     let mut locus_reads = vec![ReadBag::from(vec![mk_raw(0x41), mk_raw(0x91)])];
     let mut plan = build_rescue_plan(&loci, &locus_reads, (1, usize::MAX));
-    let swept = SweptWindows::new((&BTreeMap::from([(0, vec![(0, 1_000)])]), 0), false);
     let model = ShortModelParams::default();
-    plan.local_paired_qnames = withheld_pairs((&loci, &locus_reads, &model), &swept);
+    let held = HeldLoci {
+        loci: &loci,
+        ref_contexts: &[],
+        bags: &locus_reads,
+        model: &model,
+    };
+    let swept = SweptWindows::new((&BTreeMap::from([(0, vec![(0, 1_000)])]), 0), false);
+    plan.local_paired_qnames = withheld_pairs(held, &swept);
     assert!(plan.local_paired_qnames.contains(b"pair_local".as_slice()));
     let motif_table = compile_catalog_motif_table(&loci);
     let mut state = SinkSweepState {
