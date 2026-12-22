@@ -248,7 +248,7 @@ const FLAGS: [(&str, &str, &str); 31] = [
     ),
     (
         "SizeUncertain",
-        "Long reads: the range of each allele is certain, but GQ is below the floor, so the exact sizes are not.",
+        "Long reads: the range of each allele is certain, but GQ is below the floor: the exact sizes, or whether there are one or two alleles of close lengths, are not.",
         "Read the range and the CI rather than the point size.",
     ),
     (
