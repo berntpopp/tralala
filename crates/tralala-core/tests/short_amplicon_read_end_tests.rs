@@ -9,7 +9,8 @@ use std::error::Error;
 
 use tralala_core::catalog::{LocusSpec, load_pack_json, parse_trgt_catalog};
 use tralala_core::genotype::{
-    CalledAllele, GenotypeConfig, LocusCall, LocusRefContext, RawReadRecord, genotype_locus,
+    AssayMode, CalledAllele, GenotypeConfig, LocusCall, LocusRefContext, RawReadRecord,
+    genotype_locus,
 };
 
 #[path = "short_common.rs"]
@@ -395,5 +396,172 @@ fn a_repeat_like_flank_before_the_adapter_still_anchors() -> TestResult {
             }
         }
     }
+    Ok(())
+}
+
+/// Pack `id` between its own flanks (hg38) in random genome.
+fn between_its_flanks(id: &str) -> Result<SynthShortWindow, Box<dyn Error>> {
+    let all = include_str!("fixtures/pack_flanks_hg38.tsv");
+    let line = (all.lines()).find(|l| l.split('\t').next() == Some(id));
+    let parts: Vec<&[u8]> = (line.ok_or("no such pack")?.split('\t').skip(1))
+        .map(str::as_bytes)
+        .collect();
+    let random = window(20)?;
+    let left_flank = [random.left_flank.as_slice(), parts[0]].concat();
+    let right_flank = [parts[2], random.right_flank.as_slice()].concat();
+    let mut locus = pack(id)?;
+    locus.start0 = left_flank.len() as u64;
+    locus.end = locus.start0 + parts[1].len() as u64;
+    let genome = [&left_flank[..], parts[1], &right_flank].concat();
+    let ref_ctx = LocusRefContext::from_window(&locus, 0, &genome)?;
+    Ok(SynthShortWindow {
+        locus,
+        ref_ctx,
+        left_flank,
+        right_flank,
+    })
+}
+
+/// 30 pairs of each of two `alleles` with `flank` bp on both sides.
+fn pairs(win: &SynthShortWindow, alleles: [&[u8]; 2], flank: usize) -> LocusCall {
+    let mut all = Vec::new();
+    for (a, allele) in alleles.iter().enumerate() {
+        for i in 0..30 {
+            let name = format!("a{a}_{i}");
+            all.extend(reads(
+                win,
+                (&name, allele, (flank, flank)),
+                &[FORWARD, REVERSE],
+            ));
+        }
+    }
+    genotype(win, &all)
+}
+
+/// Pairs of an expansion whose mates end 5 or 6 bp past the length of the short allele: within
+/// the slack of a locus with units of unequal length, all of them passed for the short allele,
+/// and it was called twice, `PASS`, `unaffected`.
+#[test]
+fn a_pair_a_few_bases_past_the_short_allele_shows_a_longer_one() -> TestResult {
+    let fame8 = |n: usize| fame8_allele(n + 13);
+    let cases = [
+        ("FRDA_FXN", 121, b"GAA".repeat(8), b"GAA".repeat(75), 8),
+        (
+            "CANVAS_RFC1",
+            104,
+            b"AAAAG".repeat(8),
+            b"AAAAG".repeat(61),
+            8,
+        ),
+        ("FAME8_RAI1", 36, fame8(10), fame8(68), 23),
+    ];
+    for (id, flank, short, long, units_short) in cases {
+        let win = between_its_flanks(id)?;
+        let c = pairs(&win, [&short, &long], flank);
+        assert_eq!(c.alleles[0].repcn, units_short, "{id}: {c:?}");
+        assert!(c.lower_bound_bp.is_some() && c.gq < 15, "{id}: {c:?}");
+        // The homozygote keeps its clean call.
+        let c = pairs(&win, [&short, &short], flank);
+        assert_eq!(units(&c), [units_short; 2], "{id}: {c:?}");
+        assert!(c.gq >= 60 && c.str_flags.is_empty(), "{id}: {c:?}");
+        assert_eq!(c.str_zyg.as_deref(), Some("unaffected"), "{id}");
+    }
+    Ok(())
+}
+
+/// `HFG_HOXA13-I` 25/95: each mate holds 16 bp of the repeat, and its two ends look alike but for
+/// one base. Merged there, the pairs of both alleles enclosed 5 units: 5/5, `GQ` 99, `PASS`.
+#[test]
+fn repeat_ends_that_look_alike_are_no_mate_overlap() -> TestResult {
+    let win = between_its_flanks("HFG_HOXA13-I")?;
+    let allele = |n: usize| {
+        let parts = [
+            &b"GGCAGC"[..],
+            &b"CGC".repeat(n - 11),
+            b"TGCAGCCGCTGCTGCAGCCGCCGCCGC",
+        ];
+        parts.concat()
+    };
+    let c = pairs(&win, [&allele(25), &allele(95)], 134);
+    assert_eq!(c.read_counts.enclosing, 0, "{c:?}");
+    assert!(c.lower_bound_bp.is_some() && c.gq < 15, "{c:?}");
+    assert_ne!(c.str_zyg.as_deref(), Some("unaffected"));
+    // Mates that do overlap, by 20 bp of flank and more, still enclose the tract.
+    let c = pairs(&win, [&allele(14), &allele(16)], 90);
+    assert_eq!((units(&c), c.read_counts.enclosing), (vec![14, 16], 60));
+    assert!(c.gq >= 60, "{c:?}");
+    Ok(())
+}
+
+/// `EPM1_CSTB` (12 bp units) 5/67: mates of 120 bp of repeat. The repeat's first 14 bases have 9
+/// in common with the left flank and anchored there: 5/9, `GQ` 99, `PASS`.
+#[test]
+fn a_read_that_starts_in_the_repeat_has_no_flank_there() -> TestResult {
+    let win = between_its_flanks("EPM1_CSTB")?;
+    let allele = |n: u32| b"CGCGGGGCGGGG".repeat(n as usize);
+    let c = pairs(&win, [&allele(5), &allele(67)], 30);
+    assert_eq!(c.read_counts.enclosing, 30, "{c:?}");
+    assert!(c.lower_bound_bp.is_some() && c.gq < 15, "{c:?}");
+    for (pair, flank) in [([5_u32, 5], 30), ([3, 9], 28), ([3, 9], 40)] {
+        let c = pairs(&win, [&allele(pair[0]), &allele(pair[1])], flank);
+        assert_eq!(units(&c), pair, "{flank}: {c:?}");
+        assert!(c.gq >= 60, "{flank}: {c:?}");
+    }
+    Ok(())
+}
+
+/// `SCA36_NOP56` 4/5: 13 or 19 bp of the right flank at the read end look like the repeat, but are
+/// the flank to the base: they anchor, and both alleles are enclosed.
+#[test]
+fn a_repeat_like_flank_read_to_the_base_anchors() -> TestResult {
+    let win = between_its_flanks("SCA36_NOP56")?;
+    let mut all = Vec::new();
+    for units in [4_usize, 5] {
+        for i in 0..50 {
+            let (name, allele) = (format!("s{units}_{i}"), b"GGCCTG".repeat(units));
+            all.extend(reads(&win, (&name, &allele, (107, 60)), &[0]));
+        }
+    }
+    let c = genotype(&win, &all);
+    assert_eq!((units(&c), c.read_counts.enclosing), (vec![4, 5], 100));
+    assert!(c.gq >= 60, "{c:?}");
+    Ok(())
+}
+
+/// `FAME8_RAI1`: 13 units with two short ones among them, then pure `TTTTA`.
+fn fame8_allele(units: usize) -> Vec<u8> {
+    let before = b"TTTTATTTTATTTTATATTTTATTTTATTATTTTATTTTATTTTATTTTATTTTATTA";
+    [&before[..], &b"TTTTA".repeat(units - 13)].concat()
+}
+
+/// Mates of `FAME8_RAI1` 24/24 end in `TTTC` of the flank, which decodes as a 25th unit; those of
+/// an expansion end in `TTTT`. The one keeps its count, the other is not the same allele. Ten
+/// reads of a shorter product enclose the 24 units.
+#[test]
+fn a_flank_that_decodes_as_a_unit_adds_none_to_a_mate() -> TestResult {
+    let win = between_its_flanks("FAME8_RAI1")?;
+    let short = fame8_allele(24);
+    let config = GenotypeConfig {
+        assay: AssayMode::Amplicon,
+        ..GenotypeConfig::default()
+    };
+    let call = |second: &[u8]| {
+        let mut all = Vec::new();
+        for i in 0..20 {
+            let both = &[FORWARD, REVERSE];
+            all.extend(reads(&win, (&format!("a{i}"), &short, (33, 33)), both));
+            all.extend(reads(&win, (&format!("b{i}"), second, (33, 33)), both));
+        }
+        for i in 0..10 {
+            all.extend(reads(&win, (&format!("e{i}"), &short, (18, 18)), &[0]));
+        }
+        genotype_locus(&win.locus, &win.ref_ctx, &all, &config, None)
+    };
+    let c = call(&short);
+    assert_eq!((units(&c), c.lower_bound_bp), (vec![24, 24], None), "{c:?}");
+    assert!(c.gq >= 15 && c.str_flags.is_empty(), "{c:?}");
+    let c = call(&fame8_allele(81));
+    assert_eq!(c.alleles[0].repcn, 24, "{c:?}");
+    assert!(c.lower_bound_bp.is_some() && c.gq < 15, "{c:?}");
     Ok(())
 }
