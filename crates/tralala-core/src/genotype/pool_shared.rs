@@ -197,7 +197,7 @@ pub(super) fn flag_shared<S: LocusSource>(
     calls
 }
 
-/// `meta` plus the `PoolShared` `FILTER` line (and the `THIN_PM1`, `EXPANSION_EVIDENCE`, `PARTIAL_CLASS_<CLASS>` flag lines) when a call
+/// `meta` plus the `PoolShared` `FILTER` line (and the `THIN_PM1`, `LONGER_READS`, `EXPANSION_EVIDENCE`, `PARTIAL_CLASS_<CLASS>` flag lines) when a call
 /// carries the flag.
 pub(crate) fn header_meta(meta: &[String], calls: &[LocusCall]) -> Vec<String> {
     let used = |flag: &str| (calls.iter()).any(|c| c.str_flags.iter().any(|f| f == flag));
@@ -205,6 +205,8 @@ pub(crate) fn header_meta(meta: &[String], calls: &[LocusCall]) -> Vec<String> {
     out.extend(used(POOL_SHARED_FLAG).then(|| POOL_SHARED_META.to_owned()));
     let thin = super::pass_gq::THIN_PM1_FLAG;
     out.extend(used(thin).then(|| super::pass_gq::THIN_PM1_META.to_owned()));
+    let longer = super::amplicon_bound::LONGER_READS_FLAG;
+    out.extend(used(longer).then(|| super::amplicon_bound::LONGER_READS_META.to_owned()));
     let hemi = super::hemizygous::HEMIZYGOUS_FLAG;
     out.extend(used(hemi).then(|| super::hemizygous::HEMIZYGOUS_META.to_owned()));
     if calls.iter().any(|c| c.hemi_test.is_some()) {
