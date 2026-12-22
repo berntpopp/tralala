@@ -62,7 +62,7 @@ length, `VMUT_HAP` is the `HP` tag.
 | `LongGqHomLean` | Long-read `GQ` capped: one-sided reads one unit off |
 | `LongGqSomaticSe` | Long-read `GQ` capped: the somatic median is imprecise |
 | `LongGqMixedMotif` | Long-read `GQ` capped: an impure mixed-motif allele |
-| `SizeUncertain` | A band-certain long-read call that passes on its bands but whose `GQ` is under the floor: its size is not confident even to `long_gq.size_tolerance_frac` |
+| `SizeUncertain` | A band-certain long-read call that passes on its bands but whose `GQ` is under the floor: either its size is not confident even to `long_gq.size_tolerance_frac`, or the reads hardly tell one allele from two of close lengths (`long_gq.margin_phred_scale`). The bands hold in both cases |
 | `THIN_EVIDENCE` | Reads at the locus, but too few for a genotype (`FILTER=NotAssessable`) |
 | `CAPTURE_POOL_EMPTY` | Capture locus covered, but without in-repeat pairs an expansion cannot be assessed (`FILTER=NotAssessable`) |
 | `UNENCLOSABLE` | Short reads: no read encloses the locus and an allele is longer than a read can enclose, with no partial read through its counted repeat. Its exact size rests on partial reads and pairs, so `GQ` is capped under the floor (`pass_gq.unenclosable_max_gq`, 14) and `FILTER=LowGQ` |
