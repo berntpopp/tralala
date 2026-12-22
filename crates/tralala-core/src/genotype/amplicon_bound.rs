@@ -52,7 +52,8 @@ pub struct AmpliconParams {
     /// Enclosing reads an allele needs to count as sized, as a share of the templates that reach
     /// past the other alleles (`0.2`): a stray enclosing read sizes no expansion.
     pub sized_min_share: f64,
-    /// Shortest piece of an adapter at a read end that is cut (`5` bp).
+    /// Shortest piece of an adapter at a read end that is cut (`9` bp). Shorter ones match flanks
+    /// by chance, and in a tail they change no call.
     pub adapter_min_bp: usize,
     /// Share of a matched adapter piece that may be misread (`0.16`: 2 of 13 bases).
     pub adapter_max_mismatch: f64,
@@ -68,7 +69,7 @@ impl AmpliconParams {
         longer_max_gq: 14,
         bound_min_share: 0.1,
         sized_min_share: 0.2,
-        adapter_min_bp: 5,
+        adapter_min_bp: 9,
         adapter_max_mismatch: 0.16,
     };
 
