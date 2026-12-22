@@ -2,6 +2,7 @@
 
 pub mod adapters;
 pub mod amplicon;
+mod assay_detect;
 mod background;
 mod branch_calib;
 pub mod calibrate;
