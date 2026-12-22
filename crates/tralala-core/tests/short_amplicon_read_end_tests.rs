@@ -194,6 +194,53 @@ fn pack(id: &str) -> Result<LocusSpec, Box<dyn Error>> {
     Ok(load_pack_json(&json, "hg38")?)
 }
 
+/// Reads that 60 units fill to the end, 5 % of the reads of a 17-unit homozygote:
+/// the call stays 17/17, but an expansion may hide there, so it is not `unaffected`.
+#[test]
+fn reads_past_a_normal_homozygote_withdraw_its_clean_status() -> TestResult {
+    let win = build_synth_window(pack("SCA6_CACNA1A")?, &b"CTG".repeat(13), 78)?;
+    let made = |n: usize| {
+        let mut all = Vec::new();
+        for i in 0..100 {
+            let units = if i < n { 60 } else { 17 };
+            let allele = b"CTG".repeat(units);
+            all.extend(reads(&win, (&format!("t{i}"), &allele, (60, 60)), &[0]));
+        }
+        genotype(&win, &all)
+    };
+    let clean = made(0);
+    assert_eq!(units(&clean), [17, 17]);
+    assert_eq!(clean.str_zyg.as_deref(), Some("unaffected"));
+    let c = made(5);
+    assert_eq!(units(&c), [17, 17]);
+    assert!(c.str_flags.iter().any(|f| f == "LONGER_READS"), "{c:?}");
+    assert_eq!(c.str_zyg.as_deref(), Some("inconclusive"));
+    Ok(())
+}
+
+/// Three stray reads that enclose 28 units beside 57 that fill the read with repeat (30 units)
+/// do not size the long allele (`amplicon.sized_min_share`).
+#[test]
+fn a_few_stray_reads_do_not_size_a_long_allele() -> TestResult {
+    let win = window(20)?;
+    let mut all = Vec::new();
+    for (units, n) in [(18, 60), (45, 57), (28, 3)] {
+        for i in 0..n {
+            let allele = b"CAG".repeat(units);
+            all.extend(reads(
+                &win,
+                (&format!("s{units}_{i}"), &allele, (60, 60)),
+                &[0],
+            ));
+        }
+    }
+    let c = genotype(&win, &all);
+    assert_eq!(units(&c), [18, 30]);
+    assert_eq!(c.alleles[1].ci_hi, CalledAllele::OPEN_CI_HI);
+    assert_eq!(c.lower_bound_bp, Some(89));
+    Ok(())
+}
+
 /// `SCA3`: 8 variable `CTG`, then 6 fixed units after an interruption. A read that ends with the
 /// tract of a 14-unit allele shows 14 pure units of a 74-unit one, with the 6 fixed ones still
 /// to come: at least 20, not a second copy of 14.
