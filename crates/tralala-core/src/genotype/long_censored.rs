@@ -55,6 +55,14 @@ pub struct LongCensoredParams {
     /// That end is the earliest one within this many nats of the most likely (`3`), so that junk
     /// which happens to continue the repeat is not counted.
     pub trim_end_margin_nats: f64,
+    /// A unit length whose tract repeats at less than this share (`0.5`) is too noisy to tell from
+    /// junk: the window trim's end stays.
+    pub trim_end_min_repeat_match: f64,
+    /// Highest repeat share assumed (`0.98`): one miscalled base must not end the repeat.
+    pub trim_end_max_repeat_match: f64,
+    /// Longest periods ([`Self::trim_max_period_bp`]) a repeat behind the first must fill (`3`):
+    /// a shorter stretch of junk may look near-pure by chance.
+    pub trim_next_min_periods: usize,
     /// Motif k-mer length of the fold-back scan (motif repeated cyclically to this length).
     pub foldback_kmer_bp: usize,
     /// A minor spanning cluster yields to a supported censored expansion as stutter only within
@@ -98,6 +106,9 @@ impl LongCensoredParams {
         trim_max_period_bp: 12,
         trim_end_junk_match: 0.35,
         trim_end_margin_nats: 3.0,
+        trim_end_min_repeat_match: 0.5,
+        trim_end_max_repeat_match: 0.98,
+        trim_next_min_periods: 3,
         foldback_kmer_bp: 6,
         foldback_min_rev_kmers: 100,
         stutter_max_frac: 0.05,
@@ -118,8 +129,10 @@ impl LongCensoredParams {
                 (0.0..=1.0).contains(&self.trim_min_motif_kmer_share),
             ),
             (
-                "long_censored.trim_end_junk_match in [0, 0.98), trim_end_margin_nats >= 0",
-                (0.0..end::MAX_REPEAT_MATCH).contains(&self.trim_end_junk_match)
+                "0 <= long_censored.trim_end_junk_match < trim_end_max_repeat_match < 1, trim_end_min_repeat_match in [0, 1], trim_end_margin_nats >= 0",
+                (0.0..self.trim_end_max_repeat_match).contains(&self.trim_end_junk_match)
+                    && self.trim_end_max_repeat_match < 1.0
+                    && (0.0..=1.0).contains(&self.trim_end_min_repeat_match)
                     && self.trim_end_margin_nats >= 0.0,
             ),
             (
