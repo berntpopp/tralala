@@ -9,6 +9,7 @@ use tralala_core::catalog::{
     LocusSpec, load_pack_json, merge_pack_overrides, parse_bed_catalog, parse_eh_catalog,
     parse_trgt_catalog,
 };
+use tralala_core::error::CoreError;
 
 use crate::cli::CatalogFormat;
 
@@ -52,7 +53,7 @@ fn load_packs_path(path: &Path, build: &str) -> Result<Vec<(PathBuf, LocusSpec)>
         match load_pack_json(&text, build) {
             Ok(spec) => loci.push((file_path, spec)),
             // A directory is a pack set: a pack without this build is skipped, not fatal.
-            Err(e) if is_missing_build(&e, build) => {
+            Err(e @ CoreError::MissingBuild { .. }) => {
                 let _ = writeln!(
                     io::stderr().lock(),
                     "tralala: note: skipping pack '{}': {e}",
@@ -63,12 +64,6 @@ fn load_packs_path(path: &Path, build: &str) -> Result<Vec<(PathBuf, LocusSpec)>
         }
     }
     Ok(loci)
-}
-
-/// Whether pack loading failed only because the pack has no coordinates on `build`.
-// ponytail: matches the pack.rs message; a typed CoreError variant would be sturdier.
-fn is_missing_build(err: &tralala_core::error::CoreError, build: &str) -> bool {
-    err.to_string().ends_with(&format!("lacks build '{build}'"))
 }
 
 fn detect_catalog_format(path: &Path, text: &str, requested: CatalogFormat) -> CatalogFormat {

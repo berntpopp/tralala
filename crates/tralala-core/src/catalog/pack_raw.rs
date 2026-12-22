@@ -1,13 +1,21 @@
 //! Raw `serde` deserialization DTOs for `tralala-locus-pack/1` JSON files.
+//!
+//! An unknown key is an error wherever a misspelt one would silently change a call. Keys the
+//! caller has no use for are listed as `_name` fields, so that they stay allowed.
 
 use std::collections::BTreeMap;
 
 use serde::Deserialize;
+use serde::de::IgnoredAny;
 
 use crate::catalog::types::{ChromClass, ClinicalClass, VariantKind};
 use crate::error::CoreError;
 
+/// A pack key the caller does not read.
+type Metadata = Option<IgnoredAny>;
+
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct RawPack {
     pub schema: String,
     pub id: String,
@@ -29,6 +37,26 @@ pub(crate) struct RawPack {
     pub paralogs: Vec<RawParalog>,
     #[serde(default)]
     pub decoy_sequences: Vec<String>,
+    #[serde(rename = "version")]
+    _version: Metadata,
+    #[serde(rename = "licence")]
+    _licence: Metadata,
+    #[serde(rename = "attribution")]
+    _attribution: Metadata,
+    #[serde(rename = "repeat_class")]
+    _repeat_class: Metadata,
+    #[serde(rename = "diseases")]
+    _diseases: Metadata,
+    #[serde(rename = "clinvar")]
+    _clinvar: Metadata,
+    #[serde(rename = "count_convention")]
+    _count_convention: Metadata,
+    #[serde(rename = "assays")]
+    _assays: Metadata,
+    #[serde(rename = "modules")]
+    _modules: Metadata,
+    #[serde(rename = "provenance")]
+    _provenance: Metadata,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -39,6 +67,7 @@ pub(crate) struct RawIdentity {
 }
 
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct RawBuild {
     pub chrom: String,
     pub start0: u64,
@@ -47,9 +76,12 @@ pub(crate) struct RawBuild {
     pub reverse: bool,
     #[serde(default)]
     pub patches: Vec<RawPatch>,
+    #[serde(rename = "reference_allele")]
+    _reference_allele: Metadata,
 }
 
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct RawPatch {
     pub start0: u64,
     pub end: u64,
@@ -58,6 +90,7 @@ pub(crate) struct RawPatch {
 }
 
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct RawParalog {
     pub build: String,
     pub chrom: String,
@@ -67,29 +100,58 @@ pub(crate) struct RawParalog {
 }
 
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct RawRanges {
     pub counted_segments: Option<Vec<String>>,
     #[serde(default)]
-    pub bands: Vec<crate::clinical::Band>,
+    pub bands: Vec<RawBand>,
     pub zygosity_rule: Option<String>,
     /// Rule for `risk` / `reduced_penetrance` bands when it differs from `zygosity_rule`
     /// (GLS: biallelic deficiency, but a single highly expanded allele is a dominant risk).
     pub risk_zygosity_rule: Option<String>,
+    #[serde(rename = "note")]
+    _note: Metadata,
+}
+
+/// One entry of a `bands` list (`max` absent or `null`: open-ended).
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RawBand {
+    pub label: String,
+    pub min: u32,
+    pub max: Option<u32>,
+    #[serde(rename = "phenotype")]
+    _phenotype: Metadata,
+}
+
+/// `bands` as the clinical module holds them.
+pub(crate) fn clinical_bands(bands: &[RawBand]) -> Vec<crate::clinical::Band> {
+    (bands.iter())
+        .map(|b| crate::clinical::Band {
+            label: b.label.clone(),
+            min: b.min,
+            max: b.max,
+        })
+        .collect()
 }
 
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct RawAlleleClass {
     pub id: String,
     pub weight: f64,
     pub label: Option<String>,
     #[serde(default)]
-    pub bands: Vec<crate::clinical::Band>,
+    pub bands: Vec<RawBand>,
     #[serde(default)]
     pub segments: Vec<RawSegment>,
     pub duplicate: Option<RawDuplicate>,
+    #[serde(rename = "methylation")]
+    _methylation: Metadata,
 }
 
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct RawDuplicate {
     pub segment: String,
     pub start: usize,
@@ -98,7 +160,7 @@ pub(crate) struct RawDuplicate {
 }
 
 #[derive(Debug, Clone, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum RawSegment {
     Fixed {
         id: String,
@@ -137,12 +199,14 @@ impl RawSegment {
 }
 
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct RawChoiceOption {
     pub sequence: String,
     pub weight: f64,
 }
 
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct RawChain {
     pub start: BTreeMap<String, f64>,
     #[serde(default)]
@@ -197,12 +261,14 @@ impl RawLength {
 }
 
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct RawRefInterval {
     pub start0: u64,
     pub end: u64,
 }
 
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct RawVariant {
     pub segment: String,
     pub allowed_units: Vec<String>,
@@ -212,9 +278,12 @@ pub(crate) struct RawVariant {
     pub kind: String,
     pub class: Option<String>,
     pub strict: bool,
+    #[serde(rename = "citation")]
+    _citation: Metadata,
 }
 
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct RawEdit {
     pub start: u32,
     pub del_len: u32,
@@ -222,6 +291,7 @@ pub(crate) struct RawEdit {
 }
 
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct RawVariantRule {
     pub id: String,
     pub segment: String,

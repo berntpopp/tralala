@@ -36,6 +36,16 @@ tralala call -r sample.bam -f ref.fa -p packs/ -b hg38 -o out.vcf
   skipped with a note.
 - `-b` picks the build key: `hg38` (default), `hg19` or `t2t`.
 
+A pack is refused, with its ID and the field, when it has:
+
+- an unknown key (descriptive keys of the schema, such as `diseases`, `provenance` or a band's `phenotype`, are
+  accepted and not read);
+- a band label or `zygosity_rule` other than those above, or a class label other than `benign`, `pathogenic`,
+  `uncertain` and `risk`;
+- overlapping, inverted or unordered bands (a gap between bands is allowed; a count in it is `uncertain`);
+- a counted segment or rule segment that does not exist, or a segment or class ID used twice;
+- a `chrom_class` that contradicts its contig.
+
 ### What pack loci add to the output
 
 Pack loci carry the clinical annotation in every output:
