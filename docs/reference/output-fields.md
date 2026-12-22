@@ -192,7 +192,7 @@ A pretty-printed object. Keys are written in this order; keys marked *optional* 
 | `sample` | Sample name |
 | `irr_sinks` | Sink tract label, as `##tralala_sinks` (*optional*) |
 | `sex` | `value`, `source`, `method` (*optional*), `x_auto_ratio`, `y_auto_ratio` ([sex and karyotype](../user-guide/sex-inference.md)) |
-| `provenance` | The run record: `tralala_version`, `git_commit` (*optional*), `command_line`, `run_start`, `run_end`, `time_source` (*optional*, `SOURCE_DATE_EPOCH` when the times came from it), `sample`, `read_group_sm` (*optional*), `reads` (`read_length_median`, `read_length_mean`, `insert_size_median`), `inputs` (one entry per file: `role`, `path`, `id`, `size_bytes`, `mtime`, `header_sha256`, `sha256`) `packs_sha256` and `haplotags` (*optional*, the `##tralala_haplotags` advice) |
+| `provenance` | The run record: `tralala_version`, `git_commit` (*optional*; ends in `-dirty` when the build's sources differed from that commit), `command_line`, `run_start`, `run_end`, `time_source` (*optional*, `SOURCE_DATE_EPOCH` when the times came from it), `sample`, `read_group_sm` (*optional*), `reads` (`read_length_median`, `read_length_mean`, `insert_size_median`), `inputs` (one entry per file: `role`, `path`, `id`, `size_bytes`, `mtime`, `header_sha256`, `sha256`) `packs_sha256` and `haplotags` (*optional*, the `##tralala_haplotags` advice) |
 | `loci` | One object per locus, below |
 
 Input `role` is one of `reads`, `reads_index`, `reference_fai`, `pack`, `model_params` or `catalog`. The read

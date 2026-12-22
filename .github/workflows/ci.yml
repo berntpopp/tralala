@@ -1,21 +1,28 @@
 name: CI
 
 # One Linux x86_64 job runs `scripts/check.sh`, the gate every commit passes locally: `full`
-# on pull requests and release tags, `fast` on pushes to main (every commit there already
-# passed `full` locally). The repository is private: every minute is billed, so there is one
-# job, one cache, and a newer push cancels the run it replaces.
+# on pull requests and releases, `fast` on pushes to main (every commit there already
+# passed `full` locally). A `v*` tag does not start this workflow itself: release.yml calls it
+# and builds only when it passes, so a release runs the gate once. The repository is private:
+# every minute is billed, so there is one job, one cache, and a newer push cancels the run it
+# replaces.
 on:
   push:
     branches: [main]
-    tags: ['v*']
   pull_request:
     branches: [main]
+  workflow_call:
+    inputs:
+      ref:
+        description: "The tag to check"
+        required: true
+        type: string
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  group: ci-${{ github.workflow }}-${{ inputs.ref || github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 env:
@@ -30,6 +37,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.ref }} # empty, so the event's own commit, unless release.yml calls
           persist-credentials: false
 
       # The toolchain rust-toolchain.toml pins, so CI builds with the compiler a local run uses.
@@ -45,7 +53,8 @@ jobs:
         with:
           tool: cargo-nextest@0.9.149,cargo-deny@0.20.2,cargo-shear@1.14.0,typos@1.51.1
 
-      # The CRAM tests compare against samtools-written files and skip without samtools.
+      # The CRAM tests compare against samtools-written files and skip without samtools;
+      # TRALALA_REQUIRE_SAMTOOLS below makes them fail instead.
       - name: Install samtools
         run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends samtools
 
@@ -53,9 +62,12 @@ jobs:
       - name: Cargo.lock is current
         run: cargo fetch --locked
 
-      # fast: packs, fmt, clippy -D warnings, the 700-line budget, nextest and doc tests, all
-      # with --all-features (so `cram` too); full adds rustdoc, cargo-shear, typos and cargo-deny.
+      # fast: packs, version, fmt, clippy -D warnings, the 700-line budget, nextest and doc
+      # tests, all with --all-features (so `cram` too); full adds rustdoc, cargo-shear, typos,
+      # cargo-deny and the third-party licence notices.
       - name: scripts/check.sh
+        env:
+          TRALALA_REQUIRE_SAMTOOLS: "1"
         run: ./scripts/check.sh ${{ (github.event_name == 'push' && github.ref_type == 'branch') && 'fast' || 'full' }}
 
       # check.sh builds with every feature on; the release binary is `cram` alone and the
