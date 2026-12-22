@@ -205,10 +205,7 @@ pub(crate) fn harvest_bam_stream<R: Read>(
         contigs,
     } = prepare_loci_and_contigs(raw_loci, fasta, effective_tech)?;
     check_bam_contig_lengths(stream.header(), &loci, &contigs)?;
-    let sample_name = stream
-        .header()
-        .sample_name()
-        .map_or_else(|| fallback_sample.to_owned(), str::to_owned);
+    let (sample_name, header_samples) = stream.header().samples_or(fallback_sample);
     let spans_by_ref = build_contig_target_spans(stream.header(), &loci, effective_tech);
     // ponytail: no junction routing on the stream path (unindexed `BAM`): its table keeps
     // `JunctionFlanks::default()`, so a sink pair holding an exact locus junction still pools
@@ -256,6 +253,7 @@ pub(crate) fn harvest_bam_stream<R: Read>(
 
     Ok(HarvestedDataset {
         sample_name,
+        header_samples,
         sex_counts: None,
         platform_hint,
         contigs,

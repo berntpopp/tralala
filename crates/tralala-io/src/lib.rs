@@ -35,6 +35,7 @@ pub mod error;
 pub mod fasta;
 pub mod fastq;
 pub mod harvest;
+pub mod input_check;
 pub mod io_stats;
 #[cfg(feature = "cram")]
 mod rans4x8;

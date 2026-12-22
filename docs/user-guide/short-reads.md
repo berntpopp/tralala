@@ -11,6 +11,8 @@ tralala call -r sample.bam -f ref.fa -p packs/ -o out.vcf --json out.json --tsv 
 
 - `-r` takes a BAM or CRAM, indexed (`.bai` / `.csi`) or not. Repeat `-r` to pool several runs of one sample;
   the VCF then records their names in `##tralala_inputs=<a.bam,b.bam>`.
+  Check the warnings on stderr: an index older than its file (re-index it), a file without its end-of-file marker
+  (probably truncated), and read groups that name several samples (their reads are called as one).
 - `-f` is the reference FASTA with its `.fai` index. Use the same reference the reads were aligned to.
 - `-p` is a pack file or a pack directory; `-c` is an external catalogue. See
   [catalogues and packs](catalogues-and-packs.md).
