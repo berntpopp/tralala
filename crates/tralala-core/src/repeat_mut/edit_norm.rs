@@ -206,6 +206,10 @@ fn try_match_single_var(
     obs_and_cap: (&[u8], u8),
 ) -> Option<(u8, SpanMutMatch, bool)> {
     let (obs_seq, max_bg_subs) = obs_and_cap;
+    let mut_len = (u_def.seq.len()).checked_add_signed(isize::try_from(var.net_len).ok()?)?;
+    if mut_len != obs_seq.len() {
+        return None;
+    }
     let mut_seq = var.apply_to_unit(&u_def.seq).ok()?;
     if mut_seq.len() != obs_seq.len() {
         return None;

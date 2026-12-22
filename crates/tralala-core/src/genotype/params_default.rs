@@ -208,6 +208,7 @@ impl Default for ShortModelParams {
             mut_long_hp_indel_err: 0.25,
             mut_long_hp_insample_min_obs: 30,
             mut_long_hp_insample_z: 1.0,
+            mut_long: crate::repeat_mut::LongMutParams::DEFAULT,
             mut_long_hp_min_run: 5,
         }
     }

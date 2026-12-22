@@ -488,6 +488,7 @@ fn long_locus_call(job: &LocusJob<'_>, profile: &SampleProfile) -> LocusCall {
         est_units_per_hap: mean_u,
         adapters: profile.short_model.adapters,
         hp_null: profile.short_model.long_hp_null(profile.tech),
+        mut_long: profile.short_model.mut_long,
     });
     let counts = long_counts(job, (&spanning, &censored), profile);
     let mut call = job.finish_call(alleles, (gq, false), repeat_mut, counts);
