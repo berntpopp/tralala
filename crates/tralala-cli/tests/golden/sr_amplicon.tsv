@@ -1,0 +1,4 @@
+sample	locus	chrom	pos	end	motifs	ploidy	gt	repcn	repci	al_bp	mc	class	gq	ridge	fs	enclosing	spanning	anchored_irr	paired_irr	censored_long	vmut_status	vmut	str_band	str_zyg	str_flags
+GOLDEN	AMPLICON_HOM_TRUE_20_20	chr1	3000	3054	CAG	2	1/1	20/20	20-20/20-20	60,60	20,20	default,default	99	0	.	120	0	0	0	0	not_evaluated	.	.	.	.
+GOLDEN	AMPLICON_HET_TRUE_17_23	chr2	3000	3054	CAG	2	1/2	17/23	17-17/23-23	51,69	17,23	default,default	99	0	.	120	0	0	0	0	not_evaluated	.	.	.	.
+GOLDEN	AMPLICON_ALLELE_LONGER_THAN_READ_TRUE_20_60	chr3	3000	3054	CAG	2	1/1	20/20	20-20/20-20	60,60	20,20	default,default	99	0	.	60	60	0	0	0	not_evaluated	.	.	.	.
