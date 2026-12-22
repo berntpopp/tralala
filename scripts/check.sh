@@ -5,8 +5,9 @@ MODE="${1:-fast}"
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "${ROOT_DIR}"
 
-echo "==> [0/5] Verifying vendored packs (scripts/sync-packs.sh --check)..."
+echo "==> [0/5] Verifying vendored packs and the version number..."
 "${ROOT_DIR}/scripts/sync-packs.sh" --check
+"${ROOT_DIR}/scripts/release/version.sh" check
 
 echo "==> [1/5] Checking formatting (cargo fmt)..."
 cargo fmt --all -- --check
@@ -46,6 +47,8 @@ if [[ "${MODE}" == "full" ]]; then
 
     echo "==> [9/9] Auditing licenses, advisories, and bans (cargo deny)..."
     cargo deny --all-features check
+    # The notices the release archives carry: fails for a linked crate without a licence text.
+    "${ROOT_DIR}/scripts/release/third-party-licenses.py" x86_64-unknown-linux-gnu >/dev/null
 fi
 
 echo "==> All checks (${MODE}) passed!"
