@@ -185,6 +185,7 @@ impl Default for ShortModelParams {
             irr_robust: super::super::irr_robust::IrrRobustParams::DEFAULT,
             insert_window: super::super::insert_window::InsertWindowParams::DEFAULT,
             long_gq: super::super::long::gq::LongGqParams::DEFAULT,
+            long_second_allele: super::super::long::second_allele::LongSecondAlleleParams::DEFAULT,
             long_censored: super::super::long::censored::LongCensoredParams::DEFAULT,
             long_consensus: crate::automaton::LongConsensusParams::DEFAULT,
             long_slip: super::super::long_slip_kernel::LongSlipParams::DEFAULT,

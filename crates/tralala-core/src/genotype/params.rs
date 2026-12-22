@@ -484,6 +484,7 @@ pub struct ShortModelParams {
     pub insert_window: super::insert_window::InsertWindowParams,
     pub long_gq: super::long::gq::LongGqParams,
     pub long_censored: super::long::censored::LongCensoredParams,
+    pub long_second_allele: super::long::second_allele::LongSecondAlleleParams,
     pub long_consensus: crate::automaton::LongConsensusParams,
     /// Slip-kernel het test of an unphased close long-read split (#106).
     pub long_slip: super::long_slip_kernel::LongSlipParams,
@@ -676,6 +677,7 @@ impl ShortModelParams {
             .chain(&self.irr_robust.rules())
             .chain(&self.long_gq.rules())
             .chain(&self.long_censored.rules())
+            .chain(&self.long_second_allele.rules())
             .chain(&self.long_consensus.rules())
             .chain(&self.long_slip.rules())
             .chain(&self.mosaic_gq.rules())

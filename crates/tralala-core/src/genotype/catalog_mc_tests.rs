@@ -3,7 +3,9 @@
 use super::{CatalogMcConvention, CatalogMcParams, CatalogRepcn, report};
 use crate::catalog::parse_trgt_catalog;
 use crate::genotype::GenotypeConfig;
-use crate::genotype::types::{CalledAllele, EvidenceCounts, LocusCall, LocusJob, LocusRefContext};
+use crate::genotype::types::{
+    CalledAllele, EvidenceCounts, LocusCall, LocusJob, LocusRefContext, UnitSpread,
+};
 use crate::repeat_mut::RepeatMutReport;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -162,6 +164,23 @@ fn unit_fields_and_spanning_reads_move_with_repcn() -> TestResult {
         .map(|e| e.units)
         .collect();
     assert_eq!(units, [51, 30]);
+    Ok(())
+}
+
+/// The supporting reads' spread (`ALLR`, `ALIQR`) is in the reported `REPCN`'s units: a clean
+/// hom read as 20-20 and called 24 shows 24-24.
+#[test]
+fn read_spread_moves_with_repcn() -> TestResult {
+    let mut c = htt(None)?;
+    c.alleles[0].spread = UnitSpread::from_sorted(&[20; 8]);
+    c.alleles[1].spread = UnitSpread::from_sorted(&[45, 46, 47, 48, 60]);
+    let out = report(vec![c], CatalogMcParams::DEFAULT).remove(0);
+    let spreads: Vec<_> = out.alleles.iter().map(|a| a.spread).collect();
+    let want = [
+        UnitSpread::from_sorted(&[24; 8]),
+        UnitSpread::from_sorted(&[49, 50, 51, 52, 64]),
+    ];
+    assert_eq!(spreads, want);
     Ok(())
 }
 

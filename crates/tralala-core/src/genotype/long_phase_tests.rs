@@ -2,7 +2,9 @@
 
 use super::*;
 use crate::catalog::parse_trgt_catalog;
+use crate::genotype::types::{LocusRefContext, RawReadRecord};
 use crate::rng::RngStream;
+use crate::seq::base_to_2bit;
 
 const BASES: [u8; 4] = *b"ACGT";
 
@@ -468,4 +470,19 @@ fn noisy_haplotagged_hom_with_shared_mode_and_median_stays_homozygous() {
             "swap {swap}"
         );
     }
+}
+
+/// #44: `GQ` rises with the margin from 3 (either genotype) and, from 3.5 nats on, reaches the
+/// 15 the size cap allows; a scale of 0 keeps the former floor of 20.
+#[test]
+fn margin_gq_is_the_phred_of_the_decision() {
+    let gq = |m: f64| margin_gq(m, 1.0);
+    assert_eq!([0.0, 2.0, 3.5, 22.0].map(gq), [3, 9, 15, 96]);
+    let rising: Vec<u32> = (0..60).map(|i| gq(0.5 * f64::from(i))).collect();
+    assert!(rising.is_sorted(), "{rising:?}");
+    for m in [0.0, 1.0, 5.0, 30.0] {
+        assert_eq!(gq(m), gq(-m));
+        assert!(gq(m) <= margin_gq(m, 0.0));
+    }
+    assert_eq!([0.0, 22.0].map(|m| margin_gq(m, 0.0)), [20, 99]);
 }

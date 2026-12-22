@@ -39,6 +39,11 @@ pub struct LongGqParams {
     /// 1000 units no read pins the exact unit, the size to 5 % is what `GQ` can say; under 40
     /// units the tolerance is 1, the exact-unit `GQ` (like `gq_size_tolerance_frac`, short).
     pub size_tolerance_frac: f64,
+    /// `GQ` is at most the phred chance that the reads' other het/hom reading is the right one,
+    /// from the decision's margin times this scale (`1.0`, #44): a call at its threshold gets 3,
+    /// 2 nats from it 9, 3.5 nats from it 15 (the most [`size_gq`] gives, so a clear call keeps
+    /// its `GQ`). Lower is stricter; `0` turns the cap off (`GQ` then says nothing of zygosity).
+    pub margin_phred_scale: f64,
 }
 
 impl LongGqParams {
@@ -49,11 +54,12 @@ impl LongGqParams {
         somatic_max_median_se: 0.3,
         mixed_period_impure_units: 0.0,
         size_tolerance_frac: 0.05,
+        margin_phred_scale: 1.0,
     };
 
     /// Validation rules.
     #[must_use]
-    pub(crate) fn rules(&self) -> [(&'static str, bool); 4] {
+    pub(crate) fn rules(&self) -> [(&'static str, bool); 5] {
         [
             (
                 "long_gq.hom_one_sided_share in [0, 1]",
@@ -70,6 +76,10 @@ impl LongGqParams {
             (
                 "long_gq.size_tolerance_frac in [0, 1]",
                 (0.0..=1.0).contains(&self.size_tolerance_frac),
+            ),
+            (
+                "long_gq.margin_phred_scale >= 0",
+                self.margin_phred_scale >= 0.0,
             ),
         ]
     }
