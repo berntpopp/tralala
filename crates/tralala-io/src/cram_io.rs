@@ -395,6 +395,8 @@ impl<T> ContainerCache<T> {
 
 /// Offsets of the containers whose `CRAI` slices on `ref_id` overlap some sorted disjoint
 /// 0-based half-open interval of `ivs` (`noodles` query semantics), once each, in file order.
+/// A slice of extent 0 may hold reads all the same, so it reaches every interval that ends after
+/// its start: reading it finds them, or fails ([`explain_extent`]), but never drops them unseen.
 pub(super) fn container_offsets(
     index: &cram::crai::Index,
     ref_id: usize,
@@ -412,14 +414,34 @@ pub(super) fn container_offsets(
             continue;
         };
         // Closed 1-based slice span `[start, start + span - 1]` against `[s0 + 1, e]`.
-        let end = start.saturating_add(span).saturating_sub(1);
+        let end = if span == 0 {
+            u64::MAX
+        } else {
+            start.saturating_add(span).saturating_sub(1)
+        };
         let i = ivs.partition_point(|&(_, e)| e < start);
-        let hit = span > 0 && ivs.get(i).is_some_and(|&(s0, _)| s0 < end);
+        let hit = ivs.get(i).is_some_and(|&(s0, _)| s0 < end);
         if id == ref_id && hit && out.last() != Some(&r.offset()) {
             out.push(r.offset());
         }
     }
     out
+}
+
+/// Says what a container of extent 0 is, which `noodles` refuses as a number out of range.
+pub(super) fn explain_extent(e: std::io::Error) -> std::io::Error {
+    let out_of_range = e.get_ref().is_some_and(|inner| {
+        inner.is::<std::num::TryFromIntError>()
+            || inner.is::<noodles_core::position::TryFromIntError>()
+    });
+    if !out_of_range {
+        return e;
+    }
+    std::io::Error::new(
+        e.kind(),
+        "a CRAM container gives no valid reference extent for its reads, as samtools 1.22.1 writes \
+         with embed_ref=2 and -T; rewrite the file with 'samtools view -C -T ref.fa' and index it",
+    )
 }
 
 /// The `(major, minor)` format version from the file definition (`CRAM` + two bytes).

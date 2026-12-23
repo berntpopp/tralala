@@ -22,6 +22,7 @@ Checked on synthetic reads only; not yet run on real samples. The build check wa
 - Alignment: a deletion across a repeat-unit boundary no longer costs a unit (#34), and errors in the partial unit a read starts in count toward purity.
 - Short reads: in-repeat pairs beside a catalogue locus of another motif count again in the sample pool; adding such a locus no longer shortens expansions elsewhere. A false pool share such a neighbour hid by chance shows again too, as a filtered call.
 - CRAM and BAM of the same reads give the same records: unmapped reads have `MAPQ` 0, pairs with an unmapped read `TLEN` 0, and `NM` is counted against the `-f` FASTA.
+- CRAM: a file whose containers give no reference extent (samtools 1.22.1 can write one with `embed_ref=2` and `-T`) stops the run with an error that says how to rewrite it. Its loci were reported as `NoReads`.
 - `PL:IONTORRENT` is no longer read as Oxford Nanopore; the platform comes from the SAM specification's names.
 - chrX loci in the pseudoautosomal regions of GRCh37, GRCh38 and T2T-CHM13 get as many alleles as X and Y copies together, two in males, when the reference masks the chrY copy or has no chrY. With an unmasked chrY each record keeps its own chromosome's copies and gets `FILTER=ParUnresolved`. (#13)
 - `STR_BAND` always follows its allele, in VCF, TSV and JSON alike. Two alleles of equal units but different length or class are two `ALT`s (`<STR14>,<STR14:265bp>`), and `./1` records have a `.` for the unresolved allele in every list.
