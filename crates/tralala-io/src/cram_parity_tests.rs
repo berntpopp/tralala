@@ -162,6 +162,49 @@ fn a_multi_reference_cram_gives_the_records_of_its_bam() -> TestResult {
     Ok(())
 }
 
+/// `samtools` 1.22.1 writes slices of extent 0 for `embed_ref=2` with `-T`. Their reads must not
+/// go missing without a word: a fetch says how to rewrite the file. `no_extent.cram`: `view -C -T
+/// r.fa --output-fmt cram,version=3.0,embed_ref=2,seqs_per_slice=150,slices_per_container=2
+/// reads.bam`.
+#[test]
+fn a_slice_without_an_extent_is_an_error_not_a_locus_without_reads() -> TestResult {
+    let dir = fixture_dir();
+    let mut c = CramIndexedReader::open(&dir.join("no_extent.cram"), &dir.join("r.fa"))?;
+    let spans = (c.shared.index.crai.iter()).map(noodles_cram::crai::Record::alignment_span);
+    assert_eq!(spans.filter(|&s| s == 0).count(), 5);
+    let refs = contigs_of(&dir.join("r.fa"))?;
+    let mut b = BamIndexedReader::open(dir.join("reads.bam"))?;
+    let (mut read, mut refused) = (0, 0);
+    for at in (150..30_000).step_by(450) {
+        let iv = [(at, at + 60)];
+        let want = b.fetch_intervals_by_id(0, &iv)?;
+        let light = c.fetch_intervals_lite(0, &iv, &|r| Some(r.clone()), &|_| false);
+        match c.fetch_intervals_by_id(0, &iv) {
+            // A container of two such slices gives an extent, up to the second one's start.
+            Ok(got) => {
+                assert_eq!(got.len(), want.len(), "{at}");
+                for (x, y) in got.iter().zip(&want) {
+                    assert_eq!(*x, as_cram(y, x, &refs, true), "{at}");
+                }
+                assert_eq!(light?.len(), want.len(), "{at}");
+                read += want.len();
+            }
+            Err(e) => {
+                let texts = [e.to_string(), light.err().ok_or("light")?.to_string()];
+                let hint = "samtools view -C -T ref.fa";
+                assert!(texts.iter().all(|t| t.contains(hint)), "{at}: {texts:?}");
+                refused += 1;
+            }
+        }
+    }
+    assert!(read > 50 && refused > 10, "{read} {refused}");
+    // The unplaced reads are in a container of their own, a valid one.
+    let unplaced = BamIndexedReader::open(dir.join("reads.bam"))?.fetch_unplaced()?;
+    let n = c.for_each_unplaced(|_| Ok(()))?;
+    assert_eq!((n, n > 0), (u64::try_from(unplaced.len())?, true));
+    Ok(())
+}
+
 /// The reads of an embedded reference are rebuilt from it, their edits counted against the
 /// `FASTA`: they differ when the embedded one is a consensus of the reads.
 #[test]
@@ -389,9 +432,14 @@ fn a_read_past_the_contig_end_keeps_its_bases() -> TestResult {
         samtools(&args)?;
         samtools(&["index", &cram_s])?;
         let mut c = CramIndexedReader::open(&cram, &fa)?;
-        let got = c
-            .fetch_intervals_by_id(0, &[(0, 1_000)])
-            .map_err(|e| format!("{fmt}: {e}"))?;
+        let got = match c.fetch_intervals_by_id(0, &[(0, 1_000)]) {
+            // samtools 1.22.1 writes this one without an extent: refused, never empty.
+            Err(e) if fmt.ends_with("embed_ref=2") => {
+                assert!(e.to_string().contains("samtools view -C -T ref.fa"), "{e}");
+                continue;
+            }
+            got => got.map_err(|e| format!("{fmt}: {e}"))?,
+        };
         assert_eq!(view(&got), view(&want), "{fmt}");
     }
     Ok(())

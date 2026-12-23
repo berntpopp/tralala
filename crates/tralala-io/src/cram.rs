@@ -31,7 +31,7 @@ use tralala_core::num::u64_to_f64;
 pub(crate) mod cram_io;
 use cram_io::{
     ContainerCache, CramReference, Decoded, DecodedContainer, RawContainer, SeekBuf,
-    container_offsets, cram_version, run_ends,
+    container_offsets, cram_version, explain_extent, run_ends,
 };
 #[path = "cram_lazy.rs"]
 mod cram_lazy;
@@ -357,7 +357,8 @@ impl CramIndexedReader {
     /// Reads the container at the file position (`None` at the end of the file).
     fn read_next_container(&mut self) -> Result<Option<RawContainer>, IoError> {
         self.inner.get_mut().start_capture();
-        let len = self.inner.read_container(&mut self.scratch)?;
+        let read = self.inner.read_container(&mut self.scratch);
+        let len = read.map_err(explain_extent)?;
         let bytes = self.inner.get_mut().take_capture();
         let landmarks = self.scratch.header().landmarks().to_vec();
         Ok((len > 0).then(|| RawContainer::new(bytes, len, landmarks)))
