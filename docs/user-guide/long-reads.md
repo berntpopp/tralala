@@ -76,7 +76,8 @@ A call of one allele says when it may have missed a second one:
 - `SECOND_ALLELE_SUSPECT`: a few reads show a clearly different length, or end inside a clearly longer repeat,
   but are too few to call. `STR_ZYG` is `inconclusive` when that allele would change it. How many reads count
   grows with depth, so a chimeric read in a deep sample does not.
-- `SECOND_COPY_UNSEEN`: a disease that needs two expanded copies, and reads that may all come from one: 6 or fewer with
+- `SECOND_COPY_UNSEEN`: a status that needs both copies (`unaffected`, or a disease that needs two expanded ones) is
+  `inconclusive` because the reads may all come from one copy: 6 or fewer with
   neither haplotags nor flank SNVs showing both copies, or any number haplotagged to one haplotype.
 - `HAPLOTYPE_MISSING`: the haplotagged reads are almost all of one haplotype. Check for allele dropout.
 
