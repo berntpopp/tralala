@@ -26,7 +26,7 @@ use crate::build_check::BuildCheck;
 use crate::catalog::{load_combined_catalog, warn_opposite_strands};
 use crate::cli::{CallArgs, Command, SexArg, SinksArgs};
 use crate::emit::{CallOutputs, OutputHead, vcf_meta};
-use crate::input_notes::{warn_inputs, warn_samples};
+use crate::input_notes::{warn_inputs, warn_no_reads, warn_samples};
 use crate::inspect::{run_profile, run_validate_catalog};
 use crate::output::{prepare_single, write_single};
 use crate::provenance::{InputFile, RunSources, text_input};
@@ -138,9 +138,10 @@ fn debug_irr_pool(ds: &HarvestedDataset) {
     }
 }
 
-/// What the harvest shows on `stderr`: catalogue motifs on the other strand, and with `TRL_DBG`
-/// the pool and I/O counters.
+/// What the harvest shows on `stderr`: no reads at all, catalogue motifs on the other strand, and
+/// with `TRL_DBG` the pool and I/O counters.
 fn note_harvest(ds: &HarvestedDataset) {
+    warn_no_reads(&ds.locus_reads);
     let loci = ds.loci.iter().zip(&ds.ref_contexts);
     warn_opposite_strands(loci.filter_map(|(l, ctx)| opposite_strand_note(l, ctx)));
     debug_irr_pool(ds);
