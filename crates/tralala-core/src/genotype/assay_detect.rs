@@ -47,12 +47,11 @@ pub(super) fn detect_tech_mode(reads: &[RawReadRecord], requested: TechMode) -> 
     }
 }
 
+/// The median coordinate of the two neighbouring 10 bp bins with the most `coords`.
 fn best_cluster_center(coords: &[i64]) -> i64 {
     let mut bins: BTreeMap<i64, usize> = BTreeMap::new();
     for &c in coords {
-        #[expect(clippy::integer_division, reason = "10-bp coordinate quantization bin")]
-        let b = c / 10;
-        *bins.entry(b).or_insert(0) += 1;
+        *bins.entry(c.div_euclid(10)).or_insert(0) += 1;
     }
     let best_bin = bins
         .iter()
@@ -61,7 +60,12 @@ fn best_cluster_center(coords: &[i64]) -> i64 {
             (*cnt + neighbor, -*b)
         })
         .map_or(0, |(&b, _)| b);
-    best_bin * 10 + 5
+    // Not the bins' own centre: that is up to 14 bp from the reads of the second one.
+    let mut near: Vec<i64> = (coords.iter().copied())
+        .filter(|c| (best_bin..=best_bin + 1).contains(&c.div_euclid(10)))
+        .collect();
+    near.sort_unstable();
+    near.get(near.len() >> 1).copied().unwrap_or(0)
 }
 
 /// The template ends `r` shows (reference start, end): of a forward/reverse pair the forward mate

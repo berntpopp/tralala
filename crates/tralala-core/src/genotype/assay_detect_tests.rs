@@ -30,6 +30,33 @@ fn mates_of_a_two_primer_amplicon_share_its_ends() -> Result<(), Box<dyn std::er
     Ok(())
 }
 
+/// A primer's coordinate may end in any digit: at 8 or 9, a few reads in the ten before it moved
+/// the cluster's centre 13 or 14 bp away, and an expanded amplicon was called as whole genome.
+#[test]
+fn primers_at_any_coordinate_make_an_amplicon() -> Result<(), Box<dyn std::error::Error>> {
+    for d in 0..10 {
+        let left = |k| {
+            read(
+                100 + d - 4 * i64::from(k < 3),
+                150,
+                PAIRED | 0x20 | 0x40,
+                400,
+            )
+        };
+        let right = |k| {
+            read(
+                350 + d - 9 * i64::from(k < 3),
+                150,
+                PAIRED | 0x10 | 0x80,
+                -400,
+            )
+        };
+        let reads: Vec<RawReadRecord> = (0..50).flat_map(|k| [left(k), right(k)]).collect();
+        assert_eq!(fixed_ends(&reads, &locus()?, 12), Some(true), "{d}");
+    }
+    Ok(())
+}
+
 /// Sheared pairs of one insert size start anywhere: whole genome.
 #[test]
 fn sheared_pairs_have_no_fixed_ends() -> Result<(), Box<dyn std::error::Error>> {
