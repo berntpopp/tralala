@@ -282,14 +282,34 @@ fn a_biallelic_status_needs_both_copies_seen() -> TestResult {
     Ok(())
 }
 
-/// 25 enriched reads of one haplotype: the call stands, the empty haplotype is flagged.
+/// `unaffected` needs both copies too, of a dominant disease as well: four reads of a 20/45 het's
+/// normal copy were `PASS` 20/20 `unaffected`.
+#[test]
+fn few_reads_do_not_show_both_copies_unaffected() -> TestResult {
+    let normal = |r: &[Reads]| htt(r, &hifi());
+    for n in [4, 5, 6] {
+        let call = normal(&[(20, n, None)])?;
+        assert_eq!(sizes(&call), [20, 20]);
+        assert_eq!(call.str_zyg.as_deref(), Some("inconclusive"), "{n}");
+        assert!(has(&call, UNSEEN), "{n}: {:?}", call.str_flags);
+    }
+    assert_plain(&normal(&[(20, 7, None)])?, "unaffected");
+    assert_plain(
+        &normal(&[(20, 2, Some(1)), (20, 2, Some(2))])?,
+        "unaffected",
+    );
+    Ok(())
+}
+
+/// 25 enriched reads of one haplotype: the call stands, the empty haplotype is flagged and leaves
+/// no status.
 #[test]
 fn an_empty_haplotype_is_flagged() -> TestResult {
     let cas9 = cfg(TechMode::HiFi, AssayMode::Cas9);
     for (c, n) in [(cas9, 25), (hifi(), 30)] {
         let call = htt(&[(17, n, Some(1))], &c)?;
         assert!(has(&call, MISSING), "{:?}", call.str_flags);
-        assert_eq!(call.str_zyg.as_deref(), Some("unaffected"));
+        assert_eq!(call.str_zyg.as_deref(), Some("inconclusive"));
         assert!(!call.low_support);
         assert_plain(&htt(&[(17, n, None)], &c)?, "unaffected");
     }
