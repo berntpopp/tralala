@@ -354,8 +354,8 @@ fn snvs_show_both(spanning: &[SpanningLongObs], min_reads: usize) -> bool {
     })
 }
 
-/// [`SECOND_COPY_FLAG`] on a homozygous call whose status needs both copies (a biallelic rule)
-/// when all reads may come from one: `inconclusive`. So few reads may, unless haplotags or flank
+/// [`SECOND_COPY_FLAG`] on a homozygous call whose status needs both copies (`unaffected`, or a
+/// biallelic rule) when all reads may come from one: `inconclusive`. So few reads may, unless haplotags or flank
 /// `SNV`s show both copies; any number does when they are tagged to one haplotype.
 fn flag_second_copy(
     call: &mut LocusCall,
@@ -366,10 +366,6 @@ fn flag_second_copy(
     let Some(spec) = job.locus.clinical.as_ref().filter(|_| job.ploidy >= 2) else {
         return;
     };
-    let clear = |z: &str| matches!(z, "affected" | "at_risk");
-    if !call.str_zyg.as_deref().is_some_and(clear) {
-        return;
-    }
     let mut one_copy = vec![None; job.ploidy];
     one_copy[0] = call.str_band.first().cloned().flatten();
     let rules = (
