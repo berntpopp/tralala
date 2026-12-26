@@ -119,3 +119,20 @@ fn several_samples_in_one_header_warn_and_name_the_one_used() -> TestResult {
     std::fs::remove_dir_all(&fx.dir)?;
     Ok(())
 }
+
+/// An index of another file, or a file without reads: every locus is `NoReads`, which looks like
+/// a result.
+#[test]
+fn no_read_at_any_locus_warns() -> Result<(), Box<dyn std::error::Error>> {
+    let fx = fixture("noreads")?;
+    let hint = "no read at any of the 1 loci";
+    let (err, _) = call(&fx, &fx.bam, &[])?;
+    assert!(!err.contains(hint), "{err}");
+    let empty = fx.dir.join("empty.bam");
+    write_single_contig_indexed_bam(&empty, "chr4", 9_081, &[])?;
+    let (err, calls) = call(&fx, &empty, &[])?;
+    assert!(calls.contains("NoReads"), "{calls}");
+    assert!(err.contains(hint), "{err}");
+    std::fs::remove_dir_all(&fx.dir)?;
+    Ok(())
+}
