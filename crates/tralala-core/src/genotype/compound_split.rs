@@ -122,7 +122,8 @@ fn past_enclosing(alleles: &[CalledAllele], motif_len: u32, read_len: f64, ancho
 fn enclosed_short(whole: &LocusCall, motif_len: u32, room: (f64, usize)) -> Option<&[u32]> {
     let a = whole.alleles.iter().min_by_key(|a| a.allele_bp)?;
     let fits = !past_enclosing(std::slice::from_ref(a), motif_len, room.0, room.1);
-    (whole.alleles.len() == 2 && a.ci_lo == a.ci_hi && fits).then_some(a.motif_counts.as_slice())
+    (whole.alleles.len() == 2 && !a.motif_counts.is_empty() && a.ci_lo == a.ci_hi && fits)
+        .then_some(a.motif_counts.as_slice())
 }
 
 /// The whole-interval call `whole`, or the per-segment one when `whole` may be past what reads
