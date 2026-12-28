@@ -145,7 +145,16 @@ fn build_info_field(call: &LocusCall, classes: Option<&str>) -> String {
     if call.biallelic_ridge {
         info.push_str(";BIALLELIC_RIDGE");
     }
-    if call.pack_gene.is_none() && call.motifs_ref.len() > 1 {
+    let first_motif_repcn = call
+        .alleles
+        .iter()
+        .any(|a| a.motif_counts.len() > 1 && a.motif_counts[1..].iter().any(|&c| c > 0))
+        && call
+            .alleles
+            .iter()
+            .filter(|a| a.motif_counts.len() > 1)
+            .all(|a| a.repcn == a.motif_counts[0]);
+    if call.pack_gene.is_none() && call.motifs_ref.len() > 1 && !first_motif_repcn {
         info.push_str(";SUMMED_MOTIFS");
     }
     if !call.str_band.is_empty() {
@@ -219,20 +228,17 @@ pub fn write_vcf<W: Write>(
     contigs: &[(String, u64)],
     calls: &[LocusCall],
 ) -> Result<(), CoreError> {
-    write_vcf_with_meta(writer, (sample_name, &[]), contigs, calls)
+    write_vcf_filtered(
+        writer,
+        (sample_name, &[]),
+        contigs,
+        calls,
+        PassGqParams::DEFAULT,
+    )
 }
 
-/// [`write_vcf`] with extra `##` header lines (`head.1`, written verbatim after `##source`).
-pub fn write_vcf_with_meta<W: Write>(
-    writer: &mut W,
-    head: (&str, &[String]),
-    contigs: &[(String, u64)],
-    calls: &[LocusCall],
-) -> Result<(), CoreError> {
-    write_vcf_filtered(writer, head, contigs, calls, PassGqParams::DEFAULT)
-}
-
-/// [`write_vcf_with_meta`] with `FILTER=LowGQ` below each call's `pass_gq` floor (by `read_tech`).
+/// [`write_vcf`] with extra `##` header lines (`head.1`, written verbatim after `##source`) and
+/// `FILTER=LowGQ` below each call's `pass_gq` floor (by `read_tech`).
 pub fn write_vcf_filtered<W: Write>(
     writer: &mut W,
     head: (&str, &[String]),
@@ -259,7 +265,7 @@ pub fn write_vcf_filtered<W: Write>(
             let (gt, flt) = (missing_gt(call), record_filter(call, pass_gq));
             writeln!(
                 writer,
-                "{}\t{}\t{id_col}\t{ref_col}\t.\t.\t{flt}\t{info}\t{VCF_FORMAT_KEYS}\t{gt}:.:.:.:.:.:.:.:.:.",
+                "{}\t{}\t{id_col}\t{ref_col}\t.\t.\t{flt}\t{info}\t{VCF_FORMAT_KEYS}\t{gt}:.:.:.:.:.:.:.:.:.:.:.:.",
                 call.chrom, call.pos_1based
             )
             .map_err(|e| io_to_core(&e))?;
@@ -353,4 +359,107 @@ fn format_tsv_alleles(call: &LocusCall) -> (String, String) {
     }
     let t = AlleleText::of(call);
     (t.gt, [t.copies, t.ci, t.al_bp, t.mc, t.class].join("\t"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::genotype::{CalledAllele, EvidenceCounts, TechMode};
+    use crate::repeat_mut::RepeatMutReport;
+
+    fn sample_call() -> LocusCall {
+        LocusCall {
+            locus_id: "HTT".to_owned(),
+            read_tech: TechMode::ShortRead,
+            chrom: "chr4".to_owned(),
+            pos_1based: 100,
+            end_1based: 160,
+            ref_bases: b"TCAGCAG".to_vec(),
+            has_pad_base: true,
+            motifs_ref: vec![b"CAG".to_vec(), b"CCG".to_vec()],
+            struc: "(CAG)nCAACAGCCGCCA(CCG)n".to_owned(),
+            ploidy: 2,
+            alleles: Vec::new(),
+            gq: 0,
+            biallelic_ridge: false,
+            sum_repcn_ci: None,
+            both_alleles_ge: None,
+            capture_lower_bound: false,
+            lower_bound_bp: None,
+            frameshift: None,
+            repeat_mut: RepeatMutReport::default(),
+            read_counts: EvidenceCounts::default(),
+            pack_gene: None,
+            str_band: Vec::new(),
+            str_zyg: None,
+            str_flags: Vec::new(),
+            low_support: false,
+            mosaic_repcn: Vec::new(),
+            mosaic_frac: Vec::new(),
+            mosaic_switch: false,
+            read_evidence: None,
+            pool_evidence: None,
+            hemi_test: None,
+        }
+    }
+
+    /// Regression (#11a): no-call / `ploidy == 0` rows must emit 13 FORMAT subfields matching
+    /// `VCF_FORMAT_KEYS`.
+    #[test]
+    fn no_call_row_matches_format_subfield_count() -> Result<(), Box<dyn std::error::Error>> {
+        let mut ploidy0 = sample_call();
+        ploidy0.ploidy = 0;
+        let nocall = sample_call();
+        let mut buf = Vec::new();
+        write_vcf(
+            &mut buf,
+            "S",
+            &[("chr4".to_owned(), 1000)],
+            &[ploidy0, nocall],
+        )?;
+        let vcf = String::from_utf8(buf)?;
+        let rows: Vec<&str> = vcf.lines().filter(|l| !l.starts_with('#')).collect();
+        assert_eq!(rows.len(), 2);
+        for row in rows {
+            let cols: Vec<&str> = row.split('\t').collect();
+            let n_keys = cols[8].split(':').count();
+            let n_vals = cols[9].split(':').count();
+            assert_eq!(n_vals, n_keys, "row: {row}");
+            assert_eq!(n_keys, 13);
+        }
+        Ok(())
+    }
+
+    /// Regression (#11a/#6): `FirstMotif` calls (where `repcn == mc[0] < sum(mc)`) must not emit
+    /// `INFO/SUMMED_MOTIFS`.
+    #[test]
+    fn first_motif_repcn_suppresses_summed_motifs_flag() -> Result<(), Box<dyn std::error::Error>> {
+        let allele = |repcn, mc: Vec<u32>| CalledAllele {
+            repcn,
+            ci_lo: repcn,
+            ci_hi: repcn,
+            allele_bp: 90,
+            motif_counts: mc,
+            branch_id: "default".to_owned(),
+            alt_seq: None,
+            class_resolved: true,
+            purity: Some(1.0),
+            somatic_sd: None,
+            cpg_meth: None,
+            spread: None,
+            km_sized: false,
+        };
+        let mut first = sample_call();
+        first.alleles = vec![allele(18, vec![18, 9]), allele(40, vec![40, 9])];
+        let mut total = sample_call();
+        total.pos_1based = 200;
+        total.alleles = vec![allele(27, vec![18, 9]), allele(49, vec![40, 9])];
+        let mut buf = Vec::new();
+        write_vcf(&mut buf, "S", &[("chr4".to_owned(), 1000)], &[first, total])?;
+        let vcf = String::from_utf8(buf)?;
+        let rows: Vec<&str> = vcf.lines().filter(|l| !l.starts_with('#')).collect();
+        assert!(!rows[0].contains("SUMMED_MOTIFS"), "{}", rows[0]);
+        assert!(rows[1].contains(";SUMMED_MOTIFS"), "{}", rows[1]);
+        Ok(())
+    }
 }

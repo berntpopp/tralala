@@ -433,6 +433,10 @@ fn eval_dimer_variant_hit(
     if !var.allowed_units.iter().any(|a| a == &u_def.symbol) {
         return None;
     }
+    let mut_len = (u_def.seq.len()).checked_add_signed(isize::try_from(var.net_len).ok()?)?;
+    if flank_def.seq.len() + mut_len != obs_dimer.len() {
+        return None;
+    }
     let mut_u = var.apply_to_unit(&u_def.seq).ok()?;
     if flank_def.seq.len() + mut_u.len() != obs_dimer.len() {
         return None;

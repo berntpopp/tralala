@@ -112,14 +112,22 @@ fn compute_boundaries_and_entries(
             }
         }
         if let Some(rw) = &sc.graph.seg_meta[s].repeat_wrap {
-            apply_repeat_wraparound(branch, rw, scores, &mut sc.in_scores, &mut sc.in_origins);
+            let first = &sc.graph.repeat_first_states[rw.units.clone()];
+            let last = &sc.graph.repeat_last_states[rw.units.clone()];
+            apply_repeat_wraparound(
+                branch,
+                (rw, first, last),
+                scores,
+                &mut sc.in_scores,
+                &mut sc.in_origins,
+            );
         }
     }
 }
 
 fn apply_repeat_wraparound(
     branch: &ClassBranch,
-    rw: &RepeatWrapMeta,
+    (rw, first_states, last_states): (&RepeatWrapMeta, &[u16], &[u16]),
     scores: &[f64],
     in_scores: &mut [f64],
     in_origins: &mut [u16],
@@ -132,7 +140,7 @@ fn apply_repeat_wraparound(
     };
     let mut top_score = f64::NEG_INFINITY;
     let mut top_state = BND_SENTINEL;
-    for &l_st in &rw.last_states {
+    for &l_st in last_states {
         let val = scores[usize::from(l_st)];
         if val > top_score {
             top_score = val;
@@ -143,7 +151,7 @@ fn apply_repeat_wraparound(
         return;
     }
     let floor_cand = top_score + rw.floor_ln;
-    for &f_st in &rw.first_states {
+    for &f_st in first_states {
         let dst = usize::from(f_st);
         if floor_cand > in_scores[dst] {
             in_scores[dst] = floor_cand;
@@ -151,13 +159,13 @@ fn apply_repeat_wraparound(
         }
     }
     for (u_prev, row) in trans_ln_sparse.iter().enumerate() {
-        let from_state = rw.last_states[u_prev];
+        let from_state = last_states[u_prev];
         let from_score = scores[usize::from(from_state)];
         if !from_score.is_finite() {
             continue;
         }
         for &(u_next, ln_p) in row {
-            let dst = usize::from(rw.first_states[usize::from(u_next)]);
+            let dst = usize::from(first_states[usize::from(u_next)]);
             let cand = from_score + ln_p;
             if cand > in_scores[dst] {
                 in_scores[dst] = cand;
@@ -297,7 +305,7 @@ pub(crate) fn run_base_dp(
     let slice_pack = view.seq;
     compile_branch_graph(branch, flags, &mut sc.graph);
     let n_st = sc.graph.states.len();
-    if n_st == 0 || slice_pack.is_empty() {
+    if n_st == 0 {
         let ln_likelihood = if slice_pack.is_empty() {
             0.0
         } else {

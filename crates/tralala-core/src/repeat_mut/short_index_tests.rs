@@ -98,3 +98,36 @@ fn edit_without_kmers_leaves_no_roles_to_the_next_hypothesis() -> Result<(), Str
     assert_eq!(got.head_edits.len(), want.head_edits.len());
     Ok(())
 }
+
+/// Regression (#1c): a flank-only unit-1 catalog edit (`kmers.is_empty() && !has_prev`) must
+/// register a valid hypothesis index (no OOB panic or leaked `HeadEdit`).
+#[test]
+fn flank_only_head_edit_compiles_with_valid_hyp_index() -> Result<(), String> {
+    let cel = load_pack_json(
+        include_str!("../../../../packs/MODY8_CEL/pack.json"),
+        "hg38",
+    )
+    .map_err(|e| e.to_string())?;
+    let mut flank_only = cel;
+    flank_only.variant_rules.clear();
+    for v in &mut flank_only.variants {
+        v.allowed_units = vec!["v0".to_owned()];
+        v.allowed_indices = Some(vec![1]);
+    }
+    let idx = ShortRepeatMutIndex::compile(&flank_only).ok_or("expected index")?;
+    assert!(!idx.hypotheses.is_empty());
+    for e in &idx.head_edits {
+        assert!(usize::from(e.hyp_idx) < idx.hypotheses.len());
+    }
+    for roles in idx.kmer_roles.values() {
+        for r in roles {
+            if let ShortKmerRole::WildType { hyp_idx, .. }
+            | ShortKmerRole::Mutant { hyp_idx, .. }
+            | ShortKmerRole::MinusSlip(hyp_idx) = *r
+            {
+                assert!(usize::from(hyp_idx) < idx.hypotheses.len());
+            }
+        }
+    }
+    Ok(())
+}

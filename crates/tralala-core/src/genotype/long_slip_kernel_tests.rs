@@ -266,3 +266,35 @@ fn wrong_one_unit_decisions_get_a_low_gq() {
         "{low}/{wrong} wrong calls under 10"
     );
 }
+
+/// Regression (#16a): untagged ONT dinucleotide homs phased by flank `o.snv_calls` must get the
+/// same false-het suppression in `HpTerms` as haplotagged homs.
+#[test]
+fn flank_snv_calls_suppress_false_het_on_untagged_hom() {
+    let p = ShortModelParams::default();
+    let Some(loc) = locus("AC", 14) else {
+        return;
+    };
+    let mut reads = Vec::new();
+    for i in 0..30_usize {
+        let mut o = obs(i, if i % 2 == 0 { 14 } else { 15 }, 2);
+        // Balanced across both alleles on the flank SNV: each haplotype has the same 50/50 split.
+        o.snv_calls = vec![Some(u8::from(((i >> 1) & 1) == 1))];
+        reads.push(o);
+    }
+    let untagged: Vec<SpanningLongObs> = reads
+        .iter()
+        .map(|o| SpanningLongObs {
+            snv_calls: Vec::new(),
+            ..o.clone()
+        })
+        .collect();
+    let mode = (TechMode::Ont, AssayMode::Wgs);
+    let without_snv = kernel_phase(&untagged, &loc, (mode, (14.0, 15.0)), &p);
+    let with_snv = kernel_phase(&reads, &loc, (mode, (14.0, 15.0)), &p);
+    assert!(without_snv.is_some_and(|x| x.is_heterozygous));
+    assert!(
+        with_snv.as_ref().is_some_and(|x| !x.is_heterozygous),
+        "{with_snv:?}"
+    );
+}

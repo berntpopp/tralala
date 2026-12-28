@@ -150,3 +150,28 @@ fn censored_reads_confirm_a_single_read_allele() -> TestResult {
     assert!(call.str_flags.iter().any(|f| f == "SINGLE_READ_ALLELE"));
     Ok(())
 }
+
+/// Regression (#1d): a single spanning read with `single_read_allele_min_ratio == 1.0` must not
+/// panic on an empty `rest` cluster.
+#[test]
+fn one_spanning_read_with_unit_ratio_does_not_panic() -> TestResult {
+    let bed = "chr9\t3000\t3018\tID=T1R;MOTIFS=GGGGCC;STRUC=(GGGGCC)n\n";
+    let locus = parse_trgt_catalog(bed)?.remove(0);
+    let win = build_long_window(locus, &b"GGGGCC".repeat(3), 9_495)?;
+    let reads = vec![make_spanning_long_read(
+        b"only",
+        &win,
+        &b"GGGGCC".repeat(10),
+        None,
+        (1.0, 35),
+    )];
+    let mut cfg = GenotypeConfig {
+        tech: TechMode::HiFi,
+        ..GenotypeConfig::default()
+    };
+    cfg.short_model.single_read_allele_min_ratio = 1.0;
+    cfg.short_model.single_read_allele_min_bp = 30;
+    let call = genotype_locus(&win.locus, &win.ref_ctx, &reads, &cfg, None);
+    assert_eq!(units(&call), vec![10, 10]);
+    Ok(())
+}

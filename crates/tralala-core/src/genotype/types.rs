@@ -264,25 +264,24 @@ impl RawReadRecord {
         u32_to_f64(sum) / usize_to_f64(self.qual.len())
     }
 
-    /// Projects a 0-based reference span `[ref_start0, ref_end0)` onto query indices `(q_start, q_end)`.
-    /// A read aligned beside the span holds it in the soft clip on that side: the whole clip.
+    /// Projects 0-based `[ref_start0, ref_end0)` onto query indices `(q_start, q_end)`.
+    /// Soft clips within 5 kb of the span project onto the clip; distant paralogs return `None`.
     #[must_use]
     pub fn project_ref_span_to_query(
         &self,
         ref_start0: u64,
         ref_end0: u64,
     ) -> Option<(usize, usize)> {
-        if self.is_unmapped() || self.cigar_ops.is_empty() || self.pos0 < 0 {
+        const MAX_CLIP_DIST: u64 = 5_000;
+        let mut r_cur = (!self.is_unmapped() && !self.cigar_ops.is_empty())
+            .then(|| u64::try_from(self.pos0).ok())
+            .flatten()?;
+        if r_cur > ref_end0.saturating_add(MAX_CLIP_DIST) {
             return None;
         }
-        let mut r_cur = u64::try_from(self.pos0).ok()?;
-        let mut q_cur = 0_usize;
-        let mut q_beg: Option<usize> = (r_cur >= ref_start0).then_some(0);
-        let mut q_end: Option<usize> = None;
-
+        let (mut q_cur, mut q_beg, mut q_end) = (0_usize, (r_cur >= ref_start0).then_some(0), None);
         for &raw in &self.cigar_ops {
-            let len = (raw >> 4) as usize;
-            let op = raw & 0xF;
+            let (len, op) = ((raw >> 4) as usize, raw & 0xF);
             let consumes_r = matches!(op, 0 | 2 | 3 | 7 | 8);
             let consumes_q = matches!(op, 0 | 1 | 4 | 7 | 8);
             let r_next = if consumes_r {
@@ -291,30 +290,28 @@ impl RawReadRecord {
                 r_cur
             };
             let q_next = if consumes_q { q_cur + len } else { q_cur };
-
-            let trailing_clip = op == 4 && q_cur > 0;
+            let trailing_clip =
+                op == 4 && q_cur > 0 && ref_start0.saturating_sub(r_cur) <= MAX_CLIP_DIST;
             if q_beg.is_none() && (r_next >= ref_start0 || trailing_clip) {
-                let delta = usize::try_from(ref_start0.saturating_sub(r_cur)).unwrap_or(0);
+                let d = usize::try_from(ref_start0.saturating_sub(r_cur)).unwrap_or(0);
                 q_beg = Some(if consumes_q && consumes_r {
-                    q_cur + delta.min(len)
+                    q_cur + d.min(len)
                 } else {
                     q_cur
                 });
             }
             if q_end.is_none() && consumes_r && r_next >= ref_end0 {
-                let delta = usize::try_from(ref_end0.saturating_sub(r_cur)).unwrap_or(0);
+                let d = usize::try_from(ref_end0.saturating_sub(r_cur)).unwrap_or(0);
                 q_end = Some(if consumes_q {
-                    q_cur + delta.min(len)
+                    q_cur + d.min(len)
                 } else {
                     q_cur
                 });
                 break;
             }
-            r_cur = r_next;
-            q_cur = q_next;
+            (r_cur, q_cur) = (r_next, q_next);
         }
-        let qb = q_beg?;
-        let qe = q_end.unwrap_or(q_cur.min(self.seq.len()));
+        let (qb, qe) = (q_beg?, q_end.unwrap_or(q_cur.min(self.seq.len())));
         (qb <= qe && qe <= self.seq.len()).then_some((qb, qe))
     }
 }
