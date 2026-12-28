@@ -38,6 +38,9 @@ pub(super) fn homozygous_or_single_read(
     profile: &SampleProfile,
     phase: PhaseAssignment,
 ) -> (Vec<CalledAllele>, u32, PhaseAssignment) {
+    if spanning.len() < 2 {
+        return (vec![a_norm; job.ploidy], phase.gq, phase);
+    }
     let p = &profile.short_model;
     let min_len = (u32_to_f64(a_norm.allele_bp) * p.single_read_allele_min_ratio)
         .max(u32_to_f64(p.single_read_allele_min_bp));

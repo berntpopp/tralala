@@ -486,3 +486,98 @@ fn margin_gq_is_the_phred_of_the_decision() {
     }
     assert_eq!([0.0, 22.0].map(|m| margin_gq(m, 0.0)), [20, 99]);
 }
+
+/// Regression (#13b): a homopolymer site outside `ref_ctx.ref_window` (within the 20 kb flank)
+/// must still be filtered by `populate_flank_snv_calls` using the pileup consensus.
+#[test]
+fn homopolymer_outside_ref_window_is_filtered_from_phase_snvs()
+-> Result<(), Box<dyn std::error::Error>> {
+    let locus =
+        parse_trgt_catalog("chr1\t10000\t10030\tID=HP;MOTIFS=CAG;STRUC=(CAG)n\n")?.remove(0);
+    // Small ref_window [9500, 10500); reads cover [6500, 10500), with an AAAAA homopolymer at 7000.
+    let mut ref_full = vec![b'C'; 11_000];
+    for (i, b) in ref_full.iter_mut().enumerate() {
+        *b = BASES[i % 4];
+    }
+    ref_full[6_998..7_003].fill(b'A');
+    ref_full[7_048..7_053].fill(b'T');
+    ref_full[7_098..7_103].fill(b'T');
+    let ref_ctx = LocusRefContext::from_window(&locus, 9_500, &ref_full[9_500..10_500])?;
+    let mut reads = Vec::new();
+    let mut obs = Vec::new();
+    for i in 0..12_usize {
+        let mut seq = ref_full[6_500..10_500].to_vec();
+        if i % 2 == 0 {
+            seq[7_000 - 6_500] = b'G'; // fake 50/50 error inside AAAAA
+            seq[7_050 - 6_500] = b'A'; // fake 50/50 A/T tie inside TTTTT (A < T tie-break)
+        }
+        if i < 7 {
+            seq[7_100 - 6_500] = b'A'; // fake 7A/5T error-majority inside TTTTT
+        }
+        let len = u32::try_from(seq.len())?;
+        reads.push(RawReadRecord {
+            qname: format!("r{i}").into_bytes(),
+            qual: vec![30; seq.len()],
+            pos0: 6_500,
+            end0: 10_500,
+            mapq: 60,
+            flag: if i % 3 == 0 { 0x10 } else { 0 },
+            cigar_ops: vec![len << 4],
+            seq,
+            ..RawReadRecord::default()
+        });
+        obs.push(empty_obs(i));
+    }
+    populate_flank_snv_calls(&reads, &mut obs, &locus, &ref_ctx);
+    assert!(
+        obs[0].snv_calls.is_empty(),
+        "homopolymer outside ref_window should be filtered: {:?}",
+        obs[0].snv_calls
+    );
+    Ok(())
+}
+
+/// Regression (#46 BUG B): high-depth HiFi homozygote with ~3% +-1u stutter (`DM1_DMPK` 324x)
+/// must keep `GQ >= 10` (`PASS`), while a borderline unphased ~25% 1-unit het stays `LowGQ`.
+#[test]
+fn high_depth_stutter_veto_keeps_pass_gq_while_borderline_het_stays_low_gq()
+-> Result<(), Box<dyn std::error::Error>> {
+    let locus =
+        parse_trgt_catalog("chr19\t3000\t3033\tID=DM1;MOTIFS=CAG,CTG;STRUC=(CAG)n\n")?.remove(0);
+    let make_obs = |counts: &[(u32, usize)]| -> Vec<SpanningLongObs> {
+        let mut out = Vec::new();
+        for &(u, n) in counts {
+            for _ in 0..n {
+                let mut o = empty_obs(out.len());
+                o.decomp.repcn = u;
+                o.decomp.allele_bp = u * 3;
+                out.push(o);
+            }
+        }
+        out
+    };
+    let p = ShortModelParams::default();
+    let mode = (TechMode::HiFi, AssayMode::Wgs);
+    let dm1 = make_obs(&[(10, 10), (11, 304), (12, 10)]);
+    let ph_dm1 = phase_diploid_spanning(&dm1, &locus, Karyotype::Xx, mode, &p);
+    assert!(!ph_dm1.is_heterozygous, "324x 3% stutter must be hom");
+    assert!(ph_dm1.gq >= 10, "324x DM1 hom GQ {} < 10", ph_dm1.gq);
+
+    let dm1_asym = make_obs(&[(10, 18), (11, 298), (12, 8)]);
+    let ph_asym = phase_diploid_spanning(&dm1_asym, &locus, Karyotype::Xx, mode, &p);
+    assert!(!ph_asym.is_heterozygous, "324x asym stutter must be hom");
+    assert!(ph_asym.gq >= 10, "324x DM1 asym hom GQ {} < 10", ph_asym.gq);
+
+    let borderline = make_obs(&[(11, 15), (12, 5)]);
+    let ph_b = phase_diploid_spanning(&borderline, &locus, Karyotype::Xx, mode, &p);
+    assert!(!ph_b.is_heterozygous);
+    assert!(ph_b.gq < 10, "borderline 25% 1u het GQ {} >= 10", ph_b.gq);
+
+    // Overlapping ONT/CLR clusters (soft minor share 0.28, all resp >= 0.5) must not inflate GQ.
+    assert!(
+        stutter_veto_margin(&vec![0.72; 50]) < 1.0,
+        "soft 28% minor share inflated margin: {}",
+        stutter_veto_margin(&vec![0.72; 50])
+    );
+    Ok(())
+}

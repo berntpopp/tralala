@@ -7,13 +7,13 @@
 
 use super::LongCensoredParams;
 use crate::genotype::types::CalledAllele;
-use crate::num::{f64_to_u32_clamped, u32_to_f64, usize_to_f64};
+use crate::num::{u32_to_f64, usize_to_f64};
 
 /// Median and CI of a Kaplan-Meier fit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct KmMedian {
-    /// Median, interpolated between the event times around one half; `None` when the curve
-    /// never falls to one half (the longest reads are censored).
+    /// Right-continuous step median `inf { t : S(t) <= 0.5 }`; `None` when the curve never falls
+    /// to one half (the longest reads are censored).
     pub median: Option<u32>,
     /// Brookmeyer-Crowley low: the first event time whose survival is within `z` Greenwood SEs
     /// of one half.
@@ -28,7 +28,6 @@ pub(super) fn km_median(exact: &[u32], censored: &[u32], z: f64) -> KmMedian {
     obs.extend(censored.iter().map(|&t| (t, true)));
     obs.sort_unstable();
     let (mut at_risk, mut surv, mut greenwood) = (obs.len(), 1.0_f64, 0.0_f64);
-    let mut prev: Option<(u32, f64)> = None;
     let mut out = KmMedian {
         median: None,
         lo: None,
@@ -46,7 +45,7 @@ pub(super) fn km_median(exact: &[u32], censored: &[u32], z: f64) -> KmMedian {
             }
             let se = s_new * greenwood.sqrt();
             if out.median.is_none() && s_new <= 0.5 {
-                out.median = Some(prev.map_or(time, |p0| interpolate(p0, (time, s_new))));
+                out.median = Some(time);
             }
             if out.lo.is_none() && s_new - z * se <= 0.5 {
                 out.lo = Some(time);
@@ -54,18 +53,12 @@ pub(super) fn km_median(exact: &[u32], censored: &[u32], z: f64) -> KmMedian {
             if out.hi.is_none() && s_new + z * se < 0.5 {
                 out.hi = Some(time);
             }
-            (surv, prev) = (s_new, Some((time, s_new)));
+            surv = s_new;
         }
         at_risk -= n_tied;
         pos += n_tied;
     }
     out
-}
-
-/// Time at which the survival line from `(t0, s0)` to `(t1, s1)` crosses one half.
-fn interpolate((t0, s0): (u32, f64), (t1, s1): (u32, f64)) -> u32 {
-    let frac = ((s0 - 0.5) / (s0 - s1).max(f64::EPSILON)).clamp(0.0, 1.0);
-    f64_to_u32_clamped((u32_to_f64(t0) + frac * u32_to_f64(t1 - t0)).round())
 }
 
 /// Resizes the expanded allele `a` from its spanning reads (those of `spanning`, sorted, within
@@ -180,5 +173,13 @@ mod tests {
         assert_eq!(km_median(&[10], &[20, 30], 1.96).median, None);
         let m = km_median(&[10, 40, 50], &[20, 30, 35], 1.96).median;
         assert!(m.is_some_and(|m| m > 30), "{m:?}");
+    }
+
+    /// Regression (#9b): right-continuous KM step median `inf { t : S(t) <= 0.5 }` does not
+    /// linearly interpolate across event or censored gaps.
+    #[test]
+    fn km_median_is_right_continuous_step_function() {
+        assert_eq!(km_median(&[1, 10, 11], &[], 1.96).median, Some(10));
+        assert_eq!(km_median(&[10, 100], &[20, 30, 90], 1.96).median, Some(100));
     }
 }

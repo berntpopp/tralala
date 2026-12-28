@@ -56,32 +56,64 @@ fn class_mass<'a>(
             }
         }
     }
-    // Back from rank to MAP slot order.
+    // Back from rank to MAP slot order, consuming distinct rank slots for homozygotes.
+    let mut used = [false; 3];
     map.iter()
         .map(|&i| {
-            let k = map_r[..n].partition_point(|&x| x < (repcn(i), branch(i)));
-            rank_mass.get(k).copied().unwrap_or(0.0)
+            let key = (repcn(i), branch(i));
+            (0..n)
+                .find(|&k| !used[k] && map_r[k] == key)
+                .map_or(0.0, |k| {
+                    used[k] = true;
+                    rank_mass[k]
+                })
         })
         .collect()
 }
 
+type TolSlot = (u32, (u32, u32));
+
+/// Ranks up to 3 state indices by `(repcn, state_key)` on the stack for [`map_mass`].
+fn rank_tol_small(
+    t: &[usize],
+    repcn: &impl Fn(usize) -> u32,
+    tol: &impl Fn(usize) -> (u32, u32),
+) -> ([TolSlot; 3], usize) {
+    let mut buf = [(0_u32, (0_u32, 0_u32)); 3];
+    let n = t.len().min(3);
+    for (slot, &i) in buf.iter_mut().zip(&t[..n]) {
+        *slot = (repcn(i), tol(i));
+    }
+    match n {
+        2 if (buf[0].0, buf[0].1.1) > (buf[1].0, buf[1].1.1) => buf.swap(0, 1),
+        3 => buf[..3].sort_unstable_by_key(|&(c, (_, k))| (c, k)),
+        _ => {}
+    }
+    (buf, n)
+}
+
 /// GQ mass: tuples whose every allele lies within `tol` repeat units of the MAP allele of the same
-/// rank (#18). Ranks are positions: indices ascend and states sort by repeat count. `tol` 0: exact.
-/// `tol(i).1` is a state key beyond the count: an exact slot also needs it equal (a joint
-/// `(count, bp)` state's bp, `short_joint`; `0` elsewhere).
+/// rank (#18). Both `map` and each tuple are sorted by `(repcn, state_key)` so multi-branch
+/// branch-major indices never mix ranks. `tol` 0: exact. `tol(i).1` is a state key beyond the
+/// count: an exact slot also needs it equal (a joint `(count, bp)` state's bp, `short_joint`; `0`
+/// elsewhere).
 fn map_mass<'a>(
     map: &[usize],
     tuples: impl Iterator<Item = (&'a [usize], f64)>,
     (repcn, tol): (&impl Fn(usize) -> u32, &impl Fn(usize) -> (u32, u32)),
 ) -> f64 {
-    let slots: Vec<(u32, (u32, u32))> = map.iter().map(|&i| (repcn(i), tol(i))).collect();
+    let (slots, n) = rank_tol_small(map, repcn, tol);
     tuples
         .filter(|(t, _)| {
-            t.iter().zip(&slots).all(|(&i, &(c, (d, k)))| {
-                let (n, (d_i, k_i)) = (repcn(i), tol(i));
-                // Only a supra-read neighbour (its own tolerance > 0) shares the size spread.
-                (n == c || d_i > 0) && n.abs_diff(c) <= d && (d > 0 || k_i == k)
-            })
+            let (rt, m) = rank_tol_small(t, repcn, tol);
+            m == n
+                && rt[..m]
+                    .iter()
+                    .zip(&slots[..n])
+                    .all(|(&(n_i, (d_i, k_i)), &(c, (d, k)))| {
+                        // Only a supra-read neighbour (its own tolerance > 0) shares the size spread.
+                        (n_i == c || d_i > 0) && n_i.abs_diff(c) <= d && (d > 0 || k_i == k)
+                    })
         })
         .map(|(_, p)| p)
         .sum()
@@ -208,13 +240,14 @@ impl DenseMarginals {
         }
     }
 
-    /// Adds the `mass` of the state pair `[i, j]`.
+    /// Adds the `mass` of the state pair `[i, j]` in `repcn` rank order.
     fn add(&mut self, pair: [usize; 2], mass: f64) {
         let put = |slot: &mut Option<f64>| *slot = Some(slot.unwrap_or(0.0) + mass);
         let [a, b] = pair.map(|i| self.rank[i]);
-        put(&mut self.slots[0][a]);
-        put(&mut self.slots[1][b]);
-        put(&mut self.sum_slots[self.sum_rank[a * self.counts.len() + b]]);
+        let (lo, hi) = if a <= b { (a, b) } else { (b, a) };
+        put(&mut self.slots[0][lo]);
+        put(&mut self.slots[1][hi]);
+        put(&mut self.sum_slots[self.sum_rank[lo * self.counts.len() + hi]]);
     }
 
     /// The two slots' marginals and the sum's, each over the counts some pair had.
@@ -257,16 +290,13 @@ fn solve_diploid(
             scores.push(s);
         }
     }
-    let Some(&map) = pairs.get(best_idx) else {
-        return Posterior {
-            map_indices: Vec::new(),
-            order_marginals: vec![BTreeMap::new(); 2],
-            sum_marginal: Some(BTreeMap::new()),
-            gq: 0,
-            gq_exact: 0,
-            class_mass: Vec::new(),
-        };
+    let Some(&raw_map) = pairs.get(best_idx) else {
+        return empty_posterior(2, true);
     };
+    let mut map = raw_map;
+    if (repcn(map[0]), branch(map[0]), map[0]) > (repcn(map[1]), branch(map[1]), map[1]) {
+        map.swap(0, 1);
+    }
     let lse = logsumexp(&scores);
     let mut margs = DenseMarginals::new(&(0..m).map(repcn).collect::<Vec<u32>>());
     for (&t, s) in pairs.iter().zip(&mut scores) {
@@ -284,6 +314,17 @@ fn solve_diploid(
         sum_marginal: Some(sum_marg),
         gq: phred_gq(map_p),
         gq_exact: phred_gq(exact_p),
+    }
+}
+
+fn empty_posterior(ploidy: usize, with_sum: bool) -> Posterior {
+    Posterior {
+        map_indices: Vec::new(),
+        order_marginals: vec![BTreeMap::new(); ploidy],
+        sum_marginal: with_sum.then(BTreeMap::new),
+        gq: 0,
+        gq_exact: 0,
+        class_mass: Vec::new(),
     }
 }
 
@@ -314,23 +355,20 @@ fn solve_triploid(
             }
         }
     }
-    let Some(&best) = triples.get(best_t) else {
-        return Posterior {
-            map_indices: Vec::new(),
-            order_marginals: vec![BTreeMap::new(); 3],
-            sum_marginal: None,
-            gq: 0,
-            gq_exact: 0,
-            class_mass: Vec::new(),
-        };
+    let Some(&raw_best) = triples.get(best_t) else {
+        return empty_posterior(3, false);
     };
+    let mut best = raw_best;
+    best.sort_unstable_by_key(|&i| (repcn(i), branch(i), i));
     let lse = logsumexp(&scores);
     let mut margs = vec![BTreeMap::new(); 3];
     for (&t, s) in triples.iter().zip(&mut scores) {
         let p = (*s - lse).exp();
         *s = p;
-        for (marg, &i) in margs.iter_mut().zip(&t) {
-            *marg.entry(repcn(i)).or_insert(0.0) += p;
+        let mut cs = t.map(repcn);
+        cs.sort_unstable();
+        for (marg, c) in margs.iter_mut().zip(cs) {
+            *marg.entry(c).or_insert(0.0) += p;
         }
     }
     let probs = || triples.iter().zip(&scores).map(|(t, &p)| (t.as_slice(), p));
@@ -383,5 +421,70 @@ mod tests {
         let tuples: [(&[usize], f64); 3] = [(&[0, 2], 0.6), (&[0, 1], 0.3), (&[0, 3], 0.1)];
         let m = map_mass(&[0, 2], tuples.into_iter(), (&repcn, &tol));
         assert!((m - 0.7).abs() < 1e-12, "{m}");
+    }
+
+    /// Regression (#2): branch-major states `[B0:11, B0:500, B1:11, B1:500]` split mass across
+    /// `[B0:500, B1:11]` and `[B0:11, B1:500]`; `order_marginals`, `map_indices`, and `gq` must
+    /// follow `repcn` rank order, not state index order.
+    #[test]
+    fn multi_branch_diploid_uses_repcn_rank_order() {
+        let states = [(11_u32, 0_usize), (500, 0), (11, 1), (500, 1)];
+        let repcn = |i: usize| states[i].0;
+        let branch = |i: usize| states[i].1;
+        let score = |t: &[usize]| match t {
+            [1, 2] => 0.0,  // B0:500, B1:11
+            [0, 3] => -0.1, // B0:11, B1:500
+            _ => -40.0,
+        };
+        let post = solve_tuples(4, (2, 28), score, (repcn, branch, |_| (0, 0)));
+        assert_eq!(
+            post.map_indices
+                .iter()
+                .map(|&i| repcn(i))
+                .collect::<Vec<_>>(),
+            vec![11, 500]
+        );
+        assert_eq!(post.gq, 99, "both tuples have counts [11, 500]");
+        assert!(post.order_marginals[0].get(&11).copied().unwrap_or(0.0) > 0.99);
+        assert!(post.order_marginals[1].get(&500).copied().unwrap_or(0.0) > 0.99);
+    }
+
+    /// Regression (#2): homozygote `class_mass` must consume distinct rank slots rather than
+    /// assigning `rank_mass[0]` to both slots via `partition_point`.
+    #[test]
+    fn homozygote_class_mass_uses_distinct_rank_slots() {
+        let states = [(10_u32, 0_usize), (10, 1)];
+        let repcn = |i: usize| states[i].0;
+        let branch = |i: usize| states[i].1;
+        // Tuple [0, 0] (B0, B0) has 0.6 mass; [0, 1] (B0, B1) has 0.4 mass.
+        // Rank 0 has B0 with mass 1.0; rank 1 has B0 with mass 0.6.
+        let tuples: [(&[usize], f64); 2] = [(&[0, 0], 0.6), (&[0, 1], 0.4)];
+        let cm = class_mass(&[0, 0], tuples.into_iter(), (&repcn, &branch));
+        assert!((cm[0] - 1.0).abs() < 1e-12, "{cm:?}");
+        assert!((cm[1] - 0.6).abs() < 1e-12, "{cm:?}");
+    }
+
+    /// Regression (#2): triploid multi-branch states keep `repcn`-sorted marginals and `map_indices`.
+    #[test]
+    fn multi_branch_triploid_uses_repcn_rank_order() {
+        let states = [(11_u32, 0_usize), (500, 0), (11, 1), (500, 1)];
+        let repcn = |i: usize| states[i].0;
+        let branch = |i: usize| states[i].1;
+        let score = |t: &[usize]| match t {
+            [1, 2, 2] => 0.0,  // B0:500, B1:11, B1:11 -> counts [11, 11, 500]
+            [0, 0, 3] => -0.1, // B0:11, B0:11, B1:500 -> counts [11, 11, 500]
+            _ => -40.0,
+        };
+        let post = solve_tuples(4, (3, 28), score, (repcn, branch, |_| (0, 0)));
+        assert_eq!(
+            post.map_indices
+                .iter()
+                .map(|&i| repcn(i))
+                .collect::<Vec<_>>(),
+            vec![11, 11, 500]
+        );
+        assert_eq!(post.gq, 99);
+        assert!(post.order_marginals[0].get(&11).copied().unwrap_or(0.0) > 0.99);
+        assert!(post.order_marginals[2].get(&500).copied().unwrap_or(0.0) > 0.99);
     }
 }

@@ -85,7 +85,8 @@ impl ShortModelParams {
     }
 
     /// Small nested sections without a `rules` list of their own, and the over-read weight.
-    pub(super) fn section_rules(&self) -> [(&'static str, bool); 2] {
+    pub(super) fn section_rules(&self) -> [(&'static str, bool); 5] {
+        let re = self.read_evidence;
         [
             (
                 "over_read_enclosing_weight in [0, 1]",
@@ -94,6 +95,66 @@ impl ShortModelParams {
             (
                 "pass_gq.thin_het_max_minor_share in [0, 1]",
                 (0.0..=1.0).contains(&self.pass_gq.thin_het_max_minor_share),
+            ),
+            ("depth_temper.n0 finite", self.depth_temper.n0.is_finite()),
+            (
+                "read_evidence.censored_slack_units >= 0",
+                re.censored_slack_units.is_finite() && re.censored_slack_units >= 0.0,
+            ),
+            (
+                "read_evidence.censored_slack_frac in [0, 1]",
+                (0.0..=1.0).contains(&re.censored_slack_frac),
+            ),
+        ]
+    }
+
+    /// Sink-gate sub-sections (`no_reads`, `pool_only`, `pool_shared`, `satellite_flank`).
+    pub(super) fn sink_gate_section_rules(&self) -> [(&'static str, bool); 10] {
+        let nr = self.sink_gate.no_reads;
+        let po = self.sink_gate.pool_only;
+        let ps = self.sink_gate.pool_shared;
+        let sf = self.sink_gate.satellite_flank;
+        [
+            (
+                "sink_gate.no_reads.slid_anchor_max_tract_frac in [0, 1]",
+                (0.0..=1.0).contains(&nr.slid_anchor_max_tract_frac),
+            ),
+            (
+                "sink_gate.no_reads.unenclosed_allele_min_expected >= 0",
+                nr.unenclosed_allele_min_expected.is_finite()
+                    && nr.unenclosed_allele_min_expected >= 0.0,
+            ),
+            (
+                "sink_gate.pool_only.min_anchored_frac in [0, 1]",
+                (0.0..=1.0).contains(&po.min_anchored_frac),
+            ),
+            (
+                "sink_gate.pool_only.capture_background >= 0",
+                po.capture_background.is_finite() && po.capture_background >= 0.0,
+            ),
+            (
+                "sink_gate.pool_only.capture_motif_weight >= 0",
+                po.capture_motif_weight.is_finite() && po.capture_motif_weight >= 0.0,
+            ),
+            (
+                "sink_gate.pool_only.capture_irr_tail_max in [0, 1]",
+                (0.0..=1.0).contains(&po.capture_irr_tail_max),
+            ),
+            (
+                "sink_gate.pool_shared.min_label_frac in [0, 1]",
+                (0.0..=1.0).contains(&ps.min_label_frac),
+            ),
+            (
+                "sink_gate.satellite_flank.anchor_slack_bp >= 0",
+                sf.anchor_slack_bp >= 0,
+            ),
+            (
+                "sink_gate.satellite_flank.irr_excess_purity in [0, 1]",
+                (0.0..=1.0).contains(&sf.irr_excess_purity),
+            ),
+            (
+                "sink_gate.satellite_flank.irr_purity_bar_max in [0, 1]",
+                (0.0..=1.0).contains(&sf.irr_purity_bar_max),
             ),
         ]
     }

@@ -156,17 +156,24 @@ fn build_sparse_transitions(
     local_idx: &BTreeMap<String, u16>,
     transitions: &BTreeMap<String, BTreeMap<String, f64>>,
     floor_prob: f64,
-) -> Vec<Vec<(u16, f64)>> {
+) -> Result<Vec<Vec<(u16, f64)>>, CoreError> {
     let mut sparse = vec![Vec::new(); unit_count];
     for (src_sym, row) in transitions {
         let src_i = usize::from(local_idx[src_sym]);
+        for (dst_sym, &w) in row {
+            if !w.is_finite() || w < 0.0 {
+                return Err(CoreError::InvalidCatalog(format!(
+                    "invalid transition weight from '{src_sym}' to '{dst_sym}'"
+                )));
+            }
+        }
         let row_sum: f64 = row.values().copied().sum();
         if row_sum <= 0.0 || !row_sum.is_finite() {
             continue;
         }
         let mut entries = Vec::with_capacity(row.len());
         for (dst_sym, &w) in row {
-            if w <= 0.0 || !w.is_finite() {
+            if w <= 0.0 {
                 continue;
             }
             let dst_u16 = local_idx[dst_sym];
@@ -177,7 +184,7 @@ fn build_sparse_transitions(
         entries.sort_by_key(|&(u, _)| u);
         sparse[src_i] = entries;
     }
-    sparse
+    Ok(sparse)
 }
 
 fn compile_repeat_segment(
@@ -211,7 +218,7 @@ fn compile_repeat_segment(
     let floor_prob = TRANSITION_EPSILON / usize_to_f64(units.len());
     let start_ln = build_start_ln(units.len(), &local_idx, &chain.start, floor_prob)?;
     let trans_ln_sparse =
-        build_sparse_transitions(units.len(), &local_idx, &chain.transitions, floor_prob);
+        build_sparse_transitions(units.len(), &local_idx, &chain.transitions, floor_prob)?;
     let mut end_states = Vec::with_capacity(chain.end_states.len());
     for es in &chain.end_states {
         let &u = local_idx.get(es).ok_or_else(|| {
@@ -298,6 +305,35 @@ fn compile_reference_segment(
     })
 }
 
+fn compile_choice_segment(
+    id: &str,
+    options: &[crate::catalog::pack_raw::RawChoiceOption],
+) -> Result<CompiledSegment, CoreError> {
+    if options
+        .iter()
+        .any(|o| !o.weight.is_finite() || o.weight < 0.0)
+    {
+        return Err(CoreError::InvalidCatalog(format!(
+            "choice segment '{id}' has negative or non-finite weight"
+        )));
+    }
+    let total_w: f64 = options.iter().map(|o| o.weight).sum();
+    if options.is_empty() || total_w <= 0.0 || !total_w.is_finite() {
+        return Err(CoreError::InvalidCatalog(format!(
+            "choice segment '{id}' has invalid weights"
+        )));
+    }
+    let mut compiled = Vec::with_capacity(options.len());
+    for opt in options {
+        let seq = validate_acgt(&format!("choice '{id}'"), &opt.sequence)?;
+        compiled.push((seq, (opt.weight / total_w).ln()));
+    }
+    Ok(CompiledSegment::Choice {
+        id: id.to_owned(),
+        options: compiled,
+    })
+}
+
 fn compile_segment(
     raw: &RawSegment,
     is_counted: bool,
@@ -329,23 +365,7 @@ fn compile_segment(
                 counted_units,
             })
         }
-        RawSegment::Choice { id, options } => {
-            let total_w: f64 = options.iter().map(|o| o.weight).sum();
-            if options.is_empty() || total_w <= 0.0 || !total_w.is_finite() {
-                return Err(CoreError::InvalidCatalog(format!(
-                    "choice segment '{id}' has invalid weights"
-                )));
-            }
-            let mut compiled = Vec::with_capacity(options.len());
-            for opt in options {
-                let seq = validate_acgt(&format!("choice '{id}'"), &opt.sequence)?;
-                compiled.push((seq, (opt.weight / total_w).ln()));
-            }
-            Ok(CompiledSegment::Choice {
-                id: id.clone(),
-                options: compiled,
-            })
-        }
+        RawSegment::Choice { id, options } => compile_choice_segment(id, options),
         RawSegment::Array { id, units } => compile_array_segment(id, units, ctx),
         RawSegment::Reference { id, builds } => compile_reference_segment(id, builds, ctx),
         RawSegment::Repeat { id, chain, length } => compile_repeat_segment(id, chain, length, ctx),
@@ -406,7 +426,10 @@ pub(crate) fn compute_counted_mask(
         .collect()
 }
 
-fn merge_allele_class_segments(base: &[RawSegment], ac: &RawAlleleClass) -> Vec<RawSegment> {
+pub(crate) fn merge_allele_class_segments(
+    base: &[RawSegment],
+    ac: &RawAlleleClass,
+) -> Vec<RawSegment> {
     let mut merged = base.to_vec();
     for ov in &ac.segments {
         if let Some(slot) = merged.iter_mut().find(|s| s.id() == ov.id()) {
