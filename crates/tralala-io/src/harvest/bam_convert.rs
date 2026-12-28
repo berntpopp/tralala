@@ -95,12 +95,8 @@ pub fn bam_record_to_raw(rec: &BamRecord) -> RawReadRecord {
 /// Resolves `chrom` against `fasta` (exact match first, then canonical human contig alias).
 #[must_use]
 pub fn resolve_fasta_contig_name<'a>(fasta: &'a IndexedFasta, chrom: &str) -> Option<&'a str> {
-    if fasta.contig_len(chrom).is_some() {
-        return fasta
-            .contig_names()
-            .iter()
-            .find(|c| c.as_str() == chrom)
-            .map(String::as_str);
+    if let Some(rec) = fasta.fai().record(chrom) {
+        return Some(rec.name.as_str());
     }
     let cid = canonical_human_contig_id(chrom)?;
     fasta

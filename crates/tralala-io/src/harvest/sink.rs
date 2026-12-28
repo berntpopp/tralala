@@ -241,7 +241,8 @@ impl<'a> SinkSweepState<'a> {
         io_stats::set_source(IoSource::Unplaced);
         let mut batch = Vec::with_capacity(UNPLACED_BATCH);
         let mut bases = 0_usize;
-        reader.for_each_unplaced(|rec| {
+        let route_junctions = self.motif_table.pure_irr.route_junctions;
+        let mut on_rec = |rec: &BamRecord| -> Result<(), IoError> {
             bases += rec.seq.len();
             batch.push(rec.clone());
             if batch.len() == UNPLACED_BATCH || bases >= UNPLACED_BATCH_BASES {
@@ -250,7 +251,13 @@ impl<'a> SinkSweepState<'a> {
                 bases = 0;
             }
             Ok(())
-        })?;
+        };
+        if route_junctions {
+            reader.for_each_unplaced(&mut on_rec)?;
+        } else {
+            let wanted = |qname: &[u8]| plan.wanted_by_qname.contains_key(qname);
+            reader.for_each_unplaced_lite(&wanted, &mut on_rec)?;
+        }
         self.ingest_batch(&batch, plan, locus_reads);
         Ok(())
     }

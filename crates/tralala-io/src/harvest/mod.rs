@@ -171,22 +171,29 @@ fn prepare_loci_and_contigs(
 }
 
 /// Rejects a `BAM` aligned to another build than the `FASTA` (e.g. hg19 `chrM` vs `GRCh37` `MT`),
-/// which name aliasing alone would silently pair, shifting every coordinate.
+/// which name aliasing alone would silently pair, shifting every coordinate. Checks both primary
+/// locus contigs and paralog contigs in O(1) per unique contig name.
 fn check_bam_contig_lengths(
     header: &BamHeader,
     loci: &[LocusSpec],
-    contigs: &[(String, u64)],
+    fasta: &IndexedFasta,
 ) -> Result<(), IoError> {
-    for loc in loci {
-        let Some(ref_id) = resolve_bam_contig_id(header, &loc.chrom) else {
+    let mut checked = rustc_hash::FxHashSet::default();
+    for chrom in loci.iter().flat_map(|loc| {
+        std::iter::once(loc.chrom.as_str()).chain(loc.paralogs.iter().map(|p| p.chrom.as_str()))
+    }) {
+        if !checked.insert(chrom) {
+            continue;
+        }
+        let Some(ref_id) = resolve_bam_contig_id(header, chrom) else {
             continue;
         };
         let bam_len = header.contigs()[ref_id].len;
-        if let Some(&(_, fasta_len)) = contigs.iter().find(|(n, _)| *n == loc.chrom)
+        if let Some(fasta_len) = fasta.contig_len(chrom)
             && fasta_len != bam_len
         {
             return Err(IoError::ContigLengthMismatch {
-                contig: loc.chrom.clone(),
+                contig: chrom.to_owned(),
                 fasta_len,
                 bam_len,
             });
@@ -276,7 +283,7 @@ pub fn harvest_bam_loci(
             let platform_hint = platform_hint_from_header(reader.header());
             let effective_tech = resolve_effective_tech(tech_hint, platform_hint);
             let prep = prepare_loci_and_contigs(raw_loci, fasta, effective_tech)?;
-            check_bam_contig_lengths(reader.header(), &prep.loci, &prep.contigs)?;
+            check_bam_contig_lengths(reader.header(), &prep.loci, fasta)?;
             // Siblings share the parsed index: only the file handle and header are per reader.
             let index = reader.index_arc();
             let open_sibling = || {
@@ -433,7 +440,7 @@ pub fn harvest_cram_loci(
     let platform_hint = platform_hint_from_header(reader.header());
     let effective_tech = resolve_effective_tech(tech_hint, platform_hint);
     let prep = prepare_loci_and_contigs(raw_loci, fasta, effective_tech)?;
-    check_bam_contig_lengths(reader.header(), &prep.loci, &prep.contigs)?;
+    check_bam_contig_lengths(reader.header(), &prep.loci, fasta)?;
     harvest_indexed_bam(
         cram_path,
         (&mut reader, &open),
@@ -476,3 +483,59 @@ mod index_state_tests;
 mod locus_fetch_tests;
 #[cfg(test)]
 mod neighbour_tests;
+
+#[cfg(test)]
+mod contig_check_tests {
+    use super::*;
+    use crate::bam::{BamContig, encode_bam_header};
+    use tralala_core::catalog::{GenomicInterval, parse_trgt_catalog};
+
+    #[test]
+    fn check_bam_contig_lengths_catches_paralog_mismatch() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let dir = std::env::temp_dir().join(format!("tralala_parlen_{}", std::process::id()));
+        std::fs::create_dir_all(&dir)?;
+        let fa = dir.join("r.fa");
+        let seq = b"ACGT".repeat(100);
+        std::fs::write(
+            &fa,
+            [b">chr1\n".as_slice(), &seq, b"\n>chr2\n", &seq, b"\n"].concat(),
+        )?;
+        std::fs::write(
+            dir.join("r.fa.fai"),
+            "chr1\t400\t6\t400\t401\nchr2\t400\t413\t400\t401\n",
+        )?;
+        let fasta = IndexedFasta::open(&fa)?;
+        let mut buf = Vec::new();
+        encode_bam_header(
+            &mut buf,
+            "@HD\tVN:1.6\n",
+            &[
+                BamContig {
+                    name: "chr1".to_owned(),
+                    len: 400,
+                },
+                BamContig {
+                    name: "chr2".to_owned(),
+                    len: 500,
+                },
+            ],
+        )?;
+        let hdr = BamHeader::read_from(&mut buf.as_slice())?;
+        let mut loc = parse_trgt_catalog("chr1\t10\t40\tID=L;MOTIFS=CAG;STRUC=(CAG)n\n")?.remove(0);
+        assert!(check_bam_contig_lengths(&hdr, std::slice::from_ref(&loc), &fasta).is_ok());
+        loc.paralogs.push(GenomicInterval {
+            chrom: "chr2".to_owned(),
+            start0: 10,
+            end: 40,
+            note: None,
+        });
+        assert!(matches!(
+            check_bam_contig_lengths(&hdr, &[loc], &fasta),
+            Err(IoError::ContigLengthMismatch { ref contig, fasta_len: 400, bam_len: 500 })
+                if contig == "chr2"
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        Ok(())
+    }
+}

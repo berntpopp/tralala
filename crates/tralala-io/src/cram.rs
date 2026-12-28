@@ -31,7 +31,7 @@ use tralala_core::num::u64_to_f64;
 pub(crate) mod cram_io;
 use cram_io::{
     ContainerCache, CramReference, Decoded, DecodedContainer, RawContainer, SeekBuf,
-    container_offsets, cram_version, explain_extent, run_ends,
+    container_offsets, cram_version, explain_extent, read_raw_container, run_ends,
 };
 #[path = "cram_lazy.rs"]
 mod cram_lazy;
@@ -46,8 +46,6 @@ type NmWindow = Option<(i32, u64, Vec<u8>)>;
 /// Indexed `CRAM` reader yielding decoded [`BamRecord`]s.
 pub struct CramIndexedReader {
     inner: cram::io::Reader<SeekBuf>,
-    /// Reused by every container read; its bytes are kept in [`RawContainer`].
-    scratch: cram::io::reader::Container,
     sam_header: sam::Header,
     header: BamHeader,
     shared: CramSiblings,
@@ -61,6 +59,13 @@ pub struct CramIndexedReader {
     /// Our decoder reads the containers, and `noodles` those with a codec we lack (bzip2, lzma,
     /// ...). `false` in tests only, to compare the two.
     own_codecs: bool,
+}
+
+/// Reads only the `CRAM` file header as a [`BamHeader`] (no `.crai` or reference `.fai` I/O).
+pub fn read_cram_header(cram_path: &Path) -> Result<BamHeader, IoError> {
+    let mut reader = cram::io::reader::Builder::default().build_from_path(cram_path)?;
+    let sam_header = reader.read_header()?;
+    bam_header_from_sam(&sam_header)
 }
 
 /// A `CRAM` file's `CRAI`, read once and shared by its readers.
@@ -151,7 +156,6 @@ impl CramIndexedReader {
         let header = bam_header_from_sam(&sam_header)?;
         Ok(Self {
             inner,
-            scratch: cram::io::reader::Container::default(),
             sam_header,
             header,
             shared,
@@ -346,22 +350,9 @@ impl CramIndexedReader {
         Ok((decoded, true))
     }
 
-    /// Reads and decodes the container at the file position (`None` at the end of the file).
-    fn decode_next_container(&mut self) -> Result<Option<DecodedContainer>, IoError> {
-        match self.read_next_container()? {
-            Some(raw) => self.decode_full(&raw).map(Some),
-            None => Ok(None),
-        }
-    }
-
     /// Reads the container at the file position (`None` at the end of the file).
     fn read_next_container(&mut self) -> Result<Option<RawContainer>, IoError> {
-        self.inner.get_mut().start_capture();
-        let read = self.inner.read_container(&mut self.scratch);
-        let len = read.map_err(explain_extent)?;
-        let bytes = self.inner.get_mut().take_capture();
-        let landmarks = self.scratch.header().landmarks().to_vec();
-        Ok((len > 0).then(|| RawContainer::new(bytes, len, landmarks)))
+        Ok(read_raw_container(self.inner.get_mut())?)
     }
 
     /// Decodes every slice of a container read by [`Self::read_next_container`], preferring our
@@ -412,7 +403,7 @@ impl CramIndexedReader {
         let header = &self.sam_header;
         let mut k = 0;
         for (i, slice) in container.slices().enumerate() {
-            let slice = slice?;
+            let slice = slice.map_err(explain_extent)?;
             let (core, external) = if self.own_codecs {
                 slice_blocks(|| slice.decode_blocks(), raw, i)?
             } else {
@@ -512,42 +503,26 @@ impl CramIndexedReader {
     }
 
     /// Streams every unplaced record (no contig), from the containers from the first
-    /// unplaced `CRAI` slice to the end of the file (`noodles`' `query_unmapped`), decoded one
-    /// container at a time, as the placed path decodes them.
-    pub fn for_each_unplaced<F>(&mut self, mut on_record: F) -> Result<u64, IoError>
+    /// unplaced `CRAI` slice to the end of the file (`noodles`' `query_unmapped`), decoded in
+    /// parallel container batches while preserving exact file order.
+    pub fn for_each_unplaced<F>(&mut self, on_record: F) -> Result<u64, IoError>
     where
         F: FnMut(&BamRecord) -> Result<(), IoError>,
     {
-        let first = self
-            .shared
-            .index
-            .crai
-            .iter()
-            .find_map(|r| r.reference_sequence_id().is_none().then_some(r.offset()));
-        let Some(first) = first else {
-            return Ok(0);
-        };
-        // Unmapped records need no reference sequence.
-        self.current = None;
-        self.shared.reference.clear();
-        self.last = None;
-        crate::io_stats::add_fetch(1);
-        self.inner.get_mut().set_fill_end(None);
-        self.inner.get_mut().seek(SeekFrom::Start(first))?;
-        let mut n = 0_u64;
-        while let Some(container) = self.decode_next_container()? {
-            // As the `BAM` sweep: a placed unmapped read belongs to its contig's fetches.
-            self.for_each_hit(
-                &container,
-                |id, _| id.is_none(),
-                |_, rec| {
-                    n += 1;
-                    on_record(&rec)
-                },
-            )?;
-        }
-        crate::io_stats::add_records(None, usize::try_from(n).unwrap_or(usize::MAX));
-        Ok(n)
+        self.for_each_unplaced_batched(None, on_record)
+    }
+
+    /// [`Self::for_each_unplaced`] decoding at `DecodeLevel::Light` and upgrading only records
+    /// whose name `whole` accepts to `DecodeLevel::Full`.
+    pub(crate) fn for_each_unplaced_lite<F>(
+        &mut self,
+        whole: &(impl Fn(&[u8]) -> bool + Sync),
+        on_record: F,
+    ) -> Result<u64, IoError>
+    where
+        F: FnMut(&BamRecord) -> Result<(), IoError>,
+    {
+        self.for_each_unplaced_batched(Some(whole), on_record)
     }
 }
 

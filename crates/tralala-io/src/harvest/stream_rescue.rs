@@ -307,7 +307,7 @@ pub(crate) fn harvest_bam_stream<R: Read + Send>(
     let platform_hint = platform_hint_from_header(stream.header());
     let effective_tech = resolve_effective_tech(tech_hint, platform_hint);
     let prep = prepare_loci_and_contigs(raw_loci, fasta, effective_tech)?;
-    check_bam_contig_lengths(stream.header(), &prep.loci, &prep.contigs)?;
+    check_bam_contig_lengths(stream.header(), &prep.loci, fasta)?;
     let absent = absent_contigs_note(stream.header(), &prep.loci);
     let (sample_name, header_samples) = stream.header().samples_or(fallback_sample);
     // ponytail: no junction routing on the stream path (unindexed `BAM`): its table keeps

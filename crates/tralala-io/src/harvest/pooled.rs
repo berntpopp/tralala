@@ -210,14 +210,47 @@ impl<R: IndexedAlignments> IndexedAlignments for Pooled<R> {
         F: FnMut(&BamRecord) -> Result<(), IoError>,
     {
         let (mut seen, mut visited) = (FxHashSet::default(), 0);
+        let last = self.inputs.len().saturating_sub(1);
         for (i, r) in self.inputs.iter_mut().enumerate() {
             visited += r.for_each_unplaced(|rec| {
-                let fresh = seen.insert(read_key(rec));
+                let fresh = if i == last {
+                    !seen.contains(&read_key(rec))
+                } else {
+                    seen.insert(read_key(rec))
+                };
                 count(&self.counts, i, fresh);
                 if fresh { on_record(rec) } else { Ok(()) }
             })?;
         }
         Ok(visited)
+    }
+    fn for_each_unplaced_lite<F>(
+        &mut self,
+        whole: &(impl Fn(&[u8]) -> bool + Sync),
+        mut on_record: F,
+    ) -> Result<u64, IoError>
+    where
+        F: FnMut(&BamRecord) -> Result<(), IoError>,
+    {
+        let (mut seen, mut visited) = (FxHashSet::default(), 0);
+        let last = self.inputs.len().saturating_sub(1);
+        for (i, r) in self.inputs.iter_mut().enumerate() {
+            visited += r.for_each_unplaced_lite(whole, |rec| {
+                let fresh = if i == last {
+                    !seen.contains(&read_key(rec))
+                } else {
+                    seen.insert(read_key(rec))
+                };
+                count(&self.counts, i, fresh);
+                if fresh { on_record(rec) } else { Ok(()) }
+            })?;
+        }
+        Ok(visited)
+    }
+    fn set_nested_parallel(&mut self, allow: bool) {
+        for r in &mut self.inputs {
+            r.set_nested_parallel(allow);
+        }
     }
     /// Mapped reads summed over the inputs (contig lengths once); `None` if one input has none.
     fn index_sex_counts(&self) -> Option<SexIndexCounts> {
@@ -429,7 +462,7 @@ fn harvest_pool<R: IndexedAlignments + Send>(
     let platform_hint = platform_hint_from_header(pool.header());
     let effective_tech = resolve_effective_tech(tech_hint, platform_hint);
     let prep = prepare_loci_and_contigs(raw_loci, fasta, effective_tech)?;
-    check_bam_contig_lengths(pool.header(), &prep.loci, &prep.contigs)?;
+    check_bam_contig_lengths(pool.header(), &prep.loci, fasta)?;
     let primary = pool.primary_path();
     let tech = (effective_tech, platform_hint, assay);
     let ds = harvest_indexed_bam(&primary, (&mut *pool, open), prep, tech, sweep)?;

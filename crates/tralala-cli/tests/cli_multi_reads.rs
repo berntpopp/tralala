@@ -139,3 +139,40 @@ fn mismatched_references_and_stdin_with_more_inputs_are_errors() -> TestResult {
     let _ = std::fs::remove_dir_all(&fx.dir);
     Ok(())
 }
+
+#[cfg(feature = "cram")]
+#[test]
+fn split_cram_inputs_call_as_one_cram() -> TestResult {
+    if !tralala_io::test_support::samtools_ready("pooled CRAM CLI test")? {
+        return Ok(());
+    }
+    let fx = fixture("cram")?;
+    for name in ["full", "a", "b"] {
+        let bam = fx.dir.join(format!("{name}.bam"));
+        let cram = fx.dir.join(format!("{name}.cram"));
+        tralala_io::test_support::samtools(&[
+            "view".as_ref(),
+            "-C".as_ref(),
+            "-T".as_ref(),
+            fx.fa.as_os_str(),
+            "-o".as_ref(),
+            cram.as_os_str(),
+            bam.as_os_str(),
+        ])?;
+        tralala_io::test_support::samtools(&["index".as_ref(), cram.as_os_str()])?;
+    }
+    let full = call(&fx, &["full.cram"], "full_cram")?;
+    assert_ok(&full);
+    let ab = call(&fx, &["a.cram", "b.cram"], "ab_cram")?;
+    assert_ok(&ab);
+    assert_eq!(
+        without_inputs_line(&read(&fx.dir, "ab_cram.vcf")?),
+        read(&fx.dir, "full_cram.vcf")?
+    );
+    assert_eq!(
+        read(&fx.dir, "ab_cram.tsv")?,
+        read(&fx.dir, "full_cram.tsv")?
+    );
+    let _ = std::fs::remove_dir_all(&fx.dir);
+    Ok(())
+}

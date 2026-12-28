@@ -468,16 +468,19 @@ fn run_call<W: Write>(args: &CallArgs, stdout_sink: &mut W) -> Result<(), String
     let fetch = SinkSweep::new(&sinks, &short_model, args.assay);
     let pool = build_pool(args.threads)?;
     tralala_core::phase::mark("catalog+fasta+sinks load");
-    // Before the harvest, so its reader (a CRAM's decoded contigs) is gone before reads are
-    // held; its error waits for the harvest's.
-    let survival = pool.install(|| sample_tract_survival(args, &fasta, &sinks, &short_model));
-    tralala_core::phase::mark("GC tract survival");
     let ds = pool.install(|| harvest_reads(args, &fasta, &run.loci, &fetch))?;
     note_harvest(&ds);
 
     let (sex, sex_report) = call_sex(args.sex, &ds, &short_model.sex);
     let effective_tech = effective_tech(args, ds.platform_hint);
-    let (short_model, tract_label) = survival?;
+    let skip_survival = effective_tech.is_long_read()
+        || (effective_tech == TechMode::Auto && reads_look_unpaired_or_long(&ds.locus_reads));
+    let (short_model, tract_label) = if skip_survival {
+        (short_model, None)
+    } else {
+        pool.install(|| sample_tract_survival(args, &fasta, &sinks, &short_model))?
+    };
+    tralala_core::phase::mark("GC tract survival");
     let cfg = GenotypeConfig {
         tech: effective_tech,
         assay: args.assay,
@@ -510,6 +513,21 @@ fn run_call<W: Write>(args: &CallArgs, stdout_sink: &mut W) -> Result<(), String
     outputs.write((&head, &meta), context, &calls, stdout_sink)?;
     tralala_core::phase::mark("output write");
     Ok(())
+}
+
+/// `true` when harvested reads are all unpaired or mostly long (`>= 500` bp), so paired-end
+/// `GC` tract survival (`frag_gc`) would collect zero fragments and should be skipped under
+/// `--tech auto` (untagged long-read `BAM`s missing `@RG PL:`).
+fn reads_look_unpaired_or_long(bags: &[tralala_core::genotype::ReadBag]) -> bool {
+    let (mut n, mut paired, mut long) = (0_usize, 0_usize, 0_usize);
+    for bag in bags {
+        for (flag, len, _) in bag.shapes() {
+            n += 1;
+            paired += usize::from(flag & 0x1 != 0);
+            long += usize::from(len >= 500);
+        }
+    }
+    n > 0 && (paired == 0 || long * 2 >= n)
 }
 
 /// Long reads mostly without `HP` tags (`haplotags`, #106): logs the advice, notes it in the

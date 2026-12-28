@@ -10,7 +10,7 @@ use super::{
     BamContig, BamHeader, BamRecord, CigarKind, CigarOp, FIXED_RECORD_HEADER_BYTES,
     MAX_BAM_BLOCK_SIZE, le_i32, raw_qname,
 };
-use crate::bai::{BAI_MIN_SHIFT, BamIndex};
+use crate::bai::BamIndex;
 use crate::bgzf::{BgzfReader, VirtualOffset};
 use crate::error::IoError;
 use crate::harvest::source::LiteFilter;
@@ -255,6 +255,12 @@ impl BamIndexedReader {
         self
     }
 
+    /// Enables or disables nested Rayon parallelism and large read-ahead buffers on this reader.
+    pub(crate) const fn set_nested_parallel(&mut self, allow: bool) {
+        self.bgzf.set_parallel_prefetch(allow);
+        self.bgzf.get_mut().set_parallel_read(allow);
+    }
+
     /// Names the damaged index files [`Self::open`] passed over, if it did.
     #[must_use]
     pub fn index_note(&self) -> Option<&str> {
@@ -417,7 +423,7 @@ impl BamIndexedReader {
         crate::io_stats::add_fetch(chunks.len());
         let stop_block = self
             .index
-            .tile_offset(ref_id, max_end.saturating_add(1 << BAI_MIN_SHIFT))
+            .tile_offset(ref_id, max_end.saturating_add(1 << self.index.min_shift()))
             .map_or(u64::MAX, VirtualOffset::block_offset);
         self.bgzf
             .get_mut()
