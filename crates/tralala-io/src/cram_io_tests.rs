@@ -67,15 +67,20 @@ fn a_planned_far_seek_reads_only_up_to_the_fill_end() -> TestResult {
 #[test]
 fn contig_reads_match_the_noodles_line_reader() -> TestResult {
     use std::io::Cursor;
+    let dir = std::env::temp_dir().join(format!("tralala_contig_{}", std::process::id()));
+    std::fs::create_dir_all(&dir)?;
     // (bases per line, terminator, contig length): full and partial last lines, CRLF, and
     // files ending with and without a final line end.
-    for (bases, eol, len, tail) in [
+    for (idx, (bases, eol, len, tail)) in [
         (4_usize, "\n", 10_usize, "\n"),
         (4, "\n", 8, "\n"),
         (4, "\r\n", 9, ""),
         (60, "\n", 7, ""),
         (5, "\n", 0, "\n"),
-    ] {
+    ]
+    .into_iter()
+    .enumerate()
+    {
         let seq: Vec<u8> = (0..len).map(|i| b"ACGTN"[i % 5]).collect();
         let mut fa = b">x desc\n".to_vec();
         for line in seq.chunks(bases) {
@@ -89,7 +94,14 @@ fn contig_reads_match_the_noodles_line_reader() -> TestResult {
         }
         let width = u64::try_from(bases + eol.len())?;
         let layout = (u64::try_from(bases)?, width);
-        let got = read_contig(&mut Cursor::new(&fa), 8, u64::try_from(len)?, layout)?;
+        let fa_path = dir.join(format!("r{idx}.fa"));
+        std::fs::write(&fa_path, &fa)?;
+        std::fs::write(
+            dir.join(format!("r{idx}.fa.fai")),
+            format!("x\t{len}\t8\t{}\t{}\n", layout.0, layout.1),
+        )?;
+        let indexed = IndexedFasta::open(&fa_path)?;
+        let got = indexed.fetch_raw_window("x", 0, u64::try_from(len)?)?;
         assert_eq!(got, seq, "{bases} {eol:?} {len}");
         let nz = |n: u64| std::num::NonZero::new(n).ok_or("zero");
         let fai = fasta::fai::Index::from(vec![fasta::fai::Record::new(
@@ -103,6 +115,44 @@ fn contig_reads_match_the_noodles_line_reader() -> TestResult {
         let rec = noodles.query(&noodles_core::Region::new("x", ..))?;
         assert_eq!(rec.sequence().as_ref(), &seq[..], "{bases} {eol:?} {len}");
     }
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+#[test]
+fn read_raw_container_accepts_span_zero_eof_and_rejects_bad_crc() -> TestResult {
+    // Container header with ref_id=0, start=10, span=0, body=4 bytes [1,2,3,4], landmark=[0].
+    let mut hdr = vec![
+        4, 0, 0, 0,  // body_len = 4
+        0,  // ref_id = 0
+        10, // start = 10
+        0,  // span = 0 (refused by noodles, valid for cram_lite)
+        1,  // record_count = 1
+        0,  // record_counter = 0
+        50, // base_count = 50
+        1,  // block_count = 1
+        1, 0, // 1 landmark = [0]
+    ];
+    let mut crc = flate2::Crc::new();
+    crc.update(&hdr);
+    hdr.extend_from_slice(&crc.sum().to_le_bytes());
+    let mut raw = hdr.clone();
+    raw.extend_from_slice(&[1, 2, 3, 4]);
+    let got = read_raw_container(&mut raw.as_slice())?.ok_or("expected container")?;
+    assert_eq!(got.body(), &[1, 2, 3, 4]);
+    assert_eq!(got.landmarks, vec![0]);
+
+    // Corrupted CRC32 is rejected.
+    let mut bad_crc = raw;
+    bad_crc[hdr.len() - 1] ^= 0xff;
+    assert!(read_raw_container(&mut bad_crc.as_slice()).is_err());
+
+    // Canonical CRAM 3.0/3.1 EOF container returns Ok(None).
+    let eof = [
+        0x0f, 0x00, 0x00, 0x00, 0xff, 0xff, 0xff, 0xff, 0x0f, 0xe0, 0x45, 0x4f, 0x46, 0x00, 0x00,
+        0x00, 0x00, 0x01, 0x00, 0x05, 0xbd, 0xd9, 0x4f,
+    ];
+    assert!(read_raw_container(&mut eof.as_slice())?.is_none());
     Ok(())
 }
 

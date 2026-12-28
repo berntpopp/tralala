@@ -216,3 +216,46 @@ fn packs_on_another_build_than_the_reference_stop_the_run() -> TestResult {
     std::fs::remove_dir_all(&dir)?;
     Ok(())
 }
+
+/// An untagged long-read BAM (unpaired >= 500 bp reads, no `@RG PL:`) under `--tech auto` skips
+/// paired-end `GC` tract survival (`##tralala_tract_survival=` is omitted).
+#[test]
+fn untagged_long_read_bam_skips_tract_survival_under_tech_auto() -> TestResult {
+    let bin = env!("CARGO_BIN_EXE_tralala");
+    let dir = std::env::temp_dir().join(format!("tralala_lr_auto_gc_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let (chr4, _) = build_synthetic_chr4_and_reads("lr_auto")?;
+    let fa = write_hg38_like_fasta(&dir, "chr1", &chr4)?;
+    let seq = chr4[2_000..3_200].to_vec();
+    let qual = vec![30_u8; seq.len()];
+    let cigar = vec![tralala_io::bam::CigarOp::from_raw(
+        u32::try_from(seq.len())? << 4,
+    )?];
+    let recs: Vec<_> = (0..10)
+        .map(|i| tralala_io::bam::BamRecord {
+            ref_id: 0,
+            pos0: 2_000,
+            mapq: 60,
+            flag: 0,
+            next_ref_id: -1,
+            next_pos0: -1,
+            qname: format!("lr_{i}").into_bytes(),
+            cigar: cigar.clone(),
+            seq: seq.clone(),
+            qual: qual.clone(),
+            ..Default::default()
+        })
+        .collect();
+    write_single_contig_indexed_bam(&dir.join("r.bam"), "chr4", chr4.len() as u64, &recs)?;
+    std::fs::write(
+        dir.join("loci.trgt.bed"),
+        "chr4\t2500\t2545\tID=HTT_SYN;MOTIFS=CAG;STRUC=(CAG)n\n",
+    )?;
+    let (vcf, _) = call_vcf_and_json(bin, &dir, &fa, &[])?;
+    assert!(
+        !vcf.contains("##tralala_tract_survival="),
+        "untagged long-read BAM should skip GC tract survival: {vcf}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}

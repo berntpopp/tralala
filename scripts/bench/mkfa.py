@@ -2,6 +2,7 @@
 # mkfa.py: per-slice N-padded FASTA (real contig name, region at true offset, full contig length from BAM @SQ) like edge2/fa
 import glob, os, subprocess, sys
 OUT = os.path.expanduser("~/development/_data/work/tmp/cdbg/fa")
+os.makedirs(OUT, exist_ok=True)
 W = 70
 def write(src, bam, dst):
     lines = open(src).read().split("\n")

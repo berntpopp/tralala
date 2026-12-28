@@ -5,6 +5,7 @@ use std::io::{BufRead, BufReader};
 use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use rustc_hash::FxHashMap;
 use tralala_core::seq::normalize_base;
@@ -112,6 +113,12 @@ impl CachedFai {
         self.records.get(idx)
     }
 
+    /// Returns the 0-based index of `name` in [`Self::records`].
+    #[inline]
+    pub(crate) fn index_of(&self, name: &str) -> Option<usize> {
+        self.by_name.get(name).copied()
+    }
+
     /// Returns all [`FaiRecord`] entries in `.fai` order.
     #[inline]
     #[must_use]
@@ -184,6 +191,8 @@ fn parse_fai_line(line: &str, line_no: usize) -> Result<FaiRecord, IoError> {
 pub struct IndexedFasta {
     file: File,
     fai: CachedFai,
+    /// Contigs whose `.fai` offset has been verified to follow a `>` header line.
+    checked: Vec<AtomicBool>,
     /// `harvest/par_copy.rs`: whether chrY has its `PAR1` and `PAR2`, looked up once each.
     pub(crate) y_par_copy: [OnceLock<bool>; 2],
 }
@@ -211,14 +220,24 @@ impl IndexedFasta {
                     .to_owned(),
             ));
         }
-        for rec in fai.records() {
-            check_offset_follows_header(&file, rec)?;
-        }
+        let checked = (0..fai.len()).map(|_| AtomicBool::new(false)).collect();
         Ok(Self {
             file,
             fai,
+            checked,
             y_par_copy: Default::default(),
         })
+    }
+
+    /// Validates contig `idx`'s `.fai` offset once on first access (avoids `N_contigs` startup
+    /// `pread`s on cold filesystems).
+    fn ensure_checked(&self, idx: usize) -> Result<&FaiRecord, IoError> {
+        let rec = &self.fai.records()[idx];
+        if !self.checked[idx].load(Ordering::Relaxed) {
+            check_offset_follows_header(&self.file, rec)?;
+            self.checked[idx].store(true, Ordering::Relaxed);
+        }
+        Ok(rec)
     }
 
     /// Borrows the cached `.fai` index.
@@ -245,10 +264,11 @@ impl IndexedFasta {
     /// Fetches `[start0, end)` (clamping `end` to contig length), strips newlines, and
     /// uppercase-normalizes every base via [`normalize_base`].
     pub fn fetch_slice(&self, chrom: &str, start0: u64, end: u64) -> Result<Vec<u8>, IoError> {
-        let rec = self
+        let idx = self
             .fai
-            .record(chrom)
+            .index_of(chrom)
             .ok_or_else(|| IoError::MissingContig(chrom.to_owned()))?;
+        let rec = self.ensure_checked(idx)?;
         if start0 > end || start0 > rec.len {
             return Err(IoError::RangeOutOfBounds {
                 contig: chrom.to_owned(),
@@ -262,6 +282,45 @@ impl IndexedFasta {
             return Ok(Vec::new());
         }
         read_fai_slice(&self.file, rec, start0, clamped_end)
+    }
+
+    /// Lock-free `pread` of exact raw bases `[start0, start0 + len)` on `chrom` (preserving case
+    /// for `CRAM` reference `MD5` and reconstruction; fails if out of bounds).
+    #[cfg(feature = "cram")]
+    pub(crate) fn fetch_raw_window(
+        &self,
+        chrom: &str,
+        start0: u64,
+        len: u64,
+    ) -> std::io::Result<Vec<u8>> {
+        use std::io::{Error, ErrorKind};
+        let idx = self.fai.index_of(chrom).ok_or_else(|| {
+            Error::new(
+                ErrorKind::InvalidInput,
+                format!("invalid reference sequence name: {chrom}"),
+            )
+        })?;
+        let rec = self
+            .ensure_checked(idx)
+            .map_err(|e| Error::new(ErrorKind::InvalidData, e.to_string()))?;
+        let Some(end) = start0.checked_add(len).filter(|&e| e <= rec.len) else {
+            return Err(Error::from(ErrorKind::InvalidData));
+        };
+        if len == 0 {
+            return Ok(Vec::new());
+        }
+        let invalid = || Error::from(ErrorKind::InvalidData);
+        let expected_len = usize::try_from(len).map_err(|_| invalid())?;
+        let byte_start = fai_byte_offset(rec, start0).map_err(|_| invalid())?;
+        let byte_last = fai_byte_offset(rec, end - 1).map_err(|_| invalid())?;
+        let raw_len = usize::try_from(byte_last - byte_start + 1).map_err(|_| invalid())?;
+        let mut raw = vec![0_u8; raw_len];
+        self.file.read_exact_at(&mut raw, byte_start)?;
+        raw.retain(|&b| b != b'\n' && b != b'\r');
+        if raw.len() != expected_len {
+            return Err(invalid());
+        }
+        Ok(raw)
     }
 }
 

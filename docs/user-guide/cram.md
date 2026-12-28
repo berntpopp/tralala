@@ -14,11 +14,12 @@ Records are decoded against the `-f` reference, so `-f` must be the reference th
 tralala call -r sample.cram -f ref.fa -c catalog.bed --sex XY -o out.vcf
 ```
 
-CRAM 3.0 and 3.1 are supported; `samtools view -C` rewrites an older file. A FASTA with other bases, and a damaged
-CRAM, stop the run with an error. The FASTA must be uncompressed.
+CRAM 3.0 and 3.1 are supported (including sparse/reference-free containers whose `.crai` alignment span is 0);
+`samtools view -C` rewrites an older file. A FASTA with other bases, and a damaged CRAM, stop the run with an
+error. The FASTA must be uncompressed.
 
-A run also stops when the containers of a CRAM give no reference extent, as samtools 1.22.1 can write them with
-`embed_ref=2` and `-T`. Rewrite such a file with `samtools view -C -T ref.fa -o new.cram old.cram` and index it.
+A container with alignment span 0 that also uses a codec only the fallback decoder handles stops the run; rewrite
+such a file with `samtools view -C -T ref.fa -o new.cram old.cram` and index it.
 
 See [installation](installation.md) for build details.
 

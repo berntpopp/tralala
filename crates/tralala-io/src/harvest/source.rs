@@ -96,6 +96,20 @@ pub(crate) trait IndexedAlignments {
     fn for_each_unplaced<F>(&mut self, on_record: F) -> Result<u64, IoError>
     where
         F: FnMut(&BamRecord) -> Result<(), IoError>;
+    /// [`Self::for_each_unplaced`] decoding at light level except for names accepted by `whole`.
+    fn for_each_unplaced_lite<F>(
+        &mut self,
+        _whole: &(impl Fn(&[u8]) -> bool + Sync),
+        on_record: F,
+    ) -> Result<u64, IoError>
+    where
+        F: FnMut(&BamRecord) -> Result<(), IoError>,
+    {
+        self.for_each_unplaced(on_record)
+    }
+    /// Controls nested Rayon parallelism and large read-ahead buffers inside a single reader
+    /// (disabled while [`fetch_windows_in_order`] runs multiple readers in parallel).
+    fn set_nested_parallel(&mut self, _allow: bool) {}
     /// Per-contig index read counts for sex inference; `None` when the index has none.
     fn index_sex_counts(&self) -> Option<SexIndexCounts>;
     /// Records the index puts in `[start0, end)` of `ref_id`, from its compressed byte span
@@ -178,6 +192,9 @@ impl IndexedAlignments for BamIndexedReader {
         F: FnMut(&BamRecord) -> Result<(), IoError>,
     {
         Self::for_each_unplaced(self, on_record)
+    }
+    fn set_nested_parallel(&mut self, allow: bool) {
+        Self::set_nested_parallel(self, allow);
     }
     fn index_sex_counts(&self) -> Option<SexIndexCounts> {
         Some(sex_index_counts(self.header(), self.index()))
@@ -274,6 +291,16 @@ impl IndexedAlignments for crate::cram::CramIndexedReader {
         F: FnMut(&BamRecord) -> Result<(), IoError>,
     {
         Self::for_each_unplaced(self, on_record)
+    }
+    fn for_each_unplaced_lite<F>(
+        &mut self,
+        whole: &(impl Fn(&[u8]) -> bool + Sync),
+        on_record: F,
+    ) -> Result<u64, IoError>
+    where
+        F: FnMut(&BamRecord) -> Result<(), IoError>,
+    {
+        Self::for_each_unplaced_lite(self, whole, on_record)
     }
     fn index_sex_counts(&self) -> Option<SexIndexCounts> {
         None
@@ -471,6 +498,9 @@ fn fetch_windows_in_order<R: IndexedAlignments + Send, T: Fetched + Send>(
         }
         return Ok(());
     }
+    for r in &mut pool {
+        r.set_nested_parallel(false);
+    }
     let spans: Vec<u64> = jobs.iter().map(|(_, ivs)| interval_span(ivs)).collect();
     let budget = window_bp.saturating_mul(2);
     let state = Mutex::new(PipeState {
@@ -495,6 +525,7 @@ fn fetch_windows_in_order<R: IndexedAlignments + Send, T: Fetched + Send>(
             run_fetch_worker(*r, (jobs, &spans, budget), (map, mode), (&state, &consumer));
         });
     }
+    pool[0].set_nested_parallel(true);
     match state.into_inner() {
         Ok(s) => s.first_err.map_or(Ok(()), Err),
         Err(_) => Err(IoError::InvalidBam(

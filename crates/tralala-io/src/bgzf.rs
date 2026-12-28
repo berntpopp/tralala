@@ -127,6 +127,7 @@ pub struct BgzfReader<R> {
     filled: usize,
     next_slot: usize,
     prefetch_end: Option<u64>,
+    parallel_prefetch: bool,
 }
 
 impl<R: Read> BgzfReader<R> {
@@ -149,7 +150,14 @@ impl<R: Read> BgzfReader<R> {
             filled: 0,
             next_slot: 0,
             prefetch_end: None,
+            parallel_prefetch: true,
         }
+    }
+
+    /// Enables or disables parallel read-ahead inflate (disabled during multi-reader fetches to
+    /// avoid nested Rayon work and per-worker `InflateSlot` memory multiplication).
+    pub(crate) const fn set_parallel_prefetch(&mut self, allow: bool) {
+        self.parallel_prefetch = allow;
     }
 
     /// Reads ahead every block starting at or before compressed offset `block_end` and inflates
@@ -308,8 +316,10 @@ impl<R: Read> BgzfReader<R> {
     }
 
     fn should_prefetch(&self) -> bool {
-        self.prefetch_end
-            .is_some_and(|end| end.saturating_sub(self.stream_pos) >= PREFETCH_MIN_BYTES)
+        self.parallel_prefetch
+            && self
+                .prefetch_end
+                .is_some_and(|end| end.saturating_sub(self.stream_pos) >= PREFETCH_MIN_BYTES)
             && rayon::current_num_threads() > 1
     }
 

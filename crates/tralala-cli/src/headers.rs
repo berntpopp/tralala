@@ -22,22 +22,19 @@ pub(crate) fn read_all(args: &CallArgs) -> Vec<ReadsFile> {
         .into_iter()
         .map(|path| ReadsFile {
             header: (path.is_file())
-                .then(|| alignment_header(&path, &args.reference).ok())
+                .then(|| alignment_header(&path).ok())
                 .flatten(),
             path,
         })
         .collect()
 }
 
-/// The header of a `BAM`, or of a `CRAM` decoded against `reference`.
-fn alignment_header(path: &Path, reference: &Path) -> Result<BamHeader, IoError> {
+/// The header of a `BAM` or `CRAM` (reads only the header, with no `.crai` or `.fai` I/O).
+fn alignment_header(path: &Path) -> Result<BamHeader, IoError> {
     #[cfg(feature = "cram")]
     if crate::run::is_cram(path) {
-        let r = tralala_io::cram::CramIndexedReader::open(path, reference)?;
-        return Ok(r.header().clone());
+        return tralala_io::cram::read_cram_header(path);
     }
-    #[cfg(not(feature = "cram"))]
-    let _ = reference;
     let r = tralala_io::bam::BamStreamReader::open(path)?;
     Ok(r.header().clone())
 }

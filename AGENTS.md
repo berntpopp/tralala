@@ -5,7 +5,7 @@
 
 ## Workspace Layout
 - `crates/tralala-core`: Pure, deterministic, OS-free domain core (log-space statistics, deterministic `SplitMix64` `RngStream` fixtures, dual-bitplane DNA & scalar 64-bit bit-parallel Myers alignment in `src/simd/` (no SIMD intrinsics, no runtime dispatch), catalog/pack compilation, wraparound grammar decomposition, Bayesian genotyping, VCFv4.2 formatting).
-- `crates/tralala-io`: Coalesced indexed BGZF/BAM/BAI/CSI reader (`zlib-rs`), cached FASTA reader, and alignment-free streaming FASTQ baiting.
+- `crates/tralala-io`: Coalesced indexed BGZF/BAM/BAI/CSI reader (`zlib-rs`), optional CRAM 3.0/3.1 reader (`cram` feature), cached FASTA reader, and alignment-free streaming FASTQ baiting.
 - `crates/tralala-cli`: Thin `lexopt` CLI and deterministic Rayon worker orchestration.
 
 ## Non-Negotiable Quality Budgets

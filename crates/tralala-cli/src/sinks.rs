@@ -180,9 +180,7 @@ mod tests {
         select_irr_sinks,
     };
     use crate::cli::CatalogFormat;
-    use std::io::Write as _;
     use std::path::Path;
-    use std::process::{Command, Stdio};
     use tralala_io::harvest::ref_sinks::all_canonical_motifs;
 
     #[test]
@@ -254,21 +252,6 @@ mod tests {
         Ok(())
     }
 
-    /// ponytail: hashes with the `sha256sum` tool (coreutils, as the scripts do) to stay dependency-free.
-    fn sha256_hex(text: &str) -> Result<String, Box<dyn std::error::Error>> {
-        let mut child = Command::new("sha256sum")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()?;
-        child
-            .stdin
-            .take()
-            .ok_or("no stdin")?
-            .write_all(text.as_bytes())?;
-        let out = child.wait_with_output()?;
-        Ok(String::from_utf8(out.stdout)?.chars().take(64).collect())
-    }
-
     /// A bundled BED lists the longest tracts of the packs' canonical motifs and mixed-unit
     /// tracts of their degenerate classes (`CNG` for `(GCN)n`; plus every motif
     /// up to K bp when its header has `--all-motifs-up-to K`), so it is stale exactly when that
@@ -292,7 +275,7 @@ mod tests {
             let mut motifs = all_canonical_motifs(all_k.unwrap_or(0));
             motifs.extend(crate::run::catalogue_motifs(&loci));
             motifs.extend(crate::run::catalogue_degenerate_motifs(&loci));
-            let want = sha256_hex(&motifs_text(&motifs))?;
+            let want = crate::provenance::sha256_hex(motifs_text(&motifs).as_bytes());
             assert!(
                 header.contains(&format!("motifs_sha256={want} ")),
                 "{build}.bed is stale (packs motifs_sha256={want}): run scripts/gen-sinks.sh {build} <fasta>"
