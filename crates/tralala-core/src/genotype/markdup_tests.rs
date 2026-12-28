@@ -208,3 +208,50 @@ fn taken_back_templates_lose_the_duplicate_flag() {
     let dup: Vec<bool> = out.iter().map(RawReadRecord::is_duplicate).collect();
     assert_eq!(dup, [false, false, true, true]);
 }
+
+/// #10e: when both mates of a template have 5' ends in the repeat tract, `clear_false_dups`
+/// must sort mate groups by `template_mate_order` so the outcome is invariant to BAM order.
+#[test]
+fn clear_false_dups_is_invariant_to_mate_order_in_bam() {
+    let Some(locus) = locus("chr1\t200\t260\tID=T;MOTIFS=CAG;STRUC=(CAG)n\n") else {
+        return;
+    };
+    let lf = random_bases(40, 200);
+    let rf = random_bases(40, 201);
+    let mk_fwd = |name: &str, flank: usize, flag: u16| RawReadRecord {
+        qname: name.as_bytes().to_vec(),
+        seq: [&b"CAG".repeat(50)[..150 - flank], &rf[..flank]].concat(),
+        qual: vec![37; 150],
+        pos0: 210,
+        end0: 260,
+        mapq: 60,
+        flag: 0x1 | 0x40 | flag,
+        cigar_ops: vec![50 << 4, (100 << 4) | 4],
+        trail_soft_clip: 100,
+        ..RawReadRecord::default()
+    };
+    let mk_rev = |name: &str, flank: usize, flag: u16| {
+        let mut r = parked(name, &lf, flank, flag);
+        r.flag |= 0x1 | 0x80;
+        r
+    };
+    // Template "a" (unflagged) and "b" (flagged): R1 (fwd) matches as copy, R2 (rev) differs!
+    let a1 = mk_fwd("a", 30, 0);
+    let a2 = mk_rev("a", 30, 0);
+    let b1 = mk_fwd("b", 30, 0x400);
+    let b2 = mk_rev("b", 40, 0x400);
+    let rule = CopyRule::of(&ShortModelParams::default());
+    let order1 = [a1.clone(), a2.clone(), b1.clone(), b2.clone()];
+    let order2 = [a2, a1, b2, b1];
+    let kept1: Vec<bool> = clear_false_dups(&order1, &locus, rule)
+        .iter()
+        .filter(|r| r.qname == b"b")
+        .map(RawReadRecord::is_duplicate)
+        .collect();
+    let kept2: Vec<bool> = clear_false_dups(&order2, &locus, rule)
+        .iter()
+        .filter(|r| r.qname == b"b")
+        .map(RawReadRecord::is_duplicate)
+        .collect();
+    assert_eq!(kept1, kept2, "BAM mate order changed dup verdict");
+}

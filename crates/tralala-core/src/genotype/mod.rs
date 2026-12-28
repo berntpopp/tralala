@@ -153,19 +153,25 @@ fn genotype_by_tech(
     prep: Option<ShortPrep>,
 ) -> LocusCall {
     let on_target = on_target_reads(all.reads);
-    let rule = markdup::CopyRule::of(&cfg.short_model);
-    let judged = markdup::clear_false_dups(&on_target, all.locus, rule);
-    let inp = LocusHarvestInput {
-        reads: &judged,
-        ..all
-    };
-    let ploidy = inp.locus.ploidy_for_sex(cfg.sex);
+    let ploidy = all.locus.ploidy_for_sex(cfg.sex);
     let (profile, pre) = match prep {
         Some(p) => (p.profile.unpack(), Some((p.frags, p.thin_ratio))),
         None => (
-            SampleProfile::calibrate(&on_target, inp.locus, inp.ref_ctx, ploidy, cfg),
+            SampleProfile::calibrate(&on_target, all.locus, all.ref_ctx, ploidy, cfg),
             None,
         ),
+    };
+    let skip_dup = profile.tech.is_long_read()
+        || matches!(profile.assay, AssayMode::Amplicon | AssayMode::Cas9);
+    let judged = if skip_dup {
+        Cow::Borrowed(&*on_target)
+    } else {
+        let rule = markdup::CopyRule::of(&cfg.short_model);
+        markdup::clear_false_dups(&on_target, all.locus, rule)
+    };
+    let inp = LocusHarvestInput {
+        reads: &judged,
+        ..all
     };
     let job = LocusJob {
         locus: inp.locus,
@@ -255,14 +261,14 @@ fn initial_locus_motif_weights(
         return (weights, BTreeMap::new(), 1.0, None);
     }
     let (mut frags, thin_ratio) =
-        reconcile_and_classify_short_capped(inp.reads, inp.locus, inp.ref_ctx, &profile, scratch);
+        reconcile_and_classify_short_capped(&on_target, inp.locus, inp.ref_ctx, &profile, scratch);
     let min_extra = cfg
         .short_model
         .sink_gate
         .pure_irr
         .family_min_explained_bases;
     let locals = std::mem::take(&mut frags.local_paired_irrs);
-    let locals = pool_split::relabel_local_pairs(locals, inp.reads, fams, min_extra);
+    let locals = pool_split::relabel_local_pairs(locals, &on_target, fams, min_extra);
     // The io layer keeps a locus's pure pairs out of the pool; an absent locus hands them back.
     if ploidy == 0 {
         return (weights, locals, thin_ratio, None);
