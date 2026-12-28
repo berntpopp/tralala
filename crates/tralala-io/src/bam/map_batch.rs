@@ -17,19 +17,27 @@ pub(crate) struct MapBatch<'m, T, F> {
     bases: usize,
     out: Vec<T>,
     map: &'m F,
+    parallel: bool,
 }
 
 impl<'m, T: Send, F: Fn(&BamRecord) -> Option<T> + Sync> MapBatch<'m, T, F> {
-    pub(crate) const fn new(map: &'m F) -> Self {
+    pub(crate) fn new(map: &'m F) -> Self {
         Self {
             buf: Vec::new(),
             bases: 0,
             out: Vec::new(),
             map,
+            parallel: rayon::current_num_threads() > 1,
         }
     }
 
     pub(crate) fn push(&mut self, rec: &BamRecord) {
+        if !self.parallel {
+            if let Some(item) = (self.map)(rec) {
+                self.out.push(item);
+            }
+            return;
+        }
         self.bases += rec.seq.len();
         self.buf.push(rec.clone());
         if self.buf.len() == MAP_BATCH_RECORDS || self.bases >= MAP_BATCH_BASES {
@@ -38,6 +46,9 @@ impl<'m, T: Send, F: Fn(&BamRecord) -> Option<T> + Sync> MapBatch<'m, T, F> {
     }
 
     fn flush(&mut self) {
+        if self.buf.is_empty() {
+            return;
+        }
         let map = self.map;
         self.out.par_extend(self.buf.par_iter().filter_map(map));
         self.buf.clear();

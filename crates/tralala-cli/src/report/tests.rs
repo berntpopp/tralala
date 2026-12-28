@@ -97,6 +97,11 @@ fn calls_table_has_one_row_per_assessed_locus() {
     );
     assert!(page.contains("12–12 / ≥13"));
     assert!(page.contains("3 / 2"), "spanning / in repeat");
+    assert!(
+        page.contains("<td class=\"r\" data-v=\"7\">7</td>")
+            && page.contains("<td class=\"r\" data-v=\"40\">40</td>"),
+        "GQ cells carry numeric data-v for sorting"
+    );
     assert!(page.contains(">Pathogenic range (heterozygous)<") && page.contains(">Normal<"));
 }
 

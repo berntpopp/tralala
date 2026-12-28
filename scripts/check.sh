@@ -12,7 +12,8 @@ echo "==> [0/5] Verifying vendored packs and the version number..."
 echo "==> [1/5] Checking formatting (cargo fmt)..."
 cargo fmt --all -- --check
 
-echo "==> [2/5] Checking lints (cargo clippy)..."
+echo "==> [2/5] Checking default features and lints (cargo check + cargo clippy)..."
+cargo check --workspace --all-targets
 cargo clippy --workspace --all-targets --all-features -- -D warnings
 
 echo "==> [3/5] Checking file length budget (<= 700 lines per .rs file)..."

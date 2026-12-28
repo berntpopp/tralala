@@ -231,7 +231,7 @@ fn call_row(l: &Locus, gene: &str) -> String {
         format!(" +{} pooled", nice(p.pairs.into()))
     });
     format!(
-        "<tr class=\"call\"{} style=\"border-bottom:1px solid #E3E5E9\"><td><a href=\"#{id}\" title=\"{id}\"><i>{}</i></a></td><td class=\"mono\" style=\"font-size:13px\">{}</td><td class=\"r\" data-v=\"{}\" style=\"font-weight:600\">{}</td><td class=\"r\" data-v=\"{}\" style=\"color:{MUTED}\">{}</td><td>{}</td><td style=\"font-weight:600;color:{fg}\">{}</td><td class=\"r\">{}</td><td class=\"r\" data-v=\"{}\">{} / {}{pooled}</td><td class=\"mono\" style=\"font-size:12px;color:{MUTED}\">{flags}</td></tr>\n",
+        "<tr class=\"call\"{} style=\"border-bottom:1px solid #E3E5E9\"><td><a href=\"#{id}\" title=\"{id}\"><i>{}</i></a></td><td class=\"mono\" style=\"font-size:13px\">{}</td><td class=\"r\" data-v=\"{}\" style=\"font-weight:600\">{}</td><td class=\"r\" data-v=\"{}\" style=\"color:{MUTED}\">{}</td><td>{}</td><td style=\"font-weight:600;color:{fg}\">{}</td><td class=\"r\" data-v=\"{}\">{}</td><td class=\"r\" data-v=\"{}\">{} / {}{pooled}</td><td class=\"mono\" style=\"font-size:12px;color:{MUTED}\">{flags}</td></tr>\n",
         if plainly_normal(l) {
             ""
         } else {
@@ -245,6 +245,7 @@ fn call_row(l: &Locus, gene: &str) -> String {
         cis.join(" / "),
         bands(l),
         esc(&class),
+        l.gq,
         l.gq,
         l.n_spanning(),
         l.n_spanning(),

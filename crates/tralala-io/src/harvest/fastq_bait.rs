@@ -99,7 +99,7 @@ fn infer_flank_placement(
     votes
         .into_iter()
         .filter(|&(_, cnt)| cnt >= 2)
-        .max_by_key(|&(_, cnt)| cnt)
+        .max_by_key(|&((pos, rc), cnt)| (cnt, std::cmp::Reverse(pos), rc))
         .map(|(placement, _)| placement)
 }
 
