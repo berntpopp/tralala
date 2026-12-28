@@ -125,18 +125,32 @@ pub(super) fn insample_hp_nulls<'a>(
     nulls
 }
 
-/// A bucket's null: its variant's in-sample slip null, else the fixed homopolymer share (error
-/// slips count only where the rest of the unit reads cleanly, hence `* sens`); never below `p0`.
+/// A bucket's null: its variant's in-sample slip null (only when the matched unit actually lies
+/// in a homopolymer run), else the fixed homopolymer share (error slips count only where the rest
+/// of the unit reads cleanly, hence `* sens`); never below `p0`.
 pub(super) fn bucket_hp_p0(
     env: &LongMutEvalEnv<'_>,
     nulls: &BTreeMap<&str, SlipNull>,
     m: &SpanMutMatch,
     (sens, p0): (f64, f64),
 ) -> f64 {
-    in_sample_null(nulls, m)
-        .map(|s| s.upper)
-        .or_else(|| hp_indel_null(env, m).map(|e| e * sens))
-        .map_or(p0, |h| capped(p0, h))
+    let Some(fixed_err) = hp_indel_null(env, m) else {
+        return p0;
+    };
+    let h = in_sample_null(nulls, m).map_or(fixed_err * sens, |s| s.upper);
+    capped(p0, h)
+}
+
+/// Lower bound of the in-sample slip null for `m`, or `0.0` when `m` is not a homopolymer edit.
+pub(super) fn bucket_in_sample_lower(
+    env: &LongMutEvalEnv<'_>,
+    nulls: &BTreeMap<&str, SlipNull>,
+    m: &SpanMutMatch,
+) -> f64 {
+    if hp_indel_null(env, m).is_none() {
+        return 0.0;
+    }
+    in_sample_null(nulls, m).map_or(0.0, |s| s.lower)
 }
 
 /// Slip null `h`, never below `p0` nor above [`MAX_NULL`].
@@ -149,13 +163,18 @@ fn in_sample_null(nulls: &BTreeMap<&str, SlipNull>, m: &SpanMutMatch) -> Option<
     nulls.get(id).copied()
 }
 
-/// Whether a bucket's edit is one homopolymer slips imitate (it has a slip null).
+/// Whether a hit's matched unit lies in a homopolymer run under the active `hp_null`.
+pub(super) fn is_hp_indel(env: &LongMutEvalEnv<'_>, m: &SpanMutMatch) -> bool {
+    hp_indel_null(env, m).is_some()
+}
+
+/// Whether a bucket's edit is one homopolymer slips imitate (it lies in a homopolymer run).
 pub(super) fn bucket_is_hp_slip(
     env: &LongMutEvalEnv<'_>,
-    nulls: &BTreeMap<&str, SlipNull>,
+    _nulls: &BTreeMap<&str, SlipNull>,
     m: &SpanMutMatch,
 ) -> bool {
-    in_sample_null(nulls, m).is_some() || hp_indel_null(env, m).is_some()
+    is_hp_indel(env, m)
 }
 
 /// Whether any in-sample slip null is too high for a het carrier to clear `min_ln_bf`.

@@ -497,6 +497,71 @@ fn fit_one_and_two(
     (c_k1, ll_k1, best_k2)
 }
 
+/// Log-likelihood ratio of observed soft minor cluster share `w < 0.30` against the `0.30` het
+/// boundary: cleanly distinguishes high-depth ~3% stutter from a borderline ~25% 1-unit het
+/// without a hard `0.5` responsibility cliff on overlapping ONT/CLR clusters.
+fn stutter_veto_margin(resp: &[f64]) -> f64 {
+    let n = resp.len();
+    let w_sum: f64 = resp.iter().sum();
+    let w = (w_sum / usize_to_f64(n.max(1))).clamp(0.0, 1.0);
+    let w = w.min(1.0 - w);
+    if w >= 0.30 {
+        return 0.0;
+    }
+    let t0 = if w > 0.0 { w * (w / 0.30).ln() } else { 0.0 };
+    let t1 = (1.0 - w) * ((1.0 - w) / 0.70).ln();
+    usize_to_f64(n) * (t0 + t1).max(0.0)
+}
+
+/// Decides `is_heterozygous` and `GQ` for the two-cluster `EM` fit against `K=1`.
+fn decide_two_cluster_phase(
+    so: SortedObs<'_>,
+    (c_k1, ll_k1, (ll_k2, resp, c0, c1)): (&ClusterParams, f64, TwoClusters),
+    (mode, use_meth, has_phase_evidence): ((TechMode, AssayMode), bool, bool),
+    p: &ShortModelParams,
+) -> PhaseAssignment {
+    let (obs, tech) = (so.obs, mode.0);
+    let n = obs.len();
+    let num_snvs = obs[0].snv_calls.len();
+    let bic_threshold = bic_threshold(n, num_snvs, has_phase_evidence);
+    let (ll_k1, ll_k2) = tight_cluster_rescore(
+        obs,
+        (c_k1, &c0, &c1, &resp),
+        mode,
+        (use_meth, p.long_het_min_unit_sd),
+    )
+    .unwrap_or((ll_k1, ll_k2));
+    let delta_ll = ll_k2 - ll_k1;
+    let mean_u = f64::midpoint(c0.mu_units, c1.mu_units);
+    let min_unit_diff = tech_unit_sd(mean_u, tech).ceil().max(1.0);
+    // A close unphased minority is stutter-like noise; a balanced split is a het (gate4-clean:
+    // error-free 1-unit HiFi hets were all vetoed). ponytail: 0.30 is a guess; tune on cluster.
+    let close =
+        c0.modal_branch == c1.modal_branch && (c0.mu_units - c1.mu_units).abs() <= min_unit_diff;
+    let close_unphased_noise = !has_phase_evidence && close && c0.weight.min(c1.weight) < 0.30;
+    // Haplotags and flank SNVs prove two haplotypes, not two lengths (#95).
+    let modes_of = (use_meth, p.long_het_shared_mode_share);
+    let same_length =
+        has_phase_evidence && close && modes::shared_majority_mode(obs, (&c0, &c1), modes_of);
+    let is_het = !close_unphased_noise && !same_length && delta_ll > bic_threshold;
+    let one_length = same_length || (has_phase_evidence && equal_units(&c0, &c1));
+    let margin = if close_unphased_noise {
+        (bic_threshold - delta_ll)
+            .max(0.0)
+            .max(stutter_veto_margin(&resp))
+    } else {
+        delta_ll - bic_threshold
+    };
+    let gq = decision_gq(margin, one_length, p);
+    let ratio = p.long_phase_somatic_sd_ratio;
+    let resp_h0 = is_het.then(|| somatic::refit_wide_split(so, resp, mode, (use_meth, ratio)));
+    PhaseAssignment {
+        is_heterozygous: is_het,
+        resp_h0: resp_h0.unwrap_or_else(|| vec![1.0; n]),
+        gq,
+    }
+}
+
 /// Runs deterministic multi-start `EM` phasing and `BIC` `K=2` vs `K=1` selection (`Opus I4`).
 pub(crate) fn phase_diploid_spanning(
     obs: &[SpanningLongObs],
@@ -505,7 +570,6 @@ pub(crate) fn phase_diploid_spanning(
     mode: (TechMode, AssayMode),
     p: &ShortModelParams,
 ) -> PhaseAssignment {
-    let tech = mode.0;
     let n = obs.len();
     if n < 2 {
         return PhaseAssignment {
@@ -530,50 +594,25 @@ pub(crate) fn phase_diploid_spanning(
     };
     let ones = vec![1.0_f64; n];
     let (c_k1, ll_k1, best_k2) = fit_one_and_two((so, &ones), num_snvs, mode, use_meth);
-    let Some((ll_k2, resp, c0, c1)) = best_k2 else {
+    let Some(k2) = best_k2 else {
         return PhaseAssignment {
             is_heterozygous: false,
             resp_h0: ones,
             gq: 40,
         };
     };
-
-    let has_phase_evidence = clusters_differ_in_phase(&c0, &c1, use_meth);
-    if !has_phase_evidence && let Some(phase) = length_only_phase(obs, locus, (&c0, &c1), mode, p) {
+    let has_phase_evidence = clusters_differ_in_phase(&k2.2, &k2.3, use_meth);
+    if !has_phase_evidence
+        && let Some(phase) = length_only_phase(obs, locus, (&k2.2, &k2.3), mode, p)
+    {
         return phase;
     }
-
-    let bic_threshold = bic_threshold(n, num_snvs, has_phase_evidence);
-    let (ll_k1, ll_k2) = tight_cluster_rescore(
-        obs,
-        (&c_k1, &c0, &c1, &resp),
-        mode,
-        (use_meth, p.long_het_min_unit_sd),
+    decide_two_cluster_phase(
+        so,
+        (&c_k1, ll_k1, k2),
+        (mode, use_meth, has_phase_evidence),
+        p,
     )
-    .unwrap_or((ll_k1, ll_k2));
-    let delta_ll = ll_k2 - ll_k1;
-    let mean_u = f64::midpoint(c0.mu_units, c1.mu_units);
-    let min_unit_diff = tech_unit_sd(mean_u, tech).ceil().max(1.0);
-    // A close unphased minority is stutter-like noise; a balanced split is a het (gate4-clean:
-    // error-free 1-unit HiFi hets were all vetoed). ponytail: 0.30 is a guess; tune on cluster.
-    let close =
-        c0.modal_branch == c1.modal_branch && (c0.mu_units - c1.mu_units).abs() <= min_unit_diff;
-    let close_unphased_noise = !has_phase_evidence && close && c0.weight.min(c1.weight) < 0.30;
-    // Haplotags and flank SNVs prove two haplotypes, not two lengths (#95).
-    let modes_of = (use_meth, p.long_het_shared_mode_share);
-    let same_length =
-        has_phase_evidence && close && modes::shared_majority_mode(obs, (&c0, &c1), modes_of);
-    let is_het = !close_unphased_noise && !same_length && delta_ll > bic_threshold;
-    let one_length = same_length || (has_phase_evidence && equal_units(&c0, &c1));
-    let gq = decision_gq(delta_ll - bic_threshold, one_length, p);
-
-    let ratio = p.long_phase_somatic_sd_ratio;
-    let resp_h0 = is_het.then(|| somatic::refit_wide_split(so, resp, mode, (use_meth, ratio)));
-    PhaseAssignment {
-        is_heterozygous: is_het,
-        resp_h0: resp_h0.unwrap_or(ones),
-        gq,
-    }
 }
 
 /// Whether the two clusters are of one branch and centre on the same number of units.

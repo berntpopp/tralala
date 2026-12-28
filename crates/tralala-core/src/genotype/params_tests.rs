@@ -156,3 +156,54 @@ fn swapped_sex_thresholds_are_rejected() {
     assert!(err.is_some_and(|e| e.contains("y_present_copies")));
     assert!(ShortModelParams::from_json(r#"{"sex": {"y_present_copies": 0.0}}"#).is_err());
 }
+
+/// Regression (#17): validation covers `DepthTemperParams`, `NoReadsParams`, `PoolOnlyParams`,
+/// `PoolSharedParams`, `SatelliteFlankParams`, and `ReadEvidenceParams`.
+#[test]
+fn remaining_nested_param_sections_are_validated() {
+    let mut nan_dt = ShortModelParams::default();
+    nan_dt.depth_temper.n0 = f64::NAN;
+    assert!(nan_dt.validate().is_err());
+
+    for (json, rule) in [
+        (
+            r#"{"sink_gate": {"no_reads": {"slid_anchor_max_tract_frac": 1.5}}}"#,
+            "slid_anchor_max_tract_frac",
+        ),
+        (
+            r#"{"sink_gate": {"no_reads": {"unenclosed_allele_min_expected": -1.0}}}"#,
+            "unenclosed_allele_min_expected",
+        ),
+        (
+            r#"{"sink_gate": {"pool_only": {"min_anchored_frac": 1.5}}}"#,
+            "min_anchored_frac",
+        ),
+        (
+            r#"{"sink_gate": {"pool_only": {"capture_background": -1.0}}}"#,
+            "capture_background",
+        ),
+        (
+            r#"{"sink_gate": {"pool_shared": {"min_label_frac": 1.5}}}"#,
+            "min_label_frac",
+        ),
+        (
+            r#"{"sink_gate": {"satellite_flank": {"anchor_slack_bp": -5}}}"#,
+            "anchor_slack_bp",
+        ),
+        (
+            r#"{"sink_gate": {"satellite_flank": {"irr_excess_purity": 2.0}}}"#,
+            "irr_excess_purity",
+        ),
+        (
+            r#"{"read_evidence": {"censored_slack_units": -1.0}}"#,
+            "censored_slack_units",
+        ),
+        (
+            r#"{"read_evidence": {"censored_slack_frac": 1.5}}"#,
+            "censored_slack_frac",
+        ),
+    ] {
+        let err = ShortModelParams::from_json(json).err().unwrap_or_default();
+        assert!(err.contains(rule), "{json}: {err}");
+    }
+}

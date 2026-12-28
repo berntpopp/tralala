@@ -264,3 +264,102 @@ fn partial_read_on_units_over_64_bp_decodes() -> Result<(), Box<dyn std::error::
     assert_eq!((raw.total_edits, raw.segment_counts), (0, vec![1]));
     Ok(())
 }
+
+/// Regression (#11c): `unit_viterbi` `Array` segments with `|u| > 12 bp` must populate
+/// `motif_counts`, `unit_chain`, and `unit_spans`.
+#[test]
+fn array_segment_populates_mc_chain_and_spans() -> Result<(), Box<dyn std::error::Error>> {
+    let u0 = b"ACGTTGCATGAAAAAGTCAG".to_vec();
+    let u1 = b"ACGTTGCATGCCCCCGTCAG".to_vec();
+    let arr = ClassBranch {
+        id: "A".to_owned(),
+        label: None,
+        ln_prior: 0.0,
+        counted_mask: vec![true],
+        merged_ids: Vec::new(),
+        opt_in: false,
+        segments: vec![CompiledSegment::Array {
+            id: "arr".to_owned(),
+            unit_indices: vec![0, 1, 0],
+            units: vec![
+                UnitDef {
+                    symbol: "U0".to_owned(),
+                    seq: u0.clone(),
+                    motif_idx: 0,
+                },
+                UnitDef {
+                    symbol: "U1".to_owned(),
+                    seq: u1.clone(),
+                    motif_idx: 1,
+                },
+            ],
+        }],
+    };
+    let slice = [u0.as_slice(), &u1, &u0].concat();
+    let mut sc = UnitViterbiScratch::default();
+    let raw = run_unit_viterbi(
+        &arr,
+        PackSliceView {
+            seq: &slice,
+            quals: None,
+        },
+        2,
+        (false, false, 2),
+        &mut sc,
+    )
+    .ok_or("no path")?;
+    assert_eq!(raw.segment_counts, vec![3]);
+    assert_eq!(raw.motif_counts, vec![2, 1]);
+    assert_eq!(raw.unit_chain, vec![0, 1, 0]);
+    assert_eq!(raw.unit_spans.len(), 3);
+    assert_eq!(
+        (raw.unit_spans[0].start_byte, raw.unit_spans[0].end_byte),
+        (0, 20)
+    );
+    assert_eq!(
+        (raw.unit_spans[1].start_byte, raw.unit_spans[1].end_byte),
+        (20, 40)
+    );
+    assert_eq!(
+        (raw.unit_spans[2].start_byte, raw.unit_spans[2].end_byte),
+        (40, 60)
+    );
+    Ok(())
+}
+
+/// Regression (#11c): 0-bp slices in `unit_viterbi` must pay mandatory `Fixed` deletion costs.
+#[test]
+fn empty_slice_in_unit_viterbi_pays_fixed_cost() -> Result<(), Box<dyn std::error::Error>> {
+    let fixed_branch = ClassBranch {
+        id: "F".to_owned(),
+        label: None,
+        ln_prior: 0.0,
+        counted_mask: vec![false],
+        merged_ids: Vec::new(),
+        opt_in: false,
+        segments: vec![CompiledSegment::Fixed {
+            id: "sp".to_owned(),
+            seq: b"ACGTTGCATGAAAAAGTCAG".to_vec(),
+            counted_units: 0,
+        }],
+    };
+    let mut sc = UnitViterbiScratch::default();
+    let empty = run_unit_viterbi(
+        &fixed_branch,
+        PackSliceView {
+            seq: b"",
+            quals: None,
+        },
+        1,
+        (false, false, 2),
+        &mut sc,
+    )
+    .ok_or("no empty path")?;
+    assert!(
+        empty.ln_likelihood < -100.0,
+        "expected fixed spacer deletion penalty, got {}",
+        empty.ln_likelihood
+    );
+    assert_eq!(empty.total_edits, 20);
+    Ok(())
+}

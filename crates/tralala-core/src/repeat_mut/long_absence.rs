@@ -8,7 +8,7 @@ use crate::num::{exact_binomial_tail_ln, usize_to_f64};
 use crate::repeat_mut::VntrMutFilter;
 use crate::repeat_mut::edit_norm::SpanMutMatch;
 use crate::repeat_mut::hap_split::HapSplit;
-use crate::repeat_mut::hp_slip::{SlipNull, bucket_is_hp_slip};
+use crate::repeat_mut::hp_slip::{SlipNull, bucket_in_sample_lower, bucket_is_hp_slip};
 use crate::repeat_mut::long_call::LongMutEvalEnv;
 use crate::repeat_mut::long_window::WindowSupport;
 
@@ -100,8 +100,7 @@ impl Absence<'_> {
         let mut why = None;
         for (m, w) in seen.filter(|(m, _)| m.is_pathogenic && m.catalog_id.is_some()) {
             // Only a slip rate measured in this sample is sure to add to a carrier's reads.
-            let id = m.catalog_id.as_deref().unwrap_or_default();
-            let noise = self.nulls.get(id).map_or(0.0, |s| s.lower);
+            let noise = bucket_in_sample_lower(self.env, self.nulls, m);
             if self.rejects_carrier((w.k_tot, w.k_h0, w.k_h1), noise) {
                 continue;
             }
