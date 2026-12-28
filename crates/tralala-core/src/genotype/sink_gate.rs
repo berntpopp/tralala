@@ -41,7 +41,7 @@ pub struct PureIrrParams {
     /// Longest junction flank piece tested at a pure-scoring read's end (`63`, ws-29): the
     /// classifier's 64 bp flank probe (`fragment_anchor::FLANK_PROBE_BP`) less one, the longest
     /// terminal piece `short_terminal_anchor` tests. The fragwide `C9` 2/60 sink pairs held
-    /// 10-40 bp (`~/work/tmp/ws29/data/fragwide`, ws-29 trace).
+    /// 10-40 bp (`~/development/_data/work/tmp/ws29/data/fragwide`, ws-29 trace).
     pub junction_max_piece_bp: usize,
     /// Shortest junction flank piece that routes a pure-scoring sink read to a locus (`20`,
     /// ws-29), never below `min_anchor_bp`. The piece must be unique genome-wide: hg38 holds
