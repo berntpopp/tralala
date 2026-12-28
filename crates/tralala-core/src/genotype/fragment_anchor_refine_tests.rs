@@ -600,3 +600,23 @@ fn periodic_flank_past_the_window_keeps_a_flank_snv_junction() {
         assert_eq!(early, le, "early, tail {keep}");
     }
 }
+
+/// Subtelomeric VNTR with short flank (`flank.len() < max_units * unit`): `refine_left_junction`
+/// and `refine_right_junction` must clamp `lo` by `le.saturating_sub(flank.len())` instead of
+/// underflowing `&flank[flank.len() - (le - j)..]`.
+#[test]
+fn refine_junctions_do_not_panic_on_short_flank() {
+    let unit = b"ACGTTGCATGACCTAGGTCAG"; // 21 bp VNTR unit
+    let flank = b"GGTACCTAAC"; // 10 bp < max_units (2) * 21 = 42 bp
+    // Exact 10 bp flank + 2 units: initial `le = 31` sits 1 unit late (`le - j = 21 > flank.len()`),
+    // so `fl == 0 && rep == 0` enters `probe_fit(10, 0)` where unclamped `lo` panics on underflow.
+    let seq = [flank.as_slice(), unit.as_slice(), unit.as_slice()].concat();
+    let le = flank.len() + unit.len();
+    let got_l = super::refine_left_junction(&seq, le, flank, (unit.len(), 2, 5));
+    assert_eq!(got_l, le);
+    let rev_seq: Vec<u8> = seq.iter().rev().copied().collect();
+    let rev_flank: Vec<u8> = flank.iter().rev().copied().collect();
+    let rs = rev_seq.len() - le;
+    let got_r = super::refine_right_junction(&rev_seq, rs, &rev_flank, (unit.len(), 2, 5));
+    assert_eq!(got_r, rs);
+}

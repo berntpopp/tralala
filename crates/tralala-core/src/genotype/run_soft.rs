@@ -48,7 +48,8 @@ pub(super) fn run_alt(
     let rev = |s: &[u8]| s.iter().rev().copied().collect::<Vec<u8>>();
     side_alt(seq, (le, rs), right, geom(u)).or_else(|| {
         let m = seq.len();
-        side_alt(&rev(seq), (m - rs, m - le), &rev(left), geom(u))
+        let left_tail = &left[left.len().saturating_sub(m)..];
+        side_alt(&rev(seq), (m - rs, m - le), &rev(left_tail), geom(u))
     })
 }
 

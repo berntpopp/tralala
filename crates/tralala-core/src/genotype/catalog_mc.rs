@@ -101,6 +101,9 @@ fn convert(c: &mut LocusCall, extra: &[u32], p: CatalogMcParams) {
         .map(|a| convert_allele(a, &extra, first))
         .collect();
     move_unit_fields(c, &shifts);
+    if let std::borrow::Cow::Owned(sorted) = c.in_output_order() {
+        *c = sorted;
+    }
 }
 
 /// `a` in the convention (its reads' `spread`, `ALLR` and `ALIQR`, moved with it), returning its
@@ -118,7 +121,12 @@ fn convert_allele(a: &mut CalledAllele, extra: &[u32], first: bool) -> i64 {
         a.repcn + extra.iter().sum::<u32>()
     };
     let d = i64::from(a.repcn) - i64::from(old);
-    (a.ci_lo, a.ci_hi) = (moved(a.ci_lo, d), moved(a.ci_hi, d));
+    let ci_hi = if a.ci_open() {
+        CalledAllele::OPEN_CI_HI
+    } else {
+        moved(a.ci_hi, d)
+    };
+    (a.ci_lo, a.ci_hi) = (moved(a.ci_lo, d), ci_hi);
     a.spread = a.spread.map(|s| UnitSpread {
         min: moved(s.min, d),
         q1: moved(s.q1, d),

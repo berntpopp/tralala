@@ -98,10 +98,12 @@ fn flank_insert_hist(
     reads: &[RawReadRecord],
     locus: &LocusSpec,
     win: (i64, i64),
+    assay: AssayMode,
 ) -> (Vec<f64>, usize) {
-    let (mut hist, mut max_obs, n_flank_pairs) = collect_ht_insert_weights(reads, locus, win, true);
+    let (mut hist, mut max_obs, n_flank_pairs) =
+        collect_ht_insert_weights(reads, locus, win, true, assay);
     if n_flank_pairs < 5 {
-        let fallback = collect_ht_insert_weights(reads, locus, win, false);
+        let fallback = collect_ht_insert_weights(reads, locus, win, false, assay);
         if fallback.2 > n_flank_pairs {
             hist = fallback.0;
             max_obs = fallback.1;
@@ -124,6 +126,7 @@ fn collect_ht_insert_weights(
     locus: &LocusSpec,
     win: (i64, i64),
     exclude_locus: bool,
+    assay: AssayMode,
 ) -> (Vec<f64>, usize, usize) {
     let mut hist = vec![0.0_f64; HARD_MAX_INSERT + 1];
     let mut max_obs = 0_usize;
@@ -138,9 +141,8 @@ fn collect_ht_insert_weights(
         if r.is_reverse() == r.is_mate_reverse() || r.next_ref_id != r.ref_id {
             continue;
         }
-        // Another placement of a read already counted, or a failed one, is no further fragment.
-        // Duplicates count: PCR copies follow the library's insert sizes.
-        if r.is_secondary() || r.is_supplementary() || r.is_qc_fail() {
+        // Keep only primary retained records: drop 0x400 PCR duplicates on WGS/Capture.
+        if !SampleProfile::should_retain_read(r, assay) || r.is_supplementary() {
             continue;
         }
         let x_u = usize::try_from(r.tlen).unwrap_or(0);
@@ -225,6 +227,35 @@ fn finalize_insert_tables(mut pmf: Vec<f64>, max_ins: usize) -> InsertFit {
     }
 }
 
+/// Fits the insert-size PMF for short-read loci with any paired reads (or empty fallback), or
+/// returns a lightweight summary without allocating the 1,200-bin PMF on long-read or pure
+/// single-end loci.
+fn fit_insert_distribution(
+    reads: &[RawReadRecord],
+    locus: &LocusSpec,
+    (tech, assay, need_pmf): (TechMode, AssayMode, bool),
+    mean_read_len: f64,
+    sm: &ShortModelParams,
+) -> InsertFit {
+    let fallback_mu = (2.4 * mean_read_len).clamp(300.0, 550.0);
+    if tech.is_long_read() || !need_pmf {
+        return InsertFit {
+            mean: fallback_mu,
+            sd: 50.0,
+            f99: u64::from(f64_to_u32_clamped((fallback_mu + 2.326 * 50.0).round())),
+            max_ins: 0,
+            tables: InsertTables {
+                pmf: vec![0.0],
+                cdf: vec![0.0],
+                first_moment: vec![0.0],
+            },
+        };
+    }
+    let (hist, max_obs) = flank_insert_hist(reads, locus, sm.insert_window.window(locus), assay);
+    let max_ins = (max_obs + 150).clamp(sm.default_max_insert_bp, HARD_MAX_INSERT);
+    smooth_and_index_insert_pmf(&hist, max_ins, fallback_mu, sm.insert_pmf_floor)
+}
+
 impl SampleProfile {
     /// Returns `true` if `read` passes primary/duplicate filtering for `assay` (`Opus C6`).
     ///
@@ -270,11 +301,14 @@ impl SampleProfile {
         };
 
         let raw_win_w = u64_to_f64(ref_ctx.win_end0.saturating_sub(ref_ctx.win_start0)).max(1000.0);
-        let sm = &cfg.short_model;
-        let (hist, max_obs) = flank_insert_hist(reads, locus, sm.insert_window.window(locus));
-        let max_ins = (max_obs + 150).clamp(sm.default_max_insert_bp, HARD_MAX_INSERT);
-        let fallback_mu = (2.4 * mean_read_len).clamp(300.0, 550.0);
-        let ins = smooth_and_index_insert_pmf(&hist, max_ins, fallback_mu, sm.insert_pmf_floor);
+        let need_pmf = is_paired_end || reads.iter().any(RawReadRecord::is_paired);
+        let ins = fit_insert_distribution(
+            reads,
+            locus,
+            (tech, assay, need_pmf),
+            mean_read_len,
+            &cfg.short_model,
+        );
 
         let (depth_vec, mut flank_depth, _) =
             compute_flank_depth_and_coverage(&retained, locus, ref_ctx, ins.f99);

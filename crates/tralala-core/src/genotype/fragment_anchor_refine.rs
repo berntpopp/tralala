@@ -53,7 +53,10 @@ pub(super) fn refine_left_junction(
             .filter(|&i| seq[i] != seq[le + (unit - (le - i) % unit) % unit])
             .count()
     };
-    let lo = le.saturating_sub(max_units * unit).max(min_k);
+    let lo = le
+        .saturating_sub(max_units * unit)
+        .max(le.saturating_sub(flank.len()))
+        .max(min_k);
     let probe_fit = |j: usize, rep: usize| {
         let s = j - j
             .min(FLANK_PROBE_BP)

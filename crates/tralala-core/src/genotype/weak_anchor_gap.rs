@@ -31,11 +31,13 @@ pub(super) fn add_flank_indels(
 }
 
 /// The overhang in junction-last order (read base `v`, flank base `w`, the junction after
-/// both): `prefix[t][s]` sums the ratios of read bases `0..s` against flank bases `v + t`, and
-/// `ins[s]` the inserted-base ratios of read bases `0..s`.
+/// both): `prefix` packs all diagonals `t = 0..=len` flat (`offsets[t]..offsets[t+1]`), where
+/// row `t` entry `s` sums the ratios of read bases `0..s` against flank bases `v + t`, and
+/// `ins[s]` sums the inserted-base ratios of read bases `0..s`.
 struct Diagonals {
     len: usize,
-    prefix: Vec<Vec<f64>>,
+    prefix: Vec<f64>,
+    offsets: Vec<usize>,
     ins: Vec<f64>,
 }
 
@@ -52,26 +54,42 @@ impl Diagonals {
                 flank[len - 1 - w]
             }
         };
-        let prefix = (0..=len)
-            .map(|t| {
-                let cum = (0..(len - t).min(n)).scan(0.0, |acc, v| {
-                    *acc += sc.lr(read(v), fl(v + t));
-                    Some(*acc)
-                });
-                std::iter::once(0.0).chain(cum).collect()
-            })
-            .collect();
-        let cum = (0..n).scan(0.0, |acc, v| {
-            *acc += sc.ins(read(v));
-            Some(*acc)
-        });
-        let ins = std::iter::once(0.0).chain(cum).collect();
-        Self { len, prefix, ins }
+        let mut offsets = Vec::with_capacity(len + 2);
+        let cap = (len + 1) * (len.min(n) + 1);
+        let mut prefix = Vec::with_capacity(cap.min((((len + 1) * (len + 2)) >> 1) + len + 1));
+        for t in 0..=len {
+            offsets.push(prefix.len());
+            prefix.push(0.0);
+            let mut acc = 0.0;
+            for v in 0..(len - t).min(n) {
+                acc += sc.lr(read(v), fl(v + t));
+                prefix.push(acc);
+            }
+        }
+        offsets.push(prefix.len());
+        let mut ins = Vec::with_capacity(n + 1);
+        ins.push(0.0);
+        let mut acc = 0.0;
+        for v in 0..n {
+            acc += sc.ins(read(v));
+            ins.push(acc);
+        }
+        Self {
+            len,
+            prefix,
+            offsets,
+            ins,
+        }
+    }
+
+    #[inline]
+    fn row(&self, t: usize) -> &[f64] {
+        &self.prefix[self.offsets[t]..self.offsets[t + 1]]
     }
 
     /// Gap-free ratio of the `b` overhang bases (diagonal `len - b`).
     fn gap_free(&self, b: usize) -> f64 {
-        self.prefix[self.len - b][b]
+        self.row(self.len - b)[b]
     }
 
     /// Best gain over [`Self::gap_free`] of one deletion or insertion of `1..=k` bp between
@@ -80,24 +98,25 @@ impl Diagonals {
     fn best_indel_gain(&self, b: usize, (k, min_flank): (usize, usize)) -> Option<f64> {
         let t = self.len.checked_sub(b)?;
         let far_end = b.checked_sub(min_flank)?;
-        let near = &self.prefix[t];
-        // Junction-side part from read base `s` (to `b`): flank on its own.
-        let splits: Vec<usize> = (0..=far_end).filter(|&s| near[b] > near[s]).collect();
-        // Deletion: read bases `0..s` sit `d` flank bases further out (diagonal `t - d`).
-        let del = (1..=k.min(t)).flat_map(|d| {
-            let out = &self.prefix[t - d];
-            splits.iter().map(move |&s| out[s] - near[s])
-        });
-        // Insertion: read bases `s - d..s` are not flank; `0..s - d` sit on diagonal `t + d`.
-        let ins = (1..=k.min(far_end))
-            .filter(|d| t + d <= self.len)
-            .flat_map(|d| {
-                let out = &self.prefix[t + d];
-                splits
-                    .iter()
-                    .filter(move |&&s| s >= d)
-                    .map(move |&s| out[s - d] + self.ins[s] - self.ins[s - d] - near[s])
-            });
-        del.chain(ins).reduce(f64::max)
+        let near = self.row(t);
+        let near_b = near[b];
+        let max_del = k.min(t);
+        let max_ins = k.min(far_end).min(self.len - t);
+        let mut best: Option<f64> = None;
+        for (s, &near_s) in near.iter().enumerate().take(far_end + 1) {
+            if near_b <= near_s {
+                continue;
+            }
+            for d in 1..=max_del {
+                let g = self.row(t - d)[s] - near_s;
+                best = Some(best.map_or(g, |cur| cur.max(g)));
+            }
+            let ins_s = self.ins[s];
+            for d in 1..=max_ins.min(s) {
+                let g = self.row(t + d)[s - d] + ins_s - self.ins[s - d] - near_s;
+                best = Some(best.map_or(g, |cur| cur.max(g)));
+            }
+        }
+        best
     }
 }

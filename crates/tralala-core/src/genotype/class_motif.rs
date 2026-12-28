@@ -189,6 +189,16 @@ fn run_at(seq: &[u8], i: usize, unit: &[u8], need: usize, errs: usize) -> bool {
             .any(|&s| run_at(seq, i + s, unit, need - 1, errs - 1))
 }
 
+/// Whether `seq` holds `n` consecutive units of any rotation in `doubled` (`[m, m]`, len `2*k`).
+fn has_run_strand(seq: &[u8], doubled: &[u8], (k, n, errs): (usize, usize, usize)) -> bool {
+    (0..k).any(|r| {
+        let unit = &doubled[r..r + k];
+        // A run starts on an exact unit: a broken first unit would be any k bases.
+        (0..=seq.len() - k)
+            .any(|i| &seq[i..i + k] == unit && (n <= 1 || run_at(seq, i + k, unit, n - 1, errs)))
+    })
+}
+
 /// Whether `seq` holds `n` consecutive units of `motif` in any phase, on either strand, `errs`
 /// of them broken.
 fn has_run(seq: &[u8], motif: &[u8], n: usize, errs: usize) -> bool {
@@ -196,15 +206,30 @@ fn has_run(seq: &[u8], motif: &[u8], n: usize, errs: usize) -> bool {
     if k == 0 || seq.len() < k * n {
         return false;
     }
-    [motif.to_vec(), revcomp_bytes(motif)].iter().any(|m| {
-        (0..k).any(|r| {
-            let unit = [&m[r..], &m[..r]].concat();
-            // A run starts on an exact unit: a broken first unit would be any k bases.
-            (0..=seq.len() - k).any(|i| {
-                seq.get(i..i + k) == Some(unit.as_slice()) && run_at(seq, i, &unit, n, errs)
-            })
-        })
-    })
+    if k <= 16 {
+        let mut buf = [0_u8; 32];
+        buf[..k].copy_from_slice(motif);
+        buf[k..2 * k].copy_from_slice(motif);
+        if has_run_strand(seq, &buf[..2 * k], (k, n, errs)) {
+            return true;
+        }
+        for (i, &b) in motif.iter().rev().enumerate() {
+            let c = crate::seq::complement_base(b);
+            (buf[i], buf[k + i]) = (c, c);
+        }
+        return has_run_strand(seq, &buf[..2 * k], (k, n, errs));
+    }
+    let mut doubled = Vec::with_capacity(2 * k);
+    doubled.extend_from_slice(motif);
+    doubled.extend_from_slice(motif);
+    if has_run_strand(seq, &doubled, (k, n, errs)) {
+        return true;
+    }
+    let rc = revcomp_bytes(motif);
+    doubled.clear();
+    doubled.extend_from_slice(&rc);
+    doubled.extend_from_slice(&rc);
+    has_run_strand(seq, &doubled, (k, n, errs))
 }
 
 /// Every class of `spec` whose every motif `seq` shows as a run of `n` units (`errs` broken):

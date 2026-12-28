@@ -190,3 +190,27 @@ fn a_segment_beside_a_resized_sibling_keeps_its_length() -> TestResult {
     assert_ne!(split, whole, "fixture must split: {:?}", split.alleles);
     Ok(())
 }
+
+/// Trans-phased doubly het compound locus (`18_10 / 40_7`): enclosing reads phase the short
+/// allele (`[18, 10]`), so `merge_tract_calls` must select the trans `(0+1, 1+0)` pairing
+/// instead of keeping swapped `[18, 7] / [40, 10]` at `LowSupport` / `GQ 3`.
+#[test]
+fn trans_phased_diploid_compound_split_keeps_true_phase() -> TestResult {
+    let (_whole, split) = resized_haps([(18, 10), (40, 7)], tile, |_| {})?;
+    let mc: Vec<_> = split
+        .alleles
+        .iter()
+        .map(|a| a.motif_counts.clone())
+        .collect();
+    assert_eq!(mc, [vec![18, 10], vec![40, 7]], "split {:?}", split.alleles);
+    assert!(
+        !split.low_support,
+        "trans-phased call must not be LowSupport"
+    );
+    assert!(
+        split.gq > 3,
+        "trans-phased GQ must not collapse to 3: {}",
+        split.gq
+    );
+    Ok(())
+}
