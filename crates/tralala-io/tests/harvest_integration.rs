@@ -286,6 +286,14 @@ fn build_decoy_and_eof_irrs() -> Result<(BamRecord, BamRecord, BamRecord, BamRec
     Ok((decoy_1, decoy_2, unplaced_1, unplaced_2))
 }
 
+fn two_contigs(c0: u64, c1: u64) -> Vec<BamContig> {
+    let c = |n: &str, len| BamContig {
+        name: n.to_owned(),
+        len,
+    };
+    vec![c("chr4", c0), c("chrDecoy", c1)]
+}
+
 #[test]
 fn indexed_and_stream_bam_harvest_rescues_remote_sink_mates_and_unplaced_irrs() -> TestResult {
     let dir = std::env::temp_dir().join(format!("tralala_harv_bam_{}", std::process::id()));
@@ -308,16 +316,7 @@ fn indexed_and_stream_bam_harvest_rescues_remote_sink_mates_and_unplaced_irrs() 
     let specs = parse_trgt_catalog("chr4\t3000\t3060\tID=HTT;MOTIFS=CAG;STRUC=(CAG)n\n")?;
 
     let (r0, r1, unp) = build_sink_fixture_records(&chr4)?;
-    let contigs = vec![
-        BamContig {
-            name: "chr4".to_owned(),
-            len: chr4.len() as u64,
-        },
-        BamContig {
-            name: "chrDecoy".to_owned(),
-            len: decoy.len() as u64,
-        },
-    ];
+    let contigs = two_contigs(chr4.len() as u64, decoy.len() as u64);
     let bam_path = dir.join("sample.bam");
     write_two_contig_indexed_bam(&bam_path, &contigs, &r0, &r1, &unp)?;
 
@@ -361,16 +360,7 @@ fn bam_from_other_reference_build_is_rejected_in_indexed_and_stream_modes() -> T
     let fasta = IndexedFasta::open(&fa_path)?;
     let specs = parse_trgt_catalog("chr4\t3000\t3060\tID=HTT;MOTIFS=CAG;STRUC=(CAG)n\n")?;
     // Same name, 2 bp longer: like hg19 chrM (16,571) vs GRCh37 MT (16,569).
-    let contigs = vec![
-        BamContig {
-            name: "chr4".to_owned(),
-            len: chr4.len() as u64 + 2,
-        },
-        BamContig {
-            name: "chrDecoy".to_owned(),
-            len: 1_000,
-        },
-    ];
+    let contigs = two_contigs(chr4.len() as u64 + 2, 1_000);
     let (r0, r1, unp) = build_sink_fixture_records(&chr4)?;
     let bam_path = dir.join("sample.bam");
     write_two_contig_indexed_bam(&bam_path, &contigs, &r0, &r1, &unp)?;
@@ -438,16 +428,7 @@ fn stream_mode_rescues_mates_split_across_neighbouring_loci_like_indexed_mode() 
     // r1 lies only in A's harvest span, r2 only in B's: each locus must still receive both mates.
     let r1 = cross_locus_mate(&chr4, 3_500, 12_500, 0x1 | 0x20 | 0x40)?;
     let r2 = cross_locus_mate(&chr4, 12_500, 3_500, 0x1 | 0x10 | 0x80)?;
-    let contigs = vec![
-        BamContig {
-            name: "chr4".to_owned(),
-            len: chr4.len() as u64,
-        },
-        BamContig {
-            name: "chrDecoy".to_owned(),
-            len: 1_000,
-        },
-    ];
+    let contigs = two_contigs(chr4.len() as u64, 1_000);
     let bam_path = dir.join("sample.bam");
     write_two_contig_indexed_bam(
         &bam_path,
@@ -635,16 +616,7 @@ fn unplaced_pure_irr_pairs_reach_pool_without_anchor_and_keep_duplicates() -> Te
         flag: unp_2.flag | 0x400,
         ..dup_1.clone()
     };
-    let contigs = vec![
-        BamContig {
-            name: "chr4".to_owned(),
-            len: chr4.len() as u64,
-        },
-        BamContig {
-            name: "chrDecoy".to_owned(),
-            len: decoy.len() as u64,
-        },
-    ];
+    let contigs = two_contigs(chr4.len() as u64, decoy.len() as u64);
     let bam_path = dir.join("sample.bam");
     let unplaced = [unp_1, unp_2, dup_1, dup_2];
     write_two_contig_indexed_bam(&bam_path, &contigs, &[], &[], &unplaced)?;
@@ -666,6 +638,48 @@ fn unplaced_pure_irr_pairs_reach_pool_without_anchor_and_keep_duplicates() -> Te
     // markdup cannot tell in-repeat PCR copies (degenerate coordinates): the 0x400 pair counts.
     assert_eq!(ds.global_irr_pool.counts_by_motif.get(&cag_canon), Some(&2));
 
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+#[test]
+fn bam_harvest_returns_none_cpg_meth_outside_locus_window() -> TestResult {
+    let dir = std::env::temp_dir().join(format!("tralala_harv_meth_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut chr4 = vec![b'A'; 6_000];
+    chr4[2_010..2_012].copy_from_slice(b"CG");
+    chr4[3_000..3_030].copy_from_slice(&b"CAG".repeat(10));
+    let fasta = IndexedFasta::open(&write_fasta_with_fai(&dir, "r.fa", &[("chr4", &chr4)])?)?;
+    let specs = parse_trgt_catalog("chr4\t3000\t3030\tID=HTT;MOTIFS=CAG;STRUC=(CAG)n\n")?;
+    let rec = BamRecord {
+        ref_id: 0,
+        pos0: 2_000,
+        mapq: 60,
+        next_ref_id: -1,
+        next_pos0: -1,
+        qname: b"outside".to_vec(),
+        cigar: vec![CigarOp::new(CigarKind::Match, 200)?],
+        seq: chr4[2_000..2_200].to_vec(),
+        qual: vec![30; 200],
+        ..BamRecord::default()
+    };
+    let aux = b"MMZC+m?,0;\0MLBC\x01\x00\x00\x00\xFF".to_vec();
+    let bam = dir.join("m.bam");
+    write_two_contig_indexed_bam(
+        &bam,
+        &two_contigs(chr4.len() as u64, 1_000),
+        &[(rec, aux)],
+        &[],
+        &[],
+    )?;
+    let mode = (TechMode::HiFi, AssayMode::Auto);
+    for drop_bai in [false, true] {
+        if drop_bai {
+            std::fs::remove_file(dir.join("m.bam.bai"))?;
+        }
+        let ds = harvest_bam_loci(&bam, &fasta, &specs, mode, no_sinks())?;
+        assert_eq!(ds.locus_reads[0].to_records()[0].cpg_meth, None);
+    }
     let _ = std::fs::remove_dir_all(&dir);
     Ok(())
 }

@@ -6,12 +6,14 @@ use std::path::PathBuf;
 
 use tralala_core::catalog::Karyotype;
 use tralala_core::genotype::{AssayMode, PcrMode, TechMode};
+use tralala_core::vcf::VcfFormat;
 
 use crate::cli_help::{CALL_HELP, PROFILE_HELP, SINKS_HELP, TOP_HELP, VALIDATE_HELP};
 use crate::cli_values::{
     catalog_format, next_path, next_str, once, once_path, opt_stdout_path, parse_assay_mode,
     parse_build, parse_catalog_format, parse_max_long_reads, parse_max_per_motif, parse_motif_len,
     parse_pcr_mode, parse_positive, parse_sample, parse_sex_arg, parse_tech_mode, parse_threads,
+    parse_vcf_format,
 };
 
 /// Catalog file format selector (`--catalog-format`).
@@ -71,8 +73,10 @@ pub struct CallArgs {
     pub pcr: PcrMode,
     /// Optional sample name override (`-s` / `--sample`).
     pub sample: Option<String>,
-    /// Output `VCFv4.2` path (`-o` / `--vcf`; `None` writes to `stdout`).
+    /// Output `VCF` path (`-o` / `--vcf`; `None` writes to `stdout`).
     pub vcf_out: Option<PathBuf>,
+    /// Output `VCF` specification version (`--vcf-format`: `4.2` default, or `4.5` / `ga4gh`).
+    pub vcf_format: VcfFormat,
     /// Optional structured `JSON` report path (`--json`; `-` writes to `stdout`).
     pub json_out: Option<PathBuf>,
     /// Optional summary `TSV` report path (`--tsv`; `-` writes to `stdout`).
@@ -224,6 +228,7 @@ struct RawCallBuilder {
     pcr: Option<PcrMode>,
     sample: Option<String>,
     vcf_out: Option<PathBuf>,
+    vcf_format: Option<VcfFormat>,
     json_out: Option<PathBuf>,
     tsv_out: Option<PathBuf>,
     threads: Option<usize>,
@@ -259,6 +264,9 @@ fn parse_call_subcommand(parser: &mut lexopt::Parser) -> Result<Command, String>
             Long("pcr") => once(&mut b.pcr, parser, "--pcr", parse_pcr_mode)?,
             Short('s') | Long("sample") => once(&mut b.sample, parser, "--sample", parse_sample)?,
             Short('o') | Long("vcf") => once_path(&mut b.vcf_out, parser, "--vcf")?,
+            Long("vcf-format") => {
+                once(&mut b.vcf_format, parser, "--vcf-format", parse_vcf_format)?;
+            }
             Long("json") => once_path(&mut b.json_out, parser, "--json")?,
             Long("tsv") => once_path(&mut b.tsv_out, parser, "--tsv")?,
             Short('t') | Long("threads") => {
@@ -309,6 +317,18 @@ fn check_json_options(b: &RawCallBuilder) -> Result<(), String> {
     }
 }
 
+/// Fallback pack path from `$TRALALA_PACKS`, ignoring unset or empty values.
+pub(crate) fn env_packs() -> Option<PathBuf> {
+    std::env::var_os("TRALALA_PACKS")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+}
+
+/// Resolves `--packs`, falling back to `$TRALALA_PACKS` only when no explicit source was given.
+fn resolve_packs(packs: Option<PathBuf>, has_other_source: bool) -> Option<PathBuf> {
+    packs.or_else(|| (!has_other_source).then(env_packs).flatten())
+}
+
 fn finalize_call_args(b: RawCallBuilder) -> Result<CallArgs, String> {
     if !b.bam.is_empty() && b.fastq.is_some() {
         return Err("cannot specify both --reads (<BAM>) and --fastq (<FASTQ>)".to_owned());
@@ -331,7 +351,8 @@ fn finalize_call_args(b: RawCallBuilder) -> Result<CallArgs, String> {
     let reference = b
         .reference
         .ok_or_else(|| "missing required --reference <FASTA>".to_owned())?;
-    if b.packs.is_none() && b.catalog.is_none() {
+    let packs = resolve_packs(b.packs, b.catalog.is_some());
+    if packs.is_none() && b.catalog.is_none() {
         return Err(
             "missing locus definitions: provide --packs <PATH> or --catalog <FILE>".to_owned(),
         );
@@ -343,7 +364,7 @@ fn finalize_call_args(b: RawCallBuilder) -> Result<CallArgs, String> {
         fastq: b.fastq,
         fastq2: b.fastq2,
         reference,
-        packs: b.packs,
+        packs,
         catalog: b.catalog,
         catalog_format: format,
         build: b.build.unwrap_or_else(|| "hg38".to_owned()),
@@ -353,6 +374,7 @@ fn finalize_call_args(b: RawCallBuilder) -> Result<CallArgs, String> {
         pcr: b.pcr.unwrap_or_default(),
         sample: b.sample,
         vcf_out: b.vcf_out.and_then(opt_stdout_path),
+        vcf_format: b.vcf_format.unwrap_or_default(),
         json_out: b.json_out,
         tsv_out: b.tsv_out,
         threads: b.threads.unwrap_or(1),
@@ -451,6 +473,7 @@ fn parse_sinks_subcommand(parser: &mut lexopt::Parser) -> Result<Command, String
     a.build = build.unwrap_or(a.build);
     a.out = out.and_then(opt_stdout_path);
     a.reference = reference.ok_or_else(|| "missing required --reference <FASTA>".to_owned())?;
+    a.packs = resolve_packs(a.packs, a.catalog.is_some() || a.all_motifs_up_to.is_some());
     if a.packs.is_none() && a.catalog.is_none() && a.all_motifs_up_to.is_none() {
         return Err(
             "missing motifs: provide --packs <PATH>, --catalog <FILE> or --all-motifs-up-to <K>"
@@ -492,6 +515,7 @@ fn parse_validate_subcommand(parser: &mut lexopt::Parser) -> Result<Command, Str
             }
         }
     }
+    let packs = resolve_packs(packs, catalog.is_some());
     if packs.is_none() && catalog.is_none() {
         return Err("provide --packs <PATH> or --catalog <FILE>".to_owned());
     }

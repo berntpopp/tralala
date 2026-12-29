@@ -4,8 +4,8 @@ use std::fs::File;
 use std::io::{BufRead, BufReader};
 use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
 
 use rustc_hash::FxHashMap;
 use tralala_core::seq::normalize_base;
@@ -99,7 +99,7 @@ impl CachedFai {
     }
 
     /// Returns the 0-based `.fai` contig index of `name`, if present.
-    #[cfg(any(test, feature = "test-support"))]
+    #[inline]
     #[must_use]
     pub fn contig_index(&self, name: &str) -> Option<usize> {
         self.by_name.get(name).copied()
@@ -268,10 +268,20 @@ impl IndexedFasta {
             .fai
             .index_of(chrom)
             .ok_or_else(|| IoError::MissingContig(chrom.to_owned()))?;
+        self.fetch_slice_by_idx(idx, start0, end)
+    }
+
+    /// Fetches `[start0, end)` on `.fai` contig `idx` as uppercase-normalized bases.
+    pub fn fetch_slice_by_idx(
+        &self,
+        idx: usize,
+        start0: u64,
+        end: u64,
+    ) -> Result<Vec<u8>, IoError> {
         let rec = self.ensure_checked(idx)?;
         if start0 > end || start0 > rec.len {
             return Err(IoError::RangeOutOfBounds {
-                contig: chrom.to_owned(),
+                contig: rec.name.clone(),
                 start0,
                 end,
                 contig_len: rec.len,
@@ -282,6 +292,26 @@ impl IndexedFasta {
             return Ok(Vec::new());
         }
         read_fai_slice(&self.file, rec, start0, clamped_end)
+    }
+
+    /// Fetches `[start0, end)` on `.fai` contig `idx` into a shared, uppercase-normalized slab.
+    pub fn fetch_shared_slice_by_idx(
+        &self,
+        idx: usize,
+        start0: u64,
+        end: u64,
+    ) -> Result<Arc<[u8]>, IoError> {
+        self.fetch_slice_by_idx(idx, start0, end).map(Arc::from)
+    }
+
+    /// Fetches `[start0, end)` on `chrom` into a shared, uppercase-normalized slab.
+    pub fn fetch_shared_slice(
+        &self,
+        chrom: &str,
+        start0: u64,
+        end: u64,
+    ) -> Result<Arc<[u8]>, IoError> {
+        self.fetch_slice(chrom, start0, end).map(Arc::from)
     }
 
     /// Lock-free `pread` of exact raw bases `[start0, start0 + len)` on `chrom` (preserving case
@@ -406,6 +436,56 @@ fn read_fai_slice(
         )));
     }
     Ok(out)
+}
+
+/// Maximum genomic span (in bases) coalesced into one shared `FASTA` contig slab (`4 MiB`).
+pub const FASTA_SLAB_MAX_BP: u64 = 4 << 20;
+
+/// Maximum inter-window gap (in bases) bridged when coalescing a shared `FASTA` slab (`128 KiB`).
+pub const FASTA_SLAB_MERGE_GAP_BP: u64 = 128 << 10;
+
+/// Coalesced `FASTA` slab covering one or more locus windows on a single contig.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FastaSlabPlan {
+    /// 0-based `.fai` contig index.
+    pub contig_idx: usize,
+    /// 0-based inclusive slab start coordinate.
+    pub start0: u64,
+    /// 0-based exclusive slab end coordinate.
+    pub end0: u64,
+    /// `(caller_idx, win_start0, win_end0)` members sliced out of this slab.
+    pub members: Vec<(usize, u64, u64)>,
+}
+
+/// Sorts `(caller_idx, contig_idx, win_start0, win_end0)` requests by `(contig_idx, win_start0)`
+/// and coalesces overlapping or nearby windows into `<= FASTA_SLAB_MAX_BP` contig slabs.
+#[must_use]
+pub fn plan_fasta_slabs(requests: &[(usize, usize, u64, u64)]) -> Vec<FastaSlabPlan> {
+    if requests.is_empty() {
+        return Vec::new();
+    }
+    let mut sorted = requests.to_vec();
+    sorted.sort_unstable_by_key(|&(caller_idx, cid, s, e)| (cid, s, e, caller_idx));
+    let mut slabs: Vec<FastaSlabPlan> = Vec::new();
+    for (caller_idx, cid, s, e) in sorted {
+        let can_merge = slabs.last().is_some_and(|cur| {
+            cur.contig_idx == cid
+                && s <= cur.end0.saturating_add(FASTA_SLAB_MERGE_GAP_BP)
+                && e.max(cur.end0).saturating_sub(cur.start0) <= FASTA_SLAB_MAX_BP
+        });
+        if can_merge && let Some(cur) = slabs.last_mut() {
+            cur.end0 = cur.end0.max(e);
+            cur.members.push((caller_idx, s, e));
+        } else {
+            slabs.push(FastaSlabPlan {
+                contig_idx: cid,
+                start0: s,
+                end0: e,
+                members: vec![(caller_idx, s, e)],
+            });
+        }
+    }
+    slabs
 }
 
 #[cfg(test)]

@@ -62,13 +62,14 @@ fn wt_frags_per_position(units: f64, unit_len: f64, read_len: f64, k: f64) -> f6
         .min(units.max(1.0))
 }
 
-/// `(hap depth, max WT count, per-position WT depth per hap)`; `shape` is (mean units per
-/// haplotype, unit length, `k`).
+/// `(hap depth, max WT count, per-position WT depth per hap, interior WT depth per hap)`;
+/// `shape` is (mean units per haplotype, unit length, `k`).
 fn estimate_cross_checked_hap_depth(
     sum: &LocusTallySummary,
     ploidy: usize,
     shape: (f64, f64, usize),
-) -> (f64, u32, f64) {
+    interior_wt_frac: Option<f64>,
+) -> (f64, u32, f64, Option<f64>) {
     let p_f = usize_to_f64(ploidy.max(1));
     let max_wt = sum.wt_counts.iter().copied().max().unwrap_or(0);
     let (units, unit_len, k) = shape;
@@ -79,10 +80,19 @@ fn estimate_cross_checked_hap_depth(
         usize_to_f64(k),
     );
     let wt_per_hap = u32_to_f64(max_wt) / (p_f * per_pos);
+    let int_per_hap = interior_wt_frac.map(|frac| {
+        let max_int = sum.interior_wt_counts.iter().copied().max().unwrap_or(0);
+        u32_to_f64(max_int) / (p_f * (per_pos * frac).max(1.0))
+    });
 
     let mut nz: Vec<u32> = sum.bnd_counts.iter().copied().filter(|&c| c > 0).collect();
     if nz.is_empty() {
-        return (wt_per_hap.max(MIN_SHORT_HAP_DEPTH), max_wt, wt_per_hap);
+        return (
+            wt_per_hap.max(MIN_SHORT_HAP_DEPTH),
+            max_wt,
+            wt_per_hap,
+            int_per_hap,
+        );
     }
     nz.sort_unstable();
     let mid = nz.len() >> 1;
@@ -98,7 +108,12 @@ fn estimate_cross_checked_hap_depth(
     } else {
         d_bnd
     };
-    (d_checked.max(MIN_SHORT_HAP_DEPTH), max_wt, wt_per_hap)
+    (
+        d_checked.max(MIN_SHORT_HAP_DEPTH),
+        max_wt,
+        wt_per_hap,
+        int_per_hap,
+    )
 }
 
 #[expect(clippy::integer_division, reason = "exact 75th-percentile index")]
@@ -327,14 +342,14 @@ fn rank_short_calls(calls: &mut Vec<VntrMutationCall>) {
     calls.truncate(2);
 }
 
-/// `flags` = (strand bias seen, per-position depth under the support floor).
+/// `flags` = (strand bias seen, per-position depth under floor, low cyclic interior WT depth).
 fn classify_short_mut_status(
     calls: &[VntrMutationCall],
-    flags: (bool, bool),
+    flags: (bool, bool, bool),
     diploid_depth: f64,
     max_wt: u32,
 ) -> (RepeatMutStatus, Vec<VntrMutFilter>) {
-    let (strand_bias_seen, thin) = flags;
+    let (strand_bias_seen, thin, low_interior) = flags;
     let mut filters = Vec::new();
     let status = if !calls.is_empty() {
         if calls.iter().any(|c| c.tier == VntrMutTier::Novel) {
@@ -344,13 +359,29 @@ fn classify_short_mut_status(
     } else if strand_bias_seen {
         filters.push(VntrMutFilter::StrandBias);
         RepeatMutStatus::Inconclusive
-    } else if thin || (diploid_depth < MIN_CLINICAL_DIPLOID_DEPTH && max_wt < 60) {
+    } else if thin || low_interior || (diploid_depth < MIN_CLINICAL_DIPLOID_DEPTH && max_wt < 60) {
         filters.push(VntrMutFilter::LowDepth);
         RepeatMutStatus::Inconclusive
     } else {
         RepeatMutStatus::NotDetected
     };
     (status, filters)
+}
+
+fn collect_ranked_calls(
+    idx: &ShortRepeatMutIndex,
+    sum: &LocusTallySummary,
+    sp: ShortScoreParams,
+) -> (Vec<VntrMutationCall>, bool) {
+    let mut strand_bias_seen = false;
+    let scored: Vec<_> = (0..idx.hypotheses.len())
+        .filter_map(|h_i| {
+            score_hypothesis(idx, h_i, sum, sp, &mut strand_bias_seen).map(|c| (h_i, c))
+        })
+        .collect();
+    let mut raw_calls = idx.drop_junction_twins(scored);
+    rank_short_calls(&mut raw_calls);
+    (raw_calls, strand_bias_seen)
 }
 
 /// Evaluates catalog and bounded novel intra-repeat mutations from short/unspanned reads.
@@ -372,35 +403,39 @@ pub fn evaluate_short_repeat_mut(env: &ShortMutEvalEnv<'_>) -> RepeatMutReport {
     };
     let roles = idx.roles_for_call(env.left_flank, env.ref_repeat);
     let sum = tally_fragments((idx, &roles), env.reads, (env.assay, &env.adapters));
-    let unit_len = f64::from(env.locus.primary_motif_len);
-    let shape = (env.est_units_per_hap, unit_len, idx.k);
-    let (d_hat_u, max_wt, wt_per_hap) = estimate_cross_checked_hap_depth(&sum, env.ploidy, shape);
+    let shape = (
+        env.est_units_per_hap,
+        f64::from(env.locus.primary_motif_len),
+        idx.k,
+    );
+    let (d_hat_u, max_wt, wt_per_hap, int_per_hap) =
+        estimate_cross_checked_hap_depth(&sum, env.ploidy, shape, idx.interior_wt_frac);
     let base_floor = if env.pcr == PcrMode::PcrFree {
         PCR_FREE_SLIP_FLOOR
     } else {
         PCR_SLIP_FLOOR
     };
-    let novel_pen = usize_to_f64(idx.num_novel_hypotheses.max(1)).ln();
     let sp = ShortScoreParams {
         ploidy: env.ploidy,
         assay: env.assay,
         d_hat_u,
         base_floor,
-        novel_pen,
+        novel_pen: usize_to_f64(idx.num_novel_hypotheses.max(1)).ln(),
     };
-    let mut strand_bias_seen = false;
-    let mut scored = Vec::new();
-    for h_i in 0..idx.hypotheses.len() {
-        if let Some(c) = score_hypothesis(idx, h_i, &sum, sp, &mut strand_bias_seen) {
-            scored.push((h_i, c));
-        }
-    }
-    let mut raw_calls = idx.drop_junction_twins(scored);
-    rank_short_calls(&mut raw_calls);
+    let (mut raw_calls, strand_bias_seen) = collect_ranked_calls(idx, &sum, sp);
     let p_f = usize_to_f64(env.ploidy);
-    let thin = gate_novel_support(&mut raw_calls, wt_per_hap * p_f, env.novel_floor);
-    let (status, filters) =
-        classify_short_mut_status(&raw_calls, (strand_bias_seen, thin), d_hat_u * p_f, max_wt);
+    let thin = gate_novel_support(
+        &mut raw_calls,
+        int_per_hap.unwrap_or(wt_per_hap) * p_f,
+        env.novel_floor,
+    );
+    let low_interior = int_per_hap.is_some_and(|d| d * p_f < MIN_CLINICAL_DIPLOID_DEPTH);
+    let (status, filters) = classify_short_mut_status(
+        &raw_calls,
+        (strand_bias_seen, thin, low_interior),
+        d_hat_u * p_f,
+        max_wt,
+    );
     RepeatMutReport {
         status,
         filters,

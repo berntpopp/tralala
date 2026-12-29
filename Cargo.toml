@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/tralala-core", "crates/tralala-io", "crates/tralala-cli"]
 
 [workspace.package]
-version = "0.7.0"
+version = "0.8.0"
 edition = "2024"
 rust-version = "1.99"
 license = "MIT"
@@ -33,7 +33,7 @@ tralala-core = { path = "crates/tralala-core" }
 tralala-io = { path = "crates/tralala-io" }
 
 [workspace.lints.rust]
-unsafe_code = "deny"
+unsafe_code = "forbid"
 missing_debug_implementations = "warn"
 unreachable_pub = "warn"
 unused_qualifications = "warn"
