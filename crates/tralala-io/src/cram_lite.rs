@@ -12,7 +12,7 @@ use std::sync::Arc;
 use md5::{Digest, Md5};
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use crate::cram_blocks::{decode_block, read_block, slice_bytes, slice_parts};
+use crate::cram_blocks::{decode_block, itf8, read_block, slice_bytes, slice_parts};
 use crate::cram_map::{CompressionMap, Enc, SliceHeader, Streams, TagKey, skippable};
 use crate::rans_nx16::{Src, bad, unsupported};
 
@@ -417,12 +417,40 @@ fn slice_blocks<'c>(
     let unread = unread_blocks(plan);
     let parts = slice_parts(src, |id| !unread.contains(&id))?;
     let (header, (core, ext)) = parts.ok_or_else(|| unsupported("block codec"))?;
+    if crate::io_stats::dbg_enabled() {
+        count_rans4x8_blocks(src, &unread);
+    }
     Ok((SliceHeader::parse(header)?, core, ext))
+}
+
+/// Counts decoded `rANS 4x8` (method 4) bytes in `src` under `TRL_DBG` without re-checking CRCs.
+fn count_rans4x8_blocks(src: &[u8], unread: &FxHashSet<i32>) {
+    let mut s = Src(src);
+    let mut idx = 0_usize;
+    while !s.0.is_empty() {
+        let Ok(method) = s.u8() else { break };
+        let Ok(ctype) = s.u8() else { break };
+        let Ok(cid) = itf8(&mut s) else { break };
+        let Ok(comp_len) = itf8(&mut s).and_then(to_usize) else {
+            break;
+        };
+        let Ok(ulen) = itf8(&mut s).and_then(to_usize) else {
+            break;
+        };
+        if s.take(comp_len.saturating_add(4)).is_err() {
+            break;
+        }
+        if idx > 0 && method == 4 && ulen > 0 && (ctype == 5 || !unread.contains(&cid)) {
+            crate::io_stats::add_cram_rans_4x8(comp_len, ulen);
+        }
+        idx += 1;
+    }
 }
 
 /// `MD5` of `bases` with lowercase letters made uppercase and bytes outside `!`..=`~` left out
 /// (`SAM` specification §1.3.2).
 fn normalized_md5(bases: &[u8]) -> [u8; 16] {
+    crate::io_stats::add_cram_md5_bytes(bases.len());
     let buf: Vec<u8> = bases
         .iter()
         .filter(|b| b.is_ascii_graphic())

@@ -77,11 +77,15 @@ impl CramIndexedReader {
         raw: &RawContainer,
         whole: Option<WholePred<'_>>,
     ) -> Result<Vec<BamRecord>, IoError> {
+        crate::io_stats::add_cram_unplaced_container();
         if let Some(whole_fn) = whole
             && self.own_codecs
             && let Some(lite) = self.decode_cram_lite(raw, DecodeLevel::Light, None)?
         {
             return self.unplaced_from_lite(raw, &lite, whole_fn);
+        }
+        if whole.is_some() {
+            crate::io_stats::add_cram_unplaced_upgrade();
         }
         let container = self.decode_full(raw)?;
         let mut out = Vec::new();
@@ -112,6 +116,7 @@ impl CramIndexedReader {
             .collect();
         let mut full = FxHashMap::default();
         if !keep.is_empty() {
+            crate::io_stats::add_cram_unplaced_upgrade();
             if let Some(direct) = self.decode_cram_lite(raw, DecodeLevel::Full, None)? {
                 let mut nm = NmWindow::default();
                 for i in keep {
