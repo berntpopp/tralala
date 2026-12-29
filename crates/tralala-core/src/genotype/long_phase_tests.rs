@@ -581,3 +581,67 @@ fn high_depth_stutter_veto_keeps_pass_gq_while_borderline_het_stays_low_gq()
     );
     Ok(())
 }
+
+/// Regression (#73): high-depth `PureTarget` `DM1_DMPK` homozygote with a single 3-unit outlier
+/// read (`[(8, 1), (10, 14), (11, 301), (12, 8)]`, `N=324`, `ALLR=8-12`) must keep `GQ >= 10`
+/// across all assay modes (including `Cas9`/`Wgs`/`Capture`), while a low-depth 1-of-10 outlier
+/// (`[(8, 1), (11, 9)]`) stays `LowGQ` (`GQ < 10`).
+#[test]
+fn high_depth_single_outlier_keeps_pass_gq_while_low_depth_outlier_stays_low_gq()
+-> Result<(), Box<dyn std::error::Error>> {
+    let dm1_locus =
+        parse_trgt_catalog("chr19\t3000\t3033\tID=DM1;MOTIFS=CAG,CTG;STRUC=(CAG)n\n")?.remove(0);
+    let single_motif =
+        parse_trgt_catalog("chr19\t3000\t3033\tID=DM1S;MOTIFS=CAG;STRUC=(CAG)n\n")?.remove(0);
+    let make_obs = |counts: &[(u32, usize)]| -> Vec<SpanningLongObs> {
+        let mut out = Vec::new();
+        for &(u, n) in counts {
+            for _ in 0..n {
+                let mut o = empty_obs(out.len());
+                o.decomp.repcn = u;
+                o.decomp.allele_bp = u * 3;
+                out.push(o);
+            }
+        }
+        out
+    };
+    let p = ShortModelParams::default();
+    let dm1 = make_obs(&[(8, 1), (10, 14), (11, 301), (12, 8)]);
+    for assay in [
+        AssayMode::Cas9,
+        AssayMode::Wgs,
+        AssayMode::Capture,
+        AssayMode::Amplicon,
+    ] {
+        for locus in [&dm1_locus, &single_motif] {
+            let ph =
+                phase_diploid_spanning(&dm1, locus, Karyotype::Xy, (TechMode::HiFi, assay), &p);
+            assert!(
+                !ph.is_heterozygous,
+                "{} {assay:?}: 324x hom with 1 outlier must be hom",
+                locus.id
+            );
+            assert!(
+                ph.gq >= 10,
+                "{} {assay:?}: 324x hom with 1 outlier GQ {} < 10",
+                locus.id,
+                ph.gq
+            );
+        }
+    }
+    let low_depth = make_obs(&[(8, 1), (11, 9)]);
+    let ph_low = phase_diploid_spanning(
+        &low_depth,
+        &dm1_locus,
+        Karyotype::Xy,
+        (TechMode::HiFi, AssayMode::Cas9),
+        &p,
+    );
+    assert!(!ph_low.is_heterozygous);
+    assert!(
+        ph_low.gq < 10,
+        "low-depth 1/10 outlier GQ {} >= 10",
+        ph_low.gq
+    );
+    Ok(())
+}

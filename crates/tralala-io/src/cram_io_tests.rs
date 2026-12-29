@@ -282,3 +282,58 @@ fn back_to_back_containers_share_one_run_end() {
         vec![Some(20), Some(20), None]
     );
 }
+
+#[test]
+fn container_offsets_bounded_handles_span_zero_overflow_and_last_slice() -> TestResult {
+    use noodles_core::Position;
+    let pos = |p: usize| Position::new(p).ok_or("position");
+    // Three span==0 slices on contig 0: slice 0 overflows past slice 1's start (like long HiFi
+    // reads), slice 1 ends cleanly before slice 2, slice 2 is the last slice on contig 0.
+    let index: cram::crai::Index = vec![
+        cram::crai::Record::new(Some(0), Some(pos(1_000)?), 0, 100, 0, 50),
+        cram::crai::Record::new(Some(0), Some(pos(5_000)?), 0, 200, 0, 50),
+        cram::crai::Record::new(Some(0), Some(pos(9_000)?), 0, 300, 0, 50),
+        cram::crai::Record::new(Some(1), Some(pos(100)?), 0, 400, 0, 50),
+    ];
+    // Without probed ends, span==0 falls back to u64::MAX (never drops any read).
+    assert_eq!(
+        container_offsets(&index, 0, &[(9_100, 9_200)]),
+        vec![100, 200, 300]
+    );
+    // With exact probed ends: slice 0 extends to 5_300 (300 bp past slice 1's start 5_000!),
+    // slice 1 ends at 8_500, slice 2 ends at 9_200, and contig 1 has no spanned reads (0).
+    let mut ends = FxHashMap::default();
+    ends.insert((100, 0), 5_300);
+    ends.insert((200, 0), 8_500);
+    ends.insert((300, 0), 9_200);
+    ends.insert((400, 1), 0);
+    // Overflow region [5_100, 5_200): both slice 0 (end 5_300) and slice 1 (start 5_000) hit.
+    assert_eq!(
+        container_offsets_bounded(&index, 0, &[(5_100, 5_200)], Some(&ends)),
+        vec![100, 200]
+    );
+    // Exact boundary: [5_299, 5_300) hits slice 0 (1-based 5_300); [5_300, 5_310) skips slice 0.
+    assert_eq!(
+        container_offsets_bounded(&index, 0, &[(5_299, 5_300)], Some(&ends)),
+        vec![100, 200]
+    );
+    assert_eq!(
+        container_offsets_bounded(&index, 0, &[(5_300, 5_310)], Some(&ends)),
+        vec![200]
+    );
+    // Last slice on contig: hits up to 9_200, skips past 9_200, skips finished slices 0 & 1.
+    assert_eq!(
+        container_offsets_bounded(&index, 0, &[(9_199, 9_250)], Some(&ends)),
+        vec![300]
+    );
+    assert_eq!(
+        container_offsets_bounded(&index, 0, &[(9_200, 9_250)], Some(&ends)),
+        Vec::<u64>::new()
+    );
+    // Empty span==0 container (max_end == 0) is cleanly skipped.
+    assert_eq!(
+        container_offsets_bounded(&index, 1, &[(100, 200)], Some(&ends)),
+        Vec::<u64>::new()
+    );
+    Ok(())
+}

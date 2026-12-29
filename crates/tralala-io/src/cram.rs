@@ -15,12 +15,12 @@
 use std::hash::{Hash, Hasher};
 use std::io::{Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 
 use noodles_cram as cram;
 use noodles_sam as sam;
 use noodles_sam::alignment::io::Write as _;
-use rustc_hash::{FxHashSet, FxHasher};
+use rustc_hash::{FxHashMap, FxHashSet, FxHasher};
 
 use crate::IoError;
 use crate::bam::{BamContig, BamHeader, BamRecord, encode_bam_header};
@@ -31,7 +31,8 @@ use tralala_core::num::u64_to_f64;
 pub(crate) mod cram_io;
 use cram_io::{
     ContainerCache, CramReference, Decoded, DecodedContainer, RawContainer, SeekBuf,
-    container_offsets, cram_version, explain_extent, read_raw_container, run_ends,
+    container_offsets, container_offsets_bounded, cram_version, explain_extent, read_raw_container,
+    run_ends,
 };
 #[path = "cram_lazy.rs"]
 mod cram_lazy;
@@ -76,12 +77,17 @@ struct CramIndex {
     slices: (Vec<(usize, u64, u64, u64)>, u64),
     /// Distinct `CRAI` container offsets, sorted: where each container ends.
     starts: Vec<u64>,
+    /// Whether any placed `CRAI` slice has `alignment_span == 0`.
+    has_span_zero: bool,
 }
 
 impl CramIndex {
     fn read(cram_path: &Path) -> Result<Self, IoError> {
         let crai = cram::fs::read_associated_index(cram_path)?;
         let slices = placed_slices(&crai);
+        let has_span_zero = crai
+            .iter()
+            .any(|r| r.reference_sequence_id().is_some() && r.alignment_span() == 0);
         let mut starts: Vec<u64> = crai.iter().map(cram::crai::Record::offset).collect();
         starts.sort_unstable();
         starts.dedup();
@@ -89,6 +95,7 @@ impl CramIndex {
             crai,
             slices,
             starts,
+            has_span_zero,
         })
     }
 }
@@ -103,6 +110,10 @@ pub struct CramSiblings {
     containers: ContainerCache,
     lazy: ContainerCache<LazyContainer>,
     shared_edges: Arc<Mutex<Option<FxHashSet<u64>>>>,
+    /// Probed exact max 1-based alignment end per `(container_offset, ref_id)` for `span == 0`
+    /// slices (`0` when the container holds no spanned records on `ref_id`).
+    span_zero_ends: Arc<RwLock<FxHashMap<(u64, usize), u64>>>,
+    span_probe_lock: Arc<Mutex<()>>,
 }
 
 impl CramSiblings {
@@ -130,6 +141,8 @@ impl CramIndexedReader {
             containers: ContainerCache::default(),
             lazy: ContainerCache::default(),
             shared_edges: Arc::new(Mutex::new(None)),
+            span_zero_ends: Arc::new(RwLock::new(FxHashMap::default())),
+            span_probe_lock: Arc::new(Mutex::new(())),
         })
     }
 
@@ -188,11 +201,22 @@ impl CramIndexedReader {
     /// Marks which container offsets are shared by `>= 2` jobs in a batch so single-job
     /// containers can filter slices/records on decode and skip container-cache pinning.
     pub(crate) fn prepare_jobs(&self, jobs: &[crate::harvest::source::FetchJob]) {
+        if self.shared.index.has_span_zero && self.own_codecs {
+            let mut limits: FxHashMap<usize, u64> = FxHashMap::default();
+            for (ref_id, ivs) in jobs {
+                if let Some(max_e) = ivs.iter().map(|&(_, e)| e).max() {
+                    let entry = limits.entry(*ref_id).or_insert(0);
+                    *entry = (*entry).max(max_e);
+                }
+            }
+            let pairs: Vec<(usize, u64)> = limits.into_iter().collect();
+            self.resolve_span_zero(&pairs);
+        }
         let mut seen = FxHashSet::default();
         let mut shared = FxHashSet::default();
         for (ref_id, ivs) in jobs {
             let exact = crate::harvest::coalesce_genomic_intervals(ivs, 0);
-            for off in container_offsets(&self.shared.index.crai, *ref_id, &exact) {
+            for off in self.planned_offsets(*ref_id, &exact) {
                 if !seen.insert(off) {
                     shared.insert(off);
                 }
@@ -266,7 +290,7 @@ impl CramIndexedReader {
         let mut out = Vec::new();
         let mut decoded = 0_usize;
         let index = &self.shared.index;
-        let offsets = container_offsets(&index.crai, ref_id, &exact);
+        let offsets = self.planned_offsets(ref_id, &exact);
         let ends = run_ends(&index.starts, &offsets);
         for (i, (&offset, &end)) in offsets.iter().zip(&ends).enumerate() {
             // Only containers shared across jobs need an unfiltered cached decode.
@@ -433,8 +457,8 @@ impl CramIndexedReader {
         &self,
         raw: &RawContainer,
         wanted: &FxHashSet<usize>,
-    ) -> Result<rustc_hash::FxHashMap<usize, BamRecord>, IoError> {
-        let mut out = rustc_hash::FxHashMap::default();
+    ) -> Result<FxHashMap<usize, BamRecord>, IoError> {
+        let mut out = FxHashMap::default();
         let mut nm = NmWindow::default();
         let mut bam = noodles_bam::io::Writer::from(Vec::new());
         self.each_record(raw, |k, rec| {
