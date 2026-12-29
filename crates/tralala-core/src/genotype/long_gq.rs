@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::catalog::LocusSpec;
 use crate::genotype::long_phase::SpanningLongObs;
-use crate::genotype::types::CalledAllele;
+use crate::genotype::types::{CalledAllele, TechMode};
 use crate::num::{f64_to_u32_clamped, u32_to_f64, usize_to_f64};
 
 /// `STR_FLAGS` value of a hom call capped for one-sided +-1-unit reads.
@@ -14,6 +14,11 @@ pub(crate) const HOM_LEAN_FLAG: &str = "LongGqHomLean";
 pub(crate) const SOMATIC_SE_FLAG: &str = "LongGqSomaticSe";
 /// `STR_FLAGS` value of a call capped for an impure mixed-motif allele.
 pub(crate) const MIXED_MOTIF_FLAG: &str = "LongGqMixedMotif";
+
+/// `GQ` cap for a right-censored (`!spanned`) allele when `censored_expansion_supported`.
+const CENSORED_SUPPORTED_GQ: u32 = 22;
+/// `GQ` cap for a right-censored allele on `no_spanning_fallback` with `>= 3` censored reads.
+const CENSORED_NO_SPAN_GQ: u32 = 12;
 
 /// The `"long_gq"` JSON section.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -35,15 +40,21 @@ pub struct LongGqParams {
     /// 3 wrong ones, because `AP` counts the locus' own `CA`/`CAGA` units as unexplained.
     pub mixed_period_impure_units: f64,
     /// `GQ` of an allele counts its size within `max(1, floor(frac * REPCN))` units of the
-    /// call (`0.05`, #83): the 95% CI width enters [`size_gq`] in units of that tolerance. At
-    /// 1000 units no read pins the exact unit, the size to 5 % is what `GQ` can say; under 40
-    /// units the tolerance is 1, the exact-unit `GQ` (like `gq_size_tolerance_frac`, short).
+    /// call (`0.05`, #83): the 95% CI width enters [`Self::tolerant_size_gq`] in units of that
+    /// tolerance. At 1000 units no read pins the exact unit, the size to 5 % is what `GQ` can
+    /// say; under 40 units the tolerance is 1, the exact-unit `GQ` (like `gq_size_tolerance_frac`,
+    /// short).
     pub size_tolerance_frac: f64,
     /// `GQ` is at most the phred chance that the reads' other het/hom reading is the right one,
     /// from the decision's margin times this scale (`1.0`, #44): a call at its threshold gets 3,
-    /// 2 nats from it 9, 3.5 nats from it 15 (the most [`size_gq`] gives, so a clear call keeps
-    /// its `GQ`). Lower is stricter; `0` turns the cap off (`GQ` then says nothing of zygosity).
+    /// 2 nats from it 9, 3.5 nats from it 15. Lower is stricter; `0` turns the cap off (`GQ` then
+    /// says nothing of zygosity).
     pub margin_phred_scale: f64,
+    /// `HiFi` `GQ` by tolerant 95% CI width (`0`, `1..=5`, `6`, `>= 7` tolerance units), fitted
+    /// on real Tier-A HG002 `chr1-18` HiFi against GIAB TR v1.0.1.
+    pub hifi_size_gq: [u32; 4],
+    /// `ONT`/`CLR`/`Auto` `GQ` by tolerant 95% CI width (`[15, 11, 3, 1]`, arm L6).
+    pub ont_size_gq: [u32; 4],
 }
 
 impl LongGqParams {
@@ -55,11 +66,13 @@ impl LongGqParams {
         mixed_period_impure_units: 0.0,
         size_tolerance_frac: 0.05,
         margin_phred_scale: 1.0,
+        hifi_size_gq: [30, 11, 3, 1],
+        ont_size_gq: [15, 11, 3, 1],
     };
 
     /// Validation rules.
     #[must_use]
-    pub(crate) fn rules(&self) -> [(&'static str, bool); 5] {
+    pub(crate) fn rules(&self) -> [(&'static str, bool); 6] {
         [
             (
                 "long_gq.hom_one_sided_share in [0, 1]",
@@ -80,6 +93,10 @@ impl LongGqParams {
             (
                 "long_gq.margin_phred_scale >= 0",
                 self.margin_phred_scale >= 0.0,
+            ),
+            (
+                "long_gq.hifi_size_gq, ont_size_gq in [0, 99] non-increasing",
+                valid_size_table(self.hifi_size_gq) && valid_size_table(self.ont_size_gq),
             ),
         ]
     }
@@ -126,18 +143,87 @@ impl LongGqParams {
         (cap, flags)
     }
 
-    /// [`size_gq`] of `alleles`, each 95% CI width counted in its size tolerance
-    /// ([`Self::size_tolerance_frac`]). Only a spanned, non-somatic allele has a size to be
-    /// within a tolerance of: a censored-read size is a bound, a somatic one a spread's median
-    /// (sim it4P149m: such calls at `GQ` 9 were 48 % within tolerance); they keep one unit.
+    /// `GQ` cap for a right-censored (`!spanned`) allele: `22` when `censored_expansion_supported`
+    /// (`has_spanning && n_censored >= 2`), `12` on `no_spanning_fallback` with `>= 3` censored
+    /// reads, and [`Self::ambiguous_gq`] below.
     #[must_use]
-    pub(crate) fn tolerant_size_gq(&self, alleles: &[CalledAllele]) -> u32 {
-        size_gq(alleles.iter().map(|a| {
-            let sized = super::single::spanned(a) && !a.somatic_sd.is_some_and(|sd| sd > 0.0);
-            let frac = if sized { self.size_tolerance_frac } else { 0.0 };
-            let tol = f64_to_u32_clamped((frac * u32_to_f64(a.repcn)).floor());
-            a.ci_hi.saturating_sub(a.ci_lo).div_euclid(tol.max(1))
-        }))
+    pub(crate) const fn censored_gq_cap(&self, has_spanning: bool, n_censored: usize) -> u32 {
+        if has_spanning && n_censored >= 2 {
+            CENSORED_SUPPORTED_GQ
+        } else if !has_spanning && n_censored >= 3 {
+            CENSORED_NO_SPAN_GQ
+        } else {
+            self.ambiguous_gq
+        }
+    }
+
+    /// Size-uncertainty `GQ` table for `tech`: `HiFi` uses [`Self::hifi_size_gq`]; `ONT`, `CLR`,
+    /// and `Auto` keep [`Self::ont_size_gq`].
+    #[must_use]
+    pub(crate) const fn size_table(&self, tech: TechMode) -> [u32; 4] {
+        match tech {
+            TechMode::HiFi => self.hifi_size_gq,
+            TechMode::Ont | TechMode::Clr | TechMode::Auto | TechMode::ShortRead => {
+                self.ont_size_gq
+            }
+        }
+    }
+
+    /// Size-uncertainty `GQ` across `alleles` for `tech`, counting each spanned non-somatic
+    /// allele's 95% CI width in units of `max(1, floor(size_tolerance_frac * REPCN))` (#83).
+    /// Censored (`!spanned`) alleles receive `censored_cap` bounded by `size_table(tech)[0]`
+    /// rather than being filtered out into `.max().unwrap_or(0)` or crushed by their bound CI.
+    #[must_use]
+    pub(crate) fn tolerant_size_gq(
+        &self,
+        alleles: &[CalledAllele],
+        tech: TechMode,
+        censored_cap: u32,
+    ) -> u32 {
+        let table = self.size_table(tech);
+        alleles
+            .iter()
+            .map(|a| self.allele_size_gq(a, table, censored_cap))
+            .min()
+            .unwrap_or(0)
+    }
+
+    fn allele_size_gq(&self, a: &CalledAllele, table: [u32; 4], censored_cap: u32) -> u32 {
+        let somatic = a.somatic_sd.is_some_and(|sd| sd > 0.0);
+        if !super::single::spanned(a) {
+            let cap = censored_cap.min(table[0]);
+            return if somatic {
+                cap.min(size_gq_for_width(a.ci_hi.saturating_sub(a.ci_lo), table))
+            } else {
+                cap
+            };
+        }
+        let frac = if somatic {
+            0.0
+        } else {
+            self.size_tolerance_frac
+        };
+        let tol = f64_to_u32_clamped((frac * u32_to_f64(a.repcn)).floor()).max(1);
+        let width = a.ci_hi.saturating_sub(a.ci_lo).div_euclid(tol);
+        size_gq_for_width(width, table)
+    }
+
+    /// Applies size, diploid-hom dropout, censored, and ambiguity `GQ` caps to a long-read call.
+    #[must_use]
+    pub(crate) fn apply_caps(
+        &self,
+        gq: u32,
+        (locus, tech): (&LocusSpec, TechMode),
+        (spanning, n_censored): (&[SpanningLongObs], usize),
+        alleles: &[CalledAllele],
+    ) -> (u32, Vec<&'static str>) {
+        let cens_cap = self.censored_gq_cap(!spanning.is_empty(), n_censored);
+        let (flag_cap, flags) = self.call_cap(locus, spanning, alleles);
+        let capped = gq
+            .min(self.tolerant_size_gq(alleles, tech, cens_cap))
+            .min(hom_dropout_cap(spanning, alleles))
+            .min(flag_cap);
+        (capped, flags)
     }
 
     fn one_sided_hom(&self, alleles: &[CalledAllele], span_units: &[u32]) -> bool {
@@ -180,15 +266,68 @@ impl Default for LongGqParams {
     }
 }
 
-/// Genotype quality from size uncertainty: phred of the wrong-genotype share for the widest
-/// allele 95% CI, fit on iter-003 ONT wgs (n=500; sim HiFi is biased, ONT matches real):
-/// width 0 → .03, 1–5 → ~.07, 6 → .53, ≥7 → ~.85 (arm L6). Caps the BIC phasing margin.
-fn size_gq(ci_widths: impl IntoIterator<Item = u32>) -> u32 {
-    match ci_widths.into_iter().max().unwrap_or(0) {
-        0 => 15,
-        1..=5 => 11,
-        6 => 3,
-        _ => 1,
+/// Whether a 4-bin `size_gq` table has entries in `0..=99` and is monotonically non-increasing.
+fn valid_size_table(t: [u32; 4]) -> bool {
+    t.iter().all(|&q| q <= 99) && t.windows(2).all(|w| w[0] >= w[1])
+}
+
+fn hom_dropout_gq_iter<'a>(obs: impl Iterator<Item = &'a SpanningLongObs>) -> u32 {
+    let (mut n, mut hp1, mut hp2) = (0_usize, 0_usize, 0_usize);
+    for o in obs {
+        n += 1;
+        match o.hp {
+            Some(1) => hp1 += 1,
+            Some(2) => hp2 += 1,
+            _ => {}
+        }
+    }
+    if hp1 >= 2 && hp2 >= 2 {
+        return u32::MAX;
+    }
+    if n <= 1 {
+        return 0;
+    }
+    let phred = 10.0 * usize_to_f64(n - 1) * std::f64::consts::LOG10_2;
+    f64_to_u32_clamped(phred.round()).min(99)
+}
+
+/// Binomial allele-dropout Phred cap `-10 * log10(0.5^(n - 1))` for a diploid/polyploid
+/// spanning call; returns `u32::MAX` (no cap) when both `HP=1` and `HP=2` have `>= 2` reads.
+#[must_use]
+pub(crate) fn hom_dropout_gq(spanning: &[SpanningLongObs]) -> u32 {
+    hom_dropout_gq_iter(spanning.iter())
+}
+
+/// Applies [`hom_dropout_gq`] to homozygous diploid/polyploid spanning calls using spanning reads
+/// consistent with the called allele; returns `u32::MAX` for haploid, het, or no-spanning calls.
+#[must_use]
+pub(crate) fn hom_dropout_cap(spanning: &[SpanningLongObs], alleles: &[CalledAllele]) -> u32 {
+    let hom = alleles.len() >= 2
+        && alleles
+            .windows(2)
+            .all(|w| super::super::hemizygous::one_allele(&w[0], &w[1]));
+    let Some(a) = alleles.first().filter(|_| hom && !spanning.is_empty()) else {
+        return u32::MAX;
+    };
+    let tol = f64_to_u32_clamped((0.05 * u32_to_f64(a.repcn)).floor()).max(2);
+    let (lo, hi) = (a.ci_lo.saturating_sub(tol), a.ci_hi.saturating_add(tol));
+    let consistent = spanning
+        .iter()
+        .filter(|o| (lo..=hi).contains(&o.decomp.repcn));
+    if consistent.clone().next().is_some() {
+        hom_dropout_gq_iter(consistent)
+    } else {
+        hom_dropout_gq(spanning)
+    }
+}
+
+/// Genotype quality from a single allele's tolerant 95% CI width using `table`.
+pub(crate) const fn size_gq_for_width(width: u32, table: [u32; 4]) -> u32 {
+    match width {
+        0 => table[0],
+        1..=5 => table[1],
+        6 => table[2],
+        _ => table[3],
     }
 }
 

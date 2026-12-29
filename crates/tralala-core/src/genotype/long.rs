@@ -203,6 +203,64 @@ fn try_cluster_consensus(
     })
 }
 
+/// Scales a medoid read's `allele_bp` consistently to `target_u` when `medoid_u != target_u` (#17).
+fn scaled_medoid_bp(medoid_u: u32, medoid_bp: u32, target_u: u32, unit_bp: u32) -> u32 {
+    let unit_bp = unit_bp.max(1);
+    match target_u.cmp(&medoid_u) {
+        std::cmp::Ordering::Equal => medoid_bp,
+        std::cmp::Ordering::Greater => {
+            medoid_bp.saturating_add((target_u - medoid_u).saturating_mul(unit_bp))
+        }
+        std::cmp::Ordering::Less => {
+            let shrunk = medoid_bp.saturating_sub((medoid_u - target_u).saturating_mul(unit_bp));
+            if shrunk > 0 || target_u == 0 {
+                shrunk
+            } else {
+                target_u.saturating_mul(unit_bp)
+            }
+        }
+    }
+}
+
+fn medoid_fallback_allele(
+    cluster: &[&SpanningLongObs],
+    (target_u, ci): (u32, (u32, u32)),
+    (locus, win_b_id): (&LocusSpec, &str),
+    (som_opt, cpg_meth, units_sorted): (Option<f64>, Option<f64>, &[u32]),
+) -> CalledAllele {
+    let medoid = cluster
+        .iter()
+        .min_by_key(|o| o.decomp.repcn.abs_diff(target_u))
+        .copied()
+        .unwrap_or(cluster[0]);
+    let allele_bp = scaled_medoid_bp(
+        medoid.decomp.repcn,
+        medoid.decomp.allele_bp,
+        target_u,
+        locus.primary_motif_len,
+    );
+    let motif_counts = if medoid.decomp.repcn == target_u || medoid.decomp.motif_counts.len() != 1 {
+        medoid.decomp.motif_counts.clone()
+    } else {
+        vec![target_u]
+    };
+    CalledAllele {
+        repcn: target_u,
+        ci_lo: ci.0.min(target_u),
+        ci_hi: ci.1.max(target_u),
+        allele_bp,
+        motif_counts,
+        branch_id: win_b_id.to_owned(),
+        alt_seq: Some(medoid.repeat_seq.clone()),
+        class_resolved: true,
+        purity: Some(medoid.decomp.purity),
+        somatic_sd: som_opt,
+        cpg_meth,
+        spread: UnitSpread::from_sorted(units_sorted),
+        km_sized: false,
+    }
+}
+
 fn call_spanning_cluster(
     cluster: &[&SpanningLongObs],
     locus: &LocusSpec,
@@ -243,26 +301,12 @@ fn call_spanning_cluster(
         return allele;
     }
 
-    let medoid = cluster
-        .iter()
-        .min_by_key(|o| o.decomp.repcn.abs_diff(target_u))
-        .copied()
-        .unwrap_or(cluster[0]);
-    CalledAllele {
-        repcn: target_u,
-        ci_lo: ci.0.min(target_u),
-        ci_hi: ci.1.max(target_u),
-        allele_bp: medoid.decomp.allele_bp,
-        motif_counts: medoid.decomp.motif_counts.clone(),
-        branch_id: win_b_id.to_owned(),
-        alt_seq: Some(medoid.repeat_seq.clone()),
-        class_resolved: true,
-        purity: Some(medoid.decomp.purity),
-        somatic_sd: som_opt,
-        cpg_meth,
-        spread: UnitSpread::from_sorted(&units_sorted),
-        km_sized: false,
-    }
+    medoid_fallback_allele(
+        cluster,
+        (target_u, ci),
+        (locus, win_b_id),
+        (som_opt, cpg_meth, &units_sorted),
+    )
 }
 
 fn solve_polyploid_long(
@@ -471,10 +515,12 @@ fn long_locus_call(job: &LocusJob<'_>, profile: &SampleProfile) -> LocusCall {
         }
     }
     sort_coupled_alleles(&mut alleles);
-    let long_gq = &profile.short_model.long_gq;
-    let gq = gq.min(long_gq.tolerant_size_gq(&alleles));
-    let (gq_cap, gq_flags) = long_gq.call_cap(job.locus, &spanning, &alleles);
-    let gq = gq.min(gq_cap);
+    let (gq, gq_flags) = profile.short_model.long_gq.apply_caps(
+        gq,
+        (job.locus, profile.tech),
+        (&spanning, censored.len()),
+        &alleles,
+    );
 
     let none_u = profile.short_model.mut_default_units_per_hap;
     let mean_u = crate::repeat_mut::short_call::mean_units(&alleles, none_u);
