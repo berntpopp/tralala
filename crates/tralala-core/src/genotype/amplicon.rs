@@ -29,7 +29,91 @@ use crate::repeat_mut::evaluate_short_locus_mut;
 const AMPLICON_LENGTH_ALPHA: f64 = 1.5e-4;
 const CHIMERA_PI: f64 = 0.02;
 const CHIMERA_UNIFORM_PROB: f64 = 1e-3;
+/// Minimum identical-column multiplicity before collapsing enclosing reads to `k * ln(mix)`.
+const ENCL_COLLAPSE_MIN_MULT: usize = 16;
 
+/// Post-table bitwise-deduplicated amplicon enclosing columns (`k >= 16`), stored state-major
+/// (`probs[state * mults.len() + col]`).
+#[derive(Default)]
+struct CollapsedEncl {
+    mults: Vec<f64>,
+    probs: Vec<f64>,
+}
+
+impl CollapsedEncl {
+    #[inline]
+    fn row(&self, state: usize) -> &[f64] {
+        let cols = self.mults.len();
+        &self.probs[state * cols..(state + 1) * cols]
+    }
+}
+
+fn col_hash(states: &[AmpliconState], r_i: usize) -> u64 {
+    let mut h = 0xcbf2_9ce4_8422_2325_u64;
+    for st in states {
+        h ^= st.encl_probs[r_i].to_bits();
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    h
+}
+
+fn col_bits_cmp(states: &[AmpliconState], a: usize, b: usize) -> std::cmp::Ordering {
+    for st in states {
+        let cmp = st.encl_probs[a].to_bits().cmp(&st.encl_probs[b].to_bits());
+        if cmp != std::cmp::Ordering::Equal {
+            return cmp;
+        }
+    }
+    std::cmp::Ordering::Equal
+}
+
+/// Deterministically collapses bit-identical enclosing columns with multiplicity `>= 16`.
+fn collapse_enclosing_columns(states: &mut [AmpliconState]) -> CollapsedEncl {
+    let n_reads = states.first().map_or(0, |s| s.encl_probs.len());
+    if states.is_empty() || n_reads < ENCL_COLLAPSE_MIN_MULT {
+        return CollapsedEncl::default();
+    }
+    let mut order: Vec<(u64, usize)> = (0..n_reads).map(|r| (col_hash(states, r), r)).collect();
+    order.sort_unstable_by(|&(ha, a), &(hb, b)| {
+        ha.cmp(&hb)
+            .then_with(|| col_bits_cmp(states, a, b))
+            .then_with(|| a.cmp(&b))
+    });
+    let mut collapsed = vec![false; n_reads];
+    let mut groups: Vec<(usize, usize)> = Vec::new();
+    let mut i = 0;
+    while i < n_reads {
+        let (h0, r0) = order[i];
+        let mut j = i + 1;
+        while j < n_reads && order[j].0 == h0 && col_bits_cmp(states, r0, order[j].1).is_eq() {
+            j += 1;
+        }
+        if j - i >= ENCL_COLLAPSE_MIN_MULT {
+            groups.push((r0, j - i));
+            for &(_, r) in &order[i..j] {
+                collapsed[r] = true;
+            }
+        }
+        i = j;
+    }
+    if groups.is_empty() {
+        return CollapsedEncl::default();
+    }
+    let mults: Vec<f64> = groups.iter().map(|&(_, k)| usize_to_f64(k)).collect();
+    let mut probs = Vec::with_capacity(states.len() * groups.len());
+    for st in states.iter_mut() {
+        probs.extend(groups.iter().map(|&(r, _)| st.encl_probs[r]));
+        let mut keep_idx = 0;
+        st.encl_probs.retain(|_| {
+            let keep = !collapsed[keep_idx];
+            keep_idx += 1;
+            keep
+        });
+    }
+    CollapsedEncl { mults, probs }
+}
+
+#[derive(Clone)]
 struct AmpliconState {
     repcn: u32,
     len_bp: u32,
@@ -156,22 +240,37 @@ fn build_amplicon_states(
     states
 }
 
-fn score_amplicon_tuple(indices: &[usize], states: &[AmpliconState], n_non_encl: usize) -> f64 {
+fn score_amplicon_tuple_collapsed(
+    indices: &[usize],
+    states: &[AmpliconState],
+    collapsed: &CollapsedEncl,
+    n_non_encl: usize,
+) -> f64 {
     let w_sum: f64 = indices
         .iter()
         .map(|&i| states[i].amp_weight)
         .sum::<f64>()
         .max(1e-12);
+    let mut weights = [0.0_f64; 3];
     let mut ll = 0.0_f64;
-    for &i in indices {
+    for (slot, &i) in indices.iter().enumerate() {
+        if let Some(w) = weights.get_mut(slot) {
+            *w = states[i].amp_weight / w_sum;
+        }
         ll += 0.15 * states[i].ln_prior;
     }
+    let weight_of = |slot: usize, g_i: usize| {
+        weights
+            .get(slot)
+            .copied()
+            .unwrap_or_else(|| states[g_i].amp_weight / w_sum)
+    };
     let mut acc = LnProduct::from_ln(ll);
     let mut add = |probs: fn(&AmpliconState) -> &[f64]| {
         for r_i in 0..states.first().map_or(0, |s| probs(s).len()) {
             let mut sig = 0.0_f64;
-            for &g_i in indices {
-                sig += (states[g_i].amp_weight / w_sum) * probs(&states[g_i])[r_i];
+            for (slot, &g_i) in indices.iter().enumerate() {
+                sig += weight_of(slot, g_i) * probs(&states[g_i])[r_i];
             }
             let mix = (1.0 - CHIMERA_PI).mul_add(sig, CHIMERA_PI * CHIMERA_UNIFORM_PROB);
             acc.push(mix);
@@ -180,15 +279,28 @@ fn score_amplicon_tuple(indices: &[usize], states: &[AmpliconState], n_non_encl:
     add(|s| &s.encl_probs);
     add(|s| &s.bound_weights);
     ll = acc.ln();
+    for (c_i, &mult) in collapsed.mults.iter().enumerate() {
+        let mut sig = 0.0_f64;
+        for (slot, &g_i) in indices.iter().enumerate() {
+            sig += weight_of(slot, g_i) * collapsed.row(g_i)[c_i];
+        }
+        let mix = (1.0 - CHIMERA_PI).mul_add(sig, CHIMERA_PI * CHIMERA_UNIFORM_PROB);
+        ll += mult * mix.max(1e-300).ln();
+    }
     if n_non_encl > 0 {
         let mut sig_ne = 0.0_f64;
-        for &g_i in indices {
-            sig_ne += (states[g_i].amp_weight / w_sum) * states[g_i].non_encl_prob;
+        for (slot, &g_i) in indices.iter().enumerate() {
+            sig_ne += weight_of(slot, g_i) * states[g_i].non_encl_prob;
         }
         let mix_ne = (1.0 - CHIMERA_PI).mul_add(sig_ne, CHIMERA_PI * CHIMERA_UNIFORM_PROB);
         ll += usize_to_f64(n_non_encl) * mix_ne.max(1e-300).ln();
     }
     ll
+}
+
+#[cfg(test)]
+fn score_amplicon_tuple(indices: &[usize], states: &[AmpliconState], n_non_encl: usize) -> f64 {
+    score_amplicon_tuple_collapsed(indices, states, &CollapsedEncl::default(), n_non_encl)
 }
 
 fn hpd_from_map(marg: &BTreeMap<u32, f64>, best_c: u32) -> (u32, u32) {
@@ -210,13 +322,14 @@ fn hpd_from_map(marg: &BTreeMap<u32, f64>, best_c: u32) -> (u32, u32) {
 
 fn solve_amplicon_posterior(
     ploidy: (usize, usize),
-    states: &[AmpliconState],
+    states: &mut [AmpliconState],
     n_non_encl: usize,
 ) -> (Vec<usize>, Vec<BTreeMap<u32, f64>>, u32) {
+    let collapsed = collapse_enclosing_columns(states);
     let post = solve_tuples(
         states.len(),
         ploidy,
-        |idx| score_amplicon_tuple(idx, states, n_non_encl),
+        |idx| score_amplicon_tuple_collapsed(idx, states, &collapsed, n_non_encl),
         (|i| states[i].repcn, |_| 0, |_| (0, 0)),
     );
     (post.map_indices, post.order_marginals, post.gq)
@@ -321,11 +434,11 @@ pub(crate) fn genotype_amplicon_locus(job: &LocusJob<'_>, profile: &SampleProfil
         0.0
     };
     let bounds = Bounds::new(&frags, profile);
-    let states = build_amplicon_states(&branches, (&frags, &bounds), profile, alpha);
+    let mut states = build_amplicon_states(&branches, (&frags, &bounds), profile, alpha);
     let pirr_cnt: usize = frags.local_paired_irrs.values().map(BTreeSet::len).sum();
     let n_non_encl = frags.anchored_irrs.len() + pirr_cnt;
     let (map, margs, gq) =
-        solve_amplicon_posterior((job.ploidy, p.triploid_top_k), &states, n_non_encl);
+        solve_amplicon_posterior((job.ploidy, p.triploid_top_k), &mut states, n_non_encl);
     let (mut alleles, open_bp, longer) = call_alleles(
         job.locus,
         (&states, &map, &margs),
@@ -383,7 +496,7 @@ mod tests {
     #[test]
     fn amplicon_triploid_solves_three_distinct_alleles() {
         let read_allele: Vec<u32> = [20, 25, 30].iter().flat_map(|&u| [u; 10]).collect();
-        let states: Vec<AmpliconState> = [20_u32, 25, 30]
+        let mut states: Vec<AmpliconState> = [20_u32, 25, 30]
             .iter()
             .map(|&c| AmpliconState {
                 repcn: c,
@@ -399,7 +512,7 @@ mod tests {
                 non_encl_prob: 1e-3,
             })
             .collect();
-        let (idx, margs, gq) = solve_amplicon_posterior((3, 28), &states, 0);
+        let (idx, margs, gq) = solve_amplicon_posterior((3, 28), &mut states, 0);
         let got: Vec<u32> = idx.iter().map(|&i| states[i].repcn).collect();
         assert_eq!(got, vec![20, 25, 30]);
         assert_eq!(margs.len(), 3);
@@ -469,5 +582,71 @@ mod tests {
             "two_AGG states below its floor: {below:?}"
         );
         Ok(())
+    }
+
+    #[test]
+    fn collapsed_enclosing_columns_match_uncollapsed_and_are_order_invariant() {
+        use crate::rng::RngStream;
+        // 4 groups >= 16 (850, 850, 120, 120), 1 group == 15 (stays uncollapsed), 45 unique reads.
+        let mut obs: Vec<(u32, f64)> = Vec::with_capacity(2_000);
+        obs.extend(std::iter::repeat_n((20, 1.0), 850));
+        obs.extend(std::iter::repeat_n((25, 1.0), 850));
+        obs.extend(std::iter::repeat_n((19, 1.0), 120));
+        obs.extend(std::iter::repeat_n((24, 1.0), 120));
+        obs.extend(std::iter::repeat_n((21, 1.0), 15));
+        for i in 0..45_u32 {
+            obs.push((20 + (i % 6), 0.99 - f64::from(i) * 1e-3));
+        }
+        let mk_states = |reads: &[(u32, f64)]| -> Vec<AmpliconState> {
+            (18_u32..=27)
+                .map(|c| AmpliconState {
+                    repcn: c,
+                    len_bp: 3 * c,
+                    branch_idx: 0,
+                    ln_prior: -0.02 * f64::from(c),
+                    amp_weight: (-AMPLICON_LENGTH_ALPHA * f64::from(3 * c)).exp(),
+                    encl_probs: reads
+                        .iter()
+                        .map(|&(u, fit)| {
+                            let st = match u.abs_diff(c) {
+                                0 => 0.88,
+                                1 => 0.05,
+                                2 => 0.01,
+                                _ => 1e-4,
+                            };
+                            fit * st
+                        })
+                        .collect(),
+                    bound_weights: vec![0.4, 0.2],
+                    non_encl_prob: 1e-3,
+                })
+                .collect()
+        };
+        let orig = mk_states(&obs);
+        let mut col_states = orig.clone();
+        let collapsed = collapse_enclosing_columns(&mut col_states);
+        assert_eq!(collapsed.mults.len(), 4);
+        assert_eq!(col_states[0].encl_probs.len(), 60);
+
+        for tuple in [&[2_usize][..], &[2, 7][..], &[2, 2][..], &[1, 2, 7][..]] {
+            let want = score_amplicon_tuple(tuple, &orig, 12);
+            let got = score_amplicon_tuple_collapsed(tuple, &col_states, &collapsed, 12);
+            assert!(
+                (got - want).abs() <= 1e-11 * want.abs().max(1.0),
+                "tuple {tuple:?}: got {got} vs want {want}"
+            );
+        }
+        // Order invariance across shuffled reads.
+        let mut shuffled = obs;
+        let mut rng = RngStream::new(99, "amp-collapse-shuffle");
+        for i in (1..shuffled.len()).rev() {
+            let j = usize::try_from(rng.below(i as u64 + 1)).unwrap_or(0);
+            shuffled.swap(i, j);
+        }
+        let mut shuf_states = mk_states(&shuffled);
+        let shuf_col = collapse_enclosing_columns(&mut shuf_states);
+        let bits = |v: &[f64]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+        assert_eq!(bits(&collapsed.mults), bits(&shuf_col.mults));
+        assert_eq!(bits(&collapsed.probs), bits(&shuf_col.probs));
     }
 }
