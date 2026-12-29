@@ -539,13 +539,20 @@ fn decide_two_cluster_phase(
     let close =
         c0.modal_branch == c1.modal_branch && (c0.mu_units - c1.mu_units).abs() <= min_unit_diff;
     let close_unphased_noise = !has_phase_evidence && close && c0.weight.min(c1.weight) < 0.30;
+    // An unphased cluster below `long_min_allele_reads` (e.g. a single outlier read at 324x)
+    // cannot pass `supported_split` and must not crush homozygote GQ via a near-threshold EM fit.
+    let c0_hard = resp.iter().filter(|&&r| r >= 0.5).count();
+    let hard_minor = c0_hard.min(n - c0_hard);
+    let unphased_outlier =
+        !has_phase_evidence && hard_minor < usize::try_from(p.long_min_allele_reads).unwrap_or(2);
+    let unphased_veto = close_unphased_noise || unphased_outlier;
     // Haplotags and flank SNVs prove two haplotypes, not two lengths (#95).
     let modes_of = (use_meth, p.long_het_shared_mode_share);
     let same_length =
         has_phase_evidence && close && modes::shared_majority_mode(obs, (&c0, &c1), modes_of);
-    let is_het = !close_unphased_noise && !same_length && delta_ll > bic_threshold;
+    let is_het = !unphased_veto && !same_length && delta_ll > bic_threshold;
     let one_length = same_length || (has_phase_evidence && equal_units(&c0, &c1));
-    let margin = if close_unphased_noise {
+    let margin = if unphased_veto {
         (bic_threshold - delta_ll)
             .max(0.0)
             .max(stutter_veto_margin(&resp))

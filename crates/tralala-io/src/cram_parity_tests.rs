@@ -206,6 +206,64 @@ fn a_slice_without_an_extent_decodes_cleanly_and_noodles_fallback_explains() -> 
     Ok(())
 }
 
+/// Regression (#73): probing `span == 0` containers learns each container's exact max alignment
+/// end so downstream queries skip finished upstream containers while never missing a read that
+/// extends past the next slice's `alignment_start` or lies in the last slice on the contig.
+#[test]
+fn span_zero_probing_skips_finished_containers_without_dropping_boundary_reads() -> TestResult {
+    let dir = fixture_dir();
+    let mut c = CramIndexedReader::open(&dir.join("no_extent.cram"), &dir.join("r.fa"))?;
+    let mut b = BamIndexedReader::open(dir.join("reads.bam"))?;
+    let refs = contigs_of(&dir.join("r.fa"))?;
+    let span0_starts: Vec<(u64, u64)> = c
+        .shared
+        .index
+        .crai
+        .iter()
+        .filter(|r| r.reference_sequence_id() == Some(0) && r.alignment_span() == 0)
+        .filter_map(|r| {
+            Some((
+                u64::try_from(usize::from(r.alignment_start()?)).ok()?,
+                r.offset(),
+            ))
+        })
+        .collect();
+    assert!(span0_starts.len() >= 4, "{span0_starts:?}");
+    let mut distinct_offs: Vec<u64> = span0_starts.iter().map(|&(_, o)| o).collect();
+    distinct_offs.sort_unstable();
+    distinct_offs.dedup();
+    assert_eq!(distinct_offs.len(), 3, "{distinct_offs:?}");
+    let (last_start, last_off) = span0_starts.last().copied().unwrap_or((0, 0));
+    // Querying past earlier containers' reads must skip finished upstream containers (only 1 of 3).
+    let late_iv = [(last_start + 200, last_start + 500)];
+    let want = b.fetch_intervals_by_id(0, &late_iv)?;
+    let before = crate::io_stats::thread_counts()[1];
+    let got = c.fetch_intervals_by_id(0, &late_iv)?;
+    let decoded = crate::io_stats::thread_counts()[1] - before;
+    assert_eq!(got.len(), want.len());
+    for (x, y) in got.iter().zip(&want) {
+        assert_eq!(*x, as_cram(y, x, &refs, true));
+    }
+    assert_eq!(
+        decoded,
+        1,
+        "expected span==0 probing to decode only the last container, decoded {decoded} of {}",
+        distinct_offs.len()
+    );
+    assert_eq!(c.planned_offsets(0, &late_iv), vec![last_off]);
+    // Exact BAM parity across every slice boundary (start-1..start+200) and past the last slice.
+    for &(s, _) in &span0_starts {
+        let iv = [(s.saturating_sub(50), s + 200)];
+        let want = b.fetch_intervals_by_id(0, &iv)?;
+        let got = c.fetch_intervals_by_id(0, &iv)?;
+        assert_eq!(got.len(), want.len(), "boundary {s}");
+        for (x, y) in got.iter().zip(&want) {
+            assert_eq!(*x, as_cram(y, x, &refs, true), "boundary {s}");
+        }
+    }
+    Ok(())
+}
+
 #[test]
 fn read_cram_header_works_without_crai_or_fasta() -> TestResult {
     let dir = std::env::temp_dir().join(format!("tralala_cram_hdr_{}", std::process::id()));

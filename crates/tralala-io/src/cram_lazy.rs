@@ -3,15 +3,18 @@
 //! again only for the records the caller keeps whole (only those are re-encoded), or wholly when
 //! the light decode lacks a codec of it.
 
-use std::io::Seek as _;
+use std::collections::BTreeMap;
+use std::fs::File;
+use std::io::{BufReader, Seek as _};
 use std::sync::{Arc, Mutex};
 
 use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 
+use super::cram_io::probe_one_span_zero;
 use super::{
-    CramIndexedReader, DecodedContainer, NmWindow, RawContainer, container_offsets, overlaps_any,
-    run_ends, synthetic_offset,
+    CramIndexedReader, DecodedContainer, NmWindow, RawContainer, container_offsets,
+    container_offsets_bounded, overlaps_any, run_ends, synthetic_offset,
 };
 use crate::IoError;
 use crate::bam::BamRecord;
@@ -80,7 +83,7 @@ impl CramIndexedReader {
         let mut seen = FxHashSet::default();
         let mut out = Vec::new();
         let index = &self.shared.index;
-        let offsets = container_offsets(&index.crai, ref_id, &exact);
+        let offsets = self.planned_offsets(ref_id, &exact);
         let ends = run_ends(&index.starts, &offsets);
         let plan: Vec<(u64, Option<u64>)> = offsets.into_iter().zip(ends).collect();
         let hit = |id: Option<usize>, span: Option<(u64, u64)>| {
@@ -220,7 +223,7 @@ impl CramIndexedReader {
         let mut out = Vec::new();
         let mut decoded = 0_usize;
         let index = &self.shared.index;
-        let offsets = container_offsets(&index.crai, ref_id, &exact);
+        let offsets = self.planned_offsets(ref_id, &exact);
         let ends = run_ends(&index.starts, &offsets);
         let n = offsets.len();
         let plan: Vec<Planned> = (offsets.into_iter().zip(ends).enumerate())
@@ -401,6 +404,104 @@ impl CramIndexedReader {
             full: Mutex::new(None),
             kept: Mutex::default(),
         })
+    }
+
+    /// Container offsets overlapping sorted disjoint `exact` intervals on `ref_id`, probing
+    /// `span == 0` slices once at header-only level so finished upstream containers are skipped.
+    pub(super) fn planned_offsets(&self, ref_id: usize, exact: &[(u64, u64)]) -> Vec<u64> {
+        if !self.shared.index.has_span_zero || !self.own_codecs {
+            return container_offsets(&self.shared.index.crai, ref_id, exact);
+        }
+        if let Some(&(_, max_e)) = exact.last() {
+            self.resolve_span_zero(&[(ref_id, max_e)]);
+        }
+        let Ok(ends) = self.shared.span_zero_ends.read() else {
+            return container_offsets(&self.shared.index.crai, ref_id, exact);
+        };
+        container_offsets_bounded(&self.shared.index.crai, ref_id, exact, Some(&ends))
+    }
+
+    /// Probes every uncached `span == 0` container upstream of `limits` (`(ref_id, max_end)`)
+    /// once in parallel via header-only decode (`DecodeLevel::Headers`, no FASTA I/O) and caches
+    /// each container's exact max 1-based alignment end per contig.
+    pub(super) fn resolve_span_zero(&self, limits: &[(usize, u64)]) {
+        if !self.shared.index.has_span_zero
+            || !self.own_codecs
+            || self.missing_span_zero(limits).is_empty()
+        {
+            return;
+        }
+        let Ok(_guard) = self.shared.span_probe_lock.lock() else {
+            return;
+        };
+        let missing = self.missing_span_zero(limits);
+        if missing.is_empty() {
+            return;
+        }
+        let path = &self.shared.path;
+        let probed: Vec<(u64, Vec<(usize, u64)>)> = missing
+            .par_iter()
+            .map_init(
+                || {
+                    File::open(path)
+                        .ok()
+                        .map(|f| BufReader::with_capacity(4096, f))
+                },
+                |reader, (offset, refs)| {
+                    let r = reader.as_mut()?;
+                    probe_one_span_zero(r, *offset, refs).map(|ends| (*offset, ends))
+                },
+            )
+            .flatten()
+            .collect();
+        if let Ok(mut map) = self.shared.span_zero_ends.write() {
+            for (offset, ends) in probed {
+                for (rid, max_end) in ends {
+                    let entry = map.entry((offset, rid)).or_insert(0);
+                    *entry = (*entry).max(max_end);
+                }
+            }
+        }
+    }
+
+    /// Distinct uncached `span == 0` container offsets upstream of `limits`, with all `span == 0`
+    /// contigs present at each container offset so multi-contig containers are probed once.
+    fn missing_span_zero(&self, limits: &[(usize, u64)]) -> Vec<(u64, Vec<usize>)> {
+        let mut max_by_ref: FxHashMap<usize, u64> = FxHashMap::default();
+        for &(rid, max_e) in limits {
+            let entry = max_by_ref.entry(rid).or_insert(0);
+            *entry = (*entry).max(max_e);
+        }
+        let Ok(known) = self.shared.span_zero_ends.read() else {
+            return Vec::new();
+        };
+        let mut by_off: BTreeMap<u64, Vec<usize>> = BTreeMap::new();
+        let mut need = FxHashSet::default();
+        for r in &self.shared.index.crai {
+            let (Some(id), Some(start)) = (r.reference_sequence_id(), r.alignment_start()) else {
+                continue;
+            };
+            if r.alignment_span() != 0 {
+                continue;
+            }
+            let Ok(start) = u64::try_from(usize::from(start)) else {
+                continue;
+            };
+            let off = r.offset();
+            if max_by_ref.get(&id).is_some_and(|&max_e| start <= max_e)
+                && !known.contains_key(&(off, id))
+            {
+                need.insert(off);
+            }
+            let refs = by_off.entry(off).or_default();
+            if !refs.contains(&id) {
+                refs.push(id);
+            }
+        }
+        by_off
+            .into_iter()
+            .filter(|(off, _)| need.contains(off))
+            .collect()
     }
 
     /// Direct `CRAM` 3.0/3.1 decode of a container (`None` when it uses a codec or encoding only
