@@ -7,6 +7,7 @@ use crate::genotype::branch_calib::calibrate_branch_offset;
 use crate::genotype::calibrate::SampleProfile;
 use crate::genotype::fragment::ClassifiedFragments;
 use crate::genotype::params::ShortModelParams;
+use crate::genotype::repeat_piece::is_locus_repeat_substring;
 use crate::genotype::uncounted_states::{UncountedRuns, uncounted_runs};
 use crate::genotype::unit_kmers::{UnitKmers, is_exact_periodic_subrepeat};
 use crate::genotype::weak_anchor::edge_units;
@@ -25,6 +26,8 @@ pub(crate) struct ActiveBranch {
     pub(crate) grid_floor_units: u32,
     pub(crate) counted_fixed_bp: u32,
     pub(crate) uncounted_bp: u32,
+    /// Fixed / gap / choice literal bases that are not repeat-like (excluded from in-repeat rates).
+    pub(crate) non_repeat_bp: u32,
     pub(crate) unit_bp: u32,
     /// Intercept in bp: read-calibrated (mixed unit lengths) or the reference's part unit.
     pub(crate) bp_offset: i32,
@@ -135,6 +138,7 @@ struct BranchAccum {
     min_counted_units: u32,
     counted_fixed_bp: u32,
     uncounted_bp: u32,
+    non_repeat_bp: u32,
     counted_unit_lens: Vec<u32>,
     canon_set: BTreeSet<Vec<u8>>,
     unit_seqs: Vec<Vec<u8>>,
@@ -193,6 +197,40 @@ fn accumulate_repeat_geom(
     }
 }
 
+fn non_repeat_seg_bp(seg: &CompiledSegment, ctx: (&LocusSpec, &ShortModelParams)) -> u32 {
+    match seg {
+        CompiledSegment::Fixed { seq, .. } => {
+            if !seq.is_empty() && !is_locus_repeat_substring(seq, ctx) {
+                u32::try_from(seq.len()).unwrap_or(0)
+            } else {
+                0
+            }
+        }
+        CompiledSegment::Choice { options, .. } => options
+            .iter()
+            .max_by(|a, b| a.1.total_cmp(&b.1))
+            .filter(|(s, _)| !s.is_empty() && !is_locus_repeat_substring(s, ctx))
+            .map_or(0, |(s, _)| u32::try_from(s.len()).unwrap_or(0)),
+        CompiledSegment::ReferenceGap {
+            start0,
+            end,
+            resolved_seq,
+            ..
+        } => {
+            let bp = u64::try_from(resolved_seq.len())
+                .ok()
+                .filter(|&n| n > 0)
+                .unwrap_or_else(|| end.saturating_sub(*start0));
+            if resolved_seq.is_empty() || !is_locus_repeat_substring(resolved_seq, ctx) {
+                u32::try_from(bp).unwrap_or(0)
+            } else {
+                0
+            }
+        }
+        CompiledSegment::Repeat { .. } | CompiledSegment::Array { .. } => 0,
+    }
+}
+
 fn accumulate_segment_geom(
     acc: &mut BranchAccum,
     seg_meta: (usize, bool, usize, bool),
@@ -200,6 +238,9 @@ fn accumulate_segment_geom(
     ctx: (&LocusSpec, &ClassifiedFragments, &ShortModelParams),
 ) {
     let (_, is_c, _, _) = seg_meta;
+    acc.non_repeat_bp = acc
+        .non_repeat_bp
+        .saturating_add(non_repeat_seg_bp(seg, (ctx.0, ctx.2)));
     match seg {
         CompiledSegment::Repeat {
             units,
@@ -292,6 +333,7 @@ fn compile_catalog_branch(
         grid_floor_units: if b_idx == 0 { 0 } else { floor },
         counted_fixed_bp: acc.counted_fixed_bp,
         uncounted_bp: acc.uncounted_bp,
+        non_repeat_bp: acc.non_repeat_bp,
         unit_bp,
         bp_offset: 0,
         canonical_motifs: acc.canon_set.into_iter().collect(),
@@ -379,6 +421,7 @@ pub(crate) fn select_active_branches(
                 grid_floor_units: 0,
                 counted_fixed_bp: 0,
                 uncounted_bp: 0,
+                non_repeat_bp: 0,
                 unit_bp: u32::try_from(nm.len()).unwrap_or(5).max(1),
                 bp_offset: 0,
                 canonical_motifs: vec![nm.clone()],

@@ -14,7 +14,7 @@ use crate::genotype::short_joint::{BpKernel, joint_states};
 use crate::genotype::short_rates::{
     STUTTER_HALF_WIDTH, anchored_irr_point_rate_cached, enclosing_point_rate,
     expected_anchored_irrs, flanking_partial_point_rate_with, frd_background_rate, grid_count,
-    integrated_local_rate, partial_total_bound, spanning_far_weight, spanning_point_rate,
+    integrated_local_rate_for, partial_total_bound, spanning_far_weight, spanning_point_rate,
     stutter_probs_7, stutter_weight, stutter_weight_with,
 };
 use crate::genotype::tail_anchor::partial_state_factor;
@@ -156,6 +156,7 @@ fn build_single_grid_point(
         (profile, l_ref_i),
         airr_cache,
     );
+    let repeat_bp = len_bp.saturating_sub(branch.non_repeat_bp);
     let bit = if b_i < 63 { 1_u64 << b_i } else { 0 };
     let k_match = bucket_masks.iter().filter(|&&mk| (mk & bit) != 0).count();
     let per_bucket = if k_match > 0 {
@@ -165,7 +166,7 @@ fn build_single_grid_point(
             * profile.rho
             * profile.dup_scale
             * eta
-            * profile.pure_pair_positions(len_bp)
+            * profile.pure_pair_positions(repeat_bp)
             / usize_to_f64(k_match)
     } else {
         0.0
@@ -179,8 +180,8 @@ fn build_single_grid_point(
         len_bp,
         branch_idx: b_i,
         ln_prior: branch.ln_prior,
-        big_lambda: integrated_local_rate(len_bp, branch.unit_bp, profile),
-        irr_lambda: expected_anchored_irrs(len_bp, profile),
+        big_lambda: integrated_local_rate_for((len_bp, repeat_bp), branch.unit_bp, profile),
+        irr_lambda: expected_anchored_irrs(repeat_bp, profile),
         frag_rates,
         motif_mu_irr,
         segments,
