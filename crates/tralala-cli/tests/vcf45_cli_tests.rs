@@ -1,18 +1,24 @@
 //! End-to-end CLI tests for `--vcf-format` (`4.2` default vs `4.5` / `ga4gh`) across both
 //! short-read (`CallOutputs::write`) and long-read streamed (`StreamedOutputs`) execution paths.
 
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 mod common;
+#[allow(dead_code, reason = "bcftools gate uses a subset of golden_sim")]
+mod golden_sim;
 use common::{
     TestResult, build_synthetic_chr4_and_reads, make_flank, write_ref_fasta,
     write_single_contig_indexed_bam,
 };
+use golden_sim::reads::{HIFI, simulate};
+use golden_sim::{Case, Sampling, bam::write_indexed_bam, revcomp, units};
 use tralala_io::bam::{
     BamContig, BamRecord, CigarKind, CigarOp, encode_bam_header, encode_bam_record,
 };
 use tralala_io::bgzf::{BGZF_EOF_BLOCK, write_bgzf_block};
+use tralala_io::test_support::{bcftools, bcftools_ready, bcftools_stdout};
 
 fn temp_dir(tag: &str) -> Result<PathBuf, std::io::Error> {
     let dir = std::env::temp_dir().join(format!("tralala_vcf45_{tag}_{}", std::process::id()));
@@ -340,6 +346,281 @@ fn long_read_batched_pack_dispatches_vcf_v45_and_is_batch_invariant() -> TestRes
     )?;
     assert_eq!(pack_b1, pack_b100);
     assert_v45_tr_records(&pack_b1, &["PK_CAG", "LOC_CTG"]);
+
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+fn muc1_array(
+    symbols: &serde_json::Value,
+    middle_n: usize,
+    mut dup_c: Option<usize>,
+) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+    let middle = ["X", "A", "B", "X", "D", "E", "C", "X"].into_iter().cycle();
+    let order = ["1", "2", "3", "4", "5", "C"]
+        .into_iter()
+        .chain(middle.take(middle_n))
+        .chain(["6p", "7", "8", "9"]);
+    let mut coding = String::new();
+    for (idx, sym) in order.enumerate() {
+        let unit = symbols[sym].as_str().ok_or("unknown MUC1 unit")?;
+        if sym == "X" && dup_c.is_some_and(|at| idx >= at) {
+            coding.push_str(&unit.replacen("CCCCCCCA", "CCCCCCCCA", 1));
+            dup_c = None;
+        } else {
+            coding.push_str(unit);
+        }
+    }
+    Ok(revcomp(coding.as_bytes()))
+}
+
+fn write_moved_muc1_pack(
+    packs_dir: &Path,
+    case: &Case,
+    contig: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packs/ADTKD_MUC1/pack.json");
+    let mut json: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(src)?)?;
+    let (start, end) = case.interval();
+    json["id"] = case.id.into();
+    json["builds"] = serde_json::json!({
+        "hg38": { "chrom": contig, "start0": start, "end": end }
+    });
+    let dir = packs_dir.join(case.id);
+    std::fs::create_dir_all(&dir)?;
+    std::fs::write(dir.join("pack.json"), json.to_string())?;
+    Ok(())
+}
+
+fn build_bcftools_v45_cases() -> Result<Vec<Case>, Box<dyn std::error::Error>> {
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packs/ADTKD_MUC1/pack.json");
+    let pack: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(src)?)?;
+    let muc1_ref = muc1_array(&pack["units"], 10, None)?;
+    let muc1_wt = muc1_array(&pack["units"], 12, None)?;
+    let muc1_mut = muc1_array(&pack["units"], 16, Some(14))?;
+    let cag18 = units("CAG", 18);
+    Ok(vec![
+        Case::new(
+            "STR_TWO_ALT_CNV_TR",
+            &cag18,
+            vec![
+                (units("CAG", 12), Sampling::Spanning(10, None)),
+                (units("CAG", 26), Sampling::Spanning(10, None)),
+            ],
+        ),
+        Case::new(
+            "STR_LOWGQ",
+            &cag18,
+            vec![
+                (units("CAG", 20), Sampling::Spanning(2, None)),
+                (units("CAG", 21), Sampling::Spanning(2, None)),
+            ],
+        ),
+        Case::new(
+            "MUC1_DUPC_CARRIER",
+            &muc1_ref,
+            vec![
+                (muc1_wt, Sampling::Spanning(12, None)),
+                (muc1_mut, Sampling::Spanning(12, None)),
+            ],
+        )
+        .with_pack("ADTKD_MUC1"),
+    ])
+}
+
+fn write_bcftools_v45_fixture(
+    dir: &Path,
+) -> Result<(PathBuf, PathBuf, PathBuf, PathBuf), Box<dyn std::error::Error>> {
+    let cases = build_bcftools_v45_cases()?;
+    let (mut seqs, mut recs, mut bed) = (Vec::new(), Vec::new(), String::new());
+    let packs_dir = dir.join("packs");
+    for (i, case) in cases.iter().enumerate() {
+        let contig = case.contig(i);
+        seqs.push((contig.clone(), case.ref_seq()));
+        recs.extend(simulate(case, i32::try_from(i)?, HIFI)?);
+        if case.pack.is_some() {
+            write_moved_muc1_pack(&packs_dir, case, &contig)?;
+        } else {
+            let (start, end) = case.interval();
+            writeln!(
+                bed,
+                "{contig}\t{start}\t{end}\tID={};MOTIFS=CAG;STRUC=(CAG)n",
+                case.id
+            )?;
+        }
+    }
+    let contig_refs: Vec<_> = seqs
+        .iter()
+        .map(|(n, s)| (n.as_str(), s.as_slice()))
+        .collect();
+    let fa = write_ref_fasta(dir, &contig_refs)?;
+    let lengths: Vec<_> = seqs.iter().map(|(n, s)| (n.clone(), s.len())).collect();
+    let bam = dir.join("v45_bcftools.bam");
+    write_indexed_bam(&bam, &lengths, recs)?;
+    let cat = dir.join("loci.trgt.bed");
+    std::fs::write(&cat, bed)?;
+    Ok((bam, fa, packs_dir, cat))
+}
+
+fn assert_v45_bcftools_features(vcf: &str) {
+    let rows: Vec<Vec<&str>> = vcf
+        .lines()
+        .filter(|l| !l.starts_with('#'))
+        .map(|l| l.split('\t').collect())
+        .collect();
+    assert!(
+        rows.iter()
+            .any(|c| c.len() == 10 && c[4] == "<CNV:TR>,<CNV:TR>"),
+        "expected a multi-allelic <CNV:TR>,<CNV:TR> row:\n{vcf}"
+    );
+    assert!(
+        rows.iter()
+            .any(|c| c.len() == 10 && c[2].ends_with(":VNTRMUT") && c[4] == "<VNTRMUT>"),
+        "expected a sibling <VNTRMUT> row:\n{vcf}"
+    );
+    assert!(
+        rows.iter().any(|c| c.len() == 10 && c[7].contains(";RUL=")),
+        "expected a VNTR INFO/RUL= row:\n{vcf}"
+    );
+    assert!(
+        rows.iter()
+            .any(|c| c.len() == 10 && c[6].split(';').any(|f| f == "LowGQ")),
+        "expected a LowGQ filtered row:\n{vcf}"
+    );
+}
+
+fn shift_first_mismatched_pos(
+    vcf: &str,
+    fa_path: &Path,
+) -> Result<String, Box<dyn std::error::Error>> {
+    let fa_text = std::fs::read_to_string(fa_path)?;
+    let mut contigs = std::collections::BTreeMap::new();
+    let mut cur = String::new();
+    for line in fa_text.lines() {
+        if let Some(name) = line.strip_prefix('>') {
+            name.clone_into(&mut cur);
+        } else {
+            contigs
+                .entry(cur.clone())
+                .or_insert_with(String::new)
+                .push_str(line);
+        }
+    }
+    let mut shifted = false;
+    let mut out = String::with_capacity(vcf.len() + 16);
+    for line in vcf.lines() {
+        if !shifted && !line.starts_with('#') {
+            let mut cols: Vec<String> = line.split('\t').map(ToOwned::to_owned).collect();
+            let pos: usize = cols[1].parse()?;
+            if let Some(seq) = contigs.get(&cols[0])
+                && seq.as_bytes().get(pos) != cols[3].as_bytes().first()
+            {
+                cols[1] = (pos + 1).to_string();
+                writeln!(out, "{}", cols.join("\t"))?;
+                shifted = true;
+                continue;
+            }
+        }
+        writeln!(out, "{line}")?;
+    }
+    assert!(
+        shifted,
+        "could not find a row whose POS+1 base differs from REF"
+    );
+    Ok(out)
+}
+
+fn assert_bcftools_rejects_mutations(dir: &Path, fa: &Path, vcf: &str) -> TestResult {
+    let stripped: String = vcf
+        .split_inclusive('\n')
+        .filter(|l| !l.starts_with("##FILTER=<ID=LowGQ,"))
+        .collect();
+    let missing_filter_path = dir.join("no_lowgq.vcf");
+    let failed_bcf_path = dir.join("no_lowgq.bcf");
+    std::fs::write(&missing_filter_path, stripped)?;
+    assert!(
+        bcftools(&[
+            "view".as_ref(),
+            "-Ob".as_ref(),
+            "-o".as_ref(),
+            failed_bcf_path.as_os_str(),
+            missing_filter_path.as_os_str(),
+        ])
+        .is_err(),
+        "bcftools must reject VCF missing ##FILTER=<ID=LowGQ,...>"
+    );
+
+    let bad_pos_vcf = dir.join("bad_pos.vcf");
+    std::fs::write(&bad_pos_vcf, shift_first_mismatched_pos(vcf, fa)?)?;
+    assert!(
+        bcftools(&[
+            "norm".as_ref(),
+            "--check-ref".as_ref(),
+            "e".as_ref(),
+            "-f".as_ref(),
+            fa.as_os_str(),
+            "-Ou".as_ref(),
+            bad_pos_vcf.as_os_str(),
+        ])
+        .is_err(),
+        "bcftools norm --check-ref e must reject a 1-bp POS shift"
+    );
+    Ok(())
+}
+
+#[test]
+fn bcftools_gate_validates_vcf_v45_cnv_tr_vntrmut_and_rul() -> TestResult {
+    let dir = temp_dir("bcftools_v45")?;
+    let (bam, fa, packs, cat) = write_bcftools_v45_fixture(&dir)?;
+    let vcf = run_call_vcf(
+        (&bam, &fa),
+        &[
+            "-p",
+            packs.to_str().ok_or("non-utf8 packs path")?,
+            "-c",
+            cat.to_str().ok_or("non-utf8 cat path")?,
+            "--tech",
+            "hifi",
+            "--sex",
+            "XX",
+            "--vcf-format",
+            "4.5",
+        ],
+        &[],
+    )?;
+    assert_v45_bcftools_features(&vcf);
+
+    if !bcftools_ready("bcftools_gate_validates_vcf_v45_cnv_tr_vntrmut_and_rul")? {
+        let _ = std::fs::remove_dir_all(&dir);
+        return Ok(());
+    }
+
+    let vcf_path = dir.join("out.vcf");
+    let bcf_path = dir.join("out.bcf");
+    std::fs::write(&vcf_path, &vcf)?;
+    bcftools(&[
+        "view".as_ref(),
+        "-Ob".as_ref(),
+        "-o".as_ref(),
+        bcf_path.as_os_str(),
+        vcf_path.as_os_str(),
+    ])?;
+    assert!(std::fs::metadata(&bcf_path)?.len() > 0);
+    let normed = bcftools_stdout(&[
+        "norm".as_ref(),
+        "--check-ref".as_ref(),
+        "e".as_ref(),
+        "-f".as_ref(),
+        fa.as_os_str(),
+        "-Ov".as_ref(),
+        bcf_path.as_os_str(),
+    ])?;
+    assert!(
+        normed.starts_with(b"##fileformat=VCFv4.5\n"),
+        "expected normalized VCFv4.5 header"
+    );
+
+    assert_bcftools_rejects_mutations(&dir, &fa, &vcf)?;
 
     let _ = std::fs::remove_dir_all(&dir);
     Ok(())
