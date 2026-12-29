@@ -9,7 +9,6 @@ use std::borrow::Cow;
 use std::io::Result;
 use std::sync::Arc;
 
-use md5::{Digest, Md5};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::cram_blocks::{decode_block, read_block, slice_bytes, slice_parts};
@@ -256,7 +255,7 @@ impl<'b> Dec<'_, 'b> {
     }
 
     /// Reads the record's tag line, keeping `dx` (light) or all `tralala` aux tags (full).
-    fn tags(&mut self, pending: &mut Pending, aux_out: &mut Vec<u8>) -> Result<()> {
+    fn tags(&mut self, pending: &mut Pending, aux_out: &mut Vec<u8>, keep_rec: bool) -> Result<()> {
         let line_idx = to_usize(self.int(TL)?)?;
         let line = self
             .tag_lines
@@ -270,6 +269,7 @@ impl<'b> Dec<'_, 'b> {
             match u {
                 TagUse::Skip => {}
                 TagUse::Drop => drop(self.st.array(enc)?),
+                TagUse::Keep if !keep_rec => drop(self.st.array(enc)?),
                 TagUse::Keep if self.plan.level == DecodeLevel::Full => {
                     let v = self.st.array(enc)?;
                     aux_out.extend_from_slice(&k);
@@ -290,7 +290,7 @@ impl<'b> Dec<'_, 'b> {
     fn head(
         &mut self,
         pending: &mut Pending,
-        slice_ref_id: i32,
+        (slice_ref_id, keep_rec): (i32, bool),
         prev_start: &mut i64,
         out: &mut LiteRecords,
     ) -> Result<()> {
@@ -344,11 +344,16 @@ impl<'b> Dec<'_, 'b> {
         } else if pending.cf & 0x4 != 0 {
             pending.nf = Some(to_usize(self.int(NF)?)?);
         }
-        self.tags(pending, &mut out.aux)
+        self.tags(pending, &mut out.aux, keep_rec)
     }
 
     /// The record's read data: features, mapping quality, bases of an unmapped read, qualities.
-    fn body(&mut self, pending: &mut Pending, qual_out: &mut Vec<u8>) -> Result<()> {
+    fn body(
+        &mut self,
+        pending: &mut Pending,
+        qual_out: &mut Vec<u8>,
+        keep_rec: bool,
+    ) -> Result<()> {
         self.feats.clear();
         if pending.bf & 0x4 == 0 {
             let mut prev = 0;
@@ -363,7 +368,7 @@ impl<'b> Dec<'_, 'b> {
             // `CRAM` stores none; 0 as `samtools` decodes it and aligners write it, not 255
             // (unavailable).
             pending.mapq = 0;
-            if self.plan.level == DecodeLevel::Headers {
+            if self.plan.level == DecodeLevel::Headers || !keep_rec {
                 if !self.plan.skips(BA) {
                     self.st.bytes_n(&self.ser[BA], pending.rl)?;
                 }
@@ -373,7 +378,7 @@ impl<'b> Dec<'_, 'b> {
             }
         }
         if pending.cf & 0x1 != 0 {
-            if self.plan.level == DecodeLevel::Full {
+            if self.plan.level == DecodeLevel::Full && keep_rec {
                 let qs = self.st.bytes_n(&self.ser[QS], pending.rl)?;
                 let q0 = qual_out.len();
                 qual_out.extend_from_slice(&qs);
@@ -417,18 +422,10 @@ fn slice_blocks<'c>(
     let unread = unread_blocks(plan);
     let parts = slice_parts(src, |id| !unread.contains(&id))?;
     let (header, (core, ext)) = parts.ok_or_else(|| unsupported("block codec"))?;
+    if crate::io_stats::dbg_enabled() {
+        crate::io_stats::count_cram_rans4x8(src, &unread);
+    }
     Ok((SliceHeader::parse(header)?, core, ext))
-}
-
-/// `MD5` of `bases` with lowercase letters made uppercase and bytes outside `!`..=`~` left out
-/// (`SAM` specification §1.3.2).
-fn normalized_md5(bases: &[u8]) -> [u8; 16] {
-    let buf: Vec<u8> = bases
-        .iter()
-        .filter(|b| b.is_ascii_graphic())
-        .map(u8::to_ascii_uppercase)
-        .collect();
-    Md5::digest(&buf).into()
 }
 
 /// The reference bases a slice's reads are rebuilt against and the 1-based position of the
@@ -459,7 +456,7 @@ fn slice_reference<'r>(
         // A slice's span may run past the contig with its last reads: `MD5` of what there is.
         let end = (start + to_usize(h.span)?).min(bases.len());
         let span = bases.get(start..end).ok_or_else(|| bad_ref("slice span"))?;
-        if normalized_md5(span) != h.md5 {
+        if crate::cram::normalized_md5(span) != h.md5 {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidData,
                 "reference sequence checksum mismatch: the -f FASTA is not the reference the CRAM was written with",
@@ -507,22 +504,34 @@ fn resolve(plan: &Plan, ext: &ExtBlocks<'_>) -> Resolved {
     (ser, tag_lines)
 }
 
+/// Owned reference bases and the 1-based position of their first base.
+type ContigSeq = (Arc<noodles_fasta::record::Sequence>, u64);
+
 /// Reference bases of contig `ref_id` covering the 1-based closed `(start, span)` of a slice
 /// (the reference it is decoded against) and the 1-based position of their first base.
-pub(crate) type Contig<'a> =
-    &'a dyn Fn(usize, (u64, u64)) -> Result<(Arc<noodles_fasta::record::Sequence>, u64)>;
+pub(crate) type Contig<'a> = &'a dyn Fn(usize, (u64, u64)) -> Result<ContigSeq>;
 
 /// Optional per-record body-skip predicate (`(ref_id, pos0, flag, qname) -> skip_body`).
 pub(crate) type RecordSkip<'a> = &'a (dyn Fn(usize, u64, u16, &[u8]) -> bool + Sync);
+
 /// Non-edge interval filter: `(want_ref_id, sorted_disjoint_0based_intervals, optional skip)`.
 pub(crate) type WantFilter<'a> = (usize, &'a [(u64, u64)], Option<RecordSkip<'a>>);
 
-/// Checks only the raw slice header block; returns `Some(records)` when a single-ref slice's
-/// span lies wholly outside `want` (and its record count is sane), skipping all block decoding.
-// ponytail: skipped slices bypass `normalized_md5` validation; a mismatched FASTA on an
-// unvisited slice would only error if another job makes this container an edge container.
-fn try_skip_slice(src: &[u8], want: Option<WantFilter<'_>>) -> Result<Option<usize>> {
-    let Some((want_rid, exact, _)) = want else {
+/// Slice/record filter during [`decode_container_filtered`].
+#[derive(Clone, Copy)]
+pub(crate) enum DecodeFilter<'a> {
+    Intervals(usize, &'a [(u64, u64)], Option<RecordSkip<'a>>),
+    Indices(&'a FxHashSet<usize>),
+}
+
+/// Checks only the raw slice header block; returns `Some(records)` when the slice has no wanted
+/// interval overlap or container-wide record index, skipping all block decoding.
+fn try_skip_slice(
+    src: &[u8],
+    rec_base: usize,
+    want: Option<DecodeFilter<'_>>,
+) -> Result<Option<usize>> {
+    let Some(filter) = want else {
         return Ok(None);
     };
     let mut s = Src(src);
@@ -531,19 +540,48 @@ fn try_skip_slice(src: &[u8], want: Option<WantFilter<'_>>) -> Result<Option<usi
         return Ok(None);
     };
     let h = SliceHeader::parse(&raw_hdr)?;
-    if h.ref_id >= 0 && h.start > 0 && h.span > 0 && h.records <= 262_144 {
-        let start = u64::try_from(h.start).unwrap_or(0);
-        let end = start + u64::try_from(h.span).unwrap_or(0).saturating_sub(1);
-        let hit = usize::try_from(h.ref_id) == Ok(want_rid)
-            && crate::cram::overlaps_any((start, end), exact);
-        if !hit {
-            return Ok(Some(h.records));
-        }
+    if h.records > 262_144 {
+        return Ok(None);
     }
-    Ok(None)
+    let skip = match filter {
+        DecodeFilter::Intervals(want_rid, exact, _) => {
+            let start = u64::try_from(h.start).unwrap_or(0);
+            let end = start + u64::try_from(h.span).unwrap_or(0).saturating_sub(1);
+            h.ref_id >= 0
+                && h.start > 0
+                && h.span > 0
+                && !(usize::try_from(h.ref_id) == Ok(want_rid)
+                    && crate::cram::overlaps_any((start, end), exact))
+        }
+        DecodeFilter::Indices(keep) => !keep
+            .iter()
+            .any(|&k| k >= rec_base && k < rec_base.saturating_add(h.records)),
+    };
+    Ok(skip.then_some(h.records))
 }
 
-/// Decodes slice `src`, appending its records to `out`.
+/// Preloads the fixed reference window for a single-ref slice (`None` when header-only or on-demand).
+fn load_slice_seq(
+    h: &SliceHeader,
+    plan: &Plan,
+    contig: Contig<'_>,
+) -> Result<(bool, Option<ContigSeq>)> {
+    let headers_only = plan.level == DecodeLevel::Headers;
+    let required = plan.map.ref_required && !headers_only;
+    let win = u64::try_from(h.start)
+        .ok()
+        .zip(u64::try_from(h.span).ok())
+        .unwrap_or_default();
+    let sparse = h.ref_id != -2 && h.embedded_ref < 0 && h.md5 == [0; 16] && win.1 > 262_144;
+    let on_demand = !headers_only && (h.ref_id == -2 || sparse);
+    let seq = (!headers_only && !on_demand && required)
+        .then(|| usize::try_from(h.ref_id).ok().map(|id| contig(id, win)))
+        .flatten()
+        .transpose()?;
+    Ok((on_demand, seq))
+}
+
+#[cfg(test)]
 fn decode_slice(
     plan: &Plan,
     src: &[u8],
@@ -551,7 +589,20 @@ fn decode_slice(
     want: Option<WantFilter<'_>>,
     out: &mut LiteRecords,
 ) -> Result<()> {
-    if let Some(skipped) = try_skip_slice(src, want)? {
+    let filt = want.map(|(rid, ivs, sk)| DecodeFilter::Intervals(rid, ivs, sk));
+    decode_slice_filtered(plan, src, contig, filt, out)
+}
+
+/// Decodes slice `src`, appending its records to `out`.
+fn decode_slice_filtered(
+    plan: &Plan,
+    src: &[u8],
+    contig: Contig<'_>,
+    want: Option<DecodeFilter<'_>>,
+    out: &mut LiteRecords,
+) -> Result<()> {
+    let rec_base = out.recs.len();
+    if let Some(skipped) = try_skip_slice(src, rec_base, want)? {
         out.push_skipped(skipped);
         return Ok(());
     }
@@ -560,21 +611,8 @@ fn decode_slice(
         return Err(bad("invalid slice reference id"));
     }
     let headers_only = plan.level == DecodeLevel::Headers;
-    let ref_id = usize::try_from(header.ref_id).ok();
     let required = plan.map.ref_required && !headers_only;
-    let window = u64::try_from(header.start)
-        .ok()
-        .zip(u64::try_from(header.span).ok())
-        .unwrap_or_default();
-    let sparse = header.ref_id != -2
-        && header.embedded_ref < 0
-        && header.md5 == [0; 16]
-        && window.1 > 262_144;
-    let on_demand = !headers_only && (header.ref_id == -2 || sparse);
-    let seq = (!headers_only && !on_demand && required)
-        .then(|| ref_id.map(|id| contig(id, window)))
-        .flatten()
-        .transpose()?;
+    let (on_demand, seq) = load_slice_seq(&header, plan, contig)?;
     let mut refs = if headers_only {
         RefCache::Fixed((None, 1), false)
     } else if on_demand {
@@ -596,17 +634,23 @@ fn decode_slice(
         feats: Vec::new(),
     };
     let mut pending = Vec::with_capacity(header.records.min(1 << 12));
-    let mut prev_start = i64::from(if plan.map.ap_delta && ref_id.is_some() {
+    let mut prev_start = i64::from(if plan.map.ap_delta && header.ref_id >= 0 {
         header.start
     } else {
         0
     });
-    let store_ctx = (&plan.map.subst, plan.level);
-    for _ in 0..header.records {
+    for local_idx in 0..header.records {
+        let rec_idx = rec_base + local_idx;
+        let keep_rec = !matches!(want, Some(DecodeFilter::Indices(k)) if !k.contains(&rec_idx));
         let mut p = Pending::default();
-        dec.head(&mut p, header.ref_id, &mut prev_start, out)?;
-        dec.body(&mut p, &mut out.qual)?;
-        p.store(&dec.feats, (&mut refs, store_ctx.0, store_ctx.1), want, out)?;
+        dec.head(&mut p, (header.ref_id, keep_rec), &mut prev_start, out)?;
+        dec.body(&mut p, &mut out.qual, keep_rec)?;
+        p.store(
+            &dec.feats,
+            (&mut refs, &plan.map.subst, plan.level),
+            (want, rec_idx),
+            out,
+        )?;
         pending.push(p);
     }
     dec.st.core_consumed()?;
@@ -621,6 +665,18 @@ pub(crate) fn decode_container(
     level: DecodeLevel,
     want: Option<WantFilter<'_>>,
 ) -> Result<LiteRecords> {
+    let f = want.map(|(r, ivs, s)| DecodeFilter::Intervals(r, ivs, s));
+    decode_container_filtered(body, landmarks, contig, level, f)
+}
+
+/// [`decode_container`] with a [`DecodeFilter`] (interval overlap or explicit record indices).
+pub(crate) fn decode_container_filtered(
+    body: &[u8],
+    landmarks: &[usize],
+    contig: Contig<'_>,
+    level: DecodeLevel,
+    want: Option<DecodeFilter<'_>>,
+) -> Result<LiteRecords> {
     let first = landmarks.first().copied().unwrap_or(body.len());
     let mut src = Src(body.get(..first).ok_or_else(|| bad("landmark"))?);
     let block = read_block(&mut src)?;
@@ -630,7 +686,7 @@ pub(crate) fn decode_container(
     let mut out = LiteRecords::default();
     for i in 0..landmarks.len() {
         let src = slice_bytes(body, landmarks, i)?;
-        decode_slice(&plan, src, contig, want, &mut out)?;
+        decode_slice_filtered(&plan, src, contig, want, &mut out)?;
     }
     Ok(out)
 }
