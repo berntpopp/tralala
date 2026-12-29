@@ -131,8 +131,12 @@ cp "${tgt}/release/tralala" "${bin}"
 rm -rf "${src}" "${tgt}"
 EOF
     chmod +x "${bscript}"
-    sbatch --wait ${sbatch_flags[@]+"${sbatch_flags[@]}"} -J "trl-bld-${label}" -c "${cpus}" --mem=32G -t 1:00:00 \
-        -o "${run_dir}/logs/build-${label}-%j.log" "${bscript}"
+    if ! sbatch --wait ${sbatch_flags[@]+"${sbatch_flags[@]}"} -J "trl-bld-${label}" -c "${cpus}" --mem=32G -t 1:00:00 \
+        -o "${run_dir}/logs/build-${label}-%j.log" "${bscript}"; then
+        tail -n 30 "${run_dir}/logs/build-${label}-"*.log >&2 2>/dev/null || true
+        echo "gate-remote: build ${label} failed" >&2
+        exit 2
+    fi
     [[ -x "${bin}" ]] || { echo "gate-remote: missing built binary ${bin}" >&2; exit 2; }
 }
 
