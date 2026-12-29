@@ -393,7 +393,7 @@ fn streamed_bed_matches_across_batch_sizes_with_ties_and_absent_contigs() -> Tes
         let (vcf, json) = (out_dir.join("out.vcf"), out_dir.join("out.json"));
         let out = Command::new(env!("CARGO_BIN_EXE_tralala"))
             .env("TRL_LR_BATCH_SIZE", b.to_string())
-            .env("TRL_RUN_TIME", "2026-01-01T00:00:00Z")
+            .env("SOURCE_DATE_EPOCH", "1700000000")
             .args(["call", "--tech", "hifi", "--sex", "XY", "-r"])
             .arg(&fix.bam)
             .arg("-f")
