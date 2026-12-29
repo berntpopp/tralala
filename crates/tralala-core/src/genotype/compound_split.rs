@@ -7,10 +7,14 @@
 //! locus (`split.rs`): each segment fits a read with the literal as its flank, as
 //! `ExpansionHunter` sizes segments, and the segment calls are summed.
 
+use std::cmp::Reverse;
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
 use super::{AllocatedIrrEvidence, GenotypeConfig, LocusHarvestInput, SampleProfile, split};
-use crate::genotype::read_evidence;
+use crate::genotype::pool_split::apportion_counts;
+use crate::genotype::read_evidence::{self, PoolEvidence};
 use crate::genotype::types::{CalledAllele, LocusCall, LocusJob};
 use crate::num::{f64_to_u32_clamped, usize_to_f64};
 
@@ -49,6 +53,75 @@ impl Default for CompoundSplitParams {
     }
 }
 
+/// Open-expansion support of one split tract used to weight pooled `IRR`s across sibling tracts.
+fn tract_open_support(call: &LocusCall) -> f64 {
+    f64::from(call.read_counts.anchored_irr)
+        + if call.lower_bound_bp.is_some() {
+            1.0
+        } else {
+            0.0
+        }
+}
+
+/// Distributes `alloc.extra_counts` across split tracts matching each motif, weighted by
+/// `1e-3 + tract_open_support`.
+fn apportion_tract_irrs(
+    parts: &[split::TractPart],
+    tracts: &[LocusCall],
+    alloc: &AllocatedIrrEvidence,
+) -> Vec<BTreeMap<Vec<u8>, u32>> {
+    let mut per_tract = vec![BTreeMap::new(); parts.len()];
+    for (motif, &cnt) in &alloc.extra_counts {
+        if cnt == 0 {
+            continue;
+        }
+        let mut eligible: Vec<usize> = parts
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| {
+                p.locus.canonical_motifs.iter().any(|m| m == motif)
+                    || p.locus.degenerate_families().contains_key(motif)
+            })
+            .map(|(k, _)| k)
+            .collect();
+        if eligible.is_empty() {
+            eligible = (0..parts.len()).collect();
+        }
+        let weights: Vec<(usize, f64)> = eligible
+            .into_iter()
+            .map(|k| (k, 1e-3 + tract_open_support(&tracts[k])))
+            .collect();
+        let sum_w: f64 = weights.iter().map(|w| w.1).sum();
+        let shares: Vec<(usize, f64)> = weights.into_iter().map(|(k, w)| (k, w / sum_w)).collect();
+        for (k, c) in apportion_counts(cnt, &shares) {
+            per_tract[k].insert(motif.clone(), c);
+        }
+    }
+    per_tract
+}
+
+/// Merges per-tract [`PoolEvidence`] summaries across sibling tracts.
+fn merge_pool_evidence(tracts: &[LocusCall]) -> Option<PoolEvidence> {
+    let mut by_motif: BTreeMap<String, (u32, u32)> = BTreeMap::new();
+    for ev in tracts.iter().filter_map(|t| t.pool_evidence.as_ref()) {
+        let entry = by_motif
+            .entry(ev.motif.clone())
+            .or_insert((0, ev.min_units));
+        entry.0 = entry.0.saturating_add(ev.pairs);
+        entry.1 = entry.1.min(ev.min_units);
+    }
+    let (motif, (pairs, min_units)) = by_motif.into_iter().max_by(|a, b| {
+        a.1.0
+            .cmp(&b.1.0)
+            .then_with(|| Reverse(&a.0).cmp(&Reverse(&b.0)))
+    })?;
+    Some(PoolEvidence {
+        pairs,
+        motif,
+        min_units,
+    })
+}
+
 /// Per-tract calls of a catalogue locus split at interior literals of at least
 /// `min_literal_bp`, with the literals; `None` when it does not split.
 fn tract_calls(
@@ -57,8 +130,6 @@ fn tract_calls(
     min_literal_bp: usize,
 ) -> Option<(Vec<LocusCall>, Vec<Vec<u8>>)> {
     let (parts, literals) = split::split_at_long_literals(inp.locus, inp.ref_ctx, min_literal_bp)?;
-    // ponytail: the pooled IRR allocation goes to the first tract only.
-    let none = AllocatedIrrEvidence::default();
     // A segment's flank holds its sibling tracts, whose sample length is not the reference's:
     // the flank realigner scored it as fixed flank (HTT 17 CAG vs 19: 7 CCG moved to 5).
     // ponytail: off on both sides, so the outer (true reference) flanks also lose the realigner;
@@ -69,18 +140,41 @@ fn tract_calls(
         .sink_gate
         .no_reads
         .slid_anchor_max_tract_frac = cfg.short_model.compound.segment_slid_anchor_max_tract_frac;
-    let tracts = parts
+    let base_alloc = AllocatedIrrEvidence {
+        extra_counts: BTreeMap::new(),
+        capture_efficiency: alloc.capture_efficiency,
+    };
+    let mut tracts: Vec<LocusCall> = parts
         .iter()
-        .enumerate()
-        .map(|(k, p)| {
+        .map(|p| {
             let sub = LocusHarvestInput {
                 locus: &p.locus,
                 ref_ctx: &p.ref_ctx,
                 reads: inp.reads,
             };
-            super::genotype_locus_internal(sub, &cfg, if k == 0 { alloc } else { &none }, None)
+            super::genotype_locus_internal(sub, &cfg, &base_alloc, None)
         })
         .collect();
+    if !alloc.extra_counts.is_empty() {
+        for (k, (p, extra)) in parts
+            .iter()
+            .zip(apportion_tract_irrs(&parts, &tracts, alloc))
+            .enumerate()
+        {
+            if !extra.is_empty() {
+                let sub = LocusHarvestInput {
+                    locus: &p.locus,
+                    ref_ctx: &p.ref_ctx,
+                    reads: inp.reads,
+                };
+                let tract_alloc = AllocatedIrrEvidence {
+                    extra_counts: extra,
+                    capture_efficiency: alloc.capture_efficiency,
+                };
+                tracts[k] = super::genotype_locus_internal(sub, &cfg, &tract_alloc, None);
+            }
+        }
+    }
     Some((tracts, literals))
 }
 
@@ -97,8 +191,7 @@ pub(super) fn genotype_split_tracts(
         split::merge_tract_calls(job, &tracts, &literals, (cfg.short_model.unphased_gq, None))?;
     let p = &cfg.short_model.read_evidence;
     call.read_evidence = read_evidence::merge_tracts(&tracts, &job.locus.motifs_ref_oriented, p);
-    // The pooled pairs go to the first tract only (`tract_calls`).
-    call.pool_evidence = tracts.first().and_then(|t| t.pool_evidence.clone());
+    call.pool_evidence = merge_pool_evidence(&tracts);
     Some(call)
 }
 
