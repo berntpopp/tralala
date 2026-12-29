@@ -1,7 +1,0 @@
-set	caller	tech	gq_bin	n	error_rate	claimed_error
-tuning	tralala_caller:it2L4	hifi	30-50	1	1.000	0.0003
-tuning	tralala_caller:it2L4	hifi	50-99	3	0.667	0.0000
-tuning	tralala_caller:it2L4	hifi	99-max	97	0.660	0.0000
-tuning	tralala_pack:it2L4	hifi	30-50	1	1.000	0.0003
-tuning	tralala_pack:it2L4	hifi	50-99	3	0.667	0.0000
-tuning	tralala_pack:it2L4	hifi	99-max	97	0.629	0.0000

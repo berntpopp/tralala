@@ -1,3 +1,0 @@
-set	arm	locus	run	truth_a1	truth_a2	call_a1	call_a2	signed	gq	depth	filter	truth_repcn
-twin-sim	tralala_caller:it1A	HDL2_JPH3	twin/hg38-HDL2_JPH3/sweep-0000	16	16	16	29	0,13	1	22/19/0/0	LowGQ	16/16
-twin-sim	tralala_caller:it1A	SBMA_AR	twin/hg38-SBMA_AR/sweep-0002	19	22	19	23	0,1	6	15/27/0/0	LowGQ	19/22

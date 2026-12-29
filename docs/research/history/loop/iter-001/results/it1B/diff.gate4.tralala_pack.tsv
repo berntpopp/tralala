@@ -1,3 +1,0 @@
-# 1 of 142 genotypes changed: 0 now exact, 0 no longer exact
-tech	assay	stratum	id	truth	old	new	old_exact	new_exact	old_gq	new_gq
-sr-sr	wgs	clean	/data/cephfs-1/work/groups/scholl/users/poppb_c/tralala-bench/gate4-clean/runs/sr/hg38-FRDA_FXN-XX-30x|L0.native_perfect_sr.bam|FRDA_FXN	8/27	8/24	7/8	0	0	1	37

@@ -1,5 +1,0 @@
-set	caller	tech	assay	stratum	n	exact	exact_ci	within1	within1_ci	within10pct	within10pct_ci	no_call	signed_err	plus1	minus1	wall_s	cpu_s	max_rss_mb
-tuning	tralala_caller:it2L3b	hifi	cas9	expanded	19	0.316	0.105-0.526	0.842	0.684-1.000	1.000	1.000-1.000	0.000	-0.47	0.000	0.278	0.2	0.5	28.0
-tuning	tralala_caller:it2L3b	hifi	cas9	intermediate	19	0.474	0.263-0.684	1.000	1.000-1.000	1.000	1.000-1.000	0.000	-0.31	0.000	0.306	0.2	0.4	28.0
-tuning	tralala_caller:it2L3b	hifi	cas9	normal	19	0.842	0.632-1.000	1.000	1.000-1.000	1.000	1.000-1.000	0.000	-0.08	0.000	0.083	0.2	0.4	30.0
-tuning	tralala_caller:it2L3b	hifi	cas9	very_long	6	0.000	0.000-0.000	0.167	0.000-0.500	1.000	1.000-1.000	0.000	-5.73	0.000	0.091	0.3	0.9	42.0

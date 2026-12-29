@@ -1,7 +1,0 @@
-# 5 of 1048 genotypes changed: 1 now exact, 0 no longer exact
-tech	assay	stratum	id	truth	old	new	old_exact	new_exact	old_gq	new_gq
-sr-reseq2	wgs	exp_in_read	/data/cephfs-1/work/groups/scholl/users/poppb_c/tralala-bench/sr/diverse/runs/reseq2/hg38-HD_HTT-XX-15x/sweep-0000|L0.reseq2.bam|HD_HTT	24/51	24/52	4/24	0	0	0	0
-sr-reseq2	wgs	exp_in_read	/data/cephfs-1/work/groups/scholl/users/poppb_c/tralala-bench/sr/diverse/runs/reseq2/hg38-OPDM4_RILPL1-XX-30x/sweep-0002|L0.reseq2.bam|OPDM4_RILPL1	11/40	11/36	11/32	0	0	2	1
-sr-reseq2	wgs	normal	/data/cephfs-1/work/groups/scholl/users/poppb_c/tralala-bench/sr/diverse/runs/reseq2/hg38-FECD3_TCF4-XX-30x/sweep-0000|L0.reseq2.bam|FECD3_TCF4	25/39	25/41	25/38	0	0	3	18
-sr-reseq2	wgs	normal	/data/cephfs-1/work/groups/scholl/users/poppb_c/tralala-bench/sr/diverse/runs/reseq2/hg38-HFG_HOXA13-I-XX-30x/sweep-0000|L0.reseq2.bam|HFG_HOXA13-I	14/14	14/32	0/14	0	0	2	6
-sr-reseq2	wgs	normal	/data/cephfs-1/work/groups/scholl/users/poppb_c/tralala-bench/sr/diverse/runs/reseq2/hg38-HFG_HOXA13-II-XX-30x/sweep-0000|L0.reseq2.bam|HFG_HOXA13-II	12/12	12/39	12/12	0	1	1	1
