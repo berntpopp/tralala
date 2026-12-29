@@ -239,6 +239,9 @@ impl<'a> SinkSweepState<'a> {
         locus_reads: &mut [ReadBag],
     ) -> Result<(), IoError> {
         io_stats::set_source(IoSource::Unplaced);
+        let timed = io_stats::timing_enabled() || io_stats::dbg_enabled();
+        let t_start = timed.then(std::time::Instant::now);
+        let mut sift_dur = std::time::Duration::ZERO;
         let mut batch = Vec::with_capacity(UNPLACED_BATCH);
         let mut bases = 0_usize;
         let route_junctions = self.motif_table.pure_irr.route_junctions;
@@ -246,19 +249,38 @@ impl<'a> SinkSweepState<'a> {
             bases += rec.seq.len();
             batch.push(rec.clone());
             if batch.len() == UNPLACED_BATCH || bases >= UNPLACED_BATCH_BASES {
+                let ts = timed.then(std::time::Instant::now);
                 self.ingest_batch(&batch, plan, locus_reads);
+                if let Some(t) = ts {
+                    sift_dur += t.elapsed();
+                }
                 batch.clear();
                 bases = 0;
             }
             Ok(())
         };
-        if route_junctions {
-            reader.for_each_unplaced(&mut on_rec)?;
+        let n = if route_junctions {
+            reader.for_each_unplaced(&mut on_rec)?
         } else {
             let wanted = |qname: &[u8]| plan.wanted_by_qname.contains_key(qname);
-            reader.for_each_unplaced_lite(&wanted, &mut on_rec)?;
-        }
+            reader.for_each_unplaced_lite(&wanted, &mut on_rec)?
+        };
+        let ts = timed.then(std::time::Instant::now);
         self.ingest_batch(&batch, plan, locus_reads);
+        if let Some(t) = ts {
+            sift_dur += t.elapsed();
+        }
+        if let Some(t0) = t_start {
+            use std::io::Write as _;
+            let total = t0.elapsed();
+            let decode = total.saturating_sub(sift_dur);
+            let _ = writeln!(
+                std::io::stderr().lock(),
+                "tralala: timing: unplaced_split decode_wall={:.3} sift_wall={:.3} records={n}",
+                decode.as_secs_f64(),
+                sift_dur.as_secs_f64()
+            );
+        }
         Ok(())
     }
 

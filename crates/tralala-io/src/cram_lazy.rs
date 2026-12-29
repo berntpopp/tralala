@@ -321,6 +321,7 @@ impl CramIndexedReader {
             .lock()
             .map_err(|_| IoError::InvalidBam("container lock poisoned".to_owned()))?;
         if !kept.contains_key(&k) {
+            crate::io_stats::add_cram_kept_upgrade();
             let keep: FxHashSet<usize> = (0..lite.recs.len())
                 .filter(|&i| i == k || whole(lite.name(i)))
                 .collect();
@@ -393,6 +394,7 @@ impl CramIndexedReader {
         raw: RawContainer,
         want: Option<WantFilter<'_>>,
     ) -> Result<LazyContainer, IoError> {
+        crate::io_stats::add_cram_lazy_container();
         let lite = if self.own_codecs {
             self.decode_cram_lite(&raw, DecodeLevel::Light, want)?
         } else {
