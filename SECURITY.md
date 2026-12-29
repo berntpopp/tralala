@@ -18,15 +18,21 @@ We will acknowledge your report, investigate, and keep you informed of the
 resolution. Please give us a reasonable opportunity to address the issue before
 any public disclosure.
 
+## Sending a Fix
+
+If you have a patch for a security vulnerability, submit it through the private
+temporary fork in the GitHub security advisory. Never open a public pull request
+or push a public branch before the advisory is published.
+
 ## Supported Versions
 
-Security fixes go into the latest 0.6.x release. Older releases are not
+Security fixes go into the latest minor release. Older releases are not
 patched; upgrade to the latest release.
 
 | Version | Supported |
 |---------|-----------|
-| latest 0.6.x | yes |
-| older | no |
+| Latest minor release | yes |
+| Older releases | no |
 
 ## Scope
 
