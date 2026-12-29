@@ -102,3 +102,46 @@ fn half_unit_edge_keeps_the_decomposed_count_in_both_paths() -> Result<(), Strin
     }
     Ok(())
 }
+
+/// #10f: when `left_anchor_bp == right_anchor_bp`, a left-flank slide into the tract must move
+/// `left_end` rather than blindly moving `right_start`.
+#[test]
+fn equal_anchor_tie_moves_slid_left_flank() -> Result<(), String> {
+    let left_tail = b"GAGGAGGAGGAGGAGGAG"; // 18 bp near-CAG flank
+    let left = [b"ACGTCTGA".repeat(25), left_tail.to_vec()].concat();
+    let right = b"TGCATGCA".repeat(30);
+    let tract = b"CAG".repeat(12);
+    let window = [left.as_slice(), tract.as_slice(), right.as_slice()].concat();
+    let bed = format!(
+        "chr1\t{}\t{}\tID=T;MOTIFS=CAG;STRUC=(CAG)n\n",
+        left.len(),
+        left.len() + tract.len()
+    );
+    let locus = parse_trgt_catalog(&bed)
+        .map_err(|e| e.to_string())?
+        .remove(0);
+    let ref_ctx = crate::genotype::LocusRefContext::from_window(&locus, 0, &window)
+        .map_err(|e| e.to_string())?;
+    let a = 60_usize;
+    let read = [&left[left.len() - a..], tract.as_slice(), &right[..a]].concat();
+    // Simulate a 2-unit (6 bp) left-flank slide into the tract with equal 60 bp anchor lengths.
+    let mut hit = ReadAnchorHit {
+        qual_plus: vec![37; read.len()],
+        seq_plus: read,
+        left_end: Some(a + 6),
+        right_start: Some(a + tract.len()),
+        left_anchor_bp: a,
+        right_anchor_bp: a,
+        reverse: false,
+        ambiguous_end: false,
+    };
+    let p = ShortModelParams::default();
+    super::realign_hit(&mut hit, (&locus, &p), &ref_ctx, 64, &Default::default());
+    assert_eq!(hit.left_end, Some(a), "slid left junction should move back");
+    assert_eq!(
+        hit.right_start,
+        Some(a + tract.len()),
+        "exact right junction must stay put"
+    );
+    Ok(())
+}

@@ -152,7 +152,7 @@ fn short_terminal_anchor(
                 .count()
         })
     };
-    let mut best: Option<(usize, usize, usize)> = None;
+    let mut best: Option<(usize, usize, usize, bool)> = None;
     for k in (p.min_rescue_anchor_bp..=max_k).rev() {
         let (q_slice, f_slice, pos) = pieces(k);
         // Only `mism <= k / 12` and fewer than the best so far can win.
@@ -172,8 +172,12 @@ fn short_terminal_anchor(
                     read.end0 > 0
                         && (read.end0 - (i64::try_from(locus.end).unwrap_or(0) + k_i64)).abs() <= 4
                 };
-            if coord_ok || is_non_periodic_flank(f_slice) || (mism == 0 && count_exact() == 1) {
-                best = Some((mism, pos, k));
+            let overrides_coord =
+                best.is_some_and(|b| b.3 && b.2 >= p.min_short_anchor_bp) && !coord_ok;
+            if !overrides_coord
+                && (coord_ok || is_non_periodic_flank(f_slice) || (mism == 0 && count_exact() == 1))
+            {
+                best = Some((mism, pos, k, coord_ok));
             }
         }
     }

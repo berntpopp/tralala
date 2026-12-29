@@ -137,7 +137,13 @@ pub(crate) fn clear_false_dups<'a>(
     for r in reads.iter().filter(primary) {
         by_name.entry(r.qname.as_slice()).or_default().push(r);
     }
-    let groups: Vec<Vec<&RawReadRecord>> = by_name.into_values().collect();
+    let groups: Vec<Vec<&RawReadRecord>> = by_name
+        .into_values()
+        .map(|mut grp| {
+            grp.sort_by(|a, b| crate::genotype::mate_merge::template_mate_order(a, b));
+            grp
+        })
+        .collect();
     let mut judge = DupJudge::new((&groups, &|_| true), locus, rule);
     let back: BTreeSet<&[u8]> = (groups.iter())
         .filter(|g| judge.takes_back(g, locus))

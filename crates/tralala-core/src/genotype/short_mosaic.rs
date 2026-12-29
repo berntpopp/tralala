@@ -51,7 +51,7 @@ fn weighted_ll(comps: &[(usize, f64)], tbl: &ModelTables, ploidy: usize) -> f64 
             ll += ln_irr_count(k, mu, phi);
         }
     }
-    ll
+    ll * tbl.temper.unwrap_or(1.0)
 }
 
 /// A minority that is `mosaic_min_gap_units` past `top` units and no longer than a read: past
@@ -188,7 +188,7 @@ fn resolved_llr((a, b): (usize, usize), frac: f64, tbl: &ModelTables) -> Option<
             llr = Some(llr.unwrap_or(0.0) + d);
         }
     }
-    llr
+    llr.map(|x| x * tbl.temper.unwrap_or(1.0))
 }
 
 fn het_contest(map: &[usize], tbl: &ModelTables) -> Option<HetContest> {

@@ -108,11 +108,22 @@ fn mates_elsewhere_and_clipped_repeat_bases_are_kept() {
         next_pos0: -1,
         ..RawReadRecord::default()
     };
-    let reads = [elsewhere, clipped];
+    let mate = RawReadRecord {
+        qname: b"irr".to_vec(),
+        seq: b"C".repeat(80),
+        pos0: 1_200,
+        end0: 1_280,
+        mapq: 60,
+        cigar_ops: vec![80 << 4],
+        next_pos0: 900_000,
+        ..RawReadRecord::default()
+    };
+    let reads = [elsewhere, mate, clipped];
     let kept = locus_reads((&reads, AssayMode::Wgs), (1_000, 3_000), (1_500, 2_000));
-    assert_eq!(kept.len(), 2);
-    assert!(
-        kept.iter().all(|r| has_run(r.1, b"AAATG", 5, 0)),
+    assert_eq!(kept.len(), 3);
+    assert_eq!(
+        kept.iter().filter(|r| has_run(r.1, b"AAATG", 5, 0)).count(),
+        2,
         "{kept:?}"
     );
 }

@@ -4,7 +4,6 @@ use super::{AllocatedIrrEvidence, ModelTables, PosteriorSummary, solve_two_stage
 use crate::catalog::LocusSpec;
 use crate::genotype::calibrate::SampleProfile;
 use crate::genotype::fragment::ClassifiedFragments;
-use crate::genotype::gc_dropout::PureTest;
 use crate::genotype::ln_product::LnProduct;
 use crate::genotype::short_grid::ActiveBranch;
 use crate::genotype::types::LocusCall;
@@ -33,7 +32,7 @@ pub(super) fn add_frag_log_prob(
     ln_prob: f64,
     indices: &[usize],
     tbl: &ModelTables,
-    (s, first_airr, inv_p): (f64, usize, f64),
+    (s, first_airr): (f64, usize),
 ) -> f64 {
     let frd = tbl.frd_rates.as_slice();
     let n = frd.len();
@@ -46,11 +45,10 @@ pub(super) fn add_frag_log_prob(
         )
     {
         for ((&bg, &a), &b) in frd[..split].iter().zip(&r0[..split]).zip(&r1[..split]) {
-            acc.push(((bg + a) + b) * inv_p);
+            acc.push((bg + a) + b);
         }
         for ((&bg, &a), &b) in frd[split..].iter().zip(&r0[split..]).zip(&r1[split..]) {
-            let sum_rate = s.mul_add(b, s.mul_add(a, bg));
-            acc.push(sum_rate * inv_p);
+            acc.push(s.mul_add(b, s.mul_add(a, bg)));
         }
         return acc.ln();
     }
@@ -65,9 +63,33 @@ pub(super) fn add_frag_log_prob(
                 sum_rate = s.mul_add(tbl.points[g_i].frag_rates[f_i], sum_rate);
             }
         }
-        acc.push(sum_rate * inv_p);
+        acc.push(sum_rate);
     }
     acc.ln()
+}
+
+/// Solves the locus (plain, then depth-tempered when applicable), without running the GC-profiled
+/// open-allele check.
+pub(super) fn solve_tempered_posterior(
+    (ploidy, locus): (usize, &LocusSpec),
+    (branches, frags): (&[ActiveBranch], &ClassifiedFragments),
+    profile: &SampleProfile,
+    ctx: (&AllocatedIrrEvidence, u64, u64),
+) -> (ModelTables, PosteriorSummary, Option<SampleProfile>) {
+    let solve = |prof: &SampleProfile| {
+        solve_two_stage_posterior((ploidy, locus), branches, frags, prof, ctx)
+    };
+    let (mut tbl, mut post) = solve(profile);
+    let mut used = None;
+    if let Some(t_prof) = depth_tempered(&tbl, &post.map_indices, profile) {
+        let (t_tbl, t_post) = solve(&t_prof);
+        // The temper only saturates `GQ`: a re-solve that moves the call inside the reads is
+        // a flip, and the first solve stays.
+        if depth_tempered(&t_tbl, &t_post.map_indices, profile).is_some() {
+            (tbl, post, used) = (t_tbl, t_post, Some(t_prof));
+        }
+    }
+    (tbl, post, used)
 }
 
 /// Solves the locus. At an unfitted motif `GC` with a called allele longer than the reads, it
@@ -80,28 +102,18 @@ pub(super) fn solve_short_posterior(
     profile: &SampleProfile,
     ctx: (&AllocatedIrrEvidence, u64, u64),
 ) -> (ModelTables, PosteriorSummary, Option<u32>) {
-    let solve = |prof: &SampleProfile| {
-        solve_two_stage_posterior((ploidy, locus), branches, frags, prof, ctx)
-    };
-    let (mut tbl, mut post) = solve(profile);
-    let tempered = depth_tempered(&tbl, &post.map_indices, profile);
-    let mut profile = profile;
-    if let Some(t_prof) = tempered.as_ref() {
-        let (t_tbl, t_post) = solve(t_prof);
-        // The temper only saturates `GQ`: a re-solve that moves the call inside the reads is
-        // a flip, and the first solve stays.
-        if depth_tempered(&t_tbl, &t_post.map_indices, profile).is_some() {
-            (tbl, post, profile) = (t_tbl, t_post, t_prof);
-        }
-    }
-    let Some(read_bp) = open_allele_bp(&tbl, &post.map_indices, profile) else {
+    let (tbl, post, used) =
+        solve_tempered_posterior((ploidy, locus), (branches, frags), profile, ctx);
+    let active = used.as_ref().unwrap_or(profile);
+    let Some(read_bp) = open_allele_bp(&tbl, &post.map_indices, active) else {
         return (tbl, post, None);
     };
-    let mut profiled = profile.clone();
+    let mut profiled = active.clone();
     profiled.gc_profile_irr = true;
-    let (p_tbl, p_post) = solve(&profiled);
+    let (p_tbl, p_post) =
+        solve_two_stage_posterior((ploidy, locus), branches, frags, &profiled, ctx);
     let fit = (&p_tbl, p_post.map_indices.as_slice());
-    let missing = bound_missing(fit, frags, (profile, read_bp));
+    let missing = bound_missing(fit, frags, (active, read_bp));
     // The plain call stays: the profiled sizes overshoot at low depth (WGS 30x OPDM 66 -> 116).
     (tbl, post, missing.then_some(read_bp))
 }
@@ -156,13 +168,10 @@ fn bound_missing(
         .map(|pt| (pt.irr_lambda, pt.motif_mu_irr.iter().sum()))
         .collect();
     let spans = long_allele_spans(fit, frags, (profile, read_bp));
-    match d.pure_pair_test(&rates, &profile.short_model.gc_dropout) {
-        // Kept pure pairs only show efficiency >= min_pure_ratio, which still sizes an allele
-        // down: they bound none (WS-6N, FXS 24/500 -> 379).
-        PureTest::Shown | PureTest::Missing => spans.iter().any(|&s| s != Span::Supported),
-        PureTest::Underpowered => {
-            (spans.iter()).any(|&s| matches!(s, Span::Unreachable | Span::Depleted))
-        }
+    if d.pure_pairs_powered(&rates, &profile.short_model.gc_dropout) {
+        spans.iter().any(|&s| s != Span::Supported)
+    } else {
+        (spans.iter()).any(|&s| matches!(s, Span::Unreachable | Span::Depleted))
     }
 }
 
@@ -234,7 +243,7 @@ fn spanning_support(
             let r = rate(pt, f);
             r > tbl.frd_rates.get(f).copied().unwrap_or(0.0)
                 && (map.iter().filter(|&&j| j != idx))
-                    .all(|&j| tbl.points.get(j).is_none_or(|o| r * tie > rate(o, f)))
+                    .all(|&j| tbl.points.get(j).is_none_or(|o| r * tie >= rate(o, f)))
         })
         .count()
 }
@@ -409,5 +418,46 @@ mod tests {
         assert!(missing(1.0, 1.0));
         assert!(!missing(1.0, 1.25));
         assert!(missing(0.01, 1.25));
+    }
+
+    /// Two equal-length het branches/segment-states have identical spanning-pair rates: with
+    /// default `span_tie_ratio = 1.0`, every spanning pair must count for both (`>=`, not `>`).
+    #[test]
+    fn equal_length_het_shares_spanning_support() {
+        use crate::genotype::fragment::SpanningPairFrag;
+        let Some(prof) = profile() else {
+            return;
+        };
+        let mut pts = vec![point(56, 1.0, 0.0), point(56, 1.0, 0.0)];
+        pts[1].branch_idx = 1;
+        pts[0].frag_rates = vec![1.0; 20];
+        pts[1].frag_rates = vec![1.0; 20];
+        let tbl = ModelTables {
+            points: pts,
+            frd_rates: vec![1e-3; 20],
+            pirr_counts: Vec::new(),
+            n_local: 0,
+            dropout: Some(IrrDropout {
+                s_min: 0.01,
+                first_airr: 0,
+                n_airr: 1.0,
+                k_pure: 0,
+                active: true,
+            }),
+            params: ShortModelParams::default(),
+            read_len: 151.0,
+            temper: None,
+        };
+        let pair = SpanningPairFrag {
+            obs_ref_span: 400,
+            min_repeat_bp: 0,
+            mapq: 60,
+            far_tail: None,
+        };
+        let frags = ClassifiedFragments {
+            spanning_pairs: vec![pair; 20],
+            ..ClassifiedFragments::default()
+        };
+        assert!(!bound_missing((&tbl, &[0, 1]), &frags, (&prof, 151)));
     }
 }

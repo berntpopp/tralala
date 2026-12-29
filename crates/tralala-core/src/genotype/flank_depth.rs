@@ -166,11 +166,12 @@ pub(super) fn estimate_gc_ratio(
     ref_ctx: &LocusRefContext,
     (flank_depth, gcp): (f64, &GcDropoutParams),
 ) -> (f64, bool, Option<f64>) {
-    let Some(motif_gc) = locus
-        .motifs_ref_oriented
-        .first()
-        .and_then(|m| gc_fraction(m))
-    else {
+    let Some(motif_gc) = tract_gc_of(ref_ctx).or_else(|| {
+        locus
+            .motifs_ref_oriented
+            .first()
+            .and_then(|m| gc_fraction(m))
+    }) else {
         return (1.0, false, None);
     };
     // No flank depth to fit (FASTQ-baited input, short windows): nothing to call unfitted.
@@ -309,6 +310,32 @@ mod tests {
         assert_eq!(
             super::estimate_gc_ratio(&flat, &locus, &ctx, (30.0, &p)),
             (1.0, false, None)
+        );
+        Ok(())
+    }
+
+    /// TRGT `(GCN)n` lists `GCA` (67% GC, decile 7) first while the reference tract is 93% GC
+    /// (decile 9): with 50%-GC flanks, `estimate_gc_ratio` must evaluate the tract's GC decile
+    /// (extrapolated) rather than `motifs_ref_oriented[0]`.
+    #[test]
+    fn estimate_gc_ratio_prefers_tract_gc_over_first_motif()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let tract = b"GCCGCCGCGGCCGCCGCCGCCGCTGCCGCAGCTGCCGCGGCCGCC";
+        let end = 2000 + tract.len();
+        let bed = format!("chr22\t2000\t{end}\tID=T;MOTIFS=GCN;STRUC=(GCN)n\n");
+        let locus = crate::catalog::parse_trgt_catalog(&bed)?.remove(0);
+        // 50%-GC flanks (decile 5): decile 7 (`GCA`) is 2 away, decile 9 (tract) is 4 away.
+        // Give flanks deciles 5..=6 (50% and 60% GC): decile 7 is 1 away (not extrapolated),
+        // while decile 9 (tract) is 3 away (extrapolated!).
+        let flank = [b"ACGT".repeat(250), b"ACGTGCACGT".repeat(100)].concat();
+        let window = [flank.as_slice(), tract, flank.as_slice()].concat();
+        let ctx = crate::genotype::types::LocusRefContext::from_window(&locus, 0, &window)?;
+        let depth = vec![30_u32; window.len()];
+        let p = crate::genotype::gc_dropout::GcDropoutParams::default();
+        let (_, extrap, _) = super::estimate_gc_ratio(&depth, &locus, &ctx, (30.0, &p));
+        assert!(
+            extrap,
+            "93%-GC tract past 50-60%-GC flanks must extrapolate"
         );
         Ok(())
     }
