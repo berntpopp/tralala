@@ -1,17 +1,15 @@
 # Installation
 
-Install `tralala` from a prebuilt archive on the [Releases](https://github.com/berntpopp/tralala/releases)
-page, run the GHCR container image, or build from source. Prebuilt archives exist from the first release
-built by the release workflow on; older tags can be rebuilt on demand (see
-[releasing](../development/releasing.md)).
+Install tralala from a prebuilt archive on the [Releases](https://github.com/berntpopp/tralala/releases) page,
+run the container image, or build from source. Some older releases have no prebuilt archive; see
+[releasing](../development/releasing.md) to build one.
 
 ## Install from prebuilt archives
 
-Each release provides one archive per platform, named `tralala-X.Y.Z-<platform>.tar.gz`, and a
-`SHA256SUMS` file. Every archive is built with the `cram` feature enabled so it reads indexed CRAM
-natively.
+Each release has one archive per platform, `tralala-X.Y.Z-<platform>.tar.gz`, and a `SHA256SUMS` file. All
+prebuilt binaries read indexed CRAM.
 
-| Archive | CPU floor (`-C target-cpu`) | Runs on |
+| Archive | CPU requirement (`-C target-cpu`) | Runs on |
 | --- | --- | --- |
 | `x86_64-unknown-linux-gnu` | `x86-64-v2` | SSE4.2 and POPCNT: x86-64 CPUs from about 2009 on (Intel Nehalem, AMD Bulldozer, and later). Default choice. |
 | `x86_64-unknown-linux-gnu-v3` | `x86-64-v3` | AVX2, BMI2, and FMA: Intel Haswell (2013) and later, AMD Zen and later. |
@@ -26,13 +24,12 @@ tralala-X.Y.Z-<platform>/
   packs/           the curated locus packs (`call -p packs/<PACK>/pack.json` or `-p packs/`)
   README.md
   LICENSE  LICENSE-DATA
-  THIRD-PARTY-LICENSES.txt   # licences of the linked crates
+  THIRD-PARTY-LICENSES.txt   # licenses of the linked crates
   COPYRIGHT-rust-std.html    # notices of the Rust standard library
 ```
 
-The binary does not embed the packs: `call -p` reads them from disk, so keep `packs/` next to the binary,
-pass `-p`, or set `TRALALA_PACKS`. Code is licensed under MIT (`LICENSE`); locus pack data is licensed
-under CC BY 4.0 (`LICENSE-DATA`).
+The binary does not contain the packs. Pass their location with `-p packs/` or set `TRALALA_PACKS`. Code is
+licensed under MIT (`LICENSE`); locus pack data is licensed under CC BY 4.0 (`LICENSE-DATA`).
 
 ### Download, verify, and unpack
 
@@ -47,10 +44,8 @@ tar -xzf "tralala-$v-x86_64-unknown-linux-gnu.tar.gz"
 "./tralala-$v-x86_64-unknown-linux-gnu/tralala" version
 ```
 
-The release workflow attests each archive's build provenance, tying it to the workflow run and commit
-that built it. GitHub stores attestations for private repositories only on Enterprise Cloud plans, so
-while this repository is private the step may be skipped and `verify` then finds no attestation; the
-checksums still apply. Once an attestation exists:
+An attestation links an archive to the commit and workflow run that built it. While the repository is private,
+attestations may be missing; use the checksums instead. To verify an attestation:
 
 ```bash
 gh attestation verify "tralala-$v-x86_64-unknown-linux-gnu.tar.gz" --repo berntpopp/tralala
@@ -58,7 +53,7 @@ gh attestation verify "tralala-$v-x86_64-unknown-linux-gnu.tar.gz" --repo berntp
 
 ## Container image (GHCR)
 
-Each release publishes a Debian `bookworm-slim` glibc container image to GitHub Container Registry:
+Each release publishes a Debian `bookworm-slim` glibc container image to GitHub Container Registry (GHCR):
 
 - `ghcr.io/berntpopp/tralala:<version>` (immutable tag for each release, for example `0.8.0`)
 - `ghcr.io/berntpopp/tralala:latest` (updated for stable releases; prerelease tags do not update `:latest`)
@@ -67,11 +62,9 @@ Image properties:
 
 - Built with `--features tralala-cli/cram` so native CRAM reading works out of the box.
 - Runs as non-root user `65532:65532` and works with `--read-only` root filesystems.
-- Keeps `/bin/sh` intact with no `ENTRYPOINT`, so Nextflow, Snakemake, and Apptainer can execute shell
-  commands inside the container without entrypoint overrides.
-- Bundles the curated locus packs at `/usr/local/share/tralala/packs` and sets
-  `TRALALA_PACKS=/usr/local/share/tralala/packs`. When you omit both `-p` and `-c`, `call`,
-  `validate-catalog`, `sinks`, and `report` use the bundled packs automatically.
+- Has `/bin/sh` and no `ENTRYPOINT`, so Nextflow, Snakemake, and Apptainer can run shell commands in it.
+- Includes the locus packs and sets `TRALALA_PACKS=/usr/local/share/tralala/packs`, so commands use them when
+  you omit `-p` and `-c`.
 
 ```bash
 docker run --rm -v "$PWD:/data" ghcr.io/berntpopp/tralala:latest \
@@ -89,30 +82,24 @@ apptainer exec docker://ghcr.io/berntpopp/tralala:latest \
 
 ### x86-64 instruction set floor
 
-- The default x86-64 archive (`x86-64-v2`) and a plain `cargo build --release` (baseline `x86-64`) run on
-  older CPUs, including older cluster nodes.
-- The `-v3` archive, or a source build with `RUSTFLAGS="-C target-cpu=x86-64-v3"` (or `native`), gives
-  identical output and used 4–24% less CPU time on HG002 inputs, but exits with an illegal-instruction
-  error on a CPU without AVX2 and FMA. Check your host first:
+- Use the default archive (`x86-64-v2`) or a plain `cargo build --release` on older CPUs and mixed clusters.
+- The `-v3` archive gives identical output and used 4–24% less CPU time on HG002. It needs AVX2 and FMA, and
+  stops with an illegal-instruction error without them. Check your host first:
 
 ```bash
 grep -o -w 'avx2\|fma' /proc/cpuinfo | sort -u
 ```
 
-If both `avx2` and `fma` appear, the `-v3` archive runs on that host; otherwise use the default archive.
+If both appear, use `-v3`. Otherwise use the default archive.
 
 ### glibc floor
 
-The Linux prebuilt archives run on glibc 2.17 or later (CentOS/RHEL 7 and every newer distribution). The
-release workflow links them against glibc 2.17 symbol versions and smoke-tests each archive inside a
-glibc 2.17 container before upload. Check a host's glibc version with `ldd --version`.
+The Linux archives need glibc 2.17 or later (CentOS/RHEL 7 or newer). Check yours with `ldd --version`.
 
 ## Bioconda recipe
 
-A Bioconda recipe draft lives in [`conda/recipe/`](../../conda/recipe/) (`meta.yaml` and `build.sh`,
-targeting Linux `x86_64`, Linux `aarch64`, and macOS `arm64`, installing the binary and packs under
-`${PREFIX}/share/tralala/packs`). It is maintained in-tree ready for Bioconda submission once the
-repository is public.
+tralala is not on Bioconda yet. A draft recipe for Linux (`x86_64`, `aarch64`) and macOS (`arm64`) is in
+[`conda/recipe/`](../../conda/recipe/).
 
 ## Build from source
 
@@ -126,15 +113,14 @@ cargo build --release                              # target/release/tralala
 cargo build --release --features tralala-cli/cram  # with native CRAM input
 ```
 
-- The default build targets the baseline CPU of its architecture (`x86-64` or generic `aarch64`) and
-  runs on any 64-bit machine. The repository sets no `target-cpu`.
+- The default build runs on any 64-bit CPU of the same architecture (`x86-64` or `aarch64`).
 - For AVX2/FMA hosts, opt in to `x86-64-v3` (or `native` for the build machine only):
 
   ```bash
   RUSTFLAGS="-C target-cpu=x86-64-v3" cargo build --release --features tralala-cli/cram
   ```
 
-- `cargo build --profile profiling` builds the release profile with line tables and no stripping, for
-  `perf` and flamegraphs.
-- `scripts/release/package.sh <target> <name> [target-cpu]` builds and packs an archive the way the
-  release workflow does (requires `cargo-zigbuild` and `zig` for Linux targets).
+- `cargo build --profile profiling` builds the release profile with line tables and no stripping, for `perf`
+  and flamegraphs.
+- `scripts/release/package.sh <target> <name> [target-cpu]` builds and packs an archive the way the release
+  workflow does (requires `cargo-zigbuild` and `zig` for Linux targets).
