@@ -215,7 +215,7 @@ pub fn sample_fragment_gc(
     {
         #[cfg(feature = "cram")]
         {
-            let mut reader = crate::cram::CramIndexedReader::open(path, reference)?;
+            let mut reader = crate::cram::CramIndexedReader::open_reusing(path, reference)?;
             let siblings = reader.siblings();
             let open = || siblings.open();
             return tally_reader((&mut reader, &open), ctx, p, window_bp);
@@ -224,7 +224,7 @@ pub fn sample_fragment_gc(
         return Ok(None);
     }
     let _ = reference;
-    let reader = match BamIndexedReader::open(path) {
+    let reader = match BamIndexedReader::open_reusing(path) {
         Ok(r) => r,
         Err(IoError::MissingIndex(_)) => return Ok(None),
         Err(e) => return Err(e),
