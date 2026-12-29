@@ -579,3 +579,58 @@ fn arx_equal_length_alleles_keep_their_own_motif_counts() -> TestResult {
     }
     Ok(())
 }
+
+/// #59: 25 satellite anchored IRRs at an implausible `anchor_dist_bp = 1100` (far past the
+/// empirical `f99 + 3*sd`) must not accumulate `pmf_floor` mass over hundreds of bins to turn
+/// a normal homozygous `24/24` ATCC locus into a false expansion.
+#[test]
+fn implausible_anchor_dist_irrs_do_not_call_false_expansion() -> TestResult {
+    let mut locus = tralala_core::catalog::parse_trgt_catalog(
+        "chr13\t2000\t2096\tID=T59;MOTIFS=ATCC;STRUC=(ATCC)n\n",
+    )?
+    .remove(0);
+    let ref_body = b"ATCC".repeat(24);
+    let mut rng = RngStream::new(59, "ISSUE59_FLANK");
+    let (left, right) = (random_seq(FLANK, &mut rng), random_seq(FLANK, &mut rng));
+    locus.start0 = FLANK as u64;
+    locus.end = (FLANK + ref_body.len()) as u64;
+    let window = [left.as_slice(), &ref_body, &right].concat();
+    let ref_ctx = LocusRefContext::from_window(&locus, 0, &window)?;
+    let mut rr = RngStream::new(59, "ISSUE59_READS");
+    let mut reads = Vec::new();
+    for h in 0..2 {
+        let tiles = tile(
+            (&left, &right),
+            (&ref_body, ref_body.len()),
+            &format!("h{h}"),
+            &mut rr,
+        );
+        reads.extend(tiles.chunks(2).step_by(8).flatten().cloned());
+    }
+    let irr_seq = b"ATCC".repeat(38)[..READ_LEN].to_vec();
+    let anc_pos = FLANK - 1_100;
+    let anc_i64 = i64::try_from(anc_pos)?;
+    let loc_i64 = i64::try_from(FLANK)?;
+    for k in 0..25_usize {
+        let qn = format!("sat_{k}").into_bytes();
+        let mut anc = read(
+            &left[anc_pos..anc_pos + READ_LEN],
+            anc_i64,
+            0x61,
+            (loc_i64, 0),
+        );
+        let mut irr = read(&irr_seq, loc_i64, 0x95, (anc_i64, 0));
+        (anc.qname, irr.qname) = (qn.clone(), qn);
+        (irr.mapq, irr.cigar_ops) = (0, Vec::new());
+        reads.extend([anc, irr]);
+    }
+    let mut cfg = GenotypeConfig::default();
+    cfg.short_model.default_max_insert_bp = 2_500;
+    let got: Vec<u32> = genotype_locus(&locus, &ref_ctx, &reads, &cfg, None)
+        .alleles
+        .into_iter()
+        .map(|a| a.repcn)
+        .collect();
+    assert_eq!(got, vec![24, 24], "got {got:?}");
+    Ok(())
+}
