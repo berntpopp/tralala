@@ -105,11 +105,14 @@ pub(crate) fn read_block<'c>(src: &mut Src<'c>) -> Result<Block<'c>> {
 
 /// Decodes one block (`None` for a codec left to `noodles`).
 pub(crate) fn decode_block<'c>(b: &Block<'c>) -> Result<Option<Cow<'c, [u8]>>> {
+    if b.ulen > MAX_BLOCK_BYTES {
+        return Err(bad("block size"));
+    }
     let out = match b.method {
         0 => return Ok(Some(Cow::from(b.data))),
         1 => gunzip(b.data, b.ulen)?,
         4 => crate::rans4x8::decode(b.data, b.ulen)?,
-        5 => crate::rans_nx16::decode(b.data, b.ulen)?,
+        5 => crate::rans_nx16::decode_bounded(b.data, b.ulen, b.ulen)?,
         8 => match crate::tok3::decode(b.data, b.ulen) {
             Err(e) if e.kind() == std::io::ErrorKind::Unsupported => return Ok(None),
             names => names?,
@@ -125,7 +128,7 @@ pub(crate) fn decode_block<'c>(b: &Block<'c>) -> Result<Option<Cow<'c, [u8]>>> {
 }
 
 fn gunzip(src: &[u8], ulen: usize) -> Result<Vec<u8>> {
-    let mut out = Vec::with_capacity(ulen);
+    let mut out = Vec::with_capacity(ulen.min(1 << 20));
     let limit = u64::try_from(ulen).unwrap_or(u64::MAX).saturating_add(1);
     let mut gz = std::io::Read::take(flate2::read::MultiGzDecoder::new(src), limit);
     std::io::Read::read_to_end(&mut gz, &mut out)?;
@@ -217,3 +220,7 @@ pub(crate) fn check_container(body: &[u8], landmarks: &[usize]) -> Result<()> {
 #[cfg(test)]
 #[path = "cram_blocks_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "cram_fuzz_tests.rs"]
+mod fuzz_tests;

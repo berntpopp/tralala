@@ -693,3 +693,7 @@ fn execute_bed_stream<W: Write>(
         stdout_sink,
     )
 }
+
+#[cfg(test)]
+#[path = "bed_stream_tests.rs"]
+mod tests;
