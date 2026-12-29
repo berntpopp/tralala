@@ -39,7 +39,7 @@ under CC BY 4.0 (`LICENSE-DATA`).
 While the repository is private, download with an authenticated `gh`:
 
 ```bash
-v=0.7.0
+v=0.8.0
 gh release download "v$v" -R berntpopp/tralala \
   -p "tralala-$v-x86_64-unknown-linux-gnu.tar.gz" -p SHA256SUMS
 sha256sum -c SHA256SUMS --ignore-missing     # macOS: shasum -a 256 -c SHA256SUMS --ignore-missing
@@ -60,7 +60,7 @@ gh attestation verify "tralala-$v-x86_64-unknown-linux-gnu.tar.gz" --repo berntp
 
 Each release publishes a Debian `bookworm-slim` glibc container image to GitHub Container Registry:
 
-- `ghcr.io/berntpopp/tralala:<version>` (immutable tag for each release, for example `0.7.0`)
+- `ghcr.io/berntpopp/tralala:<version>` (immutable tag for each release, for example `0.8.0`)
 - `ghcr.io/berntpopp/tralala:latest` (updated for stable releases; prerelease tags do not update `:latest`)
 
 Image properties:

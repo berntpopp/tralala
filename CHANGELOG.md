@@ -8,6 +8,8 @@ Releases ship as [GitHub releases](https://github.com/berntpopp/tralala/releases
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-29
+
 ### Added
 - Container image (`ghcr.io/berntpopp/tralala`): Debian bookworm-slim glibc image with native CRAM enabled, bundled packs at `TRALALA_PACKS=/usr/local/share/tralala/packs`, non-root user (`65532:65532`), and `/bin/sh` with no `ENTRYPOINT` for Nextflow, Snakemake, and Apptainer; plus a Bioconda recipe draft in `conda/recipe/`.
 - `$TRALALA_PACKS`: guarded environment fallback for `call`, `validate-catalog`, `sinks`, and `report`, active only when no explicit `-p`, `-c`, or `--all-motifs-up-to` option is passed.
@@ -312,7 +314,8 @@ First tagged release: a clean-room pure-Rust tandem repeat caller for STRs, inte
 - Haploid long-read loci rescue expansions too long to span, stream mode rescues mates split across loci, and methylation phasing is disabled for karyotypes with two or more X copies.
 - Counts in BAM/BAI/CSI headers are capped, so hostile files cannot trigger multi-GB allocations.
 
-[Unreleased]: https://github.com/berntpopp/tralala/compare/v0.7.0...HEAD
+[Unreleased]: https://github.com/berntpopp/tralala/compare/v0.8.0...HEAD
+[0.8.0]: https://github.com/berntpopp/tralala/releases/tag/v0.8.0
 [0.7.0]: https://github.com/berntpopp/tralala/releases/tag/v0.7.0
 [0.6.18]: https://github.com/berntpopp/tralala/releases/tag/v0.6.18
 [0.6.17]: https://github.com/berntpopp/tralala/releases/tag/v0.6.17

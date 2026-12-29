@@ -1,7 +1,7 @@
 # Known limits
 
-These are the known limits of the current release (v0.7.0), taken from its
-[release notes](https://github.com/berntpopp/tralala/releases/tag/v0.7.0). Each one links to its issue where
+These are the known limits of the current release (v0.8.0), taken from its
+[release notes](https://github.com/berntpopp/tralala/releases/tag/v0.8.0). Each one links to its issue where
 there is one. Check the release notes of the version you run; this page is updated with each release.
 
 ## Long reads
