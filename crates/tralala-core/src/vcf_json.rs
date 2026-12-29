@@ -128,8 +128,14 @@ struct JsonLocusView<'a> {
     hemi_test: Option<(f64, f64)>,
 }
 
-fn flat_spec_for_call(c: &LocusCall) -> Option<LocusSpec> {
-    if c.struc.trim().is_empty() || c.motifs_ref.is_empty() {
+/// Motifs at or above this length (bp) are coding VNTRs assessed via `<VNTRMUT>`, not STR RLE.
+const MAX_ARCH_MOTIF_BP: usize = 20;
+
+fn build_flat_spec(c: &LocusCall, struc: &str) -> Option<LocusSpec> {
+    if struc.trim().is_empty()
+        || c.motifs_ref.is_empty()
+        || c.motifs_ref.iter().any(|m| m.len() >= MAX_ARCH_MOTIF_BP)
+    {
         return None;
     }
     let motifs_hint: Vec<String> = c
@@ -144,13 +150,17 @@ fn flat_spec_for_call(c: &LocusCall) -> Option<LocusSpec> {
         chrom: c.chrom.clone(),
         start0,
         end,
-        struc: &c.struc,
+        struc,
         motifs_hint: &motifs_hint,
         repeat_ids: &[],
         repeat_regions: &[],
         paralogs: Vec::new(),
     })
     .ok()
+}
+
+fn flat_spec_for_call(c: &LocusCall) -> Option<LocusSpec> {
+    build_flat_spec(c, &c.struc)
 }
 
 fn derive_flat_allele_arch(
@@ -160,22 +170,28 @@ fn derive_flat_allele_arch(
     scratch: &mut DecompScratch,
 ) -> Option<AlleleArchitecture> {
     let allele = c.alleles.get(idx)?;
-    if !has_multi_read_consensus(c, idx, allele) {
+    if !has_multi_read_consensus(c, allele) {
         return None;
     }
     if flat.branches.iter().any(|b| b.id == allele.branch_id) {
         return derive_allele_architecture(flat, c, idx);
     }
     let alt_seq = allele.alt_seq.as_deref()?;
-    let dec = decompose_slice_for_branch(flat, 0, alt_seq, None, scratch)?;
     let has_fixed = flat.branches[0]
         .segments
         .iter()
         .any(|s| matches!(s, CompiledSegment::Fixed { seq, .. } if !seq.is_empty()));
-    if has_fixed && dec.purity < 1.0 - 1e-9 {
+    let all_motifs = (!has_fixed && c.motifs_ref.len() > 1)
+        .then(|| build_flat_spec(c, "<TR>").filter(|s| !is_degenerate_wobble(s)))
+        .flatten();
+    let target = all_motifs.as_ref().unwrap_or(flat);
+    let dec = decompose_slice_for_branch(target, 0, alt_seq, None, scratch)?;
+    let mc_ok = allele.motif_counts.len() != dec.motif_counts.len()
+        || dec.motif_counts == allele.motif_counts;
+    if dec.purity < 1.0 - 1e-9 || !mc_ok {
         return None;
     }
-    let (structure, longest_pure_run) = architecture(flat, 0, &dec)?;
+    let (structure, longest_pure_run) = architecture(target, 0, &dec)?;
     Some(AlleleArchitecture {
         structure,
         longest_pure_run,
@@ -192,11 +208,7 @@ fn derive_call_architectures(
             .map(|idx| derive_allele_architecture(locus, c, idx))
             .collect();
     }
-    let any_eligible = c
-        .alleles
-        .iter()
-        .enumerate()
-        .any(|(i, a)| has_multi_read_consensus(c, i, a));
+    let any_eligible = c.alleles.iter().any(|a| has_multi_read_consensus(c, a));
     if !any_eligible {
         return vec![None; c.alleles.len()];
     }
@@ -597,6 +609,63 @@ mod tests {
             view.alleles[1].structure.as_deref(),
             Some("(CAG){19}CAGCAGCCGCCA(CCG){7}")
         );
+        Ok(())
+    }
+
+    #[test]
+    fn post_pass_motif_switch_and_long_vntr_never_fabricate_wrong_motif()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut rfc1 = sample_call();
+        rfc1.locus_id = "CANVAS_RFC1".to_owned();
+        rfc1.motifs_ref = vec![b"AAAAG".to_vec(), b"AAGGG".to_vec()];
+        rfc1.struc = "(AAAAG)n".to_owned();
+        let aaggg = b"AAGGG".repeat(20);
+        let acagg = b"ACAGG".repeat(20);
+        let mut a0 = sample_allele(20, true, Some(aaggg));
+        a0.allele_bp = 100;
+        a0.motif_counts = vec![0, 20];
+        a0.branch_id = "AAGGG_exp".to_owned();
+        a0.spread = Some(UnitSpread {
+            min: 20,
+            q1: 20,
+            q3: 20,
+            max: 20,
+            support: 12,
+        });
+        let mut a1 = sample_allele(20, true, Some(acagg));
+        a1.allele_bp = 100;
+        a1.motif_counts = vec![0, 0];
+        a1.branch_id = "ACAGG_exp".to_owned();
+        a1.spread = a0.spread;
+        rfc1.alleles = vec![a0, a1];
+
+        let mut buf = Vec::new();
+        write_json_report(&mut buf, "S1", &[rfc1])?;
+        let doc: serde_json::Value = serde_json::from_slice(&buf)?;
+        assert_eq!(doc["loci"][0]["alleles"][0]["structure"], "(AAGGG){20}");
+        assert_eq!(doc["loci"][0]["alleles"][0]["longest_pure_run"], 20);
+        assert!(doc["loci"][0]["alleles"][1].get("structure").is_none());
+
+        // Coding VNTR (>= 20 bp motif, e.g. MUC1 60 bp) omits STR architecture in post-pass.
+        let mut muc1 = sample_call();
+        muc1.locus_id = "ADTKD_MUC1".to_owned();
+        let unit60 = b"ACCCC".repeat(12);
+        muc1.motifs_ref = vec![unit60.clone()];
+        muc1.struc = "<TR>".to_owned();
+        let mut mv = sample_allele(5, true, Some(unit60.repeat(5)));
+        mv.allele_bp = 300;
+        mv.spread = Some(UnitSpread {
+            min: 5,
+            q1: 5,
+            q3: 5,
+            max: 5,
+            support: 15,
+        });
+        muc1.alleles = vec![mv];
+        let mut buf_m = Vec::new();
+        write_json_report(&mut buf_m, "S1", &[muc1])?;
+        let doc_m: serde_json::Value = serde_json::from_slice(&buf_m)?;
+        assert!(doc_m["loci"][0]["alleles"][0].get("structure").is_none());
         Ok(())
     }
 }
