@@ -1,9 +1,0 @@
-set	caller	tech	assay	genotypes	alleles	<=-3	-2	-1	0	+1	+2	>=+3	plus1	plus1_ci	minus1	minus1_ci
-tuning	tralala_caller:it2L1	hifi	amplicon	38	73	14	6	22	28	1	0	2	0.014	0.000-0.042	0.301	0.203-0.397
-tuning	tralala_caller:it2L1	hifi	cas9	63	119	5	2	25	86	0	0	1	0.000	0.000-0.000	0.210	0.145-0.278
-tuning	tralala_caller:it2L1	hifi	wgs	492	914	78	30	123	654	11	5	13	0.012	0.005-0.020	0.135	0.114-0.157
-tuning	tralala_caller:it2L1	ont	wgs	492	914	4	22	55	809	15	3	6	0.016	0.009-0.024	0.060	0.045-0.076
-tuning	tralala_pack:it2L1	hifi	amplicon	38	73	14	4	22	30	1	0	2	0.014	0.000-0.042	0.301	0.211-0.403
-tuning	tralala_pack:it2L1	hifi	cas9	63	119	5	2	21	90	0	0	1	0.000	0.000-0.000	0.176	0.117-0.244
-tuning	tralala_pack:it2L1	hifi	wgs	492	914	77	27	117	662	13	5	13	0.014	0.007-0.022	0.128	0.107-0.149
-tuning	tralala_pack:it2L1	ont	wgs	492	914	5	21	53	820	8	1	6	0.009	0.003-0.015	0.058	0.044-0.073

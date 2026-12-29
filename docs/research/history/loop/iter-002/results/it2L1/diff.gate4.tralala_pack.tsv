@@ -1,7 +1,0 @@
-# 5 of 142 genotypes changed: 0 now exact, 0 no longer exact
-tech	assay	stratum	id	truth	old	new	old_exact	new_exact	old_gq	new_gq
-sr-hifi	wgs	clean	/data/cephfs-1/work/groups/scholl/users/poppb_c/tralala-bench/gate4-clean/runs/hifi/hg38-CJD_PRNP-XX-20x|L0.native_perfect_hifi.bam|CJD_PRNP	3/4	4/4	3/3	0	0	38	82
-sr-hifi	wgs	clean	/data/cephfs-1/work/groups/scholl/users/poppb_c/tralala-bench/gate4-clean/runs/hifi/hg38-DM1_DMPK-XX-20x|L0.native_perfect_hifi.bam|DM1_DMPK	13/14	14/14	13/13	0	0	67	21
-sr-hifi	wgs	clean	/data/cephfs-1/work/groups/scholl/users/poppb_c/tralala-bench/gate4-clean/runs/hifi/hg38-EPM1_CSTB-XX-20x|L0.native_perfect_hifi.bam|EPM1_CSTB	2/3	3/3	2/2	0	0	38	88
-sr-hifi	wgs	clean	/data/cephfs-1/work/groups/scholl/users/poppb_c/tralala-bench/gate4-clean/runs/hifi/hg38-HSAN-VIII_PRDM12-XX-20x|L0.native_perfect_hifi.bam|HSAN-VIII_PRDM12	13/14	14/14	13/13	0	0	52	54
-sr-hifi	wgs	clean	/data/cephfs-1/work/groups/scholl/users/poppb_c/tralala-bench/gate4-clean/runs/hifi/hg38-OPDM2_GIPC1-XX-20x|L0.native_perfect_hifi.bam|OPDM2_GIPC1	10/11	11/11	10/10	0	0	77	22

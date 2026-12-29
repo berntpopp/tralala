@@ -41,20 +41,20 @@ pub struct PureIrrParams {
     /// Longest junction flank piece tested at a pure-scoring read's end (`63`, ws-29): the
     /// classifier's 64 bp flank probe (`fragment_anchor::FLANK_PROBE_BP`) less one, the longest
     /// terminal piece `short_terminal_anchor` tests. The fragwide `C9` 2/60 sink pairs held
-    /// 10-40 bp (`~/development/_data/work/tmp/ws29/data/fragwide`, ws-29 trace).
+    /// 10-40 bp (ws-29 fragwide trace).
     pub junction_max_piece_bp: usize,
     /// Shortest junction flank piece that routes a pure-scoring sink read to a locus (`20`,
     /// ws-29), never below `min_anchor_bp`. The piece must be unique genome-wide: hg38 holds
     /// ~1e5 tracts each of `AC`, `AG`, `TC`, so ~2e5 flank ends per motif meet ~4e3 locus keys
     /// of a 2k catalogue; a 10 bp key (4^10 ~ 1e6 values) matched hundreds of them by chance
-    /// (HG002 35x WGS, BIH rwspeed70 `5a04de7`: 38,745 pairs routed to 158 loci, 0/0 -> 0/1
+    /// (HG002 35x WGS, rw2k benchmark `5a04de7`: 38,745 pairs routed to 158 loci, 0/0 -> 0/1
     /// 150-390 bp), 4^20 ~ 1e12 does not. Fragwide `C9` junction pieces were 10-40 bp.
     pub junction_key_bp: usize,
     /// Route a sink pair whose pure-scoring read holds a locus junction piece to that locus
     /// as an anchored IRR (`false`, opt-in; ws-29). It recovers junction reads bwa parks on a
     /// sink of the motif (sim fragwide `C9` 2/60: 1.6 pairs per sweep, long median +3 -> +1,
     /// sinkbg bg 64 -> 60.5), but on real WGS same-motif and satellite tracts end with the
-    /// same pieces: HG002 35x on the rw2k catalogue (BIH rwspeed70, `5a04de7`) routed 38,745
+    /// same pieces: HG002 35x on the rw2k catalogue (`5a04de7`) routed 38,745
     /// pairs to 158 loci (0/0 -> 0/1, 150-390 bp alleles); a 20 bp key still routed 1,070
     /// (`AATGG` `HSat`, `TC`/`GA` flanks), and the classifier's unique-flank test rejects the
     /// `C9` piece itself. Off until a genome-unique junction test exists.

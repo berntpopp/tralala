@@ -1,5 +1,0 @@
-set	caller	tech	assay	stratum	n	exact	exact_ci	within1	within1_ci	within10pct	within10pct_ci	no_call	signed_err	plus1	minus1	wall_s	cpu_s	max_rss_mb
-gate4	tralala_pack:it2L3a	sr-hifi	wgs	clean	70	0.857	0.771-0.929	1.000	1.000-1.000	1.000	1.000-1.000	0.000	+0.00	0.036	0.036	0.6	0.0	22.0
-gate4	tralala_pack:it2L3a	sr-hifi	wgs	na	1	0.000	0.000-0.000	0.000	0.000-0.000	0.000	0.000-0.000	1.000	NA	NA	NA	0.3	0.0	0.0
-gate4	tralala_pack:it2L3a	sr-sr	wgs	clean	70	0.843	0.757-0.929	0.857	0.771-0.943	0.900	0.829-0.957	0.000	+0.41	0.014	0.014	0.9	0.1	20.0
-gate4	tralala_pack:it2L3a	sr-sr	wgs	na	1	0.000	0.000-0.000	0.000	0.000-0.000	0.000	0.000-0.000	1.000	NA	NA	NA	0.2	0.0	0.0
