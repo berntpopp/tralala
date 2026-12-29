@@ -27,6 +27,17 @@ fn is_struc_expr(token: &str) -> bool {
     token == "<TR>" || (token.contains('(') && token.contains(')'))
 }
 
+/// `(id, motif hints, STRUC)` of a line naming its motif list `token`.
+fn motif_fields(id: String, token: &str) -> (String, Vec<String>, String) {
+    let motifs: Vec<String> = token.split(',').map(str::to_owned).collect();
+    let struc = if motifs.len() == 1 {
+        format!("({})n", motifs[0])
+    } else {
+        "<TR>".to_owned()
+    };
+    (id, motifs, struc)
+}
+
 fn infer_bed_fields(
     cols: &[&str],
     fallback_id: &str,
@@ -43,58 +54,54 @@ fn infer_bed_fields(
             return Ok((fallback_id.to_owned(), Vec::new(), c3.to_owned()));
         }
         if is_acgt_motif_list(c3) {
-            let motifs: Vec<String> = c3.split(',').map(str::to_owned).collect();
-            let struc = if motifs.len() == 1 {
-                format!("({})n", motifs[0])
-            } else {
-                "<TR>".to_owned()
-            };
-            return Ok((fallback_id.to_owned(), motifs, struc));
+            return Ok(motif_fields(fallback_id.to_owned(), c3));
         }
         return Ok((c3.to_owned(), Vec::new(), "<TR>".to_owned()));
     }
-    Ok(infer_bed5_or_6(cols, fallback_id))
+    infer_bed5_or_6(c3, cols[4].trim(), fallback_id)
 }
 
-fn infer_bed5_or_6(cols: &[&str], fallback_id: &str) -> (String, Vec<String>, String) {
-    let c3 = cols[3].trim();
-    let c4 = cols[4].trim();
-    if c3.parse::<u32>().is_ok() && is_motif_list(c4) {
-        let motifs: Vec<String> = c4.split(',').map(str::to_owned).collect();
-        let struc = if motifs.len() == 1 {
-            format!("({})n", motifs[0])
-        } else {
-            "<TR>".to_owned()
-        };
-        return (fallback_id.to_owned(), motifs, struc);
+/// Column 5 of a line whose column 4 is a strict `ACGT` motif list: `true` when it can only be
+/// a motif list, `false` for a name (`HTT`, `AR` and `DMD` are made of IUPAC codes too).
+/// `N` beside plain bases is a common repeat code (`GCN`) and also spells genes (`TTN`): an
+/// error, because a wrong guess would genotype the wrong motif without any sign of it.
+fn second_is_motif(c3: &str, c4: &str) -> Result<bool, CoreError> {
+    if is_acgt_motif_list(c4) || c4.contains(',') {
+        return Ok(true);
     }
+    if c4
+        .bytes()
+        .all(|b| base_to_2bit(b).is_some() || b.eq_ignore_ascii_case(&b'N'))
+    {
+        return Err(CoreError::InvalidCatalog(format!(
+            "columns 4 '{c3}' and 5 '{c4}' could each be the name or the motif; write the motif in column 5 as a structure, such as '({c4})n' or '({c3})n'"
+        )));
+    }
+    Ok(false)
+}
+
+/// Name and motif from columns 4 and 5: name then motif, or motif then name when only column 4
+/// is a strict `ACGT` motif list ([`second_is_motif`]).
+fn infer_bed5_or_6(
+    c3: &str,
+    c4: &str,
+    fallback_id: &str,
+) -> Result<(String, Vec<String>, String), CoreError> {
     if is_struc_expr(c4) {
-        return (c3.to_owned(), Vec::new(), c4.to_owned());
+        return Ok((c3.to_owned(), Vec::new(), c4.to_owned()));
     }
-    if is_motif_list(c4) && !c4.bytes().all(|b| b.is_ascii_digit()) {
-        let motifs: Vec<String> = c4.split(',').map(str::to_owned).collect();
-        let struc = if motifs.len() == 1 {
-            format!("({})n", motifs[0])
-        } else {
-            "<TR>".to_owned()
-        };
-        return (c3.to_owned(), motifs, struc);
+    let first_is_motif = is_acgt_motif_list(c3);
+    if is_motif_list(c4) && (!first_is_motif || second_is_motif(c3, c4)?) {
+        let scored = c3.parse::<u32>().is_ok();
+        let id = if scored { fallback_id } else { c3 };
+        return Ok(motif_fields(id.to_owned(), c4));
     }
-    if is_acgt_motif_list(c3) {
-        let id = if c4.parse::<f64>().is_ok() || c4 == "." {
-            fallback_id.to_owned()
-        } else {
-            c4.to_owned()
-        };
-        let motifs: Vec<String> = c3.split(',').map(str::to_owned).collect();
-        let struc = if motifs.len() == 1 {
-            format!("({})n", motifs[0])
-        } else {
-            "<TR>".to_owned()
-        };
-        return (id, motifs, struc);
+    if first_is_motif {
+        let scored = c4.parse::<f64>().is_ok() || c4 == ".";
+        let id = if scored { fallback_id } else { c4 };
+        return Ok(motif_fields(id.to_owned(), c3));
     }
-    (c3.to_owned(), Vec::new(), "<TR>".to_owned())
+    Ok((c3.to_owned(), Vec::new(), "<TR>".to_owned()))
 }
 
 fn parse_bed_line(line: &str, line_no: usize) -> Result<LocusSpec, CoreError> {
@@ -130,7 +137,13 @@ fn parse_bed_line(line: &str, line_no: usize) -> Result<LocusSpec, CoreError> {
         }
     }
     let fallback_id = format!("{chrom}_{start0}_{end}");
-    let (id, motifs, struc) = infer_bed_fields(&cols, &fallback_id)?;
+    let at_line = |e| match e {
+        CoreError::InvalidCatalog(msg) => {
+            CoreError::InvalidCatalog(format!("BED line {line_no}: {msg}"))
+        }
+        other => other,
+    };
+    let (id, motifs, struc) = infer_bed_fields(&cols, &fallback_id).map_err(at_line)?;
 
     build_flat_locus_spec(FlatLocusInput {
         id,
@@ -143,12 +156,7 @@ fn parse_bed_line(line: &str, line_no: usize) -> Result<LocusSpec, CoreError> {
         repeat_regions: &[],
         paralogs: Vec::new(),
     })
-    .map_err(|e| match e {
-        CoreError::InvalidCatalog(msg) => {
-            CoreError::InvalidCatalog(format!("BED line {line_no}: {msg}"))
-        }
-        other => other,
-    })
+    .map_err(at_line)
 }
 
 /// Parses a 3-, 4-, 5-, or 6-column BED repeat catalog into a `LocusCatalog`.
@@ -167,3 +175,7 @@ pub fn parse_bed_catalog(text: &str) -> Result<LocusCatalog, CoreError> {
     }
     Ok(out)
 }
+
+#[cfg(test)]
+#[path = "bed_tests.rs"]
+mod tests;

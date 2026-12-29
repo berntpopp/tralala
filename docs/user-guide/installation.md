@@ -39,6 +39,8 @@ tralala-X.Y.Z-<platform>/
   packs/           the curated locus packs (`call -p packs/<PACK>/pack.json` or `-p packs/`)
   README.md
   LICENSE  LICENSE-DATA
+  THIRD-PARTY-LICENSES.txt   # licences of the linked crates
+  COPYRIGHT-rust-std.html    # notices of the Rust standard library
 ```
 
 The binary does not embed the packs: `call -p` reads them from disk, so keep `packs/` next to it or

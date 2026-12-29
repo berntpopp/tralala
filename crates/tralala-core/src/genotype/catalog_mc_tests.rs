@@ -3,7 +3,9 @@
 use super::{CatalogMcConvention, CatalogMcParams, CatalogRepcn, report};
 use crate::catalog::parse_trgt_catalog;
 use crate::genotype::GenotypeConfig;
-use crate::genotype::types::{CalledAllele, EvidenceCounts, LocusCall, LocusJob, LocusRefContext};
+use crate::genotype::types::{
+    CalledAllele, EvidenceCounts, LocusCall, LocusJob, LocusRefContext, UnitSpread,
+};
 use crate::repeat_mut::RepeatMutReport;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -165,6 +167,23 @@ fn unit_fields_and_spanning_reads_move_with_repcn() -> TestResult {
     Ok(())
 }
 
+/// The supporting reads' spread (`ALLR`, `ALIQR`) is in the reported `REPCN`'s units: a clean
+/// hom read as 20-20 and called 24 shows 24-24.
+#[test]
+fn read_spread_moves_with_repcn() -> TestResult {
+    let mut c = htt(None)?;
+    c.alleles[0].spread = UnitSpread::from_sorted(&[20; 8]);
+    c.alleles[1].spread = UnitSpread::from_sorted(&[45, 46, 47, 48, 60]);
+    let out = report(vec![c], CatalogMcParams::DEFAULT).remove(0);
+    let spreads: Vec<_> = out.alleles.iter().map(|a| a.spread).collect();
+    let want = [
+        UnitSpread::from_sorted(&[24; 8]),
+        UnitSpread::from_sorted(&[49, 50, 51, 52, 64]),
+    ];
+    assert_eq!(spreads, want);
+    Ok(())
+}
+
 /// ws-38 r2: `first_motif` needs one listed motif per tract: an IUPAC `(GCN)n` (four expanded
 /// motifs) or a one-tract `STRUC` keeps the total, as does an allele with an unknown `MC`.
 #[test]
@@ -187,5 +206,41 @@ fn first_motif_falls_back_to_the_total() -> TestResult {
     unknown.alleles[0].motif_counts.clear();
     let out = report(vec![unknown], first).remove(0);
     assert_eq!(shown(&out)[0], (24, 24, 24, vec![]));
+    Ok(())
+}
+
+/// `FirstMotif` negative shifts must preserve `OPEN_CI_HI` (`u32::MAX`) and re-sort alleles
+/// (with their `read_evidence` indices) when the first-motif count inverts the total order.
+#[test]
+fn first_motif_preserves_open_ci_and_resorts_alleles() -> TestResult {
+    use crate::genotype::read_evidence::{EvidenceKind, ReadEvidence, Strand};
+    let first = CatalogMcParams {
+        repcn: CatalogRepcn::FirstMotif,
+        ..CatalogMcParams::DEFAULT
+    };
+    let mut c = htt(None)?;
+    // Total counts 30 (20+10) < 32 (18+14), but FirstMotif counts 22 > 20 -> order inverts!
+    c.alleles[0] = allele(30, (28, CalledAllele::OPEN_CI_HI), &[20, 10]);
+    c.alleles[1] = allele(32, (30, 34), &[18, 14]);
+    c.read_evidence = Some(vec![ReadEvidence {
+        kind: EvidenceKind::Spanning,
+        allele: Some(0),
+        units: 30,
+        flank_l: 10,
+        flank_r: 10,
+        strand: Strand::Forward,
+        segs: Vec::new(),
+    }]);
+    let out = report(vec![c], first).remove(0);
+    assert_eq!(out.alleles[0].repcn, 20);
+    assert_eq!(out.alleles[1].repcn, 22);
+    assert!(
+        out.alleles[1].ci_open(),
+        "OPEN_CI_HI corrupted: {}",
+        out.alleles[1].ci_hi
+    );
+    // Evidence for old allele 0 (now at index 1) followed its allele and shifted by -8.
+    let ev = &out.read_evidence.as_ref().ok_or("ev")?[0];
+    assert_eq!((ev.allele, ev.units), (Some(1), 22));
     Ok(())
 }

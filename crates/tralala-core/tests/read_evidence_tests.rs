@@ -282,3 +282,43 @@ fn phased_long_het_assigns_reads_by_phase() -> TestResult {
     );
     Ok(())
 }
+
+/// Two haplotypes of one length that differ in sequence have equal read spreads: each read still
+/// goes to its own haplotype's allele, not all to the first.
+#[test]
+fn same_length_het_assigns_reads_to_both_alleles() -> TestResult {
+    let locus = parse_trgt_catalog("chr1\t3000\t3060\tID=T;MOTIFS=CTTT;STRUC=(CTTT)n\n")?.remove(0);
+    let h1 = b"CTTT".repeat(15);
+    let mut h2 = h1.clone();
+    for i in [13, 21, 29, 37] {
+        h2[i] = b'C';
+    }
+    let win = build_long_window(locus, &h1, 7)?;
+    let alt = if win.left_flank[win.left_flank.len() - 400] == b'A' {
+        b'G'
+    } else {
+        b'A'
+    };
+    let reads: Vec<RawReadRecord> = (0..16_u8)
+        .map(|i| {
+            let hap = i % 2;
+            let rep = if hap == 0 { &h1 } else { &h2 };
+            let name = format!("r{i}");
+            let snv = (hap == 1).then_some((400, alt));
+            let mut r = make_spanning_long_read(name.as_bytes(), &win, rep, snv, (0.999, 35));
+            r.hp = Some(hap + 1);
+            r
+        })
+        .collect();
+    let cfg = cfg(TechMode::HiFi, true, 100);
+    let call = genotype_locus(&win.locus, &win.ref_ctx, &reads, &cfg, None);
+    assert_eq!(call.alleles[0].repcn, call.alleles[1].repcn);
+    assert_ne!(call.alleles[0].alt_seq, call.alleles[1].alt_seq);
+    let of = |a| {
+        (call.read_evidence.iter().flatten())
+            .filter(|e| e.allele == Some(a))
+            .count()
+    };
+    assert_eq!((of(0), of(1)), (8, 8));
+    Ok(())
+}

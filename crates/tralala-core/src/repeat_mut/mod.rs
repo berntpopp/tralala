@@ -1,18 +1,23 @@
 //! Generalized pack-driven intra-repeat mutation engine (`<VNTRMUT>` across SR, HiFi, ONT, and Amplicon).
 
 pub mod edit_norm;
+mod hap_split;
 mod hp_slip;
+mod long_absence;
 pub mod long_call;
+mod long_window;
 pub mod short_call;
 pub mod short_index;
 mod short_kmer_scan;
 mod short_len_gate;
+mod short_tally;
 mod short_tpl;
 
 use serde::{Deserialize, Serialize};
 
 use crate::automaton::FrameshiftCall;
 
+pub use long_absence::LongMutParams;
 pub(crate) use long_call::{LongMutEvalEnv, evaluate_long_repeat_mut};
 pub(crate) use short_call::evaluate_short_locus_mut;
 pub use short_call::{ShortMutEvalEnv, evaluate_short_repeat_mut};
@@ -83,6 +88,8 @@ pub enum VntrMutFilter {
     HpNoise,
     /// Short reads: a weak call on an allele whose 95% CI is too wide to place it (#79).
     WideCi,
+    /// The reference does not hold the pack's repeat at the locus.
+    ReferenceMismatch,
 }
 
 impl VntrMutFilter {
@@ -96,6 +103,7 @@ impl VntrMutFilter {
             Self::NovelReview => "NovelReview",
             Self::HpNoise => "HpNoise",
             Self::WideCi => "WideCI",
+            Self::ReferenceMismatch => "ReferenceMismatch",
         }
     }
 }

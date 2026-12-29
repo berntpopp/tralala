@@ -4,8 +4,6 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::types::TechMode;
-
 /// Short-read genotyper model parameters (defaults: the tuned values).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -13,13 +11,14 @@ pub struct ShortModelParams {
     // --- Likelihood -------------------------------------------------------------------------
     /// Gamma-Poisson overdispersion `phi` of local and `IRR` counts (`0.04`: WGS ~4 % > Poisson).
     pub gamma_poisson_phi: f64,
-    /// Background mean of paired-`IRR` counts per motif bucket under no expansion (`0.05`).
+    /// Background mean of paired-`IRR` counts per motif bucket under no expansion (`0.05`; `0`: none).
     pub irr_background_mean: f64,
     /// Weight of a branch's log prior in the genotype score (`0.15`: priors nudge, reads decide).
     pub branch_prior_weight: f64,
-    /// Enclosing reads' mismap background relative to other fragments (`0.01`: two anchors).
+    /// Enclosing reads' mismap background relative to other fragments (`0.01`: two anchors;
+    /// `0`: none).
     pub enclosing_mismap_scale: f64,
-    /// Mismap background per fragment, times `2 rho` and the `MAPQ` error (`1e-2`).
+    /// Mismap background per fragment, times `2 rho` and the `MAPQ` error (`1e-2`; `0`: none).
     pub mismap_rate_scale: f64,
     // --- Anchors ----------------------------------------------------------------------------
     /// Flank bases a read needs on each side to count as anchored in the model (`10`).
@@ -484,6 +483,7 @@ pub struct ShortModelParams {
     pub insert_window: super::insert_window::InsertWindowParams,
     pub long_gq: super::long::gq::LongGqParams,
     pub long_censored: super::long::censored::LongCensoredParams,
+    pub long_second_allele: super::long::second_allele::LongSecondAlleleParams,
     pub long_consensus: crate::automaton::LongConsensusParams,
     /// Slip-kernel het test of an unphased close long-read split (#106).
     pub long_slip: super::long_slip_kernel::LongSlipParams,
@@ -499,6 +499,8 @@ pub struct ShortModelParams {
     pub read_evidence: super::read_evidence::ReadEvidenceParams,
     /// Library adapters cut from read-through reads (`"adapters"`).
     pub adapters: super::adapters::AdapterParams,
+    /// Fixed-end short reads that do not enclose the tract (`"amplicon"`, #38).
+    pub amplicon: super::amplicon_bound::AmpliconParams,
     /// Repeat units per haplotype the repeat-mutation depth cross-check assumes when no allele
     /// is called (`30.0`: the value hard-coded since the VNTR mutation engine, 27803d0).
     pub mut_default_units_per_hap: f64,
@@ -532,33 +534,18 @@ pub struct ShortModelParams {
     pub mut_long_hp_insample_min_obs: u32,
     /// Standard errors added to the in-sample slip share before it is the null (`1.0`).
     pub mut_long_hp_insample_z: f64,
-}
-
-/// Long-read homopolymer-slip null settings (ONT/CLR), from [`ShortModelParams`].
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct HpNull {
-    pub(crate) min_run: u32,
-    pub(crate) err: f64,
-    pub(crate) min_obs: u32,
-    pub(crate) z: f64,
+    /// Haplotypes and negatives of the long-read `<VNTRMUT>` call.
+    pub mut_long: crate::repeat_mut::LongMutParams,
 }
 
 #[path = "params_default.rs"]
 mod defaults;
 #[path = "params_rules.rs"]
 mod rules;
+#[path = "params_validate.rs"]
+mod validate;
 
 impl ShortModelParams {
-    /// Homopolymer-slip null settings for long reads; ONT/CLR only.
-    pub(crate) fn long_hp_null(&self, tech: TechMode) -> Option<HpNull> {
-        matches!(tech, TechMode::Ont | TechMode::Clr).then_some(HpNull {
-            min_run: self.mut_long_hp_min_run,
-            err: self.mut_long_hp_indel_err,
-            min_obs: self.mut_long_hp_insample_min_obs,
-            z: self.mut_long_hp_insample_z,
-        })
-    }
-
     /// These params for a read technology: long reads keep [`Self::long_low_qual_mean_q`].
     #[must_use]
     pub const fn for_read_tech(self, long_read: bool) -> Self {
@@ -580,115 +567,6 @@ impl ShortModelParams {
         Self {
             gc_dropout: self.gc_dropout.for_locus(assay, flank_gc),
             ..self
-        }
-    }
-
-    /// Parses a JSON object of overrides; missing fields keep their defaults.
-    /// # Errors
-    /// Returns the `serde_json` message for malformed JSON, wrong types or unknown keys.
-    pub fn from_json(text: &str) -> Result<Self, String> {
-        let p: Self = serde_json::from_str(text).map_err(|e| e.to_string())?;
-        p.validate().map(|()| p)
-    }
-
-    /// Fields that are probabilities or purities, by name.
-    fn probabilities(&self) -> [(&'static str, f64); 43] {
-        [
-            ("boundary_probe_max_err", self.boundary_probe_max_err),
-            (
-                "boundary_probe_max_err_low_qual",
-                self.boundary_probe_max_err_low_qual,
-            ),
-            ("flank_max_err", self.flank_max_err),
-            ("flank_max_err_low_qual", self.flank_max_err_low_qual),
-            ("short_floor_eps", self.short_floor_eps),
-            ("partial_step_factor", self.partial_step_factor),
-            ("spanning_step_factor", self.spanning_step_factor),
-            ("branch_mismatch_penalty", self.branch_mismatch_penalty),
-            ("off_branch_fit", self.off_branch_fit),
-            ("motif_mismatch_rate", self.motif_mismatch_rate),
-            ("stutter_theta_pcr_free", self.stutter_theta_pcr_free),
-            ("stutter_theta_pcr", self.stutter_theta_pcr),
-            ("stutter_min_slip", self.stutter_min_slip),
-            ("stutter_max_slip", self.stutter_max_slip),
-            (
-                "stutter_contraction_weight",
-                self.stutter_contraction_weight,
-            ),
-            ("stutter_expansion_weight", self.stutter_expansion_weight),
-            (
-                "stutter_expansion_share_pcr_free",
-                self.stutter_expansion_share_pcr_free,
-            ),
-            ("stutter_geom_rho", self.stutter_geom_rho),
-            ("stutter_geom_continue", self.stutter_geom_continue),
-            ("median_max_below_mass", self.median_max_below_mass),
-            ("median_min_map_mass", self.median_min_map_mass),
-            ("class_resolved_min_mass", self.class_resolved_min_mass),
-            ("gq_size_tolerance_frac", self.gq_size_tolerance_frac),
-            ("partial_min_purity", self.partial_min_purity),
-            ("segment_contiguity_min", self.segment_contiguity_min),
-            ("segment_purity_min", self.segment_purity_min),
-            ("segment_cross_weight", self.segment_cross_weight),
-            ("segment_cover_frac", self.segment_cover_frac),
-            ("uncounted_min_purity", self.uncounted_min_purity),
-            ("anchored_irr_min_purity", self.anchored_irr_min_purity),
-            ("irr_phase_min_purity", self.irr_phase_min_purity),
-            ("single_irr_min_purity", self.single_irr_min_purity),
-            ("pair_irr_min_purity", self.pair_irr_min_purity),
-            ("pair_irr_min_purity_kmers", self.pair_irr_min_purity_kmers),
-            ("overflow_gap_min_purity", self.overflow_gap_min_purity),
-            (
-                "overflow_gap_min_decomp_purity",
-                self.overflow_gap_min_decomp_purity,
-            ),
-            ("refine_mode_min_mass", self.refine_mode_min_mass),
-            ("pcr_dup_fraction_min", self.pcr_dup_fraction_min),
-            ("weak_anchor_base_err", self.weak_anchor_base_err),
-            ("weak_anchor_max_base_err", self.weak_anchor_max_base_err),
-            ("joint_bp_eps", self.joint_bp_eps),
-            ("joint_retile_rate", self.joint_retile_rate),
-            ("joint_state_min_frac", self.joint_state_min_frac),
-        ]
-    }
-
-    /// Rejects unusable values (probabilities outside `[0, 1]`, inverted bounds, zero steps).
-    /// # Errors
-    /// Names the first offending field.
-    pub fn validate(&self) -> Result<(), String> {
-        let (probs, long_probs) = (self.probabilities(), self.long_read_probabilities());
-        let mut probs = probs.iter().chain(&long_probs);
-        if let Some((name, v)) = probs.find(|(_, v)| !(0.0..=1.0).contains(v)) {
-            return Err(format!("{name} = {v} must lie in [0, 1]"));
-        }
-        let (rules, long_rules) = (self.ordering_rules(), self.long_read_ordering_rules());
-        match rules
-            .iter()
-            .chain(&long_rules)
-            .chain(&self.mosaic_rules())
-            .chain(&self.sex.rules())
-            .chain(&self.quality_gate_rules())
-            .chain(&self.flank_realign.rules(self.flank_max_err))
-            .chain(&self.edge_chance_rules())
-            .chain(&self.gc_dropout.rules())
-            .chain(&self.gc_dropout.sample_tract.rules())
-            .chain(&self.read_guard.rules())
-            .chain(&self.irr_robust.rules())
-            .chain(&self.long_gq.rules())
-            .chain(&self.long_censored.rules())
-            .chain(&self.long_consensus.rules())
-            .chain(&self.long_slip.rules())
-            .chain(&self.mosaic_gq.rules())
-            .chain(&self.hemizygous.rules())
-            .chain(&self.haplotags.rules())
-            .chain(&self.mc_split.rules())
-            .chain(&self.class_motif.rules())
-            .chain(&self.compound.rules())
-            .chain(&self.sink_gate.pure_irr.rules())
-            .find(|(_, ok)| !ok)
-        {
-            Some((rule, _)) => Err(format!("model params violate {rule}")),
-            None => Ok(()),
         }
     }
 }

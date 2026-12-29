@@ -1,0 +1,59 @@
+##INFO=<ID=TRID,Number=1,Type=String,Description="Tandem repeat locus identifier">
+##INFO=<ID=END,Number=1,Type=Integer,Description="End position of reference repeat">
+##INFO=<ID=MOTIFS,Number=.,Type=String,Description="Reference-oriented repeat motifs">
+##INFO=<ID=STRUC,Number=1,Type=String,Description="Repeat structure summary">
+##INFO=<ID=CLASS,Number=.,Type=String,Description="Structural branch ID per allele">
+##INFO=<ID=BIALLELIC_RIDGE,Number=0,Type=Flag,Description="Supra-fragment sum ridge">
+##INFO=<ID=STR_BAND,Number=.,Type=String,Description="Clinical band per allele in CLASS order (pack loci only)">
+##INFO=<ID=STR_ZYG,Number=1,Type=String,Description="Clinical status: affected, at_risk (rule met only with reduced-penetrance alleles), carrier, unaffected or inconclusive (pack loci only)">
+##INFO=<ID=STR_FLAGS,Number=.,Type=String,Description="Clinical flags (CLASS_UNRESOLVED: allele class not seen, worst plausible band reported; SINGLE_READ_ALLELE: an allele from one spanning long read, STR_ZYG inconclusive; LOWER_BOUND_SIZE: the longest allele is sized only from long-read ends inside the repeat, so its REPCN is a lower bound (>=, the longest observed in-repeat tail) and the upper end of its REPCI is an extrapolation; MOSAIC_<BAND>: a mosaic allele (MOSAIC_REPCN) in that band, STR_ZYG not unaffected at premutation or worse; LongGqHomLean, LongGqSomaticSe, LongGqMixedMotif: long-read GQ capped for one-sided +-1-unit reads, an imprecise somatic median, an impure mixed-motif allele; SizeUncertain: a long-read call PASSing on certain clinical bands (pass_gq.long_band_pass) whose GQ is under the floor, its size not confident even to long_gq.size_tolerance_frac; THIN_EVIDENCE: reads at the locus, too few for a genotype, FILTER NotAssessable; CAPTURE_POOL_EMPTY: capture locus covered, but without in-repeat pairs an expansion cannot be assessed, FILTER NotAssessable; UNENCLOSABLE: short reads, no read encloses the locus and an allele is longer than a read can enclose with no partial read through its counted repeat, so its exact size rests on partial and paired reads: GQ capped under the PASS floor, FILTER LowGQ)">
+##INFO=<ID=SUMMED_MOTIFS,Number=0,Type=Flag,Description="Multi-motif catalog line without a pack; REPCN sums all motifs">
+##INFO=<ID=MOSAIC_REPCN,Number=.,Type=Integer,Description="Counted repeat units (REPCN convention) of each minority (mosaic) component; on clinical loci GT is never rewritten, so it may also be a GT allele">
+##INFO=<ID=MOSAIC_FRAC,Number=.,Type=Float,Description="Estimated share of the sample's molecules at the locus per MOSAIC_REPCN component">
+##INFO=<ID=FS_VAR,Number=1,Type=String,Description="Detected VNTR frameshift variant">
+##FORMAT=<ID=GT,Number=1,Type=String,Description="Genotype">
+##FORMAT=<ID=AL,Number=.,Type=Integer,Description="Allele repeat lengths in bp">
+##FORMAT=<ID=MC,Number=.,Type=String,Description="Per-motif unit counts per allele">
+##FORMAT=<ID=REPCN,Number=1,Type=String,Description="Clinical repeat copy counts">
+##FORMAT=<ID=REPCI,Number=1,Type=String,Description="95% HPD repeat copy intervals that set STR_BAND and STR_ZYG (FILTER=PoolShared: widened after the band was set); an upper end '.' is open and its lower end is taken from the reads (FILTER=LowerBound marks alleles longer than the reads)">
+##FORMAT=<ID=GQ,Number=1,Type=Integer,Description="Genotype quality">
+##FORMAT=<ID=AP,Number=.,Type=Float,Description="Allele sequence purity">
+##FORMAT=<ID=SOM_SD,Number=.,Type=Float,Description="Somatic mosaicism SD in units">
+##FORMAT=<ID=METH,Number=.,Type=Float,Description="Mean haplotype CpG methylation">
+##FORMAT=<ID=FS,Number=1,Type=String,Description="Frameshift variant|mut|wt counts">
+##FORMAT=<ID=ALLR,Number=.,Type=String,Description="Per-allele min-max unit count over supporting long reads">
+##FORMAT=<ID=ALIQR,Number=.,Type=String,Description="Per-allele interquartile unit-count range over supporting long reads">
+##FORMAT=<ID=SD,Number=.,Type=Integer,Description="Per-allele supporting long-read count">
+##FILTER=<ID=LowDepth,Description="Insufficient repeat or haplotype read depth">
+##FILTER=<ID=LowGQ,Description="GQ below the read type's floor (##tralala_low_gq_below; not on band-certain long-read calls, pass_gq.long_band_pass)">
+##FILTER=<ID=LowSupport,Description="Second allele at GQ <= 5 with no enclosing/IRR support or a het minor allele from at most pass_gq.thin_het_max_minor_reads reads (short), or a single spanning long read, or reads of a possible second allele that would change STR_ZYG (long)">
+##FILTER=<ID=NoReads,Description="No informative reads at the locus">
+##FILTER=<ID=NotAssessable,Description="Reads present but the locus cannot be assessed (see STR_FLAGS: THIN_EVIDENCE, CAPTURE_POOL_EMPTY)">
+##FILTER=<ID=SumRidge,Description="Supra-fragment biallelic expansion ridge">
+##FILTER=<ID=MosaicSwitch,Description="GT is a majority homozygote replacing a het whose longer allele fits as a minority share (MOSAIC_REPCN); allelic bias can mimic it">
+##FILTER=<ID=LowerBound,Description="An allele longer than the reads is a lower bound (its REPCI stays the HPD that set STR_BAND): the motif GC lies outside the flank GC the sample was fitted on, and too few pure in-repeat pairs show it keeps such reads; or, in amplicon and Cas9 data, no read encloses it">
+##FILTER=<ID=PoolOnly,Description="A supra-fragment allele sized by pooled in-repeat pairs with too few locus-anchored IRRs (STR_FLAGS=POOL_ONLY)">
+##FILTER=<ID=SatelliteFlank,Description="Locus flank is a satellite of its motif: in-repeat pairs unusable, an allele longer than a read is a flanking lower bound (STR_FLAGS=SATELLITE_FLANK)">
+##FILTER=<ID=WideCI,Description="An allele 95% CI spans >= 6 repeat units (imprecise length; not on band-certain long-read calls, pass_gq.long_band_pass)">
+##FILTER=<ID=AlleleDropout,Description="Suspected allele dropout: under 5 reads on one allele of a heterozygous amplicon or phased long-read het">
+##FILTER=<ID=StrandBias,Description="Mutant support confined to a single sequencing strand">
+##FILTER=<ID=NovelReview,Description="Uncataloged frame-rule mutation candidate requiring review">
+##FILTER=<ID=HpNoise,Description="Long-read homopolymer slips in this sample too frequent to rule out a het frameshift in that run">
+##ALT=<ID=VNTRMUT,Description="Intra-repeat mutation evaluation">
+##INFO=<ID=SUMCN,Number=1,Type=Integer,Description="Sum of diploid repeat copy numbers on ridge">
+##INFO=<ID=SUMCI,Number=1,Type=String,Description="95% HPD interval of diploid repeat copy sum">
+##INFO=<ID=BOTH_GE,Number=1,Type=Integer,Description="95% credible lower bound on both alleles">
+##INFO=<ID=CAPTURE_LB,Number=0,Type=Flag,Description="Supra-fragment capture lower-bound estimate">
+##INFO=<ID=VMUT_TRID,Number=1,Type=String,Description="Parent tandem repeat locus ID for VNTRMUT">
+##INFO=<ID=VMUT_STATUS,Number=1,Type=String,Description="Intra-repeat mutation evaluation status">
+##INFO=<ID=VMUT,Number=.,Type=String,Description="Canonical 3'-normalized intra-unit mutation">
+##INFO=<ID=VMUT_ID,Number=.,Type=String,Description="Matched catalog variant ID or . for novel">
+##INFO=<ID=VMUT_TIER,Number=.,Type=String,Description="Mutation discovery tier (catalog|novel)">
+##INFO=<ID=VMUT_UNIT,Number=.,Type=String,Description="Wild-type repeat unit symbol">
+##INFO=<ID=VMUT_POS,Number=.,Type=Integer,Description="1-based canonical edit offset in unit">
+##INFO=<ID=VMUT_FRAME,Number=.,Type=Integer,Description="Net base-pair length delta in unit">
+##INFO=<ID=VMUT_HAP,Number=.,Type=String,Description="Phased carrier haplotype (1, 2, or .)">
+##INFO=<ID=VMUT_IDX5,Number=.,Type=String,Description="1-based 5'-to-3' mutant unit index or .">
+##INFO=<ID=VMUT_IDX3,Number=.,Type=String,Description="0-based 3'-distance unit index or .">
+##FORMAT=<ID=DP,Number=1,Type=Integer,Description="Effective diagnostic read depth">
+##FORMAT=<ID=AD,Number=R,Type=Integer,Description="Wild-type and mutant supporting read counts">

@@ -21,8 +21,8 @@ const GAP_END_PIECE_BP: usize = 1_000;
 /// early (`separated`).
 #[derive(Debug, Clone, Copy)]
 pub(super) struct RefEdge {
-    shift: isize,
-    separated: bool,
+    pub(super) shift: isize,
+    pub(super) separated: bool,
 }
 
 /// [`RefEdge`] per side (right, left) and per `flank_reprobe_offsets_bp` entry.
@@ -179,7 +179,7 @@ fn ref_edge_shifts(ref_ctx: &LocusRefContext, ctx: AnchorCtx<'_>) -> RefEdgeShif
 /// `b` and the boundary is where it ends; no match (the read lost the stretch, or an indel there)
 /// tries the piece's repeat-side 30 bp, then keeps `b` unless the read still holds the piece's
 /// unique flank on the repeat side of `b` (it stopped at the stretch, so the boundary is unknown).
-fn place_boundary(
+pub(super) fn place_boundary(
     seq: &[u8],
     (b, bound): (usize, usize),
     (e, piece, outer): (RefEdge, &[u8], &[u8]),
@@ -220,7 +220,7 @@ fn place_boundary(
         &piece[piece.len() - k..]
     };
     let inner = if is_right {
-        seq.get(b.checked_sub(span)?..b)
+        b.checked_sub(span).and_then(|lo| seq.get(lo..b))
     } else {
         seq.get(b..b + span)
     };

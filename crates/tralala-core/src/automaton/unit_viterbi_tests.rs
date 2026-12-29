@@ -46,13 +46,19 @@ fn myers64_partial_prefix_and_suffix_match_scalar_dp() -> Result<(), Box<dyn std
 #[test]
 fn effective_edit_cap_and_myers_n_mismatch_match_exact_bounds()
 -> Result<(), Box<dyn std::error::Error>> {
-    assert_eq!(effective_edit_cap(-5.0, f64::NEG_INFINITY, 12), 12);
-    assert_eq!(effective_edit_cap(-5.0, -5.0, 12), 0);
-    assert_eq!(effective_edit_cap(-5.0, -5.0 + EDIT_OPEN_PEN, 12), 0);
+    assert_eq!(
+        effective_edit_cap(-5.0, MIN_EDIT_SLOPE, f64::NEG_INFINITY, 12),
+        12
+    );
+    assert_eq!(effective_edit_cap(-5.0, MIN_EDIT_SLOPE, -5.0, 12), 0);
+    assert_eq!(
+        effective_edit_cap(-5.0, MIN_EDIT_SLOPE, -5.0 + EDIT_OPEN_PEN, 12),
+        0
+    );
     for k in 1_u32..=5 {
         let min_target = -10.0 + EDIT_OPEN_PEN - f64::from(k) * MIN_EDIT_SLOPE;
         assert!(
-            effective_edit_cap(-10.0, min_target, 12) >= k,
+            effective_edit_cap(-10.0, MIN_EDIT_SLOPE, min_target, 12) >= k,
             "cap must allow k={k} edits when budget == k * MIN_EDIT_SLOPE"
         );
     }
@@ -84,7 +90,6 @@ fn sweep_unit_myers64_skips_dominated_and_keeps_strict_improvement()
         slice_2bit: unit.iter().map(|&b| base_to_2bit(b).unwrap_or(4)).collect(),
         qual_prefix_match: vec![0.0; u_len + 1],
         qual_prefix_err: vec![0.0; u_len + 1],
-        row_max: vec![f64::NEG_INFINITY; u_len + 1],
         rep_scores: vec![f64::NEG_INFINITY; u_len + 1],
         rep_bp: vec![
             UnitBp {
@@ -97,14 +102,15 @@ fn sweep_unit_myers64_skips_dominated_and_keeps_strict_improvement()
         ..UnitViterbiScratch::default()
     };
     let bounds = (u_len, u_len, u_len, 6);
-    sweep_unit_myers64((0, 0, 1, 3), bounds, -5.0, unit, &mut sc);
+    let (best, slope) = load_span_ln(0, (u_len, u_len), &mut sc);
+    sweep_unit_myers64((0, 0, 1, 3), bounds, (-5.0, best, slope), unit, &mut sc);
     assert_eq!(sc.rep_scores[u_len].to_bits(), (-5.0_f64).to_bits());
     assert_eq!(sc.rep_bp[u_len].prev_unit, 3);
     // Equal or worse `pre_ln <= existing rep_scores` must not overwrite existing backpointer.
-    sweep_unit_myers64((0, 0, 1, 9), bounds, -5.0, unit, &mut sc);
+    sweep_unit_myers64((0, 0, 1, 9), bounds, (-5.0, best, slope), unit, &mut sc);
     assert_eq!(sc.rep_bp[u_len].prev_unit, 3);
     // Strictly better `pre_ln` replaces the backpointer.
-    sweep_unit_myers64((0, 0, 1, 7), bounds, -4.0, unit, &mut sc);
+    sweep_unit_myers64((0, 0, 1, 7), bounds, (-4.0, best, slope), unit, &mut sc);
     assert_eq!(sc.rep_bp[u_len].prev_unit, 7);
     Ok(())
 }
@@ -179,12 +185,10 @@ fn partial_unit_shortcuts_match_scalar_dp_on_shared_affix_units()
         let view_f = PackSliceView {
             seq: &seq,
             quals: None,
-            min_ln_likelihood: f64::NEG_INFINITY,
         };
         let view_s = PackSliceView {
             seq: &seq_lower,
             quals: None,
-            min_ln_likelihood: f64::NEG_INFINITY,
         };
         let rf = run_unit_viterbi(&fast_b, view_f, 1, (false, true, 2), &mut sc_fast)
             .ok_or("fast path returned None")?;
@@ -198,5 +202,164 @@ fn partial_unit_shortcuts_match_scalar_dp_on_shared_affix_units()
         );
         assert_eq!(rf.unit_chain, rs.unit_chain, "case {case} unit_chain");
     }
+    Ok(())
+}
+
+/// Errors inside the partial unit a read starts in are edits, as those in its trailing partial
+/// unit are: the same three substitutions cost the same purity at either end.
+#[test]
+fn leading_partial_unit_edits_are_counted() -> Result<(), Box<dyn std::error::Error>> {
+    let u0 = b"ACGTTGCATGAAAAAGTCAG";
+    let b = shared_affix_branch(u0, b"ACGTTGCATGCCCCCGTCAG", false);
+    let units = u0.repeat(3);
+    let edits = |s: &[u8]| {
+        let view = PackSliceView {
+            seq: s,
+            quals: None,
+        };
+        let sc = &mut UnitViterbiScratch::default();
+        run_unit_viterbi(&b, view, 1, (false, true, 2), sc).map(|r| r.total_edits)
+    };
+    // `AAAAGTCAG` and `ACGTTGCAT` with three substitutions each.
+    let (head, tail) = (b"ATAACTCTG".as_slice(), b"AGGTAGCTT".as_slice());
+    assert_eq!(edits(&[head, &units].concat()).ok_or("head")?, 3);
+    assert_eq!(edits(&[units.as_slice(), tail].concat()).ok_or("tail")?, 3);
+    assert_eq!(edits(&[b"AAAAGTCAG", units.as_slice()].concat()), Some(0));
+    // The seed also starts a path behind another segment.
+    let mut two = b.clone();
+    two.segments.insert(
+        0,
+        CompiledSegment::Fixed {
+            id: "F".to_owned(),
+            seq: b"GGGCCCGGGCCCGGGCCC".to_vec(),
+            counted_units: 0,
+        },
+    );
+    two.counted_mask.insert(0, false);
+    let slice = [head, &units].concat();
+    let view = PackSliceView {
+        seq: &slice,
+        quals: None,
+    };
+    let sc = &mut UnitViterbiScratch::default();
+    let raw = run_unit_viterbi(&two, view, 1, (false, true, 2), sc).ok_or("two")?;
+    assert_eq!(raw.total_edits, 3);
+    Ok(())
+}
+
+/// A partial read on units over 64 bp (no bit masks) takes the scalar path; it used to shift
+/// the empty masks by 64 or more, a panic in debug builds.
+#[test]
+fn partial_read_on_units_over_64_bp_decodes() -> Result<(), Box<dyn std::error::Error>> {
+    let u0: Vec<u8> = b"ACGTTGCATGAAAAAGTCAG".repeat(4);
+    let u1: Vec<u8> = b"ACGTTGCATGCCCCCGTCAG".repeat(4);
+    let b = shared_affix_branch(&u0, &u1, false);
+    let slice = [&u0[4..], &u1, &u0[..30]].concat();
+    let view = PackSliceView {
+        seq: &slice,
+        quals: None,
+    };
+    let sc = &mut UnitViterbiScratch::default();
+    let raw = run_unit_viterbi(&b, view, 1, (false, true, 2), sc).ok_or("no path")?;
+    assert_eq!((raw.total_edits, raw.segment_counts), (0, vec![1]));
+    Ok(())
+}
+
+/// Regression (#11c): `unit_viterbi` `Array` segments with `|u| > 12 bp` must populate
+/// `motif_counts`, `unit_chain`, and `unit_spans`.
+#[test]
+fn array_segment_populates_mc_chain_and_spans() -> Result<(), Box<dyn std::error::Error>> {
+    let u0 = b"ACGTTGCATGAAAAAGTCAG".to_vec();
+    let u1 = b"ACGTTGCATGCCCCCGTCAG".to_vec();
+    let arr = ClassBranch {
+        id: "A".to_owned(),
+        label: None,
+        ln_prior: 0.0,
+        counted_mask: vec![true],
+        merged_ids: Vec::new(),
+        opt_in: false,
+        segments: vec![CompiledSegment::Array {
+            id: "arr".to_owned(),
+            unit_indices: vec![0, 1, 0],
+            units: vec![
+                UnitDef {
+                    symbol: "U0".to_owned(),
+                    seq: u0.clone(),
+                    motif_idx: 0,
+                },
+                UnitDef {
+                    symbol: "U1".to_owned(),
+                    seq: u1.clone(),
+                    motif_idx: 1,
+                },
+            ],
+        }],
+    };
+    let slice = [u0.as_slice(), &u1, &u0].concat();
+    let mut sc = UnitViterbiScratch::default();
+    let raw = run_unit_viterbi(
+        &arr,
+        PackSliceView {
+            seq: &slice,
+            quals: None,
+        },
+        2,
+        (false, false, 2),
+        &mut sc,
+    )
+    .ok_or("no path")?;
+    assert_eq!(raw.segment_counts, vec![3]);
+    assert_eq!(raw.motif_counts, vec![2, 1]);
+    assert_eq!(raw.unit_chain, vec![0, 1, 0]);
+    assert_eq!(raw.unit_spans.len(), 3);
+    assert_eq!(
+        (raw.unit_spans[0].start_byte, raw.unit_spans[0].end_byte),
+        (0, 20)
+    );
+    assert_eq!(
+        (raw.unit_spans[1].start_byte, raw.unit_spans[1].end_byte),
+        (20, 40)
+    );
+    assert_eq!(
+        (raw.unit_spans[2].start_byte, raw.unit_spans[2].end_byte),
+        (40, 60)
+    );
+    Ok(())
+}
+
+/// Regression (#11c): 0-bp slices in `unit_viterbi` must pay mandatory `Fixed` deletion costs.
+#[test]
+fn empty_slice_in_unit_viterbi_pays_fixed_cost() -> Result<(), Box<dyn std::error::Error>> {
+    let fixed_branch = ClassBranch {
+        id: "F".to_owned(),
+        label: None,
+        ln_prior: 0.0,
+        counted_mask: vec![false],
+        merged_ids: Vec::new(),
+        opt_in: false,
+        segments: vec![CompiledSegment::Fixed {
+            id: "sp".to_owned(),
+            seq: b"ACGTTGCATGAAAAAGTCAG".to_vec(),
+            counted_units: 0,
+        }],
+    };
+    let mut sc = UnitViterbiScratch::default();
+    let empty = run_unit_viterbi(
+        &fixed_branch,
+        PackSliceView {
+            seq: b"",
+            quals: None,
+        },
+        1,
+        (false, false, 2),
+        &mut sc,
+    )
+    .ok_or("no empty path")?;
+    assert!(
+        empty.ln_likelihood < -100.0,
+        "expected fixed spacer deletion penalty, got {}",
+        empty.ln_likelihood
+    );
+    assert_eq!(empty.total_edits, 20);
     Ok(())
 }

@@ -3,26 +3,31 @@
 //! upper reads (somhet HiFi 200/600 called 159). Wide splits are refitted with each cluster
 //! scored at its own robust spread, or at one pooled spread when both are wide.
 
-use super::{ClusterParams, SpanningLongObs, run_single_em_start, tech_unit_sd};
+use super::{ClusterParams, SortedObs, SpanningLongObs, run_single_em_start, tech_unit_sd};
 use crate::genotype::types::{AssayMode, TechMode};
 use crate::num::u32_to_f64;
 
 /// First value whose cumulative weight reaches `q * w_sum` (the last value if none, `0` if empty).
-pub(super) fn weighted_quantile(
+fn weighted_quantile(pairs: impl Iterator<Item = (f64, f64)>, w_sum: f64, q: f64) -> f64 {
+    let mut pairs: Vec<(f64, f64)> = pairs.collect();
+    pairs.sort_by(|a, b| a.0.total_cmp(&b.0));
+    sorted_weighted_quantile(pairs.into_iter(), w_sum, q)
+}
+
+/// [`weighted_quantile`] of pairs already in ascending value order.
+pub(super) fn sorted_weighted_quantile(
     pairs: impl Iterator<Item = (f64, f64)>,
     w_sum: f64,
     q: f64,
 ) -> f64 {
-    let mut pairs: Vec<(f64, f64)> = pairs.collect();
-    pairs.sort_by(|a, b| a.0.total_cmp(&b.0));
-    let mut acc = 0.0_f64;
-    for &(u, w) in &pairs {
-        acc += w;
+    let (mut acc, mut last) = (0.0_f64, 0.0_f64);
+    for (u, w) in pairs {
+        (acc, last) = (acc + w, u);
         if acc >= q * w_sum {
-            return u;
+            break;
         }
     }
-    pairs.last().map_or(0.0, |x| x.0)
+    last
 }
 
 /// Robust unit sd (`1.4826 * weighted MAD`) of the reads around the cluster centre.
@@ -129,12 +134,12 @@ fn wraps(
 /// `ratio` times its tech sd: each at its own spread, or at a pooled one when both stay wide;
 /// otherwise (germline) unchanged.
 pub(super) fn refit_wide_split(
-    obs: &[SpanningLongObs],
+    so: SortedObs<'_>,
     resp: Vec<f64>,
     mode: (TechMode, AssayMode),
     (use_meth, ratio): (bool, f64),
 ) -> Vec<f64> {
-    let tech = mode.0;
+    let (tech, obs) = (mode.0, so.obs);
     let r_comp: Vec<f64> = resp.iter().map(|r| 1.0 - r).collect();
     let wide = [&resp, &r_comp].into_iter().any(|w| {
         let mu = weighted_median(obs, w);
@@ -145,7 +150,7 @@ pub(super) fn refit_wide_split(
     }
     // From the tech-sd split itself: fresh starts settle on a wide cluster that swallows a
     // tight allele (somhet ONT 286/450 called 287/373).
-    let em = |spread| run_single_em_start(obs, resp.clone(), mode, (use_meth, spread));
+    let em = |spread| run_single_em_start(so, resp.clone(), mode, (use_meth, spread));
     let (_, mut refit, mut c0, mut c1) = em(Spread::Own);
     // Whether a cluster is tight shows only after the refit: the tech split cuts anywhere.
     // A wide cluster wrapping round the tight one ran away instead: its own spread grew with

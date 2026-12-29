@@ -19,8 +19,7 @@ them in [`packs/`](../../packs/), one folder per locus (`packs/<locus_id>/pack.j
 - **Intra-unit variants** (`variants`, `variant_rules`) for coding VNTRs. `ADTKD_MUC1` and `MODY8_CEL` have them.
 - **Paralogs** (`paralogs`), when another place in the genome has a near copy of the locus.
 - **Licence and attribution.** Pack data is CC BY 4.0 and partly derived from STRchive; see
-  [`LICENSE-DATA`](../../LICENSE-DATA). Every run copies each pack's licence and attribution lines into its
-  provenance.
+  [`LICENSE-DATA`](../../LICENSE-DATA). The JSON provenance names each pack used with its SHA-256.
 
 The packs are a byte-identical copy of the simulator repository's packs, pinned to the commit in
 [`packs/SOURCE`](../../packs/SOURCE) and checked against [`packs/SHA256SUMS`](../../packs/SHA256SUMS) by
@@ -34,7 +33,40 @@ tralala call -r sample.bam -f ref.fa -p packs/ -b hg38 -o out.vcf
 
 - `-p` takes one pack file or a directory. In a directory, a pack without coordinates on the chosen build is
   skipped with a note.
-- `-b` picks the build key: `hg38` (default), `hg19` or `t2t`.
+- `-b` picks the build key: `hg38` (default), `hg19` or `t2t`. It must be the build of the reference and the
+  reads.
+
+### The genome build
+
+A pack has coordinates per build. Read on another build they point at unrelated sequence, where an expansion is
+missed and the locus looks normal. `call` and `validate-catalog -f` therefore stop, naming the build to pass:
+
+- when the length of chromosome 1 in the reference index or the alignment header is that of another known build
+  (hg38, hg19, T2T-CHM13);
+- when there is no such chromosome 1 and more than half of the pack loci do not hold their repeat in the
+  reference;
+- when chromosome 1 confirms the build, at least three pack loci can be checked, and none of them holds its
+  repeat.
+
+If only some loci lack their repeat, the run goes on with a warning. Their records get
+`FILTER=ReferenceMismatch` and `STR_FLAGS=REFERENCE_MISMATCH`, and their clinical status is `inconclusive`: do not
+rely on calls there. The loci are also named in the VCF header (`##tralala_reference_mismatch`), in the JSON
+(`provenance.reference_mismatch`) and on the review page. Loci whose pack patches the
+reference, or takes sequence from it, are not checked this way. `hg38` also matches `GRCh38`, and `hg19`
+`GRCh37`, `b37` and `hs37d5`, in this check; the key must still be the one the packs use. A run with only a
+catalogue (`-c`) is not checked: its coordinates carry no build.
+
+Loci on contigs that the alignment header does not have get no reads. A note on stderr counts them.
+
+A pack is refused, with its ID and the field, when it has:
+
+- an unknown key (descriptive keys of the schema, such as `diseases`, `provenance` or a band's `phenotype`, are
+  accepted and not read);
+- a band label or `zygosity_rule` other than those above, or a class label other than `benign`, `pathogenic`,
+  `uncertain` and `risk`;
+- overlapping, inverted or unordered bands (a gap between bands is allowed; a count in it is `uncertain`);
+- a counted segment or rule segment that does not exist, or a segment or class ID used twice;
+- a `chrom_class` that contradicts its contig.
 
 ### What pack loci add to the output
 
@@ -43,7 +75,7 @@ Pack loci carry the clinical annotation in every output:
 | Output | Fields |
 | --- | --- |
 | VCF | `INFO/STR_BAND` (band per allele, in `CLASS` order), `INFO/STR_ZYG` (status), `INFO/STR_FLAGS`, and `FILTER=LowSupport` |
-| JSON | per locus `pack_gene`, `str_band` (one band or `null` per allele), `str_zyg`, `str_flags` and `low_support` |
+| JSON | per locus `filter`, `pack_gene`, `str_band` (one band or `null` per allele), `str_zyg`, `str_flags` and `low_support` |
 | TSV | the last three columns `str_band`, `str_zyg` and `str_flags` |
 
 `STR_ZYG` is one of `affected`, `at_risk` (the rule is met only with reduced-penetrance or risk alleles),
@@ -64,8 +96,29 @@ Loci with `variants` or `variant_rules` also get a `<VNTRMUT>` record; see
 | `bed` | Plain BED with 3 to 6 columns | Anything else |
 
 Plain BED columns are `chrom`, `start0`, `end`, then optionally a name, motif(s) or a structure such as
-`(CAG)n`, and a strand (`+`, `-` or `.`) in column 6. With only three columns, the locus ID is
+`(CAG)n`, and a strand (`+`, `-` or `.`) in column 6. Without a name, the locus ID is
 `<chrom>_<start0>_<end>`. Locus IDs must be unique.
+
+Many gene symbols are also IUPAC motifs (*HTT*, *AR*, *DMD*, *CAT*), so columns 4 and 5 are read by this rule:
+
+| Column 4 | Column 5 | Read as |
+| --- | --- | --- |
+| Any name | A structure such as `(GCN)n` | Name, structure |
+| Any name, also one like `CAT` | A motif list of `A`, `C`, `G`, `T` only | Name, motif: `HTT CAG`, `CAT CAG` |
+| A name with other letters | An IUPAC motif list | Name, motif: `PHOX2B GCN` |
+| A motif list of `A`, `C`, `G`, `T` only | A name, whether or not its letters are IUPAC codes | Motif, name: `CAG HTT`, `GAA FXN` |
+| A motif list of `A`, `C`, `G`, `T` only | Only `A`, `C`, `G`, `T` and `N`, such as `TTN` or `GCN` | An error: either column could be the motif. Write the motif as a structure in column 5 |
+
+A comma makes column 5 a motif list, never a name.
+
+When both columns hold only `A`, `C`, `G` and `T`, column 5 is the motif and there is no message. In a file with the
+motif first, a gene such as *CAT* or *GAA* is then taken for the motif: `CAG CAT` is a `CAT` repeat named `CAG`. The
+line does not tell which was meant. Write the name first, or the motif as a structure in column 5: `CAT (CAG)n`.
+
+**Strand.** Motifs are the bases of the reference's `+` strand, in every catalogue format. The strand column does
+not change them: some catalogues write the motif of the gene's strand on a `-` line, others that of the
+reference. When the reference repeat reads the reverse complement of a catalogue motif, `call` and
+`validate-catalog -f` warn and name the motif to write.
 
 Catalogue loci get repeat calls but no clinical bands. A multi-motif catalogue line without a matching pack is
 counted over all its motifs and flagged `INFO/SUMMED_MOTIFS`.

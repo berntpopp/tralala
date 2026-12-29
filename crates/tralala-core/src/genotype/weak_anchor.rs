@@ -150,7 +150,7 @@ pub(crate) fn partial_far_llrs(
 
 /// [`partial_far_llrs`] of `tail` against `flank` (`at_start`: the left flank, read at the
 /// tail's start) for `b <= k_max`, flat for a homolog's read ([`homolog_gate`]).
-fn far_end_llrs(
+pub(super) fn far_end_llrs(
     (tail, qual): (&[u8], &[u8]),
     (flank, at_start, k_max): (&[u8], bool, usize),
     (unit, purity): (usize, f64),
@@ -382,8 +382,7 @@ pub(crate) fn weighted_irr_mass(
     profile: &SampleProfile,
 ) -> f64 {
     let (read_len, dist) = (f.read_len as usize, f.anchor_dist_bp as usize);
-    let near_flat = vec![0.0; read_len.saturating_sub(f.irr_repeat_bp as usize) + 1];
-    let far_flat = vec![0.0; pad + 1];
+    let near_flat_k = read_len.saturating_sub(f.irr_repeat_bp as usize);
     let geo = (read_len, dist, len);
     if f.end_llrs.is_empty() {
         return bulk_mass(None, geo, profile);
@@ -392,9 +391,19 @@ pub(crate) fn weighted_irr_mass(
         .end_llrs
         .iter()
         .map(|(near, far, phase, phased_w)| {
-            let near = if near_w { near } else { &near_flat };
-            let far = if far_w { far } else { &far_flat };
-            let at = |ph| bulk_mass(ph, geo, profile) + edge_mass((near, far), ph, geo, profile);
+            let (n_sl, kn) = if near_w {
+                (Some(near.as_slice()), near.len().saturating_sub(1))
+            } else {
+                (None, near_flat_k)
+            };
+            let (f_sl, kf) = if far_w {
+                (Some(far.as_slice()), far.len().saturating_sub(1))
+            } else {
+                (None, pad)
+            };
+            let at = |ph| {
+                bulk_mass(ph, geo, profile) + edge_mass((n_sl, f_sl), (kn, kf), ph, geo, profile)
+            };
             match phase {
                 Some(_) if *phased_w < 1.0 => phased_w * at(*phase) + (1.0 - phased_w) * at(None),
                 Some(_) => at(*phase),
@@ -424,15 +433,15 @@ fn bulk_mass(
     profile.insert_mass_range(dist + first - h, dist + last + u - 1 - h)
 }
 
-/// Placements overhanging a flank, weighed by their end ratios; phased, only every `u`-th, `u`
-/// times (as [`bulk_mass`]).
+/// Placements overhanging a flank, weighed by their end ratios (`None` = flat `0.0`); phased,
+/// only every `u`-th, `u` times (as [`bulk_mass`]).
 fn edge_mass(
-    (near, far): (&[f64], &[f64]),
+    (near, far): (Option<&[f64]>, Option<&[f64]>),
+    (kn, kf): (usize, usize),
     phase: Option<(usize, usize)>,
     (read_len, dist, len): (usize, usize, usize),
     profile: &SampleProfile,
 ) -> f64 {
-    let (kn, kf) = (near.len().saturating_sub(1), far.len().saturating_sub(1));
     let near_edge = read_len.saturating_sub(kn)..read_len.min(len + kf + 1);
     let far_edge = (len + 1).max(read_len)..=len + kf;
     let (r, u) = phase.unwrap_or((0, 1));
@@ -446,7 +455,9 @@ fn edge_mass(
                 return 0.0;
             }
             let x = i64::try_from(dist + end).unwrap_or(i64::MAX);
-            profile.insert_prob(x) * (near[over_near] + far[over_far]).exp()
+            let ln_n = near.map_or(0.0, |v| v[over_near]);
+            let ln_f = far.map_or(0.0, |v| v[over_far]);
+            profile.insert_prob(x) * (ln_n + ln_f).exp()
         })
         .sum();
     w * usize_to_f64(u)

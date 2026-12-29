@@ -1,4 +1,4 @@
-//! Pure-Rust indexed `BGZF`/`BAM`/`.bai`/`.csi`, `CachedFai` `FASTA`, and streaming `FASTQ` I/O.
+//! Pure-Rust indexed `BGZF`/`BAM`/`.bai`/`.csi`, optional `CRAM` 3.0/3.1 (`.crai`), `CachedFai` `FASTA`, and streaming `FASTQ` I/O.
 //!
 //! # Quick Example
 //!
@@ -35,11 +35,14 @@ pub mod error;
 pub mod fasta;
 pub mod fastq;
 pub mod harvest;
+pub mod input_check;
 pub mod io_stats;
 #[cfg(feature = "cram")]
 mod rans4x8;
 #[cfg(feature = "cram")]
 mod rans_nx16;
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_support;
 #[cfg(feature = "cram")]
 mod tok3;
 
@@ -49,20 +52,13 @@ pub use error::IoError;
 /// headers, so a tiny hostile file cannot drive a multi-GB allocation loop.
 pub(crate) const MAX_INDEX_COUNT: usize = 1 << 24;
 
-/// Returns the `tralala-core` engine version linked into `tralala-io`.
-#[must_use]
-pub const fn core_version() -> &'static str {
-    tralala_core::VERSION
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use tralala_core::error::CoreError;
 
     #[test]
-    fn links_core_version_and_wraps_core_error() {
-        assert_eq!(core_version(), env!("CARGO_PKG_VERSION"));
+    fn wraps_core_error() {
         let err = IoError::from(CoreError::InvalidSequence("bad".to_owned()));
         assert!(err.to_string().contains("invalid"));
     }

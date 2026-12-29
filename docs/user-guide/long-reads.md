@@ -33,7 +33,9 @@ and 10,000 for amplicon and Cas9; `0` means no cap.
   sequencing error explains.
 - **Alleles longer than the reads.** Reads that enter the repeat but are soft-clipped inside it still count.
   When the longest allele is sized only from such read ends, its `REPCN` is a lower bound and `STR_FLAGS` has
-  `LOWER_BOUND_SIZE`.
+  `LOWER_BOUND_SIZE`. If those read ends hold a repeat of no motif the pack counts, the call is `inconclusive`
+  with `CLASS_UNRESOLVED` and `LowSupport`: a breakpoint into a telomere or satellite looks the same. The same
+  holds when the pack's own repeat in them, before the foreign one, is too short for the reported status.
 - **One-copy loci.** On `--assay wgs`, an autosomal pack locus whose reads all show one allele at about half the
   expected depth, and are unlikely under two copies, is reported as one allele (`GT` `1`, as on male chrX) and
   flagged `HEMIZYGOUS_SUSPECT`, with `INFO/HEMI_RATIO` and `INFO/HEMI_P`. At a locus whose pack names a paralog,
@@ -58,9 +60,26 @@ haplotag the reads with a read-backed phasing tool before calling.
 A long-read call below `GQ` 10 gets `FILTER=LowGQ`, and an allele with a 95% interval of 6 or more units gets
 `WideCI`. Both are skipped on a pack-locus call with an allele past `normal` when every allele's interval sits
 inside one clinical band, no allele is low-support or somatic, and the status is not `inconclusive`: past read
-length, the band is what a report needs. Such a call that is still below the `GQ` floor carries `STR_FLAGS=SizeUncertain`.
+length, the band is what a report needs. Such a call that is still below the `GQ` floor carries
+`STR_FLAGS=SizeUncertain`: an exact size, or one allele against two of close lengths, is uncertain, the bands are not.
 
-An allele seen in a single spanning read gets `STR_FLAGS=SINGLE_READ_ALLELE` and `STR_ZYG=inconclusive`.
+`GQ` is also at most the phred chance that the other het-or-hom reading of the reads is the right one: a call at
+the edge between a het and a hom gets 3 and is filtered, a clear one keeps its `GQ`
+(`long_gq.margin_phred_scale`). A hom whose two haplotypes are told apart by haplotags or flank SNVs and share one
+length is not at that edge and keeps its `GQ`.
+
+An allele seen in one or two spanning reads, or shown by haplotags alone on under 1 % of the reads, gets
+`STR_FLAGS=SINGLE_READ_ALLELE` and `STR_ZYG=inconclusive`.
+
+A call of one allele says when it may have missed a second one:
+
+- `SECOND_ALLELE_SUSPECT`: a few reads show a clearly different length, or end inside a clearly longer repeat,
+  but are too few to call. `STR_ZYG` is `inconclusive` when that allele would change it. How many reads count
+  grows with depth, so a chimeric read in a deep sample does not.
+- `SECOND_COPY_UNSEEN`: a status that needs both copies (`unaffected`, or a disease that needs two expanded ones) is
+  `inconclusive` because the reads may all come from one copy: 6 or fewer with
+  neither haplotags nor flank SNVs showing both copies, or any number haplotagged to one haplotype.
+- `HAPLOTYPE_MISSING`: the haplotagged reads are almost all of one haplotype. Check for allele dropout.
 
 ## Sink tracts on long reads
 

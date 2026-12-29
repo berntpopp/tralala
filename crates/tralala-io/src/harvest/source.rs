@@ -96,6 +96,20 @@ pub(crate) trait IndexedAlignments {
     fn for_each_unplaced<F>(&mut self, on_record: F) -> Result<u64, IoError>
     where
         F: FnMut(&BamRecord) -> Result<(), IoError>;
+    /// [`Self::for_each_unplaced`] decoding at light level except for names accepted by `whole`.
+    fn for_each_unplaced_lite<F>(
+        &mut self,
+        _whole: &(impl Fn(&[u8]) -> bool + Sync),
+        on_record: F,
+    ) -> Result<u64, IoError>
+    where
+        F: FnMut(&BamRecord) -> Result<(), IoError>,
+    {
+        self.for_each_unplaced(on_record)
+    }
+    /// Controls nested Rayon parallelism and large read-ahead buffers inside a single reader
+    /// (disabled while [`fetch_windows_in_order`] runs multiple readers in parallel).
+    fn set_nested_parallel(&mut self, _allow: bool) {}
     /// Per-contig index read counts for sex inference; `None` when the index has none.
     fn index_sex_counts(&self) -> Option<SexIndexCounts>;
     /// Records the index puts in `[start0, end)` of `ref_id`, from its compressed byte span
@@ -112,6 +126,10 @@ pub(crate) trait IndexedAlignments {
     /// (the configured values are the fallback).
     fn calibrated_guard(&self, p: &RescueGuardParams) -> RescueGuardParams {
         *p
+    }
+    /// Whether this reads several alignments of one sample, which may place a read apart.
+    fn pools_alignments(&self) -> bool {
+        false
     }
     /// Whether off-target recruitment should probe with [`Self::fetch_intervals_lite`] first to
     /// avoid expensive full-container decodes and whole-contig reference loads (`CRAM`).
@@ -174,6 +192,9 @@ impl IndexedAlignments for BamIndexedReader {
         F: FnMut(&BamRecord) -> Result<(), IoError>,
     {
         Self::for_each_unplaced(self, on_record)
+    }
+    fn set_nested_parallel(&mut self, allow: bool) {
+        Self::set_nested_parallel(self, allow);
     }
     fn index_sex_counts(&self) -> Option<SexIndexCounts> {
         Some(sex_index_counts(self.header(), self.index()))
@@ -270,6 +291,16 @@ impl IndexedAlignments for crate::cram::CramIndexedReader {
         F: FnMut(&BamRecord) -> Result<(), IoError>,
     {
         Self::for_each_unplaced(self, on_record)
+    }
+    fn for_each_unplaced_lite<F>(
+        &mut self,
+        whole: &(impl Fn(&[u8]) -> bool + Sync),
+        on_record: F,
+    ) -> Result<u64, IoError>
+    where
+        F: FnMut(&BamRecord) -> Result<(), IoError>,
+    {
+        Self::for_each_unplaced_lite(self, whole, on_record)
     }
     fn index_sex_counts(&self) -> Option<SexIndexCounts> {
         None
@@ -386,7 +417,7 @@ pub(crate) fn fetch_jobs_in_order<R: IndexedAlignments + Send, T: Fetched + Send
     (jobs, map): (&[FetchJob], &(impl Fn(&BamRecord) -> T + Sync)),
     mode: FetchMode<'_>,
     window_bp: u64,
-    on_records: impl FnMut(usize, &[T]) + Send,
+    on_records: impl FnMut(usize, Vec<T>) + Send,
 ) -> Result<(), IoError> {
     reader.prepare_jobs(jobs);
     let res = fetch_windows_in_order(
@@ -427,7 +458,7 @@ fn hand_one<T: Fetched>(
     (id, ivs): &FetchJob,
     mut records: Vec<T>,
     straddling: &mut Straddling,
-    on_records: &mut impl FnMut(usize, &[T]),
+    on_records: &mut impl FnMut(usize, Vec<T>),
 ) {
     let run_end = ivs.last().map_or(0, |iv| iv.1);
     let next = (Some(*id), straddlers(&records, run_end));
@@ -435,7 +466,7 @@ fn hand_one<T: Fetched>(
         records.retain(|r| !straddling.1.contains(&r.virtual_offset()));
     }
     *straddling = next;
-    on_records(*id, &records);
+    on_records(*id, records);
 }
 
 /// Sliding-window fetch: keeps up to `2 * window_bp` of span in flight across all readers while
@@ -446,7 +477,7 @@ fn fetch_windows_in_order<R: IndexedAlignments + Send, T: Fetched + Send>(
     (jobs, map): (&[FetchJob], &(impl Fn(&BamRecord) -> T + Sync)),
     mode: FetchMode<'_>,
     window_bp: u64,
-    mut on_records: impl FnMut(usize, &[T]) + Send,
+    mut on_records: impl FnMut(usize, Vec<T>) + Send,
 ) -> Result<(), IoError> {
     if jobs.is_empty() {
         return Ok(());
@@ -466,6 +497,9 @@ fn fetch_windows_in_order<R: IndexedAlignments + Send, T: Fetched + Send>(
             hand_one(job, recs, &mut straddling, &mut on_records);
         }
         return Ok(());
+    }
+    for r in &mut pool {
+        r.set_nested_parallel(false);
     }
     let spans: Vec<u64> = jobs.iter().map(|(_, ivs)| interval_span(ivs)).collect();
     let budget = window_bp.saturating_mul(2);
@@ -491,6 +525,7 @@ fn fetch_windows_in_order<R: IndexedAlignments + Send, T: Fetched + Send>(
             run_fetch_worker(*r, (jobs, &spans, budget), (map, mode), (&state, &consumer));
         });
     }
+    pool[0].set_nested_parallel(true);
     match state.into_inner() {
         Ok(s) => s.first_err.map_or(Ok(()), Err),
         Err(_) => Err(IoError::InvalidBam(
@@ -505,7 +540,7 @@ fn run_fetch_worker<R: IndexedAlignments, T: Fetched + Send>(
     ctx: (&(impl Fn(&BamRecord) -> T + Sync), FetchMode<'_>),
     (state, consumer): (
         &Mutex<PipeState<T>>,
-        &Mutex<(&mut Straddling, &mut (impl FnMut(usize, &[T]) + Send))>,
+        &Mutex<(&mut Straddling, &mut (impl FnMut(usize, Vec<T>) + Send))>,
     ),
 ) {
     loop {
@@ -541,7 +576,7 @@ fn drain_ready<T: Fetched>(
     (jobs, spans): (&[FetchJob], &[u64]),
     (state, consumer): (
         &Mutex<PipeState<T>>,
-        &Mutex<(&mut Straddling, &mut (impl FnMut(usize, &[T]) + Send))>,
+        &Mutex<(&mut Straddling, &mut (impl FnMut(usize, Vec<T>) + Send))>,
     ),
 ) {
     let Ok(mut st) = state.lock() else {

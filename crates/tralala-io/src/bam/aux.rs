@@ -42,7 +42,7 @@ pub(super) fn decode_aux_block(aux: &[u8], rec: &mut BamRecord, lite: bool) -> R
         cursor = inspect_aux_entry(aux, cursor + 3, tag, val_type, (rec, &mut mod_tags, lite))?;
     }
 
-    check_cigar_query_len(rec)?;
+    settle_cigar(rec)?;
     if lite {
         return Ok(());
     }
@@ -65,8 +65,10 @@ pub(super) fn decode_aux_block(aux: &[u8], rec: &mut BamRecord, lite: bool) -> R
     Ok(())
 }
 
-/// Like htslib: after `CG` promotion, query-consuming `CIGAR` length must equal `l_seq`.
-fn check_cigar_query_len(rec: &BamRecord) -> Result<(), IoError> {
+/// Like htslib: after `CG` promotion, the query-consuming `CIGAR` length of a mapped read must
+/// equal `l_seq`. An unmapped read's `CIGAR` means nothing (`SAM` specification §1.4): htslib
+/// accepts any, and one that does not fit the read is dropped here.
+fn settle_cigar(rec: &mut BamRecord) -> Result<(), IoError> {
     if rec.seq.is_empty() || rec.cigar.is_empty() {
         return Ok(());
     }
@@ -76,14 +78,18 @@ fn check_cigar_query_len(rec: &BamRecord) -> Result<(), IoError> {
         .filter(|op| op.consumes_query())
         .map(|op| u64::from(op.len()))
         .sum();
-    if usize::try_from(query_len).ok() != Some(rec.seq.len()) {
-        return Err(IoError::InvalidBam(format!(
-            "CIGAR query length {query_len} != l_seq {} for read '{}'",
-            rec.seq.len(),
-            String::from_utf8_lossy(&rec.qname)
-        )));
+    if usize::try_from(query_len).ok() == Some(rec.seq.len()) {
+        return Ok(());
     }
-    Ok(())
+    if rec.is_unmapped() {
+        rec.cigar.clear();
+        return Ok(());
+    }
+    Err(IoError::InvalidBam(format!(
+        "CIGAR query length {query_len} != l_seq {} for read '{}'",
+        rec.seq.len(),
+        String::from_utf8_lossy(&rec.qname)
+    )))
 }
 
 fn mn_and_cigar_allow_mm(mn_len: Option<i64>, seq_len: usize, cigar: &[CigarOp]) -> bool {
@@ -550,83 +556,6 @@ pub(super) fn compute_mean_cpg_methylation(
 ) -> Option<f32> {
     compute_cpg_methylation_in_range(seq, is_reverse, mm_text, ml_probs, (0, seq.len()))
         .map(|(m, _)| m)
-}
-
-fn contains_any_icase(haystack: &str, needles_lower: &[&[u8]]) -> bool {
-    let bytes = haystack.as_bytes();
-    needles_lower.iter().any(|needle| {
-        bytes
-            .windows(needle.len())
-            .any(|w| w.eq_ignore_ascii_case(needle))
-    })
-}
-
-fn extract_sam_tag<'a>(tab_fields: &'a str, prefix: &str) -> Option<&'a str> {
-    tab_fields.split('\t').find_map(|f| f.strip_prefix(prefix))
-}
-
-pub(super) fn parse_rg_sample_name(sam_text: &str) -> Option<String> {
-    sam_text
-        .lines()
-        .filter_map(|l| l.trim_end_matches('\r').strip_prefix("@RG\t"))
-        .find_map(|rest| extract_sam_tag(rest, "SM:").filter(|s| !s.is_empty()))
-        .map(str::to_owned)
-}
-
-pub(super) fn parse_platform_hint(sam_text: &str) -> Option<&'static str> {
-    let mut saw_pacbio_rg = false;
-    let mut rg_has_hifi = false;
-    for line in sam_text.lines().map(|l| l.trim_end_matches('\r')) {
-        let Some(rest) = line.strip_prefix("@RG\t") else {
-            continue;
-        };
-        if contains_any_icase(rest, &[b"ccs", b"hifi"]) {
-            rg_has_hifi = true;
-        }
-        if let Some(pl) = extract_sam_tag(rest, "PL:") {
-            if contains_any_icase(pl, &[b"ont", b"nanopore"]) {
-                return Some("ont");
-            }
-            if contains_any_icase(pl, &[b"pacbio"]) {
-                saw_pacbio_rg = true;
-            } else if contains_any_icase(
-                pl,
-                &[b"illumina", b"complete", b"mgi", b"ultima", b"element"],
-            ) {
-                return Some("sr");
-            }
-        }
-    }
-    let pg_hint = scan_pg_platform_hint(sam_text);
-    if saw_pacbio_rg {
-        return if rg_has_hifi || pg_hint == Some("hifi") {
-            Some("hifi")
-        } else {
-            Some("pacbio")
-        };
-    }
-    pg_hint
-}
-
-fn scan_pg_platform_hint(sam_text: &str) -> Option<&'static str> {
-    for line in sam_text.lines().map(|l| l.trim_end_matches('\r')) {
-        let Some(rest) = line.strip_prefix("@PG\t") else {
-            continue;
-        };
-        for field in rest.split('\t') {
-            if let Some((tag, val)) = field.split_once(':')
-                && matches!(tag.as_bytes(), [b'P', b'N'] | b"CL" | b"ID")
-            {
-                if contains_any_icase(val, &[b"dorado", b"guppy", b"bonito"]) {
-                    return Some("ont");
-                }
-                if contains_any_icase(val, &[b"ccs", b"pbmm2"]) {
-                    return Some("hifi");
-                }
-            }
-        }
-    }
-    None
 }
 
 #[cfg(test)]

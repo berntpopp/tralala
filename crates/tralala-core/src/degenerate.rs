@@ -106,6 +106,9 @@ pub fn class_hits(seq: &[u8], class: &[u8]) -> usize {
 pub fn class_run(seq: &[u8], class: &[u8]) -> usize {
     let masks: Vec<u8> = class.iter().map(|&b| iupac_mask(b)).collect();
     let p = masks.len();
+    if p == 0 || seq.len() < p {
+        return 0;
+    }
     let fits = |pat: &[u8], unit: &[u8]| {
         unit.iter().zip(pat).all(|(&b, &m)| {
             let x = iupac_mask(b);
@@ -113,15 +116,21 @@ pub fn class_run(seq: &[u8], class: &[u8]) -> usize {
         })
     };
     let mut best = 0;
+    let mut ring = vec![0_usize; p];
     // Every rotation: a tract's whole units depend on where the unit starts.
     for pat in class_rotations(&masks) {
-        let mut run = vec![0_usize; seq.len()];
-        for (i, unit) in seq.windows(p.max(1)).enumerate().filter(|_| p > 0) {
+        ring.fill(0);
+        let mut slot = 0_usize;
+        for unit in seq.windows(p) {
             if fits(&pat, unit) {
-                let prev = i.checked_sub(p).and_then(|j| run.get(j)).copied();
-                let here = prev.unwrap_or(0) + 1;
-                run[i] = here;
-                best = best.max(here);
+                ring[slot] += 1;
+                best = best.max(ring[slot]);
+            } else {
+                ring[slot] = 0;
+            }
+            slot += 1;
+            if slot == p {
+                slot = 0;
             }
         }
     }

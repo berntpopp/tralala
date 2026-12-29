@@ -1,4 +1,4 @@
-//! Streaming & indexed `BAM` readers and binary `BAM\x01` serializers.
+//! Streaming & indexed `BAM` readers and the binary `BAM\x01` header writer.
 
 use std::fs::File;
 use std::io::{BufReader, Read, Write};
@@ -10,7 +10,7 @@ use super::{
     BamContig, BamHeader, BamRecord, CigarKind, CigarOp, FIXED_RECORD_HEADER_BYTES,
     MAX_BAM_BLOCK_SIZE, le_i32, raw_qname,
 };
-use crate::bai::{BAI_DEPTH, BAI_MIN_SHIFT, BamIndex, reg2bin};
+use crate::bai::BamIndex;
 use crate::bgzf::{BgzfReader, VirtualOffset};
 use crate::error::IoError;
 use crate::harvest::source::LiteFilter;
@@ -195,15 +195,20 @@ pub struct BamIndexedReader {
     merge_gap_bytes: u64,
     /// Bitwise-or'd into every handed record's virtual offset: keeps records of pooled inputs distinct.
     offset_tag: u64,
+    index_note: Option<String>,
 }
 
 impl BamIndexedReader {
-    /// Opens `<bam_path>` and auto-discovers its `.bai` or `.csi` index.
+    /// Opens `<bam_path>` and auto-discovers its `.bai` or `.csi` index
+    /// ([`BamIndex::open_for_bam`]).
     pub fn open(bam_path: impl AsRef<Path>) -> Result<Self, IoError> {
         let path = bam_path.as_ref();
-        let index = BamIndex::open_for_bam(path)?;
+        let found = crate::bai::usable_index(path)?;
         let file = File::open(path)?;
-        Self::from_parts(file, index)
+        Ok(Self {
+            index_note: found.note,
+            ..Self::from_parts(file, found.index)?
+        })
     }
 
     /// Opens `<bam_path>` using an explicit `.bai` or `.csi` `index_path`.
@@ -229,6 +234,7 @@ impl BamIndexedReader {
             raw_record_buf: Vec::with_capacity(1024),
             merge_gap_bytes: DEFAULT_MERGE_GAP_BYTES,
             offset_tag: 0,
+            index_note: None,
         })
     }
 
@@ -247,6 +253,18 @@ impl BamIndexedReader {
     pub const fn with_merge_gap_bytes(mut self, bytes: u64) -> Self {
         self.merge_gap_bytes = bytes;
         self
+    }
+
+    /// Enables or disables nested Rayon parallelism and large read-ahead buffers on this reader.
+    pub(crate) const fn set_nested_parallel(&mut self, allow: bool) {
+        self.bgzf.set_parallel_prefetch(allow);
+        self.bgzf.get_mut().set_parallel_read(allow);
+    }
+
+    /// Names the damaged index files [`Self::open`] passed over, if it did.
+    #[must_use]
+    pub fn index_note(&self) -> Option<&str> {
+        self.index_note.as_deref()
     }
 
     /// Parsed `BAM` header.
@@ -272,6 +290,7 @@ impl BamIndexedReader {
 
     /// Fetches all records overlapping `[start0, end)` on `chrom`, deduplicated and sorted
     /// deterministically by record start [`VirtualOffset`] (`Opus I9`).
+    #[cfg(any(test, feature = "test-support"))]
     pub fn fetch_region(
         &mut self,
         chrom: &str,
@@ -317,7 +336,7 @@ impl BamIndexedReader {
         if ref_id >= self.header.contigs().len() {
             return Err(IoError::MissingContig(format!("ref_id={ref_id}")));
         }
-        let plan = self.plan_fetch(ref_id, intervals);
+        let plan = self.plan_fetch(ref_id, intervals)?;
         let mut results = super::MapBatch::new(map);
         let mut scratch = BamRecord::default();
 
@@ -372,7 +391,7 @@ impl BamIndexedReader {
         if ref_id >= self.header.contigs().len() {
             return Err(IoError::MissingContig(format!("ref_id={ref_id}")));
         }
-        let plan = self.plan_fetch(ref_id, intervals);
+        let plan = self.plan_fetch(ref_id, intervals)?;
         let mut results = Vec::new();
         let mut scratch = BamRecord::default();
         for (chunk_beg, chunk_end) in plan.chunks {
@@ -392,24 +411,45 @@ impl BamIndexedReader {
         Ok(results)
     }
 
-    fn plan_fetch(&mut self, ref_id: usize, intervals: &[(u64, u64)]) -> FetchPlan {
+    fn plan_fetch(
+        &mut self,
+        ref_id: usize,
+        intervals: &[(u64, u64)],
+    ) -> Result<FetchPlan, IoError> {
         let intervals = crate::harvest::coalesce_genomic_intervals(intervals, 0);
         let max_end = intervals.last().map_or(0, |&(_, e)| e);
+        self.check_index_reach(ref_id, max_end)?;
         let chunks = self.index.query_intervals(ref_id, &intervals);
         crate::io_stats::add_fetch(chunks.len());
         let stop_block = self
             .index
-            .tile_offset(ref_id, max_end.saturating_add(1 << BAI_MIN_SHIFT))
+            .tile_offset(ref_id, max_end.saturating_add(1 << self.index.min_shift()))
             .map_or(u64::MAX, VirtualOffset::block_offset);
         self.bgzf
             .get_mut()
             .plan_chunks(&chunks, self.merge_gap_bytes, stop_block);
-        FetchPlan {
+        Ok(FetchPlan {
             intervals,
             max_end,
             chunks,
             stop_block,
+        })
+    }
+
+    /// An error for a fetch reaching contig positions the index cannot hold (a `.bai` ends at
+    /// 512 Mbp): it would silently find no reads there.
+    fn check_index_reach(&self, ref_id: usize, max_end: u64) -> Result<(), IoError> {
+        let reach = self.index.max_end();
+        let Some(contig) = self.header.contigs().get(ref_id) else {
+            return Ok(());
+        };
+        if max_end.min(contig.len) <= reach {
+            return Ok(());
         }
+        Err(IoError::InvalidIndex(format!(
+            "it ends at {reach} bp, but reads up to {max_end} on '{}' ({} bp) are needed; replace it by a .csi index (samtools index -c)",
+            contig.name, contig.len
+        )))
     }
 
     fn scan_chunk(
@@ -511,6 +551,7 @@ impl BamIndexedReader {
     }
 
     /// Collects all unplaced (`ref_id == -1`) unmapped reads from the `BAM` tail.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn fetch_unplaced(&mut self) -> Result<Vec<BamRecord>, IoError> {
         let mut out = Vec::new();
         self.for_each_unplaced(|rec| {
@@ -547,118 +588,4 @@ pub fn encode_bam_header<W: Write>(
         out.write_all(&l_ref.to_le_bytes())?;
     }
     Ok(())
-}
-
-fn prepare_encoded_cigar(rec: &BamRecord, l_seq: u32) -> Result<(Vec<CigarOp>, Vec<u8>), IoError> {
-    if u16::try_from(rec.cigar.len()).is_ok() {
-        return Ok((rec.cigar.clone(), Vec::new()));
-    }
-    let ref_span = u32::try_from(rec.cigar_ref_len())
-        .map_err(|_| IoError::InvalidBam("ref span exceeds u32".to_owned()))?;
-    let n_cg = u32::try_from(rec.cigar.len())
-        .map_err(|_| IoError::InvalidBam("CG array length exceeds u32".to_owned()))?;
-    let mut cg_aux = Vec::with_capacity(8 + rec.cigar.len() * 4);
-    cg_aux.extend_from_slice(b"CGBI");
-    cg_aux.extend_from_slice(&n_cg.to_le_bytes());
-    for op in &rec.cigar {
-        cg_aux.extend_from_slice(&op.raw().to_le_bytes());
-    }
-    let placeholder = vec![
-        CigarOp::new(CigarKind::SoftClip, l_seq)?,
-        CigarOp::new(CigarKind::RefSkip, ref_span)?,
-    ];
-    Ok((placeholder, cg_aux))
-}
-
-/// Serializes one binary `BAM` record (including `block_size` prefix and automatic `CG:B,I`
-/// long-read `CIGAR` overflow promotion when `rec.cigar.len() > 65535`) with optional raw `aux`.
-pub fn encode_bam_record<W: Write>(
-    out: &mut W,
-    rec: &BamRecord,
-    raw_aux: &[u8],
-) -> Result<(), IoError> {
-    if !rec.qual.is_empty() && rec.qual.len() != rec.seq.len() {
-        return Err(IoError::InvalidBam("seq/qual length mismatch".to_owned()));
-    }
-    let l_read_name = u8::try_from(rec.qname.len() + 1)
-        .map_err(|_| IoError::InvalidBam("qname exceeds 254 bytes".to_owned()))?;
-    let l_seq = u32::try_from(rec.seq.len())
-        .map_err(|_| IoError::InvalidBam("seq length exceeds u32".to_owned()))?;
-    let (header_cigar, cg_aux) = prepare_encoded_cigar(rec, l_seq)?;
-    let packed_seq = pack_bam_seq(&rec.seq);
-    let block_len = FIXED_RECORD_HEADER_BYTES
-        + usize::from(l_read_name)
-        + header_cigar.len() * 4
-        + packed_seq.len()
-        + rec.seq.len()
-        + cg_aux.len()
-        + raw_aux.len();
-    let block_size = u32::try_from(block_len)
-        .map_err(|_| IoError::InvalidBam("BAM record exceeds 4 GiB".to_owned()))?;
-
-    #[expect(
-        clippy::cast_possible_truncation,
-        reason = "header_cigar.len() <= u16::MAX due to CG:B,I promotion"
-    )]
-    let n_cigar_u16 = header_cigar.len() as u16;
-    let bin = compute_bam_bin(rec);
-
-    out.write_all(&block_size.to_le_bytes())?;
-    out.write_all(&rec.ref_id.to_le_bytes())?;
-    out.write_all(&rec.pos0.to_le_bytes())?;
-    out.write_all(&[l_read_name, rec.mapq])?;
-    out.write_all(&bin.to_le_bytes())?;
-    out.write_all(&n_cigar_u16.to_le_bytes())?;
-    out.write_all(&rec.flag.to_le_bytes())?;
-    out.write_all(&l_seq.to_le_bytes())?;
-    out.write_all(&rec.next_ref_id.to_le_bytes())?;
-    out.write_all(&rec.next_pos0.to_le_bytes())?;
-    out.write_all(&rec.tlen.to_le_bytes())?;
-    out.write_all(&rec.qname)?;
-    out.write_all(&[0])?;
-    for op in &header_cigar {
-        out.write_all(&op.raw().to_le_bytes())?;
-    }
-    out.write_all(&packed_seq)?;
-    if rec.qual.is_empty() && !rec.seq.is_empty() {
-        out.write_all(&vec![0xFF_u8; rec.seq.len()])?;
-    } else {
-        out.write_all(&rec.qual)?;
-    }
-    out.write_all(&cg_aux)?;
-    out.write_all(raw_aux)?;
-    Ok(())
-}
-
-fn compute_bam_bin(rec: &BamRecord) -> u16 {
-    if rec.ref_id < 0 || rec.pos0 < 0 {
-        return 4680;
-    }
-    let start0 = u64::try_from(rec.pos0).unwrap_or(0);
-    let end = if rec.is_unmapped() {
-        start0 + 1
-    } else {
-        rec.reference_end0()
-    };
-    let bin = reg2bin(start0, end, BAI_MIN_SHIFT, BAI_DEPTH);
-    u16::try_from(bin).unwrap_or(0)
-}
-
-fn pack_bam_seq(seq: &[u8]) -> Vec<u8> {
-    let mut out = vec![0_u8; (seq.len() + 1) >> 1];
-    for (idx, &b) in seq.iter().enumerate() {
-        let nib: u8 = match b.to_ascii_uppercase() {
-            b'A' => 1,
-            b'C' => 2,
-            b'G' => 4,
-            b'T' | b'U' => 8,
-            _ => 15,
-        };
-        if (idx & 1) == 0 {
-            out[idx >> 1] |= nib << 4;
-        } else {
-            out[idx >> 1] |= nib;
-        }
-    }
-    out
 }

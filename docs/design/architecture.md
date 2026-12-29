@@ -196,7 +196,7 @@ CALL OPTIONS:
 - `POS`: `build.start0` (1-based padding base `ref[start0 - 1]`).
 - `ID`: `<locus_id>`.
 - `REF`: `ref[start0 - 1 .. end]`.
-- `ALT`: Exact `pad_base + consensus_allele_body` when sequence-resolved (enclosing SR or spanning LR), or symbolic `<STRn>` when supraread SR expansion lacks full interior sequence resolution.
+- `ALT`: Exact `pad_base + consensus_allele_body` when sequence-resolved (enclosing SR or spanning LR), or symbolic `<STRn>` when supraread SR expansion lacks full interior sequence resolution (`<STRn:265bp>` / `<STRn:CLASS>` for a second, different allele of `n` units).
 - `INFO`: `TRID=<id>;END=<end>;MOTIFS=<motifs>;STRUC=<struc>[;CLASS=<c1,c2>][;BIALLELIC_RIDGE][;FS_VAR=<var>]`
 - `FORMAT`: `GT:AL:MC:REPCN:REPCI:GQ:AP:SOM_SD:METH:FS`
   - `REPCN`: `/`-joined integer repeat counts over `counted_segments` (`19/42`), directly parsed by `bench.py`'s `records(vcf)`!

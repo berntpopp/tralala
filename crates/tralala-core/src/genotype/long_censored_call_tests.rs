@@ -60,10 +60,12 @@ fn censored(units: &[u32]) -> Vec<CensoredLongObs> {
     let obs = |&u: &u32| CensoredLongObs {
         ev: None,
         tail_bp: u * 3,
+        own_units: None,
         min_units: u,
         branch_id: "default".to_owned(),
         cpg_meth: None,
         mapq: 60,
+        hp: None,
     };
     units.iter().map(obs).collect()
 }
@@ -400,5 +402,30 @@ fn germline_expansion_ignores_the_censored_size_estimate() -> Result<(), String>
     for cens in [&[580, 540, 420, 300][..], &[612, 640, 580, 300]] {
         assert_eq!(longest(&span, cens, true)?, longest(&span, cens, false)?);
     }
+    Ok(())
+}
+
+/// Regression (#16b): `rescue_censored_allele` must select the modal `branch_id` with
+/// deterministic lexicographical tie-break rather than `censored[0].branch_id`.
+#[test]
+fn rescue_censored_allele_uses_modal_branch_with_deterministic_tie_break() -> Result<(), String> {
+    let (locus, ctx) = fixture()?;
+    let prof = profile(&locus, &ctx);
+    let mut cens = censored(&[400, 420, 450]);
+    cens[0].branch_id = "outlier".to_owned();
+    cens[1].branch_id = "pathogenic".to_owned();
+    cens[2].branch_id = "pathogenic".to_owned();
+    let a = rescue_censored_allele(&cens, &locus, &prof, 2);
+    assert_eq!(a.branch_id, "pathogenic");
+
+    let mut tied_ab = censored(&[400, 420]);
+    tied_ab[0].branch_id = "zeta".to_owned();
+    tied_ab[1].branch_id = "alpha".to_owned();
+    let mut tied_ba = tied_ab.clone();
+    tied_ba.reverse();
+    let a1 = rescue_censored_allele(&tied_ab, &locus, &prof, 2);
+    let a2 = rescue_censored_allele(&tied_ba, &locus, &prof, 2);
+    assert_eq!(a1.branch_id, "alpha");
+    assert_eq!(a2.branch_id, "alpha");
     Ok(())
 }

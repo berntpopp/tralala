@@ -49,12 +49,23 @@ pub(crate) fn write_single_contig_indexed_bam(
     contig_len: u64,
     records: &[BamRecord],
 ) -> Result<(), IoError> {
+    let contig = (contig_name, contig_len);
+    write_sample_bam(bam_path, "BENCH_SAMPLE", contig, records)
+}
+
+/// An indexed `BAM` with one contig, whose `@RG SM` is `sample`.
+pub(crate) fn write_sample_bam(
+    bam_path: &Path,
+    sample: &str,
+    (contig_name, contig_len): (&str, u64),
+    records: &[BamRecord],
+) -> Result<(), IoError> {
     let contigs = vec![BamContig {
         name: contig_name.to_owned(),
         len: contig_len,
     }];
     let sam_hdr = format!(
-        "@HD\tVN:1.6\tSO:coordinate\n@RG\tID:1\tSM:BENCH_SAMPLE\n@SQ\tSN:{contig_name}\tLN:{contig_len}\n"
+        "@HD\tVN:1.6\tSO:coordinate\n@RG\tID:1\tSM:{sample}\n@SQ\tSN:{contig_name}\tLN:{contig_len}\n"
     );
     let mut hdr_bytes = Vec::new();
     encode_bam_header(&mut hdr_bytes, &sam_hdr, &contigs)?;

@@ -53,6 +53,7 @@ These rules come from [AGENTS.md](../../AGENTS.md). They are not negotiable, and
 | Step | `fast` | `full` |
 |---|---|---|
 | Vendored packs match `packs/SHA256SUMS` (`sync-packs.sh --check`) | yes | yes |
+| One version number everywhere (`release/version.sh check`) | yes | yes |
 | `cargo fmt --check` | yes | yes |
 | `cargo clippy --all-targets --all-features -D warnings` | yes | yes |
 | No `.rs` file over 700 lines | yes | yes |
@@ -61,7 +62,8 @@ These rules come from [AGENTS.md](../../AGENTS.md). They are not negotiable, and
 | `cargo doc` with `-D warnings` | | yes |
 | `cargo shear` | | yes |
 | `typos` | | yes |
-| `cargo deny check` | | yes |
+| `cargo deny --all-features check` | | yes |
+| Every linked crate has a licence text (`release/third-party-licenses.py`) | | yes |
 
 Run `fast` while you work. `full` must pass with zero warnings before every commit. `make cov` writes a coverage report with `cargo llvm-cov`.
 
@@ -82,6 +84,36 @@ A bug fix starts with a test that reproduces the bug. A changed call starts with
 - Pack tests read `packs/` directly, and every pack must load for each build it declares.
 - Synthetic reads and fixtures come from `RngStream` (`crates/tralala-core/src/rng.rs`), a seeded `SplitMix64` stream with the domain prefix `"tralala-caller/1\0"`. Create one with `RngStream::new(seed, "label")` and derive independent streams with `fork("sublabel")`. The same seed and label always give the same bytes.
 - Never commit real patient data. Fixtures are synthetic or derived from public reference data.
+
+### Golden calls
+
+`crates/tralala-cli/tests/cli_golden.rs` runs the real binary on small simulated BAMs (short-read WGS and
+amplicon, HiFi, ONT, shipped packs, MUC1) and compares the VCF and TSV with the files in
+`crates/tralala-cli/tests/golden/`. It is the in-repository check that a refactor or a speed-up changes no byte.
+
+- The simulator is `tests/golden_sim/`: fixed seeds, random flanks, ideal alignments. It shows that output is
+  unchanged, not that calls are accurate; the [simulation benchmark](#output-changes) does that.
+- Every locus is named after its truth, for example `HET_TRUE_17_25`. The files record what the caller does
+  today, so a row can differ from its name:
+  `AMPLICON_ALLELE_LONGER_THAN_READ_TRUE_20_60` is `20/36`, a lower bound, as no read encloses 60 units.
+- The version line is left out, and the `##INFO`/`##FORMAT`/`##FILTER` definitions have one file of their own
+  (`vcf_definitions.txt`).
+- After a deliberate output change, rewrite the files and review their diff like code. The commit is
+  `(OUTPUT-CHANGING)`, and its body names the rows that moved:
+
+```bash
+TRALALA_BLESS=1 cargo test -p tralala-cli --test cli_golden
+git diff crates/tralala-cli/tests/golden
+```
+
+- `TRALALA_GOLDEN_BIN=/abs/path/to/tralala` runs another binary against the same files. The release workflow
+  does this with the binary it ships.
+- Add a case at the end of a run's list: a case's contig is its rank in the run.
+
+### Tests that need samtools
+
+The CRAM tests read files that `samtools` writes, and skip without it. CI sets `TRALALA_REQUIRE_SAMTOOLS=1`, which
+makes a missing `samtools` a failure.
 
 ## Model parameters
 

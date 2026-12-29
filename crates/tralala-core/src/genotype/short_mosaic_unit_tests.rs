@@ -102,3 +102,27 @@ fn het_that_fits_worse_than_its_mosaic_keeps_no_pass_gq() {
     let gq = het_gq_vs_mosaic(&c, 41, &tbl);
     assert!(gq < d.pass_gq.low_gq_below_short, "GQ {gq}");
 }
+
+/// Depth tempering (`tbl.temper`) must scale both `weighted_ll` and `resolved_llr` so deep
+/// loci do not falsely trigger `MosaicSwitch` or crush `GQ`.
+#[test]
+fn tempered_tables_scale_mosaic_ll_and_read_llr() {
+    let d = ShortModelParams::default();
+    let plain = sca12_like(40, true, &d);
+    let mut tempered = sca12_like(40, true, &d);
+    tempered.temper = Some(0.25);
+    let c_plain = het_contest(&[0, 1], &plain).expect("plain contest");
+    let c_temp = het_contest(&[0, 1], &tempered).expect("tempered contest");
+    let gain_plain = c_plain.mosaic_ll - c_plain.het_ll;
+    let gain_temp = c_temp.mosaic_ll - c_temp.het_ll;
+    assert!(
+        (gain_temp - 0.25 * gain_plain).abs() < 1e-9,
+        "tempered gain {gain_temp} vs 0.25 * {gain_plain}"
+    );
+    let r_plain = c_plain.read_llr.expect("plain read_llr");
+    let r_temp = c_temp.read_llr.expect("temp read_llr");
+    assert!(
+        (r_temp - 0.25 * r_plain).abs() < 1e-9,
+        "tempered read_llr {r_temp} vs 0.25 * {r_plain}"
+    );
+}

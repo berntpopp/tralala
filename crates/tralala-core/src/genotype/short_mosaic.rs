@@ -9,9 +9,10 @@
 use super::ModelTables;
 use crate::catalog::LocusSpec;
 use crate::clinical::ClinicalSpec;
+use crate::genotype::ln_product::ln_irr_count;
 use crate::genotype::short_grid::ActiveBranch;
 use crate::genotype::types::{CalledAllele, LocusCall};
-use crate::num::{ln_neg_binomial_pmf, u32_to_f64, usize_to_f64};
+use crate::num::{u32_to_f64, usize_to_f64};
 
 /// Fitted minority component: its grid point, molecule share, and log-likelihood gain.
 #[derive(Debug, Clone, Copy)]
@@ -47,10 +48,10 @@ fn weighted_ll(comps: &[(usize, f64)], tbl: &ModelTables, ploidy: usize) -> f64 
     for (m_i, &k) in tbl.pirr_counts.iter().enumerate() {
         let mu = p.irr_background_mean + mix(&|i| tbl.points[i].motif_mu_irr[m_i]);
         if k > 0 || mu > p.irr_background_mean + 1e-6 {
-            ll += ln_neg_binomial_pmf(k, mu, phi);
+            ll += ln_irr_count(k, mu, phi);
         }
     }
-    ll
+    ll * tbl.temper.unwrap_or(1.0)
 }
 
 /// A minority that is `mosaic_min_gap_units` past `top` units and no longer than a read: past
@@ -187,7 +188,7 @@ fn resolved_llr((a, b): (usize, usize), frac: f64, tbl: &ModelTables) -> Option<
             llr = Some(llr.unwrap_or(0.0) + d);
         }
     }
-    llr
+    llr.map(|x| x * tbl.temper.unwrap_or(1.0))
 }
 
 fn het_contest(map: &[usize], tbl: &ModelTables) -> Option<HetContest> {

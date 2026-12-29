@@ -177,3 +177,47 @@ fn insertion_before_the_fixed_3prime_units_is_called_long() -> TestResult {
     assert_eq!(rm.calls[0].canonical_name, "X:60_61insG", "{rm:?}");
     Ok(())
 }
+
+/// Regression (#8d): untagged diploid WGS `MUC1` with 0 spanning reads on the expanded second
+/// haplotype and `>= 2` censored reads must report `AlleleDropout`, not `NotDetected`.
+#[test]
+fn untagged_wgs_with_censored_second_haplotype_is_allele_dropout() -> TestResult {
+    let muc1 = load_bundled_muc1()?;
+    let umap = muc1_unit_map(&muc1);
+    let wt25_plus = revcomp_bytes(&build_muc1_pack_array(&umap, 25, None));
+    let wt90_plus = revcomp_bytes(&build_muc1_pack_array(&umap, 90, None));
+    let fx = make_locus_window(muc1, &wt25_plus, 1_200, 0x000C_33AA)?;
+    let mut reads = Vec::new();
+    add_noisy_ont_spanning_reads(&mut reads, &fx.lf, &wt25_plus, &fx.rf, ("s", 24, 0x801));
+    // Add 3 right-censored reads that enter from left flank and end inside the long repeat.
+    for i in 0..3_usize {
+        let seq = [fx.lf.as_slice(), &wt90_plus[..3_600]].concat();
+        let len_u32 = u32::try_from(seq.len())?;
+        let lf_len = u32::try_from(fx.lf.len())?;
+        let clip = len_u32 - lf_len;
+        reads.push(tralala_core::genotype::RawReadRecord {
+            qname: format!("cens_{i}").into_bytes(),
+            qual: vec![30; seq.len()],
+            ref_id: 0,
+            pos0: i64::try_from(fx.spec.start0)? - i64::try_from(fx.lf.len())?,
+            end0: i64::try_from(fx.spec.start0)?,
+            mapq: 60,
+            flag: 0,
+            next_ref_id: -1,
+            next_pos0: -1,
+            cigar_ops: vec![lf_len << 4, (clip << 4) | 4],
+            seq,
+            ..tralala_core::genotype::RawReadRecord::default()
+        });
+    }
+    let cfg = GenotypeConfig {
+        tech: TechMode::Ont,
+        assay: AssayMode::Wgs,
+        pcr: PcrMode::PcrFree,
+        ..GenotypeConfig::default()
+    };
+    let rm = genotype_locus(&fx.spec, &fx.ref_ctx, &reads, &cfg, None).repeat_mut;
+    assert_eq!(rm.status, RepeatMutStatus::Inconclusive, "{rm:?}");
+    assert_eq!(rm.filters, vec![VntrMutFilter::AlleleDropout], "{rm:?}");
+    Ok(())
+}

@@ -227,3 +227,74 @@ fn default_kernel_rows_are_valid() {
     bad.ont[0].probs[4] = 2.0;
     assert!(bad.rules().iter().any(|r| !r.1));
 }
+
+/// `(calls, GQ under the long-read PASS floor of 10)` of the right and of the wrong het/hom
+/// decisions on 40 untagged samples of `alleles` for each technology and motif.
+fn decisions_under_floor(alleles: [u32; 2], n: usize) -> [(u32, u32); 2] {
+    let p = ShortModelParams::default();
+    let mut out = [(0, 0); 2];
+    for tech in [TechMode::HiFi, TechMode::Ont] {
+        for motif in ["AC", "CAG", "CTTT"] {
+            let Some(locus) = locus(motif, 14) else {
+                continue;
+            };
+            for seed in 0..40 {
+                let reads = kernel_reads(tech, motif, alleles, n, seed);
+                let mode = (tech, AssayMode::Wgs);
+                let ph = phase_diploid_spanning(&reads, &locus, Karyotype::Xx, mode, &p);
+                let wrong = ph.is_heterozygous != (alleles[0] != alleles[1]);
+                let (calls, low) = &mut out[usize::from(wrong)];
+                *calls += 1;
+                *low += u32::from(ph.gq < 10);
+            }
+        }
+    }
+    out
+}
+
+/// #44: `GQ` knows a het/hom decision from a guess. Most wrong decisions on one-unit hets fall
+/// under the floor; homs at 20 reads and more keep their `GQ`.
+#[test]
+fn wrong_one_unit_decisions_get_a_low_gq() {
+    for n in [20, 30] {
+        let [(right, low), _] = decisions_under_floor([14, 14], n);
+        assert!(20 * low <= right, "{n} reads: {low}/{right} homs under 10");
+    }
+    let [_, (wrong, low)] = decisions_under_floor([14, 15], 10);
+    assert!(
+        wrong >= 20 && 2 * low > wrong,
+        "{low}/{wrong} wrong calls under 10"
+    );
+}
+
+/// Regression (#16a): untagged ONT dinucleotide homs phased by flank `o.snv_calls` must get the
+/// same false-het suppression in `HpTerms` as haplotagged homs.
+#[test]
+fn flank_snv_calls_suppress_false_het_on_untagged_hom() {
+    let p = ShortModelParams::default();
+    let Some(loc) = locus("AC", 14) else {
+        return;
+    };
+    let mut reads = Vec::new();
+    for i in 0..30_usize {
+        let mut o = obs(i, if i % 2 == 0 { 14 } else { 15 }, 2);
+        // Balanced across both alleles on the flank SNV: each haplotype has the same 50/50 split.
+        o.snv_calls = vec![Some(u8::from(((i >> 1) & 1) == 1))];
+        reads.push(o);
+    }
+    let untagged: Vec<SpanningLongObs> = reads
+        .iter()
+        .map(|o| SpanningLongObs {
+            snv_calls: Vec::new(),
+            ..o.clone()
+        })
+        .collect();
+    let mode = (TechMode::Ont, AssayMode::Wgs);
+    let without_snv = kernel_phase(&untagged, &loc, (mode, (14.0, 15.0)), &p);
+    let with_snv = kernel_phase(&reads, &loc, (mode, (14.0, 15.0)), &p);
+    assert!(without_snv.is_some_and(|x| x.is_heterozygous));
+    assert!(
+        with_snv.as_ref().is_some_and(|x| !x.is_heterozygous),
+        "{with_snv:?}"
+    );
+}

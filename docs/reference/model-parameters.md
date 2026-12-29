@@ -29,7 +29,7 @@ Numeric-safety clamps (log floors, `exp` clamps, the `GQ` cap) and geometry stay
 | --- | --- |
 | Top-level keys and their meaning (likelihood, anchors, stutter, purity, candidate grid, long-read clustering, mosaic) | [`crates/tralala-core/src/genotype/params.rs`](../../crates/tralala-core/src/genotype/params.rs): each field's doc comment gives its default and why |
 | Top-level default values | [`crates/tralala-core/src/genotype/params_default.rs`](../../crates/tralala-core/src/genotype/params_default.rs) |
-| Validation rules | [`crates/tralala-core/src/genotype/params_rules.rs`](../../crates/tralala-core/src/genotype/params_rules.rs) |
+| Validation rules | [`crates/tralala-core/src/genotype/params_rules.rs`](../../crates/tralala-core/src/genotype/params_rules.rs), applied by [`params_validate.rs`](../../crates/tralala-core/src/genotype/params_validate.rs) |
 
 Each nested section is a struct in its own module, with its defaults next to it:
 
@@ -39,16 +39,19 @@ Each nested section is a struct in its own module, with its defaults next to it:
 | `sex` | `--sex auto` thresholds (see below) | [`catalog/contig.rs`](../../crates/tralala-core/src/catalog/contig.rs) |
 | `sink_gate` | Sink-tract fetching, mate-rescue density guard, pool-only and capture gates | [`genotype/sink_gate.rs`](../../crates/tralala-core/src/genotype/sink_gate.rs) |
 | `pass_gq` | `LowGQ` floors (15 short, 10 long), `THIN_PM1`, band-certain long-read pass, `UNENCLOSABLE` cap | [`genotype/pass_gq.rs`](../../crates/tralala-core/src/genotype/pass_gq.rs) |
+| `amplicon` | Amplicon and Cas9 short reads: how partial reads and pairs that enclose nothing count, `LONGER_READS` | [`genotype/amplicon_bound.rs`](../../crates/tralala-core/src/genotype/amplicon_bound.rs) |
 | `read_guard` | Single-read guards on a short-read call | [`genotype/read_guard.rs`](../../crates/tralala-core/src/genotype/read_guard.rs) |
 | `depth_temper` | Tempering of a call no read encloses | [`genotype/depth_temper.rs`](../../crates/tralala-core/src/genotype/depth_temper.rs) |
 | `compound` | Compound catalogue loci sized per counted segment | [`genotype/compound_split.rs`](../../crates/tralala-core/src/genotype/compound_split.rs) |
 | `gc_dropout` | GC dropout of in-repeat reads, including the per-sample tract survival estimate | [`genotype/gc_dropout.rs`](../../crates/tralala-core/src/genotype/gc_dropout.rs) |
 | `irr_robust` | Robust placement of anchored in-repeat pairs | [`genotype/irr_robust.rs`](../../crates/tralala-core/src/genotype/irr_robust.rs) |
 | `insert_window` | Which flank pairs build the insert-size histogram | [`genotype/insert_window.rs`](../../crates/tralala-core/src/genotype/insert_window.rs) |
-| `long_gq` | Long-read `GQ` caps (`LongGq*`, `SizeUncertain`) | [`genotype/long_gq.rs`](../../crates/tralala-core/src/genotype/long_gq.rs) |
-| `long_censored` | Sizing an expansion from long reads that end inside it | [`genotype/long_censored.rs`](../../crates/tralala-core/src/genotype/long_censored.rs) |
+| `long_gq` | Long-read `GQ` caps (`LongGq*`, `SizeUncertain`), and the cap by how clear the het-or-hom decision is (`margin_phred_scale`) | [`genotype/long_gq.rs`](../../crates/tralala-core/src/genotype/long_gq.rs) |
+| `long_censored` | Sizing an expansion from long reads that end inside it. A read end counts up to where its bases stop repeating: `trim_end_junk_match` (`0.35`; at least 0 and below `trim_end_max_repeat_match`, `0` turns this off) is the chance that a base past the repeat still equals the one a unit before it, and the end is the earliest one within `trim_end_margin_nats` (`3`; 0 or more) of the most likely. The repeat's own rate is taken as at most `trim_end_max_repeat_match` (`0.98`) and must be at least `trim_end_min_repeat_match` (`0.5`); a repeat behind the first counts from `trim_next_min_periods` (`3`) longest periods on | [`genotype/long_censored.rs`](../../crates/tralala-core/src/genotype/long_censored.rs) |
+| `long_second_allele` | When a one-allele long-read call may have missed a second allele (`SECOND_ALLELE_SUSPECT`, `SECOND_COPY_UNSEEN`, `HAPLOTYPE_MISSING`) | [`genotype/long_second_allele.rs`](../../crates/tralala-core/src/genotype/long_second_allele.rs) |
 | `long_consensus` | Long-read consensus alignment of one-unit segments | [`automaton/decomposer.rs`](../../crates/tralala-core/src/automaton/decomposer.rs) |
 | `long_slip` | Het-vs-hom test on read lengths when no flank `SNV` phases the reads: real-read slip kernels per tech, motif and length, the thresholds `ont_tau` / `hifi_tau`, and `hp_mismatch` (chance a haplotag names the wrong haplotype) | [`genotype/long_slip_kernel.rs`](../../crates/tralala-core/src/genotype/long_slip_kernel.rs) (tables in `long_slip_kernel_table.rs`) |
+| `mut_long` | Long-read `<VNTRMUT>`: when no call means `not_detected`, haplotype split of equal-length alleles by haplotags, haplotag dropout | [`repeat_mut/long_absence.rs`](../../crates/tralala-core/src/repeat_mut/long_absence.rs) |
 | `mosaic_gq` | How sure a kept het is against a mosaic minority | [`genotype/mosaic_gq.rs`](../../crates/tralala-core/src/genotype/mosaic_gq.rs) |
 | `hemizygous` | One-copy detection on long reads (`HEMIZYGOUS_SUSPECT`) | [`genotype/hemizygous.rs`](../../crates/tralala-core/src/genotype/hemizygous.rs) |
 | `haplotags` | When long-read input counts as not haplotagged (`##tralala_haplotags`) | [`genotype/haplotags.rs`](../../crates/tralala-core/src/genotype/haplotags.rs) |

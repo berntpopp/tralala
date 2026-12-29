@@ -26,6 +26,10 @@ pub enum IoError {
     #[error("invalid alignment index: {0}")]
     InvalidIndex(String),
 
+    /// No `.bai` or `.csi` beside a `BAM`: it can still be read in one pass.
+    #[error("no .bai or .csi index found for '{0}'")]
+    MissingIndex(String),
+
     /// Malformed `.fai` index or `FASTA` sequence file.
     #[error("invalid FASTA or FAI index: {0}")]
     InvalidFasta(String),

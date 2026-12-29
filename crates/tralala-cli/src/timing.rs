@@ -81,13 +81,13 @@ fn mark(phase: &'static str) {
 fn cpu_secs() -> f64 {
     let stat = std::fs::read_to_string("/proc/self/stat").unwrap_or_default();
     let after_comm = stat.rsplit_once(')').map_or("", |(_, rest)| rest);
-    let ticks: u32 = after_comm
+    let ticks: u64 = after_comm
         .split_whitespace()
         .skip(11)
         .take(2)
-        .filter_map(|f| f.parse::<u32>().ok())
+        .filter_map(|f| f.parse::<u64>().ok())
         .sum();
-    f64::from(ticks) / 100.0
+    tralala_core::num::u64_to_f64(ticks) / 100.0
 }
 
 /// A `kB` field of `/proc/self/status` (`VmHWM:`, `VmRSS:`).

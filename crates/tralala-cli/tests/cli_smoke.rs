@@ -107,3 +107,67 @@ fn read_evidence_without_json_is_rejected() {
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(err.contains("--read-evidence needs --json"), "{err}");
 }
+
+#[test]
+fn errors_name_what_to_do() {
+    let failing = |args: &[&str]| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_tralala"));
+        let out = cmd.args(args).output().unwrap();
+        assert!(!out.status.success(), "accepted {args:?}");
+        String::from_utf8_lossy(&out.stderr).into_owned()
+    };
+    let packs = concat!(env!("CARGO_MANIFEST_DIR"), "/../../packs");
+    let err = failing(&["validate-catalog", "-p", packs, "-b", "hg20"]);
+    assert!(
+        err.contains("build 'hg20'") && err.contains("hg19, hg38, t2t"),
+        "{err}"
+    );
+    assert!(!err.contains("skipping pack"), "one error, not 78 notes");
+    let one = format!("{packs}/HD_HTT/pack.json");
+    let err = failing(&["validate-catalog", "-p", &one, "-b", "hg20"]);
+    assert!(err.contains("its builds: hg19, hg38, t2t"), "{err}");
+
+    let dir = std::env::temp_dir().join(format!("tralala_smoke_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (gz, fa) = (dir.join("a.bed.gz"), dir.join("a.fa"));
+    std::fs::write(&gz, [0x1f, 0x8b, 8, 0]).unwrap();
+    std::fs::write(&fa, ">c\nACGT\n").unwrap();
+    let (gz, fa) = (gz.to_str().unwrap(), fa.to_str().unwrap());
+    let err = failing(&["validate-catalog", "-c", gz]);
+    assert!(err.contains("gzip-compressed"), "{err}");
+    let err = failing(&["validate-catalog", "-p", packs, "-f", fa]);
+    assert!(err.contains("samtools faidx"), "{err}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A motif of the reference's other strand is called on nothing: `validate-catalog` says so,
+/// and leaves a `-` line alone whose motif is the reference's.
+#[test]
+fn a_motif_on_the_other_strand_is_warned_of() {
+    let bin = env!("CARGO_BIN_EXE_tralala");
+    let dir = std::env::temp_dir().join(format!("tralala_strand_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let seq = [b"T".repeat(1500), b"CAG".repeat(20), b"G".repeat(1500)].concat();
+    let fa = dir.join("s.fa");
+    std::fs::write(&fa, [b">chr1\n".as_slice(), &seq, b"\n"].concat()).unwrap();
+    std::fs::write(dir.join("s.fa.fai"), "chr1\t3060\t6\t3060\t3061\n").unwrap();
+    for (motif, warned) in [("CTG", true), ("CAG", false)] {
+        let bed = dir.join(format!("{motif}.bed"));
+        std::fs::write(&bed, format!("chr1\t1500\t1560\tHTT\t{motif}\t-\n")).unwrap();
+        let out = Command::new(bin)
+            .args(["validate-catalog", "-c"])
+            .arg(&bed)
+            .arg("-f")
+            .arg(&fa)
+            .output()
+            .unwrap();
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{err}");
+        assert_eq!(
+            err.contains("warning: locus 'HTT'"),
+            warned,
+            "{motif}: {err}"
+        );
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}

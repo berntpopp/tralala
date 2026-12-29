@@ -1,6 +1,6 @@
 //! Input model of `tralala report`: the `call --json` fields it reads and the pack subset.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Component, Path};
 
@@ -10,6 +10,9 @@ use serde_json::Value;
 /// The `tralala call --json` document (only the fields the report reads).
 #[derive(Debug, Default, Deserialize)]
 pub(crate) struct CallJson {
+    /// `None` before the `JSON` carried one.
+    #[serde(default)]
+    pub(crate) schema: Option<String>,
     #[serde(default)]
     pub(crate) version: String,
     #[serde(default)]
@@ -19,6 +22,13 @@ pub(crate) struct CallJson {
     pub(crate) provenance: Option<crate::provenance::Provenance>,
     /// Required, so a `JSON` that is not a call report is an error rather than an empty page.
     pub(crate) loci: Vec<Locus>,
+}
+
+impl CallJson {
+    /// Whether every locus carries its `VCF` `FILTER`.
+    pub(crate) fn filters_recorded(&self) -> bool {
+        self.loci.iter().all(|l| l.filter.is_some())
+    }
 }
 
 /// Motif length (bp) from which short reads cannot size a `VNTR` whose alleles are all lower bounds.
@@ -38,6 +48,8 @@ pub(crate) struct Locus {
     pub(crate) end_1based: u64,
     pub(crate) motifs: Vec<String>,
     pub(crate) gq: u32,
+    /// The `VCF` `FILTER` value (`None`: a `JSON` before it was written).
+    pub(crate) filter: Option<String>,
     pub(crate) alleles: Vec<Allele>,
     pub(crate) read_counts: ReadCounts,
     pub(crate) pack_gene: Option<String>,
@@ -172,7 +184,20 @@ impl Locus {
                 || (0..self.alleles.len()).all(|i| self.lower_bound(i)))
     }
 
-    /// `str_flags` plus the call-level flags of the `JSON` (and its `CAPTURE_LB` / `LowerBound`).
+    /// The failing `FILTER` names of the record.
+    pub(crate) fn failing_filters(&self) -> impl Iterator<Item = &str> {
+        (self.filter.as_deref().unwrap_or_default())
+            .split(';')
+            .filter(|f| !matches!(*f, "" | "." | "PASS"))
+    }
+
+    /// A catalogue line without a locus pack: genotyped, never classified.
+    pub(crate) fn unclassifiable(&self) -> bool {
+        self.pack_gene.is_none() && self.str_zyg.is_none() && self.str_band.is_empty()
+    }
+
+    /// `str_flags`, the call-level flags of the `JSON` (and its `CAPTURE_LB` / `LowerBound`), and
+    /// every failing `FILTER` that none of them stands for.
     pub(crate) fn flags(&self) -> Vec<String> {
         let mut f = self.str_flags.clone();
         if self.capture_lower_bound {
@@ -191,8 +216,30 @@ impl Locus {
         if self.low_support {
             f.push("LowSupport".to_owned());
         }
+        for name in self.failing_filters() {
+            let flag = flag_of_filter(name);
+            if !f.iter().any(|have| have == flag) {
+                f.push(name.to_owned());
+            }
+        }
         f
     }
+}
+
+/// `FILTER` names whose reason a flag of another name already gives.
+const FILTER_FLAGS: [(&str, &str); 6] = [
+    ("ParUnresolved", "PAR_UNRESOLVED"),
+    ("PoolOnly", "POOL_ONLY"),
+    ("PoolShared", "POOL_SHARED"),
+    ("ReferenceMismatch", "REFERENCE_MISMATCH"),
+    ("SatelliteFlank", "SATELLITE_FLANK"),
+    ("SumRidge", "BIALLELIC_RIDGE"),
+];
+
+/// The flag that gives the reason of `FILTER` `name`: itself when none has another name.
+pub(crate) fn flag_of_filter(name: &str) -> &str {
+    let same = FILTER_FLAGS.iter().find(|(filter, _)| *filter == name);
+    same.map_or(name, |(_, flag)| flag)
 }
 
 /// One clinical band of a pack.
@@ -206,6 +253,8 @@ pub(crate) struct Band {
 /// The pack fields the report reads.
 #[derive(Debug, Default)]
 pub(crate) struct Pack {
+    /// Digest of the pack file, to compare with the run's.
+    pub(crate) sha256: String,
     pub(crate) gene: Option<String>,
     pub(crate) disease: Option<(String, String)>,
     pub(crate) bands: Vec<Band>,
@@ -275,6 +324,7 @@ impl Pack {
             pmf.clear(); // all-zero: no distribution, not a 0/0 share
         }
         Self {
+            sha256: String::new(),
             gene: text("/identity/gene"),
             disease,
             bands,
@@ -293,8 +343,13 @@ impl Pack {
     }
 }
 
-/// Loads `<dir>/<locus_id>/pack.json` for each locus; a missing pack is skipped, an unreadable one is an error.
-pub(crate) fn load_packs(dir: &Path, loci: &[Locus]) -> Result<BTreeMap<String, Pack>, String> {
+/// The pack of each locus from `path`: `<path>/<locus_id>/pack.json`, else any pack file `call -p`
+/// takes from there (or `path` itself) with that id. A missing pack is skipped, an unreadable one
+/// is an error.
+pub(crate) fn load_packs(path: &Path, loci: &[Locus]) -> Result<BTreeMap<String, Pack>, String> {
+    if !path.exists() {
+        return Err(format!("packs path '{}' does not exist", path.display()));
+    }
     let mut out = BTreeMap::new();
     for l in loci {
         // Locus ids come from the input file: exactly one plain path component, never a walk out.
@@ -305,15 +360,49 @@ pub(crate) fn load_packs(dir: &Path, loci: &[Locus]) -> Result<BTreeMap<String, 
         ) {
             continue;
         }
-        let path = dir.join(&l.locus_id).join("pack.json");
-        if !path.is_file() {
-            continue;
+        let file = path.join(&l.locus_id).join("pack.json");
+        if file.is_file() {
+            let (_, pack) = read_pack(&file)?;
+            out.insert(l.locus_id.clone(), pack);
         }
-        let text = fs::read_to_string(&path)
-            .map_err(|e| format!("failed reading pack '{}': {e}", path.display()))?;
-        let v: Value = serde_json::from_str(&text)
-            .map_err(|e| format!("invalid pack '{}': {e}", path.display()))?;
-        out.insert(l.locus_id.clone(), Pack::from_value(&v));
+    }
+    let wanted: BTreeSet<&str> = (loci.iter())
+        .map(|l| l.locus_id.as_str())
+        .filter(|id| !out.contains_key(*id))
+        .collect();
+    if wanted.is_empty() {
+        return Ok(out);
+    }
+    let files = if path.is_file() {
+        vec![path.to_path_buf()]
+    } else {
+        // A directory without packs is a missing pack for every locus, noted by the report.
+        crate::catalog::pack_files(path).unwrap_or_default()
+    };
+    for file in files {
+        // By directory name above: only a file that names its id is matched here.
+        let (id, pack) = match read_pack(&file) {
+            Ok((Some(id), pack)) => (id, pack),
+            Err(e) if path.is_file() => return Err(e),
+            _ => continue,
+        };
+        if wanted.contains(id.as_str()) {
+            out.insert(id, pack);
+        }
     }
     Ok(out)
+}
+
+/// One pack file and the id it carries.
+fn read_pack(path: &Path) -> Result<(Option<String>, Pack), String> {
+    let text = fs::read_to_string(path)
+        .map_err(|e| format!("failed reading pack '{}': {e}", path.display()))?;
+    let v: Value = serde_json::from_str(&text)
+        .map_err(|e| format!("invalid pack '{}': {e}", path.display()))?;
+    let id = v.get("id").and_then(Value::as_str).map(str::to_owned);
+    let pack = Pack {
+        sha256: crate::provenance::sha256_hex(text.as_bytes()),
+        ..Pack::from_value(&v)
+    };
+    Ok((id, pack))
 }

@@ -1,20 +1,7 @@
 use super::*;
+use tralala_core::genotype::ShortModelParams;
 use tralala_core::genotype::sink_gate::{RescueGuardMode, RescueGuardParams, SinkGateParams};
 use tralala_core::rng::RngStream;
-
-#[test]
-fn bounded_pending_map_never_exceeds_max_capacity() {
-    let mut map: FxHashMap<Vec<u8>, u32> = FxHashMap::default();
-    let total = u32::try_from(MAX_PENDING_MATES + 4_096).unwrap();
-    for i in 0..total {
-        insert_bounded_pending(&mut map, i.to_le_bytes().to_vec(), i);
-    }
-    assert_eq!(map.len(), MAX_PENDING_MATES);
-    let probe_key = (total - 1).to_le_bytes().to_vec();
-    insert_bounded_pending(&mut map, probe_key.clone(), 999);
-    assert_eq!(map.len(), MAX_PENDING_MATES);
-    assert_eq!(map.get(&probe_key), Some(&999));
-}
 
 #[test]
 fn sink_sweep_skips_locally_paired_irr_qnames() {
@@ -28,7 +15,16 @@ fn sink_sweep_skips_locally_paired_irr_qnames() {
         ..RawReadRecord::default()
     };
     let mut locus_reads = vec![ReadBag::from(vec![mk_raw(0x41), mk_raw(0x91)])];
-    let plan = build_rescue_plan(&loci, &locus_reads, (1, usize::MAX));
+    let mut plan = build_rescue_plan(&loci, &locus_reads, (1, usize::MAX));
+    let model = ShortModelParams::default();
+    let held = HeldLoci {
+        loci: &loci,
+        ref_contexts: &[],
+        bags: &locus_reads,
+        model: &model,
+    };
+    let swept = SweptWindows::new((&BTreeMap::from([(0, vec![(0, 1_000)])]), 0), false);
+    plan.local_paired_qnames = withheld_pairs(held, &swept);
     assert!(plan.local_paired_qnames.contains(b"pair_local".as_slice()));
     let motif_table = compile_catalog_motif_table(&loci);
     let mut state = SinkSweepState {
@@ -223,7 +219,7 @@ fn unplaced_sweep_is_thread_count_invariant() {
         let open =
             || -> Result<UnplacedReader, IoError> { Err(IoError::MissingContig(String::new())) };
         pool.install(|| {
-            rescue_mates_and_harvest_sinks((&mut reader, &open), (&loci, &[]), &mut reads, sinks)
+            rescue_mates_and_harvest_sinks((&mut reader, &open), (&loci, &[]), &mut reads, &sinks)
         })
         .unwrap()
     };
@@ -251,7 +247,7 @@ fn unplaced_tracker_counts_equal_per_pair_scoring() {
     let tail = unplaced_tail();
     let mut tracker = PendingIrrTracker::default();
     for rec in &tail {
-        tracker.ingest_bam_record(rec, irr_read_purity(rec, &table), &table);
+        tracker.ingest_bam_record(rec, irr_read_purity(rec, &table), &table, (false, None));
     }
     let got = tracker.into_counts(|_| false);
     let mut by_qname: BTreeMap<&[u8], Vec<&BamRecord>> = BTreeMap::new();
@@ -389,7 +385,7 @@ fn concurrent_sink_fetch_is_thread_count_invariant() {
                     (&mut reader, &open),
                     (&loci, &[]),
                     &mut reads,
-                    sinks,
+                    &sinks,
                 )
             })
             .unwrap();
@@ -545,7 +541,7 @@ fn rescue_guard_harvest_skips_mates_on_dense_contigs_only() {
                 (&mut reader, &open),
                 (&loci, &[]),
                 &mut reads,
-                no_sinks(&gate(guard, true), u64::MAX),
+                &no_sinks(&gate(guard, true), u64::MAX),
             )
         })
         .unwrap();
@@ -600,7 +596,10 @@ fn irr_from_rescue_off_counts_only_reads_in_sink_tracts() {
                 (&mut reader, &open),
                 (&loci, &[]),
                 &mut reads,
-                (sinks, usize::MAX, u64::MAX, g, anchor_bp()),
+                &super::super::SinkSweep {
+                    sinks,
+                    ..no_sinks(&g, u64::MAX)
+                },
             )
         })
         .unwrap();
@@ -650,7 +649,7 @@ fn capture_efficiency_with(pure_dense: bool, guard: RescueGuardParams) -> f64 {
             (&mut reader, &open),
             (&loci, &[]),
             &mut reads,
-            no_sinks(&gate(guard, true), u64::MAX),
+            &no_sinks(&gate(guard, true), u64::MAX),
         )
     })
     .unwrap()
@@ -686,12 +685,15 @@ fn bags(reads: &[Vec<RawReadRecord>]) -> Vec<ReadBag> {
     reads.iter().cloned().map(ReadBag::from).collect()
 }
 
-/// The junction anchor length the sweep takes from `min_anchor_bp`.
-fn anchor_bp() -> usize {
-    tralala_core::genotype::ShortModelParams::default().min_anchor_bp
-}
-
 /// A sweep of no sink tracts under `gate`, fetching `window_bp` windows.
 fn no_sinks(gate: &SinkGateParams, window_bp: u64) -> super::super::SinkSweep<'static> {
-    (&[], usize::MAX, window_bp, *gate, anchor_bp())
+    super::super::SinkSweep {
+        sinks: &[],
+        model: ShortModelParams {
+            max_rescue_windows_per_locus: usize::MAX,
+            sink_fetch_window_bp: window_bp,
+            sink_gate: *gate,
+            ..ShortModelParams::default()
+        },
+    }
 }

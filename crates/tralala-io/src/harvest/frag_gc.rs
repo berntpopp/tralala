@@ -226,7 +226,7 @@ pub fn sample_fragment_gc(
     let _ = reference;
     let reader = match BamIndexedReader::open(path) {
         Ok(r) => r,
-        Err(IoError::InvalidIndex(_)) => return Ok(None),
+        Err(IoError::MissingIndex(_)) => return Ok(None),
         Err(e) => return Err(e),
     };
     let mut reader = reader.with_merge_gap_bytes(merge_gap);

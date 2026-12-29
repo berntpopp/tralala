@@ -14,10 +14,11 @@ We restrict workspace dependencies to a minimal, audited pure-Rust set enforced 
 3. `rustc-hash`: Fast non-cryptographic `FxHashMap` strictly for ephemeral internal lookup tables (never iterated directly into user-visible output).
 4. `serde`, `serde_json` (`float_roundtrip`): Structured serialization for `tralala-locus-pack/1` catalogs and JSON evidence reports.
 5. `thiserror`: Zero-cost structured error types across `tralala-core` and `tralala-io`.
-6. *(Removed in #37: `toml`, `sha2` and `rand_chacha` had no production use; output never depended on `--seed`, which was removed too.)*
+6. `sha2` (`tralala-cli`): Pure-Rust SHA-256 digests for provenance manifests (`call --json`, `report`) and bundled sink verification. *(Removed in #37: `toml` and `rand_chacha` had no production use; output never depended on `--seed`, which was removed too.)*
 7. `lexopt`: Minimal zero-bloat POSIX/GNU CLI parser for `tralala-cli`.
-8. `noodles-cram`, `noodles-sam`, `noodles-bam`, `noodles-fasta`, `noodles-core` (v0.2.0, design §4.7): CRAM
-   input behind the optional `cram` feature of `tralala-io`/`tralala-cli`. Pure Rust: bzip2 via `libbz2-rs-sys`,
+8. `noodles-cram`, `noodles-sam`, `noodles-bam`, `noodles-fasta`, `noodles-core`, `md-5` (v0.2.0, design §4.7): CRAM
+   input behind the optional `cram` feature of `tralala-io`/`tralala-cli` (`md-5` verifies CRAM slice reference
+   checksums in the direct 3.0/3.1 decoder). Pure Rust: bzip2 via `libbz2-rs-sys`,
    xz via `lzma-rust2`, gzip via `zlib-rs`. `libbz2-rs-sys` carries the permissive `bzip2-1.0.6` licence, which
    is added to the `cargo-deny` allow-list for this reason only. Default builds do not compile these crates.
 

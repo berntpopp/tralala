@@ -179,7 +179,7 @@ mod tests {
         let table = compile_catalog_motif_table(&packs(ids));
         let mut tracker = PendingIrrTracker::default();
         for r in recs {
-            tracker.ingest_bam_record(r, irr_read_purity(r, &table), &table);
+            tracker.ingest_bam_record(r, irr_read_purity(r, &table), &table, (false, None));
         }
         tracker.into_counts(|_| false)
     }
@@ -331,7 +331,7 @@ mod tests {
     /// change, rewrite it with one canonical motif per line from this test's `want`.
     #[test]
     fn shipped_single_motifs_match_the_packs() {
-        let want: Vec<String> = crate::harvest::sink::loaded_single_motifs(&full_packs())
+        let want: Vec<String> = crate::harvest::motif_table::loaded_single_motifs(&full_packs())
             .collect::<std::collections::BTreeSet<_>>()
             .into_iter()
             .map(|m| String::from_utf8_lossy(&m).into_owned())

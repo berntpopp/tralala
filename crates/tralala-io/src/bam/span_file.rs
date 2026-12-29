@@ -41,6 +41,8 @@ pub(crate) struct SpanFile {
     plan: Vec<(u64, u64)>,
     /// Size of the next unplanned read.
     miss_bytes: u64,
+    /// Whether large spans buffer up to `MAX_BUFFER_BYTES` and read 4 MiB pieces in parallel.
+    parallel_read: bool,
 }
 
 impl SpanFile {
@@ -54,7 +56,14 @@ impl SpanFile {
             buf_start: 0,
             plan: Vec::new(),
             miss_bytes: UNPLANNED_READ_BYTES,
+            parallel_read: true,
         })
+    }
+
+    /// Enables or disables parallel 4 MiB piece reads and 16 MiB buffering (disabled during
+    /// multi-reader fetches to bound per-worker memory to `PIECE_BYTES` and avoid nested Rayon).
+    pub(crate) const fn set_parallel_read(&mut self, allow: bool) {
+        self.parallel_read = allow;
     }
 
     /// Plans the reads of `chunks` (sorted by start): their byte spans, merged when closer than
@@ -94,22 +103,29 @@ impl SpanFile {
                 self.pos.saturating_add(n)
             }
         };
-        let end = end
-            .min(self.pos.saturating_add(MAX_BUFFER_BYTES))
-            .min(self.len);
+        let max_buf = if self.parallel_read {
+            MAX_BUFFER_BYTES
+        } else {
+            PIECE_BYTES as u64
+        };
+        let end = end.min(self.pos.saturating_add(max_buf)).min(self.len);
         let n = usize::try_from(end.saturating_sub(self.pos)).unwrap_or(0);
         self.buf.clear();
         self.buf.resize(n, 0);
         let (file, start) = (&self.file, self.pos);
-        let read = self
-            .buf
-            .par_chunks_mut(PIECE_BYTES)
-            .enumerate()
-            .try_for_each(|(k, piece)| {
-                let off = (k as u64).saturating_mul(PIECE_BYTES as u64);
-                crate::io_stats::add_read(piece.len());
-                file.read_exact_at(piece, start.saturating_add(off))
-            });
+        let read = if self.parallel_read && self.buf.len() > PIECE_BYTES {
+            self.buf
+                .par_chunks_mut(PIECE_BYTES)
+                .enumerate()
+                .try_for_each(|(k, piece)| {
+                    let off = (k as u64).saturating_mul(PIECE_BYTES as u64);
+                    crate::io_stats::add_read(piece.len());
+                    file.read_exact_at(piece, start.saturating_add(off))
+                })
+        } else {
+            crate::io_stats::add_read(self.buf.len());
+            file.read_exact_at(&mut self.buf, start)
+        };
         if read.is_err() {
             // A failed read leaves nothing buffered: no zero-filled bytes pass for file data.
             self.buf.clear();
