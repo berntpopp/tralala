@@ -255,5 +255,5 @@ without digests, as it can be read only once.
 | `purity`, `somatic_sd`, `cpg_meth` | `AP`, `SOM_SD`, `METH` (or `null`) |
 | `spread` | `{min, q1, q3, max, support}` over supporting long reads (the VCF `ALLR` / `ALIQR` / `SD`), or `null` when the allele has none |
 | `structure` | Post-pass run-length repeat structure string (for example `(CAG){17}`), emitted for sequence-resolved short-motif alleles (*optional*; omitted on coding VNTRs with motif length >= 20 bp or when unresolved) |
-| `longest_pure_run` | Length in units of the longest uninterrupted run of the primary motif in `structure` (*optional*) |
-| `structure_strand` | Strand (`+` or `-`) on which `structure` is oriented (*optional*) |
+| `longest_pure_run` | Length in units of the longest uninterrupted single-motif repeat run in `structure` (*optional*) |
+| `structure_strand` | Orientation of `structure`: `ref_plus` or `gene_5to3` (`gene_5to3` when the locus orientation is flipped relative to the reference `+` strand, else `ref_plus`; *optional*) |
