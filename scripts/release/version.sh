@@ -3,8 +3,8 @@
 #   version.sh check                 every place states the Cargo.toml version (run by check.sh)
 #   version.sh set <X.Y.Z> [date]    write X.Y.Z everywhere; date (default: today, UTC) is the
 #                                    release date in CITATION.cff
-# Places: Cargo.toml, the tralala crates in Cargo.lock, CITATION.cff, the README badge,
-# docs/reference/cli.md and docs/user-guide/known-limits.md.
+# Places: Cargo.toml, the tralala crates in Cargo.lock, CITATION.cff, conda/recipe/meta.yaml,
+# the README badge, docs/reference/cli.md and docs/user-guide/known-limits.md.
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -17,6 +17,7 @@ places() {
     cat <<EOF
 ^version = "${SEMVER}"$ Cargo.toml
 ^version: ${SEMVER}$ CITATION.cff
+set version = "${SEMVER}" conda/recipe/meta.yaml
 (releases/tag/|version-|Version )v${SEMVER} README.md
 (^tralala |[(]\`tralala |--help\` [(]v)${SEMVER} docs/reference/cli.md
 (current release [(]v|^[[]release notes[]][(].*/tag/v)${SEMVER} docs/user-guide/known-limits.md
@@ -53,7 +54,7 @@ check() {
         bad=1
     done < <(lock_versions)
     ((bad == 0)) || { echo "fix with: scripts/release/version.sh set ${want}" >&2; exit 1; }
-    echo "version ${want}: Cargo.toml, Cargo.lock, CITATION.cff, README.md and docs agree"
+    echo "version ${want}: Cargo.toml, Cargo.lock, CITATION.cff, conda/recipe/meta.yaml, README.md and docs agree"
 }
 
 set_version() {

@@ -454,3 +454,76 @@ fn streamed_bed_rejects_duplicate_ids_and_gzip() -> TestResult {
     let _ = std::fs::remove_dir_all(&dir);
     Ok(())
 }
+
+fn run_batched_sample_fmt(
+    fix: &Fixture,
+    batch_size: usize,
+    out_dir: &Path,
+    sample: &str,
+    vcf_format: &str,
+) -> Result<CallFiles, Box<dyn std::error::Error>> {
+    std::fs::create_dir_all(out_dir)?;
+    let (vcf, tsv, json) = (
+        out_dir.join("out.vcf"),
+        out_dir.join("out.tsv"),
+        out_dir.join("out.json"),
+    );
+    let out = Command::new(env!("CARGO_BIN_EXE_tralala"))
+        .env("TRL_LR_BATCH_SIZE", batch_size.to_string())
+        .env("SOURCE_DATE_EPOCH", "1700000000")
+        .args(["call", "--tech", "hifi", "--assay", "wgs", "--sex", "auto"])
+        .args(["--threads", "2", "--no-irr-sinks", "-s", sample])
+        .args(["--vcf-format", vcf_format, "-r"])
+        .arg(&fix.bam)
+        .arg("-f")
+        .arg(&fix.fa)
+        .arg("-p")
+        .arg(&fix.packs)
+        .arg("-c")
+        .arg(&fix.cat)
+        .arg("--model-params")
+        .arg(&fix.params)
+        .arg("--vcf")
+        .arg(&vcf)
+        .arg("--tsv")
+        .arg(&tsv)
+        .arg("--json")
+        .arg(&json)
+        .output()?;
+    assert!(
+        out.status.success(),
+        "fmt={vcf_format} batch={batch_size} failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    Ok((
+        std::fs::read(&vcf)?,
+        std::fs::read(&tsv)?,
+        std::fs::read(&json)?,
+    ))
+}
+
+#[test]
+fn streamed_outputs_match_monolithic_with_adversarial_sample_name() -> TestResult {
+    const ADVERSARIAL_SAMPLE: &str = r#"x", "loci": ["#;
+    if !samtools_ready("streamed_outputs_match_monolithic_with_adversarial_sample_name")? {
+        return Ok(());
+    }
+    let dir = std::env::temp_dir().join(format!("tralala_adv_stream_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let fix = build_multicontig_fixture(&dir)?;
+    for fmt in ["4.2", "4.5"] {
+        let out_dir = dir.join(format!("fmt_{fmt}"));
+        let mono = run_batched_sample_fmt(&fix, usize::MAX, &out_dir, ADVERSARIAL_SAMPLE, fmt)?;
+        for b in [1_usize, 3] {
+            let streamed = run_batched_sample_fmt(&fix, b, &out_dir, ADVERSARIAL_SAMPLE, fmt)?;
+            assert_eq!(streamed.0, mono.0, "fmt={fmt} VCF differs at B={b}");
+            assert_eq!(streamed.1, mono.1, "fmt={fmt} TSV differs at B={b}");
+            assert_eq!(streamed.2, mono.2, "fmt={fmt} JSON differs at B={b}");
+        }
+        let parsed: serde_json::Value = serde_json::from_slice(&mono.2)?;
+        assert_eq!(parsed["sample"].as_str(), Some(ADVERSARIAL_SAMPLE));
+        assert_eq!(parsed["loci"].as_array().map(Vec::len), Some(12));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}
