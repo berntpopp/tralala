@@ -1,16 +1,23 @@
-//! Zero-allocation reusable `zlib-rs` `BGZF` reader, `VirtualOffset` algebra, and block writer.
+//! Zero-allocation reusable `zlib-rs` `BGZF` reader and `VirtualOffset` algebra.
 
-use std::io::{Read, Seek, SeekFrom, Write};
+use std::io::{Read, Seek, SeekFrom};
 
-use flate2::{Compress, Compression, Crc, Decompress, FlushCompress, FlushDecompress, Status};
+use flate2::{Crc, Decompress, FlushDecompress, Status};
 use rayon::prelude::*;
 
 use crate::error::IoError;
+
+#[cfg(any(test, feature = "test-support"))]
+#[path = "bgzf_write.rs"]
+mod write;
+#[cfg(any(test, feature = "test-support"))]
+pub use write::{write_bgzf_block, write_bgzf_stream};
 
 /// Maximum uncompressed payload length in a single `BGZF` block (`64 KiB`).
 pub const MAX_BGZF_BLOCK_UNCOMPRESSED: usize = 65_536;
 
 /// Safe maximum uncompressed chunk size guaranteed to fit in a `64 KiB` compressed `BGZF` block.
+#[cfg(any(test, feature = "test-support"))]
 pub const DEFAULT_BGZF_WRITE_CHUNK: usize = 65_280;
 
 /// Canonical 28-byte empty `BGZF` `EOF` marker block.
@@ -120,6 +127,7 @@ pub struct BgzfReader<R> {
     filled: usize,
     next_slot: usize,
     prefetch_end: Option<u64>,
+    parallel_prefetch: bool,
 }
 
 impl<R: Read> BgzfReader<R> {
@@ -142,7 +150,14 @@ impl<R: Read> BgzfReader<R> {
             filled: 0,
             next_slot: 0,
             prefetch_end: None,
+            parallel_prefetch: true,
         }
+    }
+
+    /// Enables or disables parallel read-ahead inflate (disabled during multi-reader fetches to
+    /// avoid nested Rayon work and per-worker `InflateSlot` memory multiplication).
+    pub(crate) const fn set_parallel_prefetch(&mut self, allow: bool) {
+        self.parallel_prefetch = allow;
     }
 
     /// Reads ahead every block starting at or before compressed offset `block_end` and inflates
@@ -301,8 +316,10 @@ impl<R: Read> BgzfReader<R> {
     }
 
     fn should_prefetch(&self) -> bool {
-        self.prefetch_end
-            .is_some_and(|end| end.saturating_sub(self.stream_pos) >= PREFETCH_MIN_BYTES)
+        self.parallel_prefetch
+            && self
+                .prefetch_end
+                .is_some_and(|end| end.saturating_sub(self.stream_pos) >= PREFETCH_MIN_BYTES)
             && rayon::current_num_threads() > 1
     }
 
@@ -589,101 +606,6 @@ fn skip_optional_gzip_fields(
         )));
     }
     Ok(pos)
-}
-
-const fn build_bgzf_header(bsize: u16) -> [u8; 18] {
-    let bsize_le = bsize.to_le_bytes();
-    [
-        0x1f,
-        0x8b,
-        0x08,
-        0x04,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0xff,
-        0x06,
-        0x00,
-        b'B',
-        b'C',
-        0x02,
-        0x00,
-        bsize_le[0],
-        bsize_le[1],
-    ]
-}
-
-/// Compresses `uncompressed` (`<= 65536` bytes) and writes a single `BGZF` block to `writer`.
-///
-/// Passing an empty slice writes the canonical 28-byte [`BGZF_EOF_BLOCK`].
-pub fn write_bgzf_block<W: Write>(writer: &mut W, uncompressed: &[u8]) -> Result<usize, IoError> {
-    if uncompressed.is_empty() {
-        writer.write_all(&BGZF_EOF_BLOCK)?;
-        return Ok(BGZF_EOF_BLOCK.len());
-    }
-    if uncompressed.len() > MAX_BGZF_BLOCK_UNCOMPRESSED {
-        return Err(IoError::InvalidBgzf(format!(
-            "uncompressed BGZF payload ({}) exceeds 65536 bytes",
-            uncompressed.len()
-        )));
-    }
-
-    let mut compressor = Compress::new(Compression::default(), false);
-    let mut deflated = vec![0_u8; uncompressed.len() + 128];
-    let status = compressor
-        .compress(uncompressed, &mut deflated, FlushCompress::Finish)
-        .map_err(|e| IoError::InvalidBgzf(format!("BGZF deflate compression failed: {e}")))?;
-    if status != Status::StreamEnd {
-        return Err(IoError::InvalidBgzf(
-            "BGZF deflate buffer did not finish in one block".to_owned(),
-        ));
-    }
-    let comp_len = usize::try_from(compressor.total_out()).unwrap_or(usize::MAX);
-    let total_size = 18 + comp_len + TRAILER_LEN;
-    if total_size > MAX_BGZF_BLOCK_UNCOMPRESSED {
-        return Err(IoError::InvalidBgzf(format!(
-            "compressed BGZF block ({total_size} bytes) exceeds 65536; split input <= {DEFAULT_BGZF_WRITE_CHUNK}"
-        )));
-    }
-
-    #[expect(
-        clippy::cast_possible_truncation,
-        reason = "total_size <= 65536 and >= 26 guarantees total_size - 1 fits in u16"
-    )]
-    let header = build_bgzf_header((total_size - 1) as u16);
-    let mut crc = Crc::new();
-    crc.update(uncompressed);
-    #[expect(
-        clippy::cast_possible_truncation,
-        reason = "uncompressed.len() <= 65536 fits in u32"
-    )]
-    let isize_u32 = uncompressed.len() as u32;
-
-    writer.write_all(&header)?;
-    writer.write_all(&deflated[..comp_len])?;
-    writer.write_all(&crc.sum().to_le_bytes())?;
-    writer.write_all(&isize_u32.to_le_bytes())?;
-    Ok(total_size)
-}
-
-/// Writes an arbitrary uncompressed byte slice as `BGZF` blocks followed by [`BGZF_EOF_BLOCK`].
-pub fn write_bgzf_stream<W: Write>(
-    writer: &mut W,
-    uncompressed: &[u8],
-    max_chunk_bytes: usize,
-) -> Result<(), IoError> {
-    let chunk_cap = if max_chunk_bytes == 0 {
-        DEFAULT_BGZF_WRITE_CHUNK
-    } else {
-        max_chunk_bytes.min(DEFAULT_BGZF_WRITE_CHUNK)
-    };
-    for chunk in uncompressed.chunks(chunk_cap) {
-        write_bgzf_block(writer, chunk)?;
-    }
-    writer.write_all(&BGZF_EOF_BLOCK)?;
-    Ok(())
 }
 
 #[cfg(test)]

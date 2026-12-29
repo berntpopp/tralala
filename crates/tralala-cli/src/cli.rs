@@ -6,7 +6,13 @@ use std::path::PathBuf;
 
 use tralala_core::catalog::Karyotype;
 use tralala_core::genotype::{AssayMode, PcrMode, TechMode};
-use tralala_core::seq::canonical_motif;
+
+use crate::cli_help::{CALL_HELP, PROFILE_HELP, SINKS_HELP, TOP_HELP, VALIDATE_HELP};
+use crate::cli_values::{
+    catalog_format, next_path, next_str, once, once_path, opt_stdout_path, parse_assay_mode,
+    parse_build, parse_catalog_format, parse_max_long_reads, parse_max_per_motif, parse_motif_len,
+    parse_pcr_mode, parse_positive, parse_sample, parse_sex_arg, parse_tech_mode, parse_threads,
+};
 
 /// Catalog file format selector (`--catalog-format`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -167,67 +173,6 @@ pub enum Command {
     Report(crate::report::ReportArgs),
 }
 
-const TOP_HELP: &str = "\
-USAGE:
-    tralala <SUBCOMMAND> [OPTIONS]
-
-SUBCOMMANDS:
-    call               Genotype tandem repeats from BAM or FASTQ into VCFv4.2 / JSON / TSV
-    profile            Profile library insert distribution and catalog-free IRR counts (alias: calibrate)
-    validate-catalog   Validate locus packs or TRGT / ExpansionHunter / BED catalogs (alias: catalog)
-    sinks              List reference tracts of catalogue motifs where in-repeat pairs misalign (for call --irr-sinks)
-    report             Render an offline HTML review page from call --json output and the locus packs
-    version            Print version information
-
-OPTIONS:
-    -h, --help         Print help information
-    -V, --version      Print version information";
-
-const CALL_HELP: &str = "\
-USAGE:
-    tralala call (-r <BAM> | --fastq <FQ> [--fastq2 <FQ2>]) -f <FASTA> (-p <PACKS> | -c <CATALOG>) [OPTIONS]
-
-OPTIONS:
-    -r, --reads <BAM>             Input BAM/CRAM (indexed, stream, or '-' for stdin); repeat to pool one sample's runs
-        --fastq <FQ>              Input single-end / long-read or R1 FASTQ (.fq / .fq.gz)
-        --fastq2 <FQ2>            Optional paired-end R2 FASTQ (.fq / .fq.gz)
-    -f, --reference <FASTA>       Indexed reference FASTA (.fa + .fai)
-    -p, --packs <PATH>            Locus pack JSON file or directory of packs
-    -c, --catalog <FILE>          External repeat catalog (TRGT, ExpansionHunter JSON, or BED)
-        --catalog-format <FMT>    auto | pack | trgt | eh | bed [default: auto]
-    -b, --build <BUILD>           Genome build key for packs [default: hg38]
-        --sex <KARYOTYPE>         auto | XX | XY | X0 | XXY | XYY | XXX | female | male [default: auto]
-        --tech <MODE>             auto | sr | hifi | ont | clr [default: auto]
-        --assay <MODE>            auto | wgs | amplicon | capture | cas9 [default: auto]
-        --pcr <MODE>              auto | pcr_free | pcr [default: auto]
-    -s, --sample <NAME>           Override VCF sample column name
-    -o, --vcf <FILE>              Output VCFv4.2 file ('-' or omit for stdout)
-        --json <FILE>             Write structured JSON diagnostic report ('-' for stdout)
-        --tsv <FILE>              Write per-locus summary TSV table ('-' for stdout)
-    -t, --threads <N>             Worker threads [default: 1]
-        --max-long-reads <N>      Per-locus long-read cap, strided by read name; 0 = no cap [default: 500 WGS, 10000 amplicon/Cas9]
-        --model-params <JSON>     Short-read model parameter overrides (JSON object; omitted keys keep defaults)
-        --irr-sinks <BED>         Reference sink tracts from `tralala sinks`: fetch in-repeat pairs aligned there
-                                  [default: bundled sinks of the build detected from chr1's length (hg38, hg19, T2T);
-                                  used for indexed BAM/CRAM only; `long` (5th column) tracts by long reads only]
-        --no-irr-sinks            Fetch no reference sink tracts, bundled default included
-        --read-evidence           Add per-read evidence (kind, allele, units, flanks, motif segments) to --json
-        --hash-inputs             Add the full-file SHA-256 of the reads to the --json provenance (reads them all)
-    -h, --help                    Print help";
-
-const PROFILE_HELP: &str = "\
-USAGE:
-    tralala profile -r <BAM> [-o <TSV>]
-
-OPTIONS:
-    -r, --reads <BAM>   Input BAM file ('-' for stdin)
-    -o, --out <TSV>     Output TSV file ('-' or omit for stdout)
-    -h, --help          Print help";
-
-const VALIDATE_HELP: &str = "\
-USAGE:
-    tralala validate-catalog (-p <PACKS> | -c <CATALOG>) [-f <FASTA>] [-b <BUILD>] [-o <TSV>]";
-
 /// Parses an iterator of OS CLI arguments (excluding `argv[0]`) into a [`Command`].
 pub fn parse_cli<I>(args: I) -> Result<Command, String>
 where
@@ -238,11 +183,11 @@ where
     let mut parser = lexopt::Parser::from_args(args);
     match parser.next().map_err(|e| e.to_string())? {
         None | Some(Short('h') | Long("help")) => Ok(Command::Help(TOP_HELP)),
-        Some(Short('V') | Long("version")) => Ok(Command::Version),
+        Some(Short('V') | Long("version")) => parse_version(&mut parser),
         Some(Value(sub)) => {
             let cmd = sub.to_string_lossy();
             match cmd.as_ref() {
-                "version" => Ok(Command::Version),
+                "version" => parse_version(&mut parser),
                 "call" => parse_call_subcommand(&mut parser),
                 "profile" | "calibrate" => parse_profile_subcommand(&mut parser),
                 "sinks" => parse_sinks_subcommand(&mut parser),
@@ -255,6 +200,14 @@ where
     }
 }
 
+/// `version`, which takes nothing more.
+fn parse_version(parser: &mut lexopt::Parser) -> Result<Command, String> {
+    match parser.next().map_err(|e| e.to_string())? {
+        None => Ok(Command::Version),
+        Some(other) => Err(format!("unexpected argument after 'version': {other:?}")),
+    }
+}
+
 #[derive(Default)]
 struct RawCallBuilder {
     bam: Vec<PathBuf>,
@@ -263,12 +216,12 @@ struct RawCallBuilder {
     reference: Option<PathBuf>,
     packs: Option<PathBuf>,
     catalog: Option<PathBuf>,
-    catalog_format: CatalogFormat,
+    catalog_format: Option<CatalogFormat>,
     build: Option<String>,
-    sex: SexArg,
-    tech: TechMode,
-    assay: AssayMode,
-    pcr: PcrMode,
+    sex: Option<SexArg>,
+    tech: Option<TechMode>,
+    assay: Option<AssayMode>,
+    pcr: Option<PcrMode>,
     sample: Option<String>,
     vcf_out: Option<PathBuf>,
     json_out: Option<PathBuf>,
@@ -290,33 +243,33 @@ fn parse_call_subcommand(parser: &mut lexopt::Parser) -> Result<Command, String>
         match arg {
             Short('h') | Long("help") => return Ok(Command::Help(CALL_HELP)),
             Short('r') | Long("reads") => b.bam.push(next_path(parser)?),
-            Long("fastq") => set_once(&mut b.fastq, next_path(parser)?, "--fastq")?,
-            Long("fastq2") => set_once(&mut b.fastq2, next_path(parser)?, "--fastq2")?,
-            Short('f') | Long("reference") => {
-                set_once(&mut b.reference, next_path(parser)?, "--reference")?;
+            Long("fastq") => once_path(&mut b.fastq, parser, "--fastq")?,
+            Long("fastq2") => once_path(&mut b.fastq2, parser, "--fastq2")?,
+            Short('f') | Long("reference") => once_path(&mut b.reference, parser, "--reference")?,
+            Short('p') | Long("packs") => once_path(&mut b.packs, parser, "--packs")?,
+            Short('c') | Long("catalog") => once_path(&mut b.catalog, parser, "--catalog")?,
+            Long("catalog-format") => {
+                let fmt = &mut b.catalog_format;
+                once(fmt, parser, "--catalog-format", parse_catalog_format)?;
             }
-            Short('p') | Long("packs") => set_once(&mut b.packs, next_path(parser)?, "--packs")?,
-            Short('c') | Long("catalog") => {
-                set_once(&mut b.catalog, next_path(parser)?, "--catalog")?;
+            Short('b') | Long("build") => once(&mut b.build, parser, "--build", parse_build)?,
+            Long("sex") => once(&mut b.sex, parser, "--sex", parse_sex_arg)?,
+            Long("tech") => once(&mut b.tech, parser, "--tech", parse_tech_mode)?,
+            Long("assay") => once(&mut b.assay, parser, "--assay", parse_assay_mode)?,
+            Long("pcr") => once(&mut b.pcr, parser, "--pcr", parse_pcr_mode)?,
+            Short('s') | Long("sample") => once(&mut b.sample, parser, "--sample", parse_sample)?,
+            Short('o') | Long("vcf") => once_path(&mut b.vcf_out, parser, "--vcf")?,
+            Long("json") => once_path(&mut b.json_out, parser, "--json")?,
+            Long("tsv") => once_path(&mut b.tsv_out, parser, "--tsv")?,
+            Short('t') | Long("threads") => {
+                once(&mut b.threads, parser, "--threads", parse_threads)?;
             }
-            Long("catalog-format") => b.catalog_format = parse_catalog_format(&next_str(parser)?)?,
-            Short('b') | Long("build") => b.build = Some(next_str(parser)?),
-            Long("sex") => b.sex = parse_sex_arg(&next_str(parser)?)?,
-            Long("tech") => b.tech = parse_tech_mode(&next_str(parser)?)?,
-            Long("assay") => b.assay = parse_assay_mode(&next_str(parser)?)?,
-            Long("pcr") => b.pcr = parse_pcr_mode(&next_str(parser)?)?,
-            Short('s') | Long("sample") => b.sample = Some(next_str(parser)?),
-            Short('o') | Long("vcf") => b.vcf_out = opt_stdout_path(next_path(parser)?),
-            Long("json") => b.json_out = Some(next_path(parser)?),
-            Long("tsv") => b.tsv_out = Some(next_path(parser)?),
-            Short('t') | Long("threads") => b.threads = Some(parse_threads(&next_str(parser)?)?),
             Long("max-long-reads") => {
-                b.max_long_reads = Some(parse_max_long_reads(&next_str(parser)?)?);
+                let n = &mut b.max_long_reads;
+                once(n, parser, "--max-long-reads", parse_max_long_reads)?;
             }
-            Long("model-params") => {
-                set_once(&mut b.model_params, next_path(parser)?, "--model-params")?;
-            }
-            Long("irr-sinks") => set_once(&mut b.irr_sinks, next_path(parser)?, "--irr-sinks")?,
+            Long("model-params") => once_path(&mut b.model_params, parser, "--model-params")?,
+            Long("irr-sinks") => once_path(&mut b.irr_sinks, parser, "--irr-sinks")?,
             Long("no-irr-sinks") => b.no_irr_sinks = true,
             Long("read-evidence") => b.read_evidence = true,
             Long("hash-inputs") => b.hash_inputs = true,
@@ -329,7 +282,7 @@ fn parse_call_subcommand(parser: &mut lexopt::Parser) -> Result<Command, String>
 /// At most one of the `VCF`, `--json` and `--tsv` outputs may go to stdout.
 fn check_one_stdout_stream(b: &RawCallBuilder) -> Result<(), String> {
     let is_dash = |p: &Option<PathBuf>| p.as_ref().is_some_and(|p| p.as_os_str() == "-");
-    let stdout_streams = usize::from(b.vcf_out.is_none())
+    let stdout_streams = usize::from(b.vcf_out.is_none() || is_dash(&b.vcf_out))
         + usize::from(is_dash(&b.json_out))
         + usize::from(is_dash(&b.tsv_out));
     if stdout_streams > 1 {
@@ -339,6 +292,20 @@ fn check_one_stdout_stream(b: &RawCallBuilder) -> Result<(), String> {
         )
     } else {
         Ok(())
+    }
+}
+
+/// The options whose result is written only to the `--json` output need one.
+fn check_json_options(b: &RawCallBuilder) -> Result<(), String> {
+    let needs = |flag: &str, what: &str| {
+        Err(format!(
+            "{flag} needs --json <FILE>: the {what} written there"
+        ))
+    };
+    match b.json_out {
+        None if b.read_evidence => needs("--read-evidence", "evidence is"),
+        None if b.hash_inputs => needs("--hash-inputs", "digests are"),
+        _ => Ok(()),
     }
 }
 
@@ -358,12 +325,9 @@ fn finalize_call_args(b: RawCallBuilder) -> Result<CallArgs, String> {
     if b.fastq2.is_some() && b.fastq.is_none() {
         return Err("--fastq2 requires --fastq".to_owned());
     }
-    if b.read_evidence && b.json_out.is_none() {
-        return Err(
-            "--read-evidence needs --json <FILE>: the evidence is written there".to_owned(),
-        );
-    }
+    check_json_options(&b)?;
     check_one_stdout_stream(&b)?;
+    let format = catalog_format(b.catalog_format, b.catalog.is_some())?;
     let reference = b
         .reference
         .ok_or_else(|| "missing required --reference <FASTA>".to_owned())?;
@@ -381,14 +345,14 @@ fn finalize_call_args(b: RawCallBuilder) -> Result<CallArgs, String> {
         reference,
         packs: b.packs,
         catalog: b.catalog,
-        catalog_format: b.catalog_format,
+        catalog_format: format,
         build: b.build.unwrap_or_else(|| "hg38".to_owned()),
-        sex: b.sex,
-        tech: b.tech,
-        assay: b.assay,
-        pcr: b.pcr,
+        sex: b.sex.unwrap_or_default(),
+        tech: b.tech.unwrap_or_default(),
+        assay: b.assay.unwrap_or_default(),
+        pcr: b.pcr.unwrap_or_default(),
         sample: b.sample,
-        vcf_out: b.vcf_out,
+        vcf_out: b.vcf_out.and_then(opt_stdout_path),
         json_out: b.json_out,
         tsv_out: b.tsv_out,
         threads: b.threads.unwrap_or(1),
@@ -410,55 +374,15 @@ fn parse_profile_subcommand(parser: &mut lexopt::Parser) -> Result<Command, Stri
     while let Some(arg) = parser.next().map_err(|e| e.to_string())? {
         match arg {
             Short('h') | Long("help") => return Ok(Command::Help(PROFILE_HELP)),
-            Short('r') | Long("reads") => set_once(&mut bam, next_path(parser)?, "--reads")?,
-            Short('o') | Long("out") => out = opt_stdout_path(next_path(parser)?),
+            Short('r') | Long("reads") => once_path(&mut bam, parser, "--reads")?,
+            Short('o') | Long("out") => once_path(&mut out, parser, "--out")?,
             other => return Err(format!("unexpected option in 'profile': {other:?}")),
         }
     }
     let bam = bam.ok_or_else(|| "missing required --reads <BAM>".to_owned())?;
+    let out = out.and_then(opt_stdout_path);
     Ok(Command::Profile(ProfileArgs { bam, out }))
 }
-
-fn parse_positive(v: &str, flag: &str) -> Result<usize, String> {
-    v.parse::<usize>()
-        .ok()
-        .filter(|&n| n > 0)
-        .ok_or_else(|| format!("{flag} needs a positive integer"))
-}
-
-/// `--all-motifs-up-to`: 1 to 8 bp (8 already enumerates 65,536 words).
-fn parse_motif_len(parser: &mut lexopt::Parser) -> Result<usize, String> {
-    let k = parse_positive(&next_str(parser)?, "--all-motifs-up-to")?;
-    (k <= 8)
-        .then_some(k)
-        .ok_or_else(|| "--all-motifs-up-to must be at most 8".to_owned())
-}
-
-const SINKS_HELP: &str = "\
-USAGE:
-    tralala sinks -f <FASTA> (-p <PACKS> | -c <CATALOG> | --all-motifs-up-to <K>) [--min-bp <N>]
-                  [--max-per-motif <N>]... [--long-min-bp <N>] [--long-max-per-motif <N>]
-                  [--mixed-max-per-motif <N>] [-o <BED>]
-
-Lists the --max-per-motif longest pure reference tracts of each catalogue motif (default 32, each at
-least --min-bp, default 30). bwa parks in-repeat read pairs of an expanded allele on the longest tracts of
-the motif with MAPQ 0, even when none is a read long (hg38 CAG: TCF4's 72 bp tract takes 84 %). Pass
-the BED to `tralala call --irr-sinks` to fetch them. --max-per-motif <MOTIF>=<N> (repeatable) sets
-the cap of one motif (any rotation or strand), e.g. AGC=160.
-
-Also lists, with a 5th column `long`, the --long-max-per-motif longest degenerate tracts dominated by
-each motif (default 8, each at least --long-min-bp, default 150): minimap2 parks a short-flank amplicon
-of an expanded allele there (hg38 DM2 CCTG: chr17:81809119-81809788). Only long-read harvests use them.
-
-Then lists the --mixed-max-per-motif longest mixed-unit tracts (default 32 per label, each at least
---min-bp; <MOTIF>=<N> as for --max-per-motif) of each degenerate class: a locus whose units differ at one position (FOXL2 AGC CGC GGC TGC:
-NGC). Each unit in phase matches the class (mismatched bases >= 20 bp apart), no unit fills 80 % of
-it, and the row is labelled with its most frequent canonical unit. bwa scatters in-repeat pairs of a
-mixed-codon (GCN)n allele over such tracts (hg38 FOXL2: chr17:28043078-28043122).
-
---all-motifs-up-to <K> adds every canonical motif of 1 to K bp (K <= 8; rotations and reverse
-complements are one motif) to the catalogue's, so motifs outside the packs get sink tracts too.
-";
 
 /// `tralala sinks` defaults (the `--help` text's).
 impl Default for SinksArgs {
@@ -485,18 +409,22 @@ impl Default for SinksArgs {
 fn parse_sinks_subcommand(parser: &mut lexopt::Parser) -> Result<Command, String> {
     use lexopt::prelude::*;
     let (mut a, mut reference) = (SinksArgs::default(), None);
+    let (mut format, mut build, mut out) = (None, None, None);
     while let Some(arg) = parser.next().map_err(|e| e.to_string())? {
         match arg {
             Short('h') | Long("help") => return Ok(Command::Help(SINKS_HELP)),
-            Short('f') | Long("reference") => {
-                set_once(&mut reference, next_path(parser)?, "--reference")?;
+            Short('f') | Long("reference") => once_path(&mut reference, parser, "--reference")?,
+            Short('p') | Long("packs") => once_path(&mut a.packs, parser, "--packs")?,
+            Short('c') | Long("catalog") => once_path(&mut a.catalog, parser, "--catalog")?,
+            Long("catalog-format") => {
+                once(
+                    &mut format,
+                    parser,
+                    "--catalog-format",
+                    parse_catalog_format,
+                )?;
             }
-            Short('p') | Long("packs") => set_once(&mut a.packs, next_path(parser)?, "--packs")?,
-            Short('c') | Long("catalog") => {
-                set_once(&mut a.catalog, next_path(parser)?, "--catalog")?;
-            }
-            Long("catalog-format") => a.catalog_format = parse_catalog_format(&next_str(parser)?)?,
-            Short('b') | Long("build") => a.build = next_str(parser)?,
+            Short('b') | Long("build") => once(&mut build, parser, "--build", parse_build)?,
             Long("min-bp") => a.min_bp = parse_positive(&next_str(parser)?, "--min-bp")?,
             Long("max-per-motif") => {
                 let v = next_str(parser)?;
@@ -515,10 +443,13 @@ fn parse_sinks_subcommand(parser: &mut lexopt::Parser) -> Result<Command, String
                 parse_max_per_motif(("--mixed-max-per-motif", &v), n, per)?;
             }
             Long("all-motifs-up-to") => a.all_motifs_up_to = Some(parse_motif_len(parser)?),
-            Short('o') | Long("out") => a.out = opt_stdout_path(next_path(parser)?),
+            Short('o') | Long("out") => once_path(&mut out, parser, "--out")?,
             other => return Err(format!("unexpected option in 'sinks': {other:?}")),
         }
     }
+    a.catalog_format = catalog_format(format, a.catalog.is_some())?;
+    a.build = build.unwrap_or(a.build);
+    a.out = out.and_then(opt_stdout_path);
     a.reference = reference.ok_or_else(|| "missing required --reference <FASTA>".to_owned())?;
     if a.packs.is_none() && a.catalog.is_none() && a.all_motifs_up_to.is_none() {
         return Err(
@@ -529,47 +460,31 @@ fn parse_sinks_subcommand(parser: &mut lexopt::Parser) -> Result<Command, String
     Ok(Command::Sinks(a))
 }
 
-/// `--max-per-motif <N>` sets the default cap; `<MOTIF>=<N>` (repeatable) overrides it for that
-/// motif, in any rotation or strand.
-fn parse_max_per_motif(
-    (flag, v): (&str, &str),
-    default: &mut usize,
-    per: &mut BTreeMap<Vec<u8>, usize>,
-) -> Result<(), String> {
-    let Some((m, n)) = v.split_once('=') else {
-        *default = parse_positive(v, flag)?;
-        return Ok(());
-    };
-    if m.is_empty() || !m.bytes().all(|b| b"ACGTacgt".contains(&b)) {
-        return Err(format!("{flag}: invalid motif '{m}'"));
-    }
-    let motif = canonical_motif(&m.to_ascii_uppercase().into_bytes());
-    per.insert(motif, parse_positive(n, flag)?);
-    Ok(())
-}
-
 fn parse_validate_subcommand(parser: &mut lexopt::Parser) -> Result<Command, String> {
     use lexopt::prelude::*;
     let mut packs = None;
     let mut catalog = None;
-    let mut catalog_format = CatalogFormat::Auto;
-    let mut build = "hg38".to_owned();
+    let mut format = None;
+    let mut build = None;
     let mut reference = None;
     let mut out = None;
 
     while let Some(arg) = parser.next().map_err(|e| e.to_string())? {
         match arg {
             Short('h') | Long("help") => return Ok(Command::Help(VALIDATE_HELP)),
-            Short('p') | Long("packs") => set_once(&mut packs, next_path(parser)?, "--packs")?,
-            Short('c') | Long("catalog") => {
-                set_once(&mut catalog, next_path(parser)?, "--catalog")?;
+            Short('p') | Long("packs") => once_path(&mut packs, parser, "--packs")?,
+            Short('c') | Long("catalog") => once_path(&mut catalog, parser, "--catalog")?,
+            Long("catalog-format") => {
+                once(
+                    &mut format,
+                    parser,
+                    "--catalog-format",
+                    parse_catalog_format,
+                )?;
             }
-            Long("catalog-format") => catalog_format = parse_catalog_format(&next_str(parser)?)?,
-            Short('b') | Long("build") => build = next_str(parser)?,
-            Short('f') | Long("reference") => {
-                set_once(&mut reference, next_path(parser)?, "--reference")?;
-            }
-            Short('o') | Long("out") => out = opt_stdout_path(next_path(parser)?),
+            Short('b') | Long("build") => once(&mut build, parser, "--build", parse_build)?,
+            Short('f') | Long("reference") => once_path(&mut reference, parser, "--reference")?,
+            Short('o') | Long("out") => once_path(&mut out, parser, "--out")?,
             other => {
                 return Err(format!(
                     "unexpected option in 'validate-catalog': {other:?}"
@@ -581,111 +496,11 @@ fn parse_validate_subcommand(parser: &mut lexopt::Parser) -> Result<Command, Str
         return Err("provide --packs <PATH> or --catalog <FILE>".to_owned());
     }
     Ok(Command::ValidateCatalog(ValidateCatalogArgs {
+        catalog_format: catalog_format(format, catalog.is_some())?,
         packs,
         catalog,
-        catalog_format,
-        build,
+        build: build.unwrap_or_else(|| "hg38".to_owned()),
         reference,
-        out,
+        out: out.and_then(opt_stdout_path),
     }))
-}
-
-/// Stores `value` in `slot`, rejecting a repeated input/locus flag instead of silently
-/// keeping the last value.
-pub(crate) fn set_once<T>(slot: &mut Option<T>, value: T, flag: &str) -> Result<(), String> {
-    if slot.is_some() {
-        return Err(format!("{flag} given more than once"));
-    }
-    *slot = Some(value);
-    Ok(())
-}
-
-pub(crate) fn next_path(parser: &mut lexopt::Parser) -> Result<PathBuf, String> {
-    parser.value().map(PathBuf::from).map_err(|e| e.to_string())
-}
-
-pub(crate) fn next_str(parser: &mut lexopt::Parser) -> Result<String, String> {
-    let os = parser.value().map_err(|e| e.to_string())?;
-    os.into_string()
-        .map_err(|raw| format!("invalid UTF-8 argument: {}", raw.to_string_lossy()))
-}
-
-fn opt_stdout_path(p: PathBuf) -> Option<PathBuf> {
-    (p.as_os_str() != "-").then_some(p)
-}
-
-fn parse_threads(s: &str) -> Result<usize, String> {
-    let n = s
-        .parse::<usize>()
-        .map_err(|_| format!("invalid --threads value '{s}'"))?;
-    if n == 0 {
-        return Err("--threads must be >= 1".to_owned());
-    }
-    Ok(n)
-}
-
-fn parse_max_long_reads(s: &str) -> Result<usize, String> {
-    s.parse::<usize>()
-        .map_err(|_| format!("invalid --max-long-reads value '{s}' (expected integer >= 0)"))
-}
-
-fn parse_catalog_format(s: &str) -> Result<CatalogFormat, String> {
-    match s.to_ascii_lowercase().as_str() {
-        "auto" => Ok(CatalogFormat::Auto),
-        "pack" => Ok(CatalogFormat::Pack),
-        "trgt" => Ok(CatalogFormat::Trgt),
-        "eh" | "expansionhunter" => Ok(CatalogFormat::Eh),
-        "bed" => Ok(CatalogFormat::Bed),
-        _ => Err(format!("unknown --catalog-format '{s}'")),
-    }
-}
-
-fn parse_sex_arg(s: &str) -> Result<SexArg, String> {
-    match s.to_ascii_lowercase().as_str() {
-        "auto" => Ok(SexArg::Auto),
-        "xx" | "female" | "f" => Ok(SexArg::Fixed(Karyotype::Xx)),
-        "xy" | "male" | "m" => Ok(SexArg::Fixed(Karyotype::Xy)),
-        "x0" | "xo" => Ok(SexArg::Fixed(Karyotype::X0)),
-        "xxy" => Ok(SexArg::Fixed(Karyotype::Xxy)),
-        "xyy" => Ok(SexArg::Fixed(Karyotype::Xyy)),
-        "xxx" => Ok(SexArg::Fixed(Karyotype::Xxx)),
-        _ => Err(format!(
-            "unknown --sex '{s}' (expected auto|XX|XY|X0|XXY|XYY|XXX)"
-        )),
-    }
-}
-
-fn parse_tech_mode(s: &str) -> Result<TechMode, String> {
-    match s.to_ascii_lowercase().as_str() {
-        "auto" => Ok(TechMode::Auto),
-        "sr" | "short" | "illumina" => Ok(TechMode::ShortRead),
-        "hifi" | "ccs" => Ok(TechMode::HiFi),
-        "ont" | "nanopore" => Ok(TechMode::Ont),
-        "clr" => Ok(TechMode::Clr),
-        _ => Err(format!(
-            "unknown --tech '{s}' (expected auto|sr|hifi|ont|clr)"
-        )),
-    }
-}
-
-fn parse_assay_mode(s: &str) -> Result<AssayMode, String> {
-    match s.to_ascii_lowercase().as_str() {
-        "auto" => Ok(AssayMode::Auto),
-        "wgs" => Ok(AssayMode::Wgs),
-        "amplicon" | "amp" => Ok(AssayMode::Amplicon),
-        "capture" | "wes" => Ok(AssayMode::Capture),
-        "cas9" | "puretarget" => Ok(AssayMode::Cas9),
-        _ => Err(format!(
-            "unknown --assay '{s}' (expected auto|wgs|amplicon|capture|cas9)"
-        )),
-    }
-}
-
-fn parse_pcr_mode(s: &str) -> Result<PcrMode, String> {
-    match s.to_ascii_lowercase().as_str() {
-        "auto" => Ok(PcrMode::Auto),
-        "pcr_free" | "pcr-free" | "pcrfree" => Ok(PcrMode::PcrFree),
-        "pcr" => Ok(PcrMode::Pcr),
-        _ => Err(format!("unknown --pcr '{s}' (expected auto|pcr_free|pcr)")),
-    }
 }

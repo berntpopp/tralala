@@ -174,18 +174,14 @@ impl BamIndex {
         }
     }
 
-    /// Discovers and opens `<bam>.bai`, `<stem>.bai`, `<bam>.csi`, or `<stem>.csi`.
+    /// Discovers and opens the first usable of `<bam>.bai`, `<stem>.bai`, `<bam>.csi`, and
+    /// `<stem>.csi`.
+    ///
+    /// # Errors
+    /// [`IoError::MissingIndex`] without any; [`IoError::InvalidIndex`] naming every file if all
+    /// are damaged or cut off.
     pub fn open_for_bam(bam_path: impl AsRef<Path>) -> Result<Self, IoError> {
-        let bam = bam_path.as_ref();
-        for candidate in candidate_index_paths(bam) {
-            if candidate.is_file() {
-                return Self::open(&candidate);
-            }
-        }
-        Err(IoError::InvalidIndex(format!(
-            "no .bai or .csi index found for '{}'",
-            bam.display()
-        )))
+        usable_index(bam_path.as_ref()).map(|u| u.index)
     }
 
     /// Number of indexed reference contigs.
@@ -207,6 +203,13 @@ impl BamIndex {
     #[must_use]
     pub const fn depth(&self) -> u8 {
         self.depth
+    }
+
+    /// End of the coordinates the index can hold (`512 Mbp` for `.bai`).
+    #[inline]
+    #[must_use]
+    pub const fn max_end(&self) -> u64 {
+        1 << (self.min_shift as u32 + 3 * self.depth as u32)
     }
 
     /// Optional `.csi` auxiliary header bytes (empty for `.bai`).
@@ -232,6 +235,7 @@ impl BamIndex {
 
     /// Plans sorted, coalesced `(chunk_begin, chunk_end)` virtual-offset spans overlapping
     /// 0-based half-open `[start0, end)` on `ref_id`.
+    #[cfg(any(test, feature = "test-support"))]
     #[must_use]
     pub fn query_chunks(
         &self,
@@ -449,6 +453,71 @@ fn coalesce_chunks(
         merged.push((beg, end));
     }
     merged
+}
+
+/// The index a `BAM` is read with.
+pub(crate) struct UsableIndex {
+    pub(crate) index: BamIndex,
+    path: PathBuf,
+    /// Names the damaged files passed over, and the one used.
+    pub(crate) note: Option<String>,
+}
+
+/// The first of [`BamIndex::open_for_bam`]'s files that can be read.
+pub(crate) fn usable_index(bam: &Path) -> Result<UsableIndex, IoError> {
+    let mut damaged: Vec<String> = Vec::new();
+    for path in existing_indexes(bam) {
+        match BamIndex::open(&path) {
+            Ok(index) => {
+                let used = path.display();
+                let note = (!damaged.is_empty()).then(|| {
+                    let bad = damaged.join("; ");
+                    format!("{bad}; used '{used}' instead. {REINDEX}")
+                });
+                return Ok(UsableIndex { index, path, note });
+            }
+            Err(e) => damaged.push(damage(&path, e)?),
+        }
+    }
+    if damaged.is_empty() {
+        return Err(IoError::MissingIndex(bam.display().to_string()));
+    }
+    let bad = damaged.join("; ");
+    Err(IoError::InvalidIndex(format!("{bad}. {REINDEX}")))
+}
+
+const REINDEX: &str = "Index the BAM again (samtools index)";
+
+/// What is wrong with the content of the index at `path`, by the error `e` of reading it; any
+/// other error is handed back.
+fn damage(path: &Path, e: IoError) -> Result<String, IoError> {
+    use std::io::ErrorKind::{InvalidData, InvalidInput, UnexpectedEof};
+    let why = match e {
+        IoError::InvalidIndex(why) => why,
+        IoError::Io(io) if matches!(io.kind(), InvalidData | InvalidInput | UnexpectedEof) => {
+            io.to_string()
+        }
+        IoError::InvalidBgzf(_) => e.to_string(),
+        e => return Err(e),
+    };
+    let path = path.display();
+    Ok(format!("'{path}' is damaged or incomplete ({why})"))
+}
+
+/// The index file `bam` is read with, if any can be.
+pub(crate) fn index_path(bam: &Path) -> Option<PathBuf> {
+    let mut found = existing_indexes(bam);
+    if found.len() < 2 {
+        return found.pop();
+    }
+    usable_index(bam).ok().map(|u| u.path)
+}
+
+pub(crate) fn existing_indexes(bam: &Path) -> Vec<PathBuf> {
+    let mut found: Vec<PathBuf> = candidate_index_paths(bam).into();
+    found.retain(|p| p.is_file());
+    found.dedup();
+    found
 }
 
 fn candidate_index_paths(bam: &Path) -> [PathBuf; 4] {

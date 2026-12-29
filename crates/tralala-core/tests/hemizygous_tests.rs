@@ -143,6 +143,22 @@ fn normal_depth_hom_and_half_depth_het_are_unchanged() {
     }
 }
 
+/// Two haplotypes of one unit count (a sequence het, or a het a few bp apart) are two copies: a
+/// half-depth locus keeps both alleles and is not tested as a deletion.
+#[test]
+fn half_depth_same_length_het_keeps_both_alleles() {
+    let base = call((15, 15), 12, 90_000);
+    let mut by_seq = base.clone();
+    by_seq.alleles[0].alt_seq = Some(b"CTTT".repeat(15));
+    by_seq.alleles[1].alt_seq = Some([b"CTTT".repeat(14), b"CTCT".to_vec()].concat());
+    let mut by_bp = base;
+    by_bp.alleles[1].allele_bp += 2;
+    for probe in [by_seq, by_bp] {
+        let mut calls = sample(probe.clone());
+        assert_eq!(*marked(&mut calls), probe);
+    }
+}
+
 #[test]
 fn thin_sample_few_loci_short_reads_and_sex_chromosomes_are_unchanged() {
     // A 16-read sample: half of it is within Poisson noise of a diploid.

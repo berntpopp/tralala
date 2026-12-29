@@ -52,6 +52,27 @@ pub struct PassGqParams {
     pub thin_het_max_minor_share: f64,
 }
 
+/// What the reads that do not enclose the tract show of an allele's length.
+#[derive(Debug, Default)]
+pub(crate) struct TailLengths {
+    /// `(units, bp)` of an allele whose far end the tail shows too (fixed-end libraries).
+    pub(crate) shown: Vec<(u32, u32)>,
+    /// Length of every other tail: the allele is at least as long.
+    pub(crate) open_bp: Vec<u32>,
+}
+
+impl TailLengths {
+    /// Every flanking partial an open tail.
+    pub(crate) fn open(frags: &ClassifiedFragments) -> Self {
+        Self {
+            shown: Vec::new(),
+            open_bp: (frags.flanking_partials.iter())
+                .map(|f| f.overhang_bp)
+                .collect(),
+        }
+    }
+}
+
 impl PassGqParams {
     /// The defaults.
     pub const DEFAULT: Self = Self {
@@ -66,26 +87,26 @@ impl PassGqParams {
     };
 
     /// The short-read caps and flags of a finished call: [`Self::cap_thin_pm1`] (ws-9d),
-    /// [`Self::cap_unenclosable`] (#84) and [`Self::flag_thin_het`] (#111).
+    /// [`Self::cap_unenclosable`] (#84) and [`Self::flag_thin_het`] (#111). `tails`: what the
+    /// reads that do not enclose the tract show of it.
     pub(crate) fn short_caps(
         &self,
         call: &mut LocusCall,
         prof: &SampleProfile,
-        frags: &ClassifiedFragments,
+        (frags, tails): (&ClassifiedFragments, &TailLengths),
     ) {
-        let units: Vec<u32> = (frags.enclosing.iter())
-            .map(|e| e.best_decomp.repcn)
-            .collect();
-        self.cap_thin_pm1(call, &units);
-        self.cap_unenclosable(call, prof, frags);
-        let bp = |e: &super::fragment::EnclosingFrag| {
-            u32::try_from(e.repeat_seq.len()).unwrap_or(u32::MAX)
+        let enclosed = |e: &super::fragment::EnclosingFrag| {
+            let bp = u32::try_from(e.repeat_seq.len()).unwrap_or(u32::MAX);
+            (e.best_decomp.repcn, bp)
         };
-        let enclosing_bp: Vec<u32> = frags.enclosing.iter().map(bp).collect();
-        let partial_bp: Vec<u32> = (frags.flanking_partials.iter())
-            .map(|f| f.overhang_bp)
+        let reads: Vec<(u32, u32)> = (frags.enclosing.iter())
+            .map(enclosed)
+            .chain(tails.shown.iter().copied())
             .collect();
-        self.flag_thin_het(call, &enclosing_bp, &partial_bp);
+        self.cap_thin_pm1(call, &units_by_bp(&call.alleles, &reads));
+        self.cap_unenclosable(call, prof, frags);
+        let reads_bp: Vec<u32> = reads.iter().map(|r| r.1).collect();
+        self.flag_thin_het(call, &reads_bp, &tails.open_bp);
     }
 
     /// Sets `LowSupport` on a short-read het whose minor allele is thin (`thin_het_*`):
@@ -192,12 +213,11 @@ impl PassGqParams {
         prof: &SampleProfile,
         frags: &ClassifiedFragments,
     ) {
-        let anchors = 2.0 * crate::num::usize_to_f64(prof.short_model.enclosing_min_anchor_bp);
+        let anchor = prof.short_model.enclosing_min_anchor_bp;
+        let longest = super::calibrate::enclosable_bp(prof.mean_read_len, anchor);
         let pinned =
             |n: u32| (frags.flanking_partials.iter()).any(|f| f.closes_count && f.min_units == n);
-        let open = |a: &CalledAllele| {
-            f64::from(a.allele_bp) + anchors > prof.mean_read_len && !pinned(a.repcn)
-        };
+        let open = |a: &CalledAllele| f64::from(a.allele_bp) > longest && !pinned(a.repcn);
         // Flagged only where the cap lowers `GQ`: a call already under it says nothing new.
         let cap = self.unenclosable_max_gq;
         if call.gq > cap && call.read_counts.enclosing == 0 && call.alleles.iter().any(open) {
@@ -205,6 +225,26 @@ impl PassGqParams {
             call.str_flags.push(UNENCLOSABLE_FLAG.to_owned());
         }
     }
+}
+
+/// The enclosing `reads` (`(units, bp)`) as the unit counts of a het's `alleles`: a read within
+/// half the alleles' bp gap of one is a read of it (of both on a tie), any other keeps to neither.
+/// A read's decomposed count can be a unit off the call's at an impure tract edge or an
+/// interruption (#111), so equal counts are no test; alleles of one length have only the counts.
+fn units_by_bp(alleles: &[CalledAllele], reads: &[(u32, u32)]) -> Vec<u32> {
+    let [a, b] = alleles else {
+        return Vec::new();
+    };
+    let gap = a.allele_bp.abs_diff(b.allele_bp);
+    if gap == 0 {
+        return reads.iter().map(|r| r.0).collect();
+    }
+    let of = |x: &CalledAllele, bp: u32| {
+        (bp.abs_diff(x.allele_bp).saturating_mul(2) <= gap).then_some(x.repcn)
+    };
+    (reads.iter())
+        .flat_map(|&(_, bp)| [of(a, bp), of(b, bp)].into_iter().flatten())
+        .collect()
 }
 
 impl Default for PassGqParams {

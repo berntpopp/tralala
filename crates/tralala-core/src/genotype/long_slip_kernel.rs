@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::catalog::LocusSpec;
 use crate::genotype::long_phase::{PhaseAssignment, SpanningLongObs, margin_gq};
+use crate::genotype::params::ShortModelParams;
 use crate::genotype::types::{AssayMode, TechMode};
 use crate::num::{ln_add_exp, logsumexp, usize_to_f64};
 
@@ -266,15 +267,75 @@ struct HpTerms {
     ln_other: f64,
 }
 
+/// Haplotype sides from flank `o.snv_calls` when `o.hp` tags are absent: picks the most balanced
+/// SNV (`min(c0, c1) >= 2`) and fills untagged reads from phase-linked secondary SNVs.
+fn snv_sides(obs: &[SpanningLongObs]) -> Vec<Option<bool>> {
+    let num_snvs = obs.first().map_or(0, |o| o.snv_calls.len());
+    let mut best: Option<(usize, usize)> = None;
+    for s in 0..num_snvs {
+        let (mut c0, mut c1) = (0_usize, 0_usize);
+        for o in obs {
+            match o.snv_calls.get(s).copied().flatten() {
+                Some(0) => c0 += 1,
+                Some(1) => c1 += 1,
+                _ => {}
+            }
+        }
+        let minor = c0.min(c1);
+        if minor >= 2 && best.is_none_or(|(_, b)| minor > b) {
+            best = Some((s, minor));
+        }
+    }
+    let Some((primary, _)) = best else {
+        return vec![None; obs.len()];
+    };
+    let to_side = |a: Option<u8>, flip: bool| a.map(|v| (v == 0) ^ flip);
+    let mut sides: Vec<Option<bool>> = obs
+        .iter()
+        .map(|o| to_side(o.snv_calls.get(primary).copied().flatten(), false))
+        .collect();
+    for s in (0..num_snvs).filter(|&s| s != primary) {
+        let (mut same, mut diff) = (0_usize, 0_usize);
+        for (o, &sd) in obs.iter().zip(&sides) {
+            if let (Some(h1), Some(v)) = (sd, o.snv_calls.get(s).copied().flatten()) {
+                if (v == 0) == h1 {
+                    same += 1;
+                } else {
+                    diff += 1;
+                }
+            }
+        }
+        let flip = if same >= 2 && same >= 3 * diff {
+            false
+        } else if diff >= 2 && diff >= 3 * same {
+            true
+        } else {
+            continue;
+        };
+        for (o, sd) in obs.iter().zip(&mut sides) {
+            if sd.is_none() {
+                *sd = to_side(o.snv_calls.get(s).copied().flatten(), flip);
+            }
+        }
+    }
+    sides
+}
+
 impl HpTerms {
     fn new(obs: &[SpanningLongObs], mismatch: f64) -> Self {
-        let side = |o: &SpanningLongObs| match o.hp {
+        let hp_side = |o: &SpanningLongObs| match o.hp {
             Some(1) => Some(true),
             Some(2) => Some(false),
             _ => None,
         };
+        let has_hp = obs.iter().any(|o| matches!(o.hp, Some(1 | 2)));
+        let sides = if has_hp {
+            obs.iter().map(hp_side).collect()
+        } else {
+            snv_sides(obs)
+        };
         Self {
-            sides: obs.iter().map(side).collect(),
+            sides,
             ln_keep: (1.0 - mismatch).ln(),
             ln_other: mismatch.ln(),
         }
@@ -333,8 +394,9 @@ pub(crate) fn kernel_phase(
     obs: &[SpanningLongObs],
     locus: &LocusSpec,
     ((tech, assay), mus): ((TechMode, AssayMode), (f64, f64)),
-    p: &LongSlipParams,
+    params: &ShortModelParams,
 ) -> Option<PhaseAssignment> {
+    let p = &params.long_slip;
     let [motif] = locus.motifs_ref_oriented.as_slice() else {
         return None;
     };
@@ -380,7 +442,7 @@ pub(crate) fn kernel_phase(
     Some(PhaseAssignment {
         is_heterozygous: is_het,
         resp_h0,
-        gq: margin_gq(lbf - tau),
+        gq: margin_gq(lbf - tau, params.long_gq.margin_phred_scale),
     })
 }
 

@@ -175,3 +175,87 @@ fn sinks_all_motifs_lists_the_longest_tracts_of_any_short_motif() -> TestResult 
     let _ = std::fs::remove_dir_all(&dir);
     Ok(())
 }
+
+/// Packs on another build than the reference: an error naming both builds and the option, with
+/// and without `-b`, and for `validate-catalog -f` too.
+#[test]
+fn packs_on_another_build_than_the_reference_stop_the_run() -> TestResult {
+    let bin = env!("CARGO_BIN_EXE_tralala");
+    let dir = std::env::temp_dir().join(format!("tralala_build_it_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let (chr4, recs) = build_synthetic_chr4_and_reads("read_alpha")?;
+    let fa = write_hg38_like_fasta(&dir, "chr1", &chr4)?;
+    let bam = dir.join("r.bam");
+    write_single_contig_indexed_bam(&bam, "chr4", chr4.len() as u64, &recs)?;
+    let fai = fa.with_extension("fa.fai");
+    let hg19 = std::fs::read_to_string(&fai)?.replacen("248956422", "249250621", 1);
+    let pack = concat!(env!("CARGO_MANIFEST_DIR"), "/../../packs/HD_HTT/pack.json");
+    let run = |args: &[&str]| -> R<String> {
+        let mut cmd = Command::new(bin);
+        let out = cmd.args(args).arg("-f").arg(&fa).args(["-p", pack]);
+        let out = out.output()?;
+        assert!(!out.status.success(), "accepted {args:?}");
+        Ok(String::from_utf8(out.stderr)?)
+    };
+    let reads = bam.to_string_lossy();
+    for args in [&["call", "-r", &reads][..], &["validate-catalog"]] {
+        let err = run(&[args, &["-b", "hg19"]].concat())?;
+        assert!(
+            err.contains("is hg38") && err.contains("build hg19") && err.contains("pass -b hg38"),
+            "{err}"
+        );
+    }
+    std::fs::write(&fai, hg19)?;
+    for args in [&["call", "-r", &reads][..], &["validate-catalog"]] {
+        let err = run(args)?;
+        assert!(
+            err.contains("is hg19") && err.contains("pass -b hg19"),
+            "{err}"
+        );
+    }
+    std::fs::remove_dir_all(&dir)?;
+    Ok(())
+}
+
+/// An untagged long-read BAM (unpaired >= 500 bp reads, no `@RG PL:`) under `--tech auto` skips
+/// paired-end `GC` tract survival (`##tralala_tract_survival=` is omitted).
+#[test]
+fn untagged_long_read_bam_skips_tract_survival_under_tech_auto() -> TestResult {
+    let bin = env!("CARGO_BIN_EXE_tralala");
+    let dir = std::env::temp_dir().join(format!("tralala_lr_auto_gc_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let (chr4, _) = build_synthetic_chr4_and_reads("lr_auto")?;
+    let fa = write_hg38_like_fasta(&dir, "chr1", &chr4)?;
+    let seq = chr4[2_000..3_200].to_vec();
+    let qual = vec![30_u8; seq.len()];
+    let cigar = vec![tralala_io::bam::CigarOp::from_raw(
+        u32::try_from(seq.len())? << 4,
+    )?];
+    let recs: Vec<_> = (0..10)
+        .map(|i| tralala_io::bam::BamRecord {
+            ref_id: 0,
+            pos0: 2_000,
+            mapq: 60,
+            flag: 0,
+            next_ref_id: -1,
+            next_pos0: -1,
+            qname: format!("lr_{i}").into_bytes(),
+            cigar: cigar.clone(),
+            seq: seq.clone(),
+            qual: qual.clone(),
+            ..Default::default()
+        })
+        .collect();
+    write_single_contig_indexed_bam(&dir.join("r.bam"), "chr4", chr4.len() as u64, &recs)?;
+    std::fs::write(
+        dir.join("loci.trgt.bed"),
+        "chr4\t2500\t2545\tID=HTT_SYN;MOTIFS=CAG;STRUC=(CAG)n\n",
+    )?;
+    let (vcf, _) = call_vcf_and_json(bin, &dir, &fa, &[])?;
+    assert!(
+        !vcf.contains("##tralala_tract_survival="),
+        "untagged long-read BAM should skip GC tract survival: {vcf}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}

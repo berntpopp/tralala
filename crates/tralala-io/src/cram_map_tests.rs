@@ -65,6 +65,7 @@ fn an_unknown_encoding_is_never_skippable() {
     // It may read core bits (GAMMA, SUBEXP, ...): left unread, later core reads would shift.
     let used = FxHashSet::default();
     assert!(!skippable(&Enc::Unknown, &used));
+    assert!(!skippable(&Enc::Unreadable(2), &used));
     let len_unknown = Enc::ByteArrayLen(Box::new((Enc::Unknown, Enc::External(40))));
     assert!(!skippable(&len_unknown, &used));
 }
@@ -129,4 +130,22 @@ fn malformed_huffman_alphabets_are_rejected_without_overflow() {
     // Over-subscribed lengths (`1, 1, 31`: Kraft sum > 1) must error, not overflow `u32` shift.
     assert!(Huffman::new(&[0, 1, 2], &[1, 1, 31]).is_err());
     assert!(Huffman::new(&[0, 1, 2], &[1, 1, 1]).is_err());
+}
+
+#[test]
+fn only_an_encoding_noodles_reads_is_unsupported_rather_than_an_error() -> TestResult {
+    use std::io::ErrorKind;
+    // GAMMA goes to `noodles`; GOLOMB, SUBEXP and GOLOMB_RICE make it panic.
+    for (codec, kind) in [
+        (9, ErrorKind::Unsupported),
+        (2, ErrorKind::Other),
+        (7, ErrorKind::Other),
+        (8, ErrorKind::Other),
+    ] {
+        let enc = read_enc(&mut Src(&[codec, 2, 0, 0]))?.map_ids(&|_| 0);
+        let mut st = Streams::new(&[], Vec::new());
+        let err = st.int(&enc).err().map(|e| e.kind());
+        assert_eq!(err, Some(kind), "codec {codec}");
+    }
+    Ok(())
 }

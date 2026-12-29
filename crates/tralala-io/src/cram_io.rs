@@ -9,8 +9,10 @@ use std::sync::{Arc, Mutex};
 
 use noodles_cram as cram;
 use noodles_fasta as fasta;
+use rustc_hash::FxHashMap;
 
 use crate::IoError;
+use crate::fasta::IndexedFasta;
 
 /// Read buffer of the `CRAM` file and the `FASTA` reference: a container or a contig is read in
 /// a few large requests instead of thousands of 1-8 KiB ones.
@@ -38,8 +40,6 @@ pub(super) struct CramReference {
     resident: Arc<Mutex<VecDeque<ResidentContig>>>,
     loading: Arc<Mutex<()>>,
     pub(super) budget_bp: u64,
-    /// Region reads of a plain `FASTA` ([`Self::window`]); `None` for `bgzip`.
-    windows: Option<Arc<Mutex<ContigReader>>>,
 }
 
 impl std::fmt::Debug for CramReference {
@@ -48,72 +48,64 @@ impl std::fmt::Debug for CramReference {
     }
 }
 
-/// One `FASTA` reader behind every repository of a [`CramReference`].
+/// Lock-free `pread` `FASTA` adapter behind every repository of a [`CramReference`].
 #[derive(Clone)]
-struct SharedFasta(Arc<Mutex<Box<dyn fasta::repository::Adapter>>>);
+struct SharedFasta(Arc<IndexedFasta>);
 
 impl fasta::repository::Adapter for SharedFasta {
     fn get(&mut self, name: &[u8]) -> Option<std::io::Result<fasta::Record>> {
-        match self.0.lock() {
-            Ok(mut fasta) => fasta.get(name),
-            Err(_) => Some(Err(std::io::Error::other("reference reader poisoned"))),
-        }
+        let Ok(chrom) = std::str::from_utf8(name) else {
+            return Some(Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "invalid reference sequence name",
+            )));
+        };
+        let Some(len) = self.0.contig_len(chrom) else {
+            return Some(Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!("invalid reference sequence name: {chrom}"),
+            )));
+        };
+        let seq = self.0.fetch_raw_window(chrom, 0, len);
+        Some(seq.map(|seq| {
+            let def = fasta::record::Definition::new(name.to_vec(), None);
+            fasta::Record::new(def, fasta::record::Sequence::from(seq))
+        }))
     }
 }
 
 impl CramReference {
-    /// Opens the indexed `fasta_path` (plain or `bgzip`), plain files with a large read buffer.
+    /// Opens the plain (not `bgzip`) indexed `fasta_path`.
     pub(super) fn open(fasta_path: &Path) -> Result<Self, IoError> {
-        let gz = fasta_path
+        if fasta_path
             .extension()
-            .is_some_and(|e| e == "gz" || e == "bgz");
-        let (adapter, windows): (Box<dyn fasta::repository::Adapter>, _) = if gz {
-            let fa = fasta::io::indexed_reader::Builder::default().build_from_path(fasta_path)?;
-            (
-                Box::new(fasta::repository::adapters::IndexedReader::new(fa)),
-                None,
-            )
-        } else {
-            let mut fai = fasta_path.as_os_str().to_owned();
-            fai.push(".fai");
-            let index = fasta::fai::fs::read(fai)?;
-            let windows = ContigReader {
-                file: File::open(fasta_path)?,
-                index: index.clone(),
-            };
-            let contigs = ContigReader {
-                file: File::open(fasta_path)?,
-                index,
-            };
-            (
-                Box::new(contigs) as Box<_>,
-                Some(Arc::new(Mutex::new(windows))),
-            )
-        };
-        let fasta = SharedFasta(Arc::new(Mutex::new(adapter)));
+            .is_some_and(|e| e == "gz" || e == "bgz")
+        {
+            return Err(IoError::InvalidFasta(format!(
+                "'{}': a compressed reference is not supported; pass the uncompressed .fa",
+                fasta_path.display()
+            )));
+        }
+        let fasta = SharedFasta(Arc::new(IndexedFasta::open(fasta_path)?));
         Ok(Self {
             repo: fasta::Repository::new(fasta.clone()),
             fasta,
             resident: Arc::default(),
             loading: Arc::default(),
             budget_bp: REFERENCE_BUDGET_BP,
-            windows,
         })
     }
 
-    /// The `len` bases of contig `name` from 0-based `start0`, read from the `FASTA` alone
-    /// (`None` for a `bgzip` one): a slice decoded against them holds no whole contig.
-    pub(super) fn window(
-        &self,
-        name: &[u8],
-        start0: u64,
-        len: u64,
-    ) -> Option<std::io::Result<Vec<u8>>> {
-        let windows = self.windows.as_ref()?;
-        Some(match windows.lock() {
-            Ok(mut r) => r.region(name, start0, len),
-            Err(_) => Err(std::io::Error::other("reference reader poisoned")),
-        })
+    /// The `len` bases of contig `name` from 0-based `start0`, read lock-free via `pread`: a
+    /// slice decoded against them holds no whole contig.
+    pub(super) fn window(&self, name: &[u8], start0: u64, len: u64) -> std::io::Result<Vec<u8>> {
+        let chrom = std::str::from_utf8(name).map_err(|_| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "invalid reference sequence name",
+            )
+        })?;
+        self.fasta.0.fetch_raw_window(chrom, start0, len)
     }
 
     /// Loads contig `name` into `repo` unless it is there, one load at a time: `noodles` copies a
@@ -203,108 +195,145 @@ impl CramReference {
     }
 }
 
-/// Whole contigs of a plain indexed `FASTA`, each read in one exact-size request and stripped
-/// of its line ends in place: the bases `noodles`' line-by-line reader yields, without its
-/// buffer regrowth.
-struct ContigReader {
-    file: File,
-    index: fasta::fai::Index,
+/// `CRAM` 3.0/3.1 EOF container header fields (§9).
+const EOF_LENGTH: usize = 15;
+const EOF_REF_ID: i32 = -1;
+const EOF_START: i32 = 4_542_278;
+const EOF_BLOCKS: i32 = 1;
+const EOF_CRC32: u32 = 0x4f_d9_bd_05;
+
+fn read_hdr_byte<R: Read>(r: &mut R, out: &mut Vec<u8>) -> std::io::Result<u8> {
+    let mut b = [0_u8; 1];
+    r.read_exact(&mut b)?;
+    out.push(b[0]);
+    Ok(b[0])
 }
 
-impl ContigReader {
-    fn record(&self, name: &[u8]) -> std::io::Result<&fasta::fai::Record> {
-        self.index
-            .as_ref()
-            .iter()
-            .find(|r| r.name() == name)
-            .ok_or_else(|| {
-                let name = String::from_utf8_lossy(name);
-                std::io::Error::new(
-                    std::io::ErrorKind::InvalidInput,
-                    format!("invalid reference sequence name: {name}"),
-                )
-            })
-    }
-
-    /// Bases `[start0, start0 + len)` of contig `name`, which must lie within it.
-    #[expect(
-        clippy::integer_division,
-        reason = "exact FAI base-count-to-line integer arithmetic"
-    )]
-    fn region(&mut self, name: &[u8], start0: u64, len: u64) -> std::io::Result<Vec<u8>> {
-        let rec = self.record(name)?;
-        let (bases, width) = (rec.line_base_count().get(), rec.line_width().get());
-        if start0.saturating_add(len) > rec.length() || bases == 0 {
-            return Err(std::io::Error::from(std::io::ErrorKind::InvalidData));
-        }
-        // Read from the start of `start0`'s line, then drop the bases before it.
-        let (line, col) = (start0 / bases, start0 % bases);
-        let at = rec.position() + line * width;
-        let mut seq = read_contig(&mut self.file, at, col + len, (bases, width))?;
-        seq.drain(..usize::try_from(col).unwrap_or(usize::MAX).min(seq.len()));
-        Ok(seq)
-    }
-}
-
-impl fasta::repository::Adapter for ContigReader {
-    fn get(&mut self, name: &[u8]) -> Option<std::io::Result<fasta::Record>> {
-        let rec = match self.record(name) {
-            Ok(rec) => rec,
-            Err(e) => return Some(Err(e)),
-        };
-        let layout = (rec.line_base_count().get(), rec.line_width().get());
-        let (position, length) = (rec.position(), rec.length());
-        let seq = read_contig(&mut self.file, position, length, layout);
-        Some(seq.map(|seq| {
-            let def = fasta::record::Definition::new(name.to_vec(), None);
-            fasta::Record::new(def, fasta::record::Sequence::from(seq))
-        }))
-    }
-}
-
-/// The `len` bases at `offset` of a `FASTA` whose full lines hold `bases` bases in `width` bytes.
-#[expect(
-    clippy::integer_division,
-    reason = "exact FAI base-count-to-line integer arithmetic"
-)]
-fn read_contig<R: Read + Seek>(
-    file: &mut R,
-    offset: u64,
-    len: u64,
-    (bases, width): (u64, u64),
-) -> std::io::Result<Vec<u8>> {
-    let invalid = || std::io::Error::from(std::io::ErrorKind::InvalidData);
-    if bases == 0 || width < bases {
-        return if len == 0 {
-            Ok(Vec::new())
-        } else {
-            Err(invalid())
-        };
-    }
-    // The last line's terminator is never read: a file may end without one.
-    let (full, rem) = (len / bases, len % bases);
-    let raw_len = if rem == 0 {
-        (full * width).saturating_sub(width - bases)
+fn read_hdr_itf8<R: Read>(r: &mut R, out: &mut Vec<u8>) -> std::io::Result<i32> {
+    let first = read_hdr_byte(r, out)?;
+    let extra = (first.leading_ones() as usize).min(4);
+    let mut v = if extra >= 4 {
+        u32::from(first) & 0x0f
     } else {
-        full * width + rem
+        u32::from(first) & (0xff >> (extra + 1))
     };
-    let mut raw = vec![0; usize::try_from(raw_len).map_err(|_| invalid())?];
-    file.seek(SeekFrom::Start(offset))?;
-    file.read_exact(&mut raw)?;
-    let to_usize = |n: u64| usize::try_from(n).map_err(|_| invalid());
-    let (bases, width) = (to_usize(bases)?, to_usize(width)?);
-    let (mut kept, mut line) = (0, 0);
-    while line < raw.len() {
-        let end = (line + bases).min(raw.len());
-        raw.copy_within(line..end, kept);
-        kept += end - line;
-        line += width;
+    for i in 0..extra {
+        let b = u32::from(read_hdr_byte(r, out)?);
+        v = if i == 3 {
+            (v << 4) | (b & 0x0f)
+        } else {
+            (v << 8) | b
+        };
     }
-    raw.truncate(kept);
-    Ok(raw)
+    Ok(v.cast_signed())
 }
 
-/// Decoded containers kept for the sibling readers, oldest dropped first.
+fn read_hdr_ltf8<R: Read>(r: &mut R, out: &mut Vec<u8>) -> std::io::Result<u64> {
+    let first = read_hdr_byte(r, out)?;
+    let extra = first.leading_ones() as usize;
+    let mut v = u64::from(first) & (0xff_u64 >> (extra + 1).min(8));
+    for _ in 0..extra {
+        v = (v << 8) | u64::from(read_hdr_byte(r, out)?);
+    }
+    Ok(v)
+}
+
+/// Reads one `CRAM` 3.0/3.1 container directly into a [`RawContainer`] (`None` at the EOF marker),
+/// verifying its header CRC32 while allowing `alignment_span == 0` containers that `samtools
+/// 1.22.1` writes for sparse/reference-free slices (which `noodles`' container reader rejects).
+pub(super) fn read_raw_container<R: Read>(r: &mut R) -> std::io::Result<Option<RawContainer>> {
+    let invalid = |msg: &str| std::io::Error::new(std::io::ErrorKind::InvalidData, msg);
+    let mut bytes = Vec::with_capacity(64);
+    let mut len_buf = [0_u8; 4];
+    r.read_exact(&mut len_buf)?;
+    bytes.extend_from_slice(&len_buf);
+    let body_len = usize::try_from(i32::from_le_bytes(len_buf))
+        .map_err(|_| invalid("negative CRAM container length"))?;
+    let ref_id = read_hdr_itf8(r, &mut bytes)?;
+    let start = read_hdr_itf8(r, &mut bytes)?;
+    let _span = read_hdr_itf8(r, &mut bytes)?;
+    let _record_count = read_hdr_itf8(r, &mut bytes)?;
+    let _record_counter = read_hdr_ltf8(r, &mut bytes)?;
+    let _base_count = read_hdr_ltf8(r, &mut bytes)?;
+    let block_count = read_hdr_itf8(r, &mut bytes)?;
+    let n_landmarks = usize::try_from(read_hdr_itf8(r, &mut bytes)?)
+        .ok()
+        .filter(|&n| n <= crate::MAX_INDEX_COUNT)
+        .ok_or_else(|| invalid("invalid CRAM landmark count"))?;
+    let mut landmarks = Vec::with_capacity(n_landmarks);
+    for _ in 0..n_landmarks {
+        let pos = usize::try_from(read_hdr_itf8(r, &mut bytes)?)
+            .map_err(|_| invalid("negative CRAM slice landmark"))?;
+        landmarks.push(pos);
+    }
+    let mut crc = flate2::Crc::new();
+    crc.update(&bytes);
+    let actual_crc = crc.sum();
+    let mut crc_buf = [0_u8; 4];
+    r.read_exact(&mut crc_buf)?;
+    bytes.extend_from_slice(&crc_buf);
+    let expected_crc = u32::from_le_bytes(crc_buf);
+    if actual_crc != expected_crc {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!(
+                "container header checksum mismatch: expected {expected_crc:08x}, got {actual_crc:08x}"
+            ),
+        ));
+    }
+    if body_len == EOF_LENGTH
+        && ref_id == EOF_REF_ID
+        && start == EOF_START
+        && block_count == EOF_BLOCKS
+        && actual_crc == EOF_CRC32
+    {
+        return Ok(None);
+    }
+    let hdr_len = bytes.len();
+    bytes.resize(hdr_len.saturating_add(body_len), 0);
+    r.read_exact(&mut bytes[hdr_len..])?;
+    Ok(Some(RawContainer::new(bytes, body_len, landmarks)))
+}
+
+/// A container's bytes as read. `noodles`' own copy of them is made again only for a container
+/// it decodes ([`Self::parse`]).
+#[derive(Debug)]
+pub(super) struct RawContainer {
+    bytes: Vec<u8>,
+    body_at: usize,
+    /// Where the slices start in [`Self::body`].
+    pub(super) landmarks: Vec<usize>,
+}
+
+impl RawContainer {
+    /// The container of `bytes`, whose last `body_len` follow its header.
+    pub(super) fn new(mut bytes: Vec<u8>, body_len: usize, landmarks: Vec<usize>) -> Self {
+        bytes.shrink_to_fit();
+        let body_at = bytes.len().saturating_sub(body_len);
+        Self {
+            bytes,
+            body_at,
+            landmarks,
+        }
+    }
+
+    pub(super) fn body(&self) -> &[u8] {
+        self.bytes.get(self.body_at..).unwrap_or_default()
+    }
+
+    /// The container as `noodles` reads it.
+    pub(super) fn parse(&self) -> std::io::Result<cram::io::reader::Container> {
+        let mut container = cram::io::reader::Container::default();
+        cram::io::Reader::new(self.bytes.as_slice())
+            .read_container(&mut container)
+            .map_err(explain_extent)?;
+        Ok(container)
+    }
+}
+
+/// Decoded containers kept for the sibling readers, oldest dropped first. More do not help: at 32
+/// threads, 64 saved no decode of the sink sweep (two siblings decoding a boundary container at
+/// the same moment is what repeats one, and a wait could deadlock stolen tasks) and held 0.3 GB.
 const SHARED_CONTAINERS: usize = 8;
 
 /// One decoded container: either our own windowed `CRAM` 3.0/3.1 decode (`Direct`) or
@@ -317,15 +346,6 @@ pub(super) enum DecodedContainer {
         recs: Vec<DecodedRecord>,
     },
     Direct(crate::cram_lite::LiteRecords),
-}
-
-impl Default for DecodedContainer {
-    fn default() -> Self {
-        Self::Bam {
-            bam: Vec::new(),
-            recs: Vec::new(),
-        }
-    }
 }
 
 /// A record of a [`DecodedContainer`]: contig, closed 1-based span, body range in `bam`.
@@ -382,10 +402,22 @@ impl<T> ContainerCache<T> {
 
 /// Offsets of the containers whose `CRAI` slices on `ref_id` overlap some sorted disjoint
 /// 0-based half-open interval of `ivs` (`noodles` query semantics), once each, in file order.
+/// A slice of extent 0 may hold reads all the same, so it reaches every interval that ends after
+/// its start unless `span_zero_ends` supplies its exact probed max 1-based alignment end.
 pub(super) fn container_offsets(
     index: &cram::crai::Index,
     ref_id: usize,
     ivs: &[(u64, u64)],
+) -> Vec<u64> {
+    container_offsets_bounded(index, ref_id, ivs, None)
+}
+
+/// [`container_offsets`] using exact probed max 1-based alignment ends for `span == 0` slices.
+pub(super) fn container_offsets_bounded(
+    index: &cram::crai::Index,
+    ref_id: usize,
+    ivs: &[(u64, u64)],
+    span_zero_ends: Option<&FxHashMap<(u64, usize), u64>>,
 ) -> Vec<u64> {
     let mut out: Vec<u64> = Vec::new();
     for r in index {
@@ -399,14 +431,71 @@ pub(super) fn container_offsets(
             continue;
         };
         // Closed 1-based slice span `[start, start + span - 1]` against `[s0 + 1, e]`.
-        let end = start.saturating_add(span).saturating_sub(1);
+        let end = if span == 0 {
+            span_zero_ends
+                .and_then(|m| m.get(&(r.offset(), id)).copied())
+                .unwrap_or(u64::MAX)
+        } else {
+            start.saturating_add(span).saturating_sub(1)
+        };
         let i = ivs.partition_point(|&(_, e)| e < start);
-        let hit = span > 0 && ivs.get(i).is_some_and(|&(s0, _)| s0 < end);
+        let hit = ivs.get(i).is_some_and(|&(s0, _)| s0 < end);
         if id == ref_id && hit && out.last() != Some(&r.offset()) {
             out.push(r.offset());
         }
     }
     out
+}
+
+/// Probes one `span == 0` container at `offset` using header-only `cram_lite` decoding (no
+/// `FASTA` I/O) and returns the exact max closed 1-based alignment end per contig (`0` for any
+/// contig in `refs` with no spanned reads). Returns `None` on unsupported codec or I/O error so
+/// the caller leaves `u64::MAX` and lets normal fetch fallback/error handling run.
+pub(super) fn probe_one_span_zero(
+    reader: &mut BufReader<File>,
+    offset: u64,
+    refs: &[usize],
+) -> Option<Vec<(usize, u64)>> {
+    reader.seek(SeekFrom::Start(offset)).ok()?;
+    let raw = read_raw_container(reader).ok()??;
+    let no_ref = |_: usize, _: (u64, u64)| {
+        Err(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            "headers probe",
+        ))
+    };
+    let hdrs = crate::cram_lite::decode_container(
+        raw.body(),
+        &raw.landmarks,
+        &no_ref,
+        crate::cram_lite::DecodeLevel::Headers,
+        None,
+    )
+    .ok()?;
+    let mut max_end: FxHashMap<usize, u64> = refs.iter().map(|&id| (id, 0)).collect();
+    for r in &hdrs.recs {
+        if let (Some(rid), Some((_, end))) = (r.ref_id, r.span) {
+            let entry = max_end.entry(rid).or_insert(0);
+            *entry = (*entry).max(end);
+        }
+    }
+    Some(max_end.into_iter().collect())
+}
+
+/// Says what a container of extent 0 is, which `noodles` refuses as a number out of range.
+pub(super) fn explain_extent(e: std::io::Error) -> std::io::Error {
+    let out_of_range = e.get_ref().is_some_and(|inner| {
+        inner.is::<std::num::TryFromIntError>()
+            || inner.is::<noodles_core::position::TryFromIntError>()
+    });
+    if !out_of_range {
+        return e;
+    }
+    std::io::Error::new(
+        e.kind(),
+        "a CRAM container gives no valid reference extent for its reads, as samtools 1.22.1 writes \
+         with embed_ref=2 and -T; rewrite the file with 'samtools view -C -T ref.fa' and index it",
+    )
 }
 
 /// The `(major, minor)` format version from the file definition (`CRAM` + two bytes).
@@ -451,7 +540,8 @@ impl Seek for CountedFile {
 pub(crate) struct SeekBuf {
     inner: BufReader<CountedFile>,
     pos: u64,
-    /// Bytes read since [`SeekBuf::start_capture`] (the raw container body for our decoders).
+    /// Bytes read since [`SeekBuf::start_capture`] (differential tests only).
+    #[cfg(test)]
     capture: Option<Vec<u8>>,
 }
 
@@ -467,6 +557,7 @@ impl SeekBuf {
                 },
             ),
             pos: 0,
+            #[cfg(test)]
             capture: None,
         })
     }
@@ -477,11 +568,13 @@ impl SeekBuf {
     }
 
     /// Starts recording the bytes read, replacing any earlier recording.
+    #[cfg(test)]
     pub(crate) fn start_capture(&mut self) {
         self.capture = Some(Vec::new());
     }
 
     /// The bytes read since [`SeekBuf::start_capture`]; recording stops.
+    #[cfg(test)]
     pub(crate) fn take_capture(&mut self) -> Vec<u8> {
         self.capture.take().unwrap_or_default()
     }
@@ -490,6 +583,7 @@ impl SeekBuf {
 impl Read for SeekBuf {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
         let n = self.inner.read(buf)?;
+        #[cfg(test)]
         if let Some(c) = &mut self.capture {
             c.extend_from_slice(buf.get(..n).unwrap_or_default());
         }

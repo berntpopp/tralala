@@ -3,7 +3,7 @@ use super::{
     has_run, locus_reads,
 };
 use crate::clinical::{ClassClinical, ClinicalSpec, locus_fields};
-use crate::genotype::types::{CalledAllele, RawReadRecord};
+use crate::genotype::types::{AssayMode, CalledAllele, RawReadRecord};
 
 pub(super) fn fame() -> ClinicalSpec {
     ClinicalSpec {
@@ -54,6 +54,7 @@ pub(super) const DEEP: MotifDepth = MotifDepth {
     read_len: 150.0,
     insert_mean: 450.0,
     insert_sd: 100.0,
+    assay: AssayMode::Wgs,
 };
 /// No depth estimate: no dosage gate, no absence.
 pub(super) const NONE: MotifDepth = MotifDepth {
@@ -61,6 +62,7 @@ pub(super) const NONE: MotifDepth = MotifDepth {
     read_len: 0.0,
     insert_mean: 0.0,
     insert_sd: 0.0,
+    assay: AssayMode::Wgs,
 };
 
 pub(super) fn run(
@@ -185,13 +187,52 @@ fn locus_reads_drop_duplicates_and_unanchored_mapq0() {
         rec(b"a", 0, 60, 1_400),
         rec(b"b", 0x400, 60, 1_400),
         rec(b"c", 0, 0, 900_000),
-        rec(b"d", 0, 0, 1_400),
+        rec(b"d", 0x1 | 0x40, 0, 1_400),
+        RawReadRecord {
+            pos0: 1_400,
+            end0: 1_550,
+            ..rec(b"d", 0x1 | 0x80, 60, 1_100)
+        },
     ];
-    let kept: Vec<&[u8]> = locus_reads(&reads, (1_000, 3_000), (1_000, 3_000))
+    let kept: Vec<&[u8]> = locus_reads((&reads, AssayMode::Wgs), (1_000, 3_000), (1_000, 3_000))
         .iter()
         .map(|r| r.0)
         .collect();
-    assert_eq!(kept, [b"a".as_slice(), b"d"]);
+    assert_eq!(kept, [b"a".as_slice(), b"d", b"d"]);
+}
+
+/// Supplementary reads, `MAPQ=0` pairs parked in the window, and `MAPQ=0` reads with unmapped
+/// mates (`0x8`) must not leak into motif-class evidence; a `MAPQ=0` read whose mate IS placed
+/// in the window with `MAPQ > 0` stays.
+#[test]
+fn locus_reads_drop_supplementary_and_mapq0_pairs_and_unmapped_mates() {
+    let rec = |q: &[u8], flag: u16, mapq: u8, pos0: i64, mate: i64| RawReadRecord {
+        qname: q.to_vec(),
+        seq: motif_read(),
+        pos0,
+        end0: pos0 + 150,
+        mapq,
+        flag,
+        next_pos0: mate,
+        ..RawReadRecord::default()
+    };
+    let reads = [
+        // Supplementary alignment: dropped.
+        rec(b"supp", 0x800, 60, 1_100, 1_400),
+        // MAPQ=0 pair both parked in the window: both dropped.
+        rec(b"m0pair", 0x1 | 0x40, 0, 1_100, 1_400),
+        rec(b"m0pair", 0x1 | 0x80, 0, 1_400, 1_100),
+        // MAPQ=0 read with unmapped mate (0x8) whose next_pos0 mirrors pos0: dropped.
+        rec(b"unm_mate", 0x1 | 0x8, 0, 1_100, 1_100),
+        // MAPQ=0 IRR paired with a MAPQ=60 mate in the window: both kept.
+        rec(b"good_pair", 0x1 | 0x40, 60, 1_100, 900_000),
+        rec(b"good_pair", 0x1 | 0x80, 0, 900_000, 1_100),
+    ];
+    let kept: Vec<&[u8]> = locus_reads((&reads, AssayMode::Wgs), (1_000, 3_000), (1_000, 3_000))
+        .iter()
+        .map(|r| r.0)
+        .collect();
+    assert_eq!(kept, [b"good_pair".as_slice(), b"good_pair"]);
 }
 
 /// Review 3: an allele sequence showing the motif that too few reads show (a single-read

@@ -206,6 +206,10 @@ fn try_match_single_var(
     obs_and_cap: (&[u8], u8),
 ) -> Option<(u8, SpanMutMatch, bool)> {
     let (obs_seq, max_bg_subs) = obs_and_cap;
+    let mut_len = (u_def.seq.len()).checked_add_signed(isize::try_from(var.net_len).ok()?)?;
+    if mut_len != obs_seq.len() {
+        return None;
+    }
     let mut_seq = var.apply_to_unit(&u_def.seq).ok()?;
     if mut_seq.len() != obs_seq.len() {
         return None;
@@ -427,6 +431,10 @@ fn eval_dimer_variant_hit(
     let (u_i, flank_def, u_def) = u_pair;
     let (cur_u, ord_1based, mut_second, obs_dimer, max_dimer_bg) = ctx;
     if !var.allowed_units.iter().any(|a| a == &u_def.symbol) {
+        return None;
+    }
+    let mut_len = (u_def.seq.len()).checked_add_signed(isize::try_from(var.net_len).ok()?)?;
+    if flank_def.seq.len() + mut_len != obs_dimer.len() {
         return None;
     }
     let mut_u = var.apply_to_unit(&u_def.seq).ok()?;

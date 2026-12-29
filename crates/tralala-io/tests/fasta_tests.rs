@@ -108,12 +108,22 @@ fn stale_fai_offsets_and_lengths_running_into_headers_are_rejected() -> Result<(
     )?;
     let fai_path = dir.join("stale.fa.fai");
 
-    // chr1 offset shifted one line down: it no longer follows the '>chr1' header line.
+    // chr1 offset shifted one line down: validated lazily on first query of chr1.
     std::fs::write(&fai_path, "chr1\t20\t17\t10\t11\nchr2\t8\t34\t8\t9\n")?;
-    assert!(IndexedFasta::open_with_fai(&fa_path, &fai_path).is_err());
+    let fasta = IndexedFasta::open_with_fai(&fa_path, &fai_path)?;
+    assert!(matches!(
+        fasta.fetch_slice("chr1", 0, 1),
+        Err(IoError::InvalidFasta(_))
+    ));
+    // Valid chr2 still succeeds when only chr1's offset is stale (lazy per-contig validation).
+    assert_eq!(fasta.fetch_slice("chr2", 0, 8)?, b"GGGGCCCC");
     // chr1 offset in the middle of a sequence line.
     std::fs::write(&fai_path, "chr1\t20\t8\t10\t11\nchr2\t8\t34\t8\t9\n")?;
-    assert!(IndexedFasta::open_with_fai(&fa_path, &fai_path).is_err());
+    let fasta = IndexedFasta::open_with_fai(&fa_path, &fai_path)?;
+    assert!(matches!(
+        fasta.fetch_slice("chr1", 0, 1),
+        Err(IoError::InvalidFasta(_))
+    ));
 
     // Valid offsets, but a stale chr1 length runs into the '>chr2' header line.
     std::fs::write(&fai_path, "chr1\t25\t6\t10\t11\nchr2\t8\t34\t8\t9\n")?;

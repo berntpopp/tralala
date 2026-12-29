@@ -6,9 +6,11 @@ use std::io::Write;
 use crate::error::CoreError;
 use crate::genotype::LocusCall;
 use crate::genotype::no_reads::THIN_EVIDENCE_FLAG;
+use crate::genotype::par_split::PAR_UNRESOLVED_FLAG;
 use crate::genotype::pass_gq::PassGqParams;
 use crate::genotype::pool_only::{CAPTURE_POOL_EMPTY_FLAG, POOL_ONLY_FLAG};
 use crate::genotype::pool_shared::POOL_SHARED_FLAG;
+use crate::genotype::reference_mismatch::REFERENCE_MISMATCH_FLAG;
 use crate::genotype::satellite::SATELLITE_FLAG;
 use crate::num::f64_to_u32_clamped;
 use crate::repeat_mut::{RepeatMutReport, RepeatMutStatus, VntrMutFilter, VntrMutationCall};
@@ -18,12 +20,12 @@ use crate::vcf::sanitize_vcf_token;
 pub(crate) const VCF_MUT_META: &[&str] = &[
     "##FILTER=<ID=LowDepth,Description=\"Insufficient repeat or haplotype read depth\">",
     "##FILTER=<ID=LowGQ,Description=\"GQ below the read type's floor (##tralala_low_gq_below; not on band-certain long-read calls, pass_gq.long_band_pass)\">",
-    "##FILTER=<ID=LowSupport,Description=\"Second allele at GQ <= 5 with no enclosing/IRR support or a het minor allele from at most pass_gq.thin_het_max_minor_reads reads (short), or a single spanning long read\">",
+    "##FILTER=<ID=LowSupport,Description=\"Second allele at GQ <= 5 with no enclosing/IRR support or a het minor allele from at most pass_gq.thin_het_max_minor_reads reads (short), or a single spanning long read, or reads of a possible second allele that would change STR_ZYG (long)\">",
     "##FILTER=<ID=NoReads,Description=\"No informative reads at the locus\">",
     "##FILTER=<ID=NotAssessable,Description=\"Reads present but the locus cannot be assessed (see STR_FLAGS: THIN_EVIDENCE, CAPTURE_POOL_EMPTY)\">",
     "##FILTER=<ID=SumRidge,Description=\"Supra-fragment biallelic expansion ridge\">",
     "##FILTER=<ID=MosaicSwitch,Description=\"GT is a majority homozygote replacing a het whose longer allele fits as a minority share (MOSAIC_REPCN); allelic bias can mimic it\">",
-    "##FILTER=<ID=LowerBound,Description=\"An allele longer than the reads is a lower bound (its REPCI stays the HPD that set STR_BAND): the motif GC lies outside the flank GC the sample was fitted on, and too few pure in-repeat pairs show it keeps such reads\">",
+    "##FILTER=<ID=LowerBound,Description=\"An allele longer than the reads is a lower bound (its REPCI stays the HPD that set STR_BAND): the motif GC lies outside the flank GC the sample was fitted on, and too few pure in-repeat pairs show it keeps such reads; or, in amplicon and Cas9 data, no read encloses it\">",
     "##FILTER=<ID=PoolOnly,Description=\"A supra-fragment allele sized by pooled in-repeat pairs with too few locus-anchored IRRs (STR_FLAGS=POOL_ONLY)\">",
     "##FILTER=<ID=SatelliteFlank,Description=\"Locus flank is a satellite of its motif: in-repeat pairs unusable, an allele longer than a read is a flanking lower bound (STR_FLAGS=SATELLITE_FLANK)\">",
     "##FILTER=<ID=WideCI,Description=\"An allele 95% CI spans >= 6 repeat units (imprecise length; not on band-certain long-read calls, pass_gq.long_band_pass)\">",
@@ -99,11 +101,33 @@ fn sanitize_tok(raw: &str) -> String {
     sanitize_vcf_token(raw).replace('|', "_")
 }
 
+/// The filters about the place rather than the alleles: they hold for a locus without any too.
+fn site_filters(call: &LocusCall) -> Vec<&'static str> {
+    let has = |flag: &str| call.str_flags.iter().any(|f| f == flag);
+    let mut filters = Vec::new();
+    if has(PAR_UNRESOLVED_FLAG) {
+        filters.push("ParUnresolved");
+    }
+    if has(REFERENCE_MISMATCH_FLAG) {
+        filters.push("ReferenceMismatch");
+    }
+    filters
+}
+
+/// The `FILTER` column of `filters`, `PASS` for none.
+fn joined(filters: &[&str]) -> String {
+    if filters.is_empty() {
+        "PASS".to_owned()
+    } else {
+        filters.join(";")
+    }
+}
+
 /// Computes the clinical `FILTER` string for a parent tandem-repeat `VCF` row.
 #[must_use]
 pub(crate) fn build_tr_filter(call: &LocusCall, pass_gq: PassGqParams) -> String {
     if call.ploidy == 0 || call.alleles.is_empty() {
-        return "PASS".to_owned();
+        return joined(&site_filters(call));
     }
     let rc = &call.read_counts;
     let total_ev = rc.enclosing
@@ -138,6 +162,7 @@ pub(crate) fn build_tr_filter(call: &LocusCall, pass_gq: PassGqParams) -> String
     if call.str_flags.iter().any(|f| f == POOL_SHARED_FLAG) {
         filters.push("PoolShared");
     }
+    filters.extend(site_filters(call));
     if total_ev < 4 && rc.paired_irr == 0 {
         filters.push("LowDepth");
     }
@@ -149,11 +174,7 @@ pub(crate) fn build_tr_filter(call: &LocusCall, pass_gq: PassGqParams) -> String
     {
         filters.push("WideCI");
     }
-    if filters.is_empty() {
-        "PASS".to_owned()
-    } else {
-        filters.join(";")
-    }
+    joined(&filters)
 }
 
 /// Appends supra-fragment ridge and capture lower-bound tags onto a parent `TR` `INFO` field.

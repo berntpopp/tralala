@@ -177,11 +177,9 @@ impl IrrDropout {
         ((self.n_airr + u64_to_f64(self.k_pure)) / expected).clamp(self.s_min, 1.0)
     }
 
-    /// Whether the called alleles' pure in-repeat pairs show the sample keeps pure-repeat
-    /// templates. `map`: `(anchored-IRR rate, pure-pair rate)` of each called allele at the
-    /// tables' `gc_ratio`. The anchored `IRR`s' scale `s_a` predicts `s_a · pure` pure pairs;
-    /// below `min_pure_pairs` of them the count cannot show either way.
-    pub(super) fn pure_pair_test(&self, map: &[(f64, f64)], p: &GcDropoutParams) -> PureTest {
+    /// Whether the called alleles predict at least `min_pure_pairs` pure in-repeat pairs after
+    /// scaling by the anchored `IRR` efficiency `s_a` (`map`: `(anchored-IRR, pure-pair)` rates).
+    pub(super) fn pure_pairs_powered(&self, map: &[(f64, f64)], p: &GcDropoutParams) -> bool {
         let airr: f64 = map.iter().map(|m| m.0).sum();
         let pure: f64 = map.iter().map(|m| m.1).sum();
         let s_a = if airr > 1e-9 {
@@ -189,26 +187,8 @@ impl IrrDropout {
         } else {
             1.0
         };
-        let expected = s_a * pure;
-        if expected < u64_to_f64(p.min_pure_pairs) {
-            PureTest::Underpowered
-        } else if u64_to_f64(self.k_pure) < p.min_pure_ratio * expected {
-            PureTest::Missing
-        } else {
-            PureTest::Shown
-        }
+        s_a * pure >= u64_to_f64(p.min_pure_pairs)
     }
-}
-
-/// Outcome of [`IrrDropout::pure_pair_test`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum PureTest {
-    /// As many pure pairs as the anchored `IRR`s predict: pure-repeat templates are kept.
-    Shown,
-    /// Fewer than `min_pure_ratio` of them: pure-repeat templates dropped out.
-    Missing,
-    /// Fewer than `min_pure_pairs` expected: the count shows nothing.
-    Underpowered,
 }
 
 /// The nuisance of a locus whose motif `GC` bin was not fitted, else `None` (paired-end only:
@@ -234,7 +214,7 @@ pub(super) fn irr_dropout(
 
 #[cfg(test)]
 mod tests {
-    use super::{GcDropoutParams, IrrDropout, PureTest};
+    use super::{GcDropoutParams, IrrDropout};
 
     const fn dropout(n_airr: f64, k_pure: u64) -> IrrDropout {
         IrrDropout {
@@ -282,20 +262,11 @@ mod tests {
     }
 
     #[test]
-    fn pure_pair_test_needs_power() {
+    fn pure_pairs_powered_needs_min_expected() {
         let p = GcDropoutParams::default();
-        // Deep, no dropout: 66 pure pairs where 134 anchored ones predict ~72.
-        let deep = dropout(134.0, 66).pure_pair_test(&[(0.0, 0.0), (140.0, 75.0)], &p);
-        assert_eq!(deep, PureTest::Shown);
-        // Capture GC dropout: 7 pure pairs where 90 anchored ones predict ~31.
-        let cap = dropout(90.0, 7).pure_pair_test(&[(0.0, 0.0), (209.0, 100.0)], &p);
-        assert_eq!(cap, PureTest::Missing);
-        // Allele between read and insert length: ~2 pure pairs expected, 2 seen. No power.
-        let mid = dropout(108.0, 2).pure_pair_test(&[(0.0, 0.0), (66.0, 1.8)], &p);
-        assert_eq!(mid, PureTest::Underpowered);
-        assert_eq!(
-            dropout(5.0, 0).pure_pair_test(&[(0.0, 0.0)], &p),
-            PureTest::Underpowered
-        );
+        assert!(dropout(134.0, 66).pure_pairs_powered(&[(0.0, 0.0), (140.0, 75.0)], &p));
+        assert!(dropout(90.0, 7).pure_pairs_powered(&[(0.0, 0.0), (209.0, 100.0)], &p));
+        assert!(!dropout(108.0, 2).pure_pairs_powered(&[(0.0, 0.0), (66.0, 1.8)], &p));
+        assert!(!dropout(5.0, 0).pure_pairs_powered(&[(0.0, 0.0)], &p));
     }
 }

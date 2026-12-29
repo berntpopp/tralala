@@ -1,74 +1,159 @@
 //! Locus catalogue loading for `call`, `sinks` and `validate-catalog`: packs and external catalogues.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
+use serde::Deserialize;
 use tralala_core::catalog::{
     LocusSpec, load_pack_json, merge_pack_overrides, parse_bed_catalog, parse_eh_catalog,
     parse_trgt_catalog,
 };
+use tralala_core::error::CoreError;
 
 use crate::cli::CatalogFormat;
+use crate::provenance::sha256_hex;
 
-/// `(pack file, locus)` per pack used: a pack file, or every pack in a directory with `build`.
-fn load_packs_path(path: &Path, build: &str) -> Result<Vec<(PathBuf, LocusSpec)>, String> {
-    if path.is_file() {
-        let text = fs::read_to_string(path)
-            .map_err(|e| format!("failed reading pack '{}': {e}", path.display()))?;
-        let spec = load_pack_json(&text, build)
-            .map_err(|e| format!("invalid pack '{}': {e}", path.display()))?;
-        return Ok(vec![(path.to_path_buf(), spec)]);
+/// One pack or catalogue file, recorded as it was read: a later edit cannot change its digest.
+#[derive(Debug, Clone)]
+pub(crate) struct SourceFile {
+    /// `pack` or `catalog`.
+    pub(crate) role: &'static str,
+    /// The pack's id (`None` for a catalogue).
+    pub(crate) id: Option<String>,
+    pub(crate) path: PathBuf,
+    pub(crate) size_bytes: u64,
+    pub(crate) sha256: String,
+}
+
+impl SourceFile {
+    fn new(role: &'static str, id: Option<&str>, path: &Path, text: &str) -> Self {
+        Self {
+            role,
+            id: id.map(str::to_owned),
+            path: path.to_path_buf(),
+            size_bytes: text.len() as u64,
+            sha256: sha256_hex(text.as_bytes()),
+        }
     }
-    if !path.is_dir() {
-        return Err(format!("packs path '{}' does not exist", path.display()));
+}
+
+/// The merged locus set of a run and the files it came from, packs first.
+#[derive(Debug)]
+pub(crate) struct LoadedCatalog {
+    pub(crate) loci: Vec<LocusSpec>,
+    pub(crate) sources: Vec<SourceFile>,
+}
+
+/// The text file `path`; a gzip file gets an error that says so.
+fn read_text(what: &str, path: &Path) -> Result<String, String> {
+    let bytes =
+        fs::read(path).map_err(|e| format!("failed reading {what} '{}': {e}", path.display()))?;
+    if bytes.starts_with(&[0x1f, 0x8b]) {
+        return Err(format!(
+            "{what} '{}' is gzip-compressed: decompress it first (gunzip -k)",
+            path.display()
+        ));
     }
-    let mut entries: Vec<_> = fs::read_dir(path)
-        .map_err(|e| format!("failed reading directory '{}': {e}", path.display()))?
+    String::from_utf8(bytes)
+        .map_err(|_| format!("{what} '{}' is not a UTF-8 text file", path.display()))
+}
+
+/// The genome builds a pack has coordinates on (none when the text is no pack).
+pub(crate) fn pack_builds(text: &str) -> BTreeSet<String> {
+    #[derive(Deserialize)]
+    struct Builds {
+        // As `Value`: only the keys are used, but clippy forbids a map to a zero-sized type.
+        builds: BTreeMap<String, serde_json::Value>,
+    }
+    serde_json::from_str::<Builds>(text)
+        .map(|b| b.builds.into_keys().collect())
+        .unwrap_or_default()
+}
+
+fn joined(builds: &BTreeSet<String>) -> String {
+    let names: Vec<&str> = builds.iter().map(String::as_str).collect();
+    names.join(", ")
+}
+
+/// The pack files of a directory: `<dir>/*/pack.json` and `<dir>/*.json`, by name.
+pub(crate) fn pack_files(dir: &Path) -> Result<Vec<PathBuf>, String> {
+    let mut entries: Vec<_> = fs::read_dir(dir)
+        .map_err(|e| format!("failed reading directory '{}': {e}", dir.display()))?
         .collect::<Result<Vec<_>, _>>()
         .map_err(|e| e.to_string())?;
     entries.sort_by_key(fs::DirEntry::file_name);
-
-    let mut candidate_files = Vec::new();
+    let mut files = Vec::new();
     for entry in entries {
         let p = entry.path();
         if p.is_dir() {
             let nested = p.join("pack.json");
             if nested.is_file() {
-                candidate_files.push(nested);
+                files.push(nested);
             }
         } else if p.extension().and_then(|s| s.to_str()) == Some("json") {
-            candidate_files.push(p);
+            files.push(p);
         }
     }
-    if candidate_files.is_empty() {
-        return Err(format!("no pack JSON files found in '{}'", path.display()));
+    if files.is_empty() {
+        return Err(format!("no pack JSON files found in '{}'", dir.display()));
     }
-    let mut loci = Vec::with_capacity(candidate_files.len());
-    for file_path in candidate_files {
-        let text = fs::read_to_string(&file_path)
-            .map_err(|e| format!("failed reading '{}': {e}", file_path.display()))?;
-        match load_pack_json(&text, build) {
-            Ok(spec) => loci.push((file_path, spec)),
-            // A directory is a pack set: a pack without this build is skipped, not fatal.
-            Err(e) if is_missing_build(&e, build) => {
-                let _ = writeln!(
-                    io::stderr().lock(),
-                    "tralala: note: skipping pack '{}': {e}",
-                    file_path.display()
-                );
-            }
-            Err(e) => return Err(format!("invalid pack '{}': {e}", file_path.display())),
-        }
-    }
-    Ok(loci)
+    Ok(files)
 }
 
-/// Whether pack loading failed only because the pack has no coordinates on `build`.
-// ponytail: matches the pack.rs message; a typed CoreError variant would be sturdier.
-fn is_missing_build(err: &tralala_core::error::CoreError, build: &str) -> bool {
-    err.to_string().ends_with(&format!("lacks build '{build}'"))
+type LoadedPack = (SourceFile, LocusSpec);
+
+/// The pack in one file, which must have `build`.
+fn load_pack_file(path: &Path, build: &str) -> Result<LoadedPack, String> {
+    let text = read_text("pack", path)?;
+    let spec = load_pack_json(&text, build).map_err(|e| {
+        let builds = pack_builds(&text);
+        let known = if builds.is_empty() || builds.contains(build) {
+            String::new()
+        } else {
+            format!(" (its builds: {})", joined(&builds))
+        };
+        format!("invalid pack '{}': {e}{known}", path.display())
+    })?;
+    Ok((SourceFile::new("pack", Some(&spec.id), path, &text), spec))
+}
+
+/// Every pack used: a pack file, or every pack in a directory with `build`.
+fn load_packs_path(path: &Path, build: &str) -> Result<Vec<LoadedPack>, String> {
+    if path.is_file() {
+        return load_pack_file(path, build).map(|p| vec![p]);
+    }
+    if !path.is_dir() {
+        return Err(format!("packs path '{}' does not exist", path.display()));
+    }
+    let (mut packs, mut skipped, mut known) = (Vec::new(), Vec::new(), BTreeSet::new());
+    for file in pack_files(path)? {
+        let text = read_text("pack", &file)?;
+        let builds = pack_builds(&text);
+        match load_pack_json(&text, build) {
+            Ok(spec) => packs.push((SourceFile::new("pack", Some(&spec.id), &file, &text), spec)),
+            // A directory is a pack set: a pack without this build is skipped, not fatal.
+            Err(e @ CoreError::MissingBuild { .. }) => {
+                known.extend(builds);
+                skipped.push(format!("skipping pack '{}': {e}", file.display()));
+            }
+            Err(e) => return Err(format!("invalid pack '{}': {e}", file.display())),
+        }
+    }
+    if packs.is_empty() {
+        return Err(format!(
+            "none of the {} packs in '{}' has build '{build}': pass one of their builds with -b ({})",
+            skipped.len(),
+            path.display(),
+            joined(&known)
+        ));
+    }
+    let mut err = io::stderr().lock();
+    for s in skipped {
+        let _ = writeln!(err, "tralala: note: {s}");
+    }
+    Ok(packs)
 }
 
 fn detect_catalog_format(path: &Path, text: &str, requested: CatalogFormat) -> CatalogFormat {
@@ -100,9 +185,8 @@ fn load_catalog_file(
     path: &Path,
     fmt: CatalogFormat,
     build: &str,
-) -> Result<Vec<LocusSpec>, String> {
-    let text = fs::read_to_string(path)
-        .map_err(|e| format!("failed reading catalog '{}': {e}", path.display()))?;
+) -> Result<(SourceFile, Vec<LocusSpec>), String> {
+    let text = read_text("catalog", path)?;
     let resolved = detect_catalog_format(path, &text, fmt);
     let res = match resolved {
         CatalogFormat::Pack => load_pack_json(&text, build).map(|s| vec![s]),
@@ -110,46 +194,32 @@ fn load_catalog_file(
         CatalogFormat::Trgt => parse_trgt_catalog(&text),
         CatalogFormat::Bed | CatalogFormat::Auto => parse_bed_catalog(&text),
     };
-    res.map_err(|e| format!("catalog parse error in '{}': {e}", path.display()))
+    let loci = res.map_err(|e| format!("catalog parse error in '{}': {e}", path.display()))?;
+    Ok((SourceFile::new("catalog", None, path, &text), loci))
 }
 
+/// The packs at `packs` and the lines of `catalog` that no pack covers.
 pub(crate) fn load_combined_catalog(
     packs: Option<&Path>,
     catalog: Option<&Path>,
     fmt: CatalogFormat,
     build: &str,
-) -> Result<Vec<LocusSpec>, String> {
-    load_catalog_and_packs(packs, catalog, fmt, build).map(|(loci, _)| loci)
-}
-
-/// `(pack id, pack file)` of every pack used.
-pub(crate) type PackFiles = Vec<(String, PathBuf)>;
-
-/// [`load_combined_catalog`] plus `(pack id, pack file)` of every pack used.
-pub(crate) fn load_catalog_and_packs(
-    packs: Option<&Path>,
-    catalog: Option<&Path>,
-    fmt: CatalogFormat,
-    build: &str,
-) -> Result<(Vec<LocusSpec>, PackFiles), String> {
-    let (files, pack_loci): (Vec<_>, Vec<_>) = packs
-        .map(|p| load_packs_path(p, build))
-        .transpose()?
-        .unwrap_or_default()
-        .into_iter()
-        .map(|(f, spec)| ((spec.id.clone(), f), spec))
-        .unzip();
-    let cat_loci = catalog
+) -> Result<LoadedCatalog, String> {
+    let loaded = packs.map(|p| load_packs_path(p, build)).transpose()?;
+    let (mut sources, pack_loci): (Vec<_>, Vec<_>) = loaded.unwrap_or_default().into_iter().unzip();
+    let lines = catalog
         .map(|c| load_catalog_file(c, fmt, build))
         .transpose()?;
+    let (file, cat_loci) = lines.map_or((None, Vec::new()), |(f, l)| (Some(f), l));
+    sources.extend(file);
     // A pack replaces the catalog line for the same locus (#7, #33, design §4.4).
-    let all = merge_pack_overrides(pack_loci, cat_loci.unwrap_or_default())
+    let loci = merge_pack_overrides(pack_loci, cat_loci)
         .map_err(|e| format!("pack set on build {build}: {e}"))?;
-    if all.is_empty() {
+    if loci.is_empty() {
         return Err("catalog contains 0 loci".to_owned());
     }
-    let mut seen_ids = HashSet::with_capacity(all.len());
-    for loc in &all {
+    let mut seen_ids = HashSet::with_capacity(loci.len());
+    for loc in &loci {
         if !seen_ids.insert(loc.id.as_str()) {
             return Err(format!(
                 "duplicate locus ID '{}' in combined catalog",
@@ -157,5 +227,25 @@ pub(crate) fn load_catalog_and_packs(
             ));
         }
     }
-    Ok((all, files))
+    Ok(LoadedCatalog { loci, sources })
+}
+
+/// Most strand warnings written in full.
+const MAX_STRAND_NOTES: usize = 10;
+
+/// Writes the strand `notes` of the loci as warnings, the first
+/// [`MAX_STRAND_NOTES`] in full.
+pub(crate) fn warn_opposite_strands(notes: impl Iterator<Item = String>) {
+    let mut err = io::stderr().lock();
+    let mut n = 0_usize;
+    for note in notes {
+        n += 1;
+        if n <= MAX_STRAND_NOTES {
+            let _ = writeln!(err, "tralala: warning: {note}");
+        }
+    }
+    if n > MAX_STRAND_NOTES {
+        let more = n - MAX_STRAND_NOTES;
+        let _ = writeln!(err, "tralala: warning: {more} more loci like these");
+    }
 }

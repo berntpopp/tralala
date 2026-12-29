@@ -233,6 +233,26 @@ fn panel_locus_depth_infers_xy_at_half_x_depth_and_xx_at_equal_depth() -> Result
     Ok(())
 }
 
+/// Reads the sequencer failed (`0x200`) or that repeat another (`0x400`) are no depth: 20 of
+/// each on every `chrX` locus would read `XY` as `XX`.
+#[test]
+fn qc_fail_and_duplicate_reads_add_no_locus_depth() -> Result<(), String> {
+    let p = SexInferenceParams::default();
+    let (loci, mut bags) = panel_loci(12, 4, |x| if x { 20 } else { 40 })?;
+    for (l, bag) in loci.iter().zip(&mut bags).filter(|b| b.0.chrom == "chrX") {
+        for flag in [0x200, 0x400] {
+            for r in bag.to_records().into_iter().take(20) {
+                bag.push(RawReadRecord { flag, ..r });
+            }
+        }
+        assert_eq!(bag.len(), 60, "{}", l.id);
+    }
+    let (k, ratio) = infer_sex_from_locus_depth(&loci, &bags, &p).ok_or("no inference")?;
+    assert_eq!(k, Karyotype::Xy);
+    assert!((ratio - 0.5).abs() < 1e-9, "{ratio}");
+    Ok(())
+}
+
 #[test]
 fn too_few_panel_loci_keep_the_xx_fallback() -> Result<(), String> {
     let p = SexInferenceParams::default();

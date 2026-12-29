@@ -4,12 +4,20 @@ use crate::catalog::UnitDef;
 use crate::num::{f64_to_u32_clamped, usize_to_f64};
 use crate::seq::base_to_2bit;
 
+/// Votes of the observed slices of one length.
+#[derive(Debug, Clone)]
+struct LenVotes {
+    len: usize,
+    /// Mean-quality weight, to pick the modal unit length.
+    weight: f64,
+    /// Per position: quality-weighted `A`/`C`/`G`/`T` votes and the best voting quality.
+    cols: Vec<([u32; 4], u32)>,
+}
+
 #[derive(Debug, Default, Clone)]
 pub(super) struct UnitPileupSlot {
-    /// Per-(candidate_seq_len) mean-quality weight to pick the modal unit length cleanly.
-    len_weights: Vec<(usize, f64)>,
-    /// Observed `(subseq, quals)` slices mapped to this unit slot.
-    observations: Vec<(Vec<u8>, Vec<u8>)>,
+    /// Votes per observed slice length, in first-seen order.
+    len_votes: Vec<LenVotes>,
     /// Votes per local `UnitDef` index for template tie-breaking.
     unit_votes: Vec<u32>,
 }
@@ -17,8 +25,7 @@ pub(super) struct UnitPileupSlot {
 impl UnitPileupSlot {
     pub(super) fn new(num_units: usize) -> Self {
         Self {
-            len_weights: Vec::new(),
-            observations: Vec::new(),
+            len_votes: Vec::new(),
             unit_votes: vec![0; num_units],
         }
     }
@@ -29,12 +36,24 @@ impl UnitPileupSlot {
         }
         let w_sum: u32 = quals.iter().map(|&q| u32::from(q.max(5))).sum();
         let mean_w = f64::from(w_sum) / usize_to_f64(seq.len().max(1));
-        if let Some(entry) = self.len_weights.iter_mut().find(|(l, _)| *l == seq.len()) {
-            entry.1 += mean_w;
-        } else {
-            self.len_weights.push((seq.len(), mean_w));
+        let known = self.len_votes.iter().position(|v| v.len == seq.len());
+        let i = known.unwrap_or(self.len_votes.len());
+        if known.is_none() {
+            self.len_votes.push(LenVotes {
+                len: seq.len(),
+                weight: 0.0,
+                cols: vec![([0; 4], 0); seq.len()],
+            });
         }
-        self.observations.push((seq.to_vec(), quals.to_vec()));
+        let votes = &mut self.len_votes[i];
+        votes.weight += mean_w;
+        for (pos, (&b, col)) in seq.iter().zip(&mut votes.cols).enumerate() {
+            if let Some(bi) = base_to_2bit(b) {
+                let q = u32::from(quals.get(pos).copied().unwrap_or(30).max(5));
+                col.0[usize::from(bi)] += q;
+                col.1 = col.1.max(q);
+            }
+        }
     }
 
     /// The slot's unit by quality-weighted base votes. The template base adds `1`; at a lone
@@ -57,8 +76,8 @@ impl UnitPileupSlot {
         let tmpl = &units[best_u].seq;
         let mut modal_len = tmpl.len();
         let mut best_lw = (-1.0_f64, 0_usize);
-        for &(len, w) in &self.len_weights {
-            let key = (w, usize::from(len == tmpl.len()));
+        for &LenVotes { len, weight, .. } in &self.len_votes {
+            let key = (weight, usize::from(len == tmpl.len()));
             if key
                 .0
                 .total_cmp(&best_lw.0)
@@ -70,7 +89,7 @@ impl UnitPileupSlot {
             }
         }
 
-        let off_len = self.len_weights.iter().map(|lw| lw.1).sum::<f64>() - best_lw.0.max(0.0);
+        let off_len = self.len_votes.iter().map(|v| v.weight).sum::<f64>() - best_lw.0.max(0.0);
         let tie = tie_to_template.then(|| f64_to_u32_clamped(off_len));
         (0..modal_len)
             .map(|pos| self.vote_base(pos, (modal_len, tmpl), tie))
@@ -84,21 +103,15 @@ impl UnitPileupSlot {
         (modal_len, tmpl): (usize, &[u8]),
         tie: Option<u32>,
     ) -> (u8, u8) {
-        let mut base_w = [0_u32; 4];
+        let (mut base_w, top_q) = (self.len_votes.iter())
+            .find(|v| v.len == modal_len)
+            .map_or(([0; 4], 0), |v| v.cols[pos]);
         let tmpl_bi = tmpl
             .get(pos)
             .and_then(|&b| base_to_2bit(b))
             .map(usize::from);
         if let Some(bi) = tmpl_bi {
             base_w[bi] += 1;
-        }
-        let mut top_q = 0_u32;
-        for (obs_s, obs_q) in self.observations.iter().filter(|o| o.0.len() == modal_len) {
-            if let Some(bi) = base_to_2bit(obs_s[pos]) {
-                let q = u32::from(obs_q.get(pos).copied().unwrap_or(30).max(5));
-                base_w[usize::from(bi)] += q;
-                top_q = top_q.max(q);
-            }
         }
         let mut pick_w = base_w;
         if let (Some(bi), Some(off)) = (tmpl_bi, tie) {

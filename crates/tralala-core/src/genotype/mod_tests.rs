@@ -130,6 +130,7 @@ fn branch_pruner_keeps_partial_supported_rare_class() {
             class_fit: Vec::new(),
             units: Vec::new(),
             unique_anchor: true,
+            open_end: None,
             from_seg0: true,
         }],
         ..ClassifiedFragments::default()
@@ -400,5 +401,57 @@ fn predecomposed_vntr_consensus_matches_fresh_consensus() -> Result<(), String> 
         build_motif_guided_consensus_predecomposed(&locus, dec.branch_idx, 5, pre_reads, &mut sc)
             .map_err(|e| e.to_string())?;
     assert_eq!(fresh, pre);
+    Ok(())
+}
+
+/// #10e: pass 1 (`initial_locus_motif_weights`) must filter `off_target` reads before
+/// classifying fragments so off-target recruits never enter short-read `ShortPrep`.
+#[test]
+fn pass1_filters_off_target_reads() -> Result<(), String> {
+    let mut rng = crate::rng::RngStream::new(19, "PASS1_OFFTARGET");
+    let mut rand = |n: usize| -> Vec<u8> {
+        (0..n)
+            .map(|_| b"ACGT"[usize::try_from(rng.below(4)).unwrap_or(0)])
+            .collect()
+    };
+    let (lf, rf) = (rand(300), rand(300));
+    let win = [&lf[..], &b"CAG".repeat(15), &rf[..]].concat();
+    let bed = "chr1\t300\t345\tID=T;MOTIFS=CAG;STRUC=(CAG)n\n";
+    let locus = parse_trgt_catalog(bed)
+        .map_err(|e| e.to_string())?
+        .remove(0);
+    let ref_ctx = LocusRefContext::from_window(&locus, 0, &win).map_err(|e| e.to_string())?;
+    let off = RawReadRecord {
+        qname: b"off_target_encl".to_vec(),
+        seq: win[250..400].to_vec(),
+        qual: vec![37; 150],
+        ref_id: -1,
+        pos0: -1,
+        end0: -1,
+        next_ref_id: -1,
+        next_pos0: -1,
+        flag: 0x4,
+        off_target: true,
+        ..RawReadRecord::default()
+    };
+    let cfg = GenotypeConfig {
+        tech: super::TechMode::ShortRead,
+        assay: super::AssayMode::Wgs,
+        ..GenotypeConfig::default()
+    };
+    let inp = LocusHarvestInput {
+        locus: &locus,
+        ref_ctx: &ref_ctx,
+        reads: std::slice::from_ref(&off),
+    };
+    let fams = crate::degenerate::catalogue_families(std::iter::once(&locus));
+    let mut scratch = DecompScratch::new();
+    let (_, _, _, prep) = initial_locus_motif_weights(&inp, &cfg, &mut scratch, &fams);
+    let prep = prep.ok_or("expected ShortPrep")?;
+    assert_eq!(
+        prep.frags.enclosing.len(),
+        0,
+        "off_target read leaked into pass-1 ShortPrep"
+    );
     Ok(())
 }

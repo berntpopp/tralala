@@ -133,12 +133,11 @@ pub fn assemble_pack_segments_to_ref_plus(
     out
 }
 
-/// Bundled pack-space repeat slice, optional base qualities, and optional pruning floor.
+/// Bundled pack-space repeat slice and optional base qualities.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct PackSliceView<'a> {
     pub(crate) seq: &'a [u8],
     pub(crate) quals: Option<&'a [u8]>,
-    pub(crate) min_ln_likelihood: f64,
 }
 
 /// Precomputed `(ln_match, ln_mismatch)` emission log-probabilities for Phred `q` in `0..=93`.

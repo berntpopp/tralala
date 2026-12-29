@@ -40,12 +40,11 @@ fn odd_base_index(seq: &[u8]) -> Option<usize> {
     }
 }
 
-/// Cyclic unit-wraparound index slices for a `Repeat` segment.
+/// Cyclic unit-wraparound index range into [`StateGraphBuffers`] for a `Repeat` segment.
 #[derive(Debug, Clone)]
 pub(crate) struct RepeatWrapMeta {
     pub(crate) seg_idx: usize,
-    pub(crate) first_states: Vec<u16>,
-    pub(crate) last_states: Vec<u16>,
+    pub(crate) units: Range<usize>,
     pub(crate) floor_ln: f64,
 }
 
@@ -62,6 +61,8 @@ struct GraphBuilder<'a> {
     states: &'a mut Vec<BaseState>,
     entry_edges: &'a mut Vec<(u16, f64)>,
     exit_edges: &'a mut Vec<(u16, f64)>,
+    repeat_first_states: &'a mut Vec<u16>,
+    repeat_last_states: &'a mut Vec<u16>,
     flip: bool,
     is_partial: bool,
 }
@@ -105,8 +106,7 @@ impl GraphBuilder<'_> {
         let s16 = u16::try_from(seg_idx).unwrap_or(0);
         let in_edge_start = self.entry_edges.len();
         let out_edge_start = self.exit_edges.len();
-        let mut first_states = Vec::with_capacity(units.len());
-        let mut last_states = Vec::with_capacity(units.len());
+        let unit_start = self.repeat_first_states.len();
 
         for (u_i, u) in units.iter().enumerate() {
             let u16_i = u16::try_from(u_i).unwrap_or(0);
@@ -117,8 +117,8 @@ impl GraphBuilder<'_> {
                 is_unit: true,
             });
             let (f_st, l_st) = self.push_block(s16, &u.seq, tag);
-            first_states.push(f_st);
-            last_states.push(l_st);
+            self.repeat_first_states.push(f_st);
+            self.repeat_last_states.push(l_st);
             self.entry_edges.push((f_st, start_ln[u_i]));
             let exit_pen =
                 if self.is_partial || end_states.is_empty() || end_states.contains(&u16_i) {
@@ -135,8 +135,7 @@ impl GraphBuilder<'_> {
             exits: out_edge_start..self.exit_edges.len(),
             repeat_wrap: Some(RepeatWrapMeta {
                 seg_idx,
-                first_states,
-                last_states,
+                units: unit_start..self.repeat_first_states.len(),
                 floor_ln,
             }),
         }
@@ -240,6 +239,8 @@ pub(crate) struct StateGraphBuffers {
     pub(crate) seg_meta: Vec<SegMeta>,
     pub(crate) entry_edges: Vec<(u16, f64)>,
     pub(crate) exit_edges: Vec<(u16, f64)>,
+    pub(crate) repeat_first_states: Vec<u16>,
+    pub(crate) repeat_last_states: Vec<u16>,
 }
 
 /// Populates flattened `BaseState` nodes and boundary edges into `bufs`.
@@ -253,11 +254,15 @@ pub(crate) fn compile_branch_graph(
     bufs.seg_meta.clear();
     bufs.entry_edges.clear();
     bufs.exit_edges.clear();
+    bufs.repeat_first_states.clear();
+    bufs.repeat_last_states.clear();
 
     let mut gb = GraphBuilder {
         states: &mut bufs.states,
         entry_edges: &mut bufs.entry_edges,
         exit_edges: &mut bufs.exit_edges,
+        repeat_first_states: &mut bufs.repeat_first_states,
+        repeat_last_states: &mut bufs.repeat_last_states,
         flip,
         is_partial,
     };

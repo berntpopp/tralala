@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use super::short::AllocatedIrrEvidence;
 use super::{
     CalledAllele, GenotypeConfig, LocalPairs, LocusCall, LocusSource, ShortPrep,
-    genotype_locus_internal,
+    genotype_locus_internal, prep_needs_reads, with_locus_input,
 };
 use crate::num::{f64_to_u32_clamped, usize_to_f64};
 
@@ -112,6 +112,24 @@ pub(super) fn prep_facts(preps: &[Option<ShortPrep>]) -> Vec<(f64, Alloc)> {
         .collect()
 }
 
+/// The pass-1 state of the loci [`flag_shared`] may re-run: those whose pool label another locus
+/// takes too. The final calls use up the rest.
+pub(super) fn rerun_preps(
+    allocs: &[Alloc],
+    preps: &[Option<ShortPrep>],
+    cfg: &GenotypeConfig,
+) -> BTreeMap<usize, ShortPrep> {
+    let ps = cfg.short_model.sink_gate.pool_shared;
+    if !ps.enabled {
+        return BTreeMap::new();
+    }
+    let shared = holders(allocs, &vec![true; allocs.len()], ps.min_label_frac);
+    let loci: BTreeSet<usize> = shared.into_values().flatten().collect();
+    (loci.into_iter())
+        .filter_map(|i| Some((i, preps.get(i)?.clone()?)))
+        .collect()
+}
+
 /// Reads pin the longest allele (`lo..=hi`) when both re-runs call it and neither moves it
 /// out: its own reads do not fall below `lo`, the whole pool does not push past `hi`. A
 /// re-run with no call pins nothing.
@@ -125,7 +143,7 @@ fn pinned((own, whole): (&Cns, &Cns), (lo, hi): (u32, u32)) -> bool {
 fn pool_bounds<S: LocusSource>(
     src: &S,
     cfg: &GenotypeConfig,
-    (call, eta): (&LocusCall, f64),
+    (call, eta, prep): (&LocusCall, f64, Option<&ShortPrep>),
     (own, whole): (Alloc, Alloc),
 ) -> Option<(Cns, Cns)> {
     let k = longest(call)?;
@@ -134,7 +152,9 @@ fn pool_bounds<S: LocusSource>(
             extra_counts,
             capture_efficiency: eta,
         };
-        src.with_input(|inp| cns(&genotype_locus_internal(inp, cfg, &alloc, None)))
+        with_locus_input(src, prep_needs_reads(src.locus(), prep), |inp| {
+            cns(&genotype_locus_internal(inp, cfg, &alloc, prep.cloned()))
+        })
     };
     let runs = (redo(own), redo(whole));
     let span = (call.alleles[k].ci_lo, call.alleles[k].ci_hi);
@@ -160,12 +180,12 @@ fn widen(call: &mut LocusCall, read_len: f64, (own, whole): &(Cns, Cns)) {
 }
 
 /// Flags (`POOL_SHARED`) the loci of each pool label that two or more pool-sized loci share,
-/// widening each one ([`widen`]). `facts`: [`prep_facts`].
+/// widening each one ([`widen`]). `facts`: [`prep_facts`]; `preps`: [`rerun_preps`].
 pub(super) fn flag_shared<S: LocusSource>(
     inputs: &[S],
     cfg: &GenotypeConfig,
     (allocs, facts, eta): (&[Alloc], &[(f64, Alloc)], f64),
-    mut calls: Vec<LocusCall>,
+    (mut calls, preps): (Vec<LocusCall>, BTreeMap<usize, ShortPrep>),
 ) -> Vec<LocusCall> {
     let ps = cfg.short_model.sink_gate.pool_shared;
     if !ps.enabled {
@@ -179,7 +199,7 @@ pub(super) fn flag_shared<S: LocusSource>(
     let bounds: BTreeMap<usize, (Cns, Cns)> = (loci.into_par_iter())
         .filter_map(|i| {
             let runs = (facts[i].1.clone(), whole_alloc(i, allocs, &shared));
-            pool_bounds(&inputs[i], cfg, (&calls[i], eta), runs).map(|b| (i, b))
+            pool_bounds(&inputs[i], cfg, (&calls[i], eta, preps.get(&i)), runs).map(|b| (i, b))
         })
         .collect();
     // ponytail: a pinned holder's pairs still count in the others' whole pool (wider CI only).
@@ -197,7 +217,7 @@ pub(super) fn flag_shared<S: LocusSource>(
     calls
 }
 
-/// `meta` plus the `PoolShared` `FILTER` line (and the `THIN_PM1`, `EXPANSION_EVIDENCE`, `PARTIAL_CLASS_<CLASS>` flag lines) when a call
+/// `meta` plus the `PoolShared` and `ParUnresolved` `FILTER` lines (and the `THIN_PM1`, `LONGER_READS`, `EXPANSION_EVIDENCE`, `PARTIAL_CLASS_<CLASS>` flag lines) when a call
 /// carries the flag.
 pub(crate) fn header_meta(meta: &[String], calls: &[LocusCall]) -> Vec<String> {
     let used = |flag: &str| (calls.iter()).any(|c| c.str_flags.iter().any(|f| f == flag));
@@ -205,6 +225,8 @@ pub(crate) fn header_meta(meta: &[String], calls: &[LocusCall]) -> Vec<String> {
     out.extend(used(POOL_SHARED_FLAG).then(|| POOL_SHARED_META.to_owned()));
     let thin = super::pass_gq::THIN_PM1_FLAG;
     out.extend(used(thin).then(|| super::pass_gq::THIN_PM1_META.to_owned()));
+    let longer = super::amplicon_bound::LONGER_READS_FLAG;
+    out.extend(used(longer).then(|| super::amplicon_bound::LONGER_READS_META.to_owned()));
     let hemi = super::hemizygous::HEMIZYGOUS_FLAG;
     out.extend(used(hemi).then(|| super::hemizygous::HEMIZYGOUS_META.to_owned()));
     if calls.iter().any(|c| c.hemi_test.is_some()) {
@@ -212,8 +234,13 @@ pub(crate) fn header_meta(meta: &[String], calls: &[LocusCall]) -> Vec<String> {
     }
     let tie = super::paralog_tie::PARALOG_UNRESOLVED_FLAG;
     out.extend(used(tie).then(|| super::paralog_tie::PARALOG_UNRESOLVED_META.to_owned()));
+    let par = super::par_split::PAR_UNRESOLVED_FLAG;
+    out.extend(used(par).then(|| super::par_split::PAR_UNRESOLVED_META.to_owned()));
+    let odd = super::reference_mismatch::REFERENCE_MISMATCH_FLAG;
+    out.extend(used(odd).then(|| super::reference_mismatch::REFERENCE_MISMATCH_META.to_owned()));
     let ev = super::expansion_evidence::EXPANSION_EVIDENCE_FLAG;
     out.extend(used(ev).then(|| super::expansion_evidence::EXPANSION_EVIDENCE_META.to_owned()));
+    out.extend(super::long::second_allele::header_lines(calls));
     let partial = super::short::PARTIAL_CLASS_FLAG;
     let classes: BTreeSet<&str> = (calls.iter().flat_map(|c| &c.str_flags))
         .filter(|f| f.starts_with(partial))

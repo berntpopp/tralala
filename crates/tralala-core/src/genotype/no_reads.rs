@@ -112,7 +112,7 @@ pub(crate) fn drop_unenclosed(
             < p.unenclosed_allele_min_period
                 .saturating_mul(g.repcn.max(1))
         {
-            return Unenclosed::Kept;
+            continue;
         }
         // A lower bound (past `open_bp`) or a mosaic allele is no point length reads contradict.
         let bound = open_bp.is_some_and(|o| b.allele_bp > o) || b.somatic_sd.is_some();
@@ -683,5 +683,18 @@ mod tests {
             super::drop_unenclosed(p, (&enc, &[], 151.0), (&mut a, None))
         );
         assert_eq!(a[1].repcn, 21);
+    }
+
+    /// Regression (#9d): a 0-unit phantom in slot 1 must not abort the loop before checking
+    /// `(bad = 1, good = 0)`.
+    #[test]
+    fn unenclosed_zero_unit_phantom_in_slot_one_is_dropped() {
+        let p = super::NoReadsParams::DEFAULT;
+        let mut a = vec![al_bp(10, 30), al_bp(0, 0)];
+        assert_eq!(
+            super::drop_unenclosed(p, (&[10; 16], &[], 151.0), (&mut a, None)),
+            super::Unenclosed::Dropped
+        );
+        assert_eq!((a[0].repcn, a[1].repcn), (10, 10));
     }
 }

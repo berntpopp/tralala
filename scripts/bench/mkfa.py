@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 # mkfa.py: per-slice N-padded FASTA (real contig name, region at true offset, full contig length from BAM @SQ) like edge2/fa
 import glob, os, subprocess, sys
-OUT = os.path.expanduser("~/work/tmp/cdbg/fa")
+OUT = os.path.expanduser("~/development/_data/work/tmp/cdbg/fa")
+os.makedirs(OUT, exist_ok=True)
 W = 70
 def write(src, bam, dst):
     lines = open(src).read().split("\n")
@@ -22,7 +23,7 @@ def write(src, bam, dst):
     subprocess.run(["samtools", "faidx", dst], check=True)
     return f"{chrom}:{start}-{end} LN={ln}"
 for i, suf in enumerate(["", "2", "3", "4", "5", "6", "7"]):
-    for d in sorted(glob.glob(os.path.expanduser(f"~/work/tmp/short_slices{suf}/*/"))):
+    for d in sorted(glob.glob(os.path.expanduser(f"~/development/_data/work/tmp/short_slices{suf}/*/"))):
         L = os.path.basename(d.rstrip("/")); dst = f"{OUT}/s{suf}.{L}.fa"
         src = glob.glob(d + "*.region.fa")
         if len(src) != 1: print(f"s{suf}/{L} nofa"); continue
