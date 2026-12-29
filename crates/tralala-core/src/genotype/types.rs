@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use crate::automaton::FrameshiftCall;
 use crate::catalog::{Karyotype, LocusSpec};
 use crate::error::CoreError;
+use crate::genotype::batch::RefWindow;
 use crate::genotype::params::ShortModelParams;
 use crate::num::{u32_to_f64, usize_to_f64};
 use crate::repeat_mut::RepeatMutReport;
@@ -323,8 +324,8 @@ pub struct LocusRefContext {
     pub win_start0: u64,
     /// 0-based exclusive end coordinate of `ref_window` (`win_start0 + ref_window.len()`).
     pub win_end0: u64,
-    /// Uppercase reference DNA across `[win_start0, win_end0)`.
-    pub ref_window: Vec<u8>,
+    /// Uppercase reference DNA across `[win_start0, win_end0)` (shared contig slab slice).
+    pub ref_window: RefWindow,
     /// Unpatched `VCF` `REF` sequence (`ref[locus.start0 - 1 .. locus.end]` when `start0 > 0`).
     pub ref_bases: Vec<u8>,
     /// `true` when `ref_bases[0]` is the 1-based `VCF` padding base at `locus.start0 - 1`.
@@ -338,37 +339,34 @@ impl LocusRefContext {
         win_start0: u64,
         raw_window: &[u8],
     ) -> Result<Self, CoreError> {
-        let ref_window: Vec<u8> = raw_window.iter().copied().map(normalize_base).collect();
+        let norm: Vec<u8> = raw_window.iter().copied().map(normalize_base).collect();
+        Self::from_shared_window(locus, win_start0, RefWindow::from_vec(norm))
+    }
+
+    /// Builds a validated `LocusRefContext` from an already-normalized shared [`RefWindow`].
+    pub fn from_shared_window(
+        locus: &LocusSpec,
+        win_start0: u64,
+        ref_window: RefWindow,
+    ) -> Result<Self, CoreError> {
         let win_end0 = win_start0 + (ref_window.len() as u64);
-        let has_pad_base = locus.start0 > 0;
-        let vcf_start0 = locus.start0.saturating_sub(1);
+        let (has_pad_base, vcf_start0) = (locus.start0 > 0, locus.start0.saturating_sub(1));
         if vcf_start0 < win_start0 || locus.end > win_end0 {
             return Err(CoreError::InvalidCatalog(format!(
-                "locus '{}' [{}, {}) outside reference window [{win_start0}, {win_end0})",
-                locus.id, vcf_start0, locus.end
+                "locus '{}' [{vcf_start0}, {}) outside reference window [{win_start0}, {win_end0})",
+                locus.id, locus.end
             )));
         }
         let s = usize::try_from(vcf_start0 - win_start0).unwrap_or(0);
         let e = usize::try_from(locus.end - win_start0).unwrap_or(0);
+        let ref_bases = ref_window[s..e].to_vec();
         Ok(Self {
             win_start0,
             win_end0,
-            ref_bases: ref_window[s..e].to_vec(),
             ref_window,
+            ref_bases,
             has_pad_base,
         })
-    }
-
-    /// Returns `(left_flank, right_flank)` slices immediately flanking `[locus.start0, locus.end)`.
-    #[must_use]
-    pub fn flanks(&self, locus: &LocusSpec) -> (&[u8], &[u8]) {
-        let rel_s = usize::try_from(locus.start0.saturating_sub(self.win_start0))
-            .unwrap_or(0)
-            .min(self.ref_window.len());
-        let rel_e = usize::try_from(locus.end.saturating_sub(self.win_start0))
-            .unwrap_or(0)
-            .min(self.ref_window.len());
-        (&self.ref_window[..rel_s], &self.ref_window[rel_e..])
     }
 }
 
