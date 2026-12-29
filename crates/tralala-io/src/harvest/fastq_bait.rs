@@ -404,9 +404,6 @@ fn score_pair<'a>(
     env: &PairedFastqEnv<'a>,
     scratch: &mut CandidateScratch,
 ) -> Scored<'a> {
-    if let Some(motif) = pair_pure_irr(v1.seq, v2.seq, env.motif_table) {
-        return Scored::Irr(motif);
-    }
     scratch.next_epoch();
     scratch.mark_seq(v1.seq, env.index);
     scratch.mark_seq(v2.seq, env.index);
@@ -414,14 +411,15 @@ fn score_pair<'a>(
     for &i in scratch.sorted_hits() {
         let mut r1 = fastq_view_to_raw(v1, 0x1 | 0x40, (env.index, i));
         let mut r2 = fastq_view_to_raw(v2, 0x1 | 0x80, (env.index, i));
-        link_paired_raw_records(&mut r1, &mut r2, &env.loci[i]);
-        reads.extend([(i, HeldRead::new(r1)), (i, HeldRead::new(r2))]);
+        if !r1.is_unmapped() || !r2.is_unmapped() {
+            link_paired_raw_records(&mut r1, &mut r2, &env.loci[i]);
+            reads.extend([(i, HeldRead::new(r1)), (i, HeldRead::new(r2))]);
+        }
     }
-    if reads.is_empty() {
-        Scored::Nothing
-    } else {
-        Scored::Loci(reads)
+    if !reads.is_empty() {
+        return Scored::Loci(reads);
     }
+    pair_pure_irr(v1.seq, v2.seq, env.motif_table).map_or(Scored::Nothing, Scored::Irr)
 }
 
 #[cfg(test)]
