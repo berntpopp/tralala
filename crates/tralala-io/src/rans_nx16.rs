@@ -68,7 +68,13 @@ impl<'a> Src<'a> {
 
 /// Decodes one rANS Nx16 stream; `len` is used only when the stream carries no size.
 pub(crate) fn decode(src: &[u8], len: usize) -> Result<Vec<u8>> {
-    decode_from(&mut Src(src), len, true)
+    let t0 = crate::io_stats::dbg_enabled().then(std::time::Instant::now);
+    let out = decode_from(&mut Src(src), len, true)?;
+    let ns = t0.map_or(0, |t| {
+        u64::try_from(t.elapsed().as_nanos()).unwrap_or(u64::MAX)
+    });
+    crate::io_stats::add_cram_rans_nx16(src.len(), out.len(), ns);
+    Ok(out)
 }
 
 fn decode_from(src: &mut Src<'_>, len: usize, stripe_ok: bool) -> Result<Vec<u8>> {
