@@ -33,7 +33,7 @@ th button{border:0;background:none;padding:0;font-weight:600;color:inherit;font-
 g.rd.x{display:none}.all g.rd.x{display:inline}
 g.rd.hl>rect{stroke:#E8A100;stroke-width:2}circle.hl{fill:#E8A100;stroke:#E8A100}
 tr[hidden]{display:none}
-@page{size:A4;margin:12mm}@media print{.ctl{display:none!important}.calls{min-width:0!important;font-size:11px}.tw{overflow:visible!important}.zw{overflow:visible!important}.zi{width:100%!important}.wrap{padding:0!important}figure,.pile{break-inside:avoid}section{break-before:auto}}";
+@page{size:A4;margin:12mm}@media print{.ctl{display:none!important}tr[hidden]{display:table-row!important}.calls{min-width:0!important;font-size:11px}.tw{overflow:visible!important}.zw{overflow:visible!important}.zi{width:100%!important}.wrap{padding:0!important}figure,.pile{break-inside:avoid}section{break-before:auto}}";
 
 /// The one page script: progressive enhancement only, the page reads the same without it.
 pub(super) const SCRIPT: &str = include_str!("report.js");
