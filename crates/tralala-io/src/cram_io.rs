@@ -9,9 +9,11 @@ use std::sync::{Arc, Mutex};
 
 use noodles_cram as cram;
 use noodles_fasta as fasta;
+use noodles_sam as sam;
 use rustc_hash::FxHashMap;
 
 use crate::IoError;
+use crate::bam::{BamContig, BamHeader, encode_bam_header};
 use crate::fasta::IndexedFasta;
 
 /// Read buffer of the `CRAM` file and the `FASTA` reference: a container or a contig is read in
@@ -628,6 +630,40 @@ pub(crate) fn run_ends(starts: &[u64], offsets: &[u64]) -> Vec<Option<u64>> {
     }
     ends.reverse();
     ends
+}
+
+pub(super) fn placed_slices(index: &cram::crai::Index) -> (Vec<(usize, u64, u64, u64)>, u64) {
+    let mut slices: Vec<(usize, u64, u64, u64)> = index
+        .iter()
+        .filter_map(|r| {
+            let id = r.reference_sequence_id()?;
+            let start0 = u64::try_from(usize::from(r.alignment_start()?))
+                .ok()?
+                .saturating_sub(1);
+            let span = u64::try_from(r.alignment_span()).ok()?;
+            Some((id, start0, start0.saturating_add(span), r.slice_length()))
+        })
+        .collect();
+    slices.sort_unstable();
+    let widest = slices.iter().map(|x| x.2 - x.1).max().unwrap_or(0);
+    (slices, widest)
+}
+
+pub(super) fn bam_header_from_sam(h: &sam::Header) -> Result<BamHeader, IoError> {
+    let mut text = sam::io::Writer::new(Vec::new());
+    text.write_header(h)?;
+    let sam_text = String::from_utf8_lossy(text.get_ref()).into_owned();
+    let contigs: Vec<BamContig> = h
+        .reference_sequences()
+        .iter()
+        .map(|(name, rs)| BamContig {
+            name: String::from_utf8_lossy(name).into_owned(),
+            len: u64::try_from(rs.length().get()).unwrap_or(0),
+        })
+        .collect();
+    let mut buf = Vec::new();
+    encode_bam_header(&mut buf, &sam_text, &contigs)?;
+    BamHeader::read_from(&mut buf.as_slice())
 }
 
 #[cfg(test)]
