@@ -41,7 +41,7 @@ The default build targets the baseline CPU of the platform. See the README's CPU
 These rules come from [AGENTS.md](../../AGENTS.md). They are not negotiable, and the gate enforces most of them.
 
 - **Clean-room, zero C.** Only approved permissive pure-Rust dependencies, declared once in the workspace `Cargo.toml` ([ADR 0001](../design/adr/0001-workspace-dependencies.md)). `cargo deny` checks licences, advisories and bans; `cargo shear` rejects unused dependencies.
-- **No `unsafe`.** `unsafe_code = "deny"` workspace-wide, and `#![forbid(unsafe_code)]` in `tralala-core` and `tralala-cli`. SIMD intrinsics would first need a design decision to relax this.
+- **No `unsafe`.** `unsafe_code = "forbid"` workspace-wide, and `#![forbid(unsafe_code)]` in `tralala-core`, `tralala-io` and `tralala-cli`. SIMD intrinsics would first need a design decision to relax this.
 - **No panics in library or CLI code.** No `unwrap`, `expect`, `panic!`, `todo!`, `println!`/`eprintln!` or float `==` outside tests. Return errors with `thiserror` types.
 - **Size and complexity.** At most 60 lines per function, 700 lines per `.rs` file, and cognitive complexity 15. Split a module before it reaches the limit.
 - **Determinism.** Output does not depend on the thread count. The caller uses no RNG. See [Determinism](#determinism).
@@ -120,6 +120,7 @@ makes a missing `samtools` a failure.
 Model parameters are configuration, not constants. Every tunable value lives in a serde config struct with its default and the reason for it, for example `ShortModelParams` in `crates/tralala-core/src/genotype/params.rs`.
 
 - Add a new parameter as a field with `#[serde(default)]` behaviour and a doc comment that states the default and why it was chosen.
+- New parameters for `ShortModelParams` must live in nested `*Params` sub-structs with `#[serde(default, deny_unknown_fields)]` rather than adding flat top-level fields (enforced by a ratchet test in `crates/tralala-core/src/genotype/params_tests.rs`).
 - Do not write model values as `const` literals in the code. Numeric-safety clamps (log floors, exp clamps) and fixed geometry may stay in code.
 - Structs use `deny_unknown_fields`, so a misspelt key in `--model-params` is an error.
 - A run with `--model-params <file.json>` records the override in the VCF header (`##tralala_model_params=`).
