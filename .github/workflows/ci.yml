@@ -2,10 +2,10 @@ name: CI
 
 # One Linux x86_64 job runs `scripts/check.sh`, the gate every commit passes locally: `full`
 # on pull requests and releases, `fast` on pushes to main (every commit there already
-# passed `full` locally). A `v*` tag does not start this workflow itself: release.yml calls it
-# and builds only when it passes, so a release runs the gate once. The repository is private:
-# every minute is billed, so there is one job, one cache, and a newer push cancels the run it
-# replaces.
+# passed `full` locally). Prose-only changes skip Rust compilation/tests inside the same
+# `Check` job (preserving branch protection) while still running workflow/shell/spelling
+# hygiene; `workflow_call`, `schedule`, `workflow_dispatch`, force-pushes, empty diffs, and
+# `git mv` out of code always force the full code lane.
 on:
   push:
     branches: [main]
@@ -23,7 +23,9 @@ permissions:
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ inputs.ref || github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  # Never cancel an in-flight push to main: a follow-up docs push could otherwise cancel
+  # the code CI run for the commit before it.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   CARGO_TERM_COLOR: always
@@ -41,40 +43,127 @@ jobs:
         with:
           ref: ${{ inputs.ref }} # empty, so the event's own commit, unless release.yml calls
           persist-credentials: false
+          fetch-depth: 0
+
+      - name: Detect code changes
+        id: changes
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          code=true
+
+          is_prose_only() {
+            case "$1" in
+              docs/examples/*|docs/*.toml) return 1 ;;
+              README.md|CITATION.cff|CHANGELOG.md|LICENSE*|CONTRIBUTING.md|SECURITY.md|CODE_OF_CONDUCT.md|docs/*)
+                return 0 ;;
+              *) return 1 ;;
+            esac
+          }
+
+          files=""
+          case "$EVENT_NAME" in
+            pull_request)
+              if [[ -n "$PR_BASE" && -n "$PR_HEAD" ]] \
+                && git cat-file -e "${PR_BASE}^{commit}" 2>/dev/null \
+                && git cat-file -e "${PR_HEAD}^{commit}" 2>/dev/null; then
+                files="$(git -c core.quotepath=false diff --no-renames --name-only "${PR_BASE}...${PR_HEAD}" 2>/dev/null || true)"
+              fi
+              ;;
+            push)
+              zero_sha="0000000000000000000000000000000000000000"
+              if [[ -n "$PUSH_BEFORE" && "$PUSH_BEFORE" != "$zero_sha" ]] \
+                && git cat-file -e "${PUSH_BEFORE}^{commit}" 2>/dev/null \
+                && git cat-file -e "${GITHUB_SHA}^{commit}" 2>/dev/null \
+                && git merge-base --is-ancestor "$PUSH_BEFORE" "$GITHUB_SHA" 2>/dev/null; then
+                files="$(git -c core.quotepath=false diff --no-renames --name-only "$PUSH_BEFORE" "$GITHUB_SHA" 2>/dev/null || true)"
+              fi
+              ;;
+            workflow_call|schedule|workflow_dispatch|*)
+              files=""
+              ;;
+          esac
+
+          if [[ -n "$files" ]]; then
+            code=false
+            while IFS= read -r path; do
+              [[ -z "$path" ]] && continue
+              if ! is_prose_only "$path"; then
+                code=true
+                break
+              fi
+            done <<< "$files"
+          fi
+
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+          echo "Path filter ($EVENT_NAME): code=$code"
+
+      - uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2.91.6
+        with:
+          tool: typos@1.52.1,zizmor@1.31.1
+
+      - name: Install actionlint 1.7.12 (pinned sha256)
+        run: |
+          mkdir -p "$RUNNER_TEMP/bin" && cd "$RUNNER_TEMP"
+          curl -sfLO https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz
+          echo "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8  actionlint_1.7.12_linux_amd64.tar.gz" | sha256sum -c
+          tar -xzf actionlint_1.7.12_linux_amd64.tar.gz -C bin actionlint
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+
+      - name: Workflow, shell, and spelling hygiene
+        run: |
+          typos
+          shellcheck scripts/*.sh scripts/*/*.sh
+          actionlint
+          zizmor --offline .github/workflows
 
       # The toolchain rust-toolchain.toml pins, so CI builds with the compiler a local run uses.
       - name: Read the pinned toolchain
+        if: steps.changes.outputs.code == 'true'
         id: toolchain
         run: echo "channel=$(sed -nE 's/^channel = "([^"]+)"$/\1/p' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
       - uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de # master
+        if: steps.changes.outputs.code == 'true'
         with:
           toolchain: ${{ steps.toolchain.outputs.channel }}
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
+        if: steps.changes.outputs.code == 'true'
+      - uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2.91.6
+        if: steps.changes.outputs.code == 'true'
         with:
-          tool: cargo-nextest@0.9.149,cargo-deny@0.20.2,cargo-shear@1.14.0,typos@1.51.1
+          tool: cargo-nextest@0.9.149,cargo-deny@0.20.2,cargo-shear@1.14.0
 
-      # The CRAM tests compare against samtools-written files and skip without samtools;
-      # TRALALA_REQUIRE_SAMTOOLS below makes them fail instead.
-      - name: Install samtools
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends samtools
+      # The CRAM tests compare against samtools-written files and VCFv4.5 tests validate against
+      # bcftools; TRALALA_REQUIRE_{SAMTOOLS,BCFTOOLS}=1 below make missing binaries fail loudly.
+      - name: Install samtools and bcftools
+        if: steps.changes.outputs.code == 'true'
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends samtools bcftools
 
       # check.sh does not pass --locked; a stale Cargo.lock fails here instead.
       - name: Cargo.lock is current
+        if: steps.changes.outputs.code == 'true'
         run: cargo fetch --locked
 
       # fast: packs, version, fmt, clippy -D warnings, the 700-line budget, nextest and doc
       # tests, all with --all-features (so `cram` too); full adds rustdoc, cargo-shear, typos,
       # cargo-deny and the third-party licence notices.
       - name: scripts/check.sh
+        if: steps.changes.outputs.code == 'true'
         env:
+          CHECK_MODE: ${{ (github.event_name == 'push' && github.ref_type == 'branch') && 'fast' || 'full' }}
           TRALALA_REQUIRE_SAMTOOLS: "1"
-        run: ./scripts/check.sh ${{ (github.event_name == 'push' && github.ref_type == 'branch') && 'fast' || 'full' }}
+          TRALALA_REQUIRE_BCFTOOLS: "1"
+        run: ./scripts/check.sh "$CHECK_MODE"
 
       # check.sh builds with every feature on; the release binary is `cram` alone and the
       # default build has none, so both are compiled as they ship.
       - name: Build the default and the CRAM binary
+        if: steps.changes.outputs.code == 'true'
         run: |
           cargo check --locked --bin tralala
           cargo check --locked --features tralala-cli/cram --bin tralala
