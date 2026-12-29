@@ -48,6 +48,30 @@ struct CandidateBucket {
     hits: Vec<SpanHit>,
 }
 
+struct ScanCounts {
+    total: usize,
+    clean: usize,
+    hp_total: usize,
+    hp_clean: usize,
+}
+
+fn has_circular_hp_run(seq: &[u8], min_run: usize) -> bool {
+    if seq.len() < min_run {
+        return false;
+    }
+    let (mut cur, mut best) = (1_usize, 1_usize);
+    for i in 1..seq.len() {
+        cur = if seq[i] == seq[i - 1] { cur + 1 } else { 1 };
+        best = best.max(cur);
+    }
+    if seq.first() == seq.last() {
+        let head = seq.iter().take_while(|&&b| b == seq[0]).count();
+        let tail = seq.iter().rev().take_while(|&&b| b == seq[0]).count();
+        best = best.max((head + tail).min(seq.len()));
+    }
+    best >= min_run
+}
+
 fn match_dimer_neighbor(
     locus: &LocusSpec,
     seg_id: &str,
@@ -200,10 +224,17 @@ fn record_span_hit(
 fn scan_spanning_mutations(
     env: &LongMutEvalEnv<'_>,
     split: &HapSplit,
-) -> (BTreeMap<(String, bool), CandidateBucket>, usize, usize) {
+) -> (BTreeMap<(String, bool), CandidateBucket>, ScanCounts) {
     let max_bg_subs = long_max_bg_subs(env.tech);
+    let check_hp = env.hp_null.is_some();
     let mut map: BTreeMap<(String, bool), CandidateBucket> = BTreeMap::new();
-    let (mut total_units, mut clean_units, mut orient_buf) = (0_usize, 0_usize, Vec::new());
+    let mut counts = ScanCounts {
+        total: 0,
+        clean: 0,
+        hp_total: 0,
+        hp_clean: 0,
+    };
+    let mut orient_buf = Vec::new();
 
     for (ord, o) in env.spanning.iter().enumerate() {
         let Some(branch) = env.locus.branches.get(o.decomp.branch_idx) else {
@@ -225,14 +256,13 @@ fn scan_spanning_mutations(
                 continue;
             };
             let span_len = (sp.end_byte as usize).saturating_sub(sp.start_byte as usize);
-            total_units += 1;
-            if span_len
-                == units
-                    .get(usize::from(sp.local_unit_idx))
-                    .map_or(0, |u| u.seq.len())
-                && sp.edits <= max_bg_subs
-            {
-                clean_units += 1;
+            let unit = units.get(usize::from(sp.local_unit_idx));
+            let is_clean = unit.is_some_and(|u| span_len == u.seq.len()) && sp.edits <= max_bg_subs;
+            counts.total += 1;
+            counts.clean += usize::from(is_clean);
+            if check_hp && unit.is_some_and(|u| has_circular_hp_run(&u.seq, 5)) {
+                counts.hp_total += 1;
+                counts.hp_clean += usize::from(is_clean);
             }
             if let Some(hit) = match_span_or_dimer(
                 env.locus,
@@ -245,7 +275,7 @@ fn scan_spanning_mutations(
             }
         }
     }
-    (map, total_units, clean_units)
+    (map, counts)
 }
 
 /// The bucket's window: dist-3' when it holds strictly more reads than pos-5'.
@@ -317,16 +347,75 @@ fn score_window_bf(
     (best_bf, best_cs, best_hap, k_sup, carrier_n)
 }
 
+/// Joint 2-haplotype marginal Bayes factor integrating shared homopolymer slip rate `p_err`
+/// uniformly over `[p_lo, p_hi]` across `H0`, `H1(h0)`, `H1(h1)`, and `H2` (#108).
+fn score_split_hp_bf(
+    win: &WindowSupport,
+    split: &HapSplit,
+    sens: f64,
+    (p_lo, p_hi): (f64, f64),
+) -> (f64, u8, Option<u8>, u32, usize) {
+    const N_GRID: usize = 8;
+    let c = HAP_CARRIER_SHARE * sens;
+    let (k0, n0) = (u64::from(win.k_h0), split.n_h0 as u64);
+    let (k1, n1) = (u64::from(win.k_h1), split.n_h1 as u64);
+    let lse = |vals: &[f64; N_GRID]| {
+        let m = vals.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        m + vals.iter().map(|&v| (v - m).exp()).sum::<f64>().ln()
+    };
+    let mut h0_v = [0.0; N_GRID];
+    let mut c0_v = [0.0; N_GRID];
+    let mut c1_v = [0.0; N_GRID];
+    let mut c2_v = [0.0; N_GRID];
+    for i in 0..N_GRID {
+        let t = (usize_to_f64(i) + 0.5) / usize_to_f64(N_GRID);
+        let pe = p_lo + (p_hi - p_lo) * t;
+        let pc = (c + pe * (1.0 - c)).clamp(pe + 0.05, 0.99);
+        let (l0_e, l1_e) = (ln_binomial_pmf(k0, n0, pe), ln_binomial_pmf(k1, n1, pe));
+        let (l0_c, l1_c) = (ln_binomial_pmf(k0, n0, pc), ln_binomial_pmf(k1, n1, pc));
+        h0_v[i] = l0_e + l1_e;
+        c0_v[i] = l0_c + l1_e;
+        c1_v[i] = l0_e + l1_c;
+        c2_v[i] = l0_c + l1_c;
+    }
+    let ln_0 = lse(&h0_v);
+    let bf0 = if split.n_h0 >= 2 && win.k_h0 >= 2 {
+        lse(&c0_v) - ln_0
+    } else {
+        f64::NEG_INFINITY
+    };
+    let bf1 = if split.n_h1 >= 2 && win.k_h1 >= 2 {
+        lse(&c1_v) - ln_0
+    } else {
+        f64::NEG_INFINITY
+    };
+    let bf2 = if split.n_h0 >= 2 && split.n_h1 >= 2 && win.k_h0 >= 2 && win.k_h1 >= 2 {
+        lse(&c2_v) - ln_0
+    } else {
+        f64::NEG_INFINITY
+    };
+    if bf2 > bf0 && bf2 > bf1 && bf0 > 0.0 && bf1 > 0.0 {
+        (bf2, 2, None, win.k_h0 + win.k_h1, split.n_h0 + split.n_h1)
+    } else if bf0 >= bf1 {
+        (bf0, 1, Some(split.hap_nums.0), win.k_h0, split.n_h0)
+    } else {
+        (bf1, 1, Some(split.hap_nums.1), win.k_h1, split.n_h1)
+    }
+}
+
 fn evaluate_candidate_bucket(
     (cand, win): (&CandidateBucket, &WindowSupport),
     split: &HapSplit,
     env: &LongMutEvalEnv<'_>,
-    rates: (f64, f64, bool),
+    rates: (f64, f64, Option<f64>, bool),
     strand_bias_seen: &mut bool,
 ) -> Option<VntrMutationCall> {
-    let (sens, p0, req_both_strands) = rates;
-    let (raw_bf, copy_state, hap, k_sup, carrier_n) =
-        score_window_bf(win, split, env.ploidy, env.spanning.len(), (sens, p0));
+    let (sens, p0, split_hp_lo, req_both_strands) = rates;
+    let (raw_bf, copy_state, hap, k_sup, carrier_n) = if let Some(p_lo) = split_hp_lo {
+        score_split_hp_bf(win, split, sens, (p_lo, p0))
+    } else {
+        score_window_bf(win, split, env.ploidy, env.spanning.len(), (sens, p0))
+    };
 
     let tier = if cand.meta.catalog_id.is_some() {
         VntrMutTier::Catalog
@@ -468,6 +557,31 @@ fn evaluate_without_spanning(env: &LongMutEvalEnv<'_>) -> RepeatMutReport {
     report
 }
 
+fn bucket_eval_rates(
+    (cand, win): (&CandidateBucket, &WindowSupport),
+    (env, split, hp_nulls): (
+        &LongMutEvalEnv<'_>,
+        &HapSplit,
+        &BTreeMap<&str, crate::repeat_mut::hp_slip::SlipNull>,
+    ),
+    (sens, hp_sens, p0, total_units): (f64, f64, f64, usize),
+    req_both: bool,
+) -> (f64, f64, Option<f64>, bool) {
+    let is_hp = is_hp_indel(env, &cand.meta);
+    let b_sens = if is_hp { hp_sens } else { sens };
+    let b_p0 = bucket_hp_p0(env, hp_nulls, &cand.meta, (b_sens, p0));
+    let has_insample = cand
+        .meta
+        .catalog_id
+        .as_deref()
+        .is_some_and(|id| hp_nulls.contains_key(id));
+    let split_hp_lo = (split.is_split() && is_hp && !has_insample).then(|| {
+        let out_hits = cand.hits.len().saturating_sub(win.k_tot as usize);
+        (3.0 * usize_to_f64(out_hits) / usize_to_f64(total_units.max(1))).clamp(8e-4, b_p0)
+    });
+    (b_sens, b_p0, split_hp_lo, req_both)
+}
+
 /// Evaluates catalog and bounded novel intra-repeat mutations across spanning long reads / amplicons.
 #[must_use]
 pub(crate) fn evaluate_long_repeat_mut(env: &LongMutEvalEnv<'_>) -> RepeatMutReport {
@@ -479,14 +593,22 @@ pub(crate) fn evaluate_long_repeat_mut(env: &LongMutEvalEnv<'_>) -> RepeatMutRep
     }
 
     let split = HapSplit::new(env);
-    let (by_key, total_units, clean_units) = scan_spanning_mutations(env, &split);
-    let clean_share = usize_to_f64(clean_units) / usize_to_f64(total_units.max(1));
-    let sens = clean_share.clamp(0.30, 0.99);
+    let (by_key, counts) = scan_spanning_mutations(env, &split);
+    let clean_share = usize_to_f64(counts.clean) / usize_to_f64(counts.total.max(1));
+    let hp_clean_share = if counts.hp_total >= 20 {
+        usize_to_f64(counts.hp_clean) / usize_to_f64(counts.hp_total)
+    } else {
+        clean_share
+    };
+    let (sens, hp_sens) = (
+        clean_share.clamp(0.30, 0.99),
+        hp_clean_share.clamp(0.30, 0.99),
+    );
     let total_hits: usize = by_key.values().map(|c| c.hits.len()).sum();
     let wins: Vec<WindowSupport> = by_key.values().map(bucket_window).collect();
     let max_win = wins.iter().map(|w| w.k_tot as usize).max().unwrap_or(0);
     let eps_slot = (usize_to_f64(total_hits.saturating_sub(max_win))
-        / usize_to_f64(total_units.max(1)))
+        / usize_to_f64(counts.total.max(1)))
     .clamp(2e-4, 0.04);
     let p0 = (3.0 * eps_slot).clamp(8e-4, 0.12);
     let rev_n = env
@@ -495,16 +617,16 @@ pub(crate) fn evaluate_long_repeat_mut(env: &LongMutEvalEnv<'_>) -> RepeatMutRep
         .filter(|o| env.reads[o.read_idx].is_reverse())
         .count();
     let req_both = env.spanning.len() - rev_n >= 2 && rev_n >= 2;
-
     let hp_nulls = insample_hp_nulls(env, long_max_bg_subs(env.tech));
     let mut strand_bias_seen = false;
     let calls: Vec<VntrMutationCall> = by_key
         .values()
         .zip(&wins)
         .filter_map(|cw| {
-            let rates = (
-                sens,
-                bucket_hp_p0(env, &hp_nulls, &cw.0.meta, (sens, p0)),
+            let rates = bucket_eval_rates(
+                cw,
+                (env, &split, &hp_nulls),
+                (sens, hp_sens, p0, counts.total),
                 req_both,
             );
             evaluate_candidate_bucket(cw, &split, env, rates, &mut strand_bias_seen)
@@ -515,7 +637,7 @@ pub(crate) fn evaluate_long_repeat_mut(env: &LongMutEvalEnv<'_>) -> RepeatMutRep
         env,
         split: &split,
         nulls: &hp_nulls,
-        clean_share,
+        clean_share: clean_share.min(hp_clean_share),
     };
     let not_shown = (hp_noise.then_some(VntrMutFilter::HpNoise))
         .or_else(|| absence.not_ruled_out(by_key.values().map(|c| &c.meta).zip(&wins)));

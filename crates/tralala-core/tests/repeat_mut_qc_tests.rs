@@ -221,3 +221,176 @@ fn untagged_wgs_with_censored_second_haplotype_is_allele_dropout() -> TestResult
     assert_eq!(rm.filters, vec![VntrMutFilter::AlleleDropout], "{rm:?}");
     Ok(())
 }
+
+/// Keeps only short-read pairs whose mates cover the flanks and edge units (dropping pairs that
+/// reach deeper than `edge_bp` into the repeat from either flank).
+fn keep_edge_only_pairs(
+    reads: Vec<tralala_core::genotype::RawReadRecord>,
+    rep_start: i64,
+    rep_end: i64,
+    edge_bp: i64,
+) -> Vec<tralala_core::genotype::RawReadRecord> {
+    let mut by_qname: std::collections::BTreeMap<Vec<u8>, (i64, i64)> =
+        std::collections::BTreeMap::new();
+    for r in &reads {
+        by_qname
+            .entry(r.qname.clone())
+            .and_modify(|(lo, hi)| {
+                *lo = (*lo).min(r.pos0);
+                *hi = (*hi).max(r.end0);
+            })
+            .or_insert((r.pos0, r.end0));
+    }
+    let keep: std::collections::BTreeSet<Vec<u8>> = by_qname
+        .into_iter()
+        .filter_map(|(qn, (lo, hi))| {
+            (hi <= rep_start + edge_bp || lo >= rep_end - edge_bp).then_some(qn)
+        })
+        .collect();
+    reads
+        .into_iter()
+        .filter(|r| keep.contains(&r.qname))
+        .collect()
+}
+
+/// #107: short-read pairs covering only the flanks and edge units of a 40-unit MUC1 array at
+/// 30x flank depth must report Inconclusive `LowDepth` on WT (never PASS `not_detected`).
+#[test]
+fn short_muc1_edge_only_40u_wt_is_low_depth() -> TestResult {
+    let muc1 = load_bundled_muc1()?;
+    let umap = muc1_unit_map(&muc1);
+    let wt40_plus = revcomp_bytes(&build_muc1_pack_array(&umap, 40, None));
+    let fx = make_locus_window(muc1, &wt40_plus, 1_200, 0x000A_0107)?;
+    let (rep_start, rep_end) = (i64::try_from(fx.spec.start0)?, i64::try_from(fx.spec.end)?);
+    let full_wt = [fx.lf.as_slice(), &wt40_plus, fx.rf.as_slice()].concat();
+
+    // 30x diploid (15x/hap => 2x150 bp pairs every 20 bp per haplotype).
+    for edge_bp in [300_i64, 360] {
+        let mut wt_reads = Vec::new();
+        tile_short_reads(&mut wt_reads, &full_wt, "h1", 20);
+        tile_short_reads(&mut wt_reads, &full_wt, "h2", 20);
+        let edge_wt = keep_edge_only_pairs(wt_reads, rep_start, rep_end, edge_bp);
+        let rm = genotype_locus(
+            &fx.spec,
+            &fx.ref_ctx,
+            &edge_wt,
+            &GenotypeConfig::default(),
+            None,
+        )
+        .repeat_mut;
+        assert_eq!(
+            rm.status,
+            RepeatMutStatus::Inconclusive,
+            "edge_bp={edge_bp}: {rm:?}"
+        );
+        assert_eq!(
+            rm.filters,
+            vec![VntrMutFilter::LowDepth],
+            "edge_bp={edge_bp}: {rm:?}"
+        );
+        // Even with novel_floor disabled, flank boundary depth must never override 0 interior WT.
+        let direct = tralala_core::repeat_mut::evaluate_short_repeat_mut(
+            &tralala_core::repeat_mut::ShortMutEvalEnv {
+                locus: &fx.spec,
+                reads: &edge_wt,
+                ploidy: 2,
+                assay: AssayMode::Wgs,
+                pcr: PcrMode::PcrFree,
+                est_units_per_hap: 40.0,
+                adapters: tralala_core::genotype::ShortModelParams::default().adapters,
+                left_flank: &[],
+                ref_repeat: &[],
+                novel_floor: (0.0, 0, 0.0),
+            },
+        );
+        assert_eq!(
+            (direct.status, direct.filters.as_slice()),
+            (
+                RepeatMutStatus::Inconclusive,
+                &[VntrMutFilter::LowDepth][..]
+            ),
+            "edge_bp={edge_bp} direct: {direct:?}"
+        );
+    }
+    Ok(())
+}
+
+/// #107: edge-only 40-unit MUC1 pairs still call a real leader unit-5 `dupC` as `Detected`.
+#[test]
+fn short_muc1_edge_only_unit5_dupc_is_detected() -> TestResult {
+    let muc1 = load_bundled_muc1()?;
+    let umap = muc1_unit_map(&muc1);
+    let wt40_plus = revcomp_bytes(&build_muc1_pack_array(&umap, 40, None));
+    let fx = make_locus_window(muc1, &wt40_plus, 1_200, 0x000A_0107)?;
+    let (rep_start, rep_end) = (i64::try_from(fx.spec.start0)?, i64::try_from(fx.spec.end)?);
+    let full_wt = [fx.lf.as_slice(), &wt40_plus, fx.rf.as_slice()].concat();
+
+    let dup_c = fx
+        .spec
+        .variants
+        .iter()
+        .find(|v| v.id == "dupC")
+        .ok_or("dupC")?;
+    let mut_u5 = dup_c.apply_to_unit(&umap["5"])?;
+    let u5_plus = revcomp_bytes(&build_muc1_pack_array(&umap, 40, Some((4, "5", &mut_u5))));
+    let full_u5 = [fx.lf.as_slice(), &u5_plus, fx.rf.as_slice()].concat();
+    let mut u5_reads = Vec::new();
+    tile_short_reads(&mut u5_reads, &full_wt, "wt", 20);
+    tile_short_reads(&mut u5_reads, &full_u5, "u5", 20);
+    let edge_u5 = keep_edge_only_pairs(u5_reads, rep_start, rep_end, 360);
+    let rm_u5 = genotype_locus(
+        &fx.spec,
+        &fx.ref_ctx,
+        &edge_u5,
+        &GenotypeConfig::default(),
+        None,
+    )
+    .repeat_mut;
+    assert_eq!(rm_u5.status, RepeatMutStatus::Detected, "{rm_u5:?}");
+    assert_eq!(
+        rm_u5.calls.first().and_then(|c| c.catalog_id.as_deref()),
+        Some("dupC")
+    );
+    Ok(())
+}
+
+/// #107: full-array 30x MUC1 40-unit WT stays PASS `not_detected` and interior unit-20 `dupC`
+/// stays PASS `detected`.
+#[test]
+fn short_muc1_full_array_40u_wt_not_detected_and_interior_dupc_detected() -> TestResult {
+    let muc1 = load_bundled_muc1()?;
+    let umap = muc1_unit_map(&muc1);
+    let wt40_plus = revcomp_bytes(&build_muc1_pack_array(&umap, 40, None));
+    let fx = make_locus_window(muc1, &wt40_plus, 1_200, 0x000A_0108)?;
+    let full_wt = [fx.lf.as_slice(), &wt40_plus, fx.rf.as_slice()].concat();
+    let cfg = GenotypeConfig::default();
+
+    let mut wt_reads = Vec::new();
+    tile_short_reads(&mut wt_reads, &full_wt, "h1", 20);
+    tile_short_reads(&mut wt_reads, &full_wt, "h2", 20);
+    let rm_wt = genotype_locus(&fx.spec, &fx.ref_ctx, &wt_reads, &cfg, None).repeat_mut;
+    assert_eq!(rm_wt.status, RepeatMutStatus::NotDetected, "{rm_wt:?}");
+    assert!(rm_wt.filters.is_empty(), "{rm_wt:?}");
+
+    let dup_c = fx
+        .spec
+        .variants
+        .iter()
+        .find(|v| v.id == "dupC")
+        .ok_or("dupC")?;
+    let mut_x = dup_c.apply_to_unit(&umap["X"])?;
+    // 0-based 17 is cyclic X near the middle of the 40-unit array.
+    let mut_plus = revcomp_bytes(&build_muc1_pack_array(&umap, 40, Some((17, "X", &mut_x))));
+    let full_mut = [fx.lf.as_slice(), &mut_plus, fx.rf.as_slice()].concat();
+    let mut het_reads = Vec::new();
+    tile_short_reads(&mut het_reads, &full_wt, "wt", 20);
+    tile_short_reads(&mut het_reads, &full_mut, "mut", 20);
+    let rm_mut = genotype_locus(&fx.spec, &fx.ref_ctx, &het_reads, &cfg, None).repeat_mut;
+    assert_eq!(rm_mut.status, RepeatMutStatus::Detected, "{rm_mut:?}");
+    assert!(rm_mut.filters.is_empty(), "{rm_mut:?}");
+    assert_eq!(
+        rm_mut.calls.first().and_then(|c| c.catalog_id.as_deref()),
+        Some("dupC")
+    );
+    Ok(())
+}

@@ -253,3 +253,131 @@ fn a_tagged_copy_without_reads_is_allele_dropout() -> TestResult {
     }
     Ok(())
 }
+
+/// Realistic ONT read with base sub/ins/del + homopolymer del/ins (`native_ont.toml` rates).
+fn noisy_ont_hp_read(rng: &mut RngStream, mol: &[u8], extra: Option<usize>) -> (Vec<u8>, Vec<u32>) {
+    let mult = if rng.below(100) < 8 {
+        6.0
+    } else {
+        match rng.below(4) {
+            0 => 0.4,
+            1 | 2 => 1.0,
+            _ => 2.2,
+        }
+    };
+    let (mut seq, mut cigar, mut i) = (Vec::new(), Vec::new(), 0);
+    while i < mol.len() {
+        let b = mol[i];
+        let mut run = 1;
+        while i + run < mol.len() && mol[i + run] == b {
+            run += 1;
+        }
+        let (hdel, hins) = match run {
+            0..=4 => (0.0021, 0.0006),
+            5 => (0.0055, 0.0019),
+            6 => (0.0080, 0.0027),
+            7 => (0.0089, 0.0051),
+            _ => (0.0142, 0.0151),
+        };
+        let (sub_p, ins_p, del_p) = (0.0026 * mult, hins * mult, hdel * mult);
+        for k in 0..run {
+            let op = u32::from(extra == Some(i + k));
+            let any = b"ACGT"[(rng.next_u64() & 3) as usize];
+            let roll = tralala_core::num::u64_to_f64(rng.below(1_000_000)) / 1_000_000.0;
+            if roll < del_p {
+                if op == 0 {
+                    push_op(&mut cigar, 2);
+                }
+                continue;
+            }
+            seq.push(if roll >= 1.0 - sub_p { any } else { b });
+            push_op(&mut cigar, op);
+            if roll < del_p + ins_p {
+                seq.push(if run >= 5 { b } else { any });
+                push_op(&mut cigar, 1);
+            }
+        }
+        i += run;
+    }
+    (seq, cigar)
+}
+
+fn ont_40u_reads(
+    fx: &LocusFixture,
+    (wt, dup_c): (&[u8], &[u8]),
+    carriers: (bool, bool),
+    seed: u64,
+) -> Vec<RawReadRecord> {
+    let mut rng = RngStream::new(seed, "repro108");
+    (0..38_usize)
+        .map(|i| {
+            let hp = if i % 2 == 0 { 1 } else { 2 };
+            let carrier = if hp == 1 { carriers.0 } else { carriers.1 };
+            let rep = if carrier { dup_c } else { wt };
+            let mol = [&fx.lf[600..], rep, &fx.rf[..600]].concat();
+            let (seq, cigar_ops) = noisy_ont_hp_read(&mut rng, &mol, carrier.then_some(600));
+            RawReadRecord {
+                qname: format!("r{i}").into_bytes(),
+                qual: vec![20; seq.len()],
+                seq,
+                pos0: 600,
+                end0: 1800 + i64::try_from(wt.len()).unwrap_or(0),
+                mapq: 60,
+                flag: if (i & 2) != 0 { 0x10 } else { 0 },
+                cigar_ops,
+                hp: Some(hp),
+                ..RawReadRecord::default()
+            }
+        })
+        .collect()
+}
+
+/// #108 item 3: 40-unit ONT 30x haplotagged MUC1 `dupC` het achieves >= 90% sensitivity over
+/// 25 seeds with 0 `not_detected` FNs, 0/25 WT false positives, and calls hom `dupC/dupC` as 2.
+#[test]
+fn ont_40u_30x_dupc_het_sensitivity_and_wt_specificity_over_25_seeds() -> TestResult {
+    let muc1 = load_bundled_muc1()?;
+    let umap = muc1_unit_map(&muc1);
+    let var = muc1
+        .variants
+        .iter()
+        .find(|v| v.id == "dupC")
+        .ok_or("dupC")?;
+    let mutated = var.apply_to_unit(&umap["X"])?;
+    let wt = revcomp_bytes(&build_muc1_pack_array(&umap, 40, None));
+    let dup_c = revcomp_bytes(&build_muc1_pack_array(&umap, 40, Some((17, "X", &mutated))));
+    let fx = make_locus_window(muc1, &wt, 1200, 77)?;
+    let cfg = GenotypeConfig {
+        tech: TechMode::Ont,
+        assay: AssayMode::Wgs,
+        pcr: PcrMode::PcrFree,
+        ..GenotypeConfig::default()
+    };
+    let (mut het_det, mut het_nd, mut wt_fp) = (0_usize, 0_usize, 0_usize);
+    for seed in 0..25_u64 {
+        let het = ont_40u_reads(&fx, (&wt, &dup_c), (true, false), seed);
+        let rm_het = genotype_locus(&fx.spec, &fx.ref_ctx, &het, &cfg, None).repeat_mut;
+        het_det += usize::from(rm_het.status == RepeatMutStatus::Detected);
+        het_nd += usize::from(rm_het.status == RepeatMutStatus::NotDetected);
+
+        let wt_reads = ont_40u_reads(&fx, (&wt, &dup_c), (false, false), 1000 + seed);
+        let rm_wt = genotype_locus(&fx.spec, &fx.ref_ctx, &wt_reads, &cfg, None).repeat_mut;
+        wt_fp += usize::from(rm_wt.status == RepeatMutStatus::Detected);
+    }
+    assert!(het_det >= 23, "ONT 40u 30x het detected {het_det}/25");
+    assert_eq!(het_nd, 0, "ONT 40u 30x het false not_detected {het_nd}/25");
+    assert_eq!(wt_fp, 0, "ONT 40u 30x WT false positives {wt_fp}/25");
+
+    let hom = ont_40u_reads(&fx, (&wt, &dup_c), (true, true), 42);
+    let rm_hom = genotype_locus(&fx.spec, &fx.ref_ctx, &hom, &cfg, None).repeat_mut;
+    assert_eq!(rm_hom.status, RepeatMutStatus::Detected, "{rm_hom:?}");
+    assert_eq!(
+        rm_hom
+            .calls
+            .first()
+            .map(|c| (c.catalog_id.as_deref(), c.copy_state)),
+        Some((Some("dupC"), 2)),
+        "{rm_hom:?}"
+    );
+    Ok(())
+}
