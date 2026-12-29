@@ -1,7 +1,7 @@
 # Calling short reads
 
-This page covers Illumina-type paired-end data (Illumina, Element, Ultima): WGS, exome or other capture panels,
-PCR amplicons, and FASTQ input. For every option see the [CLI reference](../reference/cli.md).
+This page covers short reads (Illumina, Element, Ultima) from whole genomes (WGS), exomes, capture panels, and
+PCR amplicons, as BAM, CRAM, or FASTQ. For every option see the [CLI reference](../reference/cli.md).
 
 ## A basic run
 
@@ -9,23 +9,25 @@ PCR amplicons, and FASTQ input. For every option see the [CLI reference](../refe
 tralala call -r sample.bam -f ref.fa -p packs/ -o out.vcf --json out.json --tsv out.tsv
 ```
 
-- `-r` takes a BAM or CRAM, indexed (`.bai` / `.csi`) or not. Repeat `-r` to pool several runs of one sample;
-  the VCF then records their names in `##tralala_inputs=<a.bam,b.bam>`. A BAM without an index is read in one pass,
-  without reference sink tracts, GC tract survival and index-based sex, and a note on stderr says so. A damaged
-  index is passed over with a note if a good one (`.bai` or `.csi`) lies beside it, else the run stops: make it again
-  with `samtools index`.
-  Check the warnings on stderr: no read at any locus (wrong file or index), an index older than its file (re-index it), a file without its end-of-file marker
-  (probably truncated), and read groups that name several samples (their reads are called as one).
+- `-r` takes a BAM or CRAM. Repeat it to pool several runs of one sample; the VCF header lists them in
+  `##tralala_inputs=<a.bam,b.bam>`.
+- Index your BAM (`.bai` or `.csi`). Without an index, tralala reads the file in one pass and skips reference
+  sink tracts, GC tract survival, and index-based sex. If an index is damaged and there is no good one beside
+  it, the run stops; rebuild it with `samtools index`.
+- Check stderr for these warnings:
+  - no reads at any locus: wrong file or index;
+  - index older than its file: re-index;
+  - no end-of-file marker: the file is probably truncated;
+  - read groups naming several samples: their reads are called as one sample.
 - `-f` is the reference FASTA with its `.fai` index. Use the same reference the reads were aligned to.
-- `-p` is a pack file or a pack directory; `-c` is an external catalogue. See
-  [catalogues and packs](catalogues-and-packs.md).
+- `-p` is a pack file or a pack directory; `-c` is an external catalog. See
+  [catalogs and packs](catalogues-and-packs.md).
 - `-t N` runs `N` worker threads. The output is the same at any `N`.
 - `-s NAME` sets the VCF sample column name.
 
 ## Streaming over stdin
 
-`-r -` reads an unindexed BAM from stdin. Mates are paired up from the stream in both directions, so a pair whose
-mates sit far apart is still used:
+`-r -` reads a BAM from stdin. Pairs are used even when their mates are far apart in the stream:
 
 ```bash
 samtools view -u -T ref.fa sample.cram | tralala call -r - -f ref.fa -p packs/ -o out.vcf
@@ -39,14 +41,16 @@ Stdin cannot be pooled with other `-r` inputs. As for any unindexed BAM, no sink
 tralala call --fastq sample_R1.fq.gz --fastq2 sample_R2.fq.gz -f ref.fa -p packs/ -o out.vcf
 ```
 
-Reads are baited by the flanks and motifs of the catalogue loci; no aligner is needed. `--fastq2` is optional
-(single-end and long-read FASTQ work with `--fastq` alone). `--fastq` and `-r` cannot be combined. The two files must
-be the R1 and R2 of one run in the same read order. Differing read names, one file given twice and a copy of it are
-errors. Files that both mark their reads as the same mate (`/1` in both) are used if the reads differ, with a note.
+tralala selects reads by the flanks and motifs of the loci, so you need no aligner. For single-end or long
+reads, omit `--fastq2`. You cannot combine `--fastq` with `-r`.
+
+The two files must be R1 and R2 of one run, in the same read order. Mismatched read names or the same file
+given twice stop the run. If both files mark their reads as the same mate (`/1`) but the reads differ, tralala
+uses them and prints a note.
 
 ## Read technology, assay and PCR
 
-`--tech`, `--assay` and `--pcr` default to `auto`. Auto detection works per locus from its reads:
+`--tech`, `--assay`, and `--pcr` default to `auto`. Auto detection works per locus from its reads:
 
 | Setting | Auto rule | Set by hand when |
 | --- | --- | --- |
@@ -69,53 +73,53 @@ Each read or read pair at a locus is sorted into one kind. The TSV and JSON repo
 | Anchored in-repeat pair | `anchored_irr` | One mate in a flank, the other entirely inside the repeat |
 | Paired in-repeat pair | `paired_irr` | Both mates entirely inside the repeat, assigned to this locus |
 
-An allele longer than the reads can only be sized from spanning pairs, anchored pairs and paired in-repeat
-pairs. Such sizes have wider intervals (`REPCI`) and may carry `FILTER` values such as `PoolOnly`, `PoolShared`
+An allele longer than the reads can only be sized from spanning pairs, anchored pairs, and paired in-repeat
+pairs. Such sizes have wider intervals (`REPCI`) and may carry `FILTER` values such as `PoolOnly`, `PoolShared`,
 or `LowerBound`; see [filters and flags](../reference/filters-and-flags.md).
 
-Use `--assay cas9` only for libraries enriched without PCR. It assumes little stutter, so in PCR-amplified data a
-homozygote can be called a one-unit het with `PASS`; such data belong in `--assay amplicon`.
+### Amplicon and Cas9 libraries
 
-In an amplicon or Cas9 library every template starts and ends at the same place, so neither the insert size nor
-in-repeat pairs can size a long allele. One that no read (or merged pair) encloses is reported as the longest
-repeat its reads show, with `FILTER=LowerBound`. Size it with another assay.
-
-Trim the adapters before mapping when you can. A template shorter than the read runs on into the adapter; reads
-of an amplicon or Cas9 library are cut there when the adapter is a known one (`adapters` in the
-[model parameters](../reference/model-parameters.md)), also with a sequencing error or two or only its first
-9 bases. An unknown adapter stays in the read and can pass for repeat: such calls are often filtered or a lower
-bound, but the shorter allele of a heterozygote can also be missed, and the longer one called homozygous with
-`PASS`. In a single-end library whose reads reach the end of only one allele, pass `--assay amplicon`:
-the read ends differ by allele, and `auto` may take the library for `wgs`.
+- **Choose the right assay.** Use `--assay cas9` only for libraries enriched without PCR. It assumes little
+  stutter, so PCR-amplified data can turn a homozygote into a one-unit heterozygote with `PASS`. Use
+  `--assay amplicon` for those.
+- **Long alleles are lower bounds.** Every template has the same ends, so insert size and in-repeat pairs
+  cannot size an allele longer than the reads. Such an allele gets `FILTER=LowerBound`. Size it with another
+  assay.
+- **Trim adapters before mapping.** tralala cuts known adapters (`adapters` in the
+  [model parameters](../reference/model-parameters.md)), even when partial or with an error or two. An unknown
+  adapter can pass for repeat. Many such calls are filtered, but a heterozygote can also be called homozygous
+  for its longer allele with `PASS`.
+- **Single-end amplicons:** pass `--assay amplicon` if the reads reach the end of only one allele. `auto` may
+  take the library for `wgs`.
 
 ## In-repeat pairs parked elsewhere (sink tracts)
 
-The aligner often places pairs from inside an expanded repeat on another long, pure tract of the same motif, at
-MAPQ 0. tralala fetches those "sink tracts" too:
+Aligners often place pairs from inside an expanded repeat on another long tract of the same motif, with mapping
+quality (MAPQ) 0. tralala also reads these "sink tracts":
 
-- By default it uses the bundled sink list for the build it detects from the length of `chr1` (hg38, hg19 or
+- By default it uses the bundled sink list for the build it detects from the length of `chr1` (hg38, hg19, or
   T2T). This works for indexed BAM and CRAM only.
-- `tralala sinks -f ref.fa -p packs/ -o sinks.bed` builds a list for your own reference or catalogue; pass it
+- `tralala sinks -f ref.fa -p packs/ -o sinks.bed` builds a list for your own reference or catalog; pass it
   with `--irr-sinks sinks.bed`.
 - `--no-irr-sinks` turns sink fetching off.
 
 The VCF header records which list was used in `##tralala_sinks=`.
 
-## Large catalogues
+## Large catalogs
 
 Short-read `call` holds every locus's reads in memory at once and warns above 50,000 loci. See
-[large catalogues](catalogues-and-packs.md#large-catalogues) for sharding guidance and how long-read
-streaming differs.
+[large catalogs](catalogues-and-packs.md#large-catalogs) for sharding guidance and how long-read streaming
+differs.
 
 ## What to look at in the output
 
-- `GT`, `REPCN` (clinical repeat count per allele) and `REPCI` (95% interval per allele).
+- `GT`, `REPCN` (clinical repeat count per allele), and `REPCI` (95% interval per allele).
 - `GQ` and `FILTER`. A short-read call below `GQ` 15 gets `LowGQ`.
-- On pack loci: `STR_BAND`, `STR_ZYG` and `STR_FLAGS`.
-- On coding VNTR pack loci with `<VNTRMUT>` records (such as *MUC1* and *CEL*): `VMUT_STATUS` reports
-  `not_detected` only when interior cyclic wild-type depth clears the floor (`#107`); boundary-only depth
-  is reported `inconclusive` with `FILTER=LowDepth`
-  ([`<VNTRMUT>` filters](../reference/filters-and-flags.md#filter-on-the-vntrmut-record)).
+- On pack loci: `STR_BAND`, `STR_ZYG`, and `STR_FLAGS`.
+- At coding VNTRs such as *MUC1* and *CEL*: `VMUT_STATUS` in the `<VNTRMUT>` record. `not_detected` means that
+  enough wild-type reads cover the inside of the repeat. If reads cover only its edges, the status is
+  `inconclusive` with `FILTER=LowDepth` (see
+  [`<VNTRMUT>` filters](../reference/filters-and-flags.md#filter-on-the-vntrmut-record)).
 
 The full list is in [output fields](../reference/output-fields.md). Cases that are still hard are in
 [known limits](known-limits.md).

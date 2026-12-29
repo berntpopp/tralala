@@ -7,37 +7,35 @@
 </p>
 
 **tralala** is a pure-Rust tandem repeat caller for short-read and long-read sequencing data. It genotypes short
-tandem repeats (STRs), interrupted repeats, motif switches, and coding variable number tandem repeat (VNTR)
-intra-unit frameshifts, writing VCF, JSON, TSV, and an offline HTML review report.
+tandem repeats (STRs), interrupted repeats, and motif switches. It also detects frameshifts within the units of
+coding variable number tandem repeats (VNTRs).
 
-> **Research use only.** tralala is research software, not a medical device, and is not certified for clinical
-> diagnostic use. See [SECURITY.md](SECURITY.md#intended-use).
+> **Research use only.** tralala is not a medical device and is not certified for clinical diagnostic use.
+> See [intended use](SECURITY.md#intended-use).
 
 ## What it does
 
-- **Broad repeat grammar:** genotypes pure STRs, interrupted and compound repeats, pathogenic motif switches
-  (such as *RFC1* `AAGGG`), degenerate coding repeats (`GCN`), and coding VNTR intra-unit frameshifts
-  (`<VNTRMUT>` in *MUC1* and *CEL*).
-- **Short and long reads:** runs one caller across WGS, exome/capture, PCR amplicon, and Cas9-targeted data
-  from indexed or streamed BAM, native CRAM, and paired-end or long-read FASTQ (Illumina, Element, Ultima,
-  PacBio HiFi, ONT).
-- **Curated packs and large catalogues:** ships 78 clinical locus packs in [`packs/`](packs/) with allele
-  classes and clinical bands, and reads TRGT BED, ExpansionHunter JSON, and plain BED catalogues, scaling to
-  ~1M long-read loci in streaming mode.
-- **Sex, one-copy, and mosaic alleles:** infers karyotype (`--sex auto`), flags one-copy autosomal loci
-  (`HEMIZYGOUS_SUSPECT`), reports somatic spread and minority alleles, and sets lower bounds for expansions
-  longer than a read.
-- **Standard and review outputs:** writes VCFv4.2 by default, opt-in GA4GH VCFv4.5 (`--vcf-format 4.5`),
-  TSV, JSON, and a self-contained clinical HTML review report (`tralala report`).
-- **Pure Rust and deterministic:** compiles with `#![forbid(unsafe_code)]` and zero C dependencies,
-  producing thread-count-invariant VCF and TSV output with no RNG in the caller.
+- **Many repeat types:** pure, interrupted, and compound STRs; motif switches (*RFC1* `AAGGG`); degenerate
+  coding repeats (`GCN`); and coding VNTR frameshifts (*MUC1*, *CEL*).
+- **Short and long reads:** Illumina, Element, Ultima, PacBio (HiFi, CLR), and Oxford Nanopore (ONT).
+- **Common assays and inputs:** whole-genome (WGS), exome/capture, amplicon, and Cas9-targeted data from BAM,
+  CRAM, or FASTQ.
+- **Curated packs:** 78 clinical locus packs in [`packs/`](packs/), with allele classes and size ranges.
+- **Large catalogs:** TRGT BED, ExpansionHunter JSON, and plain BED. Streaming mode scales to about 1M
+  long-read loci.
+- **Copy number and mosaicism:** infers sex-chromosome karyotype, flags suspected one-copy autosomal loci, and
+  reports minority alleles and somatic spread.
+- **Long expansions:** reports a lower bound when an expansion is longer than the reads.
+- **Standard outputs:** VCFv4.2 (default) or VCFv4.5, TSV, JSON, and an offline HTML review report.
+- **Pure Rust and deterministic:** no `unsafe` code or C dependencies. VCF and TSV output is identical at any
+  thread count.
 
 ## Quick start
 
-Pull the GHCR container image (Debian glibc, CRAM enabled, packs bundled at `$TRALALA_PACKS`), download a
-prebuilt binary (Linux or macOS) from [GitHub Releases](https://github.com/berntpopp/tralala/releases), or
-build from source. See [installation](docs/user-guide/installation.md) for CPU targets, glibc compatibility,
-native CRAM builds, and Bioconda packaging.
+Use the container image, download a Linux or macOS binary from
+[GitHub Releases](https://github.com/berntpopp/tralala/releases), or build from source. The image includes CRAM
+support and the locus packs. See [installation](docs/user-guide/installation.md) for requirements and other
+options.
 
 ```bash
 # Container image (packs preinstalled at $TRALALA_PACKS)
@@ -47,37 +45,40 @@ docker pull ghcr.io/berntpopp/tralala:latest
 cargo build --release
 ```
 
-Call the bundled locus packs on a BAM and build an offline HTML review page (omit `-p` when `$TRALALA_PACKS`
-is set; add `--read-evidence` to `call` for read plots):
+Call the bundled locus packs and build an HTML review report. If `$TRALALA_PACKS` is set, omit `-p`. For read
+plots, add `--read-evidence` to `call`.
 
 ```bash
 tralala call -r sample.bam -f ref.fa -p packs/ -o out.vcf --json out.json --tsv out.tsv
 tralala report --json out.json -p packs/ -o report.html
 ```
 
-Use `-c catalog.bed` for external catalogues, `-r -` to stream BAM on stdin, or `--fastq` / `--fastq2` for
-unaligned reads. Run `tralala --help` for the full option list.
+Other inputs:
+
+- External catalog: `-c catalog.bed`
+- BAM from stdin: `-r -`
+- Unaligned reads: `--fastq` and `--fastq2`
+
+Run `tralala --help` for all options.
 
 ## Documentation
 
 | Guide | Purpose |
 | --- | --- |
 | [Documentation index](docs/README.md) | Full map of user guides, references, and design records |
-| [User guide](docs/user-guide/) | Installation, short and long reads, catalogues and packs, CRAM, sex inference, review report, known limits |
+| [User guide](docs/user-guide/) | Installation, workflows, catalogs, reports, and known limits |
 | [Reference](docs/reference/) | CLI options, VCF/TSV/JSON output fields, filters and flags, model parameters |
-| [Design](docs/design/) | Architecture specification, decision records (ADRs), and design specs |
+| [Design](docs/design/) | Architecture, architecture decision records (ADRs), and feature designs |
 | [Development](docs/development/) | Workspace layout, quality gates, tests, fixtures, locus packs, and releases |
 
 ## Contributing and citing
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for build checks and pull request guidelines,
-[CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) for community standards, and [SECURITY.md](SECURITY.md) for private
-vulnerability reporting.
-
-If you use tralala in your work, cite it using [`CITATION.cff`](CITATION.cff).
+- [Contribute code or locus packs](CONTRIBUTING.md)
+- [Read the code of conduct](CODE_OF_CONDUCT.md)
+- [Report a vulnerability privately](SECURITY.md)
+- [Cite tralala](CITATION.cff)
 
 ## License
 
-- **Code:** licensed under the [MIT License](LICENSE).
-- **Locus packs:** curated packs in [`packs/`](packs/) are licensed under CC BY 4.0 with upstream attributions
-  in [`LICENSE-DATA`](LICENSE-DATA).
+- **Code:** [MIT](LICENSE)
+- **Locus packs:** CC BY 4.0; see [`LICENSE-DATA`](LICENSE-DATA) for upstream attributions
