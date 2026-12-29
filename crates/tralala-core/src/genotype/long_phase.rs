@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 
 use crate::automaton::{DecompositionResult, UnitSpanRecord};
 use crate::catalog::{ChromClass, Karyotype, LocusSpec};
+use crate::genotype::long::gq::hom_dropout_gq;
 use crate::genotype::long_slip_kernel;
 use crate::genotype::params::ShortModelParams;
 use crate::genotype::types::{AssayMode, TechMode};
@@ -559,7 +560,7 @@ fn decide_two_cluster_phase(
     } else {
         delta_ll - bic_threshold
     };
-    let gq = decision_gq(margin, one_length, p);
+    let gq = decision_gq(margin, one_length, is_het, p);
     let ratio = p.long_phase_somatic_sd_ratio;
     let resp_h0 = is_het.then(|| somatic::refit_wide_split(so, resp, mode, (use_meth, ratio)));
     PhaseAssignment {
@@ -582,7 +583,11 @@ pub(crate) fn phase_diploid_spanning(
         return PhaseAssignment {
             is_heterozygous: false,
             resp_h0: vec![1.0; n],
-            gq: if n == 1 { 25 } else { 0 },
+            gq: if n == 1 {
+                25_u32.min(hom_dropout_gq(obs))
+            } else {
+                0
+            },
         };
     }
     // Any karyotype with two or more X copies carries an inactive, methylated X (which part of
@@ -605,7 +610,7 @@ pub(crate) fn phase_diploid_spanning(
         return PhaseAssignment {
             is_heterozygous: false,
             resp_h0: ones,
-            gq: 40,
+            gq: 40_u32.min(hom_dropout_gq(obs)),
         };
     };
     let has_phase_evidence = clusters_differ_in_phase(&k2.2, &k2.3, use_meth);
@@ -630,7 +635,10 @@ fn equal_units(c0: &ClusterParams, c1: &ClusterParams) -> bool {
 /// [`margin_gq`] of a two-cluster fit. The margin caps a decision between lengths only: where two
 /// proven haplotypes share `one_length`, the gain comes from the flank `SNV`s or haplotags, and
 /// that it is near the threshold says nothing against the sizes.
-fn decision_gq(margin: f64, one_length: bool, p: &ShortModelParams) -> u32 {
+fn decision_gq(margin: f64, one_length: bool, is_het: bool, p: &ShortModelParams) -> u32 {
+    if one_length && !is_het {
+        return 99;
+    }
     let phred_scale = if one_length {
         0.0
     } else {
