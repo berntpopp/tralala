@@ -7,6 +7,7 @@ Related pages:
 - [Adding a locus pack](locus-packs.md)
 - [Releasing](releasing.md)
 - [Contributing](../../CONTRIBUTING.md)
+- [Agent guidelines](../../AGENTS.md)
 - [Architecture](../design/architecture.md), the design specification
 
 ## Workspace layout
@@ -19,11 +20,14 @@ tralala is a Cargo workspace of three crates (Rust 1.99.1, Edition 2024, `MIT`).
 | `crates/tralala-io` | Indexed BGZF/BAM/BAI/CSI reading (`zlib-rs`), optional CRAM, cached FASTA, streaming FASTQ baiting. |
 | `crates/tralala-cli` | The `tralala` binary: a thin `lexopt` CLI and Rayon worker orchestration. |
 
-Other top-level directories:
+Other top-level directories and files:
 
-- `packs/`: the vendored locus packs (data, CC BY 4.0, see `LICENSE-DATA`).
-- `scripts/`: the quality gate (`check.sh`), pack vendoring (`sync-packs.sh`), reference sink generation (`gen-sinks.sh`) and release packaging (`release/`).
-- `docs/`: the [docs index](../README.md): user guide, reference, design records (`docs/design/adr/`, `docs/design/specs/`) and this guide.
+- `packs/`: the vendored locus packs (data, CC BY 4.0, see [`LICENSE-DATA`](../../LICENSE-DATA)).
+- `schemas/`: vendored [`schemas/locus-pack.schema.json`](../../schemas/locus-pack.schema.json), verified against `packs/SHA256SUMS` alongside `packs/`.
+- `Dockerfile`: multi-stage Debian `bookworm-slim` glibc container image (CRAM enabled, non-root `65532:65532`, `TRALALA_PACKS=/usr/local/share/tralala/packs`).
+- `conda/`: Bioconda recipe draft (`conda/recipe/meta.yaml`, `conda/recipe/build.sh`).
+- `scripts/`: the quality gate (`check.sh`), pack vendoring (`sync-packs.sh`), reference sink generation (`gen-sinks.sh`), release packaging (`release/`), and remote cluster check/gate runners (`cluster/`).
+- `docs/`: the [docs index](../README.md): user guide, reference, design records (`docs/design/adr/`, `docs/design/specs/`), and this guide.
 
 `tralala-core` does no I/O of its own. File formats live in `tralala-io`; threads, flags and file paths live in `tralala-cli`.
 
@@ -34,7 +38,7 @@ cargo build --release                               # target/release/tralala
 cargo build --release --features tralala-cli/cram   # with native CRAM reading
 ```
 
-The default build targets the baseline CPU of the platform. See the README's CPU compatibility section for the opt-in `x86-64-v3` build.
+The default build targets the baseline CPU of the platform. See [CPU compatibility](../user-guide/installation.md#cpu-compatibility) for the opt-in `x86-64-v3` build and glibc floor.
 
 ## Quality budgets
 
@@ -66,6 +70,13 @@ These rules come from [AGENTS.md](../../AGENTS.md). They are not negotiable, and
 | Every linked crate has a licence text (`release/third-party-licenses.py`) | | yes |
 
 Run `fast` while you work. `full` must pass with zero warnings before every commit. `make cov` writes a coverage report with `cargo llvm-cov`.
+
+For remote HPC runs, `scripts/cluster/` provides two fail-closed Make shortcuts:
+
+- `make cluster-check` (`MODE=fast|full`): streams the checkout to a remote build host and runs `scripts/check.sh`.
+- `make cluster-gate` (`BASE=v0.7.0 CAND=HEAD SPLIT=train`): runs paired real-WGS comparisons on a remote gate host.
+
+Both read connection and path settings from a private `CLUSTER_ENV` file stored outside git (copy [`scripts/cluster/env.example`](../../scripts/cluster/env.example) to a local path outside the repository and pass `CLUSTER_ENV=/path/to/cluster.env`; never commit hostnames or cluster paths).
 
 ## Test-driven development
 
