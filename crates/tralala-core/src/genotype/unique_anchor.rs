@@ -2,6 +2,8 @@
 //! `min_unique_anchor_bp` bases outside repeat-like windows. A pure read mismapped onto a
 //! `GC`-repeat-like flank (FOXL2's `GCN` reads on `HOXA13`, `HOXA13`'s on `FRAXE`) has none.
 
+use std::collections::BTreeMap;
+
 use crate::catalog::LocusSpec;
 use crate::degenerate::complement_mask;
 use crate::genotype::fragment_anchor::ReadAnchorHit;
@@ -14,8 +16,9 @@ const MAX_WIDENED_UNIT: usize = 6;
 /// The repeat classes of a locus and the window test that marks a flank base repeat-like.
 #[derive(Debug, Clone)]
 pub(crate) struct UniqueFlank {
-    /// Every phase of every class on both strands, as per-position IUPAC masks.
-    patterns: Vec<Vec<u8>>,
+    /// Deduplicated per-phase patterns grouped by `(period, flat_masks)` so the sliding window
+    /// scans contiguous memory without `%` divisions.
+    groups: Vec<(usize, Vec<u8>)>,
     /// Window length and its smallest repeat-like hit count.
     window: usize,
     min_hits: usize,
@@ -46,27 +49,38 @@ fn locus_classes(locus: &LocusSpec) -> Vec<Vec<u8>> {
 
 impl UniqueFlank {
     pub(crate) fn new(locus: &LocusSpec, need: usize, min_purity: f64) -> Self {
-        let mut patterns = Vec::new();
+        let mut by_len: BTreeMap<usize, Vec<Vec<u8>>> = BTreeMap::new();
         for c in locus_classes(locus) {
+            if c.is_empty() {
+                continue;
+            }
             let rc: Vec<u8> = c.iter().rev().map(|&m| complement_mask(m)).collect();
             for pat in [c, rc] {
                 let p = pat.len();
-                patterns.extend((0..p).map(|r| [&pat[r..], &pat[..r]].concat()));
+                let entry = by_len.entry(p).or_default();
+                entry.extend((0..p).map(|r| [&pat[r..], &pat[..r]].concat()));
             }
         }
+        let groups = by_len
+            .into_iter()
+            .map(|(p, mut pats)| {
+                pats.sort();
+                pats.dedup();
+                let mut flat = Vec::with_capacity(pats.len() * p);
+                for pat in pats {
+                    flat.extend_from_slice(&pat);
+                }
+                (p, flat)
+            })
+            .collect();
         let window = need.max(1);
         let hits = (min_purity * crate::num::usize_to_f64(window)).ceil();
         Self {
-            patterns,
+            groups,
             window,
             min_hits: usize::try_from(crate::num::f64_to_u32_clamped(hits)).unwrap_or(window),
             need,
         }
-    }
-
-    fn hit(pat: &[u8], i: usize, b: u8) -> usize {
-        let m = iupac_mask(b);
-        usize::from(m.is_power_of_two() && m & pat[i % pat.len()] != 0)
     }
 
     /// Whether an anchor placed by its mapping alone (no junction on the `left`/right side) is a
@@ -101,20 +115,32 @@ impl UniqueFlank {
         if n < self.need {
             return false;
         }
-        let mut counts: Vec<usize> = self
-            .patterns
+        let masks: Vec<u8> = piece
             .iter()
-            .map(|p| (0..w).map(|i| Self::hit(p, i, piece[i])).sum())
+            .map(|&b| {
+                let m = iupac_mask(b);
+                if m.is_power_of_two() { m } else { 0 }
+            })
             .collect();
+        let mut counts: Vec<Vec<usize>> = self
+            .groups
+            .iter()
+            .map(|(p, flat)| init_group_counts(*p, flat, &masks[..w]))
+            .collect();
+        let mut rems: Vec<(usize, usize)> = self.groups.iter().map(|(p, _)| (w % p, 0)).collect();
         let (mut cover_end, mut unique) = (0, 0);
         for s in 0..=n - w {
-            if s > 0 {
-                for (c, p) in counts.iter_mut().zip(&self.patterns) {
-                    *c = *c + Self::hit(p, s + w - 1, piece[s + w - 1])
-                        - Self::hit(p, s - 1, piece[s - 1]);
-                }
-            }
-            if counts.iter().any(|&c| c >= self.min_hits) {
+            let hit = if s == 0 {
+                counts.iter().any(|g| g.iter().any(|&c| c >= self.min_hits))
+            } else {
+                step_group_counts(
+                    &self.groups,
+                    (&mut counts, &mut rems),
+                    (masks[s + w - 1], masks[s - 1]),
+                    self.min_hits,
+                )
+            };
+            if hit {
                 cover_end = s + w;
             }
             unique += usize::from(cover_end <= s);
@@ -124,6 +150,46 @@ impl UniqueFlank {
         }
         unique + (n - w + 1..n).filter(|&j| j >= cover_end).count() >= self.need
     }
+}
+
+/// Initial window hit counts for one `(period, flat_patterns)` group over `first_w`.
+fn init_group_counts(p: usize, flat: &[u8], first_w: &[u8]) -> Vec<usize> {
+    let mut out = vec![0_usize; flat.chunks_exact(p).len()];
+    let mut rem = 0;
+    for &m in first_w {
+        if m != 0 {
+            for (c, pat) in out.iter_mut().zip(flat.chunks_exact(p)) {
+                *c += usize::from((m & pat[rem]) != 0);
+            }
+        }
+        rem += 1;
+        if rem == p {
+            rem = 0;
+        }
+    }
+    out
+}
+
+/// Advances all period groups by one base without `%` and reports whether any hits `min_hits`.
+fn step_group_counts(
+    groups: &[(usize, Vec<u8>)],
+    (counts, rems): (&mut [Vec<usize>], &mut [(usize, usize)]),
+    (m_add, m_sub): (u8, u8),
+    min_hits: usize,
+) -> bool {
+    let mut any_hit = false;
+    for (((p, flat), grp), (r_add, r_sub)) in
+        groups.iter().zip(counts.iter_mut()).zip(rems.iter_mut())
+    {
+        let (ra, rs) = (*r_add, *r_sub);
+        for (c, pat) in grp.iter_mut().zip(flat.chunks_exact(*p)) {
+            *c = *c + usize::from((m_add & pat[ra]) != 0) - usize::from((m_sub & pat[rs]) != 0);
+            any_hit |= *c >= min_hits;
+        }
+        *r_add = if ra + 1 == *p { 0 } else { ra + 1 };
+        *r_sub = if rs + 1 == *p { 0 } else { rs + 1 };
+    }
+    any_hit
 }
 
 /// The flank bases of an anchor read: before its left junction (`left`) or after its right

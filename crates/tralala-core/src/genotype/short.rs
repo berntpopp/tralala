@@ -21,10 +21,13 @@ use crate::genotype::short_grid::{
     ActiveBranch, group_irr_buckets, hpd_95_interval, mark_kmer_branches, select_active_branches,
 };
 use crate::genotype::short_joint::{BpKernel, joint_states};
+#[cfg(test)]
+use crate::genotype::short_rates::flanking_partial_point_rate;
 use crate::genotype::short_rates::{
-    anchored_irr_point_rate, enclosing_point_rate, expected_anchored_irrs, far_flank_bounds_above,
-    flanking_partial_point_rate, frd_background_rate, grid_count, integrated_local_rate,
-    partial_total_bound, spanning_far_weight, spanning_point_rate, stutter_weight,
+    STUTTER_HALF_WIDTH, anchored_irr_point_rate_cached, enclosing_point_rate,
+    expected_anchored_irrs, far_flank_bounds_above, flanking_partial_point_rate_with,
+    frd_background_rate, grid_count, integrated_local_rate, partial_total_bound,
+    spanning_far_weight, spanning_point_rate, stutter_probs_7, stutter_weight, stutter_weight_with,
 };
 use crate::genotype::tail_anchor::partial_state_factor;
 use crate::genotype::types::{AssayMode, CalledAllele, LocusCall, LocusJob, sort_coupled_alleles};
@@ -86,21 +89,14 @@ fn combine_paired_irrs(alloc: &AllocatedIrrEvidence) -> (Vec<Vec<u8>>, Vec<u64>)
 }
 
 fn build_frd_vector(frags: &ClassifiedFragments, profile: &SampleProfile) -> Vec<f64> {
-    let enclosing_scale = profile.short_model.enclosing_mismap_scale;
-    let mut frd_rates = Vec::with_capacity(frags.local_count());
-    for e in &frags.enclosing {
-        frd_rates.push(frd_background_rate(e.mapq, profile) * enclosing_scale);
-    }
-    for s in &frags.spanning_pairs {
-        frd_rates.push(frd_background_rate(s.mapq, profile));
-    }
-    for p in &frags.flanking_partials {
-        frd_rates.push(frd_background_rate(p.mapq, profile));
-    }
-    for a in &frags.anchored_irrs {
-        frd_rates.push(frd_background_rate(a.anchor_mapq, profile));
-    }
-    frd_rates
+    let es = profile.short_model.enclosing_mismap_scale;
+    let bg = |mq: u8| frd_background_rate(mq, profile);
+    let mut frd = Vec::with_capacity(frags.local_count());
+    frd.extend(frags.enclosing.iter().map(|e| bg(e.mapq) * es));
+    frd.extend(frags.spanning_pairs.iter().map(|s| bg(s.mapq)));
+    frd.extend(frags.flanking_partials.iter().map(|p| bg(p.mapq)));
+    frd.extend(frags.anchored_irrs.iter().map(|a| bg(a.anchor_mapq)));
+    frd
 }
 
 /// Per-fragment rates of one grid point, in `build_frd_vector` order. A segment-vector point
@@ -109,49 +105,45 @@ fn point_frag_rates(
     (c, len_bp, seg, joint): (u32, u32, Option<&[u32]>, bool),
     branch: &ActiveBranch,
     frags: &ClassifiedFragments,
-    profile: &SampleProfile,
-    l_ref_i: i64,
+    (profile, l_ref_i): (&SampleProfile, i64),
+    airr_cache: &mut [BTreeMap<u32, f64>],
 ) -> Vec<f64> {
     let p = &profile.short_model;
+    let probs = stutter_probs_7(c, branch.min_counted_units, profile.pcr, p);
     let stutter = |o: u32, t: u32| stutter_weight(o, t, 0, profile.pcr, p);
     let b_idx = branch.branch_idx.unwrap_or(usize::MAX);
-    // A mixed unit-length 1-D state scores its reads' bp too (`short_joint`), once its `len_bp`
-    // comes from reads.
     let on = seg.is_none() && (joint || mixed_unit_calibrated(branch, frags));
     let kernel = on.then(|| BpKernel::new(branch, p)).flatten();
-    // Run branches score runs and counted repeat (`run_factors`), not the per-segment factors.
     let runs = run_factors(branch, (c, seg), &stutter);
     let seg = seg.filter(|_| runs.is_none());
     let run_f = |i: usize, enc: bool| {
         let v = runs.as_ref().map(|r| if enc { &r.0 } else { &r.1 });
         v.and_then(|v| v.get(i)).copied().unwrap_or(1.0)
     };
-    let s0 = stutter_weight(c, c, branch.min_counted_units, profile.pcr, p);
-    let bp_fit = |e: &crate::genotype::fragment::EnclosingFrag| {
-        let (Some(kn), Some((o, _))) = (&kernel, e.branch_decomps.get(b_idx).copied().flatten())
-        else {
-            return 1.0;
-        };
-        let bp = i64::try_from(e.repeat_seq.len()).unwrap_or(i64::MAX);
-        kn.fit(i64::from(o) - i64::from(c), bp - i64::from(len_bp), s0)
-    };
+    let s0 = probs[STUTTER_HALF_WIDTH];
     let mut frag_rates = Vec::with_capacity(frags.local_count());
     for (i, e) in frags.enclosing.iter().enumerate() {
-        // A voting read's stutter is the per-segment product: replace the total's, not add to it.
-        let total = |(o, _): (u32, f64)| {
-            let o = grid_count(e, o, branch);
-            stutter_weight(o, c, branch.min_counted_units, profile.pcr, p)
-        };
+        let dec = e.branch_decomps.get(b_idx).copied().flatten();
+        let bp_fit = kernel.as_ref().zip(dec).map_or(1.0, |(kn, (o, _))| {
+            let bp = i64::try_from(e.repeat_seq.len()).unwrap_or(i64::MAX);
+            kn.fit(i64::from(o) - i64::from(c), bp - i64::from(len_bp), s0)
+        });
         let f = seg
             .and_then(|s| enclosing_factor(e, (b_idx, s), &stutter, p))
-            .zip(e.branch_decomps.get(b_idx).copied().flatten())
-            .map_or(1.0, |(k, d)| k / total(d).max(f64::MIN_POSITIVE));
-        let rate = enclosing_point_rate(e, (c, len_bp), branch, profile, l_ref_i);
-        frag_rates.push(rate * f * bp_fit(e) * run_f(i, true));
+            .zip(dec)
+            .map_or(1.0, |(k, (o, _))| {
+                let tw = stutter_weight_with(grid_count(e, o, branch), c, &probs, p);
+                k / tw.max(f64::MIN_POSITIVE)
+            });
+        let rate = enclosing_point_rate(e, (c, len_bp), &probs, branch, (profile, l_ref_i));
+        frag_rates.push(rate * f * bp_fit * run_f(i, true));
     }
     for s in &frags.spanning_pairs {
-        let far = spanning_far_weight(s, len_bp, branch, p);
-        let geom = (len_bp, branch.unit_bp, far);
+        let geom = (
+            len_bp,
+            branch.unit_bp,
+            spanning_far_weight(s, len_bp, branch, p),
+        );
         frag_rates.push(spanning_point_rate(s, geom, profile, l_ref_i));
     }
     for (i, f) in frags.flanking_partials.iter().enumerate() {
@@ -160,10 +152,17 @@ fn point_frag_rates(
                 let total = partial_total_bound(f, (c, len_bp), branch, p);
                 partial_state_factor(f, (&branch.branch_id, s, total), &stutter, p)
             });
-        frag_rates.push(flanking_partial_point_rate(f, (c, len_bp), branch, profile) * k);
+        frag_rates
+            .push(flanking_partial_point_rate_with(f, (c, len_bp), &probs, branch, profile) * k);
     }
-    for a in &frags.anchored_irrs {
-        frag_rates.push(anchored_irr_point_rate(a, (c, len_bp), branch, profile));
+    for (a, cache) in frags.anchored_irrs.iter().zip(airr_cache.iter_mut()) {
+        frag_rates.push(anchored_irr_point_rate_cached(
+            a,
+            (len_bp, &probs),
+            branch,
+            profile,
+            cache,
+        ));
     }
     frag_rates
 }
@@ -175,7 +174,7 @@ fn build_single_grid_point(
     (state, joint): (GridState, bool),
     branch: &ActiveBranch,
     frags: &ClassifiedFragments,
-    profile: &SampleProfile,
+    (profile, airr_cache): (&SampleProfile, &mut [BTreeMap<u32, f64>]),
     irr_ctx: (&[u64], f64, i64),
 ) -> GridPoint {
     let (b_i, c, len_bp, segments) = state;
@@ -184,13 +183,15 @@ fn build_single_grid_point(
         (c, len_bp, segments.as_deref(), joint),
         branch,
         frags,
-        profile,
-        l_ref_i,
+        (profile, l_ref_i),
+        airr_cache,
     );
     let bit = if b_i < 63 { 1_u64 << b_i } else { 0 };
     let k_match = bucket_masks.iter().filter(|&&mk| (mk & bit) != 0).count();
     let per_bucket = if k_match > 0 {
-        profile.gc_ratio
+        let se_scale = if profile.is_paired_end { 1.0 } else { 2.0 };
+        se_scale
+            * profile.gc_ratio
             * profile.rho
             * profile.dup_scale
             * eta
@@ -268,12 +269,13 @@ fn build_model_tables(
             .and_then(Option::as_deref);
         let p = &profile.short_model;
         let (states, joint) = branch_states(branch, (&unit_sets[b_i], seg), frags, p);
+        let mut airr_cache = vec![BTreeMap::new(); frags.anchored_irrs.len()];
         for (c, seg, len_bp) in states {
             points.push(build_single_grid_point(
                 ((b_i, c, len_bp, seg), joint),
                 branch,
                 frags,
-                profile,
+                (profile, &mut airr_cache),
                 (&bucket_masks, eta, l_ref_i),
             ));
         }
@@ -311,14 +313,12 @@ impl ModelTables {
 
 fn score_genotype_tuple(indices: &[usize], tbl: &ModelTables) -> f64 {
     let p = &tbl.params;
-    let inv_p = 1.0 / usize_to_f64(indices.len().max(1));
     let mut ln_prior = 0.0_f64;
     for idx in indices {
         ln_prior += p.branch_prior_weight * tbl.points[*idx].ln_prior;
     }
     let (s, first_airr) = short_lower_bound::tuple_irr_scale(indices, tbl);
-    let mut ln_prob =
-        short_lower_bound::add_frag_log_prob(ln_prior, indices, tbl, (s, first_airr, inv_p));
+    let mut ln_prob = short_lower_bound::add_frag_log_prob(ln_prior, indices, tbl, (s, first_airr));
 
     let total_lambda: f64 = if first_airr == usize::MAX {
         indices.iter().map(|&g_i| tbl.points[g_i].big_lambda).sum()
@@ -331,7 +331,6 @@ fn score_genotype_tuple(indices: &[usize], tbl: &ModelTables) -> f64 {
     let phi = p.gamma_poisson_phi;
     let inv_phi = 1.0 / phi;
     let n_loc_f = usize_to_f64(tbl.n_local);
-    ln_prob += n_loc_f * usize_to_f64(indices.len()).ln();
     ln_prob -= (n_loc_f + inv_phi) * (1.0 + phi * total_lambda).ln();
 
     for (m_i, &k_irr) in tbl.pirr_counts.iter().enumerate() {
@@ -438,18 +437,12 @@ fn compute_ridge_and_cis(
     };
     let anchor_bp = usize_to_f64(profile.short_model.min_anchor_bp);
     let ridge_cut = (span_lim - 2.0 * anchor_bp).max(profile.mean_read_len);
-    let min_map_bp = post
-        .map_indices
-        .iter()
-        .map(|&idx| fine_tbl.points[idx].len_bp)
-        .min()
-        .unwrap_or(0);
-    let max_map_bp = post
-        .map_indices
-        .iter()
-        .map(|&idx| fine_tbl.points[idx].len_bp)
-        .max()
-        .unwrap_or(0);
+    let map_bp = || {
+        post.map_indices
+            .iter()
+            .map(|&idx| fine_tbl.points[idx].len_bp)
+    };
+    let (min_map_bp, max_map_bp) = (map_bp().min().unwrap_or(0), map_bp().max().unwrap_or(0));
     let both_supra = f64::from(min_map_bp) > ridge_cut
         || short_lower_bound::shorter_median_past(post, fine_tbl, branches, ridge_cut);
     let capture_lb = profile.assay == AssayMode::Capture && f64::from(max_map_bp) > ridge_cut;

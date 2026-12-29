@@ -208,3 +208,39 @@ fn first_motif_falls_back_to_the_total() -> TestResult {
     assert_eq!(shown(&out)[0], (24, 24, 24, vec![]));
     Ok(())
 }
+
+/// `FirstMotif` negative shifts must preserve `OPEN_CI_HI` (`u32::MAX`) and re-sort alleles
+/// (with their `read_evidence` indices) when the first-motif count inverts the total order.
+#[test]
+fn first_motif_preserves_open_ci_and_resorts_alleles() -> TestResult {
+    use crate::genotype::read_evidence::{EvidenceKind, ReadEvidence, Strand};
+    let first = CatalogMcParams {
+        repcn: CatalogRepcn::FirstMotif,
+        ..CatalogMcParams::DEFAULT
+    };
+    let mut c = htt(None)?;
+    // Total counts 30 (20+10) < 32 (18+14), but FirstMotif counts 22 > 20 -> order inverts!
+    c.alleles[0] = allele(30, (28, CalledAllele::OPEN_CI_HI), &[20, 10]);
+    c.alleles[1] = allele(32, (30, 34), &[18, 14]);
+    c.read_evidence = Some(vec![ReadEvidence {
+        kind: EvidenceKind::Spanning,
+        allele: Some(0),
+        units: 30,
+        flank_l: 10,
+        flank_r: 10,
+        strand: Strand::Forward,
+        segs: Vec::new(),
+    }]);
+    let out = report(vec![c], first).remove(0);
+    assert_eq!(out.alleles[0].repcn, 20);
+    assert_eq!(out.alleles[1].repcn, 22);
+    assert!(
+        out.alleles[1].ci_open(),
+        "OPEN_CI_HI corrupted: {}",
+        out.alleles[1].ci_hi
+    );
+    // Evidence for old allele 0 (now at index 1) followed its allele and shifted by -8.
+    let ev = &out.read_evidence.as_ref().ok_or("ev")?[0];
+    assert_eq!((ev.allele, ev.units), (Some(1), 22));
+    Ok(())
+}

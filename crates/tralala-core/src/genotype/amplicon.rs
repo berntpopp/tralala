@@ -9,7 +9,9 @@ use crate::genotype::amplicon_bound::{
 };
 use crate::genotype::assay_detect::fixed_ends;
 use crate::genotype::calibrate::SampleProfile;
-use crate::genotype::fragment::{ClassifiedFragments, EnclosingFrag, reconcile_and_classify_short};
+use crate::genotype::fragment::{
+    ClassifiedFragments, EnclosingFrag, reconcile_and_classify_short_capped,
+};
 use crate::genotype::ln_product::LnProduct;
 use crate::genotype::long::genotype_long_locus;
 use crate::genotype::params::ShortModelParams;
@@ -296,14 +298,18 @@ pub(crate) fn genotype_amplicon_locus(job: &LocusJob<'_>, profile: &SampleProfil
         return job.empty_call();
     }
 
-    let mut scratch = DecompScratch::new();
+    let pad = usize::from(job.ref_ctx.has_pad_base);
+    let mut scratch =
+        DecompScratch::new().with_edge_template(job.ref_ctx.ref_bases.get(pad..).unwrap_or(&[]));
     let p = &profile.short_model;
     let reads = &*without_adapters(job.reads, job.ref_ctx, p);
-    let frags = reconcile_and_classify_short(reads, job.locus, job.ref_ctx, profile, &mut scratch);
+    let (frags, thin_ratio) =
+        reconcile_and_classify_short_capped(reads, job.locus, job.ref_ctx, profile, &mut scratch);
     // ponytail: this fallback drops the locus's own local paired IRRs (an amplicon or Cas9 locus with
     // only pure-repeat pairs reports NoReads); count frags.local_paired_irrs here if that case shows up.
     if !fixed_end_evidence(job, &frags, p) {
-        return genotype_short_locus(job, profile, &AllocatedIrrEvidence::default(), None);
+        let pre = Some((frags, thin_ratio));
+        return genotype_short_locus(job, profile, &AllocatedIrrEvidence::default(), pre);
     }
 
     // ponytail: the ws-17 opt-in gate is short-read capture/WGS only (it targets capture-artifact
@@ -329,11 +335,14 @@ pub(crate) fn genotype_amplicon_locus(job: &LocusJob<'_>, profile: &SampleProfil
     );
     sort_coupled_alleles(&mut alleles);
     let rmut = evaluate_short_locus_mut(job, &alleles, (profile.assay, profile.pcr, p));
-    let counts = frags.to_evidence_counts(pirr_cnt as u64);
-    let mut call = job.finish_call(alleles, (gq, false), rmut, counts);
+    let mut call = job.finish_call(
+        alleles,
+        (gq, false),
+        rmut,
+        frags.to_evidence_counts(pirr_cnt as u64),
+    );
     if open_bp.is_some() {
-        call.lower_bound_bp = open_bp;
-        call.gq = call.gq.min(p.gc_dropout.lower_bound_max_gq);
+        (call.lower_bound_bp, call.gq) = (open_bp, call.gq.min(p.gc_dropout.lower_bound_max_gq));
     } else if longer {
         flag_longer(&mut call, &p.amplicon);
     }

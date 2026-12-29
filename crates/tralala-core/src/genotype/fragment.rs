@@ -124,18 +124,13 @@ impl ClassifiedFragments {
     /// anchored `IRR`s whose flank piece is not unique ([`UniqueFlank`]).
     #[must_use]
     pub(crate) fn own_count(&self) -> usize {
-        self.enclosing.len()
-            + self.spanning_pairs.len()
-            + self
-                .flanking_partials
-                .iter()
-                .filter(|f| f.unique_anchor)
-                .count()
-            + self
-                .anchored_irrs
-                .iter()
-                .filter(|a| a.unique_anchor)
-                .count()
+        let p = (self.flanking_partials.iter())
+            .filter(|f| f.unique_anchor)
+            .count();
+        let a = (self.anchored_irrs.iter())
+            .filter(|a| a.unique_anchor)
+            .count();
+        self.enclosing.len() + self.spanning_pairs.len() + p + a
     }
 
     /// Total count of local flank-associated fragments `N_local` (`Opus C1`).
@@ -330,17 +325,18 @@ fn classify_single_record(
     sink: &mut ClassifySink,
 ) {
     let hit = env.anchor(read);
+    let mapq = read_mapq(read, env.p.unmapped_mapq);
     if let (Some(le), Some(rs)) = (hit.left_end, hit.right_start)
         && le <= rs
     {
         let mol = molecule_key(&[read]);
-        let demoted = push_enclosing(sink, (&hit, (le, rs)), (read.mapq, None, mol), env, scratch);
+        let demoted = push_enclosing(sink, (&hit, (le, rs)), (mapq, None, mol), env, scratch);
         sink.frags
             .flanking_partials
             .extend(demoted.and_then(|d| d.0));
         return;
     }
-    if let Some(fp) = try_flanking_partial(read, &hit, read.mapq, env, scratch) {
+    if let Some(fp) = try_flanking_partial(read, &hit, mapq, env, scratch) {
         sink.frags.flanking_partials.push(fp);
         return;
     }
@@ -354,6 +350,20 @@ fn classify_single_record(
             qname: read.qname.clone(),
             fallback: None,
         });
+    }
+}
+
+/// Coordinates `(ref_id, pos0, end0, flag)` for a merged mate pair: same-contig mapped mates
+/// span both, a single mapped mate keeps its own coordinates, and cross-contig or both-unmapped
+/// mates stay unplaced so coordinates from different contigs are never mixed.
+pub(super) fn merged_pair_coords(r1: &RawReadRecord, r2: &RawReadRecord) -> (i32, i64, i64, u16) {
+    match (r1.is_unmapped(), r2.is_unmapped()) {
+        (false, false) if r1.ref_id == r2.ref_id => {
+            (r1.ref_id, r1.pos0.min(r2.pos0), r1.end0.max(r2.end0), 0)
+        }
+        (true, false) => (r2.ref_id, r2.pos0, r2.end0, 0),
+        (false, true) => (r1.ref_id, r1.pos0, r1.end0, 0),
+        _ => (-1, -1, -1, 0x4),
     }
 }
 
@@ -373,23 +383,17 @@ fn try_merged_pair(
         return false;
     }
     let syn_len = merged.seq.len();
+    let (ref_id, pos0, end0, flag) = merged_pair_coords(r1, r2);
+    let mapq = pair_mapq(r1, r2, env.p.unmapped_mapq);
     let syn = RawReadRecord {
         qname: r1.qname.clone(),
         seq: merged.seq,
         qual: merged.qual,
-        ref_id: if r1.is_unmapped() { r2 } else { r1 }.ref_id,
-        pos0: if !r1.is_unmapped() && !r2.is_unmapped() {
-            r1.pos0.min(r2.pos0)
-        } else {
-            r1.pos0.max(r2.pos0)
-        },
-        end0: r1.end0.max(r2.end0),
-        mapq: r1.mapq.max(r2.mapq),
-        flag: if r1.is_unmapped() && r2.is_unmapped() {
-            0x4
-        } else {
-            0
-        },
+        ref_id,
+        pos0,
+        end0,
+        mapq,
+        flag,
         ..RawReadRecord::default()
     };
     let hit = env.anchor(&syn);
@@ -458,11 +462,7 @@ fn try_anchored_irr_direction(
             (env.locus, env.ref_ctx),
             &env.p,
         ),
-        anchor_mapq: if anc_r.is_unmapped() {
-            env.p.unmapped_mapq
-        } else {
-            anc_r.mapq
-        },
+        anchor_mapq: read_mapq(anc_r, env.p.unmapped_mapq),
         canonical_motif: cm,
         unique_anchor: env.unique.is_unique(flank_piece(anc_r, anc_h, left)),
         irr_seq: irr_r.seq.clone(),
@@ -493,6 +493,18 @@ fn enclose_pair(
     Some(Demoted(demoted))
 }
 
+const fn read_mapq(r: &RawReadRecord, unmapped: u8) -> u8 {
+    if r.is_unmapped() { unmapped } else { r.mapq }
+}
+
+fn pair_mapq(r1: &RawReadRecord, r2: &RawReadRecord, unmapped: u8) -> u8 {
+    if r1.is_unmapped() && r2.is_unmapped() {
+        unmapped
+    } else {
+        r1.mapq.max(r2.mapq)
+    }
+}
+
 fn classify_pair_records(
     pair: (&RawReadRecord, &RawReadRecord),
     env: &ClassifyEnv<'_>,
@@ -505,11 +517,7 @@ fn classify_pair_records(
     }
     let (h1, h2) = (env.anchor(r1), env.anchor(r2));
     let outer_span = outer_pair_ref_span(r1, r2);
-    let mapq = if r1.is_unmapped() && r2.is_unmapped() {
-        env.p.unmapped_mapq
-    } else {
-        r1.mapq.max(r2.mapq)
-    };
+    let mapq = pair_mapq(r1, r2, env.p.unmapped_mapq);
 
     let Some(Demoted(demoted)) =
         enclose_pair(pair, (&h1, &h2), (mapq, outer_span), (env, scratch), sink)
@@ -672,6 +680,7 @@ pub(crate) fn scale_ultra_deep_cn_inputs(
 }
 
 /// Deterministically reconciles mates by `qname` and classifies short-read fragments (`Opus C4, I5, M5`).
+#[cfg(test)]
 pub(crate) fn reconcile_and_classify_short(
     reads: &[RawReadRecord],
     locus: &LocusSpec,

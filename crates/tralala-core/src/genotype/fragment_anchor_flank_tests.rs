@@ -176,3 +176,70 @@ fn reads_aligned_on_a_nearby_copy_enclose_nothing() -> Result<(), String> {
     assert!(!ok, "mates 300+ bp apart merged");
     Ok(())
 }
+
+/// #16d: an unconfirmed 5–9 bp self-match must not override a coordinate-confirmed 12–63 bp
+/// 1-error terminal anchor.
+#[test]
+fn unconfirmed_short_self_match_does_not_override_coord_confirmed_anchor() -> Result<(), String> {
+    // 25 bp left flank whose prefix (first 6 bp) equals its suffix (last 6 bp).
+    let tail6 = b"GCTACG";
+    let near_left = [tail6.as_slice(), b"TTAGCAACCGTAG", tail6.as_slice()].concat(); // 25 bp
+    let left = [rand_dna(300 - near_left.len(), "S16D_L"), near_left.clone()].concat();
+    let right = rand_dna(300, "S16D_R");
+    let reference = [&left[..], &b"CAG".repeat(30), &right[..]].concat();
+    let (locus, _ctx) = locus_over(&reference, (300, 90), "CAG")?;
+    // Read starts 25 bp before the tract (coord-confirmed k=25), with 1 sequencing error at offset 10.
+    let mut seq = reference[275..275 + 150].to_vec();
+    seq[10] = if seq[10] == b'A' { b'T' } else { b'A' };
+    let rec = RawReadRecord {
+        qname: b"q".to_vec(),
+        seq,
+        qual: vec![37; 150],
+        pos0: 275,
+        end0: 425,
+        mapq: 60,
+        cigar_ops: vec![150 << 4],
+        ..RawReadRecord::default()
+    };
+    let p = ShortModelParams::default();
+    let memo = super::FlankRepeatMemo::default();
+    let got = super::short_terminal_anchor(&rec.seq, &left, &rec, (&locus, &p, &memo, None), true);
+    assert_eq!(
+        got,
+        Some((25, 25)),
+        "coord-confirmed 25 bp 1-error anchor dropped"
+    );
+    Ok(())
+}
+
+/// #10f: right-side `place_boundary` must not abort with `None` before `find(piece)` when
+/// `b < span`.
+#[test]
+fn right_side_far_reprobe_does_not_abort_when_b_less_than_span() -> Result<(), String> {
+    let piece = rand_dna(40, "S10F_P");
+    let reference = [
+        rand_dna(200, "S10F_L"),
+        b"CAG".repeat(10),
+        piece.clone(),
+        rand_dna(200, "S10F_R"),
+    ]
+    .concat();
+    let (locus, _ctx) = locus_over(&reference, (200, 30), "CAG")?;
+    let p = ShortModelParams::default();
+    let memo = super::FlankRepeatMemo::default();
+    // `seq` has 10 bp of repeat then `piece` then 40 bp of right flank; `b = 50 < span = 70`.
+    let seq = [b"CAG".repeat(4), piece.clone(), rand_dna(40, "S10F_T")].concat();
+    let edge = super::overflow::RefEdge {
+        shift: 40,
+        separated: true,
+    };
+    let got = super::overflow::place_boundary(
+        &seq,
+        (50, 0),
+        (edge, &piece, &[]),
+        true,
+        (0.15, (&locus, &p, &memo, None)),
+    );
+    assert_eq!(got, Some(12), "find(piece) must locate piece at offset 12");
+    Ok(())
+}

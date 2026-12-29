@@ -391,3 +391,90 @@ fn tandem_copy_mates_merge_only_as_aligned() -> Result<(), String> {
     assert!(units.iter().all(|&u| u == 20), "{units:?}");
     Ok(())
 }
+
+/// #7b: unmapped FASTQ/rescued single-end reads and unmapped merged pairs must receive
+/// `unmapped_mapq` (40) instead of raw `0` (`5000x` FRD background penalty).
+#[test]
+fn unmapped_single_end_and_merged_pair_use_unmapped_mapq() -> Result<(), String> {
+    let mut rng = RngStream::new(7, "UNMAPPED_MAPQ");
+    let mut rand = |n: usize| -> Vec<u8> {
+        (0..n)
+            .map(|_| b"ACGT"[usize::try_from(rng.below(4)).unwrap_or(0)])
+            .collect()
+    };
+    let (lf, rf) = (rand(300), rand(300));
+    let win = [&lf[..], &b"CAG".repeat(15), &rf[..]].concat();
+    let bed = "chr1\t300\t345\tID=T;MOTIFS=CAG;STRUC=(CAG)n\n";
+    let locus = parse_trgt_catalog(bed)
+        .map_err(|e| e.to_string())?
+        .remove(0);
+    let ref_ctx = LocusRefContext::from_window(&locus, 0, &win).map_err(|e| e.to_string())?;
+    let prof = SampleProfile::calibrate(&[], &locus, &ref_ctx, 2, &GenotypeConfig::default());
+    let want_mq = prof.short_model.unmapped_mapq;
+    let unmapped = |q: &[u8], seq: &[u8], flag: u16| RawReadRecord {
+        qname: q.to_vec(),
+        seq: seq.to_vec(),
+        qual: vec![37; seq.len()],
+        ref_id: -1,
+        pos0: -1,
+        end0: -1,
+        next_ref_id: -1,
+        next_pos0: -1,
+        mapq: 0,
+        flag: 0x4 | flag,
+        ..RawReadRecord::default()
+    };
+    // Unmapped single-end enclosing read + unmapped single-end partial read + unmapped merged pair.
+    let reads = [
+        unmapped(b"se_encl", &win[250..400], 0),
+        unmapped(b"se_part", &win[240..330], 0),
+        unmapped(b"mp", &win[240..360], 0x1 | 0x8 | 0x40),
+        unmapped(b"mp", &win[290..410], 0x1 | 0x8 | 0x10 | 0x80),
+    ];
+    let mut scratch = DecompScratch::default();
+    let (f, _) = reconcile_and_classify_short_capped(&reads, &locus, &ref_ctx, &prof, &mut scratch);
+    assert_eq!(f.enclosing.len(), 2, "se + merged enclosing");
+    assert_eq!(f.flanking_partials.len(), 1, "se partial");
+    assert!(
+        f.enclosing.iter().all(|e| e.mapq == want_mq),
+        "enclosing mapqs: {:?}",
+        f.enclosing.iter().map(|e| e.mapq).collect::<Vec<_>>()
+    );
+    assert_eq!(f.flanking_partials[0].mapq, want_mq);
+    Ok(())
+}
+
+/// #10f: cross-contig merged mates must not mix `pos0`/`end0` from two different contigs.
+#[test]
+fn cross_contig_merged_pair_does_not_mix_coordinates() -> Result<(), String> {
+    let mut rng = RngStream::new(11, "CROSS_CONTIG");
+    let mut rand = |n: usize| -> Vec<u8> {
+        (0..n)
+            .map(|_| b"ACGT"[usize::try_from(rng.below(4)).unwrap_or(0)])
+            .collect()
+    };
+    let (lf, rf) = (rand(300), rand(300));
+    let win = [&lf[..], &b"CAG".repeat(15), &rf[..]].concat();
+    let bed = "chr1\t300\t345\tID=T;MOTIFS=CAG;STRUC=(CAG)n\n";
+    let locus = parse_trgt_catalog(bed)
+        .map_err(|e| e.to_string())?
+        .remove(0);
+    let ref_ctx = LocusRefContext::from_window(&locus, 0, &win).map_err(|e| e.to_string())?;
+    let prof = SampleProfile::calibrate(&[], &locus, &ref_ctx, 2, &GenotypeConfig::default());
+    // Mate 1 mapped on locus contig 0; Mate 2 mapped on a different contig (ref_id = 5) at 900_000.
+    let mut r1 = rec("xc", &win[240..360], (240, 0x1 | 0x40, 60, 0));
+    let mut r2 = rec("xc", &win[290..410], (900_000, 0x1 | 0x10 | 0x80, 60, 0));
+    (r1.ref_id, r2.ref_id) = (0, 5);
+    assert_eq!(super::merged_pair_coords(&r1, &r2), (-1, -1, -1, 0x4));
+    let env = ClassifyEnv::new((&locus, &ref_ctx), &prof, Some(0));
+    let mut scratch = DecompScratch::default();
+    let mut sink = super::ClassifySink::default();
+    assert!(
+        super::try_merged_pair((&r1, &r2), &env, &mut scratch, &mut sink),
+        "merged={:?}",
+        super::merge_overlapping_mates(&r1, &r2).map(|m| m.overlap_bounds)
+    );
+    assert_eq!(sink.frags.enclosing.len(), 1);
+    assert_eq!(sink.frags.enclosing[0].best_decomp.repcn, 15);
+    Ok(())
+}

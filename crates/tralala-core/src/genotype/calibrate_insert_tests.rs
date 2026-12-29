@@ -314,3 +314,86 @@ fn anchored_irrs_of_a_gc_rich_tract_keep_their_fragment_gc_share() {
         assert_eq!(airr(600, p).to_bits(), airr(600, &plain).to_bits());
     }
 }
+
+/// #7a: single-end `integrated_local_rate` counts both flanking partial sides (`2 * part_pos`),
+/// so the expected local fragment count grows linearly with allele length `L` instead of being
+/// constant in `L`.
+#[test]
+fn single_end_integrated_local_rate_grows_with_allele_length()
+-> Result<(), Box<dyn std::error::Error>> {
+    let locus = parse_trgt_catalog("chr1\t2000\t2030\tID=T;MOTIFS=CAG;STRUC=(CAG)n\n")?.remove(0);
+    let ref_ctx = LocusRefContext::from_window(&locus, 0, &[b'A'; 5_000])?;
+    let mut prof = SampleProfile::calibrate(&[], &locus, &ref_ctx, 2, &GenotypeConfig::default());
+    (prof.is_paired_end, prof.mean_read_len, prof.rho) = (false, 150.0, 0.1);
+    let r30 = super::super::short_rates::integrated_local_rate(30, 3, &prof);
+    let r90 = super::super::short_rates::integrated_local_rate(90, 3, &prof);
+    assert!(
+        (r90 - r30 - 60.0 * 2.0 * prof.rho).abs() < 1e-9,
+        "r30={r30} r90={r90}"
+    );
+    Ok(())
+}
+
+/// #10d + #13c: WGS insert PMF excludes `0x400` duplicates (while Amplicon keeps them); long-read
+/// and pure single-end loci skip the unused 1,200-bin insert PMF, while mixed SE+PE still fits it.
+#[test]
+fn wgs_insert_pmf_skips_duplicates_and_long_or_se_skips_pmf_build()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::genotype::types::{AssayMode, TechMode};
+    let locus = parse_trgt_catalog("chr1\t27000\t27030\tID=T;MOTIFS=CAG;STRUC=(CAG)n\n")?.remove(0);
+    let window: Vec<u8> = (0..40_000_usize)
+        .map(|i| b"ACGT"[(i * 7 + (i >> 2)) % 4])
+        .collect();
+    let ref_ctx = LocusRefContext::from_window(&locus, 0, &window)?;
+    let left_mate = |k: i64, tlen: i32, extra_flag: u16| RawReadRecord {
+        seq: vec![b'A'; 100],
+        pos0: 25_500 + 5 * k,
+        end0: 25_600 + 5 * k,
+        flag: 0x1 | 0x2 | 0x20 | 0x40 | extra_flag,
+        tlen,
+        ..RawReadRecord::default()
+    };
+    let mut reads: Vec<RawReadRecord> = (0..200).map(|k| left_mate(k, 300, 0)).collect();
+    let cfg = |assay, tech| GenotypeConfig {
+        tech,
+        assay,
+        ..GenotypeConfig::default()
+    };
+    let wgs = cfg(AssayMode::Wgs, TechMode::Auto);
+    let amp = cfg(AssayMode::Amplicon, TechMode::Auto);
+    let clean = SampleProfile::calibrate(&reads, &locus, &ref_ctx, 2, &wgs).insert_mean;
+    reads.extend((0..60).map(|k| left_mate(k, 900, 0x400)));
+    let wgs_dup = SampleProfile::calibrate(&reads, &locus, &ref_ctx, 2, &wgs).insert_mean;
+    let amp_dup = SampleProfile::calibrate(&reads, &locus, &ref_ctx, 2, &amp).insert_mean;
+    assert!(
+        (wgs_dup - clean).abs() < 1e-9,
+        "WGS dup: {wgs_dup} vs {clean}"
+    );
+    assert!(
+        amp_dup > clean + 20.0,
+        "Amplicon keeps 0x400: {amp_dup} vs {clean}"
+    );
+    let long_p = SampleProfile::calibrate(
+        &[],
+        &locus,
+        &ref_ctx,
+        2,
+        &cfg(AssayMode::Auto, TechMode::HiFi),
+    );
+    assert_eq!(long_p.max_insert, 0, "long-read skips insert PMF");
+    let se_read = RawReadRecord {
+        seq: vec![b'A'; 150],
+        pos0: 26_000,
+        end0: 26_150,
+        mapq: 60,
+        ..RawReadRecord::default()
+    };
+    let se_p = SampleProfile::calibrate(std::slice::from_ref(&se_read), &locus, &ref_ctx, 2, &wgs);
+    assert!(!se_p.is_paired_end && se_p.max_insert == 0);
+    // Mixed SE+PE (< 50% paired): `is_paired_end` is false, yet paired reads still need a PMF.
+    let mut mixed = vec![se_read; 6];
+    mixed.extend((0..4).map(|k| left_mate(k, 350, 0)));
+    let mix_p = SampleProfile::calibrate(&mixed, &locus, &ref_ctx, 2, &wgs);
+    assert!(!mix_p.is_paired_end && mix_p.max_insert > 0 && mix_p.insert_prob(350) > 0.0);
+    Ok(())
+}
