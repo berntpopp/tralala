@@ -156,3 +156,41 @@ fn single_end_pure_motif_reads_go_to_global_pool_not_every_locus() -> TestResult
     let _ = std::fs::remove_dir_all(&dir);
     Ok(())
 }
+
+#[test]
+fn six_clustered_loci_300bp_apart_share_flank_routing() -> TestResult {
+    let dir = std::env::temp_dir().join(format!("tralala_fqbait_cluster6_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+
+    let mut chr1 = synth_flank(2_000, 101);
+    let mut cat = String::new();
+    for i in 0..6_usize {
+        let start = chr1.len();
+        let unit = [b"AC", b"AG", b"AT", b"CG", b"CT", b"GT"][i];
+        chr1.extend_from_slice(&unit.repeat(12));
+        let end = chr1.len();
+        let _ = writeln!(
+            cat,
+            "chr1\t{start}\t{end}\tID=CL_{i};MOTIFS={};STRUC=({})n",
+            String::from_utf8_lossy(unit),
+            String::from_utf8_lossy(unit),
+        );
+        chr1.extend_from_slice(&synth_flank(300 - 24, 200 + i as u64));
+    }
+    chr1.extend_from_slice(&synth_flank(2_000, 303));
+    let fasta = IndexedFasta::open(&write_fasta_with_fai(&dir, "cl6.fa", &chr1)?)?;
+    let specs = parse_trgt_catalog(&cat)?;
+
+    // Read lying strictly inside the shared left flank of all 6 clustered loci (1800..1950).
+    let mut fq = String::new();
+    push_read(&mut fq, "shared_flank", &chr1[1_800..1_950]);
+    let fq_path = dir.join("cl6.fq");
+    std::fs::write(&fq_path, fq)?;
+
+    let ds = harvest_fastq_loci(&fq_path, None, &fasta, &specs, SHORT_READ)?;
+    for (i, bag) in ds.locus_reads.iter().enumerate() {
+        assert_eq!(bag.len(), 1, "clustered locus {i} missed shared-flank read");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}
