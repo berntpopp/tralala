@@ -12,14 +12,23 @@ pub(super) fn is_detected(l: &Locus) -> bool {
         .is_some_and(|m| m.status == "detected")
 }
 
+/// Picks the primary `<VNTRMUT>` call for display: first pathogenic catalog call if any,
+/// otherwise the highest-ranked call (`calls[0]`).
+fn primary_call(m: &RepeatMut) -> Option<&RepeatMutCall> {
+    m.calls
+        .iter()
+        .find(|c| c.tier == "catalog" && c.is_pathogenic)
+        .or_else(|| m.calls.first())
+}
+
 /// Whether `l` carries a clean (`PASS`, `catalog`, `is_pathogenic`) `<VNTRMUT>` detection.
 pub(super) fn is_clean_pathogenic(l: &Locus) -> bool {
     l.repeat_mut.as_ref().is_some_and(|m| {
         m.status == "detected"
             && m.filters.is_empty()
             && m.calls
-                .first()
-                .is_some_and(|c| c.tier == "catalog" && c.is_pathogenic)
+                .iter()
+                .any(|c| c.tier == "catalog" && c.is_pathogenic)
     })
 }
 
@@ -79,7 +88,7 @@ pub(super) fn classification(l: &Locus) -> Option<(String, &'static str)> {
             let label = l
                 .repeat_mut
                 .as_ref()
-                .and_then(|m| m.calls.first())
+                .and_then(primary_call)
                 .map_or("detected", call_label);
             return Some((format!("Pathogenic VNTR mutation ({label})"), "#A3261B"));
         }
@@ -147,7 +156,7 @@ fn format_filters(m: &RepeatMut) -> String {
 pub(super) fn finding_reason(l: &Locus) -> Option<String> {
     let m = l.repeat_mut.as_ref()?;
     if m.status == "detected" {
-        let Some(c) = m.calls.first() else {
+        let Some(c) = primary_call(m) else {
             return Some(format!(
                 "Candidate intra-repeat VNTR mutation flagged for manual review{}; confirm with an orthogonal assay.",
                 format_filters(m)
@@ -231,7 +240,7 @@ fn vntrmut_metric(l: &Locus) -> Option<String> {
     match m.status.as_str() {
         "" | "not_evaluated" => None,
         "detected" => {
-            let label = m.calls.first().map_or("candidate", call_label);
+            let label = primary_call(m).map_or("candidate", call_label);
             let note = if is_clean_pathogenic(l) {
                 "confirm orthogonally"
             } else {

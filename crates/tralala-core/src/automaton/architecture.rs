@@ -4,7 +4,6 @@ use std::fmt::Write as _;
 
 use crate::automaton::{DecompScratch, DecompositionResult, decompose_slice_for_branch};
 use crate::catalog::{CompiledSegment, LocusSpec};
-use crate::genotype::read_evidence::EvidenceKind;
 use crate::genotype::{CalledAllele, LocusCall};
 use crate::seq::revcomp_bytes;
 
@@ -150,22 +149,9 @@ fn distinct_resolved_alleles(alleles: &[CalledAllele]) -> u32 {
     u32::try_from(seen.len()).unwrap_or(u32::MAX)
 }
 
-fn short_read_has_consensus(call: &LocusCall, allele_idx: usize) -> bool {
-    if call.str_flags.iter().any(|f| f == "SINGLE_READ_ALLELE") {
+fn short_read_has_consensus(call: &LocusCall) -> bool {
+    if call.low_support || call.str_flags.iter().any(|f| f == "SINGLE_READ_ALLELE") {
         return false;
-    }
-    if let Some(ev) = &call.read_evidence {
-        let any_assigned = ev
-            .iter()
-            .any(|r| r.kind == EvidenceKind::Spanning && r.allele.is_some());
-        if any_assigned {
-            let want = u32::try_from(allele_idx).ok();
-            let assigned = ev
-                .iter()
-                .filter(|r| r.kind == EvidenceKind::Spanning && r.allele == want)
-                .count();
-            return u32::try_from(assigned).unwrap_or(u32::MAX) >= MIN_CONSENSUS_READS;
-        }
     }
     let n_resolved = distinct_resolved_alleles(&call.alleles);
     n_resolved > 0 && call.read_counts.enclosing >= MIN_CONSENSUS_READS.saturating_mul(n_resolved)
@@ -174,11 +160,7 @@ fn short_read_has_consensus(call: &LocusCall, allele_idx: usize) -> bool {
 /// Returns `true` iff `allele` carries a multi-read consensus `alt_seq` (`>= 3` supporting reads),
 /// rejecting raw single-read medoids, length-mismatched fallbacks, and symbolic `<STRn>` alleles.
 #[must_use]
-pub(crate) fn has_multi_read_consensus(
-    call: &LocusCall,
-    allele_idx: usize,
-    allele: &CalledAllele,
-) -> bool {
+pub(crate) fn has_multi_read_consensus(call: &LocusCall, allele: &CalledAllele) -> bool {
     let Some(alt_seq) = allele.alt_seq.as_deref() else {
         return false;
     };
@@ -194,7 +176,7 @@ pub(crate) fn has_multi_read_consensus(
     if call.read_tech.is_long_read() {
         return false;
     }
-    short_read_has_consensus(call, allele_idx)
+    short_read_has_consensus(call)
 }
 
 /// Returns `true` when `locus` carries a degenerate wobble family (`(GCN)n` -> `CNG`, or any
@@ -231,7 +213,7 @@ pub fn derive_allele_architecture(
         return None;
     }
     let allele = call.alleles.get(allele_idx)?;
-    if !has_multi_read_consensus(call, allele_idx, allele) {
+    if !has_multi_read_consensus(call, allele) {
         return None;
     }
     let alt_seq = allele.alt_seq.as_deref()?;
@@ -626,11 +608,39 @@ mod tests {
             &fmr1,
             TechMode::ShortRead,
             2,
-            vec![make_allele(30, DEFAULT_BRANCH_ID, Some(seq), None)],
+            vec![make_allele(30, DEFAULT_BRANCH_ID, Some(seq.clone()), None)],
         );
         assert_eq!(derive_allele_architecture(&fmr1, &call_sr_low, 0), None);
 
-        // Degenerate (GCN)n polyalanine pack -> None
+        // `low_support: true` suppresses SR architecture even with enclosing >= 6;
+        // `--read-evidence` presence must not alter `structure`.
+        let mut call_ls = make_call(
+            &fmr1,
+            TechMode::ShortRead,
+            16,
+            vec![
+                make_allele(30, DEFAULT_BRANCH_ID, Some(seq), None),
+                make_allele(20, DEFAULT_BRANCH_ID, Some(b"CGG".repeat(20)), None),
+            ],
+        );
+        let without_ev = derive_allele_architecture(&fmr1, &call_ls, 0);
+        call_ls.read_evidence = Some(vec![crate::genotype::read_evidence::ReadEvidence {
+            kind: crate::genotype::read_evidence::EvidenceKind::Spanning,
+            allele: Some(0),
+            units: 30,
+            flank_l: 60,
+            flank_r: 60,
+            strand: crate::genotype::read_evidence::Strand::Forward,
+            segs: vec![(0, 90)],
+        }]);
+        assert_eq!(derive_allele_architecture(&fmr1, &call_ls, 0), without_ev);
+        call_ls.low_support = true;
+        assert_eq!(derive_allele_architecture(&fmr1, &call_ls, 0), None);
+        Ok(())
+    }
+
+    #[test]
+    fn gcn_polyalanine_wobble_returns_none() -> Result<(), Box<dyn std::error::Error>> {
         let arx = load_shipped("EIEE1_ARX")?;
         assert!(!arx.degenerate_families().is_empty());
         let arx_seq = [

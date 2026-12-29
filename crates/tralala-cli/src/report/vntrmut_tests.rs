@@ -246,7 +246,8 @@ fn mosaic_spread_somatic_sd_architecture_and_cpg_meth_render_compactly() {
         "mosaic_repcn": [65],
         "mosaic_frac": [0.12]"#;
     let page = render_one(body, 16);
-    assert!(page.contains("~12%, estimated"), "{page}");
+    assert!(page.contains("share ~12%, estimated"), "{page}");
+    assert!(!page.contains("estimated share ~12%, estimated"), "{page}");
     assert!(page.contains("somatic SD 4.2u"), "{page}");
     assert!(page.contains("spread 27–33u (IQR 28–30u, n=22)"), "{page}");
     assert!(
@@ -365,7 +366,15 @@ fn call_muc1_to_html(
     let mut json_buf = Vec::new();
     let head: tralala_core::vcf::JsonHead<'_, ()> = (sample, None, None, None);
     write_json_report_filtered(&mut json_buf, head, &contigs, &calls, PassGqParams::DEFAULT)?;
-    let parsed = input::parse_call(&String::from_utf8(json_buf)?)?;
+    let json_str = String::from_utf8(json_buf)?;
+    let parsed_val: serde_json::Value = serde_json::from_str(&json_str)?;
+    assert!(
+        parsed_val["loci"][0]["alleles"]
+            .as_array()
+            .is_some_and(|arr| arr.iter().all(|a| a.get("structure").is_none())),
+        "ADTKD_MUC1 coding VNTR must omit STR architecture in post-pass JSON"
+    );
+    let parsed = input::parse_call(&json_str)?;
     let dir = tmp_dir(sample);
     let page = html::render(&parsed, &BTreeMap::new(), &args(&dir, 16), &stamp());
     fs::remove_dir_all(&dir)?;
