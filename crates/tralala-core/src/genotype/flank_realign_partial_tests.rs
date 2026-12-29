@@ -1,0 +1,110 @@
+//! Partial-unit `flank_realign` tests (`#100`, `past_ref` rounding).
+
+use std::sync::OnceLock;
+
+use super::realign_hit;
+use crate::catalog::{LocusSpec, parse_trgt_catalog};
+use crate::genotype::fragment_anchor::{FLANK_PROBE_BP, ReadAnchorHit};
+use crate::genotype::params::ShortModelParams;
+use crate::genotype::types::LocusRefContext;
+use crate::rng::RngStream;
+
+fn rand_dna(n: usize, label: &str) -> Vec<u8> {
+    let mut rng = RngStream::new(0x100, &format!("tralala-caller/1\0{label}"));
+    (0..n)
+        .map(|_| b"ACGT"[usize::try_from(rng.below(4)).unwrap_or(0)])
+        .collect()
+}
+
+fn partial_locus(
+    left: &[u8],
+    tract: &[u8],
+    right: &[u8],
+    unit: &str,
+) -> Result<(LocusSpec, LocusRefContext, Vec<u8>), String> {
+    let start0 = left.len();
+    let end = start0 + tract.len();
+    let reference = [left, tract, right].concat();
+    let bed = format!("chr1\t{start0}\t{end}\tID=PARTIAL;MOTIFS={unit};STRUC=({unit})n\n");
+    let locus = parse_trgt_catalog(&bed)
+        .map_err(|e| e.to_string())?
+        .remove(0);
+    let ctx = LocusRefContext::from_window(&locus, 0, &reference).map_err(|e| e.to_string())?;
+    Ok((locus, ctx, reference))
+}
+
+/// On a partial-unit locus where `nearest_units(ref_len_bp, u) * u > ref_len_bp` (e.g. `43 bp`
+/// of `GATA` -> `11` units, `11 * 4 = 44 > 43`), a contracted full-anchor read (`cur = 10`,
+/// `best = 11`) must NOT be blocked by `past_ref`.
+#[test]
+fn past_ref_allows_restoring_contracted_read_to_rounded_ref_units() -> Result<(), String> {
+    let left = rand_dna(200, "past_ref_L");
+    let right = rand_dna(200, "past_ref_R");
+    let tract = [b"GATA".repeat(10).as_slice(), b"GAT"].concat(); // 43 bp -> nearest_units(43, 4) = 11
+    let (locus, ctx, reference) = partial_locus(&left, &tract, &right, "GATA")?;
+    let p = ShortModelParams::default();
+
+    // Full-anchor read (`left_anchor_bp = 64, right_anchor_bp = 64`, `!short_anchor`) whose right
+    // anchor slid inward by 1 unit (4 bp), leaving a contracted 39 bp tract (`cur = 10`).
+    let read_start = 200 - FLANK_PROBE_BP;
+    let read_end = 200 + tract.len() + FLANK_PROBE_BP;
+    let seq = reference[read_start..read_end].to_vec();
+    let mut hit = ReadAnchorHit {
+        qual_plus: vec![37; seq.len()],
+        seq_plus: seq,
+        left_end: Some(FLANK_PROBE_BP),
+        right_start: Some(FLANK_PROBE_BP + tract.len() - 4),
+        left_anchor_bp: FLANK_PROBE_BP,
+        right_anchor_bp: FLANK_PROBE_BP,
+        reverse: false,
+        ambiguous_end: false,
+    };
+    let guard = [OnceLock::new(), OnceLock::new()];
+    realign_hit(&mut hit, (&locus, &p), &ctx, FLANK_PROBE_BP, &guard);
+
+    assert_eq!(
+        hit.right_start,
+        Some(FLANK_PROBE_BP + tract.len()),
+        "contracted full-anchor read must be restored to rounded ref_units (11), not blocked by 44 > 43"
+    );
+    Ok(())
+}
+
+/// On the same `43 bp` (`ref_units = 11`) partial-unit locus, a full-anchor read (`!short_anchor`)
+/// whose best count is `12` (`> ref_units`) must still be blocked by `past_ref`.
+#[test]
+fn past_ref_still_blocks_full_anchor_expansion_beyond_rounded_ref_units() -> Result<(), String> {
+    let left = rand_dna(200, "past_ref_blk_L");
+    let right = rand_dna(200, "past_ref_blk_R");
+    let ref_tract = [b"GATA".repeat(10).as_slice(), b"GAT"].concat(); // 43 bp -> 11 units
+    let (locus, ctx, _) = partial_locus(&left, &ref_tract, &right, "GATA")?;
+    let p = ShortModelParams::default();
+
+    // Expanded 12-unit read (`47 bp` tract) whose anchors were mis-placed at `39 bp` (`cur = 10`).
+    let exp_tract = [b"GATA".repeat(11).as_slice(), b"GAT"].concat();
+    let seq = [
+        &left[left.len() - FLANK_PROBE_BP..],
+        exp_tract.as_slice(),
+        &right[..FLANK_PROBE_BP],
+    ]
+    .concat();
+    let mut hit = ReadAnchorHit {
+        qual_plus: vec![37; seq.len()],
+        seq_plus: seq,
+        left_end: Some(FLANK_PROBE_BP),
+        right_start: Some(FLANK_PROBE_BP + 39),
+        left_anchor_bp: FLANK_PROBE_BP,
+        right_anchor_bp: FLANK_PROBE_BP,
+        reverse: false,
+        ambiguous_end: false,
+    };
+    let guard = [OnceLock::new(), OnceLock::new()];
+    realign_hit(&mut hit, (&locus, &p), &ctx, FLANK_PROBE_BP, &guard);
+
+    assert_eq!(
+        hit.right_start,
+        Some(FLANK_PROBE_BP + 39),
+        "full-anchor read must not expand past rounded ref_units (12 > 11)"
+    );
+    Ok(())
+}
