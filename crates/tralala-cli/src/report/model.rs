@@ -69,6 +69,50 @@ pub(crate) struct Locus {
     pub(crate) pool_evidence: Option<PoolEvidence>,
     /// Absent unless `call` ran with `--read-evidence`.
     pub(crate) read_evidence: Option<Vec<ReadEv>>,
+    /// Intra-repeat `<VNTRMUT>` evaluation report (absent in legacy JSON; `frameshift` ignored).
+    pub(crate) repeat_mut: Option<RepeatMut>,
+    /// Counted units of minority (mosaic) components not in `GT`.
+    pub(crate) mosaic_repcn: Vec<u32>,
+    /// Estimated fraction of molecules per `mosaic_repcn` component.
+    pub(crate) mosaic_frac: Vec<f64>,
+}
+
+/// Intra-repeat `<VNTRMUT>` report attached to a locus (`call --json` `repeat_mut`).
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub(crate) struct RepeatMut {
+    pub(crate) status: String,
+    pub(crate) filters: Vec<String>,
+    pub(crate) hap_depth: f64,
+    pub(crate) wt_depth: u32,
+    pub(crate) spanning_reads: u32,
+    pub(crate) minor_hap_reads: Option<u32>,
+    pub(crate) calls: Vec<RepeatMutCall>,
+}
+
+/// One called intra-repeat mutation inside [`RepeatMut::calls`].
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub(crate) struct RepeatMutCall {
+    pub(crate) canonical_name: String,
+    pub(crate) catalog_id: Option<String>,
+    pub(crate) tier: String,
+    pub(crate) copy_state: u8,
+    pub(crate) mut_count: u32,
+    pub(crate) wt_count: u32,
+    pub(crate) phred_qual: u32,
+    pub(crate) is_pathogenic: bool,
+}
+
+/// Per-read unit-count spread of a long-read allele (`call --json` `alleles[].spread`).
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub(crate) struct AlleleSpread {
+    pub(crate) min: u32,
+    pub(crate) q1: u32,
+    pub(crate) q3: u32,
+    pub(crate) max: u32,
+    pub(crate) support: u32,
 }
 
 /// `pool_evidence`: in-repeat pairs pooled into the locus, each at least `min_units` long.
@@ -94,6 +138,12 @@ pub(crate) struct Allele {
     pub(crate) ci_hi: Option<u32>,
     pub(crate) allele_bp: u32,
     pub(crate) branch_id: String,
+    pub(crate) somatic_sd: Option<f64>,
+    pub(crate) cpg_meth: Option<f64>,
+    pub(crate) spread: Option<AlleleSpread>,
+    pub(crate) structure: Option<String>,
+    pub(crate) longest_pure_run: Option<u32>,
+    pub(crate) structure_strand: Option<String>,
 }
 
 /// Per-class read counts.
@@ -176,7 +226,11 @@ impl Locus {
 
     /// A short-read `VNTR` the reads cannot size: a motif of at least [`SHORT_READ_VNTR_BP`],
     /// every allele a lower bound, and no long-read (in-repeat censored) evidence.
+    /// Overridden (`false`) when `<VNTRMUT>` detected an intra-repeat mutation.
     pub(crate) fn not_assessable(&self) -> bool {
+        if super::vntrmut::is_detected(self) {
+            return false;
+        }
         !self.alleles.is_empty()
             && self.motifs.iter().any(|m| m.len() >= SHORT_READ_VNTR_BP)
             && self.read_counts.censored_long == 0
@@ -215,6 +269,9 @@ impl Locus {
         }
         if self.low_support {
             f.push("LowSupport".to_owned());
+        }
+        if let Some(flag) = super::vntrmut::synthetic_flag(self) {
+            f.push(flag.to_owned());
         }
         for name in self.failing_filters() {
             let flag = flag_of_filter(name);

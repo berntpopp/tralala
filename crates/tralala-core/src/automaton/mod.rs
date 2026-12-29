@@ -1,5 +1,6 @@
 //! Finite-state repeat slice decomposition, VNTR frameshift calling, and haplotype consensus.
 
+pub mod architecture;
 mod base_dp;
 pub(crate) use base_dp::{LN_DEL, LN_INS};
 mod base_dp_graph;
@@ -11,6 +12,8 @@ mod motif_switch;
 pub mod unit_viterbi;
 mod unit_viterbi_ext;
 mod variant_scan;
+
+pub use architecture::{AlleleArchitecture, architecture, derive_allele_architecture};
 
 pub use consensus::{ConsensusAllele, ConsensusRead, build_motif_guided_consensus};
 pub(crate) use decomposer::decompose_slice_with_spans;
