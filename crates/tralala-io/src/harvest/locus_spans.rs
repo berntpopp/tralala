@@ -96,15 +96,17 @@ fn resolve_locus_cpg_meth(
     loc: &LocusSpec,
     is_paralog: bool,
 ) -> Option<f32> {
-    let fallback = rec.mean_cpg_methylation?;
-    if is_paralog {
-        return Some(fallback);
+    if is_paralog || rec.mean_cpg_methylation.is_none() {
+        return None;
     }
     let win_beg = loc.start0.saturating_sub(CPG_METH_WINDOW_PAD_BP);
     let win_end = loc.end.saturating_add(CPG_METH_WINDOW_PAD_BP);
-    raw.project_ref_span_to_query(win_beg, win_end)
-        .and_then(|(qb, qe)| rec.cpg_methylation_in_query_range(qb, qe))
-        .map_or(Some(fallback), |(mean_p, _)| Some(mean_p))
+    let (qb, qe) = raw.project_ref_span_to_query(win_beg, win_end)?;
+    if qb >= qe {
+        return None;
+    }
+    rec.cpg_methylation_in_query_range(qb, qe)
+        .map(|(mean_p, _)| mean_p)
 }
 
 /// `rec` as each locus whose spans it overlaps holds it, in span order: packed once, the copies
@@ -209,4 +211,131 @@ pub(super) fn harvest_locus_spans<R: IndexedAlignments + Send>(
         },
     )?;
     Ok(locus_reads)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::bam::{CigarKind, CigarOp, encode_bam_record};
+    use crate::bgzf::VirtualOffset;
+    use tralala_core::catalog::parse_trgt_catalog;
+
+    fn decode_with_mm(pos0: i32, flag: u16, seq: Vec<u8>, mm: &str, ml: &[u8]) -> BamRecord {
+        let len = u32::try_from(seq.len()).unwrap_or(0);
+        let base = BamRecord {
+            ref_id: 0,
+            pos0,
+            mapq: 60,
+            flag,
+            next_ref_id: -1,
+            next_pos0: -1,
+            qname: b"meth_read".to_vec(),
+            cigar: vec![CigarOp::new(CigarKind::Match, len).unwrap()],
+            qual: vec![30; seq.len()],
+            seq,
+            ..BamRecord::default()
+        };
+        let mut aux = Vec::new();
+        aux.extend_from_slice(b"MMZ");
+        aux.extend_from_slice(mm.as_bytes());
+        aux.push(0);
+        aux.extend_from_slice(b"MLBC");
+        aux.extend_from_slice(&u32::try_from(ml.len()).unwrap_or(0).to_le_bytes());
+        aux.extend_from_slice(ml);
+        let mut raw = Vec::new();
+        encode_bam_record(&mut raw, &base, &aux).unwrap();
+        let mut dec = BamRecord::default();
+        dec.decode_from_block(&raw[4..], VirtualOffset::new(0, 0))
+            .unwrap();
+        dec
+    }
+
+    fn fmr1_like_spec() -> LocusSpec {
+        parse_trgt_catalog("chrX\t5000\t5030\tID=FMR1;MOTIFS=CGG;STRUC=(CGG)n\n")
+            .unwrap()
+            .remove(0)
+    }
+
+    fn locus_span(is_paralog: bool) -> TargetSpan {
+        TargetSpan {
+            locus_idx: 0,
+            start0: 0,
+            end: 10_000,
+            prefix_max_end: 10_000,
+            is_paralog,
+        }
+    }
+
+    #[test]
+    fn paralog_span_never_falls_back_to_whole_read_methylation() {
+        let mut seq = vec![b'A'; 4_000];
+        seq[2_010..2_012].copy_from_slice(b"CG");
+        seq[2_020..2_022].copy_from_slice(b"CG");
+        let rec = decode_with_mm(3_000, 0, seq, "C+m?,0,0;", &[255, 255]);
+        assert_eq!(rec.mean_cpg_methylation, Some(1.0));
+        let loci = [fmr1_like_spec()];
+        let spans = [locus_span(true)];
+        let placed = place_at_loci(&rec, &spans, &loci);
+        assert_eq!(placed.len(), 1);
+        assert_eq!(placed[0].1.decode().cpg_meth, None);
+    }
+
+    #[test]
+    fn clipped_or_zero_cpg_window_returns_none_not_whole_read_methylation() {
+        let loci = [fmr1_like_spec()];
+        let spans = [locus_span(false)];
+        // Upstream read ending at 3000 misses [4500, 5530) -> projection fails.
+        let mut up_seq = vec![b'A'; 1_000];
+        up_seq[100..102].copy_from_slice(b"CG");
+        let up = decode_with_mm(2_000, 0, up_seq, "C+m?,0;", &[255]);
+        assert_eq!(up.mean_cpg_methylation, Some(1.0));
+        assert_eq!(
+            place_at_loci(&up, &spans, &loci)[0].1.decode().cpg_meth,
+            None
+        );
+
+        // Downstream read starting at 6000 misses [4500, 5530) -> empty projected window.
+        let mut dn_seq = vec![b'A'; 1_000];
+        dn_seq[100..102].copy_from_slice(b"CG");
+        let dn = decode_with_mm(6_000, 0, dn_seq, "C+m?,0;", &[255]);
+        assert_eq!(dn.mean_cpg_methylation, Some(1.0));
+        assert_eq!(
+            place_at_loci(&dn, &spans, &loci)[0].1.decode().cpg_meth,
+            None
+        );
+
+        // Spanning read with methylated CpGs in body only (0 CpGs inside [4500, 5530)).
+        let mut zero_seq = vec![b'A'; 4_000];
+        zero_seq[100..102].copy_from_slice(b"CG");
+        zero_seq[3_800..3_802].copy_from_slice(b"CG");
+        let zero = decode_with_mm(3_000, 0, zero_seq, "C+m?,0,0;", &[255, 255]);
+        assert_eq!(zero.mean_cpg_methylation, Some(1.0));
+        assert_eq!(
+            place_at_loci(&zero, &spans, &loci)[0].1.decode().cpg_meth,
+            None
+        );
+    }
+
+    #[test]
+    fn unmethylated_window_with_methylated_body_returns_zero_on_both_strands() {
+        let loci = [fmr1_like_spec()];
+        let spans = [locus_span(false)];
+        // Read spans 3000..7000; asymmetric body CpGs upstream (3100, 3200 -> 1.0) only,
+        // locus window [4500, 5530) CpGs at 5010, 5020 (-> 0.0).
+        // On '+' strand, 5'->3' order is [3100, 3200, 5010, 5020] -> [255, 255, 0, 0].
+        // On '-' strand, 5'->3' order is [5020, 5010, 3200, 3100] -> [0, 0, 255, 255].
+        let mut seq = vec![b'A'; 4_000];
+        for off in [100, 200, 2_010, 2_020] {
+            seq[off..off + 2].copy_from_slice(b"CG");
+        }
+        for (flag, ml) in [
+            (0_u16, [255_u8, 255, 0, 0]),
+            (0x10_u16, [0_u8, 0, 255, 255]),
+        ] {
+            let rec = decode_with_mm(3_000, flag, seq.clone(), "C+m?,0,0,0,0;", &ml);
+            assert!((rec.mean_cpg_methylation.unwrap() - 0.5).abs() < 1e-6);
+            let got = place_at_loci(&rec, &spans, &loci)[0].1.decode().cpg_meth;
+            assert!(got.is_some_and(|m| m < 1e-6), "flag={flag:#x} got {got:?}");
+        }
+    }
 }
