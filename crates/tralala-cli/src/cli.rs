@@ -6,12 +6,14 @@ use std::path::PathBuf;
 
 use tralala_core::catalog::Karyotype;
 use tralala_core::genotype::{AssayMode, PcrMode, TechMode};
+use tralala_core::vcf::VcfFormat;
 
 use crate::cli_help::{CALL_HELP, PROFILE_HELP, SINKS_HELP, TOP_HELP, VALIDATE_HELP};
 use crate::cli_values::{
     catalog_format, next_path, next_str, once, once_path, opt_stdout_path, parse_assay_mode,
     parse_build, parse_catalog_format, parse_max_long_reads, parse_max_per_motif, parse_motif_len,
     parse_pcr_mode, parse_positive, parse_sample, parse_sex_arg, parse_tech_mode, parse_threads,
+    parse_vcf_format,
 };
 
 /// Catalog file format selector (`--catalog-format`).
@@ -71,8 +73,14 @@ pub struct CallArgs {
     pub pcr: PcrMode,
     /// Optional sample name override (`-s` / `--sample`).
     pub sample: Option<String>,
-    /// Output `VCFv4.2` path (`-o` / `--vcf`; `None` writes to `stdout`).
+    /// Output `VCF` path (`-o` / `--vcf`; `None` writes to `stdout`).
     pub vcf_out: Option<PathBuf>,
+    /// Output `VCF` specification version (`--vcf-format`: `4.2` default, or `4.5` / `ga4gh`).
+    #[allow(
+        dead_code,
+        reason = "dispatched in emit.rs by w2-integrator after W2-1 merges"
+    )]
+    pub vcf_format: VcfFormat,
     /// Optional structured `JSON` report path (`--json`; `-` writes to `stdout`).
     pub json_out: Option<PathBuf>,
     /// Optional summary `TSV` report path (`--tsv`; `-` writes to `stdout`).
@@ -224,6 +232,7 @@ struct RawCallBuilder {
     pcr: Option<PcrMode>,
     sample: Option<String>,
     vcf_out: Option<PathBuf>,
+    vcf_format: Option<VcfFormat>,
     json_out: Option<PathBuf>,
     tsv_out: Option<PathBuf>,
     threads: Option<usize>,
@@ -259,6 +268,9 @@ fn parse_call_subcommand(parser: &mut lexopt::Parser) -> Result<Command, String>
             Long("pcr") => once(&mut b.pcr, parser, "--pcr", parse_pcr_mode)?,
             Short('s') | Long("sample") => once(&mut b.sample, parser, "--sample", parse_sample)?,
             Short('o') | Long("vcf") => once_path(&mut b.vcf_out, parser, "--vcf")?,
+            Long("vcf-format") => {
+                once(&mut b.vcf_format, parser, "--vcf-format", parse_vcf_format)?;
+            }
             Long("json") => once_path(&mut b.json_out, parser, "--json")?,
             Long("tsv") => once_path(&mut b.tsv_out, parser, "--tsv")?,
             Short('t') | Long("threads") => {
@@ -366,6 +378,7 @@ fn finalize_call_args(b: RawCallBuilder) -> Result<CallArgs, String> {
         pcr: b.pcr.unwrap_or_default(),
         sample: b.sample,
         vcf_out: b.vcf_out.and_then(opt_stdout_path),
+        vcf_format: b.vcf_format.unwrap_or_default(),
         json_out: b.json_out,
         tsv_out: b.tsv_out,
         threads: b.threads.unwrap_or(1),

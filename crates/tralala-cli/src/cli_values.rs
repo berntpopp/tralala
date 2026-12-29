@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use tralala_core::catalog::Karyotype;
 use tralala_core::genotype::{AssayMode, PcrMode, TechMode};
 use tralala_core::seq::canonical_motif;
+use tralala_core::vcf::VcfFormat;
 
 use crate::cli::{CatalogFormat, SexArg};
 
@@ -109,6 +110,16 @@ pub(crate) fn parse_pcr_mode(s: &str) -> Result<PcrMode, String> {
     }
 }
 
+pub(crate) fn parse_vcf_format(s: &str) -> Result<VcfFormat, String> {
+    match s.to_ascii_lowercase().as_str() {
+        "4.2" | "v4.2" => Ok(VcfFormat::V42),
+        "4.5" | "v4.5" | "ga4gh" => Ok(VcfFormat::V45),
+        _ => Err(format!(
+            "unknown --vcf-format '{s}' (expected 4.2|4.5|ga4gh)"
+        )),
+    }
+}
+
 pub(crate) fn parse_positive(v: &str, flag: &str) -> Result<usize, String> {
     v.parse::<usize>()
         .ok()
@@ -198,3 +209,56 @@ pub(crate) fn catalog_format(
 #[cfg(test)]
 #[path = "cli_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod vcf_format_tests {
+    use std::ffi::OsString;
+
+    use tralala_core::vcf::VcfFormat;
+
+    use crate::cli::{Command, parse_cli};
+
+    fn parse_call(extra: &str) -> Result<VcfFormat, String> {
+        let line = if extra.is_empty() {
+            "call -r a.bam -f a.fa -p packs -o a.vcf".to_owned()
+        } else {
+            format!("call -r a.bam -f a.fa -p packs -o a.vcf {extra}")
+        };
+        match parse_cli(line.split(' ').map(OsString::from))? {
+            Command::Call(args) => Ok(args.vcf_format),
+            other => Err(format!("expected Call, got {other:?}")),
+        }
+    }
+
+    #[test]
+    fn vcf_format_defaults_to_v42_and_parses_all_aliases() {
+        assert_eq!(parse_call("").unwrap(), VcfFormat::V42);
+        for tok in ["4.2", "v4.2", "V4.2"] {
+            assert_eq!(
+                parse_call(&format!("--vcf-format {tok}")).unwrap(),
+                VcfFormat::V42,
+                "{tok}"
+            );
+        }
+        for tok in ["4.5", "v4.5", "V4.5", "ga4gh", "GA4GH", "Ga4Gh"] {
+            assert_eq!(
+                parse_call(&format!("--vcf-format {tok}")).unwrap(),
+                VcfFormat::V45,
+                "{tok}"
+            );
+        }
+    }
+
+    #[test]
+    fn vcf_format_rejects_unknown_and_duplicate_values() {
+        for bad in ["4.3", "4.4", "5.0", "vcf45", "invalid"] {
+            let err = parse_call(&format!("--vcf-format {bad}")).unwrap_err();
+            assert!(
+                err.contains("unknown --vcf-format") && err.contains("4.2|4.5|ga4gh"),
+                "{bad}: {err}"
+            );
+        }
+        let dup = parse_call("--vcf-format 4.2 --vcf-format 4.5").unwrap_err();
+        assert_eq!(dup, "--vcf-format given more than once");
+    }
+}
