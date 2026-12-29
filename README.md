@@ -4,14 +4,12 @@
   <a href="https://github.com/berntpopp/tralala/actions/workflows/ci.yml"><img src="https://github.com/berntpopp/tralala/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <a href="#license"><img src="https://img.shields.io/badge/license-MIT-blue" alt="License: MIT"></a>
   <a href="https://github.com/berntpopp/tralala/releases/tag/v0.8.0"><img src="https://img.shields.io/badge/version-v0.8.0-informational" alt="Version v0.8.0"></a>
+  <a href="SECURITY.md#intended-use"><img src="https://img.shields.io/badge/use-research%20only-lightgrey" alt="Research use only"></a>
 </p>
 
 **tralala** is a pure-Rust tandem repeat caller for short-read and long-read sequencing data. It genotypes short
 tandem repeats (STRs), interrupted repeats, and motif switches. It also detects frameshifts within the units of
 coding variable number tandem repeats (VNTRs).
-
-> **Research use only.** tralala is not a medical device and is not certified for clinical diagnostic use.
-> See [intended use](SECURITY.md#intended-use).
 
 ## What it does
 
