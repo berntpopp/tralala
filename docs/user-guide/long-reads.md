@@ -30,7 +30,7 @@ and 10,000 for amplicon and Cas9; `0` means no cap.
   has none.
 - **Methylation.** With `MM` / `ML` tags, `METH` reports the mean CpG methylation per haplotype across the
   locus window. When a read's alignment fails to project onto the locus window, when the window contains
-  zero CpG sites, or when the locus pack declares a paralog, methylation is omitted (`None` / `.`) rather
+  zero CpG sites, or for reads harvested from a paralog span, methylation is omitted (`None` / `.`) rather
   than falling back to a whole-read average.
 - **Genome-wide catalogues.** Long-read `call` streams large catalogues in a single pass (`<0.5 GB` RSS on
   ~1 million TRGT loci); see [large catalogues](catalogues-and-packs.md#large-catalogues).
