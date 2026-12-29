@@ -1,0 +1,45 @@
+{% set version = "0.7.0" %}
+
+package:
+  name: tralala
+  version: {{ version }}
+
+source:
+  url: https://github.com/berntpopp/tralala/archive/v{{ version }}.tar.gz
+  # ponytail: placeholder until repo is public for bioconda submission; upgrade: sha256 of the v{{ version }} release tarball.
+  sha256: 0000000000000000000000000000000000000000000000000000000000000000
+
+build:
+  number: 0
+  run_exports:
+    - {{ pin_subpackage('tralala', max_pin="x.x") }}
+
+requirements:
+  build:
+    - {{ compiler('rust') }}
+    - {{ stdlib('c') }}
+    - cargo-bundle-licenses
+
+test:
+  commands:
+    - tralala --version
+    - tralala call --help
+    - test -d "${PREFIX}/share/tralala/packs"
+
+about:
+  home: https://github.com/berntpopp/tralala
+  license: MIT
+  license_family: MIT
+  license_file:
+    - LICENSE
+    - LICENSE-DATA
+    - THIRDPARTY.yml
+  summary: Tandem repeat caller for STRs, interrupted repeats, motif switches and coding VNTRs from short and long reads
+  dev_url: https://github.com/berntpopp/tralala
+
+extra:
+  additional-platforms:
+    - linux-aarch64
+    - osx-arm64
+  recipe-maintainers:
+    - berntpopp
