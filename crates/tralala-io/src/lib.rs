@@ -20,6 +20,8 @@
 //! assert_eq!(out, b"PAYLOAD");
 //! ```
 
+#![forbid(unsafe_code)]
+
 pub mod bai;
 pub mod bam;
 pub mod bgzf;
