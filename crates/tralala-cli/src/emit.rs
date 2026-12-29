@@ -9,7 +9,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use tralala_core::catalog::SexReport;
 use tralala_core::genotype::pass_gq::PassGqParams;
-use tralala_core::genotype::{EvidenceCounts, LocusCall, ShortModelParams, TechMode};
+use tralala_core::genotype::{EvidenceCounts, LocusCall, ReadBag, ShortModelParams, TechMode};
+use tralala_core::num::u64_to_f64;
 use tralala_core::repeat_mut::RepeatMutReport;
 use tralala_core::vcf::{write_json_report_filtered, write_tsv_report, write_vcf_filtered};
 
@@ -525,5 +526,98 @@ impl StreamedOutputs {
         write_tsv_report(&mut bw, &self.sample, &self.contigs, &[]).map_err(|e| e.to_string())?;
         body.copy_into(&mut bw)?;
         bw.flush().map_err(|e| e.to_string())
+    }
+}
+
+/// Exact bounded-memory `ReadStats` accumulator matching `provenance::read_stats` bit-for-bit.
+#[derive(Default)]
+pub(crate) struct StreamReadStats {
+    lens: BTreeMap<u32, u64>,
+    inserts: BTreeMap<u32, u64>,
+    total_len: u128,
+    n: u64,
+    n_inserts: u64,
+    paired: u64,
+}
+
+impl StreamReadStats {
+    pub(crate) fn ingest(&mut self, bags: &[ReadBag]) {
+        const SKIP: u16 = 0x100 | 0x200 | 0x400 | 0x800;
+        for (flag, len, tlen) in bags.iter().flat_map(ReadBag::shapes) {
+            if flag & SKIP != 0 || len == 0 {
+                continue;
+            }
+            *self
+                .lens
+                .entry(u32::try_from(len).unwrap_or(u32::MAX))
+                .or_insert(0) += 1;
+            self.total_len += len as u128;
+            self.n += 1;
+            if flag & 0x1 != 0 {
+                self.paired += 1;
+                if tlen > 0 {
+                    *self.inserts.entry(tlen.unsigned_abs()).or_insert(0) += 1;
+                    self.n_inserts += 1;
+                }
+            }
+        }
+    }
+
+    pub(crate) fn finish(&self) -> Option<crate::provenance::ReadStats> {
+        let median_len = hist_median(&self.lens, self.n)?;
+        #[expect(clippy::cast_precision_loss, reason = "matches usize_to_f64 mean")]
+        let mean = (self.total_len as f64) / u64_to_f64(self.n);
+        let insert = (self.paired * 2 >= self.n)
+            .then(|| hist_median(&self.inserts, self.n_inserts))
+            .flatten();
+        Some(crate::provenance::ReadStats {
+            read_length_median: median_len,
+            read_length_mean: (mean * 10.0).round() / 10.0,
+            insert_size_median: insert,
+        })
+    }
+}
+
+fn hist_median(hist: &BTreeMap<u32, u64>, n: u64) -> Option<u32> {
+    if n == 0 {
+        return None;
+    }
+    let target = (n - 1).div_euclid(2);
+    let mut seen = 0_u64;
+    for (&val, &cnt) in hist {
+        seen += cnt;
+        if seen > target {
+            return Some(val);
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tralala_core::genotype::RawReadRecord;
+
+    #[test]
+    fn stream_read_stats_matches_provenance_read_stats_exactly() {
+        let rec = |len: usize, flag: u16, tlen: i32| RawReadRecord {
+            seq: vec![b'A'; len],
+            qual: vec![30; len],
+            flag,
+            tlen,
+            ..RawReadRecord::default()
+        };
+        let bags = vec![
+            ReadBag::from(vec![rec(100, 1, 300), rec(150, 1, -300), rec(151, 1, 400)]),
+            ReadBag::from(vec![
+                rec(150, 1, 350),
+                rec(999, 0x101, 1),
+                rec(999, 0x401, 1),
+            ]),
+        ];
+        let mut s = StreamReadStats::default();
+        s.ingest(&bags[..1]);
+        s.ingest(&bags[1..]);
+        assert_eq!(s.finish(), crate::provenance::read_stats(&bags));
     }
 }

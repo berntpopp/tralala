@@ -433,19 +433,6 @@ pub fn harvest_fastq_loci(
     })
 }
 
-/// One harvested chunk of long-read loci from [`LongReadSession::harvest_batch`].
-#[derive(Debug)]
-pub struct LongReadBatch {
-    /// Resolved `LocusSpec` list for this chunk.
-    pub loci: Vec<LocusSpec>,
-    /// Shared-slab `LocusRefContext` list for this chunk.
-    pub ref_contexts: Vec<LocusRefContext>,
-    /// Per-locus harvested `ReadBag`s for this chunk.
-    pub locus_reads: Vec<ReadBag>,
-    /// `true` if any harvested read in this chunk carries paired-end `0x1` flag.
-    pub has_paired: bool,
-}
-
 enum SessionReader {
     Bam {
         reader: Box<BamIndexedReader>,
@@ -587,6 +574,12 @@ impl LongReadSession {
         absent_contigs_note(self.header(), loci)
     }
 
+    /// `true` when `chrom` resolves to a contig present in the alignment header.
+    #[must_use]
+    pub fn has_contig(&self, chrom: &str) -> bool {
+        resolve_bam_contig_id(self.header(), chrom).is_some()
+    }
+
     /// Probes `<= 96` autosome/`chrX` loci to infer `--sex auto` from locus flank depth (and
     /// detect unexpected paired-end reads) before batch 0 begins.
     pub fn probe_sex_from_loci(
@@ -605,34 +598,37 @@ impl LongReadSession {
         ))
     }
 
-    /// Harvests one chunk of long-read loci using coalesced shared FASTA slabs, skipping
-    /// short-read sink sweeps and `GlobalIrrPool` construction.
-    pub fn harvest_batch(
-        &mut self,
+    /// Resolves one outer batch of loci against coalesced shared `<= 4 MiB` `Arc<[u8]>` FASTA slabs.
+    pub fn resolve_batch_loci(
+        &self,
         raw_loci: &[LocusSpec],
         fasta: &IndexedFasta,
-        assay: AssayMode,
-        sweep: &SinkSweep<'_>,
-    ) -> Result<LongReadBatch, IoError> {
+    ) -> Result<(Vec<LocusSpec>, Vec<LocusRefContext>), IoError> {
         let (loci, ref_contexts) = resolve_loci_with_slabs(raw_loci, fasta, self.effective_tech)?;
         check_bam_contig_lengths(self.header(), &loci, fasta)?;
+        Ok((loci, ref_contexts))
+    }
+
+    /// Harvests `ReadBag`s for a resolved sub-batch of long-read loci, returning `(bags, has_paired)`.
+    pub fn harvest_resolved_subbatch(
+        &mut self,
+        loci: &[LocusSpec],
+        ref_contexts: &[LocusRefContext],
+        assay: AssayMode,
+        sweep: &SinkSweep<'_>,
+    ) -> Result<(Vec<ReadBag>, bool), IoError> {
         let off = sweep
             .sinks
             .iter()
             .any(|t| t.long_read)
             .then_some((sweep.sinks, sweep.model.min_anchor_bp));
-        let locus_reads = self.run_fetch(
-            (&loci, Some(&ref_contexts)),
+        let bags = self.run_fetch(
+            (loci, Some(ref_contexts)),
             (assay, sweep.model.sink_fetch_window_bp),
             off,
         )?;
-        let has_paired = !all_unpaired(&locus_reads);
-        Ok(LongReadBatch {
-            loci,
-            ref_contexts,
-            locus_reads,
-            has_paired,
-        })
+        let has_paired = !all_unpaired(&bags);
+        Ok((bags, has_paired))
     }
 
     fn run_fetch(

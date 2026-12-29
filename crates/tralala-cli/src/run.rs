@@ -459,34 +459,43 @@ fn load_loci(
 fn run_call<W: Write>(args: &CallArgs, stdout_sink: &mut W) -> Result<(), String> {
     let (started, _) = crate::provenance::clock()?;
     let mut outputs = Some(CallOutputs::prepare(args)?);
-    let model = load_model_params(args.model_params.as_deref())?;
+    let mut model = load_model_params(args.model_params.as_deref())?;
     let mut short_model = model.params;
     short_model.read_evidence.enabled |= args.read_evidence;
     let fasta = open_reference(&args.reference)?;
-    let mut run = load_loci(args, &fasta, started, model.file)?;
-    let mut prov = run.prov;
-
     let (mut sinks, sinks_label) = load_irr_sinks(args, &fasta)?;
     drop_unused_long_tracts(&mut sinks, args.assay, &short_model);
     let pool = build_pool(args.threads)?;
-    tralala_core::phase::mark("catalog+fasta+sinks load");
-    let env = batch::BatchEnv {
+    let mut env = batch::BatchEnv {
         args,
         fasta: &fasta,
         sinks: &sinks,
         sinks_label: &sinks_label,
         overrides: model.overrides.as_deref(),
-        mismatch: &run.mismatch,
+        mismatch: &[],
         short_model: &short_model,
         pool: &pool,
     };
-    if batch::try_run_lr_batched(&env, &mut run.loci, &mut outputs, &mut prov, stdout_sink)?
-        .is_some()
-    {
+    let s =
+        batch::try_run_lr_streamed_bed(&env, started, &mut model.file, &mut outputs, stdout_sink)?;
+    if s.is_some() {
+        return Ok(());
+    }
+    let mut run = load_loci(args, &fasta, started, model.file)?;
+    tralala_core::phase::mark("catalog+fasta+sinks load");
+    env.mismatch = &run.mismatch;
+    let b = batch::try_run_lr_batched(
+        &env,
+        &mut run.loci,
+        &mut outputs,
+        &mut run.prov,
+        stdout_sink,
+    )?;
+    if b.is_some() {
         return Ok(());
     }
     let outputs = outputs.ok_or_else(|| "missing call outputs".to_owned())?;
-    run_call_monolithic(&env, &run.loci, outputs, prov, stdout_sink)
+    run_call_monolithic(&env, &run.loci, outputs, run.prov, stdout_sink)
 }
 
 fn run_call_monolithic<W: Write>(

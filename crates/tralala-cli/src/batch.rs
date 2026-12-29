@@ -14,27 +14,34 @@ use tralala_core::catalog::{
 };
 use tralala_core::genotype::haplotags::{hp_tagged_counts, untagged_note};
 use tralala_core::genotype::{
-    AssayMode, GenotypeConfig, GlobalIrrPool, HeldLocusInput, HemiSummary, LocusCall, ReadBag,
-    ShortModelParams, TechMode, finish_long_read_hemizygous, genotype_long_read_batch,
-    reference_mismatch,
+    AssayMode, GenotypeConfig, GlobalIrrPool, HeldLocusInput, HemiSummary, LocusCall,
+    LocusRefContext, ReadBag, ShortModelParams, TechMode, finish_long_read_hemizygous,
+    genotype_long_read_batch, reference_mismatch,
 };
-use tralala_core::num::u64_to_f64;
 use tralala_io::fasta::IndexedFasta;
 use tralala_io::harvest::{
-    HarvestedDataset, LongReadBatch, LongReadSession, SexIndexCounts, SinkSweep, SinkTract,
+    HarvestedDataset, LongReadSession, SexIndexCounts, SinkSweep, SinkTract,
     resolve_fasta_contig_name,
 };
 
 use crate::catalog::warn_opposite_strands;
 use crate::cli::{CallArgs, SexArg};
-use crate::emit::{CallOutputs, OutputHead, StreamedOutputs, vcf_meta};
+use crate::emit::{CallOutputs, OutputHead, StreamReadStats, StreamedOutputs, vcf_meta};
 use crate::input_notes::{warn_inputs, warn_samples};
-use crate::provenance::{Provenance, ReadStats};
+use crate::provenance::Provenance;
 use crate::run::{inputs_line, print_notes, read_paths};
 use crate::sinks::harvested_label;
 
-/// Default fixed locus batch size for 1-pass chunked long-read streaming (`P5a`).
+#[path = "bed_stream.rs"]
+mod bed_stream;
+pub(crate) use bed_stream::try_run_lr_streamed_bed;
+
+/// Default fixed outer locus batch size for 1-pass chunked long-read streaming (`P5a`).
 pub(crate) const LR_BATCH_SIZE: usize = 4_096;
+/// Max `ReadBag`s held simultaneously during HiFi harvest+genotype sub-batches (~135 MB @ 48x).
+const LR_READ_SUBBATCH_HIFI: usize = 128;
+/// Max `ReadBag`s held simultaneously during ONT/CLR harvest+genotype sub-batches (~150 MB @ 45x).
+const LR_READ_SUBBATCH_LONG: usize = 64;
 
 /// Maximum loci sampled per class (`Autosome`, non-PAR `chrX`) for upfront `--sex auto` probing.
 const SEX_PROBE_PER_CLASS: usize = 48;
@@ -47,7 +54,7 @@ pub(crate) const fn can_stream_lr(tech: TechMode, route_junctions: bool) -> bool
 }
 
 /// Active batch size (`LR_BATCH_SIZE`, or `TRL_LR_BATCH_SIZE` override for parity tests).
-fn resolved_batch_size() -> usize {
+pub(super) fn resolved_batch_size() -> usize {
     std::env::var("TRL_LR_BATCH_SIZE")
         .ok()
         .and_then(|s| s.parse::<usize>().ok())
@@ -55,80 +62,11 @@ fn resolved_batch_size() -> usize {
         .unwrap_or(LR_BATCH_SIZE)
 }
 
-/// Exact bounded-memory `ReadStats` accumulator matching `provenance::read_stats` bit-for-bit.
-#[derive(Default)]
-struct StreamReadStats {
-    lens: BTreeMap<u32, u64>,
-    inserts: BTreeMap<u32, u64>,
-    total_len: u128,
-    n: u64,
-    n_inserts: u64,
-    paired: u64,
-}
-
-impl StreamReadStats {
-    fn ingest(&mut self, bags: &[ReadBag]) {
-        const SKIP: u16 = 0x100 | 0x200 | 0x400 | 0x800;
-        for (flag, len, tlen) in bags.iter().flat_map(ReadBag::shapes) {
-            if flag & SKIP != 0 || len == 0 {
-                continue;
-            }
-            let len_u32 = u32::try_from(len).unwrap_or(u32::MAX);
-            *self.lens.entry(len_u32).or_insert(0) += 1;
-            self.total_len += len as u128;
-            self.n += 1;
-            if flag & 0x1 != 0 {
-                self.paired += 1;
-                if tlen > 0 {
-                    *self.inserts.entry(tlen.unsigned_abs()).or_insert(0) += 1;
-                    self.n_inserts += 1;
-                }
-            }
-        }
-    }
-
-    fn finish(&self) -> Option<ReadStats> {
-        let median_len = hist_median(&self.lens, self.n)?;
-        #[expect(
-            clippy::cast_precision_loss,
-            reason = "exact match to usize_to_f64 mean over read lengths"
-        )]
-        let mean = (self.total_len as f64) / u64_to_f64(self.n);
-        let insert = (self.paired * 2 >= self.n)
-            .then(|| hist_median(&self.inserts, self.n_inserts))
-            .flatten();
-        Some(ReadStats {
-            read_length_median: median_len,
-            read_length_mean: (mean * 10.0).round() / 10.0,
-            insert_size_median: insert,
-        })
-    }
-}
-
-fn hist_median(hist: &BTreeMap<u32, u64>, n: u64) -> Option<u32> {
-    if n == 0 {
-        return None;
-    }
-    let target = (n - 1).div_euclid(2);
-    let mut seen = 0_u64;
-    for (&val, &cnt) in hist {
-        seen += cnt;
-        if seen > target {
-            return Some(val);
-        }
-    }
-    None
-}
-
-/// Evenly strided subset of up to `limit` items from `indices`.
-fn strided_pick(indices: &[usize], limit: usize) -> Vec<usize> {
+pub(crate) fn strided_pick(indices: &[usize], limit: usize) -> Vec<usize> {
     if indices.len() <= limit {
         return indices.to_vec();
     }
-    #[expect(
-        clippy::integer_division,
-        reason = "deterministic even stride across sorted locus indices"
-    )]
+    #[expect(clippy::integer_division, reason = "deterministic even stride")]
     (0..limit)
         .map(|k| indices[k * indices.len() / limit])
         .collect()
@@ -150,7 +88,10 @@ pub(crate) fn select_sex_probe_loci(loci: &[LocusSpec], p: &SexInferenceParams) 
     picked.into_iter().map(|i| loci[i].clone()).collect()
 }
 
-fn locus_sort_key<'a>(l: &'a LocusSpec, fasta: &'a IndexedFasta) -> (usize, &'a str, u64, &'a str) {
+pub(crate) fn locus_sort_key<'a>(
+    l: &'a LocusSpec,
+    fasta: &'a IndexedFasta,
+) -> (usize, &'a str, u64, &'a str) {
     let fa = resolve_fasta_contig_name(fasta, &l.chrom).unwrap_or(l.chrom.as_str());
     let rank = fasta.fai().contig_index(fa).unwrap_or(usize::MAX);
     (rank, fa, l.start0.max(1), l.id.as_str())
@@ -162,7 +103,7 @@ fn sort_loci_for_streaming(loci: &mut [LocusSpec], fasta: &IndexedFasta) {
 }
 
 /// Resolves sample karyotype + `SexReport` identically to `run::call_sex`.
-fn format_batched_sex(
+pub(super) fn format_batched_sex(
     sex: SexArg,
     sex_counts: Option<&SexIndexCounts>,
     by_depth: Option<(Karyotype, f64)>,
@@ -210,7 +151,7 @@ fn format_batched_sex(
     (karyotype, report)
 }
 
-struct BatchAccum {
+pub(super) struct BatchAccum {
     any_read: bool,
     hp_tagged: u64,
     hp_spanning: u64,
@@ -219,7 +160,7 @@ struct BatchAccum {
 }
 
 impl BatchAccum {
-    fn new(track_read_stats: bool) -> Self {
+    pub(super) fn new(track_read_stats: bool) -> Self {
         Self {
             any_read: false,
             hp_tagged: 0,
@@ -229,30 +170,43 @@ impl BatchAccum {
         }
     }
 
-    fn observe(&mut self, batch: &LongReadBatch) {
-        self.any_read |= batch.locus_reads.iter().any(|b| !b.is_empty());
-        let (t, n) = hp_tagged_counts(&batch.loci, &batch.locus_reads);
+    fn observe_subbatch(
+        &mut self,
+        loci: &[LocusSpec],
+        ref_contexts: &[LocusRefContext],
+        bags: &[ReadBag],
+    ) {
+        self.any_read |= bags.iter().any(|b| !b.is_empty());
+        let (t, n) = hp_tagged_counts(loci, bags);
         self.hp_tagged += t;
         self.hp_spanning += n;
-        for (l, ctx) in batch.loci.iter().zip(&batch.ref_contexts) {
+        for (l, ctx) in loci.iter().zip(ref_contexts) {
             if let Some(note) = opposite_strand_note(l, ctx) {
                 self.opp_strands.push(note);
             }
         }
         if let Some(rs) = &mut self.read_stats {
-            rs.ingest(&batch.locus_reads);
+            rs.ingest(bags);
         }
     }
 }
 
+fn read_subbatch_size(tech: TechMode, batch_size: usize) -> usize {
+    let cap = match tech {
+        TechMode::HiFi => LR_READ_SUBBATCH_HIFI,
+        _ => LR_READ_SUBBATCH_LONG,
+    };
+    batch_size.clamp(1, cap)
+}
+
 /// Shared execution context across chunked long-read batches.
-struct StreamCtx<'a> {
-    fasta: &'a IndexedFasta,
-    pool: &'a rayon::ThreadPool,
-    sweep: &'a SinkSweep<'a>,
-    cfg: &'a GenotypeConfig,
-    mismatch: &'a BTreeSet<&'a str>,
-    batch_size: usize,
+pub(super) struct StreamCtx<'a> {
+    pub(super) fasta: &'a IndexedFasta,
+    pub(super) pool: &'a rayon::ThreadPool,
+    pub(super) sweep: &'a SinkSweep<'a>,
+    pub(super) cfg: &'a GenotypeConfig,
+    pub(super) mismatch: &'a BTreeSet<&'a str>,
+    pub(super) batch_size: usize,
 }
 
 fn call_order_key<'a>(
@@ -263,36 +217,65 @@ fn call_order_key<'a>(
     (r, c.chrom.as_str(), c.pos_1based, c.locus_id.as_str())
 }
 
-fn run_one_chunk(
+fn run_one_subbatch(
     session: &mut LongReadSession,
-    chunk: &[LocusSpec],
+    (sub_loci, sub_ctxs): (&[LocusSpec], &[LocusRefContext]),
     ctx: &StreamCtx<'_>,
     accum: &mut BatchAccum,
 ) -> Result<(Vec<LocusCall>, Vec<HemiSummary>), String> {
-    let batch = ctx
+    let (bags, has_paired) = ctx
         .pool
-        .install(|| session.harvest_batch(chunk, ctx.fasta, ctx.cfg.assay, ctx.sweep))
+        .install(|| session.harvest_resolved_subbatch(sub_loci, sub_ctxs, ctx.cfg.assay, ctx.sweep))
         .map_err(|e| format!("long-read batch harvest failed: {e}"))?;
-    if batch.has_paired {
+    if has_paired {
         return Err(
             "paired-end reads encountered during long-read streaming; pass --tech sr or --tech auto"
                 .to_owned(),
         );
     }
-    accum.observe(&batch);
-    let inputs: Vec<HeldLocusInput<'_>> = (0..batch.loci.len())
+    accum.observe_subbatch(sub_loci, sub_ctxs, &bags);
+    let inputs: Vec<HeldLocusInput<'_>> = (0..sub_loci.len())
         .map(|i| HeldLocusInput {
-            locus: &batch.loci[i],
-            ref_ctx: &batch.ref_contexts[i],
-            reads: &batch.locus_reads[i],
+            locus: &sub_loci[i],
+            ref_ctx: &sub_ctxs[i],
+            reads: &bags[i],
         })
         .collect();
     let res = ctx
         .pool
         .install(|| genotype_long_read_batch(&inputs, ctx.cfg));
     drop(inputs);
-    drop(batch);
+    drop(bags);
     Ok(res)
+}
+
+pub(super) fn run_one_chunk(
+    session: &mut LongReadSession,
+    chunk: &[LocusSpec],
+    ctx: &StreamCtx<'_>,
+    accum: &mut BatchAccum,
+) -> Result<(Vec<LocusCall>, Vec<HemiSummary>), String> {
+    let (loci, ref_contexts) = ctx
+        .pool
+        .install(|| session.resolve_batch_loci(chunk, ctx.fasta))
+        .map_err(|e| format!("long-read FASTA slab resolution failed: {e}"))?;
+    let sub_n = read_subbatch_size(session.effective_tech, ctx.batch_size);
+    let (mut calls, mut hemi) = (
+        Vec::with_capacity(loci.len()),
+        Vec::with_capacity(loci.len()),
+    );
+    for start in (0..loci.len()).step_by(sub_n) {
+        let end = start.saturating_add(sub_n).min(loci.len());
+        let (c, h) = run_one_subbatch(
+            session,
+            (&loci[start..end], &ref_contexts[start..end]),
+            ctx,
+            accum,
+        )?;
+        calls.extend(c);
+        hemi.extend(h);
+    }
+    Ok((calls, hemi))
 }
 
 fn mark_mismatches(calls: &mut [LocusCall], mismatch: &BTreeSet<&str>) {
@@ -434,16 +417,7 @@ fn probe_sex_and_unpaired(
     Ok((None, false))
 }
 
-/// Attempts to execute `call` via 1-pass chunked long-read streaming (`B = 4,096`).
-/// Returns `Ok(None)` without mutating `loci` or `outputs` whenever the input does not satisfy
-/// the strict unpaired long-read regime (`effective_tech.is_long_read() && !route_junctions`).
-pub(crate) fn try_run_lr_batched<W: Write>(
-    env: &BatchEnv<'_>,
-    loci: &mut Vec<LocusSpec>,
-    outputs: &mut Option<CallOutputs>,
-    prov: &mut Option<Provenance>,
-    stdout_sink: &mut W,
-) -> Result<Option<()>, String> {
+pub(super) fn open_lr_session(env: &BatchEnv<'_>) -> Result<Option<LongReadSession>, String> {
     let Some(bam_path) = env.args.bam.as_deref() else {
         return Ok(None);
     };
@@ -458,7 +432,20 @@ pub(crate) fn try_run_lr_batched<W: Write>(
     let open_cfg = (env.args.tech, env.short_model.io_merge_gap_bytes);
     let opened = LongReadSession::try_open(bam_path, &env.args.reference, env.fasta, open_cfg)
         .map_err(|e| format!("alignment open failed on '{}': {e}", bam_path.display()))?;
-    let Some(mut session) = opened.filter(|s| can_stream_lr(s.effective_tech, route_jx)) else {
+    Ok(opened.filter(|s| can_stream_lr(s.effective_tech, route_jx)))
+}
+
+/// Attempts to execute `call` via 1-pass chunked long-read streaming (`B = 4,096`).
+/// Returns `Ok(None)` without mutating `loci` or `outputs` whenever the input does not satisfy
+/// the strict unpaired long-read regime (`effective_tech.is_long_read() && !route_junctions`).
+pub(crate) fn try_run_lr_batched<W: Write>(
+    env: &BatchEnv<'_>,
+    loci: &mut Vec<LocusSpec>,
+    outputs: &mut Option<CallOutputs>,
+    prov: &mut Option<Provenance>,
+    stdout_sink: &mut W,
+) -> Result<Option<()>, String> {
+    let Some(mut session) = open_lr_session(env)? else {
         return Ok(None);
     };
     // Check paired-ness & probe sex BEFORE draining `loci` or taking `outputs`.
@@ -481,31 +468,27 @@ pub(crate) fn try_run_lr_batched<W: Write>(
     Ok(Some(()))
 }
 
-fn execute_lr_stream<W: Write>(
+pub(super) fn begin_lr_stream(
     env: &BatchEnv<'_>,
-    (session, owned_loci): (&mut LongReadSession, &mut Vec<LocusSpec>),
+    session: &LongReadSession,
     call_outputs: CallOutputs,
-    (prov, by_depth): (&mut Option<Provenance>, Option<(Karyotype, f64)>),
-    stdout_sink: &mut W,
-) -> Result<(), String> {
-    warn_inputs(&read_paths(env.args));
+    (by_depth, has_sex, absent_note): (Option<(Karyotype, f64)>, bool, Option<String>),
+) -> Result<(String, SexReport, GenotypeConfig, StreamedOutputs), String> {
     let sample = env
         .args
         .sample
         .as_deref()
         .unwrap_or(&session.sample_name)
         .to_owned();
+    warn_inputs(&read_paths(env.args));
     warn_samples(&session.header_samples, &sample);
     let notes: Vec<String> = session
         .index_note
         .iter()
         .cloned()
-        .chain(session.absent_contigs_note(owned_loci))
+        .chain(absent_note)
         .collect();
     print_notes(&notes);
-    let has_sex = owned_loci
-        .iter()
-        .any(|l| l.chrom_class != ChromClass::Autosome);
     let (sex, sex_report) = format_batched_sex(
         env.args.sex,
         session.sex_counts.as_ref(),
@@ -513,8 +496,6 @@ fn execute_lr_stream<W: Write>(
         has_sex,
         &env.short_model.sex,
     );
-    sort_loci_for_streaming(owned_loci, env.fasta);
-    let (total_loci, contigs) = (owned_loci.len(), session.contigs.clone());
     let cfg = GenotypeConfig {
         tech: session.effective_tech,
         assay: env.args.assay,
@@ -523,6 +504,33 @@ fn execute_lr_stream<W: Write>(
         max_long_reads: env.args.max_long_reads,
         short_model: *env.short_model,
     };
+    let stream = StreamedOutputs::begin(
+        call_outputs,
+        &sample,
+        &session.contigs,
+        env.short_model.pass_gq,
+    )?;
+    Ok((sample, sex_report, cfg, stream))
+}
+
+fn execute_lr_stream<W: Write>(
+    env: &BatchEnv<'_>,
+    (session, owned_loci): (&mut LongReadSession, &mut Vec<LocusSpec>),
+    call_outputs: CallOutputs,
+    (prov, by_depth): (&mut Option<Provenance>, Option<(Karyotype, f64)>),
+    stdout_sink: &mut W,
+) -> Result<(), String> {
+    let has_sex = owned_loci
+        .iter()
+        .any(|l| l.chrom_class != ChromClass::Autosome);
+    let (sample, sex_report, cfg, mut stream) = begin_lr_stream(
+        env,
+        session,
+        call_outputs,
+        (by_depth, has_sex, session.absent_contigs_note(owned_loci)),
+    )?;
+    sort_loci_for_streaming(owned_loci, env.fasta);
+    let (total_loci, contigs) = (owned_loci.len(), session.contigs.clone());
     let sweep = SinkSweep::new(env.sinks, env.short_model, env.args.assay);
     let mismatch_set: BTreeSet<&str> = env.mismatch.iter().map(String::as_str).collect();
     let ctx = StreamCtx {
@@ -533,8 +541,6 @@ fn execute_lr_stream<W: Write>(
         mismatch: &mismatch_set,
         batch_size: resolved_batch_size(),
     };
-    let mut stream =
-        StreamedOutputs::begin(call_outputs, &sample, &contigs, env.short_model.pass_gq)?;
     let mut accum = BatchAccum::new(prov.is_some());
     drain_and_stream(
         (session, owned_loci),
@@ -569,7 +575,6 @@ fn drain_and_stream(
     };
     let mut pack_queue = process_pack_loci(session, &pack_loci, ctx, accum)?;
     drop(pack_loci);
-    // Reverse so ascending genomic chunks pop off the tail in O(B) without shifting the Vec.
     rest_loci.reverse();
     while !rest_loci.is_empty() {
         let split_at = rest_loci.len().saturating_sub(ctx.batch_size);
@@ -584,13 +589,12 @@ fn drain_and_stream(
         merge_emit_batch(stream, calls, &mut pack_queue, &rank)?;
     }
     if !pack_queue.is_empty() {
-        let rem: Vec<LocusCall> = pack_queue.into_iter().collect();
-        stream.push_batch(&rem)?;
+        stream.push_batch(&pack_queue.into_iter().collect::<Vec<_>>())?;
     }
     Ok(())
 }
 
-fn finish_lr_outputs<W: Write>(
+pub(super) fn finish_lr_outputs<W: Write>(
     env: &BatchEnv<'_>,
     (session, stream, accum): (&LongReadSession, StreamedOutputs, &BatchAccum),
     prov: &mut Option<Provenance>,
@@ -650,42 +654,18 @@ mod tests {
 
     #[test]
     fn regime_guard_permits_only_long_read_without_junction_routing() {
-        assert!(!can_stream_lr(TechMode::Auto, false));
-        assert!(!can_stream_lr(TechMode::ShortRead, false));
-        assert!(!can_stream_lr(TechMode::ShortRead, true));
-        assert!(!can_stream_lr(TechMode::HiFi, true));
-        assert!(!can_stream_lr(TechMode::Ont, true));
-        assert!(!can_stream_lr(TechMode::Clr, true));
-        assert!(can_stream_lr(TechMode::HiFi, false));
-        assert!(can_stream_lr(TechMode::Ont, false));
-        assert!(can_stream_lr(TechMode::Clr, false));
-    }
-
-    #[test]
-    fn stream_read_stats_matches_provenance_read_stats_exactly() {
-        use tralala_core::genotype::RawReadRecord;
-        let rec = |len: usize, flag: u16, tlen: i32| RawReadRecord {
-            seq: vec![b'A'; len],
-            qual: vec![30; len],
-            flag,
-            tlen,
-            ..RawReadRecord::default()
-        };
-        let bags = vec![
-            ReadBag::from(vec![
-                rec(100, 0x1, 300),
-                rec(150, 0x1, -300),
-                rec(151, 0x1, 400),
-            ]),
-            ReadBag::from(vec![
-                rec(150, 0x1, 350),
-                rec(999, 0x101, 1),
-                rec(999, 0x401, 1),
-            ]),
-        ];
-        let mut s = StreamReadStats::default();
-        s.ingest(&bags[..1]);
-        s.ingest(&bags[1..]);
-        assert_eq!(s.finish(), crate::provenance::read_stats(&bags));
+        for (tech, rj, want) in [
+            (TechMode::Auto, false, false),
+            (TechMode::ShortRead, false, false),
+            (TechMode::ShortRead, true, false),
+            (TechMode::HiFi, true, false),
+            (TechMode::Ont, true, false),
+            (TechMode::Clr, true, false),
+            (TechMode::HiFi, false, true),
+            (TechMode::Ont, false, true),
+            (TechMode::Clr, false, true),
+        ] {
+            assert_eq!(can_stream_lr(tech, rj), want);
+        }
     }
 }
