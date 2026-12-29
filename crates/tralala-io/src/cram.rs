@@ -433,23 +433,43 @@ impl CramIndexedReader {
             } else {
                 slice.decode_blocks()?
             };
-            // ponytail: a multi-reference slice loads its other contigs into the current
-            // contig's repository, uncounted by the budget until that entry is dropped; route
-            // them to the shared cache if multi-ref CRAMs ever matter (`noodles` hides the
-            // slice context).
-            let repo = match &self.current {
-                Some((repo, name)) => {
-                    self.shared.reference.load(repo, name);
-                    repo
-                }
-                None => &self.shared.reference.repo,
-            };
-            for rec in slice.records(repo.clone(), header, &compression_header, &core, &external)? {
-                f(k, &rec)?;
-                k += 1;
+            let (slice_repo, entered) = self.slice_repo(raw, i);
+            let res = slice
+                .records(
+                    (*slice_repo).clone(),
+                    header,
+                    &compression_header,
+                    &core,
+                    &external,
+                )
+                .map_err(IoError::from)
+                .and_then(|recs| {
+                    for rec in recs {
+                        f(k, &rec)?;
+                        k += 1;
+                    }
+                    Ok(())
+                });
+            drop(slice_repo);
+            if entered {
+                self.shared.reference.release();
             }
+            res?;
         }
         Ok(())
+    }
+
+    /// Reference repository for one `noodles` slice, resolved by slice `rid` via
+    /// `self.shared.reference` (never `self.current`) so multi-contig containers are order-invariant.
+    fn slice_repo(&self, raw: &RawContainer, i: usize) -> (Arc<noodles_fasta::Repository>, bool) {
+        if let Some(rid) = slice_ref_id(raw, i)
+            && let Some(c) = self.header.contigs().get(rid)
+        {
+            let r = self.shared.reference.enter(rid, c.len);
+            self.shared.reference.load(&r, c.name.as_bytes());
+            return (r, true);
+        }
+        (Arc::new(self.shared.reference.repo.clone()), false)
     }
 
     /// The records at `wanted` indices of a container, decoded as [`Self::decode_full`] does.
@@ -548,6 +568,15 @@ impl CramIndexedReader {
     {
         self.for_each_unplaced_batched(Some(whole), on_record)
     }
+}
+
+/// Single-reference slice contig id parsed from slice `i`'s header block (`None` for unplaced
+/// or multi-reference slices).
+fn slice_ref_id(raw: &RawContainer, i: usize) -> Option<usize> {
+    let src = crate::cram_blocks::slice_bytes(raw.body(), &raw.landmarks, i).ok()?;
+    let blk = crate::cram_blocks::read_block(&mut crate::rans_nx16::Src(src)).ok()?;
+    let hdr = crate::cram_blocks::decode_block(&blk).ok()??;
+    usize::try_from(crate::cram_map::SliceHeader::parse(&hdr).ok()?.ref_id).ok()
 }
 
 /// The `CRAI` points at the end of the file or at its end marker: it belongs to another file.
