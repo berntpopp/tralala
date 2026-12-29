@@ -281,8 +281,9 @@ pub(super) fn extra_metrics(l: &Locus) -> String {
     out
 }
 
-fn allele_detail_tokens(a: &Allele) -> Vec<String> {
+fn allele_detail_tokens(motifs: &[String], a: &Allele) -> (Vec<String>, Option<String>) {
     let mut tokens = Vec::new();
+    let mut ribbon = None;
     if let Some(sd) = a.somatic_sd.filter(|x| x.is_finite() && *x > 0.0) {
         tokens.push(format!("somatic SD {sd:.1}u"));
     }
@@ -303,10 +304,10 @@ fn allele_detail_tokens(a: &Allele) -> Vec<String> {
         ));
     }
     if let Some(s) = a.structure.as_deref().filter(|s| !s.is_empty()) {
-        let strand = if a.structure_strand.as_deref() == Some("gene_5to3") {
-            " (5'→3' gene)"
-        } else {
-            ""
+        let strand = match a.structure_strand.as_deref() {
+            Some("gene_5to3") => " (5'→3' gene)",
+            Some("ref_plus") => " (ref +)",
+            _ => "",
         };
         let pure = a.longest_pure_run.map_or_else(String::new, |r| {
             format!(" (longest pure run {}u)", nice(r.into()))
@@ -315,8 +316,9 @@ fn allele_detail_tokens(a: &Allele) -> Vec<String> {
             "<span class=\"mono\">{}</span>{strand}{pure}",
             esc(s)
         ));
+        ribbon = super::svg::architecture_ribbon(s, motifs, a.structure_strand.as_deref());
     }
-    tokens
+    (tokens, ribbon)
 }
 
 /// Optional per-allele details list (`somatic_sd`, `spread`, `cpg_meth`, `structure`).
@@ -327,7 +329,7 @@ pub(super) fn allele_details_html(l: &Locus) -> String {
         .iter()
         .enumerate()
         .filter_map(|(i, a)| {
-            let tokens = allele_detail_tokens(a);
+            let (tokens, ribbon) = allele_detail_tokens(&l.motifs, a);
             if tokens.is_empty() {
                 return None;
             }
@@ -336,7 +338,8 @@ pub(super) fn allele_details_html(l: &Locus) -> String {
             } else {
                 "Allele: ".to_owned()
             };
-            Some(format!("<li>{prefix}{}</li>", tokens.join(" · ")))
+            let svg = ribbon.unwrap_or_default();
+            Some(format!("<li>{prefix}{}{svg}</li>", tokens.join(" · ")))
         })
         .collect();
     if items.is_empty() {
