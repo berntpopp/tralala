@@ -423,10 +423,50 @@ fn odds_to_ln_q(delta: f64) -> (f64, f64) {
     (-denom, -delta - denom)
 }
 
+/// Aligns `snv_odds` sign to `HP=1/2` on partially-haplotagged BAMs (`+1.0` / `-1.0` when
+/// concordant/anti-phased at `>= 3:1` with `>= 2` tagged reads; `0.0` if unlinked; `1.0` when no
+/// `HP` tags exist).
+fn align_snv_sign(obs: &[SpanningLongObs], snv_odds: &[f64]) -> f64 {
+    if !obs.iter().any(|o| matches!(o.hp, Some(1 | 2))) {
+        return 1.0;
+    }
+    let (mut same, mut diff) = (0_usize, 0_usize);
+    for (o, &sd) in obs.iter().zip(snv_odds) {
+        if sd.abs() <= 1e-9 {
+            continue;
+        }
+        match o.hp {
+            Some(1) => {
+                if sd > 0.0 {
+                    same += 1;
+                } else {
+                    diff += 1;
+                }
+            }
+            Some(2) => {
+                if sd < 0.0 {
+                    same += 1;
+                } else {
+                    diff += 1;
+                }
+            }
+            _ => {}
+        }
+    }
+    if same >= 2 && same >= 3 * diff {
+        1.0
+    } else if diff >= 2 && diff >= 3 * same {
+        -1.0
+    } else {
+        0.0
+    }
+}
+
 impl HpTerms {
     fn new(obs: &[SpanningLongObs], mismatch: f64) -> Self {
         let step = ((1.0 - mismatch) / mismatch).ln();
         let snv_odds = snv_phase_log_odds(obs, mismatch);
+        let snv_sign = align_snv_sign(obs, &snv_odds);
         let ln_q: Vec<(f64, f64)> = obs
             .iter()
             .zip(&snv_odds)
@@ -434,7 +474,7 @@ impl HpTerms {
                 let delta = match o.hp {
                     Some(1) => step,
                     Some(2) => -step,
-                    _ => sd,
+                    _ => sd * snv_sign,
                 };
                 odds_to_ln_q(delta)
             })
@@ -547,7 +587,8 @@ pub(crate) fn kernel_phase(
     let rows = rows?;
     let grid = (cands.as_slice(), rows.as_slice());
     let (unphased_tau, prior) = p.tech_terms(tech);
-    let tau = if has_phase_evidence {
+    let hp = HpTerms::new(obs, p.hp_mismatch);
+    let tau = if has_phase_evidence && hp.phased {
         p.phased_tau
     } else {
         unphased_tau
@@ -556,7 +597,6 @@ pub(crate) fn kernel_phase(
         .filter(|&(_, &w)| w > 0.0)
         .map(|(&t, &w)| (w.ln(), read_lnk(obs, grid, (tech, t), p)))
         .collect();
-    let hp = HpTerms::new(obs, p.hp_mismatch);
     let (ll_hom, (ll_het, a, b, best_swap)) = best_genotypes(&per_theta, cands.len(), &hp);
     let lbf = ll_het - ll_hom;
     let is_het = lbf >= tau;
