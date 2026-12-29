@@ -82,3 +82,8 @@ there is one. Check the release notes of the version you run; this page is updat
   warning ([sex and karyotype](sex-inference.md)).
 - Exome and capture data are not detected automatically; pass `--assay capture`
   ([short reads](short-reads.md#read-technology-assay-and-pcr)).
+- Do not merge single-sample `tralala` VCFs with `bcftools merge`. Symbolic `<STRn>` ALT IDs are
+  record-local, so `bcftools merge` can silently merge different motif classes that share a copy count
+  (such as pathogenic `AAGGG` and benign `AAAGG` at *RFC1*), and sample-level flags and diagnostics live
+  in site `INFO`/`FILTER` fields rather than per-sample `FORMAT` keys. Use `call --json` when combining
+  per-sample outputs downstream.
