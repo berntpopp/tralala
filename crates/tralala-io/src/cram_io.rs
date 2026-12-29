@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex};
 
 use noodles_cram as cram;
 use noodles_fasta as fasta;
+use rustc_hash::FxHashMap;
 
 use crate::IoError;
 use crate::fasta::IndexedFasta;
@@ -402,11 +403,21 @@ impl<T> ContainerCache<T> {
 /// Offsets of the containers whose `CRAI` slices on `ref_id` overlap some sorted disjoint
 /// 0-based half-open interval of `ivs` (`noodles` query semantics), once each, in file order.
 /// A slice of extent 0 may hold reads all the same, so it reaches every interval that ends after
-/// its start: reading it finds them, or fails ([`explain_extent`]), but never drops them unseen.
+/// its start unless `span_zero_ends` supplies its exact probed max 1-based alignment end.
 pub(super) fn container_offsets(
     index: &cram::crai::Index,
     ref_id: usize,
     ivs: &[(u64, u64)],
+) -> Vec<u64> {
+    container_offsets_bounded(index, ref_id, ivs, None)
+}
+
+/// [`container_offsets`] using exact probed max 1-based alignment ends for `span == 0` slices.
+pub(super) fn container_offsets_bounded(
+    index: &cram::crai::Index,
+    ref_id: usize,
+    ivs: &[(u64, u64)],
+    span_zero_ends: Option<&FxHashMap<(u64, usize), u64>>,
 ) -> Vec<u64> {
     let mut out: Vec<u64> = Vec::new();
     for r in index {
@@ -421,7 +432,9 @@ pub(super) fn container_offsets(
         };
         // Closed 1-based slice span `[start, start + span - 1]` against `[s0 + 1, e]`.
         let end = if span == 0 {
-            u64::MAX
+            span_zero_ends
+                .and_then(|m| m.get(&(r.offset(), id)).copied())
+                .unwrap_or(u64::MAX)
         } else {
             start.saturating_add(span).saturating_sub(1)
         };
@@ -432,6 +445,41 @@ pub(super) fn container_offsets(
         }
     }
     out
+}
+
+/// Probes one `span == 0` container at `offset` using header-only `cram_lite` decoding (no
+/// `FASTA` I/O) and returns the exact max closed 1-based alignment end per contig (`0` for any
+/// contig in `refs` with no spanned reads). Returns `None` on unsupported codec or I/O error so
+/// the caller leaves `u64::MAX` and lets normal fetch fallback/error handling run.
+pub(super) fn probe_one_span_zero(
+    reader: &mut BufReader<File>,
+    offset: u64,
+    refs: &[usize],
+) -> Option<Vec<(usize, u64)>> {
+    reader.seek(SeekFrom::Start(offset)).ok()?;
+    let raw = read_raw_container(reader).ok()??;
+    let no_ref = |_: usize, _: (u64, u64)| {
+        Err(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            "headers probe",
+        ))
+    };
+    let hdrs = crate::cram_lite::decode_container(
+        raw.body(),
+        &raw.landmarks,
+        &no_ref,
+        crate::cram_lite::DecodeLevel::Headers,
+        None,
+    )
+    .ok()?;
+    let mut max_end: FxHashMap<usize, u64> = refs.iter().map(|&id| (id, 0)).collect();
+    for r in &hdrs.recs {
+        if let (Some(rid), Some((_, end))) = (r.ref_id, r.span) {
+            let entry = max_end.entry(rid).or_insert(0);
+            *entry = (*entry).max(end);
+        }
+    }
+    Some(max_end.into_iter().collect())
 }
 
 /// Says what a container of extent 0 is, which `noodles` refuses as a number out of range.
