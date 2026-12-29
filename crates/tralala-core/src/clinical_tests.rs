@@ -406,3 +406,14 @@ fn normal_only_bands_with_class_motifs_are_motif_gated() {
     spec.bands.push(band("pathogenic", 50, None));
     assert!(!spec.motif_gated());
 }
+
+/// Regression (#3b): when uncertain alleles could still make the sample `affected`, `zygosity`
+/// must report `inconclusive`, not `at_risk`.
+#[test]
+fn uncertain_allele_that_could_reach_affected_is_inconclusive_not_at_risk() {
+    let (p, pm, u) = (b("pathogenic"), b("premutation"), b("uncertain"));
+    let gls = (Some("biallelic"), Some("monoallelic"));
+    assert_eq!(zygosity(gls, &[p, u.clone()], 2), Some("inconclusive"));
+    let mono = (Some("monoallelic"), None);
+    assert_eq!(zygosity(mono, &[pm, u], 2), Some("inconclusive"));
+}

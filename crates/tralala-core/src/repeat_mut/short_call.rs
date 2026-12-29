@@ -370,8 +370,7 @@ pub fn evaluate_short_repeat_mut(env: &ShortMutEvalEnv<'_>) -> RepeatMutReport {
     let Some(idx) = env.locus.repeat_mut_index() else {
         return RepeatMutReport::default();
     };
-    let mut roles = idx.roles_with_left_flank(env.left_flank);
-    idx.mask_reference_novel(&mut roles, env.ref_repeat);
+    let roles = idx.roles_for_call(env.left_flank, env.ref_repeat);
     let sum = tally_fragments((idx, &roles), env.reads, (env.assay, &env.adapters));
     let unit_len = f64::from(env.locus.primary_motif_len);
     let shape = (env.est_units_per_hap, unit_len, idx.k);
@@ -431,6 +430,15 @@ pub(crate) fn evaluate_short_locus_mut(
 ) -> RepeatMutReport {
     let p = mode.2;
     let mean_u = mean_units(alleles, p.mut_default_units_per_hap);
+    let flanks = job.ref_ctx.flanks(job.locus);
+    let flipped_flank: Vec<u8>;
+    let left_flank = if job.locus.orientation_flip {
+        let take = flanks.1.len().min(64);
+        flipped_flank = crate::seq::revcomp_bytes(&flanks.1[..take]);
+        flipped_flank.as_slice()
+    } else {
+        flanks.0
+    };
     let mut rep = evaluate_short_repeat_mut(&ShortMutEvalEnv {
         locus: job.locus,
         reads: job.reads,
@@ -439,7 +447,7 @@ pub(crate) fn evaluate_short_locus_mut(
         pcr: mode.1,
         est_units_per_hap: mean_u.max(p.mut_short_min_units_per_hap),
         adapters: p.adapters,
-        left_flank: job.ref_ctx.flanks(job.locus).0,
+        left_flank,
         ref_repeat: &job.ref_ctx.ref_bases,
         novel_floor: (
             p.mut_short_min_depth,

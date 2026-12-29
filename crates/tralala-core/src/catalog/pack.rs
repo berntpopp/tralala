@@ -7,7 +7,9 @@ use crate::catalog::pack_raw::{
     RawPack, RawSegment, clinical_bands, parse_chrom_class, parse_clinical_class,
     parse_variant_kind,
 };
-use crate::catalog::pack_segments::{PackBuildCtx, compile_all_branches, validate_acgt};
+use crate::catalog::pack_segments::{
+    PackBuildCtx, compile_all_branches, merge_allele_class_segments, validate_acgt,
+};
 use crate::catalog::types::{
     BuildPatch, CachedRepeatMutIndex, ClassBranch, CompiledSegment, DEFAULT_FLANK_BP,
     GenomicInterval, IntraUnitVariant, LocusCatalog, LocusSpec, UnitEdit, VariantRule,
@@ -481,15 +483,18 @@ fn clinical_spec(pack: &RawPack, branches: &[ClassBranch]) -> ClinicalSpec {
         classes: pack
             .allele_classes
             .iter()
-            .map(|c| ClassClinical {
-                id: c.id.clone(),
-                label: c.label.clone(),
-                bands: clinical_bands(&c.bands),
-                min_units: class_min_units(&c.segments, counted),
-                motifs: class_motifs(branches, &c.id),
-                motif_geometry: class_motif_geometry(branches, &c.id, false),
-                absence_geometry: class_motif_geometry(branches, &c.id, true),
-                motif_ranges: motif_ranges(&c.segments, &pack.units),
+            .map(|c| {
+                let merged = merge_allele_class_segments(&pack.segments, c);
+                ClassClinical {
+                    id: c.id.clone(),
+                    label: c.label.clone(),
+                    bands: clinical_bands(&c.bands),
+                    min_units: class_min_units(&merged, counted),
+                    motifs: class_motifs(branches, &c.id),
+                    motif_geometry: class_motif_geometry(branches, &c.id, false),
+                    absence_geometry: class_motif_geometry(branches, &c.id, true),
+                    motif_ranges: motif_ranges(&merged, &pack.units),
+                }
             })
             .collect(),
         zygosity_rule: ranges.and_then(|r| r.zygosity_rule.clone()),
@@ -510,6 +515,12 @@ fn build_patches_and_paralogs(
     let b = &pack.builds[build];
     let mut patches = Vec::with_capacity(b.patches.len());
     for p in &b.patches {
+        if p.start0 > p.end {
+            return Err(CoreError::InvalidCatalog(format!(
+                "build patch has start0 ({}) > end ({})",
+                p.start0, p.end
+            )));
+        }
         patches.push(BuildPatch {
             start0: p.start0,
             end: p.end,
@@ -517,17 +528,21 @@ fn build_patches_and_paralogs(
             reason: p.reason.clone(),
         });
     }
-    let paralogs = pack
-        .paralogs
-        .iter()
-        .filter(|p| p.build == build)
-        .map(|p| GenomicInterval {
+    let mut paralogs = Vec::new();
+    for p in pack.paralogs.iter().filter(|p| p.build == build) {
+        if p.start0 > p.end {
+            return Err(CoreError::InvalidCatalog(format!(
+                "paralog on '{}' has start0 ({}) > end ({})",
+                p.chrom, p.start0, p.end
+            )));
+        }
+        paralogs.push(GenomicInterval {
             chrom: p.chrom.clone(),
             start0: p.start0,
             end: p.end,
             note: p.note.clone(),
-        })
-        .collect();
+        });
+    }
     Ok((patches, paralogs))
 }
 

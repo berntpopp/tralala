@@ -91,6 +91,7 @@ impl ShortModelParams {
             .chain(&self.rate_rules())
             .chain(&self.mutation_rules())
             .chain(&self.section_rules())
+            .chain(&self.sink_gate_section_rules())
             .chain(&self.amplicon.rules())
             .chain(&self.flank_realign.rules(self.flank_max_err))
             .chain(&self.edge_chance_rules())

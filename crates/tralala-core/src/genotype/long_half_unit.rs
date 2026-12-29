@@ -24,7 +24,7 @@ pub(super) fn sorted_credited(
             if let Some(slot) = edge.get_mut(b) {
                 *slot = Some(e);
             }
-            tie_credited_units(o, (locus, p, e), scratch)
+            tie_credited_units(o, (locus, p, e))
         })
         .collect();
     units.sort_by(f64::total_cmp);
@@ -60,7 +60,6 @@ fn tract_leftover(locus: &LocusSpec, branch_idx: usize, scratch: &mut DecompScra
 fn tie_credited_units(
     o: &SpanningLongObs,
     (locus, p, leftover): (&LocusSpec, &ShortModelParams, usize),
-    scratch: &mut DecompScratch,
 ) -> f64 {
     let d = &o.decomp;
     let count = u32_to_f64(d.repcn);
@@ -74,19 +73,13 @@ fn tie_credited_units(
     if half == 0 || !unit_len.is_multiple_of(2) || unit_len > max_len {
         return count;
     }
-    // A tie leaves half a unit unparsed; skip the re-parse when no read base is left over.
+    // A tie leaves half a unit unparsed; also skip dynamic-switch reads whose `unit_spans` is empty.
     let parsed: usize = (0..d.motif_counts.len()).map(bp).sum();
-    if (d.allele_bp as usize) < parsed + half + leftover {
+    if (d.allele_bp as usize) < parsed + half + leftover || o.unit_spans.is_empty() {
         return count;
     }
-    let slice = (o.repeat_seq.as_slice(), Some(o.repeat_qual.as_slice()));
-    let Some((res, spans)) =
-        decompose_spans_for_branch((locus, d.branch_idx), slice, false, scratch)
-    else {
-        return count;
-    };
     let (mut ties, mut prev_end) = (0_usize, None);
-    for (s, &m) in spans.iter().zip(&res.unit_chain) {
+    for (s, &m) in o.unit_spans.iter().zip(&d.unit_chain) {
         if usize::from(m) != dom {
             prev_end = None;
             continue;
@@ -98,5 +91,5 @@ fn tie_credited_units(
         }
         prev_end = Some(s.end_byte);
     }
-    u32_to_f64(res.repcn) + p.long_half_unit_tie_credit * usize_to_f64(ties)
+    count + p.long_half_unit_tie_credit * usize_to_f64(ties)
 }

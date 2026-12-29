@@ -1,8 +1,17 @@
 //! Myers bit-parallel 64-bit alignment and flank anchor localization.
 
+use std::cell::RefCell;
+
 use crate::error::CoreError;
 use crate::num::{f64_to_u32_clamped, usize_to_f64};
 use crate::seq::{base_to_2bit, iupac_mask};
+
+thread_local! {
+    /// Reusable per-thread cost buffers for [`locate_flank_anchors_phased`] (overwritten in full
+    /// on every call, so outputs remain thread-count invariant and bit-deterministic).
+    static MYERS_COST_SCRATCH: RefCell<(Vec<u8>, Vec<u8>)> =
+        const { RefCell::new((Vec::new(), Vec::new())) };
+}
 
 /// Best alignment match of a flank probe against a target sequence.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -177,11 +186,13 @@ pub fn myers64_end_costs_with_peq(
     Ok(())
 }
 
-fn end_costs_probe64(probe: &[u8], read: &[u8], reverse: bool) -> Option<Vec<u8>> {
+fn end_costs_probe64_into(probe: &[u8], read: &[u8], reverse: bool, out: &mut Vec<u8>) -> bool {
     if read.is_empty() {
-        return None;
+        return false;
     }
-    let peq = build_peq64_dir(probe, reverse).ok()?;
+    let Ok(peq) = build_peq64_dir(probe, reverse) else {
+        return false;
+    };
     #[expect(
         clippy::cast_possible_truncation,
         reason = "build_peq64_dir validated 1 <= probe.len() <= 64"
@@ -191,7 +202,7 @@ fn end_costs_probe64(probe: &[u8], read: &[u8], reverse: bool) -> Option<Vec<u8>
     let mut pv = u64::MAX;
     let mut mv = 0_u64;
     let mut score = i32::from(pat_len);
-    let mut out = vec![0_u8; read.len()];
+    out.resize(read.len(), 0);
 
     if reverse {
         for (dst, &tb) in out.iter_mut().rev().zip(read.iter().rev()) {
@@ -206,10 +217,10 @@ fn end_costs_probe64(probe: &[u8], read: &[u8], reverse: bool) -> Option<Vec<u8>
                 *dst = score as u8;
             }
         }
-    } else {
-        myers64_end_costs_with_peq(&peq, pat_len, read, &mut out).ok()?;
+    } else if myers64_end_costs_with_peq(&peq, pat_len, read, out).is_err() {
+        return false;
     }
-    Some(out)
+    true
 }
 
 fn traceback_span64(
@@ -319,17 +330,21 @@ fn tied_pair_in_phase(
     (j, c_l, i, c_r): (usize, u32, usize, u32),
     (ref_len, period): (usize, usize),
 ) -> (usize, usize) {
-    tied_run(rc, i, c_r)
-        .flat_map(|ri| {
-            tied_run(lc, j, c_l)
-                .take_while(move |&lj| lj < ri)
-                .map(move |lj| (lj, ri))
-        })
-        .min_by_key(|&(lj, ri)| {
+    let p = period.max(1);
+    let mut best = ((true, usize::MAX), (j, i));
+    for ri in tied_run(rc, i, c_r) {
+        for lj in tied_run(lc, j, c_l).take_while(|&lj| lj < ri) {
             let delta = (ri - lj - 1).abs_diff(ref_len);
-            (delta % period.max(1) != 0, delta)
-        })
-        .unwrap_or((j, i))
+            let key = (delta % p != 0, delta);
+            if key < best.0 {
+                best = (key, (lj, ri));
+                if delta == 0 {
+                    return best.1;
+                }
+            }
+        }
+    }
+    best.1
 }
 
 /// Locates `left_probe` (5' flank suffix, `1..=64 bp`) and `right_probe` (3' flank prefix, `1..=64 bp`) on `read`.
@@ -343,25 +358,19 @@ pub fn locate_flank_anchors(
     locate_flank_anchors_phased(read, (left_probe, right_probe), max_err_rate, None)
 }
 
-/// [`locate_flank_anchors`] that breaks an edit-cost tie between junction pairs by the reference
-/// `tract` `(length, period)`: see `tied_pair_in_phase`.
-#[must_use]
-pub fn locate_flank_anchors_phased(
+fn locate_flank_anchors_with_bufs(
     read: &[u8],
     (left_probe, right_probe): (&[u8], &[u8]),
-    max_err_rate: f64,
+    (max_left, max_right): (u32, u32),
     tract: Option<(usize, usize)>,
+    (lc_buf, rc_buf): (&mut Vec<u8>, &mut Vec<u8>),
 ) -> FlankAnchors {
-    if read.is_empty() || !max_err_rate.is_finite() || max_err_rate < 0.0 {
-        return FlankAnchors::EMPTY;
-    }
-    let max_left = f64_to_u32_clamped((usize_to_f64(left_probe.len()) * max_err_rate).floor());
-    let max_right = f64_to_u32_clamped((usize_to_f64(right_probe.len()) * max_err_rate).floor());
+    let has_left = end_costs_probe64_into(left_probe, read, false, lc_buf);
+    let has_right = end_costs_probe64_into(right_probe, read, true, rc_buf);
+    let lc = has_left.then_some(lc_buf.as_slice());
+    let rc = has_right.then_some(rc_buf.as_slice());
 
-    let left_costs = end_costs_probe64(left_probe, read, false);
-    let right_start_costs = end_costs_probe64(right_probe, read, true);
-
-    if let (Some(lc), Some(rc)) = (&left_costs, &right_start_costs)
+    if let (Some(lc), Some(rc)) = (lc, rc)
         && let Some((j, c_l, i, c_r)) = best_ordered_pair(lc, rc, max_left, max_right)
     {
         let (j, i) = tract.map_or((j, i), |t| {
@@ -377,12 +386,12 @@ pub fn locate_flank_anchors_phased(
         };
     }
 
-    let single_left = left_costs.as_ref().and_then(|lc| {
+    let single_left = lc.and_then(|lc| {
         let (j, &c) = lc.iter().enumerate().min_by_key(|&(_, &c)| c)?;
         (u32::from(c) <= max_left)
             .then(|| traceback_hit_ending_at(left_probe, read, j, u32::from(c)))
     });
-    let single_right = right_start_costs.as_ref().and_then(|rc| {
+    let single_right = rc.and_then(|rc| {
         let (i, &c) = rc.iter().enumerate().min_by_key(|&(_, &c)| c)?;
         (u32::from(c) <= max_right)
             .then(|| traceback_hit_starting_at(right_probe, read, i, u32::from(c)))
@@ -403,4 +412,35 @@ pub fn locate_flank_anchors_phased(
         },
         _ => FlankAnchors::EMPTY,
     }
+}
+
+/// [`locate_flank_anchors`] that breaks an edit-cost tie between junction pairs by the reference
+/// `tract` `(length, period)`: see `tied_pair_in_phase`.
+#[must_use]
+pub fn locate_flank_anchors_phased(
+    read: &[u8],
+    probes: (&[u8], &[u8]),
+    max_err_rate: f64,
+    tract: Option<(usize, usize)>,
+) -> FlankAnchors {
+    if read.is_empty() || !max_err_rate.is_finite() || max_err_rate < 0.0 {
+        return FlankAnchors::EMPTY;
+    }
+    let max_left = f64_to_u32_clamped((usize_to_f64(probes.0.len()) * max_err_rate).floor());
+    let max_right = f64_to_u32_clamped((usize_to_f64(probes.1.len()) * max_err_rate).floor());
+    MYERS_COST_SCRATCH.with(|cell| {
+        if let Ok(mut guard) = cell.try_borrow_mut() {
+            let (lc, rc) = &mut *guard;
+            locate_flank_anchors_with_bufs(read, probes, (max_left, max_right), tract, (lc, rc))
+        } else {
+            let (mut lc, mut rc) = (Vec::new(), Vec::new());
+            locate_flank_anchors_with_bufs(
+                read,
+                probes,
+                (max_left, max_right),
+                tract,
+                (&mut lc, &mut rc),
+            )
+        }
+    })
 }

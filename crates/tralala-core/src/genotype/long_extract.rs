@@ -142,13 +142,36 @@ fn is_repeat_like(
             .is_some_and(|(_, q)| q >= 0.78)
 }
 
+const MAX_LONG_LOCUS_DIST_BP: u64 = 5_000;
+
+/// Whether a mapped read's aligned interval lies on another contig or far outside the primary
+/// locus window (e.g. a paralog read harvested for short-read rescue).
+fn is_far_from_locus(r: &RawReadRecord, locus: &LocusSpec, contig: Option<i32>) -> bool {
+    if r.is_unmapped() || r.pos0 < 0 {
+        return false;
+    }
+    if contig.is_some_and(|cid| r.ref_id >= 0 && r.ref_id != cid) {
+        return true;
+    }
+    if r.end0 <= r.pos0 {
+        return false;
+    }
+    let margin = locus.flank_bp.max(MAX_LONG_LOCUS_DIST_BP);
+    let pos0 = u64::try_from(r.pos0).unwrap_or(0);
+    let end0 = u64::try_from(r.end0).unwrap_or(0);
+    end0.saturating_add(margin) < locus.start0 || pos0 > locus.end.saturating_add(margin)
+}
+
 fn classify_one_long_read(
     (r_idx, r): (usize, &RawReadRecord),
     job: &LocusJob<'_>,
     (profile, short_model, contig): (&SampleProfile, &ShortModelParams, Option<i32>),
     (scratch, memo): (&mut DecompScratch, &FlankRepeatMemo),
 ) -> (Option<SpanningLongObs>, Option<CensoredLongObs>) {
-    if !SampleProfile::should_retain_read(r, profile.assay) || r.is_supplementary() {
+    if !SampleProfile::should_retain_read(r, profile.assay)
+        || r.is_supplementary()
+        || is_far_from_locus(r, job.locus, contig)
+    {
         return (None, None);
     }
     let hit = locate_read_anchors_memo(r, job.ref_ctx, (job.locus, short_model, memo, contig));

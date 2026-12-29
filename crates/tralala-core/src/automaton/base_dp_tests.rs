@@ -115,8 +115,10 @@ fn exact_entries(
         else {
             continue;
         };
-        for (&l, row) in rw.last_states.iter().zip(trans_ln_sparse) {
-            for (v, &f) in rw.first_states.iter().enumerate() {
+        let first = &g.repeat_first_states[rw.units.clone()];
+        let last = &g.repeat_last_states[rw.units.clone()];
+        for (&l, row) in last.iter().zip(trans_ln_sparse) {
+            for (v, &f) in first.iter().enumerate() {
                 let ln = (row.iter().filter(|t| usize::from(t.0) == v))
                     .fold(rw.floor_ln, |m, t| m.max(t.1));
                 let e = &mut ent[usize::from(f)];
@@ -266,5 +268,30 @@ fn score_equals_an_exact_viterbi_on_random_branches() -> TestResult {
             "case {case}: units overlap"
         );
     }
+    Ok(())
+}
+
+/// Regression (#11c): a 0-bp repeat slice must still pay mandatory `Fixed` spacer deletion costs
+/// rather than returning `ln_likelihood == 0.0`.
+#[test]
+fn empty_slice_pays_mandatory_fixed_spacer_cost() -> TestResult {
+    let b = branch(vec![
+        repeat(&[b"CAG"], vec![vec![(0, 0.0)]], -5.0),
+        CompiledSegment::Fixed {
+            id: "F".to_owned(),
+            seq: b"CAACAGCCGCCA".to_vec(),
+            counted_units: 0,
+        },
+        repeat(&[b"CCG"], vec![vec![(0, 0.0)]], -5.0),
+    ]);
+    let mut sc = BaseDpScratch::default();
+    let raw = decode(&b, b"", &mut sc).ok_or("no path")?;
+    assert!(
+        raw.ln_likelihood < -60.0,
+        "expected fixed spacer deletion penalty, got {}",
+        raw.ln_likelihood
+    );
+    assert_eq!(raw.total_edits, 12);
+    assert_eq!(raw.segment_counts, vec![0, 0, 0]);
     Ok(())
 }

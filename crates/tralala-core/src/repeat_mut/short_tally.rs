@@ -6,13 +6,13 @@ use crate::genotype::adapters::AdapterParams;
 use crate::genotype::calibrate::SampleProfile;
 use crate::genotype::types::{AssayMode, RawReadRecord};
 use crate::num::usize_to_f64;
-use crate::repeat_mut::short_index::{NUM_RUN_BUCKETS, ShortKmerRole, ShortRepeatMutIndex};
-use crate::repeat_mut::short_tpl::{filter_competing_mutants, score_template_on_read};
+use crate::repeat_mut::short_index::{
+    NUM_RUN_BUCKETS, RoleOverlay, ShortKmerRole, ShortRepeatMutIndex,
+};
+use crate::repeat_mut::short_tpl::score_mutant_roles;
 use crate::seq::for_each_canonical_kmer;
 
 const MIN_MIN_BASE_QUAL: u8 = 20;
-
-type RoleMap = FxHashMap<u64, Vec<ShortKmerRole>>;
 
 #[derive(Default)]
 struct FragTally {
@@ -122,44 +122,43 @@ fn fill_window_min_quals(quals: &[u8], seq_len: usize, k: usize, out: &mut Vec<u
     }
 }
 
+fn record_mut_hit(tally: &mut FragTally, hi: usize, q_win: u8, phys_rc: bool) {
+    tally.mut_max_q[hi] = tally.mut_max_q[hi].max(q_win);
+    if q_win >= MIN_MIN_BASE_QUAL {
+        tally.mut_strands[hi] |= if phys_rc { 0b10 } else { 0b01 };
+    }
+}
+
 fn accumulate_read_kmers(
-    (idx, kmer_roles): (&ShortRepeatMutIndex, &RoleMap),
+    (idx, kmer_roles): (&ShortRepeatMutIndex, &RoleOverlay<'_>),
     read_ctx: (&[u8], bool),
     win_quals: &[u8],
     tally: &mut FragTally,
+    mut_buf: &mut Vec<(u16, usize, bool)>,
 ) {
     let (clean_seq, is_rev) = read_ctx;
     for_each_canonical_kmer(clean_seq, idx.k, |pos, km, read_is_rc| {
-        let Some(roles) = kmer_roles.get(&km) else {
+        let Some(roles) = kmer_roles.get(km) else {
             return;
         };
         let q_win = win_quals.get(pos).copied().unwrap_or(0);
-        let req_tpl_score =
-            filter_competing_mutants(roles, clean_seq, pos, idx.k, (&idx.templates, &idx.flanks));
+        let bank = (idx.templates.as_slice(), &idx.flanks);
+        let best_sc = score_mutant_roles(roles, clean_seq, (pos, idx.k), bank, mut_buf);
+        for &(hyp_idx, sc, tpl_rc) in mut_buf.iter() {
+            if best_sc.is_none_or(|b| sc >= b) {
+                record_mut_hit(tally, usize::from(hyp_idx), q_win, tpl_rc ^ is_rev);
+            }
+        }
         for &role in roles {
             match role {
                 ShortKmerRole::Boundary(g) => {
                     let s = &mut tally.bnd_max_q[usize::from(g)];
                     *s = (*s).max(q_win);
                 }
-                ShortKmerRole::Mutant { hyp_idx, ctx_idx } => {
-                    let mut matched_rc = read_is_rc;
-                    if let Some(tpl) = idx.templates.get(usize::from(ctx_idx)) {
-                        let Some((sc, tpl_rc)) =
-                            score_template_on_read(clean_seq, pos, idx.k, tpl, &idx.flanks)
-                        else {
-                            continue;
-                        };
-                        if req_tpl_score.is_some_and(|best_sc| sc < best_sc) {
-                            continue;
-                        }
-                        matched_rc = tpl_rc;
-                    }
-                    let hi = usize::from(hyp_idx);
-                    tally.mut_max_q[hi] = tally.mut_max_q[hi].max(q_win);
-                    if q_win >= MIN_MIN_BASE_QUAL {
-                        tally.mut_strands[hi] |= if matched_rc ^ is_rev { 0b10 } else { 0b01 };
-                    }
+                ShortKmerRole::Mutant { .. } => {}
+                ShortKmerRole::HeadMutant { hyp_idx, idx_is_rc } => {
+                    let phys_rc = (read_is_rc ^ idx_is_rc) ^ is_rev;
+                    record_mut_hit(tally, usize::from(hyp_idx), q_win, phys_rc);
                 }
                 ShortKmerRole::WildType { hyp_idx, idx_is_rc } => {
                     let hi = usize::from(hyp_idx);
@@ -206,13 +205,13 @@ fn reads_by_fragment(reads: &[RawReadRecord], assay: AssayMode, k: usize) -> Vec
 /// one starts, so the per-hypothesis scratch (3,355 hypotheses for `MUC1`) exists once, not once
 /// per fragment.
 pub(super) fn tally_fragments(
-    (idx, kmer_roles): (&ShortRepeatMutIndex, &RoleMap),
+    (idx, kmer_roles): (&ShortRepeatMutIndex, &RoleOverlay<'_>),
     reads: &[RawReadRecord],
     (assay, adapters): (AssayMode, &AdapterParams),
 ) -> LocusTallySummary {
     let n_bnd = idx.num_boundary_groups;
     let n_hyp = idx.hypotheses.len();
-    let mut win_quals = Vec::new();
+    let (mut win_quals, mut mut_buf) = (Vec::new(), Vec::new());
     let mut out = LocusTallySummary::zeroed(n_bnd, n_hyp);
     let (mut total_bp, mut fwd_r, mut rev_r) = (0_usize, 0_usize, 0_usize);
     let mut tally = FragTally::new(n_bnd, n_hyp);
@@ -232,7 +231,13 @@ pub(super) fn tally_fragments(
             let (seq, quals) = trim_adapters(&r.seq, &r.qual, (r.is_reverse(), adapters));
             total_bp += seq.len();
             fill_window_min_quals(quals, seq.len(), idx.k, &mut win_quals);
-            accumulate_read_kmers((idx, kmer_roles), (seq, tpl_rev), &win_quals, &mut tally);
+            accumulate_read_kmers(
+                (idx, kmer_roles),
+                (seq, tpl_rev),
+                &win_quals,
+                &mut tally,
+                &mut mut_buf,
+            );
         }
         fold_fragment(&tally, &mut out);
     }

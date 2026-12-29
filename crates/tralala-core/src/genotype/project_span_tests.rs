@@ -61,3 +61,22 @@ fn a_read_aligned_to_the_span_projects_its_aligned_bases() {
     assert_eq!(project(129, &[(300, S), (200, M)]), Some((0, 301)));
     assert_eq!(project(50, &[(50, M), (300, S)]), Some((50, 350)));
 }
+
+/// Regression (#46 BUG C2): a paralog read aligned far upstream (with a trailing clip) or far
+/// downstream (with a leading clip) must never project onto the locus span.
+#[test]
+fn far_distant_paralog_clips_do_not_project_onto_locus() {
+    let read = |pos0: i64, ops: &[(u32, u32)]| -> Option<(usize, usize)> {
+        let bases = ops.iter().filter(|o| matches!(o.1, M | I | S));
+        let r = RawReadRecord {
+            seq: vec![b'A'; bases.map(|o| o.0 as usize).sum()],
+            pos0,
+            cigar_ops: ops.iter().map(|&(n, op)| (n << 4) | op).collect(),
+            ..RawReadRecord::default()
+        };
+        r.project_ref_span_to_query(149_390_802, 149_390_841)
+    };
+    assert_eq!(read(148_680_000, &[(2_000, M), (3_000, S)]), None);
+    assert_eq!(read(120_070_000, &[(1_000, M), (500, S)]), None);
+    assert_eq!(read(150_100_000, &[(3_000, S), (2_000, M)]), None);
+}
