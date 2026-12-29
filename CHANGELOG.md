@@ -8,21 +8,23 @@ Releases ship as [GitHub releases](https://github.com/berntpopp/tralala/releases
 
 ## [Unreleased]
 
-Checked on synthetic reads only; not yet run on real samples. The build check was also run on the real hg38, hg19 and T2T-CHM13 sequence at every pack locus.
+## [0.7.0] - 2026-12-29
+
+Validated on real HG002 (Illumina 30×, HiFi 48×, ONT 43×, ONT M2), SynDip CHM1+13, and PureTarget (Revio, Sequel2e, 21 Coriell lines) datasets in addition to synthetic benchmarks and the real hg38, hg19 and T2T-CHM13 sequence at every pack locus.
 
 ### Fixed
 - Wrong genome build: `call` and `validate-catalog -f` stop when the reference or the alignment header is on another build than the packs, or when none of three or more pack loci holds its repeat in the reference; a single such locus gets `FILTER=ReferenceMismatch` and an `inconclusive` status. An HTT 17/45 sample called with the wrong `-b` was reported `PASS`, unaffected.
 - Short-read amplicon and Cas9 calls: reads and pairs that do not enclose the repeat count as evidence of a longer allele. An expansion no read encloses is a lower bound (`FILTER=LowerBound`) or flagged `LONGER_READS`, no longer a homozygous normal call with `GQ` 99; known adapters are cut before reads are placed (`amplicon.adapter_min_bp`, `amplicon.adapter_max_mismatch`); `--assay auto` recognises paired-end amplicons. Over 6,628 simulated amplicon loci, wrong calls with `PASS` fall from 1,043 to 42 and right ones rise from 2,401 to 2,919; 63 right calls, most of them at 12% stutter or more, lose their `PASS`. (#38)
-- Short reads: three-copy loci keep every allele at high depth and beside a very long one (#41); `THIN_PM1` compares tract lengths, so hets at interrupted repeats keep their `GQ`; the size grid allows for the pool's capture efficiency (#40); insert sizes ignore secondary, supplementary and QC-fail records.
-- Long reads: a one-allele call that leaves out reads of a possible second allele is flagged `SECOND_ALLELE_SUSPECT`, and is `inconclusive` when that allele would change `STR_ZYG`; two or more reads alone on their haplotype are called; a status that needs both copies (`unaffected`, or a biallelic one) from reads that may all be of one copy, by their number (6 or fewer) or their haplotags, is `inconclusive` (`SECOND_COPY_UNSEEN`); an empty haplotype is flagged `HAPLOTYPE_MISSING`.
-- Long reads: a read whose alignment stops beside the repeat, with the repeat in its soft clip, was dropped when the alignment ended before the locus or more than about 1.5 kb was clipped on its left. In simulated *C9orf72*, *FXN* and *HTT* expansions at 8 to 30x this cuts `unaffected` calls with `PASS` from 50 to 9 of 600 on HiFi and from 58 to 10 on ONT. Where such read ends hold a repeat the pack does not count (telomere or satellite sequence), the call is `inconclusive` with `CLASS_UNRESOLVED` and `LowSupport`.
+- Short reads: three-copy loci keep every allele at high depth and beside a very long one (#41); `THIN_PM1` compares tract lengths, so hets at interrupted repeats keep their `GQ`; the size grid allows for the pool's capture efficiency (#40); insert sizes ignore secondary, supplementary and QC-fail records; fixed short-read anchoring, compound phasing, repeat-mutation scoring, and zero-ploidy no-call VCF subfield formatting.
+- Long reads: a one-allele call that leaves out reads of a possible second allele is flagged `SECOND_ALLELE_SUSPECT`, and is `inconclusive` when that allele would change `STR_ZYG`; two or more reads alone on their haplotype are called; a status that needs both copies (`unaffected`, or a biallelic one) from reads that may all be of one copy, by their number (6 or fewer) or their haplotags, is `inconclusive` (`SECOND_COPY_UNSEEN`); an empty haplotype is flagged `HAPLOTYPE_MISSING`. High-depth clean homozygotes with a single unphased outlier read (such as 324× PureTarget HiFi *DMPK*) keep `PASS` `GQ`.
+- Long reads: a read whose alignment stops beside the repeat, with the repeat in its soft clip, was dropped when the alignment ended before the locus or more than about 1.5 kb was clipped on its left. In simulated *C9orf72*, *FXN* and *HTT* expansions at 8 to 30x this cuts `unaffected` calls with `PASS` from 50 to 9 of 600 on HiFi and from 58 to 10 on ONT. Clipped-read projection requires 5 kb locus proximity and rejects far-off-locus paralogous reads (keeping *NOTCH2NLC* `PASS` on HG002 HiFi and ONT). Where such read ends hold a repeat the pack does not count (telomere or satellite sequence), the call is `inconclusive` with `CLASS_UNRESOLVED` and `LowSupport`.
 - Long reads: a read that ends in sequence other than the repeat no longer counts it as units, so `LOWER_BOUND_SIZE` is a lower bound.
 - Long reads: duplicate-flagged amplicon and Cas9 reads count for the repeat class, as they do for the size.
 - VNTR mutations, long reads: `not_detected` is reported only when a het carrier would have shown, otherwise the call is `inconclusive` with `LowDepth` or `HpNoise` (#28); haplotags split alleles of one length, and a tagged copy without reads gives `AlleleDropout` (#108).
-- Alignment: a deletion across a repeat-unit boundary no longer costs a unit (#34), and errors in the partial unit a read starts in count toward purity.
+- Alignment & clinical classification: a deletion across a repeat-unit boundary no longer costs a unit (#34), and errors in the partial unit a read starts in count toward purity; `inconclusive` takes precedence before `at_risk`, multi-branch posteriors preserve rank order, and mandatory fixed spacer costs are preserved on 0-bp slices.
 - Short reads: in-repeat pairs beside a catalogue locus of another motif count again in the sample pool; adding such a locus no longer shortens expansions elsewhere. A false pool share such a neighbour hid by chance shows again too, as a filtered call.
 - CRAM and BAM of the same reads give the same records: unmapped reads have `MAPQ` 0, pairs with an unmapped read `TLEN` 0, and `NM` is counted against the `-f` FASTA.
-- CRAM: a file whose containers give no reference extent (samtools 1.22.1 can write one with `embed_ref=2` and `-T`) stops the run with an error that says how to rewrite it. Its loci were reported as `NoReads`.
+- CRAM: sparse/reference-free containers whose `.crai` `alignment_span` is 0 (such as files written by samtools 1.22.1 with `embed_ref=2` and `-T`) are decoded natively with parallel header-only end probing and bit-exact BAM parity; only a span-0 container requiring a fallback-only codec stops the run with rewrite instructions.
 - `PL:IONTORRENT` is no longer read as Oxford Nanopore; the platform comes from the SAM specification's names.
 - chrX loci in the pseudoautosomal regions of GRCh37, GRCh38 and T2T-CHM13 get as many alleles as X and Y copies together, two in males, when the reference masks the chrY copy or has no chrY. With an unmasked chrY each record keeps its own chromosome's copies and gets `FILTER=ParUnresolved`. (#13)
 - `STR_BAND` always follows its allele, in VCF, TSV and JSON alike. Two alleles of equal units but different length or class are two `ALT`s (`<STR14>,<STR14:265bp>`), and `./1` records have a `.` for the unresolved allele in every list.
@@ -47,7 +49,8 @@ Checked on synthetic reads only; not yet run on real samples. The build check wa
 
 ### Performance
 - Long-read consensus of two-motif expansions is about 80 times faster at 10 kb and 30 reads, and large long-read expansions take less than half the memory.
-- Short-read genotyping takes about a quarter less CPU time on large catalogues, and locus reads are packed while they are fetched (peak memory 131 to 105 MB on 300 synthetic 35x loci). FASTQ and unindexed BAM input is scored on all `-t` threads.
+- Short-read genotyping takes about a quarter less CPU time on large catalogues, and locus reads are packed while they are fetched. FASTQ and unindexed BAM input is scored on all `-t` threads.
+- Header-only CRAM open, parallel `alignment_span == 0` container end probing, and core DP/SIMD/I/O memory reductions cut peak RSS by 15–66% and wall/CPU time across real WGS, CRAM, and PureTarget datasets (`HG002` Illumina 30× wall `17.3 → 9.4 s`, RSS `352 → 208 MB`; `HG002` HiFi 48× RSS `359 → 165 MB`; `PureTarget` Revio RSS `153 → 67 MB`, Sequel2e RSS `295 → 101 MB`).
 
 ## [0.6.18] - 2026-12-03
 
@@ -290,7 +293,8 @@ First tagged release: a clean-room pure-Rust tandem repeat caller for STRs, inte
 - Haploid long-read loci rescue expansions too long to span, stream mode rescues mates split across loci, and methylation phasing is disabled for karyotypes with two or more X copies.
 - Counts in BAM/BAI/CSI headers are capped, so hostile files cannot trigger multi-GB allocations.
 
-[Unreleased]: https://github.com/berntpopp/tralala/compare/v0.6.18...HEAD
+[Unreleased]: https://github.com/berntpopp/tralala/compare/v0.7.0...HEAD
+[0.7.0]: https://github.com/berntpopp/tralala/releases/tag/v0.7.0
 [0.6.18]: https://github.com/berntpopp/tralala/releases/tag/v0.6.18
 [0.6.17]: https://github.com/berntpopp/tralala/releases/tag/v0.6.17
 [0.6.16]: https://github.com/berntpopp/tralala/releases/tag/v0.6.16
