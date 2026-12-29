@@ -133,6 +133,29 @@ impl FastqReader {
         }
     }
 
+    /// Reads up to `max_reads` records into `batch`, recording each record's stated mate.
+    /// Returns `(has_more, first_error)`.
+    fn fill_batch(
+        &mut self,
+        batch: &mut FastqBatch,
+        mates: &mut Vec<Option<char>>,
+        max_reads: usize,
+    ) -> (bool, Option<IoError>) {
+        batch.clear();
+        mates.clear();
+        while batch.len() < max_reads {
+            match self.next_record() {
+                Ok(Some(view)) => {
+                    batch.push(view);
+                    mates.push(self.stated_mate());
+                }
+                Ok(None) => return (false, None),
+                Err(e) => return (false, Some(e)),
+            }
+        }
+        (true, None)
+    }
+
     /// The mate number (`1` or `2`) the current header states: a `/1` name suffix or an
     /// Illumina `1:N:0` comment. Other headers state none.
     fn stated_mate(&self) -> Option<char> {
@@ -195,6 +218,21 @@ impl FastqBatch {
     }
 }
 
+/// Reusable `(R1, R2)` batch buffers for paired `FASTQ` harvesting.
+#[derive(Debug, Default)]
+pub(crate) struct PairedFastqBatch {
+    pub(crate) r1: FastqBatch,
+    pub(crate) r2: FastqBatch,
+    mates1: Vec<Option<char>>,
+    mates2: Vec<Option<char>>,
+}
+
+impl PairedFastqBatch {
+    pub(crate) const fn len(&self) -> usize {
+        self.r1.len()
+    }
+}
+
 /// Pairs of identical mates, from the start on, that prove one file was given twice.
 const COPIED_PAIRS: u32 = 100;
 
@@ -222,19 +260,29 @@ fn low_complexity(seq: &[u8]) -> bool {
 
 impl MateCheck {
     fn see(&mut self, r1: &FastqReader, r2: &FastqReader) -> Result<(), IoError> {
+        self.see_views(
+            (r1.stated_mate(), &r1.seq_buf, &r1.qual_buf),
+            (r2.stated_mate(), &r2.seq_buf, &r2.qual_buf),
+        )
+    }
+
+    fn see_views(
+        &mut self,
+        (m1, seq1, qual1): (Option<char>, &[u8], &[u8]),
+        (m2, seq2, qual2): (Option<char>, &[u8], &[u8]),
+    ) -> Result<(), IoError> {
         if self.distinct && self.same_mate.is_some() {
             return Ok(());
         }
-        let mates = (r1.stated_mate(), r2.stated_mate());
-        if mates.0 == mates.1 {
-            self.same_mate = self.same_mate.or(mates.0);
+        if m1 == m2 {
+            self.same_mate = self.same_mate.or(m1);
         }
         if self.distinct {
             return Ok(());
         }
-        let marked_apart = mates.0.is_some() && mates.1.is_some() && mates.0 != mates.1;
-        self.distinct = marked_apart || r1.seq_buf != r2.seq_buf || r1.qual_buf != r2.qual_buf;
-        self.identical += u32::from(!self.distinct && !low_complexity(&r1.seq_buf));
+        let marked_apart = m1.is_some() && m2.is_some() && m1 != m2;
+        self.distinct = marked_apart || seq1 != seq2 || qual1 != qual2;
+        self.identical += u32::from(!self.distinct && !low_complexity(seq1));
         self.refuse_copy(COPIED_PAIRS)
     }
 
@@ -341,6 +389,79 @@ impl PairedFastqReader {
         }
         self.mates.see(&self.r1, &self.r2)?;
         Ok(Some((self.r1.current(), self.r2.current())))
+    }
+
+    /// Reads up to `max_pairs` synchronized pairs into `batch`. Uses concurrent 2-way
+    /// `rayon::join` R1||R2 inflation when `>= 2` threads are active, falling back to lockstep
+    /// reading at `-t 1` so paired FIFOs never deadlock. Error ordering matches [`Self::next_pair`].
+    pub(crate) fn fill_paired_batch(
+        &mut self,
+        batch: &mut PairedFastqBatch,
+        max_pairs: usize,
+        max_bases: usize,
+    ) -> Result<bool, IoError> {
+        if rayon::current_num_threads() <= 1 {
+            batch.r1.clear();
+            batch.r2.clear();
+            while batch.r1.len() < max_pairs && batch.r1.bases() + batch.r2.bases() < max_bases {
+                let Some((v1, v2)) = self.next_pair()? else {
+                    return Ok(false);
+                };
+                batch.r1.push(v1);
+                batch.r2.push(v2);
+            }
+            return Ok(true);
+        }
+        let start_pair = self.r1.records_read();
+        let (r1, r2) = (&mut self.r1, &mut self.r2);
+        let ((more1, err1), (more2, err2)) = rayon::join(
+            || r1.fill_batch(&mut batch.r1, &mut batch.mates1, max_pairs),
+            || r2.fill_batch(&mut batch.r2, &mut batch.mates2, max_pairs),
+        );
+        self.validate_paired_batch(batch, start_pair, (more1, err1), (more2, err2))
+    }
+
+    fn validate_paired_batch(
+        &mut self,
+        batch: &PairedFastqBatch,
+        start_pair: u64,
+        (more1, err1): (bool, Option<IoError>),
+        (more2, err2): (bool, Option<IoError>),
+    ) -> Result<bool, IoError> {
+        let n = batch.r1.len().min(batch.r2.len());
+        for k in 0..n {
+            let (v1, v2) = (batch.r1.get(k), batch.r2.get(k));
+            if v1.qname != v2.qname {
+                let pair_idx = start_pair + u64::try_from(k).unwrap_or(0) + 1;
+                return Err(IoError::InvalidFastq(format!(
+                    "paired FASTQ QNAME mismatch at pair {pair_idx}: {:?} vs {:?}",
+                    String::from_utf8_lossy(v1.qname),
+                    String::from_utf8_lossy(v2.qname),
+                )));
+            }
+            self.mates.see_views(
+                (batch.mates1[k], v1.seq, v1.qual),
+                (batch.mates2[k], v2.seq, v2.qual),
+            )?;
+        }
+        match batch.r1.len().cmp(&batch.r2.len()) {
+            std::cmp::Ordering::Equal => {
+                if let Some(e) = err1.or(err2) {
+                    return Err(e);
+                }
+                if !more1 && !more2 {
+                    self.mates.refuse_copy(1)?;
+                    return Ok(false);
+                }
+                Ok(true)
+            }
+            std::cmp::Ordering::Less => Err(err1.unwrap_or_else(|| {
+                IoError::InvalidFastq("R1 FASTQ ended prematurely before R2".to_owned())
+            })),
+            std::cmp::Ordering::Greater => Err(err2.unwrap_or_else(|| {
+                IoError::InvalidFastq("R2 FASTQ ended prematurely before R1".to_owned())
+            })),
+        }
     }
 }
 
