@@ -332,3 +332,38 @@ fn clustered_loci_negative_control_pure_irr_stays_in_global_pool() -> TestResult
     let _ = std::fs::remove_dir_all(&dir);
     Ok(())
 }
+
+#[test]
+fn paired_fastq_coerces_auto_tech_to_short_read() -> TestResult {
+    let dir = std::env::temp_dir().join(format!("tralala_fqbait_a1c_tech_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let (fasta, specs, f1) = two_ac_loci(&dir)?;
+
+    let (mut r1, mut r2) = (String::new(), String::new());
+    push_read(&mut r1, "p1/1", &f1[1_700..1_850]);
+    push_read(&mut r2, "p1/2", &b"AC".repeat(75));
+    let (fq1, fq2) = (dir.join("r1.fq"), dir.join("r2.fq"));
+    std::fs::write(&fq1, r1)?;
+    std::fs::write(&fq2, r2)?;
+
+    let ds_paired = harvest_fastq_loci(
+        &fq1,
+        Some(&fq2),
+        &fasta,
+        &specs,
+        (TechMode::Auto, PureIrrParams::DEFAULT),
+    )?;
+    assert_eq!(ds_paired.platform_hint, Some(TechMode::ShortRead));
+
+    let ds_single = harvest_fastq_loci(
+        &fq1,
+        None,
+        &fasta,
+        &specs,
+        (TechMode::Auto, PureIrrParams::DEFAULT),
+    )?;
+    assert_eq!(ds_single.platform_hint, None);
+
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}

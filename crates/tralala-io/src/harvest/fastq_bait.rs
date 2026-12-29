@@ -21,7 +21,9 @@ use crate::harvest::sink::{
     CatalogMotifTable, best_catalog_motif_purity, compile_catalog_motif_table, count_irr_pair,
     pair_pure_irr,
 };
-use crate::harvest::{HarvestedDataset, fallback_stem_name, prepare_loci_and_contigs};
+use crate::harvest::{
+    HarvestedDataset, fallback_stem_name, prepare_loci_and_contigs, resolve_effective_tech,
+};
 
 /// Reads or pairs per parallel task: each task sets up a stamp per locus.
 const MIN_SCORED_PER_TASK: usize = 512;
@@ -228,14 +230,16 @@ pub fn harvest_fastq_loci(
     raw_loci: &[LocusSpec],
     (tech_hint, pure_irr): (TechMode, PureIrrParams),
 ) -> Result<HarvestedDataset, IoError> {
-    let prep = prepare_loci_and_contigs(raw_loci, fasta, tech_hint)?;
+    let platform_hint = fastq2.map(|_| TechMode::ShortRead);
+    let effective_tech = resolve_effective_tech(tech_hint, platform_hint);
+    let prep = prepare_loci_and_contigs(raw_loci, fasta, effective_tech)?;
     let (locus_reads, global_irr_pool, note) =
         harvest_fastq_files(fastq1, fastq2, &prep.loci, &prep.ref_contexts, pure_irr)?;
     Ok(HarvestedDataset {
         sample_name: fallback_stem_name(fastq1),
         header_samples: Vec::new(),
         sex_counts: None,
-        platform_hint: None,
+        platform_hint,
         contigs: prep.contigs,
         loci: prep.loci,
         ref_contexts: prep.ref_contexts,
