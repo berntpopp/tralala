@@ -537,7 +537,11 @@ pub(crate) fn realign_hit(
         return;
     };
     let u = ctx.0.motifs_ref_oriented.first().map_or(1, Vec::len);
-    let past_ref = u64::try_from(best * u).is_ok_and(|bp| bp > ctx.0.ref_len_bp());
+    let ref_u = i64::try_from(ctx.0.ref_len_bp())
+        .ok()
+        .zip(i64::try_from(u).ok())
+        .and_then(|(bp, u)| usize::try_from(nearest_units(bp, u)).ok());
+    let past_ref = ref_u.is_some_and(|ru| best > ru);
     if past_ref && !short_anchor(hit, ctx.1, probe_bp) {
         return;
     }
@@ -620,3 +624,7 @@ mod tests;
 #[cfg(test)]
 #[path = "half_unit_tie_tests.rs"]
 mod half_unit_tie_tests;
+
+#[cfg(test)]
+#[path = "flank_realign_partial_tests.rs"]
+mod partial_tests;
