@@ -241,7 +241,13 @@ fn catalog_flag_suppresses_tralala_packs_env() -> TestResult {
     );
     let val_out = String::from_utf8_lossy(&val.stdout);
     assert!(val_out.contains("CAT_ONLY") && !val_out.contains("ENV_PACK"));
+    Ok(())
+}
 
+#[test]
+fn sinks_all_motifs_suppresses_tralala_packs_env() -> TestResult {
+    let bin = env!("CARGO_BIN_EXE_tralala");
+    let fx = Fixture::new("sinks_guard")?;
     let sinks = Command::new(bin)
         .args(["sinks", "-f"])
         .arg(&fx.fa)
