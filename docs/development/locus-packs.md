@@ -17,7 +17,7 @@ Packs are data, not code. They are licensed under CC BY 4.0 (see `LICENSE-DATA`)
 
 ## Where packs come from
 
-`packs/` is a byte-identical copy of an upstream pack repository. Do not edit files under `packs/` by hand: the gate fails when they no longer match `packs/SHA256SUMS`.
+`packs/` and [`schemas/locus-pack.schema.json`](../../schemas/locus-pack.schema.json) are a byte-identical copy of an upstream pack repository. Do not edit files under `packs/` or `schemas/locus-pack.schema.json` by hand: the gate fails when they no longer match `packs/SHA256SUMS`.
 
 `packs/SOURCE` names the upstream repository and the commit the copy was taken from.
 
@@ -30,7 +30,7 @@ Packs are data, not code. They are licensed under CC BY 4.0 (see `LICENSE-DATA`)
    scripts/sync-packs.sh <upstream-commit>
    ```
 
-   This replaces `packs/` and `LICENSE-DATA`, writes `packs/SOURCE` and regenerates `packs/SHA256SUMS`.
+   This replaces `packs/`, `LICENSE-DATA`, and `schemas/locus-pack.schema.json`, writes `packs/SOURCE`, and regenerates `packs/SHA256SUMS`. `scripts/sync-packs.sh --check` verifies all three against `packs/SHA256SUMS` (and against the local upstream checkout when present).
 3. Check that the pack loads and compiles for every build it declares (the loader also checks its keys, labels, bands and segment names):
 
    ```bash
