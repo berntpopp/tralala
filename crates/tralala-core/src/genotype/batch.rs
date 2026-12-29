@@ -2,6 +2,8 @@
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Deref;
+use std::sync::Arc;
 
 use rayon::prelude::*;
 
@@ -22,7 +24,135 @@ use super::{
 use crate::automaton::DecompScratch;
 use crate::catalog::LocusSpec;
 use crate::degenerate::{Families, catalogue_families};
+use crate::error::CoreError;
 use crate::num::{f64_to_u32_clamped, usize_to_f64};
+use crate::seq::normalize_base;
+
+/// Shared slice of an uppercase-normalized reference contig slab (`Arc<[u8]>` + byte range).
+#[derive(Debug, Clone)]
+pub struct RefWindow {
+    slab: Arc<[u8]>,
+    start: usize,
+    end: usize,
+}
+
+impl RefWindow {
+    /// Slices `[start..end]` from a shared, already-normalized contig slab.
+    #[must_use]
+    pub fn from_shared(slab: Arc<[u8]>, start: usize, end: usize) -> Self {
+        let len = slab.len();
+        let start = start.min(len);
+        let end = end.clamp(start, len);
+        Self { slab, start, end }
+    }
+
+    /// Wraps an owned byte vector as a single-owner window.
+    #[must_use]
+    pub fn from_vec(bytes: Vec<u8>) -> Self {
+        let end = bytes.len();
+        Self {
+            slab: Arc::from(bytes),
+            start: 0,
+            end,
+        }
+    }
+
+    /// Borrows the window's normalized reference bases.
+    #[inline]
+    #[must_use]
+    pub fn as_slice(&self) -> &[u8] {
+        &self.slab[self.start..self.end]
+    }
+
+    /// Returns `true` when `self` and `other` share the same underlying slab allocation.
+    #[inline]
+    #[must_use]
+    pub fn shares_slab(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.slab, &other.slab)
+    }
+}
+
+impl Deref for RefWindow {
+    type Target = [u8];
+
+    #[inline]
+    fn deref(&self) -> &[u8] {
+        self.as_slice()
+    }
+}
+
+impl AsRef<[u8]> for RefWindow {
+    #[inline]
+    fn as_ref(&self) -> &[u8] {
+        self.as_slice()
+    }
+}
+
+impl PartialEq for RefWindow {
+    #[inline]
+    fn eq(&self, other: &Self) -> bool {
+        self.as_slice() == other.as_slice()
+    }
+}
+
+impl Eq for RefWindow {}
+
+impl From<Vec<u8>> for RefWindow {
+    #[inline]
+    fn from(bytes: Vec<u8>) -> Self {
+        Self::from_vec(bytes)
+    }
+}
+
+impl LocusRefContext {
+    /// Builds a validated `LocusRefContext` from an uppercase/raw chromosome window `[win_start0, ..)`.
+    pub fn from_window(
+        locus: &LocusSpec,
+        win_start0: u64,
+        raw_window: &[u8],
+    ) -> Result<Self, CoreError> {
+        let norm: Vec<u8> = raw_window.iter().copied().map(normalize_base).collect();
+        Self::from_shared_window(locus, win_start0, RefWindow::from_vec(norm))
+    }
+
+    /// Builds a validated `LocusRefContext` from an already-normalized shared [`RefWindow`].
+    pub fn from_shared_window(
+        locus: &LocusSpec,
+        win_start0: u64,
+        ref_window: RefWindow,
+    ) -> Result<Self, CoreError> {
+        let win_end0 = win_start0 + (ref_window.len() as u64);
+        let (has_pad_base, vcf_start0) = (locus.start0 > 0, locus.start0.saturating_sub(1));
+        if vcf_start0 < win_start0 || locus.end > win_end0 {
+            return Err(CoreError::InvalidCatalog(format!(
+                "locus '{}' [{vcf_start0}, {}) outside reference window [{win_start0}, {win_end0})",
+                locus.id, locus.end
+            )));
+        }
+        let s = usize::try_from(vcf_start0 - win_start0).unwrap_or(0);
+        let e = usize::try_from(locus.end - win_start0).unwrap_or(0);
+        let ref_bases = ref_window[s..e].to_vec();
+        Ok(Self {
+            win_start0,
+            win_end0,
+            ref_window,
+            ref_bases,
+            has_pad_base,
+        })
+    }
+
+    /// Returns `(left_flank, right_flank)` slices immediately flanking `[locus.start0, locus.end)`.
+    #[must_use]
+    pub fn flanks(&self, locus: &LocusSpec) -> (&[u8], &[u8]) {
+        let at = |p: u64| {
+            usize::try_from(p.saturating_sub(self.win_start0))
+                .unwrap_or(0)
+                .min(self.ref_window.len())
+        };
+        let (rel_s, rel_e) = (at(locus.start0), at(locus.end));
+        (&self.ref_window[..rel_s], &self.ref_window[rel_e..])
+    }
+}
 
 /// Bundled per-locus input view for multi-locus `GlobalIrrPool` deconvolution (`Opus C5, M3`).
 #[derive(Debug, Clone, Copy)]

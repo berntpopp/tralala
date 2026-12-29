@@ -445,7 +445,7 @@ fn route_junctions_preserves_bam_qualities_and_cram_mate_parity() {
     let ctxs = [LocusRefContext {
         win_start0: 0,
         win_end0: 612,
-        ref_window: c0[..612].to_vec(),
+        ref_window: c0[..612].to_vec().into(),
         ref_bases: b"GGCCCCGGCCCC".to_vec(),
         has_pad_base: false,
     }];
