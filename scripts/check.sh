@@ -9,14 +9,7 @@ echo "==> [0/5] Verifying vendored packs and the version number..."
 "${ROOT_DIR}/scripts/sync-packs.sh" --check
 "${ROOT_DIR}/scripts/release/version.sh" check
 
-echo "==> [1/5] Checking formatting (cargo fmt)..."
-cargo fmt --all -- --check
-
-echo "==> [2/5] Checking default features and lints (cargo check + cargo clippy)..."
-cargo check --workspace --all-targets
-cargo clippy --workspace --all-targets --all-features -- -D warnings
-
-echo "==> [3/5] Checking file length budget (<= 700 lines per .rs file)..."
+echo "==> [1/5] Checking file length budget (<= 700 lines per .rs file)..."
 MAX_LOC=700
 LOC_FAIL=0
 while IFS= read -r -d '' file; do
@@ -29,6 +22,13 @@ done < <(find crates -name '*.rs' -print0)
 if (( LOC_FAIL != 0 )); then
     exit 1
 fi
+
+echo "==> [2/5] Checking formatting (cargo fmt)..."
+cargo fmt --all -- --check
+
+echo "==> [3/5] Checking default features and lints (cargo check + cargo clippy)..."
+cargo check --workspace --all-targets
+cargo clippy --workspace --all-targets --all-features -- -D warnings
 
 echo "==> [4/5] Running unit and integration tests (cargo nextest)..."
 cargo nextest run --workspace --all-targets --all-features
