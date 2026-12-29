@@ -7,10 +7,13 @@ use rayon::prelude::*;
 use rustc_hash::FxHashMap;
 use tralala_core::catalog::LocusSpec;
 use tralala_core::genotype::sink_gate::PureIrrParams;
-use tralala_core::genotype::{GlobalIrrPool, HeldRead, LocusRefContext, RawReadRecord, ReadBag};
+use tralala_core::genotype::{
+    GlobalIrrPool, HeldRead, LocusRefContext, RawReadRecord, ReadBag, TechMode,
+};
 use tralala_core::seq::{for_each_canonical_kmer, revcomp_bytes};
 
 use crate::error::IoError;
+use crate::fasta::IndexedFasta;
 use crate::fastq::{FastqBatch, FastqReader, FastqRecordView, PairedFastqReader};
 use crate::harvest::bait_index::{BAIT_K, GlobalFastqBaitIndex, build_global_fastq_index};
 use crate::harvest::read_ahead::{BATCH_BASES, BATCH_READS, for_each_batch};
@@ -18,6 +21,7 @@ use crate::harvest::sink::{
     CatalogMotifTable, best_catalog_motif_purity, compile_catalog_motif_table, count_irr_pair,
     pair_pure_irr,
 };
+use crate::harvest::{HarvestedDataset, fallback_stem_name, prepare_loci_and_contigs};
 
 /// Reads or pairs per parallel task: each task sets up a stamp per locus.
 const MIN_SCORED_PER_TASK: usize = 512;
@@ -214,6 +218,32 @@ struct PairedFastqEnv<'a> {
     loci: &'a [LocusSpec],
     index: &'a GlobalFastqBaitIndex,
     motif_table: &'a CatalogMotifTable,
+}
+
+/// Harvests reads for `raw_loci` directly from single/long or paired `FASTQ` files.
+pub fn harvest_fastq_loci(
+    fastq1: &Path,
+    fastq2: Option<&Path>,
+    fasta: &IndexedFasta,
+    raw_loci: &[LocusSpec],
+    (tech_hint, pure_irr): (TechMode, PureIrrParams),
+) -> Result<HarvestedDataset, IoError> {
+    let prep = prepare_loci_and_contigs(raw_loci, fasta, tech_hint)?;
+    let (locus_reads, global_irr_pool, note) =
+        harvest_fastq_files(fastq1, fastq2, &prep.loci, &prep.ref_contexts, pure_irr)?;
+    Ok(HarvestedDataset {
+        sample_name: fallback_stem_name(fastq1),
+        header_samples: Vec::new(),
+        sex_counts: None,
+        platform_hint: None,
+        contigs: prep.contigs,
+        loci: prep.loci,
+        ref_contexts: prep.ref_contexts,
+        locus_reads,
+        global_irr_pool,
+        irr_sinks_used: false,
+        notes: note.into_iter().collect(),
+    })
 }
 
 /// Harvests single-end or long-read `FASTQ` (`--fastq`) or paired-end `FASTQ` (`--fastq` + `--fastq2`)
