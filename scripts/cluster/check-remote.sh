@@ -20,6 +20,11 @@ case "${MODE}" in
     *) die "usage: $0 [fast|full]" ;;
 esac
 
+untracked="$(git -C "${ROOT_DIR}" ls-files --others --exclude-standard)"
+if [[ -n "${untracked}" ]]; then
+    die $'untracked non-ignored files would be omitted from remote archive (git add or remove first):\n'"${untracked}"
+fi
+
 : "${TRALALA_BUILD_HOST:?set TRALALA_BUILD_HOST (see scripts/cluster/env.example)}"
 : "${TRALALA_REMOTE_SCRATCH:?set TRALALA_REMOTE_SCRATCH (see scripts/cluster/env.example)}"
 
