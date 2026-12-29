@@ -63,6 +63,10 @@ pub struct LongSlipParams {
     /// `HiFi` threshold (`2.5`; CV 0.8-0.2 % false hets, 86-100 % recall; `BIC` rule 2-6 % and
     /// 65-99 %).
     pub hifi_tau: f64,
+    /// Log Bayes factor threshold (`0.5`) when `EM` already has phase evidence (`HP` tags or
+    /// flanking `SNV`s) on a close `<= 2u` split: haplotypes are known independently of length
+    /// (and `#95` guards shared-mode homs), so the unphased `2.5`-nat mixture penalty is omitted.
+    pub phased_tau: f64,
     /// The kernel decides only when at least this share of the reads lies within the candidate
     /// window (`0.75`) and the two `EM` centres are within `candidate_units` of each other: a
     /// hom's stray reads stay inside, while two alleles 5+ units apart, an expansion or a small
@@ -83,10 +87,17 @@ pub struct LongSlipParams {
     /// `HiFi` prior weight of each multiplier (45 % at 1, 2.3 % at 3+).
     pub hifi_theta_prior: [f64; SLIP_THETAS],
     /// Chance a haplotagged read's `HP` names the other allele's haplotype (`0.1`). The kernel
-    /// sees tagged reads only when the two length clusters do not differ in `HP`; a het then
-    /// needs each haplotype to hold its own length, so a tagged hom's slips, alike on both
-    /// haplotypes, cannot pass for one (sim ld250 ONT 15x tagged homs, #106 round 199).
+    /// scores both untagged and phased close splits (`|mu0 - mu1| <= 2`): a het then needs each
+    /// haplotype to hold its own length, so a phased hom's slips, alike on both haplotypes, cannot
+    /// pass for one (sim ld250 ONT 15x tagged homs, #106 round 199).
     pub hp_mismatch: f64,
+    /// Longest allele (units) covered by the slip kernel (`60`): longer alleles stay on somatic
+    /// `EM`/`BIC` so somatic mosaicism is never split into fake germline hets.
+    pub max_domain_units: u32,
+    /// Linear `HiFi` off-rate growth past a class's last empirical row (`1.5`, fitted on real
+    /// HG002 `chr1–18`): `off(u) = min(0.75, off_last * (1 + rate * (u - max_u) / max_u))`.
+    /// `ONT` stays on a flat plateau past its last empirical row.
+    pub hifi_tail_rate: f64,
     /// `ONT` rows (real HG002 `PAW71238` sup, 1.47 M spanning reads).
     pub ont: [SlipRow; SLIP_ROWS],
     /// `HiFi` rows (real HG002 Revio, 1.64 M spanning reads).
@@ -109,6 +120,10 @@ fn motif_class(motif: &[u8]) -> SlipMotif {
         [b'A', b'G'] | [b'C', b'T'] => SlipMotif::Ag,
         _ => SlipMotif::Ac,
     }
+}
+
+fn table_period(period: u32) -> u32 {
+    if matches!(period, 5 | 6) { 4 } else { period }
 }
 
 impl LongSlipParams {
@@ -134,7 +149,8 @@ impl LongSlipParams {
         tech: TechMode,
         motif: &[u8],
     ) -> impl Iterator<Item = &'a SlipRow> + use<'a> {
-        let (period, class) = (u32::try_from(motif.len()).ok(), motif_class(motif));
+        let period = u32::try_from(motif.len()).ok().map(table_period);
+        let class = motif_class(motif);
         let rows = self.table(tech).map_or(&[][..], |t| &t[..]);
         rows.iter()
             .filter(move |r| Some(r.period) == period && r.motif == class)
@@ -152,12 +168,11 @@ impl LongSlipParams {
         last
     }
 
-    /// Whether `units` is at most the last row's `max_units` of this motif (shorter alleles
-    /// slip less, so the first row covers them).
+    /// Whether `units` lies inside the slip-kernel domain (`<= max_domain_units` for a supported
+    /// `tech` and period `2..=6`, with `p5–6` mapped to `p4`; alleles `> max_domain_units` stay on
+    /// somatic-aware `EM`/`BIC`).
     pub(crate) fn in_domain(&self, tech: TechMode, motif: &[u8], units: u32) -> bool {
-        self.class_rows(tech, motif)
-            .last()
-            .is_some_and(|r| units <= r.max_units)
+        units <= self.max_domain_units && self.class_rows(tech, motif).next().is_some()
     }
 
     fn pmf(&self, row: &SlipRow, slip: i64) -> f64 {
@@ -169,20 +184,37 @@ impl LongSlipParams {
         p.max(self.floor)
     }
 
-    /// `ln K(slip)` with the row's odds of slipping at all scaled by `theta`.
-    fn ln_pmf(&self, row: &SlipRow, slip: i64, theta: f64) -> f64 {
-        let off = (1.0 - self.pmf(row, 0)).max(self.floor);
+    /// Effective off-allele slip probability at `allele_u`: flat plateau past `row.max_units` on
+    /// `ONT`, linear off-rate tail on `HiFi` capped at `0.75`.
+    fn base_off(&self, tech: TechMode, row: &SlipRow, allele_u: u32) -> f64 {
+        let off0 = (1.0 - self.pmf(row, 0)).max(self.floor);
+        if !matches!(tech, TechMode::HiFi) || allele_u <= row.max_units {
+            return off0;
+        }
+        let excess = f64::from(allele_u - row.max_units) / f64::from(row.max_units.max(1));
+        (off0 * self.hifi_tail_rate.mul_add(excess, 1.0)).min(0.75)
+    }
+
+    /// `ln K(slip)` at `allele_u` with the row's odds of slipping at all scaled by `theta`.
+    pub(crate) fn ln_pmf(
+        &self,
+        (tech, row): (TechMode, &SlipRow),
+        (allele_u, slip): (u32, i64),
+        theta: f64,
+    ) -> f64 {
+        let off0 = (1.0 - self.pmf(row, 0)).max(self.floor);
+        let off = self.base_off(tech, row, allele_u);
         let off_t = theta * off / (1.0 - off + theta * off);
         if slip == 0 {
             (1.0 - off_t).max(self.floor).ln()
         } else {
-            (self.pmf(row, slip) * off_t / off).ln()
+            (self.pmf(row, slip) * off_t / off0).ln()
         }
     }
 
     /// Validation rules.
     #[must_use]
-    pub(crate) fn rules(&self) -> [(&'static str, bool); 6] {
+    pub(crate) fn rules(&self) -> [(&'static str, bool); 7] {
         let rows_ok = self.ont.iter().chain(&self.hifi).all(|r| {
             let sum: f64 = r.probs.iter().sum();
             r.min_units <= r.max_units
@@ -214,6 +246,12 @@ impl LongSlipParams {
                 "long_slip.hp_mismatch in (0, 0.5]",
                 self.hp_mismatch > 0.0 && self.hp_mismatch <= 0.5,
             ),
+            (
+                "long_slip.max_domain_units >= 1, hifi_tail_rate in [0, 10], phased_tau >= 0",
+                self.max_domain_units >= 1
+                    && (0.0..=10.0).contains(&self.hifi_tail_rate)
+                    && self.phased_tau >= 0.0,
+            ),
         ]
     }
 
@@ -235,13 +273,14 @@ fn tail(slip: i64) -> i32 {
 fn read_lnk(
     obs: &[SpanningLongObs],
     (cands, rows): (&[u32], &[&SlipRow]),
-    theta: f64,
+    (tech, theta): (TechMode, f64),
     p: &LongSlipParams,
 ) -> Vec<Vec<f64>> {
     obs.iter()
         .map(|o| {
             let u = i64::from(o.decomp.repcn);
-            let lnk = |(&a, r): (&u32, &&SlipRow)| p.ln_pmf(r, u - i64::from(a), theta);
+            let lnk =
+                |(&a, r): (&u32, &&SlipRow)| p.ln_pmf((tech, r), (a, u - i64::from(a)), theta);
             cands.iter().zip(rows).map(lnk).collect()
         })
         .collect()
@@ -259,19 +298,34 @@ fn genotype_ll(per_theta: &PerTheta, f: impl Fn(&[f64]) -> f64) -> f64 {
     logsumexp(&terms)
 }
 
-/// Haplotags of the reads, for the het term: each read's side (`Some(true)` for `HP` 1), and
-/// `ln(1 - e)`, `ln e` of a tag naming the other allele's haplotype.
+/// Per-read normalized phase log-probabilities `(ln P(h=0|phase), ln P(h=1|phase))` from `HP`
+/// tags or summed multi-`SNV` log-likelihoods across all phase-linked `o.snv_calls`.
 struct HpTerms {
-    sides: Vec<Option<bool>>,
-    ln_keep: f64,
-    ln_other: f64,
+    ln_q: Vec<(f64, f64)>,
+    phased: bool,
 }
 
-/// Haplotype sides from flank `o.snv_calls` when `o.hp` tags are absent: picks the most balanced
-/// SNV (`min(c0, c1) >= 2`) and fills untagged reads from phase-linked secondary SNVs.
-fn snv_sides(obs: &[SpanningLongObs]) -> Vec<Option<bool>> {
-    let num_snvs = obs.first().map_or(0, |o| o.snv_calls.len());
-    let mut best: Option<(usize, usize)> = None;
+/// Orientation `(same, diff)` counts between two flank `SNV`s across reads covering both.
+fn snv_pair_concordance(obs: &[SpanningLongObs], a: usize, b: usize) -> (usize, usize) {
+    let (mut same, mut diff) = (0_usize, 0_usize);
+    for o in obs {
+        if let (Some(va), Some(vb)) = (
+            o.snv_calls.get(a).copied().flatten(),
+            o.snv_calls.get(b).copied().flatten(),
+        ) {
+            if va == vb {
+                same += 1;
+            } else {
+                diff += 1;
+            }
+        }
+    }
+    (same, diff)
+}
+
+/// Picks the balanced flank `SNV` (`min(c0, c1) >= 2`) with the most phase-linked partner `SNV`s.
+fn pick_primary_snv(obs: &[SpanningLongObs], num_snvs: usize) -> Option<usize> {
+    let mut balanced = Vec::new();
     for s in 0..num_snvs {
         let (mut c0, mut c1) = (0_usize, 0_usize);
         for o in obs {
@@ -282,18 +336,39 @@ fn snv_sides(obs: &[SpanningLongObs]) -> Vec<Option<bool>> {
             }
         }
         let minor = c0.min(c1);
-        if minor >= 2 && best.is_none_or(|(_, b)| minor > b) {
-            best = Some((s, minor));
+        if minor >= 2 {
+            balanced.push((s, minor));
         }
     }
-    let Some((primary, _)) = best else {
-        return vec![None; obs.len()];
+    balanced
+        .iter()
+        .max_by_key(|&&(s, minor)| {
+            let partners = balanced
+                .iter()
+                .filter(|&&(t, _)| {
+                    t != s && {
+                        let (same, diff) = snv_pair_concordance(obs, s, t);
+                        (same >= 2 && same >= 3 * diff) || (diff >= 2 && diff >= 3 * same)
+                    }
+                })
+                .count();
+            (partners, minor, std::cmp::Reverse(s))
+        })
+        .map(|&(s, _)| s)
+}
+
+/// Orients every phase-linked secondary `SNV` against the primary `SNV`, returning `(snv_idx, flip)`.
+fn phased_snv_orientations(obs: &[SpanningLongObs]) -> Vec<(usize, bool)> {
+    let num_snvs = obs.first().map_or(0, |o| o.snv_calls.len());
+    let Some(primary) = pick_primary_snv(obs, num_snvs) else {
+        return Vec::new();
     };
     let to_side = |a: Option<u8>, flip: bool| a.map(|v| (v == 0) ^ flip);
     let mut sides: Vec<Option<bool>> = obs
         .iter()
         .map(|o| to_side(o.snv_calls.get(primary).copied().flatten(), false))
         .collect();
+    let mut linked = vec![(primary, false)];
     for s in (0..num_snvs).filter(|&s| s != primary) {
         let (mut same, mut diff) = (0_usize, 0_usize);
         for (o, &sd) in obs.iter().zip(&sides) {
@@ -312,88 +387,182 @@ fn snv_sides(obs: &[SpanningLongObs]) -> Vec<Option<bool>> {
         } else {
             continue;
         };
+        linked.push((s, flip));
         for (o, sd) in obs.iter().zip(&mut sides) {
             if sd.is_none() {
                 *sd = to_side(o.snv_calls.get(s).copied().flatten(), flip);
             }
         }
     }
-    sides
+    linked
+}
+
+/// Per-read log-odds `ln P(snv_calls | h=0) - ln P(snv_calls | h=1)` summed across all
+/// phase-linked flank `SNV`s, clamped to `[-6, 6]` so correlated artifacts cannot saturate.
+fn snv_phase_log_odds(obs: &[SpanningLongObs], mismatch: f64) -> Vec<f64> {
+    let linked = phased_snv_orientations(obs);
+    if linked.is_empty() {
+        return vec![0.0; obs.len()];
+    }
+    let step = ((1.0 - mismatch) / mismatch).ln();
+    obs.iter()
+        .map(|o| {
+            let mut delta = 0.0_f64;
+            for &(s, flip) in &linked {
+                if let Some(v) = o.snv_calls.get(s).copied().flatten() {
+                    delta += if (v == 0) ^ flip { step } else { -step };
+                }
+            }
+            delta.clamp(-6.0, 6.0)
+        })
+        .collect()
+}
+
+fn odds_to_ln_q(delta: f64) -> (f64, f64) {
+    let denom = ln_add_exp(0.0, -delta);
+    (-denom, -delta - denom)
+}
+
+/// Aligns `snv_odds` sign to `HP=1/2` on partially-haplotagged BAMs (`+1.0` / `-1.0` when
+/// concordant/anti-phased at `>= 3:1` with `>= 2` tagged reads; `0.0` if unlinked; `1.0` when no
+/// `HP` tags exist).
+fn align_snv_sign(obs: &[SpanningLongObs], snv_odds: &[f64]) -> f64 {
+    if !obs.iter().any(|o| matches!(o.hp, Some(1 | 2))) {
+        return 1.0;
+    }
+    let (mut same, mut diff) = (0_usize, 0_usize);
+    for (o, &sd) in obs.iter().zip(snv_odds) {
+        if sd.abs() <= 1e-9 {
+            continue;
+        }
+        match o.hp {
+            Some(1) => {
+                if sd > 0.0 {
+                    same += 1;
+                } else {
+                    diff += 1;
+                }
+            }
+            Some(2) => {
+                if sd < 0.0 {
+                    same += 1;
+                } else {
+                    diff += 1;
+                }
+            }
+            _ => {}
+        }
+    }
+    if same >= 2 && same >= 3 * diff {
+        1.0
+    } else if diff >= 2 && diff >= 3 * same {
+        -1.0
+    } else {
+        0.0
+    }
 }
 
 impl HpTerms {
     fn new(obs: &[SpanningLongObs], mismatch: f64) -> Self {
-        let hp_side = |o: &SpanningLongObs| match o.hp {
-            Some(1) => Some(true),
-            Some(2) => Some(false),
-            _ => None,
-        };
-        let has_hp = obs.iter().any(|o| matches!(o.hp, Some(1 | 2)));
-        let sides = if has_hp {
-            obs.iter().map(hp_side).collect()
-        } else {
-            snv_sides(obs)
-        };
-        Self {
-            sides,
-            ln_keep: (1.0 - mismatch).ln(),
-            ln_other: mismatch.ln(),
-        }
+        let step = ((1.0 - mismatch) / mismatch).ln();
+        let snv_odds = snv_phase_log_odds(obs, mismatch);
+        let snv_sign = align_snv_sign(obs, &snv_odds);
+        let ln_q: Vec<(f64, f64)> = obs
+            .iter()
+            .zip(&snv_odds)
+            .map(|(o, &sd)| {
+                let delta = match o.hp {
+                    Some(1) => step,
+                    Some(2) => -step,
+                    _ => sd * snv_sign,
+                };
+                odds_to_ln_q(delta)
+            })
+            .collect();
+        let phased = ln_q.iter().any(|&(a, b)| (a - b).abs() > 1e-9);
+        Self { ln_q, phased }
     }
 
-    /// One read's het log-likelihood: an untagged read is from either allele with chance 1/2;
-    /// a tagged one from its haplotype's allele (`swap` says which haplotype carries `a`).
-    fn read_ll(&self, r: &[f64], (a, b): (usize, usize), side: Option<bool>, swap: bool) -> f64 {
-        match side {
-            None => ln_add_exp(r[a], r[b]) - std::f64::consts::LN_2,
-            Some(h1) => {
-                let (own, other) = if h1 == swap { (b, a) } else { (a, b) };
-                ln_add_exp(self.ln_keep + r[own], self.ln_other + r[other])
-            }
-        }
+    fn read_ll(r: &[f64], (a, b): (usize, usize), (lq0, lq1): (f64, f64), swap: bool) -> f64 {
+        let (l0, l1) = if swap { (lq1, lq0) } else { (lq0, lq1) };
+        ln_add_exp(l0 + r[a], l1 + r[b])
     }
 
-    /// Het `(a, b)` log-likelihood over the multipliers and, with tagged reads, both ways the
-    /// haplotypes can carry the alleles (1/2 each).
-    fn het_ll(&self, per_theta: &PerTheta, ab: (usize, usize)) -> f64 {
-        let tagged = self.sides.iter().any(Option::is_some);
-        let swaps: &[bool] = if tagged { &[false, true] } else { &[false] };
-        let ln_half = if tagged { -std::f64::consts::LN_2 } else { 0.0 };
-        let mut terms = Vec::with_capacity(per_theta.len() * swaps.len());
-        for (ln_pi, lnk) in per_theta {
-            for &swap in swaps {
-                let reads = lnk.iter().zip(&self.sides);
-                let ll: f64 = reads.map(|(r, &s)| self.read_ll(r, ab, s, swap)).sum();
-                terms.push(ln_pi + ln_half + ll);
-            }
-        }
+    fn swap_ll(&self, per_theta: &PerTheta, ab: (usize, usize), swap: bool) -> f64 {
+        let terms: Vec<f64> = per_theta
+            .iter()
+            .map(|(ln_pi, lnk)| {
+                let ll: f64 = lnk
+                    .iter()
+                    .zip(&self.ln_q)
+                    .map(|(r, &lq)| Self::read_ll(r, ab, lq, swap))
+                    .sum();
+                ln_pi + ll
+            })
+            .collect();
         logsumexp(&terms)
+    }
+
+    /// Het `(a, b)` log-likelihood over the multipliers and, with phased reads, both ways the
+    /// haplotypes can carry the alleles (1/2 each), plus the winning orientation `best_swap`.
+    fn het_ll(&self, per_theta: &PerTheta, ab: (usize, usize)) -> (f64, bool) {
+        let ll_f = self.swap_ll(per_theta, ab, false);
+        if !self.phased {
+            return (ll_f, false);
+        }
+        let ll_t = self.swap_ll(per_theta, ab, true);
+        (ln_add_exp(ll_f, ll_t) - std::f64::consts::LN_2, ll_t > ll_f)
     }
 }
 
-/// Best hom log-likelihood and best het `(ll, a, b)` over `c` candidates (first best on ties).
-fn best_genotypes(per_theta: &PerTheta, c: usize, hp: &HpTerms) -> (f64, (f64, usize, usize)) {
+/// Best hom log-likelihood and best het `(ll, a, b, swap)` over `c` candidates (first best on ties).
+fn best_genotypes(
+    per_theta: &PerTheta,
+    c: usize,
+    hp: &HpTerms,
+) -> (f64, (f64, usize, usize, bool)) {
     let mut hom = f64::NEG_INFINITY;
-    let mut het = (f64::NEG_INFINITY, 0, 0);
+    let mut het = (f64::NEG_INFINITY, 0, 0, false);
     for a in 0..c {
         hom = hom.max(genotype_ll(per_theta, |r| r[a]));
         for b in a + 1..c {
-            let ll = hp.het_ll(per_theta, (a, b));
+            let (ll, swap) = hp.het_ll(per_theta, (a, b));
             if ll > het.0 {
-                het = (ll, a, b);
+                het = (ll, a, b, swap);
             }
         }
     }
     (hom, het)
 }
 
-/// The kernel's phase of unphased reads, or `None` outside its domain (not `ONT`/`HiFi`, an
-/// amplicon or capture, not one motif, too few reads near the median, `EM` centres `mus` too
-/// far apart, median past the trained lengths): there the `BIC` rule stays.
+fn joint_resp_h0(
+    lnk: &[Vec<f64>],
+    ln_q: &[(f64, f64)],
+    (a, b, best_swap, is_het): (usize, usize, bool, bool),
+) -> Vec<f64> {
+    if !is_het {
+        return vec![1.0; lnk.len()];
+    }
+    lnk.iter()
+        .zip(ln_q)
+        .map(|(r, &(lq0, lq1))| {
+            let (l0, l1) = if best_swap {
+                (lq1 + r[a], lq0 + r[b])
+            } else {
+                (lq0 + r[a], lq1 + r[b])
+            };
+            (l0 - ln_add_exp(l0, l1)).exp().clamp(1e-4, 1.0 - 1e-4)
+        })
+        .collect()
+}
+
+/// The kernel's phase of close splits (`<= max_domain_units`, period `2..=6`), or `None` outside
+/// its domain (not `ONT`/`HiFi`, amplicon/capture, multi-motif, too few reads near median, `EM`
+/// centres `mus` too far apart, median `> max_domain_units`): there the `BIC` rule stays.
 pub(crate) fn kernel_phase(
     obs: &[SpanningLongObs],
     locus: &LocusSpec,
-    ((tech, assay), mus): ((TechMode, AssayMode), (f64, f64)),
+    ((tech, assay), mus, has_phase_evidence): ((TechMode, AssayMode), (f64, f64), bool),
     params: &ShortModelParams,
 ) -> Option<PhaseAssignment> {
     let p = &params.long_slip;
@@ -403,10 +572,8 @@ pub(crate) fn kernel_phase(
     let mut units: Vec<u32> = obs.iter().map(|o| o.decomp.repcn).collect();
     units.sort_unstable();
     let med = *units.get((units.len().max(1) - 1) >> 1)?;
-    let (lo, hi) = (
-        med.saturating_sub(p.candidate_units),
-        med + p.candidate_units,
-    );
+    let win_w = p.candidate_units.max(med >> 3);
+    let (lo, hi) = (med.saturating_sub(win_w), med + win_w);
     let inside = units.iter().filter(|&&u| (lo..=hi).contains(&u)).count();
     let usable = !matches!(assay, AssayMode::Amplicon | AssayMode::Capture)
         && usize_to_f64(inside) >= p.min_window_share * usize_to_f64(units.len())
@@ -419,29 +586,24 @@ pub(crate) fn kernel_phase(
     let rows: Option<Vec<&SlipRow>> = cands.iter().map(|&a| p.row_for(tech, motif, a)).collect();
     let rows = rows?;
     let grid = (cands.as_slice(), rows.as_slice());
-    let (tau, prior) = p.tech_terms(tech);
+    let (unphased_tau, prior) = p.tech_terms(tech);
+    let hp = HpTerms::new(obs, p.hp_mismatch);
+    let tau = if has_phase_evidence && hp.phased {
+        p.phased_tau
+    } else {
+        unphased_tau
+    };
     let per_theta: Vec<(f64, Vec<Vec<f64>>)> = (p.thetas.iter().zip(prior))
         .filter(|&(_, &w)| w > 0.0)
-        .map(|(&t, &w)| (w.ln(), read_lnk(obs, grid, t, p)))
+        .map(|(&t, &w)| (w.ln(), read_lnk(obs, grid, (tech, t), p)))
         .collect();
-    let hp = HpTerms::new(obs, p.hp_mismatch);
-    let (ll_hom, (ll_het, a, b)) = best_genotypes(&per_theta, cands.len(), &hp);
+    let (ll_hom, (ll_het, a, b, best_swap)) = best_genotypes(&per_theta, cands.len(), &hp);
     let lbf = ll_het - ll_hom;
     let is_het = lbf >= tau;
-    // Read responsibilities from the row kernel itself (multiplier 1).
-    let lnk = read_lnk(obs, grid, 1.0, p);
-    let resp_h0 = lnk
-        .iter()
-        .map(|r| {
-            let r0 = (r[a] - ln_add_exp(r[a], r[b]))
-                .exp()
-                .clamp(1e-4, 1.0 - 1e-4);
-            if is_het { r0 } else { 1.0 }
-        })
-        .collect();
+    let lnk = read_lnk(obs, grid, (tech, 1.0), p);
     Some(PhaseAssignment {
         is_heterozygous: is_het,
-        resp_h0,
+        resp_h0: joint_resp_h0(&lnk, &hp.ln_q, (a, b, best_swap, is_het)),
         gq: margin_gq(lbf - tau, params.long_gq.margin_phred_scale),
     })
 }

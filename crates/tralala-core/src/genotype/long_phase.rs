@@ -458,19 +458,30 @@ pub(crate) fn margin_gq(margin: f64, phred_scale: f64) -> u32 {
     gq.min(f64_to_u32_clamped(phred.round()))
 }
 
-/// An unphased split judged by read lengths alone with the real-read slip kernel (#106); `None`
-/// leaves it to the `BIC` rule (two branches, or outside the kernel's domain).
+/// A close split (`!has_phase_evidence`, or phased `|mu0 - mu1| <= 2` that is neither an
+/// equal-length sequence het nor a `#95` shared-mode hom) judged by the real-read slip kernel
+/// (#106); `None` leaves it to the `BIC` rule.
 fn length_only_phase(
     obs: &[SpanningLongObs],
     locus: &LocusSpec,
-    (c0, c1): (&ClusterParams, &ClusterParams),
-    mode: (TechMode, AssayMode),
+    k2: &TwoClusters,
+    (mode, use_meth, has_phase_evidence): ((TechMode, AssayMode), bool, bool),
     p: &ShortModelParams,
 ) -> Option<PhaseAssignment> {
+    let (c0, c1) = (&k2.2, &k2.3);
+    let close_phased = has_phase_evidence
+        && (c0.mu_units - c1.mu_units).abs() <= 2.0
+        && !equal_units(c0, c1)
+        && !modes::shared_majority_mode(obs, (c0, c1), (use_meth, p.long_het_shared_mode_share));
+    if (has_phase_evidence && !close_phased) || c0.modal_branch != c1.modal_branch {
+        return None;
+    }
     let mus = (c0.mu_units, c1.mu_units);
-    (c0.modal_branch == c1.modal_branch)
-        .then(|| long_slip_kernel::kernel_phase(obs, locus, (mode, mus), p))
-        .flatten()
+    let mut phase = long_slip_kernel::kernel_phase(obs, locus, (mode, mus, has_phase_evidence), p)?;
+    if has_phase_evidence && phase.is_heterozygous {
+        phase.resp_h0.clone_from(&k2.1);
+    }
+    Some(phase)
 }
 
 /// `(log-likelihood, responsibilities, cluster 0, cluster 1)` of an `EM` run.
@@ -614,8 +625,7 @@ pub(crate) fn phase_diploid_spanning(
         };
     };
     let has_phase_evidence = clusters_differ_in_phase(&k2.2, &k2.3, use_meth);
-    if !has_phase_evidence
-        && let Some(phase) = length_only_phase(obs, locus, (&k2.2, &k2.3), mode, p)
+    if let Some(phase) = length_only_phase(obs, locus, &k2, (mode, use_meth, has_phase_evidence), p)
     {
         return phase;
     }
