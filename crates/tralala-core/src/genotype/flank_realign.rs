@@ -461,6 +461,52 @@ fn tract_edges_are_flank(
         && edge_is_flank(tract, unit, right, false, tol)
 }
 
+/// Which side to move (`true` = left): the shorter anchor, or on an equal-anchor tie the side
+/// whose moved junction improves flank mismatches more (tie: the side with more current errors).
+fn pick_move_left(
+    hit: &ReadAnchorHit,
+    (le, rs, grow, d): (usize, usize, bool, usize),
+    (left, right): (&[u8], &[u8]),
+    probe_bp: usize,
+) -> bool {
+    if hit.left_anchor_bp != hit.right_anchor_bp {
+        return hit.left_anchor_bp < hit.right_anchor_bp;
+    }
+    let seq = &hit.seq_plus;
+    let l_err = |j: usize| {
+        let k = j.min(probe_bp).min(left.len());
+        super::fragment_anchor::hamming_mismatches(&seq[j - k..j], &left[left.len() - k..])
+    };
+    let r_err = |j: usize| {
+        let k = (seq.len() - j).min(probe_bp).min(right.len());
+        super::fragment_anchor::hamming_mismatches(&seq[j..j + k], &right[..k])
+    };
+    let jl = if grow {
+        le.checked_sub(d)
+    } else {
+        Some(le + d)
+    }
+    .filter(|&j| j <= rs);
+    let jr = if grow {
+        Some(rs + d)
+    } else {
+        rs.checked_sub(d)
+    }
+    .filter(|&j| j >= le && j <= seq.len());
+    match (jl, jr) {
+        (Some(_), None) => true,
+        (None, _) => false,
+        (Some(jl), Some(jr)) => {
+            let (cl, cr) = (l_err(le), r_err(rs));
+            let dl =
+                isize::try_from(l_err(jl)).unwrap_or(isize::MAX) - isize::try_from(cl).unwrap_or(0);
+            let dr =
+                isize::try_from(r_err(jr)).unwrap_or(isize::MAX) - isize::try_from(cr).unwrap_or(0);
+            dl < dr || (dl == dr && cl > cr)
+        }
+    }
+}
+
 /// Stage 2 (`on`): an enclosing gated read whose best count beats its hard-junction count by
 /// `min_llr` gets its shorter anchor's junction moved by whole units to imply the best count,
 /// unless the reference-consistency guard trips (`guard`: per locus, indexed by the short side).
@@ -475,24 +521,28 @@ pub(crate) fn realign_hit(
     let (Some(le), Some(rs)) = (hit.left_end, hit.right_start) else {
         return;
     };
-    let sp = gated_profile(hit, ctx, ref_ctx, probe_bp);
+    // Skip banded Viterbi when the cached guard already tripped or the tract edges are not flank.
+    let blocked = if hit.left_anchor_bp == hit.right_anchor_bp {
+        guard[0].get() == Some(&true) && guard[1].get() == Some(&true)
+    } else {
+        guard[usize::from(hit.left_anchor_bp < hit.right_anchor_bp)].get() == Some(&true)
+    };
     let fr = ctx.1.flank_realign;
+    let tol = (fr.edge_flank_rate, fr.edge_flank_slack);
+    if blocked || !tract_edges_are_flank(hit, ctx.0, ref_ctx, (le, rs), tol) {
+        return;
+    }
+    let sp = gated_profile(hit, ctx, ref_ctx, probe_bp);
     let Some((cur, best)) = sp.and_then(|sp| proposed_move(&sp, fr.min_llr)) else {
         return;
     };
     let u = ctx.0.motifs_ref_oriented.first().map_or(1, Vec::len);
-    // A read gated only for its contraction is not moved when its best count is past the
-    // reference: the gate undoes slides into the tract, not counts beyond it (`GATA` 6 units read
-    // as 2 stays at 2; moved, its allele's 10-unit partner turned mosaic).
     let past_ref = u64::try_from(best * u).is_ok_and(|bp| bp > ctx.0.ref_len_bp());
     if past_ref && !short_anchor(hit, ctx.1, probe_bp) {
         return;
     }
-    let tol = (fr.edge_flank_rate, fr.edge_flank_slack);
-    if !tract_edges_are_flank(hit, ctx.0, ref_ctx, (le, rs), tol) {
-        return;
-    }
-    let left_short = hit.left_anchor_bp < hit.right_anchor_bp;
+    let (grow, d) = (best > cur, best.abs_diff(cur) * u);
+    let left_short = pick_move_left(hit, (le, rs, grow, d), ref_ctx.flanks(ctx.0), probe_bp);
     let cell = &guard[usize::from(left_short)];
     if *cell.get_or_init(|| ref_read_moves(ctx, ref_ctx, probe_bp, left_short)) {
         let id = &ctx.0.id;
@@ -505,8 +555,6 @@ pub(crate) fn realign_hit(
             ctx.0.id
         )
     });
-    let (grow, d) = (best > cur, best.abs_diff(cur) * u);
-    // The short junction moves outward to grow the count: down on the left, up on the right.
     let (j0, range) = if left_short {
         (le, 0..=rs)
     } else {

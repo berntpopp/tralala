@@ -117,12 +117,49 @@ fn tract_part(
     })
 }
 
+/// Sums `tracts` into `n` alleles; when `trans` is true on a diploid 2-tract split, pairs
+/// tract 0's allele `i` with tract 1's allele `1 - i`.
+fn pair_tracts(
+    n: usize,
+    tracts: &[LocusCall],
+    literals: &[Vec<u8>],
+    motifs: &[Vec<u8>],
+    (lit_bp, trans): (u32, bool),
+) -> Vec<CalledAllele> {
+    let mut alleles: Vec<CalledAllele> = (0..n)
+        .map(|i| {
+            let mut a = empty_allele(lit_bp, motifs.len());
+            for (k, t) in tracts.iter().enumerate() {
+                let idx = if trans && k == 1 { 1 - i } else { i };
+                add_tract_allele(
+                    &mut a,
+                    (&t.alleles[idx], &t.motifs_ref),
+                    motifs,
+                    literals.get(k),
+                );
+            }
+            a
+        })
+        .collect();
+    sort_coupled_alleles(&mut alleles);
+    alleles
+}
+
+/// Whether `alleles`' shortest-bp allele(s) match `phased_short`.
+fn matches_phased_short(alleles: &[CalledAllele], phased_short: &[u32]) -> bool {
+    let Some(min_bp) = alleles.iter().map(|a| a.allele_bp).min() else {
+        return false;
+    };
+    alleles
+        .iter()
+        .any(|a| a.allele_bp == min_bp && a.motif_counts == phased_short)
+}
+
 /// The parent call from per-tract calls: allele `i` of every tract summed in sorted order with
-/// the literals between them; GQ is the weakest tract's. With two or more het tracts the
-/// pairing is unphased (short reads rarely phase tracts across a long literal): GQ is capped at
-/// `unphased_gq`, the call is flagged low-support and each CI spans both
-/// pairings, unless the shortest merged allele has the per-motif counts `phased_short` (reads
-/// enclose that whole allele, so the pairing is known). `None` if a tract call has another ploidy.
+/// the literals between them (or trans-paired `(0+1, 1+0)` for a diploid 2-tract split when
+/// `phased_short` proves that pairing); GQ is the weakest tract's. With two or more het tracts
+/// and no matching `phased_short`, GQ is capped at `unphased_gq`, the call is flagged
+/// low-support, and each CI spans both pairings. `None` if a tract call has another ploidy.
 pub(crate) fn merge_tract_calls(
     job: &LocusJob<'_>,
     tracts: &[LocusCall],
@@ -138,27 +175,25 @@ pub(crate) fn merge_tract_calls(
         .iter()
         .map(|l| u32::try_from(l.len()).unwrap_or(0))
         .sum();
-    let mut alleles: Vec<CalledAllele> = (0..n)
-        .map(|i| {
-            let mut a = empty_allele(lit_bp, motifs.len());
-            for (k, t) in tracts.iter().enumerate() {
-                add_tract_allele(
-                    &mut a,
-                    (&t.alleles[i], &t.motifs_ref),
-                    motifs,
-                    literals.get(k),
-                );
-            }
-            a
-        })
-        .collect();
-    sort_coupled_alleles(&mut alleles);
+    let mut alleles = pair_tracts(n, tracts, literals, motifs, (lit_bp, false));
+    let mut trans = false;
+    if n == 2
+        && tracts.len() == 2
+        && let Some(mc) = phased_short
+        && !matches_phased_short(&alleles, mc)
+    {
+        let swapped = pair_tracts(n, tracts, literals, motifs, (lit_bp, true));
+        if matches_phased_short(&swapped, mc) {
+            alleles = swapped;
+            trans = true;
+        }
+    }
     let het_tracts = tracts
         .iter()
         .filter(|t| t.alleles.iter().any(|a| a.repcn != t.alleles[0].repcn))
         .count();
-    let unphased = het_tracts >= 2
-        && phased_short.is_none_or(|mc| alleles.first().is_none_or(|a| a.motif_counts != mc));
+    let unphased =
+        het_tracts >= 2 && phased_short.is_none_or(|mc| !matches_phased_short(&alleles, mc));
     let mut gq = tracts.iter().map(|t| t.gq).min().unwrap_or(0);
     if unphased {
         gq = gq.min(unphased_gq);
@@ -181,20 +216,30 @@ pub(crate) fn merge_tract_calls(
         max_counts(tracts),
     );
     call.capture_lower_bound = tracts.iter().any(|t| t.capture_lower_bound);
-    call.lower_bound_bp = tract_lower_bound(tracts, lit_bp);
+    call.lower_bound_bp = tract_lower_bound(tracts, lit_bp, trans);
     call.low_support = unphased || tracts.iter().any(|t| t.low_support);
     Some(call)
 }
 
-/// [`merged_lower_bound`] of tract calls whose allele `i` merge (with `lit_bp` of literals).
-fn tract_lower_bound(tracts: &[LocusCall], lit_bp: u32) -> Option<u32> {
+/// [`merged_lower_bound`] of tract calls whose allele `i` merge (with `lit_bp` of literals;
+/// `trans` swaps tract 1's alleles on a diploid 2-tract split).
+fn tract_lower_bound(tracts: &[LocusCall], lit_bp: u32, trans: bool) -> Option<u32> {
     let n = tracts.first().map_or(0, |t| t.alleles.len());
-    let bp = |t: &LocusCall, i: usize| t.alleles.get(i).map_or(0, |a| a.allele_bp);
+    let idx = |k: usize, i: usize| if trans && k == 1 { 1 - i } else { i };
+    let bp =
+        |t: &LocusCall, k: usize, i: usize| t.alleles.get(idx(k, i)).map_or(0, |a| a.allele_bp);
     let merged: Vec<u32> = (0..n)
-        .map(|i| lit_bp + tracts.iter().map(|t| bp(t, i)).sum::<u32>())
+        .map(|i| {
+            lit_bp
+                + tracts
+                    .iter()
+                    .enumerate()
+                    .map(|(k, t)| bp(t, k, i))
+                    .sum::<u32>()
+        })
         .collect();
-    let open: Vec<(Option<u32>, Vec<u32>)> = (tracts.iter())
-        .map(|t| (t.lower_bound_bp, (0..n).map(|i| bp(t, i)).collect()))
+    let open: Vec<(Option<u32>, Vec<u32>)> = (tracts.iter().enumerate())
+        .map(|(k, t)| (t.lower_bound_bp, (0..n).map(|i| bp(t, k, i)).collect()))
         .collect();
     merged_lower_bound(&open, &merged)
 }

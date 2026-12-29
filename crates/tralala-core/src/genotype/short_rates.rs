@@ -1,5 +1,7 @@
 //! Per-fragment point rates and the integrated local fragment rate of the short-read model.
 
+use std::collections::BTreeMap;
+
 use crate::genotype::calibrate::SampleProfile;
 use crate::genotype::fragment::{
     AnchoredIrrFrag, EnclosingFrag, FlankingPartialFrag, SpanningPairFrag,
@@ -15,6 +17,23 @@ pub(super) fn frd_background_rate(mapq: u8, profile: &SampleProfile) -> f64 {
     (2.0 * profile.rho * pi_frd * profile.short_model.mismap_rate_scale).max(1e-12)
 }
 
+/// Stutter weight of reading `obs` units from a true `repcn` using precomputed `probs` (`Opus C1`).
+pub(super) fn stutter_weight_with(
+    obs: u32,
+    repcn: u32,
+    probs: &[f64; STUTTER_WINDOW],
+    p: &ShortModelParams,
+) -> f64 {
+    let delta = i64::from(obs) - i64::from(repcn);
+    if let Some(i) = stutter_index(delta) {
+        probs[i]
+    } else {
+        let past = usize::try_from(delta.unsigned_abs()).unwrap_or(usize::MAX);
+        let excess = usize_to_f64(past.saturating_sub(STUTTER_HALF_WIDTH));
+        p.stutter_tail_scale * (-p.stutter_tail_decay * excess).exp()
+    }
+}
+
 /// Stutter weight of reading `obs` units from a true `repcn` (`Opus C1`), with a geometric tail.
 pub(super) fn stutter_weight(
     obs: u32,
@@ -23,14 +42,7 @@ pub(super) fn stutter_weight(
     pcr: PcrMode,
     p: &ShortModelParams,
 ) -> f64 {
-    let delta = i64::from(obs) - i64::from(repcn);
-    if let Some(i) = stutter_index(delta) {
-        stutter_probs_7(repcn, min_c, pcr, p)[i]
-    } else {
-        let past = usize::try_from(delta.unsigned_abs()).unwrap_or(usize::MAX);
-        let excess = usize_to_f64(past.saturating_sub(STUTTER_HALF_WIDTH));
-        p.stutter_tail_scale * (-p.stutter_tail_decay * excess).exp()
-    }
+    stutter_weight_with(obs, repcn, &stutter_probs_7(repcn, min_c, pcr, p), p)
 }
 
 /// The best decomposition log-likelihood of a read over the branches that can hold its count:
@@ -68,9 +80,9 @@ pub(super) fn feasible_fit_norm(
 pub(super) fn enclosing_point_rate(
     f: &EnclosingFrag,
     (repcn, len_bp): (u32, u32),
+    probs: &[f64; STUTTER_WINDOW],
     branch: &ActiveBranch,
-    profile: &SampleProfile,
-    locus_ref_bp: i64,
+    (profile, locus_ref_bp): (&SampleProfile, i64),
 ) -> f64 {
     let p = &profile.short_model;
     let (obs_c, rel_fit) = if let Some(b_idx) = branch.branch_idx {
@@ -85,7 +97,7 @@ pub(super) fn enclosing_point_rate(
     };
 
     let obs_c = grid_count(f, obs_c, branch);
-    let stutter_at = |o: u32| stutter_weight(o, repcn, branch.min_counted_units, profile.pcr, p);
+    let stutter_at = |o: u32| stutter_weight_with(o, repcn, probs, p);
     // A soft read (`run_soft`) is equally likely at both counts: the mean of their stutter weights.
     let stutter = (f.run_alt.and_then(|d| obs_c.checked_add_signed(d))).map_or_else(
         || stutter_at(obs_c),
@@ -214,9 +226,10 @@ pub(super) fn partial_branch_factor(
     mismatch.min(class_fit.copied().unwrap_or(1.0))
 }
 
-pub(super) fn flanking_partial_point_rate(
+pub(super) fn flanking_partial_point_rate_with(
     f: &FlankingPartialFrag,
     (repcn, len_bp): (u32, u32),
+    probs: &[f64; STUTTER_WINDOW],
     branch: &ActiveBranch,
     profile: &SampleProfile,
 ) -> f64 {
@@ -224,8 +237,7 @@ pub(super) fn flanking_partial_point_rate(
     let branch_pen = partial_branch_factor(f, branch, p);
     // A tail that crosses every variable segment shows the count itself, not a lower bound.
     if f.closes_count && f.branch_id == branch.branch_id {
-        let min_c = branch.min_counted_units;
-        return 2.0 * profile.rho * stutter_weight(f.min_units, repcn, min_c, profile.pcr, p);
+        return 2.0 * profile.rho * stutter_weight_with(f.min_units, repcn, probs, p);
     }
     // A tail ending a few bases into the far flank shows the repeat end (weighed like WS-2B).
     // ponytail: only when the tail sees one repeat up to the far flank (see `tail_weighed`); a
@@ -237,6 +249,21 @@ pub(super) fn flanking_partial_point_rate(
         return 2.0 * profile.rho * branch_pen * w;
     }
     2.0 * profile.rho * branch_pen * partial_total_bound(f, (repcn, len_bp), branch, p)
+}
+
+pub(super) fn flanking_partial_point_rate(
+    f: &FlankingPartialFrag,
+    (repcn, len_bp): (u32, u32),
+    branch: &ActiveBranch,
+    profile: &SampleProfile,
+) -> f64 {
+    let probs = stutter_probs_7(
+        repcn,
+        branch.min_counted_units,
+        profile.pcr,
+        &profile.short_model,
+    );
+    flanking_partial_point_rate_with(f, (repcn, len_bp), &probs, branch, profile)
 }
 
 /// The 1-D lower bound a partial's run puts on the total (1, step, floor). A per-segment state
@@ -341,14 +368,14 @@ pub(super) fn far_flank_bounds_above(
     })
 }
 
-/// `(repcn, len_bp)`: the grid point. The in-repeat mate's template may carry a stutter of the
-/// allele, so its placement is the enclosing reads' stutter mixture over `len_bp +- k` units:
-/// one pure read a unit past the allele no longer outweighs the rest (C9 13/25 at 1000x).
-pub(super) fn anchored_irr_point_rate(
+/// `(len_bp, probs)`: the grid point's length and hoisted stutter probabilities. `cache` memoizes
+/// `mass_at(len)` across all grid points of this `(branch, f)` pair (avoiding 6–7x recomputation).
+pub(super) fn anchored_irr_point_rate_cached(
     f: &AnchoredIrrFrag,
-    (repcn, len_bp): (u32, u32),
+    (len_bp, base_probs): (u32, &[f64; STUTTER_WINDOW]),
     branch: &ActiveBranch,
     profile: &SampleProfile,
+    cache: &mut BTreeMap<u32, f64>,
 ) -> f64 {
     let p = &profile.short_model;
     let labelled = branch.matches_motif(&f.canonical_motif);
@@ -368,31 +395,44 @@ pub(super) fn anchored_irr_point_rate(
     };
     let (near_w, far_w) = (weighed(f.anchored_left), weighed(!f.anchored_left));
     let pad = p.min_anchor_bp.saturating_sub(1);
-    let mass_at = |len: u32| {
-        if near_w || far_w {
-            weighted_irr_mass(f, len as usize, (near_w, far_w, pad), profile)
-        } else {
-            purity_window_irr_mass(f, len, pad, profile)
-        }
-    };
     // A unit outlier share bounds what one mate's end says about adjacent alleles (WS-6F).
-    let probs = p.irr_robust.mix(stutter_probs_7(
+    let probs = p.irr_robust.mix(*base_probs);
+    let unit = i64::from(branch.unit_bp.max(1));
+    let mut mass = 0.0;
+    for (d, w) in (-3_i64..=3).zip(probs) {
+        if w <= 0.0 {
+            continue;
+        }
+        let Ok(len) = u32::try_from(i64::from(len_bp) + d * unit) else {
+            continue;
+        };
+        let m = *cache.entry(len).or_insert_with(|| {
+            if near_w || far_w {
+                weighted_irr_mass(f, len as usize, (near_w, far_w, pad), profile)
+            } else {
+                purity_window_irr_mass(f, len, pad, profile)
+            }
+        });
+        mass += w * m;
+    }
+    let kept = profile.gc_ratio * anchored_irr_efficiency(len_bp, profile);
+    2.0 * profile.rho * profile.dup_scale * kept * mass
+}
+
+#[cfg(test)]
+pub(super) fn anchored_irr_point_rate(
+    f: &AnchoredIrrFrag,
+    (repcn, len_bp): (u32, u32),
+    branch: &ActiveBranch,
+    profile: &SampleProfile,
+) -> f64 {
+    let probs = stutter_probs_7(
         repcn,
         branch.min_counted_units,
         profile.pcr,
-        p,
-    ));
-    let unit = i64::from(branch.unit_bp.max(1));
-    let mass: f64 = (-3_i64..=3)
-        .zip(probs)
-        .filter(|&(_, w)| w > 0.0)
-        .filter_map(|(d, w)| {
-            let len = u32::try_from(i64::from(len_bp) + d * unit).ok()?;
-            Some(w * mass_at(len))
-        })
-        .sum();
-    let kept = profile.gc_ratio * anchored_irr_efficiency(len_bp, profile);
-    2.0 * profile.rho * profile.dup_scale * kept * mass
+        &profile.short_model,
+    );
+    anchored_irr_point_rate_cached(f, (len_bp, &probs), branch, profile, &mut BTreeMap::new())
 }
 
 /// Pre-WS-2B placement: insert mass from `anchor + purity × length` to the allele end plus
@@ -423,7 +463,7 @@ pub(super) fn integrated_local_rate(len_bp: u32, unit_bp: u32, profile: &SampleP
     if !profile.is_paired_end {
         let single_encl = r_bp.saturating_sub(min_span - 1);
         let part_pos = (max_part + 1).saturating_sub(u_bp);
-        return profile.rho * 2.0 * usize_to_f64(single_encl + part_pos);
+        return profile.rho * 2.0 * usize_to_f64(single_encl + 2 * part_pos);
     }
 
     let cross_both = profile.expected_spanning_positions(min_span);
