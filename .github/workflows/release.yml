@@ -37,14 +37,13 @@ env:
   ZIG_VERSION: 0.17.0
   ZIG_SHA256_X86_64_LINUX: 1cbe9df9f27e6b78d14ccbca43b6703a404ef79ef1c463de901d7f088d4e2026
   ZIG_SHA256_AARCH64_LINUX: 9e8d11661d4ae3bd57702a3832781e23ad151dde5798e16a5ccd503f65234ff8
-  CARGO_ZIGBUILD_VERSION: 0.23.4
 
 jobs:
   # Before the builds, not beside them: a tag that fails the gate then costs no build minutes.
   check:
     name: Gate
     if: ${{ !inputs.skip_check }}
-    uses: ./.github/workflows/ci.yml
+    uses: ./.github/workflows/ci.yml # zizmor: ignore[self-repository] -- actionlint 1.7.12 requires ./ syntax
     with:
       ref: refs/tags/${{ inputs.tag || github.ref_name }}
 
@@ -89,13 +88,17 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: refs/tags/${{ env.TAG }}
+          persist-credentials: false
 
       # A rebuild of an older tag packages and smoke-tests with this workflow's own scripts,
       # which that tag may predate. On a tag push the two commits are the same.
       - name: Take scripts/release from the workflow's commit
         if: github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          git fetch --depth=1 origin "$GITHUB_SHA"
+          auth_header="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+          git -c "http.https://github.com/.extraheader=$auth_header" fetch --depth=1 origin "$GITHUB_SHA"
           git checkout "$GITHUB_SHA" -- scripts/release
 
       - name: Resolve the version
@@ -116,7 +119,7 @@ jobs:
       # zig links the Linux binaries against glibc stubs of GLIBC_FLOOR, so a binary built
       # on a runner with a newer glibc still runs on the floor. The tarball is checked
       # against the checksum ziglang.org publishes for the release.
-      - name: Install zig and cargo-zigbuild
+      - name: Install zig
         if: matrix.zig
         env:
           ZIG_ARCH: ${{ matrix.zig }}
@@ -131,7 +134,12 @@ jobs:
           mkdir -p "$RUNNER_TEMP/zig"
           tar -xJf "$RUNNER_TEMP/zig.tar.xz" -C "$RUNNER_TEMP/zig" --strip-components=1
           echo "$RUNNER_TEMP/zig" >> "$GITHUB_PATH"
-          cargo install cargo-zigbuild --locked --version "$CARGO_ZIGBUILD_VERSION"
+
+      - name: Install cargo-zigbuild
+        if: matrix.zig
+        uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2.91.6
+        with:
+          tool: cargo-zigbuild@0.23.4
 
       # `--locked` (in package.sh): the release is built from the versions Cargo.lock records.
       - name: Build and package
@@ -140,16 +148,22 @@ jobs:
         run: scripts/release/package.sh "${{ matrix.target }}" "${{ matrix.name }}" "${{ matrix.cpu }}"
 
       - name: Smoke-test on the runner
-        run: >-
-          scripts/release/smoke.sh "dist/tralala-${{ steps.version.outputs.version }}-${{ matrix.name }}"
-          "${{ steps.version.outputs.version }}" ${{ matrix.zig && env.GLIBC_FLOOR || '' }}
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          MATRIX_NAME: ${{ matrix.name }}
+          ZIG_ARCH: ${{ matrix.zig }}
+        run: |
+          scripts/release/smoke.sh "dist/tralala-${VERSION}-${MATRIX_NAME}" "$VERSION" ${ZIG_ARCH:+"$GLIBC_FLOOR"}
 
       - name: Smoke-test on the glibc floor
         if: matrix.glibc_image
-        run: >-
-          docker run --rm -v "$PWD:/src:ro" "${{ matrix.glibc_image }}"
-          /src/scripts/release/smoke.sh "/src/dist/tralala-${{ steps.version.outputs.version }}-${{ matrix.name }}"
-          "${{ steps.version.outputs.version }}"
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          MATRIX_NAME: ${{ matrix.name }}
+          GLIBC_IMAGE: ${{ matrix.glibc_image }}
+        run: |
+          docker run --rm -v "$PWD:/src:ro" "$GLIBC_IMAGE" \
+            /src/scripts/release/smoke.sh "/src/dist/tralala-${VERSION}-${MATRIX_NAME}" "$VERSION"
 
       # The one run of the calling tests against a release-profile (fat LTO) binary; ci.yml
       # builds the dev profile only. Skipped for tags older than the test.
