@@ -31,6 +31,15 @@ pub enum CoreError {
     #[error("invalid catalog specification: {0}")]
     InvalidCatalog(String),
 
+    /// A locus pack without coordinates on the requested genome build.
+    #[error("invalid catalog specification: pack '{pack}' lacks build '{build}'")]
+    MissingBuild {
+        /// Pack ID.
+        pack: String,
+        /// Requested build key.
+        build: String,
+    },
+
     /// Output serialization (`VCF` or `JSON`) failure.
     #[error("serialization error: {0}")]
     Serialization(String),

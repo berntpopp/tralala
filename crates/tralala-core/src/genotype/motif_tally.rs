@@ -222,6 +222,7 @@ mod tests {
             class_fit: Vec::new(),
             units: units.to_vec(),
             unique_anchor: true,
+            open_end: None,
         }
     }
 

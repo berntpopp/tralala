@@ -4,15 +4,20 @@
 
 use std::collections::BTreeMap;
 
+use super::second_allele::haplotagged_split;
 use crate::genotype::long_phase::{PhaseAssignment, SpanningLongObs};
 use crate::genotype::params::ShortModelParams;
-use crate::genotype::types::AssayMode;
+use crate::genotype::types::{AssayMode, TechMode};
 use crate::num::{f64_to_u32_clamped, u32_to_f64, usize_to_f64};
 
 /// Germline allele support floor: `long_min_allele_fraction` (amplicon:
 /// `long_min_allele_fraction_amplicon`) of spanning reads, at least `long_min_allele_reads` and at
 /// most `long_min_allele_reads_cap` so deep targeted data keeps small clusters (design §4.6.2).
-fn min_allele_support(n_spanning: usize, assay: AssayMode, p: &ShortModelParams) -> usize {
+pub(super) fn min_allele_support(
+    n_spanning: usize,
+    assay: AssayMode,
+    p: &ShortModelParams,
+) -> usize {
     let frac = if matches!(assay, AssayMode::Amplicon) {
         p.long_min_allele_fraction_amplicon
     } else {
@@ -79,8 +84,18 @@ fn small_allele_is_distinct(
 type ReadCluster<'a> = Vec<&'a SpanningLongObs>;
 
 /// The phase's two read clusters when it is heterozygous and both are supported alleles; clusters
-/// under the floor or failing [`small_allele_is_distinct`] fold into the all-reads path.
+/// under the floor or failing [`small_allele_is_distinct`] fold into the all-reads path, unless
+/// the haplotags show two alleles ([`haplotagged_split`]).
 pub(super) fn supported_split<'a>(
+    spanning: &'a [SpanningLongObs],
+    phase: &PhaseAssignment,
+    ((tech, assay), p): ((TechMode, AssayMode), &ShortModelParams),
+) -> Option<(ReadCluster<'a>, ReadCluster<'a>)> {
+    phase_split(spanning, phase, (assay, p))
+        .or_else(|| haplotagged_split(spanning, (tech, assay), p))
+}
+
+fn phase_split<'a>(
     spanning: &'a [SpanningLongObs],
     phase: &PhaseAssignment,
     (assay, p): (AssayMode, &ShortModelParams),

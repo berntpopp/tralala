@@ -12,6 +12,33 @@ use crate::genotype::segment_states::evidence_motif_counts;
 use crate::genotype::short_grid::ActiveBranch;
 use crate::genotype::types::CalledAllele;
 
+/// Enclosing reads backing `(b_idx, repcn)` and, when keyed, `want_len`.
+fn supporting_enclosing(
+    frags: &ClassifiedFragments,
+    (b_idx, repcn, want_len): (usize, u32, Option<(u32, u32)>),
+) -> Vec<ConsensusRead<'_>> {
+    frags
+        .enclosing
+        .iter()
+        .filter(|e| {
+            let len_ok = want_len.is_none_or(|(w, tol)| {
+                u32::try_from(e.repeat_seq.len()).is_ok_and(|n| n.abs_diff(w) <= tol)
+            });
+            e.branch_decomps
+                .get(b_idx)
+                .and_then(|x| *x)
+                // A keyed state is one (count, length): a read one unit off at that length
+                // is another allele's (`DM2` 43 / 44 units at 130 bp).
+                .is_some_and(|(c_b, _)| c_b.abs_diff(repcn) <= u32::from(want_len.is_none()))
+                && len_ok
+        })
+        .map(|e| ConsensusRead {
+            seq_ref_plus: &e.repeat_seq,
+            quals_ref_plus: Some(&e.repeat_qual),
+        })
+        .collect()
+}
+
 /// `want_len`: a joint `(count, bp)` state's `(bp, tolerance)` (`short_joint`): only reads of
 /// that length back it, so equal-count alleles of different length keep their own consensus.
 fn try_enclosing_consensus_allele(
@@ -22,26 +49,7 @@ fn try_enclosing_consensus_allele(
     scratch: &mut DecompScratch,
 ) -> Option<CalledAllele> {
     let b_idx = branch.branch_idx?;
-    let len_ok = |n: usize| {
-        want_len.is_none_or(|(w, tol)| u32::try_from(n).is_ok_and(|n| n.abs_diff(w) <= tol))
-    };
-    let supp: Vec<ConsensusRead<'_>> = frags
-        .enclosing
-        .iter()
-        .filter(|e| {
-            e.branch_decomps
-                .get(b_idx)
-                .and_then(|x| *x)
-                // A keyed state is one (count, length): a read one unit off at that length
-                // is another allele's (`DM2` 43 / 44 units at 130 bp).
-                .is_some_and(|(c_b, _)| c_b.abs_diff(repcn) <= u32::from(want_len.is_none()))
-                && len_ok(e.repeat_seq.len())
-        })
-        .map(|e| ConsensusRead {
-            seq_ref_plus: &e.repeat_seq,
-            quals_ref_plus: Some(&e.repeat_qual),
-        })
-        .collect();
+    let supp = supporting_enclosing(frags, (b_idx, repcn, want_len));
     if supp.is_empty() {
         return None;
     }
@@ -51,25 +59,23 @@ fn try_enclosing_consensus_allele(
         let dec = decompose_slice_for_branch(locus, b_idx, &cons.seq_ref_plus, q, scratch)?;
         Some((cons, dec))
     };
-    // The grid point is a length: an interrupted tract (SCA3 `C(CTG)n..TTGCTGCTTTTG..`) can
-    // decompose its 102 bp to 33 units while the geometry puts 34 units at 102 bp, so the
-    // consensus whose length matches the point is kept, at the point's count.
     let want_bp = want_len.map(|w| w.0).or_else(|| branch.len_bp(repcn));
     let by_bp = [repcn, repcn.saturating_sub(1), repcn + 1]
         .into_iter()
         .filter_map(&mut build)
         .find(|(_, d)| Some(d.allele_bp) == want_bp);
-    // A re-decomposed consensus can tie-break a mixed alphabet away; keep it near its reads.
     let near = |bp: u32| {
         want_len.map_or_else(
             || near_read_spans(frags, (b_idx, repcn), (bp, branch.unit_bp)),
-            |_| len_ok(usize::try_from(bp).unwrap_or(usize::MAX)),
+            |(w, tol)| bp.abs_diff(w) <= tol,
         )
     };
     let cons = by_bp
         .or_else(|| build(repcn).filter(|(_, d)| d.repcn == repcn && near(d.allele_bp)))
         .map(|(c, d)| (c.seq_ref_plus, d));
-    let read = want_bp.and_then(|bp| best_read((locus, b_idx), &supp, bp, scratch));
+    let read = want_bp
+        .filter(|_| cons.as_ref().is_none_or(|(_, d)| mc_gap(locus, d) > 0))
+        .and_then(|bp| best_read((locus, b_idx), &supp, bp, scratch));
     let (seq, dec) = fitter(locus, cons, read)?;
     Some(CalledAllele {
         repcn,

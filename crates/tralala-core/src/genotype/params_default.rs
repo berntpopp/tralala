@@ -185,6 +185,7 @@ impl Default for ShortModelParams {
             irr_robust: super::super::irr_robust::IrrRobustParams::DEFAULT,
             insert_window: super::super::insert_window::InsertWindowParams::DEFAULT,
             long_gq: super::super::long::gq::LongGqParams::DEFAULT,
+            long_second_allele: super::super::long::second_allele::LongSecondAlleleParams::DEFAULT,
             long_censored: super::super::long::censored::LongCensoredParams::DEFAULT,
             long_consensus: crate::automaton::LongConsensusParams::DEFAULT,
             long_slip: super::super::long_slip_kernel::LongSlipParams::DEFAULT,
@@ -197,6 +198,7 @@ impl Default for ShortModelParams {
             class_motif: super::super::class_motif::ClassMotifParams::DEFAULT,
             read_evidence: super::super::read_evidence::ReadEvidenceParams::DEFAULT,
             adapters: super::super::adapters::AdapterParams::DEFAULT,
+            amplicon: super::super::amplicon_bound::AmpliconParams::DEFAULT,
             mut_default_units_per_hap: 30.0,
             mut_short_min_units_per_hap: 8.0,
             mut_short_max_ci_units: 10,
@@ -207,6 +209,7 @@ impl Default for ShortModelParams {
             mut_long_hp_indel_err: 0.25,
             mut_long_hp_insample_min_obs: 30,
             mut_long_hp_insample_z: 1.0,
+            mut_long: crate::repeat_mut::LongMutParams::DEFAULT,
             mut_long_hp_min_run: 5,
         }
     }

@@ -2,7 +2,9 @@
 
 use super::*;
 use crate::catalog::parse_trgt_catalog;
+use crate::genotype::types::{LocusRefContext, RawReadRecord};
 use crate::rng::RngStream;
+use crate::seq::base_to_2bit;
 
 const BASES: [u8; 4] = *b"ACGT";
 
@@ -468,4 +470,178 @@ fn noisy_haplotagged_hom_with_shared_mode_and_median_stays_homozygous() {
             "swap {swap}"
         );
     }
+}
+
+/// #44: `GQ` rises with the margin from 3 (either genotype) and, from 3.5 nats on, reaches the
+/// 15 the size cap allows; a scale of 0 keeps the former floor of 20.
+#[test]
+fn margin_gq_is_the_phred_of_the_decision() {
+    let gq = |m: f64| margin_gq(m, 1.0);
+    assert_eq!([0.0, 2.0, 3.5, 22.0].map(gq), [3, 9, 15, 96]);
+    let rising: Vec<u32> = (0..60).map(|i| gq(0.5 * f64::from(i))).collect();
+    assert!(rising.is_sorted(), "{rising:?}");
+    for m in [0.0, 1.0, 5.0, 30.0] {
+        assert_eq!(gq(m), gq(-m));
+        assert!(gq(m) <= margin_gq(m, 0.0));
+    }
+    assert_eq!([0.0, 22.0].map(|m| margin_gq(m, 0.0)), [20, 99]);
+}
+
+/// Regression (#13b): a homopolymer site outside `ref_ctx.ref_window` (within the 20 kb flank)
+/// must still be filtered by `populate_flank_snv_calls` using the pileup consensus.
+#[test]
+fn homopolymer_outside_ref_window_is_filtered_from_phase_snvs()
+-> Result<(), Box<dyn std::error::Error>> {
+    let locus =
+        parse_trgt_catalog("chr1\t10000\t10030\tID=HP;MOTIFS=CAG;STRUC=(CAG)n\n")?.remove(0);
+    // Small ref_window [9500, 10500); reads cover [6500, 10500), with an AAAAA homopolymer at 7000.
+    let mut ref_full = vec![b'C'; 11_000];
+    for (i, b) in ref_full.iter_mut().enumerate() {
+        *b = BASES[i % 4];
+    }
+    ref_full[6_998..7_003].fill(b'A');
+    ref_full[7_048..7_053].fill(b'T');
+    ref_full[7_098..7_103].fill(b'T');
+    let ref_ctx = LocusRefContext::from_window(&locus, 9_500, &ref_full[9_500..10_500])?;
+    let mut reads = Vec::new();
+    let mut obs = Vec::new();
+    for i in 0..12_usize {
+        let mut seq = ref_full[6_500..10_500].to_vec();
+        if i % 2 == 0 {
+            seq[7_000 - 6_500] = b'G'; // fake 50/50 error inside AAAAA
+            seq[7_050 - 6_500] = b'A'; // fake 50/50 A/T tie inside TTTTT (A < T tie-break)
+        }
+        if i < 7 {
+            seq[7_100 - 6_500] = b'A'; // fake 7A/5T error-majority inside TTTTT
+        }
+        let len = u32::try_from(seq.len())?;
+        reads.push(RawReadRecord {
+            qname: format!("r{i}").into_bytes(),
+            qual: vec![30; seq.len()],
+            pos0: 6_500,
+            end0: 10_500,
+            mapq: 60,
+            flag: if i % 3 == 0 { 0x10 } else { 0 },
+            cigar_ops: vec![len << 4],
+            seq,
+            ..RawReadRecord::default()
+        });
+        obs.push(empty_obs(i));
+    }
+    populate_flank_snv_calls(&reads, &mut obs, &locus, &ref_ctx);
+    assert!(
+        obs[0].snv_calls.is_empty(),
+        "homopolymer outside ref_window should be filtered: {:?}",
+        obs[0].snv_calls
+    );
+    Ok(())
+}
+
+/// Regression (#46 BUG B): high-depth HiFi homozygote with ~3% +-1u stutter (`DM1_DMPK` 324x)
+/// must keep `GQ >= 10` (`PASS`), while a borderline unphased ~25% 1-unit het stays `LowGQ`.
+#[test]
+fn high_depth_stutter_veto_keeps_pass_gq_while_borderline_het_stays_low_gq()
+-> Result<(), Box<dyn std::error::Error>> {
+    let locus =
+        parse_trgt_catalog("chr19\t3000\t3033\tID=DM1;MOTIFS=CAG,CTG;STRUC=(CAG)n\n")?.remove(0);
+    let make_obs = |counts: &[(u32, usize)]| -> Vec<SpanningLongObs> {
+        let mut out = Vec::new();
+        for &(u, n) in counts {
+            for _ in 0..n {
+                let mut o = empty_obs(out.len());
+                o.decomp.repcn = u;
+                o.decomp.allele_bp = u * 3;
+                out.push(o);
+            }
+        }
+        out
+    };
+    let p = ShortModelParams::default();
+    let mode = (TechMode::HiFi, AssayMode::Wgs);
+    let dm1 = make_obs(&[(10, 10), (11, 304), (12, 10)]);
+    let ph_dm1 = phase_diploid_spanning(&dm1, &locus, Karyotype::Xx, mode, &p);
+    assert!(!ph_dm1.is_heterozygous, "324x 3% stutter must be hom");
+    assert!(ph_dm1.gq >= 10, "324x DM1 hom GQ {} < 10", ph_dm1.gq);
+
+    let dm1_asym = make_obs(&[(10, 18), (11, 298), (12, 8)]);
+    let ph_asym = phase_diploid_spanning(&dm1_asym, &locus, Karyotype::Xx, mode, &p);
+    assert!(!ph_asym.is_heterozygous, "324x asym stutter must be hom");
+    assert!(ph_asym.gq >= 10, "324x DM1 asym hom GQ {} < 10", ph_asym.gq);
+
+    let borderline = make_obs(&[(11, 15), (12, 5)]);
+    let ph_b = phase_diploid_spanning(&borderline, &locus, Karyotype::Xx, mode, &p);
+    assert!(!ph_b.is_heterozygous);
+    assert!(ph_b.gq < 10, "borderline 25% 1u het GQ {} >= 10", ph_b.gq);
+
+    // Overlapping ONT/CLR clusters (soft minor share 0.28, all resp >= 0.5) must not inflate GQ.
+    assert!(
+        stutter_veto_margin(&vec![0.72; 50]) < 1.0,
+        "soft 28% minor share inflated margin: {}",
+        stutter_veto_margin(&vec![0.72; 50])
+    );
+    Ok(())
+}
+
+/// Regression (#73): high-depth `PureTarget` `DM1_DMPK` homozygote with a single 3-unit outlier
+/// read (`[(8, 1), (10, 14), (11, 301), (12, 8)]`, `N=324`, `ALLR=8-12`) must keep `GQ >= 10`
+/// across all assay modes (including `Cas9`/`Wgs`/`Capture`), while a low-depth 1-of-10 outlier
+/// (`[(8, 1), (11, 9)]`) stays `LowGQ` (`GQ < 10`).
+#[test]
+fn high_depth_single_outlier_keeps_pass_gq_while_low_depth_outlier_stays_low_gq()
+-> Result<(), Box<dyn std::error::Error>> {
+    let dm1_locus =
+        parse_trgt_catalog("chr19\t3000\t3033\tID=DM1;MOTIFS=CAG,CTG;STRUC=(CAG)n\n")?.remove(0);
+    let single_motif =
+        parse_trgt_catalog("chr19\t3000\t3033\tID=DM1S;MOTIFS=CAG;STRUC=(CAG)n\n")?.remove(0);
+    let make_obs = |counts: &[(u32, usize)]| -> Vec<SpanningLongObs> {
+        let mut out = Vec::new();
+        for &(u, n) in counts {
+            for _ in 0..n {
+                let mut o = empty_obs(out.len());
+                o.decomp.repcn = u;
+                o.decomp.allele_bp = u * 3;
+                out.push(o);
+            }
+        }
+        out
+    };
+    let p = ShortModelParams::default();
+    let dm1 = make_obs(&[(8, 1), (10, 14), (11, 301), (12, 8)]);
+    for assay in [
+        AssayMode::Cas9,
+        AssayMode::Wgs,
+        AssayMode::Capture,
+        AssayMode::Amplicon,
+    ] {
+        for locus in [&dm1_locus, &single_motif] {
+            let ph =
+                phase_diploid_spanning(&dm1, locus, Karyotype::Xy, (TechMode::HiFi, assay), &p);
+            assert!(
+                !ph.is_heterozygous,
+                "{} {assay:?}: 324x hom with 1 outlier must be hom",
+                locus.id
+            );
+            assert!(
+                ph.gq >= 10,
+                "{} {assay:?}: 324x hom with 1 outlier GQ {} < 10",
+                locus.id,
+                ph.gq
+            );
+        }
+    }
+    let low_depth = make_obs(&[(8, 1), (11, 9)]);
+    let ph_low = phase_diploid_spanning(
+        &low_depth,
+        &dm1_locus,
+        Karyotype::Xy,
+        (TechMode::HiFi, AssayMode::Cas9),
+        &p,
+    );
+    assert!(!ph_low.is_heterozygous);
+    assert!(
+        ph_low.gq < 10,
+        "low-depth 1/10 outlier GQ {} >= 10",
+        ph_low.gq
+    );
+    Ok(())
 }

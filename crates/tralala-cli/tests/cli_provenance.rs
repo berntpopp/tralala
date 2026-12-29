@@ -30,14 +30,35 @@ fn assert_read_stats(stats: &Value) {
     assert!(stats["read_length_mean"].as_f64().is_some_and(|m| m > 0.0));
 }
 
-/// `git_commit` is the checkout's `HEAD` when tests run inside one (`build.rs`).
-fn assert_git_commit(pa: &Value) {
-    let head = std::process::Command::new("git")
-        .args(["rev-parse", "--short", "HEAD"])
+/// Stdout of `git <args>` in this checkout; `None` outside one.
+fn git(args: &[&str]) -> Option<String> {
+    let out = std::process::Command::new("git")
+        .args(args)
         .current_dir(env!("CARGO_MANIFEST_DIR"))
-        .output();
-    if let Some(out) = head.ok().filter(|o| o.status.success()) {
-        let want = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+        .output()
+        .ok()?;
+    let text = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+    out.status.success().then_some(text)
+}
+
+/// `git_commit` is the checkout's `HEAD` when tests run inside one (`build.rs`), with `-dirty`
+/// when the crates' sources or manifests differ from it.
+fn assert_git_commit(pa: &Value) {
+    let sources = [
+        ":(top,glob)crates/*/src/**",
+        ":(top,glob)crates/*/Cargo.toml",
+        ":(top,glob)crates/*/build.rs",
+        ":(top)Cargo.toml",
+        ":(top)Cargo.lock",
+    ];
+    let status = ["status", "--porcelain", "--untracked-files=no", "--"];
+    let changed = git(&[&status[..], &sources[..]].concat()).is_some_and(|s| !s.is_empty());
+    if let Some(head) = git(&["rev-parse", "--short", "HEAD"]) {
+        let want = if changed {
+            format!("{head}-dirty")
+        } else {
+            head
+        };
         assert_eq!(
             pa["git_commit"],
             want.as_str(),

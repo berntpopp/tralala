@@ -1,26 +1,27 @@
-//! Tests of [`super`] against `samtools`-written `CRAM`s (skipped without `samtools`).
+//! Tests of [`super`] against `samtools`-written `CRAM`s (skipped, with a line on `stderr`,
+//! without `samtools`).
 
 use std::fmt::Write as _;
 use std::path::PathBuf;
-use std::process::Command;
 
 use noodles_core::{Position, Region};
 use noodles_sam::alignment::RecordBuf;
 
 use super::*;
+use crate::test_support::{samtools, samtools_ready};
 
 const CONTIG_LEN: usize = 300_000;
 
-fn samtools(args: &[&str]) -> bool {
-    Command::new("samtools")
-        .args(args)
-        .output()
-        .is_ok_and(|o| o.status.success())
-}
-
 /// Two-contig indexed `CRAM` with 50 bp reads every 97 bp, some spanning a 30 bp deletion.
-fn write_two_contig_cram(dir: &Path, view_opts: &[&str]) -> Option<(PathBuf, PathBuf)> {
-    std::fs::create_dir_all(dir).ok()?;
+/// `None` without `samtools`.
+fn write_two_contig_cram(
+    dir: &Path,
+    view_opts: &[&str],
+) -> std::io::Result<Option<(PathBuf, PathBuf)>> {
+    if !samtools_ready("a CRAM reader test")? {
+        return Ok(None);
+    }
+    std::fs::create_dir_all(dir)?;
     let (fa, sam, cram) = (dir.join("r.fa"), dir.join("r.sam"), dir.join("r.cram"));
     let mut fa_txt = String::new();
     let mut sam_txt = String::from("@HD\tVN:1.6\tSO:coordinate\n");
@@ -73,16 +74,26 @@ fn write_two_contig_cram(dir: &Path, view_opts: &[&str]) -> Option<(PathBuf, Pat
         let q = quals(40, i);
         let _ = writeln!(sam_txt, "u_{i}\t4\t*\t0\t0\t*\t*\t0\t0\t{r}\t{q}");
     }
-    std::fs::write(&fa, fa_txt).ok()?;
-    std::fs::write(&sam, sam_txt).ok()?;
-    let (fa_s, sam_s, cram_s) = (fa.to_str()?, sam.to_str()?, cram.to_str()?);
-    samtools_index_cram((fa_s, sam_s, cram_s), view_opts).then_some((cram, fa))
+    std::fs::write(&fa, fa_txt)?;
+    std::fs::write(&sam, sam_txt)?;
+    samtools_index_cram((&fa, &sam, &cram), view_opts)?;
+    Ok(Some((cram, fa)))
 }
 
 /// `faidx` the `FASTA`, write the `SAM` as an indexed `CRAM` (`view_opts` added to `view`).
-fn samtools_index_cram((fa, sam, cram): (&str, &str, &str), view_opts: &[&str]) -> bool {
-    let view = [&["view", "-C", "-T", fa, "-o", cram], view_opts, &[sam]].concat();
-    samtools(&["faidx", fa]) && samtools(&view) && samtools(&["index", cram])
+fn samtools_index_cram(
+    (fa, sam, cram): (&Path, &Path, &Path),
+    view_opts: &[&str],
+) -> std::io::Result<()> {
+    samtools(&["faidx".as_ref(), fa.as_os_str()])?;
+    let mut output = std::ffi::OsString::from("--output=");
+    output.push(cram);
+    let mut args: Vec<&std::ffi::OsStr> = vec!["view".as_ref(), "-C".as_ref(), "-T".as_ref()];
+    args.extend([fa.as_os_str(), &output]);
+    args.extend(view_opts.iter().map(std::ffi::OsStr::new));
+    args.push(sam.as_os_str());
+    samtools(&args)?;
+    samtools(&["index".as_ref(), cram.as_os_str()])
 }
 
 const UNPLACED: usize = 30;
@@ -104,7 +115,7 @@ fn via_record_buf(header: &sam::Header, rec: &RecordBuf) -> Result<BamRecord, Io
 #[test]
 fn direct_bam_encoding_matches_the_record_buf_path() -> TestResult {
     let dir = std::env::temp_dir().join(format!("tralala_cram_direct_{}", std::process::id()));
-    let Some((cram, fa)) = write_two_contig_cram(&dir, &["--output-fmt", "cram,version=3.0"])
+    let Some((cram, fa)) = write_two_contig_cram(&dir, &["--output-fmt", "cram,version=3.0"])?
     else {
         return Ok(()); // samtools unavailable
     };
@@ -168,7 +179,7 @@ fn queried_names(rdr: &mut CramIndexedReader, region: &Region) -> Result<Vec<Vec
 #[test]
 fn one_pass_fetch_matches_per_interval_queries_and_decodes_each_container_once() -> TestResult {
     let dir = std::env::temp_dir().join(format!("tralala_cram_unit_{}", std::process::id()));
-    let Some((cram, fa)) = write_two_contig_cram(&dir, &[]) else {
+    let Some((cram, fa)) = write_two_contig_cram(&dir, &[])? else {
         return Ok(()); // samtools unavailable
     };
     let start = crate::io_stats::thread_counts();
@@ -244,7 +255,7 @@ fn one_pass_fetch_matches_per_interval_queries_and_decodes_each_container_once()
 fn merged_fetch_gives_each_window_its_own_records_and_reads_only_its_containers() -> TestResult {
     let dir = std::env::temp_dir().join(format!("tralala_cram_plan_{}", std::process::id()));
     let opts = ["--output-fmt", "cram,version=3.1,seqs_per_slice=100"];
-    let Some((cram, fa)) = write_two_contig_cram(&dir, &opts) else {
+    let Some((cram, fa)) = write_two_contig_cram(&dir, &opts)? else {
         return Ok(()); // samtools unavailable
     };
     let wins = [
@@ -295,7 +306,7 @@ type TestResult = Result<(), Box<dyn std::error::Error>>;
 #[test]
 fn a_failed_fetch_releases_its_contig() -> TestResult {
     let dir = std::env::temp_dir().join(format!("tralala_cram_fail_{}", std::process::id()));
-    let Some((cram, fa)) = write_two_contig_cram(&dir, &[]) else {
+    let Some((cram, fa)) = write_two_contig_cram(&dir, &[])? else {
         return Ok(()); // samtools unavailable
     };
     let mut rdr = CramIndexedReader::open(&cram, &fa)?;

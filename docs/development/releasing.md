@@ -6,18 +6,19 @@ referee) pass before any of this.
 
 ## 1. Bump the version
 
-Change the version in the root `Cargo.toml` (`[workspace.package] version`) and the three tralala
-entries in `Cargo.lock`, nothing else:
+`scripts/release/version.sh` writes the version everywhere it is stated: the root `Cargo.toml`
+(`[workspace.package] version`), the three tralala entries in `Cargo.lock`, `CITATION.cff` (with the
+release date), the README badge, `docs/reference/cli.md` and `docs/user-guide/known-limits.md`.
 
 ```bash
-v=0.6.12
-sed -i -E "0,/^version = \"[^\"]+\"/s//version = \"$v\"/" Cargo.toml
-cargo update --workspace --offline     # rewrites tralala-cli, tralala-core, tralala-io only
-git diff --stat                        # Cargo.toml and Cargo.lock, 4 changed version lines
+v=X.Y.Z
+scripts/release/version.sh set "$v"    # date-released is today (UTC); or: set "$v" 2026-12-03
+git diff --stat                        # the six files above
 ```
 
-`zlib-rs` in `Cargo.lock` has a version number of the same shape (`0.6.x`). It is a dependency, not a
-tralala crate: do not edit it by hand or by a blanket search-and-replace.
+`scripts/check.sh` runs `version.sh check`, so a version changed in one place only fails the gate. A new
+page that states the current version is added to `places` in the script. Review the text of
+`known-limits.md` and rename the changelog's `Unreleased` section by hand.
 
 ```bash
 ./scripts/check.sh full
@@ -34,7 +35,7 @@ gh release create "v$v" --verify-tag --title "tralala $v" --notes-file notes.md
 ```
 
 The tag must equal the `Cargo.toml` version; the workflow fails otherwise. Create the release right
-after pushing the tag. The workflow needs 10-20 minutes and uploads to the existing release without
+after pushing the tag. The workflow runs the full gate, then builds for 10-20 minutes, and uploads to the existing release without
 touching its notes. If it finishes first, it creates the release with a short downloads table; then
 replace that text with `gh release edit "v$v" --notes-file notes.md`.
 
@@ -48,7 +49,9 @@ Apple silicon, glibc 2.17+. See docs/user-guide/installation.md to pick, verify 
 
 ## 3. The workflow
 
-For a `v*` tag it runs one build per archive, each on a runner of its own architecture:
+For a `v*` tag it first runs the full gate: the `Check` job of `ci.yml`, called on the tag. Nothing is built or
+uploaded unless it passes, and `ci.yml` does not run on the tag a second time. Then it runs one build per
+archive, each on a runner of its own architecture:
 
 | Archive | Runner | Build |
 | --- | --- | --- |
@@ -59,12 +62,19 @@ For a `v*` tag it runs one build per archive, each on a runner of its own archit
 
 Each build runs `scripts/release/package.sh` (release profile, `--locked`, `--features
 tralala-cli/cram`, binary + licenses + README + `packs/`) and `scripts/release/smoke.sh`: `tralala
-version` must print the tag's version, the shipped packs must validate, a `call` on the committed CRAM
-fixture must write its record, and a Linux binary must need no glibc newer than 2.17. Linux binaries
-are smoke-tested a second time inside a manylinux2014 (glibc 2.17) container. A last job writes
+version` must print the tag's version, the licence files must be there, the shipped packs must validate, a
+`call` on the committed CRAM fixtures must write its record, and a Linux binary must need no glibc newer
+than 2.17. Linux binaries are smoke-tested a second time inside a manylinux2014 (glibc 2.17) container. The
+default x86_64 binary also runs the [golden calls](README.md#golden-calls), the one test of the
+release profile (fat LTO). A last job writes
 `SHA256SUMS`, attests every archive's build provenance, and uploads the archives and `SHA256SUMS`.
 The attestation step is `continue-on-error`: GitHub refuses attestations on a user-owned private
 repository, so it is expected to fail (yellow) until the repository is public.
+
+`THIRD-PARTY-LICENSES.txt` holds the licence of every crate linked into the binary.
+`scripts/release/third-party-licenses.py` copies them from the crates' own sources, for the versions in
+`Cargo.lock`; a linked crate without a licence text fails the full gate. `COPYRIGHT-rust-std.html` is the
+notice file of the Rust standard library that the pinned toolchain ships.
 
 The macOS build is the only one billed at 10x on this private repository; it runs only in this
 workflow, never in CI.
@@ -77,7 +87,8 @@ Actions > Release > Run workflow, with `tag` set to e.g. `v0.6.11`, or:
 gh workflow run release.yml -R berntpopp/tralala -f tag=v0.6.11
 ```
 
-It checks out the tag, packages it with the current `scripts/release/` (so tags older than the
+It runs the gate on the tag; for a tag that already passed it, `-f skip_check=true` skips that (a new security
+advisory can fail an old tag). It then checks out the tag, packages it with the current `scripts/release/` (so tags older than the
 scripts can be rebuilt), and replaces assets of the same name on that release.
 
 ## 4. Verify the assets

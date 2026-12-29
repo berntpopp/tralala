@@ -33,7 +33,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::LocusCall;
+use super::{CalledAllele, LocusCall};
 use crate::catalog::{ChromClass, LocusSpec};
 use crate::num::{ln_neg_binomial_pmf, logsumexp, u32_to_f64};
 
@@ -248,6 +248,15 @@ fn depth_fit(
     Some(DepthFit { a, b, phi })
 }
 
+/// Whether `a` and `b` are one allele called twice, not two haplotypes of one length: a het whose
+/// alleles share their unit count but differ in class, bp or sequence has both its copies.
+pub(crate) fn one_allele(a: &CalledAllele, b: &CalledAllele) -> bool {
+    a.repcn == b.repcn
+        && a.branch_id == b.branch_id
+        && a.allele_bp == b.allele_bp
+        && a.alt_seq == b.alt_seq
+}
+
 /// `(observed / expected, P(X <= observed))` of a diploid long-read hom at an eligible locus
 /// (`INFO/HEMI_RATIO`, `HEMI_P`): with a [`DepthFit`] and the locus's flank `GC`, against its
 /// `GC`-expected depth under the fit's negative binomial; else against the median of the other
@@ -257,8 +266,9 @@ fn hom_depth_test(
     (depths, fit): (&[u32], Option<DepthFit>),
     p: &HemizygousParams,
 ) -> Option<(f64, f64)> {
+    let suspect = super::long::second_allele::SECOND_ALLELE_FLAG;
     let hom = match c.alleles.as_slice() {
-        [a, b] => a.repcn == b.repcn && a.branch_id == b.branch_id && !c.low_support,
+        [a, b] => one_allele(a, b) && !c.low_support && !c.str_flags.iter().any(|f| f == suspect),
         _ => false,
     };
     let n = depth(c, role);
@@ -271,8 +281,8 @@ fn hom_depth_test(
     hom.then(|| (u32_to_f64(n) / mean, depth_cdf(n, mean, phi)))
 }
 
-/// Rewrites each diploid long-read hom at an eligible locus (one allele, no low-support second
-/// allele) whose depth is `min_depth_ratio..=max_depth_ratio` of its expected depth
+/// Rewrites each diploid long-read hom at an eligible locus (one allele, no low-support or
+/// suspected second allele) whose depth is `min_depth_ratio..=max_depth_ratio` of its expected depth
 /// (its `GC`-expected depth with a sample fit, else the median of the other loci) and at most `max_diploid_p` likely for two copies, as one allele; every
 /// tested hom keeps its `(ratio, P)` in `hemi_test`. `eligible[i]`: [`eligible`] of `calls[i]`'s
 /// locus; `gc[i]`: its flank `GC` ([`HemizygousParams::gc_flank_bp`]; none past the slice's
@@ -297,8 +307,7 @@ pub fn mark_hemizygous(
         let ratio_ok = (p.min_depth_ratio..=p.max_depth_ratio).contains(&ratio);
         if ratio_ok && pv <= p.max_diploid_p {
             c.ploidy = 1;
-            c.alleles.truncate(1);
-            c.str_band.truncate(1);
+            c.keep_first_alleles(1);
             c.str_flags.push(HEMIZYGOUS_FLAG.to_owned());
         }
     }

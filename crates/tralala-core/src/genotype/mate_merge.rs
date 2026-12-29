@@ -51,6 +51,7 @@ fn build_merged_read(s1: &[u8], q1: &[u8], s2: &[u8], q2: &[u8], ov: usize) -> M
     let total = pref + s2.len();
     let mut seq = Vec::with_capacity(total);
     let mut qual = Vec::with_capacity(total);
+    let mut mismatches = 0;
     seq.extend_from_slice(&s1[..pref]);
     qual.extend_from_slice(&q1[..pref.min(q1.len())]);
     qual.resize(seq.len(), 30);
@@ -60,6 +61,7 @@ fn build_merged_read(s1: &[u8], q1: &[u8], s2: &[u8], q2: &[u8], ov: usize) -> M
         let b2 = normalize_base(s2[i]);
         let qa = q1.get(pref + i).copied().unwrap_or(30);
         let qb = q2.get(i).copied().unwrap_or(30);
+        mismatches += usize::from(b1 != b2);
         // `Opus C4`: matching overlap bases take `max(q1, q2)` — NEVER `q1 + q2`!
         let (b, q) = if b1 == b2 {
             (b1, qa.max(qb))
@@ -81,6 +83,7 @@ fn build_merged_read(s1: &[u8], q1: &[u8], s2: &[u8], q2: &[u8], ov: usize) -> M
         seq,
         qual,
         overlap_bounds: (pref, pref + ov),
+        mismatches,
     }
 }
 
@@ -90,6 +93,24 @@ pub(crate) struct MergedMateRead {
     pub(crate) seq: Vec<u8>,
     pub(crate) qual: Vec<u8>,
     pub(crate) overlap_bounds: (usize, usize),
+    /// Bases of the overlap the mates disagree on.
+    pub(crate) mismatches: usize,
+}
+
+/// Whether the mates' repeat ends only look alike: they disagree on a base (`mismatches`) of an
+/// overlap `ov` under twice the shortest one, and fewer than `min_flank_bp` of it lie outside the
+/// `tract` they would enclose (both `[start, end)` on the merged read). In a longer overlap one
+/// wrong base is a sequencing error. In a fixed-end library every pair of the allele then
+/// merges: `HFG_HOXA13-I` 25/95 enclosed 5 units through 17 bp, 1 of flank and 1 wrong.
+pub(crate) fn chance_overlap(
+    mismatches: usize,
+    ov: (usize, usize),
+    tract: (usize, usize),
+    min_flank_bp: usize,
+) -> bool {
+    let bp = ov.1.saturating_sub(ov.0);
+    let inside = ov.1.min(tract.1).saturating_sub(ov.0.max(tract.0));
+    mismatches > 0 && bp < 2 * MIN_MATE_OVERLAP_BP && bp.saturating_sub(inside) < min_flank_bp
 }
 
 fn mate_order_key(r: &RawReadRecord) -> (bool, u16, i32, i64, &[u8], &[u8]) {
@@ -176,7 +197,10 @@ pub(crate) fn template_mate_order(a: &RawReadRecord, b: &RawReadRecord) -> std::
 
 #[cfg(test)]
 mod tests {
-    use super::{find_unique_suffix_prefix_overlap, merge_overlapping_mates, template_mate_order};
+    use super::{
+        chance_overlap, find_unique_suffix_prefix_overlap, merge_overlapping_mates,
+        template_mate_order,
+    };
     use crate::genotype::types::RawReadRecord;
     use crate::rng::RngStream;
 
@@ -216,6 +240,15 @@ mod tests {
         head.push(junction);
         let s2 = [&head[..], &flank[100..180]].concat();
         assert_eq!(find_unique_suffix_prefix_overlap(&s1, &s2), None);
+    }
+
+    #[test]
+    fn only_a_misread_overlap_with_little_flank_is_a_chance_one() {
+        // 17 bp overlap, 1 of flank; without a wrong base; with 8 bp of flank; 72 bp of overlap.
+        assert!(chance_overlap(1, (133, 150), (134, 150), 8));
+        assert!(!chance_overlap(0, (133, 150), (134, 150), 8));
+        assert!(!chance_overlap(1, (126, 150), (134, 150), 8));
+        assert!(!chance_overlap(1, (78, 150), (79, 172), 8));
     }
 
     #[test]

@@ -10,7 +10,7 @@
 
 use super::{
     AllocatedIrrEvidence, ModelTables, PosteriorSummary, RidgeSummary, compute_ridge_and_cis,
-    short_lower_bound::solve_short_posterior,
+    short_lower_bound::{solve_short_posterior, solve_tempered_posterior},
 };
 use crate::catalog::LocusSpec;
 use crate::genotype::calibrate::SampleProfile;
@@ -56,7 +56,8 @@ pub(super) fn solve_guarded(
         .iter()
         .any(|f| !f.class_fit.is_empty());
     let voted = scored.then(|| {
-        let (tbl, post, _) = solve(frags);
+        let (tbl, post, _) =
+            solve_tempered_posterior((ploidy, locus), (branches, frags), profile, ctx);
         ranked_branches(&tbl, &post, branches)
     });
     // Only a scored locus needs a vote-free copy; elsewhere `frags` is already vote-free.

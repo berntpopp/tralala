@@ -7,13 +7,13 @@
 
 use super::LongCensoredParams;
 use crate::genotype::types::CalledAllele;
-use crate::num::{f64_to_u32_clamped, u32_to_f64, usize_to_f64};
+use crate::num::{u32_to_f64, usize_to_f64};
 
 /// Median and CI of a Kaplan-Meier fit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct KmMedian {
-    /// Median, interpolated between the event times around one half; `None` when the curve
-    /// never falls to one half (the longest reads are censored).
+    /// Right-continuous step median `inf { t : S(t) <= 0.5 }`; `None` when the curve never falls
+    /// to one half (the longest reads are censored).
     pub median: Option<u32>,
     /// Brookmeyer-Crowley low: the first event time whose survival is within `z` Greenwood SEs
     /// of one half.
@@ -28,7 +28,6 @@ pub(super) fn km_median(exact: &[u32], censored: &[u32], z: f64) -> KmMedian {
     obs.extend(censored.iter().map(|&t| (t, true)));
     obs.sort_unstable();
     let (mut at_risk, mut surv, mut greenwood) = (obs.len(), 1.0_f64, 0.0_f64);
-    let mut prev: Option<(u32, f64)> = None;
     let mut out = KmMedian {
         median: None,
         lo: None,
@@ -46,7 +45,7 @@ pub(super) fn km_median(exact: &[u32], censored: &[u32], z: f64) -> KmMedian {
             }
             let se = s_new * greenwood.sqrt();
             if out.median.is_none() && s_new <= 0.5 {
-                out.median = Some(prev.map_or(time, |p0| interpolate(p0, (time, s_new))));
+                out.median = Some(time);
             }
             if out.lo.is_none() && s_new - z * se <= 0.5 {
                 out.lo = Some(time);
@@ -54,18 +53,12 @@ pub(super) fn km_median(exact: &[u32], censored: &[u32], z: f64) -> KmMedian {
             if out.hi.is_none() && s_new + z * se < 0.5 {
                 out.hi = Some(time);
             }
-            (surv, prev) = (s_new, Some((time, s_new)));
+            surv = s_new;
         }
         at_risk -= n_tied;
         pos += n_tied;
     }
     out
-}
-
-/// Time at which the survival line from `(t0, s0)` to `(t1, s1)` crosses one half.
-fn interpolate((t0, s0): (u32, f64), (t1, s1): (u32, f64)) -> u32 {
-    let frac = ((s0 - 0.5) / (s0 - s1).max(f64::EPSILON)).clamp(0.0, 1.0);
-    f64_to_u32_clamped((u32_to_f64(t0) + frac * u32_to_f64(t1 - t0)).round())
 }
 
 /// Resizes the expanded allele `a` from its spanning reads (those of `spanning`, sorted, within
@@ -111,8 +104,12 @@ pub(super) fn somatic_km_size(
     // defined median is an estimate; the censored-read fallback stays a `LOWER_BOUND_SIZE`.
     a.alt_seq = None;
     a.km_sized = km.median.is_some();
+    // How the added units split between several motifs is unknown: `MC` empty, as for a
+    // censored-only allele (a stale split would undo the size in `catalog_mc`).
     if let [only] = a.motif_counts.as_mut_slice() {
         *only = median;
+    } else {
+        a.motif_counts.clear();
     }
     a.somatic_sd = a.somatic_sd.or_else(|| Some(sample_sd(&exact)));
 }
@@ -127,7 +124,42 @@ fn sample_sd(units: &[u32]) -> f64 {
 
 #[cfg(test)]
 mod tests {
-    use super::km_median;
+    use super::{LongCensoredParams, km_median, somatic_km_size};
+    use crate::genotype::types::{CalledAllele, UnitSpread};
+
+    /// A somatic allele called 600 units with `motif_counts`, resized from its reads.
+    fn resized(motif_counts: Vec<u32>) -> CalledAllele {
+        let span: Vec<u32> = (0..8).map(|i| 500 + 25 * i).collect();
+        let mut a = CalledAllele {
+            repcn: 600,
+            ci_lo: 580,
+            ci_hi: 620,
+            allele_bp: 1_800,
+            motif_counts,
+            branch_id: "default".to_owned(),
+            alt_seq: Some(b"CAG".repeat(600)),
+            class_resolved: true,
+            purity: Some(1.0),
+            somatic_sd: Some(60.0),
+            cpg_meth: None,
+            spread: UnitSpread::from_sorted(&span),
+            km_sized: false,
+        };
+        let cens = [620, 700, 710, 720, 730, 740, 750, 760, 770, 780];
+        somatic_km_size(&mut a, (&span, &cens), 3, LongCensoredParams::DEFAULT);
+        a
+    }
+
+    /// The resize moves a one-motif `MC` with `REPCN`; a multi-motif one no longer sums to it
+    /// and how the added units split is unknown, so it is dropped (HTT 853 with `MC` `787_7`).
+    #[test]
+    fn resized_allele_keeps_no_stale_motif_split() {
+        let one = resized(vec![600]);
+        assert!(one.repcn > 600, "{one:?}");
+        assert_eq!(one.motif_counts, vec![one.repcn]);
+        let two = resized(vec![593, 7]);
+        assert_eq!((two.repcn, two.motif_counts), (one.repcn, Vec::new()));
+    }
 
     /// No censoring: the median of 1..=4 interpolates to 2 (S 0.75 at 1, 0.5 at 2).
     #[test]
@@ -141,5 +173,13 @@ mod tests {
         assert_eq!(km_median(&[10], &[20, 30], 1.96).median, None);
         let m = km_median(&[10, 40, 50], &[20, 30, 35], 1.96).median;
         assert!(m.is_some_and(|m| m > 30), "{m:?}");
+    }
+
+    /// Regression (#9b): right-continuous KM step median `inf { t : S(t) <= 0.5 }` does not
+    /// linearly interpolate across event or censored gaps.
+    #[test]
+    fn km_median_is_right_continuous_step_function() {
+        assert_eq!(km_median(&[1, 10, 11], &[], 1.96).median, Some(10));
+        assert_eq!(km_median(&[10, 100], &[20, 30, 90], 1.96).median, Some(100));
     }
 }

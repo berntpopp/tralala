@@ -16,7 +16,7 @@ use std::collections::BTreeSet;
 use serde::{Deserialize, Serialize};
 
 use crate::clinical::ClinicalSpec;
-use crate::genotype::types::{CalledAllele, LocusJob, RawReadRecord};
+use crate::genotype::types::{AssayMode, CalledAllele, LocusJob};
 use crate::num::usize_to_f64;
 use crate::seq::revcomp_bytes;
 
@@ -119,6 +119,8 @@ pub(crate) struct MotifDepth {
     pub(crate) read_len: f64,
     pub(crate) insert_mean: f64,
     pub(crate) insert_sd: f64,
+    /// The assay, for its duplicate rule ([`locus_reads`]).
+    pub(crate) assay: AssayMode,
 }
 
 impl MotifDepth {
@@ -134,6 +136,7 @@ impl MotifDepth {
                 profile.insert_mean
             },
             insert_sd: profile.insert_sd,
+            assay: profile.assay,
         }
     }
 
@@ -165,6 +168,10 @@ impl MotifDepth {
     }
 }
 
+#[path = "class_motif_reads.rs"]
+mod evidence_reads;
+use evidence_reads::locus_reads;
+
 /// A read's `(qname, seq)`.
 type NamedSeq<'a> = (&'a [u8], &'a [u8]);
 
@@ -182,6 +189,16 @@ fn run_at(seq: &[u8], i: usize, unit: &[u8], need: usize, errs: usize) -> bool {
             .any(|&s| run_at(seq, i + s, unit, need - 1, errs - 1))
 }
 
+/// Whether `seq` holds `n` consecutive units of any rotation in `doubled` (`[m, m]`, len `2*k`).
+fn has_run_strand(seq: &[u8], doubled: &[u8], (k, n, errs): (usize, usize, usize)) -> bool {
+    (0..k).any(|r| {
+        let unit = &doubled[r..r + k];
+        // A run starts on an exact unit: a broken first unit would be any k bases.
+        (0..=seq.len() - k)
+            .any(|i| &seq[i..i + k] == unit && (n <= 1 || run_at(seq, i + k, unit, n - 1, errs)))
+    })
+}
+
 /// Whether `seq` holds `n` consecutive units of `motif` in any phase, on either strand, `errs`
 /// of them broken.
 fn has_run(seq: &[u8], motif: &[u8], n: usize, errs: usize) -> bool {
@@ -189,15 +206,30 @@ fn has_run(seq: &[u8], motif: &[u8], n: usize, errs: usize) -> bool {
     if k == 0 || seq.len() < k * n {
         return false;
     }
-    [motif.to_vec(), revcomp_bytes(motif)].iter().any(|m| {
-        (0..k).any(|r| {
-            let unit = [&m[r..], &m[..r]].concat();
-            // A run starts on an exact unit: a broken first unit would be any k bases.
-            (0..=seq.len() - k).any(|i| {
-                seq.get(i..i + k) == Some(unit.as_slice()) && run_at(seq, i, &unit, n, errs)
-            })
-        })
-    })
+    if k <= 16 {
+        let mut buf = [0_u8; 32];
+        buf[..k].copy_from_slice(motif);
+        buf[k..2 * k].copy_from_slice(motif);
+        if has_run_strand(seq, &buf[..2 * k], (k, n, errs)) {
+            return true;
+        }
+        for (i, &b) in motif.iter().rev().enumerate() {
+            let c = crate::seq::complement_base(b);
+            (buf[i], buf[k + i]) = (c, c);
+        }
+        return has_run_strand(seq, &buf[..2 * k], (k, n, errs));
+    }
+    let mut doubled = Vec::with_capacity(2 * k);
+    doubled.extend_from_slice(motif);
+    doubled.extend_from_slice(motif);
+    if has_run_strand(seq, &doubled, (k, n, errs)) {
+        return true;
+    }
+    let rc = revcomp_bytes(motif);
+    doubled.clear();
+    doubled.extend_from_slice(&rc);
+    doubled.extend_from_slice(&rc);
+    has_run_strand(seq, &doubled, (k, n, errs))
 }
 
 /// Every class of `spec` whose every motif `seq` shows as a run of `n` units (`errs` broken):
@@ -206,53 +238,6 @@ fn classes_in<'a>(spec: &'a ClinicalSpec, seq: &[u8], n: usize, errs: usize) -> 
     (spec.classes.iter())
         .filter(|c| !c.motifs.is_empty() && c.motifs.iter().all(|m| has_run(seq, m, n, errs)))
         .map(|c| c.id.as_str())
-        .collect()
-}
-
-/// Whether `r` is locus evidence: placed in the window (uniquely, or with its mate there), or
-/// an in-repeat read whose mate is there; unplaced pairs (FASTQ baiting) count too. Sink-tract
-/// pairs placed elsewhere and `MAPQ` 0 reads of another `AAATG` locus do not.
-fn at_locus(r: &RawReadRecord, (lo, hi): (i64, i64)) -> bool {
-    let inside = |p: i64| p >= lo && p < hi;
-    let placed_here = r.pos0 >= 0 && r.end0 > lo && r.pos0 < hi;
-    (r.pos0 < 0 && r.next_pos0 < 0) || (placed_here && r.mapq > 0) || inside(r.next_pos0)
-}
-
-/// The bases of `r` over the repeat `span`: a read aligned over the window, over its alignment
-/// to the repeat plus the soft clips beside it (the expansion's bases); any other (an in-repeat
-/// mate placed elsewhere, an unplaced read) whole. Flank tracts are no class: RFC1's flank holds
-/// an imperfect `AAGAG` run, and a long read's far bases other loci's.
-fn repeat_part(r: &RawReadRecord, win: (i64, i64), span: (u64, u64)) -> &[u8] {
-    let here = r.pos0 >= 0 && r.end0 > win.0 && r.pos0 < win.1;
-    let len = r.seq.len();
-    let [lead, trail] = [r.lead_soft_clip, r.trail_soft_clip].map(|c| (c as usize).min(len));
-    // Aligned wholly beside the repeat: only the clip that reaches into it.
-    if here && u64::try_from(r.end0).is_ok_and(|x| x <= span.0) {
-        return r.seq.get(len - trail..).unwrap_or(&r.seq);
-    }
-    if here && u64::try_from(r.pos0).is_ok_and(|x| x >= span.1) {
-        return r.seq.get(..lead).unwrap_or(&r.seq);
-    }
-    let Some((mut b, mut e)) = here
-        .then(|| r.project_ref_span_to_query(span.0, span.1))
-        .flatten()
-    else {
-        return &r.seq;
-    };
-    if u64::try_from(r.pos0).is_ok_and(|p| p >= span.0) {
-        (b, e) = (0, e.max(lead));
-    }
-    if u64::try_from(r.end0).is_ok_and(|x| x <= span.1) {
-        (b, e) = (b.min(len.saturating_sub(trail)), len);
-    }
-    r.seq.get(b..e).unwrap_or(&r.seq)
-}
-
-/// `(qname, repeat bases)` ([`repeat_part`]) of the non-duplicate locus-evidence reads of `win`.
-fn locus_reads(reads: &[RawReadRecord], win: (i64, i64), span: (u64, u64)) -> Vec<NamedSeq<'_>> {
-    (reads.iter())
-        .filter(|r| !r.is_duplicate() && at_locus(r, win))
-        .map(|r| (r.qname.as_slice(), repeat_part(r, win, span)))
         .collect()
 }
 
@@ -461,7 +446,7 @@ pub(crate) fn apply(job: &LocusJob<'_>, alleles: &mut [CalledAllele]) -> MotifCa
         .map(|x| i64::try_from(x).unwrap_or(i64::MAX));
     let pad = job.class_motif.repeat_pad_bp;
     let span = (job.locus.start0.saturating_sub(pad), job.locus.end + pad);
-    let reads = locus_reads(job.reads, (lo, hi), span);
+    let reads = locus_reads((job.reads, job.depth.assay), (lo, hi), span);
     let default_max = job
         .locus
         .branches

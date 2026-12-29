@@ -4,7 +4,9 @@
 # The `cram` feature is on. Linux targets link with cargo-zigbuild against the glibc of
 # GLIBC_FLOOR (default 2.17), so the binary runs on that glibc or later. VERSION defaults to
 # the workspace version. The archive holds the binary, the licenses, README.md and packs/
-# (`call -p` reads packs from disk; none are built into the binary). Licenses: LICENSE (MIT) and LICENSE-DATA.
+# (`call -p` reads packs from disk; none are built into the binary). Licenses: LICENSE (MIT),
+# LICENSE-DATA, and the notices of what is linked in: THIRD-PARTY-LICENSES.txt (the crates) and
+# COPYRIGHT-rust-std.html (the Rust standard library, as the toolchain ships it).
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -31,5 +33,7 @@ rm -rf "dist/${stem}" "dist/${stem}.tar.gz"
 mkdir -p "dist/${stem}"
 cp "${TARGET_DIR}/${TARGET}/release/tralala" LICENSE LICENSE-DATA README.md "dist/${stem}/"
 cp -R packs "dist/${stem}/packs"
+scripts/release/third-party-licenses.py "${TARGET}" "dist/${stem}/THIRD-PARTY-LICENSES.txt"
+cp "$(rustc --print sysroot)/share/doc/rust/COPYRIGHT-library.html" "dist/${stem}/COPYRIGHT-rust-std.html"
 tar -C dist -czf "dist/${stem}.tar.gz" "${stem}"
 echo "dist/${stem}.tar.gz"

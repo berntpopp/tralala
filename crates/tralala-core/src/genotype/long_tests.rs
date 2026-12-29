@@ -1,9 +1,10 @@
 //! Unit tests for long-read thinning and flank anchoring.
 
 use super::*;
+use crate::automaton::DecompositionResult;
 use crate::genotype::fragment_anchor::locate_read_anchors;
 use crate::genotype::params::ShortModelParams;
-use crate::genotype::types::AssayMode;
+use crate::genotype::types::{AssayMode, RawReadRecord};
 use crate::num::stride_keep;
 
 /// Model params as a long-read sample sees them (long-read low-quality gate).
@@ -509,7 +510,7 @@ pub(super) fn split_sizes(
     let mode = (TechMode::HiFi, assay);
     let p = ShortModelParams::default();
     let phase = phase_diploid_spanning(&obs, &locus, crate::catalog::Karyotype::Xx, mode, &p);
-    Ok(supported_split(&obs, &phase, (mode.1, &p)).map(|(a, b)| {
+    Ok(supported_split(&obs, &phase, (mode, &p)).map(|(a, b)| {
         let (lo, hi) = if a[0].decomp.repcn < b[0].decomp.repcn {
             (a, b)
         } else {

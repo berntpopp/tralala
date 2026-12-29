@@ -3,279 +3,24 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use rustc_hash::{FxHashMap, FxHashSet};
+use rayon::prelude::*;
+use rustc_hash::FxHashMap;
 use tralala_core::catalog::LocusSpec;
 use tralala_core::genotype::sink_gate::PureIrrParams;
-use tralala_core::genotype::{GlobalIrrPool, LocusRefContext, RawReadRecord, ReadBag};
+use tralala_core::genotype::{GlobalIrrPool, HeldRead, LocusRefContext, RawReadRecord, ReadBag};
 use tralala_core::seq::{for_each_canonical_kmer, revcomp_bytes};
 
 use crate::error::IoError;
-use crate::fastq::{FastqReader, FastqRecordView, PairedFastqReader};
+use crate::fastq::{FastqBatch, FastqReader, FastqRecordView, PairedFastqReader};
+use crate::harvest::bait_index::{BAIT_K, GlobalFastqBaitIndex, build_global_fastq_index};
+use crate::harvest::read_ahead::{BATCH_BASES, BATCH_READS, for_each_batch};
 use crate::harvest::sink::{
     CatalogMotifTable, best_catalog_motif_purity, compile_catalog_motif_table, count_irr_pair,
     pair_pure_irr,
 };
 
-const BAIT_K: usize = 21;
-const FLANK_BAIT_BP: usize = 1_500;
-const MAX_BAIT_DIMER_UNITS: usize = 32;
-// ponytail: a flank k-mer shared by > 4 catalog loci (Alu/L1) is treated as non-unique; this only
-// approximates genome-wide uniqueness, so switch to a FASTA-wide k-mer count if flank depth inflates.
-const MAX_BAIT_LOCI: usize = 4;
-
-/// One `(k-mer, locus)` bait: the locus and its unique flank placement `(ref_pos0, is_rc)`, if any.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct BaitEntry {
-    locus: u32,
-    place: Option<(i64, bool)>,
-}
-
-/// Packed map value: `SIDE_TAG` set = `(len << SIDE_LEN_SHIFT) | offset` into `side`; clear = one
-/// inline entry `HAS_POS | RC_BIT | pos << 32 | locus` (`pos < INLINE_POS_LIMIT`).
-const SIDE_TAG: u64 = 1 << 63;
-const HAS_POS: u64 = 1 << 62;
-const RC_BIT: u64 = 1 << 61;
-const INLINE_POS_LIMIT: u64 = 1 << 29;
-const SIDE_LEN_SHIFT: u32 = 40;
-const SIDE_OFF_MASK: u64 = (1 << SIDE_LEN_SHIFT) - 1;
-
-struct GlobalFastqBaitIndex {
-    /// Flank and fixed-segment `21`-mers only; motif `k`-mers never route a read to a locus.
-    /// Every k-mer is kept for placement; routing skips those shared by `> MAX_BAIT_LOCI` loci.
-    kmers: FxHashMap<u64, u64>,
-    /// Multi-locus (or non-inlinable) entry groups, each ascending by locus.
-    side: Vec<BaitEntry>,
-    /// Catalog motif / dimer `21`-mers gating the pure-repeat global `IRR` check.
-    motif_kmers: FxHashSet<u64>,
-}
-
-fn pack_inline(e: BaitEntry) -> Option<u64> {
-    let Some((pos, rc)) = e.place else {
-        return Some(u64::from(e.locus));
-    };
-    let p = u64::try_from(pos).ok().filter(|&p| p < INLINE_POS_LIMIT)?;
-    Some(u64::from(e.locus) | HAS_POS | (p << 32) | if rc { RC_BIT } else { 0 })
-}
-
-fn unpack_inline(v: u64) -> BaitEntry {
-    let pos = i64::try_from((v >> 32) & (INLINE_POS_LIMIT - 1)).unwrap_or(0);
-    BaitEntry {
-        locus: u32::try_from(v & u64::from(u32::MAX)).unwrap_or(u32::MAX),
-        place: (v & HAS_POS != 0).then_some((pos, v & RC_BIT != 0)),
-    }
-}
-
-impl GlobalFastqBaitIndex {
-    fn side_group(&self, v: u64) -> &[BaitEntry] {
-        let off = usize::try_from(v & SIDE_OFF_MASK).unwrap_or(usize::MAX);
-        let len = usize::try_from((v & !SIDE_TAG) >> SIDE_LEN_SHIFT).unwrap_or(0);
-        self.side.get(off..off.saturating_add(len)).unwrap_or(&[])
-    }
-
-    /// All `(locus, placement)` entries of `kmer`, ascending by locus.
-    fn entries(&self, kmer: u64) -> Option<impl Iterator<Item = BaitEntry> + '_> {
-        let v = *self.kmers.get(&kmer)?;
-        let (one, many) = if v & SIDE_TAG == 0 {
-            (Some(unpack_inline(v)), &[][..])
-        } else {
-            (None, self.side_group(v))
-        };
-        Some(one.into_iter().chain(many.iter().copied()))
-    }
-
-    /// Loci a read `kmer` routes to (`None` when unknown or shared by `> MAX_BAIT_LOCI` loci).
-    fn routing(&self, kmer: u64) -> Option<impl Iterator<Item = BaitEntry> + '_> {
-        let v = *self.kmers.get(&kmer)?;
-        if v & SIDE_TAG != 0 && self.side_group(v).len() > MAX_BAIT_LOCI {
-            return None;
-        }
-        self.entries(kmer)
-    }
-
-    /// Unique flank placement of `kmer` within the flanks of `locus`.
-    fn placement(&self, kmer: u64, locus: usize) -> Option<(i64, bool)> {
-        let locus = u32::try_from(locus).ok()?;
-        let v = *self.kmers.get(&kmer)?;
-        if v & SIDE_TAG == 0 {
-            let e = unpack_inline(v);
-            return if e.locus == locus { e.place } else { None };
-        }
-        let g = self.side_group(v);
-        let i = g.binary_search_by_key(&locus, |e| e.locus).ok()?;
-        g.get(i).and_then(|e| e.place)
-    }
-}
-
-/// Adds `e` for `kmer` unless its locus already holds it; spills to `multi` beyond one locus.
-fn add_bait_entry(
-    kmers: &mut FxHashMap<u64, u64>,
-    multi: &mut Vec<Vec<BaitEntry>>,
-    kmer: u64,
-    e: BaitEntry,
-) {
-    let spill = |multi: &mut Vec<Vec<BaitEntry>>, group: Vec<BaitEntry>| {
-        multi.push(group);
-        SIDE_TAG | u64::try_from(multi.len() - 1).unwrap_or(SIDE_OFF_MASK)
-    };
-    match kmers.entry(kmer) {
-        std::collections::hash_map::Entry::Vacant(slot) => {
-            slot.insert(pack_inline(e).unwrap_or_else(|| spill(multi, vec![e])));
-        }
-        std::collections::hash_map::Entry::Occupied(mut slot) => {
-            let v = *slot.get();
-            if v & SIDE_TAG == 0 {
-                let old = unpack_inline(v);
-                if old.locus != e.locus {
-                    slot.insert(spill(multi, vec![old, e]));
-                }
-            } else if let Some(g) = usize::try_from(v & SIDE_OFF_MASK)
-                .ok()
-                .and_then(|i| multi.get_mut(i))
-                && g.last().map(|x| x.locus) != Some(e.locus)
-            {
-                g.push(e);
-            }
-        }
-    }
-}
-
-/// Rewrites build-time `multi` indices into `(len, offset)` groups of one flat side slice.
-fn flatten_side(
-    kmers: &mut FxHashMap<u64, u64>,
-    mut multi: Vec<Vec<BaitEntry>>,
-) -> Result<Vec<BaitEntry>, IoError> {
-    let mut side = Vec::with_capacity(multi.iter().map(Vec::len).sum());
-    for v in kmers.values_mut().filter(|v| **v & SIDE_TAG != 0) {
-        let group = usize::try_from(*v & SIDE_OFF_MASK)
-            .ok()
-            .and_then(|i| multi.get_mut(i))
-            .map(std::mem::take)
-            .unwrap_or_default();
-        let (Ok(off), Ok(len)) = (u64::try_from(side.len()), u64::try_from(group.len())) else {
-            return Err(bait_capacity_error());
-        };
-        if off > SIDE_OFF_MASK || len >= 1 << (63 - SIDE_LEN_SHIFT) {
-            return Err(bait_capacity_error());
-        }
-        *v = SIDE_TAG | (len << SIDE_LEN_SHIFT) | off;
-        side.extend(group);
-    }
-    Ok(side)
-}
-
-fn bait_capacity_error() -> IoError {
-    IoError::Core(tralala_core::error::CoreError::InvalidCatalog(
-        "catalog exceeds the FASTQ bait index capacity".to_owned(),
-    ))
-}
-
-type FlankSpans = ((usize, usize), (usize, usize));
-
-fn locus_flank_spans(locus: &LocusSpec, ref_ctx: &LocusRefContext) -> FlankSpans {
-    let rel_beg = usize::try_from(locus.start0.saturating_sub(ref_ctx.win_start0)).unwrap_or(0);
-    let rel_end = usize::try_from(locus.end.saturating_sub(ref_ctx.win_start0))
-        .unwrap_or(rel_beg)
-        .min(ref_ctx.ref_window.len());
-    let left_beg = rel_beg.saturating_sub(FLANK_BAIT_BP);
-    let right_end = (rel_end + FLANK_BAIT_BP).min(ref_ctx.ref_window.len());
-    ((left_beg, rel_beg), (rel_end, right_end))
-}
-
-fn collect_locus_anchor_baits<'a>(
-    locus: &'a LocusSpec,
-    ref_ctx: &'a LocusRefContext,
-    spans: FlankSpans,
-) -> Vec<&'a [u8]> {
-    let mut bait_seqs: Vec<&[u8]> = Vec::new();
-    for (beg, end) in [spans.0, spans.1] {
-        if beg < end {
-            bait_seqs.push(&ref_ctx.ref_window[beg..end]);
-        }
-    }
-    for branch in &locus.branches {
-        for seg in &branch.segments {
-            if let tralala_core::catalog::CompiledSegment::Fixed { seq, .. } = seg
-                && seq.len() >= BAIT_K
-            {
-                bait_seqs.push(seq);
-            }
-        }
-    }
-    bait_seqs
-}
-
-fn collect_locus_motif_baits(locus: &LocusSpec) -> Vec<Vec<u8>> {
-    let mut bait_seqs: Vec<Vec<u8>> = Vec::new();
-    for motif in &locus.motifs_ref_oriented {
-        if !motif.is_empty() {
-            let reps = (BAIT_K * 2).div_ceil(motif.len()).max(2);
-            bait_seqs.push(motif.repeat(reps));
-        }
-    }
-    if locus.motifs_ref_oriented.len() >= 2 {
-        append_motif_dimer_baits(&locus.motifs_ref_oriented, &mut bait_seqs);
-    }
-    bait_seqs
-}
-
-fn append_motif_dimer_baits(motifs: &[Vec<u8>], bait_seqs: &mut Vec<Vec<u8>>) {
-    let ext: Vec<Vec<u8>> = motifs
-        .iter()
-        .filter(|m| !m.is_empty())
-        .take(MAX_BAIT_DIMER_UNITS)
-        .map(|m| m.repeat(BAIT_K.div_ceil(m.len())))
-        .collect();
-    for (i, u1) in ext.iter().enumerate() {
-        for (j, u2) in ext.iter().enumerate() {
-            if i != j {
-                let mut dimer = Vec::with_capacity(u1.len() + u2.len());
-                dimer.extend_from_slice(u1);
-                dimer.extend_from_slice(u2);
-                bait_seqs.push(dimer);
-            }
-        }
-    }
-}
-
-fn build_global_fastq_index(
-    loci: &[LocusSpec],
-    ref_contexts: &[LocusRefContext],
-) -> Result<GlobalFastqBaitIndex, IoError> {
-    let mut kmers: FxHashMap<u64, u64> = FxHashMap::default();
-    let mut multi: Vec<Vec<BaitEntry>> = Vec::new();
-    let mut motif_kmers: FxHashSet<u64> = FxHashSet::default();
-
-    for (loc_idx, (locus, ref_ctx)) in loci.iter().zip(ref_contexts).enumerate() {
-        let loc_u32 = u32::try_from(loc_idx).map_err(|_| {
-            IoError::Core(tralala_core::error::CoreError::InvalidCatalog(
-                "catalog exceeds u32::MAX loci".to_owned(),
-            ))
-        })?;
-        let spans = locus_flank_spans(locus, ref_ctx);
-        let flanks = index_unique_flank_kmers(ref_ctx, spans.0, spans.1);
-        for seq in collect_locus_anchor_baits(locus, ref_ctx, spans) {
-            for_each_canonical_kmer(seq, BAIT_K, |_, kmer, _| {
-                let place = flanks.get(&kmer).copied().flatten();
-                let e = BaitEntry {
-                    locus: loc_u32,
-                    place,
-                };
-                add_bait_entry(&mut kmers, &mut multi, kmer, e);
-            });
-        }
-        for seq in collect_locus_motif_baits(locus) {
-            for_each_canonical_kmer(&seq, BAIT_K, |_, kmer, _| {
-                motif_kmers.insert(kmer);
-            });
-        }
-    }
-    let side = flatten_side(&mut kmers, multi)?;
-    Ok(GlobalFastqBaitIndex {
-        kmers,
-        side,
-        motif_kmers,
-    })
-}
+/// Reads or pairs per parallel task: each task sets up a stamp per locus.
+const MIN_SCORED_PER_TASK: usize = 512;
 
 struct CandidateScratch {
     stamps: Vec<u32>,
@@ -328,27 +73,6 @@ impl CandidateScratch {
     }
 }
 
-fn index_unique_flank_kmers(
-    ref_ctx: &LocusRefContext,
-    left_span: (usize, usize),
-    right_span: (usize, usize),
-) -> FxHashMap<u64, Option<(i64, bool)>> {
-    let mut map: FxHashMap<u64, Option<(i64, bool)>> = FxHashMap::default();
-    let win_base = i64::try_from(ref_ctx.win_start0).unwrap_or(0);
-    for (beg, end) in [left_span, right_span] {
-        if beg >= end || end > ref_ctx.ref_window.len() {
-            continue;
-        }
-        for_each_canonical_kmer(&ref_ctx.ref_window[beg..end], BAIT_K, |off, kmer, is_rc| {
-            let g_pos = win_base + i64::try_from(beg + off).unwrap_or(0);
-            map.entry(kmer)
-                .and_modify(|e| *e = None)
-                .or_insert(Some((g_pos, is_rc)));
-        });
-    }
-    map
-}
-
 fn infer_flank_placement(
     seq: &[u8],
     index: &GlobalFastqBaitIndex,
@@ -375,7 +99,7 @@ fn infer_flank_placement(
     votes
         .into_iter()
         .filter(|&(_, cnt)| cnt >= 2)
-        .max_by_key(|&(_, cnt)| cnt)
+        .max_by_key(|&((pos, rc), cnt)| (cnt, std::cmp::Reverse(pos), rc))
         .map(|(placement, _)| placement)
 }
 
@@ -493,14 +217,15 @@ struct PairedFastqEnv<'a> {
 }
 
 /// Harvests single-end or long-read `FASTQ` (`--fastq`) or paired-end `FASTQ` (`--fastq` + `--fastq2`)
-/// across `loci` using an inverted `21`-mer bait index (`O(read_len)` per read).
+/// across `loci` using an inverted `21`-mer bait index (`O(read_len)` per read). Also returns a
+/// note if both files state the same mate number ([`PairedFastqReader::same_mate_note`]).
 pub fn harvest_fastq_files(
     fastq1: &Path,
     fastq2: Option<&Path>,
     loci: &[LocusSpec],
     ref_contexts: &[LocusRefContext],
     pure_irr: PureIrrParams,
-) -> Result<(Vec<ReadBag>, GlobalIrrPool), IoError> {
+) -> Result<(Vec<ReadBag>, GlobalIrrPool, Option<String>), IoError> {
     let index = build_global_fastq_index(loci, ref_contexts)?;
     let motif_table = CatalogMotifTable {
         pure_irr,
@@ -509,38 +234,74 @@ pub fn harvest_fastq_files(
     let mut locus_reads = vec![ReadBag::default(); loci.len()];
     let mut counts_by_motif = BTreeMap::new();
 
-    if let Some(fq2) = fastq2 {
-        harvest_paired_stream(
-            fastq1,
-            fq2,
-            &PairedFastqEnv {
-                loci,
-                index: &index,
-                motif_table: &motif_table,
-            },
-            &mut locus_reads,
-            &mut counts_by_motif,
-        )?;
-    } else {
-        harvest_single_stream(
-            fastq1,
-            &PairedFastqEnv {
-                loci,
-                index: &index,
-                motif_table: &motif_table,
-            },
-            &mut locus_reads,
-            &mut counts_by_motif,
-        )?;
-    }
+    let env = PairedFastqEnv {
+        loci,
+        index: &index,
+        motif_table: &motif_table,
+    };
+    let out = (&mut locus_reads[..], &mut counts_by_motif);
+    let note = match fastq2 {
+        Some(fq2) => harvest_paired_stream((fastq1, fq2), &env, out)?,
+        None => harvest_single_stream(fastq1, &env, out).map(|()| None)?,
+    };
 
-    Ok((
-        locus_reads,
-        GlobalIrrPool {
-            counts_by_motif,
-            capture_efficiency: 1.0,
-        },
-    ))
+    let pool = GlobalIrrPool {
+        counts_by_motif,
+        capture_efficiency: 1.0,
+    };
+    Ok((locus_reads, pool, note))
+}
+
+/// What a read (or read pair) is evidence for.
+enum Scored<'a> {
+    Nothing,
+    /// A pure repeat of this catalogue motif: one sample-wide `IRR` fragment.
+    Irr(&'a [u8]),
+    /// Its reads placed at each locus whose flank they hit, in locus order.
+    Loci(Vec<(usize, HeldRead)>),
+}
+
+/// Reads batches of `width` reads per unit with `fill` and adds each unit's evidence in input
+/// order ([`for_each_batch`]): the thread count changes no output.
+fn harvest_batches<'a>(
+    env: &PairedFastqEnv<'a>,
+    width: usize,
+    mut fill: impl FnMut(&mut FastqBatch) -> Result<bool, IoError> + Send,
+    score: impl Fn(&FastqBatch, usize, &mut CandidateScratch) -> Scored<'a> + Sync,
+    (locus_reads, irr_counts): (&mut [ReadBag], &mut BTreeMap<Vec<u8>, u32>),
+) -> Result<(), IoError> {
+    let read = |batch: &mut FastqBatch| {
+        batch.clear();
+        while batch.len() < BATCH_READS && batch.bases() < BATCH_BASES {
+            if !fill(batch)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    };
+    let score = |batch: &FastqBatch| -> Vec<Scored<'a>> {
+        (0..batch.len().div_ceil(width))
+            .into_par_iter()
+            .with_min_len(MIN_SCORED_PER_TASK)
+            .map_init(
+                || CandidateScratch::new(env.loci.len()),
+                |scratch, unit| score(batch, unit * width, scratch),
+            )
+            .collect()
+    };
+    for_each_batch(read, score, |_, scores| {
+        for scored in scores {
+            match scored {
+                Scored::Nothing => {}
+                Scored::Irr(motif) => count_irr_pair(irr_counts, motif),
+                Scored::Loci(reads) => {
+                    for (idx, read) in reads {
+                        locus_reads[idx].push_held(read);
+                    }
+                }
+            }
+        }
+    })
 }
 
 /// Single-end / long reads: flank hits go to their loci; flank-less pure-repeat reads become one
@@ -548,25 +309,31 @@ pub fn harvest_fastq_files(
 fn harvest_single_stream(
     fq: &Path,
     env: &PairedFastqEnv<'_>,
-    locus_reads: &mut [ReadBag],
-    irr_counts: &mut BTreeMap<Vec<u8>, u32>,
+    out: (&mut [ReadBag], &mut BTreeMap<Vec<u8>, u32>),
 ) -> Result<(), IoError> {
     let mut reader = FastqReader::open(fq)?;
-    let mut scratch = CandidateScratch::new(env.loci.len());
-    while let Some(view) = reader.next_record()? {
-        scratch.next_epoch();
-        scratch.mark_seq(view.seq, env.index);
-        if scratch.hits.is_empty() {
-            if let Some(motif) = single_pure_irr(view, env) {
-                count_irr_pair(irr_counts, motif);
-            }
-            continue;
-        }
-        for &idx in scratch.sorted_hits() {
-            locus_reads[idx].push(fastq_view_to_raw(view, 0, (env.index, idx)));
-        }
+    let fill = |batch: &mut FastqBatch| {
+        let read = reader.next_record()?;
+        Ok(read.map(|view| batch.push(view)).is_some())
+    };
+    harvest_batches(env, 1, fill, |b, i, s| score_single(b.get(i), env, s), out)
+}
+
+fn score_single<'a>(
+    view: FastqRecordView<'_>,
+    env: &PairedFastqEnv<'a>,
+    scratch: &mut CandidateScratch,
+) -> Scored<'a> {
+    scratch.next_epoch();
+    scratch.mark_seq(view.seq, env.index);
+    if scratch.hits.is_empty() {
+        return single_pure_irr(view, env).map_or(Scored::Nothing, Scored::Irr);
     }
-    Ok(())
+    let place = |&idx: &usize| {
+        let raw = fastq_view_to_raw(view, 0, (env.index, idx));
+        (idx, HeldRead::new(raw))
+    };
+    Scored::Loci(scratch.sorted_hits().iter().map(place).collect())
 }
 
 fn single_pure_irr<'a>(view: FastqRecordView<'_>, env: &PairedFastqEnv<'a>) -> Option<&'a [u8]> {
@@ -582,86 +349,51 @@ fn single_pure_irr<'a>(view: FastqRecordView<'_>, env: &PairedFastqEnv<'a>) -> O
 }
 
 fn harvest_paired_stream(
-    fq1: &Path,
-    fq2: &Path,
+    (fq1, fq2): (&Path, &Path),
     env: &PairedFastqEnv<'_>,
-    locus_reads: &mut [ReadBag],
-    irr_counts: &mut BTreeMap<Vec<u8>, u32>,
-) -> Result<(), IoError> {
+    out: (&mut [ReadBag], &mut BTreeMap<Vec<u8>, u32>),
+) -> Result<Option<String>, IoError> {
     let mut reader = PairedFastqReader::open(fq1, fq2)?;
-    let mut scratch = CandidateScratch::new(env.loci.len());
+    let fill = |batch: &mut FastqBatch| {
+        let Some((v1, v2)) = reader.next_pair()? else {
+            return Ok(false);
+        };
+        batch.push(v1);
+        batch.push(v2);
+        Ok(true)
+    };
+    let score = |b: &FastqBatch, i: usize, scratch: &mut CandidateScratch| {
+        score_pair((b.get(i), b.get(i + 1)), env, scratch)
+    };
+    harvest_batches(env, 2, fill, score, out)?;
+    Ok(reader.same_mate_note())
+}
 
-    while let Some((v1, v2)) = reader.next_pair()? {
-        if let Some(motif) = pair_pure_irr(v1.seq, v2.seq, env.motif_table) {
-            count_irr_pair(irr_counts, motif);
-            continue;
-        }
-
-        scratch.next_epoch();
-        scratch.mark_seq(v1.seq, env.index);
-        scratch.mark_seq(v2.seq, env.index);
-        for &i in scratch.sorted_hits() {
-            let mut r1 = fastq_view_to_raw(v1, 0x1 | 0x40, (env.index, i));
-            let mut r2 = fastq_view_to_raw(v2, 0x1 | 0x80, (env.index, i));
-            link_paired_raw_records(&mut r1, &mut r2, &env.loci[i]);
-            locus_reads[i].push(r1);
-            locus_reads[i].push(r2);
-        }
+fn score_pair<'a>(
+    (v1, v2): (FastqRecordView<'_>, FastqRecordView<'_>),
+    env: &PairedFastqEnv<'a>,
+    scratch: &mut CandidateScratch,
+) -> Scored<'a> {
+    if let Some(motif) = pair_pure_irr(v1.seq, v2.seq, env.motif_table) {
+        return Scored::Irr(motif);
     }
-    Ok(())
+    scratch.next_epoch();
+    scratch.mark_seq(v1.seq, env.index);
+    scratch.mark_seq(v2.seq, env.index);
+    let mut reads = Vec::new();
+    for &i in scratch.sorted_hits() {
+        let mut r1 = fastq_view_to_raw(v1, 0x1 | 0x40, (env.index, i));
+        let mut r2 = fastq_view_to_raw(v2, 0x1 | 0x80, (env.index, i));
+        link_paired_raw_records(&mut r1, &mut r2, &env.loci[i]);
+        reads.extend([(i, HeldRead::new(r1)), (i, HeldRead::new(r2))]);
+    }
+    if reads.is_empty() {
+        Scored::Nothing
+    } else {
+        Scored::Loci(reads)
+    }
 }
 
 #[cfg(test)]
-mod tests {
-    use tralala_core::rng::RngStream;
-
-    use super::*;
-
-    #[test]
-    fn packed_bait_index_matches_per_locus_reference_maps() -> Result<(), IoError> {
-        let mut rng = RngStream::new(5, "FASTQ_BAIT_PACK");
-        let (mut kmers, mut multi) = (FxHashMap::default(), Vec::new());
-        let mut reference: BTreeMap<u64, Vec<BaitEntry>> = BTreeMap::new();
-        for locus in 0..40_u32 {
-            for _ in 0..300 {
-                // Small k-mer space: k-mers shared by 1..=40 loci; positions straddle the inline cap.
-                let kmer = rng.below(400);
-                let pos = i64::try_from(rng.below(1 << 30)).unwrap_or(0);
-                let place = (rng.below(3) > 0).then_some((pos, rng.below(2) == 1));
-                let e = BaitEntry { locus, place };
-                add_bait_entry(&mut kmers, &mut multi, kmer, e);
-                let list = reference.entry(kmer).or_default();
-                if list.last().map(|x| x.locus) != Some(locus) {
-                    list.push(e);
-                }
-            }
-        }
-        let side = flatten_side(&mut kmers, multi)?;
-        let index = GlobalFastqBaitIndex {
-            kmers,
-            side,
-            motif_kmers: FxHashSet::default(),
-        };
-        assert_eq!(index.kmers.len(), reference.len());
-        for kmer in 0..400 {
-            let want = reference.get(&kmer).cloned().unwrap_or_default();
-            let got: Vec<BaitEntry> = index.entries(kmer).into_iter().flatten().collect();
-            assert_eq!(got, want);
-            let routed: Vec<BaitEntry> = index.routing(kmer).into_iter().flatten().collect();
-            let routed_want = if want.len() <= MAX_BAIT_LOCI {
-                want.clone()
-            } else {
-                Vec::new()
-            };
-            assert_eq!(routed, routed_want);
-            for locus in 0..41_usize {
-                let p = want
-                    .iter()
-                    .find(|e| e.locus as usize == locus)
-                    .and_then(|e| e.place);
-                assert_eq!(index.placement(kmer, locus), p);
-            }
-        }
-        Ok(())
-    }
-}
+#[path = "fastq_batch_tests.rs"]
+mod batch_tests;

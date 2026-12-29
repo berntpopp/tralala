@@ -143,18 +143,37 @@ fn misses(
     Ok(out)
 }
 
-/// Crossed segments 18+10 (96 bp) / 40+7 (153 bp): short reads do not phase the segments
-/// across the literal, so the merged call may pair them wrongly (18+7 / 40+10). The call then
-/// says so: each `REPCI` covers both true lengths, `GQ` is at most the unphased cap and the
-/// call is low-support (`split::merge_tract_calls`). `REPCN` is in the default
-/// `catalog_mc` convention: the literal's 4 units (`CAA CAG` -> CAG, `CCG CCA` -> CCG) count.
+/// Crossed segments 18+10 (96 bp) / 40+7 (153 bp): when reads enclose the short 18+10 allele,
+/// `merge_tract_calls` selects the trans `(0+1, 1+0)` pairing matching `phased_short`, keeping
+/// exact lengths/MC and lifting the unphased cap. When no read encloses either allele (e.g.
+/// direct per-tract split without whole-locus phasing), it flags the call unphased (`GQ <= cap`,
+/// `low_support`, `REPCI` covering both true lengths).
 #[test]
-fn crossed_segments_are_flagged_unphased() -> TestResult {
+fn crossed_segments_are_phased_when_short_enclosed_else_unphased() -> TestResult {
     let cfg = GenotypeConfig::default();
     let cap = cfg.short_model.unphased_gq;
     let literal_units = 4;
     let (short, long) = (18 + 10 + literal_units, 40 + 7 + literal_units);
+    let mut phased = 0_usize;
     for c in calls((18, 10), (40, 7), &cfg)? {
+        let mc: Vec<&[u32]> = c
+            .alleles
+            .iter()
+            .map(|a| a.motif_counts.as_slice())
+            .collect();
+        let exact_trans = mc == [&[20, 12][..], &[42, 9][..]] && c.gq > cap && !c.low_support;
+        let covered = c
+            .alleles
+            .iter()
+            .all(|a| a.ci_lo <= short && a.ci_hi >= long);
+        let safe_unphased = covered && c.gq <= cap && c.low_support;
+        assert!(exact_trans || safe_unphased, "{c:?}");
+        phased += usize::from(exact_trans);
+    }
+    assert!(phased >= 2, "expected trans-phased calls: {phased}");
+    let mut unphased_cfg = cfg;
+    unphased_cfg.short_model.split_literal_bp = 12;
+    for c in calls((18, 10), (40, 7), &unphased_cfg)? {
         let covered = c
             .alleles
             .iter()

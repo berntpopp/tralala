@@ -47,6 +47,22 @@ pub struct LongCensoredParams {
     pub trim_min_periodicity: f64,
     /// Longest period [`Self::trim_min_periodicity`] tries.
     pub trim_max_period_bp: usize,
+    /// Chance (`0.35`) that a base past the repeat equals the one a unit before it: what is left
+    /// after the window trim ends where the bases stop repeating at the repeat's own rate and
+    /// match at this one, unless another near-pure repeat ([`Self::trim_min_periodicity`]) follows.
+    /// `0` keeps the window trim's end.
+    pub trim_end_junk_match: f64,
+    /// That end is the earliest one within this many nats of the most likely (`3`), so that junk
+    /// which happens to continue the repeat is not counted.
+    pub trim_end_margin_nats: f64,
+    /// A unit length whose tract repeats at less than this share (`0.5`) is too noisy to tell from
+    /// junk: the window trim's end stays.
+    pub trim_end_min_repeat_match: f64,
+    /// Highest repeat share assumed (`0.98`): one miscalled base must not end the repeat.
+    pub trim_end_max_repeat_match: f64,
+    /// Longest periods ([`Self::trim_max_period_bp`]) a repeat behind the first must fill (`3`):
+    /// a shorter stretch of junk may look near-pure by chance.
+    pub trim_next_min_periods: usize,
     /// Motif k-mer length of the fold-back scan (motif repeated cyclically to this length).
     pub foldback_kmer_bp: usize,
     /// A minor spanning cluster yields to a supported censored expansion as stutter only within
@@ -88,6 +104,11 @@ impl LongCensoredParams {
         trim_min_motif_kmer_share: 0.08,
         trim_min_periodicity: 0.9,
         trim_max_period_bp: 12,
+        trim_end_junk_match: 0.35,
+        trim_end_margin_nats: 3.0,
+        trim_end_min_repeat_match: 0.5,
+        trim_end_max_repeat_match: 0.98,
+        trim_next_min_periods: 3,
         foldback_kmer_bp: 6,
         foldback_min_rev_kmers: 100,
         stutter_max_frac: 0.05,
@@ -100,12 +121,19 @@ impl LongCensoredParams {
 
     /// Validation rules.
     #[must_use]
-    pub(crate) fn rules(self) -> [(&'static str, bool); 7] {
+    pub(crate) fn rules(self) -> [(&'static str, bool); 8] {
         [
             ("long_censored.gap_scale >= 0", self.gap_scale >= 0.0),
             (
                 "long_censored.trim_min_motif_kmer_share in [0, 1]",
                 (0.0..=1.0).contains(&self.trim_min_motif_kmer_share),
+            ),
+            (
+                "0 <= long_censored.trim_end_junk_match < trim_end_max_repeat_match < 1, trim_end_min_repeat_match in [0, 1], trim_end_margin_nats >= 0",
+                (0.0..self.trim_end_max_repeat_match).contains(&self.trim_end_junk_match)
+                    && self.trim_end_max_repeat_match < 1.0
+                    && (0.0..=1.0).contains(&self.trim_end_min_repeat_match)
+                    && self.trim_end_margin_nats >= 0.0,
             ),
             (
                 "long_censored.trim_min_periodicity in [0, 1]",
@@ -259,19 +287,36 @@ enum Hit {
 }
 
 /// Length of a censored `tail` (junction at its start if `at_start`, else at its end) that counts
-/// toward the size: up to a fold-back, then up to the end of the last
-/// [`LongCensoredParams::trim_window_bp`] repeat window: one holding motif `k`-mers that `passes`
-/// (a range of `tail`, the repeat-purity test) accepts, or a near-pure tandem repeat of any unit.
+/// toward the size: up to a fold-back, then up to the end of the last repeat window
+/// ([`window_end`]), then up to the repeat's own end in it ([`end::repeat_end`]).
 pub(super) fn trimmed_tail_len(
     tail: &[u8],
     at_start: bool,
     motifs: &[Vec<u8>],
     p: LongCensoredParams,
+    passes: impl FnMut(Range<usize>) -> bool,
+) -> usize {
+    let hits = motif_hits(tail, at_start, motifs, p.foldback_kmer_bp);
+    let len = foldback_cut(&hits, p).unwrap_or(tail.len());
+    let outward = end::Outward {
+        tail,
+        at_start,
+        hits: &hits,
+    };
+    let len = window_end((&outward, len), p, passes);
+    end::repeat_end(&outward, len, motifs.iter().map(Vec::len), p)
+}
+
+/// End of the last [`LongCensoredParams::trim_window_bp`] repeat window in the first `len` bases:
+/// one holding motif `k`-mers that `passes` (a range of `tail`, the repeat-purity test) accepts,
+/// or a near-pure tandem repeat of any unit.
+fn window_end(
+    (outward, len): (&end::Outward<'_>, usize),
+    p: LongCensoredParams,
     mut passes: impl FnMut(Range<usize>) -> bool,
 ) -> usize {
+    let (tail, at_start, hits) = (outward.tail, outward.at_start, outward.hits);
     let n = tail.len();
-    let hits = motif_hits(tail, at_start, motifs, p.foldback_kmer_bp);
-    let len = foldback_cut(&hits, p).unwrap_or(n);
     let w = p.trim_window_bp;
     if w == 0 || len <= w {
         return len;
@@ -295,7 +340,7 @@ pub(super) fn trimmed_tail_len(
     // Windows in distance from the junction; the last one ends at `len`.
     let mut starts = (0..len - w).step_by(w).chain([len - w]).rev();
     let Some(mut end) = starts.find(|&a| ok(a, a + w)).map(|a| a + w) else {
-        return len;
+        return 0;
     };
     let step = p.trim_refine_step_bp;
     while step > 0 && end + step <= len && ok(end + step - w, end + step) {
@@ -447,13 +492,24 @@ pub(super) fn rescue_censored_allele(
         Vec::new()
     };
 
+    // Modal branch_id across censored reads with deterministic lexicographical tie-break.
+    let mut branch_counts: std::collections::BTreeMap<&str, usize> =
+        std::collections::BTreeMap::new();
+    for c in censored {
+        *branch_counts.entry(c.branch_id.as_str()).or_insert(0) += 1;
+    }
+    let branch_id = branch_counts
+        .into_iter()
+        .max_by(|(id_a, cnt_a), (id_b, cnt_b)| cnt_a.cmp(cnt_b).then_with(|| id_b.cmp(id_a)))
+        .map_or_else(|| censored[0].branch_id.clone(), |(id, _)| id.to_owned());
+
     CalledAllele {
         repcn: max_u,
         ci_lo: max_u,
         ci_hi: ci_hi.max(best_u),
         allele_bp: max_u.saturating_mul(u_bp),
         motif_counts: mc,
-        branch_id: censored[0].branch_id.clone(),
+        branch_id,
         alt_seq: None,
         class_resolved: false,
         purity: None,
@@ -464,6 +520,10 @@ pub(super) fn rescue_censored_allele(
     }
 }
 
+#[path = "long_censored_end.rs"]
+mod end;
+#[path = "long_censored_foreign.rs"]
+pub(super) mod foreign;
 #[path = "long_censored_km.rs"]
 mod km;
 

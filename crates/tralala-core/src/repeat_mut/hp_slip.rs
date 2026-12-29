@@ -6,9 +6,42 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::automaton::{UnitSpanRecord, orient_slice_to_pack};
 use crate::catalog::{CompiledSegment, IntraUnitVariant, LocusSpec, UnitDef};
 use crate::genotype::long_phase::SpanningLongObs;
+use crate::genotype::{ShortModelParams, TechMode};
 use crate::num::{f64_to_u32_clamped, ln_binomial_pmf, usize_to_f64};
 use crate::repeat_mut::edit_norm::{SpanMutMatch, extract_noisy_span_mutation};
 use crate::repeat_mut::long_call::LongMutEvalEnv;
+
+/// Long-read homopolymer-slip null settings (ONT/CLR), from [`ShortModelParams`].
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct HpNull {
+    min_run: u32,
+    err: f64,
+    min_obs: u32,
+    z: f64,
+}
+
+impl ShortModelParams {
+    /// Homopolymer-slip null settings for long reads; ONT/CLR only.
+    pub(crate) fn long_hp_null(&self, tech: TechMode) -> Option<HpNull> {
+        matches!(tech, TechMode::Ont | TechMode::Clr).then_some(HpNull {
+            min_run: self.mut_long_hp_min_run,
+            err: self.mut_long_hp_indel_err,
+            min_obs: self.mut_long_hp_insample_min_obs,
+            z: self.mut_long_hp_insample_z,
+        })
+    }
+}
+
+/// A slip rate measured in the sample: its share of reads, `z` standard errors up and down.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct SlipNull {
+    pub(super) upper: f64,
+    pub(super) lower: f64,
+}
+
+/// Highest null share: the tests place a carrier's share at least `0.05` above the null and
+/// under `0.99`.
+const MAX_NULL: f64 = 0.93;
 
 /// A 1-bp slip in a homopolymer that crosses a unit boundary aligns to either unit; retry it
 /// on the neighbour, boundary moved one base, so it lands where the catalogue places it
@@ -77,40 +110,84 @@ pub(super) fn boundary_shift_match(
 pub(super) fn insample_hp_nulls<'a>(
     env: &LongMutEvalEnv<'a>,
     max_bg_subs: u8,
-) -> BTreeMap<&'a str, f64> {
-    insample_hp_variants(env)
-        .filter_map(|v| Some((v.id.as_str(), insample_hp_null(env, v, max_bg_subs)?)))
-        .collect()
+) -> BTreeMap<&'a str, SlipNull> {
+    let mut nulls = BTreeMap::new();
+    let mut open: Option<LocusSpec> = None;
+    for (i, v) in insample_hp_variants(env) {
+        // The locus with only this variant's positions unrestricted.
+        let open = open.get_or_insert_with(|| env.locus.clone());
+        let allowed = open.variants[i].allowed_indices.take();
+        if let Some(null) = insample_hp_null(env, open, v, max_bg_subs) {
+            nulls.insert(v.id.as_str(), null);
+        }
+        open.variants[i].allowed_indices = allowed;
+    }
+    nulls
 }
 
-/// A bucket's null: its variant's in-sample slip null, else the fixed homopolymer share (error
-/// slips count only where the rest of the unit reads cleanly, hence `* sens`); never below `p0`.
+/// A bucket's null: its variant's in-sample slip null (only when the matched unit actually lies
+/// in a homopolymer run), else the fixed homopolymer share (error slips count only where the rest
+/// of the unit reads cleanly, hence `* sens`); never below `p0`.
 pub(super) fn bucket_hp_p0(
     env: &LongMutEvalEnv<'_>,
-    nulls: &BTreeMap<&str, f64>,
+    nulls: &BTreeMap<&str, SlipNull>,
     m: &SpanMutMatch,
     (sens, p0): (f64, f64),
 ) -> f64 {
-    let in_sample = m
-        .catalog_id
-        .as_deref()
-        .and_then(|id| nulls.get(id).copied());
-    in_sample
-        .or_else(|| hp_indel_null(env, m).map(|e| e * sens))
-        .map_or(p0, |h| p0.max(h))
+    let Some(fixed_err) = hp_indel_null(env, m) else {
+        return p0;
+    };
+    let h = in_sample_null(nulls, m).map_or(fixed_err * sens, |s| s.upper);
+    capped(p0, h)
+}
+
+/// Lower bound of the in-sample slip null for `m`, or `0.0` when `m` is not a homopolymer edit.
+pub(super) fn bucket_in_sample_lower(
+    env: &LongMutEvalEnv<'_>,
+    nulls: &BTreeMap<&str, SlipNull>,
+    m: &SpanMutMatch,
+) -> f64 {
+    if hp_indel_null(env, m).is_none() {
+        return 0.0;
+    }
+    in_sample_null(nulls, m).map_or(0.0, |s| s.lower)
+}
+
+/// Slip null `h`, never below `p0` nor above [`MAX_NULL`].
+const fn capped(p0: f64, h: f64) -> f64 {
+    p0.max(h).min(MAX_NULL)
+}
+
+fn in_sample_null(nulls: &BTreeMap<&str, SlipNull>, m: &SpanMutMatch) -> Option<SlipNull> {
+    let id = m.catalog_id.as_deref()?;
+    nulls.get(id).copied()
+}
+
+/// Whether a hit's matched unit lies in a homopolymer run under the active `hp_null`.
+pub(super) fn is_hp_indel(env: &LongMutEvalEnv<'_>, m: &SpanMutMatch) -> bool {
+    hp_indel_null(env, m).is_some()
+}
+
+/// Whether a bucket's edit is one homopolymer slips imitate (it lies in a homopolymer run).
+pub(super) fn bucket_is_hp_slip(
+    env: &LongMutEvalEnv<'_>,
+    _nulls: &BTreeMap<&str, SlipNull>,
+    m: &SpanMutMatch,
+) -> bool {
+    is_hp_indel(env, m)
 }
 
 /// Whether any in-sample slip null is too high for a het carrier to clear `min_ln_bf`.
 pub(super) fn hp_underpowered(
     env: &LongMutEvalEnv<'_>,
-    nulls: &BTreeMap<&str, f64>,
+    nulls: &BTreeMap<&str, SlipNull>,
     (sens, p0): (f64, f64),
     min_ln_bf: f64,
 ) -> bool {
     let n = env.spanning.len();
     nulls
         .values()
-        .any(|&h| !het_detectable(n, env.ploidy, sens, p0.max(h), min_ln_bf))
+        .any(|s| !het_detectable(n, env.ploidy, sens, capped(p0, s.upper), min_ln_bf))
 }
 
 /// The fixed long-read null share for a 1-bp `dup`/`del` of a base inside a homopolymer run of
@@ -140,13 +217,13 @@ fn in_hp_run(locus: &LocusSpec, symbol: &str, i: usize, min_run: u32) -> bool {
         .is_some_and(|run| run >= usize::try_from(min_run).unwrap_or(usize::MAX))
 }
 
-/// Catalogued 1-bp homopolymer edits restricted to some unit positions: their slip null can be
+/// Catalogued 1-bp homopolymer edits (and their index) restricted to some unit positions: their slip null can be
 /// measured in the sample at the positions the catalogue leaves out.
 fn insample_hp_variants<'a>(
     env: &LongMutEvalEnv<'a>,
-) -> impl Iterator<Item = &'a IntraUnitVariant> {
+) -> impl Iterator<Item = (usize, &'a IntraUnitVariant)> {
     let min_run = env.hp_null.map(|h| h.min_run);
-    env.locus.variants.iter().filter(move |v| {
+    (env.locus.variants.iter().enumerate()).filter(move |(_, v)| {
         let (Some(min_run), Some(_), [e]) = (min_run, &v.allowed_indices, v.edits.as_slice())
         else {
             return false;
@@ -164,12 +241,13 @@ fn insample_hp_variants<'a>(
 /// In-sample slip null for `var`: its edit's rate at catalogue-free unit slots, by the length of
 /// the homopolymer run across that slot's boundary (slip rates climb with run length), turned
 /// into each read's chance of a slip at the allowed slots one `+/-1` window pools, averaged over
-/// reads, plus `z` standard errors. `None` when a needed run length has `< min_obs` slots (#71).
+/// reads, `z` standard errors up and down. `None` when a needed run length has `< min_obs` slots (#71).
 fn insample_hp_null(
     env: &LongMutEvalEnv<'_>,
+    open: &LocusSpec,
     var: &IntraUnitVariant,
     max_bg_subs: u8,
-) -> Option<f64> {
+) -> Option<SlipNull> {
     let hp = env.hp_null?;
     let allowed = var.allowed_indices.as_deref()?;
     let pooled: Vec<u32> = (allowed.iter())
@@ -182,13 +260,9 @@ fn insample_hp_null(
                 .collect::<Vec<_>>()
         })
         .max_by_key(Vec::len)?;
-    let mut open = env.locus.clone();
-    (open.variants.iter_mut())
-        .filter(|v| v.id == var.id)
-        .for_each(|v| v.allowed_indices = None);
     let (mut by_run, mut at_allowed, mut buf) = (BTreeMap::new(), Vec::new(), Vec::new());
     for o in env.spanning {
-        let (covered, slipped) = read_slip_slots(env, &open, var, (o, &mut buf), max_bg_subs);
+        let (covered, slipped) = read_slip_slots(env, open, var, (o, &mut buf), max_bg_subs);
         for (x, &run) in covered.iter().filter(|(x, _)| !allowed.contains(x)) {
             let e: &mut (u32, u32) = by_run.entry(run).or_default();
             *e = (e.0 + u32::from(slipped.contains(x)), e.1 + 1);
@@ -209,7 +283,11 @@ fn insample_hp_null(
     }
     (reads > 0.0).then(|| {
         let share = sum / reads;
-        share + hp.z * (share * (1.0 - share) / (n_min / usize_to_f64(pooled.len()))).sqrt()
+        let se = (share * (1.0 - share) / (n_min / usize_to_f64(pooled.len()))).sqrt();
+        SlipNull {
+            upper: share + hp.z * se,
+            lower: (share - hp.z * se).max(0.0),
+        }
     })
 }
 
@@ -303,7 +381,19 @@ fn circular_run_len(seq: &[u8], i: usize) -> Option<usize> {
 
 #[cfg(test)]
 mod tests {
-    use super::{boundary_run, circular_run_len};
+    use super::{boundary_run, capped, circular_run_len, het_detectable};
+
+    /// A slip null may come out near or above 1 (share plus standard errors): the carrier's
+    /// share is then clamped between bounds that must not cross, which panicked from `0.97` on.
+    #[test]
+    fn a_slip_null_near_one_leaves_room_for_a_carrier() {
+        for h in [0.5, 0.93, 0.97, 1.0, 1.4] {
+            let p0 = capped(1e-3, h);
+            assert!(p0 + 0.05 <= 0.99, "null {h} -> {p0}");
+            assert!(!het_detectable(30, 2, 0.9, p0, 6.0) || h <= 0.5, "null {h}");
+        }
+        assert!(capped(0.12, 0.05) >= 0.12);
+    }
 
     #[test]
     fn boundary_run_joins_the_previous_units_tail() {

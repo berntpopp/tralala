@@ -10,7 +10,12 @@ tralala call -r sample.bam -f ref.fa -p packs/ -o out.vcf --json out.json --tsv 
 ```
 
 - `-r` takes a BAM or CRAM, indexed (`.bai` / `.csi`) or not. Repeat `-r` to pool several runs of one sample;
-  the VCF then records their names in `##tralala_inputs=<a.bam,b.bam>`.
+  the VCF then records their names in `##tralala_inputs=<a.bam,b.bam>`. A BAM without an index is read in one pass,
+  without reference sink tracts, GC tract survival and index-based sex, and a note on stderr says so. A damaged
+  index is passed over with a note if a good one (`.bai` or `.csi`) lies beside it, else the run stops: make it again
+  with `samtools index`.
+  Check the warnings on stderr: no read at any locus (wrong file or index), an index older than its file (re-index it), a file without its end-of-file marker
+  (probably truncated), and read groups that name several samples (their reads are called as one).
 - `-f` is the reference FASTA with its `.fai` index. Use the same reference the reads were aligned to.
 - `-p` is a pack file or a pack directory; `-c` is an external catalogue. See
   [catalogues and packs](catalogues-and-packs.md).
@@ -26,7 +31,7 @@ mates sit far apart is still used:
 samtools view -u -T ref.fa sample.cram | tralala call -r - -f ref.fa -p packs/ -o out.vcf
 ```
 
-Stdin cannot be pooled with other `-r` inputs.
+Stdin cannot be pooled with other `-r` inputs. As for any unindexed BAM, no sink tracts are fetched.
 
 ## FASTQ without alignment
 
@@ -35,7 +40,9 @@ tralala call --fastq sample_R1.fq.gz --fastq2 sample_R2.fq.gz -f ref.fa -p packs
 ```
 
 Reads are baited by the flanks and motifs of the catalogue loci; no aligner is needed. `--fastq2` is optional
-(single-end and long-read FASTQ work with `--fastq` alone). `--fastq` and `-r` cannot be combined.
+(single-end and long-read FASTQ work with `--fastq` alone). `--fastq` and `-r` cannot be combined. The two files must
+be the R1 and R2 of one run in the same read order. Differing read names, one file given twice and a copy of it are
+errors. Files that both mark their reads as the same mate (`/1` in both) are used if the reads differ, with a note.
 
 ## Read technology, assay and PCR
 
@@ -44,7 +51,7 @@ Reads are baited by the flanks and motifs of the catalogue loci; no aligner is n
 | Setting | Auto rule | Set by hand when |
 | --- | --- | --- |
 | `--tech` | Short reads if the median read is at most 350 bp or at least half the reads are paired | Rarely needed for short reads |
-| `--assay` | `amplicon` when most anchored reads start or end at the same place (fixed primer ends), else `wgs` | **Always pass `--assay capture` for exomes and hybrid-capture panels** (`wes` is an alias); capture is never detected automatically |
+| `--assay` | `amplicon` when most anchored templates (a read pair, or a single read) start or end at the same place (fixed primer ends), else `wgs` | **Always pass `--assay capture` for exomes and hybrid-capture panels** (`wes` is an alias); capture is never detected automatically |
 | `--pcr` | `pcr` for amplicon and capture; for WGS, `pcr` when the duplicate share of reads is high, else `pcr_free` | You know the library prep |
 
 The PCR mode sets the stutter model (`stutter_theta_pcr` or `stutter_theta_pcr_free` in the
@@ -65,6 +72,21 @@ Each read or read pair at a locus is sorted into one kind. The TSV and JSON repo
 An allele longer than the reads can only be sized from spanning pairs, anchored pairs and paired in-repeat
 pairs. Such sizes have wider intervals (`REPCI`) and may carry `FILTER` values such as `PoolOnly`, `PoolShared`
 or `LowerBound`; see [filters and flags](../reference/filters-and-flags.md).
+
+Use `--assay cas9` only for libraries enriched without PCR. It assumes little stutter, so in PCR-amplified data a
+homozygote can be called a one-unit het with `PASS`; such data belong in `--assay amplicon`.
+
+In an amplicon or Cas9 library every template starts and ends at the same place, so neither the insert size nor
+in-repeat pairs can size a long allele. One that no read (or merged pair) encloses is reported as the longest
+repeat its reads show, with `FILTER=LowerBound`. Size it with another assay.
+
+Trim the adapters before mapping when you can. A template shorter than the read runs on into the adapter; reads
+of an amplicon or Cas9 library are cut there when the adapter is a known one (`adapters` in the
+[model parameters](../reference/model-parameters.md)), also with a sequencing error or two or only its first
+9 bases. An unknown adapter stays in the read and can pass for repeat: such calls are often filtered or a lower
+bound, but the shorter allele of a heterozygote can also be missed, and the longer one called homozygous with
+`PASS`. In a single-end library whose reads reach the end of only one allele, pass `--assay amplicon`:
+the read ends differ by allele, and `auto` may take the library for `wgs`.
 
 ## In-repeat pairs parked elsewhere (sink tracts)
 

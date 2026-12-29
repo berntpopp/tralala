@@ -5,12 +5,13 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::{ClassifiedFragments, ClassifyEnv, ClassifySink, EnclosingFrag, in_literal};
 use crate::automaton::{DecompScratch, decompose_slice, decompose_slice_with_branches};
-use crate::catalog::LocusSpec;
 use crate::genotype::edge_chance::shift_far_llrs;
 use crate::genotype::fragment_anchor::{ReadAnchorHit, far_llrs_outside_tract};
 use crate::genotype::motif_tally::counted_unit_chain;
+use crate::genotype::open_end::{OpenEnd, open_end};
 use crate::genotype::partial_tail::tail_counts;
 use crate::genotype::read_evidence::{EvidenceKind, ReadEvidence, of_tract};
+use crate::genotype::read_tail::{copies_the_repeat, partial_repeat_bounds};
 use crate::genotype::segment_states::{partial_closes_count, partial_crosses_literal};
 use crate::genotype::short_rates::feasible_fit_norm;
 use crate::genotype::types::RawReadRecord;
@@ -53,44 +54,8 @@ pub(crate) struct FlankingPartialFrag {
     pub(crate) unique_anchor: bool,
     /// Its read evidence when enabled ([`crate::genotype::read_evidence`]).
     pub(crate) ev: Option<ReadEvidence>,
-}
-
-fn partial_repeat_bounds(
-    read: &RawReadRecord,
-    hit: &ReadAnchorHit,
-    (locus, trim_max): (&LocusSpec, i64),
-) -> Option<(usize, usize)> {
-    let start_i = i64::try_from(locus.start0).unwrap_or(0);
-    let end_i = i64::try_from(locus.end).unwrap_or(i64::MAX);
-    match (hit.left_end, hit.right_start) {
-        (Some(le), None) => {
-            let end_idx = if !read.is_unmapped()
-                && read.trail_soft_clip == 0
-                && read.end0 > end_i
-                && (read.end0 - end_i) < trim_max
-            {
-                let over = usize::try_from(read.end0 - end_i).unwrap_or(0);
-                hit.seq_plus.len().saturating_sub(over).max(le)
-            } else {
-                hit.seq_plus.len()
-            };
-            Some((le, end_idx))
-        }
-        (None, Some(rs)) => {
-            let lead_trim = if !read.is_unmapped()
-                && read.lead_soft_clip == 0
-                && read.pos0 >= 0
-                && read.pos0 < start_i
-                && (start_i - read.pos0) < trim_max
-            {
-                usize::try_from(start_i - read.pos0).unwrap_or(0).min(rs)
-            } else {
-                0
-            };
-            Some((lead_trim, rs))
-        }
-        _ => None,
-    }
+    /// Fixed-end reads: the fixed counted units its open repeat has yet to reach.
+    pub(crate) open_end: Option<OpenEnd>,
 }
 
 pub(in crate::genotype) fn try_flanking_partial(
@@ -101,7 +66,13 @@ pub(in crate::genotype) fn try_flanking_partial(
     scratch: &mut DecompScratch,
 ) -> Option<FlankingPartialFrag> {
     (!hit.ambiguous_end).then_some(())?; // a dropped ambiguous anchor sizes nothing
-    let full = partial_repeat_bounds(read, hit, (env.locus, env.p.partial_trim_max_bp))?;
+    // A fixed-end tail is weighed at its far end, which the bases past the tract show.
+    let trim_max = if env.fixed_ends {
+        0
+    } else {
+        env.p.partial_trim_max_bp
+    };
+    let full = partial_repeat_bounds(read, hit, (env.locus, trim_max))?;
     // Adapter read-through past the insert end is neither repeat nor prefix: the tail stops there.
     let (lo, hi) = if hit.seq_plus == read.seq {
         read.insert_span(&env.p.adapters)
@@ -217,6 +188,8 @@ fn partial_from_tail(
     if ambiguous {
         counts.clear();
     }
+    let open_end = (cb.filter(|_| env.fixed_ends && !closes_count))
+        .and_then(|cb| open_end((cb, &counts), (full.0, full.1, k), (left, dec.purity), env));
     let units = cb.map_or_else(Vec::new, |cb| {
         counted_unit_chain(cb, &dec.segment_counts, &dec.unit_chain)
     });
@@ -240,6 +213,7 @@ fn partial_from_tail(
         class_fit: Vec::new(),
         units,
         unique_anchor: env.unique.is_unique(tail_flank(hit, (beg, end), left)),
+        open_end,
     })
 }
 
@@ -270,6 +244,7 @@ pub(super) struct Demoted(pub(super) Option<FlankingPartialFrag>);
 /// model reads its bases as that flank rather than as repeat continuation by
 /// `short_anchor_min_llr`. That is decided by the flank sequence as much as by quality: a 5 bp
 /// `GGGGC` after a `GCG` tract scores 4.7 even at Q37, which the repeat explains too.
+/// In a fixed-end library, one up to twice as long fails too if it [`copies_the_repeat`].
 /// `None`: both ends anchor. `Some(fp)`: one fails, a partial from the other end; both fail,
 /// nothing (`Some(Demoted(None))`).
 fn weak_end_demotion(
@@ -284,10 +259,12 @@ fn weak_end_demotion(
     let k = (2 * env.p.min_anchor_bp).min(n);
     let fail_l = short(le)
         && (in_literal(&hit.seq_plus[..k], env)
-            || !far_flank_explains(hit, (0, rs), (false, le, min_llr), env, scratch));
+            || !far_flank_explains(hit, (0, rs), (false, le, min_llr), env, scratch))
+        || copies_the_repeat(&hit.seq_plus, (0, le), env);
     let fail_r = short(n - rs)
         && (in_literal(&hit.seq_plus[n - k..], env)
-            || !far_flank_explains(hit, (le, n), (true, n - rs, min_llr), env, scratch));
+            || !far_flank_explains(hit, (le, n), (true, n - rs, min_llr), env, scratch))
+        || copies_the_repeat(&hit.seq_plus, (rs, n), env);
     match (fail_l, fail_r) {
         (false, false) => None,
         (true, true) => Some(Demoted(None)),

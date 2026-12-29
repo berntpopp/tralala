@@ -11,6 +11,7 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "${ROOT_DIR}"
+[[ $# -eq 2 ]] || { echo "usage: $0 <hg38|hg19|t2t> <fasta>" >&2; exit 2; }
 case "${1:-}" in hg38 | hg19 | t2t) ;; *) echo "usage: $0 <hg38|hg19|t2t> <fasta>" >&2; exit 2 ;; esac
 BUILD="$1"
 FASTA="$2"

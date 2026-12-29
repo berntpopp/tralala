@@ -3,20 +3,10 @@
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 mod common;
 use common::*;
-
-fn samtools(args: &[&std::ffi::OsStr]) -> TestResult {
-    let out = Command::new("samtools").args(args).output()?;
-    assert!(
-        out.status.success(),
-        "samtools: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    Ok(())
-}
+use tralala_io::test_support::{samtools, samtools_ready};
 
 /// Converts `bam` to an indexed `CRAM` next to it, with `fa` as the reference.
 fn to_indexed_cram(bam: &Path, fa: &Path) -> Result<PathBuf, Box<dyn std::error::Error>> {
@@ -48,7 +38,7 @@ fn to_indexed_cram_fmt(
 /// Design §4.7: an indexed `CRAM` and the `BAM` it came from give identical calls.
 #[test]
 fn cli_call_cram_matches_bam() -> TestResult {
-    if Command::new("samtools").arg("--version").output().is_err() {
+    if !samtools_ready("cli_call_cram_matches_bam")? {
         return Ok(());
     }
     let bin = env!("CARGO_BIN_EXE_tralala");
@@ -83,7 +73,7 @@ fn cli_call_cram_matches_bam() -> TestResult {
 /// rescued identically from `CRAM` and `BAM` (16 anchored IRRs).
 #[test]
 fn cli_call_cram_matches_bam_with_mate_rescue() -> TestResult {
-    if Command::new("samtools").arg("--version").output().is_err() {
+    if !samtools_ready("cli_call_cram_matches_bam_with_mate_rescue")? {
         return Ok(());
     }
     let bin = env!("CARGO_BIN_EXE_tralala");
@@ -137,7 +127,7 @@ fn cli_call_cram_matches_bam_with_mate_rescue() -> TestResult {
 /// Overflows under `cargo nextest run --release` if the CLI pool loses its stack size.
 #[test]
 fn cli_call_cram31_striped_names_fit_worker_stack() -> TestResult {
-    if Command::new("samtools").arg("--version").output().is_err() {
+    if !samtools_ready("cli_call_cram31_striped_names_fit_worker_stack")? {
         return Ok(());
     }
     let bin = env!("CARGO_BIN_EXE_tralala");

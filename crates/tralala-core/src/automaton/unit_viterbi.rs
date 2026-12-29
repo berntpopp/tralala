@@ -49,7 +49,6 @@ pub(crate) struct UnitViterbiScratch {
     pub(crate) slice_2bit: Vec<u8>,
     pub(crate) dp_prev: Vec<u32>,
     pub(crate) dp_cur: Vec<u32>,
-    pub(crate) row_max: Vec<f64>,
     pub(crate) qual_prefix_match: Vec<f64>,
     pub(crate) qual_prefix_err: Vec<f64>,
     pub(crate) bnd_cur: Vec<f64>,
@@ -59,6 +58,11 @@ pub(crate) struct UnitViterbiScratch {
     pub(crate) rep_bp: Vec<UnitBp>,
     pub(crate) prefix_ln: Vec<f64>,
     pub(crate) prefix_unit: Vec<u16>,
+    /// `(match ln, mean error ln per edit)` of the spans from the current start position, by
+    /// span length: every unit scored from that start shares them.
+    pub(crate) span_ln: Vec<(f64, f64)>,
+    /// `(segment, end_pos, edits)` of the leading partial units seeded, the last per end wins.
+    pub(crate) seed_edits: Vec<(usize, usize, u32)>,
 }
 
 impl UnitViterbiScratch {
@@ -245,6 +249,8 @@ struct RepeatStepCtx<'a> {
     end_states: &'a [u16],
     floor_ln: f64,
     band: usize,
+    /// Shortest and longest unit.
+    unit_bp: (usize, usize),
     is_partial: bool,
 }
 
@@ -252,6 +258,26 @@ struct RepeatStepCtx<'a> {
 const EDIT_OPEN_PEN: f64 = -1.5;
 /// Exact lower bound on per-edit log-likelihood cost (`eps <= 0.25 => ln_m - ln_mm >= ln(9)`).
 pub(crate) const MIN_EDIT_SLOPE: f64 = 2.197_224_577_336_219_6;
+/// Slack of the pruning bounds over the scored value (fused vs plain rounding, ~1e-12).
+const BOUND_SLACK: f64 = 1e-6;
+
+/// Fills `span_ln` for the spans `pos..end`, `end` in `lens.0..=lens.1` bases past `pos`, and
+/// returns `(best match ln, smallest cost per edit)` over them.
+fn load_span_ln(pos: usize, lens: (usize, usize), sc: &mut UnitViterbiScratch) -> (f64, f64) {
+    sc.span_ln.clear();
+    sc.span_ln
+        .resize(lens.1 + 1, (f64::NEG_INFINITY, f64::NEG_INFINITY));
+    let (m0, e0) = (sc.qual_prefix_match[pos], sc.qual_prefix_err[pos]);
+    let mut best = (f64::NEG_INFINITY, f64::INFINITY);
+    for len in lens.0..=lens.1 {
+        let all_match = sc.qual_prefix_match[pos + len] - m0;
+        let avg_err =
+            (sc.qual_prefix_err[pos + len] - e0) / f64::from(u32::try_from(len).unwrap_or(1));
+        sc.span_ln[len] = (all_match, avg_err);
+        best = (best.0.max(all_match), best.1.min(-avg_err));
+    }
+    best
+}
 
 #[inline]
 fn record_unit_hit(
@@ -263,19 +289,19 @@ fn record_unit_hit(
 ) {
     let (pos, u_i, u_cnt, pre_u) = meta;
     let slot = end_pos * u_cnt + u_i;
-    let open_pen = if d > 0 { EDIT_OPEN_PEN } else { 0.0 };
-    let ub = if d == 0 {
-        pre_ln
+    let (all_match, avg_err) = sc.span_ln[end_pos - pos];
+    let (open_pen, edits_ln) = if d > 0 {
+        (EDIT_OPEN_PEN, f64::from(d) * avg_err)
     } else {
-        f64::from(d).mul_add(-MIN_EDIT_SLOPE, pre_ln + open_pen)
+        (0.0, 0.0)
     };
-    if ub <= sc.rep_scores[slot] {
+    // The score to within `BOUND_SLACK`: most hits lose to the slot by far more.
+    if pre_ln + all_match + edits_ln + open_pen + BOUND_SLACK <= sc.rep_scores[slot] {
         return;
     }
     let cand = pre_ln + span_emission_ln(pos, end_pos, d, sc) + open_pen;
     if cand > sc.rep_scores[slot] {
         sc.rep_scores[slot] = cand;
-        sc.row_max[end_pos] = sc.row_max[end_pos].max(cand);
         sc.rep_bp[slot] = UnitBp {
             prev_pos: u32::try_from(pos).unwrap_or(0),
             prev_unit: pre_u,
@@ -284,15 +310,16 @@ fn record_unit_hit(
     }
 }
 
-fn effective_edit_cap(pre_ln: f64, min_target: f64, edit_cap: u32) -> u32 {
+/// Edits above which no span from this start beats `min_target`; `slope`: the cheapest edit.
+fn effective_edit_cap(max_ln: f64, slope: f64, min_target: f64, edit_cap: u32) -> u32 {
     if !min_target.is_finite() {
         return edit_cap;
     }
-    let budget = pre_ln + EDIT_OPEN_PEN - min_target;
+    let budget = max_ln + EDIT_OPEN_PEN - min_target;
     if budget <= 0.0 {
         return 0;
     }
-    let max_d = (budget / MIN_EDIT_SLOPE).ceil();
+    let max_d = (budget / slope.max(MIN_EDIT_SLOPE)).ceil();
     if max_d.is_finite() && max_d < f64::from(edit_cap) {
         #[expect(
             clippy::cast_possible_truncation,
@@ -309,7 +336,7 @@ fn effective_edit_cap(pre_ln: f64, min_target: f64, edit_cap: u32) -> u32 {
 fn sweep_unit_myers64(
     meta: (usize, usize, usize, u16),
     bounds: (usize, usize, usize, u32),
-    pre_ln: f64,
+    (pre_ln, best_match, slope): (f64, f64, f64),
     u_seq: &[u8],
     sc: &mut UnitViterbiScratch,
 ) {
@@ -324,10 +351,11 @@ fn sweep_unit_myers64(
     } else {
         f64::NEG_INFINITY
     };
-    if pre_ln <= min_score {
+    let max_ln = pre_ln + best_match + BOUND_SLACK;
+    if max_ln <= min_score {
         return;
     }
-    let eff_cap = effective_edit_cap(pre_ln, min_score, edit_cap);
+    let eff_cap = effective_edit_cap(max_ln, slope, min_score, edit_cap);
     if eff_cap == 0 && sc.peq_exact[u_i] {
         let exact_end = pos + u_len;
         if (lower_pos..=upper_pos).contains(&exact_end)
@@ -409,6 +437,11 @@ fn relax_unit_transitions_from_pos(
 ) {
     let n = slice_pack.len();
     let u_cnt = rctx.units.len();
+    let lens = (
+        rctx.unit_bp.0.saturating_sub(rctx.band).max(1),
+        (rctx.unit_bp.1 + rctx.band).min(n - pos),
+    );
+    let (best_match, slope) = load_span_ln(pos, lens, sc);
 
     for (u_i, u) in rctx.units.iter().enumerate() {
         let pre_ln = sc.prefix_ln[u_i];
@@ -427,7 +460,7 @@ fn relax_unit_transitions_from_pos(
                 sweep_unit_myers64(
                     meta,
                     (u_len, lower_pos, upper_pos, edit_cap),
-                    pre_ln,
+                    (pre_ln, best_match, slope),
                     &u.seq,
                     sc,
                 );
@@ -479,18 +512,15 @@ fn init_repeat_dag_buffers(
     sc.bnd_next.clear();
     sc.bnd_next.resize(n + 1, f64::NEG_INFINITY);
     seed_partial_prefix_units(seg_idx, units, slice_pack, is_partial, sc);
-    sc.row_max.clear();
-    sc.row_max.extend_from_slice(&sc.bnd_cur);
 }
 
 fn run_repeat_segment_dag(
     seg_idx: usize,
     seg: &CompiledSegment,
     slice_pack: &[u8],
-    opts: (usize, bool, f64),
+    (max_var_band, is_partial): (usize, bool),
     sc: &mut UnitViterbiScratch,
-) -> bool {
-    let (max_var_band, is_partial, min_ln) = opts;
+) {
     let CompiledSegment::Repeat {
         units,
         trans_floor_ln,
@@ -498,21 +528,22 @@ fn run_repeat_segment_dag(
         ..
     } = seg
     else {
-        return true;
+        return;
     };
     let n = slice_pack.len();
     init_repeat_dag_buffers(seg_idx, units, is_partial, slice_pack, sc);
     let max_u_len = units.iter().map(|u| u.seq.len()).max().unwrap_or(16);
+    let min_u_len = units.iter().map(|u| u.seq.len()).min().unwrap_or(0);
     let rctx = RepeatStepCtx {
         seg_idx,
         units,
         end_states,
         floor_ln: *trans_floor_ln,
         band: (max_u_len >> 2).clamp(3, 16).max(max_var_band),
+        unit_bp: (min_u_len, max_u_len),
         is_partial,
     };
 
-    let mut best_bnd_next = f64::NEG_INFINITY;
     for pos in 0..=n {
         if sc.bnd_cur[pos].is_finite() {
             sc.relax_bnd(
@@ -525,18 +556,7 @@ fn run_repeat_segment_dag(
         if pos < n && compute_unit_prefixes(pos, seg, sc) {
             relax_unit_transitions_from_pos(pos, slice_pack, &rctx, sc);
         }
-        best_bnd_next = best_bnd_next.max(sc.bnd_next[pos]).max(sc.bnd_next[n]);
-        if min_ln.is_finite() {
-            let rem_max = sc.row_max[(pos + 1)..]
-                .iter()
-                .copied()
-                .fold(best_bnd_next, f64::max);
-            if rem_max < min_ln {
-                return false;
-            }
-        }
     }
-    true
 }
 
 fn collect_repeat_exits_at_pos(
@@ -581,6 +601,7 @@ fn init_viterbi_boundaries(n: usize, m: usize, quals: Option<&[u8]>, sc: &mut Un
     sc.bnd_cur[0] = 0.0;
     sc.bnd_trace.clear();
     sc.bnd_trace.resize(m * (n + 1), BndStep::skip(0));
+    sc.seed_edits.clear();
 }
 
 /// Runs unit-boundary DAG Viterbi for branches with VNTR units (`|u| > 12 bp`).
@@ -595,11 +616,11 @@ pub(crate) fn run_unit_viterbi(
     let slice_pack = view.seq;
     let n = slice_pack.len();
     let m = branch.segments.len();
-    if n == 0 || m == 0 {
-        return (0.0 >= view.min_ln_likelihood).then(|| RawDpPath {
+    if m == 0 {
+        return Some(RawDpPath {
             ln_likelihood: 0.0,
             total_edits: 0,
-            segment_counts: vec![0; m],
+            segment_counts: Vec::new(),
             motif_counts: vec![0; motif_slots],
             unit_chain: Vec::new(),
             unit_spans: Vec::new(),
@@ -610,32 +631,25 @@ pub(crate) fn run_unit_viterbi(
     let mut saved_rep_bps: Vec<Option<Vec<UnitBp>>> = Vec::with_capacity(m);
     for (s_i, seg) in branch.segments.iter().enumerate() {
         if matches!(seg, CompiledSegment::Repeat { .. }) {
-            if !run_repeat_segment_dag(
-                s_i,
-                seg,
-                slice_pack,
-                (max_var_band, is_partial, view.min_ln_likelihood),
-                sc,
-            ) {
-                return None;
-            }
+            run_repeat_segment_dag(s_i, seg, slice_pack, (max_var_band, is_partial), sc);
             saved_rep_bps.push((m > 1).then(|| std::mem::take(&mut sc.rep_bp)));
         } else {
             step_non_repeat_segment(s_i, seg, (flip, is_partial), slice_pack, sc);
             saved_rep_bps.push(None);
         }
         std::mem::swap(&mut sc.bnd_cur, &mut sc.bnd_next);
-        if view.min_ln_likelihood.is_finite()
-            && sc.bnd_cur.iter().copied().fold(f64::NEG_INFINITY, f64::max) < view.min_ln_likelihood
-        {
-            return None;
-        }
     }
 
     let best_ln = sc.bnd_cur[n];
-    best_ln
-        .is_finite()
-        .then(|| reconstruct_viterbi_path(branch, (n, motif_slots), best_ln, &saved_rep_bps, sc))
+    best_ln.is_finite().then(|| {
+        reconstruct_viterbi_path(
+            branch,
+            (slice_pack, motif_slots),
+            best_ln,
+            &saved_rep_bps,
+            sc,
+        )
+    })
 }
 
 #[cfg(test)]

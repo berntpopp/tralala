@@ -50,6 +50,29 @@ fn literal_prefix_dists(
     }
 }
 
+fn relax_deleted_literal(
+    seg_idx: usize,
+    lit_len: usize,
+    ln_weight: f64,
+    sc: &mut UnitViterbiScratch,
+) {
+    if !sc.bnd_cur[0].is_finite() {
+        return;
+    }
+    let d = u32::try_from(lit_len).unwrap_or(u32::MAX);
+    let cand = sc.bnd_cur[0] + ln_weight + span_emission_ln(0, 0, d, sc);
+    sc.relax_bnd(
+        (seg_idx, 0, 0),
+        cand,
+        BndStep {
+            prev_pos: 0,
+            edits: u16::try_from(d.min(65535)).unwrap_or(65535),
+            fixed_units: 0,
+            last_unit: FIRST_UNIT_SENTINEL,
+        },
+    );
+}
+
 fn relax_literal_block(
     seg_idx: usize,
     lit_seq: &[u8],
@@ -67,6 +90,10 @@ fn relax_literal_block(
                 BndStep::skip(pos),
             );
         }
+        return;
+    }
+    if n == 0 {
+        relax_deleted_literal(seg_idx, lit_seq.len(), ln_weight, sc);
         return;
     }
     let l = lit_seq.len();
@@ -262,7 +289,9 @@ pub(crate) fn seed_partial_prefix_units(
             if dup {
                 continue;
             }
-            let peq = sc.peqs[u_i].map(|w| w >> (u.seq.len() - end_pos));
+            // Units over 64 bp have no bit masks (`fast` is false): nothing to shift.
+            let shift = if fast { u.seq.len() - end_pos } else { 0 };
+            let peq = sc.peqs[u_i].map(|w| w >> shift);
             let Some(d) = bounded_partial_dist(
                 suffix,
                 &peq,
@@ -275,6 +304,7 @@ pub(crate) fn seed_partial_prefix_units(
             let cand = base_bnd - 0.25 + span_emission_ln(0, end_pos, d, sc);
             if cand > sc.bnd_cur[end_pos] {
                 sc.bnd_cur[end_pos] = cand;
+                sc.seed_edits.push((seg_idx, end_pos, d));
                 if let Some((base, step)) = prev_trace {
                     sc.bnd_trace[base + end_pos] = step;
                 }
@@ -338,65 +368,146 @@ pub(crate) fn step_non_repeat_segment(
     }
 }
 
+fn trace_repeat_segment(
+    (s_i, u_cnt): (usize, usize),
+    bstep: BndStep,
+    saved_rep_bps: &[Option<Vec<UnitBp>>],
+    sc: &UnitViterbiScratch,
+    out: (&mut Vec<(u16, u32, u32, u8)>, &mut u32),
+) -> usize {
+    let (chain, total_edits) = out;
+    *total_edits += u32::from(bstep.edits);
+    let mut p_cur = bstep.prev_pos as usize;
+    let mut u_cur = bstep.last_unit;
+    if u_cur != FIRST_UNIT_SENTINEL {
+        let bp_slice: &[UnitBp] = saved_rep_bps[s_i]
+            .as_deref()
+            .unwrap_or(sc.rep_bp.as_slice());
+        while u_cur != FIRST_UNIT_SENTINEL {
+            let cell = bp_slice[p_cur * u_cnt + usize::from(u_cur)];
+            *total_edits += u32::from(cell.edits);
+            chain.push((
+                u_cur,
+                cell.prev_pos,
+                u32::try_from(p_cur).unwrap_or(0),
+                cell.edits,
+            ));
+            p_cur = cell.prev_pos as usize;
+            u_cur = cell.prev_unit;
+        }
+    }
+    let seed = (sc.seed_edits.iter().rev()).find(|s| (s.0, s.1) == (s_i, p_cur));
+    *total_edits += seed.map_or(0, |s| s.2);
+    p_cur
+}
+
+fn trace_array_segment(
+    (unit_indices, units): (&[u16], &[UnitDef]),
+    (start, end, seg_edits): (usize, usize, u16),
+    slice_pack: &[u8],
+    chain_rev: &mut Vec<(u16, u32, u32, u8)>,
+) {
+    let obs_len = end.saturating_sub(start);
+    let total_exp: usize = unit_indices
+        .iter()
+        .map(|&ui| units[usize::from(ui)].seq.len())
+        .sum();
+    if obs_len == 0 || total_exp == 0 {
+        return;
+    }
+    let mut cum_exp = 0_usize;
+    let mut fwd = Vec::with_capacity(unit_indices.len());
+    for &ui in unit_indices {
+        let u = &units[usize::from(ui)];
+        let u_start = start + (cum_exp * obs_len).div_euclid(total_exp);
+        cum_exp += u.seq.len();
+        let u_end = start + (cum_exp * obs_len).div_euclid(total_exp);
+        let edits = if seg_edits == 0 {
+            0
+        } else if u_end - u_start == u.seq.len() {
+            let mm = slice_pack[u_start..u_end]
+                .iter()
+                .zip(&u.seq)
+                .filter(|(a, b)| a != b)
+                .count();
+            u8::try_from(mm.min(255)).unwrap_or(255)
+        } else {
+            u8::try_from(u_end.abs_diff(u_start + u.seq.len()).clamp(1, 255)).unwrap_or(1)
+        };
+        fwd.push((
+            ui,
+            u32::try_from(u_start).unwrap_or(0),
+            u32::try_from(u_end).unwrap_or(0),
+            edits,
+        ));
+    }
+    chain_rev.extend(fwd.into_iter().rev());
+}
+
+fn repeat_length_prior_bias(branch: &ClassBranch, segment_counts: &[u32]) -> f64 {
+    branch
+        .segments
+        .iter()
+        .enumerate()
+        .filter_map(|(i, s)| match s {
+            CompiledSegment::Repeat { length_prior, .. } => {
+                Some(length_prior.soft_boundary_ln_bias(segment_counts[i]))
+            }
+            _ => None,
+        })
+        .sum()
+}
+
 pub(crate) fn reconstruct_viterbi_path(
     branch: &ClassBranch,
-    dims: (usize, usize),
+    (slice_pack, motif_slots): (&[u8], usize),
     best_ln: f64,
     saved_rep_bps: &[Option<Vec<UnitBp>>],
     sc: &UnitViterbiScratch,
 ) -> RawDpPath {
-    let (n, motif_slots) = dims;
-    let m = branch.segments.len();
-    let mut segment_counts = vec![0_u32; m];
-    let mut motif_counts = vec![0_u32; motif_slots];
-    let mut total_edits = 0_u32;
+    let (n, m) = (slice_pack.len(), branch.segments.len());
+    let (mut segment_counts, mut motif_counts) = (vec![0_u32; m], vec![0_u32; motif_slots]);
     let mut seg_chains: Vec<Vec<(u16, u32, u32, u8)>> = vec![Vec::new(); m];
-    let mut cur_pos = n;
+    let (mut total_edits, mut cur_pos) = (0_u32, n);
 
     for s_i in (0..m).rev() {
         let bstep = sc.bnd_trace[s_i * (n + 1) + cur_pos];
-        if let CompiledSegment::Repeat { units, .. } = &branch.segments[s_i] {
-            let u_cnt = units.len();
-            total_edits += u32::from(bstep.edits);
-            let mut p_cur = bstep.prev_pos as usize;
-            let mut u_cur = bstep.last_unit;
-            if u_cur != FIRST_UNIT_SENTINEL {
-                let bp_slice: &[UnitBp] = if let Some(vec_bp) = &saved_rep_bps[s_i] {
-                    vec_bp.as_slice()
-                } else {
-                    sc.rep_bp.as_slice()
-                };
-                while u_cur != FIRST_UNIT_SENTINEL {
-                    let cell = bp_slice[p_cur * u_cnt + usize::from(u_cur)];
-                    total_edits += u32::from(cell.edits);
-                    seg_chains[s_i].push((
-                        u_cur,
-                        cell.prev_pos,
-                        u32::try_from(p_cur).unwrap_or(0),
-                        cell.edits,
-                    ));
-                    p_cur = cell.prev_pos as usize;
-                    u_cur = cell.prev_unit;
+        let prev_pos = bstep.prev_pos as usize;
+        match &branch.segments[s_i] {
+            CompiledSegment::Repeat { units, .. } => {
+                let out = (&mut seg_chains[s_i], &mut total_edits);
+                cur_pos = trace_repeat_segment((s_i, units.len()), bstep, saved_rep_bps, sc, out);
+            }
+            CompiledSegment::Array {
+                unit_indices,
+                units,
+                ..
+            } => {
+                total_edits += u32::from(bstep.edits);
+                if cur_pos > prev_pos {
+                    let span = (prev_pos, cur_pos, bstep.edits);
+                    trace_array_segment(
+                        (unit_indices, units),
+                        span,
+                        slice_pack,
+                        &mut seg_chains[s_i],
+                    );
                 }
+                cur_pos = prev_pos;
             }
-            cur_pos = p_cur;
-        } else {
-            total_edits += u32::from(bstep.edits);
-            if cur_pos > bstep.prev_pos as usize {
-                segment_counts[s_i] += bstep.fixed_units;
+            _ => {
+                total_edits += u32::from(bstep.edits);
+                if cur_pos > prev_pos {
+                    segment_counts[s_i] += bstep.fixed_units;
+                }
+                cur_pos = prev_pos;
             }
-            cur_pos = bstep.prev_pos as usize;
         }
     }
 
     let (unit_chain, unit_spans) =
         flatten_segment_chains(branch, &seg_chains, &mut segment_counts, &mut motif_counts);
-    let mut bias = 0.0_f64;
-    for (s_i, seg) in branch.segments.iter().enumerate() {
-        if let CompiledSegment::Repeat { length_prior, .. } = seg {
-            bias += length_prior.soft_boundary_ln_bias(segment_counts[s_i]);
-        }
-    }
+    let bias = repeat_length_prior_bias(branch, &segment_counts);
     RawDpPath {
         ln_likelihood: best_ln + bias,
         total_edits,
@@ -416,7 +527,9 @@ fn flatten_segment_chains(
     let mut unit_chain = Vec::new();
     let mut unit_spans = Vec::new();
     for (s_i, rev_units) in seg_chains.iter().enumerate() {
-        let CompiledSegment::Repeat { units, .. } = &branch.segments[s_i] else {
+        let (CompiledSegment::Repeat { units, .. } | CompiledSegment::Array { units, .. }) =
+            &branch.segments[s_i]
+        else {
             continue;
         };
         let s16 = u16::try_from(s_i).unwrap_or(0);

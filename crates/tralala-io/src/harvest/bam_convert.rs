@@ -11,6 +11,7 @@ use crate::bai::BamIndex;
 use crate::bam::{BamHeader, BamRecord, CigarKind, CigarOp};
 use crate::error::IoError;
 use crate::fasta::IndexedFasta;
+use crate::harvest::par_copy;
 
 const DEFAULT_MISSING_QUAL: u8 = 30;
 const SHORT_FLANK_MAX_BP: u64 = 3_000;
@@ -94,12 +95,8 @@ pub fn bam_record_to_raw(rec: &BamRecord) -> RawReadRecord {
 /// Resolves `chrom` against `fasta` (exact match first, then canonical human contig alias).
 #[must_use]
 pub fn resolve_fasta_contig_name<'a>(fasta: &'a IndexedFasta, chrom: &str) -> Option<&'a str> {
-    if fasta.contig_len(chrom).is_some() {
-        return fasta
-            .contig_names()
-            .iter()
-            .find(|c| c.as_str() == chrom)
-            .map(String::as_str);
+    if let Some(rec) = fasta.fai().record(chrom) {
+        return Some(rec.name.as_str());
     }
     let cid = canonical_human_contig_id(chrom)?;
     fasta
@@ -305,6 +302,8 @@ pub fn resolve_locus_and_context(
 
     let mut resolved = locus.clone();
     resolved.chrom = fa_chrom;
+    let span = (locus.start0, locus.end);
+    resolved.chrom_class = par_copy::chrom_class(fasta, locus.chrom_class, span, contig_len)?;
     resolve_paralogs(fasta, &mut resolved.paralogs)?;
     for branch in &mut resolved.branches {
         for seg in &mut branch.segments {
@@ -374,5 +373,28 @@ mod tests {
             "{res:?}"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// #13: only the contig length tells the assembly, so only here can a chrX locus be known
+    /// to be pseudoautosomal. The index claims `CHM13`'s chrX over the file's first 40 kb.
+    #[test]
+    fn pseudoautosomal_loci_are_told_by_the_contig_length() {
+        use tralala_core::catalog::Karyotype;
+        let dir = std::env::temp_dir().join(format!("tralala_psx_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for (len, copies) in [(154_259_566_u64, 2), (40_000, 1)] {
+            let fa = dir.join(format!("{len}.fa"));
+            let seq = b"CAGT".repeat(10_000);
+            std::fs::write(&fa, [b">chrX\n".as_slice(), &seq, b"\n"].concat()).unwrap();
+            let fai = format!("chrX\t{len}\t6\t{len}\t{}\n", len + 1);
+            std::fs::write(dir.join(format!("{len}.fa.fai")), fai).unwrap();
+            let fasta = IndexedFasta::open(&fa).unwrap();
+            let locus = parse_trgt_catalog("X\t12000\t12060\tID=L;MOTIFS=CAG;STRUC=(CAG)n\n")
+                .unwrap()
+                .remove(0);
+            let (locus, _) = resolve_locus_and_context(&locus, &fasta, TechMode::Auto).unwrap();
+            assert_eq!(locus.ploidy_for_sex(Karyotype::Xy), copies, "{len}");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

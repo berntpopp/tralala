@@ -61,7 +61,6 @@ pub(super) fn esc(s: &str) -> String {
     o
 }
 
-/// `1234567` as `1,234,567`.
 /// Rounds a non-negative mean for display (negative or non-finite values show as 0).
 pub(super) fn round_u64(x: f64) -> u64 {
     if x.is_finite() && x > 0.0 {
@@ -71,6 +70,7 @@ pub(super) fn round_u64(x: f64) -> u64 {
     }
 }
 
+/// `1234567` as `1,234,567`.
 pub(super) fn nice(n: u64) -> String {
     let d = n.to_string();
     let mut o = String::new();
@@ -146,15 +146,27 @@ pub(crate) fn render(
     let mut o = format!(
         "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<title>{title}</title>\n<style>\n{STYLE}\n</style>\n</head>\n<body>\n<svg width=\"0\" height=\"0\" style=\"position:absolute\" aria-hidden=\"true\"><defs><pattern id=\"hatch\" width=\"6\" height=\"6\" patternUnits=\"userSpaceOnUse\" patternTransform=\"rotate(45)\"><line x1=\"0\" y1=\"0\" x2=\"0\" y2=\"6\" stroke=\"#7A3E9D\" stroke-width=\"2\"/></pattern>{MARKER_DEFS}</defs></svg>\n<div class=\"wrap\" style=\"max-width:1180px;margin:0 auto;box-sizing:border-box;padding:40px 24px 64px;font-family:'IBM Plex Sans',system-ui,sans-serif;font-size:14px;line-height:1.5;color:{INK};font-variant-numeric:tabular-nums;display:flex;flex-direction:column;gap:40px\">\n<header style=\"display:flex;flex-direction:column;gap:8px;border-bottom:1px solid #D9DCE1;padding-bottom:16px\">\n<h1 style=\"margin:0;font-size:24px;line-height:1.25;font-weight:600\">{title}</h1>\n{card}<p style=\"margin:0;color:{MUTED}\">Research use only.</p>\n</header>\n"
     );
+    for note in super::input::notes(call, packs) {
+        let _ = writeln!(
+            o,
+            "<p role=\"note\" style=\"margin:0;border-left:3px solid #8A4A00;padding-left:12px\">{}</p>",
+            esc(&note)
+        );
+    }
     let gene_of = |l: &Locus| gene(l, packs.get(&l.locus_id)).to_owned();
-    findings::findings(&mut o, (&assessed, packs), &gene_of);
+    findings::findings(&mut o, (call.loci.len(), &assessed, packs), &gene_of);
     calls_table(&mut o, call, &assessed, packs);
     let (normal, found): (Vec<&Locus>, Vec<&Locus>) =
         assessed.iter().partition(|l| plainly_normal(l));
     for l in found {
         locus_section(&mut o, l, packs.get(&l.locus_id), args.max_reads);
     }
-    normal_loci(&mut o, &normal, packs, args.max_reads);
+    normal_loci(
+        &mut o,
+        (&normal, call.filters_recorded()),
+        packs,
+        args.max_reads,
+    );
     findings::glossary(&mut o, &assessed);
     let _ = write!(
         o,
@@ -219,7 +231,7 @@ fn call_row(l: &Locus, gene: &str) -> String {
         format!(" +{} pooled", nice(p.pairs.into()))
     });
     format!(
-        "<tr class=\"call\"{} style=\"border-bottom:1px solid #E3E5E9\"><td><a href=\"#{id}\" title=\"{id}\"><i>{}</i></a></td><td class=\"mono\" style=\"font-size:13px\">{}</td><td class=\"r\" data-v=\"{}\" style=\"font-weight:600\">{}</td><td class=\"r\" data-v=\"{}\" style=\"color:{MUTED}\">{}</td><td>{}</td><td style=\"font-weight:600;color:{fg}\">{}</td><td class=\"r\">{}</td><td class=\"r\" data-v=\"{}\">{} / {}{pooled}</td><td class=\"mono\" style=\"font-size:12px;color:{MUTED}\">{flags}</td></tr>\n",
+        "<tr class=\"call\"{} style=\"border-bottom:1px solid #E3E5E9\"><td><a href=\"#{id}\" title=\"{id}\"><i>{}</i></a></td><td class=\"mono\" style=\"font-size:13px\">{}</td><td class=\"r\" data-v=\"{}\" style=\"font-weight:600\">{}</td><td class=\"r\" data-v=\"{}\" style=\"color:{MUTED}\">{}</td><td>{}</td><td style=\"font-weight:600;color:{fg}\">{}</td><td class=\"r\" data-v=\"{}\">{}</td><td class=\"r\" data-v=\"{}\">{} / {}{pooled}</td><td class=\"mono\" style=\"font-size:12px;color:{MUTED}\">{flags}</td></tr>\n",
         if plainly_normal(l) {
             ""
         } else {
@@ -233,6 +245,7 @@ fn call_row(l: &Locus, gene: &str) -> String {
         cis.join(" / "),
         bands(l),
         esc(&class),
+        l.gq,
         l.gq,
         l.n_spanning(),
         l.n_spanning(),
@@ -345,15 +358,26 @@ fn metrics(l: &Locus, pack: Option<&Pack>) -> String {
     m
 }
 
-/// "Normal loci": every plainly normal locus as one closed line.
-fn normal_loci(o: &mut String, normal: &[&Locus], packs: &BTreeMap<String, Pack>, max: usize) {
+/// "Normal loci": every plainly normal locus as one closed line; `filters`: whether the `JSON`
+/// says that they passed the `VCF` filters.
+fn normal_loci(
+    o: &mut String,
+    (normal, filters): (&[&Locus], bool),
+    packs: &BTreeMap<String, Pack>,
+    max: usize,
+) {
     if normal.is_empty() {
         return;
     }
     let _ = write!(
         o,
-        "<section aria-labelledby=\"normal-h\" style=\"display:flex;flex-direction:column;gap:4px;border-top:1px solid #D9DCE1;padding-top:20px\">\n<h2 id=\"normal-h\" style=\"margin:0;font-size:18px;font-weight:600\">Normal loci ({})</h2>\n<p style=\"margin:0 0 6px;color:{MUTED}\">Classified normal, with no flags. Open a locus for its plots.</p>\n",
-        normal.len()
+        "<section aria-labelledby=\"normal-h\" style=\"display:flex;flex-direction:column;gap:4px;border-top:1px solid #D9DCE1;padding-top:20px\">\n<h2 id=\"normal-h\" style=\"margin:0;font-size:18px;font-weight:600\">Normal loci ({})</h2>\n<p style=\"margin:0 0 6px;color:{MUTED}\">Classified normal, with no flags{}. Open a locus for its plots.</p>\n",
+        normal.len(),
+        if filters {
+            " and FILTER PASS"
+        } else {
+            " (filters not recorded)"
+        }
     );
     for l in normal {
         locus_section(o, l, packs.get(&l.locus_id), max);

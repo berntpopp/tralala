@@ -2,7 +2,8 @@
 
 use crate::automaton::DecompScratch;
 use crate::genotype::fragment::{
-    ClassifyEnv, FlankingPartialFrag, SpanningPairFrag, try_flanking_partial,
+    ClassifyEnv, FlankingPartialFrag, SpanningPairFrag, left_side_anchor, right_side_anchor,
+    try_flanking_partial,
 };
 use crate::genotype::fragment_anchor::ReadAnchorHit;
 use crate::genotype::types::RawReadRecord;
@@ -14,7 +15,8 @@ use crate::genotype::types::RawReadRecord;
 /// partial decomposes bounds nothing: it is no repeat (`HG002` `chr14` `CCTT` 20,20: a junk read
 /// end after a look-alike flank piece kept 120 bp and called 20,132).
 /// Sets `sp.min_repeat_bp` to it, and `sp.far_tail` to the bounding tail with the peak of its
-/// far-flank ratios past its end (index 0 is the tail itself).
+/// far-flank ratios past its end (index 0 is the tail itself); at mixed unit lengths only in a
+/// fixed-end library, without a peak.
 pub(super) fn spanning_repeat_bound(
     sp: &mut SpanningPairFrag,
     (r1, r2): (&RawReadRecord, &RawReadRecord),
@@ -28,13 +30,23 @@ pub(super) fn spanning_repeat_bound(
     let loose = raw_bp.saturating_sub(env.p.spanning_mixed_unit_slack_bp);
     if motifs.iter().any(|m| m.len() != unit as usize) {
         sp.min_repeat_bp = loose;
+        // One end of a fixed-end library is every template's: a few flank bases past the slack
+        // passed for the short allele in all of them. Weighed like a single read's tail; without a
+        // peak the general model, which this locus may fall back to, keeps the unit bound.
+        if env.fixed_ends {
+            sp.far_tail = [(r1, h1), (r2, h2)]
+                .into_iter()
+                .filter_map(|(r, h)| try_flanking_partial(r, h, 0, env, scratch))
+                .max_by_key(|p| p.overhang_bp)
+                .map(|p| (p, f64::NEG_INFINITY));
+        }
         return;
     }
     let bound = [(r1, h1), (r2, h2)]
         .into_iter()
         .filter_map(|(r, h)| try_flanking_partial(r, h, 0, env, scratch))
         .map(|p| {
-            let bp = partial_repeat_bp(&p, unit, env.p.spanning_far_trim_min_llr);
+            let bp = partial_bound_bp(&p, unit, env.p.spanning_far_trim_min_llr);
             let peak = p
                 .far_llrs
                 .iter()
@@ -48,21 +60,21 @@ pub(super) fn spanning_repeat_bound(
         bound.map_or((0, None), |(b, tail)| (raw_bp.min(b), Some(tail)));
 }
 
+/// Far bases of partial `p` that its far flank explains best, by more than `min_llr`.
+pub(super) fn far_flank_bp(p: &FlankingPartialFrag, min_llr: f64) -> u32 {
+    let better =
+        |best: (usize, f64), (b, &x): (usize, &f64)| if x > best.1 { (b, x) } else { best };
+    let (bp, _) = p.far_llrs.iter().enumerate().fold((0, min_llr), better);
+    u32::try_from(bp).unwrap_or(u32::MAX)
+}
+
 /// A partial's whole units in bp, less the far bases its far flank explains best, by more than
 /// `min_llr`: a near-motif flank piece in a clip (TCF4 `GGA` beside `(GCA)n`) decomposes as
 /// mismatched units, while a sub-mismatch score is noise and keeps the bound on whole units.
-fn partial_repeat_bp(p: &FlankingPartialFrag, unit: u32, min_llr: f64) -> u32 {
-    let (far_bp, _) =
-        p.far_llrs.iter().enumerate().fold(
-            (0, min_llr),
-            |best, (b, &x)| {
-                if x > best.1 { (b, x) } else { best }
-            },
-        );
-    let far_bp = u32::try_from(far_bp).unwrap_or(u32::MAX);
+pub(super) fn partial_bound_bp(p: &FlankingPartialFrag, unit: u32, min_llr: f64) -> u32 {
     p.min_units
         .saturating_mul(unit)
-        .min(p.overhang_bp.saturating_sub(far_bp))
+        .min(p.overhang_bp.saturating_sub(far_flank_bp(p, min_llr)))
 }
 
 #[cfg(test)]
@@ -80,4 +92,24 @@ pub(super) fn outer_pair_ref_span(r1: &RawReadRecord, r2: &RawReadRecord) -> Opt
     let u_l = r1.pos0.min(r2.pos0);
     let u_r = r1.end0.max(r2.end0);
     (u_r > u_l && u_r - u_l <= 5_000).then_some(u_r - u_l)
+}
+
+/// A pair anchored in both flanks, neither mate enclosing the repeat.
+pub(super) fn try_pair_spanning(
+    pair: (&RawReadRecord, &RawReadRecord),
+    anchors: (&ReadAnchorHit, &ReadAnchorHit),
+    mapq: u8,
+    env: &ClassifyEnv<'_>,
+) -> Option<SpanningPairFrag> {
+    let (r1, r2) = pair;
+    let (h1, h2) = anchors;
+    let span_12 = left_side_anchor(r1, h1, env).zip(right_side_anchor(r2, h2, env));
+    let span_21 = left_side_anchor(r2, h2, env).zip(right_side_anchor(r1, h1, env));
+    let ((u_l, ov_l), (u_r, ov_r)) = span_12.or(span_21)?;
+    (u_r > u_l).then_some(SpanningPairFrag {
+        obs_ref_span: u_r - u_l,
+        min_repeat_bp: ov_l.max(ov_r),
+        mapq,
+        far_tail: None,
+    })
 }
