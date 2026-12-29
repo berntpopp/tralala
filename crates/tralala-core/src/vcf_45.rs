@@ -9,13 +9,13 @@ use crate::genotype::pass_gq::PassGqParams;
 use crate::genotype::{CalledAllele, LocusCall};
 use crate::num::{u32_to_f64, u64_to_f64};
 use crate::vcf::{
-    append_clinical_info, build_info_field, format_sanitized_fs, io_to_core, missing_gt,
-    record_filter, sanitize_vcf_token, sorted_call_indices,
+    format_sanitized_fs, io_to_core, missing_gt, record_filter, sanitize_vcf_token,
+    sorted_call_indices,
 };
-use crate::vcf_alleles::{AlleleText, optional_formats};
-use crate::vcf_mut::{VCF_MUT_META, write_sibling_vntrmut};
+use crate::vcf_alleles::{AlleleText, joined_bands, optional_formats};
+use crate::vcf_mut::{VCF_MUT_V45_META, write_sibling_vntrmut_v45};
 
-const VCF_V45_FORMAT_KEYS: &str = "GT:CN:AL:MC:REPCN:REPCI:GQ:AP:SOM_SD:METH:FS:ALLR:ALIQR:SD";
+const VCF_V45_FORMAT_KEYS: &str = "GT:CN:AL:MC:REPCN:REPCI:GQ:FT:AP:SOM_SD:METH:FS:ALLR:ALIQR:SD:CLASS:STR_BAND:STR_ZYG:STR_FLAGS:BIALLELIC_RIDGE:SUMCN:SUMCI:BOTH_GE:CAPTURE_LB:MOSAIC_REPCN:MOSAIC_FRAC:HEMI_RATIO:HEMI_P:FS_VAR";
 
 /// Maximum motif length (bp) emitted via `INFO/RUS`; longer motifs use `INFO/RUL` per `VCFv4.5`.
 const STR_MAX_MOTIF_BP: usize = 20;
@@ -30,20 +30,13 @@ const VCF_V45_META: &[&str] = &[
     "##INFO=<ID=RUL,Number=.,Type=Integer,Description=\"Repeat unit length of the corresponding repeat sequence\">",
     "##INFO=<ID=RUC,Number=.,Type=Float,Description=\"Repeat unit count of corresponding repeat sequence\">",
     "##INFO=<ID=RB,Number=.,Type=Integer,Description=\"Total number of bases in the corresponding repeat sequence\">",
+    "##INFO=<ID=RUB,Number=.,Type=Integer,Description=\"Number of bases in each individual repeat unit\">",
     "##INFO=<ID=CIRUC,Number=.,Type=Float,Description=\"Confidence interval around RUC\">",
     "##INFO=<ID=CIRB,Number=.,Type=Integer,Description=\"Confidence interval around RB\">",
     "##INFO=<ID=TRID,Number=1,Type=String,Description=\"Tandem repeat locus identifier\">",
     "##INFO=<ID=MOTIFS,Number=.,Type=String,Description=\"Reference-oriented repeat motifs\">",
     "##INFO=<ID=STRUC,Number=1,Type=String,Description=\"Repeat structure summary\">",
-    "##INFO=<ID=CLASS,Number=.,Type=String,Description=\"Structural branch ID per allele\">",
-    "##INFO=<ID=BIALLELIC_RIDGE,Number=0,Type=Flag,Description=\"Supra-fragment sum ridge\">",
-    "##INFO=<ID=STR_BAND,Number=.,Type=String,Description=\"Clinical band per allele in CLASS order (pack loci only)\">",
-    "##INFO=<ID=STR_ZYG,Number=1,Type=String,Description=\"Clinical status: affected, at_risk (rule met only with reduced-penetrance alleles), carrier, unaffected or inconclusive (pack loci only)\">",
-    "##INFO=<ID=STR_FLAGS,Number=.,Type=String,Description=\"Clinical flags (CLASS_UNRESOLVED: allele class not seen, worst plausible band reported; SINGLE_READ_ALLELE: an allele from one spanning long read, STR_ZYG inconclusive; LOWER_BOUND_SIZE: the longest allele is sized only from long-read ends inside the repeat, so its REPCN is a lower bound (>=, the longest observed in-repeat tail) and the upper end of its REPCI is an extrapolation; MOSAIC_<BAND>: a mosaic allele (MOSAIC_REPCN) in that band, STR_ZYG not unaffected at premutation or worse; LongGqHomLean, LongGqSomaticSe, LongGqMixedMotif: long-read GQ capped for one-sided +-1-unit reads, an imprecise somatic median, an impure mixed-motif allele; SizeUncertain: a long-read call PASSing on certain clinical bands (pass_gq.long_band_pass) whose GQ is under the floor, its size not confident even to long_gq.size_tolerance_frac; THIN_EVIDENCE: reads at the locus, too few for a genotype, FILTER NotAssessable; CAPTURE_POOL_EMPTY: capture locus covered, but without in-repeat pairs an expansion cannot be assessed, FILTER NotAssessable; UNENCLOSABLE: short reads, no read encloses the locus and an allele is longer than a read can enclose with no partial read through its counted repeat, so its exact size rests on partial and paired reads: GQ capped under the PASS floor, FILTER LowGQ)\">",
     "##INFO=<ID=SUMMED_MOTIFS,Number=0,Type=Flag,Description=\"Multi-motif catalog line without a pack; REPCN sums all motifs\">",
-    "##INFO=<ID=MOSAIC_REPCN,Number=.,Type=Integer,Description=\"Counted repeat units (REPCN convention) of each minority (mosaic) component; on clinical loci GT is never rewritten, so it may also be a GT allele\">",
-    "##INFO=<ID=MOSAIC_FRAC,Number=.,Type=Float,Description=\"Estimated share of the sample's molecules at the locus per MOSAIC_REPCN component\">",
-    "##INFO=<ID=FS_VAR,Number=1,Type=String,Description=\"Detected VNTR frameshift variant\">",
     "##FORMAT=<ID=GT,Number=1,Type=String,Description=\"Genotype\">",
     "##FORMAT=<ID=CN,Number=1,Type=Float,Description=\"Copy number genotype for imprecise events\">",
     "##FORMAT=<ID=AL,Number=.,Type=Integer,Description=\"Allele repeat lengths in bp\">",
@@ -51,6 +44,7 @@ const VCF_V45_META: &[&str] = &[
     "##FORMAT=<ID=REPCN,Number=1,Type=String,Description=\"Clinical repeat copy counts\">",
     "##FORMAT=<ID=REPCI,Number=1,Type=String,Description=\"95% HPD repeat copy intervals that set STR_BAND and STR_ZYG (FILTER=PoolShared: widened after the band was set); an upper end '.' is open and its lower end is taken from the reads (FILTER=LowerBound marks alleles longer than the reads)\">",
     "##FORMAT=<ID=GQ,Number=1,Type=Integer,Description=\"Genotype quality\">",
+    "##FORMAT=<ID=FT,Number=1,Type=String,Description=\"Sample genotype filter indicating if this genotype was called\">",
     "##FORMAT=<ID=AP,Number=.,Type=Float,Description=\"Allele sequence purity\">",
     "##FORMAT=<ID=SOM_SD,Number=.,Type=Float,Description=\"Somatic mosaicism SD in units\">",
     "##FORMAT=<ID=METH,Number=.,Type=Float,Description=\"Mean haplotype CpG methylation\">",
@@ -58,6 +52,20 @@ const VCF_V45_META: &[&str] = &[
     "##FORMAT=<ID=ALLR,Number=.,Type=String,Description=\"Per-allele min-max unit count over supporting long reads\">",
     "##FORMAT=<ID=ALIQR,Number=.,Type=String,Description=\"Per-allele interquartile unit-count range over supporting long reads\">",
     "##FORMAT=<ID=SD,Number=.,Type=Integer,Description=\"Per-allele supporting long-read count\">",
+    "##FORMAT=<ID=CLASS,Number=.,Type=String,Description=\"Structural branch ID per allele (':' escaped to '_')\">",
+    "##FORMAT=<ID=STR_BAND,Number=.,Type=String,Description=\"Clinical band per allele in CLASS order (pack loci only)\">",
+    "##FORMAT=<ID=STR_ZYG,Number=1,Type=String,Description=\"Clinical status: affected, at_risk (rule met only with reduced-penetrance alleles), carrier, unaffected or inconclusive (pack loci only)\">",
+    "##FORMAT=<ID=STR_FLAGS,Number=.,Type=String,Description=\"Clinical flags (CLASS_UNRESOLVED, SINGLE_READ_ALLELE, LOWER_BOUND_SIZE, MOSAIC_<BAND>, LongGq*, SizeUncertain, THIN_EVIDENCE, CAPTURE_POOL_EMPTY, UNENCLOSABLE)\">",
+    "##FORMAT=<ID=BIALLELIC_RIDGE,Number=1,Type=Integer,Description=\"Supra-fragment sum ridge indicator (1 when present, . otherwise)\">",
+    "##FORMAT=<ID=SUMCN,Number=1,Type=Integer,Description=\"Sum of diploid repeat copy numbers on ridge\">",
+    "##FORMAT=<ID=SUMCI,Number=1,Type=String,Description=\"95% HPD interval of diploid repeat copy sum\">",
+    "##FORMAT=<ID=BOTH_GE,Number=1,Type=Integer,Description=\"95% credible lower bound on both alleles\">",
+    "##FORMAT=<ID=CAPTURE_LB,Number=1,Type=Integer,Description=\"Supra-fragment capture lower-bound indicator (1 when present, . otherwise)\">",
+    "##FORMAT=<ID=MOSAIC_REPCN,Number=.,Type=Integer,Description=\"Counted repeat units (REPCN convention) of each minority (mosaic) component; on clinical loci GT is never rewritten, so it may also be a GT allele\">",
+    "##FORMAT=<ID=MOSAIC_FRAC,Number=.,Type=Float,Description=\"Estimated share of the sample's molecules at the locus per MOSAIC_REPCN component\">",
+    "##FORMAT=<ID=HEMI_RATIO,Number=1,Type=Float,Description=\"Observed/expected depth ratio for hemizygous long-read homozygote check\">",
+    "##FORMAT=<ID=HEMI_P,Number=1,Type=Float,Description=\"Two-sided p-value for hemizygous long-read homozygote depth check\">",
+    "##FORMAT=<ID=FS_VAR,Number=1,Type=String,Description=\"Detected VNTR frameshift variant\">",
 ];
 
 fn sanitize_iupac_base(raw: u8) -> char {
@@ -253,12 +261,76 @@ fn format_ci_pair(pair: Option<(i64, Option<i64>)>) -> String {
     }
 }
 
-fn build_v45_tr_info(
-    call: &LocusCall,
-    alts: &[&CalledAllele],
-    svlen_ref: u64,
-    classes: &str,
-) -> String {
+/// Escapes `:` in `FORMAT` string tokens (e.g. `novel:AAGGG` -> `novel_AAGGG`) to prevent
+/// `htslib`/`bcftools` subfield-count crashes.
+fn sanitize_format_token(raw: &str) -> String {
+    sanitize_vcf_token(raw).replace(':', "_")
+}
+
+/// Computes `INFO/RUB` (per-unit lengths in bp, `len == sum(RUC)`) strictly on variable-unit
+/// spanners (`alt_seq.is_some()` on every ALT allele and at least two distinct unit lengths).
+fn compute_rub(alts: &[&CalledAllele], entries: &[RepeatSeqEntry]) -> Option<Vec<u32>> {
+    if !alts.iter().all(|a| a.alt_seq.is_some()) {
+        return None;
+    }
+    let mut rub = Vec::new();
+    for e in entries {
+        if e.ruc == 0 {
+            continue;
+        }
+        if e.rb == e.ruc.saturating_mul(e.unit_len) {
+            rub.extend(std::iter::repeat_n(e.unit_len, e.ruc as usize));
+        } else {
+            let base = e.rb.div_euclid(e.ruc);
+            if base == 0 {
+                return None;
+            }
+            let rem = e.rb.rem_euclid(e.ruc);
+            rub.extend(std::iter::repeat_n(base, (e.ruc - rem) as usize));
+            rub.extend(std::iter::repeat_n(base + 1, rem as usize));
+        }
+    }
+    let first = *rub.first()?;
+    rub.iter().any(|&len| len != first).then_some(rub)
+}
+
+/// Appends site-level `VCFv4.5` `INFO` tags (`TRID`, optional `END`, `MOTIFS`, `STRUC`,
+/// `SUMMED_MOTIFS`); all per-sample fields live in `FORMAT`.
+fn append_v45_site_info(call: &LocusCall, include_end: bool, info: &mut String) {
+    let motifs = if call.motifs_ref.is_empty() {
+        "N".to_owned()
+    } else {
+        call.motifs_ref
+            .iter()
+            .map(|m| String::from_utf8_lossy(m).into_owned())
+            .collect::<Vec<_>>()
+            .join(",")
+    };
+    let struc = sanitize_vcf_token(&call.struc);
+    if !info.is_empty() {
+        info.push(';');
+    }
+    info.push_str("TRID=");
+    info.push_str(&sanitize_vcf_token(&call.locus_id));
+    if include_end {
+        let _ = write!(info, ";END={}", call.end_1based);
+    }
+    let _ = write!(info, ";MOTIFS={motifs};STRUC={struc}");
+    let first_motif_repcn = call
+        .alleles
+        .iter()
+        .any(|a| a.motif_counts.len() > 1 && a.motif_counts[1..].iter().any(|&c| c > 0))
+        && call
+            .alleles
+            .iter()
+            .filter(|a| a.motif_counts.len() > 1)
+            .all(|a| a.repcn == a.motif_counts[0]);
+    if call.pack_gene.is_none() && call.motifs_ref.len() > 1 && !first_motif_repcn {
+        info.push_str(";SUMMED_MOTIFS");
+    }
+}
+
+fn build_v45_tr_info(call: &LocusCall, alts: &[&CalledAllele], svlen_ref: u64) -> String {
     let mut info = String::new();
     let ref_f = u64_to_f64(svlen_ref);
     let svlens = vec![svlen_ref.to_string(); alts.len()].join(",");
@@ -295,15 +367,13 @@ fn build_v45_tr_info(
     let rbs: Vec<String> = entries.iter().map(|e| e.rb.to_string()).collect();
     let cirucs: Vec<String> = entries.iter().map(|e| format_ci_pair(e.ciruc)).collect();
     let cirbs: Vec<String> = entries.iter().map(|e| format_ci_pair(e.cirb)).collect();
-    let _ = write!(
-        info,
-        ";RUC={};RB={};CIRUC={};CIRB={}",
-        rucs.join(","),
-        rbs.join(","),
-        cirucs.join(","),
-        cirbs.join(",")
-    );
-    append_clinical_info(call, Some(classes), false, &mut info);
+    let _ = write!(info, ";RUC={};RB={}", rucs.join(","), rbs.join(","));
+    if let Some(rub) = compute_rub(alts, &entries) {
+        let unit_lens: Vec<String> = rub.iter().map(u32::to_string).collect();
+        let _ = write!(info, ";RUB={}", unit_lens.join(","));
+    }
+    let _ = write!(info, ";CIRUC={};CIRB={}", cirucs.join(","), cirbs.join(","));
+    append_v45_site_info(call, false, &mut info);
     info
 }
 
@@ -315,12 +385,74 @@ fn sample_cn(call: &LocusCall, svlen_ref: u64) -> String {
     format_cn(u64_to_f64(total_bp) / u64_to_f64(svlen_ref))
 }
 
-fn build_v45_sample(call: &LocusCall, gt: &str, cn: &str, text: &AlleleText) -> String {
+fn build_v45_clinical_format(call: &LocusCall, classes: Option<&str>) -> String {
+    let class = classes.map_or_else(|| ".".to_owned(), |c| c.replace(':', "_"));
+    let raw_bands = joined_bands(call);
+    let band = if raw_bands.is_empty() {
+        ".".to_owned()
+    } else {
+        raw_bands.replace(':', "_")
+    };
+    let zyg = call
+        .str_zyg
+        .as_deref()
+        .map_or_else(|| ".".to_owned(), sanitize_format_token);
+    let flags = if call.str_flags.is_empty() {
+        ".".to_owned()
+    } else {
+        call.str_flags
+            .iter()
+            .map(|f| sanitize_format_token(f))
+            .collect::<Vec<_>>()
+            .join(",")
+    };
+    let ridge = if call.biallelic_ridge { "1" } else { "." };
+    let (ridge_sum, ridge_ci) = call.sum_repcn_ci.map_or_else(
+        || (".".to_owned(), ".".to_owned()),
+        |(s, lo, hi)| (s.to_string(), format!("{lo}-{hi}")),
+    );
+    let both_ge = call
+        .both_alleles_ge
+        .map_or_else(|| ".".to_owned(), |v| v.to_string());
+    let cap_lb = if call.capture_lower_bound { "1" } else { "." };
+    let m_repcn = if call.mosaic_repcn.is_empty() {
+        ".".to_owned()
+    } else {
+        call.mosaic_repcn
+            .iter()
+            .map(u32::to_string)
+            .collect::<Vec<_>>()
+            .join(",")
+    };
+    let m_frac = if call.mosaic_frac.is_empty() {
+        ".".to_owned()
+    } else {
+        call.mosaic_frac
+            .iter()
+            .map(|f| format!("{f:.4}"))
+            .collect::<Vec<_>>()
+            .join(",")
+    };
+    let (hemi_r, hemi_p) = call.hemi_test.map_or_else(
+        || (".".to_owned(), ".".to_owned()),
+        |(r, p)| (format!("{r:.3}"), format!("{p:.3e}")),
+    );
+    let fs_var = call.frameshift.as_ref().map_or_else(
+        || ".".to_owned(),
+        |f| sanitize_format_token(&f.variant_name).replace('|', "_"),
+    );
+    format!(
+        "{class}:{band}:{zyg}:{flags}:{ridge}:{ridge_sum}:{ridge_ci}:{both_ge}:{cap_lb}:{m_repcn}:{m_frac}:{hemi_r}:{hemi_p}:{fs_var}"
+    )
+}
+
+fn build_v45_sample(call: &LocusCall, gt: &str, cn: &str, flt: &str, text: &AlleleText) -> String {
     let gq = call.gq.min(99);
     let fs = format_sanitized_fs(call.frameshift.as_ref());
     let (quality, reads) = optional_formats(call);
+    let clinical = build_v45_clinical_format(call, Some(&text.class));
     format!(
-        "{gt}:{cn}:{}:{}:{}:{}:{gq}:{quality}:{fs}:{reads}",
+        "{gt}:{cn}:{}:{}:{}:{}:{gq}:{flt}:{quality}:{fs}:{reads}:{clinical}",
         text.al_bp, text.mc, text.copies, text.ci
     )
 }
@@ -339,7 +471,7 @@ pub fn write_vcf_v45_header<W: Write>(
     for (name, len) in contigs {
         writeln!(writer, "##contig=<ID={name},length={len}>").map_err(|e| io_to_core(&e))?;
     }
-    for line in VCF_V45_META.iter().chain(VCF_MUT_META.iter()) {
+    for line in VCF_V45_META.iter().chain(VCF_MUT_V45_META.iter()) {
         writeln!(writer, "{line}").map_err(|e| io_to_core(&e))?;
     }
     writeln!(
@@ -361,15 +493,17 @@ pub fn write_vcf_v45_record<W: Write>(
     let ref_col = single_ref_base(call);
     let flt_col = record_filter(call, pass_gq);
     if call.ploidy == 0 || call.alleles.is_empty() {
-        let info = build_info_field(call, None);
+        let mut info = String::new();
+        append_v45_site_info(call, true, &mut info);
         let gt = missing_gt(call);
+        let clinical = build_v45_clinical_format(call, None);
         writeln!(
             writer,
-            "{}\t{}\t{id_col}\t{ref_col}\t.\t.\t{flt_col}\t{info}\t{VCF_V45_FORMAT_KEYS}\t{gt}:.:.:.:.:.:.:.:.:.:.:.:.:.",
+            "{}\t{}\t{id_col}\t{ref_col}\t.\t.\t{flt_col}\t{info}\t{VCF_V45_FORMAT_KEYS}\t{gt}:.:.:.:.:.:.:{flt_col}:.:.:.:.:.:.:.:{clinical}",
             call.chrom, call.pos_1based
         )
         .map_err(|e| io_to_core(&e))?;
-        return write_sibling_vntrmut(writer, call, &id_col);
+        return write_sibling_vntrmut_v45(writer, call, &id_col);
     }
     let ref_bp = ref_repeat_bp(call);
     let svlen_ref = ref_bp.max(1);
@@ -381,19 +515,21 @@ pub fn write_vcf_v45_record<W: Write>(
         vec!["<CNV:TR>"; alts.len()].join(",")
     };
     let info = if alts.is_empty() {
-        build_info_field(call, Some(&text.class))
+        let mut site = String::new();
+        append_v45_site_info(call, true, &mut site);
+        site
     } else {
-        build_v45_tr_info(call, &alts, svlen_ref, &text.class)
+        build_v45_tr_info(call, &alts, svlen_ref)
     };
     let cn = sample_cn(call, svlen_ref);
-    let sample = build_v45_sample(call, &gt, &cn, &text);
+    let sample = build_v45_sample(call, &gt, &cn, &flt_col, &text);
     writeln!(
         writer,
         "{}\t{}\t{id_col}\t{ref_col}\t{alt_col}\t.\t{flt_col}\t{info}\t{VCF_V45_FORMAT_KEYS}\t{sample}",
         call.chrom, call.pos_1based
     )
     .map_err(|e| io_to_core(&e))?;
-    write_sibling_vntrmut(writer, call, &id_col)
+    write_sibling_vntrmut_v45(writer, call, &id_col)
 }
 
 /// Writes sorted, deterministic GA4GH `VCFv4.5` tandem-repeat records into `writer`.
@@ -415,3 +551,7 @@ pub fn write_vcf_v45_filtered<W: Write>(
 #[cfg(test)]
 #[path = "vcf_45_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "vcf_45_cohort_tests.rs"]
+mod cohort_tests;

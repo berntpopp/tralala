@@ -87,6 +87,10 @@ release notes. *Het* and *hom* mean heterozygous and homozygous.
   ([short reads](short-reads.md#read-technology-assay-and-pcr)).
 - **Do not combine default VCFv4.2 files with `bcftools merge`.** It can silently merge different motif
   classes with the same copy count, such as pathogenic `AAGGG` and benign `AAAGG` at *RFC1*, and it mixes
-  sample-level flags and statuses stored in `INFO` and `FILTER`. `--vcf-format 4.5` avoids the allele
-  collision using standard `<CNV:TR>` records, though clinical status and flag annotations still sit in `INFO`
-  and `FILTER`; use `call --json` to keep all per-sample fields intact when combining samples downstream.
+  sample-level flags and statuses stored in `INFO` and `FILTER`. To merge a cohort with `bcftools`, call
+  with `--vcf-format 4.5` and run **`bcftools merge -m id`** (the `-m id` flag keeps sibling `:VNTRMUT`
+  rows separate from same-`POS` `<CNV:TR>` rows). In `--vcf-format 4.5`, per-sample clinical, ridge, mosaic,
+  filter (`FORMAT/FT`), and `VMUT_*` annotations live in `FORMAT` (with `:` in `novel:<MOTIF>` and `VMUT`
+  escaped to `_`), while `bcftools merge` still collapses `<CNV:TR>` symbolic `ALT` slots across samples,
+  so downstream cohort tools should read per-sample `FORMAT/AL`, `REPCN`, `REPCI`, `CLASS`, `STR_BAND`,
+  `STR_ZYG`, `STR_FLAGS`, `FT`, and `VMUT_*` (or combine `call --json` outputs directly).
