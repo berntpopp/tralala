@@ -1,7 +1,7 @@
 sample	locus	chrom	pos	end	motifs	ploidy	gt	repcn	repci	al_bp	mc	class	gq	ridge	fs	enclosing	spanning	anchored_irr	paired_irr	censored_long	vmut_status	vmut	str_band	str_zyg	str_flags
 GOLDEN	HOM_TRUE_20_20	chr1	3000	3054	CAG	2	1/1	20/20	20-20/20-20	60,60	20,20	default,default	30	0	.	20	0	0	0	0	not_evaluated	.	.	.	.
 GOLDEN	HET_TRUE_17_25	chr2	3000	3054	CAG	2	1/2	17/25	17-17/25-25	51,75	17,25	default,default	30	0	.	20	0	0	0	0	not_evaluated	.	.	.	.
-GOLDEN	HET_ONE_UNIT_TRUE_20_21	chr3	3000	3054	CAG	2	1/2	20/21	20-20/21-21	60,63	20,21	default,default	30	0	.	20	0	0	0	0	not_evaluated	.	.	.	.
+GOLDEN	HET_ONE_UNIT_TRUE_20_21	chr3	3000	3054	CAG	2	1/2	20/21	20-20/21-21	60,63	20,21	default,default	26	0	.	20	0	0	0	0	not_evaluated	.	.	.	.
 GOLDEN	HET_ONE_UNIT_HP_TRUE_20_21	chr4	3000	3054	CAG	2	1/2	20/21	20-20/21-21	60,63	20,21	default,default	30	0	.	20	0	0	0	0	not_evaluated	.	.	.	.
 GOLDEN	EXPANSION_SPANNED_TRUE_20_400	chr5	3000	3054	CAG	2	1/2	20/400	20-20/398-403	60,1200	20,400	default,default	30	0	.	16	0	0	0	0	not_evaluated	.	.	.	.
 GOLDEN	HTT_CATALOGUE_ALL_UNITS_TRUE_39_39	chr6	3000	3090	CAG,CCG	2	1/1	39/39	39-39/39-39	117,117	30_9,30_9	default,default	30	0	.	20	0	0	0	0	not_evaluated	.	.	.	.
