@@ -481,3 +481,73 @@ fn hifi_tail_grows_linearly_while_ont_stays_flat() {
         "ONT plateau: {o_off25} vs {o_off30}"
     );
 }
+
+/// Review regression 1: partially-haplotagged BAM where `HP=1` carries `SNV=1` (ALT) and `HP=2`
+/// carries `SNV=0` (REF) must flip `snv_odds` sign to align untagged reads with `HP=1/2` rather
+/// than anti-phasing them.
+#[test]
+fn partially_haplotagged_anti_phased_snv_aligns_with_hp_tags() {
+    let p = ShortModelParams::default();
+    let Some(loc) = locus("AC", 20) else { return };
+    let mut reads = Vec::new();
+    for i in 0..24_usize {
+        let is_h1 = i < 12;
+        let mut o = obs(i, if is_h1 { 20 } else { 21 }, 2);
+        // Half tagged, half untagged; HP=1 carries SNV=1 (anti-phased with default SNV=0 -> +).
+        o.hp = (i % 2 == 0).then_some(if is_h1 { 1 } else { 2 });
+        o.snv_calls = vec![Some(u8::from(is_h1))];
+        reads.push(o);
+    }
+    let hp = HpTerms::new(&reads, p.long_slip.hp_mismatch);
+    for (i, &(lq0, lq1)) in hp.ln_q.iter().enumerate() {
+        if i < 12 {
+            assert!(lq0 > lq1, "hap 1 read {i} anti-phased: ({lq0}, {lq1})");
+        } else {
+            assert!(lq1 > lq0, "hap 2 read {i} anti-phased: ({lq0}, {lq1})");
+        }
+    }
+    let ph = phase_diploid_spanning(
+        &reads,
+        &loc,
+        Karyotype::Xx,
+        (TechMode::Ont, AssayMode::Wgs),
+        &p,
+    );
+    assert!(
+        ph.is_heterozygous,
+        "partially-haplotagged anti-phased 20/21 het must call het"
+    );
+}
+
+/// Review regression 2: when `has_phase_evidence` is true (e.g. from `CpG` methylation or a 1-read
+/// SNV) but `HpTerms` has `phased == false`, `kernel_phase` must enforce `unphased_tau` (`2.5`),
+/// never lowering the threshold to `phased_tau` (`0.5`).
+#[test]
+fn unphased_hp_terms_keeps_unphased_tau_even_when_flag_is_set() {
+    let mut p = ShortModelParams::default();
+    let Some(loc) = locus("AC", 14) else { return };
+    // Untagged reads whose unphased LBF lies strictly between phased_tau (0.5) and ont_tau (2.5):
+    // 12 reads at 14, 8 reads at 15 -> borderline unphased split (~1.0-2.0 nats).
+    let reads: Vec<SpanningLongObs> = (0..20)
+        .map(|i| obs(i, if i < 12 { 14 } else { 15 }, 2))
+        .collect();
+    let mode = (TechMode::Ont, AssayMode::Wgs);
+    let as_unphased = kernel_phase(&reads, &loc, (mode, (14.0, 15.0), false), &p);
+    let with_flag = kernel_phase(&reads, &loc, (mode, (14.0, 15.0), true), &p);
+    assert_eq!(
+        as_unphased.as_ref().map(|x| (x.is_heterozygous, x.gq)),
+        with_flag.as_ref().map(|x| (x.is_heterozygous, x.gq)),
+        "unphased HpTerms must match unphased_tau"
+    );
+    // Confirm the LBF is strictly above phased_tau (0.5) so the test actually exercises the guard.
+    p.long_slip.ont_tau = p.long_slip.phased_tau;
+    let if_lowered = kernel_phase(&reads, &loc, (mode, (14.0, 15.0), true), &p);
+    assert!(
+        as_unphased.is_some_and(|x| !x.is_heterozygous),
+        "must stay hom at ont_tau=2.5"
+    );
+    assert!(
+        if_lowered.is_some_and(|x| x.is_heterozygous),
+        "fixture must have LBF > phased_tau (0.5) to verify the guard"
+    );
+}
