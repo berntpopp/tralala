@@ -24,9 +24,7 @@ use super::{
 use crate::automaton::DecompScratch;
 use crate::catalog::LocusSpec;
 use crate::degenerate::{Families, catalogue_families};
-use crate::error::CoreError;
 use crate::num::{f64_to_u32_clamped, usize_to_f64};
-use crate::seq::normalize_base;
 
 /// Shared slice of an uppercase-normalized reference contig slab (`Arc<[u8]>` + byte range).
 #[derive(Debug, Clone)]
@@ -42,8 +40,11 @@ impl RefWindow {
     pub fn from_shared(slab: Arc<[u8]>, start: usize, end: usize) -> Self {
         let len = slab.len();
         let start = start.min(len);
-        let end = end.clamp(start, len);
-        Self { slab, start, end }
+        Self {
+            slab,
+            start,
+            end: end.clamp(start, len),
+        }
     }
 
     /// Wraps an owned byte vector as a single-owner window.
@@ -74,7 +75,6 @@ impl RefWindow {
 
 impl Deref for RefWindow {
     type Target = [u8];
-
     #[inline]
     fn deref(&self) -> &[u8] {
         self.as_slice()
@@ -105,42 +105,6 @@ impl From<Vec<u8>> for RefWindow {
 }
 
 impl LocusRefContext {
-    /// Builds a validated `LocusRefContext` from an uppercase/raw chromosome window `[win_start0, ..)`.
-    pub fn from_window(
-        locus: &LocusSpec,
-        win_start0: u64,
-        raw_window: &[u8],
-    ) -> Result<Self, CoreError> {
-        let norm: Vec<u8> = raw_window.iter().copied().map(normalize_base).collect();
-        Self::from_shared_window(locus, win_start0, RefWindow::from_vec(norm))
-    }
-
-    /// Builds a validated `LocusRefContext` from an already-normalized shared [`RefWindow`].
-    pub fn from_shared_window(
-        locus: &LocusSpec,
-        win_start0: u64,
-        ref_window: RefWindow,
-    ) -> Result<Self, CoreError> {
-        let win_end0 = win_start0 + (ref_window.len() as u64);
-        let (has_pad_base, vcf_start0) = (locus.start0 > 0, locus.start0.saturating_sub(1));
-        if vcf_start0 < win_start0 || locus.end > win_end0 {
-            return Err(CoreError::InvalidCatalog(format!(
-                "locus '{}' [{vcf_start0}, {}) outside reference window [{win_start0}, {win_end0})",
-                locus.id, locus.end
-            )));
-        }
-        let s = usize::try_from(vcf_start0 - win_start0).unwrap_or(0);
-        let e = usize::try_from(locus.end - win_start0).unwrap_or(0);
-        let ref_bases = ref_window[s..e].to_vec();
-        Ok(Self {
-            win_start0,
-            win_end0,
-            ref_window,
-            ref_bases,
-            has_pad_base,
-        })
-    }
-
     /// Returns `(left_flank, right_flank)` slices immediately flanking `[locus.start0, locus.end)`.
     #[must_use]
     pub fn flanks(&self, locus: &LocusSpec) -> (&[u8], &[u8]) {
@@ -149,9 +113,20 @@ impl LocusRefContext {
                 .unwrap_or(0)
                 .min(self.ref_window.len())
         };
-        let (rel_s, rel_e) = (at(locus.start0), at(locus.end));
-        (&self.ref_window[..rel_s], &self.ref_window[rel_e..])
+        (
+            &self.ref_window[..at(locus.start0)],
+            &self.ref_window[at(locus.end)..],
+        )
     }
+}
+
+/// Compact per-locus hemizygous metadata retained across chunked long-read batches (`P5a`).
+#[derive(Debug, Clone, Copy)]
+pub struct HemiSummary {
+    /// Hemizygous depth-test eligibility of the locus.
+    pub eligible: hemizygous::Eligible,
+    /// Near-flank reference `GC` fraction (`Some` only when `eligible != Eligible::No`).
+    pub flank_gc: Option<f64>,
 }
 
 /// Bundled per-locus input view for multi-locus `GlobalIrrPool` deconvolution (`Opus C5, M3`).
@@ -659,4 +634,51 @@ pub fn genotype_batch_with_irr_deconv<S: LocusSource>(
         hemizygous::mark_hemizygous(&mut calls, &ok, &gc, hp);
     }
     catalog_mc::report(calls, cfg.short_model.catalog_mc)
+}
+
+/// Genotypes one long-read batch without `GlobalIrrPool` deconvolution or global
+/// `mark_hemizygous`, returning `(calls, hemi_summaries)` so callers can drop `ReadBag`s and
+/// `LocusRefContext`s immediately and call [`finish_long_read_hemizygous`] once globally.
+#[must_use]
+pub fn genotype_long_read_batch<S: LocusSource>(
+    inputs: &[S],
+    cfg: &GenotypeConfig,
+) -> (Vec<LocusCall>, Vec<HemiSummary>) {
+    debug_assert!(cfg.tech.is_long_read());
+    let alloc = AllocatedIrrEvidence {
+        extra_counts: BTreeMap::new(),
+        capture_efficiency: 1.0,
+    };
+    let (hp, wgs) = (&cfg.short_model.hemizygous, cfg.assay == AssayMode::Wgs);
+    let gc_bp = f64::from(hp.gc_flank_bp);
+    let (calls, hemi): (Vec<_>, Vec<_>) = inputs
+        .par_iter()
+        .map(|src| {
+            let call = src.with_input(|inp| genotype_locus_internal(inp, cfg, &alloc, None));
+            let eligible = if wgs {
+                hemizygous::eligible(src.locus(), hp)
+            } else {
+                hemizygous::Eligible::No
+            };
+            let flank_gc = (eligible != hemizygous::Eligible::No)
+                .then(|| flank_depth::near_flank_gc_of(src.ref_ctx(), src.locus(), gc_bp))
+                .flatten();
+            (call, HemiSummary { eligible, flank_gc })
+        })
+        .unzip();
+    (catalog_mc::report(calls, cfg.short_model.catalog_mc), hemi)
+}
+
+/// Runs [`hemizygous::mark_hemizygous`] once globally over accumulated long-read calls and their
+/// [`HemiSummary`] metadata (`--assay wgs` only).
+pub fn finish_long_read_hemizygous(
+    calls: &mut [LocusCall],
+    hemi: &[HemiSummary],
+    cfg: &GenotypeConfig,
+) {
+    if cfg.assay == AssayMode::Wgs {
+        let ok: Vec<_> = hemi.iter().map(|h| h.eligible).collect();
+        let gc: Vec<_> = hemi.iter().map(|h| h.flank_gc).collect();
+        hemizygous::mark_hemizygous(calls, &ok, &gc, &cfg.short_model.hemizygous);
+    }
 }
