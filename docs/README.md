@@ -51,4 +51,4 @@ Every code change must follow [`CONTRIBUTING.md`](../CONTRIBUTING.md) and [`AGEN
 
 | Page | Purpose |
 | --- | --- |
-| [Research index](research/README.md) | Historical improvement-loop logs and benchmark archive (not user documentation) |
+| [Research index](research/README.md) | Note on pruned internal exploratory logs; formal records live in [`design/`](design/README.md) |
