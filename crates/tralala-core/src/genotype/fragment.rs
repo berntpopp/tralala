@@ -586,13 +586,12 @@ pub(crate) fn reconcile_and_classify_short_capped(
             grp
         })
         .filter(|grp| {
-            grp.len() < 2
-                || !super::background::is_distant_background(
-                    (grp[0], grp[1]),
-                    locus,
-                    (contig, env.unit_kmers()),
-                    &p,
-                )
+            !super::background::is_distant_background_group(
+                grp,
+                locus,
+                (contig, env.unit_kmers()),
+                &p,
+            )
         })
         .collect();
     let (total_grp, mut kept_grp) = (groups.len(), 0_usize);

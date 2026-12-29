@@ -85,6 +85,61 @@ pub(crate) fn is_distant_background(
     !pure(r1) && !pure(r2)
 }
 
+/// Same-side distant background filter for a 1- or 2-read template group before thinning:
+/// filters outer-edge `MAPQ >= 10` flank reads whose same-side mate was skipped by `RescuePlan`
+/// identically to pairs whose mates were rescued (`P5a`).
+pub(crate) fn is_distant_background_group(
+    grp: &[&RawReadRecord],
+    locus: &LocusSpec,
+    ctx: (Option<i32>, Option<&UnitKmers>),
+    p: &ShortModelParams,
+) -> bool {
+    match grp {
+        [r1, r2, ..] => is_distant_background((r1, r2), locus, ctx, p),
+        [r] => is_distant_background_single(r, locus, ctx, p),
+        [] => false,
+    }
+}
+
+fn is_distant_background_single(
+    r: &RawReadRecord,
+    locus: &LocusSpec,
+    (contig, unit_kmers): (Option<i32>, Option<&UnitKmers>),
+    p: &ShortModelParams,
+) -> bool {
+    let (Some(contig), Ok(start), Ok(end)) = (
+        contig,
+        i64::try_from(locus.start0),
+        i64::try_from(locus.end),
+    ) else {
+        return false;
+    };
+    if !r.is_paired()
+        || r.is_unmapped()
+        || r.is_mate_unmapped()
+        || r.mapq < 10
+        || r.ref_id != contig
+        || r.next_ref_id != contig
+        || r.next_pos0 < 0
+    {
+        return false;
+    }
+    let len = i64::try_from(r.seq.len()).unwrap_or(i64::MAX >> 2);
+    let pad = len + p.background_margin_bp;
+    let same_left = r.end0 + pad < start && r.next_pos0 + len + pad < start;
+    let same_right = r.pos0 - pad > end && r.next_pos0 - pad > end;
+    if !same_left && !same_right {
+        return false;
+    }
+    let min_pur = if unit_kmers.is_some() {
+        p.pair_irr_min_purity_kmers
+    } else {
+        p.pair_irr_min_purity
+    };
+    !best_irr_motif_purity_with_kmers(&r.seq, locus, unit_kmers, p.purity_phase_window_bp)
+        .is_some_and(|(_, pur)| pur >= min_pur)
+}
+
 /// Inserted plus deleted bases of `r`'s `CIGAR`.
 pub(crate) fn indel_bp(r: &RawReadRecord) -> u32 {
     (r.cigar_ops.iter())

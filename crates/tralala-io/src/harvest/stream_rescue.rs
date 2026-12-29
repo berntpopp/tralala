@@ -63,17 +63,24 @@ fn hold(rec: &BamRecord) -> HeldRead {
 }
 
 #[derive(Default)]
+struct LocusMateEntry {
+    loci: Vec<(usize, u8)>,
+    /// `true` once either mate reached `pure_irr.min_purity` (so `tracker` may query it at EOF).
+    has_pure_mate: bool,
+}
+
+#[derive(Default)]
 struct StreamMateState {
-    locus_qnames: FxHashMap<Vec<u8>, Vec<(usize, u8)>>,
-    /// Off-locus reads whose mate points at a target span.
-    pre_locus_mates: PendingMates<HeldRead>,
+    locus_qnames: FxHashMap<Vec<u8>, LocusMateEntry>,
+    /// Off-locus reads whose mate points at a target span, paired with `is_pure`.
+    pre_locus_mates: PendingMates<(HeldRead, bool)>,
     matched_buf: Vec<usize>,
 }
 
 impl StreamMateState {
     fn on_locus_record(
         &mut self,
-        (rec, pass): (&BamRecord, Option<PassAt>),
+        (rec, pass, is_pure): (&BamRecord, Option<PassAt>, bool),
         spans_by_ref: &BTreeMap<usize, Vec<TargetSpan>>,
         locus_reads: &mut [ReadBag],
     ) {
@@ -82,17 +89,18 @@ impl StreamMateState {
         }
         let bit = pair_mate_bit(rec.flag);
         let pre_mate = self.pre_locus_mates.get(rec.qname.as_slice()).cloned();
-        let entries = self.locus_qnames.entry(rec.qname.clone()).or_default();
+        let entry = self.locus_qnames.entry(rec.qname.clone()).or_default();
+        entry.has_pure_mate |= is_pure || pre_mate.as_ref().is_some_and(|p| p.1);
         for &loc_idx in &self.matched_buf {
-            let slot = if let Some(existing) = entries.iter_mut().find(|e| e.0 == loc_idx) {
+            let slot = if let Some(existing) = entry.loci.iter_mut().find(|e| e.0 == loc_idx) {
                 existing
             } else {
-                entries.push((loc_idx, 0));
-                let last = entries.len() - 1;
-                &mut entries[last]
+                entry.loci.push((loc_idx, 0));
+                let last = entry.loci.len() - 1;
+                &mut entry.loci[last]
             };
             slot.1 |= bit;
-            if let Some(ref pm) = pre_mate {
+            if let Some((ref pm, _)) = pre_mate {
                 let pm_bit = pair_mate_bit(pm.flag());
                 if (slot.1 & pm_bit) == 0 {
                     locus_reads[loc_idx].push_held(pm.clone());
@@ -103,7 +111,8 @@ impl StreamMateState {
         // Mates in neighbouring loci: hand this read to loci its mate already reached, and buffer it
         // for a target its mate has yet to reach, mirroring the indexed `next_pos0` rescue.
         let mut held: Option<HeldRead> = None;
-        for e in entries
+        for e in entry
+            .loci
             .iter_mut()
             .filter(|e| (e.1 & bit) == 0 && !self.matched_buf.contains(&e.0))
         {
@@ -111,9 +120,12 @@ impl StreamMateState {
             locus_reads[e.0].push_held(read.clone());
             e.1 |= bit;
         }
-        if pre_mate.is_some() && entries.iter().all(|e| e.1 == 3) {
+        let all_done = entry.loci.iter().all(|e| e.1 == 3);
+        let retire = all_done && !entry.has_pure_mate;
+        if pre_mate.is_some() && all_done {
             self.pre_locus_mates.remove(rec.qname.as_slice());
         } else if pre_mate.is_none()
+            && !all_done
             && (rec.flag & 0x8) == 0
             && mate_points_near_target(
                 spans_by_ref,
@@ -123,13 +135,17 @@ impl StreamMateState {
             )
         {
             let read = held.unwrap_or_else(|| hold(rec));
-            self.pre_locus_mates.insert(&rec.qname, pass, read);
+            self.pre_locus_mates
+                .insert(&rec.qname, pass, (read, is_pure));
+        }
+        if retire {
+            self.locus_qnames.remove(rec.qname.as_slice());
         }
     }
 
     fn on_off_target_record(
         &mut self,
-        (rec, pass): (&BamRecord, Option<PassAt>),
+        (rec, pass, is_pure): (&BamRecord, Option<PassAt>, bool),
         spans_by_ref: &BTreeMap<usize, Vec<TargetSpan>>,
         locus_reads: &mut [ReadBag],
     ) {
@@ -137,19 +153,23 @@ impl StreamMateState {
             return;
         }
         let bit = pair_mate_bit(rec.flag);
-        if let Some(entries) = self.locus_qnames.get_mut(rec.qname.as_slice()) {
+        if let Some(entry) = self.locus_qnames.get_mut(rec.qname.as_slice()) {
+            entry.has_pure_mate |= is_pure;
             let mut held: Option<HeldRead> = None;
-            for (loc_idx, mask) in entries.iter_mut() {
+            for (loc_idx, mask) in &mut entry.loci {
                 if (*mask & bit) == 0 {
                     let read = held.get_or_insert_with(|| hold(rec));
                     locus_reads[*loc_idx].push_held(read.clone());
                     *mask |= bit;
                 }
             }
+            if !entry.has_pure_mate && entry.loci.iter().all(|e| e.1 == 3) {
+                self.locus_qnames.remove(rec.qname.as_slice());
+            }
             return;
         }
         let waiting = self.pre_locus_mates.get(&rec.qname);
-        if waiting.is_some_and(|mate| pair_mate_bit(mate.flag()) != bit) {
+        if waiting.is_some_and(|(mate, _)| pair_mate_bit(mate.flag()) != bit) {
             // Both mates lie off every locus: neither can reach one any more (#46).
             self.pre_locus_mates.remove(&rec.qname);
             return;
@@ -157,13 +177,18 @@ impl StreamMateState {
         if (rec.flag & 0x8) == 0
             && mate_points_near_target(spans_by_ref, rec.next_ref_id, rec.next_pos0, &[])
         {
-            self.pre_locus_mates.insert(&rec.qname, pass, hold(rec));
+            self.pre_locus_mates
+                .insert(&rec.qname, pass, (hold(rec), is_pure));
         }
     }
 
     /// The loci holding both mates of `qname`.
     fn loci_holding_pair(&self, qname: &[u8]) -> Vec<usize> {
-        let entries = self.locus_qnames.get(qname).into_iter().flatten();
+        let entries = self
+            .locus_qnames
+            .get(qname)
+            .into_iter()
+            .flat_map(|e| &e.loci);
         entries.filter(|e| e.1 == 3).map(|e| e.0).collect()
     }
 }
@@ -262,11 +287,14 @@ impl<'a> StreamHarvest<'a> {
             self.mates.matched_buf.push(idx);
             bags[idx].push_held(held);
         }
+        let min_pur = self.env.motif_table.pure_irr.min_purity;
+        let is_pure = pur.is_some_and(|(_, p)| p >= min_pur);
         let matched = !self.mates.matched_buf.is_empty();
         if matched {
-            self.mates.on_locus_record((rec, at), spans, bags);
+            self.mates.on_locus_record((rec, at, is_pure), spans, bags);
         } else {
-            self.mates.on_off_target_record((rec, at), spans, bags);
+            self.mates
+                .on_off_target_record((rec, at, is_pure), spans, bags);
         }
         self.tracker
             .ingest_bam_record(rec, pur, self.env.motif_table, (matched, at));
@@ -381,14 +409,108 @@ mod tests {
         let (mut state, mut bags) = (StreamMateState::default(), [ReadBag::default()]);
         // Both start within 500 bp of the span without overlapping it.
         for r in [read("p", 0x41, 600, 700), read("p", 0x81, 700, 600)] {
-            state.on_off_target_record((&r, None), &spans, &mut bags);
+            state.on_off_target_record((&r, None, false), &spans, &mut bags);
         }
         assert_eq!(state.pre_locus_mates.len(), 0);
         // A mate still to come keeps its read waiting, and gets it at the locus.
-        state.on_off_target_record((&read("q", 0x41, 600, 1_100), None), &spans, &mut bags);
+        state.on_off_target_record(
+            (&read("q", 0x41, 600, 1_100), None, false),
+            &spans,
+            &mut bags,
+        );
         assert_eq!(state.pre_locus_mates.len(), 1);
         state.matched_buf.push(0);
-        state.on_locus_record((&read("q", 0x81, 1_100, 600), None), &spans, &mut bags);
+        state.on_locus_record(
+            (&read("q", 0x81, 1_100, 600), None, false),
+            &spans,
+            &mut bags,
+        );
         assert_eq!((state.pre_locus_mates.len(), bags[0].len()), (0, 1));
+        assert_eq!(state.locus_qnames.len(), 0);
+    }
+
+    fn feed_normal_pair(
+        state: &mut StreamMateState,
+        spans: &BTreeMap<usize, Vec<TargetSpan>>,
+        bags: &mut [ReadBag],
+        (r1, r2): (&mut BamRecord, &mut BamRecord),
+        mode: u32,
+    ) {
+        match mode {
+            0 => {
+                state.matched_buf.clear();
+                state.matched_buf.push(0);
+                state.on_locus_record((r1, None, false), spans, bags);
+                state.on_locus_record((r2, None, false), spans, bags);
+            }
+            1 => {
+                state.matched_buf.clear();
+                state.matched_buf.push(0);
+                state.on_locus_record((r1, None, false), spans, bags);
+                state.on_off_target_record((r2, None, false), spans, bags);
+            }
+            _ => {
+                (r1.pos0, r1.next_pos0, r2.pos0, r2.next_pos0) = (600, 1_100, 1_100, 600);
+                state.on_off_target_record((r1, None, false), spans, bags);
+                state.matched_buf.clear();
+                state.matched_buf.push(0);
+                state.on_locus_record((r2, None, false), spans, bags);
+                (r1.pos0, r1.next_pos0, r2.pos0, r2.next_pos0) = (1_100, 1_400, 1_400, 1_100);
+            }
+        }
+    }
+
+    #[test]
+    fn locus_qnames_stays_bounded_over_500k_completed_flank_pairs() {
+        let span = TargetSpan {
+            locus_idx: 0,
+            start0: 1_000,
+            end: 2_000,
+            prefix_max_end: 2_000,
+            is_paralog: false,
+        };
+        let spans = BTreeMap::from([(0, vec![span])]);
+        let (mut state, mut bags) = (StreamMateState::default(), [ReadBag::default()]);
+        let mut r1 = BamRecord {
+            flag: 0x41,
+            ref_id: 0,
+            pos0: 1_100,
+            next_ref_id: 0,
+            next_pos0: 1_400,
+            ..BamRecord::default()
+        };
+        let mut r2 = BamRecord {
+            flag: 0x81,
+            ref_id: 0,
+            pos0: 1_400,
+            next_ref_id: 0,
+            next_pos0: 1_100,
+            ..BamRecord::default()
+        };
+        let mut peak_qnames = 0_usize;
+        for i in 0_u32..500_000 {
+            let name = i.to_le_bytes();
+            r1.qname.clear();
+            r1.qname.extend_from_slice(&name);
+            r2.qname.clear();
+            r2.qname.extend_from_slice(&name);
+            feed_normal_pair(&mut state, &spans, &mut bags, (&mut r1, &mut r2), i % 3);
+            peak_qnames = peak_qnames.max(state.locus_qnames.len());
+            if i % 8_192 == 0 {
+                bags[0] = ReadBag::default();
+            }
+        }
+        assert_eq!(
+            (state.locus_qnames.len(), state.pre_locus_mates.len()),
+            (0, 0)
+        );
+        assert!(peak_qnames <= 1, "peak_qnames={peak_qnames}");
+        // Pure IRR pair touching the locus must stay retained for `loci_holding_pair`.
+        (r1.qname, r2.qname) = (b"pure_pair".to_vec(), b"pure_pair".to_vec());
+        state.matched_buf.clear();
+        state.matched_buf.push(0);
+        state.on_locus_record((&r1, None, true), &spans, &mut bags);
+        state.on_off_target_record((&r2, None, true), &spans, &mut bags);
+        assert_eq!(state.loci_holding_pair(b"pure_pair"), vec![0]);
     }
 }
