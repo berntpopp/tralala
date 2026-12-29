@@ -28,7 +28,6 @@ use std::fs::File;
 use std::path::Path;
 use std::sync::Arc;
 
-use rayon::prelude::*;
 use tralala_core::catalog::{ChromClass, Karyotype, LocusSpec, SexInferenceParams};
 use tralala_core::genotype::sink_gate::PureIrrParams;
 use tralala_core::genotype::{
@@ -44,7 +43,8 @@ use crate::io_stats::{self, IoSource};
 pub use bam_convert::{
     SexIndexCounts, bam_record_to_raw, canonical_human_contig_id, infer_sex_from_index,
     infer_sex_from_index_with_status, platform_hint_from_header, resolve_bam_contig_id,
-    resolve_fasta_contig_name, resolve_locus_and_context, sex_index_counts,
+    resolve_fasta_contig_name, resolve_loci_with_slabs, resolve_locus_and_context,
+    sex_index_counts,
 };
 pub use fastq_bait::harvest_fastq_files;
 use locus_spans::harvest_locus_spans;
@@ -145,19 +145,7 @@ fn prepare_loci_and_contigs(
     fasta: &IndexedFasta,
     tech_hint: TechMode,
 ) -> Result<PreparedCatalog, IoError> {
-    // Each locus does a few small FASTA preads; serial, their latency dominated prep on network
-    // filesystems (~35 s at 2% CPU on cephfs). Collected in order, first error by locus order.
-    let resolved: Vec<_> = raw_loci
-        .par_iter()
-        .map(|spec| resolve_locus_and_context(spec, fasta, tech_hint))
-        .collect();
-    let mut loci = Vec::with_capacity(raw_loci.len());
-    let mut ref_contexts = Vec::with_capacity(raw_loci.len());
-    for r in resolved {
-        let (res, ctx) = r?;
-        loci.push(res);
-        ref_contexts.push(ctx);
-    }
+    let (loci, ref_contexts) = resolve_loci_with_slabs(raw_loci, fasta, tech_hint)?;
     let contigs: Vec<(String, u64)> = fasta
         .contig_names()
         .iter()

@@ -1,16 +1,19 @@
 //! `BamRecord` to OS-free `RawReadRecord` conversion, karyotype inference, and `FASTA` context loading.
 
+use std::sync::Arc;
+
+use rayon::prelude::*;
 pub use tralala_core::catalog::canonical_human_contig_id;
 use tralala_core::catalog::{
     CompiledSegment, GenomicInterval, Karyotype, LocusSpec, SexInferenceParams,
 };
-use tralala_core::genotype::{LocusRefContext, MAX_PHRED, RawReadRecord, TechMode};
+use tralala_core::genotype::{LocusRefContext, MAX_PHRED, RawReadRecord, RefWindow, TechMode};
 use tralala_core::num::u64_to_f64;
 
 use crate::bai::BamIndex;
 use crate::bam::{BamHeader, BamRecord, CigarKind, CigarOp};
 use crate::error::IoError;
-use crate::fasta::IndexedFasta;
+use crate::fasta::{IndexedFasta, plan_fasta_slabs};
 use crate::harvest::par_copy;
 
 const DEFAULT_MISSING_QUAL: u8 = 30;
@@ -278,19 +281,29 @@ fn resolve_paralogs(fasta: &IndexedFasta, paralogs: &mut [GenomicInterval]) -> R
     Ok(())
 }
 
-/// Resolves any unpopulated `ReferenceGap` segments in `locus` and extracts its clamped
-/// reference flank window [`LocusRefContext`] via `pread` on `fasta`.
-pub fn resolve_locus_and_context(
+fn target_flank_bp(locus: &LocusSpec, tech_hint: TechMode) -> u64 {
+    match tech_hint {
+        TechMode::ShortRead => locus.flank_bp.clamp(1_000, SHORT_FLANK_MAX_BP),
+        TechMode::Auto | TechMode::HiFi | TechMode::Ont | TechMode::Clr => locus
+            .flank_bp
+            .clamp(LONG_FLANK_DEFAULT_BP, LONG_FLANK_MAX_BP),
+    }
+}
+
+/// Resolves contig name, bounds, `chrom_class`, paralogs, and reference window bounds for one locus.
+fn resolve_locus_meta(
     locus: &LocusSpec,
     fasta: &IndexedFasta,
     tech_hint: TechMode,
-) -> Result<(LocusSpec, LocusRefContext), IoError> {
+) -> Result<(LocusSpec, usize, u64, u64), IoError> {
     let fa_chrom = resolve_fasta_contig_name(fasta, &locus.chrom)
         .ok_or_else(|| IoError::MissingContig(locus.chrom.clone()))?
         .to_owned();
-    let contig_len = fasta
-        .contig_len(&fa_chrom)
+    let contig_idx = fasta
+        .fai()
+        .contig_index(&fa_chrom)
         .ok_or_else(|| IoError::MissingContig(locus.chrom.clone()))?;
+    let contig_len = fasta.fai().records()[contig_idx].len;
     if locus.end > contig_len {
         return Err(IoError::RangeOutOfBounds {
             contig: fa_chrom,
@@ -299,12 +312,25 @@ pub fn resolve_locus_and_context(
             contig_len,
         });
     }
-
     let mut resolved = locus.clone();
     resolved.chrom = fa_chrom;
     let span = (locus.start0, locus.end);
     resolved.chrom_class = par_copy::chrom_class(fasta, locus.chrom_class, span, contig_len)?;
     resolve_paralogs(fasta, &mut resolved.paralogs)?;
+    let flank = target_flank_bp(&resolved, tech_hint);
+    let win_start0 = resolved.start0.saturating_sub(flank);
+    let win_end0 = resolved.end.saturating_add(flank).min(contig_len);
+    Ok((resolved, contig_idx, win_start0, win_end0))
+}
+
+/// Populates any empty `ReferenceGap` segments, slicing from `ref_window` when covered.
+fn resolve_gaps_from_window(
+    resolved: &mut LocusSpec,
+    fasta: &IndexedFasta,
+    win_start0: u64,
+    ref_window: &RefWindow,
+) -> Result<(), IoError> {
+    let win_end0 = win_start0 + (ref_window.len() as u64);
     for branch in &mut resolved.branches {
         for seg in &mut branch.segments {
             if let CompiledSegment::ReferenceGap {
@@ -316,22 +342,75 @@ pub fn resolve_locus_and_context(
                 && resolved_seq.is_empty()
                 && *start0 < *end
             {
-                *resolved_seq = fasta.fetch_slice(&resolved.chrom, *start0, *end)?;
+                if *start0 >= win_start0 && *end <= win_end0 {
+                    let s = usize::try_from(*start0 - win_start0).unwrap_or(0);
+                    let e = usize::try_from(*end - win_start0).unwrap_or(0);
+                    *resolved_seq = ref_window[s..e].to_vec();
+                } else {
+                    *resolved_seq = fasta.fetch_slice(&resolved.chrom, *start0, *end)?;
+                }
             }
         }
     }
+    Ok(())
+}
 
-    let target_flank = match tech_hint {
-        TechMode::ShortRead => resolved.flank_bp.clamp(1_000, SHORT_FLANK_MAX_BP),
-        TechMode::Auto | TechMode::HiFi | TechMode::Ont | TechMode::Clr => resolved
-            .flank_bp
-            .clamp(LONG_FLANK_DEFAULT_BP, LONG_FLANK_MAX_BP),
-    };
-    let win_start0 = resolved.start0.saturating_sub(target_flank);
-    let win_end0 = resolved.end.saturating_add(target_flank).min(contig_len);
-    let ref_window = fasta.fetch_slice(&resolved.chrom, win_start0, win_end0)?;
-    let ref_ctx = LocusRefContext::from_window(&resolved, win_start0, &ref_window)?;
+/// Resolves any unpopulated `ReferenceGap` segments in `locus` and extracts its clamped
+/// reference flank window [`LocusRefContext`] via `pread` on `fasta`.
+pub fn resolve_locus_and_context(
+    locus: &LocusSpec,
+    fasta: &IndexedFasta,
+    tech_hint: TechMode,
+) -> Result<(LocusSpec, LocusRefContext), IoError> {
+    let (mut resolved, contig_idx, win_start0, win_end0) =
+        resolve_locus_meta(locus, fasta, tech_hint)?;
+    let slab = fasta.fetch_shared_slice_by_idx(contig_idx, win_start0, win_end0)?;
+    let len = slab.len();
+    let ref_window = RefWindow::from_shared(slab, 0, len);
+    resolve_gaps_from_window(&mut resolved, fasta, win_start0, &ref_window)?;
+    let ref_ctx = LocusRefContext::from_shared_window(&resolved, win_start0, ref_window)?;
     Ok((resolved, ref_ctx))
+}
+
+/// Resolves every locus in `raw_loci` using coalesced `<= 4 MiB` shared `Arc<[u8]>` contig slabs,
+/// preserving exact input locus order and eliminating redundant per-locus `pread`s and copies.
+pub fn resolve_loci_with_slabs(
+    raw_loci: &[LocusSpec],
+    fasta: &IndexedFasta,
+    tech_hint: TechMode,
+) -> Result<(Vec<LocusSpec>, Vec<LocusRefContext>), IoError> {
+    let metas: Vec<_> = raw_loci
+        .par_iter()
+        .map(|spec| resolve_locus_meta(spec, fasta, tech_hint))
+        .collect();
+    let mut specs = Vec::with_capacity(raw_loci.len());
+    let mut reqs = Vec::with_capacity(raw_loci.len());
+    for (idx, meta) in metas.into_iter().enumerate() {
+        let (spec, cid, ws, we) = meta?;
+        specs.push(spec);
+        reqs.push((idx, cid, ws, we));
+    }
+    let plans = plan_fasta_slabs(&reqs);
+    let fetched: Vec<Result<Arc<[u8]>, IoError>> = plans
+        .par_iter()
+        .map(|p| fasta.fetch_shared_slice_by_idx(p.contig_idx, p.start0, p.end0))
+        .collect();
+    let mut ref_contexts: Vec<Option<LocusRefContext>> = vec![None; raw_loci.len()];
+    for (plan, slab_res) in plans.into_iter().zip(fetched) {
+        let slab = slab_res?;
+        for (idx, ws, we) in plan.members {
+            let off_s = usize::try_from(ws - plan.start0).unwrap_or(0);
+            let off_e = usize::try_from(we - plan.start0).unwrap_or(slab.len());
+            let rw = RefWindow::from_shared(Arc::clone(&slab), off_s, off_e);
+            resolve_gaps_from_window(&mut specs[idx], fasta, ws, &rw)?;
+            ref_contexts[idx] = Some(LocusRefContext::from_shared_window(&specs[idx], ws, rw)?);
+        }
+    }
+    let contexts: Result<Vec<LocusRefContext>, IoError> = ref_contexts
+        .into_iter()
+        .map(|c| c.ok_or_else(|| IoError::InvalidFasta("missing locus slab context".to_owned())))
+        .collect();
+    Ok((specs, contexts?))
 }
 
 #[cfg(test)]
