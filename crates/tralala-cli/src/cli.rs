@@ -309,6 +309,18 @@ fn check_json_options(b: &RawCallBuilder) -> Result<(), String> {
     }
 }
 
+/// Fallback pack path from `$TRALALA_PACKS`, ignoring unset or empty values.
+pub(crate) fn env_packs() -> Option<PathBuf> {
+    std::env::var_os("TRALALA_PACKS")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+}
+
+/// Resolves `--packs`, falling back to `$TRALALA_PACKS` only when no explicit source was given.
+fn resolve_packs(packs: Option<PathBuf>, has_other_source: bool) -> Option<PathBuf> {
+    packs.or_else(|| (!has_other_source).then(env_packs).flatten())
+}
+
 fn finalize_call_args(b: RawCallBuilder) -> Result<CallArgs, String> {
     if !b.bam.is_empty() && b.fastq.is_some() {
         return Err("cannot specify both --reads (<BAM>) and --fastq (<FASTQ>)".to_owned());
@@ -331,7 +343,8 @@ fn finalize_call_args(b: RawCallBuilder) -> Result<CallArgs, String> {
     let reference = b
         .reference
         .ok_or_else(|| "missing required --reference <FASTA>".to_owned())?;
-    if b.packs.is_none() && b.catalog.is_none() {
+    let packs = resolve_packs(b.packs, b.catalog.is_some());
+    if packs.is_none() && b.catalog.is_none() {
         return Err(
             "missing locus definitions: provide --packs <PATH> or --catalog <FILE>".to_owned(),
         );
@@ -343,7 +356,7 @@ fn finalize_call_args(b: RawCallBuilder) -> Result<CallArgs, String> {
         fastq: b.fastq,
         fastq2: b.fastq2,
         reference,
-        packs: b.packs,
+        packs,
         catalog: b.catalog,
         catalog_format: format,
         build: b.build.unwrap_or_else(|| "hg38".to_owned()),
@@ -451,6 +464,7 @@ fn parse_sinks_subcommand(parser: &mut lexopt::Parser) -> Result<Command, String
     a.build = build.unwrap_or(a.build);
     a.out = out.and_then(opt_stdout_path);
     a.reference = reference.ok_or_else(|| "missing required --reference <FASTA>".to_owned())?;
+    a.packs = resolve_packs(a.packs, a.catalog.is_some() || a.all_motifs_up_to.is_some());
     if a.packs.is_none() && a.catalog.is_none() && a.all_motifs_up_to.is_none() {
         return Err(
             "missing motifs: provide --packs <PATH>, --catalog <FILE> or --all-motifs-up-to <K>"
@@ -492,6 +506,7 @@ fn parse_validate_subcommand(parser: &mut lexopt::Parser) -> Result<Command, Str
             }
         }
     }
+    let packs = resolve_packs(packs, catalog.is_some());
     if packs.is_none() && catalog.is_none() {
         return Err("provide --packs <PATH> or --catalog <FILE>".to_owned());
     }
