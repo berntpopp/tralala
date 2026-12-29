@@ -56,6 +56,8 @@ pub(crate) struct UnitViterbiScratch {
     pub(crate) bnd_trace: Vec<BndStep>,
     pub(crate) rep_scores: Vec<f64>,
     pub(crate) rep_bp: Vec<UnitBp>,
+    /// Per-segment pooled repeat backpointer buffers reused across reads (`m >= 1`).
+    pub(crate) saved_rep_bps: Vec<Option<Vec<UnitBp>>>,
     pub(crate) prefix_ln: Vec<f64>,
     pub(crate) prefix_unit: Vec<u16>,
     /// `(match ln, mean error ln per edit)` of the spans from the current start position, by
@@ -628,28 +630,39 @@ pub(crate) fn run_unit_viterbi(
     }
 
     init_viterbi_boundaries(n, m, view.quals, sc);
-    let mut saved_rep_bps: Vec<Option<Vec<UnitBp>>> = Vec::with_capacity(m);
+    let mut saved_rep_bps = std::mem::take(&mut sc.saved_rep_bps);
+    if saved_rep_bps.len() < m {
+        saved_rep_bps.resize_with(m, || None);
+    }
     for (s_i, seg) in branch.segments.iter().enumerate() {
         if matches!(seg, CompiledSegment::Repeat { .. }) {
+            if let Some(slot) = &mut saved_rep_bps[s_i] {
+                std::mem::swap(slot, &mut sc.rep_bp);
+            }
             run_repeat_segment_dag(s_i, seg, slice_pack, (max_var_band, is_partial), sc);
-            saved_rep_bps.push((m > 1).then(|| std::mem::take(&mut sc.rep_bp)));
+            let slot = saved_rep_bps[s_i].get_or_insert_with(Vec::new);
+            std::mem::swap(slot, &mut sc.rep_bp);
         } else {
             step_non_repeat_segment(s_i, seg, (flip, is_partial), slice_pack, sc);
-            saved_rep_bps.push(None);
+            if let Some(buf) = &mut saved_rep_bps[s_i] {
+                buf.clear();
+            }
         }
         std::mem::swap(&mut sc.bnd_cur, &mut sc.bnd_next);
     }
 
     let best_ln = sc.bnd_cur[n];
-    best_ln.is_finite().then(|| {
+    let out = best_ln.is_finite().then(|| {
         reconstruct_viterbi_path(
             branch,
             (slice_pack, motif_slots),
             best_ln,
-            &saved_rep_bps,
+            &saved_rep_bps[..m],
             sc,
         )
-    })
+    });
+    sc.saved_rep_bps = saved_rep_bps;
+    out
 }
 
 #[cfg(test)]

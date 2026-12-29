@@ -6,6 +6,8 @@ use crate::automaton::{PackSliceView, qual_emission_ln};
 use crate::catalog::{ClassBranch, CompiledSegment};
 
 const BND_SENTINEL: u16 = u16::MAX;
+/// Hard cell cap for `bp_grid` (`4 Mi * 4 B = 16 MiB` per thread, issue #14).
+pub(crate) const MAX_BP_CELLS: usize = 4 << 20;
 pub(crate) const LN_INS: f64 = -5.5;
 pub(crate) const LN_DEL: f64 = -5.5;
 
@@ -305,6 +307,9 @@ pub(crate) fn run_base_dp(
     let slice_pack = view.seq;
     compile_branch_graph(branch, flags, &mut sc.graph);
     let n_st = sc.graph.states.len();
+    if n_st >= usize::from(BND_SENTINEL) {
+        return None;
+    }
     if n_st == 0 {
         let ln_likelihood = if slice_pack.is_empty() {
             0.0
@@ -321,7 +326,9 @@ pub(crate) fn run_base_dp(
         });
     }
 
-    let grid_len = (slice_pack.len() + 1) * n_st;
+    let grid_len = (slice_pack.len() + 1)
+        .checked_mul(n_st)
+        .filter(|&cells| cells <= MAX_BP_CELLS)?;
     sc.bp_grid.assign_or_init(
         grid_len,
         BpCell {
