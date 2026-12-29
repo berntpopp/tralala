@@ -14,7 +14,7 @@ use tralala_core::seq::{for_each_canonical_kmer, revcomp_bytes};
 
 use crate::error::IoError;
 use crate::fasta::IndexedFasta;
-use crate::fastq::{FastqBatch, FastqReader, FastqRecordView, PairedFastqReader};
+use crate::fastq::{FastqBatch, FastqReader, FastqRecordView, PairedFastqBatch, PairedFastqReader};
 use crate::harvest::bait_index::{BAIT_K, GlobalFastqBaitIndex, build_global_fastq_index};
 use crate::harvest::read_ahead::{BATCH_BASES, BATCH_READS, for_each_batch};
 use crate::harvest::sink::{
@@ -295,11 +295,28 @@ enum Scored<'a> {
     Loci(Vec<(usize, HeldRead)>),
 }
 
-/// Reads batches of `width` reads per unit with `fill` and adds each unit's evidence in input
-/// order ([`for_each_batch`]): the thread count changes no output.
+/// Applies scored batch results in input order.
+fn apply_scores(
+    scores: Vec<Scored<'_>>,
+    (locus_reads, irr_counts): (&mut [ReadBag], &mut BTreeMap<Vec<u8>, u32>),
+) {
+    for scored in scores {
+        match scored {
+            Scored::Nothing => {}
+            Scored::Irr(motif) => count_irr_pair(irr_counts, motif),
+            Scored::Loci(reads) => {
+                for (idx, read) in reads {
+                    locus_reads[idx].push_held(read);
+                }
+            }
+        }
+    }
+}
+
+/// Reads batches of single reads with `fill` and adds each read's evidence in input order
+/// ([`for_each_batch`]): the thread count changes no output.
 fn harvest_batches<'a>(
     env: &PairedFastqEnv<'a>,
-    width: usize,
     mut fill: impl FnMut(&mut FastqBatch) -> Result<bool, IoError> + Send,
     score: impl Fn(&FastqBatch, usize, &mut CandidateScratch) -> Scored<'a> + Sync,
     (locus_reads, irr_counts): (&mut [ReadBag], &mut BTreeMap<Vec<u8>, u32>),
@@ -314,27 +331,17 @@ fn harvest_batches<'a>(
         Ok(true)
     };
     let score = |batch: &FastqBatch| -> Vec<Scored<'a>> {
-        (0..batch.len().div_ceil(width))
+        (0..batch.len())
             .into_par_iter()
             .with_min_len(MIN_SCORED_PER_TASK)
             .map_init(
                 || CandidateScratch::new(env.loci.len()),
-                |scratch, unit| score(batch, unit * width, scratch),
+                |scratch, i| score(batch, i, scratch),
             )
             .collect()
     };
     for_each_batch(read, score, |_, scores| {
-        for scored in scores {
-            match scored {
-                Scored::Nothing => {}
-                Scored::Irr(motif) => count_irr_pair(irr_counts, motif),
-                Scored::Loci(reads) => {
-                    for (idx, read) in reads {
-                        locus_reads[idx].push_held(read);
-                    }
-                }
-            }
-        }
+        apply_scores(scores, (locus_reads, irr_counts));
     })
 }
 
@@ -350,7 +357,7 @@ fn harvest_single_stream(
         let read = reader.next_record()?;
         Ok(read.map(|view| batch.push(view)).is_some())
     };
-    harvest_batches(env, 1, fill, |b, i, s| score_single(b.get(i), env, s), out)
+    harvest_batches(env, fill, |b, i, s| score_single(b.get(i), env, s), out)
 }
 
 fn score_single<'a>(
@@ -385,21 +392,25 @@ fn single_pure_irr<'a>(view: FastqRecordView<'_>, env: &PairedFastqEnv<'a>) -> O
 fn harvest_paired_stream(
     (fq1, fq2): (&Path, &Path),
     env: &PairedFastqEnv<'_>,
-    out: (&mut [ReadBag], &mut BTreeMap<Vec<u8>, u32>),
+    (locus_reads, irr_counts): (&mut [ReadBag], &mut BTreeMap<Vec<u8>, u32>),
 ) -> Result<Option<String>, IoError> {
     let mut reader = PairedFastqReader::open(fq1, fq2)?;
-    let fill = |batch: &mut FastqBatch| {
-        let Some((v1, v2)) = reader.next_pair()? else {
-            return Ok(false);
-        };
-        batch.push(v1);
-        batch.push(v2);
-        Ok(true)
+    let max_pairs = BATCH_READS >> 1;
+    let read =
+        |batch: &mut PairedFastqBatch| reader.fill_paired_batch(batch, max_pairs, BATCH_BASES);
+    let score = |batch: &PairedFastqBatch| -> Vec<Scored<'_>> {
+        (0..batch.len())
+            .into_par_iter()
+            .with_min_len(MIN_SCORED_PER_TASK)
+            .map_init(
+                || CandidateScratch::new(env.loci.len()),
+                |scratch, i| score_pair((batch.r1.get(i), batch.r2.get(i)), env, scratch),
+            )
+            .collect()
     };
-    let score = |b: &FastqBatch, i: usize, scratch: &mut CandidateScratch| {
-        score_pair((b.get(i), b.get(i + 1)), env, scratch)
-    };
-    harvest_batches(env, 2, fill, score, out)?;
+    for_each_batch(read, score, |_, scores| {
+        apply_scores(scores, (locus_reads, irr_counts));
+    })?;
     Ok(reader.same_mate_note())
 }
 
