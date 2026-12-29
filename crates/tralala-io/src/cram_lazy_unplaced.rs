@@ -2,6 +2,7 @@
 
 use std::io::Seek as _;
 
+use md5::{Digest as _, Md5};
 use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -9,7 +10,30 @@ use super::super::{CramIndexedReader, NmWindow, RawContainer, synthetic_offset};
 use super::DECODE_BATCH;
 use crate::IoError;
 use crate::bam::BamRecord;
-use crate::cram_lite::{DecodeLevel, LiteRecords};
+use crate::cram_lite::{DecodeFilter, DecodeLevel, LiteRecords};
+
+/// `MD5` of `bases` with lowercase letters made uppercase and bytes outside `!`..=`~` left out
+/// (`SAM` specification §1.3.2), using a 4 KiB stack chunk with zero heap allocation.
+pub(crate) fn normalized_md5(bases: &[u8]) -> [u8; 16] {
+    crate::io_stats::add_cram_md5_bytes(bases.len());
+    let mut hasher = Md5::new();
+    let mut chunk = [0_u8; 4096];
+    let mut n = 0_usize;
+    for &b in bases {
+        if b.is_ascii_graphic() {
+            chunk[n] = b.to_ascii_uppercase();
+            n += 1;
+            if n == chunk.len() {
+                hasher.update(chunk);
+                n = 0;
+            }
+        }
+    }
+    if n > 0 {
+        hasher.update(&chunk[..n]);
+    }
+    hasher.finalize().into()
+}
 
 /// Predicate naming unplaced records that must be decoded at `DecodeLevel::Full`.
 pub(super) type WholePred<'a> = &'a (dyn Fn(&[u8]) -> bool + Sync);
@@ -118,7 +142,9 @@ impl CramIndexedReader {
         let mut full = FxHashMap::default();
         if !keep.is_empty() {
             crate::io_stats::add_cram_unplaced_upgrade();
-            if let Some(direct) = self.decode_cram_lite(raw, DecodeLevel::Full, None)? {
+            if let Some(direct) =
+                self.decode_cram_lite(raw, DecodeLevel::Full, Some(DecodeFilter::Indices(&keep)))?
+            {
                 let mut nm = NmWindow::default();
                 for i in keep {
                     full.insert(i, self.direct_full_record(&direct, i, &mut nm)?);
@@ -150,8 +176,6 @@ impl CramIndexedReader {
 mod tests {
     use std::path::Path;
     use std::sync::Arc;
-
-    use md5::{Digest as _, Md5};
 
     use super::*;
     use crate::bam::BamIndexedReader;
@@ -217,7 +241,7 @@ mod tests {
                 .map(u8::to_ascii_uppercase)
                 .collect();
             let want: [u8; 16] = Md5::digest(&norm).into();
-            assert_eq!(crate::cram_lite::normalized_md5(&raw), want, "len={len}");
+            assert_eq!(normalized_md5(&raw), want, "len={len}");
         }
     }
 
@@ -249,6 +273,47 @@ mod tests {
         let c3 = CramIndexedReader::open_reusing(&cram_p, &fa_p)?;
         assert!(!Arc::ptr_eq(&c1.shared.index, &c3.shared.index));
         let _ = std::fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    /// Step 3 (`DecodeFilter::Indices`): upgrading a single record in a multi-slice or attached-mate
+    /// (`NF`) container (including 3-record `NF` chains & `lossy_names=1`) matches unfiltered
+    /// `DecodeLevel::Full` bit-for-bit on `tlen`, mate coords/flags, `qname`, `seq`, `qual`, and tags.
+    #[test]
+    fn indices_filter_full_upgrade_preserves_multislice_and_nf_tlen_parity() -> Result<(), IoError>
+    {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/lazy");
+        for (cram_name, fa_name) in [
+            ("v0.cram", "r.fa"),
+            ("v1.cram", "r.fa"),
+            ("v2.cram", "r.fa"),
+            ("multi.cram", "multi.fa"),
+        ] {
+            let mut rdr = CramIndexedReader::open(&dir.join(cram_name), &dir.join(fa_name))?;
+            let offsets =
+                super::super::super::container_offsets(&rdr.shared.index.crai, 0, &[(0, 30_000)]);
+            let raw = rdr.read_raw_batch(&[(offsets[0], None)])?.remove(0);
+            let full = rdr
+                .decode_cram_lite(&raw, DecodeLevel::Full, None)?
+                .ok_or_else(|| IoError::InvalidBam(format!("{cram_name}: expected cram_lite")))?;
+            let n = full.recs.len();
+            assert_ne!(n, 0, "{cram_name}");
+            // Probe every position in small containers (multi.cram) or first/mid/last + mate pairs.
+            let step = if n <= 64 { 1 } else { n.div_euclid(12).max(1) };
+            for idx in (0..n).step_by(step) {
+                let mut keep = FxHashSet::default();
+                keep.insert(idx);
+                let filtered = rdr
+                    .decode_cram_lite(&raw, DecodeLevel::Full, Some(DecodeFilter::Indices(&keep)))?
+                    .ok_or_else(|| IoError::InvalidBam("filtered".to_owned()))?;
+                assert_eq!(filtered.recs.len(), n, "{cram_name} len");
+                let mut nm_a = NmWindow::default();
+                let mut nm_b = NmWindow::default();
+                let got = rdr.direct_full_record(&filtered, idx, &mut nm_a)?;
+                let want = rdr.direct_full_record(&full, idx, &mut nm_b)?;
+                assert_eq!(got, want, "{cram_name} idx={idx}");
+            }
+        }
         Ok(())
     }
 }

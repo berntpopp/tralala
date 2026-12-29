@@ -37,6 +37,7 @@ use cram_io::{
 #[path = "cram_lazy.rs"]
 mod cram_lazy;
 use cram_lazy::LazyContainer;
+pub(crate) use cram_lazy::normalized_md5;
 
 /// Reference bases read ahead to count `NM` over a container's records.
 const NM_WINDOW_BP: u64 = 65_536;
@@ -297,7 +298,9 @@ impl CramIndexedReader {
         for (i, (&offset, &end)) in offsets.iter().zip(&ends).enumerate() {
             // Only containers shared across jobs need an unfiltered cached decode.
             let edge = self.is_edge_container(offset, i == 0 || i + 1 == offsets.len());
-            let want = (!edge).then_some((ref_id, exact.as_slice(), None));
+            let want = (!edge).then_some(crate::cram_lite::DecodeFilter::Intervals(
+                ref_id, &exact, None,
+            ));
             let (container, fresh) = self.use_container((offset, end), edge, want)?;
             decoded += usize::from(fresh);
             // Records of a sorted file in file order: equal to per-interval queries merged.
@@ -352,7 +355,7 @@ impl CramIndexedReader {
         &mut self,
         (offset, end): (u64, Option<u64>),
         edge: bool,
-        want: Option<crate::cram_lite::WantFilter<'_>>,
+        want: Option<crate::cram_lite::DecodeFilter<'_>>,
     ) -> Result<(Arc<DecodedContainer>, bool), IoError> {
         if let Some((o, c)) = &self.last
             && *o == offset
@@ -390,7 +393,7 @@ impl CramIndexedReader {
     fn decode_full_filtered(
         &self,
         raw: &RawContainer,
-        want: Option<crate::cram_lite::WantFilter<'_>>,
+        want: Option<crate::cram_lite::DecodeFilter<'_>>,
     ) -> Result<DecodedContainer, IoError> {
         if self.own_codecs
             && let Some(direct) =
