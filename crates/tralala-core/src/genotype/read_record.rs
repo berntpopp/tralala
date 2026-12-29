@@ -208,4 +208,56 @@ impl RawReadRecord {
         let (qb, qe) = (q_beg?, q_end.unwrap_or(q_cur.min(self.seq.len())));
         (qb <= qe && qe <= self.seq.len()).then_some((qb, qe))
     }
+
+    /// Projects 0-based `[ref_start0, ref_end0)` strictly onto aligned query bases (`op != 4`),
+    /// returning `None` when the aligned reference span is disjoint from `[ref_start0, ref_end0)`.
+    #[must_use]
+    pub fn project_aligned_ref_span_to_query(
+        &self,
+        ref_start0: u64,
+        ref_end0: u64,
+    ) -> Option<(usize, usize)> {
+        if ref_start0 >= ref_end0 || self.is_unmapped() || self.cigar_ops.is_empty() {
+            return None;
+        }
+        let mut r_cur = u64::try_from(self.pos0).ok()?;
+        if r_cur >= ref_end0 {
+            return None;
+        }
+        let (mut q_cur, mut last_aligned_q, mut q_beg, mut q_end) = (0_usize, 0_usize, None, None);
+        for &raw in &self.cigar_ops {
+            let (len, op) = ((raw >> 4) as usize, raw & 0xF);
+            let consumes_r = matches!(op, 0 | 2 | 3 | 7 | 8);
+            let consumes_q = matches!(op, 0 | 1 | 4 | 7 | 8);
+            let r_next = if consumes_r {
+                r_cur + len as u64
+            } else {
+                r_cur
+            };
+            let q_next = if consumes_q { q_cur + len } else { q_cur };
+            if consumes_r {
+                if q_beg.is_none() && r_next > ref_start0 {
+                    let d = usize::try_from(ref_start0.saturating_sub(r_cur)).unwrap_or(0);
+                    q_beg = Some(if consumes_q {
+                        q_cur + d.min(len)
+                    } else {
+                        q_cur
+                    });
+                }
+                if r_next >= ref_end0 {
+                    let d = usize::try_from(ref_end0.saturating_sub(r_cur)).unwrap_or(0);
+                    q_end = Some(if consumes_q {
+                        q_cur + d.min(len)
+                    } else {
+                        q_cur
+                    });
+                    break;
+                }
+                last_aligned_q = q_next;
+            }
+            (r_cur, q_cur) = (r_next, q_next);
+        }
+        let (qb, qe) = (q_beg?, q_end.unwrap_or(last_aligned_q).min(self.seq.len()));
+        (qb < qe && qe <= self.seq.len()).then_some((qb, qe))
+    }
 }
