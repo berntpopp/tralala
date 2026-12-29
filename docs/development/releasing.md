@@ -8,18 +8,17 @@ that `.github/workflows/release.yml` attaches. Before you start, `./scripts/chec
 
 `scripts/release/version.sh` writes the version everywhere it is stated: the root `Cargo.toml`
 (`[workspace.package] version`), the three tralala entries in `Cargo.lock`, `CITATION.cff` (with the
-release date), the README badge, `docs/reference/cli.md`, and `docs/user-guide/known-limits.md`.
+release date), [`conda/recipe/meta.yaml`](../../conda/recipe/meta.yaml), the README badge,
+`docs/reference/cli.md`, and `docs/user-guide/known-limits.md`.
 
 ```bash
 v=X.Y.Z
 scripts/release/version.sh set "$v"    # date-released is today (UTC); or: set "$v" 2026-12-03
-git diff --stat                        # the six files above
+git diff --stat                        # the seven files above
 ```
 
 Then, by hand:
 
-- Set `{% set version = "X.Y.Z" %}` in [`conda/recipe/meta.yaml`](../../conda/recipe/meta.yaml).
-  `version.sh` does not update it.
 - Review the text of `known-limits.md`.
 - Rename the changelog's `Unreleased` section.
 
@@ -131,3 +130,14 @@ cargo install cargo-zigbuild --locked     # and zig on PATH
 scripts/release/package.sh x86_64-unknown-linux-gnu x86_64-unknown-linux-gnu x86-64-v2
 scripts/release/smoke.sh dist/tralala-$v-x86_64-unknown-linux-gnu "$v" 2.17
 ```
+
+## Bioconda & MSRV audit
+
+- **Compiler MSRV vs `conda-forge`:** `Cargo.toml` pins `edition = "2024"` and `rust-version = "1.99"`.
+  Before submitting or updating [`conda/recipe/meta.yaml`](../../conda/recipe/meta.yaml) in Bioconda,
+  confirm Bioconda's `conda-forge` `rust_compiler_version` pin is `>= 1.99` (do not put version bounds
+  directly inside `{{ compiler('rust') }}`).
+- **Pack discovery without `activate.d`:** `conda/recipe/build.sh` installs bundled packs under
+  `${PREFIX}/share/tralala/packs`. When `-p`, `-c`, and `$TRALALA_PACKS` are all absent, `tralala`
+  resolves `<current_exe>/../share/tralala/packs` automatically, so no `etc/conda/activate.d` hook is
+  needed (and `conda run` / Nextflow invocations work without shell activation).

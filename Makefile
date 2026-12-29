@@ -30,5 +30,5 @@ dist: ## Build the default x86_64 release archive into dist/ (needs cargo-zigbui
 cluster-check: ## Stream repo to build cluster and run check.sh via srun (MODE=fast|full)
 	./scripts/cluster/check-remote.sh $(or $(MODE),fast)
 
-cluster-gate: ## Run paired real-WGS gate on gate cluster (BASE=v0.7.0 CAND=HEAD SPLIT=train)
-	./scripts/cluster/gate-remote.sh $(or $(BASE),v0.7.0) $(or $(CAND),HEAD)
+cluster-gate: ## Run paired real-WGS gate on gate cluster (BASE=<latest-tag> CAND=HEAD SPLIT=train)
+	./scripts/cluster/gate-remote.sh "$(BASE)" $(or $(CAND),HEAD)
