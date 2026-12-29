@@ -4,7 +4,7 @@
 use std::io::Result;
 use std::ops::Range;
 
-use super::{DecodeLevel, Feat, WantFilter};
+use super::{DecodeFilter, DecodeLevel, Feat};
 use crate::bam::{BamRecord, CigarKind, CigarOp};
 use crate::rans_nx16::bad;
 
@@ -473,32 +473,41 @@ impl Pending {
         &mut self,
         feats: &[Feat<'_>],
         level: DecodeLevel,
-        want: Option<WantFilter<'_>>,
+        (want, rec_idx): (Option<DecodeFilter<'_>>, usize),
         out: &mut LiteRecords,
     ) -> bool {
-        let skip = if level == DecodeLevel::Headers {
-            if self.bf & 0x4 == 0 && self.bases.is_none() {
-                self.ref_len = ref_len_from_feats(feats, self.rl);
+        let set_rlen = |p: &mut Self| {
+            if p.bf & 0x4 == 0 && p.bases.is_none() {
+                p.ref_len = ref_len_from_feats(feats, p.rl);
             }
-            true
-        } else if let Some((want_rid, exact, skip_rec)) = want {
-            if self.bf & 0x4 == 0 && self.bases.is_none() {
-                self.ref_len = ref_len_from_feats(feats, self.rl);
+        };
+        let skip = match (level, want) {
+            (DecodeLevel::Headers, _) => {
+                set_rlen(self);
+                true
             }
-            let span = self.start.map(|s| (s, s + self.ref_len.saturating_sub(1)));
-            let hit = self.ref_id == Some(want_rid)
-                && span.is_some_and(|s| crate::cram::overlaps_any(s, exact));
-            !hit || (level == DecodeLevel::Light
-                && skip_rec.is_some_and(|skip_fn| {
-                    self.start.is_some_and(|s| {
-                        self.name.as_ref().is_some_and(|r| {
-                            let qn = out.names.get(r.clone()).unwrap_or_default();
-                            skip_fn(want_rid, s - 1, self.bf, qn)
+            (_, Some(DecodeFilter::Indices(keep))) => {
+                set_rlen(self);
+                !keep.contains(&rec_idx)
+            }
+            (_, Some(DecodeFilter::Intervals(want_rid, exact, skip_rec))) => {
+                set_rlen(self);
+                let span = self.start.map(|s| (s, s + self.ref_len.saturating_sub(1)));
+                let hit = self.ref_id == Some(want_rid)
+                    && span.is_some_and(|s| crate::cram::overlaps_any(s, exact));
+                !hit || (level == DecodeLevel::Light
+                    && skip_rec.is_some_and(|skip_fn| {
+                        let qn = self
+                            .name
+                            .as_ref()
+                            .and_then(|r| out.names.get(r.clone()))
+                            .unwrap_or_default();
+                        self.start.is_some_and(|s| {
+                            self.name.is_some() && skip_fn(want_rid, s - 1, self.bf, qn)
                         })
-                    })
-                }))
-        } else {
-            false
+                    }))
+            }
+            (_, None) => false,
         };
         if skip {
             if !self.qual.is_empty() {
@@ -514,16 +523,16 @@ impl Pending {
     }
 
     /// Builds the record's `CIGAR`, bases and feature qualities into `out`'s arenas, skipping
-    /// non-overlapping records when `want` filters to a contig's intervals.
+    /// non-overlapping or unselected records when `want` filters the container.
     pub(super) fn store(
         &mut self,
         feats: &[Feat<'_>],
         (refs, subst, level): (&mut RefCache<'_>, &[[u8; 4]; 5], DecodeLevel),
-        want: Option<WantFilter<'_>>,
+        filter: (Option<DecodeFilter<'_>>, usize),
         out: &mut LiteRecords,
     ) -> Result<()> {
         let (c0, s0) = (out.cigar.len(), out.seq.len());
-        if self.skip_body(feats, level, want, out) {
+        if self.skip_body(feats, level, filter, out) {
             (self.cigar, self.seq) = (c0..c0, s0..s0);
             return Ok(());
         }
