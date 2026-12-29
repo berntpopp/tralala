@@ -222,3 +222,181 @@ pub(super) fn pop_line(l: &Locus, pack: Option<&Pack>) -> String {
         .collect();
     format!("{}: {}.", esc(&p.pop_label), parts.join("; "))
 }
+
+/// Maximum `allele.structure` length accepted for inline `SVG` ribbon rendering.
+const MAX_ARCH_LEN: usize = 4096;
+/// Maximum segment count accepted for inline `SVG` ribbon rendering.
+const MAX_ARCH_SEGS: usize = 128;
+/// Visual width floor (%) so 1-unit interruptions (e.g. `AGG`) stay legible on long alleles.
+const MIN_RIBBON_PCT: f64 = 2.0;
+
+struct ArchSeg<'a> {
+    motif: &'a str,
+    count: u32,
+    bp: u32,
+    is_literal: bool,
+}
+
+fn is_dna_bytes(b: &[u8]) -> bool {
+    !b.is_empty()
+        && b.iter()
+            .all(|&c| matches!(c.to_ascii_uppercase(), b'A' | b'C' | b'G' | b'T' | b'N'))
+}
+
+fn parse_run_seg(rest: &str) -> Option<(ArchSeg<'_>, &str)> {
+    let in_paren = rest.strip_prefix('(')?;
+    let rp = in_paren.find(')')?;
+    let motif = &in_paren[..rp];
+    if !is_dna_bytes(motif.as_bytes()) {
+        return None;
+    }
+    let in_brace = in_paren[rp + 1..].strip_prefix('{')?;
+    let rb = in_brace.find('}')?;
+    let count: u32 = in_brace[..rb].parse().ok()?;
+    if count == 0 {
+        return None;
+    }
+    let unit_bp = u32::try_from(motif.len()).ok()?;
+    let bp = unit_bp.checked_mul(count)?;
+    Some((
+        ArchSeg {
+            motif,
+            count,
+            bp,
+            is_literal: false,
+        },
+        &in_brace[rb + 1..],
+    ))
+}
+
+fn parse_arch_segs(s: &str) -> Option<Vec<ArchSeg<'_>>> {
+    if s.is_empty() || s.len() > MAX_ARCH_LEN {
+        return None;
+    }
+    let mut rest = s;
+    let mut segs = Vec::new();
+    while !rest.is_empty() {
+        if segs.len() >= MAX_ARCH_SEGS {
+            return None;
+        }
+        if rest.starts_with('(') {
+            let (seg, next) = parse_run_seg(rest)?;
+            segs.push(seg);
+            rest = next;
+        } else {
+            let end = rest.find('(').unwrap_or(rest.len());
+            let lit = &rest[..end];
+            if !is_dna_bytes(lit.as_bytes()) {
+                return None;
+            }
+            let bp = u32::try_from(lit.len()).ok()?;
+            segs.push(ArchSeg {
+                motif: lit,
+                count: 1,
+                bp,
+                is_literal: true,
+            });
+            rest = &rest[end..];
+        }
+    }
+    (!segs.is_empty()).then_some(segs)
+}
+
+fn motif_color(seg: &ArchSeg<'_>, motifs: &[String], gene_5to3: bool) -> &'static str {
+    if seg.is_literal {
+        return INTERRUPTION;
+    }
+    let target = if gene_5to3 {
+        tralala_core::seq::revcomp_bytes(seg.motif.as_bytes())
+    } else {
+        seg.motif.as_bytes().to_vec()
+    };
+    motifs
+        .iter()
+        .position(|m| m.as_bytes().eq_ignore_ascii_case(&target))
+        .or_else(|| {
+            motifs
+                .iter()
+                .position(|m| m.as_bytes().eq_ignore_ascii_case(seg.motif.as_bytes()))
+        })
+        .map_or(INTERRUPTION, |idx| PAL[idx % PAL.len()])
+}
+
+fn ribbon_widths(segs: &[ArchSeg<'_>]) -> Vec<f64> {
+    let Ok(n_u32) = u32::try_from(segs.len()) else {
+        return Vec::new();
+    };
+    if n_u32 == 0 {
+        return Vec::new();
+    }
+    let floor = (100.0 / f64::from(n_u32)).min(MIN_RIBBON_PCT);
+    let mut widths = vec![0.0_f64; segs.len()];
+    let mut pinned = vec![false; segs.len()];
+    let mut free_width = 100.0;
+    loop {
+        let free_bp: f64 = segs
+            .iter()
+            .enumerate()
+            .filter(|&(i, _)| !pinned[i])
+            .map(|(_, s)| f64::from(s.bp))
+            .sum();
+        if free_bp <= 0.0 {
+            break;
+        }
+        let mut newly_pinned = false;
+        for (i, s) in segs.iter().enumerate() {
+            if pinned[i] {
+                continue;
+            }
+            let w = free_width * f64::from(s.bp) / free_bp;
+            if w < floor {
+                widths[i] = floor;
+                pinned[i] = true;
+                free_width -= floor;
+                newly_pinned = true;
+            } else {
+                widths[i] = w;
+            }
+        }
+        if !newly_pinned {
+            break;
+        }
+    }
+    widths
+}
+
+/// 14px inline `SVG` repeat architecture ribbon for `allele.structure`, or `None` on malformed,
+/// oversized, or non-DNA strings (caller falls back to escaped monospace text).
+pub(super) fn architecture_ribbon(
+    structure: &str,
+    motifs: &[String],
+    strand: Option<&str>,
+) -> Option<String> {
+    let segs = parse_arch_segs(structure)?;
+    let widths = ribbon_widths(&segs);
+    let gene_5to3 = strand == Some("gene_5to3");
+    let mut rects = String::new();
+    let mut x = 0.0_f64;
+    for (seg, w) in segs.iter().zip(widths) {
+        let fill = motif_color(seg, motifs, gene_5to3);
+        let tip = if seg.is_literal {
+            format!("{} ({} bp)", esc(seg.motif), nice(seg.bp.into()))
+        } else {
+            format!(
+                "{} × {} ({} bp)",
+                esc(seg.motif),
+                nice(seg.count.into()),
+                nice(seg.bp.into())
+            )
+        };
+        let _ = write!(
+            rects,
+            "<rect x=\"{x:.2}%\" y=\"0\" width=\"{w:.2}%\" height=\"14\" fill=\"{fill}\"><title>{tip}</title></rect>"
+        );
+        x += w;
+    }
+    Some(format!(
+        "<svg class=\"arch-ribbon\" role=\"img\" aria-label=\"Repeat architecture: {}\" width=\"100%\" height=\"14\" style=\"max-width:420px;margin-top:4px\">{rects}</svg>",
+        esc(structure)
+    ))
+}
