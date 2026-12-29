@@ -18,6 +18,9 @@ mod summary_tests;
 mod svg;
 #[cfg(test)]
 mod tests;
+mod vntrmut;
+#[cfg(test)]
+mod vntrmut_tests;
 
 use std::fs;
 use std::io::{self, Write};

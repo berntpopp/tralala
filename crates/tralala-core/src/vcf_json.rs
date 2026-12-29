@@ -4,8 +4,13 @@ use std::io::Write;
 
 use serde::Serialize;
 
-use crate::automaton::FrameshiftCall;
-use crate::catalog::SexReport;
+use crate::automaton::architecture::{
+    AlleleArchitecture, architecture, derive_allele_architecture, has_multi_read_consensus,
+    is_degenerate_wobble,
+};
+use crate::automaton::{DecompScratch, FrameshiftCall, decompose_slice_for_branch};
+use crate::catalog::struc::{FlatLocusInput, build_flat_locus_spec};
+use crate::catalog::{CompiledSegment, LocusSpec, SexReport};
 use crate::error::CoreError;
 use crate::genotype::pass_gq::PassGqParams;
 use crate::genotype::read_evidence::{PoolEvidence, ReadEvidence};
@@ -33,6 +38,12 @@ pub(crate) struct JsonAlleleView<'a> {
     pub(crate) somatic_sd: Option<f64>,
     pub(crate) cpg_meth: Option<f64>,
     pub(crate) spread: Option<UnitSpread>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) structure: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) longest_pure_run: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) structure_strand: Option<&'static str>,
 }
 
 impl<'a> From<&'a CalledAllele> for JsonAlleleView<'a> {
@@ -53,6 +64,9 @@ impl<'a> From<&'a CalledAllele> for JsonAlleleView<'a> {
             somatic_sd: a.somatic_sd,
             cpg_meth: a.cpg_meth,
             spread: a.spread,
+            structure: None,
+            longest_pure_run: None,
+            structure_strand: None,
         }
     }
 }
@@ -114,19 +128,127 @@ struct JsonLocusView<'a> {
     hemi_test: Option<(f64, f64)>,
 }
 
-/// The view of `c`, a call in output order ([`LocusCall::in_output_order`]).
-fn locus_view(c: &LocusCall, pass_gq: PassGqParams) -> JsonLocusView<'_> {
+fn flat_spec_for_call(c: &LocusCall) -> Option<LocusSpec> {
+    if c.struc.trim().is_empty() || c.motifs_ref.is_empty() {
+        return None;
+    }
+    let motifs_hint: Vec<String> = c
+        .motifs_ref
+        .iter()
+        .map(|m| String::from_utf8_lossy(m).into_owned())
+        .collect();
+    let start0 = c.pos_1based;
+    let end = c.end_1based.max(start0.saturating_add(1));
+    build_flat_locus_spec(FlatLocusInput {
+        id: c.locus_id.clone(),
+        chrom: c.chrom.clone(),
+        start0,
+        end,
+        struc: &c.struc,
+        motifs_hint: &motifs_hint,
+        repeat_ids: &[],
+        repeat_regions: &[],
+        paralogs: Vec::new(),
+    })
+    .ok()
+}
+
+fn derive_flat_allele_arch(
+    flat: &LocusSpec,
+    c: &LocusCall,
+    idx: usize,
+    scratch: &mut DecompScratch,
+) -> Option<AlleleArchitecture> {
+    let allele = c.alleles.get(idx)?;
+    if !has_multi_read_consensus(c, idx, allele) {
+        return None;
+    }
+    if flat.branches.iter().any(|b| b.id == allele.branch_id) {
+        return derive_allele_architecture(flat, c, idx);
+    }
+    let alt_seq = allele.alt_seq.as_deref()?;
+    let dec = decompose_slice_for_branch(flat, 0, alt_seq, None, scratch)?;
+    let has_fixed = flat.branches[0]
+        .segments
+        .iter()
+        .any(|s| matches!(s, CompiledSegment::Fixed { seq, .. } if !seq.is_empty()));
+    if has_fixed && dec.purity < 1.0 - 1e-9 {
+        return None;
+    }
+    let (structure, longest_pure_run) = architecture(flat, 0, &dec)?;
+    Some(AlleleArchitecture {
+        structure,
+        longest_pure_run,
+        structure_strand: "ref_plus",
+    })
+}
+
+fn derive_call_architectures(
+    c: &LocusCall,
+    spec: Option<&LocusSpec>,
+) -> Vec<Option<AlleleArchitecture>> {
+    if let Some(locus) = spec {
+        return (0..c.alleles.len())
+            .map(|idx| derive_allele_architecture(locus, c, idx))
+            .collect();
+    }
+    let any_eligible = c
+        .alleles
+        .iter()
+        .enumerate()
+        .any(|(i, a)| has_multi_read_consensus(c, i, a));
+    if !any_eligible {
+        return vec![None; c.alleles.len()];
+    }
+    let Some(flat) = flat_spec_for_call(c).filter(|s| !is_degenerate_wobble(s)) else {
+        return vec![None; c.alleles.len()];
+    };
+    let mut scratch = DecompScratch::new();
+    (0..c.alleles.len())
+        .map(|idx| derive_flat_allele_arch(&flat, c, idx, &mut scratch))
+        .collect()
+}
+
+fn allele_views<'a>(c: &'a LocusCall, spec: Option<&LocusSpec>) -> Vec<JsonAlleleView<'a>> {
+    let archs = derive_call_architectures(c, spec);
     // The interval `REPCI` prints; an open upper end (`.` there) is `null`.
-    let alleles = (c.alleles.iter())
-        .map(|a| {
+    c.alleles
+        .iter()
+        .zip(archs)
+        .map(|(a, arch)| {
             let (ci_lo, ci_hi) = a.reported_ci();
+            let (structure, longest_pure_run, structure_strand) =
+                arch.map_or((None, None, None), |x| {
+                    (
+                        Some(x.structure),
+                        Some(x.longest_pure_run),
+                        Some(x.structure_strand),
+                    )
+                });
             JsonAlleleView {
                 ci_lo,
                 ci_hi,
+                structure,
+                longest_pure_run,
+                structure_strand,
                 ..JsonAlleleView::from(a)
             }
         })
-        .collect();
+        .collect()
+}
+
+/// The view of `c`, a call in output order ([`LocusCall::in_output_order`]).
+fn locus_view(c: &LocusCall, pass_gq: PassGqParams) -> JsonLocusView<'_> {
+    locus_view_with_spec(c, None, pass_gq)
+}
+
+/// [`locus_view`] using an optional full [`LocusSpec`] for branch-aware architecture derivation.
+fn locus_view_with_spec<'a>(
+    c: &'a LocusCall,
+    spec: Option<&LocusSpec>,
+    pass_gq: PassGqParams,
+) -> JsonLocusView<'a> {
+    let alleles = allele_views(c, spec);
     JsonLocusView {
         locus_id: &c.locus_id,
         chrom: &c.chrom,
@@ -343,6 +465,138 @@ mod tests {
         assert!(doc2.get("contigs").is_none());
         assert_eq!(doc2["loci"][0]["has_pad_base"], false);
         assert!(doc2["loci"][0].get("hemi_test").is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn post_pass_architecture_emits_only_for_non_degenerate_multi_read_consensus()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut fmr1 = sample_call();
+        fmr1.locus_id = "FXS_FMR1".to_owned();
+        fmr1.motifs_ref = vec![b"CGG".to_vec(), b"AGG".to_vec()];
+        fmr1.struc = "<TR>".to_owned();
+        let seq = [b"CGG".repeat(9), b"AGG".to_vec(), b"CGG".repeat(10)].concat();
+        fmr1.alleles[0] = sample_allele(20, true, Some(seq));
+        fmr1.alleles[0].spread = Some(UnitSpread {
+            min: 20,
+            q1: 20,
+            q3: 20,
+            max: 20,
+            support: 8,
+        });
+        // Allele 1 is non-spanning (alt_seq == None) -> omitted.
+        let mut buf = Vec::new();
+        write_json_report(&mut buf, "S1", std::slice::from_ref(&fmr1))?;
+        let doc: serde_json::Value = serde_json::from_slice(&buf)?;
+        assert_eq!(
+            doc["loci"][0]["alleles"][0]["structure"],
+            "(CGG){9}(AGG){1}(CGG){10}"
+        );
+        assert_eq!(doc["loci"][0]["alleles"][0]["longest_pure_run"], 10);
+        assert_eq!(doc["loci"][0]["alleles"][0]["structure_strand"], "ref_plus");
+        assert!(doc["loci"][0]["alleles"][1].get("structure").is_none());
+
+        // Single-read / 2-read medoid -> omitted.
+        fmr1.alleles[0].spread = Some(UnitSpread {
+            min: 20,
+            q1: 20,
+            q3: 20,
+            max: 20,
+            support: 2,
+        });
+        let mut buf_low = Vec::new();
+        write_json_report(&mut buf_low, "S1", std::slice::from_ref(&fmr1))?;
+        let doc_low: serde_json::Value = serde_json::from_slice(&buf_low)?;
+        assert!(doc_low["loci"][0]["alleles"][0].get("structure").is_none());
+
+        // Degenerate (GCN)n -> omitted even with >= 3 supporting reads.
+        let mut arx = sample_call();
+        arx.locus_id = "EIEE1_ARX".to_owned();
+        arx.motifs_ref = vec![
+            b"CGC".to_vec(),
+            b"GGC".to_vec(),
+            b"TGC".to_vec(),
+            b"AGC".to_vec(),
+        ];
+        arx.struc = "<TR>".to_owned();
+        arx.alleles = vec![sample_allele(10, true, Some(b"CGC".repeat(10)))];
+        arx.alleles[0].spread = Some(UnitSpread {
+            min: 10,
+            q1: 10,
+            q3: 10,
+            max: 10,
+            support: 15,
+        });
+        let mut buf_arx = Vec::new();
+        write_json_report(&mut buf_arx, "S1", &[arx])?;
+        let doc_arx: serde_json::Value = serde_json::from_slice(&buf_arx)?;
+        assert!(doc_arx["loci"][0]["alleles"][0].get("structure").is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn post_pass_htt_fixed_literal_and_loi_safety() -> Result<(), Box<dyn std::error::Error>> {
+        let mut htt = sample_call();
+        htt.locus_id = "HD_HTT".to_owned();
+        htt.motifs_ref = vec![b"CAG".to_vec(), b"CCG".to_vec()];
+        htt.struc = "(CAG)nCAACAGCCGCCA(CCG)n".to_owned();
+        let norm_seq = [
+            b"CAG".repeat(19),
+            b"CAACAGCCGCCA".to_vec(),
+            b"CCG".repeat(7),
+        ]
+        .concat();
+        let loi_seq = [
+            b"CAG".repeat(19),
+            b"CAGCAGCCGCCA".to_vec(),
+            b"CCG".repeat(7),
+        ]
+        .concat();
+        let mut a0 = sample_allele(19, true, Some(norm_seq));
+        a0.allele_bp = 90;
+        a0.spread = Some(UnitSpread {
+            min: 19,
+            q1: 19,
+            q3: 19,
+            max: 19,
+            support: 12,
+        });
+        let mut a1 = sample_allele(19, true, Some(loi_seq));
+        a1.branch_id = "loss_of_interruption".to_owned();
+        a1.allele_bp = 90;
+        a1.spread = Some(UnitSpread {
+            min: 19,
+            q1: 19,
+            q3: 19,
+            max: 19,
+            support: 12,
+        });
+        htt.alleles = vec![a0, a1];
+
+        // Without full LocusSpec: normal emits exact literal; LOI does NOT fabricate CAACAGCCGCCA.
+        let mut buf = Vec::new();
+        write_json_report(&mut buf, "S1", std::slice::from_ref(&htt))?;
+        let doc: serde_json::Value = serde_json::from_slice(&buf)?;
+        assert_eq!(
+            doc["loci"][0]["alleles"][0]["structure"],
+            "(CAG){19}CAACAGCCGCCA(CCG){7}"
+        );
+        assert!(doc["loci"][0]["alleles"][1].get("structure").is_none());
+
+        // With full LocusSpec: both normal and LOI emit their exact literals.
+        let pack_text = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packs/HD_HTT/pack.json"),
+        )?;
+        let spec = crate::catalog::load_pack_json(&pack_text, "hg38")?;
+        let view = locus_view_with_spec(&htt, Some(&spec), PassGqParams::DEFAULT);
+        assert_eq!(
+            view.alleles[0].structure.as_deref(),
+            Some("(CAG){19}CAACAGCCGCCA(CCG){7}")
+        );
+        assert_eq!(
+            view.alleles[1].structure.as_deref(),
+            Some("(CAG){19}CAGCAGCCGCCA(CCG){7}")
+        );
         Ok(())
     }
 }
