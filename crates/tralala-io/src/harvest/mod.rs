@@ -29,7 +29,6 @@ use std::path::Path;
 use std::sync::Arc;
 
 use tralala_core::catalog::{ChromClass, Karyotype, LocusSpec, SexInferenceParams};
-use tralala_core::genotype::sink_gate::PureIrrParams;
 use tralala_core::genotype::{
     AssayMode, GlobalIrrPool, HeldRead, LocusRefContext, ReadBag, ShortModelParams, TechMode,
 };
@@ -47,7 +46,7 @@ pub use bam_convert::{
     resolve_fasta_contig_name, resolve_loci_with_slabs, resolve_locus_and_context,
     sex_index_counts,
 };
-pub use fastq_bait::harvest_fastq_files;
+pub use fastq_bait::{harvest_fastq_files, harvest_fastq_loci};
 use locus_spans::harvest_locus_spans;
 pub use pooled::{InputReads, harvest_pooled_loci};
 pub use profile::{BamIrrProfile, profile_bam_file, write_profile_tsv};
@@ -405,32 +404,6 @@ pub fn harvest_cram_loci(
         (effective_tech, platform_hint, assay),
         &sweep,
     )
-}
-
-/// Harvests reads for `raw_loci` directly from single/long or paired `FASTQ` files.
-pub fn harvest_fastq_loci(
-    fastq1: &Path,
-    fastq2: Option<&Path>,
-    fasta: &IndexedFasta,
-    raw_loci: &[LocusSpec],
-    (tech_hint, pure_irr): (TechMode, PureIrrParams),
-) -> Result<HarvestedDataset, IoError> {
-    let prep = prepare_loci_and_contigs(raw_loci, fasta, tech_hint)?;
-    let (locus_reads, global_irr_pool, note) =
-        harvest_fastq_files(fastq1, fastq2, &prep.loci, &prep.ref_contexts, pure_irr)?;
-    Ok(HarvestedDataset {
-        sample_name: fallback_stem_name(fastq1),
-        header_samples: Vec::new(),
-        sex_counts: None,
-        platform_hint: None,
-        contigs: prep.contigs,
-        loci: prep.loci,
-        ref_contexts: prep.ref_contexts,
-        locus_reads,
-        global_irr_pool,
-        irr_sinks_used: false,
-        notes: note.into_iter().collect(),
-    })
 }
 
 enum SessionReader {
