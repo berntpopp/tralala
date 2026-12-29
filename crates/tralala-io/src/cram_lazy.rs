@@ -538,14 +538,12 @@ impl CramIndexedReader {
             let contig = |id: usize, _: (u64, u64)| {
                 let c = self.header.contigs().get(id).ok_or_else(missing)?;
                 let name = c.name.as_bytes();
-                let repo = match &self.current {
-                    Some((repo, current)) => {
-                        self.shared.reference.load(repo, current);
-                        repo.as_ref()
-                    }
-                    None => &self.shared.reference.repo,
-                };
-                Ok((repo.get(name).ok_or_else(missing)??, 1))
+                let repo = self.shared.reference.enter(id, c.len);
+                self.shared.reference.load(&repo, name);
+                let seq = repo.get(name).ok_or_else(missing)??;
+                drop(repo);
+                self.shared.reference.release();
+                Ok((seq, 1))
             };
             lite = decode(&contig);
         }
