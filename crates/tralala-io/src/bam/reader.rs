@@ -2,8 +2,9 @@
 
 use std::fs::File;
 use std::io::{BufReader, Read, Write};
-use std::path::Path;
-use std::sync::Arc;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::SystemTime;
 
 use super::span_file::{DEFAULT_MERGE_GAP_BYTES, SpanFile, clamp_end};
 use super::{
@@ -198,6 +199,40 @@ pub struct BamIndexedReader {
     index_note: Option<String>,
 }
 
+/// Predicate naming unplaced records that must be decoded whole.
+type WholePred<'a> = &'a (dyn Fn(&[u8]) -> bool + Sync);
+
+/// File identity key for reusing a recently parsed index in `frag_gc` without stale hits.
+type BamCacheKey = (PathBuf, u64, Option<SystemTime>);
+
+static BAM_INDEX_CACHE: Mutex<Vec<(BamCacheKey, Arc<BamIndex>)>> = Mutex::new(Vec::new());
+
+fn bam_cache_key(path: &Path) -> Option<BamCacheKey> {
+    let meta = std::fs::metadata(path).ok()?;
+    Some((path.to_path_buf(), meta.len(), meta.modified().ok()))
+}
+
+fn cache_bam_index(path: &Path, index: &Arc<BamIndex>) {
+    let Some(key) = bam_cache_key(path) else {
+        return;
+    };
+    let Ok(mut cache) = BAM_INDEX_CACHE.lock() else {
+        return;
+    };
+    cache.retain(|(k, _)| k.0 != key.0);
+    if cache.len() >= 8 {
+        cache.remove(0);
+    }
+    cache.push((key, Arc::clone(index)));
+}
+
+fn take_cached_bam_index(path: &Path) -> Option<Arc<BamIndex>> {
+    let key = bam_cache_key(path)?;
+    let mut cache = BAM_INDEX_CACHE.lock().ok()?;
+    let pos = cache.iter().position(|(k, _)| *k == key)?;
+    Some(cache.remove(pos).1)
+}
+
 impl BamIndexedReader {
     /// Opens `<bam_path>` and auto-discovers its `.bai` or `.csi` index
     /// ([`BamIndex::open_for_bam`]).
@@ -205,10 +240,22 @@ impl BamIndexedReader {
         let path = bam_path.as_ref();
         let found = crate::bai::usable_index(path)?;
         let file = File::open(path)?;
-        Ok(Self {
+        let reader = Self {
             index_note: found.note,
             ..Self::from_parts(file, found.index)?
-        })
+        };
+        cache_bam_index(path, &reader.index);
+        Ok(reader)
+    }
+
+    /// Opens `<bam_path>`, reusing (and draining) the parsed [`BamIndex`] from an earlier
+    /// [`Self::open`] of the same unchanged file when available (`frag_gc`).
+    pub(crate) fn open_reusing(bam_path: impl AsRef<Path>) -> Result<Self, IoError> {
+        let path = bam_path.as_ref();
+        if let Some(index) = take_cached_bam_index(path) {
+            return Self::from_parts(File::open(path)?, index);
+        }
+        Self::open(path)
     }
 
     /// Opens `<bam_path>` using an explicit `.bai` or `.csi` `index_path`.
@@ -521,6 +568,27 @@ impl BamIndexedReader {
     where
         F: FnMut(&BamRecord) -> Result<(), IoError>,
     {
+        self.for_each_unplaced_mode(None, &mut on_record)
+    }
+
+    /// Streams unplaced (`ref_id == -1`) records using light decoding unless `whole(qname)`
+    /// accepts the raw record name at offset 32, in which case the record is decoded whole.
+    pub(crate) fn for_each_unplaced_lite<F>(
+        &mut self,
+        whole: &(impl Fn(&[u8]) -> bool + Sync),
+        mut on_record: F,
+    ) -> Result<u64, IoError>
+    where
+        F: FnMut(&BamRecord) -> Result<(), IoError>,
+    {
+        self.for_each_unplaced_mode(Some(whole), &mut on_record)
+    }
+
+    fn for_each_unplaced_mode(
+        &mut self,
+        whole: Option<WholePred<'_>>,
+        on_record: &mut dyn FnMut(&BamRecord) -> Result<(), IoError>,
+    ) -> Result<u64, IoError> {
         if self.index.unplaced_count() == Some(0) {
             return Ok(0);
         }
@@ -540,7 +608,15 @@ impl BamIndexedReader {
         {
             if le_i32(&self.raw_record_buf, 0) == -1 {
                 let voff = VirtualOffset(voff.0 | self.offset_tag);
-                scratch.decode_from_block(&self.raw_record_buf, voff)?;
+                let decode_full = match whole {
+                    None => true,
+                    Some(w) => raw_qname(&self.raw_record_buf).is_some_and(w),
+                };
+                if decode_full {
+                    scratch.decode_from_block(&self.raw_record_buf, voff)?;
+                } else {
+                    scratch.decode_lite_from_block(&self.raw_record_buf, voff)?;
+                }
                 on_record(&scratch)?;
                 visited += 1;
             }

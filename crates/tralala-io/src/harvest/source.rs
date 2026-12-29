@@ -193,6 +193,16 @@ impl IndexedAlignments for BamIndexedReader {
     {
         Self::for_each_unplaced(self, on_record)
     }
+    fn for_each_unplaced_lite<F>(
+        &mut self,
+        whole: &(impl Fn(&[u8]) -> bool + Sync),
+        on_record: F,
+    ) -> Result<u64, IoError>
+    where
+        F: FnMut(&BamRecord) -> Result<(), IoError>,
+    {
+        Self::for_each_unplaced_lite(self, whole, on_record)
+    }
     fn set_nested_parallel(&mut self, allow: bool) {
         Self::set_nested_parallel(self, allow);
     }

@@ -448,15 +448,26 @@ fn count_rans4x8_blocks(src: &[u8], unread: &FxHashSet<i32>) {
 }
 
 /// `MD5` of `bases` with lowercase letters made uppercase and bytes outside `!`..=`~` left out
-/// (`SAM` specification §1.3.2).
-fn normalized_md5(bases: &[u8]) -> [u8; 16] {
+/// (`SAM` specification §1.3.2), using a 4 KiB stack chunk with zero heap allocation.
+pub(crate) fn normalized_md5(bases: &[u8]) -> [u8; 16] {
     crate::io_stats::add_cram_md5_bytes(bases.len());
-    let buf: Vec<u8> = bases
-        .iter()
-        .filter(|b| b.is_ascii_graphic())
-        .map(u8::to_ascii_uppercase)
-        .collect();
-    Md5::digest(&buf).into()
+    let mut hasher = Md5::new();
+    let mut chunk = [0_u8; 4096];
+    let mut n = 0_usize;
+    for &b in bases {
+        if b.is_ascii_graphic() {
+            chunk[n] = b.to_ascii_uppercase();
+            n += 1;
+            if n == chunk.len() {
+                hasher.update(chunk);
+                n = 0;
+            }
+        }
+    }
+    if n > 0 {
+        hasher.update(&chunk[..n]);
+    }
+    hasher.finalize().into()
 }
 
 /// The reference bases a slice's reads are rebuilt against and the 1-based position of the
