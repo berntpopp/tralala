@@ -371,3 +371,86 @@ fn short_read_and_paired_inputs_never_enter_one_pass_lr_streaming() -> TestResul
     let _ = std::fs::remove_dir_all(&dir);
     Ok(())
 }
+
+#[test]
+fn streamed_bed_matches_across_batch_sizes_with_ties_and_absent_contigs() -> TestResult {
+    if !samtools_ready("streamed_bed_matches_across_batch_sizes_with_ties_and_absent_contigs")? {
+        return Ok(());
+    }
+    let dir = std::env::temp_dir().join(format!("tralala_bed_e2e_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let fix = build_multicontig_fixture(&dir)?;
+    let tie_cat = dir.join("ties.trgt.bed");
+    let mut text = std::fs::read_to_string(&fix.cat)?;
+    text.push_str("chr1\t2000\t2036\tID=TIE_B;MOTIFS=CAG;STRUC=(CAG)n\n");
+    text.push_str("chr1\t2000\t2030\tID=TIE_A;MOTIFS=CAG;STRUC=(CAG)n\n");
+    std::fs::write(&tie_cat, &text)?;
+
+    let (mut vcfs, mut jsons) = (Vec::new(), Vec::new());
+    for b in [1_usize, usize::MAX] {
+        let out_dir = dir.join("tie_run");
+        std::fs::create_dir_all(&out_dir)?;
+        let (vcf, json) = (out_dir.join("out.vcf"), out_dir.join("out.json"));
+        let out = Command::new(env!("CARGO_BIN_EXE_tralala"))
+            .env("TRL_LR_BATCH_SIZE", b.to_string())
+            .env("TRL_RUN_TIME", "2026-01-01T00:00:00Z")
+            .args(["call", "--tech", "hifi", "--sex", "XY", "-r"])
+            .arg(&fix.bam)
+            .arg("-f")
+            .arg(&fix.fa)
+            .arg("-c")
+            .arg(&tie_cat)
+            .args(["--vcf", vcf.to_str().unwrap_or("")])
+            .args(["--json", json.to_str().unwrap_or("")])
+            .output()?;
+        assert!(
+            out.status.success(),
+            "tie B={b} failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        vcfs.push(std::fs::read(&vcf)?);
+        jsons.push(std::fs::read(&json)?);
+    }
+    assert_eq!(vcfs[0], vcfs[1], "tie differed across B");
+    assert_eq!(jsons[0], jsons[1], "streamed BED JSON differed across B");
+    let vcf_str = String::from_utf8_lossy(&vcfs[0]);
+    assert!(vcf_str.find("TIE_A") < vcf_str.find("TIE_B"));
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+#[test]
+fn streamed_bed_rejects_duplicate_ids_and_gzip() -> TestResult {
+    if !samtools_ready("streamed_bed_rejects_duplicate_ids_and_gzip")? {
+        return Ok(());
+    }
+    let dir = std::env::temp_dir().join(format!("tralala_bed_err_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let fix = build_multicontig_fixture(&dir)?;
+    let dup = dir.join("dup.trgt.bed");
+    std::fs::write(
+        &dup,
+        "chr1\t2000\t2030\tID=DUP1;MOTIFS=CAG;STRUC=(CAG)n\n\
+         chr1\t4000\t4030\tID=DUP1;MOTIFS=CAG;STRUC=(CAG)n\n",
+    )?;
+    let gz = dir.join("cat.bed.gz");
+    std::fs::write(&gz, [0x1f, 0x8b, 0x08, 0x00])?;
+    for (cat, needle) in [
+        (&dup, "duplicate locus ID 'DUP1'"),
+        (&gz, "gzip-compressed"),
+    ] {
+        let out = Command::new(env!("CARGO_BIN_EXE_tralala"))
+            .args(["call", "--tech", "hifi", "--sex", "XY", "-r"])
+            .arg(&fix.bam)
+            .arg("-f")
+            .arg(&fix.fa)
+            .arg("-c")
+            .arg(cat)
+            .output()?;
+        assert!(!out.status.success(), "expected failure for {needle}");
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(err.contains(needle), "missing '{needle}' in stderr: {err}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}
