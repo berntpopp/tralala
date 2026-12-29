@@ -14,6 +14,8 @@ const PACK: u8 = 128;
 const LOWER: u32 = 1 << 15;
 /// Largest output accepted for one stream (guards a corrupt length against a huge allocation).
 const MAX_LEN: usize = 1 << 30;
+/// Largest uncompressed order-1 frequency table accepted (`256 * 256 * 5 + 1024 < 512 KiB`).
+const MAX_O1_TABLE_LEN: usize = 1 << 19;
 
 /// Corrupt (or crafted) `CRAM` data: no decoder is to be tried on it.
 pub(crate) fn bad(what: &str) -> Error {
@@ -57,19 +59,20 @@ impl<'a> Src<'a> {
         }
         Err(bad("uint7 too long"))
     }
-    fn len7(&mut self) -> Result<usize> {
+    fn len7_bounded(&mut self, max_len: usize) -> Result<usize> {
         let n = usize::try_from(self.uint7()?).map_err(|_| bad("length"))?;
-        if n > MAX_LEN {
+        if n > max_len.min(MAX_LEN) {
             return Err(bad("length too large"));
         }
         Ok(n)
     }
 }
 
-/// Decodes one rANS Nx16 stream; `len` is used only when the stream carries no size.
-pub(crate) fn decode(src: &[u8], len: usize) -> Result<Vec<u8>> {
+/// Decodes one rANS Nx16 stream with every internal allocation capped against `max_len`
+/// (at most `MAX_LEN`); `fallback_len` is used only when the stream sets `NO_SIZE`.
+pub(crate) fn decode_bounded(src: &[u8], fallback_len: usize, max_len: usize) -> Result<Vec<u8>> {
     let t0 = crate::io_stats::dbg_enabled().then(std::time::Instant::now);
-    let out = decode_from(&mut Src(src), len, true)?;
+    let out = decode_from(&mut Src(src), fallback_len, max_len.min(MAX_LEN), true)?;
     let ns = t0.map_or(0, |t| {
         u64::try_from(t.elapsed().as_nanos()).unwrap_or(u64::MAX)
     });
@@ -77,10 +80,20 @@ pub(crate) fn decode(src: &[u8], len: usize) -> Result<Vec<u8>> {
     Ok(out)
 }
 
-fn decode_from(src: &mut Src<'_>, len: usize, stripe_ok: bool) -> Result<Vec<u8>> {
+/// Test-only compatibility wrapper (`len > 0` caps allocations at `len`; `len == 0` allows
+/// self-sized streams up to `MAX_LEN` for existing `cram_blocks_tests` fixtures).
+#[cfg(test)]
+pub(crate) fn decode(src: &[u8], len: usize) -> Result<Vec<u8>> {
+    let max_len = if len == 0 { MAX_LEN } else { len };
+    decode_bounded(src, len, max_len)
+}
+
+fn decode_from(src: &mut Src<'_>, len: usize, max_len: usize, stripe_ok: bool) -> Result<Vec<u8>> {
     let flags = src.u8()?;
     let len = if flags & NO_SIZE == 0 {
-        src.len7()?
+        src.len7_bounded(max_len)?
+    } else if len > max_len {
+        return Err(bad("length too large"));
     } else {
         len
     };
@@ -91,13 +104,17 @@ fn decode_from(src: &mut Src<'_>, len: usize, stripe_ok: bool) -> Result<Vec<u8>
         return decode_stripe(src, len);
     }
     let pack = if flags & PACK != 0 {
-        Some(pack_meta(src)?)
+        Some(pack_meta(src, len)?)
     } else {
         None
     };
     let packed_len = pack.as_ref().map_or(len, |p| p.1);
     let rle = if flags & RLE != 0 {
-        Some(rle_meta(src, if flags & N32 != 0 { 32 } else { 4 })?)
+        Some(rle_meta(
+            src,
+            packed_len,
+            if flags & N32 != 0 { 32 } else { 4 },
+        )?)
     } else {
         None
     };
@@ -123,11 +140,20 @@ fn decode_stripe(src: &mut Src<'_>, len: usize) -> Result<Vec<u8>> {
     if x == 0 {
         return Err(bad("zero stripes"));
     }
-    let comp_lens = (0..x).map(|_| src.len7()).collect::<Result<Vec<_>>>()?;
+    let comp_lens = (0..x)
+        .map(|_| src.len7_bounded(src.0.len()))
+        .collect::<Result<Vec<_>>>()?;
+    let total_comp = comp_lens
+        .iter()
+        .try_fold(0_usize, |acc, &c| acc.checked_add(c))
+        .ok_or_else(|| bad("stripe length overflow"))?;
+    if total_comp > src.0.len() {
+        return Err(bad("truncated"));
+    }
     let mut out = vec![0_u8; len];
     for (j, comp_len) in comp_lens.into_iter().enumerate() {
         let ulen = len.div_euclid(x) + usize::from(j < len.rem_euclid(x));
-        let part = decode_from(&mut Src(src.take(comp_len)?), ulen, false)?;
+        let part = decode_from(&mut Src(src.take(comp_len)?), ulen, ulen, false)?;
         let lane = out.iter_mut().skip(j).step_by(x);
         if part.len() != ulen {
             return Err(bad("stripe length"));
@@ -137,11 +163,27 @@ fn decode_stripe(src: &mut Src<'_>, len: usize) -> Result<Vec<u8>> {
     Ok(out)
 }
 
-/// `PACK` metadata: the symbol map and the packed length.
-fn pack_meta(src: &mut Src<'_>) -> Result<(Vec<u8>, usize)> {
+fn expected_packed_len(sym_count: usize, len: usize) -> Result<usize> {
+    let per = match sym_count {
+        1 => return Ok(0),
+        2 => 8,
+        3..=4 => 4,
+        5..=16 => 2,
+        _ => return Err(bad("pack symbol count")),
+    };
+    Ok(len.div_ceil(per))
+}
+
+/// `PACK` metadata: the symbol map and the strictly validated packed length.
+fn pack_meta(src: &mut Src<'_>, len: usize) -> Result<(Vec<u8>, usize)> {
     let n = usize::from(src.u8()?);
+    let expected = expected_packed_len(n, len)?;
     let syms = src.take(n)?.to_vec();
-    Ok((syms, src.len7()?))
+    let packed_len = src.len7_bounded(expected)?;
+    if packed_len != expected {
+        return Err(bad("pack length mismatch"));
+    }
+    Ok((syms, packed_len))
 }
 
 fn unpack(data: &[u8], syms: &[u8], len: usize) -> Result<Vec<u8>> {
@@ -165,15 +207,24 @@ fn unpack(data: &[u8], syms: &[u8], len: usize) -> Result<Vec<u8>> {
     Ok(out)
 }
 
-/// `RLE` metadata (decompressed) and the literal length.
-fn rle_meta(src: &mut Src<'_>, n: usize) -> Result<(Vec<u8>, usize)> {
-    let meta_len = src.len7()?;
-    let lit_len = src.len7()?;
-    let meta = if meta_len & 1 != 0 {
-        src.take(meta_len >> 1)?.to_vec()
+/// `RLE` metadata (decompressed) and the literal length, both bounded against `packed_len`.
+fn rle_meta(src: &mut Src<'_>, packed_len: usize, n: usize) -> Result<(Vec<u8>, usize)> {
+    let meta_raw = src.uint7()?;
+    let is_raw = meta_raw & 1 != 0;
+    let meta_ulen = usize::try_from(meta_raw >> 1).map_err(|_| bad("length"))?;
+    let lit_len = src.len7_bounded(packed_len)?;
+    // Header is at most 1 + 256 bytes; each literal consumes at most one 5-byte uint7 run length.
+    let max_meta = 257_usize
+        .saturating_add(lit_len.saturating_mul(5))
+        .min(MAX_LEN);
+    if meta_ulen > max_meta {
+        return Err(bad("RLE metadata length too large"));
+    }
+    let meta = if is_raw {
+        src.take(meta_ulen)?.to_vec()
     } else {
-        let comp_len = src.len7()?;
-        decode_o0(&mut Src(src.take(comp_len)?), meta_len >> 1, n)?
+        let comp_len = src.len7_bounded(src.0.len())?;
+        decode_o0(&mut Src(src.take(comp_len)?), meta_ulen, n)?
     };
     Ok((meta, lit_len))
 }
@@ -190,8 +241,12 @@ fn unrle(lit: &[u8], meta: &[u8], len: usize) -> Result<Vec<u8>> {
     }
     let mut out = Vec::with_capacity(len);
     for &b in lit {
-        let run = if is_run[usize::from(b)] { m.len7()? } else { 0 };
-        if out.len() + run >= len {
+        let run = if is_run[usize::from(b)] {
+            m.len7_bounded(len)?
+        } else {
+            0
+        };
+        if run >= len.saturating_sub(out.len()) {
             return Err(bad("RLE overrun"));
         }
         out.extend(std::iter::repeat_n(b, run + 1));
@@ -270,7 +325,7 @@ impl Model {
         let f = *state & ((1 << bits) - 1);
         let s = *self.sym.get(f as usize).ok_or_else(|| bad("empty model"))?;
         let i = usize::from(s);
-        *state = self.freq[i] * (*state >> bits) + f - self.cum[i];
+        *state = self.freq[i] * (*state >> bits) + (f - self.cum[i]);
         if *state < LOWER {
             *state = (*state << 16) | src.u16()?;
         }
@@ -288,7 +343,15 @@ fn order0_model(src: &mut Src<'_>) -> Result<Model> {
 }
 
 fn states(src: &mut Src<'_>, n: usize) -> Result<Vec<u32>> {
-    (0..n).map(|_| src.u32()).collect()
+    let mut out = Vec::with_capacity(n);
+    for _ in 0..n {
+        let r = src.u32()?;
+        if !(LOWER..(1 << 31)).contains(&r) {
+            return Err(bad("rANS Nx16 state out of range"));
+        }
+        out.push(r);
+    }
+    Ok(out)
 }
 
 fn decode_o0(src: &mut Src<'_>, len: usize, n: usize) -> Result<Vec<u8>> {
@@ -330,8 +393,8 @@ fn decode_o1(src: &mut Src<'_>, len: usize, n: usize) -> Result<Vec<u8>> {
         return Err(bad("order-1 shift"));
     }
     let models = if comp & 1 != 0 {
-        let ulen = src.len7()?;
-        let comp_len = src.len7()?;
+        let ulen = src.len7_bounded(MAX_O1_TABLE_LEN)?;
+        let comp_len = src.len7_bounded(src.0.len())?;
         let table = decode_o0(&mut Src(src.take(comp_len)?), ulen, 4)?;
         order1_models(&mut Src(&table), bits)?
     } else {
@@ -360,3 +423,7 @@ fn decode_o1(src: &mut Src<'_>, len: usize, n: usize) -> Result<Vec<u8>> {
     }
     Ok(out)
 }
+
+#[cfg(test)]
+#[path = "rans_nx16_tests.rs"]
+mod tests;
