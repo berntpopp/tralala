@@ -207,3 +207,19 @@ fn remaining_nested_param_sections_are_validated() {
         assert!(err.contains(rule), "{json}: {err}");
     }
 }
+
+/// Ratchet (M4): new `ShortModelParams` fields must live in nested `*Params` sub-structs with
+/// `#[serde(deny_unknown_fields)]`, not as new flat top-level keys.
+#[test]
+fn flat_top_level_param_keys_do_not_grow() -> Result<(), String> {
+    let val = serde_json::to_value(ShortModelParams::default()).map_err(|e| e.to_string())?;
+    let map = val
+        .as_object()
+        .ok_or_else(|| "ShortModelParams did not serialize to a JSON object".to_owned())?;
+    let flat_keys = map.values().filter(|v| !v.is_object()).count();
+    assert!(
+        flat_keys <= 179,
+        "ShortModelParams has {flat_keys} flat top-level keys (limit: 179); add new fields in a nested `*Params` sub-struct"
+    );
+    Ok(())
+}

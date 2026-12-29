@@ -11,7 +11,7 @@
 ## Non-Negotiable Quality Budgets
 1. **Clean-Room Zero-C**: Only approved permissive pure-Rust dependencies in `Cargo.toml` (`cargo deny check` and `cargo shear` enforced).
 2. **Safety & Determinism**:
-   - No `unsafe` code: `unsafe_code = "deny"` workspace-wide, and `#![forbid(unsafe_code)]` in `tralala-core` and `tralala-cli`, which no module can override. Adding SIMD intrinsics would first need a design decision to relax this, plus per-intrinsic `// SAFETY:` invariants and bit-exact parity tests against the scalar kernels.
+   - No `unsafe` code: `unsafe_code = "forbid"` workspace-wide, and `#![forbid(unsafe_code)]` in `tralala-core`, `tralala-io`, and `tralala-cli`, which no module can override. Adding SIMD intrinsics would first need a design decision to relax this, plus per-intrinsic `// SAFETY:` invariants and bit-exact parity tests against the scalar kernels.
    - Zero `unwrap_used`, `expect_used`, `panic`, `todo`, `print_stdout`, `print_stderr`, or `float_cmp` in library/CLI code.
    - Thread-count-invariant deterministic outputs (no RNG in the caller; test fixtures use `RngStream`, `"tralala-caller/1\0"`).
 3. **Complexity & Size Limits**:
