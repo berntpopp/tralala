@@ -23,7 +23,7 @@ use noodles_sam::alignment::io::Write as _;
 use rustc_hash::{FxHashMap, FxHashSet, FxHasher};
 
 use crate::IoError;
-use crate::bam::{BamContig, BamHeader, BamRecord, encode_bam_header};
+use crate::bam::{BamHeader, BamRecord};
 use crate::bgzf::VirtualOffset;
 use tralala_core::num::u64_to_f64;
 
@@ -31,8 +31,8 @@ use tralala_core::num::u64_to_f64;
 pub(crate) mod cram_io;
 use cram_io::{
     ContainerCache, CramReference, Decoded, DecodedContainer, RawContainer, SeekBuf,
-    container_offsets, container_offsets_bounded, cram_version, explain_extent, read_raw_container,
-    run_ends,
+    bam_header_from_sam, container_offsets, container_offsets_bounded, cram_version,
+    explain_extent, placed_slices, read_raw_container, run_ends,
 };
 #[path = "cram_lazy.rs"]
 mod cram_lazy;
@@ -307,9 +307,9 @@ impl CramIndexedReader {
             let hit = |id: Option<usize>, span: Option<(u64, u64)>| {
                 id == Some(ref_id) && span.is_some_and(|s| overlaps_any(s, &exact))
             };
-            self.for_each_hit(&container, hit, |_, rec| {
+            self.for_each_hit_ref(&container, hit, |_, rec| {
                 if seen.insert(rec.virtual_offset) {
-                    out.push(map(&rec));
+                    out.push(map(rec));
                 }
                 Ok(())
             })?;
@@ -321,32 +321,45 @@ impl CramIndexedReader {
     }
 
     /// Calls `f` with each record of `container` whose contig and closed 1-based span `hit`
-    /// accepts, and its index in the container.
-    fn for_each_hit(
+    /// accepts, reusing a single scratch [`BamRecord`] across all records in the container.
+    fn for_each_hit_ref(
         &self,
         container: &DecodedContainer,
         hit: impl Fn(Option<usize>, Option<(u64, u64)>) -> bool,
-        mut f: impl FnMut(usize, BamRecord) -> Result<(), IoError>,
+        mut f: impl FnMut(usize, &BamRecord) -> Result<(), IoError>,
     ) -> Result<(), IoError> {
         let mut nm = NmWindow::default();
+        let mut scratch = BamRecord::default();
         match container {
             DecodedContainer::Bam { bam, recs } => {
                 for (k, (id, span, body)) in recs.iter().enumerate() {
                     if hit(*id, *span) {
                         let body = bam.get(body.clone()).unwrap_or_default();
-                        f(k, self.placed_record(body, &mut nm)?)?;
+                        self.fill_placed_record(body, &mut nm, &mut scratch)?;
+                        f(k, &scratch)?;
                     }
                 }
             }
             DecodedContainer::Direct(direct) => {
                 for (k, r) in direct.recs.iter().enumerate() {
                     if hit(r.ref_id, r.span) {
-                        f(k, self.direct_full_record(direct, k, &mut nm)?)?;
+                        self.fill_direct_full_record(direct, k, &mut nm, &mut scratch)?;
+                        f(k, &scratch)?;
                     }
                 }
             }
         }
         Ok(())
+    }
+
+    /// Calls `f` with each matching record of `container` (owned copy for fallback callers).
+    fn for_each_hit(
+        &self,
+        container: &DecodedContainer,
+        hit: impl Fn(Option<usize>, Option<(u64, u64)>) -> bool,
+        mut f: impl FnMut(usize, BamRecord) -> Result<(), IoError>,
+    ) -> Result<(), IoError> {
+        self.for_each_hit_ref(container, hit, |k, rec| f(k, rec.clone()))
     }
 
     /// Returns the container at `offset` and whether it was decoded now (`false` when reused);
@@ -498,6 +511,20 @@ impl CramIndexedReader {
         Ok(out)
     }
 
+    /// Populates reusable `dst` with full record `k` from a `Direct` container + `NM`.
+    fn fill_direct_full_record(
+        &self,
+        direct: &crate::cram_lite::LiteRecords,
+        k: usize,
+        window: &mut NmWindow,
+        dst: &mut BamRecord,
+    ) -> Result<(), IoError> {
+        direct.fill_full_record(k, dst)?;
+        dst.virtual_offset = synthetic_offset(dst);
+        self.fill_missing_nm(dst, window);
+        Ok(())
+    }
+
     /// Full record `k` from a `Direct` container, with [`Self::fill_missing_nm`].
     fn direct_full_record(
         &self,
@@ -505,16 +532,26 @@ impl CramIndexedReader {
         k: usize,
         window: &mut NmWindow,
     ) -> Result<BamRecord, IoError> {
-        let mut rec = direct.full_record(k)?;
-        rec.virtual_offset = synthetic_offset(&rec);
-        self.fill_missing_nm(&mut rec, window);
+        let mut rec = BamRecord::default();
+        self.fill_direct_full_record(direct, k, window, &mut rec)?;
         Ok(rec)
+    }
+
+    fn fill_placed_record(
+        &self,
+        body: &[u8],
+        window: &mut NmWindow,
+        dst: &mut BamRecord,
+    ) -> Result<(), IoError> {
+        decode_bam_body(body, dst)?;
+        self.fill_missing_nm(dst, window);
+        Ok(())
     }
 
     /// [`bam_from_body`] with [`Self::fill_missing_nm`].
     fn placed_record(&self, body: &[u8], window: &mut NmWindow) -> Result<BamRecord, IoError> {
-        let mut rec = bam_from_body(body)?;
-        self.fill_missing_nm(&mut rec, window);
+        let mut rec = BamRecord::default();
+        self.fill_placed_record(body, window, &mut rec)?;
         Ok(rec)
     }
 
@@ -600,24 +637,26 @@ fn slice_blocks<'c>(
     crate::cram_blocks::decode_slice(src)?.map_or_else(fallback, Ok)
 }
 
-/// Decodes the raw `BAM` record `body` (after its length word) with the `BAM` parser. The
-/// synthetic virtual offset hashes (ref, pos, flag, name): unique per alignment record, stable
-/// across fetches, so per-locus deduplication behaves as for `BAM`.
+fn decode_bam_body(body: &[u8], dst: &mut BamRecord) -> Result<(), IoError> {
+    dst.decode_from_block(body, VirtualOffset(0))?;
+    if dst.is_unmapped() {
+        dst.mapq = 0;
+    }
+    if dst.flag & (0x4 | 0x8) != 0 {
+        dst.tlen = 0;
+    }
+    dst.virtual_offset = synthetic_offset(dst);
+    Ok(())
+}
+
+#[cfg(test)]
 fn bam_from_body(body: &[u8]) -> Result<BamRecord, IoError> {
     let mut out = BamRecord::default();
-    out.decode_from_block(body, VirtualOffset(0))?;
-    // What `noodles` gives (255; the mapped read's length) and neither `samtools` nor our decoder.
-    if out.is_unmapped() {
-        out.mapq = 0;
-    }
-    if out.flag & (0x4 | 0x8) != 0 {
-        out.tlen = 0;
-    }
-    out.virtual_offset = synthetic_offset(&out);
+    decode_bam_body(body, &mut out)?;
     Ok(out)
 }
 
-/// The synthetic virtual offset of a decoded record ([`bam_from_body`]).
+/// The synthetic virtual offset of a decoded record.
 fn synthetic_offset(rec: &BamRecord) -> VirtualOffset {
     let mut h = FxHasher::default();
     (rec.ref_id, rec.pos0, rec.flag, &rec.qname).hash(&mut h);
@@ -649,40 +688,6 @@ fn closed_span(rec: &dyn sam::alignment::Record) -> std::io::Result<Option<(u64,
 pub(crate) fn overlaps_any((start, end): (u64, u64), ivs: &[(u64, u64)]) -> bool {
     let i = ivs.partition_point(|&(_, e)| e < start);
     ivs.get(i).is_some_and(|&(s0, _)| s0 < end)
-}
-
-fn placed_slices(index: &cram::crai::Index) -> (Vec<(usize, u64, u64, u64)>, u64) {
-    let mut slices: Vec<(usize, u64, u64, u64)> = index
-        .iter()
-        .filter_map(|r| {
-            let id = r.reference_sequence_id()?;
-            let start0 = u64::try_from(usize::from(r.alignment_start()?))
-                .ok()?
-                .saturating_sub(1);
-            let span = u64::try_from(r.alignment_span()).ok()?;
-            Some((id, start0, start0.saturating_add(span), r.slice_length()))
-        })
-        .collect();
-    slices.sort_unstable();
-    let widest = slices.iter().map(|x| x.2 - x.1).max().unwrap_or(0);
-    (slices, widest)
-}
-
-fn bam_header_from_sam(h: &sam::Header) -> Result<BamHeader, IoError> {
-    let mut text = sam::io::Writer::new(Vec::new());
-    text.write_header(h)?;
-    let sam_text = String::from_utf8_lossy(text.get_ref()).into_owned();
-    let contigs: Vec<BamContig> = h
-        .reference_sequences()
-        .iter()
-        .map(|(name, rs)| BamContig {
-            name: String::from_utf8_lossy(name).into_owned(),
-            len: u64::try_from(rs.length().get()).unwrap_or(0),
-        })
-        .collect();
-    let mut buf = Vec::new();
-    encode_bam_header(&mut buf, &sam_text, &contigs)?;
-    BamHeader::read_from(&mut buf.as_slice())
 }
 
 #[cfg(test)]
