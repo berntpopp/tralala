@@ -13,7 +13,7 @@ use std::time::SystemTime;
 use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use super::cram_io::{ContainerCache, CramReference, probe_one_span_zero};
+use super::cram_io::{ContainerCache, CramReference, probe_one_span_zero, read_cram_headers};
 use super::{
     CramIndex, CramIndexedReader, CramSiblings, DecodedContainer, NmWindow, RawContainer,
     container_offsets, container_offsets_bounded, overlaps_any, run_ends, synthetic_offset,
@@ -120,16 +120,25 @@ impl CramIndexedReader {
     /// without pinning resident `FASTA` contigs or changing public `Arc<IndexedFasta>` APIs.
     pub(crate) fn open_reusing(cram_path: &Path, fasta_path: &Path) -> Result<Self, IoError> {
         if let Some((index, span_zero_ends, span_probe_lock)) = take_cached_cram_index(cram_path) {
-            return Self::open_shared(CramSiblings {
-                path: cram_path.to_owned(),
-                index,
-                reference: CramReference::open(fasta_path)?,
-                containers: ContainerCache::default(),
-                lazy: ContainerCache::default(),
-                shared_edges: Arc::new(Mutex::new(None)),
-                span_zero_ends,
-                span_probe_lock,
-            });
+            let reference = CramReference::open(fasta_path)?;
+            let (inner, sam_header, header) = read_cram_headers(cram_path, reference.repo.clone())?;
+            return Ok(Self::from_parts(
+                inner,
+                CramSiblings {
+                    path: cram_path.to_owned(),
+                    index,
+                    sam_header: Arc::new(sam_header),
+                    header: Arc::new(header),
+                    reference,
+                    containers: ContainerCache::default(),
+                    trailing: Arc::new(Mutex::new(None)),
+                    lazy: ContainerCache::default(),
+                    seek_bufs: Arc::new(Mutex::new(Vec::new())),
+                    shared_edges: Arc::new(Mutex::new(None)),
+                    span_zero_ends,
+                    span_probe_lock,
+                },
+            ));
         }
         Self::open(cram_path, fasta_path)
     }
@@ -265,6 +274,7 @@ impl CramIndexedReader {
         filter: LiteFilter<'_>,
     ) -> Result<Vec<T>, IoError> {
         let contig = self
+            .shared
             .header
             .contigs()
             .get(ref_id)
@@ -481,7 +491,7 @@ impl CramIndexedReader {
 
     /// Container offsets overlapping sorted disjoint `exact` intervals on `ref_id`, probing
     /// `span == 0` slices once at header-only level so finished upstream containers are skipped.
-    pub(super) fn planned_offsets(&self, ref_id: usize, exact: &[(u64, u64)]) -> Vec<u64> {
+    pub(crate) fn planned_offsets(&self, ref_id: usize, exact: &[(u64, u64)]) -> Vec<u64> {
         if !self.shared.index.has_span_zero || !self.own_codecs {
             return container_offsets(&self.shared.index.crai, ref_id, exact);
         }
@@ -497,7 +507,7 @@ impl CramIndexedReader {
     /// Probes every uncached `span == 0` container upstream of `limits` (`(ref_id, max_end)`)
     /// once in parallel via header-only decode (`DecodeLevel::Headers`, no FASTA I/O) and caches
     /// each container's exact max 1-based alignment end per contig.
-    pub(super) fn resolve_span_zero(&self, limits: &[(usize, u64)]) {
+    pub(crate) fn resolve_span_zero(&self, limits: &[(usize, u64)]) {
         if !self.shared.index.has_span_zero
             || !self.own_codecs
             || self.missing_span_zero(limits).is_empty()
@@ -592,7 +602,7 @@ impl CramIndexedReader {
         };
         let missing = || Error::new(ErrorKind::NotFound, "missing reference");
         let window = |id: usize, (start, span): (u64, u64)| {
-            let c = self.header.contigs().get(id).ok_or_else(missing)?;
+            let c = self.shared.header.contigs().get(id).ok_or_else(missing)?;
             let start0 = start.saturating_sub(1);
             let len = span.min(c.len.saturating_sub(start0));
             let bases = self
@@ -607,7 +617,7 @@ impl CramIndexedReader {
             .is_err_and(|e| e.kind() == ErrorKind::NotFound)
         {
             let contig = |id: usize, _: (u64, u64)| {
-                let c = self.header.contigs().get(id).ok_or_else(missing)?;
+                let c = self.shared.header.contigs().get(id).ok_or_else(missing)?;
                 let name = c.name.as_bytes();
                 let repo = self.shared.reference.enter(id, c.len);
                 self.shared.reference.load(&repo, name);
@@ -624,6 +634,48 @@ impl CramIndexedReader {
             Err(e) => Err(e.into()),
         }
     }
+}
+
+/// Single-reference slice contig id parsed from slice `i`'s header block (`None` for unplaced
+/// or multi-reference slices).
+pub(super) fn slice_ref_id(raw: &RawContainer, i: usize) -> Option<usize> {
+    let src = crate::cram_blocks::slice_bytes(raw.body(), &raw.landmarks, i).ok()?;
+    let blk = crate::cram_blocks::read_block(&mut crate::rans_nx16::Src(src)).ok()?;
+    let hdr = crate::cram_blocks::decode_block(&blk).ok()??;
+    usize::try_from(crate::cram_map::SliceHeader::parse(&hdr).ok()?.ref_id).ok()
+}
+
+/// Slice `i`'s decoded blocks: our decoders on its raw bytes in the container `raw`, or
+/// `noodles`' own decode for a slice with a codec we lack.
+pub(super) fn slice_blocks<'c>(
+    fallback: impl FnOnce() -> std::io::Result<crate::cram_blocks::SliceBlocks<'c>>,
+    raw: &'c RawContainer,
+    i: usize,
+) -> std::io::Result<crate::cram_blocks::SliceBlocks<'c>> {
+    let src = crate::cram_blocks::slice_bytes(raw.body(), &raw.landmarks, i)?;
+    crate::cram_blocks::decode_slice(src)?.map_or_else(fallback, Ok)
+}
+
+/// The closed 1-based reference span of `rec` as `RecordBuf::alignment_end` computes it: the
+/// reference-consuming `CIGAR` length, a record without one ending where it starts.
+pub(super) fn closed_span(
+    rec: &dyn noodles_sam::alignment::Record,
+) -> std::io::Result<Option<(u64, u64)>> {
+    let Some(start) = rec.alignment_start().transpose()? else {
+        return Ok(None);
+    };
+    let mut span = 0_usize;
+    for op in rec.cigar().iter() {
+        let op = op?;
+        span += if op.kind().consumes_reference() {
+            op.len()
+        } else {
+            0
+        };
+    }
+    let start = usize::from(start);
+    let end = start + span.saturating_sub(1);
+    Ok(u64::try_from(start).ok().zip(u64::try_from(end).ok()))
 }
 
 #[cfg(test)]

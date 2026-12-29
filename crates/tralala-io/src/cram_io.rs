@@ -243,7 +243,7 @@ fn read_hdr_ltf8<R: Read>(r: &mut R, out: &mut Vec<u8>) -> std::io::Result<u64> 
 /// Reads one `CRAM` 3.0/3.1 container directly into a [`RawContainer`] (`None` at the EOF marker),
 /// verifying its header CRC32 while allowing `alignment_span == 0` containers that `samtools
 /// 1.22.1` writes for sparse/reference-free slices (which `noodles`' container reader rejects).
-pub(super) fn read_raw_container<R: Read>(r: &mut R) -> std::io::Result<Option<RawContainer>> {
+pub(crate) fn read_raw_container<R: Read>(r: &mut R) -> std::io::Result<Option<RawContainer>> {
     let invalid = |msg: &str| std::io::Error::new(std::io::ErrorKind::InvalidData, msg);
     let mut bytes = Vec::with_capacity(64);
     let mut len_buf = [0_u8; 4];
@@ -300,7 +300,7 @@ pub(super) fn read_raw_container<R: Read>(r: &mut R) -> std::io::Result<Option<R
 /// A container's bytes as read. `noodles`' own copy of them is made again only for a container
 /// it decodes ([`Self::parse`]).
 #[derive(Debug)]
-pub(super) struct RawContainer {
+pub(crate) struct RawContainer {
     bytes: Vec<u8>,
     body_at: usize,
     /// Where the slices start in [`Self::body`].
@@ -342,7 +342,7 @@ const SHARED_CONTAINERS: usize = 8;
 /// `noodles`' fallback re-encoded as raw `BAM` records (`Bam`), each with its contig, its closed
 /// 1-based reference span (`None` without a position) and the range of its record body in `bam`.
 #[derive(Debug)]
-pub(super) enum DecodedContainer {
+pub(crate) enum DecodedContainer {
     Bam {
         bam: Vec<u8>,
         recs: Vec<DecodedRecord>,
@@ -511,6 +511,7 @@ pub(super) fn cram_version(path: &Path) -> Result<(u8, u8), IoError> {
 /// The `CRAM` file, charging every read request to [`crate::io_stats`] as the `BAM` path does.
 /// A read never passes `fill_end` (when ahead): a far seek to a sparse container then refills
 /// the buffer with that container run's bytes, not a whole buffer of containers never decoded.
+#[derive(Debug)]
 struct CountedFile {
     file: File,
     pos: u64,
@@ -539,6 +540,7 @@ impl Seek for CountedFile {
 
 /// Buffered `CRAM` file whose seeks stay inside the buffer when they can: the next container is
 /// usually already buffered, so seeking to it costs no read.
+#[derive(Debug)]
 pub(crate) struct SeekBuf {
     inner: BufReader<CountedFile>,
     pos: u64,
@@ -664,6 +666,27 @@ pub(super) fn bam_header_from_sam(h: &sam::Header) -> Result<BamHeader, IoError>
     let mut buf = Vec::new();
     encode_bam_header(&mut buf, &sam_text, &contigs)?;
     BamHeader::read_from(&mut buf.as_slice())
+}
+
+/// Validates `CRAM >= 3.0` and reads both `sam::Header` and [`BamHeader`] once per file.
+pub(super) fn read_cram_headers(
+    cram_path: &Path,
+    repo: fasta::Repository,
+) -> Result<(cram::io::Reader<SeekBuf>, sam::Header, BamHeader), IoError> {
+    let version = cram_version(cram_path)?;
+    if version < (3, 0) {
+        return Err(std::io::Error::other(format!(
+            "CRAM version {}.{} is not supported; rewrite the file as 3.0 (samtools view -C)",
+            version.0, version.1
+        ))
+        .into());
+    }
+    let mut inner = cram::io::reader::Builder::default()
+        .set_reference_sequence_repository(repo)
+        .build_from_reader(SeekBuf::open(cram_path)?);
+    let sam_header = inner.read_header()?;
+    let header = bam_header_from_sam(&sam_header)?;
+    Ok((inner, sam_header, header))
 }
 
 #[cfg(test)]
