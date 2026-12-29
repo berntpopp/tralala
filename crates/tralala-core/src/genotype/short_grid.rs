@@ -524,34 +524,44 @@ fn add_sparse_tail(
     }
 }
 
-/// Computes the 95% highest-posterior-density (`HPD`) interval from a discrete repeat-count marginal.
+/// Computes the 95% highest-posterior-density (`HPD`) interval from a discrete repeat-count
+/// marginal whose entries hold Voronoi-integrated cell masses.
 pub(crate) fn hpd_95_interval(marg: &BTreeMap<u32, f64>, point_est: u32) -> (u32, u32) {
     let entries: Vec<(u32, f64)> = marg.iter().map(|(&c, &p)| (c, p)).collect();
     if entries.is_empty() {
         return (point_est, point_est);
     }
-    let mut with_width: Vec<(u32, f64, u32)> = Vec::with_capacity(entries.len());
+    let n = entries.len();
+    let mut cells: Vec<(u32, f64, u32, u32)> = Vec::with_capacity(n);
     for (idx, &(c, p)) in entries.iter().enumerate() {
         let left_gap = if idx > 0 { c - entries[idx - 1].0 } else { 1 };
-        let right_gap = if idx + 1 < entries.len() {
+        let right_gap = if idx + 1 < n {
             entries[idx + 1].0 - c
         } else {
-            left_gap
+            1
         };
-        let half_w = left_gap.max(right_gap) >> 1;
-        let density = p / f64::from(left_gap.min(right_gap).max(1));
-        with_width.push((c, density, half_w));
+        let width = f64::midpoint(f64::from(left_gap), f64::from(right_gap));
+        let left_hw = if idx > 0 { left_gap >> 1 } else { 0 };
+        let right_hw = if idx + 1 < n { right_gap >> 1 } else { 0 };
+        cells.push((c, p / width, left_hw, right_hw));
     }
-    let mut order: Vec<usize> = (0..entries.len()).collect();
-    order.sort_by(|&a, &b| with_width[b].1.total_cmp(&with_width[a].1));
+    let mut order: Vec<usize> = (0..n).collect();
+    order.sort_by(|&a, &b| {
+        cells[b].1.total_cmp(&cells[a].1).then_with(|| {
+            cells[a]
+                .0
+                .abs_diff(point_est)
+                .cmp(&cells[b].0.abs_diff(point_est))
+        })
+    });
 
     let mut acc = 0.0_f64;
     let mut lo = point_est;
     let mut hi = point_est;
     for idx in order {
-        let (c, _, hw) = with_width[idx];
-        lo = lo.min(c.saturating_sub(hw));
-        hi = hi.max(c.saturating_add(hw));
+        let (c, _, lhw, rhw) = cells[idx];
+        lo = lo.min(c.saturating_sub(lhw));
+        hi = hi.max(c.saturating_add(rhw));
         acc += entries[idx].1;
         if acc >= 0.95 {
             break;

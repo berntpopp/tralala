@@ -4,7 +4,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::num::{f64_to_u32_clamped, logsumexp};
+use crate::num::{f64_to_u32_clamped, logsumexp, usize_to_f64};
 
 /// MAP tuple, per-slot repeat-count marginals, the diploid sum-of-counts marginal and GQ.
 #[derive(Debug)]
@@ -147,6 +147,72 @@ pub(crate) fn solve_tuples(
     }
 }
 
+/// 1-D Voronoi cell width per state on its branch's repeat-count grid (#41 Part 2): used for
+/// marginal/HPD quadrature ONLY (never MAP or GQ). Multiple states sharing `(branch, repcn)`
+/// split that cell's width evenly. On a uniform step-1 grid every width is `1.0`.
+fn voronoi_widths(
+    m: usize,
+    repcn: &impl Fn(usize) -> u32,
+    branch: &impl Fn(usize) -> usize,
+) -> Vec<f64> {
+    let mut by_branch: BTreeMap<usize, BTreeMap<u32, usize>> = BTreeMap::new();
+    for i in 0..m {
+        *by_branch
+            .entry(branch(i))
+            .or_default()
+            .entry(repcn(i))
+            .or_insert(0) += 1;
+    }
+    let mut cell_w: BTreeMap<(usize, u32), f64> = BTreeMap::new();
+    for (b, counts) in by_branch {
+        let cs: Vec<(u32, usize)> = counts.into_iter().collect();
+        let n = cs.len();
+        for (idx, &(c, mult)) in cs.iter().enumerate() {
+            let lg = if idx > 0 { c - cs[idx - 1].0 } else { 1 };
+            let rg = if idx + 1 < n { cs[idx + 1].0 - c } else { 1 };
+            let w = f64::midpoint(f64::from(lg), f64::from(rg)) / usize_to_f64(mult.max(1));
+            cell_w.insert((b, c), w);
+        }
+    }
+    (0..m)
+        .map(|i| cell_w.get(&(branch(i), repcn(i))).copied().unwrap_or(1.0))
+        .collect()
+}
+
+/// Ordered-pair Voronoi quadrature weight: exact integer-pair count `w_i * (w_i + 1) / 2` on
+/// the diagonal (`i == j`) and `w_i * w_j` off-diagonal (`1.0` everywhere on a step-1 grid).
+#[inline]
+fn pair_quad_weight(i: usize, j: usize, w: &[f64]) -> f64 {
+    if i == j {
+        0.5 * w[i] * (w[i] + 1.0)
+    } else {
+        w[i] * w[j]
+    }
+}
+
+/// Ordered-triple Voronoi quadrature weight (`1.0` everywhere on a step-1 grid).
+#[inline]
+fn triple_quad_weight(i: usize, j: usize, k: usize, w: &[f64]) -> f64 {
+    if i == j && j == k {
+        w[i] * (w[i] + 1.0) * (w[i] + 2.0) / 6.0
+    } else if i == j {
+        0.5 * w[i] * (w[i] + 1.0) * w[k]
+    } else if j == k {
+        w[i] * 0.5 * w[j] * (w[j] + 1.0)
+    } else {
+        w[i] * w[j] * w[k]
+    }
+}
+
+fn normalize_marginal(marg: &mut BTreeMap<u32, f64>, total: f64) {
+    if total > 0.0 {
+        let inv = 1.0 / total;
+        for v in marg.values_mut() {
+            *v *= inv;
+        }
+    }
+}
+
 fn solve_haploid(
     m: usize,
     score: &impl Fn(&[usize]) -> f64,
@@ -158,14 +224,19 @@ fn solve_haploid(
 ) -> Posterior {
     let scores: Vec<f64> = (0..m).map(|i| score(&[i])).collect();
     let lse = logsumexp(&scores);
+    let w = voronoi_widths(m, repcn, branch);
     let mut best_i = 0_usize;
     let mut marg = BTreeMap::new();
+    let mut z_marg = 0.0_f64;
     for (i, &s) in scores.iter().enumerate() {
         if s > scores[best_i] {
             best_i = i;
         }
-        *marg.entry(repcn(i)).or_insert(0.0) += (s - lse).exp();
+        let q = (s - lse).exp() * w[i];
+        *marg.entry(repcn(i)).or_insert(0.0) += q;
+        z_marg += q;
     }
+    normalize_marginal(&mut marg, z_marg);
     let map_indices = if m == 0 { Vec::new() } else { vec![best_i] };
     let states: Vec<usize> = (0..m).collect();
     let probs = states
@@ -262,6 +333,27 @@ impl DenseMarginals {
     }
 }
 
+fn diploid_voronoi_marginals(
+    pairs: &[[usize; 2]],
+    probs: &[f64],
+    repcns: &[u32],
+    w: &[f64],
+) -> (Vec<BTreeMap<u32, f64>>, BTreeMap<u32, f64>) {
+    let mut margs = DenseMarginals::new(repcns);
+    let mut z_marg = 0.0_f64;
+    for (&t, &p) in pairs.iter().zip(probs) {
+        let q = p * pair_quad_weight(t[0], t[1], w);
+        margs.add(t, q);
+        z_marg += q;
+    }
+    let (mut orders, mut sum_marg) = margs.into_maps();
+    for marg in &mut orders {
+        normalize_marginal(marg, z_marg);
+    }
+    normalize_marginal(&mut sum_marg, z_marg);
+    (orders, sum_marg)
+}
+
 fn solve_diploid(
     m: usize,
     score: &impl Fn(&[usize]) -> f64,
@@ -298,12 +390,12 @@ fn solve_diploid(
         map.swap(0, 1);
     }
     let lse = logsumexp(&scores);
-    let mut margs = DenseMarginals::new(&(0..m).map(repcn).collect::<Vec<u32>>());
-    for (&t, s) in pairs.iter().zip(&mut scores) {
+    for s in &mut scores {
         *s = (*s - lse).exp();
-        margs.add(t, *s);
     }
-    let (order_marginals, sum_marg) = margs.into_maps();
+    let w = voronoi_widths(m, repcn, branch);
+    let repcns: Vec<u32> = (0..m).map(repcn).collect();
+    let (order_marginals, sum_marg) = diploid_voronoi_marginals(&pairs, &scores, &repcns, &w);
     let pairs_iter = || pairs.iter().zip(&scores).map(|(t, &p)| (t.as_slice(), p));
     let map_p = map_mass(&map, pairs_iter(), (repcn, tol));
     let exact_p = map_mass(&map, pairs_iter(), (repcn, &|i| (0, tol(i).1)));
@@ -326,6 +418,29 @@ fn empty_posterior(ploidy: usize, with_sum: bool) -> Posterior {
         gq_exact: 0,
         class_mass: Vec::new(),
     }
+}
+
+fn triploid_voronoi_marginals(
+    triples: &[[usize; 3]],
+    probs: &[f64],
+    repcn: &impl Fn(usize) -> u32,
+    w: &[f64],
+) -> Vec<BTreeMap<u32, f64>> {
+    let mut margs = vec![BTreeMap::new(); 3];
+    let mut z_marg = 0.0_f64;
+    for (&t, &p) in triples.iter().zip(probs) {
+        let q = p * triple_quad_weight(t[0], t[1], t[2], w);
+        z_marg += q;
+        let mut cs = t.map(repcn);
+        cs.sort_unstable();
+        for (marg, c) in margs.iter_mut().zip(cs) {
+            *marg.entry(c).or_insert(0.0) += q;
+        }
+    }
+    for marg in &mut margs {
+        normalize_marginal(marg, z_marg);
+    }
+    margs
 }
 
 /// Every sorted triple over the [`triploid_candidates`].
@@ -361,16 +476,11 @@ fn solve_triploid(
     let mut best = raw_best;
     best.sort_unstable_by_key(|&i| (repcn(i), branch(i), i));
     let lse = logsumexp(&scores);
-    let mut margs = vec![BTreeMap::new(); 3];
-    for (&t, s) in triples.iter().zip(&mut scores) {
-        let p = (*s - lse).exp();
-        *s = p;
-        let mut cs = t.map(repcn);
-        cs.sort_unstable();
-        for (marg, c) in margs.iter_mut().zip(cs) {
-            *marg.entry(c).or_insert(0.0) += p;
-        }
+    for s in &mut scores {
+        *s = (*s - lse).exp();
     }
+    let w = voronoi_widths(m, repcn, branch);
+    let margs = triploid_voronoi_marginals(&triples, &scores, repcn, &w);
     let probs = || triples.iter().zip(&scores).map(|(t, &p)| (t.as_slice(), p));
     let map_p = map_mass(&best, probs(), (repcn, tol));
     let exact_p = map_mass(&best, probs(), (repcn, &|i| (0, tol(i).1)));
@@ -486,5 +596,70 @@ mod tests {
         assert_eq!(post.gq, 99);
         assert!(post.order_marginals[0].get(&11).copied().unwrap_or(0.0) > 0.99);
         assert!(post.order_marginals[2].get(&500).copied().unwrap_or(0.0) > 0.99);
+    }
+
+    /// #41 Part 2: Voronoi cell weights apply to marginal/HPD quadrature ONLY (MAP untouched,
+    /// zero diagonal het penalty). Under a flat likelihood on `[0, 200]`, refining a mixed grid
+    /// (`0..=100` step 1 + `125..=200` step 25) to uniform step 1 leaves MAP unchanged and yields
+    /// consistent 95% HPD intervals in both haploid and diploid modes.
+    #[test]
+    fn voronoi_hpd_is_invariant_under_grid_refinement_without_altering_map() {
+        use crate::genotype::short_grid::hpd_95_interval;
+        let mut coarse: Vec<u32> = (0..=100).collect();
+        coarse.extend([125, 150, 175, 200]);
+        let fine: Vec<u32> = (0..=200).collect();
+
+        // Haploid flat likelihood with a tiny tie-break bump at 150 to pin MAP.
+        let run1 = |grid: &[u32]| {
+            let p = solve_tuples(
+                grid.len(),
+                (1, 28),
+                |t| if grid[t[0]] == 150 { 1e-9 } else { 0.0 },
+                (|i| grid[i], |_| 0, |_| (0, 0)),
+            );
+            let map_c = grid[p.map_indices[0]];
+            (map_c, hpd_95_interval(&p.order_marginals[0], map_c))
+        };
+        let (mc1, (lc1, hc1)) = run1(&coarse);
+        let (mf1, (lf1, hf1)) = run1(&fine);
+        assert_eq!(mc1, 150);
+        assert_eq!(mf1, 150);
+        let (wc1, wf1) = (hc1 - lc1, hf1 - lf1);
+        assert!(
+            wc1.abs_diff(wf1) <= 15 && hc1 >= 185,
+            "haploid HPD coarse={lc1}..={hc1} (w={wc1}) fine={lf1}..={hf1} (w={wf1})"
+        );
+
+        // Diploid flat likelihood: MAP picks diagonal (smallest gap tie-break, zero het penalty),
+        // and slot-0 / slot-1 HPDs match step-1 refinement within one coarse half-cell.
+        let run2 = |grid: &[u32]| {
+            let p = solve_tuples(
+                grid.len(),
+                (2, 28),
+                |t| {
+                    if grid[t[0]] == 150 && grid[t[1]] == 150 {
+                        1e-9
+                    } else {
+                        0.0
+                    }
+                },
+                (|i| grid[i], |_| 0, |_| (0, 0)),
+            );
+            let c0 = grid[p.map_indices[0]];
+            let c1 = grid[p.map_indices[1]];
+            (
+                (c0, c1),
+                hpd_95_interval(&p.order_marginals[0], c0),
+                hpd_95_interval(&p.order_marginals[1], c1),
+            )
+        };
+        let (mc2, h0c, h1c) = run2(&coarse);
+        let (mf2, h0f, h1f) = run2(&fine);
+        assert_eq!(mc2, (150, 150), "no diagonal het penalty");
+        assert_eq!(mf2, (150, 150));
+        assert!(
+            h0c.1.abs_diff(h0f.1) <= 15 && h1c.0.abs_diff(h1f.0) <= 15,
+            "diploid HPD coarse=({h0c:?},{h1c:?}) fine=({h0f:?},{h1f:?})"
+        );
     }
 }
