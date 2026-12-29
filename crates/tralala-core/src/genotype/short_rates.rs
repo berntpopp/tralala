@@ -450,7 +450,18 @@ fn purity_window_irr_mass(
     profile.insert_mass_range(lo, hi)
 }
 
+#[cfg(test)]
 pub(super) fn integrated_local_rate(len_bp: u32, unit_bp: u32, profile: &SampleProfile) -> f64 {
+    integrated_local_rate_for((len_bp, len_bp), unit_bp, profile)
+}
+
+/// Integrated local fragment rate separating total allele span `len_bp` (enclosing, spanning and
+/// flanking partials) from in-repeat span `repeat_bp` (`anchored_irr_positions` and `pooled_band`).
+pub(super) fn integrated_local_rate_for(
+    (len_bp, repeat_bp): (u32, u32),
+    unit_bp: u32,
+    profile: &SampleProfile,
+) -> f64 {
     let p = &profile.short_model;
     let anchor = p.min_anchor_bp;
     let r_bp = f64_to_u32_clamped(profile.mean_read_len).max(p.min_model_read_len_bp) as usize;
@@ -474,8 +485,13 @@ pub(super) fn integrated_local_rate(len_bp: u32, unit_bp: u32, profile: &SampleP
     } else {
         0.0
     };
-    let airr = anchored_irr_positions((len_bp, cross_both), profile);
-    profile.rho * (cross_both + lambda_part + airr - pooled_band(len_bp, profile)).max(0.0)
+    let rep_cross = if repeat_bp == len_bp {
+        cross_both
+    } else {
+        profile.expected_spanning_positions(repeat_bp as usize + 2 * anchor)
+    };
+    let airr = anchored_irr_positions((repeat_bp, rep_cross), profile);
+    profile.rho * (cross_both + lambda_part + airr - pooled_band(repeat_bp, profile)).max(0.0)
 }
 
 /// The pooled flank band's fragments at the anchored-`IRR` rate: pure pairs, not local (ws-42e).
@@ -512,7 +528,7 @@ pub(super) fn anchored_irr_efficiency(len_bp: u32, profile: &SampleProfile) -> f
 }
 
 /// Anchored-`IRR` positions (per `rho`) of an allele whose spanning positions are `cross_both`:
-/// the in-repeat share of [`integrated_local_rate`].
+/// the in-repeat share of [`integrated_local_rate_for`].
 fn anchored_irr_positions((len_bp, cross_both): (u32, f64), profile: &SampleProfile) -> f64 {
     let p = &profile.short_model;
     let r_bp = f64_to_u32_clamped(profile.mean_read_len).max(p.min_model_read_len_bp) as usize;
@@ -526,7 +542,7 @@ fn anchored_irr_positions((len_bp, cross_both): (u32, f64), profile: &SampleProf
 }
 
 /// Expected anchored-`IRR` fragments of one allele of `len_bp`, as the likelihood rates them
-/// ([`integrated_local_rate`]); pass the thinned profile of a thinned locus.
+/// ([`integrated_local_rate_for`]); pass the thinned profile of a thinned locus.
 pub(super) fn expected_anchored_irrs(len_bp: u32, profile: &SampleProfile) -> f64 {
     let min_span = len_bp as usize + 2 * profile.short_model.min_anchor_bp;
     let airr = anchored_irr_positions(
@@ -602,4 +618,38 @@ pub(crate) fn stutter_probs_7(
         raw[STUTTER_HALF_WIDTH] = 1.0;
     }
     raw
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{expected_anchored_irrs, integrated_local_rate, integrated_local_rate_for};
+    use crate::catalog::parse_trgt_catalog;
+    use crate::genotype::calibrate::SampleProfile;
+    use crate::genotype::types::{GenotypeConfig, LocusRefContext};
+
+    #[test]
+    fn non_repeat_bp_zero_is_bit_identical_and_positive_reduces_only_in_repeat_rate()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let locus =
+            parse_trgt_catalog("chr1\t2000\t2030\tID=T;MOTIFS=GCC;STRUC=(GCC)n\n")?.remove(0);
+        let win: Vec<u8> = (0..5_000_usize).map(|i| b"ACGT"[(i * 7) % 4]).collect();
+        let ref_ctx = LocusRefContext::from_window(&locus, 0, &win)?;
+        let prof = SampleProfile::calibrate(&[], &locus, &ref_ctx, 2, &GenotypeConfig::default());
+        for len_bp in [60_u32, 150, 298, 450] {
+            let plain = integrated_local_rate(len_bp, 3, &prof);
+            let zero = integrated_local_rate_for((len_bp, len_bp), 3, &prof);
+            assert_eq!(plain.to_bits(), zero.to_bits(), "len={len_bp}");
+        }
+        // XYLT1-like: 298 bp allele with 187 bp non-repeat spacer+tail -> repeat_bp = 111.
+        let full = integrated_local_rate_for((298, 298), 3, &prof);
+        let split = integrated_local_rate_for((298, 111), 3, &prof);
+        assert_eq!(
+            expected_anchored_irrs(111, &prof).to_bits(),
+            0.0_f64.to_bits()
+        );
+        assert!(expected_anchored_irrs(298, &prof) > 0.0);
+        let diff = (full - split) - expected_anchored_irrs(298, &prof);
+        assert!(diff.abs() < 1e-12, "full={full} split={split} diff={diff}");
+        Ok(())
+    }
 }

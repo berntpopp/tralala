@@ -25,6 +25,7 @@ fn tg_branch() -> ActiveBranch {
         grid_floor_units: 0,
         counted_fixed_bp: 0,
         uncounted_bp: 0,
+        non_repeat_bp: 0,
         unit_bp: 2,
         bp_offset: 0,
         canonical_motifs: vec![UNIT.to_vec()],
