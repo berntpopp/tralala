@@ -7,11 +7,12 @@ practice, see [filters and flags](filters-and-flags.md).
 
 ## VCF
 
-The VCF is VCFv4.2, one record per locus, sorted by the reference contig order.
+The default VCF format is VCFv4.2 (`--vcf-format 4.2`), one record per locus, sorted by the reference contig
+order. Opt-in GA4GH VCFv4.5 (`<CNV:TR>`) output is available with `--vcf-format 4.5` (or `--vcf-format ga4gh`).
 
 | Column | Value |
 | --- | --- |
-| `CHROM`, `POS` | Contig and the 1-based position of the padding base just before the repeat |
+| `CHROM`, `POS` | Contig and the 1-based position of the padding base immediately before the repeat |
 | `ID` | The locus ID (`TRID`) |
 | `REF` | The padding base plus the reference repeat |
 | `ALT` | The allele sequence when it is resolved, else a symbolic `<STRn>` (a repeat of `n` units, declared in the header). A second allele of `n` units that differs in length or class is `<STRn:265bp>` or `<STRn:CLASS>`, so `GT` is homozygous only for alleles that `AL` and `CLASS` do not tell apart |
@@ -206,6 +207,7 @@ A pretty-printed object. Keys are written in this order; keys marked *optional* 
 | `irr_sinks` | Sink tract label, as `##tralala_sinks` (*optional*) |
 | `sex` | `value`, `source`, `method` (*optional*), `x_auto_ratio`, `y_auto_ratio` ([sex and karyotype](../user-guide/sex-inference.md)) |
 | `provenance` | The run record: `tralala_version`, `git_commit` (*optional*; ends in `-dirty` when the build's sources differed from that commit), `command_line` (words quoted for a shell where needed), `build` (*optional*, the `-b` key, only with packs), `reference_build` (*optional*, `hg38`, `hg19` or `t2t` by the length of chromosome 1), `reference_mismatch` (*optional*, IDs of the pack loci whose repeat the reference does not hold), `tech` (*optional*, `sr`, `hifi`, `ont` or `clr`; absent when the called loci differ) and `tech_source` (`user`, `header` or `reads`), `assay` (as given, `auto` when detected per locus), `run_start`, `run_end`, `time_source` (*optional*, `SOURCE_DATE_EPOCH` when the times came from it), `sample`, `sample_source` (`user` for `-s`, `reads` for the `SM` tag or file name), `read_group_sm` (*optional*, of the first input), `read_group_samples` (*optional*, every `SM` tag of the inputs, when that is not `read_group_sm` alone), `reads` (`read_length_median`, `read_length_mean`, `insert_size_median`), `inputs` (one entry per file: `role`, `path`, `id`, `size_bytes`, `mtime`, `header_sha256`, `sha256`) `packs_sha256` and `haplotags` (*optional*, the `##tralala_haplotags` advice) |
+| `contigs` | Reference contig order and lengths as `[[name, length], ...]` (*optional*, omitted when empty) |
 | `loci` | One object per locus, below |
 
 Input `role` is one of `reads`, `reads_index`, `reference_fai`, `pack`, `model_params` or `catalog`. The read
@@ -219,6 +221,7 @@ without digests, as it can be read only once.
 | --- | --- |
 | `locus_id`, `chrom`, `pos_1based`, `end_1based` | Locus and position (as in the VCF) |
 | `ref_bases` | `REF` bases |
+| `has_pad_base` | `true` when `ref_bases` begins with a 1 bp VCF padding base (`false` when the repeat starts at position 1) |
 | `motifs`, `struc` | Motifs and structure (`INFO/MOTIFS`, `INFO/STRUC`) |
 | `ploidy`, `gq` | Alleles at the locus and genotype quality |
 | `filter` | The `FILTER` value of the locus's repeat record: `PASS`, or the names joined by `;` ([filters](filters-and-flags.md)) |
@@ -236,6 +239,7 @@ without digests, as it can be read only once.
 | `no_reads` | `true` on any no-call (*optional*) |
 | `no_call_reason` | `no_reads`, `thin_evidence` or `capture_pool_empty` (*optional*) |
 | `read_evidence`, `pool_evidence` | Per-read evidence and pooled pure pairs (*optional*; only with `call --read-evidence`) |
+| `hemi_test` | `[HEMI_RATIO, HEMI_P]` for a long-read homozygote evaluated by the hemizygous depth test (*optional*) |
 
 ### Per allele
 
@@ -246,6 +250,10 @@ without digests, as it can be read only once.
 | `allele_bp` | Allele length in bp |
 | `motif_counts` | Units per motif |
 | `branch_id` | Allele class (`INFO/CLASS`) |
+| `class_resolved` | `true` when the allele class was directly observed in the reads (`false` when inferred or unresolved) |
 | `alt_seq` | Allele sequence, or `null` when not resolved |
 | `purity`, `somatic_sd`, `cpg_meth` | `AP`, `SOM_SD`, `METH` (or `null`) |
 | `spread` | `{min, q1, q3, max, support}` over supporting long reads (the VCF `ALLR` / `ALIQR` / `SD`), or `null` when the allele has none |
+| `structure` | Post-pass run-length repeat structure string (for example `(CAG){17}`), emitted for sequence-resolved short-motif alleles (*optional*; omitted on coding VNTRs with motif length >= 20 bp or when unresolved) |
+| `longest_pure_run` | Length in units of the longest uninterrupted run of the primary motif in `structure` (*optional*) |
+| `structure_strand` | Strand (`+` or `-`) on which `structure` is oriented (*optional*) |

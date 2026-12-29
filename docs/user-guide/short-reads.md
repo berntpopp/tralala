@@ -103,14 +103,19 @@ The VCF header records which list was used in `##tralala_sinks=`.
 
 ## Large catalogues
 
-Above 50,000 loci `call` warns, because it holds every locus's reads in memory at once. See
-[large catalogues](catalogues-and-packs.md#large-catalogues).
+Short-read `call` holds every locus's reads in memory at once and warns above 50,000 loci. See
+[large catalogues](catalogues-and-packs.md#large-catalogues) for sharding guidance and how long-read
+streaming differs.
 
 ## What to look at in the output
 
 - `GT`, `REPCN` (clinical repeat count per allele) and `REPCI` (95% interval per allele).
 - `GQ` and `FILTER`. A short-read call below `GQ` 15 gets `LowGQ`.
 - On pack loci: `STR_BAND`, `STR_ZYG` and `STR_FLAGS`.
+- On coding VNTR pack loci with `<VNTRMUT>` records (such as *MUC1* and *CEL*): `VMUT_STATUS` reports
+  `not_detected` only when interior cyclic wild-type depth clears the floor (`#107`); boundary-only depth
+  is reported `inconclusive` with `FILTER=LowDepth`
+  ([`<VNTRMUT>` filters](../reference/filters-and-flags.md#filter-on-the-vntrmut-record)).
 
 The full list is in [output fields](../reference/output-fields.md). Cases that are still hard are in
 [known limits](known-limits.md).

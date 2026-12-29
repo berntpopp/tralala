@@ -11,9 +11,10 @@ tralala report --json out.json -p packs/ -o review.html
 ```
 
 - `--json` is the `call --json` output.
-- `-p` is the pack directory or pack file of the `call` run. The page takes disease names and size ranges from
-  it. Loci without a pack there are shown without that information. If a pack differs from the one the calls were
-  made with (by its SHA-256), or is missing, the page and stderr say so.
+- `-p` is the pack directory or pack file of the `call` run. When `-p` is omitted, `report` falls back to
+  `$TRALALA_PACKS`. The page takes disease names and size ranges from the packs; loci without a pack there
+  are shown without that information. If a pack differs from the one the calls were made with (by its
+  SHA-256), or is missing, the page and stderr say so.
 - `-o` is the HTML file to write (`-` for stdout).
 - `--read-evidence` on `call` adds per-read evidence to the JSON. Without it the page has no read plots.
 - `--title` sets the page title (default: the sample name). `--date` sets the date shown in the header (default:
@@ -44,8 +45,8 @@ input file. Any of these can identify a person. To leave them out:
 | Section | Contents |
 | --- | --- |
 | Analysis | What was analysed: sample, scope, how many loci were assessed, reference and its SHA-256, caller version, run time, technology and assay |
-| Findings, Notes | Findings: loci classified other than normal. Without any, how many loci are normal and how many could not be assessed. Notes: normal loci that carry a flag or fail a VCF `FILTER` (`Normal (filtered)`), and loci that cannot be assessed. Catalogue loci without a pack are counted, not listed |
-| Calls | Each assessed locus that is not plainly normal: genotype, repeat counts with intervals, band and status, flags, a context chart, and the read pileups per allele |
+| Findings, Notes | Findings: loci classified other than normal, plus `<VNTRMUT>` records with a `detected` mutation (wild-type `not_detected` records stay out of Findings). Without any, how many loci are normal and how many could not be assessed. Notes: normal loci that carry a flag or fail a VCF `FILTER` (`Normal (filtered)`), `inconclusive` `<VNTRMUT>` evaluations, and loci that cannot be assessed. Catalogue loci without a pack are counted, not listed |
+| Calls | Each assessed locus that is not plainly normal: genotype, repeat counts with intervals, band and status, flags, post-pass repeat `structure` (when sequence-resolved for short motifs), mosaic and somatic indicators (`MOSAIC_REPCN` / `MOSAIC_FRAC`, `SOM_SD`), `<VNTRMUT>` mutation details and depth when applicable, CpG methylation (`METH`, displayed as measured, not interpreted — no clinical threshold is applied), a context chart, and the read pileups per allele |
 | Normal loci | Loci classified normal, without flags and with `FILTER=PASS`, one closed line each |
 | Loci analysed | Every locus of the run, with its pack's disease and ranges |
 | Reading the plots | How to read the charts and pileups |
