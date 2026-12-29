@@ -368,10 +368,7 @@ fn explained(l: &Locus, pack: Option<&Pack>) -> Vec<(String, String, &'static st
         if f.starts_with("MOSAIC_")
             && let Some(shares) = super::vntrmut::mosaic_share_text(&l.mosaic_frac)
         {
-            what = what.replace(
-                "its share is not assessed here",
-                &format!("estimated share {shares}"),
-            );
+            what = what.replace("its share is not assessed here", &format!("share {shares}"));
         }
         out.push((f.clone(), what, next));
     }
