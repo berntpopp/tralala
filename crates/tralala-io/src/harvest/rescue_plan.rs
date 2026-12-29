@@ -67,20 +67,18 @@ fn is_primary_mate(r: &HeldRead) -> bool {
 }
 
 /// `true` for a confident (`MAPQ >= 10`) outer-edge flank read (`> 1,000 bp` outside
-/// `[loc.start0, loc.end]`) whose mapped mate also lies outside the ±1,000 bp repeat zone.
+/// `[loc.start0, loc.end]`) whose mapped mate lies on the same contig and same distant side.
 /// Skipped on loci without paralogs so harvest-boundary flank pairs never bloat `RescuePlan`.
 fn is_outer_flank_pair(r: &HeldRead, loc: &LocusSpec, (outer_beg, outer_end): (i64, i64)) -> bool {
     if !loc.paralogs.is_empty() || r.mapq() < 10 || (r.flag() & 0x8) != 0 {
         return false;
     }
     let (pos0, end0) = r.ref_span();
-    if end0 >= outer_beg && pos0 <= outer_end {
+    let (mate_ref, mate_pos0) = r.mate_place();
+    if mate_ref != r.ref_id() || mate_pos0 < 0 {
         return false;
     }
-    let (mate_ref, mate_pos0) = r.mate_place();
-    mate_ref >= 0
-        && mate_pos0 >= 0
-        && (mate_ref != r.ref_id() || mate_pos0 < outer_beg || mate_pos0 > outer_end)
+    (end0 < outer_beg && mate_pos0 < outer_beg) || (pos0 > outer_end && mate_pos0 > outer_end)
 }
 
 fn collect_locus_missing_mates(
@@ -229,10 +227,12 @@ mod tests {
             ..RawReadRecord::default()
         };
         let bag = vec![
-            // Outer-edge MAPQ 60 read (> 1 kb left/right) with far mate -> skipped.
+            // Outer-edge MAPQ 60 read (> 1 kb left/right) with same-side far mate -> skipped.
             mk("outer_left", 60, 3_000, 0, 2_700),
             mk("outer_right", 60, 6_500, 0, 6_900),
+            // Outer-edge MAPQ 60 read with cross-contig or opposite-side mate -> kept.
             mk("outer_xchr", 60, 6_500, 1, 50_000),
+            mk("outer_span", 60, 3_000, 0, 6_900),
             // Outer-edge MAPQ 60 read whose mate points into the locus zone -> kept.
             mk("outer_inward", 60, 3_000, 0, 4_800),
             // Outer-edge MAPQ 0 read -> kept (paralogous flank safety).
@@ -241,10 +241,16 @@ mod tests {
             mk("near_ok", 60, 4_700, 1, 90_000),
         ];
         let plan = build_rescue_plan(&loci, &[ReadBag::from(bag)], (2, 16));
-        for skipped in [b"outer_left".as_slice(), b"outer_right", b"outer_xchr"] {
+        for skipped in [b"outer_left".as_slice(), b"outer_right"] {
             assert!(!plan.wanted_by_qname.contains_key(skipped));
         }
-        for kept in [b"outer_inward".as_slice(), b"outer_lowq", b"near_ok"] {
+        for kept in [
+            b"outer_xchr".as_slice(),
+            b"outer_span",
+            b"outer_inward",
+            b"outer_lowq",
+            b"near_ok",
+        ] {
             assert!(plan.wanted_by_qname.contains_key(kept));
         }
         assert_eq!(plan.expected_irr_mates, 1);
