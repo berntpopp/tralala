@@ -238,7 +238,7 @@ fn haploid_xy_chrx_and_zero_ploidy_xx_chry_and_vcf_format() -> TestResult {
     assert_eq!(data_lines.len(), 2);
     assert!(data_lines[0].starts_with("chrX\t2000\tFMR1_X\t"));
     assert!(data_lines[1].starts_with("chrY\t2000\tDYZ_Y\t"));
-    assert!(data_lines[1].ends_with("\t.:.:.:.:.:.:.:.:.:."));
+    assert!(data_lines[1].ends_with("\t.:.:.:.:.:.:.:.:.:.:.:.:."));
 
     let mut json_buf = Vec::new();
     write_json_report(&mut json_buf, "SAMPLE1", &[])?;
