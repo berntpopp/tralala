@@ -42,11 +42,12 @@ impl CramIndexedReader {
         crate::io_stats::add_fetch(1);
         self.inner.get_mut().set_fill_end(None);
         self.inner.get_mut().seek(std::io::SeekFrom::Start(first))?;
+        let batch_size = DECODE_BATCH.max(rayon::current_num_threads());
         let mut n = 0_u64;
         let mut eof = false;
         while !eof {
-            let mut batch = Vec::with_capacity(DECODE_BATCH);
-            while batch.len() < DECODE_BATCH {
+            let mut batch = Vec::with_capacity(batch_size);
+            while batch.len() < batch_size {
                 if let Some(raw) = self.read_next_container()? {
                     batch.push(raw);
                 } else {
@@ -142,5 +143,112 @@ impl CramIndexedReader {
             }
         }
         Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+    use std::sync::Arc;
+
+    use md5::{Digest as _, Md5};
+
+    use super::*;
+    use crate::bam::BamIndexedReader;
+
+    #[test]
+    fn bam_and_cram_for_each_unplaced_lite_match_full_and_upgrade_wanted() -> Result<(), IoError> {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/lazy");
+        let (bam_p, cram_p, fa_p) = (dir.join("reads.bam"), dir.join("v0.cram"), dir.join("r.fa"));
+        let mut bam_full_r = BamIndexedReader::open(&bam_p)?;
+        let mut bam_lite_r = BamIndexedReader::open(&bam_p)?;
+        let mut cram_lite_r = CramIndexedReader::open(&cram_p, &fa_p)?;
+        let full = bam_full_r.fetch_unplaced()?;
+        assert_ne!(full.len(), 0);
+        let want_q = full[0].qname.clone();
+        let whole = |q: &[u8]| q == want_q.as_slice();
+        let (mut bam_lite, mut cram_lite) = (Vec::new(), Vec::new());
+        let nb = bam_lite_r.for_each_unplaced_lite(&whole, |r| {
+            bam_lite.push(r.clone());
+            Ok(())
+        })?;
+        let nc = cram_lite_r.for_each_unplaced_lite(&whole, |r| {
+            cram_lite.push(r.clone());
+            Ok(())
+        })?;
+        assert_eq!((nb, nc), (full.len() as u64, full.len() as u64));
+        assert_eq!(
+            bam_lite[0], full[0],
+            "wanted BAM unplaced keeps full record"
+        );
+        for ((b, c), f) in bam_lite.iter().zip(&cram_lite).zip(&full) {
+            assert_eq!(
+                (&b.qname, b.flag, &b.seq, b.ref_id),
+                (&f.qname, f.flag, &f.seq, f.ref_id)
+            );
+            assert_eq!(
+                (&c.qname, c.flag, &c.seq, c.ref_id),
+                (&f.qname, f.flag, &f.seq, f.ref_id)
+            );
+            if !whole(&f.qname) {
+                assert!(b.qual.is_empty() && c.qual.is_empty());
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn normalized_md5_stack_chunked_matches_reference_across_4k_boundaries() {
+        for len in [0_usize, 1, 4095, 4096, 4097, 8192, 10_000] {
+            let raw: Vec<u8> = (0..len)
+                .map(|i| match i % 11 {
+                    0 => b'\n',
+                    1 => b' ',
+                    2 => b'a',
+                    3 => b'c',
+                    4 => b'g',
+                    5 => b't',
+                    _ => b"ACGTN"[i % 5],
+                })
+                .collect();
+            let norm: Vec<u8> = raw
+                .iter()
+                .filter(|b| b.is_ascii_graphic())
+                .map(u8::to_ascii_uppercase)
+                .collect();
+            let want: [u8; 16] = Md5::digest(&norm).into();
+            assert_eq!(crate::cram_lite::normalized_md5(&raw), want, "len={len}");
+        }
+    }
+
+    #[test]
+    fn open_reusing_shares_parsed_index_once_and_drains_cache() -> Result<(), IoError> {
+        let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/lazy");
+        let dir = std::env::temp_dir().join(format!("tralala_reuse_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir)?;
+        for f in [
+            "reads.bam",
+            "reads.bam.bai",
+            "v0.cram",
+            "v0.cram.crai",
+            "r.fa",
+            "r.fa.fai",
+        ] {
+            std::fs::copy(src.join(f), dir.join(f))?;
+        }
+        let (bam_p, cram_p, fa_p) = (dir.join("reads.bam"), dir.join("v0.cram"), dir.join("r.fa"));
+        let b1 = BamIndexedReader::open(&bam_p)?;
+        let b2 = BamIndexedReader::open_reusing(&bam_p)?;
+        assert!(Arc::ptr_eq(&b1.index_arc(), &b2.index_arc()));
+        let b3 = BamIndexedReader::open_reusing(&bam_p)?;
+        assert!(!Arc::ptr_eq(&b1.index_arc(), &b3.index_arc()));
+        let c1 = CramIndexedReader::open(&cram_p, &fa_p)?;
+        let c2 = CramIndexedReader::open_reusing(&cram_p, &fa_p)?;
+        assert!(Arc::ptr_eq(&c1.shared.index, &c2.shared.index));
+        let c3 = CramIndexedReader::open_reusing(&cram_p, &fa_p)?;
+        assert!(!Arc::ptr_eq(&c1.shared.index, &c3.shared.index));
+        let _ = std::fs::remove_dir_all(&dir);
+        Ok(())
     }
 }

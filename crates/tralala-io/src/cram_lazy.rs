@@ -6,15 +6,17 @@
 use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{BufReader, Seek as _};
-use std::sync::{Arc, Mutex};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, RwLock};
+use std::time::SystemTime;
 
 use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use super::cram_io::probe_one_span_zero;
+use super::cram_io::{ContainerCache, CramReference, probe_one_span_zero};
 use super::{
-    CramIndexedReader, DecodedContainer, NmWindow, RawContainer, container_offsets,
-    container_offsets_bounded, overlaps_any, run_ends, synthetic_offset,
+    CramIndex, CramIndexedReader, CramSiblings, DecodedContainer, NmWindow, RawContainer,
+    container_offsets, container_offsets_bounded, overlaps_any, run_ends, synthetic_offset,
 };
 use crate::IoError;
 use crate::bam::BamRecord;
@@ -67,7 +69,70 @@ fn header_virtual_offset(container_offset: u64, rec_idx: usize) -> crate::bgzf::
     crate::bgzf::VirtualOffset(h.finish())
 }
 
+/// Cached index + probed `span == 0` bounds for reusing an already-parsed `.crai` in `frag_gc`
+/// without pinning any decoded containers or resident `FASTA` contigs.
+type CramCacheKey = (PathBuf, u64, Option<SystemTime>);
+type CramCacheVal = (
+    Arc<CramIndex>,
+    Arc<RwLock<FxHashMap<(u64, usize), u64>>>,
+    Arc<Mutex<()>>,
+);
+
+static CRAM_INDEX_CACHE: Mutex<Vec<(CramCacheKey, CramCacheVal)>> = Mutex::new(Vec::new());
+
+fn cram_cache_key(path: &Path) -> Option<CramCacheKey> {
+    let meta = std::fs::metadata(path).ok()?;
+    Some((path.to_path_buf(), meta.len(), meta.modified().ok()))
+}
+
+pub(super) fn cache_cram_index(path: &Path, shared: &CramSiblings) {
+    let Some(key) = cram_cache_key(path) else {
+        return;
+    };
+    let Ok(mut cache) = CRAM_INDEX_CACHE.lock() else {
+        return;
+    };
+    cache.retain(|(k, _)| k.0 != key.0);
+    if cache.len() >= 8 {
+        cache.remove(0);
+    }
+    cache.push((
+        key,
+        (
+            Arc::clone(&shared.index),
+            Arc::clone(&shared.span_zero_ends),
+            Arc::clone(&shared.span_probe_lock),
+        ),
+    ));
+}
+
+fn take_cached_cram_index(path: &Path) -> Option<CramCacheVal> {
+    let key = cram_cache_key(path)?;
+    let mut cache = CRAM_INDEX_CACHE.lock().ok()?;
+    let pos = cache.iter().position(|(k, _)| *k == key)?;
+    Some(cache.remove(pos).1)
+}
+
 impl CramIndexedReader {
+    /// Opens `<cram_path>` reusing (and draining) the parsed `.crai` index and probed
+    /// `span == 0` bounds from an earlier [`Self::open`] of the same unchanged file (`frag_gc`),
+    /// without pinning resident `FASTA` contigs or changing public `Arc<IndexedFasta>` APIs.
+    pub(crate) fn open_reusing(cram_path: &Path, fasta_path: &Path) -> Result<Self, IoError> {
+        if let Some((index, span_zero_ends, span_probe_lock)) = take_cached_cram_index(cram_path) {
+            return Self::open_shared(CramSiblings {
+                path: cram_path.to_owned(),
+                index,
+                reference: CramReference::open(fasta_path)?,
+                containers: ContainerCache::default(),
+                lazy: ContainerCache::default(),
+                shared_edges: Arc::new(Mutex::new(None)),
+                span_zero_ends,
+                span_probe_lock,
+            });
+        }
+        Self::open(cram_path, fasta_path)
+    }
+
     /// Header-only fetch (`frag_gc`): decodes container headers + spans without reading the
     /// `FASTA` reference, rebuilding bases, or decompressing quality/name/tag blocks.
     pub fn fetch_intervals_headers<T: Send>(
