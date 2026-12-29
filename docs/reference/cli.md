@@ -1,12 +1,12 @@
 # CLI reference
 
-The help text below is copied from `tralala --help` and `tralala <subcommand> --help` (v0.7.0). Notes after
+The help text below is copied from `tralala --help` and `tralala <subcommand> --help` (v0.8.0). Notes after
 each block add what the help does not say.
 
 ## `tralala`
 
 ```text
-tralala 0.7.0
+tralala 0.8.0
 
 USAGE:
     tralala <SUBCOMMAND> [OPTIONS]
@@ -27,7 +27,7 @@ OPTIONS:
 ## `tralala call`
 
 ```text
-tralala 0.7.0
+tralala 0.8.0
 
 USAGE:
     tralala call (-r <BAM> | --fastq <FQ> [--fastq2 <FQ2>]) -f <FASTA> (-p <PACKS> | -c <CATALOG>) [OPTIONS]
@@ -100,7 +100,7 @@ Notes:
 ## `tralala report`
 
 ```text
-tralala 0.7.0
+tralala 0.8.0
 
 USAGE:
     tralala report --json <CALL_JSON> --packs <PATH> -o <HTML> [OPTIONS]
@@ -126,7 +126,7 @@ OPTIONS:
 ## `tralala sinks`
 
 ```text
-tralala 0.7.0
+tralala 0.8.0
 
 USAGE:
     tralala sinks -f <FASTA> (-p <PACKS> | -c <CATALOG> | --all-motifs-up-to <K>) [--min-bp <N>]
@@ -163,7 +163,7 @@ auto | pack | trgt | eh | bed (default auto).
 ## `tralala validate-catalog` (alias `catalog`)
 
 ```text
-tralala 0.7.0
+tralala 0.8.0
 
 USAGE:
     tralala validate-catalog (-p <PACKS> | -c <CATALOG>) [-f <FASTA>] [-b <BUILD>] [-o <TSV>]
@@ -185,7 +185,7 @@ from it. The TSV has one row per locus: `locus_id`, `chrom`, `start0`, `end`, `b
 ## `tralala profile` (alias `calibrate`)
 
 ```text
-tralala 0.7.0
+tralala 0.8.0
 
 USAGE:
     tralala profile -r <BAM> [-o <TSV>]
@@ -203,4 +203,4 @@ read counts per canonical motif: `canonical_motif`, `single_irr_reads`, `paired_
 
 ## `tralala version`
 
-Prints the version (`tralala 0.7.0`). `tralala -V` does the same.
+Prints the version (`tralala 0.8.0`). `tralala -V` does the same.

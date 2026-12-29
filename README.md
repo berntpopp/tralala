@@ -3,7 +3,7 @@
 <p align="center">
   <a href="https://github.com/berntpopp/tralala/actions/workflows/ci.yml"><img src="https://github.com/berntpopp/tralala/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <a href="#license"><img src="https://img.shields.io/badge/license-MIT-blue" alt="License: MIT"></a>
-  <a href="https://github.com/berntpopp/tralala/releases/tag/v0.7.0"><img src="https://img.shields.io/badge/version-v0.7.0-informational" alt="Version v0.7.0"></a>
+  <a href="https://github.com/berntpopp/tralala/releases/tag/v0.8.0"><img src="https://img.shields.io/badge/version-v0.8.0-informational" alt="Version v0.8.0"></a>
 </p>
 
 **tralala** is a pure-Rust tandem repeat caller for short-read and long-read sequencing data. It genotypes short
