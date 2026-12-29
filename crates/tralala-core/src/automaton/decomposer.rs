@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::automaton::base_dp::{BaseDpScratch, RawDpPath, run_base_dp};
+use crate::automaton::base_dp::{BaseDpScratch, MAX_BP_CELLS, RawDpPath, run_base_dp};
 use crate::automaton::motif_switch::try_dynamic_motif_switch;
 use crate::automaton::unit_viterbi::{UnitViterbiScratch, run_unit_viterbi};
 use crate::automaton::variant_scan::{UnitSpanRecord, retally_motif_counts, scan_unit_variants};
@@ -12,6 +12,9 @@ use crate::num::usize_to_f64;
 
 /// Maximum unit length in bp handled by the base-level cyclic wraparound DP (`<= 12 bp`).
 const BASE_DP_MAX_UNIT_LEN: usize = 12;
+
+/// Maximum compiled base-DP states before routing to `unit_viterbi` (issue #14).
+const BASE_DP_MAX_STATES: usize = 512;
 
 /// Purity threshold below which dynamic motif discovery (`Opus M4`) is evaluated.
 const DYNAMIC_MOTIF_PURITY_TRIGGER: f64 = 0.70;
@@ -170,6 +173,31 @@ fn has_unresolved_ref_gap(branch: &ClassBranch) -> bool {
     })
 }
 
+fn branch_base_states(branch: &ClassBranch) -> usize {
+    let mut total = 0_usize;
+    for seg in &branch.segments {
+        let seg_len = match seg {
+            CompiledSegment::Repeat { units, .. } => units
+                .iter()
+                .fold(0_usize, |acc, u| acc.saturating_add(u.seq.len())),
+            CompiledSegment::Fixed { seq, .. } => seq.len(),
+            CompiledSegment::ReferenceGap { resolved_seq, .. } => resolved_seq.len(),
+            CompiledSegment::Choice { options, .. } => options
+                .iter()
+                .fold(0_usize, |acc, (seq, _)| acc.saturating_add(seq.len())),
+            CompiledSegment::Array {
+                unit_indices,
+                units,
+                ..
+            } => unit_indices.iter().fold(0_usize, |acc, &ui| {
+                acc.saturating_add(units[usize::from(ui)].seq.len())
+            }),
+        };
+        total = total.saturating_add(seg_len);
+    }
+    total
+}
+
 fn run_raw_branch_dp(
     locus: &LocusSpec,
     branch: &ClassBranch,
@@ -178,7 +206,13 @@ fn run_raw_branch_dp(
     scratch: &mut DecompScratch,
 ) -> Option<RawDpPath> {
     let motif_slots = locus.motifs_ref_oriented.len();
-    if max_branch_unit_len(branch) <= BASE_DP_MAX_UNIT_LEN {
+    let est_states = branch_base_states(branch);
+    let fits_base_dp = max_branch_unit_len(branch) <= BASE_DP_MAX_UNIT_LEN
+        && est_states <= BASE_DP_MAX_STATES
+        && (view.seq.len() + 1)
+            .checked_mul(est_states)
+            .is_some_and(|cells| cells <= MAX_BP_CELLS);
+    if fits_base_dp {
         run_base_dp(
             branch,
             view,

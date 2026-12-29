@@ -295,3 +295,134 @@ fn empty_slice_pays_mandatory_fixed_spacer_cost() -> TestResult {
     assert_eq!(raw.segment_counts, vec![0, 0, 0]);
     Ok(())
 }
+
+/// #14: a 70 kb `Fixed` spacer (`n_st > u16::MAX`) must return `None` from `run_base_dp` without
+/// `u16` index wrap or `bp_grid` allocation, and `decompose_slice` must route it to
+/// `run_unit_viterbi` with the exact `(CAG)n` count.
+#[test]
+fn spacer_over_u16_sentinel_returns_none_and_routes_to_unit_viterbi() -> TestResult {
+    use crate::automaton::{DecompScratch, decompose_slice};
+    use crate::catalog::parse_trgt_catalog;
+
+    let mut b = branch(vec![
+        repeat(&[b"CAG"], vec![vec![(0, 0.0)]], -5.0),
+        CompiledSegment::Fixed {
+            id: "SPACER".to_owned(),
+            seq: vec![b'A'; 70_000],
+            counted_units: 0,
+        },
+    ]);
+    b.counted_mask = vec![true, false];
+    let slice = b"CAG".repeat(12);
+    let mut sc = BaseDpScratch::default();
+    let direct = run_base_dp(
+        &b,
+        PackSliceView {
+            seq: &slice,
+            quals: None,
+        },
+        1,
+        (false, true),
+        &mut sc,
+    );
+    assert!(direct.is_none(), "n_st > u16::MAX must return None");
+    assert_eq!(sc.bp_grid.capacity(), 0);
+
+    let mut locus =
+        parse_trgt_catalog("chr1\t2000\t2036\tID=BIG_SPACER;MOTIFS=CAG;STRUC=(CAG)n\n")?.remove(0);
+    locus.branches = vec![b];
+    let mut dsc = DecompScratch::new();
+    let res = decompose_slice(&locus, &slice, None, true, &mut dsc);
+    assert_eq!(res.repcn, 12);
+    assert_eq!(res.segment_counts, vec![12, 0]);
+    Ok(())
+}
+
+/// #14: a 2 kb reference gap on a 30 kb read exceeds `MAX_BP_CELLS` (`4 << 20`, 16 MiB/thread)
+/// and must return `None` before allocating `bp_grid`.
+#[test]
+fn large_gap_times_long_read_keeps_bp_grid_unallocated() {
+    assert!(size_of::<BpCell>() <= 4);
+    let b = branch(vec![
+        repeat(&[b"CAG"], vec![vec![(0, 0.0)]], -5.0),
+        CompiledSegment::ReferenceGap {
+            id: "GAP2K".to_owned(),
+            start0: 0,
+            end: 2_000,
+            resolved_seq: vec![b'A'; 2_000],
+        },
+    ]);
+    let long_read = vec![b'C'; 30_000];
+    let mut sc = BaseDpScratch::default();
+    let direct = run_base_dp(
+        &b,
+        PackSliceView {
+            seq: &long_read,
+            quals: None,
+        },
+        1,
+        (false, false),
+        &mut sc,
+    );
+    assert!(direct.is_none());
+    assert_eq!(sc.bp_grid.capacity(), 0);
+}
+
+/// #14: `UnitViterbiScratch` pools `saved_rep_bps` across reads on multi-segment VNTRs (*MUC1*
+/// style 60 bp units) without reallocating, and stays clean when switching to a 1-segment branch.
+#[test]
+fn unit_viterbi_scratch_retains_rep_bp_capacity_across_multi_segment_reads() -> TestResult {
+    use crate::automaton::unit_viterbi::{UnitViterbiScratch, run_unit_viterbi};
+
+    let u0 = b"GGCTCCACCGCCCCCCAGCCCACGGTGTCACCTCGGCCCCGGACACCAGGCCGGCCCCGG";
+    let u1 = b"GGCTCCACCGCCCCCCAGCCCACGGTGTCACCTCGGCCCCGGACACCAGGCCGGCCCCGA";
+    let (lead, tail) = (b"ACGTACGTACGT", b"TGCATGCATGCA");
+    let rep = || {
+        repeat(
+            &[u0, u1],
+            vec![vec![(0, -0.3), (1, -1.2)], vec![(0, -1.2), (1, -0.3)]],
+            -5.0,
+        )
+    };
+    let fixed = |id: &str, s: &[u8]| CompiledSegment::Fixed {
+        id: id.to_owned(),
+        seq: s.to_vec(),
+        counted_units: 0,
+    };
+    let multi = branch(vec![fixed("L", lead), rep(), fixed("R", tail)]);
+    let mut sc = UnitViterbiScratch::default();
+    let run = |b: &ClassBranch, seq: &[u8], sc: &mut UnitViterbiScratch| {
+        run_unit_viterbi(
+            b,
+            PackSliceView { seq, quals: None },
+            2,
+            (false, false, 4),
+            sc,
+        )
+    };
+    let r1 = [lead.as_slice(), u0, u1, u0, u1, tail].concat();
+    let r2 = [lead.as_slice(), u1, u0, u1, u0, tail].concat();
+    assert_eq!(
+        run(&multi, &r1, &mut sc).ok_or("r1")?.unit_chain,
+        vec![0, 1, 0, 1]
+    );
+    let buf1 = sc.saved_rep_bps[1].as_ref().ok_or("missing pooled bp")?;
+    let (cap1, ptr1) = (buf1.capacity(), buf1.as_ptr());
+    assert!(cap1 >= (r1.len() + 1) * 2);
+
+    assert_eq!(
+        run(&multi, &r2, &mut sc).ok_or("r2")?.unit_chain,
+        vec![1, 0, 1, 0]
+    );
+    let buf2 = sc.saved_rep_bps[1].as_ref().ok_or("missing pooled bp 2")?;
+    assert_eq!((buf2.capacity(), buf2.as_ptr()), (cap1, ptr1));
+
+    // Switching to a 1-segment branch on the same scratch must never read stale state.
+    let single = branch(vec![rep()]);
+    let r3 = [u0.as_slice(), u1].concat();
+    assert_eq!(
+        run(&single, &r3, &mut sc).ok_or("r3")?.unit_chain,
+        vec![0, 1]
+    );
+    Ok(())
+}
