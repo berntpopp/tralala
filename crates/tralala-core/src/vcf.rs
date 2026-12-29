@@ -1,4 +1,4 @@
-//! Deterministic `VCFv4.2` and structured `JSON` serializers (`Opus I6` & `Opus M7`).
+//! Deterministic `VCFv4.2`, GA4GH `VCFv4.5`, and structured `JSON` serializers (`Opus I6` & `Opus M7`).
 
 use std::collections::BTreeMap;
 use std::io::Write;
@@ -7,6 +7,7 @@ use crate::automaton::FrameshiftCall;
 use crate::error::CoreError;
 use crate::genotype::LocusCall;
 use crate::genotype::pass_gq::PassGqParams;
+pub use crate::vcf_45::{write_vcf_v45_filtered, write_vcf_v45_header, write_vcf_v45_record};
 use crate::vcf_alleles::{AlleleText, SymbolicAlts, joined_bands, optional_formats, symbolic_alts};
 pub use crate::vcf_json::{
     CALL_JSON_SCHEMA, JsonHead, write_json_report, write_json_report_filtered,
@@ -16,6 +17,16 @@ use crate::vcf_mut::{
     NoCallReason, VCF_MUT_META, append_ridge_info, build_tr_filter, format_tsv_vmut,
     write_sibling_vntrmut,
 };
+
+/// Output `VCF` specification version (`--vcf-format`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum VcfFormat {
+    /// Legacy `VCFv4.2` with `<STRn>` symbolic alleles (default; byte-identical to prior releases).
+    #[default]
+    V42,
+    /// GA4GH `VCFv4.5` with `<CNV:TR>` symbolic alleles and standard tandem-repeat `INFO` tags.
+    V45,
+}
 
 const VCF_FORMAT_KEYS: &str = "GT:AL:MC:REPCN:REPCI:GQ:AP:SOM_SD:METH:FS:ALLR:ALIQR:SD";
 
@@ -121,8 +132,14 @@ pub(crate) fn sanitize_vcf_token(raw: &str) -> String {
         .collect()
 }
 
-/// `INFO`; `classes`: `CLASS`, `None` without alleles.
-fn build_info_field(call: &LocusCall, classes: Option<&str>) -> String {
+/// Appends `tralala` clinical `INFO` tags (`TRID`, optional `END`, `MOTIFS`, `STRUC`, `CLASS`,
+/// clinical `STR_*`, ridge/mosaic/hemi, `FS_VAR`) to `info`.
+pub(crate) fn append_clinical_info(
+    call: &LocusCall,
+    classes: Option<&str>,
+    include_end: bool,
+    info: &mut String,
+) {
     let motifs = if call.motifs_ref.is_empty() {
         "N".to_owned()
     } else {
@@ -133,11 +150,19 @@ fn build_info_field(call: &LocusCall, classes: Option<&str>) -> String {
             .join(",")
     };
     let struc = sanitize_vcf_token(&call.struc);
-    let mut info = format!(
-        "TRID={};END={};MOTIFS={motifs};STRUC={struc}",
-        sanitize_vcf_token(&call.locus_id),
-        call.end_1based
-    );
+    if !info.is_empty() {
+        info.push(';');
+    }
+    info.push_str("TRID=");
+    info.push_str(&sanitize_vcf_token(&call.locus_id));
+    if include_end {
+        info.push_str(";END=");
+        info.push_str(&call.end_1based.to_string());
+    }
+    info.push_str(";MOTIFS=");
+    info.push_str(&motifs);
+    info.push_str(";STRUC=");
+    info.push_str(&struc);
     if let Some(classes) = classes {
         info.push_str(";CLASS=");
         info.push_str(classes);
@@ -169,11 +194,17 @@ fn build_info_field(call: &LocusCall, classes: Option<&str>) -> String {
         info.push_str(";STR_FLAGS=");
         info.push_str(&call.str_flags.join(","));
     }
-    append_ridge_info(call, &mut info);
+    append_ridge_info(call, info);
     if let Some(fs) = &call.frameshift {
         info.push_str(";FS_VAR=");
         info.push_str(&sanitize_fs_token(&fs.variant_name));
     }
+}
+
+/// `INFO`; `classes`: `CLASS`, `None` without alleles.
+pub(crate) fn build_info_field(call: &LocusCall, classes: Option<&str>) -> String {
+    let mut info = String::new();
+    append_clinical_info(call, classes, true, &mut info);
     info
 }
 
@@ -182,7 +213,7 @@ fn sanitize_fs_token(raw: &str) -> String {
     sanitize_vcf_token(raw).replace([':', '|'], "_")
 }
 
-fn format_sanitized_fs(fs: Option<&FrameshiftCall>) -> String {
+pub(crate) fn format_sanitized_fs(fs: Option<&FrameshiftCall>) -> String {
     fs.map_or_else(
         || ".".to_owned(),
         |f| {
@@ -217,8 +248,22 @@ pub(crate) fn record_filter(call: &LocusCall, pass_gq: PassGqParams) -> String {
 }
 
 /// Missing `GT` with one `.` per allele (`.` for an absent locus).
-fn missing_gt(call: &LocusCall) -> String {
+pub(crate) fn missing_gt(call: &LocusCall) -> String {
     vec!["."; call.ploidy.max(1)].join("/")
+}
+
+/// Writes sorted, deterministic `VCF` records in the requested [`VcfFormat`].
+pub fn write_vcf_filtered_with_format<W: Write>(
+    writer: &mut W,
+    head: (&str, &[String]),
+    (contigs, calls): (&[(String, u64)], &[LocusCall]),
+    pass_gq: PassGqParams,
+    format: VcfFormat,
+) -> Result<(), CoreError> {
+    match format {
+        VcfFormat::V42 => write_vcf_filtered(writer, head, contigs, calls, pass_gq),
+        VcfFormat::V45 => write_vcf_v45_filtered(writer, head, contigs, calls, pass_gq),
+    }
 }
 
 /// Writes sorted, deterministic `VCFv4.2` records (`bench.py` drop-in compatible) into `writer`.
