@@ -353,19 +353,22 @@ fn ont_40u_30x_dupc_het_sensitivity_and_wt_specificity_over_25_seeds() -> TestRe
         pcr: PcrMode::PcrFree,
         ..GenotypeConfig::default()
     };
-    let (mut het_det, mut het_nd, mut wt_fp) = (0_usize, 0_usize, 0_usize);
+    let (mut het_det, mut het_not_det, mut wt_fp) = (0_usize, 0_usize, 0_usize);
     for seed in 0..25_u64 {
         let het = ont_40u_reads(&fx, (&wt, &dup_c), (true, false), seed);
         let rm_het = genotype_locus(&fx.spec, &fx.ref_ctx, &het, &cfg, None).repeat_mut;
         het_det += usize::from(rm_het.status == RepeatMutStatus::Detected);
-        het_nd += usize::from(rm_het.status == RepeatMutStatus::NotDetected);
+        het_not_det += usize::from(rm_het.status == RepeatMutStatus::NotDetected);
 
         let wt_reads = ont_40u_reads(&fx, (&wt, &dup_c), (false, false), 1000 + seed);
         let rm_wt = genotype_locus(&fx.spec, &fx.ref_ctx, &wt_reads, &cfg, None).repeat_mut;
         wt_fp += usize::from(rm_wt.status == RepeatMutStatus::Detected);
     }
     assert!(het_det >= 23, "ONT 40u 30x het detected {het_det}/25");
-    assert_eq!(het_nd, 0, "ONT 40u 30x het false not_detected {het_nd}/25");
+    assert_eq!(
+        het_not_det, 0,
+        "ONT 40u 30x het false not_detected {het_not_det}/25"
+    );
     assert_eq!(wt_fp, 0, "ONT 40u 30x WT false positives {wt_fp}/25");
 
     let hom = ont_40u_reads(&fx, (&wt, &dup_c), (true, true), 42);
