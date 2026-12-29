@@ -231,7 +231,7 @@ impl<'a> SinkSweepState<'a> {
         self.routes.add_mates(recs);
     }
 
-    /// Ingests the unplaced tail in batches ([`Self::ingest_batch`]).
+    /// Ingests the unplaced tail in reusable [`RecordBatch`] slices ([`Self::ingest_batch`]).
     fn ingest_unplaced(
         &mut self,
         reader: &mut impl IndexedAlignments,
@@ -242,20 +242,17 @@ impl<'a> SinkSweepState<'a> {
         let timed = io_stats::timing_enabled() || io_stats::dbg_enabled();
         let t_start = timed.then(std::time::Instant::now);
         let mut sift_dur = std::time::Duration::ZERO;
-        let mut batch = Vec::with_capacity(UNPLACED_BATCH);
-        let mut bases = 0_usize;
+        let mut batch = RecordBatch::with_capacity(UNPLACED_BATCH);
         let route_junctions = self.motif_table.pure_irr.route_junctions;
         let mut on_rec = |rec: &BamRecord| -> Result<(), IoError> {
-            bases += rec.seq.len();
-            batch.push(rec.clone());
-            if batch.len() == UNPLACED_BATCH || bases >= UNPLACED_BATCH_BASES {
+            batch.push_copy(rec);
+            if batch.len() == UNPLACED_BATCH || batch.bases() >= UNPLACED_BATCH_BASES {
                 let ts = timed.then(std::time::Instant::now);
-                self.ingest_batch(&batch, plan, locus_reads);
+                self.ingest_batch(batch.as_slice(), plan, locus_reads);
                 if let Some(t) = ts {
                     sift_dur += t.elapsed();
                 }
                 batch.clear();
-                bases = 0;
             }
             Ok(())
         };
@@ -265,10 +262,12 @@ impl<'a> SinkSweepState<'a> {
             let wanted = |qname: &[u8]| plan.wanted_by_qname.contains_key(qname);
             reader.for_each_unplaced_lite(&wanted, &mut on_rec)?
         };
-        let ts = timed.then(std::time::Instant::now);
-        self.ingest_batch(&batch, plan, locus_reads);
-        if let Some(t) = ts {
-            sift_dur += t.elapsed();
+        if !batch.is_empty() {
+            let ts = timed.then(std::time::Instant::now);
+            self.ingest_batch(batch.as_slice(), plan, locus_reads);
+            if let Some(t) = ts {
+                sift_dur += t.elapsed();
+            }
         }
         if let Some(t0) = t_start {
             use std::io::Write as _;
@@ -546,9 +545,153 @@ pub(crate) mod rescue_guard;
 #[cfg(test)]
 use rescue_guard::{WindowOrigin, apply_rescue_guard};
 
+/// Reusable batch of [`BamRecord`] slots: copies incoming records into existing slot buffers
+/// instead of allocating/dropping per-record `Vec`s each batch.
+struct RecordBatch {
+    slots: Vec<BamRecord>,
+    len: usize,
+    bases: usize,
+}
+
+impl RecordBatch {
+    fn with_capacity(cap: usize) -> Self {
+        Self {
+            slots: Vec::with_capacity(cap),
+            len: 0,
+            bases: 0,
+        }
+    }
+
+    fn push_copy(&mut self, src: &BamRecord) {
+        self.bases += src.seq.len();
+        if self.len == self.slots.len() {
+            self.slots.push(src.clone());
+        } else {
+            copy_bam_record(src, &mut self.slots[self.len]);
+        }
+        self.len += 1;
+    }
+
+    fn as_slice(&self) -> &[BamRecord] {
+        &self.slots[..self.len]
+    }
+    const fn len(&self) -> usize {
+        self.len
+    }
+    const fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+    const fn bases(&self) -> usize {
+        self.bases
+    }
+    fn clear(&mut self) {
+        (self.len, self.bases) = (0, 0);
+    }
+}
+
+fn copy_bam_record(src: &BamRecord, dst: &mut BamRecord) {
+    let BamRecord {
+        virtual_offset,
+        ref_id,
+        pos0,
+        mapq,
+        flag,
+        next_ref_id,
+        next_pos0,
+        tlen,
+        qname,
+        cigar,
+        seq,
+        qual,
+        hp,
+        rq,
+        has_sa,
+        nm,
+        dx,
+        mean_cpg_methylation,
+        cpg_sites,
+    } = src;
+    (dst.virtual_offset, dst.ref_id, dst.pos0, dst.mapq, dst.flag) =
+        (*virtual_offset, *ref_id, *pos0, *mapq, *flag);
+    (dst.next_ref_id, dst.next_pos0, dst.tlen) = (*next_ref_id, *next_pos0, *tlen);
+    (
+        dst.hp,
+        dst.rq,
+        dst.has_sa,
+        dst.nm,
+        dst.dx,
+        dst.mean_cpg_methylation,
+    ) = (*hp, *rq, *has_sa, *nm, *dx, *mean_cpg_methylation);
+    dst.qname.clear();
+    dst.qname.extend_from_slice(qname);
+    dst.cigar.clear();
+    dst.cigar.extend_from_slice(cigar);
+    dst.seq.clear();
+    dst.seq.extend_from_slice(seq);
+    dst.qual.clear();
+    dst.qual.extend_from_slice(qual);
+    dst.cpg_sites.clear();
+    dst.cpg_sites.extend_from_slice(cpg_sites);
+}
+
 #[cfg(test)]
 #[path = "sift_tests.rs"]
 mod sift_tests;
 #[cfg(test)]
 #[path = "sink_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod record_batch_tests {
+    use super::*;
+    use crate::bam::{CigarKind, CigarOp};
+
+    #[test]
+    fn record_batch_reuses_slots_and_preserves_every_field() -> Result<(), IoError> {
+        let mut batch = RecordBatch::with_capacity(2);
+        let r1 = BamRecord {
+            virtual_offset: VirtualOffset(42),
+            ref_id: -1,
+            pos0: -1,
+            flag: 0x4D,
+            next_ref_id: 2,
+            next_pos0: 100,
+            tlen: 250,
+            qname: b"read_one".to_vec(),
+            cigar: vec![CigarOp::new(CigarKind::Match, 10)?],
+            seq: b"CAGCAGCAGC".to_vec(),
+            qual: vec![37; 10],
+            hp: Some(1),
+            rq: Some(0.99),
+            has_sa: true,
+            nm: Some(2),
+            dx: Some(-1),
+            mean_cpg_methylation: Some(0.5),
+            cpg_sites: vec![(1, 200)],
+            ..BamRecord::default()
+        };
+        let r2 = BamRecord {
+            virtual_offset: VirtualOffset(99),
+            ref_id: -1,
+            pos0: -1,
+            flag: 0x8D,
+            qname: b"r2".to_vec(),
+            seq: b"AAAA".to_vec(),
+            ..BamRecord::default()
+        };
+        batch.push_copy(&r1);
+        let (ptr_q, ptr_s) = (
+            batch.as_slice()[0].qname.as_ptr(),
+            batch.as_slice()[0].seq.as_ptr(),
+        );
+        batch.clear();
+        batch.push_copy(&r2);
+        assert_eq!(batch.as_slice(), std::slice::from_ref(&r2));
+        assert_eq!(batch.as_slice()[0].qname.as_ptr(), ptr_q);
+        assert_eq!(batch.as_slice()[0].seq.as_ptr(), ptr_s);
+        batch.clear();
+        batch.push_copy(&r1);
+        assert_eq!(batch.as_slice(), std::slice::from_ref(&r1));
+        Ok(())
+    }
+}

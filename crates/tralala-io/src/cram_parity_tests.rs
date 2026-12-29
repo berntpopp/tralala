@@ -573,12 +573,12 @@ fn multi_contig_container_fetch_order_invariance_109() -> TestResult {
         let mut l_rev = CramIndexedReader::open(&cram, &fa)?;
         l_fwd.own_codecs = own;
         l_rev.own_codecs = own;
-        let lf_c1 = l_fwd.fetch_intervals_lite(0, &all, &some, &whole)?;
-        let lf_c2 = l_fwd.fetch_intervals_lite(1, &all, &some, &whole)?;
-        let lb_c2 = l_rev.fetch_intervals_lite(1, &all, &some, &whole)?;
-        let lb_c1 = l_rev.fetch_intervals_lite(0, &all, &some, &whole)?;
-        assert_eq!(lf_c1, lb_c1, "lite own={own} c1");
-        assert_eq!(lf_c2, lb_c2, "lite own={own} c2");
+        let lite_fwd_c1 = l_fwd.fetch_intervals_lite(0, &all, &some, &whole)?;
+        let lite_fwd_c2 = l_fwd.fetch_intervals_lite(1, &all, &some, &whole)?;
+        let lite_rev_c2 = l_rev.fetch_intervals_lite(1, &all, &some, &whole)?;
+        let lite_rev_c1 = l_rev.fetch_intervals_lite(0, &all, &some, &whole)?;
+        assert_eq!(lite_fwd_c1, lite_rev_c1, "lite own={own} c1");
+        assert_eq!(lite_fwd_c2, lite_rev_c2, "lite own={own} c2");
     }
     Ok(())
 }

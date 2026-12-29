@@ -134,7 +134,7 @@ impl std::fmt::Debug for CramIndexedReader {
 impl CramIndexedReader {
     /// Opens `<cram_path>` with `<cram_path>.crai`, decoding against the indexed `fasta_path`.
     pub fn open(cram_path: &Path, fasta_path: &Path) -> Result<Self, IoError> {
-        Self::open_shared(CramSiblings {
+        let shared = CramSiblings {
             path: cram_path.to_owned(),
             index: Arc::new(CramIndex::read(cram_path)?),
             reference: CramReference::open(fasta_path)?,
@@ -143,7 +143,9 @@ impl CramIndexedReader {
             shared_edges: Arc::new(Mutex::new(None)),
             span_zero_ends: Arc::new(RwLock::new(FxHashMap::default())),
             span_probe_lock: Arc::new(Mutex::new(())),
-        })
+        };
+        cram_lazy::cache_cram_index(cram_path, &shared);
+        Self::open_shared(shared)
     }
 
     /// The opener of more readers of this file, sharing this reader's caches.
