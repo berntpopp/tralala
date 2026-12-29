@@ -5,7 +5,7 @@ USAGE:
     tralala <SUBCOMMAND> [OPTIONS]
 
 SUBCOMMANDS:
-    call               Genotype tandem repeats from BAM or FASTQ into VCFv4.2 / JSON / TSV
+    call               Genotype tandem repeats from BAM or FASTQ into VCF (v4.2 / v4.5) / JSON / TSV
     profile            Profile library insert distribution and catalog-free IRR counts (alias: calibrate)
     validate-catalog   Validate locus packs or TRGT / ExpansionHunter / BED catalogs (alias: catalog)
     sinks              List reference tracts of catalogue motifs where in-repeat pairs misalign (for call --irr-sinks)
@@ -34,7 +34,8 @@ OPTIONS:
         --assay <MODE>            auto | wgs | amplicon | capture | cas9 [default: auto]
         --pcr <MODE>              auto | pcr_free | pcr [default: auto]
     -s, --sample <NAME>           Sample name in every output [default: the reads' SM, else the file's name]
-    -o, --vcf <FILE>              Output VCFv4.2 file ('-' or omit for stdout)
+    -o, --vcf <FILE>              Output VCF file ('-' or omit for stdout)
+        --vcf-format <FMT>        4.2 | 4.5 | ga4gh [default: 4.2]
         --json <FILE>             Write structured JSON diagnostic report ('-' for stdout)
         --tsv <FILE>              Write per-locus summary TSV table ('-' for stdout)
     -t, --threads <N>             Worker threads [default: 1; at most 64 or the number of cores]
