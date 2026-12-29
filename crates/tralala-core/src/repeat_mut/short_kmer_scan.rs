@@ -531,7 +531,11 @@ pub(crate) fn register_wt_and_minus_for_unit(
         push_role(
             &mut env.roles,
             km,
-            ShortKmerRole::WildType { hyp_idx, idx_is_rc },
+            ShortKmerRole::WildType {
+                hyp_idx,
+                idx_is_rc,
+                interior: false,
+            },
         );
     });
     if let Some(um) = u_minus {
@@ -626,4 +630,61 @@ pub(crate) fn add_bucketed_control_homopolymers(env: &mut BuildEnv<'_>) {
             i = j;
         }
     }
+}
+
+fn collect_non_cyclic_edge_kmers(
+    units: &[UnitDef],
+    trans_sparse: &[Vec<(u16, f64)>],
+    cyclic: &[bool],
+    k: usize,
+) -> FxHashSet<u64> {
+    let (mut edge, mut buf) = (FxHashSet::default(), Vec::with_capacity(160));
+    for (u_i, row) in trans_sparse.iter().enumerate() {
+        for &(v_u16, _) in row {
+            let v_i = usize::from(v_u16);
+            if cyclic[u_i] && cyclic[v_i] {
+                continue;
+            }
+            let (us, vs) = (&units[u_i].seq, &units[v_i].seq);
+            buf.clear();
+            buf.extend_from_slice(if cyclic[u_i] {
+                &us[us.len().saturating_sub(k - 1)..]
+            } else {
+                us
+            });
+            buf.extend_from_slice(if cyclic[v_i] {
+                &vs[..vs.len().min(k - 1)]
+            } else {
+                vs
+            });
+            for_each_canonical_kmer(&buf, k, |_, km, _| {
+                edge.insert(km);
+            });
+        }
+    }
+    edge
+}
+
+/// Tags `WildType` `k`-mers strictly from cyclic interior units/junctions (absent from all
+/// non-cyclic chain units and junctions, #107), returning the surviving cyclic `k`-mer share.
+pub(crate) fn tag_interior_wt_kmers(
+    units: &[UnitDef],
+    trans_sparse: &[Vec<(u16, f64)>],
+    env: &mut BuildEnv<'_>,
+) -> Option<f64> {
+    if !env.topo.cyclic.iter().any(|&c| c) {
+        return None;
+    }
+    let cyclic_km = collect_interior_cyclic_kmers(units, trans_sparse, &env.topo.cyclic, env.k);
+    let edge_km = collect_non_cyclic_edge_kmers(units, trans_sparse, &env.topo.cyclic, env.k);
+    for (&km, roles) in &mut env.roles {
+        let is_int = cyclic_km.contains(&km) && !edge_km.contains(&km);
+        for r in roles.iter_mut() {
+            if let ShortKmerRole::WildType { interior, .. } = r {
+                *interior = is_int;
+            }
+        }
+    }
+    let surv = cyclic_km.iter().filter(|km| !edge_km.contains(km)).count();
+    Some((usize_to_f64(surv) / usize_to_f64(cyclic_km.len().max(1))).clamp(0.25, 1.0))
 }
