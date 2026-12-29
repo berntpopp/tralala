@@ -35,6 +35,9 @@ use crate::sinks::{
     select_irr_sinks,
 };
 
+#[path = "batch.rs"]
+mod batch;
+
 /// Executes a parsed [`Command`], streaming default output into `stdout_sink`.
 pub fn execute_command<W: Write>(cmd: Command, stdout_sink: &mut W) -> Result<(), String> {
     match cmd {
@@ -219,7 +222,7 @@ fn harvest_pooled(
 }
 
 /// `##tralala_inputs=<a.bam,b.bam>`, the sorted basenames of pooled inputs (`None` for one).
-fn inputs_line(args: &CallArgs) -> Option<String> {
+pub(crate) fn inputs_line(args: &CallArgs) -> Option<String> {
     if args.more_reads.is_empty() {
         return None;
     }
@@ -455,30 +458,57 @@ fn load_loci(
 
 fn run_call<W: Write>(args: &CallArgs, stdout_sink: &mut W) -> Result<(), String> {
     let (started, _) = crate::provenance::clock()?;
-    let outputs = CallOutputs::prepare(args)?;
+    let mut outputs = Some(CallOutputs::prepare(args)?);
     let model = load_model_params(args.model_params.as_deref())?;
     let mut short_model = model.params;
     short_model.read_evidence.enabled |= args.read_evidence;
     let fasta = open_reference(&args.reference)?;
-    let run = load_loci(args, &fasta, started, model.file)?;
+    let mut run = load_loci(args, &fasta, started, model.file)?;
     let mut prov = run.prov;
 
     let (mut sinks, sinks_label) = load_irr_sinks(args, &fasta)?;
     drop_unused_long_tracts(&mut sinks, args.assay, &short_model);
-    let fetch = SinkSweep::new(&sinks, &short_model, args.assay);
     let pool = build_pool(args.threads)?;
     tralala_core::phase::mark("catalog+fasta+sinks load");
-    let ds = pool.install(|| harvest_reads(args, &fasta, &run.loci, &fetch))?;
+    let env = batch::BatchEnv {
+        args,
+        fasta: &fasta,
+        sinks: &sinks,
+        sinks_label: &sinks_label,
+        overrides: model.overrides.as_deref(),
+        mismatch: &run.mismatch,
+        short_model: &short_model,
+        pool: &pool,
+    };
+    if batch::try_run_lr_batched(&env, &mut run.loci, &mut outputs, &mut prov, stdout_sink)?
+        .is_some()
+    {
+        return Ok(());
+    }
+    let outputs = outputs.ok_or_else(|| "missing call outputs".to_owned())?;
+    run_call_monolithic(&env, &run.loci, outputs, prov, stdout_sink)
+}
+
+fn run_call_monolithic<W: Write>(
+    env: &batch::BatchEnv<'_>,
+    loci: &[LocusSpec],
+    outputs: CallOutputs,
+    mut prov: Option<crate::provenance::Provenance>,
+    stdout_sink: &mut W,
+) -> Result<(), String> {
+    let (args, fasta, sinks, pool) = (env.args, env.fasta, env.sinks, env.pool);
+    let fetch = SinkSweep::new(sinks, env.short_model, args.assay);
+    let ds = pool.install(|| harvest_reads(args, fasta, loci, &fetch))?;
     note_harvest(&ds);
 
-    let (sex, sex_report) = call_sex(args.sex, &ds, &short_model.sex);
+    let (sex, sex_report) = call_sex(args.sex, &ds, &env.short_model.sex);
     let effective_tech = effective_tech(args, ds.platform_hint);
     let skip_survival = effective_tech.is_long_read()
         || (effective_tech == TechMode::Auto && reads_look_unpaired_or_long(&ds.locus_reads));
     let (short_model, tract_label) = if skip_survival {
-        (short_model, None)
+        (*env.short_model, None)
     } else {
-        pool.install(|| sample_tract_survival(args, &fasta, &sinks, &short_model))?
+        pool.install(|| sample_tract_survival(args, fasta, sinks, env.short_model))?
     };
     tralala_core::phase::mark("GC tract survival");
     let cfg = GenotypeConfig {
@@ -490,10 +520,15 @@ fn run_call<W: Write>(args: &CallArgs, stdout_sink: &mut W) -> Result<(), String
         short_model,
     };
     let sample = args.sample.as_deref().unwrap_or(&ds.sample_name);
-    let calls = genotype_dataset_parallel(&ds, &cfg, &pool, &run.mismatch);
+    let calls = genotype_dataset_parallel(&ds, &cfg, pool, env.mismatch);
     let n_sinks = sinks.iter().filter(|t| !t.long_read).count();
     let long_read = effective_tech.is_long_read();
-    let sinks_label = harvested_label(sinks_label, n_sinks, ds.irr_sinks_used, long_read);
+    let sinks_label = harvested_label(
+        env.sinks_label.to_owned(),
+        n_sinks,
+        ds.irr_sinks_used,
+        long_read,
+    );
     if let Some(p) = &mut prov {
         p.finish(sample, &ds, (args.tech, effective_tech), &calls)?;
     }
@@ -502,10 +537,10 @@ fn run_call<W: Write>(args: &CallArgs, stdout_sink: &mut W) -> Result<(), String
         sample,
         sinks_label: &sinks_label,
         sex: &sex_report,
-        overrides: model.overrides.as_deref(),
+        overrides: env.overrides,
         tract: tract_label.as_deref(),
         haplotags: haplotags.as_deref(),
-        mismatch: &run.mismatch,
+        mismatch: env.mismatch,
         provenance: prov.as_ref(),
     };
     let meta = vcf_meta(&head, &cfg.short_model, inputs_line(args));

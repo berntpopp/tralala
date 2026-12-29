@@ -40,6 +40,7 @@ use crate::fasta::IndexedFasta;
 use crate::harvest::source::IndexedAlignments;
 use crate::io_stats::{self, IoSource};
 
+pub(crate) use bam_convert::check_bam_contig_lengths;
 pub use bam_convert::{
     SexIndexCounts, bam_record_to_raw, canonical_human_contig_id, infer_sex_from_index,
     infer_sex_from_index_with_status, platform_hint_from_header, resolve_bam_contig_id,
@@ -156,38 +157,6 @@ fn prepare_loci_and_contigs(
         ref_contexts,
         contigs,
     })
-}
-
-/// Rejects a `BAM` aligned to another build than the `FASTA` (e.g. hg19 `chrM` vs `GRCh37` `MT`),
-/// which name aliasing alone would silently pair, shifting every coordinate. Checks both primary
-/// locus contigs and paralog contigs in O(1) per unique contig name.
-fn check_bam_contig_lengths(
-    header: &BamHeader,
-    loci: &[LocusSpec],
-    fasta: &IndexedFasta,
-) -> Result<(), IoError> {
-    let mut checked = rustc_hash::FxHashSet::default();
-    for chrom in loci.iter().flat_map(|loc| {
-        std::iter::once(loc.chrom.as_str()).chain(loc.paralogs.iter().map(|p| p.chrom.as_str()))
-    }) {
-        if !checked.insert(chrom) {
-            continue;
-        }
-        let Some(ref_id) = resolve_bam_contig_id(header, chrom) else {
-            continue;
-        };
-        let bam_len = header.contigs()[ref_id].len;
-        if let Some(fasta_len) = fasta.contig_len(chrom)
-            && fasta_len != bam_len
-        {
-            return Err(IoError::ContigLengthMismatch {
-                contig: chrom.to_owned(),
-                fasta_len,
-                bam_len,
-            });
-        }
-    }
-    Ok(())
 }
 
 fn fallback_stem_name(path: &Path) -> String {
@@ -464,6 +433,263 @@ pub fn harvest_fastq_loci(
     })
 }
 
+/// One harvested chunk of long-read loci from [`LongReadSession::harvest_batch`].
+#[derive(Debug)]
+pub struct LongReadBatch {
+    /// Resolved `LocusSpec` list for this chunk.
+    pub loci: Vec<LocusSpec>,
+    /// Shared-slab `LocusRefContext` list for this chunk.
+    pub ref_contexts: Vec<LocusRefContext>,
+    /// Per-locus harvested `ReadBag`s for this chunk.
+    pub locus_reads: Vec<ReadBag>,
+    /// `true` if any harvested read in this chunk carries paired-end `0x1` flag.
+    pub has_paired: bool,
+}
+
+enum SessionReader {
+    Bam {
+        reader: Box<BamIndexedReader>,
+        path: std::path::PathBuf,
+        index: Arc<crate::bai::BamIndex>,
+        merge_gap: u64,
+    },
+    #[cfg(feature = "cram")]
+    Cram {
+        reader: Box<crate::cram::CramIndexedReader>,
+        siblings: crate::cram::CramSiblings,
+    },
+}
+
+/// Reusable indexed `BAM`/`CRAM` session for 1-pass chunked long-read streaming (`P5a`).
+pub struct LongReadSession {
+    inner: SessionReader,
+    /// Sample identifier (`@RG SM` or file stem).
+    pub sample_name: String,
+    /// Distinct `@RG SM` names from the alignment header.
+    pub header_samples: Vec<String>,
+    /// Index read counts for `--sex auto` (`None` on `CRAM`).
+    pub sex_counts: Option<SexIndexCounts>,
+    /// Sequencing chemistry hint from alignment headers.
+    pub platform_hint: Option<TechMode>,
+    /// Effective resolved long-read technology.
+    pub effective_tech: TechMode,
+    /// Optional index note (e.g., `.csi` fallback warning).
+    pub index_note: Option<String>,
+    /// Reference contigs `(name, len)` in `.fai` order.
+    pub contigs: Vec<(String, u64)>,
+}
+
+impl std::fmt::Debug for LongReadSession {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LongReadSession")
+            .field("sample_name", &self.sample_name)
+            .field("effective_tech", &self.effective_tech)
+            .finish_non_exhaustive()
+    }
+}
+
+fn open_session_reader(
+    path: &Path,
+    fasta_path: &Path,
+    merge_gap: u64,
+) -> Result<Option<(SessionReader, Option<String>)>, IoError> {
+    if path == Path::new("-") {
+        return Ok(None);
+    }
+    if path
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("cram"))
+    {
+        #[cfg(feature = "cram")]
+        {
+            let reader = Box::new(crate::cram::CramIndexedReader::open(path, fasta_path)?);
+            let siblings = reader.siblings();
+            return Ok(Some((SessionReader::Cram { reader, siblings }, None)));
+        }
+        #[cfg(not(feature = "cram"))]
+        {
+            let _ = fasta_path;
+            return Ok(None);
+        }
+    }
+    let _ = fasta_path;
+    match BamIndexedReader::open(path) {
+        Ok(r) => {
+            let reader = r.with_merge_gap_bytes(merge_gap);
+            let index = reader.index_arc();
+            let note = reader.index_note().map(str::to_owned);
+            Ok(Some((
+                SessionReader::Bam {
+                    reader: Box::new(reader),
+                    path: path.to_path_buf(),
+                    index,
+                    merge_gap,
+                },
+                note,
+            )))
+        }
+        Err(IoError::MissingIndex(_)) => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+impl LongReadSession {
+    /// Opens an indexed `BAM` or `CRAM` if and only if its resolved technology is long-read;
+    /// returns `Ok(None)` for `stdin`, unindexed `BAM`, or non-long-read inputs.
+    pub fn try_open(
+        path: &Path,
+        fasta_path: &Path,
+        fasta: &IndexedFasta,
+        (tech_hint, merge_gap): (TechMode, u64),
+    ) -> Result<Option<Self>, IoError> {
+        let Some((inner, index_note)) = open_session_reader(path, fasta_path, merge_gap)? else {
+            return Ok(None);
+        };
+        let (header, sex_counts) = match &inner {
+            SessionReader::Bam { reader, .. } => (reader.header(), reader.index_sex_counts()),
+            #[cfg(feature = "cram")]
+            SessionReader::Cram { reader, .. } => (reader.header(), reader.index_sex_counts()),
+        };
+        let platform_hint = platform_hint_from_header(header);
+        let effective_tech = resolve_effective_tech(tech_hint, platform_hint);
+        if !effective_tech.is_long_read() {
+            return Ok(None);
+        }
+        let (sample_name, header_samples) = header.samples_or(&fallback_stem_name(path));
+        let contigs = fasta
+            .contig_names()
+            .iter()
+            .filter_map(|n| fasta.contig_len(n).map(|l| (n.clone(), l)))
+            .collect();
+        Ok(Some(Self {
+            inner,
+            sample_name,
+            header_samples,
+            sex_counts,
+            platform_hint,
+            effective_tech,
+            index_note,
+            contigs,
+        }))
+    }
+
+    fn header(&self) -> &BamHeader {
+        match &self.inner {
+            SessionReader::Bam { reader, .. } => reader.header(),
+            #[cfg(feature = "cram")]
+            SessionReader::Cram { reader, .. } => reader.header(),
+        }
+    }
+
+    /// Note listing loci whose contigs are absent from the alignment header, if any.
+    #[must_use]
+    pub fn absent_contigs_note(&self, loci: &[LocusSpec]) -> Option<String> {
+        absent_contigs_note(self.header(), loci)
+    }
+
+    /// Probes `<= 96` autosome/`chrX` loci to infer `--sex auto` from locus flank depth (and
+    /// detect unexpected paired-end reads) before batch 0 begins.
+    pub fn probe_sex_from_loci(
+        &mut self,
+        probe_loci: &[LocusSpec],
+        fasta: &IndexedFasta,
+        p: &SexInferenceParams,
+        window_bp: u64,
+    ) -> Result<(Option<(Karyotype, f64)>, bool), IoError> {
+        let (loci, _) = resolve_loci_with_slabs(probe_loci, fasta, self.effective_tech)?;
+        check_bam_contig_lengths(self.header(), &loci, fasta)?;
+        let bags = self.run_fetch((&loci, None), (AssayMode::Auto, window_bp), None)?;
+        Ok((
+            infer_sex_from_locus_depth(&loci, &bags, p),
+            !all_unpaired(&bags),
+        ))
+    }
+
+    /// Harvests one chunk of long-read loci using coalesced shared FASTA slabs, skipping
+    /// short-read sink sweeps and `GlobalIrrPool` construction.
+    pub fn harvest_batch(
+        &mut self,
+        raw_loci: &[LocusSpec],
+        fasta: &IndexedFasta,
+        assay: AssayMode,
+        sweep: &SinkSweep<'_>,
+    ) -> Result<LongReadBatch, IoError> {
+        let (loci, ref_contexts) = resolve_loci_with_slabs(raw_loci, fasta, self.effective_tech)?;
+        check_bam_contig_lengths(self.header(), &loci, fasta)?;
+        let off = sweep
+            .sinks
+            .iter()
+            .any(|t| t.long_read)
+            .then_some((sweep.sinks, sweep.model.min_anchor_bp));
+        let locus_reads = self.run_fetch(
+            (&loci, Some(&ref_contexts)),
+            (assay, sweep.model.sink_fetch_window_bp),
+            off,
+        )?;
+        let has_paired = !all_unpaired(&locus_reads);
+        Ok(LongReadBatch {
+            loci,
+            ref_contexts,
+            locus_reads,
+            has_paired,
+        })
+    }
+
+    fn run_fetch(
+        &mut self,
+        (loci, ctxs): (&[LocusSpec], Option<&[LocusRefContext]>),
+        (assay, window_bp): (AssayMode, u64),
+        off_target: Option<(&[SinkTract], usize)>,
+    ) -> Result<Vec<ReadBag>, IoError> {
+        let tech = self.effective_tech;
+        match &mut self.inner {
+            SessionReader::Bam {
+                reader,
+                path,
+                index,
+                merge_gap,
+            } => {
+                let path_ref = path.as_path();
+                let open = || {
+                    BamIndexedReader::from_parts(File::open(path_ref)?, Arc::clone(index))
+                        .map(|r| r.with_merge_gap_bytes(*merge_gap))
+                };
+                fetch_lr_chunk(
+                    (reader.as_mut(), &open),
+                    (loci, ctxs),
+                    (tech, assay, window_bp),
+                    off_target,
+                )
+            }
+            #[cfg(feature = "cram")]
+            SessionReader::Cram { reader, siblings } => {
+                let open = || siblings.open();
+                fetch_lr_chunk(
+                    (reader.as_mut(), &open),
+                    (loci, ctxs),
+                    (tech, assay, window_bp),
+                    off_target,
+                )
+            }
+        }
+    }
+}
+
+fn fetch_lr_chunk<R: IndexedAlignments + Send>(
+    readers: (&mut R, &(impl Fn() -> Result<R, IoError> + Sync)),
+    (loci, ctxs): (&[LocusSpec], Option<&[LocusRefContext]>),
+    (tech, assay, window_bp): (TechMode, AssayMode, u64),
+    off_target: Option<(&[SinkTract], usize)>,
+) -> Result<Vec<ReadBag>, IoError> {
+    let mut bags = harvest_locus_spans((&mut *readers.0, readers.1), loci, tech, window_bp)?;
+    if let (Some(ctxs), Some((sinks, anchor_bp))) = (ctxs, off_target) {
+        io_stats::set_source(IoSource::OffTarget);
+        let cfg = (sinks, window_bp, assay, anchor_bp);
+        off_target::recruit_off_target_reads(readers, (loci, ctxs), &mut bags, cfg)?;
+    }
+    Ok(bags)
+}
+
 #[cfg(test)]
 mod index_state_tests;
 #[cfg(test)]
@@ -471,59 +697,3 @@ mod index_state_tests;
 mod locus_fetch_tests;
 #[cfg(test)]
 mod neighbour_tests;
-
-#[cfg(test)]
-mod contig_check_tests {
-    use super::*;
-    use crate::bam::{BamContig, encode_bam_header};
-    use tralala_core::catalog::{GenomicInterval, parse_trgt_catalog};
-
-    #[test]
-    fn check_bam_contig_lengths_catches_paralog_mismatch() -> Result<(), Box<dyn std::error::Error>>
-    {
-        let dir = std::env::temp_dir().join(format!("tralala_parlen_{}", std::process::id()));
-        std::fs::create_dir_all(&dir)?;
-        let fa = dir.join("r.fa");
-        let seq = b"ACGT".repeat(100);
-        std::fs::write(
-            &fa,
-            [b">chr1\n".as_slice(), &seq, b"\n>chr2\n", &seq, b"\n"].concat(),
-        )?;
-        std::fs::write(
-            dir.join("r.fa.fai"),
-            "chr1\t400\t6\t400\t401\nchr2\t400\t413\t400\t401\n",
-        )?;
-        let fasta = IndexedFasta::open(&fa)?;
-        let mut buf = Vec::new();
-        encode_bam_header(
-            &mut buf,
-            "@HD\tVN:1.6\n",
-            &[
-                BamContig {
-                    name: "chr1".to_owned(),
-                    len: 400,
-                },
-                BamContig {
-                    name: "chr2".to_owned(),
-                    len: 500,
-                },
-            ],
-        )?;
-        let hdr = BamHeader::read_from(&mut buf.as_slice())?;
-        let mut loc = parse_trgt_catalog("chr1\t10\t40\tID=L;MOTIFS=CAG;STRUC=(CAG)n\n")?.remove(0);
-        assert!(check_bam_contig_lengths(&hdr, std::slice::from_ref(&loc), &fasta).is_ok());
-        loc.paralogs.push(GenomicInterval {
-            chrom: "chr2".to_owned(),
-            start0: 10,
-            end: 40,
-            note: None,
-        });
-        assert!(matches!(
-            check_bam_contig_lengths(&hdr, &[loc], &fasta),
-            Err(IoError::ContigLengthMismatch { ref contig, fasta_len: 400, bam_len: 500 })
-                if contig == "chr2"
-        ));
-        let _ = std::fs::remove_dir_all(&dir);
-        Ok(())
-    }
-}
