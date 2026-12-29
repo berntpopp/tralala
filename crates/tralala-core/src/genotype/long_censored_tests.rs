@@ -412,3 +412,14 @@ fn the_junk_match_stays_below_the_repeat_rate() {
     };
     assert_eq!(certain.rules().iter().filter(|r| !r.1).count(), 1);
 }
+
+/// Regression (#9a): when zero windows pass the repeat-purity/periodicity test, `trimmed_tail_len`
+/// must return `0` rather than the full untrimmed junk length.
+#[test]
+fn zero_passing_windows_returns_zero_trimmed_len() {
+    let junk = miscalled_repeat(1_200);
+    let motifs = vec![b"GGCCCC".to_vec()];
+    let p = super::LongCensoredParams::DEFAULT;
+    let kept = super::trimmed_tail_len(&junk, true, &motifs, p, |_| false);
+    assert_eq!(kept, 0, "all-junk tail must trim to 0, got {kept}");
+}

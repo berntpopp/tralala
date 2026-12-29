@@ -1,7 +1,5 @@
 //! Markov-chain dimer `k`-mer index compiler (`catalog` + bounded `novel` frame-rule tier).
 
-use std::borrow::Cow;
-
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::catalog::{CompiledSegment, IntraUnitVariant, LocusSpec, UnitDef};
@@ -10,7 +8,7 @@ use crate::repeat_mut::edit_norm::canonicalize_unit_mutation;
 use crate::repeat_mut::short_kmer_scan::{
     BuildEnv, add_bucketed_control_homopolymers, build_boundary_groups, build_minus_one_seq,
     collect_unit_mut_kmers, collect_wt_and_decoy_filter, compute_chain_topology, dedup_unit_slices,
-    push_mut_template, push_role, register_wt_and_minus_for_unit,
+    push_mut_template, register_wt_and_minus_for_unit,
 };
 use crate::repeat_mut::short_tpl::{MutantUnitTemplate, UnitFlankBank};
 use crate::repeat_mut::{VntrMutTier, VntrMutationCall};
@@ -24,10 +22,28 @@ pub(crate) const NUM_RUN_BUCKETS: usize = 9;
 pub(crate) enum ShortKmerRole {
     Boundary(u16),
     Mutant { hyp_idx: u16, ctx_idx: u16 },
+    HeadMutant { hyp_idx: u16, idx_is_rc: bool },
     WildType { hyp_idx: u16, idx_is_rc: bool },
     MinusSlip(u16),
     ControlPlus(u8),
     ControlWt(u8),
+}
+
+/// Read-only view of [`ShortRepeatMutIndex::kmer_roles`] with per-call `HeadEdit` additions and
+/// reference-novel masks stored in a small sparse overlay (no full `kmer_roles` deep clone).
+pub(crate) struct RoleOverlay<'a> {
+    base: &'a FxHashMap<u64, Vec<ShortKmerRole>>,
+    overrides: FxHashMap<u64, Vec<ShortKmerRole>>,
+}
+
+impl RoleOverlay<'_> {
+    #[inline]
+    pub(crate) fn get(&self, km: u64) -> Option<&[ShortKmerRole]> {
+        self.overrides
+            .get(&km)
+            .or_else(|| self.base.get(&km))
+            .map(Vec::as_slice)
+    }
 }
 
 /// Compiled hypothesis metadata for either a cataloged or novel frame-rule mutation.
@@ -109,6 +125,26 @@ fn find_primary_repeat(locus: &LocusSpec) -> Option<&CompiledSegment> {
         .find(|s| matches!(s, CompiledSegment::Repeat { .. }))
 }
 
+fn unit_flanks_for_hit(
+    u_i: usize,
+    (has_prev, has_next): (bool, bool),
+    env: &BuildEnv<'_>,
+) -> (Vec<Vec<u8>>, Vec<Vec<u8>>) {
+    let pick = |ok: bool, dedup: &[Vec<Vec<u8>>], all: &[Vec<u8>]| {
+        if !ok {
+            Vec::new()
+        } else if env.topo.cyclic[u_i] {
+            dedup[u_i].clone()
+        } else {
+            all.to_vec()
+        }
+    };
+    (
+        pick(has_prev, &env.dedup_tails, &env.all_tails),
+        pick(has_next, &env.dedup_heads, &env.all_heads),
+    )
+}
+
 fn register_catalog_unit_hit(
     var: &IntraUnitVariant,
     u_i: usize,
@@ -124,24 +160,16 @@ fn register_catalog_unit_hit(
     }
     let canon = canonicalize_unit_mutation(&u_sym, &u_seq, u_mut.clone())?;
     let first_only = var.allowed_indices.as_deref() == Some(&[1][..]);
-    let has_prev = !first_only && env.topo.has_prev[u_i];
-    let has_next = env.topo.has_next[u_i];
-    let tails = if !has_prev {
-        Vec::new()
-    } else if env.topo.cyclic[u_i] {
-        env.dedup_tails[u_i].clone()
-    } else {
-        env.all_tails.clone()
-    };
-    let heads = if !has_next {
-        Vec::new()
-    } else if env.topo.cyclic[u_i] {
-        env.dedup_heads[u_i].clone()
-    } else {
-        env.all_heads.clone()
-    };
+    let (has_prev, has_next) = (
+        !first_only && env.topo.has_prev[u_i],
+        env.topo.has_next[u_i],
+    );
+    let (tails, heads) = unit_flanks_for_hit(u_i, (has_prev, has_next), env);
     let bounds = (canon.diff_left0, canon.diff_right0);
     let (kmers, avg_w) = collect_unit_mut_kmers(&canon.mut_seq, bounds, &tails, &heads, env);
+    if kmers.is_empty() && has_prev {
+        return None;
+    }
     let u_minus = build_minus_one_seq(&u_seq, canon.diff_left0, var.net_len, &canon.mut_seq);
     let p0 = canon.pos_1based.saturating_sub(1) as usize;
     register_wt_and_minus_for_unit(
@@ -154,16 +182,15 @@ fn register_catalog_unit_hit(
     if !has_prev {
         env.head_edits.push(HeadEdit {
             hyp_idx,
-            wt_seq: u_seq.clone(),
+            wt_seq: u_seq,
             mut_seq: u_mut,
-            heads: heads.clone(),
+            heads,
         });
     }
-    if kmers.is_empty() {
-        return None;
+    if !kmers.is_empty() {
+        let tpl = MutantUnitTemplate::new(canon.mut_seq, bounds, has_prev, has_next);
+        push_mut_template(env, hyp_idx, tpl, kmers);
     }
-    let tpl = MutantUnitTemplate::new(canon.mut_seq, bounds, has_prev, has_next);
-    push_mut_template(env, hyp_idx, tpl, kmers);
     Some((
         canon.canonical_name,
         u_sym,
@@ -258,6 +285,7 @@ fn forget_hypothesis(idx: u16, env: &mut BuildEnv<'_>) {
     for roles in env.roles.values_mut() {
         roles.retain(|r| {
             !matches!(r, ShortKmerRole::Mutant { hyp_idx, .. }
+                | ShortKmerRole::HeadMutant { hyp_idx, .. }
                 | ShortKmerRole::WildType { hyp_idx, .. }
                 | ShortKmerRole::MinusSlip(hyp_idx) if *hyp_idx == idx)
         });
@@ -562,17 +590,42 @@ impl ShortRepeatMutIndex {
             .collect()
     }
 
-    /// The `k`-mer roles plus the mutant `k`-mers of each [`HeadEdit`] joined to the last
-    /// `k - 1` bases of `left_flank`; borrowed when there is nothing to join.
-    pub(crate) fn roles_with_left_flank(
+    /// Sparse per-call overlay over [`Self::kmer_roles`]: adds [`HeadEdit`] 5'-flank junction
+    /// `k`-mers (preserving `idx_is_rc` for `StrandBias`) and masks novel-tier `k`-mers present in
+    /// `ref_repeat` (#86), without cloning `kmer_roles`.
+    pub(crate) fn roles_for_call(&self, left_flank: &[u8], ref_repeat: &[u8]) -> RoleOverlay<'_> {
+        let mut overrides: FxHashMap<u64, Vec<ShortKmerRole>> = FxHashMap::default();
+        self.add_head_edit_overrides(left_flank, &mut overrides);
+        self.mask_reference_novel_overrides(ref_repeat, &mut overrides);
+        RoleOverlay {
+            base: &self.kmer_roles,
+            overrides,
+        }
+    }
+
+    fn push_override_role(
+        &self,
+        overrides: &mut FxHashMap<u64, Vec<ShortKmerRole>>,
+        km: u64,
+        role: ShortKmerRole,
+    ) {
+        let entry = overrides
+            .entry(km)
+            .or_insert_with(|| self.kmer_roles.get(&km).cloned().unwrap_or_default());
+        if !entry.contains(&role) {
+            entry.push(role);
+        }
+    }
+
+    fn add_head_edit_overrides(
         &self,
         left_flank: &[u8],
-    ) -> Cow<'_, FxHashMap<u64, Vec<ShortKmerRole>>> {
+        overrides: &mut FxHashMap<u64, Vec<ShortKmerRole>>,
+    ) {
         let tail = &left_flank[left_flank.len().saturating_sub(self.k - 1)..];
         if self.head_edits.is_empty() || tail.len() < self.k - 1 {
-            return Cow::Borrowed(&self.kmer_roles);
+            return;
         }
-        let mut roles = self.kmer_roles.clone();
         let no_head: [Vec<u8>; 1] = [Vec::new()];
         for e in &self.head_edits {
             let heads = if e.heads.is_empty() {
@@ -588,47 +641,41 @@ impl ShortRepeatMutIndex {
                 });
                 let mut_tri = [tail, &e.mut_seq, head].concat();
                 // Only flank-touching windows: the in-unit ones keep their template check.
-                for_each_canonical_kmer(&mut_tri, self.k, |pos, km, _| {
+                for_each_canonical_kmer(&mut_tri, self.k, |pos, km, idx_is_rc| {
                     if pos < tail.len() && !wt.contains(&km) && !self.filter_set.contains(&km) {
-                        let role = ShortKmerRole::Mutant {
+                        let role = ShortKmerRole::HeadMutant {
                             hyp_idx: e.hyp_idx,
-                            ctx_idx: u16::MAX,
+                            idx_is_rc,
                         };
-                        push_role(&mut roles, km, role);
+                        self.push_override_role(overrides, km, role);
                     }
                 });
             }
         }
-        Cow::Owned(roles)
     }
 
-    /// Drops the novel-tier mutant roles of `k`-mers in the reference repeat `ref_repeat`: a
-    /// reference unit is no edit, however unlike the pack's units it is (#86).
-    pub(crate) fn mask_reference_novel(
+    fn mask_reference_novel_overrides(
         &self,
-        roles: &mut Cow<'_, FxHashMap<u64, Vec<ShortKmerRole>>>,
         ref_repeat: &[u8],
+        overrides: &mut FxHashMap<u64, Vec<ShortKmerRole>>,
     ) {
         let novel_mut = |r: &ShortKmerRole| {
             matches!(r, ShortKmerRole::Mutant { hyp_idx, .. }
                 if self.hypotheses.get(usize::from(*hyp_idx))
                     .is_some_and(|h| h.tier == VntrMutTier::Novel))
         };
-        let mut hits = Vec::new();
         for_each_canonical_kmer(ref_repeat, self.k, |_, km, _| {
-            if roles.get(&km).is_some_and(|v| v.iter().any(novel_mut)) {
-                hits.push(km);
+            let has_novel = overrides
+                .get(&km)
+                .or_else(|| self.kmer_roles.get(&km))
+                .is_some_and(|v| v.iter().any(novel_mut));
+            if has_novel {
+                let entry = overrides
+                    .entry(km)
+                    .or_insert_with(|| self.kmer_roles.get(&km).cloned().unwrap_or_default());
+                entry.retain(|r| !novel_mut(r));
             }
         });
-        if hits.is_empty() {
-            return;
-        }
-        let map = roles.to_mut();
-        for km in hits {
-            if let Some(v) = map.get_mut(&km) {
-                v.retain(|r| !novel_mut(r));
-            }
-        }
     }
 }
 
