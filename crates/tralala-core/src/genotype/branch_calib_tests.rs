@@ -16,6 +16,7 @@ fn branch(unit: &[u8]) -> ActiveBranch {
         grid_floor_units: 0,
         counted_fixed_bp: 0,
         uncounted_bp: 0,
+        non_repeat_bp: 0,
         unit_bp: u32::try_from(unit.len()).unwrap_or(1),
         bp_offset: 0,
         canonical_motifs: vec![unit.to_vec()],
