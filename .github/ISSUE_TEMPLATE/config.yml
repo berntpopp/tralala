@@ -1,5 +1,8 @@
 blank_issues_enabled: false
 contact_links:
+  - name: Documentation
+    url: https://github.com/berntpopp/tralala/blob/main/docs/README.md
+    about: Read the user guide, CLI reference, output fields, and known limits before opening an issue.
   - name: Report a security vulnerability
     url: https://github.com/berntpopp/tralala/security/advisories/new
-    about: Open a private vulnerability report on GitHub. Please don't file a public issue.
+    about: Open a private vulnerability report on GitHub. Please do not file a public issue.
