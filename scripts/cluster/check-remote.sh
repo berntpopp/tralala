@@ -24,7 +24,8 @@ esac
 : "${TRALALA_REMOTE_SCRATCH:?set TRALALA_REMOTE_SCRATCH (see scripts/cluster/env.example)}"
 
 CPUS="${CPUS:-64}"
-AGENT_ID="${AGENT_ID:-${USER:-agent}-$$}"
+default_agent_id="$(printf '%s-%s' "${USER:-agent}" "$(basename "${ROOT_DIR}")" | tr -c 'A-Za-z0-9._-' '-')"
+AGENT_ID="${AGENT_ID:-${default_agent_id}}"
 [[ "${AGENT_ID}" =~ ^[A-Za-z0-9._-]+$ ]] || die "invalid AGENT_ID=${AGENT_ID}"
 [[ "${CPUS}" =~ ^[0-9]+$ ]] || die "invalid CPUS=${CPUS}"
 
