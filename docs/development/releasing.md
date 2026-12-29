@@ -17,8 +17,9 @@ git diff --stat                        # the six files above
 ```
 
 `scripts/check.sh` runs `version.sh check`, so a version changed in one place only fails the gate. A new
-page that states the current version is added to `places` in the script. Review the text of
-`known-limits.md` and rename the changelog's `Unreleased` section by hand.
+page that states the current version is added to `places` in the script. Also update `{% set version = "X.Y.Z" %}`
+in [`conda/recipe/meta.yaml`](../../conda/recipe/meta.yaml) (not yet automated by `version.sh`), review the
+text of `known-limits.md`, and rename the changelog's `Unreleased` section by hand.
 
 ```bash
 ./scripts/check.sh full
@@ -79,12 +80,23 @@ notice file of the Rust standard library that the pinned toolchain ships.
 The macOS build is the only one billed at 10x on this private repository; it runs only in this
 workflow, never in CI.
 
+In parallel with the binary archive jobs, the `image` job (`Container image (GHCR)`) runs after `check`
+passes:
+
+1. Lints `Dockerfile` with `hadolint`.
+2. Builds `ghcr.io/berntpopp/tralala:<version>` (and `:latest`) from the tag checkout.
+3. Runs a non-root, read-only smoke test (`docker run --rm --read-only --user 12345 ...`) verifying
+   `tralala --version` matches the tag and `$TRALALA_PACKS` exists inside the image.
+4. Scans the image with Trivy (`HIGH,CRITICAL`, failing the job on unignored fixable vulnerabilities).
+5. Pushes `ghcr.io/berntpopp/tralala:<version>`, and pushes `:latest` for stable tags (prerelease tags
+   containing `-` do not update `:latest`).
+
 ### Rebuilding an existing tag
 
-Actions > Release > Run workflow, with `tag` set to e.g. `v0.6.11`, or:
+Actions > Release > Run workflow, with `tag` set to e.g. `v0.7.0`, or:
 
 ```bash
-gh workflow run release.yml -R berntpopp/tralala -f tag=v0.6.11
+gh workflow run release.yml -R berntpopp/tralala -f tag=v0.7.0
 ```
 
 It runs the gate on the tag; for a tag that already passed it, `-f skip_check=true` skips that (a new security
