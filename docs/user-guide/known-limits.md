@@ -20,8 +20,13 @@ there is one. Check the release notes of the version you run; this page is updat
   `not_detected`, unless its reads rule out a het carrier. In simulated *MUC1* reads that is most samples at 15x with 1.5%
   base errors, few at 30x, and every sample at 4.5%. The setting is `mut_long.max_carrier_miss`
   ([#28](https://github.com/berntpopp/tralala/issues/28)).
-- `GQ` is lower where a het and a hom of nearly equal length explain the reads about equally well, so fewer one-unit
-  hets `PASS`, right ones included. In simulated reads without haplotags or flank SNVs (8 motifs, 320 loci per cell),
+- `GQ` is platform-calibrated for size uncertainty (`long_gq.hifi_size_gq`, default `[30, 11, 3, 1]` on HiFi;
+  `long_gq.ont_size_gq`, default `[15, 11, 3, 1]` on ONT/CLR/Auto), capped for untagged diploid homozygotes by
+  binomial allele-dropout Phred (`-10 log10(0.5^(n - 1))`, uncapped when both `HP=1` and `HP=2` have `>= 2` reads),
+  capped for right-censored (`LOWER_BOUND_SIZE`) alleles (`22` with spanning support, `12` with `>= 3` censored reads
+  and no spanners, `long_gq.ambiguous_gq` below), and lower where a het and a hom of nearly equal length explain the
+  reads about equally well, so fewer one-unit hets `PASS`, right ones included. In simulated reads without haplotags or
+  flank SNVs (8 motifs, 320 loci per cell),
   correct `PASS` calls went from 254 to 204 at 15x HiFi, 308 to 299 at 30x HiFi, 143 to 95 at 15x ONT and 221 to 192
   at 30x ONT; wrong `PASS` calls went from 28 to 16, 1 to 1, 55 to 29 and 42 to 28. Dinucleotide repeats lose most.
   With haplotags or two flank SNVs the loss is at most 10% at 15x. `long_gq.margin_phred_scale: 0` turns this off

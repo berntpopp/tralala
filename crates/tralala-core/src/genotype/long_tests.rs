@@ -688,3 +688,12 @@ fn noisy_end_piece_of_a_long_overflow_gap_still_anchors() -> Result<(), String> 
         got => Err(format!("anchors {got:?}, want (100, 7296)")),
     }
 }
+
+#[test]
+fn medoid_fallback_scales_allele_bp_when_repcn_differs() {
+    assert_eq!(scaled_medoid_bp(9, 27, 9, 3), 27);
+    assert_eq!(scaled_medoid_bp(9, 27, 10, 3), 30);
+    assert_eq!(scaled_medoid_bp(19, 69, 20, 3), 72);
+    assert_eq!(scaled_medoid_bp(11, 33, 10, 3), 30);
+    assert_eq!(scaled_medoid_bp(20, 50, 5, 4), 20);
+}
