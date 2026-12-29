@@ -105,6 +105,7 @@ fn branch_pruner_keeps_partial_supported_rare_class() {
             grid_floor_units: 0,
             counted_fixed_bp: 0,
             uncounted_bp: 0,
+            non_repeat_bp: 0,
             unit_bp: 5,
             bp_offset: 0,
             canonical_motifs: vec![b"AAAAG".to_vec()],

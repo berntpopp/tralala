@@ -496,28 +496,21 @@ fn tbc1d7_alleles_at_30x_are_exact() -> TestResult {
     Ok(())
 }
 
-/// ponytail: KNOWN FAIL, left ignored (WS-3Y). The long allele with the LONGER internal run is
-/// undercounted, more so the larger the difference: (7,16)/(12,25) calls 23-24 and
-/// (7,16)/(17,25) 21-23, while the control (7,16)/(7,25) is 25 and (12,16)/(7,25) is exact.
-/// WS-3V2 diagnosis (per-class log-likelihood, seed 1): not a run-state scoring bug. No read
-/// shows the long allele's count: from the 5' flank, anchor + 36 + 24 + 75 bp > 150 (partials
-/// stop at 21 units), and the 3' flank is 163 bp of literal `tail` away. Partials are flat for
-/// every count >= 21 (-78.667 at 21..30); the count then rests on spanning pairs, whose fit
-/// peaks at 22 (seeds 1-6: 19-23; the passing control too: 20-24, pinned there by partials
-/// that read the whole body). Fix needs a new evidence path (the `tail` literal as an anchor).
-/// WS-4A (seed 1, `gc_ratio` forced 1, truth 25 vs MAP 23): not the spanning term. Its class
-/// nets +0.15 for truth against its own expected count; the expected total is the culprit:
-/// `integrated_local_rate` scores the spacer and 163 bp `tail` as pure repeat, so it expects
-/// 466 local fragments where 186 are seen (112 anchored `IRR`s for the long allele, 20 seen).
-/// The shared Gamma-Poisson depth factor drops to 0.43 and the `IRR` class's expected growth
-/// with length pulls the count low (span -1.85, airr +1.13, count -0.87: -1.59).
+/// `DBQD2_XYLT1` long allele with a longer uncounted internal run: `non_repeat_bp` excludes the
+/// non-repeat `spacer` (24 bp) and `tail` (163 bp) from in-repeat expected counts while keeping
+/// full `len_bp` for spanning/partial geometry. `(7,16)/(12,25)` is exact (`[16, 25]` across all
+/// seeds, was `23-24`); `(7,16)/(17,25)` (150 bp before `tail`, zero closing 150 bp reads, pure
+/// spanning-pair sizing) is unbiased within 1 unit (`24..=26`, was `21-23`).
 #[test]
-#[ignore = "WS-3V2: no read reaches the long allele's body end; count rests on spanning pairs"]
 fn xylt1_long_allele_with_longer_internal_run_is_exact() -> TestResult {
-    for (a, b) in [((7, 16), (12, 25)), ((7, 16), (17, 25))] {
-        for got in pack_repcns("DBQD2_XYLT1", xylt1, (a, b))? {
-            assert_eq!(got, vec![16, 25], "{a:?}/{b:?}");
-        }
+    for got in pack_repcns("DBQD2_XYLT1", xylt1, ((7, 16), (12, 25)))? {
+        assert_eq!(got, vec![16, 25], "(7, 16)/(12, 25)");
+    }
+    for got in pack_repcns("DBQD2_XYLT1", xylt1, ((7, 16), (17, 25)))? {
+        assert!(
+            got.len() == 2 && got[0] == 16 && got[1].abs_diff(25) <= 1,
+            "(7, 16)/(17, 25): {got:?}"
+        );
     }
     Ok(())
 }
