@@ -20,11 +20,12 @@ use super::{
 };
 use crate::IoError;
 use crate::bam::BamRecord;
-use crate::cram_lite::{self, DecodeLevel, LiteRecords, WantFilter};
+use crate::cram_lite::{self, DecodeFilter, DecodeLevel, LiteRecords};
 use crate::harvest::source::LiteFilter;
 
 #[path = "cram_lazy_unplaced.rs"]
 mod unplaced;
+pub(crate) use unplaced::normalized_md5;
 
 /// A container read for light fetches: its light records (`None` when only `noodles` decodes
 /// it) and, once a fetch needs them, its full decode (no light records) or its records kept
@@ -197,10 +198,11 @@ impl CramIndexedReader {
     fn headers_mapped<T>(
         &self,
         (offset, raw): (u64, &RawContainer),
-        filter: WantFilter<'_>,
+        (ref_id, exact, skip): (usize, &[(u64, u64)], Option<cram_lite::RecordSkip<'_>>),
         hit: impl Fn(Option<usize>, Option<(u64, u64)>) -> bool,
         map: &(impl Fn(&BamRecord) -> Option<T> + Sync),
     ) -> Result<Vec<(crate::bgzf::VirtualOffset, T)>, IoError> {
+        let filter = DecodeFilter::Intervals(ref_id, exact, skip);
         if let Some(hdrs) = self.decode_cram_lite(raw, DecodeLevel::Headers, Some(filter))? {
             let mut items = Vec::new();
             let mut scratch = BamRecord::default();
@@ -303,7 +305,7 @@ impl CramIndexedReader {
         let hit = |id: Option<usize>, span: Option<(u64, u64)>| {
             id == Some(ref_id) && span.is_some_and(|s| overlaps_any(s, &exact))
         };
-        let want: WantFilter<'_> = (ref_id, &exact, filter.skip);
+        let want = DecodeFilter::Intervals(ref_id, &exact, filter.skip);
         for batch in plan.chunks(DECODE_BATCH) {
             let (containers, new) = self.load_lazy(batch, want)?;
             decoded += new;
@@ -390,7 +392,11 @@ impl CramIndexedReader {
             let keep: FxHashSet<usize> = (0..lite.recs.len())
                 .filter(|&i| i == k || whole(lite.name(i)))
                 .collect();
-            if let Some(direct) = self.decode_cram_lite(&c.raw, DecodeLevel::Full, None)? {
+            if let Some(direct) = self.decode_cram_lite(
+                &c.raw,
+                DecodeLevel::Full,
+                Some(DecodeFilter::Indices(&keep)),
+            )? {
                 let mut nm = NmWindow::default();
                 for i in keep {
                     kept.insert(i, self.direct_full_record(&direct, i, &mut nm)?);
@@ -411,7 +417,7 @@ impl CramIndexedReader {
     fn load_lazy(
         &mut self,
         batch: &[Planned],
-        filter: WantFilter<'_>,
+        filter: DecodeFilter<'_>,
     ) -> Result<(Vec<Arc<LazyContainer>>, usize), IoError> {
         let mut slots = Vec::with_capacity(batch.len());
         for &(offset, end, edge) in batch {
@@ -457,7 +463,7 @@ impl CramIndexedReader {
     fn lazy_container(
         &self,
         raw: RawContainer,
-        want: Option<WantFilter<'_>>,
+        want: Option<DecodeFilter<'_>>,
     ) -> Result<LazyContainer, IoError> {
         crate::io_stats::add_cram_lazy_container();
         let lite = if self.own_codecs {
@@ -578,11 +584,11 @@ impl CramIndexedReader {
         &self,
         raw: &RawContainer,
         level: DecodeLevel,
-        want: Option<WantFilter<'_>>,
+        want: Option<DecodeFilter<'_>>,
     ) -> Result<Option<LiteRecords>, IoError> {
         use std::io::{Error, ErrorKind};
         let decode = |contig: cram_lite::Contig<'_>| {
-            cram_lite::decode_container(raw.body(), &raw.landmarks, contig, level, want)
+            cram_lite::decode_container_filtered(raw.body(), &raw.landmarks, contig, level, want)
         };
         let missing = || Error::new(ErrorKind::NotFound, "missing reference");
         let window = |id: usize, (start, span): (u64, u64)| {

@@ -263,6 +263,34 @@ pub(crate) fn add_cram_rans_4x8(in_bytes: usize, out_bytes: usize) {
     add_cram(C_4X8_OUT, u64::try_from(out_bytes).unwrap_or(u64::MAX));
 }
 
+/// Counts decoded `rANS 4x8` (method 4) bytes in raw CRAM slice `src` under `TRL_DBG`.
+#[cfg(feature = "cram")]
+pub(crate) fn count_cram_rans4x8(src: &[u8], unread: &rustc_hash::FxHashSet<i32>) {
+    let mut s = crate::rans_nx16::Src(src);
+    let mut idx = 0_usize;
+    while !s.0.is_empty() {
+        let (Ok(method), Ok(ctype), Ok(cid)) = (s.u8(), s.u8(), crate::cram_blocks::itf8(&mut s))
+        else {
+            break;
+        };
+        let (Ok(comp), Ok(ulen)) = (
+            crate::cram_blocks::itf8(&mut s)
+                .and_then(|v| usize::try_from(v).map_err(|_| crate::rans_nx16::bad("len"))),
+            crate::cram_blocks::itf8(&mut s)
+                .and_then(|v| usize::try_from(v).map_err(|_| crate::rans_nx16::bad("len"))),
+        ) else {
+            break;
+        };
+        if s.take(comp.saturating_add(4)).is_err() {
+            break;
+        }
+        if idx > 0 && method == 4 && ulen > 0 && (ctype == 5 || !unread.contains(&cid)) {
+            add_cram_rans_4x8(comp, ulen);
+        }
+        idx += 1;
+    }
+}
+
 /// Current `CRAM` decode counters.
 #[must_use]
 pub fn cram_snapshot() -> CramIoCounts {
