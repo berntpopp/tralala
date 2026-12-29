@@ -217,15 +217,34 @@ impl RawReadRecord {
         ref_start0: u64,
         ref_end0: u64,
     ) -> Option<(usize, usize)> {
-        if ref_start0 >= ref_end0 || self.is_unmapped() || self.cigar_ops.is_empty() {
+        Self::project_aligned_cigar_to_query(
+            self.pos0,
+            self.flag,
+            self.cigar_ops.iter().copied(),
+            self.seq.len(),
+            (ref_start0, ref_end0),
+        )
+    }
+
+    /// Borrowed-CIGAR form of [`Self::project_aligned_ref_span_to_query`] avoiding `RawReadRecord`
+    /// allocation when projecting directly from a `BAM`/`CRAM` record.
+    #[must_use]
+    pub fn project_aligned_cigar_to_query(
+        pos0: i64,
+        flag: u16,
+        cigar_ops: impl IntoIterator<Item = u32>,
+        seq_len: usize,
+        (ref_start0, ref_end0): (u64, u64),
+    ) -> Option<(usize, usize)> {
+        if ref_start0 >= ref_end0 || (flag & 0x4) != 0 {
             return None;
         }
-        let mut r_cur = u64::try_from(self.pos0).ok()?;
+        let mut r_cur = u64::try_from(pos0).ok()?;
         if r_cur >= ref_end0 {
             return None;
         }
         let (mut q_cur, mut last_aligned_q, mut q_beg, mut q_end) = (0_usize, 0_usize, None, None);
-        for &raw in &self.cigar_ops {
+        for raw in cigar_ops {
             let (len, op) = ((raw >> 4) as usize, raw & 0xF);
             let consumes_r = matches!(op, 0 | 2 | 3 | 7 | 8);
             let consumes_q = matches!(op, 0 | 1 | 4 | 7 | 8);
@@ -257,7 +276,7 @@ impl RawReadRecord {
             }
             (r_cur, q_cur) = (r_next, q_next);
         }
-        let (qb, qe) = (q_beg?, q_end.unwrap_or(last_aligned_q).min(self.seq.len()));
-        (qb < qe && qe <= self.seq.len()).then_some((qb, qe))
+        let (qb, qe) = (q_beg?, q_end.unwrap_or(last_aligned_q).min(seq_len));
+        (qb < qe && qe <= seq_len).then_some((qb, qe))
     }
 }
