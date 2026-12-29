@@ -1,7 +1,7 @@
 # CLI reference
 
-The help text below is copied from `tralala --help` and `tralala <subcommand> --help` (v0.8.0). Notes after
-each block add what the help does not say.
+This page shows the output of `tralala --help` and `tralala <subcommand> --help` (v0.8.0), with notes on what
+the help leaves out.
 
 ## `tralala`
 
@@ -64,37 +64,42 @@ OPTIONS:
 
 Notes:
 
-- At most one of the VCF, `--json` and `--tsv` outputs can go to stdout (`-`). With `--json -` or `--tsv -`,
+- At most one of the VCF, `--json`, and `--tsv` outputs can go to stdout (`-`). With `--json -` or `--tsv -`,
   give the VCF a file with `-o`.
-- The outputs are checked before the run starts: a path that cannot be written, that is also an input (through
-  a link too), or that two outputs share is an error. Files are written beside their target and renamed when all
-  of them are complete, so a run that fails leaves earlier files as they were. An overwritten file keeps its
-  owner and permissions. Written directly instead, and so not kept by a run that fails while writing, are devices
-  and pipes (`/dev/stdout`, `/dev/null`, a FIFO), a file with several hard links (all its names show the new
-  content), and a file whose owner or directory does not allow a replacement.
-- An output path that ends in `/` is an error, also when that directory does not exist.
-- Except for `-r`, an option given twice is an error, not the last value.
-- With packs, a reference or alignment on another build than `-b` is an error
-  ([catalogues and packs](../user-guide/catalogues-and-packs.md#the-genome-build)).
-- `--sample` cannot be empty or contain tabs, line breaks or control characters.
+- Output paths are checked before the run starts. It is an error if a path cannot be written, is also an input
+  (even through a link), or is used for two outputs.
+- Files are written beside their target and renamed once all are complete, so a failed run leaves earlier files
+  unchanged. An overwritten file keeps its owner and permissions.
+- Some targets are written directly, so a run that fails while writing can leave them incomplete: devices and
+  pipes (`/dev/stdout`, `/dev/null`, a FIFO), files with several hard links (every name shows the new content),
+  and files whose owner or directory does not allow a replacement.
+- An output path that ends in `/` is an error, even if that directory does not exist.
+- Only `-r` can be repeated. Giving any other option twice is an error.
+- With packs, the reference and alignments must match the `-b` build
+  ([catalogs and packs](../user-guide/catalogues-and-packs.md#the-genome-build)).
+- `--sample` cannot be empty or contain tabs, line breaks, or control characters.
 - `--catalog-format` needs `-c`; `--read-evidence` and `--hash-inputs` need `--json`.
 - `-r` and `--fastq` cannot be combined. Stdin (`-r -`) cannot be pooled with other `-r` inputs.
-- `-p` and `-c` can be combined; a pack replaces the catalogue lines for its locus
-  ([catalogues and packs](../user-guide/catalogues-and-packs.md#packs-and-a-catalogue-together)).
-- **Guarded `$TRALALA_PACKS` fallback.** Across `call`, `validate-catalog`, `sinks`, and `report`, when
-  `-p` is omitted and no alternative locus source is given (`-c`, or `--all-motifs-up-to` in `sinks`), a
-  non-empty `TRALALA_PACKS` environment variable provides the packs path. Passing `-p` or `-c` explicitly
-  disables this fallback.
-- `--vcf-format` selects the VCF specification: `4.2` (default) writes VCFv4.2; `4.5` or `ga4gh` opts into
-  GA4GH VCFv4.5 (`<CNV:TR>`) output. See [output fields](output-fields.md#vcf).
-- `--sex` also accepts `f`, `m` and `xo`. `--tech` accepts `short` / `illumina` (`sr`), `ccs` (`hifi`) and
-  `nanopore` (`ont`). `--assay` accepts `amp` (`amplicon`), `wes` (`capture`) and `puretarget` (`cas9`).
-  `--pcr` accepts `pcr-free` and `pcrfree`. `--catalog-format` accepts `expansionhunter` (`eh`). Values are not
-  case-sensitive.
+- `-p` and `-c` can be combined; a pack replaces the catalog lines for its locus
+  ([catalogs and packs](../user-guide/catalogues-and-packs.md#packs-and-a-catalog-together)).
+- `call`, `validate-catalog`, `sinks`, and `report` read the packs path from `TRALALA_PACKS` when it is not
+  empty and you give no `-p` or other locus source (`-c`, or `--all-motifs-up-to` in `sinks`).
+- `--vcf-format 4.2` (default) writes VCFv4.2; `4.5` or `ga4gh` writes GA4GH VCFv4.5 (`<CNV:TR>`). See
+  [output fields](output-fields.md#vcf).
+- These options also accept aliases. Values are not case-sensitive.
+
+  | Option | Aliases |
+  | --- | --- |
+  | `--sex` | `f`, `m`, `xo` |
+  | `--tech` | `short`, `illumina` (`sr`); `ccs` (`hifi`); `nanopore` (`ont`) |
+  | `--assay` | `amp` (`amplicon`); `wes` (`capture`); `puretarget` (`cas9`) |
+  | `--pcr` | `pcr-free`, `pcrfree` (`pcr_free`) |
+  | `--catalog-format` | `expansionhunter` (`eh`) |
+
 - `--assay capture` is never chosen by `auto`; set it for exomes and capture panels
   ([short reads](../user-guide/short-reads.md#read-technology-assay-and-pcr)).
-- `--threads` must be at least 1. Above 64 and above the number of cores it is lowered, with a warning. Output
-  does not depend on it.
+- `--threads` must be at least 1. A value above both 64 and the number of cores is lowered, with a warning.
+  The thread count does not change the output.
 - `--model-params` takes a JSON file; see [model parameters](model-parameters.md).
 
 ## `tralala report`
@@ -156,8 +161,7 @@ complements are one motif) to the catalogue's, so motifs outside the packs get s
 auto | pack | trgt | eh | bed (default auto).
 ```
 
-`-o` writes the BED (stdout when omitted). When `-p`, `-c`, and `--all-motifs-up-to` are all omitted,
-`sinks` falls back to `$TRALALA_PACKS`. Pass the BED to `call --irr-sinks`. See
+`-o` writes the BED (stdout when omitted). Pass it to `call --irr-sinks`. See
 [short reads](../user-guide/short-reads.md#in-repeat-pairs-parked-elsewhere-sink-tracts).
 
 ## `tralala validate-catalog` (alias `catalog`)
@@ -178,9 +182,8 @@ OPTIONS:
     -h, --help                  Print help
 ```
 
-With `-f` it also checks that the reference is on build `-b`, as `call` does, and that each locus can be read
-from it. The TSV has one row per locus: `locus_id`, `chrom`, `start0`, `end`, `branches`,
-`variants`, `motifs`, `struc`.
+With `-f`, it also checks that the reference matches build `-b` and contains each locus. The TSV has one row
+per locus: `locus_id`, `chrom`, `start0`, `end`, `branches`, `variants`, `motifs`, `struc`.
 
 ## `tralala profile` (alias `calibrate`)
 
@@ -197,9 +200,9 @@ OPTIONS:
 ```
 
 Writes `#`-prefixed sample lines (`#sample`, `#inferred_sex`, `#primary_reads`, `#paired_reads`,
-`#duplicate_reads`, `#mean_read_len`, `#insert_mean`, `#insert_sd`), then a table of catalogue-free in-repeat
-read counts per canonical motif: `canonical_motif`, `single_irr_reads`, `paired_irr_fragments`,
-`anchored_irr_fragments`.
+`#duplicate_reads`, `#mean_read_len`, `#insert_mean`, `#insert_sd`), then a table of in-repeat read (IRR)
+counts per canonical motif, counted without a catalog: `canonical_motif`, `single_irr_reads`,
+`paired_irr_fragments`, `anchored_irr_fragments`.
 
 ## `tralala version`
 

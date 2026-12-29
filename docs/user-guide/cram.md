@@ -15,21 +15,22 @@ Records are decoded against the `-f` reference, so `-f` must be the reference th
 tralala call -r sample.cram -f ref.fa -c catalog.bed --sex XY -o out.vcf
 ```
 
-CRAM 3.0 and 3.1 are supported (including sparse/reference-free containers whose `.crai` alignment span is 0);
-`samtools view -C` rewrites an older file. During locus harvesting, CRAM decoding filters slices and records
-by target window before full record decode and resolves each slice's reference sequence by contig ID, keeping
-multi-contig runs deterministic across BAM and CRAM inputs. A FASTA with other bases, or a damaged CRAM, stops
-the run with an error. The FASTA must be uncompressed.
+CRAM 3.0 and 3.1 are supported; rewrite older files with `samtools view -C`. The FASTA must be uncompressed. A
+FASTA with different bases, or a damaged CRAM, stops the run with an error.
 
-A container with alignment span 0 that also uses a codec only the fallback decoder handles stops the run; rewrite
-such a file with `samtools view -C -T ref.fa -o new.cram old.cram` and index it.
+A few CRAM files with unusual containers (alignment span 0 and a rare codec) also stop the run. Rewrite and
+index them:
+
+```bash
+samtools view -C -T ref.fa -o new.cram old.cram
+samtools index new.cram
+```
 
 See [installation](installation.md) for build details.
 
 ## Without the feature
 
-A binary built without `cram` rejects a `.cram` input with a hint. The stop-gap is to stream the CRAM as BAM
-over stdin:
+A binary built without `cram` rejects `.cram` files. Stream the CRAM as BAM instead:
 
 ```bash
 samtools view -u -T ref.fa sample.cram | tralala call -r - -f ref.fa -p packs/ -o out.vcf

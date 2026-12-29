@@ -1,46 +1,38 @@
-# Security Policy
+# Security policy
 
-Thank you for helping us keep this project secure.
+## Reporting security issues
 
-## Reporting Security Issues
+[Report vulnerabilities privately on GitHub](https://github.com/berntpopp/tralala/security/advisories/new).
+Only the maintainers can read your report. Do **not** open a public issue.
 
-Please report security vulnerabilities through GitHub's private vulnerability
-reporting: open a report at
-https://github.com/berntpopp/tralala/security/advisories/new. Only the
-maintainers can read it. Please do **not** report vulnerabilities by filing a
-public issue.
+Include:
 
-A useful report names the tralala version (`tralala --version` or the commit),
-the command, and an input that triggers the problem. Use synthetic or public
-data only. Never attach patient data or other identifiable sequencing data.
+- the tralala version (`tralala --version`) or commit
+- the command you ran
+- a synthetic or public input that triggers the problem
 
-We will acknowledge your report, investigate, and keep you informed of the
-resolution. Please give us a reasonable opportunity to address the issue before
-any public disclosure.
+Never attach patient data or other identifiable sequencing data.
 
-## Sending a Fix
+We will acknowledge your report, investigate it, and keep you informed. Please
+give us reasonable time to fix the issue before you disclose it.
 
-If you have a patch for a security vulnerability, submit it through the private
-temporary fork in the GitHub security advisory. Never open a public pull request
-or push a public branch before the advisory is published.
+## Sending a fix
 
-## Supported Versions
+Submit patches through the advisory's temporary private fork. Do not open a
+public pull request or push a public branch until the advisory is published.
 
-Security fixes go into the latest minor release. Older releases are not
-patched; upgrade to the latest release.
+## Supported versions
 
-| Version | Supported |
-|---------|-----------|
-| Latest minor release | yes |
-| Older releases | no |
+Only the latest minor release receives security fixes. If you use an older
+release, upgrade.
 
 ## Scope
 
-tralala reads BAM, CRAM, FASTQ, FASTA, catalogue and locus pack files that may
-come from untrusted sources. A crash, hang, unbounded memory use or wrong output
-on a crafted input file is in scope.
+Input files may come from untrusted sources. Crashes, hangs, unbounded memory
+use, and wrong output caused by a crafted BAM, CRAM, FASTQ, FASTA, catalog, or
+locus pack file are in scope.
 
-## Intended Use
+## Intended use
 
 tralala is research software. It is not a medical device and is not certified
 for clinical diagnostic use. Its calls must not be used for patient care without
