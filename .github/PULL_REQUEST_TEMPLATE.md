@@ -15,4 +15,4 @@
 - [ ] Output: the change is marked `(OUTPUT-CHANGING)` and validated, or the output is byte-identical.
 - [ ] New model values are serde config fields with documented defaults, not `const` literals.
 - [ ] `CHANGELOG.md` has a line under Unreleased, or the change is not user-visible.
-- [ ] The affected docs are updated (`README.md`, `docs/development/`), or no doc is affected.
+- [ ] The affected docs are updated (`docs/user-guide/`, `docs/reference/`, `docs/development/`, and `README.md` if user-facing), or no doc is affected.

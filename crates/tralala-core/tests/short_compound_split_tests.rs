@@ -276,3 +276,57 @@ fn compound_calls_keep_read_evidence() -> TestResult {
     }
     Ok(())
 }
+
+/// Pooled `IRR`s (`extra_counts`) on a split-tract locus route to the tract with matching motif
+/// and open support (not hardcoded to tract 0). Here tract 0 (`CAG`) is normal 19u while tract 1
+/// (`CCG`) is expanded (220u = 660 bp, past the 460 bp insert) and relies on the `CCG` pooled
+/// pairs to rise above the no-pool call.
+#[test]
+fn split_tracts_route_pooled_irrs_to_expanded_second_tract() -> TestResult {
+    let locus = htt_locus()?;
+    let mut rng = RngStream::new(7, "COMPOUND_IRR_FLANK");
+    let (left, right) = (random_seq(FLANK, &mut rng), random_seq(FLANK, &mut rng));
+    let window = [left.as_slice(), &body(19, 7), &right].concat();
+    let ref_ctx = LocusRefContext::from_window(&locus, 0, &window)?;
+    let mut rr = RngStream::new(7, "COMPOUND_IRR_READS");
+    let mut reads = tile((&left, &right), &body(19, 7), "h1", &mut rr);
+    reads.extend(tile((&left, &right), &body(19, 220), "h2", &mut rr));
+    let mut cfg = GenotypeConfig::default();
+    cfg.short_model.split_literal_bp = 12;
+    cfg.short_model.read_evidence.enabled = true;
+    let inp = tralala_core::genotype::LocusHarvestInput {
+        locus: &locus,
+        ref_ctx: &ref_ctx,
+        reads: &reads,
+    };
+    let no_pool = tralala_core::genotype::genotype_locus_with_irr_alloc(
+        inp,
+        &cfg,
+        &std::collections::BTreeMap::new(),
+        1.0,
+    );
+    let mut extra = std::collections::BTreeMap::new();
+    extra.insert(b"CCG".to_vec(), 40_u32);
+    let with_pool = tralala_core::genotype::genotype_locus_with_irr_alloc(inp, &cfg, &extra, 1.0);
+    let hi_ccg = |c: &LocusCall| {
+        c.alleles
+            .iter()
+            .filter_map(|a| a.motif_counts.get(1).copied())
+            .max()
+            .unwrap_or(0)
+    };
+    assert!(
+        hi_ccg(&with_pool) > hi_ccg(&no_pool),
+        "40 pooled CCG IRRs must raise expanded second tract CCG: with={} vs no_pool={}",
+        hi_ccg(&with_pool),
+        hi_ccg(&no_pool)
+    );
+    assert_eq!(
+        with_pool
+            .pool_evidence
+            .as_ref()
+            .map(|p| (p.motif.as_str(), p.pairs)),
+        Some(("CCG", 40))
+    );
+    Ok(())
+}

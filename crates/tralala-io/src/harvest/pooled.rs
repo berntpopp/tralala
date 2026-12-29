@@ -318,6 +318,7 @@ fn counters(n: usize) -> Counters {
 fn open_bam_pool(
     paths: &[PathBuf],
     merge_gap: u64,
+    reuse: bool,
 ) -> Result<
     (
         Pooled<BamIndexedReader>,
@@ -329,7 +330,12 @@ fn open_bam_pool(
     let counts = counters(paths.len());
     let mut inputs = Vec::with_capacity(paths.len());
     for (i, p) in paths.iter().enumerate() {
-        let r = BamIndexedReader::open(p).map_err(|e| match e {
+        let open_res = if reuse {
+            BamIndexedReader::open_reusing(p)
+        } else {
+            BamIndexedReader::open(p)
+        };
+        let r = open_res.map_err(|e| match e {
             IoError::MissingIndex(_) => IoError::PooledInputs(format!(
                 "{e}; every one of several --reads inputs must be indexed"
             )),
@@ -372,6 +378,7 @@ fn open_bam_pool(
 fn open_cram_pool(
     paths: &[PathBuf],
     fasta_path: &Path,
+    reuse: bool,
 ) -> Result<
     (
         Pooled<crate::cram::CramIndexedReader>,
@@ -383,7 +390,13 @@ fn open_cram_pool(
     let counts = counters(paths.len());
     let inputs = paths
         .iter()
-        .map(|p| crate::cram::CramIndexedReader::open(p, fasta_path))
+        .map(|p| {
+            if reuse {
+                crate::cram::CramIndexedReader::open_reusing(p, fasta_path)
+            } else {
+                crate::cram::CramIndexedReader::open(p, fasta_path)
+            }
+        })
         .collect::<Result<Vec<_>, _>>()?;
     let siblings: Vec<_> = inputs
         .iter()
@@ -436,14 +449,14 @@ pub fn harvest_pooled_loci(
     if all_cram(paths)? {
         #[cfg(feature = "cram")]
         {
-            let (mut pool, open) = open_cram_pool(paths, fasta_path)?;
+            let (mut pool, open) = open_cram_pool(paths, fasta_path, false)?;
             return harvest_pool((&mut pool, &open), (fasta, raw_loci, hints), &sweep);
         }
         #[cfg(not(feature = "cram"))]
         return Err(cram_unsupported());
     }
     let _ = fasta_path;
-    let (mut pool, open) = open_bam_pool(paths, sweep.model.io_merge_gap_bytes)?;
+    let (mut pool, open) = open_bam_pool(paths, sweep.model.io_merge_gap_bytes, false)?;
     let index_notes = pool.inputs.iter().filter_map(BamIndexedReader::index_note);
     let index_notes: Vec<String> = index_notes.map(str::to_owned).collect();
     let (mut ds, counts) = harvest_pool((&mut pool, &open), (fasta, raw_loci, hints), &sweep)?;
@@ -483,14 +496,14 @@ pub(crate) fn pooled_fragment_gc(
     if all_cram(paths)? {
         #[cfg(feature = "cram")]
         {
-            let (mut pool, open) = open_cram_pool(paths, reference)?;
+            let (mut pool, open) = open_cram_pool(paths, reference, true)?;
             return super::frag_gc::tally_reader((&mut pool, &open), ctx, p, window_bp);
         }
         #[cfg(not(feature = "cram"))]
         return Err(cram_unsupported());
     }
     let _ = reference;
-    let (mut pool, open) = open_bam_pool(paths, merge_gap)?;
+    let (mut pool, open) = open_bam_pool(paths, merge_gap, true)?;
     super::frag_gc::tally_reader((&mut pool, &open), ctx, p, window_bp)
 }
 

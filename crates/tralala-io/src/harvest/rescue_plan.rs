@@ -57,9 +57,28 @@ pub(super) fn build_rescue_plan(
     plan
 }
 
+/// Distance beyond `[loc.start0, loc.end]` at which a confident (`MAPQ >= 10`) flank read whose
+/// mate also points outside the ±1 kb zone is skipped from mate-rescue planning (`P5a`).
+const OUTER_FLANK_SKIP_BP: u64 = 1_000;
+
 /// Paired, and neither secondary, QC-fail nor supplementary.
 fn is_primary_mate(r: &HeldRead) -> bool {
     r.flag() & (0x1 | 0x100 | 0x200 | 0x800) == 0x1
+}
+
+/// `true` for a confident (`MAPQ >= 10`) outer-edge flank read (`> 1,000 bp` outside
+/// `[loc.start0, loc.end]`) whose mapped mate lies on the same contig and same distant side.
+/// Skipped on loci without paralogs so harvest-boundary flank pairs never bloat `RescuePlan`.
+fn is_outer_flank_pair(r: &HeldRead, loc: &LocusSpec, (outer_beg, outer_end): (i64, i64)) -> bool {
+    if !loc.paralogs.is_empty() || r.mapq() < 10 || (r.flag() & 0x8) != 0 {
+        return false;
+    }
+    let (pos0, end0) = r.ref_span();
+    let (mate_ref, mate_pos0) = r.mate_place();
+    if mate_ref != r.ref_id() || mate_pos0 < 0 {
+        return false;
+    }
+    (end0 < outer_beg && mate_pos0 < outer_beg) || (pos0 > outer_end && mate_pos0 > outer_end)
 }
 
 fn collect_locus_missing_mates(
@@ -72,6 +91,10 @@ fn collect_locus_missing_mates(
     let mut windows = 0_usize;
     let near_beg = i64::try_from(loc.start0.saturating_sub(650)).unwrap_or(0);
     let near_end = i64::try_from(loc.end.saturating_add(650)).unwrap_or(i64::MAX);
+    let outer = (
+        i64::try_from(loc.start0.saturating_sub(OUTER_FLANK_SKIP_BP)).unwrap_or(0),
+        i64::try_from(loc.end.saturating_add(OUTER_FLANK_SKIP_BP)).unwrap_or(i64::MAX),
+    );
     let mut seen_qname: FxHashSet<&[u8]> = FxHashSet::default();
 
     for r in bag {
@@ -79,6 +102,7 @@ fn collect_locus_missing_mates(
             continue;
         }
         if mask_by_qname.get(r.qname()).copied().unwrap_or(0) == 3
+            || is_outer_flank_pair(r, loc, outer)
             || (r.mapq() < 10 && windows >= max_windows)
             || !seen_qname.insert(r.qname())
         {
@@ -180,4 +204,55 @@ pub(super) fn capture_efficiency(
     let den = (usize_to_f64(denom_mates) - (1.0 - irr_share) * dropped).max(irr) + 1.0;
     let num = (irr + irr_share * dropped).min(den - 1.0) + 1.0;
     (num / den).clamp(0.15, 1.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tralala_core::catalog::parse_trgt_catalog;
+    use tralala_core::genotype::RawReadRecord;
+
+    #[test]
+    fn outer_edge_high_mapq_flank_pairs_are_skipped_from_rescue_plan() {
+        let loci = parse_trgt_catalog("chr1\t5000\t5030\tID=L;MOTIFS=CAG;STRUC=(CAG)n\n").unwrap();
+        let mk = |q: &str, mapq, pos0, next_ref_id, next_pos0| RawReadRecord {
+            qname: q.as_bytes().to_vec(),
+            flag: 0x41,
+            ref_id: 0,
+            mapq,
+            pos0,
+            end0: pos0 + 150,
+            next_ref_id,
+            next_pos0,
+            ..RawReadRecord::default()
+        };
+        let bag = vec![
+            // Outer-edge MAPQ 60 read (> 1 kb left/right) with same-side far mate -> skipped.
+            mk("outer_left", 60, 3_000, 0, 2_700),
+            mk("outer_right", 60, 6_500, 0, 6_900),
+            // Outer-edge MAPQ 60 read with cross-contig or opposite-side mate -> kept.
+            mk("outer_xchr", 60, 6_500, 1, 50_000),
+            mk("outer_span", 60, 3_000, 0, 6_900),
+            // Outer-edge MAPQ 60 read whose mate points into the locus zone -> kept.
+            mk("outer_inward", 60, 3_000, 0, 4_800),
+            // Outer-edge MAPQ 0 read -> kept (paralogous flank safety).
+            mk("outer_lowq", 0, 3_000, 0, 2_700),
+            // Near-boundary MAPQ 60 read -> kept.
+            mk("near_ok", 60, 4_700, 1, 90_000),
+        ];
+        let plan = build_rescue_plan(&loci, &[ReadBag::from(bag)], (2, 16));
+        for skipped in [b"outer_left".as_slice(), b"outer_right"] {
+            assert!(!plan.wanted_by_qname.contains_key(skipped));
+        }
+        for kept in [
+            b"outer_xchr".as_slice(),
+            b"outer_span",
+            b"outer_inward",
+            b"outer_lowq",
+            b"near_ok",
+        ] {
+            assert!(plan.wanted_by_qname.contains_key(kept));
+        }
+        assert_eq!(plan.expected_irr_mates, 1);
+    }
 }

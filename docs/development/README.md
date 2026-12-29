@@ -7,6 +7,7 @@ Related pages:
 - [Adding a locus pack](locus-packs.md)
 - [Releasing](releasing.md)
 - [Contributing](../../CONTRIBUTING.md)
+- [Agent guidelines](../../AGENTS.md)
 - [Architecture](../design/architecture.md), the design specification
 
 ## Workspace layout
@@ -19,11 +20,14 @@ tralala is a Cargo workspace of three crates (Rust 1.99.1, Edition 2024, `MIT`).
 | `crates/tralala-io` | Indexed BGZF/BAM/BAI/CSI reading (`zlib-rs`), optional CRAM, cached FASTA, streaming FASTQ baiting. |
 | `crates/tralala-cli` | The `tralala` binary: a thin `lexopt` CLI and Rayon worker orchestration. |
 
-Other top-level directories:
+Other top-level directories and files:
 
-- `packs/`: the vendored locus packs (data, CC BY 4.0, see `LICENSE-DATA`).
-- `scripts/`: the quality gate (`check.sh`), pack vendoring (`sync-packs.sh`), reference sink generation (`gen-sinks.sh`) and release packaging (`release/`).
-- `docs/`: the [docs index](../README.md): user guide, reference, design records (`docs/design/adr/`, `docs/design/specs/`) and this guide.
+- `packs/`: the vendored locus packs (data, CC BY 4.0, see [`LICENSE-DATA`](../../LICENSE-DATA)).
+- `schemas/`: vendored [`schemas/locus-pack.schema.json`](../../schemas/locus-pack.schema.json), verified against `packs/SHA256SUMS` alongside `packs/`.
+- `Dockerfile`: multi-stage Debian `bookworm-slim` glibc container image (CRAM enabled, non-root `65532:65532`, `TRALALA_PACKS=/usr/local/share/tralala/packs`).
+- `conda/`: Bioconda recipe draft (`conda/recipe/meta.yaml`, `conda/recipe/build.sh`).
+- `scripts/`: the quality gate (`check.sh`), pack vendoring (`sync-packs.sh`), reference sink generation (`gen-sinks.sh`), release packaging (`release/`), and remote cluster check/gate runners (`cluster/`).
+- `docs/`: the [docs index](../README.md): user guide, reference, design records (`docs/design/adr/`, `docs/design/specs/`), and this guide.
 
 `tralala-core` does no I/O of its own. File formats live in `tralala-io`; threads, flags and file paths live in `tralala-cli`.
 
@@ -34,14 +38,14 @@ cargo build --release                               # target/release/tralala
 cargo build --release --features tralala-cli/cram   # with native CRAM reading
 ```
 
-The default build targets the baseline CPU of the platform. See the README's CPU compatibility section for the opt-in `x86-64-v3` build.
+The default build targets the baseline CPU of the platform. See [CPU compatibility](../user-guide/installation.md#cpu-compatibility) for the opt-in `x86-64-v3` build and glibc floor.
 
 ## Quality budgets
 
 These rules come from [AGENTS.md](../../AGENTS.md). They are not negotiable, and the gate enforces most of them.
 
 - **Clean-room, zero C.** Only approved permissive pure-Rust dependencies, declared once in the workspace `Cargo.toml` ([ADR 0001](../design/adr/0001-workspace-dependencies.md)). `cargo deny` checks licences, advisories and bans; `cargo shear` rejects unused dependencies.
-- **No `unsafe`.** `unsafe_code = "deny"` workspace-wide, and `#![forbid(unsafe_code)]` in `tralala-core` and `tralala-cli`. SIMD intrinsics would first need a design decision to relax this.
+- **No `unsafe`.** `unsafe_code = "forbid"` workspace-wide, and `#![forbid(unsafe_code)]` in `tralala-core`, `tralala-io` and `tralala-cli`. SIMD intrinsics would first need a design decision to relax this.
 - **No panics in library or CLI code.** No `unwrap`, `expect`, `panic!`, `todo!`, `println!`/`eprintln!` or float `==` outside tests. Return errors with `thiserror` types.
 - **Size and complexity.** At most 60 lines per function, 700 lines per `.rs` file, and cognitive complexity 15. Split a module before it reaches the limit.
 - **Determinism.** Output does not depend on the thread count. The caller uses no RNG. See [Determinism](#determinism).
@@ -66,6 +70,13 @@ These rules come from [AGENTS.md](../../AGENTS.md). They are not negotiable, and
 | Every linked crate has a licence text (`release/third-party-licenses.py`) | | yes |
 
 Run `fast` while you work. `full` must pass with zero warnings before every commit. `make cov` writes a coverage report with `cargo llvm-cov`.
+
+For remote HPC runs, `scripts/cluster/` provides two fail-closed Make shortcuts:
+
+- `make cluster-check` (`MODE=fast|full`): streams the checkout to a remote build host and runs `scripts/check.sh`.
+- `make cluster-gate` (`BASE=v0.7.0 CAND=HEAD SPLIT=train`): runs paired real-WGS comparisons on a remote gate host.
+
+Both read connection and path settings from a private `CLUSTER_ENV` file stored outside git (copy [`scripts/cluster/env.example`](../../scripts/cluster/env.example) to a local path outside the repository and pass `CLUSTER_ENV=/path/to/cluster.env`; never commit hostnames or cluster paths).
 
 ## Test-driven development
 
@@ -120,6 +131,7 @@ makes a missing `samtools` a failure.
 Model parameters are configuration, not constants. Every tunable value lives in a serde config struct with its default and the reason for it, for example `ShortModelParams` in `crates/tralala-core/src/genotype/params.rs`.
 
 - Add a new parameter as a field with `#[serde(default)]` behaviour and a doc comment that states the default and why it was chosen.
+- New parameters for `ShortModelParams` must live in nested `*Params` sub-structs with `#[serde(default, deny_unknown_fields)]` rather than adding flat top-level fields (enforced by a ratchet test in `crates/tralala-core/src/genotype/params_tests.rs`).
 - Do not write model values as `const` literals in the code. Numeric-safety clamps (log floors, exp clamps) and fixed geometry may stay in code.
 - Structs use `deny_unknown_fields`, so a misspelt key in `--model-params` is an error.
 - A run with `--model-params <file.json>` records the override in the VCF header (`##tralala_model_params=`).

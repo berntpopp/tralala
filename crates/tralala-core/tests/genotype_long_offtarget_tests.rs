@@ -224,3 +224,111 @@ fn megabase_distant_paralog_read_does_not_leak_into_spanning_calls() -> TestResu
     );
     Ok(())
 }
+
+/// Regression (#17): FRDA `(GAA)n` reads soft-clipped with a copy of the left flank probe 14 kb
+/// upstream past a poly-A/junk tract must not inflate the called genotype or `allele_bp`.
+#[test]
+fn frda_14kb_upstream_polya_clip_does_not_inflate_call() -> TestResult {
+    let specs = parse_trgt_catalog("chr9\t3000\t3024\tID=FRDA_FXN;MOTIFS=GAA;STRUC=(GAA)n\n")?;
+    let win = build_long_window(specs[0].clone(), &b"GAA".repeat(8), 17_017)?;
+    let mut reads: Vec<RawReadRecord> = (0..18_usize)
+        .map(|i| {
+            make_spanning_long_read(
+                format!("norm_{i:02}").as_bytes(),
+                &win,
+                &b"GAA".repeat(8),
+                None,
+                (0.999, 35),
+            )
+        })
+        .collect();
+    let mut near_flank = win.left_flank[1_800..].to_vec();
+    near_flank[1_136..].copy_from_slice(&make_flank(64, 991));
+    let polya_junk = [vec![b'A'; 400], make_flank(13_600, 992)].concat();
+    for i in 0..4_usize {
+        let seq = [
+            make_flank(7_000, 993 + i as u64).as_slice(),
+            &win.left_flank[2_936..],
+            &polya_junk,
+            &near_flank,
+            &b"GAA".repeat(8),
+            &win.right_flank[..1_200],
+        ]
+        .concat();
+        reads.push(RawReadRecord {
+            qname: format!("frda_clip_{i}").into_bytes(),
+            qual: vec![30; seq.len()],
+            pos0: 1_800,
+            end0: 4_224,
+            mapq: 60,
+            cigar_ops: vec![(21_064 << 4) | 4, 2_424 << 4],
+            seq,
+            ..RawReadRecord::default()
+        });
+    }
+    let c = call(&win, &reads, &hifi(AssayMode::Wgs));
+    assert_eq!(repcns(&c), vec![8, 8], "{c:?}");
+    assert_eq!(
+        c.alleles.iter().map(|a| a.allele_bp).collect::<Vec<_>>(),
+        vec![24, 24]
+    );
+    Ok(())
+}
+
+/// End-to-end platform-calibrated long-read GQ checks (W1-3 / #44).
+#[test]
+fn long_read_gq_calibration_and_safety_caps_end_to_end() -> TestResult {
+    let specs = parse_trgt_catalog("chr1\t3000\t3045\tID=GQ_E2E;MOTIFS=CAG;STRUC=(CAG)n\n")?;
+    let win = build_long_window(specs[0].clone(), &b"CAG".repeat(15), 44_044)?;
+    let cfg_hifi = hifi(AssayMode::Wgs);
+    let cfg_ont = GenotypeConfig {
+        tech: TechMode::Ont,
+        assay: AssayMode::Wgs,
+        ..GenotypeConfig::default()
+    };
+
+    // 30x HiFi clean hom -> GQ >= 30; ONT stays <= 15.
+    let clean30 = deep_spanning_reads(&win, 30, 15);
+    let c30_hifi = call(&win, &clean30, &cfg_hifi);
+    assert!(c30_hifi.gq >= 30, "30x HiFi clean GQ {}", c30_hifi.gq);
+    let c30_ont = call(&win, &clean30, &cfg_ont);
+    assert!(c30_ont.gq <= 15, "30x ONT clean GQ {}", c30_ont.gq);
+
+    // 2..=4 read untagged diploid hom -> GQ <= 10 (binomial dropout cap).
+    for n in 2..=4 {
+        let low = deep_spanning_reads(&win, n, 15);
+        let c = call(&win, &low, &cfg_hifi);
+        assert!(c.gq <= 10, "{n}-read untagged HiFi hom GQ {}", c.gq);
+    }
+
+    // Diploid normal + LOWER_BOUND_SIZE retains GQ >= 20 on HiFi.
+    let mut lb_reads = deep_spanning_reads(&win, 15, 15);
+    for i in 0..6 {
+        lb_reads.push(censored_long_read(
+            &win,
+            &format!("cens_{i}"),
+            &b"CAG".repeat(200),
+        )?);
+    }
+    let c_lb = call(&win, &lb_reads, &cfg_hifi);
+    assert!(
+        c_lb.str_flags.iter().any(|f| f == "LOWER_BOUND_SIZE"),
+        "{:?}",
+        c_lb.str_flags
+    );
+    assert!(c_lb.gq >= 20, "diploid+LOWER_BOUND_SIZE GQ {}", c_lb.gq);
+
+    // no_spanning_fallback never emits GQ = 60 (<= 12 for >= 3 censored, <= 9 below).
+    let tails: Vec<_> = (0..4)
+        .map(|i| censored_long_read(&win, &format!("ns_{i}"), &b"CAG".repeat(200)))
+        .collect::<TestResult<_>>()?;
+    let no_span_four = call(&win, &tails, &cfg_hifi);
+    assert!(
+        no_span_four.gq <= 12,
+        "no_spanning (4) GQ {}",
+        no_span_four.gq
+    );
+    let no_span_two = call(&win, &tails[..2], &cfg_hifi);
+    assert!(no_span_two.gq <= 9, "no_spanning (2) GQ {}", no_span_two.gq);
+    Ok(())
+}

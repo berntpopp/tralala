@@ -1,6 +1,7 @@
 # Catalogues and locus packs
 
-`call` needs a list of loci. Give it locus packs (`-p`), an external catalogue (`-c`), or both.
+`call` needs a list of loci. Give it locus packs (`-p`), an external catalogue (`-c`), or both. When both
+`-p` and `-c` are omitted, `call` falls back to `$TRALALA_PACKS` if that environment variable is set.
 
 ## Locus packs
 
@@ -21,7 +22,8 @@ them in [`packs/`](../../packs/), one folder per locus (`packs/<locus_id>/pack.j
 - **Licence and attribution.** Pack data is CC BY 4.0 and partly derived from STRchive; see
   [`LICENSE-DATA`](../../LICENSE-DATA). The JSON provenance names each pack used with its SHA-256.
 
-The packs are a byte-identical copy of the simulator repository's packs, pinned to the commit in
+The packs and their JSON Schema ([`schemas/locus-pack.schema.json`](../../schemas/locus-pack.schema.json))
+are a byte-identical copy of the upstream pack repository, pinned to the commit in
 [`packs/SOURCE`](../../packs/SOURCE) and checked against [`packs/SHA256SUMS`](../../packs/SHA256SUMS) by
 `scripts/sync-packs.sh --check`.
 
@@ -35,6 +37,13 @@ tralala call -r sample.bam -f ref.fa -p packs/ -b hg38 -o out.vcf
   skipped with a note.
 - `-b` picks the build key: `hg38` (default), `hg19` or `t2t`. It must be the build of the reference and the
   reads.
+- **Guarded `$TRALALA_PACKS` fallback.** If `TRALALA_PACKS` is set to a non-empty path, `call`,
+  `validate-catalog`, `sinks`, and `report` use it when `-p` is omitted and no alternative locus source
+  (`-c`, or `--all-motifs-up-to` in `sinks`) is passed. Passing `-p` or `-c` explicitly disables the
+  environment fallback so an explicit catalogue run is never silently mixed with packs. The resolved pack
+  paths and SHA-256 digests are logged in the JSON provenance (`provenance.inputs` and
+  `provenance.packs_sha256`). The [GHCR container image](installation.md#container-image-ghcr) sets
+  `TRALALA_PACKS=/usr/local/share/tralala/packs` by default.
 
 ### The genome build
 
@@ -149,10 +158,14 @@ This loads the loci the same way `call` does and writes one row per locus: `locu
 
 ## Large catalogues
 
-`call` holds every locus's reads in memory at once, so above 50,000 loci it warns. Shard the catalogue (for
-example by chromosome) and run one `call` per shard.
+Memory scaling differs between short reads and long reads:
 
-Sharding is not output-neutral: the sample-wide pool of pure in-repeat pairs and its capture efficiency `eta`
-are computed per shard, so pure in-repeat pairs parked on a locus in another shard are not attributed across
-shards. Genome-wide batching is tracked in issue
-[#11](https://github.com/berntpopp/tralala/issues/11).
+- **Long reads (1-pass streaming).** Long-read `call` streams large catalogues in a single pass with
+  bounded memory (`<0.5 GB` RSS on ~1 million TRGT loci), so genome-wide long-read catalogues do not need
+  to be sharded.
+- **Short reads (in-memory harvest).** Short-read `call` holds every locus's reads in memory at once and
+  warns above 50,000 loci. Shard large short-read catalogues (for example by chromosome) and run one `call`
+  per shard. Sharding is not output-neutral on short reads: the sample-wide pool of pure in-repeat pairs
+  and its capture efficiency `eta` are computed per shard, so pure in-repeat pairs parked on a locus in
+  another shard are not attributed across shards. Genome-wide short-read batching is tracked in issue
+  [#11](https://github.com/berntpopp/tralala/issues/11).

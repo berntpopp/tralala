@@ -8,6 +8,27 @@ Releases ship as [GitHub releases](https://github.com/berntpopp/tralala/releases
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-29
+
+### Added
+- Container image (`ghcr.io/berntpopp/tralala`): Debian bookworm-slim glibc image with native CRAM enabled, bundled packs at `TRALALA_PACKS=/usr/local/share/tralala/packs`, non-root user (`65532:65532`), and `/bin/sh` with no `ENTRYPOINT` for Nextflow, Snakemake, and Apptainer; plus a Bioconda recipe draft in `conda/recipe/`.
+- `$TRALALA_PACKS`: guarded environment fallback for `call`, `validate-catalog`, `sinks`, and `report`, active only when no explicit `-p`, `-c`, or `--all-motifs-up-to` option is passed.
+- `--vcf-format <4.2|4.5|ga4gh>`: opt-in GA4GH VCFv4.5 `<CNV:TR>` output alongside the default VCFv4.2 format.
+- JSON and `report`: post-pass allele repeat `structure` breakdown and `<VNTRMUT>` rendering in the HTML review report.
+
+### Changed
+- Long reads: platform-calibrated size GQ tables (`long_gq.hifi_size_gq` and `long_gq.ont_size_gq`), untagged homozygote dropout cap, and censored allele GQ caps.
+
+### Fixed
+- VNTR mutations: short-read `not_detected` requires sufficient interior cyclic wild-type depth (#107), and ONT split-haplotype `dupC` sensitivity is improved (#108).
+- CRAM: resolve slice reference sequences by `rid` for multi-contig determinism (#109).
+- Long-read CpG methylation: measure methylation strictly within the locus window without falling back to whole-read methylation when projection misses or no CpGs fall in-window.
+- Automaton DP: cap `base_dp` cells and states and pool `UnitViterbiScratch` buffers (#14).
+
+### Performance
+- Long-read streaming: single-pass streaming scales to ~1M TRGT loci within `<0.5 GB` peak RSS.
+- CRAM and I/O: slice- and record-filtered `Full` decode upgrades (`DecodeFilter::Indices`), unplaced record batching, reusable `RecordBatch` buffers, and amplicon tuple-weight hoisting.
+
 ## [0.7.0] - 2026-12-29
 
 Validated on real HG002 (Illumina 30×, HiFi 48×, ONT 43×, ONT M2), SynDip CHM1+13, and PureTarget (Revio, Sequel2e, 21 Coriell lines) datasets in addition to synthetic benchmarks and the real hg38, hg19 and T2T-CHM13 sequence at every pack locus.
@@ -293,7 +314,8 @@ First tagged release: a clean-room pure-Rust tandem repeat caller for STRs, inte
 - Haploid long-read loci rescue expansions too long to span, stream mode rescues mates split across loci, and methylation phasing is disabled for karyotypes with two or more X copies.
 - Counts in BAM/BAI/CSI headers are capped, so hostile files cannot trigger multi-GB allocations.
 
-[Unreleased]: https://github.com/berntpopp/tralala/compare/v0.7.0...HEAD
+[Unreleased]: https://github.com/berntpopp/tralala/compare/v0.8.0...HEAD
+[0.8.0]: https://github.com/berntpopp/tralala/releases/tag/v0.8.0
 [0.7.0]: https://github.com/berntpopp/tralala/releases/tag/v0.7.0
 [0.6.18]: https://github.com/berntpopp/tralala/releases/tag/v0.6.18
 [0.6.17]: https://github.com/berntpopp/tralala/releases/tag/v0.6.17

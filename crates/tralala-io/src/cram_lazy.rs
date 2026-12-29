@@ -6,20 +6,26 @@
 use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{BufReader, Seek as _};
-use std::sync::{Arc, Mutex};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, RwLock};
+use std::time::SystemTime;
 
 use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use super::cram_io::probe_one_span_zero;
+use super::cram_io::{ContainerCache, CramReference, probe_one_span_zero};
 use super::{
-    CramIndexedReader, DecodedContainer, NmWindow, RawContainer, container_offsets,
-    container_offsets_bounded, overlaps_any, run_ends, synthetic_offset,
+    CramIndex, CramIndexedReader, CramSiblings, DecodedContainer, NmWindow, RawContainer,
+    container_offsets, container_offsets_bounded, overlaps_any, run_ends, synthetic_offset,
 };
 use crate::IoError;
 use crate::bam::BamRecord;
-use crate::cram_lite::{self, DecodeLevel, LiteRecords, WantFilter};
+use crate::cram_lite::{self, DecodeFilter, DecodeLevel, LiteRecords};
 use crate::harvest::source::LiteFilter;
+
+#[path = "cram_lazy_unplaced.rs"]
+mod unplaced;
+pub(crate) use unplaced::normalized_md5;
 
 /// A container read for light fetches: its light records (`None` when only `noodles` decodes
 /// it) and, once a fetch needs them, its full decode (no light records) or its records kept
@@ -64,10 +70,70 @@ fn header_virtual_offset(container_offset: u64, rec_idx: usize) -> crate::bgzf::
     crate::bgzf::VirtualOffset(h.finish())
 }
 
-/// Predicate naming unplaced records that must be decoded at `DecodeLevel::Full`.
-type WholePred<'a> = &'a (dyn Fn(&[u8]) -> bool + Sync);
+/// Cached index + probed `span == 0` bounds for reusing an already-parsed `.crai` in `frag_gc`
+/// without pinning any decoded containers or resident `FASTA` contigs.
+type CramCacheKey = (PathBuf, u64, Option<SystemTime>);
+type CramCacheVal = (
+    Arc<CramIndex>,
+    Arc<RwLock<FxHashMap<(u64, usize), u64>>>,
+    Arc<Mutex<()>>,
+);
+
+static CRAM_INDEX_CACHE: Mutex<Vec<(CramCacheKey, CramCacheVal)>> = Mutex::new(Vec::new());
+
+fn cram_cache_key(path: &Path) -> Option<CramCacheKey> {
+    let meta = std::fs::metadata(path).ok()?;
+    Some((path.to_path_buf(), meta.len(), meta.modified().ok()))
+}
+
+pub(super) fn cache_cram_index(path: &Path, shared: &CramSiblings) {
+    let Some(key) = cram_cache_key(path) else {
+        return;
+    };
+    let Ok(mut cache) = CRAM_INDEX_CACHE.lock() else {
+        return;
+    };
+    cache.retain(|(k, _)| k.0 != key.0);
+    if cache.len() >= 8 {
+        cache.remove(0);
+    }
+    cache.push((
+        key,
+        (
+            Arc::clone(&shared.index),
+            Arc::clone(&shared.span_zero_ends),
+            Arc::clone(&shared.span_probe_lock),
+        ),
+    ));
+}
+
+fn take_cached_cram_index(path: &Path) -> Option<CramCacheVal> {
+    let key = cram_cache_key(path)?;
+    let mut cache = CRAM_INDEX_CACHE.lock().ok()?;
+    let pos = cache.iter().position(|(k, _)| *k == key)?;
+    Some(cache.remove(pos).1)
+}
 
 impl CramIndexedReader {
+    /// Opens `<cram_path>` reusing (and draining) the parsed `.crai` index and probed
+    /// `span == 0` bounds from an earlier [`Self::open`] of the same unchanged file (`frag_gc`),
+    /// without pinning resident `FASTA` contigs or changing public `Arc<IndexedFasta>` APIs.
+    pub(crate) fn open_reusing(cram_path: &Path, fasta_path: &Path) -> Result<Self, IoError> {
+        if let Some((index, span_zero_ends, span_probe_lock)) = take_cached_cram_index(cram_path) {
+            return Self::open_shared(CramSiblings {
+                path: cram_path.to_owned(),
+                index,
+                reference: CramReference::open(fasta_path)?,
+                containers: ContainerCache::default(),
+                lazy: ContainerCache::default(),
+                shared_edges: Arc::new(Mutex::new(None)),
+                span_zero_ends,
+                span_probe_lock,
+            });
+        }
+        Self::open(cram_path, fasta_path)
+    }
+
     /// Header-only fetch (`frag_gc`): decodes container headers + spans without reading the
     /// `FASTA` reference, rebuilding bases, or decompressing quality/name/tag blocks.
     pub fn fetch_intervals_headers<T: Send>(
@@ -132,10 +198,11 @@ impl CramIndexedReader {
     fn headers_mapped<T>(
         &self,
         (offset, raw): (u64, &RawContainer),
-        filter: WantFilter<'_>,
+        (ref_id, exact, skip): (usize, &[(u64, u64)], Option<cram_lite::RecordSkip<'_>>),
         hit: impl Fn(Option<usize>, Option<(u64, u64)>) -> bool,
         map: &(impl Fn(&BamRecord) -> Option<T> + Sync),
     ) -> Result<Vec<(crate::bgzf::VirtualOffset, T)>, IoError> {
+        let filter = DecodeFilter::Intervals(ref_id, exact, skip);
         if let Some(hdrs) = self.decode_cram_lite(raw, DecodeLevel::Headers, Some(filter))? {
             let mut items = Vec::new();
             let mut scratch = BamRecord::default();
@@ -238,7 +305,7 @@ impl CramIndexedReader {
         let hit = |id: Option<usize>, span: Option<(u64, u64)>| {
             id == Some(ref_id) && span.is_some_and(|s| overlaps_any(s, &exact))
         };
-        let want: WantFilter<'_> = (ref_id, &exact, filter.skip);
+        let want = DecodeFilter::Intervals(ref_id, &exact, filter.skip);
         for batch in plan.chunks(DECODE_BATCH) {
             let (containers, new) = self.load_lazy(batch, want)?;
             decoded += new;
@@ -321,10 +388,15 @@ impl CramIndexedReader {
             .lock()
             .map_err(|_| IoError::InvalidBam("container lock poisoned".to_owned()))?;
         if !kept.contains_key(&k) {
+            crate::io_stats::add_cram_kept_upgrade();
             let keep: FxHashSet<usize> = (0..lite.recs.len())
                 .filter(|&i| i == k || whole(lite.name(i)))
                 .collect();
-            if let Some(direct) = self.decode_cram_lite(&c.raw, DecodeLevel::Full, None)? {
+            if let Some(direct) = self.decode_cram_lite(
+                &c.raw,
+                DecodeLevel::Full,
+                Some(DecodeFilter::Indices(&keep)),
+            )? {
                 let mut nm = NmWindow::default();
                 for i in keep {
                     kept.insert(i, self.direct_full_record(&direct, i, &mut nm)?);
@@ -345,7 +417,7 @@ impl CramIndexedReader {
     fn load_lazy(
         &mut self,
         batch: &[Planned],
-        filter: WantFilter<'_>,
+        filter: DecodeFilter<'_>,
     ) -> Result<(Vec<Arc<LazyContainer>>, usize), IoError> {
         let mut slots = Vec::with_capacity(batch.len());
         for &(offset, end, edge) in batch {
@@ -391,8 +463,9 @@ impl CramIndexedReader {
     fn lazy_container(
         &self,
         raw: RawContainer,
-        want: Option<WantFilter<'_>>,
+        want: Option<DecodeFilter<'_>>,
     ) -> Result<LazyContainer, IoError> {
+        crate::io_stats::add_cram_lazy_container();
         let lite = if self.own_codecs {
             self.decode_cram_lite(&raw, DecodeLevel::Light, want)?
         } else {
@@ -511,11 +584,11 @@ impl CramIndexedReader {
         &self,
         raw: &RawContainer,
         level: DecodeLevel,
-        want: Option<WantFilter<'_>>,
+        want: Option<DecodeFilter<'_>>,
     ) -> Result<Option<LiteRecords>, IoError> {
         use std::io::{Error, ErrorKind};
         let decode = |contig: cram_lite::Contig<'_>| {
-            cram_lite::decode_container(raw.body(), &raw.landmarks, contig, level, want)
+            cram_lite::decode_container_filtered(raw.body(), &raw.landmarks, contig, level, want)
         };
         let missing = || Error::new(ErrorKind::NotFound, "missing reference");
         let window = |id: usize, (start, span): (u64, u64)| {
@@ -536,14 +609,12 @@ impl CramIndexedReader {
             let contig = |id: usize, _: (u64, u64)| {
                 let c = self.header.contigs().get(id).ok_or_else(missing)?;
                 let name = c.name.as_bytes();
-                let repo = match &self.current {
-                    Some((repo, current)) => {
-                        self.shared.reference.load(repo, current);
-                        repo.as_ref()
-                    }
-                    None => &self.shared.reference.repo,
-                };
-                Ok((repo.get(name).ok_or_else(missing)??, 1))
+                let repo = self.shared.reference.enter(id, c.len);
+                self.shared.reference.load(&repo, name);
+                let seq = repo.get(name).ok_or_else(missing)??;
+                drop(repo);
+                self.shared.reference.release();
+                Ok((seq, 1))
             };
             lite = decode(&contig);
         }
@@ -552,130 +623,6 @@ impl CramIndexedReader {
             Err(e) if e.kind() == ErrorKind::Unsupported => Ok(None),
             Err(e) => Err(e.into()),
         }
-    }
-
-    /// Streams unplaced records in parallel [`DECODE_BATCH`]-container batches in exact file
-    /// order; when `whole` is `Some`, decodes at `DecodeLevel::Light` and upgrades only records
-    /// accepted by `whole` to `DecodeLevel::Full`.
-    pub(super) fn for_each_unplaced_batched<F>(
-        &mut self,
-        whole: Option<WholePred<'_>>,
-        mut on_record: F,
-    ) -> Result<u64, IoError>
-    where
-        F: FnMut(&BamRecord) -> Result<(), IoError>,
-    {
-        let first = self
-            .shared
-            .index
-            .crai
-            .iter()
-            .find_map(|r| r.reference_sequence_id().is_none().then_some(r.offset()));
-        let Some(first) = first else {
-            return Ok(0);
-        };
-        // Unmapped records need no reference sequence.
-        self.current = None;
-        self.shared.reference.clear();
-        self.last = None;
-        crate::io_stats::add_fetch(1);
-        self.inner.get_mut().set_fill_end(None);
-        self.inner.get_mut().seek(std::io::SeekFrom::Start(first))?;
-        let mut n = 0_u64;
-        let mut eof = false;
-        while !eof {
-            let mut batch = Vec::with_capacity(DECODE_BATCH);
-            while batch.len() < DECODE_BATCH {
-                if let Some(raw) = self.read_next_container()? {
-                    batch.push(raw);
-                } else {
-                    eof = true;
-                    break;
-                }
-            }
-            if batch.is_empty() {
-                break;
-            }
-            let decoded: Vec<Vec<BamRecord>> = batch
-                .par_iter()
-                .map(|raw| self.decode_unplaced_container(raw, whole))
-                .collect::<Result<_, IoError>>()?;
-            for recs in decoded {
-                for rec in recs {
-                    n += 1;
-                    on_record(&rec)?;
-                }
-            }
-        }
-        crate::io_stats::add_records(None, usize::try_from(n).unwrap_or(usize::MAX));
-        Ok(n)
-    }
-
-    fn decode_unplaced_container(
-        &self,
-        raw: &RawContainer,
-        whole: Option<WholePred<'_>>,
-    ) -> Result<Vec<BamRecord>, IoError> {
-        if let Some(whole_fn) = whole
-            && self.own_codecs
-            && let Some(lite) = self.decode_cram_lite(raw, DecodeLevel::Light, None)?
-        {
-            return self.unplaced_from_lite(raw, &lite, whole_fn);
-        }
-        let container = self.decode_full(raw)?;
-        let mut out = Vec::new();
-        // As the `BAM` sweep: a placed unmapped read belongs to its contig's fetches.
-        self.for_each_hit(
-            &container,
-            |id, _| id.is_none(),
-            |_, rec| {
-                out.push(rec);
-                Ok(())
-            },
-        )?;
-        Ok(out)
-    }
-
-    fn unplaced_from_lite(
-        &self,
-        raw: &RawContainer,
-        lite: &LiteRecords,
-        whole: WholePred<'_>,
-    ) -> Result<Vec<BamRecord>, IoError> {
-        let keep: FxHashSet<usize> = lite
-            .recs
-            .iter()
-            .enumerate()
-            .filter(|&(k, r)| r.ref_id.is_none() && whole(lite.name(k)))
-            .map(|(k, _)| k)
-            .collect();
-        let mut full = FxHashMap::default();
-        if !keep.is_empty() {
-            if let Some(direct) = self.decode_cram_lite(raw, DecodeLevel::Full, None)? {
-                let mut nm = NmWindow::default();
-                for i in keep {
-                    full.insert(i, self.direct_full_record(&direct, i, &mut nm)?);
-                }
-            } else {
-                full = self.decode_records(raw, &keep)?;
-            }
-        }
-        let missing = || IoError::InvalidBam("light record out of range".to_owned());
-        let mut out = Vec::new();
-        for (k, r) in lite.recs.iter().enumerate() {
-            if r.ref_id.is_some() {
-                continue;
-            }
-            if let Some(rec) = full.remove(&k) {
-                out.push(rec);
-            } else {
-                let mut rec = BamRecord::default();
-                lite.fill_record(k, &mut rec).ok_or_else(missing)?;
-                rec.virtual_offset = synthetic_offset(&rec);
-                out.push(rec);
-            }
-        }
-        Ok(out)
     }
 }
 

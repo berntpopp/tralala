@@ -1,6 +1,8 @@
 //! Process-wide per-source `BAM` I/O counters, printed by the CLI under `TRL_DBG`. Debug only:
 //! nothing reads them back into a result, so they cannot affect output.
 
+use std::io::Write as _;
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed};
 
 /// Harvest phase an indexed `BAM` read is charged to.
@@ -144,6 +146,9 @@ pub(crate) fn add_read(bytes: usize) {
 /// Current counters of every source, in [`SOURCES`] order.
 #[must_use]
 pub fn snapshot() -> [(IoSource, IoCounts); SOURCES.len()] {
+    if dbg_enabled() {
+        log_cram_stats();
+    }
     SOURCES.map(|s| {
         let c = &COUNTS[s as usize];
         let v = |f: usize| c[f].load(Relaxed);
@@ -161,4 +166,169 @@ pub fn snapshot() -> [(IoSource, IoCounts); SOURCES.len()] {
             },
         )
     })
+}
+
+/// Process-wide `CRAM` decode counters for profiling (`TRL_DBG`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CramIoCounts {
+    /// Unplaced containers decoded in `for_each_unplaced_batched`.
+    pub unplaced_containers: u64,
+    /// Unplaced containers upgraded to `DecodeLevel::Full` (or full fallback).
+    pub unplaced_full_upgrades: u64,
+    /// Placed containers decoded in `lazy_container`.
+    pub placed_lazy_containers: u64,
+    /// Placed lazy containers upgraded in `kept_record`.
+    pub kept_record_upgrades: u64,
+    /// Bytes hashed by `normalized_md5`.
+    pub md5_bytes: u64,
+    /// Compressed bytes decoded by `rans_nx16`.
+    pub rans_nx16_in_bytes: u64,
+    /// Uncompressed bytes decoded by `rans_nx16`.
+    pub rans_nx16_out_bytes: u64,
+    /// Cumulative thread nanoseconds inside `rans_nx16::decode` (measured under `TRL_DBG`).
+    pub rans_nx16_ns: u64,
+    /// Compressed bytes decoded by `rans4x8` (measured under `TRL_DBG`).
+    pub rans_4x8_in_bytes: u64,
+    /// Uncompressed bytes decoded by `rans4x8` (measured under `TRL_DBG`).
+    pub rans_4x8_out_bytes: u64,
+}
+
+const CRAM_FIELDS: usize = 10;
+const C_UNP_CONT: usize = 0;
+const C_UNP_UPG: usize = 1;
+const C_LAZY_CONT: usize = 2;
+const C_KEPT_UPG: usize = 3;
+const C_MD5_BYTES: usize = 4;
+const C_NX16_IN: usize = 5;
+const C_NX16_OUT: usize = 6;
+const C_NX16_NS: usize = 7;
+const C_4X8_IN: usize = 8;
+const C_4X8_OUT: usize = 9;
+static CRAM: [AtomicU64; CRAM_FIELDS] = [const { AtomicU64::new(0) }; CRAM_FIELDS];
+static DBG_ON: OnceLock<bool> = OnceLock::new();
+static TIMING_ON: OnceLock<bool> = OnceLock::new();
+
+#[inline]
+pub(crate) fn dbg_enabled() -> bool {
+    *DBG_ON.get_or_init(|| std::env::var_os("TRL_DBG").is_some())
+}
+
+#[inline]
+pub(crate) fn timing_enabled() -> bool {
+    *TIMING_ON
+        .get_or_init(|| std::env::var_os("TRL_TIMING").is_some_and(|v| !v.is_empty() && v != "0"))
+}
+
+#[cfg(feature = "cram")]
+#[inline]
+fn add_cram(field: usize, n: u64) {
+    CRAM[field].fetch_add(n, Relaxed);
+}
+
+#[cfg(feature = "cram")]
+pub(crate) fn add_cram_unplaced_container() {
+    add_cram(C_UNP_CONT, 1);
+}
+
+#[cfg(feature = "cram")]
+pub(crate) fn add_cram_unplaced_upgrade() {
+    add_cram(C_UNP_UPG, 1);
+}
+
+#[cfg(feature = "cram")]
+pub(crate) fn add_cram_lazy_container() {
+    add_cram(C_LAZY_CONT, 1);
+}
+
+#[cfg(feature = "cram")]
+pub(crate) fn add_cram_kept_upgrade() {
+    add_cram(C_KEPT_UPG, 1);
+}
+
+#[cfg(feature = "cram")]
+pub(crate) fn add_cram_md5_bytes(bytes: usize) {
+    add_cram(C_MD5_BYTES, u64::try_from(bytes).unwrap_or(u64::MAX));
+}
+
+#[cfg(feature = "cram")]
+pub(crate) fn add_cram_rans_nx16(in_bytes: usize, out_bytes: usize, ns: u64) {
+    add_cram(C_NX16_IN, u64::try_from(in_bytes).unwrap_or(u64::MAX));
+    add_cram(C_NX16_OUT, u64::try_from(out_bytes).unwrap_or(u64::MAX));
+    add_cram(C_NX16_NS, ns);
+}
+
+#[cfg(feature = "cram")]
+pub(crate) fn add_cram_rans_4x8(in_bytes: usize, out_bytes: usize) {
+    add_cram(C_4X8_IN, u64::try_from(in_bytes).unwrap_or(u64::MAX));
+    add_cram(C_4X8_OUT, u64::try_from(out_bytes).unwrap_or(u64::MAX));
+}
+
+/// Counts decoded `rANS 4x8` (method 4) bytes in raw CRAM slice `src` under `TRL_DBG`.
+#[cfg(feature = "cram")]
+pub(crate) fn count_cram_rans4x8(src: &[u8], unread: &rustc_hash::FxHashSet<i32>) {
+    let mut s = crate::rans_nx16::Src(src);
+    let mut idx = 0_usize;
+    while !s.0.is_empty() {
+        let (Ok(method), Ok(ctype), Ok(cid)) = (s.u8(), s.u8(), crate::cram_blocks::itf8(&mut s))
+        else {
+            break;
+        };
+        let (Ok(comp), Ok(ulen)) = (
+            crate::cram_blocks::itf8(&mut s)
+                .and_then(|v| usize::try_from(v).map_err(|_| crate::rans_nx16::bad("len"))),
+            crate::cram_blocks::itf8(&mut s)
+                .and_then(|v| usize::try_from(v).map_err(|_| crate::rans_nx16::bad("len"))),
+        ) else {
+            break;
+        };
+        if s.take(comp.saturating_add(4)).is_err() {
+            break;
+        }
+        if idx > 0 && method == 4 && ulen > 0 && (ctype == 5 || !unread.contains(&cid)) {
+            add_cram_rans_4x8(comp, ulen);
+        }
+        idx += 1;
+    }
+}
+
+/// Current `CRAM` decode counters.
+#[must_use]
+pub fn cram_snapshot() -> CramIoCounts {
+    let v = |f: usize| CRAM[f].load(Relaxed);
+    CramIoCounts {
+        unplaced_containers: v(C_UNP_CONT),
+        unplaced_full_upgrades: v(C_UNP_UPG),
+        placed_lazy_containers: v(C_LAZY_CONT),
+        kept_record_upgrades: v(C_KEPT_UPG),
+        md5_bytes: v(C_MD5_BYTES),
+        rans_nx16_in_bytes: v(C_NX16_IN),
+        rans_nx16_out_bytes: v(C_NX16_OUT),
+        rans_nx16_ns: v(C_NX16_NS),
+        rans_4x8_in_bytes: v(C_4X8_IN),
+        rans_4x8_out_bytes: v(C_4X8_OUT),
+    }
+}
+
+fn log_cram_stats() {
+    let c = cram_snapshot();
+    if c == CramIoCounts::default() {
+        return;
+    }
+    let nx16_ms = tralala_core::num::u64_to_f64(c.rans_nx16_ns) / 1e6;
+    let _ = writeln!(
+        std::io::stderr().lock(),
+        "tralala: dbg: cram unplaced_containers={} unplaced_full_upgrades={} \
+         placed_lazy_containers={} kept_record_upgrades={} md5_bytes={} \
+         rans_nx16_in={} rans_nx16_out={} rans_nx16_cpu_ms={nx16_ms:.2} \
+         rans_4x8_in={} rans_4x8_out={}",
+        c.unplaced_containers,
+        c.unplaced_full_upgrades,
+        c.placed_lazy_containers,
+        c.kept_record_upgrades,
+        c.md5_bytes,
+        c.rans_nx16_in_bytes,
+        c.rans_nx16_out_bytes,
+        c.rans_4x8_in_bytes,
+        c.rans_4x8_out_bytes,
+    );
 }

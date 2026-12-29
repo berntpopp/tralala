@@ -1,12 +1,12 @@
 # CLI reference
 
-The help text below is copied from `tralala --help` and `tralala <subcommand> --help` (v0.7.0). Notes after
+The help text below is copied from `tralala --help` and `tralala <subcommand> --help` (v0.8.0). Notes after
 each block add what the help does not say.
 
 ## `tralala`
 
 ```text
-tralala 0.7.0
+tralala 0.8.0
 
 USAGE:
     tralala <SUBCOMMAND> [OPTIONS]
@@ -27,7 +27,7 @@ OPTIONS:
 ## `tralala call`
 
 ```text
-tralala 0.7.0
+tralala 0.8.0
 
 USAGE:
     tralala call (-r <BAM> | --fastq <FQ> [--fastq2 <FQ2>]) -f <FASTA> (-p <PACKS> | -c <CATALOG>) [OPTIONS]
@@ -37,7 +37,7 @@ OPTIONS:
         --fastq <FQ>              Input single-end / long-read or R1 FASTQ (.fq / .fq.gz)
         --fastq2 <FQ2>            Optional paired-end R2 FASTQ (.fq / .fq.gz)
     -f, --reference <FASTA>       Indexed reference FASTA (.fa + .fai)
-    -p, --packs <PATH>            Locus pack JSON file or directory of packs
+    -p, --packs <PATH>            Locus pack JSON file or directory of packs [env: TRALALA_PACKS]
     -c, --catalog <FILE>          External repeat catalog (TRGT, ExpansionHunter JSON, or BED)
         --catalog-format <FMT>    auto | pack | trgt | eh | bed [default: auto]
     -b, --build <BUILD>           Genome build key for packs [default: hg38]
@@ -46,7 +46,8 @@ OPTIONS:
         --assay <MODE>            auto | wgs | amplicon | capture | cas9 [default: auto]
         --pcr <MODE>              auto | pcr_free | pcr [default: auto]
     -s, --sample <NAME>           Sample name in every output [default: the reads' SM, else the file's name]
-    -o, --vcf <FILE>              Output VCFv4.2 file ('-' or omit for stdout)
+    -o, --vcf <FILE>              Output VCF file ('-' or omit for stdout)
+        --vcf-format <FMT>        4.2 | 4.5 | ga4gh [default: 4.2]
         --json <FILE>             Write structured JSON diagnostic report ('-' for stdout)
         --tsv <FILE>              Write per-locus summary TSV table ('-' for stdout)
     -t, --threads <N>             Worker threads [default: 1; at most 64 or the number of cores]
@@ -80,6 +81,12 @@ Notes:
 - `-r` and `--fastq` cannot be combined. Stdin (`-r -`) cannot be pooled with other `-r` inputs.
 - `-p` and `-c` can be combined; a pack replaces the catalogue lines for its locus
   ([catalogues and packs](../user-guide/catalogues-and-packs.md#packs-and-a-catalogue-together)).
+- **Guarded `$TRALALA_PACKS` fallback.** Across `call`, `validate-catalog`, `sinks`, and `report`, when
+  `-p` is omitted and no alternative locus source is given (`-c`, or `--all-motifs-up-to` in `sinks`), a
+  non-empty `TRALALA_PACKS` environment variable provides the packs path. Passing `-p` or `-c` explicitly
+  disables this fallback.
+- `--vcf-format` selects the VCF specification: `4.2` (default) writes VCFv4.2; `4.5` or `ga4gh` opts into
+  GA4GH VCFv4.5 (`<CNV:TR>`) output. See [output fields](output-fields.md#vcf).
 - `--sex` also accepts `f`, `m` and `xo`. `--tech` accepts `short` / `illumina` (`sr`), `ccs` (`hifi`) and
   `nanopore` (`ont`). `--assay` accepts `amp` (`amplicon`), `wes` (`capture`) and `puretarget` (`cas9`).
   `--pcr` accepts `pcr-free` and `pcrfree`. `--catalog-format` accepts `expansionhunter` (`eh`). Values are not
@@ -93,7 +100,7 @@ Notes:
 ## `tralala report`
 
 ```text
-tralala 0.7.0
+tralala 0.8.0
 
 USAGE:
     tralala report --json <CALL_JSON> --packs <PATH> -o <HTML> [OPTIONS]
@@ -103,7 +110,7 @@ Read plots need `call --read-evidence`.
 
 OPTIONS:
         --json <FILE>                 `tralala call --json` output
-    -p, --packs <PATH>                Locus packs of the call run: a directory or one pack file
+    -p, --packs <PATH>                Locus packs of the call run: a directory or one pack file [env: TRALALA_PACKS]
     -o, --out <FILE>                  Output HTML file
         --title <TEXT>                Page title [default: the sample name]
         --date <TEXT>                 Date shown in the header [default: none]
@@ -119,7 +126,7 @@ OPTIONS:
 ## `tralala sinks`
 
 ```text
-tralala 0.7.0
+tralala 0.8.0
 
 USAGE:
     tralala sinks -f <FASTA> (-p <PACKS> | -c <CATALOG> | --all-motifs-up-to <K>) [--min-bp <N>]
@@ -149,19 +156,20 @@ complements are one motif) to the catalogue's, so motifs outside the packs get s
 auto | pack | trgt | eh | bed (default auto).
 ```
 
-`-o` writes the BED (stdout when omitted). Pass it to `call --irr-sinks`. See
+`-o` writes the BED (stdout when omitted). When `-p`, `-c`, and `--all-motifs-up-to` are all omitted,
+`sinks` falls back to `$TRALALA_PACKS`. Pass the BED to `call --irr-sinks`. See
 [short reads](../user-guide/short-reads.md#in-repeat-pairs-parked-elsewhere-sink-tracts).
 
 ## `tralala validate-catalog` (alias `catalog`)
 
 ```text
-tralala 0.7.0
+tralala 0.8.0
 
 USAGE:
     tralala validate-catalog (-p <PACKS> | -c <CATALOG>) [-f <FASTA>] [-b <BUILD>] [-o <TSV>]
 
 OPTIONS:
-    -p, --packs <PATH>          Locus pack JSON file or directory of packs
+    -p, --packs <PATH>          Locus pack JSON file or directory of packs [env: TRALALA_PACKS]
     -c, --catalog <FILE>        External repeat catalog (TRGT, ExpansionHunter JSON, or BED)
         --catalog-format <FMT>  auto | pack | trgt | eh | bed [default: auto]
     -b, --build <BUILD>         Genome build key for packs [default: hg38]
@@ -177,7 +185,7 @@ from it. The TSV has one row per locus: `locus_id`, `chrom`, `start0`, `end`, `b
 ## `tralala profile` (alias `calibrate`)
 
 ```text
-tralala 0.7.0
+tralala 0.8.0
 
 USAGE:
     tralala profile -r <BAM> [-o <TSV>]
@@ -195,4 +203,4 @@ read counts per canonical motif: `canonical_motif`, `single_irr_reads`, `paired_
 
 ## `tralala version`
 
-Prints the version (`tralala 0.7.0`). `tralala -V` does the same.
+Prints the version (`tralala 0.8.0`). `tralala -V` does the same.

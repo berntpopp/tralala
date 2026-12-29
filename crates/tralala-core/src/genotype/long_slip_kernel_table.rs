@@ -26,6 +26,7 @@ impl LongSlipParams {
     pub const DEFAULT: Self = Self {
         ont_tau: 2.5,
         hifi_tau: 2.5,
+        phased_tau: 0.5,
         min_window_share: 0.75,
         candidate_units: 4,
         tail_decay: 0.5,
@@ -36,6 +37,8 @@ impl LongSlipParams {
         ],
         hifi_theta_prior: [0.1017, 0.2854, 0.4497, 0.1292, 0.0107, 0.0204, 0.0, 0.0028],
         hp_mismatch: 0.1,
+        max_domain_units: 60,
+        hifi_tail_rate: 1.5,
         ont: ONT,
         hifi: HIFI,
     };
