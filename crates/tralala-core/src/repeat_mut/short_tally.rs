@@ -20,6 +20,7 @@ struct FragTally {
     mut_max_q: Vec<u8>,
     mut_strands: Vec<u8>,
     wt_max_q: Vec<u8>,
+    interior_wt_max_q: Vec<u8>,
     wt_strands: Vec<u8>,
     minus_max_q: Vec<u8>,
     ctrl_plus_q: [u8; NUM_RUN_BUCKETS],
@@ -33,6 +34,7 @@ impl FragTally {
             &mut self.mut_max_q,
             &mut self.mut_strands,
             &mut self.wt_max_q,
+            &mut self.interior_wt_max_q,
             &mut self.wt_strands,
             &mut self.minus_max_q,
         ] {
@@ -48,6 +50,7 @@ impl FragTally {
             mut_max_q: vec![0; n_hyp],
             mut_strands: vec![0; n_hyp],
             wt_max_q: vec![0; n_hyp],
+            interior_wt_max_q: vec![0; n_hyp],
             wt_strands: vec![0; n_hyp],
             minus_max_q: vec![0; n_hyp],
             ctrl_plus_q: [0; NUM_RUN_BUCKETS],
@@ -63,6 +66,7 @@ pub(super) struct LocusTallySummary {
     pub(super) fwd_counts: Vec<u32>,
     pub(super) rev_counts: Vec<u32>,
     pub(super) wt_counts: Vec<u32>,
+    pub(super) interior_wt_counts: Vec<u32>,
     pub(super) wt_fwd_counts: Vec<u32>,
     pub(super) wt_rev_counts: Vec<u32>,
     pub(super) minus_counts: Vec<u32>,
@@ -81,6 +85,7 @@ impl LocusTallySummary {
             fwd_counts: vec![0; n_hyp],
             rev_counts: vec![0; n_hyp],
             wt_counts: vec![0; n_hyp],
+            interior_wt_counts: vec![0; n_hyp],
             wt_fwd_counts: vec![0; n_hyp],
             wt_rev_counts: vec![0; n_hyp],
             minus_counts: vec![0; n_hyp],
@@ -160,9 +165,16 @@ fn accumulate_read_kmers(
                     let phys_rc = (read_is_rc ^ idx_is_rc) ^ is_rev;
                     record_mut_hit(tally, usize::from(hyp_idx), q_win, phys_rc);
                 }
-                ShortKmerRole::WildType { hyp_idx, idx_is_rc } => {
+                ShortKmerRole::WildType {
+                    hyp_idx,
+                    idx_is_rc,
+                    interior,
+                } => {
                     let hi = usize::from(hyp_idx);
                     tally.wt_max_q[hi] = tally.wt_max_q[hi].max(q_win);
+                    if interior {
+                        tally.interior_wt_max_q[hi] = tally.interior_wt_max_q[hi].max(q_win);
+                    }
                     if q_win >= MIN_MIN_BASE_QUAL {
                         let phys_rc = (read_is_rc ^ idx_is_rc) ^ is_rev;
                         tally.wt_strands[hi] |= if phys_rc { 0b10 } else { 0b01 };
@@ -267,6 +279,9 @@ fn fold_fragment(t: &FragTally, out: &mut LocusTallySummary) {
             out.wt_counts[h] += 1;
             out.wt_fwd_counts[h] += u32::from((t.wt_strands[h] & 0b01) != 0);
             out.wt_rev_counts[h] += u32::from((t.wt_strands[h] & 0b10) != 0);
+        }
+        if t.interior_wt_max_q[h] >= MIN_MIN_BASE_QUAL {
+            out.interior_wt_counts[h] += 1;
         }
         if t.minus_max_q[h] >= MIN_MIN_BASE_QUAL {
             out.minus_counts[h] += 1;
