@@ -166,6 +166,34 @@ fn collect_ht_insert_weights(
     (hist, max_obs, n_used)
 }
 
+/// Upper tail cutoff `max(f99 + 3 * sd, 750)` of an empirical insert KDE before adding
+/// `pmf_floor`: past it, the floor decays exponentially so distant satellite `anchor_dist_bp`
+/// IRRs cannot accumulate `pmf_floor` mass across hundreds of bins (#59).
+fn empirical_floor_cutoff(pmf: &[f64], max_ins: usize) -> f64 {
+    let total: f64 = pmf[1..=max_ins].iter().sum();
+    if total <= 0.0 {
+        return 750.0;
+    }
+    let inv = 1.0 / total;
+    let (mut cdf, mut mean, mut f99) = (0.0_f64, 0.0_f64, max_ins);
+    for (x, &p) in pmf.iter().enumerate().take(max_ins + 1).skip(1) {
+        let q = p * inv;
+        cdf += q;
+        if f99 == max_ins && cdf >= 0.99 {
+            f99 = x;
+        }
+        mean += usize_to_f64(x) * q;
+    }
+    let var: f64 = pmf
+        .iter()
+        .enumerate()
+        .take(max_ins + 1)
+        .skip(1)
+        .map(|(x, &p)| (p * inv) * (usize_to_f64(x) - mean).powi(2))
+        .sum();
+    (usize_to_f64(f99) + 3.0 * var.max(25.0).sqrt()).max(750.0)
+}
+
 fn smooth_and_index_insert_pmf(
     raw_hist: &[f64],
     max_ins: usize,
@@ -183,8 +211,10 @@ fn smooth_and_index_insert_pmf(
         }
     } else {
         pmf = adaptive_kde(raw_hist, max_ins);
-        for slot in pmf.iter_mut().skip(1) {
-            *slot += raw_sum * pmf_floor;
+        let tail_cut = empirical_floor_cutoff(&pmf, max_ins);
+        for (x, slot) in pmf.iter_mut().enumerate().skip(1) {
+            let excess = (usize_to_f64(x) - tail_cut).max(0.0);
+            *slot += raw_sum * pmf_floor * (-0.05 * excess).exp();
         }
     }
     finalize_insert_tables(pmf, max_ins)
@@ -504,6 +534,25 @@ mod tests {
         let t = smooth_and_index_insert_pmf(&hist, 1_200, 400.0, 1e-7);
         let ratio = t.tables.pmf[1_009] / t.tables.pmf[967];
         assert!(ratio > 0.1, "pmf(1009)/pmf(967) = {ratio:e}");
+    }
+
+    /// #59: past `max(f99 + 3*sd, 750)` on an empirical insert fit, `pmf_floor` decays
+    /// exponentially so distant ranges do not accumulate floor mass while staying finite.
+    #[test]
+    fn empirical_pmf_floor_decays_past_far_tail_cutoff() {
+        let mut hist = vec![0.0_f64; 2_501];
+        for i in 0..200_usize {
+            hist[340 + (i * 29) % 120] += 1.0;
+        }
+        let fit = smooth_and_index_insert_pmf(&hist, 2_500, 400.0, 1e-7);
+        let far_mass = fit.tables.cdf[2_500] - fit.tables.cdf[1_249];
+        assert!(far_mass < 1e-12, "far_mass = {far_mass:e}");
+        assert!(fit.tables.pmf[2_500] > 0.0 && fit.tables.pmf[2_500].ln().is_finite());
+        assert!(
+            fit.tables.pmf[700] >= 5e-8,
+            "pmf(700) = {:e}",
+            fit.tables.pmf[700]
+        );
     }
 
     /// Long-read samples keep the long-read low-quality gate; short reads get the short one.

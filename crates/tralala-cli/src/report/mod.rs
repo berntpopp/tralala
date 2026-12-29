@@ -18,6 +18,9 @@ mod summary_tests;
 mod svg;
 #[cfg(test)]
 mod tests;
+mod vntrmut;
+#[cfg(test)]
+mod vntrmut_tests;
 
 use std::fs;
 use std::io::{self, Write};
@@ -55,7 +58,7 @@ Read plots need `call --read-evidence`.
 
 OPTIONS:
         --json <FILE>                 `tralala call --json` output
-    -p, --packs <PATH>                Locus packs of the call run: a directory or one pack file
+    -p, --packs <PATH>                Locus packs of the call run: a directory or one pack file [env: TRALALA_PACKS]
     -o, --out <FILE>                  Output HTML file
         --title <TEXT>                Page title [default: the sample name]
         --date <TEXT>                 Date shown in the header [default: none]
@@ -93,7 +96,9 @@ pub(crate) fn parse_report_subcommand(parser: &mut lexopt::Parser) -> Result<Com
     }
     Ok(Command::Report(ReportArgs {
         json: json.ok_or("missing required --json <CALL_JSON>")?,
-        packs: packs.ok_or("missing required --packs <PATH>")?,
+        packs: packs
+            .or_else(crate::cli::env_packs)
+            .ok_or("missing required --packs <PATH>")?,
         out: out.ok_or("missing required -o <HTML>")?,
         title,
         date,

@@ -543,3 +543,129 @@ fn a_read_past_the_contig_end_keeps_its_bases() -> TestResult {
     }
     Ok(())
 }
+
+/// Regression (#109): fetching a multi-contig container (`c1` + `c2`) in `(c1, c2)` vs `(c2, c1)`
+/// order yields identical full and light/kept records across both our decoder and `noodles`,
+/// resolving contig bases by slice `rid` rather than `self.current`.
+#[test]
+fn multi_contig_container_fetch_order_invariance_109() -> TestResult {
+    let dir = fixture_dir();
+    let (cram, fa) = (dir.join("multi.cram"), dir.join("multi.fa"));
+    let all = [(0, 3_000)];
+    let whole = |q: &[u8]| matches!(q, b"xcontig" | b"c2_pair" | b"same_eq" | b"um2");
+    let some = |r: &BamRecord| Some(r.clone());
+
+    for own in [true, false] {
+        let mut r_fwd = CramIndexedReader::open(&cram, &fa)?;
+        let mut r_rev = CramIndexedReader::open(&cram, &fa)?;
+        r_fwd.own_codecs = own;
+        r_rev.own_codecs = own;
+
+        let f_c1 = r_fwd.fetch_intervals_by_id(0, &all)?;
+        let f_c2 = r_fwd.fetch_intervals_by_id(1, &all)?;
+        let b_c2 = r_rev.fetch_intervals_by_id(1, &all)?;
+        let b_c1 = r_rev.fetch_intervals_by_id(0, &all)?;
+        assert!(!f_c1.is_empty() && !f_c2.is_empty());
+        assert_eq!(f_c1, b_c1, "full own={own} c1");
+        assert_eq!(f_c2, b_c2, "full own={own} c2");
+
+        let mut l_fwd = CramIndexedReader::open(&cram, &fa)?;
+        let mut l_rev = CramIndexedReader::open(&cram, &fa)?;
+        l_fwd.own_codecs = own;
+        l_rev.own_codecs = own;
+        let lite_fwd_c1 = l_fwd.fetch_intervals_lite(0, &all, &some, &whole)?;
+        let lite_fwd_c2 = l_fwd.fetch_intervals_lite(1, &all, &some, &whole)?;
+        let lite_rev_c2 = l_rev.fetch_intervals_lite(1, &all, &some, &whole)?;
+        let lite_rev_c1 = l_rev.fetch_intervals_lite(0, &all, &some, &whole)?;
+        assert_eq!(lite_fwd_c1, lite_rev_c1, "lite own={own} c1");
+        assert_eq!(lite_fwd_c2, lite_rev_c2, "lite own={own} c2");
+    }
+    Ok(())
+}
+
+fn write_two_contig_fallback_sam(dir: &Path) -> Result<(PathBuf, PathBuf), std::io::Error> {
+    let mut x = 0x55aa_1090_cafe_u64;
+    let (r1, r2) = (bases(&mut x, 1_000), bases(&mut x, 1_000));
+    let (fa, sam) = (dir.join("m109.fa"), dir.join("m109.sam"));
+    std::fs::write(
+        &fa,
+        format!(
+            ">c1\n{}\n>c2\n{}\n",
+            String::from_utf8_lossy(&r1),
+            String::from_utf8_lossy(&r2)
+        ),
+    )?;
+    let mut text = format!(
+        "@HD\tVN:1.6\tSO:coordinate\n{}{}",
+        sq_line("c1", &r1),
+        sq_line("c2", &r2)
+    );
+    let q = "I".repeat(50);
+    for (cname, rseq) in [("c1", &r1), ("c2", &r2)] {
+        for (i, at) in [100_usize, 300, 981].iter().enumerate() {
+            let mut seq = rseq[at - 1..(at + 49).min(1_000)].to_vec();
+            seq.resize(50, b'G');
+            let _ = writeln!(
+                text,
+                "{cname}_r{i}\t0\t{cname}\t{at}\t60\t50M\t*\t0\t0\t{}\t{q}",
+                String::from_utf8_lossy(&seq)
+            );
+        }
+    }
+    std::fs::write(&sam, text)?;
+    Ok((fa, sam))
+}
+
+/// Regression (#109): a multi-slice multi-contig container (`c1` slice + `c2` slice in one
+/// container, including a read past contig end triggering whole-contig fallback) is invariant
+/// to `(c1, c2)` vs `(c2, c1)` fetch order under both `cram_lite` and `noodles` (`bzip2`).
+#[test]
+fn multi_slice_multi_contig_fallback_order_invariance_109() -> TestResult {
+    if !samtools_ready("multi_slice_multi_contig_fallback_order_invariance_109")? {
+        return Ok(());
+    }
+    let dir = std::env::temp_dir().join(format!("tralala_cram_109_{}", std::process::id()));
+    let _guard = TempDir(dir.clone());
+    std::fs::create_dir_all(&dir)?;
+    let (fa, sam) = write_two_contig_fallback_sam(&dir)?;
+    let (fa_s, sam_s) = (fa.to_str().ok_or("fa")?, sam.to_str().ok_or("sam")?);
+    samtools(&["faidx", fa_s])?;
+    let all = [(0, 1_000)];
+    let whole = |qn: &[u8]| qn.ends_with(b"r2");
+    let some = |r: &BamRecord| Some(r.clone());
+    for (tag, fmt) in [
+        (
+            "lite",
+            "cram,version=3.0,seqs_per_slice=3,slices_per_container=2",
+        ),
+        (
+            "bz2",
+            "cram,version=3.0,seqs_per_slice=3,slices_per_container=2,use_bzip2=1,use_rans=0",
+        ),
+    ] {
+        let cram = dir.join(format!("{tag}.cram"));
+        let cram_s = cram.to_str().ok_or("cram")?;
+        let args = [
+            "view",
+            "-C",
+            "-T",
+            fa_s,
+            "--output-fmt",
+            fmt,
+            "-o",
+            cram_s,
+            sam_s,
+        ];
+        samtools(&args)?;
+        samtools(&["index", cram_s])?;
+        let mut fwd = CramIndexedReader::open(&cram, &fa)?;
+        let mut rev = CramIndexedReader::open(&cram, &fa)?;
+        let f0 = fwd.fetch_intervals_lite(0, &all, &some, &whole)?;
+        let f1 = fwd.fetch_intervals_lite(1, &all, &some, &whole)?;
+        let r1 = rev.fetch_intervals_lite(1, &all, &some, &whole)?;
+        let r0 = rev.fetch_intervals_lite(0, &all, &some, &whole)?;
+        assert_eq!(f0, r0, "{tag} c1");
+        assert_eq!(f1, r1, "{tag} c2");
+    }
+    Ok(())
+}

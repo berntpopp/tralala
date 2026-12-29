@@ -496,28 +496,21 @@ fn tbc1d7_alleles_at_30x_are_exact() -> TestResult {
     Ok(())
 }
 
-/// ponytail: KNOWN FAIL, left ignored (WS-3Y). The long allele with the LONGER internal run is
-/// undercounted, more so the larger the difference: (7,16)/(12,25) calls 23-24 and
-/// (7,16)/(17,25) 21-23, while the control (7,16)/(7,25) is 25 and (12,16)/(7,25) is exact.
-/// WS-3V2 diagnosis (per-class log-likelihood, seed 1): not a run-state scoring bug. No read
-/// shows the long allele's count: from the 5' flank, anchor + 36 + 24 + 75 bp > 150 (partials
-/// stop at 21 units), and the 3' flank is 163 bp of literal `tail` away. Partials are flat for
-/// every count >= 21 (-78.667 at 21..30); the count then rests on spanning pairs, whose fit
-/// peaks at 22 (seeds 1-6: 19-23; the passing control too: 20-24, pinned there by partials
-/// that read the whole body). Fix needs a new evidence path (the `tail` literal as an anchor).
-/// WS-4A (seed 1, `gc_ratio` forced 1, truth 25 vs MAP 23): not the spanning term. Its class
-/// nets +0.15 for truth against its own expected count; the expected total is the culprit:
-/// `integrated_local_rate` scores the spacer and 163 bp `tail` as pure repeat, so it expects
-/// 466 local fragments where 186 are seen (112 anchored `IRR`s for the long allele, 20 seen).
-/// The shared Gamma-Poisson depth factor drops to 0.43 and the `IRR` class's expected growth
-/// with length pulls the count low (span -1.85, airr +1.13, count -0.87: -1.59).
+/// `DBQD2_XYLT1` long allele with a longer uncounted internal run: `non_repeat_bp` excludes the
+/// non-repeat `spacer` (24 bp) and `tail` (163 bp) from in-repeat expected counts while keeping
+/// full `len_bp` for spanning/partial geometry. `(7,16)/(12,25)` is exact (`[16, 25]` across all
+/// seeds, was `23-24`); `(7,16)/(17,25)` (150 bp before `tail`, zero closing 150 bp reads, pure
+/// spanning-pair sizing) is unbiased within 1 unit (`24..=26`, was `21-23`).
 #[test]
-#[ignore = "WS-3V2: no read reaches the long allele's body end; count rests on spanning pairs"]
 fn xylt1_long_allele_with_longer_internal_run_is_exact() -> TestResult {
-    for (a, b) in [((7, 16), (12, 25)), ((7, 16), (17, 25))] {
-        for got in pack_repcns("DBQD2_XYLT1", xylt1, (a, b))? {
-            assert_eq!(got, vec![16, 25], "{a:?}/{b:?}");
-        }
+    for got in pack_repcns("DBQD2_XYLT1", xylt1, ((7, 16), (12, 25)))? {
+        assert_eq!(got, vec![16, 25], "(7, 16)/(12, 25)");
+    }
+    for got in pack_repcns("DBQD2_XYLT1", xylt1, ((7, 16), (17, 25)))? {
+        assert!(
+            got.len() == 2 && got[0] == 16 && got[1].abs_diff(25) <= 1,
+            "(7, 16)/(17, 25): {got:?}"
+        );
     }
     Ok(())
 }
@@ -584,5 +577,60 @@ fn arx_equal_length_alleles_keep_their_own_motif_counts() -> TestResult {
         let got = call(locus.clone(), &hom, seed);
         assert_eq!(got, [(16, vec![5, 10, 1]), (16, vec![5, 10, 1])], "{seed}");
     }
+    Ok(())
+}
+
+/// #59: 25 satellite anchored IRRs at an implausible `anchor_dist_bp = 1100` (far past the
+/// empirical `f99 + 3*sd`) must not accumulate `pmf_floor` mass over hundreds of bins to turn
+/// a normal homozygous `24/24` ATCC locus into a false expansion.
+#[test]
+fn implausible_anchor_dist_irrs_do_not_call_false_expansion() -> TestResult {
+    let mut locus = tralala_core::catalog::parse_trgt_catalog(
+        "chr13\t2000\t2096\tID=T59;MOTIFS=ATCC;STRUC=(ATCC)n\n",
+    )?
+    .remove(0);
+    let ref_body = b"ATCC".repeat(24);
+    let mut rng = RngStream::new(59, "ISSUE59_FLANK");
+    let (left, right) = (random_seq(FLANK, &mut rng), random_seq(FLANK, &mut rng));
+    locus.start0 = FLANK as u64;
+    locus.end = (FLANK + ref_body.len()) as u64;
+    let window = [left.as_slice(), &ref_body, &right].concat();
+    let ref_ctx = LocusRefContext::from_window(&locus, 0, &window)?;
+    let mut rr = RngStream::new(59, "ISSUE59_READS");
+    let mut reads = Vec::new();
+    for h in 0..2 {
+        let tiles = tile(
+            (&left, &right),
+            (&ref_body, ref_body.len()),
+            &format!("h{h}"),
+            &mut rr,
+        );
+        reads.extend(tiles.chunks(2).step_by(8).flatten().cloned());
+    }
+    let irr_seq = b"ATCC".repeat(38)[..READ_LEN].to_vec();
+    let anc_pos = FLANK - 1_100;
+    let anc_i64 = i64::try_from(anc_pos)?;
+    let loc_i64 = i64::try_from(FLANK)?;
+    for k in 0..25_usize {
+        let qn = format!("sat_{k}").into_bytes();
+        let mut anc = read(
+            &left[anc_pos..anc_pos + READ_LEN],
+            anc_i64,
+            0x61,
+            (loc_i64, 0),
+        );
+        let mut irr = read(&irr_seq, loc_i64, 0x95, (anc_i64, 0));
+        (anc.qname, irr.qname) = (qn.clone(), qn);
+        (irr.mapq, irr.cigar_ops) = (0, Vec::new());
+        reads.extend([anc, irr]);
+    }
+    let mut cfg = GenotypeConfig::default();
+    cfg.short_model.default_max_insert_bp = 2_500;
+    let got: Vec<u32> = genotype_locus(&locus, &ref_ctx, &reads, &cfg, None)
+        .alleles
+        .into_iter()
+        .map(|a| a.repcn)
+        .collect();
+    assert_eq!(got, vec![24, 24], "got {got:?}");
     Ok(())
 }

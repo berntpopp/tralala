@@ -1,41 +1,54 @@
 # Documentation
 
-Pick the part that matches what you want to do. Commands are taken from `tralala --help` for the current
-release. Field names in the reference pages are copied from the code that writes them.
+Find the guide or reference page for your task. Commands match `tralala --help` for the current release,
+and field descriptions match the output writers in the source tree. See also the project
+[README](../README.md), [contributing guide](../CONTRIBUTING.md), and [security policy](../SECURITY.md).
 
-## User guide: run the caller
+## Getting started and user guide
 
-| Page | What it helps you do |
+| Page | Purpose |
 | --- | --- |
-| [Installation](user-guide/installation.md) | Build the binary, turn on CRAM, pick a CPU target |
-| [Short reads](user-guide/short-reads.md) | Call Illumina-type WGS, exome/capture, amplicon and FASTQ data |
-| [Long reads](user-guide/long-reads.md) | Call PacBio HiFi and ONT data, including Cas9-targeted runs |
-| [Catalogues and packs](user-guide/catalogues-and-packs.md) | Choose loci: locus packs, TRGT / ExpansionHunter / BED catalogues, large catalogues |
-| [CRAM](user-guide/cram.md) | Read CRAM files natively or stream them as BAM |
-| [Sex and karyotype](user-guide/sex-inference.md) | Understand `--sex auto` and know when to set `--sex` |
-| [Review report](user-guide/review-page.md) | Make and read the `tralala report` HTML page |
-| [Known limits](user-guide/known-limits.md) | Cases the current release can get wrong |
+| [Installation](user-guide/installation.md) | Install prebuilt binaries, run the GHCR container, check CPU/glibc floors, or build from source |
+| [Short reads](user-guide/short-reads.md) | Call Illumina-type WGS, capture/exome, amplicon, and alignment-free FASTQ data |
+| [Long reads](user-guide/long-reads.md) | Call PacBio HiFi, CLR, and ONT data, including Cas9-targeted runs and genome-wide catalogues |
+| [Catalogues and packs](user-guide/catalogues-and-packs.md) | Use curated locus packs, `$TRALALA_PACKS`, and TRGT / ExpansionHunter / BED catalogues |
+| [CRAM](user-guide/cram.md) | Read indexed CRAM 3.0/3.1 natively or stream CRAM as BAM |
+| [Sex and karyotype](user-guide/sex-inference.md) | Understand `--sex auto` and when to pass `--sex` explicitly |
+| [Review report](user-guide/review-page.md) | Build, redact, and interpret the offline `tralala report` HTML page |
+| [Known limits](user-guide/known-limits.md) | Edge cases and failure modes in the current release |
+| [VCF formats](user-guide/vcf-formats.md) | Choose between default VCFv4.2 and opt-in GA4GH VCFv4.5 (`<CNV:TR>`) output |
 
-## Reference: look something up
+## Reference
 
-| Page | Contents |
+| Page | Purpose |
 | --- | --- |
-| [CLI](reference/cli.md) | Every subcommand and option, with defaults |
-| [Output fields](reference/output-fields.md) | VCF `INFO` / `FORMAT` / `ALT`, `##tralala_*` header lines, TSV columns, JSON keys |
-| [Filters and flags](reference/filters-and-flags.md) | Every `FILTER` value and every `STR_FLAGS` value, and when each is set |
-| [Model parameters](reference/model-parameters.md) | `--model-params`: file format, sections, where each default is written down |
+| [CLI](reference/cli.md) | Every subcommand, option, default, and environment variable |
+| [Output fields](reference/output-fields.md) | VCF `INFO` / `FORMAT` / `ALT` / `FILTER` headers, TSV columns, and JSON keys |
+| [Filters and flags](reference/filters-and-flags.md) | When each `FILTER` and `STR_FLAGS` value is set |
+| [Model parameters](reference/model-parameters.md) | `--model-params` JSON format, nested sections, and default locations |
 
-## Development: change the code
+## Architecture and design
 
-The [developer guide](development/README.md) covers building, testing, the quality gates and releases.
-[`../AGENTS.md`](../AGENTS.md) lists the rules every change must meet.
-
-## Design records and research
-
-| Page | Contents |
+| Page | Purpose |
 | --- | --- |
-| [Design index](design/README.md) | Architecture, decision records (ADRs) and design specs |
-| [Research index](research/README.md) | Background research and the archived improvement-loop history |
+| [Design index](design/README.md) | Architecture spec, ADRs, and historical feature designs |
+| [Architecture](design/architecture.md) | Core crates, 2-bit encoding, repeat grammar, genotyping models, and output contract |
 
-Design records were written when a feature was planned. Where a record and the code differ, the code and the user
-guide are current.
+Design records reflect planning-time decisions. Where a design record differs from the code, the code and
+the user guide take precedence.
+
+## Development
+
+| Page | Purpose |
+| --- | --- |
+| [Developer guide](development/README.md) | Workspace layout, quality budgets, local and cluster gates, golden tests, and determinism |
+| [Adding a locus pack](development/locus-packs.md) | Vendor upstream packs and schema, regenerate sinks, and validate changes |
+| [Releasing](development/releasing.md) | Bump versions, run release workflows, publish GHCR images, and verify assets |
+
+Every code change must follow [`CONTRIBUTING.md`](../CONTRIBUTING.md) and [`AGENTS.md`](../AGENTS.md).
+
+## Archived research
+
+| Page | Purpose |
+| --- | --- |
+| [Research index](research/README.md) | Note on pruned internal exploratory logs; formal records live in [`design/`](design/README.md) |

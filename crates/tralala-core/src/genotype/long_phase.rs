@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 
 use crate::automaton::{DecompositionResult, UnitSpanRecord};
 use crate::catalog::{ChromClass, Karyotype, LocusSpec};
+use crate::genotype::long::gq::hom_dropout_gq;
 use crate::genotype::long_slip_kernel;
 use crate::genotype::params::ShortModelParams;
 use crate::genotype::types::{AssayMode, TechMode};
@@ -457,19 +458,30 @@ pub(crate) fn margin_gq(margin: f64, phred_scale: f64) -> u32 {
     gq.min(f64_to_u32_clamped(phred.round()))
 }
 
-/// An unphased split judged by read lengths alone with the real-read slip kernel (#106); `None`
-/// leaves it to the `BIC` rule (two branches, or outside the kernel's domain).
+/// A close split (`!has_phase_evidence`, or phased `|mu0 - mu1| <= 2` that is neither an
+/// equal-length sequence het nor a `#95` shared-mode hom) judged by the real-read slip kernel
+/// (#106); `None` leaves it to the `BIC` rule.
 fn length_only_phase(
     obs: &[SpanningLongObs],
     locus: &LocusSpec,
-    (c0, c1): (&ClusterParams, &ClusterParams),
-    mode: (TechMode, AssayMode),
+    k2: &TwoClusters,
+    (mode, use_meth, has_phase_evidence): ((TechMode, AssayMode), bool, bool),
     p: &ShortModelParams,
 ) -> Option<PhaseAssignment> {
+    let (c0, c1) = (&k2.2, &k2.3);
+    let close_phased = has_phase_evidence
+        && (c0.mu_units - c1.mu_units).abs() <= 2.0
+        && !equal_units(c0, c1)
+        && !modes::shared_majority_mode(obs, (c0, c1), (use_meth, p.long_het_shared_mode_share));
+    if (has_phase_evidence && !close_phased) || c0.modal_branch != c1.modal_branch {
+        return None;
+    }
     let mus = (c0.mu_units, c1.mu_units);
-    (c0.modal_branch == c1.modal_branch)
-        .then(|| long_slip_kernel::kernel_phase(obs, locus, (mode, mus), p))
-        .flatten()
+    let mut phase = long_slip_kernel::kernel_phase(obs, locus, (mode, mus, has_phase_evidence), p)?;
+    if has_phase_evidence && phase.is_heterozygous {
+        phase.resp_h0.clone_from(&k2.1);
+    }
+    Some(phase)
 }
 
 /// `(log-likelihood, responsibilities, cluster 0, cluster 1)` of an `EM` run.
@@ -559,7 +571,7 @@ fn decide_two_cluster_phase(
     } else {
         delta_ll - bic_threshold
     };
-    let gq = decision_gq(margin, one_length, p);
+    let gq = decision_gq(margin, one_length, is_het, p);
     let ratio = p.long_phase_somatic_sd_ratio;
     let resp_h0 = is_het.then(|| somatic::refit_wide_split(so, resp, mode, (use_meth, ratio)));
     PhaseAssignment {
@@ -582,7 +594,11 @@ pub(crate) fn phase_diploid_spanning(
         return PhaseAssignment {
             is_heterozygous: false,
             resp_h0: vec![1.0; n],
-            gq: if n == 1 { 25 } else { 0 },
+            gq: if n == 1 {
+                25_u32.min(hom_dropout_gq(obs))
+            } else {
+                0
+            },
         };
     }
     // Any karyotype with two or more X copies carries an inactive, methylated X (which part of
@@ -605,12 +621,11 @@ pub(crate) fn phase_diploid_spanning(
         return PhaseAssignment {
             is_heterozygous: false,
             resp_h0: ones,
-            gq: 40,
+            gq: 40_u32.min(hom_dropout_gq(obs)),
         };
     };
     let has_phase_evidence = clusters_differ_in_phase(&k2.2, &k2.3, use_meth);
-    if !has_phase_evidence
-        && let Some(phase) = length_only_phase(obs, locus, (&k2.2, &k2.3), mode, p)
+    if let Some(phase) = length_only_phase(obs, locus, &k2, (mode, use_meth, has_phase_evidence), p)
     {
         return phase;
     }
@@ -630,7 +645,10 @@ fn equal_units(c0: &ClusterParams, c1: &ClusterParams) -> bool {
 /// [`margin_gq`] of a two-cluster fit. The margin caps a decision between lengths only: where two
 /// proven haplotypes share `one_length`, the gain comes from the flank `SNV`s or haplotags, and
 /// that it is near the threshold says nothing against the sizes.
-fn decision_gq(margin: f64, one_length: bool, p: &ShortModelParams) -> u32 {
+fn decision_gq(margin: f64, one_length: bool, is_het: bool, p: &ShortModelParams) -> u32 {
+    if one_length && !is_het {
+        return 99;
+    }
     let phred_scale = if one_length {
         0.0
     } else {

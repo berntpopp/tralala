@@ -224,7 +224,7 @@ mod tests {
         let ref_ctx = LocusRefContext {
             win_start0: 100,
             win_end0: 120,
-            ref_window: FLANK.to_vec(),
+            ref_window: FLANK.to_vec().into(),
             ref_bases: Vec::new(),
             has_pad_base: false,
         };

@@ -16,6 +16,9 @@ use crate::genotype::long_phase::SpanningLongObs;
 use crate::genotype::params::ShortModelParams;
 use crate::genotype::types::{LocusJob, RawReadRecord};
 
+#[path = "long_boundary_snap.rs"]
+mod long_boundary_snap;
+
 /// Fewest repeat bases a read must end in to be a censored observation.
 pub(super) const MIN_CENSORED_TAIL_BP: usize = 150;
 
@@ -174,7 +177,8 @@ fn classify_one_long_read(
     {
         return (None, None);
     }
-    let hit = locate_read_anchors_memo(r, job.ref_ctx, (job.locus, short_model, memo, contig));
+    let mut hit = locate_read_anchors_memo(r, job.ref_ctx, (job.locus, short_model, memo, contig));
+    long_boundary_snap::snap_boundaries(&mut hit, job.locus, job.ref_ctx);
     if let (Some(le), Some(rs)) = (hit.left_end, hit.right_start)
         && le <= rs
     {

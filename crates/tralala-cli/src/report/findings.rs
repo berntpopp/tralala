@@ -15,6 +15,9 @@ const MAX_LISTED_MOTIFS: usize = 4;
 
 /// The classification of a locus in words, with its colour.
 pub(super) fn classification(l: &Locus) -> (String, &'static str) {
+    if let Some(v) = super::vntrmut::classification(l) {
+        return v;
+    }
     if l.not_assessable() {
         return ("Not assessable".to_owned(), "#6B7280");
     }
@@ -49,7 +52,8 @@ pub(super) fn classification(l: &Locus) -> (String, &'static str) {
 /// Whether a locus needs no attention: classified normal, without flags and, where the `JSON`
 /// records it, with `FILTER=PASS`.
 pub(super) fn plainly_normal(l: &Locus) -> bool {
-    l.str_zyg.as_deref() == Some("unaffected") && l.flags().is_empty() && !l.not_assessable()
+    (l.str_zyg.as_deref() == Some("unaffected") && l.flags().is_empty() && !l.not_assessable())
+        || super::vntrmut::plainly_normal_vntr(l)
 }
 
 /// A genotyped catalogue line without a pack: not a finding, as nothing could classify it.
@@ -60,6 +64,9 @@ fn unclassified_line(l: &Locus) -> bool {
 /// Rank of a locus that is not plainly normal: findings `0..=4` (pathogenic, risk, carrier,
 /// inconclusive, not classified), then notes (not assessable, normal with a flag).
 fn severity(l: &Locus) -> u8 {
+    if let Some(rank) = super::vntrmut::severity(l) {
+        return rank;
+    }
     if l.not_assessable() {
         return 5;
     }
@@ -311,6 +318,9 @@ pub(super) fn flag_text(flag: &str) -> Option<(String, &'static str)> {
         let band = band.to_lowercase().replace('_', " ");
         return Some((what.replace("{}", &band), next));
     }
+    if let Some(v) = super::vntrmut::flag_text(flag) {
+        return Some(v);
+    }
     let name = super::model::flag_of_filter(flag);
     let (_, what, next) = FLAGS.iter().find(|f| f.0 == name)?;
     Some(((*what).to_owned(), next))
@@ -354,6 +364,11 @@ fn explained(l: &Locus, pack: Option<&Pack>) -> Vec<(String, String, &'static st
             && let Some(n) = l.both_alleles_ge
         {
             let _ = write!(what, " Both alleles are at least {n} units long.");
+        }
+        if f.starts_with("MOSAIC_")
+            && let Some(shares) = super::vntrmut::mosaic_share_text(&l.mosaic_frac)
+        {
+            what = what.replace("its share is not assessed here", &format!("share {shares}"));
         }
         out.push((f.clone(), what, next));
     }
@@ -470,8 +485,10 @@ fn finding_list(
     for &(_, l) in loci {
         let (class, colour) = classification(l);
         let reasons = explained(l, packs.get(&l.locus_id));
-        let reason = if l.not_assessable() {
-            NOT_ASSESSABLE.to_owned()
+        let reason = if let Some(v) = super::vntrmut::finding_reason(l) {
+            v
+        } else if l.not_assessable() {
+            super::vntrmut::not_assessable_reason(l).unwrap_or_else(|| NOT_ASSESSABLE.to_owned())
         } else if reasons.is_empty() {
             band_reason(l)
         } else {
@@ -586,7 +603,7 @@ pub(super) fn methods(
     let rows = [
         ("Assay", format!("{}; assay {}", esc(&tech), esc(assay))),
         ("Read counts", "<b>Spanning</b>: reads (or read pairs) that enclose the whole repeat with flank on both sides; they size an allele directly. <b>In repeat</b>: reads ending inside the repeat, or pairs with a mate in it; they show an allele is at least that long. <b>Pooled</b>: in-repeat read pairs with no locus of their own, pooled genome-wide by motif and shared among loci; a count only, with no per-read size.".to_owned()),
-        ("Not assessed", "DNA methylation; the interruption type, unless an allele class names it; mosaic fraction; VNTRs (e.g. MUC1) on short reads.".to_owned()),
+        ("Not assessed", "Clinical interpretation of DNA methylation (CpG methylation is reported as measured, not interpreted); repeat architecture without multi-read spanning consensus or in degenerate (GCN)n tracts; unvalidated mosaic fraction precision (shown as estimated); VNTR repeat lengths (e.g. MUC1) on short reads (intra-repeat dupC-class mutations are screened when interior depth is sufficient).".to_owned()),
         ("Size ranges", size_ranges),
         ("Population", format!("{} size distributions from the packs.", esc(&pops))),
         ("Use", "Research use only; not for clinical decisions without confirmation.".to_owned()),

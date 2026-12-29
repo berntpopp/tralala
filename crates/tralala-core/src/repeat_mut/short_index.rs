@@ -8,7 +8,7 @@ use crate::repeat_mut::edit_norm::canonicalize_unit_mutation;
 use crate::repeat_mut::short_kmer_scan::{
     BuildEnv, add_bucketed_control_homopolymers, build_boundary_groups, build_minus_one_seq,
     collect_unit_mut_kmers, collect_wt_and_decoy_filter, compute_chain_topology, dedup_unit_slices,
-    push_mut_template, register_wt_and_minus_for_unit,
+    push_mut_template, register_wt_and_minus_for_unit, tag_interior_wt_kmers,
 };
 use crate::repeat_mut::short_tpl::{MutantUnitTemplate, UnitFlankBank};
 use crate::repeat_mut::{VntrMutTier, VntrMutationCall};
@@ -21,9 +21,19 @@ pub(crate) const NUM_RUN_BUCKETS: usize = 9;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ShortKmerRole {
     Boundary(u16),
-    Mutant { hyp_idx: u16, ctx_idx: u16 },
-    HeadMutant { hyp_idx: u16, idx_is_rc: bool },
-    WildType { hyp_idx: u16, idx_is_rc: bool },
+    Mutant {
+        hyp_idx: u16,
+        ctx_idx: u16,
+    },
+    HeadMutant {
+        hyp_idx: u16,
+        idx_is_rc: bool,
+    },
+    WildType {
+        hyp_idx: u16,
+        idx_is_rc: bool,
+        interior: bool,
+    },
     MinusSlip(u16),
     ControlPlus(u8),
     ControlWt(u8),
@@ -111,6 +121,7 @@ pub struct ShortRepeatMutIndex {
     pub(crate) num_novel_hypotheses: usize,
     pub(crate) head_edits: Vec<HeadEdit>,
     pub(crate) filter_set: FxHashSet<u64>,
+    pub(crate) interior_wt_frac: Option<f64>,
     /// The primary repeat's id and the units its novel tier searches.
     novel_seg: (String, Vec<bool>),
     valid_next: Vec<Vec<usize>>,
@@ -545,6 +556,7 @@ impl ShortRepeatMutIndex {
             return None;
         }
         add_bucketed_control_homopolymers(&mut env);
+        let interior_wt_frac = tag_interior_wt_kmers(units, trans_ln_sparse, &mut env);
         Some(Self {
             k,
             kmer_roles: env.roles,
@@ -556,6 +568,7 @@ impl ShortRepeatMutIndex {
             num_novel_hypotheses,
             head_edits: env.head_edits,
             filter_set: env.filter_set,
+            interior_wt_frac,
             novel_seg: (seg_id.clone(), searched),
             valid_next: env.topo.valid_next,
         })

@@ -37,6 +37,7 @@ use cram_io::{
 #[path = "cram_lazy.rs"]
 mod cram_lazy;
 use cram_lazy::LazyContainer;
+pub(crate) use cram_lazy::normalized_md5;
 
 /// Reference bases read ahead to count `NM` over a container's records.
 const NM_WINDOW_BP: u64 = 65_536;
@@ -134,7 +135,7 @@ impl std::fmt::Debug for CramIndexedReader {
 impl CramIndexedReader {
     /// Opens `<cram_path>` with `<cram_path>.crai`, decoding against the indexed `fasta_path`.
     pub fn open(cram_path: &Path, fasta_path: &Path) -> Result<Self, IoError> {
-        Self::open_shared(CramSiblings {
+        let shared = CramSiblings {
             path: cram_path.to_owned(),
             index: Arc::new(CramIndex::read(cram_path)?),
             reference: CramReference::open(fasta_path)?,
@@ -143,7 +144,9 @@ impl CramIndexedReader {
             shared_edges: Arc::new(Mutex::new(None)),
             span_zero_ends: Arc::new(RwLock::new(FxHashMap::default())),
             span_probe_lock: Arc::new(Mutex::new(())),
-        })
+        };
+        cram_lazy::cache_cram_index(cram_path, &shared);
+        Self::open_shared(shared)
     }
 
     /// The opener of more readers of this file, sharing this reader's caches.
@@ -295,7 +298,9 @@ impl CramIndexedReader {
         for (i, (&offset, &end)) in offsets.iter().zip(&ends).enumerate() {
             // Only containers shared across jobs need an unfiltered cached decode.
             let edge = self.is_edge_container(offset, i == 0 || i + 1 == offsets.len());
-            let want = (!edge).then_some((ref_id, exact.as_slice(), None));
+            let want = (!edge).then_some(crate::cram_lite::DecodeFilter::Intervals(
+                ref_id, &exact, None,
+            ));
             let (container, fresh) = self.use_container((offset, end), edge, want)?;
             decoded += usize::from(fresh);
             // Records of a sorted file in file order: equal to per-interval queries merged.
@@ -350,7 +355,7 @@ impl CramIndexedReader {
         &mut self,
         (offset, end): (u64, Option<u64>),
         edge: bool,
-        want: Option<crate::cram_lite::WantFilter<'_>>,
+        want: Option<crate::cram_lite::DecodeFilter<'_>>,
     ) -> Result<(Arc<DecodedContainer>, bool), IoError> {
         if let Some((o, c)) = &self.last
             && *o == offset
@@ -388,7 +393,7 @@ impl CramIndexedReader {
     fn decode_full_filtered(
         &self,
         raw: &RawContainer,
-        want: Option<crate::cram_lite::WantFilter<'_>>,
+        want: Option<crate::cram_lite::DecodeFilter<'_>>,
     ) -> Result<DecodedContainer, IoError> {
         if self.own_codecs
             && let Some(direct) =
@@ -433,23 +438,43 @@ impl CramIndexedReader {
             } else {
                 slice.decode_blocks()?
             };
-            // ponytail: a multi-reference slice loads its other contigs into the current
-            // contig's repository, uncounted by the budget until that entry is dropped; route
-            // them to the shared cache if multi-ref CRAMs ever matter (`noodles` hides the
-            // slice context).
-            let repo = match &self.current {
-                Some((repo, name)) => {
-                    self.shared.reference.load(repo, name);
-                    repo
-                }
-                None => &self.shared.reference.repo,
-            };
-            for rec in slice.records(repo.clone(), header, &compression_header, &core, &external)? {
-                f(k, &rec)?;
-                k += 1;
+            let (slice_repo, entered) = self.slice_repo(raw, i);
+            let res = slice
+                .records(
+                    (*slice_repo).clone(),
+                    header,
+                    &compression_header,
+                    &core,
+                    &external,
+                )
+                .map_err(IoError::from)
+                .and_then(|recs| {
+                    for rec in recs {
+                        f(k, &rec)?;
+                        k += 1;
+                    }
+                    Ok(())
+                });
+            drop(slice_repo);
+            if entered {
+                self.shared.reference.release();
             }
+            res?;
         }
         Ok(())
+    }
+
+    /// Reference repository for one `noodles` slice, resolved by slice `rid` via
+    /// `self.shared.reference` (never `self.current`) so multi-contig containers are order-invariant.
+    fn slice_repo(&self, raw: &RawContainer, i: usize) -> (Arc<noodles_fasta::Repository>, bool) {
+        if let Some(rid) = slice_ref_id(raw, i)
+            && let Some(c) = self.header.contigs().get(rid)
+        {
+            let r = self.shared.reference.enter(rid, c.len);
+            self.shared.reference.load(&r, c.name.as_bytes());
+            return (r, true);
+        }
+        (Arc::new(self.shared.reference.repo.clone()), false)
     }
 
     /// The records at `wanted` indices of a container, decoded as [`Self::decode_full`] does.
@@ -548,6 +573,15 @@ impl CramIndexedReader {
     {
         self.for_each_unplaced_batched(Some(whole), on_record)
     }
+}
+
+/// Single-reference slice contig id parsed from slice `i`'s header block (`None` for unplaced
+/// or multi-reference slices).
+fn slice_ref_id(raw: &RawContainer, i: usize) -> Option<usize> {
+    let src = crate::cram_blocks::slice_bytes(raw.body(), &raw.landmarks, i).ok()?;
+    let blk = crate::cram_blocks::read_block(&mut crate::rans_nx16::Src(src)).ok()?;
+    let hdr = crate::cram_blocks::decode_block(&blk).ok()??;
+    usize::try_from(crate::cram_map::SliceHeader::parse(&hdr).ok()?.ref_id).ok()
 }
 
 /// The `CRAI` points at the end of the file or at its end marker: it belongs to another file.

@@ -331,6 +331,7 @@ fn metrics(l: &Locus, pack: Option<&Pack>) -> String {
     if let Some(text) = pool_text(l) {
         let _ = write!(m, " · {text}");
     }
+    m.push_str(&super::vntrmut::extra_metrics(l));
     let Some(p) = pack else {
         return m + " · no pack";
     };
@@ -410,6 +411,7 @@ fn locus_section(o: &mut String, l: &Locus, pack: Option<&Pack>, max_reads: usiz
         esc(&class),
         metrics(l, pack),
     );
+    o.push_str(&super::vntrmut::allele_details_html(l));
     o.push_str(&svg::context_chart(
         l,
         pack,
