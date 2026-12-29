@@ -15,7 +15,11 @@ if [[ -f "${ENV_FILE}" ]]; then
     source "${ENV_FILE}"
 fi
 
-BASE_REF="${1:-${BASE:-v0.7.0}}"
+default_base_ref() {
+    git -C "${ROOT_DIR}" describe --tags --abbrev=0 --match 'v[0-9]*' 2>/dev/null || printf '%s\n' 'v0.8.0'
+}
+
+BASE_REF="${1:-${BASE:-$(default_base_ref)}}"
 CAND_REF="${2:-${CAND:-HEAD}}"
 SPLIT="${SPLIT:-train}"
 
@@ -28,6 +32,13 @@ case "${SPLIT}" in
         ;;
     *) die "invalid SPLIT=${SPLIT} (expected train or holdout)" ;;
 esac
+
+if [[ "${CAND_REF}" == "HEAD" ]]; then
+    untracked="$(git -C "${ROOT_DIR}" ls-files --others --exclude-standard)"
+    if [[ -n "${untracked}" ]]; then
+        die $'untracked non-ignored files would be omitted from remote candidate archive (git add or remove first):\n'"${untracked}"
+    fi
+fi
 
 : "${TRALALA_GATE_HOST:?set TRALALA_GATE_HOST (see scripts/cluster/env.example)}"
 : "${TRALALA_BENCH_ROOT:?set TRALALA_BENCH_ROOT (see scripts/cluster/env.example)}"

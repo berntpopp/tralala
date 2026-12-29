@@ -426,11 +426,11 @@ impl StreamedOutputs {
             return Ok(());
         };
         self.scratch.clear();
-        let top = (self.sample.as_str(), None, None, None::<&()>);
+        let top = ("", None, None, None::<&()>);
         write_json_report_filtered(&mut self.scratch, top, b_contigs, calls, self.pass_gq)
             .map_err(|e| e.to_string())?;
         let text = std::str::from_utf8(&self.scratch).map_err(|e| e.to_string())?;
-        let marker = "\"loci\": [\n";
+        let marker = "\n  \"loci\": [\n";
         let start = text
             .find(marker)
             .map(|i| i + marker.len())
@@ -552,10 +552,11 @@ impl StreamedOutputs {
         let mut bw = out.open(stdout_sink)?;
         if body.has_bytes {
             let prefix = hdr
-                .strip_suffix(b"\"loci\": []\n}\n")
+                .strip_suffix(b"\n  \"loci\": []\n}\n")
                 .ok_or_else(|| "unexpected empty JSON report layout".to_owned())?;
             bw.write_all(prefix).map_err(|e| e.to_string())?;
-            bw.write_all(b"\"loci\": [\n").map_err(|e| e.to_string())?;
+            bw.write_all(b"\n  \"loci\": [\n")
+                .map_err(|e| e.to_string())?;
             body.copy_into(&mut bw)?;
             bw.write_all(b"\n  ]\n}\n").map_err(|e| e.to_string())?;
         } else {

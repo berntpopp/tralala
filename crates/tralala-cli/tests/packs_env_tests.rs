@@ -347,3 +347,151 @@ fn unset_or_empty_tralala_packs_requires_explicit_source() -> TestResult {
     }
     Ok(())
 }
+
+/// Copies (or hard-links) the compiled `tralala` binary into `<prefix>/bin/tralala`.
+fn stage_prefix_bin(prefix: &Path) -> Res<PathBuf> {
+    let bin_dir = prefix.join("bin");
+    std::fs::create_dir_all(&bin_dir)?;
+    let dst = bin_dir.join(if cfg!(windows) {
+        "tralala.exe"
+    } else {
+        "tralala"
+    });
+    let src = Path::new(env!("CARGO_BIN_EXE_tralala"));
+    if std::fs::hard_link(src, &dst).is_err() {
+        std::fs::copy(src, &dst)?;
+    }
+    Ok(dst)
+}
+
+/// Runs `<bin> call` on `fx` writing `<tag>.vcf` and `<tag>.json`, returning the JSON path.
+fn call_with_env_packs(
+    bin: &Path,
+    fx: &Fixture,
+    tag: &str,
+    env_packs: Option<&Path>,
+) -> Res<PathBuf> {
+    let (vcf, json) = (
+        fx.dir.join(format!("{tag}.vcf")),
+        fx.dir.join(format!("{tag}.json")),
+    );
+    let mut cmd = Command::new(bin);
+    cmd.args(["call", "-r"])
+        .arg(&fx.bam)
+        .arg("-f")
+        .arg(&fx.fa)
+        .args(["--no-irr-sinks", "-o"])
+        .arg(&vcf)
+        .arg("--json")
+        .arg(&json)
+        .env_remove("TRALALA_PACKS");
+    if let Some(p) = env_packs {
+        cmd.env("TRALALA_PACKS", p);
+    }
+    let out = cmd.output()?;
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    Ok(json)
+}
+
+#[test]
+fn exe_relative_share_packs_autodiscovery_and_precedence() -> TestResult {
+    let fx = Fixture::new("share_packs")?;
+    let prefix = fx.dir.join("prefix");
+    let bin = stage_prefix_bin(&prefix)?;
+    let share_packs = prefix.join("share").join("tralala").join("packs");
+    write_moved_pack(&share_packs, "SHARE_PACK", 2_500, 2_545)?;
+
+    let json = call_with_env_packs(&bin, &fx, "share", None)?;
+    assert_eq!(locus_ids(&json)?, vec!["SHARE_PACK"]);
+    let prov = pack_inputs(&json)?;
+    assert_eq!(prov.packs.len(), 1);
+    assert_eq!(prov.packs[0].0, "SHARE_PACK");
+
+    let val = Command::new(&bin)
+        .arg("validate-catalog")
+        .env_remove("TRALALA_PACKS")
+        .output()?;
+    assert!(
+        val.status.success(),
+        "{}",
+        String::from_utf8_lossy(&val.stderr)
+    );
+    assert!(String::from_utf8_lossy(&val.stdout).contains("SHARE_PACK"));
+
+    let html = fx.dir.join("share.html");
+    let rep = Command::new(&bin)
+        .args(["report", "--json"])
+        .arg(&json)
+        .arg("-o")
+        .arg(&html)
+        .env_remove("TRALALA_PACKS")
+        .output()?;
+    assert!(
+        rep.status.success(),
+        "{}",
+        String::from_utf8_lossy(&rep.stderr)
+    );
+    assert!(std::fs::read_to_string(&html)?.contains("SHARE_PACK"));
+
+    let env_json = call_with_env_packs(&bin, &fx, "env_over_share", Some(&fx.env_packs))?;
+    assert_eq!(locus_ids(&env_json)?, vec!["ENV_PACK"]);
+    Ok(())
+}
+
+#[test]
+fn catalog_flag_suppresses_exe_relative_share_packs() -> TestResult {
+    let fx = Fixture::new("share_cat_guard")?;
+    let prefix = fx.dir.join("prefix");
+    let bin = stage_prefix_bin(&prefix)?;
+    let share_packs = prefix.join("share").join("tralala").join("packs");
+    write_moved_pack(&share_packs, "SHARE_PACK", 2_500, 2_545)?;
+
+    let (vcf, json) = (fx.dir.join("cat.vcf"), fx.dir.join("cat.json"));
+    let call = Command::new(&bin)
+        .args(["call", "-r"])
+        .arg(&fx.bam)
+        .arg("-f")
+        .arg(&fx.fa)
+        .arg("-c")
+        .arg(&fx.catalog)
+        .args(["--no-irr-sinks", "-o"])
+        .arg(&vcf)
+        .arg("--json")
+        .arg(&json)
+        .env_remove("TRALALA_PACKS")
+        .output()?;
+    assert!(
+        call.status.success(),
+        "{}",
+        String::from_utf8_lossy(&call.stderr)
+    );
+    assert_eq!(locus_ids(&json)?, vec!["CAT_ONLY"]);
+    let prov = pack_inputs(&json)?;
+    assert!(
+        prov.packs.is_empty(),
+        "expected 0 bundled packs: {:?}",
+        prov.packs
+    );
+    assert!(
+        prov.digest.is_none(),
+        "expected no packs_sha256 when -c is set"
+    );
+
+    let val = Command::new(&bin)
+        .args(["validate-catalog", "-c"])
+        .arg(&fx.catalog)
+        .env_remove("TRALALA_PACKS")
+        .output()?;
+    assert!(
+        val.status.success(),
+        "{}",
+        String::from_utf8_lossy(&val.stderr)
+    );
+    let val_out = String::from_utf8_lossy(&val.stdout);
+    assert!(val_out.contains("CAT_ONLY") && !val_out.contains("SHARE_PACK"));
+    Ok(())
+}

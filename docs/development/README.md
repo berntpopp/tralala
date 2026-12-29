@@ -74,7 +74,7 @@ Run `fast` while you work. `full` must pass with zero warnings before every comm
 Two Make targets run checks on a remote cluster:
 
 - `make cluster-check` (`MODE=fast|full`): streams the checkout to a remote build host and runs `scripts/check.sh`.
-- `make cluster-gate` (`BASE=v0.7.0 CAND=HEAD SPLIT=train`): runs paired real-WGS comparisons on a remote gate host.
+- `make cluster-gate` (`BASE=<latest-tag> CAND=HEAD SPLIT=train`): runs paired real-WGS comparisons on a remote gate host (defaults `BASE` to the latest `v*` git tag, falling back to `v0.8.0`).
 
 Both need a private settings file. Copy [`scripts/cluster/env.example`](../../scripts/cluster/env.example) to a path outside the repository and pass it as `CLUSTER_ENV=/path/to/cluster.env`. Never commit hostnames or cluster paths.
 
