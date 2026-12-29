@@ -33,7 +33,7 @@ tralala-core = { path = "crates/tralala-core" }
 tralala-io = { path = "crates/tralala-io" }
 
 [workspace.lints.rust]
-unsafe_code = "deny"
+unsafe_code = "forbid"
 missing_debug_implementations = "warn"
 unreachable_pub = "warn"
 unused_qualifications = "warn"
