@@ -4,7 +4,7 @@
 > **Status: original design record.** This is the plan the code was first built from. Where it and the code
 > differ, the code and the [user guide](../user-guide/) are current. Known differences:
 > - There are no `AVX-512` / `AVX2` / `NEON` kernels and no runtime dispatch. `src/simd/` holds scalar 64-bit
->   bit-parallel Myers code, and `tralala-core` and `tralala-cli` use `#![forbid(unsafe_code)]`.
+>   bit-parallel Myers code, and `tralala-core`, `tralala-io` and `tralala-cli` use `#![forbid(unsafe_code)]`.
 > - `--threads` defaults to 1, not 4. `--sex` also takes `X0`, `XXY`, `XYY` and `XXX`.
 > - The CLI also has `sinks` and `report`; `profile` takes only `-r` and `-o`; `--tsv`, `--model-params`,
 >   `--irr-sinks`, `--read-evidence` and `--max-long-reads` were added. See the [CLI reference](../reference/cli.md).
@@ -56,7 +56,7 @@ flowchart LR
   - `thiserror = "2.0"`
   - `lexopt = "0.3"` (`cli` only)
 - **Code & Safety Gates (`Makefile` + `scripts/check.sh` + `clippy.toml`)**:
-  - No `unsafe` code: `unsafe_code = "deny"` workspace-wide, and `#![forbid(unsafe_code)]` in `tralala-core` and `tralala-cli`, which no module can override. Adding SIMD intrinsics would first need a design decision to relax this, plus per-intrinsic `// SAFETY:` invariants and bit-exact parity tests against the scalar kernels.
+  - No `unsafe` code: `unsafe_code = "forbid"` workspace-wide, and `#![forbid(unsafe_code)]` in `tralala-core`, `tralala-io`, and `tralala-cli`, which no module can override. Adding SIMD intrinsics would first need a design decision to relax this, plus per-intrinsic `// SAFETY:` invariants and bit-exact parity tests against the scalar kernels.
   - Zero `unwrap_used`, `expect_used`, `panic`, `todo`, `float_cmp` on non-test code; `<= 60` LOC per function, `<= 700` LOC per file, cognitive complexity `<= 15`.
   - **Lowercase Hygiene**: Every reference FASTA slice and read base is uppercase-normalized (`b & !0x20` for ASCII letters) at the `tralala-io` boundary so RepeatMasker soft-masked reference intervals never turn into `'N'`.
 
