@@ -38,10 +38,11 @@ pub(crate) use bed_stream::try_run_lr_streamed_bed;
 
 /// Default fixed outer locus batch size for 1-pass chunked long-read streaming (`P5a`).
 pub(crate) const LR_BATCH_SIZE: usize = 4_096;
-/// Max `ReadBag`s held simultaneously during HiFi harvest+genotype sub-batches (~135 MB @ 48x).
-const LR_READ_SUBBATCH_HIFI: usize = 128;
-/// Max `ReadBag`s held simultaneously during ONT/CLR harvest+genotype sub-batches (~150 MB @ 45x).
-const LR_READ_SUBBATCH_LONG: usize = 64;
+/// Max `ReadBag`s held simultaneously during HiFi harvest+genotype sub-batches.
+const LR_READ_SUBBATCH_HIFI: usize = 256;
+/// Max `ReadBag`s held simultaneously during ONT/CLR harvest+genotype sub-batches (~35 MB packed,
+/// wide enough for barrier-free container-major `CRAM` workers while keeping RSS `< 1.5 GB`).
+const LR_READ_SUBBATCH_LONG: usize = 128;
 
 /// Maximum loci sampled per class (`Autosome`, non-PAR `chrX`) for upfront `--sex auto` probing.
 const SEX_PROBE_PER_CLASS: usize = 48;

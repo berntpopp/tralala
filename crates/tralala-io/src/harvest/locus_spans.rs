@@ -21,12 +21,12 @@ const REGION_MERGE_GAP_BP: u64 = 4_096;
 const CPG_METH_WINDOW_PAD_BP: u64 = 500;
 
 #[derive(Clone, Copy)]
-pub(super) struct TargetSpan {
-    pub(super) locus_idx: usize,
-    pub(super) start0: u64,
-    pub(super) end: u64,
-    pub(super) prefix_max_end: u64,
-    pub(super) is_paralog: bool,
+pub(crate) struct TargetSpan {
+    pub(crate) locus_idx: usize,
+    pub(crate) start0: u64,
+    pub(crate) end: u64,
+    pub(crate) prefix_max_end: u64,
+    pub(crate) is_paralog: bool,
 }
 
 fn harvest_pad_bp(locus: &LocusSpec, tech_hint: TechMode) -> u64 {
@@ -109,7 +109,7 @@ fn resolve_locus_cpg_meth(rec: &BamRecord, loc: &LocusSpec, is_paralog: bool) ->
 
 /// `rec` as each locus whose spans it overlaps holds it, in span order: packed once, the copies
 /// sharing its bytes, each with the `CpG` mean of the locus's first such span.
-pub(super) fn place_at_loci(
+pub(crate) fn place_at_loci(
     rec: &BamRecord,
     spans: &[TargetSpan],
     loci: &[LocusSpec],
@@ -172,6 +172,22 @@ pub(super) fn harvest_locus_spans<R: IndexedAlignments + Send>(
     let spans_by_ref = build_contig_target_spans(readers.0.header(), loci, effective_tech);
     io_stats::set_source(IoSource::Locus);
     io_stats::add_intervals(IoSource::Locus, spans_by_ref.values().map(Vec::len).sum());
+    let intervals_by_ref: Vec<(usize, Vec<(u64, u64)>)> = spans_by_ref
+        .iter()
+        .map(|(&ref_id, spans)| (ref_id, spans.iter().map(|s| (s.start0, s.end)).collect()))
+        .collect();
+    let place_ref = |ref_id: usize, rec: &BamRecord| {
+        spans_by_ref
+            .get(&ref_id)
+            .map_or_else(Vec::new, |spans| place_at_loci(rec, spans, loci))
+    };
+    if let Some(res) =
+        readers
+            .0
+            .fetch_loci_container_major(&intervals_by_ref, &place_ref, loci.len())
+    {
+        return res;
+    }
     let merged = spans_by_ref.iter().map(|(&ref_id, spans)| {
         let raw_ivs: Vec<(u64, u64)> = spans.iter().map(|s| (s.start0, s.end)).collect();
         (
