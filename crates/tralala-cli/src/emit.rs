@@ -12,7 +12,10 @@ use tralala_core::genotype::pass_gq::PassGqParams;
 use tralala_core::genotype::{EvidenceCounts, LocusCall, ReadBag, ShortModelParams, TechMode};
 use tralala_core::num::u64_to_f64;
 use tralala_core::repeat_mut::RepeatMutReport;
-use tralala_core::vcf::{write_json_report_filtered, write_tsv_report, write_vcf_filtered};
+use tralala_core::vcf::{
+    VcfFormat, write_json_report_filtered, write_tsv_report, write_vcf_filtered,
+    write_vcf_filtered_with_format, write_vcf_v45_header, write_vcf_v45_record,
+};
 
 use crate::cli::CallArgs;
 use crate::output::{Named, Output, check_distinct};
@@ -42,6 +45,7 @@ pub(crate) struct OutputHead<'a> {
 #[derive(Debug)]
 pub(crate) struct CallOutputs {
     vcf: Output,
+    vcf_format: VcfFormat,
     json: Option<Output>,
     tsv: Option<Output>,
 }
@@ -97,6 +101,7 @@ impl CallOutputs {
         check_distinct(&named_in, &named_out)?;
         Ok(Self {
             vcf: Output::prepare("VCF", args.vcf_out.as_deref())?,
+            vcf_format: args.vcf_format,
             json: json.map(|p| Output::prepare("JSON", p)).transpose()?,
             tsv: tsv.map(|p| Output::prepare("TSV", p)).transpose()?,
         })
@@ -112,8 +117,14 @@ impl CallOutputs {
     ) -> Result<(), String> {
         let pass_gq = model.pass_gq;
         let mut bw = self.vcf.open(stdout_sink)?;
-        write_vcf_filtered(&mut bw, (head.sample, meta), contigs, calls, pass_gq)
-            .map_err(|e| e.to_string())?;
+        write_vcf_filtered_with_format(
+            &mut bw,
+            (head.sample, meta),
+            (contigs, calls),
+            pass_gq,
+            self.vcf_format,
+        )
+        .map_err(|e| e.to_string())?;
         bw.flush().map_err(|e| e.to_string())?;
         drop(bw);
         if let Some(out) = &mut self.json {
@@ -365,6 +376,23 @@ impl StreamedOutputs {
         calls: &[LocusCall],
     ) -> Result<(), String> {
         self.scratch.clear();
+        if self.outputs.vcf_format == VcfFormat::V45 {
+            let mut order: Vec<usize> = (0..calls.len()).collect();
+            order.sort_by_key(|&i| {
+                let c = &calls[i];
+                let rank = self
+                    .contig_rank
+                    .get(&c.chrom)
+                    .copied()
+                    .unwrap_or(usize::MAX);
+                (rank, c.chrom.as_str(), c.pos_1based, c.locus_id.as_str())
+            });
+            for idx in order {
+                write_vcf_v45_record(&mut self.scratch, &calls[idx], self.pass_gq)
+                    .map_err(|e| e.to_string())?;
+            }
+            return self.vcf_body.write_all(&self.scratch);
+        }
         write_vcf_filtered(
             &mut self.scratch,
             (&self.sample, &[]),
@@ -458,18 +486,37 @@ impl StreamedOutputs {
         meta: &[String],
         stdout_sink: &mut W,
     ) -> Result<(), String> {
+        let mut bw = self.outputs.vcf.open(stdout_sink)?;
+        if self.outputs.vcf_format == VcfFormat::V45
+            && self.seen_flags.is_empty()
+            && !self.has_hemi_test
+        {
+            write_vcf_v45_header(&mut bw, (head.sample, meta), &self.contigs)
+                .map_err(|e| e.to_string())?;
+        } else {
+            self.write_stub_vcf_header(&mut bw, head, meta)?;
+        }
+        self.vcf_body.copy_into(&mut bw)?;
+        bw.flush().map_err(|e| e.to_string())
+    }
+
+    fn write_stub_vcf_header<W: Write>(
+        &self,
+        bw: &mut W,
+        head: &OutputHead<'_>,
+        meta: &[String],
+    ) -> Result<(), String> {
         let stub = header_stub_call(&self.seen_flags, self.has_hemi_test);
         let mut hdr = Vec::new();
-        write_vcf_filtered(
+        write_vcf_filtered_with_format(
             &mut hdr,
             (head.sample, meta),
-            &self.contigs,
-            std::slice::from_ref(&stub),
+            (&self.contigs, std::slice::from_ref(&stub)),
             self.pass_gq,
+            self.outputs.vcf_format,
         )
         .map_err(|e| e.to_string())?;
-        let mut bw = self.outputs.vcf.open(stdout_sink)?;
-        let mut alts_written = false;
+        let mut alts_written = self.outputs.vcf_format == VcfFormat::V45;
         for line in hdr.split_inclusive(|&b| b == b'\n') {
             if !line.starts_with(b"#") {
                 break;
@@ -482,8 +529,7 @@ impl StreamedOutputs {
             }
             bw.write_all(line).map_err(|e| e.to_string())?;
         }
-        self.vcf_body.copy_into(&mut bw)?;
-        bw.flush().map_err(|e| e.to_string())
+        Ok(())
     }
 
     fn write_final_json<W: Write>(
