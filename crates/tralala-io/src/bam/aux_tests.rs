@@ -281,3 +281,123 @@ fn an_unmapped_read_may_carry_any_cigar_and_a_mapped_one_may_not() {
             .contains("CIGAR query length 100 != l_seq 50")
     );
 }
+
+fn mutate_aux_bytes(rng: &mut tralala_core::rng::RngStream, base: &[u8]) -> Vec<u8> {
+    let mut out = base.to_vec();
+    let ops = 1 + usize::try_from(rng.below(4)).unwrap();
+    for _ in 0..ops {
+        match rng.below(5) {
+            0 if !out.is_empty() => {
+                let i = usize::try_from(rng.below(out.len() as u64)).unwrap();
+                out[i] ^= 1 << u8::try_from(rng.below(8)).unwrap();
+            }
+            1 if !out.is_empty() => {
+                let i = usize::try_from(rng.below(out.len() as u64)).unwrap();
+                out[i] = u8::try_from(rng.below(256)).unwrap();
+            }
+            2 if out.len() > 1 => {
+                let n = usize::try_from(rng.below(out.len() as u64)).unwrap();
+                out.truncate(n);
+            }
+            3 if out.len() < 128 => {
+                out.extend_from_slice(b"CGBI\xff\xff\xff\xff");
+            }
+            _ if out.len() < 128 => {
+                out.push(u8::try_from(rng.below(256)).unwrap());
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+#[test]
+fn deterministic_rngstream_aux_block_fuzz_preserves_invariants_and_never_panics() {
+    use tralala_core::rng::RngStream;
+    let mut rng = RngStream::new(0x4155_5801, "W0_2_BAM_AUX_FUZZ");
+    let mut seed_full = b"NMC\x02dxc\xffHPC\x01rqf\x00\x00\x40\x3fSAZchr1,1,+,8M,60,0;\0".to_vec();
+    seed_full.extend_from_slice(b"MMZC+m.,0,1;\0MLBC");
+    seed_full.extend_from_slice(&2_u32.to_le_bytes());
+    seed_full.extend_from_slice(&[200, 50]);
+    let seed_b_overflow = b"CGBI\xff\xff\xff\xff\x00\x00\x00\x00".to_vec();
+    let seeds: [&[u8]; 3] = [&seed_full, &seed_b_overflow, b"MNc\x08MMZC+m.\0"];
+
+    for iter in 0..1_200_usize {
+        let aux = if iter % 3 == 0 {
+            let n = usize::try_from(rng.below(64)).unwrap();
+            (0..n)
+                .map(|_| u8::try_from(rng.below(256)).unwrap())
+                .collect()
+        } else {
+            mutate_aux_bytes(&mut rng, seeds[iter % seeds.len()])
+        };
+        let lite = iter % 2 == 1;
+        let mut rec = BamRecord {
+            flag: if iter % 5 == 0 { 0x10 } else { 0 },
+            seq: b"ACGTCGCG".to_vec(),
+            ..BamRecord::default()
+        };
+        if decode_aux_block(&aux, &mut rec, lite).is_ok() {
+            if let Some(m) = rec.mean_cpg_methylation {
+                assert!(m.is_finite() && (0.0..=1.0).contains(&m), "bad mean {m}");
+            }
+            if let Some(rq) = rec.rq {
+                assert!(rq.is_finite(), "non-finite rq {rq}");
+            }
+            if lite {
+                assert_eq!(
+                    (
+                        rec.hp,
+                        rec.rq,
+                        rec.has_sa,
+                        rec.mean_cpg_methylation,
+                        rec.cpg_sites.len()
+                    ),
+                    (None, None, false, None, 0)
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn deterministic_rngstream_cpg_walk_fuzz_matches_windowed_invariants() {
+    use std::fmt::Write as _;
+    use tralala_core::rng::RngStream;
+    let mut rng = RngStream::new(0x4155_5802, "W0_2_BAM_CPG_FUZZ");
+    let alphabet = *b"ACGTN";
+    let headers = ["C+m.", "C+m?", "G-m.", "C+27551?", "C+mh.", "A+a?;C+m."];
+    let mut sites = Vec::new();
+
+    for iter in 0..800_usize {
+        let len = 1 + usize::try_from(rng.below(32)).unwrap();
+        let seq: Vec<u8> = (0..len)
+            .map(|_| alphabet[usize::try_from(rng.below(5)).unwrap()])
+            .collect();
+        let rev = iter % 2 == 1;
+        let mut mm = String::from(headers[iter % headers.len()]);
+        let n_deltas = usize::try_from(rng.below(6)).unwrap();
+        for _ in 0..n_deltas {
+            let d = rng.below(5);
+            let _ = write!(mm, ",{d}");
+        }
+        let ml_len = usize::try_from(rng.below(12)).unwrap();
+        let ml: Vec<u8> = (0..ml_len)
+            .map(|_| u8::try_from(rng.below(256)).unwrap())
+            .collect();
+        if walk_cpg_sites((&seq, rev), (&mm, &ml), (0, len), &mut sites).is_some() {
+            for &(q, _) in &sites {
+                assert!((q as usize) < len, "site {q} >= {len}");
+            }
+            let a = usize::try_from(rng.below((len + 1) as u64)).unwrap();
+            let b = usize::try_from(rng.below((len + 1) as u64)).unwrap();
+            let (q0, q1) = (a.min(b), a.max(b));
+            let got = cpg_stats(&sites, (q0, q1));
+            let want = compute_cpg_methylation_in_range(&seq, rev, &mm, &ml, (q0, q1));
+            assert_eq!(
+                got.map(|(m, f)| (m.to_bits(), f.to_bits())),
+                want.map(|(m, f)| (m.to_bits(), f.to_bits()))
+            );
+        }
+    }
+}
