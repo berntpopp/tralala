@@ -317,14 +317,28 @@ fn check_json_options(b: &RawCallBuilder) -> Result<(), String> {
     }
 }
 
-/// Fallback pack path from `$TRALALA_PACKS`, ignoring unset or empty values.
+/// Sibling pack directory `<prefix>/share/tralala/packs` next to `<prefix>/bin/tralala`.
+fn bundled_share_packs() -> Option<PathBuf> {
+    let dir = std::env::current_exe()
+        .ok()?
+        .parent()?
+        .parent()?
+        .join("share")
+        .join("tralala")
+        .join("packs");
+    dir.is_dir().then_some(dir)
+}
+
+/// Fallback pack path from `$TRALALA_PACKS` (non-empty) or `<exe>/../share/tralala/packs`.
 pub(crate) fn env_packs() -> Option<PathBuf> {
     std::env::var_os("TRALALA_PACKS")
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
+        .or_else(bundled_share_packs)
 }
 
-/// Resolves `--packs`, falling back to `$TRALALA_PACKS` only when no explicit source was given.
+/// Resolves `--packs`, falling back to `$TRALALA_PACKS` or `<exe>/../share/tralala/packs`
+/// only when no explicit source was given.
 fn resolve_packs(packs: Option<PathBuf>, has_other_source: bool) -> Option<PathBuf> {
     packs.or_else(|| (!has_other_source).then(env_packs).flatten())
 }
