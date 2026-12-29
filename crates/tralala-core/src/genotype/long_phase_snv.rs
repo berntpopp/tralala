@@ -19,16 +19,55 @@ const MISSING_BASE_Q: u8 = 30;
 /// Per-site `(forward, reverse)` read counts indexed by 2-bit base.
 type StrandCounts = ([u32; 4], [u32; 4]);
 
-fn is_homopolymer_in_window(gpos: u64, ref_ctx: &LocusRefContext) -> bool {
-    if gpos < ref_ctx.win_start0 + 3 || gpos + 4 > ref_ctx.win_end0 {
-        return false;
+/// Consensus 2-bit base at one pileup slot, or `None` when uncovered.
+fn pileup_consensus_base((fwd, rev): StrandCounts) -> Option<u8> {
+    let mut best = (0_u32, 0_u8);
+    for b in 0_u8..4 {
+        let c = fwd[usize::from(b)] + rev[usize::from(b)];
+        if c > best.0 {
+            best = (c, b);
+        }
     }
-    let idx = usize::try_from(gpos - ref_ctx.win_start0).unwrap_or(0);
-    let win = &ref_ctx.ref_window[idx - 3..=idx + 3];
-    let center = win[3];
-    let left_same = win[..3].iter().rev().take_while(|&&b| b == center).count();
-    let right_same = win[4..].iter().take_while(|&&b| b == center).count();
-    left_same + 1 + right_same >= 4
+    (best.0 > 0).then_some(best.1)
+}
+
+/// Checks whether `gpos` lies in a `>= 4` bp homopolymer run: uses `ref_ctx.ref_window` inside
+/// the window and falls back to the dense flank `pileup` consensus outside it (#13b), testing
+/// both candidate alleles so tied or error-majority homopolymer bases (`TTTTT` + `A`) are caught.
+fn is_homopolymer_site(
+    gpos: u64,
+    alleles: (u8, u8),
+    ref_ctx: &LocusRefContext,
+    (lo, pileup): (u64, &[StrandCounts]),
+) -> bool {
+    if gpos >= ref_ctx.win_start0 + 3 && gpos + 4 <= ref_ctx.win_end0 {
+        let idx = usize::try_from(gpos - ref_ctx.win_start0).unwrap_or(0);
+        let win = &ref_ctx.ref_window[idx - 3..=idx + 3];
+        let center = win[3];
+        let left_same = win[..3].iter().rev().take_while(|&&b| b == center).count();
+        let right_same = win[4..].iter().take_while(|&&b| b == center).count();
+        return left_same + 1 + right_same >= 4;
+    }
+    let Some(idx) = usize::try_from(gpos.checked_sub(lo).unwrap_or(usize::MAX as u64)).ok() else {
+        return false;
+    };
+    let run_len = |center: u8| {
+        let left_same = (1..=3)
+            .take_while(|&d| {
+                idx.checked_sub(d)
+                    .and_then(|j| pileup.get(j).copied())
+                    .and_then(pileup_consensus_base)
+                    == Some(center)
+            })
+            .count();
+        let right_same = (1..=3)
+            .take_while(|&d| {
+                pileup.get(idx + d).copied().and_then(pileup_consensus_base) == Some(center)
+            })
+            .count();
+        left_same + 1 + right_same
+    };
+    run_len(alleles.0) >= 4 || run_len(alleles.1) >= 4
 }
 
 /// Calls `f(genomic position, 2-bit base)` for each aligned base of `read` of quality at least
@@ -82,14 +121,15 @@ fn for_each_flank_base(
 }
 
 fn select_phase_snv_candidates(
-    pileup: impl IntoIterator<Item = (u64, StrandCounts)>,
+    (lo, pileup): (u64, &[StrandCounts]),
     ref_ctx: &LocusRefContext,
 ) -> Vec<(u64, u8, u8, u32)> {
     let mut candidates = Vec::new();
-    for (gp, (fwd, rev)) in pileup {
-        if is_homopolymer_in_window(gp, ref_ctx) {
+    for (offset, &(fwd, rev)) in pileup.iter().enumerate() {
+        if !fwd.iter().chain(&rev).any(|&c| c > 0) {
             continue;
         }
+        let gp = lo + offset as u64;
         let cnts = [
             fwd[0] + rev[0],
             fwd[1] + rev[1],
@@ -107,7 +147,9 @@ fn select_phase_snv_candidates(
         let strand_ok = !(fwd_tot >= 2 && rev_tot >= 2) || (fwd[i_min] >= 1 && rev[i_min] >= 1);
         if tot >= 6 && c_min >= 3 && strand_ok {
             let maf = u32_to_f64(c_min) / u32_to_f64(tot);
-            if (0.20..=0.80).contains(&maf) {
+            if (0.20..=0.80).contains(&maf)
+                && !is_homopolymer_site(gp, (maj_b, min_b), ref_ctx, (lo, pileup))
+            {
                 candidates.push((gp, maj_b, min_b, c_min));
             }
         }
@@ -177,11 +219,7 @@ pub(crate) fn populate_flank_snv_calls(
         locus.end + FLANK_PILEUP_RADIUS_BP,
     );
     let (lo, pileup) = dense_strand_pileup(reads, obs, (excl, win));
-    // Ascending `gp`, covered sites only.
-    let covered = (lo..)
-        .zip(pileup)
-        .filter(|(_, (f, r))| f.iter().chain(r).any(|&c| c > 0));
-    let candidates = select_phase_snv_candidates(covered, ref_ctx);
+    let candidates = select_phase_snv_candidates((lo, &pileup), ref_ctx);
     for o in obs {
         o.snv_calls = (candidates.iter())
             .map(|&(gp, maj_b, min_b, _)| {

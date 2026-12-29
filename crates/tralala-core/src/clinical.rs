@@ -309,16 +309,20 @@ pub fn zygosity(
         }
     };
     let n_path = bands.iter().filter(|b| sev(b) == 5).count();
+    let n_unsure = bands.iter().filter(|b| unsure(b)).count();
     // Premutation and reduced-penetrance alleles meet the rule only as `at_risk` (e.g. FMR1
     // 30/95, FXN 52/800; #32).
     let n_risk = n_path + bands.iter().filter(|b| (2..=3).contains(&sev(b))).count();
     if n_path >= need(rule) {
         return Some("affected");
     }
+    if n_path + n_unsure >= need(rule) {
+        return Some("inconclusive");
+    }
     if n_risk >= need(risk_rule.unwrap_or(rule)) {
         return Some("at_risk");
     }
-    if bands.iter().any(unsure) {
+    if n_unsure > 0 {
         return Some("inconclusive");
     }
     Some(if n_risk == 1 { "carrier" } else { "unaffected" })

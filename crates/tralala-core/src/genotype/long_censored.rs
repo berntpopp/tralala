@@ -340,7 +340,7 @@ fn window_end(
     // Windows in distance from the junction; the last one ends at `len`.
     let mut starts = (0..len - w).step_by(w).chain([len - w]).rev();
     let Some(mut end) = starts.find(|&a| ok(a, a + w)).map(|a| a + w) else {
-        return len;
+        return 0;
     };
     let step = p.trim_refine_step_bp;
     while step > 0 && end + step <= len && ok(end + step - w, end + step) {
@@ -492,13 +492,24 @@ pub(super) fn rescue_censored_allele(
         Vec::new()
     };
 
+    // Modal branch_id across censored reads with deterministic lexicographical tie-break.
+    let mut branch_counts: std::collections::BTreeMap<&str, usize> =
+        std::collections::BTreeMap::new();
+    for c in censored {
+        *branch_counts.entry(c.branch_id.as_str()).or_insert(0) += 1;
+    }
+    let branch_id = branch_counts
+        .into_iter()
+        .max_by(|(id_a, cnt_a), (id_b, cnt_b)| cnt_a.cmp(cnt_b).then_with(|| id_b.cmp(id_a)))
+        .map_or_else(|| censored[0].branch_id.clone(), |(id, _)| id.to_owned());
+
     CalledAllele {
         repcn: max_u,
         ci_lo: max_u,
         ci_hi: ci_hi.max(best_u),
         allele_bp: max_u.saturating_mul(u_bp),
         motif_counts: mc,
-        branch_id: censored[0].branch_id.clone(),
+        branch_id,
         alt_seq: None,
         class_resolved: false,
         purity: None,

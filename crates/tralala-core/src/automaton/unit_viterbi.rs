@@ -616,11 +616,11 @@ pub(crate) fn run_unit_viterbi(
     let slice_pack = view.seq;
     let n = slice_pack.len();
     let m = branch.segments.len();
-    if n == 0 || m == 0 {
+    if m == 0 {
         return Some(RawDpPath {
             ln_likelihood: 0.0,
             total_edits: 0,
-            segment_counts: vec![0; m],
+            segment_counts: Vec::new(),
             motif_counts: vec![0; motif_slots],
             unit_chain: Vec::new(),
             unit_spans: Vec::new(),
@@ -641,9 +641,15 @@ pub(crate) fn run_unit_viterbi(
     }
 
     let best_ln = sc.bnd_cur[n];
-    best_ln
-        .is_finite()
-        .then(|| reconstruct_viterbi_path(branch, (n, motif_slots), best_ln, &saved_rep_bps, sc))
+    best_ln.is_finite().then(|| {
+        reconstruct_viterbi_path(
+            branch,
+            (slice_pack, motif_slots),
+            best_ln,
+            &saved_rep_bps,
+            sc,
+        )
+    })
 }
 
 #[cfg(test)]

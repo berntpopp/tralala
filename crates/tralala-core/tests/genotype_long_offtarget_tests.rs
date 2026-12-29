@@ -180,3 +180,47 @@ fn auto_run_resolved_long_read_gets_long_floor() -> TestResult {
     assert_eq!(pg.for_tech(c.read_tech), 10);
     Ok(())
 }
+
+/// Regression (#46 BUG C2): a mapped paralog read aligned megabases upstream with a trailing
+/// soft clip (carrying identical flanks around a shorter repeat) must never leak into primary
+/// long-read spanning calls.
+#[test]
+fn megabase_distant_paralog_read_does_not_leak_into_spanning_calls() -> TestResult {
+    let (win, _, _) = setup()?;
+    let mut reads = deep_spanning_reads(&win, 18, SHORT_UNITS);
+    let paralog_seq = [
+        win.left_flank.as_slice(),
+        &b"CCTG".repeat(10),
+        win.right_flank.as_slice(),
+    ]
+    .concat();
+    let len = u32::try_from(paralog_seq.len())?;
+    for i in 0..6_usize {
+        // Mapped 1 Mb upstream on the same contig with a trailing soft clip.
+        let m_len = len >> 1;
+        let s_len = len - m_len;
+        reads.push(RawReadRecord {
+            qname: format!("paralog_{i}").into_bytes(),
+            qual: vec![35; paralog_seq.len()],
+            ref_id: 0,
+            pos0: 1_000_000,
+            end0: 1_000_000 + i64::from(m_len),
+            mapq: 60,
+            flag: 0,
+            next_ref_id: -1,
+            next_pos0: -1,
+            cigar_ops: vec![m_len << 4, (s_len << 4) | 4],
+            seq: paralog_seq.clone(),
+            ..RawReadRecord::default()
+        });
+    }
+    let cfg = hifi(AssayMode::Wgs);
+    let c = call(&win, &reads, &cfg);
+    assert_eq!(repcns(&c), vec![23, 23], "{c:?}");
+    assert_eq!(
+        c.read_counts.enclosing, 18,
+        "paralog reads leaked: {:?}",
+        c.read_counts
+    );
+    Ok(())
+}

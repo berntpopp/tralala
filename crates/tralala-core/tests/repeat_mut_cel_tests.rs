@@ -290,3 +290,103 @@ fn short_cel_novel_del_in_a_proximal_unit_is_never_a_confident_negative() -> Tes
     }
     Ok(())
 }
+
+/// Regression (#8a): single-strand short-read `DEL1` (flank-junction `HeadEdit`) must trigger
+/// `StrandBias` QC instead of setting both strand bits on one forward read.
+#[test]
+fn short_cel_del1_single_strand_triggers_strand_bias() -> TestResult {
+    let cel = load_cel()?;
+    let umap = muc1_unit_map(&cel);
+    let mut rng = RngStream::new(0, "cel-sb");
+    let wt = cel_molecule(&umap, None, (0, &mut rng));
+    let del1 = cel_molecule(&umap, Some(1), (0, &mut rng));
+    let fx = make_locus_window(cel, &wt, 1_200, 0x000C_E160)?;
+    let full_wt = [fx.lf.as_slice(), &wt, fx.rf.as_slice()].concat();
+    let full_del1 = [fx.lf.as_slice(), &del1, fx.rf.as_slice()].concat();
+    let mut reads = Vec::new();
+    tile_pairs(&mut reads, &full_wt, ("wf", 5), (420, false));
+    tile_pairs(&mut reads, &full_wt, ("wr", 5), (420, true));
+    // All DEL1 fragments on F1R2 only: true strand bias.
+    tile_pairs(&mut reads, &full_del1, ("mf", 5), (150, false));
+    let rm = genotype_locus(
+        &fx.spec,
+        &fx.ref_ctx,
+        &reads,
+        &GenotypeConfig::default(),
+        None,
+    )
+    .repeat_mut;
+    assert_eq!(rm.status, RepeatMutStatus::Inconclusive, "{:?}", rm.calls);
+    assert_eq!(rm.filters, vec![VntrMutFilter::StrandBias], "{rm:?}");
+    Ok(())
+}
+
+/// Regression (#8a): on a `-`-strand (`orientation_flip == true`) pack, short-read `HeadEdit`
+/// must join unit 1 to the reverse complement of the reference 3' flank (`flanks.1`).
+#[test]
+fn short_flipped_head_edit_uses_revcomp_right_flank() -> TestResult {
+    let cel_json = fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/MODY8_CEL.sim-76c3ec7.pack.json"),
+    )?;
+    let mut v: serde_json::Value = serde_json::from_str(&cel_json)?;
+    v["unit_orientation"] = serde_json::json!("gene");
+    v["identity"]["strand"] = serde_json::json!("-");
+    let cel = load_pack_json(&v.to_string(), "hg38")?;
+    assert!(cel.orientation_flip);
+    let umap = muc1_unit_map(&cel);
+    let mut rng = RngStream::new(0, "cel-flip");
+    let wt_pack = cel_molecule(&umap, None, (0, &mut rng));
+    let del1_pack = cel_molecule(&umap, Some(1), (0, &mut rng));
+    let wt_plus = tralala_core::seq::revcomp_bytes(&wt_pack);
+    let del1_plus = tralala_core::seq::revcomp_bytes(&del1_pack);
+    let fx = make_locus_window(cel, &wt_plus, 1_200, 0x000C_E161)?;
+    let full_wt = [fx.lf.as_slice(), &wt_plus, fx.rf.as_slice()].concat();
+    let full_del1 = [fx.lf.as_slice(), &del1_plus, fx.rf.as_slice()].concat();
+    let mut reads = Vec::new();
+    tile_short_reads(&mut reads, &full_wt, "wt", 12);
+    tile_short_reads(&mut reads, &full_del1, "del", 12);
+    let rm = genotype_locus(
+        &fx.spec,
+        &fx.ref_ctx,
+        &reads,
+        &GenotypeConfig::default(),
+        None,
+    )
+    .repeat_mut;
+    assert_eq!(rm.status, RepeatMutStatus::Detected, "{rm:?}");
+    assert_eq!(
+        rm.calls.first().and_then(|c| c.catalog_id.as_deref()),
+        Some("del1_proximal")
+    );
+    Ok(())
+}
+
+/// Regression (#8b): ONT `MODY8_CEL` `DEL1` on non-homopolymer `v0` must remain detected even
+/// under 30% `(C)8` homopolymer slip noise at units `[4, 5]`.
+#[test]
+fn ont_cel_del1_is_detected_despite_high_c8_slip_noise() -> TestResult {
+    let cel = load_cel()?;
+    let umap = muc1_unit_map(&cel);
+    let mut rng = RngStream::new(42, "cel-del1-c8");
+    let wt = cel_molecule(&umap, None, (0, &mut rng));
+    let fx = make_locus_window(cel, &wt, 1_200, 0x000C_E162)?;
+    let mut reads = Vec::new();
+    for i in 0..60 {
+        let mol = cel_molecule(&umap, (i >= 30).then_some(1), (300, &mut rng));
+        add_noisy_ont_spanning_reads(
+            &mut reads,
+            &fx.lf,
+            &mol,
+            &fx.rf,
+            (&format!("d{i}"), 1, 0x900 + u64::try_from(i)?),
+        );
+    }
+    let rm = genotype_locus(&fx.spec, &fx.ref_ctx, &reads, &ont_cfg(), None).repeat_mut;
+    assert_eq!(rm.status, RepeatMutStatus::Detected, "{rm:?}");
+    let c = rm.calls.first().ok_or("no call")?;
+    assert_eq!(c.catalog_id.as_deref(), Some("del1_proximal"));
+    assert_eq!(c.unit_symbol, "v0");
+    assert_eq!(c.unit_idx5, Some(1));
+    Ok(())
+}

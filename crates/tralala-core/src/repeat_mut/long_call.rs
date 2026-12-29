@@ -13,7 +13,7 @@ use crate::repeat_mut::edit_norm::{
 };
 use crate::repeat_mut::hap_split::HapSplit;
 use crate::repeat_mut::hp_slip::{
-    HpNull, boundary_shift_match, bucket_hp_p0, hp_underpowered, insample_hp_nulls,
+    HpNull, boundary_shift_match, bucket_hp_p0, hp_underpowered, insample_hp_nulls, is_hp_indel,
 };
 use crate::repeat_mut::long_absence::{Absence, HAP_CARRIER_SHARE, LongMutParams};
 use crate::repeat_mut::long_window::{SpanHit, WindowSupport, best_window_for_hits};
@@ -48,66 +48,82 @@ struct CandidateBucket {
     hits: Vec<SpanHit>,
 }
 
+fn match_dimer_neighbor(
+    locus: &LocusSpec,
+    seg_id: &str,
+    units: &[UnitDef],
+    span_ctx: (usize, &[UnitSpanRecord], &[u8]),
+    max_bg_subs: u8,
+) -> Option<(SpanMutMatch, u32)> {
+    let (sp_i, spans, slice_pack) = span_ctx;
+    let sp = &spans[sp_i];
+    if sp.edits < 2 {
+        return None;
+    }
+    let (sb, eb, u_idx) = (
+        sp.start_byte as usize,
+        sp.end_byte as usize,
+        usize::from(sp.local_unit_idx),
+    );
+    let try_prev = || {
+        let prev = (sp_i > 0).then(|| &spans[sp_i - 1])?;
+        (prev.seg_idx == sp.seg_idx && prev.end_byte == sp.start_byte).then_some(())?;
+        let obs = slice_pack.get(prev.start_byte as usize..eb)?;
+        let info = (
+            usize::from(prev.local_unit_idx),
+            u_idx,
+            sp.unit_ord_1based,
+            true,
+            obs,
+        );
+        match_catalog_on_dimer_span(locus, seg_id, units, info, max_bg_subs)
+    };
+    let try_next = || {
+        let next = spans.get(sp_i + 1)?;
+        (next.seg_idx == sp.seg_idx && sp.end_byte == next.start_byte).then_some(())?;
+        let obs = slice_pack.get(sb..next.end_byte as usize)?;
+        let info = (
+            usize::from(next.local_unit_idx),
+            u_idx,
+            sp.unit_ord_1based,
+            false,
+            obs,
+        );
+        match_catalog_on_dimer_span(locus, seg_id, units, info, max_bg_subs)
+    };
+    try_prev()
+        .or_else(try_next)
+        .map(|m| (m, sp.unit_ord_1based))
+}
+
 fn match_span_or_dimer(
     locus: &LocusSpec,
     seg_id: &str,
     units: &[UnitDef],
     span_ctx: (usize, &[UnitSpanRecord], &[u8]),
     max_bg_subs: u8,
-) -> Option<SpanMutMatch> {
+) -> Option<(SpanMutMatch, u32)> {
     let (sp_i, spans, slice_pack) = span_ctx;
     let sp = &spans[sp_i];
     if sp.edits == 0 {
         return None;
     }
-    let (sb, eb) = (sp.start_byte as usize, sp.end_byte as usize);
-    let obs_seq = slice_pack.get(sb..eb)?;
-    let u_idx = usize::from(sp.local_unit_idx);
-    let in_unit = extract_noisy_span_mutation(
-        locus,
-        seg_id,
-        units,
-        (u_idx, sp.unit_ord_1based, obs_seq),
-        max_bg_subs,
-    )
-    .map(|m| roll_junction_insertion(m, locus, (seg_id, units), (sp_i, spans), obs_seq));
+    let obs_seq = slice_pack.get(sp.start_byte as usize..sp.end_byte as usize)?;
+    let info = (usize::from(sp.local_unit_idx), sp.unit_ord_1based, obs_seq);
+    let in_unit = extract_noisy_span_mutation(locus, seg_id, units, info, max_bg_subs)
+        .map(|m| roll_junction_insertion(m, locus, (seg_id, units), (sp_i, spans), obs_seq));
     // A novel tail-form slip is the catalogued head-form edit of the next unit (CEL DEL5, #71).
     if in_unit.as_ref().is_some_and(|m| m.catalog_id.is_none())
-        && let Some((cat, _)) = boundary_shift_match(locus, seg_id, units, span_ctx, max_bg_subs)
-            .filter(|(m, _)| m.catalog_id.is_some())
+        && let Some((cat, nb_ord)) =
+            boundary_shift_match(locus, seg_id, units, span_ctx, max_bg_subs)
+                .filter(|(m, _)| m.catalog_id.is_some())
     {
-        return Some(cat);
+        return Some((cat, nb_ord));
     }
     in_unit
-        .or_else(|| {
-            let prev = (sp.edits >= 2 && sp_i > 0).then(|| &spans[sp_i - 1])?;
-            (prev.seg_idx == sp.seg_idx && prev.end_byte == sp.start_byte).then_some(())?;
-            let obs_dimer = slice_pack.get(prev.start_byte as usize..eb)?;
-            let info = (
-                usize::from(prev.local_unit_idx),
-                u_idx,
-                sp.unit_ord_1based,
-                true,
-                obs_dimer,
-            );
-            match_catalog_on_dimer_span(locus, seg_id, units, info, max_bg_subs)
-        })
-        .or_else(|| {
-            let next = (sp.edits >= 2).then(|| spans.get(sp_i + 1)).flatten()?;
-            (next.seg_idx == sp.seg_idx && sp.end_byte == next.start_byte).then_some(())?;
-            let obs_dimer = slice_pack.get(sb..next.end_byte as usize)?;
-            let info = (
-                usize::from(next.local_unit_idx),
-                u_idx,
-                sp.unit_ord_1based,
-                false,
-                obs_dimer,
-            );
-            match_catalog_on_dimer_span(locus, seg_id, units, info, max_bg_subs)
-        })
-        .or_else(|| {
-            boundary_shift_match(locus, seg_id, units, span_ctx, max_bg_subs).map(|(m, _)| m)
-        })
+        .map(|m| (m, sp.unit_ord_1based))
+        .or_else(|| match_dimer_neighbor(locus, seg_id, units, span_ctx, max_bg_subs))
+        .or_else(|| boundary_shift_match(locus, seg_id, units, span_ctx, max_bg_subs))
 }
 
 /// Names a novel insertion at a unit junction as the short-read index does (#29): in the next
@@ -155,12 +171,38 @@ const fn long_max_bg_subs(tech: TechMode) -> u8 {
     }
 }
 
+fn record_span_hit(
+    env: &LongMutEvalEnv<'_>,
+    map: &mut BTreeMap<(String, bool), CandidateBucket>,
+    (m, hit_ord): (SpanMutMatch, u32),
+    (ord, is_rev, in_h0, repcn): (usize, bool, Option<bool>, u32),
+) {
+    let id_key = m
+        .catalog_id
+        .clone()
+        .unwrap_or_else(|| m.canonical_name.clone());
+    let is_hp = is_hp_indel(env, &m);
+    let bucket = map
+        .entry((id_key, is_hp))
+        .or_insert_with(|| CandidateBucket {
+            meta: m,
+            hits: Vec::new(),
+        });
+    bucket.hits.push(SpanHit {
+        read_ord: ord,
+        is_rev,
+        in_h0,
+        pos5: hit_ord,
+        dist3: repcn.saturating_sub(hit_ord),
+    });
+}
+
 fn scan_spanning_mutations(
     env: &LongMutEvalEnv<'_>,
     split: &HapSplit,
-) -> (BTreeMap<String, CandidateBucket>, usize, usize) {
+) -> (BTreeMap<(String, bool), CandidateBucket>, usize, usize) {
     let max_bg_subs = long_max_bg_subs(env.tech);
-    let mut map: BTreeMap<String, CandidateBucket> = BTreeMap::new();
+    let mut map: BTreeMap<(String, bool), CandidateBucket> = BTreeMap::new();
     let (mut total_units, mut clean_units, mut orient_buf) = (0_usize, 0_usize, Vec::new());
 
     for (ord, o) in env.spanning.iter().enumerate() {
@@ -169,8 +211,12 @@ fn scan_spanning_mutations(
         };
         let slice_pack =
             orient_slice_to_pack(&o.repeat_seq, env.locus.orientation_flip, &mut orient_buf);
-        let is_rev = env.reads[o.read_idx].is_reverse();
-        let in_h0 = split.side(ord);
+        let read_info = (
+            ord,
+            env.reads[o.read_idx].is_reverse(),
+            split.side(ord),
+            o.decomp.repcn,
+        );
         for (sp_i, sp) in o.unit_spans.iter().enumerate() {
             let Some(CompiledSegment::Repeat {
                 id: seg_id, units, ..
@@ -188,29 +234,14 @@ fn scan_spanning_mutations(
             {
                 clean_units += 1;
             }
-            if let Some(m) = match_span_or_dimer(
+            if let Some(hit) = match_span_or_dimer(
                 env.locus,
                 seg_id.as_str(),
                 units.as_slice(),
                 (sp_i, o.unit_spans.as_slice(), slice_pack),
                 max_bg_subs,
             ) {
-                let key = m
-                    .catalog_id
-                    .clone()
-                    .unwrap_or_else(|| m.canonical_name.clone());
-                let bucket = map.entry(key).or_insert_with(|| CandidateBucket {
-                    meta: m,
-                    hits: Vec::new(),
-                });
-                let dist3 = o.decomp.repcn.saturating_sub(sp.unit_ord_1based);
-                bucket.hits.push(SpanHit {
-                    read_ord: ord,
-                    is_rev,
-                    in_h0,
-                    pos5: sp.unit_ord_1based,
-                    dist3,
-                });
+                record_span_hit(env, &mut map, hit, read_info);
             }
         }
     }
@@ -375,7 +406,9 @@ fn finalize_long_report(
         filters.push(VntrMutFilter::LowDepth);
         RepeatMutStatus::Inconclusive
     } else if split.tag_dropout
-        || ((env.assay == AssayMode::Amplicon || env.phase.is_some_and(|p| p.is_heterozygous))
+        || ((env.assay == AssayMode::Amplicon
+            || env.phase.is_some_and(|p| p.is_heterozygous)
+            || env.censored_count >= 2)
             && env.ploidy >= 2
             && split.minor_reads.is_some_and(|m| m < 5))
     {
