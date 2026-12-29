@@ -16,7 +16,7 @@ and field descriptions match the output writers in the source tree. See also the
 | [Sex and karyotype](user-guide/sex-inference.md) | Understand `--sex auto` and when to pass `--sex` explicitly |
 | [Review report](user-guide/review-page.md) | Build, redact, and interpret the offline `tralala report` HTML page |
 | [Known limits](user-guide/known-limits.md) | Edge cases and failure modes in the current release |
-<!-- W2-7 merge slot: user-guide/vcf-formats.md -->
+| [VCF formats](user-guide/vcf-formats.md) | Choose between default VCFv4.2 and opt-in GA4GH VCFv4.5 (`<CNV:TR>`) output |
 
 ## Reference
 

@@ -76,10 +76,6 @@ pub struct CallArgs {
     /// Output `VCF` path (`-o` / `--vcf`; `None` writes to `stdout`).
     pub vcf_out: Option<PathBuf>,
     /// Output `VCF` specification version (`--vcf-format`: `4.2` default, or `4.5` / `ga4gh`).
-    #[allow(
-        dead_code,
-        reason = "dispatched in emit.rs by w2-integrator after W2-1 merges"
-    )]
     pub vcf_format: VcfFormat,
     /// Optional structured `JSON` report path (`--json`; `-` writes to `stdout`).
     pub json_out: Option<PathBuf>,
