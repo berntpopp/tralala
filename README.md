@@ -2,145 +2,82 @@
 
 <p align="center">
   <a href="https://github.com/berntpopp/tralala/actions/workflows/ci.yml"><img src="https://github.com/berntpopp/tralala/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
-  <a href="https://github.com/berntpopp/tralala/actions/workflows/release.yml"><img src="https://github.com/berntpopp/tralala/actions/workflows/release.yml/badge.svg" alt="Release"></a>
   <a href="#license"><img src="https://img.shields.io/badge/license-MIT-blue" alt="License: MIT"></a>
-  <a href="rust-toolchain.toml"><img src="https://img.shields.io/badge/rust-1.99.1-dea584?logo=rust&logoColor=white" alt="Rust 1.99.1"></a>
-  <a href="Cargo.toml"><img src="https://img.shields.io/badge/edition-2024-dea584?logo=rust&logoColor=white" alt="Edition 2024"></a>
-  <a href="Cargo.toml"><img src="https://img.shields.io/badge/unsafe-forbidden-brightgreen" alt="unsafe forbidden"></a>
   <a href="https://github.com/berntpopp/tralala/releases/tag/v0.7.0"><img src="https://img.shields.io/badge/version-v0.7.0-informational" alt="Version v0.7.0"></a>
 </p>
 
-**tralala** is a tandem repeat caller written in pure Rust. It sizes short tandem repeats (STRs) and variable
-number tandem repeats (VNTRs) from short reads (Illumina, Element, Ultima) and long reads (PacBio HiFi, ONT), and
-it finds mutations inside repeat units, such as the *MUC1* frameshift. Output is VCF, TSV and JSON, plus an
-offline HTML review page.
+**tralala** is a pure-Rust tandem repeat caller for short-read and long-read sequencing data. It genotypes short
+tandem repeats (STRs), interrupted repeats, motif switches, and coding variable number tandem repeat (VNTR)
+intra-unit frameshifts, writing VCF, JSON, TSV, and an offline HTML review report.
 
-tralala is research software. It is not a medical device and is not certified for clinical diagnostic use; see
-[intended use](SECURITY.md#intended-use).
-
-Licensed under [MIT](LICENSE). The locus packs are data under CC BY 4.0 ([`LICENSE-DATA`](LICENSE-DATA)).
+> **Research use only.** tralala is research software, not a medical device, and is not certified for clinical
+> diagnostic use. See [SECURITY.md](SECURITY.md#intended-use).
 
 ## What it does
 
-- **Short and long reads:** one caller for WGS, exome/capture, PCR amplicon and Cas9-targeted data, from BAM,
-  CRAM, stdin or FASTQ.
-- **Many repeat shapes:** pure STRs, interrupted repeats, compound loci with several segments, pathogenic motif
-  switches (for example *RFC1* `AAGGG`), degenerate coding repeats (`GCN` polyalanine) and coding VNTRs.
-- **Mutations inside a VNTR:** loci with registered intra-unit variants (such as `packs/ADTKD_MUC1/pack.json`)
-  get an extra `<VNTRMUT>` record with a status of `detected`, `not_detected`, `inconclusive` or `not_evaluated`.
-- **Locus packs with clinical classes:** each of the 78 packs in [`packs/`](packs/) carries the repeat structure,
-  allele classes and clinical bands (`normal`, `intermediate`, `premutation`, `reduced_penetrance`,
-  `pathogenic`, ...). Every call on a pack locus reports a band per allele and a status (`affected`, `at_risk`,
-  `carrier`, `unaffected` or `inconclusive`).
-- **External catalogues:** TRGT-style BED, ExpansionHunter-style JSON and plain BED files.
-- **Sex chromosomes and one-copy loci:** `--sex auto` infers the karyotype, chrX/chrY loci get the right
-  number of alleles, and on long-read WGS an autosomal pack locus that looks like one copy is flagged
-  `HEMIZYGOUS_SUSPECT`.
-- **Mosaicism and expansions longer than a read:** somatic spread, minority (mosaic) alleles, and lower bounds
-  for alleles longer than the reads.
-- **Deterministic output:** the same input gives byte-identical VCF and TSV output at any thread count. The JSON
-  run record also holds run times, which `SOURCE_DATE_EPOCH` fixes. The caller uses no random numbers.
+- **Broad repeat grammar:** genotypes pure STRs, interrupted and compound repeats, pathogenic motif switches
+  (such as *RFC1* `AAGGG`), degenerate coding repeats (`GCN`), and coding VNTR intra-unit frameshifts
+  (`<VNTRMUT>` in *MUC1* and *CEL*).
+- **Short and long reads:** runs one caller across WGS, exome/capture, PCR amplicon, and Cas9-targeted data
+  from indexed or streamed BAM, native CRAM, and paired-end or long-read FASTQ (Illumina, Element, Ultima,
+  PacBio HiFi, ONT).
+- **Curated packs and large catalogues:** ships 78 clinical locus packs in [`packs/`](packs/) with allele
+  classes and clinical bands, and reads TRGT BED, ExpansionHunter JSON, and plain BED catalogues, scaling to
+  ~1M long-read loci in streaming mode.
+- **Sex, one-copy, and mosaic alleles:** infers karyotype (`--sex auto`), flags one-copy autosomal loci
+  (`HEMIZYGOUS_SUSPECT`), reports somatic spread and minority alleles, and sets lower bounds for expansions
+  longer than a read.
+- **Standard and review outputs:** writes VCFv4.2 by default, opt-in GA4GH VCFv4.5 (`--vcf-format 4.5`),
+  TSV, JSON, and a self-contained clinical HTML review report (`tralala report`).
+- **Pure Rust and deterministic:** compiles with `#![forbid(unsafe_code)]` and zero C dependencies,
+  producing thread-count-invariant VCF and TSV output with no RNG in the caller.
 
 ## Quick start
 
-Build it (see [installation](docs/user-guide/installation.md) for CRAM support and CPU targets):
+Pull the GHCR container image (Debian glibc, CRAM enabled, packs bundled at `$TRALALA_PACKS`), download a
+prebuilt binary (Linux or macOS) from [GitHub Releases](https://github.com/berntpopp/tralala/releases), or
+build from source. See [installation](docs/user-guide/installation.md) for CPU targets, glibc compatibility,
+native CRAM builds, and Bioconda packaging.
 
 ```bash
+# Container image (packs preinstalled at $TRALALA_PACKS)
+docker pull ghcr.io/berntpopp/tralala:latest
+
+# Or build from source (binary at target/release/tralala)
 cargo build --release
-# the binary is target/release/tralala
 ```
 
-Call the locus packs on a BAM (indexed or not) and write all three outputs:
+Call the bundled locus packs on a BAM and build an offline HTML review page (omit `-p` when `$TRALALA_PACKS`
+is set; add `--read-evidence` to `call` for read plots):
 
 ```bash
 tralala call -r sample.bam -f ref.fa -p packs/ -o out.vcf --json out.json --tsv out.tsv
-```
-
-Other inputs:
-
-```bash
-# One pack, or an external catalogue (format detected, or set with --catalog-format)
-tralala call -r sample.bam -f ref.fa -p packs/ADTKD_MUC1/pack.json -o out.vcf
-tralala call -r sample.bam -f ref.fa -c catalog.bed -o out.vcf
-
-# Stream a BAM over stdin ('-r -'), for example from samtools
-samtools view -u -T ref.fa sample.cram | tralala call -r - -f ref.fa -p packs/ -o out.vcf
-
-# Paired-end or long-read FASTQ, no alignment needed
-tralala call --fastq sample_R1.fq.gz --fastq2 sample_R2.fq.gz -f ref.fa -p packs/ -o out.vcf
-```
-
-Then render a review page (add `--read-evidence` to `call` to get read plots):
-
-```bash
 tralala report --json out.json -p packs/ -o report.html
 ```
 
-`--json -` or `--tsv -` writes that output to stdout instead; then give the VCF a file with `-o`. Contig names
-such as `chr1`, `1` and `NC_000001` are matched across the catalogue, FASTA and BAM.
-
-`tralala --help` and `tralala <subcommand> --help` list every option. The [user guide](docs/README.md) explains
-them.
-
-## Output in short
-
-| Output | What it holds |
-| --- | --- |
-| VCF (`-o`) | One VCFv4.2 record per locus: `GT`, allele lengths (`AL`), clinical repeat counts (`REPCN`) with 95% intervals (`REPCI`), `GQ`, and on pack loci `STR_BAND`, `STR_ZYG` and `STR_FLAGS`. Plus a `<VNTRMUT>` record per mutation-checked locus. |
-| TSV (`--tsv`) | One row per locus: genotype, counts, intervals, read counts by kind, and the clinical columns. |
-| JSON (`--json`) | Everything above per allele and locus, the read spread per allele, the sex call and the run provenance. |
-| HTML (`report`) | One self-contained page for review, built from the JSON and the packs. |
-
-Field-by-field tables: [output fields](docs/reference/output-fields.md) and [filters and flags](docs/reference/filters-and-flags.md).
+Use `-c catalog.bed` for external catalogues, `-r -` to stream BAM on stdin, or `--fastq` / `--fastq2` for
+unaligned reads. Run `tralala --help` for the full option list.
 
 ## Documentation
 
-| Document | Purpose |
+| Guide | Purpose |
 | --- | --- |
-| [`docs/README.md`](docs/README.md) | Index of all docs |
-| [Installation](docs/user-guide/installation.md) | Build, CRAM support, CPU targets |
-| [Short reads](docs/user-guide/short-reads.md) | Call WGS, exome, amplicon and FASTQ data |
-| [Long reads](docs/user-guide/long-reads.md) | Call HiFi and ONT data |
-| [Catalogues and packs](docs/user-guide/catalogues-and-packs.md) | Locus packs, catalogue formats, large catalogues |
-| [CRAM](docs/user-guide/cram.md) | Read CRAM natively or stream it |
-| [Sex and karyotype](docs/user-guide/sex-inference.md) | How `--sex auto` works and when to set `--sex` |
-| [Review report](docs/user-guide/review-page.md) | The `tralala report` HTML page |
-| [Known limits](docs/user-guide/known-limits.md) | What the current release gets wrong |
-| [CLI reference](docs/reference/cli.md) | Every subcommand and option |
-| [Output fields](docs/reference/output-fields.md) | VCF INFO/FORMAT, TSV columns, JSON keys |
-| [Filters and flags](docs/reference/filters-and-flags.md) | Every FILTER and STR_FLAGS value |
-| [Model parameters](docs/reference/model-parameters.md) | `--model-params` and where the defaults live |
-| [Developer guide](docs/development/README.md) | Build, test and change the code |
-| [Design](docs/design/README.md) | Architecture, decision records and design specs |
+| [Documentation index](docs/README.md) | Full map of user guides, references, and design records |
+| [User guide](docs/user-guide/) | Installation, short and long reads, catalogues and packs, CRAM, sex inference, review report, known limits |
+| [Reference](docs/reference/) | CLI options, VCF/TSV/JSON output fields, filters and flags, model parameters |
+| [Design](docs/design/) | Architecture specification, decision records (ADRs), and design specs |
+| [Development](docs/development/) | Workspace layout, quality gates, tests, fixtures, locus packs, and releases |
 
-## CPU and build
+## Contributing and citing
 
-A plain `cargo build --release` runs on any 64-bit `x86-64` or `aarch64` CPU. A faster opt-in build for newer
-CPUs is described in [installation](docs/user-guide/installation.md#cpu-compatibility).
+See [CONTRIBUTING.md](CONTRIBUTING.md) for build checks and pull request guidelines,
+[CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) for community standards, and [SECURITY.md](SECURITY.md) for private
+vulnerability reporting.
 
-## Development
-
-| Command | Purpose |
-| --- | --- |
-| `make check` | Fast checks: fmt, clippy, file length (700 lines), nextest, doctests |
-| `make check-full` | Adds rustdoc, cargo-shear, typos and cargo-deny |
-| `make cov` | Test coverage |
-
-The [developer guide](docs/development/README.md) has the details; [`AGENTS.md`](AGENTS.md) has the hard rules.
-
-## Workspace
-
-| Crate | Responsibility |
-| --- | --- |
-| [`tralala-core`](crates/tralala-core) | Pure, deterministic statistics, sequence code, bit-parallel (scalar) alignment, repeat grammar and genotyping |
-| [`tralala-io`](crates/tralala-io) | Pure-Rust indexed BGZF/BAM, CRAM (optional), FASTA and FASTQ reading |
-| [`tralala-cli`](crates/tralala-cli) | The `tralala` command line |
+If you use tralala in your work, cite it using [`CITATION.cff`](CITATION.cff).
 
 ## License
 
-The code is licensed under the [MIT license](LICENSE). The locus packs in `packs/` are licensed under CC BY 4.0 with their own attribution lines
-([`LICENSE-DATA`](LICENSE-DATA)).
-
-## Citation
-
-If you use tralala, please cite it as described in [`CITATION.cff`](CITATION.cff).
+- **Code:** licensed under the [MIT License](LICENSE).
+- **Locus packs:** curated packs in [`packs/`](packs/) are licensed under CC BY 4.0 with upstream attributions
+  in [`LICENSE-DATA`](LICENSE-DATA).
