@@ -1,4 +1,4 @@
-# ADR 0001: Pure-Rust Clean-Room Workspace Dependencies
+# ADR 0001: Pure-Rust Workspace Dependencies
 
 ## Status
 Accepted

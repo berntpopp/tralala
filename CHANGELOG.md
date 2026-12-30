@@ -331,7 +331,7 @@ Validated on real HG002 (Illumina 30×, HiFi 48×, ONT 43×, ONT M2), SynDip CHM
 
 ## [0.1.0] - 2026-11-15
 
-First tagged release: a clean-room pure-Rust tandem repeat caller for STRs, interrupted repeats, motif switches, degenerate coding repeats and coding VNTR frameshifts, on short- and long-read data.
+First tagged release: a pure-Rust tandem repeat caller for STRs, interrupted repeats, motif switches, degenerate coding repeats and coding VNTR frameshifts, on short- and long-read data.
 
 ### Added
 

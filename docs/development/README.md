@@ -44,7 +44,7 @@ The default build targets the baseline CPU of the platform. See [CPU compatibili
 
 These rules from [AGENTS.md](../../AGENTS.md) are mandatory. The gate enforces most of them.
 
-- **Clean-room, zero C.** Only approved, permissively licensed pure-Rust dependencies, declared once in the workspace `Cargo.toml` ([ADR 0001](../design/adr/0001-workspace-dependencies.md)). `cargo deny` checks licenses, advisories, and bans; `cargo shear` rejects unused dependencies.
+- **Pure Rust, zero C.** Only approved, permissively licensed pure-Rust dependencies, declared once in the workspace `Cargo.toml` ([ADR 0001](../design/adr/0001-workspace-dependencies.md)). `cargo deny` checks licenses, advisories, and bans; `cargo shear` rejects unused dependencies.
 - **No `unsafe`.** `unsafe_code = "forbid"` workspace-wide, and `#![forbid(unsafe_code)]` in `tralala-core`, `tralala-io`, and `tralala-cli`. SIMD intrinsics would first need a design decision to relax this.
 - **Banned outside tests.** No `unwrap`, `expect`, `panic!`, `todo!`, `println!`/`eprintln!`, or float `==` outside tests. Return errors with `thiserror` types.
 - **Size and complexity.** At most 60 lines per function, 700 lines per `.rs` file, and cognitive complexity 15. Split a module before it reaches the limit.

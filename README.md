@@ -30,9 +30,9 @@ repeats, and detects frameshifts within the repeat units of coding variable numb
 <!-- metrics:start -->
 | Benchmark | Result |
 | --- | --- |
-| **Trio concordance (HG002/HG003/HG004)** | 0.20% unexplained MIE on Illumina and HiFi (0/407 HiFi, 1/413 Illumina on chr19–22,X) |
+| **Unexplained Mendelian inheritance errors (HG002/HG003/HG004 trio)** | 0.20% on Illumina and HiFi (0/407 HiFi, 1/413 Illumina on chr19–22,X) |
 | **Peak memory (50,000 loci, HG002 Illumina WGS, 16 threads)** | 1.31 GB RSS |
-| **Runtime (50,000 loci, HG002 ONT CRAM, 16 threads)** | 293 s (4m 53s) |
+| **Runtime (50,000 loci, HG002 ONT CRAM, 16 threads)** | 293 s |
 | **Runtime (1,770 loci, chr19–22,X, 16 threads)** | 6 s HiFi · 14 s Illumina · 23 s ONT |
 <!-- metrics:end -->
 

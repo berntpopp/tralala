@@ -36,7 +36,7 @@ licensed under MIT (`LICENSE`); locus pack data is licensed under CC BY 4.0 (`LI
 Download a release archive and verify its SHA-256 checksum:
 
 ```bash
-v=0.9.0
+v=0.9.1
 gh release download "v$v" -R berntpopp/tralala \
   -p "tralala-$v-x86_64-unknown-linux-gnu.tar.gz" -p SHA256SUMS
 sha256sum -c SHA256SUMS --ignore-missing     # macOS: shasum -a 256 -c SHA256SUMS --ignore-missing
@@ -54,12 +54,12 @@ gh attestation verify "tralala-$v-x86_64-unknown-linux-gnu.tar.gz" --repo berntp
 
 Each release publishes a Debian `bookworm-slim` glibc container image to GitHub Container Registry (GHCR):
 
-- `ghcr.io/berntpopp/tralala:<version>` (immutable tag for each release, for example `0.9.0`)
+- `ghcr.io/berntpopp/tralala:<version>` (immutable tag for each release, for example `0.9.1`)
 - `ghcr.io/berntpopp/tralala:latest` (updated for stable releases; prerelease tags do not update `:latest`)
 
 Image properties:
 
-- Built with `--features tralala-cli/cram` so native CRAM reading works out of the box.
+- Reads indexed CRAM natively (built with `--features tralala-cli/cram`).
 - Runs as non-root user `65532:65532` and works with `--read-only` root filesystems.
 - Has `/bin/sh` and no `ENTRYPOINT`, so Nextflow, Snakemake, and Apptainer can run shell commands in it.
 - Includes the locus packs and sets `TRALALA_PACKS=/usr/local/share/tralala/packs`, so commands use them when
@@ -103,7 +103,7 @@ tralala is not on Bioconda yet. A draft recipe for Linux (`x86_64`, `aarch64`) a
 ## Build from source
 
 Building requires the Rust toolchain pinned in `rust-toolchain.toml` (`rustup toolchain install` in the
-checkout installs it). No C compiler or system library is required.
+checkout installs it).
 
 ```bash
 git clone https://github.com/berntpopp/tralala.git

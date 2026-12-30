@@ -107,9 +107,9 @@ The VCF header records which list was used in `##tralala_sinks=`.
 
 ## Large catalogs
 
-Short-read `call` streams indexed BAM/CRAM catalogs in two passes with locked global pool parameters
-(`1.31 GB` peak RSS on 50,000 HG002 Illumina WGS loci). See
-[large catalogs](catalogues-and-packs.md#large-catalogs) for how short-read and long-read streaming work.
+With an indexed BAM or CRAM, `call` processes a large catalog in batches to limit memory: 1.31 GB peak RSS for
+50,000 loci (HG002 Illumina WGS, 16 threads). Do not split the catalog, because that can change the results. See
+[large catalogs](catalogues-and-packs.md#large-catalogs).
 
 ## What to look at in the output
 
@@ -121,5 +121,5 @@ Short-read `call` streams indexed BAM/CRAM catalogs in two passes with locked gl
   `inconclusive` with `FILTER=LowDepth` (see
   [`<VNTRMUT>` filters](../reference/filters-and-flags.md#filter-on-the-vntrmut-record)).
 
-The full list is in [output fields](../reference/output-fields.md). Cases that are still hard are in
+The full list is in [output fields](../reference/output-fields.md). Difficult cases are in
 [known limits](known-limits.md).

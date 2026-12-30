@@ -20,8 +20,9 @@ Accepted values for `--vcf-format` (case-insensitive):
 
 ## How `VCFv4.5` records are encoded
 
-Records follow Section 5.7 of the `VCFv4.5` specification. They keep all tralala annotations, such as `CLASS`,
-`STR_BAND`, `STR_ZYG`, and `STR_FLAGS`, and the `<VNTRMUT>` records. See
+Records follow Section 5.7 of the `VCFv4.5` specification. They keep the tralala annotations and the `<VNTRMUT>`
+records. Per-sample annotations that `VCFv4.2` writes to `INFO`, such as `CLASS`, `STR_BAND`, `STR_ZYG`,
+`STR_FLAGS`, and `VMUT_STATUS`, are in `FORMAT` instead. For their meaning, see
 [output fields](../reference/output-fields.md).
 
 ### Header and coordinates
@@ -33,8 +34,8 @@ Records follow Section 5.7 of the `VCFv4.5` specification. They keep all tralala
 
 ### Standard GA4GH `INFO` fields
 
-Present on every record with a `<CNV:TR>` allele. Absent when `ALT=.` (homozygous reference, haploid
-reference, or no call):
+Present on every record with a `<CNV:TR>` allele, except `RUB`, which is written only when it applies. When
+`ALT=.` (homozygous reference, haploid reference, or no call), only `END` is present:
 
 | Key | `Number` | `Type` | Meaning |
 | --- | --- | --- | --- |
@@ -46,10 +47,11 @@ reference, or no call):
 | `RUL` | `.` | `Integer` | Repeat unit length per repeat sequence (VNTRs: any motif `> 20` bp; mutually exclusive with `RUS`) |
 | `RUC` | `.` | `Float` | Repeat unit count per repeat sequence (`len == sum(RN)`) |
 | `RB` | `.` | `Integer` | Repeat bases per repeat sequence (`len == sum(RN)`) |
+| `RUB` | `.` | `Integer` | Length of each repeat unit in bp (`len == sum(RUC)`). Written only when every `ALT` allele has a resolved sequence and the unit lengths differ. If a repeat sequence is not a whole number of units, its bases are spread evenly over its units, so these lengths are not measured per unit |
 | `CIRUC` | `.` | `Float` | Interval around `RUC`, as two offsets: `ci_lo - ruc` (`<= 0`) and `ci_hi - ruc` (`>= 0`). `.` if unbounded (`LowerBound`) or the motif is not counted. `len == 2 * sum(RN)` |
 | `CIRB` | `.` | `Integer` | Signed confidence-interval offsets around `RB` in bp (`len == 2 * sum(RN)`) |
 
-### `GT` deduplication and `FORMAT/CN`
+### `GT` and `FORMAT`
 
 - An allele is `0` if its length, class, and (when resolved) sequence match the reference. If all alleles are
   `0`, `ALT=.`.
@@ -57,6 +59,16 @@ reference, or no call):
   `1/2/3` has three.
 - Alleles with the same `REPCN` but a different `CLASS` or motif count stay separate, for example `AAAAG` and
   `AAGGG` at `CANVAS_RFC1` (`1/2`).
-- `FORMAT` is `GT:CN:AL:MC:REPCN:REPCI:GQ:AP:SOM_SD:METH:FS:ALLR:ALIQR:SD`, where `FORMAT/CN`
-  (`Number=1,Type=Float`) is the overall sample copy number `sum(allele_bp) / ref_repeat_bp` (for example `2.0`
-  for diploid hom-ref, `1.0` for haploid ref, and `.` for no-calls or partially resolved `./1` genotypes).
+- The repeat record has these `FORMAT` keys, in this order:
+
+  ```text
+  GT:CN:AL:MC:REPCN:REPCI:GQ:FT:AP:SOM_SD:METH:FS:ALLR:ALIQR:SD:CLASS:STR_BAND:STR_ZYG:STR_FLAGS:BIALLELIC_RIDGE:SUMCN:SUMCI:BOTH_GE:CAPTURE_LB:MOSAIC_REPCN:MOSAIC_FRAC:HEMI_RATIO:HEMI_P:FS_VAR
+  ```
+
+- `FORMAT/CN` (`Number=1,Type=Float`) is the overall sample copy number `sum(allele_bp) / ref_repeat_bp`: for
+  example `2.0` for diploid hom-ref, `1.0` for haploid ref, and `.` for no-calls or partially resolved `./1`
+  genotypes.
+- `FORMAT/FT` repeats the record's `FILTER` value, so the filter of each sample survives a merge.
+- In `FORMAT` values, `:` is written as `_`, for example `novel_AAGGG` for the class `novel:AAGGG`.
+
+To merge samples, see [run-level limits](known-limits.md#run-level-limits).

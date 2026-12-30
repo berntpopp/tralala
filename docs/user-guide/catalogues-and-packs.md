@@ -1,7 +1,7 @@
 # Catalogs and locus packs
 
 `call` needs a list of loci. Give it locus packs (`-p`), an external catalog (`-c`), or both. With neither, it
-uses `$TRALALA_PACKS` if set.
+uses the [default packs](#using-packs).
 
 ## Locus packs
 
@@ -36,10 +36,11 @@ tralala call -r sample.bam -f ref.fa -p packs/ -b hg38 -o out.vcf
 - `-b` picks the build key: `hg38` (default), `hg19`, or `t2t`. It must be the build of the reference and the
   reads.
 - **Default packs.** If you pass no locus source, `call`, `validate-catalog`, `sinks`, and `report` use
-  `$TRALALA_PACKS`. Any explicit source (`-p`, `-c`, or `--all-motifs-up-to` in `sinks`) turns this off, so
-  packs are never mixed in silently. The JSON records the pack paths (`provenance.inputs`) and digests
-  (`provenance.packs_sha256`). The [container image](installation.md#container-image-ghcr) sets this variable
-  for you.
+  `$TRALALA_PACKS`. If that is unset or empty, they use `../share/tralala/packs` relative to the directory of
+  the `tralala` binary, if it exists. Any explicit source (`-p`, `-c`, or `--all-motifs-up-to` in `sinks`)
+  turns this off, so packs are never mixed in silently. The JSON records the pack paths (`provenance.inputs`)
+  and digests (`provenance.packs_sha256`). The [container image](installation.md#container-image-ghcr) sets
+  `TRALALA_PACKS` for you.
 
 ### The genome build
 
@@ -82,7 +83,7 @@ Pack loci carry the clinical annotation in every output:
 
 | Output | Fields |
 | --- | --- |
-| VCF | `INFO/STR_BAND` (band per allele, in `CLASS` order), `INFO/STR_ZYG` (status), `INFO/STR_FLAGS`, and `FILTER=LowSupport` |
+| VCF | `INFO/STR_BAND` (band per allele, in `CLASS` order), `INFO/STR_ZYG` (status), `INFO/STR_FLAGS`, and `FILTER=LowSupport`. With `--vcf-format 4.5`, the three `STR_*` fields are in `FORMAT` |
 | JSON | per locus `filter`, `pack_gene`, `str_band` (one band or `null` per allele), `str_zyg`, `str_flags`, and `low_support` |
 | TSV | the last three columns `str_band`, `str_zyg`, and `str_flags` |
 
@@ -156,11 +157,12 @@ This loads the loci the same way `call` does and writes one row per locus: `locu
 
 ## Large catalogs
 
-Memory scaling differs between short reads and long reads:
+Run the whole catalog in one `call`; there is no need to split it. Memory use differs between long and short reads:
 
-- **Long reads:** no sharding needed. `call` streams the catalog in one pass and uses under 0.5 GB of memory
-  for about 1 million TRGT loci.
-- **Short reads:** `call` uses exact lock-`eta`-first two-pass batch streaming (default batch size 4,096
-  loci; `1.31 GB` peak RSS on 50,000 HG002 Illumina WGS loci, byte-identical to monolithic calling). Avoid
-  manual chromosome sharding when possible: in-repeat pairs are pooled across all loci in a run, so pairs
-  that belong to a locus in another shard would not be assigned to it.
+| Reads | How `call` reads the catalog | Peak memory (RSS) |
+| --- | --- | --- |
+| Long | One pass | Under 0.5 GB for about 1 million TRGT loci |
+| Short | Two passes: the first estimates the run-wide parameters, the second genotypes the loci in batches | 1.31 GB for 50,000 loci (HG002 Illumina WGS, 16 threads) |
+
+**Splitting a short-read catalog, for example by chromosome, can change the results.** In-repeat pairs are
+pooled across all loci in a run, so a pair that belongs to a locus in another part is not assigned to it.
