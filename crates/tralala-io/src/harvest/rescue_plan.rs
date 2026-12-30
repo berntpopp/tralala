@@ -36,14 +36,15 @@ pub(super) struct RescuePlan {
     pub(super) dropped_near_mates: usize,
 }
 
-pub(super) fn build_rescue_plan(
+pub(super) fn accumulate_locus_missing_mates(
+    plan: &mut RescuePlan,
+    base_idx: usize,
     loci: &[LocusSpec],
     locus_reads: &[ReadBag],
     limits: (usize, usize),
-) -> RescuePlan {
-    let mut plan = RescuePlan::default();
-
-    for (loc_idx, (loc, bag)) in loci.iter().zip(locus_reads).enumerate() {
+) {
+    for (offset, (loc, bag)) in loci.iter().zip(locus_reads).enumerate() {
+        let loc_idx = base_idx + offset;
         let mut mask_by_qname: FxHashMap<&[u8], u8> = FxHashMap::default();
         for r in bag {
             if is_primary_mate(r) {
@@ -51,9 +52,17 @@ pub(super) fn build_rescue_plan(
                 *mask_by_qname.entry(r.qname()).or_insert(0) |= bit;
             }
         }
-        collect_locus_missing_mates((loc_idx, loc, bag), &mask_by_qname, limits, &mut plan);
+        collect_locus_missing_mates((loc_idx, loc, bag), &mask_by_qname, limits, plan);
     }
+}
 
+pub(super) fn build_rescue_plan(
+    loci: &[LocusSpec],
+    locus_reads: &[ReadBag],
+    limits: (usize, usize),
+) -> RescuePlan {
+    let mut plan = RescuePlan::default();
+    accumulate_locus_missing_mates(&mut plan, 0, loci, locus_reads, limits);
     plan
 }
 

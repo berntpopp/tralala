@@ -326,7 +326,10 @@ pub(super) fn initial_locus_motif_weights(
 }
 
 /// Adds every locus's local pure pairs to the sample pool, each qname counted once per motif.
-fn pool_with_local_pairs(pool: &GlobalIrrPool, locals: &[(LocalPairs, f64)]) -> GlobalIrrPool {
+pub(super) fn pool_with_local_pairs(
+    pool: &GlobalIrrPool,
+    locals: &[(LocalPairs, f64)],
+) -> GlobalIrrPool {
     let mut merged = pool.clone();
     let mut seen: BTreeSet<(&[u8], &[u8])> = BTreeSet::new();
     for (pairs, thin_ratio) in locals {
@@ -435,7 +438,7 @@ pub(super) fn with_locus_input<S: LocusSource, R>(
 /// One refine pass over every locus holding a shared motif; the others keep their whole share
 /// whatever their weight, so they are skipped. `last` is the allocation behind `weights`
 /// (`None` for pass-1 weights): a locus whose share did not change keeps its weight.
-fn refine_shared_weights<S: LocusSource>(
+pub(super) fn refine_shared_weights<S: LocusSource>(
     inputs: &[S],
     cfg: &GenotypeConfig,
     (allocs, last, eta): (&Allocs, Option<&Allocs>, f64),
@@ -574,7 +577,7 @@ fn deconvolve_with_preps<S: LocusSource>(
 
 /// The pool share a locus can be the source of ([`pool_only::pool_cap`]) by its own anchored
 /// `IRR`s (those with a unique anchor, scaled back from thinning).
-fn source_cap(prep: &ShortPrep, eta: f64) -> Option<f64> {
+pub(super) fn source_cap(prep: &ShortPrep, eta: f64) -> Option<f64> {
     let own = prep
         .frags
         .anchored_irrs
@@ -682,3 +685,7 @@ pub fn finish_long_read_hemizygous(
         hemizygous::mark_hemizygous(calls, &ok, &gc, &cfg.short_model.hemizygous);
     }
 }
+
+#[path = "batch_sr.rs"]
+mod batch_sr;
+pub use batch_sr::{PoolParticipant, SrBatchOut, SrDeconvState};
