@@ -243,3 +243,41 @@ fn right_side_far_reprobe_does_not_abort_when_b_less_than_span() -> Result<(), S
     assert_eq!(got, Some(12), "find(piece) must locate piece at offset 12");
     Ok(())
 }
+
+/// Rescued / unmapped reverse-complement mates must reverse `qual_plus` alongside `seq_plus` so
+/// 5'/3' base quality orientation stays aligned with the `+`-strand bases.
+#[test]
+fn locate_oriented_reverses_qual_with_rc_seq_for_rescued_rc_mate() -> Result<(), String> {
+    let left = rand_dna(150, "RCQ_L");
+    let right = rand_dna(150, "RCQ_R");
+    let reference = [&left[..], &b"CAG".repeat(12), &right[..]].concat();
+    let (locus, ctx) = locus_over(&reference, (150, 36), "CAG")?;
+    let plus_seq = reference[150 - 50..150 + 36 + 50].to_vec(); // 136 bp enclosing
+    let rc_seq = crate::seq::revcomp_bytes(&plus_seq);
+    // Asymmetric per-base qualities: high at raw 5' end, low at raw 3' end, unique per position.
+    let raw_qual: Vec<u8> = (0..rc_seq.len())
+        .map(|i| u8::try_from(40 - (i % 30)).unwrap_or(10))
+        .collect();
+    let expected_qual: Vec<u8> = raw_qual.iter().rev().copied().collect();
+    let rec = RawReadRecord {
+        qname: b"rc_mate".to_vec(),
+        seq: rc_seq,
+        qual: raw_qual,
+        flag: 0x4, // unmapped / FASTQ mate
+        pos0: -1,
+        end0: -1,
+        ..RawReadRecord::default()
+    };
+    let hit = locate_read_anchors(&rec, &locus, &ctx, &ShortModelParams::default());
+    assert_eq!(
+        hit.seq_plus, plus_seq,
+        "RC mate must be oriented to + strand"
+    );
+    assert_eq!(
+        hit.qual_plus, expected_qual,
+        "qual_plus must be reversed alongside rc_seq to preserve 5'/3' quality orientation"
+    );
+    assert_eq!((hit.left_end, hit.right_start), (Some(50), Some(86)));
+    assert!(hit.reverse, "oriented RC mate must mark hit.reverse=true");
+    Ok(())
+}
