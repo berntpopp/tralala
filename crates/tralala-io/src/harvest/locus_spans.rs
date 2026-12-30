@@ -8,7 +8,7 @@ use tralala_core::genotype::{HeldRead, RawReadRecord, ReadBag, TechMode};
 use crate::bam::{BamHeader, BamRecord};
 use crate::bgzf::VirtualOffset;
 use crate::error::IoError;
-use crate::harvest::bam_convert::{bam_record_to_raw, resolve_bam_contig_id};
+use crate::harvest::bam_convert::{bam_record_to_held, resolve_bam_contig_id};
 use crate::harvest::sink::coalesce_genomic_intervals;
 use crate::harvest::source::{
     FetchMode, Fetched, IndexedAlignments, contig_runs, fetch_jobs_in_order,
@@ -21,12 +21,12 @@ const REGION_MERGE_GAP_BP: u64 = 4_096;
 const CPG_METH_WINDOW_PAD_BP: u64 = 500;
 
 #[derive(Clone, Copy)]
-pub(super) struct TargetSpan {
-    pub(super) locus_idx: usize,
-    pub(super) start0: u64,
-    pub(super) end: u64,
-    pub(super) prefix_max_end: u64,
-    pub(super) is_paralog: bool,
+pub(crate) struct TargetSpan {
+    pub(crate) locus_idx: usize,
+    pub(crate) start0: u64,
+    pub(crate) end: u64,
+    pub(crate) prefix_max_end: u64,
+    pub(crate) is_paralog: bool,
 }
 
 fn harvest_pad_bp(locus: &LocusSpec, tech_hint: TechMode) -> u64 {
@@ -90,28 +90,26 @@ pub(super) fn candidate_span_slice(
     &spans[lo..hi]
 }
 
-fn resolve_locus_cpg_meth(
-    rec: &BamRecord,
-    raw: &RawReadRecord,
-    loc: &LocusSpec,
-    is_paralog: bool,
-) -> Option<f32> {
+fn resolve_locus_cpg_meth(rec: &BamRecord, loc: &LocusSpec, is_paralog: bool) -> Option<f32> {
     if is_paralog || rec.mean_cpg_methylation.is_none() {
         return None;
     }
     let win_beg = loc.start0.saturating_sub(CPG_METH_WINDOW_PAD_BP);
     let win_end = loc.end.saturating_add(CPG_METH_WINDOW_PAD_BP);
-    let (qb, qe) = raw.project_ref_span_to_query(win_beg, win_end)?;
-    if qb >= qe {
-        return None;
-    }
+    let (qb, qe) = RawReadRecord::project_aligned_cigar_to_query(
+        i64::from(rec.pos0),
+        rec.flag,
+        rec.cigar.iter().map(|op| op.raw()),
+        rec.seq.len(),
+        (win_beg, win_end),
+    )?;
     rec.cpg_methylation_in_query_range(qb, qe)
         .map(|(mean_p, _)| mean_p)
 }
 
 /// `rec` as each locus whose spans it overlaps holds it, in span order: packed once, the copies
 /// sharing its bytes, each with the `CpG` mean of the locus's first such span.
-pub(super) fn place_at_loci(
+pub(crate) fn place_at_loci(
     rec: &BamRecord,
     spans: &[TargetSpan],
     loci: &[LocusSpec],
@@ -128,11 +126,9 @@ pub(super) fn place_at_loci(
     if hits.is_empty() {
         return Vec::new();
     }
-    let raw = bam_record_to_raw(rec);
-    let cpg =
-        |sp: &&TargetSpan| resolve_locus_cpg_meth(rec, &raw, &loci[sp.locus_idx], sp.is_paralog);
+    let cpg = |sp: &&TargetSpan| resolve_locus_cpg_meth(rec, &loci[sp.locus_idx], sp.is_paralog);
     let means: Vec<Option<f32>> = hits.iter().map(cpg).collect();
-    let held = HeldRead::new(raw);
+    let held = bam_record_to_held(rec);
     if let ([sp], [mean]) = (&hits[..], &means[..]) {
         return vec![(sp.locus_idx, held.with_cpg_meth(*mean))];
     }
@@ -176,6 +172,22 @@ pub(super) fn harvest_locus_spans<R: IndexedAlignments + Send>(
     let spans_by_ref = build_contig_target_spans(readers.0.header(), loci, effective_tech);
     io_stats::set_source(IoSource::Locus);
     io_stats::add_intervals(IoSource::Locus, spans_by_ref.values().map(Vec::len).sum());
+    let intervals_by_ref: Vec<(usize, Vec<(u64, u64)>)> = spans_by_ref
+        .iter()
+        .map(|(&ref_id, spans)| (ref_id, spans.iter().map(|s| (s.start0, s.end)).collect()))
+        .collect();
+    let place_ref = |ref_id: usize, rec: &BamRecord| {
+        spans_by_ref
+            .get(&ref_id)
+            .map_or_else(Vec::new, |spans| place_at_loci(rec, spans, loci))
+    };
+    if let Some(res) =
+        readers
+            .0
+            .fetch_loci_container_major(&intervals_by_ref, &place_ref, loci.len())
+    {
+        return res;
+    }
     let merged = spans_by_ref.iter().map(|(&ref_id, spans)| {
         let raw_ivs: Vec<(u64, u64)> = spans.iter().map(|s| (s.start0, s.end)).collect();
         (
@@ -220,8 +232,13 @@ mod tests {
     use crate::bgzf::VirtualOffset;
     use tralala_core::catalog::parse_trgt_catalog;
 
-    fn decode_with_mm(pos0: i32, flag: u16, seq: Vec<u8>, mm: &str, ml: &[u8]) -> BamRecord {
-        let len = u32::try_from(seq.len()).unwrap_or(0);
+    fn decode_with_mm_cigar(
+        (pos0, flag): (i32, u16),
+        cigar: Vec<CigarOp>,
+        seq: Vec<u8>,
+        mm: &str,
+        ml: &[u8],
+    ) -> BamRecord {
         let base = BamRecord {
             ref_id: 0,
             pos0,
@@ -230,7 +247,7 @@ mod tests {
             next_ref_id: -1,
             next_pos0: -1,
             qname: b"meth_read".to_vec(),
-            cigar: vec![CigarOp::new(CigarKind::Match, len).unwrap()],
+            cigar,
             qual: vec![30; seq.len()],
             seq,
             ..BamRecord::default()
@@ -248,6 +265,12 @@ mod tests {
         dec.decode_from_block(&raw[4..], VirtualOffset::new(0, 0))
             .unwrap();
         dec
+    }
+
+    fn decode_with_mm(pos0: i32, flag: u16, seq: Vec<u8>, mm: &str, ml: &[u8]) -> BamRecord {
+        let len = u32::try_from(seq.len()).unwrap_or(0);
+        let cigar = vec![CigarOp::new(CigarKind::Match, len).unwrap()];
+        decode_with_mm_cigar((pos0, flag), cigar, seq, mm, ml)
     }
 
     fn fmr1_like_spec() -> LocusSpec {
@@ -337,5 +360,49 @@ mod tests {
             let got = place_at_loci(&rec, &spans, &loci)[0].1.decode().cpg_meth;
             assert!(got.is_some_and(|m| m < 1e-6), "flag={flag:#x} got {got:?}");
         }
+    }
+
+    #[test]
+    fn soft_clipped_disjoint_and_partial_reads_never_project_cpg_meth_onto_clips() {
+        let loci = [fmr1_like_spec()];
+        let spans = [locus_span(false)];
+        let s2500 = CigarOp::new(CigarKind::SoftClip, 2_500).unwrap();
+        let m5000 = CigarOp::new(CigarKind::Match, 5_000).unwrap();
+        let m1500 = CigarOp::new(CigarKind::Match, 1_500).unwrap();
+
+        // Censored downstream read (2500S 5000M @ 6000) misses [4500, 5530); CpGs in 2500S clip.
+        let mut dn_seq = vec![b'A'; 7_500];
+        dn_seq[500..502].copy_from_slice(b"CG");
+        let dn = decode_with_mm_cigar((6_000, 0), vec![s2500, m5000], dn_seq, "C+m?,0;", &[255]);
+        assert_eq!(dn.mean_cpg_methylation, Some(1.0));
+        assert_eq!(
+            place_at_loci(&dn, &spans, &loci)[0].1.decode().cpg_meth,
+            None
+        );
+
+        // Censored upstream read (1500M 2500S @ 2000, ends at 3500) misses [4500, 5530); CpGs in 2500S clip.
+        let mut up_seq = vec![b'A'; 4_000];
+        up_seq[2_000..2_002].copy_from_slice(b"CG");
+        let up = decode_with_mm_cigar((2_000, 0), vec![m1500, s2500], up_seq, "C+m?,0;", &[255]);
+        assert_eq!(up.mean_cpg_methylation, Some(1.0));
+        assert_eq!(
+            place_at_loci(&up, &spans, &loci)[0].1.decode().cpg_meth,
+            None
+        );
+
+        // Partially overlapping read (2500S 5000M @ 5000) has methylated CpG in leading clip and
+        // unmethylated CpG in aligned [5000, 5530): must measure ONLY the aligned CpG (0.0).
+        let mut part_seq = vec![b'A'; 7_500];
+        part_seq[500..502].copy_from_slice(b"CG");
+        part_seq[2_600..2_602].copy_from_slice(b"CG");
+        let part = decode_with_mm_cigar(
+            (5_000, 0),
+            vec![s2500, m5000],
+            part_seq,
+            "C+m?,0,0;",
+            &[255, 0],
+        );
+        let got = place_at_loci(&part, &spans, &loci)[0].1.decode().cpg_meth;
+        assert!(got.is_some_and(|m| m < 1e-6), "got {got:?}");
     }
 }
