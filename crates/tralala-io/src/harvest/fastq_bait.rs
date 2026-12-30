@@ -7,16 +7,22 @@ use rayon::prelude::*;
 use rustc_hash::FxHashMap;
 use tralala_core::catalog::LocusSpec;
 use tralala_core::genotype::sink_gate::PureIrrParams;
-use tralala_core::genotype::{GlobalIrrPool, HeldRead, LocusRefContext, RawReadRecord, ReadBag};
+use tralala_core::genotype::{
+    GlobalIrrPool, HeldRead, LocusRefContext, RawReadRecord, ReadBag, TechMode,
+};
 use tralala_core::seq::{for_each_canonical_kmer, revcomp_bytes};
 
 use crate::error::IoError;
-use crate::fastq::{FastqBatch, FastqReader, FastqRecordView, PairedFastqReader};
+use crate::fasta::IndexedFasta;
+use crate::fastq::{FastqBatch, FastqReader, FastqRecordView, PairedFastqBatch, PairedFastqReader};
 use crate::harvest::bait_index::{BAIT_K, GlobalFastqBaitIndex, build_global_fastq_index};
 use crate::harvest::read_ahead::{BATCH_BASES, BATCH_READS, for_each_batch};
 use crate::harvest::sink::{
     CatalogMotifTable, best_catalog_motif_purity, compile_catalog_motif_table, count_irr_pair,
     pair_pure_irr,
+};
+use crate::harvest::{
+    HarvestedDataset, fallback_stem_name, prepare_loci_and_contigs, resolve_effective_tech,
 };
 
 /// Reads or pairs per parallel task: each task sets up a stamp per locus.
@@ -216,6 +222,34 @@ struct PairedFastqEnv<'a> {
     motif_table: &'a CatalogMotifTable,
 }
 
+/// Harvests reads for `raw_loci` directly from single/long or paired `FASTQ` files.
+pub fn harvest_fastq_loci(
+    fastq1: &Path,
+    fastq2: Option<&Path>,
+    fasta: &IndexedFasta,
+    raw_loci: &[LocusSpec],
+    (tech_hint, pure_irr): (TechMode, PureIrrParams),
+) -> Result<HarvestedDataset, IoError> {
+    let platform_hint = fastq2.map(|_| TechMode::ShortRead);
+    let effective_tech = resolve_effective_tech(tech_hint, platform_hint);
+    let prep = prepare_loci_and_contigs(raw_loci, fasta, effective_tech)?;
+    let (locus_reads, global_irr_pool, note) =
+        harvest_fastq_files(fastq1, fastq2, &prep.loci, &prep.ref_contexts, pure_irr)?;
+    Ok(HarvestedDataset {
+        sample_name: fallback_stem_name(fastq1),
+        header_samples: Vec::new(),
+        sex_counts: None,
+        platform_hint,
+        contigs: prep.contigs,
+        loci: prep.loci,
+        ref_contexts: prep.ref_contexts,
+        locus_reads,
+        global_irr_pool,
+        irr_sinks_used: false,
+        notes: note.into_iter().collect(),
+    })
+}
+
 /// Harvests single-end or long-read `FASTQ` (`--fastq`) or paired-end `FASTQ` (`--fastq` + `--fastq2`)
 /// across `loci` using an inverted `21`-mer bait index (`O(read_len)` per read). Also returns a
 /// note if both files state the same mate number ([`PairedFastqReader::same_mate_note`]).
@@ -261,11 +295,28 @@ enum Scored<'a> {
     Loci(Vec<(usize, HeldRead)>),
 }
 
-/// Reads batches of `width` reads per unit with `fill` and adds each unit's evidence in input
-/// order ([`for_each_batch`]): the thread count changes no output.
+/// Applies scored batch results in input order.
+fn apply_scores(
+    scores: Vec<Scored<'_>>,
+    (locus_reads, irr_counts): (&mut [ReadBag], &mut BTreeMap<Vec<u8>, u32>),
+) {
+    for scored in scores {
+        match scored {
+            Scored::Nothing => {}
+            Scored::Irr(motif) => count_irr_pair(irr_counts, motif),
+            Scored::Loci(reads) => {
+                for (idx, read) in reads {
+                    locus_reads[idx].push_held(read);
+                }
+            }
+        }
+    }
+}
+
+/// Reads batches of single reads with `fill` and adds each read's evidence in input order
+/// ([`for_each_batch`]): the thread count changes no output.
 fn harvest_batches<'a>(
     env: &PairedFastqEnv<'a>,
-    width: usize,
     mut fill: impl FnMut(&mut FastqBatch) -> Result<bool, IoError> + Send,
     score: impl Fn(&FastqBatch, usize, &mut CandidateScratch) -> Scored<'a> + Sync,
     (locus_reads, irr_counts): (&mut [ReadBag], &mut BTreeMap<Vec<u8>, u32>),
@@ -280,27 +331,17 @@ fn harvest_batches<'a>(
         Ok(true)
     };
     let score = |batch: &FastqBatch| -> Vec<Scored<'a>> {
-        (0..batch.len().div_ceil(width))
+        (0..batch.len())
             .into_par_iter()
             .with_min_len(MIN_SCORED_PER_TASK)
             .map_init(
                 || CandidateScratch::new(env.loci.len()),
-                |scratch, unit| score(batch, unit * width, scratch),
+                |scratch, i| score(batch, i, scratch),
             )
             .collect()
     };
     for_each_batch(read, score, |_, scores| {
-        for scored in scores {
-            match scored {
-                Scored::Nothing => {}
-                Scored::Irr(motif) => count_irr_pair(irr_counts, motif),
-                Scored::Loci(reads) => {
-                    for (idx, read) in reads {
-                        locus_reads[idx].push_held(read);
-                    }
-                }
-            }
-        }
+        apply_scores(scores, (locus_reads, irr_counts));
     })
 }
 
@@ -316,7 +357,7 @@ fn harvest_single_stream(
         let read = reader.next_record()?;
         Ok(read.map(|view| batch.push(view)).is_some())
     };
-    harvest_batches(env, 1, fill, |b, i, s| score_single(b.get(i), env, s), out)
+    harvest_batches(env, fill, |b, i, s| score_single(b.get(i), env, s), out)
 }
 
 fn score_single<'a>(
@@ -351,21 +392,25 @@ fn single_pure_irr<'a>(view: FastqRecordView<'_>, env: &PairedFastqEnv<'a>) -> O
 fn harvest_paired_stream(
     (fq1, fq2): (&Path, &Path),
     env: &PairedFastqEnv<'_>,
-    out: (&mut [ReadBag], &mut BTreeMap<Vec<u8>, u32>),
+    (locus_reads, irr_counts): (&mut [ReadBag], &mut BTreeMap<Vec<u8>, u32>),
 ) -> Result<Option<String>, IoError> {
     let mut reader = PairedFastqReader::open(fq1, fq2)?;
-    let fill = |batch: &mut FastqBatch| {
-        let Some((v1, v2)) = reader.next_pair()? else {
-            return Ok(false);
-        };
-        batch.push(v1);
-        batch.push(v2);
-        Ok(true)
+    let max_pairs = BATCH_READS >> 1;
+    let read =
+        |batch: &mut PairedFastqBatch| reader.fill_paired_batch(batch, max_pairs, BATCH_BASES);
+    let score = |batch: &PairedFastqBatch| -> Vec<Scored<'_>> {
+        (0..batch.len())
+            .into_par_iter()
+            .with_min_len(MIN_SCORED_PER_TASK)
+            .map_init(
+                || CandidateScratch::new(env.loci.len()),
+                |scratch, i| score_pair((batch.r1.get(i), batch.r2.get(i)), env, scratch),
+            )
+            .collect()
     };
-    let score = |b: &FastqBatch, i: usize, scratch: &mut CandidateScratch| {
-        score_pair((b.get(i), b.get(i + 1)), env, scratch)
-    };
-    harvest_batches(env, 2, fill, score, out)?;
+    for_each_batch(read, score, |_, scores| {
+        apply_scores(scores, (locus_reads, irr_counts));
+    })?;
     Ok(reader.same_mate_note())
 }
 
@@ -374,9 +419,6 @@ fn score_pair<'a>(
     env: &PairedFastqEnv<'a>,
     scratch: &mut CandidateScratch,
 ) -> Scored<'a> {
-    if let Some(motif) = pair_pure_irr(v1.seq, v2.seq, env.motif_table) {
-        return Scored::Irr(motif);
-    }
     scratch.next_epoch();
     scratch.mark_seq(v1.seq, env.index);
     scratch.mark_seq(v2.seq, env.index);
@@ -384,14 +426,15 @@ fn score_pair<'a>(
     for &i in scratch.sorted_hits() {
         let mut r1 = fastq_view_to_raw(v1, 0x1 | 0x40, (env.index, i));
         let mut r2 = fastq_view_to_raw(v2, 0x1 | 0x80, (env.index, i));
-        link_paired_raw_records(&mut r1, &mut r2, &env.loci[i]);
-        reads.extend([(i, HeldRead::new(r1)), (i, HeldRead::new(r2))]);
+        if !r1.is_unmapped() || !r2.is_unmapped() {
+            link_paired_raw_records(&mut r1, &mut r2, &env.loci[i]);
+            reads.extend([(i, HeldRead::new(r1)), (i, HeldRead::new(r2))]);
+        }
     }
-    if reads.is_empty() {
-        Scored::Nothing
-    } else {
-        Scored::Loci(reads)
+    if !reads.is_empty() {
+        return Scored::Loci(reads);
     }
+    pair_pure_irr(v1.seq, v2.seq, env.motif_table).map_or(Scored::Nothing, Scored::Irr)
 }
 
 #[cfg(test)]

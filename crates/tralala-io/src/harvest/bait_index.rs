@@ -22,13 +22,16 @@ pub(super) struct BaitEntry {
     place: Option<(i64, bool)>,
 }
 
-/// Packed map value: `SIDE_TAG` set = `(len << SIDE_LEN_SHIFT) | offset` into `side`; clear = one
-/// inline entry `HAS_POS | RC_BIT | pos << 32 | locus` (`pos < INLINE_POS_LIMIT`).
+/// Packed map value: `SIDE_TAG` set = `NON_UNIQUE_ROUTING? | (len << SIDE_LEN_SHIFT) | offset`
+/// into `side`; clear = one inline entry `HAS_POS | RC_BIT | pos << 32 | locus`
+/// (`pos < INLINE_POS_LIMIT`).
 const SIDE_TAG: u64 = 1 << 63;
+const NON_UNIQUE_ROUTING: u64 = 1 << 62;
 const HAS_POS: u64 = 1 << 62;
 const RC_BIT: u64 = 1 << 61;
 const INLINE_POS_LIMIT: u64 = 1 << 29;
 const SIDE_LEN_SHIFT: u32 = 40;
+const SIDE_LEN_MASK: u64 = (1 << 22) - 1;
 const SIDE_OFF_MASK: u64 = (1 << SIDE_LEN_SHIFT) - 1;
 
 pub(super) struct GlobalFastqBaitIndex {
@@ -60,28 +63,34 @@ fn unpack_inline(v: u64) -> BaitEntry {
 impl GlobalFastqBaitIndex {
     fn side_group(&self, v: u64) -> &[BaitEntry] {
         let off = usize::try_from(v & SIDE_OFF_MASK).unwrap_or(usize::MAX);
-        let len = usize::try_from((v & !SIDE_TAG) >> SIDE_LEN_SHIFT).unwrap_or(0);
+        let len = usize::try_from((v >> SIDE_LEN_SHIFT) & SIDE_LEN_MASK).unwrap_or(0);
         self.side.get(off..off.saturating_add(len)).unwrap_or(&[])
     }
 
-    /// All `(locus, placement)` entries of `kmer`, ascending by locus.
-    fn entries(&self, kmer: u64) -> Option<impl Iterator<Item = BaitEntry> + '_> {
-        let v = *self.kmers.get(&kmer)?;
+    fn entries_from_val(&self, v: u64) -> impl Iterator<Item = BaitEntry> + '_ {
         let (one, many) = if v & SIDE_TAG == 0 {
             (Some(unpack_inline(v)), &[][..])
         } else {
             (None, self.side_group(v))
         };
-        Some(one.into_iter().chain(many.iter().copied()))
+        one.into_iter().chain(many.iter().copied())
     }
 
-    /// Loci a read `kmer` routes to (`None` when unknown or shared by `> MAX_BAIT_LOCI` loci).
+    /// All `(locus, placement)` entries of `kmer`, ascending by locus.
+    #[cfg(test)]
+    fn entries(&self, kmer: u64) -> Option<impl Iterator<Item = BaitEntry> + '_> {
+        let v = *self.kmers.get(&kmer)?;
+        Some(self.entries_from_val(v))
+    }
+
+    /// Loci a read `kmer` routes to (`None` when unknown or shared across `> MAX_BAIT_LOCI`
+    /// distinct genomic coordinates).
     pub(super) fn routing(&self, kmer: u64) -> Option<impl Iterator<Item = BaitEntry> + '_> {
         let v = *self.kmers.get(&kmer)?;
-        if v & SIDE_TAG != 0 && self.side_group(v).len() > MAX_BAIT_LOCI {
+        if v & SIDE_TAG != 0 && v & NON_UNIQUE_ROUTING != 0 {
             return None;
         }
-        self.entries(kmer)
+        Some(self.entries_from_val(v))
     }
 
     /// Unique flank placement of `kmer` within the flanks of `locus`.
@@ -131,10 +140,41 @@ fn add_bait_entry(
     }
 }
 
+/// `true` when `group` spans `> MAX_BAIT_LOCI` distinct genomic origins (each `None` placement
+/// counts as its own unknown origin so duplicated/fixed k-mers never collapse into one origin).
+fn is_non_unique_routing<'a>(group: &[BaitEntry], chrom_of: impl Fn(u32) -> &'a str) -> bool {
+    if group.len() <= MAX_BAIT_LOCI {
+        return false;
+    }
+    let mut seen: [(&'a str, i64); MAX_BAIT_LOCI] = [("", 0); MAX_BAIT_LOCI];
+    let mut n_seen = 0_usize;
+    let mut origins = 0_usize;
+    for e in group {
+        if let Some((pos, _)) = e.place {
+            let key = (chrom_of(e.locus), pos);
+            if !seen[..n_seen].contains(&key) {
+                origins += 1;
+                if origins > MAX_BAIT_LOCI {
+                    return true;
+                }
+                seen[n_seen] = key;
+                n_seen += 1;
+            }
+        } else {
+            origins += 1;
+            if origins > MAX_BAIT_LOCI {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 /// Rewrites build-time `multi` indices into `(len, offset)` groups of one flat side slice.
-fn flatten_side(
+fn flatten_side<'a>(
     kmers: &mut FxHashMap<u64, u64>,
     mut multi: Vec<Vec<BaitEntry>>,
+    chrom_of: impl Fn(u32) -> &'a str,
 ) -> Result<Vec<BaitEntry>, IoError> {
     let mut side = Vec::with_capacity(multi.iter().map(Vec::len).sum());
     for v in kmers.values_mut().filter(|v| **v & SIDE_TAG != 0) {
@@ -146,10 +186,15 @@ fn flatten_side(
         let (Ok(off), Ok(len)) = (u64::try_from(side.len()), u64::try_from(group.len())) else {
             return Err(bait_capacity_error());
         };
-        if off > SIDE_OFF_MASK || len >= 1 << (63 - SIDE_LEN_SHIFT) {
+        if off > SIDE_OFF_MASK || len > SIDE_LEN_MASK {
             return Err(bait_capacity_error());
         }
-        *v = SIDE_TAG | (len << SIDE_LEN_SHIFT) | off;
+        let flag = if is_non_unique_routing(&group, &chrom_of) {
+            NON_UNIQUE_ROUTING
+        } else {
+            0
+        };
+        *v = SIDE_TAG | flag | (len << SIDE_LEN_SHIFT) | off;
         side.extend(group);
     }
     Ok(side)
@@ -261,7 +306,9 @@ pub(super) fn build_global_fastq_index(
             });
         }
     }
-    let side = flatten_side(&mut kmers, multi)?;
+    let side = flatten_side(&mut kmers, multi, |i| {
+        loci.get(i as usize).map_or("", |l| l.chrom.as_str())
+    })?;
     Ok(GlobalFastqBaitIndex {
         kmers,
         side,
@@ -317,7 +364,7 @@ mod tests {
                 }
             }
         }
-        let side = flatten_side(&mut kmers, multi)?;
+        let side = flatten_side(&mut kmers, multi, |_| "chr1")?;
         let index = GlobalFastqBaitIndex {
             kmers,
             side,
@@ -329,10 +376,10 @@ mod tests {
             let got: Vec<BaitEntry> = index.entries(kmer).into_iter().flatten().collect();
             assert_eq!(got, want);
             let routed: Vec<BaitEntry> = index.routing(kmer).into_iter().flatten().collect();
-            let routed_want = if want.len() <= MAX_BAIT_LOCI {
-                want.clone()
-            } else {
+            let routed_want = if is_non_unique_routing(&want, |_| "chr1") {
                 Vec::new()
+            } else {
+                want.clone()
             };
             assert_eq!(routed, routed_want);
             for locus in 0..41_usize {
@@ -343,6 +390,68 @@ mod tests {
                 assert_eq!(index.placement(kmer, locus), p);
             }
         }
+        Ok(())
+    }
+
+    #[test]
+    fn non_unique_routing_preserves_placement_and_rejects_none_clusters() -> Result<(), IoError> {
+        let (mut kmers, mut multi) = (FxHashMap::default(), Vec::new());
+        let k_distinct = 42_u64;
+        let k_none = 43_u64;
+        let k_shared_coord = 44_u64;
+        for locus in 0..6_u32 {
+            add_bait_entry(
+                &mut kmers,
+                &mut multi,
+                k_distinct,
+                BaitEntry {
+                    locus,
+                    place: Some((1000 + i64::from(locus) * 5000, locus % 2 == 1)),
+                },
+            );
+            add_bait_entry(
+                &mut kmers,
+                &mut multi,
+                k_none,
+                BaitEntry { locus, place: None },
+            );
+            add_bait_entry(
+                &mut kmers,
+                &mut multi,
+                k_shared_coord,
+                BaitEntry {
+                    locus,
+                    place: Some((2100, false)),
+                },
+            );
+        }
+        let side = flatten_side(&mut kmers, multi, |_| "chr1")?;
+        let index = GlobalFastqBaitIndex {
+            kmers,
+            side,
+            motif_kmers: FxHashSet::default(),
+        };
+        assert_ne!(index.kmers[&k_distinct] & NON_UNIQUE_ROUTING, 0);
+        assert_ne!(index.kmers[&k_none] & NON_UNIQUE_ROUTING, 0);
+        assert_eq!(index.kmers[&k_shared_coord] & NON_UNIQUE_ROUTING, 0);
+        assert!(index.routing(k_distinct).is_none());
+        for locus in 0..6_usize {
+            assert_eq!(
+                index.placement(k_distinct, locus),
+                Some((
+                    1000 + i64::try_from(locus).unwrap_or(0) * 5000,
+                    locus % 2 == 1
+                ))
+            );
+        }
+        assert!(index.routing(k_none).is_none());
+        let routed: Vec<u32> = index
+            .routing(k_shared_coord)
+            .into_iter()
+            .flatten()
+            .map(|e| e.locus)
+            .collect();
+        assert_eq!(routed, vec![0, 1, 2, 3, 4, 5]);
         Ok(())
     }
 }
