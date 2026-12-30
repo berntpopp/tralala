@@ -1,6 +1,5 @@
 //! Subcommand execution engine (`call`, `sinks`) with deterministic `Rayon` reduction.
 
-use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{self, Write};
 use std::path::Path;
@@ -16,27 +15,24 @@ use tralala_core::genotype::{
 use tralala_io::fasta::IndexedFasta;
 use tralala_io::harvest::{
     HarvestedDataset, SinkSweep, SinkTract, harvest_bam_loci, harvest_fastq_loci,
-    ref_sinks::{
-        all_canonical_motifs, degenerate_motif, find_degenerate_tracts, find_period_tracts,
-        find_pure_tracts, keep_longest_per_motif, write_sink_bed,
-    },
 };
 
 use crate::build_check::BuildCheck;
 use crate::catalog::{load_combined_catalog, warn_opposite_strands};
-use crate::cli::{CallArgs, Command, SexArg, SinksArgs};
+use crate::cli::{CallArgs, Command, SexArg};
 use crate::emit::{CallOutputs, OutputHead, vcf_meta};
 use crate::input_notes::{warn_inputs, warn_no_reads, warn_samples};
 use crate::inspect::{run_profile, run_validate_catalog};
-use crate::output::{prepare_single, write_single};
 use crate::provenance::{InputFile, RunSources, text_input};
 use crate::sinks::{
-    drop_unused_long_tracts, harvested_label, reference_build, sample_tract_survival,
+    drop_unused_long_tracts, harvested_label, reference_build, run_sinks, sample_tract_survival,
     select_irr_sinks,
 };
 
 #[path = "batch.rs"]
 mod batch;
+#[path = "sr_batch.rs"]
+mod sr_batch;
 
 /// Executes a parsed [`Command`], streaming default output into `stdout_sink`.
 pub fn execute_command<W: Write>(cmd: Command, stdout_sink: &mut W) -> Result<(), String> {
@@ -494,6 +490,11 @@ fn run_call<W: Write>(args: &CallArgs, stdout_sink: &mut W) -> Result<(), String
     if b.is_some() {
         return Ok(());
     }
+    let sr =
+        sr_batch::try_run_sr_batched(&env, &run.loci, &mut outputs, &mut run.prov, stdout_sink)?;
+    if sr.is_some() {
+        return Ok(());
+    }
     let outputs = outputs.ok_or_else(|| "missing call outputs".to_owned())?;
     run_call_monolithic(&env, &run.loci, outputs, run.prov, stdout_sink)
 }
@@ -589,98 +590,6 @@ fn note_untagged(
         p.haplotags = Some(note.message);
     }
     Some(note.meta)
-}
-
-/// The catalogue's canonical motifs, sorted (what `tralala sinks` scans for).
-pub(crate) fn catalogue_motifs(loci: &[LocusSpec]) -> BTreeSet<Vec<u8>> {
-    loci.iter()
-        .flat_map(|l| l.canonical_motifs.iter().cloned())
-        .collect()
-}
-
-/// IUPAC classes of the catalogue loci whose units differ at one position (`(GCN)n`: `CNG`).
-pub(crate) fn catalogue_degenerate_motifs(loci: &[LocusSpec]) -> BTreeSet<Vec<u8>> {
-    loci.iter()
-        .filter_map(|l| degenerate_motif(&l.motifs_ref_oriented))
-        .collect()
-}
-
-/// `sinks`: writes [`sinks_bed`].
-fn run_sinks<W: Write>(args: &SinksArgs, stdout_sink: &mut W) -> Result<(), String> {
-    let inputs = [
-        Some(&args.reference),
-        args.packs.as_ref(),
-        args.catalog.as_ref(),
-    ];
-    let out = prepare_single(
-        ("--reference, --packs or --catalog", &inputs),
-        args.out.as_deref(),
-        "BED",
-    )?;
-    let bed = sinks_bed(args)?;
-    write_single(out, stdout_sink, |w| {
-        w.write_all(bed.as_bytes()).map_err(|e| e.to_string())
-    })
-}
-
-/// Scans every reference contig for pure tracts of the catalogue's motifs (and with
-/// `--all-motifs-up-to`, of every short motif), and for mixed-unit tracts of its degenerate
-/// classes.
-fn sinks_bed(args: &SinksArgs) -> Result<String, String> {
-    let mut wanted = all_canonical_motifs(args.all_motifs_up_to.unwrap_or(0));
-    let mut classes = BTreeSet::new();
-    if args.packs.is_some() || args.catalog.is_some() {
-        let (p, c) = (args.packs.as_deref(), args.catalog.as_deref());
-        let loci = load_combined_catalog(p, c, args.catalog_format, &args.build)?.loci;
-        wanted.extend(catalogue_motifs(&loci));
-        classes = catalogue_degenerate_motifs(&loci);
-    }
-    let fasta = open_reference(&args.reference)?;
-    let (mut tracts, mut long_tracts, mut mixed) = (Vec::new(), Vec::new(), Vec::new());
-    for chrom in fasta.contig_names() {
-        let len = fasta.contig_len(chrom).unwrap_or(0);
-        let seq = fasta
-            .fetch_slice(chrom, 0, len)
-            .map_err(|e| format!("FASTA fetch {chrom}: {e}"))?;
-        let to_tract = |long_read| {
-            move |(start0, end, motif)| SinkTract {
-                chrom: chrom.clone(),
-                start0,
-                end,
-                motif,
-                long_read,
-            }
-        };
-        tracts.extend(
-            find_pure_tracts(&seq, &wanted, args.min_bp)
-                .into_iter()
-                .map(to_tract(false)),
-        );
-        long_tracts.extend(
-            find_period_tracts(&seq, &wanted, args.long_min_bp)
-                .into_iter()
-                .map(to_tract(true)),
-        );
-        mixed.extend(
-            find_degenerate_tracts(&seq, &classes, &wanted, args.min_bp)
-                .into_iter()
-                .map(to_tract(false)),
-        );
-    }
-    let motifs: Vec<_> = wanted
-        .union(&classes)
-        .map(|m| String::from_utf8_lossy(m))
-        .collect();
-    let mut bed = format!("#motifs\t{}\n", motifs.join(","));
-    let none = BTreeMap::new();
-    for (t, n, per) in [
-        (tracts, args.max_per_motif, &args.motif_max),
-        (long_tracts, args.long_max_per_motif, &none),
-        (mixed, args.mixed_max_per_motif, &args.mixed_motif_max),
-    ] {
-        bed.push_str(&write_sink_bed(&keep_longest_per_motif(t, n, per)));
-    }
-    Ok(bed)
 }
 
 /// One `tralala: note:` line on `stderr` each.

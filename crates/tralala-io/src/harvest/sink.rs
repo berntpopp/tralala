@@ -7,15 +7,14 @@ use std::collections::BTreeMap;
 use rustc_hash::FxHashSet;
 use tralala_core::catalog::LocusSpec;
 use tralala_core::genotype::{
-    GlobalIrrPool, LocusRefContext, RawReadRecord, ReadBag, ShortModelParams,
+    GlobalIrrPool, HeldRead, LocusRefContext, RawReadRecord, ReadBag, ShortModelParams,
 };
 
 use crate::bam::BamRecord;
-use crate::bgzf::VirtualOffset;
 use crate::error::IoError;
 use crate::harvest::bam_convert::bam_record_to_raw;
 use crate::harvest::source::{
-    FetchMode, Fetched, IndexedAlignments, LiteFilter, contig_runs, fetch_jobs_in_order,
+    FetchMode, IndexedAlignments, LiteFilter, contig_runs, fetch_jobs_in_order,
 };
 use crate::io_stats::{self, IoSource};
 use rayon::prelude::*;
@@ -86,6 +85,30 @@ pub(crate) fn count_irr_pair(counts: &mut BTreeMap<Vec<u8>, u32>, motif: &[u8]) 
     }
 }
 
+/// Sink destination for rescued mates: either a dense `&mut [ReadBag]` (monolithic) or a sparse
+/// `BTreeMap<usize, Vec<HeldRead>>` (2-pass streaming short-read session).
+pub(super) trait RescueTarget {
+    fn push_rescued(&mut self, loc_idx: usize, raw: RawReadRecord);
+}
+
+impl RescueTarget for [ReadBag] {
+    fn push_rescued(&mut self, loc_idx: usize, raw: RawReadRecord) {
+        self[loc_idx].push(raw);
+    }
+}
+
+impl RescueTarget for Vec<ReadBag> {
+    fn push_rescued(&mut self, loc_idx: usize, raw: RawReadRecord) {
+        self[loc_idx].push(raw);
+    }
+}
+
+impl RescueTarget for BTreeMap<usize, Vec<HeldRead>> {
+    fn push_rescued(&mut self, loc_idx: usize, raw: RawReadRecord) {
+        self.entry(loc_idx).or_default().push(HeldRead::new(raw));
+    }
+}
+
 struct SinkSweepState<'a> {
     motif_table: &'a CatalogMotifTable,
     rescued_keys: FxHashSet<(usize, Vec<u8>, u16)>,
@@ -98,105 +121,14 @@ struct SinkSweepState<'a> {
     irr_spans: Option<&'a IrrSpans>,
 }
 
-/// What the sweep keeps of one record, decided as it is decoded ([`sift`]): a
-/// pileup's records are never held whole, only wanted mates are.
-struct SweepRec<'a> {
-    virtual_offset: VirtualOffset,
-    pos0: i32,
-    end0: u64,
-    /// Held even when unused (the `TRL_DBG` window profile counts every record).
-    profiled: bool,
-    kind: SweepKind<'a>,
-}
-
-enum SweepKind<'a> {
-    /// Unused by the sweep.
-    Skip,
-    /// A pure read the `IRR` tracker takes.
-    Pure {
-        qname: Box<[u8]>,
-        mate_bit: u16,
-        motif: &'a [u8],
-    },
-    /// A pure-scoring read holding a locus junction ([`JunctionFlanks::locus_of`]), whole
-    /// (fetched via `FetchMode::Full` when `route_junctions` is enabled so qualities and mate
-    /// coordinates are preserved on both `BAM` and `CRAM`).
-    Junction(Box<BamRecord>, usize),
-    /// A record with a wanted qname, whole, with its purity.
-    Wanted(Box<(BamRecord, Purity<'a>)>),
-}
-
-impl Fetched for SweepRec<'_> {
-    fn virtual_offset(&self) -> VirtualOffset {
-        self.virtual_offset
-    }
-    fn reference_end0(&self) -> u64 {
-        self.end0
-    }
-    fn kept(&self) -> bool {
-        self.profiled || !matches!(self.kind, SweepKind::Skip)
-    }
-}
-
-/// The per-contig spans whose records alone feed the `IRR` tracker (`None`: all of them).
-type IrrSpans = BTreeMap<usize, Vec<(u64, u64)>>;
-
-/// A read's best catalogue motif and its purity ([`irr_read_purity`]).
-type Purity<'a> = Option<(&'a [u8], f64)>;
-
-/// `rec` as [`SinkSweepState::ingest_bam_record`] would use it: read-only, so the reader threads
-/// sift in parallel and in-order ingest stays thread-count invariant.
-fn sift<'a>(
-    rec: &BamRecord,
-    plan: &RescuePlan,
-    (motif_table, irr_spans): (&'a CatalogMotifTable, Option<&IrrSpans>),
-) -> SweepRec<'a> {
-    let item = |kind| SweepRec {
-        virtual_offset: rec.virtual_offset,
-        pos0: rec.pos0,
-        end0: rec.reference_end0(),
-        profiled: false,
-        kind,
-    };
-    if (rec.flag & (0x100 | 0x200 | 0x800)) != 0 || rec.duplex_code() == Some(-1) {
-        return item(SweepKind::Skip);
-    }
-    // Cheap membership + span checks first: skip purity on rescue-only windows and local pairs.
-    let wanted = plan.wanted_by_qname.contains_key(rec.qname.as_slice());
-    let local = plan.local_paired_qnames.contains(rec.qname.as_slice());
-    let out_of_spans = irr_spans.is_some_and(|s| !rescue_guard::in_spans(s, rec));
-    if !wanted && (local || out_of_spans) {
-        return item(SweepKind::Skip);
-    }
-    let pur = if local || out_of_spans {
-        None
-    } else {
-        irr_read_purity(rec, motif_table)
-    };
-    if wanted {
-        return item(SweepKind::Wanted(Box::new((rec.clone(), pur))));
-    }
-    match pur.filter(|&(_, p)| p >= motif_table.pure_irr.min_purity) {
-        Some((motif, _)) => match motif_table.junctions.locus_of(&rec.seq, motif) {
-            Some(loc) => item(SweepKind::Junction(Box::new(rec.clone()), loc)),
-            None => item(SweepKind::Pure {
-                qname: rec.qname.clone().into_boxed_slice(),
-                mate_bit: rec.flag & 0xC0,
-                motif,
-            }),
-        },
-        None => item(SweepKind::Skip),
-    }
-}
-
 impl<'a> SinkSweepState<'a> {
     /// Ingests sifted `recs` in order; `on_used` sees each one's start and whether the sweep
     /// used it (profile only).
-    fn ingest_sifted(
+    fn ingest_sifted<T: RescueTarget + ?Sized>(
         &mut self,
         recs: &[SweepRec<'a>],
         plan: &RescuePlan,
-        locus_reads: &mut [ReadBag],
+        locus_reads: &mut T,
         mut on_used: impl FnMut(i32, bool),
     ) {
         for r in recs {
@@ -224,7 +156,12 @@ impl<'a> SinkSweepState<'a> {
     }
 
     /// Sifts `recs` in parallel (`rayon`), then ingests them in order: thread-count invariant.
-    fn ingest_batch(&mut self, recs: &[BamRecord], plan: &RescuePlan, locus_reads: &mut [ReadBag]) {
+    fn ingest_batch<T: RescueTarget + ?Sized>(
+        &mut self,
+        recs: &[BamRecord],
+        plan: &RescuePlan,
+        locus_reads: &mut T,
+    ) {
         let ctx = (self.motif_table, self.irr_spans);
         let sifted: Vec<SweepRec<'a>> = recs.par_iter().map(|r| sift(r, plan, ctx)).collect();
         self.ingest_sifted(&sifted, plan, locus_reads, |_, _| ());
@@ -232,11 +169,11 @@ impl<'a> SinkSweepState<'a> {
     }
 
     /// Ingests the unplaced tail in reusable [`RecordBatch`] slices ([`Self::ingest_batch`]).
-    fn ingest_unplaced(
+    fn ingest_unplaced<T: RescueTarget + ?Sized>(
         &mut self,
         reader: &mut impl IndexedAlignments,
         plan: &RescuePlan,
-        locus_reads: &mut [ReadBag],
+        locus_reads: &mut T,
     ) -> Result<(), IoError> {
         io_stats::set_source(IoSource::Unplaced);
         let timed = io_stats::timing_enabled() || io_stats::dbg_enabled();
@@ -283,12 +220,12 @@ impl<'a> SinkSweepState<'a> {
         Ok(())
     }
 
-    fn ingest_bam_record(
+    fn ingest_bam_record<T: RescueTarget + ?Sized>(
         &mut self,
         rec: &BamRecord,
         pur: Option<(&'a [u8], f64)>,
         plan: &RescuePlan,
-        locus_reads: &mut [ReadBag],
+        locus_reads: &mut T,
     ) -> bool {
         if (rec.flag & (0x100 | 0x200 | 0x800)) != 0 || rec.duplex_code() == Some(-1) {
             return false;
@@ -309,12 +246,12 @@ impl<'a> SinkSweepState<'a> {
         rescued || pur.is_some_and(|(_, p)| p >= self.motif_table.pure_irr.min_purity)
     }
 
-    fn try_rescue_wanted_mate(
+    fn try_rescue_wanted_mate<T: RescueTarget + ?Sized>(
         &mut self,
         rec: &BamRecord,
         mate_bit: u16,
         targets: &[WantedTarget],
-        locus_reads: &mut [ReadBag],
+        locus_reads: &mut T,
     ) -> bool {
         let mut raw_opt: Option<RawReadRecord> = None;
         let mut is_irr_opt: Option<bool> = None;
@@ -327,7 +264,7 @@ impl<'a> SinkSweepState<'a> {
                     .insert((t.loc_idx, rec.qname.clone(), mate_bit))
             {
                 let raw = raw_opt.get_or_insert_with(|| bam_record_to_raw(rec));
-                locus_reads[t.loc_idx].push(raw.clone());
+                locus_reads.push_rescued(t.loc_idx, raw.clone());
                 self.rescued_mates += 1;
                 matched_any = true;
                 if t.near_boundary {
@@ -349,12 +286,12 @@ impl<'a> SinkSweepState<'a> {
 
 /// Fetches each sink contig's records in parallel ([`fetch_jobs_in_order`]) and ingests them
 /// strictly in contig order: output equals the serial sweep.
-fn sweep_sink_contigs<R: IndexedAlignments + Send>(
+fn sweep_sink_contigs<R: IndexedAlignments + Send, T: RescueTarget + Send + ?Sized>(
     readers: (&mut R, &(impl Fn() -> Result<R, IoError> + Sync)),
     window_bp: u64,
     plan: &RescuePlan,
     state: &mut SinkSweepState<'_>,
-    (loci, locus_reads, sinks): (&[LocusSpec], &mut [ReadBag], &[SinkTract]),
+    (loci, locus_reads, sinks): (&[LocusSpec], &mut T, &[SinkTract]),
 ) -> Result<(), IoError> {
     let merged = plan
         .sink_intervals
@@ -544,95 +481,11 @@ use rescue_plan::{RescuePlan, WantedTarget, add_reference_sinks, build_rescue_pl
 pub(crate) mod rescue_guard;
 #[cfg(test)]
 use rescue_guard::{WindowOrigin, apply_rescue_guard};
-
-/// Reusable batch of [`BamRecord`] slots: copies incoming records into existing slot buffers
-/// instead of allocating/dropping per-record `Vec`s each batch.
-struct RecordBatch {
-    slots: Vec<BamRecord>,
-    len: usize,
-    bases: usize,
-}
-
-impl RecordBatch {
-    fn with_capacity(cap: usize) -> Self {
-        Self {
-            slots: Vec::with_capacity(cap),
-            len: 0,
-            bases: 0,
-        }
-    }
-
-    fn push_copy(&mut self, src: &BamRecord) {
-        self.bases += src.seq.len();
-        if self.len == self.slots.len() {
-            self.slots.push(src.clone());
-        } else {
-            copy_bam_record(src, &mut self.slots[self.len]);
-        }
-        self.len += 1;
-    }
-
-    fn as_slice(&self) -> &[BamRecord] {
-        &self.slots[..self.len]
-    }
-    const fn len(&self) -> usize {
-        self.len
-    }
-    const fn is_empty(&self) -> bool {
-        self.len == 0
-    }
-    const fn bases(&self) -> usize {
-        self.bases
-    }
-    fn clear(&mut self) {
-        (self.len, self.bases) = (0, 0);
-    }
-}
-
-fn copy_bam_record(src: &BamRecord, dst: &mut BamRecord) {
-    let BamRecord {
-        virtual_offset,
-        ref_id,
-        pos0,
-        mapq,
-        flag,
-        next_ref_id,
-        next_pos0,
-        tlen,
-        qname,
-        cigar,
-        seq,
-        qual,
-        hp,
-        rq,
-        has_sa,
-        nm,
-        dx,
-        mean_cpg_methylation,
-        cpg_sites,
-    } = src;
-    (dst.virtual_offset, dst.ref_id, dst.pos0, dst.mapq, dst.flag) =
-        (*virtual_offset, *ref_id, *pos0, *mapq, *flag);
-    (dst.next_ref_id, dst.next_pos0, dst.tlen) = (*next_ref_id, *next_pos0, *tlen);
-    (
-        dst.hp,
-        dst.rq,
-        dst.has_sa,
-        dst.nm,
-        dst.dx,
-        dst.mean_cpg_methylation,
-    ) = (*hp, *rq, *has_sa, *nm, *dx, *mean_cpg_methylation);
-    dst.qname.clear();
-    dst.qname.extend_from_slice(qname);
-    dst.cigar.clear();
-    dst.cigar.extend_from_slice(cigar);
-    dst.seq.clear();
-    dst.seq.extend_from_slice(seq);
-    dst.qual.clear();
-    dst.qual.extend_from_slice(qual);
-    dst.cpg_sites.clear();
-    dst.cpg_sites.extend_from_slice(cpg_sites);
-}
+#[path = "sink_sift.rs"]
+mod sink_sift;
+use sink_sift::{IrrSpans, RecordBatch, SweepKind, SweepRec, sift};
+#[path = "sr_session.rs"]
+pub mod sr_session;
 
 #[cfg(test)]
 #[path = "sift_tests.rs"]
@@ -640,58 +493,3 @@ mod sift_tests;
 #[cfg(test)]
 #[path = "sink_tests.rs"]
 mod tests;
-
-#[cfg(test)]
-mod record_batch_tests {
-    use super::*;
-    use crate::bam::{CigarKind, CigarOp};
-
-    #[test]
-    fn record_batch_reuses_slots_and_preserves_every_field() -> Result<(), IoError> {
-        let mut batch = RecordBatch::with_capacity(2);
-        let r1 = BamRecord {
-            virtual_offset: VirtualOffset(42),
-            ref_id: -1,
-            pos0: -1,
-            flag: 0x4D,
-            next_ref_id: 2,
-            next_pos0: 100,
-            tlen: 250,
-            qname: b"read_one".to_vec(),
-            cigar: vec![CigarOp::new(CigarKind::Match, 10)?],
-            seq: b"CAGCAGCAGC".to_vec(),
-            qual: vec![37; 10],
-            hp: Some(1),
-            rq: Some(0.99),
-            has_sa: true,
-            nm: Some(2),
-            dx: Some(-1),
-            mean_cpg_methylation: Some(0.5),
-            cpg_sites: vec![(1, 200)],
-            ..BamRecord::default()
-        };
-        let r2 = BamRecord {
-            virtual_offset: VirtualOffset(99),
-            ref_id: -1,
-            pos0: -1,
-            flag: 0x8D,
-            qname: b"r2".to_vec(),
-            seq: b"AAAA".to_vec(),
-            ..BamRecord::default()
-        };
-        batch.push_copy(&r1);
-        let (ptr_q, ptr_s) = (
-            batch.as_slice()[0].qname.as_ptr(),
-            batch.as_slice()[0].seq.as_ptr(),
-        );
-        batch.clear();
-        batch.push_copy(&r2);
-        assert_eq!(batch.as_slice(), std::slice::from_ref(&r2));
-        assert_eq!(batch.as_slice()[0].qname.as_ptr(), ptr_q);
-        assert_eq!(batch.as_slice()[0].seq.as_ptr(), ptr_s);
-        batch.clear();
-        batch.push_copy(&r1);
-        assert_eq!(batch.as_slice(), std::slice::from_ref(&r1));
-        Ok(())
-    }
-}
