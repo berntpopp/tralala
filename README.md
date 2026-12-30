@@ -9,13 +9,11 @@
 
 **tralala** is a tandem repeat caller for Illumina, PacBio HiFi, and Oxford Nanopore (ONT) sequencing data. One
 program genotypes short tandem repeats (STRs), interrupted repeats, motif switches, and degenerate coding
-repeats. It also detects frameshifts within the repeat units of coding variable number tandem repeats (VNTRs).
-tralala is a clean-room implementation in pure Rust, with no C dependencies and `#![forbid(unsafe_code)]` in
-every crate.
+repeats, and detects frameshifts within the repeat units of coding variable number tandem repeats (VNTRs).
 
 ## What tralala does
 
-| | tralala v0.9.0 |
+| | tralala |
 | --- | --- |
 | **Repeat types** | Pure and interrupted STRs, motif switches (*RFC1* `AAGGG`), degenerate coding repeats (`GCN`), and coding VNTR frameshifts (*MUC1*, *CEL*) |
 | **Input** | BAM, CRAM, or FASTQ from whole-genome (WGS), exome/capture, amplicon, and Cas9-targeted assays |
@@ -29,7 +27,7 @@ every crate.
 
 ### Measured results
 
-| Test | Result in v0.9.0 |
+| Test | Result |
 | --- | --- |
 | **Trio consistency**, HG002/HG003/HG004, Illumina and HiFi | 0.200% combined unexplained Mendelian inheritance errors (MIE) |
 | **Memory**, 50,000 loci, HG002 Illumina WGS | 1.31 GB peak RSS, down from 11.25 GB (8.6x less), with byte-identical VCF and TSV |
@@ -53,7 +51,7 @@ docker pull ghcr.io/berntpopp/tralala:latest
 
 **Bioconda.** tralala is not on Bioconda yet. A draft recipe is in [`conda/recipe/`](conda/recipe/).
 
-**From source.** You need Rust 1.99 or later ([rustup](https://rustup.rs/)). You do not need a C compiler.
+**From source.** Requires Rust 1.99 or later ([rustup](https://rustup.rs/)).
 
 ```bash
 git clone https://github.com/berntpopp/tralala.git
