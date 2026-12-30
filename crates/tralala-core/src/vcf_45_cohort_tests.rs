@@ -313,9 +313,10 @@ fn vmut_test_calls() -> Vec<LocusCall> {
         wt_depth: 20,
         hap_depth: 20.0,
     };
-    let mut nd = det.clone();
-    (nd.locus_id, nd.pos_1based, nd.end_1based) = ("MUC1_ND".to_owned(), 4000, 5200);
-    nd.repeat_mut = RepeatMutReport {
+    let mut not_det = det.clone();
+    (not_det.locus_id, not_det.pos_1based, not_det.end_1based) =
+        ("MUC1_NOT_DET".to_owned(), 4000, 5200);
+    not_det.repeat_mut = RepeatMutReport {
         status: RepeatMutStatus::NotDetected,
         filters: vec![VntrMutFilter::LowDepth],
         spanning_reads: 10,
@@ -323,7 +324,7 @@ fn vmut_test_calls() -> Vec<LocusCall> {
         hap_depth: 5.0,
         ..RepeatMutReport::default()
     };
-    vec![det, nd]
+    vec![det, not_det]
 }
 
 #[test]
