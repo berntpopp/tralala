@@ -2,7 +2,7 @@
 //! tags logs one warning and writes `##tralala_haplotags=`; tagged and short-read runs do
 //! neither, and the records stay the same.
 
-mod common;
+use crate::common;
 
 use std::path::Path;
 use std::process::Command;

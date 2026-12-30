@@ -5,9 +5,8 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-mod common;
-#[allow(dead_code, reason = "bcftools gate uses a subset of golden_sim")]
-mod golden_sim;
+use crate::common;
+use crate::golden_sim;
 use common::{
     TestResult, build_synthetic_chr4_and_reads, make_flank, write_ref_fasta,
     write_single_contig_indexed_bam,

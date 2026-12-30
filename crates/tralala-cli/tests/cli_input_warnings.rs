@@ -8,7 +8,7 @@ use std::time::{Duration, SystemTime};
 use tralala_io::bam::{BamContig, encode_bam_header};
 use tralala_io::bgzf::write_bgzf_stream;
 
-mod common;
+use crate::common;
 use common::*;
 
 struct Fixture {

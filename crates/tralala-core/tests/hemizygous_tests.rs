@@ -14,8 +14,7 @@ use tralala_core::genotype::{
 use tralala_core::repeat_mut::RepeatMutReport;
 use tralala_core::vcf::write_vcf;
 
-#[path = "long_common.rs"]
-mod long_common;
+use crate::long_common;
 
 use long_common::{TestResult, build_long_window, censored_long_read, make_spanning_long_read};
 

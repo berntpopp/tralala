@@ -11,8 +11,7 @@ use tralala_core::genotype::{AssayMode, GenotypeConfig, TechMode, genotype_locus
 use tralala_core::seq::revcomp_bytes;
 use tralala_core::vcf::write_vcf;
 
-#[path = "long_common.rs"]
-mod long_common;
+use crate::long_common;
 use long_common::*;
 
 fn packs_dir() -> PathBuf {

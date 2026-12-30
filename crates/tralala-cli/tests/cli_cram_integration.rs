@@ -4,7 +4,7 @@
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
-mod common;
+use crate::common;
 use common::*;
 use tralala_io::test_support::{samtools, samtools_ready};
 

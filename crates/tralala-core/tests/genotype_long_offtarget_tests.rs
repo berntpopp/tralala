@@ -9,8 +9,7 @@ use tralala_core::genotype::{
 use tralala_core::rng::RngStream;
 use tralala_core::seq::revcomp_bytes;
 
-#[path = "long_common.rs"]
-mod long_common;
+use crate::long_common;
 use long_common::*;
 
 const FLANK_BP: usize = 40;

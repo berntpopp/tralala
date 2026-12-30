@@ -61,6 +61,7 @@ These rules from [AGENTS.md](../../AGENTS.md) are mandatory. The gate enforces m
 | `cargo fmt --check` | yes | yes |
 | `cargo clippy --all-targets --all-features -D warnings` | yes | yes |
 | No `.rs` file over 700 lines | yes | yes |
+| Every file in `crates/*/tests/` is listed in its `main.rs` | yes | yes |
 | `cargo nextest run` | yes | yes |
 | Doc tests | yes | yes |
 | `cargo doc` with `-D warnings` | | yes |
@@ -92,6 +93,8 @@ A bug fix starts with a test that reproduces the bug. A changed call starts with
 
 - Unit tests sit next to the code, often in a sibling `*_tests.rs` module, to keep files under 700 lines.
 - Integration tests live in `crates/*/tests/`. `crates/tralala-cli/tests/` runs the binary end to end.
+  Each crate links them into one binary, so add a new file as `mod <name>;` in that directory's `main.rs`.
+  Run one file with `cargo nextest run -p tralala-core --all-features <name>::`.
 - Pack tests read `packs/` directly, and every pack must load for each build it declares.
 - Synthetic reads and fixtures come from `RngStream` (`crates/tralala-core/src/rng.rs`), a seeded `SplitMix64` stream with the domain prefix `"tralala-caller/1\0"`. Create one with `RngStream::new(seed, "label")` and derive independent streams with `fork("sublabel")`. The same seed and label always give the same bytes.
 - Never commit real patient data. Fixtures are synthetic or derived from public reference data.

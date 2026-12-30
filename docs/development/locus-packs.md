@@ -55,7 +55,7 @@ no longer match `packs/SHA256SUMS`.
    ```
 
 5. Add tests for any new structure the pack uses (a new class, motif switch, or frameshift rule), in
-   `crates/tralala-core/tests/`.
+   `crates/tralala-core/tests/`, listed in its `main.rs`.
 6. Run `./scripts/check.sh full`.
 
 ## Validation

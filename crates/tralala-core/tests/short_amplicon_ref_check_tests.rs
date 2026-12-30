@@ -9,8 +9,7 @@ use tralala_core::genotype::{
     genotype_locus,
 };
 
-#[path = "short_common.rs"]
-mod short_common;
+use crate::short_common;
 use short_common::{make_fr_pair, make_non_repetitive_flank};
 
 type TestResult = Result<(), Box<dyn Error>>;

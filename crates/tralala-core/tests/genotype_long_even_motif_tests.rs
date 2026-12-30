@@ -10,8 +10,7 @@ use tralala_core::catalog::{LocusSpec, load_pack_json};
 use tralala_core::genotype::{GenotypeConfig, TechMode, genotype_locus};
 use tralala_core::rng::RngStream;
 
-#[path = "long_common.rs"]
-mod long_common;
+use crate::long_common;
 use long_common::*;
 
 fn pack(name: &str) -> Result<LocusSpec, Box<dyn Error>> {

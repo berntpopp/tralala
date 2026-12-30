@@ -2,8 +2,7 @@
 //! matching the reference was called 1/1 with whole-unit alleles (72 bp): the consensus dropped
 //! the tract's edge partial unit, or rebuilt it as a whole unit.
 
-#[path = "short_common.rs"]
-mod short_common;
+use crate::short_common;
 use short_common::{
     SynthShortWindow, add_flank_background_pairs, make_non_repetitive_flank,
     tile_haplotype_short_pairs,

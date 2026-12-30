@@ -6,7 +6,7 @@ use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
-mod common;
+use crate::common;
 use common::*;
 use tralala_io::bam::{BamContig, encode_bam_header, encode_bam_record};
 use tralala_io::bgzf::{BGZF_EOF_BLOCK, write_bgzf_block};

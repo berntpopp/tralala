@@ -7,8 +7,7 @@ use tralala_core::catalog::parse_trgt_catalog;
 use tralala_core::genotype::{GenotypeConfig, TechMode, genotype_locus};
 use tralala_core::rng::RngStream;
 
-#[path = "long_common.rs"]
-mod long_common;
+use crate::long_common;
 use long_common::*;
 
 /// `truth` with each base substituted, deleted or doubled at `err / 3` each (`err = 0`: clean).

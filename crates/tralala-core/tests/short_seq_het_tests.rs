@@ -1,8 +1,7 @@
 //! #101: a het `SNV` inside a short-read tract keeps the allele length, so both alleles sit on
 //! one length state and were built from the same reads: one sequence twice, `1/1` or `0/0`.
 
-#[path = "short_common.rs"]
-mod short_common;
+use crate::short_common;
 use short_common::{
     SynthShortWindow, add_flank_background_pairs, make_non_repetitive_flank,
     tile_haplotype_short_pairs,

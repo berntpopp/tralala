@@ -5,8 +5,7 @@ use tralala_core::catalog::parse_trgt_catalog;
 use tralala_core::genotype::pass_gq::{PassGqParams, SIZE_UNCERTAIN_FLAG};
 use tralala_core::genotype::{GenotypeConfig, LocusCall, RawReadRecord, TechMode, genotype_locus};
 
-#[path = "long_common.rs"]
-mod long_common;
+use crate::long_common;
 use long_common::*;
 
 /// A normal (`CTG`)13 allele plus a `(CTG)n` expansion, one ONT read per entry of `units`.

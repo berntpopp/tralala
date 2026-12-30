@@ -12,8 +12,7 @@ use tralala_core::genotype::{
 
 type TestResult = Result<(), Box<dyn Error>>;
 
-#[path = "short_common.rs"]
-mod short_common;
+use crate::short_common;
 use short_common::*;
 
 const READ: usize = 150;
