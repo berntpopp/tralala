@@ -13,6 +13,132 @@ const MAX_PALETTE: usize = 16;
 /// A palette: up to [`MAX_PALETTE`] distinct bytes, ascending, and how many (`0`: verbatim).
 type Palette = ([u8; MAX_PALETTE], u8);
 
+/// Default Phred quality substituted for missing (`0xFF` / length-mismatched) or `> MAX_PHRED` `BAM` qualities.
+const DEFAULT_MISSING_QUAL: u8 = 30;
+
+/// 16-entry 4-bit subset LUT (`A=1, C=2, G=4, T=8`) mapping any `ACGT` subset to its exact
+/// ascending [`Palette`], preserving byte-exact `PartialEq` on `<= 3`-base STRs.
+const DNA_PALETTE: [Palette; 16] = {
+    const BASES: [u8; 4] = *b"ACGT";
+    let mut table = [([0_u8; MAX_PALETTE], 0_u8); 16];
+    let mut mask = 0_usize;
+    while mask < 16 {
+        let mut pal = [0_u8; MAX_PALETTE];
+        let mut n = 0_usize;
+        let mut bit = 0_usize;
+        while bit < 4 {
+            if (mask & (1 << bit)) != 0 {
+                pal[n] = BASES[bit];
+                n += 1;
+            }
+            bit += 1;
+        }
+        #[expect(clippy::cast_possible_truncation, reason = "n <= 4")]
+        {
+            table[mask] = (pal, n as u8);
+        }
+        mask += 1;
+    }
+    table
+};
+
+/// Fast palette for DNA sequences using [`DNA_PALETTE`], falling back to [`palette`] on non-`ACGT`.
+fn dna_palette(v: &[u8]) -> Palette {
+    let mut mask = 0_u8;
+    for &b in v {
+        match b {
+            b'A' => mask |= 1,
+            b'C' => mask |= 2,
+            b'G' => mask |= 4,
+            b'T' => mask |= 8,
+            _ => return palette(v),
+        }
+    }
+    DNA_PALETTE[usize::from(mask)]
+}
+
+#[inline]
+const fn sanitize_qual_byte(q: u8) -> u8 {
+    if q > super::types::MAX_PHRED {
+        DEFAULT_MISSING_QUAL
+    } else {
+        q
+    }
+}
+
+/// Palette of `v` after per-byte `BAM` quality sanitization (`> MAX_PHRED -> 30`).
+fn sanitized_qual_palette(v: &[u8]) -> Palette {
+    let mut seen = [false; 256];
+    for &b in v {
+        seen[usize::from(sanitize_qual_byte(b))] = true;
+    }
+    let (mut pal, mut n) = ([0_u8; MAX_PALETTE], 0_u8);
+    for b in (0..=u8::MAX).filter(|&b| seen[usize::from(b)]) {
+        let Some(slot) = pal.get_mut(usize::from(n)) else {
+            return (pal, 0);
+        };
+        *slot = b;
+        n += 1;
+    }
+    (pal, n)
+}
+
+/// Appends `v` after per-byte `BAM` quality sanitization, matching [`pack`] byte-for-byte.
+fn pack_sanitized(v: &[u8], (pal, n): Palette, blob: &mut Vec<u8>) {
+    let pal = &pal[..usize::from(n)];
+    if pal.is_empty() {
+        blob.extend(v.iter().map(|&b| sanitize_qual_byte(b)));
+        return;
+    }
+    let mut index = [0_u8; 256];
+    for (i, &b) in (0_u8..).zip(pal) {
+        index[usize::from(b)] = i;
+    }
+    blob.extend_from_slice(pal);
+    let at = |b: u8| index[usize::from(sanitize_qual_byte(b))];
+    let byte = |chunk: &[u8]| {
+        let shifts = (0..).step_by(width(pal.len()).0);
+        (chunk.iter().zip(shifts)).fold(0, |acc, (&b, s)| acc | (at(b) << s))
+    };
+    let tail = if pal.len() <= 4 {
+        let whole = v.as_chunks::<4>();
+        blob.extend(
+            (whole.0.iter()).map(|c| at(c[0]) | at(c[1]) << 2 | at(c[2]) << 4 | at(c[3]) << 6),
+        );
+        whole.1
+    } else {
+        let whole = v.as_chunks::<2>();
+        blob.extend(whole.0.iter().map(|c| at(c[0]) | at(c[1]) << 4));
+        whole.1
+    };
+    if !tail.is_empty() {
+        blob.push(byte(tail));
+    }
+}
+
+fn qual_palette_and_len(
+    seq_len: usize,
+    raw_qual: &[u8],
+    sanitize_bam_qual: bool,
+) -> (Palette, usize, bool) {
+    let missing =
+        sanitize_bam_qual && (raw_qual.len() != seq_len || raw_qual.first() == Some(&0xFF));
+    if missing {
+        let mut pal = [0_u8; MAX_PALETTE];
+        let n = u8::from(seq_len > 0);
+        if seq_len > 0 {
+            pal[0] = DEFAULT_MISSING_QUAL;
+        }
+        return ((pal, n), seq_len, true);
+    }
+    let pal = if sanitize_bam_qual {
+        sanitized_qual_palette(raw_qual)
+    } else {
+        palette(raw_qual)
+    };
+    (pal, raw_qual.len(), false)
+}
+
 /// The distinct bytes of `v`, or none (verbatim) when there are more than [`MAX_PALETTE`].
 fn palette(v: &[u8]) -> Palette {
     let mut seen = [false; 256];
@@ -191,41 +317,66 @@ impl HeldRead {
     /// Packs `r`; [`Self::decode`] gives it back exactly.
     #[must_use]
     pub fn new(r: RawReadRecord) -> Self {
-        let RawReadRecord {
-            qname,
-            seq,
-            qual,
-            ref_id,
-            pos0,
-            end0,
-            mapq,
-            flag,
-            next_ref_id,
-            next_pos0,
-            tlen,
-            hp,
-            rq,
-            cpg_meth,
-            has_sa,
-            lead_soft_clip,
-            trail_soft_clip,
-            cigar_ops,
-            off_target,
-        } = r;
-        let (seq_pal, qual_pal) = (palette(&seq), palette(&qual));
-        // Exact size: no regrowth or shrink copy per held read.
+        Self::from_slices(
+            (&r.qname, &r.seq, &r.qual, false),
+            (r.ref_id, r.pos0, r.end0, r.next_ref_id, r.next_pos0, r.tlen),
+            (
+                r.flag,
+                r.mapq,
+                r.has_sa,
+                r.off_target,
+                r.lead_soft_clip,
+                r.trail_soft_clip,
+            ),
+            (r.hp, r.rq, r.cpg_meth),
+            r.cigar_ops.into_iter(),
+        )
+    }
+
+    /// Packs a read directly from borrowed slices without intermediate `Vec` allocations.
+    ///
+    /// When `slices.3` (`sanitize_bam_qual`) is `true`, `raw_qual` is sanitized on the fly with
+    /// the `BAM` missing/`MAX_PHRED` rule (`30` fallback) so the packed bytes are identical to
+    /// `HeldRead::new(bam_record_to_raw(rec))`.
+    #[must_use]
+    pub fn from_slices(
+        (qname, seq, raw_qual, sanitize_bam_qual): (&[u8], &[u8], &[u8], bool),
+        (ref_id, pos0, end0, next_ref_id, next_pos0, tlen): (i32, i64, i64, i32, i64, i32),
+        (flag, mapq, has_sa, off_target, lead_soft_clip, trail_soft_clip): (
+            u16,
+            u8,
+            bool,
+            bool,
+            u32,
+            u32,
+        ),
+        (hp, rq, cpg_meth): (Option<u8>, Option<f32>, Option<f32>),
+        cigar_ops: impl ExactSizeIterator<Item = u32>,
+    ) -> Self {
+        let seq_pal = dna_palette(seq);
+        let (qual_pal, qual_len, missing_qual) =
+            qual_palette_and_len(seq.len(), raw_qual, sanitize_bam_qual);
         let held = held_len(seq.len(), usize::from(seq_pal.1))
-            + held_len(qual.len(), usize::from(qual_pal.1));
+            + held_len(qual_len, usize::from(qual_pal.1));
         let mut blob = Vec::with_capacity(qname.len() + held + 4 * cigar_ops.len());
-        blob.extend_from_slice(&qname);
-        pack(&seq, seq_pal, &mut blob);
-        pack(&qual, qual_pal, &mut blob);
-        blob.extend(cigar_ops.iter().flat_map(|op| op.to_le_bytes()));
+        blob.extend_from_slice(qname);
+        pack(seq, seq_pal, &mut blob);
+        if missing_qual {
+            if !seq.is_empty() {
+                blob.push(DEFAULT_MISSING_QUAL);
+                blob.resize(blob.len() + seq.len().div_ceil(4), 0);
+            }
+        } else if sanitize_bam_qual {
+            pack_sanitized(raw_qual, qual_pal, &mut blob);
+        } else {
+            pack(raw_qual, qual_pal, &mut blob);
+        }
+        blob.extend(cigar_ops.flat_map(u32::to_le_bytes));
         Self {
             blob: Blob::Own(blob.into_boxed_slice()),
             qname_len: len32(qname.len()),
             seq_len: len32(seq.len()),
-            qual_len: len32(qual.len()),
+            qual_len: len32(qual_len),
             ref_span: span32(pos0, end0),
             seq_pal: seq_pal.1,
             qual_pal: qual_pal.1,
