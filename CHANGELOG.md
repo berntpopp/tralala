@@ -8,6 +8,30 @@ Releases ship as [GitHub releases](https://github.com/berntpopp/tralala/releases
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-30
+
+### Security
+- CRAM codecs (`rans_nx16`, `tok3`, `cram_blocks`): bound all 5 `rans_nx16` allocation sites and `tok3` `pos`/`DUP` chains strictly against the caller `ulen` budget before allocating, validate `states()` in `[0x8000, 0x8000_0000)`, and add deterministic `RngStream` mutation/OOM regression tests.
+
+### Added
+- `tralala trio`: CI-honest, sex-aware pedigree consistency analyzer (`--proband`/`--mother`/`--father` `tralala-call/1` JSON -> 16-column TSV) with `LOWER_BOUND_SIZE` `+∞` CI lifting (`UNRESOLVABLE_BOUND`), `--sex auto` fallback rejection (`UNRESOLVABLE_SEX`), autosomal dropout/null handling (`POSSIBLE_NULL_OR_DROPOUT`), parental mosaic transmission (`PARENTAL_MOSAIC_TRANSMISSION`), `CLASS_TRANSITION`, and `<VNTRMUT>` transmission. Validated on unspent `HG002/HG003/HG004` Illumina & HiFi (`0.200%` combined unexplained MIE, `< 1%` gate).
+- `VCFv4.5` Phase 2 cohort interoperability (`bcftools merge -m id`): move per-sample `<CNV:TR>` and `:VNTRMUT` fields into `FORMAT`, emit standard `FORMAT/FT`, escape `:` in `FORMAT` values (`novel_AAGGG`, `X_59dupC`), emit `INFO/RUB` on variable-unit spanners, and enforce `bcftools` CI gates (`TRALALA_REQUIRE_BCFTOOLS=1`).
+- Clinical HTML report: 14px inline Okabe-Ito SVG repeat architecture ribbon with `-`-strand `revcomp` color parity, `>= 2%` interruption floor, explicit `(ref +)` strand label, and escaped fallback.
+- Packaging & release metadata: automatic `<current_exe>/../share/tralala/packs` discovery (no Conda `activate.d` required), `.zenodo.json`, ORCID in `CITATION.cff`, `conda/recipe/meta.yaml` synced in `scripts/release/version.sh`, Dependabot, and path-aware docs CI.
+
+### Fixed
+- Haploid long-read mosaicism (#13): fix `flag_left_out` clobbering confirmed haploid expanded calls (`20×260u + 5×30u`) to `inconclusive` (`LowSupport, GQ=8`), and record spanning minor alleles in `MOSAIC_REPCN`/`MOSAIC_FRAC` during censored rescue.
+- Clinical HTML report: add `tr[hidden]{display:table-row!important}` inside `@media print` so filtered/hidden rows never vanish from printed A4/PDF reports, and fix `LowGQ` `affected` / `VNTRMUT_REVIEW` bucket classification.
+- Long-read CpG methylation: exclude `op==4` soft-clips from aligned reference span projection (`project_aligned_ref_span_to_query`).
+- Alignment-free FASTQ baiting (#47): mask `NON_UNIQUE_ROUTING` out of `side_group`, place paired flank hits before the global IRR pool requiring `!is_unmapped()`, and coerce paired FASTQ `TechMode::Auto` to `ShortRead`.
+- Short-read alignment & calibration: partial-unit `flank_realign` template (#100, `-200` net errors on `chr1–18` partial-unit loci, McNemar `p = 4.09e-45`, `0` whole-unit diffs), `past_ref` `nearest_units` rounding fix, and learned coverage-support insert window (#67, `-82%` `del>=1u` on narrow capture `catdense2-r4` with `0` WGS diffs across `3,810` calls).
+- Cluster scripts: fail closed (`exit 2` before SSH) on untracked files in `check-remote.sh` and `gate-remote.sh`.
+
+### Performance
+- Short-read streaming (#56/#11): exact lock-`eta`-first 2-pass streaming (`B=4096`, `TRL_SR_BATCH_SIZE`) cuts peak RSS **8.6×** (`11.25 GB → 1.31 GB` on 50k HG002 Illumina WGS) with **100% byte-identical (`cmp == 0`)** VCF and TSV output; holdout `chr19–22,X` runs **3.86×** faster (`54s → 14s`, `0` diffs).
+- Long-read CRAM (`P2`+`P3`): persistent `LongReadSession`, bounded container-major parallel streaming, `HeldRead::from_slices` 4-bit LUT, and `LiteRecords::fill_full_record` reuse cut 50k ONT CRAM wall time **1.79×** (`523s → 293s`, `3.07×` less I/O); holdout `chr19–22,X` HiFi runs **2.00×** faster (`0` diffs) and PureTarget `69/69` samples are byte-identical.
+- Paired FASTQ baiting (`P7`): concurrent 2-way `rayon::join` R1‖R2 batch inflate (**1.47×** median speedup at `-t 4`, `cmp == 0`, `-t 1` FIFO safe).
+
 ## [0.8.0] - 2026-12-29
 
 ### Added
