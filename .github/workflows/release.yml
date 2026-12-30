@@ -1,8 +1,8 @@
 name: Release
 
-# A `v*` tag runs the full gate (ci.yml) on the tag, and only if that passes builds every
-# archive, smoke-tests each on its own architecture, writes SHA256SUMS, attests the archives' build provenance and uploads them to the tag's GitHub
-# release. The maintainer creates that release with `gh release create` right after pushing
+# A `v*` tag runs the full gate (ci.yml) on the tag and, beside it, builds every archive and
+# smoke-tests each on its own architecture. Only if all of that passes, it writes SHA256SUMS,
+# attests the archives' build provenance and uploads them to the tag's GitHub release. The maintainer creates that release with `gh release create` right after pushing
 # the tag; this workflow only adds assets to it and never touches its notes. If no release
 # exists when the build finishes, it creates one with a short body. `workflow_dispatch`
 # rebuilds the assets of a tag that already exists (replacing assets of the same name).
@@ -39,7 +39,7 @@ env:
   ZIG_SHA256_AARCH64_LINUX: 9e8d11661d4ae3bd57702a3832781e23ad151dde5798e16a5ccd503f65234ff8
 
 jobs:
-  # Before the builds, not beside them: a tag that fails the gate then costs no build minutes.
+  # Beside the archive builds, which publish nothing: `release` and `image` wait for the gate.
   check:
     name: Gate
     if: ${{ !inputs.skip_check }}
@@ -49,8 +49,6 @@ jobs:
 
   build:
     name: Build ${{ matrix.name }}
-    needs: check
-    if: ${{ !cancelled() && (needs.check.result == 'success' || inputs.skip_check) }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     strategy:
@@ -181,9 +179,9 @@ jobs:
 
   release:
     name: Checksums, attestation and upload
-    needs: build
+    needs: [check, build]
     # A skipped gate would skip this job too without a condition of its own.
-    if: ${{ !cancelled() && needs.build.result == 'success' }}
+    if: ${{ !cancelled() && needs.build.result == 'success' && (needs.check.result == 'success' || inputs.skip_check) }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:

@@ -8,6 +8,10 @@ Releases ship as [GitHub releases](https://github.com/berntpopp/tralala/releases
 
 ## [Unreleased]
 
+### Maintenance
+- CI: test every push to `main` (a queued run could be cancelled and its code then skipped by the next docs push), run the `full` gate there, and build release archives beside the gate instead of after it.
+- Quality gate: link integration tests into one binary per crate and stop rebuilding the workspace for doc tests.
+
 ## [0.9.1] - 2026-12-30
 
 ### Documentation & CLI
