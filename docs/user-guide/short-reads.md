@@ -107,9 +107,9 @@ The VCF header records which list was used in `##tralala_sinks=`.
 
 ## Large catalogs
 
-Short-read `call` holds every locus's reads in memory at once and warns above 50,000 loci. See
-[large catalogs](catalogues-and-packs.md#large-catalogs) for sharding guidance and how long-read streaming
-differs.
+Short-read `call` streams indexed BAM/CRAM catalogs in two passes with locked global pool parameters
+(`1.31 GB` peak RSS on 50,000 HG002 Illumina WGS loci). See
+[large catalogs](catalogues-and-packs.md#large-catalogs) for how short-read and long-read streaming work.
 
 ## What to look at in the output
 
