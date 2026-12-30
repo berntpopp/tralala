@@ -223,7 +223,7 @@ fn assert_tr_row_invariants(row: &str, call: &LocusCall) {
     );
     let info = parse_info(cols[7]);
     let fmt = parse_format(cols[8], cols[9]);
-    assert_eq!(cols[8].split(':').count(), 14);
+    assert_eq!(cols[8].split(':').count(), 29);
     assert!(info.contains_key("END") && info.contains_key("TRID") && info.contains_key("MOTIFS"));
     let svlen_exp = ref_repeat_bp(call).max(1);
     if cols[4] == "." {
@@ -336,10 +336,9 @@ fn hom_ref_0_0_omits_alt_and_tr_info_tags_preserves_format_cn() -> TestResult {
     assert_tr_row_invariants(rows[0], &c);
     let cols: Vec<&str> = rows[0].split('\t').collect();
     assert_eq!((cols[3], cols[4]), ("T", "."));
-    assert_info_kv(
-        &parse_info(cols[7]),
-        &[("STR_ZYG", "unaffected"), ("STR_BAND", "normal,normal")],
-    );
+    let fmt = parse_format(cols[8], cols[9]);
+    assert_eq!(fmt["STR_ZYG"], "unaffected");
+    assert_eq!(fmt["STR_BAND"], "normal,normal");
     assert_eq!(row_gt_cn(rows[0]), ("0/0".to_owned(), "2.0".to_owned()));
     Ok(())
 }
