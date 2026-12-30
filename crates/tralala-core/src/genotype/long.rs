@@ -412,24 +412,30 @@ fn expanded_spanners_to_censored(
     vec![a_norm, a_exp]
 }
 
-/// Haploid call; a supported censored expansion wins over short spanning reads (size mosaics).
+/// Haploid call; a supported censored expansion wins over short spanning reads (size mosaics),
+/// returning the shorter spanning allele and its read share when plausible as a mosaic component.
 fn solve_haploid_long(
     job: &LocusJob<'_>,
     spanning: &[SpanningLongObs],
     censored: &[CensoredLongObs],
     profile: &SampleProfile,
-) -> (Vec<CalledAllele>, u32) {
+) -> (Vec<CalledAllele>, u32, Option<(CalledAllele, f64)>) {
     let mut scratch = long_scratch(profile, job);
     let refs: Vec<&SpanningLongObs> = spanning.iter().collect();
     let a = call_spanning_cluster(&refs, job.locus, profile, &mut scratch);
     if censored_expansion_supported(censored, &a, spanning.len()) {
+        let total = spanning.len() + censored.len();
+        let q = &profile.short_model.long_second_allele;
+        let mosaic = (q.enabled && q.plausible_allele(spanning.len(), total, 1))
+            .then(|| (a, second_allele::mosaic_share(spanning.len(), total)));
         return (
             vec![rescue_censored_allele(censored, job.locus, profile, 1)],
             55,
+            mosaic,
         );
     }
     let q = (15 + u32::try_from(spanning.len() * 8).unwrap_or(80)).min(99);
-    (vec![a], q)
+    (vec![a], q, None)
 }
 
 fn no_spanning_fallback(
@@ -498,15 +504,15 @@ fn long_locus_call(job: &LocusJob<'_>, profile: &SampleProfile) -> LocusCall {
     let (mut spanning, censored) = extract_long_observations(job, profile);
     populate_flank_snv_calls(job.reads, &mut spanning, job.locus, job.ref_ctx);
 
-    let (mut alleles, gq, phase_opt) = if spanning.is_empty() {
+    let (mut alleles, gq, phase_opt, haploid_mosaic) = if spanning.is_empty() {
         let (a, q) = no_spanning_fallback(job, &censored, profile);
-        (a, q, None)
+        (a, q, None, None)
     } else if job.ploidy == 1 {
-        let (a, q) = solve_haploid_long(job, &spanning, &censored, profile);
-        (a, q, None)
+        let (a, q, m) = solve_haploid_long(job, &spanning, &censored, profile);
+        (a, q, None, m)
     } else {
         let (a, q, p) = solve_polyploid_long(job, &spanning, &censored, profile);
-        (a, q, Some(p))
+        (a, q, Some(p), None)
     };
 
     if alleles.iter().any(|a| a.somatic_sd.is_some()) {
@@ -543,14 +549,33 @@ fn long_locus_call(job: &LocusJob<'_>, profile: &SampleProfile) -> LocusCall {
     let mut call = job.finish_call(alleles, (gq, false), repeat_mut, counts);
     call.str_flags
         .extend(gq_flags.into_iter().map(str::to_owned));
-    let confirmed = censored_confirms(&call.alleles, &censored, spanning.len());
-    let floor = min_allele_support(spanning.len(), profile.assay, &profile.short_model);
-    flag_single_read_allele(&mut call, (confirmed, floor), &profile.short_model);
-    flag_censored_size(&mut call);
-    let ends = (&censored[..], spanning.len());
-    censored::foreign::flag_foreign(&mut call, job, ends, &profile.short_model);
-    second_allele::review(&mut call, job, (&spanning, &censored), profile);
+    finalize_long_flags(
+        &mut call,
+        job,
+        (&spanning, &censored),
+        haploid_mosaic,
+        profile,
+    );
     single::with_evidence(call, (&spanning, &censored, phase_opt.as_ref()), profile)
+}
+
+fn finalize_long_flags(
+    call: &mut LocusCall,
+    job: &LocusJob<'_>,
+    (spanning, censored): (&[SpanningLongObs], &[CensoredLongObs]),
+    haploid_mosaic: Option<(CalledAllele, f64)>,
+    profile: &SampleProfile,
+) {
+    let confirmed = censored_confirms(&call.alleles, censored, spanning.len());
+    let floor = min_allele_support(spanning.len(), profile.assay, &profile.short_model);
+    flag_single_read_allele(call, (confirmed, floor), &profile.short_model);
+    flag_censored_size(call);
+    let ends = (censored, spanning.len());
+    censored::foreign::flag_foreign(call, job, ends, &profile.short_model);
+    if let Some((minor, frac)) = haploid_mosaic {
+        second_allele::push_haploid_mosaic(call, &minor, frac, job.locus);
+    }
+    second_allele::review(call, job, (spanning, censored), profile);
 }
 
 #[cfg(test)]
@@ -560,3 +585,7 @@ mod tests;
 #[cfg(test)]
 #[path = "long_short_minor_tests.rs"]
 mod short_minor_tests;
+
+#[cfg(test)]
+#[path = "long_mosaic_tests.rs"]
+mod mosaic_tests;
