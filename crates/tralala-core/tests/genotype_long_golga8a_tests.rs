@@ -7,8 +7,7 @@ use tralala_core::catalog::load_pack_json;
 use tralala_core::genotype::{GenotypeConfig, LocusCall, TechMode, genotype_locus};
 use tralala_core::rng::RngStream;
 
-#[path = "long_common.rs"]
-mod long_common;
+use crate::long_common;
 use long_common::*;
 
 const PACK: &str = include_str!("fixtures/aFTLD-U_GOLGA8A.sim-00689b0.pack.json");

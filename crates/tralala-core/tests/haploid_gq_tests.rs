@@ -8,8 +8,7 @@ use tralala_core::genotype::{GenotypeConfig, LocusCall, genotype_locus};
 
 type TestResult = Result<(), Box<dyn Error>>;
 
-#[path = "short_common.rs"]
-mod short_common;
+use crate::short_common;
 use short_common::*;
 
 /// `copies` tilings of `(CGG)units` at one pair per `step` bp on a chrX locus called as `sex`.

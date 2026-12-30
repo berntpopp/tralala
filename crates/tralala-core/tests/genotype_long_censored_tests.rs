@@ -4,8 +4,7 @@ use tralala_core::catalog::{Karyotype, parse_trgt_catalog};
 use tralala_core::genotype::{GenotypeConfig, RawReadRecord, TechMode, genotype_locus};
 use tralala_core::rng::RngStream;
 
-#[path = "long_common.rs"]
-mod long_common;
+use crate::long_common;
 use long_common::*;
 
 #[test]

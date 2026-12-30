@@ -14,8 +14,7 @@ use tralala_core::genotype::{
 use tralala_core::rng::RngStream;
 use tralala_core::vcf::write_vcf;
 
-#[path = "short_common.rs"]
-mod short_common;
+use crate::short_common;
 use short_common::{SynthShortWindow, build_synth_window};
 
 type TestResult = Result<(), Box<dyn Error>>;

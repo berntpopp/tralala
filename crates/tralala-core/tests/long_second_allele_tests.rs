@@ -7,8 +7,7 @@ use tralala_core::genotype::{
     AssayMode, GenotypeConfig, LocusCall, RawReadRecord, TechMode, genotype_locus,
 };
 
-#[path = "long_common.rs"]
-mod long_common;
+use crate::long_common;
 use long_common::*;
 
 const SUSPECT: &str = "SECOND_ALLELE_SUSPECT";

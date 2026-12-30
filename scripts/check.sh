@@ -9,7 +9,7 @@ echo "==> [0/5] Verifying vendored packs and the version number..."
 "${ROOT_DIR}/scripts/sync-packs.sh" --check
 "${ROOT_DIR}/scripts/release/version.sh" check
 
-echo "==> [1/5] Checking file length budget (<= 700 lines per .rs file)..."
+echo "==> [1/5] Checking file length budget (<= 700 lines per .rs file) and test registration..."
 MAX_LOC=700
 LOC_FAIL=0
 while IFS= read -r -d '' file; do
@@ -23,6 +23,17 @@ if (( LOC_FAIL != 0 )); then
     exit 1
 fi
 
+# `autotests = false`: cargo silently ignores a test file that nothing names.
+for file in crates/*/tests/*.rs; do
+    dir="${file%/tests/*}"
+    name="$(basename "${file}" .rs)"
+    if [[ "${name}" != main ]] && ! grep -qx "mod ${name};" "${dir}/tests/main.rs" \
+        && ! grep -qx "name = \"${name}\"" "${dir}/Cargo.toml"; then
+        echo "ERROR: ${file} never runs: add 'mod ${name};' to ${dir}/tests/main.rs" >&2
+        exit 1
+    fi
+done
+
 echo "==> [2/5] Checking formatting (cargo fmt)..."
 cargo fmt --all -- --check
 
@@ -34,7 +45,8 @@ echo "==> [4/5] Running unit and integration tests (cargo nextest)..."
 cargo nextest run --workspace --all-targets --all-features
 
 echo "==> [5/5] Running doc tests..."
-cargo test --workspace --doc
+# The features nextest built with: any other set recompiles the whole workspace.
+cargo test --workspace --all-features --doc
 
 if [[ "${MODE}" == "full" ]]; then
     echo "==> [6/9] Building documentation (RUSTDOCFLAGS=-D warnings)..."

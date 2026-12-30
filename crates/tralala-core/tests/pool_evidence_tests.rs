@@ -15,8 +15,7 @@ use tralala_core::genotype::{
 use tralala_core::seq::canonical_motif;
 use tralala_core::vcf::write_json_report;
 
-#[path = "short_common.rs"]
-mod short_common;
+use crate::short_common;
 use short_common::{add_flank_background_pairs, build_synth_window, tile_haplotype_short_pairs};
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;

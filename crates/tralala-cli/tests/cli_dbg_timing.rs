@@ -2,7 +2,7 @@
 
 use std::process::Command;
 
-mod common;
+use crate::common;
 use common::*;
 
 fn call_vcf(dbg: bool, args: &[&std::ffi::OsStr]) -> Result<(Vec<u8>, String), std::io::Error> {

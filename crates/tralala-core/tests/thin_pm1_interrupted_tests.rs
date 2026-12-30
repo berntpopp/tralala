@@ -6,8 +6,7 @@ use std::error::Error;
 use tralala_core::catalog::parse_trgt_catalog;
 use tralala_core::genotype::{GenotypeConfig, LocusCall, genotype_locus};
 
-#[path = "short_common.rs"]
-mod short_common;
+use crate::short_common;
 use short_common::{
     add_flank_background_pairs, build_synth_window, make_fr_pair, tile_haplotype_short_pairs,
 };

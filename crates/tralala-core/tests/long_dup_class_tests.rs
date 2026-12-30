@@ -4,8 +4,7 @@
 use tralala_core::catalog::load_pack_json;
 use tralala_core::genotype::{AssayMode, GenotypeConfig, LocusCall, TechMode, genotype_locus};
 
-#[path = "long_common.rs"]
-mod long_common;
+use crate::long_common;
 use long_common::*;
 
 /// RFC1 on 20 reads that end inside (AAGGG)600, all duplicate-flagged when `dup`.

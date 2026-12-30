@@ -1,7 +1,7 @@
 //! A long-read `<VNTRMUT>` `not_detected` needs reads that would have shown a carrier, and
 //! haplotags count for alleles of one length. Synthetic MUC1 `dupC` samples.
 
-mod repeat_mut_common;
+use crate::repeat_mut_common;
 
 use std::error::Error;
 

@@ -4,8 +4,7 @@
 use tralala_core::catalog::{Karyotype, LocusSpec, load_pack_json};
 use tralala_core::genotype::{GenotypeConfig, LocusCall, RawReadRecord, TechMode, genotype_locus};
 
-#[path = "long_common.rs"]
-mod long_common;
+use crate::long_common;
 use long_common::*;
 
 fn pack(id: &str) -> TestResult<LocusSpec> {

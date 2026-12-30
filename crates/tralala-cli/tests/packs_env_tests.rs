@@ -5,7 +5,7 @@ use std::process::Command;
 
 use serde_json::Value;
 
-mod common;
+use crate::common;
 use common::{
     TestResult, build_synthetic_chr4_and_reads, write_ref_fasta, write_single_contig_indexed_bam,
 };

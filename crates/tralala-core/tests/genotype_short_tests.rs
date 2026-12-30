@@ -19,8 +19,7 @@ fn packs_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../packs")
 }
 
-#[path = "short_common.rs"]
-mod short_common;
+use crate::short_common;
 use short_common::*;
 
 #[test]

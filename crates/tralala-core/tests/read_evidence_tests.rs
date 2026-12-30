@@ -8,12 +8,10 @@ use tralala_core::genotype::{
 };
 use tralala_core::vcf::write_json_report;
 
-#[path = "long_common.rs"]
-mod long_common;
+use crate::long_common;
 use long_common::*;
 
-#[path = "short_common.rs"]
-mod short_common;
+use crate::short_common;
 use short_common::{build_synth_window, sample_diploid_cag};
 
 fn cfg(tech: TechMode, on: bool, cap: usize) -> GenotypeConfig {

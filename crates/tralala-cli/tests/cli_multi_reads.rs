@@ -5,7 +5,7 @@ use std::process::{Command, Output};
 
 use tralala_io::bam::BamRecord;
 
-mod common;
+use crate::common;
 use common::*;
 
 struct Fixture {

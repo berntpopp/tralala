@@ -6,8 +6,7 @@ use tralala_core::clinical::{Band, ClinicalSpec};
 use tralala_core::genotype::{GenotypeConfig, LocusCall, RawReadRecord, TechMode, genotype_locus};
 use tralala_core::vcf::{write_json_report, write_vcf};
 
-#[path = "long_common.rs"]
-mod long_common;
+use crate::long_common;
 use long_common::*;
 
 fn banded() -> ClinicalSpec {

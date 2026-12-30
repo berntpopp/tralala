@@ -9,7 +9,7 @@ use tralala_core::genotype::{AssayMode, GenotypeConfig, PcrMode, TechMode, genot
 use tralala_core::repeat_mut::{RepeatMutStatus, VntrMutFilter, VntrMutTier};
 use tralala_core::rng::RngStream;
 
-mod repeat_mut_common;
+use crate::repeat_mut_common;
 use repeat_mut_common::*;
 
 type TestResult = Result<(), Box<dyn Error>>;

@@ -3,7 +3,7 @@
 use std::fmt::Write as _;
 use std::process::Command;
 
-mod common;
+use crate::common;
 use common::*;
 
 fn run_with_loci(n: usize, tag: &str) -> Result<String, Box<dyn std::error::Error>> {

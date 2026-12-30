@@ -5,8 +5,7 @@ use tralala_core::catalog::parse_trgt_catalog;
 use tralala_core::clinical::{Band, ClinicalSpec};
 use tralala_core::genotype::{GenotypeConfig, LocusCall, TechMode, genotype_locus};
 
-#[path = "long_common.rs"]
-mod long_common;
+use crate::long_common;
 use long_common::*;
 
 /// `n_normal` spanning reads of `unit` x `normal` plus one of `unit` x `extra`, `HiFi`; the locus

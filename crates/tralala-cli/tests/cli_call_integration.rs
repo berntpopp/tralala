@@ -6,7 +6,7 @@ use std::process::{Command, Stdio};
 
 use tralala_io::IoError;
 
-mod common;
+use crate::common;
 use common::*;
 
 #[test]

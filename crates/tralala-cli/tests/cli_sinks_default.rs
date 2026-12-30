@@ -3,7 +3,7 @@
 use std::path::Path;
 use std::process::Command;
 
-mod common;
+use crate::common;
 use common::*;
 
 type R<T> = Result<T, Box<dyn std::error::Error>>;

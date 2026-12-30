@@ -10,7 +10,7 @@ use tralala_core::repeat_mut::edit_norm::{
 use tralala_core::repeat_mut::{RepeatMutReport, RepeatMutStatus, VntrMutFilter};
 use tralala_core::seq::revcomp_bytes;
 
-mod repeat_mut_common;
+use crate::repeat_mut_common;
 use repeat_mut_common::*;
 
 type TestResult = Result<(), Box<dyn Error>>;

@@ -6,8 +6,7 @@
 use tralala_core::catalog::load_pack_json;
 use tralala_core::genotype::{GenotypeConfig, LocusCall, TechMode, genotype_locus};
 
-#[path = "long_common.rs"]
-mod long_common;
+use crate::long_common;
 use long_common::*;
 
 const PACK: &str = include_str!("../../../packs/SCA31_BEAN1/pack.json");

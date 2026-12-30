@@ -15,7 +15,7 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-mod common;
+use crate::common;
 use common::*;
 use tralala_io::bam::{
     BamContig, BamRecord, CigarKind, CigarOp, encode_bam_header, encode_bam_record,
