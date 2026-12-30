@@ -1,7 +1,7 @@
 # Known limits
 
-This page lists the limits of the current release (v0.9.0), taken from its
-[release notes](https://github.com/berntpopp/tralala/releases/tag/v0.9.0). For another version, read its own
+This page lists the limits of the current release (v0.9.1), taken from its
+[release notes](https://github.com/berntpopp/tralala/releases/tag/v0.9.1). For another version, read its own
 release notes. *Het* and *hom* mean heterozygous and homozygous.
 
 ## Long reads

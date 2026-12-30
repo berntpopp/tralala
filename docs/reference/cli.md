@@ -1,12 +1,12 @@
 # CLI reference
 
-This page shows the output of `tralala --help` and `tralala <subcommand> --help` (v0.9.0), with notes on what
+This page shows the output of `tralala --help` and `tralala <subcommand> --help` (v0.9.1), with notes on what
 the help leaves out.
 
 ## `tralala`
 
 ```text
-tralala 0.9.0
+tralala 0.9.1
 
 USAGE:
     tralala <SUBCOMMAND> [OPTIONS]
@@ -28,7 +28,7 @@ OPTIONS:
 ## `tralala call`
 
 ```text
-tralala 0.9.0
+tralala 0.9.1
 
 USAGE:
     tralala call (-r <BAM> | --fastq <FQ> [--fastq2 <FQ2>]) -f <FASTA> (-p <PACKS> | -c <CATALOG>) [OPTIONS]
@@ -106,7 +106,7 @@ Notes:
 ## `tralala report`
 
 ```text
-tralala 0.9.0
+tralala 0.9.1
 
 USAGE:
     tralala report --json <CALL_JSON> --packs <PATH> -o <HTML> [OPTIONS]
@@ -132,7 +132,7 @@ OPTIONS:
 ## `tralala trio`
 
 ```text
-tralala 0.9.0
+tralala 0.9.1
 
 USAGE:
     tralala trio --proband <JSON> --mother <JSON> --father <JSON> [-p <PACKS>] [--tsv <TSV>]
@@ -165,7 +165,7 @@ Writes a 16-column TSV table (stdout when `--tsv` / `-o` is omitted or `-`) with
 ## `tralala sinks`
 
 ```text
-tralala 0.9.0
+tralala 0.9.1
 
 USAGE:
     tralala sinks -f <FASTA> (-p <PACKS> | -c <CATALOG> | --all-motifs-up-to <K>) [--min-bp <N>]
@@ -201,7 +201,7 @@ auto | pack | trgt | eh | bed (default auto).
 ## `tralala validate-catalog` (alias `catalog`)
 
 ```text
-tralala 0.9.0
+tralala 0.9.1
 
 USAGE:
     tralala validate-catalog (-p <PACKS> | -c <CATALOG>) [-f <FASTA>] [-b <BUILD>] [-o <TSV>]
@@ -222,7 +222,7 @@ per locus: `locus_id`, `chrom`, `start0`, `end`, `branches`, `variants`, `motifs
 ## `tralala profile` (alias `calibrate`)
 
 ```text
-tralala 0.9.0
+tralala 0.9.1
 
 USAGE:
     tralala profile -r <BAM> [-o <TSV>]
@@ -240,4 +240,4 @@ counts per canonical motif, counted without a catalog: `canonical_motif`, `singl
 
 ## `tralala version`
 
-Prints the version (`tralala 0.9.0`). `tralala -V` does the same.
+Prints the version (`tralala 0.9.1`). `tralala -V` does the same.
