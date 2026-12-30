@@ -1,7 +1,7 @@
 //! Reusable indexed `BAM`/`CRAM` session for exact lock-`eta`-first 2-pass short-read streaming
 //! (`P1` redesigned, `#56`/`#11` P5b).
 //!
-//! Pass 1 streams loci in bounded sub-batches, accumulating the exact global [`RescuePlan`],
+//! Pass 1 streams loci in bounded sub-batches, accumulating the exact global `RescuePlan`,
 //! candidate withheld pure pairs, `--sex auto` flank-depth counts, and paired/length tallies
 //! while dropping every `ReadBag` immediately. It then executes the global sink sweep + unplaced
 //! tail into a sparse `rescued_by_locus` map, resolves `kept_pairs` on the tiny subset of loci
