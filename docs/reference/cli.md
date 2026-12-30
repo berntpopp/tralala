@@ -17,6 +17,7 @@ SUBCOMMANDS:
     validate-catalog   Validate locus packs or TRGT / ExpansionHunter / BED catalogs (alias: catalog)
     sinks              List reference tracts of catalogue motifs where in-repeat pairs misalign (for call --irr-sinks)
     report             Render an offline HTML review page from call --json output and the locus packs
+    trio               Analyze Mendelian consistency, CIs, and <VNTRMUT> transmission across a trio
     version            Print version information
 
 OPTIONS:
@@ -127,6 +128,39 @@ OPTIONS:
 ```
 
 `-o -` writes the page to stdout. See [the review page](../user-guide/review-page.md).
+
+## `tralala trio`
+
+```text
+tralala 0.9.0
+
+USAGE:
+    tralala trio --proband <JSON> --mother <JSON> --father <JSON> [-p <PACKS>] [--tsv <TSV>]
+
+Analyzes Mendelian consistency, lower-bound CIs, sex-chromosome inheritance,
+parental mosaicism, motif-class transitions, and <VNTRMUT> transmission across
+a proband/mother/father trio from `tralala call --json` outputs.
+
+OPTIONS:
+        --proband <JSON>     Proband `tralala call --json` file
+        --mother <JSON>      Mother `tralala call --json` file
+        --father <JSON>      Father `tralala call --json` file
+    -p, --packs <PATH>       Optional locus pack directory or JSON file for gene metadata
+        --tsv <FILE>         Output TSV path ('-' or omit for stdout)
+    -o, --out <FILE>         Alias for --tsv
+    -h, --help               Print help
+```
+
+Writes a 16-column TSV table (stdout when `--tsv` / `-o` is omitted or `-`) with one row per locus:
+`locus_id`, `chrom`, `pos`, `chrom_class`, `gene`, `proband_gt`, `proband_ci`, `mother_gt`, `mother_ci`,
+`father_gt`, `father_ci`, `verdict`, `parent_of_origin`, `delta_units`, `vntrmut_transmission`, `flags`.
+
+- `verdict` reports the Mendelian consistency status: `CONCORDANT`, `SIZE_SHIFT_EXCEEDS_CI`,
+  `UNRESOLVABLE_BOUND`, `UNRESOLVABLE_SEX`, `POSSIBLE_NULL_OR_DROPOUT`, `PARENTAL_MOSAIC_TRANSMISSION`,
+  `CLASS_TRANSITION`, `LOW_QUALITY`, `MISSING_CALL`, or `NOT_APPLICABLE`.
+- `vntrmut_transmission` reports `<VNTRMUT>` inheritance: `not_evaluated`, `CONCORDANT_ABSENT`,
+  `MATERNAL_TRANSMISSION`, `PATERNAL_TRANSMISSION`, `BIPARENTAL_TRANSMISSION`, `NOT_TRANSMITTED`,
+  `PROBAND_ONLY_VMUT`, `UNRESOLVABLE_PARENTAL_VMUT`, or `INCONCLUSIVE`.
 
 ## `tralala sinks`
 
