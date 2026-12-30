@@ -8,6 +8,16 @@ Releases ship as [GitHub releases](https://github.com/berntpopp/tralala/releases
 
 ## [Unreleased]
 
+## [0.9.1] - 2026-12-30
+
+### Documentation & CLI
+- List `tralala trio` in top-level `tralala --help` and add a `## tralala trio` section to `docs/reference/cli.md`.
+
+### Maintenance & Security
+- Update compatible Rust lockfile dependencies (`zlib-rs 0.6.10`, `flate2 1.2.0`, `thiserror 2.0.27`, `sha2 0.11.3`, `bstr 1.14.0`, `hashbrown 0.17.2`, `indexmap 2.15.0`, etc.) and GitHub Actions (`taiki-e/install-action` 2.91.7, `dtolnay/rust-toolchain`).
+- Group coupled `noodles-*` dev-dependencies in `.github/dependabot.yml`.
+- Enable GitHub Dependabot vulnerability alerts, automated security updates, secret scanning, and push protection.
+
 ## [0.9.0] - 2026-12-30
 
 ### Security
