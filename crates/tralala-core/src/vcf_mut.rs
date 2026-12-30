@@ -53,6 +53,42 @@ pub(crate) const VCF_MUT_META: &[&str] = &[
     "##FORMAT=<ID=AD,Number=R,Type=Integer,Description=\"Wild-type and mutant supporting read counts\">",
 ];
 
+/// `VCFv4.5` header definitions for clinical `FILTER`s, `<VNTRMUT>`, site `VMUT_TRID`, and
+/// per-sample `FORMAT` `VMUT_*` fields (moving per-sample tags out of `INFO` for `bcftools merge -m id`).
+pub(crate) const VCF_MUT_V45_META: &[&str] = &[
+    "##FILTER=<ID=LowDepth,Description=\"Insufficient repeat or haplotype read depth\">",
+    "##FILTER=<ID=LowGQ,Description=\"GQ below the read type's floor (##tralala_low_gq_below; not on band-certain long-read calls, pass_gq.long_band_pass)\">",
+    "##FILTER=<ID=LowSupport,Description=\"Second allele at GQ <= 5 with no enclosing/IRR support or a het minor allele from at most pass_gq.thin_het_max_minor_reads reads (short), or a single spanning long read, or reads of a possible second allele that would change STR_ZYG (long)\">",
+    "##FILTER=<ID=NoReads,Description=\"No informative reads at the locus\">",
+    "##FILTER=<ID=NotAssessable,Description=\"Reads present but the locus cannot be assessed (see STR_FLAGS: THIN_EVIDENCE, CAPTURE_POOL_EMPTY)\">",
+    "##FILTER=<ID=SumRidge,Description=\"Supra-fragment biallelic expansion ridge\">",
+    "##FILTER=<ID=MosaicSwitch,Description=\"GT is a majority homozygote replacing a het whose longer allele fits as a minority share (MOSAIC_REPCN); allelic bias can mimic it\">",
+    "##FILTER=<ID=LowerBound,Description=\"An allele longer than the reads is a lower bound (its REPCI stays the HPD that set STR_BAND): the motif GC lies outside the flank GC the sample was fitted on, and too few pure in-repeat pairs show it keeps such reads; or, in amplicon and Cas9 data, no read encloses it\">",
+    "##FILTER=<ID=PoolOnly,Description=\"A supra-fragment allele sized by pooled in-repeat pairs with too few locus-anchored IRRs (STR_FLAGS=POOL_ONLY)\">",
+    "##FILTER=<ID=SatelliteFlank,Description=\"Locus flank is a satellite of its motif: in-repeat pairs unusable, an allele longer than a read is a flanking lower bound (STR_FLAGS=SATELLITE_FLANK)\">",
+    "##FILTER=<ID=WideCI,Description=\"An allele 95% CI spans >= 6 repeat units (imprecise length; not on band-certain long-read calls, pass_gq.long_band_pass)\">",
+    "##FILTER=<ID=AlleleDropout,Description=\"Suspected allele dropout: under 5 reads on one allele of a heterozygous amplicon or phased long-read het\">",
+    "##FILTER=<ID=StrandBias,Description=\"Mutant support confined to a single sequencing strand\">",
+    "##FILTER=<ID=NovelReview,Description=\"Uncataloged frame-rule mutation candidate requiring review\">",
+    "##FILTER=<ID=HpNoise,Description=\"Long-read homopolymer slips in this sample too frequent to rule out a het frameshift in that run\">",
+    "##ALT=<ID=VNTRMUT,Description=\"Intra-repeat mutation evaluation\">",
+    "##INFO=<ID=VMUT_TRID,Number=1,Type=String,Description=\"Parent tandem repeat locus ID for VNTRMUT\">",
+    "##FORMAT=<ID=DP,Number=1,Type=Integer,Description=\"Effective diagnostic read depth\">",
+    "##FORMAT=<ID=AD,Number=R,Type=Integer,Description=\"Wild-type and mutant supporting read counts\">",
+    "##FORMAT=<ID=VMUT_STATUS,Number=1,Type=String,Description=\"Intra-repeat mutation evaluation status\">",
+    "##FORMAT=<ID=VMUT,Number=.,Type=String,Description=\"Canonical 3'-normalized intra-unit mutation (':' escaped to '_')\">",
+    "##FORMAT=<ID=VMUT_ID,Number=.,Type=String,Description=\"Matched catalog variant ID or . for novel\">",
+    "##FORMAT=<ID=VMUT_TIER,Number=.,Type=String,Description=\"Mutation discovery tier (catalog|novel)\">",
+    "##FORMAT=<ID=VMUT_UNIT,Number=.,Type=String,Description=\"Wild-type repeat unit symbol\">",
+    "##FORMAT=<ID=VMUT_POS,Number=.,Type=Integer,Description=\"1-based canonical edit offset in unit\">",
+    "##FORMAT=<ID=VMUT_FRAME,Number=.,Type=Integer,Description=\"Net base-pair length delta in unit\">",
+    "##FORMAT=<ID=VMUT_HAP,Number=.,Type=String,Description=\"Phased carrier haplotype (1, 2, or .)\">",
+    "##FORMAT=<ID=VMUT_IDX5,Number=.,Type=String,Description=\"1-based 5'-to-3' mutant unit index or .\">",
+    "##FORMAT=<ID=VMUT_IDX3,Number=.,Type=String,Description=\"0-based 3'-distance unit index or .\">",
+];
+
+const VCF_V45_VMUT_FORMAT_KEYS: &str = "GT:GQ:FT:DP:AD:VMUT_STATUS:VMUT:VMUT_ID:VMUT_TIER:VMUT_UNIT:VMUT_POS:VMUT_FRAME:VMUT_HAP:VMUT_IDX5:VMUT_IDX3";
+
 /// Why a locus present in the sample has no alleles (`JSON` `no_call_reason`, ws-48): read
 /// from the `STR_FLAGS` the clearing site set, so the flag is the one record of it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
@@ -99,6 +135,11 @@ pub(crate) const NOT_ASSESSABLE_FILTER: &str = "NotAssessable";
 /// [`sanitize_vcf_token`] plus `|`, which separates per-carrier `VMUT_*` values.
 fn sanitize_tok(raw: &str) -> String {
     sanitize_vcf_token(raw).replace('|', "_")
+}
+
+/// [`sanitize_tok`] plus `:`, which separates `VCF` `FORMAT` subfields.
+fn sanitize_fmt_tok(raw: &str) -> String {
+    sanitize_tok(raw).replace(':', "_")
 }
 
 /// The filters about the place rather than the alleles: they hold for a locus without any too.
@@ -349,6 +390,110 @@ pub(crate) fn write_sibling_vntrmut<W: Write>(
         writer,
         "{}\t{}\t{clean_id}:VNTRMUT\t{ref_b}\t{alt}\t{qual}\t{flt}\t{info}\tGT:GQ:DP:AD\t{sample}",
         call.chrom, call.pos_1based
+    )
+    .map_err(|e| CoreError::Serialization(e.to_string()))
+}
+
+fn build_detected_vmut_format(calls: &[VntrMutationCall]) -> String {
+    let join_f =
+        |f: fn(&VntrMutationCall) -> String| calls.iter().map(f).collect::<Vec<_>>().join(",");
+    let vmut = join_f(|c| sanitize_fmt_tok(&c.canonical_name));
+    let vmut_id = join_f(|c| {
+        c.catalog_id
+            .as_deref()
+            .map_or_else(|| ".".to_owned(), sanitize_fmt_tok)
+    });
+    let tier = join_f(|c| c.tier.as_vcf_str().to_owned());
+    let unit = join_f(|c| sanitize_fmt_tok(&c.unit_symbol));
+    let pos = join_f(|c| c.pos_1based.to_string());
+    let frame = join_f(|c| c.net_len.to_string());
+    let hap = join_f(|c| {
+        c.haplotype
+            .map_or_else(|| ".".to_owned(), |h| h.to_string())
+    });
+    let idx5 = join_f(|c| {
+        c.unit_idx5
+            .map_or_else(|| ".".to_owned(), |i| i.to_string())
+    });
+    let idx3 = join_f(|c| {
+        c.unit_idx3
+            .map_or_else(|| ".".to_owned(), |i| i.to_string())
+    });
+    format!("detected:{vmut}:{vmut_id}:{tier}:{unit}:{pos}:{frame}:{hap}:{idx5}:{idx3}")
+}
+
+fn format_sibling_vmut_v45_fields(call: &LocusCall, flt: &str) -> (&'static str, String, String) {
+    let rm = &call.repeat_mut;
+    match (rm.status, rm.calls.first()) {
+        (RepeatMutStatus::Detected, Some(top)) => {
+            let gt = format_detected_gt(call.ploidy, top);
+            let gq = top.phred_qual.min(99);
+            let dp = if rm.spanning_reads > 0 {
+                rm.spanning_reads
+            } else {
+                top.wt_count + top.mut_count
+            };
+            let vmut_fmt = build_detected_vmut_format(&rm.calls);
+            (
+                "<VNTRMUT>",
+                top.phred_qual.to_string(),
+                format!(
+                    "{gt}:{gq}:{flt}:{dp}:{},{}:{vmut_fmt}",
+                    top.wt_count, top.mut_count
+                ),
+            )
+        }
+        (RepeatMutStatus::NotDetected, _) => {
+            let gt = ploidy_gt(call.ploidy, Some(0));
+            let gq = f64_to_u32_clamped((rm.hap_depth * 3.0).round()).clamp(20, 99);
+            let dp = if rm.spanning_reads > 0 {
+                rm.spanning_reads
+            } else {
+                rm.wt_depth
+            };
+            (
+                ".",
+                ".".to_owned(),
+                format!("{gt}:{gq}:{flt}:{dp}:{dp}:not_detected:.:.:.:.:.:.:.:.:."),
+            )
+        }
+        _ => {
+            let gt = ploidy_gt(call.ploidy, None);
+            let dp = if rm.spanning_reads > 0 {
+                rm.spanning_reads
+            } else {
+                rm.wt_depth
+            };
+            (
+                ".",
+                ".".to_owned(),
+                format!("{gt}:0:{flt}:{dp}:{dp}:inconclusive:.:.:.:.:.:.:.:.:."),
+            )
+        }
+    }
+}
+
+/// Emits a `VCFv4.5` sibling `<VNTRMUT>` row with per-sample `FT` and `VMUT_*` in `FORMAT`
+/// (`INFO` keeps only site-level `VMUT_TRID;END` for clean `bcftools merge -m id`).
+pub(crate) fn write_sibling_vntrmut_v45<W: Write>(
+    writer: &mut W,
+    call: &LocusCall,
+    clean_id: &str,
+) -> Result<(), CoreError> {
+    let rm = &call.repeat_mut;
+    if call.ploidy == 0 || rm.status == RepeatMutStatus::NotEvaluated {
+        return Ok(());
+    }
+    let ref_b = call
+        .ref_bases
+        .first()
+        .map_or('N', |&b| char::from(b.to_ascii_uppercase()));
+    let flt = format_mut_filters(&rm.filters);
+    let (alt, qual, sample) = format_sibling_vmut_v45_fields(call, &flt);
+    writeln!(
+        writer,
+        "{}\t{}\t{clean_id}:VNTRMUT\t{ref_b}\t{alt}\t{qual}\t{flt}\tVMUT_TRID={clean_id};END={}\t{VCF_V45_VMUT_FORMAT_KEYS}\t{sample}",
+        call.chrom, call.pos_1based, call.end_1based
     )
     .map_err(|e| CoreError::Serialization(e.to_string()))
 }
