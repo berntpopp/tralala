@@ -134,6 +134,32 @@ fn write_e2e_inputs(dir: &std::path::Path) -> Res<(PathBuf, PathBuf, PathBuf, Pa
 }
 
 #[test]
+fn top_level_help_lists_trio_and_trio_help_exits_zero() -> Res<()> {
+    let top = Command::new(tralala_bin()).arg("--help").output()?;
+    assert!(top.status.success());
+    let top_stdout = String::from_utf8(top.stdout)?;
+    assert!(
+        top_stdout
+            .lines()
+            .any(|line| line.trim_start().starts_with("trio")),
+        "expected `tralala --help` to list `trio` subcommand, got:\n{top_stdout}"
+    );
+
+    let sub = Command::new(tralala_bin())
+        .args(["trio", "--help"])
+        .output()?;
+    assert!(sub.status.success());
+    let sub_stdout = String::from_utf8(sub.stdout)?;
+    for flag in ["--proband", "--mother", "--father", "--packs", "--tsv"] {
+        assert!(
+            sub_stdout.contains(flag),
+            "expected `tralala trio --help` to mention {flag}, got:\n{sub_stdout}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn trio_help_and_missing_arg_errors() -> Res<()> {
     let help = Command::new(tralala_bin())
         .args(["trio", "--help"])

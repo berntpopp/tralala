@@ -10,6 +10,7 @@ SUBCOMMANDS:
     validate-catalog   Validate locus packs or TRGT / ExpansionHunter / BED catalogs (alias: catalog)
     sinks              List reference tracts of catalogue motifs where in-repeat pairs misalign (for call --irr-sinks)
     report             Render an offline HTML review page from call --json output and the locus packs
+    trio               Analyze Mendelian consistency, CIs, and <VNTRMUT> transmission across a trio
     version            Print version information
 
 OPTIONS:
