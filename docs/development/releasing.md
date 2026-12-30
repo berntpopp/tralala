@@ -40,7 +40,7 @@ gh release create "v$v" --verify-tag --title "tralala $v" --notes-file notes.md
 ```
 
 The tag must match the `Cargo.toml` version, or the workflow fails. Create the release right after pushing
-the tag: the workflow runs the gate, builds for 10–20 minutes, and uploads to that release without changing
+the tag: the workflow runs the gate beside the builds, about 10 minutes, and uploads to that release without changing
 its notes. If the workflow finishes first, it creates the release with a short downloads table. Replace that
 text with `gh release edit "v$v" --notes-file notes.md`.
 
@@ -54,8 +54,8 @@ Apple silicon, glibc 2.17+. See docs/user-guide/installation.md to pick, verify,
 
 ## 3. The workflow
 
-For a `v*` tag, the workflow first runs the full gate (the `Check` job of `ci.yml`). If it passes, the
-workflow builds each archive on a runner of the same architecture:
+For a `v*` tag, the workflow runs the full gate (the `Check` job of `ci.yml`) and, at the same time, builds
+each archive on a runner of the same architecture. Nothing is published unless the gate passes:
 
 | Archive | Runner | Build |
 | --- | --- | --- |
@@ -87,7 +87,7 @@ toolchain.
 The macOS build runs only in this workflow, not in CI, because macOS runners cost more on private
 repositories.
 
-Once `check` passes, the `image` job runs alongside the archive builds:
+Once `check` passes, the `image` job runs:
 
 1. Lints `Dockerfile` with `hadolint`.
 2. Builds `ghcr.io/berntpopp/tralala:<version>` (and `:latest`) from the tag checkout.

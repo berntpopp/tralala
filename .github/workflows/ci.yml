@@ -1,10 +1,9 @@
 name: CI
 
-# One Linux x86_64 job runs `scripts/check.sh`, the gate every commit passes locally: `full`
-# on pull requests and releases, `fast` on pushes to main (every commit there already
-# passed `full` locally). Prose-only changes skip Rust compilation/tests inside the same
-# `Check` job (preserving branch protection) while still running workflow/shell/spelling
-# hygiene; `workflow_call`, `schedule`, `workflow_dispatch`, force-pushes, empty diffs, and
+# One Linux x86_64 job runs `scripts/check.sh full`, the gate every commit passes locally, on
+# pull requests, pushes to main and releases. Prose-only changes skip Rust compilation/tests
+# inside the same `Check` job (preserving branch protection) while still running
+# workflow/shell/spelling hygiene; `workflow_call`, `schedule`, `workflow_dispatch`, force-pushes, empty diffs, and
 # `git mv` out of code always force the full code lane.
 on:
   push:
@@ -22,9 +21,10 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.workflow }}-${{ inputs.ref || github.event.pull_request.number || github.ref }}
-  # Never cancel an in-flight push to main: a follow-up docs push could otherwise cancel
-  # the code CI run for the commit before it.
+  # A push to main gets a group of its own (the SHA). In a shared group GitHub cancels the
+  # *pending* run even without cancel-in-progress, and the path filter of the docs push that
+  # replaced it then skips the cancelled commit's code.
+  group: ci-${{ github.workflow }}-${{ inputs.ref || github.event.pull_request.number || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
@@ -149,16 +149,15 @@ jobs:
         if: steps.changes.outputs.code == 'true'
         run: cargo fetch --locked
 
-      # fast: packs, version, fmt, clippy -D warnings, the 700-line budget, nextest and doc
-      # tests, all with --all-features (so `cram` too); full adds rustdoc, cargo-shear, typos,
-      # cargo-deny and the third-party licence notices.
+      # Packs, version, fmt, clippy -D warnings, the 700-line budget, nextest and doc tests, all
+      # with --all-features (so `cram` too), then rustdoc, cargo-shear, typos, cargo-deny and
+      # the third-party licence notices.
       - name: scripts/check.sh
         if: steps.changes.outputs.code == 'true'
         env:
-          CHECK_MODE: ${{ (github.event_name == 'push' && github.ref_type == 'branch') && 'fast' || 'full' }}
           TRALALA_REQUIRE_SAMTOOLS: "1"
           TRALALA_REQUIRE_BCFTOOLS: "1"
-        run: ./scripts/check.sh "$CHECK_MODE"
+        run: ./scripts/check.sh full
 
       # check.sh builds with every feature on; the release binary is `cram` alone and the
       # default build has none, so both are compiled as they ship.
