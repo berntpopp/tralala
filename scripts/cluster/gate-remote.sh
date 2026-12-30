@@ -43,8 +43,16 @@ fi
 : "${TRALALA_GATE_HOST:?set TRALALA_GATE_HOST (see scripts/cluster/env.example)}"
 : "${TRALALA_BENCH_ROOT:?set TRALALA_BENCH_ROOT (see scripts/cluster/env.example)}"
 : "${TRALALA_GATE_REF:?set TRALALA_GATE_REF (see scripts/cluster/env.example)}"
-: "${TRALALA_GATE_BAM:?set TRALALA_GATE_BAM (see scripts/cluster/env.example)}"
 : "${TRALALA_GATE_CATALOG:?set TRALALA_GATE_CATALOG (see scripts/cluster/env.example)}"
+
+FASTQ1="${FASTQ1:-${TRALALA_GATE_FASTQ1:-}}"
+FASTQ2="${FASTQ2:-${TRALALA_GATE_FASTQ2:-}}"
+if [[ -n "${FASTQ2}" && -z "${FASTQ1}" ]]; then
+    die "FASTQ2 requires FASTQ1"
+fi
+if [[ -z "${FASTQ1}" ]]; then
+    : "${TRALALA_GATE_BAM:?set TRALALA_GATE_BAM or FASTQ1 (see scripts/cluster/env.example)}"
+fi
 
 SIM_DIR="${TRALALA_SIM_DIR:-${ROOT_DIR}/../tralala-sim}"
 for f in _common.py wgsdiff.py gate.sbatch; do
@@ -88,7 +96,9 @@ REMOTE_RUN="${GATE_SCRATCH}/${RUN_ID}"
     printf 'cand_sha=%q\n' "${CAND_SHA}"
     printf 'split=%q\n' "${SPLIT}"
     printf 'ref=%q\n' "${TRALALA_GATE_REF}"
-    printf 'bam=%q\n' "${TRALALA_GATE_BAM}"
+    printf 'bam=%q\n' "${TRALALA_GATE_BAM:-}"
+    printf 'fastq1=%q\n' "${FASTQ1}"
+    printf 'fastq2=%q\n' "${FASTQ2}"
     printf 'catalog=%q\n' "${TRALALA_GATE_CATALOG}"
     printf 'cat_fmt=%q\n' "${TRALALA_GATE_CATALOG_FORMAT:-trgt}"
     printf 'sex=%q\n' "${TRALALA_GATE_SEX:-XY}"
@@ -164,10 +174,80 @@ fi
 gate_out="${run_dir}/out"
 gate_log="${run_dir}/logs/gate.log"
 set +e
-sbatch --wait ${sbatch_flags[@]+"${sbatch_flags[@]}"} -c "${cpus}" -o "${gate_log}" \
-    --export="ALL,BASE_BIN=${base_bin},CAND_BIN=${cand_bin},BASE_SHA=${base_sha},CAND_SHA=${cand_sha},OUT=${gate_out},REF=${ref},BAM=${bam},CATALOG=${catalog},CATALOG_FORMAT=${cat_fmt},SEX=${sex},SPLIT=${split},WGSDIFF=${run_dir}/gate/wgsdiff.py,AUDIT_LOG=${audit_log},UNLOCK_TIER_C_RELEASE_SCORE=${unlock},CPUS=${cpus}" \
-    "${run_dir}/gate/gate.sbatch"
-rc=$?
+if [[ -n "${fastq1}" ]]; then
+    fq_script="${run_dir}/gate/fastq-gate.sbatch"
+    cat > "${fq_script}" <<'FQ_EOF'
+#!/usr/bin/env bash
+#SBATCH -J trl-fq-gate
+#SBATCH -c 16
+#SBATCH --mem=48G
+#SBATCH -t 2:00:00
+set -euo pipefail
+die() { echo "fastq-gate.sbatch: $*" >&2; exit 2; }
+for var in BASE_BIN CAND_BIN BASE_SHA CAND_SHA OUT REF FASTQ1 CATALOG WGSDIFF; do
+    [[ -n "${!var:-}" ]] || die "missing required env var: ${var}"
+done
+[[ ! -e "${OUT}" ]] || die "refusing existing OUT=${OUT}"
+[[ -r "${FASTQ1}" ]] || die "FASTQ1 not readable: ${FASTQ1}"
+[[ -z "${FASTQ2:-}" || -r "${FASTQ2}" ]] || die "FASTQ2 not readable: ${FASTQ2}"
+case "${SPLIT:-train}" in
+    train) CHRM_RE='^(chr)?([1-9]|1[0-8])\t' ;;
+    holdout)
+        [[ "${UNLOCK_TIER_C_RELEASE_SCORE:-0}" == "1" ]] || die "SPLIT=holdout is locked"
+        CHRM_RE='^(chr)?(19|20|21|22|X)\t' ;;
+    *) die "unknown SPLIT=${SPLIT:-}" ;;
+esac
+base_hash="$(sha256sum "${BASE_BIN}" | awk '{print $1}')"
+cand_hash="$(sha256sum "${CAND_BIN}" | awk '{print $1}')"
+if [[ "${BASE_SHA}" != "${CAND_SHA}" && "${base_hash}" == "${cand_hash}" ]]; then
+    die "distinct SHAs yielded identical binary hash ${base_hash}"
+fi
+mkdir -p "${OUT}/base" "${OUT}/cand"
+split_cat="${OUT}/catalog.${SPLIT}.bed"
+awk -v re="${CHRM_RE}" '/^#/ || $0 ~ re' "${CATALOG}" > "${split_cat}"
+(( $(grep -cv '^#' "${split_cat}" || true) > 0 )) || die "split=${SPLIT} produced 0 loci"
+run_fq() {
+    local label="$1" bin="$2" dir="${OUT}/$1" t0="${SECONDS}" rc=0
+    local -a fq_args=(--fastq "${FASTQ1}")
+    [[ -z "${FASTQ2:-}" ]] || fq_args+=(--fastq2 "${FASTQ2}")
+    "${bin}" call "${fq_args[@]}" -f "${REF}" -c "${split_cat}" --catalog-format "${CATALOG_FORMAT:-trgt}" \
+        --sex "${SEX:-XY}" -t "${CPUS:-16}" -o "${dir}/calls.vcf" --tsv "${dir}/calls.tsv" \
+        2> "${dir}/stderr.log" || rc=$?
+    echo "${label} rc=${rc} wall=$((SECONDS - t0))s"
+    if (( rc != 0 )) || ! grep -q '^#CHROM' "${dir}/calls.vcf" 2>/dev/null; then
+        tail -n 5 "${dir}/stderr.log" >&2 || true
+        die "${label} caller failed or produced empty VCF (rc=${rc})"
+    fi
+}
+run_fq base "${BASE_BIN}"
+run_fq cand "${CAND_BIN}"
+set +e
+diff_out="$(python3 -I "${WGSDIFF}" "${OUT}/base/calls.vcf" "${OUT}/cand/calls.vcf")"
+diff_rc=$?
+set -e
+printf '%s\n' "${diff_out}" | tee "${OUT}/wgsdiff.txt"
+printf '%d\n' "${diff_rc}" > "${OUT}/exit_code"
+if [[ "${SPLIT}" == "holdout" ]]; then
+    audit_log="${AUDIT_LOG:-$(dirname "${OUT}")/holdout_audit.log}"
+    mkdir -p "$(dirname "${audit_log}")"
+    verdict="$(printf '%s\n' "${diff_out}" | tail -n 1)"
+    printf '%s\tsplit=%s\tbase=%s\tcand=%s\tout=%s\trc=%d\t%s\n' \
+        "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "${SPLIT}" "${BASE_SHA}" "${CAND_SHA}" "${OUT}" "${diff_rc}" "${verdict}" \
+        >> "${audit_log}"
+fi
+exit "${diff_rc}"
+FQ_EOF
+    chmod +x "${fq_script}"
+    sbatch --wait ${sbatch_flags[@]+"${sbatch_flags[@]}"} -c "${cpus}" -o "${gate_log}" \
+        --export="ALL,BASE_BIN=${base_bin},CAND_BIN=${cand_bin},BASE_SHA=${base_sha},CAND_SHA=${cand_sha},OUT=${gate_out},REF=${ref},FASTQ1=${fastq1},FASTQ2=${fastq2},CATALOG=${catalog},CATALOG_FORMAT=${cat_fmt},SEX=${sex},SPLIT=${split},WGSDIFF=${run_dir}/gate/wgsdiff.py,AUDIT_LOG=${audit_log},UNLOCK_TIER_C_RELEASE_SCORE=${unlock},CPUS=${cpus}" \
+        "${fq_script}"
+    rc=$?
+else
+    sbatch --wait ${sbatch_flags[@]+"${sbatch_flags[@]}"} -c "${cpus}" -o "${gate_log}" \
+        --export="ALL,BASE_BIN=${base_bin},CAND_BIN=${cand_bin},BASE_SHA=${base_sha},CAND_SHA=${cand_sha},OUT=${gate_out},REF=${ref},BAM=${bam},CATALOG=${catalog},CATALOG_FORMAT=${cat_fmt},SEX=${sex},SPLIT=${split},WGSDIFF=${run_dir}/gate/wgsdiff.py,AUDIT_LOG=${audit_log},UNLOCK_TIER_C_RELEASE_SCORE=${unlock},CPUS=${cpus}" \
+        "${run_dir}/gate/gate.sbatch"
+    rc=$?
+fi
 set -e
 if [[ -r "${gate_out}/exit_code" ]]; then
     rc="$(cat "${gate_out}/exit_code")"
