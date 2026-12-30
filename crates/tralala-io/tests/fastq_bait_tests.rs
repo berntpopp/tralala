@@ -181,9 +181,9 @@ fn six_clustered_loci_300bp_apart_share_flank_routing() -> TestResult {
     let fasta = IndexedFasta::open(&write_fasta_with_fai(&dir, "cl6.fa", &chr1)?)?;
     let specs = parse_trgt_catalog(&cat)?;
 
-    // Read lying strictly inside the shared left flank of all 6 clustered loci (1800..1950).
+    // Read lying strictly inside the shared ±1 kb flank of all 6 clustered loci (2650..2800).
     let mut fq = String::new();
-    push_read(&mut fq, "shared_flank", &chr1[1_800..1_950]);
+    push_read(&mut fq, "shared_flank", &chr1[2_650..2_800]);
     let fq_path = dir.join("cl6.fq");
     std::fs::write(&fq_path, fq)?;
 
@@ -308,7 +308,7 @@ fn clustered_loci_negative_control_pure_irr_stays_in_global_pool() -> TestResult
         push_read(&mut r1, &format!("pure_{i}/1"), &pure);
         push_read(&mut r2, &format!("pure_{i}/2"), &pure);
     }
-    push_read(&mut r1, "flank/1", &chr1[1_800..1_950]);
+    push_read(&mut r1, "flank/1", &chr1[2_650..2_800]);
     push_read(&mut r2, "flank/2", &pure);
     let (fq1, fq2) = (dir.join("r1.fq"), dir.join("r2.fq"));
     std::fs::write(&fq1, r1)?;
