@@ -127,7 +127,7 @@ impl LongSecondAlleleParams {
     }
 
     /// Whether a real second allele could have given only `k` of `n` reads.
-    fn plausible_allele(&self, k: usize, n: usize, ploidy: usize) -> bool {
+    pub(super) fn plausible_allele(&self, k: usize, n: usize, ploidy: usize) -> bool {
         // One copy has no second allele: a lone read is an artefact, more may be a mosaic.
         if ploidy < 2 && k < 2 {
             return false;
@@ -277,12 +277,28 @@ fn left_out<'a>(
     let hp: Vec<Option<u8>> = (tags(&minor).into_iter())
         .chain(past.iter().map(|c| c.hp))
         .collect();
-    let one_haplotype =
-        !matches!(profile.assay, AssayMode::Amplicon) && own_haplotype(&hp, &tags(&rest)).is_some();
+    let one_haplotype = ploidy >= 2
+        && !matches!(profile.assay, AssayMode::Amplicon)
+        && own_haplotype(&hp, &tags(&rest)).is_some();
     (one_haplotype || q.plausible_allele(k, k + rest.len(), ploidy)).then_some(Suspect {
         spanning: minor,
         censored: past,
     })
+}
+
+/// Calls the allele formed by `suspect`'s left-out spanning or censored reads.
+fn suspect_allele(
+    suspect: &Suspect<'_>,
+    job: &LocusJob<'_>,
+    profile: &SampleProfile,
+) -> CalledAllele {
+    if suspect.spanning.is_empty() {
+        let tails: Vec<CensoredLongObs> = suspect.censored.iter().map(|&c| c.clone()).collect();
+        rescue_censored_allele(&tails, job.locus, profile, job.ploidy)
+    } else {
+        let mut scratch = long_scratch(profile, job);
+        call_spanning_cluster(&suspect.spanning, job.locus, profile, &mut scratch)
+    }
 }
 
 /// `STR_ZYG` were the left-out reads' allele the call's last (a haploid call's only) one.
@@ -292,13 +308,7 @@ fn status_with(
     job: &LocusJob<'_>,
     profile: &SampleProfile,
 ) -> Option<String> {
-    let other = if suspect.spanning.is_empty() {
-        let tails: Vec<CensoredLongObs> = suspect.censored.iter().map(|&c| c.clone()).collect();
-        rescue_censored_allele(&tails, job.locus, profile, job.ploidy)
-    } else {
-        let mut scratch = long_scratch(profile, job);
-        call_spanning_cluster(&suspect.spanning, job.locus, profile, &mut scratch)
-    };
+    let other = suspect_allele(suspect, job, profile);
     let mut alleles = call.alleles.clone();
     alleles.pop();
     alleles.push(other);
@@ -307,9 +317,45 @@ fn status_with(
         .str_zyg
 }
 
-/// [`SECOND_ALLELE_FLAG`] on a call that leaves out reads a second allele could have given. When
-/// that allele would change `STR_ZYG`, the status is `inconclusive` and the call `LowSupport` at
-/// `single_read_allele_gq`, as a call that does take in so thin an allele (`SINGLE_READ_ALLELE`).
+/// Read fraction of a mosaic component rounded to four decimal places.
+pub(super) fn mosaic_share(k: usize, total: usize) -> f64 {
+    ((usize_to_f64(k) / usize_to_f64(total.max(1))) * 1e4).round() / 1e4
+}
+
+/// Records a haploid mosaic minority on `call` (`MOSAIC_REPCN`/`MOSAIC_FRAC`, `MOSAIC_<BAND>`),
+/// preserving `affected` on confirmed expansions and demoting `unaffected` (or non-`affected`
+/// with `MOSAIC_PATHOGENIC`) to `inconclusive`.
+pub(super) fn push_haploid_mosaic(
+    call: &mut LocusCall,
+    minor: &CalledAllele,
+    frac: f64,
+    locus: &crate::catalog::LocusSpec,
+) {
+    call.mosaic_repcn.push(minor.repcn);
+    call.mosaic_frac.push(frac);
+    let Some(spec) = locus.clinical.as_ref() else {
+        return;
+    };
+    let Some((flag, risky)) = crate::clinical::mosaic_flag(spec, &minor.branch_id, minor.repcn)
+    else {
+        return;
+    };
+    let pathogenic = flag == "MOSAIC_PATHOGENIC";
+    if !call.str_flags.contains(&flag) {
+        call.str_flags.push(flag);
+    }
+    let zyg = call.str_zyg.as_deref();
+    if (risky && zyg == Some("unaffected")) || (pathogenic && zyg.is_some_and(|z| z != "affected"))
+    {
+        call.str_zyg = Some("inconclusive".to_owned());
+    }
+}
+
+/// [`SECOND_ALLELE_FLAG`] on a call that leaves out reads a second allele could have given. On a
+/// haploid locus (`ploidy == 1`), a supported minority is recorded as a mosaic component instead
+/// of clobbering a confirmed `affected` status. When a diploid/triploid second allele would change
+/// `STR_ZYG`, the status is `inconclusive` and the call `LowSupport` at `single_read_allele_gq`,
+/// as a call that does take in so thin an allele (`SINGLE_READ_ALLELE`).
 fn flag_left_out(
     call: &mut LocusCall,
     job: &LocusJob<'_>,
@@ -324,6 +370,15 @@ fn flag_left_out(
         .filter_map(|longer| left_out((called, job.ploidy, longer), reads, profile))
         .collect();
     if suspects.is_empty() {
+        return;
+    }
+    if job.ploidy == 1 {
+        let total = reads.0.len() + reads.1.len();
+        for s in &suspects {
+            let other = suspect_allele(s, job, profile);
+            let k = s.spanning.len() + s.censored.len();
+            push_haploid_mosaic(call, &other, mosaic_share(k, total), job.locus);
+        }
         return;
     }
     call.str_flags.push(SECOND_ALLELE_FLAG.to_owned());
