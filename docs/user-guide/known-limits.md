@@ -76,8 +76,9 @@ release notes. *Het* and *hom* mean heterozygous and homozygous.
 
 ## Run-level limits
 
-- Short-read runs above 50,000 loci need a lot of memory, and splitting the catalog can change results. See
-  [large catalogs](catalogues-and-packs.md#large-catalogs).
+- Splitting a short-read catalog into independent shards can change results because in-repeat pairs are pooled
+  across all loci in a run; use built-in two-pass short-read streaming instead
+  ([large catalogs](catalogues-and-packs.md#large-catalogs)).
 - `--sex auto` falls back to `XX` on small panels; pass `--sex` there
   ([sex and karyotype](sex-inference.md)).
 - In the pseudoautosomal regions, reads on chrY are ignored without a warning if they were aligned to an

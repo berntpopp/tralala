@@ -160,9 +160,7 @@ Memory scaling differs between short reads and long reads:
 
 - **Long reads:** no sharding needed. `call` streams the catalog in one pass and uses under 0.5 GB of memory
   for about 1 million TRGT loci.
-- **Short reads:** `call` holds the reads of all loci in memory and warns above 50,000 loci. Split larger
-  catalogs, for example by chromosome, and run `call` once per shard.
-
-Sharding can change short-read results. In-repeat pairs are pooled across all loci in a run, so pairs that
-belong to a locus in another shard are not assigned to it. Issue
-[#11](https://github.com/berntpopp/tralala/issues/11) tracks genome-wide short-read runs.
+- **Short reads:** `call` uses exact lock-`eta`-first two-pass batch streaming (default batch size 4,096
+  loci; `1.31 GB` peak RSS on 50,000 HG002 Illumina WGS loci, byte-identical to monolithic calling). Avoid
+  manual chromosome sharding when possible: in-repeat pairs are pooled across all loci in a run, so pairs
+  that belong to a locus in another shard would not be assigned to it.

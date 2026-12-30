@@ -33,10 +33,10 @@ licensed under MIT (`LICENSE`); locus pack data is licensed under CC BY 4.0 (`LI
 
 ### Download, verify, and unpack
 
-While the repository is private, download with an authenticated `gh`:
+Download a release archive and verify its SHA-256 checksum:
 
 ```bash
-v=0.8.0
+v=0.9.0
 gh release download "v$v" -R berntpopp/tralala \
   -p "tralala-$v-x86_64-unknown-linux-gnu.tar.gz" -p SHA256SUMS
 sha256sum -c SHA256SUMS --ignore-missing     # macOS: shasum -a 256 -c SHA256SUMS --ignore-missing
@@ -44,8 +44,7 @@ tar -xzf "tralala-$v-x86_64-unknown-linux-gnu.tar.gz"
 "./tralala-$v-x86_64-unknown-linux-gnu/tralala" version
 ```
 
-An attestation links an archive to the commit and workflow run that built it. While the repository is private,
-attestations may be missing; use the checksums instead. To verify an attestation:
+An attestation links an archive to the commit and workflow run that built it. To verify an attestation:
 
 ```bash
 gh attestation verify "tralala-$v-x86_64-unknown-linux-gnu.tar.gz" --repo berntpopp/tralala
@@ -55,7 +54,7 @@ gh attestation verify "tralala-$v-x86_64-unknown-linux-gnu.tar.gz" --repo berntp
 
 Each release publishes a Debian `bookworm-slim` glibc container image to GitHub Container Registry (GHCR):
 
-- `ghcr.io/berntpopp/tralala:<version>` (immutable tag for each release, for example `0.8.0`)
+- `ghcr.io/berntpopp/tralala:<version>` (immutable tag for each release, for example `0.9.0`)
 - `ghcr.io/berntpopp/tralala:latest` (updated for stable releases; prerelease tags do not update `:latest`)
 
 Image properties:
