@@ -27,16 +27,17 @@ repeats, and detects frameshifts within the repeat units of coding variable numb
 
 ### Measured results
 
-| Test | Result |
+<!-- metrics:start -->
+| Benchmark | Result |
 | --- | --- |
-| **Trio consistency**, HG002/HG003/HG004, Illumina and HiFi | 0.200% combined unexplained Mendelian inheritance errors (MIE) |
-| **Memory**, 50,000 loci, HG002 Illumina WGS | 1.31 GB peak RSS, down from 11.25 GB (8.6x less), with byte-identical VCF and TSV |
-| **Speed**, 50,000 loci, ONT CRAM | 293 s, down from 523 s (1.79x faster) |
-| **Unchanged calls**, PureTarget | Output for 69 of 69 samples is byte-identical before and after the long-read speed-up |
+| **Trio concordance (HG002/HG003/HG004)** | 0.20% unexplained MIE on Illumina and HiFi (0/407 HiFi, 1/413 Illumina on chr19–22,X) |
+| **Peak memory (50,000 loci, HG002 Illumina WGS, 16 threads)** | 1.31 GB RSS |
+| **Runtime (50,000 loci, HG002 ONT CRAM, 16 threads)** | 293 s (4m 53s) |
+| **Runtime (1,770 loci, chr19–22,X, 16 threads)** | 6 s HiFi · 14 s Illumina · 23 s ONT |
+<!-- metrics:end -->
 
-The memory and speed rows compare tralala with its own earlier code, not with other callers. The
-[changelog](CHANGELOG.md) gives the details. [Known limits](docs/user-guide/known-limits.md) lists error rates
-and cases that tralala can get wrong.
+Values are rendered from [`docs/benchmarks.json`](docs/benchmarks.json). See the [changelog](CHANGELOG.md) for
+release notes and [known limits](docs/user-guide/known-limits.md) for error modes.
 
 ## Installation
 
