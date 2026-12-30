@@ -5,6 +5,7 @@ mod build_check;
 mod catalog;
 pub mod cli;
 mod cli_help;
+mod cli_trio;
 mod cli_values;
 mod emit;
 mod headers;
@@ -14,6 +15,7 @@ mod output;
 mod provenance;
 pub mod report;
 pub mod run;
+mod run_trio;
 mod sinks;
 mod timing;
 
@@ -28,6 +30,15 @@ where
     W: Write,
 {
     let given: Vec<OsString> = args.into_iter().collect();
+    if given.first().is_some_and(|a| a == "trio") {
+        return match cli_trio::parse_trio_args(given.into_iter().skip(1))? {
+            cli_trio::TrioCliAction::Help(text) => {
+                writeln!(out, "tralala {}\n\n{text}", tralala_core::VERSION)
+                    .map_err(|e| e.to_string())
+            }
+            cli_trio::TrioCliAction::Run(trio_args) => run_trio::run(&trio_args, out),
+        };
+    }
     let mut cmd = cli::parse_cli(given.iter().cloned())?;
     if let cli::Command::Call(c) = &mut cmd {
         let words = given.iter().map(|a| a.to_string_lossy());
