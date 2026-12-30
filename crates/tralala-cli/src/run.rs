@@ -31,6 +31,8 @@ use crate::sinks::{
 
 #[path = "batch.rs"]
 mod batch;
+#[path = "sr_batch.rs"]
+mod sr_batch;
 
 /// Executes a parsed [`Command`], streaming default output into `stdout_sink`.
 pub fn execute_command<W: Write>(cmd: Command, stdout_sink: &mut W) -> Result<(), String> {
@@ -486,6 +488,11 @@ fn run_call<W: Write>(args: &CallArgs, stdout_sink: &mut W) -> Result<(), String
         stdout_sink,
     )?;
     if b.is_some() {
+        return Ok(());
+    }
+    let sr =
+        sr_batch::try_run_sr_batched(&env, &run.loci, &mut outputs, &mut run.prov, stdout_sink)?;
+    if sr.is_some() {
         return Ok(());
     }
     let outputs = outputs.ok_or_else(|| "missing call outputs".to_owned())?;

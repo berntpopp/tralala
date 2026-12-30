@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use rustc_hash::FxHashSet;
 use tralala_core::catalog::LocusSpec;
 use tralala_core::genotype::{
-    GlobalIrrPool, LocusRefContext, RawReadRecord, ReadBag, ShortModelParams,
+    GlobalIrrPool, HeldRead, LocusRefContext, RawReadRecord, ReadBag, ShortModelParams,
 };
 
 use crate::bam::BamRecord;
@@ -85,6 +85,30 @@ pub(crate) fn count_irr_pair(counts: &mut BTreeMap<Vec<u8>, u32>, motif: &[u8]) 
     }
 }
 
+/// Sink destination for rescued mates: either a dense `&mut [ReadBag]` (monolithic) or a sparse
+/// `BTreeMap<usize, Vec<HeldRead>>` (2-pass streaming short-read session).
+pub(super) trait RescueTarget {
+    fn push_rescued(&mut self, loc_idx: usize, raw: RawReadRecord);
+}
+
+impl RescueTarget for [ReadBag] {
+    fn push_rescued(&mut self, loc_idx: usize, raw: RawReadRecord) {
+        self[loc_idx].push(raw);
+    }
+}
+
+impl RescueTarget for Vec<ReadBag> {
+    fn push_rescued(&mut self, loc_idx: usize, raw: RawReadRecord) {
+        self[loc_idx].push(raw);
+    }
+}
+
+impl RescueTarget for BTreeMap<usize, Vec<HeldRead>> {
+    fn push_rescued(&mut self, loc_idx: usize, raw: RawReadRecord) {
+        self.entry(loc_idx).or_default().push(HeldRead::new(raw));
+    }
+}
+
 struct SinkSweepState<'a> {
     motif_table: &'a CatalogMotifTable,
     rescued_keys: FxHashSet<(usize, Vec<u8>, u16)>,
@@ -100,11 +124,11 @@ struct SinkSweepState<'a> {
 impl<'a> SinkSweepState<'a> {
     /// Ingests sifted `recs` in order; `on_used` sees each one's start and whether the sweep
     /// used it (profile only).
-    fn ingest_sifted(
+    fn ingest_sifted<T: RescueTarget + ?Sized>(
         &mut self,
         recs: &[SweepRec<'a>],
         plan: &RescuePlan,
-        locus_reads: &mut [ReadBag],
+        locus_reads: &mut T,
         mut on_used: impl FnMut(i32, bool),
     ) {
         for r in recs {
@@ -132,7 +156,12 @@ impl<'a> SinkSweepState<'a> {
     }
 
     /// Sifts `recs` in parallel (`rayon`), then ingests them in order: thread-count invariant.
-    fn ingest_batch(&mut self, recs: &[BamRecord], plan: &RescuePlan, locus_reads: &mut [ReadBag]) {
+    fn ingest_batch<T: RescueTarget + ?Sized>(
+        &mut self,
+        recs: &[BamRecord],
+        plan: &RescuePlan,
+        locus_reads: &mut T,
+    ) {
         let ctx = (self.motif_table, self.irr_spans);
         let sifted: Vec<SweepRec<'a>> = recs.par_iter().map(|r| sift(r, plan, ctx)).collect();
         self.ingest_sifted(&sifted, plan, locus_reads, |_, _| ());
@@ -140,11 +169,11 @@ impl<'a> SinkSweepState<'a> {
     }
 
     /// Ingests the unplaced tail in reusable [`RecordBatch`] slices ([`Self::ingest_batch`]).
-    fn ingest_unplaced(
+    fn ingest_unplaced<T: RescueTarget + ?Sized>(
         &mut self,
         reader: &mut impl IndexedAlignments,
         plan: &RescuePlan,
-        locus_reads: &mut [ReadBag],
+        locus_reads: &mut T,
     ) -> Result<(), IoError> {
         io_stats::set_source(IoSource::Unplaced);
         let timed = io_stats::timing_enabled() || io_stats::dbg_enabled();
@@ -191,12 +220,12 @@ impl<'a> SinkSweepState<'a> {
         Ok(())
     }
 
-    fn ingest_bam_record(
+    fn ingest_bam_record<T: RescueTarget + ?Sized>(
         &mut self,
         rec: &BamRecord,
         pur: Option<(&'a [u8], f64)>,
         plan: &RescuePlan,
-        locus_reads: &mut [ReadBag],
+        locus_reads: &mut T,
     ) -> bool {
         if (rec.flag & (0x100 | 0x200 | 0x800)) != 0 || rec.duplex_code() == Some(-1) {
             return false;
@@ -217,12 +246,12 @@ impl<'a> SinkSweepState<'a> {
         rescued || pur.is_some_and(|(_, p)| p >= self.motif_table.pure_irr.min_purity)
     }
 
-    fn try_rescue_wanted_mate(
+    fn try_rescue_wanted_mate<T: RescueTarget + ?Sized>(
         &mut self,
         rec: &BamRecord,
         mate_bit: u16,
         targets: &[WantedTarget],
-        locus_reads: &mut [ReadBag],
+        locus_reads: &mut T,
     ) -> bool {
         let mut raw_opt: Option<RawReadRecord> = None;
         let mut is_irr_opt: Option<bool> = None;
@@ -235,7 +264,7 @@ impl<'a> SinkSweepState<'a> {
                     .insert((t.loc_idx, rec.qname.clone(), mate_bit))
             {
                 let raw = raw_opt.get_or_insert_with(|| bam_record_to_raw(rec));
-                locus_reads[t.loc_idx].push(raw.clone());
+                locus_reads.push_rescued(t.loc_idx, raw.clone());
                 self.rescued_mates += 1;
                 matched_any = true;
                 if t.near_boundary {
@@ -257,12 +286,12 @@ impl<'a> SinkSweepState<'a> {
 
 /// Fetches each sink contig's records in parallel ([`fetch_jobs_in_order`]) and ingests them
 /// strictly in contig order: output equals the serial sweep.
-fn sweep_sink_contigs<R: IndexedAlignments + Send>(
+fn sweep_sink_contigs<R: IndexedAlignments + Send, T: RescueTarget + Send + ?Sized>(
     readers: (&mut R, &(impl Fn() -> Result<R, IoError> + Sync)),
     window_bp: u64,
     plan: &RescuePlan,
     state: &mut SinkSweepState<'_>,
-    (loci, locus_reads, sinks): (&[LocusSpec], &mut [ReadBag], &[SinkTract]),
+    (loci, locus_reads, sinks): (&[LocusSpec], &mut T, &[SinkTract]),
 ) -> Result<(), IoError> {
     let merged = plan
         .sink_intervals
@@ -455,6 +484,8 @@ use rescue_guard::{WindowOrigin, apply_rescue_guard};
 #[path = "sink_sift.rs"]
 mod sink_sift;
 use sink_sift::{IrrSpans, RecordBatch, SweepKind, SweepRec, sift};
+#[path = "sr_session.rs"]
+pub mod sr_session;
 
 #[cfg(test)]
 #[path = "sift_tests.rs"]
