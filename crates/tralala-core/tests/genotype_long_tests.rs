@@ -445,3 +445,57 @@ fn repeated_identical_records_count_as_one_read() -> TestResult {
     }
     Ok(())
 }
+
+/// Issue #18: `OPMD_PABPN1` 1-unit coding-alanine expansion (`10/11` het) must stay resolved on
+/// HiFi reads without collapsing, while a `10/10` homozygote with minor slip noise stays `10/10`.
+#[test]
+fn opmd_pabpn1_hifi_10_11_het_and_10_10_hom_are_resolved() -> TestResult {
+    let p = packs_dir().join("OPMD_PABPN1").join("pack.json");
+    let opmd = load_pack_json(&fs::read_to_string(p)?, "hg38")?;
+    let ref_10 = [b"GCG".repeat(6), b"GCA".repeat(3), b"GCG".to_vec()].concat();
+    let exp_11 = [b"GCG".repeat(7), b"GCA".repeat(3), b"GCG".to_vec()].concat();
+    let win = build_long_window(opmd, &ref_10, 14_018)?;
+    let cfg = GenotypeConfig {
+        tech: TechMode::HiFi,
+        ..GenotypeConfig::default()
+    };
+
+    let mut het_reads = Vec::new();
+    for i in 0..12 {
+        het_reads.push(make_spanning_long_read(
+            format!("opmd_wt_{i}").as_bytes(),
+            &win,
+            &ref_10,
+            None,
+            (0.999, 35),
+        ));
+        het_reads.push(make_spanning_long_read(
+            format!("opmd_exp_{i}").as_bytes(),
+            &win,
+            &exp_11,
+            None,
+            (0.999, 35),
+        ));
+    }
+    let call_het = genotype_locus(&win.locus, &win.ref_ctx, &het_reads, &cfg, None);
+    let het_cn: Vec<u32> = call_het.alleles.iter().map(|a| a.repcn).collect();
+    assert_eq!(het_cn, vec![10, 11], "gq {}", call_het.gq);
+    assert!(call_het.gq >= 20, "expected GQ >= 20, got {}", call_het.gq);
+
+    let mut hom_reads = Vec::new();
+    for i in 0..20 {
+        let seq = if i < 18 { &ref_10 } else { &exp_11 };
+        hom_reads.push(make_spanning_long_read(
+            format!("opmd_hom_{i}").as_bytes(),
+            &win,
+            seq,
+            None,
+            (0.999, 35),
+        ));
+    }
+    let call_hom = genotype_locus(&win.locus, &win.ref_ctx, &hom_reads, &cfg, None);
+    let hom_cn: Vec<u32> = call_hom.alleles.iter().map(|a| a.repcn).collect();
+    assert_eq!(hom_cn, vec![10, 10], "gq {}", call_hom.gq);
+    assert!(call_hom.gq >= 15, "expected GQ >= 15, got {}", call_hom.gq);
+    Ok(())
+}
