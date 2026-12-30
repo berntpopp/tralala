@@ -7,7 +7,9 @@ pub use tralala_core::catalog::canonical_human_contig_id;
 use tralala_core::catalog::{
     CompiledSegment, GenomicInterval, Karyotype, LocusSpec, SexInferenceParams,
 };
-use tralala_core::genotype::{LocusRefContext, MAX_PHRED, RawReadRecord, RefWindow, TechMode};
+use tralala_core::genotype::{
+    HeldRead, LocusRefContext, MAX_PHRED, RawReadRecord, RefWindow, TechMode,
+};
 use tralala_core::num::u64_to_f64;
 
 use crate::bai::BamIndex;
@@ -58,6 +60,40 @@ fn sanitize_qual_bytes(raw_qual: &[u8], seq_len: usize) -> Vec<u8> {
             }
         })
         .collect()
+}
+
+/// Packs a decoded [`BamRecord`] directly into a [`HeldRead`] without intermediate
+/// [`RawReadRecord`] `Vec` allocations; byte-identical (`PartialEq`) to
+/// `HeldRead::new(bam_record_to_raw(rec))`.
+#[must_use]
+pub fn bam_record_to_held(rec: &BamRecord) -> HeldRead {
+    let pos0 = i64::from(rec.pos0);
+    let end0 = if rec.ref_id < 0 || rec.pos0 < 0 {
+        -1
+    } else {
+        i64::try_from(rec.reference_end0()).unwrap_or(pos0 + 1)
+    };
+    HeldRead::from_slices(
+        (&rec.qname, &rec.seq, &rec.qual, true),
+        (
+            rec.ref_id,
+            pos0,
+            end0,
+            rec.next_ref_id,
+            i64::from(rec.next_pos0),
+            rec.tlen,
+        ),
+        (
+            rec.flag,
+            rec.mapq,
+            rec.has_sa,
+            false,
+            leading_soft_clip(&rec.cigar),
+            trailing_soft_clip(&rec.cigar),
+        ),
+        (rec.hp, rec.rq, rec.mean_cpg_methylation),
+        rec.cigar.iter().map(|op| op.raw()),
+    )
 }
 
 /// Converts a decoded [`BamRecord`] into a clean-room [`RawReadRecord`] (`Opus I10`).
@@ -557,5 +593,89 @@ mod tests {
             assert_eq!(locus.ploidy_for_sex(Karyotype::Xy), copies, "{len}");
         }
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    fn random_qual(rng: &mut tralala_core::rng::RngStream, len: usize) -> Vec<u8> {
+        match rng.below(5) {
+            0 => vec![0xFF; len],
+            1 => Vec::new(),
+            2 => vec![30; len.saturating_sub(1)],
+            3 => (0..len)
+                .map(|_| u8::try_from(rng.below(120)).unwrap_or(30))
+                .collect(),
+            _ => {
+                let k = rng.below(4) + 1;
+                (0..len)
+                    .map(|_| u8::try_from(10 + rng.below(k) * 7).unwrap_or(20))
+                    .collect()
+            }
+        }
+    }
+
+    fn random_bam_record(rng: &mut tralala_core::rng::RngStream, i: u32) -> BamRecord {
+        const ALPHABETS: [&[u8]; 6] = [b"A", b"AC", b"CAG", b"ACGT", b"ACGTN", b""];
+        const KINDS: [CigarKind; 5] = [
+            CigarKind::Match,
+            CigarKind::Ins,
+            CigarKind::Del,
+            CigarKind::SoftClip,
+            CigarKind::HardClip,
+        ];
+        let alpha = ALPHABETS[usize::try_from(rng.below(6)).unwrap_or(0)];
+        let len = if alpha.is_empty() {
+            0
+        } else {
+            usize::try_from(rng.below(65)).unwrap_or(0)
+        };
+        let seq: Vec<u8> = (0..len)
+            .map(|_| alpha[usize::try_from(rng.below(alpha.len() as u64)).unwrap_or(0)])
+            .collect();
+        let qual = random_qual(rng, len);
+        let cigar = (0..usize::try_from(rng.below(4)).unwrap_or(0))
+            .map(|_| {
+                let kind = KINDS[usize::try_from(rng.below(5)).unwrap_or(0)];
+                CigarOp::new(kind, u32::try_from(rng.below(30) + 1).unwrap_or(1)).unwrap()
+            })
+            .collect();
+        let unmapped = rng.below(10) == 0;
+        BamRecord {
+            ref_id: if unmapped { -1 } else { 0 },
+            pos0: if unmapped {
+                -1
+            } else {
+                i32::try_from(rng.below(100_000)).unwrap_or(0)
+            },
+            mapq: u8::try_from(rng.below(61)).unwrap_or(60),
+            flag: if unmapped {
+                0x4
+            } else {
+                0x10 * u16::from(rng.below(2) == 1)
+            },
+            next_ref_id: if rng.below(2) == 0 { -1 } else { 0 },
+            next_pos0: i32::try_from(rng.below(100_000)).unwrap_or(0),
+            tlen: i32::try_from(rng.below(1000)).unwrap_or(0) - 500,
+            qname: format!("r{i}").into_bytes(),
+            cigar,
+            seq,
+            qual,
+            hp: (rng.below(3) != 0).then(|| u8::try_from(rng.below(2) + 1).unwrap_or(1)),
+            rq: (rng.below(3) == 0).then_some(0.99_f32),
+            mean_cpg_methylation: (rng.below(3) == 0).then_some(0.75_f32),
+            has_sa: rng.below(4) == 0,
+            ..BamRecord::default()
+        }
+    }
+
+    #[test]
+    fn held_from_slices_matches_bam_record_to_raw_across_10k_reads() {
+        let mut rng = tralala_core::rng::RngStream::new(0x5033_u64, "held_from_slices_10k");
+        for i in 0..10_000_u32 {
+            let rec = random_bam_record(&mut rng, i);
+            assert_eq!(
+                bam_record_to_held(&rec),
+                HeldRead::new(bam_record_to_raw(&rec)),
+                "mismatch on read {i}"
+            );
+        }
     }
 }

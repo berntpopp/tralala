@@ -23,21 +23,24 @@ use noodles_sam::alignment::io::Write as _;
 use rustc_hash::{FxHashMap, FxHashSet, FxHasher};
 
 use crate::IoError;
-use crate::bam::{BamContig, BamHeader, BamRecord, encode_bam_header};
+use crate::bam::{BamHeader, BamRecord};
 use crate::bgzf::VirtualOffset;
 use tralala_core::num::u64_to_f64;
 
 #[path = "cram_io.rs"]
 pub(crate) mod cram_io;
+use crate::lr_session::SeekBufGuard;
+#[cfg(test)]
+use cram_io::cram_version;
 use cram_io::{
     ContainerCache, CramReference, Decoded, DecodedContainer, RawContainer, SeekBuf,
-    container_offsets, container_offsets_bounded, cram_version, explain_extent, read_raw_container,
-    run_ends,
+    bam_header_from_sam, container_offsets, container_offsets_bounded, explain_extent,
+    placed_slices, read_cram_headers, read_raw_container, run_ends,
 };
 #[path = "cram_lazy.rs"]
 mod cram_lazy;
-use cram_lazy::LazyContainer;
 pub(crate) use cram_lazy::normalized_md5;
+use cram_lazy::{LazyContainer, closed_span, slice_blocks, slice_ref_id};
 
 /// Reference bases read ahead to count `NM` over a container's records.
 const NM_WINDOW_BP: u64 = 65_536;
@@ -48,9 +51,8 @@ type NmWindow = Option<(i32, u64, Vec<u8>)>;
 /// Indexed `CRAM` reader yielding decoded [`BamRecord`]s.
 pub struct CramIndexedReader {
     inner: cram::io::Reader<SeekBuf>,
-    sam_header: sam::Header,
-    header: BamHeader,
-    shared: CramSiblings,
+    sam_header: Arc<sam::Header>,
+    pub(crate) shared: CramSiblings,
     /// The last container this reader used: its consecutive runs of one contig share their
     /// boundary container, which is then decoded once.
     last: Option<Decoded>,
@@ -60,7 +62,7 @@ pub struct CramIndexedReader {
     current: Option<(Arc<noodles_fasta::Repository>, Vec<u8>)>,
     /// Our decoder reads the containers, and `noodles` those with a codec we lack (bzip2, lzma,
     /// ...). `false` in tests only, to compare the two.
-    own_codecs: bool,
+    pub(crate) own_codecs: bool,
 }
 
 /// Reads only the `CRAM` file header as a [`BamHeader`] (no `.crai` or reference `.fai` I/O).
@@ -107,9 +109,13 @@ impl CramIndex {
 pub struct CramSiblings {
     path: PathBuf,
     index: Arc<CramIndex>,
+    sam_header: Arc<sam::Header>,
+    header: Arc<BamHeader>,
     reference: CramReference,
     containers: ContainerCache,
+    trailing: Arc<Mutex<Option<Decoded>>>,
     lazy: ContainerCache<LazyContainer>,
+    seek_bufs: Arc<Mutex<Vec<SeekBuf>>>,
     shared_edges: Arc<Mutex<Option<FxHashSet<u64>>>>,
     /// Probed exact max 1-based alignment end per `(container_offset, ref_id)` for `span == 0`
     /// slices (`0` when the container holds no spanned records on `ref_id`).
@@ -118,16 +124,20 @@ pub struct CramSiblings {
 }
 
 impl CramSiblings {
-    /// Another reader of the file.
+    /// Another reader of the file (reusing cached `Arc<sam::Header>` and `Arc<BamHeader>`).
     pub fn open(&self) -> Result<CramIndexedReader, IoError> {
         CramIndexedReader::open_shared(self.clone())
+    }
+
+    pub(crate) fn take_seek_buf(&self) -> Result<SeekBufGuard, IoError> {
+        SeekBufGuard::checkout(&self.path, &self.seek_bufs)
     }
 }
 
 impl std::fmt::Debug for CramIndexedReader {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("CramIndexedReader")
-            .field("contigs", &self.header.contigs().len())
+            .field("contigs", &self.shared.header.contigs().len())
             .finish_non_exhaustive()
     }
 }
@@ -135,18 +145,24 @@ impl std::fmt::Debug for CramIndexedReader {
 impl CramIndexedReader {
     /// Opens `<cram_path>` with `<cram_path>.crai`, decoding against the indexed `fasta_path`.
     pub fn open(cram_path: &Path, fasta_path: &Path) -> Result<Self, IoError> {
+        let reference = CramReference::open(fasta_path)?;
+        let (inner, sam_header, header) = read_cram_headers(cram_path, reference.repo.clone())?;
         let shared = CramSiblings {
             path: cram_path.to_owned(),
             index: Arc::new(CramIndex::read(cram_path)?),
-            reference: CramReference::open(fasta_path)?,
+            sam_header: Arc::new(sam_header),
+            header: Arc::new(header),
+            reference,
             containers: ContainerCache::default(),
+            trailing: Arc::new(Mutex::new(None)),
             lazy: ContainerCache::default(),
+            seek_bufs: Arc::new(Mutex::new(Vec::new())),
             shared_edges: Arc::new(Mutex::new(None)),
             span_zero_ends: Arc::new(RwLock::new(FxHashMap::default())),
             span_probe_lock: Arc::new(Mutex::new(())),
         };
         cram_lazy::cache_cram_index(cram_path, &shared);
-        Self::open_shared(shared)
+        Ok(Self::from_parts(inner, shared))
     }
 
     /// The opener of more readers of this file, sharing this reader's caches.
@@ -155,31 +171,24 @@ impl CramIndexedReader {
         self.shared.clone()
     }
 
-    fn open_shared(shared: CramSiblings) -> Result<Self, IoError> {
-        let cram_path = shared.path.as_path();
-        let version = cram_version(cram_path)?;
-        if version < (3, 0) {
-            return Err(std::io::Error::other(format!(
-                "CRAM version {}.{} is not supported; rewrite the file as 3.0 (samtools view -C)",
-                version.0, version.1
-            ))
-            .into());
-        }
-        let mut inner = cram::io::reader::Builder::default()
-            .set_reference_sequence_repository(shared.reference.repo.clone())
-            .build_from_reader(SeekBuf::open(cram_path)?);
-        let sam_header = inner.read_header()?;
-        let header = bam_header_from_sam(&sam_header)?;
-        Ok(Self {
+    fn from_parts(inner: cram::io::Reader<SeekBuf>, shared: CramSiblings) -> Self {
+        let sam_header = Arc::clone(&shared.sam_header);
+        Self {
             inner,
             sam_header,
-            header,
             shared,
             last: None,
             last_lazy: None,
             current: None,
             own_codecs: true,
-        })
+        }
+    }
+
+    fn open_shared(shared: CramSiblings) -> Result<Self, IoError> {
+        let inner = cram::io::reader::Builder::default()
+            .set_reference_sequence_repository(shared.reference.repo.clone())
+            .build_from_reader(SeekBuf::open(&shared.path)?);
+        Ok(Self::from_parts(inner, shared))
     }
 
     /// Compressed bytes of `[start0, end)` on `ref_id`: each overlapping slice's size times the
@@ -249,7 +258,36 @@ impl CramIndexedReader {
     /// Parsed header in the [`BamHeader`] shape every harvest path uses.
     #[must_use]
     pub fn header(&self) -> &BamHeader {
-        &self.header
+        &self.shared.header
+    }
+
+    pub(crate) fn index_starts(&self) -> &[u64] {
+        &self.shared.index.starts
+    }
+
+    pub(crate) fn has_span_zero(&self) -> bool {
+        self.shared.index.has_span_zero
+    }
+
+    pub(crate) fn cached_container(&self, offset: u64) -> Option<Arc<DecodedContainer>> {
+        if let Ok(slot) = self.shared.trailing.lock()
+            && let Some((o, c)) = slot.as_ref()
+            && *o == offset
+        {
+            return Some(Arc::clone(c));
+        }
+        if let Some((o, c)) = &self.last
+            && *o == offset
+        {
+            return Some(Arc::clone(c));
+        }
+        self.shared.containers.get(offset)
+    }
+
+    pub(crate) fn cache_trailing(&self, offset: u64, decoded: &Arc<DecodedContainer>) {
+        if let Ok(mut slot) = self.shared.trailing.lock() {
+            *slot = Some((offset, Arc::clone(decoded)));
+        }
     }
 
     /// Fetches all records overlapping any interval on `ref_id`, once each, in file order.
@@ -269,6 +307,7 @@ impl CramIndexedReader {
         map: &(impl Fn(&BamRecord) -> T + Sync),
     ) -> Result<Vec<T>, IoError> {
         let contig = self
+            .shared
             .header
             .contigs()
             .get(ref_id)
@@ -307,9 +346,9 @@ impl CramIndexedReader {
             let hit = |id: Option<usize>, span: Option<(u64, u64)>| {
                 id == Some(ref_id) && span.is_some_and(|s| overlaps_any(s, &exact))
             };
-            self.for_each_hit(&container, hit, |_, rec| {
+            self.for_each_hit_ref(&container, hit, |_, rec| {
                 if seen.insert(rec.virtual_offset) {
-                    out.push(map(&rec));
+                    out.push(map(rec));
                 }
                 Ok(())
             })?;
@@ -321,32 +360,45 @@ impl CramIndexedReader {
     }
 
     /// Calls `f` with each record of `container` whose contig and closed 1-based span `hit`
-    /// accepts, and its index in the container.
-    fn for_each_hit(
+    /// accepts, reusing a single scratch [`BamRecord`] across all records in the container.
+    pub(crate) fn for_each_hit_ref(
         &self,
         container: &DecodedContainer,
         hit: impl Fn(Option<usize>, Option<(u64, u64)>) -> bool,
-        mut f: impl FnMut(usize, BamRecord) -> Result<(), IoError>,
+        mut f: impl FnMut(usize, &BamRecord) -> Result<(), IoError>,
     ) -> Result<(), IoError> {
         let mut nm = NmWindow::default();
+        let mut scratch = BamRecord::default();
         match container {
             DecodedContainer::Bam { bam, recs } => {
                 for (k, (id, span, body)) in recs.iter().enumerate() {
                     if hit(*id, *span) {
                         let body = bam.get(body.clone()).unwrap_or_default();
-                        f(k, self.placed_record(body, &mut nm)?)?;
+                        self.fill_placed_record(body, &mut nm, &mut scratch)?;
+                        f(k, &scratch)?;
                     }
                 }
             }
             DecodedContainer::Direct(direct) => {
                 for (k, r) in direct.recs.iter().enumerate() {
                     if hit(r.ref_id, r.span) {
-                        f(k, self.direct_full_record(direct, k, &mut nm)?)?;
+                        self.fill_direct_full_record(direct, k, &mut nm, &mut scratch)?;
+                        f(k, &scratch)?;
                     }
                 }
             }
         }
         Ok(())
+    }
+
+    /// Calls `f` with each matching record of `container` (owned copy for fallback callers).
+    fn for_each_hit(
+        &self,
+        container: &DecodedContainer,
+        hit: impl Fn(Option<usize>, Option<(u64, u64)>) -> bool,
+        mut f: impl FnMut(usize, BamRecord) -> Result<(), IoError>,
+    ) -> Result<(), IoError> {
+        self.for_each_hit_ref(container, hit, |k, rec| f(k, rec.clone()))
     }
 
     /// Returns the container at `offset` and whether it was decoded now (`false` when reused);
@@ -390,7 +442,7 @@ impl CramIndexedReader {
         self.decode_full_filtered(raw, None)
     }
 
-    fn decode_full_filtered(
+    pub(crate) fn decode_full_filtered(
         &self,
         raw: &RawContainer,
         want: Option<crate::cram_lite::DecodeFilter<'_>>,
@@ -402,7 +454,7 @@ impl CramIndexedReader {
             return Ok(DecodedContainer::Direct(direct));
         }
         let mut recs = Vec::new();
-        let header = &self.sam_header;
+        let header = &*self.sam_header;
         let mut bam = noodles_bam::io::Writer::from(Vec::new());
         self.each_record(raw, |_, rec| {
             let body = bam.get_ref().len() + 4;
@@ -429,7 +481,7 @@ impl CramIndexedReader {
         }
         let container = raw.parse()?;
         let compression_header = container.compression_header()?;
-        let header = &self.sam_header;
+        let header = &*self.sam_header;
         let mut k = 0;
         for (i, slice) in container.slices().enumerate() {
             let slice = slice.map_err(explain_extent)?;
@@ -468,7 +520,7 @@ impl CramIndexedReader {
     /// `self.shared.reference` (never `self.current`) so multi-contig containers are order-invariant.
     fn slice_repo(&self, raw: &RawContainer, i: usize) -> (Arc<noodles_fasta::Repository>, bool) {
         if let Some(rid) = slice_ref_id(raw, i)
-            && let Some(c) = self.header.contigs().get(rid)
+            && let Some(c) = self.shared.header.contigs().get(rid)
         {
             let r = self.shared.reference.enter(rid, c.len);
             self.shared.reference.load(&r, c.name.as_bytes());
@@ -498,6 +550,20 @@ impl CramIndexedReader {
         Ok(out)
     }
 
+    /// Populates reusable `dst` with full record `k` from a `Direct` container + `NM`.
+    fn fill_direct_full_record(
+        &self,
+        direct: &crate::cram_lite::LiteRecords,
+        k: usize,
+        window: &mut NmWindow,
+        dst: &mut BamRecord,
+    ) -> Result<(), IoError> {
+        direct.fill_full_record(k, dst)?;
+        dst.virtual_offset = synthetic_offset(dst);
+        self.fill_missing_nm(dst, window);
+        Ok(())
+    }
+
     /// Full record `k` from a `Direct` container, with [`Self::fill_missing_nm`].
     fn direct_full_record(
         &self,
@@ -505,16 +571,26 @@ impl CramIndexedReader {
         k: usize,
         window: &mut NmWindow,
     ) -> Result<BamRecord, IoError> {
-        let mut rec = direct.full_record(k)?;
-        rec.virtual_offset = synthetic_offset(&rec);
-        self.fill_missing_nm(&mut rec, window);
+        let mut rec = BamRecord::default();
+        self.fill_direct_full_record(direct, k, window, &mut rec)?;
         Ok(rec)
     }
 
-    /// [`bam_from_body`] with [`Self::fill_missing_nm`].
+    fn fill_placed_record(
+        &self,
+        body: &[u8],
+        window: &mut NmWindow,
+        dst: &mut BamRecord,
+    ) -> Result<(), IoError> {
+        decode_bam_body(body, dst)?;
+        self.fill_missing_nm(dst, window);
+        Ok(())
+    }
+
+    /// [`decode_bam_body`] with [`Self::fill_missing_nm`].
     fn placed_record(&self, body: &[u8], window: &mut NmWindow) -> Result<BamRecord, IoError> {
-        let mut rec = bam_from_body(body)?;
-        self.fill_missing_nm(&mut rec, window);
+        let mut rec = BamRecord::default();
+        self.fill_placed_record(body, window, &mut rec)?;
         Ok(rec)
     }
 
@@ -526,7 +602,7 @@ impl CramIndexedReader {
             return;
         }
         let contig = usize::try_from(rec.ref_id).ok();
-        let contig = contig.and_then(|id| self.header.contigs().get(id));
+        let contig = contig.and_then(|id| self.shared.header.contigs().get(id));
         let (Some(contig), Ok(pos0)) = (contig, u64::try_from(rec.pos0)) else {
             return;
         };
@@ -575,73 +651,35 @@ impl CramIndexedReader {
     }
 }
 
-/// Single-reference slice contig id parsed from slice `i`'s header block (`None` for unplaced
-/// or multi-reference slices).
-fn slice_ref_id(raw: &RawContainer, i: usize) -> Option<usize> {
-    let src = crate::cram_blocks::slice_bytes(raw.body(), &raw.landmarks, i).ok()?;
-    let blk = crate::cram_blocks::read_block(&mut crate::rans_nx16::Src(src)).ok()?;
-    let hdr = crate::cram_blocks::decode_block(&blk).ok()??;
-    usize::try_from(crate::cram_map::SliceHeader::parse(&hdr).ok()?.ref_id).ok()
-}
-
 /// The `CRAI` points at the end of the file or at its end marker: it belongs to another file.
-fn no_container() -> IoError {
+pub(super) fn no_container() -> IoError {
     IoError::InvalidIndex("no container at a .crai offset; re-index the CRAM".to_owned())
 }
 
-/// Slice `i`'s decoded blocks: our decoders on its raw bytes in the container `raw`, or
-/// `noodles`' own decode for a slice with a codec we lack.
-fn slice_blocks<'c>(
-    fallback: impl FnOnce() -> std::io::Result<crate::cram_blocks::SliceBlocks<'c>>,
-    raw: &'c RawContainer,
-    i: usize,
-) -> std::io::Result<crate::cram_blocks::SliceBlocks<'c>> {
-    let src = crate::cram_blocks::slice_bytes(raw.body(), &raw.landmarks, i)?;
-    crate::cram_blocks::decode_slice(src)?.map_or_else(fallback, Ok)
+fn decode_bam_body(body: &[u8], dst: &mut BamRecord) -> Result<(), IoError> {
+    dst.decode_from_block(body, VirtualOffset(0))?;
+    if dst.is_unmapped() {
+        dst.mapq = 0;
+    }
+    if dst.flag & (0x4 | 0x8) != 0 {
+        dst.tlen = 0;
+    }
+    dst.virtual_offset = synthetic_offset(dst);
+    Ok(())
 }
 
-/// Decodes the raw `BAM` record `body` (after its length word) with the `BAM` parser. The
-/// synthetic virtual offset hashes (ref, pos, flag, name): unique per alignment record, stable
-/// across fetches, so per-locus deduplication behaves as for `BAM`.
+#[cfg(test)]
 fn bam_from_body(body: &[u8]) -> Result<BamRecord, IoError> {
     let mut out = BamRecord::default();
-    out.decode_from_block(body, VirtualOffset(0))?;
-    // What `noodles` gives (255; the mapped read's length) and neither `samtools` nor our decoder.
-    if out.is_unmapped() {
-        out.mapq = 0;
-    }
-    if out.flag & (0x4 | 0x8) != 0 {
-        out.tlen = 0;
-    }
-    out.virtual_offset = synthetic_offset(&out);
+    decode_bam_body(body, &mut out)?;
     Ok(out)
 }
 
-/// The synthetic virtual offset of a decoded record ([`bam_from_body`]).
+/// The synthetic virtual offset of a decoded record.
 fn synthetic_offset(rec: &BamRecord) -> VirtualOffset {
     let mut h = FxHasher::default();
     (rec.ref_id, rec.pos0, rec.flag, &rec.qname).hash(&mut h);
     VirtualOffset(h.finish())
-}
-
-/// The closed 1-based reference span of `rec` as `RecordBuf::alignment_end` computes it: the
-/// reference-consuming `CIGAR` length, a record without one ending where it starts.
-fn closed_span(rec: &dyn sam::alignment::Record) -> std::io::Result<Option<(u64, u64)>> {
-    let Some(start) = rec.alignment_start().transpose()? else {
-        return Ok(None);
-    };
-    let mut span = 0_usize;
-    for op in rec.cigar().iter() {
-        let op = op?;
-        span += if op.kind().consumes_reference() {
-            op.len()
-        } else {
-            0
-        };
-    }
-    let start = usize::from(start);
-    let end = start + span.saturating_sub(1);
-    Ok(u64::try_from(start).ok().zip(u64::try_from(end).ok()))
 }
 
 /// `noodles` query semantics against sorted disjoint 0-based half-open `ivs`: the closed 1-based
@@ -649,40 +687,6 @@ fn closed_span(rec: &dyn sam::alignment::Record) -> std::io::Result<Option<(u64,
 pub(crate) fn overlaps_any((start, end): (u64, u64), ivs: &[(u64, u64)]) -> bool {
     let i = ivs.partition_point(|&(_, e)| e < start);
     ivs.get(i).is_some_and(|&(s0, _)| s0 < end)
-}
-
-fn placed_slices(index: &cram::crai::Index) -> (Vec<(usize, u64, u64, u64)>, u64) {
-    let mut slices: Vec<(usize, u64, u64, u64)> = index
-        .iter()
-        .filter_map(|r| {
-            let id = r.reference_sequence_id()?;
-            let start0 = u64::try_from(usize::from(r.alignment_start()?))
-                .ok()?
-                .saturating_sub(1);
-            let span = u64::try_from(r.alignment_span()).ok()?;
-            Some((id, start0, start0.saturating_add(span), r.slice_length()))
-        })
-        .collect();
-    slices.sort_unstable();
-    let widest = slices.iter().map(|x| x.2 - x.1).max().unwrap_or(0);
-    (slices, widest)
-}
-
-fn bam_header_from_sam(h: &sam::Header) -> Result<BamHeader, IoError> {
-    let mut text = sam::io::Writer::new(Vec::new());
-    text.write_header(h)?;
-    let sam_text = String::from_utf8_lossy(text.get_ref()).into_owned();
-    let contigs: Vec<BamContig> = h
-        .reference_sequences()
-        .iter()
-        .map(|(name, rs)| BamContig {
-            name: String::from_utf8_lossy(name).into_owned(),
-            len: u64::try_from(rs.length().get()).unwrap_or(0),
-        })
-        .collect();
-    let mut buf = Vec::new();
-    encode_bam_header(&mut buf, &sam_text, &contigs)?;
-    BamHeader::read_from(&mut buf.as_slice())
 }
 
 #[cfg(test)]

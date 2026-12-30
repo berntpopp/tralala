@@ -141,6 +141,15 @@ pub(crate) trait IndexedAlignments {
     fn prepare_jobs(&self, _jobs: &[FetchJob]) {}
     /// Clears state set by [`Self::prepare_jobs`].
     fn clear_jobs(&self) {}
+    /// Optional container-major parallel streaming path for long-read/indexed `CRAM` harvests.
+    fn fetch_loci_container_major(
+        &mut self,
+        _intervals_by_ref: &[(usize, Vec<(u64, u64)>)],
+        _place: &(impl Fn(usize, &BamRecord) -> Vec<(usize, tralala_core::genotype::HeldRead)> + Sync),
+        _locus_count: usize,
+    ) -> Option<Result<Vec<tralala_core::genotype::ReadBag>, IoError>> {
+        None
+    }
 }
 
 impl IndexedAlignments for BamIndexedReader {
@@ -331,6 +340,14 @@ impl IndexedAlignments for crate::cram::CramIndexedReader {
     }
     fn clear_jobs(&self) {
         Self::clear_jobs(self);
+    }
+    fn fetch_loci_container_major(
+        &mut self,
+        intervals_by_ref: &[(usize, Vec<(u64, u64)>)],
+        place: &(impl Fn(usize, &BamRecord) -> Vec<(usize, tralala_core::genotype::HeldRead)> + Sync),
+        locus_count: usize,
+    ) -> Option<Result<Vec<tralala_core::genotype::ReadBag>, IoError>> {
+        crate::lr_session::fetch_loci_container_major(self, intervals_by_ref, place, locus_count)
     }
 }
 

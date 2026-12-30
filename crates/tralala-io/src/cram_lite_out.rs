@@ -60,21 +60,28 @@ impl LiteRecords {
         self.names.get(r).unwrap_or_default()
     }
 
+    fn fill_base(&self, r: &LiteRec, dst: &mut BamRecord) -> Option<()> {
+        let start = r.span.map(|s| s.0);
+        dst.ref_id = r.ref_id.map_or(Some(-1), |id| i32::try_from(id).ok())?;
+        dst.pos0 = start.map_or(Some(-1), |s| i32::try_from(s - 1).ok())?;
+        (dst.mapq, dst.flag, dst.tlen) = (r.mapq, r.flag, r.tlen);
+        (dst.hp, dst.rq, dst.has_sa, dst.nm) = (None, None, false, r.nm);
+        dst.mean_cpg_methylation = None;
+        dst.cpg_sites.clear();
+        dst.qname.clear();
+        dst.qname.extend_from_slice(self.names.get(r.name.clone())?);
+        dst.seq.clear();
+        dst.seq.extend_from_slice(self.seq.get(r.seq.clone())?);
+        dst.cigar.clear();
+        Some(())
+    }
+
     /// Populates reusable `dst` with light/header record `i` without reallocating its buffers
     /// (its virtual offset left for the caller).
     pub(crate) fn fill_record(&self, i: usize, dst: &mut BamRecord) -> Option<()> {
         let r = self.recs.get(i)?;
-        let start = r.span.map(|s| s.0);
-        dst.ref_id = r.ref_id.map_or(Some(-1), |id| i32::try_from(id).ok())?;
-        dst.pos0 = start.map_or(Some(-1), |s| i32::try_from(s - 1).ok())?;
-        dst.mapq = r.mapq;
-        dst.flag = r.flag;
-        dst.next_ref_id = -1;
-        dst.next_pos0 = -1;
-        dst.tlen = r.tlen;
-        dst.qname.clear();
-        dst.qname.extend_from_slice(self.names.get(r.name.clone())?);
-        dst.cigar.clear();
+        self.fill_base(r, dst)?;
+        (dst.next_ref_id, dst.next_pos0, dst.dx) = (-1, -1, r.dx);
         let cigar = self.cigar.get(r.cigar.clone())?;
         if cigar.is_empty()
             && r.flag & 0x4 == 0
@@ -85,55 +92,41 @@ impl LiteRecords {
         } else {
             dst.cigar.extend_from_slice(cigar);
         }
-        dst.seq.clear();
-        dst.seq.extend_from_slice(self.seq.get(r.seq.clone())?);
         dst.qual.clear();
-        dst.hp = None;
-        dst.rq = None;
-        dst.dx = r.dx;
-        dst.has_sa = false;
-        dst.nm = r.nm;
-        dst.mean_cpg_methylation = None;
-        dst.cpg_sites.clear();
         Some(())
     }
 
-    /// Record `i` decoded as a full [`BamRecord`] (qualities, mate fields, and aux tags).
-    pub(crate) fn full_record(&self, i: usize) -> std::result::Result<BamRecord, crate::IoError> {
-        let missing = || crate::IoError::InvalidBam("full CRAM record out of range".to_owned());
-        let r = self.recs.get(i).ok_or_else(missing)?;
-        let start = r.span.map(|s| s.0);
-        let mut rec = BamRecord {
-            ref_id: r
-                .ref_id
-                .map_or(Some(-1), |id| i32::try_from(id).ok())
-                .ok_or_else(missing)?,
-            pos0: start
-                .map_or(Some(-1), |s| i32::try_from(s - 1).ok())
-                .ok_or_else(missing)?,
-            mapq: r.mapq,
-            flag: r.flag,
-            next_ref_id: r.next_ref_id,
-            next_pos0: r.next_pos0,
-            tlen: r.tlen,
-            qname: self.names.get(r.name.clone()).ok_or_else(missing)?.to_vec(),
-            cigar: self
-                .cigar
-                .get(r.cigar.clone())
-                .ok_or_else(missing)?
-                .to_vec(),
-            seq: self.seq.get(r.seq.clone()).ok_or_else(missing)?.to_vec(),
-            qual: self.qual.get(r.qual.clone()).ok_or_else(missing)?.to_vec(),
-            nm: r.nm,
-            ..BamRecord::default()
-        };
-        let aux = self.aux.get(r.aux.clone()).ok_or_else(missing)?;
+    /// Populates reusable `dst` with full record `i` (qualities, mate fields, aux tags) without
+    /// reallocating its `Vec` buffers.
+    pub(crate) fn fill_full_record(
+        &self,
+        i: usize,
+        dst: &mut BamRecord,
+    ) -> std::result::Result<(), crate::IoError> {
+        let bad = || crate::IoError::InvalidBam("full CRAM record out of range".to_owned());
+        let r = self.recs.get(i).ok_or_else(bad)?;
+        self.fill_base(r, dst).ok_or_else(bad)?;
+        (dst.next_ref_id, dst.next_pos0, dst.dx) = (r.next_ref_id, r.next_pos0, None);
+        dst.cigar
+            .extend_from_slice(self.cigar.get(r.cigar.clone()).ok_or_else(bad)?);
+        dst.qual.clear();
+        dst.qual
+            .extend_from_slice(self.qual.get(r.qual.clone()).ok_or_else(bad)?);
+        let aux = self.aux.get(r.aux.clone()).ok_or_else(bad)?;
         if !aux.is_empty() {
-            rec.decode_aux(aux)?;
-            if rec.nm.is_none() {
-                rec.nm = r.nm;
+            dst.decode_aux(aux)?;
+            if dst.nm.is_none() {
+                dst.nm = r.nm;
             }
         }
+        Ok(())
+    }
+
+    /// Record `i` decoded as a full [`BamRecord`] (qualities, mate fields, and aux tags).
+    #[cfg(test)]
+    pub(crate) fn full_record(&self, i: usize) -> std::result::Result<BamRecord, crate::IoError> {
+        let mut rec = BamRecord::default();
+        self.fill_full_record(i, &mut rec)?;
         Ok(rec)
     }
 }

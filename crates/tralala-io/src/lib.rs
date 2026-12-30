@@ -39,6 +39,7 @@ pub mod fastq;
 pub mod harvest;
 pub mod input_check;
 pub mod io_stats;
+pub mod lr_session;
 #[cfg(feature = "cram")]
 mod rans4x8;
 #[cfg(feature = "cram")]
