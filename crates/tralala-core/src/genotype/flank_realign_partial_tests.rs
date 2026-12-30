@@ -80,7 +80,7 @@ fn past_ref_still_blocks_full_anchor_expansion_beyond_rounded_ref_units() -> Res
     let (locus, ctx, _) = partial_locus(&left, &ref_tract, &right, "GATA")?;
     let p = ShortModelParams::default();
 
-    // Expanded 12-unit read (`47 bp` tract) whose anchors were mis-placed at `39 bp` (`cur = 10`).
+    // Expanded 12-unit read (`47 bp` tract) whose anchors were misplaced at `39 bp` (`cur = 10`).
     let exp_tract = [b"GATA".repeat(11).as_slice(), b"GAT"].concat();
     let seq = [
         &left[left.len() - FLANK_PROBE_BP..],
@@ -147,7 +147,7 @@ fn partial_unit_template_restores_contracted_half_unit_read() -> Result<(), Stri
 
 /// A2 (`#100`): on a half-unit locus `(AT)10 A` (`21 bp`, `u = 2, rem = 1, ref_u = 10`), `L · U^n · R`
 /// ties `n = 10` (1 ins `-5.5`) and `n = 11` (1 del `-5.5`), so `llr = 0.0 < min_llr` and a
-/// short-anchor read mis-anchored 1 unit outward (`cur = 11`, `23 bp`) is never pulled back to
+/// short-anchor read misanchored 1 unit outward (`cur = 11`, `23 bp`) is never pulled back to
 /// `10` units. With the partial-unit template `L · (AT)^n · A · R`, `n = 10` scores `0.0` vs
 /// `n = 11` at `-11.0` (`llr = +11.0`), restoring `rs` to `64 + 21`.
 #[test]
@@ -158,7 +158,7 @@ fn partial_unit_template_pulls_half_unit_overanchored_read_back_to_ref() -> Resu
     let (locus, ctx, reference) = partial_locus(&left, &tract, &right, "AT")?;
     let p = ShortModelParams::default();
 
-    // Short-anchor read mis-anchored 2 bp outward (`rs = 64 + 23`, `cur = 11`, `(rs - le) % 2 == 1`).
+    // Short-anchor read misanchored 2 bp outward (`rs = 64 + 23`, `cur = 11`, `(rs - le) % 2 == 1`).
     let seq = reference[200 - 64..200 + tract.len() + 20].to_vec();
     let mut hit = ReadAnchorHit {
         qual_plus: vec![37; seq.len()],
