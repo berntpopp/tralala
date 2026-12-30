@@ -282,17 +282,54 @@ fn left_anchored(hit: &ReadAnchorHit, flanks: (&[u8], &[u8]), unit: &[u8]) -> Op
     }
 }
 
+/// Trailing partial-unit suffix of the reference tract (`0 < r < u`) when `hit` is enclosing
+/// and its hard-junction tract has the same remainder `(rs - le) % u == ref_len % u` (protects
+/// polymorphic partial-end deletions like `68/71 bp`) and the reference tract ends with that
+/// prefix of `unit`. Empty otherwise (zero change on whole-unit loci).
+fn partial_suffix<'a>(
+    hit: &ReadAnchorHit,
+    locus: &LocusSpec,
+    ref_ctx: &'a LocusRefContext,
+    unit: &[u8],
+) -> &'a [u8] {
+    let u = unit.len();
+    let (Some(le), Some(rs)) = (hit.left_end, hit.right_start) else {
+        return &[];
+    };
+    let (left, right) = ref_ctx.flanks(locus);
+    let tract = &ref_ctx.ref_window[left.len()..ref_ctx.ref_window.len() - right.len()];
+    let r = tract.len().checked_rem(u).unwrap_or(0);
+    if r == 0 || rs.saturating_sub(le) % u != r {
+        return &[];
+    }
+    let suffix = &tract[tract.len() - r..];
+    if suffix == &unit[..r] { suffix } else { &[] }
+}
+
 /// Scores `hit` in a band of `band_units` counts around its hard-junction count (enclosing) or
 /// up to the censoring count (one anchor), with flank windows covering the whole read;
 /// substitutions cost at least `floor`.
+#[cfg_attr(not(test), expect(dead_code, reason = "used by unit tests"))]
 pub(crate) fn shadow_profile(
     hit: &ReadAnchorHit,
     flanks: (&[u8], &[u8]),
     unit: &[u8],
+    params: (usize, usize, f64),
+) -> Option<ShadowProfile> {
+    shadow_profile_with_suffix(hit, flanks, unit, &[], params)
+}
+
+/// [`shadow_profile`] over `L · U^n · suffix · R` (identical to `L · U^n · R` when `suffix` is
+/// empty; when non-empty, `lo_n` and `cur` remain in `nearest_units` count space).
+fn shadow_profile_with_suffix(
+    hit: &ReadAnchorHit,
+    flanks: (&[u8], &[u8]),
+    unit: &[u8],
+    suffix: &[u8],
     (band_units, slack, floor): (usize, usize, f64),
 ) -> Option<ShadowProfile> {
     let [seq, qual, left, unit, right] = left_anchored(hit, flanks, unit)?;
-    let (m, u) = (seq.len(), unit.len());
+    let (m, u, r) = (seq.len(), unit.len(), suffix.len());
     let le = hit
         .left_end
         .unwrap_or_else(|| m - hit.right_start.unwrap_or(m));
@@ -301,20 +338,37 @@ pub(crate) fn shadow_profile(
     let cur = rs
         .and_then(|rs| Some(nearest_units(to_i(rs.saturating_sub(le))?, to_i(u)?)))
         .and_then(|c| usize::try_from(c).ok());
-    let (lo_n, hi_n) = cur.map_or((0, (m - le).div_ceil(u) + 1), |c| {
-        (c.saturating_sub(band_units), c + band_units)
+    let round_up = usize::from(2 * r > u);
+    let (lo_c, hi_c) = cur.map_or((round_up, (m - le).div_ceil(u) + 1), |c| {
+        (c.saturating_sub(band_units).max(round_up), c + band_units)
     });
     let half = u * band_units + slack;
     let k_l = (le + half).min(left.len());
     let k_r = (m - rs.unwrap_or(le) + half).min(right.len());
     let band = Band {
         shift: isize::try_from(le).ok()? - isize::try_from(k_l).ok()?,
-        tail_shift: rs.and_then(|r| isize::try_from(r).ok()),
+        tail_shift: rs.and_then(|pos| isize::try_from(pos.saturating_sub(r)).ok()),
         half,
     };
-    let tpl = (&left[left.len() - k_l..], &unit[..], &right[..k_r]);
-    let profile = count_profile((&seq, &qual), tpl, (lo_n, hi_n), (band, floor));
-    Some(ShadowProfile { lo_n, profile, cur })
+    let tail_buf: Vec<u8>;
+    let right_tpl = if r == 0 {
+        &right[..k_r]
+    } else {
+        tail_buf = [suffix, &right[..k_r]].concat();
+        &tail_buf
+    };
+    let tpl = (&left[left.len() - k_l..], &unit[..], right_tpl);
+    let profile = count_profile(
+        (&seq, &qual),
+        tpl,
+        (lo_c - round_up, hi_c.saturating_sub(round_up)),
+        (band, floor),
+    );
+    Some(ShadowProfile {
+        lo_n: lo_c,
+        profile,
+        cur,
+    })
 }
 
 /// Scores a read whose placed anchor is shorter than a full `probe_bp` probe less its error
@@ -342,7 +396,8 @@ fn gated_profile(
         return None;
     }
     let bands = (fr.band_units, slack, fr.mismatch_floor_ln);
-    shadow_profile(hit, ref_ctx.flanks(locus), unit, bands)
+    let suffix = partial_suffix(hit, locus, ref_ctx, unit);
+    shadow_profile_with_suffix(hit, ref_ctx.flanks(locus), unit, suffix, bands)
 }
 
 /// Whether a placed anchor of `hit` is shorter than a full `probe_bp` probe less its error
@@ -537,7 +592,11 @@ pub(crate) fn realign_hit(
         return;
     };
     let u = ctx.0.motifs_ref_oriented.first().map_or(1, Vec::len);
-    let past_ref = u64::try_from(best * u).is_ok_and(|bp| bp > ctx.0.ref_len_bp());
+    let ref_u = i64::try_from(ctx.0.ref_len_bp())
+        .ok()
+        .zip(i64::try_from(u).ok())
+        .and_then(|(bp, u)| usize::try_from(nearest_units(bp, u)).ok());
+    let past_ref = ref_u.is_some_and(|ru| best > ru);
     if past_ref && !short_anchor(hit, ctx.1, probe_bp) {
         return;
     }
@@ -620,3 +679,7 @@ mod tests;
 #[cfg(test)]
 #[path = "half_unit_tie_tests.rs"]
 mod half_unit_tie_tests;
+
+#[cfg(test)]
+#[path = "flank_realign_partial_tests.rs"]
+mod partial_tests;
