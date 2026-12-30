@@ -11,9 +11,9 @@ tralala report --json out.json -p packs/ -o review.html
 ```
 
 - `--json` is the `call --json` output.
-- `-p` is the pack directory or pack file of the `call` run. The default is `$TRALALA_PACKS`. Disease names
-  and size ranges come from these packs. If a pack is missing or differs from the one used by `call`, the page
-  and stderr say so.
+- `-p` is the pack directory or pack file of the `call` run. Without it, `report` uses the
+  [default packs](catalogues-and-packs.md#using-packs). Disease names and size ranges come from these packs. If
+  a pack is missing or differs from the one used by `call`, the page and stderr say so.
 - `-o` is the HTML file to write (`-` for stdout).
 - `--read-evidence` on `call` adds per-read evidence to the JSON. Without it the page has no read plots.
 - `--title` sets the page title (default: the sample name). `--date` sets the date shown in the header (default:

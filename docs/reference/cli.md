@@ -83,10 +83,11 @@ Notes:
 - `-r` and `--fastq` cannot be combined. Stdin (`-r -`) cannot be pooled with other `-r` inputs.
 - `-p` and `-c` can be combined; a pack replaces the catalog lines for its locus
   ([catalogs and packs](../user-guide/catalogues-and-packs.md#packs-and-a-catalog-together)).
-- `call`, `validate-catalog`, `sinks`, and `report` read the packs path from `TRALALA_PACKS` when it is not
-  empty and you give no `-p` or other locus source (`-c`, or `--all-motifs-up-to` in `sinks`).
+- If you give no `-p` or other locus source (`-c`, or `--all-motifs-up-to` in `sinks`), `call`,
+  `validate-catalog`, `sinks`, and `report` read the packs path from `TRALALA_PACKS`. If that is unset or empty,
+  they use `../share/tralala/packs` relative to the directory of the `tralala` binary, if it exists.
 - `--vcf-format 4.2` (default) writes VCFv4.2; `4.5` or `ga4gh` writes GA4GH VCFv4.5 (`<CNV:TR>`). See
-  [output fields](output-fields.md#vcf).
+  [VCF formats](../user-guide/vcf-formats.md).
 - These options also accept aliases. Values are not case-sensitive.
 
   | Option | Aliases |

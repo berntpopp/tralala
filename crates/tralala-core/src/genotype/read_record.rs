@@ -6,7 +6,7 @@ use crate::num::{u32_to_f64, usize_to_f64};
 /// Highest Phred base quality a read can carry (`93`: SAM spec, qualities `!`..`~`).
 pub const MAX_PHRED: u8 = 93;
 
-/// Pure OS-free alignment or `FASTQ` read record (`Opus I10` clean-room blind to simulator `tll:` names).
+/// Pure OS-free alignment or `FASTQ` read record (blind to simulator `tll:` read names).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct RawReadRecord {
     /// Template molecule identifier (used **only** for mate pairing and tie-break sort).

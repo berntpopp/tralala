@@ -16,7 +16,7 @@
 > **Design summary**
 > - **Bioinformatics Lead**: Unified support for STRs, interrupted repeats, motif switches (*RFC1*, *DAB1*, *BEAN1*), degenerate coding repeats (`GCN` polyalanine), multi-tract gaps (`ARX`), build patches (`XYLT1`), and complex coding VNTRs + intra-unit frameshifts (*MUC1* `dupC`) across Illumina/Element/Ultima short reads, PacBio HiFi/CLR, ONT R10.4, PCR amplicons, hybrid capture, and Cas9 PureTarget/nCATS.
 > - **Statistical Genetics / Data Science Lead**: Pure log-space generative inverse solver unifying wraparound grammar DP, length-scaled PCR stutter, asymmetric HiFi/ONT indel debiasing, continuous 4-class Poisson-process expansion sizing (with GC-efficiency calibration, multi-locus IRR deconvolution, and biallelic supra-fragment ridge HPD intervals), joint flanking-SNV + CpG-methylation EM phasing, right-censored clipped-read survival likelihoods, and hierarchical somatic mosaicism deconvolution.
-> - **Systems Software Engineering Lead**: Clean-room `MIT` Rust 1.99.1 (Edition 2024) zero-C-dependency architecture (`flate2` `zlib-rs` SIMD BGZF, indexed `.bai`/`.csi` coalesced seeking + EOF unmapped jump, dual-bitplane 2-bit DNA periodicity checks, scalar 64-bit bit-parallel Myers alignment in `src/simd/` (no SIMD intrinsics, no runtime dispatch), reusable per-worker decomposition scratch buffers, and thread-count-invariant determinism).
+> - **Systems Software Engineering Lead**: `MIT` Rust 1.99.1 (Edition 2024) zero-C-dependency architecture (`flate2` `zlib-rs` SIMD BGZF, indexed `.bai`/`.csi` coalesced seeking + EOF unmapped jump, dual-bitplane 2-bit DNA periodicity checks, scalar 64-bit bit-parallel Myers alignment in `src/simd/` (no SIMD intrinsics, no runtime dispatch), reusable per-worker decomposition scratch buffers, and thread-count-invariant determinism).
 
 ---
 
@@ -36,7 +36,7 @@ The design targets the repeat cases that are hard to call with one tool across a
 
 ---
 
-## 2. Clean-Room Workspace & Systems Architecture
+## 2. Workspace & Systems Architecture
 
 ### 2.1 Crate DAG & Strict Budgets
 Repository: `tralala` (`MIT`, Rust `1.99.1`, Edition `2024`, `resolver = "3"`).
@@ -224,7 +224,7 @@ CALL OPTIONS:
 
 ---
 
-## 6. Bite-Sized Clean-Room TDD Implementation Plan
+## 6. Bite-Sized TDD Implementation Plan
 
 ### Task 1: Workspace Scaffold, Quality Gates, Deterministic RNG & Dual-Bitplane Core
 - **Create**:
@@ -298,7 +298,7 @@ All 6 Critical (`C1`–`C6`), 10 Important (`I1`–`I10`), and 9 Minor (`M1`–`
    - Marginals and `REPCI` HPD intervals are computed on ordered alleles `c_(1) <= c_(2)`.
    - Long-read clipped reads enter the Poisson rate `Λ(L)`; `MM`/`ML` methylation is excluded from phasing on `XX` chrX; multi-start deterministic EM + flank-calibrated indel bias `β̂`; somatic alleles report lower-median germline anchor + `SOM_SD`.
    - Unmapped-but-placed mates get `span = max(1, cigar_ref_len)`; `DBQD2_XYLT1` keeps `REF`/`POS`/`END`/`L_ref` in unpatched reference coordinates.
-7. **`I8` + `I9` + `I10` + `M6` + `M7` — Single-Word `myers64` VNTR Unit Scorer, Growable BGZF & Clean-Room Blindness**:
+7. **`I8` + `I9` + `I10` + `M6` + `M7` — Single-Word `myers64` VNTR Unit Scorer, Growable BGZF & Simulator-Name Blindness**:
    - Every ≤64-bp VNTR unit (`MUC1` 60-bp units!) is scored in `O(1)` word ops per base via `myers64` before a compact `|Σ|`-state unit-level Viterbi with `ε`-floored transitions (`O(nnz + |Σ|)`), cutting memory 40× and runtime 400×.
    - Growable reusable BAM record buffers handle >1 MB ONT `MM`/`ML` records straddling BGZF blocks; caller ignores `tll:` simulator QNAMEs (`"tralala-caller/1\0"` RNG domain); VCF formatting obeys strict `bench.py` rules (`|` sub-delimiters, reference-oriented `MOTIFS`, header contig sort).
 

@@ -96,7 +96,7 @@ pub fn bam_record_to_held(rec: &BamRecord) -> HeldRead {
     )
 }
 
-/// Converts a decoded [`BamRecord`] into a clean-room [`RawReadRecord`] (`Opus I10`).
+/// Converts a decoded [`BamRecord`] into a [`RawReadRecord`].
 ///
 /// Never inspects simulator `tll:` read-name prefixes; `qname` is retained solely for
 /// mate pairing and deterministic tie-breaking.

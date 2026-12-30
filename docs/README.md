@@ -32,7 +32,7 @@ These pages describe the current release. For an overview and quick start, see t
 | --- | --- |
 | [Design records](design/README.md) | Index of the architecture specification and decision records |
 | [Architecture](design/architecture.md) | Crates, sequence encoding, repeat grammar, genotyping models, and output contract |
-| [ADR 0001: workspace dependencies](design/adr/0001-workspace-dependencies.md) | Which pure-Rust crates the workspace may use, and why |
+| [ADR 0001: workspace dependencies](design/adr/0001-workspace-dependencies.md) | Which third-party crates the workspace may use, and why |
 
 Design records show what was planned at the time. Where one differs from the code or the user guide, trust the
 code and the user guide.

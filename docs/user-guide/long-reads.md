@@ -103,5 +103,5 @@ Long-read aligners can park a short-flank read of an expanded allele on a long, 
 the same motif. `tralala sinks` lists those tracts with a fifth column `long`; only long-read runs use them.
 See [short reads](short-reads.md#in-repeat-pairs-parked-elsewhere-sink-tracts) for how sink lists are chosen.
 
-Cases that are still hard on long reads, mostly ONT dinucleotide heterozygotes, are in
+Difficult cases on long reads, mostly ONT dinucleotide heterozygotes, are in
 [known limits](known-limits.md).
