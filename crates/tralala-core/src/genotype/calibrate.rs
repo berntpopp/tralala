@@ -10,7 +10,9 @@ use crate::genotype::flank_depth::{
     tract_gc_of,
 };
 use crate::genotype::insert_kde::adaptive_kde;
-use crate::genotype::insert_window::ht_positions;
+use crate::genotype::insert_window::{
+    LearnedWindow, ht_weight, learn_window, splice_truncated_tail,
+};
 use crate::genotype::params::ShortModelParams;
 use crate::genotype::pure_pad::pure_pad_bp;
 use crate::genotype::types::{
@@ -97,13 +99,13 @@ pub(crate) use packed::{PackedProfile, ParamPool};
 fn flank_insert_hist(
     reads: &[RawReadRecord],
     locus: &LocusSpec,
-    win: (i64, i64),
+    learned: LearnedWindow,
     assay: AssayMode,
 ) -> (Vec<f64>, usize) {
     let (mut hist, mut max_obs, n_flank_pairs) =
-        collect_ht_insert_weights(reads, locus, win, true, assay);
+        collect_ht_insert_weights(reads, locus, learned, true, assay);
     if n_flank_pairs < 5 {
-        let fallback = collect_ht_insert_weights(reads, locus, win, false, assay);
+        let fallback = collect_ht_insert_weights(reads, locus, learned, false, assay);
         if fallback.2 > n_flank_pairs {
             hist = fallback.0;
             max_obs = fallback.1;
@@ -124,7 +126,7 @@ struct InsertFit {
 fn collect_ht_insert_weights(
     reads: &[RawReadRecord],
     locus: &LocusSpec,
-    win: (i64, i64),
+    learned: LearnedWindow,
     exclude_locus: bool,
     assay: AssayMode,
 ) -> (Vec<f64>, usize, usize) {
@@ -150,7 +152,7 @@ fn collect_ht_insert_weights(
             continue;
         }
         let mate_end = r.pos0 + i64::from(r.tlen);
-        if r.pos0 < win.0 || mate_end > win.1 {
+        if r.pos0 < learned.win.0 || mate_end > learned.win.1 {
             continue;
         }
         if exclude_locus && r.pos0 < excl_end && mate_end > excl_beg {
@@ -158,7 +160,7 @@ fn collect_ht_insert_weights(
         }
         // Horvitz-Thompson window truncation and locus-exclusion debiasing (`Opus I2`).
         let excl = exclude_locus.then_some((excl_beg, excl_end));
-        let w_ht = 1.0 / ht_positions(i64::from(r.tlen), win, excl);
+        let w_ht = ht_weight(i64::from(r.tlen), learned, excl);
         hist[x_u] += w_ht;
         max_obs = max_obs.max(x_u);
         n_used += 1;
@@ -199,6 +201,7 @@ fn smooth_and_index_insert_pmf(
     max_ins: usize,
     fallback_mean: f64,
     pmf_floor: f64,
+    trunc_bp: Option<usize>,
 ) -> InsertFit {
     let mut pmf = vec![0.0_f64; max_ins + 1];
     let raw_sum: f64 = raw_hist[1..=max_ins].iter().sum();
@@ -211,6 +214,9 @@ fn smooth_and_index_insert_pmf(
         }
     } else {
         pmf = adaptive_kde(raw_hist, max_ins);
+        if let Some(c_trunc) = trunc_bp {
+            splice_truncated_tail(&mut pmf, raw_hist, max_ins, c_trunc);
+        }
         let tail_cut = empirical_floor_cutoff(&pmf, max_ins);
         for (x, slot) in pmf.iter_mut().enumerate().skip(1) {
             let excess = (usize_to_f64(x) - tail_cut).max(0.0);
@@ -281,9 +287,16 @@ fn fit_insert_distribution(
             },
         };
     }
-    let (hist, max_obs) = flank_insert_hist(reads, locus, sm.insert_window.window(locus), assay);
+    let learned = learn_window(sm.insert_window, reads, locus, assay);
+    let (hist, max_obs) = flank_insert_hist(reads, locus, learned, assay);
     let max_ins = (max_obs + 150).clamp(sm.default_max_insert_bp, HARD_MAX_INSERT);
-    smooth_and_index_insert_pmf(&hist, max_ins, fallback_mu, sm.insert_pmf_floor)
+    smooth_and_index_insert_pmf(
+        &hist,
+        max_ins,
+        fallback_mu,
+        sm.insert_pmf_floor,
+        learned.trunc_bp,
+    )
 }
 
 impl SampleProfile {
@@ -531,7 +544,7 @@ mod tests {
         for x in [800_usize, 880, 967] {
             hist[x] += 1.0;
         }
-        let t = smooth_and_index_insert_pmf(&hist, 1_200, 400.0, 1e-7);
+        let t = smooth_and_index_insert_pmf(&hist, 1_200, 400.0, 1e-7, None);
         let ratio = t.tables.pmf[1_009] / t.tables.pmf[967];
         assert!(ratio > 0.1, "pmf(1009)/pmf(967) = {ratio:e}");
     }
@@ -544,7 +557,7 @@ mod tests {
         for i in 0..200_usize {
             hist[340 + (i * 29) % 120] += 1.0;
         }
-        let fit = smooth_and_index_insert_pmf(&hist, 2_500, 400.0, 1e-7);
+        let fit = smooth_and_index_insert_pmf(&hist, 2_500, 400.0, 1e-7, None);
         let far_mass = fit.tables.cdf[2_500] - fit.tables.cdf[1_249];
         assert!(far_mass < 1e-12, "far_mass = {far_mass:e}");
         assert!(fit.tables.pmf[2_500] > 0.0 && fit.tables.pmf[2_500].ln().is_finite());
