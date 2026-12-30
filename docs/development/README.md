@@ -27,7 +27,7 @@ Other top-level directories and files:
 - `Dockerfile`: the container image (Debian `bookworm-slim`, CRAM enabled, runs as non-root, packs included).
 - `conda/`: Bioconda recipe draft (`conda/recipe/meta.yaml`, `conda/recipe/build.sh`).
 - `scripts/`: the quality gate (`check.sh`), pack vendoring (`sync-packs.sh`), reference sink generation (`gen-sinks.sh`), release packaging (`release/`), and remote cluster check/gate runners (`cluster/`).
-- `docs/`: the [docs index](../README.md): user guide, reference, design records (`docs/design/adr/`, `docs/design/specs/`), and this guide.
+- `docs/`: the [docs index](../README.md): user guide, reference, design records (`docs/design/`), and this guide.
 
 `tralala-core` does no I/O of its own. File formats live in `tralala-io`; threads, flags, and file paths live in `tralala-cli`.
 
