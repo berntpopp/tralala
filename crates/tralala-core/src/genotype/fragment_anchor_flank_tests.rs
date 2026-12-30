@@ -256,7 +256,7 @@ fn locate_oriented_reverses_qual_with_rc_seq_for_rescued_rc_mate() -> Result<(),
     let rc_seq = crate::seq::revcomp_bytes(&plus_seq);
     // Asymmetric per-base qualities: high at raw 5' end, low at raw 3' end, unique per position.
     let raw_qual: Vec<u8> = (0..rc_seq.len())
-        .map(|i| u8::try_from(40 - (i * 30 / rc_seq.len())).unwrap_or(10))
+        .map(|i| u8::try_from(40 - (i % 30)).unwrap_or(10))
         .collect();
     let expected_qual: Vec<u8> = raw_qual.iter().rev().copied().collect();
     let rec = RawReadRecord {
@@ -269,7 +269,10 @@ fn locate_oriented_reverses_qual_with_rc_seq_for_rescued_rc_mate() -> Result<(),
         ..RawReadRecord::default()
     };
     let hit = locate_read_anchors(&rec, &locus, &ctx, &ShortModelParams::default());
-    assert_eq!(hit.seq_plus, plus_seq, "RC mate must be oriented to + strand");
+    assert_eq!(
+        hit.seq_plus, plus_seq,
+        "RC mate must be oriented to + strand"
+    );
     assert_eq!(
         hit.qual_plus, expected_qual,
         "qual_plus must be reversed alongside rc_seq to preserve 5'/3' quality orientation"
