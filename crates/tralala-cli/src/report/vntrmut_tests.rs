@@ -261,8 +261,128 @@ fn mosaic_spread_somatic_sd_architecture_and_cpg_meth_render_compactly() {
         "{page}"
     );
     assert!(
-        page.contains("(CTG){44}</span> (longest pure run 44u)"),
+        page.contains("(CTG){44}</span> (ref +) (longest pure run 44u)"),
         "{page}"
+    );
+}
+
+#[test]
+fn architecture_ribbon_enforces_fmr1_agg_two_percent_floor_and_ref_plus_label() {
+    let body = r#""pack_gene": "FMR1", "motifs": ["CGG", "AGG"],
+        "alleles": [{
+            "repcn": 100, "ci_lo": 99, "ci_hi": 101, "allele_bp": 300, "branch_id": "default",
+            "structure": "(CGG){90}(AGG){1}(CGG){9}",
+            "longest_pure_run": 90,
+            "structure_strand": "ref_plus"
+        }],
+        "str_zyg": "at_risk", "str_band": ["premutation"], "str_flags": []"#;
+    let page = render_one(body, 16);
+    assert!(
+        page.contains("class=\"arch-ribbon\"") && page.contains("height=\"14\""),
+        "{page}"
+    );
+    assert!(page.contains("(ref +)"), "{page}");
+    // AGG is motifs[1] -> PAL[1] = #D07A2A, 1/100 = 1% raw -> floored to >= 2.00%
+    assert!(
+        page.contains(
+            "width=\"2.00%\" height=\"14\" fill=\"#D07A2A\"><title>AGG × 1 (3 bp)</title>"
+        ),
+        "{page}"
+    );
+    assert!(
+        page.contains("fill=\"#2F5FB3\"><title>CGG × 90 (270 bp)</title>"),
+        "{page}"
+    );
+}
+
+#[test]
+fn architecture_ribbon_minus_strand_atxn1_uses_revcomp_palette_parity() {
+    let body = r#""pack_gene": "ATXN1", "motifs": ["CTG", "ATG"],
+        "alleles": [{
+            "repcn": 29, "ci_lo": 29, "ci_hi": 29, "allele_bp": 87, "branch_id": "default",
+            "structure": "(CAG){12}(CAT){1}(CAG){1}(CAT){1}(CAG){14}",
+            "longest_pure_run": 14,
+            "structure_strand": "gene_5to3"
+        }],
+        "str_zyg": "unaffected", "str_band": ["normal"], "str_flags": []"#;
+    let page = render_one(body, 16);
+    assert!(page.contains("class=\"arch-ribbon\""), "{page}");
+    // revcomp(CAG) = CTG = motifs[0] -> PAL[0] (#2F5FB3); revcomp(CAT) = ATG = motifs[1] -> PAL[1] (#D07A2A)
+    assert!(
+        page.contains("fill=\"#2F5FB3\"><title>CAG × 12 (36 bp)</title>"),
+        "{page}"
+    );
+    assert!(
+        page.contains("fill=\"#D07A2A\"><title>CAT × 1 (3 bp)</title>"),
+        "{page}"
+    );
+    assert!(page.contains("(5'→3' gene)"), "{page}");
+}
+
+#[test]
+fn architecture_ribbon_falls_back_safely_on_injection_malformed_and_oversized() {
+    let cases = [
+        r#"<script>alert("xss")</script>"#,
+        "(CAG){0}",
+        "(CAG){10",
+        &"(CAG){1}".repeat(200),
+    ];
+    for bad in cases {
+        let body = format!(
+            r#""pack_gene": "FMR1", "motifs": ["CGG"],
+            "alleles": [{{"repcn": 10, "ci_lo": 10, "ci_hi": 10, "allele_bp": 30,
+                "structure": {}, "structure_strand": "ref_plus"}}],
+            "str_zyg": "unaffected", "str_band": ["normal"], "str_flags": []"#,
+            serde_json::to_string(bad).unwrap()
+        );
+        let page = render_one(&body, 16);
+        assert!(
+            !page.contains("class=\"arch-ribbon\""),
+            "malformed/oversized/injection must not emit ribbon: {bad}"
+        );
+        assert!(!page.contains("<script>alert"), "must escape script tag");
+    }
+    let xss_body = r#""pack_gene": "FMR1", "motifs": ["CGG"],
+        "alleles": [{"repcn": 10, "ci_lo": 10, "ci_hi": 10, "allele_bp": 30,
+            "structure": "<script>alert(1)</script>", "structure_strand": "ref_plus"}],
+        "str_zyg": "unaffected", "str_band": ["normal"], "str_flags": []"#;
+    let xss_page = render_one(xss_body, 16);
+    assert!(
+        xss_page.contains("&lt;script&gt;alert(1)&lt;/script&gt;"),
+        "{xss_page}"
+    );
+}
+
+#[test]
+fn vntrmut_review_on_unaffected_locus_goes_to_findings_not_normal() {
+    let body = r#""pack_gene": "MUC1", "motifs": ["CAG"],
+        "alleles": [{"repcn": 10, "ci_lo": 10, "ci_hi": 10, "allele_bp": 30}],
+        "str_zyg": "unaffected", "str_band": ["normal"], "str_flags": [], "filter": "PASS",
+        "repeat_mut": {
+            "status": "detected",
+            "filters": ["LowDepth"],
+            "hap_depth": 4.0,
+            "wt_depth": 8,
+            "spanning_reads": 0,
+            "calls": [{
+                "canonical_name": "X:59dupC",
+                "catalog_id": "dupC",
+                "tier": "catalog",
+                "copy_state": 1,
+                "mut_count": 4,
+                "wt_count": 8,
+                "phred_qual": 30,
+                "is_pathogenic": true
+            }]
+        }"#;
+    let page = render_one(body, 16);
+    assert!(!page.contains("id=\"normal-h\""));
+    assert!(!page.contains("id=\"notes-h\""));
+    assert!(page.contains("<tr class=\"call\" data-f=\"1\""));
+    let f = section(&page, "findings-h");
+    assert!(
+        f.contains("Review / filtered") && f.contains("#8A4A00"),
+        "{f}"
     );
 }
 

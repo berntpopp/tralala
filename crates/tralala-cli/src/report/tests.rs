@@ -618,3 +618,48 @@ fn a_call_json_without_provenance_still_renders_and_says_so() {
     );
     assert!(!page[..at].contains(" · run "));
 }
+
+#[test]
+fn print_media_restores_hidden_table_rows() {
+    let page = render_fixture(16);
+    let print_at = page.find("@media print{").expect("@media print block");
+    let print_block = &page[print_at..];
+    let print_end = print_block
+        .find("}}</style>")
+        .or_else(|| print_block.find("}\n</style>"))
+        .unwrap_or(print_block.len());
+    assert!(
+        print_block[..print_end].contains("tr[hidden]{display:table-row!important}"),
+        "printed reports must force hidden rows visible: {}",
+        &print_block[..print_end]
+    );
+}
+
+#[test]
+fn low_gq_affected_and_vntrmut_review_unaffected_never_bucket_as_normal() {
+    let low_gq_affected = render_locus(
+        r#""filter": "LowGQ", "alleles": [{"repcn": 17, "ci_lo": 17, "ci_hi": 17},
+           {"repcn": 45, "ci_lo": 43, "ci_hi": 47}], "str_band": ["normal", "pathogenic"]"#,
+        16,
+    );
+    assert!(!low_gq_affected.contains("id=\"normal-h\""));
+    assert!(!low_gq_affected.contains("id=\"notes-h\""));
+    assert!(low_gq_affected.contains("<tr class=\"call\" data-f=\"1\""));
+    let f = clarity_tests::section(&low_gq_affected, "findings-h");
+    assert!(f.contains("Pathogenic range (heterozygous)"), "{f}");
+
+    let vntr_review_flag = clarity_tests::render_one(
+        r#""pack_gene": "MUC1", "motifs": ["CAG"], "filter": "PASS",
+           "alleles": [{"repcn": 10, "ci_lo": 10, "ci_hi": 10}],
+           "str_band": ["normal"], "str_zyg": "unaffected", "str_flags": ["VNTRMUT_REVIEW"]"#,
+        16,
+    );
+    assert!(!vntr_review_flag.contains("id=\"normal-h\""));
+    assert!(!vntr_review_flag.contains("id=\"notes-h\""));
+    assert!(vntr_review_flag.contains("<tr class=\"call\" data-f=\"1\""));
+    let f = clarity_tests::section(&vntr_review_flag, "findings-h");
+    assert!(
+        f.contains("Review / filtered") && !f.contains(">Normal<"),
+        "{f}"
+    );
+}
