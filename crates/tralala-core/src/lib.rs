@@ -35,6 +35,7 @@ pub mod repeat_mut;
 pub mod rng;
 pub mod seq;
 pub mod simd;
+pub mod trio;
 pub mod vcf;
 mod vcf_45;
 mod vcf_alleles;
