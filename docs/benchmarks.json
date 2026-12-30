@@ -2,8 +2,8 @@
   "version": "0.9.1",
   "results": [
     {
-      "metric": "Unexplained Mendelian inheritance errors (HG002/HG003/HG004 trio)",
-      "result": "0.20% on Illumina and HiFi (0/407 HiFi, 1/413 Illumina on chr19–22,X)"
+      "metric": "Mendelian inheritance errors (HG002/HG003/HG004 trio, chr19–22,X)",
+      "result": "0/407 (0.00%) HiFi · 1/413 (0.24%) Illumina"
     },
     {
       "metric": "Peak memory (50,000 loci, HG002 Illumina WGS, 16 threads)",
