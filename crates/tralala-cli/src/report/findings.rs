@@ -18,6 +18,12 @@ pub(super) fn classification(l: &Locus) -> (String, &'static str) {
     if let Some(v) = super::vntrmut::classification(l) {
         return v;
     }
+    if l.str_flags.iter().any(|f| f == "VNTRMUT") {
+        return ("Pathogenic VNTR mutation".to_owned(), "#A3261B");
+    }
+    if l.str_flags.iter().any(|f| f == "VNTRMUT_REVIEW") {
+        return ("VNTR mutation — Review / filtered".to_owned(), "#8A4A00");
+    }
     if l.not_assessable() {
         return ("Not assessable".to_owned(), "#6B7280");
     }
@@ -58,7 +64,13 @@ pub(super) fn plainly_normal(l: &Locus) -> bool {
 
 /// A genotyped catalogue line without a pack: not a finding, as nothing could classify it.
 fn unclassified_line(l: &Locus) -> bool {
-    l.unclassifiable() && !l.not_assessable()
+    l.unclassifiable()
+        && !l.not_assessable()
+        && !super::vntrmut::is_detected(l)
+        && !l
+            .str_flags
+            .iter()
+            .any(|f| matches!(f.as_str(), "VNTRMUT" | "VNTRMUT_REVIEW"))
 }
 
 /// Rank of a locus that is not plainly normal: findings `0..=4` (pathogenic, risk, carrier,
@@ -66,6 +78,12 @@ fn unclassified_line(l: &Locus) -> bool {
 fn severity(l: &Locus) -> u8 {
     if let Some(rank) = super::vntrmut::severity(l) {
         return rank;
+    }
+    if l.str_flags.iter().any(|f| f == "VNTRMUT") {
+        return 0;
+    }
+    if l.str_flags.iter().any(|f| f == "VNTRMUT_REVIEW") {
+        return 1;
     }
     if l.not_assessable() {
         return 5;
