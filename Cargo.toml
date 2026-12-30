@@ -18,7 +18,7 @@ publish = false
 flate2 = { version = "1.1", default-features = false, features = ["zlib-rs", "runtime_detection"] }
 lexopt = "0.3"
 noodles-cram = "0.102"
-noodles-fasta = "0.68"
+noodles-fasta = "0.69"
 noodles-sam = "0.93"
 noodles-bam = "0.98"
 noodles-core = "0.21"
