@@ -158,6 +158,7 @@ fn copy_bam_record(src: &BamRecord, dst: &mut BamRecord) {
         seq,
         qual,
         hp,
+        ps,
         rq,
         has_sa,
         nm,
@@ -170,12 +171,13 @@ fn copy_bam_record(src: &BamRecord, dst: &mut BamRecord) {
     (dst.next_ref_id, dst.next_pos0, dst.tlen) = (*next_ref_id, *next_pos0, *tlen);
     (
         dst.hp,
+        dst.ps,
         dst.rq,
         dst.has_sa,
         dst.nm,
         dst.dx,
         dst.mean_cpg_methylation,
-    ) = (*hp, *rq, *has_sa, *nm, *dx, *mean_cpg_methylation);
+    ) = (*hp, *ps, *rq, *has_sa, *nm, *dx, *mean_cpg_methylation);
     dst.qname.clear();
     dst.qname.extend_from_slice(qname);
     dst.cigar.clear();

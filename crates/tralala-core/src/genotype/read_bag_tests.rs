@@ -181,3 +181,35 @@ fn absent_optional_fields_stay_absent() {
         assert_eq!(cleared.cpg_meth, None);
     }
 }
+
+/// `HP` 1 of another phase set may be either copy: only the main set's tags are kept.
+#[test]
+fn haplotags_of_a_minor_phase_set_are_dropped() {
+    let held = |hp: Option<u8>, ps: u32| {
+        let r = RawReadRecord {
+            hp,
+            ..read(b"o", b"ACGT", &[30; 4], &[0x40])
+        };
+        HeldRead::new(r).with_phase_set(std::num::NonZeroU32::new(ps))
+    };
+    let tags = |reads: &[(Option<u8>, u32)]| {
+        let mut bag = ReadBag::default();
+        for &(hp, ps) in reads {
+            bag.push_held(held(hp, ps));
+        }
+        let recs = bag.to_records();
+        recs.iter().map(|r| r.hp).collect::<Vec<_>>()
+    };
+    // Untagged reads do not vote; a tie goes to the lowest set.
+    let mixed = [
+        (Some(1), 9),
+        (Some(2), 9),
+        (Some(1), 5),
+        (None, 5),
+        (None, 5),
+    ];
+    assert_eq!(tags(&mixed), [Some(1), Some(2), None, None, None]);
+    assert_eq!(tags(&[(Some(1), 9), (Some(2), 5)]), [None, Some(2)]);
+    // Tags without `PS` are one set.
+    assert_eq!(tags(&[(Some(1), 0), (Some(2), 0)]), [Some(1), Some(2)]);
+}

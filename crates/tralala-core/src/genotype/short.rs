@@ -432,9 +432,12 @@ pub(crate) fn genotype_short_locus_windowed(
         short_class_guard::partial_class_flags(&call.alleles, voted.as_deref(), (&branches, locus));
     call.str_flags.extend(advisory);
     short_mosaic::write_mosaic(&mut call, mosaic, (locus, &branches));
-    call.sum_repcn_ci = ridge.sum_repcn_ci;
-    call.both_alleles_ge = ridge.both_alleles_ge;
-    call.capture_lower_bound = ridge.capture_lb;
+    // A no-call has no allele these could describe.
+    if !call.alleles.is_empty() {
+        call.sum_repcn_ci = ridge.sum_repcn_ci;
+        call.both_alleles_ge = ridge.both_alleles_ge;
+        call.capture_lower_bound = ridge.capture_lb;
+    }
     no_reads::flag_low_support(&mut call, (post.gq_exact, total_pirr), &frags);
     no_reads::flag_thin_evidence(&mut call);
     super::pool_only::capture_not_assessable(&mut call, &cn_prof, (total_pirr, job, &frags));

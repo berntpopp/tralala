@@ -150,6 +150,8 @@ fn tsv(call: LocusCall) -> Result<String, Box<dyn std::error::Error>> {
 
 /// A no-call: `NotAssessable` with `THIN_EVIDENCE` when the locus has reads (ws-48).
 fn assert_no_reads(call: LocusCall) -> TestResult {
+    let ridge = (call.sum_repcn_ci, call.both_alleles_ge);
+    assert_eq!((ridge, call.capture_lower_bound), ((None, None), false));
     assert!(call.alleles.is_empty(), "{:?}", call.alleles);
     assert_eq!(call.gq, 0);
     let rc = call.read_counts;

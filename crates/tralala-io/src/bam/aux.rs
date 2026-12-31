@@ -1,6 +1,7 @@
-//! Single-pass `BAM` auxiliary tag decoder (`CG:B,I`, `HP`, `rq`, `NM`, `dx`, `MN`, `SA`, `MM`/`ML` 5mC).
+//! Single-pass `BAM` auxiliary tag decoder (`CG:B,I`, `HP`, `PS`, `rq`, `NM`, `dx`, `MN`, `SA`, `MM`/`ML` 5mC).
 
 use std::ffi::CStr;
+use std::num::NonZeroU32;
 
 use tralala_core::num::u64_to_f64;
 use tralala_core::seq::complement_base;
@@ -12,7 +13,7 @@ use crate::error::IoError;
 /// shared with `cram_lite` full-mode tag filtering).
 #[cfg(feature = "cram")]
 pub(crate) const USED_AUX_TAGS: &[[u8; 2]] = &[
-    *b"HP", *b"rq", *b"dx", *b"SA", *b"NM", *b"MN", *b"MM", *b"Mm", *b"ML", *b"Ml", *b"CG",
+    *b"HP", *b"PS", *b"rq", *b"dx", *b"SA", *b"NM", *b"MN", *b"MM", *b"Mm", *b"ML", *b"Ml", *b"CG",
 ];
 
 #[derive(Default)]
@@ -24,6 +25,7 @@ struct RawModTags<'a> {
 
 pub(super) fn decode_aux_block(aux: &[u8], rec: &mut BamRecord, lite: bool) -> Result<(), IoError> {
     rec.hp = None;
+    rec.ps = None;
     rec.rq = None;
     rec.dx = None;
     rec.has_sa = false;
@@ -114,6 +116,8 @@ fn record_int_tag(
         rec.nm = u32::try_from(int_val).ok();
     } else if !lite && tag == *b"HP" {
         rec.hp = u8::try_from(int_val).ok();
+    } else if !lite && tag == *b"PS" {
+        rec.ps = u32::try_from(int_val).ok().and_then(NonZeroU32::new);
     } else if !lite && tag == *b"MN" {
         mod_tags.mn_len = Some(int_val);
     }

@@ -46,7 +46,7 @@ and 10,000 for amplicon and Cas9; `0` means no cap.
 
 ## Haplotags
 
-For best results, haplotag the reads with a read-backed phasing tool before calling. tralala uses `HP` tags 1
+For best results, haplotag the reads with a read-backed phasing tool before calling. Where a locus has reads of several phase sets (`PS`), only the tags of the set with the most reads count. tralala uses `HP` tags 1
 and 2 to separate the two copies. Without tags, it uses heterozygous SNVs in the flanks or, failing that, read
 lengths and measured slip rates (`long_slip`).
 

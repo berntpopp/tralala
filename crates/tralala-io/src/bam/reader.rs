@@ -268,10 +268,10 @@ impl BamIndexedReader {
         let path = bam_path.as_ref();
         let found = crate::bai::usable_index(path)?;
         let file = File::open(path)?;
-        let reader = Self {
-            index_note: found.note,
-            ..Self::from_parts(file, found.index)?
-        };
+        let mut reader = Self::from_parts(file, found.index)?;
+        let counts = (reader.index.num_refs(), reader.header.contigs().len());
+        let note = || crate::bai::contig_note(&found.path, counts);
+        reader.index_note = found.note.or_else(note);
         cache_bam_index(path, &reader.index);
         Ok(reader)
     }
