@@ -32,6 +32,9 @@ use crate::provenance::Provenance;
 use crate::run::{inputs_line, print_notes, read_paths};
 use crate::sinks::harvested_label;
 
+#[path = "sex_probe.rs"]
+mod sex_probe;
+use sex_probe::{SexProbe, pick_spread, probe_sex_widening};
 #[path = "bed_stream.rs"]
 mod bed_stream;
 pub(crate) use bed_stream::try_run_lr_streamed_bed;
@@ -43,9 +46,6 @@ const LR_READ_SUBBATCH_HIFI: usize = 256;
 /// Max `ReadBag`s held simultaneously during ONT/CLR harvest+genotype sub-batches (~35 MB packed,
 /// wide enough for barrier-free container-major `CRAM` workers while keeping RSS `< 1.5 GB`).
 const LR_READ_SUBBATCH_LONG: usize = 128;
-
-/// Maximum loci sampled per class (`Autosome`, non-PAR `chrX`) for upfront `--sex auto` probing.
-const SEX_PROBE_PER_CLASS: usize = 48;
 
 /// Strict regime guard: 1-pass chunked streaming is permitted ONLY for long-read chemistries
 /// with junction routing disabled (NEVER short reads or `--no-irr-sinks` paired WGS).
@@ -61,32 +61,6 @@ pub(super) fn resolved_batch_size() -> usize {
         .and_then(|s| s.parse::<usize>().ok())
         .filter(|&n| n > 0)
         .unwrap_or(LR_BATCH_SIZE)
-}
-
-pub(crate) fn strided_pick(indices: &[usize], limit: usize) -> Vec<usize> {
-    if indices.len() <= limit {
-        return indices.to_vec();
-    }
-    #[expect(clippy::integer_division, reason = "deterministic even stride")]
-    (0..limit)
-        .map(|k| indices[k * indices.len() / limit])
-        .collect()
-}
-
-/// Selects up to 96 evenly strided autosome + non-PAR `chrX` loci for upfront `--sex auto` probe.
-pub(crate) fn select_sex_probe_loci(loci: &[LocusSpec], p: &SexInferenceParams) -> Vec<LocusSpec> {
-    let (mut auto, mut chr_x) = (Vec::new(), Vec::new());
-    for (i, l) in loci.iter().enumerate() {
-        match l.chrom_class {
-            ChromClass::Autosome => auto.push(i),
-            ChromClass::X if l.start0 >= p.x_par1_end && l.end <= p.x_par2_start => chr_x.push(i),
-            _ => {}
-        }
-    }
-    let mut picked = strided_pick(&auto, SEX_PROBE_PER_CLASS);
-    picked.extend(strided_pick(&chr_x, SEX_PROBE_PER_CLASS));
-    picked.sort_unstable();
-    picked.into_iter().map(|i| loci[i].clone()).collect()
 }
 
 pub(crate) fn locus_sort_key<'a>(
@@ -394,17 +368,18 @@ fn probe_sex_and_unpaired(
     env: &BatchEnv<'_>,
     session: &mut LongReadSession,
     loci: &[LocusSpec],
-) -> Result<(Option<(Karyotype, f64)>, bool), String> {
+) -> Result<SexProbe, String> {
     let model = env.short_model;
     let fallback = session.sex_counts.is_none_or(|c| c.infer(&model.sex).1);
     let win = model.sink_fetch_window_bp;
     if env.args.sex == SexArg::Auto && fallback {
-        let probe = select_sex_probe_loci(loci, &model.sex);
-        if !probe.is_empty() {
-            return env
-                .pool
-                .install(|| session.probe_sex_from_loci(&probe, env.fasta, &model.sex, win))
-                .map_err(|e| format!("sex probe harvest failed: {e}"));
+        let at = || loci.iter().map(|l| (l.chrom_class, l.start0, l.end));
+        let pick = |limit| {
+            let picked = pick_spread(at(), &model.sex, limit);
+            Ok(picked.into_iter().map(|i| loci[i].clone()).collect())
+        };
+        if let Some(found) = probe_sex_widening(env, session, pick)? {
+            return Ok(found);
         }
     }
     if !loci.is_empty() {

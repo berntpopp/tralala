@@ -20,7 +20,8 @@ use tralala_io::harvest::{LongReadSession, SinkSweep, resolve_fasta_contig_name}
 
 use super::{
     BatchAccum, BatchEnv, StreamCtx, begin_lr_stream, finish_lr_outputs, locus_sort_key,
-    open_lr_session, resolved_batch_size, run_one_chunk, strided_pick,
+    open_lr_session, resolved_batch_size, run_one_chunk,
+    sex_probe::{SexProbe, pick_spread, probe_sex_widening},
 };
 use crate::catalog::SourceFile;
 use crate::cli::{CatalogFormat, SexArg};
@@ -29,7 +30,6 @@ use crate::provenance::{InputFile, Provenance, RunSources};
 use crate::sinks::reference_build;
 
 const READ_COALESCE_GAP_BYTES: u64 = 4_096;
-const SEX_PROBE_PER_CLASS: usize = 48;
 
 #[derive(Clone, Copy, Debug)]
 struct BedEntry {
@@ -122,10 +122,14 @@ impl StreamedBedCatalog {
     pub(crate) fn select_probe_loci(
         &mut self,
         sex_p: &SexInferenceParams,
-        need_sex: bool,
+        sex_limit: Option<usize>,
     ) -> Result<Vec<LocusSpec>, String> {
-        let indices = if need_sex {
-            pick_sex_indices(&self.entries, &self.contig_classes, sex_p)
+        let indices = if let Some(limit) = sex_limit {
+            let loci = self.entries.iter().map(|e| {
+                let class = self.contig_classes.get(e.contig_rank as usize).copied();
+                (class.unwrap_or(ChromClass::Autosome), e.start0, e.end())
+            });
+            pick_spread(loci, sex_p, limit)
         } else {
             (0..self.entries.len().min(16)).collect()
         };
@@ -179,31 +183,6 @@ impl StreamedBedCatalog {
         };
         res.map_err(|e| format!("catalog parse error in '{}': {e}", self.path.display()))
     }
-}
-
-fn pick_sex_indices(
-    entries: &[BedEntry],
-    classes: &[ChromClass],
-    sex_p: &SexInferenceParams,
-) -> Vec<usize> {
-    let (mut auto, mut chr_x) = (Vec::new(), Vec::new());
-    for (i, e) in entries.iter().enumerate() {
-        let cls = classes
-            .get(e.contig_rank as usize)
-            .copied()
-            .unwrap_or(ChromClass::Autosome);
-        match cls {
-            ChromClass::Autosome => auto.push(i),
-            ChromClass::X if e.start0 >= sex_p.x_par1_end && e.end() <= sex_p.x_par2_start => {
-                chr_x.push(i);
-            }
-            _ => {}
-        }
-    }
-    let mut picked = strided_pick(&auto, SEX_PROBE_PER_CLASS);
-    picked.extend(strided_pick(&chr_x, SEX_PROBE_PER_CLASS));
-    picked.sort_unstable();
-    picked
 }
 
 fn sniff_bed_format(
@@ -633,21 +612,25 @@ fn probe_streamed_bed(
     env: &BatchEnv<'_>,
     session: &mut LongReadSession,
     bed: &mut StreamedBedCatalog,
-) -> Result<(Option<(Karyotype, f64)>, bool), String> {
+) -> Result<SexProbe, String> {
     let model = env.short_model;
     let fallback = session.sex_counts.is_none_or(|c| c.infer(&model.sex).1);
     let need_sex = env.args.sex == SexArg::Auto && fallback;
-    let probe = bed.select_probe_loci(&model.sex, need_sex)?;
+    if need_sex {
+        let pick = |limit| bed.select_probe_loci(&model.sex, Some(limit));
+        return Ok(probe_sex_widening(env, session, pick)?.unwrap_or((None, false)));
+    }
+    let probe = bed.select_probe_loci(&model.sex, None)?;
     if probe.is_empty() {
         return Ok((None, false));
     }
-    let (by_depth, has_paired) = env
+    let (_, has_paired) = env
         .pool
         .install(|| {
             session.probe_sex_from_loci(&probe, env.fasta, &model.sex, model.sink_fetch_window_bp)
         })
-        .map_err(|e| format!("sex/regime probe harvest failed: {e}"))?;
-    Ok((need_sex.then_some(by_depth).flatten(), has_paired))
+        .map_err(|e| format!("read regime probe failed: {e}"))?;
+    Ok((None, has_paired))
 }
 
 fn execute_bed_stream<W: Write>(

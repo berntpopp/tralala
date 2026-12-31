@@ -35,6 +35,8 @@ use single::{
     censored_confirms, flag_censored_size, flag_single_read_allele, homozygous_or_single_read,
     long_scratch,
 };
+#[path = "long_part_unit.rs"]
+mod part_unit;
 #[path = "long_reduce.rs"]
 mod reduce;
 use reduce::{distinct_long_records, thin_long_reads};
@@ -494,6 +496,27 @@ pub(crate) fn genotype_long_locus(job: &LocusJob<'_>, profile: &SampleProfile) -
     call
 }
 
+/// The solved alleles made ready to report: a somatic SD on all or none, part units kept, sorted.
+fn settle_alleles(
+    alleles: &mut [CalledAllele],
+    spanning: &[SpanningLongObs],
+    job: &LocusJob<'_>,
+    profile: &SampleProfile,
+) {
+    if alleles.iter().any(|a| a.somatic_sd.is_some()) {
+        for a in alleles.iter_mut() {
+            a.somatic_sd.get_or_insert(0.0);
+        }
+    }
+    part_unit::keep_part_units(
+        alleles,
+        spanning,
+        (job.locus, &profile.short_model),
+        &mut long_scratch(profile, job),
+    );
+    sort_coupled_alleles(alleles);
+}
+
 fn long_locus_call(job: &LocusJob<'_>, profile: &SampleProfile) -> LocusCall {
     if job.ploidy == 0 {
         return job.empty_call();
@@ -501,7 +524,7 @@ fn long_locus_call(job: &LocusJob<'_>, profile: &SampleProfile) -> LocusCall {
     if let Some(call) = genotype_reduced_long_reads(job, profile) {
         return call;
     }
-    let (mut spanning, censored) = extract_long_observations(job, profile);
+    let (mut spanning, censored, unread) = extract_long_observations(job, profile);
     populate_flank_snv_calls(job.reads, &mut spanning, job.locus, job.ref_ctx);
 
     let (mut alleles, gq, phase_opt, haploid_mosaic) = if spanning.is_empty() {
@@ -515,12 +538,7 @@ fn long_locus_call(job: &LocusJob<'_>, profile: &SampleProfile) -> LocusCall {
         (a, q, Some(p), None)
     };
 
-    if alleles.iter().any(|a| a.somatic_sd.is_some()) {
-        for a in &mut alleles {
-            a.somatic_sd.get_or_insert(0.0);
-        }
-    }
-    sort_coupled_alleles(&mut alleles);
+    settle_alleles(&mut alleles, &spanning, job, profile);
     let (gq, gq_flags) = profile.short_model.long_gq.apply_caps(
         gq,
         (job.locus, profile.tech),
@@ -553,7 +571,7 @@ fn long_locus_call(job: &LocusJob<'_>, profile: &SampleProfile) -> LocusCall {
         &mut call,
         job,
         (&spanning, &censored),
-        haploid_mosaic,
+        (haploid_mosaic, phase_opt.as_ref(), unread),
         profile,
     );
     single::with_evidence(call, (&spanning, &censored, phase_opt.as_ref()), profile)
@@ -563,7 +581,7 @@ fn finalize_long_flags(
     call: &mut LocusCall,
     job: &LocusJob<'_>,
     (spanning, censored): (&[SpanningLongObs], &[CensoredLongObs]),
-    haploid_mosaic: Option<(CalledAllele, f64)>,
+    (haploid_mosaic, phase, unread): (Option<(CalledAllele, f64)>, Option<&PhaseAssignment>, usize),
     profile: &SampleProfile,
 ) {
     let confirmed = censored_confirms(&call.alleles, censored, spanning.len());
@@ -575,7 +593,7 @@ fn finalize_long_flags(
     if let Some((minor, frac)) = haploid_mosaic {
         second_allele::push_haploid_mosaic(call, &minor, frac, job.locus);
     }
-    second_allele::review(call, job, (spanning, censored), profile);
+    second_allele::review(call, job, (spanning, censored, phase, unread), profile);
 }
 
 #[cfg(test)]

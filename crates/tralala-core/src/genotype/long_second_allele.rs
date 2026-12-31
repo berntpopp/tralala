@@ -16,7 +16,7 @@ use super::{
     CensoredLongObs, call_spanning_cluster, long_scratch, past_call, rescue_censored_allele,
 };
 use crate::genotype::calibrate::SampleProfile;
-use crate::genotype::long_phase::{SpanningLongObs, tech_unit_sd};
+use crate::genotype::long_phase::{PhaseAssignment, SpanningLongObs, tech_unit_sd};
 use crate::genotype::params::ShortModelParams;
 use crate::genotype::types::{AssayMode, CalledAllele, LocusCall, LocusJob, TechMode};
 use crate::num::{exact_binomial_tail_ln, u32_to_f64, usize_to_f64};
@@ -29,8 +29,11 @@ pub(crate) const SECOND_COPY_FLAG: &str = "SECOND_COPY_UNSEEN";
 /// `STR_FLAGS` value of a one-allele call whose haplotagged reads are almost all one haplotype.
 pub(crate) const MISSING_HAPLOTYPE_FLAG: &str = "HAPLOTYPE_MISSING";
 
-/// `VCF` header lines of the three flags, each written when a call carries it.
-const FLAG_META: [(&str, &str); 3] = [
+/// `STR_FLAGS` value of a one-allele call beside many reads across the locus without its repeat.
+pub(crate) const UNREAD_FLAG: &str = "READS_WITHOUT_REPEAT";
+
+/// `VCF` header lines of the four flags, each written when a call carries it.
+const FLAG_META: [(&str, &str); 4] = [
     (
         SECOND_ALLELE_FLAG,
         "##tralala_str_flag=<ID=SECOND_ALLELE_SUSPECT,Description=\"Long reads: one allele is called, but as many reads as an undersampled heterozygote could give (long_second_allele.min_het_p) span a clearly different length or end inside a clearly longer repeat; when that allele would change STR_ZYG, STR_ZYG is inconclusive and FILTER is LowSupport\">",
@@ -42,6 +45,10 @@ const FLAG_META: [(&str, &str); 3] = [
     (
         MISSING_HAPLOTYPE_FLAG,
         "##tralala_str_flag=<ID=HAPLOTYPE_MISSING,Description=\"Long reads: one allele is called and the haplotagged (HP) reads are almost all of one haplotype, less often than chance (long_second_allele.missing_hap_max_p) for two sampled copies: possible allele dropout or a deletion\">",
+    ),
+    (
+        UNREAD_FLAG,
+        "##tralala_str_flag=<ID=READS_WITHOUT_REPEAT,Description=\"Long reads: one allele is called, but at least long_second_allele.max_unread_share of the uniquely placed reads across the locus show no readable repeat (deleted with its flank edges, or replaced or interrupted by other sequence), so an allele may be left out: GQ capped under the PASS floor, a STR_ZYG that needs both copies inconclusive\">",
     ),
 ];
 
@@ -67,7 +74,8 @@ pub struct LongSecondAlleleParams {
     /// this probability (`0.01`): one read of up to 10, two of up to 38, five of 60, 80 of 500.
     pub min_het_p: f64,
     /// Share of the reads a second allele is expected to give when one read shows it (`0.5`, an
-    /// even het): a lone read may be a chimera, so it counts at low depth only.
+    /// even het): a lone read may be a chimera, so it counts at low depth only. Also for two or
+    /// more reads two to a few units away, a length sampled like the other's.
     pub one_read_share: f64,
     /// ... and when two or more do (`0.2`: expansions are under-sampled, by `PCR`, by read length
     /// and in mapping, and two reads do not agree on a chimera by chance).
@@ -84,6 +92,14 @@ pub struct LongSecondAlleleParams {
     /// ... and at least this share of the locus's reads tagged (`0.8`: untagged reads may be the
     /// other haplotype's, or the locus lies in a run of homozygosity).
     pub missing_hap_min_tagged: f64,
+    /// Share of the reads across the locus that may show no readable repeat beside a one-allele
+    /// call (`0.2`; one read always may): from there on they may be the other allele's.
+    pub max_unread_share: f64,
+    /// Flank such a read must be aligned over on both sides to count (`100` bp).
+    pub min_crossing_flank_bp: u64,
+    /// Units from the other reads' median at which two or more reads the phaser splits off are
+    /// no one-unit stutter (`2`).
+    pub near_sep_units: u32,
 }
 
 impl LongSecondAlleleParams {
@@ -98,6 +114,9 @@ impl LongSecondAlleleParams {
         missing_hap_max_p: 0.001,
         missing_hap_max_share: 0.1,
         missing_hap_min_tagged: 0.8,
+        max_unread_share: 0.2,
+        min_crossing_flank_bp: 100,
+        near_sep_units: 2,
     };
 
     /// Validation rules.
@@ -120,8 +139,14 @@ impl LongSecondAlleleParams {
                 share(self.one_read_share) && share(self.few_reads_share),
             ),
             (
-                "long_second_allele.missing_hap_max_share, missing_hap_min_tagged in [0, 1]",
-                prob(self.missing_hap_max_share) && prob(self.missing_hap_min_tagged),
+                "long_second_allele.missing_hap_max_share, missing_hap_min_tagged, max_unread_share in [0, 1]",
+                [
+                    self.missing_hap_max_share,
+                    self.missing_hap_min_tagged,
+                    self.max_unread_share,
+                ]
+                .map(prob)
+                    == [true; 3],
             ),
         ]
     }
@@ -286,6 +311,39 @@ fn left_out<'a>(
     })
 }
 
+/// The minority of a heterozygous phase split that [`super::support`] refused, when an even het
+/// (`one_read_share`: lengths this close are sampled alike) could have given that few reads: two
+/// or more, all to one side of the others' median and at least `near_sep_units` from it. The
+/// phaser tells two alleles from noise by likelihood, so they need no gap as wide as
+/// [`gap_split`]'s (HTT 35/39 with 10 + 2 reads).
+fn refused_split<'a>(
+    spanning: &'a [SpanningLongObs],
+    phase: Option<&PhaseAssignment>,
+    p: &ShortModelParams,
+) -> Option<Suspect<'a>> {
+    let phase = phase.filter(|x| x.is_heterozygous)?;
+    let (mut minor, mut major): (Vec<_>, Vec<_>) =
+        (spanning.iter().zip(&phase.resp_h0)).partition(|&(_, &r0)| r0 >= 0.5);
+    if minor.len() > major.len() {
+        std::mem::swap(&mut minor, &mut major);
+    }
+    let units = |c: &[(&SpanningLongObs, &f64)]| {
+        let mut u: Vec<u32> = c.iter().map(|(o, _)| o.decomp.repcn).collect();
+        u.sort_unstable();
+        u
+    };
+    let (few, rest) = (units(&minor), units(&major));
+    let mid = *rest.get(rest.len() >> 1)?;
+    let sep = p.long_second_allele.near_sep_units;
+    let apart = few.iter().all(|&u| u >= mid + sep) || few.iter().all(|&u| u + sep <= mid);
+    let q = &p.long_second_allele;
+    let p_even = at_most_p(few.len(), spanning.len(), q.one_read_share);
+    (q.enabled && few.len() >= 2 && apart && p_even >= q.min_het_p).then(|| Suspect {
+        spanning: minor.into_iter().map(|(o, _)| o).collect(),
+        censored: Vec::new(),
+    })
+}
+
 /// Calls the allele formed by `suspect`'s left-out spanning or censored reads.
 fn suspect_allele(
     suspect: &Suspect<'_>,
@@ -359,16 +417,22 @@ pub(super) fn push_haploid_mosaic(
 fn flag_left_out(
     call: &mut LocusCall,
     job: &LocusJob<'_>,
-    reads: (&[SpanningLongObs], &[CensoredLongObs]),
+    (spanning, censored, phase): (
+        &[SpanningLongObs],
+        &[CensoredLongObs],
+        Option<&PhaseAssignment>,
+    ),
     profile: &SampleProfile,
 ) {
+    let reads = (spanning, censored);
     let Some(called) = call.alleles.first().filter(|a| super::single::spanned(a)) else {
         return;
     };
-    let suspects: Vec<Suspect<'_>> = [true, false]
+    let mut suspects: Vec<Suspect<'_>> = [true, false]
         .into_iter()
         .filter_map(|longer| left_out((called, job.ploidy, longer), reads, profile))
         .collect();
+    suspects.extend(refused_split(spanning, phase, &profile.short_model));
     if suspects.is_empty() {
         return;
     }
@@ -415,7 +479,7 @@ fn snvs_show_both(spanning: &[SpanningLongObs], min_reads: usize) -> bool {
 fn flag_second_copy(
     call: &mut LocusCall,
     job: &LocusJob<'_>,
-    (hp, spanning): (&[Option<u8>], &[SpanningLongObs]),
+    (hp, spanning, unread): (&[Option<u8>], &[SpanningLongObs], bool),
     p: &ShortModelParams,
 ) {
     let Some(spec) = job.locus.clinical.as_ref().filter(|_| job.ploidy >= 2) else {
@@ -434,7 +498,7 @@ fn flag_second_copy(
     let both_seen = of(1).min(of(2)) >= min_reads || snvs_show_both(spanning, min_reads);
     let q = &p.long_second_allele;
     let too_few = !both_seen && 0.5_f64.powf(usize_to_f64(hp.len())) > q.max_one_copy_p;
-    if needs_both && (too_few || one_haplotype_read(hp, q)) {
+    if needs_both && (unread || too_few || one_haplotype_read(hp, q)) {
         call.str_flags.push(SECOND_COPY_FLAG.to_owned());
         call.str_zyg = Some("inconclusive".to_owned());
     }
@@ -456,7 +520,12 @@ fn haplotype_missing(hp: &[Option<u8>], q: &LongSecondAlleleParams) -> bool {
 pub(super) fn review(
     call: &mut LocusCall,
     job: &LocusJob<'_>,
-    (spanning, censored): (&[SpanningLongObs], &[CensoredLongObs]),
+    (spanning, censored, phase, unread): (
+        &[SpanningLongObs],
+        &[CensoredLongObs],
+        Option<&PhaseAssignment>,
+        usize,
+    ),
     profile: &SampleProfile,
 ) {
     let q = &profile.short_model.long_second_allele;
@@ -464,11 +533,17 @@ pub(super) fn review(
     if !q.enabled || call.alleles.is_empty() || !call.alleles.windows(2).all(same) {
         return;
     }
-    flag_left_out(call, job, (spanning, censored), profile);
+    flag_left_out(call, job, (spanning, censored, phase), profile);
+    let crossing = usize_to_f64(spanning.len() + censored.len() + unread);
+    let unread = unread >= 2 && usize_to_f64(unread) >= q.max_unread_share * crossing;
+    if unread {
+        call.str_flags.push(UNREAD_FLAG.to_owned());
+        call.gq = call.gq.min(profile.short_model.long_gq.ambiguous_gq);
+    }
     let hp: Vec<Option<u8>> = (spanning.iter().map(|o| o.hp))
         .chain(censored.iter().map(|c| c.hp))
         .collect();
-    flag_second_copy(call, job, (&hp, spanning), &profile.short_model);
+    flag_second_copy(call, job, (&hp, spanning, unread), &profile.short_model);
     if job.ploidy >= 2 && haplotype_missing(&hp, q) {
         call.str_flags.push(MISSING_HAPLOTYPE_FLAG.to_owned());
     }

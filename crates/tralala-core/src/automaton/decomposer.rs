@@ -39,6 +39,9 @@ pub struct LongConsensusParams {
     /// unit before they vote its bases; fewer and the tract's bases stand (`0.5`, a strict
     /// majority; #96: one noisy read decided an `(AGAA)19 AG` edge next to a flank `SNV`).
     pub edge_min_read_share: f64,
+    /// Longest motif whose alleles keep a part unit that most of their reads and the flanks agree
+    /// on (`12`; `MUC1` 60 bp units have their own in-unit indel caller). `0` turns it off.
+    pub part_unit_max_motif_len: u32,
 }
 
 impl LongConsensusParams {
@@ -48,6 +51,7 @@ impl LongConsensusParams {
         block_min_read_share: 0.25,
         pure_run_flank: 3,
         edge_min_read_share: 0.5,
+        part_unit_max_motif_len: 12,
     };
 
     /// Validation rules.

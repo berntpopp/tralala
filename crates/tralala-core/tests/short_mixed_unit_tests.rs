@@ -355,3 +355,17 @@ fn mixed_unit_consensus_keeps_bases_between_unit_spans() -> TestResult {
     assert!(bad.is_empty(), "consensus lengths: {bad:?}");
     Ok(())
 }
+
+/// Alleles past the read length, which no read encloses, are sized at 5 bp per `TAAAA` unit,
+/// not at the motif alphabet's mean of 4.
+#[test]
+fn unenclosed_mixed_unit_alleles_are_sized_by_the_primary_motif() -> TestResult {
+    for seed in 1..=3 {
+        let got = call((50, 50), seed)?;
+        assert!(
+            got.iter().all(|c| c.abs_diff(50) <= 5),
+            "seed {seed}: {got:?}"
+        );
+    }
+    Ok(())
+}

@@ -27,6 +27,7 @@ mod json_filter_tests;
 mod long_common;
 mod long_dup_class_tests;
 mod long_foreign_repeat_tests;
+mod long_part_unit_tests;
 mod long_pure_tract_tests;
 mod long_second_allele_tests;
 mod no_reads_tests;

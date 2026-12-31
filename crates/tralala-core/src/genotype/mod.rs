@@ -17,6 +17,7 @@ mod edge_chance;
 pub mod expansion_evidence;
 mod flank_depth;
 pub mod flank_realign;
+mod flank_span;
 pub mod fragment;
 mod fragment_anchor;
 mod fragment_span;

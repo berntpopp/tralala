@@ -96,6 +96,9 @@ impl HarvestedDataset {
     }
 }
 
+/// Loci whose reads [`LongReadSession::probe_sex_from_loci`] holds at once.
+const SEX_PROBE_CHUNK: usize = 4_096;
+
 /// `XX`/`XY` and the `chrX`/autosome ratio from the median primary-read depth over each
 /// harvested locus and its flanks, non-PAR `chrX` against autosomes (#76: panels, where the
 /// whole-genome index counts fail); `None` with too few loci carrying reads.
@@ -106,6 +109,15 @@ pub fn infer_sex_from_locus_depth(
     p: &SexInferenceParams,
 ) -> Option<(Karyotype, f64)> {
     let (mut x, mut auto) = (Vec::new(), Vec::new());
+    push_locus_depths((loci, bags), p, (&mut x, &mut auto));
+    p.karyotype_from_locus_depth(&mut x, &mut auto)
+}
+
+fn push_locus_depths(
+    (loci, bags): (&[LocusSpec], &[ReadBag]),
+    p: &SexInferenceParams,
+    (x, auto): (&mut Vec<u32>, &mut Vec<u32>),
+) {
     for (l, bag) in loci.iter().zip(bags) {
         match l.chrom_class {
             ChromClass::Autosome => auto.push(flank_depth(l, bag)),
@@ -115,7 +127,6 @@ pub fn infer_sex_from_locus_depth(
             _ => {}
         }
     }
-    p.karyotype_from_locus_depth(&mut x, &mut auto)
 }
 
 /// Mapped primary reads, neither QC-fail nor duplicate, overlapping `[start0 - flank, end + flank)`: paralog
@@ -552,13 +563,15 @@ impl LongReadSession {
         p: &SexInferenceParams,
         window_bp: u64,
     ) -> Result<(Option<(Karyotype, f64)>, bool), IoError> {
-        let (loci, _) = resolve_loci_with_slabs(probe_loci, fasta, self.effective_tech)?;
-        check_bam_contig_lengths(self.header(), &loci, fasta)?;
-        let bags = self.run_fetch((&loci, None), (AssayMode::Auto, window_bp), None)?;
-        Ok((
-            infer_sex_from_locus_depth(&loci, &bags, p),
-            !all_unpaired(&bags),
-        ))
+        let (mut x, mut auto, mut paired) = (Vec::new(), Vec::new(), false);
+        for chunk in probe_loci.chunks(SEX_PROBE_CHUNK) {
+            let (loci, _) = resolve_loci_with_slabs(chunk, fasta, self.effective_tech)?;
+            check_bam_contig_lengths(self.header(), &loci, fasta)?;
+            let bags = self.run_fetch((&loci, None), (AssayMode::Auto, window_bp), None)?;
+            push_locus_depths((&loci, &bags), p, (&mut x, &mut auto));
+            paired |= !all_unpaired(&bags);
+        }
+        Ok((p.karyotype_from_locus_depth(&mut x, &mut auto), paired))
     }
 
     /// Resolves one outer batch of loci against coalesced shared `<= 4 MiB` `Arc<[u8]>` FASTA slabs.

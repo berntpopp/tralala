@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::{ClassifiedFragments, ClassifyEnv, ClassifySink, EnclosingFrag, in_literal};
 use crate::automaton::{DecompScratch, decompose_slice, decompose_slice_with_branches};
 use crate::genotype::edge_chance::shift_far_llrs;
+use crate::genotype::flank_span::flank_span_bp;
 use crate::genotype::fragment_anchor::{ReadAnchorHit, far_llrs_outside_tract};
 use crate::genotype::motif_tally::counted_unit_chain;
 use crate::genotype::open_end::{OpenEnd, open_end};
@@ -331,6 +332,12 @@ pub(super) fn build_enclosing_frag(
         branch_decomps,
         run_alt: crate::genotype::run_soft::run_alt(hit, bounds, env),
         read_reverse: hit.reverse,
+        flank_span_bp: flank_span_bp(
+            &hit.seq_plus,
+            bounds,
+            (env.locus.start0, env.locus.end),
+            env.ref_ctx,
+        ),
     }
 }
 

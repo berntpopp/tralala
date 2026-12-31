@@ -20,6 +20,12 @@ Releases ship as [GitHub releases](https://github.com/berntpopp/tralala/releases
 - Short reads: calls no longer depend on the row order of the catalogue.
 - Long reads: a catalogue line that does not parse, or a locus past the end of its contig, is reported with its line or ID before any read is fetched.
 - Long reads: spool output beside the destination instead of in the temporary directory, and name the file when a write fails.
+- Short reads: an allele longer or shorter than a whole number of units (`(CTTT)6 C`) is called at its own length and sequence, homozygous or beside another allele, where exact flank bases outside the junctions confirm the length. It was called at the whole-unit length, often `0/0`.
+- Short reads: an allele no read encloses at a locus of mixed unit lengths (*SAMD12* `TAAAA`/`TGAAA`/`TAA`) is sized at the primary motif's length per unit, not the mean of the motifs (25% too many units).
+- Long reads: an allele longer or shorter than a whole number of units, of motifs up to 12 bp, is called at its own length and sequence where most of its reads and their flank bases agree on it. The consensus took the reference tract's edge instead (HG002 chr4:15964481 `TTTG` 24/32 bp for 25/32).
+- Long reads: reads across a locus that show no readable repeat (deleted with its flank edges, or interrupted by other sequence) no longer vanish from a one-allele call: from 20% of the reads on it is flagged `READS_WITHOUT_REPEAT`, its `GQ` capped under the `PASS` floor, and a status that needs both copies `inconclusive`.
+- Long reads: two reads of an allele two to four units from the called one (*HTT* 35/39 at 12 reads) set `SECOND_ALLELE_SUSPECT`, and `inconclusive` when that allele would change `STR_ZYG`.
+- Long reads: `--sex auto` on a small panel with a much larger catalogue reads more loci when its first sample of them has too few reads, instead of falling back to `XX`.
 
 ### Maintenance
 - CI: test every push to `main` (a queued run could be cancelled and its code then skipped by the next docs push), run the `full` gate there, and build release archives beside the gate instead of after it.
