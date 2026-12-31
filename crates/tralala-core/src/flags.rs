@@ -5,7 +5,7 @@ use crate::genotype::amplicon_bound::LONGER_READS_FLAG;
 use crate::genotype::expansion_evidence::EXPANSION_EVIDENCE_FLAG;
 use crate::genotype::hemizygous::HEMIZYGOUS_FLAG;
 use crate::genotype::long::second_allele::{
-    MISSING_HAPLOTYPE_FLAG, SECOND_ALLELE_FLAG, SECOND_COPY_FLAG,
+    MISSING_HAPLOTYPE_FLAG, SECOND_ALLELE_FLAG, SECOND_COPY_FLAG, UNREAD_FLAG,
 };
 use crate::genotype::no_reads::THIN_EVIDENCE_FLAG;
 use crate::genotype::par_split::PAR_UNRESOLVED_FLAG;
@@ -19,7 +19,7 @@ use crate::genotype::short::PARTIAL_CLASS_FLAG;
 
 /// Every `STR_FLAGS` name. One ending in `_` is a prefix, completed by a band
 /// (`MOSAIC_PATHOGENIC`) or a class (`PARTIAL_CLASS_PURE`).
-pub const STR_FLAGS: [&str; 25] = [
+pub const STR_FLAGS: [&str; 26] = [
     "CLASS_UNRESOLVED",
     "SINGLE_READ_ALLELE",
     "LOWER_BOUND_SIZE",
@@ -44,6 +44,7 @@ pub const STR_FLAGS: [&str; 25] = [
     SECOND_ALLELE_FLAG,
     SECOND_COPY_FLAG,
     MISSING_HAPLOTYPE_FLAG,
+    UNREAD_FLAG,
     LONGER_READS_FLAG,
 ];
 

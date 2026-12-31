@@ -409,3 +409,76 @@ fn a_haplotagged_allele_under_the_support_floor_is_low_support() -> TestResult {
     assert_plain(&call, "affected");
     Ok(())
 }
+
+/// A second allele of two reads two to four units away, which the phaser tells from noise and
+/// the support rule drops, is flagged and does not leave the other's status alone.
+#[test]
+fn a_refused_near_second_allele_is_flagged_and_not_classified() -> TestResult {
+    for (a, b, n) in [
+        (35, 37, 8),
+        (36, 40, 8),
+        (34, 38, 8),
+        (35, 39, 10),
+        (38, 42, 8),
+    ] {
+        let c = htt(&[(a, n, None), (b, 2, None)], &hifi())?;
+        let both = htt(&[(a, n, None), (b, n, None)], &hifi())?;
+        let case = format!("{a}x{n} {b}x2: {:?} {:?} {}", c.str_flags, c.str_zyg, c.gq);
+        assert!(has(&c, SUSPECT), "{case}");
+        let same = c.str_zyg == both.str_zyg;
+        assert!(
+            same || c.str_zyg.as_deref() == Some("inconclusive"),
+            "{case}"
+        );
+    }
+    // One unit off is noise.
+    let c = htt(&[(20, 10, None), (21, 2, None)], &hifi())?;
+    assert!(!has(&c, SUSPECT), "{:?}", c.str_flags);
+    Ok(())
+}
+
+/// Half the reads carry another allele without a readable repeat: the tract deleted with its
+/// flank edges, or interrupted by 60 other bases. The other allele is no confident homozygote.
+#[test]
+fn reads_across_the_locus_without_its_repeat_are_flagged() -> TestResult {
+    const UNREAD: &str = "READS_WITHOUT_REPEAT";
+    let cag = |n: usize| b"CAG".repeat(n);
+    let win = build_long_window(pack("HD_HTT")?, &cag(20), 5)?;
+    let inserted = [&cag(10)[..], &win.left_flank[300..360], &cag(10)].concat();
+    let call = |other: &dyn Fn(&mut RawReadRecord), bases: &[u8], n: usize| {
+        let reads: Vec<RawReadRecord> = (0..30)
+            .map(|i| {
+                let alt = i < n;
+                let rep = if alt { bases.to_vec() } else { cag(20) };
+                let name = format!("r{i}");
+                let mut r = make_spanning_long_read(name.as_bytes(), &win, &rep, None, (0.999, 35));
+                if alt {
+                    other(&mut r);
+                }
+                r
+            })
+            .collect();
+        genotype_locus(&win.locus, &win.ref_ctx, &reads, &hifi(), None)
+    };
+    let delete = |r: &mut RawReadRecord| {
+        r.seq.drain(1_170..1_280);
+        r.qual.drain(1_170..1_280);
+        r.cigar_ops = vec![1_170 << 4, 110 << 4 | 2, 1_180 << 4];
+    };
+    for (c, what) in [
+        (call(&delete, &cag(20), 15), "deleted"),
+        (call(&|_| (), &inserted, 15), "inserted"),
+    ] {
+        assert!(
+            has(&c, UNREAD) && c.gq < 10,
+            "{what}: {:?} {}",
+            c.str_flags,
+            c.gq
+        );
+        assert_eq!(c.str_zyg.as_deref(), Some("inconclusive"), "{what}");
+    }
+    // A few such reads are chimeras.
+    let c = call(&delete, &cag(20), 3);
+    assert!(!has(&c, UNREAD) && c.gq >= 10, "{:?} {}", c.str_flags, c.gq);
+    Ok(())
+}

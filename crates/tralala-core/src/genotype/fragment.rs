@@ -57,6 +57,8 @@ pub(crate) struct EnclosingFrag {
     pub(crate) run_alt: Option<i32>,
     /// Its sequence was read on the reverse strand (one read; a merged mate pair is `false`).
     pub(crate) read_reverse: bool,
+    /// The tract length its flank words show ([`super::flank_span`]).
+    pub(crate) flank_span_bp: Option<u32>,
 }
 
 /// Non-enclosing mate pair with 5' flank start `u_L` and 3' flank end `u_R`.

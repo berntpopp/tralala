@@ -29,6 +29,8 @@ pub(crate) struct SpanningLongObs {
     pub(crate) hp: Option<u8>,
     pub(crate) cpg_meth: Option<f32>,
     pub(crate) snv_calls: Vec<Option<u8>>,
+    /// The tract length its flank words show ([`crate::genotype::flank_span`]).
+    pub(crate) flank_span_bp: Option<u32>,
     /// Its read evidence when enabled ([`crate::genotype::read_evidence`]).
     pub(crate) ev: Option<crate::genotype::read_evidence::ReadEvidence>,
 }

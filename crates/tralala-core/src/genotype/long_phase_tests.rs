@@ -90,6 +90,7 @@ fn empty_obs(read_idx: usize) -> SpanningLongObs {
         hp: None,
         cpg_meth: None,
         snv_calls: Vec::new(),
+        flank_span_bp: None,
     }
 }
 

@@ -408,6 +408,7 @@ mod tests {
                 ev: None,
                 run_alt: None,
                 read_reverse: *rev,
+                flank_span_bp: None,
             });
         }
         frags

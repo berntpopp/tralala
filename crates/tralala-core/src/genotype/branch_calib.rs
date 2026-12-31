@@ -18,6 +18,8 @@ pub(crate) fn calibrate_branch_offset(
     (locus, frags, p): (&LocusSpec, &ClassifiedFragments, &ShortModelParams),
 ) {
     if mixed {
+        // Too few reads to fit: the primary motif's bp, not the alphabet's mean (FAME1: 4 of 5).
+        branch.unit_bp = locus.primary_motif_len.max(1);
         calibrate_mixed_unit_branch(branch, b_idx, frags);
     } else if b_idx == 0
         && branch.unit_bp == locus.primary_motif_len

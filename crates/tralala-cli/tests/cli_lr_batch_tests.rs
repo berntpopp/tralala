@@ -543,3 +543,66 @@ fn streamed_outputs_match_monolithic_with_adversarial_sample_name() -> TestResul
     let _ = std::fs::remove_dir_all(&dir);
     Ok(())
 }
+
+/// Catalogue loci the panel does not cover must not change the inferred sex.
+#[test]
+fn uncovered_loci_do_not_change_auto_sex() -> TestResult {
+    if !samtools_ready("uncovered_loci_do_not_change_auto_sex")? {
+        return Ok(());
+    }
+    let dir = std::env::temp_dir().join(format!("tralala_sexdil_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let fix = build_multicontig_fixture(&dir)?;
+    let row = |c: &str, s: usize, id: &str| {
+        format!("{c}\t{s}\t{}\tID={id};MOTIFS=CAG;STRUC=(CAG)n\n", s + 45)
+    };
+    let mut panel = String::new();
+    for s in [3_000, 9_000, 15_000, 21_000, 27_000, 33_000] {
+        panel += &row("chr1", s, &format!("a{s}"));
+    }
+    panel += &(row("chrX", 3_000, "x1") + &row("chrX", 9_000, "x2"));
+    // 600 more loci on a contig without a read.
+    let seq = make_flank(620_000, 77);
+    let fa = std::fs::read_to_string(&fix.fa)?;
+    let off = fa.len() + 6;
+    let full = [fa.as_bytes(), b">chr3\n", &seq, b"\n"].concat();
+    std::fs::write(&fix.fa, full)?;
+    let fai = dir.join("ref.fa.fai");
+    let text = std::fs::read_to_string(&fai)?;
+    std::fs::write(&fai, format!("{text}chr3\t620000\t{off}\t620000\t620001\n"))?;
+    let mut big = panel.clone();
+    for i in 0..600 {
+        big += &row("chr3", 5_000 + i * 1_000, &format!("e{i}"));
+    }
+    let mut sexes = Vec::new();
+    for text in [panel, big] {
+        let (cat, vcf) = (dir.join("p.trgt.bed"), dir.join("o.vcf"));
+        std::fs::write(&cat, text)?;
+        let out = Command::new(env!("CARGO_BIN_EXE_tralala"))
+            .args(["call", "--tech", "hifi", "-r"])
+            .arg(&fix.bam)
+            .arg("-f")
+            .arg(&fix.fa)
+            .arg("-c")
+            .arg(&cat)
+            .arg("--model-params")
+            .arg(&fix.params)
+            .arg("-o")
+            .arg(&vcf)
+            .output()?;
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let v = std::fs::read_to_string(&vcf)?;
+        sexes.extend(
+            v.lines()
+                .find(|l| l.starts_with("##tralala_sex"))
+                .map(str::to_owned),
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(sexes[0], sexes[1]);
+    Ok(())
+}

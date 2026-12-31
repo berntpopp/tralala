@@ -30,6 +30,7 @@ fn obs(read_idx: usize, units: u32, period: u32) -> SpanningLongObs {
         hp: None,
         cpg_meth: None,
         snv_calls: Vec::new(),
+        flank_span_bp: None,
     }
 }
 
@@ -313,6 +314,7 @@ fn flank_snv_calls_suppress_false_het_on_untagged_hom() {
         .iter()
         .map(|o| SpanningLongObs {
             snv_calls: Vec::new(),
+            flank_span_bp: None,
             ..o.clone()
         })
         .collect();

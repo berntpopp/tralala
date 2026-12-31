@@ -5,8 +5,9 @@ use std::collections::BTreeMap;
 use crate::automaton::DecompScratch;
 use crate::catalog::LocusSpec;
 use crate::genotype::calibrate::SampleProfile;
+use crate::genotype::flank_span::confirmed_lengths;
 use crate::genotype::fragment::{
-    ClassifiedFragments, FlankingPartialFrag, reconcile_and_classify_short_capped,
+    ClassifiedFragments, EnclosingFrag, FlankingPartialFrag, reconcile_and_classify_short_capped,
     scale_ultra_deep_cn_inputs,
 };
 use crate::genotype::ln_product::ln_irr_count;
@@ -272,6 +273,34 @@ fn reported_repcn(
         .unwrap_or(map_c);
     (c, (lo.min(c), hi.max(c)))
 }
+/// Per MAP allele on a branch of one unit length, the length its reads and their flanks agree on
+/// ([`confirmed_lengths`]).
+fn own_lengths(
+    (post, tbl): (&PosteriorSummary, &ModelTables),
+    branches: &[ActiveBranch],
+    frags: &ClassifiedFragments,
+    p: &ShortModelParams,
+) -> Vec<Option<u32>> {
+    let called: Vec<(usize, u32)> = (post.map_indices.iter())
+        .map(|&i| {
+            let pt = &tbl.points[i];
+            let b = &branches[pt.branch_idx];
+            let one_unit = b.branch_idx.filter(|_| !b.has_mixed_unit_lengths());
+            (one_unit.unwrap_or(usize::MAX), pt.repcn)
+        })
+        .collect();
+    let votes = |(b_idx, units)| {
+        let at = |e: &&EnclosingFrag| {
+            let d = e.branch_decomps.get(b_idx).copied().flatten();
+            d.is_some_and(|(c, _)| c == units)
+        };
+        (frags.enclosing.iter().filter(at))
+            .filter_map(|e| e.flank_span_bp)
+            .collect()
+    };
+    confirmed_lengths(&called, votes, &p.mc_split)
+}
+
 /// The posterior's MAP alleles with their reported counts, sequence and `MC`.
 fn map_alleles(
     locus: &LocusSpec,
@@ -282,6 +311,7 @@ fn map_alleles(
 ) -> Vec<CalledAllele> {
     let (mut alleles, partials) = (Vec::new(), &frags.flanking_partials);
     let mut keys = Vec::new();
+    let own_bp = own_lengths((post, fine_tbl), branches, frags, &cn_prof.short_model);
     for (slot, &g_idx) in post.map_indices.iter().enumerate() {
         let pt = &fine_tbl.points[g_idx];
         let branch = &branches[pt.branch_idx];
@@ -294,6 +324,16 @@ fn map_alleles(
         let w = (keyed && c == pt.repcn).then_some((pt.len_bp, model.0.joint_bp_merge));
         let fp = (frags, model.0);
         let mut allele = materialize_short_allele(locus, branch, (c, ci, w), fp, scratch);
+        // The reads' own length, when it is no whole number of units.
+        if let Some(bp) = own_bp[slot]
+            .filter(|bp| !keyed && (1..branch.unit_bp).contains(&bp.abs_diff(allele.allele_bp)))
+        {
+            let at = (c, ci, Some((bp, 0)));
+            let own = materialize_short_allele(locus, branch, at, fp, scratch);
+            if own.alt_seq.is_some() && own.allele_bp == bp {
+                allele = own;
+            }
+        }
         let state = (pt.segments.as_deref(), pt.len_bp);
         write_state_allele(&mut allele, locus, branch, state);
         // A supra-read allele has no sequence; its class is known when the evidence is (#26).

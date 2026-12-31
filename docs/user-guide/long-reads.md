@@ -96,6 +96,9 @@ These flags mark a one-allele call that may have missed a second allele:
   `inconclusive`. This applies to 6 or fewer reads when neither haplotags nor flank SNVs show both copies, or
   to any number of reads tagged to one haplotype.
 - `HAPLOTYPE_MISSING`: the haplotagged reads are almost all of one haplotype. Check for allele dropout.
+- `READS_WITHOUT_REPEAT`: at least 20% of the reads across the locus show no readable repeat, so an allele with
+  a deletion or a large insertion may be left out. `GQ` is below the `PASS` floor, and a status that needs both
+  copies is `inconclusive`.
 
 ## Sink tracts on long reads
 

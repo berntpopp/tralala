@@ -52,6 +52,7 @@ fn spanning(units: &[u32]) -> Vec<SpanningLongObs> {
         hp: None,
         cpg_meth: None,
         snv_calls: Vec::new(),
+        flank_span_bp: None,
     };
     units.iter().enumerate().map(obs).collect()
 }

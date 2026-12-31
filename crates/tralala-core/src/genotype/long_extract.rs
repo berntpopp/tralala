@@ -9,6 +9,7 @@ use crate::automaton::{
 use crate::catalog::LocusSpec;
 use crate::genotype::calibrate::SampleProfile;
 use crate::genotype::flank_realign::FlankRealignMode;
+use crate::genotype::flank_span::flank_span_bp;
 use crate::genotype::fragment_anchor::{
     FlankRepeatMemo, ReadAnchorHit, best_irr_motif_purity, locate_read_anchors_memo,
 };
@@ -213,6 +214,13 @@ fn classify_one_long_read(
                 hp: r.hp,
                 cpg_meth: r.cpg_meth,
                 snv_calls: Vec::new(),
+                flank_span_bp: (job.locus.primary_motif_len
+                    <= p.long_consensus.part_unit_max_motif_len)
+                    .then(|| {
+                        let tract = (job.locus.start0, job.locus.end);
+                        flank_span_bp(&hit.seq_plus, (le, rs), tract, job.ref_ctx)
+                    })
+                    .flatten(),
             }),
             None,
         );
@@ -223,10 +231,27 @@ fn classify_one_long_read(
     (None, c)
 }
 
+/// Whether a uniquely placed primary read is aligned across the whole locus and
+/// `min_crossing_flank_bp` of either flank: such a read shows an allele, whatever its repeat.
+fn crosses_locus(r: &RawReadRecord, job: &LocusJob<'_>, profile: &SampleProfile) -> bool {
+    let (Ok(pos0), Ok(end0)) = (u64::try_from(r.pos0), u64::try_from(r.end0)) else {
+        return false;
+    };
+    let flank = profile.short_model.long_second_allele.min_crossing_flank_bp;
+    let placed = r.mapq >= profile.short_model.hemizygous.paralog_min_mapq.max(1);
+    SampleProfile::should_retain_read(r, profile.assay)
+        && !(r.is_supplementary() || r.is_unmapped() || r.off_target)
+        && placed
+        && pos0 + flank <= job.locus.start0
+        && end0 >= job.locus.end + flank
+}
+
+/// The spanning and the censored reads, and how many reads [`crosses_locus`] holds for that are
+/// neither: their repeat is deleted with its flank edges, or is not the locus's repeat.
 pub(super) fn extract_long_observations(
     job: &LocusJob<'_>,
     profile: &SampleProfile,
-) -> (Vec<SpanningLongObs>, Vec<CensoredLongObs>) {
+) -> (Vec<SpanningLongObs>, Vec<CensoredLongObs>, usize) {
     // Flank realigner `on` is short-read only (#53): long reads keep their hard junctions.
     let mut sm = profile.short_model;
     if sm.flank_realign.mode == FlankRealignMode::On {
@@ -250,9 +275,12 @@ pub(super) fn extract_long_observations(
             .collect()
     };
     let (mut sp, mut ce) = (Vec::new(), Vec::new());
-    for (s, c) in items {
+    let mut unread = 0;
+    for ((s, c), r) in items.into_iter().zip(job.reads) {
+        let lost = s.is_none() && c.is_none() && crosses_locus(r, job, profile);
+        unread += usize::from(lost);
         sp.extend(s);
         ce.extend(c);
     }
-    (sp, ce)
+    (sp, ce, unread)
 }

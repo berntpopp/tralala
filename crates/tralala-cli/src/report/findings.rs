@@ -135,7 +135,7 @@ pub(super) fn motif_html(motifs: &[String]) -> String {
 }
 
 /// `(flag, what it means, suggested follow-up)`; meanings follow the caller's code and `VCF` headers.
-const FLAGS: [(&str, &str, &str); 34] = [
+const FLAGS: [(&str, &str, &str); 35] = [
     (
         "REFERENCE_MISMATCH",
         "The reference does not hold the pack's repeat at this locus, so the reads collected there may come from unrelated sequence: the call is not reliable and has no clinical status.",
@@ -195,6 +195,11 @@ const FLAGS: [(&str, &str, &str); 34] = [
         "HAPLOTYPE_MISSING",
         "One allele is called and nearly all haplotagged reads come from one haplotype: the other allele may have dropped out (capture, amplification or read length) or be deleted.",
         "Check the locus for allele dropout or a deletion before reading the call as homozygous.",
+    ),
+    (
+        "READS_WITHOUT_REPEAT",
+        "One allele is called, but a good share of the long reads across the locus show no readable repeat: the other allele may have lost the repeat with its edges, or carry other sequence inside it.",
+        "Look at the reads for a deletion or insertion at the locus before reading the call as homozygous.",
     ),
     (
         "BIALLELIC_RIDGE",

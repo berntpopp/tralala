@@ -137,7 +137,10 @@ fn streamed_bed_and_trgt_match_full_parse_across_batch_sizes_and_rng_orders() {
                 .unwrap();
             assert_eq!(cat.total_loci, want_ids.len());
             let probe = cat
-                .select_probe_loci(&SexInferenceParams::default(), batch_size == 1)
+                .select_probe_loci(
+                    &SexInferenceParams::default(),
+                    (batch_size == 1).then_some(48),
+                )
                 .unwrap();
             assert_ne!(probe.len(), 0);
             assert!(
@@ -243,7 +246,10 @@ fn deterministic_rngstream_bed_stream_mutation_fuzz_never_panics() {
             _ => CatalogFormat::Trgt,
         };
         if let Ok(Some(mut cat)) = StreamedBedCatalog::try_open(&path, req, &fasta) {
-            let _ = cat.select_probe_loci(&SexInferenceParams::default(), iter % 2 == 0);
+            let _ = cat.select_probe_loci(
+                &SexInferenceParams::default(),
+                (iter % 2 == 0).then_some(48),
+            );
             while let Ok(Some(_)) = cat.next_batch(4, &fasta) {}
         }
     }

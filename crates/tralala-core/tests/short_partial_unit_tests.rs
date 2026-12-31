@@ -146,3 +146,80 @@ fn partial_unit_het_keeps_exact_lengths() -> TestResult {
     }
     Ok(())
 }
+
+/// The called allele sequences of two haplotype bodies at `(CTTT)6`, sorted by length.
+fn call_bodies(
+    case: &Case,
+    haps: [&[u8]; 2],
+    right_edge: Option<&[u8]>,
+) -> Result<Vec<Vec<u8>>, Box<dyn std::error::Error>> {
+    let win = window(case)?;
+    let mut sample = window(case)?;
+    if let Some(e) = right_edge {
+        sample.right_flank.splice(..e.len(), e.iter().copied());
+    }
+    let mut reads = Vec::new();
+    add_flank_background_pairs(&mut reads, &sample, 100, 420);
+    for (i, hap) in haps.iter().enumerate() {
+        tile_haplotype_short_pairs(&mut reads, &sample, hap, &format!("h{i}"), (10, 420));
+    }
+    let cfg = GenotypeConfig::default();
+    let c = genotype_locus(&win.locus, &win.ref_ctx, &reads, &cfg, None);
+    let mut got: Vec<Vec<u8>> = (c.alleles.iter())
+        .map(|a| a.alt_seq.clone().unwrap_or_default())
+        .collect();
+    got.sort_by_key(Vec::len);
+    Ok(got)
+}
+
+/// An allele longer or shorter by less than a unit keeps its own length and bases, hom, beside
+/// the reference, and beside a whole-unit allele.
+#[test]
+fn part_unit_indel_alleles_are_called() -> TestResult {
+    for (motif, units) in [
+        (&b"CTTT"[..], 6),
+        (b"ATT", 13),
+        (b"TTTTG", 4),
+        (b"GGCCTG", 5),
+    ] {
+        let edges: (&[u8], &[u8]) = (b"GACTGCATCACG", b"ACGCAGTCAGCC");
+        let case = Case {
+            motif,
+            units,
+            tail: b"",
+            edges,
+        };
+        let reference = case.allele(units);
+        let m = String::from_utf8_lossy(motif);
+        for x in 1..motif.len() {
+            let longer = [&reference[..], &motif[..x]].concat();
+            let next = [&case.allele(units + 2)[..], &motif[..x]].concat();
+            for haps in [
+                [&longer[..], &longer],
+                [&reference, &longer],
+                [&reference, &next],
+            ] {
+                assert_eq!(call_bodies(&case, haps, None)?, haps, "{m} +{x}");
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A substitution next to the tract that looks like its next base adds no base to the allele.
+#[test]
+fn a_flank_substitution_is_no_part_unit() -> TestResult {
+    let edges: (&[u8], &[u8]) = (b"GACTGCATCACA", b"ACGCAGTCAGCC");
+    let case = Case {
+        motif: b"GT",
+        units: 15,
+        tail: b"",
+        edges,
+    };
+    let r = case.allele(15);
+    assert_eq!(
+        call_bodies(&case, [&r, &r], Some(b"GCGCAGTC"))?,
+        [&r[..], &r]
+    );
+    Ok(())
+}

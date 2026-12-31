@@ -232,6 +232,7 @@ fn span_obs(n: usize, repcn: u32, hp: Option<u8>) -> Vec<SpanningLongObs> {
             hp,
             cpg_meth: None,
             snv_calls: Vec::new(),
+            flank_span_bp: None,
             ev: None,
         })
         .collect()
