@@ -96,7 +96,13 @@ pub fn parse_trgt_catalog(text: &str) -> Result<LocusCatalog, CoreError> {
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
-        catalog.push(parse_trgt_line(line, idx + 1)?);
+        let locus = parse_trgt_line(line, idx + 1).map_err(|e| match e {
+            CoreError::InvalidCatalog(m) if !m.starts_with("TRGT line ") => {
+                CoreError::InvalidCatalog(format!("TRGT line {} ('{line}'): {m}", idx + 1))
+            }
+            e => e,
+        })?;
+        catalog.push(locus);
     }
     Ok(catalog)
 }

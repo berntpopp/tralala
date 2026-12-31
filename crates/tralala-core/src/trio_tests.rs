@@ -578,3 +578,19 @@ fn low_quality_discordant_call_routes_to_low_quality_and_tsv_writes_16_columns()
     assert_eq!(lines[0].split('\t').count(), 16);
     assert_eq!(lines[1].split('\t').count(), 16);
 }
+
+/// A 45,X daughter's one X can be the father's; only a size neither parent has is a shift.
+#[test]
+fn x0_proband_is_compared_with_both_parents() {
+    let one = |n: u32| al(n, n, Some(n), n * 3, "default");
+    let l = |a| loc("AR", "chrX", 67_545_316, a);
+    let m = doc("M", sex_ok("XX"), vec![l(vec![one(20), one(20)])]);
+    let f = doc("F", sex_ok("XY"), vec![l(vec![one(25)])]);
+    let verdict =
+        |n, f: &TrioCallDoc| run_one(&doc("P", sex_ok("X0"), vec![l(vec![one(n)])]), &m, f).verdict;
+    assert_eq!(verdict(25, &f), TrioVerdict::Concordant);
+    assert_eq!(verdict(20, &f), TrioVerdict::Concordant);
+    assert_eq!(verdict(40, &f), TrioVerdict::SizeShiftExceedsCi);
+    let no_call = doc("F", sex_ok("XY"), vec![l(vec![])]);
+    assert_eq!(verdict(25, &no_call), TrioVerdict::MissingCall);
+}

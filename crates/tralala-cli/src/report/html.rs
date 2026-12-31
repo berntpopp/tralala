@@ -136,11 +136,7 @@ pub(crate) fn render(
     args: &ReportArgs,
     stamp: &Stamp,
 ) -> String {
-    let assessed: Vec<&Locus> = call
-        .loci
-        .iter()
-        .filter(|l| l.no_reads != Some(true))
-        .collect();
+    let assessed: Vec<&Locus> = call.loci.iter().filter(|l| !l.unassessed()).collect();
     let title = esc(args.title.as_deref().unwrap_or(&call.sample));
     let card = super::summary::card(call, args);
     let mut o = format!(
@@ -270,7 +266,7 @@ fn no_call_text(l: &Locus) -> Option<String> {
 /// One line per no-call with reads, the one `<details>` line listing the loci without reads,
 /// and the end of the calls section.
 fn not_assessed(o: &mut String, call: &CallJson, packs: &BTreeMap<String, Pack>) {
-    for l in call.loci.iter().filter(|l| l.no_reads == Some(true)) {
+    for l in call.loci.iter().filter(|l| l.unassessed()) {
         if let Some(t) = no_call_text(l) {
             let g = esc(gene(l, packs.get(&l.locus_id)));
             let _ = writeln!(

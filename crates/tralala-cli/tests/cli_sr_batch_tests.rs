@@ -522,3 +522,84 @@ fn sr_streaming_is_byte_identical_across_batch_sizes_threads_and_cram()
     let _ = std::fs::remove_dir_all(&dir);
     Ok(())
 }
+
+/// Two (GAA)12 loci on two contigs with equal evidence, and 15 unplaced GAA pairs to share.
+fn equal_claims_fixture(dir: &Path) -> Result<(PathBuf, PathBuf), Box<dyn std::error::Error>> {
+    let gaa_at = |seed| make_contig(seed, 12_000, &[(3_000, b"GAA", 12)]);
+    let (seq1, seq2) = (gaa_at(101), gaa_at(202));
+    let fa = write_ref_fasta(dir, &[("chr1", &seq1), ("chr2", &seq2)])?;
+    let gaa = b"GAA".repeat(50);
+    let mut recs = Vec::new();
+    for (id, seq) in [(0, &seq1), (1, &seq2)] {
+        add_normal_depth(&mut recs, seq, (id, 3_000, 15), &format!("n{id}"))?;
+        for i in 0..6 {
+            let q = format!("a{id}_{i}");
+            recs.extend(mk_anchored_irr_pair(
+                seq,
+                (id, 2_820 + i * 5),
+                gaa.clone(),
+                &q,
+                true,
+            )?);
+        }
+    }
+    for i in 0..15 {
+        recs.extend(mk_unplaced_pure_pair(
+            gaa.clone(),
+            gaa.clone(),
+            &format!("p{i}"),
+        ));
+    }
+    let bam = dir.join("r.bam");
+    let lens = [("chr1", seq1.len() as u64), ("chr2", seq2.len() as u64)];
+    write_indexed_sr_bam(&bam, &lens, &recs)?;
+    Ok((fa, bam))
+}
+
+/// Two loci with equal claims on an odd shared pool must be called alike whatever
+/// the row order of the catalogue.
+#[test]
+fn calls_do_not_depend_on_catalogue_row_order() -> TestResult {
+    if !samtools_ready("calls_do_not_depend_on_catalogue_row_order")? {
+        return Ok(());
+    }
+    let dir = std::env::temp_dir().join(format!("tralala_roworder_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let (fa, bam) = equal_claims_fixture(&dir)?;
+    let a = "chr1\t3000\t3036\tID=A;MOTIFS=GAA;STRUC=(GAA)n\n";
+    let b = "chr2\t3000\t3036\tID=B;MOTIFS=GAA;STRUC=(GAA)n\n";
+    let mut outs = Vec::new();
+    for text in [format!("{a}{b}"), format!("{b}{a}")] {
+        let (cat, tsv) = (dir.join("c.bed"), dir.join("o.tsv"));
+        std::fs::write(&cat, text)?;
+        let out = Command::new(env!("CARGO_BIN_EXE_tralala"))
+            .args([
+                "call",
+                "--tech",
+                "sr",
+                "--sex",
+                "XX",
+                "--no-irr-sinks",
+                "-r",
+            ])
+            .arg(&bam)
+            .arg("-f")
+            .arg(&fa)
+            .arg("-c")
+            .arg(&cat)
+            .arg("-o")
+            .arg(dir.join("o.vcf"))
+            .arg("--tsv")
+            .arg(&tsv)
+            .output()?;
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        outs.push(std::fs::read_to_string(&tsv)?);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(outs[0], outs[1]);
+    Ok(())
+}

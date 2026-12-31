@@ -478,6 +478,8 @@ fn run_call<W: Write>(args: &CallArgs, stdout_sink: &mut W) -> Result<(), String
         return Ok(());
     }
     let mut run = load_loci(args, &fasta, started, model.file)?;
+    // Ties in shared evidence are split by locus index: the catalogue's row order must not count.
+    batch::sort_loci_for_streaming(&mut run.loci, &fasta);
     tralala_core::phase::mark("catalog+fasta+sinks load");
     env.mismatch = &run.mismatch;
     let b = batch::try_run_lr_batched(

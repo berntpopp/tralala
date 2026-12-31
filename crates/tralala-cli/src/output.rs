@@ -48,6 +48,11 @@ impl Output {
         Ok(Self { what, given, sink })
     }
 
+    /// The path given for it (`None`: stdout).
+    pub(crate) fn path(&self) -> Option<&Path> {
+        (!matches!(self.sink, Sink::Stdout)).then_some(self.given.as_path())
+    }
+
     /// Opens the output for writing; `stdout_sink` serves the stdout one.
     pub(crate) fn open<'a, W: Write>(
         &mut self,

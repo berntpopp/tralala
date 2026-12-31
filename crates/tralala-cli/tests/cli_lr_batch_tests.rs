@@ -435,9 +435,25 @@ fn streamed_bed_rejects_duplicate_ids_and_gzip() -> TestResult {
     )?;
     let gz = dir.join("cat.bed.gz");
     std::fs::write(&gz, [0x1f, 0x8b, 0x08, 0x00])?;
+    // A bad line is reported at once, not when its batch comes up hours later.
+    let good = "chr1\t2000\t2030\tID=GOOD;MOTIFS=CAG;STRUC=(CAG)n\n";
+    let (struc, end) = (dir.join("struc.trgt.bed"), dir.join("end.trgt.bed"));
+    std::fs::write(
+        &struc,
+        format!("{good}chr2\t4000\t4030\tID=BAD;MOTIFS=CAG;STRUC=(CAG\n"),
+    )?;
+    std::fs::write(
+        &end,
+        format!("{good}chr1\t4000\t99999999\tID=FAR;MOTIFS=CAG;STRUC=(CAG)n\n"),
+    )?;
     for (cat, needle) in [
         (&dup, "duplicate locus ID 'DUP1'"),
         (&gz, "gzip-compressed"),
+        (&struc, "TRGT line 2 ('chr2\t4000\t4030\tID=BAD"),
+        (
+            &end,
+            "catalog locus 'FAR' ends at 99999999, past the end of chr1",
+        ),
     ] {
         let out = Command::new(env!("CARGO_BIN_EXE_tralala"))
             .args(["call", "--tech", "hifi", "--sex", "XY", "-r"])

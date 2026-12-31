@@ -15,6 +15,11 @@ Releases ship as [GitHub releases](https://github.com/berntpopp/tralala/releases
 
 ### Fixed
 - Indexed BAM with empty mid-file BGZF blocks: a read spanning two fetch runs is no longer counted twice.
+- HTML report: a repeat mutation detected at a locus without a size call is listed as a finding, not as "not assessable".
+- `tralala trio`: compare the one X of a 45,X proband with both parents, so a paternal X is no longer a size shift.
+- Short reads: calls no longer depend on the row order of the catalogue.
+- Long reads: a catalogue line that does not parse, or a locus past the end of its contig, is reported with its line or ID before any read is fetched.
+- Long reads: spool output beside the destination instead of in the temporary directory, and name the file when a write fails.
 
 ### Maintenance
 - CI: test every push to `main` (a queued run could be cancelled and its code then skipped by the next docs push), run the `full` gate there, and build release archives beside the gate instead of after it.

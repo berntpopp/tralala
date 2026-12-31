@@ -99,7 +99,7 @@ pub(crate) fn locus_sort_key<'a>(
 }
 
 /// Sorts `loci` in-place to match exact global VCF/TSV/JSON output order `(fai_idx, chrom, pos1, id)`.
-fn sort_loci_for_streaming(loci: &mut [LocusSpec], fasta: &IndexedFasta) {
+pub(crate) fn sort_loci_for_streaming(loci: &mut [LocusSpec], fasta: &IndexedFasta) {
     loci.sort_by(|a, b| locus_sort_key(a, fasta).cmp(&locus_sort_key(b, fasta)));
 }
 
@@ -530,7 +530,6 @@ fn execute_lr_stream<W: Write>(
         call_outputs,
         (by_depth, has_sex, session.absent_contigs_note(owned_loci)),
     )?;
-    sort_loci_for_streaming(owned_loci, env.fasta);
     let (total_loci, contigs) = (owned_loci.len(), session.contigs.clone());
     let sweep = SinkSweep::new(env.sinks, env.short_model, env.args.assay);
     let mismatch_set: BTreeSet<&str> = env.mismatch.iter().map(String::as_str).collect();
