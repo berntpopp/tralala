@@ -36,8 +36,10 @@ repeats, and detects frameshifts within the repeat units of coding variable numb
 | **Runtime (1,770 loci, chr19–22,X, 16 threads)** | 6 s HiFi · 14 s Illumina · 23 s ONT |
 <!-- metrics:end -->
 
-Values are rendered from [`docs/benchmarks.json`](docs/benchmarks.json). See the [changelog](CHANGELOG.md) for
-release notes and [known limits](docs/user-guide/known-limits.md) for error modes.
+Values are rendered from [`docs/benchmarks.json`](docs/benchmarks.json). Mendelian consistency checks
+inheritance (with 95% CI overlap) rather than genotype accuracy; on HG002 Illumina 30×, 21 of 25,491 SNV-free
+loci (0.08%) passed with a length at least one unit off (measured at v0.6.17). See the [changelog](CHANGELOG.md)
+for release notes and [known limits](docs/user-guide/known-limits.md) for per-platform error modes.
 
 ## Installation
 

@@ -105,7 +105,7 @@ fn quals(len: usize, i: usize) -> String {
         .collect()
 }
 
-/// The pre-`ws-5z` path: an owned `RecordBuf`, re-encoded as `BAM` and parsed.
+/// The legacy path: an owned `RecordBuf`, re-encoded as `BAM` and parsed.
 fn via_record_buf(header: &sam::Header, rec: &RecordBuf) -> Result<BamRecord, IoError> {
     let mut w = noodles_bam::io::Writer::from(Vec::new());
     w.write_alignment_record(header, rec)?;

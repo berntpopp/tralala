@@ -4,3 +4,4 @@
 *.profraw
 lcov.info
 /dist
+/.claude/

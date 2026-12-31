@@ -21,7 +21,7 @@ These pages describe the current release. For an overview and quick start, see t
 
 | Page | Contents |
 | --- | --- |
-| [Command line](reference/cli.md) | Options, defaults, and environment variables; for `trio`, run `tralala trio --help` |
+| [Command line](reference/cli.md) | Options, defaults, and environment variables for all subcommands (including [`trio`](reference/cli.md#tralala-trio)) |
 | [Output fields](reference/output-fields.md) | VCF fields, TSV columns, and JSON keys |
 | [Filters and flags](reference/filters-and-flags.md) | When each `FILTER` and `STR_FLAGS` value is set |
 | [Model parameters](reference/model-parameters.md) | The `--model-params` JSON format and its sections |

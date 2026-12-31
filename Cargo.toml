@@ -9,6 +9,7 @@ rust-version = "1.99"
 license = "MIT"
 repository = "https://github.com/berntpopp/tralala"
 homepage = "https://github.com/berntpopp/tralala"
+readme = "README.md"
 description = "Tandem repeat caller for STRs, interrupted repeats, motif switches and coding VNTRs from short and long reads"
 keywords = ["bioinformatics", "genomics", "tandem-repeats", "str", "vntr"]
 categories = ["science", "command-line-utilities"]

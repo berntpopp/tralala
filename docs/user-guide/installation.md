@@ -59,6 +59,7 @@ Each release publishes a Debian `bookworm-slim` glibc container image to GitHub 
 
 Image properties:
 
+- Built for `linux/amd64`. On Arm Linux or Apple silicon, use the native prebuilt archive.
 - Reads indexed CRAM natively (built with `--features tralala-cli/cram`).
 - Runs as non-root user `65532:65532` and works with `--read-only` root filesystems.
 - Has `/bin/sh` and no `ENTRYPOINT`, so Nextflow, Snakemake, and Apptainer can run shell commands in it.
@@ -66,7 +67,7 @@ Image properties:
   you omit `-p` and `-c`.
 
 ```bash
-docker run --rm -v "$PWD:/data" ghcr.io/berntpopp/tralala:latest \
+docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/data" ghcr.io/berntpopp/tralala:latest \
   tralala call -r /data/sample.bam -f /data/ref.fa -o /data/out.vcf
 ```
 

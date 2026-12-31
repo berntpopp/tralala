@@ -1,8 +1,8 @@
 # Known limits
 
-This page lists the limits of the current release (v0.9.1), taken from its
-[release notes](https://github.com/berntpopp/tralala/releases/tag/v0.9.1). For another version, read its own
-release notes. *Het* and *hom* mean heterozygous and homozygous.
+This page lists known limits of the current release (v0.9.1). Unless stated otherwise, error rates come from
+the validation run in the linked issue and may predate this release. *Het* and *hom* mean heterozygous and
+homozygous.
 
 ## Long reads
 
@@ -51,8 +51,9 @@ release notes. *Het* and *hom* mean heterozygous and homozygous.
   same-length hets are called homozygous ([#103](https://github.com/berntpopp/tralala/issues/103)).
 - At catalog loci whose span ends in a partial unit, a same-length allele can be phased the wrong way
   ([#102](https://github.com/berntpopp/tralala/issues/102)).
-- In HG002, the length-error rate is 0.88% at catalog loci whose reference span ends in a partial repeat unit,
-  and 0.23% at whole-unit loci ([#100](https://github.com/berntpopp/tralala/issues/100)).
+- Before v0.9.0, the length-error rate in HG002 was 0.88% at catalog loci whose reference span ends in a
+  partial repeat unit, and 0.23% at whole-unit loci; v0.9.0 reduced partial-unit errors, and the post-fix rate
+  has not been re-measured on the full genome ([#100](https://github.com/berntpopp/tralala/issues/100)).
 - A homozygous VNTR frameshift with about one haplotype's worth of reads can be called heterozygous.
 - On real HG002 Illumina at 30x, about 0.25% of repeats without a variant are called non-reference, and
   0.08% pass with a length at least one unit off (21 of 25,491 SNV-free loci). With fewer than 10 enclosing

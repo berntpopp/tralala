@@ -11,7 +11,6 @@
 > - `FORMAT` is `GT:AL:MC:REPCN:REPCI:GQ:AP:SOM_SD:METH:FS:ALLR:ALIQR:SD`; see [output fields](../reference/output-fields.md).
 > - The workspace also depends on `noodles-*` (optional CRAM, [ADR 0001](adr/0001-workspace-dependencies.md)
 >   item 8), `md-5` (CRAM reference checks) and `sha2` (input and pack hashes in the provenance).
-> - The repository ships 78 locus packs, not 71.
 
 > **Design summary**
 > - **Bioinformatics Lead**: Unified support for STRs, interrupted repeats, motif switches (*RFC1*, *DAB1*, *BEAN1*), degenerate coding repeats (`GCN` polyalanine), multi-tract gaps (`ARX`), build patches (`XYLT1`), and complex coding VNTRs + intra-unit frameshifts (*MUC1* `dupC`) across Illumina/Element/Ultima short reads, PacBio HiFi/CLR, ONT R10.4, PCR amplicons, hybrid capture, and Cas9 PureTarget/nCATS.
@@ -113,7 +112,7 @@ Before genotyping:
 2. **Illumina Patterned-Flowcell Optical Duplicate Filter**:
    - Parses `:lane:tile:x:y` integer coordinates without allocation; suppresses duplicate IRR fragments on the same `(lane, tile)` within Euclidean distance $< 2{,}500\text{ px}$.
 3. **Window-Safe `SampleProfile` Calibration**:
-   - Works identically on 30× WGS BAMs, 1-locus `tralala-sim` region BAMs, amplicons, and Cas9 BAMs!
+   - Works identically on 30× WGS BAMs, 1-locus region BAMs, amplicons, and Cas9 BAMs!
    - Measures haploid-normalized flank depth $\hat{d}_{\text{dip}}$ on `[start0 - 1500, start0 - 250]` and `[end + 250, end + 1500]` (clamped to available non-zero flank bases so tight amplicon/Cas9 windows calibrate on their actual covered region), smoothed empirical insert-size PMF $\hat{f}_F(x)$ (`sigma = 6.0` Gaussian kernel + Laplace floor $10^{-6}$ so unobserved bins **never** yield $-\infty$ or panic!), read length $R$, GC-bin efficiency curve $\hat{\gamma}(\text{GC})$ across 100-bp flank windows, and sex-chromosome ploidy (`XX` vs `XY` when `--sex auto`).
 
 ### 3.4 Short-Read Unified 4-Class Generative Genotyper (Arbitrary Ploidy $P \in \{0, 1, 2\}$)
@@ -192,14 +191,14 @@ CALL OPTIONS:
     -t, --threads <INT>        Worker threads (default: 4; output is byte-identical for any N)
 ```
 
-### 4.2 VCFv4.2 Output Contract (100% Compatible with `tralala-sim` `truth.vcf` & `bench.py`)
+### 4.2 VCFv4.2 Output Contract
 - `POS`: `build.start0` (1-based padding base `ref[start0 - 1]`).
 - `ID`: `<locus_id>`.
 - `REF`: `ref[start0 - 1 .. end]`.
 - `ALT`: Exact `pad_base + consensus_allele_body` when sequence-resolved (enclosing SR or spanning LR), or symbolic `<STRn>` when supraread SR expansion lacks full interior sequence resolution (`<STRn:265bp>` / `<STRn:CLASS>` for a second, different allele of `n` units).
 - `INFO`: `TRID=<id>;END=<end>;MOTIFS=<motifs>;STRUC=<struc>[;CLASS=<c1,c2>][;BIALLELIC_RIDGE][;FS_VAR=<var>]`
 - `FORMAT`: `GT:AL:MC:REPCN:REPCI:GQ:AP:SOM_SD:METH:FS`
-  - `REPCN`: `/`-joined integer repeat counts over `counted_segments` (`19/42`), directly parsed by `bench.py`'s `records(vcf)`!
+  - `REPCN`: `/`-joined integer repeat counts over `counted_segments` (`19/42`).
   - `REPCI`: `/`-joined 95% HPD credible intervals (`19-19/41-43`) strictly coupled to the `REPCN` allele order!
 
 ---
@@ -224,60 +223,7 @@ CALL OPTIONS:
 
 ---
 
-## 6. Bite-Sized TDD Implementation Plan
-
-### Task 1: Workspace Scaffold, Quality Gates, Deterministic RNG & Dual-Bitplane Core
-- **Create**:
-  - `{Cargo.toml, rust-toolchain.toml, rustfmt.toml, clippy.toml, deny.toml, _typos.toml, Makefile, AGENTS.md, CLAUDE.md, README.md}`
-  - `scripts/check.sh` (`fmt`, `lint`, `loc`, `test`, `doctest`, `docs`, `shear`, `typos`, `deny`)
-  - `crates/tralala-core/src/{lib.rs, error.rs, rng.rs, seq.rs, simd/mod.rs}` (as built: `simd/mod.rs` is the scalar Myers code; no `scalar.rs` / `x86.rs` / `neon.rs`)
-- **Deliverables & Tests**:
-  - Deterministic domain-separated `SplitMix64` `RngStream` (`"tralala-caller/1\0"`) for test fixtures.
-  - Uppercase-normalizing `PackedRead256` dual-bitplane encoder, bit-planar period purity (`period_purity`), canonical motif reducer (`canonical_motif`), canonical k-mers (`for_each_canonical_kmer`), and the scalar 64-bit Myers bit-parallel flank anchor matcher.
-
-### Task 2: Multi-Ecosystem Catalog & `tralala-locus-pack/1` Compiler (`tralala-core::catalog`)
-- **Create**:
-  - `crates/tralala-core/src/catalog/{mod.rs, pack.rs, trgt.rs, eh.rs, bed.rs}`
-- **Deliverables & Tests**:
-  - Complete `tralala-locus-pack/1` loader supporting all 5 segment kinds (`repeat`, `fixed`, `choice`, `array`, `reference`), `allele_classes`, `ranges.counted_segments`, `variants` & `variant_rules`, `paralogs`, `builds` (`patches`, `reverse`), and orientation algebra `flip = (gene_minus != build.reverse)`.
-  - Lossless parsers for TRGT-format BED, ExpansionHunter-format JSON (IUPAC motif expansion, multi-region compounds, `OfftargetRegions`), and 3/4/5/6-col BED catalogs, compiling into unified `LocusSpec` + `ClassBranch` structs (with automatic spacer-loss fallback branch).
-  - Test loading all 71 real locus packs in `tralala-sim/packs/`!
-
-### Task 3: Wraparound Grammar Automaton, Decomposer & Virtual Frameshift K-mer Index (`tralala-core::automaton`)
-- **Create**:
-  - `crates/tralala-core/src/automaton/{mod.rs, flank.rs, decomposer.rs, frameshift.rs, consensus.rs}`
-- **Deliverables & Tests**:
-  - Flank anchor extractor (Myers bit-parallel + micro-WFA with flank-SNP tolerance and left-aligned padding-base capture).
-  - Zero-allocation scratch-reusing cyclic wraparound grammar DP (`decompose_slice`) computing exact per-segment unit counts, clinical `REPCN`, `AL`, `MC`, `AP`, best `AlleleClass` Bayes factor, and intra-unit variant calls (`MUC1` `dupC`), plus dynamic non-catalog motif-switch discovery (`RFC1` `AAGGG`/`ACAGG`).
-  - Intra-unit frameshift / `<VNTRMUT>` calling lives in `repeat_mut/` (short-read index and long-read calls); `frameshift.rs` holds only the `FrameshiftCall` record. Motif-guided consensus builder (`consensus.rs`).
-
-### Task 4: Pure-Rust Coalesced Indexed BGZF/BAM, Reference FASTA & Streaming FASTQ I/O (`tralala-io`)
-- **Create**:
-  - `crates/tralala-io/src/{lib.rs, bgzf.rs, bai.rs, bam.rs, fasta.rs, fastq.rs, harvest.rs}`
-- **Deliverables & Tests**:
-  - `CachedFai` concurrent `pread` FASTA reader with uppercase normalization and in-memory `Build.patches` grafting.
-  - Thread-local `zlib-rs` BGZF block reader, `.bai`/`.csi` virtual-offset interval coalescer + `.bai` bin `37450` EOF unmapped-read jump, full binary BAM decoder (`SEQ`, `QUAL`, `CIGAR` + `CG:B,I` long-read overflow, `HP`, `rq`, `MM`/`ML`, `SA`, `MAPQ`, `TLEN`, mate pointer chasing), and global canonical-motif unplaced IRR depot scanner.
-  - Streaming paired/single FASTQ k-mer baiting reader for alignment-free calling.
-
-### Task 5: Unified Bayesian Genotyper — Short-Read 4-Class Solver, Long-Read Phaser/Somatic & VCF/JSON Emitter (`tralala-core::genotype`, `vcf`, `tralala-cli`)
-- **Create**:
-  - `crates/tralala-core/src/genotype/{mod.rs, calibrate.rs, fragment.rs, short.rs, long.rs, mosaic.rs}`
-  - `crates/tralala-core/src/vcf.rs`
-  - `crates/tralala-cli/src/{main.rs, cli.rs, run.rs}`
-- **Deliverables & Tests**:
-  - `qname` mate-overlap reconciler + Illumina `:lane:tile:x:y` optical duplicate filter + window-safe `SampleProfile` calibrator (flank depth, smoothed insert PDF with Laplace floor, GC-efficiency curve, auto-sex, auto-tech/assay).
-  - Pure log-space Short-Read 4-class genotyper (length-scaled stutter, FRD paralog floor, enclosing + spanning-pair + GC-corrected anchored IRR + multi-locus deconv NegBin paired IRR, coupled `(REPCN, REPCI)` sorting, biallelic ridge HPD bounds).
-  - Pure log-space Long-Read genotyper (local flank-SNV + `HP` + `MM`/`ML` 5mC EM phaser, asymmetric CCS/ONT indel debiasing, right-censored soft-clipped survival rescue, hierarchical somatic instability `SOM_SD`).
-  - Deterministic VCFv4.2 (`truth.vcf` / `bench.py` drop-in compatible) + JSON emitter and `tralala` CLI (`call`, `profile`, `validate-catalog`, `version`).
-
-### Task 6: Closed-Loop `tralala-sim` Benchmark Iteration & Final Audit
-- **Execute**:
-  - Run `tralala-sim` across short-read (`native_basic` + `reseq2`), long-read (`pbsim3_hifi` + `pbsim3_ont`), amplicon, Cas9, X-linked `XY`, `hom_expanded`, somatic mosaicism, `SCA17_TBP` `mid_lost`, `CANVAS_RFC1` motif replacement, `HD_HTT` multi-segment, and `ADTKD_MUC1` `dupC` frameshift!
-  - Measure accuracy (`exact`, `within1`, `within10pct`, `ci_contains`), wall-clock speed, and peak RSS against simulator truth, iteratively tuning calibration/priors on simulated failure cases, followed by an adversarial code review and `make check-full`.
-
----
-
-## 7. Incorporated Adversarial Review Upgrades
+## 6. Incorporated Adversarial Review Upgrades
 
 All 6 Critical (`C1`–`C6`), 10 Important (`I1`–`I10`), and 9 Minor (`M1`–`M9`) findings from the adversarial plan review are binding architectural amendments:
 
@@ -300,5 +246,5 @@ All 6 Critical (`C1`–`C6`), 10 Important (`I1`–`I10`), and 9 Minor (`M1`–`
    - Unmapped-but-placed mates get `span = max(1, cigar_ref_len)`; `DBQD2_XYLT1` keeps `REF`/`POS`/`END`/`L_ref` in unpatched reference coordinates.
 7. **`I8` + `I9` + `I10` + `M6` + `M7` — Single-Word `myers64` VNTR Unit Scorer, Growable BGZF & Simulator-Name Blindness**:
    - Every ≤64-bp VNTR unit (`MUC1` 60-bp units!) is scored in `O(1)` word ops per base via `myers64` before a compact `|Σ|`-state unit-level Viterbi with `ε`-floored transitions (`O(nnz + |Σ|)`), cutting memory 40× and runtime 400×.
-   - Growable reusable BAM record buffers handle >1 MB ONT `MM`/`ML` records straddling BGZF blocks; caller ignores `tll:` simulator QNAMEs (`"tralala-caller/1\0"` RNG domain); VCF formatting obeys strict `bench.py` rules (`|` sub-delimiters, reference-oriented `MOTIFS`, header contig sort).
+   - Growable reusable BAM record buffers handle >1 MB ONT `MM`/`ML` records straddling BGZF blocks; caller ignores simulator QNAME tags (`"tralala-caller/1\0"` RNG domain); VCF formatting uses `|` sub-delimiters, reference-oriented `MOTIFS`, and header contig sort order.
 
