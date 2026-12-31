@@ -2,6 +2,9 @@
 //! allocation with its sequence and qualities palette-packed, and is decoded back to a
 //! [`RawReadRecord`] per use.
 
+use std::collections::BTreeMap;
+use std::num::NonZeroU32;
+
 use super::LocusHarvestInput;
 use super::types::RawReadRecord;
 use crate::catalog::LocusSpec;
@@ -301,6 +304,8 @@ pub struct HeldRead {
     bits: u8,
     mapq: u8,
     hp: u8,
+    /// Phase set of `hp` (`PS`): haplotype numbers of two sets are unrelated.
+    ps: Option<NonZeroU32>,
     flag: u16,
     ref_id: i32,
     next_ref_id: i32,
@@ -388,6 +393,7 @@ impl HeldRead {
             flag,
             mapq,
             hp: hp.unwrap_or(0),
+            ps: None,
             ref_id,
             next_ref_id,
             tlen,
@@ -402,6 +408,13 @@ impl HeldRead {
 
     const fn has(&self, mask: u8) -> bool {
         self.bits & mask != 0
+    }
+
+    /// `self` with the phase set (`PS`) its haplotype tag belongs to.
+    #[must_use]
+    pub const fn with_phase_set(mut self, ps: Option<NonZeroU32>) -> Self {
+        self.ps = ps;
+        self
     }
 
     /// `self` with its `cpg_meth` replaced.
@@ -552,10 +565,27 @@ impl ReadBag {
         self.0.is_empty()
     }
 
-    /// The held reads decoded, in push order, exactly as pushed.
+    /// The held reads decoded, in push order, exactly as pushed but for haplotype tags of another
+    /// phase set than most tagged reads have: `HP` 1 there may be either copy.
     #[must_use]
     pub fn to_records(&self) -> Vec<RawReadRecord> {
-        self.0.iter().map(HeldRead::decode).collect()
+        let main = self.main_phase_set();
+        let decode = |r: &HeldRead| {
+            let mut rec = r.decode();
+            rec.hp = rec.hp.filter(|_| r.ps == main);
+            rec
+        };
+        self.0.iter().map(decode).collect()
+    }
+
+    /// The phase set of most haplotagged reads, the lowest on a tie (`None`: tags without `PS`).
+    fn main_phase_set(&self) -> Option<NonZeroU32> {
+        let mut n: BTreeMap<Option<NonZeroU32>, usize> = BTreeMap::new();
+        for r in self.0.iter().filter(|r| r.has(HAS_HP)) {
+            *n.entry(r.ps).or_default() += 1;
+        }
+        let best = n.into_iter().rev().max_by_key(|&(_, c)| c);
+        best.and_then(|(ps, _)| ps)
     }
 
     /// `(SAM flag, sequence length, TLEN)` of every held read, in push order: nothing is unpacked.

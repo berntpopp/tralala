@@ -26,6 +26,9 @@ Releases ship as [GitHub releases](https://github.com/berntpopp/tralala/releases
 - Long reads: reads across a locus that show no readable repeat (deleted with its flank edges, or interrupted by other sequence) no longer vanish from a one-allele call: from 20% of the reads on it is flagged `READS_WITHOUT_REPEAT`, its `GQ` capped under the `PASS` floor, and a status that needs both copies `inconclusive`.
 - Long reads: two reads of an allele two to four units from the called one (*HTT* 35/39 at 12 reads) set `SECOND_ALLELE_SUSPECT`, and `inconclusive` when that allele would change `STR_ZYG`.
 - Long reads: `--sex auto` on a small panel with a much larger catalogue reads more loci when its first sample of them has too few reads, instead of falling back to `XX`.
+- Long reads: haplotags (`HP`) of a second phase set (`PS`) at a locus no longer count as the first set's haplotypes; they are ignored.
+- Short reads: a no-call no longer carries `CAPTURE_LB`, `BOTH_GE` or a repeat sum of the alleles it does not report.
+- A `BAM` index that lists another number of contigs than its `BAM` is noted: it may be of another file, and its missing contigs gave zero reads without a word.
 
 ### Maintenance
 - CI: test every push to `main` (a queued run could be cancelled and its code then skipped by the next docs push), run the `full` gate there, and build release archives beside the gate instead of after it.

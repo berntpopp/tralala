@@ -94,6 +94,7 @@ pub fn bam_record_to_held(rec: &BamRecord) -> HeldRead {
         (rec.hp, rec.rq, rec.mean_cpg_methylation),
         rec.cigar.iter().map(|op| op.raw()),
     )
+    .with_phase_set(rec.ps)
 }
 
 /// Converts a decoded [`BamRecord`] into a [`RawReadRecord`].

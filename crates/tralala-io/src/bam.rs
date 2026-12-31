@@ -348,6 +348,8 @@ pub struct BamRecord {
     pub qual: Vec<u8>,
     /// Haplotype phase tag (`HP:i` / `HP:C`), if present.
     pub hp: Option<u8>,
+    /// Phase set the haplotype tag belongs to (`PS:i`), if present.
+    pub ps: Option<std::num::NonZeroU32>,
     /// `PacBio` `CCS` read quality (`rq:f`), if present.
     pub rq: Option<f32>,
     /// `true` when split-alignment tag `SA:Z` is present.
@@ -559,9 +561,7 @@ impl BamRecord {
         self.seq.clear();
         self.qual.clear();
         self.cigar.clear();
-        self.hp = None;
-        self.rq = None;
-        self.dx = None;
+        (self.hp, self.ps, self.rq, self.dx) = (None, None, None, None);
         self.has_sa = false;
         self.nm = None;
         self.mean_cpg_methylation = None;

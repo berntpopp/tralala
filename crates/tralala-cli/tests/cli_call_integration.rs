@@ -356,6 +356,13 @@ fn cli_notes_a_missing_index_and_refuses_a_damaged_one() -> TestResult {
     assert!(out.status.success());
     assert_eq!(String::from_utf8_lossy(&out.stderr), "");
 
+    // A sound index of another file, here one without contigs.
+    std::fs::write(dir.join("reads.bam.bai"), b"BAI\x01\0\0\0\0")?;
+    let out = Command::new(bin).args(call).output()?;
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{stderr}");
+    assert!(stderr.contains("lists 0 contigs, the BAM 1"), "{stderr}");
+
     std::fs::write(dir.join("reads.bam.bai"), b"BAI\x01\x05")?;
     for args in [&call[..], &profile] {
         let out = Command::new(bin).args(args).output()?;

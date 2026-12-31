@@ -477,7 +477,7 @@ fn coalesce_chunks(
 /// The index a `BAM` is read with.
 pub(crate) struct UsableIndex {
     pub(crate) index: BamIndex,
-    path: PathBuf,
+    pub(crate) path: PathBuf,
     /// Names the damaged files passed over, and the one used.
     pub(crate) note: Option<String>,
 }
@@ -503,6 +503,12 @@ pub(crate) fn usable_index(bam: &Path) -> Result<UsableIndex, IoError> {
     }
     let bad = damaged.join("; ");
     Err(IoError::InvalidIndex(format!("{bad}. {REINDEX}")))
+}
+
+/// A warning when an index lists `listed` contigs and its `BAM` `have`: reads can be missed.
+pub(crate) fn contig_note(path: &Path, (listed, have): (usize, usize)) -> Option<String> {
+    let p = path.display();
+    (listed != have).then(|| format!("'{p}' lists {listed} contigs, the BAM {have}: it may be of another file, and reads can be missing. {REINDEX}"))
 }
 
 const REINDEX: &str = "Index the BAM again (samtools index)";

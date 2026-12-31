@@ -401,3 +401,22 @@ fn deterministic_rngstream_cpg_walk_fuzz_matches_windowed_invariants() {
         }
     }
 }
+
+#[test]
+fn the_phase_set_of_a_haplotag_is_read() {
+    let mut raw = Vec::new();
+    let rec = BamRecord {
+        qname: b"r".to_vec(),
+        seq: b"ACGT".to_vec(),
+        qual: vec![30; 4],
+        ..BamRecord::default()
+    };
+    crate::bam::encode_bam_record(&mut raw, &rec, b"HPC\x01PSi\x39\x30\x00\x00").unwrap();
+    let mut got = BamRecord::default();
+    let voff = crate::bgzf::VirtualOffset::new(0, 0);
+    got.decode_from_block(&raw[4..], voff).unwrap();
+    assert_eq!(
+        (got.hp, got.ps.map(NonZeroU32::get)),
+        (Some(1), Some(12_345))
+    );
+}
