@@ -20,7 +20,7 @@ flate2 = { version = "1.1", default-features = false, features = ["zlib-rs", "ru
 lexopt = "0.3"
 noodles-cram = "0.102"
 noodles-fasta = "0.68"
-noodles-sam = "0.93"
+noodles-sam = "0.96"
 noodles-bam = "0.98"
 noodles-core = "0.21"
 md-5 = "0.11"
