@@ -190,8 +190,20 @@ struct TempBody {
 }
 
 impl TempBody {
-    fn create(tag: &str) -> Result<Self, String> {
-        let dir = std::env::temp_dir();
+    /// A spool in the directory of the output `beside` (it needs that space anyway; the temporary
+    /// directory can be a small RAM disk), else, or where that takes no new file, in the latter.
+    fn create(tag: &str, beside: Option<&Path>) -> Result<Self, String> {
+        let dir = beside.and_then(Path::parent).map(|d| match d.as_os_str() {
+            s if s.is_empty() => Path::new("."),
+            _ => d,
+        });
+        if let Some(body) = dir.and_then(|d| Self::create_in(d, tag).ok()) {
+            return Ok(body);
+        }
+        Self::create_in(&std::env::temp_dir(), tag)
+    }
+
+    fn create_in(dir: &Path, tag: &str) -> Result<Self, String> {
         let pid = std::process::id();
         for _ in 0..100 {
             let seq = STREAM_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
@@ -218,14 +230,16 @@ impl TempBody {
 
     fn write_all(&mut self, bytes: &[u8]) -> Result<(), String> {
         if !bytes.is_empty() {
-            self.writer.write_all(bytes).map_err(|e| e.to_string())?;
+            let failed = |e| format!("failed writing spool '{}': {e}", self.path.display());
+            self.writer.write_all(bytes).map_err(failed)?;
             self.has_bytes = true;
         }
         Ok(())
     }
 
     fn copy_into<W: Write>(&mut self, dst: &mut W) -> Result<(), String> {
-        self.writer.flush().map_err(|e| e.to_string())?;
+        let failed = |e| format!("failed writing spool '{}': {e}", self.path.display());
+        self.writer.flush().map_err(failed)?;
         if !self.has_bytes {
             return Ok(());
         }
@@ -318,16 +332,16 @@ impl StreamedOutputs {
             .enumerate()
             .map(|(i, (n, _))| (n.clone(), i))
             .collect();
-        let vcf_body = TempBody::create("vcf")?;
+        let vcf_body = TempBody::create("vcf", outputs.vcf.path())?;
         let json_body = outputs
             .json
             .is_some()
-            .then(|| TempBody::create("json"))
+            .then(|| TempBody::create("json", outputs.json.as_ref().and_then(Output::path)))
             .transpose()?;
         let tsv_body = outputs
             .tsv
             .is_some()
-            .then(|| TempBody::create("tsv"))
+            .then(|| TempBody::create("tsv", outputs.tsv.as_ref().and_then(Output::path)))
             .transpose()?;
         Ok(Self {
             outputs,

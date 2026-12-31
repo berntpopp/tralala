@@ -186,11 +186,16 @@ impl Locus {
 
     /// A no-call without reads at the locus (a call `JSON` before ws-48 gives no reason).
     pub(crate) fn reads_absent(&self) -> bool {
-        self.no_reads == Some(true)
+        self.unassessed()
             && self
                 .no_call_reason
                 .as_deref()
                 .is_none_or(|r| r == "no_reads")
+    }
+
+    /// A no-call that found nothing else: a repeat mutation detected without a size is a finding.
+    pub(crate) fn unassessed(&self) -> bool {
+        self.no_reads == Some(true) && !super::vntrmut::is_detected(self)
     }
 
     /// Reads of the locus's own: every class but the pooled in-repeat pairs.

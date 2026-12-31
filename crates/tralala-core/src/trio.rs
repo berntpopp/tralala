@@ -253,6 +253,26 @@ impl Ctx<'_> {
         (V::SizeShiftExceedsCi, origin, Some(d))
     }
 
+    /// An X0 proband's one X comes from either parent: a shift is reported only when neither
+    /// parent explains it.
+    fn eval_x0(&mut self) -> Outcome {
+        let n_flags = self.flags.len();
+        let mother = self.eval_haploid(false, O::Maternal);
+        if mother.0 == V::Concordant {
+            return mother;
+        }
+        self.flags.truncate(n_flags);
+        let father = self.eval_haploid(true, O::Paternal);
+        if (mother.0, father.0) == (V::SizeShiftExceedsCi, V::SizeShiftExceedsCi) {
+            return (V::SizeShiftExceedsCi, O::None, mother.2);
+        }
+        if father.0 == V::SizeShiftExceedsCi {
+            self.flags.truncate(n_flags);
+            return self.eval_haploid(false, O::Maternal);
+        }
+        father
+    }
+
     fn eval_diploid(&mut self) -> Outcome {
         let (Some(pl), Some(ml), Some(fl)) = (self.p, self.m, self.f) else {
             return (V::MissingCall, O::None, None);
@@ -360,7 +380,8 @@ impl Ctx<'_> {
             return unres;
         }
         match pk {
-            Karyotype::Xy | Karyotype::X0 => self.eval_haploid(false, O::Maternal),
+            Karyotype::Xy => self.eval_haploid(false, O::Maternal),
+            Karyotype::X0 => self.eval_x0(),
             Karyotype::Xx => match karyo(sex.2, &mut self.flags) {
                 Some(fk) if fk.copies().0 == 1 => self.eval_diploid(),
                 _ => unres,

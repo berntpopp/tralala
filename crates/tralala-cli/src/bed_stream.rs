@@ -367,10 +367,19 @@ impl ScanState {
         let Some(len_u32) = u32::try_from(byte_len).ok() else {
             return Ok(false);
         };
-        let id = extract_line_id(trimmed, format)?;
+        // `load_loci` reports a line that does not parse, before any read is fetched.
+        let Some(LocusSpec { id, .. }) = parse_line(trimmed, format) else {
+            return Ok(false);
+        };
         let idx = u32::try_from(self.entries.len()).unwrap_or(u32::MAX);
         self.id_hashes.push((fnv1a_64(id.as_bytes()), idx));
         let (rank, cls) = self.ranks.rank_of(chrom, fasta);
+        let fa = resolve_fasta_contig_name(fasta, chrom);
+        if let Some(len) = fa.and_then(|c| fasta.contig_len(c)).filter(|&l| end > l) {
+            return Err(format!(
+                "catalog locus '{id}' ends at {end}, past the end of {chrom} ({len} bp) in the reference"
+            ));
+        }
         self.has_sex_chrom |= cls != ChromClass::Autosome;
         *self.chrom_counts.entry(chrom.to_owned()).or_insert(0) += 1;
         self.entries.push(BedEntry {
@@ -484,26 +493,12 @@ fn fnv1a_64(bytes: &[u8]) -> u64 {
     h
 }
 
-fn extract_line_id(line: &str, format: CatalogFormat) -> Result<String, String> {
-    let trimmed = line.trim();
-    if format == CatalogFormat::Trgt {
-        let mut cols = trimmed.split('\t');
-        let (Some(chrom), Some(s), Some(e), Some(info)) =
-            (cols.next(), cols.next(), cols.next(), cols.next())
-        else {
-            return Ok(String::new());
-        };
-        for kv in info.split(';').map(str::trim) {
-            if let Some((k, v)) = kv.split_once('=')
-                && k.trim() == "ID"
-            {
-                return Ok(v.trim().to_owned());
-            }
-        }
-        return Ok(format!("{}_{}_{}", chrom.trim(), s.trim(), e.trim()));
-    }
-    let parsed = parse_bed_catalog(trimmed).map_err(|e| format!("catalog parse error: {e}"))?;
-    Ok(parsed.into_iter().next().map_or_else(String::new, |l| l.id))
+fn parse_line(line: &str, format: CatalogFormat) -> Option<LocusSpec> {
+    let parsed = match format {
+        CatalogFormat::Trgt => parse_trgt_catalog(line),
+        _ => parse_bed_catalog(line),
+    };
+    parsed.ok()?.into_iter().next()
 }
 
 fn verify_unique_ids(
@@ -524,7 +519,7 @@ fn verify_unique_ids(
             let mut seen = BTreeSet::new();
             for &(_, idx) in &hashes[pos..end] {
                 let text = read_entries_text(file, &[entries[idx as usize]], path)?;
-                let id = extract_line_id(&text, format)?;
+                let id = parse_line(&text, format).map_or_else(String::new, |l| l.id);
                 if !seen.insert(id.clone()) {
                     return Err(format!("duplicate locus ID '{id}' in combined catalog"));
                 }

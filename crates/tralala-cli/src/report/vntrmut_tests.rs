@@ -549,3 +549,19 @@ fn e2e_muc1_call_json_to_report_shows_dupc_and_zero_false_wt_cards()
     assert!(!wt_page.contains("VNTRMUT"));
     Ok(())
 }
+
+/// A mutation detected where the size is a no-call (no read of the flanks) is still a finding.
+#[test]
+fn detected_mutation_at_a_size_no_call_is_a_finding() {
+    let page = render_one(
+        r#""pack_gene": "MUC1", "motifs": ["ACC"], "alleles": [], "no_reads": true, "no_call_reason": "thin_evidence",
+        "read_counts": {"enclosing": 0, "spanning_pairs": 0, "flanking_partial": 3, "anchored_irr": 0, "paired_irr": 0, "censored_long": 0},
+        "str_zyg": null, "str_band": [], "str_flags": ["THIN_EVIDENCE"],
+        "repeat_mut": {"status": "detected", "filters": [], "hap_depth": 18.0, "wt_depth": 36, "spanning_reads": 0, "minor_hap_reads": null,
+          "calls": [{"canonical_name": "X:59dupC", "catalog_id": "dupC", "tier": "catalog", "copy_state": 1, "mut_count": 14, "wt_count": 36, "phred_qual": 99, "is_pathogenic": true}]}"#,
+        16,
+    );
+    assert!(section(&page, "findings-h").contains("dupC"));
+    assert!(!page.contains("No locus could be assessed"));
+    assert!(!page.contains("not assessable"));
+}

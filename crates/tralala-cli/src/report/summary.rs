@@ -162,11 +162,7 @@ pub(super) fn card(call: &CallJson, args: &ReportArgs) -> String {
         let _ = write!(sample, " (read group SM {})", esc(sm));
     }
     let missing = call.loci.iter().filter(|l| l.reads_absent()).count();
-    let no_call = call
-        .loci
-        .iter()
-        .filter(|l| l.no_reads == Some(true))
-        .count();
+    let no_call = call.loci.iter().filter(|l| l.unassessed()).count();
     let unassessable = match no_call - missing {
         0 => String::new(),
         n => format!(", {n} with reads but not assessable"),
@@ -229,7 +225,7 @@ fn locus_row(l: &Locus, pack: Option<&Pack>) -> String {
         });
     let status = if l.reads_absent() {
         "no reads"
-    } else if l.no_reads == Some(true) || l.not_assessable() {
+    } else if l.unassessed() || l.not_assessable() {
         "not assessable"
     } else {
         "assessed"
