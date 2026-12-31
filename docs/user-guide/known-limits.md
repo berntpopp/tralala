@@ -1,6 +1,6 @@
 # Known limits
 
-This page lists known limits of the current release (v0.9.1). Unless stated otherwise, error rates come from
+This page lists known limits of the current release (v0.10.0). Unless stated otherwise, error rates come from
 the validation run in the linked issue and may predate this release. *Het* and *hom* mean heterozygous and
 homozygous.
 
@@ -42,6 +42,9 @@ homozygous.
   ([#105](https://github.com/berntpopp/tralala/issues/105)).
 - Hets whose alleles have the same length and that have no flanking SNVs can be called homozygous at the
   repeat edge on HiFi.
+- Two alleles that differ by less than one repeat unit can be called homozygous, at one of the two lengths.
+- `READS_WITHOUT_REPEAT` can also appear where no large change exists: in HG002 HiFi, 1 of the 6 flagged loci
+  with a known truth.
 
 ## Short reads
 

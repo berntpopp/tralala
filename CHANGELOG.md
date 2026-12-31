@@ -6,7 +6,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Releases ship as [GitHub releases](https://github.com/berntpopp/tralala/releases); each release page carries the full notes, with the validation figures behind every change.
 
-## [Unreleased]
+## [0.10.0] - 2027-01-01
 
 ### Performance
 - Indexed BAM: stop at the first index chunk past the region (reads up to 4x less), share the parsed header between readers, decode bases without per-base pushes, and stop copying records inside reader workers.

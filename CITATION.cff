@@ -19,8 +19,8 @@ authors:
 license: MIT
 repository-code: https://github.com/berntpopp/tralala
 url: https://github.com/berntpopp/tralala
-version: 0.9.1
-date-released: 2026-12-30
+version: 0.10.0
+date-released: 2027-01-01
 keywords:
   - tandem repeats
   - short tandem repeats
