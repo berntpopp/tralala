@@ -6,7 +6,6 @@
 //! in sorted path order: output does not depend on the order given (but the sample name, the
 //! first input's).
 
-use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -22,7 +21,7 @@ use super::{
     HarvestedDataset, SinkSweep, SinkTract, check_bam_contig_lengths, harvest_indexed_bam,
     prepare_loci_and_contigs, resolve_effective_tech,
 };
-use crate::bam::{BamHeader, BamIndexedReader, BamRecord};
+use crate::bam::{BamHeader, BamIndexedReader, BamRecord, BamSiblings};
 use crate::error::IoError;
 use crate::fasta::IndexedFasta;
 
@@ -346,19 +345,12 @@ fn open_bam_pool(
                 .with_offset_tag(offset_tag(i)),
         );
     }
-    let indexes: Vec<_> = inputs.iter().map(BamIndexedReader::index_arc).collect();
+    let siblings: Vec<_> = (inputs.iter().zip(&paths))
+        .map(|(r, p)| r.siblings(p))
+        .collect();
     let pool = Pooled::new(inputs, (&paths, primary), &counts)?;
     let open = move || {
-        let inputs = paths
-            .iter()
-            .zip(&indexes)
-            .enumerate()
-            .map(|(i, (p, index))| {
-                BamIndexedReader::from_parts(File::open(p)?, Arc::clone(index)).map(|r| {
-                    r.with_merge_gap_bytes(merge_gap)
-                        .with_offset_tag(offset_tag(i))
-                })
-            });
+        let inputs = siblings.iter().map(BamSiblings::open);
         Pooled::new(
             inputs.collect::<Result<_, _>>()?,
             (&paths, primary),

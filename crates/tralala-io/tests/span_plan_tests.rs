@@ -185,4 +185,28 @@ mod tests {
         let tail_truth = recs.iter().filter(|r| r.ref_id < 0).map(key);
         assert!(unplaced.len() == 400 && unplaced.iter().map(key).eq(tail_truth));
     }
+
+    /// Single and paired random intervals of 1 bp to 40 kb: the index bound loses no record.
+    #[test]
+    fn random_intervals_return_every_overlapping_record() {
+        let dir = std::env::temp_dir().join(format!("tralala_span_rand_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (bam, recs) = write_fixture(&dir);
+        let mut rng = RngStream::new(11, "SPAN_PLAN_INTERVALS");
+        let mut reader = BamIndexedReader::open(&bam).unwrap();
+        for _ in 0..300 {
+            let mut one = || {
+                let s = rng.next_u64() % 1_999_000;
+                (s, (s + 1 + rng.next_u64() % 40_000).min(2_000_000))
+            };
+            let pair = [one(), one()];
+            for ivs in [&pair[..1], &pair[..]] {
+                let got = reader.fetch_intervals_by_id(0, ivs).unwrap();
+                let hit = |r: &&BamRecord| ivs.iter().any(|&(s, e)| r.overlaps(0, s, e));
+                let want = recs.iter().filter(hit).map(|r| r.virtual_offset);
+                assert!(got.iter().map(|r| r.virtual_offset).eq(want), "{ivs:?}");
+            }
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

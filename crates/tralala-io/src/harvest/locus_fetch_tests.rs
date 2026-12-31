@@ -3,6 +3,7 @@ use crate::bam::{BamContig, BamRecord, CigarKind, CigarOp, encode_bam_header, en
 use crate::bgzf::VirtualOffset;
 use crate::harvest::source::{FetchMode, Fetched, contig_runs, fetch_jobs_in_order};
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use tralala_core::rng::RngStream;
 
 /// Coordinate-sorted records per contig; a fetch returns, like the `BAM` reader, every record
@@ -462,8 +463,8 @@ fn indexed_bam_sibling_readers_split_runs_like_one_fetch() {
     let loci = tralala_core::catalog::parse_trgt_catalog(&bed).unwrap();
     let run = |threads: usize, window_bp: u64| {
         let mut reader = BamIndexedReader::open(&bam).unwrap();
-        let index = reader.index_arc();
-        let open = || BamIndexedReader::from_parts(File::open(&bam)?, Arc::clone(&index));
+        let siblings = reader.siblings(&bam);
+        let open = || siblings.open();
         let pool = rayon::ThreadPoolBuilder::new()
             .num_threads(threads)
             .build()

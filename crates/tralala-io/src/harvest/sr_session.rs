@@ -9,9 +9,7 @@
 //! BEFORE Pass 2 solves any locus.
 
 use std::collections::BTreeMap;
-use std::fs::File;
-use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::path::Path;
 
 use rayon::prelude::*;
 use rustc_hash::FxHashSet;
@@ -20,7 +18,7 @@ use tralala_core::genotype::{
     GlobalIrrPool, HeldRead, LocusRefContext, ReadBag, ShortModelParams, TechMode,
 };
 
-use crate::bam::{BamHeader, BamIndexedReader};
+use crate::bam::{BamHeader, BamIndexedReader, BamSiblings};
 use crate::error::IoError;
 use crate::fasta::IndexedFasta;
 use crate::harvest::bam_convert::{
@@ -44,9 +42,7 @@ use super::{
 enum SrSessionReader {
     Bam {
         reader: Box<BamIndexedReader>,
-        path: PathBuf,
-        index: Arc<crate::bai::BamIndex>,
-        merge_gap: u64,
+        siblings: BamSiblings,
     },
     #[cfg(feature = "cram")]
     Cram {
@@ -253,14 +249,12 @@ fn open_sr_reader(
     match BamIndexedReader::open(path) {
         Ok(r) => {
             let reader = r.with_merge_gap_bytes(merge_gap);
-            let index = reader.index_arc();
+            let siblings = reader.siblings(path);
             let note = reader.index_note().map(str::to_owned);
             Ok(Some((
                 SrSessionReader::Bam {
                     reader: Box::new(reader),
-                    path: path.to_path_buf(),
-                    index,
-                    merge_gap,
+                    siblings,
                 },
                 note,
             )))
@@ -437,17 +431,8 @@ impl ShortReadSession {
     fn fetch_spans(&mut self, loci: &[LocusSpec], window_bp: u64) -> Result<Vec<ReadBag>, IoError> {
         let tech = self.effective_tech;
         match &mut self.inner {
-            SrSessionReader::Bam {
-                reader,
-                path,
-                index,
-                merge_gap,
-            } => {
-                let p = path.as_path();
-                let open = || {
-                    BamIndexedReader::from_parts(File::open(p)?, Arc::clone(index))
-                        .map(|r| r.with_merge_gap_bytes(*merge_gap))
-                };
+            SrSessionReader::Bam { reader, siblings } => {
+                let open = || siblings.open();
                 harvest_locus_spans((reader.as_mut(), &open), loci, tech, window_bp)
             }
             #[cfg(feature = "cram")]
@@ -495,17 +480,8 @@ impl ShortReadSession {
         };
         let win = sweep.model.sink_fetch_window_bp;
         match &mut self.inner {
-            SrSessionReader::Bam {
-                reader,
-                path,
-                index,
-                merge_gap,
-            } => {
-                let p = path.as_path();
-                let open = || {
-                    BamIndexedReader::from_parts(File::open(p)?, Arc::clone(index))
-                        .map(|r| r.with_merge_gap_bytes(*merge_gap))
-                };
+            SrSessionReader::Bam { reader, siblings } => {
+                let open = || siblings.open();
                 run_sweep_with_reader(
                     (reader.as_mut(), &open),
                     win,

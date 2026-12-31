@@ -2,9 +2,7 @@
 //! survival (ws-36, [`tralala_core::genotype::tract_survival`]). A fetch of its own, beside the
 //! sink sweep, so the sweep's routing stays as it is.
 
-use std::fs::File;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 
 use tralala_core::genotype::TechMode;
 use tralala_core::genotype::tract_survival::{FragGcTally, FragWindow, SampleTractParams, tally};
@@ -230,10 +228,7 @@ pub fn sample_fragment_gc(
         Err(e) => return Err(e),
     };
     let mut reader = reader.with_merge_gap_bytes(merge_gap);
-    let index = reader.index_arc();
-    let open = || {
-        BamIndexedReader::from_parts(File::open(path)?, Arc::clone(&index))
-            .map(|r| r.with_merge_gap_bytes(merge_gap))
-    };
+    let siblings = reader.siblings(path);
+    let open = || siblings.open();
     tally_reader((&mut reader, &open), ctx, p, window_bp)
 }

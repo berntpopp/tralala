@@ -21,13 +21,13 @@ pub(crate) struct MapBatch<'m, T, F> {
 }
 
 impl<'m, T: Send, F: Fn(&BamRecord) -> Option<T> + Sync> MapBatch<'m, T, F> {
-    pub(crate) fn new(map: &'m F) -> Self {
+    pub(crate) fn new(map: &'m F, nested: bool) -> Self {
         Self {
             buf: Vec::new(),
             bases: 0,
             out: Vec::new(),
             map,
-            parallel: rayon::current_num_threads() > 1,
+            parallel: nested && rayon::current_num_threads() > 1,
         }
     }
 
@@ -80,7 +80,7 @@ mod tests {
                 .unwrap();
             pool.install(|| {
                 let pos = |r: &BamRecord| Some(r.pos0).filter(|p| p % 7 != 0);
-                let mut b = MapBatch::new(&pos);
+                let mut b = MapBatch::new(&pos, true);
                 for r in &recs {
                     b.push(r);
                 }

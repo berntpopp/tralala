@@ -8,6 +8,14 @@ Releases ship as [GitHub releases](https://github.com/berntpopp/tralala/releases
 
 ## [Unreleased]
 
+### Performance
+- Indexed BAM: stop at the first index chunk past the region (reads up to 4x less), share the parsed header between readers, decode bases without per-base pushes, and stop copying records inside reader workers.
+- Light fetches (sink sweep, fragment GC): bound the look-ahead by records instead of reference span, so one satellite window no longer holds every reader back.
+- CRAM 3.0: refill rANS 4x8 states without unpredictable branches, and skip other contigs before searching a CRAI entry's intervals.
+
+### Fixed
+- Indexed BAM with empty mid-file BGZF blocks: a read spanning two fetch runs is no longer counted twice.
+
 ### Maintenance
 - CI: test every push to `main` (a queued run could be cancelled and its code then skipped by the next docs push), run the `full` gate there, and build release archives beside the gate instead of after it.
 - Quality gate: link integration tests into one binary per crate and stop rebuilding the workspace for doc tests.
