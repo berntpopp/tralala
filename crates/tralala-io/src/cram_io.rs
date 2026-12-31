@@ -426,6 +426,9 @@ pub(super) fn container_offsets_bounded(
         let (Some(id), Some(start)) = (r.reference_sequence_id(), r.alignment_start()) else {
             continue;
         };
+        if id != ref_id {
+            continue;
+        }
         let (Ok(start), Ok(span)) = (
             u64::try_from(usize::from(start)),
             u64::try_from(r.alignment_span()),
@@ -442,7 +445,7 @@ pub(super) fn container_offsets_bounded(
         };
         let i = ivs.partition_point(|&(_, e)| e < start);
         let hit = ivs.get(i).is_some_and(|&(s0, _)| s0 < end);
-        if id == ref_id && hit && out.last() != Some(&r.offset()) {
+        if hit && out.last() != Some(&r.offset()) {
             out.push(r.offset());
         }
     }

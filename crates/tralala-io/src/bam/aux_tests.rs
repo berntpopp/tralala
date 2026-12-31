@@ -26,7 +26,7 @@ fn mm_without_ml_is_accepted_for_zero_listed_sites_only() {
 
 #[test]
 fn next_target_matches_the_per_base_scan_on_both_strands() {
-    let seq = b"ACGTNacgtCCGGTTAAC";
+    let seq = b"ACGTNACGTCCGGTTAAC";
     for (is_reverse, target) in [(false, b'C'), (true, b'C'), (true, b'G'), (false, b'N')] {
         let (q_start, q_end) = (0, seq.len());
         let v = ReadView {

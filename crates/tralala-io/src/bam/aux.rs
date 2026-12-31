@@ -1,5 +1,7 @@
 //! Single-pass `BAM` auxiliary tag decoder (`CG:B,I`, `HP`, `rq`, `NM`, `dx`, `MN`, `SA`, `MM`/`ML` 5mC).
 
+use std::ffi::CStr;
+
 use tralala_core::num::u64_to_f64;
 use tralala_core::seq::complement_base;
 
@@ -234,11 +236,10 @@ fn read_nul_terminated(buf: &[u8], start: usize) -> Result<(&[u8], usize), IoErr
     let tail = buf
         .get(start..)
         .ok_or_else(|| IoError::InvalidBam("BAM aux string offset out of bounds".to_owned()))?;
-    let nul_rel = tail
-        .iter()
-        .position(|&b| b == 0)
-        .ok_or_else(|| IoError::InvalidBam("unterminated BAM aux Z/H string".to_owned()))?;
-    Ok((&tail[..nul_rel], start + nul_rel + 1))
+    let text = CStr::from_bytes_until_nul(tail)
+        .map_err(|_| IoError::InvalidBam("unterminated BAM aux Z/H string".to_owned()))?
+        .to_bytes();
+    Ok((text, start + text.len() + 1))
 }
 
 fn read_aux_int(buf: &[u8], pos: usize, val_type: u8) -> Result<(i64, usize), IoError> {
@@ -361,7 +362,12 @@ impl ReadView<'_> {
             return (from < n).then_some(from);
         }
         if self.is_reverse {
-            let q = (self.seq[..n - from].iter()).rposition(|&b| complement_base(b) == target);
+            // The stored base is searched for: `seq` is uppercase `ACGTN`.
+            let stored = complement_base(target);
+            if stored == b'N' {
+                return None;
+            }
+            let q = self.seq[..n - from].iter().rposition(|&b| b == stored);
             q.map(|q| n - 1 - q)
         } else {
             let i = self.seq[from..].iter().position(|&b| b == target);

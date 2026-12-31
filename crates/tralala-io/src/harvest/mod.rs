@@ -24,16 +24,14 @@ mod stream_rescue;
 mod test_packs;
 
 use std::collections::BTreeSet;
-use std::fs::File;
 use std::path::Path;
-use std::sync::Arc;
 
 use tralala_core::catalog::{ChromClass, Karyotype, LocusSpec, SexInferenceParams};
 use tralala_core::genotype::{
     AssayMode, GlobalIrrPool, HeldRead, LocusRefContext, ReadBag, ShortModelParams, TechMode,
 };
 
-use crate::bam::{BamHeader, BamIndexedReader, BamStreamReader};
+use crate::bam::{BamHeader, BamIndexedReader, BamSiblings, BamStreamReader};
 use crate::error::IoError;
 use crate::fasta::IndexedFasta;
 use crate::harvest::source::IndexedAlignments;
@@ -240,12 +238,8 @@ pub fn harvest_bam_loci(
             let effective_tech = resolve_effective_tech(tech_hint, platform_hint);
             let prep = prepare_loci_and_contigs(raw_loci, fasta, effective_tech)?;
             check_bam_contig_lengths(reader.header(), &prep.loci, fasta)?;
-            // Siblings share the parsed index: only the file handle and header are per reader.
-            let index = reader.index_arc();
-            let open_sibling = || {
-                BamIndexedReader::from_parts(File::open(bam_path)?, Arc::clone(&index))
-                    .map(|r| r.with_merge_gap_bytes(merge_gap))
-            };
+            let siblings = reader.siblings(bam_path);
+            let open_sibling = || siblings.open();
             let note = reader.index_note().map(str::to_owned);
             let mut ds = harvest_indexed_bam(
                 bam_path,
@@ -409,9 +403,7 @@ pub fn harvest_cram_loci(
 enum SessionReader {
     Bam {
         reader: Box<BamIndexedReader>,
-        path: std::path::PathBuf,
-        index: Arc<crate::bai::BamIndex>,
-        merge_gap: u64,
+        siblings: BamSiblings,
     },
     #[cfg(feature = "cram")]
     Cram {
@@ -476,14 +468,12 @@ fn open_session_reader(
     match BamIndexedReader::open(path) {
         Ok(r) => {
             let reader = r.with_merge_gap_bytes(merge_gap);
-            let index = reader.index_arc();
+            let siblings = reader.siblings(path);
             let note = reader.index_note().map(str::to_owned);
             Ok(Some((
                 SessionReader::Bam {
                     reader: Box::new(reader),
-                    path: path.to_path_buf(),
-                    index,
-                    merge_gap,
+                    siblings,
                 },
                 note,
             )))
@@ -612,17 +602,8 @@ impl LongReadSession {
     ) -> Result<Vec<ReadBag>, IoError> {
         let tech = self.effective_tech;
         match &mut self.inner {
-            SessionReader::Bam {
-                reader,
-                path,
-                index,
-                merge_gap,
-            } => {
-                let path_ref = path.as_path();
-                let open = || {
-                    BamIndexedReader::from_parts(File::open(path_ref)?, Arc::clone(index))
-                        .map(|r| r.with_merge_gap_bytes(*merge_gap))
-                };
+            SessionReader::Bam { reader, siblings } => {
+                let open = || siblings.open();
                 fetch_lr_chunk(
                     (reader.as_mut(), &open),
                     (loci, ctxs),
@@ -659,6 +640,8 @@ fn fetch_lr_chunk<R: IndexedAlignments + Send>(
     Ok(bags)
 }
 
+#[cfg(test)]
+mod fetch_lookahead_tests;
 #[cfg(test)]
 mod index_state_tests;
 #[cfg(test)]

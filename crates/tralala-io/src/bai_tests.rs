@@ -104,3 +104,39 @@ fn parses_bgzf_compressed_csi_index_and_fallback_unplaced_offset() {
         Some(VirtualOffset::new(900, 42))
     );
 }
+
+#[test]
+fn fetch_chunks_stop_at_the_next_occupied_bin() {
+    let v = |b: u64| VirtualOffset::new(b, 0);
+    let entry = |chunks: Vec<_>| BinEntry {
+        loffset: v(0),
+        chunks,
+    };
+    // Bin 585 (0..128 kb) holds reads over tile edges to the end of its span, bin 0 one far read;
+    // tiles 2 and 3 are empty, tile 4 (bin 4685) is the next occupied one.
+    let bins = FxHashMap::from_iter([
+        (0, entry(vec![(v(90_000_000), v(90_100_000))])),
+        (585, entry(vec![(v(100), v(900_000))])),
+        (4_681, entry(vec![(v(200), v(300))])),
+        (4_685, entry(vec![(v(500_000), v(600_000))])),
+    ]);
+    let idx = BamIndex {
+        min_shift: BAI_MIN_SHIFT,
+        depth: BAI_DEPTH,
+        aux: Vec::new(),
+        refs: vec![RefIndex {
+            bins,
+            ..RefIndex::default()
+        }],
+        unplaced_count: None,
+    };
+    assert_eq!(
+        idx.query_intervals(0, &[(0, 1_000)]),
+        [(v(100), v(900_000)), (v(90_000_000), v(90_100_000))]
+    );
+    assert_eq!(idx.fetch_chunks(0, &[(0, 1_000)]), [(v(100), v(500_000))]);
+    // The interval's own tile gives no bound; nothing lies to the right of the last tile.
+    for iv in [(65_536, 81_920), ((1 << 29) - 10, 1 << 29)] {
+        assert_eq!(idx.fetch_chunks(0, &[iv]), idx.query_intervals(0, &[iv]));
+    }
+}

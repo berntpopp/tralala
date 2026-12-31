@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
-use super::span_file::{DEFAULT_MERGE_GAP_BYTES, SpanFile, clamp_end};
+use super::span_file::{DEFAULT_MERGE_GAP_BYTES, SpanFile};
 use super::{
     BamContig, BamHeader, BamRecord, CigarKind, CigarOp, FIXED_RECORD_HEADER_BYTES,
     MAX_BAM_BLOCK_SIZE, le_i32, raw_qname,
@@ -43,6 +43,8 @@ fn read_next_raw_record<R: Read>(
     buf: &mut Vec<u8>,
     require_eof_marker: bool,
 ) -> Result<Option<VirtualOffset>, IoError> {
+    // Past empty blocks first: a record's offset must not depend on how it was reached.
+    bgzf.fill_uncompressed_slice()?;
     let voff = bgzf.virtual_offset();
     let Some(block_size) = bgzf.read_u32_le_or_eof()? else {
         if require_eof_marker && !bgzf.saw_eof_marker() {
@@ -119,15 +121,12 @@ struct RegionScanSpec<'a> {
     max_end: u64,
     chunk_beg: VirtualOffset,
     chunk_end: VirtualOffset,
-    /// Block offset past which neither the read plan nor `BGZF` read-ahead go.
-    stop_block: u64,
 }
 
 struct FetchPlan {
     intervals: Vec<(u64, u64)>,
     max_end: u64,
     chunks: Vec<(VirtualOffset, VirtualOffset)>,
-    stop_block: u64,
 }
 
 #[derive(Clone, Copy)]
@@ -189,7 +188,7 @@ fn decode_for_mode(
 #[derive(Debug)]
 pub struct BamIndexedReader {
     bgzf: BgzfReader<SpanFile>,
-    header: BamHeader,
+    header: Arc<BamHeader>,
     index: Arc<BamIndex>,
     first_record_offset: VirtualOffset,
     raw_record_buf: Vec<u8>,
@@ -197,6 +196,35 @@ pub struct BamIndexedReader {
     /// Bitwise-or'd into every handed record's virtual offset: keeps records of pooled inputs distinct.
     offset_tag: u64,
     index_note: Option<String>,
+    /// Whether fetched records are mapped on the `rayon` pool.
+    parallel_map: bool,
+}
+
+/// Opens more readers of one `BAM`, which share its parsed header and index.
+#[derive(Debug, Clone)]
+pub(crate) struct BamSiblings {
+    path: PathBuf,
+    header: Arc<BamHeader>,
+    index: Arc<BamIndex>,
+    first_record_offset: VirtualOffset,
+    merge_gap_bytes: u64,
+    offset_tag: u64,
+}
+
+impl BamSiblings {
+    pub(crate) fn open(&self) -> Result<BamIndexedReader, IoError> {
+        Ok(BamIndexedReader {
+            bgzf: BgzfReader::new(SpanFile::new(File::open(&self.path)?)?),
+            header: Arc::clone(&self.header),
+            index: Arc::clone(&self.index),
+            first_record_offset: self.first_record_offset,
+            raw_record_buf: Vec::with_capacity(1024),
+            merge_gap_bytes: self.merge_gap_bytes,
+            offset_tag: self.offset_tag,
+            index_note: None,
+            parallel_map: true,
+        })
+    }
 }
 
 /// Predicate naming unplaced records that must be decoded whole.
@@ -275,14 +303,27 @@ impl BamIndexedReader {
         let first_record_offset = bgzf.virtual_offset();
         Ok(Self {
             bgzf,
-            header,
+            header: Arc::new(header),
             index: index.into(),
             first_record_offset,
             raw_record_buf: Vec::with_capacity(1024),
             merge_gap_bytes: DEFAULT_MERGE_GAP_BYTES,
             offset_tag: 0,
             index_note: None,
+            parallel_map: true,
         })
+    }
+
+    /// An opener of more readers of this file, which is at `path`.
+    pub(crate) fn siblings(&self, path: &Path) -> BamSiblings {
+        BamSiblings {
+            path: path.to_path_buf(),
+            header: Arc::clone(&self.header),
+            index: Arc::clone(&self.index),
+            first_record_offset: self.first_record_offset,
+            merge_gap_bytes: self.merge_gap_bytes,
+            offset_tag: self.offset_tag,
+        }
     }
 
     /// Tags the virtual offset of every record this reader hands with `tag` (high bits), so
@@ -306,6 +347,7 @@ impl BamIndexedReader {
     pub(crate) const fn set_nested_parallel(&mut self, allow: bool) {
         self.bgzf.set_parallel_prefetch(allow);
         self.bgzf.get_mut().set_parallel_read(allow);
+        self.parallel_map = allow;
     }
 
     /// Names the damaged index files [`Self::open`] passed over, if it did.
@@ -317,7 +359,7 @@ impl BamIndexedReader {
     /// Parsed `BAM` header.
     #[inline]
     #[must_use]
-    pub const fn header(&self) -> &BamHeader {
+    pub fn header(&self) -> &BamHeader {
         &self.header
     }
 
@@ -384,7 +426,7 @@ impl BamIndexedReader {
             return Err(IoError::MissingContig(format!("ref_id={ref_id}")));
         }
         let plan = self.plan_fetch(ref_id, intervals)?;
-        let mut results = super::MapBatch::new(map);
+        let mut results = super::MapBatch::new(map, self.parallel_map);
         let mut scratch = BamRecord::default();
 
         for (chunk_beg, chunk_end) in plan.chunks {
@@ -394,7 +436,6 @@ impl BamIndexedReader {
                 max_end: plan.max_end,
                 chunk_beg,
                 chunk_end,
-                stop_block: plan.stop_block,
             };
             self.scan_chunk(&spec, DecodeMode::Full, &mut scratch, &mut |r| {
                 results.push(r);
@@ -448,7 +489,6 @@ impl BamIndexedReader {
                 max_end: plan.max_end,
                 chunk_beg,
                 chunk_end,
-                stop_block: plan.stop_block,
             };
             self.scan_chunk(&spec, mode, &mut scratch, &mut |r| {
                 results.extend(map(r));
@@ -466,20 +506,15 @@ impl BamIndexedReader {
         let intervals = crate::harvest::coalesce_genomic_intervals(intervals, 0);
         let max_end = intervals.last().map_or(0, |&(_, e)| e);
         self.check_index_reach(ref_id, max_end)?;
-        let chunks = self.index.query_intervals(ref_id, &intervals);
+        let chunks = self.index.fetch_chunks(ref_id, &intervals);
         crate::io_stats::add_fetch(chunks.len());
-        let stop_block = self
-            .index
-            .tile_offset(ref_id, max_end.saturating_add(1 << self.index.min_shift()))
-            .map_or(u64::MAX, VirtualOffset::block_offset);
         self.bgzf
             .get_mut()
-            .plan_chunks(&chunks, self.merge_gap_bytes, stop_block);
+            .plan_chunks(&chunks, self.merge_gap_bytes);
         Ok(FetchPlan {
             intervals,
             max_end,
             chunks,
-            stop_block,
         })
     }
 
@@ -507,9 +542,7 @@ impl BamIndexedReader {
         keep: &mut impl FnMut(&BamRecord),
     ) -> Result<(), IoError> {
         self.bgzf.seek_virtual(spec.chunk_beg)?;
-        let (beg, end) = (spec.chunk_beg.block_offset(), spec.chunk_end.block_offset());
-        self.bgzf
-            .set_prefetch_end(clamp_end(beg, end, spec.stop_block));
+        self.bgzf.set_prefetch_end(spec.chunk_end.block_offset());
         while self.bgzf.virtual_offset() < spec.chunk_end {
             let Some(rec_voff) =
                 read_next_raw_record(&mut self.bgzf, &mut self.raw_record_buf, false)?

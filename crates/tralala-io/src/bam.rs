@@ -20,6 +20,7 @@ pub(crate) use aux::USED_AUX_TAGS;
 #[cfg(any(test, feature = "test-support"))]
 pub use encode::encode_bam_record;
 pub(crate) use map_batch::MapBatch;
+pub(crate) use reader::BamSiblings;
 pub use reader::{BamIndexedReader, BamStreamReader, encode_bam_header};
 
 const BAM_NIBBLE_TO_ACGTN: [u8; 16] = *b"NACNGNNNTNNNNNNN";
@@ -654,17 +655,11 @@ fn decode_variable_fields(
 
 fn decode_bam_seq(packed: &[u8], l_seq: usize, out: &mut Vec<u8>) {
     out.clear();
-    out.reserve(l_seq);
-    let pairs = l_seq >> 1;
-    for &byte in &packed[..pairs] {
-        out.push(BAM_NIBBLE_TO_ACGTN[usize::from(byte >> 4)]);
-        out.push(BAM_NIBBLE_TO_ACGTN[usize::from(byte & 0xF)]);
+    out.resize(l_seq + (l_seq & 1), 0);
+    for (pair, &byte) in out.as_chunks_mut::<2>().0.iter_mut().zip(packed) {
+        *pair = [byte >> 4, byte & 0xF].map(|n| BAM_NIBBLE_TO_ACGTN[usize::from(n)]);
     }
-    if (l_seq & 1) != 0
-        && let Some(&last) = packed.get(pairs)
-    {
-        out.push(BAM_NIBBLE_TO_ACGTN[usize::from(last >> 4)]);
-    }
+    out.truncate(l_seq);
 }
 
 #[inline]

@@ -2,6 +2,7 @@
 //! four interleaved states, 12-bit frequencies and byte-wise renormalisation. Written from the
 //! specification; symbols are found with one cumulative-frequency-to-symbol table per context.
 
+use std::hint::select_unpredictable;
 use std::io::Result;
 
 use crate::rans_nx16::{Src, bad};
@@ -96,25 +97,23 @@ fn read_table_into(src: &mut Src<'_>, t: &mut Table) -> Result<()> {
     }
 }
 
+/// Refills a state below `LOWER` from the next one or two bytes. Whether it needs any is close to
+/// random, so with two bytes left the result is selected instead of branched to.
 #[inline]
 fn renorm(r: &mut u32, src: &mut Src<'_>) -> Result<()> {
-    if *r < LOWER {
-        let b = src.0;
-        if b.len() >= 2 && *r >= (LOWER >> 16) {
-            let mut v = (*r << 8) | u32::from(b[0]);
-            let mut take = 1_usize;
-            if v < LOWER {
-                v = (v << 8) | u32::from(b[1]);
-                take = 2;
-            }
-            *r = v;
-            src.0 = &b[take..];
-            return Ok(());
-        }
+    let Some(&[a, b]) = src.0.first_chunk::<2>() else {
         while *r < LOWER {
             *r = (*r << 8) | u32::from(src.u8()?);
         }
-    }
+        return Ok(());
+    };
+    // `advance` leaves at least `LOWER >> 12`: two bytes always do.
+    let one = (*r << 8) | u32::from(a);
+    let two = (one << 8) | u32::from(b);
+    let (low, very_low) = (*r < LOWER, *r < LOWER >> 8);
+    *r = select_unpredictable(very_low, two, select_unpredictable(low, one, *r));
+    let used = usize::from(low) + usize::from(very_low);
+    src.0 = &src.0[used..];
     Ok(())
 }
 
@@ -193,11 +192,8 @@ fn decode_o1(src: &mut Src<'_>, len: usize) -> Result<Vec<u8>> {
     let [mut r0, mut r1, mut r2, mut r3] = states(src)?;
     let mut out = vec![0_u8; len];
     let quarter = len >> 2;
-    let get_tbl = |c: u8| {
-        tables
-            .get(usize::from(ctx_map[usize::from(c)]))
-            .ok_or_else(|| bad("rANS 4x8 order-1 context"))
-    };
+    let by_ctx = ctx_map.map(|i| tables.get(usize::from(i)));
+    let get_tbl = |c: u8| by_ctx[usize::from(c)].ok_or_else(|| bad("rANS 4x8 order-1 context"));
     // Four states, one per quarter of the output, each in its own variable (registers).
     let (q0, rest) = out.split_at_mut(quarter);
     let (q1, rest) = rest.split_at_mut(quarter);
@@ -232,6 +228,29 @@ fn decode_o1(src: &mut Src<'_>, len: usize) -> Result<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_refill_equals_reading_byte_by_byte() {
+        let mut rng = tralala_core::rng::RngStream::new(48, "RANS4X8_REFILL");
+        for _ in 0..20_000 {
+            // Any state `advance` can leave: from `LOWER >> 12` to below `1 << 31`.
+            let top = 1 << (11 + rng.below(20));
+            let state = u32::try_from(top + rng.below(top)).unwrap();
+            let bytes = rng.next_u64().to_le_bytes();
+            let bytes = &bytes[..usize::try_from(rng.below(5)).unwrap()];
+            let (mut got, mut left) = (state, Src(bytes));
+            let done = renorm(&mut got, &mut left).is_ok();
+            let (mut want, mut used) = (state, 0);
+            while want < LOWER && used < bytes.len() {
+                want = (want << 8) | u32::from(bytes[used]);
+                used += 1;
+            }
+            assert_eq!(done, want >= LOWER);
+            if done {
+                assert_eq!((got, left.0), (want, &bytes[used..]));
+            }
+        }
+    }
 
     #[test]
     fn corrupt_rans_start_state_is_rejected_without_overflow() {

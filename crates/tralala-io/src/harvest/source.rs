@@ -458,10 +458,15 @@ pub(crate) fn fetch_jobs_in_order<R: IndexedAlignments + Send, T: Fetched + Send
     res
 }
 
+/// Most fetched items waiting for an earlier job (`<= ~50 MB` of sifted sweep records).
+const MAX_READY_ITEMS: usize = 1 << 18;
+
 struct PipeState<T> {
     next_claim: usize,
     next_hand: usize,
     in_flight_bp: u64,
+    /// Items held in `ready`.
+    ready_items: usize,
     ready: BTreeMap<usize, Result<Vec<T>, IoError>>,
     first_err: Option<IoError>,
     handing: bool,
@@ -496,8 +501,8 @@ fn hand_one<T: Fetched>(
     on_records(*id, records);
 }
 
-/// Sliding-window fetch: keeps up to `2 * window_bp` of span in flight across all readers while
-/// draining completed jobs strictly in job order. Only on memory-budget backpressure do workers
+/// Sliding-window fetch: keeps up to `2 * window_bp` of span (light modes: `MAX_READY_ITEMS`
+/// waiting items) in flight across all readers while draining completed jobs strictly in job order. Only on memory-budget backpressure do workers
 /// yield back to `rayon` (helping nested BGZF/CRAM decode) and rejoin before resuming together.
 fn fetch_windows_in_order<R: IndexedAlignments + Send, T: Fetched + Send>(
     (reader, open_sibling): (&mut R, &(impl Fn() -> Result<R, IoError> + Sync)),
@@ -529,11 +534,17 @@ fn fetch_windows_in_order<R: IndexedAlignments + Send, T: Fetched + Send>(
         r.set_nested_parallel(false);
     }
     let spans: Vec<u64> = jobs.iter().map(|(_, ivs)| interval_span(ivs)).collect();
-    let budget = window_bp.saturating_mul(2);
+    // Light items are few and small, so their number bounds memory: by span, one satellite window
+    // (over 1M reads in 60 kb) held every other reader back until it was done.
+    let budget = match mode {
+        FetchMode::Full => window_bp.saturating_mul(2),
+        FetchMode::Lite(_) | FetchMode::HeadersOnly => u64::MAX,
+    };
     let state = Mutex::new(PipeState {
         next_claim: 0,
         next_hand: 0,
         in_flight_bp: 0,
+        ready_items: 0,
         ready: BTreeMap::new(),
         first_err: None,
         handing: false,
@@ -577,7 +588,9 @@ fn run_fetch_worker<R: IndexedAlignments, T: Fetched + Send>(
             };
             if st.first_err.is_some() || st.next_claim >= jobs.len() || st.starved {
                 None
-            } else if st.next_claim == st.next_hand || st.in_flight_bp < budget {
+            } else if st.next_claim == st.next_hand
+                || (st.in_flight_bp < budget && st.ready_items < MAX_READY_ITEMS)
+            {
                 let i = st.next_claim;
                 st.next_claim += 1;
                 st.in_flight_bp = st.in_flight_bp.saturating_add(spans[i]);
@@ -609,6 +622,7 @@ fn drain_ready<T: Fetched>(
     let Ok(mut st) = state.lock() else {
         return;
     };
+    st.ready_items += res.as_ref().map_or(0, Vec::len);
     st.ready.insert(i, res);
     if st.handing {
         return;
@@ -620,6 +634,7 @@ fn drain_ready<T: Fetched>(
             break;
         };
         st.next_hand += 1;
+        st.ready_items -= entry.as_ref().map_or(0, Vec::len);
         st.in_flight_bp = st.in_flight_bp.saturating_sub(spans[idx]);
         match entry {
             Ok(records) => {

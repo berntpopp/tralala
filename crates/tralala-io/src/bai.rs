@@ -246,15 +246,6 @@ impl BamIndex {
         self.query_intervals(ref_id, &[(start0, end)])
     }
 
-    /// Linear-index offset of the first record overlapping the tile holding `pos0` on `ref_id`
-    /// (`None` when unknown): records before it end before that tile.
-    #[must_use]
-    pub fn tile_offset(&self, ref_id: usize, pos0: u64) -> Option<VirtualOffset> {
-        let ridx = self.refs.get(ref_id)?;
-        let off = min_offset_for_start(ridx, pos0, self.min_shift, self.depth);
-        (off.raw() > 0).then_some(off)
-    }
-
     /// Plans sorted, coalesced virtual-offset chunks across multiple `[start0, end)` intervals
     /// on `ref_id` (merging gaps `<= 65536` compressed bytes).
     #[must_use]
@@ -263,27 +254,45 @@ impl BamIndex {
         ref_id: usize,
         intervals: &[(u64, u64)],
     ) -> Vec<(VirtualOffset, VirtualOffset)> {
+        self.plan_chunks(ref_id, intervals, |_, _| VirtualOffset(u64::MAX))
+    }
+
+    /// [`Self::query_intervals`] for a fetch: each interval's chunks are also cut where the index
+    /// proves that every later record starts past the interval ([`offset_past_end`]).
+    pub(crate) fn fetch_chunks(
+        &self,
+        ref_id: usize,
+        intervals: &[(u64, u64)],
+    ) -> Vec<(VirtualOffset, VirtualOffset)> {
+        self.plan_chunks(ref_id, intervals, |ridx, end| {
+            offset_past_end(ridx, end, self.min_shift, self.depth)
+        })
+    }
+
+    fn plan_chunks(
+        &self,
+        ref_id: usize,
+        intervals: &[(u64, u64)],
+        max_offset: impl Fn(&RefIndex, u64) -> VirtualOffset,
+    ) -> Vec<(VirtualOffset, VirtualOffset)> {
         let Some(ridx) = self.refs.get(ref_id) else {
             return Vec::new();
         };
-        // Dense intervals share coarse bins; visit each bin once with its smallest `min_off`.
-        let mut bin_offs: Vec<(u32, VirtualOffset)> = Vec::new();
-        let mut bin_buf = Vec::new();
-        for &(start0, end) in intervals {
-            if start0 >= end {
-                continue;
-            }
+        let (mut chunks, mut bins) = (Vec::new(), Vec::new());
+        for &(start0, end) in intervals.iter().filter(|(s, e)| s < e) {
             let min_off = min_offset_for_start(ridx, start0, self.min_shift, self.depth);
-            bin_buf.clear();
-            reg2bins_into(start0, end - 1, self.min_shift, self.depth, &mut bin_buf);
-            bin_offs.extend(bin_buf.iter().map(|&b| (b, min_off)));
+            let max_off = max_offset(ridx, end);
+            bins.clear();
+            reg2bins_into(start0, end - 1, self.min_shift, self.depth, &mut bins);
+            let entries = bins.iter().filter_map(|b| ridx.bins.get(b));
+            chunks.extend(
+                entries
+                    .flat_map(|e| &e.chunks)
+                    .map(|&(b, e)| (b.max(min_off), e.min(max_off)))
+                    .filter(|(b, e)| b < e),
+            );
         }
-        bin_offs.sort_unstable();
-        bin_offs.dedup_by_key(|&mut (b, _)| b);
-        coalesce_chunks(
-            collect_bin_chunks(ridx, &bin_offs),
-            CHUNK_COALESCE_GAP_BYTES,
-        )
+        coalesce_chunks(chunks, CHUNK_COALESCE_GAP_BYTES)
     }
 
     /// Computes the exact [`VirtualOffset`] where unplaced (`ref_id == -1`) unmapped reads
@@ -389,21 +398,6 @@ pub fn reg2bins_into(beg: u64, end_inclusive: u64, min_shift: u8, depth: u8, out
     }
 }
 
-fn collect_bin_chunks(
-    ridx: &RefIndex,
-    bin_offs: &[(u32, VirtualOffset)],
-) -> Vec<(VirtualOffset, VirtualOffset)> {
-    bin_offs
-        .iter()
-        .filter_map(|(bin, min_off)| Some((ridx.bins.get(bin)?, *min_off)))
-        .flat_map(|(entry, min_off)| {
-            entry.chunks.iter().filter_map(move |&(beg, cend)| {
-                (cend > min_off && cend > beg).then_some((beg.max(min_off), cend))
-            })
-        })
-        .collect()
-}
-
 fn min_offset_for_start(ridx: &RefIndex, start0: u64, min_shift: u8, depth: u8) -> VirtualOffset {
     if ridx.linear_intervals.is_empty() {
         return csi_min_offset(ridx, start0, min_shift, depth);
@@ -428,6 +422,31 @@ fn csi_min_offset(ridx: &RefIndex, start0: u64, min_shift: u8, depth: u8) -> Vir
             return VirtualOffset(0);
         }
         bin = (bin - 1) >> 3;
+    }
+}
+
+/// Start of the first record known to lie wholly past `end`'s tile: the next occupied bin to the
+/// right, going up to the parent at each first child (`htslib`'s `max_off`). Records are sorted by
+/// start, so all that start before `end` precede it.
+fn offset_past_end(ridx: &RefIndex, end: u64, min_shift: u8, depth: u8) -> VirtualOffset {
+    let none = VirtualOffset(u64::MAX);
+    let next = ((end.saturating_sub(1) >> min_shift) + 1) << min_shift;
+    if next >= 1_u64 << (u32::from(min_shift) + 3 * u32::from(depth)) {
+        return none;
+    }
+    let mut bin = reg2bin(next, next + 1, min_shift, depth);
+    loop {
+        while bin % 8 == 1 {
+            bin = (bin - 1) >> 3;
+        }
+        if bin == 0 {
+            return none;
+        }
+        let entry = ridx.bins.get(&bin);
+        if let Some(beg) = entry.and_then(|e| e.chunks.iter().map(|c| c.0).min()) {
+            return beg;
+        }
+        bin += 1;
     }
 }
 

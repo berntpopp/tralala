@@ -72,14 +72,10 @@ impl SpanFile {
         &mut self,
         chunks: &[(VirtualOffset, VirtualOffset)],
         gap_bytes: u64,
-        stop_block: u64,
     ) {
         let spans = chunks.iter().map(|(b, e)| {
-            let (b, e) = (b.block_offset(), e.block_offset());
-            (
-                b,
-                clamp_end(b, e, stop_block).saturating_add(CHUNK_TAIL_BYTES),
-            )
+            let end = e.block_offset().saturating_add(CHUNK_TAIL_BYTES);
+            (b.block_offset(), end)
         });
         self.plan = merge_spans(spans, gap_bytes);
     }
@@ -170,16 +166,6 @@ impl Seek for SpanFile {
     }
 }
 
-/// `end` capped at `stop_block` when that lies past `beg`: a long read starting before the
-/// chunk puts the linear-index bound at or before its start, and that bound says nothing.
-pub(crate) fn clamp_end(beg: u64, end: u64, stop_block: u64) -> u64 {
-    if stop_block > beg {
-        end.min(stop_block)
-    } else {
-        end
-    }
-}
-
 /// Sorted half-open `spans` merged when the gap between them is at most `gap_bytes`.
 fn merge_spans(spans: impl Iterator<Item = (u64, u64)>, gap_bytes: u64) -> Vec<(u64, u64)> {
     let mut merged: Vec<(u64, u64)> = Vec::new();
@@ -216,9 +202,8 @@ mod tests {
         f.plan_chunks(
             &[(voff(10), voff(5_000)), (voff(900_000), voff(1_200_000))],
             1 << 20,
-            1_000_000,
         );
-        assert_eq!(f.plan, vec![(10, 1_000_000 + CHUNK_TAIL_BYTES)]);
+        assert_eq!(f.plan, vec![(10, 1_200_000 + CHUNK_TAIL_BYTES)]);
         for &(at, n) in &[
             (10_u64, 70_000),
             (19_999_990, 64),
@@ -259,8 +244,6 @@ mod tests {
         f.read_exact(&mut got).unwrap();
         std::fs::remove_file(&path).unwrap();
         assert_eq!(got[..], data[100..116]);
-        assert_eq!(clamp_end(100, 500, 50), 500);
-        assert_eq!(clamp_end(100, 500, 300), 300);
     }
 
     #[test]
